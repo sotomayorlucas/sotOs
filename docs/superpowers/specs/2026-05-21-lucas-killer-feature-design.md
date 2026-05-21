@@ -1,4 +1,4 @@
-# sotOs · killer feature design · LUCAS + STAR
+# sotOs · killer feature design · sotBox (LUCAS + STAR)
 
 **Date:** 2026-05-21
 **Maintainer:** Lucas Sotomayor
@@ -11,12 +11,62 @@
 
 sotOs reached "v1": scaffold, OCC, cap_ext v1, benchmark harness, Isabelle kick-off (T2 reduced proved). The roadmap from this point spans ~9 months across 15 items grouped in 4 phases (close-out, userland, identity, share).
 
-This document defines the **identity-defining "killer feature"** of sotOs (item K in the roadmap, designed out-of-order because it orients earlier-phase decisions). Two paired subsystems form the killer feature:
+This document defines the **identity-defining "killer feature"** of sotOs (item K in the roadmap, designed out-of-order because it orients earlier-phase decisions). The integrated concept is named **sotBox**: a transactional deception container that wraps any Linux process running on sotOs. A sotBox is the runtime composition of two paired subsystems plus a tier-state machine:
 
 - **LUCAS** (Linux Unified Compatibility Abstraction Subsystem): paravirtualizes Linux syscalls so sotOs can run static Linux ELF binaries unmodified. The OS *appears as Linux* to anything that talks the Linux ABI.
-- **STAR** (STO Transactional Anomaly Response): two-tier anomaly response system. Tier 1 is silent rollback of suspicious operations; Tier 2 escalates to a shadow STO server with hybrid (read-through + COW + sentinel-planted honey) deception state.
+- **STAR** (STO Transactional Anomaly Response): two-tier anomaly response system layered on top. Tier 1 is silent rollback of suspicious operations; Tier 2 escalates to a shadow STO server with hybrid (read-through + COW + sentinel-planted honey) deception state.
+- **sotBox tier state**: every running Linux process is in one of three states — Tier 0 (Transparent Pass-Through), Tier 1 (Ghost Mode), Tier 2 (Mirror Phantom). The sentinel transitions a sotBox between tiers based on observed anomalies.
 
 Together: an OS that runs Linux faithfully while a privileged operator (using sotShell, not Linux ABI) sees both the deception and reality.
+
+### The three sotBox tiers
+
+```
+  ┌─────────────────────────────────────────────────────────┐
+  │  sotBox Tier 0 · Transparent Pass-Through               │
+  │  Binary runs unrestricted. STO real-state commits.      │
+  └────────────────────────────┬────────────────────────────┘
+                               │
+                      Sentinel raises anomaly
+                               ▼
+  ┌─────────────────────────────────────────────────────────┐
+  │  sotBox Tier 1 · Ghost Mode (Silent Rollback)           │
+  │  Syscalls return synthetic OK; tx aborted post-hoc.     │
+  └────────────────────────────┬────────────────────────────┘
+                               │
+                      Anomaly persistence
+                               ▼
+  ┌─────────────────────────────────────────────────────────┐
+  │  sotBox Tier 2 · Mirror Phantom (Cap Swap)              │
+  │  Atomic swap to Shadow STO Server + planted honey.      │
+  └─────────────────────────────────────────────────────────┘
+```
+
+- **Tier 0 (Transparent Pass-Through)**: the default. The Linux binary executes without restrictions; LUCAS translates its syscalls to real STO operations that commit to real state. No deception, no overhead beyond ABI translation.
+- **Tier 1 (Ghost Mode)**: the sentinel has flagged the process. Real STO mutations get aborted via silent rollback; LUCAS responds to the binary with synthetic success codes so it sees an apparently normal world. The process keeps running but its state changes are "ghosted" — never persist.
+- **Tier 2 (Mirror Phantom)**: full deception. Sentinel performs the atomic cap swap from the real STO server to the shadow STO server. The binary now operates against a copy-on-write mirror seeded with honey content. Every action is observed and recorded; nothing leaves the sotBox.
+
+### sotinfo display (operator view)
+
+A sotShell operator sees the entire sotBox population and per-process tier state:
+
+```
+sotos> sotinfo
+sotOs v0.4.2-cap-ext-lucas
+─────────────────────────────────────────
+kernel        seL4 13.0.0 (verified microkernel · 8.7K LOC)
+git rev       <hash> (+ uncommitted)
+boot time     2026-05-21 14:00:00 UTC
+
+STO server    pid=2 · 47 tx active, 12K committed all-time
+LUCAS         pid=14 · 3 active sotBoxes:
+              [sotBox 1042] busybox-sh   → Tier 0 (Pass-Through)
+              [sotBox 1051] /bin/cat     → Tier 1 (Ghost Mode · 4 rollbacks)
+              [sotBox 1058] python3-expl → Tier 2 (Phantom Mirror · Deceived)
+sentinel      pid=18 · 1 active escalation, 4 ghost rollbacks logged
+
+you are NOT on Linux. you are on sotOs.
+```
 
 This is **not** a paper-driven document. There is no venue deadline. The project optimizes for engagement, learning, and eventual adoption by cybersecurity teams (red/blue/threat-intel).
 
@@ -35,15 +85,17 @@ This is **not** a paper-driven document. There is no venue deadline. The project
 - No formal claim of "Linux indistinguishable". A determined attacker probing for VM detection can probably tell. We aim for "convincing under normal interaction".
 - No backward compatibility with sotX (the prior project).
 
-## 4. Killer feature framing
+## 4. Killer feature framing · the sotBox
 
-**Tier 0 (default)**: Linux app runs on sotOs via LUCAS. The companion translates syscalls to STO ops. Everything looks like Linux to the client.
+Every Linux process running on sotOs is, by construction, a **sotBox**. The sotBox starts in Tier 0 and may be promoted to Tier 1 or Tier 2 by the sentinel; demotion is L4+ work and tied to forensic policy. The tiers are defined in Section 1; here we re-state from the binary's perspective:
 
-**Tier 1 (silent rollback)**: Sentinel observes the syscall stream. On anomaly signal, the most recent STO transaction is aborted, capabilities revoked, but the client sees `STO_OK` / `syscall succeeded`. No effect on real state.
+**sotBox Tier 0 (Transparent Pass-Through · default)**: LUCAS translates syscalls; real STO mutations commit; the binary observes a normal Linux world.
 
-**Tier 2 (deception escalation)**: After N anomaly signals from same process, sentinel atomically swaps the companion's STO cap from the real server to a **shadow STO server**. The shadow operates in hybrid mode: read-through to real state (read-only), copy-on-write to shadow on writes, plus sentinel-planted honey content. The client's experience remains "Linux working normally" but state mutations are sandboxed and observed.
+**sotBox Tier 1 (Ghost Mode · silent rollback)**: sentinel has raised an anomaly. The most recent STO transaction is aborted, derived caps revoked, but LUCAS returns synthetic success to the binary. The binary keeps running with the illusion of effects.
 
-**Asymmetry property**: a process limited to the Linux ABI cannot tell which tier it is in. A process using sotShell (sotOs-native, talks IPC directly) can see all tiers, all processes, all sentinel state.
+**sotBox Tier 2 (Mirror Phantom · cap swap + shadow + honey)**: cumulative anomaly threshold reached. Sentinel atomically swaps the sotBox's STO cap from real to shadow. The binary now operates against a copy-on-write mirror seeded with sentinel-planted honey content. Every action is observed; nothing leaves the sotBox.
+
+**Asymmetry property**: a process inside its own sotBox cannot tell which tier it is in (Tier 0 looks identical to Tier 1 looks identical to Tier 2 from the Linux ABI's perspective). A sotShell operator (sotOs-native, IPC direct to sotos-status) sees every sotBox and its current tier.
 
 ## 5. LUCAS architecture
 
@@ -405,15 +457,17 @@ Each milestone is its own spec + plan (this document is the architecture-level; 
 
 ## 14. Glossary
 
-- **LUCAS** — Linux Unified Compatibility Abstraction Subsystem
-- **STAR** — STO Transactional Anomaly Response
-- **companion** — per-client LUCAS process handling its syscalls
-- **orchestrator** — singleton service coordinating spawn/fork/exec/exit
-- **sentinel** — external process detecting anomalies, signaling STO and orchestrator
-- **shadow STO server** — secondary STO server used when a process is in tier 2
-- **honey content** — fake data planted by sentinel for attackers to find
-- **fake_pid / fake_uid** — Linux identifiers maintained by companion, independent of seL4 identifiers
-- **deception profile** — configurable Linux identity (Ubuntu/Alpine/Debian/etc.)
+- **sotBox** — the integrated runtime container for a Linux process on sotOs. Spans LUCAS (ABI translation) + STAR (tier-state machine + escalation). A sotBox has identity (pid), tier state (0/1/2), and a profile (Linux distro it pretends to be).
+- **sotBox tier** — operational state of a sotBox: Tier 0 (Transparent Pass-Through), Tier 1 (Ghost Mode), Tier 2 (Mirror Phantom). Tier transitions are driven by sentinel signals.
+- **LUCAS** — Linux Unified Compatibility Abstraction Subsystem. The ABI translation layer inside every sotBox.
+- **STAR** — STO Transactional Anomaly Response. The tier-state machine, sentinel API, and shadow-STO infrastructure that gives sotBoxes their deception capability.
+- **companion** — per-sotBox LUCAS instance handling its syscalls (L1: inline in root; L3+: separate process).
+- **orchestrator** — singleton service coordinating spawn/fork/exec/exit. In L3+ the orchestrator owns the sotBox lifecycle.
+- **sentinel** — external process detecting anomalies, signaling STAR to promote a sotBox between tiers.
+- **shadow STO server** — secondary STO server used when a sotBox is in Tier 2 (Mirror Phantom).
+- **honey content** — fake data planted by sentinel inside a Tier 2 sotBox for attackers to find.
+- **fake_pid / fake_uid** — Linux identifiers maintained by the sotBox, independent of seL4 identifiers.
+- **deception profile** — configurable Linux identity per sotBox (Ubuntu/Alpine/Debian/etc.).
 
 ## 15. References
 
