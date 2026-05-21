@@ -207,3 +207,22 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     e->cursor = 0;
     return (int64_t)rc;
 }
+
+int64_t lucas_sys_lseek(lucas_state_t *st, uint64_t fd, uint64_t offset,
+                        uint64_t whence, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a3; (void)_a4; (void)_a5;
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
+    if (!e->mount && !e->is_std) return -(int64_t)LX_EBADF;
+    if (e->is_std) return -(int64_t)29;  /* -ESPIPE */
+    int64_t new_cursor;
+    switch (whence) {
+        case 0:  new_cursor = (int64_t)offset; break;             /* SEEK_SET */
+        case 1:  new_cursor = e->cursor + (int64_t)offset; break;  /* SEEK_CUR */
+        case 2:  return -(int64_t)22;                              /* SEEK_END · L2 defers */
+        default: return -(int64_t)22;                              /* -EINVAL */
+    }
+    if (new_cursor < 0) return -(int64_t)22;
+    e->cursor = new_cursor;
+    return new_cursor;
+}
