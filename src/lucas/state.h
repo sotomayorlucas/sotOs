@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include <sel4/sel4.h>
 #include <vka/vka.h>
 #include <vspace/vspace.h>
@@ -25,6 +26,15 @@
 #define LUCAS_PATH_MAX        256
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
+
+/* Per-open-fd entry for the companion's fd table. */
+typedef struct lucas_fd {
+    const vfs_mount_t *mount;
+    void              *handle;
+    int64_t            cursor;
+    int                flags;
+    bool               is_std;   /* true for fd 0/1/2 · short-circuit stdio */
+} lucas_fd_t;
 
 typedef struct lucas_state {
     /* Borrowed from root's environment · NOT freed by lucas. */
@@ -47,7 +57,7 @@ typedef struct lucas_state {
     uintptr_t   brk_base;
     uintptr_t   brk_top;
     uintptr_t   mmap_high_water;
-    int         fd_table[LUCAS_MAX_FDS];   /* 0=closed; 1=stdout, 2=stderr (sentinels); <0=fake_fs entry */
+    lucas_fd_t  fds[LUCAS_MAX_FDS];
 
     int         fake_pid;
     int         exited;

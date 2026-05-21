@@ -15,6 +15,7 @@
 #include "client_setup.h"
 #include "fault_loop.h"
 
+#include <lucas/vfs.h>
 #include <sel4utils/vspace.h>
 #include <vka/object.h>
 #include <stdio.h>
@@ -104,6 +105,21 @@ int lucas_run_l1(simple_t *simple,
         printf("[lucas] client TCB setup failed · halting\n");
         return -1;
     }
+
+    /* Install default VFS mounts (T2-T4 backends). */
+    vfs_install_defaults(&st);
+
+    /* Pre-install stdin/stdout/stderr in the fd table.  Their is_std
+     * flag short-circuits the read/write handlers to the stdio path
+     * (write goes straight to seL4_DebugPutChar). */
+    for (int i = 0; i < 3; ++i) {
+        st.fds[i].is_std = true;
+        st.fds[i].mount  = NULL;
+        st.fds[i].handle = NULL;
+        st.fds[i].cursor = 0;
+        st.fds[i].flags  = 0;
+    }
+
     if (lucas_client_resume(&st) != 0) {
         printf("[lucas] client resume failed · halting\n");
         return -1;

@@ -95,7 +95,7 @@ static const static_entry_t entries[] = {
 };
 #define ENTRIES_COUNT (sizeof(entries) / sizeof(entries[0]))
 
-/* Open handle: pointer to the matched entry · cursor lives in fd_table. */
+/* Open handle: pointer to the matched entry · cursor lives in fds[fd].cursor. */
 typedef struct {
     const static_entry_t *entry;
     size_t                next_child_idx;  /* getdents iterator state */
