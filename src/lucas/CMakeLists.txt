@@ -5,6 +5,8 @@ add_library(sotOs-lucas STATIC
     stack_setup.c
     client_setup.c
     fault_loop.c
+    dispatch.c
+    handlers_stubs.c
 )
 
 target_include_directories(sotOs-lucas PUBLIC

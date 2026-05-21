@@ -1,5 +1,6 @@
 #include "fault_loop.h"
 #include "state.h"
+#include "dispatch.h"
 
 #include <sel4/sel4.h>
 #include <stdio.h>
@@ -28,9 +29,12 @@ void lucas_fault_loop(lucas_state_t *st) {
                (unsigned long)regs.rsi,
                (unsigned long)regs.rdx);
 
-        /* TODO Task 13+: dispatch on rax to a syscall handler.
-         * For now, return -ENOSYS and advance RIP past the syscall instr (2 bytes). */
-        regs.rax = (uint64_t)(-38);   /* -ENOSYS */
+        unsigned int sysno = (unsigned int)regs.rax;
+        lucas_handler_fn handler = lucas_dispatch(sysno);
+        int64_t ret = handler(st,
+                               regs.rdi, regs.rsi, regs.rdx,
+                               regs.r10, regs.r8,  regs.r9);
+        regs.rax = (uint64_t)ret;
         regs.rip += 2;
         err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
                                        sizeof(regs)/sizeof(seL4_Word), &regs);
