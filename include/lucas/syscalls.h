@@ -41,5 +41,6 @@
 #define LX_SYS_clock_gettime 228
 #define LX_SYS_exit_group    231
 #define LX_SYS_newfstatat    262
+#define LX_SYS_getdents64    217
 
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

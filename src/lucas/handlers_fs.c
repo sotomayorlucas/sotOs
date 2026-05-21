@@ -300,3 +300,26 @@ int64_t lucas_sys_lseek(lucas_state_t *st, uint64_t fd, uint64_t offset,
     e->cursor = new_cursor;
     return new_cursor;
 }
+
+int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr,
+                              uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a3; (void)_a4; (void)_a5;
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
+    if (!e->mount || !e->mount->ops->getdents) return -(int64_t)LX_EBADF;
+
+    /* Allocate a local bounded buffer · 2 KiB is enough for most dir
+     * snapshots; client may need multiple syscalls if the dir is huge. */
+    static uint8_t local[2048];
+    size_t local_count = count < sizeof(local) ? count : sizeof(local);
+
+    int64_t got = e->mount->ops->getdents(e->mount->backend_state,
+                                           e->handle, local,
+                                           local_count, &e->cursor);
+    if (got < 0) return got;
+    if (got == 0) return 0;
+
+    if (lucas_copy_to_client(st, dirp_vaddr, local, (size_t)got))
+        return -(int64_t)LX_EFAULT;
+    return got;
+}
