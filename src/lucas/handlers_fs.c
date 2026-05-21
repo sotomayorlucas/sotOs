@@ -323,3 +323,38 @@ int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr
         return -(int64_t)LX_EFAULT;
     return got;
 }
+
+int64_t lucas_sys_access(lucas_state_t *st, uint64_t path_vaddr,
+                         uint64_t mode, uint64_t _a2, uint64_t _a3,
+                         uint64_t _a4, uint64_t _a5) {
+    (void)mode; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    char path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
+        return -(int64_t)LX_EFAULT;
+    const char *suffix;
+    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+    if (!m || !m->ops->stat) return -(int64_t)2;
+    struct lx_stat sb;
+    int rc = m->ops->stat(m->backend_state, suffix, &sb);
+    if (rc < 0) return (int64_t)rc;
+    return 0;
+}
+
+int64_t lucas_sys_readlink(lucas_state_t *st, uint64_t path_vaddr,
+                           uint64_t buf_vaddr, uint64_t size,
+                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a3; (void)_a4; (void)_a5;
+    char path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
+        return -(int64_t)LX_EFAULT;
+    const char *suffix;
+    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+    if (!m || !m->ops->readlink) return -(int64_t)22;
+    char local[256];
+    int got = m->ops->readlink(m->backend_state, suffix, local,
+                                (size < sizeof(local) ? size : sizeof(local)));
+    if (got < 0) return (int64_t)got;
+    if (lucas_copy_to_client(st, buf_vaddr, local, (size_t)got))
+        return -(int64_t)LX_EFAULT;
+    return got;
+}
