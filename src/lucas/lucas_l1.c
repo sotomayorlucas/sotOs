@@ -13,6 +13,7 @@
 #include "elf_loader.h"
 #include "stack_setup.h"
 #include "client_setup.h"
+#include "fault_loop.h"
 
 #include <sel4utils/vspace.h>
 #include <vka/object.h>
@@ -108,16 +109,7 @@ int lucas_run_l1(simple_t *simple,
         return -1;
     }
 
-    printf("[lucas] fault loop entering (no handlers yet · L1 task 11+)\n");
-    while (1) {
-        seL4_Word badge;
-        seL4_MessageInfo_t info = seL4_Recv(st.fault_ep, &badge);
-        printf("[lucas] fault received · label=%lu length=%lu\n",
-               (unsigned long)seL4_MessageInfo_get_label(info),
-               (unsigned long)seL4_MessageInfo_get_length(info));
-        /* For now, just reply with no changes; client will keep faulting
-         * on the same instruction. Task 11+ implements real handling. */
-        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
-    }
-    /* Unreachable */
+    lucas_fault_loop(&st);
+    printf("[lucas] L1 demo complete · final state code=%d\n", st.exit_code);
+    return st.exit_code;
 }

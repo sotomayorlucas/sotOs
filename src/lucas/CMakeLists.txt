@@ -4,6 +4,7 @@ add_library(sotOs-lucas STATIC
     elf_segments.c
     stack_setup.c
     client_setup.c
+    fault_loop.c
 )
 
 target_include_directories(sotOs-lucas PUBLIC
