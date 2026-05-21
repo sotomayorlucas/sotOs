@@ -40,5 +40,6 @@
 #define LX_SYS_set_tid_address 218
 #define LX_SYS_clock_gettime 228
 #define LX_SYS_exit_group    231
+#define LX_SYS_newfstatat    262
 
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

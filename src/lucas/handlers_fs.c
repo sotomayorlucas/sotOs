@@ -208,6 +208,80 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     return (int64_t)rc;
 }
 
+/* Copy `size` bytes from local `src_buf` into the client's vspace at
+ * client_vaddr.  Returns 0 on success, -1 on EFAULT.  Walks page-by-page. */
+int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                         const void *src_buf, size_t size) {
+    const uint8_t *src = src_buf;
+    size_t copied = 0;
+    while (copied < size) {
+        uintptr_t addr = client_vaddr + copied;
+        uintptr_t page_base = addr & ~0xFFFUL;
+        size_t off = (size_t)(addr - page_base);
+        size_t in_page = 4096 - off;
+        if (in_page > size - copied) in_page = size - copied;
+        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        if (!frame) return -1;
+        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
+                                             frame, seL4_PageBits);
+        if (!local) return -1;
+        memcpy((uint8_t *)local + off, src + copied, in_page);
+        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        copied += in_page;
+    }
+    return 0;
+}
+
+int64_t lucas_sys_stat(lucas_state_t *st, uint64_t path_vaddr,
+                       uint64_t out_statbuf, uint64_t _a2, uint64_t _a3,
+                       uint64_t _a4, uint64_t _a5) {
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    char path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
+        return -(int64_t)LX_EFAULT;
+
+    const char *suffix;
+    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+    if (!m || !m->ops->stat) return -(int64_t)2;  /* -ENOENT */
+
+    struct lx_stat sb;
+    int rc = m->ops->stat(m->backend_state, suffix, &sb);
+    if (rc < 0) return (int64_t)rc;
+
+    return lucas_copy_to_client(st, out_statbuf, &sb, sizeof(sb))
+            ? -(int64_t)LX_EFAULT : 0;
+}
+
+int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
+                        uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
+    struct lx_stat sb;
+    memset(&sb, 0, sizeof(sb));
+    if (e->is_std) {
+        sb.st_mode = LX_S_IFCHR | 0666;
+        sb.st_rdev = 0x500 + fd;
+        sb.st_blksize = 4096;
+        sb.st_nlink = 1;
+    } else if (e->mount && e->mount->ops->fstat) {
+        int rc = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
+        if (rc < 0) return (int64_t)rc;
+    } else {
+        return -(int64_t)LX_EBADF;
+    }
+    return lucas_copy_to_client(st, out_statbuf, &sb, sizeof(sb))
+            ? -(int64_t)LX_EFAULT : 0;
+}
+
+/* newfstatat(dirfd, path, statbuf, flags) · L2 ignores dirfd and flags. */
+int64_t lucas_sys_newfstatat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
+                              uint64_t statbuf, uint64_t flags,
+                              uint64_t _a4, uint64_t _a5) {
+    (void)dirfd; (void)flags; (void)_a4; (void)_a5;
+    return lucas_sys_stat(st, path_vaddr, statbuf, 0, 0, 0, 0);
+}
+
 int64_t lucas_sys_lseek(lucas_state_t *st, uint64_t fd, uint64_t offset,
                         uint64_t whence, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;

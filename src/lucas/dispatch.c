@@ -18,6 +18,9 @@ int64_t lucas_sys_sched_yield (lucas_state_t *, uint64_t, uint64_t, uint64_t, ui
 int64_t lucas_sys_open        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_close       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_lseek       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_stat        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fstat       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_newfstatat  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it. */
 static int64_t sys_enosys(lucas_state_t *st,
@@ -34,6 +37,9 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_open:         return lucas_sys_open;
         case LX_SYS_close:        return lucas_sys_close;
         case LX_SYS_lseek:        return lucas_sys_lseek;
+        case LX_SYS_stat:         return lucas_sys_stat;
+        case LX_SYS_fstat:        return lucas_sys_fstat;
+        case LX_SYS_newfstatat:   return lucas_sys_newfstatat;
         case LX_SYS_mmap:         return lucas_sys_mmap;
         case LX_SYS_brk:          return lucas_sys_brk;
         case LX_SYS_sched_yield:  return lucas_sys_sched_yield;
