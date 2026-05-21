@@ -196,3 +196,52 @@ int64_t lucas_sys_set_tid_address(lucas_state_t *st, uint64_t tidptr,
     if (st->fake_pid == 0) st->fake_pid = 1;
     return (int64_t)st->fake_pid;
 }
+
+struct lx_rlimit { uint64_t rlim_cur, rlim_max; };
+struct lx_sysinfo {
+    int64_t  uptime;
+    uint64_t loads[3];
+    uint64_t totalram, freeram, sharedram, bufferram;
+    uint64_t totalswap, freeswap;
+    uint16_t procs;
+    char     pad0[6];
+    uint64_t totalhigh, freehigh;
+    uint32_t mem_unit;
+    char     pad1[4];
+};
+
+int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
+                             uint64_t new_lim, uint64_t old_lim,
+                             uint64_t _a4, uint64_t _a5) {
+    (void)pid; (void)new_lim; (void)_a4; (void)_a5;
+    if (!old_lim) return 0;
+    struct lx_rlimit r = { ~0UL, ~0UL };
+    switch (resource) {
+        case 0: r.rlim_cur = 0; break;                                  /* RLIMIT_CPU */
+        case 3: r.rlim_cur = 8 * 1024 * 1024; break;                    /* RLIMIT_STACK */
+        case 4: r.rlim_cur = 0; break;                                   /* RLIMIT_CORE */
+        case 7: r.rlim_cur = 1024; r.rlim_max = 4096; break;            /* RLIMIT_NOFILE */
+        default: break;
+    }
+    return lucas_copy_to_client(st, old_lim, &r, sizeof(r))
+            ? -(int64_t)LX_EFAULT : 0;
+}
+
+int64_t lucas_sys_getrlimit(lucas_state_t *st, uint64_t resource, uint64_t rlim,
+                             uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    return lucas_sys_prlimit64(st, 0, resource, 0, rlim, _a4, _a5);
+}
+
+int64_t lucas_sys_sysinfo(lucas_state_t *st, uint64_t info_vaddr,
+                           uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                           uint64_t _a4, uint64_t _a5) {
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    struct lx_sysinfo si = { 0 };
+    si.uptime    = 3600;
+    si.totalram  = 2ULL * 1024 * 1024 * 1024;
+    si.freeram   = 1ULL * 1024 * 1024 * 1024;
+    si.procs     = 16;
+    si.mem_unit  = 1;
+    return lucas_copy_to_client(st, info_vaddr, &si, sizeof(si))
+            ? -(int64_t)LX_EFAULT : 0;
+}

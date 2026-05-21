@@ -32,6 +32,8 @@
 #define LX_SYS_fcntl         72
 #define LX_SYS_getcwd        79
 #define LX_SYS_readlink      89
+#define LX_SYS_getrlimit     97
+#define LX_SYS_sysinfo       99
 #define LX_SYS_gettimeofday  96
 #define LX_SYS_getuid        102
 #define LX_SYS_getgid        104
@@ -44,5 +46,6 @@
 #define LX_SYS_exit_group    231
 #define LX_SYS_newfstatat    262
 #define LX_SYS_getdents64    217
+#define LX_SYS_prlimit64     302
 
 #endif /* SOTOS_LUCAS_SYSCALLS_H */
