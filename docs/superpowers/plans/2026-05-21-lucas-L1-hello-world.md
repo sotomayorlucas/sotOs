@@ -4,7 +4,9 @@
 
 **Goal:** Run a static Linux x86_64 ELF binary on sotOs and have it print "hello world\n" to the serial console via the Linux `write(1, ...)` syscall, then exit cleanly via `exit_group(0)`.
 
-**Architecture:** A new sotOs-native binary `sotOs-lucas` does two jobs sequentially: (1) loader — parse the embedded Linux ELF, allocate a fresh client TCB+vspace, map the PT_LOAD segments, set up the initial stack; (2) companion — bind a fault endpoint to the client, resume it, then loop receiving faults and emulating Linux syscalls. For L1 the launcher and companion roles live in one binary; the spec's `lucas-orchestrator` is an L3 concept.
+**Architecture:** `src/lucas/` is a **static library** (sotOs-lucas) linked into the rootserver. Root, after spawning the STO server, calls `lucas_run_l1(&env, "hello-linux.bin")` and that function does two jobs sequentially: (1) loader — parse the Linux ELF (found in root's existing CPIO archive), allocate a fresh client TCB+vspace using root's vka/vspace/simple, map the PT_LOAD segments, set up the initial stack; (2) companion — bind a fault endpoint to the client, resume it, then loop receiving faults and emulating Linux syscalls. For L1 the launcher and companion run inside the root task's address space; the spec's `lucas-orchestrator` and the per-process companion split are L3 concepts.
+
+**Why the in-root design** (revision after T3's first attempt revealed the issue): `sotos_spawn_child` (existing code) creates a spawned child with its own CSpace/vspace but does NOT delegate untyped caps. Children of the existing pattern (`sotOs-sto`, tests, benches) only do `seL4_Recv/Call` on one endpoint and never allocate anything new. LUCAS is the first child that needs to allocate frames/TCBs/endpoints — without untyped delegation it can't. Rather than build a new cap-delegation mechanism in `sotos_spawn_child` (deferred to L3 when we have the orchestrator anyway), we sidestep by running LUCAS inline in root. The L3 refactor will extract LUCAS back into its own process with proper cap delegation.
 
 **Tech Stack:** C11, seL4 + libsel4 raw + sel4utils + vka + vspace + simple-default + libcpio (already in our `external/` from prior milestones). Linux x86_64 syscall ABI. Pre-built static asm ELF as test fixture. CMake + Ninja + just.
 
@@ -61,6 +63,19 @@ src/test/CMakeLists.txt           add_subdirectory(lucas_hello)        [Task 4]
 ```
 
 ---
+
+## Global revision note (after T3 first attempt revealed an architectural issue)
+
+The plan's original Task 3 was based on the assumption that LUCAS could be a regular spawned process with its own seL4 environment (vka/vspace/simple). That assumption was wrong: `sotos_spawn_child` does not delegate untyped caps to spawned children. Without untypeds, the companion cannot allocate frames/TCBs/endpoints.
+
+T3 has been rewritten. Throughout T4-T22:
+
+- The file `src/lucas/main.c` does NOT exist · references to it in later tasks mean `src/lucas/lucas_l1.c` instead.
+- The global `g_state` does NOT exist · references to it mean the local `lucas_state_t st` variable inside `lucas_run_l1()`.
+- The companion-owned `simple_t`/`vka_t`/`allocman`/`own_vspace` fields are now pointers borrowed from root's env (`st.simple`/`st.vka`/`st.parent_vspace`). Calls like `&st->vka` become `st->vka` (already a pointer). Calls like `&st->own_vspace` become `st->parent_vspace`.
+- There is no separate `lucas_archive.o` · the rootserver's `children_archive.o` carries the Linux ELF, and `root` invokes `lucas_run_l1(...)` with the ELF bytes already located via `cpio_get_file`.
+
+The seL4 calls and the syscall handlers themselves are unchanged structurally · only the ownership of the environment changes.
 
 ## Conventions for every task
 
@@ -370,164 +385,307 @@ client caps. No malloc."
 
 ---
 
-### Task 3: lucas main.c bootstrap + spawn from root
+### Task 3 (REVISED): Convert sotOs-lucas to a static library + add lucas_run_l1() entry, called from root
+
+**Architecture change from prior T3 attempt**: LUCAS no longer runs as a separately spawned process. It runs inline in root, sharing root's vka/vspace/simple. See the plan header for rationale.
 
 **Files:**
-- Modify: `src/lucas/main.c`
-- Modify: `src/lucas/CMakeLists.txt`
-- Modify: `src/root/main.c`
-- Modify: `src/root/CMakeLists.txt`
+- Modify: `src/lucas/CMakeLists.txt` (add_executable → add_library STATIC)
+- Replace: `src/lucas/main.c` → delete it, replace with `src/lucas/lucas_l1.c`
+- Create: `src/lucas/lucas_l1.h` (public API)
+- Modify: `src/lucas/state.h` (state struct now borrows root's env rather than owning one)
+- Modify: `src/root/CMakeLists.txt` (link sotOs-lucas; remove from CHILD_BINS)
+- Modify: `src/root/main.c` (call lucas_run_l1 after server spawn)
 
-- [ ] **Step 1: Replace `src/lucas/main.c` with bootstrap skeleton**
+- [ ] **Step 1: Convert `src/lucas/CMakeLists.txt` to a static library**
+
+Replace the entire file:
+
+```cmake
+add_library(sotOs-lucas STATIC
+    lucas_l1.c
+)
+
+target_include_directories(sotOs-lucas PUBLIC
+    ${CMAKE_SOURCE_DIR}/include
+    .
+)
+
+target_link_libraries(sotOs-lucas
+    sel4
+    muslc
+    sel4muslcsys
+    sel4platsupport
+    sel4simple
+    sel4allocman
+    sel4vka
+    sel4utils
+    sel4debug
+    utils
+    cpio
+)
+```
+
+- [ ] **Step 2: Delete `src/lucas/main.c`**
+
+```bash
+rm /home/lkz/sotOs/src/lucas/main.c
+```
+
+The library has no entry point; root calls into it via `lucas_run_l1()`.
+
+- [ ] **Step 3: Update `src/lucas/state.h`** — state borrows root's environment
+
+The companion no longer owns a vka/vspace/simple/allocman. It receives pointers to root's. Replace the full content of `src/lucas/state.h` with:
 
 ```c
 /*
- * sotOs · LUCAS L1 entry point.
+ * sotOs · LUCAS L1 state.
  *
- * For L1 this binary is both "launcher" (creates the client TCB and
- * loads its ELF) and "companion" (handles the client's syscalls via
- * fault endpoint). L2+ splits these into orchestrator + per-client
- * companions.
+ * One instance per Linux client. Holds caps to the client (TCB / vspace /
+ * fault EP) and Linux process state. For L1, the seL4 environment (vka,
+ * vspace, simple) is borrowed from the root task; the L3 refactor that
+ * extracts LUCAS into its own process will let it own its environment.
  *
- * Phase 1: bootstrap our own sel4 environment (allocator, vspace, simple).
- * Phase 2: load the embedded hello-linux ELF (Tasks 6-10).
- * Phase 3: configure the client TCB + fault EP, resume (Task 10-11).
- * Phase 4: fault loop until client exits (Tasks 11-22).
+ * No malloc · all bounded (LUCAS_MAX_FDS, etc).
  */
 
-#include "state.h"
+#ifndef SOTOS_LUCAS_STATE_H
+#define SOTOS_LUCAS_STATE_H
 
-#include <sel4platsupport/bootinfo.h>
-#include <simple-default/simple-default.h>
-#include <allocman/bootstrap.h>
-#include <allocman/vka.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <sel4/sel4.h>
+#include <vka/vka.h>
+#include <vspace/vspace.h>
+#include <simple/simple.h>
 #include <sel4utils/vspace.h>
-#include <stdio.h>
-#include <stdlib.h>
 
-#define ALLOCATOR_STATIC_POOL_SIZE (4 * 1024 * 1024)  /* 4 MiB pool */
-static char allocator_mem_pool[ALLOCATOR_STATIC_POOL_SIZE];
+#define LUCAS_MAX_FDS         16
+#define LUCAS_PATH_MAX        256
+#define LUCAS_INITIAL_STACK   (64 * 1024)
+#define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
 
-static lucas_state_t g_state;
+typedef struct lucas_state {
+    /* Borrowed from root's environment · NOT freed by lucas. */
+    simple_t   *simple;
+    vka_t      *vka;
+    vspace_t   *parent_vspace;   /* root's vspace · used for copy ops */
 
-static int bootstrap_self(lucas_state_t *st) {
-    st->boot_info = platsupport_get_bootinfo();
-    if (!st->boot_info) {
-        printf("[lucas] platsupport_get_bootinfo failed\n");
-        return -1;
-    }
+    /* Client-specific caps and address space (owned by lucas). */
+    seL4_CPtr   client_tcb;
+    seL4_CPtr   client_vspace;
+    seL4_CPtr   client_cnode;
+    seL4_CPtr   fault_ep;
+    seL4_CPtr   client_ipc_buffer_frame;
+    vspace_t    client_vspace_abs;
+    sel4utils_alloc_data_t client_vspace_data;
 
-    simple_default_init_bootinfo(&st->simple, st->boot_info);
+    /* Linux process state */
+    uintptr_t   entry_point;
+    uintptr_t   stack_top;
+    uintptr_t   brk_base;
+    uintptr_t   brk_top;
+    uintptr_t   mmap_high_water;
+    int         fd_table[LUCAS_MAX_FDS];
 
-    st->allocman = bootstrap_use_current_simple(
-        &st->simple,
-        ALLOCATOR_STATIC_POOL_SIZE,
-        allocator_mem_pool);
-    if (!st->allocman) {
-        printf("[lucas] allocator bootstrap failed\n");
-        return -1;
-    }
+    int         fake_pid;
+    int         exited;
+    int         exit_code;
+} lucas_state_t;
 
-    allocman_make_vka(&st->vka, st->allocman);
-
-    int err = sel4utils_bootstrap_vspace_with_bootinfo_leaky(
-        &st->own_vspace, &st->own_vspace_data,
-        simple_get_pd(&st->simple),
-        &st->vka, st->boot_info);
-    if (err) {
-        printf("[lucas] vspace bootstrap failed (err=%d)\n", err);
-        return -1;
-    }
-
-    printf("[lucas] companion alive, environment ready\n");
-    return 0;
-}
-
-int main(int argc, char *argv[]) {
-    (void)argc; (void)argv;
-
-    printf("\n[lucas] L1 starting\n");
-    if (bootstrap_self(&g_state) != 0) {
-        printf("[lucas] bootstrap failed, halting\n");
-        while (1) seL4_Yield();
-    }
-
-    /* TODO Tasks 6-22 · ELF load, client setup, fault loop. */
-    printf("[lucas] waiting (no client loaded yet · L1 in progress)\n");
-    while (1) seL4_Yield();
-    return 0;
-}
+#endif /* SOTOS_LUCAS_STATE_H */
 ```
 
-- [ ] **Step 2: Update `src/lucas/CMakeLists.txt` with state.h dependency note**
-
-(No change needed yet — main.c already includes state.h via relative path.)
-
-- [ ] **Step 3: Modify `src/root/main.c` to spawn sotOs-lucas**
-
-Open `src/root/main.c`. After the spawn of `sotOs-sto_cap_revoke` (look for the `revoke_ep` block) and BEFORE the comment block about sto_conflict/sto_attacker, insert:
+- [ ] **Step 4: Create `src/lucas/lucas_l1.h`** — public entry API
 
 ```c
-    seL4_CPtr lucas_ep = sotos_spawn_child(&env, "sotOs-lucas",
-                                            "lucas-l1",
-                                            server_ep /* reuse */,
-                                            0xCA51);
-    if (lucas_ep == 0) {
-        printf("[root] could not spawn sotOs-lucas · continuing\n");
+/*
+ * sotOs · LUCAS L1 public API.
+ *
+ * For L1: a single entry point `lucas_run_l1()` called by root after
+ * server spawning. It loads the named Linux ELF from root's CPIO archive,
+ * creates a client process, and runs the syscall fault loop until the
+ * client exits. Returns the client's exit code.
+ */
+
+#ifndef SOTOS_LUCAS_L1_H
+#define SOTOS_LUCAS_L1_H
+
+#include <sel4/sel4.h>
+#include <vka/vka.h>
+#include <vspace/vspace.h>
+#include <simple/simple.h>
+
+/* Run one Linux ELF to completion under LUCAS.
+ *
+ * Inputs:
+ *   simple, vka, parent_vspace · the host (root task) environment.
+ *   elf_bytes, elf_size        · pointer to the static Linux ELF in memory
+ *                                 (usually retrieved via cpio_get_file).
+ *
+ * Returns the client's exit_group code on normal termination, or -1 on
+ * setup failure.
+ *
+ * For L1 this is single-shot: one ELF, one client TCB, the function
+ * returns when exit_group is called.
+ */
+int lucas_run_l1(simple_t *simple,
+                  vka_t *vka,
+                  vspace_t *parent_vspace,
+                  const void *elf_bytes,
+                  unsigned long elf_size);
+
+#endif /* SOTOS_LUCAS_L1_H */
+```
+
+- [ ] **Step 5: Create `src/lucas/lucas_l1.c`** — entry skeleton
+
+```c
+/*
+ * sotOs · LUCAS L1 entry implementation.
+ *
+ * Phase 1: receive host env + ELF bytes from root.
+ * Phase 2: validate ELF, walk PT_LOAD segments (Task 6-7).
+ * Phase 3: allocate client vspace, map segments, set up stack (Task 8-9).
+ * Phase 4: allocate client TCB, fault EP, configure (Task 10).
+ * Phase 5: enter fault loop until client exits (Tasks 11-21).
+ */
+
+#include "lucas_l1.h"
+#include "state.h"
+
+#include <stdio.h>
+#include <string.h>
+
+int lucas_run_l1(simple_t *simple,
+                  vka_t *vka,
+                  vspace_t *parent_vspace,
+                  const void *elf_bytes,
+                  unsigned long elf_size) {
+    lucas_state_t st;
+    memset(&st, 0, sizeof(st));
+    st.simple        = simple;
+    st.vka           = vka;
+    st.parent_vspace = parent_vspace;
+
+    printf("[lucas] L1 starting · elf=%p size=%lu\n", elf_bytes, elf_size);
+    printf("[lucas] companion alive, environment borrowed from root\n");
+
+    /* TODO Tasks 6-21:
+     *   - validate ELF (Task 6)
+     *   - allocate client vspace (Task 8)
+     *   - map PT_LOAD segments (Task 8)
+     *   - set up stack (Task 9)
+     *   - configure client TCB + fault EP (Task 10)
+     *   - run fault loop (Tasks 11-19)
+     */
+    printf("[lucas] L1 stub returning · client loading deferred to Task 6+\n");
+    return 0;
+}
+```
+
+- [ ] **Step 6: Modify `src/root/CMakeLists.txt`** — link the library, drop the binary from CHILD_BINS
+
+Remove `"$<TARGET_FILE:sotOs-lucas>"` from `CHILD_BINS` and remove `sotOs-lucas` from `DEPENDS` of MakeCPIO. The library is linked into the rootserver, not packaged in the CPIO. Final CHILD_BINS should match the pre-T3-attempt state (the 9 existing children). Then add to `target_link_libraries(sotOs-root ...)`:
+
+```cmake
+target_link_libraries(sotOs-root
+    sel4
+    muslc
+    sel4muslcsys
+    sel4platsupport
+    sel4simple
+    sel4simple-default
+    sel4allocman
+    sel4vka
+    sel4utils
+    sel4debug
+    utils
+    sotOs-lucas
+)
+```
+
+(Add `sotOs-lucas` to the existing target_link_libraries list of sotOs-root. The other lines should remain unchanged.)
+
+- [ ] **Step 7: Modify `src/root/main.c`** — call lucas_run_l1 after server spawn
+
+Add at the top of `src/root/main.c`:
+
+```c
+#include "../lucas/lucas_l1.h"
+#include <cpio/cpio.h>
+```
+
+After the spawn of `sotOs-sto_cap_revoke` (the `revoke_ep` block), and BEFORE the existing comment about sto_conflict/sto_attacker, add:
+
+```c
+    /* L1: run LUCAS inline. Read the Linux ELF from the rootserver's
+     * embedded CPIO archive (already linked here as _cpio_archive). */
+    extern char _cpio_archive[];
+    extern char _cpio_archive_end[];
+    unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
+    unsigned long elf_size = 0;
+    const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
+                                           "hello-linux.bin", &elf_size);
+    if (elf_bytes != NULL) {
+        printf("[root] found hello-linux.bin in CPIO (%lu bytes) · invoking LUCAS\n",
+               elf_size);
+        int rc = lucas_run_l1(&env.simple, &env.vka, &env.vspace,
+                               elf_bytes, elf_size);
+        printf("[root] LUCAS returned %d\n", rc);
+    } else {
+        printf("[root] hello-linux.bin not in CPIO yet (added in Task 5)\n");
     }
 ```
 
-The badge `0xCA51` ("CASi-LUCAS") is the LUCAS companion's session badge to the STO server. L1 does not actually use STO yet, but we wire it up anyway for forward compat.
+Note: at this stage (T3 just done), `hello-linux.bin` is not yet in the CPIO — that's Task 5. So we expect the `else` branch to fire. T5 will make the `if` branch take over.
 
-- [ ] **Step 4: Modify `src/root/CMakeLists.txt` to include sotOs-lucas in CPIO**
-
-Open `src/root/CMakeLists.txt`. Update the `CHILD_BINS` list and the `DEPENDS` argument:
-
-```cmake
-set(CHILD_BINS
-    "$<TARGET_FILE:sotOs-sto>"
-    "$<TARGET_FILE:sotOs-sto_hello>"
-    "$<TARGET_FILE:sotOs-sto_conflict>"
-    "$<TARGET_FILE:sotOs-sto_attacker>"
-    "$<TARGET_FILE:sotOs-sto_cap_revoke>"
-    "$<TARGET_FILE:sotOs-bench_baseline>"
-    "$<TARGET_FILE:sotOs-bench_sto_ops>"
-    "$<TARGET_FILE:sotOs-bench_throughput>"
-    "$<TARGET_FILE:sotOs-bench_sweep_cost>"
-    "$<TARGET_FILE:sotOs-lucas>"
-)
-MakeCPIO(children_archive.o "${CHILD_BINS}"
-    DEPENDS sotOs-sto sotOs-sto_hello sotOs-sto_conflict sotOs-sto_attacker
-            sotOs-sto_cap_revoke
-            sotOs-bench_baseline sotOs-bench_sto_ops
-            sotOs-bench_throughput sotOs-bench_sweep_cost
-            sotOs-lucas)
-```
-
-- [ ] **Step 5: Build**
-
-Run: `just -d /home/lkz/sotOs --justfile /home/lkz/sotOs/justfile build`
-Expected: completes without errors. Look for `Linking C executable projects/sotOs/lucas/sotOs-lucas`.
-
-- [ ] **Step 6: QEMU smoke**
-
-Run the standard QEMU command (see Conventions).
-Expected output includes:
-```
-[root] spawned sotOs-lucas (badge=51793, ...)
-[lucas] L1 starting
-[lucas] companion alive, environment ready
-[lucas] waiting (no client loaded yet · L1 in progress)
-```
-
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Build**
 
 ```bash
-git -C /home/lkz/sotOs add -A && git -C /home/lkz/sotOs commit -m "feat(lucas): bootstrap companion + wire spawn from root
+just -d /home/lkz/sotOs --justfile /home/lkz/sotOs/justfile build
+```
 
-L1 task 3 · sotOs-lucas now spawns from root, initializes its own vka
-+ vspace + simple, logs alive. No ELF loaded yet (Task 6 onward).
-Badge 0xCA51 (CASi-LUCAS) reserved for the companion's STO session."
+Expected: completes without errors. Look for `Linking C static library projects/sotOs/lucas/libsotOs-lucas.a` and `Linking C executable projects/sotOs/root/sotOs-root` (now linking the static lib).
+
+- [ ] **Step 9: QEMU smoke**
+
+Standard QEMU command.
+
+Expected output includes:
+```
+[root] bootstrap OK · root task environment ready
+[root] spawned sotOs-sto (badge=4096, ...)
+[root] spawned sotOs-sto_hello (badge=40961, ...)
+[root] spawned sotOs-sto_cap_revoke (badge=40962, ...)
+[root] hello-linux.bin not in CPIO yet (added in Task 5)
+[hello] sto_test · OK
+[cap_revoke] sto_cap_revoke · OK · cap revoked on abort
+```
+
+(All existing test paths should keep working since lucas is no longer crowding the CPIO with its own binary or the untyped budget with a spawned process.)
+
+- [ ] **Step 10: Commit**
+
+```bash
+git -C /home/lkz/sotOs add -A && git -C /home/lkz/sotOs commit -m "refactor(lucas): convert to static library, call from root
+
+L1 task 3 (revised after the first attempt revealed that spawned-child
+processes do not receive untyped caps from root, so a separate lucas
+process cannot allocate the client's TCB/vspace/frames).
+
+Architecture change for L1:
+  - src/lucas/ is now a static library (libsotOs-lucas.a), not a binary.
+  - root links the library and calls lucas_run_l1(&env, elf_bytes, ...)
+    after spawning the STO server.
+  - lucas_run_l1 receives root's vka/vspace/simple as borrowed pointers.
+  - In L3 (orchestrator + per-client companions) we extract LUCAS back
+    into its own process with proper cap delegation; the lucas_run_l1
+    API stays the same shape.
+
+This commit only adds the library skeleton + plumbing.  Tasks 6-21
+fill in ELF loading, client TCB setup, and the fault loop."
 ```
 
 ---
@@ -706,7 +864,7 @@ so the LUCAS companion can load it from there."
 
 - [ ] **Step 1: Update CHILD_BINS to include the Linux fixture**
 
-In `src/root/CMakeLists.txt`, append `${LUCAS_HELLO_BIN}` to `CHILD_BINS`:
+In `src/root/CMakeLists.txt`, append `${LUCAS_HELLO_BIN}` to `CHILD_BINS`. Note: sotOs-lucas is NOT in this list (it's a static library linked into root, not a spawned process; see Task 3 revised).
 
 ```cmake
 set(CHILD_BINS
@@ -719,7 +877,6 @@ set(CHILD_BINS
     "$<TARGET_FILE:sotOs-bench_sto_ops>"
     "$<TARGET_FILE:sotOs-bench_throughput>"
     "$<TARGET_FILE:sotOs-bench_sweep_cost>"
-    "$<TARGET_FILE:sotOs-lucas>"
     "${LUCAS_HELLO_BIN}"
 )
 MakeCPIO(children_archive.o "${CHILD_BINS}"
@@ -727,7 +884,6 @@ MakeCPIO(children_archive.o "${CHILD_BINS}"
             sotOs-sto_cap_revoke
             sotOs-bench_baseline sotOs-bench_sto_ops
             sotOs-bench_throughput sotOs-bench_sweep_cost
-            sotOs-lucas
             "${LUCAS_HELLO_BIN}")
 ```
 
@@ -911,119 +1067,59 @@ add_executable(sotOs-lucas
 )
 ```
 
-- [ ] **Step 4: Use libcpio in main.c to locate hello-linux.bin and validate**
+- [ ] **Step 4: Wire validation into `lucas_run_l1` in `src/lucas/lucas_l1.c`**
 
-In `src/lucas/main.c`, add `#include <cpio/cpio.h>` and `#include "elf_loader.h"` at the top.
-
-After the bootstrap line (`printf("[lucas] companion alive, ...");`) and before the wait loop, insert:
+In `src/lucas/lucas_l1.c`, add `#include "elf_loader.h"` near the top. Then in `lucas_run_l1`, immediately after the initial `printf` and the state init, call the validator on the elf_bytes that root passed in:
 
 ```c
-    /* Locate hello-linux in the CPIO archive linked into our binary. */
-    extern char _cpio_archive[];
-    extern char _cpio_archive_end[];
-    unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
-
-    unsigned long file_size = 0;
-    const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
-                                           "hello-linux.bin", &file_size);
-    if (!elf_bytes) {
-        printf("[lucas] hello-linux.bin not found in CPIO\n");
-        while (1) seL4_Yield();
+    if (!lucas_elf_validate(elf_bytes, elf_size)) {
+        printf("[lucas] ELF validation failed · aborting client\n");
+        return -1;
     }
-    printf("[lucas] loading hello-linux.bin (%lu bytes)\n", file_size);
-
-    if (!lucas_elf_validate(elf_bytes, file_size)) {
-        printf("[lucas] ELF validation failed · halting\n");
-        while (1) seL4_Yield();
-    }
+    st.entry_point = lucas_elf_entry(elf_bytes);
 ```
 
-Note: the symbols `_cpio_archive` and `_cpio_archive_end` are provided by the CPIO .o file linked into sotOs-lucas. We need to add that to lucas's CMakeLists.
+The CPIO lookup itself was done in root (Task 3 revised), so lucas just operates on the bytes.
 
-- [ ] **Step 5: Add cpio archive linking to sotOs-lucas**
-
-This is tricky: each binary that needs to read the embedded CPIO must link in its own MakeCPIO archive. For L1, the simpler approach is to make sotOs-lucas link in the **same children_archive.o** that the rootserver links — that way lucas can read all the files in the CPIO too. But there's a circular dependency (lucas is *in* the CPIO).
-
-Alternative for L1: pass hello-linux.bin to lucas via argv. The launcher in root reads the CPIO, passes the buffer address+size as args.
-
-Cleaner alternative: build a separate small CPIO archive that only contains hello-linux.bin, link THAT into sotOs-lucas.
-
-Apply the third option. Update `src/lucas/CMakeLists.txt`:
+Update `src/lucas/CMakeLists.txt` source list to include elf_loader.c:
 
 ```cmake
-include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
-
-# A small CPIO archive containing only the Linux fixture(s) lucas needs
-# to load. Linked into sotOs-lucas via _lucas_cpio_archive symbol.
-MakeCPIO(lucas_archive.o "${LUCAS_HELLO_BIN}"
-    CPIO_SYMBOL _lucas_cpio_archive
-    DEPENDS "${LUCAS_HELLO_BIN}")
-
-add_executable(sotOs-lucas
-    main.c
+add_library(sotOs-lucas STATIC
+    lucas_l1.c
     elf_loader.c
-    lucas_archive.o
-)
-
-target_include_directories(sotOs-lucas PRIVATE
-    ${CMAKE_SOURCE_DIR}/include
-    .
-)
-
-target_link_libraries(sotOs-lucas
-    sel4
-    muslc
-    sel4muslcsys
-    sel4platsupport
-    sel4simple
-    sel4simple-default
-    sel4allocman
-    sel4vka
-    sel4utils
-    sel4debug
-    utils
-    cpio
 )
 ```
 
-And update main.c to use the new symbol names:
+- [ ] **Step 5: Build**
 
-```c
-    extern char _lucas_cpio_archive[];
-    extern char _lucas_cpio_archive_end[];
-    unsigned long cpio_size = (unsigned long)(_lucas_cpio_archive_end - _lucas_cpio_archive);
+Expected: build succeeds. The library now contains both lucas_l1.c and elf_loader.c.
 
-    unsigned long file_size = 0;
-    const void *elf_bytes = cpio_get_file(_lucas_cpio_archive, cpio_size,
-                                           "hello-linux.bin", &file_size);
+- [ ] **Step 6: QEMU smoke**
+
+Expected serial output (after Task 5 added hello-linux.bin to the CPIO):
 ```
-
-- [ ] **Step 6: Build**
-
-Expected build output: the new step `Generate CPIO archive lucas_archive.o` runs. sotOs-lucas links cleanly.
-
-- [ ] **Step 7: QEMU smoke**
-
-Expected serial output includes:
-```
-[lucas] loading hello-linux.bin (4760 bytes)        # exact size varies
+[root] found hello-linux.bin in CPIO (4760 bytes) · invoking LUCAS
+[lucas] L1 starting · elf=... size=4760
+[lucas] companion alive, environment borrowed from root
 [lucas] elf: valid 64-bit x86_64 EXEC, entry=0x401000, phnum=3
-[lucas] waiting (no client loaded yet · L1 in progress)
+[root] LUCAS returned 0
 ```
 
-- [ ] **Step 8: Commit**
+(Exact size and entry depend on the actual binary.)
+
+- [ ] **Step 7: Commit**
 
 ```bash
-git -C /home/lkz/sotOs add -A && git -C /home/lkz/sotOs commit -m "feat(lucas): ELF header validation + load via embedded CPIO
+git -C /home/lkz/sotOs add -A && git -C /home/lkz/sotOs commit -m "feat(lucas): ELF header validation in lucas_run_l1
 
 elf_loader.c/.h: parses Elf64 header, validates 64-bit LSB x86_64,
 EXEC or static DYN, no PT_INTERP. Logs entry point and phnum.
 
-A small dedicated CPIO archive (lucas_archive.o, symbol
-_lucas_cpio_archive) is linked into sotOs-lucas containing only the
-Linux fixtures it needs to load (currently just hello-linux.bin).
+Wired into lucas_run_l1 · the CPIO lookup is already done by root,
+which passes the ELF bytes to LUCAS as a parameter.
 
-QEMU smoke confirms: lucas finds the binary in its CPIO and validates."
+QEMU smoke confirms: root finds the binary, hands it to LUCAS, and
+LUCAS validates the header before proceeding."
 ```
 
 ---
