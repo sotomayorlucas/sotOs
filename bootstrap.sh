@@ -59,11 +59,12 @@ clone_if_missing() {
     fi
 }
 
-clone_if_missing "https://github.com/seL4/seL4"        "$EXT_DIR/kernel"
-clone_if_missing "https://github.com/seL4/seL4_libs"   "$EXT_DIR/seL4_libs"
-clone_if_missing "https://github.com/seL4/util_libs"   "$EXT_DIR/util_libs"
-clone_if_missing "https://github.com/seL4/musllibc"    "$EXT_DIR/musllibc"
-clone_if_missing "https://github.com/seL4/seL4_tools"  "$EXT_DIR/seL4_tools"
+clone_if_missing "https://github.com/seL4/seL4"         "$EXT_DIR/kernel"
+clone_if_missing "https://github.com/seL4/seL4_libs"    "$EXT_DIR/seL4_libs"
+clone_if_missing "https://github.com/seL4/util_libs"    "$EXT_DIR/util_libs"
+clone_if_missing "https://github.com/seL4/musllibc"     "$EXT_DIR/musllibc"
+clone_if_missing "https://github.com/seL4/seL4_tools"   "$EXT_DIR/seL4_tools"
+clone_if_missing "https://github.com/seL4/sel4runtime"  "$EXT_DIR/sel4runtime"
 
 # --- 5. Python dependencies para el build de seL4 ---
 # `future` no está empaquetado en Fedora 44 como rpm; sel4-deps lo trae
@@ -94,6 +95,7 @@ ln -snf ../external/seL4_tools/cmake-tool         tools/cmake-tool
 ln -snf ../external/musllibc                      projects/musllibc
 ln -snf ../external/util_libs                     projects/util_libs
 ln -snf ../external/seL4_libs                     projects/seL4_libs
+ln -snf ../external/sel4runtime                   projects/sel4runtime
 ln -snf ../src                                    projects/sotOs
 
 log "Bootstrap completo."
