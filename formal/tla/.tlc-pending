@@ -1,7 +1,0 @@
-# TLC not installed on this host. To verify STO.tla:
-#
-#   sudo dnf install -y tlaplus     # or download tla2tools.jar manually
-#   just verify
-#
-# Expected: no invariant violations of TypeOK / OnlyOwnerMutates / NoLostUpdate
-# under Clients={c1,c2}, Objects={o1,o2}, MaxTx=3.

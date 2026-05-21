@@ -36,10 +36,15 @@ run:
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-image-x86_64-pc99
 
-# Run TLA+ model checker on STO spec.
+# Run TLA+ model checker on STO spec. -deadlock disables terminal-state
+# detection: our spec has finite MaxTx so committing all txs is a natural
+# end-of-trace, not a bug.
 verify:
     @test -f formal/tla/STO.tla || (echo "Missing STO.tla"; exit 1)
-    cd formal/tla && tlc STO.tla -config STO.cfg
+    @command -v java >/dev/null || (echo "java not installed"; exit 1)
+    @test -f ~/.local/share/tla2tools.jar || \
+        (echo "Download tla2tools.jar to ~/.local/share/ from https://github.com/tlaplus/tlaplus/releases"; exit 1)
+    cd formal/tla && java -jar ~/.local/share/tla2tools.jar -deadlock -config STO.cfg STO.tla
 
 # Clean build artifacts (does not touch external/).
 clean:
