@@ -17,8 +17,6 @@
         return -(int64_t)LX_ENOSYS; \
     }
 
-STUB(sys_exit)
-STUB(sys_exit_group)
 STUB(sys_brk)
 STUB(sys_mmap)
 STUB(sys_arch_prctl)

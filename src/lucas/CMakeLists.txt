@@ -8,6 +8,7 @@ add_library(sotOs-lucas STATIC
     dispatch.c
     handlers_stubs.c
     handlers_fs.c
+    handlers_proc.c
 )
 
 target_include_directories(sotOs-lucas PUBLIC
