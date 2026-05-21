@@ -19,7 +19,6 @@
 
 STUB(sys_brk)
 STUB(sys_mmap)
-STUB(sys_arch_prctl)
 STUB(sys_uname)
 STUB(sys_getpid)
 STUB(sys_sched_yield)
