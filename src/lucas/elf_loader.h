@@ -1,0 +1,65 @@
+/*
+ * sotOs · LUCAS L1 · static x86_64 ELF loader.
+ *
+ * No dynamic linker. No interpreter. No relocations.
+ * Validates the header and exposes PT_LOAD iteration.
+ */
+
+#ifndef SOTOS_LUCAS_ELF_LOADER_H
+#define SOTOS_LUCAS_ELF_LOADER_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+/* Subset of Elf64_Ehdr; matches the on-disk layout exactly. */
+typedef struct __attribute__((packed)) {
+    uint8_t   e_ident[16];
+    uint16_t  e_type;
+    uint16_t  e_machine;
+    uint32_t  e_version;
+    uint64_t  e_entry;
+    uint64_t  e_phoff;
+    uint64_t  e_shoff;
+    uint32_t  e_flags;
+    uint16_t  e_ehsize;
+    uint16_t  e_phentsize;
+    uint16_t  e_phnum;
+    uint16_t  e_shentsize;
+    uint16_t  e_shnum;
+    uint16_t  e_shstrndx;
+} lucas_elf64_ehdr_t;
+
+/* Subset of Elf64_Phdr. */
+typedef struct __attribute__((packed)) {
+    uint32_t  p_type;
+    uint32_t  p_flags;
+    uint64_t  p_offset;
+    uint64_t  p_vaddr;
+    uint64_t  p_paddr;
+    uint64_t  p_filesz;
+    uint64_t  p_memsz;
+    uint64_t  p_align;
+} lucas_elf64_phdr_t;
+
+#define LUCAS_PT_NULL    0
+#define LUCAS_PT_LOAD    1
+#define LUCAS_PT_INTERP  3
+
+#define LUCAS_PF_X       0x1
+#define LUCAS_PF_W       0x2
+#define LUCAS_PF_R       0x4
+
+#define LUCAS_ET_EXEC    2
+#define LUCAS_ET_DYN     3
+
+#define LUCAS_EM_X86_64  62
+
+/* Validate the file is a static x86_64 ELF we can load.
+ * Returns true on OK, false with a printf-logged reason on failure. */
+bool lucas_elf_validate(const void *elf_bytes, size_t size);
+
+/* Get the entry point virtual address from a validated ELF. */
+uint64_t lucas_elf_entry(const void *elf_bytes);
+
+#endif /* SOTOS_LUCAS_ELF_LOADER_H */

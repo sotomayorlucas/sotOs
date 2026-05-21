@@ -10,6 +10,7 @@
 
 #include "lucas_l1.h"
 #include "state.h"
+#include "elf_loader.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -29,14 +30,19 @@ int lucas_run_l1(simple_t *simple,
     printf("[lucas] L1 starting · elf=%p size=%lu · environment borrowed from root\n",
            elf_bytes, elf_size);
 
-    /* TODO Tasks 6-21:
-     *   - validate ELF (Task 6)
+    if (!lucas_elf_validate(elf_bytes, elf_size)) {
+        printf("[lucas] ELF validation failed · aborting client\n");
+        return -1;
+    }
+    st.entry_point = lucas_elf_entry(elf_bytes);
+
+    /* TODO Tasks 7-21:
      *   - allocate client vspace (Task 8)
      *   - map PT_LOAD segments (Task 8)
      *   - set up stack (Task 9)
      *   - configure client TCB + fault EP (Task 10)
      *   - run fault loop (Tasks 11-19)
      */
-    printf("[lucas] L1 stub returning · client loading deferred to Task 6+\n");
+    printf("[lucas] L1 stub returning · client loading deferred to Task 7+\n");
     return 0;
 }

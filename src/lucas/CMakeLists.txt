@@ -1,5 +1,6 @@
 add_library(sotOs-lucas STATIC
     lucas_l1.c
+    elf_loader.c
 )
 
 target_include_directories(sotOs-lucas PUBLIC
