@@ -15,18 +15,19 @@
 #include <string.h>
 
 int lucas_run_l1(simple_t *simple,
-                  vka_t *vka,
-                  vspace_t *parent_vspace,
-                  const void *elf_bytes,
-                  unsigned long elf_size) {
+                 vka_t *vka,
+                 vspace_t *parent_vspace,
+                 const void *elf_bytes,
+                 unsigned long elf_size)
+{
     lucas_state_t st;
     memset(&st, 0, sizeof(st));
     st.simple        = simple;
     st.vka           = vka;
     st.parent_vspace = parent_vspace;
 
-    printf("[lucas] L1 starting · elf=%p size=%lu\n", elf_bytes, elf_size);
-    printf("[lucas] companion alive, environment borrowed from root\n");
+    printf("[lucas] L1 starting · elf=%p size=%lu · environment borrowed from root\n",
+           elf_bytes, elf_size);
 
     /* TODO Tasks 6-21:
      *   - validate ELF (Task 6)

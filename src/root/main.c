@@ -26,6 +26,9 @@
 
 static sotos_env_t env;
 
+extern char _cpio_archive[];
+extern char _cpio_archive_end[];
+
 int main(void)
 {
     printf("\n=================================\n");
@@ -68,8 +71,6 @@ int main(void)
 
     /* L1: run LUCAS inline. Read the Linux ELF from the rootserver's
      * embedded CPIO archive (already linked here as _cpio_archive). */
-    extern char _cpio_archive[];
-    extern char _cpio_archive_end[];
     unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
     unsigned long elf_size = 0;
     const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,

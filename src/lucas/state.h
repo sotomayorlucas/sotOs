@@ -41,12 +41,12 @@ typedef struct lucas_state {
     sel4utils_alloc_data_t client_vspace_data;
 
     /* Linux process state */
-    uintptr_t   entry_point;
-    uintptr_t   stack_top;
+    uintptr_t   entry_point;        /* RIP at start */
+    uintptr_t   stack_top;          /* RSP at start */
     uintptr_t   brk_base;
     uintptr_t   brk_top;
     uintptr_t   mmap_high_water;
-    int         fd_table[LUCAS_MAX_FDS];
+    int         fd_table[LUCAS_MAX_FDS];   /* 0=closed; 1=stdout, 2=stderr (sentinels); <0=fake_fs entry */
 
     int         fake_pid;
     int         exited;
