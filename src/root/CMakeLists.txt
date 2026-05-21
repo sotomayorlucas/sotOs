@@ -13,6 +13,7 @@ set(CHILD_BINS
     "$<TARGET_FILE:sotOs-bench_sto_ops>"
     "$<TARGET_FILE:sotOs-bench_throughput>"
     "$<TARGET_FILE:sotOs-bench_sweep_cost>"
+    "$<TARGET_FILE:sotOs-lucas-orch>"
     "${LUCAS_HELLO_BIN}"
     "${LUCAS_BUSYBOX_BIN}"
 )
@@ -21,6 +22,7 @@ MakeCPIO(children_archive.o "${CHILD_BINS}"
             sotOs-sto_cap_revoke
             sotOs-bench_baseline sotOs-bench_sto_ops
             sotOs-bench_throughput sotOs-bench_sweep_cost
+            sotOs-lucas-orch
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_BUSYBOX_BIN}")
 

@@ -40,6 +40,17 @@ int main(void)
         return -1;
     }
 
+    /* L3a-T1: spawn the lucas-orchestrator placeholder before busybox.
+     * This validates that sotos_spawn_child can launch a new process that
+     * prints and suspends. T2 will wire its IPC loop. */
+    seL4_CPtr orch_ep = sotos_spawn_child(&env, "sotOs-lucas-orch",
+                                            "orch", 0, 0xC0FFEE);
+    if (orch_ep == 0) {
+        printf("[root] failed to spawn lucas-orchestrator · continuing degraded\n");
+    } else {
+        printf("[root] orchestrator EP=%lu\n", (unsigned long)orch_ep);
+    }
+
     /* L1: run LUCAS inline FIRST (before other children) to maximise the
      * remaining untyped / allocman-mspace budget.  The 3 STO children each
      * allocate page-tables, frames, TCBs, CNodes, etc. through the same

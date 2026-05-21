@@ -1,0 +1,16 @@
+add_executable(sotOs-lucas-orch main.c)
+
+target_include_directories(sotOs-lucas-orch PRIVATE
+    ${CMAKE_SOURCE_DIR}/include)
+
+target_link_libraries(sotOs-lucas-orch
+    sel4
+    muslc
+    sel4muslcsys
+    sel4platsupport
+    sel4simple
+    sel4allocman
+    sel4vka
+    sel4utils
+    sel4debug
+    utils)
