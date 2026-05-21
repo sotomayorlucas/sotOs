@@ -8,9 +8,11 @@ set(CHILD_BINS
     "$<TARGET_FILE:sotOs-sto_hello>"
     "$<TARGET_FILE:sotOs-sto_conflict>"
     "$<TARGET_FILE:sotOs-sto_attacker>"
+    "$<TARGET_FILE:sotOs-sto_cap_revoke>"
 )
 MakeCPIO(children_archive.o "${CHILD_BINS}"
-    DEPENDS sotOs-sto sotOs-sto_hello sotOs-sto_conflict sotOs-sto_attacker)
+    DEPENDS sotOs-sto sotOs-sto_hello sotOs-sto_conflict sotOs-sto_attacker
+            sotOs-sto_cap_revoke)
 
 add_executable(sotOs-root
     main.c

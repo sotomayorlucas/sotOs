@@ -19,7 +19,8 @@
 #include <sel4/sel4.h>
 
 #define BADGE_STO_SERVER  0x1000  /* the server's listen endpoint badge */
-#define BADGE_HELLO       0xA001  /* test client session badge */
+#define BADGE_HELLO       0xA001  /* sto_hello session badge */
+#define BADGE_CAP_REVOKE  0xA002  /* sto_cap_revoke session badge */
 
 static sotos_env_t env;
 
@@ -57,6 +58,19 @@ int main(void)
     if (hello_ep == 0) {
         printf("[root] could not spawn hello client · continuing\n");
     }
+
+    seL4_CPtr revoke_ep = sotos_spawn_child(&env, "sotOs-sto_cap_revoke",
+                                             "test-cap-revoke",
+                                             server_ep /* reuse */,
+                                             BADGE_CAP_REVOKE);
+    if (revoke_ep == 0) {
+        printf("[root] could not spawn cap_revoke client · continuing\n");
+    }
+
+    /* sotOs-sto_conflict and sotOs-sto_attacker are present in the CPIO
+     * but require TWO badged session caps each; the current spawner mints
+     * one per child. They halt at argc check until the spawner is extended
+     * to support multi-session children (deepen-3 wiring iteration). */
 
     printf("[root] entering wait loop\n");
     while (1) {

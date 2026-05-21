@@ -31,6 +31,10 @@ enum sto_op {
     STO_OP_STAGE    = 3,
     STO_OP_COMMIT   = 4,
     STO_OP_ROLLBACK = 5,
+    /* New in v3: cap_ext */
+    STO_OP_WRAP     = 6,
+    STO_OP_UNWRAP   = 7,
+    STO_OP_INVOKE   = 8,
 };
 
 /*
@@ -57,6 +61,22 @@ enum sto_op {
  *   rollback
  *     in:  [tx_id]
  *     out: [void]                              (no reply)
+ *
+ *   wrap
+ *     in:  [tx_id, obj_id, mode]
+ *     out: [status, wrapped_cap_id]
+ *     extra cap out: the freshly minted derived cap (returned via reply
+ *     cap slot in v1.1; for v1 only the wrapped_cap_id token is returned)
+ *
+ *   unwrap
+ *     in:  [wrapped_cap_id]
+ *     out: [status]
+ *     precondition: cap_tx must be COMMITTED
+ *
+ *   invoke
+ *     in:  [wrapped_cap_id, op_payload]
+ *     out: [status, result]
+ *     server checks Invocable(cap) predicate from TLA+ spec.
  *
  * Invariantes que el server debe mantener (matchean docs/architecture/02):
  *   I1. OnlyOwnerMutates: el badge del endpoint identifica al owner.

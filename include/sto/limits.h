@@ -17,4 +17,10 @@
 /* Max committed entries kept in the in-memory log (for OCC validation). */
 #define STO_MAX_COMMIT_LOG      128
 
+/* Max wrapped caps tracked by the server across all sessions. */
+#define STO_MAX_WRAPPED_CAPS    256
+
+/* Max wrapped caps that can belong to a single tx (sweep cost in abort). */
+#define STO_MAX_WRAPPED_PER_TX  16
+
 #endif /* SOTOS_STO_LIMITS_H */
