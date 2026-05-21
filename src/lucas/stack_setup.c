@@ -36,8 +36,13 @@
 #define LX_AT_NULL    0
 #define LX_AT_RANDOM  25
 
-/* Number of 4K pages for the client initial stack (must be >= 1). */
-#define STACK_PAGES   4     /* 16 KiB - conservative for L1 memory budget */
+/* Number of 4K pages for the client initial stack (must be >= 1).
+ * T10 note: reduced from 4 to 1 to work within L1 untyped budget.
+ * T9 discovered page 3-of-4 fails; with all the extra T10 objects
+ * (endpoint, cnode, IPC frame, TCB, page-table intermediates) the
+ * budget is even tighter. 1 page = 4 KiB stack is sufficient for
+ * hello-linux which has very shallow call depth. */
+#define STACK_PAGES   1     /* 4 KiB - minimum for L1 memory budget */
 
 int lucas_stack_setup(struct lucas_state *st,
                        const char *const argv[],

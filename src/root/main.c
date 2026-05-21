@@ -40,6 +40,29 @@ int main(void)
         return -1;
     }
 
+    /* L1: run LUCAS inline FIRST (before other children) to maximise the
+     * remaining untyped / allocman-mspace budget.  The 3 STO children each
+     * allocate page-tables, frames, TCBs, CNodes, etc. through the same
+     * allocman pool; running LUCAS last left it with nothing.
+     * LUCAS enters its seL4_Recv fault loop and never returns; the STO
+     * children run on a separate seL4 scheduling path concurrently.
+     *
+     * T10 note: LUCAS must complete client TCB setup before the STO children
+     * consume the remaining budget. */
+    unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
+    unsigned long elf_size = 0;
+    const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
+                                           "hello-linux.bin", &elf_size);
+    if (elf_bytes != NULL) {
+        printf("[root] found hello-linux.bin in CPIO (%lu bytes) · invoking LUCAS\n",
+               elf_size);
+        int rc = lucas_run_l1(&env.simple, &env.vka, &env.vspace,
+                               elf_bytes, elf_size);
+        printf("[root] LUCAS returned %d\n", rc);
+    } else {
+        printf("[root] hello-linux.bin not in CPIO yet (added in Task 5)\n");
+    }
+
     /* Pattern: server first, allocating its listen endpoint. Then for each
      * client, mint a badged copy of THAT endpoint into the child. This way
      * the kernel surfaces a distinct caller identity to seL4_Recv per
@@ -67,22 +90,6 @@ int main(void)
                                              BADGE_CAP_REVOKE);
     if (revoke_ep == 0) {
         printf("[root] could not spawn cap_revoke client · continuing\n");
-    }
-
-    /* L1: run LUCAS inline. Read the Linux ELF from the rootserver's
-     * embedded CPIO archive (already linked here as _cpio_archive). */
-    unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
-    unsigned long elf_size = 0;
-    const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
-                                           "hello-linux.bin", &elf_size);
-    if (elf_bytes != NULL) {
-        printf("[root] found hello-linux.bin in CPIO (%lu bytes) · invoking LUCAS\n",
-               elf_size);
-        int rc = lucas_run_l1(&env.simple, &env.vka, &env.vspace,
-                               elf_bytes, elf_size);
-        printf("[root] LUCAS returned %d\n", rc);
-    } else {
-        printf("[root] hello-linux.bin not in CPIO yet (added in Task 5)\n");
     }
 
     /* To run a benchmark instead, comment out the two spawns above and

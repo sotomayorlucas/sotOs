@@ -12,6 +12,7 @@
 #include "state.h"
 #include "elf_loader.h"
 #include "stack_setup.h"
+#include "client_setup.h"
 
 #include <sel4utils/vspace.h>
 #include <vka/object.h>
@@ -98,10 +99,25 @@ int lucas_run_l1(simple_t *simple,
         return -1;
     }
 
-    /* TODO Tasks 10-21:
-     *   - configure client TCB + fault EP (Task 10)
-     *   - run fault loop (Tasks 11-19)
-     */
-    printf("[lucas] L1 stub returning · client loading deferred to Task 10+\n");
-    return 0;
+    if (lucas_client_setup(&st) != 0) {
+        printf("[lucas] client TCB setup failed · halting\n");
+        return -1;
+    }
+    if (lucas_client_resume(&st) != 0) {
+        printf("[lucas] client resume failed · halting\n");
+        return -1;
+    }
+
+    printf("[lucas] fault loop entering (no handlers yet · L1 task 11+)\n");
+    while (1) {
+        seL4_Word badge;
+        seL4_MessageInfo_t info = seL4_Recv(st.fault_ep, &badge);
+        printf("[lucas] fault received · label=%lu length=%lu\n",
+               (unsigned long)seL4_MessageInfo_get_label(info),
+               (unsigned long)seL4_MessageInfo_get_length(info));
+        /* For now, just reply with no changes; client will keep faulting
+         * on the same instruction. Task 11+ implements real handling. */
+        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+    }
+    /* Unreachable */
 }
