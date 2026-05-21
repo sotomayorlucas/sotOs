@@ -19,6 +19,7 @@
 #define LX_SYS_munmap        11
 #define LX_SYS_brk           12
 #define LX_SYS_rt_sigaction  13
+#define LX_SYS_rt_sigprocmask 14
 #define LX_SYS_ioctl         16
 #define LX_SYS_writev        20
 #define LX_SYS_access        21
@@ -37,7 +38,8 @@
 #define LX_SYS_geteuid       107
 #define LX_SYS_getegid       108
 #define LX_SYS_arch_prctl    158
-#define LX_SYS_set_tid_address 218
+#define LX_SYS_sigaltstack      131
+#define LX_SYS_set_tid_address  218
 #define LX_SYS_clock_gettime 228
 #define LX_SYS_exit_group    231
 #define LX_SYS_newfstatat    262

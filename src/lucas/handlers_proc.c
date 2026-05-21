@@ -166,3 +166,33 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
             return -(int64_t)25;  /* -ENOTTY */
     }
 }
+
+int64_t lucas_sys_rt_sigaction(lucas_state_t *st, uint64_t sig, uint64_t act,
+                                uint64_t oact, uint64_t sigsetsize,
+                                uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)sig; (void)act; (void)oact; (void)sigsetsize;
+    (void)_a4; (void)_a5;
+    return 0;
+}
+
+int64_t lucas_sys_rt_sigprocmask(lucas_state_t *st, uint64_t how, uint64_t set,
+                                  uint64_t oset, uint64_t sigsetsize,
+                                  uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)how; (void)set; (void)oset; (void)sigsetsize;
+    (void)_a4; (void)_a5;
+    return 0;
+}
+
+int64_t lucas_sys_sigaltstack(lucas_state_t *st, uint64_t ss, uint64_t oss,
+                               uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)ss; (void)oss; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 0;
+}
+
+int64_t lucas_sys_set_tid_address(lucas_state_t *st, uint64_t tidptr,
+                                   uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                                   uint64_t _a4, uint64_t _a5) {
+    (void)tidptr; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->fake_pid == 0) st->fake_pid = 1;
+    return (int64_t)st->fake_pid;
+}
