@@ -47,6 +47,8 @@ int main(void)
         while (1) seL4_Yield();
     }
 
+    /* Default demo configuration: spawn the two functional tests.
+     * Their `· OK` log in serial validates the system end-to-end. */
     seL4_CPtr hello_ep = sotos_spawn_child(&env, "sotOs-sto_hello",
                                             "test-hello",
                                             server_ep /* reuse */, BADGE_HELLO);
@@ -61,6 +63,19 @@ int main(void)
     if (revoke_ep == 0) {
         printf("[root] could not spawn cap_revoke client · continuing\n");
     }
+
+    /* To run a benchmark instead, comment out the two spawns above and
+     * uncomment ONE of these (the untyped budget only fits ~2 clients
+     * besides the server):
+     *
+     *   sotos_spawn_child(&env, "sotOs-bench_baseline",  "bench", server_ep, 0xB001);
+     *   sotos_spawn_child(&env, "sotOs-bench_sto_ops",   "bench", server_ep, 0xB002);
+     *   sotos_spawn_child(&env, "sotOs-bench_throughput","bench", server_ep, 0xB003);
+     *   sotos_spawn_child(&env, "sotOs-bench_sweep_cost","bench", server_ep, 0xB004);
+     *
+     * Capture the JSON between ===BENCH-JSON-BEGIN=== and ===BENCH-JSON-END===
+     * markers in the serial output. See scripts/bench.sh for the procedure
+     * and docs/eval/ for result templates. */
 
     /* sotOs-sto_conflict and sotOs-sto_attacker are present in the CPIO
      * but require TWO badged session caps each; the current spawner mints
