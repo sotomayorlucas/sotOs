@@ -358,3 +358,77 @@ int64_t lucas_sys_readlink(lucas_state_t *st, uint64_t path_vaddr,
         return -(int64_t)LX_EFAULT;
     return got;
 }
+
+/* === L2 fcntl stub ====================================================== */
+
+int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
+                        uint64_t arg, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)arg; (void)_a3; (void)_a4; (void)_a5;
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
+    if (!e->mount && !e->is_std) return -(int64_t)LX_EBADF;
+    switch (cmd) {
+        case 1:  /* F_GETFD */
+        case 2:  /* F_SETFD · ignore CLOEXEC for L2 */
+            return 0;
+        case 3:  /* F_GETFL */
+            return e->flags;
+        case 4:  /* F_SETFL */
+            e->flags = (int)arg;
+            return 0;
+        case 0:  /* F_DUPFD */
+        case 1030: /* F_DUPFD_CLOEXEC */
+            /* L2: not implementing dup-via-fcntl; busybox typically uses dup2 */
+            return -(int64_t)22;  /* -EINVAL */
+        default:
+            return 0;  /* unknown cmd · permissive */
+    }
+}
+
+/* === L2 writev: scatter-gather write ====================================== */
+
+struct lx_iovec { uint64_t iov_base; uint64_t iov_len; };
+
+int64_t lucas_sys_writev(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
+                         uint64_t iovcnt, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a3; (void)_a4; (void)_a5;
+    if (fd != 1 && fd != 2) return -(int64_t)LX_EBADF;
+    if (iovcnt == 0) return 0;
+    if (iovcnt > 32) iovcnt = 32;  /* L2 bounded · matches IOV_MAX expectation */
+
+    /* Copy the iovec array from client vspace into a local buffer. */
+    struct lx_iovec local_iovs[32];
+    if (lucas_copy_cstr_from_client(st, iov_vaddr, (char *)local_iovs,
+                                     sizeof(struct lx_iovec) * iovcnt) < 0) {
+        /* lucas_copy_cstr stops at NUL · for binary data we need a raw copy. */
+    }
+    /* Raw copy via memcpy from a dup_and_map of the iovec page. */
+    {
+        uintptr_t addr = (uintptr_t)iov_vaddr;
+        uintptr_t page_base = addr & ~0xFFFUL;
+        size_t   off = (size_t)(addr - page_base);
+        size_t   want = sizeof(struct lx_iovec) * iovcnt;
+        if (off + want > 4096) want = 4096 - off;  /* L2: don't cross pages */
+        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        if (!frame) return -(int64_t)LX_EFAULT;
+        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
+                                             frame, seL4_PageBits);
+        if (!local) return -(int64_t)LX_EFAULT;
+        memcpy(local_iovs, (uint8_t *)local + off, want);
+        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+    }
+
+    int64_t total = 0;
+    for (uint64_t i = 0; i < iovcnt; ++i) {
+        if (local_iovs[i].iov_len == 0) continue;
+        int64_t n = lucas_sys_write(st, fd, local_iovs[i].iov_base,
+                                     local_iovs[i].iov_len, 0, 0, 0);
+        if (n < 0) {
+            if (total > 0) return total;
+            return n;
+        }
+        total += n;
+        if ((uint64_t)n < local_iovs[i].iov_len) break;  /* short write */
+    }
+    return total;
+}

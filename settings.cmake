@@ -12,6 +12,14 @@ set(KernelDebugBuild           ON  CACHE BOOL "")
 set(KernelPrinting             ON  CACHE BOOL "")
 set(KernelVerificationBuild    OFF CACHE BOOL "")
 
+# sotOs ADR-005: disable KernelSkimWindow (Meltdown mitigation) so the
+# Linux ABI compatibility patch (save user RSP on syscall trap) can
+# write to kernel data from the syscall entry path. Without SKIM, the
+# kernel address space is mapped in user CR3 too, so the save works.
+# This is a dev-build tradeoff · production builds for Meltdown-vulnerable
+# CPUs need a proper trampoline-page solution.
+set(KernelSkimWindow           OFF CACHE BOOL "")
+
 # Build a Tickless/fast scheduler suitable for QEMU
 set(KernelMaxNumNodes          "1"   CACHE STRING "")
 set(KernelOptimisation         "-O2" CACHE STRING "")

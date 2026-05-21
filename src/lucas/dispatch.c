@@ -32,12 +32,27 @@ int64_t lucas_sys_set_tid_address (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_prlimit64       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getrlimit       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_sysinfo         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getuid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getgid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setuid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setgid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_geteuid         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getegid         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_gettimeofday    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_clock_gettime   (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fcntl           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_munmap          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_writev          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
-/* ENOSYS stub · logs which syscall hit it. */
+/* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
+extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
 static int64_t sys_enosys(lucas_state_t *st,
                            uint64_t a0, uint64_t a1, uint64_t a2,
                            uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)st; (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[lucas] ENOSYS sysno=%u (a0=0x%lx a1=0x%lx a2=0x%lx)\n",
+           lucas_last_enosys_sysno,
+           (unsigned long)a0, (unsigned long)a1, (unsigned long)a2);
     return -(int64_t)LX_ENOSYS;
 }
 
@@ -49,6 +64,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_close:        return lucas_sys_close;
         case LX_SYS_lseek:        return lucas_sys_lseek;
         case LX_SYS_stat:         return lucas_sys_stat;
+        case LX_SYS_lstat:        return lucas_sys_stat;  /* L2: no symlinks · alias to stat */
         case LX_SYS_fstat:        return lucas_sys_fstat;
         case LX_SYS_newfstatat:   return lucas_sys_newfstatat;
         case LX_SYS_getdents64:   return lucas_sys_getdents64;
@@ -70,6 +86,17 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_uname:        return lucas_sys_uname;
         case LX_SYS_arch_prctl:   return lucas_sys_arch_prctl;
         case LX_SYS_exit_group:   return lucas_sys_exit_group;
+        case LX_SYS_getuid:       return lucas_sys_getuid;
+        case LX_SYS_getgid:       return lucas_sys_getgid;
+        case LX_SYS_setuid:       return lucas_sys_setuid;
+        case LX_SYS_setgid:       return lucas_sys_setgid;
+        case LX_SYS_geteuid:      return lucas_sys_geteuid;
+        case LX_SYS_getegid:      return lucas_sys_getegid;
+        case LX_SYS_gettimeofday: return lucas_sys_gettimeofday;
+        case LX_SYS_clock_gettime:return lucas_sys_clock_gettime;
+        case LX_SYS_fcntl:        return lucas_sys_fcntl;
+        case LX_SYS_munmap:       return lucas_sys_munmap;
+        case LX_SYS_writev:       return lucas_sys_writev;
         default:                  return sys_enosys;
     }
 }

@@ -10,6 +10,8 @@
 #include <lucas/linux_abi.h>
 
 #include <sel4utils/mapping.h>
+#include <sel4utils/vspace.h>
+#include <vspace/vspace.h>
 #include <vka/object.h>
 #include <stdio.h>
 
@@ -44,29 +46,25 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
         size_t bytes_needed = target_top - cur_top;
 
         if (bytes_needed > 0) {
-            /* Allocate and map pages using sel4utils_map_page_leaky (proven pattern
-             * from client_setup.c). This is leaky (doesn't track objects) but sufficient
-             * for L1 where brk only grows. */
+            /* L2 fix: use vspace API (with reservation) so the mapping is
+             * registered in vspace_t metadata, allowing copy_from/to_client
+             * to find frame caps via vspace_get_cap. */
             size_t pages = bytes_needed / 4096;
-            for (size_t i = 0; i < pages; i++) {
-                uintptr_t page_vaddr = cur_top + (i * 4096);
-                vka_object_t frame_obj;
-                int err = vka_alloc_frame(st->vka, 12, &frame_obj);
-                if (err) {
-                    printf("[lucas] sys_brk: frame alloc failed (err=%d, page %zu/%zu)\n",
-                           err, i, pages);
-                    return (int64_t)st->brk_top;
-                }
-
-                err = sel4utils_map_page_leaky(st->vka, st->client_vspace,
-                                               frame_obj.cptr,
-                                               (void *)page_vaddr,
-                                               seL4_ReadWrite, 1);
-                if (err) {
-                    printf("[lucas] sys_brk: map page failed (err=%d, page %zu/%zu, vaddr=0x%lx)\n",
-                           err, i, pages, (unsigned long)page_vaddr);
-                    return (int64_t)st->brk_top;
-                }
+            reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
+                                                          (void *)cur_top,
+                                                          bytes_needed,
+                                                          seL4_ReadWrite, 1);
+            if (res.res == NULL) {
+                printf("[lucas] sys_brk: vspace_reserve_range_at failed\n");
+                return (int64_t)st->brk_top;
+            }
+            int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
+                                                 (void *)cur_top,
+                                                 pages, 12, res);
+            if (err) {
+                printf("[lucas] sys_brk: vspace_new_pages_at_vaddr failed (err=%d)\n", err);
+                vspace_free_reservation(&st->client_vspace_abs, res);
+                return (int64_t)st->brk_top;
             }
         }
     } else {
@@ -113,30 +111,39 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     seL4_CapRights_t rights = seL4_ReadWrite;
     if (prot == LX_PROT_READ) rights = seL4_CanRead;
 
-    /* Allocate + map each page. Use the SAME helper signature that
-     * lucas_sys_brk uses in this same file. */
-    for (size_t i = 0; i < pages; ++i) {
-        uintptr_t this_vaddr = chosen_vaddr + i * 4096;
-        vka_object_t frame;
-        int err = vka_alloc_frame(st->vka, 12, &frame);
-        if (err) {
-            printf("[lucas] sys_mmap: vka_alloc_frame failed (err=%d) at page %zu\n",
-                   err, i);
-            return -(int64_t)LX_ENOMEM;
-        }
-        /* Use the exact signature of sel4utils_map_page_leaky that
-         * lucas_sys_brk uses · copy/paste the brk pattern. */
-        err = sel4utils_map_page_leaky(st->vka,
-                                        st->client_vspace,
-                                        frame.cptr,
-                                        (void *)this_vaddr,
-                                        rights, 1);
-        if (err) {
-            printf("[lucas] sys_mmap: map_page failed (err=%d) at vaddr 0x%lx\n",
-                   err, (unsigned long)this_vaddr);
-            return -(int64_t)LX_ENOMEM;
-        }
+    /* L2 fix: use vspace_reserve_range_at + vspace_new_pages_at_vaddr
+     * (rather than sel4utils_map_page_leaky) so the mapping is registered
+     * in the vspace_t metadata · this is what vspace_get_cap relies on
+     * for the companion to be able to read/write client buffers via
+     * dup_and_map.  sel4utils_map_page_leaky was "leaky" in the sense
+     * that it bypassed this bookkeeping. */
+    reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
+                                                  (void *)chosen_vaddr,
+                                                  pages * 4096,
+                                                  rights, 1 /*cacheable*/);
+    if (res.res == NULL) {
+        printf("[lucas] sys_mmap: vspace_reserve_range_at failed at 0x%lx (pages=%zu)\n",
+               (unsigned long)chosen_vaddr, pages);
+        return -(int64_t)LX_ENOMEM;
+    }
+    int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
+                                         (void *)chosen_vaddr,
+                                         pages, 12 /*page_bits*/, res);
+    if (err) {
+        printf("[lucas] sys_mmap: vspace_new_pages_at_vaddr failed (err=%d)\n", err);
+        vspace_free_reservation(&st->client_vspace_abs, res);
+        return -(int64_t)LX_ENOMEM;
     }
 
     return (int64_t)chosen_vaddr;
+}
+
+/* === L2 munmap stub ===================================================== */
+
+int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
+                         uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)addr; (void)length; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* L2 leaks the pages (no munmap of frame caps · L3 work to track).
+     * Return success so callers don't abort. */
+    return 0;
 }

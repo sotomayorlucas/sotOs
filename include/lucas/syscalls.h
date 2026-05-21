@@ -14,6 +14,7 @@
 #define LX_SYS_close         3
 #define LX_SYS_stat          4
 #define LX_SYS_fstat         5
+#define LX_SYS_lstat         6
 #define LX_SYS_lseek         8
 #define LX_SYS_mmap          9
 #define LX_SYS_munmap        11
@@ -37,6 +38,8 @@
 #define LX_SYS_gettimeofday  96
 #define LX_SYS_getuid        102
 #define LX_SYS_getgid        104
+#define LX_SYS_setuid        105
+#define LX_SYS_setgid        106
 #define LX_SYS_geteuid       107
 #define LX_SYS_getegid       108
 #define LX_SYS_arch_prctl    158

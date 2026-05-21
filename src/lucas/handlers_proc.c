@@ -245,3 +245,87 @@ int64_t lucas_sys_sysinfo(lucas_state_t *st, uint64_t info_vaddr,
     return lucas_copy_to_client(st, info_vaddr, &si, sizeof(si))
             ? -(int64_t)LX_EFAULT : 0;
 }
+
+/* === L2 additions: uid/gid + time syscalls ============================== */
+
+int64_t lucas_sys_getuid(lucas_state_t *st,
+                          uint64_t _a0, uint64_t _a1, uint64_t _a2,
+                          uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 1000;  /* lucas user · spec section 8 (identity profile) */
+}
+int64_t lucas_sys_geteuid(lucas_state_t *st,
+                           uint64_t _a0, uint64_t _a1, uint64_t _a2,
+                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 1000;
+}
+int64_t lucas_sys_getgid(lucas_state_t *st,
+                          uint64_t _a0, uint64_t _a1, uint64_t _a2,
+                          uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 1000;
+}
+int64_t lucas_sys_getegid(lucas_state_t *st,
+                           uint64_t _a0, uint64_t _a1, uint64_t _a2,
+                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 1000;
+}
+int64_t lucas_sys_setuid(lucas_state_t *st, uint64_t uid,
+                          uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                          uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)uid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 0;  /* claim success no-op · matches busybox expectation */
+}
+int64_t lucas_sys_setgid(lucas_state_t *st, uint64_t gid,
+                          uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                          uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)gid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 0;
+}
+
+/* Linux struct timespec / timeval for time syscalls. */
+struct lx_timespec { int64_t tv_sec; int64_t tv_nsec; };
+struct lx_timeval  { int64_t tv_sec; int64_t tv_usec; };
+
+/* Fake-clock: monotonic counter ticked once per syscall · L6+ replaces
+ * with sentinel-controllable virtual clock per spec Section 7.5. */
+static uint64_t lucas_fake_seconds = 1716253200;  /* 2024-05-21 09:00:00 UTC */
+static uint64_t lucas_fake_nanos = 0;
+static void tick_fake_clock(void) {
+    lucas_fake_nanos += 1000000;  /* +1 ms per call */
+    if (lucas_fake_nanos >= 1000000000ULL) {
+        lucas_fake_nanos -= 1000000000ULL;
+        lucas_fake_seconds += 1;
+    }
+}
+
+extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                 const void *src_buf, size_t size);
+
+int64_t lucas_sys_gettimeofday(lucas_state_t *st, uint64_t tv_vaddr,
+                                uint64_t tz_vaddr, uint64_t _a2, uint64_t _a3,
+                                uint64_t _a4, uint64_t _a5) {
+    (void)tz_vaddr; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    tick_fake_clock();
+    struct lx_timeval tv = { (int64_t)lucas_fake_seconds,
+                              (int64_t)(lucas_fake_nanos / 1000) };
+    if (tv_vaddr) {
+        if (lucas_copy_to_client(st, tv_vaddr, &tv, sizeof(tv)) != 0)
+            return -(int64_t)LX_EFAULT;
+    }
+    return 0;
+}
+
+int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
+                                 uint64_t tp_vaddr, uint64_t _a2, uint64_t _a3,
+                                 uint64_t _a4, uint64_t _a5) {
+    (void)clockid; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    tick_fake_clock();
+    struct lx_timespec ts = { (int64_t)lucas_fake_seconds,
+                                (int64_t)lucas_fake_nanos };
+    if (lucas_copy_to_client(st, tp_vaddr, &ts, sizeof(ts)) != 0)
+        return -(int64_t)LX_EFAULT;
+    return 0;
+}

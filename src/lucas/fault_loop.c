@@ -25,6 +25,9 @@ static int peek_client_qword(lucas_state_t *st, uintptr_t client_vaddr,
     return 0;
 }
 
+/* Track last syscall number for ENOSYS diagnostics. */
+unsigned int lucas_last_enosys_sysno = 0;
+
 /* seL4 fault label values (per sel4/fault.h on x86_64). */
 #define LUCAS_FAULT_NULL              0
 #define LUCAS_FAULT_CAP               1
@@ -71,22 +74,7 @@ void lucas_fault_loop(lucas_state_t *st) {
                 return;
             }
             unsigned int sysno = (unsigned int)regs.rax;
-            uint64_t stack_top_val = 0xDEADBEEFCAFEBABEULL;
-            peek_client_qword(st, regs.rsp, &stack_top_val);
-            printf("[lucas] >>> syscall sysno=%u rip=0x%lx rsp=0x%lx [rsp]=0x%lx\n",
-                   sysno, (unsigned long)regs.rip, (unsigned long)regs.rsp,
-                   (unsigned long)stack_top_val);
-            printf("[lucas]     rdi=0x%lx rsi=0x%lx rdx=0x%lx rcx=0x%lx r10=0x%lx r8=0x%lx r9=0x%lx\n",
-                   (unsigned long)regs.rdi, (unsigned long)regs.rsi,
-                   (unsigned long)regs.rdx, (unsigned long)regs.rcx,
-                   (unsigned long)regs.r10, (unsigned long)regs.r8, (unsigned long)regs.r9);
-            printf("[lucas]     rbp=0x%lx rbx=0x%lx r11=0x%lx r12=0x%lx r13=0x%lx r14=0x%lx r15=0x%lx\n",
-                   (unsigned long)regs.rbp, (unsigned long)regs.rbx,
-                   (unsigned long)regs.r11, (unsigned long)regs.r12,
-                   (unsigned long)regs.r13, (unsigned long)regs.r14, (unsigned long)regs.r15);
-            printf("[lucas]     fs_base=0x%lx gs_base=0x%lx rflags=0x%lx\n",
-                   (unsigned long)regs.fs_base, (unsigned long)regs.gs_base,
-                   (unsigned long)regs.rflags);
+            lucas_last_enosys_sysno = sysno;
             lucas_handler_fn handler = lucas_dispatch(sysno);
             int64_t ret = handler(st,
                                    regs.rdi, regs.rsi, regs.rdx,

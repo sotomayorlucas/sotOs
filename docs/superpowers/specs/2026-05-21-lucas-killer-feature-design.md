@@ -434,7 +434,7 @@ No big-bang implementation, despite big-bang spec. Each milestone ships independ
 | ID | Scope | Demo target |
 |---|---|---|
 | **L1** ✓ | loader + companion + 10 syscalls | `lucas_hello` prints "hello world\n" and exits (achieved 2026-05-21) |
-| **L2** | VFS abstraction + static_vfs + proc_vfs minimal + 7 fs syscalls | busybox `ls /etc` lists fake files |
+| **L2** ✓ | VFS abstraction + static_vfs + proc_vfs minimal + 7+ fs syscalls + ADR-005 kernel patch | busybox `ls /etc` lists fake files (achieved 2026-05-21) |
 | **L3** | orchestrator + fork + execve + wait4 + pipe + signals + terminal ioctls | busybox `sh -c "ls /etc \| grep passwd"` |
 | **L4** | sotShell + console driver + sotos-status service | sotShell `sotinfo` reveals truth |
 | **L5** | profile system (Ubuntu/Alpine/Debian) + tmpfs_vfs + /home persisted | uname says "Linux 6.1.0", /etc/os-release matches profile |
