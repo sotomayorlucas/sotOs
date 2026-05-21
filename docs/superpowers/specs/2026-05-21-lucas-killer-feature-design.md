@@ -250,6 +250,36 @@ Each companion has a `mount_table[]`. Path resolution uses longest-prefix matchi
 
 - `sto_vfs` — backend talks to a STO_File server via STO_OP_*. Drop-in replacement for any mount. No changes to companion code; just registration of the backend.
 
+## 7.5 Engineering principles for "indistinguishable Linux"
+
+(Added 2026-05-21 after Lucas review.) Real malware analysts and evasion tooling don't `cat /etc/os-release`; they probe ABI corners. The companion must nail these:
+
+**Auxiliary Vector (auxv) at process entry** — the loader's job:
+- `AT_PLATFORM` MUST point to the literal string `"x86_64"`. Many runtimes use this for CPU dispatching.
+- `AT_RANDOM` MUST be a real 16-byte entropy block (used by glibc/musl for stack canary). NOT a hardcoded value in production; for L1 a fixed test pattern is acceptable but documented as such.
+- `AT_CLKTCK` MUST be `100` (Linux's standard USER_HZ). Many time computations cascade from this.
+- `AT_PAGESZ` MUST be `4096`.
+- `AT_HWCAP`, `AT_HWCAP2`: subset of host CPU features advertised by Linux (e.g., FPU, SSE, AVX). Lying low (no AVX) is safer than lying high.
+
+**TLS setup (`arch_prctl(ARCH_SET_FS, addr)`)** — invisible via `seL4_TCB_SetTLSBase`:
+- Linux musl/glibc binaries call this within their first 10 syscalls. Returning `-ENOSYS` crashes them.
+- Map directly to `seL4_TCB_SetTLSBase(client_tcb, addr)` and return `0`. The TLS works natively on hardware via seL4 primitives without the binary noticing.
+
+**`/proc/self/maps`** (and `/proc/<pid>/maps`) — dynamic synthesis in `proc_vfs`:
+- Read `brk_base/brk_top`, mmap_high_water, mapped ELF segment ranges from `lucas_state_t`.
+- Emit text lines in the exact Linux format: `START-END r?xp 00000000 08:01 INODE PATH`.
+- Hide every seL4-internal frame (IPC buffers, kernel control structures, the LUCAS companion's own pages). The Linux client must never see them.
+
+**Diagnostic syscalls** — always return plausible, consistent values:
+- `sysinfo`: report non-zero memory (e.g. 2 GiB total, 1.5 GiB free) and a plausible load average. Zero values trigger early aborts in some programs.
+- `getrlimit`, `prlimit64`: Linux-typical limits (RLIMIT_STACK=8 MiB, RLIMIT_NOFILE=1024, RLIMIT_CORE=0, etc.). Out-of-range values are detection markers.
+- `rt_sigprocmask` (L3): allow updates to the per-process mask in `lucas_state_t`. Even if sotOs doesn't deliver real signals, the API must look receptive and successful.
+
+**STAR Tier 2 — psychological deception, not refusal**:
+- A rootkit write to `/sbin/init` MUST NOT return `EACCES`/`Permission denied` — that screams sandbox.
+- Instead: accept the write into the shadow's COW layer. On the subsequent execve, simulate intermittent Linux-style errors (`EIO` "Input/output error", `EAGAIN` "Resource temporarily unavailable", or a partial write that loses bytes). Attacker blames network/exploit instability and keeps probing while the sentinel records technique.
+- Honey-cred reads from `/etc/passwd`/`/etc/shadow` return plausible-looking content; the attacker exfiltrates fakes; sentinel records the exfiltration channel.
+
 ## 8. Identity profile · "credible Linux"
 
 LUCAS exposes zero hints of sotOs at the Linux ABI level. Default profile: **Ubuntu 22.04 LTS** (configurable at build time).
