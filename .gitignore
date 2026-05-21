@@ -1,0 +1,35 @@
+# External dependencies, populated by bootstrap.sh
+external/*
+!external/.gitkeep
+
+# Build artifacts
+build/
+build-*/
+*.o
+*.a
+*.elf
+*.bin
+*.iso
+
+# CMake cache
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+
+# Editor cruft
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+.DS_Store
+
+# Local overrides
+*.local
+
+# Formal verification artifacts
+formal/tla/states/
+formal/tla/*.toolbox/
+
+# Logs
+*.log
