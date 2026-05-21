@@ -18,6 +18,7 @@
 #include "handlers.h"
 #include "state.h"
 #include <lucas/linux_abi.h>
+#include <lucas/vfs.h>
 
 #include <sel4utils/vspace.h>
 #include <sel4utils/mapping.h>
@@ -35,6 +36,48 @@ static void serial_putc(char c)
 #else
     (void)c;
 #endif
+}
+
+/* Copy a NUL-terminated C string from client_vaddr in the client's
+ * vspace into the local `buf` (size `buf_size`).  Returns the string
+ * length on success, or -1 on EFAULT.  Walks page-by-page to support
+ * paths spanning page boundaries. */
+int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                 char *buf, size_t buf_size) {
+    if (buf_size == 0) return -1;
+    size_t out = 0;
+    while (out < buf_size - 1) {
+        uintptr_t addr = client_vaddr + out;
+        uintptr_t page_base = addr & ~0xFFFUL;
+        size_t   off_in_page = (size_t)(addr - page_base);
+        size_t   in_page_remaining = 4096 - off_in_page;
+        if (in_page_remaining > buf_size - 1 - out) {
+            in_page_remaining = buf_size - 1 - out;
+        }
+
+        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        if (!frame) {
+            printf("[lucas] copy_cstr: no frame at 0x%lx\n",
+                   (unsigned long)page_base);
+            return -1;
+        }
+        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
+                                             frame, seL4_PageBits);
+        if (!local) return -1;
+        const char *src = (const char *)local + off_in_page;
+        for (size_t i = 0; i < in_page_remaining; ++i) {
+            char c = src[i];
+            buf[out++] = c;
+            if (c == '\0') {
+                sel4utils_unmap_dup(st->vka, st->parent_vspace,
+                                    local, seL4_PageBits);
+                return (int)(out - 1);
+            }
+        }
+        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+    }
+    buf[buf_size - 1] = '\0';
+    return (int)(buf_size - 1);
 }
 
 int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
@@ -103,4 +146,64 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     }
     /* L1: stdin is always EOF. */
     return 0;
+}
+
+static int alloc_fd(lucas_state_t *st) {
+    for (int i = 3; i < LUCAS_MAX_FDS; ++i) {
+        if (st->fds[i].mount == NULL && !st->fds[i].is_std) return i;
+    }
+    return -1;
+}
+
+int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
+                       uint64_t flags, uint64_t mode,
+                       uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a3; (void)_a4; (void)_a5;
+    char path[LUCAS_PATH_MAX];
+    int slen = lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path));
+    if (slen < 0) return -(int64_t)LX_EFAULT;
+
+    const char *suffix;
+    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+    if (!m || !m->ops->open) return -(int64_t)2;  /* -ENOENT */
+
+    void *handle = NULL;
+    int rc = m->ops->open(m->backend_state, suffix, (int)flags,
+                           (uint32_t)mode, &handle);
+    if (rc < 0) return (int64_t)rc;
+
+    int fd = alloc_fd(st);
+    if (fd < 0) {
+        if (m->ops->close) m->ops->close(m->backend_state, handle);
+        return -(int64_t)24;  /* -EMFILE */
+    }
+    st->fds[fd].mount  = m;
+    st->fds[fd].handle = handle;
+    st->fds[fd].cursor = 0;
+    st->fds[fd].flags  = (int)flags;
+    st->fds[fd].is_std = false;
+    printf("[lucas] open('%s', flags=0x%lx) -> fd=%d\n", path,
+           (unsigned long)flags, fd);
+    return (int64_t)fd;
+}
+
+int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
+                        uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                        uint64_t _a4, uint64_t _a5) {
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
+    if (e->is_std) {
+        e->is_std = false;
+        return 0;
+    }
+    if (!e->mount) return -(int64_t)LX_EBADF;
+    int rc = 0;
+    if (e->mount->ops->close) {
+        rc = e->mount->ops->close(e->mount->backend_state, e->handle);
+    }
+    e->mount  = NULL;
+    e->handle = NULL;
+    e->cursor = 0;
+    return (int64_t)rc;
 }
