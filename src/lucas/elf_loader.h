@@ -62,4 +62,14 @@ bool lucas_elf_validate(const void *elf_bytes, size_t size);
 /* Get the entry point virtual address from a validated ELF. */
 uint64_t lucas_elf_entry(const void *elf_bytes);
 
+/* Callback called for each PT_LOAD segment. Return false to abort. */
+typedef bool (*lucas_pt_load_cb)(const lucas_elf64_phdr_t *ph,
+                                  const void *segment_data,
+                                  void *user);
+
+/* Walk PT_LOAD segments of a validated ELF. */
+bool lucas_elf_walk_pt_load(const void *elf_bytes,
+                             lucas_pt_load_cb cb,
+                             void *user);
+
 #endif /* SOTOS_LUCAS_ELF_LOADER_H */

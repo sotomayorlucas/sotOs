@@ -60,3 +60,17 @@ uint64_t lucas_elf_entry(const void *elf_bytes) {
     const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
     return eh->e_entry;
 }
+
+bool lucas_elf_walk_pt_load(const void *elf_bytes,
+                             lucas_pt_load_cb cb,
+                             void *user) {
+    const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+    const lucas_elf64_phdr_t *ph =
+        (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type != LUCAS_PT_LOAD) continue;
+        const void *seg_data = (const uint8_t *)elf_bytes + ph[i].p_offset;
+        if (!cb(&ph[i], seg_data, user)) return false;
+    }
+    return true;
+}
