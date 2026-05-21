@@ -42,4 +42,19 @@ struct lx_utsname {
 #define LX_EFAULT        14
 #define LX_ENOMEM        12
 
+/* ioctl request numbers (subset · termios + size) */
+#define LX_TCGETS        0x5401
+#define LX_TIOCGWINSZ    0x5413
+#define LX_TIOCSPGRP     0x5410
+#define LX_FIONREAD      0x541B
+
+struct lx_termios {
+    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+    uint8_t  c_line;
+    uint8_t  c_cc[19];
+};
+struct lx_winsize {
+    uint16_t ws_row, ws_col, ws_xpixel, ws_ypixel;
+};
+
 #endif /* SOTOS_LUCAS_LINUX_ABI_H */

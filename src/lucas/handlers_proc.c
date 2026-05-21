@@ -16,6 +16,9 @@
 #include <stdio.h>
 #include <string.h>
 
+extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                 const void *src_buf, size_t size);
+
 int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
                               uint64_t _a1, uint64_t _a2, uint64_t _a3,
                               uint64_t _a4, uint64_t _a5) {
@@ -129,4 +132,37 @@ int64_t lucas_sys_sched_yield(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
     (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     seL4_Yield();
     return 0;
+}
+
+int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
+                         uint64_t arg, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)fd; (void)_a3; (void)_a4; (void)_a5;
+    switch (request) {
+        case LX_TCGETS: {
+            struct lx_termios t;
+            memset(&t, 0, sizeof(t));
+            t.c_iflag = 0x4500;
+            t.c_oflag = 0x5;
+            t.c_cflag = 0xbf;
+            t.c_lflag = 0x8a3b;
+            if (lucas_copy_to_client(st, arg, &t, sizeof(t)) != 0)
+                return -(int64_t)LX_EFAULT;
+            return 0;
+        }
+        case LX_TIOCGWINSZ: {
+            struct lx_winsize ws = { .ws_row = 24, .ws_col = 80,
+                                      .ws_xpixel = 0, .ws_ypixel = 0 };
+            if (lucas_copy_to_client(st, arg, &ws, sizeof(ws)) != 0)
+                return -(int64_t)LX_EFAULT;
+            return 0;
+        }
+        case LX_FIONREAD: {
+            uint32_t avail = 0;
+            if (lucas_copy_to_client(st, arg, &avail, sizeof(avail)) != 0)
+                return -(int64_t)LX_EFAULT;
+            return 0;
+        }
+        default:
+            return -(int64_t)25;  /* -ENOTTY */
+    }
 }
