@@ -116,3 +116,17 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
     printf("[lucas] uname · returned Linux 6.1.0 / x86_64\n");
     return 0;
 }
+
+int64_t lucas_sys_getpid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
+                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->fake_pid == 0) st->fake_pid = 1;   /* init pid */
+    return (int64_t)st->fake_pid;
+}
+
+int64_t lucas_sys_sched_yield(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
+                               uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    seL4_Yield();
+    return 0;
+}
