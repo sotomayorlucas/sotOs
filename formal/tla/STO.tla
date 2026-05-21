@@ -232,4 +232,10 @@ CommitOnlyVisibility ==
         /\ cap_mode[invocations[i].cap] = "COMMIT_ONLY"
         => invocations[i].tx_phase = "COMMITTED"
 
+(* TLC bound on invocations length. Without this, the state space is     *)
+(* infinite because every Invoke appends a new distinct state. Bounding  *)
+(* the trace makes exhaustive model checking tractable while still      *)
+(* covering the interesting interleavings of cap_ext operations.        *)
+InvocationsBounded == Len(invocations) <= 5
+
 =============================================================================
