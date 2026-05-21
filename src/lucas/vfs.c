@@ -4,13 +4,11 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-/* Backend forward declarations · T3 / T4 will define these. For now we
- * provide empty stubs in this same file so the link succeeds. The
- * empty stubs are REMOVED in T3/T4 when the real backends land. */
+/* Backend forward declarations · real symbols provided by backends_static.c
+ * (T3) and backends_proc.c (T4). */
 
-/* Temporary empty stubs · T3 (static_vfs) replaces. */
-const vfs_ops_t vfs_static_ops = { 0 };
-void *vfs_static_state(void) { return NULL; }
+extern const vfs_ops_t vfs_static_ops;
+extern void *vfs_static_state(void);
 
 /* Temporary empty stubs · T4 (proc_vfs) replaces. */
 const vfs_ops_t vfs_proc_ops = { 0 };
