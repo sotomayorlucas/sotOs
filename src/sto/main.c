@@ -1,18 +1,30 @@
 /*
  * sotOs · STO server entry point
+ *
+ * Receives its listen endpoint cap from the root task via argv[1], which
+ * is the well-known CSpace slot index where the root mint'd the badged
+ * endpoint cap. See src/root/bootstrap.{h,c}.
  */
 
 #include "ipc.h"
+#include <sel4/sel4.h>
 #include <stdio.h>
+#include <stdlib.h>
 
-int main(void)
+int main(int argc, char *argv[])
 {
     printf("[sto] server starting\n");
 
-    /* TODO(lucas): el listen endpoint cap es entregado por el root task vía
-     * una convención de slot bien conocido en nuestro CSpace. Hardcodeamos
-     * un placeholder por ahora; el wiring real se hace en deepen-1. */
-    seL4_CPtr listen_ep = 1;
+    seL4_CPtr listen_ep = 0;
+    if (argc >= 2) {
+        listen_ep = (seL4_CPtr)strtoul(argv[1], NULL, 10);
+    }
+
+    if (listen_ep == 0) {
+        printf("[sto] no endpoint cap in argv[1] · halting\n");
+        while (1) seL4_Yield();
+        return -1;
+    }
 
     sto_serve(listen_ep);
     return 0;

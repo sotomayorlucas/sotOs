@@ -1,6 +1,18 @@
+include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
+
+# Bundle the child binaries into a CPIO archive that the rootserver
+# embeds. sel4utils_configure_process(elf_name) does a lookup against
+# the _cpio_archive symbol the linker resolves from this .o.
+set(CHILD_BINS
+    "$<TARGET_FILE:sotOs-sto>"
+    "$<TARGET_FILE:sotOs-sto_hello>"
+)
+MakeCPIO(children_archive.o "${CHILD_BINS}" DEPENDS sotOs-sto sotOs-sto_hello)
+
 add_executable(sotOs-root
     main.c
     bootstrap.c
+    children_archive.o
 )
 
 target_include_directories(sotOs-root PRIVATE

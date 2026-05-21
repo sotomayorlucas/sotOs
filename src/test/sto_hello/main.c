@@ -1,24 +1,28 @@
 /*
  * sotOs · sto_hello smoke test
  *
- * Send a BEGIN to the STO server, expect a reply.
- *
- * Por ahora es un stub: el wiring de caps entre tasks se materializa en
- * deepen-1. Este archivo deja el shape de un client correcto para que la
- * estructura compile y sirva de template.
+ * Sends a BEGIN to the STO server and expects a reply. Receives its
+ * session endpoint cap from the root task via argv[1].
  */
 
 #include <sto/protocol.h>
 #include <sel4/sel4.h>
 #include <stdio.h>
+#include <stdlib.h>
 
-int main(void)
+int main(int argc, char *argv[])
 {
     printf("[hello] sto_hello starting\n");
 
-    /* TODO(lucas): el cap del server endpoint vendrá del root task vía un
-     * slot bien conocido. Placeholder mientras tanto. */
-    seL4_CPtr server_ep = 2;
+    seL4_CPtr server_ep = 0;
+    if (argc >= 2) {
+        server_ep = (seL4_CPtr)strtoul(argv[1], NULL, 10);
+    }
+    if (server_ep == 0) {
+        printf("[hello] no session cap in argv[1] · halting\n");
+        while (1) seL4_Yield();
+        return -1;
+    }
 
     seL4_MessageInfo_t info = seL4_MessageInfo_new(STO_OP_BEGIN, 0, 0, 0);
     info = seL4_Call(server_ep, info);
