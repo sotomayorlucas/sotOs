@@ -8,11 +8,10 @@
  *      server pero badged distinto (cada cliente = badge único).
  *   4. Esperar.
  *
- * TODO(lucas): para que sotos_spawn_child encuentre los ELFs por nombre,
- * el rootserver debe llevar un CPIO archive embebido con los binarios de
- * los children. Eso requiere agregar MakeCPIO al CMakeLists del rootserver
- * y un --format=binary linker pass para incluir el .o del archive. Esto
- * está fuera de scope del ciclo deepen-1; queda para el wiring iteration.
+ * The CPIO archive with child ELFs (sotOs-sto, sotOs-sto_hello,
+ * sotOs-sto_conflict, sotOs-sto_attacker) is bundled into this binary
+ * by src/root/CMakeLists.txt via MakeCPIO from seL4_tools. sel4utils
+ * resolves the elf_name parameter against that embedded archive.
  */
 
 #include "bootstrap.h"
