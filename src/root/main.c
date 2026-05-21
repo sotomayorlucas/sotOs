@@ -19,6 +19,7 @@
 #include <cpio/cpio.h>
 #include <stdio.h>
 #include <sel4/sel4.h>
+#include <orch/proto.h>
 
 #define BADGE_STO_SERVER  0x1000  /* the server's listen endpoint badge */
 #define BADGE_HELLO       0xA001  /* sto_hello session badge */
@@ -49,6 +50,14 @@ int main(void)
         printf("[root] failed to spawn lucas-orchestrator · continuing degraded\n");
     } else {
         printf("[root] orchestrator EP=%lu\n", (unsigned long)orch_ep);
+    }
+
+    /* T2 sanity-check: send an empty BOOTSTRAP just so the IPC round-trip
+     * works.  T3 populates the actual payload (cap-delegation info). */
+    if (orch_ep != 0) {
+        seL4_MessageInfo_t bs_info = seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP, 0, 0, 0);
+        seL4_Call(orch_ep, bs_info);
+        printf("[root] BOOTSTRAP ack received\n");
     }
 
     /* L1: run LUCAS inline FIRST (before other children) to maximise the
