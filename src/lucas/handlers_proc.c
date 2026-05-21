@@ -10,7 +10,11 @@
 #include <lucas/linux_abi.h>
 
 #include <sel4/sel4.h>
+#include <sel4utils/vspace.h>
+#include <sel4utils/mapping.h>
+#include <vspace/vspace.h>
 #include <stdio.h>
+#include <string.h>
 
 int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
                               uint64_t _a1, uint64_t _a2, uint64_t _a3,
@@ -52,4 +56,63 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
         default:
             return -(int64_t)LX_EINVAL;
     }
+}
+
+int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
+                        uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                        uint64_t _a4, uint64_t _a5) {
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+
+    struct lx_utsname utsname;
+    memset(&utsname, 0, sizeof(utsname));
+    strcpy(utsname.sysname,  "Linux");
+    strcpy(utsname.nodename, "linux-host");
+    strcpy(utsname.release,  "6.1.0");
+    strcpy(utsname.version,  "#1 SMP PREEMPT_DYNAMIC Wed May 21 2026");
+    strcpy(utsname.machine,  "x86_64");
+    /* domainname stays empty (memset above) */
+
+    /* Copy the struct into the client's vspace at buf_vaddr. Same
+     * mechanism handlers_fs.c uses for reading: temporarily map the
+     * frame backing buf_vaddr into our vspace and memcpy. T13 used
+     * sel4utils_dup_and_map (via vspace_get_cap) since
+     * sel4utils_copy_data_to_vspace doesn't exist in our seL4_libs.
+     *
+     * Implement an inline copy following the same pattern as
+     * handlers_fs.c. Since utsname is small (< 4KB), it fits in a
+     * single frame in practice. */
+
+    const size_t to_copy = sizeof(utsname);
+    const uint8_t *src = (const uint8_t *)&utsname;
+    size_t copied = 0;
+
+    while (copied < to_copy) {
+        uintptr_t client_addr = buf_vaddr + copied;
+        uintptr_t page_base = client_addr & ~0xFFFUL;
+        size_t offset_in_page = client_addr - page_base;
+        size_t chunk = 0x1000 - offset_in_page;
+        if (chunk > (to_copy - copied)) chunk = to_copy - copied;
+
+        seL4_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        if (!frame_cap) {
+            printf("[lucas] uname: no frame at client vaddr 0x%lx\n",
+                   (unsigned long)page_base);
+            return -(int64_t)LX_EFAULT;
+        }
+
+        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
+                                             frame_cap, seL4_PageBits);
+        if (!local) {
+            printf("[lucas] uname: dup_and_map failed\n");
+            return -(int64_t)LX_EFAULT;
+        }
+
+        memcpy((uint8_t *)local + offset_in_page, src + copied, chunk);
+        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+
+        copied += chunk;
+    }
+
+    printf("[lucas] uname · returned Linux 6.1.0 / x86_64\n");
+    return 0;
 }
