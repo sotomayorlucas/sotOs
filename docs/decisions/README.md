@@ -6,3 +6,4 @@
 - [0004] Optimistic concurrency control over locking
 - [0005] Use Isabelle/HOL, not Coq, for sotOs proofs
 - [0006] cap_ext scope v1: STO objects only
+- [0007] Manual Isabelle specs, no AutoCorres in v1
