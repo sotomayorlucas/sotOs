@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# sotOs bootstrap · zero-to-buildable en Fedora
+# Idempotente: corrible varias veces sin romper nada.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EXT_DIR="$SCRIPT_DIR/external"
+
+log()  { printf '\033[1;34m[sotOs]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[warn]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m[err]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# --- 1. Verificar Fedora ---
+grep -qi fedora /etc/os-release || die "bootstrap.sh está pensado para Fedora."
+
+# --- 2. Dependencies vía dnf ---
+# Algunas son obligatorias para CMake/Ninja/QEMU; otras son para el build
+# de musllibc y libsel4 (libxml2 para tools, python3-future para parser, etc).
+DEPS=(
+    git make cmake ninja-build
+    gcc gcc-c++ binutils-devel
+    python3 python3-pip python3-future
+    libxml2-devel
+    qemu-system-x86 xorriso syslinux
+    findutils which procps-ng
+    # Para parsers y elfloader
+    bison flex
+    # Para extraer ISOs y firmar
+    cpio
+    # Útiles
+    util-linux
+)
+
+log "Verificando dependencies del sistema..."
+MISSING=()
+for pkg in "${DEPS[@]}"; do
+    rpm -q "$pkg" >/dev/null 2>&1 || MISSING+=("$pkg")
+done
+
+if [[ ${#MISSING[@]} -gt 0 ]]; then
+    warn "Faltan paquetes: ${MISSING[*]}"
+    read -rp "¿Instalar con sudo dnf? [y/N] " ans
+    [[ "$ans" =~ ^[Yy]$ ]] || die "Instalá manualmente y volvé."
+    sudo dnf install -y "${MISSING[@]}"
+fi
+
+# --- 3. Carpeta external/ ---
+mkdir -p "$EXT_DIR"
+
+# --- 4. Clonar los 5 repos seL4 ---
+clone_if_missing() {
+    local url="$1" path="$2"
+    if [[ -d "$path/.git" ]]; then
+        log "$(basename "$path") ya clonado, omitiendo."
+    else
+        log "Clonando $(basename "$path")..."
+        git clone --depth 1 "$url" "$path"
+    fi
+}
+
+clone_if_missing "https://github.com/seL4/seL4"        "$EXT_DIR/kernel"
+clone_if_missing "https://github.com/seL4/seL4_libs"   "$EXT_DIR/seL4_libs"
+clone_if_missing "https://github.com/seL4/util_libs"   "$EXT_DIR/util_libs"
+clone_if_missing "https://github.com/seL4/musllibc"    "$EXT_DIR/musllibc"
+clone_if_missing "https://github.com/seL4/seL4_tools"  "$EXT_DIR/seL4_tools"
+
+# --- 5. Python dependencies para el build de seL4 ---
+log "Verificando Python deps de seL4..."
+pip3 install --user --upgrade \
+    sel4-deps \
+    camkes-deps \
+    || warn "Algunos pip packages fallaron; el build puede igualmente funcionar."
+
+# --- 6. Sanity ---
+test -f "$EXT_DIR/kernel/CMakeLists.txt" || die "kernel clone parece roto."
+test -f "$EXT_DIR/seL4_libs/CMakeLists.txt" || die "seL4_libs clone parece roto."
+
+log "Bootstrap completo."
+log "Próximo paso: 'just configure && just build'."
