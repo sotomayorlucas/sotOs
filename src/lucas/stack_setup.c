@@ -33,8 +33,11 @@
 #include <string.h>
 #include <stdio.h>
 
-#define LX_AT_NULL    0
-#define LX_AT_RANDOM  25
+#define LX_AT_NULL     0
+#define LX_AT_PAGESZ   6
+#define LX_AT_PLATFORM 15
+#define LX_AT_CLKTCK   17
+#define LX_AT_RANDOM   25
 
 /* Number of 4K pages for the client initial stack (must be >= 1).
  * T10 note: reduced from 4 to 1 to work within L1 untyped budget.
@@ -84,6 +87,23 @@ int lucas_stack_setup(struct lucas_state *st,
         return err;
     }
     uintptr_t random_vaddr = sp;  /* client vaddr where 16 bytes now live */
+
+    /* ------------------------------------------------------------------ *
+     * Step 1b: write AT_PLATFORM string ("x86_64\0", 7 bytes)            *
+     * AT_PLATFORM is consulted by glibc/musl for CPU dispatch decisions. *
+     * ------------------------------------------------------------------ */
+    static const char platform_str[] = "x86_64";
+    err = sel4utils_stack_write(st->parent_vspace,
+                                &st->client_vspace_abs,
+                                st->vka,
+                                (void *)platform_str,
+                                sizeof(platform_str),
+                                &sp);
+    if (err) {
+        printf("[lucas] stack: write AT_PLATFORM string failed (%d)\n", err);
+        return err;
+    }
+    uintptr_t platform_vaddr = sp;
 
     /* ------------------------------------------------------------------ *
      * Step 2: write string data for envp[envc-1..0], argv[argc-1..0]     *
@@ -141,16 +161,22 @@ int lucas_stack_setup(struct lucas_state *st,
      *   NULL          (8 bytes)                                           *
      *   AT_RANDOM     (8 bytes)                                           *
      *   random_vaddr  (8 bytes)                                           *
+     *   AT_PLATFORM   (8 bytes)                                           *
+     *   platform_vaddr(8 bytes)                                           *
+     *   AT_CLKTCK     (8 bytes)                                           *
+     *   100           (8 bytes)  <- USER_HZ                               *
+     *   AT_PAGESZ     (8 bytes)                                           *
+     *   4096          (8 bytes)                                           *
      *   AT_NULL       (8 bytes)                                           *
      *   0             (8 bytes)  <- auxv terminator value                 *
      *                                                                     *
-     * Total qwords: 1 + argc + 1 + envc + 1 + 2 + 2 = argc+envc+7       *
-     * Total bytes:  (argc+envc+7) * 8                                    *
+     * Total qwords: 1 + argc + 1 + envc + 1 + 5*2 = argc+envc+13         *
+     * Total bytes:  (argc+envc+13) * 8                                   *
      *                                                                     *
      * RSP after all writes = sp - (argc+envc+7)*8                        *
      * We need that to be 16-byte aligned.                                 *
      * ------------------------------------------------------------------ */
-    size_t total_qwords = (size_t)(argc + envc) + 7;
+    size_t total_qwords = (size_t)(argc + envc) + 13;
     size_t total_bytes  = total_qwords * 8;
     uintptr_t final_sp  = sp - total_bytes;
     if (final_sp & 0xf) {
@@ -187,6 +213,37 @@ int lucas_stack_setup(struct lucas_state *st,
                                 st->vka, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_NULL;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+
+    /* auxv AT_PAGESZ pair · MUST be 4096 for Linux x86_64. */
+    val = 4096;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+    val = LX_AT_PAGESZ;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+
+    /* auxv AT_CLKTCK pair · MUST be 100 (Linux USER_HZ); divergent
+     * values are sandbox-detection markers per the spec's section 7.5. */
+    val = 100;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+    val = LX_AT_CLKTCK;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+
+    /* auxv AT_PLATFORM pair · points to "x86_64\0" string on the stack. */
+    val = (uint64_t)platform_vaddr;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+    val = LX_AT_PLATFORM;
     err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
                                 st->vka, &val, 8, &sp);
     if (err) return err;
