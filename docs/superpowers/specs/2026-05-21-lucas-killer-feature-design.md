@@ -1,0 +1,397 @@
+# sotOs · killer feature design · LUCAS + STAR
+
+**Date:** 2026-05-21
+**Maintainer:** Lucas Sotomayor
+**Status:** brainstorming complete, design approved, implementation pending
+**Iteration:** post-v1 (after scaffold, OCC, cap_ext v1, benchmark harness, Isabelle kick-off)
+
+---
+
+## 1. Context
+
+sotOs reached "v1": scaffold, OCC, cap_ext v1, benchmark harness, Isabelle kick-off (T2 reduced proved). The roadmap from this point spans ~9 months across 15 items grouped in 4 phases (close-out, userland, identity, share).
+
+This document defines the **identity-defining "killer feature"** of sotOs (item K in the roadmap, designed out-of-order because it orients earlier-phase decisions). Two paired subsystems form the killer feature:
+
+- **LUCAS** (Linux Unified Compatibility Abstraction Subsystem): paravirtualizes Linux syscalls so sotOs can run static Linux ELF binaries unmodified. The OS *appears as Linux* to anything that talks the Linux ABI.
+- **STAR** (STO Transactional Anomaly Response): two-tier anomaly response system. Tier 1 is silent rollback of suspicious operations; Tier 2 escalates to a shadow STO server with hybrid (read-through + COW + sentinel-planted honey) deception state.
+
+Together: an OS that runs Linux faithfully while a privileged operator (using sotShell, not Linux ABI) sees both the deception and reality.
+
+This is **not** a paper-driven document. There is no venue deadline. The project optimizes for engagement, learning, and eventual adoption by cybersecurity teams (red/blue/threat-intel).
+
+## 2. Motivation
+
+- The cap_ext mechanism gives us atomic revoke/mint. Wasted if nothing interesting builds on top.
+- A capability-based OS that only sotOs-native apps can run is uninteresting to anyone outside the seL4 community. A capability-based OS that runs *any* Linux binary is interesting to security teams.
+- Deception engines exist as Linux user-space tools (canaries, honeyfiles), but **deception built into the OS at the capability level** is novel.
+- Adoption story: "drop your suspicious binary onto sotOs, run it, watch the sentinel detect, log, deceive". Demoable.
+
+## 3. Non-goals (explicit scope limits)
+
+- Not a full Linux kernel replacement. Subset of syscalls (~55 in v1). Networking out of scope v1.
+- Not a multi-tenant cloud OS. Single-machine focus.
+- No real-time guarantees. Deception engine has variable latency.
+- No formal claim of "Linux indistinguishable". A determined attacker probing for VM detection can probably tell. We aim for "convincing under normal interaction".
+- No backward compatibility with sotX (the prior project).
+
+## 4. Killer feature framing
+
+**Tier 0 (default)**: Linux app runs on sotOs via LUCAS. The companion translates syscalls to STO ops. Everything looks like Linux to the client.
+
+**Tier 1 (silent rollback)**: Sentinel observes the syscall stream. On anomaly signal, the most recent STO transaction is aborted, capabilities revoked, but the client sees `STO_OK` / `syscall succeeded`. No effect on real state.
+
+**Tier 2 (deception escalation)**: After N anomaly signals from same process, sentinel atomically swaps the companion's STO cap from the real server to a **shadow STO server**. The shadow operates in hybrid mode: read-through to real state (read-only), copy-on-write to shadow on writes, plus sentinel-planted honey content. The client's experience remains "Linux working normally" but state mutations are sandboxed and observed.
+
+**Asymmetry property**: a process limited to the Linux ABI cannot tell which tier it is in. A process using sotShell (sotOs-native, talks IPC directly) can see all tiers, all processes, all sentinel state.
+
+## 5. LUCAS architecture
+
+### 5.1 Process layout
+
+```
+┌─────────────────────────────────────────────────┐
+│  Linux ELF (busybox sh, /bin/cat, hello, etc.)  │
+│  · runs as a normal seL4 user process           │
+│  · no awareness of being on sotOs               │
+│  · executes `syscall` instruction normally      │
+└──────────────────────┬──────────────────────────┘
+                       │ undef-instruction fault
+                       │ (syscall isn't kernel-allowed
+                       │  from this TCB config)
+                       ▼
+┌─────────────────────────────────────────────────┐
+│  fault endpoint (configured per-client TCB)     │
+│  · seL4 routes faults here                      │
+│  · cap held by LUCAS companion of this client   │
+└──────────────────────┬──────────────────────────┘
+                       │ seL4_Recv on fault endpoint
+                       ▼
+┌─────────────────────────────────────────────────┐
+│  LUCAS companion (one per Linux client)         │
+│  ─────────────────────────────────────────────  │
+│  • holds: client TCB cap, fault EP, vspace cap  │
+│  • state: fd_table, brk_top, mmap regions,      │
+│           cwd, fake_pid, uid/gid, sig handlers  │
+│  • on fault:                                    │
+│     1. read client regs (TCB_ReadRegisters)     │
+│     2. RAX = syscall_nr, RDI/.. = args          │
+│     3. dispatch → handle_open / handle_read /...│
+│     4. handler may issue STO IPC + VFS ops      │
+│     5. set RAX = return, TCB_WriteRegisters     │
+│     6. seL4_Reply → client resumes              │
+└──────────────────────┬──────────────────────────┘
+                       │ STO IPC calls (swappable to shadow)
+                       ▼
+┌─────────────────────────────────────────────────┐
+│  real STO server (existing, unchanged)          │
+│  · LUCAS companion is just another client       │
+│  · per-companion badge = per-Linux-app identity │
+└─────────────────────────────────────────────────┘
+
+Above all sits:
+
+┌─────────────────────────────────────────────────┐
+│  lucas-orchestrator (singleton service)         │
+│  · process table (pids, ppid, state)            │
+│  · process groups, sessions                     │
+│  · pending signals queue                        │
+│  · responds to SPAWN/FORK/EXECVE/EXIT/WAIT/KILL │
+└─────────────────────────────────────────────────┘
+```
+
+### 5.2 Syscall trap mechanism
+
+Linux ELFs execute the `syscall` instruction unmodified. The client TCB is configured such that this instruction generates an undefined-instruction fault. seL4 routes the fault to the fault endpoint held by the companion. The companion handles it as a Linux syscall emulation, modifies the client's registers, and resumes via `seL4_Reply`.
+
+This is the same model used by user-mode Linux and qemu user-mode. Benefits: zero modification to Linux binaries; no patching; no relinking; no in-kernel emulation.
+
+### 5.3 Capability map
+
+| Holder | Capabilities |
+|---|---|
+| `lucas-orchestrator` | TCB caps of all companions and clients; vspace caps of all clients; fault EP caps; notification caps to all companions; CSpace authority for new allocations |
+| `LUCAS companion N` | Client's TCB cap; client's vspace cap; client's fault EP; IPC endpoint to orchestrator; STO session cap (swappable atomically by sentinel) |
+| `Linux client N` (the ELF) | None explicit. CSpace is empty from the Linux perspective. All "syscalls" pass through fault → companion. |
+
+The third row is the deception property in a nutshell: **the Linux client never learns the capability model exists**.
+
+## 6. LUCAS components
+
+### 6.1 LUCAS loader
+
+Invoked by `lucas-launcher` (or by the orchestrator during execve) to load a static Linux ELF into a client vspace.
+
+```
+load_linux_elf(elf_bytes, &client) {
+    1. parse_elf_header: validate (x86_64, ET_EXEC or static ET_DYN, no PT_INTERP).
+    2. allocate TCB + CSpace + VSpace + IPC buffer.
+    3. for each PT_LOAD segment:
+        - alloc frames for segment size.
+        - map frames at p_vaddr in client VSpace.
+        - copy segment data, zero the bss tail.
+    4. set up initial stack (64KB):
+        - push argv strings, envp strings, auxv, alignment.
+    5. configure_tcb:
+        - RIP = e_entry, RSP = stack top.
+        - bind fault endpoint cap.
+    6. return client TCB cap.
+}
+```
+
+### 6.2 LUCAS companion
+
+One process per Linux client. Pseudocode:
+
+```c
+typedef struct lucas_state {
+    seL4_CPtr   client_tcb;
+    seL4_CPtr   client_vspace;
+    seL4_CPtr   fault_ep;
+    seL4_CPtr   sto_session_ep;   /* STAR can swap this atomically */
+
+    int         fd_table[LUCAS_MAX_FDS];
+    uintptr_t   brk_base, brk_top;
+    uintptr_t   mmap_high_water;
+    char        cwd[LUCAS_PATH_MAX];
+
+    pid_t       fake_pid, fake_ppid;
+    uid_t       fake_uid, fake_euid, fake_gid, fake_egid;
+    mode_t      umask;
+
+    sig_handler signal_handlers[64];
+    sigset_t    signal_mask;
+    sigset_t    pending_signals;
+
+    vfs_mount_t mount_table[LUCAS_MAX_MOUNTS];
+
+    uint64_t    syscall_count[LUCAS_SYSCALL_TABLE_SIZE]; /* for sentinel feed */
+} lucas_state_t;
+
+void companion_main(lucas_state_t *st) {
+    while (1) {
+        seL4_Word badge;
+        seL4_MessageInfo_t info = seL4_Recv(st->fault_ep, &badge);
+
+        seL4_UserContext regs;
+        seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
+                                sizeof(regs)/sizeof(seL4_Word), &regs);
+
+        uint64_t sysno = regs.rax;
+        uint64_t args[6] = {regs.rdi, regs.rsi, regs.rdx,
+                            regs.r10, regs.r8,  regs.r9};
+        int64_t ret = dispatch_syscall(st, sysno, args);
+
+        regs.rax = (uint64_t)ret;
+        regs.rip += 2;  /* past `syscall` */
+        seL4_TCB_WriteRegisters(st->client_tcb, true, 0,
+                                 sizeof(regs)/sizeof(seL4_Word), &regs);
+
+        deliver_pending_signals_if_any(st);
+
+        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+    }
+}
+```
+
+### 6.3 Handler subdivision
+
+| File | Syscalls covered |
+|---|---|
+| `handlers/fs.c` | open, read, write, close, lseek, fstat, stat, access, readlink, getcwd, chdir, getdents64, dup, dup2, dup3, fcntl |
+| `handlers/mem.c` | brk, mmap, munmap, mprotect |
+| `handlers/proc.c` | getpid, getppid, getuid, geteuid, getgid, getegid, setuid (deny), gettid, uname, sysinfo, gettimeofday, time, clock_gettime, nanosleep, exit, exit_group, sched_yield, umask, arch_prctl |
+| `handlers/term.c` | ioctl (TCGETS, TIOCGWINSZ, TIOCSPGRP, FIONREAD) |
+| `handlers/sig.c` | rt_sigaction, rt_sigprocmask, rt_sigreturn, kill, tgkill, sigaltstack |
+| `handlers/proc_mgmt.c` | clone, fork, vfork, execve, wait4, waitid, setsid, setpgid, getpgid, getpgrp |
+| `handlers/ipc.c` | pipe, pipe2, select, poll |
+
+~55 syscalls. Out of scope v1 (return `-ENOSYS` with debug log): sockets, threads, futex, MAP_SHARED, ptrace, eventfd, inotify, capget/capset.
+
+## 7. VFS abstraction
+
+Path-resolved storage backend interface, enabling sotFS integration later:
+
+```c
+typedef struct vfs_ops {
+    int     (*open)     (void *backend, const char *path, int flags,
+                          mode_t mode, void **out_handle);
+    int     (*close)    (void *backend, void *handle);
+    ssize_t (*read)     (void *backend, void *handle, void *buf,
+                          size_t count, off_t *cursor);
+    ssize_t (*write)    (void *backend, void *handle, const void *buf,
+                          size_t count, off_t *cursor);
+    int     (*stat)     (void *backend, const char *path,
+                          struct stat *out);
+    int     (*getdents) (void *backend, void *handle, void *dirp,
+                          size_t count, off_t *cursor);
+    int     (*readlink) (void *backend, const char *path, char *buf,
+                          size_t size);
+    int     (*unlink)   (void *backend, const char *path);
+} vfs_ops_t;
+
+typedef struct vfs_mount {
+    const char     *prefix;
+    const vfs_ops_t *ops;
+    void           *backend_state;
+} vfs_mount_t;
+```
+
+Each companion has a `mount_table[]`. Path resolution uses longest-prefix matching.
+
+### 7.1 v1 backends
+
+- `static_vfs` — hardcoded entries (/etc/passwd, /etc/hostname, /etc/os-release, /proc/version)
+- `proc_vfs` — dynamic; queries orchestrator for /proc/<pid>/cmdline, /proc/self/exe
+- `dev_vfs` — /dev/null, /dev/zero, /dev/urandom
+- `tmpfs_vfs` — writable in-memory bounded (32KB per companion) for /tmp and /home/$USER
+
+### 7.2 v2 (post-LUCAS, when sotFS exists)
+
+- `sto_vfs` — backend talks to a STO_File server via STO_OP_*. Drop-in replacement for any mount. No changes to companion code; just registration of the backend.
+
+## 8. Identity profile · "credible Linux"
+
+LUCAS exposes zero hints of sotOs at the Linux ABI level. Default profile: **Ubuntu 22.04 LTS** (configurable at build time).
+
+| Channel | Returns |
+|---|---|
+| `uname()` | `sysname="Linux"`, `release="6.1.0"`, `version="#1 SMP PREEMPT_DYNAMIC Wed May 21 2026"`, `machine="x86_64"` |
+| `/etc/hostname` | `linux-host` (no sotOs in name) |
+| `/proc/version` | `Linux version 6.1.0 (root@buildhost) (gcc) #1 SMP PREEMPT_DYNAMIC Wed May 21 2026` |
+| `/etc/os-release` | Ubuntu 22.04 LTS stanza (or other configured profile) |
+| `/proc/cpuinfo` | Fake x86_64 CPU, no sotOs mention |
+| `/proc/meminfo` | Fake MemTotal/MemFree |
+
+Profile configurable via `lucas-profile.cmake`: `ubuntu-22.04`, `debian-12`, `alpine-3.18`, `rhel-9`.
+
+## 9. sotShell · the truth-revealing shell
+
+sotShell is a sotOs-native shell (item B of the roadmap), **not** running through LUCAS. It speaks IPC directly to a `sotos-status` service. Built-in `sotinfo` command prints reality:
+
+```
+sotos> sotinfo
+sotOs v0.4.2-cap-ext-lucas
+─────────────────────────────────────────
+kernel        seL4 13.0.0 (verified microkernel · 8.7K LOC)
+git rev       <hash> (+ uncommitted)
+boot time     2026-05-21 14:00:00 UTC
+uptime        00:23:47
+
+STO server    pid=2 · 47 tx active, 12K committed all-time
+LUCAS         pid=14 · 3 companions running:
+              [pid 1042] busybox-sh   (uname=Linux/6.1.0, profile=ubuntu-22.04)
+              [pid 1051] busybox-ls   (uname=Linux/6.1.0, profile=ubuntu-22.04)
+              [pid 1058] /bin/cat     (uname=Linux/6.1.0, profile=alpine-3.18)
+sentinel      pid=18 · monitoring 3 procs · 0 escalations to tier 2
+
+you are NOT on Linux. you are on sotOs.
+```
+
+The asymmetry: a Linux client can never invoke `sotinfo`. A sotShell operator sees full reality, including which clients are in tier 1 or tier 2.
+
+## 10. Orchestrator (`lucas-orchestrator`)
+
+Singleton service. Acts as the "init" of LUCAS subsystem.
+
+### 10.1 API
+
+| Op | Args | Returns |
+|---|---|---|
+| `SPAWN` | elf_path, argv, env, ppid | new_pid |
+| `FORK` | parent_pid | child_pid |
+| `EXECVE` | pid, new_elf_path, argv, env | (no reply; replaces image) |
+| `EXIT` | pid, exit_code | (no reply) |
+| `WAIT` | parent_pid, target_pid_or_neg1 | (child_pid, exit_code) on event |
+| `KILL` | target_pid, signo | 0 or -ESRCH |
+| `SETPGID` | pid, pgid | 0 |
+| `TCSETPGRP` | fd, pgid | 0 |
+| `QUERY` | pid, info_kind | snapshot (used by /proc reads) |
+| `STAR_PROMOTE` | pid, shadow_ep | 0 (used by sentinel for tier 2) |
+| `STAR_DEMOTE` | pid | 0 (if recovery path exists) |
+| `PLANT_HONEY` | pid, path, content | 0 (sentinel-only; overlays VFS) |
+
+### 10.2 Process lifecycle
+
+**Spawn**: lucas-launcher → orchestrator. Allocates pid, calls loader, spawns companion, transfers state. Linux app resumes.
+
+**Fork**: client `fork()` → companion → orchestrator. Orchestrator allocates new TCB+vspace+fault EP; copies all parent frames; spawns new companion with **copy of parent state**; assigns child_pid; registers parent-child link. Both clients resume.
+
+**Execve**: client `execve()` → companion → orchestrator. Orchestrator parses new ELF; unmaps old vspace; maps new segments; resets companion state (preserving fd_table per Linux semantics); resumes at new entry point.
+
+**Exit**: client `exit_group(code)` → companion → orchestrator. Orchestrator marks process ZOMBIE; wakes parent's pending wait4 if any; companion exits its own loop after fd cleanup; final vspace teardown happens when parent reaps.
+
+**Signal delivery**: sender → orchestrator queues signal in target's pending_signals; notification cap wakes target's companion; companion suspends client TCB, builds signal frame on client stack, sets RIP to handler, resumes. Handler returns via `rt_sigreturn` which restores original context.
+
+### 10.3 Pid namespace
+
+Each LUCAS session has its own pid space starting at 1. The first process is pid=1 (init). Forks get incrementing pids. Sessions don't see each other's processes (Linux-container-like). Useful for honey isolation.
+
+### 10.4 Crash recovery
+
+- Client crash (VM fault): companion treats as implicit SIGSEGV, follows normal signal path.
+- Companion crash: orchestrator detects via dead notification cap, terminates client TCB cleanly.
+- Orchestrator crash: catastrophic for session. Root respawns; in-flight clients lost. Motivates keeping orchestrator small and well-tested.
+
+## 11. STAR integration (post-LUCAS)
+
+When LUCAS is stable (L5 in build scope), STAR adds:
+
+- **Sentinel** process subscribes to a stream EP exposed by each companion. Each handled syscall emits a small event `{pid, syscall_no, args_summary, ret, ts}`.
+- **Tier 1 (silent rollback)**: sentinel emits `STAR_ROLLBACK(pid, tx_id)` signal to STO server; companion sees `STO_INVALID_TX` or `STO_CONFLICT` on its next op and responds to the Linux client with synthetic success (the client doesn't know the rollback happened).
+- **Tier 2 (cap swap)**: sentinel calls orchestrator `STAR_PROMOTE(pid, shadow_ep)`. Orchestrator revokes companion's real STO cap, mints shadow STO cap with same badge. Next STO IPC goes to shadow. Companion is unaware.
+- **Shadow STO server**: separate process. Read-through to real (read-only mirror) for unmodified objects; copy-on-write to shadow on writes; sentinel-planted honey via `PLANT_HONEY`. Per-process pid namespace inside shadow.
+- **Deep deception VFS overlay**: when companion is in tier 2, `mount_table` adds a shadow_vfs layer above real backends. Writes go to shadow. Reads first check shadow, then real. Honey entries injected.
+
+The composition is clean: LUCAS does not need to know whether tier is 0, 1, or 2. STAR operates by cap manipulation + sentinel-driven flag toggles.
+
+## 12. Build scope · phased milestones
+
+No big-bang implementation, despite big-bang spec. Each milestone ships independently.
+
+| ID | Scope | Demo target |
+|---|---|---|
+| **L1** | loader + companion + 10 syscalls | `lucas_hello` prints "hello world\n" and exits |
+| **L2** | VFS abstraction + static_vfs + proc_vfs minimal + 7 fs syscalls | busybox `ls /etc` lists fake files |
+| **L3** | orchestrator + fork + execve + wait4 + pipe + signals + terminal ioctls | busybox `sh -c "ls /etc \| grep passwd"` |
+| **L4** | sotShell + console driver + sotos-status service | sotShell `sotinfo` reveals truth |
+| **L5** | profile system (Ubuntu/Alpine/Debian) + tmpfs_vfs + /home persisted | uname says "Linux 6.1.0", /etc/os-release matches profile |
+| **L6** | sentinel + stream events + tier 1 silent rollback | sentinel detects anomaly, next commit silently rolls back |
+| **L7** | shadow STO server + hybrid state + cap swap atomic | tier-2 promotion in runtime, fake state visible, real intact |
+| **L8** | honey planting API + deep deception VFS overlay | sentinel plants honey credentials, attacker exfils, gets logged |
+
+**L1-L5 = "sotOs runs Linux"**. Adoptable for sandboxing.
+**L1-L8 = killer feature complete**. Adoptable for defensive ops.
+
+Each milestone is its own spec + plan (this document is the architecture-level; per-milestone docs refine operational details).
+
+## 13. Open questions
+
+1. **Profile system source of truth**: should the Linux identity be in `.cmake` files or in a runtime config? Probably cmake for now (build-time selection), runtime config for tier-2 fake profiles (sentinel can pick which "Linux" the deceived process sees).
+2. **fork memory copy strategy**: v1 does full eager copy (simple, slow for large vspaces). v2 should COW. When?
+3. **/proc/<pid>/maps**: tools like `cat /proc/self/maps` are common. Do we expose accurate maps (helps user debug) or fake ones (better deception)?
+4. **TLS / arch_prctl(ARCH_SET_FS)**: musl uses this. We need to actually allocate a TLS region and configure seL4 TCB. Detail-level for L1.
+5. **Sentinel detection policy**: this design says "external sentinel, swappable". The actual detectors (rule-based, ML, both) are not specified here. v1 sentinel can be a stub that escalates only on explicit operator command (good for demos).
+
+## 14. Glossary
+
+- **LUCAS** — Linux Unified Compatibility Abstraction Subsystem
+- **STAR** — STO Transactional Anomaly Response
+- **companion** — per-client LUCAS process handling its syscalls
+- **orchestrator** — singleton service coordinating spawn/fork/exec/exit
+- **sentinel** — external process detecting anomalies, signaling STO and orchestrator
+- **shadow STO server** — secondary STO server used when a process is in tier 2
+- **honey content** — fake data planted by sentinel for attackers to find
+- **fake_pid / fake_uid** — Linux identifiers maintained by companion, independent of seL4 identifiers
+- **deception profile** — configurable Linux identity (Ubuntu/Alpine/Debian/etc.)
+
+## 15. References
+
+- Existing sotOs codebase commits up to `d2aee78` (bench validation), `2dd0a30` (Isabelle theories).
+- `docs/architecture/02-sto-design.md` (STO core concepts)
+- `docs/architecture/03-cap-extensions.md` (cap_ext design)
+- `docs/decisions/0006-cap-ext-scope-v1.md` (cap_ext scope)
+- `docs/decisions/0007-isabelle-manual-specs.md` (verification approach)
+- `formal/tla/STO.tla` v3 (transactional + cap_ext spec)
+- seL4 fault endpoint documentation (for syscall trap mechanism)
+- LKL (Linux Kernel Library) and user-mode-linux as architectural references for the syscall-via-fault model
