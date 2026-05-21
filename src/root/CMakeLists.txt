@@ -6,8 +6,11 @@ include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 set(CHILD_BINS
     "$<TARGET_FILE:sotOs-sto>"
     "$<TARGET_FILE:sotOs-sto_hello>"
+    "$<TARGET_FILE:sotOs-sto_conflict>"
+    "$<TARGET_FILE:sotOs-sto_attacker>"
 )
-MakeCPIO(children_archive.o "${CHILD_BINS}" DEPENDS sotOs-sto sotOs-sto_hello)
+MakeCPIO(children_archive.o "${CHILD_BINS}"
+    DEPENDS sotOs-sto sotOs-sto_hello sotOs-sto_conflict sotOs-sto_attacker)
 
 add_executable(sotOs-root
     main.c
