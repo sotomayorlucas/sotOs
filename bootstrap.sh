@@ -16,11 +16,11 @@ grep -qi fedora /etc/os-release || die "bootstrap.sh está pensado para Fedora."
 
 # --- 2. Dependencies vía dnf ---
 # Algunas son obligatorias para CMake/Ninja/QEMU; otras son para el build
-# de musllibc y libsel4 (libxml2 para tools, python3-future para parser, etc).
+# de musllibc y libsel4 (libxml2 para tools, etc).
 DEPS=(
     git make cmake ninja-build
     gcc gcc-c++ binutils-devel
-    python3 python3-pip python3-future
+    python3 python3-pip
     libxml2-devel
     qemu-system-x86 xorriso syslinux
     findutils which procps-ng
@@ -66,8 +66,12 @@ clone_if_missing "https://github.com/seL4/musllibc"    "$EXT_DIR/musllibc"
 clone_if_missing "https://github.com/seL4/seL4_tools"  "$EXT_DIR/seL4_tools"
 
 # --- 5. Python dependencies para el build de seL4 ---
+# `future` no está empaquetado en Fedora 44 como rpm; sel4-deps lo trae
+# como transitive dep. Si pip mete un PEP 668 break, usamos --break-system-packages
+# explícito porque estamos en --user y no en system site-packages.
 log "Verificando Python deps de seL4..."
-pip3 install --user --upgrade \
+pip3 install --user --upgrade --break-system-packages \
+    future \
     sel4-deps \
     camkes-deps \
     || warn "Algunos pip packages fallaron; el build puede igualmente funcionar."
