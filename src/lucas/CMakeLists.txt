@@ -6,7 +6,6 @@ add_library(sotOs-lucas STATIC
     client_setup.c
     fault_loop.c
     dispatch.c
-    handlers_stubs.c
     handlers_fs.c
     handlers_proc.c
     handlers_mem.c
