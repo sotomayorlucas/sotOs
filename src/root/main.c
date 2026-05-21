@@ -39,14 +39,21 @@ int main(void)
      * los spawn calls de abajo van a fallar en sel4utils_configure_process
      * con "no such image". Acá dejamos la estructura correcta del wiring;
      * cuando el CPIO esté wire, los spawn pasan. */
+    /* Pattern: server first, allocating its listen endpoint. Then for each
+     * client, mint a badged copy of THAT endpoint into the child. This way
+     * the kernel surfaces a distinct caller identity to seL4_Recv per
+     * client (the OnlyOwnerMutates invariant from the TLA+ spec). */
     seL4_CPtr server_ep = sotos_spawn_child(&env, "sotOs-sto",
-                                             "sto-server", BADGE_STO_SERVER);
+                                             "sto-server",
+                                             0 /* allocate */, BADGE_STO_SERVER);
     if (server_ep == 0) {
-        printf("[root] could not spawn STO server (CPIO missing?) · continuing\n");
+        printf("[root] could not spawn STO server · halting\n");
+        while (1) seL4_Yield();
     }
 
     seL4_CPtr hello_ep = sotos_spawn_child(&env, "sotOs-sto_hello",
-                                            "test-hello", BADGE_HELLO);
+                                            "test-hello",
+                                            server_ep /* reuse */, BADGE_HELLO);
     if (hello_ep == 0) {
         printf("[root] could not spawn hello client · continuing\n");
     }

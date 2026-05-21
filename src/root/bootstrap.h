@@ -6,9 +6,6 @@
  *   - allocator de virtual memory (vka)
  *   - abstracción simple del bootinfo (simple-default)
  *   - spawning de procesos hijos (sto server, test client)
- *
- * El objetivo de este header es exponer una API mínima para que main.c
- * orqueste el bring-up sin tocar las internals de las libs.
  */
 
 #ifndef SOTOS_ROOT_BOOTSTRAP_H
@@ -35,18 +32,23 @@ int sotos_bootstrap(sotos_env_t *env);
 
 /* Spawn a child process from an ELF embedded in the CPIO archive.
  *
- * Mints a fresh endpoint, badges it with `badge`, copies the badged cap
- * into the child's CSpace at slot SOTOS_CHILD_SESSION_SLOT (well-known),
- * and starts the process with a single string-formatted argv carrying
- * the slot index.
+ * If `ep` is 0, allocates a fresh endpoint and mints it into the child
+ * with `badge`. Returns the root's CPtr to that new endpoint (the server
+ * pattern: the spawned process owns the listening side).
  *
- * Returns the unbadged endpoint cap in the root's CSpace on success, 0
- * on failure. The badged cap given to the child is derived from this. */
+ * If `ep` is non-zero, mints a badged copy of the given endpoint into the
+ * child (the client pattern: a peer connects to an existing server's EP).
+ * Returns `ep` unchanged on success.
+ *
+ * In both modes:
+ *   - The child finds the cap in its own CSpace at the slot index passed
+ *     via argv[1] (decimal string).
+ *   - The badge applied is `badge`; this is what the server's
+ *     seL4_Recv(&badge) surfaces — i.e. the kernel-enforced caller ID.
+ *
+ * Returns 0 on failure. */
 seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
-                            const char *child_name, seL4_Word badge);
-
-/* Well-known CSpace slot where children find their session endpoint cap.
- * Children read this from argv[1] (interpreted as decimal CPtr). */
-#define SOTOS_CHILD_SESSION_SLOT 1
+                            const char *child_name,
+                            seL4_CPtr ep, seL4_Word badge);
 
 #endif /* SOTOS_ROOT_BOOTSTRAP_H */

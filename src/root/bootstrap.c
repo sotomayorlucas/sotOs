@@ -7,6 +7,8 @@
 #include <vka/capops.h>
 #include <sel4utils/vspace.h>
 #include <sel4utils/process.h>
+#include <sel4utils/process_config.h>
+#include <sel4/constants.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,8 +37,6 @@ int sotos_bootstrap(sotos_env_t *env)
 
     allocman_make_vka(&env->vka, env->allocman);
 
-    /* Bootstrap a vspace abstraction over the root task's address space.
-     * sel4utils_spawn_process_v needs a parent vspace for ELF loading. */
     int err = sel4utils_bootstrap_vspace_with_bootinfo_leaky(
         &env->vspace, &env->vspace_data,
         simple_get_pd(&env->simple),
@@ -51,38 +51,45 @@ int sotos_bootstrap(sotos_env_t *env)
 }
 
 seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
-                            const char *child_name, seL4_Word badge)
+                            const char *child_name,
+                            seL4_CPtr ep, seL4_Word badge)
 {
-    (void)child_name;  /* used only for log readability */
+    (void)child_name;
 
-    /* Allocate a fresh endpoint for this session. */
-    vka_object_t ep_obj;
-    int err = vka_alloc_endpoint(&env->vka, &ep_obj);
-    if (err) {
-        printf("[root] spawn(%s): vka_alloc_endpoint failed (err=%d)\n",
-               elf_name, err);
-        return 0;
+    /* If caller provided an endpoint, use it (client pattern). Otherwise
+     * allocate a new one and return it (server pattern). */
+    seL4_CPtr listen_ep = ep;
+    if (listen_ep == 0) {
+        vka_object_t ep_obj;
+        int err_ep = vka_alloc_endpoint(&env->vka, &ep_obj);
+        if (err_ep) {
+            printf("[root] spawn(%s): vka_alloc_endpoint failed (err=%d)\n",
+                   elf_name, err_ep);
+            return 0;
+        }
+        listen_ep = ep_obj.cptr;
     }
 
-    /* Configure the child. sel4utils_configure_process is the simple
-     * variant: it creates a fresh cspace/vspace and loads the named ELF
-     * from the embedded CPIO archive. */
+    /* Configure the child with priority seL4_MaxPrio (same as root).
+     * Round-robin scheduling kicks in for threads of equal priority, so
+     * seL4_Yield() from root effectively cedes to children. Setting
+     * children below root's priority means root preempts them and they
+     * never run (we measured this: prio=0 or prio=254 both starve). */
+    sel4utils_process_config_t config = process_config_default_simple(
+        &env->simple, elf_name, seL4_MaxPrio);
+    config = process_config_mcp(config, seL4_MaxPrio);
+
     sel4utils_process_t process;
-    err = sel4utils_configure_process(&process, &env->vka, &env->vspace,
-                                       elf_name);
+    int err = sel4utils_configure_process_custom(&process, &env->vka, &env->vspace,
+                                                 config);
     if (err) {
-        printf("[root] spawn(%s): configure_process failed (err=%d)\n",
+        printf("[root] spawn(%s): configure_process_custom failed (err=%d)\n",
                elf_name, err);
-        /* TODO(lucas): cleanup ep_obj */
         return 0;
     }
 
-    /* Mint a badged copy of the session endpoint into the child's CSpace
-     * at the well-known slot. The badge is what the server's seL4_Recv
-     * will surface — this is how OnlyOwnerMutates is enforced by the
-     * kernel. */
     cspacepath_t ep_path;
-    vka_cspace_make_path(&env->vka, ep_obj.cptr, &ep_path);
+    vka_cspace_make_path(&env->vka, listen_ep, &ep_path);
     seL4_CPtr child_slot = sel4utils_mint_cap_to_process(
         &process, ep_path,
         seL4_AllRights,
@@ -92,8 +99,6 @@ seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
         return 0;
     }
 
-    /* Pass the slot index as argv[1] so the child knows where its session
-     * cap landed. */
     char slot_str[32];
     snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)child_slot);
     char *argv[] = { (char *)elf_name, slot_str };
@@ -106,7 +111,8 @@ seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
         return 0;
     }
 
-    printf("[root] spawned %s (badge=%lu, child_slot=%lu)\n",
-           elf_name, (unsigned long)badge, (unsigned long)child_slot);
-    return ep_obj.cptr;
+    printf("[root] spawned %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu)\n",
+           elf_name, (unsigned long)badge, (unsigned long)child_slot,
+           seL4_MaxPrio, (unsigned long)listen_ep);
+    return listen_ep;
 }
