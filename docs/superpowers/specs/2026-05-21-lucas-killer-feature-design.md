@@ -368,8 +368,8 @@ Each milestone is its own spec + plan (this document is the architecture-level; 
 ## 13. Open questions
 
 1. **Profile system source of truth**: should the Linux identity be in `.cmake` files or in a runtime config? Probably cmake for now (build-time selection), runtime config for tier-2 fake profiles (sentinel can pick which "Linux" the deceived process sees).
-2. **fork memory copy strategy**: v1 does full eager copy (simple, slow for large vspaces). v2 should COW. When?
-3. **/proc/<pid>/maps**: tools like `cat /proc/self/maps` are common. Do we expose accurate maps (helps user debug) or fake ones (better deception)?
+2. **fork memory copy strategy** — RESOLVED 2026-05-21: **eager copy** at L3 to keep the lucas-orchestrator simple and the Isabelle refinement tractable. Page-level COW would require dynamic vspace-mapping manipulation that complicates verification. COW is a post-L3 optimization concern, gated on real-world workloads showing fork cost matters.
+3. **/proc/<pid>/maps** — RESOLVED 2026-05-21: **fake them**. Evasion tooling and advanced malware inspect `/proc/self/maps` looking for anomalous layouts; exposing the real seL4 / companion address space would break the "Credible Linux" illusion immediately. The orchestrator synthesizes plausible Linux-looking maps per pid. sotOs-native debugging tools query the orchestrator via IPC directly (bypassing LUCAS) when they want ground truth.
 4. **TLS / arch_prctl(ARCH_SET_FS)**: musl uses this. We need to actually allocate a TLS region and configure seL4 TCB. Detail-level for L1.
 5. **Sentinel detection policy**: this design says "external sentinel, swappable". The actual detectors (rule-based, ML, both) are not specified here. v1 sentinel can be a stub that escalates only on explicit operator command (good for demos).
 
