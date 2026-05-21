@@ -76,3 +76,67 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
     st->brk_top = new_brk;
     return (int64_t)st->brk_top;
 }
+
+int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
+                       uint64_t prot, uint64_t flags, uint64_t fd, uint64_t offset) {
+    (void)offset;
+
+    /* L1: only MAP_ANONYMOUS|MAP_PRIVATE. */
+    if (!(flags & LX_MAP_ANONYMOUS)) {
+        printf("[lucas] sys_mmap: non-anonymous (flags=0x%lx) not supported\n",
+               (unsigned long)flags);
+        return -(int64_t)LX_ENOSYS;
+    }
+    if (!(flags & LX_MAP_PRIVATE)) {
+        return -(int64_t)LX_EINVAL;
+    }
+    if (fd != (uint64_t)-1 && !(flags & LX_MAP_ANONYMOUS)) {
+        return -(int64_t)LX_EINVAL;
+    }
+    if (length == 0) return -(int64_t)LX_EINVAL;
+
+    size_t pages = (length + 4095) / 4096;
+
+    /* Pick vaddr. */
+    uintptr_t chosen_vaddr;
+    if ((flags & LX_MAP_FIXED) && addr != 0) {
+        chosen_vaddr = addr & ~4095UL;
+    } else {
+        if (st->mmap_high_water == 0) {
+            st->mmap_high_water = LUCAS_MMAP_BASE;
+        }
+        chosen_vaddr = st->mmap_high_water;
+        st->mmap_high_water += pages * 4096;
+    }
+
+    /* Rights from prot. */
+    seL4_CapRights_t rights = seL4_ReadWrite;
+    if (prot == LX_PROT_READ) rights = seL4_CanRead;
+
+    /* Allocate + map each page. Use the SAME helper signature that
+     * lucas_sys_brk uses in this same file. */
+    for (size_t i = 0; i < pages; ++i) {
+        uintptr_t this_vaddr = chosen_vaddr + i * 4096;
+        vka_object_t frame;
+        int err = vka_alloc_frame(st->vka, 12, &frame);
+        if (err) {
+            printf("[lucas] sys_mmap: vka_alloc_frame failed (err=%d) at page %zu\n",
+                   err, i);
+            return -(int64_t)LX_ENOMEM;
+        }
+        /* Use the exact signature of sel4utils_map_page_leaky that
+         * lucas_sys_brk uses · copy/paste the brk pattern. */
+        err = sel4utils_map_page_leaky(st->vka,
+                                        st->client_vspace,
+                                        frame.cptr,
+                                        (void *)this_vaddr,
+                                        rights, 1);
+        if (err) {
+            printf("[lucas] sys_mmap: map_page failed (err=%d) at vaddr 0x%lx\n",
+                   err, (unsigned long)this_vaddr);
+            return -(int64_t)LX_ENOMEM;
+        }
+    }
+
+    return (int64_t)chosen_vaddr;
+}
