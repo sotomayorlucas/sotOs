@@ -9,6 +9,7 @@ add_library(sotOs-lucas STATIC
     handlers_fs.c
     handlers_proc.c
     handlers_mem.c
+    vfs.c
 )
 
 target_include_directories(sotOs-lucas PUBLIC

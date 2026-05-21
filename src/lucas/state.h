@@ -19,6 +19,7 @@
 #include <vspace/vspace.h>
 #include <simple/simple.h>
 #include <sel4utils/vspace.h>
+#include <lucas/vfs.h>
 
 #define LUCAS_MAX_FDS         16
 #define LUCAS_PATH_MAX        256
@@ -51,6 +52,10 @@ typedef struct lucas_state {
     int         fake_pid;
     int         exited;
     int         exit_code;
+
+    /* VFS · L2 mount table (populated by vfs_install_defaults). */
+#define LUCAS_MAX_MOUNTS 8
+    vfs_mount_t mount_table[LUCAS_MAX_MOUNTS];
 } lucas_state_t;
 
 #endif /* SOTOS_LUCAS_STATE_H */
