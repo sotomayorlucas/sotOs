@@ -80,5 +80,21 @@ pip3 install --user --upgrade --break-system-packages \
 test -f "$EXT_DIR/kernel/CMakeLists.txt" || die "kernel clone parece roto."
 test -f "$EXT_DIR/seL4_libs/CMakeLists.txt" || die "seL4_libs clone parece roto."
 
+# --- 7. Canonical seL4 layout via symlinks ---
+# The seL4 cmake-tool expects kernel/, tools/cmake-tool/, projects/<lib>/
+# and projects/<app>/ as path-literal subdirs of the source root. We keep
+# the upstream clones isolated in external/ and surface them under the
+# canonical names via relative symlinks. Idempotent.
+log "Materializando layout canónico de seL4 (symlinks)..."
+cd "$SCRIPT_DIR"
+mkdir -p tools projects
+ln -snf external/kernel                           kernel
+ln -snf external/seL4_tools/cmake-tool/init-build.sh init-build.sh
+ln -snf ../external/seL4_tools/cmake-tool         tools/cmake-tool
+ln -snf ../external/musllibc                      projects/musllibc
+ln -snf ../external/util_libs                     projects/util_libs
+ln -snf ../external/seL4_libs                     projects/seL4_libs
+ln -snf ../src                                    projects/sotOs
+
 log "Bootstrap completo."
 log "Próximo paso: 'just configure && just build'."

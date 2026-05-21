@@ -2,6 +2,15 @@
 external/*
 !external/.gitkeep
 
+# Symlinks materializing the canonical seL4 layout (created by bootstrap.sh)
+/kernel
+/init-build.sh
+/tools/cmake-tool
+/projects/musllibc
+/projects/util_libs
+/projects/seL4_libs
+/projects/sotOs
+
 # Build artifacts
 build/
 build-*/

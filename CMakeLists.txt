@@ -1,31 +1,27 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.16.0)
+project(sotOs NONE)
 
-# Find seL4 build tooling
-set(SEL4_KERNEL_DIR  "${CMAKE_SOURCE_DIR}/external/kernel"      CACHE PATH "")
-set(SEL4_LIBS_DIR    "${CMAKE_SOURCE_DIR}/external/seL4_libs"   CACHE PATH "")
-set(UTIL_LIBS_DIR    "${CMAKE_SOURCE_DIR}/external/util_libs"   CACHE PATH "")
-set(MUSLLIBC_DIR     "${CMAKE_SOURCE_DIR}/external/musllibc"    CACHE PATH "")
-set(SEL4_TOOLS_DIR   "${CMAKE_SOURCE_DIR}/external/seL4_tools"  CACHE PATH "")
+# Loaded via -C settings.cmake by init-build.sh; reload here so direct cmake
+# invocations also see the kernel/platform selection.
+include(settings.cmake)
 
-# Include the seL4 helper macros and base toolchain stuff
-include(${SEL4_KERNEL_DIR}/configs/seL4Config.cmake)
+# Canonical seL4 build composition. all.cmake:
+#   - sets CMAKE_MODULE_PATH (helpers/, projects/musllibc)
+#   - find_file(KERNEL_PATH kernel ...) and add_subdirectory(kernel)
+#   - add_subdirectory(elfloader-tool)
+#   - find_package(musllibc REQUIRED) + musllibc_set_environment_flags()
+#   - add_subdirectory(libsel4)
+#   - file(GLOB projects/*/CMakeLists.txt) and add_subdirectory each
+#
+# Our user code lives in src/, exposed to projects.cmake as projects/sotOs/
+# via symlink. Sort order: musllibc, seL4_libs, sotOs, util_libs.
+# CMake resolves target_link_libraries at link time, so projects/util_libs
+# coming after projects/sotOs in the GLOB is fine.
+include(tools/cmake-tool/all.cmake)
 
-project(sotOs C ASM)
-
-# Bring in kernel + base libs
-add_subdirectory(${SEL4_KERNEL_DIR}      kernel)
-add_subdirectory(${MUSLLIBC_DIR}         musllibc)
-add_subdirectory(${UTIL_LIBS_DIR}        util_libs)
-add_subdirectory(${SEL4_LIBS_DIR}        seL4_libs)
-
-# sotOs own components
-add_subdirectory(src/root)
-add_subdirectory(src/sto)
-add_subdirectory(src/test)
-
-# Compose the boot image: root task = root task ELF, includes sto and tests
-# as initial children in the CPIO archive.
-include(${SEL4_TOOLS_DIR}/cmake-tool/helpers/rootserver.cmake)
+# Compose the boot image AFTER projects/* have been processed and all
+# executables are defined. DeclareRootserver bundles them into the image.
+include(tools/cmake-tool/helpers/rootserver.cmake)
 DeclareRootserver(sotOs-root)
 
 # Final image lives at build/images/sotOs-image-x86_64-pc99

@@ -13,14 +13,13 @@ default:
 bootstrap:
     ./bootstrap.sh
 
-# Configure CMake (idempotent).
+# Configure CMake (idempotent). Uses the seL4 init-build.sh helper which
+# sets the toolchain, generator, and -C settings.cmake correctly.
 configure:
     @test -d external/kernel || (echo "Run 'just bootstrap' first"; exit 1)
+    @test -L init-build.sh || (echo "Layout symlinks missing — re-run 'just bootstrap'"; exit 1)
     mkdir -p {{BUILD_DIR}}
-    cd {{BUILD_DIR}} && cmake -GNinja \
-        -DCMAKE_TOOLCHAIN_FILE=../external/kernel/gcc.cmake \
-        -C ../settings.cmake \
-        ..
+    cd {{BUILD_DIR}} && ../init-build.sh
 
 # Build everything. Usage: just build [target]
 build target="all":
