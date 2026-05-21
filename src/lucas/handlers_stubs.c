@@ -17,7 +17,6 @@
         return -(int64_t)LX_ENOSYS; \
     }
 
-STUB(sys_brk)
 STUB(sys_mmap)
 STUB(sys_getpid)
 STUB(sys_sched_yield)
