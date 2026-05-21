@@ -11,6 +11,7 @@
 #include "lucas_l1.h"
 #include "state.h"
 #include "elf_loader.h"
+#include "stack_setup.h"
 
 #include <sel4utils/vspace.h>
 #include <vka/object.h>
@@ -90,11 +91,17 @@ int lucas_run_l1(simple_t *simple,
     printf("[lucas] all segments mapped · entry=0x%lx\n",
            (unsigned long)st.entry_point);
 
-    /* TODO Tasks 9-21:
-     *   - set up stack (Task 9)
+    static const char *argv[] = { "hello-linux", NULL };
+    static const char *envp[] = { "PATH=/bin", NULL };
+    if (lucas_stack_setup(&st, argv, envp) != 0) {
+        printf("[lucas] stack setup failed · halting\n");
+        return -1;
+    }
+
+    /* TODO Tasks 10-21:
      *   - configure client TCB + fault EP (Task 10)
      *   - run fault loop (Tasks 11-19)
      */
-    printf("[lucas] L1 stub returning · client loading deferred to Task 9+\n");
+    printf("[lucas] L1 stub returning · client loading deferred to Task 10+\n");
     return 0;
 }

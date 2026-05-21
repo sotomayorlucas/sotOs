@@ -2,6 +2,7 @@ add_library(sotOs-lucas STATIC
     lucas_l1.c
     elf_loader.c
     elf_segments.c
+    stack_setup.c
 )
 
 target_include_directories(sotOs-lucas PUBLIC

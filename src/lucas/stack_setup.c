@@ -1,0 +1,243 @@
+/*
+ * sotOs · LUCAS L1 · initial stack setup.
+ *
+ * Builds the Linux x86_64 process-entry stack frame:
+ *
+ *   [ argc          ]  <- RSP (lowest addr after setup)
+ *   [ argv[0]       ]
+ *   [ argv[argc-1]  ]
+ *   [ NULL          ]  <- argv terminator
+ *   [ envp[0]       ]
+ *   [ envp[envc-1]  ]
+ *   [ NULL          ]  <- envp terminator
+ *   [ AT_RANDOM     ]
+ *   [ random_vaddr  ]
+ *   [ AT_NULL       ]
+ *   [ 0             ]  <- auxv terminator
+ *   [ strings...    ]  <- high end (written first)
+ *   [ random_bytes  ]  <- 16 bytes for AT_RANDOM
+ *
+ * API note: sel4utils_stack_write(parent_vspace, target_vspace, vka,
+ *                                  buf, len, &sp)
+ * decrements sp by len, then copies buf into the client vspace at the new sp.
+ * So items written last end up at the lowest address (RSP).
+ *
+ * Uses vspace_new_sized_stack to allocate the stack in the client vspace.
+ */
+
+#include "stack_setup.h"
+#include "state.h"
+
+#include <sel4utils/helpers.h>
+#include <vspace/vspace.h>
+#include <string.h>
+#include <stdio.h>
+
+#define LX_AT_NULL    0
+#define LX_AT_RANDOM  25
+
+/* Number of 4K pages for the client initial stack (must be >= 1). */
+#define STACK_PAGES   4     /* 16 KiB - conservative for L1 memory budget */
+
+int lucas_stack_setup(struct lucas_state *st,
+                       const char *const argv[],
+                       const char *const envp[])
+{
+    /* Allocate a stack in the CLIENT vspace. vspace_new_sized_stack returns
+     * the top-of-stack virtual address (high end, guard page below).
+     * This vaddr is in the client's address space. */
+    void *stack_top_vaddr = vspace_new_sized_stack(&st->client_vspace_abs, STACK_PAGES);
+    if (!stack_top_vaddr) {
+        printf("[lucas] stack: vspace_new_sized_stack failed\n");
+        return -1;
+    }
+
+    /* sp tracks the current stack pointer in client vspace. Start at top. */
+    uintptr_t sp = (uintptr_t)stack_top_vaddr;
+
+    /* Count argv/envp lengths. */
+    int argc = 0;
+    while (argv[argc]) ++argc;
+    int envc = 0;
+    while (envp[envc]) ++envc;
+
+    /* ------------------------------------------------------------------ *
+     * Step 1: write AT_RANDOM 16-byte block (strings area, high on stack) *
+     * ------------------------------------------------------------------ */
+    static const uint8_t random_bytes[16] = {
+        0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67,
+        0x89, 0xab, 0xcd, 0xef, 0xfe, 0xed, 0xfa, 0xce
+    };
+    int err = sel4utils_stack_write(st->parent_vspace,
+                                    &st->client_vspace_abs,
+                                    st->vka,
+                                    (void *)random_bytes,
+                                    sizeof(random_bytes),
+                                    &sp);
+    if (err) {
+        printf("[lucas] stack: write AT_RANDOM bytes failed (%d)\n", err);
+        return err;
+    }
+    uintptr_t random_vaddr = sp;  /* client vaddr where 16 bytes now live */
+
+    /* ------------------------------------------------------------------ *
+     * Step 2: write string data for envp[envc-1..0], argv[argc-1..0]     *
+     * (strings are written top-to-bottom; order doesn't matter for data  *
+     *  as long as we record the correct pointers)                         *
+     * ------------------------------------------------------------------ */
+
+    /* We need separate arrays for argv and envp client-side pointers. */
+    uintptr_t argv_ptrs[32];
+    uintptr_t envp_ptrs[32];
+
+    if (argc > 32 || envc > 32) {
+        printf("[lucas] stack: argc/envc exceed internal limit (32)\n");
+        return -1;
+    }
+
+    /* Write envp strings (we write last-to-first so we record pointers in order). */
+    for (int i = envc - 1; i >= 0; --i) {
+        size_t l = strlen(envp[i]) + 1;
+        err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                    st->vka, (void *)envp[i], l, &sp);
+        if (err) {
+            printf("[lucas] stack: write envp[%d] failed (%d)\n", i, err);
+            return err;
+        }
+        envp_ptrs[i] = sp;
+    }
+
+    /* Write argv strings. */
+    for (int i = argc - 1; i >= 0; --i) {
+        size_t l = strlen(argv[i]) + 1;
+        err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                    st->vka, (void *)argv[i], l, &sp);
+        if (err) {
+            printf("[lucas] stack: write argv[%d] failed (%d)\n", i, err);
+            return err;
+        }
+        argv_ptrs[i] = sp;
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Step 3: align sp down to 8 bytes before writing pointer-sized data  *
+     * ------------------------------------------------------------------ */
+    sp = sp & ~(uintptr_t)7;
+
+    /* ------------------------------------------------------------------ *
+     * Step 4: compute alignment padding so final RSP (after writing argc) *
+     * is 16-byte aligned per the SysV ABI.                               *
+     *                                                                     *
+     * Items we will write below (from high to low, i.e. last to first):  *
+     *   argc          (8 bytes)                                           *
+     *   argv[0..argc-1] (argc * 8 bytes)                                 *
+     *   NULL          (8 bytes)                                           *
+     *   envp[0..envc-1] (envc * 8 bytes)                                 *
+     *   NULL          (8 bytes)                                           *
+     *   AT_RANDOM     (8 bytes)                                           *
+     *   random_vaddr  (8 bytes)                                           *
+     *   AT_NULL       (8 bytes)                                           *
+     *   0             (8 bytes)  <- auxv terminator value                 *
+     *                                                                     *
+     * Total qwords: 1 + argc + 1 + envc + 1 + 2 + 2 = argc+envc+7       *
+     * Total bytes:  (argc+envc+7) * 8                                    *
+     *                                                                     *
+     * RSP after all writes = sp - (argc+envc+7)*8                        *
+     * We need that to be 16-byte aligned.                                 *
+     * ------------------------------------------------------------------ */
+    size_t total_qwords = (size_t)(argc + envc) + 7;
+    size_t total_bytes  = total_qwords * 8;
+    uintptr_t final_sp  = sp - total_bytes;
+    if (final_sp & 0xf) {
+        /* Pad by 8 to fix alignment. */
+        uint64_t pad = 0;
+        err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                    st->vka, &pad, 8, &sp);
+        if (err) {
+            printf("[lucas] stack: alignment pad write failed (%d)\n", err);
+            return err;
+        }
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Step 5: write structure items in REVERSE order (last item first    *
+     * because sel4utils_stack_write decrements sp before writing).       *
+     *                                                                     *
+     * Write order (each write goes BELOW what was written before):       *
+     *   1. auxv AT_NULL value (0)                                         *
+     *   2. auxv AT_NULL type  (0)                                         *
+     *   3. auxv AT_RANDOM value (random_vaddr)                            *
+     *   4. auxv AT_RANDOM type  (25)                                      *
+     *   5. NULL (envp terminator)                                         *
+     *   6. envp[envc-1..0] pointers (last to first)                      *
+     *   7. NULL (argv terminator)                                         *
+     *   8. argv[argc-1..0] pointers (last to first)                      *
+     *   9. argc                                                            *
+     * ------------------------------------------------------------------ */
+    uint64_t val;
+
+    /* auxv AT_NULL terminator pair (written first = lives highest). */
+    val = 0;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+    val = LX_AT_NULL;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+
+    /* auxv AT_RANDOM pair. */
+    val = (uint64_t)random_vaddr;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+    val = LX_AT_RANDOM;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+
+    /* NULL envp terminator. */
+    val = 0;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+
+    /* envp pointers (last to first so envp[0] ends up at lowest addr). */
+    for (int i = envc - 1; i >= 0; --i) {
+        val = (uint64_t)envp_ptrs[i];
+        err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                    st->vka, &val, 8, &sp);
+        if (err) return err;
+    }
+
+    /* NULL argv terminator. */
+    val = 0;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+
+    /* argv pointers (last to first so argv[0] ends up at lowest addr). */
+    for (int i = argc - 1; i >= 0; --i) {
+        val = (uint64_t)argv_ptrs[i];
+        err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                    st->vka, &val, 8, &sp);
+        if (err) return err;
+    }
+
+    /* argc (written last = lives at the lowest address = RSP). */
+    val = (uint64_t)argc;
+    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                st->vka, &val, 8, &sp);
+    if (err) return err;
+
+    /* Final RSP must be 16-byte aligned per SysV x86_64 ABI. */
+    if (sp & 0xf) {
+        printf("[lucas] stack: WARNING: RSP 0x%lx is not 16-byte aligned!\n",
+               (unsigned long)sp);
+    }
+
+    st->stack_top = sp;
+    printf("[lucas] stack ready · top=0x%lx (argc=%d, envc=%d)\n",
+           (unsigned long)st->stack_top, argc, envc);
+    return 0;
+}
