@@ -65,7 +65,8 @@ int lucas_run_l1(simple_t *simple,
                  vka_t *vka,
                  vspace_t *parent_vspace,
                  const void *elf_bytes,
-                 unsigned long elf_size)
+                 unsigned long elf_size,
+                 const char *const argv[])
 {
     lucas_state_t st;
     memset(&st, 0, sizeof(st));
@@ -94,8 +95,7 @@ int lucas_run_l1(simple_t *simple,
     printf("[lucas] all segments mapped · entry=0x%lx\n",
            (unsigned long)st.entry_point);
 
-    static const char *argv[] = { "hello-linux", NULL };
-    static const char *envp[] = { "PATH=/bin", NULL };
+    static const char *envp[] = { "PATH=/bin:/usr/bin", "TERM=xterm", NULL };
     if (lucas_stack_setup(&st, argv, envp) != 0) {
         printf("[lucas] stack setup failed · halting\n");
         return -1;

@@ -49,18 +49,19 @@ int main(void)
      *
      * T10 note: LUCAS must complete client TCB setup before the STO children
      * consume the remaining budget. */
+    const char *busybox_argv[] = { "busybox", "ls", "/etc", NULL };
     unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
     unsigned long elf_size = 0;
     const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
-                                           "hello-linux.bin", &elf_size);
+                                           "busybox-static.bin", &elf_size);
     if (elf_bytes != NULL) {
-        printf("[root] found hello-linux.bin in CPIO (%lu bytes) · invoking LUCAS\n",
+        printf("[root] found busybox-static.bin in CPIO (%lu bytes) · invoking LUCAS\n",
                elf_size);
         int rc = lucas_run_l1(&env.simple, &env.vka, &env.vspace,
-                               elf_bytes, elf_size);
+                               elf_bytes, elf_size, busybox_argv);
         printf("[root] LUCAS returned %d\n", rc);
     } else {
-        printf("[root] hello-linux.bin not in CPIO yet (added in Task 5)\n");
+        printf("[root] busybox-static.bin not in CPIO\n");
     }
 
     /* Pattern: server first, allocating its listen endpoint. Then for each

@@ -31,7 +31,7 @@ run:
     @test -f {{BUILD_DIR}}/images/sotOs-image-x86_64-pc99 || \
         (echo "Build first with 'just build'"; exit 1)
     qemu-system-x86_64 \
-        -m 512 -nographic -serial mon:stdio \
+        -m 1024 -nographic -serial mon:stdio \
         -cpu Nehalem,+vme,+pdpe1gb,-xsave,-xsaveopt,-xsavec,-fsgsbase,-invpcid,enforce \
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-image-x86_64-pc99
