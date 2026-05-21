@@ -17,8 +17,6 @@
         return -(int64_t)LX_ENOSYS; \
     }
 
-STUB(sys_write)
-STUB(sys_read)
 STUB(sys_exit)
 STUB(sys_exit_group)
 STUB(sys_brk)

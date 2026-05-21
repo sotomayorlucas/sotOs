@@ -7,6 +7,7 @@ add_library(sotOs-lucas STATIC
     fault_loop.c
     dispatch.c
     handlers_stubs.c
+    handlers_fs.c
 )
 
 target_include_directories(sotOs-lucas PUBLIC
