@@ -12,21 +12,49 @@
 #include "state.h"
 #include "elf_loader.h"
 
+#include <sel4utils/vspace.h>
+#include <vka/object.h>
 #include <stdio.h>
 #include <string.h>
 
-static bool log_pt_load(const lucas_elf64_phdr_t *ph,
-                         const void *segment_data,
-                         void *user) {
-    (void)segment_data; (void)user;
-    printf("[lucas]   PT_LOAD vaddr=0x%lx filesz=0x%lx memsz=0x%lx flags=%c%c%c\n",
-           (unsigned long)ph->p_vaddr,
-           (unsigned long)ph->p_filesz,
-           (unsigned long)ph->p_memsz,
-           (ph->p_flags & LUCAS_PF_R) ? 'R' : '-',
-           (ph->p_flags & LUCAS_PF_W) ? 'W' : '-',
-           (ph->p_flags & LUCAS_PF_X) ? 'X' : '-');
-    return true;
+static int create_client_vspace(lucas_state_t *st) {
+    /* Allocate VSpace root (PML4 on x86_64). */
+    vka_object_t vspace_root_obj;
+    int err = vka_alloc_vspace_root(st->vka, &vspace_root_obj);
+    if (err) {
+        printf("[lucas] vka_alloc_vspace_root failed (err=%d)\n", err);
+        return err;
+    }
+    st->client_vspace = vspace_root_obj.cptr;
+
+    /* Assign an ASID to the PML4 so the kernel marks it as valid.
+     * seL4_X86_ASIDPool_Assign sets capPML4IsMapped=1 which is required
+     * by isValidNativeRoot() before any page can be mapped into this vspace.
+     * process.c skips this for x86_64 (it configures ASID via TCBSetSpace),
+     * but we need it here because we map pages before creating a TCB. */
+    seL4_CPtr asid_pool = simple_get_init_cap(st->simple,
+                                              seL4_CapInitThreadASIDPool);
+    seL4_Error asid_err = seL4_X86_ASIDPool_Assign(asid_pool, st->client_vspace);
+    if (asid_err != seL4_NoError) {
+        printf("[lucas] seL4_X86_ASIDPool_Assign failed (err=%d)\n", (int)asid_err);
+        return (int)asid_err;
+    }
+
+    /* Bootstrap a vspace_t abstraction over the new PD. */
+    err = sel4utils_get_vspace(st->parent_vspace,
+                               &st->client_vspace_abs,
+                               &st->client_vspace_data,
+                               st->vka,
+                               st->client_vspace,
+                               NULL, NULL);
+    if (err) {
+        printf("[lucas] sel4utils_get_vspace failed (err=%d)\n", err);
+        return err;
+    }
+
+    printf("[lucas] client vspace ready (cptr=%lu)\n",
+           (unsigned long)st->client_vspace);
+    return 0;
 }
 
 int lucas_run_l1(simple_t *simple,
@@ -50,15 +78,23 @@ int lucas_run_l1(simple_t *simple,
     }
     st.entry_point = lucas_elf_entry(elf_bytes);
 
-    lucas_elf_walk_pt_load(elf_bytes, log_pt_load, NULL);
+    if (create_client_vspace(&st) != 0) {
+        printf("[lucas] client vspace setup failed · halting\n");
+        return -1;
+    }
 
-    /* TODO Tasks 7-21:
-     *   - allocate client vspace (Task 8)
-     *   - map PT_LOAD segments (Task 8)
+    if (lucas_elf_load_into_client(&st, elf_bytes, elf_size) != 0) {
+        printf("[lucas] segment mapping failed · halting\n");
+        return -1;
+    }
+    printf("[lucas] all segments mapped · entry=0x%lx\n",
+           (unsigned long)st.entry_point);
+
+    /* TODO Tasks 9-21:
      *   - set up stack (Task 9)
      *   - configure client TCB + fault EP (Task 10)
      *   - run fault loop (Tasks 11-19)
      */
-    printf("[lucas] L1 stub returning · client loading deferred to Task 7+\n");
+    printf("[lucas] L1 stub returning · client loading deferred to Task 9+\n");
     return 0;
 }

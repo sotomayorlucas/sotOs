@@ -72,4 +72,11 @@ bool lucas_elf_walk_pt_load(const void *elf_bytes,
                              lucas_pt_load_cb cb,
                              void *user);
 
+/* Forward declaration so we don't pull seL4 headers into a pure-ELF API. */
+struct lucas_state;
+
+/* Allocate a fresh client vspace inside `st->client_vspace_abs`, then
+ * map each PT_LOAD segment of `elf_bytes` into it. Returns 0 on success. */
+int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes, size_t elf_size);
+
 #endif /* SOTOS_LUCAS_ELF_LOADER_H */
