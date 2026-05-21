@@ -17,6 +17,7 @@
 #include <vspace/vspace.h>
 #include <simple/simple.h>
 #include <allocman/allocman.h>
+#include <sel4utils/vspace.h>
 
 #define LUCAS_MAX_FDS         16
 #define LUCAS_PATH_MAX        256

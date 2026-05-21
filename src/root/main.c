@@ -47,8 +47,23 @@ int main(void)
         while (1) seL4_Yield();
     }
 
+    /* L1: spawn LUCAS companion first so it gets the untyped slot it needs
+     * (embedding lucas in the CPIO grew the root image by ~280 KiB, leaving
+     * room for only one client besides the STO server on 512 MiB QEMU).
+     * Swap the order back to hello-first once the memory budget is expanded
+     * (e.g. strip lucas or raise QEMU -m). */
+    seL4_CPtr lucas_ep = sotos_spawn_child(&env, "sotOs-lucas",
+                                            "lucas-l1",
+                                            server_ep /* reuse */,
+                                            0xCA51);
+    if (lucas_ep == 0) {
+        printf("[root] could not spawn sotOs-lucas · continuing\n");
+    }
+
     /* Default demo configuration: spawn the two functional tests.
-     * Their `· OK` log in serial validates the system end-to-end. */
+     * Their `· OK` log in serial validates the system end-to-end.
+     * NOTE: with lucas in the CPIO these may fail due to untyped budget;
+     * that is expected at L1 stage. */
     seL4_CPtr hello_ep = sotos_spawn_child(&env, "sotOs-sto_hello",
                                             "test-hello",
                                             server_ep /* reuse */, BADGE_HELLO);
