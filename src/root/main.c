@@ -35,11 +35,6 @@ int main(void)
         return -1;
     }
 
-    /* TODO(lucas): el CPIO archive con los ELFs de sotOs-sto y
-     * sotOs-sto_hello todavía no está embebido en este binario, así que
-     * los spawn calls de abajo van a fallar en sel4utils_configure_process
-     * con "no such image". Acá dejamos la estructura correcta del wiring;
-     * cuando el CPIO esté wire, los spawn pasan. */
     /* Pattern: server first, allocating its listen endpoint. Then for each
      * client, mint a badged copy of THAT endpoint into the child. This way
      * the kernel surfaces a distinct caller identity to seL4_Recv per
