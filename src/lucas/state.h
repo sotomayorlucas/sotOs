@@ -1,8 +1,10 @@
 /*
- * sotOs · LUCAS companion state.
+ * sotOs · LUCAS L1 state.
  *
  * One instance per Linux client. Holds caps to the client (TCB / vspace /
- * fault EP) and Linux process state mirrored from the client's perspective.
+ * fault EP) and Linux process state. For L1, the seL4 environment (vka,
+ * vspace, simple) is borrowed from the root task; the L3 refactor that
+ * extracts LUCAS into its own process will let it own its environment.
  *
  * No malloc · all bounded (LUCAS_MAX_FDS, etc).
  */
@@ -16,24 +18,20 @@
 #include <vka/vka.h>
 #include <vspace/vspace.h>
 #include <simple/simple.h>
-#include <allocman/allocman.h>
+#include <sel4utils/vspace.h>
 
 #define LUCAS_MAX_FDS         16
 #define LUCAS_PATH_MAX        256
 #define LUCAS_INITIAL_STACK   (64 * 1024)
-#define LUCAS_DEFAULT_BRK     (16 * 1024)   /* initial heap allowance */
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
 
 typedef struct lucas_state {
-    /* Companion's own seL4 environment */
-    simple_t              simple;
-    vka_t                 vka;
-    allocman_t           *allocman;
-    seL4_BootInfo        *boot_info;
-    vspace_t              own_vspace;
-    sel4utils_alloc_data_t own_vspace_data;
+    /* Borrowed from root's environment · NOT freed by lucas. */
+    simple_t   *simple;
+    vka_t      *vka;
+    vspace_t   *parent_vspace;   /* root's vspace · used for copy ops */
 
-    /* Client's caps and address space */
+    /* Client-specific caps and address space (owned by lucas). */
     seL4_CPtr   client_tcb;
     seL4_CPtr   client_vspace;
     seL4_CPtr   client_cnode;
@@ -43,12 +41,12 @@ typedef struct lucas_state {
     sel4utils_alloc_data_t client_vspace_data;
 
     /* Linux process state */
-    uintptr_t   entry_point;        /* RIP at start */
-    uintptr_t   stack_top;          /* RSP at start */
+    uintptr_t   entry_point;
+    uintptr_t   stack_top;
     uintptr_t   brk_base;
     uintptr_t   brk_top;
     uintptr_t   mmap_high_water;
-    int         fd_table[LUCAS_MAX_FDS];   /* 0=closed; <0=fake_fs entry; 1=stdout, 2=stderr (sentinel) */
+    int         fd_table[LUCAS_MAX_FDS];
 
     int         fake_pid;
     int         exited;

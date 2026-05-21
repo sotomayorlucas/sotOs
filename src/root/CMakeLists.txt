@@ -43,4 +43,5 @@ target_link_libraries(sotOs-root
     sel4utils
     sel4debug
     utils
+    sotOs-lucas
 )

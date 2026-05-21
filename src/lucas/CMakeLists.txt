@@ -1,8 +1,8 @@
-add_executable(sotOs-lucas
-    main.c
+add_library(sotOs-lucas STATIC
+    lucas_l1.c
 )
 
-target_include_directories(sotOs-lucas PRIVATE
+target_include_directories(sotOs-lucas PUBLIC
     ${CMAKE_SOURCE_DIR}/include
     .
 )
@@ -13,7 +13,6 @@ target_link_libraries(sotOs-lucas
     sel4muslcsys
     sel4platsupport
     sel4simple
-    sel4simple-default
     sel4allocman
     sel4vka
     sel4utils
