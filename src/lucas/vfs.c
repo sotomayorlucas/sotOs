@@ -10,9 +10,8 @@
 extern const vfs_ops_t vfs_static_ops;
 extern void *vfs_static_state(void);
 
-/* Temporary empty stubs · T4 (proc_vfs) replaces. */
-const vfs_ops_t vfs_proc_ops = { 0 };
-void *vfs_proc_state(struct lucas_state *st) { (void)st; return NULL; }
+extern const vfs_ops_t vfs_proc_ops;
+extern void *vfs_proc_state(struct lucas_state *st);
 
 const vfs_mount_t *vfs_resolve(struct lucas_state *st,
                                 const char *path,
