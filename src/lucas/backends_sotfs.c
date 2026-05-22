@@ -17,6 +17,7 @@
 
 #include <sotfs/graph.h>
 #include <sotfs/rewrite.h>
+#include <sotfs/ricci.h>
 #include <lucas/vfs.h>
 #include "sto_local.h"
 #include <string.h>
@@ -39,6 +40,13 @@ typedef struct {
 static sotfs_graph_t  g_sotfs;
 static sotfs_handle_t g_handles[SOTFS_HANDLE_POOL];
 static bool           g_initialised = false;
+
+/* sotFS-η · expose the graph to ricci.c without coupling the header. */
+sotfs_graph_t *backends_sotfs_get_graph(void)
+{
+    if (!g_initialised) return NULL;
+    return &g_sotfs;
+}
 
 static void lazy_init(void)
 {
@@ -74,6 +82,9 @@ static void lazy_init(void)
     }
 
     g_initialised = true;
+    /* sotFS-η · run initial curvature snapshot now that graph is live. */
+    sotfs_ricci_recompute_all(&g_sotfs);
+    sotfs_ricci_on_commit("sotfs:init");  /* emit first [ricci] line */
     printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
 }
 
@@ -148,6 +159,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             return -28; /* -ENOSPC */
         }
         sto_local_commit(tx);
+        sotfs_ricci_on_commit("sotfs:create_file"); /* sotFS-η */
 
         inode_id = sotfs_resolve_path(&g_sotfs, path);
         if (inode_id == 0) return -5; /* -EIO: shouldn't happen */
@@ -221,6 +233,7 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
         return (int64_t)rc;
     }
     sto_local_commit(tx);
+    sotfs_ricci_on_commit("sotfs:write"); /* sotFS-η */
 
     printf("[sotfs] write inode=%d offset=%ld len=%zu · %d bytes\n",
            h->inode_id, (long)cursor, count, rc);
@@ -370,6 +383,7 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
         return -28;
     }
     sto_local_commit(tx);
+    sotfs_ricci_on_commit("sotfs:mkdir"); /* sotFS-η */
     return 0;
 }
 
@@ -390,6 +404,7 @@ int lucas_sotfs_unlink(const char *path)
         return -2;
     }
     sto_local_commit(tx);
+    sotfs_ricci_on_commit("sotfs:unlink"); /* sotFS-η */
     return 0;
 }
 

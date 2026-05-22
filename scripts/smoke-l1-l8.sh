@@ -66,6 +66,8 @@ declare -a CHECKS=(
   "sotFS-β·sto:\\[sto\\] tx=[0-9]* COMMIT"
   # A3·sentinel: in-orch rule engine fires write_count > threshold
   "A3·sentinel:\\[sentinel\\] pid=. · trigger=write_count"
+  # sotFS-η·ricci: Forman-Ricci curvature monitor emits [ricci] line after init
+  "sotFS-η·ricci:\\[ricci\\] op=sotfs:.* mean_k="
 )
 
 pass=0

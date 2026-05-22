@@ -27,10 +27,11 @@ typedef struct sotfs_inode {
 } sotfs_inode_t;
 
 typedef struct sotfs_edge {
-    int   id;
-    int   parent_id;
-    int   child_id;
-    char  name[SOTFS_MAX_NAME];
+    int    id;
+    int    parent_id;
+    int    child_id;
+    char   name[SOTFS_MAX_NAME];
+    double curvature;   /* sotFS-η · Forman-Ricci · 0 = unmeasured */
 } sotfs_edge_t;
 
 typedef struct sotfs_block {
