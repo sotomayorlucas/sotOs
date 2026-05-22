@@ -49,6 +49,14 @@ static seL4_CPtr g_io_port_cap = 0;
 void orch_set_io_port_cap(seL4_CPtr cap) { g_io_port_cap = cap; }
 seL4_CPtr orch_get_io_port_cap(void) { return g_io_port_cap; }
 
+/* A3-Phase-B · external sentinel process event EP.
+ * orch sends ORCH_OP_SENTINEL_EVENT to this EP when sentinel_on_write fires.
+ * 0 = sentinel process not yet spawned (in-orch fallback rule still runs). */
+static seL4_CPtr g_sentinel_ep = 0;
+
+void orch_set_sentinel_ep(seL4_CPtr ep) { g_sentinel_ep = ep; }
+seL4_CPtr orch_get_sentinel_ep(void) { return g_sentinel_ep; }
+
 int sotbox_alive_count(void) {
     int n = 0;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i)

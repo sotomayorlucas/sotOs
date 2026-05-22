@@ -22,7 +22,10 @@
 #include <cpio/cpio.h>
 #include <lucas/functor.h>
 #include <vka/vka.h>
+#include <vka/object.h>
 #include <vka/capops.h>
+#include <sel4utils/process.h>
+#include <sel4utils/process_config.h>
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
@@ -36,8 +39,117 @@ extern int orch_spawn_native(const char *binname, const void *elf_bytes,
                                seL4_CPtr *out_shell_ep);
 /* sotFS-β-Phase-B · STO endpoint accessor from sotbox_table.c */
 extern void orch_set_sto_ep(seL4_CPtr ep);
+/* A3-Phase-B · sentinel endpoint accessor from sotbox_table.c */
+extern void orch_set_sentinel_ep(seL4_CPtr ep);
 /* L5: profile selector in the static VFS backend (typed per vfs.h). */
 #include <lucas/vfs.h>
+
+/* From spawn.c / bootstrap.c */
+extern vka_t    *orch_vka(void);
+extern simple_t *orch_simple(void);
+extern vspace_t *orch_parent_vspace_ptr(void);
+extern int       orch_env_init(void);
+
+/*
+ * orch_spawn_sentinel — spawn sotOs-sentinel with two delegated EPs.
+ *
+ * out_event_ep    : EP on which sentinel receives ORCH_OP_SENTINEL_EVENT.
+ * out_callback_ep : EP on which orch receives ORCH_OP_PROMOTE_TIER from sentinel.
+ *
+ * The sentinel process receives:
+ *   argv[1] = event_ep child slot   (seL4_Recv on this)
+ *   argv[2] = callback_ep child slot (seL4_Call on this → orch)
+ *
+ * NOTE: This function is NOT called at BOOTSTRAP (A3-Phase-B-v2 on-demand design).
+ * Phase 2 will add ORCH_OP_START_SENTINEL handler that invokes this.
+ *
+ * Returns 0 on success, -1 on failure.
+ */
+static int orch_spawn_sentinel(const void *elf_bytes, unsigned long elf_size,
+                                seL4_CPtr *out_event_ep,
+                                seL4_CPtr *out_callback_ep)
+{
+    if (orch_env_init() != 0) return -1;
+    vka_t    *vka = orch_vka();
+    simple_t *simp = orch_simple();
+    vspace_t *vs   = orch_parent_vspace_ptr();
+
+    /* Allocate fresh EPs from orch's VKA. */
+    vka_object_t event_ep_obj, callback_ep_obj;
+    int err = vka_alloc_endpoint(vka, &event_ep_obj);
+    if (err) {
+        printf("[orch] spawn_sentinel: vka_alloc_endpoint(event) failed (err=%d)\n", err);
+        return -1;
+    }
+    err = vka_alloc_endpoint(vka, &callback_ep_obj);
+    if (err) {
+        printf("[orch] spawn_sentinel: vka_alloc_endpoint(callback) failed (err=%d)\n", err);
+        return -1;
+    }
+
+    /* Configure the child process. */
+    sel4utils_process_config_t config = process_config_default_simple(
+        simp, "sotOs-sentinel", seL4_MaxPrio);
+    config = process_config_mcp(config, seL4_MaxPrio);
+
+    sel4utils_process_t child;
+    err = sel4utils_configure_process_custom(&child, vka, vs, config);
+    if (err) {
+        printf("[orch] spawn_sentinel: configure_process_custom failed (err=%d)\n", err);
+        return -1;
+    }
+
+    /* Mint event EP into child (sentinel seL4_Recvs on this). */
+    cspacepath_t event_path;
+    vka_cspace_make_path(vka, event_ep_obj.cptr, &event_path);
+    seL4_CPtr event_child_slot = sel4utils_mint_cap_to_process(
+        &child, event_path, seL4_AllRights, 0 /* unbadged */);
+    if (event_child_slot == 0) {
+        printf("[orch] spawn_sentinel: mint event EP failed\n");
+        return -1;
+    }
+
+    /* Mint callback EP into child (sentinel seL4_Calls orch on this). */
+    cspacepath_t callback_path;
+    vka_cspace_make_path(vka, callback_ep_obj.cptr, &callback_path);
+    seL4_CPtr callback_child_slot = sel4utils_mint_cap_to_process(
+        &child, callback_path, seL4_AllRights, 0 /* unbadged */);
+    if (callback_child_slot == 0) {
+        printf("[orch] spawn_sentinel: mint callback EP failed\n");
+        return -1;
+    }
+
+    /* Build argv: argv[0]=binname, argv[1]=event_slot, argv[2]=callback_slot */
+    char event_slot_str[32], callback_slot_str[32];
+    snprintf(event_slot_str,    sizeof(event_slot_str),    "%lu",
+             (unsigned long)event_child_slot);
+    snprintf(callback_slot_str, sizeof(callback_slot_str), "%lu",
+             (unsigned long)callback_child_slot);
+    char *sargv[4];
+    sargv[0] = "sotOs-sentinel";
+    sargv[1] = event_slot_str;
+    sargv[2] = callback_slot_str;
+    sargv[3] = NULL;
+
+    err = sel4utils_spawn_process_v(&child, vka, vs, 3, sargv, 1 /* resume */);
+    if (err) {
+        printf("[orch] spawn_sentinel: spawn_process_v failed (err=%d)\n", err);
+        return -1;
+    }
+
+    printf("[orch] spawn_sentinel OK · event_ep=%lu child_event_slot=%lu"
+           " · callback_ep=%lu child_callback_slot=%lu\n",
+           (unsigned long)event_ep_obj.cptr,    (unsigned long)event_child_slot,
+           (unsigned long)callback_ep_obj.cptr, (unsigned long)callback_child_slot);
+
+    if (out_event_ep)    *out_event_ep    = event_ep_obj.cptr;
+    if (out_callback_ep) *out_callback_ep = callback_ep_obj.cptr;
+    return 0;
+}
+
+/* Suppress unused-function warning: orch_spawn_sentinel is called by
+ * ORCH_OP_START_SENTINEL handler added in Phase 2. */
+static void *orch_spawn_sentinel_ref = (void *)orch_spawn_sentinel;
 
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];

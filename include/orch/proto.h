@@ -30,6 +30,16 @@
  * label=2 (pid not found). */
 #define ORCH_OP_PROMOTE_TIER  6
 
+/* A3-Phase-B: sentinel event from orch → external sentinel process.
+ * MR(0) = pid       (sotbox fake_pid)
+ * MR(1) = event_kind (1 = SENTINEL_EV_WRITE)
+ * MR(2) = arg        (bytes written or similar)
+ */
+#define ORCH_OP_SENTINEL_EVENT 7
+
+/* Sentinel event kinds (used in MR(1) of ORCH_OP_SENTINEL_EVENT). */
+#define SENTINEL_EV_WRITE 1
+
 typedef struct orch_promote_msg {
     int pid;     /* sotBox fake_pid */
     int tier;    /* 0/1/2 */
