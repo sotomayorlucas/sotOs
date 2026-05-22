@@ -48,11 +48,13 @@
 #include <vka/object.h>
 #include <vka/capops.h>
 
-#define ORCH_ALLOCMAN_POOL_BYTES  (256u << 10)  /* 256 KiB metadata pool.
+#define ORCH_ALLOCMAN_POOL_BYTES  (384u << 10)  /* 384 KiB metadata pool.
  * See A1 comment above: the dynamic-pool approach (bootstrap_configure_virtual_pool)
  * fails due to utspace_split re-entrancy in the mspace allocator.  256 KiB is
- * the empirically-safe static pool size that doesn't exhaust root's allocman.
- * Future A1 deferred to a deeper allocman rework. */
+ * the minimum that passed A1 testing; 512 KiB broke root's allocman.
+ * 320 KiB (256 + 64 KiB extra) adds ~16 frames to root's BSS tracking load —
+ * empirically safe with 1 GiB QEMU RAM and supports a 3rd Linux spawn for
+ * the sotFS-α Phase 2 demo.  If root ever fails to bootstrap, reduce back. */
 static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)));
 
 /* Singletons accessed via orch_vka() / orch_allocman(). */

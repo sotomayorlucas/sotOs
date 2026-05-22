@@ -43,6 +43,25 @@ static void lazy_init(void)
 {
     if (g_initialised) return;
     sotfs_graph_init(&g_sotfs);
+
+    /* sotFS-α Phase 2 demo: pre-populate /tmp/welcome with a greeting.
+     * The sotFS root IS the /tmp root from the Linux client's perspective.
+     * Anything created under root_id appears as /tmp/<name> to the client. */
+    {
+        int rc = sotfs_rewrite_create_file(&g_sotfs, g_sotfs.root_id,
+                                            "welcome", 0644);
+        if (rc > 0 /* positive == new inode id, i.e. SOTFS_OK */) {
+            int file_id = sotfs_resolve_path(&g_sotfs, "/welcome");
+            if (file_id != 0) {
+                const char *msg = "HOLA from sotFS-α DPO\n";
+                sotfs_file_write(&g_sotfs, file_id, 0,
+                                 (const uint8_t *)msg, (uint32_t)strlen(msg));
+                printf("[sotfs] pre-populated /tmp/welcome (%zu bytes)\n",
+                       strlen(msg));
+            }
+        }
+    }
+
     g_initialised = true;
     printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
 }

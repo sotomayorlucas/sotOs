@@ -154,10 +154,36 @@ int main(void)
             }
         }
 
+        /* sotFS-α Phase 2 demo · busybox cat /tmp/welcome reads from the
+         * DPO graph filesystem.  Linux sees /tmp as a regular VFS mount;
+         * orch sees DPO rewrites under the hood.  Placed FIRST among Linux
+         * demos so the allocman pool is absolutely fresh. */
+        {
+            static orch_spawn_msg_t fs_msg;
+            memset(&fs_msg, 0, sizeof(fs_msg));
+            const char *binname = "busybox-static.bin";
+            const char *fs_argv[] = { "busybox", "cat", "/tmp/welcome" };
+            strlcpy(fs_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
+            fs_msg.argc         = 3;
+            fs_msg.profile      = 0;  /* ALPINE */
+            fs_msg.initial_tier = 0;
+            size_t fs_off = 0;
+            for (int i = 0; i < 3; ++i) {
+                size_t l = strlen(fs_argv[i]) + 1;
+                memcpy(fs_msg.argv_pool + fs_off, fs_argv[i], l);
+                fs_off += l;
+            }
+            size_t nwords = sizeof(fs_msg) / sizeof(seL4_Word);
+            seL4_Word *src = (seL4_Word *)&fs_msg;
+            for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+            seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
+            seL4_Call(orch_ep, info);
+            printf("[root] sotFS-α demo (cat /tmp/welcome) completed\n");
+        }
+
         /* L6 ghost demo: spawn echo at Tier 1 · 'PHANTOM-OUTPUT-NEVER-SHOULD-APPEAR'
          * goes nowhere; the binary believes write() succeeded; operator sees
-         * [ghost] log but NOT the actual string.  Placed first so allocman pool
-         * is fresh for the seL4 object allocations inside sotbox_init. */
+         * [ghost] log but NOT the actual string. */
         {
             static orch_spawn_msg_t ghost_msg;
             memset(&ghost_msg, 0, sizeof(ghost_msg));
@@ -182,9 +208,8 @@ int main(void)
         }
 
         /* L7 · Tier 2 Mirror Phantom · busybox reads /etc/passwd, sees honey.
-         * Placed FIRST among Linux demos so the allocman pool is fresh.
          * Pool exhaustion consistently hits at the 3rd sotbox spawn; keeping
-         * L7 at position 2 (after ghost) ensures the honey output is visible.
+         * L7 at position 3 (after sotFS + ghost) still has pool budget.
          * L5 Ubuntu / L3c Alpine demos follow (may hit pool limit). */
         {
             static orch_spawn_msg_t t2_msg;

@@ -60,6 +60,8 @@ declare -a CHECKS=(
   "obsd-γ·guard:\\[mmap\\] pid=. obsd-γ vaddr="
   # sotFS-α Phase 2: DPO graph backend mounted at /tmp
   "sotFS-α·mount:\\[sotfs\\] mounted /tmp · root_id="
+  # sotFS-α Phase 2 demo: busybox cat reads DPO-graph content
+  "sotFS-α·demo:HOLA from sotFS-α DPO"
 )
 
 pass=0
