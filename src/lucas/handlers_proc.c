@@ -28,6 +28,7 @@ extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
  * so handlers_proc.c (part of the lucas static lib) can call them. */
 extern void sotbox_record_exit(int pid, int exit_code);
 extern int  sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
+extern lucas_state_t *sotbox_get_slot(int idx);
 
 /* Forward declarations for functions defined in handlers_fs.c (used by dup stub). */
 int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
@@ -194,6 +195,14 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                 return -(int64_t)LX_EFAULT;
             return 0;
         }
+        case LX_TCSETS:
+        case LX_TCSETSW:
+        case LX_TCSETSF: {
+            if (!fd_is_tty) return -(int64_t)25;  /* -ENOTTY */
+            /* No-op · just claim success. Real implementations would
+             * configure the terminal · L4+ sotShell handles for real. */
+            return 0;
+        }
         case LX_TIOCGWINSZ: {
             if (!fd_is_tty) return -(int64_t)25;  /* -ENOTTY */
             struct lx_winsize ws = { .ws_row = 24, .ws_col = 80,
@@ -202,6 +211,18 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                 return -(int64_t)LX_EFAULT;
             return 0;
         }
+        case LX_TIOCGPGRP: {
+            if (!fd_is_tty) return -(int64_t)25;  /* -ENOTTY */
+            /* Return our pid as the process group leader. */
+            int32_t pgrp = st->fake_pid;
+            if (lucas_copy_to_client(st, arg, &pgrp, sizeof(pgrp)) != 0)
+                return -(int64_t)LX_EFAULT;
+            return 0;
+        }
+        case LX_TIOCSPGRP:
+            if (!fd_is_tty) return -(int64_t)25;  /* -ENOTTY */
+            /* Just accept the new pgrp · no-op. */
+            return 0;
         case LX_FIONREAD: {
             uint32_t avail = 0;
             if (lucas_copy_to_client(st, arg, &avail, sizeof(avail)) != 0)
@@ -618,4 +639,65 @@ int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
     if (lucas_copy_to_client(st, tp_vaddr, &ts, sizeof(ts)) != 0)
         return -(int64_t)LX_EFAULT;
     return 0;
+}
+
+/* === L3c-T3: kill / signal delivery ===================================== */
+
+#define LX_SIGINT   2
+#define LX_SIGKILL  9
+#define LX_SIGTERM 15
+#define LX_SIGPIPE 13
+#define LX_SIGCHLD 17
+
+int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
+                       uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
+    (void)st; (void)_2; (void)_3; (void)_4; (void)_5;
+
+    /* Find the target sotBox by pid (= slot_index + 1). */
+    if (pid == 0 || pid > 8) return -(int64_t)3;  /* -ESRCH */
+    int slot = (int)pid - 1;
+    lucas_state_t *target = sotbox_get_slot(slot);
+    if (!target) return -(int64_t)3;
+    if (target->exited) return 0;  /* zombie · accept the signal silently */
+
+    printf("[lucas] kill(pid=%lu, signo=%lu) · target_slot=%d\n",
+           (unsigned long)pid, (unsigned long)signo, slot);
+
+    switch (signo) {
+        case LX_SIGKILL:
+        case LX_SIGTERM:
+        case LX_SIGINT: {
+            /* Default action: terminate. Suspend the TCB and mark
+             * the sotBox as exited with code 128+signo. */
+            seL4_TCB_Suspend(target->client_tcb);
+            target->exited    = 1;
+            target->exit_code = 128 + (int)signo;
+            sotbox_record_exit(target->fake_pid, target->exit_code);
+            /* If a parent is waiting for this pid · wake it. */
+            sotbox_try_wakeup_waiter(target->fake_pid, target->exit_code);
+            return 0;
+        }
+        case LX_SIGPIPE:
+        case LX_SIGCHLD:
+            /* SIGPIPE default: terminate. SIGCHLD default: ignore.
+             * For L3c we just accept both · pipes already deliver
+             * EPIPE return codes synchronously (T4 of L3b) so SIGPIPE
+             * doesn't need to terminate. */
+            return 0;
+        default:
+            /* Unknown signal · accept but ignore. */
+            return 0;
+    }
+}
+
+int64_t lucas_sys_tkill(lucas_state_t *st, uint64_t tid, uint64_t signo,
+                        uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
+    /* In L3c we have no thread vs process distinction · alias to kill. */
+    return lucas_sys_kill(st, tid, signo, 0, 0, 0, 0);
+}
+
+int64_t lucas_sys_tgkill(lucas_state_t *st, uint64_t tgid, uint64_t tid, uint64_t signo,
+                         uint64_t _3, uint64_t _4, uint64_t _5) {
+    (void)tgid;
+    return lucas_sys_kill(st, tid, signo, 0, 0, 0, 0);
 }

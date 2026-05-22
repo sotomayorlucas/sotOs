@@ -44,8 +44,12 @@ struct lx_utsname {
 
 /* ioctl request numbers (subset · termios + size) */
 #define LX_TCGETS        0x5401
+#define LX_TCSETS        0x5402
+#define LX_TCSETSW       0x5403
+#define LX_TCSETSF       0x5404
 #define LX_TIOCGWINSZ    0x5413
 #define LX_TIOCSPGRP     0x5410
+#define LX_TIOCGPGRP     0x540F
 #define LX_FIONREAD      0x541B
 
 struct lx_termios {

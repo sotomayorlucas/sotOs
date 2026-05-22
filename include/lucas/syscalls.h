@@ -40,6 +40,7 @@
 #define LX_SYS_execve        59
 #define LX_SYS_exit          60
 #define LX_SYS_wait4         61
+#define LX_SYS_kill          62
 #define LX_SYS_uname         63
 #define LX_SYS_fcntl         72
 #define LX_SYS_getcwd        79
@@ -61,6 +62,10 @@
 #define LX_SYS_newfstatat    262
 #define LX_SYS_getdents64    217
 #define LX_SYS_prlimit64     302
+
+/* L3c-T3: kill syscalls */
+#define LX_SYS_tkill         200
+#define LX_SYS_tgkill        234
 
 /* L3b-T6: additional syscalls needed by busybox sh / ls / grep. */
 #define LX_SYS_getppid       110
