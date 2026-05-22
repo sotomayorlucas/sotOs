@@ -161,7 +161,18 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
             ret = lucas_pipe_write(st, e->pipe, (uintptr_t)buf_vaddr, (size_t)count);
             break;
         case LUCAS_FD_VFS:
-            /* VFS write not yet implemented; fall through to EBADF. */
+            if (e->mount && e->mount->ops->write) {
+                /* Copy data from client vspace into a local bounce buffer. */
+                static uint8_t wbounce[4096];
+                size_t want = (count < sizeof(wbounce)) ? (size_t)count : sizeof(wbounce);
+                if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, wbounce, want) != 0)
+                    return -(int64_t)LX_EFAULT;
+                ret = e->mount->ops->write(e->mount->backend_state,
+                                           e->handle, wbounce, want,
+                                           e->cursor);
+                if (ret > 0) e->cursor += ret;
+                break;
+            }
             return -(int64_t)LX_EBADF;
         default:
             /* Legacy path: treat fd 1/2 as stdio for old-style initialised fds

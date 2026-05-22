@@ -412,6 +412,7 @@ int main(void)
             seL4_Call(orch_ep, info);
             printf("[root] L5 demo (cat /etc/os-release · Ubuntu) completed\n");
         }
+
     }
 
     /* L4: STO demo deferred — root's untyped budget covers orch + 2 Linux demos.
