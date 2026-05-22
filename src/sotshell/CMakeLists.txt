@@ -1,0 +1,11 @@
+add_executable(sotOs-shell main.c)
+
+target_include_directories(sotOs-shell PRIVATE
+    ${CMAKE_SOURCE_DIR}/include)
+
+target_link_libraries(sotOs-shell
+    sel4
+    muslc
+    sel4muslcsys
+    sel4debug
+    utils)

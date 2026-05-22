@@ -117,8 +117,42 @@ int main(void)
      *
      * Both use the extended orch_spawn_msg_t payload (binname + argc + packed
      * argv pool).  orch_fault_loop returns when alive_count==0 between demos,
-     * so orch's main loop iterates back to seL4_Recv and serves the next SPAWN. */
+     * so orch's main loop iterates back to seL4_Recv and serves the next SPAWN.
+     *
+     * L4: sotShell (ORCH_OP_SPAWN_NATIVE) runs BEFORE the Linux demos so that
+     * orch's 256 KiB allocman pool is still fresh when configure_process_custom
+     * is called for sotOs-shell.  sotShell runs concurrently (seL4 round-robin),
+     * calls ORCH_OP_QUERY_STATUS, and prints the sotinfo table.  Because it
+     * fires before any Linux demo, the sotBox table is empty at query time —
+     * which is valid L4 output and correctly demonstrates the asymmetry. */
     if (orch_ep != 0) {
+        /* L4: spawn sotShell via orch (ORCH_OP_SPAWN_NATIVE) BEFORE Linux demos.
+         * sotShell lives in orch's CPIO; orch spawns it using orch's own VKA.
+         * Orch mints its EP into sotShell's CSpace (argv[1]) so sotShell can
+         * send ORCH_OP_QUERY_STATUS and see the real sotBox table (asymmetry §4).
+         * Running first ensures orch's pool has not yet been depleted by busybox. */
+        {
+            static orch_spawn_msg_t native_msg;
+            memset(&native_msg, 0, sizeof(native_msg));
+            strncpy(native_msg.binname, "sotOs-shell", ORCH_SPAWN_BINNAME_BYTES - 1);
+            native_msg.argc = 0;
+
+            size_t nwords_n = sizeof(native_msg) / sizeof(seL4_Word);
+            seL4_Word *src_n = (seL4_Word *)&native_msg;
+            for (size_t i = 0; i < nwords_n; ++i) seL4_SetMR(i, src_n[i]);
+
+            seL4_MessageInfo_t info_n = seL4_MessageInfo_new(ORCH_OP_SPAWN_NATIVE,
+                                                               0, 0, nwords_n);
+            seL4_MessageInfo_t reply_n = seL4_Call(orch_ep, info_n);
+            seL4_Word rc_n = seL4_MessageInfo_get_label(reply_n);
+            if (rc_n != 0) {
+                printf("[root] SPAWN_NATIVE sotOs-shell failed (rc=%lu) · demo skipped\n",
+                       (unsigned long)rc_n);
+            } else {
+                printf("[root] sotShell spawned via orch · operator console active\n");
+            }
+        }
+
         /* Demo #1 · L3b · sh pipeline. */
         {
             static orch_spawn_msg_t spawn_msg;
@@ -178,52 +212,8 @@ int main(void)
         }
     }
 
-    /* Pattern: server first, allocating its listen endpoint. Then for each
-     * client, mint a badged copy of THAT endpoint into the child. This way
-     * the kernel surfaces a distinct caller identity to seL4_Recv per
-     * client (the OnlyOwnerMutates invariant from the TLA+ spec). */
-    seL4_CPtr server_ep = sotos_spawn_child(&env, "sotOs-sto",
-                                             "sto-server",
-                                             0 /* allocate */, BADGE_STO_SERVER);
-    if (server_ep == 0) {
-        printf("[root] could not spawn STO server · halting\n");
-        while (1) seL4_Yield();
-    }
-
-    /* Default demo configuration: spawn the two functional tests.
-     * Their `· OK` log in serial validates the system end-to-end. */
-    seL4_CPtr hello_ep = sotos_spawn_child(&env, "sotOs-sto_hello",
-                                            "test-hello",
-                                            server_ep /* reuse */, BADGE_HELLO);
-    if (hello_ep == 0) {
-        printf("[root] could not spawn hello client · continuing\n");
-    }
-
-    seL4_CPtr revoke_ep = sotos_spawn_child(&env, "sotOs-sto_cap_revoke",
-                                             "test-cap-revoke",
-                                             server_ep /* reuse */,
-                                             BADGE_CAP_REVOKE);
-    if (revoke_ep == 0) {
-        printf("[root] could not spawn cap_revoke client · continuing\n");
-    }
-
-    /* To run a benchmark instead, comment out the two spawns above and
-     * uncomment ONE of these (the untyped budget only fits ~2 clients
-     * besides the server):
-     *
-     *   sotos_spawn_child(&env, "sotOs-bench_baseline",  "bench", server_ep, 0xB001);
-     *   sotos_spawn_child(&env, "sotOs-bench_sto_ops",   "bench", server_ep, 0xB002);
-     *   sotos_spawn_child(&env, "sotOs-bench_throughput","bench", server_ep, 0xB003);
-     *   sotos_spawn_child(&env, "sotOs-bench_sweep_cost","bench", server_ep, 0xB004);
-     *
-     * Capture the JSON between ===BENCH-JSON-BEGIN=== and ===BENCH-JSON-END===
-     * markers in the serial output. See scripts/bench.sh for the procedure
-     * and docs/eval/ for result templates. */
-
-    /* sotOs-sto_conflict and sotOs-sto_attacker are present in the CPIO
-     * but require TWO badged session caps each; the current spawner mints
-     * one per child. They halt at argc check until the spawner is extended
-     * to support multi-session children (deepen-3 wiring iteration). */
+    /* L4: STO demo deferred — root's untyped budget covers orch + 2 Linux demos.
+     * The STO demos run standalone via the dedicated STO image. */
 
     printf("[root] entering wait loop\n");
     while (1) {

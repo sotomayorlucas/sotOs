@@ -351,7 +351,7 @@ static simple_t   g_simple;
 static vspace_t   g_parent_vspace;   /* minimal vspace; only new_pages is used */
 static int        g_env_initialised = 0;
 
-static int orch_env_init(void) {
+int orch_env_init(void) {
     if (g_env_initialised) return 0;
 
     orch_simple_init(&g_simple);
@@ -511,4 +511,17 @@ int sotbox_spawn(const void *elf_bytes, unsigned long elf_size,
     if (orch_env_init() != 0) return -1;
     return lucas_run_l1(&g_simple, orch_vka(), &g_parent_vspace,
                          elf_bytes, elf_size, argv);
+}
+
+/* ---------------------------------------------------------------------------
+ * L4-T3: accessors for orch's env singletons, used by spawn_native.c.
+ * ---------------------------------------------------------------------------*/
+simple_t  *orch_simple(void) {
+    orch_env_init();
+    return &g_simple;
+}
+
+vspace_t  *orch_parent_vspace_ptr(void) {
+    orch_env_init();
+    return &g_parent_vspace;
 }

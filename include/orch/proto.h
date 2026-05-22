@@ -14,9 +14,32 @@
 
 #include <stdint.h>
 
-#define ORCH_OP_BOOTSTRAP    1
-#define ORCH_OP_SPAWN        2
-#define ORCH_OP_SHUTDOWN     3
+#define ORCH_OP_BOOTSTRAP     1
+#define ORCH_OP_SPAWN         2
+#define ORCH_OP_SHUTDOWN      3
+#define ORCH_OP_QUERY_STATUS  4
+/* L4-T3: spawn a native (non-Linux) seL4 process from orch's CPIO.
+ * Payload: orch_spawn_msg_t (same struct as SPAWN · only binname used).
+ * Orch mints its listen EP into the child's CSpace (child reads it via
+ * argv[1] per the sotos_spawn_child convention). */
+#define ORCH_OP_SPAWN_NATIVE  5
+
+#define ORCH_STATUS_MAX_ENTRIES 8
+
+typedef struct orch_status_entry {
+    int     slot_index;       /* -1 = unused slot · -2 = zombie marker */
+    int     fake_pid;
+    int     exit_code;
+    int     state;            /* sotbox_state_t value */
+    int     tier;             /* 0 / 1 / 2 (per spec) · L4 always 0 */
+    char    name[28];         /* program name (binname or empty) */
+} orch_status_entry_t;        /* 5*4 + 28 = 48 bytes */
+
+typedef struct orch_status_reply {
+    uint32_t entry_count;
+    uint32_t pad0;
+    orch_status_entry_t entries[ORCH_STATUS_MAX_ENTRIES];
+} orch_status_reply_t;        /* 8 + 8*48 = 392 bytes = 49 words */
 
 #define ORCH_MAX_DELEGATED_UNTYPEDS  32
 

@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <sel4/sel4.h>
 #include "../../src/lucas/state.h"   /* gets lucas_state_t */
+#include <orch/proto.h>              /* gets orch_status_entry_t for L4 */
 
 typedef lucas_state_t sotbox_t;
 
@@ -54,5 +55,9 @@ lucas_state_t  *sotbox_get_slot(int i);
  * or uncollected zombies.  Used by wait4 to return -ECHILD instead of parking
  * when there are no children left. */
 bool            sotbox_has_children(int caller_slot);
+
+/* L4-T1: dump zombie table into entries[] at start_idx; returns count added. */
+int             sotbox_dump_zombies(orch_status_entry_t *entries,
+                                    int max, int start_idx);
 
 #endif /* SOTOS_ORCH_SOTBOX_H */

@@ -15,6 +15,7 @@
  */
 
 #include <orch/sotbox.h>
+#include <orch/proto.h>
 #include <vka/capops.h>
 #include <sel4/sel4.h>
 #include <stdio.h>
@@ -79,6 +80,25 @@ void sotbox_record_exit(int pid, int exit_code) {
         }
     }
     printf("[sotbox] record_exit: zombie table full, pid=%d lost\n", pid);
+}
+
+/* L4-T1: dump zombie table entries into entries[] starting at start_idx.
+ * Returns number of entries added.  Caller ensures start_idx + added <= max. */
+int sotbox_dump_zombies(orch_status_entry_t *entries, int max, int start_idx) {
+    int added = 0;
+    for (int i = 0; i < MAX_ZOMBIES && start_idx + added < max; ++i) {
+        if (g_zombies[i].waiting) {
+            orch_status_entry_t *e = &entries[start_idx + added];
+            e->slot_index = -2;   /* zombie marker */
+            e->fake_pid   = g_zombies[i].pid;
+            e->exit_code  = g_zombies[i].exit_code;
+            e->state      = 4;    /* SOTBOX_STATE_EXITED */
+            e->tier       = 0;
+            e->name[0]    = '\0';
+            ++added;
+        }
+    }
+    return added;
 }
 
 int sotbox_reap(int pid_want, int *out_exit) {

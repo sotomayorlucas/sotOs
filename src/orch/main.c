@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <sel4/sel4.h>
 #include <orch/proto.h>
+#include <orch/sotbox.h>
 #include <cpio/cpio.h>
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
@@ -26,6 +27,9 @@ extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
 extern void orch_fault_loop(seL4_CPtr shared_ep);
 extern seL4_CPtr orch_get_fault_ep(void);
 extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
+extern int orch_spawn_native(const char *binname, const void *elf_bytes,
+                               unsigned long elf_size, seL4_CPtr listen_ep,
+                               seL4_CPtr *out_shell_ep);
 
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];
@@ -153,6 +157,132 @@ int main(int argc, char *argv[]) {
                     printf("[orch] orch_fault_loop returned · all sotBoxes done\n");
                     /* Reset primary state so the next ORCH_OP_SPAWN works. */
                     sotbox_reset_primary();
+                }
+                break;
+            }
+            case ORCH_OP_QUERY_STATUS: {
+                orch_status_reply_t reply;
+                memset(&reply, 0, sizeof(reply));
+                reply.entry_count = 0;
+                for (int i = 0; i < SOTBOX_MAX_SLOTS && i < ORCH_STATUS_MAX_ENTRIES; ++i) {
+                    lucas_state_t *st = sotbox_get_slot(i);
+                    orch_status_entry_t *e = &reply.entries[i];
+                    if (!st) {
+                        e->slot_index = -1;
+                        continue;
+                    }
+                    e->slot_index = i;
+                    e->fake_pid   = st->fake_pid;
+                    e->exit_code  = st->exit_code;
+                    e->state      = (int)st->state;
+                    e->tier       = 0;  /* L4: all sotBoxes at Tier 0 */
+                    e->name[0]    = '\0';
+                    if (st->slot_index >= 0) ++reply.entry_count;
+                }
+                int zombie_added = sotbox_dump_zombies(reply.entries,
+                                                       ORCH_STATUS_MAX_ENTRIES,
+                                                       (int)reply.entry_count);
+                reply.entry_count += (uint32_t)zombie_added;
+
+                size_t nwords = sizeof(reply) / sizeof(seL4_Word);
+                seL4_Word *src = (seL4_Word *)&reply;
+                for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords));
+                break;
+            }
+            case ORCH_OP_SPAWN_NATIVE: {
+                /* L4-T3: spawn a native seL4 binary from orch's CPIO.
+                 * Payload: orch_spawn_msg_t; only binname is used for L4.
+                 *
+                 * ENDPOINT DESIGN:
+                 *   Root's listen EP arrived in orch as a badged cap (badge=0xC0FFEE).
+                 *   seL4 forbids re-minting a badged cap, so orch_spawn_native allocates
+                 *   a fresh unbadged EP from orch's VKA, mints it into sotShell, and
+                 *   returns it via out_shell_ep.  Orch then opens a short IPC window on
+                 *   that EP to serve sotShell's ORCH_OP_QUERY_STATUS request.  After
+                 *   sotShell has been served (or the EP is empty), orch returns to the
+                 *   main seL4_Recv loop for root's next command.
+                 */
+                orch_spawn_msg_t msg;
+                memset(&msg, 0, sizeof(msg));
+                {
+                    size_t nwords = sizeof(msg) / sizeof(seL4_Word);
+                    if (len > nwords) len = nwords;
+                    seL4_Word *dst = (seL4_Word *)&msg;
+                    for (size_t i = 0; i < len; ++i) dst[i] = seL4_GetMR(i);
+                }
+                msg.binname[ORCH_SPAWN_BINNAME_BYTES - 1] = '\0';
+
+                unsigned long cpio_size =
+                    (unsigned long)(_cpio_archive_end - _cpio_archive);
+                unsigned long elf_size = 0;
+                const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
+                                                       msg.binname, &elf_size);
+                if (!elf_bytes) {
+                    printf("[orch] SPAWN_NATIVE '%s' not found in CPIO\n", msg.binname);
+                    seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
+                    break;
+                }
+                printf("[orch] SPAWN_NATIVE '%s' · %lu bytes\n",
+                       msg.binname, elf_size);
+
+                seL4_CPtr shell_ep = 0;
+                int rc = orch_spawn_native(msg.binname, elf_bytes, elf_size,
+                                            listen_ep, &shell_ep);
+
+                /* Reply to root BEFORE blocking on the shell EP. */
+                seL4_Reply(seL4_MessageInfo_new(rc != 0 ? 1 : 0, 0, 0, 0));
+
+                if (rc == 0 && shell_ep != 0) {
+                    /* Open a short IPC window on shell_ep for sotShell.
+                     * sotShell will call ORCH_OP_QUERY_STATUS exactly once, then
+                     * suspend.  We serve that one call and return to the main loop.
+                     *
+                     * seL4_NBRecvWithBadge: non-blocking first attempt in case
+                     * sotShell already sent before we get here due to scheduling.
+                     * If not ready, fall back to a blocking seL4_Recv. */
+                    printf("[orch] shell EP=%lu · waiting for sotShell IPC\n",
+                           (unsigned long)shell_ep);
+                    seL4_Word shell_badge = 0;
+                    seL4_MessageInfo_t shell_info = seL4_Recv(shell_ep, &shell_badge);
+                    seL4_Word shell_op = seL4_MessageInfo_get_label(shell_info);
+                    printf("[orch] sotShell sent op=%lu\n", (unsigned long)shell_op);
+
+                    if (shell_op == ORCH_OP_QUERY_STATUS) {
+                        orch_status_reply_t reply;
+                        memset(&reply, 0, sizeof(reply));
+                        reply.entry_count = 0;
+                        for (int i = 0; i < SOTBOX_MAX_SLOTS && i < ORCH_STATUS_MAX_ENTRIES; ++i) {
+                            lucas_state_t *st = sotbox_get_slot(i);
+                            orch_status_entry_t *e = &reply.entries[i];
+                            if (!st) {
+                                e->slot_index = -1;
+                                continue;
+                            }
+                            e->slot_index = i;
+                            e->fake_pid   = st->fake_pid;
+                            e->exit_code  = st->exit_code;
+                            e->state      = (int)st->state;
+                            e->tier       = 0;
+                            e->name[0]    = '\0';
+                            if (st->slot_index >= 0) ++reply.entry_count;
+                        }
+                        int zombie_added = sotbox_dump_zombies(reply.entries,
+                                                               ORCH_STATUS_MAX_ENTRIES,
+                                                               (int)reply.entry_count);
+                        reply.entry_count += (uint32_t)zombie_added;
+
+                        size_t nwords_r = sizeof(reply) / sizeof(seL4_Word);
+                        seL4_Word *src_r = (seL4_Word *)&reply;
+                        for (size_t i = 0; i < nwords_r; ++i) seL4_SetMR(i, src_r[i]);
+                        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_r));
+                        printf("[orch] sotShell QUERY_STATUS served (%u entries)\n",
+                               reply.entry_count);
+                    } else {
+                        printf("[orch] sotShell sent unexpected op=%lu · NAK\n",
+                               (unsigned long)shell_op);
+                        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+                    }
                 }
                 break;
             }

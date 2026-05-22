@@ -1,0 +1,116 @@
+/*
+ * sotOs · orchestrator · native (non-Linux) process spawner.
+ *
+ * L4-T3: orch_spawn_native spawns a seL4-native binary from orch's CPIO
+ * using orch's own VKA (delegated untypeds).  This avoids draining root's
+ * allocman budget which is tight after loading the heavy orch ELF.
+ *
+ * DESIGN — endpoint delegation:
+ *   Root minted a badged EP into orch's CSpace (badge=0xC0FFEE).  seL4 does
+ *   not allow re-minting an already-badged cap (error: "Mutated cap would be
+ *   invalid").  Therefore orch_spawn_native allocates a fresh unbadged EP from
+ *   its own VKA, mints that into the child's CSpace, and returns the new EP via
+ *   *out_shell_ep so the caller (orch/main.c) can open a short IPC window on
+ *   that EP for the child to call into.
+ *
+ * For L4 this is used exclusively to spawn sotOs-shell.
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <sel4/sel4.h>
+#include <sel4utils/process.h>
+#include <sel4utils/process_config.h>
+#include <vka/vka.h>
+#include <vka/object.h>
+#include <vka/capops.h>
+#include <orch/sotbox.h>
+
+/* From spawn.c / bootstrap.c */
+extern vka_t       *orch_vka(void);
+extern simple_t    *orch_simple(void);
+extern vspace_t    *orch_parent_vspace_ptr(void);
+extern int          orch_env_init(void);
+
+/*
+ * orch_spawn_native — spawn a native seL4 binary from orch's CPIO.
+ *
+ * binname      : CPIO filename (e.g. "sotOs-shell")
+ * elf_bytes    : ELF data (already located in CPIO by caller)
+ * elf_size     : byte count
+ * listen_ep    : unused (kept for API compatibility; was the badged EP from
+ *               root — cannot be re-minted)
+ * out_shell_ep : on success, receives the fresh unbadged EP allocated from
+ *               orch's VKA that the child will use to call back into orch.
+ *               The caller must seL4_Recv on this EP to serve the child.
+ *
+ * Returns 0 on success, -1 on failure.
+ */
+int orch_spawn_native(const char *binname, const void *elf_bytes,
+                      unsigned long elf_size, seL4_CPtr listen_ep,
+                      seL4_CPtr *out_shell_ep)
+{
+    (void)listen_ep;   /* badged — cannot be re-minted; we use a fresh EP */
+
+    if (orch_env_init() != 0) return -1;
+    vka_t   *vka    = orch_vka();
+    simple_t *simp  = orch_simple();
+    vspace_t *vs    = orch_parent_vspace_ptr();
+
+    /* Allocate a fresh unbadged EP from orch's VKA.  This EP is fully owned
+     * by orch so we can freely mint it into the child's CSpace. */
+    vka_object_t shell_ep_obj;
+    int err = vka_alloc_endpoint(vka, &shell_ep_obj);
+    if (err) {
+        printf("[orch] spawn_native(%s): vka_alloc_endpoint failed (err=%d)\n",
+               binname, err);
+        return -1;
+    }
+
+    /* Configure the child process using orch's simple and VKA.
+     * We use a default CNode size (no need for a 14-bit node here). */
+    sel4utils_process_config_t config = process_config_default_simple(
+        simp, binname, seL4_MaxPrio);
+    config = process_config_mcp(config, seL4_MaxPrio);
+
+    sel4utils_process_t child;
+    err = sel4utils_configure_process_custom(&child, vka, vs, config);
+    if (err) {
+        printf("[orch] spawn_native(%s): configure_process_custom failed (err=%d)\n",
+               binname, err);
+        return -1;
+    }
+
+    /* Mint the fresh (orch-owned, unbadged) EP into child's CSpace. */
+    cspacepath_t ep_path;
+    vka_cspace_make_path(vka, shell_ep_obj.cptr, &ep_path);
+    seL4_CPtr child_slot = sel4utils_mint_cap_to_process(
+        &child, ep_path, seL4_AllRights, 0 /* unbadged */);
+    if (child_slot == 0) {
+        printf("[orch] spawn_native(%s): mint_cap_to_process failed\n", binname);
+        return -1;
+    }
+
+    /* Build argv: argv[0]=binname, argv[1]=slot_number_string */
+    char slot_str[32];
+    snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)child_slot);
+    char *argv[3];
+    argv[0] = (char *)binname;
+    argv[1] = slot_str;
+    argv[2] = NULL;
+
+    err = sel4utils_spawn_process_v(&child, vka, vs,
+                                     2, argv, 1 /* resume */);
+    if (err) {
+        printf("[orch] spawn_native(%s): spawn_process_v failed (err=%d)\n",
+               binname, err);
+        return -1;
+    }
+
+    printf("[orch] spawn_native(%s) OK · shell_ep=%lu child_slot=%lu\n",
+           binname, (unsigned long)shell_ep_obj.cptr, (unsigned long)child_slot);
+
+    if (out_shell_ep) *out_shell_ep = shell_ep_obj.cptr;
+    return 0;
+}

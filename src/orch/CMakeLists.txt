@@ -4,11 +4,15 @@ include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 # can locate them via cpio_get_file at runtime.
 # busybox-static.bin: L2 regression demo.
 # fork_test.bin: L3a fork+wait4 end-to-end demo.
-set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}")
+# L4: sotOs-shell in orch's CPIO.  Orch spawns it via ORCH_OP_SPAWN_NATIVE
+# after Linux demos complete.  Orch has its own delegated untypeds so this
+# doesn't drain root's VKA budget.
+set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}"
+    "$<TARGET_FILE:sotOs-shell>")
 MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
-    DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}")
+    DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}" sotOs-shell)
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c orch_archive.o)
+add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c orch_archive.o)
 
 target_include_directories(sotOs-lucas-orch PRIVATE
     ${CMAKE_SOURCE_DIR}/include)
