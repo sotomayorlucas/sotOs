@@ -15,8 +15,6 @@
  */
 
 #include "bootstrap.h"
-#include "../lucas/lucas_l1.h"
-#include <cpio/cpio.h>
 #include <stdio.h>
 #include <string.h>
 #include <sel4/sel4.h>
@@ -114,28 +112,23 @@ int main(void)
                bs.untyped_count, nwords);
     }
 
-    /* L1: run LUCAS inline FIRST (before other children) to maximise the
-     * remaining untyped / allocman-mspace budget.  The 3 STO children each
-     * allocate page-tables, frames, TCBs, CNodes, etc. through the same
-     * allocman pool; running LUCAS last left it with nothing.
-     * LUCAS enters its seL4_Recv fault loop and never returns; the STO
-     * children run on a separate seL4 scheduling path concurrently.
-     *
-     * T10 note: LUCAS must complete client TCB setup before the STO children
-     * consume the remaining budget. */
-    const char *busybox_argv[] = { "busybox", "ls", "/etc", NULL };
-    unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
-    unsigned long elf_size = 0;
-    const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
-                                           "busybox-static.bin", &elf_size);
-    if (elf_bytes != NULL) {
-        printf("[root] found busybox-static.bin in CPIO (%lu bytes) · invoking LUCAS\n",
-               elf_size);
-        int rc = lucas_run_l1(&env.simple, &env.vka, &env.vspace,
-                               elf_bytes, elf_size, busybox_argv);
-        printf("[root] LUCAS returned %d\n", rc);
-    } else {
-        printf("[root] busybox-static.bin not in CPIO\n");
+    /* T6: spawn busybox via the orchestrator instead of running LUCAS
+     * inline in root.  The orchestrator owns the CPIO archive that holds
+     * busybox-static.bin · root just sends the binary name. */
+    if (orch_ep != 0) {
+        const char *binname = "busybox-static.bin";
+        size_t nlen = strlen(binname) + 1;
+        size_t nwords = (nlen + sizeof(seL4_Word) - 1) / sizeof(seL4_Word);
+        for (size_t i = 0; i < nwords; ++i) {
+            seL4_Word w = 0;
+            size_t remaining = nlen - i * sizeof(seL4_Word);
+            size_t cp = remaining > sizeof(seL4_Word) ? sizeof(seL4_Word) : remaining;
+            memcpy(&w, binname + i * sizeof(seL4_Word), cp);
+            seL4_SetMR(i, w);
+        }
+        seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
+        seL4_Call(orch_ep, info);
+        printf("[root] orch SPAWN(%s) completed\n", binname);
     }
 
     /* Pattern: server first, allocating its listen endpoint. Then for each

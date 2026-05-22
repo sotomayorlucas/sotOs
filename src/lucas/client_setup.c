@@ -50,11 +50,15 @@ int lucas_client_setup(lucas_state_t *st) {
      *   src_depth  = seL4_WordBits (64)      — full-word lookup in root
      *   rights     = seL4_AllRights
      */
+    /* Use simple to resolve the CNode cap so this works both when running
+     * inside the root task (CNode at seL4_CapInitThreadCNode=2) and inside
+     * the orchestrator child (CNode at SEL4UTILS_CNODE_SLOT=1). */
+    seL4_CPtr cnode_cap = simple_get_init_cap(st->simple, seL4_CapInitThreadCNode);
     err = seL4_CNode_Copy(
         st->client_cnode,               /* dest CNode */
         CLIENT_FAULT_EP_SLOT,           /* dest slot */
         CLIENT_CNODE_BITS,              /* dest depth */
-        seL4_CapInitThreadCNode,        /* src CNode (root task's CNode) */
+        cnode_cap,                      /* src CNode (caller's own CNode) */
         st->fault_ep,                   /* src slot */
         seL4_WordBits,                  /* src depth */
         seL4_AllRights

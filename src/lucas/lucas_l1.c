@@ -44,7 +44,6 @@ static int create_client_vspace(lucas_state_t *st) {
         return (int)asid_err;
     }
 
-    /* Bootstrap a vspace_t abstraction over the new PD. */
     err = sel4utils_get_vspace(st->parent_vspace,
                                &st->client_vspace_abs,
                                &st->client_vspace_data,

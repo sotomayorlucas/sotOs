@@ -18,8 +18,14 @@
 #include <stdbool.h>
 #include <sel4/sel4.h>
 #include <orch/proto.h>
+#include <cpio/cpio.h>
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
+extern int sotbox_spawn(const void *elf_bytes, unsigned long elf_size,
+                         const char *const argv[]);
+
+extern char _cpio_archive[];
+extern char _cpio_archive_end[];
 
 int main(int argc, char *argv[]) {
     if (argc < 2) {
@@ -72,8 +78,39 @@ int main(int argc, char *argv[]) {
                 break;
             }
             case ORCH_OP_SPAWN: {
-                printf("[orch] SPAWN received · bootstrapped=%d (T6 wires this)\n",
-                       (int)bootstrapped);
+                if (!bootstrapped) {
+                    printf("[orch] SPAWN before BOOTSTRAP · NAK\n");
+                    seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+                    break;
+                }
+                /* MR(0..N) carry the binary name (null-terminated). */
+                char binname[64];
+                memset(binname, 0, sizeof(binname));
+                size_t name_words = sizeof(binname) / sizeof(seL4_Word);
+                if (len < name_words) name_words = len;
+                for (size_t i = 0; i < name_words; ++i) {
+                    ((seL4_Word *)binname)[i] = seL4_GetMR(i);
+                }
+                binname[sizeof(binname) - 1] = '\0';
+
+                unsigned long cpio_size =
+                    (unsigned long)(_cpio_archive_end - _cpio_archive);
+                unsigned long elf_size = 0;
+                const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
+                                                       binname, &elf_size);
+                if (!elf_bytes) {
+                    printf("[orch] SPAWN '%s' not found in CPIO\n", binname);
+                    seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
+                    break;
+                }
+                printf("[orch] SPAWN '%s' · %lu bytes · running LUCAS\n",
+                       binname, elf_size);
+
+                /* For L3a-T6 hardcode argv as { binname, "ls", "/etc", NULL }
+                 * matching the L2 demo · T8 generalises. */
+                const char *argv[] = { binname, "ls", "/etc", NULL };
+                int rc = sotbox_spawn(elf_bytes, elf_size, argv);
+                printf("[orch] SPAWN '%s' rc=%d\n", binname, rc);
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 break;
             }

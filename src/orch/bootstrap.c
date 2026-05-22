@@ -25,7 +25,7 @@
 #include <vka/object.h>
 #include <vka/capops.h>
 
-#define ORCH_ALLOCMAN_POOL_BYTES  (64u << 10)   /* 64 KiB metadata pool */
+#define ORCH_ALLOCMAN_POOL_BYTES  (256u << 10)  /* 256 KiB metadata pool */
 static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)));
 
 /* Singletons accessed via orch_vka() / orch_allocman(). */
