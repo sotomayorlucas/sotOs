@@ -32,4 +32,15 @@ lucas_state_t  *sotbox_lookup_by_badge(seL4_Word badge);
 void            sotbox_record_exit(int pid, int exit_code);
 int             sotbox_reap(int pid_want, int *out_exit);
 
+/* L3b-T1: shared fault EP singleton (implemented in sotbox_table.c). */
+void            orch_set_fault_ep(seL4_CPtr ep);
+seL4_CPtr       orch_get_fault_ep(void);
+
+/* L3b-T1: count of live sotBoxes (for orch_fault_loop termination). */
+int             sotbox_alive_count(void);
+
+/* L3b-T1: orchestrator's shared-EP fault loop (implemented in orch/fault_loop.c).
+ * Blocks until all sotBoxes have exited. */
+void            orch_fault_loop(seL4_CPtr shared_ep);
+
 #endif /* SOTOS_ORCH_SOTBOX_H */

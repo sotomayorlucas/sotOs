@@ -7,6 +7,7 @@
 #include <vka/capops.h>
 #include <sel4/sel4.h>
 #include <simple/simple.h>
+#include <orch/sotbox.h>   /* orch_get_fault_ep */
 #include <stdio.h>
 #include <string.h>
 
@@ -21,50 +22,83 @@
 int lucas_client_setup(lucas_state_t *st) {
     int err;
 
-    /* Allocate fault endpoint (lives in root task CSpace). */
-    vka_object_t fault_ep_obj;
-    err = vka_alloc_endpoint(st->vka, &fault_ep_obj);
-    if (err) { printf("[lucas] fault EP alloc failed (%d)\n", err); return err; }
-    st->fault_ep = fault_ep_obj.cptr;
+    /* L3b-T1: use the shared fault EP (allocated by bootstrap.c).
+     * Mint a badged copy into orch's own CSpace (badge = slot_index + 1),
+     * then copy that badged cap into the client's CNode at slot 1.
+     * The kernel delivers faults to the shared EP with badge set to the
+     * sotBox's slot_index+1, enabling orch_fault_loop to dispatch by badge. */
+    seL4_CPtr shared_ep = orch_get_fault_ep();
+    if (!shared_ep) {
+        printf("[lucas] shared fault EP not set · call orch_bootstrap_init first\n");
+        return -1;
+    }
+
+    /* Build a cspacepath_t for the shared EP in orch's CSpace. */
+    cspacepath_t shared_ep_path;
+    vka_cspace_make_path(st->vka, shared_ep, &shared_ep_path);
+
+    /* Allocate a fresh slot in orch's CSpace for the badged copy. */
+    seL4_CPtr badged_slot = 0;
+    err = vka_cspace_alloc(st->vka, &badged_slot);
+    if (err || !badged_slot) {
+        printf("[lucas] vka_cspace_alloc for badged EP slot failed (%d)\n", err);
+        return err ? err : -1;
+    }
+    cspacepath_t badged_path;
+    vka_cspace_make_path(st->vka, badged_slot, &badged_path);
+
+    /* Mint: badged_path = shared_ep_path with badge = slot_index + 1. */
+    seL4_Word badge = (seL4_Word)(st->slot_index + 1);
+    err = vka_cnode_mint(&badged_path, &shared_ep_path, seL4_AllRights, badge);
+    if (err) {
+        printf("[lucas] vka_cnode_mint (badge=%lu) failed (%d)\n",
+               (unsigned long)badge, err);
+        vka_cspace_free(st->vka, badged_slot);
+        return err;
+    }
+
+    /* Store the badged EP slot in st->fault_ep (orch CSpace CPtr of the
+     * badged copy; used only for diagnostics / future cleanup). */
+    st->fault_ep = badged_slot;
 
     /* Allocate the client's CNode.  4 bits = 16 slots; slot 0 is the seL4
-     * null slot, slot 1 will hold a copy of the fault endpoint. */
+     * null slot, slot 1 will hold a copy of the badged fault endpoint. */
     vka_object_t cnode_obj;
     err = vka_alloc_cnode_object(st->vka, CLIENT_CNODE_BITS, &cnode_obj);
     if (err) { printf("[lucas] cnode alloc failed (%d)\n", err); return err; }
     st->client_cnode = cnode_obj.cptr;
 
-    /* Copy the fault endpoint cap into the client's CNode slot 1.
+    /* Copy the BADGED endpoint cap into the client's CNode slot 1.
      *
      * seL4_TCB_Configure's fault_ep param is "CPtr in the CSpace of the
-     * thread being configured" (confirmed in libsel4/include/interfaces/
-     * sel4_client.h documentation comment for the non-MCS variant).
-     * We must install the cap in the client CNode BEFORE calling Configure.
+     * thread being configured".  When a fault fires, the kernel sends to
+     * this cap with badge = slot_index+1 · orch_fault_loop reads the badge
+     * to look up the correct sotbox_t.
      *
      * seL4_CNode_Copy args:
-     *   _service  = destination CNode (client_cnode, in root CSpace)
+     *   _service   = destination CNode (client_cnode, in orch CSpace)
      *   dest_index = slot within dest CNode = CLIENT_FAULT_EP_SLOT
-     *   dest_depth = CLIENT_CNODE_BITS (4)   — bits to resolve in dest
-     *   src_root   = seL4_CapInitThreadCNode (root's CNode)
-     *   src_index  = st->fault_ep            — slot in root CSpace
-     *   src_depth  = seL4_WordBits (64)      — full-word lookup in root
+     *   dest_depth = CLIENT_CNODE_BITS (4)
+     *   src_root   = orch's CNode cap (via simple)
+     *   src_index  = badged_slot  (slot of badged copy in orch CSpace)
+     *   src_depth  = seL4_WordBits (64)
      *   rights     = seL4_AllRights
-     */
-    /* Use simple to resolve the CNode cap so this works both when running
-     * inside the root task (CNode at seL4_CapInitThreadCNode=2) and inside
-     * the orchestrator child (CNode at SEL4UTILS_CNODE_SLOT=1). */
+     *
+     * Use simple to resolve the CNode cap so this works both in root task
+     * (CNode at seL4_CapInitThreadCNode=2) and in orch child
+     * (CNode at SEL4UTILS_CNODE_SLOT=1). */
     seL4_CPtr cnode_cap = simple_get_init_cap(st->simple, seL4_CapInitThreadCNode);
     err = seL4_CNode_Copy(
         st->client_cnode,               /* dest CNode */
         CLIENT_FAULT_EP_SLOT,           /* dest slot */
         CLIENT_CNODE_BITS,              /* dest depth */
-        cnode_cap,                      /* src CNode (caller's own CNode) */
-        st->fault_ep,                   /* src slot */
+        cnode_cap,                      /* src CNode (orch's own CNode) */
+        badged_slot,                    /* src slot (badged copy) */
         seL4_WordBits,                  /* src depth */
         seL4_AllRights
     );
     if (err) {
-        printf("[lucas] fault EP copy to client CNode failed (%d)\n", err);
+        printf("[lucas] badged EP copy to client CNode failed (%d)\n", err);
         return err;
     }
 
@@ -149,8 +183,9 @@ int lucas_client_setup(lucas_state_t *st) {
                                    sizeof(ctx)/sizeof(seL4_Word), &ctx);
     if (err) { printf("[lucas] WriteRegisters failed (%d)\n", err); return err; }
 
-    printf("[lucas] client TCB configured · fault_ep=%lu cnode=%lu tcb=%lu\n",
-           (unsigned long)st->fault_ep, (unsigned long)st->client_cnode,
+    printf("[lucas] client TCB configured · badged_ep=%lu (badge=%d) cnode=%lu tcb=%lu\n",
+           (unsigned long)st->fault_ep, st->slot_index + 1,
+           (unsigned long)st->client_cnode,
            (unsigned long)st->client_tcb);
     return 0;
 }

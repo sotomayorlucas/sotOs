@@ -49,6 +49,13 @@
 /* From bootstrap.c. */
 extern vka_t *orch_vka(void);
 
+/* Storage for the "primary" (first-spawned) sotBox.
+ * L3b: lucas_run_l1 allocates its state on the stack, so we need a place
+ * for it to live for the lifetime of orch_fault_loop.  We use a static
+ * here; a future multi-spawn extension would use a table. */
+static lucas_state_t g_primary_st;
+static int           g_primary_inited = 0;
+
 /* ---------------------------------------------------------------------------
  * Minimal simple_t for orch (child process · no bootinfo).
  *
@@ -367,9 +374,112 @@ static int orch_env_init(void) {
 }
 
 /* ---------------------------------------------------------------------------
- * sotbox_spawn — public entry point called by SPAWN handler in main.c.
+ * sotbox_init — L3b-T1: set up the primary sotBox WITHOUT entering the fault
+ * loop.  The caller (main.c SPAWN handler) must call orch_fault_loop()
+ * separately AFTER replying to root.
+ *
+ * Internally this calls the lucas_run_l1 infrastructure up to (and including)
+ * lucas_client_resume, but NOT lucas_fault_loop.  We achieve this by calling
+ * the individual steps rather than the monolithic lucas_run_l1.
  * ---------------------------------------------------------------------------*/
 
+/* Forward declarations for the steps inside lucas_l1.c / client_setup.c. */
+extern int create_client_vspace(lucas_state_t *st);
+extern int lucas_elf_validate(const void *elf_bytes, unsigned long elf_size);
+extern uintptr_t lucas_elf_entry(const void *elf_bytes);
+extern int lucas_elf_load_into_client(lucas_state_t *st,
+                                       const void *elf_bytes,
+                                       unsigned long elf_size);
+extern int lucas_stack_setup(lucas_state_t *st,
+                              const char *const argv[],
+                              const char *const envp[]);
+extern int lucas_client_setup(lucas_state_t *st);
+extern int lucas_client_resume(lucas_state_t *st);
+extern void vfs_install_defaults(lucas_state_t *st);
+extern int  sotbox_alloc_slot(lucas_state_t *st);
+
+int sotbox_init(const void *elf_bytes, unsigned long elf_size,
+                const char *const argv[]) {
+    if (orch_env_init() != 0) return -1;
+
+    if (g_primary_inited) {
+        printf("[orch] sotbox_init: already initialised (multi-spawn not yet supported)\n");
+        return -1;
+    }
+
+    lucas_state_t *st = &g_primary_st;
+    memset(st, 0, sizeof(*st));
+    st->simple        = &g_simple;
+    st->vka           = orch_vka();
+    st->parent_vspace = &g_parent_vspace;
+
+    int slot = sotbox_alloc_slot(st);
+    if (slot < 0) {
+        printf("[orch] sotbox_init: sotbox_alloc_slot failed\n");
+        return -1;
+    }
+    st->slot_index = slot;
+    st->fake_pid   = slot + 1;
+    printf("[orch] sotbox_init: slot=%d pid=%d\n", slot, st->fake_pid);
+
+    if (!lucas_elf_validate(elf_bytes, elf_size)) {
+        printf("[orch] sotbox_init: ELF validation failed\n");
+        sotbox_free_slot(slot);
+        return -1;
+    }
+    st->entry_point = lucas_elf_entry(elf_bytes);
+
+    if (create_client_vspace(st) != 0) {
+        printf("[orch] sotbox_init: create_client_vspace failed\n");
+        sotbox_free_slot(slot);
+        return -1;
+    }
+
+    if (lucas_elf_load_into_client(st, elf_bytes, elf_size) != 0) {
+        printf("[orch] sotbox_init: elf_load failed\n");
+        sotbox_free_slot(slot);
+        return -1;
+    }
+
+    static const char *envp[] = { "PATH=/bin:/usr/bin", "TERM=xterm", NULL };
+    if (lucas_stack_setup(st, argv, envp) != 0) {
+        printf("[orch] sotbox_init: stack_setup failed\n");
+        sotbox_free_slot(slot);
+        return -1;
+    }
+
+    if (lucas_client_setup(st) != 0) {
+        printf("[orch] sotbox_init: client_setup failed\n");
+        sotbox_free_slot(slot);
+        return -1;
+    }
+
+    vfs_install_defaults(st);
+
+    /* Pre-install stdin/stdout/stderr. */
+    for (int i = 0; i < 3; ++i) {
+        st->fds[i].is_std = true;
+        st->fds[i].mount  = NULL;
+        st->fds[i].handle = NULL;
+        st->fds[i].cursor = 0;
+        st->fds[i].flags  = 0;
+    }
+
+    if (lucas_client_resume(st) != 0) {
+        printf("[orch] sotbox_init: client_resume failed\n");
+        sotbox_free_slot(slot);
+        return -1;
+    }
+
+    g_primary_inited = 1;
+    printf("[orch] sotbox_init done · slot=%d · entering shared fault loop\n", slot);
+    return 0;
+}
+
+/*
+ * sotbox_spawn — legacy shim for callers that still want the blocking model.
+ * For L3b this is no longer used directly by main.c; kept for compilation.
+ */
 int sotbox_spawn(const void *elf_bytes, unsigned long elf_size,
                   const char *const argv[]) {
     if (orch_env_init() != 0) return -1;

@@ -21,8 +21,10 @@
 #include <cpio/cpio.h>
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
-extern int sotbox_spawn(const void *elf_bytes, unsigned long elf_size,
-                         const char *const argv[]);
+extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
+                        const char *const argv[]);
+extern void orch_fault_loop(seL4_CPtr shared_ep);
+extern seL4_CPtr orch_get_fault_ep(void);
 
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];
@@ -106,13 +108,22 @@ int main(int argc, char *argv[]) {
                 printf("[orch] SPAWN '%s' · %lu bytes · running LUCAS\n",
                        binname, elf_size);
 
-                /* L3a-T12: argv is just { binname, NULL }.
-                 * fork_test.bin takes no arguments.  busybox will no longer
-                 * run 'ls /etc' (L2 regression); L3b re-adds argv via IPC. */
+                /* L3b-T1: argv is just { binname, NULL }. */
                 const char *argv[] = { binname, NULL };
-                int rc = sotbox_spawn(elf_bytes, elf_size, argv);
-                printf("[orch] SPAWN '%s' rc=%d\n", binname, rc);
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                int rc = sotbox_init(elf_bytes, elf_size, argv);
+                printf("[orch] SPAWN '%s' sotbox_init rc=%d\n", binname, rc);
+
+                /* Reply to root BEFORE entering the fault loop (root is
+                 * blocked on IPC waiting for our reply; we must reply before
+                 * we block in orch_fault_loop). */
+                seL4_Reply(seL4_MessageInfo_new(rc != 0 ? 1 : 0, 0, 0, 0));
+
+                if (rc == 0) {
+                    /* Enter the shared fault EP loop for all sotBoxes. */
+                    printf("[orch] sotbox_init done · entering shared fault loop\n");
+                    orch_fault_loop(orch_get_fault_ep());
+                    printf("[orch] orch_fault_loop returned · all sotBoxes done\n");
+                }
                 break;
             }
             case ORCH_OP_SHUTDOWN: {

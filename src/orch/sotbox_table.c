@@ -9,12 +9,27 @@
  * (the structs themselves live on the caller's stack inside
  * lucas_run_l1).  T9+ will move the instances into the table when
  * we add fork() · child sotBoxes need a longer-lived home.
+ *
+ * L3b-T1: also holds the shared fault EP singleton.
  */
 
 #include <orch/sotbox.h>
 #include <stdio.h>
 
 static lucas_state_t *g_slots[SOTBOX_MAX_SLOTS];
+
+/* L3b-T1: shared fault EP for all sotBoxes. */
+static seL4_CPtr g_orch_fault_ep = 0;
+
+void orch_set_fault_ep(seL4_CPtr ep) { g_orch_fault_ep = ep; }
+seL4_CPtr orch_get_fault_ep(void) { return g_orch_fault_ep; }
+
+int sotbox_alive_count(void) {
+    int n = 0;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i)
+        if (g_slots[i] != NULL) ++n;
+    return n;
+}
 
 int sotbox_alloc_slot(lucas_state_t *st) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {

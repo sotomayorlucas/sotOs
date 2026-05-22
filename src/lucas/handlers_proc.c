@@ -272,21 +272,72 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                         uint64_t options, uint64_t rusage,
                         uint64_t _4, uint64_t _5) {
     (void)options; (void)rusage; (void)_4; (void)_5;
+
+    /* L3b-T1: polling wait4.
+     * The parent calls wait4() while the child may not have exited yet.
+     * Under the shared-EP model, orch_fault_loop handles BOTH parent and child
+     * faults — but when the parent is serviced for wait4(), the child may
+     * still be running (its syscalls are handled by orch_fault_loop between
+     * parent's syscalls).
+     *
+     * Problem: wait4() is itself a syscall handled inside orch_fault_loop.
+     * While we are inside the wait4 handler, orch_fault_loop is blocked here
+     * and cannot service the child's faults.  seL4_Yield() allows the seL4
+     * scheduler to switch to the child TCB; the child will FAULT (syscall),
+     * which will arrive on the shared EP — BUT orch's thread is currently
+     * blocked here in a spin loop, so it won't receive that fault.
+     *
+     * For T1 we rely on the ordering: fork_test forks, child runs to
+     * completion (fast), THEN parent calls wait4.  If child has already
+     * exited (orch_fault_loop records its exit and frees the slot before
+     * servicing the parent's wait4 syscall), sotbox_reap succeeds immediately.
+     *
+     * If child has NOT exited: we spin up to 1000 times yielding so the
+     * child's TCB can run.  Each yield may let the child execute one or more
+     * syscalls — but those syscalls arrive on the shared EP and will NOT be
+     * handled while we're in this spin loop.  This is a known limitation of
+     * T1's crude approach; T2 replaces it with proper SaveCaller blocking
+     * so orch_fault_loop can service children while the parent is parked.
+     *
+     * In practice for fork_test: the parent forks, the child runs immediately
+     * (it's higher or equal priority), completes, orch_fault_loop records exit,
+     * frees slot, replies to parent.  Parent's next syscall is wait4, by which
+     * time child is already in the zombie table.  So the immediate reap path
+     * typically succeeds. */
     int exit_code = 0;
     int reaped = sotbox_reap((int)(int64_t)pid, &exit_code);
-    if (reaped < 0) {
-        printf("[lucas] wait4(pid=%d): no zombie to reap → ECHILD\n", (int)(int64_t)pid);
-        return -(int64_t)10;  /* -ECHILD */
+    if (reaped >= 0) {
+        /* Fast path: child already in zombie table. */
+        int wstatus = (exit_code & 0xff) << 8;
+        if (status_vaddr) {
+            if (lucas_copy_to_client(st, status_vaddr, &wstatus, sizeof(wstatus)) != 0)
+                return -(int64_t)LX_EFAULT;
+        }
+        printf("[lucas] wait4(pid=%d): reaped pid=%d exit_code=%d (immediate)\n",
+               (int)(int64_t)pid, reaped, exit_code);
+        return (int64_t)reaped;
     }
-    /* Linux encodes exit status as (exit_code & 0xff) << 8. */
-    int wstatus = (exit_code & 0xff) << 8;
-    if (status_vaddr) {
-        if (lucas_copy_to_client(st, status_vaddr, &wstatus, sizeof(wstatus)) != 0)
-            return -(int64_t)LX_EFAULT;
+
+    /* Slow path: yield and retry up to 1000 times. */
+    for (int i = 0; i < 1000; ++i) {
+        seL4_Yield();
+        reaped = sotbox_reap((int)(int64_t)pid, &exit_code);
+        if (reaped >= 0) {
+            int wstatus = (exit_code & 0xff) << 8;
+            if (status_vaddr) {
+                if (lucas_copy_to_client(st, status_vaddr, &wstatus,
+                                          sizeof(wstatus)) != 0)
+                    return -(int64_t)LX_EFAULT;
+            }
+            printf("[lucas] wait4(pid=%d): reaped pid=%d exit_code=%d (after %d yields)\n",
+                   (int)(int64_t)pid, reaped, exit_code, i + 1);
+            return (int64_t)reaped;
+        }
     }
-    printf("[lucas] wait4(pid=%d): reaped pid=%d exit_code=%d\n",
-           (int)(int64_t)pid, reaped, exit_code);
-    return (int64_t)reaped;
+
+    printf("[lucas] wait4(pid=%d): no zombie after 1000 yields → ECHILD\n",
+           (int)(int64_t)pid);
+    return -(int64_t)10;  /* -ECHILD */
 }
 
 /* === L2 additions: uid/gid + time syscalls ============================== */

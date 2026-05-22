@@ -56,97 +56,129 @@ static const char *fault_name(seL4_Word label) {
     }
 }
 
-void lucas_fault_loop(lucas_state_t *st) {
-    printf("[lucas] fault loop entering\n");
-    int vm_fault_cap = 8;   /* limit the spam from runaway non-syscall faults */
-    while (!st->exited) {
-        seL4_Word badge;
-        seL4_MessageInfo_t info = seL4_Recv(st->fault_ep, &badge);
-        seL4_Word label = seL4_MessageInfo_get_label(info);
+/* Track per-sotBox non-syscall fault count (keyed by slot_index).
+ * Avoids adding a field to lucas_state_t for now. */
+#define MAX_VM_FAULT_SLOTS 8
+static int g_vm_fault_cap[MAX_VM_FAULT_SLOTS];
+static int g_vm_fault_cap_inited = 0;
 
-        if (label == LUCAS_FAULT_UNKNOWN_SYSCALL) {
-            /* Linux syscall · the path we already know works. */
-            seL4_UserContext regs;
-            int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
-                                              sizeof(regs)/sizeof(seL4_Word), &regs);
-            if (err) {
-                printf("[lucas] ReadRegisters failed (err=%d)\n", err);
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
-                return;
-            }
-            unsigned int sysno = (unsigned int)regs.rax;
-            lucas_last_enosys_sysno = sysno;
-            lucas_handler_fn handler = lucas_dispatch(sysno);
-            int64_t ret = handler(st,
-                                   regs.rdi, regs.rsi, regs.rdx,
-                                   regs.r10, regs.r8,  regs.r9);
-            regs.rax = (uint64_t)ret;
-            regs.rip += 2;
-            /* On x86_64 the `syscall` instruction sets RCX = next RIP and
-             * R11 = RFLAGS (for sysret-based return).  If seL4 resumes the
-             * thread via sysret rather than iretq, RIP comes from RCX, so
-             * we must mirror our updated RIP into RCX (and refresh R11 with
-             * the current RFLAGS so sysret doesn't clobber flags weirdly). */
-            regs.rcx = regs.rip;
-            regs.r11 = regs.rflags;
-            /* Write back ONLY the general regs (count=18: rip..r15).  We
-             * must NOT touch fs_base/gs_base · the arch_prctl handler
-             * (or any future TLS-altering syscall) sets those directly
-             * via seL4_TCB_SetTLSBase, and our stale local copy would
-             * overwrite the kernel-side change. */
-            err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
-                                           18, &regs);
-            if (err) printf("[lucas] WriteRegisters failed (err=%d)\n", err);
-            /* sotbox_fork() saves the parent's caller cap BEFORE entering
-             * the nested child fault loop (each child seL4_Recv clobbers
-             * the implicit reply slot).  After the nested loop returns and
-             * we have written the correct registers above, send the reply
-             * to the saved cap rather than using seL4_Reply(). */
-            if (st->reply_already_sent) {
-                st->reply_already_sent = 0;
-                seL4_Send(st->saved_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-                /* Free the temporary cslot back to vka. */
-                vka_cspace_free(st->vka, st->saved_reply_cap);
-                st->saved_reply_cap = 0;
-            } else {
-                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
-            }
-            continue;
-        }
+static void ensure_vm_fault_inited(void) {
+    if (!g_vm_fault_cap_inited) {
+        for (int i = 0; i < MAX_VM_FAULT_SLOTS; ++i)
+            g_vm_fault_cap[i] = 8;
+        g_vm_fault_cap_inited = 1;
+    }
+}
 
-        /* Non-syscall fault · log details from the IPC message AND a register
-         * snapshot.  Do NOT auto-advance RIP · that loops forever. */
-        seL4_Word mr0 = seL4_GetMR(0);
-        seL4_Word mr1 = seL4_GetMR(1);
-        seL4_Word mr2 = seL4_GetMR(2);
-        seL4_Word mr3 = seL4_GetMR(3);
+/*
+ * L3b-T1: lucas_handle_one_fault — process ONE fault IPC.
+ *
+ * Called by orch_fault_loop AFTER seL4_Recv (badge already consumed to
+ * look up st).  Reads syscall args, dispatches to the appropriate handler,
+ * writes back registers, and calls seL4_Reply.
+ *
+ * Returns 1 if the client has exited (st->exited set), 0 otherwise.
+ *
+ * NOTE: does NOT call seL4_Recv — that is the caller's responsibility.
+ */
+int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
+    ensure_vm_fault_inited();
+    seL4_Word label = seL4_MessageInfo_get_label(info);
+    int slot = (st->slot_index >= 0 && st->slot_index < MAX_VM_FAULT_SLOTS)
+               ? st->slot_index : 0;
 
+    if (label == LUCAS_FAULT_UNKNOWN_SYSCALL) {
+        /* Linux syscall · the path we already know works. */
         seL4_UserContext regs;
         int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
                                           sizeof(regs)/sizeof(seL4_Word), &regs);
-        printf("[lucas] FAULT %s · faultIP=0x%lx addr=0x%lx ifetch=%lu fsr=0x%lx\n",
-               fault_name(label),
-               (unsigned long)mr0, (unsigned long)mr1,
-               (unsigned long)mr2, (unsigned long)mr3);
-        if (err == 0) {
-            printf("[lucas]   regs: rip=0x%lx rsp=0x%lx rbp=0x%lx rax=0x%lx\n",
-                   (unsigned long)regs.rip, (unsigned long)regs.rsp,
-                   (unsigned long)regs.rbp, (unsigned long)regs.rax);
-            printf("[lucas]         rdi=0x%lx rsi=0x%lx rdx=0x%lx rcx=0x%lx\n",
-                   (unsigned long)regs.rdi, (unsigned long)regs.rsi,
-                   (unsigned long)regs.rdx, (unsigned long)regs.rcx);
-        }
-
-        if (--vm_fault_cap <= 0) {
-            printf("[lucas] non-syscall fault cap reached · suspending client\n");
-            seL4_TCB_Suspend(st->client_tcb);
-            st->exited    = 1;
-            st->exit_code = 139;   /* SIGSEGV-ish */
+        if (err) {
+            printf("[lucas] ReadRegisters failed (err=%d)\n", err);
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
-            break;
+            /* Treat as fatal: stop servicing this client. */
+            st->exited    = 1;
+            st->exit_code = 1;
+            return 1;
         }
-        /* Reply without changes · keep state coherent for next iteration. */
+        unsigned int sysno = (unsigned int)regs.rax;
+        lucas_last_enosys_sysno = sysno;
+        lucas_handler_fn handler = lucas_dispatch(sysno);
+        int64_t ret = handler(st,
+                               regs.rdi, regs.rsi, regs.rdx,
+                               regs.r10, regs.r8,  regs.r9);
+        regs.rax = (uint64_t)ret;
+        regs.rip += 2;
+        /* On x86_64 the `syscall` instruction sets RCX = next RIP and
+         * R11 = RFLAGS (for sysret-based return).  If seL4 resumes the
+         * thread via sysret rather than iretq, RIP comes from RCX, so
+         * we must mirror our updated RIP into RCX (and refresh R11 with
+         * the current RFLAGS so sysret doesn't clobber flags weirdly). */
+        regs.rcx = regs.rip;
+        regs.r11 = regs.rflags;
+        /* Write back ONLY the general regs (count=18: rip..r15).  We
+         * must NOT touch fs_base/gs_base · the arch_prctl handler
+         * (or any future TLS-altering syscall) sets those directly
+         * via seL4_TCB_SetTLSBase, and our stale local copy would
+         * overwrite the kernel-side change. */
+        err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
+                                       18, &regs);
+        if (err) printf("[lucas] WriteRegisters failed (err=%d)\n", err);
+
         seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+
+        if (st->exited) return 1;
+        return 0;
+    }
+
+    /* Non-syscall fault · log details from the IPC message AND a register
+     * snapshot.  Do NOT auto-advance RIP · that loops forever. */
+    seL4_Word mr0 = seL4_GetMR(0);
+    seL4_Word mr1 = seL4_GetMR(1);
+    seL4_Word mr2 = seL4_GetMR(2);
+    seL4_Word mr3 = seL4_GetMR(3);
+
+    seL4_UserContext regs;
+    int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
+                                      sizeof(regs)/sizeof(seL4_Word), &regs);
+    printf("[lucas] FAULT %s (slot=%d) · faultIP=0x%lx addr=0x%lx ifetch=%lu fsr=0x%lx\n",
+           fault_name(label), st->slot_index,
+           (unsigned long)mr0, (unsigned long)mr1,
+           (unsigned long)mr2, (unsigned long)mr3);
+    if (err == 0) {
+        printf("[lucas]   regs: rip=0x%lx rsp=0x%lx rbp=0x%lx rax=0x%lx\n",
+               (unsigned long)regs.rip, (unsigned long)regs.rsp,
+               (unsigned long)regs.rbp, (unsigned long)regs.rax);
+        printf("[lucas]         rdi=0x%lx rsi=0x%lx rdx=0x%lx rcx=0x%lx\n",
+               (unsigned long)regs.rdi, (unsigned long)regs.rsi,
+               (unsigned long)regs.rdx, (unsigned long)regs.rcx);
+    }
+
+    if (--g_vm_fault_cap[slot] <= 0) {
+        printf("[lucas] non-syscall fault cap reached (slot=%d) · suspending client\n",
+               st->slot_index);
+        seL4_TCB_Suspend(st->client_tcb);
+        st->exited    = 1;
+        st->exit_code = 139;   /* SIGSEGV-ish */
+        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+        return 1;
+    }
+    /* Reply without changes · keep state coherent for next iteration. */
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+    return 0;
+}
+
+/*
+ * lucas_fault_loop — legacy wrapper (kept for compatibility).
+ * Calls lucas_handle_one_fault in a loop until the client exits.
+ * L3b no longer uses this directly; orch_fault_loop is the main loop.
+ */
+void lucas_fault_loop(lucas_state_t *st) {
+    printf("[lucas] fault loop entering (legacy path, slot=%d)\n", st->slot_index);
+    while (!st->exited) {
+        seL4_Word badge;
+        seL4_MessageInfo_t info = seL4_Recv(st->fault_ep, &badge);
+        (void)badge;
+        if (lucas_handle_one_fault(st, info)) break;
     }
     printf("[lucas] fault loop exited · client_exit_code=%d\n", st->exit_code);
 }

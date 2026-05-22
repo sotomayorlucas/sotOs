@@ -14,6 +14,7 @@
  */
 
 #include <orch/proto.h>
+#include <orch/sotbox.h>
 #include <stdio.h>
 #include <string.h>
 #include <sel4/sel4.h>
@@ -88,6 +89,19 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     }
     printf("[orch] vka ready · sanity EP cap=%lu (from delegated untypeds)\n",
            (unsigned long)ep_obj.cptr);
+
+    /* L3b-T1: allocate the shared fault EP (one EP services ALL sotBoxes,
+     * dispatched by badge = slot_index + 1). */
+    vka_object_t fault_ep_obj;
+    err = vka_alloc_endpoint(&g_vka, &fault_ep_obj);
+    if (err) {
+        printf("[orch] shared fault EP alloc failed (err=%d)\n", err);
+        return err;
+    }
+    orch_set_fault_ep(fault_ep_obj.cptr);
+    printf("[orch] shared fault EP cap=%lu\n",
+           (unsigned long)fault_ep_obj.cptr);
+
     return 0;
 }
 
