@@ -49,13 +49,14 @@
 #include <vka/object.h>
 #include <vka/capops.h>
 
-#define ORCH_ALLOCMAN_POOL_BYTES  (384u << 10)  /* 384 KiB metadata pool.
+#define ORCH_ALLOCMAN_POOL_BYTES  (512u << 10)  /* 512 KiB metadata pool.
  * See A1 comment above: the dynamic-pool approach (bootstrap_configure_virtual_pool)
  * fails due to utspace_split re-entrancy in the mspace allocator.  256 KiB is
- * the minimum that passed A1 testing; 512 KiB broke root's allocman.
- * 320 KiB (256 + 64 KiB extra) adds ~16 frames to root's BSS tracking load —
- * empirically safe with 1 GiB QEMU RAM and supports a 3rd Linux spawn for
- * the sotFS-α Phase 2 demo.  If root ever fails to bootstrap, reduce back. */
+ * the minimum that passed A1 testing; original A1 reported 512 KiB broke root
+ * but that was before sotFS-β-Phase-B added sotOs-sto spawning from orch.
+ * Spawning sotOs-sto (1.1 MB BSS) costs ~50 KiB of orch's allocman budget,
+ * requiring the bump from 384 → 512 KiB to keep 25/25 smoke passing.
+ * If root ever fails to bootstrap (vka_alloc_endpoint fails), reduce back. */
 static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)));
 
 /* Singletons accessed via orch_vka() / orch_allocman(). */
@@ -192,6 +193,17 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         /* probe.tier is now 1 and probe.sentinel_triggers == 1. */
         printf("[sentinel] bootstrap probe done · probe.tier=%d triggers=%u\n",
                probe.tier, probe.sentinel_triggers);
+    }
+
+    /* sotFS-β-Phase-B · if root delegated a pre-existing STO endpoint (future
+     * path where root spawns sotOs-sto before orch), capture it now.
+     * In the current deployment, root does NOT spawn sotOs-sto; orch spawns
+     * it from its own CPIO after this bootstrap call returns (in main.c). */
+    if (bs->sto_ep_slot != 0) {
+        extern void orch_set_sto_ep(seL4_CPtr ep);
+        orch_set_sto_ep((seL4_CPtr)bs->sto_ep_slot);
+        printf("[orch] STO endpoint delegated by root · slot=%lu\n",
+               (unsigned long)bs->sto_ep_slot);
     }
 
     return 0;

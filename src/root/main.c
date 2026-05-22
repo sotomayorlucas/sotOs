@@ -26,6 +26,7 @@
 #define BADGE_STO_SERVER  0x1000  /* the server's listen endpoint badge */
 #define BADGE_HELLO       0xA001  /* sto_hello session badge */
 #define BADGE_CAP_REVOKE  0xA002  /* sto_cap_revoke session badge */
+#define BADGE_ORCH_STO    0xA003  /* sotFS-β-Phase-B · orch's STO session badge */
 
 static sotos_env_t env;
 

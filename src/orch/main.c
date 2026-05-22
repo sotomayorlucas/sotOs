@@ -21,6 +21,8 @@
 #include <orch/sotbox.h>
 #include <cpio/cpio.h>
 #include <lucas/functor.h>
+#include <vka/vka.h>
+#include <vka/capops.h>
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
@@ -32,6 +34,8 @@ extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
 extern int orch_spawn_native(const char *binname, const void *elf_bytes,
                                unsigned long elf_size, seL4_CPtr listen_ep,
                                seL4_CPtr *out_shell_ep);
+/* sotFS-β-Phase-B · STO endpoint accessor from sotbox_table.c */
+extern void orch_set_sto_ep(seL4_CPtr ep);
 /* L5: profile selector in the static VFS backend (typed per vfs.h). */
 #include <lucas/vfs.h>
 
@@ -84,6 +88,73 @@ int main(int argc, char *argv[]) {
                     printf("[orch] orch_bootstrap_init failed (rc=%d)\n", rc);
                 } else {
                     bootstrapped = true;
+
+                    /* sotFS-β-Phase-B · spawn sotOs-sto from orch's own VKA
+                     * so sto_local.c can do real seL4_Call IPC.  The ELF is in
+                     * orch's CPIO archive (added by orch/CMakeLists.txt). */
+                    unsigned long cpio_size =
+                        (unsigned long)(_cpio_archive_end - _cpio_archive);
+                    unsigned long sto_elf_size = 0;
+                    const void *sto_elf = cpio_get_file(_cpio_archive, cpio_size,
+                                                         "sotOs-sto", &sto_elf_size);
+                    if (!sto_elf) {
+                        printf("[orch] sotOs-sto not found in CPIO · real IPC disabled\n");
+                    } else {
+                        /* Spawn STO server from orch's VKA.
+                         * Endpoint allocation: orch allocates EP, mints it into
+                         * the STO server's CSpace (server seL4_Recvs on it).
+                         * Orch keeps the original cap to seL4_Call into it.
+                         * NOTE: orch_spawn_native allocates EP, mints into child,
+                         * and returns the EP for orch to seL4_Recv on — that's
+                         * the SHELL pattern (child calls orch).  For STO the roles
+                         * are reversed: orch calls STO server.  We reuse
+                         * orch_spawn_native for process setup; the returned EP
+                         * IS the cap the STO server listens on (it was minted into
+                         * the child in the same slot, so child seL4_Recvs there
+                         * and orch seL4_Calls here — same cap, both ends valid). */
+                        seL4_CPtr sto_listen_ep = 0;
+                        int sto_rc = orch_spawn_native("sotOs-sto", sto_elf,
+                                                        sto_elf_size, listen_ep,
+                                                        &sto_listen_ep);
+                        if (sto_rc == 0 && sto_listen_ep != 0) {
+                            /* Badge the endpoint with BADGE_ORCH_STO=0xA003 so
+                             * the STO server can attribute calls from orch.
+                             * We copy-with-badge using vka_cspace_alloc + CNode_Mint. */
+                            extern vka_t *orch_vka(void);
+                            vka_t *vka = orch_vka();
+                            seL4_CPtr badged_slot = 0;
+                            int slot_err = vka_cspace_alloc(vka, &badged_slot);
+                            if (slot_err == 0) {
+                                cspacepath_t src_path, dst_path;
+                                vka_cspace_make_path(vka, sto_listen_ep, &src_path);
+                                vka_cspace_make_path(vka, badged_slot, &dst_path);
+                                seL4_Error mint_err = seL4_CNode_Mint(
+                                    dst_path.root, dst_path.capPtr, dst_path.capDepth,
+                                    src_path.root, src_path.capPtr, src_path.capDepth,
+                                    seL4_AllRights,
+                                    (seL4_Word)0xA003);
+                                if (mint_err == seL4_NoError) {
+                                    orch_set_sto_ep(badged_slot);
+                                    printf("[orch] sotOs-sto spawned · STO EP=%lu (badged=0xA003) · real IPC enabled\n",
+                                           (unsigned long)badged_slot);
+                                } else {
+                                    /* Badge failed; use unbadged cap (server won't distinguish) */
+                                    vka_cspace_free(vka, badged_slot);
+                                    orch_set_sto_ep(sto_listen_ep);
+                                    printf("[orch] sotOs-sto spawned · STO EP=%lu (unbadged) · real IPC enabled\n",
+                                           (unsigned long)sto_listen_ep);
+                                }
+                            } else {
+                                /* No slot for badge copy; use unbadged */
+                                orch_set_sto_ep(sto_listen_ep);
+                                printf("[orch] sotOs-sto spawned · STO EP=%lu (unbadged) · real IPC enabled\n",
+                                       (unsigned long)sto_listen_ep);
+                            }
+                        } else {
+                            printf("[orch] sotOs-sto spawn failed (rc=%d) · fallback to local\n",
+                                   sto_rc);
+                        }
+                    }
                 }
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 break;

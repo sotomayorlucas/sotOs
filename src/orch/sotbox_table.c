@@ -35,6 +35,13 @@ static seL4_CPtr g_orch_fault_ep = 0;
 void orch_set_fault_ep(seL4_CPtr ep) { g_orch_fault_ep = ep; }
 seL4_CPtr orch_get_fault_ep(void) { return g_orch_fault_ep; }
 
+/* sotFS-β-Phase-B · STO server endpoint delegated from root at BOOTSTRAP.
+ * 0 = not delegated (falls back to in-process counter in sto_local.c). */
+static seL4_CPtr g_sto_ep = 0;
+
+void orch_set_sto_ep(seL4_CPtr ep) { g_sto_ep = ep; }
+seL4_CPtr orch_get_sto_ep(void) { return g_sto_ep; }
+
 int sotbox_alive_count(void) {
     int n = 0;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i)

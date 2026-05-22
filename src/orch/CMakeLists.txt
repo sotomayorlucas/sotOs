@@ -8,9 +8,10 @@ include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 # after Linux demos complete.  Orch has its own delegated untypeds so this
 # doesn't drain root's VKA budget.
 set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}"
-    "$<TARGET_FILE:sotOs-shell>")
+    "$<TARGET_FILE:sotOs-shell>"
+    "$<TARGET_FILE:sotOs-sto>")
 MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
-    DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}" sotOs-shell)
+    DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}" sotOs-shell sotOs-sto)
 
 add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c orch_archive.o)
 
