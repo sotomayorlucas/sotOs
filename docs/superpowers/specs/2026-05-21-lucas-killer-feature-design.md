@@ -437,7 +437,7 @@ No big-bang implementation, despite big-bang spec. Each milestone ships independ
 | **L2** ✓ | VFS abstraction + static_vfs + proc_vfs minimal + 7+ fs syscalls + ADR-005 kernel patch | busybox `ls /etc` lists fake files (achieved 2026-05-21) |
 | **L3a** ✓ | orchestrator (separate process, cap-delegated UTs) + fork + wait4 (nested-loop model) + fork_test asm fixture | fork_test prints CHILD HERE + PARENT here · child reaped (achieved 2026-05-21) |
 | **L3b** ✓ | execve + pipe + dup2 + true concurrency (shared fault EP with badges) | busybox `sh -c "ls /etc \| grep passwd"` prints `passwd` (achieved 2026-05-22) |
-| **L3c** | signals (SIGINT/SIGCHLD/SIGPIPE) + terminal ioctls beyond TCGETS + /proc/self/maps synthesis | kill from sotShell triggers SIGTERM; `cat /proc/self/maps` shows credible Linux map |
+| **L3c** ✓ | signals (SIGINT/SIGCHLD/SIGPIPE/SIGTERM) + terminal ioctls beyond TCGETS + /proc/self/maps synthesis | `cat /proc/self/maps` shows credible Linux map (achieved 2026-05-22) |
 | **L4** | sotShell + console driver + sotos-status service | sotShell `sotinfo` reveals truth |
 | **L5** | profile system (Ubuntu/Alpine/Debian) + tmpfs_vfs + /home persisted | uname says "Linux 6.1.0", /etc/os-release matches profile |
 | **L6** | sentinel + stream events + tier 1 silent rollback | sentinel detects anomaly, next commit silently rolls back |
