@@ -441,11 +441,44 @@ No big-bang implementation, despite big-bang spec. Each milestone ships independ
 | **L6** | sentinel + stream events + tier 1 silent rollback | sentinel detects anomaly, next commit silently rolls back |
 | **L7** | shadow STO server + hybrid state + cap swap atomic | tier-2 promotion in runtime, fake state visible, real intact |
 | **L8** | honey planting API + deep deception VFS overlay | sentinel plants honey credentials, attacker exfils, gets logged |
+| **L9** | native sotOs Wayland compositor + UNIX-socket emulation in LUCAS | `wl_display_connect("/run/user/1000/wayland-0")` succeeds from a sotBox |
+| **L10** | shared-memory translation (`wl_shm` → STO buffer) | `weston-simple-shm` (or similar Linux Wayland client) draws one frame to the framebuffer |
+| **L11** | Shadow Wayland compositor + screen-deception API (STAR Tier 2 graphical) | A screenshot-stealing trojan exfiltrates a sentinel-planted fake desktop |
 
 **L1-L5 = "sotOs runs Linux"**. Adoptable for sandboxing.
 **L1-L8 = killer feature complete**. Adoptable for defensive ops.
+**L9-L11 = "sotBox Gráfico"**. Adoptable for graphical-malware analysis and visual-deception ops (post-L8 vision).
 
 Each milestone is its own spec + plan (this document is the architecture-level; per-milestone docs refine operational details).
+
+## 12.5 sotBox Gráfico · Wayland on sotOs (post-L8 vision)
+
+Native Wayland is the right choice over X11: Wayland is built on **IPC and shared-buffer passing**, which maps cleanly to a capability-based, transactional substrate like sotOs. X11's massive driver surface and historical network-protocol baggage would be a poor fit.
+
+### ABI surface to emulate
+
+Two Linux primitives let any Wayland client talk to a compositor:
+
+1. **UNIX sockets** — `socket(AF_UNIX, SOCK_STREAM, 0)`, `connect("/run/user/1000/wayland-0")` is the message channel between Wayland clients and the compositor. LUCAS must translate `connect()` on a known UNIX socket path into a native seL4 IPC connection to the sotOs Wayland compositor.
+2. **Shared memory** — `shm_open` + `ftruncate` + `mmap`, OR `memfd_create` + `mmap`. The client draws pixels into a shared frame and passes the fd via a UNIX socket ancillary message (`SCM_RIGHTS`). LUCAS translates the fd into an **STO buffer cap**; the compositor reads via the same cap.
+
+### sotOs-native compositor architecture
+
+- **`sotOs-wayland-compositor`** — a native seL4 server process (port of a minimal wlroots subset or a from-scratch auditable C compositor). Owns the framebuffer (real hardware via a driver, or virtual via QEMU graphics). Listens on a native sotOs IPC EP for client connections.
+- **LUCAS UNIX-socket layer** — intercepts `socket(AF_UNIX, ...)` + `connect()`/`bind()`/`accept()`/`sendmsg()`/`recvmsg()`. For `/run/user/*/wayland-*` paths, transparently routes traffic to the compositor's seL4 EP. For other UNIX sockets, falls through to a sotOs-internal UNIX-socket emulation in `unix_vfs`.
+- **STO-backed wl_shm buffers** — when a Linux client passes a memfd via SCM_RIGHTS, LUCAS exchanges it for a tx_id from `sto_alloc` on a `STO_GraphicsBuffer`. The compositor receives the tx_id and reads/composites; the client writes to the same STO buffer via mmap. Buffer commits are STO transactional operations · a partial draw and an explicit commit close the window-update cycle.
+
+This architecture stays loyal to **"cero drivers complejos en el kernel"**: the kernel sees only seL4 IPC and frame caps; the compositor sees STO buffers; the client sees Wayland.
+
+### STAR Tier 2 · graphical deception
+
+When the sentinel promotes a sotBox to **Tier 2 Mirror Phantom**, the cap swap extends to the Wayland connection:
+
+- **Cap-swap to Shadow Compositor**: The sotBox's connection cap is atomically remapped from the real compositor to a **Shadow Wayland Compositor** running with a planted desktop image.
+- **Honey-screenshots**: When the deceived process (e.g. an info-stealer doing `wl_shm` capture or `xdg-screencast` request) reads the framebuffer, the shadow compositor serves a sentinel-built scene (fake banking session, fake credentials, fake confidential documents). The real desktop is never exposed.
+- **Synthetic user activity**: The shadow compositor injects synthesized mouse/keyboard events into the sotBox so the malware believes a real user is interacting · forcing it to deploy second-stage payloads while the sentinel collects telemetry on the unfolding kill chain.
+
+This is the natural endpoint of the asymmetric-deception model: the sotShell operator sees what's happening, the malware sees a movie the sentinel directed.
 
 ## 13. Open questions
 
