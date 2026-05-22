@@ -26,6 +26,7 @@
  */
 
 #include <orch/sotbox.h>
+#include <orch/pipe.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
@@ -154,6 +155,21 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->waiting_reply_cap        = 0;
     child->waiting_for_pid          = 0;
     child->waiting_status_vaddr     = 0;
+    /* L3b-T4: child does not inherit pipe-blocking state. */
+    child->waiting_pipe             = NULL;
+    child->waiting_pipe_buf         = 0;
+    child->waiting_pipe_count       = 0;
+
+    /* L3b-T4: bump pipe refcounts for all inherited pipe fds.
+     * The shallow copy already replicated the pipe pointer; we need to
+     * tell the pipe object that another end is open. */
+    for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
+        if (child->fds[i].kind == LUCAS_FD_PIPE_READ && child->fds[i].pipe) {
+            lucas_pipe_add_reader(child->fds[i].pipe);
+        } else if (child->fds[i].kind == LUCAS_FD_PIPE_WRITE && child->fds[i].pipe) {
+            lucas_pipe_add_writer(child->fds[i].pipe);
+        }
+    }
 
     /* Register in the slot table so badged fault messages can find it. */
     int slot = sotbox_alloc_slot(child);

@@ -27,6 +27,8 @@
 #define LX_SYS_ioctl         16
 #define LX_SYS_writev        20
 #define LX_SYS_access        21
+#define LX_SYS_pipe          22
+#define LX_SYS_pipe2         293
 #define LX_SYS_sched_yield   24
 #define LX_SYS_dup           32
 #define LX_SYS_nanosleep     35

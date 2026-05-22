@@ -61,6 +61,7 @@ struct lx_dirent64 {
 #define LX_S_IFDIR  0040000
 #define LX_S_IFLNK  0120000
 #define LX_S_IFCHR  0020000
+#define LX_S_IFIFO  0010000
 #define LX_S_IRUSR  0400
 #define LX_S_IWUSR  0200
 #define LX_S_IXUSR  0100

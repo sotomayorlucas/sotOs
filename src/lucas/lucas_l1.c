@@ -126,11 +126,13 @@ int lucas_run_l1(simple_t *simple,
      * flag short-circuits the read/write handlers to the stdio path
      * (write goes straight to seL4_DebugPutChar). */
     for (int i = 0; i < 3; ++i) {
+        st.fds[i].kind   = LUCAS_FD_STDIO;
         st.fds[i].is_std = true;
         st.fds[i].mount  = NULL;
         st.fds[i].handle = NULL;
         st.fds[i].cursor = 0;
         st.fds[i].flags  = 0;
+        st.fds[i].pipe   = NULL;
     }
 
     if (lucas_client_resume(&st) != 0) {

@@ -458,11 +458,13 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
 
     /* Pre-install stdin/stdout/stderr. */
     for (int i = 0; i < 3; ++i) {
+        st->fds[i].kind   = LUCAS_FD_STDIO;
         st->fds[i].is_std = true;
         st->fds[i].mount  = NULL;
         st->fds[i].handle = NULL;
         st->fds[i].cursor = 0;
         st->fds[i].flags  = 0;
+        st->fds[i].pipe   = NULL;
     }
 
     if (lucas_client_resume(st) != 0) {

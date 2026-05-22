@@ -19,6 +19,8 @@
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/vfs.h>
+#include <lucas/syscalls.h>
+#include <orch/pipe.h>
 
 #include <sel4utils/vspace.h>
 #include <sel4utils/mapping.h>
@@ -26,6 +28,10 @@
 #include <sel4/sel4.h>
 #include <stdio.h>
 #include <string.h>
+
+/* Forward declarations for helpers defined later in this file. */
+int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                          const void *src_buf, size_t size);
 
 /* Output one byte to the serial console. seL4 debug build provides
  * seL4_DebugPutChar. */
@@ -80,21 +86,11 @@ int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
     return (int)(buf_size - 1);
 }
 
-int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
-                        uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5)
-{
-    (void)_a3; (void)_a4; (void)_a5;
-
-    if (fd != 1 && fd != 2) {
-        return -(int64_t)LX_EBADF;
-    }
-    if (count == 0) {
-        return 0;
-    }
-
-    const size_t page_sz = (size_t)1 << seL4_PageBits; /* 4096 */
+/* Serial write helper: emit bytes from local buffer to the debug console. */
+static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t count) {
+    if (count == 0) return 0;
+    const size_t page_sz = (size_t)1 << seL4_PageBits;
     size_t total_written = 0;
-
     while (total_written < (size_t)count) {
         uintptr_t cur_vaddr  = buf_vaddr + total_written;
         uintptr_t page_base  = cur_vaddr & ~(page_sz - 1);
@@ -102,8 +98,6 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
         size_t    remaining  = (size_t)count - total_written;
         size_t    this_chunk = remaining < (page_sz - page_off)
                                ? remaining : (page_sz - page_off);
-
-        /* Step 1: look up the frame cap in the client's vspace. */
         seL4_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs,
                                               (void *)page_base);
         if (frame_cap == seL4_CapNull) {
@@ -111,46 +105,87 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                     (unsigned long)page_base);
             return -(int64_t)LX_EFAULT;
         }
-
-        /* Step 2: duplicate + map the frame into our (parent) vspace. */
         void *mapped = sel4utils_dup_and_map(st->vka, st->parent_vspace,
                                               frame_cap, seL4_PageBits);
         if (mapped == NULL) {
             ZF_LOGE("[lucas] sys_write: sel4utils_dup_and_map failed");
             return -(int64_t)LX_EFAULT;
         }
-
-        /* Step 3: emit bytes to serial. */
         const char *src = (const char *)mapped + page_off;
         for (size_t i = 0; i < this_chunk; ++i) {
             serial_putc(src[i]);
         }
-
-        /* Step 4: unmap (and free the duplicated cap). */
         sel4utils_unmap_dup(st->vka, st->parent_vspace, mapped, seL4_PageBits);
-
         total_written += this_chunk;
     }
-
     return (int64_t)total_written;
+}
+
+int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
+                        uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5)
+{
+    (void)_a3; (void)_a4; (void)_a5;
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
+
+    switch (e->kind) {
+        case LUCAS_FD_STDIO:
+            return write_serial(st, buf_vaddr, count);
+        case LUCAS_FD_PIPE_WRITE:
+            return lucas_pipe_write(st, e->pipe, (uintptr_t)buf_vaddr, (size_t)count);
+        case LUCAS_FD_VFS:
+            /* VFS write not yet implemented; fall through to EBADF. */
+            return -(int64_t)LX_EBADF;
+        default:
+            break;
+    }
+    /* Legacy path: treat fd 1/2 as stdio for old-style initialised fds
+     * (is_std == true but kind may still be INVALID in pre-T4 sotBoxes). */
+    if (e->is_std && (fd == 1 || fd == 2)) {
+        return write_serial(st, buf_vaddr, count);
+    }
+    return -(int64_t)LX_EBADF;
 }
 
 int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                        uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
-    (void)st; (void)buf_vaddr; (void)count;
     (void)_a3; (void)_a4; (void)_a5;
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
 
-    if (fd != 0) {
-        return -(int64_t)LX_EBADF;
+    switch (e->kind) {
+        case LUCAS_FD_STDIO:
+            /* Stdin is always EOF in L1/L2. */
+            return 0;
+        case LUCAS_FD_PIPE_READ:
+            return lucas_pipe_read(st, e->pipe, (uintptr_t)buf_vaddr, (size_t)count);
+        case LUCAS_FD_VFS:
+            if (!e->mount || !e->mount->ops->read) return -(int64_t)LX_EBADF;
+            {
+                /* VFS read: use a local bounce buffer. */
+                static uint8_t bounce[4096];
+                size_t want = (count < sizeof(bounce)) ? (size_t)count : sizeof(bounce);
+                int64_t got = e->mount->ops->read(e->mount->backend_state,
+                                                   e->handle, bounce, want,
+                                                   e->cursor);
+                if (got <= 0) return got;
+                e->cursor += got;
+                if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, bounce, (size_t)got) != 0)
+                    return -(int64_t)LX_EFAULT;
+                return got;
+            }
+        default:
+            break;
     }
-    /* L1: stdin is always EOF. */
-    return 0;
+    /* Legacy path for is_std fd=0 before kind was set. */
+    if (e->is_std && fd == 0) return 0;
+    return -(int64_t)LX_EBADF;
 }
 
 static int alloc_fd(lucas_state_t *st) {
     for (int i = 3; i < LUCAS_MAX_FDS; ++i) {
-        if (st->fds[i].mount == NULL && !st->fds[i].is_std) return i;
+        if (st->fds[i].kind == LUCAS_FD_INVALID) return i;
     }
     return -1;
 }
@@ -177,11 +212,13 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         if (m->ops->close) m->ops->close(m->backend_state, handle);
         return -(int64_t)24;  /* -EMFILE */
     }
+    st->fds[fd].kind   = LUCAS_FD_VFS;
     st->fds[fd].mount  = m;
     st->fds[fd].handle = handle;
     st->fds[fd].cursor = 0;
     st->fds[fd].flags  = (int)flags;
     st->fds[fd].is_std = false;
+    st->fds[fd].pipe   = NULL;
     printf("[lucas] open('%s', flags=0x%lx) -> fd=%d\n", path,
            (unsigned long)flags, fd);
     return (int64_t)fd;
@@ -193,12 +230,41 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *e = &st->fds[fd];
+    int rc = 0;
+
+    switch (e->kind) {
+        case LUCAS_FD_STDIO:
+            e->kind   = LUCAS_FD_INVALID;
+            e->is_std = false;
+            return 0;
+        case LUCAS_FD_PIPE_READ:
+            lucas_pipe_close_reader(e->pipe);
+            e->pipe = NULL;
+            e->kind = LUCAS_FD_INVALID;
+            return 0;
+        case LUCAS_FD_PIPE_WRITE:
+            lucas_pipe_close_writer(e->pipe);
+            e->pipe = NULL;
+            e->kind = LUCAS_FD_INVALID;
+            return 0;
+        case LUCAS_FD_VFS:
+            if (e->mount && e->mount->ops->close) {
+                rc = e->mount->ops->close(e->mount->backend_state, e->handle);
+            }
+            e->mount  = NULL;
+            e->handle = NULL;
+            e->cursor = 0;
+            e->kind   = LUCAS_FD_INVALID;
+            return (int64_t)rc;
+        default:
+            break;
+    }
+    /* Legacy path: is_std without kind set (pre-T4 sotBoxes). */
     if (e->is_std) {
         e->is_std = false;
         return 0;
     }
     if (!e->mount) return -(int64_t)LX_EBADF;
-    int rc = 0;
     if (e->mount->ops->close) {
         rc = e->mount->ops->close(e->mount->backend_state, e->handle);
     }
@@ -259,16 +325,42 @@ int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
     lucas_fd_t *e = &st->fds[fd];
     struct lx_stat sb;
     memset(&sb, 0, sizeof(sb));
-    if (e->is_std) {
-        sb.st_mode = LX_S_IFCHR | 0666;
-        sb.st_rdev = 0x500 + fd;
-        sb.st_blksize = 4096;
-        sb.st_nlink = 1;
-    } else if (e->mount && e->mount->ops->fstat) {
-        int rc = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
-        if (rc < 0) return (int64_t)rc;
-    } else {
-        return -(int64_t)LX_EBADF;
+    switch (e->kind) {
+        case LUCAS_FD_STDIO:
+            sb.st_mode    = LX_S_IFCHR | 0666;
+            sb.st_rdev    = 0x500 + fd;
+            sb.st_blksize = 4096;
+            sb.st_nlink   = 1;
+            break;
+        case LUCAS_FD_PIPE_READ:
+        case LUCAS_FD_PIPE_WRITE:
+            /* Appear as a FIFO to the client (not a tty). */
+            sb.st_mode    = LX_S_IFIFO | 0666;
+            sb.st_blksize = 4096;
+            sb.st_nlink   = 1;
+            break;
+        case LUCAS_FD_VFS:
+            if (e->mount && e->mount->ops->fstat) {
+                int rc = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
+                if (rc < 0) return (int64_t)rc;
+            } else {
+                return -(int64_t)LX_EBADF;
+            }
+            break;
+        default:
+            /* Legacy is_std path. */
+            if (e->is_std) {
+                sb.st_mode    = LX_S_IFCHR | 0666;
+                sb.st_rdev    = 0x500 + fd;
+                sb.st_blksize = 4096;
+                sb.st_nlink   = 1;
+            } else if (e->mount && e->mount->ops->fstat) {
+                int rc = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
+                if (rc < 0) return (int64_t)rc;
+            } else {
+                return -(int64_t)LX_EBADF;
+            }
+            break;
     }
     return lucas_copy_to_client(st, out_statbuf, &sb, sizeof(sb))
             ? -(int64_t)LX_EFAULT : 0;
@@ -287,8 +379,11 @@ int64_t lucas_sys_lseek(lucas_state_t *st, uint64_t fd, uint64_t offset,
     (void)_a3; (void)_a4; (void)_a5;
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *e = &st->fds[fd];
-    if (!e->mount && !e->is_std) return -(int64_t)LX_EBADF;
-    if (e->is_std) return -(int64_t)29;  /* -ESPIPE */
+    if (e->kind == LUCAS_FD_INVALID && !e->mount && !e->is_std)
+        return -(int64_t)LX_EBADF;
+    if (e->kind == LUCAS_FD_STDIO   || e->is_std)     return -(int64_t)29; /* -ESPIPE */
+    if (e->kind == LUCAS_FD_PIPE_READ || e->kind == LUCAS_FD_PIPE_WRITE)
+        return -(int64_t)29;  /* -ESPIPE */
     int64_t new_cursor;
     switch (whence) {
         case 0:  new_cursor = (int64_t)offset; break;             /* SEEK_SET */
@@ -366,7 +461,7 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
     (void)arg; (void)_a3; (void)_a4; (void)_a5;
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *e = &st->fds[fd];
-    if (!e->mount && !e->is_std) return -(int64_t)LX_EBADF;
+    if (e->kind == LUCAS_FD_INVALID && !e->mount && !e->is_std) return -(int64_t)LX_EBADF;
     switch (cmd) {
         case 1:  /* F_GETFD */
         case 2:  /* F_SETFD · ignore CLOEXEC for L2 */
@@ -392,7 +487,12 @@ struct lx_iovec { uint64_t iov_base; uint64_t iov_len; };
 int64_t lucas_sys_writev(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
                          uint64_t iovcnt, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
-    if (fd != 1 && fd != 2) return -(int64_t)LX_EBADF;
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    {
+        lucas_fd_t *e = &st->fds[fd];
+        if (e->kind == LUCAS_FD_INVALID && !e->is_std && fd != 1 && fd != 2)
+            return -(int64_t)LX_EBADF;
+    }
     if (iovcnt == 0) return 0;
     if (iovcnt > 32) iovcnt = 32;  /* L2 bounded · matches IOV_MAX expectation */
 
@@ -431,4 +531,48 @@ int64_t lucas_sys_writev(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
         if ((uint64_t)n < local_iovs[i].iov_len) break;  /* short write */
     }
     return total;
+}
+
+/* === L3b-T4 · pipe() / pipe2() =========================================== */
+
+int64_t lucas_sys_pipe(lucas_state_t *st, uint64_t fds_vaddr,
+                        uint64_t _1, uint64_t _2, uint64_t _3,
+                        uint64_t _4, uint64_t _5) {
+    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+
+    struct lucas_pipe *p = lucas_pipe_alloc();
+    if (!p) return -(int64_t)24;  /* -EMFILE */
+
+    /* Allocate two free fds (rfd first, then wfd). */
+    int rfd = -1, wfd = -1;
+    for (int i = 0; i < LUCAS_MAX_FDS && (rfd < 0 || wfd < 0); ++i) {
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
+            if (rfd < 0) rfd = i;
+            else          wfd = i;
+        }
+    }
+    if (rfd < 0 || wfd < 0) return -(int64_t)24;
+
+    st->fds[rfd].kind  = LUCAS_FD_PIPE_READ;
+    st->fds[rfd].pipe  = p;
+    st->fds[rfd].mount = NULL;
+    st->fds[rfd].handle= NULL;
+    st->fds[wfd].kind  = LUCAS_FD_PIPE_WRITE;
+    st->fds[wfd].pipe  = p;
+    st->fds[wfd].mount = NULL;
+    st->fds[wfd].handle= NULL;
+
+    int32_t pair[2] = { rfd, wfd };
+    if (lucas_copy_to_client(st, (uintptr_t)fds_vaddr, pair, sizeof(pair)) != 0)
+        return -(int64_t)14;  /* -EFAULT */
+    printf("[pipe] pipe() rfd=%d wfd=%d\n", rfd, wfd);
+    return 0;
+}
+
+int64_t lucas_sys_pipe2(lucas_state_t *st, uint64_t fds_vaddr,
+                         uint64_t flags, uint64_t _2, uint64_t _3,
+                         uint64_t _4, uint64_t _5) {
+    /* L3b: O_NONBLOCK / O_CLOEXEC flags are ignored for now. */
+    (void)flags;
+    return lucas_sys_pipe(st, fds_vaddr, 0, 0, 0, 0, 0);
 }

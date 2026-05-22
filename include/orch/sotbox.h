@@ -47,4 +47,7 @@ void            orch_fault_loop(seL4_CPtr shared_ep);
  * Returns 1 if a waiter was found and woken, 0 otherwise. */
 int             sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
 
+/* L3b-T4: per-slot accessor used by pipe.c to iterate live sotBoxes. */
+lucas_state_t  *sotbox_get_slot(int i);
+
 #endif /* SOTOS_ORCH_SOTBOX_H */

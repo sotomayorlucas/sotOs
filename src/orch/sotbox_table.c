@@ -21,6 +21,12 @@
 
 static lucas_state_t *g_slots[SOTBOX_MAX_SLOTS];
 
+/* L3b-T4: slot accessor for pipe.c (avoids extern on the static array). */
+lucas_state_t *sotbox_get_slot(int i) {
+    if (i < 0 || i >= SOTBOX_MAX_SLOTS) return NULL;
+    return g_slots[i];
+}
+
 /* L3b-T1: shared fault EP for all sotBoxes. */
 static seL4_CPtr g_orch_fault_ep = 0;
 

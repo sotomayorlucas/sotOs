@@ -47,6 +47,8 @@ int64_t lucas_sys_clone           (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_fork            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_execve          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_wait4           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_pipe            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_pipe2           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -105,6 +107,8 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_fork:         return lucas_sys_fork;
         case LX_SYS_execve:       return lucas_sys_execve;
         case LX_SYS_wait4:        return lucas_sys_wait4;
+        case LX_SYS_pipe:         return lucas_sys_pipe;
+        case LX_SYS_pipe2:        return lucas_sys_pipe2;
         default:                  return sys_enosys;
     }
 }

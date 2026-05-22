@@ -22,11 +22,17 @@
 #include <sel4utils/vspace.h>
 #include <lucas/vfs.h>
 
-/* L3b-T2: sotBox state machine. */
+/* Forward declaration so lucas_fd_t can hold a pipe pointer without
+ * requiring pipe.h to be included here. */
+struct lucas_pipe;
+
+/* L3b-T2/T4: sotBox state machine. */
 typedef enum {
-    SOTBOX_STATE_RUNNING           = 0,
-    SOTBOX_STATE_WAITING_FOR_CHILD = 1,
-    SOTBOX_STATE_EXITED            = 2,
+    SOTBOX_STATE_RUNNING              = 0,
+    SOTBOX_STATE_WAITING_FOR_CHILD    = 1,
+    SOTBOX_STATE_WAITING_FOR_PIPE_READ  = 2,
+    SOTBOX_STATE_WAITING_FOR_PIPE_WRITE = 3,
+    SOTBOX_STATE_EXITED               = 4,
 } sotbox_state_t;
 
 #define LUCAS_MAX_FDS         16
@@ -34,13 +40,26 @@ typedef enum {
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
 
+/* L3b-T4: fd kind discriminant. */
+typedef enum {
+    LUCAS_FD_INVALID    = 0,
+    LUCAS_FD_STDIO      = 1,
+    LUCAS_FD_VFS        = 2,
+    LUCAS_FD_PIPE_READ  = 3,
+    LUCAS_FD_PIPE_WRITE = 4,
+} lucas_fd_kind_t;
+
 /* Per-open-fd entry for the companion's fd table. */
 typedef struct lucas_fd {
+    lucas_fd_kind_t    kind;     /* discriminant · replaces ad-hoc is_std test */
+    /* VFS fields: */
     const vfs_mount_t *mount;
     void              *handle;
     int64_t            cursor;
     int                flags;
-    bool               is_std;   /* true for fd 0/1/2 · short-circuit stdio */
+    bool               is_std;  /* kept for backward compat · true when kind==STDIO */
+    /* Pipe fields (non-NULL only when kind == PIPE_READ or PIPE_WRITE): */
+    struct lucas_pipe *pipe;
 } lucas_fd_t;
 
 typedef struct lucas_state {
@@ -82,9 +101,14 @@ typedef struct lucas_state {
 
     /* L3b-T2: blocking wait4 state machine. */
     volatile sotbox_state_t state;          /* RUNNING by default */
-    seL4_CPtr               waiting_reply_cap;    /* 0 when not waiting */
+    seL4_CPtr               waiting_reply_cap;    /* 0 when not waiting (shared by wait4 + pipe) */
     int                     waiting_for_pid;      /* -1 = any; >0 = specific */
     uint64_t                waiting_status_vaddr; /* client vaddr for wstatus, or 0 */
+
+    /* L3b-T4: pipe-blocking fields (valid when state == WAITING_FOR_PIPE_{READ,WRITE}). */
+    struct lucas_pipe      *waiting_pipe;       /* pipe being awaited */
+    uintptr_t               waiting_pipe_buf;   /* client vaddr of the I/O buffer */
+    size_t                  waiting_pipe_count; /* requested byte count */
 
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
 #define LUCAS_MAX_MOUNTS 8
