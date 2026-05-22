@@ -3,11 +3,14 @@
  *
  * L1 scope: brk grows a contiguous heap region; mmap supports only
  * MAP_ANONYMOUS|MAP_PRIVATE (added in T18).
+ *
+ * obsd-γ: guard pages + ASLR jitter in lucas_sys_mmap (spec §12.7.3).
  */
 
 #include "handlers.h"
 #include "state.h"
 #include <lucas/linux_abi.h>
+#include <sotos/random.h>
 
 #include <sel4utils/mapping.h>
 #include <sel4utils/vspace.h>
@@ -97,14 +100,29 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
 
     /* Pick vaddr. */
     uintptr_t chosen_vaddr;
+    uint32_t  jitter_pages = 0;
     if ((flags & LX_MAP_FIXED) && addr != 0) {
+        /* MAP_FIXED must honour the requested address verbatim;
+         * guard-page logic does NOT apply to this branch. */
         chosen_vaddr = addr & ~4095UL;
     } else {
         if (st->mmap_high_water == 0) {
             st->mmap_high_water = LUCAS_MMAP_BASE;
         }
-        chosen_vaddr = st->mmap_high_water;
-        st->mmap_high_water += pages * 4096;
+        /* obsd-γ (§12.7.3): jitter base by 0-15 pages before each
+         * allocation so successive mmaps don't land on predictable
+         * addresses (ASLR).  arc4random is seeded at orch BOOTSTRAP
+         * (obsd-β). */
+        jitter_pages = sotos_arc4random_uniform(16);
+        chosen_vaddr = st->mmap_high_water + (uintptr_t)jitter_pages * 4096;
+
+        /* Round the end of the mapped region up to a page boundary. */
+        uintptr_t end = (chosen_vaddr + length + 0xFFFUL) & ~0xFFFUL;
+
+        /* obsd-γ: leave a 1-page guard gap so any overrun past `end`
+         * hits an unmapped page and page-faults rather than silently
+         * corrupting the next allocation. */
+        st->mmap_high_water = end + 4096;
     }
 
     /* Rights from prot. */
@@ -133,6 +151,21 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         printf("[lucas] sys_mmap: vspace_new_pages_at_vaddr failed (err=%d)\n", err);
         vspace_free_reservation(&st->client_vspace_abs, res);
         return -(int64_t)LX_ENOMEM;
+    }
+
+    /* obsd-γ: log every successful anonymous mmap for visibility.
+     * guard@ is the first byte of the unmapped guard page past the
+     * allocation's end.  Sentinel composition point: a VMFault on
+     * the guard page is the signal sotFS-θ uses for the overrun-
+     * detector rule (wired in L6-Phase-B, A3). */
+    {
+        uintptr_t end = (chosen_vaddr + length + 0xFFFUL) & ~0xFFFUL;
+        printf("[mmap] pid=%d obsd-γ vaddr=0x%lx len=%lu guard@0x%lx (jitter=%u pages)\n",
+               st->fake_pid,
+               (unsigned long)chosen_vaddr,
+               (unsigned long)length,
+               (unsigned long)end,
+               jitter_pages);
     }
 
     return (int64_t)chosen_vaddr;

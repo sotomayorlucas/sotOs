@@ -56,6 +56,8 @@ declare -a CHECKS=(
   "L8·honey-log:\\[honey\\] pid=1 read /etc/passwd"
   # obsd-β: arc4random CSPRNG seeded at orch bootstrap
   "obsd-β·arc4random:\\[orch\\] arc4random seeded"
+  # obsd-γ: guard-page + ASLR jitter log line from lucas_sys_mmap
+  "obsd-γ·guard:\\[mmap\\] pid=. obsd-γ vaddr="
 )
 
 pass=0
