@@ -11,6 +11,7 @@
  */
 
 #include <lucas/vfs.h>
+#include "state.h"
 #include <string.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -391,6 +392,25 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     size_t avail = e->size - (size_t)cursor;
     size_t to_copy = count < avail ? count : avail;
     memcpy(buf, e->content + cursor, to_copy);
+
+    /* L8: honey access tracking.
+     * When the active VFS is serving honey_entries (Tier 2) and a caller
+     * state is registered, increment the per-sotBox honey_read_count and
+     * emit a [honey] operator log.  Only log on the FIRST read chunk of
+     * each file (cursor == 0) to avoid duplicate lines for large reads. */
+    if (active_entries == honey_entries && cursor == 0) {
+        lucas_state_t *caller = lucas_get_current_caller();
+        if (caller != NULL) {
+            caller->honey_read_count++;
+            const char *fname = h->entry->path
+                ? (strrchr(h->entry->path, '/') ? strrchr(h->entry->path, '/') + 1
+                                                 : h->entry->path)
+                : "?";
+            printf("[honey] pid=%d read /etc/%s · count=%d\n",
+                   caller->fake_pid, fname, caller->honey_read_count);
+        }
+    }
+
     return (int64_t)to_copy;
 }
 

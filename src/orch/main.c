@@ -188,6 +188,7 @@ int main(int argc, char *argv[]) {
                     e->state                 = (int)st->state;
                     e->tier                  = st->tier;
                     e->ghost_rollback_count  = st->ghost_rollback_count;
+                    e->honey_read_count      = st->honey_read_count;  /* L8 */
                     e->name[0]               = '\0';
                     if (st->slot_index >= 0) ++reply.entry_count;
                 }
@@ -277,6 +278,7 @@ int main(int argc, char *argv[]) {
                             e->state                 = (int)st->state;
                             e->tier                  = st->tier;
                             e->ghost_rollback_count  = st->ghost_rollback_count;
+                            e->honey_read_count      = st->honey_read_count;  /* L8 */
                             e->name[0]               = '\0';
                             if (st->slot_index >= 0) ++reply.entry_count;
                         }

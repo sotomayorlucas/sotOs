@@ -29,6 +29,14 @@
 #include <stdio.h>
 #include <string.h>
 
+/* L8: global pointer to the sotBox currently executing a VFS read.
+ * Set by lucas_sys_read before calling the backend op so static_vfs
+ * can attribute honey access to the correct sotBox state. */
+lucas_state_t *g_current_caller_st = NULL;
+
+void lucas_set_current_caller(lucas_state_t *st) { g_current_caller_st = st; }
+lucas_state_t *lucas_get_current_caller(void)    { return g_current_caller_st; }
+
 /* Forward declarations for helpers defined later in this file. */
 int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                           const void *src_buf, size_t size);
@@ -179,9 +187,12 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 /* VFS read: use a local bounce buffer. */
                 static uint8_t bounce[4096];
                 size_t want = (count < sizeof(bounce)) ? (size_t)count : sizeof(bounce);
+                /* L8: thread caller state into op_read for honey tracking. */
+                lucas_set_current_caller(st);
                 int64_t got = e->mount->ops->read(e->mount->backend_state,
                                                    e->handle, bounce, want,
                                                    e->cursor);
+                lucas_set_current_caller(NULL);
                 if (got <= 0) return got;
                 e->cursor += got;
                 if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, bounce, (size_t)got) != 0)

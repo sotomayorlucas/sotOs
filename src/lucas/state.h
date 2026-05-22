@@ -115,10 +115,17 @@ typedef struct lucas_state {
      * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */
     int         tier;
     int         ghost_rollback_count;  /* writes silenced in Tier 1 */
+    int         honey_read_count;      /* L8 · Tier 2 sotBox reads of honey files */
 
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
 #define LUCAS_MAX_MOUNTS 8
     vfs_mount_t mount_table[LUCAS_MAX_MOUNTS];
 } lucas_state_t;
+
+/* L8: current-caller accessor — set in handlers_fs.c before every VFS read
+ * so that static_vfs op_read can attribute honey access to the right sotBox. */
+extern lucas_state_t *g_current_caller_st;
+void  lucas_set_current_caller(lucas_state_t *st);
+lucas_state_t *lucas_get_current_caller(void);
 
 #endif /* SOTOS_LUCAS_STATE_H */

@@ -33,8 +33,9 @@ typedef struct orch_status_entry {
     int     state;            /* sotbox_state_t value */
     int     tier;             /* 0 / 1 / 2 (per spec) */
     int     ghost_rollback_count;  /* L6: writes silenced in Tier 1 */
-    char    name[24];         /* program name (binname or empty) */
-} orch_status_entry_t;        /* 6*4 + 24 = 48 bytes */
+    int     honey_read_count;      /* L8: Tier 2 honey-file reads */
+    char    name[20];         /* program name (binname or empty) */
+} orch_status_entry_t;        /* 7*4 + 20 = 48 bytes */
 
 typedef struct orch_status_reply {
     uint32_t entry_count;

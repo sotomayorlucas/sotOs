@@ -84,7 +84,11 @@ int main(int argc, char *argv[]) {
             const char *slot_kind = (e->slot_index == -2) ? "zombie" :
                                      (e->slot_index >= 0)  ? "active" :
                                                               "empty";
-            if (e->tier == 1) {
+            if (e->tier == 2) {
+                printf("              [sotBox pid=%d %s] state=%-16s exit=%d %s · %d honey reads\n",
+                       e->fake_pid, slot_kind, state_name, e->exit_code,
+                       tier_name, e->honey_read_count);
+            } else if (e->tier == 1) {
                 printf("              [sotBox pid=%d %s] state=%-16s exit=%d %s · %d rollbacks\n",
                        e->fake_pid, slot_kind, state_name, e->exit_code,
                        tier_name, e->ghost_rollback_count);
