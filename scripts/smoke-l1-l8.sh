@@ -94,6 +94,8 @@ declare -a CHECKS=(
   "sotNet-β-3·init:\\[sotnet\\] init · IP="
   # sotNet-β-4·sendto: LUCAS sendto routes a UDP packet through the sotnet stack
   "sotNet-β-4·sendto:\\[sotnet-β\\] UDP send"
+  # L10 full: PTY VFS backend mounted at /dev/p alongside /proc + / + /tmp
+  "L10·pty-mount:installed mount table \\(4 entries"
 )
 
 pass=0
