@@ -438,7 +438,7 @@ No big-bang implementation, despite big-bang spec. Each milestone ships independ
 | **L3a** ✓ | orchestrator (separate process, cap-delegated UTs) + fork + wait4 (nested-loop model) + fork_test asm fixture | fork_test prints CHILD HERE + PARENT here · child reaped (achieved 2026-05-21) |
 | **L3b** ✓ | execve + pipe + dup2 + true concurrency (shared fault EP with badges) | busybox `sh -c "ls /etc \| grep passwd"` prints `passwd` (achieved 2026-05-22) |
 | **L3c** ✓ | signals (SIGINT/SIGCHLD/SIGPIPE/SIGTERM) + terminal ioctls beyond TCGETS + /proc/self/maps synthesis | `cat /proc/self/maps` shows credible Linux map (achieved 2026-05-22) |
-| **L4** | sotShell + console driver + sotos-status service | sotShell `sotinfo` reveals truth |
+| **L4** ✓ (minimal viable) | sotShell native binary + sotinfo command + ORCH_OP_QUERY_STATUS · interactive console + persistent sotos-status service deferred to L5 | sotShell `sotinfo` prints sotBox table + 'you are NOT on Linux' tagline (achieved 2026-05-22) |
 | **L5** | profile system (Ubuntu/Alpine/Debian) + tmpfs_vfs + /home persisted | uname says "Linux 6.1.0", /etc/os-release matches profile |
 | **L6** | sentinel + stream events + tier 1 silent rollback | sentinel detects anomaly, next commit silently rolls back |
 | **L7** | shadow STO server + hybrid state + cap swap atomic | tier-2 promotion in runtime, fake state visible, real intact |
