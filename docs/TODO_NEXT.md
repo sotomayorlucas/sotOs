@@ -1,64 +1,66 @@
 # sotOs · next TODO list
 
-> Generated 2026-05-22 after killer-feature L1-L8 complete.  Order = priority/feasibility per the "sensible movements" review.
+> Last refreshed 2026-05-22 after killer-feature L1-L8 complete + sotFS workstream + OpenBSD lineage added.  Order = priority/feasibility for autonomous execution.
 
-## Tier A · "fix what's tight, ship what's almost there" (autonomous-feasible)
+## Current state
 
-### A1. Allocman pool dynamic alloc (post-L8 cleanup)
-- **What:** orch's `ORCH_ALLOCMAN_POOL_BYTES` is a static 256 KiB BSS array.  Bumping it bloats orch's binary (root can't load it).  Solution: bootstrap allocman with a tiny initial pool, then add a frame-backed pool extension carved from delegated untypeds at runtime.
-- **Demo:** single QEMU boot exercises all L1-L8 milestone signatures (currently L2 + L3b demos get truncated by pool exhaustion).
-- **Estimate:** 1-2 dispatches.
+- **L1-L8** killer feature: all minimal-viable ✓ (14/14 smoke PASS)
+- **Roadmap**: extended to L1-L16 + two cross-cutting workstreams (sotFS, OpenBSD lineage)
+- **115+ commits** since 2026-05-21
 
-### A2. L4-Phase-B · console driver for sotShell
-- **What:** sotShell currently auto-runs `sotinfo` once and suspends.  Add an actual interactive read loop: poll serial 0x3F8 line-status, accumulate bytes into a line buffer, parse first word as command, dispatch.  Commands: `sotinfo`, `list`, `kill <pid>`, `promote <pid> <tier>`, `quit`.
-- **Demo:** type `sotinfo` + Enter at the QEMU console, see the table; type `promote 1 1` to ghost-mode an active sotBox at runtime.
-- **Estimate:** 2-3 dispatches.
+## Pipeline (status as of 2026-05-22 morning)
 
-### A3. L6-Phase-B · sentinel process + runtime tier promotion
-- **What:** Add `sotOs-sentinel` as a separate process.  Orch streams per-syscall events to sentinel via a notification + shared ring buffer.  Sentinel evaluates rules (e.g. "write to /etc/passwd by non-root pid → promote tier 1").  Sentinel sends `ORCH_OP_PROMOTE_TIER` back to orch.  Orch's fault loop polls a control queue between Recv calls.
-- **Demo:** A sotBox writes /etc/passwd; sentinel detects, promotes to Tier 1; subsequent writes silenced.
-- **Estimate:** 4-5 dispatches.
+### Just landed
+- **A2** · L4-Phase-B sotShell command-dispatch loop + ORCH_OP_PROMOTE_TIER · `ff77310`
+- **obsd-α** · strlcpy/strlcat vendored from OpenBSD ISC · 6 strncpy sites replaced · `3563208`
 
-### A4. L7-Phase-B · shadow STO server (real cap swap)
-- **What:** Spawn a second STO server process (`sotOs-sto-shadow`) with its own state.  Each sotBox holds an STO cap; tier promotion to 2 swaps the cap from real → shadow.  Currently L7-minimal swaps content tables in static_vfs; this extends to actual STO_File when sotFS exists.
-- **Demo:** Tier 2 sotBox's STO operations go to shadow server; real STO state never touched.
-- **Estimate:** 4-6 dispatches.  Bigger than A3 because it needs sotFS scaffolding (post-killer-feature work).
-- **Status:** deferred · revisit once A3 lands and sotFS planning starts.
+### Documented (no code yet)
+- **A1** · allocman dynamic pool · investigation only · clean path = shared-memory pool seeded by root before orch boots (avoids BSS bloat) · `a3d63a1`
+- **sotFS** workstream (α through κ): spec §12.6, §12.6.1 (Ollivier-Ricci), §12.6.2 (deception functor) · `b392056` + `a8448ee`
+- **OpenBSD lineage** workstream: spec §12.7 (α/β/γ/δ) · `eaff373`
 
-## Tier B · "new horizons" (per Lucas's vote 2026-05-22)
+### Tier A · "fix what's tight" (autonomous-feasible)
+| ID | Next move | Risk | Est. dispatches |
+|----|-----------|------|------------------|
+| **obsd-β** | vendor arc4random / ChaCha20; seed at BOOTSTRAP; route AT_RANDOM + future getrandom() through it | low | 1-2 |
+| **obsd-γ** | guard pages + ASLR jitter in lucas_sys_mmap; sentinel hook on guard-page VMFault | medium | 2-3 |
+| **obsd-δ** | pledge templates + dispatcher gate; violation → tier promotion via deception functor | medium | 2-3 |
+| **A3** | sentinel process + ORCH event stream + runtime tier promotion (L6-Phase-B) | high · concurrency in orch | 4-5 |
+| **A1-Phase-B** | actually fix allocman pool via root-seeded shared memory | high · cap delegation refactor | 3-4 |
 
-### B1. L9 · True concurrency
-- **What:** Multi-threaded orch (one thread per active sotBox's fault loop, OR a single thread with epoll-style multiplexing on multiple EPs).  Multi-CPU seL4 kernel (`KernelMaxNumNodes = 2+`).  Demo: 4 sotBoxes computing simultaneously, all log progress concurrently.
-- **Risk:** seL4 SMP support is well-tested but our cap-delegation and sotbox_table assume single-CPU.  Locking story needs designing.
+### sotFS workstream (mostly research + greenfield)
+| ID | Scope | Risk | Est. dispatches |
+|----|-------|------|------------------|
+| **sotFS-α** | in-memory graph + 5 core DPO rewrites + LUCAS VFS backend mounted at /tmp | medium · greenfield, no regression risk | 3-4 |
+| **sotFS-β** | STO integration · 1 rewrite = 1 tx | medium | 2-3 |
+| **sotFS-γ** | write-ahead commit log · persistence across reboot | high · needs storage backend choice | 3-5 |
+| **sotFS-δ** | Isabelle/HOL · DPO parallel-independence ⟺ STO commit safety | research · mechanised proof | 5-10 |
+| **sotFS-ε** | Mirror Phantom branching (Tier 2 forks the graph) | medium · ties into L7-Phase-B | 3-4 |
+| **sotFS-ζ** | Honey-planting API as DPO rewrite | low after ε | 1-2 |
+| **sotFS-η** | Incremental Ollivier-Ricci monitor | medium · needs efficient W₁ approximation | 3-4 |
+| **sotFS-θ** | Rule-based sentinel detector on curvature stream | low after η + A3 | 2-3 |
+| **sotFS-ι** | Deception functor runtime · F_0/F_1/F_2 as first-class | medium · refactor of existing tier code | 2-3 |
+| **sotFS-κ** | Isabelle mechanisation of soundness theorem | research | 5-10 |
 
-### B2. L10 · Interactive terminal apps (nano / vim)
-- **What:** Implement a pty layer: when a sotBox opens /dev/ptmx + grants /dev/pts/N to a child, LUCAS routes bytes between them via an in-orch ring buffer.  termios state machine (raw mode, canonical mode).  SIGWINCH delivery when console size changes.  Curses-compatible line discipline.
-- **Demo:** `busybox nano /tmp/test.txt`, edit, save, exit.  Or `busybox vi`.  These exercise nearly all the L3/L5 features at once + terminal-specific bits.
-- **Note:** busybox has nano + vi applets compiled in.
+### Tier B · "new horizons" (need strategic direction)
+- **L9** true concurrency · multi-threaded orch / multi-CPU seL4
+- **L10** interactive terminal · PTY + termios + SIGWINCH (demo: nano/vim)
+- **L11** Python on LUCAS (sockets + threads + futex + getrandom — partially unblocked by obsd-β)
+- **L12-L14** sotBox Gráfico (Wayland trio)
+- **L15** sotBoot · TPM measured boot
+- **L16** Wine on LUCAS
 
-### B3. L11 · Python on LUCAS
-- **What:** Static-built CPython 3 needs: AF_UNIX sockets (orch-internal), threading (clone(CLONE_VM | CLONE_FILES | CLONE_FS | CLONE_SIGHAND)), futex (FUTEX_WAIT/WAKE), getrandom, epoll/poll, sigaltstack, statfs, getdents64 with newer flags.  We have a chunk of these already.
-- **Demo:** `python3 -c 'import sys; print(sys.version); print(2+2)'` runs; later `python3 helloworld.py`.
-- **Status:** static-built Python is hard to come by · may need to build from upstream.
+## Autonomous execution decision (this session)
 
-### B4. L12-L14 · sotBox Gráfico (Wayland)
-- See spec §12.5 for the architecture sketch.  Major.
+After obsd-α landed clean, continue with **obsd-β** (arc4random).  Rationale:
+- Same workstream as most-recently-completed (OpenBSD lineage).
+- Contained: 1 file vendor (chacha20.c) + 1 integration point (lucas_arc4random_buf + AT_RANDOM call site).
+- Real defensive value: replaces 16 hardcoded magic bytes in AT_RANDOM with real CSPRNG output; partial unblock of L11 (Python's getrandom requirement).
+- Low risk: pure userspace, no kernel interaction.
 
-### B5. L15 · sotBoot · TPM measured boot
-- **What:** Use TPM PCR extension to attest the boot chain.  GRUB → kernel → root → orch all measured.  sotShell `sotinfo` shows attested hash chain.  Optional: sealed sotBox capabilities (only release a cap if TPM quote matches).
-- **Risk:** seL4 has no TPM driver out of the box.  We'd need to write one.  Big.
-
-### B6. L16 · Wine on LUCAS
-- **What:** Wine itself is a Linux ABI binary that emulates the Win32 API.  If LUCAS supports enough of the Linux ABI (sockets, threading, mmap, signals, ptrace?), Wine should run.  Demo: a static-Windows hello.exe runs inside a Wine-inside-sotBox.
-- **Risk:** Wine pulls in a lot of Linux features we haven't done.  Realistically L10 + L11 + L9 are prerequisites.
-
-## Autonomous-execution plan (this session)
-
-Order:
-1. **A1** (allocman dynamic pool) · attempt.
-2. **A2** (interactive console) · attempt if A1 lands clean.
-3. **A3** (sentinel) · attempt if A2 lands clean, otherwise stop.
-
-A4 (shadow STO real), B1-B6 deferred to future sessions with strategic direction.
+After obsd-β, next pick (in order of preference):
+1. **sotFS-α** · foundational, greenfield · highest long-term value.
+2. **obsd-γ** · guard pages + ASLR (low risk).
+3. **A3** sentinel · ties together obsd-δ + sotFS-θ but biggest risk in this session.
 
 Stop at any regression that breaks the L1-L8 14/14 smoke baseline.
