@@ -30,11 +30,15 @@ build target="all":
 run:
     @test -f {{BUILD_DIR}}/images/sotOs-image-x86_64-pc99 || \
         (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
     qemu-system-x86_64 \
         -m 1024 -nographic -serial mon:stdio \
         -cpu Nehalem,+vme,+pdpe1gb,-xsave,-xsaveopt,-xsavec,-fsgsbase,-invpcid,enforce \
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
-        -initrd {{BUILD_DIR}}/images/sotOs-image-x86_64-pc99
+        -initrd {{BUILD_DIR}}/images/sotOs-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0
 
 # Run TLA+ model checker on STO spec. -deadlock disables terminal-state
 # detection: our spec has finite MaxTx so committing all txs is a natural

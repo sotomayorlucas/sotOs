@@ -17,3 +17,16 @@ add_subdirectory(lucas)
 add_subdirectory(orch)
 add_subdirectory(sotshell)
 add_subdirectory(root)
+
+# sotFS-γ Phase 2a · backing image for virtio-blk.  4 MiB zero-filled raw file
+# created at build time.  Phase 2b+ wires the driver to read/write this.
+# Phase 2d swaps the WAL RAM backend to virtio-blk so the log persists.
+set(SOTFS_IMG_PATH "${CMAKE_BINARY_DIR}/images/sotfs.img")
+add_custom_command(
+    OUTPUT "${SOTFS_IMG_PATH}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
+    COMMAND truncate -s 4M "${SOTFS_IMG_PATH}"
+    COMMENT "Generating sotfs.img · 4 MiB zero-filled for virtio-blk backing"
+    VERBATIM
+)
+add_custom_target(sotfs-img ALL DEPENDS "${SOTFS_IMG_PATH}")

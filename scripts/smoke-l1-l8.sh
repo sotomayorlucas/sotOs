@@ -28,6 +28,8 @@ echo "Booting sotOs in QEMU (40s budget)..."
 timeout 40 qemu-system-x86_64 \
   -m 1024 -display none -serial stdio -enable-kvm -cpu host \
   -kernel "$KERNEL" -initrd "$INITRD" \
+  -drive file="$ROOT/build/images/sotfs.img",format=raw,if=none,id=sd0 \
+  -device virtio-blk-pci,drive=sd0 \
   > "$LOG" 2>&1 || true
 
 # Expected signatures, one per milestone where reachable in a
