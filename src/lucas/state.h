@@ -63,6 +63,10 @@ typedef struct lucas_state {
     int         exited;
     int         exit_code;
 
+    /* L3a-T7: which slot we occupy in the orchestrator's sotbox_table.
+     * Stored so the fault loop can recover state from the badge. */
+    int         slot_index;
+
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
 #define LUCAS_MAX_MOUNTS 8
     vfs_mount_t mount_table[LUCAS_MAX_MOUNTS];

@@ -21,6 +21,12 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Slot allocator supplied by the orchestrator (sotbox_table.c).
+ * The lucas library is always statically linked into orch, so these
+ * symbols resolve at link time from src/orch/sotbox_table.c. */
+extern int  sotbox_alloc_slot(lucas_state_t *st);
+extern void sotbox_free_slot(int slot);
+
 static int create_client_vspace(lucas_state_t *st) {
     /* Allocate VSpace root (PML4 on x86_64). */
     vka_object_t vspace_root_obj;
@@ -72,6 +78,14 @@ int lucas_run_l1(simple_t *simple,
     st.simple        = simple;
     st.vka           = vka;
     st.parent_vspace = parent_vspace;
+
+    int slot = sotbox_alloc_slot(&st);
+    if (slot < 0) {
+        printf("[lucas] sotbox_alloc_slot failed · table full\n");
+        return -1;
+    }
+    st.slot_index = slot;
+    printf("[lucas] sotbox slot=%d allocated\n", slot);
 
     printf("[lucas] L1 starting · elf=%p size=%lu · environment borrowed from root\n",
            elf_bytes, elf_size);
@@ -126,5 +140,7 @@ int lucas_run_l1(simple_t *simple,
 
     lucas_fault_loop(&st);
     printf("[lucas] L1 demo complete · final state code=%d\n", st.exit_code);
+    sotbox_free_slot(st.slot_index);
+    printf("[lucas] sotbox slot=%d freed\n", st.slot_index);
     return st.exit_code;
 }

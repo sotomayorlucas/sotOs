@@ -11,6 +11,7 @@
 #define SOTOS_ORCH_SOTBOX_H
 
 #include <stdbool.h>
+#include <sel4/sel4.h>
 #include "../../src/lucas/state.h"   /* gets lucas_state_t */
 
 typedef lucas_state_t sotbox_t;
@@ -21,5 +22,10 @@ typedef struct sotbox_table {
     sotbox_t slots[SOTBOX_MAX_SLOTS];
     bool     used [SOTBOX_MAX_SLOTS];
 } sotbox_table_t;
+
+/* L3a-T7: slot allocator + lookup-by-badge (implemented in sotbox_table.c). */
+int             sotbox_alloc_slot(lucas_state_t *st);
+void            sotbox_free_slot(int slot);
+lucas_state_t  *sotbox_lookup_by_badge(seL4_Word badge);
 
 #endif /* SOTOS_ORCH_SOTBOX_H */

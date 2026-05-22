@@ -6,7 +6,7 @@ set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}")
 MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
     DEPENDS "${LUCAS_BUSYBOX_BIN}")
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c orch_archive.o)
+add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c sotbox_table.c orch_archive.o)
 
 target_include_directories(sotOs-lucas-orch PRIVATE
     ${CMAKE_SOURCE_DIR}/include)

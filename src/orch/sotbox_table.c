@@ -1,0 +1,40 @@
+/*
+ * sotOs · orchestrator · multi-sotBox slot table.
+ *
+ * Each running sotBox occupies one slot.  The slot index + 1 is the
+ * badge on the fault EP, so the fault loop can identify which
+ * lucas_state_t to dispatch the syscall against.
+ *
+ * For L3a-T7 the table holds POINTERS to lucas_state_t instances
+ * (the structs themselves live on the caller's stack inside
+ * lucas_run_l1).  T9+ will move the instances into the table when
+ * we add fork() · child sotBoxes need a longer-lived home.
+ */
+
+#include <orch/sotbox.h>
+#include <stdio.h>
+
+static lucas_state_t *g_slots[SOTBOX_MAX_SLOTS];
+
+int sotbox_alloc_slot(lucas_state_t *st) {
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        if (g_slots[i] == NULL) {
+            g_slots[i] = st;
+            return i;
+        }
+    }
+    return -1;
+}
+
+void sotbox_free_slot(int slot) {
+    if (slot >= 0 && slot < SOTBOX_MAX_SLOTS) {
+        g_slots[slot] = NULL;
+    }
+}
+
+lucas_state_t *sotbox_lookup_by_badge(seL4_Word badge) {
+    /* badge = slot_index + 1; badge==0 means unbadged · ignore. */
+    if (badge == 0 || badge > SOTBOX_MAX_SLOTS) return NULL;
+    int slot = (int)(badge - 1);
+    return g_slots[slot];
+}
