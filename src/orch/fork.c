@@ -232,7 +232,48 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         return -(int64_t)5;
     }
 
-    /* --- Step 7: resume child and enter nested fault loop ---
+    /* --- Step 7: save the parent's reply cap (before nested fault loop).
+     *
+     * The seL4 kernel stores ONE implicit reply cap per thread.  Every
+     * seL4_Recv overwrites it.  The inner lucas_fault_loop(child) will
+     * call seL4_Recv many times (once per child syscall), clobbering the
+     * parent's reply cap each time.  If the outer fault loop later calls
+     * seL4_Reply it would reply to the LAST child fault (already replied
+     * to), not to the parent's fork() fault, leaving the parent hung.
+     *
+     * Fix: save the current reply cap into a fresh VKA-allocated CSlot
+     * NOW (before any child Recvs happen), then after the nested loop the
+     * outer fault loop uses seL4_Send(saved_reply_cap) to unblock the
+     * parent.  The flag reply_already_sent instructs the outer loop to
+     * take that path instead of seL4_Reply.
+     */
+    {
+        seL4_CPtr reply_slot = 0;
+        int ae = vka_cspace_alloc(parent->vka, &reply_slot);
+        if (ae != 0 || reply_slot == 0) {
+            printf("[fork] vka_cspace_alloc for reply cap failed (%d)\n", ae);
+            sotbox_free_slot(slot);
+            child_storage_used[local_idx] = false;
+            return -(int64_t)12;
+        }
+        cspacepath_t reply_path;
+        vka_cspace_make_path(parent->vka, reply_slot, &reply_path);
+        int sav = seL4_CNode_SaveCaller(reply_path.root, reply_path.capPtr,
+                                         reply_path.capDepth);
+        if (sav != seL4_NoError) {
+            printf("[fork] seL4_CNode_SaveCaller failed err=%d\n", sav);
+            vka_cspace_free(parent->vka, reply_slot);
+            sotbox_free_slot(slot);
+            child_storage_used[local_idx] = false;
+            return -(int64_t)5;
+        }
+        parent->saved_reply_cap    = reply_slot;
+        parent->reply_already_sent = 1;
+        printf("[fork] parent reply cap saved (cslot=%lu)\n",
+               (unsigned long)reply_slot);
+    }
+
+    /* --- Step 8: resume child and enter nested fault loop ---
      * lucas_client_setup left the TCB configured but not resumed.
      * Resume it now, then drop into lucas_fault_loop which blocks until
      * child->exited becomes true. */

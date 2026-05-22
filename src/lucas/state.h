@@ -67,6 +67,12 @@ typedef struct lucas_state {
      * Stored so the fault loop can recover state from the badge. */
     int         slot_index;
 
+    /* L3a-T12: set by sotbox_fork() BEFORE the nested child fault loop
+     * so the outer fault loop uses seL4_Send(saved_reply_cap) instead
+     * of seL4_Reply() (the nested Recvs clobber the reply slot). */
+    int         reply_already_sent;
+    seL4_CPtr   saved_reply_cap;    /* slot to seL4_Send the reply to */
+
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
 #define LUCAS_MAX_MOUNTS 8
     vfs_mount_t mount_table[LUCAS_MAX_MOUNTS];

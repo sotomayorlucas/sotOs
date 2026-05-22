@@ -1,10 +1,12 @@
 include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 
-# Bundle busybox-static.bin into orch's own CPIO archive so sotbox_spawn
-# can locate it via cpio_get_file at runtime.
-set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}")
+# Bundle child binaries into orch's own CPIO archive so sotbox_spawn
+# can locate them via cpio_get_file at runtime.
+# busybox-static.bin: L2 regression demo.
+# fork_test.bin: L3a fork+wait4 end-to-end demo.
+set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}")
 MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
-    DEPENDS "${LUCAS_BUSYBOX_BIN}")
+    DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}")
 
 add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c sotbox_table.c fork.c orch_archive.o)
 

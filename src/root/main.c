@@ -112,23 +112,27 @@ int main(void)
                bs.untyped_count, nwords);
     }
 
-    /* T6: spawn busybox via the orchestrator instead of running LUCAS
-     * inline in root.  The orchestrator owns the CPIO archive that holds
-     * busybox-static.bin · root just sends the binary name. */
+    /* L3a-T12: spawn fork_test.bin first (L3a fork+wait4 end-to-end demo),
+     * then busybox-static.bin (L2 regression check).  Both run sequentially.
+     * Note: orch's SPAWN handler now uses argv={binname,NULL} so busybox
+     * will run without args (prints help and exits) · L3b re-adds argv via IPC. */
     if (orch_ep != 0) {
-        const char *binname = "busybox-static.bin";
-        size_t nlen = strlen(binname) + 1;
-        size_t nwords = (nlen + sizeof(seL4_Word) - 1) / sizeof(seL4_Word);
-        for (size_t i = 0; i < nwords; ++i) {
-            seL4_Word w = 0;
-            size_t remaining = nlen - i * sizeof(seL4_Word);
-            size_t cp = remaining > sizeof(seL4_Word) ? sizeof(seL4_Word) : remaining;
-            memcpy(&w, binname + i * sizeof(seL4_Word), cp);
-            seL4_SetMR(i, w);
+        const char *spawns[] = { "fork_test.bin", "busybox-static.bin" };
+        for (int si = 0; si < 2; ++si) {
+            const char *binname = spawns[si];
+            size_t nlen = strlen(binname) + 1;
+            size_t nwords = (nlen + sizeof(seL4_Word) - 1) / sizeof(seL4_Word);
+            for (size_t i = 0; i < nwords; ++i) {
+                seL4_Word w = 0;
+                size_t remaining = nlen - i * sizeof(seL4_Word);
+                size_t cp = remaining > sizeof(seL4_Word) ? sizeof(seL4_Word) : remaining;
+                memcpy(&w, binname + i * sizeof(seL4_Word), cp);
+                seL4_SetMR(i, w);
+            }
+            seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
+            seL4_Call(orch_ep, info);
+            printf("[root] orch SPAWN(%s) completed\n", binname);
         }
-        seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-        seL4_Call(orch_ep, info);
-        printf("[root] orch SPAWN(%s) completed\n", binname);
     }
 
     /* Pattern: server first, allocating its listen endpoint. Then for each

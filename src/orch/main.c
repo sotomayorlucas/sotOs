@@ -106,9 +106,10 @@ int main(int argc, char *argv[]) {
                 printf("[orch] SPAWN '%s' · %lu bytes · running LUCAS\n",
                        binname, elf_size);
 
-                /* For L3a-T6 hardcode argv as { binname, "ls", "/etc", NULL }
-                 * matching the L2 demo · T8 generalises. */
-                const char *argv[] = { binname, "ls", "/etc", NULL };
+                /* L3a-T12: argv is just { binname, NULL }.
+                 * fork_test.bin takes no arguments.  busybox will no longer
+                 * run 'ls /etc' (L2 regression); L3b re-adds argv via IPC. */
+                const char *argv[] = { binname, NULL };
                 int rc = sotbox_spawn(elf_bytes, elf_size, argv);
                 printf("[orch] SPAWN '%s' rc=%d\n", binname, rc);
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));

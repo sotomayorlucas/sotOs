@@ -6,6 +6,7 @@
 #include <sel4utils/vspace.h>
 #include <sel4utils/mapping.h>
 #include <vspace/vspace.h>
+#include <vka/vka.h>
 #include <stdio.h>
 
 /* Peek 8 bytes at client_vaddr · uses dup_and_map of the backing frame.
@@ -96,7 +97,20 @@ void lucas_fault_loop(lucas_state_t *st) {
             err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
                                            18, &regs);
             if (err) printf("[lucas] WriteRegisters failed (err=%d)\n", err);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            /* sotbox_fork() saves the parent's caller cap BEFORE entering
+             * the nested child fault loop (each child seL4_Recv clobbers
+             * the implicit reply slot).  After the nested loop returns and
+             * we have written the correct registers above, send the reply
+             * to the saved cap rather than using seL4_Reply(). */
+            if (st->reply_already_sent) {
+                st->reply_already_sent = 0;
+                seL4_Send(st->saved_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+                /* Free the temporary cslot back to vka. */
+                vka_cspace_free(st->vka, st->saved_reply_cap);
+                st->saved_reply_cap = 0;
+            } else {
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            }
             continue;
         }
 
