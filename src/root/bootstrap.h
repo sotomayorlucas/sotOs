@@ -51,4 +51,12 @@ seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
                             const char *child_name,
                             seL4_CPtr ep, seL4_Word badge);
 
+/* Variant of sotos_spawn_child that bumps the child's CNode size so caps
+ * can be delegated into it, and EXPOSES the process_t struct so the
+ * caller can copy untypeds via sel4utils_copy_cap_to_process. */
+int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
+                      const char *child_name,
+                      sel4utils_process_t *out_proc,
+                      seL4_CPtr *out_ep, seL4_Word badge);
+
 #endif /* SOTOS_ROOT_BOOTSTRAP_H */

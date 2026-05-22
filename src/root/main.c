@@ -18,7 +18,10 @@
 #include "../lucas/lucas_l1.h"
 #include <cpio/cpio.h>
 #include <stdio.h>
+#include <string.h>
 #include <sel4/sel4.h>
+#include <simple/simple.h>
+#include <sel4utils/process.h>
 #include <orch/proto.h>
 
 #define BADGE_STO_SERVER  0x1000  /* the server's listen endpoint badge */
@@ -41,23 +44,68 @@ int main(void)
         return -1;
     }
 
-    /* L3a-T1: spawn the lucas-orchestrator placeholder before busybox.
-     * This validates that sotos_spawn_child can launch a new process that
-     * prints and suspends. T2 will wire its IPC loop. */
-    seL4_CPtr orch_ep = sotos_spawn_child(&env, "sotOs-lucas-orch",
-                                            "orch", 0, 0xC0FFEE);
-    if (orch_ep == 0) {
-        printf("[root] failed to spawn lucas-orchestrator · continuing degraded\n");
+    /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
+     * so delegated untyped caps can be copied into its CSpace. */
+    sel4utils_process_t orch_proc;
+    seL4_CPtr orch_ep = 0;
+    int orch_rc = sotos_spawn_orch(&env, "sotOs-lucas-orch", "orch",
+                                     &orch_proc, &orch_ep, 0xC0FFEE);
+    if (orch_rc != 0 || orch_ep == 0) {
+        printf("[root] failed to spawn lucas-orchestrator (rc=%d) · continuing degraded\n",
+               orch_rc);
     } else {
         printf("[root] orchestrator EP=%lu\n", (unsigned long)orch_ep);
     }
 
-    /* T2 sanity-check: send an empty BOOTSTRAP just so the IPC round-trip
-     * works.  T3 populates the actual payload (cap-delegation info). */
+    /* T3: iterate untypeds, delegate non-device ones >= 2^18 (256 KiB) into
+     * the orchestrator's CSpace, then send the BOOTSTRAP message with the
+     * populated orch_bootstrap_info_t payload. */
+    orch_bootstrap_info_t bs;
+    memset(&bs, 0, sizeof(bs));
+
     if (orch_ep != 0) {
-        seL4_MessageInfo_t bs_info = seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP, 0, 0, 0);
+        int ut_total = simple_get_untyped_count(&env.simple);
+        const size_t MIN_BITS = 18;   /* take untypeds >= 256 KiB so orch
+                                          can carve several frames + TCBs */
+        uint32_t taken = 0;
+        for (int i = 0; i < ut_total && taken < ORCH_MAX_DELEGATED_UNTYPEDS; ++i) {
+            size_t   size_bits = 0;
+            uintptr_t paddr    = 0;
+            bool     is_device = false;
+            seL4_CPtr ut = simple_get_nth_untyped(&env.simple, i,
+                                                    &size_bits, &paddr,
+                                                    &is_device);
+            if (is_device) continue;
+            if (size_bits < MIN_BITS) continue;
+            seL4_CPtr dst_slot = sel4utils_copy_cap_to_process(&orch_proc,
+                                                                 &env.vka,
+                                                                 ut);
+            if (dst_slot == 0) {
+                printf("[root] copy_cap_to_process failed at ut idx=%d\n", i);
+                break;
+            }
+            if (taken == 0) bs.cnode_slot_first = dst_slot;
+            bs.ut_size_bits[taken] = (uint64_t)size_bits;
+            bs.ut_paddr[taken]     = (uint64_t)paddr;
+            bs.ut_is_device[taken] = is_device ? 1 : 0;
+            ++taken;
+        }
+        bs.untyped_count = taken;
+        printf("[root] delegated %u untypeds to orchestrator (first slot=%lu)\n",
+               taken, (unsigned long)bs.cnode_slot_first);
+    }
+
+    if (orch_ep != 0) {
+        size_t nwords = sizeof(orch_bootstrap_info_t) / sizeof(seL4_Word);
+        seL4_Word *src = (seL4_Word *)&bs;
+        for (size_t i = 0; i < nwords; ++i) {
+            seL4_SetMR(i, src[i]);
+        }
+        seL4_MessageInfo_t bs_info = seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP,
+                                                            0, 0, nwords);
         seL4_Call(orch_ep, bs_info);
-        printf("[root] BOOTSTRAP ack received\n");
+        printf("[root] BOOTSTRAP delivered (%u untypeds, %zu words)\n",
+               bs.untyped_count, nwords);
     }
 
     /* L1: run LUCAS inline FIRST (before other children) to maximise the

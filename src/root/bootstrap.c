@@ -116,3 +116,67 @@ seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
            seL4_MaxPrio, (unsigned long)listen_ep);
     return listen_ep;
 }
+
+int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
+                      const char *child_name,
+                      sel4utils_process_t *out_proc,
+                      seL4_CPtr *out_ep, seL4_Word badge)
+{
+    (void)child_name;
+
+    /* Always allocate a fresh endpoint for the orchestrator. */
+    vka_object_t ep_obj;
+    int err_ep = vka_alloc_endpoint(&env->vka, &ep_obj);
+    if (err_ep) {
+        printf("[root] spawn_orch(%s): vka_alloc_endpoint failed (err=%d)\n",
+               elf_name, err_ep);
+        return err_ep;
+    }
+
+    /* Configure with a larger CNode (14 bits = 16384 slots) so there is
+     * room for delegated untyped caps. */
+    sel4utils_process_config_t config = process_config_default_simple(
+        &env->simple, elf_name, seL4_MaxPrio);
+    config = process_config_mcp(config, seL4_MaxPrio);
+    config = process_config_create_cnode(config, 14);
+
+    sel4utils_process_t process;
+    int err = sel4utils_configure_process_custom(&process, &env->vka, &env->vspace,
+                                                 config);
+    if (err) {
+        printf("[root] spawn_orch(%s): configure_process_custom failed (err=%d)\n",
+               elf_name, err);
+        return err;
+    }
+
+    cspacepath_t ep_path;
+    vka_cspace_make_path(&env->vka, ep_obj.cptr, &ep_path);
+    seL4_CPtr child_slot = sel4utils_mint_cap_to_process(
+        &process, ep_path,
+        seL4_AllRights,
+        badge);
+    if (child_slot == 0) {
+        printf("[root] spawn_orch(%s): mint_cap_to_process failed\n", elf_name);
+        return -1;
+    }
+
+    char slot_str[32];
+    snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)child_slot);
+    char *argv[] = { (char *)elf_name, slot_str };
+
+    err = sel4utils_spawn_process_v(&process, &env->vka, &env->vspace,
+                                     2, argv, 1 /* resume */);
+    if (err) {
+        printf("[root] spawn_orch(%s): spawn_process_v failed (err=%d)\n",
+               elf_name, err);
+        return err;
+    }
+
+    printf("[root] spawned orch %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu, cnode_bits=14)\n",
+           elf_name, (unsigned long)badge, (unsigned long)child_slot,
+           seL4_MaxPrio, (unsigned long)ep_obj.cptr);
+
+    *out_proc = process;
+    *out_ep   = ep_obj.cptr;
+    return 0;
+}

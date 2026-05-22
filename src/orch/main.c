@@ -14,6 +14,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdbool.h>
 #include <sel4/sel4.h>
 #include <orch/proto.h>
@@ -40,8 +41,25 @@ int main(int argc, char *argv[]) {
 
         switch (op) {
             case ORCH_OP_BOOTSTRAP: {
-                printf("[orch] BOOTSTRAP received · len=%lu MRs (T3 parses payload)\n",
-                       (unsigned long)len);
+                orch_bootstrap_info_t bs;
+                memset(&bs, 0, sizeof(bs));
+                size_t nwords = sizeof(bs) / sizeof(seL4_Word);
+                if (len > nwords) len = nwords;
+                seL4_Word *dst = (seL4_Word *)&bs;
+                for (size_t i = 0; i < len; ++i) {
+                    dst[i] = seL4_GetMR(i);
+                }
+                printf("[orch] BOOTSTRAP · %u untypeds (first slot=%lu)\n",
+                       bs.untyped_count, (unsigned long)bs.cnode_slot_first);
+                /* Dump the first few for sanity. */
+                uint32_t dump = bs.untyped_count < 5 ? bs.untyped_count : 5;
+                for (uint32_t i = 0; i < dump; ++i) {
+                    printf("[orch]   ut[%u]: size=%lu paddr=0x%lx is_dev=%lu\n",
+                           i,
+                           (unsigned long)bs.ut_size_bits[i],
+                           (unsigned long)bs.ut_paddr[i],
+                           (unsigned long)bs.ut_is_device[i]);
+                }
                 bootstrapped = true;
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 break;
