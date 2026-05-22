@@ -16,20 +16,29 @@ Pick the FIRST item that matches all of:
 - All listed prerequisites are `✓ minimal viable` or higher
 - Estimated dispatches ≤ 2 (longer items only on explicit user request)
 
-### Current queue (2026-05-22 evening)
+### Current queue (2026-05-22 late · post 4-direction sprint)
+
+User-pinned order for the next sprint (from 2026-05-22 direction):
+  1. **sotFS-ι · functor refactor** ✓ DONE (Phase 1 effcc8f · Phase 2 d866d5c)
+  2. **sotFS-γ · persistence "most robust and real"** — Phase 1 done (98084bb · RAM WAL); Phase 2 = virtio-blk driver (HARD; 4-6 dispatches)
+  3. **sotFS-β-Phase-B · real STO IPC** — obvio · pending (2-3 dispatches)
+  4. **L10 · interactive terminal · PTY · nano** — yes · pending (huge scope, multi-session)
+
+NEW (added 2026-05-22 late): sotNet workstream · 6 sub-items (α through ζ).  Runs in parallel with the user-pinned order; sotNet-α (LUCAS socket syscalls stubs) can land alongside any sotFS work since it doesn't touch the network driver yet.
 
 | Priority | ID | Why now | Est. dispatches |
 |----------|----|---------|------------------|
-| 1 | **sotFS-η** | Ollivier-Ricci monitor · prerequisite for sotFS-θ (sentinel rule pack) · self-contained crypto-like math in `src/sotfs/ricci.c` | 2 |
-| 2 | **sotFS-ι** | Deception functor refactor · ties together L6/L7/L8 + obsd-δ pledge under one mechanism · medium scope | 2-3 |
-| 3 | **sotFS-ε** | Mirror Phantom branching · Tier 2 forks the graph · unlocks proper L7-Phase-B without standalone shadow STO server | 2 |
-| 4 | **sotFS-γ** | Write-ahead log + reboot persistence · validates the "transactional" claim of sotFS-β | 3 |
-| 5 | **sotFS-ζ** | Honey-planting API as DPO rewrite · sotShell `plant /etc/passwd honey_v2` | 1-2 |
-| 6 | **A3-Phase-B** | Separate `sotOs-sentinel` process + event stream · allocman pool budget question still open | 4 |
-| 7 | **sotFS-β-Phase-B** | Real STO IPC integration · needs cap delegation from root | 2-3 |
-| 8 | **A1-Phase-B** | Real allocman dynamic pool (shared-memory seeded by root) · would unlock N+1 spawns per boot | 3 |
+| 1 | **sotFS-γ Phase 2** | virtio-blk driver · "robust and real" per Lucas's vote · biggest remaining sotFS gap | 4-6 |
+| 2 | **sotFS-β-Phase-B** | Real STO IPC · cap delegation root→orch · finishes the β work | 2-3 |
+| 3 | **sotNet-α** | LUCAS socket-syscall stubs · contained · greenfield · unblocks β | 1-2 |
+| 4 | **L10 · PTY · nano** | Interactive terminal · big · needs strategic input on tty layer choice | 5-7 |
+| 5 | **sotNet-β** | sotOs-net-driver (virtio-net) + minimal IP stack · ICMP echo demo | 5-7 |
+| 6 | **A3-Phase-B** | Separate sentinel process + event stream + ring buffer · concurrency story open | 4 |
+| 7 | **sotFS-θ** | Sentinel curvature-rule pack · needs A3-Phase-B for event stream | 2 |
+| 8 | **A1-Phase-B** | Allocman shared-memory pool · sensitive bootstrap refactor | 3 |
+| 9 | **sotNet-γ** | STAR network tiers · depends on β | 3 |
 
-Items below priority 8 are still spec-only or `pending` without clear scope · need explicit direction.
+Items below priority 9 are still spec-only or pending without clear scope.
 
 ### Long-horizon items (need strategic input · don't auto-execute)
 
