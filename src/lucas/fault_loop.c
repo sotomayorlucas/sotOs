@@ -105,10 +105,11 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         }
         unsigned int sysno = (unsigned int)regs.rax;
         lucas_last_enosys_sysno = sysno;
-        lucas_handler_fn handler = lucas_dispatch(sysno);
-        int64_t ret = handler(st,
-                               regs.rdi, regs.rsi, regs.rdx,
-                               regs.r10, regs.r8,  regs.r9);
+        /* obsd-δ: use dispatch_call which applies pledge gate before handler. */
+        int64_t ret = lucas_dispatch_call(st,
+                                           sysno,
+                                           regs.rdi, regs.rsi, regs.rdx,
+                                           regs.r10, regs.r8,  regs.r9);
 
         /* L3b-T2: wait4 SaveCaller deferred path.
          * The handler saved the reply cap and parked the sotBox.

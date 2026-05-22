@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <lucas/pledge.h>
 #include <sel4/sel4.h>
 #include <vka/vka.h>
 #include <vspace/vspace.h>
@@ -116,6 +117,10 @@ typedef struct lucas_state {
     int         tier;
     int         ghost_rollback_count;  /* writes silenced in Tier 1 */
     int         honey_read_count;      /* L8 · Tier 2 sotBox reads of honey files */
+
+    /* obsd-δ: pledge template bitmask + violation counter. */
+    uint64_t    pledge;              /* PLEDGE_ALL = unrestricted (default) */
+    uint32_t    pledge_violations;   /* counter for sotinfo / diagnostics */
 
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
 #define LUCAS_MAX_MOUNTS 8

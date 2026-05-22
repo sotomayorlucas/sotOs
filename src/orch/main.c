@@ -23,7 +23,8 @@
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
-                        const char *const argv[], int initial_tier);
+                        const char *const argv[], int initial_tier,
+                        uint64_t pledge);
 extern void orch_fault_loop(seL4_CPtr shared_ep);
 extern seL4_CPtr orch_get_fault_ep(void);
 extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
@@ -153,7 +154,7 @@ int main(int argc, char *argv[]) {
                 vfs_set_tier((int)msg.initial_tier);
 
                 int rc = sotbox_init(elf_bytes, elf_size, spawn_argv,
-                                     (int)msg.initial_tier);
+                                     (int)msg.initial_tier, msg.pledge);
                 printf("[orch] SPAWN '%s' sotbox_init rc=%d\n", msg.binname, rc);
 
                 /* Reply to root BEFORE entering the fault loop (root is
@@ -189,6 +190,7 @@ int main(int argc, char *argv[]) {
                     e->tier                  = st->tier;
                     e->ghost_rollback_count  = st->ghost_rollback_count;
                     e->honey_read_count      = st->honey_read_count;  /* L8 */
+                    e->pledge_violations     = st->pledge_violations;  /* obsd-δ */
                     e->name[0]               = '\0';
                     if (st->slot_index >= 0) ++reply.entry_count;
                 }
@@ -279,6 +281,7 @@ int main(int argc, char *argv[]) {
                                 e->tier                  = st->tier;
                                 e->ghost_rollback_count  = st->ghost_rollback_count;
                                 e->honey_read_count      = st->honey_read_count;
+                                e->pledge_violations     = st->pledge_violations;  /* obsd-δ */
                                 e->name[0]               = '\0';
                                 if (st->slot_index >= 0) ++reply.entry_count;
                             }

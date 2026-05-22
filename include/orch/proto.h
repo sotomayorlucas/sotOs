@@ -38,15 +38,16 @@ typedef struct orch_promote_msg {
 #define ORCH_STATUS_MAX_ENTRIES 8
 
 typedef struct orch_status_entry {
-    int     slot_index;       /* -1 = unused slot · -2 = zombie marker */
-    int     fake_pid;
-    int     exit_code;
-    int     state;            /* sotbox_state_t value */
-    int     tier;             /* 0 / 1 / 2 (per spec) */
-    int     ghost_rollback_count;  /* L6: writes silenced in Tier 1 */
-    int     honey_read_count;      /* L8: Tier 2 honey-file reads */
-    char    name[20];         /* program name (binname or empty) */
-} orch_status_entry_t;        /* 7*4 + 20 = 48 bytes */
+    int      slot_index;       /* -1 = unused slot · -2 = zombie marker */
+    int      fake_pid;
+    int      exit_code;
+    int      state;            /* sotbox_state_t value */
+    int      tier;             /* 0 / 1 / 2 (per spec) */
+    int      ghost_rollback_count;  /* L6: writes silenced in Tier 1 */
+    int      honey_read_count;      /* L8: Tier 2 honey-file reads */
+    uint32_t pledge_violations;     /* obsd-δ: pledge violation count */
+    char     name[16];         /* program name (binname or empty) */
+} orch_status_entry_t;        /* 7*4 + 4 + 16 = 48 bytes */
 
 typedef struct orch_status_reply {
     uint32_t entry_count;
@@ -76,12 +77,13 @@ typedef struct orch_bootstrap_info {
  *   profile (uint32_t)   — lucas_profile_t: 0=ALPINE (default) 1=UBUNTU
  *   initial_tier (uint32_t) — L6: 0=Tier0 pass-through, 1=Tier1 ghost mode
  *   pad1 (uint32_t)      — reserved / alignment
- *   argv_pool[376]       — sequential null-terminated argv strings
+ *   pledge (uint64_t)   — obsd-δ: pledge template; 0 = use default (PLEDGE_ALL)
+ *   argv_pool[368]      — sequential null-terminated argv strings
  *
- * Total = 64 + 16 + 376 = 456 bytes = 57 seL4 words (unchanged, fits in 120 MR limit).
+ * Total = 64 + 16 + 8 + 368 = 456 bytes = 57 seL4 words (unchanged, fits in 120 MR limit).
  */
 #define ORCH_SPAWN_BINNAME_BYTES  64
-#define ORCH_SPAWN_ARGV_BYTES     376   /* reduced by 8 to keep struct at 456 bytes */
+#define ORCH_SPAWN_ARGV_BYTES     368   /* reduced by 8 to accommodate pledge field */
 
 typedef struct orch_spawn_msg {
     char     binname[ORCH_SPAWN_BINNAME_BYTES];
@@ -89,7 +91,8 @@ typedef struct orch_spawn_msg {
     uint32_t profile;       /* lucas_profile_t · 0=ALPINE 1=UBUNTU */
     uint32_t initial_tier;  /* L6: 0=Tier0 1=Tier1 Ghost Mode */
     uint32_t pad1;          /* reserved */
+    uint64_t pledge;        /* obsd-δ: pledge template; 0 = default (PLEDGE_ALL) */
     char     argv_pool[ORCH_SPAWN_ARGV_BYTES];  /* sequential null-terminated strings */
-} orch_spawn_msg_t;  /* total = 64 + 16 + 376 = 456 bytes = 57 words */
+} orch_spawn_msg_t;  /* total = 64 + 16 + 8 + 368 = 456 bytes = 57 words */
 
 #endif

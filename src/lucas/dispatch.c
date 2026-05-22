@@ -2,6 +2,7 @@
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
+#include <lucas/pledge.h>
 #include <stdio.h>
 
 /* Forward declarations · defined in handlers_*.c (Tasks 13-19). */
@@ -81,6 +82,44 @@ static int64_t sys_enosys(lucas_state_t *st,
            lucas_last_enosys_sysno,
            (unsigned long)a0, (unsigned long)a1, (unsigned long)a2);
     return -(int64_t)LX_ENOSYS;
+}
+
+/*
+ * lucas_dispatch_call — obsd-δ: pledge gate + handler dispatch.
+ *
+ * Checks the pledge bitmask BEFORE calling the handler.  If the syscall's
+ * category is not in the sotBox's pledge:
+ *   - increment pledge_violations counter
+ *   - promote tier to 1 (ghost mode / F_1 functor)
+ *   - log the violation
+ *   - return 0 (synthetic success · caller sees rax=0)
+ *
+ * If pledge is PLEDGE_ALL (the default) or the syscall is uncategorised
+ * (pledge_category returns 0), the handler is called normally.
+ *
+ * Callers that need the raw function pointer (e.g. for the ENOSYS diagnostic
+ * path) should still call lucas_dispatch() directly.
+ */
+int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
+                             uint64_t a0, uint64_t a1, uint64_t a2,
+                             uint64_t a3, uint64_t a4, uint64_t a5) {
+    /* obsd-δ: pledge check.  Skip if pledge == PLEDGE_ALL (default). */
+    if (st->pledge != PLEDGE_ALL) {
+        uint64_t cat = pledge_category((uint64_t)sysno);
+        if (cat != 0 && !(st->pledge & cat)) {
+            st->pledge_violations++;
+            printf("[pledge] pid=%d violated · sysno=%u cat=0x%llx not in 0x%llx · promoting Tier 0->1 (rollback #%u)\n",
+                   st->fake_pid, sysno,
+                   (unsigned long long)cat,
+                   (unsigned long long)st->pledge,
+                   (unsigned int)st->pledge_violations);
+            st->tier = 1;
+            return 0;   /* synthetic success */
+        }
+    }
+    /* Pledge passed (or PLEDGE_ALL) · dispatch normally. */
+    lucas_handler_fn handler = lucas_dispatch(sysno);
+    return handler(st, a0, a1, a2, a3, a4, a5);
 }
 
 lucas_handler_fn lucas_dispatch(unsigned int sysno) {

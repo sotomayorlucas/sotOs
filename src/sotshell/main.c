@@ -102,6 +102,9 @@ static int cmd_sotinfo(seL4_CPtr orch_ep)
                        e->fake_pid, slot_kind, state_name, e->exit_code,
                        tier_name);
             }
+            if (e->pledge_violations > 0) {
+                printf("              pledge violations · %u\n", e->pledge_violations);
+            }
         }
     }
     printf("\n");
