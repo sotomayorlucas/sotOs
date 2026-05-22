@@ -74,6 +74,8 @@ declare -a CHECKS=(
   "sotFS-ε·mirror:\\[mirror\\] pid=. tier=2 · sotfs"
   # sotFS-ι·functor: deception functor transition log line (sentinel probe fires F_0→F_1)
   "sotFS-ι·functor:\\[functor\\] pid=. transition .* → F_"
+  # sotFS-γ·wal: WAL emitter fires for committed DPO rewrites (plant is the first at boot)
+  "sotFS-γ·wal:\\[wal\\] tx=. kind=plant"
 )
 
 pass=0

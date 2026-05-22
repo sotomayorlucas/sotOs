@@ -18,6 +18,7 @@
 #include <sotfs/graph.h>
 #include <sotfs/rewrite.h>
 #include <sotfs/ricci.h>
+#include <sotfs/wal.h>
 #include <lucas/vfs.h>
 #include "sto_local.h"
 #include "state.h"
@@ -103,6 +104,7 @@ int lucas_sotfs_plant(const char *path, const void *content, size_t len)
         return -28;
     }
 
+    sotfs_wal_log_plant((uint64_t)tx, path, content, (uint32_t)len);
     sto_local_commit(tx);
     sotfs_ricci_on_commit("sotfs:plant"); /* sotFS-η hook */
     printf("[plant] %s · %zu bytes · inode=%d\n", path, len, file_id);
@@ -114,6 +116,13 @@ static void lazy_init(void)
     if (g_initialised) return;
     sotfs_graph_init(&g_sotfs);
     g_initialised = true;
+
+    /* sotFS-γ Phase 1 · initialise the WAL with the RAM-backed storage.
+     * Phase 2 swaps for virtio-blk. */
+    sotfs_storage_t storage = sotfs_storage_ram();
+    sotfs_wal_init(&storage);
+    sotfs_wal_replay(&g_sotfs);   /* Phase 1 finds 0 records · the call
+                                   * exists for symmetry with Phase 2. */
 
     /* sotFS-ζ · plant welcome + honey bait files via the new API. */
     const char *welcome = "HOLA from sotFS-α DPO\n";
@@ -220,6 +229,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             sto_local_abort(tx);
             return -28; /* -ENOSPC */
         }
+        sotfs_wal_log_create_file((uint64_t)tx, parent_id, leaf, mode ? mode : 0644);
         sto_local_commit(tx);
         sotfs_ricci_on_commit("sotfs:create_file"); /* sotFS-η */
 
@@ -304,6 +314,7 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
         sto_local_abort(tx);
         return (int64_t)rc;
     }
+    sotfs_wal_log_write((uint64_t)tx, h->inode_id, (uint32_t)cursor, buf, (uint32_t)rc);
     sto_local_commit(tx);
     sotfs_ricci_on_commit("sotfs:write"); /* sotFS-η */
 
@@ -465,6 +476,7 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
         sto_local_abort(tx);
         return -28;
     }
+    sotfs_wal_log_mkdir((uint64_t)tx, parent_id, leaf, mode ? mode : 0755);
     sto_local_commit(tx);
     sotfs_ricci_on_commit("sotfs:mkdir"); /* sotFS-η */
     return 0;
@@ -497,6 +509,7 @@ int lucas_sotfs_unlink(const char *path)
         sto_local_abort(tx);
         return -2;
     }
+    sotfs_wal_log_unlink((uint64_t)tx, parent_id, leaf);
     sto_local_commit(tx);
     sotfs_ricci_on_commit("sotfs:unlink"); /* sotFS-η */
     return 0;
