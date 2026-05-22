@@ -90,6 +90,8 @@ declare -a CHECKS=(
   "sotNet-β-1·discovery:\\[virtio-net\\] FOUND at"
   # sotNet-β-2·init: virtio-net queue setup completes with DRIVER_OK
   "sotNet-β-2·init:\\[virtio-net\\] init done · DRIVER_OK"
+  # sotNet-β-3·init: sotnet minimal stack initialised with our IP + MAC
+  "sotNet-β-3·init:\\[sotnet\\] init · IP="
 )
 
 pass=0

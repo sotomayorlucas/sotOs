@@ -1,0 +1,85 @@
+/*
+ * sotOs · sotNet-β-3 · minimal Ethernet/ARP/ICMP stack header.
+ *
+ * Provides a thin network stack above virtio-net raw frame TX/RX.
+ * Handles:
+ *   - ARP request → ARP reply (so the host can discover our MAC).
+ *   - ICMP echo request → ICMP echo reply (ping response).
+ *
+ * All multi-byte fields in on-wire structures are big-endian (network byte
+ * order).  Use htons_/ntohs_ from sotnet.c internals — do not include
+ * <arpa/inet.h> (not available in seL4/muslc userspace without posix layer).
+ */
+#ifndef SOTNET_SOTNET_H
+#define SOTNET_SOTNET_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+/* -------------------------------------------------------------------------
+ * On-wire frame structures (all packed · no padding).
+ * -------------------------------------------------------------------------*/
+
+struct eth_hdr {
+    uint8_t  dst[6];
+    uint8_t  src[6];
+    uint16_t ethertype;   /* big-endian: 0x0806 ARP, 0x0800 IPv4 */
+} __attribute__((packed));
+
+struct arp_pkt {
+    uint16_t htype;   /* 1 = Ethernet · BE */
+    uint16_t ptype;   /* 0x0800 = IPv4 · BE */
+    uint8_t  hlen;    /* 6 */
+    uint8_t  plen;    /* 4 */
+    uint16_t oper;    /* 1 = request, 2 = reply · BE */
+    uint8_t  sha[6];
+    uint8_t  spa[4];
+    uint8_t  tha[6];
+    uint8_t  tpa[4];
+} __attribute__((packed));
+
+struct ipv4_hdr {
+    uint8_t  ihl_ver;      /* (4<<4)|5 */
+    uint8_t  tos;
+    uint16_t total_len;    /* BE */
+    uint16_t ident;
+    uint16_t flags_frag;
+    uint8_t  ttl;
+    uint8_t  proto;        /* 1 = ICMP */
+    uint16_t hdr_csum;     /* BE · ones-complement */
+    uint32_t src;          /* BE */
+    uint32_t dst;          /* BE */
+} __attribute__((packed));
+
+struct icmp_hdr {
+    uint8_t  type;    /* 8 = echo request, 0 = echo reply */
+    uint8_t  code;
+    uint16_t csum;    /* BE */
+    uint16_t ident;
+    uint16_t seq;
+} __attribute__((packed));
+
+/* -------------------------------------------------------------------------
+ * Public API
+ * -------------------------------------------------------------------------*/
+
+/*
+ * sotnet_init: record our IP address (network byte order) and read the
+ * hardware MAC from the virtio-net device.  Must be called after
+ * virtio_net_init_queues().
+ *
+ * our_ip_be: IP in network byte order.  10.0.2.15 = 0x0F02000A.
+ */
+void sotnet_init(uint32_t our_ip_be);
+
+/*
+ * sotnet_poll: drain one frame from the RX ring and process it.
+ *   - ARP request targeting our IP → send ARP reply.
+ *   - ICMP echo request targeting our IP → send ICMP echo reply.
+ *   - Anything else → silently ignored.
+ *
+ * Returns 0 if a frame was processed, -1 if no frame was waiting.
+ */
+int sotnet_poll(void);
+
+#endif /* SOTNET_SOTNET_H */

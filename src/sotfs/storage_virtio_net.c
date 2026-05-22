@@ -303,3 +303,214 @@ int virtio_net_init_queues(void)
     printf("[virtio-net] init done · DRIVER_OK set\n");
     return 0;
 }
+
+/* =========================================================================
+ * sotNet-β-3 · raw frame TX / RX + MAC accessor
+ * =========================================================================*/
+
+/* Byte-swap helpers (avoid pulling in <arpa/inet.h> which isn't available). */
+static inline uint16_t vn_htons(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
+static inline uint16_t vn_ntohs(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
+
+/* virtio_net_hdr (legacy; no GSO fields needed beyond the mandatory 12 bytes). */
+typedef struct {
+    uint8_t  flags;
+    uint8_t  gso_type;
+    uint16_t hdr_len;
+    uint16_t gso_size;
+    uint16_t csum_start;
+    uint16_t csum_offset;
+    uint16_t num_buffers;   /* = 0 for legacy single-buffer */
+} __attribute__((packed)) vnet_net_hdr_t;
+
+/* Convenience TX buffer vaddr/paddr (frame VNET_FRAME_TX_BUF, allocated in β-2). */
+static void     *g_vn_tx_buf_vaddr = NULL;
+static uintptr_t g_vn_tx_buf_paddr = 0;
+
+/* Convenience RX buffer vaddr array (set after β-2 mapping). */
+static void     *g_vn_rx_bufs_vaddr[VNET_NUM_RX_BUFS];
+
+/* -----------------------------------------------------------------------
+ * β-2 sets g_vnet_vaddrs/g_vnet_paddrs but the TX/RX buffer pointers used
+ * here are initialised lazily on first call in case the caller invokes these
+ * before init_queues finishes.  In normal operation init_queues runs first
+ * so the pointers below are already valid; this guard just prevents crashes.
+ * ----------------------------------------------------------------------- */
+static void vn_ensure_buf_ptrs(void)
+{
+    if (g_vn_tx_buf_vaddr == NULL && g_vnet_vaddrs[VNET_FRAME_TX_BUF] != NULL) {
+        g_vn_tx_buf_vaddr = g_vnet_vaddrs[VNET_FRAME_TX_BUF];
+        g_vn_tx_buf_paddr = g_vnet_paddrs[VNET_FRAME_TX_BUF];
+    }
+    for (int i = 0; i < VNET_NUM_RX_BUFS; ++i) {
+        if (g_vn_rx_bufs_vaddr[i] == NULL) {
+            g_vn_rx_bufs_vaddr[i] = g_vnet_vaddrs[VNET_FRAME_RX_BUF0 + i];
+        }
+    }
+}
+
+/* ----------------------------------------------------------------------- */
+void virtio_net_get_mac(uint8_t out[6])
+{
+    for (int i = 0; i < 6; ++i) out[i] = g_vn_mac[i];
+}
+
+/* ----------------------------------------------------------------------- */
+/* virtio_net_tx: place one frame in TX queue 1 and kick the device.
+ *
+ * Uses a single scratch buffer (VNET_FRAME_TX_BUF) for the virtio_net_hdr
+ * prepended to the Ethernet frame.  The descriptor index is always 0; we
+ * reuse the same slot (single-entry avail ring pattern that is sufficient
+ * for synchronous one-at-a-time transmit).
+ *
+ * We do NOT poll the used ring after notifying the device.  QEMU processes
+ * the TX descriptor synchronously with the MMIO/IOPort notify, so by the
+ * time Out16 returns the frame has been placed in the TAP/user-net socket.
+ * A proper implementation (β-3-Phase-B) would poll the used ring and
+ * recycle descriptors, but for the minimal case with one slot this is safe.
+ */
+int virtio_net_tx(const uint8_t *frame, size_t len)
+{
+    if (len == 0 || len > 1500) return -1;
+
+    vn_ensure_buf_ptrs();
+    if (g_vn_tx_buf_vaddr == NULL || g_vn_tx_queue_vaddr == NULL) {
+        printf("[virtio-net] tx: queues not initialised\n");
+        return -1;
+    }
+
+    /* Build virtio_net_hdr (zeroed) + Ethernet frame in the scratch buffer. */
+    vnet_net_hdr_t *nhdr = (vnet_net_hdr_t *)g_vn_tx_buf_vaddr;
+    memset(nhdr, 0, sizeof(*nhdr));
+    memcpy((uint8_t *)g_vn_tx_buf_vaddr + sizeof(*nhdr), frame, len);
+
+    /* Set up descriptor 0 of TX queue with the entire header+frame. */
+    vn_out16(0x0E, 1);   /* Queue Select 1 = TX */
+    vnet_desc_t *descs = (vnet_desc_t *)g_vn_tx_queue_vaddr;
+    descs[0].addr  = (uint64_t)g_vn_tx_buf_paddr;
+    descs[0].len   = (uint32_t)(sizeof(*nhdr) + len);
+    descs[0].flags = 0;   /* device-read (not VIRTQ_DESC_F_WRITE) */
+    descs[0].next  = 0;
+
+    /* Available ring for TX queue: at offset VNET_QUEUE_SIZE*sizeof(desc).
+     * Layout: uint16 flags [0], uint16 idx [1], uint16 ring[...].
+     * We always publish descriptor 0 by writing ring[avail_idx % size] = 0
+     * then bumping idx. */
+    uint16_t *tx_avail = (uint16_t *)((uint8_t *)g_vn_tx_queue_vaddr +
+                                       VNET_QUEUE_SIZE * sizeof(vnet_desc_t));
+    static uint16_t g_tx_avail_idx = 0;
+    tx_avail[2 + (g_tx_avail_idx & (VNET_QUEUE_SIZE - 1))] = 0;
+    __asm__ volatile("" ::: "memory");   /* store-store barrier */
+    tx_avail[1] = (uint16_t)(g_tx_avail_idx + 1);
+    __asm__ volatile("" ::: "memory");
+    g_tx_avail_idx++;
+
+    /* Kick device: write queue index (1 = TX) to notify register (offset 0x10). */
+    vn_out16(0x10, 1);
+
+    printf("[virtio-net] tx %zu bytes (hdr+frame=%zu)\n",
+           len, sizeof(*nhdr) + len);
+    return 0;
+}
+
+/* ----------------------------------------------------------------------- */
+/* virtio_net_rx_poll: check if a frame has landed in one of the RX buffers.
+ *
+ * HACK NOTE (β-3 minimal):
+ *   The used ring for RX queue 0 lives at an offset beyond the single 4 KiB
+ *   queue page allocated in β-2.  The legacy virtio used-ring offset is
+ *   ALIGN(sizeof(desc)*Q + 2 + 2*Q, 4096), which for Q=8 is 4096 bytes from
+ *   the start of the queue page — exactly one full page.  We only allocated
+ *   ONE page for the RX queue (VNET_FRAME_RX_QUEUE), so the used ring is
+ *   inaccessible without a second contiguous page.
+ *
+ *   Workaround: scan each RX buffer for a non-zero ethertype at the expected
+ *   offset (virtio_net_hdr=12 bytes + eth_dst[6] + eth_src[6] = offset 24).
+ *   When QEMU fills the buffer it writes the Ethernet frame starting at
+ *   byte 12 (after the virtio_net_hdr), so ethertype lands at byte 24.
+ *   A zero ethertype is not a valid Ethernet frame so this is a reliable
+ *   sentinel: if the 16-bit field at [24..25] is non-zero a frame arrived.
+ *
+ *   This approach has the following known limitations:
+ *     (a) We don't know the actual frame length (QEMU writes it in the
+ *         used-ring entry's len field, which we can't read).  We copy up to
+ *         buf_max or VNET_RX_BUF_BYTES, whichever is smaller.  Callers that
+ *         know the expected protocol (ARP=42 bytes, ICMP=varies) can pass a
+ *         smaller buf_max.
+ *     (b) There's a tiny TOCTOU: after we zero the buffer to re-arm it and
+ *         before we bump the avail ring index, QEMU might fill the slot again
+ *         and we'd miss the second frame (no practical issue at β-3 pace).
+ *
+ *   TODO (β-3-Phase-B): Allocate 2 contiguous pages for the RX queue so that
+ *   the used ring at offset 4096 is accessible, then poll the used ring
+ *   properly and recycle descriptors by index.
+ *
+ * Returns 0 and fills *out_len if a frame was found, -1 if nothing arrived.
+ */
+int virtio_net_rx_poll(uint8_t *out_buf, size_t buf_max, size_t *out_len)
+{
+    vn_ensure_buf_ptrs();
+
+    /* Ethertype is 2 bytes at offset 12 (virtio_net_hdr) + 12 (dst+src MACs). */
+    static const int VNET_HDR_SIZE = 12;
+    static const int ETH_TYPE_OFF  = 12;   /* within the Ethernet header */
+    static int g_next_rx_idx = 0;
+
+    for (int attempt = 0; attempt < VNET_NUM_RX_BUFS; ++attempt) {
+        int i = (g_next_rx_idx + attempt) % VNET_NUM_RX_BUFS;
+        volatile uint8_t *buf = (volatile uint8_t *)g_vn_rx_bufs_vaddr[i];
+        if (buf == NULL) continue;
+
+        /* Check ethertype at byte VNET_HDR_SIZE + ETH_TYPE_OFF = 24. */
+        uint16_t ethertype = (uint16_t)(((uint16_t)buf[VNET_HDR_SIZE + ETH_TYPE_OFF] << 8) |
+                                         (uint16_t)buf[VNET_HDR_SIZE + ETH_TYPE_OFF + 1]);
+        if (ethertype == 0) continue;
+
+        /* Frame found in slot i.  Copy frame (skip virtio_net_hdr). */
+        size_t copy_len = buf_max < (size_t)(VNET_RX_BUF_BYTES - VNET_HDR_SIZE)
+                          ? buf_max
+                          : (size_t)(VNET_RX_BUF_BYTES - VNET_HDR_SIZE);
+        /* Try to infer a more accurate frame length from the IP total-length
+         * field when ethertype == 0x0800 (IPv4) or use ARP fixed size. */
+        if (ethertype == 0x0806) {
+            /* ARP over Ethernet: 14 (eth) + 28 (arp) = 42 bytes. */
+            if (42 < copy_len) copy_len = 42;
+        } else if (ethertype == 0x0800) {
+            /* IPv4: read total_len from IP header at eth+14+2. */
+            uint16_t ip_tot = (uint16_t)(((uint16_t)buf[VNET_HDR_SIZE + 14 + 2] << 8) |
+                                          (uint16_t)buf[VNET_HDR_SIZE + 14 + 3]);
+            size_t ip_frame = 14 + (size_t)ip_tot;
+            if (ip_frame < copy_len) copy_len = ip_frame;
+        }
+
+        memcpy(out_buf, (const uint8_t *)buf + VNET_HDR_SIZE, copy_len);
+        *out_len = copy_len;
+
+        /* Zero the buffer so the next poll doesn't see stale data. */
+        memset((uint8_t *)buf, 0, VNET_RX_BUF_BYTES);
+
+        /* Re-publish the descriptor in the avail ring so QEMU can refill it.
+         * We update the avail ring index to tell the device one more buffer
+         * is available (slot i, descriptor index i). */
+        uint16_t *rx_avail = (uint16_t *)((uint8_t *)g_vn_rx_queue_vaddr +
+                                           VNET_QUEUE_SIZE * sizeof(vnet_desc_t));
+        /* Place descriptor index i into the next avail ring slot and bump idx.
+         * We track a separate avail publish counter to avoid clobbering the
+         * initial ring set up in β-2. */
+        static uint16_t g_rx_avail_publish = VNET_NUM_RX_BUFS;  /* β-2 published 4 */
+        rx_avail[2 + (g_rx_avail_publish & (VNET_QUEUE_SIZE - 1))] = (uint16_t)i;
+        __asm__ volatile("" ::: "memory");
+        rx_avail[1] = (uint16_t)(g_rx_avail_publish + 1);
+        g_rx_avail_publish++;
+
+        /* Kick RX queue to let QEMU know the buffer is available again. */
+        vn_out16(0x10, 0);
+
+        printf("[virtio-net] rx %zu bytes from buf[%d] · ethertype=0x%04x\n",
+               copy_len, i, (unsigned)ethertype);
+
+        g_next_rx_idx = (i + 1) % VNET_NUM_RX_BUFS;
+        return 0;
+    }
+    return -1;   /* no frame received */
+}

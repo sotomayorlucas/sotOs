@@ -1,0 +1,212 @@
+/*
+ * sotOs · sotNet-β-3 · minimal Ethernet/ARP/ICMP stack.
+ *
+ * Sits above virtio_net_tx / virtio_net_rx_poll (implemented in
+ * src/sotfs/storage_virtio_net.c) and provides:
+ *
+ *   sotnet_init(our_ip_be)   — record our IP + read hardware MAC.
+ *   sotnet_poll()            — drain one RX frame; handle ARP / ICMP.
+ *
+ * ARP handling: when we receive an ARP request whose target IP matches
+ * ours, we send an ARP reply so the QEMU host (10.0.2.2) can resolve
+ * our MAC.
+ *
+ * ICMP handling: when we receive an IPv4 ICMP echo request (type 8)
+ * targeted at our IP, we swap src/dst, recompute checksums, and send
+ * an echo reply (type 0).  ICMP payload is echoed verbatim.
+ *
+ * NOTE: QEMU user-mode networking does NOT send unsolicited ARPs to the
+ * guest at boot time.  The first ARP/ICMP packet will typically arrive
+ * only after the host sends a ping or tries to contact the guest.  As a
+ * result, the 200-iteration poll loop in orch_bootstrap_init will very
+ * likely see no frames — this is expected and not a bug.  Once QEMU
+ * user-mode sends a packet (e.g. a forwarded connection or the host
+ * pinging the guest), sotnet_poll will handle it.
+ */
+
+#include <sotnet/sotnet.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+
+/* Forward declarations for virtio-net layer (defined in storage_virtio_net.c). */
+extern int  virtio_net_tx(const uint8_t *frame, size_t len);
+extern int  virtio_net_rx_poll(uint8_t *out_buf, size_t buf_max, size_t *out_len);
+extern void virtio_net_get_mac(uint8_t out[6]);
+
+/* -------------------------------------------------------------------------
+ * Internal state
+ * -------------------------------------------------------------------------*/
+static uint32_t g_our_ip  = 0;       /* our IP in network byte order */
+static uint8_t  g_our_mac[6] = {0};  /* our Ethernet MAC */
+
+/* -------------------------------------------------------------------------
+ * Byte-swap helpers (no <arpa/inet.h> available in seL4 muslc env).
+ * -------------------------------------------------------------------------*/
+static inline uint16_t htons_(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
+static inline uint16_t ntohs_(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
+
+/* -------------------------------------------------------------------------
+ * Internet checksum (RFC 1071): ones-complement sum over 16-bit words.
+ * Used for both IPv4 header checksum and ICMP checksum.
+ * -------------------------------------------------------------------------*/
+static uint16_t inet_csum(const void *buf, size_t len)
+{
+    const uint16_t *p = (const uint16_t *)buf;
+    uint32_t sum = 0;
+    while (len > 1) {
+        sum += *p++;
+        len -= 2;
+    }
+    if (len) sum += *(const uint8_t *)p;
+    while (sum >> 16) sum = (sum & 0xFFFFu) + (sum >> 16);
+    return (uint16_t)(~sum);
+}
+
+/* =========================================================================
+ * Public API
+ * =========================================================================*/
+
+void sotnet_init(uint32_t our_ip_be)
+{
+    g_our_ip = our_ip_be;
+    virtio_net_get_mac(g_our_mac);
+    /* Print IP in host order for readability: 10.0.2.15 stored as 0x0F02000A.
+     * Each byte pair in little-endian 32-bit: byte 0 = LSB = 0x0A = 10, etc. */
+    uint8_t *ip = (uint8_t *)&our_ip_be;
+    printf("[sotnet] init · IP=%u.%u.%u.%u  MAC=%02x:%02x:%02x:%02x:%02x:%02x\n",
+           ip[0], ip[1], ip[2], ip[3],
+           g_our_mac[0], g_our_mac[1], g_our_mac[2],
+           g_our_mac[3], g_our_mac[4], g_our_mac[5]);
+}
+
+/* -------------------------------------------------------------------------
+ * handle_arp: respond to an ARP request for our IP.
+ * -------------------------------------------------------------------------*/
+static void handle_arp(const uint8_t *frame, size_t len)
+{
+    if (len < 14 + 28) return;
+
+    const struct eth_hdr *eth = (const struct eth_hdr *)frame;
+    const struct arp_pkt *arp = (const struct arp_pkt *)(frame + 14);
+
+    /* Only handle ARP requests (oper == 1). */
+    if (ntohs_(arp->oper) != 1) return;
+
+    /* Verify the request is for our IP. */
+    if (memcmp(arp->tpa, &g_our_ip, 4) != 0) return;
+
+    /* Build ARP reply in a stack buffer (14 eth + 28 arp = 42 bytes). */
+    static uint8_t reply[14 + 28];
+    memset(reply, 0, sizeof(reply));
+
+    struct eth_hdr *rep_eth = (struct eth_hdr *)reply;
+    struct arp_pkt *rep_arp = (struct arp_pkt *)(reply + 14);
+
+    /* Ethernet header: reply goes back to requester. */
+    memcpy(rep_eth->dst, eth->src, 6);
+    memcpy(rep_eth->src, g_our_mac, 6);
+    rep_eth->ethertype = htons_(0x0806);
+
+    /* ARP fields. */
+    rep_arp->htype = htons_(1);
+    rep_arp->ptype = htons_(0x0800);
+    rep_arp->hlen  = 6;
+    rep_arp->plen  = 4;
+    rep_arp->oper  = htons_(2);   /* reply */
+    memcpy(rep_arp->sha, g_our_mac, 6);
+    memcpy(rep_arp->spa, &g_our_ip, 4);
+    memcpy(rep_arp->tha, arp->sha, 6);
+    memcpy(rep_arp->tpa, arp->spa, 4);
+
+    printf("[sotnet] ARP request from %u.%u.%u.%u · sending ARP reply\n",
+           arp->spa[0], arp->spa[1], arp->spa[2], arp->spa[3]);
+    virtio_net_tx(reply, sizeof(reply));
+}
+
+/* -------------------------------------------------------------------------
+ * handle_icmp: respond to an ICMP echo request targeted at our IP.
+ * -------------------------------------------------------------------------*/
+static void handle_icmp(const uint8_t *frame, size_t len)
+{
+    if (len < 14 + 20 + 8) return;   /* eth + ip_hdr_min + icmp_hdr */
+
+    const struct eth_hdr  *eth  = (const struct eth_hdr *)frame;
+    const struct ipv4_hdr *ip   = (const struct ipv4_hdr *)(frame + 14);
+    uint8_t ihl = (ip->ihl_ver & 0x0Fu) * 4u;
+    if (ihl < 20 || len < 14 + ihl + 8) return;
+
+    /* Only handle ICMP (proto 1). */
+    if (ip->proto != 1) return;
+
+    /* Only handle packets addressed to us. */
+    if (ip->dst != g_our_ip) return;
+
+    const struct icmp_hdr *icmp = (const struct icmp_hdr *)(frame + 14 + ihl);
+
+    /* Only handle echo request (type 8, code 0). */
+    if (icmp->type != 8 || icmp->code != 0) return;
+
+    /* Total reply frame size equals incoming frame size. */
+    if (len > 1500) return;   /* sanity: virtio_net_tx won't accept > 1500 */
+
+    /* Build reply in a static buffer (avoids large stack alloc in seL4). */
+    static uint8_t reply[1514];
+    memcpy(reply, frame, len);
+
+    struct eth_hdr  *rep_eth  = (struct eth_hdr *)reply;
+    struct ipv4_hdr *rep_ip   = (struct ipv4_hdr *)(reply + 14);
+    struct icmp_hdr *rep_icmp = (struct icmp_hdr *)(reply + 14 + ihl);
+
+    /* Swap Ethernet addresses. */
+    uint8_t tmp_mac[6];
+    memcpy(tmp_mac, rep_eth->dst, 6);
+    memcpy(rep_eth->dst, rep_eth->src, 6);
+    memcpy(rep_eth->src, tmp_mac, 6);
+    /* Ensure reply comes from our MAC. */
+    memcpy(rep_eth->src, g_our_mac, 6);
+
+    /* Swap IP addresses. */
+    uint32_t tmp_ip   = rep_ip->src;
+    rep_ip->src       = rep_ip->dst;
+    rep_ip->dst       = tmp_ip;
+    rep_ip->ttl       = 64;
+    rep_ip->hdr_csum  = 0;
+    rep_ip->hdr_csum  = inet_csum(rep_ip, (size_t)ihl);
+
+    /* ICMP: set type = 0 (echo reply), recompute checksum. */
+    rep_icmp->type = 0;
+    rep_icmp->csum = 0;
+    size_t icmp_len = len - 14 - ihl;
+    rep_icmp->csum = inet_csum(rep_icmp, icmp_len);
+
+    printf("[sotnet] ICMP echo request from %u.%u.%u.%u seq=%u · sending reply\n",
+           ((uint8_t *)&ip->src)[0], ((uint8_t *)&ip->src)[1],
+           ((uint8_t *)&ip->src)[2], ((uint8_t *)&ip->src)[3],
+           ntohs_(icmp->seq));
+    virtio_net_tx(reply, len);
+}
+
+/* -------------------------------------------------------------------------
+ * sotnet_poll: drain one RX frame and dispatch it.
+ * -------------------------------------------------------------------------*/
+int sotnet_poll(void)
+{
+    static uint8_t rx_buf[1536];
+    size_t got = 0;
+
+    if (virtio_net_rx_poll(rx_buf, sizeof(rx_buf), &got) != 0) return -1;
+    if (got < 14) return -1;
+
+    const struct eth_hdr *eth = (const struct eth_hdr *)rx_buf;
+    uint16_t et = ntohs_(eth->ethertype);
+
+    if (et == 0x0806) {
+        handle_arp(rx_buf, got);
+    } else if (et == 0x0800) {
+        handle_icmp(rx_buf, got);
+    }
+    /* All other ethertypes are silently ignored. */
+    return 0;
+}

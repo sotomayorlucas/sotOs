@@ -236,13 +236,21 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     }
     {
         /* sotNet-β-1: discover virtio-net on PCI bus 0.
-         * sotNet-β-2: init virtqueues (RX + TX) when device is present. */
-        extern int virtio_net_probe(void);
-        extern int virtio_net_present(void);
-        extern int virtio_net_init_queues(void);
+         * sotNet-β-2: init virtqueues (RX + TX) when device is present.
+         * sotNet-β-3: initialise minimal IP stack + drain RX for 200 cycles. */
+        extern int  virtio_net_probe(void);
+        extern int  virtio_net_present(void);
+        extern int  virtio_net_init_queues(void);
         virtio_net_probe();
         if (virtio_net_present()) {
-            virtio_net_init_queues();
+            if (virtio_net_init_queues() == 0) {
+                /* IP = 10.0.2.15 in network byte order (little-endian storage
+                 * of 0x0A00020F): bytes [0A 00 02 0F] → 0x0F02000A. */
+                extern void sotnet_init(uint32_t our_ip_be);
+                extern int  sotnet_poll(void);
+                sotnet_init(0x0F02000A);
+                for (int _i = 0; _i < 200; ++_i) sotnet_poll();
+            }
         }
     }
 

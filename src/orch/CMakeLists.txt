@@ -15,7 +15,8 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
 
 add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
-    ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c)
+    ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
+    ${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c)
 # virtio-blk Phase 2b · compile the PCI discovery source at -Os alongside
 # the other sotfs storage files.  It needs seL4 syscall headers which orch
 # already has via target_link_libraries(... sel4 ...).
@@ -23,6 +24,9 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet-β-1 · virtio-net PCI discovery at -Os alongside virtio-blk.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
+    PROPERTIES COMPILE_FLAGS "-Os")
+# sotNet-β-3 · minimal ARP/ICMP stack.
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c
     PROPERTIES COMPILE_FLAGS "-Os")
 
 target_include_directories(sotOs-lucas-orch PRIVATE
