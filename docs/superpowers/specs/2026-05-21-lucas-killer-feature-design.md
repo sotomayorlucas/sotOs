@@ -461,7 +461,20 @@ No big-bang implementation, despite big-bang spec. Each milestone ships independ
 
 ### Cross-cutting workstreams (run alongside the L track)
 
-**sotFS** · graph-rewriting filesystem on DPO foundations.  See §12.6 for the architecture.  Sub-milestones **sotFS-α** through **sotFS-ζ** unblock L5 (deferred /home), L10 (file persistence for vim), L13 (wl_shm STO buffers), and the L7-Phase-B shadow-STO real-server work.  sotFS-α (in-memory graph + 5 core rewrites) is the immediate next foundational move.
+**sotFS** · graph-rewriting filesystem on DPO foundations.  See §12.6 for the architecture, §12.6.1 for Ollivier-Ricci curvature monitoring, §12.6.2 for the deception functor framing.  Sub-milestones **sotFS-α** through **sotFS-κ** unblock L5 (deferred /home), L10 (file persistence for vim), L13 (wl_shm STO buffers), and the L7-Phase-B shadow-STO real-server work · plus give the sentinel a geometric anomaly signal and a categorical foundation for proving asymmetric deception is undetectable from inside a sotBox.
+
+  - **sotFS-α** · in-memory graph + 5 core DPO rewrites + LUCAS VFS backend (mounted at /tmp).
+  - **sotFS-β** · STO integration · each rewrite = one STO transaction.
+  - **sotFS-γ** · write-ahead commit log · persistence across reboot.
+  - **sotFS-δ** · Isabelle/HOL · DPO parallel-independence ⟺ STO commit safety.
+  - **sotFS-ε** · Mirror Phantom branching (Tier 2 forks the graph).
+  - **sotFS-ζ** · Honey-planting API as DPO rewrite (sentinel inserts atomically).
+  - **sotFS-η** · Incremental Ollivier-Ricci curvature monitor over the live sotFS graph; mean κ + most-negative edges exposed via sotShell `sotinfo`.
+  - **sotFS-θ** · Rule-based sentinel detector consuming the curvature stream · ransomware / lateral-movement / exfil rule pack.
+  - **sotFS-ι** · Deception functor (F_0 / F_1 / F_2) as the runtime mechanism; tier transitions become natural transformations between functors.
+  - **sotFS-κ** · Isabelle mechanisation of the soundness theorem: no Linux-ABI observer can distinguish F_sotbox from F_0.
+
+  sotFS-α (in-memory graph + 5 core rewrites) is the immediate next foundational move.
 
 **Allocman dynamic pool** · orchestrator's metadata pool is a 256 KiB static BSS array; bumping it bloats the binary so root can't load it.  The future fix is a shared-memory pool seeded by root before orch boots (avoids BSS entirely).  Investigation logged in `src/orch/bootstrap.c` (commit a3d63a1).  Blocks: single-boot L1-L8 demo currently truncates after 2-3 sotBox spawns.
 
@@ -613,6 +626,119 @@ Now, with L1-L8 minimal-viable in the bank, sotFS is the right next foundational
 4. **Persistent identity of nodes** across reboot · do we use generation counters (inode-style) or content-addressed hashes (CAS-style)?
 
 These resolve during sotFS-α/β.
+
+### 12.6.1 Ollivier-Ricci curvature monitoring · geometric anomaly detection
+
+DPO gives us *structural* concurrency safety; **Ollivier-Ricci curvature** gives us *geometric* anomaly detection on top. The same graph that the FS rewrites operate on has a metric structure; its discrete Ricci curvature is a real-valued signal the sentinel can stream and threshold.
+
+#### Mathematical foundation
+
+For an undirected (or symmetrized) graph G = (V, E) with a uniform measure on each vertex's neighborhood:
+
+- Let `μ_x` be the uniform probability measure over the 1-neighborhood N(x) ∪ {x} (or weighted by an idleness parameter `α ∈ [0, 1]`: `μ_x^α = α·δ_x + (1-α) · uniform(N(x))`).
+- Let `d(x, y)` be the shortest-path distance in G.
+- Let `W₁(μ_x, μ_y)` be the Wasserstein-1 (earth-mover) distance between the two measures · `W₁(μ_x, μ_y) = inf_π Σ_{u,v} π(u, v) · d(u, v)` over couplings π with marginals μ_x and μ_y.
+
+**Ollivier-Ricci curvature on edge xy** is:
+```
+κ(x, y) = 1 - W₁(μ_x, μ_y) / d(x, y)
+```
+
+- **κ > 0** · positive curvature · the neighborhoods of x and y overlap strongly; xy lives in a tight cluster.
+- **κ ≈ 0** · zero curvature · tree-like / Euclidean structure.
+- **κ < 0** · negative curvature · xy is a bridge between sparsely-connected regions; removing it would disconnect/weaken connectivity badly.
+
+#### Why malware leaves curvature signatures
+
+Filesystem graphs from "normal" usage have a stable curvature spectrum: project directories are positively-curved clusters, the path from `/` to `/home/user/project` is a near-zero-curvature backbone, and the only strongly-negative edges are between unrelated subtrees (e.g. `/etc` ↔ `/home`).
+
+Adversarial activity perturbs the spectrum in characteristic ways:
+
+- **Ransomware**: massive O(N) creation of new file nodes parallel to existing ones (e.g. `foo.txt → foo.txt.enc`), each creating a bridge edge from the original cluster to a degenerate new singleton. The mean curvature plunges. Detection: a falling-edge alarm on `mean(κ)` over a 1-second window.
+- **Lateral movement / persistence**: a new edge from a previously-isolated subtree (say, a fresh systemd unit referencing `/tmp/payload`) lands as a sharply-negative edge between subgraphs that had no prior connection. Detection: a single new edge with `κ` below a threshold (say `−0.6`) triggers an alert.
+- **Living-off-the-land**: writes to existing-but-rare paths (e.g. `/etc/rc.local`, `/etc/cron.daily/*`) don't change graph topology much but can be picked up via co-curvature of the affected node with attacker-controlled subtrees.
+- **Exfil staging**: a flurry of node creation in `/tmp` clusters around a sentinel-monitored region; positive-curvature spike followed by an outbound socket op.
+
+#### Architecture
+
+`sotos-ric-monitor`: a tiny native process (or a thread within the orchestrator) that:
+
+1. Maintains a running incremental Ricci computation. After every committed DPO rewrite, recompute κ only on the edges in the local neighborhood of the changed nodes (typically O(degree²) per rewrite, often very small).
+2. Emits a stream of `(timestamp, sotbox_pid, edge, κ_old, κ_new)` events on a notification channel.
+3. Subscribes the sentinel to that channel; the sentinel evaluates rules (thresholds, derivatives, EMA) against the stream and may signal tier promotion.
+
+Approximate algorithms (e.g. Cohen-Steiner-style sketches, or the *sectional* Ricci-curvature approximation by Lin-Lu-Yau) keep per-rewrite cost low enough for online use. The Forman-Ricci variant (computationally O(1) per edge, less geometrically faithful) is the fast-path fallback.
+
+#### sotFS sub-milestones for curvature
+
+| ID | Scope |
+|----|-------|
+| **sotFS-η** | Incremental Ollivier-Ricci computation over the live sotFS graph; sotShell `sotinfo` shows mean κ and most-negative edges. |
+| **sotFS-θ** | Rule-based sentinel detector consuming the curvature stream · ransomware/lateral-movement/exfil detectors as the first rule pack. Demo: a synthetic ransomware fixture (mass file-rename) auto-promotes itself to Tier 1 because mean κ drops below threshold. |
+
+This is the answer to spec §13 question 5 ("Sentinel detection policy"): the v1 sentinel is a **curvature-thresholding** detector. Rule-based on a *geometric* signal, not just syscall sequences.
+
+### 12.6.2 Deception functor · categorical framing of Tier 0/1/2
+
+The Tier 0/1/2 model in §1, §4, and §11 was specified operationally ("Tier 1 returns synthetic success", "Tier 2 swaps the cap"). DPO + functors give us a single mathematical object that *defines* what deception is.
+
+#### Definition
+
+Let **Graph** be the category whose objects are sotFS graph states and whose morphisms are DPO rewrite spans `L ←ℓ K →r R` together with a match `m: L → G`. Composition of morphisms is sequential rewrite application.
+
+A **deception functor** is a functor `F: Graph → Graph` (an endofunctor of the rewrite category) that:
+
+- Sends each graph G to a graph F(G) (the *presented* graph — what the Linux ABI sees).
+- Sends each rewrite r to a rewrite F(r) (how the deception interprets the Linux operation).
+- Preserves identity: `F(id_G) = id_{F(G)}`.
+- Preserves composition: `F(r2 ∘ r1) = F(r2) ∘ F(r1)`.
+
+The orchestrator holds a per-sotBox functor `F_sotbox`. A syscall that should produce a rewrite `r` instead has `F_sotbox(r)` applied to `F_sotbox(G_real)`. The sotBox observes the result of `F_sotbox(r)` on `F_sotbox(G_real)`; this is what it sees as "the world".
+
+#### The three tiers as functors
+
+**Tier 0 · Pass-through functor** `F_0 = Id_Graph`:
+- `F_0(G) = G`, `F_0(r) = r`. Identity functor. No deception, no overhead.
+
+**Tier 1 · Ghost functor** `F_1`:
+- On objects: `F_1(G) = G` (the binary keeps seeing the real graph for reads).
+- On morphisms: `F_1(r)` is `Id_G` for *mutation* rewrites (create, write, unlink) — the rewrite is silenced. For *read-only* rewrites (open, stat, getdents) `F_1(r) = r`.
+- Functoriality preserved trivially because consecutive mutations all map to identity, and reads compose unchanged.
+- This is exactly the "writes silently rolled back" semantics of the Ghost Mode L6 milestone, given a category-theoretic identity.
+
+**Tier 2 · Shadow functor** `F_2`:
+- On objects: `F_2(G) = G_shadow`, where `G_shadow` is the honey-content sister graph (e.g. fake `/etc/passwd` with `admin/backer/ops` users).
+- On morphisms: `F_2(r) = r'`, where `r'` is the rewrite `r` *translated to operate on G_shadow* via a natural isomorphism between the corresponding subgraphs.
+- The binary sees a fully-functional alternate filesystem; writes commit to G_shadow; reads return G_shadow content; G_real is never touched.
+
+#### Tier transitions as natural transformations
+
+A natural transformation `η: F_0 → F_1` is a family of graph morphisms `η_G: F_0(G) → F_1(G)` (one per state G) compatible with rewrites. For our tiers:
+
+- **`η^{0→1}_G = id_G`**: the underlying graph stays the same; only the *interpretation* of rewrites changes. Promotion is instantaneous and cheap.
+- **`η^{0→2}_G : G → G_shadow`**: this is the **cap swap**. Atomically remap the sotBox from real to shadow STO. The morphism is *not* identity at the graph level; it's the inclusion of `G` into the union and the projection onto `G_shadow`. The atomic-cap-swap implementation in L7 is **exactly the implementation of this natural transformation**.
+- **`η^{1→2}, η^{2→1}, η^{1→0}, η^{2→0}`**: demotion paths. Currently undefined (forensics policy: Tier 2 is terminal). L4+ may add controlled demotion under operator approval.
+
+#### Why this matters
+
+1. **Soundness theorem** (provable in Isabelle): for any trace T of rewrites executable in `(G_real, F_0)`, the trace `F(T)` is executable in `(F(G_real), F)` and produces observably-equivalent results via the Linux ABI. I.e., **the deception cannot be detected from inside the sotBox**.
+2. **Compositionality**: tier transitions COMPOSE (η ∘ η) by functor composition. Multi-step promotion (0→1→2) is well-defined.
+3. **Concurrency**: deception functors commute with parallel-independent rewrites (a direct corollary of functoriality + DPO parallel-independence). The sentinel can change `F_sotbox` for one sotBox *without affecting concurrent rewrites by other sotBoxes*.
+4. **Verification surface**: the OCC / TLA+ specs of STO commit safety lift directly: every theorem about commits in **Graph** projects to a theorem about commits in `F(`Graph`)`. We get *deception-aware* OCC for free.
+5. **Honey planting** (L8) is **a natural transformation `η_plant: F_2 → F_2'`** modifying the shadow functor's image to include sentinel-planted content. Atomic at the natural-transformation level; concurrent rewrites continue against the prior F_2 until the transformation is applied.
+
+This is the formal definition of "asymmetric deception" the spec promised in §4. The asymmetry property restated:
+
+> No Linux-ABI observer on a `sotbox` can distinguish the active deception functor `F_sotbox` from the identity functor `F_0`. The sotShell, operating in **Graph** directly (not through any `F`), can.
+
+#### sotFS sub-milestones for the functor
+
+| ID | Scope |
+|----|-------|
+| **sotFS-ι** | Implement F as a runtime-selectable interpreter inside sotbox_init · current `lucas_state_t.tier` field becomes `F_sotbox` pointer to one of the three functor implementations. The L6 ghost-write check becomes "this rewrite has identity image under F_1". |
+| **sotFS-κ** | Mechanise the soundness theorem in Isabelle for the F_0/F_1 pair (the F_2 case follows once shadow graphs are formalised). Lemma: any sequence of read-only rewrites observable from inside is invariant under F_1. |
+
+This is also the answer to spec §13 question 1 ("Profile system source of truth"): the **profile** (Alpine / Ubuntu / honey) is the **F applied at sotbox_init time**. Identity-profile selection and tier-functor selection unify into a single mechanism: pick F.
 
 ## 13. Open questions
 
