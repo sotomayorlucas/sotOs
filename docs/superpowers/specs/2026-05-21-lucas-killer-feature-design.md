@@ -443,13 +443,21 @@ No big-bang implementation, despite big-bang spec. Each milestone ships independ
 | **L6** ✓ (minimal viable) | Tier 1 Ghost Mode (write rollback) · initial_tier in spawn msg · sentinel process + stream events deferred to L6-Phase-B | busybox in Tier 1 calls write but nothing reaches serial · operator sees `[ghost] ... SILENT` log (achieved 2026-05-22) |
 | **L7** ✓ (minimal viable) | Tier 2 Mirror Phantom · honey content overlay (passwd/shadow/hostname/os-release) · actual shadow STO process + atomic cap swap deferred | Tier 2 sotBox `cat /etc/passwd` shows honey users (admin/backer/ops) · real /etc/passwd never exposed (achieved 2026-05-22) |
 | **L8** ✓ (minimal viable) | honey-access tracking per Tier 2 sotBox · runtime planting API + per-file content swap deferred | Tier 2 sotBox read of /etc/passwd logs `[honey] pid=N read · count=K` (achieved 2026-05-22) |
-| **L9** | native sotOs Wayland compositor + UNIX-socket emulation in LUCAS | `wl_display_connect("/run/user/1000/wayland-0")` succeeds from a sotBox |
-| **L10** | shared-memory translation (`wl_shm` → STO buffer) | `weston-simple-shm` (or similar Linux Wayland client) draws one frame to the framebuffer |
-| **L11** | Shadow Wayland compositor + screen-deception API (STAR Tier 2 graphical) | A screenshot-stealing trojan exfiltrates a sentinel-planted fake desktop |
+| **L9** | true concurrency · multi-threaded orch fault loop, multi-CPU scheduling, >1 sotBox simultaneously executing | 4 sotBoxes running simultaneously, sotinfo lists them all |
+| **L10** | interactive terminal · PTY layer + termios + SIGWINCH + line discipline | `busybox nano /tmp/notes.txt` opens, edits, saves, exits cleanly |
+| **L11** | Python on LUCAS · sockets (AF_UNIX initial) + threading (clone CLONE_VM) + futex + getrandom | `python3 -c 'print(2+2)'` → `4` |
+| **L12** | native sotOs Wayland compositor + UNIX-socket emulation in LUCAS | `wl_display_connect("/run/user/1000/wayland-0")` succeeds from a sotBox |
+| **L13** | shared-memory translation (`wl_shm` → STO buffer) | `weston-simple-shm` draws one frame to the framebuffer |
+| **L14** | Shadow Wayland compositor + screen-deception API (STAR Tier 2 graphical) | screenshot-stealing trojan exfiltrates a fake desktop |
+| **L15** | **sotBoot** · TPM measured boot · chain of trust tied to caps | TPM PCR extension on boot, sotShell `sotinfo` shows attested kernel hash |
+| **L16** | **Wine on LUCAS** · running Windows binaries via Linux Wine on sotOs | static-Windows hello.exe runs under Wine inside a sotBox |
 
-**L1-L5 = "sotOs runs Linux"**. Adoptable for sandboxing.
-**L1-L8 = killer feature complete**. Adoptable for defensive ops.
-**L9-L11 = "sotBox Gráfico"**. Adoptable for graphical-malware analysis and visual-deception ops (post-L8 vision).
+**L1-L5 = "sotOs runs Linux"** (sandboxing).
+**L1-L8 = killer feature complete** (defensive ops).
+**L9-L11 = "sotOs runs real Linux apps"** (Python, vim, concurrent workloads).
+**L12-L14 = "sotBox Gráfico"** (Wayland + graphical deception).
+**L15 = "sotBoot"** (trustworthy chain of custody).
+**L16 = "Wine on sotOs"** (Windows malware analysis on a verified kernel).
 
 Each milestone is its own spec + plan (this document is the architecture-level; per-milestone docs refine operational details).
 
