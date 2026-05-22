@@ -153,7 +153,7 @@ int main(void)
             }
         }
 
-        /* Demo #1 · L3b · sh pipeline. */
+        /* Demo #1 · L3b · sh pipeline (Alpine profile). */
         {
             static orch_spawn_msg_t spawn_msg;
             memset(&spawn_msg, 0, sizeof(spawn_msg));
@@ -163,7 +163,8 @@ int main(void)
             const int   sh_argc   = 4;
 
             strncpy(spawn_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
-            spawn_msg.argc = (uint32_t)sh_argc;
+            spawn_msg.argc    = (uint32_t)sh_argc;
+            spawn_msg.profile = 0;  /* ALPINE */
 
             size_t pool_off = 0;
             for (int i = 0; i < sh_argc; ++i) {
@@ -179,10 +180,10 @@ int main(void)
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] L3b demo (sh pipeline) completed\n");
+            printf("[root] L3b demo (sh pipeline · Alpine) completed\n");
         }
 
-        /* Demo #2 · L3c · cat /proc/self/maps. */
+        /* Demo #2 · L3c · cat /proc/self/maps (Alpine profile). */
         {
             static orch_spawn_msg_t spawn_msg2;
             memset(&spawn_msg2, 0, sizeof(spawn_msg2));
@@ -192,7 +193,8 @@ int main(void)
             const int   maps_argc   = 3;
 
             strncpy(spawn_msg2.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
-            spawn_msg2.argc = (uint32_t)maps_argc;
+            spawn_msg2.argc    = (uint32_t)maps_argc;
+            spawn_msg2.profile = 0;  /* ALPINE */
 
             size_t pool_off = 0;
             for (int i = 0; i < maps_argc; ++i) {
@@ -208,7 +210,37 @@ int main(void)
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] L3c demo (cat /proc/self/maps) completed\n");
+            printf("[root] L3c demo (cat /proc/self/maps · Alpine) completed\n");
+        }
+
+        /* Demo #3 · L5 · cat /etc/os-release with Ubuntu profile. */
+        {
+            static orch_spawn_msg_t spawn_msg3;
+            memset(&spawn_msg3, 0, sizeof(spawn_msg3));
+
+            const char *binname     = "busybox-static.bin";
+            const char *osrel_argv[] = { "busybox", "cat", "/etc/os-release" };
+            const int   osrel_argc   = 3;
+
+            strncpy(spawn_msg3.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
+            spawn_msg3.argc    = (uint32_t)osrel_argc;
+            spawn_msg3.profile = 1;  /* UBUNTU */
+
+            size_t pool_off = 0;
+            for (int i = 0; i < osrel_argc; ++i) {
+                size_t l = strlen(osrel_argv[i]) + 1;
+                if (pool_off + l >= ORCH_SPAWN_ARGV_BYTES) break;
+                memcpy(spawn_msg3.argv_pool + pool_off, osrel_argv[i], l);
+                pool_off += l;
+            }
+
+            size_t nwords = sizeof(spawn_msg3) / sizeof(seL4_Word);
+            seL4_Word *src = (seL4_Word *)&spawn_msg3;
+            for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+
+            seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
+            seL4_Call(orch_ep, info);
+            printf("[root] L5 demo (cat /etc/os-release · Ubuntu) completed\n");
         }
     }
 

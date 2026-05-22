@@ -30,6 +30,8 @@ extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
 extern int orch_spawn_native(const char *binname, const void *elf_bytes,
                                unsigned long elf_size, seL4_CPtr listen_ep,
                                seL4_CPtr *out_shell_ep);
+/* L5: profile selector in the static VFS backend (typed per vfs.h). */
+#include <lucas/vfs.h>
 
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];
@@ -138,9 +140,15 @@ int main(int argc, char *argv[]) {
                     seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
                     break;
                 }
-                printf("[orch] SPAWN '%s' · %lu bytes · argc=%u argv[0]=%s\n",
+                printf("[orch] SPAWN '%s' · %lu bytes · argc=%u argv[0]=%s profile=%u\n",
                        msg.binname, elf_size, msg.argc,
-                       spawn_argv[0] ? spawn_argv[0] : "(null)");
+                       spawn_argv[0] ? spawn_argv[0] : "(null)",
+                       (unsigned)msg.profile);
+
+                /* L5: apply profile BEFORE sotbox_init so the VFS reflects
+                 * the correct identity from the very first syscall.
+                 * NOTE: global switch · all concurrent sotBoxes share a profile. */
+                vfs_set_profile((int)msg.profile);
 
                 int rc = sotbox_init(elf_bytes, elf_size, spawn_argv);
                 printf("[orch] SPAWN '%s' sotbox_init rc=%d\n", msg.binname, rc);

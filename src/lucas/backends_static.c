@@ -2,9 +2,12 @@
  * sotOs · LUCAS L2 · static VFS backend.
  *
  * Hardcoded content for /etc/passwd, /etc/hostname, /etc/os-release,
- * /etc/group, /proc/version, etc. Identity is Alpine-coherent for L2
- * (the userland we ship in L2 is Alpine busybox). The profile system
- * (L5) will let us switch to Ubuntu/Debian later.
+ * /etc/group, /proc/version, etc.
+ *
+ * L5: profile system.  g_profile selects between Alpine 3.18 (default)
+ * and Ubuntu 22.04 identity.  vfs_set_profile() switches the active
+ * entries table globally.  Per-sotBox profiles would require threading
+ * the profile pointer through every backend op (deferred to L5-T2+).
  */
 
 #include <lucas/vfs.h>
@@ -79,7 +82,10 @@ static const char etc_shells[]         = "/bin/sh\n/bin/ash\n";
  * (resolve_path maps them all to busybox-static.bin). */
 static const char bin_busybox_stub[] = "";
 
-static const static_entry_t entries[] = {
+/* =========================================================================
+ * Alpine entries (L2 default · renamed from entries[] for L5).
+ * ========================================================================= */
+static const static_entry_t alpine_entries[] = {
     /* Directories first · listed for getdents on their parents. */
     ENTRY("/etc",                "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/proc",               "",                 LX_S_IFDIR | 0555, LX_DT_DIR),
@@ -116,7 +122,119 @@ static const static_entry_t entries[] = {
     ENTRY("/proc/cpuinfo",       proc_cpuinfo,       LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/meminfo",       proc_meminfo,       LX_S_IFREG | 0444, LX_DT_REG),
 };
-#define ENTRIES_COUNT (sizeof(entries) / sizeof(entries[0]))
+#define ALPINE_ENTRIES_COUNT (sizeof(alpine_entries) / sizeof(alpine_entries[0]))
+
+/* =========================================================================
+ * Ubuntu 22.04.3 LTS content strings.
+ * ========================================================================= */
+static const char ubuntu_passwd[] =
+    "root:x:0:0:root:/root:/bin/bash\n"
+    "lucas:x:1000:1000:Lucas,,,:/home/lucas:/bin/bash\n";
+
+static const char ubuntu_hostname[] = "ubuntu-host\n";
+
+static const char ubuntu_group[] =
+    "root:x:0:\n"
+    "sudo:x:27:lucas\n"
+    "users:x:100:lucas\n";
+
+static const char ubuntu_os_release[] =
+    "PRETTY_NAME=\"Ubuntu 22.04.3 LTS\"\n"
+    "NAME=\"Ubuntu\"\n"
+    "VERSION_ID=\"22.04\"\n"
+    "VERSION=\"22.04.3 LTS (Jammy Jellyfish)\"\n"
+    "VERSION_CODENAME=jammy\n"
+    "ID=ubuntu\n"
+    "ID_LIKE=debian\n"
+    "HOME_URL=\"https://www.ubuntu.com/\"\n"
+    "SUPPORT_URL=\"https://help.ubuntu.com/\"\n"
+    "BUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\n";
+
+static const char ubuntu_resolv_conf[] =
+    "# Ubuntu /etc/resolv.conf · managed by systemd-resolved\n"
+    "nameserver 127.0.0.53\n"
+    "options edns0 trust-ad\n"
+    "search .\n";
+
+static const char ubuntu_shells[] =
+    "# /etc/shells: valid login shells\n"
+    "/bin/sh\n/bin/bash\n/bin/rbash\n/bin/dash\n";
+
+static const char ubuntu_lsb_release[] =
+    "DISTRIB_ID=Ubuntu\n"
+    "DISTRIB_RELEASE=22.04\n"
+    "DISTRIB_CODENAME=jammy\n"
+    "DISTRIB_DESCRIPTION=\"Ubuntu 22.04.3 LTS\"\n";
+
+/* Ubuntu /proc strings (kernel identity is distro-agnostic; reuse same values). */
+static const char ubuntu_proc_version[] =
+    "Linux version 6.1.0 (root@build) (gcc) "
+    "#1 SMP PREEMPT_DYNAMIC Wed May 21 2026\n";
+
+static const char ubuntu_proc_cpuinfo[] =
+    "processor\t: 0\n"
+    "vendor_id\t: GenuineIntel\n"
+    "model name\t: Intel Xeon\n"
+    "cpu cores\t: 1\n"
+    "\n";
+
+static const char ubuntu_proc_meminfo[] =
+    "MemTotal:        2097152 kB\n"
+    "MemFree:         1572864 kB\n";
+
+/* =========================================================================
+ * Ubuntu entries table (L5 · LUCAS_PROFILE_UBUNTU).
+ * ========================================================================= */
+static const static_entry_t ubuntu_entries[] = {
+    ENTRY("/etc",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/proc",               "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/bin",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sbin",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home/lucas",         "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/passwd",         ubuntu_passwd,         LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/group",          ubuntu_group,          LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/hostname",       ubuntu_hostname,       LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/os-release",     ubuntu_os_release,     LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/lsb-release",    ubuntu_lsb_release,    LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/resolv.conf",    ubuntu_resolv_conf,    LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/shells",         ubuntu_shells,         LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/proc/version",       ubuntu_proc_version,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/cpuinfo",       ubuntu_proc_cpuinfo,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/meminfo",       ubuntu_proc_meminfo,   LX_S_IFREG | 0444, LX_DT_REG),
+};
+#define UBUNTU_ENTRIES_COUNT (sizeof(ubuntu_entries) / sizeof(ubuntu_entries[0]))
+
+/* =========================================================================
+ * L5 profile selector · global · single-profile-at-a-time.
+ * vfs_set_profile() is called by orch before sotbox_init so the VFS
+ * reflects the correct identity from the very first syscall.
+ * Limitation: all concurrent sotBoxes share the same profile.
+ * Per-sotBox profiles would need the profile threaded through every
+ * backend op (deferred to L5-T2+).
+ * ========================================================================= */
+/* lucas_profile_t is declared in <lucas/vfs.h> (already included above). */
+static lucas_profile_t        g_profile       = LUCAS_PROFILE_ALPINE;
+static const static_entry_t  *active_entries  = NULL;
+static size_t                  active_count    = 0;
+
+void vfs_set_profile(lucas_profile_t p) {
+    g_profile = p;
+    if (p == LUCAS_PROFILE_UBUNTU) {
+        active_entries = ubuntu_entries;
+        active_count   = UBUNTU_ENTRIES_COUNT;
+        printf("[vfs] profile = UBUNTU\n");
+    } else {
+        active_entries = alpine_entries;
+        active_count   = ALPINE_ENTRIES_COUNT;
+        printf("[vfs] profile = ALPINE\n");
+    }
+}
+
+/* Ensure the active table is initialised before any lookup. */
+static void ensure_init(void) {
+    if (active_entries == NULL) vfs_set_profile(LUCAS_PROFILE_ALPINE);
+}
 
 /* Open handle: pointer to the matched entry · cursor lives in fds[fd].cursor. */
 typedef struct {
@@ -129,8 +247,9 @@ typedef struct {
 static static_handle_t handle_pool[LUCAS_STATIC_MAX_OPEN];
 
 static const static_entry_t *find_entry(const char *path) {
-    for (size_t i = 0; i < ENTRIES_COUNT; ++i) {
-        if (strcmp(entries[i].path, path) == 0) return &entries[i];
+    ensure_init();
+    for (size_t i = 0; i < active_count; ++i) {
+        if (strcmp(active_entries[i].path, path) == 0) return &active_entries[i];
     }
     return NULL;
 }
@@ -208,7 +327,7 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
     out->st_uid     = 0;
     out->st_gid     = 0;
     out->st_dev     = 1;
-    out->st_ino     = (uint64_t)(e - entries) + 1;
+    out->st_ino     = (uint64_t)(e - active_entries) + 1;
     return 0;
 }
 
@@ -229,8 +348,9 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
     uint8_t *out = dirp;
     size_t written = 0;
 
-    while (h->next_child_idx < ENTRIES_COUNT) {
-        const static_entry_t *child = &entries[h->next_child_idx];
+    ensure_init();
+    while (h->next_child_idx < active_count) {
+        const static_entry_t *child = &active_entries[h->next_child_idx];
         if (!is_direct_child_of(h->entry->path, child->path)) {
             ++h->next_child_idx;
             continue;
@@ -240,7 +360,7 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
         size_t reclen = (offsetof(struct lx_dirent64, d_name) + name_len + 7) & ~7UL;
         if (written + reclen > count) break;
         struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
-        de->d_ino    = (uint64_t)(child - entries) + 1;
+        de->d_ino    = (uint64_t)(child - active_entries) + 1;
         de->d_off    = (int64_t)(h->next_child_idx + 1);
         de->d_reclen = (uint16_t)reclen;
         de->d_type   = child->dirent_type;

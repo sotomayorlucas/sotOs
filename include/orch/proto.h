@@ -60,10 +60,11 @@ typedef struct orch_bootstrap_info {
  * Layout:
  *   binname[64]        — null-padded CPIO filename of the ELF to spawn
  *   argc (uint32_t)    — number of argv strings (not including NULL terminator)
- *   pad0 (uint32_t)    — padding for alignment
+ *   profile (uint32_t) — lucas_profile_t: 0=ALPINE (default) 1=UBUNTU
  *   argv_pool[384]     — sequential null-terminated argv strings
  *
  * Total = 64 + 8 + 384 = 456 bytes = 57 seL4 words (fits in 120 MR limit).
+ * profile reuses the former pad0 slot so the struct size is unchanged.
  */
 #define ORCH_SPAWN_BINNAME_BYTES  64
 #define ORCH_SPAWN_ARGV_BYTES     384   /* 48 words · room for several argv strings */
@@ -71,8 +72,8 @@ typedef struct orch_bootstrap_info {
 typedef struct orch_spawn_msg {
     char     binname[ORCH_SPAWN_BINNAME_BYTES];
     uint32_t argc;
-    uint32_t pad0;
+    uint32_t profile;  /* lucas_profile_t · 0=ALPINE 1=UBUNTU */
     char     argv_pool[ORCH_SPAWN_ARGV_BYTES];  /* sequential null-terminated strings */
-} orch_spawn_msg_t;  /* total = 64 + 8 + 384 = 456 bytes = 57 words */
+} orch_spawn_msg_t;  /* total = 64 + 8 + 384 = 456 bytes = 57 words (unchanged) */
 
 #endif

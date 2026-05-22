@@ -122,4 +122,19 @@ const vfs_mount_t *vfs_resolve(struct lucas_state *st,
  * Called from lucas_run_l1 right after client_setup. */
 void vfs_install_defaults(struct lucas_state *st);
 
+/* L5 profile system: selects the active static VFS entries table.
+ * Must be called before vfs_install_defaults (i.e. before sotbox_init)
+ * for the profile to take effect from the first syscall.
+ *
+ * NOTE: this is a GLOBAL switch.  All concurrent sotBoxes share the same
+ * profile.  Per-sotBox profiles require threading the profile through every
+ * backend op and are deferred to L5-T2+.
+ */
+typedef enum {
+    LUCAS_PROFILE_ALPINE = 0,
+    LUCAS_PROFILE_UBUNTU = 1,
+} lucas_profile_t;
+
+void vfs_set_profile(lucas_profile_t profile);
+
 #endif /* SOTOS_LUCAS_VFS_H */
