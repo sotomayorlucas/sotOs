@@ -72,6 +72,8 @@ declare -a CHECKS=(
   "sotFS-ζ·plant:AKIA1234567890DEADBEEF"
   # sotFS-ε·mirror: Tier 2 write silenced by Mirror Phantom branching
   "sotFS-ε·mirror:\\[mirror\\] pid=. tier=2 · sotfs"
+  # sotFS-ι·functor: deception functor transition log line (sentinel probe fires F_0→F_1)
+  "sotFS-ι·functor:\\[functor\\] pid=. transition .* → F_"
 )
 
 pass=0

@@ -10,6 +10,7 @@
  * with a notification send.
  */
 #include <lucas/sentinel.h>
+#include <lucas/functor.h>
 #include "state.h"
 #include <stdio.h>
 
@@ -26,6 +27,6 @@ void sentinel_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
         st->sentinel_triggers++;
         printf("[sentinel] pid=%d · trigger=write_count(%u) > %u · promoting Tier 0 → 1\n",
                st->fake_pid, st->write_count, SENTINEL_WRITE_THRESHOLD);
-        st->tier = 1;
+        lucas_set_tier(st, 1);
     }
 }

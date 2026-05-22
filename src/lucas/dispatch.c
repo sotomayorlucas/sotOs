@@ -3,6 +3,7 @@
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
 #include <lucas/pledge.h>
+#include <lucas/functor.h>
 #include <stdio.h>
 
 /* Forward declarations · defined in handlers_*.c (Tasks 13-19). */
@@ -113,7 +114,7 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                    (unsigned long long)cat,
                    (unsigned long long)st->pledge,
                    (unsigned int)st->pledge_violations);
-            st->tier = 1;
+            lucas_set_tier(st, 1);
             return 0;   /* synthetic success */
         }
     }

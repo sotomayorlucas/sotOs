@@ -20,6 +20,7 @@
 #include <orch/proto.h>
 #include <orch/sotbox.h>
 #include <cpio/cpio.h>
+#include <lucas/functor.h>
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
@@ -314,7 +315,7 @@ int main(int argc, char *argv[]) {
                                 } else {
                                     printf("[orch] PROMOTE pid=%d tier %d -> %d\n",
                                            pmsg.pid, st->tier, pmsg.tier);
-                                    st->tier = pmsg.tier;
+                                    lucas_set_tier(st, pmsg.tier);
                                     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                                 }
                             }

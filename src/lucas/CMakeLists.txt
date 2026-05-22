@@ -1,4 +1,5 @@
 add_library(sotOs-lucas STATIC
+    functor.c
     lucas_l1.c
     elf_loader.c
     elf_segments.c

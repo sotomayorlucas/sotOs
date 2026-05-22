@@ -34,6 +34,7 @@
 #include <orch/sotbox.h>
 #include <orch/proto.h>
 #include <lucas/pledge.h>
+#include <lucas/functor.h>
 #include <stdio.h>
 #include <string.h>
 #include <sel4/sel4.h>
@@ -416,6 +417,7 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     st->vka           = orch_vka();
     st->parent_vspace = &g_parent_vspace;
     st->tier          = initial_tier;       /* L6: Tier 1 = Ghost Mode */
+    st->functor       = lucas_functor_for_tier(initial_tier); /* sotFS-ι: silent init */
     st->ghost_rollback_count = 0;
     /* obsd-δ: propagate pledge from spawn message; 0 means use default PLEDGE_ALL. */
     st->pledge = (pledge_mask == 0) ? PLEDGE_ALL : pledge_mask;
