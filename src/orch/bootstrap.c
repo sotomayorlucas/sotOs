@@ -235,9 +235,15 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         }
     }
     {
-        /* sotNet-β-1: discover virtio-net on PCI bus 0. */
+        /* sotNet-β-1: discover virtio-net on PCI bus 0.
+         * sotNet-β-2: init virtqueues (RX + TX) when device is present. */
         extern int virtio_net_probe(void);
+        extern int virtio_net_present(void);
+        extern int virtio_net_init_queues(void);
         virtio_net_probe();
+        if (virtio_net_present()) {
+            virtio_net_init_queues();
+        }
     }
 
     return 0;

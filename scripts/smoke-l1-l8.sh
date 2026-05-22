@@ -88,6 +88,8 @@ declare -a CHECKS=(
   "sotFS-γ·persist:\\[sotfs\\] WAL backend = virtio-blk"
   # sotNet-β-1·discovery: virtio-net PCI device found on bus 0
   "sotNet-β-1·discovery:\\[virtio-net\\] FOUND at"
+  # sotNet-β-2·init: virtio-net queue setup completes with DRIVER_OK
+  "sotNet-β-2·init:\\[virtio-net\\] init done · DRIVER_OK"
 )
 
 pass=0

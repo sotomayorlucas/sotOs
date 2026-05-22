@@ -4,4 +4,5 @@
 int virtio_net_probe(void);
 int virtio_net_present(void);
 uint32_t virtio_net_bar0(void);
+int virtio_net_init_queues(void);
 #endif
