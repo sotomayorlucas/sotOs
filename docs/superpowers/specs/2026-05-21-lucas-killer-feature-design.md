@@ -478,6 +478,15 @@ No big-bang implementation, despite big-bang spec. Each milestone ships independ
 
 **Allocman dynamic pool** · orchestrator's metadata pool is a 256 KiB static BSS array; bumping it bloats the binary so root can't load it.  The future fix is a shared-memory pool seeded by root before orch boots (avoids BSS entirely).  Investigation logged in `src/orch/bootstrap.c` (commit a3d63a1).  Blocks: single-boot L1-L8 demo currently truncates after 2-3 sotBox spawns.
 
+**OpenBSD lineage** · vendoring of audited primitives under ISC/BSD-2 (compatible with sotOs MIT/BSD-2).  See §12.7 for the architecture.  Four sub-items:
+
+  - **obsd-α** · strlcpy / strlcat · replace all `strncpy` in src/.  Zero-risk mechanical refactor.
+  - **obsd-β** · arc4random (ChaCha20 userspace PRNG) · seed at orch BOOTSTRAP · serves AT_RANDOM and the future getrandom() syscall.
+  - **obsd-γ** · omalloc-style mmap hardening · guard pages + ASLR jitter in `lucas_sys_mmap` · composes with sentinel via VMFault hook.
+  - **obsd-δ** · pledge / unveil paradigm as **tier-escalation trigger** (NOT kill) · syscall outside the promise transitions the sotBox through the deception functor.  Composes with sotFS-θ (curvature) for behavioral + geometric anomaly signal.
+
+obsd-α and obsd-β are independent of sotFS and can land alongside any sotFS-α work.  obsd-γ and obsd-δ compose meaningfully with sotFS-η/θ/ι.
+
 Each milestone is its own spec + plan (this document is the architecture-level; per-milestone docs refine operational details).
 
 ## 12.5 sotBox Gráfico · Wayland on sotOs (post-L8 vision)
@@ -739,6 +748,81 @@ This is the formal definition of "asymmetric deception" the spec promised in §4
 | **sotFS-κ** | Mechanise the soundness theorem in Isabelle for the F_0/F_1 pair (the F_2 case follows once shadow graphs are formalised). Lemma: any sequence of read-only rewrites observable from inside is invariant under F_1. |
 
 This is also the answer to spec §13 question 1 ("Profile system source of truth"): the **profile** (Alpine / Ubuntu / honey) is the **F applied at sotbox_init time**. Identity-profile selection and tier-functor selection unify into a single mechanism: pick F.
+
+## 12.7 OpenBSD lineage · canibalizing audited primitives
+
+sotOs's core commitment is **auditability line by line in pure C**. OpenBSD has spent ~25 years building exactly that style of code under an ISC/BSD-2 license that is fully compatible with our MIT/BSD-2 stance. Four pieces are worth vendoring directly · they replace hand-rolled or risky code paths in LUCAS / orch / sotShell without adding any dependency weight.
+
+### 12.7.1 obsd-α · strlcpy / strlcat · safe string primitives
+
+LUCAS handlers and orch IPC code do a lot of path manipulation: resolving VFS paths in `lucas_sys_open`, copying binary names through `orch_spawn_msg_t.binname`, building `[ghost]` / `[honey]` log strings, formatting `/proc/self/maps` output. Today this uses a mix of `strncpy` (does NOT NUL-terminate on truncation), `memcpy` + manual NUL, and `snprintf` (heavier than needed).
+
+OpenBSD's **strlcpy(3) / strlcat(3)** are 30-line functions, ISC-licensed, with two guarantees:
+1. Always NUL-terminate the destination (unless `dsize == 0`).
+2. Return the size that *would have been* needed (so truncation is detectable: `if (strlcpy(buf, src, sizeof(buf)) >= sizeof(buf)) ... /* truncated */`).
+
+Vendoring path: `include/sotos/string.h` + `src/sotos/string.c` (or inline in a header for now). Attribution preserved per ISC notice. Replace every `strncpy` call in `src/{orch,lucas,sotshell,root}/` with `strlcpy`. This is a one-pass mechanical refactor with zero behavioral risk.
+
+### 12.7.2 obsd-β · arc4random · self-contained ChaCha20 PRNG
+
+The AT_RANDOM auxv entry that LUCAS injects on initial-stack setup currently uses **hardcoded 16 magic bytes** (`stack_setup.c`). Musl/glibc binaries use those bytes for stack-canary initialization. A determined attacker (or seasoned malware) inspecting the stack pre-main can fingerprint the constant and detect the emulation.
+
+OpenBSD's **arc4random(3)** is a ChaCha20-based userspace CSPRNG, fully self-contained: no `/dev/urandom`, no file descriptor, no VFS dependency. It needs a one-time seed (kernel HW RNG or boot-time entropy) and then computes cryptographic-quality bytes in-process at very high speed.
+
+Integration:
+- Seed at orch BOOTSTRAP from seL4's `seL4_X86_GetCurrentInstant` (timestamp) + the delegated UT physical-address tags + `rdrand` if CPUID flags it. (Triple seed; weakest-link is acceptable for L4-grade entropy.)
+- Expose `lucas_arc4random_buf(buf, len)` in the orch.
+- `stack_setup.c` fills AT_RANDOM via `lucas_arc4random_buf(random_bytes, 16)` instead of the literal.
+- The L11 (Python) and broader-libc-static binaries' `getrandom()` syscall handler also routes through arc4random — unblocks getrandom in one move.
+
+Vendoring path: `include/sotos/random.h` + `src/sotos/random.c`. ~200 lines of C (chacha20.c + arc4random.c).
+
+### 12.7.3 obsd-γ · omalloc-style mmap hardening · guard pages + ASLR
+
+`lucas_sys_mmap` currently uses a bump pointer (`st->mmap_high_water`) and hands out contiguous pages. A buffer overflow in a Linux binary inside a sotBox can therefore march across mapped regions undetected.
+
+OpenBSD's omalloc allocator policy:
+- **Guard pages**: insert at least one unmapped page between adjacent allocations. An overrun page-faults instead of silently corrupting the next region.
+- **Mmap base randomization**: each `mmap(NULL, ...)` call returns a base picked uniformly from a wide range, not a linear bump pointer. Defeats heap-spray-style address-guessing.
+
+Integration in `lucas_sys_mmap`:
+1. After computing `chosen_vaddr` from the bump, insert a 1-page gap (`chosen_vaddr += 4096`); the gap stays *reserved-but-unmapped* in the client vspace.
+2. Optionally jitter `chosen_vaddr` by `arc4random_uniform(64)` 4-KiB pages so allocations don't sit on predictable addresses.
+3. Mark the guard pages with a sentinel value so the orch's VMFault handler can recognize "this was an overflow, not a normal fault" and route the event to the sentinel (curvature monitor + functor demotion).
+
+This composes with **sotFS-θ**: a sotBox that page-faults on a guard page is auto-promoted to Tier 1 (Ghost) because subsequent mutations are clearly post-corruption.
+
+### 12.7.4 obsd-δ · pledge / unveil paradigm · syscall-promise as functor selector
+
+OpenBSD's **pledge(2)** and **unveil(2)** are runtime declarations: a process *promises* it will only use certain syscall categories and *unveils* the file paths it needs. Subsequent syscalls outside the promise/unveil → process killed.
+
+sotOs adapts this with a key twist · **a pledge violation is a tier-escalation trigger, not a kill**. The sotBox keeps running but transitions through the deception functor (cf. §12.6.2):
+
+- Each sotBox gets a per-binary `pledge_set` at spawn (e.g. busybox `cat` is pledged to `{stdio, rpath}`; `nc` to `{stdio, inet}`).
+- The orch's syscall dispatcher checks the sysno against `pledge_set` BEFORE running the handler.
+- Violation → `sotbox_promote(st, TIER_1)` (Ghost Mode) OR `TIER_2` depending on policy severity.
+- The binary observes the violation as a *successful but ineffective* operation (via the F_1 ghost functor) — it has NO indication anything went wrong; the operator console (`[pledge] pid=N violation: tried 'execve' outside pledge {stdio,rpath} · promoting to Tier 1`) sees the trigger.
+
+Pledge templates are static (`docs/superpowers/specs/pledge-templates.md` future): "compute-only" = `{stdio, rpath}`, "network-client" = `{stdio, inet, rpath}`, etc.  An auditor approves the template per binary type; the orch enforces.
+
+Combined with the curvature monitor (§12.6.1), the sentinel gains TWO orthogonal anomaly signals:
+- **Geometric** · Ollivier-Ricci on the sotFS graph.
+- **Behavioral** · pledge violations against template.
+
+A binary that violates both (geometric + behavioral) is escalated faster than one that violates one.
+
+### OpenBSD lineage workstream summary
+
+| ID | Scope | Risk |
+|----|-------|------|
+| **obsd-α** | vendor strlcpy / strlcat under `include/sotos/string.h` · replace all `strncpy` in src/ | **zero** · mechanical refactor, ISC compatible |
+| **obsd-β** | vendor arc4random / ChaCha20 in `src/sotos/random.c` · seed at BOOTSTRAP · AT_RANDOM + getrandom syscall handler | low · contained crypto port, well-tested upstream |
+| **obsd-γ** | guard pages + ASLR jitter in `lucas_sys_mmap` · sentinel hook on guard-page VMFault | medium · changes mmap behavior; bench impact unknown |
+| **obsd-δ** | pledge templates + dispatcher gate in orch · violation → tier promotion via deception functor | medium · ties to L6/L7 + §12.6.2 |
+
+All four under ISC/BSD-2 (compatible with our MIT/BSD-2). Vendored code goes under `src/sotos/` with the upstream copyright + license notice preserved per ISC §3.
+
+obsd-α and obsd-β are independent of sotFS and can land alongside any sotFS-α work. obsd-γ and obsd-δ compose meaningfully with sotFS-η/θ (curvature) and sotFS-ι (deception functor).
 
 ## 13. Open questions
 
