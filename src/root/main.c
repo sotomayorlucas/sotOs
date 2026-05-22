@@ -21,6 +21,8 @@
 #include <sel4/sel4.h>
 #include <simple/simple.h>
 #include <sel4utils/process.h>
+#include <vka/vka.h>
+#include <vka/capops.h>
 #include <orch/proto.h>
 
 #define BADGE_STO_SERVER  0x1000  /* the server's listen endpoint badge */
@@ -99,6 +101,50 @@ int main(void)
         bs.untyped_count = taken;
         printf("[root] delegated %u untypeds to orchestrator (first slot=%lu)\n",
                taken, (unsigned long)bs.cnode_slot_first);
+    }
+
+    /* virtio-blk Phase 2b · delegate the x86 IOPort cap to orch so it
+     * can enumerate PCI + drive virtio-blk via ports 0xCF8/0xCFC.
+     * TODO: tighten to sub-range 0xCF8-0xCFF + virtio device own ports once
+     *       BAR0 is known (Phase 2c).  For now we issue the full 0x0000-0xFFFF
+     *       range so orch can probe all PCI config space without further minting.
+     *
+     * Implementation: simple_get_IOPort_cap calls seL4_X86_IOPortControl_Issue,
+     * which mints a new IOPort cap into a CNode slot we specify.  We use
+     * vka_cspace_alloc_path to get a correctly-formed cspacepath_t (with the
+     * right root CNode address), issue the cap there, then copy it into orch's
+     * CSpace via sel4utils_copy_cap_to_process.  The temp slot in root's CSpace
+     * is intentionally not freed after the copy (freeing it would revoke the
+     * derived copy in orch's CSpace). */
+    if (orch_ep != 0) {
+        cspacepath_t io_path;
+        int io_alloc_err = vka_cspace_alloc_path(&env.vka, &io_path);
+        if (io_alloc_err != 0) {
+            printf("[root] vka_cspace_alloc_path for IOPort failed (err=%d) · skipping delegation\n",
+                   io_alloc_err);
+        } else {
+            /* Issue a full-range IOPort cap (0x0000-0xFFFF) into the allocated slot.
+             * simple_get_IOPort_cap(simple, start, end, cnode_root, slot, depth) */
+            seL4_Error io_issue = (seL4_Error)simple_get_IOPort_cap(
+                &env.simple, 0, 0xFFFF,
+                io_path.root, io_path.capPtr, (seL4_Word)io_path.capDepth);
+            if (io_issue != seL4_NoError) {
+                printf("[root] simple_get_IOPort_cap failed (err=%d) · skipping delegation\n",
+                       (int)io_issue);
+                vka_cspace_free(&env.vka, io_path.capPtr);
+            } else {
+                seL4_CPtr dst_slot = sel4utils_copy_cap_to_process(&orch_proc,
+                                                                     &env.vka,
+                                                                     io_path.capPtr);
+                if (dst_slot != 0) {
+                    bs.io_port_slot = (uint64_t)dst_slot;
+                    printf("[root] IOPort cap delegated to orch · slot=%lu\n",
+                           (unsigned long)dst_slot);
+                } else {
+                    printf("[root] sel4utils_copy_cap_to_process IOPort failed · skipping delegation\n");
+                }
+            }
+        }
     }
 
     if (orch_ep != 0) {

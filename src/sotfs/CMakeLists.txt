@@ -6,6 +6,12 @@ target_link_libraries(sotos-sotfs sel4 muslc sotos-string)
 set_source_files_properties(graph.c rewrite.c io.c ricci.c wal.c storage_ram.c
     PROPERTIES COMPILE_FLAGS "-Os")
 
+# virtio-blk Phase 2b: storage_virtio_blk.c requires seL4 syscall headers
+# (autoconf.h path) so it is compiled as part of the sotOs-lucas-orch executable
+# directly in src/orch/CMakeLists.txt.  It lives in src/sotfs/ for source
+# locality with other storage backends (Phase 2c/2d will use the same file).
+# The -Os flag is applied via set_source_files_properties in orch/CMakeLists.txt.
+
 # Optional test-only target · NOT linked into anything in Phase 2.
 # selftest.c contains 115 LoC + heavy printf strings; keeping it out of
 # sotos-sotfs prevents it from being pulled into orch's text section when

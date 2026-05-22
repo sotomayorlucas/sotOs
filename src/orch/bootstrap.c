@@ -71,6 +71,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     }
 
     seL4_CPtr free_start = bs->cnode_slot_first + bs->untyped_count;
+    /* virtio-blk Phase 2b: root may have placed extra caps (IOPort) into
+     * orch's CSpace immediately after the untyped caps.  Advance free_start
+     * past any such cap so allocman does not hand out an occupied slot. */
+    if (bs->io_port_slot != 0 && (seL4_CPtr)bs->io_port_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->io_port_slot + 1;
+    }
     seL4_CPtr free_end   = (seL4_CPtr)1u << 14;   /* T3 created a 14-bit cnode */
 
     g_allocman = bootstrap_use_current_1level(
@@ -204,6 +210,19 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         orch_set_sto_ep((seL4_CPtr)bs->sto_ep_slot);
         printf("[orch] STO endpoint delegated by root · slot=%lu\n",
                (unsigned long)bs->sto_ep_slot);
+    }
+
+    /* virtio-blk Phase 2b · capture the delegated x86 IOPort cap, then
+     * probe PCI bus 0 to discover and identify the virtio-blk device. */
+    if (bs->io_port_slot != 0) {
+        extern void orch_set_io_port_cap(seL4_CPtr cap);
+        orch_set_io_port_cap((seL4_CPtr)bs->io_port_slot);
+        printf("[orch] IOPort cap received from root · slot=%lu\n",
+               (unsigned long)bs->io_port_slot);
+    }
+    {
+        extern int virtio_blk_probe(void);
+        virtio_blk_probe();
     }
 
     return 0;

@@ -78,6 +78,8 @@ declare -a CHECKS=(
   "sotFS-ι·functor:\\[functor\\] pid=. transition .* → F_"
   # sotFS-γ·wal: WAL emitter fires for committed DPO rewrites (plant is the first at boot)
   "sotFS-γ·wal:\\[wal\\] tx=. kind=plant"
+  # virtio-blk Phase 2b: PCI discovery finds the virtio-blk device on bus 0
+  "virtio-blk·discovery:\\[virtio-blk\\] FOUND at"
 )
 
 pass=0

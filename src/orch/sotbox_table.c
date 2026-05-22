@@ -42,6 +42,13 @@ static seL4_CPtr g_sto_ep = 0;
 void orch_set_sto_ep(seL4_CPtr ep) { g_sto_ep = ep; }
 seL4_CPtr orch_get_sto_ep(void) { return g_sto_ep; }
 
+/* virtio-blk Phase 2b · x86 IOPort cap delegated from root at BOOTSTRAP.
+ * 0 = not delegated (PCI probe will be skipped). */
+static seL4_CPtr g_io_port_cap = 0;
+
+void orch_set_io_port_cap(seL4_CPtr cap) { g_io_port_cap = cap; }
+seL4_CPtr orch_get_io_port_cap(void) { return g_io_port_cap; }
+
 int sotbox_alive_count(void) {
     int n = 0;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i)

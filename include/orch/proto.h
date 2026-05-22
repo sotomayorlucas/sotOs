@@ -70,6 +70,9 @@ typedef struct orch_bootstrap_info {
     uint64_t  ut_is_device[ORCH_MAX_DELEGATED_UNTYPEDS];
     /* sotFS-β-Phase-B · STO server endpoint in orch's CSpace, 0 if not delegated */
     uint64_t  sto_ep_slot;
+    /* virtio-blk Phase 2b · x86 IO_Port cap in orch's CSpace, 0 if not delegated.
+     * TODO: tighten to sub-range 0xCF8-0xCFF + virtio device ports once BAR0 is known. */
+    uint64_t  io_port_slot;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.
