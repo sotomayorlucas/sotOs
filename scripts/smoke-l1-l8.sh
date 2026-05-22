@@ -82,6 +82,8 @@ declare -a CHECKS=(
   "virtio-blk·discovery:\\[virtio-blk\\] FOUND at"
   # virtio-blk Phase 2c: virtqueue init + first block read succeeds
   "virtio-blk·read:\\[virtio-blk\\] read sector 0 OK"
+  # sotFS-γ·persist: Phase 2d · WAL backend swapped to virtio-blk persistent storage
+  "sotFS-γ·persist:\\[sotfs\\] WAL backend = virtio-blk"
 )
 
 pass=0

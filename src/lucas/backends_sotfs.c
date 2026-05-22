@@ -19,6 +19,7 @@
 #include <sotfs/rewrite.h>
 #include <sotfs/ricci.h>
 #include <sotfs/wal.h>
+#include <sotfs/storage_virtio_blk.h>
 #include <lucas/vfs.h>
 #include "sto_local.h"
 #include "state.h"
@@ -117,12 +118,18 @@ static void lazy_init(void)
     sotfs_graph_init(&g_sotfs);
     g_initialised = true;
 
-    /* sotFS-γ Phase 1 · initialise the WAL with the RAM-backed storage.
-     * Phase 2 swaps for virtio-blk. */
-    sotfs_storage_t storage = sotfs_storage_ram();
+    /* sotFS-γ Phase 2d · prefer virtio-blk if the device is ready;
+     * fall back to RAM if virtio-blk failed init (keeps boot safe). */
+    sotfs_storage_t storage;
+    if (sotfs_storage_virtio_blk_ready()) {
+        storage = sotfs_storage_virtio_blk();
+        printf("[sotfs] WAL backend = virtio-blk · 4 MiB persistent\n");
+    } else {
+        storage = sotfs_storage_ram();
+        printf("[sotfs] WAL backend = RAM · NOT persistent (virtio-blk not ready)\n");
+    }
     sotfs_wal_init(&storage);
-    sotfs_wal_replay(&g_sotfs);   /* Phase 1 finds 0 records · the call
-                                   * exists for symmetry with Phase 2. */
+    sotfs_wal_replay(&g_sotfs);   /* replays any records written in a prior boot */
 
     /* sotFS-ζ · plant welcome + honey bait files via the new API. */
     const char *welcome = "HOLA from sotFS-α DPO\n";

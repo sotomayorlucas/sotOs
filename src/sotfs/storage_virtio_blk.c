@@ -1,5 +1,5 @@
 /*
- * sotOs · sotFS-γ Phase 2b/2c · virtio-blk PCI discovery + virtqueue I/O.
+ * sotOs · sotFS-γ Phase 2b/2c/2d · virtio-blk PCI discovery + virtqueue I/O.
  *
  * Phase 2b: walks PCI bus 0 reading vendor/device IDs via legacy config-space
  * access through I/O ports 0xCF8 (CONFIG_ADDRESS) and 0xCFC (CONFIG_DATA).
@@ -10,7 +10,8 @@
  * by the device) and performs the first block read (sector 0) to validate the
  * full driver stack.
  *
- * Phase 2d will swap the WAL's RAM backend for this driver.
+ * Phase 2d: adds virtio_blk_write_sector + sotfs_storage_virtio_blk vtable
+ * so the WAL can write to the persistent 4 MiB sotfs.img block device.
  *
  * Security note: the IOPort cap used here covers the FULL port range
  * (0x0000-0xFFFF).  TODO Phase 2d: tighten to sub-range 0xCF8-0xCFF
@@ -224,6 +225,7 @@ typedef struct {
  * virtio-blk request structure
  * ----------------------------------------------------------------------- */
 #define VIRTIO_BLK_T_IN  0u   /* read from device */
+#define VIRTIO_BLK_T_OUT 1u   /* write to device */
 
 typedef struct {
     uint32_t type;
@@ -474,4 +476,218 @@ int virtio_blk_read_sector(uint64_t sector, void *out_buf)
     printf("\n");
 
     return 0;
+}
+
+/* -----------------------------------------------------------------------
+ * virtio_blk_write_sector
+ * -----------------------------------------------------------------------
+ * Submits a 3-descriptor chain to virtqueue 0 to write one 512-byte sector.
+ * Mirrors read_sector but with VIRTIO_BLK_T_OUT (1) and data descriptor
+ * has NO WRITE flag (device reads our buffer instead of writing to it).
+ *
+ * Descriptor chain:
+ *   desc[0]: req header (type + reserved + sector, 16 bytes) · NEXT
+ *   desc[1]: data buffer (512 bytes, host reads from us)      · NEXT
+ *   desc[2]: status byte (device writes 0 on success)         · WRITE
+ *
+ * Returns 0 on success, -1 on timeout/error.
+ * ----------------------------------------------------------------------- */
+int virtio_blk_write_sector(uint64_t sector, const void *buf)
+{
+    if (!g_virtio_inited) {
+        printf("[virtio-blk] write_sector: not initialised\n");
+        return -1;
+    }
+
+    /* Initialise request struct in DMA memory. */
+    virtio_blk_req_t *req = (virtio_blk_req_t *)g_req_vaddr;
+    req->type     = VIRTIO_BLK_T_OUT;
+    req->reserved = 0;
+    req->sector   = sector;
+    if (buf) memcpy(req->data, buf, 512);
+    req->status   = 0xFF;   /* sentinel · device writes 0 on success */
+
+    /* Build descriptor table in queue page 0.
+     * desc[0]: request header (type=4B + reserved=4B + sector=8B = 16 bytes).
+     * desc[1]: data buffer (512 bytes, device reads from us - NO WRITE flag).
+     * desc[2]: status byte (device writes 0 on success - WRITE flag). */
+    virtq_desc_t *descs = (virtq_desc_t *)g_queue_vbase;
+
+    descs[0].addr  = (uint64_t)(g_req_paddr + offsetof(virtio_blk_req_t, type));
+    descs[0].len   = 16;
+    descs[0].flags = VIRTQ_DESC_F_NEXT;
+    descs[0].next  = 1;
+
+    descs[1].addr  = (uint64_t)(g_req_paddr + offsetof(virtio_blk_req_t, data));
+    descs[1].len   = 512;
+    descs[1].flags = VIRTQ_DESC_F_NEXT;   /* NO WRITE flag · device reads from us */
+    descs[1].next  = 2;
+
+    descs[2].addr  = (uint64_t)(g_req_paddr + offsetof(virtio_blk_req_t, status));
+    descs[2].len   = 1;
+    descs[2].flags = VIRTQ_DESC_F_WRITE;
+    descs[2].next  = 0;
+
+    /* Available ring at queue_vbase + queue_size * sizeof(virtq_desc_t). */
+    uintptr_t avail_vaddr = (uintptr_t)g_queue_vbase +
+                             (uintptr_t)g_queue_size * sizeof(virtq_desc_t);
+    volatile uint16_t *avail = (volatile uint16_t *)avail_vaddr;
+
+    uint16_t prev_idx = avail[1];
+    avail[2 + (prev_idx % g_queue_size)] = 0;
+
+    __asm__ volatile("" ::: "memory");
+    avail[1] = (uint16_t)(prev_idx + 1);
+    __asm__ volatile("" ::: "memory");
+
+    /* Notify queue 0. */
+    io_out16(0x10, 0);
+
+    /* Poll req->status with a 100M iteration timeout. */
+    volatile uint8_t *status_p = (volatile uint8_t *)&req->status;
+    uint64_t timeout = 100000000ULL;
+    while (*status_p == 0xFF && timeout > 0) {
+        --timeout;
+    }
+
+    if (*status_p == 0xFF) {
+        printf("[virtio-blk] write sector %lu TIMEOUT · status still 0xFF\n",
+               (unsigned long)sector);
+        return -1;
+    }
+
+    if (*status_p != 0) {
+        printf("[virtio-blk] write sector %lu FAILED · status=%u\n",
+               (unsigned long)sector, (unsigned)*status_p);
+        return -1;
+    }
+
+    return 0;
+}
+
+/* =========================================================================
+ * Phase 2d · sotfs_storage_virtio_blk vtable
+ *
+ * Wraps virtio_blk_read_sector / virtio_blk_write_sector into the
+ * sotfs_storage_ops_t interface used by the WAL.  Handles arbitrary
+ * (offset, len) via sector-aligned R/M/W for partial sectors at the
+ * head/tail of a transfer, and full-sector pass-through for aligned
+ * middle ranges.
+ * =========================================================================*/
+#include <sotfs/wal.h>   /* sotfs_storage_t, sotfs_storage_ops_t */
+
+#define VBLK_SECTOR_SIZE 512u
+#define VBLK_CAPACITY    (4u * 1024u * 1024u)   /* 4 MiB image */
+
+static uint8_t g_sector_buf[VBLK_SECTOR_SIZE];   /* scratch for RMW */
+
+static int vblk_write_block(void *backend, uint64_t offset, const void *buf, size_t len)
+{
+    (void)backend;
+    if (offset + len > VBLK_CAPACITY) return -28;  /* ENOSPC */
+
+    uint64_t       sector    = offset / VBLK_SECTOR_SIZE;
+    uint64_t       off_in_s  = offset % VBLK_SECTOR_SIZE;
+    size_t         remaining = len;
+    const uint8_t *p         = (const uint8_t *)buf;
+
+    /* Leading partial sector: RMW. */
+    if (off_in_s != 0) {
+        if (virtio_blk_read_sector(sector, g_sector_buf) != 0) return -5;
+        size_t can = VBLK_SECTOR_SIZE - (size_t)off_in_s;
+        if (can > remaining) can = remaining;
+        memcpy(g_sector_buf + off_in_s, p, can);
+        if (virtio_blk_write_sector(sector, g_sector_buf) != 0) return -5;
+        p         += can;
+        remaining -= can;
+        sector++;
+    }
+
+    /* Full sectors: direct write. */
+    while (remaining >= VBLK_SECTOR_SIZE) {
+        if (virtio_blk_write_sector(sector, p) != 0) return -5;
+        p         += VBLK_SECTOR_SIZE;
+        remaining -= VBLK_SECTOR_SIZE;
+        sector++;
+    }
+
+    /* Trailing partial sector: RMW. */
+    if (remaining > 0) {
+        if (virtio_blk_read_sector(sector, g_sector_buf) != 0) return -5;
+        memcpy(g_sector_buf, p, remaining);
+        if (virtio_blk_write_sector(sector, g_sector_buf) != 0) return -5;
+    }
+
+    return (int)len;
+}
+
+static int vblk_read_block(void *backend, uint64_t offset, void *buf, size_t len)
+{
+    (void)backend;
+    if (offset + len > VBLK_CAPACITY) return -22;  /* EINVAL */
+
+    uint64_t  sector    = offset / VBLK_SECTOR_SIZE;
+    uint64_t  off_in_s  = offset % VBLK_SECTOR_SIZE;
+    size_t    remaining = len;
+    uint8_t  *p         = (uint8_t *)buf;
+
+    /* Leading partial sector. */
+    if (off_in_s != 0) {
+        if (virtio_blk_read_sector(sector, g_sector_buf) != 0) return -5;
+        size_t can = VBLK_SECTOR_SIZE - (size_t)off_in_s;
+        if (can > remaining) can = remaining;
+        memcpy(p, g_sector_buf + off_in_s, can);
+        p         += can;
+        remaining -= can;
+        sector++;
+    }
+
+    /* Full sectors. */
+    while (remaining >= VBLK_SECTOR_SIZE) {
+        if (virtio_blk_read_sector(sector, p) != 0) return -5;
+        p         += VBLK_SECTOR_SIZE;
+        remaining -= VBLK_SECTOR_SIZE;
+        sector++;
+    }
+
+    /* Trailing partial sector. */
+    if (remaining > 0) {
+        if (virtio_blk_read_sector(sector, g_sector_buf) != 0) return -5;
+        memcpy(p, g_sector_buf, remaining);
+    }
+
+    return (int)len;
+}
+
+static int vblk_flush(void *backend)
+{
+    (void)backend;
+    /* VIRTIO_BLK_T_FLUSH (4) skipped for Phase 2d minimal. */
+    return 0;
+}
+
+static uint64_t vblk_capacity_bytes(void *backend)
+{
+    (void)backend;
+    return VBLK_CAPACITY;
+}
+
+static const sotfs_storage_ops_t vblk_ops = {
+    .write_block    = vblk_write_block,
+    .read_block     = vblk_read_block,
+    .flush          = vblk_flush,
+    .capacity_bytes = vblk_capacity_bytes,
+};
+
+sotfs_storage_t sotfs_storage_virtio_blk(void)
+{
+    return (sotfs_storage_t) {
+        .ops           = &vblk_ops,
+        .backend_state = NULL,
+    };
+}
+
+int sotfs_storage_virtio_blk_ready(void)
+{
+    return virtio_blk_present() && (g_queue_vbase != NULL);
 }
