@@ -1,0 +1,90 @@
+#!/bin/bash
+# sotOs · L1-L8 smoke regression check
+#
+# Boots the kernel + root + orchestrator in QEMU, captures serial
+# stdout for ~30 seconds, then greps for the headline lines from
+# each milestone.  Exit 0 if all PASS, 1 if anything's missing.
+#
+# Usage:
+#   bash scripts/smoke-l1-l8.sh
+#
+# Designed to be runnable from CI once the build is current.  Does
+# NOT rebuild · assumes `just build` has produced fresh images.
+
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LOG="$(mktemp -t sotos-smoke-XXXXXX.log)"
+trap 'rm -f "$LOG"' EXIT
+
+KERNEL="$ROOT/build/images/kernel-x86_64-pc99"
+INITRD="$ROOT/build/images/sotOs-root-image-x86_64-pc99"
+
+if [[ ! -f "$KERNEL" || ! -f "$INITRD" ]]; then
+  echo "FAIL · build artifacts missing.  Run 'just build' first." >&2
+  exit 2
+fi
+
+echo "Booting sotOs in QEMU (40s budget)..."
+timeout 40 qemu-system-x86_64 \
+  -m 1024 -display none -serial stdio -enable-kvm -cpu host \
+  -kernel "$KERNEL" -initrd "$INITRD" \
+  > "$LOG" 2>&1 || true
+
+# Expected signatures, one per milestone where reachable in a
+# single boot (subject to the known allocman-pool limit · see ADR
+# in docs/superpowers).
+declare -a CHECKS=(
+  # L1 boot · kernel loaded + root + orchestrator alive
+  "L1·kernel:Booting all finished, dropped to user space"
+  "L1·root:\\[root\\] bootstrap OK"
+  "L3a·orch:\\[orch\\] BOOTSTRAP "
+  "L3a·orch:\\[orch\\] vka ready · sanity EP"
+  # L4 sotShell + asymmetry tagline
+  "L4·sotshell:sotos> sotinfo"
+  "L4·tagline:you are NOT on Linux. you are on sotOs."
+  # L5 profile switch
+  "L5·profile:\\[vfs\\] profile = UBUNTU"
+  # L6 ghost mode silent rollback
+  "L6·ghost:\\[ghost\\] pid=1 write"
+  "L6·ghost:SILENT \\(rollback #1\\)"
+  # L7 Tier 2 mirror phantom honey content
+  "L7·tier2:\\[vfs\\] TIER 2 · honey content active"
+  "L7·honey:admin:x:1000:1000:Administrator"
+  "L7·honey:backer:x:1001:1001:Backup Service"
+  "L7·honey:ops:x:1002:1002:OpsEng"
+  # L8 honey-access tracking
+  "L8·honey-log:\\[honey\\] pid=1 read /etc/passwd"
+)
+
+pass=0
+fail=0
+for ent in "${CHECKS[@]}"; do
+  label="${ent%%:*}"
+  rest="${ent#*:}"
+  if grep -qE "$rest" "$LOG"; then
+    printf "  ✓ %-30s %s\n" "$label" "$rest"
+    ((pass++))
+  else
+    printf "  ✗ %-30s %s (MISSING)\n" "$label" "$rest"
+    ((fail++))
+  fi
+done
+
+echo
+echo "──────────────────────────────────────────────"
+echo "Summary: $pass passed, $fail failed"
+echo "Log saved to: $LOG (will be deleted on exit)"
+echo "──────────────────────────────────────────────"
+
+if (( fail == 0 )); then
+  echo "All L1-L8 minimal-viable signatures present · regression PASS"
+  exit 0
+fi
+
+# On failure, show the last 50 lines of the log for diagnosis.
+echo
+echo "Last 50 lines of serial output for diagnosis:"
+echo "──────────────────────────────────────────────"
+tail -50 "$LOG"
+
+exit 1
