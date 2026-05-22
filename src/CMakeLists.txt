@@ -8,6 +8,7 @@ cmake_minimum_required(VERSION 3.16.0)
 # generator expressions ($<TARGET_FILE:...>), so those targets must be
 # declared first.
 
+add_subdirectory(sotos)
 add_subdirectory(sto)
 add_subdirectory(test)
 add_subdirectory(bench)

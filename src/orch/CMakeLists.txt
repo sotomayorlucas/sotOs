@@ -18,6 +18,7 @@ target_include_directories(sotOs-lucas-orch PRIVATE
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotOs-lucas-orch
+    sotos-string
     sotOs-lucas
     sel4
     muslc

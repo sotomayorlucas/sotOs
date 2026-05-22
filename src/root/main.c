@@ -17,6 +17,7 @@
 #include "bootstrap.h"
 #include <stdio.h>
 #include <string.h>
+#include <sotos/string.h>
 #include <sel4/sel4.h>
 #include <simple/simple.h>
 #include <sel4utils/process.h>
@@ -134,7 +135,7 @@ int main(void)
         {
             static orch_spawn_msg_t native_msg;
             memset(&native_msg, 0, sizeof(native_msg));
-            strncpy(native_msg.binname, "sotOs-shell", ORCH_SPAWN_BINNAME_BYTES - 1);
+            strlcpy(native_msg.binname, "sotOs-shell", ORCH_SPAWN_BINNAME_BYTES);
             native_msg.argc = 0;
 
             size_t nwords_n = sizeof(native_msg) / sizeof(seL4_Word);
@@ -162,7 +163,7 @@ int main(void)
             memset(&ghost_msg, 0, sizeof(ghost_msg));
             const char *binname = "busybox-static.bin";
             const char *ghost_argv[] = { "busybox", "echo", "PHANTOM-OUTPUT-NEVER-SHOULD-APPEAR" };
-            strncpy(ghost_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
+            strlcpy(ghost_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
             ghost_msg.argc         = 3;
             ghost_msg.profile      = 0;  /* ALPINE */
             ghost_msg.initial_tier = 1;  /* Ghost Mode */
@@ -190,7 +191,7 @@ int main(void)
             memset(&t2_msg, 0, sizeof(t2_msg));
             const char *binname = "busybox-static.bin";
             const char *argv[] = { "busybox", "cat", "/etc/passwd" };
-            strncpy(t2_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
+            strlcpy(t2_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
             t2_msg.argc         = 3;
             t2_msg.profile      = 0;  /* doesn't matter · tier 2 overrides */
             t2_msg.initial_tier = 2;  /* Mirror Phantom */
@@ -218,7 +219,7 @@ int main(void)
             const int   sh_argc     = 3;  /* re-using var name from old #1 */
             const char *const *sh_argv = osrel_argv;
 
-            strncpy(spawn_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
+            strlcpy(spawn_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
             spawn_msg.argc    = (uint32_t)sh_argc;
             spawn_msg.profile = 1;  /* UBUNTU */
 
@@ -248,7 +249,7 @@ int main(void)
             const char *maps_argv[] = { "busybox", "cat", "/proc/self/maps" };
             const int   maps_argc   = 3;
 
-            strncpy(spawn_msg2.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
+            strlcpy(spawn_msg2.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
             spawn_msg2.argc    = (uint32_t)maps_argc;
             spawn_msg2.profile = 0;  /* ALPINE */
 
@@ -278,7 +279,7 @@ int main(void)
             const char *osrel_argv[] = { "busybox", "cat", "/etc/os-release" };
             const int   osrel_argc   = 3;
 
-            strncpy(spawn_msg3.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
+            strlcpy(spawn_msg3.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
             spawn_msg3.argc    = (uint32_t)osrel_argc;
             spawn_msg3.profile = 1;  /* UBUNTU */
 

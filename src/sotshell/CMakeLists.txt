@@ -4,6 +4,7 @@ target_include_directories(sotOs-shell PRIVATE
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotOs-shell
+    sotos-string
     sel4
     muslc
     sel4muslcsys

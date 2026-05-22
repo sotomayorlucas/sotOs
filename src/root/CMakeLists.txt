@@ -35,6 +35,7 @@ target_include_directories(sotOs-root PRIVATE
 )
 
 target_link_libraries(sotOs-root
+    sotos-string
     sel4
     muslc
     sel4muslcsys
