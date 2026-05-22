@@ -30,6 +30,8 @@ timeout 40 qemu-system-x86_64 \
   -kernel "$KERNEL" -initrd "$INITRD" \
   -drive file="$ROOT/build/images/sotfs.img",format=raw,if=none,id=sd0 \
   -device virtio-blk-pci,drive=sd0 \
+  -netdev user,id=net0 \
+  -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
   > "$LOG" 2>&1 || true
 
 # Expected signatures, one per milestone where reachable in a
@@ -84,6 +86,8 @@ declare -a CHECKS=(
   "virtio-blk·read:\\[virtio-blk\\] read sector 0 OK"
   # sotFS-γ·persist: Phase 2d · WAL backend swapped to virtio-blk persistent storage
   "sotFS-γ·persist:\\[sotfs\\] WAL backend = virtio-blk"
+  # sotNet-β-1·discovery: virtio-net PCI device found on bus 0
+  "sotNet-β-1·discovery:\\[virtio-net\\] FOUND at"
 )
 
 pass=0

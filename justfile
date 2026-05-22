@@ -38,7 +38,9 @@ run:
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-image-x86_64-pc99 \
         -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
-        -device virtio-blk-pci,drive=sd0
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56
 
 # Run TLA+ model checker on STO spec. -deadlock disables terminal-state
 # detection: our spec has finite MaxTx so committing all txs is a natural

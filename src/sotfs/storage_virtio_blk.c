@@ -74,7 +74,7 @@ extern vka_t    *orch_vka(void);
 #define VIRTIO_BLK_LEGACY   0x1001u
 #define VIRTIO_BLK_MODERN   0x1042u
 
-static uint32_t pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off)
+uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off)
 {
     uint32_t addr = (uint32_t)(
         (1u << 31)
@@ -89,6 +89,12 @@ static uint32_t pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_
     seL4_X86_IOPort_In32_t r = seL4_X86_IOPort_In32(cap, PCI_CONFIG_DATA);
     if (r.error) return 0xFFFFFFFFu;
     return r.result;
+}
+
+/* Backward-compat alias used internally. */
+static inline uint32_t pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off)
+{
+    return sotos_pci_config_read32(bus, dev, func, off);
 }
 
 static struct {
