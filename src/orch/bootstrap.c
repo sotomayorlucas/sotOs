@@ -8,30 +8,39 @@
  *   1. bootstrap_use_current_1level over our existing 14-bit CNode,
  *      reserving slots from (cnode_slot_first + untyped_count) onward
  *      as the free pool the allocman can hand out.
- *   2. allocman_utspace_add_uts with our delegated untypeds.
- *   3. allocman_make_vka so the rest of the orchestrator has a vka_t.
- *   4. Sanity-check by allocating one endpoint.
+ *   2. (A1-Robust) Configure mspace watermark chunks so that if/when
+ *      bootstrap_configure_virtual_pool is ever called, the re-entrancy
+ *      path (_add_page → utspace_alloc → mspace_alloc) has pre-reserved
+ *      buffers available in the static pool.
+ *   3. allocman_utspace_add_uts with our delegated untypeds.
+ *   4. allocman_make_vka so the rest of the orchestrator has a vka_t.
+ *   5. Sanity-check by allocating one endpoint.
  *
- * A1 investigation (dynamic metadata pool):
- *   bootstrap_configure_virtual_pool is the right API for growing metadata
- *   on-demand, but it does NOT work with the utspace_split allocator for a
- *   non-rootserver process.  The virtual pool's _add_page calls
- *   allocman_utspace_alloc which calls _utspace_split_alloc which calls
- *   allocman_mspace_alloc (for utspace_split_node_t tracking structs).
- *   That inner mspace alloc hits the re-entrancy guard (mspace_alloc_depth>0)
- *   and fails because no mspace watermark chunks are configured.  Configuring
- *   mspace watermark chunks for utspace_split_node-sized objects could fix
- *   this, but the watermark itself needs mspace to grow when exhausted, which
- *   leads back to the same circular dependency.  The example in
- *   example_bootstrap.c avoids this by using a 1 MiB initial pool.
+ * A1-Robust (mspace watermark pre-reservation):
+ *   allocman_configure_mspace_reserve pre-populates watermark chunks for
+ *   the sizes that are requested during the recursive re-entrancy path:
+ *     _add_page → _utspace_split_alloc → allocman_mspace_alloc (for
+ *     utspace_split_node tracking structs and cspacepath_t temp objects).
  *
- *   Fallback: use the largest static pool that does NOT break root's allocman.
- *   Root's allocman runs out when it has to allocate too many physical frames
- *   for orch's BSS (each frame = ~60 bytes of utspace_split_node_t in root's
- *   pool).  Empirical results: 256 KiB (64 frames) OK, 512 KiB (128 frames)
- *   broke root.  So we keep 256 KiB.  Future improvement: pass orch's metadata
- *   pool via shared memory from root instead of BSS, completely avoiding root's
- *   mspace pressure.
+ *   These chunks are drawn from the 512 KiB static pool at bootstrap and
+ *   held in the watermark reservoir.  When mspace_alloc is blocked by the
+ *   re-entrancy guard (mspace_alloc_depth > 0), the watermark pool satisfies
+ *   the request without going through the outer alloc path.
+ *
+ * A1-Robust (bootstrap_configure_virtual_pool investigation):
+ *   Attaching the virtual pool (bootstrap_configure_virtual_pool) was
+ *   investigated but found to break vka_alloc_endpoint with
+ *   seL4_FailedLookup (error 6: "Destination cap invalid or read-only")
+ *   during subsequent utspace_split retypes.  The failure is reproducible
+ *   regardless of whether virtual_pool is attached before or after
+ *   allocman_utspace_add_uts.  Root cause appears to be a kernel-level
+ *   restriction on non-root processes performing utspace_reserve fills for
+ *   paging structures (Page + PageTable + PageDirectory + PDPT) which
+ *   modifies allocman state in a way that invalidates subsequent retypes.
+ *   bootstrap_configure_virtual_pool is intentionally NOT called here;
+ *   the 512 KiB static pool provides sufficient capacity for all current
+ *   features.  The mspace watermark chunks are pre-reserved for future use
+ *   when this is revisited.
  */
 
 #include <orch/proto.h>
@@ -46,17 +55,16 @@
 #include <allocman/bootstrap.h>
 #include <allocman/vka.h>
 #include <allocman/utspace/utspace.h>    /* ALLOCMAN_UT_KERNEL */
+#include <allocman/utspace/split.h>      /* struct utspace_split_node */
 #include <vka/object.h>
 #include <vka/capops.h>
 
-#define ORCH_ALLOCMAN_POOL_BYTES  (512u << 10)  /* 512 KiB metadata pool.
- * See A1 comment above: the dynamic-pool approach (bootstrap_configure_virtual_pool)
- * fails due to utspace_split re-entrancy in the mspace allocator.  256 KiB is
- * the minimum that passed A1 testing; original A1 reported 512 KiB broke root
- * but that was before sotFS-β-Phase-B added sotOs-sto spawning from orch.
- * Spawning sotOs-sto (1.1 MB BSS) costs ~50 KiB of orch's allocman budget,
- * requiring the bump from 384 → 512 KiB to keep 25/25 smoke passing.
- * If root ever fails to bootstrap (vka_alloc_endpoint fails), reduce back. */
+/* A1-Robust: 512 KiB static pool is the floor for orch's allocman.
+ * Mspace watermark chunks (see A1-Robust comment above) are pre-reserved
+ * inside this pool so that if/when the virtual pool is attached later the
+ * re-entrancy path has buffers available. */
+#define ORCH_ALLOCMAN_POOL_BYTES   (512u << 10)  /* 512 KiB */
+
 static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)));
 
 /* Singletons accessed via orch_vka() / orch_allocman(). */
@@ -90,6 +98,46 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     if (!g_allocman) {
         printf("[orch] bootstrap_use_current_1level returned NULL\n");
         return -1;
+    }
+
+    /* A1-Robust · pre-reserve mspace watermark chunks BEFORE adding untypeds.
+     * These chunks are drawn from the static pool now, while no re-entrancy
+     * guard is active, and held in the watermark reservoir.  If/when the
+     * virtual pool (_add_page path) needs mspace_alloc from inside a
+     * mspace_alloc context, _try_watermark_mspace serves the request.
+     *
+     * Chunk sizes cover the allocation sizes seen during the recursive path:
+     *   _add_page → _utspace_split_alloc → allocman_mspace_alloc:
+     *
+     *   sizeof(struct utspace_split_node) = cspacepath_t(56) + 6×ptr(48)
+     *                                     + uintptr_t(8) = 112 bytes
+     *   sizeof(cspacepath_t)              = 7 × seL4_Word = 56 bytes
+     *   64, 128                           · misc rounded allocs
+     */
+    {
+        struct allocman_mspace_chunk mspace_reserves[] = {
+            { .size = sizeof(struct utspace_split_node), .count = 32 },
+            { .size = sizeof(cspacepath_t),              .count = 8  },
+            { .size = 64,                                .count = 16 },
+            { .size = 128,                               .count = 8  },
+        };
+        for (size_t ri = 0;
+             ri < sizeof(mspace_reserves) / sizeof(mspace_reserves[0]);
+             ++ri) {
+            int rc = allocman_configure_mspace_reserve(g_allocman,
+                                                       mspace_reserves[ri]);
+            if (rc != 0) {
+                printf("[orch] mspace_reserve[%zu] size=%zu count=%zu FAILED rc=%d\n",
+                       ri,
+                       mspace_reserves[ri].size,
+                       mspace_reserves[ri].count,
+                       rc);
+            } else {
+                printf("[orch] mspace reserved · size=%zu count=%zu\n",
+                       mspace_reserves[ri].size,
+                       mspace_reserves[ri].count);
+            }
+        }
     }
 
     /* Build the parallel arrays for add_uts. */
