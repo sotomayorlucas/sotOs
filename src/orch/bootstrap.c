@@ -11,6 +11,27 @@
  *   2. allocman_utspace_add_uts with our delegated untypeds.
  *   3. allocman_make_vka so the rest of the orchestrator has a vka_t.
  *   4. Sanity-check by allocating one endpoint.
+ *
+ * A1 investigation (dynamic metadata pool):
+ *   bootstrap_configure_virtual_pool is the right API for growing metadata
+ *   on-demand, but it does NOT work with the utspace_split allocator for a
+ *   non-rootserver process.  The virtual pool's _add_page calls
+ *   allocman_utspace_alloc which calls _utspace_split_alloc which calls
+ *   allocman_mspace_alloc (for utspace_split_node_t tracking structs).
+ *   That inner mspace alloc hits the re-entrancy guard (mspace_alloc_depth>0)
+ *   and fails because no mspace watermark chunks are configured.  Configuring
+ *   mspace watermark chunks for utspace_split_node-sized objects could fix
+ *   this, but the watermark itself needs mspace to grow when exhausted, which
+ *   leads back to the same circular dependency.  The example in
+ *   example_bootstrap.c avoids this by using a 1 MiB initial pool.
+ *
+ *   Fallback: use the largest static pool that does NOT break root's allocman.
+ *   Root's allocman runs out when it has to allocate too many physical frames
+ *   for orch's BSS (each frame = ~60 bytes of utspace_split_node_t in root's
+ *   pool).  Empirical results: 256 KiB (64 frames) OK, 512 KiB (128 frames)
+ *   broke root.  So we keep 256 KiB.  Future improvement: pass orch's metadata
+ *   pool via shared memory from root instead of BSS, completely avoiding root's
+ *   mspace pressure.
  */
 
 #include <orch/proto.h>
@@ -27,11 +48,10 @@
 #include <vka/capops.h>
 
 #define ORCH_ALLOCMAN_POOL_BYTES  (256u << 10)  /* 256 KiB metadata pool.
- * Bumping caused root's allocman to fail loading orch's now-larger
- * binary.  The right fix is to allocate this pool DYNAMICALLY from
- * the delegated untypeds rather than as a static BSS array (so it
- * doesn't bloat orch's binary).  Deferred to a future allocman
- * rework.  See L7-Phase-B notes. */
+ * See A1 comment above: the dynamic-pool approach (bootstrap_configure_virtual_pool)
+ * fails due to utspace_split re-entrancy in the mspace allocator.  256 KiB is
+ * the empirically-safe static pool size that doesn't exhaust root's allocman.
+ * Future A1 deferred to a deeper allocman rework. */
 static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)));
 
 /* Singletons accessed via orch_vka() / orch_allocman(). */
