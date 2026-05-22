@@ -147,8 +147,10 @@ int main(int argc, char *argv[]) {
 
                 /* L5: apply profile BEFORE sotbox_init so the VFS reflects
                  * the correct identity from the very first syscall.
-                 * NOTE: global switch · all concurrent sotBoxes share a profile. */
+                 * NOTE: global switch · all concurrent sotBoxes share a profile.
+                 * L7: apply tier AFTER profile · tier 2 overrides to honey content. */
                 vfs_set_profile((int)msg.profile);
+                vfs_set_tier((int)msg.initial_tier);
 
                 int rc = sotbox_init(elf_bytes, elf_size, spawn_argv,
                                      (int)msg.initial_tier);

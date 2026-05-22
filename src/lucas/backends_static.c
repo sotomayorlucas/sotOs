@@ -206,6 +206,70 @@ static const static_entry_t ubuntu_entries[] = {
 #define UBUNTU_ENTRIES_COUNT (sizeof(ubuntu_entries) / sizeof(ubuntu_entries[0]))
 
 /* =========================================================================
+ * L7 · Tier 2 Mirror Phantom honey content.
+ *
+ * The fake content displayed to a sotBox that has been atomically
+ * cap-swapped to the shadow STO server.  Designed to attract
+ * malware: looks like a default admin account on an exposed box,
+ * with a backup user named 'backer' (who has a weak shell config).
+ * In a real engagement the sentinel would tail every read of
+ * /etc/shadow or /etc/passwd from Tier 2 sotBoxes and signal SOC.
+ * ========================================================================= */
+static const char honey_passwd[] =
+    "root:x:0:0:root:/root:/bin/bash\n"
+    "admin:x:1000:1000:Administrator,,,:/home/admin:/bin/bash\n"
+    "backer:x:1001:1001:Backup Service,,,:/var/backups:/bin/bash\n"
+    "ops:x:1002:1002:OpsEng,,,:/home/ops:/bin/bash\n";
+
+/* Fake /etc/shadow with honey hashes (these are not real passwords;
+ * they're sentinel markers · any attempt to crack them is itself an
+ * indicator of compromise the operator can act on). */
+static const char honey_shadow[] =
+    "root:$6$honeyroot$0987654321abcdef::0:99999:7:::\n"
+    "admin:$6$honeyadmin$1234567890fedcba::0:99999:7:::\n"
+    "backer:$6$honeybacker$abcdef0987654321::0:99999:7:::\n"
+    "ops:$6$honeyops$fedcba0987654321::0:99999:7:::\n";
+
+static const char honey_hostname[] = "prod-db-01\n";
+
+static const char honey_os_release[] =
+    "PRETTY_NAME=\"Ubuntu 20.04.6 LTS\"\n"   /* lie · matches typical target */
+    "NAME=\"Ubuntu\"\n"
+    "VERSION_ID=\"20.04\"\n"
+    "VERSION=\"20.04.6 LTS (Focal Fossa)\"\n"
+    "ID=ubuntu\n"
+    "ID_LIKE=debian\n";
+
+static const char honey_resolv_conf[] =
+    "nameserver 10.0.0.1\n"      /* lie · suggests internal network */
+    "nameserver 10.0.0.2\n"
+    "search corp.internal\n";
+
+static const char honey_shells[] = "/bin/sh\n/bin/bash\n/bin/dash\n";
+
+/* /proc entries · same generic Linux as the other profiles. */
+static const static_entry_t honey_entries[] = {
+    ENTRY("/etc",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/proc",               "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/bin",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sbin",               "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home",               "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home/admin",         "",                  LX_S_IFDIR | 0750, LX_DT_DIR),
+    ENTRY("/var",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/var/backups",        "",                  LX_S_IFDIR | 0750, LX_DT_DIR),
+    ENTRY("/etc/passwd",         honey_passwd,        LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/shadow",         honey_shadow,        LX_S_IFREG | 0640, LX_DT_REG),
+    ENTRY("/etc/hostname",       honey_hostname,      LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/os-release",     honey_os_release,    LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/resolv.conf",    honey_resolv_conf,   LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/shells",         honey_shells,        LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/proc/version",       "Linux version 5.15.0-72-generic (root@ubuntu) (gcc) #79-Ubuntu SMP\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Xeon Gold 6248\n\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/meminfo",       "MemTotal:       16777216 kB\nMemFree:        14680064 kB\n", LX_S_IFREG | 0444, LX_DT_REG),
+};
+#define HONEY_ENTRIES_COUNT (sizeof(honey_entries) / sizeof(honey_entries[0]))
+
+/* =========================================================================
  * L5 profile selector · global · single-profile-at-a-time.
  * vfs_set_profile() is called by orch before sotbox_init so the VFS
  * reflects the correct identity from the very first syscall.
@@ -215,11 +279,13 @@ static const static_entry_t ubuntu_entries[] = {
  * ========================================================================= */
 /* lucas_profile_t is declared in <lucas/vfs.h> (already included above). */
 static lucas_profile_t        g_profile       = LUCAS_PROFILE_ALPINE;
+static int                    g_active_tier   = 0;
 static const static_entry_t  *active_entries  = NULL;
 static size_t                  active_count    = 0;
 
 void vfs_set_profile(lucas_profile_t p) {
     g_profile = p;
+    if (g_active_tier == 2) return;  /* honey overrides */
     if (p == LUCAS_PROFILE_UBUNTU) {
         active_entries = ubuntu_entries;
         active_count   = UBUNTU_ENTRIES_COUNT;
@@ -228,6 +294,20 @@ void vfs_set_profile(lucas_profile_t p) {
         active_entries = alpine_entries;
         active_count   = ALPINE_ENTRIES_COUNT;
         printf("[vfs] profile = ALPINE\n");
+    }
+}
+
+/* L7: tier-aware content selection.  Tier 2 selects honey_entries regardless
+ * of profile; other tiers fall back to profile selection. */
+void vfs_set_tier(int tier) {
+    g_active_tier = tier;
+    if (tier == 2) {
+        active_entries = honey_entries;
+        active_count   = HONEY_ENTRIES_COUNT;
+        printf("[vfs] TIER 2 · honey content active\n");
+    } else {
+        /* Fall back to profile selection. */
+        vfs_set_profile(g_profile);
     }
 }
 
