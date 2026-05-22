@@ -56,6 +56,13 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
                    st->fake_pid);
             continue;
         }
+        if (result == -3) {
+            /* L3b-T3: execve REPLY_RAW · handler reset registers and already
+             * called seL4_Reply.  sotBox is live with a new image; keep looping. */
+            printf("[orch] sotbox pid=%d execve REPLY_RAW · new image running\n",
+                   st->fake_pid);
+            continue;
+        }
         if (result == 1) {
             /* Client exited: record in zombie table, free slot.
              * This covers both the normal lucas_sys_exit_group path and

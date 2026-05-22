@@ -119,6 +119,17 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             return -2;
         }
 
+        /* L3b-T3: execve path.
+         * The handler already called TCB_WriteRegisters with the new
+         * image's entry point and stack.  Just Reply to unblock the
+         * client (it will start at the fresh RIP); do NOT overwrite
+         * rax/rip with the return value.  Return -3 to signal
+         * orch_fault_loop: reply was sent, not exited. */
+        if (ret == LUCAS_EXEC_REPLY_RAW) {
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return -3;
+        }
+
         regs.rax = (uint64_t)ret;
         regs.rip += 2;
         /* On x86_64 the `syscall` instruction sets RCX = next RIP and

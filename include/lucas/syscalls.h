@@ -33,6 +33,7 @@
 #define LX_SYS_getpid        39
 #define LX_SYS_clone         56
 #define LX_SYS_fork          57
+#define LX_SYS_execve        59
 #define LX_SYS_exit          60
 #define LX_SYS_wait4         61
 #define LX_SYS_uname         63
@@ -60,6 +61,13 @@
 /* L3b-T2: sentinel returned by lucas_sys_wait4 when it parks the caller.
  * orch_fault_loop sees this and skips seL4_Reply (the wakeup path sends
  * to the saved reply cap when the child exits). */
-#define LUCAS_WAIT4_DEFERRED  ((int64_t)INT64_MIN)
+#define LUCAS_WAIT4_DEFERRED    ((int64_t)INT64_MIN)
+
+/* L3b-T3: sentinel returned by lucas_sys_execve when the handler has already
+ * set up fresh registers via TCB_WriteRegisters.  The fault loop must call
+ * seL4_Reply (to unblock the client's syscall entry) but must NOT touch the
+ * registers (rax/rip), because the new image starts at entry directly.
+ * Distinct from LUCAS_WAIT4_DEFERRED which suppresses Reply entirely. */
+#define LUCAS_EXEC_REPLY_RAW    ((int64_t)(INT64_MIN + 1))
 
 #endif /* SOTOS_LUCAS_SYSCALLS_H */
