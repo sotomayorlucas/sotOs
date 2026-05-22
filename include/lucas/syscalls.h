@@ -31,7 +31,9 @@
 #define LX_SYS_pipe2         293
 #define LX_SYS_sched_yield   24
 #define LX_SYS_dup           32
+#define LX_SYS_dup2          33
 #define LX_SYS_nanosleep     35
+#define LX_SYS_dup3         292
 #define LX_SYS_getpid        39
 #define LX_SYS_clone         56
 #define LX_SYS_fork          57

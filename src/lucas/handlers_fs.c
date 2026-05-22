@@ -576,3 +576,65 @@ int64_t lucas_sys_pipe2(lucas_state_t *st, uint64_t fds_vaddr,
     (void)flags;
     return lucas_sys_pipe(st, fds_vaddr, 0, 0, 0, 0, 0);
 }
+
+/* Close fd entry · helper for dup2 (which must close newfd if open). */
+static void close_fd_entry(lucas_fd_t *e) {
+    switch (e->kind) {
+        case LUCAS_FD_PIPE_READ:
+            if (e->pipe) lucas_pipe_close_reader(e->pipe);
+            break;
+        case LUCAS_FD_PIPE_WRITE:
+            if (e->pipe) lucas_pipe_close_writer(e->pipe);
+            break;
+        case LUCAS_FD_VFS:
+            if (e->mount && e->mount->ops->close) {
+                e->mount->ops->close(e->mount->backend_state, e->handle);
+            }
+            break;
+        default:
+            break;
+    }
+    e->kind   = LUCAS_FD_INVALID;
+    e->mount  = NULL;
+    e->handle = NULL;
+    e->pipe   = NULL;
+    e->cursor = 0;
+    e->flags  = 0;
+    e->is_std = false;
+}
+
+int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
+                       uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    if (oldfd >= LUCAS_MAX_FDS || newfd >= LUCAS_MAX_FDS)
+        return -(int64_t)LX_EBADF;
+    lucas_fd_t *src = &st->fds[oldfd];
+    if (src->kind == LUCAS_FD_INVALID && !src->is_std)
+        return -(int64_t)LX_EBADF;
+    if (oldfd == newfd) return (int64_t)newfd;
+
+    lucas_fd_t *dst = &st->fds[newfd];
+    if (dst->kind != LUCAS_FD_INVALID || dst->is_std) {
+        close_fd_entry(dst);
+    }
+
+    /* Copy the entry. */
+    *dst = *src;
+    /* Bump pipe refcount so the close_fd_entry(dst) on a future close
+     * symmetrically decrements. */
+    if (src->kind == LUCAS_FD_PIPE_READ && src->pipe) {
+        lucas_pipe_add_reader(src->pipe);
+    } else if (src->kind == LUCAS_FD_PIPE_WRITE && src->pipe) {
+        lucas_pipe_add_writer(src->pipe);
+    }
+    printf("[lucas] dup2(oldfd=%lu, newfd=%lu) · kind=%d\n",
+           (unsigned long)oldfd, (unsigned long)newfd, (int)dst->kind);
+    return (int64_t)newfd;
+}
+
+int64_t lucas_sys_dup3(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
+                       uint64_t flags, uint64_t _3, uint64_t _4, uint64_t _5) {
+    (void)flags; (void)_3; (void)_4; (void)_5;
+    if (oldfd == newfd) return -(int64_t)LX_EINVAL;
+    return lucas_sys_dup2(st, oldfd, newfd, 0, 0, 0, 0);
+}
