@@ -26,7 +26,12 @@
 #include <vka/object.h>
 #include <vka/capops.h>
 
-#define ORCH_ALLOCMAN_POOL_BYTES  (256u << 10)  /* 256 KiB metadata pool */
+#define ORCH_ALLOCMAN_POOL_BYTES  (256u << 10)  /* 256 KiB metadata pool.
+ * Bumping caused root's allocman to fail loading orch's now-larger
+ * binary.  The right fix is to allocate this pool DYNAMICALLY from
+ * the delegated untypeds rather than as a static BSS array (so it
+ * doesn't bloat orch's binary).  Deferred to a future allocman
+ * rework.  See L7-Phase-B notes. */
 static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)));
 
 /* Singletons accessed via orch_vka() / orch_allocman(). */
