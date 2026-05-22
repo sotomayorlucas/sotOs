@@ -61,6 +61,32 @@ uint64_t lucas_elf_entry(const void *elf_bytes) {
     return eh->e_entry;
 }
 
+/* Returns the first page-aligned address after the last byte mapped by
+ * any PT_LOAD segment, accounting for each segment's p_align so the
+ * result matches what sel4utils_elf_load actually maps.
+ *
+ * sel4utils_elf_load aligns each segment's mapped region down to the
+ * segment's p_align boundary (typically 2 MiB for statically-linked
+ * x86_64 ELFs), then maps up to align_up(p_vaddr + p_memsz, p_align).
+ * brk_base must be at or beyond this boundary to avoid colliding with
+ * frames that are already reserved in the client vspace. */
+uint64_t lucas_elf_load_end(const void *elf_bytes) {
+    const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+    const lucas_elf64_phdr_t *ph =
+        (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
+    uint64_t end = 0;
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type != LUCAS_PT_LOAD) continue;
+        uint64_t align = ph[i].p_align;
+        if (align < 0x1000UL) align = 0x1000UL;   /* minimum page alignment */
+        uint64_t seg_end = ph[i].p_vaddr + ph[i].p_memsz;
+        /* Round up to the segment's alignment boundary (matches sel4utils). */
+        seg_end = (seg_end + align - 1) & ~(align - 1);
+        if (seg_end > end) end = seg_end;
+    }
+    return end;
+}
+
 bool lucas_elf_walk_pt_load(const void *elf_bytes,
                              lucas_pt_load_cb cb,
                              void *user) {

@@ -15,9 +15,11 @@
 
 #include <sel4utils/elf.h>
 #include <sel4utils/vspace.h>
+#include <sel4utils/mapping.h>
 #include <vspace/vspace.h>
 #include <elf/elf.h>
 #include <stdio.h>
+#include <string.h>
 
 int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
                                 size_t elf_size)
@@ -43,5 +45,100 @@ int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
     }
 
     printf("[lucas]   sel4utils_elf_load ok · entry=%p\n", entry);
+    return 0;
+}
+
+/*
+ * lucas_elf_reload_data — L3b-T6 in-place execve optimisation.
+ *
+ * Re-copies the DATA PT_LOAD segment from elf_bytes into the EXISTING frames
+ * already mapped in st->client_vspace_abs.  The TEXT segment is skipped (it
+ * is identical and already correct in the cloned vspace).  This avoids
+ * creating a new vspace + allocating new frame objects for the TEXT region.
+ *
+ * Only the DATA segment (PF_W set in p_flags) is overwritten.  BSS (p_filesz
+ * < p_memsz) is zeroed.
+ *
+ * Returns 0 on success, -1 on failure (caller falls back to full reload).
+ */
+int lucas_elf_reload_data(lucas_state_t *st,
+                           const void *elf_bytes, size_t elf_size)
+{
+    const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+    const lucas_elf64_phdr_t *ph =
+        (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
+
+    int reloaded = 0;
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type != LUCAS_PT_LOAD) continue;
+
+        /* Skip TEXT (read-only, no PF_W) — it's the same in all copies. */
+        if (!(ph[i].p_flags & 0x2 /* PF_W */)) continue;
+
+        uintptr_t seg_vaddr = (uintptr_t)ph[i].p_vaddr;
+        uint64_t  filesz    = ph[i].p_filesz;
+        uint64_t  memsz     = ph[i].p_memsz;
+        const uint8_t *src  = (const uint8_t *)elf_bytes + ph[i].p_offset;
+
+        printf("[execve] reload DATA seg vaddr=0x%lx filesz=%lu memsz=%lu\n",
+               (unsigned long)seg_vaddr, (unsigned long)filesz, (unsigned long)memsz);
+
+        /* Walk page by page through the segment. */
+        uintptr_t page_base = seg_vaddr & ~0xFFFUL;
+        uintptr_t seg_end   = (seg_vaddr + memsz + 0xFFFUL) & ~0xFFFUL;
+
+        for (uintptr_t pv = page_base; pv < seg_end; pv += 4096) {
+            seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            if (!frame) {
+                printf("[execve] reload_data: no frame at 0x%lx\n",
+                       (unsigned long)pv);
+                return -1;
+            }
+
+            void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
+                                                 frame, seL4_PageBits);
+            if (!local) {
+                printf("[execve] reload_data: dup_and_map failed at 0x%lx\n",
+                       (unsigned long)pv);
+                return -1;
+            }
+
+            /* Compute overlap of this page with [seg_vaddr, seg_vaddr+filesz). */
+            uintptr_t page_start = pv;
+            uintptr_t page_end   = pv + 4096;
+
+            /* File data portion. */
+            if (page_start < seg_vaddr + filesz && page_end > seg_vaddr) {
+                uintptr_t copy_start = (page_start < seg_vaddr) ? seg_vaddr : page_start;
+                uintptr_t copy_end   = (page_end > seg_vaddr + filesz)
+                                       ? seg_vaddr + filesz : page_end;
+                size_t    off_in_page = copy_start - pv;
+                size_t    off_in_file = copy_start - seg_vaddr;
+                size_t    len         = copy_end - copy_start;
+                memcpy((uint8_t *)local + off_in_page, src + off_in_file, len);
+            }
+
+            /* BSS portion (zero). */
+            if (page_start < seg_vaddr + memsz && page_end > seg_vaddr + filesz) {
+                uintptr_t bss_start = (page_start < seg_vaddr + filesz)
+                                      ? seg_vaddr + filesz : page_start;
+                uintptr_t bss_end   = (page_end > seg_vaddr + memsz)
+                                      ? seg_vaddr + memsz : page_end;
+                size_t    off_in_page = bss_start - pv;
+                size_t    len         = bss_end - bss_start;
+                if (len > 0)
+                    memset((uint8_t *)local + off_in_page, 0, len);
+            }
+
+            sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        }
+        ++reloaded;
+    }
+
+    if (reloaded == 0) {
+        printf("[execve] reload_data: no DATA segments found\n");
+        return -1;
+    }
+    printf("[execve] reload_data: %d DATA segment(s) refreshed\n", reloaded);
     return 0;
 }

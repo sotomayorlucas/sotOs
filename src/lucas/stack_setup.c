@@ -50,17 +50,29 @@ int lucas_stack_setup(struct lucas_state *st,
                        const char *const argv[],
                        const char *const envp[])
 {
-    /* Allocate a stack in the CLIENT vspace. vspace_new_sized_stack returns
-     * the top-of-stack virtual address (high end, guard page below).
-     * This vaddr is in the client's address space. */
-    void *stack_top_vaddr = vspace_new_sized_stack(&st->client_vspace_abs, STACK_PAGES);
-    if (!stack_top_vaddr) {
-        printf("[lucas] stack: vspace_new_sized_stack failed\n");
-        return -1;
+    uintptr_t sp;
+
+    if (st->stack_region_top != 0) {
+        /* In-place path (post-fork execve): reuse the existing stack region.
+         * stack_region_top is the return value of vspace_new_sized_stack from
+         * the previous setup — the highest usable vaddr in the stack region.
+         * We just start writing from there (overwriting old content). */
+        sp = st->stack_region_top;
+        printf("[lucas] stack: in-place reuse · starting sp=0x%lx\n",
+               (unsigned long)sp);
+    } else {
+        /* Fresh vspace: allocate a new stack. */
+        void *stack_top_vaddr = vspace_new_sized_stack(&st->client_vspace_abs, STACK_PAGES);
+        if (!stack_top_vaddr) {
+            printf("[lucas] stack: vspace_new_sized_stack failed\n");
+            return -1;
+        }
+        sp = (uintptr_t)stack_top_vaddr;
+        /* Save the region top for potential in-place reuse later. */
+        st->stack_region_top = sp;
     }
 
     /* sp tracks the current stack pointer in client vspace. Start at top. */
-    uintptr_t sp = (uintptr_t)stack_top_vaddr;
 
     /* Count argv/envp lengths. */
     int argc = 0;

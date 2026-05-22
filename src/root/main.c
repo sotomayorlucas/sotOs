@@ -112,27 +112,35 @@ int main(void)
                bs.untyped_count, nwords);
     }
 
-    /* L3a-T12: spawn fork_test.bin first (L3a fork+wait4 end-to-end demo),
-     * then busybox-static.bin (L2 regression check).  Both run sequentially.
-     * Note: orch's SPAWN handler now uses argv={binname,NULL} so busybox
-     * will run without args (prints help and exits) · L3b re-adds argv via IPC. */
+    /* L3b-T6: spawn busybox sh -c "ls /etc | grep passwd" via the extended
+     * orch_spawn_msg_t payload that carries binname + argc + packed argv pool. */
     if (orch_ep != 0) {
-        const char *spawns[] = { "fork_test.bin", "busybox-static.bin" };
-        for (int si = 0; si < 2; ++si) {
-            const char *binname = spawns[si];
-            size_t nlen = strlen(binname) + 1;
-            size_t nwords = (nlen + sizeof(seL4_Word) - 1) / sizeof(seL4_Word);
-            for (size_t i = 0; i < nwords; ++i) {
-                seL4_Word w = 0;
-                size_t remaining = nlen - i * sizeof(seL4_Word);
-                size_t cp = remaining > sizeof(seL4_Word) ? sizeof(seL4_Word) : remaining;
-                memcpy(&w, binname + i * sizeof(seL4_Word), cp);
-                seL4_SetMR(i, w);
-            }
-            seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
-            printf("[root] orch SPAWN(%s) completed\n", binname);
+        /* Helper: pack spawn message. */
+        static orch_spawn_msg_t spawn_msg;
+        memset(&spawn_msg, 0, sizeof(spawn_msg));
+
+        const char *binname   = "busybox-static.bin";
+        const char *sh_argv[] = { "busybox", "sh", "-c", "ls /etc | grep passwd" };
+        const int   sh_argc   = 4;
+
+        strncpy(spawn_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
+        spawn_msg.argc = (uint32_t)sh_argc;
+
+        size_t pool_off = 0;
+        for (int i = 0; i < sh_argc; ++i) {
+            size_t l = strlen(sh_argv[i]) + 1;
+            if (pool_off + l >= ORCH_SPAWN_ARGV_BYTES) break;
+            memcpy(spawn_msg.argv_pool + pool_off, sh_argv[i], l);
+            pool_off += l;
         }
+
+        size_t nwords = sizeof(spawn_msg) / sizeof(seL4_Word);
+        seL4_Word *src = (seL4_Word *)&spawn_msg;
+        for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+
+        seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
+        seL4_Call(orch_ep, info);
+        printf("[root] orch SPAWN(busybox sh -c 'ls /etc | grep passwd') completed\n");
     }
 
     /* Pattern: server first, allocating its listen endpoint. Then for each

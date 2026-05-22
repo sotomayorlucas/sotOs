@@ -62,6 +62,19 @@
 #define LX_SYS_getdents64    217
 #define LX_SYS_prlimit64     302
 
+/* L3b-T6: additional syscalls needed by busybox sh / ls / grep. */
+#define LX_SYS_getppid       110
+#define LX_SYS_chdir         80
+#define LX_SYS_fchdir        81
+#define LX_SYS_set_robust_list 273
+#define LX_SYS_getrandom     318
+#define LX_SYS_rseq          334
+#define LX_SYS_getpgrp       111
+#define LX_SYS_setpgid       109
+#define LX_SYS_getpgid       121
+#define LX_SYS_setsid        112
+#define LX_SYS_getsid        124
+
 /* L3b-T2: sentinel returned by lucas_sys_wait4 when it parks the caller.
  * orch_fault_loop sees this and skips seL4_Reply (the wakeup path sends
  * to the saved reply cap when the child exits). */

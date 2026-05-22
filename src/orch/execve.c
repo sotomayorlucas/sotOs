@@ -13,10 +13,13 @@
  */
 
 #include <orch/sotbox.h>
+#include <orch/pipe.h>
 #include <lucas/syscalls.h>
 #include <string.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <sel4/sel4.h>
+#include <sel4utils/api.h>
 #include <sel4utils/vspace.h>
 #include <sel4utils/mapping.h>
 #include <vspace/vspace.h>
@@ -35,6 +38,8 @@ extern int  lucas_elf_load_into_client(lucas_state_t *st, const void *elf_bytes,
 extern uint64_t lucas_elf_entry(const void *elf_bytes);
 extern int  lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                                          char *buf, size_t buf_size);
+extern int  lucas_elf_reload_data(lucas_state_t *st,
+                                   const void *elf_bytes, size_t elf_size);
 
 #define LUCAS_EXEC_ARGV_MAX  16
 #define LUCAS_EXEC_ENVP_MAX  16
@@ -119,15 +124,72 @@ static int read_cstr_array_from_client(lucas_state_t *st,
 }
 
 /* Resolve a path to an ELF image in orch's embedded CPIO archive.
- * For L3b: /bin/busybox and /bin/sh both map to busybox-static.bin. */
+ *
+ * L3b-T6: all common busybox applet paths in /bin and /usr/bin map to
+ * busybox-static.bin.  Busybox dispatches to the correct applet via argv[0].
+ * The list below covers what busybox sh uses for the pipeline demo. */
+static bool path_is_busybox_applet(const char *path) {
+    /* Explicit busybox binary paths. */
+    if (strcmp(path, "/bin/busybox")      == 0) return true;
+    if (strcmp(path, "/usr/bin/busybox")  == 0) return true;
+    /* Shells. */
+    if (strcmp(path, "/bin/sh")           == 0) return true;
+    if (strcmp(path, "/bin/ash")          == 0) return true;
+    if (strcmp(path, "/usr/bin/sh")       == 0) return true;
+    /* Core utils used by the demo. */
+    if (strcmp(path, "/bin/ls")           == 0) return true;
+    if (strcmp(path, "/usr/bin/ls")       == 0) return true;
+    if (strcmp(path, "/bin/grep")         == 0) return true;
+    if (strcmp(path, "/usr/bin/grep")     == 0) return true;
+    /* Other common applets busybox sh might exec. */
+    if (strcmp(path, "/bin/cat")          == 0) return true;
+    if (strcmp(path, "/bin/echo")         == 0) return true;
+    if (strcmp(path, "/bin/test")         == 0) return true;
+    if (strcmp(path, "/bin/true")         == 0) return true;
+    if (strcmp(path, "/bin/false")        == 0) return true;
+    if (strcmp(path, "/bin/printf")       == 0) return true;
+    if (strcmp(path, "/usr/bin/printf")   == 0) return true;
+    if (strcmp(path, "/bin/head")         == 0) return true;
+    if (strcmp(path, "/bin/tail")         == 0) return true;
+    if (strcmp(path, "/bin/sort")         == 0) return true;
+    if (strcmp(path, "/bin/uniq")         == 0) return true;
+    if (strcmp(path, "/bin/wc")           == 0) return true;
+    if (strcmp(path, "/bin/awk")          == 0) return true;
+    if (strcmp(path, "/usr/bin/awk")      == 0) return true;
+    if (strcmp(path, "/bin/sed")          == 0) return true;
+    if (strcmp(path, "/usr/bin/sed")      == 0) return true;
+    return false;
+}
+
 static const void *resolve_path(const char *path, unsigned long *out_size) {
-    if (strcmp(path, "/bin/busybox") != 0 &&
-        strcmp(path, "/bin/sh")      != 0) {
+    if (!path_is_busybox_applet(path)) {
+        printf("[execve] '%s' not a known busybox applet path\n", path);
         return NULL;
     }
     unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
     return cpio_get_file(_cpio_archive, cpio_size, "busybox-static.bin", out_size);
 }
+
+/* Track whether the primary sotBox (slot 0) has been loaded with busybox.
+ * When a child calls execve for the same binary, we can reuse the existing
+ * vspace's TEXT segment (identical) and only reload DATA + new stack.
+ *
+ * L3b-T6: "in-place restart" optimisation.
+ * Since all busybox applets are the same binary (same ELF), execve in
+ * a child (post-fork) can avoid allocating a new vspace.  Instead we:
+ *   1. Reload only the DATA PT_LOAD segment over existing pages.
+ *   2. Allocate a new stack.
+ *   3. Reset entry_point + brk.
+ * This saves ~512 frame allocations per execve (no new vspace = no new
+ * bookkeeping frames + no new ELF load frames for TEXT). */
+
+/* The ELF bytes pointer (in CPIO, read-only) stays valid across execves. */
+static const void *g_busybox_elf = NULL;
+static unsigned long g_busybox_elf_size = 0;
+
+extern int lucas_elf_reload_data(lucas_state_t *st,
+                                  const void *elf_bytes, size_t elf_size);
+extern uint64_t lucas_elf_load_end(const void *elf_bytes);
 
 /*
  * sotbox_execve — core implementation called from lucas_sys_execve.
@@ -139,6 +201,10 @@ static const void *resolve_path(const char *path, unsigned long *out_size) {
  * does NOT write rax/rip — the fresh registers are already installed).
  * Returns -errno on failure (caller is expected to resume the client
  * with a normal error return).
+ *
+ * L3b-T6 optimisation: if the target is busybox and current vspace already
+ * has busybox loaded, skip create_client_vspace + ELF TEXT reload.  Only
+ * reload DATA segment and set up new stack.  Saves ~512 frame objects.
  */
 int64_t sotbox_execve(lucas_state_t *st, const char *path,
                        const char *const argv[], const char *const envp[]) {
@@ -154,30 +220,81 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         return -(int64_t)8;   /* -ENOEXEC */
     }
 
+    /* Save the ELF pointer for the in-place restart optimisation. */
+    if (!g_busybox_elf) {
+        g_busybox_elf = elf_bytes;
+        g_busybox_elf_size = elf_size;
+    }
+
     printf("[execve] pid=%d replacing image with '%s' (%lu bytes)\n",
            st->fake_pid, path, elf_size);
 
-    /* Reset the vspace fields so create_client_vspace allocates a fresh one.
-     * The old vspace's frames are leaked for L3b (L4 frame tracker will
-     * reclaim them). */
-    st->client_vspace = 0;
-    memset(&st->client_vspace_abs,  0, sizeof(st->client_vspace_abs));
-    memset(&st->client_vspace_data, 0, sizeof(st->client_vspace_data));
-    st->brk_base          = 0;
-    st->brk_top           = 0;
-    st->mmap_high_water   = 0;
-
-    if (create_client_vspace(st) != 0) {
-        printf("[execve] create_client_vspace failed\n");
-        return -(int64_t)12;  /* -ENOMEM */
+    /* L3b-T6 in-place restart: if the child has a valid vspace (post-fork),
+     * reuse it.  Only reload the DATA segment (write-able pages) and
+     * allocate a new stack.  TEXT is identical and can stay. */
+    bool have_vspace = (st->client_vspace != 0);
+    if (have_vspace) {
+        printf("[execve] pid=%d in-place restart (reusing vspace)\n", st->fake_pid);
+        /* Reload DATA segment to reinitialise global variables. */
+        if (lucas_elf_reload_data(st, elf_bytes, (size_t)elf_size) != 0) {
+            printf("[execve] elf_reload_data failed · falling back to full reload\n");
+            have_vspace = false;  /* fall through to full reload */
+        } else {
+            /* In-place execve: keep brk_top and mmap_high_water as-is.
+             * The child's vspace still has the fork-copied parent pages at
+             * brk_base..brk_top and 0x40000000..mmap_high_water.  Resetting
+             * to base values causes reserve_range_at failures because those
+             * pages are already mapped.  By keeping the old high-water marks,
+             * the brk/mmap handlers start from where the old pages end and
+             * only reserve truly-free addresses.
+             *
+             * The new busybox image's first brk(0) query returns brk_top
+             * (inherited from parent), and malloc grows the heap from there. */
+            st->brk_base    = (uintptr_t)lucas_elf_load_end(elf_bytes);
+            /* brk_top and mmap_high_water intentionally NOT reset here. */
+            st->entry_point = (uintptr_t)lucas_elf_entry(elf_bytes);
+        }
     }
 
-    /* Load the new ELF into the fresh vspace. */
-    if (lucas_elf_load_into_client(st, elf_bytes, (size_t)elf_size) != 0) {
-        printf("[execve] ELF load failed\n");
-        return -(int64_t)8;   /* -ENOEXEC */
+    if (!have_vspace) {
+        /* Full reload path (first spawn, or in-place failed). */
+        st->client_vspace = 0;
+        memset(&st->client_vspace_abs,  0, sizeof(st->client_vspace_abs));
+        memset(&st->client_vspace_data, 0, sizeof(st->client_vspace_data));
+        st->brk_base          = 0;
+        st->brk_top           = 0;
+        st->mmap_high_water   = 0;
+
+        if (create_client_vspace(st) != 0) {
+            printf("[execve] create_client_vspace failed\n");
+            return -(int64_t)12;  /* -ENOMEM */
+        }
+
+        /* Load the new ELF into the fresh vspace. */
+        if (lucas_elf_load_into_client(st, elf_bytes, (size_t)elf_size) != 0) {
+            printf("[execve] ELF load failed\n");
+            return -(int64_t)8;   /* -ENOEXEC */
+        }
+        st->entry_point     = (uintptr_t)lucas_elf_entry(elf_bytes);
+        st->brk_base        = (uintptr_t)lucas_elf_load_end(elf_bytes);
+        st->brk_top         = st->brk_base;
+        st->mmap_high_water = 0x40000000UL;
     }
-    st->entry_point = (uintptr_t)lucas_elf_entry(elf_bytes);
+
+    /* Reset fds to clear any inherited pipe ends (execve semantics:
+     * close CLOEXEC fds; for L3b close all non-stdio pipe fds). */
+    for (int i = 3; i < LUCAS_MAX_FDS; ++i) {
+        lucas_fd_t *e = &st->fds[i];
+        if (e->kind == LUCAS_FD_PIPE_READ && e->pipe) {
+            lucas_pipe_close_reader(e->pipe);
+            e->pipe = NULL;
+            e->kind = LUCAS_FD_INVALID;
+        } else if (e->kind == LUCAS_FD_PIPE_WRITE && e->pipe) {
+            lucas_pipe_close_writer(e->pipe);
+            e->pipe = NULL;
+            e->kind = LUCAS_FD_INVALID;
+        }
+    }
 
     /* Build the new stack with the new argv/envp. */
     if (lucas_stack_setup(st, argv, envp) != 0) {
@@ -185,12 +302,18 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         return -(int64_t)12;  /* -ENOMEM */
     }
 
-    /* Rebind the TCB to the new vspace.
-     * CSpace is UNCHANGED — the badged fault EP the client had in its previous
-     * incarnation still lives in client_cnode and works for the new image. */
+    /* Rebind the TCB to the vspace (required even for in-place restart to
+     * ensure the ASID binding is current after fork created a new PML4).
+     *
+     * fault_ep_slot = 1: the badged fault EP was copied into client_cnode[1]
+     * by lucas_client_setup.  This matches CLIENT_FAULT_EP_SLOT in client_setup.c.
+     * Must pass 1 (not 0) so seL4 keeps delivering faults to orch's shared EP.
+     * Passing 0 would unbind the fault EP and cause "cap fault in send phase". */
+    seL4_Word cspace_root_data = api_make_guard_skip_word(
+        seL4_WordBits - 4);  /* CLIENT_CNODE_BITS = 4 */
     int err = seL4_TCB_SetSpace(st->client_tcb,
-                                 0 /* fault_ep slot · unchanged (already in CNode) */,
-                                 st->client_cnode, seL4_NilData,
+                                 1 /* CLIENT_FAULT_EP_SLOT */,
+                                 st->client_cnode, cspace_root_data,
                                  st->client_vspace, seL4_NilData);
     if (err) {
         printf("[execve] TCB_SetSpace failed (err=%d)\n", err);
@@ -200,7 +323,8 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     /* Reset registers: new image starts at entry_point with the new stack.
      * rax = 0, rip = entry_point (NOT advanced — the new image starts here
      * directly, not via a syscall return path).
-     * rcx = rip mirrors rip for the sysret path (belt-and-suspenders). */
+     * rcx = rip mirrors rip for the sysret path (belt-and-suspenders).
+     * fs_base = 0: the new image will call arch_prctl to set up its own TLS. */
     seL4_UserContext regs;
     memset(&regs, 0, sizeof(regs));
     regs.rip    = (seL4_Word)st->entry_point;
@@ -208,8 +332,10 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     regs.rax    = 0;
     regs.rcx    = (seL4_Word)st->entry_point;
     regs.rflags = 0x202;   /* IF set, reserved bit 1 */
+    /* fs_base = 0 · new musl startup will call arch_prctl SET_FS */
 
-    err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+    err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
+                                   sizeof(regs)/sizeof(seL4_Word), &regs);
     if (err) {
         printf("[execve] WriteRegisters failed (err=%d)\n", err);
         return -(int64_t)5;

@@ -79,7 +79,8 @@ typedef struct lucas_state {
 
     /* Linux process state */
     uintptr_t   entry_point;        /* RIP at start */
-    uintptr_t   stack_top;          /* RSP at start */
+    uintptr_t   stack_top;          /* RSP at start (final value after content setup) */
+    uintptr_t   stack_region_top;   /* Top of the allocated stack region (highest vaddr) */
     uintptr_t   brk_base;
     uintptr_t   brk_top;
     uintptr_t   mmap_high_water;

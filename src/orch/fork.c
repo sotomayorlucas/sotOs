@@ -114,6 +114,65 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
     return 0;
 }
 
+/* Share a read-only region from parent into child WITHOUT allocating new
+ * frame objects.  Uses cap copies of the parent's existing frames.
+ * This saves one frame allocation per page — crucial for TEXT which is
+ * identical across all busybox instances and never written.
+ * Returns 0 (skips non-mapped pages silently). */
+static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
+                            uintptr_t base, size_t size, const char *what) {
+    uintptr_t start = base & ~0xFFFUL;
+    uintptr_t end   = (base + size + 0xFFFUL) & ~0xFFFUL;
+    int shared = 0;
+
+    for (uintptr_t p = start; p < end; p += 4096) {
+        seL4_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
+                                           (void *)p);
+        if (!p_frame) continue;  /* not mapped · skip */
+
+        /* Reserve the same vaddr in the child. */
+        reservation_t res = vspace_reserve_range_at(&child->client_vspace_abs,
+                                                    (void *)p, 4096,
+                                                    seL4_CanRead, 1);
+        if (res.res == NULL) continue;  /* skip on failure */
+
+        /* Cap-copy the parent's frame cap into a fresh cslot so we can
+         * pass it to vspace_map_pages_at_vaddr. */
+        seL4_CPtr tmp_cptr;
+        if (vka_cspace_alloc(parent->vka, &tmp_cptr) != 0) {
+            vspace_free_reservation(&child->client_vspace_abs, res);
+            continue;
+        }
+        cspacepath_t src_path, dst_path;
+        vka_cspace_make_path(parent->vka, p_frame, &src_path);
+        vka_cspace_make_path(parent->vka, tmp_cptr, &dst_path);
+        if (vka_cnode_copy(&dst_path, &src_path, seL4_CanRead) != 0) {
+            vka_cspace_free(parent->vka, tmp_cptr);
+            vspace_free_reservation(&child->client_vspace_abs, res);
+            continue;
+        }
+
+        seL4_CPtr caps[1] = { tmp_cptr };
+        uintptr_t cookies[1] = { 0 };
+        int err = vspace_map_pages_at_vaddr(&child->client_vspace_abs,
+                                            caps, cookies,
+                                            (void *)p, 1, 12, res);
+        if (err != 0) {
+            vka_cnode_delete(&dst_path);
+            vka_cspace_free(parent->vka, tmp_cptr);
+            vspace_free_reservation(&child->client_vspace_abs, res);
+            continue;
+        }
+        /* Don't free tmp_cptr here — the vspace now holds the mapping.
+         * cslot is leaked intentionally (child exit cleanup handles this). */
+        ++shared;
+    }
+
+    printf("[fork]   region %s: 0x%lx..0x%lx · %d pages shared (RO)\n",
+           what, (unsigned long)start, (unsigned long)end, shared);
+    return 0;
+}
+
 /* Storage for child sotBoxes.  We support at most SOTBOX_MAX_SLOTS-1 children
  * (slot 0 always belongs to the first parent from lucas_run_l1). */
 static lucas_state_t  child_storage[SOTBOX_MAX_SLOTS - 1];
@@ -195,9 +254,13 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * We use vspace_get_cap over conservative ranges.  For any page NOT
      * mapped in the parent, copy_page silently skips it (returns 0). */
 
-    /* TEXT + RODATA: first PT_LOAD, typically 0x400000 .. ~0x600000 */
-    copy_region(parent, child, 0x400000, 0x200000, "TEXT+RODATA");
-    /* DATA: second PT_LOAD, typically 0x600000 .. ~0x800000 */
+    /* TEXT + RODATA: first PT_LOAD, typically 0x400000 .. ~0x600000.
+     * TEXT is read-only and identical for all busybox instances — share
+     * the parent's frames (RO cap copies) instead of allocating new ones.
+     * This halves the frame allocation cost of each fork(). */
+    share_region_ro(parent, child, 0x400000, 0x200000, "TEXT+RODATA");
+    /* DATA: second PT_LOAD, typically 0x600000 .. ~0x800000.
+     * DATA is writable and must be copied (COW semantics). */
     copy_region(parent, child, 0x600000, 0x200000, "DATA");
     /* BRK: heap grown by sbrk/brk */
     if (parent->brk_base != 0 && parent->brk_top > parent->brk_base) {
@@ -234,8 +297,11 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * AFTER the syscall instruction, matching what the parent will see
      * when orch_fault_loop writes parent's registers back. */
     seL4_UserContext p_regs;
+    /* Read ALL 20 fields (rip..r15 + fs_base + gs_base) so the child
+     * inherits the parent's TLS base (fs_base).  Without this the child
+     * starts with fs_base=0 and any musl %fs: access segfaults at NULL. */
     int rerr = seL4_TCB_ReadRegisters(parent->client_tcb, false, 0,
-                                      18, &p_regs);
+                                      sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
     if (rerr) {
         printf("[fork] ReadRegisters(parent) failed err=%d\n", rerr);
         sotbox_free_slot(slot);
@@ -247,9 +313,10 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     p_regs.rip = p_regs.rip + 2;   /* skip `syscall` instruction */
     p_regs.rcx = p_regs.rip;       /* mirror for sysret path */
     p_regs.r11 = p_regs.rflags;
+    /* fs_base / gs_base are preserved from parent (TLS shared-memory copy). */
 
     int werr = seL4_TCB_WriteRegisters(child->client_tcb, false, 0,
-                                       18, &p_regs);
+                                       sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
     if (werr) {
         printf("[fork] WriteRegisters(child) failed err=%d\n", werr);
         sotbox_free_slot(slot);

@@ -50,4 +50,9 @@ int             sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
 /* L3b-T4: per-slot accessor used by pipe.c to iterate live sotBoxes. */
 lucas_state_t  *sotbox_get_slot(int i);
 
+/* L3b-T6: returns true if the process at caller_slot has any living children
+ * or uncollected zombies.  Used by wait4 to return -ECHILD instead of parking
+ * when there are no children left. */
+bool            sotbox_has_children(int caller_slot);
+
 #endif /* SOTOS_ORCH_SOTBOX_H */

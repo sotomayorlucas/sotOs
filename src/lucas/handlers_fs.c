@@ -603,6 +603,15 @@ static void close_fd_entry(lucas_fd_t *e) {
     e->is_std = false;
 }
 
+/* Close all open file descriptors in the state.  Called on process exit to
+ * release pipe refcounts (which unblocks any reader/writer waiting for EOF). */
+void lucas_close_all_fds(lucas_state_t *st) {
+    for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
+        if (st->fds[i].kind != LUCAS_FD_INVALID)
+            close_fd_entry(&st->fds[i]);
+    }
+}
+
 int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
                        uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)_2; (void)_3; (void)_4; (void)_5;

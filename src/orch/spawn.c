@@ -141,7 +141,7 @@ static void orch_simple_init(simple_t *s)
  * ---------------------------------------------------------------------------*/
 
 #define ORCH_PARENT_VSPACE_BASE  0x20000000UL
-#define ORCH_PARENT_VSPACE_LIMIT 0x22000000UL   /* 32 MiB range */
+#define ORCH_PARENT_VSPACE_LIMIT 0x28000000UL   /* 128 MiB range · supports 5+ vspaces */
 
 static uintptr_t g_parent_vspace_bump = ORCH_PARENT_VSPACE_BASE;
 
@@ -387,6 +387,7 @@ static int orch_env_init(void) {
 extern int create_client_vspace(lucas_state_t *st);
 extern int lucas_elf_validate(const void *elf_bytes, unsigned long elf_size);
 extern uintptr_t lucas_elf_entry(const void *elf_bytes);
+extern uint64_t lucas_elf_load_end(const void *elf_bytes);
 extern int lucas_elf_load_into_client(lucas_state_t *st,
                                        const void *elf_bytes,
                                        unsigned long elf_size);
@@ -428,6 +429,11 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
         return -1;
     }
     st->entry_point = lucas_elf_entry(elf_bytes);
+    /* Initialise brk_base from ELF load end so the heap doesn't alias
+     * the stack (which sits at LUCAS_MMAP_BASE / vspace_new_sized_stack). */
+    st->brk_base        = (uintptr_t)lucas_elf_load_end(elf_bytes);
+    st->brk_top         = st->brk_base;
+    st->mmap_high_water = 0x40000000UL;   /* canonical mmap area */
 
     if (create_client_vspace(st) != 0) {
         printf("[orch] sotbox_init: create_client_vspace failed\n");

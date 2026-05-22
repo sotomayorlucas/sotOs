@@ -73,14 +73,37 @@ static const char etc_shells[]         = "/bin/sh\n/bin/ash\n";
 #define ENTRY(path_, content_, mode_, type_) \
     { (path_), (content_), sizeof(content_) - 1, (mode_), (type_) }
 
+/* L3b-T6: stub content for busybox applet symlinks in /bin.
+ * These appear as regular files (mode 0755 executable) so that access()
+ * and stat() succeed.  The actual binary is loaded from CPIO by execve.c
+ * (resolve_path maps them all to busybox-static.bin). */
+static const char bin_busybox_stub[] = "";
+
 static const static_entry_t entries[] = {
     /* Directories first · listed for getdents on their parents. */
     ENTRY("/etc",                "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/proc",               "",                 LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/bin",                "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sbin",               "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr",                "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr/bin",            "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home",               "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/lucas",         "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
+    /* /bin busybox applets (stub · execve maps them to busybox-static.bin). */
+    ENTRY("/bin/busybox",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/sh",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/ash",            bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/ls",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/grep",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/cat",            bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/echo",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/printf",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/test",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/true",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/false",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/busybox",    bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ls",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/grep",       bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     /* Files. */
     ENTRY("/etc/passwd",         etc_passwd,         LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/group",          etc_group,          LX_S_IFREG | 0644, LX_DT_REG),

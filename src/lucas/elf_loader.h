@@ -62,6 +62,11 @@ bool lucas_elf_validate(const void *elf_bytes, size_t size);
 /* Get the entry point virtual address from a validated ELF. */
 uint64_t lucas_elf_entry(const void *elf_bytes);
 
+/* Returns the first page-aligned address past all PT_LOAD segments.
+ * Use this as brk_base after ELF loading so the heap doesn't collide
+ * with the stack or other fixed-address regions. */
+uint64_t lucas_elf_load_end(const void *elf_bytes);
+
 /* Callback called for each PT_LOAD segment. Return false to abort. */
 typedef bool (*lucas_pt_load_cb)(const lucas_elf64_phdr_t *ph,
                                   const void *segment_data,

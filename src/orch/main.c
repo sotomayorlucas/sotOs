@@ -85,33 +85,60 @@ int main(int argc, char *argv[]) {
                     seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
                     break;
                 }
-                /* MR(0..N) carry the binary name (null-terminated). */
-                char binname[64];
-                memset(binname, 0, sizeof(binname));
-                size_t name_words = sizeof(binname) / sizeof(seL4_Word);
-                if (len < name_words) name_words = len;
-                for (size_t i = 0; i < name_words; ++i) {
-                    ((seL4_Word *)binname)[i] = seL4_GetMR(i);
+                /* L3b-T6: MR(0..N) carry an orch_spawn_msg_t struct with
+                 * binname + argc + packed argv pool. */
+                orch_spawn_msg_t msg;
+                memset(&msg, 0, sizeof(msg));
+                {
+                    size_t nwords = sizeof(msg) / sizeof(seL4_Word);
+                    if (len > nwords) len = nwords;
+                    seL4_Word *dst = (seL4_Word *)&msg;
+                    for (size_t i = 0; i < len; ++i) dst[i] = seL4_GetMR(i);
                 }
-                binname[sizeof(binname) - 1] = '\0';
+                msg.binname[ORCH_SPAWN_BINNAME_BYTES - 1] = '\0';
+
+                /* Unpack argv from pool: each string is null-terminated,
+                 * stored sequentially.  We support up to 16 argv entries. */
+                const char *spawn_argv[16];
+                {
+                    size_t off = 0;
+                    int n = 0;
+                    while (n < (int)msg.argc && n < 15) {
+                        spawn_argv[n] = msg.argv_pool + off;
+                        size_t slen = 0;
+                        while (off + slen < ORCH_SPAWN_ARGV_BYTES &&
+                               msg.argv_pool[off + slen] != '\0') {
+                            ++slen;
+                        }
+                        off += slen + 1;
+                        if (off > ORCH_SPAWN_ARGV_BYTES) break;
+                        ++n;
+                    }
+                    spawn_argv[n] = NULL;
+                    /* If no argv was sent (old-style short message), fall back
+                     * to just the binname. */
+                    if (n == 0) {
+                        spawn_argv[0] = msg.binname;
+                        spawn_argv[1] = NULL;
+                    }
+                }
 
                 unsigned long cpio_size =
                     (unsigned long)(_cpio_archive_end - _cpio_archive);
                 unsigned long elf_size = 0;
                 const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
-                                                       binname, &elf_size);
+                                                       msg.binname, &elf_size);
                 if (!elf_bytes) {
-                    printf("[orch] SPAWN '%s' not found in CPIO\n", binname);
+                    printf("[orch] SPAWN '%s' not found in CPIO\n", msg.binname);
                     seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
                     break;
                 }
-                printf("[orch] SPAWN '%s' · %lu bytes · running LUCAS\n",
-                       binname, elf_size);
+                printf("[orch] SPAWN '%s' · %lu bytes · argc=%u argv[0]=%s\n",
+                       msg.binname, elf_size, msg.argc,
+                       spawn_argv[0] ? spawn_argv[0] : "(null)");
 
-                /* L3b-T1: argv is just { binname, NULL }. */
-                const char *argv[] = { binname, NULL };
-                int rc = sotbox_init(elf_bytes, elf_size, argv);
-                printf("[orch] SPAWN '%s' sotbox_init rc=%d\n", binname, rc);
+                int rc = sotbox_init(elf_bytes, elf_size, spawn_argv);
+                printf("[orch] SPAWN '%s' sotbox_init rc=%d\n", msg.binname, rc);
 
                 /* Reply to root BEFORE entering the fault loop (root is
                  * blocked on IPC waiting for our reply; we must reply before

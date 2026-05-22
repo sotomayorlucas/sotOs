@@ -9,6 +9,7 @@
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
+#include <stdbool.h>
 
 #include <sel4/sel4.h>
 #include <sel4utils/vspace.h>
@@ -28,12 +29,24 @@ extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
 extern void sotbox_record_exit(int pid, int exit_code);
 extern int  sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
 
+/* Forward declarations for functions defined in handlers_fs.c (used by dup stub). */
+int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
+                        uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5);
+
+/* Forward declaration (defined in handlers_fs.c). */
+void lucas_close_all_fds(lucas_state_t *st);
+
 int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
                               uint64_t _a1, uint64_t _a2, uint64_t _a3,
                               uint64_t _a4, uint64_t _a5) {
     (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     printf("[lucas] lucas_sys_exit_group(%lu) · client terminating\n",
            (unsigned long)code);
+
+    /* Close all file descriptors: releases pipe refcounts and unblocks
+     * any process waiting for EOF on the read end of a pipe we hold. */
+    lucas_close_all_fds(st);
+
     st->exited    = 1;
     st->exit_code = (int)code;
     seL4_TCB_Suspend(st->client_tcb);
@@ -154,9 +167,23 @@ int64_t lucas_sys_sched_yield(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
 
 int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                          uint64_t arg, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)fd; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a3; (void)_a4; (void)_a5;
+
+    /* For tty-related ioctls, check whether the fd is actually a terminal.
+     * Pipe ends are NOT terminals; return ENOTTY so apps (ls, grep, …) detect
+     * they are writing/reading from a pipe and avoid colour/column formatting. */
+    bool fd_is_tty = false;
+    if (fd < LUCAS_MAX_FDS) {
+        lucas_fd_kind_t k = st->fds[fd].kind;
+        /* STDIO fds (kind==STDIO or is_std && kind==INVALID) are ttys.
+         * Pipe fds are not ttys. */
+        fd_is_tty = (k == LUCAS_FD_STDIO) ||
+                    (k == LUCAS_FD_INVALID && st->fds[fd].is_std);
+    }
+
     switch (request) {
         case LX_TCGETS: {
+            if (!fd_is_tty) return -(int64_t)25;  /* -ENOTTY */
             struct lx_termios t;
             memset(&t, 0, sizeof(t));
             t.c_iflag = 0x4500;
@@ -168,6 +195,7 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
             return 0;
         }
         case LX_TIOCGWINSZ: {
+            if (!fd_is_tty) return -(int64_t)25;  /* -ENOTTY */
             struct lx_winsize ws = { .ws_row = 24, .ws_col = 80,
                                       .ws_xpixel = 0, .ws_ypixel = 0 };
             if (lucas_copy_to_client(st, arg, &ws, sizeof(ws)) != 0)
@@ -268,6 +296,7 @@ int64_t lucas_sys_sysinfo(lucas_state_t *st, uint64_t info_vaddr,
 
 extern int64_t sotbox_fork(lucas_state_t *parent);
 extern int     sotbox_reap(int pid_want, int *out_exit);
+extern bool    sotbox_has_children(int caller_slot);
 
 int64_t lucas_sys_fork(lucas_state_t *st,
                        uint64_t _0, uint64_t _1, uint64_t _2,
@@ -315,7 +344,16 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
         return (int64_t)reaped;
     }
 
-    /* Slow path: no zombie · SaveCaller + park. */
+    /* If there are no living children and no zombies, return -ECHILD immediately.
+     * sotbox_has_children checks the slot table (skip caller's own slot) and
+     * the zombie table.  Without this, sh would park forever after reaping all
+     * children since there's no one left to wake it. */
+    if (!sotbox_has_children(st->slot_index)) {
+        printf("[lucas] wait4(pid=%d): no children · -ECHILD\n", (int)(int64_t)pid);
+        return -(int64_t)10;  /* -ECHILD */
+    }
+
+    /* Slow path: no zombie but children still alive · SaveCaller + park. */
     seL4_CPtr cslot;
     int err = vka_cspace_alloc(st->vka, &cslot);
     if (err) {
@@ -341,6 +379,161 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
 
     /* Signal orch_fault_loop: do NOT call seL4_Reply. */
     return LUCAS_WAIT4_DEFERRED;
+}
+
+/* === L3b-T6: process-group / session / getppid stubs ==================== */
+
+int64_t lucas_sys_getppid(lucas_state_t *st,
+                           uint64_t _a0, uint64_t _a1, uint64_t _a2,
+                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* Report parent as init (pid 1). */
+    return 1;
+}
+
+int64_t lucas_sys_getpgrp(lucas_state_t *st,
+                           uint64_t _a0, uint64_t _a1, uint64_t _a2,
+                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->fake_pid == 0) st->fake_pid = 1;
+    return (int64_t)st->fake_pid;
+}
+
+int64_t lucas_sys_setpgid(lucas_state_t *st,
+                           uint64_t pid, uint64_t pgid,
+                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)pid; (void)pgid; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* No-op: L3b has a single process group. */
+    return 0;
+}
+
+int64_t lucas_sys_getpgid(lucas_state_t *st,
+                           uint64_t pid,
+                           uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                           uint64_t _a4, uint64_t _a5) {
+    (void)pid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->fake_pid == 0) st->fake_pid = 1;
+    return (int64_t)st->fake_pid;
+}
+
+int64_t lucas_sys_setsid(lucas_state_t *st,
+                          uint64_t _a0, uint64_t _a1, uint64_t _a2,
+                          uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->fake_pid == 0) st->fake_pid = 1;
+    return (int64_t)st->fake_pid;
+}
+
+int64_t lucas_sys_getsid(lucas_state_t *st,
+                          uint64_t pid,
+                          uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                          uint64_t _a4, uint64_t _a5) {
+    (void)pid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->fake_pid == 0) st->fake_pid = 1;
+    return (int64_t)st->fake_pid;
+}
+
+/* chdir / fchdir stubs: pretend we're always at "/". */
+int64_t lucas_sys_chdir(lucas_state_t *st,
+                         uint64_t path_vaddr,
+                         uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                         uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)path_vaddr; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* L3b: no real cwd state · accept any chdir silently. */
+    return 0;
+}
+
+int64_t lucas_sys_fchdir(lucas_state_t *st,
+                          uint64_t fd,
+                          uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                          uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)fd; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 0;
+}
+
+/* getcwd: always return "/" to the client. */
+extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                 const void *src_buf, size_t size);
+int64_t lucas_sys_getcwd(lucas_state_t *st,
+                          uint64_t buf_vaddr, uint64_t size,
+                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    static const char cwd[] = "/";
+    size_t len = sizeof(cwd);  /* includes NUL */
+    if ((uint64_t)len > size) return -(int64_t)LX_EINVAL;
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, cwd, len) != 0)
+        return -(int64_t)LX_EFAULT;
+    return (int64_t)buf_vaddr;  /* Linux returns the buffer pointer */
+}
+
+/* nanosleep stub: return 0 immediately (no real sleep). */
+int64_t lucas_sys_nanosleep(lucas_state_t *st,
+                              uint64_t req, uint64_t rem,
+                              uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)req; (void)rem; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 0;
+}
+
+/* set_robust_list: musl uses this for futex robust list · stub returns 0. */
+int64_t lucas_sys_set_robust_list(lucas_state_t *st,
+                                    uint64_t head, uint64_t len,
+                                    uint64_t _a2, uint64_t _a3,
+                                    uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)head; (void)len; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 0;
+}
+
+/* getrandom: fill with pseudo-random bytes (musl uses for stack canary). */
+int64_t lucas_sys_getrandom(lucas_state_t *st, uint64_t buf_vaddr,
+                              uint64_t count, uint64_t flags,
+                              uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)flags; (void)_a3; (void)_a4; (void)_a5;
+    if (count == 0) return 0;
+    /* Simple deterministic fill: pattern 0xAB repeated. */
+    static uint8_t randbuf[256];
+    static uint8_t seed = 0xAB;
+    size_t fill = count < sizeof(randbuf) ? (size_t)count : sizeof(randbuf);
+    for (size_t i = 0; i < fill; ++i) {
+        seed = (uint8_t)(seed * 6364136223846793005ULL + 1442695040888963407ULL);
+        randbuf[i] = seed;
+    }
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, randbuf, fill) != 0)
+        return -(int64_t)LX_EFAULT;
+    return (int64_t)fill;
+}
+
+/* rseq: restartable sequences · stub returns -ENOSYS to signal unsupported.
+ * Busybox/musl handle ENOSYS gracefully (fallback path). */
+int64_t lucas_sys_rseq(lucas_state_t *st,
+                        uint64_t rseq_ptr, uint64_t rseq_len,
+                        uint64_t flags, uint64_t sig,
+                        uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)rseq_ptr; (void)rseq_len; (void)flags; (void)sig;
+    (void)_a4; (void)_a5;
+    return -(int64_t)LX_ENOSYS;
+}
+
+/* dup(oldfd): single-arg dup, creates a new fd referencing the same file. */
+int64_t lucas_sys_dup(lucas_state_t *st, uint64_t oldfd,
+                       uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                       uint64_t _a4, uint64_t _a5) {
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (oldfd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *src = &st->fds[oldfd];
+    if (src->kind == LUCAS_FD_INVALID && !src->is_std) return -(int64_t)LX_EBADF;
+
+    /* Find the lowest unused fd >= 0. */
+    int newfd = -1;
+    for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
+            newfd = i;
+            break;
+        }
+    }
+    if (newfd < 0) return -(int64_t)24;  /* -EMFILE */
+
+    /* Reuse dup2 logic (it handles the pipe refcount bump). */
+    return lucas_sys_dup2(st, oldfd, (uint64_t)newfd, 0, 0, 0, 0);
 }
 
 /* === L2 additions: uid/gid + time syscalls ============================== */

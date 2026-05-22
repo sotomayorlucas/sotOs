@@ -51,6 +51,21 @@ int64_t lucas_sys_pipe            (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_pipe2           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_dup2            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_dup3            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* L3b-T6: new syscall handlers for busybox sh support. */
+int64_t lucas_sys_dup             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getppid         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_chdir           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fchdir          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getcwd          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_nanosleep       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_set_robust_list (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getrandom       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rseq            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getpgrp         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setpgid         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getpgid         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setsid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getsid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -113,6 +128,21 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_pipe2:        return lucas_sys_pipe2;
         case LX_SYS_dup2:         return lucas_sys_dup2;
         case LX_SYS_dup3:         return lucas_sys_dup3;
+        /* L3b-T6: syscalls needed by busybox sh / ls / grep */
+        case LX_SYS_dup:          return lucas_sys_dup;
+        case LX_SYS_getppid:      return lucas_sys_getppid;
+        case LX_SYS_chdir:        return lucas_sys_chdir;
+        case LX_SYS_fchdir:       return lucas_sys_fchdir;
+        case LX_SYS_getcwd:       return lucas_sys_getcwd;
+        case LX_SYS_nanosleep:    return lucas_sys_nanosleep;
+        case LX_SYS_set_robust_list: return lucas_sys_set_robust_list;
+        case LX_SYS_getrandom:    return lucas_sys_getrandom;
+        case LX_SYS_rseq:         return lucas_sys_rseq;
+        case LX_SYS_getpgrp:      return lucas_sys_getpgrp;
+        case LX_SYS_setpgid:      return lucas_sys_setpgid;
+        case LX_SYS_getpgid:      return lucas_sys_getpgid;
+        case LX_SYS_setsid:       return lucas_sys_setsid;
+        case LX_SYS_getsid:       return lucas_sys_getsid;
         default:                  return sys_enosys;
     }
 }

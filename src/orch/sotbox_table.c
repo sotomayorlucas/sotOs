@@ -18,6 +18,7 @@
 #include <vka/capops.h>
 #include <sel4/sel4.h>
 #include <stdio.h>
+#include <stdbool.h>
 
 static lucas_state_t *g_slots[SOTBOX_MAX_SLOTS];
 
@@ -91,6 +92,22 @@ int sotbox_reap(int pid_want, int *out_exit) {
         }
     }
     return -1;
+}
+
+/* Returns true if there are any zombies in the reap table that match pid_want
+ * OR any living processes in the slot table other than the caller (by slot).
+ * Used by wait4 to decide whether to park or return -ECHILD. */
+bool sotbox_has_children(int caller_slot) {
+    /* Check for zombies. */
+    for (int i = 0; i < MAX_ZOMBIES; ++i) {
+        if (g_zombies[i].waiting) return true;
+    }
+    /* Check for living children (any slot != caller_slot that is occupied). */
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        if (i == caller_slot) continue;
+        if (g_slots[i] != NULL) return true;
+    }
+    return false;
 }
 
 /* L3b-T2: forward declaration for lucas_copy_to_client (in lucas static lib). */
