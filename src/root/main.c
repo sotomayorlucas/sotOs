@@ -77,12 +77,18 @@ int main(void)
                                                     &is_device);
             if (is_device) continue;
             if (size_bits < MIN_BITS) continue;
+            /* Copy the untyped cap into orch's CSpace.
+             * seL4_CNode_Copy calls deriveCap/ensureNoChildren on the source.
+             * If root's allocman has already retyped this untyped (to create
+             * frames for loading orch's ELF etc.), the copy will fail with
+             * seL4_RevokeFirst.  Skip such untypeds; only delegate clear ones
+             * that orch can actually retype from. */
             seL4_CPtr dst_slot = sel4utils_copy_cap_to_process(&orch_proc,
                                                                  &env.vka,
                                                                  ut);
             if (dst_slot == 0) {
-                printf("[root] copy_cap_to_process failed at ut idx=%d\n", i);
-                break;
+                /* already retyped (or CSpace full) — skip silently */
+                continue;
             }
             if (taken == 0) bs.cnode_slot_first = dst_slot;
             bs.ut_size_bits[taken] = (uint64_t)size_bits;

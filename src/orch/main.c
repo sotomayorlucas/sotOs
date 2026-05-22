@@ -19,6 +19,8 @@
 #include <sel4/sel4.h>
 #include <orch/proto.h>
 
+extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
+
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         printf("[orch] FATAL · expected argv[1]=listen_ep · got argc=%d\n", argc);
@@ -60,7 +62,12 @@ int main(int argc, char *argv[]) {
                            (unsigned long)bs.ut_paddr[i],
                            (unsigned long)bs.ut_is_device[i]);
                 }
-                bootstrapped = true;
+                int rc = orch_bootstrap_init(&bs);
+                if (rc != 0) {
+                    printf("[orch] orch_bootstrap_init failed (rc=%d)\n", rc);
+                } else {
+                    bootstrapped = true;
+                }
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 break;
             }

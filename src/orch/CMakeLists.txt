@@ -1,4 +1,4 @@
-add_executable(sotOs-lucas-orch main.c)
+add_executable(sotOs-lucas-orch main.c bootstrap.c)
 
 target_include_directories(sotOs-lucas-orch PRIVATE
     ${CMAKE_SOURCE_DIR}/include)
