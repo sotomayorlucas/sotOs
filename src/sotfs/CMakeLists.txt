@@ -1,7 +1,16 @@
-add_library(sotos-sotfs STATIC graph.c rewrite.c io.c selftest.c)
+add_library(sotos-sotfs STATIC graph.c rewrite.c io.c)
 target_include_directories(sotos-sotfs PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(sotos-sotfs sel4 muslc sotos-string)
-# Use -Os ONLY on these NEW files · keeps the .a small if/when Phase 2
-# links us into LUCAS or a test binary.  Does NOT affect any existing code.
-set_source_files_properties(graph.c rewrite.c io.c selftest.c
+# Use -Os ONLY on sotfs files · keeps the .a small.  Does NOT affect any
+# existing orch/lucas code (hard constraint from Phase 2 spec §12.6).
+set_source_files_properties(graph.c rewrite.c io.c
     PROPERTIES COMPILE_FLAGS "-Os")
+
+# Optional test-only target · NOT linked into anything in Phase 2.
+# selftest.c contains 115 LoC + heavy printf strings; keeping it out of
+# sotos-sotfs prevents it from being pulled into orch's text section when
+# LUCAS links sotos-sotfs.
+add_library(sotos-sotfs-test STATIC selftest.c)
+target_include_directories(sotos-sotfs-test PUBLIC ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(sotos-sotfs-test sotos-sotfs sel4 muslc sotos-string)
+set_source_files_properties(selftest.c PROPERTIES COMPILE_FLAGS "-Os")

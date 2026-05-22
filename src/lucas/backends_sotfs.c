@@ -1,0 +1,363 @@
+/*
+ * sotOs · LUCAS · sotFS VFS backend · DPO graph mounted at /tmp.
+ *
+ * Single shared sotfs_graph_t per orch (all sotBoxes see the same /tmp).
+ * Each open file occupies a slot in a fixed-size handle pool.
+ *
+ * Phase 2 wires the 5 DPO rewrites from sotos-sotfs into the existing
+ * LUCAS VFS interface.  No persistence (Phase γ adds the WAL).
+ *
+ * Hard constraints (§12.6):
+ *   - selftest is NOT called here; it lives in sotos-sotfs-test only.
+ *   - -Os is applied only to this NEW file, never to existing orch/lucas
+ *     files (constraint 2 from Phase 2 spec).
+ *   - The graph is a file-scope static · single shared instance for all
+ *     sotBoxes (orch is single-threaded).
+ */
+
+#include <sotfs/graph.h>
+#include <sotfs/rewrite.h>
+#include <lucas/vfs.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define SOTFS_HANDLE_POOL 16
+
+/* Per-open-file descriptor in the handle pool. */
+typedef struct {
+    bool in_use;
+    int  inode_id;
+    int  flags;
+    size_t next_child_edge; /* getdents iterator: index into g_sotfs.edges[] */
+} sotfs_handle_t;
+
+/* Single shared graph for the whole orch instance. */
+static sotfs_graph_t  g_sotfs;
+static sotfs_handle_t g_handles[SOTFS_HANDLE_POOL];
+static bool           g_initialised = false;
+
+static void lazy_init(void)
+{
+    if (g_initialised) return;
+    sotfs_graph_init(&g_sotfs);
+    g_initialised = true;
+    printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
+}
+
+/* ── path helpers ─────────────────────────────────────────────────────── */
+
+/*
+ * Split a VFS suffix into parent path + leaf name.
+ *
+ * The VFS layer strips the mount prefix ("/tmp") from the client path
+ * before calling us, so `path` here is the suffix portion:
+ *   "/foo"     → parent "/", leaf "foo"
+ *   "/a/b/c"   → parent "/a/b", leaf "c"
+ *   "/"        → root directory (no leaf)
+ *
+ * `parent_out` must be at least 256 bytes.
+ * Returns 0 on success, -1 if the path is malformed or the leaf is empty.
+ */
+static int split_path(const char *path,
+                      char parent_out[256], const char **leaf_out)
+{
+    if (!path || path[0] != '/') return -1;
+
+    const char *last_slash = strrchr(path, '/');
+    if (!last_slash) return -1;
+
+    size_t parent_len = (size_t)(last_slash - path);
+
+    if (parent_len == 0) {
+        /* path == "/foo": parent is root "/" */
+        parent_out[0] = '/';
+        parent_out[1] = '\0';
+    } else {
+        if (parent_len >= 256) return -1;
+        memcpy(parent_out, path, parent_len);
+        parent_out[parent_len] = '\0';
+    }
+
+    const char *leaf = last_slash + 1;
+    if (leaf[0] == '\0') return -1; /* trailing slash or plain "/" */
+    *leaf_out = leaf;
+    return 0;
+}
+
+/* ── op_open ──────────────────────────────────────────────────────────── */
+
+static int op_open(void *backend, const char *path, int flags, uint32_t mode,
+                   void **out_handle)
+{
+    (void)backend; (void)mode;
+    lazy_init();
+
+    int inode_id = sotfs_resolve_path(&g_sotfs, path);
+
+    if (inode_id == 0) {
+        /* Linux O_CREAT is 0x40 (64) on x86_64. */
+        if (!(flags & 0x40 /* O_CREAT */)) return -2; /* -ENOENT */
+
+        char parent_path[256];
+        const char *leaf;
+        if (split_path(path, parent_path, &leaf) != 0) return -22; /* -EINVAL */
+
+        int parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
+        if (parent_id == 0) return -2; /* -ENOENT */
+
+        int rc = sotfs_rewrite_create_file(&g_sotfs, parent_id, leaf,
+                                            mode ? mode : 0644);
+        if (rc != SOTFS_OK) return -28; /* -ENOSPC */
+
+        inode_id = sotfs_resolve_path(&g_sotfs, path);
+        if (inode_id == 0) return -5; /* -EIO: shouldn't happen */
+    }
+
+    /* Allocate a handle slot. */
+    for (int i = 0; i < SOTFS_HANDLE_POOL; ++i) {
+        if (!g_handles[i].in_use) {
+            g_handles[i].in_use          = true;
+            g_handles[i].inode_id        = inode_id;
+            g_handles[i].flags           = flags;
+            g_handles[i].next_child_edge = 0;
+            *out_handle = &g_handles[i];
+            return 0;
+        }
+    }
+    return -24; /* -EMFILE */
+}
+
+/* ── op_close ─────────────────────────────────────────────────────────── */
+
+static int op_close(void *backend, void *handle)
+{
+    (void)backend;
+    sotfs_handle_t *h = handle;
+    if (h) h->in_use = false;
+    return 0;
+}
+
+/* ── op_read ──────────────────────────────────────────────────────────── */
+
+static int64_t op_read(void *backend, void *handle, void *buf,
+                        size_t count, int64_t cursor)
+{
+    (void)backend;
+    sotfs_handle_t *h = handle;
+    if (!h || !h->in_use) return -9; /* -EBADF */
+
+    int slot = h->inode_id - 1;
+    if (slot < 0 || slot >= SOTFS_MAX_INODES) return -9;
+    if (g_sotfs.inodes[slot].kind == SOTFS_KIND_DIR) return -21; /* -EISDIR */
+
+    int rc = sotfs_file_read(&g_sotfs, h->inode_id,
+                              (uint32_t)cursor,
+                              (uint8_t *)buf, (uint32_t)count);
+    if (rc < 0) return (int64_t)rc;
+    return (int64_t)rc;
+}
+
+/* ── op_write ─────────────────────────────────────────────────────────── */
+
+static int64_t op_write(void *backend, void *handle, const void *buf,
+                         size_t count, int64_t cursor)
+{
+    (void)backend;
+    sotfs_handle_t *h = handle;
+    if (!h || !h->in_use) return -9; /* -EBADF */
+
+    int slot = h->inode_id - 1;
+    if (slot < 0 || slot >= SOTFS_MAX_INODES) return -9;
+    if (g_sotfs.inodes[slot].kind == SOTFS_KIND_DIR) return -21; /* -EISDIR */
+
+    int rc = sotfs_file_write(&g_sotfs, h->inode_id, (uint32_t)cursor,
+                               (const uint8_t *)buf, (uint32_t)count);
+    if (rc < 0) return (int64_t)rc;
+
+    printf("[sotfs] write inode=%d offset=%ld len=%zu · %d bytes\n",
+           h->inode_id, (long)cursor, count, rc);
+    return (int64_t)rc;
+}
+
+/* ── op_stat ──────────────────────────────────────────────────────────── */
+
+static int op_stat(void *backend, const char *path, struct lx_stat *out)
+{
+    (void)backend;
+    lazy_init();
+
+    int inode_id = sotfs_resolve_path(&g_sotfs, path);
+    if (inode_id == 0) return -2; /* -ENOENT */
+
+    int slot = inode_id - 1;
+    if (slot < 0 || slot >= SOTFS_MAX_INODES) return -2;
+
+    sotfs_inode_t *ino = &g_sotfs.inodes[slot];
+    memset(out, 0, sizeof(*out));
+
+    if (ino->kind == SOTFS_KIND_DIR)
+        out->st_mode = LX_S_IFDIR | (ino->mode & 0777);
+    else
+        out->st_mode = LX_S_IFREG | (ino->mode & 0777);
+
+    out->st_size    = (int64_t)ino->size;
+    out->st_blksize = 4096;
+    out->st_blocks  = ((int64_t)ino->size + 511) / 512;
+    out->st_nlink   = ino->nlink > 0 ? (uint64_t)ino->nlink : 1;
+    out->st_ino     = (uint64_t)inode_id;
+    out->st_dev     = 2; /* distinct from static backend's dev=1 */
+    return 0;
+}
+
+/* ── op_fstat ─────────────────────────────────────────────────────────── */
+
+static int op_fstat(void *backend, void *handle, struct lx_stat *out)
+{
+    (void)backend;
+    sotfs_handle_t *h = handle;
+    if (!h || !h->in_use) return -9; /* -EBADF */
+
+    int slot = h->inode_id - 1;
+    if (slot < 0 || slot >= SOTFS_MAX_INODES) return -9;
+
+    sotfs_inode_t *ino = &g_sotfs.inodes[slot];
+    memset(out, 0, sizeof(*out));
+
+    if (ino->kind == SOTFS_KIND_DIR)
+        out->st_mode = LX_S_IFDIR | (ino->mode & 0777);
+    else
+        out->st_mode = LX_S_IFREG | (ino->mode & 0777);
+
+    out->st_size    = (int64_t)ino->size;
+    out->st_blksize = 4096;
+    out->st_blocks  = ((int64_t)ino->size + 511) / 512;
+    out->st_nlink   = ino->nlink > 0 ? (uint64_t)ino->nlink : 1;
+    out->st_ino     = (uint64_t)h->inode_id;
+    out->st_dev     = 2;
+    return 0;
+}
+
+/* ── op_getdents ──────────────────────────────────────────────────────── */
+
+/*
+ * Iterate child edges of the directory whose inode_id == handle->inode_id.
+ * Advances h->next_child_edge as a cursor so repeated calls drain the
+ * directory.  Returns total bytes written into dirp (0 == end of dir).
+ */
+static int64_t op_getdents(void *backend, void *handle, void *dirp,
+                            size_t count, int64_t *cursor)
+{
+    (void)backend; (void)cursor;
+    sotfs_handle_t *h = handle;
+    if (!h || !h->in_use) return -9; /* -EBADF */
+
+    int slot = h->inode_id - 1;
+    if (slot < 0 || slot >= SOTFS_MAX_INODES) return -9;
+    if (g_sotfs.inodes[slot].kind != SOTFS_KIND_DIR) return -20; /* -ENOTDIR */
+
+    uint8_t *out   = dirp;
+    size_t  written = 0;
+
+    while (h->next_child_edge < (size_t)SOTFS_MAX_EDGES) {
+        const sotfs_edge_t *e = &g_sotfs.edges[h->next_child_edge];
+        h->next_child_edge++;
+
+        if (e->id == 0) continue;                     /* free slot */
+        if (e->parent_id != h->inode_id) continue;    /* not a child */
+
+        int child_slot = e->child_id - 1;
+        if (child_slot < 0 || child_slot >= SOTFS_MAX_INODES) continue;
+
+        const char *name     = e->name;
+        size_t      name_len = strlen(name) + 1; /* include NUL */
+        size_t      reclen   = (offsetof(struct lx_dirent64, d_name)
+                                + name_len + 7) & ~(size_t)7;
+
+        if (written + reclen > count) break;
+
+        struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
+        de->d_ino    = (uint64_t)e->child_id;
+        de->d_off    = (int64_t)h->next_child_edge;
+        de->d_reclen = (uint16_t)reclen;
+        de->d_type   = (g_sotfs.inodes[child_slot].kind == SOTFS_KIND_DIR)
+                       ? LX_DT_DIR : LX_DT_REG;
+        memcpy(de->d_name, name, name_len);
+        written += reclen;
+    }
+
+    return (int64_t)written;
+}
+
+/* ── op_readlink ──────────────────────────────────────────────────────── */
+
+static int op_readlink(void *backend, const char *path, char *buf, size_t size)
+{
+    (void)backend; (void)path; (void)buf; (void)size;
+    return -22; /* -EINVAL · no symlinks in sotFS Phase 2 */
+}
+
+/* ── mkdir / unlink ───────────────────────────────────────────────────── */
+
+/*
+ * These operations are not in vfs_ops_t in the current header (L2 VFS
+ * is read+write-file only).  They are provided here as static helpers
+ * and are exported via the public mount-installation call so that future
+ * VFS extension (mkdir/unlink syscall handlers) can reference them.
+ * No-op stubs ensure the ops table compiles cleanly today.
+ */
+int lucas_sotfs_mkdir(const char *path, uint32_t mode)
+{
+    lazy_init();
+    char parent_path[256];
+    const char *leaf;
+    if (split_path(path, parent_path, &leaf) != 0) return -22;
+    int parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
+    if (parent_id == 0) return -2;
+    int rc = sotfs_rewrite_mkdir(&g_sotfs, parent_id, leaf, mode ? mode : 0755);
+    if (rc != SOTFS_OK) return -28;
+    return 0;
+}
+
+int lucas_sotfs_unlink(const char *path)
+{
+    lazy_init();
+    char parent_path[256];
+    const char *leaf;
+    if (split_path(path, parent_path, &leaf) != 0) return -22;
+    int parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
+    if (parent_id == 0) return -2;
+    int rc = sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
+    if (rc != SOTFS_OK) return -2;
+    return 0;
+}
+
+/* ── vfs_ops_t table ─────────────────────────────────────────────────── */
+
+static const vfs_ops_t sotfs_ops = {
+    .open     = op_open,
+    .close    = op_close,
+    .read     = op_read,
+    .write    = op_write,
+    .stat     = op_stat,
+    .fstat    = op_fstat,
+    .getdents = op_getdents,
+    .readlink = op_readlink,
+};
+
+/* ── public mount-installation entrypoint ────────────────────────────── */
+
+vfs_mount_t lucas_sotfs_mount(void)
+{
+    /* Eagerly initialise the graph so [sotfs] mounted appears at boot
+     * (when vfs_install_defaults runs) rather than on the first /tmp access. */
+    lazy_init();
+
+    return (vfs_mount_t) {
+        .prefix        = "/tmp",
+        .ops           = &sotfs_ops,
+        .backend_state = (void *)1, /* non-NULL: "backend present" sentinel */
+    };
+}

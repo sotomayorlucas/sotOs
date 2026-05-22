@@ -4,11 +4,11 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define SOTFS_MAX_INODES   64
-#define SOTFS_MAX_EDGES    128
-#define SOTFS_MAX_BLOCKS   16
+#define SOTFS_MAX_INODES   32  /* reduced from 64 for Phase 2 BSS budget */
+#define SOTFS_MAX_EDGES    64  /* reduced from 128 for Phase 2 BSS budget */
+#define SOTFS_MAX_BLOCKS   4   /* reduced from 16 for Phase 2 BSS budget */
 #define SOTFS_MAX_NAME     32
-#define SOTFS_BLOCK_SIZE   4096
+#define SOTFS_BLOCK_SIZE   512 /* reduced from 4096 for Phase 2 BSS budget */
 
 typedef enum {
     SOTFS_KIND_FREE    = 0,

@@ -29,4 +29,4 @@ set(LibSel4MuslcSys            ON  CACHE BOOL "")
 set(LibSel4DebugFunctionInstrumentation OFF CACHE BOOL "")
 
 # Image generation
-set(KernelRootCNodeSizeBits    "12" CACHE STRING "")
+set(KernelRootCNodeSizeBits    "13" CACHE STRING "") # bumped 12→13 for Phase 2 cslot budget

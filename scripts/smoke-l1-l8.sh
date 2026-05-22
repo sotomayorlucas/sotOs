@@ -58,6 +58,8 @@ declare -a CHECKS=(
   "obsd-β·arc4random:\\[orch\\] arc4random seeded"
   # obsd-γ: guard-page + ASLR jitter log line from lucas_sys_mmap
   "obsd-γ·guard:\\[mmap\\] pid=. obsd-γ vaddr="
+  # sotFS-α Phase 2: DPO graph backend mounted at /tmp
+  "sotFS-α·mount:\\[sotfs\\] mounted /tmp · root_id="
 )
 
 pass=0

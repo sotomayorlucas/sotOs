@@ -5,13 +5,15 @@
 #include <stdio.h>
 
 /* Backend forward declarations · real symbols provided by backends_static.c
- * (T3) and backends_proc.c (T4). */
+ * (T3), backends_proc.c (T4), and backends_sotfs.c (Phase 2). */
 
 extern const vfs_ops_t vfs_static_ops;
 extern void *vfs_static_state(void);
 
 extern const vfs_ops_t vfs_proc_ops;
 extern void *vfs_proc_state(struct lucas_state *st);
+
+extern vfs_mount_t lucas_sotfs_mount(void);
 
 const vfs_mount_t *vfs_resolve(struct lucas_state *st,
                                 const char *path,
@@ -63,5 +65,8 @@ void vfs_install_defaults(struct lucas_state *st) {
     st->mount_table[1].ops           = &vfs_static_ops;
     st->mount_table[1].backend_state = vfs_static_state();
 
-    printf("[lucas] vfs: installed mount table (2 entries · /proc + /)\n");
+    /* sotFS-α Phase 2: writable in-memory DPO graph backend at /tmp. */
+    st->mount_table[2] = lucas_sotfs_mount();
+
+    printf("[lucas] vfs: installed mount table (3 entries · /proc + / + /tmp)\n");
 }

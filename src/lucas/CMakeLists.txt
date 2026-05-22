@@ -12,6 +12,7 @@ add_library(sotOs-lucas STATIC
     vfs.c
     backends_static.c
     backends_proc.c
+    backends_sotfs.c
 )
 
 target_include_directories(sotOs-lucas PUBLIC
@@ -21,6 +22,7 @@ target_include_directories(sotOs-lucas PUBLIC
 
 target_link_libraries(sotOs-lucas
     sotos-string
+    sotos-sotfs
     sel4
     muslc
     sel4muslcsys
