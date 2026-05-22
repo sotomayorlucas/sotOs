@@ -28,7 +28,10 @@
 #define LX_SYS_dup           32
 #define LX_SYS_nanosleep     35
 #define LX_SYS_getpid        39
+#define LX_SYS_clone         56
+#define LX_SYS_fork          57
 #define LX_SYS_exit          60
+#define LX_SYS_wait4         61
 #define LX_SYS_uname         63
 #define LX_SYS_fcntl         72
 #define LX_SYS_getcwd        79

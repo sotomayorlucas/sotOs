@@ -246,6 +246,49 @@ int64_t lucas_sys_sysinfo(lucas_state_t *st, uint64_t info_vaddr,
             ? -(int64_t)LX_EFAULT : 0;
 }
 
+/* === L3a-T9: fork / clone / wait4 ======================================= */
+
+extern int64_t sotbox_fork(lucas_state_t *parent);
+extern int     sotbox_reap(int pid_want, int *out_exit);
+
+int64_t lucas_sys_fork(lucas_state_t *st,
+                       uint64_t _0, uint64_t _1, uint64_t _2,
+                       uint64_t _3, uint64_t _4, uint64_t _5) {
+    (void)_0; (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    printf("[lucas] fork()\n");
+    return sotbox_fork(st);
+}
+
+int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
+                        uint64_t ptid, uint64_t tls, uint64_t ctid,
+                        uint64_t _5) {
+    /* L3a: ignore clone-specific flags · treat as plain fork. */
+    (void)flags; (void)newsp; (void)ptid; (void)tls; (void)ctid; (void)_5;
+    printf("[lucas] clone() → forwarding to fork\n");
+    return sotbox_fork(st);
+}
+
+int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
+                        uint64_t options, uint64_t rusage,
+                        uint64_t _4, uint64_t _5) {
+    (void)options; (void)rusage; (void)_4; (void)_5;
+    int exit_code = 0;
+    int reaped = sotbox_reap((int)(int64_t)pid, &exit_code);
+    if (reaped < 0) {
+        printf("[lucas] wait4(pid=%d): no zombie to reap → ECHILD\n", (int)(int64_t)pid);
+        return -(int64_t)10;  /* -ECHILD */
+    }
+    /* Linux encodes exit status as (exit_code & 0xff) << 8. */
+    int wstatus = (exit_code & 0xff) << 8;
+    if (status_vaddr) {
+        if (lucas_copy_to_client(st, status_vaddr, &wstatus, sizeof(wstatus)) != 0)
+            return -(int64_t)LX_EFAULT;
+    }
+    printf("[lucas] wait4(pid=%d): reaped pid=%d exit_code=%d\n",
+           (int)(int64_t)pid, reaped, exit_code);
+    return (int64_t)reaped;
+}
+
 /* === L2 additions: uid/gid + time syscalls ============================== */
 
 int64_t lucas_sys_getuid(lucas_state_t *st,

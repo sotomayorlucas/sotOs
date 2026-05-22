@@ -27,7 +27,7 @@
 extern int  sotbox_alloc_slot(lucas_state_t *st);
 extern void sotbox_free_slot(int slot);
 
-static int create_client_vspace(lucas_state_t *st) {
+int create_client_vspace(lucas_state_t *st) {
     /* Allocate VSpace root (PML4 on x86_64). */
     vka_object_t vspace_root_obj;
     int err = vka_alloc_vspace_root(st->vka, &vspace_root_obj);

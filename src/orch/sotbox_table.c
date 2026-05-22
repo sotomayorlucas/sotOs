@@ -38,3 +38,33 @@ lucas_state_t *sotbox_lookup_by_badge(seL4_Word badge) {
     int slot = (int)(badge - 1);
     return g_slots[slot];
 }
+
+/* Reaped-but-not-yet-waited-for table.  wait4(pid) pops from here.
+ * L3a-T9 single-parent assumption: at most one outstanding zombie. */
+#define MAX_ZOMBIES 8
+static struct { int pid; int exit_code; bool waiting; } g_zombies[MAX_ZOMBIES];
+
+void sotbox_record_exit(int pid, int exit_code) {
+    for (int i = 0; i < MAX_ZOMBIES; ++i) {
+        if (!g_zombies[i].waiting) {
+            g_zombies[i].pid = pid;
+            g_zombies[i].exit_code = exit_code;
+            g_zombies[i].waiting = true;
+            return;
+        }
+    }
+    printf("[sotbox] record_exit: zombie table full, pid=%d lost\n", pid);
+}
+
+int sotbox_reap(int pid_want, int *out_exit) {
+    for (int i = 0; i < MAX_ZOMBIES; ++i) {
+        if (g_zombies[i].waiting &&
+            (pid_want == -1 || g_zombies[i].pid == pid_want)) {
+            *out_exit = g_zombies[i].exit_code;
+            int got = g_zombies[i].pid;
+            g_zombies[i].waiting = false;
+            return got;
+        }
+    }
+    return -1;
+}

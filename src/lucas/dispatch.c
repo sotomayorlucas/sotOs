@@ -43,6 +43,9 @@ int64_t lucas_sys_clock_gettime   (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_fcntl           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_munmap          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_writev          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_clone           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fork            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_wait4           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -97,6 +100,9 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_fcntl:        return lucas_sys_fcntl;
         case LX_SYS_munmap:       return lucas_sys_munmap;
         case LX_SYS_writev:       return lucas_sys_writev;
+        case LX_SYS_clone:        return lucas_sys_clone;
+        case LX_SYS_fork:         return lucas_sys_fork;
+        case LX_SYS_wait4:        return lucas_sys_wait4;
         default:                  return sys_enosys;
     }
 }

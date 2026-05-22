@@ -28,4 +28,8 @@ int             sotbox_alloc_slot(lucas_state_t *st);
 void            sotbox_free_slot(int slot);
 lucas_state_t  *sotbox_lookup_by_badge(seL4_Word badge);
 
+/* L3a-T9: zombie-wait table (implemented in sotbox_table.c). */
+void            sotbox_record_exit(int pid, int exit_code);
+int             sotbox_reap(int pid_want, int *out_exit);
+
 #endif /* SOTOS_ORCH_SOTBOX_H */
