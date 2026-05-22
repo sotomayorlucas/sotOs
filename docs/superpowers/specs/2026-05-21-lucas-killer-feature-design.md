@@ -459,6 +459,12 @@ No big-bang implementation, despite big-bang spec. Each milestone ships independ
 **L15 = "sotBoot"** (trustworthy chain of custody).
 **L16 = "Wine on sotOs"** (Windows malware analysis on a verified kernel).
 
+### Cross-cutting workstreams (run alongside the L track)
+
+**sotFS** · graph-rewriting filesystem on DPO foundations.  See §12.6 for the architecture.  Sub-milestones **sotFS-α** through **sotFS-ζ** unblock L5 (deferred /home), L10 (file persistence for vim), L13 (wl_shm STO buffers), and the L7-Phase-B shadow-STO real-server work.  sotFS-α (in-memory graph + 5 core rewrites) is the immediate next foundational move.
+
+**Allocman dynamic pool** · orchestrator's metadata pool is a 256 KiB static BSS array; bumping it bloats the binary so root can't load it.  The future fix is a shared-memory pool seeded by root before orch boots (avoids BSS entirely).  Investigation logged in `src/orch/bootstrap.c` (commit a3d63a1).  Blocks: single-boot L1-L8 demo currently truncates after 2-3 sotBox spawns.
+
 Each milestone is its own spec + plan (this document is the architecture-level; per-milestone docs refine operational details).
 
 ## 12.5 sotBox Gráfico · Wayland on sotOs (post-L8 vision)
@@ -489,6 +495,124 @@ When the sentinel promotes a sotBox to **Tier 2 Mirror Phantom**, the cap swap e
 - **Synthetic user activity**: The shadow compositor injects synthesized mouse/keyboard events into the sotBox so the malware believes a real user is interacting · forcing it to deploy second-stage payloads while the sentinel collects telemetry on the unfolding kill chain.
 
 This is the natural endpoint of the asymmetric-deception model: the sotShell operator sees what's happening, the malware sees a movie the sentinel directed.
+
+## 12.6 sotFS · graph-rewriting filesystem on DPO foundations (post-L8 cross-cutting)
+
+The deferred items in L5 (/home persisted), L13 (wl_shm via STO buffers), and the broader sotOs vision of "every mutation is a transaction" point to a missing piece: **the filesystem itself**. Off-the-shelf POSIX semantics (mutable inodes, ad-hoc rename) are a poor fit for a capability-and-transaction substrate. sotFS proposes a different foundation.
+
+### The thesis
+
+**A filesystem is a directed labeled graph; every syscall that mutates it is a graph rewrite; and DPO (Double Pushout) is the formalism that makes those rewrites verifiable, concurrent-safe, and naturally branchable.**
+
+DPO is the standard algebraic-graph-transformation framework from category theory. A rewrite rule is a span `L ←ℓ K →r R` where `L` is the pattern to match in the host graph `G`, `K` is the interface (the part preserved), and `R` is the replacement. Applying the rule means finding a match `m: L → G` and computing two pushouts in the category of graphs and graph morphisms. Standard theorems exist for parallel independence (when do two concurrent rewrites commute?), confluence, and termination.
+
+For sotOs this is not aesthetic flourish. The OCC invariants we already proved in TLA+ (no two committed transactions touching overlapping cap sets) become **the parallel-independence condition of DPO**. The Mirror Phantom (Tier 2) is **a branch in the rewrite history**. Honey planting is **a rewrite that adds nodes/edges atomically without breaking concurrent operations**. The Isabelle refinement work we started for STO has a direct continuation in the Algebraic Graph Transformation literature (which has Isabelle/HOL libraries).
+
+### Type graph (schema)
+
+Nodes:
+- `Inode(kind ∈ {file, dir, symlink, fifo, socket, device}, mode, uid, gid, size, atime, mtime, ctime, generation)`
+- `Block(content: bytes[4096])` · file data backing
+- (optional) `XAttr(name, value)` · extended attributes
+
+Edges (typed):
+- `child(parent: Inode, name: string, target: Inode)` · directory entry (modeled as a labeled hyperedge from parent through a name token to child)
+- `data(file: Inode, offset: int, block: Block)` · file content extent
+- `target(symlink: Inode, path: string)` · symlink resolution string
+- `xattr(node: Inode, attr: XAttr)`
+
+Invariants enforced by the type graph:
+- Every `Inode(kind=dir)` has 0 or more outgoing `child` edges; entry points (root) have an in-degree of exactly 1 from a sentinel root marker.
+- Every `child` edge has a unique `(parent, name)` pair (no name collisions per dir).
+- A `file` inode has `size` consistent with the union of its `data` edges' offsets and block sizes.
+- Reference counts (link count) are implicit in the in-degree of `child` edges targeting an inode.
+
+### Sample rewrite rules
+
+**create_file(parent, name, mode)**
+- `L = { p: Inode(kind=dir) }`
+- `K = { p }`
+- `R = { p, f: Inode(kind=file, mode), e: child(p, name, f) }`
+- Application condition (negative AC): no existing `child(p, name, _)` edge in G.
+
+**unlink(parent, name)** (file, no remaining hardlinks)
+- `L = { p, f: Inode(kind=file), e: child(p, name, f) }` plus all `data(f, _, _)` edges and connected `Block` nodes.
+- `K = { p }`
+- `R = { p }`
+- Dangling condition: no `child(_, _, f)` other than `e` (no remaining hardlinks); no `xattr` edges remaining on `f`.
+
+**unlink(parent, name)** (file, hardlinked elsewhere)
+- `L = { p, f, e: child(p, name, f) }`
+- `K = { p, f }` (file inode survives because of remaining links)
+- `R = { p, f }` (edge `e` removed, inode kept)
+- Application condition: in-degree of `f` via `child` is ≥ 2.
+
+**rename(p, old_name, new_name)** (same directory)
+- `L = { p, e: child(p, old_name, f), f }`
+- `K = { p, f }`
+- `R = { p, f, e': child(p, new_name, f) }`
+- AC: no existing `child(p, new_name, _)`.
+
+**mv(p_src, name, p_dst, new_name)** (cross-directory)
+- `L = { p_src, p_dst, e: child(p_src, name, f), f }`
+- `K = { p_src, p_dst, f }`
+- `R = { p_src, p_dst, f, e': child(p_dst, new_name, f) }`
+- AC: no `child(p_dst, new_name, _)`; no cycle would be created (if `f` is a dir, `p_dst` must not be a descendant of `f`).
+
+**hardlink(p, name, target_inode)**
+- `L = { p, t: target_inode }`
+- `K = { p, t }`
+- `R = { p, t, e: child(p, name, t) }`
+- AC: `t.kind ≠ dir` (no hardlinks to directories, POSIX); no existing `child(p, name, _)`.
+
+**write(file, offset, content)** (simplified — content is a single Block)
+- `L = { f, [existing data(f, offset, b_old)?] }`
+- `K = { f }`
+- `R = { f, b_new: Block(content), e: data(f, offset, b_new) }`
+- Old block `b_old` (if present) is deleted by the rewrite; reference counting on shared blocks is its own rule.
+
+### Why DPO concurrency semantics matter for sotOs
+
+Two rules `r1, r2` are **parallel-independent** at a state `G` iff their matches `m1(L1), m2(L2) ⊆ G` overlap only inside `K1 ∩ K2` (i.e., both rewrites only touch the interface; neither deletes what the other reads or writes). The Church-Rosser theorem for DPO then guarantees: applying `r1` then `r2` gives the same result as applying `r2` then `r1`, AND both rewrites can be applied concurrently.
+
+This is exactly the property sotOs's STO server wants for its **commit conflict check**: two transactions commit-safe iff their writesets/readsets are parallel-independent. **The TLA+ invariant we already proved ("OnlyOwnerMutates", "NoEffectsFromAborted") is the DPO parallel-independence condition stated in temporal logic**. They're the same theorem in two languages.
+
+Concretely:
+- `create_file("/a/foo")` and `create_file("/b/bar")` are parallel-independent (disjoint matches) — concurrent.
+- `create_file("/a/foo")` and `unlink("/b/baz")` are parallel-independent (disjoint subgraphs) — concurrent.
+- `create_file("/a/foo")` and `create_file("/a/foo")` are NOT parallel-independent (both match the same dir AND both add an edge with the same name; AC negation overlaps). One MUST abort. STO's existing OCC handles this.
+
+### Implementation milestones (sotFS workstream · runs alongside L9+)
+
+sotFS is a **cross-cutting workstream**, not a single milestone — it unblocks L5 (deferred /home), L13 (wl_shm STO buffers), and the broader vision of persistent state in the killer feature.
+
+| ID | Scope | Demo |
+|----|-------|------|
+| **sotFS-α** | in-memory graph + 5 core rewrites (create / unlink / rename / mkdir / rmdir) + LUCAS VFS backend wiring | busybox `mkdir /tmp/x && echo hello > /tmp/x/f && cat /tmp/x/f` works, with each syscall a single DPO rewrite |
+| **sotFS-β** | STO integration · each rewrite committed as an STO transaction; rejected on parallel-dependence conflict | 10 concurrent sotBoxes writing to disjoint dirs all succeed; two writing the same file → one aborts cleanly |
+| **sotFS-γ** | Write-ahead commit log (file or block-device backed) so the graph survives reboot | reboot QEMU, prior writes still visible |
+| **sotFS-δ** | Isabelle/HOL proof: DPO parallel-independence ⟺ STO commit safety, for the core 5 rewrites | mechanized proof committed in formal/ |
+| **sotFS-ε** | Mirror Phantom branching — Tier 2 sotBoxes see a forked graph; writes go to the fork; sentinel decides on merge or discard | Tier 2 sotBox `rm -rf /` doesn't affect the real graph; sotShell can inspect the fork |
+| **sotFS-ζ** | Honey-planting API as DPO rewrite — sentinel inserts honey nodes/edges atomically while other ops continue | sotShell `plant /etc/passwd honey_v2`, next read from Tier 2 sotBox sees v2 |
+
+### Why now, why not earlier
+
+We did NOT need sotFS for L1-L8 because the killer feature is demonstrable with read-only VFS overlays (static_vfs + proc_vfs). Adding a writable graph-backed FS was correctly deferred — premature would have slowed L1-L8.
+
+Now, with L1-L8 minimal-viable in the bank, sotFS is the right next foundational piece because:
+- **L9 (true concurrency)** needs a real concurrency-safe persistent state, not just in-memory tier counters.
+- **L10 (vim/nano)** wants to actually save files — currently writes go to ghost or honey, not persistent storage.
+- **L13 (wl_shm)** wants STO-backed buffers; sotFS-β proves that infrastructure.
+- **The verification story** (Isabelle refinement) advances meaningfully — TLA+ specs of OCC become DPO parallel-independence proofs.
+
+### Open questions for sotFS-DPO
+
+1. **Block storage backend** for sotFS-γ: a single sotFS file backed by a QEMU virtio-blk device? A flat file in the rootfs? An mmap'd region of physical memory (RAM-only for sotFS-γ minimal)?
+2. **DPO library**: write our own (small, auditable, ~1000 LOC) vs. port one (e.g., AGG's algorithms, or extract from the Isabelle AGT library at proof level)?
+3. **Negative application conditions** (NACs) for AC validation: a known complication in DPO. We need them for name-collision detection. Solution: AGREE (Algebraic Graph Rewriting with Erasure-Embedding) extension or just hand-code the few NACs we need.
+4. **Persistent identity of nodes** across reboot · do we use generation counters (inode-style) or content-addressed hashes (CAS-style)?
+
+These resolve during sotFS-α/β.
 
 ## 13. Open questions
 
