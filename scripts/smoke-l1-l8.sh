@@ -80,6 +80,8 @@ declare -a CHECKS=(
   "sotFS-γ·wal:\\[wal\\] tx=. kind=plant"
   # virtio-blk Phase 2b: PCI discovery finds the virtio-blk device on bus 0
   "virtio-blk·discovery:\\[virtio-blk\\] FOUND at"
+  # virtio-blk Phase 2c: virtqueue init + first block read succeeds
+  "virtio-blk·read:\\[virtio-blk\\] read sector 0 OK"
 )
 
 pass=0

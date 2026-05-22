@@ -221,8 +221,18 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                (unsigned long)bs->io_port_slot);
     }
     {
-        extern int virtio_blk_probe(void);
+        extern int  virtio_blk_probe(void);
+        extern int  virtio_blk_present(void);
+        extern int  virtio_blk_init_queue(void);
+        extern int  virtio_blk_read_sector(uint64_t sector, void *out_buf);
         virtio_blk_probe();
+        /* virtio-blk Phase 2c: set up the virtqueue and read sector 0. */
+        if (virtio_blk_present()) {
+            if (virtio_blk_init_queue() == 0) {
+                uint8_t sector0_buf[512];
+                virtio_blk_read_sector(0, sector0_buf);
+            }
+        }
     }
 
     return 0;

@@ -1,24 +1,70 @@
 /*
- * sotOs · sotFS-γ Phase 2b · virtio-blk PCI discovery.
+ * sotOs · sotFS-γ Phase 2b/2c · virtio-blk PCI discovery + virtqueue I/O.
  *
- * Walks PCI bus 0 reading vendor/device IDs via legacy config-space
- * access through I/O ports 0xCF8 (CONFIG_ADDRESS) and 0xCFC
- * (CONFIG_DATA).  Identifies the virtio-blk device (vendor 0x1AF4,
- * device 0x1001 legacy / 0x1042 modern).
+ * Phase 2b: walks PCI bus 0 reading vendor/device IDs via legacy config-space
+ * access through I/O ports 0xCF8 (CONFIG_ADDRESS) and 0xCFC (CONFIG_DATA).
+ * Identifies the virtio-blk device (vendor 0x1AF4, device 0x1001 legacy /
+ * 0x1042 modern).
  *
- * Phase 2c uses the discovered BARs to set up the virtqueue.
- * Phase 2d swaps the WAL's RAM backend for this driver.
+ * Phase 2c: sets up the virtqueue (split virtqueue, 256 descriptors as reported
+ * by the device) and performs the first block read (sector 0) to validate the
+ * full driver stack.
+ *
+ * Phase 2d will swap the WAL's RAM backend for this driver.
  *
  * Security note: the IOPort cap used here covers the FULL port range
- * (0x0000-0xFFFF).  TODO Phase 2c: tighten to sub-range 0xCF8-0xCFF
+ * (0x0000-0xFFFF).  TODO Phase 2d: tighten to sub-range 0xCF8-0xCFF
  * (PCI config space) + the virtio device's own I/O ports once BAR0
  * is known.  Documented as a future improvement.
+ *
+ * -------------------------------------------------------------------------
+ * Legacy virtio-blk I/O port layout (relative to iobase = BAR0 & ~3):
+ *
+ *   0x00  32  Device Features
+ *   0x04  32  Guest Features
+ *   0x08  32  Queue Address (PFN = phys >> 12)
+ *   0x0C  16  Queue Size
+ *   0x0E  16  Queue Select
+ *   0x10  16  Queue Notify
+ *   0x12   8  Device Status
+ *   0x13   8  ISR Status
+ *   0x14+      Device-specific config (block capacity etc.)
+ *
+ * Device Status bits:
+ *   ACKNOWLEDGE=1, DRIVER=2, DRIVER_OK=4
+ *
+ * Init sequence:
+ *   1. Reset (write 0 to Device Status)
+ *   2. ACKNOWLEDGE (write 1)
+ *   3. DRIVER (write 3)
+ *   4. Skip feature negotiation (write 0 to Guest Features)
+ *   5. Set up virtqueue 0 (Queue Select=0, alloc queue, write PFN)
+ *   6. DRIVER_OK (write 7)
+ *
+ * -------------------------------------------------------------------------
+ * Queue memory layout (256-entry queue, device-reported size):
+ *
+ *   Page 0 (4 KiB): Descriptor table, 256 × 16 = 4096 bytes (exact fit)
+ *   Page 1 (4 KiB): Available ring,  4 + 256×2 + 2 = 518 bytes
+ *   Page 2 (4 KiB): Used ring (at 8 KiB from queue base): 4+256×8+2=2054 B
+ *
+ * All three pages must be PHYSICALLY CONTIGUOUS.  We allocate all required
+ * frames first (NO mapping calls interleaved) to maximize the chance that
+ * utspace_split gives us contiguous paddrs, then map them afterwards.
+ * -------------------------------------------------------------------------
  */
 #include <sel4/sel4.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+#include <stddef.h>
+#include <sel4utils/mapping.h>      /* sel4utils_map_page */
+#include <sel4utils/process.h>      /* SEL4UTILS_PD_SLOT */
+#include <vka/vka.h>
+#include <vka/object.h>
 
 extern seL4_CPtr orch_get_io_port_cap(void);
+extern vka_t    *orch_vka(void);
 
 #define PCI_CONFIG_ADDRESS  0xCF8u
 #define PCI_CONFIG_DATA     0xCFCu
@@ -91,3 +137,341 @@ int virtio_blk_probe(void)
 
 int virtio_blk_present(void) { return g_virtio_blk.found; }
 uint32_t virtio_blk_bar0(void) { return g_virtio_blk.bar0; }
+
+/* =========================================================================
+ * Phase 2c · virtqueue setup and first block read
+ * =========================================================================
+ *
+ * Queue size: 256 entries (device-reported, legacy read-only register).
+ * Queue physical memory layout (3 contiguous 4 KiB pages):
+ *
+ *   paddr+0x0000 (page 0): Descriptor table  256×16 = 4096 bytes
+ *   paddr+0x1000 (page 1): Available ring     4+256×2+2 = 518 bytes
+ *   paddr+0x2000 (page 2): Used ring          4+256×8+2 = 2054 bytes
+ *     (the used ring starts at paddr+0x2000 because legacy QUEUE_ALIGN=4096,
+ *      and align(4096+518, 4096) = 0x2000)
+ *
+ * KEY: All frame vka_alloc_frame calls are done FIRST (in one batch),
+ * THEN sel4utils_map_page is called.  This prevents PT-object allocations
+ * from interleaving with frame allocations, maximising the chance that
+ * utspace_split produces contiguous paddrs.
+ * =========================================================================*/
+
+/* DMA virtual address range: 0x29000000-0x2A000000.
+ * Beyond orch_parent_vspace's bump range (0x20000000-0x28000000). */
+#define VIRTIO_DMA_BASE  0x29000000UL
+#define VIRTIO_DMA_LIMIT 0x2A000000UL
+
+/* Total frames: 3 queue pages + 1 request page = 4 frames. */
+#define DMA_TOTAL_FRAMES  4
+#define QUEUE_FRAMES      3   /* pages 0..2 */
+#define REQ_FRAME_IDX     3   /* page  3    */
+
+static vka_object_t  g_dma_objs[DMA_TOTAL_FRAMES];
+static uintptr_t     g_dma_paddrs[DMA_TOTAL_FRAMES];
+static void         *g_dma_vaddrs[DMA_TOTAL_FRAMES];   /* set after mapping */
+
+/* Convenience accessors. */
+static void     *g_queue_vbase = NULL;   /* virtual base of queue (page 0 vaddr) */
+static uintptr_t g_queue_pbase = 0;     /* physical base of queue (page 0 paddr) */
+static void     *g_req_vaddr   = NULL;
+static uintptr_t g_req_paddr   = 0;
+
+/* Queue size as reported by the device. */
+static uint16_t g_queue_size = 0;
+
+static int g_virtio_inited = 0;
+
+/* -----------------------------------------------------------------------
+ * I/O port helpers
+ * ----------------------------------------------------------------------- */
+static uint16_t g_iobase = 0;   /* BAR0 & ~3 */
+
+static void io_out8(uint16_t off, uint8_t v) {
+    seL4_X86_IOPort_Out8(orch_get_io_port_cap(), (uint16_t)(g_iobase + off), v);
+}
+static void io_out16(uint16_t off, uint16_t v) {
+    seL4_X86_IOPort_Out16(orch_get_io_port_cap(), (uint16_t)(g_iobase + off), v);
+}
+static void io_out32(uint16_t off, uint32_t v) {
+    seL4_X86_IOPort_Out32(orch_get_io_port_cap(), (uint16_t)(g_iobase + off), v);
+}
+static uint8_t io_in8(uint16_t off) {
+    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_get_io_port_cap(),
+                                                    (uint16_t)(g_iobase + off));
+    return r.error ? 0xFFu : (uint8_t)r.result;
+}
+static uint16_t io_in16(uint16_t off) {
+    seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(orch_get_io_port_cap(),
+                                                      (uint16_t)(g_iobase + off));
+    return r.error ? 0xFFFFu : (uint16_t)r.result;
+}
+
+/* -----------------------------------------------------------------------
+ * Virtqueue descriptor format
+ * ----------------------------------------------------------------------- */
+#define VIRTQ_DESC_F_NEXT  1u
+#define VIRTQ_DESC_F_WRITE 2u
+
+typedef struct {
+    uint64_t addr;
+    uint32_t len;
+    uint16_t flags;
+    uint16_t next;
+} __attribute__((packed)) virtq_desc_t;
+
+/* -----------------------------------------------------------------------
+ * virtio-blk request structure
+ * ----------------------------------------------------------------------- */
+#define VIRTIO_BLK_T_IN  0u   /* read from device */
+
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t sector;
+    uint8_t  data[512];
+    uint8_t  status;
+} __attribute__((packed)) virtio_blk_req_t;
+
+/* -----------------------------------------------------------------------
+ * virtio_blk_init_queue
+ * -----------------------------------------------------------------------
+ * Two-phase DMA frame setup:
+ *   Phase A: allocate ALL frames (no mapping) → contiguous paddrs.
+ *   Phase B: map ALL frames into orch's address space.
+ * Then: configure device registers, set DRIVER_OK.
+ * ----------------------------------------------------------------------- */
+int virtio_blk_init_queue(void)
+{
+    if (!g_virtio_blk.found) {
+        printf("[virtio-blk] init_queue: device not found · skipping\n");
+        return -1;
+    }
+    if (orch_get_io_port_cap() == 0) {
+        printf("[virtio-blk] init_queue: no IOPort cap · skipping\n");
+        return -1;
+    }
+
+    g_iobase = (uint16_t)(g_virtio_blk.bar0 & 0xFFFCu);
+    printf("[virtio-blk] init_queue · iobase=0x%X\n", (unsigned)g_iobase);
+
+    /* Step 1: Reset device. */
+    io_out8(0x12, 0);
+
+    /* Step 2+3: ACKNOWLEDGE | DRIVER. */
+    io_out8(0x12, 1 | 2);
+
+    /* Step 4: Skip feature negotiation (legacy minimal · write 0). */
+    io_out32(0x04, 0);
+
+    /* Step 5a: Select queue 0 and read its size. */
+    io_out16(0x0E, 0);
+    g_queue_size = io_in16(0x0C);
+    printf("[virtio-blk] queue 0 size = %u\n", (unsigned)g_queue_size);
+    if (g_queue_size == 0) {
+        printf("[virtio-blk] queue size 0 · device unavailable\n");
+        return -1;
+    }
+
+    /* Phase A: Allocate all DMA frames in one batch before ANY mapping.
+     * This avoids PT-object allocations interleaving with frame allocations,
+     * keeping the paddrs contiguous (utspace_split carves from the same UT). */
+    vka_t *vka = orch_vka();
+    for (int i = 0; i < DMA_TOTAL_FRAMES; ++i) {
+        int err = vka_alloc_frame(vka, seL4_PageBits, &g_dma_objs[i]);
+        if (err) {
+            printf("[virtio-blk] vka_alloc_frame[%d] failed (err=%d)\n", i, err);
+            return -1;
+        }
+        /* Get physical address immediately (before any other allocs). */
+        seL4_X86_Page_GetAddress_t pa = seL4_X86_Page_GetAddress(g_dma_objs[i].cptr);
+        if (pa.error) {
+            printf("[virtio-blk] Page_GetAddress[%d] failed (err=%d)\n", i, pa.error);
+            return -1;
+        }
+        g_dma_paddrs[i] = (uintptr_t)pa.paddr;
+    }
+
+    /* Verify queue frames 0..2 are physically contiguous. */
+    {
+        int ok = 1;
+        for (int i = 1; i < QUEUE_FRAMES; ++i) {
+            if (g_dma_paddrs[i] != g_dma_paddrs[0] + (uintptr_t)(i * 4096)) {
+                ok = 0;
+                printf("[virtio-blk] queue frame[%d] paddr=0x%lx not contiguous "
+                       "(expected 0x%lx)\n",
+                       i, (unsigned long)g_dma_paddrs[i],
+                       (unsigned long)(g_dma_paddrs[0] + (uintptr_t)(i * 4096)));
+            }
+        }
+        if (!ok) {
+            printf("[virtio-blk] non-contiguous queue frames · virtqueue init failed\n");
+            return -1;
+        }
+    }
+
+    /* Phase B: Map all frames into orch's virtual address space.
+     * We use a sequential bump range starting at VIRTIO_DMA_BASE. */
+    uintptr_t vaddr = VIRTIO_DMA_BASE;
+    for (int i = 0; i < DMA_TOTAL_FRAMES; ++i) {
+        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
+        int npaging = VSPACE_MAP_PAGING_OBJECTS;
+        int err = sel4utils_map_page(vka,
+                                      SEL4UTILS_PD_SLOT,
+                                      g_dma_objs[i].cptr,
+                                      (void *)vaddr,
+                                      seL4_AllRights,
+                                      1 /* cacheable */,
+                                      paging, &npaging);
+        if (err) {
+            printf("[virtio-blk] map_page[%d] @0x%lx failed (err=%d)\n",
+                   i, vaddr, err);
+            return -1;
+        }
+        g_dma_vaddrs[i] = (void *)vaddr;
+        memset((void *)vaddr, 0, 4096);
+        vaddr += 4096;
+    }
+
+    /* Set up accessors. */
+    g_queue_vbase = g_dma_vaddrs[0];
+    g_queue_pbase = g_dma_paddrs[0];
+    g_req_vaddr   = g_dma_vaddrs[REQ_FRAME_IDX];
+    g_req_paddr   = g_dma_paddrs[REQ_FRAME_IDX];
+
+    printf("[virtio-blk] queue · vbase=%p pbase=0x%lx\n",
+           g_queue_vbase, (unsigned long)g_queue_pbase);
+    printf("[virtio-blk] req   · vaddr=%p paddr=0x%lx\n",
+           g_req_vaddr, (unsigned long)g_req_paddr);
+
+    /* Step 5d: Write queue PFN to device.
+     * Legacy virtio uses QUEUE_ALIGN = 4096 for the used ring.
+     * For queue_size=256:
+     *   Descriptor table: [pbase+0x0000 .. pbase+0x0FFF] = page 0
+     *   Available ring:   [pbase+0x1000 .. pbase+0x1205] = page 1
+     *   Used ring:        [pbase+0x2000 .. pbase+0x2805] = page 2 */
+    uint32_t pfn = (uint32_t)(g_queue_pbase >> 12);
+    io_out32(0x08, pfn);
+
+    /* Step 6: DRIVER_OK. */
+    io_out8(0x12, 1 | 2 | 4);
+    printf("[virtio-blk] init done · DRIVER_OK set\n");
+
+    g_virtio_inited = 1;
+    return 0;
+}
+
+/* -----------------------------------------------------------------------
+ * virtio_blk_read_sector
+ * -----------------------------------------------------------------------
+ * Submits a 3-descriptor chain to virtqueue 0 to read one 512-byte sector.
+ * Polls the status byte with a 100M iteration bound.
+ *
+ * Descriptor chain:
+ *   desc[0]: req header (type + reserved + sector, 16 bytes) · NEXT
+ *   desc[1]: data buffer (512 bytes)                         · NEXT | WRITE
+ *   desc[2]: status byte (1 byte)                            · WRITE
+ *
+ * Queue memory layout for 256-entry queue:
+ *   Descriptor table at g_queue_vbase+0x0000 (256 × 16 = 4096 bytes)
+ *   Available ring   at g_queue_vbase+0x1000 (= pbase + queue_size*16)
+ *   Used ring        at g_queue_vbase+0x2000 (= pbase + align(1000+518,4096))
+ *
+ * Returns 0 on success, -1 on timeout/error.
+ * ----------------------------------------------------------------------- */
+int virtio_blk_read_sector(uint64_t sector, void *out_buf)
+{
+    if (!g_virtio_inited) {
+        printf("[virtio-blk] read_sector: not initialised\n");
+        return -1;
+    }
+
+    /* Initialise request struct in DMA memory. */
+    virtio_blk_req_t *req = (virtio_blk_req_t *)g_req_vaddr;
+    req->type     = VIRTIO_BLK_T_IN;
+    req->reserved = 0;
+    req->sector   = sector;
+    memset(req->data, 0, 512);
+    req->status   = 0xFF;   /* sentinel · device writes 0 on success */
+
+    /* Build descriptor table in queue page 0.
+     * desc[0]: request header (type=4B + reserved=4B + sector=8B = 16 bytes).
+     * desc[1]: data buffer (512 bytes, device writes here).
+     * desc[2]: status byte (device writes 0 on success). */
+    virtq_desc_t *descs = (virtq_desc_t *)g_queue_vbase;
+
+    descs[0].addr  = (uint64_t)(g_req_paddr + offsetof(virtio_blk_req_t, type));
+    descs[0].len   = 16;   /* type(4) + reserved(4) + sector(8) */
+    descs[0].flags = VIRTQ_DESC_F_NEXT;
+    descs[0].next  = 1;
+
+    descs[1].addr  = (uint64_t)(g_req_paddr + offsetof(virtio_blk_req_t, data));
+    descs[1].len   = 512;
+    descs[1].flags = VIRTQ_DESC_F_NEXT | VIRTQ_DESC_F_WRITE;
+    descs[1].next  = 2;
+
+    descs[2].addr  = (uint64_t)(g_req_paddr + offsetof(virtio_blk_req_t, status));
+    descs[2].len   = 1;
+    descs[2].flags = VIRTQ_DESC_F_WRITE;
+    descs[2].next  = 0;
+
+    /* Available ring: located at queue_vbase + queue_size * 16 bytes.
+     * For queue_size=256: offset = 256 * 16 = 4096 bytes = start of page 1.
+     *
+     * Available ring layout:
+     *   uint16  flags      avail[0]
+     *   uint16  idx        avail[1]
+     *   uint16  ring[256]  avail[2..257]
+     *   uint16  used_event avail[258]
+     */
+    uintptr_t avail_vaddr = (uintptr_t)g_queue_vbase +
+                             (uintptr_t)g_queue_size * sizeof(virtq_desc_t);
+    volatile uint16_t *avail = (volatile uint16_t *)avail_vaddr;
+
+    uint16_t prev_idx = avail[1];
+    avail[2 + (prev_idx % g_queue_size)] = 0;   /* desc chain head = desc 0 */
+
+    /* Compiler + CPU memory barrier before bumping idx. */
+    __asm__ volatile("" ::: "memory");
+
+    avail[1] = (uint16_t)(prev_idx + 1);
+
+    /* Another barrier before notifying the device. */
+    __asm__ volatile("" ::: "memory");
+
+    /* Notify queue 0. */
+    io_out16(0x10, 0);
+
+    /* Poll req->status with a 100M iteration timeout.
+     * Volatile pointer prevents the compiler from caching the read.
+     * The device writes the status byte last, so once it changes from
+     * 0xFF the operation has completed. */
+    volatile uint8_t *status_p = (volatile uint8_t *)&req->status;
+    uint64_t timeout = 100000000ULL;
+    while (*status_p == 0xFF && timeout > 0) {
+        --timeout;
+    }
+
+    if (*status_p == 0xFF) {
+        printf("[virtio-blk] read sector %lu TIMEOUT · status still 0xFF\n",
+               (unsigned long)sector);
+        return -1;
+    }
+
+    if (*status_p != 0) {
+        printf("[virtio-blk] read sector %lu FAILED · status=%u\n",
+               (unsigned long)sector, (unsigned)*status_p);
+        return -1;
+    }
+
+    /* Success. */
+    if (out_buf) memcpy(out_buf, req->data, 512);
+
+    printf("[virtio-blk] read sector %lu OK · first 16 bytes:",
+           (unsigned long)sector);
+    for (int i = 0; i < 16; ++i)
+        printf(" %02x", (unsigned)req->data[i]);
+    printf("\n");
+
+    return 0;
+}
