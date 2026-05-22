@@ -24,9 +24,9 @@ typedef struct {
 } proc_state_t;
 
 typedef struct {
-    int   kind;        /* 1 = cmdline, 2 = exe (symlink target), 3 = self dir */
+    int   kind;        /* 1 = cmdline, 2 = exe (symlink target), 3 = self dir, 4 = maps */
     int64_t inode;
-    char  buf[256];
+    char  buf[1024];
     size_t buf_len;
     size_t cursor_dir;  /* getdents iterator */
 } proc_handle_t;
@@ -40,6 +40,7 @@ static const struct { const char *name; uint8_t type; } proc_self_children[] = {
     { "cmdline", LX_DT_REG },
     { "exe",     LX_DT_LNK },
     { "status",  LX_DT_REG },
+    { "maps",    LX_DT_REG },
 };
 #define PROC_SELF_CHILDREN_N (sizeof(proc_self_children)/sizeof(proc_self_children[0]))
 
@@ -58,7 +59,7 @@ static int alloc_handle(int kind, proc_handle_t **out) {
 
 static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                     void **out_handle) {
-    (void)backend; (void)flags; (void)mode;
+    (void)flags; (void)mode;
     proc_handle_t *h = NULL;
 
     /* path is the suffix after "/proc"; e.g. "/", "/self", "/self/cmdline". */
@@ -87,6 +88,73 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         *out_handle = h;
         return 0;
     }
+    /* /self/maps · synthesize a credible Linux-format /proc/self/maps.
+     * Per spec Section 7.5: never expose seL4 frame addresses. */
+    if (strcmp(path, "/self/maps") == 0) {
+        int rc = alloc_handle(4 /* kind=maps */, &h);
+        if (rc) return rc;
+
+        proc_state_t *ps = (proc_state_t *)backend;
+        struct lucas_state *st = ps ? ps->st : NULL;
+
+        char *mbuf = h->buf;
+        int total = 0;
+        int n;
+
+        /* TEXT (read-execute) · canonical Linux x86-64 text range */
+        n = snprintf(mbuf + total, sizeof(h->buf) - (size_t)total,
+                     "00400000-00500000 r-xp 00000000 08:01 1001       /bin/busybox\n");
+        total += n;
+
+        /* DATA (read-write) */
+        n = snprintf(mbuf + total, sizeof(h->buf) - (size_t)total,
+                     "00600000-00800000 rw-p 00200000 08:01 1001       /bin/busybox\n");
+        total += n;
+
+        /* BRK / heap · only emit if brk has been grown */
+        if (st && st->brk_top > st->brk_base && st->brk_base > 0) {
+            n = snprintf(mbuf + total, sizeof(h->buf) - (size_t)total,
+                         "%08lx-%08lx rw-p 00000000 00:00 0           [heap]\n",
+                         (unsigned long)st->brk_base,
+                         (unsigned long)((st->brk_top + 0xFFFUL) & ~0xFFFUL));
+            total += n;
+        }
+
+        /* MMAP region · only emit if mmap has been used */
+        if (st && st->mmap_high_water > 0x40000000UL) {
+            n = snprintf(mbuf + total, sizeof(h->buf) - (size_t)total,
+                         "%08lx-%08lx rw-p 00000000 00:00 0\n",
+                         0x40000000UL,
+                         (unsigned long)st->mmap_high_water);
+            total += n;
+        }
+
+        /* STACK */
+        if (st && st->stack_top > 0) {
+            n = snprintf(mbuf + total, sizeof(h->buf) - (size_t)total,
+                         "%08lx-%08lx rw-p 00000000 00:00 0           [stack]\n",
+                         (unsigned long)(st->stack_top - 16 * 4096),
+                         (unsigned long)((st->stack_top + 0xFFFUL) & ~0xFFFUL));
+            total += n;
+        } else {
+            /* Fallback stack entry when st is unavailable */
+            n = snprintf(mbuf + total, sizeof(h->buf) - (size_t)total,
+                         "0fff0000-10000000 rw-p 00000000 00:00 0           [stack]\n");
+            total += n;
+        }
+
+        /* Synthetic VDSO entries (expected by many Linux-aware probers) */
+        n = snprintf(mbuf + total, sizeof(h->buf) - (size_t)total,
+                     "7ffff7ffd000-7ffff7ffe000 r--p 00000000 00:00 0           [vvar]\n"
+                     "7ffff7ffe000-7ffff7fff000 r-xp 00000000 00:00 0           [vdso]\n");
+        total += n;
+
+        h->buf_len = (size_t)total;
+        *out_handle = h;
+        printf("[proc_vfs] open /self/maps · synthesized %d bytes\n", total);
+        return 0;
+    }
+
     /* /self/exe is a symlink · client should call readlink, not open. */
     return -2;  /* -ENOENT */
 }
@@ -103,7 +171,8 @@ static int64_t op_read(void *backend, void *handle, void *buf,
                         size_t count, int64_t cursor) {
     (void)backend;
     proc_handle_t *h = handle;
-    if (!h || h->kind != 1) return -9;
+    if (!h) return -9;  /* -EBADF */
+    if (h->kind != 1 && h->kind != 4) return -9;  /* only cmdline/maps support read */
     if (cursor >= (int64_t)h->buf_len) return 0;
     size_t avail = h->buf_len - (size_t)cursor;
     size_t to_copy = count < avail ? count : avail;
@@ -121,9 +190,10 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
         return 0;
     }
     if (strcmp(path, "/self/cmdline") == 0 ||
-        strcmp(path, "/self/status") == 0) {
+        strcmp(path, "/self/status") == 0  ||
+        strcmp(path, "/self/maps") == 0) {
         out->st_mode    = LX_S_IFREG | 0444;
-        out->st_size    = 0;
+        out->st_size    = 0;   /* /proc files lie about size */
         out->st_blksize = 4096;
         out->st_nlink   = 1;
         return 0;
