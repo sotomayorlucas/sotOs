@@ -18,6 +18,7 @@
 #include <sotfs/graph.h>
 #include <sotfs/rewrite.h>
 #include <lucas/vfs.h>
+#include "sto_local.h"
 #include <string.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -48,17 +49,27 @@ static void lazy_init(void)
      * The sotFS root IS the /tmp root from the Linux client's perspective.
      * Anything created under root_id appears as /tmp/<name> to the client. */
     {
+        sto_local_tx_t tx = sto_local_begin("sotfs:create_file", "path=/welcome");
         int rc = sotfs_rewrite_create_file(&g_sotfs, g_sotfs.root_id,
                                             "welcome", 0644);
         if (rc > 0 /* positive == new inode id, i.e. SOTFS_OK */) {
+            sto_local_commit(tx);
             int file_id = sotfs_resolve_path(&g_sotfs, "/welcome");
             if (file_id != 0) {
                 const char *msg = "HOLA from sotFS-α DPO\n";
-                sotfs_file_write(&g_sotfs, file_id, 0,
-                                 (const uint8_t *)msg, (uint32_t)strlen(msg));
+                sto_local_tx_t wtx = sto_local_begin("sotfs:write", "inode=2 offset=0");
+                int wrc = sotfs_file_write(&g_sotfs, file_id, 0,
+                                           (const uint8_t *)msg, (uint32_t)strlen(msg));
+                if (wrc >= 0) {
+                    sto_local_commit(wtx);
+                } else {
+                    sto_local_abort(wtx);
+                }
                 printf("[sotfs] pre-populated /tmp/welcome (%zu bytes)\n",
                        strlen(msg));
             }
+        } else {
+            sto_local_abort(tx);
         }
     }
 
@@ -127,9 +138,16 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         int parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
         if (parent_id == 0) return -2; /* -ENOENT */
 
+        char op_extra[64];
+        snprintf(op_extra, sizeof(op_extra), "path=%s", path);
+        sto_local_tx_t tx = sto_local_begin("sotfs:create_file", op_extra);
         int rc = sotfs_rewrite_create_file(&g_sotfs, parent_id, leaf,
                                             mode ? mode : 0644);
-        if (rc != SOTFS_OK) return -28; /* -ENOSPC */
+        if (rc != SOTFS_OK) {
+            sto_local_abort(tx);
+            return -28; /* -ENOSPC */
+        }
+        sto_local_commit(tx);
 
         inode_id = sotfs_resolve_path(&g_sotfs, path);
         if (inode_id == 0) return -5; /* -EIO: shouldn't happen */
@@ -192,9 +210,17 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     if (slot < 0 || slot >= SOTFS_MAX_INODES) return -9;
     if (g_sotfs.inodes[slot].kind == SOTFS_KIND_DIR) return -21; /* -EISDIR */
 
+    char op_extra[64];
+    snprintf(op_extra, sizeof(op_extra), "inode=%d offset=%ld len=%zu",
+             h->inode_id, (long)cursor, count);
+    sto_local_tx_t tx = sto_local_begin("sotfs:write", op_extra);
     int rc = sotfs_file_write(&g_sotfs, h->inode_id, (uint32_t)cursor,
                                (const uint8_t *)buf, (uint32_t)count);
-    if (rc < 0) return (int64_t)rc;
+    if (rc < 0) {
+        sto_local_abort(tx);
+        return (int64_t)rc;
+    }
+    sto_local_commit(tx);
 
     printf("[sotfs] write inode=%d offset=%ld len=%zu · %d bytes\n",
            h->inode_id, (long)cursor, count, rc);
@@ -335,8 +361,15 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
     if (split_path(path, parent_path, &leaf) != 0) return -22;
     int parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
     if (parent_id == 0) return -2;
+    char op_extra[64];
+    snprintf(op_extra, sizeof(op_extra), "path=%s", path);
+    sto_local_tx_t tx = sto_local_begin("sotfs:mkdir", op_extra);
     int rc = sotfs_rewrite_mkdir(&g_sotfs, parent_id, leaf, mode ? mode : 0755);
-    if (rc != SOTFS_OK) return -28;
+    if (rc != SOTFS_OK) {
+        sto_local_abort(tx);
+        return -28;
+    }
+    sto_local_commit(tx);
     return 0;
 }
 
@@ -348,8 +381,15 @@ int lucas_sotfs_unlink(const char *path)
     if (split_path(path, parent_path, &leaf) != 0) return -22;
     int parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
     if (parent_id == 0) return -2;
+    char op_extra[64];
+    snprintf(op_extra, sizeof(op_extra), "path=%s", path);
+    sto_local_tx_t tx = sto_local_begin("sotfs:unlink", op_extra);
     int rc = sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
-    if (rc != SOTFS_OK) return -2;
+    if (rc != SOTFS_OK) {
+        sto_local_abort(tx);
+        return -2;
+    }
+    sto_local_commit(tx);
     return 0;
 }
 

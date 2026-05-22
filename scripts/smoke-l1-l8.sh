@@ -62,6 +62,8 @@ declare -a CHECKS=(
   "sotFS-α·mount:\\[sotfs\\] mounted /tmp · root_id="
   # sotFS-α Phase 2 demo: busybox cat reads DPO-graph content
   "sotFS-α·demo:HOLA from sotFS-α DPO"
+  # sotFS-β: STO transaction log lines wrap each DPO rewrite
+  "sotFS-β·sto:\\[sto\\] tx=[0-9]* COMMIT"
 )
 
 pass=0
