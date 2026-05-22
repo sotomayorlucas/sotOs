@@ -154,21 +154,25 @@ int main(void)
             }
         }
 
-        /* sotFS-α Phase 2 demo · busybox cat /tmp/welcome reads from the
-         * DPO graph filesystem.  Linux sees /tmp as a regular VFS mount;
-         * orch sees DPO rewrites under the hood.  Placed FIRST among Linux
-         * demos so the allocman pool is absolutely fresh. */
+        /* sotFS-ζ demo · busybox sh -c reads all three planted honey files
+         * from the DPO graph filesystem.  Linux sees /tmp as a regular VFS
+         * mount; orch sees DPO rewrites + planted bait files under the hood.
+         * Placed FIRST among Linux demos so the allocman pool is fresh. */
         {
             static orch_spawn_msg_t fs_msg;
             memset(&fs_msg, 0, sizeof(fs_msg));
             const char *binname = "busybox-static.bin";
-            const char *fs_argv[] = { "busybox", "cat", "/tmp/welcome" };
+            const char *fs_argv[] = {
+                "busybox", "sh", "-c",
+                "cat /tmp/welcome; cat /tmp/honey-aws-creds; cat /tmp/honey-readme.txt"
+            };
+            const int fs_argc = 4;
             strlcpy(fs_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
-            fs_msg.argc         = 3;
+            fs_msg.argc         = (uint32_t)fs_argc;
             fs_msg.profile      = 0;  /* ALPINE */
             fs_msg.initial_tier = 0;
             size_t fs_off = 0;
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < fs_argc; ++i) {
                 size_t l = strlen(fs_argv[i]) + 1;
                 memcpy(fs_msg.argv_pool + fs_off, fs_argv[i], l);
                 fs_off += l;
@@ -178,7 +182,7 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] sotFS-α demo (cat /tmp/welcome) completed\n");
+            printf("[root] sotFS-ζ demo (sh -c cat 3 honey files) completed\n");
         }
 
         /* L6 ghost demo: spawn echo at Tier 1 · 'PHANTOM-OUTPUT-NEVER-SHOULD-APPEAR'

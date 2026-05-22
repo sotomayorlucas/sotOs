@@ -68,6 +68,8 @@ declare -a CHECKS=(
   "A3·sentinel:\\[sentinel\\] pid=. · trigger=write_count"
   # sotFS-η·ricci: Forman-Ricci curvature monitor emits [ricci] line after init
   "sotFS-η·ricci:\\[ricci\\] op=sotfs:.* mean_k="
+  # sotFS-ζ·plant: honey-planting API plants bait credential file
+  "sotFS-ζ·plant:AKIA1234567890DEADBEEF"
 )
 
 pass=0

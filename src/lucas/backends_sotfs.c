@@ -41,6 +41,11 @@ static sotfs_graph_t  g_sotfs;
 static sotfs_handle_t g_handles[SOTFS_HANDLE_POOL];
 static bool           g_initialised = false;
 
+/* Forward declaration: lazy_init is defined below lucas_sotfs_plant
+ * because the two are mutually recursive (lazy_init calls plant, plant
+ * calls lazy_init which returns immediately via g_initialised guard). */
+static void lazy_init(void);
+
 /* sotFS-η · expose the graph to ricci.c without coupling the header. */
 sotfs_graph_t *backends_sotfs_get_graph(void)
 {
@@ -48,40 +53,86 @@ sotfs_graph_t *backends_sotfs_get_graph(void)
     return &g_sotfs;
 }
 
+/* sotFS-ζ · honey-planting API · atomic create-or-overwrite.
+ *
+ * Path semantics: full path under /tmp (root of the sotFS mount).
+ * Content is copied into the graph as a single transactional rewrite.
+ * Returns 0 on success, negative errno-like on failure.
+ *
+ * Currently this is two underlying ops (create_file + file_write) +
+ * one STO transaction.  sotFS-ζ-Phase-B will make it a single
+ * compound DPO rewrite once the rewrite engine supports composite
+ * rules.
+ */
+int lucas_sotfs_plant(const char *path, const void *content, size_t len)
+{
+    lazy_init();   /* ensure g_sotfs.root_id is set */
+    if (!path || !*path) return -22; /* EINVAL */
+
+    /* For Phase 1 we assume path is just /<leaf> (no nested dirs).
+     * Strip the leading '/'. */
+    const char *leaf = (path[0] == '/') ? path + 1 : path;
+
+    char op_extra[64];
+    snprintf(op_extra, sizeof(op_extra), "path=%s", path);
+    sto_local_tx_t tx = sto_local_begin("sotfs:plant", op_extra);
+
+    /* If a file with this name already exists, unlink first (overwrite). */
+    int existing = sotfs_find_edge(&g_sotfs, g_sotfs.root_id, leaf);
+    if (existing != 0) {
+        sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, leaf);
+    }
+
+    int rc = sotfs_rewrite_create_file(&g_sotfs, g_sotfs.root_id, leaf, 0644);
+    if (rc <= 0) {
+        sto_local_abort(tx);
+        return -28; /* ENOSPC */
+    }
+    int file_id = sotfs_resolve_path(&g_sotfs, path);
+    if (file_id == 0) {
+        sto_local_abort(tx);
+        return -5; /* EIO · should not happen */
+    }
+
+    int w = sotfs_file_write(&g_sotfs, file_id, 0,
+                              (const uint8_t *)content, (uint32_t)len);
+    if (w < 0) {
+        sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, leaf);
+        sto_local_abort(tx);
+        return -28;
+    }
+
+    sto_local_commit(tx);
+    sotfs_ricci_on_commit("sotfs:plant"); /* sotFS-η hook */
+    printf("[plant] %s · %zu bytes · inode=%d\n", path, len, file_id);
+    return 0;
+}
+
 static void lazy_init(void)
 {
     if (g_initialised) return;
     sotfs_graph_init(&g_sotfs);
-
-    /* sotFS-α Phase 2 demo: pre-populate /tmp/welcome with a greeting.
-     * The sotFS root IS the /tmp root from the Linux client's perspective.
-     * Anything created under root_id appears as /tmp/<name> to the client. */
-    {
-        sto_local_tx_t tx = sto_local_begin("sotfs:create_file", "path=/welcome");
-        int rc = sotfs_rewrite_create_file(&g_sotfs, g_sotfs.root_id,
-                                            "welcome", 0644);
-        if (rc > 0 /* positive == new inode id, i.e. SOTFS_OK */) {
-            sto_local_commit(tx);
-            int file_id = sotfs_resolve_path(&g_sotfs, "/welcome");
-            if (file_id != 0) {
-                const char *msg = "HOLA from sotFS-α DPO\n";
-                sto_local_tx_t wtx = sto_local_begin("sotfs:write", "inode=2 offset=0");
-                int wrc = sotfs_file_write(&g_sotfs, file_id, 0,
-                                           (const uint8_t *)msg, (uint32_t)strlen(msg));
-                if (wrc >= 0) {
-                    sto_local_commit(wtx);
-                } else {
-                    sto_local_abort(wtx);
-                }
-                printf("[sotfs] pre-populated /tmp/welcome (%zu bytes)\n",
-                       strlen(msg));
-            }
-        } else {
-            sto_local_abort(tx);
-        }
-    }
-
     g_initialised = true;
+
+    /* sotFS-ζ · plant welcome + honey bait files via the new API. */
+    const char *welcome = "HOLA from sotFS-α DPO\n";
+    lucas_sotfs_plant("/welcome", welcome, strlen(welcome));
+
+    /* sotFS-ζ demonstration · plant honey credentials + a note.
+     * These are sentinel-placed bait files; a Tier 2 sotBox reading
+     * them is signaling attack intent. */
+    const char *aws_creds =
+        "[default]\n"
+        "aws_access_key_id = AKIA1234567890DEADBEEF\n"
+        "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"
+        "region = us-east-1\n";
+    lucas_sotfs_plant("/honey-aws-creds", aws_creds, strlen(aws_creds));
+
+    const char *readme =
+        "note: TODO ROTATE THESE KEYS NEXT QUARTER · also remove this file\n"
+        "owner: lucas@example.internal\n";
+    lucas_sotfs_plant("/honey-readme.txt", readme, strlen(readme));
+
     /* sotFS-η · run initial curvature snapshot now that graph is live. */
     sotfs_ricci_recompute_all(&g_sotfs);
     sotfs_ricci_on_commit("sotfs:init");  /* emit first [ricci] line */
