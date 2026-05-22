@@ -64,6 +64,8 @@ declare -a CHECKS=(
   "sotFS-α·demo:HOLA from sotFS-α DPO"
   # sotFS-β: STO transaction log lines wrap each DPO rewrite
   "sotFS-β·sto:\\[sto\\] tx=[0-9]* COMMIT"
+  # A3·sentinel: in-orch rule engine fires write_count > threshold
+  "A3·sentinel:\\[sentinel\\] pid=. · trigger=write_count"
 )
 
 pass=0

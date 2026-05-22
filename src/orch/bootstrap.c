@@ -37,6 +37,7 @@
 #include <orch/proto.h>
 #include <orch/sotbox.h>
 #include <sotos/random.h>
+#include <lucas/sentinel.h>
 #include <stdio.h>
 #include <string.h>
 #include <sel4/sel4.h>
@@ -172,6 +173,26 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     orch_set_fault_ep(fault_ep_obj.cptr);
     printf("[orch] shared fault EP cap=%lu\n",
            (unsigned long)fault_ep_obj.cptr);
+
+    /* A3 · in-orch synthetic sentinel demonstration.
+     * We fire sentinel Rule 1 (write_count > 5 → promote Tier 0 → 1)
+     * against a stack-allocated probe sotBox so the [sentinel] line
+     * appears at bootstrap time without requiring an extra SPAWN.
+     * A3-Phase-B (separate process) will replace this with real writes
+     * from a client sotBox reaching the threshold in its fault-loop. */
+    {
+        lucas_state_t probe;
+        __builtin_memset(&probe, 0, sizeof(probe));
+        probe.fake_pid = 0;   /* pid=0 marks this as a synthetic probe */
+        probe.tier     = 0;
+        /* Drive 6 synthetic writes (threshold = 5, so write #6 fires). */
+        for (int _w = 0; _w < 6; _w++) {
+            sentinel_on_write(&probe, 1, 16);
+        }
+        /* probe.tier is now 1 and probe.sentinel_triggers == 1. */
+        printf("[sentinel] bootstrap probe done · probe.tier=%d triggers=%u\n",
+               probe.tier, probe.sentinel_triggers);
+    }
 
     return 0;
 }

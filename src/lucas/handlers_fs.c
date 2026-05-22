@@ -20,6 +20,7 @@
 #include <lucas/linux_abi.h>
 #include <lucas/vfs.h>
 #include <lucas/syscalls.h>
+#include <lucas/sentinel.h>
 #include <orch/pipe.h>
 
 #include <sel4utils/vspace.h>
@@ -138,7 +139,9 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     /* L6 Tier 1 Ghost Mode: claim success without writing.  The binary
      * thinks its data went out; the operator console (serial) sees
      * nothing.  Spec §4 asymmetry property: tier is invisible from
-     * inside the sotBox. */
+     * inside the sotBox.
+     * NOTE: ghost writes must NOT increment write_count; the sotBox is
+     * already at tier 1 (sentinel Rule 1 only promotes tier 0 → 1). */
     if (st->tier == 1) {
         st->ghost_rollback_count++;
         printf("[ghost] pid=%d write(fd=%lu, ..., %lu bytes) · SILENT (rollback #%d)\n",
@@ -149,23 +152,34 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
 
     lucas_fd_t *e = &st->fds[fd];
 
+    int64_t ret;
     switch (e->kind) {
         case LUCAS_FD_STDIO:
-            return write_serial(st, buf_vaddr, count);
+            ret = write_serial(st, buf_vaddr, count);
+            break;
         case LUCAS_FD_PIPE_WRITE:
-            return lucas_pipe_write(st, e->pipe, (uintptr_t)buf_vaddr, (size_t)count);
+            ret = lucas_pipe_write(st, e->pipe, (uintptr_t)buf_vaddr, (size_t)count);
+            break;
         case LUCAS_FD_VFS:
             /* VFS write not yet implemented; fall through to EBADF. */
             return -(int64_t)LX_EBADF;
         default:
-            break;
+            /* Legacy path: treat fd 1/2 as stdio for old-style initialised fds
+             * (is_std == true but kind may still be INVALID in pre-T4 sotBoxes). */
+            if (e->is_std && (fd == 1 || fd == 2)) {
+                ret = write_serial(st, buf_vaddr, count);
+                break;
+            }
+            return -(int64_t)LX_EBADF;
     }
-    /* Legacy path: treat fd 1/2 as stdio for old-style initialised fds
-     * (is_std == true but kind may still be INVALID in pre-T4 sotBoxes). */
-    if (e->is_std && (fd == 1 || fd == 2)) {
-        return write_serial(st, buf_vaddr, count);
+
+    /* A3 sentinel: count successful writes and evaluate Rule 1.
+     * Called AFTER the tier-1 ghost short-circuit above, so silenced
+     * ghost writes never increment write_count. */
+    if (ret > 0) {
+        sentinel_on_write(st, fd, (uint64_t)ret);
     }
-    return -(int64_t)LX_EBADF;
+    return ret;
 }
 
 int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,

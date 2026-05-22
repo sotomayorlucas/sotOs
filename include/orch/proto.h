@@ -46,8 +46,9 @@ typedef struct orch_status_entry {
     int      ghost_rollback_count;  /* L6: writes silenced in Tier 1 */
     int      honey_read_count;      /* L8: Tier 2 honey-file reads */
     uint32_t pledge_violations;     /* obsd-δ: pledge violation count */
-    char     name[16];         /* program name (binname or empty) */
-} orch_status_entry_t;        /* 7*4 + 4 + 16 = 48 bytes */
+    uint32_t sentinel_triggers;     /* A3: sentinel rules fired on this sotbox */
+    char     name[12];         /* program name (trimmed · was 16, -4 for sentinel field) */
+} orch_status_entry_t;        /* 7*4 + 4 + 4 + 12 = 48 bytes */
 
 typedef struct orch_status_reply {
     uint32_t entry_count;

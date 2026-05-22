@@ -105,6 +105,9 @@ static int cmd_sotinfo(seL4_CPtr orch_ep)
             if (e->pledge_violations > 0) {
                 printf("              pledge violations · %u\n", e->pledge_violations);
             }
+            if (e->sentinel_triggers > 0) {
+                printf("              sentinel triggers · %u (A3 rule fired)\n", e->sentinel_triggers);
+            }
         }
     }
     printf("\n");

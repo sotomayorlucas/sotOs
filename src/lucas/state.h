@@ -118,6 +118,10 @@ typedef struct lucas_state {
     int         ghost_rollback_count;  /* writes silenced in Tier 1 */
     int         honey_read_count;      /* L8 · Tier 2 sotBox reads of honey files */
 
+    /* A3 · sentinel write-rate rule counters. */
+    uint32_t    write_count;         /* total successful writes on this sotbox */
+    uint32_t    sentinel_triggers;   /* count of rules that fired on this sotbox */
+
     /* obsd-δ: pledge template bitmask + violation counter. */
     uint64_t    pledge;              /* PLEDGE_ALL = unrestricted (default) */
     uint32_t    pledge_violations;   /* counter for sotinfo / diagnostics */
