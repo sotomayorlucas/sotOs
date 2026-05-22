@@ -11,9 +11,12 @@
  * we add fork() · child sotBoxes need a longer-lived home.
  *
  * L3b-T1: also holds the shared fault EP singleton.
+ * L3b-T2: sotbox_try_wakeup_waiter for blocking wait4.
  */
 
 #include <orch/sotbox.h>
+#include <vka/capops.h>
+#include <sel4/sel4.h>
 #include <stdio.h>
 
 static lucas_state_t *g_slots[SOTBOX_MAX_SLOTS];
@@ -82,4 +85,61 @@ int sotbox_reap(int pid_want, int *out_exit) {
         }
     }
     return -1;
+}
+
+/* L3b-T2: forward declaration for lucas_copy_to_client (in lucas static lib). */
+extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                 const void *src_buf, size_t size);
+
+/*
+ * sotbox_try_wakeup_waiter — called by lucas_sys_exit_group when a sotBox exits.
+ *
+ * Iterates the slot table for any sotBox in WAITING_FOR_CHILD state whose
+ * waiting_for_pid matches exited_pid (or is -1 = any child).  If found:
+ *   1. Copies wstatus to parent's vspace if waiting_status_vaddr != 0.
+ *   2. Re-reads parent's TCB registers, sets rax = exited_pid, rip += 2,
+ *      writes back.
+ *   3. seL4_Send to the saved reply cap → parent resumes.
+ *   4. Frees the cslot, resets state = RUNNING.
+ *
+ * Returns 1 if a waiter was found and woken, 0 otherwise.
+ */
+int sotbox_try_wakeup_waiter(int exited_pid, int exit_code) {
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = g_slots[i];
+        if (!st) continue;
+        if (st->state != SOTBOX_STATE_WAITING_FOR_CHILD) continue;
+        if (st->waiting_for_pid != exited_pid &&
+            st->waiting_for_pid != -1) continue;
+
+        /* Match · unblock this parent. */
+        int wstatus = (exit_code & 0xff) << 8;
+        if (st->waiting_status_vaddr) {
+            (void)lucas_copy_to_client(st, st->waiting_status_vaddr,
+                                        &wstatus, sizeof(wstatus));
+        }
+
+        /* Write parent's RAX = exited_pid, RIP += 2 (skip syscall instr). */
+        seL4_UserContext regs;
+        int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs);
+        if (err == 0) {
+            regs.rax = (uint64_t)exited_pid;
+            regs.rip += 2;
+            regs.rcx = regs.rip;    /* mirror for sysret path */
+            regs.r11 = regs.rflags;
+            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+        }
+
+        /* Unblock via Send to saved reply cap. */
+        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+
+        /* Cleanup. */
+        vka_cspace_free(st->vka, st->waiting_reply_cap);
+        st->waiting_reply_cap = 0;
+        st->state = SOTBOX_STATE_RUNNING;
+        printf("[orch] WAKEUP · sotbox pid=%d reaped child pid=%d code=%d\n",
+               st->fake_pid, exited_pid, exit_code);
+        return 1;
+    }
+    return 0;
 }

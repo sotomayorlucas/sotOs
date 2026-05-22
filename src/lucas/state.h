@@ -22,6 +22,13 @@
 #include <sel4utils/vspace.h>
 #include <lucas/vfs.h>
 
+/* L3b-T2: sotBox state machine. */
+typedef enum {
+    SOTBOX_STATE_RUNNING           = 0,
+    SOTBOX_STATE_WAITING_FOR_CHILD = 1,
+    SOTBOX_STATE_EXITED            = 2,
+} sotbox_state_t;
+
 #define LUCAS_MAX_FDS         16
 #define LUCAS_PATH_MAX        256
 #define LUCAS_INITIAL_STACK   (64 * 1024)
@@ -72,6 +79,12 @@ typedef struct lucas_state {
      * of seL4_Reply() (the nested Recvs clobber the reply slot). */
     int         reply_already_sent;
     seL4_CPtr   saved_reply_cap;    /* slot to seL4_Send the reply to */
+
+    /* L3b-T2: blocking wait4 state machine. */
+    volatile sotbox_state_t state;          /* RUNNING by default */
+    seL4_CPtr               waiting_reply_cap;    /* 0 when not waiting */
+    int                     waiting_for_pid;      /* -1 = any; >0 = specific */
+    uint64_t                waiting_status_vaddr; /* client vaddr for wstatus, or 0 */
 
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
 #define LUCAS_MAX_MOUNTS 8

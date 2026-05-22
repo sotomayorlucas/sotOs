@@ -8,6 +8,9 @@
 #ifndef SOTOS_LUCAS_SYSCALLS_H
 #define SOTOS_LUCAS_SYSCALLS_H
 
+#include <stdint.h>
+#include <limits.h>
+
 #define LX_SYS_read          0
 #define LX_SYS_write         1
 #define LX_SYS_open          2
@@ -53,5 +56,10 @@
 #define LX_SYS_newfstatat    262
 #define LX_SYS_getdents64    217
 #define LX_SYS_prlimit64     302
+
+/* L3b-T2: sentinel returned by lucas_sys_wait4 when it parks the caller.
+ * orch_fault_loop sees this and skips seL4_Reply (the wakeup path sends
+ * to the saved reply cap when the child exits). */
+#define LUCAS_WAIT4_DEFERRED  ((int64_t)INT64_MIN)
 
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

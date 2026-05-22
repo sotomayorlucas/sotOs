@@ -8,16 +8,25 @@
 #include "handlers.h"
 #include "state.h"
 #include <lucas/linux_abi.h>
+#include <lucas/syscalls.h>
 
 #include <sel4/sel4.h>
 #include <sel4utils/vspace.h>
 #include <sel4utils/mapping.h>
 #include <vspace/vspace.h>
+#include <vka/capops.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
+#include <limits.h>
 
 extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                  const void *src_buf, size_t size);
+
+/* L3b-T2: declared in include/orch/sotbox.h but also forward-declared here
+ * so handlers_proc.c (part of the lucas static lib) can call them. */
+extern void sotbox_record_exit(int pid, int exit_code);
+extern int  sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
 
 int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
                               uint64_t _a1, uint64_t _a2, uint64_t _a3,
@@ -28,6 +37,15 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
     st->exited    = 1;
     st->exit_code = (int)code;
     seL4_TCB_Suspend(st->client_tcb);
+
+    /* L3b-T2: wake any parent blocked in wait4 via SaveCaller.
+     * We call try_wakeup_waiter NOW (before returning to orch_fault_loop)
+     * so the parent is unblocked while this handler is still on the call
+     * stack.  sotbox_record_exit is called by orch_fault_loop after we
+     * return (result==1 path); we do NOT call it here to avoid a double
+     * entry in the zombie table for the normal exit path. */
+    sotbox_try_wakeup_waiter(st->fake_pid, st->exit_code);
+
     /* Return value irrelevant · client is gone. */
     return 0;
 }
@@ -246,7 +264,7 @@ int64_t lucas_sys_sysinfo(lucas_state_t *st, uint64_t info_vaddr,
             ? -(int64_t)LX_EFAULT : 0;
 }
 
-/* === L3a-T9: fork / clone / wait4 ======================================= */
+/* === L3a-T9 / L3b-T2: fork / clone / wait4 ============================== */
 
 extern int64_t sotbox_fork(lucas_state_t *parent);
 extern int     sotbox_reap(int pid_want, int *out_exit);
@@ -268,46 +286,25 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
     return sotbox_fork(st);
 }
 
+/*
+ * L3b-T2: blocking wait4 via SaveCaller + async reply.
+ *
+ * Quick path: zombie already in the reap table → return immediately.
+ * Slow path:  allocate a fresh cslot, SaveCaller into it, park the
+ *             sotBox in WAITING_FOR_CHILD state, return the sentinel
+ *             LUCAS_WAIT4_DEFERRED.  orch_fault_loop sees the sentinel
+ *             and skips seL4_Reply; when the child exits,
+ *             sotbox_try_wakeup_waiter sends to the saved reply cap.
+ */
 int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                         uint64_t options, uint64_t rusage,
                         uint64_t _4, uint64_t _5) {
     (void)options; (void)rusage; (void)_4; (void)_5;
 
-    /* L3b-T1: polling wait4.
-     * The parent calls wait4() while the child may not have exited yet.
-     * Under the shared-EP model, orch_fault_loop handles BOTH parent and child
-     * faults — but when the parent is serviced for wait4(), the child may
-     * still be running (its syscalls are handled by orch_fault_loop between
-     * parent's syscalls).
-     *
-     * Problem: wait4() is itself a syscall handled inside orch_fault_loop.
-     * While we are inside the wait4 handler, orch_fault_loop is blocked here
-     * and cannot service the child's faults.  seL4_Yield() allows the seL4
-     * scheduler to switch to the child TCB; the child will FAULT (syscall),
-     * which will arrive on the shared EP — BUT orch's thread is currently
-     * blocked here in a spin loop, so it won't receive that fault.
-     *
-     * For T1 we rely on the ordering: fork_test forks, child runs to
-     * completion (fast), THEN parent calls wait4.  If child has already
-     * exited (orch_fault_loop records its exit and frees the slot before
-     * servicing the parent's wait4 syscall), sotbox_reap succeeds immediately.
-     *
-     * If child has NOT exited: we spin up to 1000 times yielding so the
-     * child's TCB can run.  Each yield may let the child execute one or more
-     * syscalls — but those syscalls arrive on the shared EP and will NOT be
-     * handled while we're in this spin loop.  This is a known limitation of
-     * T1's crude approach; T2 replaces it with proper SaveCaller blocking
-     * so orch_fault_loop can service children while the parent is parked.
-     *
-     * In practice for fork_test: the parent forks, the child runs immediately
-     * (it's higher or equal priority), completes, orch_fault_loop records exit,
-     * frees slot, replies to parent.  Parent's next syscall is wait4, by which
-     * time child is already in the zombie table.  So the immediate reap path
-     * typically succeeds. */
+    /* Quick path: zombie already reaped. */
     int exit_code = 0;
     int reaped = sotbox_reap((int)(int64_t)pid, &exit_code);
     if (reaped >= 0) {
-        /* Fast path: child already in zombie table. */
         int wstatus = (exit_code & 0xff) << 8;
         if (status_vaddr) {
             if (lucas_copy_to_client(st, status_vaddr, &wstatus, sizeof(wstatus)) != 0)
@@ -318,26 +315,32 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
         return (int64_t)reaped;
     }
 
-    /* Slow path: yield and retry up to 1000 times. */
-    for (int i = 0; i < 1000; ++i) {
-        seL4_Yield();
-        reaped = sotbox_reap((int)(int64_t)pid, &exit_code);
-        if (reaped >= 0) {
-            int wstatus = (exit_code & 0xff) << 8;
-            if (status_vaddr) {
-                if (lucas_copy_to_client(st, status_vaddr, &wstatus,
-                                          sizeof(wstatus)) != 0)
-                    return -(int64_t)LX_EFAULT;
-            }
-            printf("[lucas] wait4(pid=%d): reaped pid=%d exit_code=%d (after %d yields)\n",
-                   (int)(int64_t)pid, reaped, exit_code, i + 1);
-            return (int64_t)reaped;
-        }
+    /* Slow path: no zombie · SaveCaller + park. */
+    seL4_CPtr cslot;
+    int err = vka_cspace_alloc(st->vka, &cslot);
+    if (err) {
+        printf("[lucas] wait4: vka_cspace_alloc failed (err=%d)\n", err);
+        return -(int64_t)11;  /* -EAGAIN */
+    }
+    cspacepath_t cpath;
+    vka_cspace_make_path(st->vka, cslot, &cpath);
+    err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    if (err) {
+        printf("[lucas] wait4: SaveCaller failed (err=%d)\n", err);
+        vka_cspace_free(st->vka, cslot);
+        return -(int64_t)11;
     }
 
-    printf("[lucas] wait4(pid=%d): no zombie after 1000 yields → ECHILD\n",
-           (int)(int64_t)pid);
-    return -(int64_t)10;  /* -ECHILD */
+    st->waiting_reply_cap    = cslot;
+    st->waiting_for_pid      = (int)(int64_t)pid;
+    st->waiting_status_vaddr = status_vaddr;
+    st->state                = SOTBOX_STATE_WAITING_FOR_CHILD;
+
+    printf("[lucas] wait4 PARKED · pid=%d (slot=%d) waiting_for=%d cslot=%lu\n",
+           st->fake_pid, st->slot_index, (int)(int64_t)pid, (unsigned long)cslot);
+
+    /* Signal orch_fault_loop: do NOT call seL4_Reply. */
+    return LUCAS_WAIT4_DEFERRED;
 }
 
 /* === L2 additions: uid/gid + time syscalls ============================== */

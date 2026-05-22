@@ -14,11 +14,15 @@
  */
 
 #include <orch/sotbox.h>
+#include <lucas/syscalls.h>
 #include <sel4/sel4.h>
 #include <stdio.h>
 
 /* Defined in lucas/fault_loop.c (part of sotOs-lucas static lib). */
 extern int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info);
+
+/* L3b-T2: declared in sotbox.h · forward-declare here for clarity. */
+extern int sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
 
 void orch_fault_loop(seL4_CPtr shared_ep) {
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
@@ -42,15 +46,35 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             continue;
         }
 
-        int exited = lucas_handle_one_fault(st, info);
-        if (exited) {
-            /* Client exited: record in zombie table, free slot. */
+        int result = lucas_handle_one_fault(st, info);
+        if (result == -2) {
+            /* L3b-T2: wait4 DEFERRED · sotBox is parked with a saved reply
+             * cap.  Do NOT reply (handler already skipped it), do NOT free
+             * the slot.  Just loop back to seL4_Recv.
+             * alive_count() still includes this sotBox so the loop continues. */
+            printf("[orch] sotbox pid=%d wait4 DEFERRED · loop continues\n",
+                   st->fake_pid);
+            continue;
+        }
+        if (result == 1) {
+            /* Client exited: record in zombie table, free slot.
+             * This covers both the normal lucas_sys_exit_group path and
+             * forced exits (e.g. VM fault cap limit).  lucas_sys_exit_group
+             * already called sotbox_try_wakeup_waiter (to unblock a waiting
+             * parent via SaveCaller before returning); we call
+             * sotbox_record_exit here for the normal exit path so the zombie
+             * is visible to future wait4 calls (quick-path reap). */
             int pid  = st->fake_pid;
             int code = st->exit_code;
             int slot = st->slot_index;
             printf("[orch] sotBox pid=%d (slot=%d) exited code=%d · reaping\n",
                    pid, slot, code);
             sotbox_record_exit(pid, code);
+            /* For forced exits (where lucas_sys_exit_group did NOT run),
+             * also try to wake a waiter now. */
+            if (!st->exited) {
+                sotbox_try_wakeup_waiter(pid, code);
+            }
             sotbox_free_slot(slot);
             /* Note: st memory is not freed here (it lives in child_storage[]
              * in fork.c or on the stack in lucas_run_l1).  The slot is the

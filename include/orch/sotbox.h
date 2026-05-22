@@ -43,4 +43,8 @@ int             sotbox_alive_count(void);
  * Blocks until all sotBoxes have exited. */
 void            orch_fault_loop(seL4_CPtr shared_ep);
 
+/* L3b-T2: called by lucas_sys_exit_group to unblock a waiting parent.
+ * Returns 1 if a waiter was found and woken, 0 otherwise. */
+int             sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
+
 #endif /* SOTOS_ORCH_SOTBOX_H */

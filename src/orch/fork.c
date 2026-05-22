@@ -149,6 +149,11 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     /* L3b-T1: no SaveCaller fields needed */
     child->reply_already_sent       = 0;
     child->saved_reply_cap          = 0;
+    /* L3b-T2: child starts RUNNING; it does not inherit parent's wait state. */
+    child->state                    = SOTBOX_STATE_RUNNING;
+    child->waiting_reply_cap        = 0;
+    child->waiting_for_pid          = 0;
+    child->waiting_status_vaddr     = 0;
 
     /* Register in the slot table so badged fault messages can find it. */
     int slot = sotbox_alloc_slot(child);

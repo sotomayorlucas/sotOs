@@ -1,6 +1,7 @@
 #include "fault_loop.h"
 #include "state.h"
 #include "dispatch.h"
+#include <lucas/syscalls.h>
 
 #include <sel4/sel4.h>
 #include <sel4utils/vspace.h>
@@ -8,6 +9,8 @@
 #include <vspace/vspace.h>
 #include <vka/vka.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <limits.h>
 
 /* Peek 8 bytes at client_vaddr · uses dup_and_map of the backing frame.
  * Returns 0 and *out=value on success, -1 on EFAULT.  Same pattern as
@@ -106,6 +109,16 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         int64_t ret = handler(st,
                                regs.rdi, regs.rsi, regs.rdx,
                                regs.r10, regs.r8,  regs.r9);
+
+        /* L3b-T2: wait4 SaveCaller deferred path.
+         * The handler saved the reply cap and parked the sotBox.
+         * Do NOT call seL4_Reply (the wakeup path will Send to the
+         * saved reply cap when the child exits).  Return -2 to signal
+         * orch_fault_loop that we deferred — NOT exited. */
+        if (ret == LUCAS_WAIT4_DEFERRED) {
+            return -2;
+        }
+
         regs.rax = (uint64_t)ret;
         regs.rip += 2;
         /* On x86_64 the `syscall` instruction sets RCX = next RIP and
