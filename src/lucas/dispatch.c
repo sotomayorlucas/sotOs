@@ -72,6 +72,15 @@ int64_t lucas_sys_getsid          (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_kill            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_tkill           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_tgkill          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* L10: busybox vi startup syscalls */
+int64_t lucas_sys_mprotect        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rt_sigreturn    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_select          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_poll            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_pselect6        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_ppoll           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_openat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_pread64         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -190,6 +199,15 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_getpgid:      return lucas_sys_getpgid;
         case LX_SYS_setsid:       return lucas_sys_setsid;
         case LX_SYS_getsid:       return lucas_sys_getsid;
+        /* L10: busybox vi startup syscalls */
+        case LX_SYS_mprotect:     return lucas_sys_mprotect;
+        case LX_SYS_rt_sigreturn: return lucas_sys_rt_sigreturn;
+        case LX_SYS_select:       return lucas_sys_select;
+        case LX_SYS_poll:         return lucas_sys_poll;
+        case LX_SYS_pselect6:     return lucas_sys_pselect6;
+        case LX_SYS_ppoll:        return lucas_sys_ppoll;
+        case LX_SYS_openat:       return lucas_sys_openat;
+        case LX_SYS_pread64:      return lucas_sys_pread64;
         default:                  return sys_enosys;
     }
 }

@@ -703,3 +703,73 @@ int64_t lucas_sys_tgkill(lucas_state_t *st, uint64_t tgid, uint64_t tid, uint64_
     (void)tgid;
     return lucas_sys_kill(st, tid, signo, 0, 0, 0, 0);
 }
+
+/* ===================================================================
+ * L10: minimal stubs for busybox vi startup
+ * ===================================================================
+ *
+ * vi probes these during initialisation.  The -c :q flag causes vi to
+ * quit before any blocking input wait, so stubs that return "timeout /
+ * nothing ready" are sufficient for this dispatch's goal.
+ *
+ * Full PTY / line-discipline support is deferred to L10 Phase 2.
+ */
+
+/* mprotect: musl calls this to mark stack guard + program segments.
+ * We have no real page-protection enforcement; return success. */
+int64_t lucas_sys_mprotect(lucas_state_t *st,
+                            uint64_t addr, uint64_t len, uint64_t prot,
+                            uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)addr; (void)len; (void)prot;
+    (void)_a3; (void)_a4; (void)_a5;
+    return 0;
+}
+
+/* rt_sigreturn: signal trampoline return.  Called at the end of a
+ * signal handler to restore user context.  We have no real signal
+ * delivery so this should never be called, but return 0 defensively. */
+int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
+                                uint64_t _a0, uint64_t _a1, uint64_t _a2,
+                                uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return 0;
+}
+
+/* select: vi calls select() to wait for keyboard input.
+ * With -c :q, vi may not reach the blocking select at all, but if it
+ * does, return 0 (timeout: no fds ready) so vi retries or exits. */
+int64_t lucas_sys_select(lucas_state_t *st,
+                          uint64_t nfds, uint64_t rfds, uint64_t wfds,
+                          uint64_t efds, uint64_t timeout, uint64_t _a5) {
+    (void)st; (void)nfds; (void)rfds; (void)wfds; (void)efds;
+    (void)timeout; (void)_a5;
+    /* Return 0: timeout · no fds ready.  vi will either retry or exit. */
+    return 0;
+}
+
+/* poll: same rationale as select above. */
+int64_t lucas_sys_poll(lucas_state_t *st,
+                       uint64_t fds, uint64_t nfds, uint64_t timeout,
+                       uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)fds; (void)nfds; (void)timeout;
+    (void)_a3; (void)_a4; (void)_a5;
+    return 0;  /* timeout · nothing ready */
+}
+
+/* pselect6: signal-safe select.  Same stub as select. */
+int64_t lucas_sys_pselect6(lucas_state_t *st,
+                            uint64_t nfds, uint64_t rfds, uint64_t wfds,
+                            uint64_t efds, uint64_t timeout, uint64_t sigmask) {
+    (void)st; (void)nfds; (void)rfds; (void)wfds; (void)efds;
+    (void)timeout; (void)sigmask;
+    return 0;
+}
+
+/* ppoll: signal-safe poll. */
+int64_t lucas_sys_ppoll(lucas_state_t *st,
+                        uint64_t fds, uint64_t nfds, uint64_t timeout,
+                        uint64_t sigmask, uint64_t sigsetsize, uint64_t _a5) {
+    (void)st; (void)fds; (void)nfds; (void)timeout;
+    (void)sigmask; (void)sigsetsize; (void)_a5;
+    return 0;
+}

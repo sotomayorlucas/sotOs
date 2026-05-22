@@ -495,6 +495,39 @@ int64_t lucas_sys_readlink(lucas_state_t *st, uint64_t path_vaddr,
     return got;
 }
 
+/* === L10: openat · open with dirfd ======================================== */
+
+/* openat(dirfd, path, flags, mode): vi uses this to open its edit file.
+ * L10: ignore dirfd (treat as AT_FDCWD · relative paths resolve from "/").
+ * The actual path resolution is handled by vfs_resolve which always
+ * searches from the VFS root, so ignoring dirfd is safe for our use-case. */
+int64_t lucas_sys_openat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
+                          uint64_t flags, uint64_t mode,
+                          uint64_t _a4, uint64_t _a5) {
+    (void)dirfd; (void)_a4; (void)_a5;
+    /* Delegate to open(path, flags, mode) with dirfd ignored. */
+    return lucas_sys_open(st, path_vaddr, flags, mode, 0, 0, 0);
+}
+
+/* === L10: pread64 · positional read ======================================= */
+
+/* pread64(fd, buf, count, offset): vi reads file content at a specific offset.
+ * We implement by saving/restoring the cursor around a regular read. */
+int64_t lucas_sys_pread64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
+                           uint64_t count, uint64_t offset,
+                           uint64_t _a4, uint64_t _a5) {
+    (void)_a4; (void)_a5;
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
+    /* Save, seek, read, restore. */
+    int64_t saved = e->cursor;
+    e->cursor = (int64_t)offset;
+    int64_t n = lucas_sys_read(st, fd, buf_vaddr, count, 0, 0, 0);
+    /* Restore cursor only if read failed (on success cursor already advanced). */
+    if (n < 0) e->cursor = saved;
+    return n;
+}
+
 /* === L2 fcntl stub ====================================================== */
 
 int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,

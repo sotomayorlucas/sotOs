@@ -80,6 +80,17 @@
 #define LX_SYS_setsid        112
 #define LX_SYS_getsid        124
 
+/* L10: syscall numbers needed by busybox vi during startup.
+ * Linux x86_64 values from arch/x86/entry/syscalls/syscall_64.tbl */
+#define LX_SYS_poll          7   /* poll(fds, nfds, timeout) */
+#define LX_SYS_mprotect      10  /* mprotect(addr, len, prot) · musl uses at init */
+#define LX_SYS_pread64       17  /* pread64(fd, buf, count, offset) */
+#define LX_SYS_rt_sigreturn  15  /* signal trampoline · return from signal handler */
+#define LX_SYS_select        23  /* select(n, rfds, wfds, efds, timeout) */
+#define LX_SYS_openat        257 /* openat(dirfd, path, flags, mode) */
+#define LX_SYS_pselect6      270 /* pselect6 · signal-safe select */
+#define LX_SYS_ppoll         271 /* ppoll · signal-safe poll */
+
 /* L3b-T2: sentinel returned by lucas_sys_wait4 when it parks the caller.
  * orch_fault_loop sees this and skips seL4_Reply (the wakeup path sends
  * to the saved reply cap when the child exits). */
