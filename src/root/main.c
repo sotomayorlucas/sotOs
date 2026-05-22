@@ -153,18 +153,23 @@ int main(void)
             }
         }
 
-        /* Demo #1 · L3b · sh pipeline (Alpine profile). */
+        /* Demo #1 · L5 · cat /etc/os-release with Ubuntu profile.
+         * Ordered FIRST so the allocman pool is fresh for the
+         * sotbox setup · subsequent demos may run out (known
+         * L3c/L5 pool-exhaustion issue · sotos_spawn_native + L7
+         * frame tracker will address). */
         {
             static orch_spawn_msg_t spawn_msg;
             memset(&spawn_msg, 0, sizeof(spawn_msg));
 
-            const char *binname   = "busybox-static.bin";
-            const char *sh_argv[] = { "busybox", "sh", "-c", "ls /etc | grep passwd" };
-            const int   sh_argc   = 4;
+            const char *binname     = "busybox-static.bin";
+            const char *osrel_argv[] = { "busybox", "cat", "/etc/os-release" };
+            const int   sh_argc     = 3;  /* re-using var name from old #1 */
+            const char *const *sh_argv = osrel_argv;
 
             strncpy(spawn_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
             spawn_msg.argc    = (uint32_t)sh_argc;
-            spawn_msg.profile = 0;  /* ALPINE */
+            spawn_msg.profile = 1;  /* UBUNTU */
 
             size_t pool_off = 0;
             for (int i = 0; i < sh_argc; ++i) {
@@ -180,7 +185,7 @@ int main(void)
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] L3b demo (sh pipeline · Alpine) completed\n");
+            printf("[root] L5 demo (cat /etc/os-release · Ubuntu) completed\n");
         }
 
         /* Demo #2 · L3c · cat /proc/self/maps (Alpine profile). */
