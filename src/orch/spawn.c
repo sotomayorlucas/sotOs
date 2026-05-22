@@ -484,6 +484,24 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     return 0;
 }
 
+/* ---------------------------------------------------------------------------
+ * sotbox_reset_primary — called after orch_fault_loop() returns (all sotBoxes
+ * from the previous spawn have exited and their slots have been freed).
+ * Clears g_primary_inited so sotbox_init() can service the next ORCH_OP_SPAWN.
+ *
+ * NOTE: we do NOT reset g_parent_vspace_bump because the pages allocated in
+ * the bump range are owned by orch's VKA and remain mapped in orch's PML4.
+ * Reusing the same bump range would double-map frames that are still tracked
+ * by the VKA.  The bump range (0x20000000-0x28000000, 128 MiB VA) has room
+ * for many sequential spawns before it can be exhausted.
+ * ---------------------------------------------------------------------------*/
+void sotbox_reset_primary(void)
+{
+    g_primary_inited = 0;
+    memset(&g_primary_st, 0, sizeof(g_primary_st));
+    printf("[orch] sotbox_reset_primary · ready for next spawn\n");
+}
+
 /*
  * sotbox_spawn — legacy shim for callers that still want the blocking model.
  * For L3b this is no longer used directly by main.c; kept for compilation.

@@ -112,35 +112,70 @@ int main(void)
                bs.untyped_count, nwords);
     }
 
-    /* L3b-T6: spawn busybox sh -c "ls /etc | grep passwd" via the extended
-     * orch_spawn_msg_t payload that carries binname + argc + packed argv pool. */
+    /* L3b-T6: Demo #1 · busybox sh -c "ls /etc | grep passwd"
+     * L3c-T4: Demo #2 · busybox cat /proc/self/maps
+     *
+     * Both use the extended orch_spawn_msg_t payload (binname + argc + packed
+     * argv pool).  orch_fault_loop returns when alive_count==0 between demos,
+     * so orch's main loop iterates back to seL4_Recv and serves the next SPAWN. */
     if (orch_ep != 0) {
-        /* Helper: pack spawn message. */
-        static orch_spawn_msg_t spawn_msg;
-        memset(&spawn_msg, 0, sizeof(spawn_msg));
+        /* Demo #1 · L3b · sh pipeline. */
+        {
+            static orch_spawn_msg_t spawn_msg;
+            memset(&spawn_msg, 0, sizeof(spawn_msg));
 
-        const char *binname   = "busybox-static.bin";
-        const char *sh_argv[] = { "busybox", "sh", "-c", "ls /etc | grep passwd" };
-        const int   sh_argc   = 4;
+            const char *binname   = "busybox-static.bin";
+            const char *sh_argv[] = { "busybox", "sh", "-c", "ls /etc | grep passwd" };
+            const int   sh_argc   = 4;
 
-        strncpy(spawn_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
-        spawn_msg.argc = (uint32_t)sh_argc;
+            strncpy(spawn_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
+            spawn_msg.argc = (uint32_t)sh_argc;
 
-        size_t pool_off = 0;
-        for (int i = 0; i < sh_argc; ++i) {
-            size_t l = strlen(sh_argv[i]) + 1;
-            if (pool_off + l >= ORCH_SPAWN_ARGV_BYTES) break;
-            memcpy(spawn_msg.argv_pool + pool_off, sh_argv[i], l);
-            pool_off += l;
+            size_t pool_off = 0;
+            for (int i = 0; i < sh_argc; ++i) {
+                size_t l = strlen(sh_argv[i]) + 1;
+                if (pool_off + l >= ORCH_SPAWN_ARGV_BYTES) break;
+                memcpy(spawn_msg.argv_pool + pool_off, sh_argv[i], l);
+                pool_off += l;
+            }
+
+            size_t nwords = sizeof(spawn_msg) / sizeof(seL4_Word);
+            seL4_Word *src = (seL4_Word *)&spawn_msg;
+            for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+
+            seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
+            seL4_Call(orch_ep, info);
+            printf("[root] L3b demo (sh pipeline) completed\n");
         }
 
-        size_t nwords = sizeof(spawn_msg) / sizeof(seL4_Word);
-        seL4_Word *src = (seL4_Word *)&spawn_msg;
-        for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+        /* Demo #2 · L3c · cat /proc/self/maps. */
+        {
+            static orch_spawn_msg_t spawn_msg2;
+            memset(&spawn_msg2, 0, sizeof(spawn_msg2));
 
-        seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-        seL4_Call(orch_ep, info);
-        printf("[root] orch SPAWN(busybox sh -c 'ls /etc | grep passwd') completed\n");
+            const char *binname    = "busybox-static.bin";
+            const char *maps_argv[] = { "busybox", "cat", "/proc/self/maps" };
+            const int   maps_argc   = 3;
+
+            strncpy(spawn_msg2.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
+            spawn_msg2.argc = (uint32_t)maps_argc;
+
+            size_t pool_off = 0;
+            for (int i = 0; i < maps_argc; ++i) {
+                size_t l = strlen(maps_argv[i]) + 1;
+                if (pool_off + l >= ORCH_SPAWN_ARGV_BYTES) break;
+                memcpy(spawn_msg2.argv_pool + pool_off, maps_argv[i], l);
+                pool_off += l;
+            }
+
+            size_t nwords = sizeof(spawn_msg2) / sizeof(seL4_Word);
+            seL4_Word *src = (seL4_Word *)&spawn_msg2;
+            for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+
+            seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
+            seL4_Call(orch_ep, info);
+            printf("[root] L3c demo (cat /proc/self/maps) completed\n");
+        }
     }
 
     /* Pattern: server first, allocating its listen endpoint. Then for each

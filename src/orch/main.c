@@ -25,6 +25,7 @@ extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
                         const char *const argv[]);
 extern void orch_fault_loop(seL4_CPtr shared_ep);
 extern seL4_CPtr orch_get_fault_ep(void);
+extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
 
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];
@@ -150,6 +151,8 @@ int main(int argc, char *argv[]) {
                     printf("[orch] sotbox_init done · entering shared fault loop\n");
                     orch_fault_loop(orch_get_fault_ep());
                     printf("[orch] orch_fault_loop returned · all sotBoxes done\n");
+                    /* Reset primary state so the next ORCH_OP_SPAWN works. */
+                    sotbox_reset_primary();
                 }
                 break;
             }
