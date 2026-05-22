@@ -24,6 +24,13 @@
 #include <lucas/syscalls.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
+#include <sotnet/sotnet.h>
+
+/* Byte-swap helper (no <arpa/inet.h> in seL4 muslc env). */
+static inline uint16_t net_htons(uint16_t v) {
+    return (uint16_t)((v << 8) | (v >> 8));
+}
 
 /* Forward-declare the copy helper defined in handlers_fs.c. */
 int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
@@ -140,19 +147,53 @@ int64_t lucas_sys_connect(lucas_state_t *st,
 }
 
 /* ------------------------------------------------------------------ */
-/* sendto() · pretend bytes sent, drop silently.                       */
+/* sendto() · sotNet-β-4 · routes UDP through the sotnet stack.        */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_sendto(lucas_state_t *st,
                           uint64_t fd, uint64_t buf_vaddr, uint64_t len,
                           uint64_t flags, uint64_t dest_vaddr, uint64_t dest_len)
 {
-    (void)buf_vaddr; (void)flags; (void)dest_vaddr; (void)dest_len;
+    (void)flags; (void)dest_len;
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
-    printf("[sotnet-α] pid=%d sendto(fd=%lu, len=%lu) → %lu (stub · bytes dropped)\n",
-           st->fake_pid, (unsigned long)fd,
-           (unsigned long)len, (unsigned long)len);
-    return (int64_t)len;  /* Phase β actually sends */
+
+    /* If no dest address provided (connected socket path), drop gracefully. */
+    if (dest_vaddr == 0) {
+        printf("[sotnet-β] pid=%d sendto(fd=%lu, len=%lu) · no dest addr · drop\n",
+               st->fake_pid, (unsigned long)fd, (unsigned long)len);
+        return (int64_t)len;
+    }
+
+    /* Copy dest sockaddr_in from client.  sockaddr_in layout:
+     *   uint16_t sin_family;   (2 = AF_INET)
+     *   uint16_t sin_port;     (BE)
+     *   uint32_t sin_addr;     (BE)
+     *   uint8_t  pad[8];
+     */
+    struct {
+        uint16_t family;
+        uint16_t port_be;
+        uint32_t addr_be;
+    } __attribute__((packed)) sa;
+
+    if (lucas_copy_from_client(st, (uintptr_t)dest_vaddr, &sa, sizeof(sa)) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    if (sa.family != 2 /* AF_INET */) {
+        printf("[sotnet-β] pid=%d sendto(fd=%lu) · non-INET family=%u · drop\n",
+               st->fake_pid, (unsigned long)fd, (unsigned int)sa.family);
+        return (int64_t)len;
+    }
+
+    /* Copy payload from client (cap at 1400 bytes). */
+    if (len > 1400) len = 1400;
+    static uint8_t udp_payload[1400];
+    if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, udp_payload, (size_t)len) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    sotnet_send_udp(sa.addr_be, sa.port_be,
+                    net_htons(1024), udp_payload, (size_t)len);
+    return (int64_t)len;
 }
 
 /* ------------------------------------------------------------------ */

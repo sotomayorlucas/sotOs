@@ -189,6 +189,83 @@ static void handle_icmp(const uint8_t *frame, size_t len)
 }
 
 /* -------------------------------------------------------------------------
+ * sotnet_get_our_ip: return our IPv4 address in network byte order.
+ * -------------------------------------------------------------------------*/
+uint32_t sotnet_get_our_ip(void)
+{
+    return g_our_ip;
+}
+
+/* -------------------------------------------------------------------------
+ * sotnet_send_udp: build a complete eth+ip+udp frame and transmit it.
+ *
+ * dst_ip_be  : destination IPv4 address, network byte order.
+ * dst_port_be: destination UDP port, network byte order.
+ * src_port_be: source UDP port, network byte order.
+ * data       : payload bytes (copied verbatim into UDP data area).
+ * data_len   : payload length; capped at 1400 bytes.
+ *
+ * Returns the return value of virtio_net_tx (0 = success).
+ * -------------------------------------------------------------------------*/
+int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
+                    uint16_t src_port_be, const void *data, size_t data_len)
+{
+    struct udp_hdr {
+        uint16_t src_port;
+        uint16_t dst_port;
+        uint16_t len;
+        uint16_t csum;
+    } __attribute__((packed));
+
+    if (data_len > 1400) data_len = 1400;
+
+    static uint8_t pkt[1518];
+    size_t off = 0;
+
+    /* Ethernet header: broadcast dst so QEMU user-mode NAT routes it. */
+    struct eth_hdr *eth = (struct eth_hdr *)pkt;
+    memset(eth->dst, 0xFF, 6);
+    memcpy(eth->src, g_our_mac, 6);
+    eth->ethertype = htons_(0x0800);
+    off = 14;
+
+    /* IPv4 header. */
+    struct ipv4_hdr *ip = (struct ipv4_hdr *)(pkt + off);
+    ip->ihl_ver    = (4u << 4) | 5u;
+    ip->tos        = 0;
+    ip->total_len  = htons_((uint16_t)(20 + 8 + data_len));
+    ip->ident      = htons_(0x1234);
+    ip->flags_frag = 0;
+    ip->ttl        = 64;
+    ip->proto      = 17;   /* UDP */
+    ip->hdr_csum   = 0;
+    ip->src        = g_our_ip;
+    ip->dst        = dst_ip_be;
+    ip->hdr_csum   = inet_csum(ip, 20);
+    off += 20;
+
+    /* UDP header. */
+    struct udp_hdr *udp = (struct udp_hdr *)(pkt + off);
+    udp->src_port = src_port_be;
+    udp->dst_port = dst_port_be;
+    udp->len      = htons_((uint16_t)(8 + data_len));
+    udp->csum     = 0;   /* optional for IPv4 */
+    off += 8;
+
+    /* Payload. */
+    memcpy(pkt + off, data, data_len);
+    off += data_len;
+
+    /* Log: print dest IP bytes from network-order uint32 (little-endian on x86). */
+    const uint8_t *dip = (const uint8_t *)&dst_ip_be;
+    printf("[sotnet-β] UDP send · %u.%u.%u.%u:%u len=%zu\n",
+           dip[0], dip[1], dip[2], dip[3],
+           ntohs_(dst_port_be), data_len);
+
+    return virtio_net_tx(pkt, off);
+}
+
+/* -------------------------------------------------------------------------
  * sotnet_poll: drain one RX frame and dispatch it.
  * -------------------------------------------------------------------------*/
 int sotnet_poll(void)

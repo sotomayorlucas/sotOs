@@ -12,11 +12,17 @@
 #define SOTOS_LUCAS_HANDLERS_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 struct lucas_state;
 
 typedef int64_t (*lucas_handler_fn)(struct lucas_state *st,
                                      uint64_t a0, uint64_t a1, uint64_t a2,
                                      uint64_t a3, uint64_t a4, uint64_t a5);
+
+/* Copy `size` bytes from the client's virtual address space into the local
+ * buffer `dst_buf`.  Returns 0 on success, -1 on fault. */
+int lucas_copy_from_client(struct lucas_state *st, uintptr_t client_vaddr,
+                            void *dst_buf, size_t size);
 
 #endif

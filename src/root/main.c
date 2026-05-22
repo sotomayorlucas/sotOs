@@ -286,35 +286,40 @@ int main(void)
             printf("[root] L7 demo (cat /etc/passwd · Tier 2 honey) completed\n");
         }
 
-        /* L10: experimental SPAWN · busybox vi -c :q /tmp/welcome
-         * Placed after L7 demo (spawn 4) so the smoke-critical L7/L8 pool
-         * budget is preserved.  Pool is exhausted at spawn 4 in the baseline;
-         * vi becomes the 4th spawn and replaces the previously-failing L5 Ubuntu
-         * demo at that position.  Uses -c :q so vi quits immediately via ex-cmd.
-         * Purpose: confirm the 8 new syscall stubs (select, poll, pselect6,
-         * ppoll, mprotect, rt_sigreturn, openat, pread64) are sufficient for
-         * vi to initialise, render a file, and exit cleanly. */
+        /* sotNet-β-4 demo · udp_send.bin · tiny asm fixture that calls
+         * socket(AF_INET, SOCK_DGRAM, 0) + sendto(10.0.2.2, 9999, "hi", 2).
+         * Only ~4.5 KiB stripped (vs busybox 1.1 MB), needs ~10 frames total.
+         * Placed at spawn 4 — the allocman pool budget is tight but sufficient
+         * for this minimal ELF since each LOAD segment fits in one 4-KiB frame.
+         * Triggers: lucas_sys_sendto → sotnet_send_udp → virtio_net_tx.
+         * Smoke check: [sotnet-β] UDP send line → 32/32 PASS. */
         {
-            static orch_spawn_msg_t vi_msg;
-            memset(&vi_msg, 0, sizeof(vi_msg));
-            const char *vi_binname = "busybox-static.bin";
-            const char *vi_argv[] = { "busybox", "vi", "-c", ":q", "/tmp/welcome" };
-            strlcpy(vi_msg.binname, vi_binname, ORCH_SPAWN_BINNAME_BYTES);
-            vi_msg.argc = 5;
-            vi_msg.profile = 0;
-            vi_msg.initial_tier = 0;
-            size_t vi_off = 0;
-            for (int i = 0; i < 5; ++i) {
-                size_t l = strlen(vi_argv[i]) + 1;
-                memcpy(vi_msg.argv_pool + vi_off, vi_argv[i], l);
-                vi_off += l;
+            static orch_spawn_msg_t udp_msg;
+            memset(&udp_msg, 0, sizeof(udp_msg));
+            const char *udp_argv[] = { "udp_send" };
+            strlcpy(udp_msg.binname, "udp_send.bin", ORCH_SPAWN_BINNAME_BYTES);
+            udp_msg.argc    = 1;
+            udp_msg.profile = 0;
+            udp_msg.initial_tier = 0;
+            size_t udp_off = 0;
+            for (int i = 0; i < 1; ++i) {
+                size_t l = strlen(udp_argv[i]) + 1;
+                if (udp_off + l >= ORCH_SPAWN_ARGV_BYTES) break;
+                memcpy(udp_msg.argv_pool + udp_off, udp_argv[i], l);
+                udp_off += l;
             }
-            size_t nwords_vi = sizeof(vi_msg) / sizeof(seL4_Word);
-            seL4_Word *src_vi = (seL4_Word *)&vi_msg;
-            for (size_t i = 0; i < nwords_vi; ++i) seL4_SetMR(i, src_vi[i]);
-            seL4_MessageInfo_t info_vi = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_vi);
-            seL4_Call(orch_ep, info_vi);
-            printf("[root] L10 vi attempt completed\n");
+            size_t nwords_udp = sizeof(udp_msg) / sizeof(seL4_Word);
+            seL4_Word *src_udp = (seL4_Word *)&udp_msg;
+            for (size_t i = 0; i < nwords_udp; ++i) seL4_SetMR(i, src_udp[i]);
+            seL4_MessageInfo_t info_udp = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_udp);
+            seL4_MessageInfo_t reply_udp = seL4_Call(orch_ep, info_udp);
+            seL4_Word rc_udp = seL4_MessageInfo_get_label(reply_udp);
+            if (rc_udp != 0) {
+                printf("[root] sotNet-β-4 udp_send demo · SPAWN failed (rc=%lu)\n",
+                       (unsigned long)rc_udp);
+            } else {
+                printf("[root] sotNet-β-4 udp_send.bin spawned · UDP sendto in flight\n");
+            }
         }
 
         /* Demo #1 · L5 · cat /etc/os-release with Ubuntu profile. */

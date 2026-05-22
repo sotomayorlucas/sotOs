@@ -320,6 +320,30 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     return (int64_t)rc;
 }
 
+/* Copy `size` bytes from the client's vspace at client_vaddr into the local
+ * buffer dst_buf.  Returns 0 on success, -1 on EFAULT.  Walks page-by-page. */
+int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
+                            void *dst_buf, size_t size) {
+    uint8_t *dst = (uint8_t *)dst_buf;
+    size_t copied = 0;
+    while (copied < size) {
+        uintptr_t addr = client_vaddr + copied;
+        uintptr_t page_base = addr & ~0xFFFUL;
+        size_t off = (size_t)(addr - page_base);
+        size_t in_page = 4096 - off;
+        if (in_page > size - copied) in_page = size - copied;
+        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        if (!frame) return -1;
+        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
+                                             frame, seL4_PageBits);
+        if (!local) return -1;
+        memcpy(dst + copied, (const uint8_t *)local + off, in_page);
+        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        copied += in_page;
+    }
+    return 0;
+}
+
 /* Copy `size` bytes from local `src_buf` into the client's vspace at
  * client_vaddr.  Returns 0 on success, -1 on EFAULT.  Walks page-by-page. */
 int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,

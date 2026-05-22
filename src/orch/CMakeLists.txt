@@ -9,9 +9,11 @@ include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 # doesn't drain root's VKA budget.
 set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}"
     "$<TARGET_FILE:sotOs-shell>"
-    "$<TARGET_FILE:sotOs-sto>")
+    "$<TARGET_FILE:sotOs-sto>"
+    "${LUCAS_UDP_SEND_BIN}")
 MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
-    DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}" sotOs-shell sotOs-sto)
+    DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}" sotOs-shell sotOs-sto
+            "${LUCAS_UDP_SEND_BIN}")
 
 add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c

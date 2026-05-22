@@ -92,6 +92,8 @@ declare -a CHECKS=(
   "sotNet-β-2·init:\\[virtio-net\\] init done · DRIVER_OK"
   # sotNet-β-3·init: sotnet minimal stack initialised with our IP + MAC
   "sotNet-β-3·init:\\[sotnet\\] init · IP="
+  # sotNet-β-4·sendto: LUCAS sendto routes a UDP packet through the sotnet stack
+  "sotNet-β-4·sendto:\\[sotnet-β\\] UDP send"
 )
 
 pass=0

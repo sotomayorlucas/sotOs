@@ -73,6 +73,12 @@ struct icmp_hdr {
 void sotnet_init(uint32_t our_ip_be);
 
 /*
+ * sotnet_get_our_ip: return the IP address passed to sotnet_init, in
+ * network byte order.  Returns 0 if sotnet_init has not been called yet.
+ */
+uint32_t sotnet_get_our_ip(void);
+
+/*
  * sotnet_poll: drain one frame from the RX ring and process it.
  *   - ARP request targeting our IP → send ARP reply.
  *   - ICMP echo request targeting our IP → send ICMP echo reply.
@@ -81,5 +87,21 @@ void sotnet_init(uint32_t our_ip_be);
  * Returns 0 if a frame was processed, -1 if no frame was waiting.
  */
 int sotnet_poll(void);
+
+/*
+ * sotnet_send_udp: build a complete eth+ip+udp packet and transmit it via
+ * virtio_net_tx.
+ *
+ *   dst_ip_be  : destination IPv4 address, network byte order.
+ *   dst_port_be: destination UDP port, network byte order.
+ *   src_port_be: source UDP port, network byte order.
+ *   data       : payload (copied verbatim into UDP data area).
+ *   data_len   : payload length; capped to 1400 bytes internally.
+ *
+ * Returns 0 on success, negative on error (forwarded from virtio_net_tx).
+ * Emits: [sotnet-β] UDP send · <ip>:<port> len=<n>
+ */
+int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
+                    uint16_t src_port_be, const void *data, size_t data_len);
 
 #endif /* SOTNET_SOTNET_H */
