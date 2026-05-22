@@ -126,6 +126,19 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
 {
     (void)_a3; (void)_a4; (void)_a5;
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+
+    /* L6 Tier 1 Ghost Mode: claim success without writing.  The binary
+     * thinks its data went out; the operator console (serial) sees
+     * nothing.  Spec §4 asymmetry property: tier is invisible from
+     * inside the sotBox. */
+    if (st->tier == 1) {
+        st->ghost_rollback_count++;
+        printf("[ghost] pid=%d write(fd=%lu, ..., %lu bytes) · SILENT (rollback #%d)\n",
+               st->fake_pid, (unsigned long)fd, (unsigned long)count,
+               st->ghost_rollback_count);
+        return (int64_t)count;   /* claim full success */
+    }
+
     lucas_fd_t *e = &st->fds[fd];
 
     switch (e->kind) {

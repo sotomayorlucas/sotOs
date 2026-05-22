@@ -400,7 +400,7 @@ extern void vfs_install_defaults(lucas_state_t *st);
 extern int  sotbox_alloc_slot(lucas_state_t *st);
 
 int sotbox_init(const void *elf_bytes, unsigned long elf_size,
-                const char *const argv[]) {
+                const char *const argv[], int initial_tier) {
     if (orch_env_init() != 0) return -1;
 
     if (g_primary_inited) {
@@ -413,6 +413,8 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     st->simple        = &g_simple;
     st->vka           = orch_vka();
     st->parent_vspace = &g_parent_vspace;
+    st->tier          = initial_tier;       /* L6: Tier 1 = Ghost Mode */
+    st->ghost_rollback_count = 0;
 
     int slot = sotbox_alloc_slot(st);
     if (slot < 0) {

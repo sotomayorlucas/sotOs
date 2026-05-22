@@ -111,6 +111,11 @@ typedef struct lucas_state {
     uintptr_t               waiting_pipe_buf;   /* client vaddr of the I/O buffer */
     size_t                  waiting_pipe_count; /* requested byte count */
 
+    /* L6: Tier (0 = pass-through, 1 = ghost mode).  Set at spawn time from
+     * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */
+    int         tier;
+    int         ghost_rollback_count;  /* writes silenced in Tier 1 */
+
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
 #define LUCAS_MAX_MOUNTS 8
     vfs_mount_t mount_table[LUCAS_MAX_MOUNTS];

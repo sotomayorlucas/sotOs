@@ -440,7 +440,7 @@ No big-bang implementation, despite big-bang spec. Each milestone ships independ
 | **L3c** ✓ | signals (SIGINT/SIGCHLD/SIGPIPE/SIGTERM) + terminal ioctls beyond TCGETS + /proc/self/maps synthesis | `cat /proc/self/maps` shows credible Linux map (achieved 2026-05-22) |
 | **L4** ✓ (minimal viable) | sotShell native binary + sotinfo command + ORCH_OP_QUERY_STATUS · interactive console + persistent sotos-status service deferred to L5 | sotShell `sotinfo` prints sotBox table + 'you are NOT on Linux' tagline (achieved 2026-05-22) |
 | **L5** ✓ (minimal viable) | profile system (Alpine + Ubuntu) + per-spawn profile selector · tmpfs_vfs & /home persisted deferred | `cat /etc/os-release` with profile=UBUNTU prints `PRETTY_NAME="Ubuntu 22.04.3 LTS"` (achieved 2026-05-22) |
-| **L6** | sentinel + stream events + tier 1 silent rollback | sentinel detects anomaly, next commit silently rolls back |
+| **L6** ✓ (minimal viable) | Tier 1 Ghost Mode (write rollback) · initial_tier in spawn msg · sentinel process + stream events deferred to L6-Phase-B | busybox in Tier 1 calls write but nothing reaches serial · operator sees `[ghost] ... SILENT` log (achieved 2026-05-22) |
 | **L7** | shadow STO server + hybrid state + cap swap atomic | tier-2 promotion in runtime, fake state visible, real intact |
 | **L8** | honey planting API + deep deception VFS overlay | sentinel plants honey credentials, attacker exfils, gets logged |
 | **L9** | native sotOs Wayland compositor + UNIX-socket emulation in LUCAS | `wl_display_connect("/run/user/1000/wayland-0")` succeeds from a sotBox |

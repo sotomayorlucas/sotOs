@@ -23,7 +23,7 @@
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
-                        const char *const argv[]);
+                        const char *const argv[], int initial_tier);
 extern void orch_fault_loop(seL4_CPtr shared_ep);
 extern seL4_CPtr orch_get_fault_ep(void);
 extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
@@ -140,17 +140,18 @@ int main(int argc, char *argv[]) {
                     seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
                     break;
                 }
-                printf("[orch] SPAWN '%s' · %lu bytes · argc=%u argv[0]=%s profile=%u\n",
+                printf("[orch] SPAWN '%s' · %lu bytes · argc=%u argv[0]=%s profile=%u initial_tier=%u\n",
                        msg.binname, elf_size, msg.argc,
                        spawn_argv[0] ? spawn_argv[0] : "(null)",
-                       (unsigned)msg.profile);
+                       (unsigned)msg.profile, (unsigned)msg.initial_tier);
 
                 /* L5: apply profile BEFORE sotbox_init so the VFS reflects
                  * the correct identity from the very first syscall.
                  * NOTE: global switch · all concurrent sotBoxes share a profile. */
                 vfs_set_profile((int)msg.profile);
 
-                int rc = sotbox_init(elf_bytes, elf_size, spawn_argv);
+                int rc = sotbox_init(elf_bytes, elf_size, spawn_argv,
+                                     (int)msg.initial_tier);
                 printf("[orch] SPAWN '%s' sotbox_init rc=%d\n", msg.binname, rc);
 
                 /* Reply to root BEFORE entering the fault loop (root is
@@ -179,12 +180,13 @@ int main(int argc, char *argv[]) {
                         e->slot_index = -1;
                         continue;
                     }
-                    e->slot_index = i;
-                    e->fake_pid   = st->fake_pid;
-                    e->exit_code  = st->exit_code;
-                    e->state      = (int)st->state;
-                    e->tier       = 0;  /* L4: all sotBoxes at Tier 0 */
-                    e->name[0]    = '\0';
+                    e->slot_index            = i;
+                    e->fake_pid              = st->fake_pid;
+                    e->exit_code             = st->exit_code;
+                    e->state                 = (int)st->state;
+                    e->tier                  = st->tier;
+                    e->ghost_rollback_count  = st->ghost_rollback_count;
+                    e->name[0]               = '\0';
                     if (st->slot_index >= 0) ++reply.entry_count;
                 }
                 int zombie_added = sotbox_dump_zombies(reply.entries,
@@ -267,12 +269,13 @@ int main(int argc, char *argv[]) {
                                 e->slot_index = -1;
                                 continue;
                             }
-                            e->slot_index = i;
-                            e->fake_pid   = st->fake_pid;
-                            e->exit_code  = st->exit_code;
-                            e->state      = (int)st->state;
-                            e->tier       = 0;
-                            e->name[0]    = '\0';
+                            e->slot_index            = i;
+                            e->fake_pid              = st->fake_pid;
+                            e->exit_code             = st->exit_code;
+                            e->state                 = (int)st->state;
+                            e->tier                  = st->tier;
+                            e->ghost_rollback_count  = st->ghost_rollback_count;
+                            e->name[0]               = '\0';
                             if (st->slot_index >= 0) ++reply.entry_count;
                         }
                         int zombie_added = sotbox_dump_zombies(reply.entries,

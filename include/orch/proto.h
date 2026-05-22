@@ -31,9 +31,10 @@ typedef struct orch_status_entry {
     int     fake_pid;
     int     exit_code;
     int     state;            /* sotbox_state_t value */
-    int     tier;             /* 0 / 1 / 2 (per spec) · L4 always 0 */
-    char    name[28];         /* program name (binname or empty) */
-} orch_status_entry_t;        /* 5*4 + 28 = 48 bytes */
+    int     tier;             /* 0 / 1 / 2 (per spec) */
+    int     ghost_rollback_count;  /* L6: writes silenced in Tier 1 */
+    char    name[24];         /* program name (binname or empty) */
+} orch_status_entry_t;        /* 6*4 + 24 = 48 bytes */
 
 typedef struct orch_status_reply {
     uint32_t entry_count;
@@ -58,22 +59,25 @@ typedef struct orch_bootstrap_info {
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.
  *
  * Layout:
- *   binname[64]        — null-padded CPIO filename of the ELF to spawn
- *   argc (uint32_t)    — number of argv strings (not including NULL terminator)
- *   profile (uint32_t) — lucas_profile_t: 0=ALPINE (default) 1=UBUNTU
- *   argv_pool[384]     — sequential null-terminated argv strings
+ *   binname[64]          — null-padded CPIO filename of the ELF to spawn
+ *   argc (uint32_t)      — number of argv strings (not including NULL terminator)
+ *   profile (uint32_t)   — lucas_profile_t: 0=ALPINE (default) 1=UBUNTU
+ *   initial_tier (uint32_t) — L6: 0=Tier0 pass-through, 1=Tier1 ghost mode
+ *   pad1 (uint32_t)      — reserved / alignment
+ *   argv_pool[376]       — sequential null-terminated argv strings
  *
- * Total = 64 + 8 + 384 = 456 bytes = 57 seL4 words (fits in 120 MR limit).
- * profile reuses the former pad0 slot so the struct size is unchanged.
+ * Total = 64 + 16 + 376 = 456 bytes = 57 seL4 words (unchanged, fits in 120 MR limit).
  */
 #define ORCH_SPAWN_BINNAME_BYTES  64
-#define ORCH_SPAWN_ARGV_BYTES     384   /* 48 words · room for several argv strings */
+#define ORCH_SPAWN_ARGV_BYTES     376   /* reduced by 8 to keep struct at 456 bytes */
 
 typedef struct orch_spawn_msg {
     char     binname[ORCH_SPAWN_BINNAME_BYTES];
     uint32_t argc;
-    uint32_t profile;  /* lucas_profile_t · 0=ALPINE 1=UBUNTU */
+    uint32_t profile;       /* lucas_profile_t · 0=ALPINE 1=UBUNTU */
+    uint32_t initial_tier;  /* L6: 0=Tier0 1=Tier1 Ghost Mode */
+    uint32_t pad1;          /* reserved */
     char     argv_pool[ORCH_SPAWN_ARGV_BYTES];  /* sequential null-terminated strings */
-} orch_spawn_msg_t;  /* total = 64 + 8 + 384 = 456 bytes = 57 words (unchanged) */
+} orch_spawn_msg_t;  /* total = 64 + 16 + 376 = 456 bytes = 57 words */
 
 #endif

@@ -153,6 +153,33 @@ int main(void)
             }
         }
 
+        /* L6 ghost demo: spawn echo at Tier 1 · 'PHANTOM-OUTPUT-NEVER-SHOULD-APPEAR'
+         * goes nowhere; the binary believes write() succeeded; operator sees
+         * [ghost] log but NOT the actual string.  Placed first so allocman pool
+         * is fresh for the seL4 object allocations inside sotbox_init. */
+        {
+            static orch_spawn_msg_t ghost_msg;
+            memset(&ghost_msg, 0, sizeof(ghost_msg));
+            const char *binname = "busybox-static.bin";
+            const char *ghost_argv[] = { "busybox", "echo", "PHANTOM-OUTPUT-NEVER-SHOULD-APPEAR" };
+            strncpy(ghost_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES - 1);
+            ghost_msg.argc         = 3;
+            ghost_msg.profile      = 0;  /* ALPINE */
+            ghost_msg.initial_tier = 1;  /* Ghost Mode */
+            size_t off = 0;
+            for (int i = 0; i < 3; ++i) {
+                size_t l = strlen(ghost_argv[i]) + 1;
+                memcpy(ghost_msg.argv_pool + off, ghost_argv[i], l);
+                off += l;
+            }
+            size_t nwords = sizeof(ghost_msg) / sizeof(seL4_Word);
+            seL4_Word *src = (seL4_Word *)&ghost_msg;
+            for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+            seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
+            seL4_Call(orch_ep, info);
+            printf("[root] L6 ghost demo (echo · Tier 1) completed\n");
+        }
+
         /* Demo #1 · L5 · cat /etc/os-release with Ubuntu profile.
          * Ordered FIRST so the allocman pool is fresh for the
          * sotbox setup · subsequent demos may run out (known
