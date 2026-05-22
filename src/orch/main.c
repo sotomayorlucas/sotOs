@@ -247,56 +247,82 @@ int main(int argc, char *argv[]) {
                 seL4_Reply(seL4_MessageInfo_new(rc != 0 ? 1 : 0, 0, 0, 0));
 
                 if (rc == 0 && shell_ep != 0) {
-                    /* Open a short IPC window on shell_ep for sotShell.
-                     * sotShell will call ORCH_OP_QUERY_STATUS exactly once, then
-                     * suspend.  We serve that one call and return to the main loop.
-                     *
-                     * seL4_NBRecvWithBadge: non-blocking first attempt in case
-                     * sotShell already sent before we get here due to scheduling.
-                     * If not ready, fall back to a blocking seL4_Recv. */
-                    printf("[orch] shell EP=%lu · waiting for sotShell IPC\n",
+                    /* A2 / L4-Phase-B: multi-command IPC window for sotShell.
+                     * sotShell now sends a stream of commands (sotinfo, list,
+                     * promote, quit).  We loop until sotShell sends
+                     * ORCH_OP_SHUTDOWN (used as quit signal) or suspends. */
+                    printf("[orch] shell EP=%lu · opening command window for sotShell\n",
                            (unsigned long)shell_ep);
-                    seL4_Word shell_badge = 0;
-                    seL4_MessageInfo_t shell_info = seL4_Recv(shell_ep, &shell_badge);
-                    seL4_Word shell_op = seL4_MessageInfo_get_label(shell_info);
-                    printf("[orch] sotShell sent op=%lu\n", (unsigned long)shell_op);
+                    bool shell_done = false;
+                    while (!shell_done) {
+                        seL4_Word shell_badge = 0;
+                        seL4_MessageInfo_t shell_info = seL4_Recv(shell_ep, &shell_badge);
+                        seL4_Word shell_op  = seL4_MessageInfo_get_label(shell_info);
+                        seL4_Word shell_len = seL4_MessageInfo_get_length(shell_info);
+                        printf("[orch] sotShell sent op=%lu\n", (unsigned long)shell_op);
 
-                    if (shell_op == ORCH_OP_QUERY_STATUS) {
-                        orch_status_reply_t reply;
-                        memset(&reply, 0, sizeof(reply));
-                        reply.entry_count = 0;
-                        for (int i = 0; i < SOTBOX_MAX_SLOTS && i < ORCH_STATUS_MAX_ENTRIES; ++i) {
-                            lucas_state_t *st = sotbox_get_slot(i);
-                            orch_status_entry_t *e = &reply.entries[i];
-                            if (!st) {
-                                e->slot_index = -1;
-                                continue;
+                        if (shell_op == ORCH_OP_QUERY_STATUS) {
+                            orch_status_reply_t reply;
+                            memset(&reply, 0, sizeof(reply));
+                            reply.entry_count = 0;
+                            for (int i = 0; i < SOTBOX_MAX_SLOTS && i < ORCH_STATUS_MAX_ENTRIES; ++i) {
+                                lucas_state_t *st = sotbox_get_slot(i);
+                                orch_status_entry_t *e = &reply.entries[i];
+                                if (!st) {
+                                    e->slot_index = -1;
+                                    continue;
+                                }
+                                e->slot_index            = i;
+                                e->fake_pid              = st->fake_pid;
+                                e->exit_code             = st->exit_code;
+                                e->state                 = (int)st->state;
+                                e->tier                  = st->tier;
+                                e->ghost_rollback_count  = st->ghost_rollback_count;
+                                e->honey_read_count      = st->honey_read_count;
+                                e->name[0]               = '\0';
+                                if (st->slot_index >= 0) ++reply.entry_count;
                             }
-                            e->slot_index            = i;
-                            e->fake_pid              = st->fake_pid;
-                            e->exit_code             = st->exit_code;
-                            e->state                 = (int)st->state;
-                            e->tier                  = st->tier;
-                            e->ghost_rollback_count  = st->ghost_rollback_count;
-                            e->honey_read_count      = st->honey_read_count;  /* L8 */
-                            e->name[0]               = '\0';
-                            if (st->slot_index >= 0) ++reply.entry_count;
-                        }
-                        int zombie_added = sotbox_dump_zombies(reply.entries,
-                                                               ORCH_STATUS_MAX_ENTRIES,
-                                                               (int)reply.entry_count);
-                        reply.entry_count += (uint32_t)zombie_added;
+                            int zombie_added = sotbox_dump_zombies(reply.entries,
+                                                                   ORCH_STATUS_MAX_ENTRIES,
+                                                                   (int)reply.entry_count);
+                            reply.entry_count += (uint32_t)zombie_added;
 
-                        size_t nwords_r = sizeof(reply) / sizeof(seL4_Word);
-                        seL4_Word *src_r = (seL4_Word *)&reply;
-                        for (size_t i = 0; i < nwords_r; ++i) seL4_SetMR(i, src_r[i]);
-                        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_r));
-                        printf("[orch] sotShell QUERY_STATUS served (%u entries)\n",
-                               reply.entry_count);
-                    } else {
-                        printf("[orch] sotShell sent unexpected op=%lu · NAK\n",
-                               (unsigned long)shell_op);
-                        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+                            size_t nwords_r = sizeof(reply) / sizeof(seL4_Word);
+                            seL4_Word *src_r = (seL4_Word *)&reply;
+                            for (size_t i = 0; i < nwords_r; ++i) seL4_SetMR(i, src_r[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_r));
+                            printf("[orch] sotShell QUERY_STATUS served (%u entries)\n",
+                                   reply.entry_count);
+                        } else if (shell_op == ORCH_OP_PROMOTE_TIER) {
+                            (void)shell_len;
+                            orch_promote_msg_t pmsg;
+                            pmsg.pid  = (int)seL4_GetMR(0);
+                            pmsg.tier = (int)seL4_GetMR(1);
+                            if (pmsg.pid < 1 || pmsg.pid > SOTBOX_MAX_SLOTS) {
+                                printf("[orch] PROMOTE pid=%d out of range\n", pmsg.pid);
+                                seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+                            } else {
+                                lucas_state_t *st = sotbox_get_slot(pmsg.pid - 1);
+                                if (!st) {
+                                    printf("[orch] PROMOTE pid=%d not found\n", pmsg.pid);
+                                    seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
+                                } else {
+                                    printf("[orch] PROMOTE pid=%d tier %d -> %d\n",
+                                           pmsg.pid, st->tier, pmsg.tier);
+                                    st->tier = pmsg.tier;
+                                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                                }
+                            }
+                        } else if (shell_op == ORCH_OP_SHUTDOWN) {
+                            /* sotShell uses SHUTDOWN as its quit signal. */
+                            printf("[orch] sotShell quit · closing command window\n");
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                            shell_done = true;
+                        } else {
+                            printf("[orch] sotShell sent unexpected op=%lu · NAK\n",
+                                   (unsigned long)shell_op);
+                            seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+                        }
                     }
                 }
                 break;

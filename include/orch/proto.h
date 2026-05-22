@@ -24,6 +24,17 @@
  * argv[1] per the sotos_spawn_child convention). */
 #define ORCH_OP_SPAWN_NATIVE  5
 
+/* A2 / L4-Phase-B: runtime tier promotion.
+ * MR(0) = pid (fake_pid, i.e. slot+1), MR(1) = tier (0/1/2).
+ * Returns label=0 on success, label=1 (pid out of range),
+ * label=2 (pid not found). */
+#define ORCH_OP_PROMOTE_TIER  6
+
+typedef struct orch_promote_msg {
+    int pid;     /* sotBox fake_pid */
+    int tier;    /* 0/1/2 */
+} orch_promote_msg_t;
+
 #define ORCH_STATUS_MAX_ENTRIES 8
 
 typedef struct orch_status_entry {
