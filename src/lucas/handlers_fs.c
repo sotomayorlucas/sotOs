@@ -142,7 +142,7 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
      * inside the sotBox.
      * NOTE: ghost writes must NOT increment write_count; the sotBox is
      * already at tier 1 (sentinel Rule 1 only promotes tier 0 → 1). */
-    if (st->tier == 1) {
+    if (st->functor && st->functor->is_ghost) {
         st->ghost_rollback_count++;
         printf("[ghost] pid=%d write(fd=%lu, ..., %lu bytes) · SILENT (rollback #%d)\n",
                st->fake_pid, (unsigned long)fd, (unsigned long)count,

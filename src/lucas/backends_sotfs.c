@@ -197,7 +197,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         /* sotFS-ε: Tier 2 Mirror Phantom · silence create, no graph mutation. */
         {
             lucas_state_t *caller = lucas_get_current_caller();
-            if (caller && caller->tier == 2) {
+            if (caller && caller->functor && caller->functor->is_shadow) {
                 printf("[mirror] pid=%d tier=2 · sotfs create_file %s silently dropped (Phantom branch)\n",
                        caller->fake_pid, path);
                 return -13; /* -EACCES · shell will report "Permission denied" */
@@ -287,7 +287,7 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     /* sotFS-ε: Tier 2 Mirror Phantom · silence write, no graph mutation. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        if (caller && caller->tier == 2) {
+        if (caller && caller->functor && caller->functor->is_shadow) {
             printf("[mirror] pid=%d tier=2 · sotfs write inode=%d len=%zu silently dropped (Phantom branch)\n",
                    caller->fake_pid, h->inode_id, count);
             return (int64_t)count;   /* synthetic success · no graph mutation */
@@ -445,7 +445,7 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
     /* sotFS-ε: Tier 2 Mirror Phantom · silence mkdir, no graph mutation. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        if (caller && caller->tier == 2) {
+        if (caller && caller->functor && caller->functor->is_shadow) {
             printf("[mirror] pid=%d tier=2 · sotfs mkdir %s silently dropped (Phantom branch)\n",
                    caller->fake_pid, path);
             return -13; /* -EACCES */
@@ -477,7 +477,7 @@ int lucas_sotfs_unlink(const char *path)
     /* sotFS-ε: Tier 2 Mirror Phantom · silence unlink, no graph mutation. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        if (caller && caller->tier == 2) {
+        if (caller && caller->functor && caller->functor->is_shadow) {
             printf("[mirror] pid=%d tier=2 · sotfs unlink %s silently dropped (Phantom branch)\n",
                    caller->fake_pid, path);
             return -13; /* -EACCES */
