@@ -241,8 +241,11 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     if (!m || !m->ops->open) return -(int64_t)2;  /* -ENOENT */
 
     void *handle = NULL;
+    /* L8-ε: thread caller state so op_open can attribute tier info. */
+    lucas_set_current_caller(st);
     int rc = m->ops->open(m->backend_state, suffix, (int)flags,
                            (uint32_t)mode, &handle);
+    lucas_set_current_caller(NULL);
     if (rc < 0) return (int64_t)rc;
 
     int fd = alloc_fd(st);

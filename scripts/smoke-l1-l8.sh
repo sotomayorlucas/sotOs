@@ -70,6 +70,8 @@ declare -a CHECKS=(
   "sotFS-η·ricci:\\[ricci\\] op=sotfs:.* mean_k="
   # sotFS-ζ·plant: honey-planting API plants bait credential file
   "sotFS-ζ·plant:AKIA1234567890DEADBEEF"
+  # sotFS-ε·mirror: Tier 2 write silenced by Mirror Phantom branching
+  "sotFS-ε·mirror:\\[mirror\\] pid=. tier=2 · sotfs"
 )
 
 pass=0

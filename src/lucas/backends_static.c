@@ -253,6 +253,8 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/etc",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/proc",               "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/bin",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr/bin",            "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sbin",               "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home",               "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/admin",         "",                  LX_S_IFDIR | 0750, LX_DT_DIR),
@@ -267,6 +269,18 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/proc/version",       "Linux version 5.15.0-72-generic (root@ubuntu) (gcc) #79-Ubuntu SMP\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Xeon Gold 6248\n\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/meminfo",       "MemTotal:       16777216 kB\nMemFree:        14680064 kB\n", LX_S_IFREG | 0444, LX_DT_REG),
+    /* sotFS-ε: reads at Tier 2 unaffected · busybox applet stubs must be
+     * present so that shell commands (cat, echo, sh) can be found.
+     * Executable resolution routes to busybox-static.bin via execve.c. */
+    ENTRY("/bin/busybox",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/sh",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/ash",            bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/cat",            bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/echo",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/ls",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/grep",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/busybox",    bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/cat",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
 };
 #define HONEY_ENTRIES_COUNT (sizeof(honey_entries) / sizeof(honey_entries[0]))
 

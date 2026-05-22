@@ -20,6 +20,7 @@
 #include <sotfs/ricci.h>
 #include <lucas/vfs.h>
 #include "sto_local.h"
+#include "state.h"
 #include <string.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -193,6 +194,16 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         /* Linux O_CREAT is 0x40 (64) on x86_64. */
         if (!(flags & 0x40 /* O_CREAT */)) return -2; /* -ENOENT */
 
+        /* sotFS-ε: Tier 2 Mirror Phantom · silence create, no graph mutation. */
+        {
+            lucas_state_t *caller = lucas_get_current_caller();
+            if (caller && caller->tier == 2) {
+                printf("[mirror] pid=%d tier=2 · sotfs create_file %s silently dropped (Phantom branch)\n",
+                       caller->fake_pid, path);
+                return -13; /* -EACCES · shell will report "Permission denied" */
+            }
+        }
+
         char parent_path[256];
         const char *leaf;
         if (split_path(path, parent_path, &leaf) != 0) return -22; /* -EINVAL */
@@ -272,6 +283,16 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     int slot = h->inode_id - 1;
     if (slot < 0 || slot >= SOTFS_MAX_INODES) return -9;
     if (g_sotfs.inodes[slot].kind == SOTFS_KIND_DIR) return -21; /* -EISDIR */
+
+    /* sotFS-ε: Tier 2 Mirror Phantom · silence write, no graph mutation. */
+    {
+        lucas_state_t *caller = lucas_get_current_caller();
+        if (caller && caller->tier == 2) {
+            printf("[mirror] pid=%d tier=2 · sotfs write inode=%d len=%zu silently dropped (Phantom branch)\n",
+                   caller->fake_pid, h->inode_id, count);
+            return (int64_t)count;   /* synthetic success · no graph mutation */
+        }
+    }
 
     char op_extra[64];
     snprintf(op_extra, sizeof(op_extra), "inode=%d offset=%ld len=%zu",
@@ -420,6 +441,17 @@ static int op_readlink(void *backend, const char *path, char *buf, size_t size)
 int lucas_sotfs_mkdir(const char *path, uint32_t mode)
 {
     lazy_init();
+
+    /* sotFS-ε: Tier 2 Mirror Phantom · silence mkdir, no graph mutation. */
+    {
+        lucas_state_t *caller = lucas_get_current_caller();
+        if (caller && caller->tier == 2) {
+            printf("[mirror] pid=%d tier=2 · sotfs mkdir %s silently dropped (Phantom branch)\n",
+                   caller->fake_pid, path);
+            return -13; /* -EACCES */
+        }
+    }
+
     char parent_path[256];
     const char *leaf;
     if (split_path(path, parent_path, &leaf) != 0) return -22;
@@ -441,6 +473,17 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
 int lucas_sotfs_unlink(const char *path)
 {
     lazy_init();
+
+    /* sotFS-ε: Tier 2 Mirror Phantom · silence unlink, no graph mutation. */
+    {
+        lucas_state_t *caller = lucas_get_current_caller();
+        if (caller && caller->tier == 2) {
+            printf("[mirror] pid=%d tier=2 · sotfs unlink %s silently dropped (Phantom branch)\n",
+                   caller->fake_pid, path);
+            return -13; /* -EACCES */
+        }
+    }
+
     char parent_path[256];
     const char *leaf;
     if (split_path(path, parent_path, &leaf) != 0) return -22;

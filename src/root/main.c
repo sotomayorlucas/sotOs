@@ -154,9 +154,10 @@ int main(void)
             }
         }
 
-        /* sotFS-ζ demo · busybox sh -c reads all three planted honey files
-         * from the DPO graph filesystem.  Linux sees /tmp as a regular VFS
-         * mount; orch sees DPO rewrites + planted bait files under the hood.
+        /* sotFS-ε demo · same sh -c reads all three planted honey files (reads
+         * are unaffected at Tier 2 in minimal ε) THEN attempts a write which
+         * is silently dropped by the Mirror Phantom · logs [mirror] line +
+         * shell reports "Permission denied".
          * Placed FIRST among Linux demos so the allocman pool is fresh. */
         {
             static orch_spawn_msg_t fs_msg;
@@ -164,13 +165,13 @@ int main(void)
             const char *binname = "busybox-static.bin";
             const char *fs_argv[] = {
                 "busybox", "sh", "-c",
-                "cat /tmp/welcome; cat /tmp/honey-aws-creds; cat /tmp/honey-readme.txt"
+                "cat /tmp/welcome; cat /tmp/honey-aws-creds; echo CORRUPTED > /tmp/test-mirror"
             };
             const int fs_argc = 4;
             strlcpy(fs_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
             fs_msg.argc         = (uint32_t)fs_argc;
             fs_msg.profile      = 0;  /* ALPINE */
-            fs_msg.initial_tier = 0;
+            fs_msg.initial_tier = 2;  /* sotFS-ε: Tier 2 Mirror Phantom */
             size_t fs_off = 0;
             for (int i = 0; i < fs_argc; ++i) {
                 size_t l = strlen(fs_argv[i]) + 1;
@@ -182,7 +183,7 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] sotFS-ζ demo (sh -c cat 3 honey files) completed\n");
+            printf("[root] sotFS-ε demo (sh -c cat 3 honey files + mirror write) completed\n");
         }
 
         /* L6 ghost demo: spawn echo at Tier 1 · 'PHANTOM-OUTPUT-NEVER-SHOULD-APPEAR'
