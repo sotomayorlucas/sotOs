@@ -297,6 +297,11 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
             e->cursor = 0;
             e->kind   = LUCAS_FD_INVALID;
             return (int64_t)rc;
+        case LUCAS_FD_SOCKET:
+            /* sotNet-α stub: no real resource to release yet. */
+            e->kind  = LUCAS_FD_INVALID;
+            e->flags = 0;
+            return 0;
         default:
             break;
     }

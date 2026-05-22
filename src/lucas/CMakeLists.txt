@@ -10,6 +10,7 @@ add_library(sotOs-lucas STATIC
     handlers_fs.c
     handlers_proc.c
     handlers_mem.c
+    handlers_net.c
     vfs.c
     backends_static.c
     backends_proc.c

@@ -91,6 +91,25 @@
 #define LX_SYS_pselect6      270 /* pselect6 · signal-safe select */
 #define LX_SYS_ppoll         271 /* ppoll · signal-safe poll */
 
+/* sotNet-α · socket-syscall ABI surface (spec §12.8.4).
+ * Numbers match Linux x86_64 arch/x86/entry/syscalls/syscall_64.tbl. */
+#define LX_SYS_socket       41
+#define LX_SYS_connect      42
+#define LX_SYS_accept       43
+#define LX_SYS_sendto       44
+#define LX_SYS_recvfrom     45
+#define LX_SYS_sendmsg      46
+#define LX_SYS_recvmsg      47
+#define LX_SYS_shutdown     48
+#define LX_SYS_bind         49
+#define LX_SYS_listen       50
+#define LX_SYS_getsockname  51
+#define LX_SYS_getpeername  52
+#define LX_SYS_socketpair   53
+#define LX_SYS_setsockopt   54
+#define LX_SYS_getsockopt   55
+#define LX_SYS_accept4      288
+
 /* L3b-T2: sentinel returned by lucas_sys_wait4 when it parks the caller.
  * orch_fault_loop sees this and skips seL4_Reply (the wakeup path sends
  * to the saved reply cap when the child exits). */

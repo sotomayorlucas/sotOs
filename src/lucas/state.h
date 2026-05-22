@@ -49,6 +49,7 @@ typedef enum {
     LUCAS_FD_VFS        = 2,
     LUCAS_FD_PIPE_READ  = 3,
     LUCAS_FD_PIPE_WRITE = 4,
+    LUCAS_FD_SOCKET     = 5,   /* sotNet-α · stub socket fd (spec §12.8.4) */
 } lucas_fd_kind_t;
 
 /* Per-open-fd entry for the companion's fd table. */

@@ -81,6 +81,23 @@ int64_t lucas_sys_pselect6        (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_ppoll           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_openat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_pread64         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* sotNet-α · socket-syscall ABI stubs (spec §12.8.4) */
+int64_t lucas_sys_socket          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_connect         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_accept          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_accept4         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_sendto          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_recvfrom        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_sendmsg         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_recvmsg         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_shutdown        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_bind            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_listen          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getsockname     (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getpeername     (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_socketpair      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setsockopt      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getsockopt      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -208,6 +225,23 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_ppoll:        return lucas_sys_ppoll;
         case LX_SYS_openat:       return lucas_sys_openat;
         case LX_SYS_pread64:      return lucas_sys_pread64;
+        /* sotNet-α · socket-syscall ABI stubs (spec §12.8.4) */
+        case LX_SYS_socket:       return lucas_sys_socket;
+        case LX_SYS_connect:      return lucas_sys_connect;
+        case LX_SYS_accept:       return lucas_sys_accept;
+        case LX_SYS_accept4:      return lucas_sys_accept4;
+        case LX_SYS_sendto:       return lucas_sys_sendto;
+        case LX_SYS_recvfrom:     return lucas_sys_recvfrom;
+        case LX_SYS_sendmsg:      return lucas_sys_sendmsg;
+        case LX_SYS_recvmsg:      return lucas_sys_recvmsg;
+        case LX_SYS_shutdown:     return lucas_sys_shutdown;
+        case LX_SYS_bind:         return lucas_sys_bind;
+        case LX_SYS_listen:       return lucas_sys_listen;
+        case LX_SYS_getsockname:  return lucas_sys_getsockname;
+        case LX_SYS_getpeername:  return lucas_sys_getpeername;
+        case LX_SYS_socketpair:   return lucas_sys_socketpair;
+        case LX_SYS_setsockopt:   return lucas_sys_setsockopt;
+        case LX_SYS_getsockopt:   return lucas_sys_getsockopt;
         default:                  return sys_enosys;
     }
 }

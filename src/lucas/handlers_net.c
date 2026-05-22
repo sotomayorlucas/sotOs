@@ -1,0 +1,306 @@
+/*
+ * sotOs · LUCAS · sotNet-α · socket syscall ABI stubs (spec §12.8.4).
+ *
+ * No actual network operations yet · these handlers return coherent
+ * values so binaries calling socket() don't crash on ENOSYS.  Phase
+ * β wires the IPC channel to sotOs-net-stack; Phase γ adds the STAR
+ * tiers (Ghost Connection / Phantom Internet).
+ *
+ * fd allocation reuses the existing LUCAS fd table.  The 'sotnet'
+ * fd kind (LUCAS_FD_SOCKET = 5) is introduced in state.h so future
+ * handlers can dispatch on it.  Close is handled by the LUCAS_FD_SOCKET
+ * case added to lucas_sys_close in handlers_fs.c.
+ *
+ * Phase β plan:
+ *   handlers_net.c becomes the IPC client side.
+ *   sotOs-net-driver (new process) handles virtio-net frames.
+ *   sotOs-net-stack (new process) maintains the IP/TCP state machine.
+ *   LUCAS routes socket ops via badged IPC to net-stack.
+ */
+
+#include "handlers.h"
+#include "state.h"
+#include <lucas/linux_abi.h>
+#include <lucas/syscalls.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Forward-declare the copy helper defined in handlers_fs.c. */
+int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
+                          const void *src_buf, size_t size);
+
+/* Allocate a free fd slot (>=3) and mark it as a sotNet socket.
+ * Stores family and type in flags for future Phase-β dispatch.
+ * Returns the new fd index, or -(int)LX_EMFILE on exhaustion. */
+static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol)
+{
+    (void)protocol;
+    for (int i = 3; i < LUCAS_MAX_FDS; ++i) {
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
+            st->fds[i].kind   = LUCAS_FD_SOCKET;
+            st->fds[i].pipe   = NULL;
+            st->fds[i].mount  = NULL;
+            st->fds[i].handle = NULL;
+            st->fds[i].cursor = 0;
+            /* Stash family in high 16 bits, type in low 16 bits.
+             * Phase β will extend this when it allocates a real handle. */
+            st->fds[i].flags  = (family << 16) | (type & 0xFFFF);
+            return i;
+        }
+    }
+    return -24;  /* -EMFILE */
+}
+
+/* ------------------------------------------------------------------ */
+/* socket() · allocate a LUCAS fd slot for the requested socket type.  */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_socket(lucas_state_t *st,
+                          uint64_t family, uint64_t type, uint64_t protocol,
+                          uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_3; (void)_4; (void)_5;
+    int fd = alloc_sotnet_fd(st, (int)family, (int)type, (int)protocol);
+    printf("[sotnet-α] pid=%d socket(family=%lu, type=%lu, protocol=%lu) → fd=%d\n",
+           st->fake_pid,
+           (unsigned long)family, (unsigned long)type,
+           (unsigned long)protocol, fd);
+    return (int64_t)fd;
+}
+
+/* ------------------------------------------------------------------ */
+/* bind() · no-op success; addr is parsed-but-ignored in Phase α.      */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_bind(lucas_state_t *st,
+                        uint64_t fd, uint64_t addr_vaddr, uint64_t addrlen,
+                        uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)addr_vaddr; (void)addrlen; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d bind(fd=%lu, addrlen=%lu) → 0 (stub)\n",
+           st->fake_pid, (unsigned long)fd, (unsigned long)addrlen);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* listen() · no-op success.                                           */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_listen(lucas_state_t *st,
+                          uint64_t fd, uint64_t backlog,
+                          uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)backlog; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d listen(fd=%lu, backlog=%lu) → 0 (stub)\n",
+           st->fake_pid, (unsigned long)fd, (unsigned long)backlog);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* accept() · Phase α has no peers; returns -EAGAIN.                  */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_accept(lucas_state_t *st,
+                          uint64_t fd, uint64_t _1, uint64_t _2,
+                          uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d accept(fd=%lu) → -EAGAIN (no peer · Phase α stub)\n",
+           st->fake_pid, (unsigned long)fd);
+    return -(int64_t)11;  /* EAGAIN */
+}
+
+/* ------------------------------------------------------------------ */
+/* accept4() · thin wrapper around accept.                             */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_accept4(lucas_state_t *st,
+                           uint64_t fd, uint64_t _1, uint64_t _2,
+                           uint64_t flags, uint64_t _4, uint64_t _5)
+{
+    (void)flags;
+    return lucas_sys_accept(st, fd, _1, _2, 0, _4, _5);
+}
+
+/* ------------------------------------------------------------------ */
+/* connect() · Phase α refuses every connection.                       */
+/* Phase β will route to sotOs-net-stack via badged IPC.               */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_connect(lucas_state_t *st,
+                           uint64_t fd, uint64_t addr_vaddr, uint64_t addrlen,
+                           uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)addr_vaddr; (void)addrlen; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d connect(fd=%lu) → -ECONNREFUSED (no net-stack · Phase α stub)\n",
+           st->fake_pid, (unsigned long)fd);
+    return -(int64_t)111;  /* ECONNREFUSED */
+}
+
+/* ------------------------------------------------------------------ */
+/* sendto() · pretend bytes sent, drop silently.                       */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_sendto(lucas_state_t *st,
+                          uint64_t fd, uint64_t buf_vaddr, uint64_t len,
+                          uint64_t flags, uint64_t dest_vaddr, uint64_t dest_len)
+{
+    (void)buf_vaddr; (void)flags; (void)dest_vaddr; (void)dest_len;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d sendto(fd=%lu, len=%lu) → %lu (stub · bytes dropped)\n",
+           st->fake_pid, (unsigned long)fd,
+           (unsigned long)len, (unsigned long)len);
+    return (int64_t)len;  /* Phase β actually sends */
+}
+
+/* ------------------------------------------------------------------ */
+/* recvfrom() · return 0 (EOF / peer closed).                         */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_recvfrom(lucas_state_t *st,
+                            uint64_t fd, uint64_t _1, uint64_t len,
+                            uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_1; (void)len; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d recvfrom(fd=%lu, len=%lu) → 0 (EOF · Phase α stub)\n",
+           st->fake_pid, (unsigned long)fd, (unsigned long)len);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* sendmsg() · no-op success.                                          */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_sendmsg(lucas_state_t *st,
+                           uint64_t fd, uint64_t _1, uint64_t _2,
+                           uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d sendmsg(fd=%lu) → 0 (stub)\n",
+           st->fake_pid, (unsigned long)fd);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* recvmsg() · return 0 (EOF).                                         */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_recvmsg(lucas_state_t *st,
+                           uint64_t fd, uint64_t _1, uint64_t _2,
+                           uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d recvmsg(fd=%lu) → 0 (EOF · Phase α stub)\n",
+           st->fake_pid, (unsigned long)fd);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* shutdown() · no-op success.                                         */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_shutdown(lucas_state_t *st,
+                            uint64_t fd, uint64_t how,
+                            uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)how; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d shutdown(fd=%lu, how=%lu) → 0 (stub)\n",
+           st->fake_pid, (unsigned long)fd, (unsigned long)how);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* getsockname() · stub: no address filled in.                         */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_getsockname(lucas_state_t *st,
+                               uint64_t fd, uint64_t _1, uint64_t _2,
+                               uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d getsockname(fd=%lu) → 0 (stub · no addr filled)\n",
+           st->fake_pid, (unsigned long)fd);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* getpeername() · -ENOTCONN; no connection in Phase α.               */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_getpeername(lucas_state_t *st,
+                               uint64_t fd, uint64_t _1, uint64_t _2,
+                               uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d getpeername(fd=%lu) → -ENOTCONN (Phase α stub)\n",
+           st->fake_pid, (unsigned long)fd);
+    return -(int64_t)107;  /* ENOTCONN */
+}
+
+/* ------------------------------------------------------------------ */
+/* setsockopt() · no-op success; options silently accepted.            */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_setsockopt(lucas_state_t *st,
+                              uint64_t fd, uint64_t level, uint64_t optname,
+                              uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d setsockopt(fd=%lu, level=%lu, opt=%lu) → 0 (stub)\n",
+           st->fake_pid, (unsigned long)fd,
+           (unsigned long)level, (unsigned long)optname);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* getsockopt() · no-op success; no option values written.            */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_getsockopt(lucas_state_t *st,
+                              uint64_t fd, uint64_t level, uint64_t optname,
+                              uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+    printf("[sotnet-α] pid=%d getsockopt(fd=%lu, level=%lu, opt=%lu) → 0 (stub)\n",
+           st->fake_pid, (unsigned long)fd,
+           (unsigned long)level, (unsigned long)optname);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* socketpair() · allocate two connected stub fds and write to client. */
+/* ------------------------------------------------------------------ */
+int64_t lucas_sys_socketpair(lucas_state_t *st,
+                              uint64_t family, uint64_t type, uint64_t protocol,
+                              uint64_t fds_vaddr, uint64_t _4, uint64_t _5)
+{
+    (void)_4; (void)_5;
+    int fd1 = alloc_sotnet_fd(st, (int)family, (int)type, (int)protocol);
+    if (fd1 < 0) return (int64_t)fd1;
+    int fd2 = alloc_sotnet_fd(st, (int)family, (int)type, (int)protocol);
+    if (fd2 < 0) {
+        st->fds[fd1].kind = LUCAS_FD_INVALID;
+        return (int64_t)fd2;
+    }
+    int32_t pair[2] = { fd1, fd2 };
+    if (lucas_copy_to_client(st, (uintptr_t)fds_vaddr,
+                              pair, sizeof(pair)) != 0) {
+        st->fds[fd1].kind = LUCAS_FD_INVALID;
+        st->fds[fd2].kind = LUCAS_FD_INVALID;
+        return -(int64_t)LX_EFAULT;
+    }
+    printf("[sotnet-α] pid=%d socketpair(family=%lu, type=%lu) → fds=[%d, %d] (stub)\n",
+           st->fake_pid,
+           (unsigned long)family, (unsigned long)type, fd1, fd2);
+    return 0;
+}
