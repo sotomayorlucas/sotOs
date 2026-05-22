@@ -30,6 +30,7 @@
 
 #include <sel4utils/helpers.h>
 #include <vspace/vspace.h>
+#include <sotos/random.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -82,11 +83,10 @@ int lucas_stack_setup(struct lucas_state *st,
 
     /* ------------------------------------------------------------------ *
      * Step 1: write AT_RANDOM 16-byte block (strings area, high on stack) *
+     * obsd-β: filled with CSPRNG output instead of hardcoded magic bytes. *
      * ------------------------------------------------------------------ */
-    static const uint8_t random_bytes[16] = {
-        0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67,
-        0x89, 0xab, 0xcd, 0xef, 0xfe, 0xed, 0xfa, 0xce
-    };
+    uint8_t random_bytes[16];
+    sotos_arc4random_buf(random_bytes, sizeof(random_bytes));
     int err = sel4utils_stack_write(st->parent_vspace,
                                     &st->client_vspace_abs,
                                     st->vka,

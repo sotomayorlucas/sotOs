@@ -9,6 +9,7 @@
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
+#include <sotos/random.h>
 #include <stdbool.h>
 
 #include <sel4/sel4.h>
@@ -504,23 +505,24 @@ int64_t lucas_sys_set_robust_list(lucas_state_t *st,
     return 0;
 }
 
-/* getrandom: fill with pseudo-random bytes (musl uses for stack canary). */
+/* getrandom (sysno 318): fill client buffer with CSPRNG bytes.
+ * obsd-β: backed by sotos_arc4random_buf (ChaCha20).
+ * flags (GRND_RANDOM / GRND_NONBLOCK) are ignored at L4 — all paths
+ * return immediately with bytes from the arc4random pool.
+ * count is capped at 4096 bytes per call to bound the stage buffer. */
 int64_t lucas_sys_getrandom(lucas_state_t *st, uint64_t buf_vaddr,
                               uint64_t count, uint64_t flags,
                               uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)flags; (void)_a3; (void)_a4; (void)_a5;
     if (count == 0) return 0;
-    /* Simple deterministic fill: pattern 0xAB repeated. */
-    static uint8_t randbuf[256];
-    static uint8_t seed = 0xAB;
-    size_t fill = count < sizeof(randbuf) ? (size_t)count : sizeof(randbuf);
-    for (size_t i = 0; i < fill; ++i) {
-        seed = (uint8_t)(seed * 6364136223846793005ULL + 1442695040888963407ULL);
-        randbuf[i] = seed;
-    }
-    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, randbuf, fill) != 0)
+    if (count > 4096) count = 4096;
+    /* Stack-allocated: avoids BSS bloat in the orch binary.
+     * 4096 bytes on stack is safe: orch's fault-loop stack is 64 KiB. */
+    uint8_t stage[4096];
+    sotos_arc4random_buf(stage, (size_t)count);
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, stage, (size_t)count) != 0)
         return -(int64_t)LX_EFAULT;
-    return (int64_t)fill;
+    return (int64_t)count;
 }
 
 /* rseq: restartable sequences · stub returns -ENOSYS to signal unsupported.

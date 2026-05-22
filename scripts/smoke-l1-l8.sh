@@ -54,6 +54,8 @@ declare -a CHECKS=(
   "L7·honey:ops:x:1002:1002:OpsEng"
   # L8 honey-access tracking
   "L8·honey-log:\\[honey\\] pid=1 read /etc/passwd"
+  # obsd-β: arc4random CSPRNG seeded at orch bootstrap
+  "obsd-β·arc4random:\\[orch\\] arc4random seeded"
 )
 
 pass=0
