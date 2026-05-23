@@ -818,41 +818,44 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
     return LUCAS_EXEC_REPLY_RAW;
 }
 
-/* select: vi calls select() to wait for keyboard input.
- * With -c :q, vi may not reach the blocking select at all, but if it
- * does, return 0 (timeout: no fds ready) so vi retries or exits. */
+/* U3 · forward declarations · real implementations live in iomux.c. */
+extern int64_t iomux_select_scan(lucas_state_t *st, int nfds,
+                                  uintptr_t rfds_vaddr, uintptr_t wfds_vaddr,
+                                  uintptr_t efds_vaddr);
+extern int64_t iomux_poll_scan  (lucas_state_t *st, uintptr_t fds_vaddr,
+                                  unsigned int nfds);
+
+/* select: walk the fd_set bitmaps via iomux.c · timeout is honoured as
+ * "return immediately with whatever's ready right now" (no real timer). */
 int64_t lucas_sys_select(lucas_state_t *st,
                           uint64_t nfds, uint64_t rfds, uint64_t wfds,
                           uint64_t efds, uint64_t timeout, uint64_t _a5) {
-    (void)st; (void)nfds; (void)rfds; (void)wfds; (void)efds;
     (void)timeout; (void)_a5;
-    /* Return 0: timeout · no fds ready.  vi will either retry or exit. */
-    return 0;
+    return iomux_select_scan(st, (int)nfds, (uintptr_t)rfds,
+                              (uintptr_t)wfds, (uintptr_t)efds);
 }
 
-/* poll: same rationale as select above. */
+/* poll: walk the struct-pollfd array via iomux.c. */
 int64_t lucas_sys_poll(lucas_state_t *st,
                        uint64_t fds, uint64_t nfds, uint64_t timeout,
                        uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)fds; (void)nfds; (void)timeout;
-    (void)_a3; (void)_a4; (void)_a5;
-    return 0;  /* timeout · nothing ready */
+    (void)timeout; (void)_a3; (void)_a4; (void)_a5;
+    return iomux_poll_scan(st, (uintptr_t)fds, (unsigned int)nfds);
 }
 
-/* pselect6: signal-safe select.  Same stub as select. */
+/* pselect6: signal-safe select · we ignore the sigmask (U1 owns signals). */
 int64_t lucas_sys_pselect6(lucas_state_t *st,
                             uint64_t nfds, uint64_t rfds, uint64_t wfds,
                             uint64_t efds, uint64_t timeout, uint64_t sigmask) {
-    (void)st; (void)nfds; (void)rfds; (void)wfds; (void)efds;
     (void)timeout; (void)sigmask;
-    return 0;
+    return iomux_select_scan(st, (int)nfds, (uintptr_t)rfds,
+                              (uintptr_t)wfds, (uintptr_t)efds);
 }
 
-/* ppoll: signal-safe poll. */
+/* ppoll: signal-safe poll · sigmask ignored (U1 owns signals). */
 int64_t lucas_sys_ppoll(lucas_state_t *st,
                         uint64_t fds, uint64_t nfds, uint64_t timeout,
                         uint64_t sigmask, uint64_t sigsetsize, uint64_t _a5) {
-    (void)st; (void)fds; (void)nfds; (void)timeout;
-    (void)sigmask; (void)sigsetsize; (void)_a5;
-    return 0;
+    (void)timeout; (void)sigmask; (void)sigsetsize; (void)_a5;
+    return iomux_poll_scan(st, (uintptr_t)fds, (unsigned int)nfds);
 }

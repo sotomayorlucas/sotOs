@@ -76,6 +76,10 @@ static int pipe_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
  * on the static array. */
 extern lucas_state_t *sotbox_get_slot(int i);
 
+/* U3 · iomux epoll wake-up · check sotBoxes parked in epoll_wait when a pipe
+ * becomes readable/writable.  Defined in src/lucas/iomux.c. */
+extern void iomux_check_epoll_waiters(struct lucas_pipe *p);
+
 /* ---- Ring-buffer helpers -------------------------------------------------- */
 
 /* Drain up to `count` bytes from ring buffer into local staging, then copy
@@ -268,6 +272,8 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
         size_t put = pipe_write_fill(st, p, client_vaddr, count);
         /* Data in the pipe: wake any blocked reader. */
         lucas_pipe_wake_readers(p);
+        /* U3 · wake any sotBox parked in epoll_wait on this pipe's read end. */
+        iomux_check_epoll_waiters(p);
         return (int64_t)put;
     }
 
@@ -299,6 +305,8 @@ void lucas_pipe_close_reader(struct lucas_pipe *p) {
            p->readers_open, p->writers_open);
     if (p->readers_open == 0) {
         lucas_pipe_wake_writers(p);  /* wake blocked writers with -EPIPE */
+        /* U3 · readers gone · writers waiting in epoll_wait now see EPOLLHUP. */
+        iomux_check_epoll_waiters(p);
         if (p->writers_open == 0) {
             p->in_use = false;
             printf("[pipe] freed\n");
@@ -309,6 +317,25 @@ void lucas_pipe_close_reader(struct lucas_pipe *p) {
 void lucas_pipe_add_reader(struct lucas_pipe *p) { p->readers_open++; }
 void lucas_pipe_add_writer(struct lucas_pipe *p) { p->writers_open++; }
 
+/* ---- U3 · readiness predicates ------------------------------------------- */
+
+int lucas_pipe_read_ready(const struct lucas_pipe *p) {
+    if (!p) return 0;
+    /* Bytes to drain · OR EOF (writers gone) · both are "readable". */
+    return (p->count > 0) || (p->writers_open == 0);
+}
+
+int lucas_pipe_write_ready(const struct lucas_pipe *p) {
+    if (!p) return 0;
+    if (p->readers_open == 0) return 1;   /* writing would EPIPE · still wakeable */
+    return (LUCAS_PIPE_BUF_SIZE - p->count) > 0;
+}
+
+int lucas_pipe_hup(const struct lucas_pipe *p) {
+    if (!p) return 0;
+    return (p->writers_open == 0) && (p->count == 0);
+}
+
 void lucas_pipe_close_writer(struct lucas_pipe *p) {
     if (p->writers_open <= 0) return;
     p->writers_open--;
@@ -316,6 +343,8 @@ void lucas_pipe_close_writer(struct lucas_pipe *p) {
            p->readers_open, p->writers_open);
     if (p->writers_open == 0) {
         lucas_pipe_wake_readers(p);  /* wake blocked readers with EOF=0 */
+        /* U3 · writers gone · readers in epoll_wait observe EOF/EPOLLHUP. */
+        iomux_check_epoll_waiters(p);
         if (p->readers_open == 0) {
             p->in_use = false;
             printf("[pipe] freed\n");

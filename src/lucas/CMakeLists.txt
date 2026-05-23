@@ -13,6 +13,7 @@ add_library(sotOs-lucas STATIC
     handlers_net.c
     handlers_python.c
     handlers_sched.c
+    iomux.c
     vfs.c
     backends_static.c
     backends_proc.c

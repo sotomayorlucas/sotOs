@@ -54,6 +54,7 @@ typedef enum {
     LUCAS_FD_PIPE_READ  = 3,
     LUCAS_FD_PIPE_WRITE = 4,
     LUCAS_FD_SOCKET     = 5,   /* sotNet-α · stub socket fd (spec §12.8.4) */
+    LUCAS_FD_EPOLL      = 6,   /* U3 · epoll instance fd */
 } lucas_fd_kind_t;
 
 /* Per-open-fd entry for the companion's fd table. */
@@ -167,6 +168,22 @@ typedef struct lucas_state {
     int       next_tid;             /* monotonic per-state thread id allocator */
 
     /* === U3 · epoll · owned by io-mux worker === */
+    struct {
+        int      in_use;
+        int      epfd;             /* LUCAS fd allocated by epoll_create1 */
+        struct {
+            int      fd;
+            uint32_t events;       /* EPOLLIN, EPOLLOUT, etc. */
+            uint64_t user_data;    /* opaque from epoll_event.data */
+        } entries[16];
+        int      n_entries;
+    } epoll_table[8];
+    int n_epoll_instances;
+    /* When blocked in epoll_wait: which slot we're waiting on. */
+    int epoll_wait_slot;           /* -1 when not waiting */
+    /* Saved args for resumption from blocking epoll_wait. */
+    uintptr_t epoll_wait_events_vaddr;
+    int       epoll_wait_maxevents;
 
     /* === U4 · shmem · owned by shmem worker === */
 
