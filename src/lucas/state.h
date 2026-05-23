@@ -198,6 +198,10 @@ typedef struct lucas_state {
     int      n_eventfds;
 
     /* === U7 · fcntl/openat · owned by fs-extensions worker === */
+
+    /* MS-M3 scaffold · interpreter path captured by elf_loader when
+     * PT_INTERP is present.  Populated by future dynamic-loader work. */
+    char interp_path[128];
 } lucas_state_t;
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read
