@@ -196,6 +196,90 @@ static int split_path(const char *path,
     return 0;
 }
 
+/* ── sotShell operator-side accessors ────────────────────────────────── */
+
+/*
+ * lucas_sotfs_list_dir · enumerate children of the directory at `path`.
+ * `out` must point to an array of at least `max` sotfs_dirent structs.
+ * Returns number of entries filled, or negative on error.
+ *
+ * This is a read-only accessor; it does not mutate the graph.
+ */
+typedef struct sotfs_dirent {
+    char     name[32];
+    uint32_t size;
+    uint8_t  kind;   /* 1=file, 2=dir */
+    uint8_t  pad[3];
+} sotfs_dirent_t;
+
+/* Strip the sotfs VFS mount prefix "/tmp" from an operator path.
+ * e.g. "/tmp" -> "/", "/tmp/welcome" -> "/welcome". */
+static const char *strip_tmp_prefix(const char *path)
+{
+    if (!path) return "/";
+    if (strncmp(path, "/tmp", 4) == 0) {
+        const char *rest = path + 4;
+        return (*rest == '\0') ? "/" : rest;
+    }
+    return path;
+}
+
+int lucas_sotfs_list_dir(const char *path, sotfs_dirent_t *out, int max)
+{
+    lazy_init();
+    if (!path || !out || max <= 0) return -22; /* EINVAL */
+
+    const char *fs_path = strip_tmp_prefix(path);
+    int dir_id = sotfs_resolve_path(&g_sotfs, fs_path);
+    if (dir_id == 0) return -2; /* ENOENT */
+
+    int slot = dir_id - 1;
+    if (slot < 0 || slot >= SOTFS_MAX_INODES) return -2;
+    if (g_sotfs.inodes[slot].kind != SOTFS_KIND_DIR) return -20; /* ENOTDIR */
+
+    int count = 0;
+    for (int i = 0; i < SOTFS_MAX_EDGES && count < max; ++i) {
+        const sotfs_edge_t *e = &g_sotfs.edges[i];
+        if (e->id == 0) continue;
+        if (e->parent_id != dir_id) continue;
+
+        int child_slot = e->child_id - 1;
+        if (child_slot < 0 || child_slot >= SOTFS_MAX_INODES) continue;
+
+        const sotfs_inode_t *ino = &g_sotfs.inodes[child_slot];
+        strncpy(out[count].name, e->name, 31);
+        out[count].name[31] = '\0';
+        out[count].size = ino->size;
+        out[count].kind = (ino->kind == SOTFS_KIND_DIR) ? 2 : 1;
+        out[count].pad[0] = out[count].pad[1] = out[count].pad[2] = 0;
+        count++;
+    }
+    return count;
+}
+
+/*
+ * lucas_sotfs_read_file · read up to `max` bytes from the file at `path`.
+ * Returns number of bytes read, or negative on error.
+ *
+ * This is a read-only accessor; it does not mutate the graph.
+ */
+int lucas_sotfs_read_file(const char *path, void *buf, size_t max)
+{
+    lazy_init();
+    if (!path || !buf || max == 0) return -22; /* EINVAL */
+
+    const char *fs_path = strip_tmp_prefix(path);
+    int file_id = sotfs_resolve_path(&g_sotfs, fs_path);
+    if (file_id == 0) return -2; /* ENOENT */
+
+    int slot = file_id - 1;
+    if (slot < 0 || slot >= SOTFS_MAX_INODES) return -2;
+    if (g_sotfs.inodes[slot].kind == SOTFS_KIND_DIR) return -21; /* EISDIR */
+
+    int rc = sotfs_file_read(&g_sotfs, file_id, 0, (uint8_t *)buf, (uint32_t)max);
+    return rc;
+}
+
 /* ── op_open ──────────────────────────────────────────────────────────── */
 
 static int op_open(void *backend, const char *path, int flags, uint32_t mode,

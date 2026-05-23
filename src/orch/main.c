@@ -43,6 +43,17 @@ extern void orch_set_sto_ep(seL4_CPtr ep);
 #include <lucas/vfs.h>
 #include <sotnet/sotnet.h>
 
+/* From backends_sotfs.c · operator-side VFS accessors (L4-Phase-D). */
+typedef struct sotfs_dirent {
+    char     name[32];
+    uint32_t size;
+    uint8_t  kind;
+    uint8_t  pad[3];
+} sotfs_dirent_t;
+extern int lucas_sotfs_list_dir(const char *path, sotfs_dirent_t *out, int max);
+extern int lucas_sotfs_read_file(const char *path, void *buf, size_t max);
+extern int lucas_sotfs_plant(const char *path, const void *content, size_t len);
+
 /* From spawn.c / bootstrap.c */
 extern vka_t    *orch_vka(void);
 extern simple_t *orch_simple(void);
@@ -416,6 +427,81 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_n));
                             printf("[orch] sotShell QUERY_NET_FLOWS served (%u flows)\n",
                                    net_reply.flow_count);
+                        } else if (shell_op == ORCH_OP_SOTFS_LS) {
+                            /* Decode path from MRs. */
+                            orch_sotfs_path_req_t req;
+                            memset(&req, 0, sizeof(req));
+                            {
+                                size_t nw = sizeof(req) / sizeof(seL4_Word);
+                                if (shell_len < nw) nw = shell_len;
+                                seL4_Word *dst = (seL4_Word *)&req;
+                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
+                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
+                            }
+                            orch_sotfs_ls_reply_t ls_reply;
+                            memset(&ls_reply, 0, sizeof(ls_reply));
+                            sotfs_dirent_t dirents[ORCH_SOTFS_LS_MAX_ENTRIES];
+                            int n = lucas_sotfs_list_dir(req.path, dirents, ORCH_SOTFS_LS_MAX_ENTRIES);
+                            if (n < 0) {
+                                ls_reply.entry_count = 0;
+                            } else {
+                                ls_reply.entry_count = (uint32_t)n;
+                                for (int ei = 0; ei < n && ei < ORCH_SOTFS_LS_MAX_ENTRIES; ++ei) {
+                                    memcpy(ls_reply.entries[ei].name, dirents[ei].name, 32);
+                                    ls_reply.entries[ei].size = dirents[ei].size;
+                                    ls_reply.entries[ei].kind = dirents[ei].kind;
+                                }
+                            }
+                            size_t nw_ls = sizeof(ls_reply) / sizeof(seL4_Word);
+                            seL4_Word *src_ls = (seL4_Word *)&ls_reply;
+                            for (size_t i = 0; i < nw_ls; ++i) seL4_SetMR(i, src_ls[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_ls));
+                            printf("[orch] sotShell SOTFS_LS path=%s · %d entries\n",
+                                   req.path, n);
+                        } else if (shell_op == ORCH_OP_SOTFS_CAT) {
+                            orch_sotfs_path_req_t req;
+                            memset(&req, 0, sizeof(req));
+                            {
+                                size_t nw = sizeof(req) / sizeof(seL4_Word);
+                                if (shell_len < nw) nw = shell_len;
+                                seL4_Word *dst = (seL4_Word *)&req;
+                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
+                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
+                            }
+                            orch_sotfs_cat_reply_t cat_reply;
+                            memset(&cat_reply, 0, sizeof(cat_reply));
+                            int nr = lucas_sotfs_read_file(req.path, cat_reply.data,
+                                                           ORCH_SOTFS_CAT_MAX_BYTES);
+                            if (nr < 0) {
+                                cat_reply.rc       = nr;
+                                cat_reply.data_len = 0;
+                            } else {
+                                cat_reply.rc       = 0;
+                                cat_reply.data_len = (uint32_t)nr;
+                            }
+                            size_t nw_cat = sizeof(cat_reply) / sizeof(seL4_Word);
+                            seL4_Word *src_cat = (seL4_Word *)&cat_reply;
+                            for (size_t i = 0; i < nw_cat; ++i) seL4_SetMR(i, src_cat[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_cat));
+                            printf("[orch] sotShell SOTFS_CAT path=%s · %d bytes\n",
+                                   req.path, nr);
+                        } else if (shell_op == ORCH_OP_SOTFS_PLANT) {
+                            orch_sotfs_plant_req_t req;
+                            memset(&req, 0, sizeof(req));
+                            {
+                                size_t nw = sizeof(req) / sizeof(seL4_Word);
+                                if (shell_len < nw) nw = shell_len;
+                                seL4_Word *dst = (seL4_Word *)&req;
+                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
+                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
+                                if (req.content_len > ORCH_SOTFS_PLANT_CONTENT_MAX)
+                                    req.content_len = ORCH_SOTFS_PLANT_CONTENT_MAX;
+                            }
+                            int pr = lucas_sotfs_plant(req.path, req.content, req.content_len);
+                            seL4_SetMR(0, (seL4_Word)pr);
+                            seL4_Reply(seL4_MessageInfo_new(pr != 0 ? 1 : 0, 0, 0, 1));
+                            printf("[orch] sotShell SOTFS_PLANT path=%s len=%u rc=%d\n",
+                                   req.path, req.content_len, pr);
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");

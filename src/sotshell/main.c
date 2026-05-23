@@ -96,6 +96,9 @@ static int cmd_list(seL4_CPtr orch_ep);
 static int cmd_kill(seL4_CPtr orch_ep, int pid);
 static int cmd_promote(seL4_CPtr orch_ep, int pid, int tier);
 static int cmd_sotnet(seL4_CPtr orch_ep);
+static int cmd_ls(seL4_CPtr orch_ep, const char *path);
+static int cmd_cat(seL4_CPtr orch_ep, const char *path);
+static int cmd_plant(seL4_CPtr orch_ep, const char *path, const char *content);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -261,6 +264,103 @@ static int cmd_sotnet(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_ls · ORCH_OP_SOTFS_LS · list sotFS directory                   */
+/* ------------------------------------------------------------------ */
+static int cmd_ls(seL4_CPtr orch_ep, const char *path)
+{
+    orch_sotfs_path_req_t req;
+    memset(&req, 0, sizeof(req));
+    strncpy(req.path, path ? path : "/tmp", ORCH_SOTFS_PATH_MAX - 1);
+
+    size_t nwords = sizeof(req) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&req;
+    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_LS, 0, 0, nwords);
+    info = seL4_Call(orch_ep, info);
+
+    orch_sotfs_ls_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t rlen    = seL4_MessageInfo_get_length(info);
+    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+    if (rlen > rnwords) rlen = rnwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+    printf("sotos> ls %s · %u entries\n", req.path, reply.entry_count);
+    for (uint32_t i = 0; i < reply.entry_count && i < ORCH_SOTFS_LS_MAX_ENTRIES; ++i) {
+        const orch_sotfs_dirent_t *e = &reply.entries[i];
+        const char *kind_str = (e->kind == 2) ? "dir" : "file";
+        printf("  %-24s %4u bytes  %s\n", e->name, e->size, kind_str);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_cat · ORCH_OP_SOTFS_CAT · print file contents                  */
+/* ------------------------------------------------------------------ */
+static int cmd_cat(seL4_CPtr orch_ep, const char *path)
+{
+    orch_sotfs_path_req_t req;
+    memset(&req, 0, sizeof(req));
+    strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
+
+    size_t nwords = sizeof(req) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&req;
+    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
+    info = seL4_Call(orch_ep, info);
+
+    orch_sotfs_cat_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t rlen    = seL4_MessageInfo_get_length(info);
+    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+    if (rlen > rnwords) rlen = rnwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+    printf("sotos> cat %s\n", req.path);
+    if (reply.rc < 0) {
+        printf("[cat] error rc=%d\n", reply.rc);
+        return 1;
+    }
+    /* Print raw bytes (null-terminate for safety). */
+    if (reply.data_len < ORCH_SOTFS_CAT_MAX_BYTES)
+        reply.data[reply.data_len] = '\0';
+    else
+        reply.data[ORCH_SOTFS_CAT_MAX_BYTES - 1] = '\0';
+    printf("%s\n", (char *)reply.data);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_plant · ORCH_OP_SOTFS_PLANT · create / overwrite a file        */
+/* ------------------------------------------------------------------ */
+static int cmd_plant(seL4_CPtr orch_ep, const char *path, const char *content)
+{
+    orch_sotfs_plant_req_t req;
+    memset(&req, 0, sizeof(req));
+    strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
+    size_t clen = content ? strlen(content) : 0;
+    if (clen >= ORCH_SOTFS_PLANT_CONTENT_MAX) clen = ORCH_SOTFS_PLANT_CONTENT_MAX - 1;
+    memcpy(req.content, content ? content : "", clen);
+    req.content_len = (uint32_t)clen;
+
+    size_t nwords = sizeof(req) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&req;
+    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_PLANT, 0, 0, nwords);
+    info = seL4_Call(orch_ep, info);
+
+    seL4_Word rc = seL4_MessageInfo_get_label(info);
+    if (rc == 0) {
+        printf("sotos> plant %s · %zu bytes · OK\n", req.path, clen);
+    } else {
+        printf("sotos> plant %s · FAILED (rc=%lu)\n", req.path, (unsigned long)rc);
+    }
+    return (int)rc;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_quit · send ORCH_OP_SHUTDOWN as the quit signal                */
 /* ------------------------------------------------------------------ */
 static int cmd_quit(seL4_CPtr orch_ep)
@@ -313,7 +413,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, kill <pid>, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, quit\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -325,6 +425,31 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         if (line[i] == ' ')
             sscanf(line + i + 1, "%d %d", &pid, &tier);
         return cmd_promote(orch_ep, pid, tier);
+    }
+    if (strcmp(cmd, "ls") == 0) {
+        const char *path = (line[i] == ' ') ? line + i + 1 : "/tmp";
+        return cmd_ls(orch_ep, path);
+    }
+    if (strcmp(cmd, "cat") == 0) {
+        const char *path = (line[i] == ' ') ? line + i + 1 : "";
+        return cmd_cat(orch_ep, path);
+    }
+    if (strcmp(cmd, "plant") == 0) {
+        /* plant <path> <content> — split on first space after path */
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        /* find the space separating path from content */
+        const char *sp = strchr(rest, ' ');
+        if (!sp) {
+            printf("[sotshell] plant: usage: plant <path> <content>\n");
+            return 1;
+        }
+        char path_buf[128];
+        size_t plen = (size_t)(sp - rest);
+        if (plen >= sizeof(path_buf)) plen = sizeof(path_buf) - 1;
+        memcpy(path_buf, rest, plen);
+        path_buf[plen] = '\0';
+        const char *content = sp + 1;
+        return cmd_plant(orch_ep, path_buf, content);
     }
     printf("[sotshell] unknown command: '%s'\n", cmd);
     return 1;
@@ -362,16 +487,18 @@ int main(int argc, char *argv[]) {
         "promote 1 1",
         "sotinfo",
         "sotnet",    /* sotNet-ζ · show active flows */
+        "ls /tmp",   /* L4-Phase-D · operator-side VFS · read-only · smoke-safe */
         "quit",
     };
 
     for (size_t i = 0; i < sizeof(demo_commands)/sizeof(demo_commands[0]); ++i) {
-        /* cmd_sotinfo and cmd_list print their own sotos> prefix.
+        /* cmd_sotinfo, cmd_list, cmd_sotnet, cmd_ls print their own sotos> prefix.
          * All other commands (promote, kill, quit, unknown) get it here. */
         const char *dcmd = demo_commands[i];
         if (strncmp(dcmd, "sotinfo", 7) != 0 &&
             strncmp(dcmd, "list",    4) != 0 &&
-            strncmp(dcmd, "sotnet",  6) != 0) {
+            strncmp(dcmd, "sotnet",  6) != 0 &&
+            strncmp(dcmd, "ls",      2) != 0) {
             printf("sotos> %s\n", dcmd);
         }
         int ret = run_command(orch_ep, dcmd);

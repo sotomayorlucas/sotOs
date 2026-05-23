@@ -125,4 +125,49 @@ typedef struct orch_net_flows_reply {
     sotnet_flow_entry_t flows[SOTNET_MAX_FLOWS];
 } orch_net_flows_reply_t;
 
+/* L4-Phase-D · operator-side VFS commands (sotShell → orch).
+ * MR layout for each op is described inline below. */
+#define ORCH_OP_SOTFS_LS    10
+#define ORCH_OP_SOTFS_CAT   11
+#define ORCH_OP_SOTFS_PLANT 12
+
+/* One directory entry returned by ORCH_OP_SOTFS_LS. */
+typedef struct orch_sotfs_dirent {
+    char     name[32];
+    uint32_t size;
+    uint8_t  kind;   /* 1=file, 2=dir */
+    uint8_t  pad[3];
+} orch_sotfs_dirent_t;
+
+/* Reply struct for ORCH_OP_SOTFS_LS (up to 8 entries per call). */
+#define ORCH_SOTFS_LS_MAX_ENTRIES 8
+typedef struct orch_sotfs_ls_reply {
+    uint32_t entry_count;
+    uint32_t pad0;
+    orch_sotfs_dirent_t entries[ORCH_SOTFS_LS_MAX_ENTRIES];
+} orch_sotfs_ls_reply_t;
+
+/* Reply struct for ORCH_OP_SOTFS_CAT (up to 512 bytes of file content). */
+#define ORCH_SOTFS_CAT_MAX_BYTES 512
+typedef struct orch_sotfs_cat_reply {
+    int32_t  rc;          /* 0=ok, negative=error */
+    uint32_t data_len;
+    uint8_t  data[ORCH_SOTFS_CAT_MAX_BYTES];
+} orch_sotfs_cat_reply_t;
+
+/* Request structs (path packed as null-terminated string in a fixed buf). */
+#define ORCH_SOTFS_PATH_MAX 128
+typedef struct orch_sotfs_path_req {
+    char path[ORCH_SOTFS_PATH_MAX];
+} orch_sotfs_path_req_t;
+
+/* PLANT request: path + content packed. */
+#define ORCH_SOTFS_PLANT_CONTENT_MAX 256
+typedef struct orch_sotfs_plant_req {
+    char path[ORCH_SOTFS_PATH_MAX];
+    uint32_t content_len;
+    uint32_t pad0;
+    char content[ORCH_SOTFS_PLANT_CONTENT_MAX];
+} orch_sotfs_plant_req_t;
+
 #endif
