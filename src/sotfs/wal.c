@@ -12,6 +12,7 @@
  */
 #include <sotfs/wal.h>
 #include <sotfs/graph.h>
+#include <sotfs/rewrite.h>
 #include <stdio.h>
 #include <string.h>
 #include <sotos/string.h>
@@ -49,28 +50,65 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     return 0;
 }
 
+/* δ-1: replay is not idempotent · dup tx_ids may produce -EEXIST · ignored */
+static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
+    switch (rec->kind) {
+    case SOTFS_WAL_KIND_CREATE_FILE:
+        return sotfs_rewrite_create_file(g, rec->parent_id, rec->name, rec->mode);
+    case SOTFS_WAL_KIND_MKDIR:
+        return sotfs_rewrite_mkdir(g, rec->parent_id, rec->name, rec->mode);
+    case SOTFS_WAL_KIND_UNLINK:
+        return sotfs_rewrite_unlink(g, rec->parent_id, rec->name);
+    case SOTFS_WAL_KIND_RMDIR:
+        return sotfs_rewrite_rmdir(g, rec->parent_id, rec->name);
+    case SOTFS_WAL_KIND_RENAME:
+        return sotfs_rewrite_rename(g, rec->parent_id, rec->name,
+                                       rec->new_parent_id, rec->name2);
+    case SOTFS_WAL_KIND_WRITE:
+        return sotfs_file_write(g, rec->target_id, rec->offset,
+                                   rec->blob, rec->blob_len);
+    case SOTFS_WAL_KIND_PLANT: {
+        /* Plant = create + write atomically.  Path stored in rec->name is
+         * a full path under root (Phase 1 · /<leaf>).  Strip leading '/'. */
+        const char *leaf = (rec->name[0] == '/') ? rec->name + 1 : rec->name;
+        (void)sotfs_rewrite_create_file(g, g->root_id, leaf, 0644);
+        int file_id = sotfs_resolve_path(g, rec->name);
+        if (file_id == 0) return -2; /* ENOENT */
+        return sotfs_file_write(g, file_id, 0, rec->blob, rec->blob_len);
+    }
+    default:
+        return -22; /* EINVAL · unknown kind */
+    }
+}
+
 int sotfs_wal_replay(sotfs_graph_t *g) {
     if (!g_initialised) return -22;
-    (void)g;
     int n = 0;
+    int applied = 0;
+    uint64_t last_tx = 0;
     uint64_t off = 0;
     uint64_t cap = g_storage.ops->capacity_bytes(g_storage.backend_state);
     while (off + sizeof(sotfs_wal_record_t) <= cap) {
         sotfs_wal_record_t rec;
         int rc = g_storage.ops->read_block(g_storage.backend_state,
                                              off, &rec, sizeof(rec));
-        if (rc < 0) break;
+        if (rc < 0) {
+            printf("[wal] truncated partial record at offset %lu\n",
+                   (unsigned long)off);
+            g_offset = off;   /* future appends overwrite the partial tail */
+            break;
+        }
         if (rec.magic != SOTFS_WAL_MAGIC) break;   /* end of log */
-        /* Phase 1 doesn't actually apply the rewrite · the in-memory
-         * graph is the source of truth this boot.  Phase 2 with real
-         * persistence applies the rewrite to reconstruct g. */
         n++;
+        if (rec.tx_id > last_tx) last_tx = rec.tx_id;
+        int ar = apply_record(g, &rec);
+        if (ar >= 0) applied++;
         off += rec.length;
     }
-    if (n > 0) {
-        printf("[wal] replay scanned %d records (Phase 1 · not applied to graph)\n", n);
-    }
-    return n;
+    printf("[wal] replay applied %d records · last_tx=%lu\n",
+           applied, (unsigned long)last_tx);
+    (void)n;
+    return applied;
 }
 
 void sotfs_wal_flush(void) {
