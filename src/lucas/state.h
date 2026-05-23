@@ -190,6 +190,12 @@ typedef struct lucas_state {
     /* === U5 · mprotect · owned by mprotect worker === */
 
     /* === U6 · small-stubs · owned by small-stubs worker === */
+    uint64_t robust_list_head;
+    size_t   robust_list_len;
+    uint64_t rseq_addr;
+    int      rseq_registered;
+    uint64_t eventfd_counters[8];  /* indexed by fd slot · sized matching LUCAS_MAX_FDS / 2 */
+    int      n_eventfds;
 
     /* === U7 · fcntl/openat · owned by fs-extensions worker === */
 } lucas_state_t;
