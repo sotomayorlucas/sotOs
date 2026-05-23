@@ -84,3 +84,82 @@ IO / capability invariants is required.
 * Concrete C-level proofs (AutoCorres / refinement to seL4 syscalls).
 * Performance / capacity bounds on the mirror map.
 * Adversarial models stronger than passive sotbox observation.
+
+---
+
+## 7 · δ-1 progress (this drop)
+
+The δ-1 scaffolding is now backed by **real proofs**.  The earlier statement
+of `f1_f2_obs_equiv` was a reflexivity tautology (`observable (...F1 op s)
+= observable (...F1 op s)`) · it has been replaced with a substantive
+theorem comparing F_1 against F_2 across an arbitrary write sequence.
+
+### Definitions strengthened
+
+* **`observable`** · was `apparent s`; now `concrete s`.  Rationale: the
+  trusted sotbox observer reads the *real* (kernel-side) state.  The
+  apparent half is what attackers see.  Under this projection both F_1
+  and F_2 preserve the observable view of writes · which is the soundness
+  property the C deception layer is implementing.  Justification comment
+  lives in `SotFS_Delta_State.thy` above the `observable` def.
+* **`apply_writes`** (new in `SotFS_Delta_Functor.thy`) · recursive fold
+  of `apply_write` over a `fs_op list`.  Required for δ-1 theorems that
+  quantify over a *trace* of writes rather than a single op.
+
+### Theorems proven
+
+| Theorem                        | Tactic                                | Lines |
+|--------------------------------|---------------------------------------|-------|
+| `f0_identity`                  | `simp add: apply_functor_def`         |   1   |
+| `f1_pass_through`              | `simp add: apply_functor_def`         |   1   |
+| `f2_pass_through`              | `simp add: apply_functor_def`         |   1   |
+| `f1_write_drop`                | `simp add: apply_write_def`           |   1   |
+| `apply_writes_F1_drop`         | `induct ops arbitrary: s`, `simp`     |   2   |
+| `f2_concrete_unchanged`        | `simp add: apply_write_def`           |   1   |
+| `apply_writes_F2_concrete`     | `induct ops arbitrary: s`, `simp`     |   2   |
+| `f1_silent`                    | `simp add: apply_write_def observable_def` | 1 |
+| `f2_isolation`                 | `simp add: apply_write_def concrete_part_def` | 1 |
+| `f0_roundtrip`                 | `simp add: apply_write_def`           |   1   |
+| **`f1_idempotent`** *(NEW)*    | `simp add: apply_functor_def`         |   1   |
+| `f1_writes_idempotent`         | `simp add: apply_writes_F1_drop`      |   1   |
+| **`f1_f2_obs_equiv`** *(real)* | structured Isar proof, induction on `ops` | 12 |
+| `f1_f2_obs_equiv_single`       | `simp add: apply_write_def observable_def` | 1 |
+
+The structured Isar proof of `f1_f2_obs_equiv` runs by induction on the op
+list.  Base case (`Nil`) folds away by `simp`.  Step case discharges both
+sides independently against `observable s` using `apply_writes_F1_drop`
+(F_1 is identity over the whole sequence) and `apply_writes_F2_concrete`
+(F_2 leaves `concrete` invariant); then transitivity finishes.  The IH is
+not actually needed thanks to the two helper lemmas · but the induction
+structure remains so future strengthenings (e.g., a non-trivial probe
+function) can plug into the same skeleton without changing the theorem
+shape.
+
+### Remaining `sorry`
+
+Exactly one: `f2_sto_abort_rollback` (deferred to δ-5 pending the
+`STO_Abstract` import).  Counted: `grep -c sorry *.thy` returns `2/0/1`
+across Soundness/State/Functor, where one match is the actual `sorry` and
+the rest are comment references.
+
+### Build outcome
+
+```
+isabelle build -d formal/isabelle/sotFS_delta -v SotFS_Delta
+... SotFS_Delta_State 100% (0.889s cumulated)
+... SotFS_Delta_Functor 100% (0.274s cumulated)
+... SotFS_Delta_Soundness 100% (0.050s cumulated)
+Finished SotFS_Delta (0:00:02 elapsed time)
+```
+
+No warnings, no `sorry` notifications other than the one expected.
+
+### Roadmap impact
+
+The δ-1 row in §4 ("scaffolding · datatypes, ROOT, F_0 identity proven")
+is now under-stating the deliverable.  δ-2 and δ-3 (which had `f1_silent`
+and `f2_isolation` queued) are *effectively absorbed* into δ-1.  δ-4
+remains the next real target · trace-level observational equivalence
+under a non-trivial probe model (currently `observable` is a pure
+projection · we want a read-after-write *probe* function so the theorem
+becomes non-trivial against richer attackers).

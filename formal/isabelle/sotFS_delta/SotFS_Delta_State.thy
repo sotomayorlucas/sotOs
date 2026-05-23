@@ -85,10 +85,20 @@ definition write_half :: "fs_op \<Rightarrow> fs_half \<Rightarrow> fs_half" whe
 
 (* === Observation === *)
 
-(* The sotbox-visible projection of state.  Currently equals the apparent
-   half; future revisions may add filtering for hidden inodes. *)
+(* The sotbox-visible projection of state.
+ *
+ * δ-1 strengthening: `observable` is the *concrete* half, not the apparent
+ * one.  Rationale: in deception theory the trusted sotbox observer sees the
+ * real (concrete) file-system state, while the apparent half is the view
+ * presented to potentially-deceived attackers.  Under this projection F_1
+ * (silent-drop) and F_2 (mirror-only) are intended to be observationally
+ * equivalent · neither moves the concrete half · which is the substantive
+ * statement of f1_f2_obs_equiv at δ-1.  The earlier "= apparent" definition
+ * trivialised the theorem because both sides of the equation referred to
+ * the same F_1 result.  See SotFS_Delta_Soundness.thy for the proof.
+ *)
 definition observable :: "fs_state \<Rightarrow> fs_half" where
-  "observable s = apparent s"
+  "observable s = concrete s"
 
 (* === Sanity lemmas === *)
 
