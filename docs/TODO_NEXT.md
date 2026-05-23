@@ -18,6 +18,36 @@ Last refresh: 2026-05-22 session-end (C4-D · auto refresh).
   - obsd α/β/γ/δ ✓
   - ADR-005 (kernel) + ADR-006 (libsel4allocman memset local) + ADR-007 (Path D) ✓
 
+## Musl compatibility roadmap (MS-M1..M5)
+
+See `docs/superpowers/specs/2026-05-23-adr-009-musl-compat-roadmap.md` for the
+full milestone matrix.  Status snapshot (post v0.8 + L11-β-2):
+
+- **MS-M1 · Static POSIX** · ✅ mostly done.  0 syscalls MISS; tar metadata
+  syscalls (fchmod/fchown/utimensat/mknod) closing in current musl-compat batch.
+- **MS-M2 · Threading** · ⚠️ implemented, awaiting end-to-end verification via
+  pthread test fixture (current batch unit U2).
+- **MS-M3 · Dynamic ELF** · 🔬 scaffold landing in current batch (PT_INTERP
+  detection + auxv slots).  Full ld-musl runtime integration = multi-batch
+  follow-up.
+- **MS-M4 · arch_prctl FS_BASE** · ✅ done in L1 (handlers_proc.c:75-95
+  already uses seL4_TCB_SetTLSBase).
+- **MS-M5 · Dynamic shared VFS** · 🔬 partial scaffold landing in current
+  batch (file-backed mmap + /lib mount with ld-musl placeholder).  Real
+  musl .so files = multi-batch follow-up.
+
+### Prerequisite · dynamic frame allocator
+The current static allocman pool was bumped to 16 MiB for L11-β-2.  A truly
+dynamic frame allocator (growable pool backed by free seL4 untypeds) is a
+kernel-level refactor · deferred · scope a separate ADR when prioritised.
+
+### Next musl-compat batch (post current)
+1. Build musl as PIC shared libraries (extract ld-musl-x86_64.so.1 + libc.so)
+2. Embed in CPIO or grow sotfs.img to host them (Option A from L11-β-2 plan)
+3. Wire elf_loader.c to actually open + load the interpreter when PT_INTERP
+   is present, then transfer RIP to ld-musl's entry point
+4. Compile a dynamically-linked test binary, verify Alpine BusyBox runs
+
 ## Cluster framework (emerged 2026-05-22 session)
 
 The session-end work organized into 5 clusters by file ownership:
