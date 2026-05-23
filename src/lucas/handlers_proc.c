@@ -331,8 +331,38 @@ int64_t lucas_sys_fork(lucas_state_t *st,
 int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
                         uint64_t ptid, uint64_t tls, uint64_t ctid,
                         uint64_t _5) {
+    /* L11-α-3 · log threading flags for visibility.  Python uses
+     * CLONE_VM | CLONE_FILES | CLONE_FS | CLONE_SIGHAND | CLONE_THREAD
+     * | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID |
+     * CLONE_CHILD_CLEARTID = 0x3d0f00.  Detect and log. */
+#define LX_CLONE_VM            0x00000100
+#define LX_CLONE_FS            0x00000200
+#define LX_CLONE_FILES         0x00000400
+#define LX_CLONE_SIGHAND       0x00000800
+#define LX_CLONE_PTRACE        0x00002000
+#define LX_CLONE_VFORK         0x00004000
+#define LX_CLONE_PARENT        0x00008000
+#define LX_CLONE_THREAD        0x00010000
+#define LX_CLONE_NEWNS         0x00020000
+#define LX_CLONE_SYSVSEM       0x00040000
+#define LX_CLONE_SETTLS        0x00080000
+#define LX_CLONE_CHILD_CLEARTID 0x00200000
+
+    int is_thread_create = (flags & LX_CLONE_VM) && (flags & LX_CLONE_THREAD);
+    printf("[l11-clone] pid=%d flags=0x%lx %s%s%s%s%s%s· %s\n",
+           st->fake_pid, (unsigned long)flags,
+           (flags & LX_CLONE_VM)      ? "VM "      : "",
+           (flags & LX_CLONE_FS)      ? "FS "      : "",
+           (flags & LX_CLONE_FILES)   ? "FILES "   : "",
+           (flags & LX_CLONE_SIGHAND) ? "SIGHAND " : "",
+           (flags & LX_CLONE_THREAD)  ? "THREAD "  : "",
+           (flags & LX_CLONE_SETTLS)  ? "SETTLS "  : "",
+           is_thread_create
+               ? "POSIX-thread-create (L11-α-3 · falling through to full fork · α-4 will share vspace)"
+               : "(treating as fork)");
+
     /* L3a: ignore clone-specific flags · treat as plain fork. */
-    (void)flags; (void)newsp; (void)ptid; (void)tls; (void)ctid; (void)_5;
+    (void)newsp; (void)ptid; (void)tls; (void)ctid; (void)_5;
     printf("[lucas] clone() → forwarding to fork\n");
     return sotbox_fork(st);
 }
