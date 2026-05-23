@@ -11,13 +11,15 @@ set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}"
     "$<TARGET_FILE:sotOs-shell>"
     "$<TARGET_FILE:sotOs-sto>"
     "${LUCAS_UDP_SEND_BIN}"
-    "${LUCAS_PYTHON_BIN}")
+    "${LUCAS_PYTHON_BIN}"
+    "${LUCAS_PTHREAD_BIN}")
 # L11-β-2 · CPython 3.12 static (24 MiB) embedded · pair this with the
 # ALLOCATOR_STATIC_POOL_SIZE bump in src/root/bootstrap.c to handle the
 # 26 MiB orch.elf at root load time.
 MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
     DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}" sotOs-shell sotOs-sto
-            "${LUCAS_UDP_SEND_BIN}" "${LUCAS_PYTHON_BIN}")
+            "${LUCAS_UDP_SEND_BIN}" "${LUCAS_PYTHON_BIN}"
+            "${LUCAS_PTHREAD_BIN}")
 
 add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c

@@ -17,7 +17,8 @@ set(CHILD_BINS
     "$<TARGET_FILE:sotOs-net-phantom>"
     "${LUCAS_HELLO_BIN}"
     "${LUCAS_BUSYBOX_BIN}"
-    "${LUCAS_UDP_SEND_BIN}")
+    "${LUCAS_UDP_SEND_BIN}"
+    "${LUCAS_PTHREAD_BIN}")
 MakeCPIO(children_archive.o "${CHILD_BINS}"
     DEPENDS sotOs-sto sotOs-sto_hello sotOs-sto_conflict sotOs-sto_attacker
             sotOs-sto_cap_revoke
@@ -26,7 +27,8 @@ MakeCPIO(children_archive.o "${CHILD_BINS}"
             sotOs-net-phantom
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_BUSYBOX_BIN}"
-            "${LUCAS_UDP_SEND_BIN}")
+            "${LUCAS_UDP_SEND_BIN}"
+            "${LUCAS_PTHREAD_BIN}")
 
 add_executable(sotOs-root
     main.c

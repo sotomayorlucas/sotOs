@@ -567,6 +567,29 @@ int main(void)
             }
         }
 
+        /* MS-M2 verification · pthread test fixture · exercises
+         * clone(CLONE_VM|CLONE_THREAD|CLONE_SETTLS) + futex WAIT/WAKE on a
+         * shared global.  Tiny ~1 KiB static ELF · negligible pool cost.
+         * Triggers the [clone] thread create + [futex] WAIT/WAKE log lines
+         * that serve as M2 E2E evidence. */
+        {
+            static orch_spawn_msg_t pt_msg;
+            memset(&pt_msg, 0, sizeof(pt_msg));
+            const char *pt_argv[] = { "pthread_test" };
+            strlcpy(pt_msg.binname, "pthread_test.bin", ORCH_SPAWN_BINNAME_BYTES);
+            pt_msg.argc = 1; pt_msg.profile = 0; pt_msg.initial_tier = 0;
+            size_t off = 0;
+            size_t l = strlen(pt_argv[0]) + 1;
+            memcpy(pt_msg.argv_pool + off, pt_argv[0], l);
+            size_t nw = sizeof(pt_msg) / sizeof(seL4_Word);
+            seL4_Word *src = (seL4_Word *)&pt_msg;
+            for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+            seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+            seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+            seL4_Word rc = seL4_MessageInfo_get_label(reply);
+            printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
+        }
+
         /* L11-β-2 · CPython 3.12 hello-world attempt.
          * 24 MiB static binary, ~30 MiB of LOAD segments.  Current orch
          * allocman pool (512 KiB) and frame budget are not sized for this;
