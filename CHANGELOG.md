@@ -29,6 +29,13 @@ Placeholder for the next milestone. Work currently in flight:
 - Isabelle sotFS-δ-2 · move from scaffolding lemmas to a closed
   refinement-style proof of curvature-monitor soundness.
 
+### L11-γ · Python stdlib mount (in flight)
+- sotfs.img grown 4 MiB → 32 MiB · stdlib at [0..28M), WAL at [28..32M)
+- python312.zip built from python-build-standalone 20260510 stdlib
+- New /install/lib mount in LUCAS VFS · slot 6
+- sotShell `python "code"` command for operator-driven Python execution
+- ADR-010 documents the architectural choice
+
 ---
 
 ## [v0.5-showcase] · 2026-05-23 (proposed)
