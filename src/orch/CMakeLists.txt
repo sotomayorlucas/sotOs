@@ -20,7 +20,8 @@ add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/phantom.c
-    ${CMAKE_SOURCE_DIR}/src/sotnet/dns.c)
+    ${CMAKE_SOURCE_DIR}/src/sotnet/dns.c
+    ${CMAKE_SOURCE_DIR}/src/sotnet/route.c)
 # virtio-blk Phase 2b · compile the PCI discovery source at -Os alongside
 # the other sotfs storage files.  It needs seL4 syscall headers which orch
 # already has via target_link_libraries(... sel4 ...).
@@ -37,6 +38,9 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/phantom.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet-ε Phase 1 · DNS deception honey domain table.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/dns.c
+    PROPERTIES COMPILE_FLAGS "-Os")
+# sotNet N4 · routing table + default gateway.
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/route.c
     PROPERTIES COMPILE_FLAGS "-Os")
 
 target_include_directories(sotOs-lucas-orch PRIVATE

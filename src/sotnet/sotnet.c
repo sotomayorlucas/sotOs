@@ -25,6 +25,7 @@
  */
 
 #include <sotnet/sotnet.h>
+#include <sotnet/route.h>
 #include <sto_local.h>
 #include <orch/proto.h>
 #include <sel4/sel4.h>
@@ -324,6 +325,13 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     sotnet_record_send(0, dst_ip_be, dst_port_be, src_port_be, (uint32_t)data_len);
 
     /* N4 · routing table consult · owned by routing worker · select dst eth_mac */
+    {
+        uint8_t route_mac[6];
+        if (sotnet_route_lookup(dst_ip_be, route_mac) == 0) {
+            for (int i = 0; i < 6; ++i) tx_buffer[i] = route_mac[i];
+        }
+        /* else: keep existing broadcast destination from above */
+    }
 
     int rc = virtio_net_tx(tx_buffer, pkt_len);
 
