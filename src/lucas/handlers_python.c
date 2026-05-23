@@ -103,40 +103,44 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
     }
 }
 
-/* epoll_create1(flags) → fake fd 100. */
+/* U3 · forward declarations · real implementations live in iomux.c. */
+extern int64_t iomux_epoll_create(lucas_state_t *st, uint32_t flags);
+extern int64_t iomux_epoll_ctl   (lucas_state_t *st, int epfd, int op, int fd,
+                                   uintptr_t event_vaddr);
+extern int64_t iomux_epoll_wait  (lucas_state_t *st, int epfd,
+                                   uintptr_t events_vaddr,
+                                   int maxevents, int timeout);
+
+/* epoll_create1(flags) → real LUCAS fd from iomux.c. */
 int64_t lucas_sys_epoll_create1(lucas_state_t *st,
                                   uint64_t flags,
                                   uint64_t _1, uint64_t _2, uint64_t _3,
                                   uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)flags; (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
-    printf("[l11-epoll] create1 flags=0x%lx · fake fd=100 (stub)\n",
-           (unsigned long)flags);
-    return 100;
+    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    return iomux_epoll_create(st, (uint32_t)flags);
 }
 
-/* epoll_ctl(epfd, op, fd, event) → 0 (success). */
+/* epoll_ctl(epfd, op, fd, event) · real ADD / MOD / DEL via iomux.c. */
 int64_t lucas_sys_epoll_ctl(lucas_state_t *st,
                               uint64_t epfd, uint64_t op, uint64_t fd,
                               uint64_t event_vaddr,
                               uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)epfd; (void)fd; (void)event_vaddr; (void)_4; (void)_5;
-    printf("[l11-epoll] ctl epfd=%lu op=%lu fd=%lu · returning 0 (stub)\n",
-           (unsigned long)epfd, (unsigned long)op, (unsigned long)fd);
-    return 0;
+    (void)_4; (void)_5;
+    return iomux_epoll_ctl(st, (int)epfd, (int)op, (int)fd,
+                            (uintptr_t)event_vaddr);
 }
 
-/* epoll_wait(epfd, events, maxevents, timeout) → 0 events (timeout). */
+/* epoll_wait(epfd, events, maxevents, timeout) · real readiness scan via iomux.c. */
 int64_t lucas_sys_epoll_wait(lucas_state_t *st,
                                uint64_t epfd, uint64_t events_vaddr,
                                uint64_t maxevents, uint64_t timeout,
                                uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)epfd; (void)events_vaddr; (void)maxevents;
-    (void)timeout; (void)_4; (void)_5;
-    /* Return 0 events · asyncio caller will re-poll or fall back to select. */
-    return 0;
+    (void)_4; (void)_5;
+    return iomux_epoll_wait(st, (int)epfd, (uintptr_t)events_vaddr,
+                             (int)maxevents, (int)(int64_t)timeout);
 }
 
 /* statfs(path, buf) → -ENOSYS · Python importlib degrades gracefully. */

@@ -50,4 +50,14 @@ void lucas_pipe_close_writer(struct lucas_pipe *p);
 void lucas_pipe_add_reader(struct lucas_pipe *p);
 void lucas_pipe_add_writer(struct lucas_pipe *p);
 
+/* U3 · readiness predicates used by epoll/select/poll.
+ * read_ready:  bytes available, OR all writers closed (EOF · still readable
+ *              for the purposes of edge-triggered wake-ups).
+ * write_ready: free space available AND readers still open.
+ * hup:         all writers closed and no data left to drain.
+ */
+int lucas_pipe_read_ready (const struct lucas_pipe *p);
+int lucas_pipe_write_ready(const struct lucas_pipe *p);
+int lucas_pipe_hup        (const struct lucas_pipe *p);
+
 #endif /* SOTOS_ORCH_PIPE_H */
