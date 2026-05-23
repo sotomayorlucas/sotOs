@@ -30,11 +30,15 @@ struct lucas_pipe;
 
 /* L3b-T2/T4: sotBox state machine. */
 typedef enum {
-    SOTBOX_STATE_RUNNING              = 0,
-    SOTBOX_STATE_WAITING_FOR_CHILD    = 1,
+    SOTBOX_STATE_RUNNING                = 0,
+    SOTBOX_STATE_WAITING_FOR_CHILD      = 1,
     SOTBOX_STATE_WAITING_FOR_PIPE_READ  = 2,
     SOTBOX_STATE_WAITING_FOR_PIPE_WRITE = 3,
-    SOTBOX_STATE_EXITED               = 4,
+    SOTBOX_STATE_EXITED                 = 4,
+    /* LUCAS-surface batch · pre-scaffolded by coordinator · used by U1/U2/U3 workers. */
+    SOTBOX_STATE_WAITING_FOR_FUTEX      = 5,  /* U2 · futex(FUTEX_WAIT) */
+    SOTBOX_STATE_WAITING_FOR_EPOLL      = 6,  /* U3 · epoll_wait blocking */
+    SOTBOX_STATE_WAITING_FOR_SIGNAL     = 7,  /* U1 · sigsuspend / rt_sigtimedwait */
 } sotbox_state_t;
 
 #define LUCAS_MAX_FDS         16
@@ -132,6 +136,25 @@ typedef struct lucas_state {
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
 #define LUCAS_MAX_MOUNTS 8
     vfs_mount_t mount_table[LUCAS_MAX_MOUNTS];
+
+    /* === LUCAS-surface batch · pre-scaffolded sentinels ===
+     * Each U-numbered worker inserts its struct fields under its named sentinel.
+     * Do NOT insert outside your sentinel.  Do NOT reorder existing fields.
+     * Sentinels stay after merge as ownership markers for future readers. */
+
+    /* === U1 · signals · owned by signals-real worker === */
+
+    /* === U2 · threading · owned by futex+clone worker === */
+
+    /* === U3 · epoll · owned by io-mux worker === */
+
+    /* === U4 · shmem · owned by shmem worker === */
+
+    /* === U5 · mprotect · owned by mprotect worker === */
+
+    /* === U6 · small-stubs · owned by small-stubs worker === */
+
+    /* === U7 · fcntl/openat · owned by fs-extensions worker === */
 } lucas_state_t;
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read
