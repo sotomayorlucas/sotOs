@@ -26,8 +26,9 @@ add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_server.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_client.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_data.c    ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_close.c    ${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c    ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_timer.c
-    ${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c    ${CMAKE_SOURCE_DIR}/src/sotnet/arp.c
-    ${CMAKE_SOURCE_DIR}/src/sotnet/route.c)
+    ${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c    ${CMAKE_SOURCE_DIR}/src/sotnet/arp.c    ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_audit.c
+    ${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c
+    ${CMAKE_SOURCE_DIR}/src/sotnet/arp.c    ${CMAKE_SOURCE_DIR}/src/sotnet/route.c)
 # virtio-blk Phase 2b · compile the PCI discovery source at -Os alongside
 # the other sotfs storage files.  It needs seL4 syscall headers which orch
 # already has via target_link_libraries(... sel4 ...).
@@ -61,8 +62,10 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_client.c
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_data.c# sotNet · T4 · TCP close path (FIN exchange).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_close.c    PROPERTIES COMPILE_FLAGS "-Os")# sotNet · T5 · TCP retransmission timer (strong tcp_timer_tick override).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_timer.c
-    PROPERTIES COMPILE_FLAGS "-Os")# sotNet · N3 · IPv6 + ICMPv6 echo + Neighbor Solicitation.
-set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c
+    PROPERTIES COMPILE_FLAGS "-Os")# sotNet · N3 · IPv6 + ICMPv6 echo + Neighbor Solicitation.# sotNet · T8 · TCP_OPEN sentinel audit hook (strong override of tcp_audit_open).
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_audit.c
+    PROPERTIES COMPILE_FLAGS "-Os")
+# sotNet · N3 · IPv6 + ICMPv6 echo + Neighbor Solicitation.set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · N5 · ARP cache (LRU 16, 5min TTL).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/arp.c
