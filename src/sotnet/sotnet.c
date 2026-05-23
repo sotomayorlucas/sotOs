@@ -229,11 +229,7 @@ uint32_t sotnet_get_our_ip(void)
 int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
                     uint16_t src_port_be, const void *data, size_t data_len)
 {
-    /* sotNet-δ · STS Phase 1 · wrap the send in an STO transaction.
-     * Phase 1 proves the BEGIN/COMMIT/ABORT envelope.
-     * Phase 2 adds actual mid-flight rollback (sentinel promotes to Tier 1
-     * between begin and commit → sto_abort + rewind TCP seq numbers · wire
-     * saw nothing). */
+    /* sotNet-δ · STS Phase 1 · wrap the send in an STO transaction. */
     sto_local_tx_t tx = sto_local_begin("sotnet:send_udp", "");
 
     struct udp_hdr {
@@ -245,18 +241,21 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
 
     if (data_len > 1400) data_len = 1400;
 
-    static uint8_t pkt[1518];
+    /* sotNet-δ Phase 2 · build the packet INTO a per-tx buffer.
+     * Bytes go into tx_buffer first; only transmitted after sentinel
+     * pre-commit hook grants COMMIT. */
+    static uint8_t tx_buffer[1518];
     size_t off = 0;
 
     /* Ethernet header: broadcast dst so QEMU user-mode NAT routes it. */
-    struct eth_hdr *eth = (struct eth_hdr *)pkt;
+    struct eth_hdr *eth = (struct eth_hdr *)tx_buffer;
     memset(eth->dst, 0xFF, 6);
     memcpy(eth->src, g_our_mac, 6);
     eth->ethertype = htons_(0x0800);
     off = 14;
 
     /* IPv4 header. */
-    struct ipv4_hdr *ip = (struct ipv4_hdr *)(pkt + off);
+    struct ipv4_hdr *ip = (struct ipv4_hdr *)(tx_buffer + off);
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->tos        = 0;
     ip->total_len  = htons_((uint16_t)(20 + 8 + data_len));
@@ -271,7 +270,7 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     off += 20;
 
     /* UDP header. */
-    struct udp_hdr *udp = (struct udp_hdr *)(pkt + off);
+    struct udp_hdr *udp = (struct udp_hdr *)(tx_buffer + off);
     udp->src_port = src_port_be;
     udp->dst_port = dst_port_be;
     udp->len      = htons_((uint16_t)(8 + data_len));
@@ -279,9 +278,38 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     off += 8;
 
     /* Payload. */
-    memcpy(pkt + off, data, data_len);
+    memcpy(tx_buffer + off, data, data_len);
     off += data_len;
+    size_t pkt_len = off;
 
+    /* sotNet-δ Phase 2 · sentinel pre-commit hook.
+     * Ask sentinel-ext whether this packet may go to wire.
+     * Default reply is COMMIT (0); sentinel can reply ABORT (1) to
+     * discard bytes — wire sees nothing. */
+    seL4_CPtr sentinel_ep = orch_get_sentinel_ep();
+    int abort_flag = 0;
+    if (sentinel_ep != 0) {
+        seL4_SetMR(0, 0 /* pid · TODO: carry real sotbox pid */);
+        seL4_SetMR(1, SENTINEL_EV_NET_PRECOMMIT);
+        seL4_SetMR(2, (seL4_Word)dst_ip_be);
+        seL4_SetMR(3, (seL4_Word)pkt_len);
+        seL4_MessageInfo_t reply_info =
+            seL4_Call(sentinel_ep,
+                      seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
+        if (seL4_MessageInfo_get_length(reply_info) > 0) {
+            abort_flag = (int)seL4_GetMR(0);
+        }
+    }
+
+    if (abort_flag) {
+        printf("[sotnet-δ] tx=%u ABORT · pre-commit hook rejected pkt_len=%zu · wire saw nothing\n",
+               tx, pkt_len);
+        g_sotnet_sto_aborts++;
+        sto_local_abort(tx);
+        return -1;
+    }
+
+    /* COMMIT path · sentinel approved · actually transmit. */
     /* Log: print dest IP bytes from network-order uint32 (little-endian on x86). */
     const uint8_t *dip = (const uint8_t *)&dst_ip_be;
     printf("[sotnet-β] UDP send · %u.%u.%u.%u:%u len=%zu\n",
@@ -291,9 +319,9 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     /* sotNet-ζ · record flow for telemetry */
     sotnet_record_send(0, dst_ip_be, dst_port_be, src_port_be, (uint32_t)data_len);
 
-    int rc = virtio_net_tx(pkt, off);
+    int rc = virtio_net_tx(tx_buffer, pkt_len);
 
-    /* sotNet-δ · STS Phase 1 · commit or abort based on tx result. */
+    /* sotNet-δ · STS · commit or abort based on tx result. */
     if (rc == 0) {
         g_sotnet_sto_commits++;
         sto_local_commit(tx);
