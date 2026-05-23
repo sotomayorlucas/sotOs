@@ -41,6 +41,9 @@ extern void virtio_net_get_mac(uint8_t out[6]);
 static uint32_t g_our_ip  = 0;       /* our IP in network byte order */
 static uint8_t  g_our_mac[6] = {0};  /* our Ethernet MAC */
 
+/* sotNet-ζ · flow tracker */
+static sotnet_flow_entry_t g_flows[SOTNET_MAX_FLOWS];
+
 /* -------------------------------------------------------------------------
  * Byte-swap helpers (no <arpa/inet.h> available in seL4 muslc env).
  * -------------------------------------------------------------------------*/
@@ -262,7 +265,58 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
            dip[0], dip[1], dip[2], dip[3],
            ntohs_(dst_port_be), data_len);
 
+    /* sotNet-ζ · record flow for telemetry */
+    sotnet_record_send(0, dst_ip_be, dst_port_be, src_port_be, (uint32_t)data_len);
+
     return virtio_net_tx(pkt, off);
+}
+
+/* -------------------------------------------------------------------------
+ * sotNet-ζ · flow tracker implementations
+ * -------------------------------------------------------------------------*/
+void sotnet_record_send(uint32_t pid, uint32_t dst_ip, uint16_t dst_port,
+                        uint16_t src_port, uint32_t len)
+{
+    int slot = -1;
+    for (int i = 0; i < SOTNET_MAX_FLOWS; ++i) {
+        if (g_flows[i].in_use &&
+            g_flows[i].dst_ip   == dst_ip   &&
+            g_flows[i].dst_port == dst_port &&
+            g_flows[i].src_port == src_port) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        for (int i = 0; i < SOTNET_MAX_FLOWS; ++i) {
+            if (!g_flows[i].in_use) {
+                slot = i;
+                g_flows[i].in_use    = 1;
+                g_flows[i].pid       = pid;
+                g_flows[i].dst_ip    = dst_ip;
+                g_flows[i].src_ip    = g_our_ip;
+                g_flows[i].dst_port  = dst_port;
+                g_flows[i].src_port  = src_port;
+                g_flows[i].bytes_out = 0;
+                g_flows[i].bytes_in  = 0;
+                break;
+            }
+        }
+    }
+    if (slot < 0) return;   /* table full */
+    g_flows[slot].bytes_out += len;
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    g_flows[slot].last_seen_tsc = ((uint64_t)hi << 32) | lo;
+}
+
+int sotnet_get_flows(sotnet_flow_entry_t *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < SOTNET_MAX_FLOWS && n < max; ++i) {
+        if (g_flows[i].in_use) out[n++] = g_flows[i];
+    }
+    return n;
 }
 
 /* -------------------------------------------------------------------------

@@ -104,4 +104,35 @@ int sotnet_poll(void);
 int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
                     uint16_t src_port_be, const void *data, size_t data_len);
 
+/* -------------------------------------------------------------------------
+ * Flow tracker · sotNet-ζ
+ * -------------------------------------------------------------------------*/
+
+#define SOTNET_MAX_FLOWS 8
+
+typedef struct sotnet_flow_entry {
+    int      in_use;
+    uint32_t pid;
+    uint32_t src_ip;      /* BE */
+    uint32_t dst_ip;      /* BE */
+    uint16_t src_port;    /* BE */
+    uint16_t dst_port;    /* BE */
+    uint32_t bytes_out;
+    uint32_t bytes_in;
+    uint64_t last_seen_tsc;
+} sotnet_flow_entry_t;
+
+/*
+ * sotnet_record_send: update flow table for an outgoing UDP send.
+ * Called from sotnet_send_udp.  pid=0 for kernel-initiated sends.
+ */
+void sotnet_record_send(uint32_t pid, uint32_t dst_ip, uint16_t dst_port,
+                        uint16_t src_port, uint32_t len);
+
+/*
+ * sotnet_get_flows: copy active flow entries into out[0..max-1].
+ * Returns number of entries written.
+ */
+int sotnet_get_flows(sotnet_flow_entry_t *out, int max);
+
 #endif /* SOTNET_SOTNET_H */

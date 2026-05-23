@@ -41,6 +41,7 @@ extern int orch_spawn_native(const char *binname, const void *elf_bytes,
 extern void orch_set_sto_ep(seL4_CPtr ep);
 /* L5: profile selector in the static VFS backend (typed per vfs.h). */
 #include <lucas/vfs.h>
+#include <sotnet/sotnet.h>
 
 /* From spawn.c / bootstrap.c */
 extern vka_t    *orch_vka(void);
@@ -404,6 +405,17 @@ int main(int argc, char *argv[]) {
                                     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                                 }
                             }
+                        } else if (shell_op == ORCH_OP_QUERY_NET_FLOWS) {
+                            orch_net_flows_reply_t net_reply;
+                            memset(&net_reply, 0, sizeof(net_reply));
+                            net_reply.flow_count = (uint32_t)sotnet_get_flows(
+                                net_reply.flows, SOTNET_MAX_FLOWS);
+                            size_t nwords_n = sizeof(net_reply) / sizeof(seL4_Word);
+                            seL4_Word *src_n = (seL4_Word *)&net_reply;
+                            for (size_t i = 0; i < nwords_n; ++i) seL4_SetMR(i, src_n[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_n));
+                            printf("[orch] sotShell QUERY_NET_FLOWS served (%u flows)\n",
+                                   net_reply.flow_count);
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");

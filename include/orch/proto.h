@@ -13,6 +13,7 @@
 #define SOTOS_ORCH_PROTO_H
 
 #include <stdint.h>
+#include <sotnet/sotnet.h>
 
 #define ORCH_OP_BOOTSTRAP     1
 #define ORCH_OP_SPAWN         2
@@ -113,5 +114,15 @@ typedef struct orch_spawn_msg {
     uint64_t pledge;        /* obsd-δ: pledge template; 0 = default (PLEDGE_ALL) */
     char     argv_pool[ORCH_SPAWN_ARGV_BYTES];  /* sequential null-terminated strings */
 } orch_spawn_msg_t;  /* total = 64 + 16 + 8 + 368 = 456 bytes = 57 words */
+
+/* sotNet-ζ · query active network flows from sotShell.
+ * Orch replies with an orch_net_flows_reply_t packed into MRs. */
+#define ORCH_OP_QUERY_NET_FLOWS 9
+
+typedef struct orch_net_flows_reply {
+    uint32_t flow_count;
+    uint32_t pad0;
+    sotnet_flow_entry_t flows[SOTNET_MAX_FLOWS];
+} orch_net_flows_reply_t;
 
 #endif

@@ -95,6 +95,7 @@ static int cmd_interactive(seL4_CPtr orch_ep);
 static int cmd_list(seL4_CPtr orch_ep);
 static int cmd_kill(seL4_CPtr orch_ep, int pid);
 static int cmd_promote(seL4_CPtr orch_ep, int pid, int tier);
+static int cmd_sotnet(seL4_CPtr orch_ep);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -225,6 +226,41 @@ static int cmd_promote(seL4_CPtr orch_ep, int pid, int tier)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_sotnet · sotNet-ζ · list active network flows                  */
+/* ------------------------------------------------------------------ */
+static int cmd_sotnet(seL4_CPtr orch_ep)
+{
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_QUERY_NET_FLOWS, 0, 0, 0);
+    info = seL4_Call(orch_ep, info);
+    orch_net_flows_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t len    = seL4_MessageInfo_get_length(info);
+    size_t nwords = sizeof(reply) / sizeof(seL4_Word);
+    if (len > nwords) len = nwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < len; ++i) dst[i] = seL4_GetMR(i);
+
+    printf("sotos> sotnet · %u active flows\n", reply.flow_count);
+    if (reply.flow_count == 0) {
+        printf("  (no flows)\n");
+    } else {
+        for (uint32_t i = 0; i < reply.flow_count && i < SOTNET_MAX_FLOWS; ++i) {
+            const sotnet_flow_entry_t *f = &reply.flows[i];
+            printf("  pid=%u %u.%u.%u.%u:%u -> %u.%u.%u.%u:%u · out=%u in=%u\n",
+                   f->pid,
+                   f->src_ip & 0xFF, (f->src_ip >> 8) & 0xFF,
+                   (f->src_ip >> 16) & 0xFF, (f->src_ip >> 24) & 0xFF,
+                   ((f->src_port & 0xFF) << 8) | ((f->src_port >> 8) & 0xFF),
+                   f->dst_ip & 0xFF, (f->dst_ip >> 8) & 0xFF,
+                   (f->dst_ip >> 16) & 0xFF, (f->dst_ip >> 24) & 0xFF,
+                   ((f->dst_port & 0xFF) << 8) | ((f->dst_port >> 8) & 0xFF),
+                   f->bytes_out, f->bytes_in);
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_quit · send ORCH_OP_SHUTDOWN as the quit signal                */
 /* ------------------------------------------------------------------ */
 static int cmd_quit(seL4_CPtr orch_ep)
@@ -274,9 +310,10 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
 
     if (strcmp(cmd, "sotinfo") == 0)  return cmd_sotinfo(orch_ep);
     if (strcmp(cmd, "list") == 0)     return cmd_list(orch_ep);
+    if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, promote <pid> <tier>, kill <pid>, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, kill <pid>, quit\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -324,6 +361,7 @@ int main(int argc, char *argv[]) {
         "list",
         "promote 1 1",
         "sotinfo",
+        "sotnet",    /* sotNet-ζ · show active flows */
         "quit",
     };
 
@@ -332,7 +370,8 @@ int main(int argc, char *argv[]) {
          * All other commands (promote, kill, quit, unknown) get it here. */
         const char *dcmd = demo_commands[i];
         if (strncmp(dcmd, "sotinfo", 7) != 0 &&
-            strncmp(dcmd, "list",    4) != 0) {
+            strncmp(dcmd, "list",    4) != 0 &&
+            strncmp(dcmd, "sotnet",  6) != 0) {
             printf("sotos> %s\n", dcmd);
         }
         int ret = run_command(orch_ep, dcmd);
