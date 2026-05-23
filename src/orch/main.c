@@ -620,6 +620,35 @@ int main(int argc, char *argv[]) {
                             int drc = dns_plant(domain, ip_be);
                             seL4_Reply(seL4_MessageInfo_new(drc == 0 ? 0 : 1, 0, 0, 0));
                             printf("[orch] sotShell DNS_PLANT domain=%s rc=%d\n", domain, drc);
+                        } else if (shell_op == ORCH_OP_PHANTOM_RESPONSE) {
+                            /* sotNet-γ Phase 3-C · phantom server sends synthetic
+                             * response back for a Tier 2 sotbox's sendto.
+                             * Phase 3-D will enqueue in sotnet's pending-recv queue;
+                             * Phase 3-C just logs the close-the-loop arrival. */
+                            uint32_t pr_pid      = (uint32_t)seL4_GetMR(0);
+                            uint32_t pr_src_ip   = (uint32_t)seL4_GetMR(1);
+                            uint16_t pr_src_port = (uint16_t)seL4_GetMR(2);
+                            uint32_t pr_body_len = (uint32_t)seL4_GetMR(3);
+                            char pr_body[64 + 1];
+                            memset(pr_body, 0, sizeof(pr_body));
+                            if (pr_body_len > 64) pr_body_len = 64;
+                            size_t pr_nwords = (pr_body_len + 7) / 8;
+                            for (size_t i = 0; i < pr_nwords; ++i) {
+                                seL4_Word w = seL4_GetMR(4 + i);
+                                size_t chunk = (pr_body_len - i * 8 < 8)
+                                               ? pr_body_len - i * 8 : 8;
+                                memcpy(pr_body + i * 8, &w, chunk);
+                            }
+                            pr_body[pr_body_len] = '\0';
+                            printf("[orch] phantom→sotbox response · pid=%u src=%u.%u.%u.%u:%u body_len=%u body='%.40s%s'\n",
+                                   pr_pid,
+                                   pr_src_ip & 0xFF, (pr_src_ip >> 8) & 0xFF,
+                                   (pr_src_ip >> 16) & 0xFF, (pr_src_ip >> 24) & 0xFF,
+                                   ((pr_src_port & 0xFF) << 8) | ((pr_src_port >> 8) & 0xFF),
+                                   pr_body_len, pr_body,
+                                   pr_body_len > 40 ? "..." : "");
+                            /* Phase 3-D: enqueue in sotnet pending-recv queue here. */
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");
@@ -632,6 +661,38 @@ int main(int argc, char *argv[]) {
                         }
                     }
                 }
+                break;
+            }
+            case ORCH_OP_PHANTOM_RESPONSE: {
+                /* sotNet-γ Phase 3-C · phantom server sends synthetic response
+                 * back to orch after persona_dispatch resolves a redirect.
+                 * Arrives on orch's main listen_ep (badged by root in Phase 3-D).
+                 * Phase 3-C: decode + log.  Phase 3-D: enqueue for recvfrom(). */
+                uint32_t pr_pid      = (uint32_t)seL4_GetMR(0);
+                uint32_t pr_src_ip   = (uint32_t)seL4_GetMR(1);
+                uint16_t pr_src_port = (uint16_t)seL4_GetMR(2);
+                uint32_t pr_body_len = (uint32_t)seL4_GetMR(3);
+                char pr_body[64 + 1];
+                memset(pr_body, 0, sizeof(pr_body));
+                if (pr_body_len > 64) pr_body_len = 64;
+                size_t pr_nwords = (pr_body_len + 7) / 8;
+                for (size_t i = 0; i < pr_nwords; ++i) {
+                    seL4_Word w = seL4_GetMR(4 + i);
+                    size_t chunk = (pr_body_len - i * 8 < 8)
+                                   ? pr_body_len - i * 8 : 8;
+                    memcpy(pr_body + i * 8, &w, chunk);
+                }
+                pr_body[pr_body_len] = '\0';
+                printf("[orch] phantom→sotbox response · pid=%u src=%u.%u.%u.%u:%u body_len=%u body='%.40s%s'\n",
+                       pr_pid,
+                       pr_src_ip & 0xFF, (pr_src_ip >> 8) & 0xFF,
+                       (pr_src_ip >> 16) & 0xFF, (pr_src_ip >> 24) & 0xFF,
+                       ((pr_src_port & 0xFF) << 8) | ((pr_src_port >> 8) & 0xFF),
+                       pr_body_len, pr_body,
+                       pr_body_len > 40 ? "..." : "");
+                /* Phase 3-D: sotnet/sotnet.c gains pending_recv queue keyed by
+                 * (sotbox_pid, peer_ip, peer_port); enqueue here. */
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 break;
             }
             case ORCH_OP_SHUTDOWN: {

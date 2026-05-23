@@ -195,6 +195,16 @@ typedef struct orch_sotfs_plant_req {
 #define ORCH_OP_DNS_LIST  16
 #define ORCH_OP_DNS_PLANT 17
 
+/* sotNet-γ Phase 3-C · phantom server sends synthetic response BACK to orch.
+ * Orch queues it for the originating sotbox's next recvfrom() (Phase 3-D).
+ * MR(0) = pid          (sotbox fake_pid)
+ * MR(1) = src_ip_be    (phantom's source IP, network byte order)
+ * MR(2) = src_port_be  (phantom's source port, network byte order)
+ * MR(3) = body_len     (byte count, max 64)
+ * MR(4..) = body bytes packed 8 bytes per word (ceil(body_len/8) words)
+ */
+#define ORCH_OP_PHANTOM_RESPONSE 18
+
 #include <sotnet/dns.h>
 
 #define ORCH_DNS_MAX_ENTRIES 8
