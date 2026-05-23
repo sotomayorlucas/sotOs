@@ -158,4 +158,20 @@ uint32_t sotnet_get_ghost_drops(void);
  */
 uint32_t sotnet_get_ghost_bytes(void);
 
+/* -------------------------------------------------------------------------
+ * sotNet-δ · STS (Secure Transactional Sockets) Phase 1 counters.
+ * -------------------------------------------------------------------------*/
+
+/*
+ * sotnet_get_sto_commits: return number of UDP sends that completed with
+ * a successful STO COMMIT since boot.
+ */
+uint32_t sotnet_get_sto_commits(void);
+
+/*
+ * sotnet_get_sto_aborts: return number of UDP sends that failed and were
+ * recorded as STO ABORT since boot.
+ */
+uint32_t sotnet_get_sto_aborts(void);
+
 #endif /* SOTNET_SOTNET_H */

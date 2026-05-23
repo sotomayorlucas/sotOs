@@ -25,10 +25,20 @@
  */
 
 #include <sotnet/sotnet.h>
+#include <sto_local.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
+
+/* -------------------------------------------------------------------------
+ * sotNet-δ · STS (Secure Transactional Sockets) Phase 1 counters.
+ * -------------------------------------------------------------------------*/
+static uint32_t g_sotnet_sto_commits = 0;
+static uint32_t g_sotnet_sto_aborts  = 0;
+
+uint32_t sotnet_get_sto_commits(void) { return g_sotnet_sto_commits; }
+uint32_t sotnet_get_sto_aborts(void)  { return g_sotnet_sto_aborts; }
 
 /* Forward declarations for virtio-net layer (defined in storage_virtio_net.c). */
 extern int  virtio_net_tx(const uint8_t *frame, size_t len);
@@ -213,6 +223,13 @@ uint32_t sotnet_get_our_ip(void)
 int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
                     uint16_t src_port_be, const void *data, size_t data_len)
 {
+    /* sotNet-δ · STS Phase 1 · wrap the send in an STO transaction.
+     * Phase 1 proves the BEGIN/COMMIT/ABORT envelope.
+     * Phase 2 adds actual mid-flight rollback (sentinel promotes to Tier 1
+     * between begin and commit → sto_abort + rewind TCP seq numbers · wire
+     * saw nothing). */
+    sto_local_tx_t tx = sto_local_begin("sotnet:send_udp", "");
+
     struct udp_hdr {
         uint16_t src_port;
         uint16_t dst_port;
@@ -268,7 +285,17 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     /* sotNet-ζ · record flow for telemetry */
     sotnet_record_send(0, dst_ip_be, dst_port_be, src_port_be, (uint32_t)data_len);
 
-    return virtio_net_tx(pkt, off);
+    int rc = virtio_net_tx(pkt, off);
+
+    /* sotNet-δ · STS Phase 1 · commit or abort based on tx result. */
+    if (rc == 0) {
+        g_sotnet_sto_commits++;
+        sto_local_commit(tx);
+    } else {
+        g_sotnet_sto_aborts++;
+        sto_local_abort(tx);
+    }
+    return rc;
 }
 
 /* -------------------------------------------------------------------------
