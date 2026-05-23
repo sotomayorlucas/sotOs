@@ -57,6 +57,14 @@ static seL4_CPtr g_sentinel_ep = 0;
 void orch_set_sentinel_ep(seL4_CPtr ep) { g_sentinel_ep = ep; }
 seL4_CPtr orch_get_sentinel_ep(void) { return g_sentinel_ep; }
 
+/* sotNet-γ Phase 3-A · sotOs-net-phantom process event EP (Path D).
+ * phantom_record_redirect() sends ORCH_OP_PHANTOM_REDIRECT on this EP.
+ * 0 = phantom server not yet spawned (Phase 3-A disabled). */
+static seL4_CPtr g_phantom_event_ep = 0;
+
+void orch_set_phantom_event_ep(seL4_CPtr ep) { g_phantom_event_ep = ep; }
+seL4_CPtr orch_get_phantom_event_ep(void) { return g_phantom_event_ep; }
+
 int sotbox_alive_count(void) {
     int n = 0;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i)

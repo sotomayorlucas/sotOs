@@ -17,6 +17,7 @@ add_subdirectory(lucas)
 add_subdirectory(orch)
 add_subdirectory(sotshell)
 add_subdirectory(sentinel)
+add_subdirectory(net-phantom)
 add_subdirectory(root)
 
 # sotFS-γ Phase 2a · backing image for virtio-blk.  4 MiB zero-filled raw file

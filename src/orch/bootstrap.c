@@ -92,6 +92,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->sentinel_event_ep_slot >= free_start) {
         free_start = (seL4_CPtr)bs->sentinel_event_ep_slot + 1;
     }
+    /* sotNet-γ Phase 3-A: root may have placed the phantom event EP into orch's CSpace.
+     * Advance free_start past it so allocman does not hand out an occupied slot. */
+    if (bs->phantom_event_ep_slot != 0
+        && (seL4_CPtr)bs->phantom_event_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->phantom_event_ep_slot + 1;
+    }
     seL4_CPtr free_end   = (seL4_CPtr)1u << 14;   /* T3 created a 14-bit cnode */
 
     g_allocman = bootstrap_use_current_1level(
@@ -276,6 +282,16 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         orch_set_io_port_cap((seL4_CPtr)bs->io_port_slot);
         printf("[orch] IOPort cap received from root · slot=%lu\n",
                (unsigned long)bs->io_port_slot);
+    }
+
+    /* sotNet-γ Phase 3-A · capture the phantom event EP delegated by root.
+     * phantom_record_redirect() sends ORCH_OP_PHANTOM_REDIRECT on this EP
+     * to the sotOs-net-phantom server process. */
+    if (bs->phantom_event_ep_slot != 0) {
+        extern void orch_set_phantom_event_ep(seL4_CPtr ep);
+        orch_set_phantom_event_ep((seL4_CPtr)bs->phantom_event_ep_slot);
+        printf("[orch] phantom event EP received from root · slot=%lu (Phase 3-A active)\n",
+               (unsigned long)bs->phantom_event_ep_slot);
     }
 
     /* Path D · capture the sentinel event EP delegated by root.

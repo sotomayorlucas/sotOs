@@ -26,10 +26,16 @@
 
 #include <sotnet/sotnet.h>
 #include <sto_local.h>
+#include <orch/proto.h>
+#include <sel4/sel4.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
+
+/* sotNet-δ Phase 2 · sentinel EP accessor (defined in orch/sotbox_table.c,
+ * linked into the same orch image as sotnet.c). */
+extern seL4_CPtr orch_get_sentinel_ep(void);
 
 /* -------------------------------------------------------------------------
  * sotNet-δ · STS (Secure Transactional Sockets) Phase 1 counters.

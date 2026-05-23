@@ -53,7 +53,24 @@ int main(int argc, char *argv[]) {
         printf("[sentinel-ext] event pid=%d kind=%d arg=%lu\n",
                pid, kind, (unsigned long)arg);
 
-        /* Reply immediately so orch is not blocked. */
+        /* sotNet-δ Phase 2 · NET_PRECOMMIT must reply with a decision
+         * BEFORE the caller can proceed.  Handle it first, then continue
+         * to skip the default fire-and-forget reply below. */
+        if (kind == SENTINEL_EV_NET_PRECOMMIT) {
+            uint32_t dst_ip_be = (uint32_t)seL4_GetMR(2);
+            uint32_t len       = (uint32_t)seL4_GetMR(3);
+            /* Default policy · ALLOW.  Future Phase 3 rule pack:
+               check (pid, dst_ip, byte_rate) against thresholds. */
+            int decision = 0;  /* 0 = COMMIT (default allow), 1 = ABORT */
+            printf("[sentinel-ext] net pre-commit · pid=%d dst=0x%x len=%u · decision=%s\n",
+                   pid, dst_ip_be, len, decision == 0 ? "COMMIT" : "ABORT");
+            /* Reply with decision in MR(0). */
+            seL4_SetMR(0, (seL4_Word)decision);
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
+            continue;  /* skip default reply at end of loop */
+        }
+
+        /* Reply immediately so orch is not blocked (non-precommit events). */
         seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 
         if (kind == SENTINEL_EV_OPERATOR_PROMOTE) {

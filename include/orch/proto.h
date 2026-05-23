@@ -42,6 +42,7 @@
 #define SENTINEL_EV_WRITE            1
 #define SENTINEL_EV_OPERATOR_PROMOTE 2
 #define SENTINEL_EV_PLEDGE_VIOLATION 3
+#define SENTINEL_EV_NET_PRECOMMIT    4  /* sotNet-δ Phase 2 · per-tx pre-commit hook */
 
 typedef struct orch_promote_msg {
     int pid;     /* sotBox fake_pid */
@@ -89,6 +90,9 @@ typedef struct orch_bootstrap_info {
     /* Path D · EP that orch sends sentinel events on (badged BADGE_ORCH_SENTINEL_EVENT=0xA004).
      * 0 if sentinel was not pre-spawned by root (A3-Phase-B disabled). */
     uint64_t  sentinel_event_ep_slot;
+    /* sotNet-γ Phase 3-A · Path D · EP that orch/phantom.c sends PHANTOM_REDIRECT events on.
+     * 0 if sotOs-net-phantom was not pre-spawned by root (Phase 3-A disabled). */
+    uint64_t  phantom_event_ep_slot;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.
@@ -134,6 +138,15 @@ typedef struct orch_net_flows_reply {
 #define ORCH_OP_SOTFS_PLANT 12
 #define ORCH_OP_SOTFS_MKDIR 13
 #define ORCH_OP_SOTFS_RM    14
+
+/* sotNet-γ Phase 3-A · phantom server event from orch → sotOs-net-phantom.
+ * Fired by phantom_record_redirect() when a Tier 2 sotbox calls sendto.
+ * MR(0) = pid          (sotbox fake_pid)
+ * MR(1) = dst_ip_be    (destination IP, network byte order)
+ * MR(2) = dst_port_be  (destination port, network byte order)
+ * MR(3) = len          (payload length in bytes)
+ */
+#define ORCH_OP_PHANTOM_REDIRECT 15
 
 /* One directory entry returned by ORCH_OP_SOTFS_LS. */
 typedef struct orch_sotfs_dirent {

@@ -31,6 +31,7 @@
 #define BADGE_ORCH_STO               0xA003  /* sotFS-β-Phase-B · orch's STO session badge */
 #define BADGE_ORCH_SENTINEL_EVENT    0xA004  /* Path D · badged sentinel event EP in orch's CSpace */
 #define BADGE_SENTINEL_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in sentinel's CSpace */
+#define BADGE_ORCH_PHANTOM_EVENT     0xA006  /* sotNet-γ Phase 3-A · phantom event EP in orch's CSpace */
 
 static sotos_env_t env;
 
@@ -89,6 +90,49 @@ int main(void)
                            (unsigned long)sentinel_event_slot);
                 } else {
                     printf("[root] sentinel event EP mint failed · A3-Phase-B disabled\n");
+                }
+            }
+        }
+    }
+
+    /* sotNet-γ Phase 3-A Path D · Phase 1: allocate phantom event EP + configure
+     * phantom process BEFORE spawning orch (same rationale as sentinel above). */
+    vka_object_t phantom_event_ep_obj;
+    memset(&phantom_event_ep_obj, 0, sizeof(phantom_event_ep_obj));
+    sel4utils_process_t phantom_proc;
+    memset(&phantom_proc, 0, sizeof(phantom_proc));
+    int phantom_configured = 0;
+    seL4_CPtr phantom_event_slot = 0;   /* event EP slot in phantom's CSpace */
+
+    {
+        int ph_ev_err = vka_alloc_endpoint(&env.vka, &phantom_event_ep_obj);
+        if (ph_ev_err != 0) {
+            printf("[root] phantom event EP alloc failed (err=%d) · Phase 3-A disabled\n",
+                   ph_ev_err);
+        } else {
+            sel4utils_process_config_t phantom_config = process_config_default_simple(
+                &env.simple, "sotOs-net-phantom", seL4_MaxPrio);
+            phantom_config = process_config_mcp(phantom_config, seL4_MaxPrio);
+
+            int ph_sp_err = sel4utils_configure_process_custom(
+                &phantom_proc, &env.vka, &env.vspace, phantom_config);
+            if (ph_sp_err != 0) {
+                printf("[root] phantom configure_process_custom failed (err=%d) · Phase 3-A disabled\n",
+                       ph_sp_err);
+            } else {
+                /* Copy UNBADGED event EP into phantom's CSpace (slot 1 = initial EP).
+                 * sotOs-net-phantom seL4_Recvs on this slot. */
+                cspacepath_t ph_ev_path;
+                vka_cspace_make_path(&env.vka, phantom_event_ep_obj.cptr, &ph_ev_path);
+                phantom_event_slot = sel4utils_mint_cap_to_process(
+                    &phantom_proc, ph_ev_path, seL4_AllRights, 0 /* unbadged */);
+                if (phantom_event_slot != 0) {
+                    phantom_configured = 1;
+                    printf("[root] phantom configured · event_ep=%lu phantom_event_slot=%lu\n",
+                           (unsigned long)phantom_event_ep_obj.cptr,
+                           (unsigned long)phantom_event_slot);
+                } else {
+                    printf("[root] phantom event EP mint failed · Phase 3-A disabled\n");
                 }
             }
         }
@@ -250,6 +294,46 @@ int main(void)
         }
     } else if (sentinel_configured && orch_ep == 0) {
         printf("[root] sentinel configured but orch failed · A3-Phase-B disabled\n");
+    }
+
+    /* sotNet-γ Phase 3-A Path D · Phase 2: complete phantom wiring now that orch is live.
+     *   (a) Copy event EP into orch's CSpace → bs.phantom_event_ep_slot
+     *   (b) Resume phantom with argv = [name, event_slot]
+     * phantom_configured == 1 means Phase 1 succeeded. */
+    if (orch_ep != 0 && phantom_configured) {
+        /* (a) Copy event EP into orch's CSpace (unbadged). */
+        seL4_CPtr orch_phantom_slot = sel4utils_copy_cap_to_process(
+            &orch_proc, &env.vka, phantom_event_ep_obj.cptr);
+
+        if (orch_phantom_slot != 0) {
+            bs.phantom_event_ep_slot = (uint64_t)orch_phantom_slot;
+
+            /* (b) Resume phantom with argv. */
+            char ph_ev_slot_str[32];
+            snprintf(ph_ev_slot_str, sizeof(ph_ev_slot_str), "%lu",
+                     (unsigned long)phantom_event_slot);
+            char *phantom_argv[] = {
+                "sotOs-net-phantom",
+                ph_ev_slot_str,
+                NULL
+            };
+            int ph_launch_err = sel4utils_spawn_process_v(
+                &phantom_proc, &env.vka, &env.vspace,
+                2, phantom_argv, 1 /* resume */);
+            if (ph_launch_err != 0) {
+                printf("[root] phantom spawn_process_v failed (err=%d) · Phase 3-A disabled\n",
+                       ph_launch_err);
+                bs.phantom_event_ep_slot = 0;
+            } else {
+                printf("[root] phantom ready · orch_phantom_slot=%lu phantom_event_slot=%lu\n",
+                       (unsigned long)orch_phantom_slot,
+                       (unsigned long)phantom_event_slot);
+            }
+        } else {
+            printf("[root] phantom Phase 2 orch EP copy failed · Phase 3-A disabled\n");
+        }
+    } else if (phantom_configured && orch_ep == 0) {
+        printf("[root] phantom configured but orch failed · Phase 3-A disabled\n");
     }
 
     if (orch_ep != 0) {

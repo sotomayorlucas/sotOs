@@ -14,6 +14,7 @@ set(CHILD_BINS
     "$<TARGET_FILE:sotOs-sto_cap_revoke>"
     "$<TARGET_FILE:sotOs-lucas-orch>"
     "$<TARGET_FILE:sotOs-sentinel>"
+    "$<TARGET_FILE:sotOs-net-phantom>"
     "${LUCAS_HELLO_BIN}"
     "${LUCAS_BUSYBOX_BIN}"
     "${LUCAS_UDP_SEND_BIN}")
@@ -22,6 +23,7 @@ MakeCPIO(children_archive.o "${CHILD_BINS}"
             sotOs-sto_cap_revoke
             sotOs-lucas-orch
             sotOs-sentinel
+            sotOs-net-phantom
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_BUSYBOX_BIN}"
             "${LUCAS_UDP_SEND_BIN}")
