@@ -319,6 +319,47 @@ int main(int argc, char *argv[]) {
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords));
                 break;
             }
+            case ORCH_OP_PROMOTE_TIER: {
+                /* C2-B · A3 round-trip: sentinel-ext calls back with PROMOTE_TIER
+                 * via the badged callback EP (badge=0xA005 per Path D).
+                 * Also handles future direct root/shell promote calls in the main loop. */
+                int pmain_pid  = (int)seL4_GetMR(0);
+                int pmain_tier = (int)seL4_GetMR(1);
+                if (badge == 0xA005) {
+                    /* Sentinel-driven promotion from the external sentinel process. */
+                    lucas_state_t *st = NULL;
+                    if (pmain_pid >= 1 && pmain_pid <= SOTBOX_MAX_SLOTS)
+                        st = sotbox_get_slot(pmain_pid - 1);
+                    if (!st) {
+                        printf("[orch] sentinel-driven promotion · pid=%d not found (round-trip OK)\n",
+                               pmain_pid);
+                        seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
+                    } else {
+                        printf("[orch] sentinel-driven promotion · pid=%d → tier=%d (round-trip OK)\n",
+                               pmain_pid, pmain_tier);
+                        lucas_set_tier(st, pmain_tier);
+                        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                    }
+                } else {
+                    /* Generic promote from root or other callers in main loop. */
+                    if (pmain_pid < 1 || pmain_pid > SOTBOX_MAX_SLOTS) {
+                        printf("[orch] PROMOTE pid=%d out of range\n", pmain_pid);
+                        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+                    } else {
+                        lucas_state_t *st = sotbox_get_slot(pmain_pid - 1);
+                        if (!st) {
+                            printf("[orch] PROMOTE pid=%d not found\n", pmain_pid);
+                            seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
+                        } else {
+                            printf("[orch] PROMOTE pid=%d tier %d -> %d\n",
+                                   pmain_pid, st->tier, pmain_tier);
+                            lucas_set_tier(st, pmain_tier);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                        }
+                    }
+                }
+                break;
+            }
             case ORCH_OP_SPAWN_NATIVE: {
                 /* L4-T3: spawn a native seL4 binary from orch's CPIO.
                  * Payload: orch_spawn_msg_t; only binname is used for L4.

@@ -14,7 +14,7 @@
 #include "state.h"
 #include <stdio.h>
 
-#define SENTINEL_WRITE_THRESHOLD 5
+#define SENTINEL_WRITE_THRESHOLD 100   /* C2-B · raised so sentinel-ext drives promotion; was 5 */
 
 void sentinel_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
     (void)fd; (void)bytes;
