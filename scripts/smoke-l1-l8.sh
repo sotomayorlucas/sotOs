@@ -96,6 +96,22 @@ declare -a CHECKS=(
   "sotNet-β-4·sendto:\\[sotnet-β\\] UDP send"
   # L10 full: PTY VFS backend mounted at /dev/p alongside /proc + / + /tmp
   "L10·pty-mount:installed mount table \\(4 entries"
+  # C5-A: Path-D sentinel-ext spawned · receiving on IPC EP
+  "Path-D·sentinel-spawn:\\[sentinel-ext\\] spawned.*receiving on EP"
+  # C5-A: A3 Phase-B round-trip · orch processes sentinel-driven promotion
+  "A3·round-trip:\\[orch\\] sentinel-driven promotion.*pid="
+  # C5-A: sotFS-θ Forman-Ricci RANSOMWARE candidate trigger fires at init
+  "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate"
+  # C5-A: sotShell mkdir · STO IPC confirms real VFS op (real IPC path)
+  "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir"
+  # C5-A: sotShell ls post-mkdir · 8 entries visible after operator-dir planted
+  "sotShell·ls:sotos> ls /tmp.*8 entries"
+  # C5-A: sotShell grep command executed against honey-aws-creds
+  "sotShell·grep:sotos> grep aws_access /tmp/honey-aws-creds"
+  # C5-A: sotShell tail command executed against honey-readme
+  "sotShell·tail:sotos> tail /tmp/honey-readme.txt"
+  # C5-A: L4-Phase-C interactive-input polling · scripted demo completes cleanly
+  "L4-Phase-C·prompt:\\[sotshell\\] scripted demo complete.*polling for interactive input"
 )
 
 pass=0
