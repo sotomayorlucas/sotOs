@@ -114,6 +114,8 @@ declare -a CHECKS=(
   "γ-Phase-3-D·loop:\\[orch\\] phantom.*response · pid="
   # C5-A: L4-Phase-C interactive-input polling · scripted demo completes cleanly
   "L4-Phase-C·prompt:\\[sotshell\\] scripted demo complete.*polling for interactive input"
+  # sotNet-ζ: sotShell dns lookup HIT against pre-seeded honey domain (tripwire armed)
+  "sotShell·dns-lookup:\\[dns\\] HIT · ransomware-pay\\.example"
 )
 
 pass=0

@@ -105,6 +105,7 @@ static int cmd_tail(seL4_CPtr orch_ep, const char *path);
 static int cmd_grep(seL4_CPtr orch_ep, const char *pattern, const char *path);
 static int cmd_dns_list(seL4_CPtr orch_ep);
 static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_str);
+static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -586,6 +587,58 @@ static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_s
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_dns_lookup · sotNet-ζ · honey-domain lookup tripwire           */
+/*                                                                    */
+/* Client-side (Path A): we reuse the existing ORCH_OP_DNS_LIST IPC   */
+/* to pull the full honey table, then match the operator-supplied     */
+/* domain locally.  No new orch op required.                          */
+/*                                                                    */
+/* On HIT we emit two lines:                                          */
+/*   [dns] HIT · <domain> → A.B.C.D (HONEY · tripwire armed)          */
+/*   [dns-audit] pid=. operator-lookup honey-hit <domain> → A.B.C.D   */
+/* On MISS:                                                           */
+/*   [dns] MISS · <domain> not in honey table                         */
+/*                                                                    */
+/* The dns-audit line follows the sotOs audit-log convention so a     */
+/* future sentinel/audit consumer can grep it downstream.             */
+/* ------------------------------------------------------------------ */
+static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain)
+{
+    if (!domain || domain[0] == '\0') {
+        printf("usage: dns lookup <domain>\n");
+        return -1;
+    }
+    /* Fetch full honey table via existing DNS_LIST IPC. */
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_DNS_LIST, 0, 0, 0);
+    info = seL4_Call(orch_ep, info);
+    orch_dns_list_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t len    = seL4_MessageInfo_get_length(info);
+    size_t nwords = sizeof(reply) / sizeof(seL4_Word);
+    if (len > nwords) len = nwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < len; ++i) dst[i] = seL4_GetMR(i);
+
+    for (uint32_t i = 0; i < reply.entry_count && i < ORCH_DNS_MAX_ENTRIES; ++i) {
+        const dns_list_entry_t *e = &reply.entries[i];
+        if (strcmp(e->domain, domain) == 0) {
+            uint32_t ip = e->ip_be;
+            printf("[dns] HIT · %s → %u.%u.%u.%u (HONEY · tripwire armed)\n",
+                   domain,
+                   ip & 0xFF, (ip >> 8) & 0xFF,
+                   (ip >> 16) & 0xFF, (ip >> 24) & 0xFF);
+            printf("[dns-audit] pid=. operator-lookup honey-hit %s → %u.%u.%u.%u\n",
+                   domain,
+                   ip & 0xFF, (ip >> 8) & 0xFF,
+                   (ip >> 16) & 0xFF, (ip >> 24) & 0xFF);
+            return 0;
+        }
+    }
+    printf("[dns] MISS · %s not in honey table\n", domain);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_quit · send ORCH_OP_SHUTDOWN as the quit signal                */
 /* ------------------------------------------------------------------ */
 static int cmd_quit(seL4_CPtr orch_ep)
@@ -638,7 +691,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, quit\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -717,7 +770,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         return cmd_grep(orch_ep, pat_buf, gpath);
     }
     if (strcmp(cmd, "dns") == 0) {
-        /* `dns list` or `dns plant <domain> <ip>` */
+        /* `dns list` or `dns plant <domain> <ip>` or `dns lookup <domain>` */
         const char *args = (line[i] == ' ') ? line + i + 1 : "";
         while (*args == ' ') args++;
         if (strncmp(args, "list", 4) == 0 && (args[4] == '\0' || args[4] == ' ')) {
@@ -738,7 +791,16 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
             const char *ip_str = space + 1;
             return cmd_dns_plant(orch_ep, domain_buf, ip_str);
         }
-        printf("usage: dns list  |  dns plant <domain> <ip>\n");
+        if (strncmp(args, "lookup ", 7) == 0) {
+            const char *domain = args + 7;
+            while (*domain == ' ') domain++;
+            if (*domain == '\0') {
+                printf("usage: dns lookup <domain>\n");
+                return -1;
+            }
+            return cmd_dns_lookup(orch_ep, domain);
+        }
+        printf("usage: dns list  |  dns plant <domain> <ip>  |  dns lookup <domain>\n");
         return -1;
     }
     printf("[sotshell] unknown command: '%s'\n", cmd);
@@ -787,6 +849,7 @@ int main(int argc, char *argv[]) {
         "dns list",                             /* sotNet-ζ · show seeded honey domains */
         "dns plant operator-c2.example. 192.168.99.7", /* sotNet-ζ · operator plants entry */
         "dns list",                             /* sotNet-ζ · show 5 entries after plant */
+        "dns lookup ransomware-pay.example.",   /* sotNet-ζ · honey tripwire HIT demo */
         "quit",
     };
 
