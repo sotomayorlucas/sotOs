@@ -590,6 +590,42 @@ int main(void)
             printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
         }
 
+        /* PY4 · arch_prctl minimal reproducer.  Tiny static ELF that
+         * issues `arch_prctl(ARCH_SET_FS, 0xdeadbeef)` immediately
+         * followed by `ret` — the exact `syscall ; ret` pattern that
+         * CPython's musl __set_thread_area crashes on at `entry+2`.
+         *
+         * Outcomes:
+         *   • "AP-PASS" in serial log → syscall+ret works in isolation;
+         *     bug is Python-specific (code layout, surrounding data, etc.).
+         *   • Fault at the fixture's ret with the same signature as
+         *     Python (rip_post+2, RSP unchanged, RAX corrupted) → bug
+         *     is general; isolated from the 24 MiB CPython binary into
+         *     a ~100-byte one.
+         *
+         * Spawned AFTER busybox demos / pthread_test, BEFORE Python so
+         * the orch pool is still warm.  See src/test/lucas_arch_prctl. */
+        {
+            static orch_spawn_msg_t ap_msg;
+            memset(&ap_msg, 0, sizeof(ap_msg));
+            const char *ap_argv[] = { "arch_prctl_test" };
+            strlcpy(ap_msg.binname, "arch_prctl_test.bin", ORCH_SPAWN_BINNAME_BYTES);
+            ap_msg.argc         = 1;
+            ap_msg.profile      = 0;
+            ap_msg.initial_tier = 0;
+            size_t ap_off = 0;
+            size_t ap_l = strlen(ap_argv[0]) + 1;
+            memcpy(ap_msg.argv_pool + ap_off, ap_argv[0], ap_l);
+            size_t nwords_ap = sizeof(ap_msg) / sizeof(seL4_Word);
+            seL4_Word *src_ap = (seL4_Word *)&ap_msg;
+            for (size_t i = 0; i < nwords_ap; ++i) seL4_SetMR(i, src_ap[i]);
+            seL4_MessageInfo_t info_ap = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_ap);
+            printf("[root] PY4 · spawning arch_prctl_test.bin (syscall+ret isolator · expect 'AP-PASS')\n");
+            seL4_MessageInfo_t reply_ap = seL4_Call(orch_ep, info_ap);
+            seL4_Word rc_ap = seL4_MessageInfo_get_label(reply_ap);
+            printf("[root] PY4 · arch_prctl_test.bin spawn rc=%lu\n", (unsigned long)rc_ap);
+        }
+
         /* L11-β-2 · CPython 3.12 hello-world attempt (now L11-γ exercise).
          * 24 MiB static binary, ~30 MiB of LOAD segments.  With L11-γ
          * stdlib infra landed (orch budget bump + sotfs-backed stdlib),
