@@ -121,6 +121,12 @@ int64_t lucas_sys_pledge             (lucas_state_t *, uint64_t, uint64_t, uint6
 /* U4 · shared-memory subsystem (handlers_shm.c) */
 int64_t lucas_sys_shm_open           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_shm_unlink         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* U1 · MS-M1 · tar-metadata syscalls (handlers_fs.c) */
+int64_t lucas_sys_fchmod             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fchown             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_utimensat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_mknod              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_mknodat            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -304,6 +310,13 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         /* U4 · POSIX shared-memory subsystem. */
         case LX_SYS_shm_open:             return lucas_sys_shm_open;
         case LX_SYS_shm_unlink:           return lucas_sys_shm_unlink;
+        /* U1 · MS-M1 · tar-metadata syscalls (no-op for perm/owner/time,
+         * -EPERM for device-special files since sotFS has no /dev nodes). */
+        case LX_SYS_fchmod:               return lucas_sys_fchmod;
+        case LX_SYS_fchown:               return lucas_sys_fchown;
+        case LX_SYS_utimensat:            return lucas_sys_utimensat;
+        case LX_SYS_mknod:                return lucas_sys_mknod;
+        case LX_SYS_mknodat:              return lucas_sys_mknodat;
         default:                  return sys_enosys;
     }
 }

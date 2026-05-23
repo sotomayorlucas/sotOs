@@ -142,6 +142,15 @@
 #define LX_SYS_sched_getaffinity  204  /* sched_getaffinity · os.cpu_count() · single-CPU mask */
 #define LX_SYS_readlinkat         267  /* readlinkat · /proc/self/exe probe · synthetic resolve */
 
+/* U1 · MS-M1 · tar-metadata syscalls (stub-real · log + accept since sotFS
+ * doesn't track perms/owners/timestamps). Linux x86_64 numbers from
+ * arch/x86/entry/syscalls/syscall_64.tbl. */
+#define LX_SYS_fchmod             91   /* fchmod(fd, mode) · accept silently · let tar proceed */
+#define LX_SYS_fchown             93   /* fchown(fd, uid, gid) · accept silently */
+#define LX_SYS_mknod              133  /* mknod(path, mode, dev) · -EPERM (no device files) */
+#define LX_SYS_mknodat            259  /* mknodat(dirfd, path, mode, dev) · -EPERM */
+#define LX_SYS_utimensat          280  /* utimensat(dirfd, path, times, flags) · accept */
+
 /* OBSD-δ-1 · LUCAS-private syscall numbers, allocated above the Linux ABI
  * range to avoid collisions with arch/x86/entry/syscalls/syscall_64.tbl.
  * The dispatcher owns this namespace · userland calls into LUCAS via the
