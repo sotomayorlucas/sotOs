@@ -73,6 +73,7 @@ extern vka_t    *orch_vka(void);
 extern simple_t *orch_simple(void);
 extern vspace_t *orch_parent_vspace_ptr(void);
 extern int       orch_env_init(void);
+extern seL4_CPtr orch_get_sentinel_ep(void);
 
 /* Path D: sentinel is now pre-spawned by root as a sibling of orch.
  * orch_spawn_sentinel() from commit 7d110fd has been removed.
@@ -427,6 +428,14 @@ int main(int argc, char *argv[]) {
                                     printf("[orch] PROMOTE pid=%d tier %d -> %d\n",
                                            pmsg.pid, st->tier, pmsg.tier);
                                     lucas_set_tier(st, pmsg.tier);
+                                    /* Sentinel audit trail · Path D */
+                                    if (orch_get_sentinel_ep() != 0) {
+                                        seL4_SetMR(0, (seL4_Word)pmsg.pid);
+                                        seL4_SetMR(1, (seL4_Word)SENTINEL_EV_OPERATOR_PROMOTE);
+                                        seL4_SetMR(2, (seL4_Word)pmsg.tier);
+                                        seL4_Call(orch_get_sentinel_ep(),
+                                                  seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 3));
+                                    }
                                     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                                 }
                             }

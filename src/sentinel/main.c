@@ -56,7 +56,10 @@ int main(int argc, char *argv[]) {
         /* Reply immediately so orch is not blocked. */
         seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 
-        if (kind == SENTINEL_EV_WRITE) {
+        if (kind == SENTINEL_EV_OPERATOR_PROMOTE) {
+            printf("[sentinel-ext] operator promoted pid=%d to tier=%lu\n",
+                   pid, (unsigned long)arg);
+        } else if (kind == SENTINEL_EV_WRITE) {
             if (pid >= 1 && pid < 16) {
                 write_counts[pid]++;
                 if (write_counts[pid] > 5 && orch_ep != 0) {

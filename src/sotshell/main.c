@@ -578,7 +578,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, quit\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -590,6 +590,18 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         if (line[i] == ' ')
             sscanf(line + i + 1, "%d %d", &pid, &tier);
         return cmd_promote(orch_ep, pid, tier);
+    }
+    if (strcmp(cmd, "ghost") == 0) {
+        int pid = (line[i] == ' ') ? atoi(line + i + 1) : 0;
+        return cmd_promote(orch_ep, pid, 1);
+    }
+    if (strcmp(cmd, "phantom") == 0) {
+        int pid = (line[i] == ' ') ? atoi(line + i + 1) : 0;
+        return cmd_promote(orch_ep, pid, 2);
+    }
+    if (strcmp(cmd, "clear") == 0) {
+        int pid = (line[i] == ' ') ? atoi(line + i + 1) : 0;
+        return cmd_promote(orch_ep, pid, 0);
     }
     if (strcmp(cmd, "ls") == 0) {
         const char *path = (line[i] == ' ') ? line + i + 1 : "/tmp";

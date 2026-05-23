@@ -39,7 +39,8 @@
 #define ORCH_OP_SENTINEL_EVENT 7
 
 /* Sentinel event kinds (used in MR(1) of ORCH_OP_SENTINEL_EVENT). */
-#define SENTINEL_EV_WRITE 1
+#define SENTINEL_EV_WRITE            1
+#define SENTINEL_EV_OPERATOR_PROMOTE 2
 
 typedef struct orch_promote_msg {
     int pid;     /* sotBox fake_pid */
