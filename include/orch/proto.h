@@ -44,6 +44,12 @@
 #define SENTINEL_EV_PLEDGE_VIOLATION 3
 #define SENTINEL_EV_NET_PRECOMMIT    4  /* sotNet-δ Phase 2 · per-tx pre-commit hook */
 #define SENTINEL_EV_CURVATURE        5  /* sotFS-θ rule fires · curvature anomaly */
+#define SENTINEL_EV_DNS_HIT          6  /* sotNet-ε Phase 2 · honey-domain lookup hit
+                                         *  MR(0) = pid             (0 = system / bootstrap)
+                                         *  MR(1) = SENTINEL_EV_DNS_HIT
+                                         *  MR(2) = ip_be            (phantom A record, network byte order)
+                                         *  MR(3..9) = domain[0..55] (null-padded ASCII · up to 56 bytes
+                                         *                            packed 8 bytes per word, MR(3)=bytes 0..7) */
 
 typedef struct orch_promote_msg {
     int pid;     /* sotBox fake_pid */
@@ -204,6 +210,15 @@ typedef struct orch_sotfs_plant_req {
  * MR(4..) = body bytes packed 8 bytes per word (ceil(body_len/8) words)
  */
 #define ORCH_OP_PHANTOM_RESPONSE 18
+
+/* sotNet-γ Phase 3-D-2 · operator-driven phantom redirect trigger.
+ * sotShell command `phantom-trigger <dst_ip> <dst_port>` synthesizes a Tier 2
+ * sendto-style redirect on demand, exercising the close-the-loop path for
+ * operator demos without needing a real Tier 2 sotbox transmission.
+ * MR(0) = dst_ip_be    (destination IP, network byte order)
+ * MR(1) = dst_port_be  (destination port, network byte order)
+ */
+#define ORCH_OP_PHANTOM_TRIGGER  19
 
 #include <sotnet/dns.h>
 

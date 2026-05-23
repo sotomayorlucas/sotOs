@@ -15,7 +15,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
     DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}" sotOs-shell sotOs-sto
             "${LUCAS_UDP_SEND_BIN}")
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c orch_archive.o
+add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c

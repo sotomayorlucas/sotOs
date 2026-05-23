@@ -116,6 +116,8 @@ declare -a CHECKS=(
   "L4-Phase-C·prompt:\\[sotshell\\] scripted demo complete.*polling for interactive input"
   # sotNet-ζ: sotShell dns lookup HIT against pre-seeded honey domain (tripwire armed)
   "sotShell·dns-lookup:\\[dns\\] HIT · ransomware-pay\\.example"
+  # sotNet-ε Phase 2: orch-side dns_lookup HIT fires sentinel-ext audit event
+  "sentinel·dns-hit:\\[sentinel-ext\\] DNS HIT · operator-lookup honey-domain=malicious-c2"
 )
 
 pass=0

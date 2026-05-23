@@ -13,6 +13,15 @@
 #include <string.h>
 #include <stdio.h>
 
+/* sotNet-ε Phase 2 · sentinel notify hook · implemented in lucas/backends_sotfs.c
+ * (which has full seL4 includes).  Declared here as a weak symbol so dns.c
+ * compiles without seL4 headers · same pattern as sotfs_ricci_sentinel_notify. */
+void sotnet_dns_sentinel_notify(const char *domain, uint32_t ip_be) __attribute__((weak));
+void sotnet_dns_sentinel_notify(const char *domain, uint32_t ip_be)
+{
+    (void)domain; (void)ip_be; /* default no-op stub */
+}
+
 #define DNS_MAX_HONEY_ENTRIES 16
 
 typedef struct {
@@ -53,6 +62,9 @@ int dns_lookup(const char *domain, uint32_t *out_ip_be) {
                    domain,
                    *out_ip_be & 0xFF, (*out_ip_be >> 8) & 0xFF,
                    (*out_ip_be >> 16) & 0xFF, (*out_ip_be >> 24) & 0xFF);
+            /* sotNet-ε Phase 2 · audit-log honey-domain lookup via sentinel-ext.
+             * Weak hook · no-op when sotnet is linked without lucas backends. */
+            sotnet_dns_sentinel_notify(domain, *out_ip_be);
             return 0;
         }
     }

@@ -120,6 +120,27 @@ int main(int argc, char *argv[]) {
             continue;  /* skip default reply at end of loop */
         }
 
+        /* sotNet-ε Phase 2 · DNS_HIT event · audit-log honey-domain lookups.
+         * MR(2) = ip_be (phantom A record, network byte order)
+         * MR(3..9) = domain bytes 0..55, packed 8 bytes per word (null-padded). */
+        if (kind == SENTINEL_EV_DNS_HIT) {
+            uint32_t ip_be = (uint32_t)seL4_GetMR(2);
+            char     domain[57];
+            memset(domain, 0, sizeof(domain));
+            for (int i = 0; i < 7; ++i) {
+                seL4_Word w = seL4_GetMR(3 + i);
+                memcpy(domain + i * 8, &w, 8);
+            }
+            domain[56] = '\0';
+            printf("[sentinel-ext] DNS HIT · operator-lookup honey-domain=%s ip=%u.%u.%u.%u (auditing only)\n",
+                   domain,
+                   ip_be & 0xFF, (ip_be >> 8) & 0xFF,
+                   (ip_be >> 16) & 0xFF, (ip_be >> 24) & 0xFF);
+            /* Default reply · DNS hook doesn't await a decision (audit-only). */
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            continue;  /* skip default reply at end of loop */
+        }
+
         /* Reply immediately so orch is not blocked (non-precommit events). */
         seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 
