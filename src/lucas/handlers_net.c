@@ -33,6 +33,12 @@ static inline uint16_t net_htons(uint16_t v) {
     return (uint16_t)((v << 8) | (v >> 8));
 }
 
+/* δ-1 default local port (BE) used until lucas_sys_bind stores a real port.
+ * 80 → BE = 0x5000 = 20480. */
+static inline uint16_t lucas_default_local_port_be(void) {
+    return net_htons(80);
+}
+
 /* Forward-declare the copy helper defined in handlers_fs.c. */
 int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
                           const void *src_buf, size_t size);
@@ -91,44 +97,113 @@ int64_t lucas_sys_bind(lucas_state_t *st,
 }
 
 /* ------------------------------------------------------------------ */
-/* listen() · no-op success.                                           */
+/* listen() · sotNet-δ-1 · drive tcp_passive_open to create LISTEN slot. */
+/* For δ-1: bind() is a stub, so we use a default local port (80).      */
+/* δ-2 will wire bind to stash a real port into the fd struct.          */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_listen(lucas_state_t *st,
                           uint64_t fd, uint64_t backlog,
                           uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)backlog; (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)_2; (void)_3; (void)_4; (void)_5;
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
-    printf("[sotnet-α] pid=%d listen(fd=%lu, backlog=%lu) → 0 (stub)\n",
-           st->fake_pid, (unsigned long)fd, (unsigned long)backlog);
+
+    uint16_t local_port_be = lucas_default_local_port_be();
+    struct tcp_conn *lc = tcp_passive_open(local_port_be);
+    if (!lc) {
+        printf("[listen] pid=%d port=80 backlog=%lu · tcp_passive_open FAILED\n",
+               st->fake_pid, (unsigned long)backlog);
+        return -(int64_t)98;   /* EADDRINUSE · all TCP conn slots taken or port already LISTEN */
+    }
+    printf("[listen] pid=%d port=%u backlog=%d\n",
+           st->fake_pid, 80, (int)backlog);
     return 0;
 }
 
 /* ------------------------------------------------------------------ */
-/* accept() · Phase α has no peers; returns -EAGAIN.                  */
+/* accept() · sotNet-δ-1 · dequeue an ESTABLISHED conn from the LISTEN  */
+/* slot.  Returns -EAGAIN if no completed handshakes are pending.       */
+/* On success, allocates a fresh LUCAS_FD_SOCKET fd for the new conn    */
+/* and fills *addr_out / *addrlen_out (when non-NULL) with the peer.    */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_accept(lucas_state_t *st,
-                          uint64_t fd, uint64_t _1, uint64_t _2,
+                          uint64_t fd, uint64_t addr_vaddr,
+                          uint64_t addrlen_vaddr,
                           uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)_3; (void)_4; (void)_5;
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
-    printf("[sotnet-α] pid=%d accept(fd=%lu) → -EAGAIN (no peer · Phase α stub)\n",
-           st->fake_pid, (unsigned long)fd);
-    return -(int64_t)11;  /* EAGAIN */
+
+    uint16_t local_port_be = lucas_default_local_port_be();
+    struct tcp_conn *conn = tcp_accept_dequeue(local_port_be);
+    if (!conn) {
+        return -(int64_t)11;  /* EAGAIN */
+    }
+
+    /* Allocate a new fd for the accepted connection.  Inherit family/type
+     * from the listening socket's flags stash (high/low 16 bits). */
+    int family = (int)((st->fds[fd].flags >> 16) & 0xFFFF);
+    int type   = (int)( st->fds[fd].flags        & 0xFFFF);
+    int new_fd = alloc_sotnet_fd(st, family, type, 0);
+    if (new_fd < 0) {
+        return (int64_t)new_fd;
+    }
+
+    /* Fill peer sockaddr_in when caller asked for it. */
+    if (addr_vaddr && addrlen_vaddr) {
+        struct {
+            uint16_t family;
+            uint16_t port_be;
+            uint32_t addr_be;
+            uint8_t  pad[8];
+        } __attribute__((packed)) sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.family  = 2;  /* AF_INET */
+        sa.port_be = conn->remote_port_be;
+        sa.addr_be = conn->remote_ip_be;
+
+        uint32_t user_alen = sizeof(sa);
+        (void)lucas_copy_from_client(st, (uintptr_t)addrlen_vaddr,
+                                     &user_alen, sizeof(user_alen));
+        uint32_t write_len = user_alen < sizeof(sa) ? user_alen : sizeof(sa);
+        if (write_len && lucas_copy_to_client(st, (uintptr_t)addr_vaddr,
+                                              &sa, write_len) != 0) {
+            /* Roll the fd back so we don't leak it. */
+            st->fds[new_fd].kind = LUCAS_FD_INVALID;
+            return -(int64_t)LX_EFAULT;
+        }
+        uint32_t actual = sizeof(sa);
+        (void)lucas_copy_to_client(st, (uintptr_t)addrlen_vaddr,
+                                   &actual, sizeof(actual));
+    }
+
+    uint32_t rip = conn->remote_ip_be;
+    uint16_t rport_host = (uint16_t)(((conn->remote_port_be & 0xFF) << 8) |
+                                     ((conn->remote_port_be >> 8) & 0xFF));
+    printf("[accept] pid=%d new conn from %u.%u.%u.%u:%u fd=%d\n",
+           st->fake_pid,
+           (unsigned)( rip        & 0xFF),
+           (unsigned)((rip >>  8) & 0xFF),
+           (unsigned)((rip >> 16) & 0xFF),
+           (unsigned)((rip >> 24) & 0xFF),
+           (unsigned)rport_host, new_fd);
+    return (int64_t)new_fd;
 }
 
 /* ------------------------------------------------------------------ */
-/* accept4() · thin wrapper around accept.                             */
+/* accept4() · thin wrapper around accept.  flags (SOCK_NONBLOCK /     */
+/* SOCK_CLOEXEC) are ignored in δ-1 · they affect the new fd state     */
+/* and will be wired when alloc_sotnet_fd grows a flags arg.           */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_accept4(lucas_state_t *st,
-                           uint64_t fd, uint64_t _1, uint64_t _2,
+                           uint64_t fd, uint64_t addr_vaddr,
+                           uint64_t addrlen_vaddr,
                            uint64_t flags, uint64_t _4, uint64_t _5)
 {
-    (void)flags;
-    return lucas_sys_accept(st, fd, _1, _2, 0, _4, _5);
+    (void)flags; (void)_4; (void)_5;
+    return lucas_sys_accept(st, fd, addr_vaddr, addrlen_vaddr, 0, 0, 0);
 }
 
 /* ------------------------------------------------------------------ */
