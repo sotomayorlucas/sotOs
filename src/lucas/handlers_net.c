@@ -164,6 +164,18 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
         return (int64_t)len;   /* synthetic success */
     }
 
+    if (st->functor && st->functor->is_shadow) {
+        /* Mirror Phantom · sotNet-γ Phase 2 scaffold.  Bytes would be
+         * diverted to sotOs-net-phantom · Phase 3 implements that. */
+        extern void phantom_record_redirect(uint32_t, uint32_t, uint16_t, uint32_t);
+        /* Quick read of dst sockaddr_in for the log · best-effort. */
+        struct sockaddr_in_min { uint16_t family, port_be; uint32_t addr_be; } __attribute__((packed)) sa;
+        memset(&sa, 0, sizeof(sa));
+        lucas_copy_from_client(st, dest_vaddr, &sa, sizeof(sa));
+        phantom_record_redirect(st->fake_pid, sa.addr_be, sa.port_be, (uint32_t)len);
+        return (int64_t)len;
+    }
+
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
 
