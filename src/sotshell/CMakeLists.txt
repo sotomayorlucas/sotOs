@@ -2,7 +2,9 @@ add_executable(sotOs-shell
     main.c
     readline.c
     history.c
-    completion.c)
+    completion.c
+    parser.c
+    glob.c)
 
 target_include_directories(sotOs-shell PRIVATE
     ${CMAKE_SOURCE_DIR}/include)
