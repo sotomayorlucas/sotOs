@@ -35,10 +35,7 @@
 #include <stdio.h>
 
 #define LX_AT_NULL     0
-#define LX_AT_PHDR     3
 #define LX_AT_PAGESZ   6
-#define LX_AT_BASE     7
-#define LX_AT_ENTRY    9
 #define LX_AT_PLATFORM 15
 #define LX_AT_CLKTCK   17
 #define LX_AT_RANDOM   25
@@ -181,21 +178,16 @@ int lucas_stack_setup(struct lucas_state *st,
      *   100           (8 bytes)  <- USER_HZ                               *
      *   AT_PAGESZ     (8 bytes)                                           *
      *   4096          (8 bytes)                                           *
-     *   AT_ENTRY      (8 bytes)  <- MS-M3 prep                            *
-     *   entry_point   (8 bytes)                                           *
-     *   AT_BASE       (8 bytes)  <- MS-M3 prep · 0 for static             *
-     *   0             (8 bytes)                                           *
-     *   AT_PHDR       (8 bytes)  <- MS-M3 prep                            *
-     *   phdr_vaddr    (8 bytes)                                           *
      *   AT_NULL       (8 bytes)                                           *
      *   0             (8 bytes)  <- auxv terminator value                 *
      *                                                                     *
-     * Total qwords: 1 + argc + 1 + envc + 1 + 8*2 = argc+envc+19         *
-     * Total bytes:  (argc+envc+19) * 8                                   *
+     * Total qwords: 1 + argc + 1 + envc + 1 + 5*2 = argc+envc+13         *
+     * Total bytes:  (argc+envc+13) * 8                                   *
      *                                                                     *
-     * We need final RSP to be 16-byte aligned.                            *
+     * RSP after all writes = sp - (argc+envc+7)*8                        *
+     * We need that to be 16-byte aligned.                                 *
      * ------------------------------------------------------------------ */
-    size_t total_qwords = (size_t)(argc + envc) + 19;
+    size_t total_qwords = (size_t)(argc + envc) + 13;
     size_t total_bytes  = total_qwords * 8;
     uintptr_t final_sp  = sp - total_bytes;
     if (final_sp & 0xf) {
@@ -235,49 +227,6 @@ int lucas_stack_setup(struct lucas_state *st,
     err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
                                 st->vka, &val, 8, &sp);
     if (err) return err;
-
-    /* MS-M3 prep · auxv AT_PHDR / AT_BASE / AT_ENTRY.  For static
-     * binaries these are informational (ld-musl uses AT_BASE=0 as
-     * "statically linked, no interpreter").  Future dynamic loader
-     * support will populate real phdr/base/entry from the parsed ELF. */
-    const uint64_t phdr_vaddr  = 0x400000ULL + 0x40ULL; /* typical non-PIE */
-    const uint64_t base_vaddr  = 0;                      /* static = no interp */
-    const uint64_t entry_vaddr = (uint64_t)st->entry_point;
-
-    /* auxv AT_ENTRY pair. */
-    val = entry_vaddr;
-    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
-    if (err) return err;
-    val = LX_AT_ENTRY;
-    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
-    if (err) return err;
-
-    /* auxv AT_BASE pair · 0 for static binaries. */
-    val = base_vaddr;
-    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
-    if (err) return err;
-    val = LX_AT_BASE;
-    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
-    if (err) return err;
-
-    /* auxv AT_PHDR pair · client vaddr of the program header array. */
-    val = phdr_vaddr;
-    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
-    if (err) return err;
-    val = LX_AT_PHDR;
-    err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
-    if (err) return err;
-
-    printf("[lucas] auxv: AT_BASE=0x%lx AT_PHDR=0x%lx AT_ENTRY=0x%lx\n",
-           (unsigned long)base_vaddr,
-           (unsigned long)phdr_vaddr,
-           (unsigned long)entry_vaddr);
 
     /* auxv AT_PAGESZ pair · MUST be 4096 for Linux x86_64. */
     val = 4096;
