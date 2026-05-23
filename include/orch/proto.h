@@ -130,6 +130,8 @@ typedef struct orch_net_flows_reply {
 #define ORCH_OP_SOTFS_LS    10
 #define ORCH_OP_SOTFS_CAT   11
 #define ORCH_OP_SOTFS_PLANT 12
+#define ORCH_OP_SOTFS_MKDIR 13
+#define ORCH_OP_SOTFS_RM    14
 
 /* One directory entry returned by ORCH_OP_SOTFS_LS. */
 typedef struct orch_sotfs_dirent {

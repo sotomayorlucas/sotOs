@@ -570,6 +570,7 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
     sotfs_wal_log_mkdir((uint64_t)tx, parent_id, leaf, mode ? mode : 0755);
     sto_local_commit(tx);
     sotfs_ricci_on_commit("sotfs:mkdir"); /* sotFS-η */
+    printf("[mkdir] %s · inode created\n", path);
     return 0;
 }
 
@@ -603,6 +604,7 @@ int lucas_sotfs_unlink(const char *path)
     sotfs_wal_log_unlink((uint64_t)tx, parent_id, leaf);
     sto_local_commit(tx);
     sotfs_ricci_on_commit("sotfs:unlink"); /* sotFS-η */
+    printf("[rm] %s · unlinked\n", path);
     return 0;
 }
 

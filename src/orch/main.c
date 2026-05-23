@@ -53,6 +53,20 @@ typedef struct sotfs_dirent {
 extern int lucas_sotfs_list_dir(const char *path, sotfs_dirent_t *out, int max);
 extern int lucas_sotfs_read_file(const char *path, void *buf, size_t max);
 extern int lucas_sotfs_plant(const char *path, const void *content, size_t len);
+extern int lucas_sotfs_mkdir(const char *path, uint32_t mode);
+extern int lucas_sotfs_unlink(const char *path);
+
+/* Strip /tmp prefix from operator paths before calling sotfs accessors
+ * that work on internal graph paths (mkdir/unlink expect /<leaf> not /tmp/<leaf>). */
+static const char *orch_strip_tmp(const char *path)
+{
+    if (!path) return "/";
+    if (strncmp(path, "/tmp", 4) == 0) {
+        const char *rest = path + 4;
+        return (*rest == '\0') ? "/" : rest;
+    }
+    return path;
+}
 
 /* From spawn.c / bootstrap.c */
 extern vka_t    *orch_vka(void);
@@ -502,6 +516,36 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(pr != 0 ? 1 : 0, 0, 0, 1));
                             printf("[orch] sotShell SOTFS_PLANT path=%s len=%u rc=%d\n",
                                    req.path, req.content_len, pr);
+                        } else if (shell_op == ORCH_OP_SOTFS_MKDIR) {
+                            orch_sotfs_path_req_t req;
+                            memset(&req, 0, sizeof(req));
+                            {
+                                size_t nw = sizeof(req) / sizeof(seL4_Word);
+                                if (shell_len < nw) nw = shell_len;
+                                seL4_Word *dst = (seL4_Word *)&req;
+                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
+                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
+                            }
+                            int mr = lucas_sotfs_mkdir(orch_strip_tmp(req.path), 0755);
+                            seL4_SetMR(0, (seL4_Word)mr);
+                            seL4_Reply(seL4_MessageInfo_new(mr != 0 ? 1 : 0, 0, 0, 1));
+                            printf("[orch] sotShell SOTFS_MKDIR path=%s rc=%d\n",
+                                   req.path, mr);
+                        } else if (shell_op == ORCH_OP_SOTFS_RM) {
+                            orch_sotfs_path_req_t req;
+                            memset(&req, 0, sizeof(req));
+                            {
+                                size_t nw = sizeof(req) / sizeof(seL4_Word);
+                                if (shell_len < nw) nw = shell_len;
+                                seL4_Word *dst = (seL4_Word *)&req;
+                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
+                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
+                            }
+                            int rr = lucas_sotfs_unlink(orch_strip_tmp(req.path));
+                            seL4_SetMR(0, (seL4_Word)rr);
+                            seL4_Reply(seL4_MessageInfo_new(rr != 0 ? 1 : 0, 0, 0, 1));
+                            printf("[orch] sotShell SOTFS_RM path=%s rc=%d\n",
+                                   req.path, rr);
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");
