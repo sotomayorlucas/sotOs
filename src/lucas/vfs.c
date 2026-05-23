@@ -1,4 +1,6 @@
 #include <lucas/vfs.h>
+#include <lucas/backends_python_stdlib.h>  /* L11-γ · U2 provides */
+
 #include "state.h"
 #include <string.h>
 #include <stdbool.h>
@@ -16,6 +18,8 @@ extern void *vfs_proc_state(struct lucas_state *st);
 extern vfs_mount_t lucas_sotfs_mount(void);
 extern vfs_mount_t lucas_pty_mount(void);
 extern vfs_mount_t lucas_shm_mount(void);    /* U4 · /dev/shm backend */
+/* L11-γ · lucas_python_stdlib_mount declared in <lucas/backends_python_stdlib.h>;
+ * defined by U2 in src/lucas/backends_python_stdlib.c. */
 
 const vfs_mount_t *vfs_resolve(struct lucas_state *st,
                                 const char *path,
@@ -83,8 +87,12 @@ void vfs_install_defaults(struct lucas_state *st) {
     st->mount_table[5].ops        = &vfs_static_ops;
     /* (no backend_state needed for static_vfs · uses global table) */
 
+    /* L11-γ scaffold · /install/lib for Python stdlib zip (slot 6). */
+    st->mount_table[6] = lucas_python_stdlib_mount();
+
     /* The legacy "(4 entries ..." log line is preserved verbatim for the
      * smoke harness, then augmented with the U4 mount on a second line. */
     printf("[lucas] vfs: installed mount table (4 entries · /proc + / + /tmp + /dev/p) + U4 /dev/shm\n");
     printf("[vfs] /lib mount installed (MS-M5 scaffold · placeholder)\n");
+    printf("[vfs] /install/lib mount installed (L11-γ · stdlib zip)\n");
 }
