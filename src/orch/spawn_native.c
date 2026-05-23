@@ -32,6 +32,8 @@ extern vka_t       *orch_vka(void);
 extern simple_t    *orch_simple(void);
 extern vspace_t    *orch_parent_vspace_ptr(void);
 extern int          orch_env_init(void);
+/* From sotbox_table.c · the x86 IOPort cap delegated from root */
+extern seL4_CPtr    orch_get_io_port_cap(void);
 
 /*
  * orch_spawn_native — spawn a native seL4 binary from orch's CPIO.
@@ -92,16 +94,36 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
         return -1;
     }
 
-    /* Build argv: argv[0]=binname, argv[1]=slot_number_string */
+    /* L4-Phase-C v2: copy the IO_Port cap into sotShell's CSpace so it can
+     * poll the UART (0x3F8/0x3FD) for interactive serial input. */
+    seL4_CPtr io_port_child_slot = 0;
+    seL4_CPtr io_cap = orch_get_io_port_cap();
+    if (io_cap != 0) {
+        io_port_child_slot = sel4utils_copy_cap_to_process(&child, vka, io_cap);
+        if (io_port_child_slot == 0) {
+            printf("[orch] spawn_native(%s): copy io_port cap failed · serial disabled\n",
+                   binname);
+        } else {
+            printf("[orch] spawn_native(%s): IO_Port cap copied · child_slot=%lu\n",
+                   binname, (unsigned long)io_port_child_slot);
+        }
+    } else {
+        printf("[orch] spawn_native(%s): no IO_Port cap available · serial disabled\n", binname);
+    }
+
+    /* Build argv: argv[0]=binname, argv[1]=orch_ep_slot, argv[2]=io_port_slot */
     char slot_str[32];
-    snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)child_slot);
-    char *argv[3];
+    char io_slot_str[32];
+    snprintf(slot_str,    sizeof(slot_str),    "%lu", (unsigned long)child_slot);
+    snprintf(io_slot_str, sizeof(io_slot_str), "%lu", (unsigned long)io_port_child_slot);
+    char *argv[4];
     argv[0] = (char *)binname;
     argv[1] = slot_str;
-    argv[2] = NULL;
+    argv[2] = io_slot_str;
+    argv[3] = NULL;
 
     err = sel4utils_spawn_process_v(&child, vka, vs,
-                                     2, argv, 1 /* resume */);
+                                     3, argv, 1 /* resume */);
     if (err) {
         printf("[orch] spawn_native(%s): spawn_process_v failed (err=%d)\n",
                binname, err);

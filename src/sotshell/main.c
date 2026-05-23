@@ -13,8 +13,13 @@
  *
  * A2 / L4-Phase-B: refactored from auto-sotinfo-once to a command-
  * dispatch loop.  For autonomous mode the loop is driven from a
- * hardcoded demo_commands array.  L4-Phase-C will replace that with
- * real serial-input polling (port 0x3F8 line-status bit 0).
+ * hardcoded demo_commands array.
+ *
+ * L4-Phase-C v2: interactive console via runtime detection.
+ * serial_getchar polls the UART via IO_Port cap (Path B).
+ * After the scripted demo_commands[] loop exits, sotShell polls
+ * serial for ~100 ms.  If any byte arrives, interactive mode is
+ * entered.  Otherwise sotShell exits cleanly (smoke compatible).
  */
 
 #include <stdio.h>
@@ -25,9 +30,68 @@
 #include <orch/proto.h>
 
 /* ------------------------------------------------------------------ */
+/* Serial input · Path B · x86 IO_Port cap (0x3F8 UART)              */
+/* ------------------------------------------------------------------ */
+
+/* Filled in from argv[2] at startup. */
+static seL4_CPtr g_io_port_cap = 0;
+
+/*
+ * serial_getchar — poll UART for one byte.
+ * Returns 0 if no character is available (non-blocking).
+ * Uses IO_Port cap delegated from orch: read LSR (0x3FD) bit 0, then
+ * data register (0x3F8).
+ */
+static int serial_getchar(void)
+{
+    if (g_io_port_cap == 0) return 0;
+    /* Line Status Register: bit 0 = data ready. */
+    seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(g_io_port_cap, 0x3FD);
+    if (lsr.error || !(lsr.result & 0x01)) return 0;
+    seL4_X86_IOPort_In8_t data = seL4_X86_IOPort_In8(g_io_port_cap, 0x3F8);
+    return data.error ? 0 : (int)data.result;
+}
+
+/*
+ * read_line — block until \n, accumulate chars, handle backspace + echo.
+ * Returns number of chars in buf (not counting NUL), or -1 on error.
+ */
+static int read_line(char *buf, size_t buf_size)
+{
+    size_t pos = 0;
+    while (pos < buf_size - 1) {
+        int c = serial_getchar();
+        if (c == 0) {
+            /* No input yet · yield so other threads can run. */
+            seL4_Yield();
+            continue;
+        }
+        if (c == '\r' || c == '\n') {
+            printf("\n");
+            buf[pos] = '\0';
+            return (int)pos;
+        }
+        if (c == '\b' || c == 0x7F) {
+            if (pos > 0) {
+                pos--;
+                printf("\b \b");
+            }
+            continue;
+        }
+        if (c >= 0x20 && c < 0x7F) {
+            buf[pos++] = (char)c;
+            printf("%c", c);   /* echo */
+        }
+    }
+    buf[pos] = '\0';
+    return (int)pos;
+}
+
+/* ------------------------------------------------------------------ */
 /* Forward declarations                                                */
 /* ------------------------------------------------------------------ */
 static int cmd_sotinfo(seL4_CPtr orch_ep);
+static int cmd_interactive(seL4_CPtr orch_ep);
 static int cmd_list(seL4_CPtr orch_ep);
 static int cmd_kill(seL4_CPtr orch_ep, int pid);
 static int cmd_promote(seL4_CPtr orch_ep, int pid, int tier);
@@ -171,6 +235,31 @@ static int cmd_quit(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_interactive · real serial-input console loop (L4-Phase-C v2) */
+/* ------------------------------------------------------------------ */
+static int cmd_interactive(seL4_CPtr orch_ep)
+{
+    printf("\n[sotshell] entering interactive mode · type 'help' or 'quit'\n");
+    if (g_io_port_cap == 0) {
+        printf("[sotshell] WARNING · no IO_Port cap · serial input disabled\n");
+    }
+    char buf[128];
+    while (1) {
+        printf("sotos> ");
+        int len = read_line(buf, sizeof(buf));
+        if (len < 0) return -1;
+        if (buf[0] == '\0') continue;   /* empty line */
+        int rc = run_command(orch_ep, buf);
+        if (rc < 0) {
+            /* run_command returns -1 on quit · break out cleanly. */
+            printf("[sotshell] exiting interactive mode\n");
+            break;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* run_command · tiny line parser + dispatch                          */
 /* ------------------------------------------------------------------ */
 static int run_command(seL4_CPtr orch_ep, const char *line)
@@ -186,6 +275,10 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotinfo") == 0)  return cmd_sotinfo(orch_ep);
     if (strcmp(cmd, "list") == 0)     return cmd_list(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
+    if (strcmp(cmd, "help") == 0) {
+        printf("commands: sotinfo, list, promote <pid> <tier>, kill <pid>, quit\n");
+        return 0;
+    }
     if (strcmp(cmd, "kill") == 0) {
         int pid = (line[i] == ' ') ? atoi(line + i + 1) : 0;
         return cmd_kill(orch_ep, pid);
@@ -210,12 +303,18 @@ int main(int argc, char *argv[]) {
         printf("[sotshell] FATAL · no orch EP cap provided\n");
         return 1;
     }
+
+    /* L4-Phase-C v2: argv[2] = IO_Port cap slot (0 if not delegated). */
+    if (argc > 2) {
+        g_io_port_cap = (seL4_CPtr)atol(argv[2]);
+    }
+
     printf("\n");
     printf("======================================================\n");
-    printf("  sotShell · operator console · A2 / L4-Phase-B\n");
+    printf("  sotShell · operator console · L4-Phase-C v2\n");
     printf("======================================================\n");
-    printf("[sotshell] orch EP = %lu · command-dispatch loop starting\n\n",
-           (unsigned long)orch_ep);
+    printf("[sotshell] orch EP = %lu · IO_Port cap = %lu\n\n",
+           (unsigned long)orch_ep, (unsigned long)g_io_port_cap);
 
     /* For now we drive sotShell from a synthetic input stream so the
      * autonomous demo can run.  L4-Phase-C (real interactive console)
@@ -240,7 +339,28 @@ int main(int argc, char *argv[]) {
         if (ret < 0) break;   /* quit returned -1 */
     }
 
-    printf("[sotshell] demo done · L4-Phase-B complete\n");
+    printf("[sotshell] demo done · L4-Phase-C v2 complete\n");
+
+    /* L4-Phase-C v2 · poll for interactive input AFTER scripted demo.
+     * If any byte arrives within ~100 ms, drop into interactive mode.
+     * Otherwise exit cleanly (smoke compatibility). */
+    printf("[sotshell] scripted demo complete · polling for interactive input (100ms)...\n");
+    int got_input = 0;
+    for (int i = 0; i < 100000; ++i) {   /* approx 100 ms of seL4_Yield iterations */
+        int c = serial_getchar();
+        if (c > 0) {
+            got_input = 1;
+            break;
+        }
+        seL4_Yield();
+    }
+
+    if (got_input) {
+        printf("[sotshell] interactive input detected · entering operator console\n");
+        cmd_interactive(orch_ep);
+    } else {
+        printf("[sotshell] no interactive input · exiting clean\n");
+    }
 
     /* Suspend this thread.  sotShell is a sel4utils child; its TCB cap is at
      * SEL4UTILS_TCB_SLOT (= 5), NOT at seL4_CapInitThreadTCB (= 1).
