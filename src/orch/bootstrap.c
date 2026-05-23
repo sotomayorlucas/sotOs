@@ -338,8 +338,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                 extern void sotnet_init(uint32_t our_ip_be);
                 extern int  sotnet_poll(void);
                 extern int  sotnet_dhcp_acquire_or_fallback(void);
+                extern void tcp_timer_tick(void);
                 sotnet_dhcp_acquire_or_fallback();
-                for (int _i = 0; _i < 200; ++_i) sotnet_poll();
+                for (int _i = 0; _i < 200; ++_i) {
+                    sotnet_poll();
+                    tcp_timer_tick();
+                }
             }
         }
     }

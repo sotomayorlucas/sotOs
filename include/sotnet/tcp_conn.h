@@ -1,0 +1,138 @@
+/*
+ * sotOs · sotNet · TCP connection table API (v0.8 scaffold).
+ *
+ * Provides the per-connection state struct, state enum, and lookup/alloc API
+ * shared by the TCP per-state handlers (T1-T5+T8 workers).
+ *
+ * Bounded · 8 simultaneous connections.  No malloc.
+ * Single-threaded usage from orch's fault loop · no locks needed.
+ */
+
+#ifndef SOTNET_TCP_CONN_H
+#define SOTNET_TCP_CONN_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#define TCP_CONN_MAX 8
+#define TCP_TX_BUF_SIZE 256
+#define TCP_RX_BUF_SIZE 256
+
+typedef enum {
+    TCP_STATE_CLOSED       = 0,
+    TCP_STATE_LISTEN       = 1,
+    TCP_STATE_SYN_SENT     = 2,
+    TCP_STATE_SYN_RCVD     = 3,
+    TCP_STATE_ESTABLISHED  = 4,
+    TCP_STATE_FIN_WAIT_1   = 5,
+    TCP_STATE_FIN_WAIT_2   = 6,
+    TCP_STATE_CLOSE_WAIT   = 7,
+    TCP_STATE_CLOSING      = 8,
+    TCP_STATE_LAST_ACK     = 9,
+    TCP_STATE_TIME_WAIT    = 10,
+} tcp_state_t;
+
+struct tcp_conn {
+    int          in_use;
+    tcp_state_t  state;
+
+    /* 4-tuple.  All BE (network order). */
+    uint32_t     remote_ip_be;
+    uint16_t     remote_port_be;
+    uint16_t     local_port_be;
+
+    /* Outbound seq cursors (host order). */
+    uint32_t     snd_nxt;
+    uint32_t     snd_una;
+    /* Expected next inbound seq (host order). */
+    uint32_t     rcv_nxt;
+
+    /* Last-tx tick (monotonic counter from tcp_timer.c). */
+    uint32_t     last_tx_ms;
+    /* TIME_WAIT entry tick. */
+    uint32_t     time_wait_tick;
+
+    /* Outbound retx buffer (data we sent but haven't yet ACKed). */
+    uint8_t      tx_buf[TCP_TX_BUF_SIZE];
+    size_t       tx_len;
+    uint8_t      tx_flags;       /* flags used for last segment (for retx) */
+
+    /* Inbound buffer (data received and waiting for app). */
+    uint8_t      rx_buf[TCP_RX_BUF_SIZE];
+    size_t       rx_len;
+
+    /* For accept queue · -1 if not on queue, else the LISTEN slot index. */
+    int          listen_slot;
+};
+
+/* ------------------------------------------------------------------ */
+/* Connection table API (provided by scaffold src/sotnet/tcp.c).      */
+/* ------------------------------------------------------------------ */
+
+void              tcp_conn_init_table(void);
+struct tcp_conn *tcp_conn_alloc(void);
+void              tcp_conn_free(struct tcp_conn *conn);
+/* Look up an EXACT 4-tuple match (excludes LISTEN slots). */
+struct tcp_conn *tcp_conn_lookup(uint32_t remote_ip_be, uint16_t remote_port_be,
+                                  uint16_t local_port_be);
+/* Find a LISTEN-state conn for the given local port. */
+struct tcp_conn *tcp_conn_find_listen(uint16_t local_port_be);
+/* Iterate · returns slot 0..TCP_CONN_MAX-1, NULL when done.  Caller may pass
+ * iter_state = -1 to start. */
+struct tcp_conn *tcp_conn_iter(int *iter_state);
+
+/* ------------------------------------------------------------------ */
+/* Frame send helper.                                                 */
+/* ------------------------------------------------------------------ */
+
+/* Builds Eth + IPv4 + TCP frame, computes checksums, transmits.
+ * flags = combination of TCP_FLAG_* from include/sotnet/tcp.h.
+ * data may be NULL for pure-control segments.
+ * Returns 0 on success, -1 on validation failure. */
+int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
+                     const uint8_t *data, size_t data_len);
+
+/* ------------------------------------------------------------------ */
+/* Main packet entry · called from sotnet_poll IPv4 branch.           */
+/* ------------------------------------------------------------------ */
+
+void tcp_handle_packet(const uint8_t *frame, size_t len);
+
+/* ------------------------------------------------------------------ */
+/* Per-state handlers · workers provide STRONG overrides.             */
+/* Scaffold provides WEAK no-op defaults so build links even if a unit*/
+/* hasn't landed.                                                     */
+/* ------------------------------------------------------------------ */
+
+/* T1 · server side */
+void tcp_server_on_syn(const uint8_t *frame, size_t len);
+void tcp_server_on_ack(struct tcp_conn *conn, const uint8_t *frame, size_t len);
+struct tcp_conn *tcp_passive_open(uint16_t local_port_be);
+struct tcp_conn *tcp_accept_dequeue(uint16_t local_port_be);
+
+/* T2 · client side */
+struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be);
+void tcp_client_on_synack(struct tcp_conn *conn, const uint8_t *frame, size_t len);
+
+/* T3 · data path */
+int  tcp_send_data(struct tcp_conn *conn, const uint8_t *buf, size_t len);
+void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len);
+
+/* T4 · close path */
+void tcp_close(struct tcp_conn *conn);
+void tcp_close_on_fin(struct tcp_conn *conn, const uint8_t *frame, size_t len);
+void tcp_close_on_finack(struct tcp_conn *conn, const uint8_t *frame, size_t len);
+
+/* T5 · retransmission timer */
+void tcp_timer_tick(void);
+/* Monotonic counter source · workers may read for timestamps. */
+uint32_t tcp_now_ms(void);
+/* Advance the counter · scaffold owns the storage.  T5's strong override of
+ * tcp_timer_tick() MUST call this once per tick so other code's last_tx_ms
+ * comparisons remain meaningful. */
+void tcp_tick_advance(void);
+
+/* T8 · sentinel audit hook */
+void tcp_audit_open(struct tcp_conn *conn);
+
+#endif /* SOTNET_TCP_CONN_H */

@@ -26,6 +26,7 @@
 
 #include <sotnet/sotnet.h>
 #include <sotnet/tcp.h>
+#include <sotnet/tcp_conn.h>
 #include <sotnet/ipv6.h>
 #include <sotnet/arp.h>
 #include <sotnet/route.h>
@@ -533,12 +534,13 @@ int sotnet_poll(void)
         handle_arp(rx_buf, got);
     } else if (et == 0x0800) {
         handle_icmp(rx_buf, got);
-        /* N2 · TCP-RST stub · owned by tcp-stub worker · proto=6 inside IPv4 */
+        /* v0.8 · TCP real · dispatch all IPv4 proto=6 frames to the
+         * connection-aware dispatcher (replaces the N2 RST-only stub). */
         if (got >= 14 + 20) {
             const uint8_t *ip_hdr = rx_buf + 14;
             uint8_t proto = ip_hdr[9];
             if (proto == 6) {
-                tcp_handle_syn(rx_buf, got);
+                tcp_handle_packet(rx_buf, got);
             }
         }
     }

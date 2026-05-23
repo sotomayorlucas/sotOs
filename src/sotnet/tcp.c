@@ -1,13 +1,26 @@
 /*
- * sotOs · sotNet · N2 · TCP-RST stub.
+ * sotOs · sotNet · TCP dispatcher + connection table (v0.8 scaffold).
  *
- * Single entry point: tcp_handle_syn().  Builds and transmits a RST+ACK on
- * incoming SYN; everything else is a no-op.  See include/sotnet/tcp.h.
+ * Replaces the N2 RST stub with a real state-machine dispatcher.
+ * Per-state behavior is delegated to per-worker .c files:
  *
- * No malloc; one static 60-byte TX buffer.  Bounded.
+ *   T1 src/sotnet/tcp_server.c  · LISTEN, SYN_RCVD
+ *   T2 src/sotnet/tcp_client.c  · SYN_SENT → ESTABLISHED (active open)
+ *   T3 src/sotnet/tcp_data.c    · ESTABLISHED data path
+ *   T4 src/sotnet/tcp_close.c   · FIN_WAIT_*, CLOSE_WAIT, LAST_ACK, TIME_WAIT
+ *   T5 src/sotnet/tcp_timer.c   · retx + TIME_WAIT cleanup
+ *   T8 src/sotnet/tcp_audit.c   · sentinel TCP_OPEN emission
+ *
+ * Each handler is declared WEAK here with a no-op default · workers provide
+ * STRONG overrides in their owned files.  Build links even before all units
+ * land; behavior is no-op until the worker arrives.
+ *
+ * No malloc.  Single-threaded use from orch's fault loop.  Bounded: 8 conns,
+ * 256 B TX buf per conn, 256 B RX buf per conn.
  */
 
 #include <sotnet/tcp.h>
+#include <sotnet/tcp_conn.h>
 #include <sotnet/sotnet.h>      /* struct eth_hdr, struct ipv4_hdr */
 #include <stdio.h>
 #include <string.h>
@@ -17,7 +30,10 @@
 extern int  virtio_net_tx(const uint8_t *frame, size_t len);
 extern void virtio_net_get_mac(uint8_t out[6]);
 
-/* Byte-swap helpers (sotnet.c keeps its copies static; replicate here). */
+/* ------------------------------------------------------------------ */
+/* Byte-swap + checksum helpers (file-local).                         */
+/* ------------------------------------------------------------------ */
+
 static inline uint16_t tcp_htons_(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
 static inline uint16_t tcp_ntohs_(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
 static inline uint32_t tcp_htonl_(uint32_t v) {
@@ -26,8 +42,6 @@ static inline uint32_t tcp_htonl_(uint32_t v) {
 }
 static inline uint32_t tcp_ntohl_(uint32_t v) { return tcp_htonl_(v); }
 
-/* RFC 1071 ones-complement checksum, like sotnet.c's inet_csum but operates
- * on multiple disjoint buffers so we can prepend the TCP pseudo-header. */
 static uint16_t tcp_csum(const uint8_t *pseudo, size_t pseudo_len,
                          const uint8_t *seg, size_t seg_len)
 {
@@ -35,13 +49,11 @@ static uint16_t tcp_csum(const uint8_t *pseudo, size_t pseudo_len,
     const uint16_t *p;
     size_t n;
 
-    p = (const uint16_t *)pseudo;
-    n = pseudo_len;
+    p = (const uint16_t *)pseudo; n = pseudo_len;
     while (n > 1) { sum += *p++; n -= 2; }
     if (n) sum += *(const uint8_t *)p;
 
-    p = (const uint16_t *)seg;
-    n = seg_len;
+    p = (const uint16_t *)seg; n = seg_len;
     while (n > 1) { sum += *p++; n -= 2; }
     if (n) sum += *(const uint8_t *)p;
 
@@ -49,7 +61,6 @@ static uint16_t tcp_csum(const uint8_t *pseudo, size_t pseudo_len,
     return (uint16_t)(~sum);
 }
 
-/* IPv4 header checksum (single buffer, no pseudo-header). */
 static uint16_t ip_csum(const void *buf, size_t len)
 {
     const uint16_t *p = (const uint16_t *)buf;
@@ -60,109 +71,415 @@ static uint16_t ip_csum(const void *buf, size_t len)
     return (uint16_t)(~sum);
 }
 
-void tcp_handle_syn(const uint8_t *frame, size_t len)
+/* ------------------------------------------------------------------ */
+/* Connection table.                                                  */
+/* ------------------------------------------------------------------ */
+
+static struct tcp_conn g_tcp_conns[TCP_CONN_MAX];
+static int g_tcp_initialized = 0;
+
+void tcp_conn_init_table(void)
 {
-    /* Bounds: eth(14) + ip(20) + tcp(20) = 54.  Reject anything shorter. */
+    memset(g_tcp_conns, 0, sizeof(g_tcp_conns));
+    for (int i = 0; i < TCP_CONN_MAX; ++i) g_tcp_conns[i].listen_slot = -1;
+    g_tcp_initialized = 1;
+}
+
+static void lazy_init(void) { if (!g_tcp_initialized) tcp_conn_init_table(); }
+
+struct tcp_conn *tcp_conn_alloc(void)
+{
+    lazy_init();
+    for (int i = 0; i < TCP_CONN_MAX; ++i) {
+        if (!g_tcp_conns[i].in_use) {
+            memset(&g_tcp_conns[i], 0, sizeof(g_tcp_conns[i]));
+            g_tcp_conns[i].in_use = 1;
+            g_tcp_conns[i].state  = TCP_STATE_CLOSED;
+            g_tcp_conns[i].listen_slot = -1;
+            return &g_tcp_conns[i];
+        }
+    }
+    return NULL;
+}
+
+void tcp_conn_free(struct tcp_conn *conn)
+{
+    if (!conn) return;
+    memset(conn, 0, sizeof(*conn));
+    conn->listen_slot = -1;
+}
+
+struct tcp_conn *tcp_conn_lookup(uint32_t remote_ip_be, uint16_t remote_port_be,
+                                  uint16_t local_port_be)
+{
+    lazy_init();
+    for (int i = 0; i < TCP_CONN_MAX; ++i) {
+        struct tcp_conn *c = &g_tcp_conns[i];
+        if (!c->in_use) continue;
+        if (c->state == TCP_STATE_LISTEN) continue;
+        if (c->remote_ip_be   == remote_ip_be &&
+            c->remote_port_be == remote_port_be &&
+            c->local_port_be  == local_port_be) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+struct tcp_conn *tcp_conn_find_listen(uint16_t local_port_be)
+{
+    lazy_init();
+    for (int i = 0; i < TCP_CONN_MAX; ++i) {
+        struct tcp_conn *c = &g_tcp_conns[i];
+        if (c->in_use && c->state == TCP_STATE_LISTEN &&
+            c->local_port_be == local_port_be) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+struct tcp_conn *tcp_conn_iter(int *iter_state)
+{
+    if (!iter_state) return NULL;
+    lazy_init();
+    int i = (*iter_state < 0) ? 0 : *iter_state + 1;
+    for (; i < TCP_CONN_MAX; ++i) {
+        if (g_tcp_conns[i].in_use) {
+            *iter_state = i;
+            return &g_tcp_conns[i];
+        }
+    }
+    *iter_state = TCP_CONN_MAX;
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Frame send helper.                                                 */
+/* ------------------------------------------------------------------ */
+
+int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
+                     const uint8_t *data, size_t data_len)
+{
+    if (!conn) return -1;
+    if (data_len > TCP_TX_BUF_SIZE) return -1;
+
+    size_t pkt_len = 14 + 20 + 20 + data_len;
+    if (pkt_len > 1500) return -1;
+
+    static uint8_t frame[14 + 20 + 20 + TCP_TX_BUF_SIZE];
+    memset(frame, 0, pkt_len);
+
+    struct eth_hdr  *eth = (struct eth_hdr *)frame;
+    struct ipv4_hdr *ip  = (struct ipv4_hdr *)(frame + 14);
+    struct tcp_hdr  *tcp = (struct tcp_hdr *)(frame + 14 + 20);
+
+    /* Ethernet (broadcast dst; QEMU NAT routes by IP).
+     * Routing (N4) overrides dst MAC later if a route is known.  For TCP we
+     * always use broadcast for now · TCP traffic in current scope is to QEMU's
+     * built-in services. */
+    uint8_t our_mac[6];
+    virtio_net_get_mac(our_mac);
+    memset(eth->dst, 0xFF, 6);
+    memcpy(eth->src, our_mac, 6);
+    eth->ethertype = tcp_htons_(0x0800);
+
+    /* IPv4 */
+    ip->ihl_ver    = (4u << 4) | 5u;
+    ip->tos        = 0;
+    ip->total_len  = tcp_htons_((uint16_t)(20 + 20 + data_len));
+    ip->ident      = tcp_htons_(0x1234);
+    ip->flags_frag = 0;
+    ip->ttl        = 64;
+    ip->proto      = 6;
+    ip->hdr_csum   = 0;
+    ip->src        = sotnet_get_our_ip();
+    ip->dst        = conn->remote_ip_be;
+    ip->hdr_csum   = ip_csum(ip, 20);
+
+    /* TCP */
+    tcp->src_port  = conn->local_port_be;
+    tcp->dst_port  = conn->remote_port_be;
+    tcp->seq       = tcp_htonl_(conn->snd_nxt);
+    tcp->ack       = tcp_htonl_(conn->rcv_nxt);
+    tcp->data_off  = (5u << 4);
+    tcp->flags     = flags;
+    tcp->window    = tcp_htons_(8192);
+    tcp->csum      = 0;
+    tcp->urgent    = 0;
+
+    if (data && data_len > 0) {
+        memcpy(frame + 14 + 20 + 20, data, data_len);
+    }
+
+    /* TCP checksum over pseudo-header + segment (header + data) */
+    uint8_t pseudo[12];
+    memcpy(pseudo + 0, &ip->src, 4);
+    memcpy(pseudo + 4, &ip->dst, 4);
+    pseudo[8]  = 0;
+    pseudo[9]  = 6;
+    uint16_t tcp_len_be = tcp_htons_((uint16_t)(20 + data_len));
+    memcpy(pseudo + 10, &tcp_len_be, 2);
+
+    tcp->csum = tcp_csum(pseudo, sizeof(pseudo),
+                         (const uint8_t *)tcp, 20 + data_len);
+
+    /* Cache the segment for retx (T5). */
+    if (data && data_len > 0) {
+        memcpy(conn->tx_buf, data, data_len);
+        conn->tx_len   = data_len;
+    }
+    conn->tx_flags = flags;
+    conn->last_tx_ms = tcp_now_ms();
+
+    return virtio_net_tx(frame, pkt_len);
+}
+
+/* ------------------------------------------------------------------ */
+/* RST helper · used by dispatcher when no listener / unsolicited.    */
+/* ------------------------------------------------------------------ */
+
+static void send_rst(const uint8_t *in_frame, size_t in_len)
+{
+    if (in_len < 14 + 20 + 20) return;
+    const struct eth_hdr  *in_eth = (const struct eth_hdr *)in_frame;
+    const struct ipv4_hdr *in_ip  = (const struct ipv4_hdr *)(in_frame + 14);
+    uint8_t ihl = (uint8_t)((in_ip->ihl_ver & 0x0Fu) * 4u);
+    if (ihl < 20 || in_len < (size_t)(14 + ihl + 20)) return;
+    const struct tcp_hdr *in_tcp = (const struct tcp_hdr *)(in_frame + 14 + ihl);
+
+    static uint8_t reply[14 + 20 + 20];
+    memset(reply, 0, sizeof(reply));
+    struct eth_hdr  *eth = (struct eth_hdr *)reply;
+    struct ipv4_hdr *ip  = (struct ipv4_hdr *)(reply + 14);
+    struct tcp_hdr  *tcp = (struct tcp_hdr *)(reply + 14 + 20);
+
+    uint8_t our_mac[6];
+    virtio_net_get_mac(our_mac);
+    memcpy(eth->dst, in_eth->src, 6);
+    memcpy(eth->src, our_mac, 6);
+    eth->ethertype = tcp_htons_(0x0800);
+
+    ip->ihl_ver    = (4u << 4) | 5u;
+    ip->total_len  = tcp_htons_(40);
+    ip->ident      = tcp_htons_(0x1235);
+    ip->ttl        = 64;
+    ip->proto      = 6;
+    ip->src        = in_ip->dst;
+    ip->dst        = in_ip->src;
+    ip->hdr_csum   = ip_csum(ip, 20);
+
+    tcp->src_port = in_tcp->dst_port;
+    tcp->dst_port = in_tcp->src_port;
+    tcp->seq      = 0;
+    tcp->ack      = tcp_htonl_(tcp_ntohl_(in_tcp->seq) + 1u);
+    tcp->data_off = (5u << 4);
+    tcp->flags    = TCP_FLAG_RST | TCP_FLAG_ACK;
+
+    uint8_t pseudo[12];
+    memcpy(pseudo + 0, &ip->src, 4);
+    memcpy(pseudo + 4, &ip->dst, 4);
+    pseudo[9] = 6;
+    uint16_t tlen = tcp_htons_(20);
+    memcpy(pseudo + 10, &tlen, 2);
+    tcp->csum = tcp_csum(pseudo, sizeof(pseudo), (const uint8_t *)tcp, 20);
+
+    virtio_net_tx(reply, sizeof(reply));
+}
+
+/* ------------------------------------------------------------------ */
+/* Dispatcher · called from sotnet_poll IPv4 branch.                  */
+/* ------------------------------------------------------------------ */
+
+void tcp_handle_packet(const uint8_t *frame, size_t len)
+{
     if (len < 14 + 20 + 20) return;
-
-    const struct eth_hdr  *eth = (const struct eth_hdr *)frame;
-    const struct ipv4_hdr *ip  = (const struct ipv4_hdr *)(frame + 14);
-
-    /* Use the IPv4 header length to locate the TCP header.  Reject malformed
-     * IHL values and any frame that's truncated before the 20-byte TCP hdr. */
+    const struct ipv4_hdr *ip = (const struct ipv4_hdr *)(frame + 14);
     uint8_t ihl = (uint8_t)((ip->ihl_ver & 0x0Fu) * 4u);
-    if (ihl < 20) return;
-    if (len < (size_t)(14 + ihl + 20)) return;
-
-    /* Defense in depth: caller already checked proto == 6, but re-verify. */
+    if (ihl < 20 || len < (size_t)(14 + ihl + 20)) return;
     if (ip->proto != 6) return;
-
-    /* Only respond to packets actually addressed to our IP (mirrors the
-     * check handle_icmp() makes for ICMP echo). */
     if (ip->dst != sotnet_get_our_ip()) return;
 
     const struct tcp_hdr *tcp = (const struct tcp_hdr *)(frame + 14 + ihl);
-
-    /* Only respond to plain SYN (not SYN-ACK, not RST already, etc.).  We
-     * insist on SYN set AND ACK clear so we don't echo a RST at an existing
-     * connection's mid-stream segment. */
     uint8_t flags = tcp->flags;
-    if (!(flags & TCP_FLAG_SYN)) return;
-    if (flags & TCP_FLAG_ACK)    return;
-    if (flags & TCP_FLAG_RST)    return;
 
-    const uint8_t *sip = (const uint8_t *)&ip->src;
-    uint16_t their_sport = tcp_ntohs_(tcp->src_port);
-    uint16_t their_dport = tcp_ntohs_(tcp->dst_port);
-    uint32_t their_seq   = tcp_ntohl_(tcp->seq);
+    /* Lookup connection by 4-tuple (exact match · excludes LISTEN). */
+    struct tcp_conn *conn = tcp_conn_lookup(ip->src, tcp->src_port, tcp->dst_port);
 
-    printf("[tcp] SYN from %u.%u.%u.%u:%u -> dport=%u\n",
-           sip[0], sip[1], sip[2], sip[3], their_sport, their_dport);
+    if (!conn) {
+        /* No existing conn.  If incoming is SYN AND a listener exists, hand
+         * off to T1 (server-side 3WHS).  Otherwise send RST. */
+        if ((flags & TCP_FLAG_SYN) && !(flags & TCP_FLAG_ACK) && !(flags & TCP_FLAG_RST)) {
+            if (tcp_conn_find_listen(tcp->dst_port) != NULL) {
+                tcp_server_on_syn(frame, len);
+                return;
+            }
+            /* No listener · RST the unsolicited SYN (N2 stub behavior). */
+            const uint8_t *sip = (const uint8_t *)&ip->src;
+            printf("[tcp] SYN from %u.%u.%u.%u:%u -> dport=%u · no listener · RST\n",
+                   sip[0], sip[1], sip[2], sip[3],
+                   tcp_ntohs_(tcp->src_port), tcp_ntohs_(tcp->dst_port));
+            send_rst(frame, len);
+            return;
+        }
+        /* Other unsolicited packet · RST. */
+        if (!(flags & TCP_FLAG_RST)) {
+            send_rst(frame, len);
+        }
+        return;
+    }
 
-    /* Build RST+ACK reply · 14 + 20 + 20 = 54 bytes total. */
-    static uint8_t reply[14 + 20 + 20];
-    memset(reply, 0, sizeof(reply));
+    /* Existing connection · dispatch by state. */
+    if (flags & TCP_FLAG_RST) {
+        /* RST · tear down the connection. */
+        tcp_conn_free(conn);
+        return;
+    }
 
-    struct eth_hdr  *rep_eth = (struct eth_hdr *)reply;
-    struct ipv4_hdr *rep_ip  = (struct ipv4_hdr *)(reply + 14);
-    struct tcp_hdr  *rep_tcp = (struct tcp_hdr *)(reply + 14 + 20);
+    switch (conn->state) {
+    case TCP_STATE_SYN_RCVD:
+        if (flags & TCP_FLAG_ACK) {
+            tcp_server_on_ack(conn, frame, len);
+        }
+        break;
 
-    /* Ethernet: reply goes back to whoever sent the SYN.  Use our own MAC as
-     * the source (the original frame's eth->dst could be a broadcast addr,
-     * which must never appear as a source MAC). */
-    uint8_t our_mac[6];
-    virtio_net_get_mac(our_mac);
-    memcpy(rep_eth->dst, eth->src, 6);
-    memcpy(rep_eth->src, our_mac, 6);
-    rep_eth->ethertype = tcp_htons_(0x0800);
+    case TCP_STATE_SYN_SENT:
+        if ((flags & TCP_FLAG_SYN) && (flags & TCP_FLAG_ACK)) {
+            tcp_client_on_synack(conn, frame, len);
+        }
+        break;
 
-    /* IPv4: swap src/dst, reset TTL, fixed 20-byte header, proto=6. */
-    rep_ip->ihl_ver    = (4u << 4) | 5u;
-    rep_ip->tos        = 0;
-    rep_ip->total_len  = tcp_htons_((uint16_t)(20 + 20));
-    rep_ip->ident      = tcp_htons_(0x1235);
-    rep_ip->flags_frag = 0;
-    rep_ip->ttl        = 64;
-    rep_ip->proto      = 6;
-    rep_ip->hdr_csum   = 0;
-    rep_ip->src        = ip->dst;
-    rep_ip->dst        = ip->src;
-    rep_ip->hdr_csum   = ip_csum(rep_ip, 20);
+    case TCP_STATE_ESTABLISHED:
+        if (flags & TCP_FLAG_FIN) {
+            tcp_close_on_fin(conn, frame, len);
+        } else {
+            /* Data or pure ACK in established state. */
+            tcp_data_on_segment(conn, frame, len);
+        }
+        break;
 
-    /* TCP RST+ACK:
-     *   seq = 0 (their_ack was undefined since SYN has no real ack)
-     *   ack = their_seq + 1 (the SYN consumes one sequence number)
-     *   flags = RST | ACK
-     *   window = 0
-     *   data_off = 5 << 4 (5 words = 20 bytes, no options)
-     */
-    rep_tcp->src_port = tcp->dst_port;
-    rep_tcp->dst_port = tcp->src_port;
-    rep_tcp->seq      = 0;
-    rep_tcp->ack      = tcp_htonl_(their_seq + 1u);
-    rep_tcp->data_off = (5u << 4);
-    rep_tcp->flags    = TCP_FLAG_RST | TCP_FLAG_ACK;
-    rep_tcp->window   = 0;
-    rep_tcp->csum     = 0;
-    rep_tcp->urgent   = 0;
+    case TCP_STATE_FIN_WAIT_1:
+    case TCP_STATE_FIN_WAIT_2:
+    case TCP_STATE_CLOSING:
+    case TCP_STATE_LAST_ACK:
+        if (flags & TCP_FLAG_FIN) {
+            tcp_close_on_fin(conn, frame, len);
+        } else if (flags & TCP_FLAG_ACK) {
+            tcp_close_on_finack(conn, frame, len);
+        }
+        break;
 
-    /* TCP pseudo-header for checksum:
-     *   src_ip(4) + dst_ip(4) + zero(1) + proto(1) + tcp_len(2) = 12B
-     * tcp_len in pseudo-header is the TCP segment length (header + data) in
-     * network byte order; for us that's 20. */
-    uint8_t pseudo[12];
-    memcpy(pseudo + 0, &rep_ip->src, 4);
-    memcpy(pseudo + 4, &rep_ip->dst, 4);
-    pseudo[8]  = 0;
-    pseudo[9]  = 6;
-    uint16_t tcp_len_be = tcp_htons_(20);
-    memcpy(pseudo + 10, &tcp_len_be, 2);
+    case TCP_STATE_CLOSE_WAIT:
+    case TCP_STATE_TIME_WAIT:
+    case TCP_STATE_CLOSED:
+    case TCP_STATE_LISTEN:
+    default:
+        /* No action needed for these states from incoming packets. */
+        break;
+    }
+}
 
-    rep_tcp->csum = tcp_csum(pseudo, sizeof(pseudo),
-                             (const uint8_t *)rep_tcp, 20);
+/* ------------------------------------------------------------------ */
+/* Backward-compat shim: keep tcp_handle_syn symbol alive for any     */
+/* callers that may still reference it (none expected post-scaffold). */
+/* Delegates to tcp_handle_packet.                                    */
+/* ------------------------------------------------------------------ */
 
-    printf("[tcp] sent RST to %u.%u.%u.%u:%u\n",
-           sip[0], sip[1], sip[2], sip[3], their_sport);
+void tcp_handle_syn(const uint8_t *frame, size_t len)
+{
+    tcp_handle_packet(frame, len);
+}
 
-    virtio_net_tx(reply, sizeof(reply));
+/* ================================================================== */
+/* WEAK no-op defaults for per-state handlers.                        */
+/* Workers (T1-T5, T8) provide STRONG overrides in their own files.   */
+/* ================================================================== */
+
+__attribute__((weak)) void tcp_server_on_syn(const uint8_t *frame, size_t len)
+{
+    (void)frame; (void)len;
+    /* No server worker (T1) installed · send RST so the client gives up. */
+    send_rst(frame, len);
+}
+
+__attribute__((weak)) void tcp_server_on_ack(struct tcp_conn *conn,
+                                              const uint8_t *frame, size_t len)
+{
+    (void)frame; (void)len;
+    if (conn) tcp_conn_free(conn);
+}
+
+__attribute__((weak)) struct tcp_conn *tcp_passive_open(uint16_t local_port_be)
+{
+    (void)local_port_be;
+    return NULL;
+}
+
+__attribute__((weak)) struct tcp_conn *tcp_accept_dequeue(uint16_t local_port_be)
+{
+    (void)local_port_be;
+    return NULL;
+}
+
+__attribute__((weak)) struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be)
+{
+    (void)dst_ip_be; (void)dst_port_be;
+    return NULL;
+}
+
+__attribute__((weak)) void tcp_client_on_synack(struct tcp_conn *conn,
+                                                 const uint8_t *frame, size_t len)
+{
+    (void)frame; (void)len;
+    if (conn) tcp_conn_free(conn);
+}
+
+__attribute__((weak)) int tcp_send_data(struct tcp_conn *conn, const uint8_t *buf, size_t len)
+{
+    (void)conn; (void)buf; (void)len;
+    return -1;
+}
+
+__attribute__((weak)) void tcp_data_on_segment(struct tcp_conn *conn,
+                                                const uint8_t *frame, size_t len)
+{
+    (void)conn; (void)frame; (void)len;
+}
+
+__attribute__((weak)) void tcp_close(struct tcp_conn *conn)
+{
+    if (conn) tcp_conn_free(conn);
+}
+
+__attribute__((weak)) void tcp_close_on_fin(struct tcp_conn *conn,
+                                              const uint8_t *frame, size_t len)
+{
+    (void)frame; (void)len;
+    if (conn) tcp_conn_free(conn);
+}
+
+__attribute__((weak)) void tcp_close_on_finack(struct tcp_conn *conn,
+                                                 const uint8_t *frame, size_t len)
+{
+    (void)frame; (void)len;
+    if (conn) tcp_conn_free(conn);
+}
+
+/* T5 retransmission timer · monotonic tick + retx scan.  Default: just tick.
+ * The tick counter lives here (scaffold owns storage); T5's strong override
+ * of tcp_timer_tick() must call tcp_tick_advance() to keep it monotonic. */
+static uint32_t g_tcp_now_ms = 0;
+
+uint32_t tcp_now_ms(void) { return g_tcp_now_ms; }
+void     tcp_tick_advance(void) { g_tcp_now_ms++; }
+
+__attribute__((weak)) void tcp_timer_tick(void)
+{
+    tcp_tick_advance();
+}
+
+/* T8 audit hook · no-op by default. */
+__attribute__((weak)) void tcp_audit_open(struct tcp_conn *conn)
+{
+    (void)conn;
 }
