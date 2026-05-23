@@ -1,0 +1,160 @@
+/*
+ * sotOs · sotNet · TCP data path (worker T3).
+ *
+ * Provides STRONG overrides for the data-path handlers declared in
+ * include/sotnet/tcp_conn.h.  The scaffold (src/sotnet/tcp.c) installs
+ * weak no-op defaults; this file replaces them with real behavior once
+ * the connection has reached TCP_STATE_ESTABLISHED:
+ *
+ *   - tcp_send_data       : push outbound bytes via ACK|PSH segment.
+ *   - tcp_data_on_segment : copy inbound payload to rx_buf, send ACK,
+ *                           and observe peer ACKs of our outbound seq.
+ *
+ * Bounded: each send/recv is capped at TCP_TX_BUF_SIZE / TCP_RX_BUF_SIZE
+ * (256 B).  No malloc.  No retry loops · retransmission is owned by T5.
+ * Out-of-order segments are dropped and a duplicate ACK is sent
+ * (δ-1 · no reassembly window yet).
+ *
+ * FIN handling is intentionally NOT here · the dispatcher in tcp.c routes
+ * FIN-bearing segments to tcp_close_on_fin (T4) before reaching us.
+ */
+
+#include <sotnet/tcp.h>
+#include <sotnet/tcp_conn.h>
+#include <sotnet/sotnet.h>      /* struct eth_hdr, struct ipv4_hdr */
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <stddef.h>
+
+/* ------------------------------------------------------------------ */
+/* File-local byte-swap helpers (mirror those in tcp.c · isolated to  */
+/* keep this TU self-contained).                                       */
+/* ------------------------------------------------------------------ */
+
+static inline uint16_t t3_ntohs_(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
+static inline uint32_t t3_ntohl_(uint32_t v)
+{
+    return ((v & 0xFFu) << 24) | ((v & 0xFF00u) << 8) |
+           ((v & 0xFF0000u) >> 8) | ((v & 0xFF000000u) >> 24);
+}
+
+/* Tiny helper · current pid (best-effort).  In orch userspace there is no
+ * real notion of "self pid" for the TCP stack itself (it runs in orch's
+ * context), so we log 0.  Workers that drive sends from a sotbox may
+ * extend this later via a thread-local. */
+static inline uint32_t t3_self_pid_(void) { return 0u; }
+
+/* ------------------------------------------------------------------ */
+/* tcp_send_data · push bytes on an ESTABLISHED connection.           */
+/* ------------------------------------------------------------------ */
+
+int tcp_send_data(struct tcp_conn *conn, const uint8_t *buf, size_t len)
+{
+    if (!conn) return -1;
+    if (conn->state != TCP_STATE_ESTABLISHED) {
+        printf("[tcp-data] send refused · state=%d not ESTABLISHED\n",
+               (int)conn->state);
+        return -1;
+    }
+    if (!buf || len == 0) return 0;
+
+    /* Bounded: cap to TX buffer size (T5 owns retx; one-segment-at-a-time). */
+    if (len > TCP_TX_BUF_SIZE) len = TCP_TX_BUF_SIZE;
+
+    uint32_t seq_before = conn->snd_nxt;
+    int rc = tcp_send_segment(conn, (uint8_t)(TCP_FLAG_ACK | TCP_FLAG_PSH),
+                              buf, len);
+    if (rc != 0) {
+        printf("[tcp-data] send failed · tx_rc=%d\n", rc);
+        return -1;
+    }
+
+    /* Advance snd_nxt by the number of payload bytes consumed. */
+    conn->snd_nxt = seq_before + (uint32_t)len;
+
+    const uint8_t *rip = (const uint8_t *)&conn->remote_ip_be;
+    printf("[tcp-data] send pid=%u seq=%u len=%u to %u.%u.%u.%u:%u\n",
+           (unsigned)t3_self_pid_(),
+           (unsigned)seq_before,
+           (unsigned)len,
+           rip[0], rip[1], rip[2], rip[3],
+           (unsigned)t3_ntohs_(conn->remote_port_be));
+
+    return (int)len;
+}
+
+/* ------------------------------------------------------------------ */
+/* tcp_data_on_segment · inbound data/ACK in ESTABLISHED state.       */
+/* ------------------------------------------------------------------ */
+
+void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len)
+{
+    if (!conn || !frame) return;
+    if (len < (size_t)(14 + 20 + 20)) return;
+
+    const struct ipv4_hdr *ip = (const struct ipv4_hdr *)(frame + 14);
+    uint8_t ihl = (uint8_t)((ip->ihl_ver & 0x0Fu) * 4u);
+    if (ihl < 20) return;
+    if (len < (size_t)(14 + ihl + 20)) return;
+
+    const struct tcp_hdr *tcp = (const struct tcp_hdr *)(frame + 14 + ihl);
+    uint8_t data_off = (uint8_t)((tcp->data_off >> 4) * 4u);
+    if (data_off < 20) return;
+    if (len < (size_t)(14 + ihl + data_off)) return;
+
+    uint16_t ip_total = t3_ntohs_(ip->total_len);
+    if (ip_total < (uint16_t)(ihl + data_off)) return;
+
+    /* Sanity: ip_total must fit in the captured frame. */
+    if ((size_t)(14 + ip_total) > len) return;
+
+    uint32_t their_seq = t3_ntohl_(tcp->seq);
+    uint32_t their_ack = t3_ntohl_(tcp->ack);
+    uint8_t  flags     = tcp->flags;
+
+    size_t data_len = (size_t)(ip_total - ihl - data_off);
+
+    /* ---- ACK handling: advance snd_una if peer ACK'd new ground. ---- */
+    if (flags & TCP_FLAG_ACK) {
+        /* Use signed delta so wrap-around comparisons are safe. */
+        if ((int32_t)(their_ack - conn->snd_una) > 0) {
+            conn->snd_una = their_ack;
+            printf("[tcp-data] our seq=%u ACK'd by peer\n",
+                   (unsigned)their_ack);
+        }
+    }
+
+    /* ---- Data handling. ---- */
+    if (data_len > 0) {
+        if (their_seq == conn->rcv_nxt) {
+            /* In-order segment · copy into rx_buf, truncate to capacity. */
+            size_t copy_len = data_len;
+            if (copy_len > TCP_RX_BUF_SIZE) copy_len = TCP_RX_BUF_SIZE;
+
+            const uint8_t *payload = frame + 14 + ihl + data_off;
+            memcpy(conn->rx_buf, payload, copy_len);
+            conn->rx_len = copy_len;
+
+            /* Advance rcv_nxt by the on-wire data length (not the truncated
+             * copy length) · the peer expects us to ACK what it sent. */
+            conn->rcv_nxt = their_seq + (uint32_t)data_len;
+
+            /* Send pure ACK. */
+            (void)tcp_send_segment(conn, TCP_FLAG_ACK, NULL, 0);
+
+            printf("[tcp-data] recv pid=%u seq=%u len=%u · ACK sent\n",
+                   (unsigned)t3_self_pid_(),
+                   (unsigned)their_seq,
+                   (unsigned)data_len);
+        } else {
+            /* Out-of-order (or duplicate) · drop and send dup-ACK so the
+             * peer fast-retransmits.  No reassembly window in δ-1. */
+            (void)tcp_send_segment(conn, TCP_FLAG_ACK, NULL, 0);
+            printf("[tcp-data] OOO seq=%u expected=%u · dup-ACK sent\n",
+                   (unsigned)their_seq, (unsigned)conn->rcv_nxt);
+        }
+    }
+    /* FIN is dispatched to tcp_close_on_fin (T4) by the scaffold before
+     * we are called · nothing to do here. */
+}
