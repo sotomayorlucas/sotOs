@@ -4,6 +4,7 @@
 #include <lucas/syscalls.h>
 #include <lucas/pledge.h>
 #include <lucas/functor.h>
+#include <orch/proto.h>
 #include <stdio.h>
 
 /* Forward declarations · defined in handlers_*.c (Tasks 13-19). */
@@ -141,6 +142,17 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                    (unsigned long long)st->pledge,
                    (unsigned int)st->pledge_violations);
             lucas_set_tier(st, 1);
+            {
+                extern seL4_CPtr orch_get_sentinel_ep(void);
+                seL4_CPtr sentinel_ep = orch_get_sentinel_ep();
+                if (sentinel_ep != 0) {
+                    seL4_SetMR(0, (seL4_Word)st->fake_pid);
+                    seL4_SetMR(1, SENTINEL_EV_PLEDGE_VIOLATION);
+                    seL4_SetMR(2, (seL4_Word)sysno);
+                    seL4_Call(sentinel_ep,
+                              seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 3));
+                }
+            }
             return 0;   /* synthetic success */
         }
     }

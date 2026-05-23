@@ -59,6 +59,9 @@ int main(int argc, char *argv[]) {
         if (kind == SENTINEL_EV_OPERATOR_PROMOTE) {
             printf("[sentinel-ext] operator promoted pid=%d to tier=%lu\n",
                    pid, (unsigned long)arg);
+        } else if (kind == SENTINEL_EV_PLEDGE_VIOLATION) {
+            printf("[sentinel-ext] pid=%d pledge violation · sysno=%lu (tier already promoted by dispatcher)\n",
+                   pid, (unsigned long)seL4_GetMR(2));
         } else if (kind == SENTINEL_EV_WRITE) {
             if (pid >= 1 && pid < 16) {
                 write_counts[pid]++;
