@@ -46,6 +46,12 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                          uint64_t val3) {
     (void)timeout; (void)addr2; (void)val3;
 
+    /* threading.c helpers (file-scope forward-decls would normally live at
+     * the top of this TU, but U2 may only modify the body of this function ·
+     * extern declarations inside a function body are valid C11). */
+    extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, seL4_CPtr, int);
+    extern int lucas_futex_wake   (lucas_state_t *, uint64_t, int);
+
     /* Strip the PRIVATE + CLOCK flags · keep the bare op. */
     uint64_t bare_op = op & ~(uint64_t)(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
 
@@ -61,42 +67,66 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 return -(int64_t)14;  /* -EFAULT */
             }
             if (current != (uint32_t)val) {
-                printf("[l11-futex] WAIT addr=0x%lx expected=%u got=%u · -EAGAIN\n",
-                       (unsigned long)addr, (unsigned)val, (unsigned)current);
+                printf("[futex] WAIT pid=%d addr=0x%lx expected=%u got=%u · -EAGAIN\n",
+                       st->fake_pid, (unsigned long)addr,
+                       (unsigned)val, (unsigned)current);
                 return -(int64_t)11;  /* -EAGAIN/-EWOULDBLOCK */
             }
-            /* Value matches · treat as immediately woken (since we have
-             * no real wait queue · single-thread Python's GIL fast-path
-             * never actually blocks here in practice). */
-            printf("[l11-futex] WAIT addr=0x%lx val=%u · immediate-wake (no actual block · stub)\n",
-                   (unsigned long)addr, (unsigned)val);
-            return 0;
+            /* Block · SaveCaller + enqueue on the futex waiter queue.
+             * A later FUTEX_WAKE on this addr will seL4_Send to the saved
+             * cap; the orch fault loop honours LUCAS_WAIT4_DEFERRED to
+             * suppress its own reply. */
+            seL4_CPtr cslot;
+            int err = vka_cspace_alloc(st->vka, &cslot);
+            if (err) {
+                printf("[futex] vka_cspace_alloc failed err=%d · -EAGAIN\n", err);
+                return -(int64_t)11;
+            }
+            cspacepath_t cpath;
+            vka_cspace_make_path(st->vka, cslot, &cpath);
+            err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+            if (err) {
+                printf("[futex] SaveCaller failed err=%d · -EAGAIN\n", err);
+                vka_cspace_free(st->vka, cslot);
+                return -(int64_t)11;
+            }
+            if (lucas_futex_enqueue(st, addr, cslot, st->slot_index) != 0) {
+                printf("[futex] waiter queue full · -EAGAIN\n");
+                vka_cspace_free(st->vka, cslot);
+                return -(int64_t)11;
+            }
+            st->state             = SOTBOX_STATE_WAITING_FOR_FUTEX;
+            st->waiting_reply_cap = cslot;
+            printf("[futex] WAIT pid=%d addr=0x%lx val=%u · PARKED (cslot=%lu)\n",
+                   st->fake_pid, (unsigned long)addr, (unsigned)val,
+                   (unsigned long)cslot);
+            return LUCAS_WAIT4_DEFERRED;
         }
 
         case FUTEX_WAKE:
         case FUTEX_WAKE_BITSET: {
-            /* Pretend we woke `val` waiters · single-threaded Python
-             * never actually has waiters, so this is a no-op. */
-            printf("[l11-futex] WAKE addr=0x%lx n=%u · returning %u (no actual waiters)\n",
-                   (unsigned long)addr, (unsigned)val, (unsigned)val);
-            return (int64_t)val;
+            /* Walk the futex waiter queue · wake up to `val` matchers. */
+            int n = lucas_futex_wake(st, addr, (int)val);
+            printf("[futex] WAKE pid=%d addr=0x%lx n_req=%u woken=%d\n",
+                   st->fake_pid, (unsigned long)addr, (unsigned)val, n);
+            return (int64_t)n;
         }
 
         case FUTEX_REQUEUE:
         case FUTEX_CMP_REQUEUE: {
-            printf("[l11-futex] REQUEUE addr=0x%lx · returning 0 (no actual move)\n",
-                   (unsigned long)addr);
+            printf("[futex] REQUEUE pid=%d addr=0x%lx · returning 0 (no actual move)\n",
+                   st->fake_pid, (unsigned long)addr);
             return 0;
         }
 
         case FUTEX_WAKE_OP: {
-            printf("[l11-futex] WAKE_OP addr=0x%lx · returning 0\n",
-                   (unsigned long)addr);
+            printf("[futex] WAKE_OP pid=%d addr=0x%lx · returning 0\n",
+                   st->fake_pid, (unsigned long)addr);
             return 0;
         }
 
         default:
-            printf("[l11-futex] UNKNOWN op=0x%lx (bare=0x%lx) addr=0x%lx · -ENOSYS\n",
+            printf("[futex] UNKNOWN op=0x%lx (bare=0x%lx) addr=0x%lx · -ENOSYS\n",
                    (unsigned long)op, (unsigned long)bare_op,
                    (unsigned long)addr);
             return -(int64_t)38;  /* -ENOSYS */

@@ -22,6 +22,7 @@ add_library(sotOs-lucas STATIC
     pledge.c
     sentinel.c
     signals.c
+    threading.c
 )
 
 target_include_directories(sotOs-lucas PUBLIC
