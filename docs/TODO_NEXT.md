@@ -54,3 +54,44 @@ Standard autonomous-execution policy:
 - 3 consecutive regressions on different items
 - Priority queue exhausted of ≤2 dispatch items
 - Subagent BLOCKED without fallback
+
+## Maintainer-flagged follow-ups · 2026-05-23 triple
+
+The 3-contributor + 3-maintainer pipeline (C1=OBSD-δ-1 pledge, C2=γ-Phase-3-D-2
+pending_recv, C3=CI+ONBOARDING+ADR-008+CHANGELOG) cleared all three maintainer
+audits as PASS-WITH-NITS (no NEEDS-REWORK). The merger commit applied the safe
+immediate fixes (ONBOARDING L1-L10, sotnet clarifier, CHANGELOG SHA hygiene,
+pledge `current == 0` trap removed). The following items were flagged but
+deferred because they require design discussion or downstream work first.
+
+### Required follow-ups (deferred)
+
+- **M1 #1 · pledge WPATH gap** · `openat(O_WRONLY)` currently routes through
+  RPATH in `pledge_category` because the flag is not inspected. Spec §7
+  honey-target write-attempt scenario will not fire under the current mask.
+  → resolve BEFORE OBSD-δ-2 smoke wiring. Needs a new `lucas_open_flags →
+  pledge_category` helper that inspects `O_WRONLY`/`O_RDWR`/`O_CREAT`.
+- **M1 #2 · PLEDGE_EXEC / PLEDGE_PROC split** · `#define PLEDGE_EXEC
+  PLEDGE_PROC` is an alias, so fork-without-exec cannot be denied
+  independently of execve. Needs a real bit allocation and dispatch-gate
+  audit. → resolve BEFORE OBSD-δ-3 pre-flight.
+- **M3 #4 · smoke.yml CI package guesses** · `binutils-dev` and
+  `gcc-multilib` package names in `.github/workflows/smoke.yml` are
+  unverified TODOs. → confirm after the first green CI run on a real
+  ubuntu-22.04 runner; fold the resolved names into the workflow.
+
+### Opportunistic cleanup pool (cosmetic nits, no urgency)
+
+- **M1 nits** · `LX_EPERM` symbolic constant for the literal `1` in pledge
+  refusal path; promote magic errno literals (`-14`, `-22`) to named
+  defines; tighten extern declaration scope for `pledge_parse`.
+- **M2 nits** · `fake_pid` type alignment (`int` vs `pid_t`) across
+  pending_recv queue; check return of `pending_recv_enqueue`; remove the
+  dead `PHANTOM_RESPONSE` handler from the shell IPC window; deduplicate
+  the double-header in the γ demo banner.
+- **M3 nits** · PR template still references a stale workstream count;
+  `CODE_OF_CONDUCT.md` is referenced but standalone (link from
+  CONTRIBUTING.md or the PR template).
+
+These are explicitly low-priority; pick them up opportunistically when the
+adjacent files are already open for substantive work.
