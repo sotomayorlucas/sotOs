@@ -106,6 +106,10 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/lib/ld-musl-x86_64.so.1",          ld_musl_placeholder,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/lib/libc.so",                      ld_musl_placeholder,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/lib/libc.so.6",                    ld_musl_placeholder,   LX_S_IFREG | 0755, LX_DT_REG),
+    /* L11-γ scaffold · /install + /install/lib dir entries so stat() succeeds
+     * along the path before resolution reaches the python_stdlib mount. */
+    ENTRY("/install",                          "",                    LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/install/lib",                      "",                    LX_S_IFDIR | 0755, LX_DT_DIR),
     /* /bin busybox applets (stub · execve maps them to busybox-static.bin). */
     ENTRY("/bin/busybox",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/sh",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
