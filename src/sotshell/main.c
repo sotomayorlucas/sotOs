@@ -29,6 +29,10 @@
 #include <sel4utils/process.h>   /* SEL4UTILS_TCB_SLOT */
 #include <orch/proto.h>
 
+/* v0.7 · S1 · readline + history + tab completion */
+#include "readline.h"
+#include "history.h"
+
 /* ------------------------------------------------------------------ */
 /* Serial input · Path B · x86 IO_Port cap (0x3F8 UART)              */
 /* ------------------------------------------------------------------ */
@@ -58,10 +62,18 @@ static int serial_getchar(void)
  */
 static int read_line(char *buf, size_t buf_size)
 {
-    /* === v0.7 · S1 · input-layer hook ===
-     * S1 worker replaces the simple poll loop below with a call to
-     * sotshell_readline(buf, buf_size) that supports arrows + history
-     * + tab completion.  Until S1 lands, the simple poll loop runs. */
+    /* === v0.7 · S1 · input-layer hook (landed) ===
+     * Delegate to sotshell_readline: ANSI escape arrows + 32-entry history
+     * + tab completion.  On -1 (backend not installed) fall back to the
+     * simple poll loop below; on 0 (empty line) also fall through so an
+     * accidental empty return doesn't strand the user. */
+    int rc = sotshell_readline(buf, buf_size);
+    if (rc > 0) return rc;
+    if (rc == 0) {           /* empty line · pass through as empty input */
+        buf[0] = '\0';
+        return 0;
+    }
+    /* rc < 0 · backend unavailable · simple polling fallback retained. */
     size_t pos = 0;
     while (pos < buf_size - 1) {
         int c = serial_getchar();
@@ -914,6 +926,9 @@ int main(int argc, char *argv[]) {
     if (argc > 2) {
         g_io_port_cap = (seL4_CPtr)atol(argv[2]);
     }
+
+    /* v0.7 · S1 · install readline backend (serial poll + orch EP). */
+    sotshell_readline_init(serial_getchar, orch_ep);
 
     printf("\n");
     printf("======================================================\n");
