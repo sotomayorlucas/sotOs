@@ -26,6 +26,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <sotnet/sotnet.h>
+#include <sotnet/tcp_conn.h>
 
 /* Byte-swap helper (no <arpa/inet.h> in seL4 muslc env). */
 static inline uint16_t net_htons(uint16_t v) {
@@ -131,19 +132,76 @@ int64_t lucas_sys_accept4(lucas_state_t *st,
 }
 
 /* ------------------------------------------------------------------ */
-/* connect() · Phase α refuses every connection.                       */
-/* Phase β will route to sotOs-net-stack via badged IPC.               */
+/* connect() · sotNet-δ-1 · drive TCP active open synchronously.       */
+/* Calls tcp_active_open() then spins sotnet_poll + tcp_timer_tick     */
+/* until the conn reaches ESTABLISHED, CLOSED (RST), or 100-tick TO.   */
+/* The fd↔conn linkage is δ-2 work · here we only return success/fail. */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_connect(lucas_state_t *st,
                            uint64_t fd, uint64_t addr_vaddr, uint64_t addrlen,
                            uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)addr_vaddr; (void)addrlen; (void)_3; (void)_4; (void)_5;
+    (void)addrlen; (void)_3; (void)_4; (void)_5;
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
-    printf("[sotnet-α] pid=%d connect(fd=%lu) → -ECONNREFUSED (no net-stack · Phase α stub)\n",
-           st->fake_pid, (unsigned long)fd);
-    return -(int64_t)111;  /* ECONNREFUSED */
+
+    /* Parse sockaddr_in from client. */
+    struct {
+        uint16_t family;
+        uint16_t port_be;
+        uint32_t addr_be;
+    } __attribute__((packed)) sa;
+
+    if (lucas_copy_from_client(st, (uintptr_t)addr_vaddr, &sa, sizeof(sa)) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    if (sa.family != 2 /* AF_INET */) {
+        printf("[connect] pid=%d non-INET family=%u · -ECONNREFUSED\n",
+               st->fake_pid, (unsigned int)sa.family);
+        return -(int64_t)111;  /* ECONNREFUSED */
+    }
+
+    /* Pretty-print dotted quad + host-order port for logs. */
+    uint8_t  a = (uint8_t)(sa.addr_be      );
+    uint8_t  b = (uint8_t)(sa.addr_be >>  8);
+    uint8_t  c = (uint8_t)(sa.addr_be >> 16);
+    uint8_t  d = (uint8_t)(sa.addr_be >> 24);
+    uint16_t port_host = (uint16_t)(((sa.port_be & 0xFF) << 8) |
+                                    ((sa.port_be >> 8) & 0xFF));
+
+    struct tcp_conn *conn = tcp_active_open(sa.addr_be, sa.port_be);
+    if (!conn) {
+        printf("[connect] pid=%d → %u.%u.%u.%u:%u no conn slot · -ENOBUFS\n",
+               st->fake_pid, a, b, c, d, port_host);
+        return -(int64_t)105;  /* ENOBUFS */
+    }
+
+    /* Synchronous poll · drive RX + timer for up to 100 ticks. */
+    for (int i = 0; i < 100; ++i) {
+        (void)sotnet_poll();
+        tcp_timer_tick();
+
+        /* conn struct may be cleared by tcp_conn_free on RST · state
+         * field then reads as 0 = TCP_STATE_CLOSED, which is what we
+         * want for the refused branch. */
+        if (conn->state == TCP_STATE_ESTABLISHED) {
+            printf("[connect] pid=%d → %u.%u.%u.%u:%u ESTABLISHED\n",
+                   st->fake_pid, a, b, c, d, port_host);
+            return 0;
+        }
+        if (conn->state == TCP_STATE_CLOSED) {
+            printf("[connect] pid=%d → %u.%u.%u.%u:%u REFUSED\n",
+                   st->fake_pid, a, b, c, d, port_host);
+            return -(int64_t)111;  /* ECONNREFUSED */
+        }
+        /* else still SYN_SENT · continue spinning. */
+    }
+
+    printf("[connect] pid=%d → %u.%u.%u.%u:%u TIMEOUT\n",
+           st->fake_pid, a, b, c, d, port_host);
+    /* Free the still-pending conn so we don't leak the slot. */
+    tcp_close(conn);
+    return -(int64_t)110;  /* ETIMEDOUT */
 }
 
 /* ------------------------------------------------------------------ */
