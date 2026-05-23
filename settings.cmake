@@ -30,3 +30,12 @@ set(LibSel4DebugFunctionInstrumentation OFF CACHE BOOL "")
 
 # Image generation
 set(KernelRootCNodeSizeBits    "16" CACHE STRING "") # 13→16 (8K→64K slots) for L11-β-2 CPython embed · root needs ~6500 frame caps for 26 MiB orch.elf
+
+# sotOs PY7: gated kernel-side diagnostic trace at the iretq/sysretq return
+# paths.  When ON the kernel prints [k:iretq]/[k:sysrt] lines whenever the
+# next user RIP lies in Python's high text segment (0x12000000..0x12200000).
+# Default OFF so smoke runs see no extra output.  The compile-time toggle is
+# wired up in the outer CMakeLists.txt (add_compile_definitions) so a stale
+# build dir is enough to pick up a flag flip; no kernel-source edit needed.
+set(KernelLucasTrace           OFF CACHE BOOL
+    "Enable [k:iretq]/[k:sysrt] kernel trace for the LUCAS Python-text-range")
