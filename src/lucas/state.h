@@ -39,6 +39,7 @@ typedef enum {
     SOTBOX_STATE_WAITING_FOR_FUTEX      = 5,  /* U2 · futex(FUTEX_WAIT) */
     SOTBOX_STATE_WAITING_FOR_EPOLL      = 6,  /* U3 · epoll_wait blocking */
     SOTBOX_STATE_WAITING_FOR_SIGNAL     = 7,  /* U1 · sigsuspend / rt_sigtimedwait */
+    SOTBOX_STATE_WAITING_FOR_RECV       = 8,  /* sotNet · blocking recvfrom (BG2) */
 } sotbox_state_t;
 
 #define LUCAS_MAX_FDS         16
@@ -118,6 +119,16 @@ typedef struct lucas_state {
     struct lucas_pipe      *waiting_pipe;       /* pipe being awaited */
     uintptr_t               waiting_pipe_buf;   /* client vaddr of the I/O buffer */
     size_t                  waiting_pipe_count; /* requested byte count */
+
+    /* BG2 · recvfrom-blocking fields (valid when state == WAITING_FOR_RECV).
+     * Stash the caller's recvfrom args so the wake-up path can copy out the
+     * payload + src sockaddr_in into the parked sotbox's vspace, then Send
+     * to the saved reply cap.  All vaddrs are 0 when unused. */
+    int                     waiting_recv_fd;          /* socket fd */
+    uintptr_t               waiting_recv_buf_vaddr;   /* user buf · 0 = ignore */
+    size_t                  waiting_recv_buf_size;    /* user buf capacity */
+    uintptr_t               waiting_recv_addr_vaddr;  /* user sockaddr · 0 = ignore */
+    uintptr_t               waiting_recv_addrlen_vaddr;
 
     /* L6: Tier (0 = pass-through, 1 = ghost mode).  Set at spawn time from
      * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */

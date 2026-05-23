@@ -28,6 +28,10 @@
 #include <sotnet/sotnet.h>
 #include <sotnet/tcp_conn.h>
 
+#include <sel4/sel4.h>
+#include <vka/vka.h>
+#include <vka/capops.h>
+
 /* Byte-swap helper (no <arpa/inet.h> in seL4 muslc env). */
 static inline uint16_t net_htons(uint16_t v) {
     return (uint16_t)((v << 8) | (v >> 8));
@@ -356,23 +360,34 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
 /* Linux signature:                                                    */
 /*   ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,    */
 /*                   struct sockaddr *src_addr, socklen_t *addrlen);   */
+/*                                                                     */
+/* BG2 · blocking semantics: when no payload is queued for this pid    */
+/* and the caller did NOT pass MSG_DONTWAIT, we SaveCaller and park    */
+/* the sotbox in SOTBOX_STATE_WAITING_FOR_RECV.  The wake-up hook      */
+/* below (lucas_recv_wake_waiter) is called from sotnet_recv_enqueue   */
+/* when a phantom response lands · it drains the queue into the parked */
+/* sotbox's vspace and Sends to the saved reply cap.                   */
 /* ------------------------------------------------------------------ */
-int64_t lucas_sys_recvfrom(lucas_state_t *st,
-                            uint64_t fd, uint64_t buf_vaddr, uint64_t buf_size,
-                            uint64_t flags, uint64_t addr_vaddr,
-                            uint64_t addrlen_vaddr)
+
+/* recvfrom_deliver: shared between the in-syscall fast path and the
+ * deferred wake-up.  Drains one pending entry for `st->fake_pid` into
+ * the caller's user buffer + src sockaddr.  Returns:
+ *   >=0  · bytes delivered (success)
+ *   -1   · no pending entry for this pid (caller should retry / park)
+ *   -EFAULT/-EBADF style negative errno on copy failure
+ *
+ * On a -EFAULT path the queue slot has already been consumed (matches
+ * existing pre-BG2 behaviour); we surface the errno so the caller can
+ * still return a coherent syscall result. */
+static int64_t recvfrom_deliver(lucas_state_t *st,
+                                 uintptr_t buf_vaddr, size_t buf_size,
+                                 uintptr_t addr_vaddr,
+                                 uintptr_t addrlen_vaddr)
 {
-    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
-        return -(int64_t)LX_EBADF;
-
-    /* MSG_DONTWAIT = 0x40 on Linux x86_64. */
-    const uint64_t MSG_DONTWAIT = 0x40;
-    int nonblock = (flags & MSG_DONTWAIT) ? 1 : 0;
-
     /* Bounded kernel scratch buffer · 512B is enough for phantom-tier
      * synthetic UDP replies (SOTNET_RECV_BODY_MAX = 256 currently). */
     uint8_t kbuf[512];
-    size_t cap = (size_t)buf_size;
+    size_t cap = buf_size;
     if (cap > sizeof(kbuf)) cap = sizeof(kbuf);
 
     uint8_t  src_ip[4]   = { 0, 0, 0, 0 };
@@ -380,13 +395,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
 
     int got = sotnet_recv_dequeue(st->fake_pid, kbuf, cap, src_ip, &src_port_be);
     if (got < 0) {
-        /* No pending recv for this pid.
-         * TODO(δ-2): for blocking sockets, park sotbox in
-         * SOTBOX_STATE_WAITING_FOR_RECV instead of returning -EAGAIN. */
-        (void)nonblock;
-        printf("[sotnet-δ] pid=%d recvfrom(fd=%lu) · no pending · -EAGAIN\n",
-               st->fake_pid, (unsigned long)fd);
-        return -(int64_t)11;  /* EAGAIN */
+        return -1;  /* no pending */
     }
 
     /* Body length actually delivered is min(orig_len, cap).  dequeue
@@ -395,8 +404,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     if (out_len > cap) out_len = cap;
 
     if (out_len && buf_vaddr) {
-        if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr,
-                                  kbuf, out_len) != 0)
+        if (lucas_copy_to_client(st, buf_vaddr, kbuf, out_len) != 0)
             return -(int64_t)LX_EFAULT;
     }
 
@@ -418,14 +426,14 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
 
         /* Read caller-provided buffer capacity; clamp our write. */
         uint32_t user_alen = sizeof(sa);
-        (void)lucas_copy_from_client(st, (uintptr_t)addrlen_vaddr,
+        (void)lucas_copy_from_client(st, addrlen_vaddr,
                                      &user_alen, sizeof(user_alen));
         uint32_t write_len = user_alen < sizeof(sa) ? user_alen : sizeof(sa);
-        if (write_len && lucas_copy_to_client(st, (uintptr_t)addr_vaddr,
+        if (write_len && lucas_copy_to_client(st, addr_vaddr,
                                               &sa, write_len) != 0)
             return -(int64_t)LX_EFAULT;
         uint32_t actual = sizeof(sa);
-        (void)lucas_copy_to_client(st, (uintptr_t)addrlen_vaddr,
+        (void)lucas_copy_to_client(st, addrlen_vaddr,
                                    &actual, sizeof(actual));
     }
 
@@ -435,6 +443,130 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
            st->fake_pid, out_len,
            src_ip[0], src_ip[1], src_ip[2], src_ip[3], port_host);
     return (int64_t)out_len;
+}
+
+int64_t lucas_sys_recvfrom(lucas_state_t *st,
+                            uint64_t fd, uint64_t buf_vaddr, uint64_t buf_size,
+                            uint64_t flags, uint64_t addr_vaddr,
+                            uint64_t addrlen_vaddr)
+{
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+
+    /* MSG_DONTWAIT = 0x40 on Linux x86_64. */
+    const uint64_t MSG_DONTWAIT = 0x40;
+    int nonblock = (flags & MSG_DONTWAIT) ? 1 : 0;
+
+    int64_t r = recvfrom_deliver(st,
+                                  (uintptr_t)buf_vaddr, (size_t)buf_size,
+                                  (uintptr_t)addr_vaddr,
+                                  (uintptr_t)addrlen_vaddr);
+    if (r != -1) {
+        /* Fast path: either delivered bytes or a copy-fault errno. */
+        return r;
+    }
+
+    /* No pending recv for this pid. */
+    if (nonblock) {
+        printf("[sotnet-δ] pid=%d recvfrom(fd=%lu) · no pending · -EAGAIN\n",
+               st->fake_pid, (unsigned long)fd);
+        return -(int64_t)11;  /* EAGAIN */
+    }
+
+    /* BG2 · blocking recvfrom: park the sotbox.  SaveCaller mirrors the
+     * pattern in src/orch/pipe.c (pipe_read parking) · the wake-up path
+     * Sends to this cap once a phantom response lands. */
+    seL4_CPtr cslot;
+    if (vka_cspace_alloc(st->vka, &cslot) != 0) {
+        printf("[sotnet-δ] pid=%d recvfrom park · vka_cspace_alloc FAILED · -EAGAIN\n",
+               st->fake_pid);
+        return -(int64_t)11;  /* EAGAIN · best-effort fall back */
+    }
+    cspacepath_t cpath;
+    vka_cspace_make_path(st->vka, cslot, &cpath);
+    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    if (err) {
+        vka_cspace_free(st->vka, cslot);
+        printf("[sotnet-δ] pid=%d recvfrom park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
+               st->fake_pid, err);
+        return -(int64_t)11;
+    }
+
+    st->waiting_reply_cap         = cslot;
+    st->waiting_recv_fd           = (int)fd;
+    st->waiting_recv_buf_vaddr    = (uintptr_t)buf_vaddr;
+    st->waiting_recv_buf_size     = (size_t)buf_size;
+    st->waiting_recv_addr_vaddr   = (uintptr_t)addr_vaddr;
+    st->waiting_recv_addrlen_vaddr = (uintptr_t)addrlen_vaddr;
+    st->state                     = SOTBOX_STATE_WAITING_FOR_RECV;
+    printf("[sotnet-δ] PARK recvfrom pid=%d fd=%lu buf_size=%lu cslot=%lu\n",
+           st->fake_pid, (unsigned long)fd, (unsigned long)buf_size,
+           (unsigned long)cslot);
+    return LUCAS_WAIT4_DEFERRED;
+}
+
+/* ------------------------------------------------------------------ */
+/* BG2 · wake-up hook · called by sotnet_recv_enqueue when a payload   */
+/* lands for `pid`.  If a sotbox is parked in WAITING_FOR_RECV with    */
+/* matching fake_pid, drain one queue entry into its vspace and Send   */
+/* to the saved reply cap.  No-op if no parked waiter matches.         */
+/*                                                                     */
+/* Returns 1 if a waiter was woken, 0 otherwise.                       */
+/* ------------------------------------------------------------------ */
+extern lucas_state_t *sotbox_get_slot(int i);
+#ifndef SOTBOX_MAX_SLOTS
+#define SOTBOX_MAX_SLOTS 8  /* fall-back · matches include/orch/sotbox.h */
+#endif
+
+int lucas_recv_wake_waiter(uint32_t pid)
+{
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st) continue;
+        if (st->state != SOTBOX_STATE_WAITING_FOR_RECV) continue;
+        if ((uint32_t)st->fake_pid != pid) continue;
+
+        /* Drain one queued entry into the parked sotbox's vspace.  The
+         * deliver helper returns -1 only when the queue is empty for this
+         * pid · since this wake hook is called immediately after enqueue,
+         * a -1 here would mean a race with another consumer · safely
+         * leave the sotbox parked for the next enqueue. */
+        int64_t r = recvfrom_deliver(st,
+                                      st->waiting_recv_buf_vaddr,
+                                      st->waiting_recv_buf_size,
+                                      st->waiting_recv_addr_vaddr,
+                                      st->waiting_recv_addrlen_vaddr);
+        if (r == -1) {
+            printf("[sotnet-δ] WAKE recv pid=%u · queue empty (race) · stay parked\n",
+                   pid);
+            return 0;
+        }
+
+        /* Unblock: rewrite RAX/RIP and Send to the saved reply cap.
+         * Same epilogue as pipe_resume_sotbox / epoll_resume_sotbox. */
+        seL4_UserContext regs;
+        if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
+            regs.rax = (uint64_t)r;
+            regs.rip += 2;          /* advance past syscall instruction */
+            regs.rcx  = regs.rip;
+            regs.r11  = regs.rflags;
+            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+        }
+        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        vka_cspace_free(st->vka, st->waiting_reply_cap);
+
+        st->waiting_reply_cap          = 0;
+        st->waiting_recv_fd            = 0;
+        st->waiting_recv_buf_vaddr     = 0;
+        st->waiting_recv_buf_size      = 0;
+        st->waiting_recv_addr_vaddr    = 0;
+        st->waiting_recv_addrlen_vaddr = 0;
+        st->state                      = SOTBOX_STATE_RUNNING;
+        printf("[sotnet-δ] WAKE recvfrom pid=%u · %lld bytes delivered\n",
+               pid, (long long)r);
+        return 1;
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
