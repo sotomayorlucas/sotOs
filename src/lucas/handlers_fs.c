@@ -907,3 +907,67 @@ int64_t lucas_sys_dup3(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
     if (oldfd == newfd) return -(int64_t)LX_EINVAL;
     return lucas_sys_dup2(st, oldfd, newfd, 0, 0, 0, 0);
 }
+
+/* === U1 · MS-M1 · tar-metadata syscalls ===================================
+ *
+ * busybox tar (and any POSIX archiver) calls these after each file extraction
+ * to restore permissions, ownership, and timestamps. sotFS does NOT track any
+ * of those, so the honest implementation is: log the call so the operator can
+ * see what tar tried to do, then return 0 ("done") for fchmod/fchown/utimensat
+ * so the extractor keeps walking. mknod/mknodat refuse with -EPERM because
+ * device-special files have no sotFS analogue and silently lying about them
+ * would mask a real bug (tar archives containing /dev nodes).
+ */
+
+int64_t lucas_sys_fchmod(lucas_state_t *st, uint64_t a0, uint64_t a1,
+                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    int fd = (int)a0;
+    unsigned int mode = (unsigned int)a1;
+    printf("[lucas] fchmod fd=%d mode=0%o (no-op · sotFS doesn't track perms)\n",
+           fd, mode);
+    return 0;  /* accept silently · let tar proceed */
+}
+
+int64_t lucas_sys_fchown(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,
+                          uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)_a3; (void)_a4; (void)_a5;
+    int fd = (int)a0;
+    unsigned int uid = (unsigned int)a1;
+    unsigned int gid = (unsigned int)a2;
+    printf("[lucas] fchown fd=%d uid=%u gid=%u (no-op · sotFS doesn't track owners)\n",
+           fd, uid, gid);
+    return 0;  /* accept silently · let tar proceed */
+}
+
+int64_t lucas_sys_utimensat(lucas_state_t *st, uint64_t a0, uint64_t a1,
+                             uint64_t a2, uint64_t a3,
+                             uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)a2; (void)_a4; (void)_a5;
+    int dirfd = (int)a0;
+    /* path may be NULL (then dirfd refers to a fd) · don't deref · just log. */
+    printf("[lucas] utimensat dirfd=%d path_vaddr=0x%lx flags=0x%lx (no-op · sotFS doesn't track timestamps)\n",
+           dirfd, (unsigned long)a1, (unsigned long)a3);
+    return 0;  /* accept silently · let tar proceed */
+}
+
+int64_t lucas_sys_mknod(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,
+                         uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)a0; (void)_a3; (void)_a4; (void)_a5;
+    unsigned int mode = (unsigned int)a1;
+    unsigned long dev = (unsigned long)a2;
+    printf("[lucas] mknod mode=0%o dev=0x%lx · -EPERM (device files not supported)\n",
+           mode, dev);
+    return -(int64_t)1;  /* EPERM */
+}
+
+int64_t lucas_sys_mknodat(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,
+                           uint64_t a3, uint64_t _a4, uint64_t _a5) {
+    (void)st; (void)a1; (void)_a4; (void)_a5;
+    int dirfd = (int)a0;
+    unsigned int mode = (unsigned int)a2;
+    unsigned long dev = (unsigned long)a3;
+    printf("[lucas] mknodat dirfd=%d mode=0%o dev=0x%lx · -EPERM (device files not supported)\n",
+           dirfd, mode, dev);
+    return -(int64_t)1;  /* EPERM */
+}
