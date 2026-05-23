@@ -83,6 +83,9 @@ typedef struct orch_bootstrap_info {
     /* virtio-blk Phase 2b · x86 IO_Port cap in orch's CSpace, 0 if not delegated.
      * TODO: tighten to sub-range 0xCF8-0xCFF + virtio device ports once BAR0 is known. */
     uint64_t  io_port_slot;
+    /* Path D · EP that orch sends sentinel events on (badged BADGE_ORCH_SENTINEL_EVENT=0xA004).
+     * 0 if sentinel was not pre-spawned by root (A3-Phase-B disabled). */
+    uint64_t  sentinel_event_ep_slot;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.

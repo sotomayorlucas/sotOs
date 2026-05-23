@@ -85,6 +85,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     if (bs->io_port_slot != 0 && (seL4_CPtr)bs->io_port_slot >= free_start) {
         free_start = (seL4_CPtr)bs->io_port_slot + 1;
     }
+    /* Path D: root may have placed the sentinel event EP into orch's CSpace.
+     * Advance free_start past it so allocman does not hand out an occupied slot. */
+    if (bs->sentinel_event_ep_slot != 0
+        && (seL4_CPtr)bs->sentinel_event_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->sentinel_event_ep_slot + 1;
+    }
     seL4_CPtr free_end   = (seL4_CPtr)1u << 14;   /* T3 created a 14-bit cnode */
 
     g_allocman = bootstrap_use_current_1level(
@@ -267,6 +273,16 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         orch_set_io_port_cap((seL4_CPtr)bs->io_port_slot);
         printf("[orch] IOPort cap received from root · slot=%lu\n",
                (unsigned long)bs->io_port_slot);
+    }
+
+    /* Path D · capture the sentinel event EP delegated by root.
+     * Orch sends ORCH_OP_SENTINEL_EVENT on this badged EP to the sentinel
+     * process whenever lucas_sys_write fires sentinel_on_write(). */
+    if (bs->sentinel_event_ep_slot != 0) {
+        extern void orch_set_sentinel_ep(seL4_CPtr ep);
+        orch_set_sentinel_ep((seL4_CPtr)bs->sentinel_event_ep_slot);
+        printf("[orch] sentinel event EP received from root · slot=%lu (Path D active)\n",
+               (unsigned long)bs->sentinel_event_ep_slot);
     }
     {
         extern int  virtio_blk_probe(void);

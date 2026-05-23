@@ -25,10 +25,12 @@
 #include <vka/capops.h>
 #include <orch/proto.h>
 
-#define BADGE_STO_SERVER  0x1000  /* the server's listen endpoint badge */
-#define BADGE_HELLO       0xA001  /* sto_hello session badge */
-#define BADGE_CAP_REVOKE  0xA002  /* sto_cap_revoke session badge */
-#define BADGE_ORCH_STO    0xA003  /* sotFS-β-Phase-B · orch's STO session badge */
+#define BADGE_STO_SERVER             0x1000  /* the server's listen endpoint badge */
+#define BADGE_HELLO                  0xA001  /* sto_hello session badge */
+#define BADGE_CAP_REVOKE             0xA002  /* sto_cap_revoke session badge */
+#define BADGE_ORCH_STO               0xA003  /* sotFS-β-Phase-B · orch's STO session badge */
+#define BADGE_ORCH_SENTINEL_EVENT    0xA004  /* Path D · badged sentinel event EP in orch's CSpace */
+#define BADGE_SENTINEL_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in sentinel's CSpace */
 
 static sotos_env_t env;
 
@@ -44,6 +46,52 @@ int main(void)
     if (sotos_bootstrap(&env) != 0) {
         printf("[root] bootstrap failed, halting\n");
         return -1;
+    }
+
+    /* Path D · Phase 1: allocate sentinel event EP + configure sentinel process
+     * BEFORE spawning orch, while root's allocman pool is fresh.
+     * Orch's 14-bit CNode consumes significant untyped budget; sentinel must
+     * be configured first.  Sentinel is spawned after orch's EP is known so
+     * the callback slot (argv[2]) can be minted before process resume. */
+    vka_object_t sentinel_event_ep_obj;
+    memset(&sentinel_event_ep_obj, 0, sizeof(sentinel_event_ep_obj));
+    sel4utils_process_t sentinel_proc;
+    memset(&sentinel_proc, 0, sizeof(sentinel_proc));
+    int sentinel_configured = 0;
+    seL4_CPtr sentinel_event_slot = 0;   /* event EP slot in sentinel's CSpace */
+
+    {
+        int ev_err = vka_alloc_endpoint(&env.vka, &sentinel_event_ep_obj);
+        if (ev_err != 0) {
+            printf("[root] sentinel event EP alloc failed (err=%d) · A3-Phase-B disabled\n",
+                   ev_err);
+        } else {
+            sel4utils_process_config_t sentinel_config = process_config_default_simple(
+                &env.simple, "sotOs-sentinel", seL4_MaxPrio);
+            sentinel_config = process_config_mcp(sentinel_config, seL4_MaxPrio);
+
+            int sp_err = sel4utils_configure_process_custom(
+                &sentinel_proc, &env.vka, &env.vspace, sentinel_config);
+            if (sp_err != 0) {
+                printf("[root] sentinel configure_process_custom failed (err=%d) · A3-Phase-B disabled\n",
+                       sp_err);
+            } else {
+                /* Mint UNBADGED event EP into sentinel's CSpace.
+                 * Sentinel seL4_Recvs on this slot. */
+                cspacepath_t ev_path;
+                vka_cspace_make_path(&env.vka, sentinel_event_ep_obj.cptr, &ev_path);
+                sentinel_event_slot = sel4utils_mint_cap_to_process(
+                    &sentinel_proc, ev_path, seL4_AllRights, 0 /* unbadged */);
+                if (sentinel_event_slot != 0) {
+                    sentinel_configured = 1;
+                    printf("[root] sentinel configured · event_ep=%lu sentinel_event_slot=%lu\n",
+                           (unsigned long)sentinel_event_ep_obj.cptr,
+                           (unsigned long)sentinel_event_slot);
+                } else {
+                    printf("[root] sentinel event EP mint failed · A3-Phase-B disabled\n");
+                }
+            }
+        }
     }
 
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
@@ -145,6 +193,63 @@ int main(void)
                 }
             }
         }
+    }
+
+    /* Path D · Phase 2: now that orch is spawned (orch_proc + orch_ep are live),
+     * complete sentinel wiring:
+     *   (a) Mint event EP copy into orch's CSpace → bs.sentinel_event_ep_slot
+     *   (b) Mint orch EP into sentinel's CSpace as callback (badged 0xA005)
+     *   (c) Resume sentinel with argv = [name, event_slot, callback_slot]
+     * sentinel_configured == 1 means Phase 1 succeeded. */
+    if (orch_ep != 0 && sentinel_configured) {
+        /* (a) Copy event EP into orch's CSpace.
+         * sel4utils_copy_cap_to_process uses CNode_Copy (unbadged). */
+        seL4_CPtr orch_event_slot = sel4utils_copy_cap_to_process(
+            &orch_proc, &env.vka, sentinel_event_ep_obj.cptr);
+
+        /* (b) Mint orch's listen EP into sentinel's CSpace with badge 0xA005.
+         * Sentinel seL4_Calls this for ORCH_OP_PROMOTE_TIER callbacks. */
+        cspacepath_t orch_ep_path;
+        vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path);
+        seL4_CPtr sentinel_callback_slot = sel4utils_mint_cap_to_process(
+            &sentinel_proc, orch_ep_path, seL4_AllRights,
+            BADGE_SENTINEL_ORCH_CALLBACK);
+
+        if (orch_event_slot != 0 && sentinel_callback_slot != 0) {
+            bs.sentinel_event_ep_slot = (uint64_t)orch_event_slot;
+
+            /* (c) Resume sentinel with full argv. */
+            char ev_slot_str[32], cb_slot_str[32];
+            snprintf(ev_slot_str, sizeof(ev_slot_str), "%lu",
+                     (unsigned long)sentinel_event_slot);
+            snprintf(cb_slot_str, sizeof(cb_slot_str), "%lu",
+                     (unsigned long)sentinel_callback_slot);
+            char *sentinel_argv[] = {
+                "sotOs-sentinel",
+                ev_slot_str,
+                cb_slot_str,
+                NULL
+            };
+            int launch_err = sel4utils_spawn_process_v(
+                &sentinel_proc, &env.vka, &env.vspace,
+                3, sentinel_argv, 1 /* resume */);
+            if (launch_err != 0) {
+                printf("[root] sentinel spawn_process_v failed (err=%d) · A3-Phase-B disabled\n",
+                       launch_err);
+                bs.sentinel_event_ep_slot = 0;
+            } else {
+                printf("[root] sentinel ready · orch_event_slot=%lu sentinel_event_slot=%lu callback_slot=%lu\n",
+                       (unsigned long)orch_event_slot,
+                       (unsigned long)sentinel_event_slot,
+                       (unsigned long)sentinel_callback_slot);
+            }
+        } else {
+            printf("[root] sentinel Phase 2 cap minting failed (orch_slot=%lu cb_slot=%lu) · A3-Phase-B disabled\n",
+                   (unsigned long)orch_event_slot,
+                   (unsigned long)sentinel_callback_slot);
+        }
+    } else if (sentinel_configured && orch_ep == 0) {
+        printf("[root] sentinel configured but orch failed · A3-Phase-B disabled\n");
     }
 
     if (orch_ep != 0) {
