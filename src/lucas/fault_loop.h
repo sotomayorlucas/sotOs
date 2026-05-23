@@ -15,4 +15,9 @@ void lucas_fault_loop(struct lucas_state *st);
  * 0 on a normal handled fault (loop should continue). */
 int lucas_handle_one_fault(struct lucas_state *st, seL4_MessageInfo_t info);
 
+/* v0.10-fix: reset the non-syscall fault budget for `slot` to its full
+ * initial credit.  Called by sotbox_init on each new spawn so that prior
+ * sotBoxes' faults don't drain the next binary's budget. */
+void lucas_fault_loop_reset_slot(int slot);
+
 #endif /* SOTOS_LUCAS_FAULT_LOOP_H */

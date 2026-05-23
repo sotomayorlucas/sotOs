@@ -400,6 +400,7 @@ extern int lucas_client_setup(lucas_state_t *st);
 extern int lucas_client_resume(lucas_state_t *st);
 extern void vfs_install_defaults(lucas_state_t *st);
 extern int  sotbox_alloc_slot(lucas_state_t *st);
+extern void lucas_fault_loop_reset_slot(int slot);
 
 int sotbox_init(const void *elf_bytes, unsigned long elf_size,
                 const char *const argv[], int initial_tier,
@@ -430,6 +431,8 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     }
     st->slot_index = slot;
     st->fake_pid   = slot + 1;
+    /* v0.10-fix: each fresh sotBox gets a clean non-syscall-fault budget. */
+    lucas_fault_loop_reset_slot(slot);
     printf("[orch] sotbox_init: slot=%d pid=%d\n", slot, st->fake_pid);
 
     if (!lucas_elf_validate(elf_bytes, elf_size)) {

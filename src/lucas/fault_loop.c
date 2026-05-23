@@ -65,16 +65,28 @@ static const char *fault_name(seL4_Word label) {
 }
 
 /* Track per-sotBox non-syscall fault count (keyed by slot_index).
- * Avoids adding a field to lucas_state_t for now. */
+ * Avoids adding a field to lucas_state_t for now.
+ *
+ * v0.10-fix: the cap MUST be reset per spawn — across multi-binary demos
+ * (Python + busybox + udp_send + ...) the cumulative non-syscall faults from
+ * earlier sotBoxes would otherwise drain the counter and the next spawn
+ * would die on its first harmless UserException at entry+2. */
 #define MAX_VM_FAULT_SLOTS 8
+#define VM_FAULT_CAP_INITIAL 64
 static int g_vm_fault_cap[MAX_VM_FAULT_SLOTS];
 static int g_vm_fault_cap_inited = 0;
 
 static void ensure_vm_fault_inited(void) {
     if (!g_vm_fault_cap_inited) {
         for (int i = 0; i < MAX_VM_FAULT_SLOTS; ++i)
-            g_vm_fault_cap[i] = 8;
+            g_vm_fault_cap[i] = VM_FAULT_CAP_INITIAL;
         g_vm_fault_cap_inited = 1;
+    }
+}
+
+void lucas_fault_loop_reset_slot(int slot) {
+    if (slot >= 0 && slot < MAX_VM_FAULT_SLOTS) {
+        g_vm_fault_cap[slot] = VM_FAULT_CAP_INITIAL;
     }
 }
 
