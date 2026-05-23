@@ -83,6 +83,10 @@ static const char etc_shells[]         = "/bin/sh\n/bin/ash\n";
  * (resolve_path maps them all to busybox-static.bin). */
 static const char bin_busybox_stub[] = "";
 
+/* MS-M5 scaffold · placeholders for dynamic linker files.  Empty until real
+ * musl shared libraries are built/extracted into the CPIO in a follow-up batch. */
+static const char ld_musl_placeholder[] = "";
+
 /* =========================================================================
  * Alpine entries (L2 default · renamed from entries[] for L5).
  * ========================================================================= */
@@ -96,6 +100,12 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/usr/bin",            "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home",               "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/lucas",         "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
+    /* MS-M5 scaffold · /lib for dynamic loader (zero-byte placeholders ·
+     * real musl shared libraries arrive in a follow-up batch). */
+    ENTRY("/lib",                              "",                    LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/lib/ld-musl-x86_64.so.1",          ld_musl_placeholder,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/lib/libc.so",                      ld_musl_placeholder,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/lib/libc.so.6",                    ld_musl_placeholder,   LX_S_IFREG | 0755, LX_DT_REG),
     /* /bin busybox applets (stub · execve maps them to busybox-static.bin). */
     ENTRY("/bin/busybox",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/sh",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),

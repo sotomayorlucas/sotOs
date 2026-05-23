@@ -77,7 +77,14 @@ void vfs_install_defaults(struct lucas_state *st) {
      * ensures "/dev/shm/<name>" binds here rather than "/" or "/dev/p". */
     st->mount_table[4] = lucas_shm_mount();
 
+    /* MS-M5 scaffold · /lib for dynamic loader (placeholder · real ld-musl
+     * loaded in future batch). */
+    st->mount_table[5].prefix     = "/lib";
+    st->mount_table[5].ops        = &vfs_static_ops;
+    /* (no backend_state needed for static_vfs · uses global table) */
+
     /* The legacy "(4 entries ..." log line is preserved verbatim for the
      * smoke harness, then augmented with the U4 mount on a second line. */
     printf("[lucas] vfs: installed mount table (4 entries · /proc + / + /tmp + /dev/p) + U4 /dev/shm\n");
+    printf("[vfs] /lib mount installed (MS-M5 scaffold · placeholder)\n");
 }
