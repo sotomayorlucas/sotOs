@@ -118,6 +118,9 @@ int64_t lucas_sys_readlinkat         (lucas_state_t *, uint64_t, uint64_t, uint6
 int64_t lucas_sys_sched_getaffinity  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* OBSD-δ-1 · pledge syscall (defined in pledge.c) */
 int64_t lucas_sys_pledge             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* U4 · shared-memory subsystem (handlers_shm.c) */
+int64_t lucas_sys_shm_open           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_shm_unlink         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -298,6 +301,9 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_sched_getaffinity:    return lucas_sys_sched_getaffinity;
         /* OBSD-δ-1 · sotBox-self pledge narrowing. */
         case LX_SYS_pledge:               return lucas_sys_pledge;
+        /* U4 · POSIX shared-memory subsystem. */
+        case LX_SYS_shm_open:             return lucas_sys_shm_open;
+        case LX_SYS_shm_unlink:           return lucas_sys_shm_unlink;
         default:                  return sys_enosys;
     }
 }

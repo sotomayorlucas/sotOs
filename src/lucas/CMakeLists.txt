@@ -19,6 +19,8 @@ add_library(sotOs-lucas STATIC
     backends_proc.c
     backends_sotfs.c
     backends_pty.c
+    backends_shm.c
+    handlers_shm.c
     sto_local.c
     pledge.c
     sentinel.c
