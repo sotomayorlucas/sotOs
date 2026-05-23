@@ -106,6 +106,7 @@ static int cmd_grep(seL4_CPtr orch_ep, const char *pattern, const char *path);
 static int cmd_dns_list(seL4_CPtr orch_ep);
 static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_str);
 static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain);
+static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -639,6 +640,45 @@ static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_phantom_trigger · sotNet-γ Phase 3-D-2 · operator-driven redirect */
+/*                                                                    */
+/* Usage: phantom-trigger <a.b.c.d> <port>                            */
+/* Sends ORCH_OP_PHANTOM_TRIGGER to orch · orch synthesizes a Tier 2  */
+/* sendto-style redirect via phantom_record_redirect, which forwards  */
+/* to net-phantom, which calls back with ORCH_OP_PHANTOM_RESPONSE.    */
+/* Exercises the full γ Phase 3-D close-the-loop path on demand.      */
+/* ------------------------------------------------------------------ */
+static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str)
+{
+    uint32_t a, b, c, d;
+    if (!ip_str || sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
+        printf("[phantom-trigger] usage: phantom-trigger <a.b.c.d> <port>\n");
+        return -1;
+    }
+    uint32_t port = port_str ? (uint32_t)atoi(port_str) : 0;
+    if (port == 0 || port > 65535) {
+        printf("[phantom-trigger] bad port · expected 1-65535\n");
+        return -1;
+    }
+    uint32_t ip_be = a | (b << 8) | (c << 16) | (d << 24);
+    /* Port in network byte order (big-endian) packed into low 16 bits. */
+    uint16_t port_be = (uint16_t)(((port & 0xFF) << 8) | ((port >> 8) & 0xFF));
+
+    seL4_SetMR(0, (seL4_Word)ip_be);
+    seL4_SetMR(1, (seL4_Word)port_be);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_PHANTOM_TRIGGER, 0, 0, 2);
+    info = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(info);
+    if (rc == 0) {
+        printf("[phantom-trigger] orch acknowledged · dst=%u.%u.%u.%u:%u\n",
+               a, b, c, d, port);
+    } else {
+        printf("[phantom-trigger] orch NAK rc=%lu\n", (unsigned long)rc);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_quit · send ORCH_OP_SHUTDOWN as the quit signal                */
 /* ------------------------------------------------------------------ */
 static int cmd_quit(seL4_CPtr orch_ep)
@@ -691,7 +731,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, quit\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -803,6 +843,24 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("usage: dns list  |  dns plant <domain> <ip>  |  dns lookup <domain>\n");
         return -1;
     }
+    if (strcmp(cmd, "phantom-trigger") == 0) {
+        /* phantom-trigger <a.b.c.d> <port> */
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        while (*rest == ' ') rest++;
+        const char *sp = strchr(rest, ' ');
+        if (!sp) {
+            printf("[phantom-trigger] usage: phantom-trigger <a.b.c.d> <port>\n");
+            return -1;
+        }
+        char ip_buf[32];
+        size_t iplen = (size_t)(sp - rest);
+        if (iplen >= sizeof(ip_buf)) iplen = sizeof(ip_buf) - 1;
+        memcpy(ip_buf, rest, iplen);
+        ip_buf[iplen] = '\0';
+        const char *port_str = sp + 1;
+        while (*port_str == ' ') port_str++;
+        return cmd_phantom_trigger(orch_ep, ip_buf, port_str);
+    }
     printf("[sotshell] unknown command: '%s'\n", cmd);
     return 1;
 }
@@ -850,6 +908,7 @@ int main(int argc, char *argv[]) {
         "dns plant operator-c2.example. 192.168.99.7", /* sotNet-ζ · operator plants entry */
         "dns list",                             /* sotNet-ζ · show 5 entries after plant */
         "dns lookup ransomware-pay.example.",   /* sotNet-ζ · honey tripwire HIT demo */
+        "phantom-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven phantom redirect demo */
         "quit",
     };
 

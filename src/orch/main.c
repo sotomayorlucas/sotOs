@@ -42,6 +42,7 @@ extern void orch_set_sto_ep(seL4_CPtr ep);
 /* L5: profile selector in the static VFS backend (typed per vfs.h). */
 #include <lucas/vfs.h>
 #include <sotnet/sotnet.h>
+#include <sotnet/phantom.h>
 
 /* From backends_sotfs.c · operator-side VFS accessors (L4-Phase-D). */
 typedef struct sotfs_dirent {
@@ -648,6 +649,21 @@ int main(int argc, char *argv[]) {
                                    pr_body_len, pr_body,
                                    pr_body_len > 40 ? "..." : "");
                             /* Phase 3-D: enqueue in sotnet pending-recv queue here. */
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                        } else if (shell_op == ORCH_OP_PHANTOM_TRIGGER) {
+                            /* sotNet-γ Phase 3-D-2 · operator-driven phantom
+                             * redirect demo · sotShell `phantom-trigger` cmd.
+                             * Synthesize a Tier 2 sendto-style redirect using
+                             * the operator pid sentinel (99 · same convention
+                             * as the synthetic boot trigger in phantom.c). */
+                            uint32_t pt_ip_be   = (uint32_t)seL4_GetMR(0);
+                            uint16_t pt_port_be = (uint16_t)seL4_GetMR(1);
+                            printf("[orch] sotShell PHANTOM_TRIGGER dst=%u.%u.%u.%u:%u\n",
+                                   pt_ip_be & 0xFF, (pt_ip_be >> 8) & 0xFF,
+                                   (pt_ip_be >> 16) & 0xFF, (pt_ip_be >> 24) & 0xFF,
+                                   ((pt_port_be & 0xFF) << 8) | ((pt_port_be >> 8) & 0xFF));
+                            phantom_record_redirect(/*pid=*/99, pt_ip_be,
+                                                    pt_port_be, /*len=*/16);
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */

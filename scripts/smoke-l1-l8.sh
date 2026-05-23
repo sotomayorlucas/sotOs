@@ -118,6 +118,8 @@ declare -a CHECKS=(
   "sotShell·dns-lookup:\\[dns\\] HIT · ransomware-pay\\.example"
   # sotNet-ε Phase 2: orch-side dns_lookup HIT fires sentinel-ext audit event
   "sentinel·dns-hit:\\[sentinel-ext\\] DNS HIT · operator-lookup honey-domain=malicious-c2"
+  # γ Phase 3-D-2: sotShell phantom-trigger · operator-driven redirect demo acknowledged
+  "sotShell·phantom-trigger:\\[phantom-trigger\\] orch acknowledged"
 )
 
 pass=0
