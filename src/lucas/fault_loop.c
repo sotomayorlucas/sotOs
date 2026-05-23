@@ -149,15 +149,34 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         }
 
         regs.rax = (uint64_t)ret;
-        /* PY2 · arch_prctl (158): manual `ret` simulation.
-         * Python's libc wrapper for arch_prctl returns via the user-mode
-         * `ret` instruction, but on this CPU/seL4 combo the post-syscall
-         * `c3 ret` corrupts RAX to -9 and fails to pop RSP (RIP just +2).
-         * Hypothesis (docs/python-entry2-mystery.md): bypass the broken
-         * user-mode `ret` by doing the pop here ourselves.  Gate strictly
-         * on sysno == 158 · busybox & friends rely on the standard +=2
-         * after `syscall;ret`. */
-        if (sysno == 158) {
+        /* PY6 · generalize PY2 manual-ret simulation.
+         * Some CPU/seL4 combos botch the post-syscall `ret`: instead of
+         * popping RSP into RIP, the thread resumes with RIP just +2 above
+         * the syscall (rax also corrupted).  PY2 worked around this for
+         * sysno 158 (arch_prctl).  Investigation in
+         * docs/python-entry2-mystery.md shows the same +2 magic pattern
+         * appears downstream in Python at 0x120f018 · so the bug is not
+         * arch_prctl-specific, it's tied to the `syscall;ret` byte
+         * sequence itself.
+         *
+         * Heuristic: peek the instruction byte at rip_post (= regs.rip+2
+         * in the standard model · that's where the `ret` would live).  If
+         * it's `c3`, do the manual pop here and skip the user-mode `ret`.
+         * If it's anything else (mov/lea/jmp/...), fall back to the
+         * standard +2 advance · the next instruction is benign and runs
+         * normally.
+         *
+         * This generalization keeps busybox happy (its libc wrappers also
+         * use `syscall;ret`, but they apparently weren't hitting the +2
+         * bug for unrelated reasons · TBD; if smoke regresses, this
+         * heuristic is too coarse and we narrow further). */
+        uint8_t post_byte = 0;
+        uintptr_t rip_post = regs.rip + 2;
+        int read_rc = lucas_copy_from_client(st, rip_post, &post_byte, 1);
+
+        if (read_rc == 0 && post_byte == 0xc3) {
+            /* syscall;ret pattern · pop the return addr from user stack
+             * and jump there directly, bypassing the broken user `ret`. */
             uint64_t popped_rip = 0;
             if (lucas_copy_from_client(st, (uintptr_t)regs.rsp,
                                         &popped_rip, sizeof(popped_rip)) == 0) {
@@ -169,6 +188,8 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                 regs.rip += 2;
             }
         } else {
+            /* Standard syscall advance · post-syscall instruction will
+             * execute in user mode. */
             regs.rip += 2;
         }
         /* U1 · signals · check pending queue after each successful syscall
