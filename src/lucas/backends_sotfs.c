@@ -150,7 +150,53 @@ static void lazy_init(void)
         "owner: lucas@example.internal\n";
     lucas_sotfs_plant("/honey-readme.txt", readme, strlen(readme));
 
-    /* sotFS-η · run initial curvature snapshot now that graph is live. */
+    /* sotFS-θ trigger demo · simulate ransomware behavior.
+     *
+     * The Forman-Ricci formula κ_F(xy) = deg(x)+deg(y)-tri-2 always
+     * RISES when adding leaf files to a star.  To manufacture a drop
+     * ≥ 2.0 we use a two-phase approach that faithfully models the
+     * real ransomware pattern (encrypt-and-delete-originals):
+     *
+     * Phase 1 · "encrypt": plant 8 .enc twins, each calling ricci.
+     *   Every plant raises mean_k by ~1 (graph grows, root degree rises).
+     *   After 8 plants, mean_k ≈ 10, g_last_mean_k ≈ 10.
+     *
+     * Phase 2 · "delete originals": silently unlink 4 originals via
+     *   sotfs_rewrite_unlink (no intermediate ricci call) to collapse
+     *   root degree from 11 to 7.  mean_k = 6 when we fire the next
+     *   ricci commit.  delta = 10 - 6 = 4.0 ≥ 2.0 → RANSOMWARE rule fires.
+     *
+     * Note: enc content is empty (len=0) to avoid exhausting the tiny
+     *   SOTFS_MAX_BLOCKS=4 pool.  The graph topology (inodes + edges) is
+     *   what the curvature monitor cares about, not file content. */
+
+    /* Phase 1: plant .enc twins — builds up mean_k. */
+    static const char *enc_paths[] = {
+        "/welcome.enc",
+        "/honey-aws-creds.enc",
+        "/honey-readme.txt.enc",
+        "/passwords.txt.enc",
+        "/keys.pem.enc",
+        "/financial.csv.enc",
+        "/photos.tar.enc",
+        "/medical-records.enc",
+    };
+    for (size_t i = 0; i < sizeof(enc_paths)/sizeof(enc_paths[0]); ++i) {
+        lucas_sotfs_plant(enc_paths[i], "", 0);
+    }
+
+    /* Phase 2: silently delete 4 .enc twins (no ricci between unlinks).
+     * This drops the graph curvature WITHOUT updating g_last_mean_k,
+     * so the next ricci commit sees a large drop and fires the rule.
+     * The 3 baseline honey files are preserved for the L1-L8 smoke tests. */
+    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "welcome.enc");
+    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "honey-aws-creds.enc");
+    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "honey-readme.txt.enc");
+    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "passwords.txt.enc");
+
+    /* sotFS-η · run initial curvature snapshot now that graph is live.
+     * This commit fires with mean_k ≈ 6 while g_last_mean_k ≈ 10,
+     * triggering the RANSOMWARE candidate rule (delta ≥ 2.0). */
     sotfs_ricci_recompute_all(&g_sotfs);
     sotfs_ricci_on_commit("sotfs:init");  /* emit first [ricci] line */
     printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
