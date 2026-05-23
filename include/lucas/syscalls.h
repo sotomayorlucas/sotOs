@@ -151,4 +151,16 @@
  * pledge() at a high private slot instead. */
 #define LX_SYS_pledge             1000 /* pledge · narrows the calling sotBox's mask */
 
+/* U4 · shared-memory subsystem (LUCAS-private numbers).
+ *
+ * Linux x86_64 does NOT have shm_open / shm_unlink as syscalls · in glibc they
+ * are wrappers around open("/dev/shm/<name>", ...) / unlink("/dev/shm/<name>").
+ * To avoid colliding with the Linux ABI (where numbers 307/308 happen to be
+ * unused today but could be allocated upstream tomorrow) we place them above
+ * LX_SYS_pledge in the LUCAS-private namespace. The dispatcher owns this
+ * range; userland reaches them via the LUCAS fault-loop, never via the
+ * Linux syscall table. */
+#define LX_SYS_shm_open           1001 /* shm_open(name, oflag, mode) · returns lucas fd */
+#define LX_SYS_shm_unlink         1002 /* shm_unlink(name) · marks object for deletion */
+
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

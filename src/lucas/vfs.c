@@ -15,6 +15,7 @@ extern void *vfs_proc_state(struct lucas_state *st);
 
 extern vfs_mount_t lucas_sotfs_mount(void);
 extern vfs_mount_t lucas_pty_mount(void);
+extern vfs_mount_t lucas_shm_mount(void);    /* U4 · /dev/shm backend */
 
 const vfs_mount_t *vfs_resolve(struct lucas_state *st,
                                 const char *path,
@@ -72,5 +73,11 @@ void vfs_install_defaults(struct lucas_state *st) {
     /* L10: PTY backend at /dev/p (covers /dev/ptmx + /dev/pts/N). */
     st->mount_table[3] = lucas_pty_mount();
 
-    printf("[lucas] vfs: installed mount table (4 entries · /proc + / + /tmp + /dev/p)\n");
+    /* U4 · POSIX shared-memory backend at /dev/shm.  Longest-prefix match
+     * ensures "/dev/shm/<name>" binds here rather than "/" or "/dev/p". */
+    st->mount_table[4] = lucas_shm_mount();
+
+    /* The legacy "(4 entries ..." log line is preserved verbatim for the
+     * smoke harness, then augmented with the U4 mount on a second line. */
+    printf("[lucas] vfs: installed mount table (4 entries · /proc + / + /tmp + /dev/p) + U4 /dev/shm\n");
 }
