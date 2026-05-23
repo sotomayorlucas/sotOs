@@ -143,6 +143,16 @@ typedef struct lucas_state {
      * Sentinels stay after merge as ownership markers for future readers. */
 
     /* === U1 · signals · owned by signals-real worker === */
+    uint64_t signal_handlers[64];  /* handler ptr per signal · 0 = SIG_DFL */
+    uint64_t signal_flags[64];     /* sa_flags per signal · SA_RESTORER etc */
+    uint64_t signal_restorers[64]; /* sa_restorer ptr per signal (trampoline) */
+    uint64_t signal_sa_mask[64];   /* sa_mask per signal · applied during delivery */
+    uint64_t signal_mask;          /* current sigprocmask · bits 0-63 = sig 1-64 */
+    uint8_t  pending_signals[8];   /* small queue · signal numbers */
+    int      n_pending;            /* count of valid entries in pending_signals */
+    uint64_t sigaltstack_sp;       /* alt stack pointer (0 if not set) */
+    size_t   sigaltstack_size;
+    int      in_signal_handler;    /* nonzero while running a handler · prevents re-entry storms */
 
     /* === U2 · threading · owned by futex+clone worker === */
 

@@ -133,6 +133,15 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
 
         regs.rax = (uint64_t)ret;
         regs.rip += 2;
+        /* U1 · signals · check pending queue after each successful syscall
+         * return.  If a deliverable signal is queued, the helper rewrites
+         * regs in-place to enter the user-installed handler.  Forward-
+         * declared inline to keep this file's includes unchanged. */
+        if (st->n_pending > 0) {
+            extern int lucas_signals_try_deliver(lucas_state_t *st,
+                                                  seL4_UserContext *regs);
+            (void)lucas_signals_try_deliver(st, &regs);
+        }
         /* On x86_64 the `syscall` instruction sets RCX = next RIP and
          * R11 = RFLAGS (for sysret-based return).  If seL4 resumes the
          * thread via sysret rather than iretq, RIP comes from RCX, so
