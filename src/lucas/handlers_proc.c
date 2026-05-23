@@ -535,12 +535,16 @@ int64_t lucas_sys_nanosleep(lucas_state_t *st,
     return 0;
 }
 
-/* set_robust_list: musl uses this for futex robust list · stub returns 0. */
+/* set_robust_list: musl thread init publishes its robust-futex list head.
+ * U6 · store head/len in state so a subsequent get_robust_list reads back
+ * the same values.  Kernel never dereferences these inside our model. */
 int64_t lucas_sys_set_robust_list(lucas_state_t *st,
                                     uint64_t head, uint64_t len,
                                     uint64_t _a2, uint64_t _a3,
                                     uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)head; (void)len; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    st->robust_list_head = head;
+    st->robust_list_len  = (size_t)len;
     return 0;
 }
 
@@ -564,15 +568,18 @@ int64_t lucas_sys_getrandom(lucas_state_t *st, uint64_t buf_vaddr,
     return (int64_t)count;
 }
 
-/* rseq: restartable sequences · stub returns -ENOSYS to signal unsupported.
- * Busybox/musl handle ENOSYS gracefully (fallback path). */
+/* rseq: restartable sequences · U6 records the registration so glibc/musl
+ * treat us as having opted-in.  We never actually fire the abort handler,
+ * but musl's fallback path is gated by "rseq returned success" and that
+ * is fine for now (single-threaded fast path is identical). */
 int64_t lucas_sys_rseq(lucas_state_t *st,
                         uint64_t rseq_ptr, uint64_t rseq_len,
                         uint64_t flags, uint64_t sig,
                         uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)rseq_ptr; (void)rseq_len; (void)flags; (void)sig;
-    (void)_a4; (void)_a5;
-    return -(int64_t)LX_ENOSYS;
+    (void)rseq_len; (void)flags; (void)sig; (void)_a4; (void)_a5;
+    st->rseq_addr       = rseq_ptr;
+    st->rseq_registered = 1;
+    return 0;
 }
 
 /* dup(oldfd): single-arg dup, creates a new fd referencing the same file. */

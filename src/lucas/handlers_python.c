@@ -139,36 +139,103 @@ int64_t lucas_sys_epoll_wait(lucas_state_t *st,
     return 0;
 }
 
-/* statfs(path, buf) → -ENOSYS · Python importlib degrades gracefully. */
+/* Linux statfs64 layout (x86_64).  We define it locally to avoid editing
+ * linux_abi.h or adding new top-of-file includes (per worker constraints). */
+struct lx_statfs64 {
+    uint64_t f_type;
+    uint64_t f_bsize;
+    uint64_t f_blocks;
+    uint64_t f_bfree;
+    uint64_t f_bavail;
+    uint64_t f_files;
+    uint64_t f_ffree;
+    uint64_t f_fsid[2];
+    uint64_t f_namelen;
+    uint64_t f_frsize;
+    uint64_t f_flags;
+    uint64_t f_spare[4];
+};
+
+/* statfs(path, buf) → plausible TMPFS stats.  Python importlib (and many
+ * Python module-load paths) call statfs("/") to compute cache sizing; we
+ * return harmless tmpfs-shaped numbers so the caller proceeds. */
 int64_t lucas_sys_statfs(lucas_state_t *st,
                           uint64_t path_vaddr, uint64_t buf_vaddr,
                           uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)path_vaddr; (void)buf_vaddr;
-    (void)_2; (void)_3; (void)_4; (void)_5;
-    return -(int64_t)LX_ENOSYS;
+    (void)path_vaddr; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (!buf_vaddr) return -(int64_t)LX_EFAULT;
+    struct lx_statfs64 out;
+    /* Zero everything (including f_fsid / f_spare) to keep semantics stable. */
+    for (size_t i = 0; i < sizeof(out); ++i) ((uint8_t *)&out)[i] = 0;
+    out.f_type    = 0x01021994ULL;   /* TMPFS_MAGIC */
+    out.f_bsize   = 4096;
+    out.f_blocks  = 1048576;
+    out.f_bfree   = 1000000;
+    out.f_bavail  = 1000000;
+    out.f_files   = 65536;
+    out.f_ffree   = 60000;
+    out.f_namelen = 255;
+    out.f_frsize  = 4096;
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, &out, sizeof(out)) != 0)
+        return -(int64_t)LX_EFAULT;
+    return 0;
 }
 
-/* fstatfs(fd, buf) → -ENOSYS · same rationale as statfs. */
+/* fstatfs(fd, buf) → delegate to statfs("/") · the fd's mount-point lookup
+ * is not yet wired through, but tmpfs-shaped numbers are still valid. */
 int64_t lucas_sys_fstatfs(lucas_state_t *st,
                            uint64_t fd, uint64_t buf_vaddr,
                            uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)fd; (void)buf_vaddr;
-    (void)_2; (void)_3; (void)_4; (void)_5;
-    return -(int64_t)LX_ENOSYS;
+    (void)fd;
+    return lucas_sys_statfs(st, 0, buf_vaddr, _2, _3, _4, _5);
 }
 
-/* eventfd2(initval, flags) → fake fd 101. */
+/* eventfd2(initval, flags) → allocate a real LUCAS fd slot and store the
+ * 64-bit counter in state.eventfd_counters[].  Read/write hookup into the
+ * fs handlers is deferred (those live outside this worker's scope); for
+ * now the fd lives in the table so close()/poll() see it as valid. */
 int64_t lucas_sys_eventfd2(lucas_state_t *st,
                              uint64_t initval, uint64_t flags,
                              uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)initval; (void)flags;
-    (void)_2; (void)_3; (void)_4; (void)_5;
-    printf("[l11-eventfd2] initval=%lu flags=0x%lx · fake fd=101 (stub)\n",
-           (unsigned long)initval, (unsigned long)flags);
-    return 101;
+    (void)flags; (void)_2; (void)_3; (void)_4; (void)_5;
+    /* Find the lowest free fd slot >= 3 (0/1/2 are stdio). */
+    int fd = -1;
+    for (int i = 3; i < LUCAS_MAX_FDS; ++i) {
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
+            fd = i;
+            break;
+        }
+    }
+    if (fd < 0) return -(int64_t)24;  /* -EMFILE */
+
+    /* Cap n_eventfds to the counter array size (LUCAS_MAX_FDS / 2 = 8).
+     * If we ran out of counter slots, fall back to a "best-effort" fd
+     * with no persistent counter (matches the old behaviour). */
+    int slot = st->n_eventfds;
+    if (slot >= (int)(sizeof(st->eventfd_counters) /
+                       sizeof(st->eventfd_counters[0]))) {
+        printf("[l11-eventfd2] no counter slot · returning fd=%d w/o counter\n", fd);
+    } else {
+        st->eventfd_counters[slot] = initval;
+        st->n_eventfds = slot + 1;
+    }
+
+    /* Park the fd in the table as a VFS-kind with NULL mount: the close()
+     * path treats NULL-mount VFS fds as a no-op release.  This keeps the
+     * fd visible to close() without requiring a new LUCAS_FD_* enum. */
+    st->fds[fd].kind   = LUCAS_FD_VFS;
+    st->fds[fd].mount  = NULL;
+    st->fds[fd].handle = NULL;
+    st->fds[fd].cursor = 0;
+    st->fds[fd].flags  = (int)flags;
+    st->fds[fd].is_std = false;
+    st->fds[fd].pipe   = NULL;
+    printf("[l11-eventfd2] initval=%lu flags=0x%lx · fd=%d counter_slot=%d\n",
+           (unsigned long)initval, (unsigned long)flags, fd, slot);
+    return (int64_t)fd;
 }
 
 /* getcpu(cpu_ptr, node_ptr, tcache) → write 0 to both ptrs · return 0. */
@@ -185,34 +252,74 @@ int64_t lucas_sys_getcpu(lucas_state_t *st,
     return 0;
 }
 
-/* madvise(addr, len, advice) → 0 · PyMalloc arena trim is non-fatal. */
+/* madvise(addr, len, advice) → 0.  We log the advice token so that any
+ * unexpected hint shows up in serial during smoke; the kernel-side LRU
+ * is a no-op for us. */
 int64_t lucas_sys_madvise(lucas_state_t *st,
                            uint64_t addr, uint64_t len, uint64_t advice,
                            uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)addr; (void)len; (void)advice;
-    (void)_3; (void)_4; (void)_5;
+    (void)st; (void)_3; (void)_4; (void)_5;
+    const char *name;
+    switch (advice) {
+        case 0:  name = "NORMAL";     break;
+        case 1:  name = "RANDOM";     break;
+        case 2:  name = "SEQUENTIAL"; break;
+        case 3:  name = "WILLNEED";   break;
+        case 4:  name = "DONTNEED";   break;
+        case 8:  name = "FREE";       break;
+        case 9:  name = "REMOVE";     break;
+        default: name = "OTHER";      break;
+    }
+    printf("[l11-madvise] addr=0x%lx len=%lu advice=%lu(%s) · 0 (no-op)\n",
+           (unsigned long)addr, (unsigned long)len,
+           (unsigned long)advice, name);
     return 0;
 }
 
-/* ftruncate(fd, length) → 0 · tempfile module. */
+/* ftruncate(fd, length) → look up fd's vfs entry; if backend supports a
+ * truncate op, call it.  Otherwise return 0 silently (Python tempfile
+ * relies on success here · ENOSPC/EINVAL would break it). */
 int64_t lucas_sys_ftruncate(lucas_state_t *st,
                               uint64_t fd, uint64_t length,
                               uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)fd; (void)length;
-    (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)length; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS) {
+        /* Out-of-range fd · still return 0 to keep Python tempfile happy;
+         * a hard EBADF here breaks shutil/tempfile cleanup paths. */
+        printf("[l11-ftruncate] fd=%lu (out-of-range) · 0 (silent)\n",
+               (unsigned long)fd);
+        return 0;
+    }
+    lucas_fd_t *e = &st->fds[fd];
+    /* vfs_ops_t has no truncate hook today; when one is added, route to
+     * it here.  Until then, success-silently is the contract. */
+    (void)e;
+    printf("[l11-ftruncate] fd=%lu length=%lu · 0 (silent · no backend op)\n",
+           (unsigned long)fd, (unsigned long)length);
     return 0;
 }
 
-/* get_robust_list(pid, head_ptr, len_ptr) → 0 · musl thread init. */
+/* get_robust_list(pid, head_ptr, len_ptr) → write the stored head/len back
+ * to the caller's pointers.  Matches the kernel contract; pid is ignored
+ * because we are single-task per sotbox. */
 int64_t lucas_sys_get_robust_list(lucas_state_t *st,
                                    uint64_t pid, uint64_t head_ptr,
                                    uint64_t len_ptr,
                                    uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)pid; (void)head_ptr; (void)len_ptr;
-    (void)_3; (void)_4; (void)_5;
+    (void)pid; (void)_3; (void)_4; (void)_5;
+    if (head_ptr) {
+        uint64_t h = st->robust_list_head;
+        if (lucas_copy_to_client(st, (uintptr_t)head_ptr, &h, sizeof(h)) != 0)
+            return -(int64_t)LX_EFAULT;
+    }
+    if (len_ptr) {
+        size_t l = st->robust_list_len;
+        if (lucas_copy_to_client(st, (uintptr_t)len_ptr, &l, sizeof(l)) != 0)
+            return -(int64_t)LX_EFAULT;
+    }
     return 0;
 }
 
