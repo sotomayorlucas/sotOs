@@ -145,6 +145,16 @@ typedef struct lucas_state {
     /* === U1 · signals · owned by signals-real worker === */
 
     /* === U2 · threading · owned by futex+clone worker === */
+    seL4_CPtr thread_list[8];      /* additional TCBs sharing this vspace · 0 = empty */
+    int       n_threads;
+    struct {
+        uint64_t  addr;             /* userspace address being waited on */
+        seL4_CPtr reply_cap;        /* saved reply for blocked sotbox */
+        int       owner_slot;       /* sotbox slot of waiter */
+        int       in_use;
+    } futex_waiters[16];
+    int       n_futex_waiters;
+    int       next_tid;             /* monotonic per-state thread id allocator */
 
     /* === U3 · epoll · owned by io-mux worker === */
 

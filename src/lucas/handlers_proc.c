@@ -358,7 +358,7 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
 #define LX_CLONE_CHILD_CLEARTID 0x00200000
 
     int is_thread_create = (flags & LX_CLONE_VM) && (flags & LX_CLONE_THREAD);
-    printf("[l11-clone] pid=%d flags=0x%lx %s%s%s%s%s%s· %s\n",
+    printf("[clone] pid=%d flags=0x%lx %s%s%s%s%s%s· %s\n",
            st->fake_pid, (unsigned long)flags,
            (flags & LX_CLONE_VM)      ? "VM "      : "",
            (flags & LX_CLONE_FS)      ? "FS "      : "",
@@ -367,12 +367,23 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
            (flags & LX_CLONE_THREAD)  ? "THREAD "  : "",
            (flags & LX_CLONE_SETTLS)  ? "SETTLS "  : "",
            is_thread_create
-               ? "POSIX-thread-create (L11-α-3 · falling through to full fork · α-4 will share vspace)"
+               ? "POSIX-thread-create · real-TCB shared-vspace path (U2)"
                : "(treating as fork)");
 
+    (void)ptid; (void)ctid; (void)_5;
+
+    if (is_thread_create) {
+        /* U2 · real threading: allocate a fresh TCB sharing parent's
+         * vspace + cnode.  Helper is in threading.c · extern in-body to
+         * comply with U2's no-file-scope-additions constraint. */
+        extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t newsp,
+                                          uint64_t tls, uint64_t flags);
+        return lucas_thread_clone(st, newsp, tls, flags);
+    }
+
     /* L3a: ignore clone-specific flags · treat as plain fork. */
-    (void)newsp; (void)ptid; (void)tls; (void)ctid; (void)_5;
-    printf("[lucas] clone() → forwarding to fork\n");
+    (void)newsp; (void)tls;
+    printf("[clone] forwarding to fork (no CLONE_THREAD)\n");
     return sotbox_fork(st);
 }
 
