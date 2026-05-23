@@ -25,8 +25,7 @@ add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_server.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_client.c
-    ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_data.c
-    ${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c
+    ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_data.c    ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_close.c    ${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/arp.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/route.c)
 # virtio-blk Phase 2b · compile the PCI discovery source at -Os alongside
@@ -59,8 +58,8 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_server.c
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_client.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · T3 · TCP data path · send + recv + ACK.
-set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_data.c
-    PROPERTIES COMPILE_FLAGS "-Os")
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_data.c# sotNet · T4 · TCP close path (FIN exchange).
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_close.c    PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · N3 · IPv6 + ICMPv6 echo + Neighbor Solicitation.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c
     PROPERTIES COMPILE_FLAGS "-Os")
