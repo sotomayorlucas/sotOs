@@ -129,6 +129,41 @@ uint64_t pledge_category(uint64_t sysno) {
 }
 
 /* ────────────────────────────────────────────────────────────────────
+ * OBSD-δ-2 · argument-aware classification.
+ *
+ * pledge_category() above only sees the syscall number, so it routed
+ * every openat to PLEDGE_RPATH regardless of the open mode. A
+ * T_HONEY_TARGET sotBox (stdio+rpath only, no wpath) could then call
+ * openat(O_WRONLY) and silently pass the gate · maintainer M1 audit
+ * follow-up #2.
+ *
+ * pledge_check_args() inspects the O_ACCMODE bits of the flags argument
+ * for open/openat (and creat, when LX_SYS_creat is added) and returns
+ * PLEDGE_WPATH for O_WRONLY/O_RDWR. All other syscalls fall through to
+ * the plain pledge_category() table.
+ *
+ * The dispatch gate (src/lucas/dispatch.c) is the only caller.
+ * ──────────────────────────────────────────────────────────────────── */
+#define LX_O_ACCMODE  0x3   /* O_RDONLY | O_WRONLY | O_RDWR */
+
+pledge_mask_t pledge_check_args(uint64_t sysno, const uint64_t args[6]) {
+    switch (sysno) {
+        case LX_SYS_open: {
+            /* int open(const char *pathname, int flags, mode_t mode) */
+            uint64_t access_mode = args[1] & LX_O_ACCMODE;
+            return (access_mode == 0) ? PLEDGE_RPATH : PLEDGE_WPATH;
+        }
+        case LX_SYS_openat: {
+            /* int openat(int dirfd, const char *pathname, int flags, mode_t mode) */
+            uint64_t access_mode = args[2] & LX_O_ACCMODE;
+            return (access_mode == 0) ? PLEDGE_RPATH : PLEDGE_WPATH;
+        }
+        default:
+            return pledge_category(sysno);
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
  * Promise-string parser.
  *
  * Accepts OpenBSD-style space/comma-separated promise tokens (e.g.

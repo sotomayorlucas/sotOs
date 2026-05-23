@@ -57,4 +57,15 @@ pledge_mask_t pledge_parse(const char *promise_str);
  * does not need to be freed. */
 const char *pledge_class_name(pledge_mask_t single_bit);
 
+/* OBSD-δ-2 · argument-aware category lookup. For most syscalls this just
+ * returns pledge_category(sysno). For open/openat (and creat, when added)
+ * it inspects O_ACCMODE in the flags arg and returns PLEDGE_RPATH for
+ * O_RDONLY and PLEDGE_WPATH for O_WRONLY/O_RDWR, closing the WPATH gap
+ * flagged by maintainer M1 follow-up.
+ *
+ *   args[0..5] map to the syscall arguments a0..a5. For openat, flags is
+ *   args[2] (int openat(dirfd, path, flags, mode)). For open it is args[1]
+ *   (int open(path, flags, mode)). */
+pledge_mask_t pledge_check_args(uint64_t sysno, const uint64_t args[6]);
+
 #endif /* LUCAS_PLEDGE_H */

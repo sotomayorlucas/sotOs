@@ -150,9 +150,15 @@ static int64_t sys_enosys(lucas_state_t *st,
 int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                              uint64_t a0, uint64_t a1, uint64_t a2,
                              uint64_t a3, uint64_t a4, uint64_t a5) {
-    /* obsd-δ: pledge check.  Skip if pledge == PLEDGE_ALL (default). */
+    /* obsd-δ: pledge check.  Skip if pledge == PLEDGE_ALL (default).
+     *
+     * OBSD-δ-2 · use pledge_check_args() instead of plain pledge_category()
+     * so that openat/open with O_WRONLY|O_RDWR is routed to PLEDGE_WPATH
+     * rather than the read-only PLEDGE_RPATH bit. The args array passed
+     * here (a0..a5) is exactly the syscall ABI in register order. */
     if (st->pledge != PLEDGE_ALL) {
-        uint64_t cat = pledge_category((uint64_t)sysno);
+        const uint64_t args_array[6] = { a0, a1, a2, a3, a4, a5 };
+        uint64_t cat = pledge_check_args((uint64_t)sysno, args_array);
         if (cat != 0 && !(st->pledge & cat)) {
             st->pledge_violations++;
             printf("[pledge] pid=%d violated · sysno=%u cat=0x%llx not in 0x%llx · promoting Tier 0->1 (rollback #%u)\n",
