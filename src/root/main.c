@@ -32,6 +32,7 @@
 #define BADGE_ORCH_SENTINEL_EVENT    0xA004  /* Path D · badged sentinel event EP in orch's CSpace */
 #define BADGE_SENTINEL_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in sentinel's CSpace */
 #define BADGE_ORCH_PHANTOM_EVENT     0xA006  /* sotNet-γ Phase 3-A · phantom event EP in orch's CSpace */
+#define BADGE_PHANTOM_RESPONSE_TO_ORCH 0xA007 /* sotNet-γ Phase 3-D · badged orch main EP in phantom's CSpace */
 
 static sotos_env_t env;
 
@@ -298,39 +299,57 @@ int main(void)
 
     /* sotNet-γ Phase 3-A Path D · Phase 2: complete phantom wiring now that orch is live.
      *   (a) Copy event EP into orch's CSpace → bs.phantom_event_ep_slot
-     *   (b) Resume phantom with argv = [name, event_slot]
+     *   (b) Mint orch's main EP into phantom's CSpace as Phase 3-D callback EP
+     *       (badged BADGE_PHANTOM_RESPONSE_TO_ORCH=0xA007).  Phantom seL4_Calls
+     *       this with ORCH_OP_PHANTOM_RESPONSE after persona_dispatch.
+     *   (c) Resume phantom with argv = [name, event_slot, callback_slot]
      * phantom_configured == 1 means Phase 1 succeeded. */
     if (orch_ep != 0 && phantom_configured) {
         /* (a) Copy event EP into orch's CSpace (unbadged). */
         seL4_CPtr orch_phantom_slot = sel4utils_copy_cap_to_process(
             &orch_proc, &env.vka, phantom_event_ep_obj.cptr);
 
-        if (orch_phantom_slot != 0) {
+        /* (b) Mint orch's listen EP into phantom's CSpace with badge 0xA007.
+         * Phantom seL4_Calls this for ORCH_OP_PHANTOM_RESPONSE callbacks
+         * (closes the γ Phase 3-D phantom→orch loop). */
+        cspacepath_t orch_ep_path_ph;
+        vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path_ph);
+        seL4_CPtr phantom_callback_slot = sel4utils_mint_cap_to_process(
+            &phantom_proc, orch_ep_path_ph, seL4_AllRights,
+            BADGE_PHANTOM_RESPONSE_TO_ORCH);
+
+        if (orch_phantom_slot != 0 && phantom_callback_slot != 0) {
             bs.phantom_event_ep_slot = (uint64_t)orch_phantom_slot;
 
-            /* (b) Resume phantom with argv. */
-            char ph_ev_slot_str[32];
+            /* (c) Resume phantom with full argv (event_slot + callback_slot). */
+            char ph_ev_slot_str[32], ph_cb_slot_str[32];
             snprintf(ph_ev_slot_str, sizeof(ph_ev_slot_str), "%lu",
                      (unsigned long)phantom_event_slot);
+            snprintf(ph_cb_slot_str, sizeof(ph_cb_slot_str), "%lu",
+                     (unsigned long)phantom_callback_slot);
             char *phantom_argv[] = {
                 "sotOs-net-phantom",
                 ph_ev_slot_str,
+                ph_cb_slot_str,
                 NULL
             };
             int ph_launch_err = sel4utils_spawn_process_v(
                 &phantom_proc, &env.vka, &env.vspace,
-                2, phantom_argv, 1 /* resume */);
+                3, phantom_argv, 1 /* resume */);
             if (ph_launch_err != 0) {
                 printf("[root] phantom spawn_process_v failed (err=%d) · Phase 3-A disabled\n",
                        ph_launch_err);
                 bs.phantom_event_ep_slot = 0;
             } else {
-                printf("[root] phantom ready · orch_phantom_slot=%lu phantom_event_slot=%lu\n",
+                printf("[root] phantom ready · orch_phantom_slot=%lu phantom_event_slot=%lu callback_slot=%lu (Phase 3-D)\n",
                        (unsigned long)orch_phantom_slot,
-                       (unsigned long)phantom_event_slot);
+                       (unsigned long)phantom_event_slot,
+                       (unsigned long)phantom_callback_slot);
             }
         } else {
-            printf("[root] phantom Phase 2 orch EP copy failed · Phase 3-A disabled\n");
+            printf("[root] phantom Phase 2 cap minting failed (orch_slot=%lu cb_slot=%lu) · Phase 3-A disabled\n",
+                   (unsigned long)orch_phantom_slot,
+                   (unsigned long)phantom_callback_slot);
         }
     } else if (phantom_configured && orch_ep == 0) {
         printf("[root] phantom configured but orch failed · Phase 3-A disabled\n");
@@ -508,6 +527,43 @@ int main(void)
                        (unsigned long)rc_udp);
             } else {
                 printf("[root] sotNet-β-4 udp_send.bin spawned · UDP sendto in flight\n");
+            }
+        }
+
+        /* sotNet-γ Phase 3-D-1 · udp_send.bin at Tier 2 (Mirror Phantom).
+         * Reuses the same tiny ~4.5 KiB asm fixture but with the shadow functor,
+         * so sendto routes through phantom_record_redirect → sotOs-net-phantom →
+         * persona_dispatch → orch ORCH_OP_PHANTOM_RESPONSE.  This closes the
+         * Phase 3-D phantom→orch callback loop and emits the recognizable
+         * '[orch] phantom→sotbox response · pid=' evidence line.  Pool budget:
+         * the binary's frames are already cached from the Tier 0 spawn above,
+         * so the marginal cost is ~1 CSpace + TCB + VSpace per process. */
+        {
+            static orch_spawn_msg_t udp_t2_msg;
+            memset(&udp_t2_msg, 0, sizeof(udp_t2_msg));
+            const char *udp_t2_argv[] = { "udp_send" };
+            strlcpy(udp_t2_msg.binname, "udp_send.bin", ORCH_SPAWN_BINNAME_BYTES);
+            udp_t2_msg.argc         = 1;
+            udp_t2_msg.profile      = 0;
+            udp_t2_msg.initial_tier = 2;  /* Mirror Phantom · shadow functor */
+            size_t udp_t2_off = 0;
+            for (int i = 0; i < 1; ++i) {
+                size_t l = strlen(udp_t2_argv[i]) + 1;
+                if (udp_t2_off + l >= ORCH_SPAWN_ARGV_BYTES) break;
+                memcpy(udp_t2_msg.argv_pool + udp_t2_off, udp_t2_argv[i], l);
+                udp_t2_off += l;
+            }
+            size_t nwords_udp_t2 = sizeof(udp_t2_msg) / sizeof(seL4_Word);
+            seL4_Word *src_udp_t2 = (seL4_Word *)&udp_t2_msg;
+            for (size_t i = 0; i < nwords_udp_t2; ++i) seL4_SetMR(i, src_udp_t2[i]);
+            seL4_MessageInfo_t info_udp_t2 = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_udp_t2);
+            seL4_MessageInfo_t reply_udp_t2 = seL4_Call(orch_ep, info_udp_t2);
+            seL4_Word rc_udp_t2 = seL4_MessageInfo_get_label(reply_udp_t2);
+            if (rc_udp_t2 != 0) {
+                printf("[root] γ Phase 3-D-1 Tier 2 udp_send · SPAWN failed (rc=%lu)\n",
+                       (unsigned long)rc_udp_t2);
+            } else {
+                printf("[root] γ Phase 3-D-1 Tier 2 udp_send.bin spawned · phantom loop active\n");
             }
         }
 

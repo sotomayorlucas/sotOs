@@ -110,6 +110,8 @@ declare -a CHECKS=(
   "sotShell·grep:sotos> grep aws_access /tmp/honey-aws-creds"
   # C5-A: sotShell tail command executed against honey-readme
   "sotShell·tail:sotos> tail /tmp/honey-readme.txt"
+  # γ Phase 3-D-1: close-the-loop · phantom→orch callback fires after persona_dispatch
+  "γ-Phase-3-D·loop:\\[orch\\] phantom.*response · pid="
   # C5-A: L4-Phase-C interactive-input polling · scripted demo completes cleanly
   "L4-Phase-C·prompt:\\[sotshell\\] scripted demo complete.*polling for interactive input"
 )

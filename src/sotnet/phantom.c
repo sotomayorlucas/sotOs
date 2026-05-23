@@ -16,10 +16,20 @@
 static uint32_t g_phantom_redirects_total = 0;
 static uint32_t g_phantom_bytes_total = 0;
 
+/* sotNet-γ Phase 3-D-1 · one-shot synthetic boot trigger.
+ * Fires a recognizable FAKE_C2 redirect on the FIRST organic invocation of
+ * phantom_record_redirect, exercising the full phantom→orch callback loop
+ * at boot for demo evidence (close-the-loop smoke check).  Guarded so it
+ * only fires once per boot. */
+static int g_synthetic_fired = 0;
+
 extern seL4_CPtr orch_get_phantom_event_ep(void);
 
-void phantom_record_redirect(uint32_t pid, uint32_t dst_ip_be,
-                              uint16_t dst_port_be, uint32_t len) {
+/* Inner helper: do the actual IPC.  Split out so the synthetic boot trigger
+ * can reuse it without recursing into phantom_record_redirect (which would
+ * re-arm g_synthetic_fired logic and could re-enter). */
+static void phantom_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
+                                   uint16_t dst_port_be, uint32_t len) {
     g_phantom_redirects_total++;
     g_phantom_bytes_total += len;
     printf("[phantom] pid=%u tier=2 · would redirect %u.%u.%u.%u:%u (len=%u)\n",
@@ -29,16 +39,59 @@ void phantom_record_redirect(uint32_t pid, uint32_t dst_ip_be,
            ((dst_port_be & 0xFF) << 8) | ((dst_port_be >> 8) & 0xFF),
            len);
 
-    /* sotNet-γ Phase 3-A · forward to the phantom server. */
+    /* sotNet-γ Phase 3-A · forward to the phantom server.
+     *
+     * Phase 3-D-1 · switched from seL4_Call to seL4_NBSend.  Rationale:
+     * phantom_record_redirect is typically called from orch's single-threaded
+     * fault-handler context (lucas_sys_sendto for a Tier 2 sotbox).  If we
+     * Call (synchronous) here, orch's only thread blocks waiting for
+     * phantom-srv to Reply.  But phantom-srv's Phase 3-C handler tries to
+     * seL4_Call back into orch's main EP BEFORE replying — which would
+     * deadlock because orch is suspended in the fault thread Call.
+     *
+     * NBSend decouples: orch fires-and-forgets the redirect, the sotbox
+     * sendto returns, orch_fault_loop eventually exits, orch returns to
+     * its main seL4_Recv loop, and at THAT point it receives phantom-srv's
+     * ORCH_OP_PHANTOM_RESPONSE callback Call.  Loop closes asynchronously.
+     *
+     * NBSend semantics: drops the message if phantom-srv is not currently
+     * blocked in seL4_Recv on this EP.  At boot, phantom-srv spends its
+     * entire lifetime in that Recv (it's a single-purpose server), so the
+     * drop case is essentially never hit. */
     seL4_CPtr ep = orch_get_phantom_event_ep();
     if (ep != 0) {
         seL4_SetMR(0, pid);
         seL4_SetMR(1, dst_ip_be);
         seL4_SetMR(2, dst_port_be);
         seL4_SetMR(3, len);
-        seL4_Call(ep,
-                  seL4_MessageInfo_new(ORCH_OP_PHANTOM_REDIRECT, 0, 0, 4));
+        seL4_NBSend(ep,
+                    seL4_MessageInfo_new(ORCH_OP_PHANTOM_REDIRECT, 0, 0, 4));
     }
+}
+
+void phantom_record_redirect(uint32_t pid, uint32_t dst_ip_be,
+                              uint16_t dst_port_be, uint32_t len) {
+    /* sotNet-γ Phase 3-D-1 · synthetic boot trigger.
+     * On the first organic redirect (any Tier 2 sotbox sendto), additionally
+     * emit a synthetic FAKE_C2 redirect (1.2.3.4:6667) to demonstrate the
+     * full phantom→orch close-the-loop path with a recognizable persona
+     * destination.  One-shot guarded · won't re-fire on subsequent calls. */
+    if (!g_synthetic_fired && orch_get_phantom_event_ep() != 0) {
+        g_synthetic_fired = 1;
+        printf("[phantom] Phase 3-D-1 · synthetic boot trigger · FAKE_C2 10.0.2.15:80\n");
+        /* Destination matches FAKE_C2 persona in net-phantom/personae.c
+         * (10.0.2.15 = 0x0F02000A, port 80 = 0x0050 as stored in the
+         * persona table).  Either the catch-all FAKE_UPDATER or FAKE_C2
+         * persona will match · both call persona_get_payload → 0 →
+         * net-phantom seL4_Calls back with ORCH_OP_PHANTOM_RESPONSE,
+         * closing the γ Phase 3-D loop visibly in the boot log. */
+        phantom_redirect_emit(/*pid=*/99,
+                              /*dst_ip_be=*/0x0F02000A,
+                              /*dst_port_be=*/0x0050,
+                              /*len=*/16);
+    }
+
+    phantom_redirect_emit(pid, dst_ip_be, dst_port_be, len);
 }
 
 uint32_t phantom_get_redirects(void) { return g_phantom_redirects_total; }
