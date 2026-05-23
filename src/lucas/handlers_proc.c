@@ -247,23 +247,36 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
 int64_t lucas_sys_rt_sigaction(lucas_state_t *st, uint64_t sig, uint64_t act,
                                 uint64_t oact, uint64_t sigsetsize,
                                 uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)sig; (void)act; (void)oact; (void)sigsetsize;
     (void)_a4; (void)_a5;
-    return 0;
+    /* Defined in signals.c · function-local extern keeps the include out
+     * of file scope per worker-brief constraints. */
+    extern int64_t lucas_signals_rt_sigaction(lucas_state_t *st, int sig,
+                                               uint64_t act_uptr,
+                                               uint64_t oact_uptr,
+                                               size_t sigsetsize);
+    return lucas_signals_rt_sigaction(st, (int)sig, act, oact,
+                                       (size_t)sigsetsize);
 }
 
 int64_t lucas_sys_rt_sigprocmask(lucas_state_t *st, uint64_t how, uint64_t set,
                                   uint64_t oset, uint64_t sigsetsize,
                                   uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)how; (void)set; (void)oset; (void)sigsetsize;
     (void)_a4; (void)_a5;
-    return 0;
+    extern int64_t lucas_signals_rt_sigprocmask(lucas_state_t *st, int how,
+                                                 uint64_t set_uptr,
+                                                 uint64_t oset_uptr,
+                                                 size_t sigsetsize);
+    return lucas_signals_rt_sigprocmask(st, (int)how, set, oset,
+                                         (size_t)sigsetsize);
 }
 
 int64_t lucas_sys_sigaltstack(lucas_state_t *st, uint64_t ss, uint64_t oss,
                                uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)ss; (void)oss; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    return 0;
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    extern int64_t lucas_signals_sigaltstack(lucas_state_t *st,
+                                              uint64_t ss_uptr,
+                                              uint64_t oss_uptr);
+    return lucas_signals_sigaltstack(st, ss, oss);
 }
 
 int64_t lucas_sys_set_tid_address(lucas_state_t *st, uint64_t tidptr,
@@ -764,14 +777,34 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
     return 0;
 }
 
-/* rt_sigreturn: signal trampoline return.  Called at the end of a
- * signal handler to restore user context.  We have no real signal
- * delivery so this should never be called, but return 0 defensively. */
+/* rt_sigreturn: signal trampoline return.  Pops the signal frame from the
+ * user stack, restores RIP/RSP/regs, and signals the fault loop to send a
+ * raw reply (LUCAS_EXEC_REPLY_RAW · the same sentinel execve uses to skip
+ * the rax/rip mutation in lucas_handle_one_fault). */
 int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
                                 uint64_t _a0, uint64_t _a1, uint64_t _a2,
                                 uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    return 0;
+    (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    extern int64_t lucas_signals_rt_sigreturn(lucas_state_t *st,
+                                               seL4_UserContext *regs);
+    seL4_UserContext regs;
+    int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
+                                      sizeof(regs)/sizeof(seL4_Word), &regs);
+    if (err) {
+        printf("[signals] rt_sigreturn pid=%d · ReadRegisters err=%d\n",
+               st->fake_pid, err);
+        return 0;
+    }
+    (void)lucas_signals_rt_sigreturn(st, &regs);
+    /* Mirror RIP into RCX in case seL4 returns via sysret. */
+    regs.rcx = regs.rip;
+    regs.r11 = regs.rflags;
+    err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+    if (err) {
+        printf("[signals] rt_sigreturn pid=%d · WriteRegisters err=%d\n",
+               st->fake_pid, err);
+    }
+    return LUCAS_EXEC_REPLY_RAW;
 }
 
 /* select: vi calls select() to wait for keyboard input.
