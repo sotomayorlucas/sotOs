@@ -25,6 +25,7 @@
  */
 
 #include <sotnet/sotnet.h>
+#include <sotnet/tcp.h>
 #include <sto_local.h>
 #include <orch/proto.h>
 #include <sel4/sel4.h>
@@ -507,6 +508,13 @@ int sotnet_poll(void)
     } else if (et == 0x0800) {
         handle_icmp(rx_buf, got);
         /* N2 · TCP-RST stub · owned by tcp-stub worker · proto=6 inside IPv4 */
+        if (got >= 14 + 20) {
+            const uint8_t *ip_hdr = rx_buf + 14;
+            uint8_t proto = ip_hdr[9];
+            if (proto == 6) {
+                tcp_handle_syn(rx_buf, got);
+            }
+        }
     }
     /* N3 · IPv6 (0x86dd) handler hook · owned by ipv6 worker */
     /* All other ethertypes are silently ignored. */
