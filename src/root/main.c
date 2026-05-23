@@ -590,15 +590,16 @@ int main(void)
             printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
         }
 
-        /* L11-β-2 · CPython 3.12 hello-world attempt.
-         * 24 MiB static binary, ~30 MiB of LOAD segments.  Current orch
-         * allocman pool (512 KiB) and frame budget are not sized for this;
-         * SPAWN is expected to fail with allocator exhaustion in δ-1.
-         * The failure diagnostic informs the budget bump needed for L11-γ. */
+        /* L11-β-2 · CPython 3.12 hello-world attempt (now L11-γ exercise).
+         * 24 MiB static binary, ~30 MiB of LOAD segments.  With L11-γ
+         * stdlib infra landed (orch budget bump + sotfs-backed stdlib),
+         * we now expect Python to actually print the confirmation message
+         * rather than fail in the allocator.  argv carries the new
+         * "stdlib loaded" banner the operator will look for in QEMU. */
         {
             static orch_spawn_msg_t py_msg;
             memset(&py_msg, 0, sizeof(py_msg));
-            const char *py_argv[] = { "python3", "-c", "print(2+2)" };
+            const char *py_argv[] = { "python3", "-c", "print('hello from python on sotOs · L11-γ stdlib loaded')" };
             strlcpy(py_msg.binname, "python3.12-static", ORCH_SPAWN_BINNAME_BYTES);
             py_msg.argc    = 3;
             py_msg.profile = 0;
@@ -614,14 +615,14 @@ int main(void)
             seL4_Word *src_py = (seL4_Word *)&py_msg;
             for (size_t i = 0; i < nwords_py; ++i) seL4_SetMR(i, src_py[i]);
             seL4_MessageInfo_t info_py = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_py);
-            printf("[root] L11-β-2 attempt · spawning python3.12-static (24 MiB ELF · expect allocman exhaustion in δ-1)\n");
+            printf("[root] L11-γ attempt · spawning python3.12-static (24 MiB ELF · expect 'stdlib loaded' banner with γ infra)\n");
             seL4_MessageInfo_t reply_py = seL4_Call(orch_ep, info_py);
             seL4_Word rc_py = seL4_MessageInfo_get_label(reply_py);
             if (rc_py != 0) {
-                printf("[root] L11-β-2 · SPAWN failed (rc=%lu) · expected if frame budget < ELF size · diagnostic captured\n",
+                printf("[root] L11-γ · SPAWN failed (rc=%lu) · γ infra incomplete · diagnostic captured\n",
                        (unsigned long)rc_py);
             } else {
-                printf("[root] L11-β-2 · python3.12-static SPAWNED · hello world incoming?\n");
+                printf("[root] L11-γ · python3.12-static SPAWNED · stdlib-loaded banner incoming?\n");
             }
         }
 

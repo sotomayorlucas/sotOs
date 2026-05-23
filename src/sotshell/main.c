@@ -129,6 +129,7 @@ static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_s
 static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain);
 static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str);
 static int cmd_phantom_queue(seL4_CPtr orch_ep);
+static int cmd_python(seL4_CPtr orch_ep, const char *code);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -722,6 +723,47 @@ static int cmd_phantom_queue(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_python · L11-γ · operator runs Python code via Tier 0 sotbox    */
+/*                                                                    */
+/* Usage: python "<code>"                                              */
+/* Spawns a fresh python3.12-static sotBox under Tier 0 (pass-through) */
+/* with argv = { "python3", "-c", <code> }.  Whether Python actually   */
+/* runs depends on the orch frame budget + sotfs being able to back    */
+/* the stdlib (landed by sibling L11-γ workers).                      */
+/* ------------------------------------------------------------------ */
+static int cmd_python(seL4_CPtr orch_ep, const char *code)
+{
+    if (!code || !*code) {
+        printf("usage: python \"<code>\"\n");
+        return -1;
+    }
+    static orch_spawn_msg_t py_msg;
+    memset(&py_msg, 0, sizeof(py_msg));
+    const char *py_argv[] = { "python3", "-c", code };
+    strlcpy(py_msg.binname, "python3.12-static", ORCH_SPAWN_BINNAME_BYTES);
+    py_msg.argc = 3; py_msg.profile = 0; py_msg.initial_tier = 0;
+    size_t off = 0;
+    for (int i = 0; i < 3; ++i) {
+        size_t l = strlen(py_argv[i]) + 1;
+        if (off + l >= ORCH_SPAWN_ARGV_BYTES) break;
+        memcpy(py_msg.argv_pool + off, py_argv[i], l);
+        off += l;
+    }
+    size_t nw = sizeof(py_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&py_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[python] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[python] spawn OK · running \"%s\"\n", code);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_quit · send ORCH_OP_SHUTDOWN as the quit signal                */
 /* ------------------------------------------------------------------ */
 static int cmd_quit(seL4_CPtr orch_ep)
@@ -961,6 +1003,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, quit\n");
+        printf("  python \"<code>\"       · run Python 3.12 code in a fresh Tier 0 sotbox\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -1093,6 +1136,22 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "phantom-queue") == 0) {
         return cmd_phantom_queue(orch_ep);
     }
+    if (strncmp(cmd, "python", 6) == 0 && (line[i] == ' ' || line[i] == '\0')) {
+        const char *code = (line[i] == ' ') ? line + i + 1 : "";
+        /* Strip surrounding quotes if present */
+        char code_buf[256];
+        if (*code == '"') {
+            const char *end = strrchr(code, '"');
+            if (end && end > code) {
+                size_t len = end - code - 1;
+                if (len >= sizeof(code_buf)) len = sizeof(code_buf) - 1;
+                memcpy(code_buf, code + 1, len);
+                code_buf[len] = '\0';
+                code = code_buf;
+            }
+        }
+        return cmd_python(orch_ep, code);
+    }
     printf("[sotshell] unknown command: '%s'\n", cmd);
     return 1;
 }
@@ -1147,6 +1206,7 @@ int main(int argc, char *argv[]) {
         "dns lookup ransomware-pay.example.",   /* sotNet-ζ · honey tripwire HIT demo */
         "phantom-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven phantom redirect demo */
         "phantom-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
+        "python \"print('hello from python on sotOs · stdlib loaded')\"",  /* L11-γ · operator-driven Python spawn */
         "quit",
     };
 
