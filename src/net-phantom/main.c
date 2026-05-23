@@ -5,13 +5,14 @@
  * Tier 2 sotbox's sendto fires phantom_record_redirect() in
  * src/sotnet/phantom.c, that helper sends a PHANTOM_REDIRECT IPC
  * here.  Phase 3-A just logs · Phase 3-B serves scripted HTTP/TLS
- * responses.
+ * responses via persona_dispatch().
  */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <sel4/sel4.h>
 #include <orch/proto.h>
+#include <net-phantom/personae.h>
 
 /* SEL4UTILS_INITIAL_EP_SLOT = 1 in the standard sel4utils layout.
  * The convention: root copies the child's receive EP into slot 1 of
@@ -32,13 +33,7 @@ int main(int argc, char *argv[]) {
             uint32_t dst_ip_be = (uint32_t)seL4_GetMR(1);
             uint16_t dst_port_be = (uint16_t)seL4_GetMR(2);
             uint32_t len = (uint32_t)seL4_GetMR(3);
-            printf("[phantom-srv] redirect · pid=%u dst=%u.%u.%u.%u:%u len=%u "
-                   "(Phase 3-B will serve scripted response)\n",
-                   pid,
-                   dst_ip_be & 0xFF, (dst_ip_be >> 8) & 0xFF,
-                   (dst_ip_be >> 16) & 0xFF, (dst_ip_be >> 24) & 0xFF,
-                   ((dst_port_be & 0xFF) << 8) | ((dst_port_be >> 8) & 0xFF),
-                   len);
+            persona_dispatch(pid, dst_ip_be, dst_port_be, len);
         } else {
             printf("[phantom-srv] unknown op=%lu\n", (unsigned long)op);
         }

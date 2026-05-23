@@ -1,4 +1,4 @@
-add_executable(sotOs-net-phantom main.c)
+add_executable(sotOs-net-phantom main.c personae.c)
 
 target_include_directories(sotOs-net-phantom PRIVATE
     ${CMAKE_SOURCE_DIR}/include)
