@@ -122,4 +122,19 @@
  * Distinct from LUCAS_WAIT4_DEFERRED which suppresses Reply entirely. */
 #define LUCAS_EXEC_REPLY_RAW    ((int64_t)(INT64_MIN + 1))
 
+/* L11-α-1 · syscall stubs for Python/CPython compatibility.
+ * Numbers from Linux x86_64 ABI (arch/x86/entry/syscalls/syscall_64.tbl). */
+#define LX_SYS_madvise         28  /* madvise · PyMalloc arena trim · stub returns 0 */
+#define LX_SYS_ftruncate       77  /* ftruncate · tempfile module */
+#define LX_SYS_statfs         137  /* statfs · importlib filesystem type check */
+#define LX_SYS_fstatfs        138  /* fstatfs · importlib filesystem type check */
+#define LX_SYS_futex          202  /* futex · GIL + pthread mutex · CRITICAL */
+#define LX_SYS_epoll_wait     232  /* epoll_wait · asyncio event loop */
+#define LX_SYS_epoll_ctl      233  /* epoll_ctl · asyncio fd registration */
+#define LX_SYS_get_robust_list 274 /* get_robust_list · musl thread init */
+#define LX_SYS_getgroups      185  /* getgroups · minor, Python os module */
+#define LX_SYS_eventfd2       290  /* eventfd2 · asyncio self-pipe wakeup */
+#define LX_SYS_epoll_create1  291  /* epoll_create1 · asyncio event loop */
+#define LX_SYS_getcpu         309  /* getcpu · always cpu=0 node=0 */
+
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

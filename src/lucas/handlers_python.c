@@ -1,0 +1,169 @@
+/*
+ * sotOs · LUCAS · L11-α-1 · syscall stubs for Python compatibility.
+ *
+ * Minimal implementations that return "harmless" values:
+ *   - futex: 0 (treat as already-released wait · Python GIL falls into a
+ *     fast-path · single-threaded works correctly).  FUTEX_PRIVATE_FLAG
+ *     (0x80) is masked off per musl convention (R5 in L11-prep.md).
+ *   - epoll_create1: fake fd 100
+ *   - epoll_ctl: 0 (success)
+ *   - epoll_wait: 0 (timeout immediately · no events)
+ *   - statfs / fstatfs: -ENOSYS (Python importlib degrades gracefully)
+ *   - eventfd2: fake fd 101
+ *   - getcpu: zeros out cpu+node ptrs, returns 0
+ *   - madvise: 0 (PyMalloc arena trim · non-fatal)
+ *   - ftruncate: 0 (tempfile module)
+ *   - get_robust_list: 0 (musl thread init)
+ *   - getgroups: 0 groups (Python os module)
+ *
+ * L11-β will replace these with real implementations.  Phase L11-δ needs
+ * real futex for threading; epoll/eventfd for asyncio.
+ */
+#include "state.h"
+#include <lucas/syscalls.h>
+#include <lucas/linux_abi.h>
+#include <stdint.h>
+#include <stdio.h>
+
+/* Declared in handlers_proc.c (same compilation unit group). */
+extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                 const void *host_buf, size_t len);
+
+/* futex(addr, op, val, timeout, addr2, val3)
+ * Mask FUTEX_PRIVATE_FLAG (0x80) and FUTEX_CLOCK_REALTIME (0x100) off op.
+ * FUTEX_WAIT (0) → return 0 (woken immediately · GIL acquisition proceeds).
+ * FUTEX_WAKE (1) → return 0 (no waiters woken).
+ * All other ops → return 0 (stub · sufficient for single-threaded L11-γ). */
+int64_t lucas_sys_futex(lucas_state_t *st,
+                         uint64_t addr, uint64_t op, uint64_t val,
+                         uint64_t timeout, uint64_t addr2, uint64_t val3)
+{
+    (void)st; (void)addr; (void)val; (void)timeout; (void)addr2; (void)val3;
+    int op_core = (int)(op & ~(uint64_t)0x180); /* strip PRIVATE + CLOCK */
+    printf("[l11-futex] addr=0x%lx op=%d (raw=%lu) val=%lu · returning 0 (stub)\n",
+           (unsigned long)addr, op_core, (unsigned long)op, (unsigned long)val);
+    return 0;
+}
+
+/* epoll_create1(flags) → fake fd 100. */
+int64_t lucas_sys_epoll_create1(lucas_state_t *st,
+                                  uint64_t flags,
+                                  uint64_t _1, uint64_t _2, uint64_t _3,
+                                  uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)flags; (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    printf("[l11-epoll] create1 flags=0x%lx · fake fd=100 (stub)\n",
+           (unsigned long)flags);
+    return 100;
+}
+
+/* epoll_ctl(epfd, op, fd, event) → 0 (success). */
+int64_t lucas_sys_epoll_ctl(lucas_state_t *st,
+                              uint64_t epfd, uint64_t op, uint64_t fd,
+                              uint64_t event_vaddr,
+                              uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)epfd; (void)fd; (void)event_vaddr; (void)_4; (void)_5;
+    printf("[l11-epoll] ctl epfd=%lu op=%lu fd=%lu · returning 0 (stub)\n",
+           (unsigned long)epfd, (unsigned long)op, (unsigned long)fd);
+    return 0;
+}
+
+/* epoll_wait(epfd, events, maxevents, timeout) → 0 events (timeout). */
+int64_t lucas_sys_epoll_wait(lucas_state_t *st,
+                               uint64_t epfd, uint64_t events_vaddr,
+                               uint64_t maxevents, uint64_t timeout,
+                               uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)epfd; (void)events_vaddr; (void)maxevents;
+    (void)timeout; (void)_4; (void)_5;
+    /* Return 0 events · asyncio caller will re-poll or fall back to select. */
+    return 0;
+}
+
+/* statfs(path, buf) → -ENOSYS · Python importlib degrades gracefully. */
+int64_t lucas_sys_statfs(lucas_state_t *st,
+                          uint64_t path_vaddr, uint64_t buf_vaddr,
+                          uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)path_vaddr; (void)buf_vaddr;
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    return -(int64_t)LX_ENOSYS;
+}
+
+/* fstatfs(fd, buf) → -ENOSYS · same rationale as statfs. */
+int64_t lucas_sys_fstatfs(lucas_state_t *st,
+                           uint64_t fd, uint64_t buf_vaddr,
+                           uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)fd; (void)buf_vaddr;
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    return -(int64_t)LX_ENOSYS;
+}
+
+/* eventfd2(initval, flags) → fake fd 101. */
+int64_t lucas_sys_eventfd2(lucas_state_t *st,
+                             uint64_t initval, uint64_t flags,
+                             uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)initval; (void)flags;
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    printf("[l11-eventfd2] initval=%lu flags=0x%lx · fake fd=101 (stub)\n",
+           (unsigned long)initval, (unsigned long)flags);
+    return 101;
+}
+
+/* getcpu(cpu_ptr, node_ptr, tcache) → write 0 to both ptrs · return 0. */
+int64_t lucas_sys_getcpu(lucas_state_t *st,
+                          uint64_t cpu_vaddr, uint64_t node_vaddr,
+                          uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    uint32_t zero = 0;
+    if (cpu_vaddr)
+        lucas_copy_to_client(st, (uintptr_t)cpu_vaddr, &zero, sizeof(zero));
+    if (node_vaddr)
+        lucas_copy_to_client(st, (uintptr_t)node_vaddr, &zero, sizeof(zero));
+    return 0;
+}
+
+/* madvise(addr, len, advice) → 0 · PyMalloc arena trim is non-fatal. */
+int64_t lucas_sys_madvise(lucas_state_t *st,
+                           uint64_t addr, uint64_t len, uint64_t advice,
+                           uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)addr; (void)len; (void)advice;
+    (void)_3; (void)_4; (void)_5;
+    return 0;
+}
+
+/* ftruncate(fd, length) → 0 · tempfile module. */
+int64_t lucas_sys_ftruncate(lucas_state_t *st,
+                              uint64_t fd, uint64_t length,
+                              uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)fd; (void)length;
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    return 0;
+}
+
+/* get_robust_list(pid, head_ptr, len_ptr) → 0 · musl thread init. */
+int64_t lucas_sys_get_robust_list(lucas_state_t *st,
+                                   uint64_t pid, uint64_t head_ptr,
+                                   uint64_t len_ptr,
+                                   uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)pid; (void)head_ptr; (void)len_ptr;
+    (void)_3; (void)_4; (void)_5;
+    return 0;
+}
+
+/* getgroups(size, list) → 0 groups (process is in no supplementary groups). */
+int64_t lucas_sys_getgroups(lucas_state_t *st,
+                              uint64_t size, uint64_t list_vaddr,
+                              uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)size; (void)list_vaddr;
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    return 0;
+}

@@ -82,6 +82,19 @@ int64_t lucas_sys_pselect6        (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_ppoll           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_openat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_pread64         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* L11-α-1 · Python compatibility stubs (handlers_python.c) */
+int64_t lucas_sys_futex           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_epoll_create1   (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_epoll_ctl       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_epoll_wait      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_statfs          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fstatfs         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_eventfd2        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getcpu          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_madvise         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_ftruncate       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_get_robust_list (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getgroups       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* sotNet-α · socket-syscall ABI stubs (spec §12.8.4) */
 int64_t lucas_sys_socket          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_connect         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -254,6 +267,19 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_socketpair:   return lucas_sys_socketpair;
         case LX_SYS_setsockopt:   return lucas_sys_setsockopt;
         case LX_SYS_getsockopt:   return lucas_sys_getsockopt;
+        /* L11-α-1 · Python compatibility stubs */
+        case LX_SYS_futex:           return lucas_sys_futex;
+        case LX_SYS_epoll_create1:   return lucas_sys_epoll_create1;
+        case LX_SYS_epoll_ctl:       return lucas_sys_epoll_ctl;
+        case LX_SYS_epoll_wait:      return lucas_sys_epoll_wait;
+        case LX_SYS_statfs:          return lucas_sys_statfs;
+        case LX_SYS_fstatfs:         return lucas_sys_fstatfs;
+        case LX_SYS_eventfd2:        return lucas_sys_eventfd2;
+        case LX_SYS_getcpu:          return lucas_sys_getcpu;
+        case LX_SYS_madvise:         return lucas_sys_madvise;
+        case LX_SYS_ftruncate:       return lucas_sys_ftruncate;
+        case LX_SYS_get_robust_list: return lucas_sys_get_robust_list;
+        case LX_SYS_getgroups:       return lucas_sys_getgroups;
         default:                  return sys_enosys;
     }
 }
