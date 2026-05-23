@@ -160,6 +160,15 @@ int64_t lucas_sys_getpid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
     return (int64_t)st->fake_pid;
 }
 
+/* L11-α-4 · gettid stub.  LUCAS has no real threading yet (α-4 will share
+ * vspace between TCBs), so a single-threaded process has tid == pid. */
+int64_t lucas_sys_gettid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
+                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->fake_pid == 0) st->fake_pid = 1;
+    return (int64_t)st->fake_pid;
+}
+
 int64_t lucas_sys_sched_yield(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                                uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;

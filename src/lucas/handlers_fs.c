@@ -535,6 +535,37 @@ int64_t lucas_sys_readlink(lucas_state_t *st, uint64_t path_vaddr,
     return got;
 }
 
+/* L11-α-4 · readlinkat stub.  CPython hello-world probes /proc/self/exe to
+ * populate sys.executable.  Resolve that one path synthetically; reject the
+ * rest with -EINVAL (busybox / musl tolerate this on non-symlink paths).
+ * dirfd is ignored · we treat the path as absolute. */
+int64_t lucas_sys_readlinkat(lucas_state_t *st,
+                              uint64_t dirfd, uint64_t path_vaddr,
+                              uint64_t buf_vaddr, uint64_t bufsiz,
+                              uint64_t _a4, uint64_t _a5) {
+    (void)dirfd; (void)_a4; (void)_a5;
+    char path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
+        return -(int64_t)LX_EFAULT;
+
+    /* /proc/self/exe (and the path-ends-with-/exe shorthand) → synthetic
+     * /sotbox/python.  Anything else: -EINVAL (no symlinks in our VFS). */
+    static const char synth[] = "/sotbox/python";
+    const size_t synth_len = sizeof(synth) - 1;  /* exclude NUL */
+    size_t plen = 0; while (plen < sizeof(path) && path[plen]) plen++;
+    int is_proc_exe = (strstr(path, "/proc/self/exe") != NULL) ||
+                      (plen >= 4 && strcmp(path + plen - 4, "/exe") == 0);
+    if (!is_proc_exe) return -(int64_t)LX_EINVAL;
+
+    size_t out_len = (bufsiz < synth_len) ? (size_t)bufsiz : synth_len;
+    if (out_len == 0) return 0;
+    if (lucas_copy_to_client(st, buf_vaddr, synth, out_len) != 0)
+        return -(int64_t)LX_EFAULT;
+    printf("[lucas] readlinkat(\"%s\") → \"%.*s\" (%zu)\n",
+           path, (int)out_len, synth, out_len);
+    return (int64_t)out_len;
+}
+
 /* === L10: openat · open with dirfd ======================================== */
 
 /* openat(dirfd, path, flags, mode): vi uses this to open its edit file.

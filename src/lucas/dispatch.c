@@ -112,6 +112,10 @@ int64_t lucas_sys_getpeername     (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_socketpair      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_setsockopt      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getsockopt      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* L11-α-4 · close the 3 ENOSYS gaps for CPython hello-world. */
+int64_t lucas_sys_gettid             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_readlinkat         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_sched_getaffinity  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -280,6 +284,10 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_ftruncate:       return lucas_sys_ftruncate;
         case LX_SYS_get_robust_list: return lucas_sys_get_robust_list;
         case LX_SYS_getgroups:       return lucas_sys_getgroups;
+        /* L11-α-4 · close the 3 ENOSYS gaps for CPython hello-world. */
+        case LX_SYS_gettid:               return lucas_sys_gettid;
+        case LX_SYS_readlinkat:           return lucas_sys_readlinkat;
+        case LX_SYS_sched_getaffinity:    return lucas_sys_sched_getaffinity;
         default:                  return sys_enosys;
     }
 }

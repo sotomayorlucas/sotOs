@@ -749,9 +749,9 @@ Status key:
 | getgroups | 185 | **stub** (returns 0 groups) | os.getgroups | n/a |
 | getcpu | 309 | **stub** (cpu=0 node=0) | rare | n/a |
 | ftruncate | 77 | **stub** | tempfile (not on hello path) | n/a |
-| **gettid** | 186 | **MISS** | musl thread bookkeeping | **HIGH** · add stub returning fake_pid |
-| **readlinkat** | 267 | **MISS** | Python locates `/proc/self/exe` to set `sys.executable` | **HIGH** · add stub returning -ENOENT or a fake path |
-| **sched_getaffinity** | 204 | **MISS** | `os.cpu_count()` / multiprocessing probe | **MEDIUM** · stub returning a 1-bit affinity mask |
+| **gettid** | 186 | **stub** (L11-α-4 · returns fake_pid) | musl thread bookkeeping | n/a |
+| **readlinkat** | 267 | **stub** (L11-α-4 · /proc/self/exe → "/sotbox/python"; else -EINVAL) | Python locates `/proc/self/exe` to set `sys.executable` | n/a |
+| **sched_getaffinity** | 204 | **stub** (L11-α-4 · single-CPU mask, bit 0, 8 bytes) | `os.cpu_count()` / multiprocessing probe | n/a |
 | readlink | 89 | **done** | symlink-free FS · returns -EINVAL or similar | n/a |
 | exit | 60 | **done** | sys.exit | n/a |
 | exit_group | 231 | **done** | musl _exit | n/a |
@@ -759,9 +759,9 @@ Status key:
 ### 8.1 Headline counts
 
 - **done:** 22 syscalls (real-or-near-real semantics)
-- **stub:** 22 syscalls (dispatched but returns 0 / plausible / deliberate -ENOSYS)
-- **MISS (still ENOSYS catch-all):** 3 syscalls — `gettid` (186),
-  `readlinkat` (267), `sched_getaffinity` (204)
+- **stub:** 25 syscalls (dispatched but returns 0 / plausible / deliberate -ENOSYS)
+- **MISS (still ENOSYS catch-all):** 0 syscalls — L11-α-4 closed the last
+  three (`gettid` (186), `readlinkat` (267), `sched_getaffinity` (204))
 
 ### 8.2 L11-γ-0 prerequisite checklist
 

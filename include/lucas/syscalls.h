@@ -137,4 +137,9 @@
 #define LX_SYS_epoll_create1  291  /* epoll_create1 · asyncio event loop */
 #define LX_SYS_getcpu         309  /* getcpu · always cpu=0 node=0 */
 
+/* L11-α-4 · close the 3 ENOSYS gaps for CPython hello-world. */
+#define LX_SYS_gettid             186  /* gettid · musl thread bookkeeping · returns fake_pid */
+#define LX_SYS_sched_getaffinity  204  /* sched_getaffinity · os.cpu_count() · single-CPU mask */
+#define LX_SYS_readlinkat         267  /* readlinkat · /proc/self/exe probe · synthetic resolve */
+
 #endif /* SOTOS_LUCAS_SYSCALLS_H */
