@@ -174,4 +174,46 @@ uint32_t sotnet_get_sto_commits(void);
  */
 uint32_t sotnet_get_sto_aborts(void);
 
+/* -------------------------------------------------------------------------
+ * sotNet-γ Phase 3-D-2 · pending_recv queue.
+ *
+ * When net-phantom returns a synthetic response via ORCH_OP_PHANTOM_RESPONSE,
+ * the payload lands in orch but the originating sotbox is not currently
+ * blocked in a recvfrom() syscall.  Buffer the body in a small fixed-size
+ * static queue keyed by (sotbox_pid, src_ip, src_port) so that LUCAS can
+ * deliver it on a later recvfrom (LUCAS dispatch wiring → δ-D-3).
+ *
+ * Scope for δ-D-2: queue side ONLY · enqueue from orch, dequeue API exposed,
+ * dump for sotShell introspection.  No LUCAS integration yet.
+ * -------------------------------------------------------------------------*/
+
+#define SOTNET_RECV_QUEUE_SIZE 16
+#define SOTNET_RECV_BODY_MAX   256
+
+/*
+ * sotnet_recv_enqueue: stash a synthetic response payload for the sotbox
+ * with `pid` to consume on its next recvfrom().  Returns 0 on success, -1
+ * if the queue is full.  Emits:
+ *   [sotnet-γ] queued recv · pid=X src=A.B.C.D:P body_len=N
+ * len is truncated to SOTNET_RECV_BODY_MAX.
+ */
+int sotnet_recv_enqueue(uint32_t pid, const uint8_t src_ip[4],
+                        uint16_t src_port, const uint8_t *body, size_t len);
+
+/*
+ * sotnet_recv_dequeue: pop the oldest pending recv for `pid`.  Copies up
+ * to `buf_max` bytes of body into `out_buf`, fills `out_src_ip`/`out_src_port`,
+ * frees the slot, returns the original body length (may exceed buf_max).
+ * Returns -1 if no slot matches.
+ */
+int sotnet_recv_dequeue(uint32_t pid, uint8_t *out_buf, size_t buf_max,
+                        uint8_t out_src_ip[4], uint16_t *out_src_port);
+
+/*
+ * sotnet_recv_dump: print all in-use slots (introspection · sotShell
+ * `phantom-queue` command).  Emits one line per slot:
+ *   [sotnet-γ] queue · slot=i pid=X src=A.B.C.D:P body_len=N
+ */
+void sotnet_recv_dump(void);
+
 #endif /* SOTNET_SOTNET_H */

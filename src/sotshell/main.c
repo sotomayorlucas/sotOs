@@ -107,6 +107,7 @@ static int cmd_dns_list(seL4_CPtr orch_ep);
 static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_str);
 static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain);
 static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str);
+static int cmd_phantom_queue(seL4_CPtr orch_ep);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -679,6 +680,27 @@ static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_phantom_queue · sotNet-γ Phase 3-D-2 · pending_recv introspection */
+/*                                                                    */
+/* Usage: phantom-queue                                               */
+/* Sends ORCH_OP_PHANTOM_QUEUE_DUMP to orch · orch prints the contents */
+/* of sotnet's pending_recv table (synthetic phantom responses staged  */
+/* for sotbox recvfrom · δ-D-3 will wire the consumer).               */
+/* ------------------------------------------------------------------ */
+static int cmd_phantom_queue(seL4_CPtr orch_ep)
+{
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_PHANTOM_QUEUE_DUMP, 0, 0, 0);
+    info = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(info);
+    if (rc == 0) {
+        printf("[phantom-queue] orch dumped pending_recv table\n");
+    } else {
+        printf("[phantom-queue] orch NAK rc=%lu\n", (unsigned long)rc);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_quit · send ORCH_OP_SHUTDOWN as the quit signal                */
 /* ------------------------------------------------------------------ */
 static int cmd_quit(seL4_CPtr orch_ep)
@@ -731,7 +753,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, quit\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -861,6 +883,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         while (*port_str == ' ') port_str++;
         return cmd_phantom_trigger(orch_ep, ip_buf, port_str);
     }
+    if (strcmp(cmd, "phantom-queue") == 0) {
+        return cmd_phantom_queue(orch_ep);
+    }
     printf("[sotshell] unknown command: '%s'\n", cmd);
     return 1;
 }
@@ -909,6 +934,7 @@ int main(int argc, char *argv[]) {
         "dns list",                             /* sotNet-ζ · show 5 entries after plant */
         "dns lookup ransomware-pay.example.",   /* sotNet-ζ · honey tripwire HIT demo */
         "phantom-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven phantom redirect demo */
+        "phantom-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
         "quit",
     };
 

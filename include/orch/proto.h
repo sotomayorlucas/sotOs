@@ -220,6 +220,13 @@ typedef struct orch_sotfs_plant_req {
  */
 #define ORCH_OP_PHANTOM_TRIGGER  19
 
+/* sotNet-γ Phase 3-D-2 · pending_recv queue introspection.
+ * sotShell command `phantom-queue` asks orch to dump the in-orch sotnet
+ * pending_recv table (synthetic phantom responses awaiting recvfrom delivery
+ * by LUCAS · δ-D-3 will wire the consumer side).  No payload, no reply MRs.
+ */
+#define ORCH_OP_PHANTOM_QUEUE_DUMP 20
+
 #include <sotnet/dns.h>
 
 #define ORCH_DNS_MAX_ENTRIES 8

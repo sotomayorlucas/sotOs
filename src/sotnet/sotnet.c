@@ -396,6 +396,90 @@ uint32_t sotnet_get_ghost_drops(void) { return g_ghost_drops_total; }
 uint32_t sotnet_get_ghost_bytes(void) { return g_ghost_bytes_total; }
 
 /* -------------------------------------------------------------------------
+ * sotNet-γ Phase 3-D-2 · pending_recv queue (synthetic phantom delivery).
+ *
+ * Fixed-size static array · 16 slots × 256B body each = 4 KiB BSS.  Sized
+ * for the operator-demo close-the-loop path; real RX backpressure for
+ * production Tier 2 sockets is out of scope (δ-D-3 will revisit if needed).
+ * -------------------------------------------------------------------------*/
+struct pending_recv {
+    int      in_use;
+    uint32_t sotbox_pid;
+    uint8_t  src_ip[4];
+    uint16_t src_port;          /* network byte order (matches enqueue caller) */
+    uint8_t  body[SOTNET_RECV_BODY_MAX];
+    size_t   body_len;
+};
+static struct pending_recv g_recv_queue[SOTNET_RECV_QUEUE_SIZE];
+
+int sotnet_recv_enqueue(uint32_t pid, const uint8_t src_ip[4],
+                        uint16_t src_port, const uint8_t *body, size_t len)
+{
+    if (len > SOTNET_RECV_BODY_MAX) len = SOTNET_RECV_BODY_MAX;
+    for (int i = 0; i < SOTNET_RECV_QUEUE_SIZE; ++i) {
+        if (g_recv_queue[i].in_use) continue;
+        g_recv_queue[i].in_use     = 1;
+        g_recv_queue[i].sotbox_pid = pid;
+        g_recv_queue[i].src_ip[0]  = src_ip[0];
+        g_recv_queue[i].src_ip[1]  = src_ip[1];
+        g_recv_queue[i].src_ip[2]  = src_ip[2];
+        g_recv_queue[i].src_ip[3]  = src_ip[3];
+        g_recv_queue[i].src_port   = src_port;
+        g_recv_queue[i].body_len   = len;
+        if (len && body) memcpy(g_recv_queue[i].body, body, len);
+        /* src_port arrives in network byte order; print host-order for humans. */
+        uint16_t port_host = (uint16_t)(((src_port & 0xFF) << 8) |
+                                        ((src_port >> 8) & 0xFF));
+        printf("[sotnet-γ] queued recv · pid=%u src=%u.%u.%u.%u:%u body_len=%u\n",
+               pid, src_ip[0], src_ip[1], src_ip[2], src_ip[3],
+               port_host, (unsigned)len);
+        return 0;
+    }
+    printf("[sotnet-γ] queued recv · pid=%u DROPPED · queue full (16 slots)\n", pid);
+    return -1;
+}
+
+int sotnet_recv_dequeue(uint32_t pid, uint8_t *out_buf, size_t buf_max,
+                        uint8_t out_src_ip[4], uint16_t *out_src_port)
+{
+    for (int i = 0; i < SOTNET_RECV_QUEUE_SIZE; ++i) {
+        if (!g_recv_queue[i].in_use) continue;
+        if (g_recv_queue[i].sotbox_pid != pid) continue;
+        size_t copy = g_recv_queue[i].body_len;
+        if (copy > buf_max) copy = buf_max;
+        if (out_buf && copy) memcpy(out_buf, g_recv_queue[i].body, copy);
+        if (out_src_ip) {
+            out_src_ip[0] = g_recv_queue[i].src_ip[0];
+            out_src_ip[1] = g_recv_queue[i].src_ip[1];
+            out_src_ip[2] = g_recv_queue[i].src_ip[2];
+            out_src_ip[3] = g_recv_queue[i].src_ip[3];
+        }
+        if (out_src_port) *out_src_port = g_recv_queue[i].src_port;
+        int orig_len = (int)g_recv_queue[i].body_len;
+        g_recv_queue[i].in_use = 0;
+        return orig_len;
+    }
+    return -1;
+}
+
+void sotnet_recv_dump(void)
+{
+    int seen = 0;
+    for (int i = 0; i < SOTNET_RECV_QUEUE_SIZE; ++i) {
+        if (!g_recv_queue[i].in_use) continue;
+        uint16_t port_host = (uint16_t)(((g_recv_queue[i].src_port & 0xFF) << 8) |
+                                        ((g_recv_queue[i].src_port >> 8) & 0xFF));
+        printf("[sotnet-γ] queue · slot=%d pid=%u src=%u.%u.%u.%u:%u body_len=%u\n",
+               i, g_recv_queue[i].sotbox_pid,
+               g_recv_queue[i].src_ip[0], g_recv_queue[i].src_ip[1],
+               g_recv_queue[i].src_ip[2], g_recv_queue[i].src_ip[3],
+               port_host, (unsigned)g_recv_queue[i].body_len);
+        seen++;
+    }
+    printf("[sotnet-γ] queue · total in_use=%d / %d\n", seen, SOTNET_RECV_QUEUE_SIZE);
+}
+
+/* -------------------------------------------------------------------------
  * sotnet_poll: drain one RX frame and dispatch it.
  * -------------------------------------------------------------------------*/
 int sotnet_poll(void)

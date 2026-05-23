@@ -120,6 +120,8 @@ declare -a CHECKS=(
   "sentinel·dns-hit:\\[sentinel-ext\\] DNS HIT · operator-lookup honey-domain=malicious-c2"
   # γ Phase 3-D-2: sotShell phantom-trigger · operator-driven redirect demo acknowledged
   "sotShell·phantom-trigger:\\[phantom-trigger\\] orch acknowledged"
+  # γ Phase 3-D-2: pending_recv queue · orch enqueues synthetic phantom response for later recvfrom
+  "γ-Phase-3-D-2·queue:\\[sotnet-γ\\] queued recv · pid="
 )
 
 pass=0

@@ -648,7 +648,20 @@ int main(int argc, char *argv[]) {
                                    ((pr_src_port & 0xFF) << 8) | ((pr_src_port >> 8) & 0xFF),
                                    pr_body_len, pr_body,
                                    pr_body_len > 40 ? "..." : "");
-                            /* Phase 3-D: enqueue in sotnet pending-recv queue here. */
+                            /* γ Phase 3-D-2 · stash payload in sotnet pending_recv
+                             * queue keyed by (pid, src_ip, src_port); LUCAS recvfrom
+                             * dispatch (δ-D-3) will dequeue on next syscall. */
+                            {
+                                uint8_t src_ip[4] = {
+                                    (uint8_t)(pr_src_ip & 0xFF),
+                                    (uint8_t)((pr_src_ip >> 8) & 0xFF),
+                                    (uint8_t)((pr_src_ip >> 16) & 0xFF),
+                                    (uint8_t)((pr_src_ip >> 24) & 0xFF),
+                                };
+                                sotnet_recv_enqueue(pr_pid, src_ip, pr_src_port,
+                                                    (const uint8_t *)pr_body,
+                                                    (size_t)pr_body_len);
+                            }
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_PHANTOM_TRIGGER) {
                             /* sotNet-γ Phase 3-D-2 · operator-driven phantom
@@ -664,6 +677,14 @@ int main(int argc, char *argv[]) {
                                    ((pt_port_be & 0xFF) << 8) | ((pt_port_be >> 8) & 0xFF));
                             phantom_record_redirect(/*pid=*/99, pt_ip_be,
                                                     pt_port_be, /*len=*/16);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                        } else if (shell_op == ORCH_OP_PHANTOM_QUEUE_DUMP) {
+                            /* γ Phase 3-D-2 · sotShell `phantom-queue` cmd:
+                             * dump in-orch sotnet pending_recv table.  No
+                             * payload either direction · printing happens
+                             * orch-side via sotnet_recv_dump(). */
+                            printf("[orch] sotShell PHANTOM_QUEUE_DUMP\n");
+                            sotnet_recv_dump();
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
@@ -706,8 +727,20 @@ int main(int argc, char *argv[]) {
                        ((pr_src_port & 0xFF) << 8) | ((pr_src_port >> 8) & 0xFF),
                        pr_body_len, pr_body,
                        pr_body_len > 40 ? "..." : "");
-                /* Phase 3-D: sotnet/sotnet.c gains pending_recv queue keyed by
-                 * (sotbox_pid, peer_ip, peer_port); enqueue here. */
+                /* γ Phase 3-D-2 · enqueue in sotnet pending_recv queue keyed by
+                 * (sotbox_pid, peer_ip, peer_port); LUCAS recvfrom dispatch
+                 * (δ-D-3) will pull from here on the next sotbox syscall. */
+                {
+                    uint8_t src_ip[4] = {
+                        (uint8_t)(pr_src_ip & 0xFF),
+                        (uint8_t)((pr_src_ip >> 8) & 0xFF),
+                        (uint8_t)((pr_src_ip >> 16) & 0xFF),
+                        (uint8_t)((pr_src_ip >> 24) & 0xFF),
+                    };
+                    sotnet_recv_enqueue(pr_pid, src_ip, pr_src_port,
+                                        (const uint8_t *)pr_body,
+                                        (size_t)pr_body_len);
+                }
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 break;
             }
