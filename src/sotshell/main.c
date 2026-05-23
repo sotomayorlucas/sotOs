@@ -28,6 +28,11 @@
 #include <sel4/sel4.h>
 #include <sel4utils/process.h>   /* SEL4UTILS_TCB_SLOT */
 #include <orch/proto.h>
+#include "parser.h"               /* v0.7 · S2 · parser layer */
+#include "glob.h"                 /* v0.7 · S2 · glob expansion */
+
+/* Forward decl from parser.c · set from main(). */
+extern seL4_CPtr g_parser_orch_ep;
 
 /* ------------------------------------------------------------------ */
 /* Serial input · Path B · x86 IO_Port cap (0x3F8 UART)              */
@@ -740,14 +745,195 @@ static int cmd_interactive(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* execute_pipeline · v0.7 · S2 · run a parsed pipeline               */
+/*                                                                    */
+/* δ-1 scope:                                                         */
+/*  - n_cmds == 1 with stdout redirection · capture output via plant. */
+/*  - n_cmds  > 1 · log "pipes not yet supported · running first      */
+/*    command only" and dispatch the first command's argv.            */
+/*                                                                    */
+/* Output capture for redirection: we don't have a stdout-tee inside  */
+/* libc here, so we adopt a pragmatic shim · for the commands that    */
+/* most commonly want redirection (grep, cat, ls, tail) we re-issue   */
+/* the underlying ORCH_OP_SOTFS_CAT and write its raw bytes into a    */
+/* plant call against the destination path.  For other commands we    */
+/* log that redirection isn't wired and dispatch normally.            */
+/* ------------------------------------------------------------------ */
+static int run_argv_via_legacy(seL4_CPtr orch_ep, const struct cmd *c);
+
+static int execute_pipeline(seL4_CPtr orch_ep, const struct parsed_pipeline *pl)
+{
+    if (pl->n_cmds == 0) return 0;
+
+    if (pl->n_cmds > 1) {
+        printf("[parser] pipes not yet supported · running first command only\n");
+    }
+
+    const struct cmd *c = &pl->cmds[0];
+    if (c->argc == 0) return 0;
+
+    /* Redirection-to-file via cat-based shim.                                */
+    /* If the first argv is a sotfs-backed reader (cat/tail/grep) and we have */
+    /* stdout_path, capture its output by re-issuing ORCH_OP_SOTFS_CAT and    */
+    /* writing through ORCH_OP_SOTFS_PLANT.  Limited to 256 bytes by the     */
+    /* PLANT payload cap.                                                     */
+    if (c->stdout_path && c->argc >= 2) {
+        const char *cmd0 = c->argv[0];
+        const char *src_path = NULL;
+        const char *pattern = NULL;
+        int is_grep = 0;
+        if (strcmp(cmd0, "cat") == 0 || strcmp(cmd0, "tail") == 0) {
+            src_path = c->argv[1];
+        } else if (strcmp(cmd0, "grep") == 0 && c->argc >= 3) {
+            pattern = c->argv[1];
+            src_path = c->argv[2];
+            is_grep = 1;
+        }
+
+        if (src_path) {
+            /* Read source file via SOTFS_CAT. */
+            orch_sotfs_path_req_t req;
+            memset(&req, 0, sizeof(req));
+            strncpy(req.path, src_path, ORCH_SOTFS_PATH_MAX - 1);
+            size_t nwords = sizeof(req) / sizeof(seL4_Word);
+            seL4_Word *src = (seL4_Word *)&req;
+            for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+            seL4_MessageInfo_t info =
+                seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
+            info = seL4_Call(orch_ep, info);
+
+            orch_sotfs_cat_reply_t reply;
+            memset(&reply, 0, sizeof(reply));
+            size_t rlen    = seL4_MessageInfo_get_length(info);
+            size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+            if (rlen > rnwords) rlen = rnwords;
+            seL4_Word *dst = (seL4_Word *)&reply;
+            for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+            if (reply.rc < 0) {
+                printf("[parser] redir source read failed rc=%d\n", reply.rc);
+                return 1;
+            }
+
+            uint32_t dl = reply.data_len;
+            if (dl >= ORCH_SOTFS_CAT_MAX_BYTES) dl = ORCH_SOTFS_CAT_MAX_BYTES - 1;
+            reply.data[dl] = '\0';
+
+            /* Filter for grep. */
+            char filt[ORCH_SOTFS_PLANT_CONTENT_MAX];
+            size_t flen = 0;
+            const char *to_write = (const char *)reply.data;
+            size_t to_write_len = dl;
+            if (is_grep) {
+                char *p = (char *)reply.data;
+                while (*p && flen < sizeof(filt) - 1) {
+                    char *nl = strchr(p, '\n');
+                    if (nl) *nl = '\0';
+                    if (strstr(p, pattern)) {
+                        size_t L = strlen(p);
+                        if (flen + L + 1 >= sizeof(filt)) break;
+                        memcpy(filt + flen, p, L);
+                        flen += L;
+                        filt[flen++] = '\n';
+                    }
+                    if (!nl) break;
+                    *nl = '\n';
+                    p = nl + 1;
+                }
+                filt[flen] = '\0';
+                to_write = filt;
+                to_write_len = flen;
+            }
+
+            /* Plant into destination path. */
+            orch_sotfs_plant_req_t preq;
+            memset(&preq, 0, sizeof(preq));
+            strncpy(preq.path, c->stdout_path, ORCH_SOTFS_PATH_MAX - 1);
+            size_t wlen = to_write_len;
+            if (wlen >= ORCH_SOTFS_PLANT_CONTENT_MAX)
+                wlen = ORCH_SOTFS_PLANT_CONTENT_MAX - 1;
+            memcpy(preq.content, to_write, wlen);
+            preq.content_len = (uint32_t)wlen;
+
+            size_t pnw = sizeof(preq) / sizeof(seL4_Word);
+            seL4_Word *psrc = (seL4_Word *)&preq;
+            for (size_t i = 0; i < pnw; ++i) seL4_SetMR(i, psrc[i]);
+            seL4_MessageInfo_t pinfo =
+                seL4_MessageInfo_new(ORCH_OP_SOTFS_PLANT, 0, 0, pnw);
+            pinfo = seL4_Call(orch_ep, pinfo);
+            seL4_Word rc = seL4_MessageInfo_get_label(pinfo);
+            printf("[parser] redir %s → %s · %zu bytes · rc=%lu\n",
+                   src_path, c->stdout_path, wlen, (unsigned long)rc);
+            return (int)rc;
+        }
+
+        printf("[parser] redirection for command '%s' not yet wired · "
+               "running normally\n", cmd0);
+    }
+
+    /* No redirection (or unhandled) · dispatch first command normally. */
+    return run_argv_via_legacy(orch_ep, c);
+}
+
+/* Rebuild a single line "argv[0] argv[1] ..." and feed back into the
+ * legacy strcmp dispatch.  Avoids duplicating dispatch logic. */
+static int run_command(seL4_CPtr orch_ep, const char *line);
+static int run_argv_via_legacy(seL4_CPtr orch_ep, const struct cmd *c)
+{
+    char line[MAX_LINE_LEN];
+    size_t pos = 0;
+    for (int i = 0; i < c->argc; ++i) {
+        const char *w = c->argv[i];
+        size_t wl = strlen(w);
+        if (i > 0) {
+            if (pos + 1 >= sizeof(line)) break;
+            line[pos++] = ' ';
+        }
+        if (pos + wl >= sizeof(line)) break;
+        memcpy(line + pos, w, wl);
+        pos += wl;
+    }
+    line[pos] = '\0';
+    /* Re-enter dispatch · but mark that parser already ran so we don't loop. */
+    static int reentry_guard = 0;
+    if (reentry_guard) return 1;
+    reentry_guard = 1;
+    int rc = run_command(orch_ep, line);
+    reentry_guard = 0;
+    return rc;
+}
+
+/* ------------------------------------------------------------------ */
 /* run_command · tiny line parser + dispatch                          */
 /* ------------------------------------------------------------------ */
 static int run_command(seL4_CPtr orch_ep, const char *line)
 {
     /* === v0.7 · S2 · parser-layer hook ===
-     * S2 worker intercepts here to parse pipes / redirection / globs
-     * BEFORE the strcmp dispatch below.  If S2 returns 1, the line was
-     * consumed (pipe pipeline executed); the simple dispatch is skipped. */
+     * Parse pipes / redirection / globs BEFORE the strcmp dispatch.
+     * If the pipeline contains pipes or redirection we execute via
+     * execute_pipeline() and return early.  Otherwise we may rewrite
+     * `line` to the glob-expanded form before falling through.
+     *
+     * `pl` is declared at function scope so `pl.expanded_line` remains
+     * valid for the duration of run_command(). */
+    struct parsed_pipeline pl;
+    /* Guard against parser-driven re-entry · static so it persists across
+     * the recursive call from run_argv_via_legacy(). */
+    static int in_parser = 0;
+    if (!in_parser) {
+        in_parser = 1;
+        int prc = sotshell_parse(line, &pl);
+        in_parser = 0;
+        if (prc == 0 && pl.n_cmds > 0) {
+            if (pl.has_pipes_or_redir) {
+                return execute_pipeline(orch_ep, &pl);
+            }
+            if (pl.has_glob_or_quote && pl.expanded_line[0]) {
+                line = pl.expanded_line;
+                /* fall through to legacy dispatch with rewritten line. */
+            }
+        }
+    }
 
     /* Extract first token (command name). */
     char cmd[32];
@@ -914,6 +1100,9 @@ int main(int argc, char *argv[]) {
     if (argc > 2) {
         g_io_port_cap = (seL4_CPtr)atol(argv[2]);
     }
+
+    /* v0.7 · S2 · parser needs orch EP for glob expansion via SOTFS_LS. */
+    g_parser_orch_ep = orch_ep;
 
     printf("\n");
     printf("======================================================\n");
