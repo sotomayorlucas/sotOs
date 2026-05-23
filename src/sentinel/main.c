@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <sel4/sel4.h>
 #include <orch/proto.h>
 
@@ -33,6 +34,14 @@ int main(int argc, char *argv[]) {
     /* Per-sotbox write counters · indexed by fake_pid (1-based, max 15). */
     uint32_t write_counts[16];
     memset(write_counts, 0, sizeof(write_counts));
+    /* A3-Z · promotion-once flag · prevent repeated seL4_Call(orch_ep) deadlock.
+     * Once a pid crosses the threshold and we call orch, mark it promoted.
+     * Subsequent writes for the same pid (from later demo re-uses of pid=1) are
+     * still counted but do NOT trigger another seL4_Call.  This avoids the
+     * sentinel blocking on seL4_Call(orch_ep) while orch is inside a fault loop
+     * for a different sotbox, which would deadlock the NET_PRECOMMIT path. */
+    bool promoted[16];
+    memset(promoted, 0, sizeof(promoted));
 
     while (1) {
         seL4_Word badge = 0;
@@ -123,7 +132,8 @@ int main(int argc, char *argv[]) {
         } else if (kind == SENTINEL_EV_WRITE) {
             if (pid >= 1 && pid < 16) {
                 write_counts[pid]++;
-                if (write_counts[pid] > 5 && orch_ep != 0) {
+                if (write_counts[pid] > 5 && orch_ep != 0 && !promoted[pid]) {
+                    promoted[pid] = true;  /* fire promotion exactly once per pid */
                     printf("[sentinel-ext] promoting pid=%d to Tier 1 (write_count=%u)\n",
                            pid, write_counts[pid]);
                     seL4_SetMR(0, (seL4_Word)pid);

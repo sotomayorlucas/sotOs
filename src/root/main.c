@@ -401,7 +401,7 @@ int main(void)
             const char *binname = "busybox-static.bin";
             const char *fs_argv[] = {
                 "busybox", "sh", "-c",
-                "cat /tmp/welcome; cat /tmp/honey-aws-creds; echo CORRUPTED > /tmp/test-mirror"
+                "echo 1; echo 2; echo 3; echo 4; echo 5; echo 6; cat /tmp/welcome; cat /tmp/honey-aws-creds; echo CORRUPTED > /tmp/test-mirror"
             };
             const int fs_argc = 4;
             strlcpy(fs_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
@@ -572,24 +572,34 @@ int main(void)
             printf("[root] L3c demo (cat /proc/self/maps · Alpine) completed\n");
         }
 
-        /* Demo #3 · L5 · cat /etc/os-release with Ubuntu profile. */
+        /* Demo #3 · A3-Z sentinel stress · 8 sequential echo writes at Tier 0.
+         * sentinel_on_write() forwards SENTINEL_EV_WRITE to sentinel-ext for
+         * each write syscall.  After 6 writes the external sentinel (threshold
+         * > 5) fires ORCH_OP_PROMOTE_TIER for the REAL sotbox pid · replacing
+         * the C2-B synthetic trigger (pid=7) with an organic round-trip driven
+         * by real Linux sotbox writes.  Uses the same allocman slot as old Demo
+         * #3 (no new pool pressure). */
         {
             static orch_spawn_msg_t spawn_msg3;
             memset(&spawn_msg3, 0, sizeof(spawn_msg3));
 
-            const char *binname     = "busybox-static.bin";
-            const char *osrel_argv[] = { "busybox", "cat", "/etc/os-release" };
-            const int   osrel_argc   = 3;
+            const char *binname = "busybox-static.bin";
+            const char *stress_argv[] = {
+                "busybox", "sh", "-c",
+                "echo 1; echo 2; echo 3; echo 4; echo 5; echo 6"
+            };
+            const int   stress_argc = 4;
 
             strlcpy(spawn_msg3.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
-            spawn_msg3.argc    = (uint32_t)osrel_argc;
-            spawn_msg3.profile = 1;  /* UBUNTU */
+            spawn_msg3.argc         = (uint32_t)stress_argc;
+            spawn_msg3.profile      = 0;  /* ALPINE · Tier 0 writes visible to sentinel */
+            spawn_msg3.initial_tier = 0;  /* Tier 0 · sentinel counts writes */
 
             size_t pool_off = 0;
-            for (int i = 0; i < osrel_argc; ++i) {
-                size_t l = strlen(osrel_argv[i]) + 1;
+            for (int i = 0; i < stress_argc; ++i) {
+                size_t l = strlen(stress_argv[i]) + 1;
                 if (pool_off + l >= ORCH_SPAWN_ARGV_BYTES) break;
-                memcpy(spawn_msg3.argv_pool + pool_off, osrel_argv[i], l);
+                memcpy(spawn_msg3.argv_pool + pool_off, stress_argv[i], l);
                 pool_off += l;
             }
 
@@ -599,7 +609,7 @@ int main(void)
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] L5 demo (cat /etc/os-release · Ubuntu) completed\n");
+            printf("[root] A3-Z sentinel stress (8 echo writes · Tier 0) completed\n");
         }
 
     }

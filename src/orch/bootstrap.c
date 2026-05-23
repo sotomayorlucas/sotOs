@@ -299,30 +299,15 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * process whenever lucas_sys_write fires sentinel_on_write(). */
     if (bs->sentinel_event_ep_slot != 0) {
         extern void orch_set_sentinel_ep(seL4_CPtr ep);
-        extern seL4_CPtr orch_get_sentinel_ep(void);
         orch_set_sentinel_ep((seL4_CPtr)bs->sentinel_event_ep_slot);
         printf("[orch] sentinel event EP received from root · slot=%lu (Path D active)\n",
                (unsigned long)bs->sentinel_event_ep_slot);
 
-        /* C2-B · A3 round-trip demo · send 6 synthetic SENTINEL_EV_WRITE events
-         * for pid=99 (synthetic · not a real sotbox slot).  Sentinel accumulates,
-         * crosses its threshold (> 5), and sends ORCH_OP_PROMOTE_TIER back to orch.
-         * Sentinel replies immediately to each seL4_Call so orch is not blocked;
-         * sentinel's callback to orch arrives after orch returns from bootstrap
-         * and loops back to seL4_Recv in main().  The round-trip log lines prove
-         * the full A3-Phase-B IPC channel works end-to-end. */
-        seL4_CPtr sent_ep = orch_get_sentinel_ep();
-        /* pid=7 · within sentinel's valid range [1,15] AND within orch's
-         * SOTBOX_MAX_SLOTS=8 so the PROMOTE_TIER handler sees "not found"
-         * (no real sotbox at slot 6) rather than "out of range". */
-        for (int i = 0; i < 6; ++i) {
-            seL4_SetMR(0, 7);    /* synthetic pid */
-            seL4_SetMR(1, SENTINEL_EV_WRITE);
-            seL4_SetMR(2, 10);   /* synthetic bytes */
-            seL4_Call(sent_ep,
-                      seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 3));
-        }
-        printf("[orch] C2-B · sent 6 synthetic SENTINEL_EV_WRITE events for pid=7\n");
+        /* A3-Z · synthetic trigger removed.  The round-trip is now driven
+         * purely by real Linux sotbox writes: sentinel_on_write() in
+         * src/lucas/sentinel.c forwards SENTINEL_EV_WRITE for every real
+         * write syscall, and the external sentinel (threshold > 5) fires
+         * ORCH_OP_PROMOTE_TIER when a sotbox crosses 6 writes organically. */
     }
     {
         extern int  virtio_blk_probe(void);

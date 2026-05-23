@@ -5,22 +5,48 @@
  * per-sotbox event counters and evaluates static rules.  On a
  * rule fire, promotes the sotbox's tier and logs the trigger.
  *
- * Separate sentinel process is A3-Phase-B · keeps the same
- * call sites here; we just replace the body of sentinel_evaluate
- * with a notification send.
+ * A3-Phase-B (separate process): sentinel_on_write now ALSO forwards
+ * SENTINEL_EV_WRITE events to the external sentinel process so that
+ * real Linux sotbox writes organically cross the external threshold (> 5)
+ * and drive the full round-trip without any synthetic trigger.
  */
 #include <lucas/sentinel.h>
 #include <lucas/functor.h>
 #include "state.h"
 #include <stdio.h>
+#include <sel4/sel4.h>
+#include <orch/proto.h>
 
-#define SENTINEL_WRITE_THRESHOLD 100   /* C2-B · raised so sentinel-ext drives promotion; was 5 */
+#define SENTINEL_WRITE_THRESHOLD 100   /* in-orch fallback · dormant; external sentinel threshold=5 governs */
+
+extern seL4_CPtr orch_get_sentinel_ep(void);
 
 void sentinel_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
-    (void)fd; (void)bytes;
+    (void)fd;
     st->write_count++;
 
-    /* Rule 1 · write_count > THRESHOLD → promote tier 0 → 1.
+    /* A3-Phase-B · Forward SENTINEL_EV_WRITE to external sentinel process.
+     * The external sentinel (src/sentinel/main.c) accumulates per-pid write_counts
+     * and fires promotion when write_count > 5, driving the real round-trip.
+     * Only forward for real sotboxes (fake_pid >= 1).
+     *
+     * Deadlock guard: stop forwarding after write_count > 6 (threshold+1).
+     * Once sentinel fires (at write_count==6) it calls seL4_Call(orch_ep) and
+     * blocks waiting for orch.  If orch is inside orch_fault_loop (serving the
+     * same sotbox), subsequent seL4_Call(sent_ep) from sentinel_on_write would
+     * deadlock (sentinel can't receive while blocked on orch_ep).  By capping
+     * at write_count <= 6 we ensure no more events are sent after the threshold
+     * fires, letting the sotbox finish naturally and the fault loop exit so orch
+     * can receive the PROMOTE_TIER callback. */
+    seL4_CPtr sent_ep = orch_get_sentinel_ep();
+    if (sent_ep != 0 && st->fake_pid >= 1 && st->write_count <= 6) {
+        seL4_SetMR(0, (seL4_Word)st->fake_pid);
+        seL4_SetMR(1, (seL4_Word)SENTINEL_EV_WRITE);
+        seL4_SetMR(2, (seL4_Word)bytes);
+        seL4_Call(sent_ep, seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 3));
+    }
+
+    /* Rule 1 · in-orch fallback (dormant · threshold=100).
      * Only fires if the sotbox is currently at tier 0 · we don't
      * down-grade existing Tier 1/2 sotBoxes. */
     if (st->tier == 0 && st->write_count > SENTINEL_WRITE_THRESHOLD) {
