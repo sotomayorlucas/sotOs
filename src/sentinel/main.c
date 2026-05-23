@@ -163,6 +163,21 @@ int main(int argc, char *argv[]) {
                               seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
                 }
             }
+        } else if (kind == SENTINEL_EV_TCP_OPEN) {
+            /* sotNet-δ-1 · TCP open audit-only event from src/sotnet/tcp_audit.c.
+             *   MR(2) = remote_ip_be (network byte order)
+             *   MR(3) = (remote_port_be << 16) | local_port_be (both BE, packed)
+             * No policy action in δ-1 · pure audit log. */
+            uint32_t rip_be     = (uint32_t)seL4_GetMR(2);
+            uint32_t ports_pack = (uint32_t)seL4_GetMR(3);
+            uint16_t rport_be   = (uint16_t)((ports_pack >> 16) & 0xFFFF);
+            uint16_t lport_be   = (uint16_t)( ports_pack        & 0xFFFF);
+            uint16_t rport_h    = (uint16_t)(((rport_be & 0xFF) << 8) | ((rport_be >> 8) & 0xFF));
+            uint16_t lport_h    = (uint16_t)(((lport_be & 0xFF) << 8) | ((lport_be >> 8) & 0xFF));
+            printf("[sentinel-ext] TCP open · remote=%u.%u.%u.%u:%u local=:%u (audit-only)\n",
+                   rip_be & 0xFF, (rip_be >> 8) & 0xFF,
+                   (rip_be >> 16) & 0xFF, (rip_be >> 24) & 0xFF,
+                   rport_h, lport_h);
         }
     }
     return 0;

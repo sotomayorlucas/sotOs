@@ -1,0 +1,74 @@
+/*
+ * sotOs · sotNet · T8 · TCP connection-open audit hook (STRONG override).
+ *
+ * Provides the STRONG override of the weak `tcp_audit_open(conn)` declared in
+ * include/sotnet/tcp_conn.h.  Whenever a TCP connection reaches a successful
+ * open (ACTIVE OPEN → ESTABLISHED in T2, or PASSIVE OPEN third-ACK in T1),
+ * the per-state handler calls `tcp_audit_open(conn)` and we relay an
+ * audit-only SENTINEL_EV_TCP_OPEN event to sentinel-ext via the orch sentinel
+ * EP.
+ *
+ * Same weak/strong pattern as src/orch/backends_sotnet.c's DNS_HIT override,
+ * but lives here under src/sotnet/ so the TCP per-state handlers can call
+ * straight into us via the strong override without pulling orch-side headers
+ * into the wider sotnet sources.  The sentinel EP accessor itself is exposed
+ * via an extern declaration · the symbol is defined in src/orch/sotbox_table.c
+ * and pre-set to 0 until A3-Phase-B-v2 spawns sentinel-ext.
+ *
+ * Message layout (canonical · also documented in include/orch/proto.h):
+ *   MR(0) = pid (0 · δ-1 has no per-sotbox attribution on TCP opens yet)
+ *   MR(1) = SENTINEL_EV_TCP_OPEN
+ *   MR(2) = remote_ip_be (network byte order)
+ *   MR(3) = (remote_port_be << 16) | local_port_be  (both BE, packed)
+ *
+ * Fire-and-forget · sentinel-ext replies length=0 once it has logged.
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <sel4/sel4.h>
+#include <sotnet/tcp_conn.h>
+#include <orch/proto.h>
+
+/* Sentinel EP accessor lives in src/orch/sotbox_table.c · same pattern as
+ * src/sotnet/sotnet.c's pre-commit hook (line 43). */
+extern seL4_CPtr orch_get_sentinel_ep(void);
+
+void tcp_audit_open(struct tcp_conn *conn)
+{
+    if (conn == NULL) {
+        return;
+    }
+
+    /* Decode ports for logging · stored BE in the conn struct. */
+    uint16_t rport_be = conn->remote_port_be;
+    uint16_t lport_be = conn->local_port_be;
+    uint16_t rport_h  = (uint16_t)(((rport_be & 0xFF) << 8) | ((rport_be >> 8) & 0xFF));
+    uint16_t lport_h  = (uint16_t)(((lport_be & 0xFF) << 8) | ((lport_be >> 8) & 0xFF));
+    const uint8_t *rip = (const uint8_t *)&conn->remote_ip_be;
+
+    printf("[tcp-audit] open · remote=%u.%u.%u.%u:%u local=:%u\n",
+           rip[0], rip[1], rip[2], rip[3], rport_h, lport_h);
+
+    seL4_CPtr sentinel_ep = orch_get_sentinel_ep();
+    if (sentinel_ep == 0) {
+        /* Pre-spawn (or sentinel disabled) · drop the event silently after
+         * logging.  Safe at boot before sentinel-ext is up. */
+        return;
+    }
+
+    /* Pack ports as (remote_be << 16) | local_be · upper 16 = remote, lower 16
+     * = local.  Both stay in network byte order; sentinel-ext is the only
+     * consumer and it decodes them with the same shift mask. */
+    uint32_t ports_packed = ((uint32_t)rport_be << 16) | (uint32_t)lport_be;
+
+    seL4_SetMR(0, 0 /* pid · δ-1 has no per-sotbox attribution yet */);
+    seL4_SetMR(1, SENTINEL_EV_TCP_OPEN);
+    seL4_SetMR(2, (seL4_Word)conn->remote_ip_be);
+    seL4_SetMR(3, (seL4_Word)ports_packed);
+
+    /* Synchronous · matches the ricci / DNS sentinel events.  Sentinel-ext
+     * replies length=0 once audited; we ignore the reply payload. */
+    seL4_Call(sentinel_ep,
+              seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
+}
