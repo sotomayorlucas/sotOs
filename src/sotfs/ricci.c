@@ -19,6 +19,15 @@
 #include <stdio.h>
 #include <stdint.h>
 
+/* sotFS-θ · sentinel notify hook · implemented in lucas/backends_sotfs.c
+ * (which has full seL4 includes).  Declared here as a weak symbol so
+ * sotos-sotfs compiles without autoconf/seL4 headers. */
+void sotfs_ricci_sentinel_notify(int rule_kind, int severity) __attribute__((weak));
+void sotfs_ricci_sentinel_notify(int rule_kind, int severity)
+{
+    (void)rule_kind; (void)severity; /* default no-op stub */
+}
+
 extern sotfs_graph_t *backends_sotfs_get_graph(void);  /* exposed by backends_sotfs */
 
 /* Degree of node n (count of edges where parent_id == n OR child_id == n). */
@@ -168,6 +177,8 @@ void sotfs_ricci_on_commit(const char *op_name)
             printf("[sotfs-θ] RANSOMWARE candidate · mean_κ dropped %d.%03d · op=%s\n",
                    delta_abs / 1000, delta_abs % 1000,
                    op_name);
+            /* Notify sentinel-ext via hook (implemented in lucas with seL4 IPC). */
+            sotfs_ricci_sentinel_notify(1, delta_abs);
         }
     }
 
@@ -179,6 +190,8 @@ void sotfs_ricci_on_commit(const char *op_name)
                min_edge_id,
                min_sign, min_abs / 1000, min_abs % 1000,
                op_name);
+        /* Notify sentinel-ext via hook (implemented in lucas with seL4 IPC). */
+        sotfs_ricci_sentinel_notify(2, min_abs);
     }
 
     g_last_mean_k   = mean_k;

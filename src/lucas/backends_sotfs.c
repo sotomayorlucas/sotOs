@@ -21,6 +21,7 @@
 #include <sotfs/wal.h>
 #include <sotfs/storage_virtio_blk.h>
 #include <lucas/vfs.h>
+#include <orch/proto.h>
 #include "sto_local.h"
 #include "state.h"
 #include <string.h>
@@ -680,4 +681,23 @@ vfs_mount_t lucas_sotfs_mount(void)
         .ops           = &sotfs_ops,
         .backend_state = (void *)1, /* non-NULL: "backend present" sentinel */
     };
+}
+
+/* ── sotFS-θ → sentinel-ext correlation ─────────────────────────────── */
+
+/* Strong override of the weak stub in ricci.c.
+ * Called when a RANSOMWARE (rule_kind=1) or LATERAL (rule_kind=2) rule fires.
+ * Sends SENTINEL_EV_CURVATURE to sentinel-ext for audit + correlation.
+ * This function lives here (not in ricci.c) so it can use seL4 IPC headers
+ * without polluting sotos-sotfs with autoconf/seL4 include requirements. */
+void sotfs_ricci_sentinel_notify(int rule_kind, int severity)
+{
+    extern seL4_CPtr orch_get_sentinel_ep(void);
+    seL4_CPtr ep = orch_get_sentinel_ep();
+    if (ep == 0) return;
+    seL4_SetMR(0, 0);                       /* pid · 0 = "system" (ricci has no per-pid context) */
+    seL4_SetMR(1, SENTINEL_EV_CURVATURE);
+    seL4_SetMR(2, (seL4_Word)rule_kind);
+    seL4_SetMR(3, (seL4_Word)severity);
+    seL4_Call(ep, seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
 }

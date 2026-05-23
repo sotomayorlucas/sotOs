@@ -53,20 +53,61 @@ int main(int argc, char *argv[]) {
         printf("[sentinel-ext] event pid=%d kind=%d arg=%lu\n",
                pid, kind, (unsigned long)arg);
 
-        /* sotNet-δ Phase 2 · NET_PRECOMMIT must reply with a decision
+        /* sotNet-δ Phase 3 · NET_PRECOMMIT must reply with a decision
          * BEFORE the caller can proceed.  Handle it first, then continue
          * to skip the default fire-and-forget reply below. */
         if (kind == SENTINEL_EV_NET_PRECOMMIT) {
             uint32_t dst_ip_be = (uint32_t)seL4_GetMR(2);
             uint32_t len       = (uint32_t)seL4_GetMR(3);
-            /* Default policy · ALLOW.  Future Phase 3 rule pack:
-               check (pid, dst_ip, byte_rate) against thresholds. */
-            int decision = 0;  /* 0 = COMMIT (default allow), 1 = ABORT */
-            printf("[sentinel-ext] net pre-commit · pid=%d dst=0x%x len=%u · decision=%s\n",
-                   pid, dst_ip_be, len, decision == 0 ? "COMMIT" : "ABORT");
+            /* Per-pid byte counter · cumulative per session. */
+            static uint32_t pid_bytes_out[16] = {0};
+            if (pid >= 0 && pid < 16) {
+                pid_bytes_out[pid] += len;
+            }
+
+            int decision = 0;  /* 0 = COMMIT (default), 1 = ABORT */
+            const char *reason = "allow";
+
+            /* Rule A · Local destination · 10.0.0.0/8 → always COMMIT (QEMU subnet). */
+            uint8_t first_octet = dst_ip_be & 0xFF;
+            if (first_octet == 10) {
+                decision = 0;
+                reason = "local-subnet-allow";
+            }
+            /* Rule B · Single-send rate-limit · >256 bytes to non-local → ABORT. */
+            else if (len > 256) {
+                decision = 1;
+                reason = "rate-limit-single-send";
+            }
+            /* Rule C · Cumulative · pid_bytes > 4 KiB to non-local → ABORT. */
+            else if (pid >= 0 && pid < 16 && pid_bytes_out[pid] > 4096) {
+                decision = 1;
+                reason = "rate-limit-cumulative";
+            }
+            /* Otherwise default COMMIT (small non-local sends OK for now). */
+
+            printf("[sentinel-ext] net pre-commit · pid=%d dst=0x%x len=%u · decision=%s (%s · cum=%u)\n",
+                   pid, dst_ip_be, len,
+                   decision == 0 ? "COMMIT" : "ABORT", reason,
+                   (pid >= 0 && pid < 16) ? pid_bytes_out[pid] : 0);
             /* Reply with decision in MR(0). */
             seL4_SetMR(0, (seL4_Word)decision);
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
+            continue;  /* skip default reply at end of loop */
+        }
+
+        /* sotFS-θ · CURVATURE event · audit-log rule firings from ricci.c. */
+        if (kind == SENTINEL_EV_CURVATURE) {
+            /* MR(2) = rule kind (1=RANSOMWARE, 2=LATERAL), MR(3) = severity */
+            uint32_t rule_kind = (uint32_t)seL4_GetMR(2);
+            uint32_t severity  = (uint32_t)seL4_GetMR(3);
+            const char *rule_name = (rule_kind == 1) ? "RANSOMWARE"
+                                  : (rule_kind == 2) ? "LATERAL"
+                                                      : "UNKNOWN";
+            printf("[sentinel-ext] curvature alert · pid=%d rule=%s severity=%u (auditing only)\n",
+                   pid, rule_name, severity);
+            /* Default reply · ricci hook doesn't await a decision. */
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             continue;  /* skip default reply at end of loop */
         }
 

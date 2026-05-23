@@ -43,6 +43,7 @@
 #define SENTINEL_EV_OPERATOR_PROMOTE 2
 #define SENTINEL_EV_PLEDGE_VIOLATION 3
 #define SENTINEL_EV_NET_PRECOMMIT    4  /* sotNet-δ Phase 2 · per-tx pre-commit hook */
+#define SENTINEL_EV_CURVATURE        5  /* sotFS-θ rule fires · curvature anomaly */
 
 typedef struct orch_promote_msg {
     int pid;     /* sotBox fake_pid */
