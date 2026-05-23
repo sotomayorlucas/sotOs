@@ -17,6 +17,7 @@
 #include <vspace/vspace.h>
 #include <vka/object.h>
 #include <stdio.h>
+#include <string.h>
 
 #define LUCAS_BRK_BASE  0x10000000UL    /* fixed location for heap */
 
@@ -78,16 +79,155 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
     return (int64_t)st->brk_top;
 }
 
-int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
-                       uint64_t prot, uint64_t flags, uint64_t fd, uint64_t offset) {
-    (void)offset;
+/* MAP_SHARED bit · not in lucas/linux_abi.h yet, defined locally to keep
+ * U5 within its allowed file scope. */
+#ifndef LX_MAP_SHARED
+#define LX_MAP_SHARED   0x01
+#endif
 
-    /* L1: only MAP_ANONYMOUS|MAP_PRIVATE. */
-    if (!(flags & LX_MAP_ANONYMOUS)) {
-        printf("[lucas] sys_mmap: non-anonymous (flags=0x%lx) not supported\n",
-               (unsigned long)flags);
+/* U5 · MS-M5 partial · file-backed mmap (MAP_PRIVATE only).
+ *
+ * Allocates frames in the client's vspace and seeds them with file content
+ * fetched via the VFS op_read of the open fd.  Read-only or copy-on-read
+ * for now · MAP_SHARED write-back is deferred.  The dynamic-linker text/data
+ * mappings the musl loader emits use MAP_PRIVATE, which is what this path
+ * targets.  Pattern mirrors elf_segments.c lucas_elf_reload_data: dup the
+ * frame cap into parent_vspace, memcpy through that window, unmap.  Returns
+ * the chosen vaddr on success, negative Linux errno on failure. */
+static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
+                                       uint64_t length, uint64_t prot,
+                                       uint64_t flags, int fd, uint64_t offset) {
+    /* δ-1 scope cap · larger file-backed mappings deferred to MS-M5 full. */
+    const size_t LUCAS_MMAP_FILE_MAX = 1 * 1024 * 1024;  /* 1 MiB */
+    if (length > LUCAS_MMAP_FILE_MAX) {
+        printf("[mmap] file-backed · len=%lu > 1 MiB cap · -ENOMEM (deferred)\n",
+               (unsigned long)length);
+        return -(int64_t)LX_ENOMEM;
+    }
+
+    if (fd < 0 || fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *fde = &st->fds[fd];
+    if (fde->kind != LUCAS_FD_VFS || fde->mount == NULL ||
+        fde->mount->ops == NULL || fde->mount->ops->read == NULL) {
+        printf("[mmap] file-backed · fd=%d not a VFS fd (kind=%d) · -ENOSYS\n",
+               fd, (int)fde->kind);
         return -(int64_t)LX_ENOSYS;
     }
+    /* MS-M5 partial: only MAP_PRIVATE.  MAP_SHARED needs write-back which is
+     * deferred (the musl dynamic linker uses MAP_PRIVATE for code+data). */
+    if (!(flags & LX_MAP_PRIVATE)) {
+        printf("[mmap] file-backed · MAP_SHARED write-back not supported · -ENOSYS\n");
+        return -(int64_t)LX_ENOSYS;
+    }
+
+    printf("[mmap] file-backed pid=%d fd=%d offset=%lu len=%lu prot=0x%lx flags=0x%lx\n",
+           st->fake_pid, fd, (unsigned long)offset, (unsigned long)length,
+           (unsigned long)prot, (unsigned long)flags);
+
+    size_t pages = (length + 4095) / 4096;
+
+    /* Pick vaddr · mirror the MAP_ANONYMOUS branch (without ASLR jitter for
+     * file-backed since the dynamic linker passes specific addrs). */
+    uintptr_t chosen_vaddr;
+    if ((flags & LX_MAP_FIXED) && addr != 0) {
+        chosen_vaddr = addr & ~4095UL;
+    } else if (addr != 0) {
+        /* Hint · honour it page-aligned (musl ld.so uses hint+MAP_FIXED later). */
+        chosen_vaddr = addr & ~4095UL;
+    } else {
+        if (st->mmap_high_water == 0) st->mmap_high_water = LUCAS_MMAP_BASE;
+        chosen_vaddr = st->mmap_high_water;
+        uintptr_t end = (chosen_vaddr + length + 0xFFFUL) & ~0xFFFUL;
+        st->mmap_high_water = end + 4096;  /* one-page guard gap */
+    }
+
+    /* Rights from prot.  Always grant read so we can seed file content into
+     * the frames via dup_and_map; client-side permissions still honour prot
+     * because the mapping installed into client_vspace uses these rights. */
+    seL4_CapRights_t rights = seL4_ReadWrite;
+    if ((prot & LX_PROT_WRITE) == 0) {
+        rights = seL4_CanRead;
+    }
+
+    /* Reserve + allocate frames at chosen_vaddr. */
+    reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
+                                                 (void *)chosen_vaddr,
+                                                 pages * 4096,
+                                                 rights, 1 /*cacheable*/);
+    if (res.res == NULL) {
+        printf("[mmap] file-backed · reserve_range_at failed at 0x%lx (pages=%zu)\n",
+               (unsigned long)chosen_vaddr, pages);
+        return -(int64_t)LX_ENOMEM;
+    }
+    int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
+                                         (void *)chosen_vaddr,
+                                         pages, 12, res);
+    if (err) {
+        printf("[mmap] file-backed · new_pages_at_vaddr failed (err=%d)\n", err);
+        vspace_free_reservation(&st->client_vspace_abs, res);
+        return -(int64_t)LX_ENOMEM;
+    }
+
+    /* Seed each frame with file content via the VFS op_read.  Use the
+     * dup_and_map window pattern (same as elf_segments.c reload_data). */
+    size_t total_filled = 0;
+    for (size_t i = 0; i < pages; ++i) {
+        uintptr_t pv = chosen_vaddr + i * 4096;
+        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+        if (!frame) {
+            printf("[mmap] file-backed · no frame at 0x%lx after alloc\n",
+                   (unsigned long)pv);
+            return -(int64_t)LX_ENOMEM;
+        }
+        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
+                                             frame, seL4_PageBits);
+        if (!local) {
+            printf("[mmap] file-backed · dup_and_map failed at 0x%lx\n",
+                   (unsigned long)pv);
+            return -(int64_t)LX_ENOMEM;
+        }
+
+        /* Compute the portion of the file mapped into this page.  Page i
+         * corresponds to file offset (offset + i*4096), capped at length. */
+        size_t want = 4096;
+        size_t page_start_in_map = i * 4096;
+        if (page_start_in_map + want > length) {
+            want = length - page_start_in_map;
+        }
+        /* Zero the page first · pages past EOF or trailing bytes are zero
+         * per POSIX mmap semantics. */
+        memset(local, 0, 4096);
+        if (want > 0) {
+            int64_t got = fde->mount->ops->read(fde->mount->backend_state,
+                                                fde->handle, local, want,
+                                                (int64_t)(offset + page_start_in_map));
+            if (got < 0) {
+                printf("[mmap] file-backed · op_read failed at off=%lu (rc=%ld)\n",
+                       (unsigned long)(offset + page_start_in_map), (long)got);
+                sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+                return (int64_t)got;
+            }
+            total_filled += (size_t)got;
+            /* Short read · remainder already zeroed by memset above. */
+        }
+        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+    }
+
+    printf("[mmap] file-backed ok · vaddr=0x%lx pages=%zu seeded=%zu bytes\n",
+           (unsigned long)chosen_vaddr, pages, total_filled);
+    return (int64_t)chosen_vaddr;
+}
+
+int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
+                       uint64_t prot, uint64_t flags, uint64_t fd, uint64_t offset) {
+    /* File-backed path · MS-M5 partial (U5). */
+    if (!(flags & LX_MAP_ANONYMOUS)) {
+        if (length == 0) return -(int64_t)LX_EINVAL;
+        return lucas_mmap_file_backed(st, addr, length, prot, flags,
+                                       (int)(int64_t)fd, offset);
+    }
+
+    (void)offset;
     if (!(flags & LX_MAP_PRIVATE)) {
         return -(int64_t)LX_EINVAL;
     }
