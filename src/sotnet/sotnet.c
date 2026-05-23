@@ -446,6 +446,12 @@ struct pending_recv {
 };
 static struct pending_recv g_recv_queue[SOTNET_RECV_QUEUE_SIZE];
 
+/* BG2 · wake hook implemented by LUCAS (src/lucas/handlers_net.c).  Called
+ * after a successful enqueue so any sotbox parked in WAITING_FOR_RECV with
+ * matching pid is unblocked synchronously.  Returns 1 if a waiter was woken,
+ * 0 otherwise (e.g. nobody is parked on this pid). */
+extern int lucas_recv_wake_waiter(uint32_t pid);
+
 int sotnet_recv_enqueue(uint32_t pid, const uint8_t src_ip[4],
                         uint16_t src_port, const uint8_t *body, size_t len)
 {
@@ -467,6 +473,10 @@ int sotnet_recv_enqueue(uint32_t pid, const uint8_t src_ip[4],
         printf("[sotnet-γ] queued recv · pid=%u src=%u.%u.%u.%u:%u body_len=%u\n",
                pid, src_ip[0], src_ip[1], src_ip[2], src_ip[3],
                port_host, (unsigned)len);
+        /* BG2 · wake any sotbox blocked in recvfrom on this pid · drains the
+         * queue entry we just added into the parked vspace + Sends to the
+         * saved reply cap.  No-op when no waiter matches. */
+        (void)lucas_recv_wake_waiter(pid);
         return 0;
     }
     printf("[sotnet-γ] queued recv · pid=%u DROPPED · queue full (16 slots)\n", pid);
