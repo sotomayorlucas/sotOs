@@ -25,6 +25,7 @@
  */
 
 #include <sotnet/sotnet.h>
+#include <sotnet/arp.h>
 #include <sto_local.h>
 #include <orch/proto.h>
 #include <sel4/sel4.h>
@@ -91,6 +92,8 @@ void sotnet_init(uint32_t our_ip_be)
 {
     g_our_ip = our_ip_be;
     virtio_net_get_mac(g_our_mac);
+    /* N5 · ARP cache · ensure clean LRU state on every boot. */
+    arp_cache_init();
     /* Print IP in host order for readability: 10.0.2.15 stored as 0x0F02000A.
      * Each byte pair in little-endian 32-bit: byte 0 = LSB = 0x0A = 10, etc. */
     uint8_t *ip = (uint8_t *)&our_ip_be;
@@ -110,6 +113,20 @@ void sotnet_init(uint32_t our_ip_be)
 static void handle_arp(const uint8_t *frame, size_t len)
 {
     if (len < 14 + 28) return;
+
+    /* N5 · ARP cache learn hook · feed sender (SHA/SPA) into arp_cache
+     * BEFORE the inline reply logic.  Per ARP framing:
+     *   - sender MAC (SHA) starts at offset 14 (eth_hdr) + 8 (htype 2 +
+     *     ptype 2 + hlen 1 + plen 1 + oper 2).
+     *   - sender IP  (SPA) starts at offset 14 + 14 (i.e. SHA + 6).
+     * Learn for both request and reply frames so we capture the gateway
+     * MAC even when QEMU only sends us replies. */
+    {
+        const uint8_t *sender_mac = frame + 14 + 8;
+        uint32_t sender_ip_be;
+        memcpy(&sender_ip_be, frame + 14 + 14, 4);
+        arp_cache_learn(sender_ip_be, sender_mac);
+    }
 
     const struct eth_hdr *eth = (const struct eth_hdr *)frame;
     const struct arp_pkt *arp = (const struct arp_pkt *)(frame + 14);
