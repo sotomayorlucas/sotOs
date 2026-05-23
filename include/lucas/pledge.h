@@ -8,15 +8,20 @@
 #define PLEDGE_WPATH   (1ULL << 2)   /* open(O_WRONLY|O_RDWR), unlink, mkdir, rmdir */
 #define PLEDGE_INET    (1ULL << 3)   /* socket(AF_INET), connect, bind, sendto */
 #define PLEDGE_UNIX    (1ULL << 4)   /* socket(AF_UNIX) */
-#define PLEDGE_PROC    (1ULL << 5)   /* fork, execve, wait4 */
-#define PLEDGE_SETID   (1ULL << 6)   /* setuid/setgid */
+#define PLEDGE_PROC    (1ULL << 5)   /* fork, wait4, kill (NO execve · see EXEC) */
+/* OBSD-δ-3 · PLEDGE_EXEC now a distinct bit (was alias of PROC in δ-1). Spec §3
+ * "daemons can fork but not exec" requires this separation. */
+#define PLEDGE_EXEC    (1ULL << 6)   /* execve only · separate from PROC per spec §3 */
 #define PLEDGE_FATTR   (1ULL << 7)   /* chmod, chown, fchmod, fchown */
 #define PLEDGE_VMINFO  (1ULL << 8)   /* mmap, mprotect, munmap */
 /* OBSD-δ-1 · bits 9..11 from docs/obsd-delta-pledge-templates.md §3. */
 #define PLEDGE_TTY     (1ULL << 9)   /* ioctl(TIOCGWINSZ/TCSETS), pty pair ops */
 #define PLEDGE_LUCAS   (1ULL << 10)  /* LUCAS-private syscalls (sotinfo, tier query, pledge) */
 #define PLEDGE_SOTFS   (1ULL << 11)  /* sotFS-θ curvature/plant/ghost-mount ops */
-#define PLEDGE_EXEC    PLEDGE_PROC   /* alias · spec §3 splits PROC/EXEC; for δ-1 they share a bit */
+/* OBSD-δ-3 · SETID moved off bit 6 (which is now EXEC). Lives above the spec
+ * class range; not listed in spec §3 table, so this bit position is an
+ * implementation extension and can occupy any free slot. */
+#define PLEDGE_SETID   (1ULL << 12)  /* setuid/setgid */
 #define PLEDGE_ALL     0xFFFFFFFFFFFFFFFFULL  /* unrestricted · default for all sotBoxes */
 
 /* Common templates · legacy (kept for backward compat). */
@@ -29,11 +34,17 @@
  * Operators reference these by symbol; the parser also accepts the
  * promise-string components individually. */
 #define PLEDGE_T_TRUSTED_ROOT    PLEDGE_ALL
-#define PLEDGE_T_SHELL           (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_PROC | PLEDGE_TTY)
+/* OBSD-δ-3 · T_SHELL gets explicit EXEC bit (spec §4 row 2: STDIO | RPATH |
+ * WPATH | PROC | EXEC | TTY). Previously the EXEC bit was implicitly granted
+ * via the PROC alias; now it must be OR'd in. */
+#define PLEDGE_T_SHELL           (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_PROC | PLEDGE_EXEC | PLEDGE_TTY)
 #define PLEDGE_T_DAEMON_NETWORK  (PLEDGE_STDIO | PLEDGE_INET  | PLEDGE_RPATH)
 #define PLEDGE_T_HONEY_TARGET    (PLEDGE_STDIO | PLEDGE_RPATH)
 #define PLEDGE_T_PYTHON_SANDBOX  (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_VMINFO)
 #define PLEDGE_T_COMPUTE_ONLY    (PLEDGE_STDIO | PLEDGE_RPATH)
+/* OBSD-δ-3 · T_PIPELINE_STAGE keeps PROC but does NOT add EXEC · spec §4
+ * "may fork siblings but may not exec foreign code". The δ-1 alias made this
+ * accidentally permit exec; now correctly enforced. */
 #define PLEDGE_T_PIPELINE_STAGE  (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_PROC | PLEDGE_VMINFO)
 #define PLEDGE_T_NET_CLIENT      (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_INET | PLEDGE_VMINFO)
 

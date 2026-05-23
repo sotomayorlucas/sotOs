@@ -96,15 +96,22 @@ uint64_t pledge_category(uint64_t sysno) {
         case LX_SYS_getsockopt:
             return PLEDGE_INET;
 
-        /* PROC */
+        /* PROC · fork/clone/wait/signal family (NO execve · see EXEC below).
+         * OBSD-δ-3 follow-up: PROC and EXEC are now distinct bits per spec §3
+         * ("daemons can fork but not exec"). Previously LX_SYS_execve lived in
+         * this case because PLEDGE_EXEC was a #define alias of PLEDGE_PROC. */
         case LX_SYS_fork:
         case LX_SYS_clone:
-        case LX_SYS_execve:
         case LX_SYS_wait4:
         case LX_SYS_kill:
         case LX_SYS_tkill:
         case LX_SYS_tgkill:
             return PLEDGE_PROC;
+
+        /* EXEC · program replacement only (spec §3 bit 6). Split from PROC so
+         * a daemon template can grant fork without granting exec. */
+        case LX_SYS_execve:
+            return PLEDGE_EXEC;
 
         /* VMINFO */
         case LX_SYS_mmap:
@@ -182,7 +189,7 @@ static const struct pledge_name_entry pledge_class_table[] = {
     { "inet",    PLEDGE_INET   },
     { "unix",    PLEDGE_UNIX   },
     { "proc",    PLEDGE_PROC   },
-    { "exec",    PLEDGE_EXEC   },   /* alias of PROC in δ-1 */
+    { "exec",    PLEDGE_EXEC   },   /* OBSD-δ-3: distinct bit from PROC */
     { "setid",   PLEDGE_SETID  },
     { "fattr",   PLEDGE_FATTR  },
     { "vminfo",  PLEDGE_VMINFO },
