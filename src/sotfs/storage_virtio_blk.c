@@ -583,7 +583,7 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
 #include <sotfs/wal.h>   /* sotfs_storage_t, sotfs_storage_ops_t */
 
 #define VBLK_SECTOR_SIZE 512u
-#define VBLK_CAPACITY    (4u * 1024u * 1024u)   /* 4 MiB image */
+#define VBLK_CAPACITY    (32u * 1024u * 1024u)  /* L11-γ · 32 MiB image (stdlib + WAL) */
 
 static uint8_t g_sector_buf[VBLK_SECTOR_SIZE];   /* scratch for RMW */
 

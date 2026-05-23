@@ -27,8 +27,8 @@ set(SOTFS_IMG_PATH "${CMAKE_BINARY_DIR}/images/sotfs.img")
 add_custom_command(
     OUTPUT "${SOTFS_IMG_PATH}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
-    COMMAND truncate -s 4M "${SOTFS_IMG_PATH}"
-    COMMENT "Generating sotfs.img · 4 MiB zero-filled for virtio-blk backing"
+    COMMAND truncate -s 32M "${SOTFS_IMG_PATH}"
+    COMMENT "Generating sotfs.img · 32 MiB layout · [0..28M)=stdlib region, [28M..32M)=WAL"
     VERBATIM
 )
 add_custom_target(sotfs-img ALL DEPENDS "${SOTFS_IMG_PATH}")
