@@ -219,18 +219,89 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
 }
 
 /* ------------------------------------------------------------------ */
-/* recvfrom() · return 0 (EOF / peer closed).                         */
+/* recvfrom() · sotNet-δ-1 · consume sotnet_recv_dequeue (phantom RX). */
+/* Linux signature:                                                    */
+/*   ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,    */
+/*                   struct sockaddr *src_addr, socklen_t *addrlen);   */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_recvfrom(lucas_state_t *st,
-                            uint64_t fd, uint64_t _1, uint64_t len,
-                            uint64_t _3, uint64_t _4, uint64_t _5)
+                            uint64_t fd, uint64_t buf_vaddr, uint64_t buf_size,
+                            uint64_t flags, uint64_t addr_vaddr,
+                            uint64_t addrlen_vaddr)
 {
-    (void)_1; (void)len; (void)_3; (void)_4; (void)_5;
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
-    printf("[sotnet-α] pid=%d recvfrom(fd=%lu, len=%lu) → 0 (EOF · Phase α stub)\n",
-           st->fake_pid, (unsigned long)fd, (unsigned long)len);
-    return 0;
+
+    /* MSG_DONTWAIT = 0x40 on Linux x86_64. */
+    const uint64_t MSG_DONTWAIT = 0x40;
+    int nonblock = (flags & MSG_DONTWAIT) ? 1 : 0;
+
+    /* Bounded kernel scratch buffer · 512B is enough for phantom-tier
+     * synthetic UDP replies (SOTNET_RECV_BODY_MAX = 256 currently). */
+    uint8_t kbuf[512];
+    size_t cap = (size_t)buf_size;
+    if (cap > sizeof(kbuf)) cap = sizeof(kbuf);
+
+    uint8_t  src_ip[4]   = { 0, 0, 0, 0 };
+    uint16_t src_port_be = 0;
+
+    int got = sotnet_recv_dequeue(st->fake_pid, kbuf, cap, src_ip, &src_port_be);
+    if (got < 0) {
+        /* No pending recv for this pid.
+         * TODO(δ-2): for blocking sockets, park sotbox in
+         * SOTBOX_STATE_WAITING_FOR_RECV instead of returning -EAGAIN. */
+        (void)nonblock;
+        printf("[sotnet-δ] pid=%d recvfrom(fd=%lu) · no pending · -EAGAIN\n",
+               st->fake_pid, (unsigned long)fd);
+        return -(int64_t)11;  /* EAGAIN */
+    }
+
+    /* Body length actually delivered is min(orig_len, cap).  dequeue
+     * returns the original body length, so clamp to cap for copy-out. */
+    size_t out_len = (size_t)got;
+    if (out_len > cap) out_len = cap;
+
+    if (out_len && buf_vaddr) {
+        if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr,
+                                  kbuf, out_len) != 0)
+            return -(int64_t)LX_EFAULT;
+    }
+
+    /* Fill src sockaddr_in if caller asked for it. */
+    if (addr_vaddr && addrlen_vaddr) {
+        struct {
+            uint16_t family;
+            uint16_t port_be;
+            uint32_t addr_be;
+            uint8_t  pad[8];
+        } __attribute__((packed)) sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.family  = 2;  /* AF_INET */
+        sa.port_be = src_port_be;
+        sa.addr_be = ((uint32_t)src_ip[0]      ) |
+                     ((uint32_t)src_ip[1] <<  8) |
+                     ((uint32_t)src_ip[2] << 16) |
+                     ((uint32_t)src_ip[3] << 24);
+
+        /* Read caller-provided buffer capacity; clamp our write. */
+        uint32_t user_alen = sizeof(sa);
+        (void)lucas_copy_from_client(st, (uintptr_t)addrlen_vaddr,
+                                     &user_alen, sizeof(user_alen));
+        uint32_t write_len = user_alen < sizeof(sa) ? user_alen : sizeof(sa);
+        if (write_len && lucas_copy_to_client(st, (uintptr_t)addr_vaddr,
+                                              &sa, write_len) != 0)
+            return -(int64_t)LX_EFAULT;
+        uint32_t actual = sizeof(sa);
+        (void)lucas_copy_to_client(st, (uintptr_t)addrlen_vaddr,
+                                   &actual, sizeof(actual));
+    }
+
+    uint16_t port_host = (uint16_t)(((src_port_be & 0xFF) << 8) |
+                                    ((src_port_be >> 8) & 0xFF));
+    printf("[recvfrom] pid=%d delivered %zu bytes from %u.%u.%u.%u:%u\n",
+           st->fake_pid, out_len,
+           src_ip[0], src_ip[1], src_ip[2], src_ip[3], port_host);
+    return (int64_t)out_len;
 }
 
 /* ------------------------------------------------------------------ */
