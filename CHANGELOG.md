@@ -206,7 +206,7 @@ which tier it's in, but the sotShell operator can.
 - **sotFS-θ** · trigger demo + Forman-Ricci rule pack (see v0.4
   cluster).
 - **sotFS-ι** · deception-functor type + 3 instances; swap tier-int
-  reads to functor predicates (`effdd8b6`, `d866d5c`).
+  reads to functor predicates (`effcc8f`, `d866d5c`).
 
 ### Added — OpenBSD lineage (obsd-α through γ)
 

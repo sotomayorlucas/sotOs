@@ -213,7 +213,7 @@ const char *pledge_class_name(pledge_mask_t single_bit) {
  * parses it into a bitmask, and ANDs it into st->pledge with monotonic
  * narrowing semantics:
  *
- *   - First call (current mask == PLEDGE_ALL or 0): set the new mask
+ *   - First call (current mask == PLEDGE_ALL): set the new mask
  *     directly (subject to being non-empty after parse).
  *   - Subsequent calls: new mask must be a SUBSET of the current mask.
  *     If it tries to add a bit that is not currently set, return -EPERM
@@ -248,10 +248,12 @@ int64_t lucas_sys_pledge(lucas_state_t *st,
     }
 
     pledge_mask_t current = (pledge_mask_t)st->pledge;
-    /* First-call detection: an uninitialised slot (0) or the default
-     * unrestricted mask (PLEDGE_ALL) both count as "narrowable to any
-     * subset". */
-    int is_first_call = (current == 0 || current == PLEDGE_ALL);
+    /* First-call detection: spawn always initialises st->pledge to
+     * PLEDGE_ALL, so PLEDGE_ALL is the sole valid first-call sentinel.
+     * The prior `current == 0` arm was a latent widening trap (no code
+     * path produces a zero mask) and has been removed (maintainer M1
+     * required follow-up #3). */
+    int is_first_call = (current == PLEDGE_ALL);
 
     if (!is_first_call) {
         /* Monotonic: every requested bit must already be set. */

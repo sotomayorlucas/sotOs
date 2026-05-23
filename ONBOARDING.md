@@ -48,7 +48,7 @@ cd sotOs
 just bootstrap          # installs deps · clones 6 seL4 repos into external/ (~5 GB)
 just configure          # CMake (idempotent · uses settings.cmake)
 just build              # ninja-builds kernel + orch + sotShell + busybox + tests
-just run                # boots in QEMU · serial stdio shows the L1-L8 demo
+just run                # boots in QEMU · serial stdio shows the L1-L10 demo
 ```
 
 The first `just build` takes 5-10 minutes on a modern laptop.
@@ -106,7 +106,7 @@ under `src/` and is exposed to the seL4 cmake-tool via the
 | `src/orch/` | Lucas Orchestrator · the central LUCAS+STAR dispatcher. Owns the `sotbox_table`, runs the shared fault loop, dispatches by badge, handles fork/execve/wait4/pipe/dup2, owns the STAR tier promotion. | `main.c`, `fault_loop.c`, `sotbox_table.c`, `bootstrap.c`, `fork.c`, `execve.c`, `pipe.c`, `spawn.c`, `spawn_native.c`, `backends_sotnet.c` |
 | `src/lucas/` | LUCAS library (linked into orch) · Linux ABI translator. Implements the syscall handlers, the VFS, the ELF loader, the /proc backend, the PTY backend, the sentinel rule engine, the obsd-vendored primitives, pledge() templates, sotFS-integrated VFS, sotnet-integrated socket handlers, Python ABI surface. | `dispatch.c`, `handlers_{fs,proc,mem,sched,net,python}.c`, `vfs.c`, `backends_{static,proc,pty,sotfs}.c`, `functor.c`, `sentinel.c`, `pledge.c`, `sto_local.c` |
 | `src/sotshell/` | Operator-side native binary · 18+ commands (sotinfo, list, ls, cat, mkdir, rm, tail, grep, plant, ghost, phantom, promote, kill, sotnet, dns, interactive, …). Queries orch via IPC, drives tier promotion, prints audit trails. |
-| `src/sotnet/` | sotNet stack · UDP routing through sotnet, ghost sendto (Tier 1 silent drop), phantom redirect (Tier 2), STO-backed transactional sendto (δ Phase 1+2), DNS deception (ε Phase 1+2). |
+| `src/sotnet/` | sotNet stack · UDP routing through sotnet, ghost sendto (Tier 1 silent drop), phantom redirect (Tier 2), STO-backed transactional sendto (δ Phase 1+2), DNS deception (ε Phase 1+2). (compiled into the orch process, not a standalone binary) |
 | `src/net-phantom/` | sotOs-net-phantom · sibling process spawned by root. Receives redirected Tier-2 traffic, dispatches by persona, returns shaped HTTP/DNS responses. Single-threaded server (γ Phase 3-A through D). |
 | `src/sotfs/` | sotFS · graph-rewriting filesystem on DPO foundations · α (graph + rewrites), β (STO transactions), γ (WAL + virtio-blk), ε (Mirror Phantom), ζ (honey planting), η (Ollivier-Ricci curvature), θ (Forman-Ricci rule pack), ι (deception functor). |
 | `src/sentinel/` | sotOs-sentinel · sibling process spawned by root (Path D · ADR-007). Forman-Ricci curvature anomaly detection, tier-promotion driver, pledge audit trail, DNS honey-hit event consumer. |
