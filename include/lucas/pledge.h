@@ -12,17 +12,49 @@
 #define PLEDGE_SETID   (1ULL << 6)   /* setuid/setgid */
 #define PLEDGE_FATTR   (1ULL << 7)   /* chmod, chown, fchmod, fchown */
 #define PLEDGE_VMINFO  (1ULL << 8)   /* mmap, mprotect, munmap */
+/* OBSD-δ-1 · bits 9..11 from docs/obsd-delta-pledge-templates.md §3. */
+#define PLEDGE_TTY     (1ULL << 9)   /* ioctl(TIOCGWINSZ/TCSETS), pty pair ops */
+#define PLEDGE_LUCAS   (1ULL << 10)  /* LUCAS-private syscalls (sotinfo, tier query, pledge) */
+#define PLEDGE_SOTFS   (1ULL << 11)  /* sotFS-θ curvature/plant/ghost-mount ops */
+#define PLEDGE_EXEC    PLEDGE_PROC   /* alias · spec §3 splits PROC/EXEC; for δ-1 they share a bit */
 #define PLEDGE_ALL     0xFFFFFFFFFFFFFFFFULL  /* unrestricted · default for all sotBoxes */
 
-/* Common templates */
+/* Common templates · legacy (kept for backward compat). */
 #define PLEDGE_TEMPLATE_COMPUTE_ONLY   (PLEDGE_STDIO | PLEDGE_RPATH)
 #define PLEDGE_TEMPLATE_FILE_RW        (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_FATTR)
 #define PLEDGE_TEMPLATE_PIPELINE       (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_PROC | PLEDGE_VMINFO)
 #define PLEDGE_TEMPLATE_NETCLIENT      (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_INET)
 
+/* OBSD-δ-1 · named templates from spec §4 (Template profiles).
+ * Operators reference these by symbol; the parser also accepts the
+ * promise-string components individually. */
+#define PLEDGE_T_TRUSTED_ROOT    PLEDGE_ALL
+#define PLEDGE_T_SHELL           (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_PROC | PLEDGE_TTY)
+#define PLEDGE_T_DAEMON_NETWORK  (PLEDGE_STDIO | PLEDGE_INET  | PLEDGE_RPATH)
+#define PLEDGE_T_HONEY_TARGET    (PLEDGE_STDIO | PLEDGE_RPATH)
+#define PLEDGE_T_PYTHON_SANDBOX  (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_VMINFO)
+#define PLEDGE_T_COMPUTE_ONLY    (PLEDGE_STDIO | PLEDGE_RPATH)
+#define PLEDGE_T_PIPELINE_STAGE  (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_PROC | PLEDGE_VMINFO)
+#define PLEDGE_T_NET_CLIENT      (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_INET | PLEDGE_VMINFO)
+
+typedef uint64_t pledge_mask_t;
+
 /* Return the pledge category bitmask for the given Linux syscall number.
  * Returns 0 if the syscall is uncategorised (treated as always allowed
  * to avoid false positives during Phase 1 rollout). */
 uint64_t pledge_category(uint64_t sysno);
+
+/* OBSD-δ-1 · parse an OpenBSD-style promise string (e.g. "stdio rpath inet"
+ * or "stdio,rpath,inet") into a pledge mask. Whitespace, commas, and
+ * separating tabs are all accepted as delimiters. Unknown tokens are
+ * ignored (forward-compat with future class additions). Returns 0 on an
+ * empty input. */
+pledge_mask_t pledge_parse(const char *promise_str);
+
+/* OBSD-δ-1 · return the canonical lower-case class name for a single
+ * pledge bit (e.g. PLEDGE_STDIO → "stdio"). Returns "?" if the bit is
+ * unknown or not a single-bit mask. The returned pointer is static and
+ * does not need to be freed. */
+const char *pledge_class_name(pledge_mask_t single_bit);
 
 #endif /* LUCAS_PLEDGE_H */

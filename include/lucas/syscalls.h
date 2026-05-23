@@ -142,4 +142,13 @@
 #define LX_SYS_sched_getaffinity  204  /* sched_getaffinity · os.cpu_count() · single-CPU mask */
 #define LX_SYS_readlinkat         267  /* readlinkat · /proc/self/exe probe · synthetic resolve */
 
+/* OBSD-δ-1 · LUCAS-private syscall numbers, allocated above the Linux ABI
+ * range to avoid collisions with arch/x86/entry/syscalls/syscall_64.tbl.
+ * The dispatcher owns this namespace · userland calls into LUCAS via the
+ * fault-loop, so we are free to pick numbers that Linux does not. The
+ * memo originally suggested OpenBSD's 108/109, but those collide with
+ * Linux getegid/setpgid (both defined in this header), so we land
+ * pledge() at a high private slot instead. */
+#define LX_SYS_pledge             1000 /* pledge · narrows the calling sotBox's mask */
+
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

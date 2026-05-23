@@ -116,6 +116,8 @@ int64_t lucas_sys_getsockopt      (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_gettid             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_readlinkat         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_sched_getaffinity  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* OBSD-δ-1 · pledge syscall (defined in pledge.c) */
+int64_t lucas_sys_pledge             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -288,6 +290,8 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_gettid:               return lucas_sys_gettid;
         case LX_SYS_readlinkat:           return lucas_sys_readlinkat;
         case LX_SYS_sched_getaffinity:    return lucas_sys_sched_getaffinity;
+        /* OBSD-δ-1 · sotBox-self pledge narrowing. */
+        case LX_SYS_pledge:               return lucas_sys_pledge;
         default:                  return sys_enosys;
     }
 }
