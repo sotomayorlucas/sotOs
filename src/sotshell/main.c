@@ -103,6 +103,8 @@ static int cmd_mkdir(seL4_CPtr orch_ep, const char *path);
 static int cmd_rm(seL4_CPtr orch_ep, const char *path);
 static int cmd_tail(seL4_CPtr orch_ep, const char *path);
 static int cmd_grep(seL4_CPtr orch_ep, const char *pattern, const char *path);
+static int cmd_dns_list(seL4_CPtr orch_ep);
+static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_str);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -526,6 +528,64 @@ static int cmd_grep(seL4_CPtr orch_ep, const char *pattern, const char *path)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_dns_list · sotNet-ζ · list all honey domain entries            */
+/* ------------------------------------------------------------------ */
+static int cmd_dns_list(seL4_CPtr orch_ep)
+{
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_DNS_LIST, 0, 0, 0);
+    info = seL4_Call(orch_ep, info);
+    orch_dns_list_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t len    = seL4_MessageInfo_get_length(info);
+    size_t nwords = sizeof(reply) / sizeof(seL4_Word);
+    if (len > nwords) len = nwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < len; ++i) dst[i] = seL4_GetMR(i);
+
+    printf("sotos> dns list · %u honey domains\n", reply.entry_count);
+    for (uint32_t i = 0; i < reply.entry_count && i < ORCH_DNS_MAX_ENTRIES; ++i) {
+        const dns_list_entry_t *e = &reply.entries[i];
+        printf("  %-40s → %u.%u.%u.%u\n", e->domain,
+               e->ip_be & 0xFF, (e->ip_be >> 8) & 0xFF,
+               (e->ip_be >> 16) & 0xFF, (e->ip_be >> 24) & 0xFF);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_dns_plant · sotNet-ζ · operator plants a new honey domain      */
+/* ------------------------------------------------------------------ */
+static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_str)
+{
+    uint32_t a, b, c, d;
+    if (sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
+        printf("[sotshell] dns plant · bad IP format · expected A.B.C.D\n");
+        return -1;
+    }
+    uint32_t ip_be = a | (b << 8) | (c << 16) | (d << 24);
+
+    /* Pack domain into 8 MRs (64 chars · 8 bytes each). */
+    char buf[64];
+    memset(buf, 0, sizeof(buf));
+    strncpy(buf, domain, sizeof(buf) - 1);
+    for (size_t i = 0; i < 8; ++i) {
+        seL4_Word w = 0;
+        memcpy(&w, buf + i * 8, 8);
+        seL4_SetMR(i, w);
+    }
+    seL4_SetMR(8, (seL4_Word)ip_be);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_DNS_PLANT, 0, 0, 9);
+    info = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(info);
+    if (rc == 0) {
+        printf("[sotshell] dns plant · %s → %u.%u.%u.%u OK\n", domain, a, b, c, d);
+    } else {
+        printf("[sotshell] dns plant · failed rc=%lu (table full?)\n", (unsigned long)rc);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_quit · send ORCH_OP_SHUTDOWN as the quit signal                */
 /* ------------------------------------------------------------------ */
 static int cmd_quit(seL4_CPtr orch_ep)
@@ -578,7 +638,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, quit\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -656,6 +716,31 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         const char *gpath = sp + 1;
         return cmd_grep(orch_ep, pat_buf, gpath);
     }
+    if (strcmp(cmd, "dns") == 0) {
+        /* `dns list` or `dns plant <domain> <ip>` */
+        const char *args = (line[i] == ' ') ? line + i + 1 : "";
+        while (*args == ' ') args++;
+        if (strncmp(args, "list", 4) == 0 && (args[4] == '\0' || args[4] == ' ')) {
+            return cmd_dns_list(orch_ep);
+        }
+        if (strncmp(args, "plant ", 6) == 0) {
+            const char *domain = args + 6;
+            const char *space = strchr(domain, ' ');
+            if (!space) {
+                printf("usage: dns plant <domain> <ip>\n");
+                return -1;
+            }
+            char domain_buf[64];
+            size_t dlen = (size_t)(space - domain);
+            if (dlen >= sizeof(domain_buf)) dlen = sizeof(domain_buf) - 1;
+            memcpy(domain_buf, domain, dlen);
+            domain_buf[dlen] = '\0';
+            const char *ip_str = space + 1;
+            return cmd_dns_plant(orch_ep, domain_buf, ip_str);
+        }
+        printf("usage: dns list  |  dns plant <domain> <ip>\n");
+        return -1;
+    }
     printf("[sotshell] unknown command: '%s'\n", cmd);
     return 1;
 }
@@ -699,6 +784,9 @@ int main(int argc, char *argv[]) {
         "rm /tmp/temp-file",                /* C1-A · remove file */
         "tail /tmp/honey-readme.txt",       /* C1-A · last 5 lines */
         "grep aws_access /tmp/honey-aws-creds", /* C1-A · filter matching lines */
+        "dns list",                             /* sotNet-ζ · show seeded honey domains */
+        "dns plant operator-c2.example. 192.168.99.7", /* sotNet-ζ · operator plants entry */
+        "dns list",                             /* sotNet-ζ · show 5 entries after plant */
         "quit",
     };
 
@@ -715,7 +803,8 @@ int main(int argc, char *argv[]) {
             strncmp(dcmd, "tail",    4) != 0 &&
             strncmp(dcmd, "grep",    4) != 0 &&
             strncmp(dcmd, "plant",   5) != 0 &&
-            strncmp(dcmd, "cat",     3) != 0) {
+            strncmp(dcmd, "cat",     3) != 0 &&
+            strncmp(dcmd, "dns",     3) != 0) {
             printf("sotos> %s\n", dcmd);
         }
         int ret = run_command(orch_ep, dcmd);

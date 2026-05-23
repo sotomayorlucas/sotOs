@@ -187,4 +187,20 @@ typedef struct orch_sotfs_plant_req {
     char content[ORCH_SOTFS_PLANT_CONTENT_MAX];
 } orch_sotfs_plant_req_t;
 
+/* sotNet-ζ · DNS deception operator interface.
+ * ORCH_OP_DNS_LIST  · list all honey domain entries.
+ * ORCH_OP_DNS_PLANT · operator plants a new honey domain at runtime.
+ */
+#define ORCH_OP_DNS_LIST  16
+#define ORCH_OP_DNS_PLANT 17
+
+#include <sotnet/dns.h>
+
+#define ORCH_DNS_MAX_ENTRIES 8
+typedef struct orch_dns_list_reply {
+    uint32_t entry_count;
+    uint32_t pad0;
+    dns_list_entry_t entries[ORCH_DNS_MAX_ENTRIES];
+} orch_dns_list_reply_t;
+
 #endif

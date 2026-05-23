@@ -596,6 +596,30 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(rr != 0 ? 1 : 0, 0, 0, 1));
                             printf("[orch] sotShell SOTFS_RM path=%s rc=%d\n",
                                    req.path, rr);
+                        } else if (shell_op == ORCH_OP_DNS_LIST) {
+                            extern int dns_list(dns_list_entry_t *, int);
+                            orch_dns_list_reply_t dns_reply;
+                            memset(&dns_reply, 0, sizeof(dns_reply));
+                            dns_reply.entry_count = (uint32_t)dns_list(dns_reply.entries, ORCH_DNS_MAX_ENTRIES);
+                            size_t nwords_d = sizeof(dns_reply) / sizeof(seL4_Word);
+                            seL4_Word *src_d = (seL4_Word *)&dns_reply;
+                            for (size_t i = 0; i < nwords_d; ++i) seL4_SetMR(i, src_d[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_d));
+                            printf("[orch] sotShell DNS_LIST served (%u entries)\n",
+                                   dns_reply.entry_count);
+                        } else if (shell_op == ORCH_OP_DNS_PLANT) {
+                            char domain[64];
+                            memset(domain, 0, sizeof(domain));
+                            for (size_t i = 0; i < 8; ++i) {
+                                seL4_Word w = seL4_GetMR(i);
+                                memcpy(domain + i * 8, &w, 8);
+                            }
+                            domain[63] = '\0';
+                            uint32_t ip_be = (uint32_t)seL4_GetMR(8);
+                            extern int dns_plant(const char *, uint32_t);
+                            int drc = dns_plant(domain, ip_be);
+                            seL4_Reply(seL4_MessageInfo_new(drc == 0 ? 0 : 1, 0, 0, 0));
+                            printf("[orch] sotShell DNS_PLANT domain=%s rc=%d\n", domain, drc);
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");

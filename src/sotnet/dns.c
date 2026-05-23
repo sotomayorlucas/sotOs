@@ -59,6 +59,21 @@ int dns_lookup(const char *domain, uint32_t *out_ip_be) {
     return -1;  /* not a honey domain · let real DNS handle */
 }
 
+int dns_list(dns_list_entry_t *out, int max) {
+    dns_seed_honey();
+    int n = 0;
+    for (int i = 0; i < DNS_MAX_HONEY_ENTRIES && n < max; ++i) {
+        if (g_honey[i].in_use) {
+            strncpy(out[n].domain, g_honey[i].domain, sizeof(out[n].domain) - 1);
+            out[n].domain[sizeof(out[n].domain) - 1] = '\0';
+            out[n].ip_be = g_honey[i].answer_ip_be;
+            out[n].pad0  = 0;
+            n++;
+        }
+    }
+    return n;
+}
+
 int dns_plant(const char *domain, uint32_t ip_be) {
     dns_seed_honey();
     for (int i = 0; i < DNS_MAX_HONEY_ENTRIES; ++i) {
