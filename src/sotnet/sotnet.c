@@ -320,6 +320,21 @@ int sotnet_get_flows(sotnet_flow_entry_t *out, int max)
 }
 
 /* -------------------------------------------------------------------------
+ * sotNet-γ Phase 1 · Ghost Connection drop counters.
+ * -------------------------------------------------------------------------*/
+static uint32_t g_ghost_drops_total = 0;
+static uint32_t g_ghost_bytes_total = 0;
+
+void sotnet_record_ghost_drop(uint32_t pid, uint32_t len) {
+    (void)pid;
+    g_ghost_drops_total++;
+    g_ghost_bytes_total += len;
+}
+
+uint32_t sotnet_get_ghost_drops(void) { return g_ghost_drops_total; }
+uint32_t sotnet_get_ghost_bytes(void) { return g_ghost_bytes_total; }
+
+/* -------------------------------------------------------------------------
  * sotnet_poll: drain one RX frame and dispatch it.
  * -------------------------------------------------------------------------*/
 int sotnet_poll(void)

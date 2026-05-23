@@ -135,4 +135,27 @@ void sotnet_record_send(uint32_t pid, uint32_t dst_ip, uint16_t dst_port,
  */
 int sotnet_get_flows(sotnet_flow_entry_t *out, int max);
 
+/* -------------------------------------------------------------------------
+ * sotNet-γ Phase 1 · Ghost Connection drop counters.
+ * -------------------------------------------------------------------------*/
+
+/*
+ * sotnet_record_ghost_drop: called from lucas_sys_sendto when st->functor->
+ * is_ghost is true.  Increments the global drop + byte counters.
+ * pid is recorded for future per-flow tracking (Phase 2).
+ */
+void sotnet_record_ghost_drop(uint32_t pid, uint32_t len);
+
+/*
+ * sotnet_get_ghost_drops: return total number of ghost-dropped sendto calls
+ * since boot.
+ */
+uint32_t sotnet_get_ghost_drops(void);
+
+/*
+ * sotnet_get_ghost_bytes: return total bytes silently dropped by Ghost
+ * Connection since boot.
+ */
+uint32_t sotnet_get_ghost_bytes(void);
+
 #endif /* SOTNET_SOTNET_H */
