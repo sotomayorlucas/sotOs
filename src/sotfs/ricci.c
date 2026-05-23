@@ -124,6 +124,10 @@ int sotfs_ricci_min_edge(const sotfs_graph_t *g, double *out_kappa)
     return found;
 }
 
+/* sotFS-θ · per-orch baseline for ransomware delta rule. */
+static double g_last_mean_k   = 0.0;
+static int    g_have_baseline = 0;
+
 /* Called from sto_local::sto_commit after every successful rewrite. */
 void sotfs_ricci_on_commit(const char *op_name)
 {
@@ -152,4 +156,31 @@ void sotfs_ricci_on_commit(const char *op_name)
            mean_sign, mean_abs / 1000, mean_abs % 1000,
            min_edge_id,
            min_sign, min_abs / 1000, min_abs % 1000);
+
+    /* sotFS-θ · Rule 1 · ransomware signature.
+     * Mean κ drops ≥ 2.0 in a single op (mass new bridge edges typical
+     * of ransomware renaming N files to N encrypted twins). */
+    if (g_have_baseline) {
+        double delta = g_last_mean_k - mean_k;
+        if (delta >= 2.0) {
+            int delta_raw = (int)(delta * 1000.0);
+            int delta_abs = delta_raw < 0 ? -delta_raw : delta_raw;
+            printf("[sotfs-θ] RANSOMWARE candidate · mean_κ dropped %d.%03d · op=%s\n",
+                   delta_abs / 1000, delta_abs % 1000,
+                   op_name);
+        }
+    }
+
+    /* sotFS-θ · Rule 2 · lateral movement signature.
+     * A single new edge with κ < -1.0 signals a bridge between
+     * previously-disconnected subgraphs (e.g. /tmp/payload → /etc/cron.d). */
+    if (min_raw < -1000) {
+        printf("[sotfs-θ] LATERAL candidate · edge=%d κ=%s%d.%03d · op=%s\n",
+               min_edge_id,
+               min_sign, min_abs / 1000, min_abs % 1000,
+               op_name);
+    }
+
+    g_last_mean_k   = mean_k;
+    g_have_baseline = 1;
 }
