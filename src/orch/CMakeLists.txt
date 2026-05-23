@@ -18,6 +18,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
 add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
+    ${CMAKE_SOURCE_DIR}/src/sotnet/dhcp.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/phantom.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/dns.c)
@@ -31,6 +32,9 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet-β-3 · minimal ARP/ICMP stack.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c
+    PROPERTIES COMPILE_FLAGS "-Os")
+# sotNet · N1 · DHCP client.
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/dhcp.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet-γ Phase 2 · Phantom Internet stub.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/phantom.c
