@@ -337,7 +337,8 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                  * of 0x0A00020F): bytes [0A 00 02 0F] → 0x0F02000A. */
                 extern void sotnet_init(uint32_t our_ip_be);
                 extern int  sotnet_poll(void);
-                sotnet_init(0x0F02000A);
+                extern int  sotnet_dhcp_acquire_or_fallback(void);
+                sotnet_dhcp_acquire_or_fallback();
                 for (int _i = 0; _i < 200; ++_i) sotnet_poll();
             }
         }
