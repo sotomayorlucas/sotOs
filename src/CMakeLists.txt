@@ -28,6 +28,7 @@ add_custom_command(
     OUTPUT "${SOTFS_IMG_PATH}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
     COMMAND truncate -s 32M "${SOTFS_IMG_PATH}"
+    COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/build-python-stdlib-zip.sh" "${SOTFS_IMG_PATH}"
     COMMENT "Generating sotfs.img · 32 MiB layout · [0..28M)=stdlib region, [28M..32M)=WAL"
     VERBATIM
 )
