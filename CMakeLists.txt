@@ -5,6 +5,15 @@ project(sotOs NONE)
 # invocations also see the kernel/platform selection.
 include(settings.cmake)
 
+# sotOs PY7 · propagate KernelLucasTrace (see settings.cmake) into the kernel
+# compile.  Must run before all.cmake adds the kernel subdirectory, otherwise
+# add_compile_definitions won't reach kernel.elf.  Default-OFF keeps default
+# builds byte-identical to before.
+if(KernelLucasTrace)
+    add_compile_definitions(CONFIG_LUCAS_KERNEL_TRACE=1)
+    message(STATUS "sotOs PY7: CONFIG_LUCAS_KERNEL_TRACE enabled")
+endif()
+
 # Canonical seL4 build composition. all.cmake:
 #   - sets CMAKE_MODULE_PATH (helpers/, projects/musllibc)
 #   - find_file(KERNEL_PATH kernel ...) and add_subdirectory(kernel)
