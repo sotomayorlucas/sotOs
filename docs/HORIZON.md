@@ -1,0 +1,630 @@
+# HORIZON · Post-C5 Long-Horizon Plan
+
+> **Status**: Planning document. Written at session close after the C1–C5 cluster.  
+> **Scope**: Multi-session work items that require dedicated focus beyond the current
+> sprint cadence. Each item is too large to dispatch as a single sub-task.  
+> **Owner**: Operator / Lucas · updated between major sessions.
+
+---
+
+## Quick Reference — Effort Matrix
+
+| Item | Dispatches (est.) | Dedicated sessions | Strategic axis |
+|------|------------------|--------------------|----------------|
+| L11 · Python on LUCAS | 5–7 | 1–2 | Demo / ABI |
+| L12 · Wayland compositor | 10+ | 4–6 | Demo / Graphics |
+| L13 · wl_shm → STO buffer | 5–8 | 2–3 | Demo / Graphics |
+| L14 · Shadow Compositor (Tier 2) | 8–12 | 3–5 | Deception / Graphics |
+| L15 · sotBoot TPM measured boot | 10–15 | 4–6 | Identity / Security |
+| L16 · Wine on LUCAS | 20+ | 8–12 | Demo / ABI |
+| sotFS-δ · Isabelle DPO proof | 5–10 | 4–8 wks | Research |
+| sotFS-κ · Isabelle functor soundness | 5–10 | 4–8 wks | Research |
+| sotNet-γ Phase 3 · Phantom server | 3–5 | 1–2 | Demo / Deception |
+| sotNet-δ Phase 2 · Rollback | 2–3 | 1 | Core / Network |
+| L9 Concurrency story | ~5 | 1–2 | Core |
+| sotShell extensibility | ~3 | 1 | UX |
+| sotFS persistence v2 (WAL replay) | ~2 | 1 | Core |
+| Performance benchmarks | ~3 | 1 | Validation |
+
+---
+
+## L11 · Python on LUCAS
+
+### Goal
+`python3 -c 'import sys; print(sys.version); print(2+2)'` runs successfully
+inside a sotbox without modification to the host.
+
+### Why now / why later
+Python unlocks a massive class of real-world workloads and is the first test
+of a fully-threaded, signal-aware guest ABI. It is the natural predecessor to
+any GUI workload (Wayland clients are often Python-based for prototyping).
+It is deferred because the required syscall surface is roughly 30 new handlers
+on top of the current L1–L10 baseline.
+
+### Prerequisites
+- clone+threading syscalls: `CLONE_VM`, `CLONE_FILES`, `CLONE_FS`,
+  `CLONE_SIGHAND` — the full set for `pthread_create`
+- `futex(FUTEX_WAIT/WAKE)` — Python's GIL is futex-based
+- `getrandom` — mostly done via obsd-β, needs audit of flags
+- `epoll_create1`, `epoll_ctl`, `epoll_wait` + `poll` — used by asyncio and
+  the import machinery
+- `sigaltstack` — Python installs alternate signal stacks
+- `statfs` / `fstatfs` — Python import probes filesystem type
+- `getdents64` with modern flags — directory iteration in importlib
+
+### Sub-milestones
+
+| Phase | Description | Exit criterion |
+|-------|-------------|----------------|
+| L11-α | Syscall stubs (~30 handlers). Stub-and-log each; wire into LUCAS dispatch table. | `strace python3 -c 'pass'` exits cleanly in reference; LUCAS logs same set without EFAULT panics |
+| L11-β | Static-built CPython (musl-linked). Source a prebuilt musl-static Python binary OR build from upstream CPython with `--disable-shared`. | `python3 --version` prints version string from a static ELF |
+| L11-γ | First hello-world. `python3 -c 'print("hello sotOs")'` runs to completion. | Single-line output, exit 0 |
+| L11-δ | Multi-threaded Python. `import threading; t = threading.Thread(...); t.start(); t.join()` works. | Thread joins cleanly, no deadlock on GIL futex |
+
+### Risk
+- **Static Python is non-trivial to source.** CPython's build system assumes
+  glibc; a musl-static build requires patching `configure` and disabling
+  several extension modules. Upstream `python-static` Docker images exist
+  but need verification of the ABI they expose.
+- **GIL futex semantics.** LUCAS's futex stub must handle the private-futex
+  (`FUTEX_PRIVATE_FLAG`) variant; Python 3.12+ uses `FUTEX_WAIT_BITSET`.
+- **Import machinery is path-heavy.** `sys.path` probing hits dozens of
+  `stat`/`open`/`getdents64` calls before a single module loads.
+
+### Estimated effort
+**5–7 dispatches · 1–2 dedicated sessions**
+
+---
+
+## L12 · Wayland Compositor Process (Native sotOs)
+
+### Goal
+`wl_display_connect("/run/user/1000/wayland-0")` succeeds from inside a sotbox,
+returning a valid `wl_display *`. The connection is routed to a sotOs-native
+Wayland compositor process spawned by root via Path D.
+
+### Why now / why later
+Wayland is the long-term graphical story for sotOs. The first step
+(compositor scaffold + UNIX socket emulation) is architecturally parallel to
+the sotNet work and reuses the Path D pattern. It is deferred because it
+requires AF_UNIX socket emulation in LUCAS (non-trivial), which is blocked on
+having a working socket abstraction layer (sotNet-α through γ baseline).
+
+### Prerequisites
+- L11 (Python) **or** a static Wayland test client (e.g., `weston-info`
+  compiled statically with musl)
+- AF_UNIX socket emulation in LUCAS — LUCAS currently routes AF_INET via
+  sotnet; AF_UNIX needs a parallel path routing
+  `/run/user/1000/wayland-0` to a seL4 endpoint for the compositor process
+- Shared memory / `memfd_create` in LUCAS (needed for L13 buffer sharing)
+
+### Sub-milestones
+
+| Phase | Description | Exit criterion |
+|-------|-------------|----------------|
+| L12-α | sotOs-wayland-compositor scaffold. Root spawns a new sibling process (Path D pattern) at boot. Process opens a listening seL4 EP and registers a socket path in the VFS. | `ps` equivalent shows `sotos-wl-compositor` in process table |
+| L12-β | UNIX socket emulation in LUCAS. `connect(AF_UNIX, "/run/user/1000/wayland-0")` is intercepted; LUCAS routes to the compositor's EP via a new `sotnet`-style socket channel. | LUCAS socket syscall handler dispatches AF_UNIX without ENOSYS |
+| L12-γ | `wl_display` protocol handshake. The compositor implements the `wl_display.sync` round-trip; a static test client connects and receives the sync callback. | Test client exits 0 after sync |
+| L12-δ | `wl_shm` buffer translation (see L13 for full detail). Compositor advertises `wl_shm` global; client allocates a shm pool. | Client receives `wl_shm` global event |
+| L12-ε | `weston-info` or equivalent lists compositor capabilities. A static build of `weston-info` connects, iterates globals, and prints output. | Printed list includes at least `wl_compositor`, `wl_shm` |
+
+### Risk
+- **Wayland protocol surface is large.** Even a minimal compositor requires
+  implementing ~10 core protocols (`wl_display`, `wl_registry`, `wl_compositor`,
+  `wl_surface`, `wl_shm`, `wl_seat`, `xdg_wm_base`, ...). We likely write a
+  minimal from-scratch compositor rather than porting wlroots.
+- **AF_UNIX + SCM_RIGHTS.** Wayland uses `SCM_RIGHTS` to transfer file
+  descriptors for shm buffers. LUCAS must handle `sendmsg`/`recvmsg` with
+  ancillary data, which is more complex than regular send/recv.
+- **VFS path registration.** The compositor socket path must appear in the
+  sotOs VFS at `/run/user/1000/wayland-0`; currently VFS only has `/dev/p`
+  and `/tmp` mounts.
+
+### Estimated effort
+**10+ dispatches · 4–6 weeks dedicated**
+
+---
+
+## L13 · wl_shm → STO Buffer Translation
+
+### Goal
+A Wayland client `mmap`'s a shared frame buffer (via `memfd_create` +
+`wl_shm_pool`). The compositor reads the same buffer as an `STO_GraphicsBuffer`
+capability, enabling transactional access control.
+
+### Why now / why later
+This is the bridge between the Wayland protocol and the STO object model. It
+is what makes the graphical deception story (L14) possible: the sentinel can
+atomically swap which `STO_GraphicsBuffer` the compositor reads, giving the
+Tier 2 client a planted screen. It is deferred because it requires L12 to
+exist first and requires extending the STO server with a new buffer type.
+
+### Prerequisites
+- L12-α + L12-β (compositor exists, UNIX socket routing works)
+- `memfd_create` stub in LUCAS
+- STO server extended with `STO_GraphicsBuffer` type (currently STO has
+  `STO_Int` and scaffolding for `STO_File`)
+
+### Sub-milestones
+
+| Phase | Description | Exit criterion |
+|-------|-------------|----------------|
+| L13-α | LUCAS intercepts `memfd_create`, `mmap` on shm fd, and `SCM_RIGHTS` ancillary fd transfer in `sendmsg`. | LUCAS logs these calls without ENOSYS; fd tracking table gains "shm_fd" entries |
+| L13-β | Convert client's `mmap` region into `STO_GraphicsBuffer` cap allocation. LUCAS calls into STO server to register the physical pages as a cap. | STO server has `sto_alloc_graphics_buffer()` RPC; returns cap handle |
+| L13-γ | Compositor receives the cap via wl protocol + reads buffer. On `wl_buffer.commit`, compositor resolves the `STO_GraphicsBuffer` cap and reads pixel data. | Compositor logs "frame received: WxH px" |
+| L13-δ | `weston-simple-shm` draws one frame. Static build of `weston-simple-shm` connects, allocates shm pool, commits one frame. | Frame pixels visible in compositor's cap read |
+
+### Risk
+- **STO server extension.** Adding `STO_GraphicsBuffer` means defining a new
+  cap type with a size field, a permissions model (client write / compositor
+  read), and a transactional snapshot mechanism. This is a non-trivial STO
+  server change.
+- **Page ownership.** `memfd_create` pages live in the LUCAS address space;
+  the compositor process is a separate seL4 thread with its own CSpace. The
+  cap transfer mechanism must work across CSpaces.
+
+### Estimated effort
+**5–8 dispatches · 2–3 dedicated sessions**
+
+---
+
+## L14 · Shadow Wayland Compositor (STAR Tier 2 Graphical)
+
+### Goal
+A Tier 2 sotbox's Wayland connection is atomically capability-swapped to a
+Shadow Compositor that serves operator-planted screen content. The sotbox
+process believes it is drawing to a real display; it is actually rendering
+into a deception framebuffer.
+
+### Why now / why later
+This completes the graphical deception trifecta: filesystem (sotFS-ι functor),
+network (sotNet-γ phantom server), and graphics (shadow compositor). It is the
+highest-impact demo item after the network deception work. It requires L12 +
+L13 to be complete.
+
+### Prerequisites
+- L12 + L13 (Wayland infrastructure + STO buffer translation)
+- L7-Phase-B: real shadow STO server operational (or its equivalent for
+  Wayland cap swap)
+- Sentinel can perform atomic cap swap on a Wayland compositor handle (new
+  sentinel operation type)
+
+### Sub-milestones
+
+| Phase | Description | Exit criterion |
+|-------|-------------|----------------|
+| L14-α | `sotos-wayland-shadow` process scaffold. Root spawns alongside the real compositor (both registered in VFS). Shadow compositor is initially unreachable. | Two compositor processes visible in process table |
+| L14-β | Sentinel-driven atomic cap swap. Sentinel replaces the LUCAS socket routing entry for `wayland-0`: Tier 2 client's next `connect()` routes to shadow compositor instead of real compositor. | Tier 2 client's `wl_display_connect` returns a handle bound to the shadow compositor |
+| L14-γ | Honey screenshot. Operator plants a fake desktop scene (static pixel buffer) in the shadow compositor. Tier 2 client's `wl_surface.commit` echoes back the planted buffer. | A screenshot tool run inside the Tier 2 sotbox captures the planted scene |
+| L14-δ | Synthetic mouse/keyboard event injection. Shadow compositor injects synthetic `wl_seat` events (fake keystrokes, pointer movement) to influence Tier 2 client behavior. | Key injection demo: Tier 2 text editor receives planted keystrokes |
+
+### Risk
+- **Atomic cap swap mid-protocol.** If the Tier 2 client already has an open
+  Wayland connection when the sentinel triggers, the swap must drain in-flight
+  protocol messages without violating the `wl_display` object sequence number
+  invariant. This may require a brief protocol flush / sync before swap.
+- **Protocol state machine.** The shadow compositor must reproduce whatever
+  protocol state the real compositor had at the moment of swap (global
+  registry, surface state, etc.). A fresh shadow compositor starts with no
+  state; the client may detect this as a protocol error.
+
+### Estimated effort
+**8–12 dispatches · 3–5 dedicated sessions**
+
+---
+
+## L15 · sotBoot — TPM Measured Boot
+
+### Goal
+Each ELF loaded by the root process extends a TPM PCR with the SHA-256 of
+that ELF's content. `sotShell`'s `attestation` command queries the TPM driver
+and prints the attested kernel hash chain.
+
+### Why now / why later
+TPM measured boot is the foundation of the trust chain story: "The system that
+deception claims to be is provably the system that booted." It gates the
+capability-sealed sotBox design (cap release only if TPM quote matches expected
+PCR values). This is a hardware-level undertaking and is deferred because
+it requires writing a TPM driver process from scratch.
+
+### Prerequisites
+- A TPM driver process (new root-spawned sibling via Path D). Options:
+  - Port a minimal subset of libtpm2/tpm2-tss for user-space QEMU emulated TPM
+  - Write a minimal TIS (TPM Interface Specification) protocol driver
+- QEMU `-tpmdev` passthrough or emulated TPM (`-tpmdev emulator,id=tpm0 -device tpm-tis,tpmdev=tpm0`)
+- PCI device enumeration in the root process (or direct MMIO if using
+  TPM TIS port-based I/O at 0xFED40000)
+
+### Sub-milestones
+
+| Phase | Description | Exit criterion |
+|-------|-------------|----------------|
+| L15-α | TPM driver process. Root spawns `sotos-tpmd` at boot; process issues `TPM2_CC_Startup(SU_CLEAR)` and `TPM2_CC_GetCapability` successfully. | `sotos-tpmd` logs "TPM ready, manufacturer=..." at boot |
+| L15-β | PCR extension on ELF load. Root's ELF loader calls `sotos-tpmd` RPC `tpm_extend_pcr(pcr=11, sha256_of_elf)` for each loaded image (orch, sto, sotshell, ...). | PCR 11 has a non-zero value after boot; hash chain logged |
+| L15-γ | `sotShell attestation` command. New sotShell command queries `sotos-tpmd` for a PCR 11 quote, formats it, and prints it to the operator. | `sotos> attestation` prints SHA-256 chain |
+| L15-δ | TPM-sealed sotBox capabilities. Cap allocation for a Tier 2 sotbox is gated on a TPM quote: `sotos-tpmd` only releases the cap if PCR 11 matches an operator-approved value. | Modifying any loaded ELF causes Tier 2 sotbox cap allocation to fail with "attestation mismatch" |
+
+### Risk
+- **TPM is a hardware device.** TIS protocol requires precise timing and
+  command/response buffer management. QEMU's software TPM is well-tested but
+  the driver code to speak TIS from a seL4 user-space process must be written
+  or ported from scratch.
+- **PCR extend is one-way.** Mistakes in the PCR extension order require a
+  full reboot to reset; the development cycle is slow.
+- **seL4 device access.** The root process needs physical memory access to the
+  TPM MMIO region. seL4's `seL4_IA32_IOPortIn`/`IOPortOut` or a frame cap to
+  the MMIO region must be provisioned at boot.
+
+### Estimated effort
+**10–15 dispatches · 4–6 dedicated sessions**
+
+---
+
+## L16 · Wine on LUCAS
+
+### Goal
+A static Windows PE32+ binary (e.g., `hello.exe`) runs inside Wine inside a
+sotbox. Long-term: a real attacker-emulation fixture (a Windows malware sample)
+executes under full sotOs observation.
+
+### Why now / why later
+Wine is the ultimate stress test of the Linux ABI surface LUCAS exposes. If
+Wine runs, essentially anything runs. It also enables the "attacker brought
+their own Windows tools" demo scenario. It is deferred because it requires a
+nearly complete Linux ABI surface — roughly 50+ additional syscall handlers
+beyond what L11 needs.
+
+### Prerequisites
+- L9 (true concurrency / multi-threaded orch) — Wine is heavily threaded
+- L10 (PTY) — Wine's console subsystem needs a terminal
+- L11 (Python) — Wine build tooling and test harness often use Python
+- Full signal handling (`sigaction`, `rt_sigprocmask`, `sigreturn`)
+- `mprotect` with execute permission (Wine's JIT emits code at runtime)
+- `clone` with full flags including `CLONE_PARENT_SETTID`/`CLONE_CHILD_SETTID`
+- `ptrace` — Wine uses ptrace for its Windows exception model (optional;
+  a static Wine build without ptrace may be feasible)
+- ~50 additional syscall stubs beyond L11
+
+### Sub-milestones
+
+| Phase | Description | Exit criterion |
+|-------|-------------|----------------|
+| L16-α | Static Wine build. Wine source compiled with `--without-x` `--without-opengl` against musl libc; produces a single static ELF or minimal ELF set. | `wine --version` prints version string from the static build |
+| L16-β | LUCAS syscall expansion. ~50 additional handlers identified from `strace wine hello.exe` in reference; stubs wired. | No ENOSYS panics on `wine hello.exe` in LUCAS |
+| L16-γ | First Win32 hello-world. `wine hello.exe` (a minimal PE32+ binary that calls `WriteConsoleA` + `ExitProcess`) runs to completion. | Output "Hello from Win32" in sotbox terminal |
+| L16-δ | Attacker-emu fixture. A real Windows malware sample (e.g., a known-benign ransomware PoC from a research corpus) runs inside a Tier 2 sotbox; sotFS deception functor F_2 is active; sotNet-γ phantom server is active. | Malware completes its C2 beacon loop against the phantom server; no real file encryption occurs; all events logged |
+
+### Risk
+- **Wine has decades of Linux assumptions.** Wine's loader, signal-exception
+  bridge, and ntdll PE loader assume a full glibc/Linux kernel ABI including
+  edge cases that are poorly documented. A musl-static build may expose dozens
+  of subtle issues.
+- **JIT code generation.** Wine's x86 emulator (on x86_64 it mostly runs
+  natively but still uses JIT trampolines) requires `mprotect(PROT_EXEC)` on
+  writable pages. LUCAS must allow W^X transitions.
+- **Scale of effort.** L16 is the largest single item in this document. It
+  may warrant its own sub-session planning document.
+
+### Estimated effort
+**20+ dispatches · 8–12 dedicated sessions**
+
+---
+
+## sotFS-δ · Isabelle/HOL DPO Parallel-Independence Proof
+
+### Goal
+Mechanized proof in Isabelle/HOL that DPO parallel-independence is equivalent
+to STO commit safety, for the five core sotFS rewrite rules.
+
+### Why now / why later
+The sotFS formal model asserts that concurrent sotFS rewrites commute (DPO
+parallel-independence) and that this is equivalent to the STO OCC commit
+protocol accepting both transactions. Making this precise and machine-checked
+is the research contribution that distinguishes sotOs from "just another
+capability OS." It is deferred because Isabelle proofs are research-grade work
+measured in weeks, not dispatches, and require a sustained focused effort.
+
+### Prerequisites
+- Existing `formal/` tree in the repo (sotFS type graph and rewrite rule
+  sketches already present)
+- Isabelle/HOL toolchain installed + AFP (Archive of Formal Proofs) entries
+  for `Graph_Transformation` / `DPO_Rewriting`
+- A clear paper-level specification of the five rewrite rules as DPO spans
+  (this may require writing the spec first before encoding in Isabelle)
+
+### Sub-milestones
+
+| Phase | Description | Exit criterion |
+|-------|-------------|----------------|
+| δ-α | Formalize sotFS type graph in Isabelle. Define node/edge type vocabularies, typing morphisms, and the five rewrite rule left-hand sides as Isabelle locales. | Isabelle theory file compiles without sorry |
+| δ-β | Formalize the five rewrite rules as DPO spans. Each rule is a pair of morphisms `l ← K → r`; encode in Isabelle using AFP `DPO_Rewriting`. | All five spans well-typed in Isabelle |
+| δ-γ | Prove parallel-independence theorem. For any two distinct rules applied to non-overlapping match sets, prove the standard DPO independence condition. | `theorem parallel_independence_sotFS: ...` proved without sorry |
+| δ-δ | Refinement to STO OCC commit semantics. Define STO commit as a predicate; prove that DPO independence implies no OCC conflict and vice versa. | `theorem dpo_iff_sto_commit: ...` proved |
+
+### Risk
+- **Research-grade difficulty.** Encoding graph transformation in Isabelle
+  requires familiarity with the AFP `Graph_Transformation` entry which is
+  itself non-trivial. The proof may require novel lemmas not in AFP.
+- **Spec drift.** If the STO OCC semantics change (e.g., due to L13 adding
+  `STO_GraphicsBuffer`), the Isabelle encoding must be updated.
+
+### Estimated effort
+**5–10 dispatches · 4–8 weeks dedicated**
+
+---
+
+## sotFS-κ · Isabelle Soundness Theorem for Deception Functor
+
+### Goal
+Mechanized proof that no Linux-ABI observer can distinguish `F_sotbox` (the
+deception functor mapping) from `F_0` (the identity, i.e., a real system).
+Formally: the deception functor is a natural isomorphism in the category of
+observable behaviors.
+
+### Why now / why later
+sotFS-κ is the capstone formal result. It makes the "asymmetric deception"
+claim mathematically precise and machine-checked. It requires sotFS-δ as a
+foundation (the DPO category must already be formalized).
+
+### Prerequisites
+- sotFS-δ landed (full DPO category formalized in Isabelle)
+- A formal model of "Linux-ABI observer" (a morphism in the observation
+  category that reads filesystem/network/process state)
+- A precise definition of `lucas_functor_t` as an Isabelle locale mapping the
+  real-system morphisms to sotbox morphisms
+
+### Sub-milestones
+
+| Phase | Description | Exit criterion |
+|-------|-------------|----------------|
+| κ-α | Formalize `lucas_functor_t` as Isabelle locale. Define the functor's object map (real caps → sotbox caps) and morphism map (system calls → intercepted system calls). | Locale compiled, functor axioms stated |
+| κ-β | Prove `F_0` (identity) trivially satisfies soundness. The identity functor makes the observation diagram commute trivially. | `theorem identity_functor_sound: ...` proved |
+| κ-γ | Prove `F_1` (ghost functor) preserves observability. Ghost mode intercepts but does not modify; prove the observation category diagram commutes for all ghost rewrites. | `theorem ghost_functor_preserves_obs: ...` proved |
+| κ-δ | Prove `F_2` (shadow functor) soundness via natural isomorphism. The shadow functor replaces real objects with planted ones; prove this is a natural isomorphism in the observation category (the substitution is undetectable by ABI-level observation). | `theorem shadow_functor_natural_iso: ...` proved |
+
+### Risk
+- Same as sotFS-δ (research grade, multi-month).
+- **Definitional gap.** "Linux-ABI observer" needs a precise formal definition.
+  What counts as observable? Process exit codes? File content? Network bytes?
+  The boundary must be drawn precisely or the theorem is vacuous.
+
+### Estimated effort
+**5–10 dispatches · 4–8 weeks dedicated**
+
+---
+
+## sotNet-γ Phase 3 · Phantom Internet Server
+
+### Goal
+A fully scripted-persona phantom server responds to Tier 2 sotbox C2 attempts
+with fake HTTP/TLS traffic. The Tier 2 process believes it has reached its
+real C2 infrastructure; it is talking to a sotOs-controlled phantom.
+
+### Why now / why later
+This is the highest-leverage near-term demo item. It closes the network
+deception story started in sotNet-γ Phase 1+2 and delivers the "C2 beacon
+goes nowhere" scenario that is the core STAR Tier 2 demo. It builds directly
+on existing Phase 2 scaffold with no new architectural dependencies.
+
+### Prerequisites
+- sotNet-γ Phase 2 scaffold (complete — routing + SNI interception working)
+- Path D pattern for spawning `sotos-net-phantom` as a root sibling
+- Optional: TLS library (a minimal BearSSL static build or hand-rolled
+  TLS 1.2 server-hello stub)
+
+### Sub-milestones
+
+| Phase | Description | Exit criterion |
+|-------|-------------|----------------|
+| γ-3-α | `sotos-net-phantom` process scaffold. Root spawns the process via Path D; it listens on a seL4 EP for forwarded connection requests from the sotNet routing layer. | Process appears in process table; accepts forwarded connections |
+| γ-3-β | HTTP banner + GET handler. Phantom responds to `GET / HTTP/1.1` with a configurable HTML response (persona-dependent). | `curl`-equivalent inside Tier 2 sotbox receives HTTP 200 |
+| γ-3-γ | TLS handshake with self-signed cert. Phantom completes TLS 1.2 server-hello + certificate send; client side proceeds past handshake. | TLS session established (cipher suite negotiated, no cert error for Tier 2 client) |
+| γ-3-δ | Scripted personae per (dst_ip, dst_port). Phantom consults a persona table: fake C2 ack, fake software update response, fake DNS over HTTPS, etc. | Two distinct dst_ip entries return different persona responses |
+| γ-3-ε | Operator-driven persona planting via sotShell. `sotos> phantom plant 1.2.3.4:443 c2-ack` updates the persona table live. | sotShell command takes effect on the next connection to that IP:port |
+
+### Estimated effort
+**3–5 dispatches · 1–2 dedicated sessions**
+
+---
+
+## sotNet-δ Phase 2 · Rollback Semantics
+
+### Goal
+When the sentinel promotes a sotbox mid-flight (tier upgrade or tier abort),
+any in-flight TCP bytes from that sotbox are rolled back: the wire saw nothing.
+TCP sequence numbers are rewound; the remote host receives no data from the
+aborted transaction.
+
+### Why now / why later
+This closes the "transactional network" claim. Phase 1 wrapped `send`/`recv`
+in STO begin/commit/abort; Phase 2 makes the abort actually retract bytes
+already buffered for transmission. It is a short, focused item that directly
+follows Phase 1.
+
+### Prerequisites
+- sotNet-δ Phase 1 complete (STO begin/commit/abort wrappers in place)
+- Per-transaction TX buffer (Phase 2 adds this; currently bytes go out
+  immediately on commit)
+- Sentinel pre-commit hook IPC (sentinel must be consulted before COMMIT;
+  if sentinel says "abort," the bytes are dropped)
+
+### Sub-milestones
+
+| Phase | Description | Exit criterion |
+|-------|-------------|----------------|
+| δ-2-α | Per-transaction TX buffer. `send()` writes to a per-sotbox TX staging buffer instead of forwarding immediately. COMMIT flushes the buffer. | Bytes are not forwarded until COMMIT; ABORT discards the buffer |
+| δ-2-β | Sentinel pre-commit hook IPC. Before flushing the TX buffer, orch sends a `SENTINEL_PRECOMMIT_NET` message; sentinel can respond `ALLOW` or `VETO`. | Sentinel VETO causes TX buffer discard; no bytes sent to remote |
+| δ-2-γ | TCP sequence number rewind on abort. When the TX buffer is discarded, the connection's TCP sequence number is rewound to the pre-transaction value (requires injecting a RST or managing a TCP proxy layer). | Packet capture shows no data bytes from the aborted transaction |
+| δ-2-δ | Demo: ransomware-encrypt-then-exfil fixture aborted mid-flight. A synthetic fixture that encrypts a file and then attempts to exfil the key is aborted by sentinel after encryption; no key bytes appear on the wire. | Packet capture is clean; encrypted file is restored by sotFS rollback |
+
+### Estimated effort
+**2–3 dispatches · 1 dedicated session**
+
+---
+
+## Other Items
+
+### L9 · Concurrency Story (Deferred)
+
+**Goal**: Multi-threaded orch fault loop; multi-CPU seL4 kernel config tested.
+
+**Why later**: L9 was deferred in the C-series sprint for scope reasons.
+It is a prerequisite for L16 (Wine) and would improve orch fault-handling
+throughput.
+
+**Estimated effort**: ~5 dispatches · 1–2 sessions
+
+---
+
+### sotShell Extensibility · Plugin System
+
+**Goal**: Operators can load new sotShell commands from a config file without
+recompiling. Commands are small C shared objects (or even shell-script-like
+configs) dropped into `/sotShell-plugins/`.
+
+**Why later**: Current sotShell has ~12 hardcoded commands; the list is growing.
+A plugin architecture prevents the main binary from becoming unwieldy.
+
+**Estimated effort**: ~3 dispatches · 1 session
+
+---
+
+### sotFS Persistence v2 · WAL Replay Actually Applies Records
+
+**Goal**: On reboot, the WAL replay pass does not just scan-and-report but
+actually re-applies committed transactions. The filesystem state after reboot
+matches the state at shutdown.
+
+**Why later**: Current WAL replay logs "found committed tx" but does not
+actually reconstruct the post-commit inode state. This means filesystem
+persistence is log-only, not durable. v2 closes this gap.
+
+**Estimated effort**: ~2 dispatches · 1 session
+
+---
+
+### Performance Benchmarks
+
+**Goal**: Reproducible benchmark suite measuring IPC round-trip latency
+(orch↔sto, orch↔sentinel), process fork+exec throughput (sotboxes/sec),
+sotFS rewrite rate (rewrites/sec under concurrent load).
+
+**Why later**: Needed before any performance-sensitive optimization work.
+Also needed for the STAR demo to quote real numbers.
+
+**Estimated effort**: ~3 dispatches · 1 session
+
+---
+
+## Cross-Cutting Themes
+
+### Path D Pattern (ADR-007) is the Universal Template
+
+Every item in this document that adds a new helper process should use Path D:
+root spawns the process from a known ELF path at boot, grants it a bounded
+CSpace, registers it in the name table, and tears it down cleanly on fault.
+
+Applies to: L12 (Wayland compositor), L14 (shadow compositor), L15 (TPM
+driver), L16 (Wine helpers), sotNet-γ phantom server, and any future
+driver/service process.
+
+**Do not introduce a new process-spawning pattern without first checking
+whether Path D covers it.**
+
+### Deception Functor Across Three Substrates
+
+The deception functor (sotFS-ι, formalized in sotFS-κ) is a single
+mathematical object instantiated on three substrates:
+
+| Substrate | Functor instance | Status |
+|-----------|-----------------|--------|
+| Filesystem | `F_sotFS` (ghost/shadow inode rewrites) | Implemented (C5) |
+| Network | `F_sotNet` (phantom server, rollback) | Phase 2 complete; Phase 3 in HORIZON |
+| Graphics | `F_Wayland` (shadow compositor, planted frames) | Future (L14) |
+
+When implementing L14, reuse the sentinel cap-swap mechanism designed for
+`F_sotFS`. When writing the Isabelle proof (sotFS-κ), define the functor
+abstractly enough that all three instantiations are covered by the same
+soundness theorem.
+
+### Audit Trail Generalization
+
+The current audit trail emits events for:
+- `operator-promote` (sentinel tier transition)
+- `pledge-violation` (sotbox syscall outside pledge set)
+- `sto-abort` (OCC conflict)
+- `sentinel-ext` (external sentinel event)
+
+Every new subsystem (L15 TPM quote failures, L14 cap swap events, sotNet-δ
+rollback events) should emit events through this same trail. Define event
+types in `include/orch/audit.h` before implementing the subsystem.
+
+---
+
+## Recommended Next Strategic Horizon
+
+### If maximizing demo value
+
+1. **sotNet-γ Phase 3 phantom server** (3–5 dispatches): delivers the killer
+   C2 deception demo. The Tier 2 sotbox's beacon goes to a fake C2 that
+   responds with scripted acks. Directly buildable on current Phase 2 scaffold.
+2. **sotNet-δ Phase 2 rollback** (2–3 dispatches): proves the transactional
+   network claim with a packet-capture demo.
+3. **L11 Python** (5–7 dispatches): "real programs run on sotOs" — opens the
+   door to a much wider fixture set.
+
+Total: ~10–15 dispatches · ~3–4 dedicated sessions to reach this plateau.
+
+### If maximizing research/verification value
+
+1. **sotFS-δ Isabelle DPO proof** (5–10 dispatches): formalizes the
+   parallel-independence claim.
+2. **sotFS-κ functor soundness** (5–10 dispatches): proves the deception functor
+   is mathematically undetectable at the ABI level.
+
+Total: ~10–20 dispatches · 8–16 weeks of Isabelle-focused work.
+
+### If maximizing identity/security
+
+1. **L15 sotBoot TPM** (10–15 dispatches): establishes a trusted chain of
+   custody. "The system attests to what it is."
+2. **L14 Shadow Compositor** (8–12 dispatches): graphical deception trifecta —
+   filesystem + network + graphics all deceptive simultaneously.
+
+Total: ~18–27 dispatches · 6–10 dedicated sessions.
+
+### Recommended realistic order
+
+Given the C5 session-end state and typical dispatch throughput:
+
+```
+sotNet-γ Phase 3  (3–5)   → phantom server demo
+sotNet-δ Phase 2  (2–3)   → rollback demo
+L11 Python        (5–7)   → first real-app workload
+sotFS-δ scaffold  (3–5)   → begin Isabelle work in background
+                  ───────
+Total             13–20 dispatches · ~5–7 dedicated sessions
+                  to reach the next meaningful plateau
+```
+
+This order front-loads demo-value work (network deception closure) while
+Python unlocks the entire upper half of the roadmap (L12–L16) by providing
+both a test client and the ABI surface audit that L12+ requires.
+
+---
+
+## Appendix — Syscall Gap Summary for L11 and L16
+
+For reference when scoping syscall stub work.
+
+### L11 (Python) — estimated new stubs needed (~30)
+
+`clone` (CLONE_VM+CLONE_FILES+CLONE_FS+CLONE_SIGHAND), `futex` (WAIT/WAKE/REQUEUE/PRIVATE variants), `epoll_create1`, `epoll_ctl`, `epoll_wait`, `poll`, `ppoll`, `sigaltstack`, `statfs`, `fstatfs`, `getdents64` (modern flags), `memfd_create`, `ftruncate`, `sendfile`, `splice`, `fallocate`, `ioctl` (TIOCGWINSZ), `sched_getaffinity`, `sched_setaffinity`, `getcpu`, `set_robust_list`, `get_robust_list`, `tgkill`, `rt_tgsigqueueinfo`, `copy_file_range`, `pread64`, `pwrite64`, `readv`, `writev`
+
+### L16 (Wine) — additional stubs beyond L11 (~50+)
+
+`ptrace` (optional; TRACEME, PEEKDATA, POKEDATA, CONT, GETREGS), `process_vm_readv`, `process_vm_writev`, `userfaultfd`, `madvise` (MADV_DONTFORK, MADV_MERGEABLE), `mincore`, `msync`, `mlockall`, `munlockall`, `prctl` (full set: SET_NAME, SET_MM, SET_DUMPABLE, ...), `kcmp`, `pidfd_open`, `pidfd_send_signal`, `clone3`, `openat2`, `io_uring_setup`, `io_uring_enter`, `io_uring_register` (Wine 8+ uses io_uring in ntdll), `epoll_pwait2`, `futex_waitv`, `landlock_*`, `seccomp` (Wine tests for it), `personality` (ADDR_NO_RANDOMIZE for wine32), additional `ioctl` variants for `/dev/input/*`, `inotify_*` for file-change watchers
+
+---
+
+*End of HORIZON.md — updated 2026-05-22 at session close after C5 cluster.*
