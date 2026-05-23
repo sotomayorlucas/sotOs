@@ -47,6 +47,7 @@
 #include <orch/sotbox.h>
 #include <sotos/random.h>
 #include <lucas/sentinel.h>
+#include <sotnet/dns.h>
 #include <stdio.h>
 #include <string.h>
 #include <sel4/sel4.h>
@@ -339,6 +340,16 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                 for (int _i = 0; _i < 200; ++_i) sotnet_poll();
             }
         }
+    }
+
+    /* sotNet-ε Phase 1 · seed the DNS honey domain table and confirm
+     * the phantom A record lookup path is wired.  The first call to
+     * dns_lookup initialises the table and prints the seeded-count line;
+     * the lookup itself prints '[dns] phantom A record · ...' to prove
+     * the deception path is live at bootstrap. */
+    {
+        uint32_t test_ip;
+        dns_lookup("malicious-c2.example.", &test_ip);
     }
 
     return 0;
