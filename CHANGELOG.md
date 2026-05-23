@@ -1,0 +1,341 @@
+# Changelog
+
+All notable changes to sotOs are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project follows a phase-oriented release scheme tied to the L1-L16
+milestone roadmap (see `README.md` and `docs/HORIZON.md`) rather than strict
+[SemVer](https://semver.org/) · the `v0.x` line tracks demo readiness, not
+ABI compatibility.
+
+Phases referenced below:
+
+- **L<N>** · killer-feature milestones (L1-L10 minimal-viable today;
+  L11-L16 planned · see `docs/HORIZON.md`).
+- **A1-A3** · architecture clusters · pool, sentinel, sentinel-sibling.
+- **C1-C5** · spec / docs / smoke refresh clusters.
+- **α-ω (Greek)** · sub-system sub-milestones · `sotFS-α..θ`, `sotNet-α..ε`,
+  `obsd-α..δ`, `cap_ext-v1..v3`, etc.
+
+---
+
+## [Unreleased]
+
+Placeholder for the next milestone. Work currently in flight:
+
+- L11-β · static-built CPython on LUCAS (post-α syscall stubs landed).
+- sotNet-γ Phase 3-D-2 · phantom-redirect notification queue + retry
+  (closes the drop window noted in ADR-008).
+- Isabelle sotFS-δ-2 · move from scaffolding lemmas to a closed
+  refinement-style proof of curvature-monitor soundness.
+
+---
+
+## [v0.5-showcase] · 2026-05-23 (proposed)
+
+The release-candidate cut for the v0.5 showcase. Smoke 46/46 green.
+Demo flow `just bootstrap && just build && just run` reproducible
+end-to-end on Fedora 44 with a KVM-capable host.
+
+### Added — Triple A · operator + sentinel + formal
+
+- **Phantom-trigger sotShell command** · operator-driven redirect
+  demo end-to-end (commit `ecd2b07`).
+- **DNS honey-hit → sentinel event** · sotNet-ε Phase 2 wires
+  honey-domain DNS lookups into the sentinel audit trail
+  (`a956217`).
+- **Isabelle δ-1 proofs** · sotFS-δ-1 strengthens the observable
+  predicate and lands the first non-`sorry` proofs of the deception
+  functor algebra (`21926c4`, prior scaffolding in `ea3675c`).
+
+### Added — Triple B · LUCAS ABI surface + research
+
+- **LUCAS L11-α-4** · `gettid` / `readlinkat` / `sched_getaffinity`
+  stubs · brings the unimplemented-syscall count on the CPython
+  trace to zero (`04839a0`).
+- **DNS lookup sotShell command** · `plant` → `lookup` → audit demo
+  proves the deception path for DNS in addition to TCP (`7efb310`).
+- **OBSD-δ research memo** · `pledge()` template inventory and
+  tier-escalation trigger design (`6f9d8c8`,
+  `docs/obsd-delta-pledge-templates.md`).
+
+### Added — Demo axis · γ Phase 3-A through 3-D-1
+
+- **sotNet-γ Phase 3-A** · `sotOs-net-phantom` spawned via Path D
+  (sibling of orch, not child) · ADR-007 pattern applied (`73aba03`).
+- **γ Phase 3-B** · persona dispatch + HTTP banner samples
+  (`50666f3`).
+- **γ Phase 3-C** · close loop · `phantom → sotbox` response IPC
+  (`6170379`).
+- **γ Phase 3-D-1** · close `phantom → orch` callback loop ·
+  motivates **ADR-008 · NBSend over Call** (`8bed61a`).
+
+### Added — DNS deception + STO transactional sendto
+
+- **sotNet-δ Phase 1 (STS)** · each `sendto` wrapped in an STO
+  transaction · ghost tier rollback is now a real transactional
+  abort, not an in-handler short-circuit (`556e861`).
+- **sotNet-δ Phase 2** · per-tx buffer + sentinel pre-commit hook
+  (`96a9dee`).
+- **sotNet-ε Phase 1** · DNS deception · honey-domain A-record
+  injection (`35d3036`).
+
+### Added — Python-on-LUCAS prep · L11-α syscall surface
+
+- **L11-α-1** · stub 12 syscalls CPython needs · futex, epoll, etc.
+  (`675a6e3`).
+- **L11-α-2** · `futex` per-op dispatch + value check (`978fa01`).
+- **L11-α-3 prep** · `clone()` threading-flag visibility (`3968253`).
+- **L11-α-4** · close last 3 ENOSYS gaps (see Triple B above).
+- **L11-β-1 prep** · CPython static-build scaffold doc (`605ff55`).
+- Net result · 22 syscalls real / 25 stub / **0 missing** on the
+  CPython trace.
+
+### Added — sentinel surface
+
+- **sentinel δ Phase 3** · rule pack + sotFS-θ → sentinel-ext audit
+  trail (`0b51ba2`).
+- **A3 round-trip via REAL Linux sotbox writes** · proves the
+  promotion path on a non-fixture workload (`2e3dd8f`).
+
+### Documentation
+
+- **ADR-008** · NBSend over Call · this changelog's headline
+  decision artifact (`docs/superpowers/specs/2026-05-23-adr-008-nbsend-over-call.md`).
+- **L11 phase plan** · Python on LUCAS · syscall surface (`1b73f0c`).
+- **HORIZON.md** · post-C5 long-horizon plan (L11-L16 + research)
+  (`d4bfec7`).
+- **CHANGELOG.md** · this file · scaffolded with phase-grouped
+  history.
+- **ONBOARDING.md** · new-contributor onramp.
+- **CI** · `.github/workflows/smoke.yml` · build-only CI on Ubuntu
+  24.04 (KVM-less; QEMU smoke deferred to a future self-hosted
+  runner).
+
+### Smoke
+
+- **46/46** signature checks pass (up from 41/41 at v0.4).
+
+---
+
+## [v0.4-cluster-c5] · 2026-05-22 (proposed)
+
+The C1-C5 cluster · sentinel-sibling architecture + Path D + smoke
+expansion. This is the cut where orch stops self-spawning native
+helpers and root takes over.
+
+### Added
+
+- **Path D · sibling-spawn pattern (ADR-007)** · root pre-spawns
+  sotOs-sentinel as a peer of orch · breaks the libsel4allocman
+  pool-exhaustion class for native helpers (`5a0bac0`, `ba5148e`).
+- **A3-Phase-B-v2** · sentinel-driven tier promotion via IPC
+  round-trip · on-demand infra (`7d110fd`) → real round-trip demo
+  (`811e407`).
+- **OBSD-δ pledge → sentinel audit trail** · pledge violations now
+  fire sentinel events (`00076c9`).
+- **sotFS-θ trigger demo** · synthetic ransomware fixture fires
+  `[sotfs-θ] RANSOMWARE candidate` (`8ab5cf0`).
+- **sotShell L4-Phase-C v2 · interactive console** · runtime
+  detection of operator typing at QEMU serial console
+  (`710184f`).
+- **sotShell · ls / cat / plant / mkdir / rm / tail / grep** · 7
+  new operator-side VFS commands (`8d985bb`, `f237de9`).
+- **sotShell · sotnet subcommand** · live flow telemetry per
+  sotBox (`3c9df5e`).
+- **sotShell · tier-toggle aliases + sentinel audit trail**
+  (`d43c6dc`).
+- **sotNet-γ Phase 1 · Ghost Connection** · Tier-1 `sendto` silent
+  drop (`909b741`).
+- **sotNet-γ Phase 2 scaffold** · Phantom Internet stub (`d0c404a`).
+- **sotFS-θ Forman-Ricci rule pack** · ransomware + lateral-movement
+  detection (`479bd70`).
+- **L10 full · PTY VFS** · backend mounted at `/dev/p` · busybox vi
+  can open a pty (`cafafff`, smoke check added in `9409ec6`).
+- **sotNet-β-1 … β-4** · virtio-net QEMU device, PCI discovery,
+  init + virtqueue, raw frame TX/RX + minimal ARP/ICMP,
+  LUCAS `sendto` routes UDP through sotnet stack (`a83af15`,
+  `f654893`, `da8a186`, `8bdbf79`).
+- **A1-Robust Step 1** · mspace_reserve watermark chunks ·
+  documents the dynamic-pool dead-end and freezes orch on the
+  256 KiB static pool until ADR-007 supersedes the question
+  (`d6aaaa9`).
+
+### Fixed
+
+- **justfile run recipe** · aligned with current build artifacts
+  (`f3bd7fe`).
+
+### Smoke
+
+- **41/41** signature checks · up from 33/33 · adds Path D + A3
+  round-trip + sotFS-θ + sotShell extension checks (`e09f6db`).
+
+---
+
+## [v0.3-l8-deception] · 2026-05-22 (proposed)
+
+L1-L8 killer-feature minimal-viable complete. The "asymmetry"
+property is end-to-end demonstrable: a Linux ELF binary can't tell
+which tier it's in, but the sotShell operator can.
+
+### Added — L6-L8 deception triplet
+
+- **L8 · honey-access tracking** · per-sotBox honey-read count
+  surfaced via `sotinfo` · attack-intent telemetry (`ab820e4`).
+- **L7 · Tier 2 Mirror Phantom** · `cat /etc/passwd` returns
+  sentinel-planted honey users (admin / backer / ops) (`e706777`).
+- **L6 · Tier 1 Ghost Mode** · `write()` silently rolled back,
+  binary believes the write succeeded (`05fff3d`).
+
+### Added — sotFS subsystem (α → θ)
+
+- **sotFS-α** · DPO graph + 5 rewrites · busybox cat reads
+  DPO-graph content (`744bd73`, `f9e2b36`, `e272f65`).
+- **sotFS-β** · STO transactions wrap each DPO rewrite (`289b0c2`);
+  Phase B · real STO IPC integration (`9476e0b`).
+- **sotFS-γ** · WAL serialization + storage-backend interface
+  (`98084bb`) · Phase 2a-d · virtio-blk QEMU device, IOPort cap
+  delegation, virtqueue, WAL backend swap (`fe66ee3`, `e145c10`,
+  `2f8882f`, `cd032bd`).
+- **sotFS-ε** · Mirror Phantom · Tier-2 sotfs writes silently
+  dropped (`efdb8b6`).
+- **sotFS-ζ** · honey-planting API + planted bait files (`0897050`).
+- **sotFS-η** · Ollivier-Ricci curvature monitor
+  (Forman-Ricci approximation) (`71741ac`).
+- **sotFS-θ** · trigger demo + Forman-Ricci rule pack (see v0.4
+  cluster).
+- **sotFS-ι** · deception-functor type + 3 instances; swap tier-int
+  reads to functor predicates (`effdd8b6`, `d866d5c`).
+
+### Added — OpenBSD lineage (obsd-α through γ)
+
+- **obsd-α** · vendor `strlcpy` / `strlcat` from OpenBSD (ISC)
+  (`3563208`).
+- **obsd-β** · vendor `arc4random` + ChaCha20 PRNG · seed
+  `AT_RANDOM` (`4fdd85b`).
+- **obsd-γ** · mmap guard pages + ASLR jitter (`c7efa73`).
+
+### Added — A3 sentinel rule engine (in-orch)
+
+- In-orch sentinel rule engine + runtime tier promotion (`4fbe72e`).
+- Pledge templates + tier-escalation trigger (`7dc6e21`).
+
+### Smoke
+
+- **33/33** signature checks · L1-L8 baseline established
+  (`dcaa6e6`).
+
+---
+
+## [v0.2-l5-tier-promotion] · 2026-05-22 (proposed)
+
+Profile system + the first operator-visible asymmetry: sotShell
+sees the truth, the sotBox doesn't.
+
+### Added — L4 + L5
+
+- **L4 · sotShell + sotinfo · operator console** · "you are NOT
+  on Linux. you are on sotOs." tagline (`e260dc1`, `b74df79`).
+- **L4-Phase-B** · command-dispatch loop + PROMOTE_TIER (`ff77310`).
+- **L5 · profile system** · Alpine 3.18 + Ubuntu 22.04.3 LTS
+  identities · per-spawn switchable (`76f429f`, `be515b5`).
+
+### Added — Spec
+
+- **sotBox Gráfico spec** · Wayland on sotOs (L9-L11 vision)
+  (`5c84557`).
+- **sotFS · Ollivier-Ricci curvature + deception functor** ·
+  research spec (`a8448ee`).
+- **OpenBSD lineage spec** · "cannibalize audited primitives"
+  (`eaff373`).
+- **sotFS · graph-rewriting filesystem on DPO foundations**
+  (`b392056`).
+- **sotNet · capability-based network stack with STAR tiers**
+  (`1bcf980`).
+
+---
+
+## [v0.1-l1-l4-foundation] · 2026-05-21 (proposed)
+
+Foundation · LUCAS Linux syscall translator, sotShell baseline, OCC,
+cap_ext v1. The system can run static Linux ELF binaries
+(L1 hello-world through L3c `cat /proc/self/maps`) end-to-end.
+
+### Added — L1-L3 LUCAS runtime
+
+- **L3c** · signals + ioctls + `/proc/self/maps` synthesis
+  (`93f1ece`, `326da18`, `ad02e81`, `c8ac142`).
+- **L3b** · execve + pipe + dup2 + true concurrency · shared fault
+  EP + badged dispatch (`1fb1424`, `cb9e288`, `f6e3393`, `71a110a`,
+  `51cd52c`, `a3eb32a`, `ca163fc`).
+- **L3a** · orchestrator + fork + wait4 · nested-fault-loop model
+  (`950d664`, `b3c2570`, `825dc81`, `e67c8e6`, `1e56d9e`,
+  `4256efd`, `a4d34a7`, `4ea834b`, `4bc0bd8`).
+- **L2** · `busybox ls /etc` · VFS interface + static + /proc
+  backends, mount table, fd table, syscall handlers
+  (`21229ce`, `98b209d`, `a1f5b8a`, `db39b27`, `267e66d`,
+  `ae8c187`, `546e109`, …).
+- **L2 debug** · diagnose seL4 not saving user RSP on syscall trap
+  (`07e3c83`) · motivates ADR-005.
+- **L1** · Linux hello-world ELF runs end-to-end · stack setup,
+  PT_LOAD mapping, exit + write + arch_prctl + brk + uname + mmap +
+  getpid + sched_yield (`0772986`, plus ~15 prior commits in the
+  same day).
+- **LUCAS killer-feature architecture spec** (`2b97e8e`).
+
+### Added — Formal foundations
+
+- **STO v2 spec with OCC** · no-lost-update invariant
+  (`7a02691`).
+- **Real OCC implementation with bounded registry** (`90fe0d0`).
+- **Isabelle theories + first refinement theorems · no `sorry`**
+  (`2dd0a30`, `124d3ad`).
+- **Isabelle session ROOT for sotOs verification** (`124d3ad`).
+- **cap_ext** · TLA+ v3 spec + protocol/registry/IPC/test for
+  wrap+revoke (`196f0fb`, `253c75b`).
+- **TLC v3 + invocations-sequence bound** (`d3d5632`).
+- **Bench harness** · IPC baseline, per-op latency, throughput,
+  sweep_cost; validated bench_baseline runs end-to-end in QEMU
+  (`89e5263`, `d2aee78`).
+
+### Added — Build + bootstrap
+
+- **Fedora bootstrap script for seL4 stack** (`cf6b1f4`).
+- **Canonical seL4 layout via symlinks** (`f9a3434`).
+- **`sel4runtime` cloned and added to canonical `projects/`**
+  (`dad7a8d`).
+- **Top-level CMake composition** (`2716115`).
+- **`just verify` wires `tla2tools.jar`** (`2d77c6e`).
+
+### Added — Docs / ADRs
+
+- **Architecture, threat model, ADRs (seL4 / libsel4-raw / STO)**
+  (`33a4402`).
+- **ADR-005** · seL4 kernel patch · user-RSP save on syscall trap
+  (`docs/superpowers/specs/2026-05-21-adr-005-sel4-syscall-rsp-save.md`).
+- **ADR-006** · libsel4allocman memset use-after-zero fix · local
+  patch in `external/seL4_libs`.
+- **ADR-0004 OCC choice, ADR-0005 Isabelle over Coq** (`6bb8d7a`).
+- **L1-L16 roadmap + TODO list** (`dc3c333`).
+- **One-page pitch for external audiences** (`226cf7a`).
+
+---
+
+## [v0.0-scaffold] · 2026-05-21 (initial)
+
+Repository scaffolding · directory structure, license, justfile,
+gitignore, editorconfig.
+
+- `chore: scaffold directory structure` (`f5abec6`).
+- `chore: add root config files (gitignore, editorconfig, license, justfile)` (`25d5ac6`).
+
+---
+
+## Notes on the date column
+
+All dated releases above are "proposed" · the project has **no git
+tags** at the time of writing. The dates correspond to the
+underlying commit cluster (see `git log --oneline --date=short`)
+and will be set in stone when the maintainer cuts the corresponding
+annotated tags. v0.5-showcase is the next intended tag.
