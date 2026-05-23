@@ -29,4 +29,4 @@ set(LibSel4MuslcSys            ON  CACHE BOOL "")
 set(LibSel4DebugFunctionInstrumentation OFF CACHE BOOL "")
 
 # Image generation
-set(KernelRootCNodeSizeBits    "13" CACHE STRING "") # bumped 12→13 for Phase 2 cslot budget
+set(KernelRootCNodeSizeBits    "16" CACHE STRING "") # 13→16 (8K→64K slots) for L11-β-2 CPython embed · root needs ~6500 frame caps for 26 MiB orch.elf

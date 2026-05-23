@@ -64,7 +64,12 @@
  * Mspace watermark chunks (see A1-Robust comment above) are pre-reserved
  * inside this pool so that if/when the virtual pool is attached later the
  * re-entrancy path has buffers available. */
-#define ORCH_ALLOCMAN_POOL_BYTES   (512u << 10)  /* 512 KiB */
+/* L11-β-2 · bumped 512 KiB → 16 MiB to handle CPython 3.12 sotbox spawn
+ * (24 MiB ELF = ~6000 frames per LOAD segments · allocman tracks each
+ * frame cap in its metadata pool).  Untyped memory budget is plentiful
+ * (orch gets 256+ MiB delegated from root); the bottleneck was just the
+ * tracking-pool size. */
+#define ORCH_ALLOCMAN_POOL_BYTES   (16u << 20)  /* 16 MiB */
 
 static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)));
 
@@ -98,11 +103,11 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->phantom_event_ep_slot >= free_start) {
         free_start = (seL4_CPtr)bs->phantom_event_ep_slot + 1;
     }
-    seL4_CPtr free_end   = (seL4_CPtr)1u << 14;   /* T3 created a 14-bit cnode */
+    seL4_CPtr free_end   = (seL4_CPtr)1u << 17;   /* T3 created a 17-bit cnode · L11-β-2 */
 
     g_allocman = bootstrap_use_current_1level(
         SEL4UTILS_CNODE_SLOT,    /* root_cnode cap is at slot 1 in our cspace */
-        14,                       /* cnode_size_bits */
+        17,                       /* cnode_size_bits · L11-β-2 (was 14) */
         free_start,               /* start_slot · first free slot */
         free_end,                 /* end_slot · one past last */
         sizeof(allocman_pool),

@@ -13,8 +13,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define ALLOCATOR_STATIC_POOL_SIZE (1 << 20)
-static char allocator_mem_pool[ALLOCATOR_STATIC_POOL_SIZE];
+/* L11-β-2 · Option C probe · bump from 1 MiB → 16 MiB so root can track
+ * the ~6500 frame caps needed to load sotOs-lucas-orch.elf (26 MiB after
+ * embedding CPython 3.12 static into its CPIO archive).
+ * Untyped memory itself is plenty (QEMU gives ~1 GB); the bottleneck was
+ * allocman's metadata pool, not the actual frame backing store. */
+#define ALLOCATOR_STATIC_POOL_SIZE (16 << 20)
+static char allocator_mem_pool[ALLOCATOR_STATIC_POOL_SIZE] __attribute__((aligned(4096)));
 
 int sotos_bootstrap(sotos_env_t *env)
 {
@@ -133,12 +138,14 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
         return err_ep;
     }
 
-    /* Configure with a larger CNode (14 bits = 16384 slots) so there is
-     * room for delegated untyped caps. */
+    /* L11-β-2 · Configure with a larger CNode (17 bits = 131072 slots).
+     * Python's 24 MiB ELF loading allocates ~6500 frames + ~2000 page-table
+     * caps; 14 bits (16384) was insufficient.  17 bits leaves headroom for
+     * future heavy sotboxes. */
     sel4utils_process_config_t config = process_config_default_simple(
         &env->simple, elf_name, seL4_MaxPrio);
     config = process_config_mcp(config, seL4_MaxPrio);
-    config = process_config_create_cnode(config, 14);
+    config = process_config_create_cnode(config, 17);
 
     sel4utils_process_t process;
     int err = sel4utils_configure_process_custom(&process, &env->vka, &env->vspace,
@@ -172,7 +179,7 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
         return err;
     }
 
-    printf("[root] spawned orch %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu, cnode_bits=14)\n",
+    printf("[root] spawned orch %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu, cnode_bits=17)\n",
            elf_name, (unsigned long)badge, (unsigned long)child_slot,
            seL4_MaxPrio, (unsigned long)ep_obj.cptr);
 

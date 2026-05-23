@@ -10,17 +10,14 @@ include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}"
     "$<TARGET_FILE:sotOs-shell>"
     "$<TARGET_FILE:sotOs-sto>"
-    "${LUCAS_UDP_SEND_BIN}")
-# L11-β-2 note · ${LUCAS_PYTHON_BIN} (24 MB stripped CPython static) is NOT
-# embedded here.  Embedding it balloons sotOs-lucas-orch.elf to 26 MB which
-# exceeds the rootserver's effective spawn budget (allocman frames + untyped
-# delegation).  Confirmed empirically on 2026-05-23: root fails to spawn
-# sentinel + orch with vka_alloc_object_at_maybe_dev error.
-# Path forward (δ-2): load python lazily from virtio-blk (sotfs.img) at
-# spawn time instead of CPIO embedding.
+    "${LUCAS_UDP_SEND_BIN}"
+    "${LUCAS_PYTHON_BIN}")
+# L11-β-2 · CPython 3.12 static (24 MiB) embedded · pair this with the
+# ALLOCATOR_STATIC_POOL_SIZE bump in src/root/bootstrap.c to handle the
+# 26 MiB orch.elf at root load time.
 MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
     DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}" sotOs-shell sotOs-sto
-            "${LUCAS_UDP_SEND_BIN}")
+            "${LUCAS_UDP_SEND_BIN}" "${LUCAS_PYTHON_BIN}")
 
 add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c

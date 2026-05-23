@@ -89,7 +89,7 @@ static seL4_Error orch_simple_asid_assign(void *data, seL4_CPtr vspace)
 
 static int      orch_simple_cap_count(void *d)    { (void)d; return 0; }
 static seL4_CPtr orch_simple_nth_cap(void *d, int n) { (void)d; (void)n; return seL4_CapNull; }
-static uint8_t  orch_simple_cnode_size(void *d)   { (void)d; return 14; }
+static uint8_t  orch_simple_cnode_size(void *d)   { (void)d; return 17; /* L11-β-2 · was 14 · matches bootstrap.c */ }
 static int      orch_simple_untyped_count(void *d){ (void)d; return 0; }
 static seL4_CPtr orch_simple_nth_untyped(void *d, int n, size_t *sb, uintptr_t *pa, bool *dev)
     { (void)d; (void)n; (void)sb; (void)pa; (void)dev; return seL4_CapNull; }
