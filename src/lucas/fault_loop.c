@@ -32,6 +32,11 @@ static int peek_client_qword(lucas_state_t *st, uintptr_t client_vaddr,
 /* Track last syscall number for ENOSYS diagnostics. */
 unsigned int lucas_last_enosys_sysno = 0;
 
+/* PY2 · manual `ret` simulation for arch_prctl (sysno 158).
+ * Declared extern so we don't need to pull handlers.h here. */
+extern int lucas_copy_from_client(struct lucas_state *st, uintptr_t client_vaddr,
+                                   void *out_buf, size_t len);
+
 /* seL4 fault label values (per sel4/fault.h on x86_64). */
 #define LUCAS_FAULT_NULL              0
 #define LUCAS_FAULT_CAP               1
@@ -132,7 +137,28 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         }
 
         regs.rax = (uint64_t)ret;
-        regs.rip += 2;
+        /* PY2 · arch_prctl (158): manual `ret` simulation.
+         * Python's libc wrapper for arch_prctl returns via the user-mode
+         * `ret` instruction, but on this CPU/seL4 combo the post-syscall
+         * `c3 ret` corrupts RAX to -9 and fails to pop RSP (RIP just +2).
+         * Hypothesis (docs/python-entry2-mystery.md): bypass the broken
+         * user-mode `ret` by doing the pop here ourselves.  Gate strictly
+         * on sysno == 158 · busybox & friends rely on the standard +=2
+         * after `syscall;ret`. */
+        if (sysno == 158) {
+            uint64_t popped_rip = 0;
+            if (lucas_copy_from_client(st, (uintptr_t)regs.rsp,
+                                        &popped_rip, sizeof(popped_rip)) == 0) {
+                regs.rip  = popped_rip;
+                regs.rsp += 8;
+            } else {
+                /* Couldn't read the return slot · fall back to +2 so the
+                 * fault loop stays healthy. */
+                regs.rip += 2;
+            }
+        } else {
+            regs.rip += 2;
+        }
         /* U1 · signals · check pending queue after each successful syscall
          * return.  If a deliverable signal is queued, the helper rewrites
          * regs in-place to enter the user-installed handler.  Forward-
