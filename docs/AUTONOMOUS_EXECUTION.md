@@ -4,7 +4,7 @@
 
 ## Baseline contract (non-negotiable)
 
-1. **Smoke must stay GREEN.**  `scripts/smoke-l1-l8.sh` must report N/N PASS where N is the current baseline (20 at the time of writing).  Any regression → IMMEDIATE REVERT (`git reset --hard <pre-attempt SHA>`).
+1. **Smoke must stay GREEN.**  `scripts/smoke-l1-l8.sh` must report N/N PASS where N is the current baseline (41 as of 2026-05-22 session-end).  Any regression → IMMEDIATE REVERT (`git reset --hard <pre-attempt SHA>`).
 2. **One subagent dispatch at a time.**  No parallel feature work.  Sequential lets us isolate regressions to one commit.
 3. **Build between dispatches.**  `just build` must succeed before attempting smoke.
 4. **Always run `bash scripts/smoke-l1-l8.sh` after each landed commit.**
@@ -16,36 +16,41 @@ Pick the FIRST item that matches all of:
 - All listed prerequisites are `✓ minimal viable` or higher
 - Estimated dispatches ≤ 2 (longer items only on explicit user request)
 
-### Current queue (2026-05-22 late · post 4-direction sprint)
+## Current queue (2026-05-22 session-end)
 
-User-pinned order for the next sprint (from 2026-05-22 direction):
-  1. **sotFS-ι · functor refactor** ✓ DONE (Phase 1 effcc8f · Phase 2 d866d5c)
-  2. **sotFS-γ · persistence "most robust and real"** — Phase 1 done (98084bb · RAM WAL); Phase 2 = virtio-blk driver (HARD; 4-6 dispatches)
-  3. **sotFS-β-Phase-B · real STO IPC** — obvio · pending (2-3 dispatches)
-  4. **L10 · interactive terminal · PTY · nano** — yes · pending (huge scope, multi-session)
+User-pinned items per session:
+1. (done) sotFS-ι functor refactor
+2. (done) sotFS-γ Phase 1 (RAM WAL) + Phase 2 (virtio-blk)
+3. (done) sotFS-β-Phase-B real STO IPC
+4. (done) L10 PTY · vi minimal + full VFS backend
 
-NEW (added 2026-05-22 late): sotNet workstream · 6 sub-items (α through ζ).  Runs in parallel with the user-pinned order; sotNet-α (LUCAS socket syscalls stubs) can land alongside any sotFS work since it doesn't touch the network driver yet.
+Recent session adds (post-C1/C2):
+- sotFS-θ trigger demo ✓
+- A3-Phase-B Path D + round-trip ✓
+- obsd-δ audit trail ✓
+- sotShell L4-Phase-D operator commands ✓
+- sotNet-γ Phase 1 ghost + Phase 2 scaffold ✓
+- sotNet-δ Phase 1 STS ✓
+- sotNet-ε Phase 1 DNS deception (this batch)
 
-| Priority | ID | Why now | Est. dispatches |
-|----------|----|---------|------------------|
-| 1 | **sotFS-γ Phase 2** | virtio-blk driver · "robust and real" per Lucas's vote · biggest remaining sotFS gap | 4-6 |
-| 2 | **sotFS-β-Phase-B** | Real STO IPC · cap delegation root→orch · finishes the β work | 2-3 |
-| 3 | **sotNet-α** | LUCAS socket-syscall stubs · contained · greenfield · unblocks β | 1-2 |
-| 4 | **L10 · PTY · nano** | Interactive terminal · big · needs strategic input on tty layer choice | 5-7 |
-| 5 | **sotNet-β** | sotOs-net-driver (virtio-net) + minimal IP stack · ICMP echo demo | 5-7 |
-| 6 | **A3-Phase-B** | Separate sentinel process + event stream + ring buffer · concurrency story open | 4 |
-| 7 | **sotFS-θ** | Sentinel curvature-rule pack · needs A3-Phase-B for event stream | 2 |
-| 8 | **A1-Phase-B** | Allocman shared-memory pool · sensitive bootstrap refactor | 3 |
-| 9 | **sotNet-γ** | STAR network tiers · depends on β | 3 |
+Next parallel batches (file-disjoint):
 
-Items below priority 9 are still spec-only or pending without clear scope.
+| Priority | ID | Files | Est. dispatches |
+|----------|----|----|---|
+| α-1 | sotNet-γ Phase 3 phantom server | new sotOs-net-phantom proc · root spawns as sibling | 3-5 |
+| α-2 | sotNet-δ Phase 2 rollback | sotnet.c · per-tx buffer + sentinel pre-commit hook | 2-3 |
+| α-3 | sotFS-δ Isabelle proof | formal/isabelle/sotFS_DPO.thy | 5-10 (research) |
+| β-1 | L11 Python on LUCAS · syscall surface | LUCAS handlers + Python static | 5-7 |
+| β-2 | L12 Wayland compositor process | new src/wayland/ · root spawns | 10+ |
+| β-3 | sotShell `dns` command suite | src/sotshell + dns.c interface | 1-2 |
+
+(Items below α need strategic input from operator before queueing.)
 
 ### Long-horizon items (need strategic input · don't auto-execute)
 
 | ID | Reason it's not auto |
 |----|----------------------|
 | L9 (true concurrency) | multi-CPU seL4 config change · breaks single-CPU assumptions in many places |
-| L10 (PTY · nano/vim) | major termios state machine + tty layer · weeks of work |
 | L11 (Python) | static-built CPython hard to source · needs ~30 more syscall handlers |
 | L12-L14 (Wayland) | major (months) · architecture in spec §12.5 but no implementation plan |
 | L15 (sotBoot · TPM) | seL4 has no TPM driver · would need to write one |
