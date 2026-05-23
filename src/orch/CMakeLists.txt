@@ -11,6 +11,13 @@ set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}"
     "$<TARGET_FILE:sotOs-shell>"
     "$<TARGET_FILE:sotOs-sto>"
     "${LUCAS_UDP_SEND_BIN}")
+# L11-β-2 note · ${LUCAS_PYTHON_BIN} (24 MB stripped CPython static) is NOT
+# embedded here.  Embedding it balloons sotOs-lucas-orch.elf to 26 MB which
+# exceeds the rootserver's effective spawn budget (allocman frames + untyped
+# delegation).  Confirmed empirically on 2026-05-23: root fails to spawn
+# sentinel + orch with vka_alloc_object_at_maybe_dev error.
+# Path forward (δ-2): load python lazily from virtio-blk (sotfs.img) at
+# spawn time instead of CPIO embedding.
 MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
     DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}" sotOs-shell sotOs-sto
             "${LUCAS_UDP_SEND_BIN}")

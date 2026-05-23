@@ -567,6 +567,41 @@ int main(void)
             }
         }
 
+        /* L11-β-2 · CPython 3.12 hello-world attempt.
+         * 24 MiB static binary, ~30 MiB of LOAD segments.  Current orch
+         * allocman pool (512 KiB) and frame budget are not sized for this;
+         * SPAWN is expected to fail with allocator exhaustion in δ-1.
+         * The failure diagnostic informs the budget bump needed for L11-γ. */
+        {
+            static orch_spawn_msg_t py_msg;
+            memset(&py_msg, 0, sizeof(py_msg));
+            const char *py_argv[] = { "python3", "-c", "print(2+2)" };
+            strlcpy(py_msg.binname, "python3.12-static", ORCH_SPAWN_BINNAME_BYTES);
+            py_msg.argc    = 3;
+            py_msg.profile = 0;
+            py_msg.initial_tier = 0;
+            size_t py_off = 0;
+            for (int i = 0; i < 3; ++i) {
+                size_t l = strlen(py_argv[i]) + 1;
+                if (py_off + l >= ORCH_SPAWN_ARGV_BYTES) break;
+                memcpy(py_msg.argv_pool + py_off, py_argv[i], l);
+                py_off += l;
+            }
+            size_t nwords_py = sizeof(py_msg) / sizeof(seL4_Word);
+            seL4_Word *src_py = (seL4_Word *)&py_msg;
+            for (size_t i = 0; i < nwords_py; ++i) seL4_SetMR(i, src_py[i]);
+            seL4_MessageInfo_t info_py = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_py);
+            printf("[root] L11-β-2 attempt · spawning python3.12-static (24 MiB ELF · expect allocman exhaustion in δ-1)\n");
+            seL4_MessageInfo_t reply_py = seL4_Call(orch_ep, info_py);
+            seL4_Word rc_py = seL4_MessageInfo_get_label(reply_py);
+            if (rc_py != 0) {
+                printf("[root] L11-β-2 · SPAWN failed (rc=%lu) · expected if frame budget < ELF size · diagnostic captured\n",
+                       (unsigned long)rc_py);
+            } else {
+                printf("[root] L11-β-2 · python3.12-static SPAWNED · hello world incoming?\n");
+            }
+        }
+
         /* Demo #1 · L5 · cat /etc/os-release with Ubuntu profile. */
         {
             static orch_spawn_msg_t spawn_msg;
