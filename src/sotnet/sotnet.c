@@ -103,6 +103,10 @@ void sotnet_init(uint32_t our_ip_be)
 /* -------------------------------------------------------------------------
  * handle_arp: respond to an ARP request for our IP.
  * -------------------------------------------------------------------------*/
+/* N5 · ARP cache learn hook (forward decl) · owned by arp-cache worker.
+ * The worker provides arp_cache_learn() in src/sotnet/arp.c and calls it
+ * from inside handle_arp() at the named sentinel below. */
+
 static void handle_arp(const uint8_t *frame, size_t len)
 {
     if (len < 14 + 28) return;
@@ -319,6 +323,8 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     /* sotNet-ζ · record flow for telemetry */
     sotnet_record_send(0, dst_ip_be, dst_port_be, src_port_be, (uint32_t)data_len);
 
+    /* N4 · routing table consult · owned by routing worker · select dst eth_mac */
+
     int rc = virtio_net_tx(tx_buffer, pkt_len);
 
     /* sotNet-δ · STS · commit or abort based on tx result. */
@@ -493,11 +499,16 @@ int sotnet_poll(void)
     const struct eth_hdr *eth = (const struct eth_hdr *)rx_buf;
     uint16_t et = ntohs_(eth->ethertype);
 
+    /* === v0.7 batch · pre-scaffolded dispatch slots ===
+     * Each worker inserts its handler call at its named hook below.
+     * Do NOT add new branches anywhere else. */
     if (et == 0x0806) {
         handle_arp(rx_buf, got);
     } else if (et == 0x0800) {
         handle_icmp(rx_buf, got);
+        /* N2 · TCP-RST stub · owned by tcp-stub worker · proto=6 inside IPv4 */
     }
+    /* N3 · IPv6 (0x86dd) handler hook · owned by ipv6 worker */
     /* All other ethertypes are silently ignored. */
     return 0;
 }

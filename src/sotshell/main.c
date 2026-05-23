@@ -58,6 +58,10 @@ static int serial_getchar(void)
  */
 static int read_line(char *buf, size_t buf_size)
 {
+    /* === v0.7 · S1 · input-layer hook ===
+     * S1 worker replaces the simple poll loop below with a call to
+     * sotshell_readline(buf, buf_size) that supports arrows + history
+     * + tab completion.  Until S1 lands, the simple poll loop runs. */
     size_t pos = 0;
     while (pos < buf_size - 1) {
         int c = serial_getchar();
@@ -740,6 +744,11 @@ static int cmd_interactive(seL4_CPtr orch_ep)
 /* ------------------------------------------------------------------ */
 static int run_command(seL4_CPtr orch_ep, const char *line)
 {
+    /* === v0.7 · S2 · parser-layer hook ===
+     * S2 worker intercepts here to parse pipes / redirection / globs
+     * BEFORE the strcmp dispatch below.  If S2 returns 1, the line was
+     * consumed (pipe pipeline executed); the simple dispatch is skipped. */
+
     /* Extract first token (command name). */
     char cmd[32];
     int i = 0;
