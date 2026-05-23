@@ -447,11 +447,63 @@ int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
             ? -(int64_t)LX_EFAULT : 0;
 }
 
-/* newfstatat(dirfd, path, statbuf, flags) · L2 ignores dirfd and flags. */
+/* U7 · dirfd resolution helper.
+ *
+ * Validates dirfd against the spec for openat / newfstatat / etc.:
+ *   - AT_FDCWD (-100) → cwd-relative (cwd is "/" in LUCAS) · returns 0
+ *   - absolute path  → dirfd is ignored by POSIX · returns 0
+ *   - fd is an open VFS handle on a directory → returns 0 (best-effort:
+ *     we lack a per-fd path field so relative-path concat falls back to
+ *     root, which matches LUCAS's flat namespace · still log it).
+ *   - anything else → returns -LX_EBADF
+ *
+ * `pathname` may be NULL when only the dirfd is being validated
+ * (e.g. future fchdir).  When non-NULL we use it only to detect the
+ * absolute/relative case so callers can short-circuit.
+ */
+#ifndef LX_AT_FDCWD
+#define LX_AT_FDCWD ((int64_t)-100)
+#endif
+
+static int64_t u7_validate_dirfd(lucas_state_t *st, int64_t dirfd,
+                                  const char *pathname) {
+    if (dirfd == LX_AT_FDCWD) return 0;
+    if (pathname && pathname[0] == '/') return 0;  /* absolute · dirfd ignored */
+    /* Invalid fd range → -EBADF (POSIX). */
+    if (dirfd < 0 || dirfd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[dirfd];
+    if (e->kind == LUCAS_FD_INVALID && !e->is_std) return -(int64_t)LX_EBADF;
+    /* Open fd that is NOT a directory → -ENOTDIR (POSIX).  STDIO/pipes are
+     * never directories; VFS fds need an fstat probe. */
+    if (e->kind != LUCAS_FD_VFS || !e->mount) return -(int64_t)20; /* -ENOTDIR */
+    if (e->mount->ops->fstat) {
+        struct lx_stat sb;
+        memset(&sb, 0, sizeof(sb));
+        int rc = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
+        if (rc < 0) return -(int64_t)LX_EBADF;
+        if ((sb.st_mode & LX_S_IFMT) != LX_S_IFDIR) return -(int64_t)20; /* -ENOTDIR */
+    }
+    /* Valid directory fd · LUCAS lacks a per-fd path slot so the relative
+     * pathname is resolved from "/" (same as AT_FDCWD).  Log so the
+     * operator can see openat / newfstatat exercising this branch. */
+    printf("[openat] dirfd=%ld vfs/dir · path='%s' resolving from /\n",
+           (long)dirfd, pathname ? pathname : "(null)");
+    return 0;
+}
+
+/* newfstatat(dirfd, path, statbuf, flags).  U7 · dirfd-aware.
+ * - AT_FDCWD or absolute path: forward to stat.
+ * - Real dirfd: validate it's an open directory fd; on success forward
+ *   to stat (path resolves under "/" because LUCAS has no cwd field). */
 int64_t lucas_sys_newfstatat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
                               uint64_t statbuf, uint64_t flags,
                               uint64_t _a4, uint64_t _a5) {
-    (void)dirfd; (void)flags; (void)_a4; (void)_a5;
+    (void)flags; (void)_a4; (void)_a5;
+    char path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
+        return -(int64_t)LX_EFAULT;
+    int64_t rc = u7_validate_dirfd(st, (int64_t)dirfd, path);
+    if (rc < 0) return rc;
     return lucas_sys_stat(st, path_vaddr, statbuf, 0, 0, 0, 0);
 }
 
@@ -569,14 +621,29 @@ int64_t lucas_sys_readlinkat(lucas_state_t *st,
 /* === L10: openat · open with dirfd ======================================== */
 
 /* openat(dirfd, path, flags, mode): vi uses this to open its edit file.
- * L10: ignore dirfd (treat as AT_FDCWD · relative paths resolve from "/").
- * The actual path resolution is handled by vfs_resolve which always
- * searches from the VFS root, so ignoring dirfd is safe for our use-case. */
+ *
+ * U7 · dirfd-aware:
+ *  - dirfd == AT_FDCWD (-100): existing behavior · forward to open().
+ *  - pathname is absolute ("/..."): POSIX says dirfd is ignored · forward.
+ *  - dirfd is an open VFS directory fd: validate, then forward.  LUCAS
+ *    has no per-fd path slot so the path is resolved from "/" (same as
+ *    AT_FDCWD); a [openat] log line marks the case for the operator.
+ *  - dirfd is not a directory or is invalid: -EBADF.
+ */
 int64_t lucas_sys_openat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
                           uint64_t flags, uint64_t mode,
                           uint64_t _a4, uint64_t _a5) {
-    (void)dirfd; (void)_a4; (void)_a5;
-    /* Delegate to open(path, flags, mode) with dirfd ignored. */
+    (void)_a4; (void)_a5;
+    char path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
+        return -(int64_t)LX_EFAULT;
+    /* U7 audit · trace every openat at the boundary so operators can
+     * confirm musl/init really exercises this path.  Use a compact form
+     * (the inner open() also logs success/failure with its own line). */
+    printf("[openat] dirfd=%ld path='%s' flags=0x%lx\n",
+           (long)(int64_t)dirfd, path, (unsigned long)flags);
+    int64_t rc = u7_validate_dirfd(st, (int64_t)dirfd, path);
+    if (rc < 0) return rc;
     return lucas_sys_open(st, path_vaddr, flags, mode, 0, 0, 0);
 }
 
@@ -603,7 +670,7 @@ int64_t lucas_sys_pread64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
 
 int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
                         uint64_t arg, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)arg; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a3; (void)_a4; (void)_a5;
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *e = &st->fds[fd];
     if (e->kind == LUCAS_FD_INVALID && !e->mount && !e->is_std) return -(int64_t)LX_EBADF;
@@ -616,10 +683,58 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
         case 4:  /* F_SETFL */
             e->flags = (int)arg;
             return 0;
-        case 0:  /* F_DUPFD */
-        case 1030: /* F_DUPFD_CLOEXEC */
-            /* L2: not implementing dup-via-fcntl; busybox typically uses dup2 */
-            return -(int64_t)22;  /* -EINVAL */
+        case 0:    /* F_DUPFD          · arg = min fd */
+        case 1030: /* F_DUPFD_CLOEXEC  · arg = min fd, set CLOEXEC */
+        {
+            int min_fd = (int)arg;
+            if (min_fd < 0 || min_fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EINVAL;
+            int newfd = -1;
+            for (int i = min_fd; i < LUCAS_MAX_FDS; ++i) {
+                if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
+                    newfd = i;
+                    break;
+                }
+            }
+            if (newfd < 0) return -(int64_t)24;  /* -EMFILE */
+            /* Re-fetch source pointer (st->fds may have been written above). */
+            lucas_fd_t *src = &st->fds[fd];
+            lucas_fd_t *dst = &st->fds[newfd];
+            *dst = *src;
+            /* Bump pipe refcount so a future close on dst is symmetric. */
+            if (src->kind == LUCAS_FD_PIPE_READ && src->pipe) {
+                lucas_pipe_add_reader(src->pipe);
+            } else if (src->kind == LUCAS_FD_PIPE_WRITE && src->pipe) {
+                lucas_pipe_add_writer(src->pipe);
+            }
+            /* F_DUPFD_CLOEXEC: caller wants FD_CLOEXEC set on the new fd.
+             * LUCAS has no real exec yet (no fd survives exec because
+             * there is no exec) so this flag has no operational effect.
+             * F_GETFD on the new fd still returns 0 · matches the L2
+             * stub for FD_CLOEXEC and is invisible to musl's open-paths. */
+            printf("[fcntl] F_DUPFD%s fd=%lu min=%d → newfd=%d\n",
+                   (cmd == 1030) ? "_CLOEXEC" : "",
+                   (unsigned long)fd, min_fd, newfd);
+            return (int64_t)newfd;
+        }
+        case 5:    /* F_GETLK  · advisory lock query · LUCAS has no locks */
+        case 6:    /* F_SETLK  · acquire/release advisory lock */
+        case 7:    /* F_SETLKW · same, blocking variant */
+            /* musl libc calls these during stdio init · return 0 (lock
+             * granted / no conflict) so callers proceed.  No real lock
+             * state yet. */
+            printf("[fcntl] F_%sLK%s fd=%lu · stub OK\n",
+                   (cmd == 5) ? "GET" : "SET",
+                   (cmd == 7) ? "W" : "",
+                   (unsigned long)fd);
+            return 0;
+        case 9:    /* F_GETOWN · returns the pid receiving SIGIO */
+            /* δ-1: log + return 0 · no signal-on-fd yet. */
+            printf("[fcntl] F_GETOWN fd=%lu · stub returns 0\n", (unsigned long)fd);
+            return 0;
+        case 8:    /* F_SETOWN · sets pid receiving SIGIO */
+            printf("[fcntl] F_SETOWN fd=%lu arg=%ld · stub OK\n",
+                   (unsigned long)fd, (long)arg);
+            return 0;
         default:
             return 0;  /* unknown cmd · permissive */
     }
