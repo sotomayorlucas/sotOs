@@ -786,12 +786,75 @@ int64_t lucas_sys_tgkill(lucas_state_t *st, uint64_t tgid, uint64_t tid, uint64_
  */
 
 /* mprotect: musl calls this to mark stack guard + program segments.
- * We have no real page-protection enforcement; return success. */
+ *
+ * U5 · real seL4 page-protection ops.
+ *
+ * Translates Linux PROT_{NONE,READ,WRITE,EXEC} bits into seL4_CapRights
+ * and remaps every frame in [addr, addr+len) at its current vaddr with
+ * the new rights via seL4_X86_Page_Map (re-map = update permissions on
+ * x86_64).  Pages that aren't mapped report -EACCES per Linux semantics. */
 int64_t lucas_sys_mprotect(lucas_state_t *st,
                             uint64_t addr, uint64_t len, uint64_t prot,
                             uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)addr; (void)len; (void)prot;
     (void)_a3; (void)_a4; (void)_a5;
+
+    printf("[mprotect] pid=%d addr=0x%lx len=%lu prot=0x%lx\n",
+           st->fake_pid,
+           (unsigned long)addr,
+           (unsigned long)len,
+           (unsigned long)prot);
+
+    /* Validate page-alignment of addr + len (U5 spec).  Linux's man-page
+     * defines EINVAL for misaligned addr; len is rounded up there, but
+     * the U5 contract is stricter — reject both. */
+    if (addr & 0xFFFUL)            return -(int64_t)LX_EINVAL;
+    if (len & 0xFFFUL)             return -(int64_t)LX_EINVAL;
+    if (len == 0)                  return 0;  /* glibc-compatible no-op */
+
+    /* Build seL4 rights from Linux PROT_* bits.
+     * Linux: PROT_NONE=0 PROT_READ=1 PROT_WRITE=2 PROT_EXEC=4.
+     * seL4 on x86_64 has no separate execute bit; PROT_EXEC implies
+     * read.  PROT_WRITE without PROT_READ is unusual but mappable. */
+    seL4_CapRights_t rights;
+    if (prot == 0) {
+        /* PROT_NONE · drop all access. */
+        rights = seL4_NoRights;
+    } else {
+        int can_read  = (prot & (LX_PROT_READ | LX_PROT_EXEC)) ? 1 : 0;
+        int can_write = (prot & LX_PROT_WRITE) ? 1 : 0;
+        rights = seL4_CapRights_new(0, 0, can_read, can_write);
+    }
+
+    /* Iterate page-by-page across the requested range.  addr and len are
+     * now both 4 KiB-aligned · end = addr + len.  Guard the addition
+     * against wrap (huge len from a buggy/hostile client). */
+    if (len > (UINTPTR_MAX - addr)) return -(int64_t)LX_EINVAL;
+    uintptr_t end = addr + len;
+    for (uintptr_t va = addr; va < end; va += 0x1000UL) {
+        seL4_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs,
+                                              (void *)va);
+        if (!frame_cap) {
+            /* Linux returns EACCES (errno 13) for unmapped pages in the
+             * range.  We log once and return immediately · pages already
+             * remapped are left at their new rights (matches Linux best-
+             * effort semantics on partial failure). */
+            printf("[mprotect] pid=%d unmapped page at 0x%lx · -EACCES\n",
+                   st->fake_pid, (unsigned long)va);
+            return -(int64_t)13;  /* -EACCES */
+        }
+
+        int err = seL4_X86_Page_Map(frame_cap,
+                                    st->client_vspace,
+                                    (seL4_Word)va,
+                                    rights,
+                                    seL4_X86_Default_VMAttributes);
+        if (err) {
+            printf("[mprotect] pid=%d Page_Map failed at 0x%lx (err=%d)\n",
+                   st->fake_pid, (unsigned long)va, err);
+            return -(int64_t)LX_EINVAL;
+        }
+    }
+
     return 0;
 }
 
