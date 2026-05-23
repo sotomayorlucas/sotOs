@@ -22,6 +22,33 @@ Eight milestones (L1-L8) of the spec are minimal-viable complete:
 
 A single QEMU boot exercises L4+L5+L6+L7+L8 demos in sequence; the regression smoke script `scripts/smoke-l1-l8.sh` greps for 14 milestone signatures.
 
+## What's new (2026-05-22)
+
+- **Deception engine end-to-end**: Forman-Ricci curvature monitor
+  fires `[sotfs-θ] RANSOMWARE candidate` on synthetic ransomware
+  fixture · sentinel as sibling process drives tier promotion via
+  IPC round-trip · Tier 1 silences write + sendto · Tier 2 swaps
+  to honey content + phantom internet stub.
+
+- **Operator console with 18+ commands**: sotShell ls / cat /
+  mkdir / rm / tail / grep / plant / ghost / phantom / clear /
+  promote / kill / sotinfo / list / sotnet / help / quit + interactive
+  mode triggered by typing at QEMU serial console.
+
+- **Three sibling processes** spawned by root:
+  - sotOs-lucas-orch (LUCAS Linux ABI translator)
+  - sotOs-sto (transactional object server)
+  - sotOs-sentinel (anomaly detector + tier promoter)
+  - sotOs-shell (operator console)
+  All capability-isolated via seL4 IPC.
+
+- **OpenBSD lineage vendored**: strlcpy/strlcat, arc4random
+  ChaCha20 PRNG, mmap guard pages + ASLR jitter, pledge templates
+  with sentinel audit trail.
+
+- **41/41 smoke** regression checks across L1-L10 + sotFS workstream
+  + sotNet workstream + sotShell + sentinel demos.
+
 ## Why it could matter
 
 - Most deception engines run as Linux user-space tools (canaries, honey files) and a determined attacker can tell. sotOs builds deception **into the OS at the capability level**, indistinguishable from inside.
@@ -31,7 +58,7 @@ A single QEMU boot exercises L4+L5+L6+L7+L8 demos in sequence; the regression sm
 ## What's next
 
 - **L9-L11 sotBox Gráfico**: native Wayland compositor + shadow GUI for graphical-malware analysis. Architecture sketched in spec §12.5.
-- **Sentinel automation**: currently tier transitions are set at spawn. L6-Phase-B adds the sentinel process with event streaming + runtime tier promotion based on observed anomalies.
+- **sotNet-δ full**: STO-backed transactional sendto for Tier 1/2 network phantom (Phase 1 in-tree; Phases 2-3 ongoing).
 - **Adoption story**: this is BASE4 Security R&D internal work. Designed for red/blue/threat-intel teams that need a transparent-deception runtime they can trust line-by-line.
 
 ## Read more

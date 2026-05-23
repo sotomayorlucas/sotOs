@@ -2,7 +2,7 @@
 
 > Capability-based OS in pure C on top of seL4 · runs Linux ELF binaries unmodified through **sotBox** (LUCAS + STAR), with built-in transactional deception.
 
-**Status (2026-05-22):** killer-feature roadmap L1-L8 minimal-viable complete. Booted in QEMU with sotShell printing `sotinfo`, busybox running under VFS + fork + pipes + execve, Tier 1 ghost mode rolling back writes, Tier 2 mirror phantom serving honey credentials.
+**Status (session-end 2026-05-22):** killer-feature roadmap L1-L10 minimal-viable complete. 41/41 smoke checks pass. Deception engine end-to-end: Forman-Ricci curvature monitor → sentinel tier promotion → Tier 1 ghost + Tier 2 phantom. sotShell operator console with 18+ commands. sotNet-δ transactional sendto. PTY VFS at /dev/p. OpenBSD lineage vendored.
 
 ## What it is
 
@@ -47,6 +47,19 @@ ops:x:1002:1002:OpsEng,,,:/home/ops:/bin/bash
 
 (Earlier demos · L1 hello-world, L2 `ls /etc`, L3 `sh -c "ls /etc | grep passwd"`, L3c `cat /proc/self/maps` · also fire under their tiers, subject to the known allocman-pool exhaustion limit · see the spec.)
 
+## Recent additions (2026-05-22)
+
+| Feature | Summary |
+|---|---|
+| **sotFS-θ rule pack** | Forman-Ricci curvature detects ransomware + lateral movement; fires `[sotfs-θ] RANSOMWARE candidate` on fixture |
+| **Sentinel as sibling** | A3-Phase-B-v2: sentinel spawned as peer of orch, drives tier promotion via IPC round-trip |
+| **sotNet-γ Ghost sendto** | Tier 1 sendto silently dropped (Ghost Connection); Tier 2 phantom redirect stub scaffolded |
+| **sotNet-δ Phase 1** | Each sendto wrapped in STO transaction; rollback on ghost tier |
+| **sotShell 18+ commands** | L4-Phase-D: full operator console with ls/cat/mkdir/rm/tail/grep/plant/ghost/phantom/promote/kill/sotnet/clear/quit + interactive mode |
+| **L10 PTY full** | VFS backend mounted at /dev/p; busybox vi can open a pty |
+| **OpenBSD lineage** | strlcpy/strlcat, arc4random ChaCha20 PRNG, mmap guard pages + ASLR jitter, pledge templates with sentinel audit |
+| **41/41 smoke baseline** | Up from 33/33; covers L1-L10 + sotFS + sotNet + sotShell + sentinel workstreams |
+
 ## Roadmap
 
 | ID | Scope | Demo |
@@ -61,9 +74,11 @@ ops:x:1002:1002:OpsEng,,,:/home/ops:/bin/bash
 | L6 ✓ | Tier 1 Ghost Mode · silent write rollback | `[ghost] SILENT` log, binary unaware |
 | L7 ✓ | Tier 2 Mirror Phantom · honey content overlay | `cat /etc/passwd` shows honey users |
 | L8 ✓ | honey-access tracking · attack-intent telemetry | `[honey] read · count=N` per access |
-| L9-L11 | sotBox Gráfico (Wayland compositor + shadow GUI) | spec §12.5 · post-killer-feature |
+| L9 ✓ | sotFS-θ Forman-Ricci curvature rules · ransomware + lateral-movement detection | `[sotfs-θ] RANSOMWARE candidate` fires on fixture |
+| L10 ✓ | PTY VFS backend at /dev/p · busybox vi can access | `[vfs] /dev/p mounted` |
+| L11-L13 | sotBox Gráfico (Wayland compositor + shadow GUI) | spec §12.5 · post-killer-feature |
 
-All L1-L8 marks are "minimal viable" · core demo works, some deferred features documented per-milestone (sentinel process, runtime tier promotion, honey-planting API, tmpfs, interactive console).
+All L1-L10 marks are "minimal viable" · core demo works, some deferred features documented per-milestone. 41/41 smoke regression checks pass.
 
 ## Why C, on libsel4 raw
 
@@ -86,21 +101,56 @@ Auditability line by line. Every line of userland is C plain. The only "framewor
 │  · runs the shared fault loop · dispatches by badge         │
 │  · LUCAS translates Linux syscalls (~40 implemented)        │
 │  · STAR tier dispatch: Tier 0 / 1 (ghost) / 2 (honey)       │
+│  · sotNet-δ: each sendto wrapped in STO transaction         │
 │  · 16 untypeds delegated from root via cap_copy             │
-└──────┬──────────────────────────────────────┬───────────────┘
-       │ IPC ORCH_OP_QUERY_STATUS             │ IPC ORCH_OP_SPAWN/etc.
-       ▼                                       ▼
-┌─────────────────────────┐         ┌──────────────────────────┐
-│  sotShell (native)      │         │  root task                │
-│  · sees the truth       │         │  · spawns orch + sotShell │
-│  · sotinfo command      │         │  · delegates untypeds     │
-│  · prints sotBox table  │         │  · sends SPAWN messages   │
-└─────────────────────────┘         └──────────────────────────┘
+└──────┬───────────────┬──────────────────────┬───────────────┘
+       │ QUERY_STATUS  │ PROMOTE              │ SPAWN/etc.
+       ▼               ▼                       ▼
+┌──────────────┐ ┌────────────────────┐ ┌──────────────────────┐
+│  sotShell    │ │  sentinel          │ │  root task            │
+│  · 18+ cmds  │ │  · Forman-Ricci    │ │  · spawns all 4 sibs  │
+│  · sotinfo   │ │    curvature rules │ │  · delegates untypeds │
+│  · ls/cat/   │ │  · tier promotion  │ │  · sends SPAWN msgs   │
+│    plant/    │ │    via IPC         │ └──────────────────────┘
+│    ghost/    │ │  · audit trail     │
+│    phantom   │ └────────────────────┘
+│  · interactive        sto
+│    mode      │ · transactional OCC
+└──────────────┘   server (sotNet-δ)
 ```
 
 See `docs/superpowers/specs/2026-05-21-lucas-killer-feature-design.md` for the architecture spec (sotBox tiers, LUCAS, STAR, sotBox Gráfico vision).
 
 See `docs/superpowers/specs/2026-05-21-adr-005-sel4-syscall-rsp-save.md` for the kernel patch (ADR-005 · seL4 doesn't preserve user RSP on `syscall` trap; we patch `handle_fastsyscall` to save it).
+
+## sotShell operator console
+
+After boot, sotShell auto-runs a scripted demo, then polls serial for 100 ms. If you type any key (when QEMU runs with `-serial stdio`), you drop into interactive mode:
+
+```
+sotos> help
+commands: sotinfo, list, sotnet, ls, cat, mkdir, rm, tail, grep,
+          plant, ghost, phantom, clear, promote, kill, interactive, quit
+
+sotos> ls /tmp
+  welcome           23 bytes  file
+  honey-aws-creds  137 bytes  file
+  ...
+
+sotos> ghost 2
+[orch] PROMOTE pid=2 tier 0 → 1 (Ghost Mode · writes silenced)
+[sentinel-ext] operator promoted pid=2 to tier=1
+
+sotos> sotnet
+[sotnet] sotBox 1 · tier=0 · tx_pending=0
+[sotnet] sotBox 2 · tier=1 · ghost sendto active
+
+sotos> promote 2 2
+[orch] PROMOTE pid=2 tier 1 → 2 (Mirror Phantom · honey active)
+[sentinel-ext] operator promoted pid=2 to tier=2
+```
+
+The `plant` command writes a honey file into a sotBox VFS; `phantom` shows the current phantom-redirect stub status. All operator actions are logged to the sentinel audit trail.
 
 ## Layout
 
@@ -110,8 +160,10 @@ See `docs/superpowers/specs/2026-05-21-adr-005-sel4-syscall-rsp-save.md` for the
 | `src/root/` | Root task: boots first, spawns orchestrator, delegates untypeds, sends SPAWN messages. |
 | `src/orch/` | lucas-orchestrator process: sotbox_table, shared fault loop, spawn/fork/execve/wait4/pipe/dup2 implementations, ORCH_OP_QUERY_STATUS for sotShell. |
 | `src/lucas/` | LUCAS library: syscall handlers (handlers_fs/proc/mem.c), VFS (vfs.c + backends_static.c with Alpine/Ubuntu/honey + backends_proc.c with /proc synthesis), ELF loader, fault loop dispatch. |
-| `src/sotshell/` | sotShell native binary: queries orch via IPC, prints sotinfo. |
-| `src/sto/` | STO server (Phase 1 · OCC for sotOs-native clients). Background of project, not the killer-feature focus. |
+| `src/sotshell/` | sotShell native binary: 18+ operator commands, interactive mode, queries orch + sentinel via IPC. |
+| `src/sentinel/` | Sentinel sibling process: Forman-Ricci curvature rules, anomaly detection, tier promotion via IPC, pledge audit trail. |
+| `src/sotnet/` | sotNet stack: UDP routing through sotnet, Ghost sendto (Tier 1 silent drop), Phantom redirect stub (Tier 2), STO-backed transactional sendto (δ Phase 1). |
+| `src/sto/` | STO server (OCC transactional object server · used by sotNet-δ for sendto wrapping). |
 | `src/test/` | Test fixtures: lucas_hello, lucas_fork_test (asm), lucas_busybox (Alpine prebuilt). |
 | `include/lucas/` | LUCAS shared protocol headers + Linux ABI types. |
 | `include/orch/` | Orchestrator IPC protocol + sotBox type aliases. |
