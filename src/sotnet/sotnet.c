@@ -25,6 +25,7 @@
  */
 
 #include <sotnet/sotnet.h>
+#include <sotnet/ipv6.h>
 #include <sto_local.h>
 #include <orch/proto.h>
 #include <sel4/sel4.h>
@@ -508,7 +509,7 @@ int sotnet_poll(void)
         handle_icmp(rx_buf, got);
         /* N2 · TCP-RST stub · owned by tcp-stub worker · proto=6 inside IPv4 */
     }
-    /* N3 · IPv6 (0x86dd) handler hook · owned by ipv6 worker */
+    else if (et == 0x86dd) { handle_ipv6(rx_buf, got); }
     /* All other ethertypes are silently ignored. */
     return 0;
 }
