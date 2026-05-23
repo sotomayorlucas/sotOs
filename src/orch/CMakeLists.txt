@@ -23,7 +23,8 @@ add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox
     ${CMAKE_SOURCE_DIR}/src/sotnet/phantom.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/dns.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp.c
-    ${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c)
+    ${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c
+    ${CMAKE_SOURCE_DIR}/src/sotnet/arp.c)
 # virtio-blk Phase 2b · compile the PCI discovery source at -Os alongside
 # the other sotfs storage files.  It needs seL4 syscall headers which orch
 # already has via target_link_libraries(... sel4 ...).
@@ -49,6 +50,9 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · N3 · IPv6 + ICMPv6 echo + Neighbor Solicitation.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/ipv6.c
+    PROPERTIES COMPILE_FLAGS "-Os")
+# sotNet · N5 · ARP cache (LRU 16, 5min TTL).
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/arp.c
     PROPERTIES COMPILE_FLAGS "-Os")
 
 target_include_directories(sotOs-lucas-orch PRIVATE
