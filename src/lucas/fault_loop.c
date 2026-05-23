@@ -132,6 +132,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         }
 
         regs.rax = (uint64_t)ret;
+        regs.rflags &= ~(uint64_t)0x100;  /* PY1: explicitly clear TF before user resume */
         regs.rip += 2;
         /* U1 · signals · check pending queue after each successful syscall
          * return.  If a deliverable signal is queued, the helper rewrites
