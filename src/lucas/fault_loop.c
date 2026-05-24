@@ -12,6 +12,12 @@
 #include <stdint.h>
 #include <limits.h>
 
+/* L1-rax-readback: opt-in diagnostic.  Define LUCAS_TRACE_RAX_READBACK at
+ * build time (e.g. via -DLUCAS_TRACE_RAX_READBACK=1) to enable a post-write
+ * ReadRegisters trace that verifies whether LUCAS's WriteRegisters actually
+ * landed rax in the client TCB.  Findings (RAX_LANDED_OK): see
+ * docs/l1-rax-readback.md. */
+
 /* Peek 8 bytes at client_vaddr · uses dup_and_map of the backing frame.
  * Returns 0 and *out=value on success, -1 on EFAULT.  Same pattern as
  * the handlers' lucas_copy_*. */
@@ -250,6 +256,19 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
                                        18, &regs);
         if (err) printf("[lucas] WriteRegisters failed (err=%d)\n", err);
+
+#ifdef LUCAS_TRACE_RAX_READBACK
+        /* L1-rax-readback: after WriteRegisters, immediately Read back to
+         * verify rax landed.  Gated on rip range to limit noise. */
+        if (regs.rip >= 0x00400000UL && regs.rip <= 0x01300000UL) {
+            seL4_UserContext rb;
+            int rerr = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
+                                               sizeof(rb)/sizeof(seL4_Word), &rb);
+            printf("[l:rax-rb] sysno=%u rip_wrote=0x%lx rip_rb=0x%lx rax_wrote=0x%lx rax_rb=0x%lx (rerr=%d)\n",
+                   sysno, (unsigned long)regs.rip, (unsigned long)rb.rip,
+                   (unsigned long)regs.rax, (unsigned long)rb.rax, rerr);
+        }
+#endif
 
         seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 
