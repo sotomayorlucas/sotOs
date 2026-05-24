@@ -187,6 +187,19 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                  * fault loop stays healthy. */
                 regs.rip += 2;
             }
+        } else if (sysno == 56 /* SYS_clone */) {
+            /* M2-bug-2 / PY8: clone's post-syscall byte is REX (0x48), not c3.
+             * The +2 magic still happens · apply the same manual-pop bypass so
+             * the parent thread's `test %rax, %rax; ...; ret` flow continues
+             * correctly past `lucas_thread_clone`. */
+            uint64_t popped_rip = 0;
+            if (lucas_copy_from_client(st, (uintptr_t)regs.rsp,
+                                        &popped_rip, sizeof(popped_rip)) == 0) {
+                regs.rip  = popped_rip;
+                regs.rsp += 8;
+            } else {
+                regs.rip += 2;
+            }
         } else {
             /* Standard syscall advance · post-syscall instruction will
              * execute in user mode. */
