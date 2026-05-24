@@ -188,18 +188,21 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                 regs.rip += 2;
             }
         } else if (sysno == 56 /* SYS_clone */) {
-            /* M2-bug-2 / PY8: clone's post-syscall byte is REX (0x48), not c3.
-             * The +2 magic still happens · apply the same manual-pop bypass so
-             * the parent thread's `test %rax, %rax; ...; ret` flow continues
-             * correctly past `lucas_thread_clone`. */
-            uint64_t popped_rip = 0;
-            if (lucas_copy_from_client(st, (uintptr_t)regs.rsp,
-                                        &popped_rip, sizeof(popped_rip)) == 0) {
-                regs.rip  = popped_rip;
-                regs.rsp += 8;
-            } else {
-                regs.rip += 2;
-            }
+            /* M2-bug-3: PY8 originally applied the manual-pop bypass here,
+             * mirroring PY6's `c3` workaround.  Investigation in
+             * docs/M2-bug-3-parent-rax-investigation.md showed that PY8 is
+             * unsafe for fall-through clone callers: the pthread_test
+             * fixture issues `syscall` at top-level without a preceding
+             * `call`, so `[rsp]` holds `argc` (= 1), not a return address.
+             * The bypass therefore set rip to 0x1 and the parent walked
+             * into unmapped memory.
+             *
+             * Use the standard +2 advance · the next instruction
+             * (`test %rax,%rax`) runs in user mode like any other
+             * post-syscall fall-through.  For libc-wrapped clone where the
+             * post-syscall byte IS 0xc3, the generic `c3` branch above
+             * already handles the case.  Sysno=56 needs no special bypass. */
+            regs.rip += 2;
         } else {
             /* Standard syscall advance · post-syscall instruction will
              * execute in user mode. */
