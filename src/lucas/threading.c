@@ -88,6 +88,12 @@ int lucas_futex_wake(lucas_state_t *st, uint64_t uaddr, int max_wake) {
                 regs.rip += 2;
                 regs.rcx = regs.rip;
                 regs.r11 = regs.rflags;
+#ifdef LUCAS_TRACE_L2_WR
+                printf("[l:wr-threading:91] tcb=%lu rax=0x%lx rip=0x%lx (futex_wake)\n",
+                       (unsigned long)waiter->client_tcb,
+                       (unsigned long)regs.rax,
+                       (unsigned long)regs.rip);
+#endif
                 seL4_TCB_WriteRegisters(waiter->client_tcb, false, 0, 18, &regs);
             }
             /* Restore state machine. */
@@ -230,6 +236,12 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     p_regs.r11 = p_regs.rflags;
     if (newsp) p_regs.rsp = (seL4_Word)newsp;
 
+#ifdef LUCAS_TRACE_L2_WR
+    printf("[l:wr-threading:233] tcb=%lu rax=0x%lx rip=0x%lx (clone child)\n",
+           (unsigned long)new_tcb,
+           (unsigned long)p_regs.rax,
+           (unsigned long)p_regs.rip);
+#endif
     err = seL4_TCB_WriteRegisters(new_tcb, false, 0,
                                    sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
     if (err) {

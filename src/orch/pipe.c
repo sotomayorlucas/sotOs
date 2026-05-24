@@ -163,6 +163,12 @@ static void pipe_resume_sotbox(lucas_state_t *st, int64_t retval) {
         regs.rip += 2;          /* advance past syscall instruction */
         regs.rcx  = regs.rip;  /* sysret restores RIP from RCX */
         regs.r11  = regs.rflags;
+#ifdef LUCAS_TRACE_L2_WR
+        printf("[l:wr-orch_pipe:166] tcb=%lu rax=0x%lx rip=0x%lx (pipe_resume)\n",
+               (unsigned long)st->client_tcb,
+               (unsigned long)regs.rax,
+               (unsigned long)regs.rip);
+#endif
         seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
     seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));

@@ -334,6 +334,12 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     regs.rflags = 0x202;   /* IF set, reserved bit 1 */
     /* fs_base = 0 · new musl startup will call arch_prctl SET_FS */
 
+#ifdef LUCAS_TRACE_L2_WR
+    printf("[l:wr-orch_execve:337] tcb=%lu rax=0x%lx rip=0x%lx (execve reset)\n",
+           (unsigned long)st->client_tcb,
+           (unsigned long)regs.rax,
+           (unsigned long)regs.rip);
+#endif
     err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
                                    sizeof(regs)/sizeof(seL4_Word), &regs);
     if (err) {
