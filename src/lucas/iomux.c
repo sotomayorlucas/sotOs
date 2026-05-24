@@ -240,6 +240,12 @@ static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval) {
         regs.rip += 2;          /* advance past the syscall instruction */
         regs.rcx  = regs.rip;
         regs.r11  = regs.rflags;
+#ifdef LUCAS_TRACE_L2_WR
+        printf("[l:wr-iomux:243] tcb=%lu rax=0x%lx rip=0x%lx\n",
+               (unsigned long)st->client_tcb,
+               (unsigned long)regs.rax,
+               (unsigned long)regs.rip);
+#endif
         seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
     seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));

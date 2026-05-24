@@ -200,6 +200,12 @@ int sotbox_try_wakeup_waiter(int exited_pid, int exit_code) {
             regs.rip += 2;
             regs.rcx = regs.rip;    /* mirror for sysret path */
             regs.r11 = regs.rflags;
+#ifdef LUCAS_TRACE_L2_WR
+            printf("[l:wr-sotbox_table:203] tcb=%lu rax=0x%lx rip=0x%lx (wait4_wake)\n",
+                   (unsigned long)st->client_tcb,
+                   (unsigned long)regs.rax,
+                   (unsigned long)regs.rip);
+#endif
             seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
         }
 

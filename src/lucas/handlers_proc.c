@@ -880,6 +880,12 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
     /* Mirror RIP into RCX in case seL4 returns via sysret. */
     regs.rcx = regs.rip;
     regs.r11 = regs.rflags;
+#ifdef LUCAS_TRACE_L2_WR
+    printf("[l:wr-handlers_proc:883] tcb=%lu rax=0x%lx rip=0x%lx (rt_sigreturn)\n",
+           (unsigned long)st->client_tcb,
+           (unsigned long)regs.rax,
+           (unsigned long)regs.rip);
+#endif
     err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     if (err) {
         printf("[signals] rt_sigreturn pid=%d · WriteRegisters err=%d\n",

@@ -253,6 +253,19 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * (or any future TLS-altering syscall) sets those directly
          * via seL4_TCB_SetTLSBase, and our stale local copy would
          * overwrite the kernel-side change. */
+#ifdef LUCAS_TRACE_L2_WR
+        /* L2-spurious-rax · gated diagnostic.  Logs every fault-loop
+         * WriteRegisters where rax is 0/-9/-38 so the cascade described in
+         * docs/l2-spurious-rax-source.md is visible at boot. */
+        if (regs.rax == 0 || regs.rax == (uint64_t)-9LL ||
+            regs.rax == (uint64_t)-38LL) {
+            printf("[l:wr-fault_loop:256] tcb=%lu rax=0x%lx rip=0x%lx sysno=%u\n",
+                   (unsigned long)st->client_tcb,
+                   (unsigned long)regs.rax,
+                   (unsigned long)regs.rip,
+                   sysno);
+        }
+#endif
         err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
                                        18, &regs);
         if (err) printf("[lucas] WriteRegisters failed (err=%d)\n", err);

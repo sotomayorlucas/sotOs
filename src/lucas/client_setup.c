@@ -179,6 +179,12 @@ int lucas_client_setup(lucas_state_t *st) {
     memset(&ctx, 0, sizeof(ctx));
     ctx.rip = (seL4_Word)st->entry_point;
     ctx.rsp = (seL4_Word)st->stack_top;
+#ifdef LUCAS_TRACE_L2_WR
+    printf("[l:wr-client_setup:182] tcb=%lu rax=0x%lx rip=0x%lx (initial)\n",
+           (unsigned long)st->client_tcb,
+           (unsigned long)ctx.rax,
+           (unsigned long)ctx.rip);
+#endif
     err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
                                    sizeof(ctx)/sizeof(seL4_Word), &ctx);
     if (err) { printf("[lucas] WriteRegisters failed (%d)\n", err); return err; }

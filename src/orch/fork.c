@@ -315,6 +315,12 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     p_regs.r11 = p_regs.rflags;
     /* fs_base / gs_base are preserved from parent (TLS shared-memory copy). */
 
+#ifdef LUCAS_TRACE_L2_WR
+    printf("[l:wr-orch_fork:318] tcb=%lu rax=0x%lx rip=0x%lx (fork child)\n",
+           (unsigned long)child->client_tcb,
+           (unsigned long)p_regs.rax,
+           (unsigned long)p_regs.rip);
+#endif
     int werr = seL4_TCB_WriteRegisters(child->client_tcb, false, 0,
                                        sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
     if (werr) {
