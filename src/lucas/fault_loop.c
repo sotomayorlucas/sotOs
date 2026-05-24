@@ -131,6 +131,24 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             return 0;
         }
 
+#ifdef CONFIG_LUCAS_KERNEL_TRACE
+        /* K6-mr-layout: capture IPC buffer state BEFORE we issue any other
+         * syscall.  TCB_ReadRegisters (called immediately below) reuses the
+         * IPC buffer for its reply payload, clobbering the UnknownSyscall
+         * fault MRs (root cause of the original L4-args-from-mr blockage —
+         * see docs/k6-mr-layout-investigation.md). */
+        {
+            seL4_Word _pre_rax = seL4_GetMR(seL4_UnknownSyscall_RAX);
+            if (_pre_rax == 0x9e) {
+                printf("[l:k6-pre] PRE-ReadReg MR[0..17]=");
+                for (int _i = 0; _i < 18; ++_i) {
+                    printf(" %d:%lx", _i, (unsigned long)seL4_GetMR(_i));
+                }
+                printf("\n");
+            }
+        }
+#endif
+
         /* Linux syscall · the path we already know works. */
         seL4_UserContext regs;
         int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
@@ -156,6 +174,23 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * re-deliveries and immune to our own register writebacks. */
         unsigned int sysno = (unsigned int)seL4_GetMR(seL4_UnknownSyscall_RAX);
         lucas_last_enosys_sysno = sysno;
+#ifdef CONFIG_LUCAS_KERNEL_TRACE
+        /* K6-mr-layout: post-ReadReg the IPC buffer has been clobbered by
+         * the ReadRegisters reply payload; the MRs no longer carry the
+         * UnknownSyscall fault values.  Print so we see the difference
+         * relative to [l:k6-pre] above. */
+        if (sysno == 0x9e) {
+            printf("[l:k6-post] POST-ReadReg MR[0..17]=");
+            for (int _i = 0; _i < 18; ++_i) {
+                printf(" %d:%lx", _i, (unsigned long)seL4_GetMR(_i));
+            }
+            printf("\n[l:k6-post] TCB rdi=0x%lx rsi=0x%lx rdx=0x%lx r10=0x%lx r8=0x%lx r9=0x%lx rax=0x%lx rip=0x%lx\n",
+                   (unsigned long)regs.rdi, (unsigned long)regs.rsi,
+                   (unsigned long)regs.rdx, (unsigned long)regs.r10,
+                   (unsigned long)regs.r8,  (unsigned long)regs.r9,
+                   (unsigned long)regs.rax, (unsigned long)regs.rip);
+        }
+#endif
         /* obsd-δ: use dispatch_call which applies pledge gate before handler. */
         int64_t ret = lucas_dispatch_call(st,
                                            sysno,
