@@ -38,6 +38,15 @@ int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
 /* Forward declaration (defined in handlers_fs.c). */
 void lucas_close_all_fds(lucas_state_t *st);
 
+/* Forward declaration (defined in threading.c).  Suspends all child TCBs
+ * created via clone(CLONE_VM|CLONE_THREAD) so they don't outlive the
+ * parent sotBox.  Critical for slot recycling: without this, leftover
+ * child TCBs keep issuing syscalls via the shared badged fault EP, and
+ * those land in whatever new sotBox is later allocated to the same slot
+ * (L7 investigated this as the futex WAKE-storm contaminating Python's
+ * slot after pthread_test exits). */
+extern void lucas_threads_suspend_all(lucas_state_t *st);
+
 int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
                               uint64_t _a1, uint64_t _a2, uint64_t _a3,
                               uint64_t _a4, uint64_t _a5) {
@@ -48,6 +57,14 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
     /* Close all file descriptors: releases pipe refcounts and unblocks
      * any process waiting for EOF on the read end of a pipe we hold. */
     lucas_close_all_fds(st);
+
+    /* M2-bug-5 · suspend any pthread child TCBs BEFORE the parent's TCB
+     * is suspended.  Without this, the children outlive the parent and
+     * keep issuing syscalls under the parent's badge, contaminating the
+     * next sotBox that takes this slot (pthread_test → Python WAKE
+     * storm on 0x402030 documented in L7).  This is a no-op when
+     * n_threads == 0 (the common single-threaded L1 path). */
+    lucas_threads_suspend_all(st);
 
     st->exited    = 1;
     st->exit_code = (int)code;

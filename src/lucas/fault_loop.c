@@ -359,6 +359,13 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         printf("[lucas] non-syscall fault cap reached (slot=%d) · suspending client\n",
                st->slot_index);
         seL4_TCB_Suspend(st->client_tcb);
+        /* M2-bug-5 · same cleanup as the orderly exit_group path: also
+         * suspend any pthread child TCBs so they don't outlive the
+         * parent and contaminate the next sotBox to take this slot. */
+        {
+            extern void lucas_threads_suspend_all(lucas_state_t *);
+            lucas_threads_suspend_all(st);
+        }
         st->exited    = 1;
         st->exit_code = 139;   /* SIGSEGV-ish */
         seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
