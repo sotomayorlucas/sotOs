@@ -137,6 +137,18 @@ echo "[stdlib-pack] python312.zip · ${ZIP_SIZE} bytes · sha1=${ZIP_SHA1}"
 # 3. Idempotency check: compare desired header against the image's header.
 #    We embed the first 16 hex chars of the SHA-1 into the reserved[] field
 #    so a re-pack of identical bytes is a no-op.
+#
+#    ENCODINGS-2 hardening: the previous version of this script could leave
+#    sotfs.img with a stale `zip_size` if any prior invocation was killed
+#    between the zip-rebuild and the dd of the image, or if some path wrote
+#    python312.zip without invoking this script.  We now do two extra checks:
+#
+#      (a) Even on the "skip writes" branch, sanity-check that the *zip bytes
+#          embedded in the image* still match the disk zip's first/last
+#          page · if not, fall through and re-write the image.
+#      (b) Always re-verify the header AND a fingerprint of the embedded
+#          zip after any write so a half-finished script cannot leave the
+#          image inconsistent.
 # ---------------------------------------------------------------------------
 
 # Reserved field = 16 bytes derived from sha1 (first 32 hex chars = 16 bytes).
@@ -154,18 +166,44 @@ hdr = struct.pack('<IIQ16s',
 sys.stdout.write(hdr.hex())
 ")
 
-if [ "$CURRENT_HDR" = "$DESIRED_HDR" ]; then
-    echo "[stdlib-pack] header unchanged · skipping image writes (idempotent)"
-    echo "[stdlib-pack] done · $IMG already current"
-    exit 0
+# Fingerprint of the zip's first 4 bytes (must be 'PK\x03\x04') plus the
+# tail signature bytes ('PK\x05\x06' EOCD marker).  Cheap to compute, and
+# catches the case where the header is correct but the zip bytes at
+# ZIP_OFFSET diverged (e.g. partial dd, truncated image).
+DISK_ZIP_HEAD=$(dd if="$IMG" bs=1 count=4 skip=$ZIP_OFFSET status=none 2>/dev/null | xxd -p || echo "")
+EXPECTED_ZIP_HEAD="504b0304"   # 'PK\x03\x04'
+
+NEED_WRITE=0
+if [ "$CURRENT_HDR" != "$DESIRED_HDR" ]; then
+    NEED_WRITE=1
+    echo "[stdlib-pack] header mismatch · will rewrite image"
+elif [ "$DISK_ZIP_HEAD" != "$EXPECTED_ZIP_HEAD" ]; then
+    NEED_WRITE=1
+    echo "[stdlib-pack] zip head fingerprint mismatch (got=$DISK_ZIP_HEAD want=$EXPECTED_ZIP_HEAD) · will rewrite image"
 fi
 
-# ---------------------------------------------------------------------------
-# 4. Write header at offset 0 and zip at offset 4096.
-# ---------------------------------------------------------------------------
+if [ "$NEED_WRITE" -eq 0 ]; then
+    echo "[stdlib-pack] header + zip head match · skipping image writes (idempotent)"
+    # Even on the skip branch, run the post-write verify so a stale image
+    # cannot quietly succeed.  This catches the bug that motivated this
+    # hardening: header said one zip_size, on-disk zip was a different size.
+else
+    # ----------------------------------------------------------------------
+    # 4. Write header at offset 0 and zip at offset 4096.
+    #
+    #    Write the zip FIRST, then the header.  If the script is killed
+    #    between the two writes the header still says the OLD zip_size,
+    #    which is detectable on the next run (header zip_size != on-disk
+    #    python312.zip size · post-write verify below).  Writing header
+    #    last also means a successful header write implies a successful
+    #    zip write.
+    # ----------------------------------------------------------------------
 
-HDR_FILE="$ZIP_PATH.hdr"
-python3 -c "
+    # Use 4096-byte blocks for the zip write; seek=1 → byte offset 4096.
+    dd if="$ZIP_PATH" of="$IMG" bs=$ZIP_OFFSET conv=notrunc seek=1 status=none
+
+    HDR_FILE="$ZIP_PATH.hdr"
+    python3 -c "
 import struct, sys
 with open('$HDR_FILE', 'wb') as f:
     f.write(struct.pack('<IIQ16s',
@@ -175,20 +213,84 @@ with open('$HDR_FILE', 'wb') as f:
         bytes.fromhex('$RESERVED_HEX')))
 "
 
-dd if="$HDR_FILE" of="$IMG" bs=1 count=32 conv=notrunc seek=$HEADER_OFFSET status=none
-rm -f "$HDR_FILE"
+    dd if="$HDR_FILE" of="$IMG" bs=1 count=32 conv=notrunc seek=$HEADER_OFFSET status=none
+    rm -f "$HDR_FILE"
 
-# Use 4096-byte blocks for the zip write; seek=1 → byte offset 4096.
-dd if="$ZIP_PATH" of="$IMG" bs=$ZIP_OFFSET conv=notrunc seek=1 status=none
-
-# Sanity: verify magic landed correctly.
-ACTUAL_MAGIC=$(dd if="$IMG" bs=1 count=4 status=none 2>/dev/null | xxd -p)
-EXPECTED_MAGIC=$(echo "$MAGIC_LE" | tr -d ' ')
-if [ "$ACTUAL_MAGIC" != "$EXPECTED_MAGIC" ]; then
-    echo "[stdlib-pack] FATAL: magic verify failed · got=$ACTUAL_MAGIC want=$EXPECTED_MAGIC" >&2
-    exit 1
+    ZIP_END=$((ZIP_OFFSET + ZIP_SIZE))
+    echo "[stdlib-pack] wrote to $IMG · header[0..32) + zip[${ZIP_OFFSET}..${ZIP_END})"
 fi
 
-ZIP_END=$((ZIP_OFFSET + ZIP_SIZE))
-echo "[stdlib-pack] wrote to $IMG · header[0..32) + zip[${ZIP_OFFSET}..${ZIP_END})"
+# ---------------------------------------------------------------------------
+# 5. Post-write verification (runs on BOTH the skip-write and write paths).
+#
+# Reads the header back from disk and asserts:
+#   - magic bytes are 'BLTS' (catches truncated / corrupt images)
+#   - header zip_size matches the on-disk python312.zip's actual size
+#   - reserved[:16] matches the on-disk zip's sha1[:32 hex]
+#   - the first 4 bytes at ZIP_OFFSET are 'PK\x03\x04' (zip local header)
+#
+# This is the safety net that catches "stale zip_size" before it boots
+# into a VM and breaks zipimport.
+# ---------------------------------------------------------------------------
+
+python3 - <<EOF
+import struct, sys, hashlib, os
+
+IMG       = "$IMG"
+ZIP_PATH  = "$ZIP_PATH"
+ZIP_OFF   = $ZIP_OFFSET
+
+with open(IMG, "rb") as f:
+    hdr_bytes = f.read(32)
+    f.seek(ZIP_OFF)
+    image_zip_head = f.read(4)
+    f.seek(ZIP_OFF)
+    image_zip_bytes = f.read(os.path.getsize(ZIP_PATH))
+
+if len(hdr_bytes) != 32:
+    print(f"[stdlib-pack] FATAL: header read only {len(hdr_bytes)} bytes from {IMG}", file=sys.stderr)
+    sys.exit(1)
+
+magic, version, zip_size, reserved = struct.unpack("<IIQ16s", hdr_bytes)
+if magic != 0x53544c42:
+    print(f"[stdlib-pack] FATAL: post-write magic check failed · got=0x{magic:08x}", file=sys.stderr)
+    sys.exit(1)
+if version != 1:
+    print(f"[stdlib-pack] FATAL: post-write version check failed · got={version}", file=sys.stderr)
+    sys.exit(1)
+
+disk_zip_size = os.path.getsize(ZIP_PATH)
+if zip_size != disk_zip_size:
+    print(f"[stdlib-pack] FATAL: header zip_size={zip_size} but on-disk {ZIP_PATH} is {disk_zip_size} bytes", file=sys.stderr)
+    print(f"[stdlib-pack] hint: the image is stale.  Delete it and rebuild ('rm -f {IMG}; just build').", file=sys.stderr)
+    sys.exit(1)
+
+with open(ZIP_PATH, "rb") as f:
+    disk_zip_data = f.read()
+disk_zip_sha1 = hashlib.sha1(disk_zip_data).hexdigest()
+expected_reserved = bytes.fromhex(disk_zip_sha1[:32])
+if reserved != expected_reserved:
+    print(f"[stdlib-pack] FATAL: header reserved sha1 mismatch", file=sys.stderr)
+    print(f"  on-disk zip sha1[:32]: {disk_zip_sha1[:32]}", file=sys.stderr)
+    print(f"  header  reserved hex : {reserved.hex()}", file=sys.stderr)
+    sys.exit(1)
+
+if image_zip_head != b"PK\\x03\\x04":
+    print(f"[stdlib-pack] FATAL: zip local-header signature missing at offset {ZIP_OFF} · got={image_zip_head!r}", file=sys.stderr)
+    sys.exit(1)
+
+# Bit-for-bit verify that the zip bytes embedded in sotfs.img match the
+# on-disk python312.zip.  This is the safety net that would have caught the
+# original ENCODINGS-2 bug (header zip_size advertised one size but the
+# bytes in the image were the previous build's zip).
+image_zip_sha1 = hashlib.sha1(image_zip_bytes).hexdigest()
+if image_zip_sha1 != disk_zip_sha1:
+    print(f"[stdlib-pack] FATAL: embedded zip in image diverges from {ZIP_PATH}", file=sys.stderr)
+    print(f"  image sha1: {image_zip_sha1}", file=sys.stderr)
+    print(f"  disk  sha1: {disk_zip_sha1}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"[stdlib-pack] verify OK · header.zip_size={zip_size} matches {ZIP_PATH} · sha1={disk_zip_sha1[:16]}...")
+EOF
+
 echo "[stdlib-pack] done"

@@ -24,11 +24,18 @@ add_subdirectory(root)
 # created at build time.  Phase 2b+ wires the driver to read/write this.
 # Phase 2d swaps the WAL RAM backend to virtio-blk so the log persists.
 set(SOTFS_IMG_PATH "${CMAKE_BINARY_DIR}/images/sotfs.img")
+set(SOTFS_PACKER "${CMAKE_SOURCE_DIR}/scripts/build-python-stdlib-zip.sh")
 add_custom_command(
     OUTPUT "${SOTFS_IMG_PATH}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
     COMMAND truncate -s 32M "${SOTFS_IMG_PATH}"
-    COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/build-python-stdlib-zip.sh" "${SOTFS_IMG_PATH}"
+    COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
+    # ENCODINGS-2: depend on the packer script + layout header so any change
+    # to packing logic or layout constants triggers a clean regeneration of
+    # the image (otherwise CMake assumes sotfs.img is fresh as long as it
+    # exists, which previously allowed stale header zip_size to persist
+    # across edits to the packer's exclude list).
+    DEPENDS "${SOTFS_PACKER}" "${CMAKE_SOURCE_DIR}/include/sotfs/layout.h"
     COMMENT "Generating sotfs.img · 32 MiB layout · [0..28M)=stdlib region, [28M..32M)=WAL"
     VERBATIM
 )
