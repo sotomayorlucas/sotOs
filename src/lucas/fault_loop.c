@@ -222,7 +222,6 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         uint8_t post_byte = 0;
         uintptr_t rip_post = regs.rip + 2;
         int read_rc = lucas_copy_from_client(st, rip_post, &post_byte, 1);
-        int took_c3_path = 0;
 
         if (read_rc == 0 && post_byte == 0xc3) {
             /* syscall;ret pattern · pop the return addr from user stack
@@ -232,7 +231,6 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                                         &popped_rip, sizeof(popped_rip)) == 0) {
                 regs.rip  = popped_rip;
                 regs.rsp += 8;
-                took_c3_path = 1;
             } else {
                 /* Couldn't read the return slot · fall back to +2 so the
                  * fault loop stays healthy. */
@@ -260,21 +258,11 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             regs.rip += 2;
         }
 
-        /* K2 · kernel +2 magic compensation for Python's high-text-range
-         * syscalls.  PY-trace v2 (PR #49) confirmed the seL4 iretq path
-         * adds +2 to LUCAS-written rip when the user TCB is in Python's
-         * text range.  Pre-subtract 2 here so the kernel's +2 lands the
-         * user at the intended post-syscall RIP.
-         *
-         * Gated on rip >= 0x01000000 to spare busybox + PY4 fixture (text
-         * at 0x00400000) and other low-text-range binaries that don't
-         * trigger the bug.  Skipped when the c3-path already ran · that
-         * path sets regs.rip = popped_rip directly (no +2 applied), so the
-         * kernel's +2 would still take effect there · investigation in
-         * docs/python-entry2-mystery.md tracks the c3-path interaction. */
-        if (!took_c3_path && regs.rip >= 0x01000000UL) {
-            regs.rip -= 2;
-        }
+        /* K2-revert-v2 · K2's `regs.rip -= 2` for rip >= 0x01000000 was
+         * suspected of re-executing the same syscall instead of advancing
+         * past it (PY-sample / PR #70 saw set_tid_address looping 9180×
+         * over 120 s with K2 active).  Removed here with M2-bug-5 thread
+         * cleanup active so prior contamination doesn't mask the result. */
         /* U1 · signals · check pending queue after each successful syscall
          * return.  If a deliverable signal is queued, the helper rewrites
          * regs in-place to enter the user-installed handler.  Forward-
