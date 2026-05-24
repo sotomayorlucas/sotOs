@@ -169,6 +169,12 @@ typedef struct lucas_state {
     /* === U2 · threading · owned by futex+clone worker === */
     seL4_CPtr thread_list[8];      /* additional TCBs sharing this vspace · 0 = empty */
     int       n_threads;
+    /* L8-set_tid · Linux clear_child_tid: address in the calling thread's
+     * user space that the kernel zeroes on thread exit (futex wake target
+     * for joiners).  Stored verbatim from set_tid_address(tidptr) so a
+     * future on-exit path can honour the contract.  Currently unused on
+     * the exit side; set_tid_address still returns fake_pid unchanged. */
+    uint64_t  clear_child_tid;
     struct {
         uint64_t  addr;             /* userspace address being waited on */
         seL4_CPtr reply_cap;        /* saved reply for blocked sotbox */

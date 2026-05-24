@@ -299,8 +299,14 @@ int64_t lucas_sys_sigaltstack(lucas_state_t *st, uint64_t ss, uint64_t oss,
 int64_t lucas_sys_set_tid_address(lucas_state_t *st, uint64_t tidptr,
                                    uint64_t _a1, uint64_t _a2, uint64_t _a3,
                                    uint64_t _a4, uint64_t _a5) {
-    (void)tidptr; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* L8-set_tid · Linux semantics: store tidptr in TCB.clear_child_tid
+     * and return the calling thread's TID.  The handler has no other
+     * side effects · Python's musl __init_tp uses the return value to
+     * populate `td->tid` and continues the init path on a positive int.
+     * Returning fake_pid (always >= 1) keeps that invariant intact. */
     if (st->fake_pid == 0) st->fake_pid = 1;
+    st->clear_child_tid = tidptr;
     return (int64_t)st->fake_pid;
 }
 
