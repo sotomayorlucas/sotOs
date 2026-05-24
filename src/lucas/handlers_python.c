@@ -165,10 +165,19 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 static struct {
                     uint64_t addr;
                     unsigned long streak;
+                    int       owner_pid;   /* L7 · reset when slot recycles */
                 } vacant_streak[MUSL_VACANT_SLOTS];
                 int slot = (st->slot_index >= 0 &&
                             st->slot_index < MUSL_VACANT_SLOTS)
                            ? st->slot_index : 0;
+                /* L7 · if the slot has been recycled (different fake_pid),
+                 * reset the streak so we don't inherit pthread_test's
+                 * residual count when Python lands on the same slot. */
+                if (vacant_streak[slot].owner_pid != st->fake_pid) {
+                    vacant_streak[slot].owner_pid = st->fake_pid;
+                    vacant_streak[slot].addr      = 0;
+                    vacant_streak[slot].streak    = 0;
+                }
                 if (vacant_streak[slot].addr == addr) {
                     ++vacant_streak[slot].streak;
                 } else {
@@ -182,6 +191,14 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                     seL4_TCB_Suspend(st->client_tcb);
                     st->exited    = 1;
                     st->exit_code = 139;   /* SIGSEGV-ish · matches baseline */
+                    /* L7 · also stop any leftover pthread children whose
+                     * runaway WAKE calls are contaminating this sotBox via
+                     * the shared badged fault EP.  Without this they keep
+                     * spamming the next sotBox that takes this slot. */
+                    {
+                        extern void lucas_threads_suspend_all(lucas_state_t *);
+                        lucas_threads_suspend_all(st);
+                    }
                     /* Reset streak so a future fork/spawn on this slot
                      * starts fresh. */
                     vacant_streak[slot].streak = 0;

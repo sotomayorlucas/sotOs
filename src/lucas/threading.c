@@ -119,6 +119,46 @@ int lucas_futex_wake(lucas_state_t *st, uint64_t uaddr, int max_wake) {
     return woken;
 }
 
+/* --- thread cleanup on sotBox exit --------------------------------------- */
+
+/* L7 · suspend all child TCBs created via CLONE_VM | CLONE_THREAD.
+ *
+ * Without this, child threads created by pthread fixtures (e.g. M2 pthread
+ * test) outlive the parent sotBox.  Their TCBs share the parent's fault
+ * endpoint cap (badge = parent's slot_index + 1).  When the parent exits
+ * and the slot is reused for a new sotBox (e.g. Python), the leftover
+ * child's syscalls land in the new sotBox's badged endpoint and the orch
+ * processes them as if they came from the new sotBox.
+ *
+ * The visible symptom (PR #65 L6 boot log) is a futex(FUTEX_WAKE, 0x402030)
+ * storm "from Python" that is actually pthread_test's child stuck in a
+ * tight loop after parent exit_group.  Suspending child TCBs cleanly stops
+ * the loop and prevents the cross-sotBox contamination.
+ *
+ * We only Suspend, not Delete · the TCB object capabilities are still
+ * referenced from thread_list[] and full teardown would require unmapping
+ * each thread's IPC buffer page and freeing both the TCB and frame caps.
+ * For now suspending is enough to silence the WAKE storm. */
+void lucas_threads_suspend_all(lucas_state_t *st) {
+    for (int i = 0; i < 8; ++i) {
+        seL4_CPtr t = st->thread_list[i];
+        if (t == 0) continue;
+        int err = seL4_TCB_Suspend(t);
+        if (err) {
+            printf("[lucas] threads_suspend_all: TCB_Suspend(cap=%lu) failed err=%d\n",
+                   (unsigned long)t, err);
+        }
+        /* Clear the slot so a re-entry into the same sotBox doesn't try
+         * to suspend a stale cap. */
+        st->thread_list[i] = 0;
+    }
+    if (st->n_threads > 0) {
+        printf("[lucas] threads_suspend_all · suspended %d child TCBs (slot=%d pid=%d)\n",
+               st->n_threads, st->slot_index, st->fake_pid);
+    }
+    st->n_threads = 0;
+}
+
 /* --- thread create via CLONE_VM | CLONE_THREAD -------------------------- */
 
 /* Allocate + configure a new TCB sharing parent->client_vspace and
