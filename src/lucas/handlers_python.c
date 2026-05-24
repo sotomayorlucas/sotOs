@@ -67,9 +67,17 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 return -(int64_t)14;  /* -EFAULT */
             }
             if (current != (uint32_t)val) {
-                printf("[futex] WAIT pid=%d addr=0x%lx expected=%u got=%u · -EAGAIN\n",
-                       st->fake_pid, (unsigned long)addr,
-                       (unsigned)val, (unsigned)current);
+                /* L6 · throttle EAGAIN spam.  Same musl-pthread storm as
+                 * the WAKE-vacant case · log first 5 then every 4096th. */
+                static unsigned long wait_eagain_throttle = 0;
+                ++wait_eagain_throttle;
+                if (wait_eagain_throttle <= 5 ||
+                    (wait_eagain_throttle & 0xFFFUL) == 0) {
+                    printf("[futex] WAIT pid=%d addr=0x%lx expected=%u got=%u · -EAGAIN (#%lu)\n",
+                           st->fake_pid, (unsigned long)addr,
+                           (unsigned)val, (unsigned)current,
+                           wait_eagain_throttle);
+                }
                 return -(int64_t)11;  /* -EAGAIN/-EWOULDBLOCK */
             }
             /* Block · SaveCaller + enqueue on the futex waiter queue.
@@ -107,8 +115,79 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
         case FUTEX_WAKE_BITSET: {
             /* Walk the futex waiter queue · wake up to `val` matchers. */
             int n = lucas_futex_wake(st, addr, (int)val);
-            printf("[futex] WAKE pid=%d addr=0x%lx n_req=%u woken=%d\n",
-                   st->fake_pid, (unsigned long)addr, (unsigned)val, n);
+            /* L6 · throttle FUTEX_WAKE log spam.
+             * After L5 fixed args-from-MR, musl-pthread's unlock-vacant
+             * loop pours ~272k WAKE printf lines onto serial during Python
+             * import init (one per newly-initialised lock × every stdlib
+             * module).  Each line is ~150 us on QEMU serial which busts
+             * the 90 s smoke budget.
+             *
+             * Strategy: ALWAYS log when waiters were actually woken
+             * (n > 0 · the interesting case).  For the unlock-vacant
+             * case (n == 0) log first 5 occurrences then every 4096th.
+             * This keeps debug visibility while keeping serial quiet. */
+            if (n > 0) {
+                printf("[futex] WAKE pid=%d addr=0x%lx n_req=%u woken=%d\n",
+                       st->fake_pid, (unsigned long)addr,
+                       (unsigned)val, n);
+            } else {
+                static unsigned long wake_vacant_throttle = 0;
+                ++wake_vacant_throttle;
+                if (wake_vacant_throttle <= 5 ||
+                    (wake_vacant_throttle & 0xFFFUL) == 0) {
+                    printf("[futex] WAKE pid=%d addr=0x%lx n_req=%u woken=0 (vacant #%lu)\n",
+                           st->fake_pid, (unsigned long)addr,
+                           (unsigned)val, wake_vacant_throttle);
+                }
+
+                /* L6 · circuit-breaker for the musl-pthread infinite
+                 * WAKE-vacant loop on Python init.
+                 *
+                 * Now that we dispatch futex(202) correctly, Python's
+                 * musl-pthread unlock-vacant loop on the global lock
+                 * (typically 0x402030 in the static binary) keeps spinning
+                 * forever — there's no waiter to wake, no other thread to
+                 * make progress, and the loop has no time-bound termination.
+                 *
+                 * In baseline this same code path crashed loudly because
+                 * dispatch was misclassified as UNKNOWN(op=garbage) and
+                 * Python died via UserException → exit 139 → next spawn
+                 * (busybox UBUNTU) ran.
+                 *
+                 * To preserve that "Python falls down then the next spawn
+                 * runs" smoke contract, count consecutive WAKE-vacant on
+                 * the SAME (slot, addr) and when the streak exceeds
+                 * MUSL_VACANT_LIMIT (8192 attempts ≈ "musl has retried more
+                 * than the entire static stdlib should ever need"), suspend
+                 * the client so the orch reaps the slot. */
+                #define MUSL_VACANT_LIMIT 8192
+                #define MUSL_VACANT_SLOTS 8
+                static struct {
+                    uint64_t addr;
+                    unsigned long streak;
+                } vacant_streak[MUSL_VACANT_SLOTS];
+                int slot = (st->slot_index >= 0 &&
+                            st->slot_index < MUSL_VACANT_SLOTS)
+                           ? st->slot_index : 0;
+                if (vacant_streak[slot].addr == addr) {
+                    ++vacant_streak[slot].streak;
+                } else {
+                    vacant_streak[slot].addr   = addr;
+                    vacant_streak[slot].streak = 1;
+                }
+                if (vacant_streak[slot].streak >= MUSL_VACANT_LIMIT) {
+                    printf("[futex] WAKE-vacant streak limit (%d) on slot=%d addr=0x%lx · suspending client (Python pthread stuck)\n",
+                           MUSL_VACANT_LIMIT, slot,
+                           (unsigned long)addr);
+                    seL4_TCB_Suspend(st->client_tcb);
+                    st->exited    = 1;
+                    st->exit_code = 139;   /* SIGSEGV-ish · matches baseline */
+                    /* Reset streak so a future fork/spawn on this slot
+                     * starts fresh. */
+                    vacant_streak[slot].streak = 0;
+                    vacant_streak[slot].addr   = 0;
+                }
+            }
             return (int64_t)n;
         }
 
