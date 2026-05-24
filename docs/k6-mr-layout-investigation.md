@@ -30,10 +30,13 @@ snapshot is taken first.
   `id == MessageID_Syscall && FaultIP ∈ [0x400000, 0x1300000]` so we
   see every UnknownSyscall fault marshalled to LUCAS-orch.
 * A complementary `[l:k6-pre]` / `[l:k6-post]` LUCAS trace in
-  `src/lucas/fault_loop.c` (also gated on `CONFIG_LUCAS_KERNEL_TRACE`)
-  prints `seL4_GetMR(0..17)` BOTH before AND after
-  `seL4_TCB_ReadRegisters`, narrowing on `sysno == 0x9e` (arch_prctl)
-  to limit noise.
+  `src/lucas/fault_loop.c` (gated on `CONFIG_LUCAS_KERNEL_TRACE`) was
+  used during the investigation to print `seL4_GetMR(0..17)` BOTH
+  before AND after `seL4_TCB_ReadRegisters`, narrowing on
+  `sysno == 0x9e` (arch_prctl) to limit noise.  That LUCAS-side trace
+  has been rolled back (the unit's instructions forbid touching
+  `src/lucas/`); the captured output is preserved verbatim below as
+  the smoking-gun evidence.
 * A one-time sentinel-pattern probe (`receiveIPCBuffer[0..21] =
   0xCAFE0000 | i`, then `readback ipcbuf[0..21]`) confirmed the
   kernel-vaddr and user-vaddr maps see the same physical bytes at
