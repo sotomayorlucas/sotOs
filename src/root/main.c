@@ -567,6 +567,13 @@ int main(void)
             }
         }
 
+        /* PY-isolated · TEMPORARY DIAGNOSTIC: pthread_test spawn is GUARDED OUT
+         * to isolate Python's behavior without the leftover child TCB
+         * contamination from pthread_test (see PR #66 / L7 investigation).
+         * Question being answered: does Python progress further when the
+         * pthread_test child doesn't pollute the recycled TCB slot?
+         * REVERT this #if 0 once Python's isolated behavior is documented. */
+#if 0
         /* MS-M2 verification · pthread test fixture · exercises
          * clone(CLONE_VM|CLONE_THREAD|CLONE_SETTLS) + futex WAIT/WAKE on a
          * shared global.  Tiny ~1 KiB static ELF · negligible pool cost.
@@ -589,6 +596,9 @@ int main(void)
             seL4_Word rc = seL4_MessageInfo_get_label(reply);
             printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
         }
+#else
+        printf("[root] PY-isolated · pthread_test spawn SKIPPED (diagnostic · #if 0)\n");
+#endif
 
         /* PY4 · arch_prctl minimal reproducer.  Tiny static ELF that
          * issues `arch_prctl(ARCH_SET_FS, 0xdeadbeef)` immediately
