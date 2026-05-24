@@ -114,6 +114,23 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                ? st->slot_index : 0;
 
     if (label == LUCAS_FAULT_UNKNOWN_SYSCALL) {
+        /* L3-fix · stale-re-delivery guard.
+         * After LUCAS replies to an UnknownSyscall fault the kernel may
+         * (under conditions documented in docs/l2-spurious-rax-source.md)
+         * re-deliver the SAME fault back to us, but with FaultIP == 0 in
+         * the IPC MRs (no valid user RIP).  If we proceed normally we
+         * read the stale TCB.RAX (= whatever WE last wrote, e.g. 0 from
+         * an arch_prctl success), misdispatch to sys_read which returns
+         * -EBADF, then on the next re-delivery laundering -EBADF→-ENOSYS
+         * lands -38 in user's RAX.  Skip dispatch entirely on these
+         * zero-FaultIP re-deliveries — just Reply to unblock the kernel. */
+        seL4_Word mr_faultip = seL4_GetMR(seL4_UnknownSyscall_FaultIP);
+        if (mr_faultip == 0) {
+            printf("[l:l3-fix] skipping stale re-delivery (faultIP=0)\n");
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return 0;
+        }
+
         /* Linux syscall · the path we already know works. */
         seL4_UserContext regs;
         int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
@@ -126,7 +143,18 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             st->exit_code = 1;
             return 1;
         }
-        unsigned int sysno = (unsigned int)regs.rax;
+        /* L3-fix · use IPC MR snapshot for sysno, not TCB readback.
+         *
+         * TCB.RAX is whatever LUCAS last WROTE (e.g. 0 after a successful
+         * arch_prctl reply).  On a stale kernel re-delivery, reading sysno
+         * from regs.rax misdispatches to sys_read (sysno=0) → -EBADF, then
+         * the stale chain pumps -EBADF→-ENOSYS into user's RAX.  See
+         * docs/l2-spurious-rax-source.md for the full forensics.
+         *
+         * The IPC MR seL4_UnknownSyscall_RAX captures rax AT FAULT TIME
+         * (= the user-passed Linux syscall number), so it's stable across
+         * re-deliveries and immune to our own register writebacks. */
+        unsigned int sysno = (unsigned int)seL4_GetMR(seL4_UnknownSyscall_RAX);
         lucas_last_enosys_sysno = sysno;
         /* obsd-δ: use dispatch_call which applies pledge gate before handler. */
         int64_t ret = lucas_dispatch_call(st,
