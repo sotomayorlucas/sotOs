@@ -22,11 +22,28 @@
 #include <lucas/syscalls.h>
 #include <sel4/sel4.h>
 #include <sel4utils/api.h>
+#include <sel4utils/mapping.h>
 #include <vka/object.h>
 #include <vka/capops.h>
 #include <simple/simple.h>
 #include <stdio.h>
 #include <string.h>
+
+/* M2-bug-1 · Per-thread IPC buffer.
+ *
+ * The primary TCB's IPC buffer lives at 0x7ffff1000000 (see
+ * lucas_client_setup).  Each additional thread cloned via
+ * CLONE_VM|CLONE_THREAD gets its own page at
+ *   THREAD_IPC_BASE + n_threads * THREAD_IPC_STRIDE
+ * mapped into the same (shared) client vspace, so parent + children
+ * can ride the seL4 IPC fastpath concurrently without trashing each
+ * other's message registers / extra caps.
+ *
+ * 8 slots reserved (matching state.thread_list[8]) · final mapped
+ * range is 0x7ffff1001000..0x7ffff1009000, comfortably below the
+ * stack region. */
+#define THREAD_IPC_BASE   0x7ffff1001000UL
+#define THREAD_IPC_STRIDE 0x1000UL
 
 /* --- futex waiter queue ------------------------------------------------- */
 
@@ -131,11 +148,42 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     }
     seL4_CPtr new_tcb = tcb_obj.cptr;
 
-    /* Configure: share parent's CSpace + VSpace + an IPC buffer.
-     * We reuse the parent's IPC buffer (a single sotbox · single buffer
-     * is fine; the new TCB does not race on it because for L11-α-4 we
-     * only use threading for compute-bound work that doesn't IPC).
-     * Mirror lucas_client_setup: skip (64 - 4) bits for a 4-bit CNode. */
+    /* M2-bug-1 · allocate a DEDICATED IPC buffer frame for the new TCB
+     * and map it into the shared client vspace at a distinct vaddr.
+     * Mirror lucas_client_setup: 4 KiB frame (12-bit size_bits) +
+     * sel4utils_map_page_leaky.
+     *
+     * Previously this path reused the parent's IPC buffer
+     * (st->client_ipc_buffer_frame @ 0x7ffff1000000), which is unsafe as
+     * soon as either thread issues an IPC (the kernel writes message
+     * registers / extra caps into the buffer).  Documented in
+     * docs/M2-pthread-verification.md §4·A as the prime suspect for
+     * the pthread fixture's parent rax=-9 corruption. */
+    vka_object_t ipc_frame_obj;
+    err = vka_alloc_frame(st->vka, 12, &ipc_frame_obj);
+    if (err) {
+        printf("[clone] IPC frame alloc failed err=%d · -ENOMEM\n", err);
+        vka_free_object(st->vka, &tcb_obj);
+        return -(int64_t)12;
+    }
+    seL4_CPtr ipc_frame_cap = ipc_frame_obj.cptr;
+
+    uintptr_t ipc_vaddr =
+        THREAD_IPC_BASE + (uintptr_t)st->n_threads * THREAD_IPC_STRIDE;
+    err = sel4utils_map_page_leaky(st->vka, st->client_vspace,
+                                    ipc_frame_cap, (void *)ipc_vaddr,
+                                    seL4_ReadWrite, 1);
+    if (err) {
+        printf("[clone] IPC buffer map at 0x%lx failed err=%d\n",
+               (unsigned long)ipc_vaddr, err);
+        vka_free_object(st->vka, &ipc_frame_obj);
+        vka_free_object(st->vka, &tcb_obj);
+        return -(int64_t)5;  /* -EIO */
+    }
+
+    /* Configure: share parent's CSpace + VSpace, but bind a PRIVATE
+     * IPC buffer.  Mirror lucas_client_setup: skip (64 - 4) bits for a
+     * 4-bit CNode. */
     seL4_Word cspace_root_data = api_make_guard_skip_word(seL4_WordBits - 4);
 
     err = seL4_TCB_Configure(new_tcb,
@@ -144,11 +192,14 @@ int64_t lucas_thread_clone(lucas_state_t *st,
                               cspace_root_data,
                               st->client_vspace,
                               seL4_NilData,
-                              /* reuse parent's IPC buffer vaddr */
-                              0x7ffff1000000UL,
-                              st->client_ipc_buffer_frame);
+                              ipc_vaddr,
+                              ipc_frame_cap);
     if (err) {
         printf("[clone] TCB_Configure failed err=%d\n", err);
+        /* Frame is leaky-mapped · we cannot cleanly unmap without a
+         * reservation.  Free the frame cap regardless; the orphaned PTE
+         * will be cleared at sotbox teardown. */
+        vka_free_object(st->vka, &ipc_frame_obj);
         vka_free_object(st->vka, &tcb_obj);
         return -(int64_t)5;  /* -EIO */
     }
@@ -166,6 +217,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
                                   sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
     if (err) {
         printf("[clone] ReadRegisters(parent) failed err=%d\n", err);
+        vka_free_object(st->vka, &ipc_frame_obj);
         vka_free_object(st->vka, &tcb_obj);
         return -(int64_t)5;
     }
@@ -182,6 +234,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
                                    sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
     if (err) {
         printf("[clone] WriteRegisters(new) failed err=%d\n", err);
+        vka_free_object(st->vka, &ipc_frame_obj);
         vka_free_object(st->vka, &tcb_obj);
         return -(int64_t)5;
     }
@@ -199,6 +252,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     int rerr = seL4_TCB_Resume(new_tcb);
     if (rerr) {
         printf("[clone] TCB_Resume failed err=%d\n", rerr);
+        vka_free_object(st->vka, &ipc_frame_obj);
         vka_free_object(st->vka, &tcb_obj);
         return -(int64_t)5;
     }
@@ -208,9 +262,10 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     if (tid == 0) tid = ++st->next_tid;   /* avoid 0 */
     st->thread_list[st->n_threads++] = new_tcb;
 
-    printf("[clone] thread create tid=%d shared_vspace=cap_%lu newsp=0x%lx tls=0x%lx\n",
+    printf("[clone] thread create tid=%d shared_vspace=cap_%lu newsp=0x%lx tls=0x%lx ipc_buf=0x%lx\n",
            tid, (unsigned long)st->client_vspace,
-           (unsigned long)newsp, (unsigned long)tls);
+           (unsigned long)newsp, (unsigned long)tls,
+           (unsigned long)ipc_vaddr);
 
     return (int64_t)tid;
 }
