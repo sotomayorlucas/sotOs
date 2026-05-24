@@ -114,19 +114,42 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                ? st->slot_index : 0;
 
     if (label == LUCAS_FAULT_UNKNOWN_SYSCALL) {
-        /* L3-fix · stale-re-delivery guard.
+        /* L6 · snapshot all UnknownSyscall MRs BEFORE ReadRegisters.
+         *
+         * K6 (PR #63) showed that seL4_TCB_ReadRegisters clobbers MR[4..17]
+         * of the orchestrator's IPC buffer — the very slots that hold the
+         * Linux syscall args (rdi/rsi/rdx/r10/r8/r9 etc.).  Read them now
+         * while they are still the faulting-thread snapshot. */
+        seL4_Word mr_rax     = seL4_GetMR(seL4_UnknownSyscall_RAX);
+        seL4_Word mr_rdi     = seL4_GetMR(seL4_UnknownSyscall_RDI);
+        seL4_Word mr_rsi     = seL4_GetMR(seL4_UnknownSyscall_RSI);
+        seL4_Word mr_rdx     = seL4_GetMR(seL4_UnknownSyscall_RDX);
+        seL4_Word mr_r10     = seL4_GetMR(seL4_UnknownSyscall_R10);
+        seL4_Word mr_r8      = seL4_GetMR(seL4_UnknownSyscall_R8);
+        seL4_Word mr_r9      = seL4_GetMR(seL4_UnknownSyscall_R9);
+        seL4_Word mr_faultip = seL4_GetMR(seL4_UnknownSyscall_FaultIP);
+
+        /* L3-fix · stale-re-delivery guard (zero-FaultIP class).
          * After LUCAS replies to an UnknownSyscall fault the kernel may
          * (under conditions documented in docs/l2-spurious-rax-source.md)
          * re-deliver the SAME fault back to us, but with FaultIP == 0 in
-         * the IPC MRs (no valid user RIP).  If we proceed normally we
-         * read the stale TCB.RAX (= whatever WE last wrote, e.g. 0 from
-         * an arch_prctl success), misdispatch to sys_read which returns
-         * -EBADF, then on the next re-delivery laundering -EBADF→-ENOSYS
-         * lands -38 in user's RAX.  Skip dispatch entirely on these
+         * the IPC MRs (no valid user RIP).  Skip dispatch entirely on these
          * zero-FaultIP re-deliveries — just Reply to unblock the kernel. */
-        seL4_Word mr_faultip = seL4_GetMR(seL4_UnknownSyscall_FaultIP);
         if (mr_faultip == 0) {
-            printf("[l:l3-fix] skipping stale re-delivery (faultIP=0)\n");
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return 0;
+        }
+
+        /* L6 · stale-re-delivery guard (bogus-sysno class).
+         * L5 found a second stale-redelivery shape: MR[FaultIP] is
+         * non-zero but MR[0]=RAX carries the receiver TCB's leftover
+         * -EBADF (=-9) or similar large unsigned negative value from a
+         * prior in-orch syscall return.  Linux x86_64 has < 500 real
+         * syscalls today — anything above 1024 is necessarily a stale
+         * IPC re-delivery (or a userspace bug we can't service).  Skip
+         * dispatch quietly to keep the kernel from flooding our log. */
+        unsigned int sysno = (unsigned int)mr_rax;
+        if (sysno > 1024U) {
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             return 0;
         }
@@ -143,24 +166,16 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             st->exit_code = 1;
             return 1;
         }
-        /* L3-fix · use IPC MR snapshot for sysno, not TCB readback.
-         *
-         * TCB.RAX is whatever LUCAS last WROTE (e.g. 0 after a successful
-         * arch_prctl reply).  On a stale kernel re-delivery, reading sysno
-         * from regs.rax misdispatches to sys_read (sysno=0) → -EBADF, then
-         * the stale chain pumps -EBADF→-ENOSYS into user's RAX.  See
-         * docs/l2-spurious-rax-source.md for the full forensics.
-         *
-         * The IPC MR seL4_UnknownSyscall_RAX captures rax AT FAULT TIME
-         * (= the user-passed Linux syscall number), so it's stable across
-         * re-deliveries and immune to our own register writebacks. */
-        unsigned int sysno = (unsigned int)seL4_GetMR(seL4_UnknownSyscall_RAX);
         lucas_last_enosys_sysno = sysno;
-        /* obsd-δ: use dispatch_call which applies pledge gate before handler. */
+        /* L6 · use the MR snapshot for all args (rdi/rsi/rdx/r10/r8/r9).
+         * regs.* came from ReadRegisters which clobbers our IPC MRs but
+         * also returns stale-or-corrupt arg registers under the same K6
+         * conditions.  The MR snapshot taken at fault entry is the
+         * authoritative arg payload. */
         int64_t ret = lucas_dispatch_call(st,
                                            sysno,
-                                           regs.rdi, regs.rsi, regs.rdx,
-                                           regs.r10, regs.r8,  regs.r9);
+                                           mr_rdi, mr_rsi, mr_rdx,
+                                           mr_r10, mr_r8,  mr_r9);
 
         /* L3b-T2: wait4 SaveCaller deferred path.
          * The handler saved the reply cap and parked the sotBox.
