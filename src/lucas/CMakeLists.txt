@@ -38,6 +38,7 @@ target_include_directories(sotOs-lucas PUBLIC
 target_link_libraries(sotOs-lucas
     sotos-string
     sotos-sotfs
+    sotos-sotguard
     sel4
     muslc
     sel4muslcsys

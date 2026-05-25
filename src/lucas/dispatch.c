@@ -5,7 +5,9 @@
 #include <lucas/pledge.h>
 #include <lucas/functor.h>
 #include <orch/proto.h>
+#include <sotguard/event.h>
 #include <stdio.h>
+#include <string.h>
 
 /* Forward declarations · defined in handlers_*.c (Tasks 13-19). */
 int64_t lucas_sys_write       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -210,6 +212,20 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                     seL4_Call(sentinel_ep,
                               seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 3));
                 }
+            }
+            /* SG-FAULT Phase 2 · also emit into the sotGuard event bus.
+             * Additive: the IPC above remains the load-bearing path; this
+             * feeds the correlation engine.  Lossy ring · best effort. */
+            {
+                static uint64_t sg_pledge_seq;
+                sotguard_event_t ev;
+                memset(&ev, 0, sizeof(ev));
+                ev.pid = (uint32_t)st->fake_pid;
+                ev.type = SG_EV_PLEDGE_VIOL;
+                ev.timestamp = ++sg_pledge_seq;
+                ev.detail.fault.syscall_nr = (uint32_t)sysno;
+                ev.detail.fault.rip = 0;
+                (void)sotguard_emit(&ev);
             }
             return 0;   /* synthetic success */
         }
