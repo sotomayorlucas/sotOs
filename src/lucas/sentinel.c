@@ -14,12 +14,19 @@
 #include <lucas/functor.h>
 #include "state.h"
 #include <stdio.h>
+#include <string.h>
 #include <sel4/sel4.h>
 #include <orch/proto.h>
+#include <sotguard/event.h>
 
 #define SENTINEL_WRITE_THRESHOLD 100   /* in-orch fallback · dormant; external sentinel threshold=5 governs */
 
 extern seL4_CPtr orch_get_sentinel_ep(void);
+
+/* SG-FS Phase 2 · monotonic per-emit counter for sotGuard event timestamps.
+ * event.h documents the timestamp field as "monotonic counter · not wall-clock"
+ * so a file-scope counter incremented on each emit satisfies the contract. */
+static uint64_t sg_sentinel_monotonic = 0;
 
 void sentinel_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
     (void)fd;
@@ -44,6 +51,21 @@ void sentinel_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
         seL4_SetMR(1, (seL4_Word)SENTINEL_EV_WRITE);
         seL4_SetMR(2, (seL4_Word)bytes);
         seL4_Call(sent_ep, seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 3));
+    }
+
+    /* SG-FS Phase 2 · additive sotGuard event emit (sentinel-ext IPC above
+     * stays as-is).  Best-effort: ignore return value.  Path lookup is not
+     * available at this call site (handlers_fs.c only forwards fd/bytes);
+     * detail.fs.path stays zero, which the policy engine tolerates. */
+    {
+        sotguard_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.pid = (uint32_t)st->fake_pid;
+        ev.type = SG_EV_FS_WRITE;
+        ev.timestamp = ++sg_sentinel_monotonic;
+        ev.detail.fs.fd = fd;
+        ev.detail.fs.bytes = bytes;
+        (void)sotguard_emit(&ev);
     }
 
     /* Rule 1 · in-orch fallback (dormant · threshold=100).

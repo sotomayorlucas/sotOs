@@ -50,4 +50,5 @@ target_link_libraries(sotOs-lucas
     sel4debug
     utils
     cpio
+    sotos-sotguard      # SG-FS Phase 2 · sotGuard event bus producers
 )
