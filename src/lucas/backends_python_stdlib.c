@@ -182,6 +182,68 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out)
     return 0;
 }
 
+/* ── op_getdents ─────────────────────────────────────────────────────────
+ *
+ * The python_stdlib mount exposes a single virtual directory whose entries
+ * are:
+ *   cursor 0 → "."             (DT_DIR, d_ino = 1)
+ *   cursor 1 → "python312.zip" (DT_REG, d_ino = 2)
+ *   cursor ≥ 2 → end of directory (return 0)
+ *
+ * The cursor is owned by the caller (lucas_fd_t::cursor in handlers_fs.c)
+ * and threaded through via the *cursor pointer · we mutate it in place so
+ * subsequent calls resume where the previous one stopped.  Per STUB-AUDIT
+ * Unit E spec: if even a single record will not fit in the caller buffer
+ * we return -EINVAL (-22); otherwise we return total bytes written.
+ */
+static int64_t op_getdents(void *backend, void *handle, void *dirp,
+                           size_t count, int64_t *cursor)
+{
+    (void)backend;
+    struct stdlib_handle *h = (struct stdlib_handle *)handle;
+    if (!h || !h->in_use) return -9;  /* -EBADF */
+    if (!cursor)          return -22; /* -EINVAL · misuse */
+
+    static const struct {
+        const char *name;
+        uint8_t     d_type;
+        uint64_t    d_ino;
+    } entries[] = {
+        { ".",             LX_DT_DIR, 1 },
+        { "python312.zip", LX_DT_REG, 2 },
+    };
+    const int n_entries = (int)(sizeof(entries) / sizeof(entries[0]));
+
+    uint8_t *out     = (uint8_t *)dirp;
+    size_t   written = 0;
+
+    while (*cursor < n_entries) {
+        const char *name     = entries[*cursor].name;
+        size_t      name_len = strlen(name) + 1;  /* include trailing NUL */
+        size_t      reclen   = (offsetof(struct lx_dirent64, d_name)
+                                + name_len + 7) & ~(size_t)7;
+
+        if (written + reclen > count) {
+            /* Per spec: a single entry that does not fit is an error,
+             * not a partial-success short read. */
+            if (written == 0) return -22;  /* -EINVAL */
+            break;
+        }
+
+        struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
+        de->d_ino    = entries[*cursor].d_ino;
+        de->d_off    = (int64_t)(*cursor + 1);
+        de->d_reclen = (uint16_t)reclen;
+        de->d_type   = entries[*cursor].d_type;
+        memcpy(de->d_name, name, name_len);
+
+        written  += reclen;
+        (*cursor) += 1;
+    }
+
+    return (int64_t)written;
+}
+
 static const vfs_ops_t python_stdlib_ops = {
     .open     = op_open,
     .close    = op_close,
@@ -189,7 +251,7 @@ static const vfs_ops_t python_stdlib_ops = {
     .write    = NULL,    /* read-only */
     .stat     = op_stat,
     .fstat    = op_fstat,
-    .getdents = NULL,
+    .getdents = op_getdents,
     .readlink = NULL,
 };
 
