@@ -107,3 +107,131 @@ int dns_plant(const char *domain, uint32_t ip_be) {
     }
     return -1;
 }
+
+/* DNS-SOTBOX-INTERCEPT · RFC 1035 length-prefixed labels → dotted string
+ * with trailing dot.  Walks labels starting at `pkt + qname_start`.  For
+ * each label-length byte L: rejects compression pointers ((L & 0xC0) != 0)
+ * and labels > 63 bytes; copies L bytes followed by '.'; terminates at L=0.
+ *
+ * Returns total bytes consumed in the packet (including the final 0 byte),
+ * or -1 on malformed input / buffer overflow.  out is null-terminated on
+ * success.  Caps total qname at 255 bytes (RFC max).
+ */
+int dns_parse_qname(const uint8_t *pkt, size_t pkt_len, size_t qname_start,
+                    char *out, size_t out_size)
+{
+    if (!pkt || !out || out_size == 0) return -1;
+    if (qname_start >= pkt_len) return -1;
+
+    size_t pos      = qname_start;
+    size_t out_pos  = 0;
+    size_t name_len = 0;  /* total qname bytes consumed (RFC max 255) */
+
+    while (pos < pkt_len) {
+        uint8_t L = pkt[pos];
+
+        /* Reject compression pointers and reserved bit patterns · we only
+         * accept fully-inline qnames for the simple sotbox query case. */
+        if ((L & 0xC0) != 0) return -1;
+
+        /* Move past the length byte itself. */
+        pos++;
+        name_len++;
+        if (name_len > 255) return -1;
+
+        if (L == 0) {
+            /* End of name · terminate output and return total bytes consumed. */
+            if (out_pos >= out_size) return -1;
+            out[out_pos] = '\0';
+            return (int)(pos - qname_start);
+        }
+
+        if (L > 63) return -1;
+        if (pos + L > pkt_len) return -1;
+        name_len += L;
+        if (name_len > 255) return -1;
+
+        /* +1 for the trailing '.' after this label, +1 reserved for final NUL. */
+        if (out_pos + L + 1 >= out_size) return -1;
+        for (uint8_t i = 0; i < L; ++i) {
+            out[out_pos++] = (char)pkt[pos + i];
+        }
+        out[out_pos++] = '.';
+        pos += L;
+    }
+
+    /* Walked past pkt_len without finding the terminating 0 length byte. */
+    return -1;
+}
+
+/* DNS-SOTBOX-INTERCEPT · build a DNS A-record reply from the original query.
+ *
+ * Copies the 12-byte query header verbatim, then patches flags to 0x8400
+ * (per spec contract · qr=1, opcode=0, aa=1, rcode=0) and ancount to 1.
+ * Copies the question section verbatim (everything after the header up to
+ * and including QTYPE + QCLASS).  Appends a single A-record answer using
+ * DNS compression pointer 0xC00C (offset 12 = start of question name).
+ * TTL = 60s.  RDATA = 4 bytes of answer_ip_be (already in network byte
+ * order on the wire).
+ *
+ * Returns total bytes written into `out`, or 0 on error / bounds overflow.
+ */
+size_t dns_synth_a_response(const uint8_t *query, size_t query_len,
+                            uint32_t answer_ip_be,
+                            uint8_t *out, size_t out_cap)
+{
+    if (!query || !out || query_len < 12 || out_cap < 12) return 0;
+
+    /* Locate end of question section: walk qname starting at offset 12,
+     * then skip 4 bytes of QTYPE + QCLASS. */
+    size_t pos = 12;
+    while (pos < query_len) {
+        uint8_t L = query[pos];
+        if ((L & 0xC0) != 0) return 0;   /* reject compression in query */
+        pos++;
+        if (L == 0) break;
+        if (L > 63) return 0;
+        if (pos + L > query_len) return 0;
+        pos += L;
+    }
+    if (pos > query_len) return 0;
+    /* pos now points just past the 0-length terminator of the qname. */
+    if (pos + 4 > query_len) return 0;   /* need QTYPE + QCLASS */
+    size_t question_end = pos + 4;
+
+    /* Answer record is 16 bytes:
+     *   2  NAME    = 0xC00C (pointer to offset 12)
+     *   2  TYPE    = 0x0001 (A)
+     *   2  CLASS   = 0x0001 (IN)
+     *   4  TTL     = 60
+     *   2  RDLENGTH= 4
+     *   4  RDATA   = answer_ip_be (network byte order) */
+    if (question_end + 16 > out_cap) return 0;
+
+    /* Copy query header + question section, then patch flags + ancount. */
+    memcpy(out, query, question_end);
+    out[2] = 0x84;   /* flags hi · qr=1, opcode=0, aa=1, tc=0, rd=0 */
+    out[3] = 0x00;   /* flags lo · ra=0, z=0, rcode=0 (NOERROR) */
+    /* ancount = 1 (network byte order). */
+    out[6] = 0x00;
+    out[7] = 0x01;
+    /* nscount = arcount = 0 · zero in case the query had non-zero values. */
+    out[8]  = 0x00;  out[9]  = 0x00;
+    out[10] = 0x00;  out[11] = 0x00;
+
+    size_t w = question_end;
+    out[w++] = 0xC0;  out[w++] = 0x0C;            /* NAME · pointer offset 12 */
+    out[w++] = 0x00;  out[w++] = 0x01;            /* TYPE = A */
+    out[w++] = 0x00;  out[w++] = 0x01;            /* CLASS = IN */
+    out[w++] = 0x00;  out[w++] = 0x00;            /* TTL hi */
+    out[w++] = 0x00;  out[w++] = 0x3C;            /* TTL lo · 60s */
+    out[w++] = 0x00;  out[w++] = 0x04;            /* RDLENGTH = 4 */
+    /* RDATA · 4 bytes of answer_ip_be.  In this codebase the convention is
+     * that byte 0 of the uint32 in memory holds the first dotted-quad octet
+     * (see dns.c seeds: 0x0F02000A == 10.0.2.15 on a LE host).  That is
+     * exactly the wire byte order for an A record · copy verbatim. */
+    memcpy(out + w, &answer_ip_be, 4);
+    w += 4;
+
+    return w;
+}
