@@ -180,4 +180,10 @@
 #define LX_SYS_shm_open           1001 /* shm_open(name, oflag, mode) · returns lucas fd */
 #define LX_SYS_shm_unlink         1002 /* shm_unlink(name) · marks object for deletion */
 
+/* UNVEIL-CORE · OpenBSD-style per-path access restriction (LUCAS-private).
+ * Linux has no syscall for unveil(); we place it just above the shm range
+ * in the LUCAS-private namespace, well clear of any current or near-future
+ * Linux x86_64 syscall numbers. */
+#define LX_SYS_unveil             1003 /* unveil(path, perms_str) · narrows path access */
+
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

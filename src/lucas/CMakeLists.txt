@@ -24,6 +24,7 @@ add_library(sotOs-lucas STATIC
     handlers_shm.c
     sto_local.c
     pledge.c
+    unveil.c
     sentinel.c
     signals.c
     threading.c

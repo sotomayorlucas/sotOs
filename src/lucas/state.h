@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <lucas/pledge.h>
+#include <lucas/unveil.h>
 #include <lucas/functor.h>
 #include <sel4/sel4.h>
 #include <vka/vka.h>
@@ -144,6 +145,10 @@ typedef struct lucas_state {
     /* obsd-δ: pledge template bitmask + violation counter. */
     uint64_t    pledge;              /* PLEDGE_ALL = unrestricted (default) */
     uint32_t    pledge_violations;   /* counter for sotinfo / diagnostics */
+
+    /* UNVEIL-CORE · OpenBSD-style per-path access table.  Default-permit
+     * until first lucas_sys_unveil() call flips initialized=1. */
+    lucas_unveil_state_t unveil;
 
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
 #define LUCAS_MAX_MOUNTS 8
