@@ -432,9 +432,14 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     }
     st->slot_index = slot;
     st->fake_pid   = slot + 1;
+    /* OBSD-ζ PID-DISPLAY-RANDOM · sotbox-visible pid is a random uint32_t.
+     * fake_pid stays sequential for internal LUCAS/sentinel state indexing. */
+    st->display_pid = sotos_arc4random();
+    if (st->display_pid == 0) st->display_pid = 1;  /* avoid 0 · POSIX-friendly */
     /* v0.10-fix: each fresh sotBox gets a clean non-syscall-fault budget. */
     lucas_fault_loop_reset_slot(slot);
-    printf("[orch] sotbox_init: slot=%d pid=%d\n", slot, st->fake_pid);
+    printf("[orch] sotbox_init: slot=%d pid=%d display_pid=%u\n",
+           slot, st->fake_pid, (unsigned int)st->display_pid);
 
     if (!lucas_elf_validate(elf_bytes, elf_size)) {
         printf("[orch] sotbox_init: ELF validation failed\n");

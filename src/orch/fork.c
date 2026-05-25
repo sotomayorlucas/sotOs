@@ -27,6 +27,7 @@
 
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
+#include <sotos/random.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
@@ -239,8 +240,14 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     }
     child->slot_index = slot;
     child->fake_pid   = slot + 1;   /* simple but collision-free for L3b */
-    printf("[fork] parent pid=%d → child pid=%d (slot=%d)\n",
-           parent->fake_pid, child->fake_pid, slot);
+    /* OBSD-ζ PID-DISPLAY-RANDOM · child gets a fresh random display_pid so
+     * the Linux-visible getpid() differs between parent and child, matching
+     * real fork() semantics and preserving anti-fingerprinting. */
+    child->display_pid = sotos_arc4random();
+    if (child->display_pid == 0) child->display_pid = 1;
+    printf("[fork] parent pid=%d → child pid=%d (slot=%d) child_display_pid=%u\n",
+           parent->fake_pid, child->fake_pid, slot,
+           (unsigned int)child->display_pid);
 
     /* --- Step 3: create child vspace (fresh PML4 + ASID) --- */
     if (create_client_vspace(child) != 0) {

@@ -203,20 +203,26 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
     return 0;
 }
 
+/* OBSD-ζ PID-DISPLAY-RANDOM · getpid/gettid return a per-sotbox random
+ * uint32_t (anti-fingerprinting); internal LUCAS state still indexes by
+ * the sequential fake_pid. */
 int64_t lucas_sys_getpid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (st->fake_pid == 0) st->fake_pid = 1;   /* init pid */
-    return (int64_t)st->fake_pid;
+    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
+    if (st->display_pid == 0) st->display_pid = 1;
+    return (int64_t)st->display_pid;
 }
 
 /* L11-α-4 · gettid stub.  LUCAS has no real threading yet (α-4 will share
- * vspace between TCBs), so a single-threaded process has tid == pid. */
+ * vspace between TCBs), so a single-threaded process has tid == pid.
+ * OBSD-ζ · return the randomized display_pid for anti-fingerprinting. */
 int64_t lucas_sys_gettid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (st->fake_pid == 0) st->fake_pid = 1;
-    return (int64_t)st->fake_pid;
+    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
+    if (st->display_pid == 0) st->display_pid = 1;
+    return (int64_t)st->display_pid;
 }
 
 int64_t lucas_sys_sched_yield(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
@@ -547,8 +553,11 @@ int64_t lucas_sys_getpgrp(lucas_state_t *st,
                            uint64_t _a0, uint64_t _a1, uint64_t _a2,
                            uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (st->fake_pid == 0) st->fake_pid = 1;
-    return (int64_t)st->fake_pid;
+    /* OBSD-ζ · process-group id mirrors the randomized display_pid so
+     * anti-fingerprinting is consistent across all pid-returning calls. */
+    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
+    if (st->display_pid == 0) st->display_pid = 1;
+    return (int64_t)st->display_pid;
 }
 
 int64_t lucas_sys_setpgid(lucas_state_t *st,
@@ -564,16 +573,20 @@ int64_t lucas_sys_getpgid(lucas_state_t *st,
                            uint64_t _a1, uint64_t _a2, uint64_t _a3,
                            uint64_t _a4, uint64_t _a5) {
     (void)pid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (st->fake_pid == 0) st->fake_pid = 1;
-    return (int64_t)st->fake_pid;
+    /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
+    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
+    if (st->display_pid == 0) st->display_pid = 1;
+    return (int64_t)st->display_pid;
 }
 
 int64_t lucas_sys_setsid(lucas_state_t *st,
                           uint64_t _a0, uint64_t _a1, uint64_t _a2,
                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (st->fake_pid == 0) st->fake_pid = 1;
-    return (int64_t)st->fake_pid;
+    /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
+    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
+    if (st->display_pid == 0) st->display_pid = 1;
+    return (int64_t)st->display_pid;
 }
 
 int64_t lucas_sys_getsid(lucas_state_t *st,
@@ -581,8 +594,10 @@ int64_t lucas_sys_getsid(lucas_state_t *st,
                           uint64_t _a1, uint64_t _a2, uint64_t _a3,
                           uint64_t _a4, uint64_t _a5) {
     (void)pid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (st->fake_pid == 0) st->fake_pid = 1;
-    return (int64_t)st->fake_pid;
+    /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
+    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
+    if (st->display_pid == 0) st->display_pid = 1;
+    return (int64_t)st->display_pid;
 }
 
 /* chdir / fchdir stubs: pretend we're always at "/". */

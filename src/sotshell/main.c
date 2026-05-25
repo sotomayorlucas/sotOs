@@ -190,21 +190,26 @@ static int cmd_sotinfo(seL4_CPtr orch_ep)
             const char *slot_kind = (e->slot_index == -2) ? "zombie" :
                                      (e->slot_index >= 0)  ? "active" :
                                                               "empty";
+            /* OBSD-ζ · display the random per-sotbox pid (anti-fingerprinting),
+             * with the internal slot index in parentheses for operator clarity. */
             if (e->tier == 2) {
-                printf("              [sotBox pid=%d %s] state=%-16s exit=%d %s · %d honey reads · phantom_redirects=%u · curvature_alerts=%u\n",
-                       e->fake_pid, slot_kind, state_name, e->exit_code,
+                printf("              [sotBox pid=%u(slot=%d) %s] state=%-16s exit=%d %s · %d honey reads · phantom_redirects=%u · curvature_alerts=%u\n",
+                       (unsigned int)e->display_pid, e->fake_pid,
+                       slot_kind, state_name, e->exit_code,
                        tier_name, e->honey_read_count,
                        (unsigned int)e->phantom_redirects,
                        (unsigned int)e->curvature_alerts);
             } else if (e->tier == 1) {
-                printf("              [sotBox pid=%d %s] state=%-16s exit=%d %s · ghost_rollback=%d · phantom_redirects=%u · curvature_alerts=%u\n",
-                       e->fake_pid, slot_kind, state_name, e->exit_code,
+                printf("              [sotBox pid=%u(slot=%d) %s] state=%-16s exit=%d %s · ghost_rollback=%d · phantom_redirects=%u · curvature_alerts=%u\n",
+                       (unsigned int)e->display_pid, e->fake_pid,
+                       slot_kind, state_name, e->exit_code,
                        tier_name, e->ghost_rollback_count,
                        (unsigned int)e->phantom_redirects,
                        (unsigned int)e->curvature_alerts);
             } else {
-                printf("              [sotBox pid=%d %s] state=%-16s exit=%d %s · phantom_redirects=%u · curvature_alerts=%u\n",
-                       e->fake_pid, slot_kind, state_name, e->exit_code,
+                printf("              [sotBox pid=%u(slot=%d) %s] state=%-16s exit=%d %s · phantom_redirects=%u · curvature_alerts=%u\n",
+                       (unsigned int)e->display_pid, e->fake_pid,
+                       slot_kind, state_name, e->exit_code,
                        tier_name,
                        (unsigned int)e->phantom_redirects,
                        (unsigned int)e->curvature_alerts);

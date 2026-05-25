@@ -337,6 +337,8 @@ int main(int argc, char *argv[]) {
                      * alerts (populated by sotfs_ricci_sentinel_notify in
                      * backends_sotfs.c). */
                     e->curvature_alerts      = st->curvature_alerts;
+                    /* OBSD-ζ · sotbox-visible getpid result for operator UIs. */
+                    e->display_pid           = (uint32_t)st->display_pid;
                     e->name[0]               = '\0';
                     if (st->slot_index >= 0) ++reply.entry_count;
                 }
@@ -476,6 +478,8 @@ int main(int argc, char *argv[]) {
                                  * curvature alerts (populated by
                                  * sotfs_ricci_sentinel_notify). */
                                 e->curvature_alerts      = st->curvature_alerts;
+                                /* OBSD-ζ · sotbox-visible getpid result for sotShell. */
+                                e->display_pid           = (uint32_t)st->display_pid;
                                 e->name[0]               = '\0';
                                 if (st->slot_index >= 0) ++reply.entry_count;
                             }
