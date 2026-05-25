@@ -169,20 +169,37 @@ int main(int argc, char *argv[]) {
                 }
             }
         } else if (kind == SENTINEL_EV_TCP_OPEN) {
-            /* sotNet-δ-1 · TCP open audit-only event from src/sotnet/tcp_audit.c.
+            /* sotNet-δ-2 · TCP open audit + auto-promote on non-local connect.
+             *   MR(0) = origin_pid (sotbox fake_pid, 0 = system/passive)
              *   MR(2) = remote_ip_be (network byte order)
-             *   MR(3) = (remote_port_be << 16) | local_port_be (both BE, packed)
-             * No policy action in δ-1 · pure audit log. */
+             *   MR(3) = (remote_port_be << 16) | local_port_be (both BE, packed) */
             uint32_t rip_be     = (uint32_t)seL4_GetMR(2);
             uint32_t ports_pack = (uint32_t)seL4_GetMR(3);
             uint16_t rport_be   = (uint16_t)((ports_pack >> 16) & 0xFFFF);
             uint16_t lport_be   = (uint16_t)( ports_pack        & 0xFFFF);
             uint16_t rport_h    = (uint16_t)(((rport_be & 0xFF) << 8) | ((rport_be >> 8) & 0xFF));
             uint16_t lport_h    = (uint16_t)(((lport_be & 0xFF) << 8) | ((lport_be >> 8) & 0xFF));
-            printf("[sentinel-ext] TCP open · remote=%u.%u.%u.%u:%u local=:%u (audit-only)\n",
+            printf("[sentinel-ext] TCP open · pid=%d remote=%u.%u.%u.%u:%u local=:%u\n",
+                   pid,
                    rip_be & 0xFF, (rip_be >> 8) & 0xFF,
                    (rip_be >> 16) & 0xFF, (rip_be >> 24) & 0xFF,
                    rport_h, lport_h);
+
+            /* TCP-OPEN-AUTOPROMOTE · attributed connect to a non-local IP
+             * escalates the sotbox to Tier-2.  Local 10.x.x.x is the QEMU
+             * subnet · always safe.  Single-fire per pid via promoted[]. */
+            if (pid >= 1 && pid < 16 && !promoted[pid] && orch_ep != 0) {
+                uint8_t first_octet = (uint8_t)(rip_be & 0xFFu);
+                if (first_octet != 10) {
+                    promoted[pid] = true;
+                    printf("[tier2-auto] pid=%d escalated via TCP_OPEN to non-local IP\n",
+                           pid);
+                    seL4_SetMR(0, (seL4_Word)pid);
+                    seL4_SetMR(1, (seL4_Word)2);   /* Tier-2 */
+                    seL4_Call(orch_ep,
+                              seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                }
+            }
         }
     }
     return 0;

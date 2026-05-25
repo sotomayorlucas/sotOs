@@ -63,6 +63,10 @@ struct tcp_conn {
 
     /* For accept queue · -1 if not on queue, else the LISTEN slot index. */
     int          listen_slot;
+
+    /* δ-2 · originating sotbox fake_pid for sentinel TCP_OPEN attribution.
+     * 0 = system / passive-open / unattributed. */
+    uint32_t     origin_pid;
 };
 
 /* ------------------------------------------------------------------ */
@@ -111,7 +115,8 @@ struct tcp_conn *tcp_passive_open(uint16_t local_port_be);
 struct tcp_conn *tcp_accept_dequeue(uint16_t local_port_be);
 
 /* T2 · client side */
-struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be);
+struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be,
+                                  uint32_t pid);
 void tcp_client_on_synack(struct tcp_conn *conn, const uint8_t *frame, size_t len);
 
 /* T3 · data path */

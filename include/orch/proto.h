@@ -50,8 +50,8 @@
                                          *  MR(2) = ip_be            (phantom A record, network byte order)
                                          *  MR(3..9) = domain[0..55] (null-padded ASCII · up to 56 bytes
                                          *                            packed 8 bytes per word, MR(3)=bytes 0..7) */
-#define SENTINEL_EV_TCP_OPEN         7  /* sotNet-δ-1 · TCP connection open (audit-only)
-                                         *  MR(0) = pid              (0 = system · not tied to a sotbox in δ-1)
+#define SENTINEL_EV_TCP_OPEN         7  /* sotNet-δ-2 · TCP connection open (audit + auto-promote)
+                                         *  MR(0) = pid              (originating sotbox fake_pid · 0 = passive/unattributed)
                                          *  MR(1) = SENTINEL_EV_TCP_OPEN
                                          *  MR(2) = remote_ip_be     (peer IP, network byte order)
                                          *  MR(3) = (remote_port_be << 16) | local_port_be (packed ports) */

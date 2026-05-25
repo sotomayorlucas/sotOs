@@ -81,6 +81,8 @@ void tcp_server_on_syn(const uint8_t *frame, size_t len)
     conn->remote_port_be = tcp->src_port;
     conn->local_port_be  = tcp->dst_port;
     conn->listen_slot    = listen_idx;
+    /* δ-2 · passive open has no originating sotbox (server-side). */
+    conn->origin_pid     = 0;
 
     /* Random ISN (host order). */
     conn->snd_nxt = sotos_arc4random();
@@ -159,6 +161,8 @@ struct tcp_conn *tcp_passive_open(uint16_t local_port_be)
     conn->state         = TCP_STATE_LISTEN;
     conn->local_port_be = local_port_be;
     conn->listen_slot   = -1;  /* this IS the listen slot · points to nothing */
+    /* δ-2 · LISTEN slot has no originating sotbox. */
+    conn->origin_pid    = 0;
 
     printf("[tcp-server] LISTEN on local port :%u\n", srv_ntohs_(local_port_be));
     return conn;
