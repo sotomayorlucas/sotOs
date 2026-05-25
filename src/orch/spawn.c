@@ -35,6 +35,7 @@
 #include <orch/proto.h>
 #include <lucas/pledge.h>
 #include <lucas/functor.h>
+#include <sotos/random.h>
 #include <stdio.h>
 #include <string.h>
 #include <sel4/sel4.h>
@@ -446,6 +447,17 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     st->brk_base        = (uintptr_t)lucas_elf_load_end(elf_bytes);
     st->brk_top         = st->brk_base;
     st->mmap_high_water = 0x40000000UL;   /* canonical mmap area */
+
+    /* OBSD-ζ HEAP-BASE-RANDOM (kbind-equivalent) · per-spawn jitter
+     * of brk_base so cross-sotbox heap layout is unpredictable.
+     * 1 MiB aligned · keeps brk pages aligned for sotnet/sotfs I/O.
+     * Max offset 256 MiB · keeps heap_top < mmap_base (0x40000000). */
+    uint32_t heap_jitter_mb = sotos_arc4random_uniform(256);
+    st->brk_base += ((uintptr_t)heap_jitter_mb) << 20;
+    st->brk_top = st->brk_base;  /* reset top to new base */
+    printf("[orch] sotbox slot=%d brk_base jittered by %u MiB -> 0x%lx\n",
+           slot, (unsigned int)heap_jitter_mb,
+           (unsigned long)st->brk_base);
 
     if (create_client_vspace(st) != 0) {
         printf("[orch] sotbox_init: create_client_vspace failed\n");
