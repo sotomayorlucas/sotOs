@@ -22,7 +22,13 @@
 #include <lucas/syscalls.h>
 #include <lucas/sentinel.h>
 #include <lucas/fs_trace.h>
+#include <lucas/unveil.h>
 #include <orch/pipe.h>
+
+/* Linux open() access-mode mask · O_RDONLY=0, O_WRONLY=1, O_RDWR=2.
+ * Used by the unveil gate to map open flags to UNVEIL_R/W perms. */
+#define LUCAS_O_ACCMODE  0x3
+#define LUCAS_EACCES_VAL 13
 
 #include <sel4utils/vspace.h>
 #include <sel4utils/mapping.h>
@@ -258,6 +264,17 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     int slen = lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path));
     if (slen < 0) return -(int64_t)LX_EFAULT;
 
+    /* UNVEIL-CORE · gate by path before resolving the mount.  Map
+     * O_RDONLY → R, O_WRONLY → W, O_RDWR → R|W. */
+    {
+        uint64_t accmode = flags & LUCAS_O_ACCMODE;
+        uint32_t want = (accmode == 0) ? UNVEIL_R
+                      : (accmode == 1) ? UNVEIL_W
+                                       : (uint32_t)(UNVEIL_R | UNVEIL_W);
+        if (lucas_unveil_check(st, path, want) < 0)
+            return -(int64_t)LUCAS_EACCES_VAL;
+    }
+
     const char *suffix;
     const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
     if (!m || !m->ops->open) return -(int64_t)2;  /* -ENOENT */
@@ -398,6 +415,11 @@ int64_t lucas_sys_stat(lucas_state_t *st, uint64_t path_vaddr,
     if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
         return -(int64_t)LX_EFAULT;
 
+    /* UNVEIL-CORE · stat requires UNVEIL_R · refuse if path is unveiled
+     * but lacks read perms. */
+    if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
+        return -(int64_t)LUCAS_EACCES_VAL;
+
     const char *suffix;
     const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
     if (!m || !m->ops->stat) return -(int64_t)2;  /* -ENOENT */
@@ -520,6 +542,9 @@ int64_t lucas_sys_newfstatat(lucas_state_t *st, uint64_t dirfd, uint64_t path_va
     char path[LUCAS_PATH_MAX];
     if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
         return -(int64_t)LX_EFAULT;
+    /* UNVEIL-CORE · newfstatat needs read access to the named path. */
+    if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
+        return -(int64_t)LUCAS_EACCES_VAL;
     int64_t rc = u7_validate_dirfd(st, (int64_t)dirfd, path);
     if (rc < 0) return rc;
     return lucas_sys_stat(st, path_vaddr, statbuf, 0, 0, 0, 0);
@@ -665,6 +690,20 @@ int64_t lucas_sys_openat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
         LUCAS_FS_TRACE("openat dirfd=%ld path=<EFAULT> -> %ld",
                        (long)(int64_t)dirfd, (long)-(int64_t)LX_EFAULT);
         return -(int64_t)LX_EFAULT;
+    }
+    /* UNVEIL-CORE · gate openat by path/flags before any dirfd validation.
+     * lucas_sys_open repeats the check after the path is re-copied; both
+     * paths converge on the same result via the same backing entries. */
+    {
+        uint64_t accmode = flags & LUCAS_O_ACCMODE;
+        uint32_t want = (accmode == 0) ? UNVEIL_R
+                      : (accmode == 1) ? UNVEIL_W
+                                       : (uint32_t)(UNVEIL_R | UNVEIL_W);
+        if (lucas_unveil_check(st, path, want) < 0) {
+            LUCAS_FS_TRACE("openat dirfd=%ld path=%s -> -EACCES (unveil)",
+                           (long)(int64_t)dirfd, path);
+            return -(int64_t)LUCAS_EACCES_VAL;
+        }
     }
     int64_t rc = u7_validate_dirfd(st, (int64_t)dirfd, path);
     if (rc < 0) {
