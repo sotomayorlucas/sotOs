@@ -47,6 +47,7 @@
 #include <orch/sotbox.h>
 #include <sotos/random.h>
 #include <lucas/sentinel.h>
+#include <lucas/mpk.h>
 #include <sotnet/dns.h>
 #include <stdio.h>
 #include <string.h>
@@ -83,6 +84,16 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         printf("[orch] BOOTSTRAP: zero untypeds delegated · cannot build allocman\n");
         return -1;
     }
+
+    /* OBSD-η · configure PKRU so key 1 = Access-Disable on this thread.
+     * PKRU is per-thread; this is the orch fault-loop thread.  Combined
+     * with attaching key 1 to PROT_EXEC mappings in lucas_sys_mmap, this
+     * gives pure execute-only (malware can jump to .text but cannot read
+     * its bytes).  No-op when CONFIG_X86_MPK is unset (M1 patch absent). */
+    lucas_pkru_init();
+#ifdef CONFIG_X86_MPK
+    printf("[orch] OBSD-η · PKRU configured · key 1 = Access-Disable\n");
+#endif
 
     seL4_CPtr free_start = bs->cnode_slot_first + bs->untyped_count;
     /* virtio-blk Phase 2b: root may have placed extra caps (IOPort) into
