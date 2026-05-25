@@ -22,6 +22,7 @@
 #include <sotfs/storage_virtio_blk.h>
 #include <lucas/vfs.h>
 #include <orch/proto.h>
+#include <sotguard/event.h>
 #include "sto_local.h"
 #include "state.h"
 #include <string.h>
@@ -738,4 +739,19 @@ void sotfs_ricci_sentinel_notify(uint32_t pid, int rule_kind, int severity)
     seL4_SetMR(2, (seL4_Word)rule_kind);
     seL4_SetMR(3, (seL4_Word)severity);
     seL4_Call(ep, seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
+
+    /* SG-FS Phase 2 · additive sotGuard event emit (sentinel-ext IPC above
+     * stays as-is).  rule_kind==1 → RANSOMWARE, otherwise → LATERAL.
+     * Best-effort: ignore the sotguard_emit return value. */
+    {
+        static uint64_t sg_ricci_monotonic = 0;
+        sotguard_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.pid = pid;
+        ev.type = (rule_kind == 1) ? SG_EV_RICCI_RANSOM : SG_EV_RICCI_LATERAL;
+        ev.timestamp = ++sg_ricci_monotonic;
+        ev.detail.ricci.rule_kind = (uint32_t)rule_kind;
+        ev.detail.ricci.severity = (uint32_t)severity;
+        (void)sotguard_emit(&ev);
+    }
 }
