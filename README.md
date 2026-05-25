@@ -175,7 +175,7 @@ The `plant` command writes a honey file into a sotBox VFS; `phantom` shows the c
 
 ## Contributing
 
-Internal R&D · BASE4 Security. Contact: Lucas Sotomayor.
+Lucas Sotomayor.
 
 ## License
 
