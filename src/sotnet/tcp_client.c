@@ -35,13 +35,17 @@ static inline uint32_t cli_ntohl_(uint32_t v) {
 /* T2 · active open · STRONG override.                                */
 /* ------------------------------------------------------------------ */
 
-struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be)
+struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be,
+                                  uint32_t pid)
 {
     struct tcp_conn *conn = tcp_conn_alloc();
     if (!conn) {
         printf("[tcp-client] active open · conn table full\n");
         return NULL;
     }
+
+    /* δ-2 · stash originating sotbox pid for sentinel TCP_OPEN attribution. */
+    conn->origin_pid = pid;
 
     /* Ephemeral local port · RFC 6056 dynamic/private range. */
     uint16_t lport_host = (uint16_t)(EPHEMERAL_PORT_BASE +

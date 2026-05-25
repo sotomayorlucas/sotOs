@@ -421,9 +421,10 @@ __attribute__((weak)) struct tcp_conn *tcp_accept_dequeue(uint16_t local_port_be
     return NULL;
 }
 
-__attribute__((weak)) struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be)
+__attribute__((weak)) struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be,
+                                                        uint32_t pid)
 {
-    (void)dst_ip_be; (void)dst_port_be;
+    (void)dst_ip_be; (void)dst_port_be; (void)pid;
     return NULL;
 }
 

@@ -266,7 +266,8 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     uint16_t port_host = (uint16_t)(((sa.port_be & 0xFF) << 8) |
                                     ((sa.port_be >> 8) & 0xFF));
 
-    struct tcp_conn *conn = tcp_active_open(sa.addr_be, sa.port_be);
+    struct tcp_conn *conn = tcp_active_open(sa.addr_be, sa.port_be,
+                                              (uint32_t)st->fake_pid);
     if (!conn) {
         printf("[connect] pid=%d → %u.%u.%u.%u:%u no conn slot · -ENOBUFS\n",
                st->fake_pid, a, b, c, d, port_host);

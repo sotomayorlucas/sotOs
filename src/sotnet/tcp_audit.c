@@ -16,7 +16,8 @@
  * and pre-set to 0 until A3-Phase-B-v2 spawns sentinel-ext.
  *
  * Message layout (canonical · also documented in include/orch/proto.h):
- *   MR(0) = pid (0 · δ-1 has no per-sotbox attribution on TCP opens yet)
+ *   MR(0) = pid (δ-2 · origin_pid stashed on the conn at tcp_active_open;
+ *                0 for passive opens or unattributed flows)
  *   MR(1) = SENTINEL_EV_TCP_OPEN
  *   MR(2) = remote_ip_be (network byte order)
  *   MR(3) = (remote_port_be << 16) | local_port_be  (both BE, packed)
@@ -62,7 +63,7 @@ void tcp_audit_open(struct tcp_conn *conn)
      * consumer and it decodes them with the same shift mask. */
     uint32_t ports_packed = ((uint32_t)rport_be << 16) | (uint32_t)lport_be;
 
-    seL4_SetMR(0, 0 /* pid · δ-1 has no per-sotbox attribution yet */);
+    seL4_SetMR(0, (seL4_Word)conn->origin_pid);  /* δ-2: per-sotbox attribution */
     seL4_SetMR(1, SENTINEL_EV_TCP_OPEN);
     seL4_SetMR(2, (seL4_Word)conn->remote_ip_be);
     seL4_SetMR(3, (seL4_Word)ports_packed);
