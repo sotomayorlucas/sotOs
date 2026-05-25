@@ -74,14 +74,15 @@ typedef struct orch_status_entry {
     uint32_t pledge_violations;     /* obsd-δ: pledge violation count */
     uint32_t sentinel_triggers;     /* A3: sentinel rules fired on this sotbox */
     uint32_t phantom_redirects;     /* STAR Tier-2: per-pid phantom redirect count */
+    uint32_t curvature_alerts;      /* STAR pillar 4 · Forman-Ricci curvature alerts */
     char     name[12];         /* program name (trimmed · was 16, -4 for sentinel field) */
-} orch_status_entry_t;        /* 7*4 + 4 + 4 + 4 + 12 = 52 bytes */
+} orch_status_entry_t;        /* 7*4 + 4 + 4 + 4 + 4 + 12 = 56 bytes */
 
 typedef struct orch_status_reply {
     uint32_t entry_count;
     uint32_t pad0;
     orch_status_entry_t entries[ORCH_STATUS_MAX_ENTRIES];
-} orch_status_reply_t;        /* 8 + 8*52 = 424 bytes = 53 words */
+} orch_status_reply_t;        /* 8 + 8*56 = 456 bytes = 57 words */
 
 #define ORCH_MAX_DELEGATED_UNTYPEDS  32
 
