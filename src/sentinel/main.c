@@ -144,8 +144,26 @@ int main(int argc, char *argv[]) {
             const char *rule_name = (rule_kind == 1) ? "RANSOMWARE"
                                   : (rule_kind == 2) ? "LATERAL"
                                                       : "UNKNOWN";
-            printf("[sentinel-ext] curvature alert · pid=%d rule=%s severity=%u (auditing only)\n",
+            printf("[sentinel-ext] curvature alert · pid=%d rule=%s severity=%u\n",
                    pid, rule_name, severity);
+
+            /* RICCI-AUTOPROMOTE · if a real RANSOMWARE (1) or LATERAL (2)
+             * signature fires AND we can attribute it to a sotbox pid,
+             * escalate to Tier-2 so the Mirror Phantom deception layer
+             * engages.  Single-fire per pid via promoted[].  Boot-time
+             * curvature events from lazy_init carry pid=0 and remain
+             * audit-only · the gate `pid >= 1` keeps the rule dormant
+             * until a sotbox is actually attributed. */
+            if (pid >= 1 && pid < 16 && rule_kind >= 1 && rule_kind <= 2 &&
+                !promoted[pid] && orch_ep != 0) {
+                promoted[pid] = true;
+                seL4_SetMR(0, (seL4_Word)pid);
+                seL4_SetMR(1, (seL4_Word)2);  /* Tier-2 · Mirror Phantom */
+                seL4_Call(orch_ep,
+                          seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                printf("[tier2-auto] pid=%d escalated via CURVATURE (rule=%s)\n",
+                       pid, rule_name);
+            }
             /* Default reply · ricci hook doesn't await a decision. */
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             continue;  /* skip default reply at end of loop */

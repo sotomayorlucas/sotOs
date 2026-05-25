@@ -108,7 +108,9 @@ int lucas_sotfs_plant(const char *path, const void *content, size_t len)
 
     sotfs_wal_log_plant((uint64_t)tx, path, content, (uint32_t)len);
     sto_local_commit(tx);
-    sotfs_ricci_on_commit("sotfs:plant"); /* sotFS-η hook */
+    /* RICCI-AUTOPROMOTE · plant runs from bootstrap (lazy_init) with no
+     * sotbox caller; pass pid=0 for system/operator attribution. */
+    sotfs_ricci_on_commit(0, "sotfs:plant"); /* sotFS-η hook */
     printf("[plant] %s · %zu bytes · inode=%d\n", path, len, file_id);
     return 0;
 }
@@ -199,7 +201,8 @@ static void lazy_init(void)
      * This commit fires with mean_k ≈ 6 while g_last_mean_k ≈ 10,
      * triggering the RANSOMWARE candidate rule (delta ≥ 2.0). */
     sotfs_ricci_recompute_all(&g_sotfs);
-    sotfs_ricci_on_commit("sotfs:init");  /* emit first [ricci] line */
+    /* RICCI-AUTOPROMOTE · boot-time snapshot · pid=0 (system). */
+    sotfs_ricci_on_commit(0, "sotfs:init");  /* emit first [ricci] line */
     printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
 }
 
@@ -369,7 +372,12 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         }
         sotfs_wal_log_create_file((uint64_t)tx, parent_id, leaf, mode ? mode : 0644);
         sto_local_commit(tx);
-        sotfs_ricci_on_commit("sotfs:create_file"); /* sotFS-η */
+        /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
+        {
+            lucas_state_t *caller = lucas_get_current_caller();
+            uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
+            sotfs_ricci_on_commit(cpid, "sotfs:create_file"); /* sotFS-η */
+        }
 
         inode_id = sotfs_resolve_path(&g_sotfs, path);
         if (inode_id == 0) return -5; /* -EIO: shouldn't happen */
@@ -454,7 +462,12 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     }
     sotfs_wal_log_write((uint64_t)tx, h->inode_id, (uint32_t)cursor, buf, (uint32_t)rc);
     sto_local_commit(tx);
-    sotfs_ricci_on_commit("sotfs:write"); /* sotFS-η */
+    /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
+    {
+        lucas_state_t *caller = lucas_get_current_caller();
+        uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
+        sotfs_ricci_on_commit(cpid, "sotfs:write"); /* sotFS-η */
+    }
 
     printf("[sotfs] write inode=%d offset=%ld len=%zu · %d bytes\n",
            h->inode_id, (long)cursor, count, rc);
@@ -616,7 +629,12 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
     }
     sotfs_wal_log_mkdir((uint64_t)tx, parent_id, leaf, mode ? mode : 0755);
     sto_local_commit(tx);
-    sotfs_ricci_on_commit("sotfs:mkdir"); /* sotFS-η */
+    /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
+    {
+        lucas_state_t *caller = lucas_get_current_caller();
+        uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
+        sotfs_ricci_on_commit(cpid, "sotfs:mkdir"); /* sotFS-η */
+    }
     printf("[mkdir] %s · inode created\n", path);
     return 0;
 }
@@ -650,7 +668,12 @@ int lucas_sotfs_unlink(const char *path)
     }
     sotfs_wal_log_unlink((uint64_t)tx, parent_id, leaf);
     sto_local_commit(tx);
-    sotfs_ricci_on_commit("sotfs:unlink"); /* sotFS-η */
+    /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
+    {
+        lucas_state_t *caller = lucas_get_current_caller();
+        uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
+        sotfs_ricci_on_commit(cpid, "sotfs:unlink"); /* sotFS-η */
+    }
     printf("[rm] %s · unlinked\n", path);
     return 0;
 }
@@ -689,13 +712,28 @@ vfs_mount_t lucas_sotfs_mount(void)
  * Called when a RANSOMWARE (rule_kind=1) or LATERAL (rule_kind=2) rule fires.
  * Sends SENTINEL_EV_CURVATURE to sentinel-ext for audit + correlation.
  * This function lives here (not in ricci.c) so it can use seL4 IPC headers
- * without polluting sotos-sotfs with autoconf/seL4 include requirements. */
-void sotfs_ricci_sentinel_notify(int rule_kind, int severity)
+ * without polluting sotos-sotfs with autoconf/seL4 include requirements.
+ *
+ * RICCI-AUTOPROMOTE · pid attributes the alert to the calling sotbox so
+ * sentinel-ext can auto-promote it to Tier-2.  pid=0 = "system" (operator
+ * / bootstrap commit · no per-sotbox context). */
+void sotfs_ricci_sentinel_notify(uint32_t pid, int rule_kind, int severity)
 {
     extern seL4_CPtr orch_get_sentinel_ep(void);
     seL4_CPtr ep = orch_get_sentinel_ep();
     if (ep == 0) return;
-    seL4_SetMR(0, 0);                       /* pid · 0 = "system" (ricci has no per-pid context) */
+
+    /* RICCI-AUTOPROMOTE · bump the per-sotbox curvature-alert counter when
+     * the event is attributed.  Uses the current caller (set by the dispatch
+     * layer before each VFS op) and matches the cap_revoke_count pattern. */
+    if (pid != 0) {
+        lucas_state_t *caller = lucas_get_current_caller();
+        if (caller && (uint32_t)caller->fake_pid == pid) {
+            caller->curvature_alerts++;
+        }
+    }
+
+    seL4_SetMR(0, (seL4_Word)pid);          /* pid · 0 = system, >0 = sotbox fake_pid */
     seL4_SetMR(1, SENTINEL_EV_CURVATURE);
     seL4_SetMR(2, (seL4_Word)rule_kind);
     seL4_SetMR(3, (seL4_Word)severity);
