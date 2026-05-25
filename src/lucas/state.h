@@ -102,6 +102,7 @@ typedef struct lucas_state {
     lucas_fd_t  fds[LUCAS_MAX_FDS];
 
     int         fake_pid;
+    uint32_t    display_pid;  /* OBSD-ζ · random uint32_t returned by getpid/gettid */
     int         exited;
     int         exit_code;
 
