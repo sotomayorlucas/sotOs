@@ -56,6 +56,10 @@ extern int lucas_sotfs_read_file(const char *path, void *buf, size_t max);
 extern int lucas_sotfs_plant(const char *path, const void *content, size_t len);
 extern int lucas_sotfs_mkdir(const char *path, uint32_t mode);
 extern int lucas_sotfs_unlink(const char *path);
+/* sotGuard live-dump · read sotbox heap via the LUCAS page-walk helper.
+ * Defined in src/lucas/handlers_fs.c · linked via target sotOs-lucas. */
+extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                    void *dst_buf, size_t size);
 
 /* Strip /tmp prefix from operator paths before calling sotfs accessors
  * that work on internal graph paths (mkdir/unlink expect /<leaf> not /tmp/<leaf>). */
@@ -831,6 +835,93 @@ int main(int argc, char *argv[]) {
                                    (unsigned)qreply.available,
                                    (unsigned)qreply.sig_len,
                                    (unsigned)nonce_len);
+                        } else if (shell_op == ORCH_OP_DUMP_HEAP) {
+                            /* sotGuard live-dump · capture [brk_base, brk_top) of
+                             * the target sotbox into a sotfs file.  Reply payload
+                             * is orch_dump_heap_reply_t (bytes_dumped + brk range).
+                             *
+                             * The 1 MiB static buffer caps memory · larger heaps
+                             * are truncated; bytes_dumped reflects the actual
+                             * write length so callers can detect truncation by
+                             * comparing against (brk_top - brk_base). */
+                            orch_dump_heap_msg_t dmsg;
+                            memset(&dmsg, 0, sizeof(dmsg));
+                            {
+                                size_t nw = sizeof(dmsg) / sizeof(seL4_Word);
+                                if (shell_len < nw) nw = shell_len;
+                                seL4_Word *dst = (seL4_Word *)&dmsg;
+                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
+                                dmsg.out_path[sizeof(dmsg.out_path) - 1] = '\0';
+                            }
+
+                            orch_dump_heap_reply_t dreply;
+                            memset(&dreply, 0, sizeof(dreply));
+
+                            lucas_state_t *tgt = NULL;
+                            if (dmsg.target_pid >= 1 &&
+                                dmsg.target_pid <= (uint32_t)SOTBOX_MAX_SLOTS) {
+                                tgt = sotbox_get_slot((int)dmsg.target_pid - 1);
+                            }
+                            if (!tgt || tgt->slot_index < 0) {
+                                dreply.bytes_dumped = -3; /* -ESRCH */
+                                printf("[dump-heap] pid=%u not found\n",
+                                       (unsigned)dmsg.target_pid);
+                            } else {
+                                dreply.brk_base = (uint64_t)tgt->brk_base;
+                                dreply.brk_top  = (uint64_t)tgt->brk_top;
+                                /* Static 1 MiB scratch buffer · no malloc,
+                                 * shared across invocations (single-threaded
+                                 * dispatch loop · safe). */
+                                static uint8_t dump_buf[1024 * 1024];
+                                size_t size = 0;
+                                if (tgt->brk_top > tgt->brk_base) {
+                                    size = (size_t)(tgt->brk_top - tgt->brk_base);
+                                }
+                                if (size > sizeof(dump_buf)) {
+                                    size = sizeof(dump_buf);
+                                }
+                                if (size == 0) {
+                                    /* Empty heap · still plant a zero-byte file
+                                     * so the caller observes the snapshot. */
+                                    int pr = lucas_sotfs_plant(dmsg.out_path,
+                                                                dump_buf, 0);
+                                    if (pr != 0) {
+                                        dreply.bytes_dumped = -5; /* -EIO */
+                                        printf("[dump-heap] pid=%u plant failed rc=%d\n",
+                                               (unsigned)dmsg.target_pid, pr);
+                                    } else {
+                                        dreply.bytes_dumped = 0;
+                                        printf("[dump-heap] pid=%u bytes=0 path=%s (empty heap)\n",
+                                               (unsigned)dmsg.target_pid,
+                                               dmsg.out_path);
+                                    }
+                                } else if (lucas_copy_from_client(
+                                               tgt, (uintptr_t)tgt->brk_base,
+                                               dump_buf, size) != 0) {
+                                    dreply.bytes_dumped = -14; /* -EFAULT */
+                                    printf("[dump-heap] pid=%u read failed at brk_base=0x%lx size=%zu\n",
+                                           (unsigned)dmsg.target_pid,
+                                           (unsigned long)tgt->brk_base, size);
+                                } else {
+                                    int pr = lucas_sotfs_plant(dmsg.out_path,
+                                                                dump_buf, size);
+                                    if (pr != 0) {
+                                        dreply.bytes_dumped = -5; /* -EIO */
+                                        printf("[dump-heap] pid=%u plant failed rc=%d\n",
+                                               (unsigned)dmsg.target_pid, pr);
+                                    } else {
+                                        dreply.bytes_dumped = (int64_t)size;
+                                        printf("[dump-heap] pid=%u bytes=%zu path=%s\n",
+                                               (unsigned)dmsg.target_pid, size,
+                                               dmsg.out_path);
+                                    }
+                                }
+                            }
+
+                            size_t nw_dh = sizeof(dreply) / sizeof(seL4_Word);
+                            seL4_Word *src_dh = (seL4_Word *)&dreply;
+                            for (size_t i = 0; i < nw_dh; ++i) seL4_SetMR(i, src_dh[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_dh));
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");
