@@ -95,6 +95,12 @@ int64_t lucas_sys_madvise         (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_ftruncate       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_get_robust_list (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getgroups       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* SYSCALL-FIVE · post-L9 stub-audit top 5 (handlers_python.c) */
+int64_t lucas_sys_mremap          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_clock_getres    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_umask           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setrlimit       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getrusage       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* sotNet-α · socket-syscall ABI stubs (spec §12.8.4) */
 int64_t lucas_sys_socket          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_connect         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -301,6 +307,12 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_ftruncate:       return lucas_sys_ftruncate;
         case LX_SYS_get_robust_list: return lucas_sys_get_robust_list;
         case LX_SYS_getgroups:       return lucas_sys_getgroups;
+        /* SYSCALL-FIVE · post-L9 stub-audit top 5 (handlers_python.c). */
+        case LX_SYS_mremap:          return lucas_sys_mremap;
+        case LX_SYS_clock_getres:    return lucas_sys_clock_getres;
+        case LX_SYS_umask:           return lucas_sys_umask;
+        case LX_SYS_setrlimit:       return lucas_sys_setrlimit;
+        case LX_SYS_getrusage:       return lucas_sys_getrusage;
         /* L11-α-4 · close the 3 ENOSYS gaps for CPython hello-world. */
         case LX_SYS_gettid:               return lucas_sys_gettid;
         case LX_SYS_readlinkat:           return lucas_sys_readlinkat;
