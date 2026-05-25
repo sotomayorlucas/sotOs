@@ -3,6 +3,7 @@
 #include "dispatch.h"
 #include <lucas/syscalls.h>
 #include <orch/proto.h>
+#include <sotguard/event.h>
 
 #include <sel4/sel4.h>
 #include <sel4utils/vspace.h>
@@ -11,6 +12,7 @@
 #include <vka/vka.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 #include <limits.h>
 
 /* L1-rax-readback: opt-in diagnostic.  Define LUCAS_TRACE_RAX_READBACK at
@@ -201,6 +203,20 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                     seL4_SetMR(3, (seL4_Word)sysno);
                     seL4_Call(sep, seL4_MessageInfo_new(
                               ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
+                }
+                /* SG-FAULT Phase 2 · also emit into the sotGuard event bus.
+                 * Gated by `prev == 0` so we honour the single-fire policy
+                 * (one event per sotbox per RIP-out-of-text observation). */
+                {
+                    static uint64_t sg_msyscall_seq;
+                    sotguard_event_t ev;
+                    memset(&ev, 0, sizeof(ev));
+                    ev.pid = (uint32_t)st->fake_pid;
+                    ev.type = SG_EV_FAULT_SYSCALL;
+                    ev.timestamp = ++sg_msyscall_seq;
+                    ev.detail.fault.syscall_nr = (uint32_t)sysno;
+                    ev.detail.fault.rip = (uint64_t)syscall_site;
+                    (void)sotguard_emit(&ev);
                 }
             }
             /* Continue dispatching the syscall normally · let the malware
