@@ -375,7 +375,8 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
         return -(int64_t)LX_EFAULT;
 
     sotnet_send_udp(sa.addr_be, sa.port_be,
-                    net_htons(1024), udp_payload, (size_t)len);
+                    net_htons(1024), udp_payload, (size_t)len,
+                    (uint32_t)st->fake_pid);
     return (int64_t)len;
 }
 
