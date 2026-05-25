@@ -110,4 +110,5 @@ target_link_libraries(sotOs-lucas-orch
     sel4utils
     sel4debug
     utils
-    cpio)
+    cpio
+    sotos-sotguard)      # SG-NET Phase 2 · sotGuard event-bus producers

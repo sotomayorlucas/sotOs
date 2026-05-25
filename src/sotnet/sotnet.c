@@ -32,11 +32,17 @@
 #include <sotnet/route.h>
 #include <sto_local.h>
 #include <orch/proto.h>
+#include <sotguard/event.h>
 #include <sel4/sel4.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
+
+/* SG-NET Phase 2 · per-emit monotonic timestamp for the NET_PRECOMMIT
+ * sotGuard event-bus producer.  Bumps once per UDP send · see
+ * include/sotguard/event.h line 17 for semantics. */
+static uint64_t g_sg_net_send_ts = 0;
 
 /* sotNet-δ Phase 2 · sentinel EP accessor (defined in orch/sotbox_table.c,
  * linked into the same orch image as sotnet.c). */
@@ -324,6 +330,23 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
         if (seL4_MessageInfo_get_length(reply_info) > 0) {
             decision = (int)seL4_GetMR(0);
         }
+    }
+
+    /* SG-NET Phase 2 · ADDITIVE sotGuard event-bus emit.  Sibling of the
+     * SENTINEL_EV_NET_PRECOMMIT IPC above · packet-gate semantics
+     * (decision = COMMIT/ABORT/PHANTOM) stay external in sentinel-ext.
+     * This emit only feeds the in-orch correlation ring; it does NOT
+     * influence the gate decision.  Best-effort lossy. */
+    {
+        sotguard_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.pid = (uint32_t)pid;
+        ev.type = SG_EV_NET_SEND;
+        ev.timestamp = ++g_sg_net_send_ts;
+        ev.detail.net.ip_be   = dst_ip_be;
+        ev.detail.net.port_be = dst_port_be;  /* network byte order */
+        ev.detail.net.len     = (uint64_t)pkt_len;
+        (void)sotguard_emit(&ev);
     }
 
     if (decision == 2) {

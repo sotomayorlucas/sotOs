@@ -27,13 +27,22 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <sel4/sel4.h>
 #include <sotnet/tcp_conn.h>
 #include <orch/proto.h>
+#include <sotguard/event.h>
 
 /* Sentinel EP accessor lives in src/orch/sotbox_table.c · same pattern as
  * src/sotnet/sotnet.c's pre-commit hook (line 43). */
 extern seL4_CPtr orch_get_sentinel_ep(void);
+
+/* SG-NET Phase 2 · per-emit monotonic timestamp for sotGuard event bus.
+ * sotguard_event_t.timestamp is documented as a monotonic counter, NOT
+ * wall-clock (include/sotguard/event.h line 17).  Static so each
+ * trigger-site producer has its own counter; collisions across sites are
+ * acceptable since correlation rules key off (pid, type, detail). */
+static uint64_t g_sg_tcp_open_ts = 0;
 
 void tcp_audit_open(struct tcp_conn *conn)
 {
@@ -52,24 +61,42 @@ void tcp_audit_open(struct tcp_conn *conn)
            rip[0], rip[1], rip[2], rip[3], rport_h, lport_h);
 
     seL4_CPtr sentinel_ep = orch_get_sentinel_ep();
-    if (sentinel_ep == 0) {
-        /* Pre-spawn (or sentinel disabled) · drop the event silently after
-         * logging.  Safe at boot before sentinel-ext is up. */
-        return;
+    if (sentinel_ep != 0) {
+        /* Pack ports as (remote_be << 16) | local_be · upper 16 = remote,
+         * lower 16 = local.  Both stay in network byte order;
+         * sentinel-ext is the only consumer and it decodes them with the
+         * same shift mask. */
+        uint32_t ports_packed =
+            ((uint32_t)rport_be << 16) | (uint32_t)lport_be;
+
+        seL4_SetMR(0, (seL4_Word)conn->origin_pid);  /* δ-2: per-sotbox attribution */
+        seL4_SetMR(1, SENTINEL_EV_TCP_OPEN);
+        seL4_SetMR(2, (seL4_Word)conn->remote_ip_be);
+        seL4_SetMR(3, (seL4_Word)ports_packed);
+
+        /* Synchronous · matches the ricci / DNS sentinel events.
+         * Sentinel-ext replies length=0 once audited; we ignore the reply
+         * payload. */
+        seL4_Call(sentinel_ep,
+                  seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
     }
+    /* If sentinel_ep == 0 (pre-spawn / sentinel disabled) we skip the IPC
+     * but still emit into sotGuard below · the in-orch correlation ring is
+     * independent of sentinel-ext. */
 
-    /* Pack ports as (remote_be << 16) | local_be · upper 16 = remote, lower 16
-     * = local.  Both stay in network byte order; sentinel-ext is the only
-     * consumer and it decodes them with the same shift mask. */
-    uint32_t ports_packed = ((uint32_t)rport_be << 16) | (uint32_t)lport_be;
-
-    seL4_SetMR(0, (seL4_Word)conn->origin_pid);  /* δ-2: per-sotbox attribution */
-    seL4_SetMR(1, SENTINEL_EV_TCP_OPEN);
-    seL4_SetMR(2, (seL4_Word)conn->remote_ip_be);
-    seL4_SetMR(3, (seL4_Word)ports_packed);
-
-    /* Synchronous · matches the ricci / DNS sentinel events.  Sentinel-ext
-     * replies length=0 once audited; we ignore the reply payload. */
-    seL4_Call(sentinel_ep,
-              seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
+    /* SG-NET Phase 2 · ADDITIVE sotGuard event-bus emit.  Sibling of the
+     * sentinel-ext IPC above · the IPC stays as the authoritative audit
+     * path; this emit feeds the in-orch correlation ring for future
+     * policy-engine rules.  Best-effort lossy by design. */
+    {
+        sotguard_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.pid = (uint32_t)conn->origin_pid;
+        ev.type = SG_EV_NET_CONNECT;
+        ev.timestamp = ++g_sg_tcp_open_ts;
+        ev.detail.net.ip_be   = conn->remote_ip_be;
+        ev.detail.net.port_be = conn->remote_port_be;
+        ev.detail.net.len     = 0;   /* connect carries no payload */
+        (void)sotguard_emit(&ev);
+    }
 }

@@ -10,8 +10,14 @@
  * synthesize replies.
  */
 #include <sotnet/dns.h>
+#include <sotguard/event.h>
 #include <string.h>
 #include <stdio.h>
+
+/* SG-NET Phase 2 · per-emit monotonic timestamp for sotGuard event bus.
+ * Static, file-local; ticks once per honey-domain HIT.  See
+ * include/sotguard/event.h line 17 for timestamp semantics. */
+static uint64_t g_sg_dns_ts = 0;
 
 /* sotNet-ε Phase 2 · sentinel notify hook · implemented in orch/backends_sotnet.c
  * (which has full seL4 includes).  Declared here as a weak symbol so dns.c
@@ -70,6 +76,21 @@ int dns_lookup(uint32_t pid, const char *domain, uint32_t *out_ip_be) {
              * the caller to Tier-2 when a real sotbox pid arrives via the
              * future lucas_sys_sendto UDP:53 interceptor. */
             sotnet_dns_sentinel_notify(pid, domain, *out_ip_be);
+
+            /* SG-NET Phase 2 · ADDITIVE sotGuard event-bus emit.  Feeds the
+             * in-orch correlation ring alongside the sentinel-ext IPC above.
+             * Best-effort lossy. */
+            {
+                sotguard_event_t ev;
+                memset(&ev, 0, sizeof(ev));
+                ev.pid = (uint32_t)pid;
+                ev.type = SG_EV_DNS_LOOKUP;
+                ev.timestamp = ++g_sg_dns_ts;
+                strncpy(ev.detail.dns.domain, domain,
+                        sizeof(ev.detail.dns.domain) - 1);
+                ev.detail.dns.ip_be = *out_ip_be;
+                (void)sotguard_emit(&ev);
+            }
             return 0;
         }
     }
