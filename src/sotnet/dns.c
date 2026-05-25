@@ -13,13 +13,15 @@
 #include <string.h>
 #include <stdio.h>
 
-/* sotNet-ε Phase 2 · sentinel notify hook · implemented in lucas/backends_sotfs.c
+/* sotNet-ε Phase 2 · sentinel notify hook · implemented in orch/backends_sotnet.c
  * (which has full seL4 includes).  Declared here as a weak symbol so dns.c
- * compiles without seL4 headers · same pattern as sotfs_ricci_sentinel_notify. */
-void sotnet_dns_sentinel_notify(const char *domain, uint32_t ip_be) __attribute__((weak));
-void sotnet_dns_sentinel_notify(const char *domain, uint32_t ip_be)
+ * compiles without seL4 headers · same pattern as sotfs_ricci_sentinel_notify.
+ * DNS-PID-PREWORK · pid threaded so a future sotbox-side interceptor can pass
+ * st->fake_pid; today all callers pass 0 (operator / bootstrap). */
+void sotnet_dns_sentinel_notify(uint32_t pid, const char *domain, uint32_t ip_be) __attribute__((weak));
+void sotnet_dns_sentinel_notify(uint32_t pid, const char *domain, uint32_t ip_be)
 {
-    (void)domain; (void)ip_be; /* default no-op stub */
+    (void)pid; (void)domain; (void)ip_be; /* default no-op stub */
 }
 
 #define DNS_MAX_HONEY_ENTRIES 16
@@ -53,7 +55,7 @@ static void dns_seed_honey(void) {
            sizeof(seeds)/sizeof(seeds[0]));
 }
 
-int dns_lookup(const char *domain, uint32_t *out_ip_be) {
+int dns_lookup(uint32_t pid, const char *domain, uint32_t *out_ip_be) {
     dns_seed_honey();
     for (int i = 0; i < DNS_MAX_HONEY_ENTRIES; ++i) {
         if (g_honey[i].in_use && strcmp(g_honey[i].domain, domain) == 0) {
@@ -63,8 +65,11 @@ int dns_lookup(const char *domain, uint32_t *out_ip_be) {
                    *out_ip_be & 0xFF, (*out_ip_be >> 8) & 0xFF,
                    (*out_ip_be >> 16) & 0xFF, (*out_ip_be >> 24) & 0xFF);
             /* sotNet-ε Phase 2 · audit-log honey-domain lookup via sentinel-ext.
-             * Weak hook · no-op when sotnet is linked without lucas backends. */
-            sotnet_dns_sentinel_notify(domain, *out_ip_be);
+             * Weak hook · no-op when sotnet is linked without lucas backends.
+             * DNS-PID-PREWORK · pid forwarded so the sentinel rule can promote
+             * the caller to Tier-2 when a real sotbox pid arrives via the
+             * future lucas_sys_sendto UDP:53 interceptor. */
+            sotnet_dns_sentinel_notify(pid, domain, *out_ip_be);
             return 0;
         }
     }

@@ -360,7 +360,8 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * the deception path is live at bootstrap. */
     {
         uint32_t test_ip;
-        dns_lookup("malicious-c2.example.", &test_ip);
+        /* DNS-PID-PREWORK · pid=0 (operator / bootstrap path · no sotbox context). */
+        dns_lookup(0, "malicious-c2.example.", &test_ip);
     }
 
     return 0;
