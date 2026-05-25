@@ -44,11 +44,15 @@
 #define LX_AT_RANDOM   25
 
 /* Number of 4K pages for the client initial stack (must be >= 1).
- * L1 used 1 page (4 KiB) which sufficed for hello.S (no libc, no calls).
- * L2 bumps to 16 pages (64 KiB) because musl's __init_libc /
- * __init_tls do many sub-rsp allocations + recursion paths.  QEMU -m
- * 1024 (also bumped for L2) gives us the untyped headroom. */
-#define STACK_PAGES   16    /* 64 KiB · sufficient for musl init */
+ * L1 used 1 page (4 KiB) which sufficed for hello.S.
+ * L2 bumped to 16 pages (64 KiB) for musl __init_libc / __init_tls.
+ * L9-STACK bumps to 256 pages (1 MiB) because Python's init exceeded
+ * 64 KiB by ~1.1 KiB · observed VMFault at addr=0x10000a18 with
+ * stack base=0x10000ec0 (rsp=0x10000a20).  Memory cost: +960 KiB
+ * per sotBox; QEMU -m 2048 absorbs this comfortably.  Future work:
+ * lazy stack growth via VMFault handler (Linux semantics) would
+ * eliminate the static reservation. */
+#define STACK_PAGES   256    /* 1 MiB · sufficient for Python init */
 
 int lucas_stack_setup(struct lucas_state *st,
                        const char *const argv[],
