@@ -1,0 +1,86 @@
+/*
+ * sotGuard · centralized correlation event bus.
+ *
+ * Foundation for the v0.22.0+ policy engine.  Producers (lucas fault
+ * triggers, sotnet, sotfs, ricci heuristics, honey-file readers) emit
+ * `sotguard_event_t` records into a bounded ring buffer; consumers
+ * (policy engine, telemetry, post-mortem dumps) read recent events to
+ * evaluate temporal correlation rules.
+ *
+ * Design notes:
+ *   - Single-producer / multi-consumer.  The orch is single-threaded so
+ *     no locking is required in this batch.
+ *   - Lossy: when the ring is full, the oldest event is overwritten.
+ *     Correlation rules MUST tolerate dropped tail entries.
+ *   - No malloc.  Static storage only.  Bounded path/domain fields use
+ *     plain char arrays to keep events POD and copyable.
+ *   - `timestamp` is a monotonic counter (per-emit), NOT wall-clock.
+ *     The orch can mix in a real clock later by stamping events from
+ *     the producer side.
+ *
+ * This batch only introduces the bus.  No producers are wired in yet;
+ * sibling unit G2 adds the policy engine and future batches migrate
+ * existing trigger sites to emit events.
+ */
+#ifndef SOTGUARD_EVENT_H
+#define SOTGUARD_EVENT_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    SG_EV_NONE         = 0,
+    SG_EV_FS_READ      = 1,
+    SG_EV_FS_WRITE     = 2,
+    SG_EV_FS_OPEN      = 3,
+    SG_EV_NET_CONNECT  = 4,
+    SG_EV_NET_SEND     = 5,
+    SG_EV_NET_RECV     = 6,
+    SG_EV_DNS_LOOKUP   = 7,
+    SG_EV_PLEDGE_VIOL  = 8,
+    SG_EV_FAULT_SYSCALL= 9,
+    SG_EV_RICCI_RANSOM = 10,
+    SG_EV_RICCI_LATERAL= 11,
+    SG_EV_HONEY_READ   = 12,
+} sotguard_event_type_t;
+
+typedef struct {
+    uint32_t pid;
+    uint16_t type;          /* sotguard_event_type_t */
+    uint16_t reserved;
+    uint64_t timestamp;     /* monotonic counter · not wall-clock */
+    union {
+        struct { uint64_t fd; uint64_t bytes; char path[64]; } fs;
+        struct { uint32_t ip_be; uint16_t port_be; uint16_t pad; uint64_t len; } net;
+        struct { uint32_t syscall_nr; uint64_t rip; } fault;
+        struct { uint32_t rule_kind; uint32_t severity; } ricci;
+        struct { char domain[64]; uint32_t ip_be; } dns;
+    } detail;
+} sotguard_event_t;
+
+#define SOTGUARD_RING_CAPACITY 256
+
+/* Initialize the ring buffer (zeroed).  Called once at orch startup. */
+void sotguard_event_init(void);
+
+/* Emit an event into the ring.  Single-producer / multi-consumer.
+ * If the ring is full, the oldest event is overwritten (lossy).
+ * Returns 0 on success, -1 on bad event (NULL or invalid type). */
+int sotguard_emit(const sotguard_event_t *ev);
+
+/* Peek the most-recent N events.  Returns count filled.  Used by
+ * the policy engine to evaluate temporal correlation rules. */
+size_t sotguard_recent(sotguard_event_t *out, size_t want);
+
+/* Total events emitted since init (monotonic). */
+uint64_t sotguard_total_emitted(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SOTGUARD_EVENT_H */

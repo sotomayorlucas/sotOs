@@ -9,6 +9,7 @@ cmake_minimum_required(VERSION 3.16.0)
 # declared first.
 
 add_subdirectory(sotos)
+add_subdirectory(sotguard)
 add_subdirectory(sotfs)
 add_subdirectory(sto)
 add_subdirectory(test)
