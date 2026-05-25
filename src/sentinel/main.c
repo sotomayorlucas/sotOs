@@ -161,6 +161,11 @@ int main(int argc, char *argv[]) {
                     seL4_SetMR(1, (seL4_Word)1);  /* tier 1 */
                     seL4_Call(orch_ep,
                               seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                    /* TIER2-AUTO-ESCALATE · reset the write counter after a
+                     * successful promotion so the rule cannot rapidly re-fire
+                     * if writes continue post-promotion (belt-and-suspenders;
+                     * `promoted[pid]` already guards single-fire). */
+                    write_counts[pid] = 0;
                 }
             }
         } else if (kind == SENTINEL_EV_TCP_OPEN) {

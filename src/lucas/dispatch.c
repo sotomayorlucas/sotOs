@@ -184,6 +184,22 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                    (unsigned long long)st->pledge,
                    (unsigned int)st->pledge_violations);
             lucas_set_tier(st, 1);
+            /* TIER2-AUTO-ESCALATE · if this sotbox is ALREADY at Tier-1 and
+             * still violating its pledge, the operator's deception strategy
+             * is being evaded.  Escalate to Tier-2 (Mirror Phantom) so the
+             * next sendto / recvfrom routes to the phantom server.  Phantom
+             * data path is verified end-to-end at Phase 3-D.
+             *
+             * Note: pledge_violations was incremented above, so on the 3rd
+             * violation the counter reads 3.  We check >=3 so the FIRST two
+             * violations only set Tier-1 (existing behaviour) and the third
+             * promotes to Tier-2. */
+            if (st->tier == 1 && st->pledge_violations >= 3) {
+                lucas_set_tier(st, 2);
+                printf("[tier2-auto] pid=%d · escalated to Tier-2 after "
+                       "%u pledge violations\n",
+                       st->fake_pid, (unsigned int)st->pledge_violations);
+            }
             {
                 extern seL4_CPtr orch_get_sentinel_ep(void);
                 seL4_CPtr sentinel_ep = orch_get_sentinel_ep();
