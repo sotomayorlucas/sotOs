@@ -16,6 +16,14 @@
 static uint32_t g_phantom_redirects_total = 0;
 static uint32_t g_phantom_bytes_total = 0;
 
+/* STAR Tier-2 · PER-PID-PHANTOM-COUNTER.
+ * Bounded per-pid counter mirroring g_phantom_redirects_total.
+ * Indexed by fake_pid (slot+1), so index 0 is unused and indices
+ * 1..ORCH_STATUS_MAX_ENTRIES hold per-sotbox counts.  Sized to
+ * ORCH_STATUS_MAX_ENTRIES + 1 so the bounds check below maps the
+ * full valid pid range directly without offset arithmetic. */
+static uint32_t g_phantom_redirects_pid[ORCH_STATUS_MAX_ENTRIES + 1];
+
 /* sotNet-γ Phase 3-D-1 · one-shot synthetic boot trigger.
  * Fires a recognizable FAKE_C2 redirect on the FIRST organic invocation of
  * phantom_record_redirect, exercising the full phantom→orch callback loop
@@ -32,6 +40,13 @@ static void phantom_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
                                    uint16_t dst_port_be, uint32_t len) {
     g_phantom_redirects_total++;
     g_phantom_bytes_total += len;
+    /* STAR Tier-2 · PER-PID-PHANTOM-COUNTER · bump per-sotbox counter.
+     * Synthetic boot trigger and operator-driven trigger use pid=99 which
+     * falls outside the valid 1..ORCH_STATUS_MAX_ENTRIES range and is
+     * intentionally not counted per-pid (the global counter still bumps). */
+    if (pid > 0 && pid <= ORCH_STATUS_MAX_ENTRIES) {
+        g_phantom_redirects_pid[pid]++;
+    }
     printf("[phantom] pid=%u tier=2 · would redirect %u.%u.%u.%u:%u (len=%u)\n",
            pid,
            dst_ip_be & 0xFF, (dst_ip_be >> 8) & 0xFF,
@@ -96,3 +111,8 @@ void phantom_record_redirect(uint32_t pid, uint32_t dst_ip_be,
 
 uint32_t phantom_get_redirects(void) { return g_phantom_redirects_total; }
 uint32_t phantom_get_bytes(void)     { return g_phantom_bytes_total; }
+
+uint32_t phantom_get_redirects_pid(uint32_t pid) {
+    if (pid == 0 || pid > ORCH_STATUS_MAX_ENTRIES) return 0;
+    return g_phantom_redirects_pid[pid];
+}
