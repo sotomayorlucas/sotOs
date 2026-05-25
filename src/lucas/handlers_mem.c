@@ -149,6 +149,18 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         rights = seL4_CanRead;
     }
 
+    /* TIER1-MMAP-RO · STAR Tier-1 hardening · if the sotbox has been
+     * promoted to Ghost mode, force every new mmap page to be cap-level
+     * read-only regardless of what the client requested.  This is the
+     * one place in the LUCAS dispatch path where a real seL4_CapRights
+     * flows to the kernel; downgrading here is genuine cap hardening
+     * (vs the soft functor policy applied to write/sendto). */
+    if (st->functor && st->functor->is_ghost) {
+        rights = seL4_CanRead;
+        printf("[tier1-mmap-ro] pid=%d · downgrading mmap to RO (len=%lu)\n",
+               st->fake_pid, (unsigned long)length);
+    }
+
     /* Reserve + allocate frames at chosen_vaddr. */
     reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
                                                  (void *)chosen_vaddr,
@@ -268,6 +280,18 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     /* Rights from prot. */
     seL4_CapRights_t rights = seL4_ReadWrite;
     if (prot == LX_PROT_READ) rights = seL4_CanRead;
+
+    /* TIER1-MMAP-RO · STAR Tier-1 hardening · if the sotbox has been
+     * promoted to Ghost mode, force every new mmap page to be cap-level
+     * read-only regardless of what the client requested.  This is the
+     * one place in the LUCAS dispatch path where a real seL4_CapRights
+     * flows to the kernel; downgrading here is genuine cap hardening
+     * (vs the soft functor policy applied to write/sendto). */
+    if (st->functor && st->functor->is_ghost) {
+        rights = seL4_CanRead;
+        printf("[tier1-mmap-ro] pid=%d · downgrading mmap to RO (len=%lu)\n",
+               st->fake_pid, (unsigned long)length);
+    }
 
     /* L2 fix: use vspace_reserve_range_at + vspace_new_pages_at_vaddr
      * (rather than sel4utils_map_page_leaky) so the mapping is registered
