@@ -21,11 +21,13 @@
 
 /* sotFS-θ · sentinel notify hook · implemented in lucas/backends_sotfs.c
  * (which has full seL4 includes).  Declared here as a weak symbol so
- * sotos-sotfs compiles without autoconf/seL4 headers. */
-void sotfs_ricci_sentinel_notify(int rule_kind, int severity) __attribute__((weak));
-void sotfs_ricci_sentinel_notify(int rule_kind, int severity)
+ * sotos-sotfs compiles without autoconf/seL4 headers.
+ *
+ * RICCI-AUTOPROMOTE · pid is the calling sotbox fake_pid (0 = system). */
+void sotfs_ricci_sentinel_notify(uint32_t pid, int rule_kind, int severity) __attribute__((weak));
+void sotfs_ricci_sentinel_notify(uint32_t pid, int rule_kind, int severity)
 {
-    (void)rule_kind; (void)severity; /* default no-op stub */
+    (void)pid; (void)rule_kind; (void)severity; /* default no-op stub */
 }
 
 extern sotfs_graph_t *backends_sotfs_get_graph(void);  /* exposed by backends_sotfs */
@@ -137,8 +139,10 @@ int sotfs_ricci_min_edge(const sotfs_graph_t *g, double *out_kappa)
 static double g_last_mean_k   = 0.0;
 static int    g_have_baseline = 0;
 
-/* Called from sto_local::sto_commit after every successful rewrite. */
-void sotfs_ricci_on_commit(const char *op_name)
+/* Called from sto_local::sto_commit after every successful rewrite.
+ * RICCI-AUTOPROMOTE · pid attributes the commit to the calling sotbox
+ * (0 = operator/bootstrap; >0 = sotbox fake_pid). */
+void sotfs_ricci_on_commit(uint32_t pid, const char *op_name)
 {
     sotfs_graph_t *g = backends_sotfs_get_graph();
     if (!g) return;
@@ -174,11 +178,11 @@ void sotfs_ricci_on_commit(const char *op_name)
         if (delta >= 2.0) {
             int delta_raw = (int)(delta * 1000.0);
             int delta_abs = delta_raw < 0 ? -delta_raw : delta_raw;
-            printf("[sotfs-θ] RANSOMWARE candidate · mean_κ dropped %d.%03d · op=%s\n",
+            printf("[sotfs-θ] RANSOMWARE candidate · mean_κ dropped %d.%03d · op=%s pid=%u\n",
                    delta_abs / 1000, delta_abs % 1000,
-                   op_name);
+                   op_name, (unsigned int)pid);
             /* Notify sentinel-ext via hook (implemented in lucas with seL4 IPC). */
-            sotfs_ricci_sentinel_notify(1, delta_abs);
+            sotfs_ricci_sentinel_notify(pid, 1, delta_abs);
         }
     }
 
@@ -186,12 +190,12 @@ void sotfs_ricci_on_commit(const char *op_name)
      * A single new edge with κ < -1.0 signals a bridge between
      * previously-disconnected subgraphs (e.g. /tmp/payload → /etc/cron.d). */
     if (min_raw < -1000) {
-        printf("[sotfs-θ] LATERAL candidate · edge=%d κ=%s%d.%03d · op=%s\n",
+        printf("[sotfs-θ] LATERAL candidate · edge=%d κ=%s%d.%03d · op=%s pid=%u\n",
                min_edge_id,
                min_sign, min_abs / 1000, min_abs % 1000,
-               op_name);
+               op_name, (unsigned int)pid);
         /* Notify sentinel-ext via hook (implemented in lucas with seL4 IPC). */
-        sotfs_ricci_sentinel_notify(2, min_abs);
+        sotfs_ricci_sentinel_notify(pid, 2, min_abs);
     }
 
     g_last_mean_k   = mean_k;

@@ -154,6 +154,12 @@ typedef struct lucas_state {
     uint32_t    write_count;         /* total successful writes on this sotbox */
     uint32_t    sentinel_triggers;   /* count of rules that fired on this sotbox */
 
+    /* RICCI-AUTOPROMOTE · per-sotbox curvature-alert counter.  Incremented
+     * by the strong override of sotfs_ricci_sentinel_notify() in
+     * backends_sotfs.c each time a Forman-Ricci rule (RANSOMWARE / LATERAL)
+     * fires attributed to this sotbox's fake_pid. */
+    uint32_t    curvature_alerts;
+
     /* obsd-δ: pledge template bitmask + violation counter. */
     uint64_t    pledge;              /* PLEDGE_ALL = unrestricted (default) */
     uint32_t    pledge_violations;   /* counter for sotinfo / diagnostics */
