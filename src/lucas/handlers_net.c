@@ -27,14 +27,21 @@
 #include <stdint.h>
 #include <sotnet/sotnet.h>
 #include <sotnet/tcp_conn.h>
+#include <sotnet/dns.h>
 
 #include <sel4/sel4.h>
 #include <vka/vka.h>
 #include <vka/capops.h>
 
-/* Byte-swap helper (no <arpa/inet.h> in seL4 muslc env). */
+/* Byte-swap helpers (no <arpa/inet.h> in seL4 muslc env). */
 static inline uint16_t net_htons(uint16_t v) {
     return (uint16_t)((v << 8) | (v >> 8));
+}
+static inline uint32_t net_ntohl(uint32_t v) {
+    return ((v >> 24) & 0x000000FFu) |
+           ((v >>  8) & 0x0000FF00u) |
+           ((v <<  8) & 0x00FF0000u) |
+           ((v << 24) & 0xFF000000u);
 }
 
 /* δ-1 default local port (BE) used until lucas_sys_bind stores a real port.
@@ -373,6 +380,46 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
     static uint8_t udp_payload[1400];
     if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, udp_payload, (size_t)len) != 0)
         return -(int64_t)LX_EFAULT;
+
+    /* DNS-SOTBOX-INTERCEPT · UDP:53 hook · parse the query, look up the
+     * honey table, synthesize a phantom DNS A-record reply, and inject it
+     * into the sotbox's recvfrom queue.  Malware sees a normal DNS
+     * response · the operator sees the SENTINEL_EV_DNS_HIT event which
+     * (via the v0.16.0 dormant rule with pid>=1 gate) auto-promotes the
+     * caller to Tier-2.  Subsequent traffic to the answered IP routes to
+     * phantom.  Non-honey domain / parse failure: fall through to
+     * sotnet_send_udp (sentinel pre-commit may still fire).
+     *
+     * Min DNS query = 12-byte header + 1-byte qname (root) + 4-byte
+     * QTYPE+QCLASS = 17 bytes. */
+    if (sa.port_be == net_htons(53) && len >= 17) {
+        char domain[64];
+        int qname_consumed = dns_parse_qname(udp_payload, (size_t)len,
+                                              12, domain, sizeof(domain));
+        if (qname_consumed > 0) {
+            uint32_t answer_ip_be = 0;
+            if (dns_lookup((uint32_t)st->fake_pid, domain,
+                           &answer_ip_be) == 0) {
+                static uint8_t resp_buf[256];
+                size_t rlen = dns_synth_a_response(
+                    udp_payload, (size_t)len, answer_ip_be,
+                    resp_buf, sizeof(resp_buf));
+                if (rlen > 0) {
+                    uint8_t src_ip[4];
+                    memcpy(src_ip, &sa.addr_be, 4);
+                    sotnet_recv_enqueue((uint32_t)st->fake_pid,
+                                         src_ip, net_htons(53),
+                                         resp_buf, rlen);
+                    printf("[dns-intercept] pid=%d · %s -> 0x%08x (synthetic, %zu B)\n",
+                           st->fake_pid, domain,
+                           (unsigned int)net_ntohl(answer_ip_be), rlen);
+                    return (int64_t)len;
+                }
+            }
+        }
+        /* Non-honey domain or parse failure: fall through to
+         * sotnet_send_udp (sentinel pre-commit may still fire). */
+    }
 
     sotnet_send_udp(sa.addr_be, sa.port_be,
                     net_htons(1024), udp_payload, (size_t)len);
