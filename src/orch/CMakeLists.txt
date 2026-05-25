@@ -25,7 +25,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${LUCAS_PTHREAD_BIN}"
             "${LUCAS_ARCH_PRCTL_BIN}")
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c orch_archive.o
+add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/dhcp.c
@@ -98,6 +98,7 @@ target_include_directories(sotOs-lucas-orch PRIVATE
 
 target_link_libraries(sotOs-lucas-orch
     sotos-string
+    sotos-sotguard
     sotOs-lucas
     sel4
     muslc

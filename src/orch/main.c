@@ -43,6 +43,7 @@ extern void orch_set_sto_ep(seL4_CPtr ep);
 #include <lucas/vfs.h>
 #include <sotnet/sotnet.h>
 #include <sotnet/phantom.h>
+#include "sotguard_pump.h"
 
 /* From backends_sotfs.c · operator-side VFS accessors (L4-Phase-D). */
 typedef struct sotfs_dirent {
@@ -142,13 +143,27 @@ int main(int argc, char *argv[]) {
     }
     printf("[orch] alive · listening on EP slot=%lu\n", (unsigned long)listen_ep);
 
+    /* sotGuard Phase 3 · initialize the policy engine.  The pump runs
+     * observation-only verdicts off the recent-events ring; promotion
+     * decisions stay inline at the existing trigger sites until Phase 4. */
+    sotguard_pump_init();
+
     bool bootstrapped = false;
+    /* sotGuard Phase 3 · IPC-loop iteration counter.  We pump the policy
+     * engine every SG_PUMP_CADENCE iterations to keep cost bounded; the
+     * dispatcher itself is O(N=16) so the per-tick cost is negligible. */
+    unsigned long sg_pump_iter = 0;
+    enum { SG_PUMP_CADENCE = 100 };
 
     while (1) {
         seL4_Word badge;
         seL4_MessageInfo_t info = seL4_Recv(listen_ep, &badge);
         seL4_Word op  = seL4_MessageInfo_get_label(info);
         seL4_Word len = seL4_MessageInfo_get_length(info);
+
+        if ((++sg_pump_iter % SG_PUMP_CADENCE) == 0) {
+            sotguard_pump_tick();
+        }
 
         switch (op) {
             case ORCH_OP_BOOTSTRAP: {
