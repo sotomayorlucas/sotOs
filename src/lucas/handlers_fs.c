@@ -521,7 +521,15 @@ int64_t lucas_sys_lseek(lucas_state_t *st, uint64_t fd, uint64_t offset,
     switch (whence) {
         case 0:  new_cursor = (int64_t)offset; break;             /* SEEK_SET */
         case 1:  new_cursor = e->cursor + (int64_t)offset; break;  /* SEEK_CUR */
-        case 2:  return -(int64_t)22;                              /* SEEK_END · L2 defers */
+        case 2: {                                                  /* SEEK_END · L9 */
+            if (!e->mount || !e->mount->ops || !e->mount->ops->fstat)
+                return -(int64_t)22;
+            struct lx_stat sb;
+            int rc = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
+            if (rc < 0) return (int64_t)rc;
+            new_cursor = (int64_t)sb.st_size + (int64_t)offset;
+            break;
+        }
         default: return -(int64_t)22;                              /* -EINVAL */
     }
     if (new_cursor < 0) return -(int64_t)22;
