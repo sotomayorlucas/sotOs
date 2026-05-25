@@ -265,6 +265,41 @@ typedef struct orch_sentinel_log_reply {
     orch_sentinel_log_entry_t entries[ORCH_SENTINEL_LOG_MAX];
 } orch_sentinel_log_reply_t;  /* 8 + 16*24 = 392 bytes = 49 words */
 
+/* OBSD-η / sotBoot · sotShell operator commands for TPM attestation.
+ * Companion to TPM driver (sibling unit T2).
+ *
+ * ORCH_OP_TPM_PCRS  · read PCR 8 / 9 / 10 (sotBoot measurement bank).
+ *                     No request payload.  Reply is orch_tpm_pcrs_reply_t.
+ * ORCH_OP_TPM_QUOTE · request a TPM quote (signed PCR digest) over a nonce
+ *                     supplied by the operator.  Request payload: nonce_len
+ *                     in MR(0) then nonce bytes packed 8/word.  Reply is
+ *                     orch_tpm_quote_reply_t.
+ */
+#define ORCH_OP_TPM_QUOTE 22
+#define ORCH_OP_TPM_PCRS  23
+
+#define TPM_QUOTE_MAX_SIG_BYTES 256
+#define TPM_QUOTE_MAX_NONCE     64
+
+typedef struct orch_tpm_pcrs_reply {
+    uint8_t available;          /* 1 if TPM is initialized, 0 otherwise */
+    uint8_t pad[3];
+    uint8_t pcr8[32];
+    uint8_t pcr9[32];
+    uint8_t pcr10[32];
+    uint8_t pad_tail[4];        /* word-align struct to 104 bytes = 13 words ·
+                                 * avoids stack over-write when the receiver
+                                 * casts &reply to seL4_Word * and writes
+                                 * past the 100-byte payload. */
+} orch_tpm_pcrs_reply_t;        /* 4 + 96 + 4 = 104 bytes = 13 words */
+
+typedef struct orch_tpm_quote_reply {
+    uint8_t  available;
+    uint8_t  pad[3];
+    uint32_t sig_len;
+    uint8_t  sig[TPM_QUOTE_MAX_SIG_BYTES];
+} orch_tpm_quote_reply_t;       /* 8 + 256 = 264 bytes = 33 words */
+
 #include <sotnet/dns.h>
 
 #define ORCH_DNS_MAX_ENTRIES 8
