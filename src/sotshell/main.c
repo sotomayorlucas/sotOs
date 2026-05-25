@@ -320,8 +320,14 @@ static int cmd_sentinel_log(seL4_CPtr orch_ep)
     if (n > ORCH_SENTINEL_LOG_MAX) n = ORCH_SENTINEL_LOG_MAX;
     for (uint32_t i = 0; i < n; ++i) {
         const orch_sentinel_log_entry_t *e = &reply.entries[i];
-        printf("  [sentinel-log] seq=%u pid=%u kind=%u arg0=0x%lx arg1=0x%lx  (%s)\n",
-               (unsigned)e->seq, (unsigned)e->pid, (unsigned)e->kind,
+        /* S-PID · print BOTH the load-bearing fake_pid (sentinel-ring index)
+         * and the OBSD-ζ display_pid the sotbox sees through getpid().
+         * display_pid=0 means the slot has been freed since the event was
+         * logged · still show it so operators can correlate exited pids. */
+        printf("  [sentinel-log] seq=%u fake=%u display=%u kind=%u arg0=0x%lx arg1=0x%lx  (%s)\n",
+               (unsigned)e->seq,
+               (unsigned)e->pid, (unsigned)e->display_pid,
+               (unsigned)e->kind,
                (unsigned long)e->arg0, (unsigned long)e->arg1,
                sentinel_kind_label(e->kind));
     }

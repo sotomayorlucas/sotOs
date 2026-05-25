@@ -252,18 +252,22 @@ typedef struct orch_sotfs_plant_req {
 #define ORCH_SENTINEL_LOG_MAX 16   /* ring buffer depth */
 
 typedef struct orch_sentinel_log_entry {
-    uint32_t pid;          /* sotbox fake_pid */
+    uint32_t pid;          /* sotbox fake_pid (load-bearing index into sentinel ring) */
+    uint32_t display_pid;  /* OBSD-ζ · sotbox-visible getpid result · S-PID translation
+                            * filled by orch at reply time via sotbox_fake_to_display_pid;
+                            * 0 if slot is empty / pid out of range */
     uint16_t kind;         /* SENTINEL_EV_* */
     uint16_t seq;          /* monotonic sequence */
+    uint32_t pad0;
     uint64_t arg0;
     uint64_t arg1;
-} orch_sentinel_log_entry_t;   /* 4 + 2 + 2 + 8 + 8 = 24 bytes = 3 words */
+} orch_sentinel_log_entry_t;   /* 4 + 4 + 2 + 2 + 4 + 8 + 8 = 32 bytes = 4 words */
 
 typedef struct orch_sentinel_log_reply {
     uint32_t count;        /* # entries returned (0..ORCH_SENTINEL_LOG_MAX) */
     uint32_t pad0;
     orch_sentinel_log_entry_t entries[ORCH_SENTINEL_LOG_MAX];
-} orch_sentinel_log_reply_t;  /* 8 + 16*24 = 392 bytes = 49 words */
+} orch_sentinel_log_reply_t;  /* 8 + 16*32 = 520 bytes = 65 words */
 
 /* OBSD-η / sotBoot · sotShell operator commands for TPM attestation.
  * Companion to TPM driver (sibling unit T2).

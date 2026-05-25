@@ -29,6 +29,20 @@ lucas_state_t *sotbox_get_slot(int i) {
     return g_slots[i];
 }
 
+/*
+ * S-PID · Translate a fake_pid (sentinel-ring index, slot+1) to the random
+ * display_pid the sotbox sees through getpid().  Returns 0 if fake_pid is
+ * out of range or the slot is empty.  Used at display-time (sentinel-log
+ * reply build) to attach OBSD-ζ display values without disturbing the
+ * load-bearing fake_pid index in producer call sites.
+ */
+uint32_t sotbox_fake_to_display_pid(uint32_t fake_pid) {
+    if (fake_pid == 0 || fake_pid > SOTBOX_MAX_SLOTS) return 0;
+    lucas_state_t *st = sotbox_get_slot((int)fake_pid - 1);
+    if (!st) return 0;
+    return (uint32_t)st->display_pid;
+}
+
 /* L3b-T1: shared fault EP for all sotBoxes. */
 static seL4_CPtr g_orch_fault_ep = 0;
 
