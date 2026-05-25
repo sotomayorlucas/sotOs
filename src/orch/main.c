@@ -788,6 +788,15 @@ int main(int argc, char *argv[]) {
                             for (uint16_t k = 0; k < total; ++k) {
                                 uint16_t idx = (uint16_t)((start + k) % ORCH_SENTINEL_LOG_MAX);
                                 slog_reply.entries[k] = g_sentinel_log[idx];
+                                /* S-PID · attach the OBSD-ζ display_pid the
+                                 * sotbox sees through getpid().  Translation
+                                 * happens here at display-time so the on-wire
+                                 * producer side (orch_sentinel_log_append)
+                                 * keeps storing only fake_pid · the
+                                 * load-bearing ring/state index. */
+                                slog_reply.entries[k].display_pid =
+                                    sotbox_fake_to_display_pid(
+                                        slog_reply.entries[k].pid);
                             }
                             size_t nwords_s = sizeof(slog_reply) / sizeof(seL4_Word);
                             seL4_Word *src_s = (seL4_Word *)&slog_reply;
