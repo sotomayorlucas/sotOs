@@ -334,14 +334,9 @@ int main(int argc, char *argv[]) {
                      * phantom redirect count from sotnet/phantom.c side table. */
                     e->phantom_redirects     = phantom_get_redirects_pid((uint32_t)st->fake_pid);
                     /* STAR pillar 4 · RICCI-SOTINFO · per-pid Forman-Ricci curvature
-                     * alerts.  Sibling unit A (RICCI-AUTOPROMOTE) populates
-                     * st->curvature_alerts when sotfs_ricci_sentinel_notify() fires;
-                     * until that lands we surface 0 here. */
-#ifdef LUCAS_HAS_CURVATURE_ALERTS
+                     * alerts (populated by sotfs_ricci_sentinel_notify in
+                     * backends_sotfs.c). */
                     e->curvature_alerts      = st->curvature_alerts;
-#else
-                    e->curvature_alerts      = 0;
-#endif
                     e->name[0]               = '\0';
                     if (st->slot_index >= 0) ++reply.entry_count;
                 }
@@ -477,13 +472,10 @@ int main(int argc, char *argv[]) {
                                 e->sentinel_triggers     = st->sentinel_triggers;  /* A3 */
                                 /* STAR Tier-2 · per-pid phantom redirects (side table). */
                                 e->phantom_redirects     = phantom_get_redirects_pid((uint32_t)st->fake_pid);
-                                /* STAR pillar 4 · RICCI-SOTINFO · Forman-Ricci curvature
-                                 * alerts.  Populated by sibling unit A · 0 until A lands. */
-#ifdef LUCAS_HAS_CURVATURE_ALERTS
+                                /* STAR pillar 4 · RICCI-SOTINFO · Forman-Ricci
+                                 * curvature alerts (populated by
+                                 * sotfs_ricci_sentinel_notify). */
                                 e->curvature_alerts      = st->curvature_alerts;
-#else
-                                e->curvature_alerts      = 0;
-#endif
                                 e->name[0]               = '\0';
                                 if (st->slot_index >= 0) ++reply.entry_count;
                             }
