@@ -10,6 +10,7 @@
 #include "handlers.h"
 #include "state.h"
 #include <lucas/linux_abi.h>
+#include <lucas/mpk.h>
 #include <sotos/random.h>
 
 #include <sel4utils/mapping.h>
@@ -256,6 +257,23 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
     }
 
+#ifdef CONFIG_X86_MPK
+    /* OBSD-η · attach protection key 1 to execute-only mappings.
+     * Combined with the orch-startup PKRU config that sets key 1 = AD,
+     * this gives pure execute-only: malware can jump to .text but
+     * cannot read its bytes back (defeats ROP gadget scouting). */
+    if ((prot & LX_PROT_EXEC) && !(prot & LX_PROT_WRITE)) {
+        for (size_t i = 0; i < pages; ++i) {
+            uintptr_t pv = chosen_vaddr + i * 4096;
+            seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs,
+                                              (void *)pv);
+            if (frame) {
+                (void)seL4_X86_Frame_SetProtectionKey(frame, 1);
+            }
+        }
+    }
+#endif
+
     printf("[mmap] file-backed ok · vaddr=0x%lx pages=%zu seeded=%zu bytes\n",
            (unsigned long)chosen_vaddr, pages, total_filled);
     return (int64_t)chosen_vaddr;
@@ -377,6 +395,28 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         vspace_free_reservation(&st->client_vspace_abs, res);
         return -(int64_t)LX_ENOMEM;
     }
+
+#ifdef CONFIG_X86_MPK
+    /* OBSD-η · attach protection key 1 to execute-only mappings.
+     * Combined with the orch-startup PKRU config that sets key 1 = AD,
+     * this gives pure execute-only: malware can jump to .text but
+     * cannot read its bytes back (defeats ROP gadget scouting).
+     *
+     * Iterate frames in the new mapping and set key 1 on each.  The
+     * X86_Frame_SetProtectionKey invocation comes from sibling Unit M1
+     * (KernelLucasMPK cmake flag → CONFIG_X86_MPK).  Block is dead code
+     * when the kernel patch isn't applied. */
+    if ((prot & X) && !(prot & W)) {
+        for (size_t i = 0; i < pages; ++i) {
+            uintptr_t pv = chosen_vaddr + i * 4096;
+            seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs,
+                                              (void *)pv);
+            if (frame) {
+                (void)seL4_X86_Frame_SetProtectionKey(frame, 1);
+            }
+        }
+    }
+#endif
 
     /* obsd-γ: log every successful anonymous mmap for visibility.
      * guard@ is the first byte of the unmapped guard page past the
