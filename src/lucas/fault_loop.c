@@ -2,6 +2,7 @@
 #include "state.h"
 #include "dispatch.h"
 #include <lucas/syscalls.h>
+#include <orch/proto.h>
 
 #include <sel4/sel4.h>
 #include <sel4utils/vspace.h>
@@ -167,6 +168,46 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             return 1;
         }
         lucas_last_enosys_sysno = sysno;
+
+        /* OBSD-ε MSYSCALL · verify the syscall site is within the legitimate
+         * ELF text range.  Shellcode running from heap/stack/anon-mmap will
+         * have RIP outside this range · first hit triggers STAR Tier-2
+         * deception.  OpenBSD's msyscall would kill the process; sotOs
+         * traps it into the phantom layer instead.
+         *
+         * regs.rip on UnknownSyscall points AT the `syscall` opcode (same
+         * convention used by the c3-peek heuristic at line 253 which reads
+         * regs.rip+2 for the post-syscall instruction).
+         *
+         * Single-fire gate: only one seL4_Call to sentinel per sotbox
+         * even if the shellcode issues a tight syscall loop.  Counter
+         * keeps incrementing unconditionally for operator forensics. */
+        #define LUCAS_TEXT_LOW   0x00400000UL
+        #define LUCAS_TEXT_HIGH  0x01300000UL
+        uintptr_t syscall_site = (uintptr_t)regs.rip;
+        if (syscall_site < LUCAS_TEXT_LOW || syscall_site >= LUCAS_TEXT_HIGH) {
+            uint32_t prev = st->msyscall_violations;
+            st->msyscall_violations++;
+            if (prev == 0) {
+                printf("[msyscall] pid=%d rip=0x%lx sysno=%u OUTSIDE-TEXT\n",
+                       st->fake_pid, (unsigned long)syscall_site,
+                       (unsigned int)sysno);
+                extern seL4_CPtr orch_get_sentinel_ep(void);
+                seL4_CPtr sep = orch_get_sentinel_ep();
+                if (sep != 0) {
+                    seL4_SetMR(0, (seL4_Word)st->fake_pid);
+                    seL4_SetMR(1, (seL4_Word)SENTINEL_EV_MSYSCALL);
+                    seL4_SetMR(2, (seL4_Word)syscall_site);
+                    seL4_SetMR(3, (seL4_Word)sysno);
+                    seL4_Call(sep, seL4_MessageInfo_new(
+                              ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
+                }
+            }
+            /* Continue dispatching the syscall normally · let the malware
+             * "succeed" so it commits to its exploit path; sentinel rule
+             * already promoted to Tier-2 on the first hit. */
+        }
+
         /* L6 · use the MR snapshot for all args (rdi/rsi/rdx/r10/r8/r9).
          * regs.* came from ReadRegisters which clobbers our IPC MRs but
          * also returns stale-or-corrupt arg registers under the same K6

@@ -55,6 +55,14 @@
                                          *  MR(1) = SENTINEL_EV_TCP_OPEN
                                          *  MR(2) = remote_ip_be     (peer IP, network byte order)
                                          *  MR(3) = (remote_port_be << 16) | local_port_be (packed ports) */
+#define SENTINEL_EV_MSYSCALL         8  /* OBSD-ε · syscall RIP-origin check (msyscall/pinsyscalls).
+                                         * Fired by lucas_handle_one_fault when the syscall site
+                                         * (rip - 2) is outside the legitimate ELF .text range ·
+                                         * STAR Tier-2 auto-promote (shellcode deception).
+                                         *  MR(0) = pid    (sotbox fake_pid)
+                                         *  MR(1) = SENTINEL_EV_MSYSCALL
+                                         *  MR(2) = rip    (syscall site address)
+                                         *  MR(3) = sysno  (attempted syscall number) */
 
 typedef struct orch_promote_msg {
     int pid;     /* sotBox fake_pid */
