@@ -22,6 +22,15 @@ if(KernelLucasFsTrace)
     message(STATUS "sotOs VFS-FS-TRACE: CONFIG_LUCAS_FS_TRACE enabled")
 endif()
 
+# sotOs OBSD-eta · propagate KernelLucasMPK (see settings.cmake) into the
+# kernel compile.  Default-OFF keeps default builds byte-identical to
+# before (the boot CR4.PKE probe compiles to nothing).  When ON the
+# kernel enables CR4.PKE at boot if the CPU advertises PKU support.
+if(KernelLucasMPK)
+    add_compile_definitions(CONFIG_LUCAS_MPK=1)
+    message(STATUS "sotOs OBSD-eta: CONFIG_LUCAS_MPK enabled (forking verified seL4)")
+endif()
+
 # Canonical seL4 build composition. all.cmake:
 #   - sets CMAKE_MODULE_PATH (helpers/, projects/musllibc)
 #   - find_file(KERNEL_PATH kernel ...) and add_subdirectory(kernel)
