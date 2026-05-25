@@ -76,6 +76,25 @@ extern vspace_t *orch_parent_vspace_ptr(void);
 extern int       orch_env_init(void);
 extern seL4_CPtr orch_get_sentinel_ep(void);
 
+/* OBSD-η · TPM driver hooks (sibling unit T2 provides strong defs in
+ * src/orch/tpm.c).  Until T2 lands we keep the orch build green with
+ * weak fallbacks that report "TPM unavailable" · sotShell prints the
+ * graceful "TPM not available" message and exits with rc=0. */
+__attribute__((weak)) int tpm_is_available(void) { return 0; }
+__attribute__((weak)) int tpm_pcr_read(uint32_t pcr_idx, uint8_t *out)
+{
+    (void)pcr_idx;
+    if (out) memset(out, 0, 32);
+    return -1;
+}
+__attribute__((weak)) int tpm_quote(const uint8_t *nonce, size_t nonce_len,
+                                    uint8_t *out, size_t *inout_size)
+{
+    (void)nonce; (void)nonce_len; (void)out;
+    if (inout_size) *inout_size = 0;
+    return -1;
+}
+
 /* Path D: sentinel is now pre-spawned by root as a sibling of orch.
  * orch_spawn_sentinel() from commit 7d110fd has been removed.
  * The sentinel event EP is received via bs.sentinel_event_ep_slot at BOOTSTRAP
@@ -757,6 +776,61 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_s));
                             printf("[orch] sotShell QUERY_SENTINEL_LOG served (%u entries)\n",
                                    slog_reply.count);
+                        } else if (shell_op == ORCH_OP_TPM_PCRS) {
+                            /* OBSD-η · operator reads PCR 8/9/10 (sotBoot bank). */
+                            orch_tpm_pcrs_reply_t tpm_reply;
+                            memset(&tpm_reply, 0, sizeof(tpm_reply));
+                            if (tpm_is_available()) {
+                                tpm_reply.available = 1;
+                                (void)tpm_pcr_read(8,  tpm_reply.pcr8);
+                                (void)tpm_pcr_read(9,  tpm_reply.pcr9);
+                                (void)tpm_pcr_read(10, tpm_reply.pcr10);
+                            }
+                            size_t nwords_t = sizeof(tpm_reply) / sizeof(seL4_Word);
+                            seL4_Word *src_t = (seL4_Word *)&tpm_reply;
+                            for (size_t i = 0; i < nwords_t; ++i) seL4_SetMR(i, src_t[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_t));
+                            printf("[orch] sotShell TPM_PCRS served (available=%u)\n",
+                                   (unsigned)tpm_reply.available);
+                        } else if (shell_op == ORCH_OP_TPM_QUOTE) {
+                            /* OBSD-η · operator requests TPM quote over a nonce.
+                             * MR(0) = nonce_len (bytes, 0..TPM_QUOTE_MAX_NONCE),
+                             * MR(1..) = nonce bytes packed 8/word. */
+                            uint32_t nonce_len = (uint32_t)seL4_GetMR(0);
+                            if (nonce_len > TPM_QUOTE_MAX_NONCE) {
+                                nonce_len = TPM_QUOTE_MAX_NONCE;
+                            }
+                            uint8_t nonce_buf[TPM_QUOTE_MAX_NONCE];
+                            memset(nonce_buf, 0, sizeof(nonce_buf));
+                            size_t nonce_words = (nonce_len + 7) / 8;
+                            for (size_t i = 0; i < nonce_words; ++i) {
+                                seL4_Word w = seL4_GetMR(1 + i);
+                                size_t chunk = (nonce_len - i * 8 < 8)
+                                               ? nonce_len - i * 8 : 8;
+                                memcpy(nonce_buf + i * 8, &w, chunk);
+                            }
+                            orch_tpm_quote_reply_t qreply;
+                            memset(&qreply, 0, sizeof(qreply));
+                            if (tpm_is_available()) {
+                                size_t sig_size = TPM_QUOTE_MAX_SIG_BYTES;
+                                int qrc = tpm_quote(nonce_buf, (size_t)nonce_len,
+                                                    qreply.sig, &sig_size);
+                                if (qrc == 0) {
+                                    qreply.available = 1;
+                                    if (sig_size > TPM_QUOTE_MAX_SIG_BYTES) {
+                                        sig_size = TPM_QUOTE_MAX_SIG_BYTES;
+                                    }
+                                    qreply.sig_len = (uint32_t)sig_size;
+                                }
+                            }
+                            size_t nwords_q = sizeof(qreply) / sizeof(seL4_Word);
+                            seL4_Word *src_q = (seL4_Word *)&qreply;
+                            for (size_t i = 0; i < nwords_q; ++i) seL4_SetMR(i, src_q[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_q));
+                            printf("[orch] sotShell TPM_QUOTE served (available=%u sig_len=%u nonce_len=%u)\n",
+                                   (unsigned)qreply.available,
+                                   (unsigned)qreply.sig_len,
+                                   (unsigned)nonce_len);
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");

@@ -132,6 +132,8 @@ static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char
 static int cmd_phantom_queue(seL4_CPtr orch_ep);
 static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask);
 static int cmd_sentinel_log(seL4_CPtr orch_ep);
+static int cmd_tpm_pcrs(seL4_CPtr orch_ep);
+static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -321,6 +323,124 @@ static int cmd_sentinel_log(seL4_CPtr orch_ep)
                (unsigned long)e->arg0, (unsigned long)e->arg1,
                sentinel_kind_label(e->kind));
     }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_tpm_pcrs · OBSD-η · operator reads PCR 8/9/10 (sotBoot bank)   */
+/*                                                                    */
+/* Usage: tpm-pcrs                                                    */
+/* Sends ORCH_OP_TPM_PCRS, prints PCR values hex-encoded.             */
+/* ------------------------------------------------------------------ */
+static int cmd_tpm_pcrs(seL4_CPtr orch_ep)
+{
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_TPM_PCRS, 0, 0, 0);
+    info = seL4_Call(orch_ep, info);
+
+    orch_tpm_pcrs_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t rlen    = seL4_MessageInfo_get_length(info);
+    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+    if (rlen > rnwords) rlen = rnwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+    if (!reply.available) {
+        printf("[tpm-pcrs] TPM not available (boot without -device tpm-tis)\n");
+        return 0;
+    }
+    printf("[tpm-pcrs] PCR-8=  ");
+    for (int i = 0; i < 32; i++) printf("%02x", reply.pcr8[i]);
+    printf("\n[tpm-pcrs] PCR-9=  ");
+    for (int i = 0; i < 32; i++) printf("%02x", reply.pcr9[i]);
+    printf("\n[tpm-pcrs] PCR-10= ");
+    for (int i = 0; i < 32; i++) printf("%02x", reply.pcr10[i]);
+    printf("\n");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_tpm_quote · OBSD-η · operator requests TPM quote over a nonce  */
+/*                                                                    */
+/* Usage: tpm-quote [<nonce_hex>]                                     */
+/* Default nonce: "deadbeef" if no argument supplied.                 */
+/* Parses hex string into raw bytes, sends via seL4_Call with         */
+/* ORCH_OP_TPM_QUOTE, prints signature hex-encoded.                   */
+/* ------------------------------------------------------------------ */
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex)
+{
+    /* Default nonce when caller passes NULL or empty string. */
+    if (!nonce_hex || !*nonce_hex) {
+        nonce_hex = "deadbeef";
+    }
+
+    /* Parse hex string (even length, [0-9a-fA-F]) into raw bytes. */
+    uint8_t nonce[TPM_QUOTE_MAX_NONCE];
+    memset(nonce, 0, sizeof(nonce));
+    size_t hexlen = 0;
+    while (nonce_hex[hexlen]) hexlen++;
+    if (hexlen & 1) {
+        printf("[tpm-quote] error: nonce hex must have even length (got %zu)\n", hexlen);
+        return 1;
+    }
+    size_t nbytes = hexlen / 2;
+    if (nbytes > TPM_QUOTE_MAX_NONCE) {
+        printf("[tpm-quote] error: nonce too long (max %d bytes)\n",
+               TPM_QUOTE_MAX_NONCE);
+        return 1;
+    }
+    for (size_t i = 0; i < nbytes; ++i) {
+        int hi = hex_nibble(nonce_hex[i * 2]);
+        int lo = hex_nibble(nonce_hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            printf("[tpm-quote] error: invalid hex character in nonce\n");
+            return 1;
+        }
+        nonce[i] = (uint8_t)((hi << 4) | lo);
+    }
+
+    /* Pack nonce_len in MR(0), then nonce bytes 8/word starting at MR(1). */
+    seL4_SetMR(0, (seL4_Word)nbytes);
+    size_t nonce_words = (nbytes + 7) / 8;
+    for (size_t i = 0; i < nonce_words; ++i) {
+        seL4_Word w = 0;
+        size_t chunk = (nbytes - i * 8 < 8) ? nbytes - i * 8 : 8;
+        memcpy(&w, nonce + i * 8, chunk);
+        seL4_SetMR(1 + i, w);
+    }
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_TPM_QUOTE, 0, 0, 1 + nonce_words);
+    info = seL4_Call(orch_ep, info);
+
+    orch_tpm_quote_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t rlen    = seL4_MessageInfo_get_length(info);
+    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+    if (rlen > rnwords) rlen = rnwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+    if (!reply.available) {
+        printf("[tpm-quote] TPM not available (boot without -device tpm-tis)\n");
+        return 0;
+    }
+    printf("[tpm-quote] nonce=  ");
+    for (size_t i = 0; i < nbytes; ++i) printf("%02x", nonce[i]);
+    printf("\n[tpm-quote] sig_len=%u\n", (unsigned)reply.sig_len);
+    printf("[tpm-quote] sig=    ");
+    uint32_t slen = reply.sig_len;
+    if (slen > TPM_QUOTE_MAX_SIG_BYTES) slen = TPM_QUOTE_MAX_SIG_BYTES;
+    for (uint32_t i = 0; i < slen; ++i) printf("%02x", reply.sig[i]);
+    printf("\n");
     return 0;
 }
 
@@ -1181,9 +1301,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
         printf("  sentinel-log         · dump in-orch ring of recent sentinel events\n");
+        printf("  tpm-pcrs             · read PCR 8/9/10 from the TPM (sotBoot measurement bank)\n");
+        printf("  tpm-quote [<nonce>]  · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -1210,6 +1332,16 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     }
     if (strcmp(cmd, "sentinel-log") == 0) {
         return cmd_sentinel_log(orch_ep);
+    }
+    if (strcmp(cmd, "tpm-pcrs") == 0) {
+        return cmd_tpm_pcrs(orch_ep);
+    }
+    if (strcmp(cmd, "tpm-quote") == 0) {
+        /* Optional positional arg: nonce_hex.  When missing, cmd_tpm_quote
+         * defaults to "deadbeef". */
+        const char *arg = (line[i] == ' ') ? line + i + 1 : "";
+        while (*arg == ' ') arg++;
+        return cmd_tpm_quote(orch_ep, arg);
     }
     if (strcmp(cmd, "ls") == 0) {
         const char *path = (line[i] == ' ') ? line + i + 1 : "/tmp";
