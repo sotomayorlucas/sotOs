@@ -24,6 +24,7 @@
 #include <lucas/fs_trace.h>
 #include <lucas/unveil.h>
 #include <orch/pipe.h>
+#include <sotos/random.h>
 
 /* Linux open() access-mode mask · O_RDONLY=0, O_WRONLY=1, O_RDWR=2.
  * Used by the unveil gate to map open flags to UNVEIL_R/W perms. */
@@ -273,7 +274,20 @@ out:
     return rc;
 }
 
+/* OBSD-ε RANDOM-FD · pick a random free slot from [3, LUCAS_MAX_FDS).
+ * Defeats emulator-fingerprinting via sequential fd pattern.  Try up
+ * to LUCAS_FD_RAND_TRIES random picks; if all collide, fall back to a
+ * linear scan (mostly-full table).  stdio slots 0/1/2 are reserved
+ * and never touched here. */
+#define LUCAS_FD_RAND_TRIES 16
 static int alloc_fd(lucas_state_t *st) {
+    for (int try = 0; try < LUCAS_FD_RAND_TRIES; ++try) {
+        uint32_t pick = 3 + sotos_arc4random_uniform(LUCAS_MAX_FDS - 3);
+        if (st->fds[pick].kind == LUCAS_FD_INVALID) {
+            return (int)pick;
+        }
+    }
+    /* Random picks exhausted · fall back to linear (mostly-full table). */
     for (int i = 3; i < LUCAS_MAX_FDS; ++i) {
         if (st->fds[i].kind == LUCAS_FD_INVALID) return i;
     }
