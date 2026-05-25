@@ -45,6 +45,19 @@
 #define THREAD_IPC_BASE   0x7ffff1001000UL
 #define THREAD_IPC_STRIDE 0x1000UL
 
+/* OBSD-ε OMALLOC · bounded-array alignment asserts (defense-in-depth).
+ * Verify the threading tables are sized so memset on release is well-
+ * defined, and that the bounds in this file (literal 8 / 16) match the
+ * actual array sizes declared in state.h. */
+_Static_assert((sizeof(((lucas_state_t *)0)->thread_list) % 8) == 0,
+               "OBSD-ε: thread_list must be 8-byte aligned");
+_Static_assert((sizeof(((lucas_state_t *)0)->thread_list) /
+                 sizeof(((lucas_state_t *)0)->thread_list[0])) == 8,
+               "OBSD-ε: thread_list must have 8 slots");
+_Static_assert((sizeof(((lucas_state_t *)0)->futex_waiters) /
+                 sizeof(((lucas_state_t *)0)->futex_waiters[0])) == 16,
+               "OBSD-ε: futex_waiters must have 16 slots");
+
 /* --- futex waiter queue ------------------------------------------------- */
 
 /* Enqueue (uaddr, reply_cap, owner_slot) on the futex waiter queue.
@@ -114,6 +127,10 @@ int lucas_futex_wake(lucas_state_t *st, uint64_t uaddr, int max_wake) {
         st->futex_waiters[i].reply_cap  = 0;
         st->futex_waiters[i].owner_slot = -1;
         if (st->n_futex_waiters > 0) --st->n_futex_waiters;
+        /* OBSD-ε OMALLOC · junk on free · zero the whole waiter slot AFTER
+         * the queue bookkeeping above so a future UAF cannot misuse a stale
+         * reply_cap or owner_slot index.  Defense-in-depth. */
+        memset(&st->futex_waiters[i], 0, sizeof(st->futex_waiters[i]));
         ++woken;
     }
     return woken;
@@ -157,6 +174,13 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
                st->n_threads, st->slot_index, st->fake_pid);
     }
     st->n_threads = 0;
+    /* OBSD-ε OMALLOC · junk on free · zero the entire thread_list array
+     * AFTER the per-slot Suspend + bookkeeping above.  The per-element
+     * zero on line 157 is enough today (thread_list[] is just caps), but
+     * an explicit array memset guarantees a future addition to the
+     * "thread cleanup" path can't accidentally leave residue and keeps
+     * the OBSD-ε contract uniform across all release sites. */
+    memset(st->thread_list, 0, sizeof(st->thread_list));
 }
 
 /* --- thread create via CLONE_VM | CLONE_THREAD -------------------------- */
