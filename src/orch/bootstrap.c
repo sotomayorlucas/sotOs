@@ -45,6 +45,7 @@
 
 #include <orch/proto.h>
 #include <orch/sotbox.h>
+#include <orch/tpm.h>
 #include <sotos/random.h>
 #include <lucas/sentinel.h>
 #include <lucas/mpk.h>
@@ -169,25 +170,52 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         }
     }
 
-    /* Build the parallel arrays for add_uts. */
-    cspacepath_t paths[ORCH_MAX_DELEGATED_UNTYPEDS];
-    size_t       sizes[ORCH_MAX_DELEGATED_UNTYPEDS];
-    uintptr_t    paddrs[ORCH_MAX_DELEGATED_UNTYPEDS];
+    /* Build the parallel arrays for add_uts.  We split the batch into two
+     * passes so we can tag device untypeds (ALLOCMAN_UT_DEV) separately from
+     * RAM untypeds (ALLOCMAN_UT_KERNEL).  Device untypeds will only be used
+     * by allocman when the caller explicitly requests a specific paddr — this
+     * is exactly the access pattern of the OBSD-η TPM driver
+     * (vka_alloc_frame_at(0xFED40000)). */
+    cspacepath_t paths_k [ORCH_MAX_DELEGATED_UNTYPEDS];
+    size_t       sizes_k [ORCH_MAX_DELEGATED_UNTYPEDS];
+    uintptr_t    paddrs_k[ORCH_MAX_DELEGATED_UNTYPEDS];
+    cspacepath_t paths_d [ORCH_MAX_DELEGATED_UNTYPEDS];
+    size_t       sizes_d [ORCH_MAX_DELEGATED_UNTYPEDS];
+    uintptr_t    paddrs_d[ORCH_MAX_DELEGATED_UNTYPEDS];
+    uint32_t nk = 0, nd = 0;
 
     for (uint32_t i = 0; i < bs->untyped_count; ++i) {
         seL4_CPtr ut_slot = (seL4_CPtr)bs->cnode_slot_first + i;
-        paths[i]  = allocman_cspace_make_path(g_allocman, ut_slot);
-        sizes[i]  = (size_t)bs->ut_size_bits[i];
-        paddrs[i] = (uintptr_t)bs->ut_paddr[i];
+        if (bs->ut_is_device[i]) {
+            paths_d [nd] = allocman_cspace_make_path(g_allocman, ut_slot);
+            sizes_d [nd] = (size_t)bs->ut_size_bits[i];
+            paddrs_d[nd] = (uintptr_t)bs->ut_paddr[i];
+            ++nd;
+        } else {
+            paths_k [nk] = allocman_cspace_make_path(g_allocman, ut_slot);
+            sizes_k [nk] = (size_t)bs->ut_size_bits[i];
+            paddrs_k[nk] = (uintptr_t)bs->ut_paddr[i];
+            ++nk;
+        }
     }
 
-    int err = allocman_utspace_add_uts(g_allocman,
-                                         (size_t)bs->untyped_count,
-                                         paths, sizes, paddrs,
+    int err = allocman_utspace_add_uts(g_allocman, (size_t)nk,
+                                         paths_k, sizes_k, paddrs_k,
                                          ALLOCMAN_UT_KERNEL);
     if (err) {
-        printf("[orch] allocman_utspace_add_uts failed (err=%d)\n", err);
+        printf("[orch] allocman_utspace_add_uts (kernel) failed (err=%d)\n", err);
         return -1;
+    }
+    if (nd > 0) {
+        err = allocman_utspace_add_uts(g_allocman, (size_t)nd,
+                                         paths_d, sizes_d, paddrs_d,
+                                         ALLOCMAN_UT_DEV);
+        if (err) {
+            printf("[orch] allocman_utspace_add_uts (device) failed (err=%d)\n", err);
+            /* Non-fatal · TPM driver will degrade gracefully. */
+        } else {
+            printf("[orch] %u device untyped(s) delegated for MMIO\n", nd);
+        }
     }
 
     allocman_make_vka(&g_vka, g_allocman);
@@ -373,6 +401,57 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         uint32_t test_ip;
         /* DNS-PID-PREWORK · pid=0 (operator / bootstrap path · no sotbox context). */
         dns_lookup(0, "malicious-c2.example.", &test_ip);
+    }
+
+    /* OBSD-η · userland TPM 2.0 TIS driver + measured boot.
+     *
+     * tpm_init attempts to map MMIO at TPM_TIS_BASE (0xFED40000) via
+     * vka_alloc_frame_at.  If root has not delegated a device untyped
+     * covering that address, or if no TPM chip responds (ACCESS=0xFF),
+     * tpm_init prints "[tpm] no device · measured boot disabled" and
+     * returns -1.  Every subsequent tpm_* call then short-circuits.
+     *
+     * When the chip is present we send TPM2_Startup, then extend PCR 8
+     * with a stub identifier so the operator can read a non-zero PCR
+     * via `tpm-quote` in sotShell.  Hashing the real kernel / initrd /
+     * sotfs image is deferred to a future iteration that wires up the
+     * linker symbols for those payloads.
+     */
+    if (tpm_init() == 0) {
+        const char *stub_msg = "sotOs-orch-bootstrap-v0.21.0";
+        if (tpm_pcr_extend(TPM_PCR_ORCH_BOOTSTRAP,
+                            (const uint8_t *)stub_msg,
+                            strlen(stub_msg)) != 0) {
+            printf("[tpm] PCR-%u extend failed\n", TPM_PCR_ORCH_BOOTSTRAP);
+        } else {
+            uint8_t pcr8[TPM_PCR_SHA256_SIZE];
+            uint8_t pcr9[TPM_PCR_SHA256_SIZE];
+            uint8_t pcr10[TPM_PCR_SHA256_SIZE];
+            int rc8  = tpm_pcr_read(TPM_PCR_ORCH_BOOTSTRAP, pcr8);
+            int rc9  = tpm_pcr_read(TPM_PCR_KERNEL_IMAGE,   pcr9);
+            int rc10 = tpm_pcr_read(TPM_PCR_INITRD_SOTFS,   pcr10);
+            if (rc8 == 0) {
+                printf("[tpm] PCR-%u=0x%02x%02x..%02x%02x\n",
+                       TPM_PCR_ORCH_BOOTSTRAP,
+                       pcr8[0], pcr8[1],
+                       pcr8[TPM_PCR_SHA256_SIZE - 2],
+                       pcr8[TPM_PCR_SHA256_SIZE - 1]);
+            }
+            if (rc9 == 0) {
+                printf("[tpm] PCR-%u=0x%02x%02x..%02x%02x\n",
+                       TPM_PCR_KERNEL_IMAGE,
+                       pcr9[0], pcr9[1],
+                       pcr9[TPM_PCR_SHA256_SIZE - 2],
+                       pcr9[TPM_PCR_SHA256_SIZE - 1]);
+            }
+            if (rc10 == 0) {
+                printf("[tpm] PCR-%u=0x%02x%02x..%02x%02x\n",
+                       TPM_PCR_INITRD_SOTFS,
+                       pcr10[0], pcr10[1],
+                       pcr10[TPM_PCR_SHA256_SIZE - 2],
+                       pcr10[TPM_PCR_SHA256_SIZE - 1]);
+            }
+        }
     }
 
     return 0;

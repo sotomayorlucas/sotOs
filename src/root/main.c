@@ -162,6 +162,12 @@ int main(void)
         int ut_total = simple_get_untyped_count(&env.simple);
         const size_t MIN_BITS = 18;   /* take untypeds >= 256 KiB so orch
                                           can carve several frames + TCBs */
+        /* OBSD-η · also delegate the device untyped covering TPM MMIO
+         * (0xFED40000-0xFED40FFF · TIS locality 0) so orch's userland
+         * TPM driver can vka_alloc_frame_at that paddr.  We accept any
+         * device untyped whose [paddr, paddr+(1<<size_bits)) interval
+         * straddles 0xFED40000. */
+        const uintptr_t TPM_TIS_PADDR = 0xFED40000UL;
         uint32_t taken = 0;
         for (int i = 0; i < ut_total && taken < ORCH_MAX_DELEGATED_UNTYPEDS; ++i) {
             size_t   size_bits = 0;
@@ -170,8 +176,17 @@ int main(void)
             seL4_CPtr ut = simple_get_nth_untyped(&env.simple, i,
                                                     &size_bits, &paddr,
                                                     &is_device);
-            if (is_device) continue;
-            if (size_bits < MIN_BITS) continue;
+            int delegate_anyway = 0;
+            if (is_device) {
+                /* Only forward device untypeds that cover the TPM TIS frame. */
+                uintptr_t end = paddr + ((uintptr_t)1u << size_bits);
+                if (paddr <= TPM_TIS_PADDR && TPM_TIS_PADDR < end) {
+                    delegate_anyway = 1;
+                } else {
+                    continue;
+                }
+            }
+            if (!delegate_anyway && size_bits < MIN_BITS) continue;
             /* Copy the untyped cap into orch's CSpace.
              * seL4_CNode_Copy calls deriveCap/ensureNoChildren on the source.
              * If root's allocman has already retyped this untyped (to create
@@ -189,6 +204,10 @@ int main(void)
             bs.ut_size_bits[taken] = (uint64_t)size_bits;
             bs.ut_paddr[taken]     = (uint64_t)paddr;
             bs.ut_is_device[taken] = is_device ? 1 : 0;
+            if (is_device) {
+                printf("[root] delegating TPM device untyped · paddr=0x%lx size_bits=%zu\n",
+                       (unsigned long)paddr, size_bits);
+            }
             ++taken;
         }
         bs.untyped_count = taken;
