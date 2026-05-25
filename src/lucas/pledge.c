@@ -236,6 +236,54 @@ pledge_mask_t pledge_parse(const char *promise_str) {
     return mask;
 }
 
+/* ────────────────────────────────────────────────────────────────────
+ * SPAWN-PLEDGE-CLI · template-name lookup.
+ *
+ * Operators name pledge templates symbolically (e.g. "T_PYTHON_SANDBOX")
+ * on the sotShell `python --pledge <name>` flag. We map names to the
+ * PLEDGE_T_* bitmask defines from pledge.h. The table is kept here so
+ * that any future consumer of `orch_spawn_msg_t.pledge` (not just
+ * sotShell) can resolve the same names consistently.
+ *
+ * Unknown names return PLEDGE_ALL with *ok = 0 so the caller can
+ * surface an error to the user while we still have a safe default in
+ * the absence of caller-side checks. "none" is the explicit pass-
+ * through that maps to PLEDGE_ALL with *ok = 1.
+ * ──────────────────────────────────────────────────────────────────── */
+struct pledge_template_entry {
+    const char *name;
+    uint64_t    mask;
+};
+
+static const struct pledge_template_entry pledge_template_table[] = {
+    { "none",              PLEDGE_ALL              },
+    { "T_TRUSTED_ROOT",    PLEDGE_T_TRUSTED_ROOT   },
+    { "T_SHELL",           PLEDGE_T_SHELL          },
+    { "T_DAEMON_NETWORK",  PLEDGE_T_DAEMON_NETWORK },
+    { "T_HONEY_TARGET",    PLEDGE_T_HONEY_TARGET   },
+    { "T_PYTHON_SANDBOX",  PLEDGE_T_PYTHON_SANDBOX },
+    { "T_COMPUTE_ONLY",    PLEDGE_T_COMPUTE_ONLY   },
+    { "T_PIPELINE_STAGE",  PLEDGE_T_PIPELINE_STAGE },
+    { "T_NET_CLIENT",      PLEDGE_T_NET_CLIENT     },
+};
+#define PLEDGE_TEMPLATE_TABLE_LEN \
+    (sizeof(pledge_template_table) / sizeof(pledge_template_table[0]))
+
+uint64_t lucas_pledge_template_from_name(const char *name, int *ok) {
+    if (name == NULL) {
+        if (ok) *ok = 1;
+        return PLEDGE_ALL;
+    }
+    for (size_t i = 0; i < PLEDGE_TEMPLATE_TABLE_LEN; i++) {
+        if (strcmp(name, pledge_template_table[i].name) == 0) {
+            if (ok) *ok = 1;
+            return pledge_template_table[i].mask;
+        }
+    }
+    if (ok) *ok = 0;
+    return PLEDGE_ALL;
+}
+
 const char *pledge_class_name(pledge_mask_t single_bit) {
     /* Reject zero and non-single-bit inputs · class names are per-bit. */
     if (single_bit == 0) return "?";

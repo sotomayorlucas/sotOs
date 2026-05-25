@@ -278,10 +278,11 @@ int main(int argc, char *argv[]) {
                     seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
                     break;
                 }
-                printf("[orch] SPAWN '%s' · %lu bytes · argc=%u argv[0]=%s profile=%u initial_tier=%u\n",
+                printf("[orch] SPAWN '%s' · %lu bytes · argc=%u argv[0]=%s profile=%u initial_tier=%u pledge=0x%llx\n",
                        msg.binname, elf_size, msg.argc,
                        spawn_argv[0] ? spawn_argv[0] : "(null)",
-                       (unsigned)msg.profile, (unsigned)msg.initial_tier);
+                       (unsigned)msg.profile, (unsigned)msg.initial_tier,
+                       (unsigned long long)msg.pledge);
 
                 /* L5: apply profile BEFORE sotbox_init so the VFS reflects
                  * the correct identity from the very first syscall.

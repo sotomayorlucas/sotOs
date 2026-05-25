@@ -79,4 +79,17 @@ const char *pledge_class_name(pledge_mask_t single_bit);
  *   (int open(path, flags, mode)). */
 pledge_mask_t pledge_check_args(uint64_t sysno, const uint64_t args[6]);
 
+/* SPAWN-PLEDGE-CLI · resolve a textual pledge template name (e.g.
+ * "T_PYTHON_SANDBOX" or "none") into the corresponding bitmask.
+ *
+ * Behavior:
+ *   - NULL or "none" (case-sensitive) → PLEDGE_ALL, *ok = 1.
+ *   - Known T_* template name        → template bitmask, *ok = 1.
+ *   - Unknown name                   → PLEDGE_ALL, *ok = 0.
+ *
+ * Callers use the *ok out-param to distinguish unknown from "none".
+ * Pass ok=NULL if the caller does not care (unknown will still return
+ * PLEDGE_ALL · safest default for unrestricted execution). */
+uint64_t lucas_pledge_template_from_name(const char *name, int *ok);
+
 #endif /* LUCAS_PLEDGE_H */

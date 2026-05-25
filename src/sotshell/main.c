@@ -28,6 +28,7 @@
 #include <sel4/sel4.h>
 #include <sel4utils/process.h>   /* SEL4UTILS_TCB_SLOT */
 #include <orch/proto.h>
+#include <lucas/pledge.h>         /* SPAWN-PLEDGE-CLI · PLEDGE_T_* + PLEDGE_* bits */
 #include "parser.h"               /* v0.7 · S2 · parser layer */
 #include "glob.h"                 /* v0.7 · S2 · glob expansion */
 
@@ -129,7 +130,7 @@ static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_s
 static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain);
 static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str);
 static int cmd_phantom_queue(seL4_CPtr orch_ep);
-static int cmd_python(seL4_CPtr orch_ep, const char *code);
+static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask);
 static int cmd_sentinel_log(seL4_CPtr orch_ep);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
@@ -778,16 +779,23 @@ static int cmd_phantom_queue(seL4_CPtr orch_ep)
 /* ------------------------------------------------------------------ */
 /* cmd_python · L11-γ · operator runs Python code via Tier 0 sotbox    */
 /*                                                                    */
-/* Usage: python "<code>"                                              */
+/* Usage: python [--pledge <template>] "<code>"                        */
+/*                                                                    */
 /* Spawns a fresh python3.12-static sotBox under Tier 0 (pass-through) */
 /* with argv = { "python3", "-c", <code> }.  Whether Python actually   */
 /* runs depends on the orch frame budget + sotfs being able to back    */
 /* the stdlib (landed by sibling L11-γ workers).                      */
+/*                                                                    */
+/* SPAWN-PLEDGE-CLI: pledge_mask is the resolved bitmask from the      */
+/* --pledge flag (default PLEDGE_ALL).  It is packed into the spawn    */
+/* message and applied to the new sotBox's lucas_state_t.pledge by     */
+/* sotbox_init() before the first instruction · gates the dispatch     */
+/* table per OBSD-δ semantics.                                         */
 /* ------------------------------------------------------------------ */
-static int cmd_python(seL4_CPtr orch_ep, const char *code)
+static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask)
 {
     if (!code || !*code) {
-        printf("usage: python \"<code>\"\n");
+        printf("usage: python [--pledge <template>] \"<code>\"\n");
         return -1;
     }
     static orch_spawn_msg_t py_msg;
@@ -795,6 +803,7 @@ static int cmd_python(seL4_CPtr orch_ep, const char *code)
     const char *py_argv[] = { "python3", "-c", code };
     strlcpy(py_msg.binname, "python3.12-static", ORCH_SPAWN_BINNAME_BYTES);
     py_msg.argc = 3; py_msg.profile = 0; py_msg.initial_tier = 0;
+    py_msg.pledge = pledge_mask;
     size_t off = 0;
     for (int i = 0; i < 3; ++i) {
         size_t l = strlen(py_argv[i]) + 1;
@@ -811,9 +820,115 @@ static int cmd_python(seL4_CPtr orch_ep, const char *code)
     if (rc != 0) {
         printf("[python] spawn failed · rc=%lu\n", (unsigned long)rc);
     } else {
-        printf("[python] spawn OK · running \"%s\"\n", code);
+        printf("[python] spawn OK · pledge=0x%llx · running \"%s\"\n",
+               (unsigned long long)pledge_mask, code);
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* SPAWN-PLEDGE-CLI · resolve --pledge argument to bitmask.            */
+/*                                                                    */
+/* sotShell is a small native process that does NOT link sotOs-lucas, */
+/* so we replicate the (small) template name table locally.  The      */
+/* canonical version lives at src/lucas/pledge.c ·                    */
+/* lucas_pledge_template_from_name().  Both tables MUST stay in sync. */
+/*                                                                    */
+/* Also supports OpenBSD-style space-separated promise strings (e.g.  */
+/* "stdio rpath inet") for ad-hoc bitmask construction.               */
+/*                                                                    */
+/* Return: bitmask, or PLEDGE_ALL on "none" / NULL.  Sets *ok=0 on    */
+/* completely unknown input so the caller can refuse to spawn.        */
+/* ------------------------------------------------------------------ */
+struct shell_pledge_template {
+    const char *name;
+    uint64_t    mask;
+};
+
+static const struct shell_pledge_template shell_pledge_templates[] = {
+    { "none",              PLEDGE_ALL              },
+    { "T_TRUSTED_ROOT",    PLEDGE_T_TRUSTED_ROOT   },
+    { "T_SHELL",           PLEDGE_T_SHELL          },
+    { "T_DAEMON_NETWORK",  PLEDGE_T_DAEMON_NETWORK },
+    { "T_HONEY_TARGET",    PLEDGE_T_HONEY_TARGET   },
+    { "T_PYTHON_SANDBOX",  PLEDGE_T_PYTHON_SANDBOX },
+    { "T_COMPUTE_ONLY",    PLEDGE_T_COMPUTE_ONLY   },
+    { "T_PIPELINE_STAGE",  PLEDGE_T_PIPELINE_STAGE },
+    { "T_NET_CLIENT",      PLEDGE_T_NET_CLIENT     },
+};
+
+/* OpenBSD-style promise classes (lowercase tokens) · mirrors the table
+ * in src/lucas/pledge.c.  Used only when --pledge value contains a
+ * space-separated promise list rather than a T_* template name. */
+struct shell_pledge_class {
+    const char *name;
+    uint64_t    bit;
+};
+
+static const struct shell_pledge_class shell_pledge_classes[] = {
+    { "stdio",   PLEDGE_STDIO  },
+    { "rpath",   PLEDGE_RPATH  },
+    { "wpath",   PLEDGE_WPATH  },
+    { "inet",    PLEDGE_INET   },
+    { "unix",    PLEDGE_UNIX   },
+    { "proc",    PLEDGE_PROC   },
+    { "exec",    PLEDGE_EXEC   },
+    { "setid",   PLEDGE_SETID  },
+    { "fattr",   PLEDGE_FATTR  },
+    { "vminfo",  PLEDGE_VMINFO },
+    { "tty",     PLEDGE_TTY    },
+    { "lucas",   PLEDGE_LUCAS  },
+    { "sotfs",   PLEDGE_SOTFS  },
+};
+
+static uint64_t shell_resolve_pledge(const char *arg, int *ok)
+{
+    *ok = 1;
+    if (!arg || !*arg) return PLEDGE_ALL;
+
+    /* First try template name lookup (exact, case-sensitive). */
+    size_t ntpl = sizeof(shell_pledge_templates) / sizeof(shell_pledge_templates[0]);
+    for (size_t i = 0; i < ntpl; ++i) {
+        if (strcmp(arg, shell_pledge_templates[i].name) == 0) {
+            return shell_pledge_templates[i].mask;
+        }
+    }
+
+    /* Fallback: OpenBSD-style promise list (must contain a space or be
+     * a recognised single class name).  We accept space, tab, or comma
+     * as separators · matches src/lucas/pledge.c pledge_parse(). */
+    uint64_t mask = 0;
+    int saw_token = 0;
+    const char *p = arg;
+    size_t ncls = sizeof(shell_pledge_classes) / sizeof(shell_pledge_classes[0]);
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (!*p) break;
+        const char *tok_start = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != ',') p++;
+        size_t tok_len = (size_t)(p - tok_start);
+        int matched = 0;
+        for (size_t i = 0; i < ncls; ++i) {
+            const char *name = shell_pledge_classes[i].name;
+            if (strlen(name) == tok_len &&
+                strncmp(tok_start, name, tok_len) == 0) {
+                mask |= shell_pledge_classes[i].bit;
+                matched = 1;
+                saw_token = 1;
+                break;
+            }
+        }
+        if (!matched) {
+            /* Unknown token anywhere in the promise list → reject. */
+            *ok = 0;
+            return PLEDGE_ALL;
+        }
+    }
+    if (!saw_token) {
+        *ok = 0;
+        return PLEDGE_ALL;
+    }
+    return mask;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1056,7 +1171,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, quit\n");
-        printf("  python \"<code>\"       · run Python 3.12 code in a fresh Tier 0 sotbox\n");
+        printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
         printf("  sentinel-log         · dump in-orch ring of recent sentinel events\n");
         return 0;
     }
@@ -1194,7 +1309,50 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         return cmd_phantom_queue(orch_ep);
     }
     if (strncmp(cmd, "python", 6) == 0 && (line[i] == ' ' || line[i] == '\0')) {
-        const char *code = (line[i] == ' ') ? line + i + 1 : "";
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        /* SPAWN-PLEDGE-CLI · optional `--pledge <template>` prefix.
+         * Skip leading whitespace, then detect the flag.  The flag's
+         * value may be a bare template name ("T_PYTHON_SANDBOX") or a
+         * quoted OpenBSD-style promise string ("stdio rpath inet"). */
+        while (*rest == ' ') ++rest;
+        uint64_t pledge_mask = PLEDGE_ALL;
+        if (strncmp(rest, "--pledge", 8) == 0 &&
+            (rest[8] == ' ' || rest[8] == '=')) {
+            const char *val = rest + 8;
+            while (*val == ' ' || *val == '=') ++val;
+            /* Extract the value: a quoted string ("...") consumes up to
+             * the matching close-quote; an unquoted value consumes one
+             * whitespace-delimited token. */
+            char val_buf[64];
+            const char *val_end;
+            if (*val == '"') {
+                ++val;
+                val_end = strchr(val, '"');
+                if (!val_end) {
+                    printf("[sotshell] error: unterminated quote in --pledge value\n");
+                    return 1;
+                }
+            } else {
+                val_end = val;
+                while (*val_end && *val_end != ' ') ++val_end;
+            }
+            size_t vlen = (size_t)(val_end - val);
+            if (vlen >= sizeof(val_buf)) vlen = sizeof(val_buf) - 1;
+            memcpy(val_buf, val, vlen);
+            val_buf[vlen] = '\0';
+
+            int ok = 0;
+            pledge_mask = shell_resolve_pledge(val_buf, &ok);
+            if (!ok) {
+                printf("[sotshell] error: unknown pledge template '%s'\n", val_buf);
+                return 1;
+            }
+            /* Advance past the consumed value (and closing quote, if any). */
+            rest = val_end;
+            if (*rest == '"') ++rest;
+            while (*rest == ' ') ++rest;
+        }
+        const char *code = rest;
         /* Strip surrounding quotes if present */
         char code_buf[256];
         if (*code == '"') {
@@ -1207,7 +1365,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
                 code = code_buf;
             }
         }
-        return cmd_python(orch_ep, code);
+        return cmd_python(orch_ep, code, pledge_mask);
     }
     printf("[sotshell] unknown command: '%s'\n", cmd);
     return 1;
