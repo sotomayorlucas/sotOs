@@ -143,6 +143,19 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     (void)_a3; (void)_a4; (void)_a5;
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
 
+    /* TIER1-REVOKE-GATES · if this fd was locked at the moment the sotbox
+     * was promoted to Tier-1, return real -EACCES rather than the legacy
+     * synthetic success.  This closes the existing-open-writable-fd
+     * escape hole.  Runs BEFORE the legacy is_ghost short-circuit so the
+     * locked path is observable. */
+    if (st->fds[fd].ghost_locked) {
+        st->cap_revoke_count++;
+        printf("[tier1-revoke] pid=%d write(fd=%lu) on locked fd · -EACCES (cap_revokes=%u)\n",
+               st->fake_pid, (unsigned long)fd,
+               (unsigned int)st->cap_revoke_count);
+        return -(int64_t)LUCAS_EACCES_VAL;
+    }
+
     /* L6 Tier 1 Ghost Mode: claim success without writing.  The binary
      * thinks its data went out; the operator console (serial) sees
      * nothing.  Spec §4 asymmetry property: tier is invisible from
@@ -273,6 +286,23 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
                                        : (uint32_t)(UNVEIL_R | UNVEIL_W);
         if (lucas_unveil_check(st, path, want) < 0)
             return -(int64_t)LUCAS_EACCES_VAL;
+    }
+
+    /* TIER1-REVOKE-GATES · in Tier-1 (Ghost), deny any open that asks
+     * for write capability.  Closes the new-open(O_WRONLY) escape hole.
+     * O_WRONLY=1, O_RDWR=2 (low bits of accmode); O_CREAT=0x40,
+     * O_TRUNC=0x200 on Linux x86_64. */
+    if (st->functor && st->functor->is_ghost) {
+        uint64_t accmode = flags & LUCAS_O_ACCMODE;
+        if (accmode == LX_O_WRONLY || accmode == LX_O_RDWR ||
+            (flags & 0x40 /* O_CREAT */) ||
+            (flags & 0x200 /* O_TRUNC */)) {
+            st->cap_revoke_count++;
+            printf("[tier1-revoke] pid=%d open('%s', 0x%lx) · -EACCES (cap_revokes=%u)\n",
+                   st->fake_pid, path, (unsigned long)flags,
+                   (unsigned int)st->cap_revoke_count);
+            return -(int64_t)LUCAS_EACCES_VAL;
+        }
     }
 
     const char *suffix;
