@@ -9,6 +9,7 @@
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
+#include <lucas/fs_trace.h>
 #include <sotos/random.h>
 #include <stdbool.h>
 
@@ -307,7 +308,18 @@ int64_t lucas_sys_set_tid_address(lucas_state_t *st, uint64_t tidptr,
      * Returning fake_pid (always >= 1) keeps that invariant intact. */
     if (st->fake_pid == 0) st->fake_pid = 1;
     st->clear_child_tid = tidptr;
-    return (int64_t)st->fake_pid;
+    int64_t ret = (int64_t)st->fake_pid;
+    /* POST-L9-BUDGET · per-process invocation diagnostic.  Counts repeated
+     * calls from the same TCB so we can disambiguate a single SET_FS-then-
+     * silent-init from the PY-sample RAX-smear spin pattern (handler
+     * returns positive fake_pid but client re-enters with rax=-9 forever).
+     * Gated by KernelLucasFsTrace=ON · no-op when default OFF. */
+    static unsigned int set_tid_calls = 0;
+    set_tid_calls++;
+    LUCAS_FS_TRACE("set_tid n=%u pid=%d tidptr=0x%lx -> %ld",
+                   set_tid_calls, st->fake_pid,
+                   (unsigned long)tidptr, (long)ret);
+    return ret;
 }
 
 struct lx_rlimit { uint64_t rlim_cur, rlim_max; };
