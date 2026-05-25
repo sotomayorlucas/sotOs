@@ -46,29 +46,18 @@ void lucas_set_tier(struct lucas_state *st, int tier) {
                tier);
     }
 
-    /* TIER1-REVOKE-GATES · on promotion to Tier-1 (ghost), revoke write
-     * capability from every open writable fd so already-open handles
-     * can't be used to escape the new restriction.  Stdio is preserved
-     * so operator-visible output stays intact. */
-    if (st->functor && st->functor->is_ghost &&
-        (!prev || !prev->is_ghost)) {
-        uint32_t locked = 0;
-        for (int i = 0; i < LUCAS_MAX_FDS; i++) {
-            lucas_fd_t *e = &st->fds[i];
-            if (e->kind == LUCAS_FD_INVALID) continue;
-            if (e->kind == LUCAS_FD_STDIO || e->is_std) continue;
-            if (e->kind == LUCAS_FD_VFS ||
-                e->kind == LUCAS_FD_PIPE_WRITE ||
-                e->kind == LUCAS_FD_SOCKET) {
-                e->ghost_locked = 1;
-                st->cap_revoke_count++;
-                locked++;
-            }
-        }
-        if (locked > 0) {
-            printf("[tier1-revoke] pid=%d · %u writable fds locked (cap_revokes=%u)\n",
-                   st->fake_pid, (unsigned int)locked,
-                   (unsigned int)st->cap_revoke_count);
-        }
-    }
+    /* TIER1-REVOKE-GATES · do NOT auto-lock already-open writable fds on
+     * Tier-1 promotion.  STAR's deception principle requires that the
+     * sotBox can't tell its writes are being silenced — silent-success
+     * (handlers_fs.c:165-171) preserves the illusion, while -EACCES on
+     * a locked fd surfaces the policy change.  Hardening only ADDS deny
+     * gates for NEW capability acquisitions (open(O_WRONLY) / socket() /
+     * connect()), where -EACCES is semantically correct (the cap was
+     * never obtained, not silently nulled).
+     *
+     * The `ghost_locked` field remains usable by future operator-driven
+     * "explicit lock" code paths (e.g., an `xtighten <pid>` command that
+     * intentionally surfaces -EACCES to test sotBox response).  Today
+     * it's only set by Tier-1 promotion if we ever flip the policy
+     * back; left as 0 across all entries by default. */
 }
