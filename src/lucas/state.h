@@ -70,6 +70,11 @@ typedef struct lucas_fd {
     bool               is_std;  /* kept for backward compat · true when kind==STDIO */
     /* Pipe fields (non-NULL only when kind == PIPE_READ or PIPE_WRITE): */
     struct lucas_pipe *pipe;
+    /* TIER1-REVOKE-GATES · set to 1 by lucas_set_tier() at the moment the
+     * sotbox is promoted to Tier-1 (Ghost).  When set, all writable ops
+     * (write / sendto / etc.) on this fd return -EACCES instead of the
+     * legacy synthetic-success ghost rollback.  Stdio is never locked. */
+    uint8_t            ghost_locked;
 } lucas_fd_t;
 
 typedef struct lucas_state {
@@ -137,6 +142,13 @@ typedef struct lucas_state {
     const lucas_functor_t *functor;  /* sotFS-ι · new · Phase 2 reads this */
     int         ghost_rollback_count;  /* writes silenced in Tier 1 */
     int         honey_read_count;      /* L8 · Tier 2 sotBox reads of honey files */
+
+    /* TIER1-REVOKE-GATES · operator-visible counter incremented every
+     * time the Tier-1 gates actively deny an escape attempt: a write on
+     * a ghost_locked fd, an open(O_WRONLY|O_RDWR|O_CREAT|O_TRUNC), a
+     * new socket() / connect(), or a sendto() drop.  Separate from
+     * ghost_rollback_count which counts silent-success writes. */
+    uint32_t    cap_revoke_count;
 
     /* A3 · sentinel write-rate rule counters. */
     uint32_t    write_count;         /* total successful writes on this sotbox */

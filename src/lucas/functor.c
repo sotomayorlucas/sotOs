@@ -45,4 +45,30 @@ void lucas_set_tier(struct lucas_state *st, int tier) {
                prev ? (int)prev->tier : -1,
                tier);
     }
+
+    /* TIER1-REVOKE-GATES · on promotion to Tier-1 (ghost), revoke write
+     * capability from every open writable fd so already-open handles
+     * can't be used to escape the new restriction.  Stdio is preserved
+     * so operator-visible output stays intact. */
+    if (st->functor && st->functor->is_ghost &&
+        (!prev || !prev->is_ghost)) {
+        uint32_t locked = 0;
+        for (int i = 0; i < LUCAS_MAX_FDS; i++) {
+            lucas_fd_t *e = &st->fds[i];
+            if (e->kind == LUCAS_FD_INVALID) continue;
+            if (e->kind == LUCAS_FD_STDIO || e->is_std) continue;
+            if (e->kind == LUCAS_FD_VFS ||
+                e->kind == LUCAS_FD_PIPE_WRITE ||
+                e->kind == LUCAS_FD_SOCKET) {
+                e->ghost_locked = 1;
+                st->cap_revoke_count++;
+                locked++;
+            }
+        }
+        if (locked > 0) {
+            printf("[tier1-revoke] pid=%d · %u writable fds locked (cap_revokes=%u)\n",
+                   st->fake_pid, (unsigned int)locked,
+                   (unsigned int)st->cap_revoke_count);
+        }
+    }
 }
