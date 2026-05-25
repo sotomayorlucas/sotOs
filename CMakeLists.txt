@@ -14,6 +14,14 @@ if(KernelLucasTrace)
     message(STATUS "sotOs PY7: CONFIG_LUCAS_KERNEL_TRACE enabled")
 endif()
 
+# sotOs VFS-FS-TRACE · propagate KernelLucasFsTrace (see settings.cmake)
+# into the user-side compile.  Default-OFF keeps default builds
+# byte-identical to before (LUCAS_FS_TRACE expands to a no-op).
+if(KernelLucasFsTrace)
+    add_compile_definitions(CONFIG_LUCAS_FS_TRACE=1)
+    message(STATUS "sotOs VFS-FS-TRACE: CONFIG_LUCAS_FS_TRACE enabled")
+endif()
+
 # Canonical seL4 build composition. all.cmake:
 #   - sets CMAKE_MODULE_PATH (helpers/, projects/musllibc)
 #   - find_file(KERNEL_PATH kernel ...) and add_subdirectory(kernel)

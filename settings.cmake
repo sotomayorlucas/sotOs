@@ -39,3 +39,13 @@ set(KernelRootCNodeSizeBits    "16" CACHE STRING "") # 13→16 (8K→64K slots) 
 # build dir is enough to pick up a flag flip; no kernel-source edit needed.
 set(KernelLucasTrace           OFF CACHE BOOL
     "Enable [k:iretq]/[k:sysrt] kernel trace for the LUCAS Python-text-range")
+
+# sotOs VFS-FS-TRACE: gated user-side trace at LUCAS's fs syscall boundary.
+# When ON, lucas_sys_{open,openat,read,fstat} emit [fs] ... lines so the
+# operator can diagnose VFS interactions (e.g. Python's import-path probes,
+# mmap-backed file reads, stub fstat results).  Default OFF so smoke runs
+# see no extra output and the printf call sites compile to no-ops.  The
+# toggle is propagated to compile defs in the outer CMakeLists.txt
+# (mirror of KernelLucasTrace).
+set(KernelLucasFsTrace         OFF CACHE BOOL
+    "Enable verbose LUCAS fs syscall tracing")
