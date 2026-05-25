@@ -43,6 +43,13 @@ int tpm_is_available(void);
  * Returns 0 on success, -1 on TPM/comm failure or unavailable driver. */
 int tpm_pcr_extend(uint32_t pcr_idx, const uint8_t *data, size_t len);
 
+/* Extend pcr_idx with a caller-supplied SHA-256 digest (32 bytes).  Used by
+ * bootstrap measured-boot when the payload is larger than the TPM2_Hash
+ * single-shot ceiling (~1 KiB) and we hash in software via sotos_sha256.
+ * Returns 0 on success, -1 on TPM/comm failure or unavailable driver. */
+int tpm_pcr_extend_precomputed(uint32_t pcr_idx,
+                                const uint8_t digest[TPM_PCR_SHA256_SIZE]);
+
 /* Read PCR value into out_hash (caller-allocated TPM_PCR_SHA256_SIZE bytes).
  * Returns 0 on success, -1 on TPM/comm failure or unavailable driver. */
 int tpm_pcr_read(uint32_t pcr_idx, uint8_t *out_hash);

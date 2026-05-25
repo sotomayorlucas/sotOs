@@ -393,6 +393,19 @@ int tpm_pcr_extend(uint32_t pcr_idx, const uint8_t *data, size_t len)
 }
 
 /* =========================================================================
+ * tpm_pcr_extend_precomputed · caller already has sha256(payload), so we
+ * skip TPM2_Hash and feed the digest straight into TPM2_PCR_Extend.
+ * Used by measured-boot when the payload exceeds TPM2_Hash's ~1 KiB ceiling.
+ * ========================================================================= */
+int tpm_pcr_extend_precomputed(uint32_t pcr_idx,
+                                const uint8_t digest[TPM_PCR_SHA256_SIZE])
+{
+    if (!g_tpm_ready || !digest) return -1;
+    if (pcr_idx >= 24) return -1;
+    return tpm_pcr_extend_digest(pcr_idx, digest);
+}
+
+/* =========================================================================
  * TPM2_Quote · signed PCR attestation.
  *
  * We invoke TPM2_Quote against the NULL hierarchy (TPM_RH_NULL) using the
