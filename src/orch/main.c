@@ -84,6 +84,29 @@ extern seL4_CPtr orch_get_sentinel_ep(void);
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];
 
+/* SENTINEL-DASHBOARD · in-orch ring buffer of recent sentinel events.
+ * Populated alongside every ORCH_OP_SENTINEL_EVENT IPC orch fires (today:
+ * sotShell-driven PROMOTE_TIER · future producer sites should call
+ * orch_sentinel_log_append() directly).  Read by sotShell via
+ * ORCH_OP_QUERY_SENTINEL_LOG.  Wraps on overflow. */
+static orch_sentinel_log_entry_t g_sentinel_log[ORCH_SENTINEL_LOG_MAX];
+static uint16_t g_sentinel_log_seq  = 0;
+static uint16_t g_sentinel_log_head = 0;   /* next write index */
+static uint8_t  g_sentinel_log_full = 0;
+
+static void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
+                                     uint64_t arg0, uint64_t arg1)
+{
+    orch_sentinel_log_entry_t *e = &g_sentinel_log[g_sentinel_log_head];
+    e->pid  = pid;
+    e->kind = kind;
+    e->seq  = ++g_sentinel_log_seq;
+    e->arg0 = arg0;
+    e->arg1 = arg1;
+    g_sentinel_log_head = (uint16_t)((g_sentinel_log_head + 1) % ORCH_SENTINEL_LOG_MAX);
+    if (g_sentinel_log_head == 0) g_sentinel_log_full = 1;
+}
+
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         printf("[orch] FATAL · expected argv[1]=listen_ep · got argc=%d\n", argc);
@@ -478,6 +501,12 @@ int main(int argc, char *argv[]) {
                                         seL4_Call(orch_get_sentinel_ep(),
                                                   seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 3));
                                     }
+                                    /* SENTINEL-DASHBOARD · also stash event in
+                                     * orch's local ring so sotShell can read it
+                                     * back via `sentinel-log`. */
+                                    orch_sentinel_log_append((uint32_t)pmsg.pid,
+                                                             (uint16_t)SENTINEL_EV_OPERATOR_PROMOTE,
+                                                             (uint64_t)pmsg.tier, 0);
                                     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                                 }
                             }
@@ -686,6 +715,30 @@ int main(int argc, char *argv[]) {
                             printf("[orch] sotShell PHANTOM_QUEUE_DUMP\n");
                             sotnet_recv_dump();
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                        } else if (shell_op == ORCH_OP_QUERY_SENTINEL_LOG) {
+                            /* SENTINEL-DASHBOARD · pack the ring buffer into
+                             * the reply.  Emit entries in chronological order:
+                             * if the ring has wrapped, start from g_sentinel_log_head
+                             * (oldest); otherwise start from index 0. */
+                            orch_sentinel_log_reply_t slog_reply;
+                            memset(&slog_reply, 0, sizeof(slog_reply));
+                            uint16_t total = g_sentinel_log_full
+                                           ? ORCH_SENTINEL_LOG_MAX
+                                           : g_sentinel_log_head;
+                            uint16_t start = g_sentinel_log_full
+                                           ? g_sentinel_log_head
+                                           : 0;
+                            slog_reply.count = (uint32_t)total;
+                            for (uint16_t k = 0; k < total; ++k) {
+                                uint16_t idx = (uint16_t)((start + k) % ORCH_SENTINEL_LOG_MAX);
+                                slog_reply.entries[k] = g_sentinel_log[idx];
+                            }
+                            size_t nwords_s = sizeof(slog_reply) / sizeof(seL4_Word);
+                            seL4_Word *src_s = (seL4_Word *)&slog_reply;
+                            for (size_t i = 0; i < nwords_s; ++i) seL4_SetMR(i, src_s[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_s));
+                            printf("[orch] sotShell QUERY_SENTINEL_LOG served (%u entries)\n",
+                                   slog_reply.count);
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");

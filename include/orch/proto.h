@@ -232,6 +232,28 @@ typedef struct orch_sotfs_plant_req {
  */
 #define ORCH_OP_PHANTOM_QUEUE_DUMP 20
 
+/* SENTINEL-DASHBOARD · sotShell `sentinel-log` command.
+ * Asks orch to return the in-orch ring buffer of recent sentinel events
+ * (operator promotes, pledge violations, dns hits, etc.).  Reply payload
+ * is an orch_sentinel_log_reply_t packed into MRs. */
+#define ORCH_OP_QUERY_SENTINEL_LOG 21
+
+#define ORCH_SENTINEL_LOG_MAX 16   /* ring buffer depth */
+
+typedef struct orch_sentinel_log_entry {
+    uint32_t pid;          /* sotbox fake_pid */
+    uint16_t kind;         /* SENTINEL_EV_* */
+    uint16_t seq;          /* monotonic sequence */
+    uint64_t arg0;
+    uint64_t arg1;
+} orch_sentinel_log_entry_t;   /* 4 + 2 + 2 + 8 + 8 = 24 bytes = 3 words */
+
+typedef struct orch_sentinel_log_reply {
+    uint32_t count;        /* # entries returned (0..ORCH_SENTINEL_LOG_MAX) */
+    uint32_t pad0;
+    orch_sentinel_log_entry_t entries[ORCH_SENTINEL_LOG_MAX];
+} orch_sentinel_log_reply_t;  /* 8 + 16*24 = 392 bytes = 49 words */
+
 #include <sotnet/dns.h>
 
 #define ORCH_DNS_MAX_ENTRIES 8

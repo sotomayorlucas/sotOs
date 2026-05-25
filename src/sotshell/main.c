@@ -130,6 +130,7 @@ static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain);
 static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str);
 static int cmd_phantom_queue(seL4_CPtr orch_ep);
 static int cmd_python(seL4_CPtr orch_ep, const char *code);
+static int cmd_sentinel_log(seL4_CPtr orch_ep);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -257,6 +258,58 @@ static int cmd_promote(seL4_CPtr orch_ep, int pid, int tier)
         printf("[sotshell] promote failed (rc=%lu)\n", (unsigned long)rc);
     }
     return (int)rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_sentinel_log · SENTINEL-DASHBOARD · dump recent sentinel events */
+/*                                                                    */
+/* Usage: sentinel-log                                                */
+/* Sends ORCH_OP_QUERY_SENTINEL_LOG, prints chronological event list. */
+/* ------------------------------------------------------------------ */
+static const char *sentinel_kind_label(uint16_t kind)
+{
+    switch (kind) {
+        case SENTINEL_EV_WRITE:            return "WRITE";
+        case SENTINEL_EV_OPERATOR_PROMOTE: return "OPERATOR_PROMOTE";
+        case SENTINEL_EV_PLEDGE_VIOLATION: return "PLEDGE_VIOLATION";
+        case SENTINEL_EV_NET_PRECOMMIT:    return "NET_PRECOMMIT";
+        case SENTINEL_EV_CURVATURE:        return "CURVATURE";
+        case SENTINEL_EV_DNS_HIT:          return "DNS_HIT";
+        case SENTINEL_EV_TCP_OPEN:         return "TCP_OPEN";
+        default:                           return "UNKNOWN";
+    }
+}
+
+static int cmd_sentinel_log(seL4_CPtr orch_ep)
+{
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_QUERY_SENTINEL_LOG, 0, 0, 0);
+    info = seL4_Call(orch_ep, info);
+
+    orch_sentinel_log_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t rlen    = seL4_MessageInfo_get_length(info);
+    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+    if (rlen > rnwords) rlen = rnwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+    printf("sotos> sentinel-log · %u recent event%s\n",
+           reply.count, reply.count == 1 ? "" : "s");
+    if (reply.count == 0) {
+        printf("  (no events yet)\n");
+        return 0;
+    }
+    uint32_t n = reply.count;
+    if (n > ORCH_SENTINEL_LOG_MAX) n = ORCH_SENTINEL_LOG_MAX;
+    for (uint32_t i = 0; i < n; ++i) {
+        const orch_sentinel_log_entry_t *e = &reply.entries[i];
+        printf("  [sentinel-log] seq=%u pid=%u kind=%u arg0=0x%lx arg1=0x%lx  (%s)\n",
+               (unsigned)e->seq, (unsigned)e->pid, (unsigned)e->kind,
+               (unsigned long)e->arg0, (unsigned long)e->arg1,
+               sentinel_kind_label(e->kind));
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1002,8 +1055,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, quit\n");
         printf("  python \"<code>\"       · run Python 3.12 code in a fresh Tier 0 sotbox\n");
+        printf("  sentinel-log         · dump in-orch ring of recent sentinel events\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -1027,6 +1081,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "clear") == 0) {
         int pid = (line[i] == ' ') ? atoi(line + i + 1) : 0;
         return cmd_promote(orch_ep, pid, 0);
+    }
+    if (strcmp(cmd, "sentinel-log") == 0) {
+        return cmd_sentinel_log(orch_ep);
     }
     if (strcmp(cmd, "ls") == 0) {
         const char *path = (line[i] == ' ') ? line + i + 1 : "/tmp";
@@ -1192,6 +1249,7 @@ int main(int argc, char *argv[]) {
         "list",
         "promote 1 1",
         "sotinfo",
+        "sentinel-log",  /* SENTINEL-DASHBOARD · show recent sentinel events */
         "sotnet",    /* sotNet-ζ · show active flows */
         "ls /tmp",   /* L4-Phase-D · operator-side VFS · read-only · smoke-safe */
         "mkdir /tmp/operator-dir",          /* C1-A · create directory */
@@ -1214,17 +1272,18 @@ int main(int argc, char *argv[]) {
         /* cmd_sotinfo, cmd_list, cmd_sotnet, cmd_ls print their own sotos> prefix.
          * All other commands (promote, kill, quit, unknown) get it here. */
         const char *dcmd = demo_commands[i];
-        if (strncmp(dcmd, "sotinfo", 7) != 0 &&
-            strncmp(dcmd, "list",    4) != 0 &&
-            strncmp(dcmd, "sotnet",  6) != 0 &&
-            strncmp(dcmd, "ls",      2) != 0 &&
-            strncmp(dcmd, "mkdir",   5) != 0 &&
-            strncmp(dcmd, "rm",      2) != 0 &&
-            strncmp(dcmd, "tail",    4) != 0 &&
-            strncmp(dcmd, "grep",    4) != 0 &&
-            strncmp(dcmd, "plant",   5) != 0 &&
-            strncmp(dcmd, "cat",     3) != 0 &&
-            strncmp(dcmd, "dns",     3) != 0) {
+        if (strncmp(dcmd, "sotinfo",      7) != 0 &&
+            strncmp(dcmd, "list",         4) != 0 &&
+            strncmp(dcmd, "sotnet",       6) != 0 &&
+            strncmp(dcmd, "ls",           2) != 0 &&
+            strncmp(dcmd, "mkdir",        5) != 0 &&
+            strncmp(dcmd, "rm",           2) != 0 &&
+            strncmp(dcmd, "tail",         4) != 0 &&
+            strncmp(dcmd, "grep",         4) != 0 &&
+            strncmp(dcmd, "plant",        5) != 0 &&
+            strncmp(dcmd, "cat",          3) != 0 &&
+            strncmp(dcmd, "dns",          3) != 0 &&
+            strncmp(dcmd, "sentinel-log", 12) != 0) {
             printf("sotos> %s\n", dcmd);
         }
         int ret = run_command(orch_ep, dcmd);
