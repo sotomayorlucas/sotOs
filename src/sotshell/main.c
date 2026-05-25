@@ -131,6 +131,7 @@ static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain);
 static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str);
 static int cmd_phantom_queue(seL4_CPtr orch_ep);
 static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask);
+static int cmd_inject_script(seL4_CPtr orch_ep, const char *path);
 static int cmd_sentinel_log(seL4_CPtr orch_ep);
 static int cmd_tpm_pcrs(seL4_CPtr orch_ep);
 static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
@@ -958,6 +959,118 @@ static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_inject_script · read a Python script from sotfs and spawn       */
+/*                     python3.12-static with `-c <script>`.          */
+/*                                                                    */
+/* Usage: inject-script <sotfs-path>                                   */
+/*                                                                    */
+/* Step 1 · ORCH_OP_SOTFS_CAT reads the script bytes (up to            */
+/*          ORCH_SOTFS_CAT_MAX_BYTES = 512).  Step 2 · pack            */
+/*          argv = { "python3", "-c", <buf> } into orch_spawn_msg_t    */
+/*          and ORCH_OP_SPAWN it under Tier 0 / PLEDGE_ALL.            */
+/*                                                                    */
+/* Note: the script payload must fit in the spawn argv pool together  */
+/*       with "python3\0" + "-c\0" (11 bytes), so the effective limit  */
+/*       is ORCH_SPAWN_ARGV_BYTES - 11 = 357 bytes.  Longer scripts    */
+/*       are truncated and a warning is printed.                       */
+/* ------------------------------------------------------------------ */
+static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
+{
+    if (!path || !*path) {
+        printf("usage: inject-script <sotfs-path>\n");
+        return -1;
+    }
+    /* Skip leading whitespace (run_command passes us line+i+1). */
+    while (*path == ' ') ++path;
+    if (!*path) {
+        printf("usage: inject-script <sotfs-path>\n");
+        return -1;
+    }
+
+    /* ---- Step 1 · ORCH_OP_SOTFS_CAT into a static buffer. ---- */
+    orch_sotfs_path_req_t req;
+    memset(&req, 0, sizeof(req));
+    strncpy(req.path, path, ORCH_SOTFS_PATH_MAX - 1);
+
+    size_t nwords = sizeof(req) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&req;
+    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
+    info = seL4_Call(orch_ep, info);
+
+    static orch_sotfs_cat_reply_t reply;   /* static · no malloc / no stack blow */
+    memset(&reply, 0, sizeof(reply));
+    size_t rlen    = seL4_MessageInfo_get_length(info);
+    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+    if (rlen > rnwords) rlen = rnwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+    printf("sotos> inject-script %s\n", req.path);
+    if (reply.rc < 0) {
+        printf("[inject-script] read failed · rc=%d\n", reply.rc);
+        return 1;
+    }
+
+    /* Null-terminate the script buffer for safety. */
+    static uint8_t inject_buf[ORCH_SOTFS_CAT_MAX_BYTES];
+    uint32_t dl = reply.data_len;
+    if (dl >= ORCH_SOTFS_CAT_MAX_BYTES) dl = ORCH_SOTFS_CAT_MAX_BYTES - 1;
+    memcpy(inject_buf, reply.data, dl);
+    inject_buf[dl] = '\0';
+
+    /* ---- Step 2 · pack argv and ORCH_OP_SPAWN python3.12-static. ---- */
+    static orch_spawn_msg_t py_msg;
+    memset(&py_msg, 0, sizeof(py_msg));
+    strlcpy(py_msg.binname, "python3.12-static", ORCH_SPAWN_BINNAME_BYTES);
+    py_msg.argc = 3;
+    py_msg.profile = 0;
+    py_msg.initial_tier = 0;
+    py_msg.pledge = PLEDGE_ALL;
+
+    const char *py_argv[3] = { "python3", "-c", (const char *)inject_buf };
+    size_t off = 0;
+    int truncated = 0;
+    for (int ai = 0; ai < 3; ++ai) {
+        size_t l = strlen(py_argv[ai]) + 1;
+        if (off + l >= ORCH_SPAWN_ARGV_BYTES) {
+            /* Truncate the trailing argv (always the script body) so the
+             * spawn message stays within the argv pool. */
+            size_t avail = (off < ORCH_SPAWN_ARGV_BYTES)
+                         ? (ORCH_SPAWN_ARGV_BYTES - off) : 0;
+            if (avail == 0) break;
+            memcpy(py_msg.argv_pool + off, py_argv[ai], avail - 1);
+            py_msg.argv_pool[off + avail - 1] = '\0';
+            off += avail;
+            truncated = 1;
+            break;
+        }
+        memcpy(py_msg.argv_pool + off, py_argv[ai], l);
+        off += l;
+    }
+    if (truncated) {
+        printf("[inject-script] WARNING · script truncated to fit %u-byte argv pool\n",
+               (unsigned)ORCH_SPAWN_ARGV_BYTES);
+    }
+
+    size_t nw = sizeof(py_msg) / sizeof(seL4_Word);
+    seL4_Word *psrc = (seL4_Word *)&py_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, psrc[i]);
+    seL4_MessageInfo_t sinfo =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t srep = seL4_Call(orch_ep, sinfo);
+    seL4_Word rc = seL4_MessageInfo_get_label(srep);
+    if (rc != 0) {
+        printf("[inject-script] spawn failed · rc=%lu\n", (unsigned long)rc);
+        return 1;
+    }
+    printf("[inject-script] spawn OK · %s · %u script bytes\n",
+           req.path, (unsigned)dl);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* SPAWN-PLEDGE-CLI · resolve --pledge argument to bitmask.            */
 /*                                                                    */
 /* sotShell is a small native process that does NOT link sotOs-lucas, */
@@ -1303,6 +1416,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
+        printf("  inject-script <path> · read a Python script from sotfs and spawn it via python3.12-static -c\n");
         printf("  sentinel-log         · dump in-orch ring of recent sentinel events\n");
         printf("  tpm-pcrs             · read PCR 8/9/10 from the TPM (sotBoot measurement bank)\n");
         printf("  tpm-quote [<nonce>]  · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
@@ -1450,6 +1564,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     }
     if (strcmp(cmd, "phantom-queue") == 0) {
         return cmd_phantom_queue(orch_ep);
+    }
+    if (strncmp(cmd, "inject-script", 13) == 0 && line[i] == ' ') {
+        return cmd_inject_script(orch_ep, line + i + 1);
     }
     if (strncmp(cmd, "python", 6) == 0 && (line[i] == ' ' || line[i] == '\0')) {
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
