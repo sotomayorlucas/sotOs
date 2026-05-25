@@ -73,14 +73,15 @@ typedef struct orch_status_entry {
     int      honey_read_count;      /* L8: Tier 2 honey-file reads */
     uint32_t pledge_violations;     /* obsd-δ: pledge violation count */
     uint32_t sentinel_triggers;     /* A3: sentinel rules fired on this sotbox */
+    uint32_t phantom_redirects;     /* STAR Tier-2: per-pid phantom redirect count */
     char     name[12];         /* program name (trimmed · was 16, -4 for sentinel field) */
-} orch_status_entry_t;        /* 7*4 + 4 + 4 + 12 = 48 bytes */
+} orch_status_entry_t;        /* 7*4 + 4 + 4 + 4 + 12 = 52 bytes */
 
 typedef struct orch_status_reply {
     uint32_t entry_count;
     uint32_t pad0;
     orch_status_entry_t entries[ORCH_STATUS_MAX_ENTRIES];
-} orch_status_reply_t;        /* 8 + 8*48 = 392 bytes = 49 words */
+} orch_status_reply_t;        /* 8 + 8*52 = 424 bytes = 53 words */
 
 #define ORCH_MAX_DELEGATED_UNTYPEDS  32
 

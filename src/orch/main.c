@@ -330,6 +330,9 @@ int main(int argc, char *argv[]) {
                     e->honey_read_count      = st->honey_read_count;  /* L8 */
                     e->pledge_violations     = st->pledge_violations;  /* obsd-δ */
                     e->sentinel_triggers     = st->sentinel_triggers;  /* A3 */
+                    /* STAR Tier-2 · PER-PID-PHANTOM-COUNTER · pull per-sotbox
+                     * phantom redirect count from sotnet/phantom.c side table. */
+                    e->phantom_redirects     = phantom_get_redirects_pid((uint32_t)st->fake_pid);
                     e->name[0]               = '\0';
                     if (st->slot_index >= 0) ++reply.entry_count;
                 }
