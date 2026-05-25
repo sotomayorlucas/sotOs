@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# sotOs OBSD-eta · apply the MPK seL4 kernel patch
+#
+# Applies docs/patches/obsd-eta-mpk-seL4.patch to external/kernel/ so the
+# CONFIG_LUCAS_MPK code path becomes available (gated by the
+# KernelLucasMPK CMake flag).
+#
+# Idempotent · checks if the patch is already applied (looks for the
+# CR4_PKE macro in cpu_registers.h) and exits cleanly if so.
+#
+# Usage:
+#   bash tools/apply-mpk-patch.sh           # apply
+#   bash tools/apply-mpk-patch.sh --revert  # revert
+#
+# Default-OFF workflow:
+#   1. bash tools/apply-mpk-patch.sh
+#   2. cd build && cmake -DKernelLucasMPK=ON ..
+#   3. cd .. && just build
+#   4. (to disable at runtime) cmake -DKernelLucasMPK=OFF .. && just build
+#
+# Reverting the patch:
+#   bash tools/apply-mpk-patch.sh --revert
+#
+# See docs/obsd-zeta-mpk-design.md for the underlying design memo.
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PATCH_FILE="${REPO_ROOT}/docs/patches/obsd-eta-mpk-seL4.patch"
+KERNEL_DIR="${REPO_ROOT}/external/kernel"
+PROBE_FILE="${KERNEL_DIR}/include/arch/x86/arch/machine/cpu_registers.h"
+PROBE_MARKER='CR4_PKE'
+
+REVERT=0
+if [ "${1:-}" = "--revert" ] || [ "${1:-}" = "-R" ]; then
+    REVERT=1
+fi
+
+if [ ! -d "${KERNEL_DIR}" ]; then
+    echo "ERROR: ${KERNEL_DIR} not found.  Run 'just bootstrap' first." >&2
+    exit 1
+fi
+
+if [ ! -f "${PATCH_FILE}" ]; then
+    echo "ERROR: ${PATCH_FILE} not found." >&2
+    exit 1
+fi
+
+cd "${KERNEL_DIR}"
+
+# Check whether the patch is already applied (look for CR4_PKE macro).
+if grep -q "${PROBE_MARKER}" "${PROBE_FILE}"; then
+    APPLIED=1
+else
+    APPLIED=0
+fi
+
+if [ "${REVERT}" = "1" ]; then
+    if [ "${APPLIED}" = "0" ]; then
+        echo "Patch is not currently applied · nothing to revert."
+        exit 0
+    fi
+    echo "Reverting MPK patch from ${KERNEL_DIR}..."
+    git apply -R "${PATCH_FILE}"
+    echo "OK · CONFIG_LUCAS_MPK code paths removed from kernel source."
+    echo "Remember to rebuild: 'just build' from ${REPO_ROOT}"
+    exit 0
+fi
+
+if [ "${APPLIED}" = "1" ]; then
+    echo "Patch already applied (CR4_PKE present in cpu_registers.h)."
+    echo "Nothing to do.  Toggle KernelLucasMPK in build/ to enable/disable."
+    exit 0
+fi
+
+echo "Applying MPK patch to ${KERNEL_DIR}..."
+git apply "${PATCH_FILE}"
+
+echo "OK · patch applied."
+echo ""
+echo "Next steps:"
+echo "  1. cd ${REPO_ROOT}/build && cmake -DKernelLucasMPK=ON .. && cd .."
+echo "  2. just build"
+echo "  3. (default OFF state) cmake -DKernelLucasMPK=OFF .. && just build"
+echo ""
+echo "See docs/obsd-zeta-mpk-design.md for the design memo."

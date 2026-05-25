@@ -1,0 +1,125 @@
+From: sotOs OBSD-eta <noreply@sotos.local>
+Date: 2026-05-25
+Subject: sotOs OBSD-eta · Intel Memory Protection Keys (MPK) · seL4 kernel patch
+
+This patch lands STEP 1 of the 5-step MPK design described in
+docs/obsd-zeta-mpk-design.md.  Step 1 only: enable CR4.PKE at boot if
+CPUID advertises PKU support, gated under #ifdef CONFIG_LUCAS_MPK so
+default builds (with KernelLucasMPK=OFF) compile to byte-identical
+kernel output.
+
+Apply this patch from inside the kernel submodule:
+
+    cd external/kernel && git apply ../../docs/patches/obsd-eta-mpk-seL4.patch
+
+Or use the helper script:
+
+    bash tools/apply-mpk-patch.sh
+
+================================================================
+Patch contents
+================================================================
+
+* include/arch/x86/arch/machine/cpu_registers.h
+    Add CR4_PKE macro (BIT(22)) alongside CR4_SMEP / CR4_SMAP.
+
+* src/arch/x86/kernel/boot.c
+    In init_cpu(), after the SMEP/SMAP enable block, probe
+    CPUID.7.0.ECX bit 3 and set CR4.PKE if supported.  Wrapped
+    in #ifdef CONFIG_LUCAS_MPK so the probe disappears entirely
+    when the feature flag is off.
+
+================================================================
+Deferred steps (not in this patch · documented for posterity)
+================================================================
+
+Steps 2-5 require deeper kernel surgery and would invalidate the seL4
+formal verification proofs.  They are LEFT OUT of this patch by design
+and tracked here so the next person can pick them up:
+
+  Step 2 · PTE bitfield (include/arch/x86/arch/64/mode/object/structures.bf)
+    Replace the 11-bit padding above the PFN with a 4-bit `pkey` field
+    plus 7 bits of remaining padding (bits 58-52).  Requires regenerating
+    C accessors via bitfield_gen.py.  Updates ALL pte-construction call
+    sites to take an extra pkey argument (default 0).
+
+  Step 3 · new cap invocation X86PageSetProtectionKey
+    Adds an enum entry in the x86 frame-cap invocation table and a
+    handler in src/arch/x86/object/objecttype.c that validates
+    key_idx in {0..15}, walks to the mapped PTE, sets pte.pkey, and
+    invalidates the TLB entry.  Userland surface emitted from .bf
+    as seL4_X86_Frame_SetProtectionKey(seL4_CPtr, seL4_Word).
+
+  Step 4 · per-thread PKRU save/restore
+    Adds `word_t pkru` to tcb_arch_x86_64 in structures.h.
+    Around switchToThread: before saving the outgoing thread, run
+    `outgoing->tcbArch.pkru = rdpkru()`; after loading the incoming
+    thread, run `wrpkru(incoming->tcbArch.pkru)`.  Mirrors the FPU
+    save/restore pattern · ~20 cycles on Skylake, ~2% of a switch.
+
+  Step 5 · LUCAS userland integration (NOT a kernel change)
+    sotos/include/lucas/mpk.h gains:
+      int lucas_frame_set_pkey(seL4_CPtr frame, uint8_t key_idx);
+      void lucas_pkru_init_for_sotbox(void);
+      void lucas_pkru_unlock_for_read(void);
+      void lucas_pkru_lock(void);
+    Plus wiring in the sotbox-spawn path to tag .text frames with
+    key 1 and seed PKRU with AD_1=1 before jumping to user entry.
+
+See docs/obsd-zeta-mpk-design.md §4 for the design.  Engineering
+estimate for steps 2-4: 2-3 days of C plus an indefinite amount of
+re-verification work on the Haskell spec and Isabelle proofs.
+
+================================================================
+ACTUAL DIFF BELOW
+================================================================
+diff --git a/include/arch/x86/arch/machine/cpu_registers.h b/include/arch/x86/arch/machine/cpu_registers.h
+index c7a570f..faae884 100644
+--- a/include/arch/x86/arch/machine/cpu_registers.h
++++ b/include/arch/x86/arch/machine/cpu_registers.h
+@@ -20,6 +20,7 @@
+ #define CR4_VMXE            BIT(13) /* Enable VMX mode. */
+ #define CR4_SMEP            BIT(20) /* Supervisor Mode Execution Prevention. */
+ #define CR4_SMAP            BIT(21) /* Supervisor Mode Access Prevention. */
++#define CR4_PKE             BIT(22) /* Protection Keys for User-mode (Intel MPK). */
+
+ #define FLAGS_TF            BIT(8)  /* Trap Flag */
+ #define FLAGS_IF            BIT(9)  /* Interrupt enable Flag */
+diff --git a/src/arch/x86/kernel/boot.c b/src/arch/x86/kernel/boot.c
+index e3c4302..71b807b 100644
+--- a/src/arch/x86/kernel/boot.c
++++ b/src/arch/x86/kernel/boot.c
+@@ -393,6 +393,31 @@ BOOT_CODE bool_t init_cpu(
+         }
+     }
+
++#ifdef CONFIG_LUCAS_MPK
++    /* sotOs OBSD-eta: enable Intel Memory Protection Keys (MPK / PKU) if the
++     * CPU supports it.  Probe CPUID.7.0.ECX bit 3; on success set CR4.PKE so
++     * the PTE 4-bit pkey field (bits 62-59) becomes active and the
++     * unprivileged RDPKRU/WRPKRU instructions stop faulting with #UD.
++     *
++     * This is step 1 of the 5-step kernel patch described in
++     * docs/obsd-zeta-mpk-design.md.  The remaining steps (PTE bitfield
++     * widening, cap invocation, per-thread PKRU save/restore) are NOT
++     * landed here · they require Haskell-spec + Isabelle/HOL updates
++     * which break the formal verification chain.  See the design memo
++     * for the deferred trade-off discussion.
++     *
++     * Default-OFF · gated by the KernelLucasMPK CMake flag. */
++    {
++        uint32_t eax, ebx, ecx, edx;
++        asm volatile("cpuid"
++                     : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
++                     : "a"(7), "c"(0));
++        if (ecx & (1u << 3)) {
++            write_cr4(read_cr4() | CR4_PKE);
++        }
++    }
++#endif /* CONFIG_LUCAS_MPK */
++
+     if (!init_ibrs()) {
+         return false;
+     }
+--
+2.54.0

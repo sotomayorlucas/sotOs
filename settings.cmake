@@ -49,3 +49,17 @@ set(KernelLucasTrace           OFF CACHE BOOL
 # (mirror of KernelLucasTrace).
 set(KernelLucasFsTrace         OFF CACHE BOOL
     "Enable verbose LUCAS fs syscall tracing")
+
+# sotOs OBSD-eta · enable Intel Memory Protection Keys (MPK / PKU) support
+# in the seL4 kernel.  When ON this enables step 1 of the 5-step kernel
+# patch described in docs/obsd-zeta-mpk-design.md: CR4.PKE is set at boot
+# (gated by CPUID.7.0.ECX bit 3) so unprivileged RDPKRU/WRPKRU no longer
+# fault with #UD.  The remaining steps (PTE bitfield widening, cap
+# invocation, per-thread PKRU save/restore) are documented as a .patch
+# file at docs/patches/obsd-eta-mpk-seL4.patch and require a separate
+# bitfield-regeneration workflow (see tools/apply-mpk-patch.sh).
+#
+# DEFAULT OFF.  Toggling ON forks the verified seL4 chain · this is a
+# documented best-effort-verified deviation, see ADR in obsd-zeta-mpk-design.md.
+set(KernelLucasMPK             OFF CACHE BOOL
+    "Enable Intel MPK (OBSD-eta · requires seL4 kernel patch)")
