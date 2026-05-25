@@ -121,6 +121,7 @@ int main(int argc, char *argv[]) {
         }
 
         /* sotNet-ε Phase 2 · DNS_HIT event · audit-log honey-domain lookups.
+         * MR(0) = pid (DNS-PID-PREWORK · 0 = operator/bootstrap, >0 = sotbox)
          * MR(2) = ip_be (phantom A record, network byte order)
          * MR(3..9) = domain bytes 0..55, packed 8 bytes per word (null-padded). */
         if (kind == SENTINEL_EV_DNS_HIT) {
@@ -132,10 +133,35 @@ int main(int argc, char *argv[]) {
                 memcpy(domain + i * 8, &w, 8);
             }
             domain[56] = '\0';
-            printf("[sentinel-ext] DNS HIT · operator-lookup honey-domain=%s ip=%u.%u.%u.%u (auditing only)\n",
-                   domain,
-                   ip_be & 0xFF, (ip_be >> 8) & 0xFF,
-                   (ip_be >> 16) & 0xFF, (ip_be >> 24) & 0xFF);
+            /* DNS-PID-PREWORK · keep the "operator-lookup honey-domain=" tag
+             * (smoke regression depends on it) when pid==0; emit a sotbox-pid
+             * tagged variant when the future interceptor passes a real pid. */
+            if (pid == 0) {
+                printf("[sentinel-ext] DNS HIT · operator-lookup honey-domain=%s ip=%u.%u.%u.%u (auditing only)\n",
+                       domain,
+                       ip_be & 0xFF, (ip_be >> 8) & 0xFF,
+                       (ip_be >> 16) & 0xFF, (ip_be >> 24) & 0xFF);
+            } else {
+                printf("[sentinel-ext] DNS HIT · pid=%d honey-domain=%s ip=%u.%u.%u.%u (auditing only)\n",
+                       pid, domain,
+                       ip_be & 0xFF, (ip_be >> 8) & 0xFF,
+                       (ip_be >> 16) & 0xFF, (ip_be >> 24) & 0xFF);
+            }
+            /* DNS-PID-PREWORK · DORMANT Tier-2 auto-promote rule.  When a real
+             * sotbox pid arrives via the future lucas_sys_sendto UDP:53
+             * interceptor, escalate the offending sotbox to Tier-2 (Mirror
+             * Phantom).  Today all callers pass pid=0 (operator / bootstrap),
+             * so the gate `pid >= 1` keeps the rule dormant.  Existing
+             * sentinel state uses a hardcoded 16 for the pid space. */
+            if (pid >= 1 && pid < 16 && !promoted[pid] && orch_ep != 0) {
+                promoted[pid] = true;
+                seL4_SetMR(0, (seL4_Word)pid);
+                seL4_SetMR(1, (seL4_Word)2);   /* Tier-2 · Mirror Phantom */
+                seL4_Call(orch_ep,
+                          seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                printf("[tier2-auto] pid=%d escalated via DNS_HIT (honey domain)\n",
+                       pid);
+            }
             /* Default reply · DNS hook doesn't await a decision (audit-only). */
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             continue;  /* skip default reply at end of loop */

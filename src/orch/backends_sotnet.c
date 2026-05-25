@@ -26,13 +26,14 @@ extern seL4_CPtr orch_get_sentinel_ep(void);
  * Sends SENTINEL_EV_DNS_HIT to sentinel-ext for audit-logging.
  *
  * MR layout (see proto.h for canonical definition):
- *   MR(0)      = pid = 0 (orch-side · no per-pid context for bootstrap path)
+ *   MR(0)      = pid (DNS-PID-PREWORK · forwarded from dns_lookup caller;
+ *                     0 = operator / bootstrap, >0 = future sotbox interceptor)
  *   MR(1)      = SENTINEL_EV_DNS_HIT
  *   MR(2)      = ip_be (phantom A record, network byte order)
  *   MR(3..9)   = domain bytes 0..55, packed 8 bytes per word (null-padded)
  *
  * Total = 10 words.  Same weak/strong pattern as sotfs_ricci_sentinel_notify. */
-void sotnet_dns_sentinel_notify(const char *domain, uint32_t ip_be)
+void sotnet_dns_sentinel_notify(uint32_t pid, const char *domain, uint32_t ip_be)
 {
     seL4_CPtr ep = orch_get_sentinel_ep();
     if (ep == 0) return;
@@ -43,7 +44,7 @@ void sotnet_dns_sentinel_notify(const char *domain, uint32_t ip_be)
         size_t n = strnlen(domain, sizeof(buf) - 1);
         memcpy(buf, domain, n);
     }
-    seL4_SetMR(0, 0);
+    seL4_SetMR(0, (seL4_Word)pid);
     seL4_SetMR(1, SENTINEL_EV_DNS_HIT);
     seL4_SetMR(2, (seL4_Word)ip_be);
     for (int i = 0; i < 7; ++i) {
