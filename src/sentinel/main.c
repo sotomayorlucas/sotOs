@@ -216,6 +216,28 @@ int main(int argc, char *argv[]) {
             continue;  /* skip default reply at end of loop */
         }
 
+        /* OBSD-ε MSYSCALL · syscall-site RIP outside ELF text range ·
+         * shellcode signature · auto-promote to Tier-2 (Mirror Phantom).
+         * MR(0) = pid, MR(2) = rip, MR(3) = sysno.  Single-fire per pid
+         * via promoted[].  Audit-log when pid is unattributed (0). */
+        if (kind == SENTINEL_EV_MSYSCALL) {
+            uint32_t rip   = (uint32_t)seL4_GetMR(2);
+            uint32_t sysno = (uint32_t)seL4_GetMR(3);
+            printf("[sentinel-ext] MSYSCALL · pid=%d rip=0x%x sysno=%u\n",
+                   pid, rip, sysno);
+            if (pid >= 1 && pid < 16 && !promoted[pid] && orch_ep != 0) {
+                promoted[pid] = true;
+                seL4_SetMR(0, (seL4_Word)pid);
+                seL4_SetMR(1, (seL4_Word)2);  /* Tier-2 */
+                seL4_Call(orch_ep, seL4_MessageInfo_new(
+                          ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                printf("[tier2-auto] pid=%u escalated via MSYSCALL (shellcode rip=0x%x)\n",
+                       (unsigned int)pid, rip);
+            }
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            continue;
+        }
+
         /* Reply immediately so orch is not blocked (non-precommit events). */
         seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 

@@ -242,6 +242,15 @@ typedef struct lucas_state {
     /* MS-M3 scaffold · interpreter path captured by elf_loader when
      * PT_INTERP is present.  Populated by future dynamic-loader work. */
     char interp_path[128];
+
+    /* OBSD-ε MSYSCALL · per-sotbox count of UnknownSyscall faults whose
+     * syscall-site RIP fell outside the legitimate ELF .text range.
+     * Incremented in lucas_handle_one_fault and used by the sentinel to
+     * auto-promote the offending sotbox to Tier-2 (STAR deception · the
+     * malware "feels like" its exploit worked but ends up in the
+     * phantom layer).  Placed at end of struct to avoid disturbing any
+     * implicit field offsets used elsewhere. */
+    uint32_t    msyscall_violations;
 } lucas_state_t;
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read
