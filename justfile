@@ -47,6 +47,86 @@ run mem="2048":
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56
 
+# Boot with QEMU + software TPM 2.0 (swtpm).
+# Install: apt install swtpm  |  pacman -S swtpm  |  dnf install swtpm
+# Documentation: https://github.com/stefanberger/swtpm
+#
+# Boots interactively in QEMU with a tpm-tis device backed by a swtpm
+# unix-socket emulator.  swtpm is started in the background and cleaned
+# up on exit.  Foundation for TPM driver work (Unit T2).
+# Usage: just run-tpm [memory_mb]
+run-tpm mem="2048":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    @command -v swtpm >/dev/null || \
+        (echo "swtpm not installed."; \
+         echo "Install: apt install swtpm  |  pacman -S swtpm  |  dnf install swtpm"; \
+         echo "Docs:    https://github.com/stefanberger/swtpm"; exit 1)
+    pkill -9 qemu-system-x86_64 2>/dev/null || true
+    sleep 1
+    SWTPM_DIR=$(mktemp -d /tmp/sotos-swtpm-XXXXXX); \
+    trap 'kill $SWTPM_PID 2>/dev/null; rm -rf $SWTPM_DIR' EXIT; \
+    swtpm socket --tpmstate dir=$SWTPM_DIR \
+        --ctrl type=unixio,path=$SWTPM_DIR/swtpm-sock \
+        --tpm2 --daemon --pid file=$SWTPM_DIR/swtpm.pid; \
+    SWTPM_PID=$(cat $SWTPM_DIR/swtpm.pid); \
+    echo "swtpm started · pid=$SWTPM_PID · state=$SWTPM_DIR"; \
+    qemu-system-x86_64 \
+        -m {{mem}} -display none -serial mon:stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+        -chardev socket,id=chrtpm,path=$SWTPM_DIR/swtpm-sock \
+        -tpmdev emulator,id=tpm0,chardev=chrtpm \
+        -device tpm-tis,tpmdev=tpm0
+
+# Boot headless with QEMU + software TPM 2.0 (swtpm).
+# Same swtpm setup as `run-tpm`, but captures log and prints a quick summary.
+# Usage: just run-tpm-headless [timeout_s] [log_path]
+run-tpm-headless timeout="240" log="/tmp/sotos-tpm-boot.log":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    @command -v swtpm >/dev/null || \
+        (echo "swtpm not installed."; \
+         echo "Install: apt install swtpm  |  pacman -S swtpm  |  dnf install swtpm"; \
+         echo "Docs:    https://github.com/stefanberger/swtpm"; exit 1)
+    pkill -9 qemu-system-x86_64 2>/dev/null || true
+    sleep 1
+    @echo "Booting {{timeout}}s with swtpm · log → {{log}}"
+    SWTPM_DIR=$(mktemp -d /tmp/sotos-swtpm-XXXXXX); \
+    trap 'kill $SWTPM_PID 2>/dev/null; rm -rf $SWTPM_DIR' EXIT; \
+    swtpm socket --tpmstate dir=$SWTPM_DIR \
+        --ctrl type=unixio,path=$SWTPM_DIR/swtpm-sock \
+        --tpm2 --daemon --pid file=$SWTPM_DIR/swtpm.pid; \
+    SWTPM_PID=$(cat $SWTPM_DIR/swtpm.pid); \
+    echo "swtpm started · pid=$SWTPM_PID · state=$SWTPM_DIR"; \
+    timeout {{timeout}} qemu-system-x86_64 \
+        -m 2048 -display none -serial stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+        -chardev socket,id=chrtpm,path=$SWTPM_DIR/swtpm-sock \
+        -tpmdev emulator,id=tpm0,chardev=chrtpm \
+        -device tpm-tis,tpmdev=tpm0 \
+        > {{log}} 2>&1 || true
+    @echo ""
+    @echo "=== Quick summary ==="
+    @grep -E "TPM|tpm|L11-γ.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
+    @echo ""
+    @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
+
 # Boot headless · captures full log, exits on timeout, prints quick summary.
 # Usage: just run-headless [timeout_s] [log_path]
 run-headless timeout="240" log="/tmp/sotos-boot.log":
