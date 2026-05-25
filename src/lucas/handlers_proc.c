@@ -9,6 +9,7 @@
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
+#include <lucas/fs_trace.h>
 #include <sotos/random.h>
 #include <stdbool.h>
 
@@ -300,6 +301,14 @@ int64_t lucas_sys_set_tid_address(lucas_state_t *st, uint64_t tidptr,
                                    uint64_t _a1, uint64_t _a2, uint64_t _a3,
                                    uint64_t _a4, uint64_t _a5) {
     (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* POST-L9-BUDGET diagnostic: count invocations so we can disambiguate
+     * a true spin-loop (many calls, growing counter, no FS progress) from
+     * a slow-init/silent hang (single call, then no further activity).
+     * The static counter is per-process · which is exactly the scope we
+     * want for the per-thread set_tid_address ABI.  No-op when
+     * CONFIG_LUCAS_FS_TRACE is undefined. */
+    static unsigned int set_tid_calls = 0;
+    set_tid_calls++;
     /* L8-set_tid · Linux semantics: store tidptr in TCB.clear_child_tid
      * and return the calling thread's TID.  The handler has no other
      * side effects · Python's musl __init_tp uses the return value to
@@ -307,7 +316,10 @@ int64_t lucas_sys_set_tid_address(lucas_state_t *st, uint64_t tidptr,
      * Returning fake_pid (always >= 1) keeps that invariant intact. */
     if (st->fake_pid == 0) st->fake_pid = 1;
     st->clear_child_tid = tidptr;
-    return (int64_t)st->fake_pid;
+    int64_t ret = (int64_t)st->fake_pid;
+    LUCAS_FS_TRACE("set_tid n=%u tidptr=0x%lx -> %ld",
+                   set_tid_calls, (unsigned long)tidptr, (long)ret);
+    return ret;
 }
 
 struct lx_rlimit { uint64_t rlim_cur, rlim_max; };
