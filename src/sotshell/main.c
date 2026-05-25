@@ -135,6 +135,7 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path);
 static int cmd_sentinel_log(seL4_CPtr orch_ep);
 static int cmd_tpm_pcrs(seL4_CPtr orch_ep);
 static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
+static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -1071,6 +1072,59 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_dump_heap · sotGuard live-dump · forensic memory capture       */
+/*                                                                    */
+/* Usage: dump-heap <pid> <out_path>                                  */
+/*                                                                    */
+/* Sends ORCH_OP_DUMP_HEAP · orch reads the target sotbox's heap      */
+/* range [brk_base, brk_top) via lucas_copy_from_client and plants it */
+/* into <out_path> on sotfs.  Reply carries bytes_dumped (negative on */
+/* error) plus the brk range for operator confirmation.               */
+/*                                                                    */
+/* Bounded at 1 MiB by the orch-side static buffer · larger heaps are */
+/* truncated (operator can detect by comparing bytes vs brk_top-base).*/
+/* ------------------------------------------------------------------ */
+static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path)
+{
+    if (pid <= 0 || !out_path || !*out_path) {
+        printf("usage: dump-heap <pid> <out_path>\n");
+        return -1;
+    }
+    orch_dump_heap_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.target_pid = (uint32_t)pid;
+    strlcpy(msg.out_path, out_path, sizeof(msg.out_path));
+
+    size_t dnwords = sizeof(msg) / sizeof(seL4_Word);
+    seL4_Word *dsrc = (seL4_Word *)&msg;
+    for (size_t i = 0; i < dnwords; ++i) seL4_SetMR(i, dsrc[i]);
+    seL4_MessageInfo_t dinfo =
+        seL4_MessageInfo_new(ORCH_OP_DUMP_HEAP, 0, 0, dnwords);
+    dinfo = seL4_Call(orch_ep, dinfo);
+
+    orch_dump_heap_reply_t dreply;
+    memset(&dreply, 0, sizeof(dreply));
+    size_t drlen    = seL4_MessageInfo_get_length(dinfo);
+    size_t drnwords = sizeof(dreply) / sizeof(seL4_Word);
+    if (drlen > drnwords) drlen = drnwords;
+    seL4_Word *ddst = (seL4_Word *)&dreply;
+    for (size_t i = 0; i < drlen; ++i) ddst[i] = seL4_GetMR(i);
+
+    if (dreply.bytes_dumped < 0) {
+        printf("[dump-heap] FAIL pid=%d rc=%ld (brk=[0x%lx,0x%lx))\n",
+               pid, (long)dreply.bytes_dumped,
+               (unsigned long)dreply.brk_base,
+               (unsigned long)dreply.brk_top);
+        return 1;
+    }
+    printf("[dump-heap] pid=%d bytes=%ld path=%s brk=[0x%lx,0x%lx)\n",
+           pid, (long)dreply.bytes_dumped, out_path,
+           (unsigned long)dreply.brk_base,
+           (unsigned long)dreply.brk_top);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* SPAWN-PLEDGE-CLI · resolve --pledge argument to bitmask.            */
 /*                                                                    */
 /* sotShell is a small native process that does NOT link sotOs-lucas, */
@@ -1414,12 +1468,13 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
-        printf("  inject-script <path> · read a Python script from sotfs and spawn it via python3.12-static -c\n");
-        printf("  sentinel-log         · dump in-orch ring of recent sentinel events\n");
-        printf("  tpm-pcrs             · read PCR 8/9/10 from the TPM (sotBoot measurement bank)\n");
-        printf("  tpm-quote [<nonce>]  · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
+        printf("  inject-script <path>      · read a Python script from sotfs and spawn it via python3.12-static -c\n");
+        printf("  sentinel-log              · dump in-orch ring of recent sentinel events\n");
+        printf("  tpm-pcrs                  · read PCR 8/9/10 from the TPM (sotBoot measurement bank)\n");
+        printf("  tpm-quote [<nonce>]       · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
+        printf("  dump-heap <pid> <path>    · capture sotbox heap [brk_base,brk_top) to a sotfs file (sotGuard live-dump · ≤1 MiB)\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -1567,6 +1622,30 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     }
     if (strncmp(cmd, "inject-script", 13) == 0 && line[i] == ' ') {
         return cmd_inject_script(orch_ep, line + i + 1);
+    }
+    if (strcmp(cmd, "dump-heap") == 0) {
+        /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        while (*rest == ' ') ++rest;
+        if (!*rest) {
+            printf("usage: dump-heap <pid> <out_path>\n");
+            return -1;
+        }
+        char pid_buf[16];
+        size_t pi = 0;
+        while (rest[pi] && rest[pi] != ' ' && pi < sizeof(pid_buf) - 1) {
+            pid_buf[pi] = rest[pi];
+            ++pi;
+        }
+        pid_buf[pi] = '\0';
+        int dpid = atoi(pid_buf);
+        const char *path = rest + pi;
+        while (*path == ' ') ++path;
+        if (!*path) {
+            printf("usage: dump-heap <pid> <out_path>\n");
+            return -1;
+        }
+        return cmd_dump_heap(orch_ep, dpid, path);
     }
     if (strncmp(cmd, "python", 6) == 0 && (line[i] == ' ' || line[i] == '\0')) {
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";

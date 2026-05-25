@@ -309,4 +309,28 @@ typedef struct orch_dns_list_reply {
     dns_list_entry_t entries[ORCH_DNS_MAX_ENTRIES];
 } orch_dns_list_reply_t;
 
+/* sotGuard live-dump · sotShell `dump-heap <pid> <out_path>`.
+ * Captures the sotbox's heap range [brk_base, brk_top) into a sotfs file
+ * for Tier-2 promotion forensics.  Bounded at 1 MiB to avoid OOM.
+ *
+ * Request:  orch_dump_heap_msg_t   (target_pid + out_path packed into MRs)
+ * Reply:    orch_dump_heap_reply_t (bytes_dumped + brk range)
+ *   bytes_dumped > 0 → success
+ *   bytes_dumped < 0 → -errno (e.g. -ESRCH if pid not found, -EFAULT on
+ *                       client_vaddr read failure, -EIO on plant failure)
+ */
+#define ORCH_OP_DUMP_HEAP 24
+
+typedef struct orch_dump_heap_msg {
+    uint32_t target_pid;       /* fake_pid of sotbox to dump */
+    uint32_t pad0;             /* word-align out_path to 13-word struct */
+    char     out_path[96];     /* sotfs path to write the dump to */
+} orch_dump_heap_msg_t;        /* 4 + 4 + 96 = 104 bytes = 13 words */
+
+typedef struct orch_dump_heap_reply {
+    int64_t  bytes_dumped;     /* >0 = success, <0 = -errno */
+    uint64_t brk_base;
+    uint64_t brk_top;
+} orch_dump_heap_reply_t;      /* 24 bytes = 3 words */
+
 #endif
