@@ -21,6 +21,7 @@
 #include <lucas/vfs.h>
 #include <lucas/syscalls.h>
 #include <lucas/sentinel.h>
+#include <lucas/fs_trace.h>
 #include <orch/pipe.h>
 
 #include <sel4utils/vspace.h>
@@ -197,17 +198,20 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                        uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
     (void)_a3; (void)_a4; (void)_a5;
-    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    int64_t rc;
+    if (fd >= LUCAS_MAX_FDS) { rc = -(int64_t)LX_EBADF; goto out; }
     lucas_fd_t *e = &st->fds[fd];
 
     switch (e->kind) {
         case LUCAS_FD_STDIO:
             /* Stdin is always EOF in L1/L2. */
-            return 0;
+            rc = 0;
+            goto out;
         case LUCAS_FD_PIPE_READ:
-            return lucas_pipe_read(st, e->pipe, (uintptr_t)buf_vaddr, (size_t)count);
+            rc = lucas_pipe_read(st, e->pipe, (uintptr_t)buf_vaddr, (size_t)count);
+            goto out;
         case LUCAS_FD_VFS:
-            if (!e->mount || !e->mount->ops->read) return -(int64_t)LX_EBADF;
+            if (!e->mount || !e->mount->ops->read) { rc = -(int64_t)LX_EBADF; goto out; }
             {
                 /* VFS read: use a local bounce buffer. */
                 static uint8_t bounce[4096];
@@ -218,18 +222,25 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                                                    e->handle, bounce, want,
                                                    e->cursor);
                 lucas_set_current_caller(NULL);
-                if (got <= 0) return got;
+                if (got <= 0) { rc = got; goto out; }
                 e->cursor += got;
-                if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, bounce, (size_t)got) != 0)
-                    return -(int64_t)LX_EFAULT;
-                return got;
+                if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, bounce, (size_t)got) != 0) {
+                    rc = -(int64_t)LX_EFAULT;
+                    goto out;
+                }
+                rc = got;
+                goto out;
             }
         default:
             break;
     }
     /* Legacy path for is_std fd=0 before kind was set. */
-    if (e->is_std && fd == 0) return 0;
-    return -(int64_t)LX_EBADF;
+    if (e->is_std && fd == 0) { rc = 0; goto out; }
+    rc = -(int64_t)LX_EBADF;
+out:
+    LUCAS_FS_TRACE("read fd=%lu count=%lu -> %ld",
+                   (unsigned long)fd, (unsigned long)count, (long)rc);
+    return rc;
 }
 
 static int alloc_fd(lucas_state_t *st) {
@@ -271,8 +282,8 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     st->fds[fd].flags  = (int)flags;
     st->fds[fd].is_std = false;
     st->fds[fd].pipe   = NULL;
-    printf("[lucas] open('%s', flags=0x%lx) -> fd=%d\n", path,
-           (unsigned long)flags, fd);
+    LUCAS_FS_TRACE("open path=%s flags=0x%lx -> fd=%d", path,
+                   (unsigned long)flags, fd);
     return (int64_t)fd;
 }
 
@@ -402,10 +413,11 @@ int64_t lucas_sys_stat(lucas_state_t *st, uint64_t path_vaddr,
 int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
                         uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
-    lucas_fd_t *e = &st->fds[fd];
+    int64_t rc;
     struct lx_stat sb;
     memset(&sb, 0, sizeof(sb));
+    if (fd >= LUCAS_MAX_FDS) { rc = -(int64_t)LX_EBADF; goto out; }
+    lucas_fd_t *e = &st->fds[fd];
     switch (e->kind) {
         case LUCAS_FD_STDIO:
             sb.st_mode    = LX_S_IFCHR | 0666;
@@ -422,10 +434,11 @@ int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
             break;
         case LUCAS_FD_VFS:
             if (e->mount && e->mount->ops->fstat) {
-                int rc = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
-                if (rc < 0) return (int64_t)rc;
+                int r = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
+                if (r < 0) { rc = (int64_t)r; goto out; }
             } else {
-                return -(int64_t)LX_EBADF;
+                rc = -(int64_t)LX_EBADF;
+                goto out;
             }
             break;
         default:
@@ -436,15 +449,20 @@ int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
                 sb.st_blksize = 4096;
                 sb.st_nlink   = 1;
             } else if (e->mount && e->mount->ops->fstat) {
-                int rc = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
-                if (rc < 0) return (int64_t)rc;
+                int r = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
+                if (r < 0) { rc = (int64_t)r; goto out; }
             } else {
-                return -(int64_t)LX_EBADF;
+                rc = -(int64_t)LX_EBADF;
+                goto out;
             }
             break;
     }
-    return lucas_copy_to_client(st, out_statbuf, &sb, sizeof(sb))
+    rc = lucas_copy_to_client(st, out_statbuf, &sb, sizeof(sb))
             ? -(int64_t)LX_EFAULT : 0;
+out:
+    LUCAS_FS_TRACE("fstat fd=%lu -> rc=%ld size=%ld",
+                   (unsigned long)fd, (long)rc, (long)sb.st_size);
+    return rc;
 }
 
 /* U7 · dirfd resolution helper.
@@ -635,16 +653,21 @@ int64_t lucas_sys_openat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
                           uint64_t _a4, uint64_t _a5) {
     (void)_a4; (void)_a5;
     char path[LUCAS_PATH_MAX];
-    if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
+    if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0) {
+        LUCAS_FS_TRACE("openat dirfd=%ld path=<EFAULT> -> %ld",
+                       (long)(int64_t)dirfd, (long)-(int64_t)LX_EFAULT);
         return -(int64_t)LX_EFAULT;
-    /* U7 audit · trace every openat at the boundary so operators can
-     * confirm musl/init really exercises this path.  Use a compact form
-     * (the inner open() also logs success/failure with its own line). */
-    printf("[openat] dirfd=%ld path='%s' flags=0x%lx\n",
-           (long)(int64_t)dirfd, path, (unsigned long)flags);
+    }
     int64_t rc = u7_validate_dirfd(st, (int64_t)dirfd, path);
-    if (rc < 0) return rc;
-    return lucas_sys_open(st, path_vaddr, flags, mode, 0, 0, 0);
+    if (rc < 0) {
+        LUCAS_FS_TRACE("openat dirfd=%ld path=%s -> %ld",
+                       (long)(int64_t)dirfd, path, (long)rc);
+        return rc;
+    }
+    rc = lucas_sys_open(st, path_vaddr, flags, mode, 0, 0, 0);
+    LUCAS_FS_TRACE("openat dirfd=%ld path=%s -> %ld",
+                   (long)(int64_t)dirfd, path, (long)rc);
+    return rc;
 }
 
 /* === L10: pread64 · positional read ======================================= */
