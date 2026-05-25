@@ -5,8 +5,13 @@
 # CONFIG_LUCAS_MPK code path becomes available (gated by the
 # KernelLucasMPK CMake flag).
 #
-# Idempotent · checks if the patch is already applied (looks for the
-# CR4_PKE macro in cpu_registers.h) and exits cleanly if so.
+# The patch covers steps 1+2 of the 5-step MPK design:
+#   * Step 1 · CR4_PKE macro + boot-time CPUID probe / CR4.PKE enable
+#   * Step 2 · 4-bit pkey field in the x86_64 pte bitfield + call-site updates
+# Steps 3-5 remain deferred (see the patch file header for details).
+#
+# Idempotent · checks both step markers (CR4_PKE in cpu_registers.h AND the
+# pkey field in structures.bf) and exits cleanly if both are present.
 #
 # Usage:
 #   bash tools/apply-mpk-patch.sh           # apply
@@ -28,8 +33,12 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PATCH_FILE="${REPO_ROOT}/docs/patches/obsd-eta-mpk-seL4.patch"
 KERNEL_DIR="${REPO_ROOT}/external/kernel"
+# Step 1 marker · CR4_PKE in cpu_registers.h.
 PROBE_FILE="${KERNEL_DIR}/include/arch/x86/arch/machine/cpu_registers.h"
 PROBE_MARKER='CR4_PKE'
+# Step 2 marker · the new pkey field in the x86_64 pte bitfield.
+PROBE_FILE_STEP2="${KERNEL_DIR}/include/arch/x86/arch/64/mode/object/structures.bf"
+PROBE_MARKER_STEP2='field       pkey'
 
 REVERT=0
 if [ "${1:-}" = "--revert" ] || [ "${1:-}" = "-R" ]; then
@@ -48,8 +57,11 @@ fi
 
 cd "${KERNEL_DIR}"
 
-# Check whether the patch is already applied (look for CR4_PKE macro).
-if grep -q "${PROBE_MARKER}" "${PROBE_FILE}"; then
+# Check whether the patch is already applied · BOTH step 1 (CR4_PKE) and
+# step 2 (pkey field in the pte bitfield) must be present, otherwise we
+# treat the patch as not fully applied and let `git apply` handle it.
+if grep -q "${PROBE_MARKER}" "${PROBE_FILE}" \
+   && grep -q "${PROBE_MARKER_STEP2}" "${PROBE_FILE_STEP2}"; then
     APPLIED=1
 else
     APPLIED=0
@@ -68,7 +80,7 @@ if [ "${REVERT}" = "1" ]; then
 fi
 
 if [ "${APPLIED}" = "1" ]; then
-    echo "Patch already applied (CR4_PKE present in cpu_registers.h)."
+    echo "Patch already applied (steps 1+2 · CR4_PKE + pte.pkey field present)."
     echo "Nothing to do.  Toggle KernelLucasMPK in build/ to enable/disable."
     exit 0
 fi

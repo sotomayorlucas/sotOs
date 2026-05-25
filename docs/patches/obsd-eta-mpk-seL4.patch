@@ -2,11 +2,21 @@ From: sotOs OBSD-eta <noreply@sotos.local>
 Date: 2026-05-25
 Subject: sotOs OBSD-eta · Intel Memory Protection Keys (MPK) · seL4 kernel patch
 
-This patch lands STEP 1 of the 5-step MPK design described in
-docs/obsd-zeta-mpk-design.md.  Step 1 only: enable CR4.PKE at boot if
-CPUID advertises PKU support, gated under #ifdef CONFIG_LUCAS_MPK so
-default builds (with KernelLucasMPK=OFF) compile to byte-identical
-kernel output.
+This patch lands STEPS 1+2 of the 5-step MPK design described in
+docs/obsd-zeta-mpk-design.md.
+
+Step 1 · enable CR4.PKE at boot if CPUID advertises PKU support, gated
+under #ifdef CONFIG_LUCAS_MPK so default builds (with KernelLucasMPK=OFF)
+compile to byte-identical kernel output.
+
+Step 2 · widen the x86_64 pte bitfield with a 4-bit pkey field at PTE
+bits 62-59 (replacing 11 bits of padding with 4 bits pkey + 7 bits
+remaining padding · Intel SDM 3-A §4.6.2).  All five x86_64 pte_new()
+call sites are updated to pass pkey=0 in position 2.  With CR4.PKE off
+the CPU ignores bits 62-52, so the encoded PTE word is byte-identical
+to the pre-patch layout.  Step 2 is NOT gated by CONFIG_LUCAS_MPK · the
+bitfield change is structural, hard to gate cleanly across bitfield_gen,
+and harmless when PKE is off.
 
 Apply this patch from inside the kernel submodule:
 
@@ -33,15 +43,9 @@ Patch contents
 Deferred steps (not in this patch · documented for posterity)
 ================================================================
 
-Steps 2-5 require deeper kernel surgery and would invalidate the seL4
+Steps 3-5 require deeper kernel surgery and would invalidate the seL4
 formal verification proofs.  They are LEFT OUT of this patch by design
 and tracked here so the next person can pick them up:
-
-  Step 2 · PTE bitfield (include/arch/x86/arch/64/mode/object/structures.bf)
-    Replace the 11-bit padding above the PFN with a 4-bit `pkey` field
-    plus 7 bits of remaining padding (bits 58-52).  Requires regenerating
-    C accessors via bitfield_gen.py.  Updates ALL pte-construction call
-    sites to take an extra pkey argument (default 0).
 
   Step 3 · new cap invocation X86PageSetProtectionKey
     Adds an enum entry in the x86 frame-cap invocation table and a
@@ -121,5 +125,77 @@ index e3c4302..71b807b 100644
      if (!init_ibrs()) {
          return false;
      }
+diff --git a/include/arch/x86/arch/64/mode/kernel/vspace.h b/include/arch/x86/arch/64/mode/kernel/vspace.h
+index 413843e..555d5ff 100644
+--- a/include/arch/x86/arch/64/mode/kernel/vspace.h
++++ b/include/arch/x86/arch/64/mode/kernel/vspace.h
+@@ -17,7 +17,8 @@ typedef struct lookupPDPTSlot_ret lookupPDPTSlot_ret_t;
+ static inline pte_t x86_make_device_pte(paddr_t phys)
+ {
+     return pte_new(
+-               0,      /* xd */
++               0,      /* xd                   */
++               0,      /* pkey (OBSD-eta MPK)  */
+                phys,   /* page_base_address    */
+                1,      /* global               */
+                0,      /* pat                  */
+@@ -34,7 +35,8 @@ static inline pte_t x86_make_device_pte(paddr_t phys)
+ static inline pte_t x86_make_empty_pte(void)
+ {
+     return pte_new(
+-               0,      /* xd */
++               0,      /* xd                   */
++               0,      /* pkey (OBSD-eta MPK)  */
+                0,      /* page_base_address    */
+                0,      /* global               */
+                0,      /* pat                  */
+diff --git a/include/arch/x86/arch/64/mode/object/structures.bf b/include/arch/x86/arch/64/mode/object/structures.bf
+index 41d5e77..a23de63 100644
+--- a/include/arch/x86/arch/64/mode/object/structures.bf
++++ b/include/arch/x86/arch/64/mode/object/structures.bf
+@@ -556,7 +556,14 @@ tagged_union pde page_size {
+
+ block pte {
+     field       xd                  1
+-    padding                         11
++    -- sotOs OBSD-eta MPK · step 2 · 4-bit pkey at PTE bits 62-59 (Intel SDM 3-A §4.6.2).
++    -- Replaces 11 bits of padding above the PFN with a 4-bit pkey field
++    -- plus 7 bits of remaining reserved padding (bits 58-52).  When CR4.PKE
++    -- is off (the default · KernelLucasMPK=OFF) the CPU ignores these bits,
++    -- so passing pkey=0 at every call site is byte-identical to the prior
++    -- 11-bit-padding layout.  See docs/obsd-zeta-mpk-design.md §4.2.
++    field       pkey                4
++    padding                         7
+     padding                         1
+     field_high  page_base_address   39
+     padding                         3
+diff --git a/src/arch/x86/64/kernel/vspace.c b/src/arch/x86/64/kernel/vspace.c
+index 5743926..23beec1 100644
+--- a/src/arch/x86/64/kernel/vspace.c
++++ b/src/arch/x86/64/kernel/vspace.c
+@@ -544,6 +544,7 @@ BOOT_CODE void map_it_frame_cap(cap_t pd_cap, cap_t frame_cap)
+     pt = paddr_to_pptr(pde_pde_pt_ptr_get_pt_base_address(pd));
+     *(pt + GET_PT_INDEX(vptr)) = pte_new(
+                                      0,                      /* xd                   */
++                                     0,                      /* pkey (OBSD-eta MPK)  */
+                                      pptr_to_paddr(pptr),    /* page_base_address    */
+                                      0,                      /* global               */
+                                      0,                      /* pat                  */
+@@ -955,6 +956,7 @@ pte_t CONST makeUserPTE(paddr_t paddr, vm_attributes_t vm_attr, vm_rights_t vm_r
+ {
+     return pte_new(
+                0,                                              /* xd                   */
++               0,                                              /* pkey (OBSD-eta MPK)  */
+                paddr,                                          /* page_base_address    */
+                0,                                              /* global               */
+                vm_attributes_get_x86PATBit(vm_attr),          /* pat                  */
+@@ -972,6 +974,7 @@ pte_t CONST makeUserPTEInvalid(void)
+ {
+     return pte_new(
+                0,                   /* xd                   */
++               0,                   /* pkey (OBSD-eta MPK)  */
+                0,                   /* page_base_address    */
+                0,                   /* global               */
+                0,                   /* pat                  */
 --
 2.54.0
