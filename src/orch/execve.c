@@ -15,6 +15,7 @@
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
 #include <lucas/syscalls.h>
+#include <sotos/random.h>
 #include <string.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -251,6 +252,19 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              * The new busybox image's first brk(0) query returns brk_top
              * (inherited from parent), and malloc grows the heap from there. */
             st->brk_base    = (uintptr_t)lucas_elf_load_end(elf_bytes);
+            /* OBSD-ζ HEAP-BASE-RANDOM (kbind-equivalent) · per-execve jitter so
+             * a sotbox calling execve() does not get a deterministic brk_base.
+             * Mirrors the spawn-side jitter pattern.  1 MiB aligned · max 256 MiB.
+             * In-place path: brk_top/mmap_high_water inherited from parent
+             * vspace; do NOT reset (existing mapped pages would cause
+             * reserve_range_at failures).  Jitter only shifts the reported
+             * base for diagnostic visibility · the inherited brk_top still
+             * dictates where new brk() pages land. */
+            uint32_t heap_jitter_mb = sotos_arc4random_uniform(256);
+            st->brk_base += ((uintptr_t)heap_jitter_mb) << 20;
+            printf("[orch] execve slot=%d brk_base jittered by %u MiB -> 0x%lx\n",
+                   st->slot_index, (unsigned)heap_jitter_mb,
+                   (unsigned long)st->brk_base);
             /* brk_top and mmap_high_water intentionally NOT reset here. */
             st->entry_point = (uintptr_t)lucas_elf_entry(elf_bytes);
         }
@@ -277,7 +291,18 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         }
         st->entry_point     = (uintptr_t)lucas_elf_entry(elf_bytes);
         st->brk_base        = (uintptr_t)lucas_elf_load_end(elf_bytes);
-        st->brk_top         = st->brk_base;
+        /* OBSD-ζ HEAP-BASE-RANDOM (kbind-equivalent) · per-execve jitter so
+         * a sotbox calling execve() does not get a deterministic brk_base.
+         * Mirrors the spawn-side jitter pattern.  1 MiB aligned · max 256 MiB
+         * (keeps heap_top < mmap_base 0x40000000). */
+        {
+            uint32_t heap_jitter_mb = sotos_arc4random_uniform(256);
+            st->brk_base += ((uintptr_t)heap_jitter_mb) << 20;
+            st->brk_top = st->brk_base;
+            printf("[orch] execve slot=%d brk_base jittered by %u MiB -> 0x%lx\n",
+                   st->slot_index, (unsigned)heap_jitter_mb,
+                   (unsigned long)st->brk_base);
+        }
         st->mmap_high_water = 0x40000000UL;
     }
 
