@@ -67,6 +67,38 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
      * n_threads == 0 (the common single-threaded L1 path). */
     lucas_threads_suspend_all(st);
 
+    /* OBSD-ε OMALLOC · junk on free · the sotBox is about to be released
+     * (st->exited = 1 below).  Zero all sotbox-local tracking tables AFTER
+     * the close-fds + suspend-threads cleanup above so the next user of
+     * this slot cannot observe stale tracking metadata from the exiting
+     * client.  Defense-in-depth: orch's bootstrap path already memsets
+     * the whole struct on spawn, but a future change that reuses a slot
+     * without re-bootstrapping would otherwise expose residual state.
+     * Each block targets a distinct sotbox-local tracking table; we do
+     * NOT touch the slot's seL4 caps or the exit bookkeeping below. */
+    memset(st->signal_handlers,  0, sizeof(st->signal_handlers));
+    memset(st->signal_flags,     0, sizeof(st->signal_flags));
+    memset(st->signal_restorers, 0, sizeof(st->signal_restorers));
+    memset(st->signal_sa_mask,   0, sizeof(st->signal_sa_mask));
+    memset(st->pending_signals,  0, sizeof(st->pending_signals));
+    st->n_pending           = 0;
+    st->signal_mask         = 0;
+    st->sigaltstack_sp      = 0;
+    st->sigaltstack_size    = 0;
+    st->in_signal_handler   = 0;
+    memset(st->futex_waiters, 0, sizeof(st->futex_waiters));
+    st->n_futex_waiters     = 0;
+    memset(st->epoll_table,    0, sizeof(st->epoll_table));
+    st->n_epoll_instances   = 0;
+    st->epoll_wait_slot     = -1;
+    memset(st->eventfd_counters, 0, sizeof(st->eventfd_counters));
+    st->n_eventfds          = 0;
+    st->clear_child_tid     = 0;
+    st->robust_list_head    = 0;
+    st->robust_list_len     = 0;
+    st->rseq_addr           = 0;
+    st->rseq_registered     = 0;
+
     st->exited    = 1;
     st->exit_code = (int)code;
     seL4_TCB_Suspend(st->client_tcb);

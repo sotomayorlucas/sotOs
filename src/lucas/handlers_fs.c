@@ -37,6 +37,17 @@
 #include <stdio.h>
 #include <string.h>
 
+/* OBSD-ε OMALLOC · bounded-array alignment asserts (defense-in-depth).
+ * Verify the fd table fits the assumptions of the zero-on-release path:
+ * its byte size is a multiple of 8 so memset is well-defined, and it has
+ * the bounded element count we expect.  Fails the build loudly if the
+ * struct layout ever changes underneath us. */
+_Static_assert((sizeof(((lucas_state_t *)0)->fds) % 8) == 0,
+               "OBSD-ε: fd table size must be 8-byte aligned");
+_Static_assert((sizeof(((lucas_state_t *)0)->fds) /
+                 sizeof(((lucas_state_t *)0)->fds[0])) == LUCAS_MAX_FDS,
+               "OBSD-ε: fd table must have LUCAS_MAX_FDS slots");
+
 /* L8: global pointer to the sotBox currently executing a VFS read.
  * Set by lucas_sys_read before calling the backend op so static_vfs
  * can attribute honey access to the correct sotBox state. */
@@ -346,16 +357,23 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
         case LUCAS_FD_STDIO:
             e->kind   = LUCAS_FD_INVALID;
             e->is_std = false;
+            /* OBSD-ε OMALLOC · junk on free · zero stale slot fields so a
+             * future UAF cannot misuse residual handle/mount/pipe pointers. */
+            memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return 0;
         case LUCAS_FD_PIPE_READ:
             lucas_pipe_close_reader(e->pipe);
             e->pipe = NULL;
             e->kind = LUCAS_FD_INVALID;
+            /* OBSD-ε OMALLOC · junk on free. */
+            memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return 0;
         case LUCAS_FD_PIPE_WRITE:
             lucas_pipe_close_writer(e->pipe);
             e->pipe = NULL;
             e->kind = LUCAS_FD_INVALID;
+            /* OBSD-ε OMALLOC · junk on free. */
+            memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return 0;
         case LUCAS_FD_VFS:
             if (e->mount && e->mount->ops->close) {
@@ -365,11 +383,15 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
             e->handle = NULL;
             e->cursor = 0;
             e->kind   = LUCAS_FD_INVALID;
+            /* OBSD-ε OMALLOC · junk on free. */
+            memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return (int64_t)rc;
         case LUCAS_FD_SOCKET:
             /* sotNet-α stub: no real resource to release yet. */
             e->kind  = LUCAS_FD_INVALID;
             e->flags = 0;
+            /* OBSD-ε OMALLOC · junk on free. */
+            memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return 0;
         default:
             break;
@@ -377,6 +399,8 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     /* Legacy path: is_std without kind set (pre-T4 sotBoxes). */
     if (e->is_std) {
         e->is_std = false;
+        /* OBSD-ε OMALLOC · junk on free. */
+        memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
         return 0;
     }
     if (!e->mount) return -(int64_t)LX_EBADF;
@@ -386,6 +410,8 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     e->mount  = NULL;
     e->handle = NULL;
     e->cursor = 0;
+    /* OBSD-ε OMALLOC · junk on free. */
+    memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
     return (int64_t)rc;
 }
 
@@ -954,13 +980,9 @@ static void close_fd_entry(lucas_fd_t *e) {
         default:
             break;
     }
-    e->kind   = LUCAS_FD_INVALID;
-    e->mount  = NULL;
-    e->handle = NULL;
-    e->pipe   = NULL;
-    e->cursor = 0;
-    e->flags  = 0;
-    e->is_std = false;
+    /* OBSD-ε OMALLOC · junk on free · zero whole slot so future bugs that
+     * race a UAF can't misuse stale handle/mount/pipe pointers. */
+    memset(e, 0, sizeof(*e));
 }
 
 /* Close all open file descriptors in the state.  Called on process exit to

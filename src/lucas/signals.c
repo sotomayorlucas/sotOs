@@ -30,6 +30,18 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
 int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                             void *dst_buf, size_t size);
 
+/* OBSD-ε OMALLOC · bounded-array alignment asserts (defense-in-depth).
+ * Linux x86_64 has 64 signals, indexed 1..64 → array size 64.  Pending
+ * queue is a small bounded buffer.  Sizes must be multiples of 8 so the
+ * memset-on-release path on these slots is well-defined. */
+_Static_assert((sizeof(((lucas_state_t *)0)->signal_handlers) /
+                 sizeof(((lucas_state_t *)0)->signal_handlers[0])) == 64,
+               "OBSD-ε: signal_handlers must have 64 slots");
+_Static_assert((sizeof(((lucas_state_t *)0)->signal_handlers) % 8) == 0,
+               "OBSD-ε: signal_handlers must be 8-byte aligned");
+_Static_assert((sizeof(((lucas_state_t *)0)->pending_signals) % 8) == 0,
+               "OBSD-ε: pending_signals must be 8-byte aligned");
+
 /* Linux x86_64 sigprocmask "how" codes. */
 #define LUCAS_SIG_BLOCK    0
 #define LUCAS_SIG_UNBLOCK  1
@@ -111,6 +123,19 @@ int64_t lucas_signals_rt_sigaction(lucas_state_t *st, int sig,
                st->fake_pid, sig,
                (unsigned long)newact.handler,
                (unsigned long)newact.flags);
+        /* OBSD-ε OMALLOC · junk on free · when the client resets a signal
+         * to the default disposition (SIG_DFL == 0), the handler slot is
+         * effectively released.  Force the auxiliary fields to zero AFTER
+         * the assignments above so future reads of this signal's slot
+         * cannot observe stale flags, restorer ptr, or sa_mask bits left
+         * over from a prior handler registration.  Defense-in-depth: the
+         * client SHOULD pass zeros alongside SIG_DFL, but a buggy or
+         * hostile caller could pass stale values · we drop them. */
+        if (newact.handler == LUCAS_SIG_DFL) {
+            st->signal_flags[sig - 1]     = 0;
+            st->signal_restorers[sig - 1] = 0;
+            st->signal_sa_mask[sig - 1]   = 0;
+        }
     }
     return 0;
 }
@@ -291,6 +316,15 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
     for (int i = picked_idx; i < st->n_pending - 1; ++i)
         st->pending_signals[i] = st->pending_signals[i + 1];
     st->n_pending -= 1;
+    /* OBSD-ε OMALLOC · junk on free · the slot now past n_pending is a
+     * released queue entry.  Zero it AFTER the compaction so a future
+     * over-read of pending_signals[n_pending] cannot observe a stale
+     * signal number from the previous queue state. */
+    if (st->n_pending >= 0 &&
+        (size_t)st->n_pending < sizeof(st->pending_signals) /
+                                sizeof(st->pending_signals[0])) {
+        st->pending_signals[st->n_pending] = 0;
+    }
 
     /* Decide whether to use the alt stack. */
     uint64_t flags = st->signal_flags[picked_sig - 1];
