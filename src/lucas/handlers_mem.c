@@ -141,12 +141,44 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         st->mmap_high_water = end + 4096;  /* one-page guard gap */
     }
 
-    /* Rights from prot.  Always grant read so we can seed file content into
-     * the frames via dup_and_map; client-side permissions still honour prot
-     * because the mapping installed into client_vspace uses these rights. */
-    seL4_CapRights_t rights = seL4_ReadWrite;
-    if ((prot & LX_PROT_WRITE) == 0) {
-        rights = seL4_CanRead;
+    /* OBSD-ε XONLY / W⊕X enforcement.  Reject contradictory combos
+     * outright; downgrade EXEC-only to read-only (closest seL4 has
+     * to pure execute-only on x86_64).  Mirror of OpenBSD mprotect
+     * semantics adapted for capability-based MMU.  File-backed seeding
+     * via sel4utils_dup_and_map(parent_vspace, frame, ...) is independent
+     * of the client-side rights stored in the reservation, so applying
+     * the W^X policy here does not break the seed loop below. */
+    seL4_CapRights_t rights;
+    {
+        const uint64_t W = LX_PROT_WRITE;
+        const uint64_t X = LX_PROT_EXEC;
+        const uint64_t R = LX_PROT_READ;
+
+        if ((prot & W) && (prot & X)) {
+            /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
+             * with -EINVAL.  Sentinel logs this as an exploit indicator. */
+            printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting (file-backed)\n",
+                   st->fake_pid, (unsigned long)prot);
+            return -(int64_t)22;  /* -EINVAL */
+        }
+
+        if (prot & X) {
+            /* Execute-only request · we don't have pure XO on x86_64
+             * but seL4_CanRead is the closest (still readable, but at least
+             * not writable · same as OpenBSD's fallback on non-XO archs). */
+            rights = seL4_CanRead;
+        } else if (prot & W) {
+            /* Writable (with or without R · userland always implicitly R) */
+            rights = seL4_ReadWrite;
+        } else if (prot & R) {
+            /* Pure read-only */
+            rights = seL4_CanRead;
+        } else {
+            /* PROT_NONE · map but make unreadable.  seL4 forces at least
+             * CanRead; fault-on-access is the userland-visible effect via
+             * a guard-page handler.  Use seL4_CanRead and document. */
+            rights = seL4_CanRead;
+        }
     }
 
     /* TIER1-MMAP-RO · disabled · forcing seL4_CanRead on every Tier-1
@@ -276,9 +308,40 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         st->mmap_high_water = end + 4096;
     }
 
-    /* Rights from prot. */
-    seL4_CapRights_t rights = seL4_ReadWrite;
-    if (prot == LX_PROT_READ) rights = seL4_CanRead;
+    /* OBSD-ε XONLY / W⊕X enforcement.  Reject contradictory combos
+     * outright; downgrade EXEC-only to read-only (closest seL4 has
+     * to pure execute-only on x86_64).  Mirror of OpenBSD mprotect
+     * semantics adapted for capability-based MMU. */
+    seL4_CapRights_t rights;
+    const uint64_t W = LX_PROT_WRITE;
+    const uint64_t X = LX_PROT_EXEC;
+    const uint64_t R = LX_PROT_READ;
+
+    if ((prot & W) && (prot & X)) {
+        /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
+         * with -EINVAL.  Sentinel logs this as an exploit indicator. */
+        printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting\n",
+               st->fake_pid, (unsigned long)prot);
+        return -(int64_t)22;  /* -EINVAL */
+    }
+
+    if (prot & X) {
+        /* Execute-only request · we don't have pure XO on x86_64
+         * but seL4_CanRead is the closest (still readable, but at least
+         * not writable · same as OpenBSD's fallback on non-XO archs). */
+        rights = seL4_CanRead;
+    } else if (prot & W) {
+        /* Writable (with or without R · userland always implicitly R) */
+        rights = seL4_ReadWrite;
+    } else if (prot & R) {
+        /* Pure read-only */
+        rights = seL4_CanRead;
+    } else {
+        /* PROT_NONE · map but make unreadable.  seL4 forces at least
+         * CanRead; fault-on-access is the userland-visible effect via
+         * a guard-page handler.  Use seL4_CanRead and document. */
+        rights = seL4_CanRead;
+    }
 
     /* TIER1-MMAP-RO · disabled · forcing seL4_CanRead on every Tier-1
      * mmap broke the L6·ghost smoke (busybox couldn't allocate writable
