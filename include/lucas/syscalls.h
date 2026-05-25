@@ -132,7 +132,7 @@
 #define LX_SYS_epoll_wait     232  /* epoll_wait · asyncio event loop */
 #define LX_SYS_epoll_ctl      233  /* epoll_ctl · asyncio fd registration */
 #define LX_SYS_get_robust_list 274 /* get_robust_list · musl thread init */
-#define LX_SYS_getgroups      185  /* getgroups · minor, Python os module */
+#define LX_SYS_getgroups      115  /* getgroups · STUB-AUDIT BUG-1 · was 185 (wrong); Python emits rax=115 */
 #define LX_SYS_eventfd2       290  /* eventfd2 · asyncio self-pipe wakeup */
 #define LX_SYS_epoll_create1  291  /* epoll_create1 · asyncio event loop */
 #define LX_SYS_getcpu         309  /* getcpu · always cpu=0 node=0 */
@@ -141,6 +141,14 @@
 #define LX_SYS_gettid             186  /* gettid · musl thread bookkeeping · returns fake_pid */
 #define LX_SYS_sched_getaffinity  204  /* sched_getaffinity · os.cpu_count() · single-CPU mask */
 #define LX_SYS_readlinkat         267  /* readlinkat · /proc/self/exe probe · synthetic resolve */
+
+/* SYSCALL-FIVE · post-L9 stub-audit top 5 fixes (docs/lucas-stub-audit.md §"Recommended next /batch").
+ * Defense-in-depth for Python 3.12 boot · all are dispatch-level gaps today. */
+#define LX_SYS_mremap             25   /* mremap · musl realloc / pymalloc arena grow */
+#define LX_SYS_umask              95   /* umask · cpython posixmodule init r-m-w probe */
+#define LX_SYS_getrusage          98   /* getrusage · resource module + _PyImport_BootstrapImp */
+#define LX_SYS_setrlimit          160  /* setrlimit · Py_Main RLIMIT_STACK on some pyconfig.h builds */
+#define LX_SYS_clock_getres       229  /* clock_getres · import time during module init */
 
 /* U1 · MS-M1 · tar-metadata syscalls (stub-real · log + accept since sotFS
  * doesn't track perms/owners/timestamps). Linux x86_64 numbers from

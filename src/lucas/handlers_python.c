@@ -462,3 +462,149 @@ int64_t lucas_sys_getgroups(lucas_state_t *st,
     (void)_2; (void)_3; (void)_4; (void)_5;
     return 0;
 }
+
+/* SYSCALL-FIVE · post-L9 stub-audit top 5 (docs/lucas-stub-audit.md).
+ *
+ * Five small handlers bundled here as defense-in-depth for the next Python
+ * 3.12 boot pass.  Each one targets a dispatch-level gap that today routes
+ * to sys_enosys; pattern + reasoning is recorded in the audit doc. */
+
+/* mremap flag bits (Linux include/uapi/linux/mman.h). */
+#define LX_MREMAP_MAYMOVE   1
+#define LX_MREMAP_FIXED     2
+#define LX_MREMAP_DONTUNMAP 4
+
+/* Forward decls · in-tree handlers we reuse for mremap. */
+extern int64_t lucas_sys_mmap  (lucas_state_t *, uint64_t, uint64_t, uint64_t,
+                                  uint64_t, uint64_t, uint64_t);
+extern int64_t lucas_sys_munmap(lucas_state_t *, uint64_t, uint64_t, uint64_t,
+                                  uint64_t, uint64_t, uint64_t);
+
+/* mremap(old_addr, old_size, new_size, flags, new_addr) · always-move impl.
+ *
+ * Strategy (matches docs/lucas-stub-audit.md §1 sketch):
+ *   1. Require MREMAP_MAYMOVE; reject MREMAP_FIXED / MREMAP_DONTUNMAP for now
+ *      (no in-place resize · we always relocate to a fresh region).
+ *   2. Allocate new region via lucas_sys_mmap(NULL, new_size, anon|priv).
+ *   3. Copy min(old_size, new_size) bytes through host bounce buffer using
+ *      lucas_copy_from_client + lucas_copy_to_client (4 KiB chunks).
+ *   4. munmap the old region.
+ *   5. Return the new vaddr.
+ */
+int64_t lucas_sys_mremap(lucas_state_t *st,
+                          uint64_t old_addr, uint64_t old_size,
+                          uint64_t new_size, uint64_t flags,
+                          uint64_t new_addr, uint64_t _5)
+{
+    (void)new_addr; (void)_5;
+    if (!(flags & LX_MREMAP_MAYMOVE)) {
+        printf("[mremap] flags=0x%lx missing MAYMOVE · -EINVAL\n",
+               (unsigned long)flags);
+        return -(int64_t)LX_EINVAL;
+    }
+    if (flags & (LX_MREMAP_FIXED | LX_MREMAP_DONTUNMAP)) {
+        printf("[mremap] flags=0x%lx FIXED/DONTUNMAP unsupported · -EINVAL\n",
+               (unsigned long)flags);
+        return -(int64_t)LX_EINVAL;
+    }
+    if (old_size == 0 || new_size == 0) return -(int64_t)LX_EINVAL;
+
+    /* Allocate fresh anonymous-private region. */
+    int64_t new_vaddr = lucas_sys_mmap(st, 0, new_size,
+                                        LX_PROT_READ | LX_PROT_WRITE,
+                                        LX_MAP_ANONYMOUS | LX_MAP_PRIVATE,
+                                        (uint64_t)-1, 0);
+    if (new_vaddr < 0) {
+        printf("[mremap] mmap(new_size=%lu) failed · %ld\n",
+               (unsigned long)new_size, (long)new_vaddr);
+        return new_vaddr;
+    }
+
+    /* Copy min(old, new) bytes through a small host bounce buffer. */
+    uint64_t copy_bytes = (old_size < new_size) ? old_size : new_size;
+    uint8_t  bounce[4096];
+    uint64_t off = 0;
+    while (off < copy_bytes) {
+        size_t chunk = (copy_bytes - off > sizeof(bounce))
+                        ? sizeof(bounce) : (size_t)(copy_bytes - off);
+        if (lucas_copy_from_client(st, (uintptr_t)old_addr + off,
+                                     bounce, chunk) != 0) {
+            printf("[mremap] copy_from(0x%lx+%lu) failed · -EFAULT\n",
+                   (unsigned long)old_addr, (unsigned long)off);
+            return -(int64_t)LX_EFAULT;
+        }
+        if (lucas_copy_to_client(st, (uintptr_t)new_vaddr + off,
+                                   bounce, chunk) != 0) {
+            printf("[mremap] copy_to(0x%lx+%lu) failed · -EFAULT\n",
+                   (unsigned long)new_vaddr, (unsigned long)off);
+            return -(int64_t)LX_EFAULT;
+        }
+        off += chunk;
+    }
+
+    /* Free the old region (best-effort · lucas_sys_munmap is a no-op stub today). */
+    (void)lucas_sys_munmap(st, old_addr, old_size, 0, 0, 0, 0);
+
+    printf("[mremap] old=0x%lx (%lu) → new=0x%lx (%lu) copied=%lu\n",
+           (unsigned long)old_addr, (unsigned long)old_size,
+           (unsigned long)new_vaddr, (unsigned long)new_size,
+           (unsigned long)copy_bytes);
+    return new_vaddr;
+}
+
+/* clock_getres(clk_id, res) · any clock → {tv_sec=0, tv_nsec=1}, return 0. */
+int64_t lucas_sys_clock_getres(lucas_state_t *st,
+                                uint64_t clk_id, uint64_t res_vaddr,
+                                uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)clk_id; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (!res_vaddr) return 0;
+    struct { int64_t tv_sec; int64_t tv_nsec; } ts = { 0, 1 };
+    if (lucas_copy_to_client(st, (uintptr_t)res_vaddr, &ts, sizeof(ts)) != 0)
+        return -(int64_t)LX_EFAULT;
+    return 0;
+}
+
+/* umask(mask) · stash + return prior value.  sotFS has no on-disk perms so
+ * the value is cosmetic, but cpython's posixmodule.c does a r-m-w probe at
+ * init (umask(022) → umask(orig)) that needs the previous value preserved. */
+int64_t lucas_sys_umask(lucas_state_t *st,
+                         uint64_t mask,
+                         uint64_t _1, uint64_t _2, uint64_t _3,
+                         uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    static unsigned int saved_umask = 022;
+    unsigned int prev = saved_umask;
+    saved_umask = (unsigned int)mask & 0777u;
+    return (int64_t)prev;
+}
+
+/* setrlimit(resource, rlim) · log + accept (mirror of prlimit64 setter side).
+ * sotOs has no real resource accounting today; Python's setrlimit(RLIMIT_STACK)
+ * on some pyconfig builds just needs success. */
+int64_t lucas_sys_setrlimit(lucas_state_t *st,
+                             uint64_t resource, uint64_t rlim_vaddr,
+                             uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)rlim_vaddr; (void)_2; (void)_3; (void)_4; (void)_5;
+    printf("[setrlimit] resource=%lu · 0 (accept)\n", (unsigned long)resource);
+    return 0;
+}
+
+/* getrusage(who, usage) · zero-fill a 144-byte rusage struct.  Python doesn't
+ * actually read the values on the success path (_PyImport_BootstrapImp and
+ * the resource module both treat 0 as "no usage yet"). */
+int64_t lucas_sys_getrusage(lucas_state_t *st,
+                             uint64_t who, uint64_t usage_vaddr,
+                             uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)who; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (!usage_vaddr) return -(int64_t)LX_EFAULT;
+    uint8_t zero[144];
+    for (size_t i = 0; i < sizeof(zero); ++i) zero[i] = 0;
+    if (lucas_copy_to_client(st, (uintptr_t)usage_vaddr,
+                              zero, sizeof(zero)) != 0)
+        return -(int64_t)LX_EFAULT;
+    return 0;
+}
