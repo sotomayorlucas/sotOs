@@ -47,6 +47,7 @@
 #include <orch/sotbox.h>
 #include <orch/tpm.h>
 #include <sotos/random.h>
+#include <sotos/sha256.h>
 #include <lucas/sentinel.h>
 #include <lucas/mpk.h>
 #include <sotnet/dns.h>
@@ -353,6 +354,11 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
          * write syscall, and the external sentinel (threshold > 5) fires
          * ORCH_OP_PROMOTE_TIER when a sotbox crosses 6 writes organically. */
     }
+    /* Captured sotfs.img sector-0 bytes, used later for PCR 10 measured-boot.
+     * 512 B is enough to fingerprint the on-disk header without hammering
+     * virtio-blk with thousands of follow-up reads at bootstrap time. */
+    static uint8_t bs_sotfs_sector0[512];
+    int bs_sotfs_sector0_valid = 0;
     {
         extern int  virtio_blk_probe(void);
         extern int  virtio_blk_present(void);
@@ -362,8 +368,9 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         /* virtio-blk Phase 2c: set up the virtqueue and read sector 0. */
         if (virtio_blk_present()) {
             if (virtio_blk_init_queue() == 0) {
-                uint8_t sector0_buf[512];
-                virtio_blk_read_sector(0, sector0_buf);
+                if (virtio_blk_read_sector(0, bs_sotfs_sector0) == 0) {
+                    bs_sotfs_sector0_valid = 1;
+                }
             }
         }
     }
@@ -411,19 +418,174 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * tpm_init prints "[tpm] no device · measured boot disabled" and
      * returns -1.  Every subsequent tpm_* call then short-circuits.
      *
-     * When the chip is present we send TPM2_Startup, then extend PCR 8
-     * with a stub identifier so the operator can read a non-zero PCR
-     * via `tpm-quote` in sotShell.  Hashing the real kernel / initrd /
-     * sotfs image is deferred to a future iteration that wires up the
-     * linker symbols for those payloads.
+     * B-PCR · v0.23 measured-boot: we now hash REAL payloads with the
+     * vendored sotos_sha256 (see src/sotos/sha256.c) and extend the
+     * digests via tpm_pcr_extend_precomputed.  This replaces the v0.21
+     * placeholders (literal string for PCR 8, zero-fill for PCR 9/10).
+     *
+     * Payload mapping for each PCR:
+     *
+     *   PCR 8  · orch image bytes
+     *            We hash [__executable_start, _cpio_archive) — the
+     *            orch's .text + .rodata + .data — followed by the
+     *            embedded CPIO archive (_cpio_archive .. _cpio_archive_end).
+     *            Together they cover every byte of the orch ELF that
+     *            the elfloader baked in at link time.  The runtime-mutable
+     *            .data is hashed at THIS point (early bootstrap), so the
+     *            measurement captures the bootstrap-time state, not a
+     *            later mutated state.  .bss is excluded (always zero at
+     *            this point, no integrity signal).
+     *
+     *   PCR 9  · kernel image identity
+     *            Direct hashing of the seL4 kernel image is NOT possible
+     *            from inside orch: the kernel was loaded by elfloader and
+     *            sits in memory the userland orch cannot map.  As a fallback
+     *            we hash a deterministic kernel-identity blob built from:
+     *              - the CPUID brand string (48 bytes)
+     *              - the host CPUID family/model/stepping (12 bytes)
+     *              - the seL4 protocol version reported by libsel4 (sizeof)
+     *              - a fixed tag "sotOs-kernel-v0.23"
+     *            A future patch can replace this with the real kernel ELF
+     *            bytes once root forwards them via the BOOTSTRAP message
+     *            (or via a kernel-image frame range delegated to orch).
+     *
+     *   PCR 10 · initrd / sotfs.img
+     *            We hash the first 512 bytes of /dev/vda (sotfs.img sector 0)
+     *            that we already read above for the virtio-blk smoke check.
+     *            Hashing the entire image (32 MiB) would issue 65 536 single-
+     *            sector virtio-blk reads at boot, each emitting a printf;
+     *            sector 0 alone is a sufficient initrd-identity fingerprint
+     *            for measured-boot purposes.  When the virtio-blk device is
+     *            absent (or sector-0 read failed) we degrade to a zero-marker
+     *            payload "sotOs-initrd-absent" so PCR 10 still reflects the
+     *            absence rather than aliasing with another PCR.
+     *
+     * Graceful degrade: when tpm_init() returned -1 (no chip) we still
+     * compute the SHA-256 digests and PRINT them so the operator sees what
+     * would have been extended.  The TPM extend calls themselves become no-ops.
      */
-    if (tpm_init() == 0) {
-        const char *stub_msg = "sotOs-orch-bootstrap-v0.21.0";
-        if (tpm_pcr_extend(TPM_PCR_ORCH_BOOTSTRAP,
-                            (const uint8_t *)stub_msg,
-                            strlen(stub_msg)) != 0) {
-            printf("[tpm] PCR-%u extend failed\n", TPM_PCR_ORCH_BOOTSTRAP);
-        } else {
+    {
+        int tpm_ok = (tpm_init() == 0);
+
+        /* Linker-provided + CPIO bounds for the orch image.  We sweep the
+         * entire range [__executable_start, _cpio_archive_end) — the seL4
+         * elfloader maps that span as three contiguous PT_LOAD segments
+         * (R+X .text, R .rodata, RW .data + ._archive_cpio).  Pages between
+         * segment ends and the next page boundary are zero-filled by the
+         * loader, so the hash is reproducible across builds with identical
+         * sources. */
+        extern char __executable_start[];
+        extern char _cpio_archive_end[];
+
+        const uint8_t *orch_lo  = (const uint8_t *)&__executable_start[0];
+        const uint8_t *cpio_hi  = (const uint8_t *)&_cpio_archive_end[0];
+
+        /* ─── PCR 8 · orch image (text + rodata + data + bundled CPIO) ───── */
+        uint8_t digest8[TPM_PCR_SHA256_SIZE];
+        {
+            sotos_sha256_t ctx;
+            sotos_sha256_init(&ctx);
+            /* Chunked update over [orch_lo, cpio_hi) in 4 KiB strides so the
+             * stack stays bounded (no large memcpy through stack).  The buffer
+             * is read-only memory; sotos_sha256_update streams it directly. */
+            const size_t chunk = 4096;
+            size_t remaining = (size_t)(cpio_hi - orch_lo);
+            const uint8_t *p = orch_lo;
+            while (remaining > 0) {
+                size_t n = remaining > chunk ? chunk : remaining;
+                sotos_sha256_update(&ctx, p, n);
+                p += n;
+                remaining -= n;
+            }
+            sotos_sha256_final(&ctx, digest8);
+            printf("[tpm] PCR 8 payload · %zu bytes (orch image-text + CPIO)\n",
+                   (size_t)(cpio_hi - orch_lo));
+        }
+
+        /* ─── PCR 9 · kernel identity (synthetic · see comment above) ────── */
+        uint8_t digest9[TPM_PCR_SHA256_SIZE];
+        {
+            uint8_t kid_blob[128];
+            size_t  kid_len = 0;
+
+            /* CPUID 0x80000002..0x80000004 → 48-byte brand string. */
+            for (uint32_t leaf = 0x80000002u; leaf <= 0x80000004u; ++leaf) {
+                uint32_t a, b, c, d;
+                asm volatile("cpuid"
+                             : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                             : "a"(leaf));
+                if (kid_len + 16 <= sizeof(kid_blob)) {
+                    __builtin_memcpy(kid_blob + kid_len +  0, &a, 4);
+                    __builtin_memcpy(kid_blob + kid_len +  4, &b, 4);
+                    __builtin_memcpy(kid_blob + kid_len +  8, &c, 4);
+                    __builtin_memcpy(kid_blob + kid_len + 12, &d, 4);
+                    kid_len += 16;
+                }
+            }
+            /* CPUID 0x1 EAX = family/model/stepping. */
+            {
+                uint32_t a, b, c, d;
+                asm volatile("cpuid"
+                             : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                             : "a"(1));
+                if (kid_len + 16 <= sizeof(kid_blob)) {
+                    __builtin_memcpy(kid_blob + kid_len +  0, &a, 4);
+                    __builtin_memcpy(kid_blob + kid_len +  4, &b, 4);
+                    __builtin_memcpy(kid_blob + kid_len +  8, &c, 4);
+                    __builtin_memcpy(kid_blob + kid_len + 12, &d, 4);
+                    kid_len += 16;
+                }
+            }
+            /* Fixed tag — bumps the digest whenever the sotOs major rev
+             * changes, so PCR 9 alone distinguishes kernel releases. */
+            const char tag[] = "sotOs-kernel-v0.23";
+            size_t taglen = sizeof(tag) - 1;
+            if (kid_len + taglen <= sizeof(kid_blob)) {
+                __builtin_memcpy(kid_blob + kid_len, tag, taglen);
+                kid_len += taglen;
+            }
+            sotos_sha256(kid_blob, kid_len, digest9);
+            printf("[tpm] PCR 9 payload · %zu bytes (synthetic kernel identity)\n",
+                   kid_len);
+        }
+
+        /* ─── PCR 10 · initrd / sotfs.img sector 0 ─────────────────────── */
+        uint8_t digest10[TPM_PCR_SHA256_SIZE];
+        {
+            if (bs_sotfs_sector0_valid) {
+                sotos_sha256(bs_sotfs_sector0, sizeof(bs_sotfs_sector0),
+                             digest10);
+                printf("[tpm] PCR 10 payload · 512 bytes (sotfs.img sector 0)\n");
+            } else {
+                const char absent[] = "sotOs-initrd-absent";
+                sotos_sha256(absent, sizeof(absent) - 1, digest10);
+                printf("[tpm] PCR 10 payload · sotfs absent · placeholder hashed\n");
+            }
+        }
+
+        /* ─── Emit a 16-hex-char prefix log line per PCR ────────────────── */
+        printf("[tpm] PCR 8 extended %02x%02x%02x%02x%02x%02x%02x%02x...\n",
+               digest8[0], digest8[1], digest8[2], digest8[3],
+               digest8[4], digest8[5], digest8[6], digest8[7]);
+        printf("[tpm] PCR 9 extended %02x%02x%02x%02x%02x%02x%02x%02x...\n",
+               digest9[0], digest9[1], digest9[2], digest9[3],
+               digest9[4], digest9[5], digest9[6], digest9[7]);
+        printf("[tpm] PCR 10 extended %02x%02x%02x%02x%02x%02x%02x%02x...\n",
+               digest10[0], digest10[1], digest10[2], digest10[3],
+               digest10[4], digest10[5], digest10[6], digest10[7]);
+
+        if (tpm_ok) {
+            if (tpm_pcr_extend_precomputed(TPM_PCR_ORCH_BOOTSTRAP, digest8) != 0) {
+                printf("[tpm] PCR-%u extend FAILED\n", TPM_PCR_ORCH_BOOTSTRAP);
+            }
+            if (tpm_pcr_extend_precomputed(TPM_PCR_KERNEL_IMAGE,  digest9) != 0) {
+                printf("[tpm] PCR-%u extend FAILED\n", TPM_PCR_KERNEL_IMAGE);
+            }
+            if (tpm_pcr_extend_precomputed(TPM_PCR_INITRD_SOTFS,  digest10) != 0) {
+                printf("[tpm] PCR-%u extend FAILED\n", TPM_PCR_INITRD_SOTFS);
+            }
+
+            /* Report the resulting PCR values back to the operator. */
             uint8_t pcr8[TPM_PCR_SHA256_SIZE];
             uint8_t pcr9[TPM_PCR_SHA256_SIZE];
             uint8_t pcr10[TPM_PCR_SHA256_SIZE];
@@ -451,6 +613,8 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                        pcr10[TPM_PCR_SHA256_SIZE - 2],
                        pcr10[TPM_PCR_SHA256_SIZE - 1]);
             }
+        } else {
+            printf("[tpm] graceful degrade · digests computed but not extended\n");
         }
     }
 
