@@ -225,15 +225,32 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
 
         if (read_rc == 0 && post_byte == 0xc3) {
             /* syscall;ret pattern · pop the return addr from user stack
-             * and jump there directly, bypassing the broken user `ret`. */
+             * and jump there directly, bypassing the broken user `ret`.
+             *
+             * L10-RET-GUARDS · plausibility-check the popped value before
+             * installing as RIP.  Without this, a `syscall;ret` at the
+             * top-level (no preceding `call`) leaves argc / fd / loop
+             * counter on [rsp]; we would otherwise install that small
+             * integer as RIP and the CPU faults at faultIP=<small int>.
+             * Diagnosed in docs/sysret-align-audit.md and observed in
+             * Python's init (VMFault faultIP=0x4 at v0.11.4 / PR #82).
+             * Userspace text starts above 1 MiB (typical ELF base is
+             * 0x400000); x86_64 canonical user vspace ceiling is
+             * 0x7fff_ffff_ffff. */
             uint64_t popped_rip = 0;
             if (lucas_copy_from_client(st, (uintptr_t)regs.rsp,
-                                        &popped_rip, sizeof(popped_rip)) == 0) {
+                                        &popped_rip, sizeof(popped_rip)) == 0
+                && popped_rip >= 0x100000UL
+                && popped_rip <  0x800000000000UL) {
                 regs.rip  = popped_rip;
                 regs.rsp += 8;
             } else {
-                /* Couldn't read the return slot · fall back to +2 so the
-                 * fault loop stays healthy. */
+                /* Couldn't read the return slot, OR popped value is
+                 * implausible · fall back to +2 so the fault loop stays
+                 * healthy and the user-mode `ret` instruction at rip+2
+                 * runs normally (where it will either succeed against a
+                 * real return frame, or fault visibly with the actual
+                 * culprit address). */
                 regs.rip += 2;
             }
         } else if (sysno == 56 /* SYS_clone */) {
