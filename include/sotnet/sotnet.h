@@ -97,12 +97,16 @@ int sotnet_poll(void);
  *   src_port_be: source UDP port, network byte order.
  *   data       : payload (copied verbatim into UDP data area).
  *   data_len   : payload length; capped to 1400 bytes internally.
+ *   pid        : originating sotbox fake_pid (0 = kernel/bootstrap).  Plumbed
+ *                through to the sentinel NET_PRECOMMIT hook so per-pid rules
+ *                (cumulative byte budget, Tier-2 auto-promote) can attribute.
  *
  * Returns 0 on success, negative on error (forwarded from virtio_net_tx).
  * Emits: [sotnet-β] UDP send · <ip>:<port> len=<n>
  */
 int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
-                    uint16_t src_port_be, const void *data, size_t data_len);
+                    uint16_t src_port_be, const void *data, size_t data_len,
+                    uint32_t pid);
 
 /* -------------------------------------------------------------------------
  * Flow tracker · sotNet-ζ

@@ -74,7 +74,7 @@ int main(int argc, char *argv[]) {
                 pid_bytes_out[pid] += len;
             }
 
-            int decision = 0;  /* 0 = COMMIT (default), 1 = ABORT */
+            int decision = 0;  /* 0 = COMMIT (default), 1 = ABORT, 2 = PHANTOM */
             const char *reason = "allow";
 
             /* Rule A · Local destination · 10.0.0.0/8 → always COMMIT (QEMU subnet). */
@@ -95,9 +95,40 @@ int main(int argc, char *argv[]) {
             }
             /* Otherwise default COMMIT (small non-local sends OK for now). */
 
+            /* Rule D · sustained exfil · PHANTOM redirect + auto Tier-2.
+             * Higher threshold than Rule C so we only flip to deception when
+             * the malware is clearly persistent.  Fires once per pid · guarded
+             * by promoted[]. */
+            if (pid >= 1 && pid < 16 &&
+                first_octet != 10 &&
+                pid_bytes_out[pid] > 16384 &&
+                !promoted[pid] &&
+                orch_ep != 0) {
+                promoted[pid] = true;
+                decision = 2;  /* PHANTOM */
+                reason   = "sustained-exfil-phantom";
+
+                /* Fire PROMOTE_TIER concurrently with the reply.  Note:
+                 * seL4_Call here is synchronous · the orch handles
+                 * ORCH_OP_PROMOTE_TIER and replies, then we proceed to
+                 * reply to sotnet below. */
+                seL4_SetMR(0, (seL4_Word)pid);
+                seL4_SetMR(1, (seL4_Word)2);  /* Tier-2 */
+                seL4_Call(orch_ep,
+                          seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                printf("[tier2-auto] pid=%u escalated via NET_PRECOMMIT (cumulative %u B)\n",
+                       (unsigned int)pid, (unsigned int)pid_bytes_out[pid]);
+
+                /* Re-set MR(0) for the sotnet reply (the seL4_Call above
+                 * may have left MRs in an unknown state). */
+                seL4_SetMR(0, (seL4_Word)decision);
+            }
+
             printf("[sentinel-ext] net pre-commit · pid=%d dst=0x%x len=%u · decision=%s (%s · cum=%u)\n",
                    pid, dst_ip_be, len,
-                   decision == 0 ? "COMMIT" : "ABORT", reason,
+                   decision == 0 ? "COMMIT"
+                                 : (decision == 2 ? "PHANTOM" : "ABORT"),
+                   reason,
                    (pid >= 0 && pid < 16) ? pid_bytes_out[pid] : 0);
             /* Reply with decision in MR(0). */
             seL4_SetMR(0, (seL4_Word)decision);

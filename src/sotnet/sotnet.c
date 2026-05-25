@@ -252,7 +252,8 @@ uint32_t sotnet_get_our_ip(void)
  * Returns the return value of virtio_net_tx (0 = success).
  * -------------------------------------------------------------------------*/
 int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
-                    uint16_t src_port_be, const void *data, size_t data_len)
+                    uint16_t src_port_be, const void *data, size_t data_len,
+                    uint32_t pid)
 {
     /* sotNet-δ · STS Phase 1 · wrap the send in an STO transaction. */
     sto_local_tx_t tx = sto_local_begin("sotnet:send_udp", "");
@@ -309,12 +310,11 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
 
     /* sotNet-δ Phase 2 · sentinel pre-commit hook.
      * Ask sentinel-ext whether this packet may go to wire.
-     * Default reply is COMMIT (0); sentinel can reply ABORT (1) to
-     * discard bytes — wire sees nothing. */
+     * Decisions: 0 = COMMIT (default), 1 = ABORT, 2 = PHANTOM (redirect). */
     seL4_CPtr sentinel_ep = orch_get_sentinel_ep();
-    int abort_flag = 0;
+    int decision = 0;
     if (sentinel_ep != 0) {
-        seL4_SetMR(0, 0 /* pid · TODO: carry real sotbox pid */);
+        seL4_SetMR(0, (seL4_Word)pid);
         seL4_SetMR(1, SENTINEL_EV_NET_PRECOMMIT);
         seL4_SetMR(2, (seL4_Word)dst_ip_be);
         seL4_SetMR(3, (seL4_Word)pkt_len);
@@ -322,11 +322,27 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
             seL4_Call(sentinel_ep,
                       seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
         if (seL4_MessageInfo_get_length(reply_info) > 0) {
-            abort_flag = (int)seL4_GetMR(0);
+            decision = (int)seL4_GetMR(0);
         }
     }
 
-    if (abort_flag) {
+    if (decision == 2) {
+        /* PHANTOM · sentinel asked us to deflect this packet into the
+         * phantom server (deception path) instead of dropping it.  The
+         * sentinel concurrently fires PROMOTE_TIER for this pid · we
+         * just have to redirect the bytes.  Counted as a "would-be
+         * abort that became phantom" for the existing sto_aborts gauge. */
+        extern void phantom_record_redirect(uint32_t pid,
+                                             uint32_t dst_ip_be,
+                                             uint16_t dst_port_be,
+                                             uint32_t len);
+        phantom_record_redirect(pid, dst_ip_be, dst_port_be, (uint32_t)pkt_len);
+        printf("[net-phantom] tx=%u PHANTOM · pre-commit redirected pkt_len=%zu\n",
+               tx, pkt_len);
+        sto_local_abort(tx);
+        g_sotnet_sto_aborts++;
+        return 0;  /* synthetic success · caller treats bytes as delivered */
+    } else if (decision != 0) {
         printf("[sotnet-δ] tx=%u ABORT · pre-commit hook rejected pkt_len=%zu · wire saw nothing\n",
                tx, pkt_len);
         g_sotnet_sto_aborts++;
