@@ -44,6 +44,24 @@ const vfs_mount_t *vfs_resolve(struct lucas_state *st,
             best_len = plen;
         }
     }
+    /* V-HONEY-ALIAS · the agent_deception.py demo opens "/honey-*" without
+     * the "/tmp/" prefix.  Longest-prefix match routes those to the root
+     * mount (vfs_static_ops), which returns ENOENT.  Redirect "/honey-*"
+     * paths to the sotFS mount (where honey files are planted at boot)
+     * by handing the sotFS mount the path as its own suffix.  sotFS's
+     * sotfs_resolve_path() accepts leading-slash paths relative to its
+     * root, so "/honey-aws-creds" resolves directly without rewriting. */
+    if (best && best_len == 1 && best->prefix[0] == '/' &&
+        strncmp(path, "/honey-", 7) == 0) {
+        for (size_t i = 0; i < LUCAS_MAX_MOUNTS; ++i) {
+            const vfs_mount_t *m = &st->mount_table[i];
+            if (m->prefix != NULL && strcmp(m->prefix, "/tmp") == 0) {
+                *out_suffix = path;
+                return m;
+            }
+        }
+        /* sotFS mount missing · fall through to root mount (will ENOENT). */
+    }
     if (best) {
         if (best_len == 1 && best->prefix[0] == '/') {
             /* For root mount, the suffix is the full path. */
