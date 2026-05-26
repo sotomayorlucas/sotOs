@@ -154,6 +154,7 @@
 #define LX_SYS_getrusage          98   /* getrusage · resource module + _PyImport_BootstrapImp */
 #define LX_SYS_setrlimit          160  /* setrlimit · Py_Main RLIMIT_STACK on some pyconfig.h builds */
 #define LX_SYS_clock_getres       229  /* clock_getres · import time during module init */
+#define LX_SYS_clock_nanosleep    230  /* clock_nanosleep · Python time.sleep() on modern libc */
 
 /* U1 · MS-M1 · tar-metadata syscalls (stub-real · log + accept since sotFS
  * doesn't track perms/owners/timestamps). Linux x86_64 numbers from

@@ -213,8 +213,12 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out) {
     proc_handle_t *h = handle;
     if (!h) return -9;
     memset(out, 0, sizeof(*out));
-    if (h->kind == 1) {
+    /* kind 1=cmdline (REG), 3=directory (DIR), 4=maps (REG).  Python's
+     * open() in text mode rejects directories (errno EISDIR) when fstat
+     * reports S_IFDIR · classify kind 4 (synthetic /self/maps) as REG. */
+    if (h->kind == 1 || h->kind == 4) {
         out->st_mode = LX_S_IFREG | 0444;
+        out->st_size = (h->buf_len > 0) ? (int64_t)h->buf_len : 0;
     } else {
         out->st_mode = LX_S_IFDIR | 0555;
     }

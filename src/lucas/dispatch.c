@@ -297,6 +297,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_fchdir:       return lucas_sys_fchdir;
         case LX_SYS_getcwd:       return lucas_sys_getcwd;
         case LX_SYS_nanosleep:    return lucas_sys_nanosleep;
+        case LX_SYS_clock_nanosleep: return lucas_sys_nanosleep;  /* clockid arg ignored · same monotonic semantics */
         case LX_SYS_set_robust_list: return lucas_sys_set_robust_list;
         case LX_SYS_getrandom:    return lucas_sys_getrandom;
         case LX_SYS_rseq:         return lucas_sys_rseq;
