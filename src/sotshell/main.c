@@ -1808,13 +1808,13 @@ int main(int argc, char *argv[]) {
      * If any byte arrives within the window, drop into interactive mode.
      * Otherwise exit cleanly (smoke compatibility).
      *
-     * Window sized at ~60 s · long enough to survive root task L4-L11
-     * demos that run after sotShell's scripted phase (sotFS-α/ε, L6 ghost,
-     * L7 honey, L11-γ Python boot, etc., ~30 s total) AND give the
-     * operator a few seconds at the prompt before timeout. */
-    printf("[sotshell] scripted demo complete · polling for interactive input (60s window)...\n");
+     * Window sized at ~5 s · the operator should be ready to type when
+     * they see this prompt.  Smoke (no TTY · stdin closed) hits the
+     * timeout in 5 s, keeping the 90 s smoke budget intact for the
+     * L4-L11 demo chain that follows the sotShell scripted phase. */
+    printf("[sotshell] scripted demo complete · polling for interactive input (5s window)...\n");
     int got_input = 0;
-    for (int i = 0; i < 60000000; ++i) {   /* ~60 s of seL4_Yield iterations */
+    for (int i = 0; i < 5000000; ++i) {   /* ~5 s of seL4_Yield iterations */
         int c = serial_getchar();
         if (c > 0) {
             got_input = 1;

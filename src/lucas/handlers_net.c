@@ -50,6 +50,40 @@ static inline uint16_t lucas_default_local_port_be(void) {
     return net_htons(80);
 }
 
+/* N-PHANTOM-SYNTH · static synthetic HTTP 200 reply returned by recv()
+ * on phantom-redirected sockets.  The malware (Stage 4 of the demo) does
+ *   c2.connect((c2_ip, 443)); c2.sendall(...); c2.recv(1024)
+ * and sees a coherent ACK · close-the-loop without touching the wire.
+ * Defined once · bounded · no malloc. */
+static const char PHANTOM_HTTP_REPLY[] =
+    "HTTP/1.1 200 OK\r\n"
+    "Server: nginx/1.18.0\r\n"
+    "Content-Length: 26\r\n"
+    "\r\n"
+    "ACK ID=7d9a · NEXT-STAGE=ok\r\n";
+
+/* N-PHANTOM-SYNTH · is_phantom_redirected(st, fd).
+ *
+ * Predicate: should the given socket fd be served by the phantom server
+ * instead of the real sotnet TCP path?  Used by sendto/recvfrom to fork
+ * between synthesized-reply path and real-net path.
+ *
+ * Heuristic (self-contained, no cross-unit dep on N-CONNECT's
+ * per-fd phantom_redirected flag): a Tier-2 (Mirror Phantom) sotbox has
+ * `st->functor->is_shadow == true`.  Any of its socket fds are treated
+ * as phantom-redirected · the existing sendto code at line 335 already
+ * relies on the same predicate, so we mirror it here for recvfrom.
+ *
+ * When N-CONNECT merges and adds a per-fd flag, this helper can be
+ * refined to honour both signals · the merge is intended to be
+ * additive (logical OR). */
+static inline bool is_phantom_redirected(lucas_state_t *st, uint64_t fd) {
+    if (!st || !st->functor) return false;
+    if (fd >= LUCAS_MAX_FDS) return false;
+    if (st->fds[fd].kind != LUCAS_FD_SOCKET) return false;
+    return st->functor->is_shadow;
+}
+
 /* Forward-declare the copy helper defined in handlers_fs.c. */
 int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
                           const void *src_buf, size_t size);
@@ -333,14 +367,37 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
     }
 
     if (st->functor && st->functor->is_shadow) {
-        /* Mirror Phantom · sotNet-γ Phase 2 scaffold.  Bytes would be
-         * diverted to sotOs-net-phantom · Phase 3 implements that. */
+        /* Mirror Phantom · sotNet-γ Phase 2/3 · N-PHANTOM-SYNTH.  Bytes
+         * are diverted to the phantom server (sotOs-net-phantom).  We
+         * log via phantom_record_redirect() · which forwards to the
+         * phantom server via the existing seL4_NBSend path · and return
+         * synthetic full-byte-count success without touching the wire.
+         *
+         * dest_vaddr may be 0 when the caller used send()/sendall()/
+         * write() on a connected TCP socket (Python's socket.sendall path
+         * after socket.connect).  In that case we skip the sockaddr_in
+         * read and report 0/0 as the redirect destination · the connect
+         * peer (set by N-CONNECT) is what really matters and is logged
+         * elsewhere by phantom-srv. */
         extern void phantom_record_redirect(uint32_t, uint32_t, uint16_t, uint32_t);
-        /* Quick read of dst sockaddr_in for the log · best-effort. */
-        struct sockaddr_in_min { uint16_t family, port_be; uint32_t addr_be; } __attribute__((packed)) sa;
-        memset(&sa, 0, sizeof(sa));
-        lucas_copy_from_client(st, dest_vaddr, &sa, sizeof(sa));
-        phantom_record_redirect(st->fake_pid, sa.addr_be, sa.port_be, (uint32_t)len);
+        uint32_t dst_ip_be = 0;
+        uint16_t dst_port_be = 0;
+        if (dest_vaddr != 0) {
+            struct sockaddr_in_min {
+                uint16_t family, port_be;
+                uint32_t addr_be;
+            } __attribute__((packed)) sa;
+            memset(&sa, 0, sizeof(sa));
+            if (lucas_copy_from_client(st, (uintptr_t)dest_vaddr,
+                                       &sa, sizeof(sa)) == 0) {
+                dst_ip_be   = sa.addr_be;
+                dst_port_be = sa.port_be;
+            }
+        }
+        phantom_record_redirect((uint32_t)st->fake_pid,
+                                dst_ip_be, dst_port_be, (uint32_t)len);
+        printf("[phantom-srv] pid=%d sendto fd=%lu len=%lu (synthetic ack · no wire egress)\n",
+               st->fake_pid, (unsigned long)fd, (unsigned long)len);
         return (int64_t)len;
     }
 
@@ -528,6 +585,65 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     /* MSG_DONTWAIT = 0x40 on Linux x86_64. */
     const uint64_t MSG_DONTWAIT = 0x40;
     int nonblock = (flags & MSG_DONTWAIT) ? 1 : 0;
+
+    /* N-PHANTOM-SYNTH · phantom-redirected fd · synthesize an HTTP 200 OK
+     * reply on the FIRST recv, then return 0 (EOF) on subsequent calls so
+     * Python's recv-loop terminates cleanly.  Bypasses the recvfrom_deliver
+     * queue and the BG2 park path entirely · the synthesized reply lives
+     * in a static const ROM string with no IPC round-trip required.
+     *
+     * Bounded by buf_size (caller's buffer capacity).  Source address is
+     * not filled when caller passes addr_vaddr=0 (Python's `recv` always
+     * does); if non-zero we synthesize a plausible peer sockaddr_in
+     * (the connect-time peer · zeroed for now since N-CONNECT owns the
+     * fd↔peer mapping). */
+    if (is_phantom_redirected(st, fd)) {
+        if (st->fds[fd].phantom_recv_consumed) {
+            /* Subsequent recv → 0 (EOF).  Lets `c2.recv(1024)` loops
+             * terminate after the single ACK without spinning. */
+            printf("[phantom-srv] pid=%d recv fd=%lu · EOF (already consumed)\n",
+                   st->fake_pid, (unsigned long)fd);
+            return 0;
+        }
+        /* recv(fd, NULL, 0) / recv with 0-size buffer · POSIX says return 0
+         * without affecting the receive queue.  Don't consume the one-shot
+         * reply in that case. */
+        if (buf_size == 0) {
+            return 0;
+        }
+        size_t reply_len = sizeof(PHANTOM_HTTP_REPLY) - 1;  /* strip NUL */
+        size_t out_len   = (buf_size < reply_len) ? (size_t)buf_size : reply_len;
+        if (out_len && buf_vaddr) {
+            if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr,
+                                     PHANTOM_HTTP_REPLY, out_len) != 0)
+                return -(int64_t)LX_EFAULT;
+        }
+        /* Fill peer sockaddr_in (0.0.0.0:0 placeholder) if caller asked. */
+        if (addr_vaddr && addrlen_vaddr) {
+            struct {
+                uint16_t family;
+                uint16_t port_be;
+                uint32_t addr_be;
+                uint8_t  pad[8];
+            } __attribute__((packed)) sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.family = 2;  /* AF_INET */
+            uint32_t user_alen = sizeof(sa);
+            (void)lucas_copy_from_client(st, (uintptr_t)addrlen_vaddr,
+                                         &user_alen, sizeof(user_alen));
+            uint32_t write_len = user_alen < sizeof(sa) ? user_alen : sizeof(sa);
+            if (write_len && lucas_copy_to_client(st, (uintptr_t)addr_vaddr,
+                                                  &sa, write_len) != 0)
+                return -(int64_t)LX_EFAULT;
+            uint32_t actual = sizeof(sa);
+            (void)lucas_copy_to_client(st, (uintptr_t)addrlen_vaddr,
+                                       &actual, sizeof(actual));
+        }
+        st->fds[fd].phantom_recv_consumed = 1;
+        printf("[phantom-srv] pid=%d recv fd=%lu · HTTP/1.1 200 OK (%zu B synthetic)\n",
+               st->fake_pid, (unsigned long)fd, out_len);
+        return (int64_t)out_len;
+    }
 
     int64_t r = recvfrom_deliver(st,
                                   (uintptr_t)buf_vaddr, (size_t)buf_size,

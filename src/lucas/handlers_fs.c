@@ -168,15 +168,28 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
         return -(int64_t)LUCAS_EACCES_VAL;
     }
 
-    /* L6 Tier 1 Ghost Mode: claim success without writing.  The binary
-     * thinks its data went out; the operator console (serial) sees
-     * nothing.  Spec §4 asymmetry property: tier is invisible from
-     * inside the sotBox.
-     * NOTE: ghost writes must NOT increment write_count; the sotBox is
-     * already at tier 1 (sentinel Rule 1 only promotes tier 0 → 1). */
-    if (st->functor && st->functor->is_ghost) {
+    /* L6 Tier 1 Ghost Mode: claim success without writing for file-backed
+     * fds (fd >= 3).  The binary thinks its data went out; the operator
+     * console (serial) sees nothing.  Spec §4 asymmetry property: tier
+     * is invisible from inside the sotBox.
+     *
+     * G-STDOUT · stdin (fd=0), stdout (fd=1), and stderr (fd=2) MUST
+     * pass through to the real write_serial path.  Silencing those would
+     * also hide the demo malware's print() output after Tier-1 promote,
+     * which destroys the operator-visible asymmetric-truth narrative
+     * (the operator needs to see the malware's "[+] SUCCESS" lines while
+     * its file writes get dropped).  fd 0/1/2 are kernel-reserved
+     * stdio in our ABI · sotBoxes never see real file content on those
+     * fds, so passing them through cannot leak ghost-mode state.
+     *
+     * NOTE: silenced ghost writes still do NOT increment write_count;
+     * the sotBox is already at tier 1 (sentinel Rule 1 only promotes
+     * tier 0 → 1).  Stdio writes that pass through DO go through the
+     * normal sentinel_on_write hook below, which is fine because that
+     * hook is a no-op for already-tier-1 sotboxes. */
+    if (st->functor && st->functor->is_ghost && fd >= 3) {
         st->ghost_rollback_count++;
-        printf("[ghost] pid=%d write(fd=%lu, ..., %lu bytes) · SILENT (rollback #%d)\n",
+        printf("[ghost] pid=%d write(fd=%lu, file-backed, %lu bytes) · SILENT (rollback #%d)\n",
                st->fake_pid, (unsigned long)fd, (unsigned long)count,
                st->ghost_rollback_count);
         return (int64_t)count;   /* claim full success */

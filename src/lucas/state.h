@@ -75,6 +75,12 @@ typedef struct lucas_fd {
      * (write / sendto / etc.) on this fd return -EACCES instead of the
      * legacy synthetic-success ghost rollback.  Stdio is never locked. */
     uint8_t            ghost_locked;
+    /* N-PHANTOM-SYNTH · one-shot guard for phantom-redirected recv reply.
+     * Set to 1 after the first synthesized HTTP 200 reply is delivered on
+     * a Tier-2 socket; subsequent recvfrom/recv calls return 0 (EOF) so
+     * Python's recv-loop terminates cleanly.  Cleared by close() via the
+     * existing memset-on-free path. */
+    uint8_t            phantom_recv_consumed;
 } lucas_fd_t;
 
 typedef struct lucas_state {
