@@ -170,7 +170,21 @@ try:
             try:
                 time.sleep(0.5)
                 pid, status = os.waitpid(child, os.WNOHANG)
-                _flush_print(f"[*] waitpid -> {pid} (status={status})")
+                _flush_print(f"[*] waitpid(WNOHANG) -> {pid} (status={status})")
+                # F_proc self-consistency probes (PR 16)
+                try:
+                    os.kill(child, 0)
+                    _flush_print(f"[*] kill({child}, 0) -> success (signal landed)")
+                except OSError as e:
+                    _flush_print(f"[-] kill({child}, 0) -> {e}")
+                try:
+                    pgrp = os.getpgid(child)
+                    my_pgrp = os.getpgrp()
+                    consistent = (pgrp == my_pgrp)
+                    _flush_print(f"[*] getpgid({child}) -> {pgrp}")
+                    _flush_print(f"[*] self-consistency: child pgrp == my pgrp -> {consistent}")
+                except OSError as e:
+                    _flush_print(f"[-] getpgid({child}) -> {e}")
             except OSError as e:
                 _flush_print(f"[-] waitpid error: {e}")
     except OSError as e:

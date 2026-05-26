@@ -10,6 +10,8 @@
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
 #include <lucas/fs_trace.h>
+#include <lucas/procd_view.h>
+#include <procd/functor.h>
 #include <sotos/random.h>
 #include <stdbool.h>
 
@@ -581,6 +583,18 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                         uint64_t _4, uint64_t _5) {
     (void)rusage; (void)_4; (void)_5;
 
+    /* F_proc · if pid > 0 names a phantom child, return 0 immediately even
+     * without WNOHANG (no real zombie will ever materialize). */
+    if ((int64_t)pid > 0) {
+        lucas_proc_view_t target_view;
+        if (lucas_procd_view_by_fake_pid((uint32_t)pid, &target_view) == 0 &&
+            target_view.functor_proc == FPROC_PHANTOM_FORK) {
+            printf("[lucas] wait4(pid=%d) phantom child · returning 0 (no real zombie)\n",
+                   (int)pid);
+            return 0;
+        }
+    }
+
     /* Quick path: zombie already reaped. */
     int exit_code = 0;
     int reaped = sotbox_reap((int)(int64_t)pid, &exit_code);
@@ -681,8 +695,15 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
 int64_t lucas_sys_getppid(lucas_state_t *st,
                            uint64_t _a0, uint64_t _a1, uint64_t _a2,
                            uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    /* Report parent as init (pid 1). */
+    (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+
+    lucas_proc_view_t view;
+    if (lucas_procd_view_load(st->procd_slot, &view) == 0 &&
+        view.valid && view.ppid != 0) {
+        printf("[lucas] getppid -> %u (via procd)\n", view.ppid);
+        return (int64_t)view.ppid;
+    }
+    /* Fallback · report parent as init (pid 1). */
     return 1;
 }
 
@@ -788,8 +809,18 @@ int64_t lucas_sys_getsid(lucas_state_t *st,
                           uint64_t pid,
                           uint64_t _a1, uint64_t _a2, uint64_t _a3,
                           uint64_t _a4, uint64_t _a5) {
-    (void)pid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+
+    lucas_proc_view_t view;
+    int ok;
+    if (pid == 0) {
+        ok = (lucas_procd_view_load(st->procd_slot, &view) == 0);
+    } else {
+        ok = (lucas_procd_view_by_fake_pid((uint32_t)pid, &view) == 0);
+    }
+    if (ok && view.valid && view.sid != 0) return (int64_t)view.sid;
+
+    /* Fallback · OBSD-ζ anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotos_arc4random();
     if (st->display_pid == 0) st->display_pid = 1;
     return (int64_t)st->display_pid;
@@ -1053,9 +1084,34 @@ int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
 
 int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
                        uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
-    (void)st; (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)_2; (void)_3; (void)_4; (void)_5;
 
-    /* Find the target sotBox by pid (= slot_index + 1). */
+    /* F_proc · load caller's view to know if we're in PHANTOM_FORK mode. */
+    lucas_proc_view_t caller, target_view;
+    int have_caller = (lucas_procd_view_load(st->procd_slot, &caller) == 0);
+
+    /* Try to resolve target via procd's fake_pid table. */
+    int have_target = (lucas_procd_view_by_fake_pid((uint32_t)pid, &target_view) == 0);
+
+    if (have_target && target_view.functor_proc == FPROC_PHANTOM_FORK) {
+        /* Target is a phantom child · pretend the signal landed. */
+        printf("[lucas] kill(pid=%d, signo=%d) to phantom slot · fake success rc=0\n",
+               (int)pid, (int)signo);
+        return 0;
+    }
+
+    if (!have_target && have_caller &&
+        caller.functor_proc == FPROC_PHANTOM_FORK &&
+        pid >= 1 && pid <= 65535) {
+        /* Hybrid lie · believable Linux pid range, no procd record.
+         * Tier-2 sotbox sees any pid in [1, 65535] as alive. */
+        printf("[lucas] kill(pid=%d, signo=%d) Tier-2 lie · fake success rc=0\n",
+               (int)pid, (int)signo);
+        return 0;
+    }
+
+    /* Fallback: existing slot-arithmetic path (preserve PR-baseline behavior).
+     * Find the target sotBox by pid (= slot_index + 1). */
     if (pid == 0 || pid > 8) return -(int64_t)3;  /* -ESRCH */
     int slot = (int)pid - 1;
     lucas_state_t *target = sotbox_get_slot(slot);

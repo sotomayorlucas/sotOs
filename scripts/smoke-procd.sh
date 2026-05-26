@@ -153,6 +153,19 @@ declare -a CHECKS=(
   # boot's 60 s window may not reach Stage 6 because Python bootstrap
   # is slow; the pattern is listed so a full demo-loop run gets credit.
   "PROCD·clone·extended:\\[procd\\] clone fork-like slot="
+  # PR 16 · F_proc full implementation · process-dimension deception
+  # closed across kill / wait4 / getppid by routing the four
+  # process-introspection handlers through procd's SHM seqlock.  The
+  # three patterns below only fire on the operator-driven inject path
+  # (agent_deception.py Stage 6 forks a phantom child then calls
+  # os.kill / os.waitpid / os.getppid against it).  Same handling as
+  # the PROCD·phantom·* group above: the smoke-boot 60 s window may
+  # not reach Stage 6, so these patterns are listed for a full demo-
+  # loop run to claim evidence.  Boot-smoke target stays at the prior
+  # baseline; the three new checks are operator-verifiable.
+  "PROCD·fproc·kill_phantom:\\[lucas\\] kill\\(pid=.*\\) to phantom slot"
+  "PROCD·fproc·wait4_phantom:\\[lucas\\] wait4\\(pid=.*\\) phantom child"
+  "PROCD·fproc·getppid_via_procd:\\[lucas\\] getppid -> "
 )
 
 fail=0
