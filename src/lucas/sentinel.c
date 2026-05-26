@@ -87,7 +87,15 @@ void sentinel_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
          * per-state counter, sentinel-ext can compare against this rather
          * than its own stale counter. */
         seL4_SetMR(3, (seL4_Word)st->write_count);
-        seL4_Call(sent_ep, seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
+        /* MR(4) = procd_slot · PR 10 dual-write.  Sentinel-ext caches this
+         * keyed by fake_pid and uses it as caller_slot for OP_SET_TIER
+         * when the write-threshold rule fires.  0 means "no procd slot
+         * bound yet" (boot-time, announce-failure fallback); sentinel-ext
+         * skips the procd-side write in that case · the legacy
+         * ORCH_OP_PROMOTE_TIER path still flips is_ghost/is_shadow and
+         * the demo invariant survives. */
+        seL4_SetMR(4, (seL4_Word)st->procd_slot);
+        seL4_Call(sent_ep, seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 5));
     }
 
     /* SG-FS Phase 2 · additive sotGuard event emit (sentinel-ext IPC above

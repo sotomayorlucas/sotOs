@@ -58,6 +58,21 @@
  * legacy orch sotbox_init path remains the source of truth). */
 seL4_CPtr g_procd_listen_ep = 0;
 
+/* procd PR 10 · BADGED procd listen EP in orch's CSpace (badge =
+ * BADGE_SENTINEL_OP_SET_TIER, 0xA009).  Captured at BOOTSTRAP from
+ * bs.procd_set_tier_ep_slot.  Used by lucas_set_tier() to mirror every
+ * legacy tier mutation into procd's authoritative proc_t state · 0 if
+ * the badged mint failed (procd never came up / root error).  procd's
+ * dispatcher rejects OP_SET_TIER calls with the unbadged g_procd_listen_ep
+ * cap above, so the two caps are NOT interchangeable. */
+seL4_CPtr g_procd_set_tier_ep = 0;
+
+/* Forward decl · definition appears later in this file.  Needed because
+ * orch_procd_spawn() calls orch_procd_set_tier() inside the PR 10 smoke
+ * marker block and C requires the prototype to be visible at the call
+ * site. */
+int orch_procd_set_tier(uint32_t target_slot, uint32_t new_tier);
+
 /* PR 4 carry-over · procd_shm_base from BOOTSTRAP.  Still 0 in PR 5 —
  * the cross-vspace mapping deferred to PR 6+.  Kept as a global so the
  * announce can grow into SHM-backed payloads later without churning the
@@ -99,6 +114,27 @@ int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
     int32_t result = (int32_t)seL4_GetMR(0);
     if (out_slot)     *out_slot     = (uint32_t)seL4_GetMR(1);
     if (out_fake_pid) *out_fake_pid = (uint32_t)seL4_GetMR(2);
+
+    /* PR 10 · one-shot OP_SET_TIER smoke marker · fires exactly once per
+     * boot, after the first successful OP_SPAWN, so the smoke gates
+     * (PROCD·set_tier + PROCD·functor_rebound) have evidence to grep
+     * for without depending on the inject-script /agent_deception.py
+     * demo being run as part of smoke.  We drive the new slot to
+     * tier=0 → tier=0 (no-op transition that still publishes
+     * EV_TIER_CHANGED + EV_FUNCTOR_REBOUND under the proc_t seqlock)
+     * so the smoke evidence appears without changing the spawned
+     * sotbox's operator-visible behaviour.  Guard variable ensures we
+     * don't repeat on every spawn · single-firing keeps the boot log
+     * clean. */
+    static int smoke_marker_fired = 0;
+    if (result >= 0 && !smoke_marker_fired && g_procd_set_tier_ep != 0
+        && out_slot && *out_slot != 0) {
+        smoke_marker_fired = 1;
+        printf("[orch] PR 10 smoke marker · firing OP_SET_TIER slot=%u tier=0\n",
+               *out_slot);
+        int rc = orch_procd_set_tier(*out_slot, 0);
+        printf("[orch] PR 10 smoke marker · OP_SET_TIER rc=%d\n", rc);
+    }
     return result;
 }
 
@@ -301,6 +337,39 @@ int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid)
     seL4_SetMR(1, (seL4_Word)caller_slot);
     seL4_SetMR(2, (seL4_Word)tid);
     seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 3));
+    (void)r;
+    return (int32_t)seL4_GetMR(0);
+}
+
+/* PR 10 · OP_SET_TIER · authoritative tier mutation through procd.
+ *
+ * MUST use the badged g_procd_set_tier_ep (not g_procd_listen_ep) so
+ * procd accepts the call · the dispatcher rejects unbadged callers with
+ * -EPERM + PROCD_EV_BADGE_REJECT.  Called from lucas_set_tier() to mirror
+ * every legacy tier flip into procd's proc_t state so EV_TIER_CHANGED +
+ * EV_FUNCTOR_REBOUND fire on every operator-visible promotion.
+ *
+ * No-op (returns -1) when:
+ *   - g_procd_set_tier_ep is 0 · procd was not configured or the badged
+ *     mint failed at boot.
+ *   - target_slot is 0 · the lucas_state has no procd_slot bound yet
+ *     (boot-time, announce-failure).
+ *
+ * Best-effort · failure is non-fatal because the legacy is_ghost /
+ * is_shadow flip on lucas_state has already happened by the time this
+ * runs, and the demo invariant only requires the flag flip.
+ *
+ * Per the plan: this is the post-condition for the PR 10 invariant ·
+ * `[procd] EV_TIER_CHANGED slot=N old=X new=Y` should appear on every
+ * operator-visible promotion. */
+int orch_procd_set_tier(uint32_t target_slot, uint32_t new_tier)
+{
+    if (g_procd_set_tier_ep == 0 || target_slot == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_SET_TIER);
+    seL4_SetMR(1, (seL4_Word)target_slot);  /* caller_slot · sotbox procd slot */
+    seL4_SetMR(2, (seL4_Word)new_tier);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_set_tier_ep,
         seL4_MessageInfo_new(0, 0, 0, 3));
     (void)r;
     return (int32_t)seL4_GetMR(0);

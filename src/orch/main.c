@@ -272,10 +272,21 @@ int main(int argc, char *argv[]) {
                  * authoritative). */
                 {
                     extern seL4_CPtr g_procd_listen_ep;
-                    g_procd_listen_ep = (seL4_CPtr)bs.procd_listen_ep_slot;
+                    extern seL4_CPtr g_procd_set_tier_ep;
+                    g_procd_listen_ep   = (seL4_CPtr)bs.procd_listen_ep_slot;
+                    /* procd PR 10 · stash the badged procd EP so
+                     * lucas_set_tier() can dual-write OP_SET_TIER.  0 if
+                     * root failed to mint or procd is not configured;
+                     * lucas_set_tier short-circuits the procd call in
+                     * that case and the legacy flag flip alone drives
+                     * the demo invariant. */
+                    g_procd_set_tier_ep = (seL4_CPtr)bs.procd_set_tier_ep_slot;
                     printf("[orch] procd listen EP slot=%lu (%s)\n",
                            (unsigned long)g_procd_listen_ep,
                            g_procd_listen_ep ? "active" : "absent · announce disabled");
+                    printf("[orch] procd badged EP slot=%lu (%s)\n",
+                           (unsigned long)g_procd_set_tier_ep,
+                           g_procd_set_tier_ep ? "active" : "absent · OP_SET_TIER disabled");
                 }
 
                 int rc = orch_bootstrap_init(&bs);

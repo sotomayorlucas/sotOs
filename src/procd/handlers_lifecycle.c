@@ -571,3 +571,132 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
                              .out_slot = owner_slot,
                              .out_extra = found_idx };
 }
+
+/* PR 10 · OP_SET_TIER · badge-gated tier mutation.
+ *
+ * Badge contract · sentinel calls this on the procd EP that root minted
+ * into sentinel's CSpace with BADGE_SENTINEL_OP_SET_TIER (0xA009).  Any
+ * other badge (or an unbadged caller) is rejected with -EPERM and a
+ * PROCD_EV_BADGE_REJECT audit event so the operator sees the denied
+ * attempt.  This is the authoritative tier-write path; the legacy
+ * ORCH_OP_PROMOTE_TIER lucas-flag flip stays in place for PR 10 as the
+ * demo-driving channel (see plan · scope reduction · dual-write).
+ *
+ * On success we publish two events back-to-back:
+ *   EV_TIER_CHANGED · slot + (old<<16 | new) tier transition.
+ *   EV_FUNCTOR_REBOUND · slot + (fs<<16 | net<<8 | proc) packed binding,
+ *     reflecting the default-for-tier functor swap performed under the
+ *     same seqlock.  PR 14+ uses these for the cross-vspace SHM read
+ *     path once lucas is wired to map procd's region RO.
+ *
+ * Spec: docs/superpowers/specs/2026-05-26-procd-process-server-design.md §6.2. */
+#define BADGE_SENTINEL_OP_SET_TIER 0xA009u
+
+procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
+                                      uint32_t new_tier_arg) {
+    if (badge != BADGE_SENTINEL_OP_SET_TIER) {
+        procd_event_ring_t *ring = procd_shm_ring();
+        if (ring) {
+            procd_event_publish(ring, PROCD_EV_BADGE_REJECT,
+                                 req->caller_slot, PROCD_OP_SET_TIER);
+        }
+        printf("[procd] OP_SET_TIER REJECT · badge=0x%lx caller_slot=%u "
+               "(expected 0x%x)\n",
+               (unsigned long)badge, req->caller_slot,
+               (unsigned)BADGE_SENTINEL_OP_SET_TIER);
+        return (procd_reply_t){ .result = -1 /* -EPERM */ };
+    }
+    proc_t *p = procd_table_get(req->caller_slot);
+    if (!p || p->state == PROC_STATE_FREE) {
+        printf("[procd] OP_SET_TIER · invalid slot=%u (state=%d)\n",
+               req->caller_slot, p ? (int)p->state : -1);
+        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+    if (new_tier_arg > PROC_TIER_3) {
+        printf("[procd] OP_SET_TIER · invalid tier=%u slot=%u\n",
+               new_tier_arg, req->caller_slot);
+        return (procd_reply_t){ .result = -22 /* -EINVAL */ };
+    }
+
+    proc_tier_t old = p->tier;
+    procd_seqlock_begin(p);
+    p->tier         = (proc_tier_t)new_tier_arg;
+    p->functor_fs   = procd_default_functor_for_tier[new_tier_arg].fs;
+    p->functor_net  = procd_default_functor_for_tier[new_tier_arg].net;
+    p->functor_proc = procd_default_functor_for_tier[new_tier_arg].proc;
+    procd_seqlock_end(p);
+
+    procd_event_ring_t *ring = procd_shm_ring();
+    if (ring) {
+        procd_event_publish(ring, PROCD_EV_TIER_CHANGED,
+                             p->slot,
+                             ((uint32_t)old << 16) | new_tier_arg);
+        procd_event_publish(ring, PROCD_EV_FUNCTOR_REBOUND,
+                             p->slot,
+                             ((uint32_t)p->functor_fs   << 16) |
+                             ((uint32_t)p->functor_net  << 8)  |
+                              (uint32_t)p->functor_proc);
+    }
+
+    printf("[procd] EV_TIER_CHANGED slot=%u old=%u new=%u\n",
+           p->slot, (unsigned)old, new_tier_arg);
+    printf("[procd] EV_FUNCTOR_REBOUND slot=%u fs=%u net=%u proc=%u\n",
+           p->slot, p->functor_fs, p->functor_net, p->functor_proc);
+
+    return (procd_reply_t){ .result = 0, .out_slot = p->slot };
+}
+
+/* PR 10 · OP_REBIND_FUNCTOR · badge-gated functor override (no tier change).
+ *
+ * Same badge contract as OP_SET_TIER · sentinel is the only legitimate
+ * caller.  Useful for partial overrides where sentinel wants to keep the
+ * tier number but swap one or more functor identities (e.g. force
+ * FFS_GHOST on a Tier-0 sotbox without escalating the tier number).
+ *
+ * Distinct from OP_SET_TIER:
+ *   - SET_TIER mutates tier AND derives functors from the default table.
+ *   - REBIND_FUNCTOR mutates functors only; tier is preserved.
+ *
+ * On success publishes EV_FUNCTOR_REBOUND only (no EV_TIER_CHANGED). */
+procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
+                                            const procd_request_t *req,
+                                            uint32_t new_fs,
+                                            uint32_t new_net,
+                                            uint32_t new_proc) {
+    if (badge != BADGE_SENTINEL_OP_SET_TIER) {
+        procd_event_ring_t *ring = procd_shm_ring();
+        if (ring) {
+            procd_event_publish(ring, PROCD_EV_BADGE_REJECT,
+                                 req->caller_slot, PROCD_OP_REBIND_FUNCTOR);
+        }
+        printf("[procd] OP_REBIND_FUNCTOR REJECT · badge=0x%lx caller_slot=%u "
+               "(expected 0x%x)\n",
+               (unsigned long)badge, req->caller_slot,
+               (unsigned)BADGE_SENTINEL_OP_SET_TIER);
+        return (procd_reply_t){ .result = -1 /* -EPERM */ };
+    }
+    proc_t *p = procd_table_get(req->caller_slot);
+    if (!p || p->state == PROC_STATE_FREE) {
+        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+
+    procd_seqlock_begin(p);
+    p->functor_fs   = (uint16_t)new_fs;
+    p->functor_net  = (uint16_t)new_net;
+    p->functor_proc = (uint16_t)new_proc;
+    procd_seqlock_end(p);
+
+    procd_event_ring_t *ring = procd_shm_ring();
+    if (ring) {
+        procd_event_publish(ring, PROCD_EV_FUNCTOR_REBOUND,
+                             p->slot,
+                             ((uint32_t)p->functor_fs   << 16) |
+                             ((uint32_t)p->functor_net  << 8)  |
+                              (uint32_t)p->functor_proc);
+    }
+
+    printf("[procd] EV_FUNCTOR_REBOUND slot=%u fs=%u net=%u proc=%u\n",
+           p->slot, p->functor_fs, p->functor_net, p->functor_proc);
+
+    return (procd_reply_t){ .result = 0, .out_slot = p->slot };
+}

@@ -133,6 +133,15 @@ typedef struct orch_bootstrap_info {
      * case so the legacy orch sotbox_init path remains the source of
      * truth. */
     uint64_t  procd_listen_ep_slot;
+    /* procd PR 10 · BADGED listen-EP cap in orch's CSpace with badge
+     * BADGE_SENTINEL_OP_SET_TIER (0xA009) · used by lucas_set_tier() to
+     * dual-write tier mutations to procd.  Distinct from
+     * procd_listen_ep_slot (unbadged) because OP_SET_TIER / OP_REBIND_FUNCTOR
+     * are badge-gated · the unbadged cap can't drive them.  0 if procd
+     * was not pre-spawned or the badged mint failed · lucas_set_tier
+     * still flips is_ghost/is_shadow (demo invariant); procd just doesn't
+     * accumulate the authoritative tier history in that case. */
+    uint64_t  procd_set_tier_ep_slot;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.

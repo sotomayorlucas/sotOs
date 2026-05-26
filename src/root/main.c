@@ -34,6 +34,7 @@
 #define BADGE_ORCH_PHANTOM_EVENT     0xA006  /* sotNet-γ Phase 3-A · phantom event EP in orch's CSpace */
 #define BADGE_PHANTOM_RESPONSE_TO_ORCH 0xA007 /* sotNet-γ Phase 3-D · badged orch main EP in phantom's CSpace */
 #define BADGE_PROCD_EVENT            0xA008  /* procd PR 4 · badged NTF cap in procd's CSpace (signals OR'd) */
+#define BADGE_SENTINEL_OP_SET_TIER   0xA009  /* procd PR 10 · sentinel's badged procd EP (OP_SET_TIER + OP_REBIND_FUNCTOR) */
 
 static sotos_env_t env;
 
@@ -387,33 +388,65 @@ int main(void)
             &sentinel_proc, orch_ep_path, seL4_AllRights,
             BADGE_SENTINEL_ORCH_CALLBACK);
 
+        /* (b') procd PR 10 · mint procd's listen EP into sentinel's CSpace
+         * badged with BADGE_SENTINEL_OP_SET_TIER (0xA009).  Sentinel
+         * seL4_Calls this for OP_SET_TIER + OP_REBIND_FUNCTOR; procd's
+         * dispatcher reads the badge off seL4_Recv and only honours the
+         * mutation when badge == 0xA009.  Non-fatal if procd never came
+         * up · sentinel falls back to the legacy ORCH_OP_PROMOTE_TIER
+         * path so the dual-write demo invariant still drives the
+         * is_ghost/is_shadow flag flip. */
+        seL4_CPtr sentinel_procd_ep_slot = 0;
+        if (procd_configured) {
+            cspacepath_t procd_listen_path;
+            vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
+                                 &procd_listen_path);
+            sentinel_procd_ep_slot = sel4utils_mint_cap_to_process(
+                &sentinel_proc, procd_listen_path, seL4_AllRights,
+                BADGE_SENTINEL_OP_SET_TIER);
+            if (sentinel_procd_ep_slot != 0) {
+                printf("[root] procd EP minted into sentinel (badged 0x%x) · slot=%lu\n",
+                       (unsigned)BADGE_SENTINEL_OP_SET_TIER,
+                       (unsigned long)sentinel_procd_ep_slot);
+            } else {
+                printf("[root] procd EP mint into sentinel failed · OP_SET_TIER disabled (legacy path remains)\n");
+            }
+        }
+
         if (orch_event_slot != 0 && sentinel_callback_slot != 0) {
             bs.sentinel_event_ep_slot = (uint64_t)orch_event_slot;
 
-            /* (c) Resume sentinel with full argv. */
-            char ev_slot_str[32], cb_slot_str[32];
+            /* (c) Resume sentinel with full argv.  PR 10 adds the optional
+             * procd_ep slot as argv[3] · the sentinel binary reads it as
+             * g_procd_ep and falls back to the legacy orch callback path
+             * when 0 (procd not configured / mint failed). */
+            char ev_slot_str[32], cb_slot_str[32], pd_slot_str[32];
             snprintf(ev_slot_str, sizeof(ev_slot_str), "%lu",
                      (unsigned long)sentinel_event_slot);
             snprintf(cb_slot_str, sizeof(cb_slot_str), "%lu",
                      (unsigned long)sentinel_callback_slot);
+            snprintf(pd_slot_str, sizeof(pd_slot_str), "%lu",
+                     (unsigned long)sentinel_procd_ep_slot);
             char *sentinel_argv[] = {
                 "sotOs-sentinel",
                 ev_slot_str,
                 cb_slot_str,
+                pd_slot_str,
                 NULL
             };
             int launch_err = sel4utils_spawn_process_v(
                 &sentinel_proc, &env.vka, &env.vspace,
-                3, sentinel_argv, 1 /* resume */);
+                4, sentinel_argv, 1 /* resume */);
             if (launch_err != 0) {
                 printf("[root] sentinel spawn_process_v failed (err=%d) · A3-Phase-B disabled\n",
                        launch_err);
                 bs.sentinel_event_ep_slot = 0;
             } else {
-                printf("[root] sentinel ready · orch_event_slot=%lu sentinel_event_slot=%lu callback_slot=%lu\n",
+                printf("[root] sentinel ready · orch_event_slot=%lu sentinel_event_slot=%lu callback_slot=%lu procd_ep_slot=%lu\n",
                        (unsigned long)orch_event_slot,
                        (unsigned long)sentinel_event_slot,
-                       (unsigned long)sentinel_callback_slot);
+                       (unsigned long)sentinel_callback_slot,
+                       (unsigned long)sentinel_procd_ep_slot);
             }
         } else {
             printf("[root] sentinel Phase 2 cap minting failed (orch_slot=%lu cb_slot=%lu) · A3-Phase-B disabled\n",
@@ -525,6 +558,30 @@ int main(void)
         } else {
             bs.procd_listen_ep_slot = 0;
             printf("[root] procd listen EP mint into orch failed · OP_SPAWN announce disabled\n");
+        }
+
+        /* procd PR 10 · BADGED procd listen EP for orch's CSpace.  Distinct
+         * from the unbadged copy above · this one carries
+         * BADGE_SENTINEL_OP_SET_TIER (0xA009) so the OP_SET_TIER /
+         * OP_REBIND_FUNCTOR ops accept the call.  Used by
+         * lucas_set_tier() (which runs inside orch's vspace) to mirror
+         * every legacy tier flip into procd's authoritative proc_t state.
+         * Without this orch's lucas_set_tier sites would have only the
+         * unbadged cap and procd would reject the mutation with -EPERM.
+         * The badge is shared with sentinel-ext's copy because procd
+         * only checks the badge identity (not who minted what cap from
+         * where) when deciding whether to honour OP_SET_TIER. */
+        seL4_CPtr procd_set_tier_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, pd_listen_path_for_orch, seL4_AllRights,
+            BADGE_SENTINEL_OP_SET_TIER);
+        if (procd_set_tier_slot_in_orch != 0) {
+            bs.procd_set_tier_ep_slot = (uint64_t)procd_set_tier_slot_in_orch;
+            printf("[root] procd badged EP minted into orch (0x%x) · orch_slot=%lu\n",
+                   (unsigned)BADGE_SENTINEL_OP_SET_TIER,
+                   (unsigned long)procd_set_tier_slot_in_orch);
+        } else {
+            bs.procd_set_tier_ep_slot = 0;
+            printf("[root] procd badged EP mint into orch failed · OP_SET_TIER from lucas_set_tier disabled\n");
         }
     }
 

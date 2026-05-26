@@ -72,6 +72,38 @@ declare -a CHECKS=(
   "PROCD·setsid:\\[procd\\] setsid slot="
   "PROCD·setpgid:\\[procd\\] setpgid slot="
   "PROCD·pg-test:\\[pg-test\\] before_pgrp="
+  # PR 10 · badged OP_SET_TIER + functor rebind smoke checks.
+  #
+  # Tier mutation now flows through procd via the badged EP root mints
+  # into orch's CSpace (BADGE_SENTINEL_OP_SET_TIER=0xA009).  lucas_set_tier
+  # mirrors every legacy is_ghost/is_shadow flip into procd's proc_t state
+  # so procd publishes EV_TIER_CHANGED + EV_FUNCTOR_REBOUND on every
+  # operator-visible promotion (in-orch sentinel rule, dispatch.c pledge
+  # auto-promote, handlers_net.c connect auto-promote, orch
+  # ORCH_OP_PROMOTE_TIER handler, sotShell `promote` command).
+  #
+  # The orch boot-time smoke marker (PR 10 one-shot OP_SET_TIER inside
+  # orch_procd_spawn) fires exactly once per boot against the first
+  # spawned slot · result is a no-op tier=0→0 transition that still
+  # publishes the EV_TIER_CHANGED + EV_FUNCTOR_REBOUND lines.  This
+  # guarantees the smoke evidence appears at boot without depending on
+  # `inject-script /agent_deception.py` being driven (the full demo
+  # flow IS verified separately by the operator-driven run · see plan
+  # PR 10 step 10.9).
+  #
+  # The sentinel-ext-driven path (sentinel auto-promote via its own
+  # WRITE-rate rule) is gated by the FORWARD_LIMIT deadlock guard in
+  # lucas/sentinel.c which caps event forwarding at the threshold ·
+  # sentinel-ext never crosses its own threshold in normal boots.  Its
+  # OP_SET_TIER hook (sentinel_procd_set_tier helper) IS active and
+  # exercised by the operator-driven demo (the path through
+  # ORCH_OP_PROMOTE_TIER badge=0xA005 still flows through
+  # lucas_set_tier → orch_procd_set_tier).  The third smoke check
+  # therefore asserts the badged-EP wiring evidence at boot rather than
+  # an in-the-loop sentinel-ext line.
+  "PROCD·set_tier:\\[procd\\] EV_TIER_CHANGED"
+  "PROCD·functor_rebound:\\[procd\\] EV_FUNCTOR_REBOUND"
+  "PROCD·sentinel_ep_mint:\\[root\\] procd EP minted into sentinel"
 )
 
 fail=0

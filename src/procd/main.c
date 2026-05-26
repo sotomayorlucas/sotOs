@@ -44,6 +44,19 @@ extern procd_reply_t procd_handle_setpgid    (const procd_request_t *req,
                                                uint32_t new_pgid);
 extern procd_reply_t procd_handle_getpgid    (const procd_request_t *req,
                                                uint32_t target_pid);
+/* PR 10 · badge-gated tier mutation + functor rebind.  Both ops carry
+ * the caller badge as their first argument so the handler can verify
+ * the sentinel's badged-EP origin before mutating proc_t under the
+ * seqlock.  Any other badge / unbadged caller is rejected with -EPERM
+ * and a PROCD_EV_BADGE_REJECT audit event. */
+extern procd_reply_t procd_handle_set_tier   (seL4_Word badge,
+                                               const procd_request_t *req,
+                                               uint32_t new_tier_arg);
+extern procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
+                                                  const procd_request_t *req,
+                                                  uint32_t new_fs,
+                                                  uint32_t new_net,
+                                                  uint32_t new_proc);
 
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
@@ -230,7 +243,35 @@ int main(int argc, char *argv[]) {
                 rep = procd_handle_getpgid(&req, target_pid);
                 break;
             }
-            /* PR 10+ adds OP_SET_TIER, OP_REBIND_FUNCTOR */
+            /* PR 10 · OP_SET_TIER · badge-gated authoritative tier mutation.
+             * MR(2) = new tier (0..3).  Caller badge (read from seL4_Recv
+             * above) is BADGE_SENTINEL_OP_SET_TIER (0xA009) when the
+             * sentinel's badged procd EP is used; the handler rejects
+             * everything else with -EPERM.  Publishes EV_TIER_CHANGED +
+             * EV_FUNCTOR_REBOUND on success · wake subscribers so the
+             * cross-vspace SHM readers (PR 14+) observe the new tier
+             * promptly. */
+            case PROCD_OP_SET_TIER: {
+                uint32_t new_tier = (uint32_t)seL4_GetMR(2);
+                rep = procd_handle_set_tier(badge, &req, new_tier);
+                if (rep.result >= 0 && ev_ntf) {
+                    seL4_Signal(ev_ntf);
+                }
+                break;
+            }
+            /* PR 10 · OP_REBIND_FUNCTOR · same badge contract as SET_TIER but
+             * mutates functor_fs/functor_net/functor_proc directly without
+             * touching the tier number.  Publishes EV_FUNCTOR_REBOUND only. */
+            case PROCD_OP_REBIND_FUNCTOR: {
+                uint32_t fs   = (uint32_t)seL4_GetMR(2);
+                uint32_t net  = (uint32_t)seL4_GetMR(3);
+                uint32_t proc = (uint32_t)seL4_GetMR(4);
+                rep = procd_handle_rebind_functor(badge, &req, fs, net, proc);
+                if (rep.result >= 0 && ev_ntf) {
+                    seL4_Signal(ev_ntf);
+                }
+                break;
+            }
             default:
                 printf("[procd] unknown op=0x%lx caller=%u\n",
                        (unsigned long)op, req.caller_slot);
