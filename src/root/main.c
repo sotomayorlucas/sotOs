@@ -184,6 +184,30 @@ int main(void)
         }
     }
 
+    /* PR 3 · procd unit test ELF · CONFIGURED HERE (Phase 1) while the
+     * allocman pool is still fresh; spawned later (Phase 2) after orch
+     * exists, so root has moved on by the time procd-unit starts running
+     * its tests.  configure_process_custom maps ~2 MiB of writable BSS
+     * for the test's static SHM scratch buffer; doing this AFTER orch's
+     * delegation eats untypeds reliably failed silently in PR 3 testing.
+     */
+    sel4utils_process_t procd_unit_proc;
+    memset(&procd_unit_proc, 0, sizeof(procd_unit_proc));
+    int procd_unit_configured = 0;
+    {
+        sel4utils_process_config_t unit_cfg = process_config_default_simple(
+            &env.simple, "sotOs-procd-unit", seL4_MaxPrio);
+        unit_cfg = process_config_mcp(unit_cfg, seL4_MaxPrio);
+        int unit_cfg_rc = sel4utils_configure_process_custom(
+            &procd_unit_proc, &env.vka, &env.vspace, unit_cfg);
+        if (unit_cfg_rc != 0) {
+            printf("[root] procd-unit configure failed (rc=%d)\n", unit_cfg_rc);
+        } else {
+            procd_unit_configured = 1;
+            printf("[root] procd-unit configured\n");
+        }
+    }
+
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
     sel4utils_process_t orch_proc;
@@ -439,6 +463,24 @@ int main(void)
         } else {
             printf("[root] procd spawned · pid=%lu\n",
                    (unsigned long)procd_proc.thread.tcb.cptr);
+        }
+    }
+
+    /* PR 3 · Run procd unit tests at boot · the ELF prints PASS/FAIL
+     * lines that scripts/smoke-procd.sh greps from the QEMU serial log.
+     * Test ELF blocks forever after; that's fine, root has already moved
+     * on to the orch BOOTSTRAP message + demo workload below.  The proc
+     * was configured during Phase 1 above (allocman pool fresh).  We
+     * just resume it here. */
+    if (procd_unit_configured) {
+        char *unit_argv[1] = { "sotOs-procd-unit" };
+        int unit_run_rc = sel4utils_spawn_process_v(
+            &procd_unit_proc, &env.vka, &env.vspace,
+            1, unit_argv, 1 /* resume */);
+        if (unit_run_rc == 0) {
+            printf("[root] procd-unit spawned\n");
+        } else {
+            printf("[root] procd-unit spawn failed (rc=%d)\n", unit_run_rc);
         }
     }
 

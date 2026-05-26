@@ -19,6 +19,8 @@
 #include <procd/events.h>
 #include <procd/functor.h>
 
+extern void *procd_shm_init(void);
+
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
 
@@ -28,6 +30,14 @@ int main(int argc, char *argv[]) {
            sizeof(proc_t), sizeof(thread_t),
            sizeof(procd_request_t), sizeof(procd_reply_t),
            sizeof(procd_event_t));
+
+    /* PR 3 · bring up the SHM region + slot tables in our own address
+     * space.  The region is a static .bss buffer for now; PR 4 promotes
+     * it to a frame-backed mapping shared RO with subscribers. */
+    void *shm = procd_shm_init();
+    procd_shm_header_t *h = (procd_shm_header_t *)shm;
+    printf("[procd] shm ready · base=%p magic=0x%lx abi=%u table_n=%u\n",
+           shm, (unsigned long)h->magic, h->abi_version, h->table_n);
 
     while (1) seL4_Yield();
     return 0;

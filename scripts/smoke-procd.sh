@@ -1,0 +1,60 @@
+#!/bin/bash
+# sotOs · procd smoke check (PR 3).
+#
+# Boots the kernel + root in QEMU, captures serial stdout, then greps
+# for procd-banner + procd-unit PASS lines.  Designed to be runnable
+# from CI once `just build` has produced fresh images.
+#
+# Usage:
+#   bash scripts/smoke-procd.sh
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LOG="$(mktemp -t sotos-smoke-procd-XXXXXX.log)"
+trap 'rm -f "$LOG"' EXIT
+
+KERNEL="$ROOT/build/images/kernel-x86_64-pc99"
+INITRD="$ROOT/build/images/sotOs-root-image-x86_64-pc99"
+
+if [[ ! -f "$KERNEL" || ! -f "$INITRD" ]]; then
+  echo "FAIL · build artifacts missing.  Run 'just build' first." >&2
+  exit 2
+fi
+
+timeout 60 qemu-system-x86_64 \
+  -m 2048 -display none -serial stdio -enable-kvm -cpu host \
+  -kernel "$KERNEL" -initrd "$INITRD" \
+  -drive file="$ROOT/build/images/sotfs.img",format=raw,if=none,id=sd0 \
+  -device virtio-blk-pci,drive=sd0 \
+  -netdev user,id=net0 \
+  -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+  > "$LOG" 2>&1 || true
+
+declare -a CHECKS=(
+  "PROCD·alive:\\[procd\\] alive · ep="
+  "PROCD·shm:\\[procd\\] shm ready · base="
+  "PROCD·unit·alloc_free:\\[procd-unit\\] PASS test_table_alloc_free"
+  "PROCD·unit·table_full:\\[procd-unit\\] PASS test_table_full"
+  "PROCD·unit·seqlock:\\[procd-unit\\] PASS test_seqlock_round_trip"
+  "PROCD·unit·all:\\[procd-unit\\] ALL PASS"
+)
+
+fail=0
+for chk in "${CHECKS[@]}"; do
+    lab="${chk%%:*}"
+    pat="${chk#*:}"
+    if grep -qE "$pat" "$LOG"; then
+        echo "PASS · $lab"
+    else
+        echo "FAIL · $lab (pattern: $pat)"
+        fail=1
+    fi
+done
+
+if (( fail != 0 )); then
+    echo
+    echo "Last 60 lines of serial output for diagnosis:"
+    echo "──────────────────────────────────────────────"
+    tail -60 "$LOG"
+fi
+
+exit $fail

@@ -1,0 +1,97 @@
+/* sotOs · procd · proc/thread slot allocator backed by SHM.
+ *
+ * The table lives in the SHM region (see shm_init.c).  Slot 0 of the
+ * proc table is reserved as the "no parent" sentinel (ppid for the
+ * root of the process tree); slot 0 of the thread table is reserved
+ * symmetrically.  PIDs / TIDs are minted monotonically starting at 1.
+ *
+ * Only procd writes to these tables; readers (orch / sentinel / lucas
+ * / sotfs / sotnet / phantom) use the seqlock helpers in
+ * <procd/shm.h> to observe a coherent snapshot.
+ *
+ * Spec: docs/superpowers/specs/2026-05-26-procd-process-server-design.md §5.5.
+ */
+#include <string.h>
+#include <procd/proc.h>
+#include <procd/shm.h>
+
+static procd_shm_header_t *g_hdr;
+static proc_t   *g_procs;
+static thread_t *g_threads;
+static uint32_t  g_next_pid = 1;
+static uint32_t  g_next_tid = 1;
+
+void procd_table_init(void *shm_base) {
+    g_hdr = (procd_shm_header_t *)shm_base;
+    g_hdr->magic       = PROCD_SHM_MAGIC;
+    g_hdr->abi_version = PROCD_ABI_VERSION;
+    g_hdr->_pad32      = 0;
+    g_hdr->table_ofs   = 64;
+    g_hdr->table_n     = PROCD_MAX_PROCS;
+    g_hdr->thread_ofs  = 64 + sizeof(proc_t) * PROCD_MAX_PROCS;
+    g_hdr->thread_n    = PROCD_MAX_THREADS;
+    g_hdr->evring_ofs  = g_hdr->thread_ofs + sizeof(thread_t) * PROCD_MAX_THREADS;
+    g_hdr->evring_n    = PROCD_EVENT_RING_N;
+    g_hdr->scratch_ofs = g_hdr->evring_ofs + 16 + 24 * PROCD_EVENT_RING_N;
+    g_hdr->scratch_size = PROCD_SHM_BYTES - g_hdr->scratch_ofs;
+
+    g_procs   = (proc_t *)((uint8_t *)shm_base + g_hdr->table_ofs);
+    g_threads = (thread_t *)((uint8_t *)shm_base + g_hdr->thread_ofs);
+
+    memset(g_procs,   0, sizeof(proc_t)   * PROCD_MAX_PROCS);
+    memset(g_threads, 0, sizeof(thread_t) * PROCD_MAX_THREADS);
+
+    g_procs[0].state = PROC_STATE_DEAD;  /* slot 0 reserved · "no parent" */
+    g_procs[0].slot  = 0;
+
+    /* Reset PID counter so deterministic tests don't drift across init calls. */
+    g_next_pid = 1;
+    g_next_tid = 1;
+}
+
+int procd_slot_alloc(uint32_t *out_slot) {
+    if (!out_slot) return -1;
+    for (uint32_t i = 1; i < PROCD_MAX_PROCS; i++) {
+        if (g_procs[i].state == PROC_STATE_FREE) {
+            memset(&g_procs[i], 0, sizeof(proc_t));
+            g_procs[i].slot     = i;
+            g_procs[i].fake_pid = g_next_pid++;
+            g_procs[i].state    = PROC_STATE_NASCENT;
+            *out_slot = i;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int procd_slot_free(uint32_t slot) {
+    if (slot == 0 || slot >= PROCD_MAX_PROCS) return -1;
+    memset(&g_procs[slot], 0, sizeof(proc_t));
+    g_procs[slot].state = PROC_STATE_FREE;
+    return 0;
+}
+
+int procd_thread_alloc(uint32_t *out_tslot) {
+    if (!out_tslot) return -1;
+    for (uint32_t i = 1; i < PROCD_MAX_THREADS; i++) {
+        if (g_threads[i].state == 0 && g_threads[i].tid == 0) {
+            memset(&g_threads[i], 0, sizeof(thread_t));
+            g_threads[i].tid    = g_next_tid++;
+            g_threads[i].state  = 1; /* running */
+            *out_tslot = i;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int procd_thread_free(uint32_t tslot) {
+    if (tslot == 0 || tslot >= PROCD_MAX_THREADS) return -1;
+    memset(&g_threads[tslot], 0, sizeof(thread_t));
+    return 0;
+}
+
+proc_t *procd_table_get(uint32_t slot) {
+    if (slot >= PROCD_MAX_PROCS) return NULL;
+    return &g_procs[slot];
+}
