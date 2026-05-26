@@ -75,6 +75,17 @@ typedef struct lucas_fd {
      * (write / sendto / etc.) on this fd return -EACCES instead of the
      * legacy synthetic-success ghost rollback.  Stdio is never locked. */
     uint8_t            ghost_locked;
+
+    /* N-CONNECT · Tier-2 phantom fast-path marker.  Set to true by
+     * lucas_sys_connect() when the sotbox is in Tier-2 (functor F_2 ·
+     * is_shadow) AND the destination is non-local.  When set, the
+     * connect handler skips tcp_active_open + the 100-tick spin and
+     * returns synthetic success immediately.  Sibling unit
+     * N-PHANTOM-SYNTH reads this mark from sendto/recvfrom to divert
+     * those flows through the phantom server (sotOs-net-phantom). */
+    bool               phantom_redirected;
+    uint32_t           phantom_dst_ip_be;    /* dst IP in network byte order */
+    uint16_t           phantom_dst_port_be;  /* dst port in network byte order */
 } lucas_fd_t;
 
 typedef struct lucas_state {

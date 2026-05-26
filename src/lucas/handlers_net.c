@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <sotnet/sotnet.h>
 #include <sotnet/tcp_conn.h>
 #include <sotnet/dns.h>
@@ -227,10 +228,58 @@ int64_t lucas_sys_accept4(lucas_state_t *st,
 }
 
 /* ------------------------------------------------------------------ */
+/* N-CONNECT · helpers for the Tier-2 phantom fast-path.               */
+/* ------------------------------------------------------------------ */
+
+/* Returns true if `ip_be` is NOT loopback (127.0.0.0/8) and NOT in the
+ * QEMU user-mode NAT subnet (10.0.2.0/24).  The local subnet covers the
+ * gateway (10.0.2.2), the sotbox's own IP (10.0.2.15), and the in-tree
+ * phantom server (10.0.2.15).  Bytes of `ip_be` are stored in network
+ * order on the wire · on little-endian hosts that means byte[0] of the
+ * uint32 (LSB) is the FIRST octet of the dotted quad.  Comparisons here
+ * use byte-level extraction so the predicate is endian-neutral.
+ *
+ * Self-contained · sibling unit N-PHANTOM-SYNTH may inline its own copy
+ * or share via a future common header. */
+static inline bool ip_is_non_local(uint32_t ip_be)
+{
+    uint8_t b0 = (uint8_t)( ip_be        & 0xFF);  /* first octet  */
+    uint8_t b1 = (uint8_t)((ip_be >>  8) & 0xFF);  /* second octet */
+    uint8_t b2 = (uint8_t)((ip_be >> 16) & 0xFF);  /* third octet  */
+    /* Loopback 127.0.0.0/8 · entire /8 considered local. */
+    if (b0 == 127) return false;
+    /* QEMU NAT 10.0.2.0/24. */
+    if (b0 == 10 && b1 == 0 && b2 == 2) return false;
+    return true;
+}
+
+/* Mark `fd` as phantom-redirected.  Stores the destination IP/port so
+ * the sibling N-PHANTOM-SYNTH unit's sendto/recvfrom handlers can read
+ * the mark and route the flow through the phantom server.  Idempotent
+ * · safe to call multiple times on the same fd. */
+static inline void sotbox_socket_mark_phantom(lucas_state_t *st, int fd,
+                                              uint32_t ip_be,
+                                              uint16_t port_be)
+{
+    if (fd < 0 || fd >= LUCAS_MAX_FDS) return;
+    if (st->fds[fd].kind != LUCAS_FD_SOCKET) return;
+    st->fds[fd].phantom_redirected  = true;
+    st->fds[fd].phantom_dst_ip_be   = ip_be;
+    st->fds[fd].phantom_dst_port_be = port_be;
+}
+
+/* ------------------------------------------------------------------ */
 /* connect() · sotNet-δ-1 · drive TCP active open synchronously.       */
 /* Calls tcp_active_open() then spins sotnet_poll + tcp_timer_tick     */
 /* until the conn reaches ESTABLISHED, CLOSED (RST), or 100-tick TO.   */
 /* The fd↔conn linkage is δ-2 work · here we only return success/fail. */
+/*                                                                     */
+/* N-CONNECT · adds a Tier-2 phantom fast-path AT THE TOP: when the    */
+/* sotbox is in Tier-2 (functor F_2 · is_shadow) and the destination   */
+/* is non-local, mark the fd as phantom-redirected and return synthetic*/
+/* success immediately.  Skips the real TCP handshake + 100-tick spin  */
+/* that would otherwise time out for unreachable C2 addresses (e.g.,   */
+/* the demo's 45.77.12.98:443) and block the orch fault loop.          */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_connect(lucas_state_t *st,
                            uint64_t fd, uint64_t addr_vaddr, uint64_t addrlen,
@@ -272,6 +321,37 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     uint8_t  d = (uint8_t)(sa.addr_be >> 24);
     uint16_t port_host = (uint16_t)(((sa.port_be & 0xFF) << 8) |
                                     ((sa.port_be >> 8) & 0xFF));
+
+    /* N-CONNECT · Tier-2 phantom fast-path · skip the real TCP
+     * handshake.  Applies only when the sotbox is in Tier-2 (functor
+     * F_2 · is_shadow) AND the destination is non-local.  Tier-0
+     * (pass-through) and Tier-1 (ghost · gated above with -EACCES)
+     * paths are unchanged.  Loopback / local-subnet destinations also
+     * skip the fast-path so test traffic to 10.0.2.x and 127.0.0.1
+     * keeps running through the real sotnet stack. */
+    if (st->functor && st->functor->is_shadow && ip_is_non_local(sa.addr_be)) {
+        sotbox_socket_mark_phantom(st, (int)fd, sa.addr_be, sa.port_be);
+        printf("[phantom] connect FAST-PATH · pid=%u tier=2 dst=%u.%u.%u.%u:%u fd=%lu · synthetic success\n",
+               (unsigned)st->fake_pid, a, b, c, d, port_host,
+               (unsigned long)fd);
+
+        /* Emit the existing TCP_OPEN sentinel event so downstream
+         * audit/correlation (sentinel-ext auto-promote, sotGuard
+         * NET_CONNECT) sees the connect attempt.  tcp_audit_open()
+         * is fire-and-forget: it copies the relevant fields out of
+         * the conn into seL4 MRs / sotguard_event_t, so a stack-
+         * local stub conn is safe (no heap, no escape). */
+        struct tcp_conn stub;
+        memset(&stub, 0, sizeof(stub));
+        stub.origin_pid     = (uint32_t)st->fake_pid;
+        stub.remote_ip_be   = sa.addr_be;
+        stub.remote_port_be = sa.port_be;
+        stub.local_port_be  = 0;  /* no real ephemeral port allocated */
+        stub.state          = TCP_STATE_ESTABLISHED;
+        tcp_audit_open(&stub);
+
+        return 0;
+    }
 
     struct tcp_conn *conn = tcp_active_open(sa.addr_be, sa.port_be,
                                               (uint32_t)st->fake_pid);
