@@ -337,4 +337,11 @@ typedef struct orch_dump_heap_reply {
     uint64_t brk_top;
 } orch_dump_heap_reply_t;      /* 24 bytes = 3 words */
 
+/* SOTSHELL-REOPEN · root sends this after the L4-L11 demo sequence
+ * completes so orch re-enters the sotShell command-window loop on the
+ * previously-allocated shell_ep.  Without this, the scripted demo's
+ * trailing `quit` permanently closes the window and sotShell's
+ * interactive mode cannot reach orch.  No payload. */
+#define ORCH_OP_REOPEN_SHELL 25
+
 #endif

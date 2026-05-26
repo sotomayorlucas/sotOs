@@ -23,6 +23,7 @@
 #include <lucas/vfs.h>
 #include <orch/proto.h>
 #include <sotguard/event.h>
+#include <lucas/agent_deception_py.h>   /* xxd-generated · plants /agent_deception.py */
 #include "sto_local.h"
 #include "state.h"
 #include <string.h>
@@ -153,6 +154,15 @@ static void lazy_init(void)
         "note: TODO ROTATE THESE KEYS NEXT QUARTER · also remove this file\n"
         "owner: lucas@example.internal\n";
     lucas_sotfs_plant("/honey-readme.txt", readme, strlen(readme));
+
+    /* STAR demo · plant the agent_deception.py script (5-stage Python agent
+     * that exercises all 7 STAR triggers).  Operator runs it via:
+     *   sotos> inject-script /agent_deception.py
+     * sotShell spawns python3.12-static with the path as argv (NOT -c), so
+     * the script size is not bounded by the spawn argv pool. */
+    lucas_sotfs_plant("/agent_deception.py",
+                      scripts_demo_agent_deception_py,
+                      scripts_demo_agent_deception_py_len);
 
     /* sotFS-θ trigger demo · simulate ransomware behavior.
      *

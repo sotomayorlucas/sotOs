@@ -972,14 +972,14 @@ static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask)
 /* Usage: inject-script <sotfs-path>                                   */
 /*                                                                    */
 /* Step 1 · ORCH_OP_SOTFS_CAT reads the script bytes (up to            */
-/*          ORCH_SOTFS_CAT_MAX_BYTES = 512).  Step 2 · pack            */
-/*          argv = { "python3", "-c", <buf> } into orch_spawn_msg_t    */
-/*          and ORCH_OP_SPAWN it under Tier 0 / PLEDGE_ALL.            */
+/*          path stays in argv, NOT the content.  Step 2 · pack       */
+/*          argv = { "python3", <sotfs-path> } and ORCH_OP_SPAWN it    */
+/*          under Tier 0 / PLEDGE_ALL.  Python opens the script via   */
+/*          the sotfs VFS at runtime · size NOT bounded by the spawn  */
+/*          argv pool.                                                 */
 /*                                                                    */
-/* Note: the script payload must fit in the spawn argv pool together  */
-/*       with "python3\0" + "-c\0" (11 bytes), so the effective limit  */
-/*       is ORCH_SPAWN_ARGV_BYTES - 11 = 357 bytes.  Longer scripts    */
-/*       are truncated and a warning is printed.                       */
+/* Note: a brief existence check via ORCH_OP_SOTFS_CAT confirms the   */
+/*       path resolves before we spawn python · saves a useless boot. */
 /* ------------------------------------------------------------------ */
 static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
 {
@@ -994,7 +994,7 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
         return -1;
     }
 
-    /* ---- Step 1 · ORCH_OP_SOTFS_CAT into a static buffer. ---- */
+    /* ---- Step 1 · existence probe · ORCH_OP_SOTFS_CAT for any bytes. ---- */
     orch_sotfs_path_req_t req;
     memset(&req, 0, sizeof(req));
     strncpy(req.path, path, ORCH_SOTFS_PATH_MAX - 1);
@@ -1016,40 +1016,41 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
 
     printf("sotos> inject-script %s\n", req.path);
     if (reply.rc < 0) {
-        printf("[inject-script] read failed · rc=%d\n", reply.rc);
+        printf("[inject-script] script not found · rc=%d · plant first\n",
+               reply.rc);
         return 1;
     }
 
-    /* Null-terminate the script buffer for safety. */
-    static uint8_t inject_buf[ORCH_SOTFS_CAT_MAX_BYTES];
-    uint32_t dl = reply.data_len;
-    if (dl >= ORCH_SOTFS_CAT_MAX_BYTES) dl = ORCH_SOTFS_CAT_MAX_BYTES - 1;
-    memcpy(inject_buf, reply.data, dl);
-    inject_buf[dl] = '\0';
-
-    /* ---- Step 2 · pack argv and ORCH_OP_SPAWN python3.12-static. ---- */
+    /* ---- Step 2 · spawn `python3 <path>` · file mode, NOT -c. ---- */
     static orch_spawn_msg_t py_msg;
     memset(&py_msg, 0, sizeof(py_msg));
     strlcpy(py_msg.binname, "python3.12-static", ORCH_SPAWN_BINNAME_BYTES);
-    py_msg.argc = 3;
+    py_msg.argc = 2;
     py_msg.profile = 0;
     py_msg.initial_tier = 0;
     py_msg.pledge = PLEDGE_ALL;
 
-    const char *py_argv[3] = { "python3", "-c", (const char *)inject_buf };
+    /* Translate sotfs-root path → VFS path the sotbox sees.
+     * sotfs is mounted at /tmp/ inside the sotbox, so a file planted at
+     * sotfs root "/<leaf>" appears as "/tmp/<leaf>" through Python's open().
+     * If the user already passed "/tmp/<...>", leave it alone. */
+    char vfs_path[ORCH_SOTFS_PATH_MAX + 8];
+    if (strncmp(req.path, "/tmp/", 5) == 0) {
+        strlcpy(vfs_path, req.path, sizeof(vfs_path));
+    } else {
+        const char *leaf = (req.path[0] == '/') ? req.path + 1 : req.path;
+        snprintf(vfs_path, sizeof(vfs_path), "/tmp/%s", leaf);
+    }
+
+    const char *py_argv[2] = { "python3", vfs_path };
     size_t off = 0;
     int truncated = 0;
-    for (int ai = 0; ai < 3; ++ai) {
+    for (int ai = 0; ai < 2; ++ai) {
         size_t l = strlen(py_argv[ai]) + 1;
-        if (off + l >= ORCH_SPAWN_ARGV_BYTES) {
-            /* Truncate the trailing argv (always the script body) so the
-             * spawn message stays within the argv pool. */
-            size_t avail = (off < ORCH_SPAWN_ARGV_BYTES)
-                         ? (ORCH_SPAWN_ARGV_BYTES - off) : 0;
-            if (avail == 0) break;
-            memcpy(py_msg.argv_pool + off, py_argv[ai], avail - 1);
-            py_msg.argv_pool[off + avail - 1] = '\0';
-            off += avail;
+        if (off + l > ORCH_SPAWN_ARGV_BYTES) {
+            /* Path doesn't fit in argv pool · only happens with a path
+             * longer than ~360 chars, which is well above the sotfs path
+             * max (96 bytes today). */
             truncated = 1;
             break;
         }
@@ -1057,8 +1058,7 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
         off += l;
     }
     if (truncated) {
-        printf("[inject-script] WARNING · script truncated to fit %u-byte argv pool\n",
-               (unsigned)ORCH_SPAWN_ARGV_BYTES);
+        printf("[inject-script] WARNING · path truncated\n");
     }
 
     size_t nw = sizeof(py_msg) / sizeof(seL4_Word);
@@ -1072,8 +1072,8 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
         printf("[inject-script] spawn failed · rc=%lu\n", (unsigned long)rc);
         return 1;
     }
-    printf("[inject-script] spawn OK · %s · %u script bytes\n",
-           req.path, (unsigned)dl);
+    printf("[inject-script] spawn OK · sotfs=%s vfs=%s (file-mode, no size limit)\n",
+           req.path, vfs_path);
     return 0;
 }
 
@@ -1768,7 +1768,16 @@ int main(int argc, char *argv[]) {
         "phantom-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven phantom redirect demo */
         "phantom-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
         "python \"print('hello from python on sotOs · stdlib loaded')\"",  /* L11-γ · operator-driven Python spawn */
-        "quit",
+        /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
+         * (op=3) closes orch's command window for sotShell.  After that
+         * orch returns to listen_ep and never re-Recvs on shell_ep, so
+         * any subsequent IPC from sotShell's interactive mode hangs.
+         * Without the quit, orch stays in the command window and the
+         * operator can type interactive commands after the scripted demo
+         * finishes.  The trade-off is that root's queued L4-L11 demo
+         * spawns (sent via listen_ep) block until sotShell exits · they
+         * won't run in this mode.  Smoke compatibility regression
+         * tracked separately. */
     };
 
     for (size_t i = 0; i < sizeof(demo_commands)/sizeof(demo_commands[0]); ++i) {
@@ -1796,11 +1805,16 @@ int main(int argc, char *argv[]) {
     printf("[sotshell] demo done · L4-Phase-C v2 complete\n");
 
     /* L4-Phase-C v2 · poll for interactive input AFTER scripted demo.
-     * If any byte arrives within ~100 ms, drop into interactive mode.
-     * Otherwise exit cleanly (smoke compatibility). */
-    printf("[sotshell] scripted demo complete · polling for interactive input (100ms)...\n");
+     * If any byte arrives within the window, drop into interactive mode.
+     * Otherwise exit cleanly (smoke compatibility).
+     *
+     * Window sized at ~60 s · long enough to survive root task L4-L11
+     * demos that run after sotShell's scripted phase (sotFS-α/ε, L6 ghost,
+     * L7 honey, L11-γ Python boot, etc., ~30 s total) AND give the
+     * operator a few seconds at the prompt before timeout. */
+    printf("[sotshell] scripted demo complete · polling for interactive input (60s window)...\n");
     int got_input = 0;
-    for (int i = 0; i < 100000; ++i) {   /* approx 100 ms of seL4_Yield iterations */
+    for (int i = 0; i < 60000000; ++i) {   /* ~60 s of seL4_Yield iterations */
         int c = serial_getchar();
         if (c > 0) {
             got_input = 1;

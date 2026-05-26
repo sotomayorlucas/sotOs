@@ -946,6 +946,76 @@ int main(int argc, char *argv[]) {
                             seL4_Word *src_dh = (seL4_Word *)&dreply;
                             for (size_t i = 0; i < nw_dh; ++i) seL4_SetMR(i, src_dh[i]);
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_dh));
+                        } else if (shell_op == ORCH_OP_SPAWN) {
+                            /* sotShell-driven SPAWN · used by `python "code"`
+                             * and `inject-script <path>`.  Mirrors the listen_ep
+                             * SPAWN handler · enters orch_fault_loop after the
+                             * sotbox is up, returns here when the sotbox exits.
+                             * The shell command window resumes after that. */
+                            orch_spawn_msg_t s_msg;
+                            memset(&s_msg, 0, sizeof(s_msg));
+                            {
+                                size_t snwords = sizeof(s_msg) / sizeof(seL4_Word);
+                                if (shell_len > snwords) shell_len = snwords;
+                                seL4_Word *s_dst = (seL4_Word *)&s_msg;
+                                for (size_t i = 0; i < shell_len; ++i)
+                                    s_dst[i] = seL4_GetMR(i);
+                            }
+                            s_msg.binname[ORCH_SPAWN_BINNAME_BYTES - 1] = '\0';
+
+                            const char *s_argv[16];
+                            {
+                                size_t off = 0;
+                                int n = 0;
+                                while (n < (int)s_msg.argc && n < 15) {
+                                    s_argv[n] = s_msg.argv_pool + off;
+                                    size_t sl = 0;
+                                    while (off + sl < ORCH_SPAWN_ARGV_BYTES &&
+                                           s_msg.argv_pool[off + sl] != '\0') {
+                                        ++sl;
+                                    }
+                                    off += sl + 1;
+                                    if (off > ORCH_SPAWN_ARGV_BYTES) break;
+                                    ++n;
+                                }
+                                s_argv[n] = NULL;
+                                if (n == 0) {
+                                    s_argv[0] = s_msg.binname;
+                                    s_argv[1] = NULL;
+                                }
+                            }
+
+                            unsigned long s_cpio_size =
+                                (unsigned long)(_cpio_archive_end - _cpio_archive);
+                            unsigned long s_elf_size = 0;
+                            const void *s_elf = cpio_get_file(_cpio_archive,
+                                                              s_cpio_size,
+                                                              s_msg.binname,
+                                                              &s_elf_size);
+                            if (!s_elf) {
+                                printf("[orch] sotShell SPAWN '%s' not found in CPIO\n",
+                                       s_msg.binname);
+                                seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
+                            } else {
+                                printf("[orch] sotShell SPAWN '%s' · %lu bytes · argv[0]=%s\n",
+                                       s_msg.binname, s_elf_size,
+                                       s_argv[0] ? s_argv[0] : "(null)");
+                                vfs_set_profile((int)s_msg.profile);
+                                vfs_set_tier((int)s_msg.initial_tier);
+                                int s_rc = sotbox_init(s_elf, s_elf_size, s_argv,
+                                                       (int)s_msg.initial_tier,
+                                                       s_msg.pledge);
+                                printf("[orch] sotShell SPAWN '%s' sotbox_init rc=%d\n",
+                                       s_msg.binname, s_rc);
+                                seL4_Reply(seL4_MessageInfo_new(s_rc != 0 ? 1 : 0,
+                                                                 0, 0, 0));
+                                if (s_rc == 0) {
+                                    printf("[orch] sotShell SPAWN entering fault loop\n");
+                                    orch_fault_loop(orch_get_fault_ep());
+                                    printf("[orch] sotShell SPAWN fault loop returned · resuming shell\n");
+                                    sotbox_reset_primary();
+                                }
+                            }
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");
