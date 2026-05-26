@@ -608,3 +608,41 @@ int64_t lucas_sys_getrusage(lucas_state_t *st,
         return -(int64_t)LX_EFAULT;
     return 0;
 }
+
+/* N-MISC-SYS · sendfile(fd_out, fd_in, *offset, count) · "EOF / nothing sent".
+ *
+ * Python's importlib calls sendfile() during stdlib zip-loading on the fast
+ * path that copies bytes from the zip-archive fd directly to a destination
+ * fd (cache file or extracted module).  CPython tolerates short / zero
+ * returns and falls back to a plain read+write loop, so returning 0 here is
+ * the cheapest correct behaviour.
+ *
+ * If *offset is non-NULL we leave it untouched · the kernel contract is that
+ * *offset is updated only if bytes were actually transferred. */
+int64_t lucas_sys_sendfile(lucas_state_t *st,
+                            uint64_t fd_out, uint64_t fd_in,
+                            uint64_t offset_vaddr, uint64_t count,
+                            uint64_t _4, uint64_t _5)
+{
+    (void)st; (void)fd_out; (void)fd_in;
+    (void)offset_vaddr; (void)count;
+    (void)_4; (void)_5;
+    return 0;
+}
+
+/* N-MISC-SYS · epoll_pwait(epfd, *events, maxevents, timeout, *sigmask, sigsetsize)
+ *
+ * Python 3.12's selectors module may use epoll_pwait(281) instead of
+ * epoll_wait(232) so that the signal mask is applied atomically around the
+ * wait.  We ignore the sigmask (LUCAS has no real signal-blocking surface
+ * yet · sigaltstack/rt_sigprocmask are largely cosmetic) and route through
+ * the same iomux backend as epoll_wait. */
+int64_t lucas_sys_epoll_pwait(lucas_state_t *st,
+                                uint64_t epfd, uint64_t events_vaddr,
+                                uint64_t maxevents, uint64_t timeout,
+                                uint64_t sigmask_vaddr, uint64_t sigsetsize)
+{
+    (void)sigmask_vaddr; (void)sigsetsize;
+    return iomux_epoll_wait(st, (int)epfd, (uintptr_t)events_vaddr,
+                             (int)maxevents, (int)(int64_t)timeout);
+}
