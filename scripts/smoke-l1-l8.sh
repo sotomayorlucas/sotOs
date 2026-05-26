@@ -122,6 +122,8 @@ declare -a CHECKS=(
   "sotShell·phantom-trigger:\\[phantom-trigger\\] orch acknowledged"
   # γ Phase 3-D-2: pending_recv queue · orch enqueues synthetic phantom response for later recvfrom
   "γ-Phase-3-D-2·queue:\\[sotnet-γ\\] queued recv · pid="
+  # PR1: procd Path D scaffold · banner-and-sleep ELF spawned by root
+  "PROCD·alive:\\[procd\\] alive · ep="
 )
 
 pass=0
