@@ -511,7 +511,7 @@ static procd_reply_t procd_clone_thread(const procd_request_t *req) {
  *                            mechanics stay in orch (see scope
  *                            reductions in the PR plan).
  *   CLONE_VFORK           · publishes a second PROCD_EV_PROC_BORN with
- *                            the 0xVF000000 marker so orch can suspend
+ *                            the 0xFF000000 high-byte marker so orch can suspend
  *                            the parent's TCB until the child does
  *                            exec/exit.  Actual TCB_Suspend stays in
  *                            orch/fork.c.
@@ -581,8 +581,8 @@ static procd_reply_t procd_clone_fork_like(const procd_request_t *req) {
     }
 
     /* CLONE_VFORK · caller suspends until child does exec/exit.  Procd
-     * publishes a second PROC_BORN event with the 0xVF000000 marker so
-     * orch (the only TCB-suspending authority) can find this slot and
+     * publishes a second PROC_BORN event with the 0xFF000000 high-byte
+     * marker so orch (the only TCB-suspending authority) can find this slot and
      * apply seL4_TCB_Suspend on the parent.  PR 14 scope reduction ·
      * we just record the intent; the resume side rides on the
      * existing wait4 / SIGCHLD path that already runs at child
