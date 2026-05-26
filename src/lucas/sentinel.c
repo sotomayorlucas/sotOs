@@ -20,14 +20,31 @@
 #include <orch/proto.h>
 #include <sotguard/event.h>
 
-#define SENTINEL_WRITE_THRESHOLD 100   /* in-orch fallback · dormant; external sentinel threshold=50 governs */
+/* In-orch sentinel · NOW the primary promote source for the demo.
+ * Threshold 20 matches the agent_deception.py "Stage 3 doc_3.enc"
+ * boundary: Python stdlib boot + Stages 1+2 emit ~20 write events;
+ * the 21st (mid-Stage-3) crosses this threshold and applies tier=1
+ * locally via lucas_set_tier (no IPC, no deadlock).  External
+ * sentinel-ext is forward-capped at 20 (FORWARD_LIMIT below) so it
+ * never crosses its own threshold, preventing the seL4_Call deadlock
+ * cycle described in the FORWARD_LIMIT comment. */
+#define SENTINEL_WRITE_THRESHOLD 20
 
 /* S-THRESH · external-sentinel forwarding window.  Must equal the
  * SENTINEL_EXT_WRITE_THRESHOLD in src/sentinel/main.c so the deadlock
  * guard stops forwarding exactly one event past the promotion point.
  * Raised 5 → 50 so Python stdlib boot + agent_deception Stages 1+2
  * don't trip Tier-1 promotion before Stage 3's ransomware writes. */
-#define SENTINEL_EXT_FORWARD_LIMIT 51u   /* = SENTINEL_EXT_WRITE_THRESHOLD + 1 */
+/* Must stay STRICTLY BELOW the external sentinel's trigger condition
+ * (`write_counts[pid] > SENTINEL_EXT_WRITE_THRESHOLD`) so the deadlock
+ * cycle never starts: if the external sentinel fires PROMOTE_TIER via
+ * seL4_Call(orch_ep), and orch is already inside this very stack frame
+ * blocked on seL4_Call(sent_ep) for the same event, neither side can
+ * make progress.  Capping the forward at THRESHOLD ensures the external
+ * sentinel sees at most THRESHOLD events and its `count > THRESHOLD`
+ * rule never triggers.  The in-orch rule (below, threshold 20) fires
+ * locally on the next write and applies tier=1 without IPC. */
+#define SENTINEL_EXT_FORWARD_LIMIT 20u
 
 extern seL4_CPtr orch_get_sentinel_ep(void);
 
