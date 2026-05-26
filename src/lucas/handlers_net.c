@@ -118,15 +118,13 @@ int64_t lucas_sys_socket(lucas_state_t *st,
                           uint64_t _3, uint64_t _4, uint64_t _5)
 {
     (void)_3; (void)_4; (void)_5;
-    /* TIER1-REVOKE-GATES · in Tier-1, deny new socket creation outright.
-     * Closes the new-socket() escape hole. */
-    if (st->functor && st->functor->is_ghost) {
-        st->cap_revoke_count++;
-        printf("[tier1-revoke] pid=%d socket(family=%lu, type=%lu) · -EACCES (cap_revokes=%u)\n",
-               st->fake_pid, (unsigned long)family, (unsigned long)type,
-               (unsigned int)st->cap_revoke_count);
-        return -(int64_t)13;  /* -EACCES */
-    }
+    /* In Tier-1 the sotbox is allowed to *create* sockets · the deception
+     * happens at connect() time (auto-promote Tier→2 + phantom synth
+     * fast-path).  Denying socket() outright surfaces -EACCES inside the
+     * malware before any interesting interception can fire, which makes
+     * the operator-visible narrative less useful (no `[phantom] connect
+     * FAST-PATH`, no `[dns] HIT`).  Let the cap through · gates are at
+     * connect()/sendto() where the destination is observable. */
     int fd = alloc_sotnet_fd(st, (int)family, (int)type, (int)protocol);
     printf("[sotnet-α] pid=%d socket(family=%lu, type=%lu, protocol=%lu) → fd=%d\n",
            st->fake_pid,
@@ -271,15 +269,14 @@ int64_t lucas_sys_connect(lucas_state_t *st,
                            uint64_t _3, uint64_t _4, uint64_t _5)
 {
     (void)addrlen; (void)_3; (void)_4; (void)_5;
-    /* TIER1-REVOKE-GATES · in Tier-1, deny new outbound connections.
-     * Closes the new-connect() escape hole. */
-    if (st->functor && st->functor->is_ghost) {
-        st->cap_revoke_count++;
-        printf("[tier1-revoke] pid=%d connect(fd=%lu) · -EACCES (cap_revokes=%u)\n",
-               st->fake_pid, (unsigned long)fd,
-               (unsigned int)st->cap_revoke_count);
-        return -(int64_t)13;  /* -EACCES */
-    }
+    /* In Tier-1 the connect() does NOT outright deny · instead, the
+     * destination-aware N-CONNECT-AUTO-T2 block below auto-promotes the
+     * sotbox to Tier-2 on any non-local destination, which then triggers
+     * the phantom synth fast-path further down.  This preserves the
+     * STAR deception narrative (the sotbox sees a successful connect to
+     * its C2, but the traffic was synthesized by the phantom server).
+     * Local destinations (loopback, QEMU NAT 10.0.2.0/24) fall through
+     * unchanged so DNS UDP queries to the local resolver still work. */
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
 
