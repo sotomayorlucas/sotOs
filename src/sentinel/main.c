@@ -258,21 +258,40 @@ int main(int argc, char *argv[]) {
                    pid, (unsigned long)seL4_GetMR(2));
         } else if (kind == SENTINEL_EV_WRITE) {
             if (pid >= 1 && pid < 16) {
-                write_counts[pid]++;
-                if (write_counts[pid] > SENTINEL_EXT_WRITE_THRESHOLD &&
+                /* Per-sotbox monotonic count from lucas (MR(3)) is the
+                 * authoritative counter · it resets to 0 on each new
+                 * sotbox spawn, so the threshold rule never carries stale
+                 * counts across respawns of the same fake_pid slot.
+                 * Fall back to local counter if MR(3) == 0 (old lucas
+                 * builds that don't send it · forward compatibility). */
+                uint32_t lucas_count = (uint32_t)seL4_GetMR(3);
+                if (lucas_count == 0) {
+                    write_counts[pid]++;
+                    lucas_count = write_counts[pid];
+                } else {
+                    /* Fresh sotbox detection: when lucas's per-state
+                     * counter drops below our stored count, a new sotbox
+                     * has taken the slot · clear residual state (both the
+                     * counter and the promoted-once flag) so this fresh
+                     * tenant gets a clean slate. */
+                    if (lucas_count < write_counts[pid]) {
+                        promoted[pid] = false;
+                    }
+                    write_counts[pid] = lucas_count;
+                }
+                if (lucas_count > SENTINEL_EXT_WRITE_THRESHOLD &&
                     orch_ep != 0 && !promoted[pid]) {
                     promoted[pid] = true;  /* fire promotion exactly once per pid */
                     printf("[sentinel-ext] promoting pid=%d to Tier 1 (write_count=%u > %u)\n",
-                           pid, write_counts[pid],
+                           pid, lucas_count,
                            (unsigned)SENTINEL_EXT_WRITE_THRESHOLD);
                     seL4_SetMR(0, (seL4_Word)pid);
                     seL4_SetMR(1, (seL4_Word)1);  /* tier 1 */
                     seL4_Call(orch_ep,
                               seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
-                    /* TIER2-AUTO-ESCALATE · reset the write counter after a
-                     * successful promotion so the rule cannot rapidly re-fire
-                     * if writes continue post-promotion (belt-and-suspenders;
-                     * `promoted[pid]` already guards single-fire). */
+                    /* Reset both counters so a subsequent respawn at the
+                     * same slot starts clean.  promoted[pid] stays set
+                     * (single-fire) until pid_reset (TODO). */
                     write_counts[pid] = 0;
                 }
             }

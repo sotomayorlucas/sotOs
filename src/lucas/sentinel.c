@@ -78,7 +78,16 @@ void sentinel_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
         seL4_SetMR(0, (seL4_Word)st->fake_pid);
         seL4_SetMR(1, (seL4_Word)SENTINEL_EV_WRITE);
         seL4_SetMR(2, (seL4_Word)bytes);
-        seL4_Call(sent_ep, seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 3));
+        /* MR(3) = per-sotbox monotonic write count.  Sentinel-ext's own
+         * write_counts[] is keyed by fake_pid and persists across sotbox
+         * respawns in the same slot, so it can carry stale counts from a
+         * previous tenant (e.g. the boot scripted demo runs Python at
+         * pid=1, exits with count~5; agent_deception spawns next as pid=1
+         * and crosses threshold prematurely).  By sending lucas's own
+         * per-state counter, sentinel-ext can compare against this rather
+         * than its own stale counter. */
+        seL4_SetMR(3, (seL4_Word)st->write_count);
+        seL4_Call(sent_ep, seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
     }
 
     /* SG-FS Phase 2 · additive sotGuard event emit (sentinel-ext IPC above
