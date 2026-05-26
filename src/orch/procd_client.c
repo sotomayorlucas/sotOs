@@ -213,6 +213,77 @@ int orch_procd_clone_thread(uint32_t caller_slot, uint64_t flags,
     return result;
 }
 
+/* PR 9 · OP_SETSID · announce that caller_slot has detached from its
+ * parent session and become a leader of a new session + process group
+ * both named after its own fake_pid.  On success returns the new sid
+ * (which equals the caller's fake_pid · POSIX) and writes it to
+ * *out_sid.  On the Linux-defined EPERM path (caller is already a pgrp
+ * leader) returns -1 · the caller surfaces it as -EPERM to the
+ * userspace process.
+ *
+ * Payload encoding:
+ *   MR(0) = PROCD_OP_SETSID
+ *   MR(1) = caller_slot
+ * Reply:
+ *   MR(0) = sid (>0) or -errno
+ *   MR(1) = out_slot
+ *   MR(2) = out_extra (caller's fake_pid on success) */
+int orch_procd_setsid(uint32_t caller_slot, uint32_t *out_sid) {
+    if (g_procd_listen_ep == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_SETSID);
+    seL4_SetMR(1, (seL4_Word)caller_slot);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 2));
+    (void)r;
+    int32_t result = (int32_t)seL4_GetMR(0);
+    if (result > 0 && out_sid) *out_sid = (uint32_t)result;
+    return result;
+}
+
+/* PR 9 · OP_SETPGID · place target_pid (0 = caller) into process group
+ * new_pgid (0 = target's own fake_pid).  Returns 0 on success or -errno.
+ *
+ * Payload encoding:
+ *   MR(0) = PROCD_OP_SETPGID
+ *   MR(1) = caller_slot
+ *   MR(2) = target_pid     (0 = caller's own fake_pid)
+ *   MR(3) = new_pgid       (0 = target's own fake_pid · become leader) */
+int orch_procd_setpgid(uint32_t caller_slot, uint32_t target_pid,
+                        uint32_t new_pgid) {
+    if (g_procd_listen_ep == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_SETPGID);
+    seL4_SetMR(1, (seL4_Word)caller_slot);
+    seL4_SetMR(2, (seL4_Word)target_pid);
+    seL4_SetMR(3, (seL4_Word)new_pgid);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 4));
+    (void)r;
+    return (int32_t)seL4_GetMR(0);
+}
+
+/* PR 9 · OP_GETPGID · query the pgid of target_pid (0 = caller).
+ * Returns the pgid (>=1) on success or -errno.  Writes the pgid to
+ * *out_pgid on success · the caller can use either the return value or
+ * out_pgid (kept symmetrical with setsid's out_sid for ergonomics).
+ *
+ * Payload encoding:
+ *   MR(0) = PROCD_OP_GETPGID
+ *   MR(1) = caller_slot
+ *   MR(2) = target_pid     (0 = caller's own fake_pid) */
+int orch_procd_getpgid(uint32_t caller_slot, uint32_t target_pid,
+                        uint32_t *out_pgid) {
+    if (g_procd_listen_ep == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_GETPGID);
+    seL4_SetMR(1, (seL4_Word)caller_slot);
+    seL4_SetMR(2, (seL4_Word)target_pid);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 3));
+    (void)r;
+    int32_t result = (int32_t)seL4_GetMR(0);
+    if (result >= 0 && out_pgid) *out_pgid = (uint32_t)result;
+    return result;
+}
+
 /* PR 8 · OP_THREAD_EXIT · announce that a CLONE_THREAD-spawned thread
  * has terminated.  The tid passed here is the procd-assigned fake_tid
  * returned by the matching orch_procd_clone_thread() call · NOT lucas's

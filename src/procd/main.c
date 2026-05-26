@@ -38,6 +38,12 @@ extern procd_reply_t procd_handle_wait       (const procd_request_t *req);
 extern procd_reply_t procd_handle_exec       (const procd_request_t *req);
 extern procd_reply_t procd_handle_clone      (const procd_request_t *req);
 extern procd_reply_t procd_handle_thread_exit(const procd_request_t *req);
+extern procd_reply_t procd_handle_setsid     (const procd_request_t *req);
+extern procd_reply_t procd_handle_setpgid    (const procd_request_t *req,
+                                               uint32_t target_pid,
+                                               uint32_t new_pgid);
+extern procd_reply_t procd_handle_getpgid    (const procd_request_t *req,
+                                               uint32_t target_pid);
 
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
@@ -199,7 +205,32 @@ int main(int argc, char *argv[]) {
                     seL4_Signal(ev_ntf);
                 }
                 break;
-            /* PR 9+ adds OP_SETSID, OP_SET_TIER, OP_REBIND_FUNCTOR */
+            /* PR 9 · OP_SETSID / OP_SETPGID / OP_GETPGID · pure proc_t
+             * accounting (no seL4 mechanics).  Necessary precondition for
+             * shell job control and Wine basics.  MR(2)/MR(3) reads happen
+             * inside the case bodies so the per-op unpack above doesn't
+             * have to learn about these payloads · the dispatcher's MR
+             * window is still live at this point because seL4_Reply hasn't
+             * fired yet. */
+            case PROCD_OP_SETSID:
+                rep = procd_handle_setsid(&req);
+                /* No event published for setsid in PR 9 · the audit cursor
+                 * doesn't need a wake for pure accounting changes.  PR 10+
+                 * may add PROCD_EV_SETSID once sentinel needs to observe
+                 * session-leader transitions. */
+                break;
+            case PROCD_OP_SETPGID: {
+                uint32_t target_pid = (uint32_t)seL4_GetMR(2);
+                uint32_t new_pgid   = (uint32_t)seL4_GetMR(3);
+                rep = procd_handle_setpgid(&req, target_pid, new_pgid);
+                break;
+            }
+            case PROCD_OP_GETPGID: {
+                uint32_t target_pid = (uint32_t)seL4_GetMR(2);
+                rep = procd_handle_getpgid(&req, target_pid);
+                break;
+            }
+            /* PR 10+ adds OP_SET_TIER, OP_REBIND_FUNCTOR */
             default:
                 printf("[procd] unknown op=0x%lx caller=%u\n",
                        (unsigned long)op, req.caller_slot);

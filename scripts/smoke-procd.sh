@@ -65,6 +65,13 @@ declare -a CHECKS=(
   # lucas) so we don't check for THREAD_EXITED today.
   "PROCD·clone:\\[procd\\] clone owner_slot="
   "PROCD·clone·announce:\\[lucas\\] procd thread announced pd_tid="
+  # PR 9 · OP_SETSID + OP_SETPGID + OP_GETPGID shadow-announce.  Fires
+  # when procd_pg_test.bin runs · the fixture forks once, the child
+  # calls setsid, setpgid(0,0), then getpgid(0), and prints a one-line
+  # summary.  All three procd-side handlers are exercised end to end.
+  "PROCD·setsid:\\[procd\\] setsid slot="
+  "PROCD·setpgid:\\[procd\\] setpgid slot="
+  "PROCD·pg-test:\\[pg-test\\] before_pgrp="
 )
 
 fail=0

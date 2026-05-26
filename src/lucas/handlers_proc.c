@@ -622,10 +622,30 @@ int64_t lucas_sys_getppid(lucas_state_t *st,
     return 1;
 }
 
+/* PR 9 · setsid / setpgid / getpgid / getpgrp · route through procd so
+ * the proc_t.sid / .pgid fields stay in sync across the audit + sentinel
+ * views.  When procd_slot == 0 (announce failed at spawn, or feature
+ * gate disabled) we keep the legacy stub semantics so the smoke + demo
+ * stay green.  See src/procd/handlers_lifecycle.c for the procd-side
+ * Linux-semantics rules (EPERM on duplicate setsid, target_pid==0 = self,
+ * etc.). */
 int64_t lucas_sys_getpgrp(lucas_state_t *st,
                            uint64_t _a0, uint64_t _a1, uint64_t _a2,
                            uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->procd_slot != 0) {
+        extern int orch_procd_getpgid(uint32_t caller_slot,
+                                       uint32_t target_pid,
+                                       uint32_t *out_pgid);
+        uint32_t pgid = 0;
+        int pd_rc = orch_procd_getpgid(st->procd_slot, 0, &pgid);
+        if (pd_rc < 0) {
+            printf("[lucas] procd OP_GETPGID(getpgrp) announce failed rc=%d\n",
+                   pd_rc);
+            return (int64_t)pd_rc;
+        }
+        return (int64_t)pgid;
+    }
     /* OBSD-ζ · process-group id mirrors the randomized display_pid so
      * anti-fingerprinting is consistent across all pid-returning calls. */
     if (st->display_pid == 0) st->display_pid = sotos_arc4random();
@@ -636,7 +656,20 @@ int64_t lucas_sys_getpgrp(lucas_state_t *st,
 int64_t lucas_sys_setpgid(lucas_state_t *st,
                            uint64_t pid, uint64_t pgid,
                            uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)pid; (void)pgid; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    uint32_t target_pid = (uint32_t)pid;
+    uint32_t new_pgid   = (uint32_t)pgid;
+    if (st->procd_slot != 0) {
+        extern int orch_procd_setpgid(uint32_t caller_slot,
+                                       uint32_t target_pid_,
+                                       uint32_t new_pgid_);
+        int pd_rc = orch_procd_setpgid(st->procd_slot, target_pid, new_pgid);
+        if (pd_rc < 0) {
+            printf("[lucas] procd OP_SETPGID announce failed rc=%d (target=%u pgid=%u)\n",
+                   pd_rc, target_pid, new_pgid);
+        }
+        return (int64_t)pd_rc;
+    }
     /* No-op: L3b has a single process group. */
     return 0;
 }
@@ -645,7 +678,17 @@ int64_t lucas_sys_getpgid(lucas_state_t *st,
                            uint64_t pid,
                            uint64_t _a1, uint64_t _a2, uint64_t _a3,
                            uint64_t _a4, uint64_t _a5) {
-    (void)pid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    uint32_t target_pid = (uint32_t)pid;
+    if (st->procd_slot != 0) {
+        extern int orch_procd_getpgid(uint32_t caller_slot,
+                                       uint32_t target_pid_,
+                                       uint32_t *out_pgid);
+        uint32_t pgid = 0;
+        int pd_rc = orch_procd_getpgid(st->procd_slot, target_pid, &pgid);
+        if (pd_rc < 0) return (int64_t)pd_rc;
+        return (int64_t)pgid;
+    }
     /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotos_arc4random();
     if (st->display_pid == 0) st->display_pid = 1;
@@ -656,6 +699,21 @@ int64_t lucas_sys_setsid(lucas_state_t *st,
                           uint64_t _a0, uint64_t _a1, uint64_t _a2,
                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->procd_slot != 0) {
+        extern int orch_procd_setsid(uint32_t caller_slot, uint32_t *out_sid);
+        uint32_t sid = 0;
+        int pd_rc = orch_procd_setsid(st->procd_slot, &sid);
+        if (pd_rc < 0) {
+            /* -1 (Linux EPERM) is expected when the caller is already a
+             * pgrp leader · forward unchanged.  Other negatives are
+             * announce failures · log for operator visibility. */
+            if (pd_rc != -1) {
+                printf("[lucas] procd OP_SETSID announce failed rc=%d\n", pd_rc);
+            }
+            return (int64_t)pd_rc;
+        }
+        return (int64_t)sid;
+    }
     /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotos_arc4random();
     if (st->display_pid == 0) st->display_pid = 1;

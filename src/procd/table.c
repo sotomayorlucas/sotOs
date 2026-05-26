@@ -139,3 +139,27 @@ proc_t *procd_table_first_zombie_child(uint32_t ppid) {
     }
     return NULL;
 }
+
+/* PR 9 · OP_SETPGID / OP_GETPGID support · find the proc_t by fake_pid.
+ *
+ * setpgid/getpgid take a target_pid argument; the caller may pass 0 to
+ * mean "the caller's own pid" (handled at the handler layer) or any
+ * monotonic fake_pid that procd minted previously.  This helper performs
+ * the linear scan needed to translate that pid back to its slot · skips
+ * slot 0 (the "no parent" sentinel) and any FREE slot.  Returns NULL if
+ * no live process matches the fake_pid (caller treats as -ESRCH).
+ *
+ * O(N) over PROCD_MAX_PROCS · acceptable for the smoke / demo budget;
+ * setpgid is a cold-path syscall (typically called once at shell job-
+ * control setup).  A children-list refactor lands when profiling shows
+ * hotness · same rationale as procd_table_first_zombie_child. */
+proc_t *procd_table_lookup_by_fake_pid(uint32_t fake_pid) {
+    if (fake_pid == 0) return NULL;
+    for (uint32_t i = 1; i < PROCD_MAX_PROCS; i++) {
+        if (g_procs[i].fake_pid == fake_pid &&
+            g_procs[i].state    != PROC_STATE_FREE) {
+            return &g_procs[i];
+        }
+    }
+    return NULL;
+}

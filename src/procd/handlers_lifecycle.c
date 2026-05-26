@@ -413,6 +413,107 @@ procd_reply_t procd_handle_clone(const procd_request_t *req) {
                              .out_extra = tslot };
 }
 
+/* PR 9 · OP_SETSID / OP_SETPGID / OP_GETPGID · process group + session
+ * bookkeeping.  Pure proc_t accounting · no seL4 mechanics involved.
+ *
+ * Linux semantics (relevant subset):
+ *   setsid() · caller becomes the leader of a new session AND a new
+ *     process group, both named by its pid.  Fails with EPERM if the
+ *     caller is already a process group leader (pgid == pid).  Returns
+ *     the new session id (= caller's pid).
+ *
+ *   setpgid(target_pid, new_pgid) · place target_pid in group new_pgid.
+ *     target_pid == 0 means "caller".  new_pgid == 0 means "use the
+ *     target's own pid" (the target becomes a process group leader).
+ *     PR 9 implements the simple no-policy version · we don't enforce
+ *     the "same session" / "child only" Linux restrictions yet because
+ *     procd has no full child list today (PR 13+ may add it).  Returns
+ *     0 on success.
+ *
+ *   getpgid(target_pid) · returns the pgid of target_pid.  target_pid
+ *     == 0 means "caller".
+ *
+ * The caller_slot is the procd-side slot · lucas caches it on
+ * lucas_state_t at spawn/fork announce time.  Each handler accesses
+ * the slot under the seqlock so concurrent readers (audit / sentinel)
+ * always see a coherent (pgid, sid) tuple. */
+procd_reply_t procd_handle_setsid(const procd_request_t *req) {
+    proc_t *p = procd_table_get(req->caller_slot);
+    if (!p || p->state == PROC_STATE_FREE) {
+        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+    /* Linux semantics · setsid fails with EPERM if the caller is already
+     * a process group leader (pgid == fake_pid AND sid == fake_pid).
+     * Newly-spawned slots inherit pgid=fake_pid/sid=fake_pid from
+     * procd_handle_spawn so the first setsid() after spawn is a no-op
+     * that returns EPERM · matches Linux for shell-spawned processes
+     * that fork() then setsid() (the fork() flips the inheritance so
+     * the child is no longer its own group leader). */
+    if (p->pgid == p->fake_pid && p->sid == p->fake_pid) {
+        return (procd_reply_t){ .result = -1 /* -EPERM */ };
+    }
+    procd_seqlock_begin(p);
+    p->sid  = p->fake_pid;
+    p->pgid = p->fake_pid;
+    procd_seqlock_end(p);
+    printf("[procd] setsid slot=%u sid=%u pgid=%u\n",
+           p->slot, p->sid, p->pgid);
+    return (procd_reply_t){ .result    = (int32_t)p->sid,
+                             .out_slot  = p->slot,
+                             .out_extra = p->fake_pid };
+}
+
+procd_reply_t procd_handle_setpgid(const procd_request_t *req,
+                                     uint32_t target_pid, uint32_t new_pgid) {
+    proc_t *caller = procd_table_get(req->caller_slot);
+    if (!caller || caller->state == PROC_STATE_FREE) {
+        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+
+    /* target_pid == 0 means "caller's own slot" · otherwise we accept
+     * either the caller's own fake_pid (a no-op lookup) or any other
+     * live fake_pid via the table scan helper. */
+    proc_t *target = caller;
+    if (target_pid != 0 && target_pid != caller->fake_pid) {
+        extern proc_t *procd_table_lookup_by_fake_pid(uint32_t fake_pid);
+        target = procd_table_lookup_by_fake_pid(target_pid);
+        if (!target) {
+            printf("[procd] setpgid · no proc with fake_pid=%u (caller_slot=%u)\n",
+                   target_pid, req->caller_slot);
+            return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+        }
+    }
+
+    /* new_pgid == 0 means "use the target's own pid" (the target becomes
+     * a process group leader of a group named after itself). */
+    uint32_t pgid = (new_pgid == 0) ? target->fake_pid : new_pgid;
+    procd_seqlock_begin(target);
+    target->pgid = pgid;
+    procd_seqlock_end(target);
+
+    printf("[procd] setpgid slot=%u pgid=%u (target_pid=%u caller_slot=%u)\n",
+           target->slot, target->pgid, target_pid, req->caller_slot);
+    return (procd_reply_t){ .result   = 0,
+                             .out_slot = target->slot };
+}
+
+procd_reply_t procd_handle_getpgid(const procd_request_t *req,
+                                     uint32_t target_pid) {
+    proc_t *caller = procd_table_get(req->caller_slot);
+    if (!caller || caller->state == PROC_STATE_FREE) {
+        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+
+    proc_t *target = caller;
+    if (target_pid != 0 && target_pid != caller->fake_pid) {
+        extern proc_t *procd_table_lookup_by_fake_pid(uint32_t fake_pid);
+        target = procd_table_lookup_by_fake_pid(target_pid);
+        if (!target) return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+    return (procd_reply_t){ .result   = (int32_t)target->pgid,
+                             .out_slot = target->slot };
+}
+
 /* PR 8 · OP_THREAD_EXIT · per-thread teardown announce.
  *
  * The caller (lucas) addresses the dying thread by its procd-assigned
