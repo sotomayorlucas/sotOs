@@ -64,6 +64,23 @@
                                          *  MR(2) = rip    (syscall site address)
                                          *  MR(3) = sysno  (attempted syscall number) */
 
+/* procd PR 15 · audit-trail bridge.  procd publishes events through its
+ * SHM ring; orch drains them and re-emits the load-bearing ones into the
+ * unified sentinel-log so the operator sees a single timeline.  We do NOT
+ * map one-to-one to PROCD_EV_* · only the events that matter to a human
+ * operator triaging an incident get a dedicated kind.  Everything else
+ * collapses to SENTINEL_EV_PROCD_OTHER with the original kind in arg1
+ * (so curious operators can still decode rare events from the dump). */
+#define SENTINEL_EV_PROCD_PROC_BORN        9   /* arg0=slot (fake_pid · same field) */
+#define SENTINEL_EV_PROCD_PROC_EXITED     10   /* arg0=slot · arg1=exit_code */
+#define SENTINEL_EV_PROCD_TIER_CHANGED    11   /* arg0=slot · arg1=new_tier */
+#define SENTINEL_EV_PROCD_FUNCTOR_REBOUND 12   /* arg0=slot · arg1=functor_id */
+#define SENTINEL_EV_PROCD_PHANTOM_FORK    13   /* arg0=child_slot · arg1=parent_slot */
+#define SENTINEL_EV_PROCD_DENIED_TIER3    14   /* arg0=slot · arg1=op */
+#define SENTINEL_EV_PROCD_OTHER           15   /* arg0=slot · arg1=PROCD_EV_* kind
+                                                 *   catch-all for thread lifecycle,
+                                                 *   exec_ok, sigchld, errors, etc. */
+
 typedef struct orch_promote_msg {
     int pid;     /* sotBox fake_pid */
     int tier;    /* 0/1/2 */

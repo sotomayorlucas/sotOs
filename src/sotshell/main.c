@@ -292,6 +292,14 @@ static const char *sentinel_kind_label(uint16_t kind)
         case SENTINEL_EV_CURVATURE:        return "CURVATURE";
         case SENTINEL_EV_DNS_HIT:          return "DNS_HIT";
         case SENTINEL_EV_TCP_OPEN:         return "TCP_OPEN";
+        /* procd PR 15 · audit-trail bridge labels */
+        case SENTINEL_EV_PROCD_PROC_BORN:        return "PROCD_PROC_BORN";
+        case SENTINEL_EV_PROCD_PROC_EXITED:      return "PROCD_PROC_EXITED";
+        case SENTINEL_EV_PROCD_TIER_CHANGED:     return "PROCD_TIER_CHANGED";
+        case SENTINEL_EV_PROCD_FUNCTOR_REBOUND:  return "PROCD_FUNCTOR_REBOUND";
+        case SENTINEL_EV_PROCD_PHANTOM_FORK:     return "PROCD_PHANTOM_FORK";
+        case SENTINEL_EV_PROCD_DENIED_TIER3:     return "PROCD_DENIED_TIER3";
+        case SENTINEL_EV_PROCD_OTHER:            return "PROCD_OTHER";
         default:                           return "UNKNOWN";
     }
 }

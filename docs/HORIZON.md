@@ -464,15 +464,25 @@ follows Phase 1.
 
 ## Other Items
 
-### L9 · Concurrency Story (Deferred)
+### L9 · Concurrency Story (Partially done · M2+M3+M4-B landed v0.25.0)
 
-**Goal**: Multi-threaded orch fault loop; multi-CPU seL4 kernel config tested.
+**Status update (2026-05-26):** Process server (procd · Path D sibling)
+now owns the authoritative process composition · proc_t/thread_t in
+SHM seqlock, tier+functor binding via OP_SET_TIER, pthread/glibc-parity
+CLONE_* flags + futex variants + robust_list + process groups.  Audit
+events flow through the unified sentinel-log (PR 15).  Perf baselines
+captured in `docs/bench/procd-baseline.md`.
 
-**Why later**: L9 was deferred in the C-series sprint for scope reasons.
-It is a prerequisite for L16 (Wine) and would improve orch fault-handling
-throughput.
+**Still deferred to future specs:**
+- M5 · SMP / multi-core multikernel · `KernelMaxNumNodes > 1`
+- MCS kernel migration · time as capability · tier ↔ budget mapping
+- COW fork · page-fault EP + write-protect
+- Real signal delivery · sigaction handlers + signalfd
+- F_proc full LUCAS implementation (currently the phantom-fork policy
+  gate is wired at the procd layer; the full functor-routing rewrite
+  belongs to its own spec)
 
-**Estimated effort**: ~5 dispatches · 1–2 sessions
+**Estimated effort for the residual items**: ~5 dispatches · 1–2 sessions
 
 ---
 

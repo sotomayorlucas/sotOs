@@ -136,6 +136,11 @@ static procd_event_ring_t *g_procd_ring    = NULL;
 static uint64_t            g_procd_tail    = 0;
 static uint64_t            g_procd_signals = 0;
 
+/* Forward declaration · the audit-trail bridge in orch_procd_drain
+ * (PR 15) calls orch_sentinel_log_append which is defined below. */
+static void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
+                                     uint64_t arg0, uint64_t arg1);
+
 /* procd PR 4 · non-blocking poll for procd NTF wake-ups.  Called from
  * the main loop after every seL4_Recv returns; if procd has Signaled
  * since the last poll, the notification word is non-zero and we either
@@ -160,6 +165,49 @@ static void orch_procd_drain(void)
             printf("[orch] procd-ev kind=0x%02x slot=%u seq=%lu\n",
                    (unsigned)buf[i].kind, (unsigned)buf[i].slot,
                    (unsigned long)buf[i].seq);
+
+            /* PR 15 · audit-trail bridge.  Re-emit each procd event into
+             * the in-orch sentinel ring so it appears in `sentinel-log`
+             * alongside operator-promote/pledge/DNS_HIT/TCP_OPEN/etc.  The
+             * operator now has a single chronological view of every
+             * security-relevant lifecycle and policy event.  We translate
+             * the load-bearing PROCD_EV_* kinds into dedicated
+             * SENTINEL_EV_PROCD_* slots and collapse the rest into
+             * SENTINEL_EV_PROCD_OTHER (procd kind preserved in arg1). */
+            uint16_t skind;
+            uint64_t arg1;
+            switch (buf[i].kind) {
+                case PROCD_EV_PROC_BORN:
+                    skind = SENTINEL_EV_PROCD_PROC_BORN;
+                    arg1  = 0;
+                    break;
+                case PROCD_EV_PROC_EXITED:
+                    skind = SENTINEL_EV_PROCD_PROC_EXITED;
+                    arg1  = (uint64_t)buf[i].extra32;  /* exit_code */
+                    break;
+                case PROCD_EV_TIER_CHANGED:
+                    skind = SENTINEL_EV_PROCD_TIER_CHANGED;
+                    arg1  = (uint64_t)buf[i].extra32;  /* new tier */
+                    break;
+                case PROCD_EV_FUNCTOR_REBOUND:
+                    skind = SENTINEL_EV_PROCD_FUNCTOR_REBOUND;
+                    arg1  = (uint64_t)buf[i].extra32;  /* functor id */
+                    break;
+                case PROCD_EV_PHANTOM_FORK:
+                    skind = SENTINEL_EV_PROCD_PHANTOM_FORK;
+                    arg1  = (uint64_t)buf[i].extra32;  /* parent slot */
+                    break;
+                case PROCD_EV_DENIED_TIER3:
+                    skind = SENTINEL_EV_PROCD_DENIED_TIER3;
+                    arg1  = (uint64_t)buf[i].extra32;  /* op */
+                    break;
+                default:
+                    skind = SENTINEL_EV_PROCD_OTHER;
+                    arg1  = (uint64_t)buf[i].kind;     /* preserve PROCD_EV_* */
+                    break;
+            }
+            orch_sentinel_log_append((uint32_t)buf[i].slot, skind,
+                                      (uint64_t)buf[i].slot, arg1);
         }
         if (overflow) {
             printf("[orch] procd ring overflow · lag drop\n");
