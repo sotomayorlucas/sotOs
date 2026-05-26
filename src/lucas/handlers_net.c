@@ -307,6 +307,34 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     uint16_t port_host = (uint16_t)(((sa.port_be & 0xFF) << 8) |
                                     ((sa.port_be >> 8) & 0xFF));
 
+    /* N-CONNECT-AUTO-T2 · Outbound connect to a non-local IP is the
+     * canonical "exfiltration in progress" trigger.  If the sotbox isn't
+     * Tier-2 yet, promote it now so the synthetic-response fast path
+     * below fires (otherwise we'd burn 100 ticks SYN-SENT and return
+     * ETIMEDOUT, missing the deception).  Skip 127.0.0.0/8 (loopback)
+     * and 10.0.2.0/24 (QEMU NAT · the synthetic local subnet). */
+    {
+        bool non_local = (a != 127) && !(a == 10 && b == 0 && c == 2);
+        if (non_local && st->functor && !st->functor->is_shadow) {
+            extern void lucas_set_tier(struct lucas_state *st, int tier);
+            printf("[connect] pid=%d → non-local %u.%u.%u.%u · auto-promote Tier→2 (phantom redirect)\n",
+                   st->fake_pid, a, b, c, d);
+            lucas_set_tier(st, 2);
+        }
+    }
+
+    /* N-CONNECT phantom fast-path · Tier-2 sotbox connecting non-local
+     * gets synthetic instant success (no real SYN sent).  Subsequent
+     * send/recv land in the phantom synth handler (is_phantom_redirected). */
+    if (st->functor && st->functor->is_shadow) {
+        bool non_local = (a != 127) && !(a == 10 && b == 0 && c == 2);
+        if (non_local) {
+            printf("[phantom] connect FAST-PATH · pid=%d tier=2 dst=%u.%u.%u.%u:%u · synthetic success\n",
+                   st->fake_pid, a, b, c, d, port_host);
+            return 0;
+        }
+    }
+
     struct tcp_conn *conn = tcp_active_open(sa.addr_be, sa.port_be,
                                               (uint32_t)st->fake_pid);
     if (!conn) {

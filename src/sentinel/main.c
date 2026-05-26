@@ -24,7 +24,7 @@
  * fires inside Stage 3 (7 ransomware writes to /tmp/doc_N.enc) once the
  * cumulative count crosses 50.  In-orch sentinel.c (deadlock guard) keeps
  * forwarding events up to threshold+1 so this rule can actually trip. */
-#define SENTINEL_EXT_WRITE_THRESHOLD 50u
+#define SENTINEL_EXT_WRITE_THRESHOLD 20u  /* lowered from 50 · Python stdlib boot + Stages 1-2 emit ~25 writes before Stage 3 starts; threshold at 20 fires Tier-1 promote DURING the ransomware-write stage so the operator sees ghost-rollback events in sequence with the malware's "[*] Encrypted" prints. */
 
 int main(int argc, char *argv[]) {
     seL4_CPtr recv_ep    = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;

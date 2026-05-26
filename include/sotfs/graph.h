@@ -6,7 +6,7 @@
 
 #define SOTFS_MAX_INODES   32  /* reduced from 64 for Phase 2 BSS budget */
 #define SOTFS_MAX_EDGES    64  /* reduced from 128 for Phase 2 BSS budget */
-#define SOTFS_MAX_BLOCKS   16  /* raised back to 16 to host agent_deception.py (~3 KB) */
+#define SOTFS_MAX_BLOCKS   48  /* host agent_deception.py (5.7 KB · 12 blocks) + 3 honey files + 7 demo doc_N.enc writes (~28 blocks total) */
 #define SOTFS_MAX_NAME     32
 #define SOTFS_BLOCK_SIZE   512 /* reduced from 4096 for Phase 2 BSS budget */
 
