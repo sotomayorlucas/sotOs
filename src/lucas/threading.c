@@ -297,6 +297,14 @@ int lucas_futex_wake_op(lucas_state_t *st, uint64_t uaddr, int nr_wake,
     opcode &= 0x7;
     if (shift) oparg = 1 << oparg;
 
+    /* PR 12 code review · validate BOTH opcode AND cmp upfront, BEFORE
+     * mutating uaddr2.  Previously a cmp out of range (>5) caused us to
+     * write newv to uaddr2 and then return -EINVAL, leaving torn state
+     * visible to userspace.  Catch the invalid case while uaddr2 is
+     * still untouched. */
+    if (opcode > 4) return -22;  /* -EINVAL */
+    if (cmp > 5)    return -22;  /* -EINVAL */
+
     uint32_t newv = old;
     switch (opcode) {
         case 0: newv = (uint32_t)oparg;          break;  /* FUTEX_OP_SET */
@@ -304,8 +312,6 @@ int lucas_futex_wake_op(lucas_state_t *st, uint64_t uaddr, int nr_wake,
         case 2: newv = old | (uint32_t)oparg;    break;  /* FUTEX_OP_OR  */
         case 3: newv = old & ~(uint32_t)oparg;   break;  /* FUTEX_OP_ANDN */
         case 4: newv = old ^ (uint32_t)oparg;    break;  /* FUTEX_OP_XOR */
-        default:                                          /* unsupported */
-            return -22;  /* -EINVAL */
     }
     if (lucas_copy_to_client(st, (uintptr_t)uaddr2,
                               &newv, sizeof(newv)) != 0) {
@@ -322,8 +328,7 @@ int lucas_futex_wake_op(lucas_state_t *st, uint64_t uaddr, int nr_wake,
         case 3: cond = (old <= (uint32_t)cmparg); break;  /* CMP_LE */
         case 4: cond = (old >  (uint32_t)cmparg); break;  /* CMP_GT */
         case 5: cond = (old >= (uint32_t)cmparg); break;  /* CMP_GE */
-        default:
-            return -22;  /* -EINVAL */
+        default: cond = 0;  /* unreachable · validated above */
     }
     if (cond) {
         ret += lucas_futex_wake_bitset(st, uaddr2, nr_wake2, ~(uint32_t)0);
