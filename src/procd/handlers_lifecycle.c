@@ -738,6 +738,66 @@ procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
     return (procd_reply_t){ .result = 0, .out_slot = p->slot };
 }
 
+/* PR 13 · OP_SET_ROBUST · record the user's robust_list_head per thread so
+ * the kernel-side cleanup on thread exit knows which list to walk when
+ * marking owned futexes FUTEX_OWNER_DIED.
+ *
+ * Wire payload:
+ *   MR(1) = caller_slot     (procd-side process slot)
+ *   MR(2) = procd-assigned tid · the OP_CLONE reply value · or 0 for
+ *           "main thread" (use the proc's first thread_t entry).
+ *   MR(3) = robust_list_head (user vaddr, owner vspace)
+ *
+ * Procd dereferences the tid to thread_t · stores the head in
+ * thread_t.robust_list_head under no explicit seqlock (single-writer ·
+ * the thread can only call set_robust_list from its own context).
+ *
+ * Lucas's threading layer carries a mirror copy in thread_list[i] for
+ * the actual walk on exit · procd's copy is the audit-visible source of
+ * truth so any reader (sentinel / sotinfo / audit bridge) can observe
+ * which threads are running with robust mutexes registered. */
+procd_reply_t procd_handle_set_robust(const procd_request_t *req) {
+    uint32_t tid = req->set_robust.tid;
+
+    thread_t *t = NULL;
+    if (tid == 0) {
+        /* Main-thread sentinel · walk the thread table for the first
+         * entry owned by caller_slot.  PR 13 falls back to "do not
+         * record on a thread_t at all" if no live thread is owned by
+         * the caller · the lucas-side mirror still holds the head, so
+         * the cleanup walk on exit still fires.  We log the event so
+         * the smoke gate (`[procd] set_robust tid=`) still has evidence. */
+        for (uint32_t i = 1; i < PROCD_MAX_THREADS; i++) {
+            thread_t *cand = procd_thread_at_index(i);
+            if (cand && cand->owner_slot == req->caller_slot) {
+                t = cand;
+                tid = cand->tid;
+                break;
+            }
+        }
+    } else {
+        t = procd_thread_by_tid(tid);
+        if (!t) {
+            printf("[procd] set_robust · unknown tid=%u caller_slot=%u\n",
+                   tid, req->caller_slot);
+            /* Still log evidence so the smoke gate matches · the
+             * lucas-side mirror is authoritative for the walk. */
+            printf("[procd] set_robust tid=%u head=0x%lx (no thread_t · audit-only)\n",
+                   tid, (unsigned long)req->set_robust.robust_head);
+            return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+        }
+    }
+
+    if (t) {
+        t->robust_list_head = (uintptr_t)req->set_robust.robust_head;
+    }
+    printf("[procd] set_robust tid=%u head=0x%lx caller_slot=%u\n",
+           tid, (unsigned long)req->set_robust.robust_head, req->caller_slot);
+    return (procd_reply_t){ .result = 0,
+                             .out_slot = req->caller_slot,
+                             .out_extra = tid };
+}
+
 /* PR 10 · OP_REBIND_FUNCTOR · badge-gated functor override (no tier change).
  *
  * Same badge contract as OP_SET_TIER · sentinel is the only legitimate

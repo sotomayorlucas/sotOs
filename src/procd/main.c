@@ -38,6 +38,7 @@ extern procd_reply_t procd_handle_wait       (const procd_request_t *req);
 extern procd_reply_t procd_handle_exec       (const procd_request_t *req);
 extern procd_reply_t procd_handle_clone      (const procd_request_t *req);
 extern procd_reply_t procd_handle_thread_exit(const procd_request_t *req);
+extern procd_reply_t procd_handle_set_robust (const procd_request_t *req);
 extern procd_reply_t procd_handle_setsid     (const procd_request_t *req);
 extern procd_reply_t procd_handle_setpgid    (const procd_request_t *req,
                                                uint32_t target_pid,
@@ -153,6 +154,12 @@ int main(int argc, char *argv[]) {
             /* PR 8 · thread exit · MR(2) is the procd-assigned fake_tid
              * from the matching OP_CLONE reply. */
             req.thread_exit.tid     = (uint32_t)seL4_GetMR(2);
+        } else if (op == PROCD_OP_SET_ROBUST) {
+            /* PR 13 · per-thread robust_list_head registration.
+             * MR(2) = procd-assigned tid (0 = main thread sentinel).
+             * MR(3) = user vaddr of the robust_list_head struct. */
+            req.set_robust.tid         = (uint32_t)seL4_GetMR(2);
+            req.set_robust.robust_head = (uint64_t)seL4_GetMR(3);
         }
 
         procd_reply_t rep = { .result = -38 /* -ENOSYS */,
@@ -217,6 +224,13 @@ int main(int argc, char *argv[]) {
                 if (rep.result >= 0 && ev_ntf) {
                     seL4_Signal(ev_ntf);
                 }
+                break;
+            /* PR 13 · OP_SET_ROBUST · per-thread robust_list_head
+             * registration.  No event published (audit-only mutation
+             * of thread_t.robust_list_head) · subscribers don't need a
+             * wake on every pthread init. */
+            case PROCD_OP_SET_ROBUST:
+                rep = procd_handle_set_robust(&req);
                 break;
             /* PR 9 · OP_SETSID / OP_SETPGID / OP_GETPGID · pure proc_t
              * accounting (no seL4 mechanics).  Necessary precondition for

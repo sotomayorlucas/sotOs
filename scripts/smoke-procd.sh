@@ -130,6 +130,17 @@ declare -a CHECKS=(
   # may not fire in a given run.  The pattern is listed here so a
   # full demo-loop run gets credit.
   "PROCD·cond·broadcast:\\[cond-test\\] PASS"
+  # PR 13 · set_robust_list announce + thread-exit robust walk.  The
+  # procd-robust-test fixture calls set_robust_list(2) on main + one
+  # worker thread · the announce fires twice (main with tid=0, worker
+  # with non-zero pd_tid).  Scope reduction per PR 13 plan: we don't
+  # drive a real pthread mutex EOWNERDEAD round-trip because that
+  # needs glibc/musl runtime · the smoke gate is the [procd] set_robust
+  # line firing at least once.  Operator evidence on stdout:
+  #   [procd] set_robust tid=N head=0x... caller_slot=M
+  #   [robust-test] set_robust announced
+  "PROCD·set_robust:\\[procd\\] set_robust tid="
+  "PROCD·robust·fixture:\\[robust-test\\] set_robust announced"
 )
 
 fail=0

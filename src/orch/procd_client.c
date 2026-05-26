@@ -342,6 +342,41 @@ int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid)
     return (int32_t)seL4_GetMR(0);
 }
 
+/* PR 13 · OP_SET_ROBUST · per-thread robust_list_head registration.
+ *
+ * Called by lucas's lucas_sys_set_robust_list handler whenever a
+ * userspace thread publishes its robust_list head pointer (glibc/musl
+ * do this very early in pthread initialization).  Procd records the
+ * head on the matching thread_t entry · the lucas-side mirror in
+ * thread_list[i].robust_list_head drives the actual walk on thread
+ * exit (FUTEX_OWNER_DIED + futex wake).
+ *
+ * tid == 0 is the "main thread" sentinel · procd's handler falls back
+ * to the first thread_t entry owned by caller_slot, or treats the call
+ * as audit-only if no live thread is bound yet.  Best-effort · failure
+ * is logged but does not break the lucas-side syscall return path.
+ *
+ * Payload encoding:
+ *   MR(0) = PROCD_OP_SET_ROBUST
+ *   MR(1) = caller_slot  (procd-side process slot)
+ *   MR(2) = tid          (procd-assigned fake_tid · 0 = main thread)
+ *   MR(3) = robust_head  (userspace vaddr of struct robust_list_head)
+ * Reply:
+ *   MR(0) = 0 on success or -errno. */
+int orch_procd_set_robust(uint32_t caller_slot, uint32_t tid,
+                            uint64_t robust_head)
+{
+    if (g_procd_listen_ep == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_SET_ROBUST);
+    seL4_SetMR(1, (seL4_Word)caller_slot);
+    seL4_SetMR(2, (seL4_Word)tid);
+    seL4_SetMR(3, (seL4_Word)robust_head);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 4));
+    (void)r;
+    return (int32_t)seL4_GetMR(0);
+}
+
 /* PR 10 · OP_SET_TIER · authoritative tier mutation through procd.
  *
  * MUST use the badged g_procd_set_tier_ep (not g_procd_listen_ep) so

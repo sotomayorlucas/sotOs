@@ -81,6 +81,13 @@ typedef struct {
         } thread_exit;
         struct {
             uint64_t robust_head;
+            /* PR 13 · the procd-assigned tid for the calling thread ·
+             * 0 is the "main thread" sentinel (procd falls back to the
+             * proc's first thread_t entry).  Sits adjacent to the head
+             * so both fields are read with two seL4_GetMR calls on the
+             * receive side. */
+            uint32_t tid;
+            uint32_t _pad;
         } set_robust;
         uint8_t raw[64];
     };

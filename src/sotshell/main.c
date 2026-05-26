@@ -1117,6 +1117,43 @@ static int cmd_procd_cond_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_procd_robust_test · PR 13 · spawn the procd_robust_test.bin    */
+/*                         fixture · main thread + 1 worker each call */
+/*                         set_robust_list(2).  Exercises the         */
+/*                         OP_SET_ROBUST shadow-announce + the lucas- */
+/*                         side robust_list walk on thread exit.     */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_robust_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t prt_msg;
+    memset(&prt_msg, 0, sizeof(prt_msg));
+    const char *prt_argv[] = { "procd_robust_test" };
+    strlcpy(prt_msg.binname, "procd_robust_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    prt_msg.argc         = 1;
+    prt_msg.profile      = 0;
+    prt_msg.initial_tier = 0;
+    prt_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(prt_argv[0]) + 1;
+    memcpy(prt_msg.argv_pool + off, prt_argv[0], l);
+    size_t nw = sizeof(prt_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&prt_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-robust-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-robust-test] spawn OK · set_robust_list(2) announces in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_procd_exec_test · PR 7 · spawn busybox-static.bin with argv    */
 /*                       {"sh", "-c", "ls /"}.  busybox sh parses    */
 /*                       the -c form with a single command and tail- */
@@ -1843,6 +1880,10 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "procd-cond-test") == 0) {
         return cmd_procd_cond_test(orch_ep);
     }
+    /* PR 13 · spawn the robust-test fixture (set_robust_list smoke). */
+    if (strcmp(cmd, "procd-robust-test") == 0) {
+        return cmd_procd_robust_test(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -1986,6 +2027,7 @@ int main(int argc, char *argv[]) {
         "procd-pthread-test",                   /* procd PR 8 · clone(CLONE_VM|CLONE_THREAD) shadow-announce smoke */
         "procd-pg-test",                        /* procd PR 9 · setsid/getpgid shadow-announce smoke */
         "procd-cond-test",                      /* procd PR 12 · futex WAIT_BITSET/WAKE_BITSET broadcast smoke */
+        "procd-robust-test",                    /* procd PR 13 · set_robust_list announce + thread-exit walk smoke */
         "python \"print('hello from python on sotOs · stdlib loaded')\"",  /* L11-γ · operator-driven Python spawn */
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that

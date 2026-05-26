@@ -504,10 +504,16 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
     if (is_thread_create) {
         /* U2 · real threading: allocate a fresh TCB sharing parent's
          * vspace + cnode.  Helper is in threading.c · extern in-body to
-         * comply with U2's no-file-scope-additions constraint. */
+         * comply with U2's no-file-scope-additions constraint.
+         *
+         * PR 13 · pass ctid (child_tid_ptr) through so the helper can
+         * stash it in thread_list[slot].clear_tid_ptr for the per-thread
+         * exit path's futex(addr, 1) wake (joiners block on this
+         * address inside pthread_join). */
         extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t newsp,
-                                          uint64_t tls, uint64_t flags);
-        return lucas_thread_clone(st, newsp, tls, flags);
+                                          uint64_t tls, uint64_t flags,
+                                          uint64_t ctid);
+        return lucas_thread_clone(st, newsp, tls, flags, ctid);
     }
 
     /* L3a: ignore clone-specific flags · treat as plain fork. */
@@ -786,16 +792,69 @@ int64_t lucas_sys_nanosleep(lucas_state_t *st,
     return 0;
 }
 
-/* set_robust_list: musl thread init publishes its robust-futex list head.
- * U6 · store head/len in state so a subsequent get_robust_list reads back
- * the same values.  Kernel never dereferences these inside our model. */
+/* set_robust_list: pthread thread init publishes its robust-futex list head.
+ *
+ * PR 13 · we now ALSO:
+ *   1. Stash head into thread_list[i].robust_list_head for the most likely
+ *      calling thread (the most recently spawned worker that hasn't yet
+ *      published a robust head), so the per-thread exit path can walk
+ *      this list and mark owned mutexes FUTEX_OWNER_DIED.  Falls back to
+ *      st->robust_list_head when no thread slot is a plausible match
+ *      (main thread case).
+ *   2. Shadow-announce to procd via OP_SET_ROBUST so procd's thread_t
+ *      entry tracks the same head pointer · operator sees the
+ *      `[procd] set_robust tid=N head=0x..` line at every pthread init.
+ *
+ * Lucas single-vCPU model means we can't reliably tell which thread issued
+ * the syscall from the badge alone (all threads share the parent badge in
+ * the shared fault EP); the "most-recent-with-empty-head" heuristic is
+ * deliberate scope reduction · pthread init's set_robust_list happens
+ * immediately after the clone returns, so the heuristic matches in
+ * practice.  If main calls set_robust_list (glibc's first thread), there
+ * are no thread_list slots yet and we fall back to st->robust_list_head +
+ * tid=0 (procd's "main thread" sentinel). */
 int64_t lucas_sys_set_robust_list(lucas_state_t *st,
                                     uint64_t head, uint64_t len,
                                     uint64_t _a2, uint64_t _a3,
                                     uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    st->robust_list_head = head;
-    st->robust_list_len  = (size_t)len;
+
+    /* Find the most-recent thread slot that has no robust head yet ·
+     * that's the most likely caller.  Scan in reverse so newer threads
+     * win over older ones if both happen to be empty. */
+    uint32_t pd_tid = 0;
+    int target_idx = -1;
+    for (int i = 7; i >= 0; --i) {
+        if (st->thread_list[i].tcb != 0 &&
+            st->thread_list[i].robust_list_head == 0) {
+            target_idx = i;
+            pd_tid     = st->thread_list[i].procd_tid;
+            break;
+        }
+    }
+    if (target_idx >= 0) {
+        st->thread_list[target_idx].robust_list_head = head;
+    } else {
+        /* Main thread or fallback · store on the legacy per-state slot. */
+        st->robust_list_head = head;
+        st->robust_list_len  = (size_t)len;
+    }
+
+    /* Shadow-announce to procd · best-effort.  pd_tid == 0 means "main
+     * thread" · procd's handler can interpret 0 by falling back to the
+     * proc's first thread_t entry (we keep the call so the smoke gate
+     * fires even on the main-thread path). */
+    if (st->procd_slot != 0) {
+        extern int orch_procd_set_robust(uint32_t caller_slot, uint32_t tid,
+                                           uint64_t robust_head);
+        int pd_rc = orch_procd_set_robust(st->procd_slot, pd_tid, head);
+        if (pd_rc < 0) {
+            printf("[lucas] procd OP_SET_ROBUST announce failed rc=%d (tid=%u head=0x%lx)\n",
+                   pd_rc, pd_tid, (unsigned long)head);
+        }
+    }
+    printf("[lucas] set_robust_list head=0x%lx len=%lu local_tid=%d pd_tid=%u\n",
+           (unsigned long)head, (unsigned long)len, target_idx, pd_tid);
     return 0;
 }
 

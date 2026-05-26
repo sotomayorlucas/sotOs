@@ -54,7 +54,14 @@
 /* OBSD-ε OMALLOC · bounded-array alignment asserts (defense-in-depth).
  * Verify the threading tables are sized so memset on release is well-
  * defined, and that the bounds in this file (literal 8 / 16) match the
- * actual array sizes declared in state.h. */
+ * actual array sizes declared in state.h.
+ *
+ * PR 13 · thread_list[] is now a struct array (was bare seL4_CPtr[8]) so
+ * each slot also carries procd_tid / robust_list_head / clear_tid_ptr.
+ * The 8-slot bound stays the same so the IPC-buffer stride below (and
+ * the n_threads <= 8 fast path) continues to apply.  The "aligned to 8
+ * bytes" assert remains valid because every field in the struct is at
+ * least 4-byte aligned and the largest field is 8-byte. */
 _Static_assert((sizeof(((lucas_state_t *)0)->thread_list) % 8) == 0,
                "OBSD-ε: thread_list must be 8-byte aligned");
 _Static_assert((sizeof(((lucas_state_t *)0)->thread_list) /
@@ -338,6 +345,81 @@ int lucas_futex_wake_op(lucas_state_t *st, uint64_t uaddr, int nr_wake,
 
 /* --- thread cleanup on sotBox exit --------------------------------------- */
 
+/* PR 13 · walk the dying thread's robust_list, mark every owned futex
+ * with FUTEX_OWNER_DIED (bit 30, 0x40000000), and wake one waiter on
+ * each.  Linux ABI · include/uapi/linux/futex.h:
+ *
+ *   struct robust_list_head {
+ *       struct robust_list *list;           // +0
+ *       long                futex_offset;   // +8
+ *       struct robust_list *list_op_pending;// +16
+ *   };
+ *   struct robust_list { struct robust_list *next; };
+ *
+ * Each entry's lock word lives at (entry_addr + futex_offset).  We bound
+ * the walk by ROBUST_WALK_LIMIT to defend against a malicious circular
+ * list.  All copies use lucas_copy_{from,to}_client which validate the
+ * userspace mapping · a missing page just stops the walk early. */
+#define ROBUST_WALK_LIMIT 2048
+#define FUTEX_OWNER_DIED  0x40000000u
+#define FUTEX_TID_MASK    0x3FFFFFFFu
+
+void lucas_walk_robust_list(lucas_state_t *st, uint64_t head_ptr,
+                              uint32_t dying_tid) {
+    if (head_ptr == 0) return;
+    extern int lucas_copy_from_client(lucas_state_t *st,
+                                        uintptr_t client_vaddr,
+                                        void *buf, size_t size);
+    extern int lucas_copy_to_client(lucas_state_t *st,
+                                      uintptr_t client_vaddr,
+                                      const void *src_buf, size_t size);
+    extern int lucas_futex_wake_bitset(lucas_state_t *st, uint64_t uaddr,
+                                         int max_wake, uint32_t bitset);
+    /* head[0] = list, head[1] = futex_offset, head[2] = list_op_pending */
+    uint64_t head[3] = { 0 };
+    if (lucas_copy_from_client(st, (uintptr_t)head_ptr,
+                                 head, sizeof(head)) != 0) {
+        printf("[lucas] robust_walk · head 0x%lx unreadable · skip\n",
+               (unsigned long)head_ptr);
+        return;
+    }
+    uint64_t cur     = head[0];
+    int64_t  ofs     = (int64_t)head[1];
+    uint64_t pending = head[2];
+    int marked = 0;
+    int safety = 0;
+    while (cur != 0 && cur != head_ptr && safety < ROBUST_WALK_LIMIT) {
+        uint64_t lock_addr = (uint64_t)((int64_t)cur + ofs);
+        uint32_t lock_word = 0;
+        if (lucas_copy_from_client(st, (uintptr_t)lock_addr,
+                                     &lock_word, sizeof(lock_word)) == 0) {
+            uint32_t holder = lock_word & FUTEX_TID_MASK;
+            if (holder == dying_tid) {
+                /* Set OWNER_DIED bit, write back, then wake one. */
+                lock_word |= FUTEX_OWNER_DIED;
+                if (lucas_copy_to_client(st, (uintptr_t)lock_addr,
+                                           &lock_word, sizeof(lock_word)) == 0) {
+                    (void)lucas_futex_wake_bitset(st, lock_addr, 1, ~0u);
+                    ++marked;
+                }
+            }
+        }
+        /* Advance to the next entry · read the `next` pointer at cur+0. */
+        uint64_t next = 0;
+        if (lucas_copy_from_client(st, (uintptr_t)cur,
+                                     &next, sizeof(next)) != 0) {
+            break;
+        }
+        cur = next;
+        ++safety;
+    }
+    if (marked > 0) {
+        printf("[lucas] robust_walk tid=%u head=0x%lx · marked %d futexes OWNER_DIED\n",
+               dying_tid, (unsigned long)head_ptr, marked);
+    }
+    (void)pending;
+}
+
 /* L7 · suspend all child TCBs created via CLONE_VM | CLONE_THREAD.
  *
  * Without this, child threads created by pthread fixtures (e.g. M2 pthread
@@ -352,22 +434,73 @@ int lucas_futex_wake_op(lucas_state_t *st, uint64_t uaddr, int nr_wake,
  * tight loop after parent exit_group.  Suspending child TCBs cleanly stops
  * the loop and prevents the cross-sotBox contamination.
  *
+ * PR 13 · before suspending, walk each thread's robust_list to mark owned
+ * mutexes FUTEX_OWNER_DIED + wake one waiter (for join-on-exit semantics
+ * in glibc/musl), and shadow-announce OP_THREAD_EXIT to procd so the
+ * proc_t.n_threads counter + thread_t table stay coherent.  The
+ * procd-side announce is best-effort (failure is logged, not fatal).
+ *
  * We only Suspend, not Delete · the TCB object capabilities are still
  * referenced from thread_list[] and full teardown would require unmapping
  * each thread's IPC buffer page and freeing both the TCB and frame caps.
  * For now suspending is enough to silence the WAKE storm. */
 void lucas_threads_suspend_all(lucas_state_t *st) {
     for (int i = 0; i < 8; ++i) {
-        seL4_CPtr t = st->thread_list[i];
+        seL4_CPtr t = st->thread_list[i].tcb;
         if (t == 0) continue;
+
+        /* PR 13 · walk this thread's robust list BEFORE suspending so any
+         * owned futex gets OWNER_DIED + a wakeup before its TCB stops
+         * running.  Order matters · suspending first would leave the
+         * lock_word write racing with a peer's read; walking under the
+         * still-running thread is safe because lucas is single-vCPU. */
+        uint32_t pd_tid = st->thread_list[i].procd_tid;
+        uint64_t rhead  = st->thread_list[i].robust_list_head;
+        if (rhead != 0 && pd_tid != 0) {
+            lucas_walk_robust_list(st, rhead, pd_tid);
+        }
+
+        /* PR 13 · also handle clear_tid_ptr · Linux semantics: kernel
+         * writes 0 at clear_tid_ptr on thread exit and wakes one futex
+         * waiter on the same address.  Joiners block on this address in
+         * pthread_join() · without the wake they'd hang past parent
+         * exit_group. */
+        uint64_t ctp = st->thread_list[i].clear_tid_ptr;
+        if (ctp != 0) {
+            extern int lucas_copy_to_client(lucas_state_t *st,
+                                              uintptr_t client_vaddr,
+                                              const void *src_buf, size_t size);
+            extern int lucas_futex_wake_bitset(lucas_state_t *st, uint64_t uaddr,
+                                                 int max_wake, uint32_t bitset);
+            uint32_t zero = 0;
+            (void)lucas_copy_to_client(st, (uintptr_t)ctp, &zero, sizeof(zero));
+            (void)lucas_futex_wake_bitset(st, ctp, 1, ~0u);
+        }
+
         int err = seL4_TCB_Suspend(t);
         if (err) {
             printf("[lucas] threads_suspend_all: TCB_Suspend(cap=%lu) failed err=%d\n",
                    (unsigned long)t, err);
         }
+
+        /* PR 13 · announce the per-thread exit to procd so proc_t.n_threads
+         * decrements + the thread_t entry frees up.  Best-effort · a
+         * failure here doesn't block the parent's exit_group. */
+        if (st->procd_slot != 0 && pd_tid != 0) {
+            extern int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid);
+            int pd_rc = orch_procd_thread_exit(st->procd_slot, pd_tid);
+            if (pd_rc < 0) {
+                printf("[lucas] procd OP_THREAD_EXIT announce failed rc=%d "
+                       "(tid=%u slot=%u)\n", pd_rc, pd_tid, st->procd_slot);
+            }
+        }
+
         /* Clear the slot so a re-entry into the same sotBox doesn't try
          * to suspend a stale cap. */
-        st->thread_list[i] = 0;
+        st->thread_list[i].tcb              = 0;
+        st->thread_list[i].procd_tid        = 0;
+        st->thread_list[i].robust_list_head = 0;
+        st->thread_list[i].clear_tid_ptr    = 0;
     }
     if (st->n_threads > 0) {
         printf("[lucas] threads_suspend_all · suspended %d child TCBs (slot=%d pid=%d)\n",
@@ -376,8 +509,8 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
     st->n_threads = 0;
     /* OBSD-ε OMALLOC · junk on free · zero the entire thread_list array
      * AFTER the per-slot Suspend + bookkeeping above.  The per-element
-     * zero on line 157 is enough today (thread_list[] is just caps), but
-     * an explicit array memset guarantees a future addition to the
+     * zero above is enough today (thread_list[] is small), but an
+     * explicit array memset guarantees a future addition to the
      * "thread cleanup" path can't accidentally leave residue and keeps
      * the OBSD-ε contract uniform across all release sites. */
     memset(st->thread_list, 0, sizeof(st->thread_list));
@@ -401,13 +534,13 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
  * Returns the new fake_tid on success, or -errno on failure. */
 int64_t lucas_thread_clone(lucas_state_t *st,
                            uint64_t newsp, uint64_t tls,
-                           uint64_t flags) {
-    /* PR 8 · the caller may need the clear_child_tid for the procd
-     * OP_CLONE announce (PR 13 will use it for futex wake on exit).
-     * For PR 8 we have no convenient access to ctid through this entry
-     * point · the announce just passes 0 for child_tid_ptr.  Wider
-     * surgery in PR 13 will plumb ctid through · today the announce is
-     * informational (THREAD_BORN event payload). */
+                           uint64_t flags, uint64_t ctid) {
+    /* PR 13 · the helper now receives ctid (child_tid_ptr from
+     * lucas_sys_clone) so the procd OP_CLONE announce carries the
+     * authoritative kernel-side address.  thread_list[slot].clear_tid_ptr
+     * stashes the same value locally so the per-thread exit path can
+     * issue the futex(addr, 1) wake without re-traversing the announce
+     * round-trip. */
 
     if (st->n_threads >= 8) {
         printf("[clone] thread_list full · -EAGAIN\n");
@@ -538,10 +671,19 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         return -(int64_t)5;
     }
 
-    /* Bookkeeping: record cap + allocate fake_tid. */
+    /* Bookkeeping: record cap + allocate fake_tid.
+     *
+     * PR 13 · thread_list[] is now a struct array; capture the slot
+     * index so subsequent fields (procd_tid, robust_list_head,
+     * clear_tid_ptr) can be filled in below after the procd announce
+     * returns. */
     int tid = ++st->next_tid;
     if (tid == 0) tid = ++st->next_tid;   /* avoid 0 */
-    st->thread_list[st->n_threads++] = new_tcb;
+    int slot_idx = st->n_threads++;
+    st->thread_list[slot_idx].tcb              = new_tcb;
+    st->thread_list[slot_idx].procd_tid        = 0;
+    st->thread_list[slot_idx].robust_list_head = 0;
+    st->thread_list[slot_idx].clear_tid_ptr    = 0;
 
     printf("[clone] thread create tid=%d shared_vspace=cap_%lu newsp=0x%lx tls=0x%lx ipc_buf=0x%lx\n",
            tid, (unsigned long)st->client_vspace,
@@ -554,30 +696,26 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * source of truth for the thread's actual execution · the announce
      * is informational for procd accounting + audit subscribers.
      *
-     * PR 8 scope reduction · we do NOT plumb child_tid_ptr through this
-     * entry point yet (lucas_sys_clone has it as `ctid` but the helper
-     * signature stops at flags/newsp/tls).  PR 13 will widen the helper
-     * to also receive ctid so robust_list cleanup can wake the joiner
-     * via the recorded clear_tid_ptr.  Passing 0 today means the
-     * thread_t entry records "no clear_tid waiter" · safe because PR 8
-     * doesn't act on the value yet.
-     *
-     * The OP_THREAD_EXIT announce is similarly deferred to PR 13 since
-     * lucas has no per-thread exit detection today (only the parent
-     * exit_group sweep via lucas_threads_suspend_all).  PR 13 adds the
-     * per-thread exit path and announces both endpoints. */
+     * PR 13 · capture the procd-assigned fake_tid into thread_list[slot]
+     * so subsequent OP_SET_ROBUST / OP_THREAD_EXIT announces from this
+     * same thread address the same thread_t entry.  PR 13 also threads
+     * child_tid_ptr through this helper · the caller (lucas_sys_clone)
+     * now passes ctid so the kernel-side robust + clear_tid bookkeeping
+     * has a per-thread record. */
     if (st->procd_slot != 0) {
         extern int orch_procd_clone_thread(uint32_t caller_slot, uint64_t flags,
                                             uint64_t tls_, uint64_t child_tid_ptr,
                                             uint32_t *out_tid);
         uint32_t pd_tid = 0;
         int pd_rc = orch_procd_clone_thread(st->procd_slot, flags,
-                                             tls, /* child_tid_ptr */ 0,
+                                             tls, /* child_tid_ptr */ ctid,
                                              &pd_tid);
         if (pd_rc < 0) {
             printf("[lucas] procd OP_CLONE announce failed rc=%d · thread continues\n",
                    pd_rc);
         } else {
+            st->thread_list[slot_idx].procd_tid     = pd_tid;
+            st->thread_list[slot_idx].clear_tid_ptr = ctid;
             printf("[lucas] procd thread announced pd_tid=%u (owner_slot=%u local_tid=%d)\n",
                    pd_tid, st->procd_slot, tid);
         }
