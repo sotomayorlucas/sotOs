@@ -141,6 +141,18 @@ declare -a CHECKS=(
   #   [robust-test] set_robust announced
   "PROCD·set_robust:\\[procd\\] set_robust tid="
   "PROCD·robust·fixture:\\[robust-test\\] set_robust announced"
+  # PR 14 · OP_CLONE fork-like path · widens the supported flag set to
+  # cover the rest of the pthread / Wine / posix_spawn canonical set
+  # (CLONE_FS / FILES / SIGHAND / PARENT / VFORK / PIDFD / PARENT_SETTID).
+  # The thread-path smoke gate above (PROCD·clone) still fires on every
+  # pthread fixture run.  The fork-like path fires whenever a sotbox
+  # calls clone() WITHOUT CLONE_THREAD · today that only happens when
+  # the operator-driven `inject-script /agent_deception.py` Stage 6
+  # fork hits the new path (os.fork() under glibc still routes through
+  # SYS_clone with CLONE_CHILD_SETTID on modern libc).  The smoke
+  # boot's 60 s window may not reach Stage 6 because Python bootstrap
+  # is slow; the pattern is listed so a full demo-loop run gets credit.
+  "PROCD·clone·extended:\\[procd\\] clone fork-like slot="
 )
 
 fail=0

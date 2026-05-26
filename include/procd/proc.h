@@ -70,6 +70,16 @@ typedef struct {
     /* audit cursor */
     uint64_t      audit_seq;
 
+    /* PR 14 · CLONE_FS / CLONE_FILES / CLONE_SIGHAND inheritance bits
+     * carried over from the parent on OP_CLONE fork-like path.  Procd
+     * only records the *intent* to share · the actual fs_struct /
+     * fd_table / sighand_struct sharing stays in orch (no new pool
+     * structs in PR 14 per the spec's scope reduction).  Bit layout
+     * mirrors the LX_CLONE_* mask so a single mask AND uncovers all
+     * three flags simultaneously. */
+    uint32_t      share_flags;
+    uint32_t      _share_pad;
+
     /* seqlock */
     volatile uint64_t version;
 } proc_t;

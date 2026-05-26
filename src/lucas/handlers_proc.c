@@ -472,34 +472,29 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
     /* L11-α-3 · log threading flags for visibility.  Python uses
      * CLONE_VM | CLONE_FILES | CLONE_FS | CLONE_SIGHAND | CLONE_THREAD
      * | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID |
-     * CLONE_CHILD_CLEARTID = 0x3d0f00.  Detect and log. */
-#define LX_CLONE_VM            0x00000100
-#define LX_CLONE_FS            0x00000200
-#define LX_CLONE_FILES         0x00000400
-#define LX_CLONE_SIGHAND       0x00000800
-#define LX_CLONE_PTRACE        0x00002000
-#define LX_CLONE_VFORK         0x00004000
-#define LX_CLONE_PARENT        0x00008000
-#define LX_CLONE_THREAD        0x00010000
-#define LX_CLONE_NEWNS         0x00020000
-#define LX_CLONE_SYSVSEM       0x00040000
-#define LX_CLONE_SETTLS        0x00080000
-#define LX_CLONE_CHILD_CLEARTID 0x00200000
+     * CLONE_CHILD_CLEARTID = 0x3d0f00.  Detect and log.
+     *
+     * PR 14 · LX_CLONE_* values come from lucas/syscalls.h (canonical
+     * source shared with procd) instead of local #defines so the bit
+     * positions stay in lockstep across the ABI. */
 
     int is_thread_create = (flags & LX_CLONE_VM) && (flags & LX_CLONE_THREAD);
-    printf("[clone] pid=%d flags=0x%lx %s%s%s%s%s%s· %s\n",
+    printf("[clone] pid=%d flags=0x%lx %s%s%s%s%s%s%s%s%s· %s\n",
            st->fake_pid, (unsigned long)flags,
-           (flags & LX_CLONE_VM)      ? "VM "      : "",
-           (flags & LX_CLONE_FS)      ? "FS "      : "",
-           (flags & LX_CLONE_FILES)   ? "FILES "   : "",
-           (flags & LX_CLONE_SIGHAND) ? "SIGHAND " : "",
-           (flags & LX_CLONE_THREAD)  ? "THREAD "  : "",
-           (flags & LX_CLONE_SETTLS)  ? "SETTLS "  : "",
+           (flags & LX_CLONE_VM)             ? "VM "      : "",
+           (flags & LX_CLONE_FS)             ? "FS "      : "",
+           (flags & LX_CLONE_FILES)          ? "FILES "   : "",
+           (flags & LX_CLONE_SIGHAND)        ? "SIGHAND " : "",
+           (flags & LX_CLONE_THREAD)         ? "THREAD "  : "",
+           (flags & LX_CLONE_SETTLS)         ? "SETTLS "  : "",
+           (flags & LX_CLONE_PARENT)         ? "PARENT "  : "",
+           (flags & LX_CLONE_VFORK)          ? "VFORK "   : "",
+           (flags & LX_CLONE_PIDFD)          ? "PIDFD "   : "",
            is_thread_create
                ? "POSIX-thread-create · real-TCB shared-vspace path (U2)"
                : "(treating as fork)");
 
-    (void)ptid; (void)ctid; (void)_5;
+    (void)_5;
 
     if (is_thread_create) {
         /* U2 · real threading: allocate a fresh TCB sharing parent's
@@ -510,16 +505,65 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
          * stash it in thread_list[slot].clear_tid_ptr for the per-thread
          * exit path's futex(addr, 1) wake (joiners block on this
          * address inside pthread_join). */
+        (void)ptid;  /* thread-path: parent_tid_ptr handled by glibc-side
+                       PARENT_SETTID flag which we honour for fork-like
+                       below; the thread path doesn't write back. */
         extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t newsp,
                                           uint64_t tls, uint64_t flags,
                                           uint64_t ctid);
         return lucas_thread_clone(st, newsp, tls, flags, ctid);
     }
 
-    /* L3a: ignore clone-specific flags · treat as plain fork. */
+    /* L3a: ignore clone-specific flags · treat as plain fork.
+     *
+     * PR 14 · honour CLONE_PARENT_SETTID and CLONE_PIDFD on the
+     * fork-like path · both write a uint32_t into the caller's
+     * parent_tid_ptr (Linux ABI · the ptr serves double duty).  We do
+     * the fork first so we have a child pid to report, then write back
+     * to the parent's vspace before returning.
+     *
+     * CLONE_PIDFD scope reduction · we don't allocate a real
+     * "pidfd" object (procd has no per-sotbox fd table accessible
+     * from procd's vspace today).  Instead we write the child's
+     * fake_pid into parent_tid_ptr · operator-visible note logged so
+     * a future PR landing real pidfd_open() can stop fudging this. */
     (void)newsp; (void)tls;
     printf("[clone] forwarding to fork (no CLONE_THREAD)\n");
-    return sotbox_fork(st);
+    int64_t child_pid = sotbox_fork(st);
+
+    if (child_pid > 0 && ptid != 0) {
+        if (flags & LX_CLONE_PARENT_SETTID) {
+            uint32_t pid32 = (uint32_t)child_pid;
+            if (lucas_copy_to_client(st, (uintptr_t)ptid,
+                                       &pid32, sizeof(pid32)) != 0) {
+                printf("[clone] CLONE_PARENT_SETTID · copy_to_client failed "
+                       "(ptid=0x%lx child=%ld)\n",
+                       (unsigned long)ptid, (long)child_pid);
+            } else {
+                printf("[clone] CLONE_PARENT_SETTID · wrote child_pid=%u to "
+                       "ptid=0x%lx\n", pid32, (unsigned long)ptid);
+            }
+        }
+        if (flags & LX_CLONE_PIDFD) {
+            /* PR 14 scope reduction · no real pidfd object today.  We
+             * stash the child's fake_pid in ptid so the caller can
+             * still address the child via the existing kill / waitpid
+             * surfaces.  A future PR adding a real per-sotbox fd table
+             * accessible across vspaces can replace this with a true
+             * pidfd. */
+            uint32_t pidfd_placeholder = (uint32_t)child_pid;
+            if (lucas_copy_to_client(st, (uintptr_t)ptid,
+                                       &pidfd_placeholder,
+                                       sizeof(pidfd_placeholder)) != 0) {
+                printf("[clone] CLONE_PIDFD recorded · copy_to_client failed\n");
+            } else {
+                printf("[clone] CLONE_PIDFD recorded · fd allocation deferred · "
+                       "placeholder=%u at ptid=0x%lx\n",
+                       pidfd_placeholder, (unsigned long)ptid);
+            }
+        }
+    }
+    return child_pid;
 }
 
 /*

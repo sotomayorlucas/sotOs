@@ -49,6 +49,7 @@
 #include <procd/shm.h>
 #include <procd/events.h>
 #include <procd/functor.h>
+#include <lucas/syscalls.h>  /* PR 14 · LX_CLONE_* canonical flag values */
 
 extern proc_t   *procd_table_get(uint32_t slot);
 extern proc_t   *procd_table_first_zombie_child(uint32_t ppid);
@@ -408,16 +409,16 @@ procd_reply_t procd_handle_exec(const procd_request_t *req) {
 
 /* PR 8 · OP_CLONE · thread-path announce.
  *
- * Scope reduction (carried forward to PR 14):
- *   Only the POSIX thread case (CLONE_VM|CLONE_THREAD) is honoured.  A
- *   bare clone() that lacks CLONE_THREAD is fork-equivalent · the caller
- *   should route through OP_FORK instead.  Any other flag combination is
- *   rejected with -ENOSYS and a PROCD_EV_CLONE_FLAG_ENOSYS event so the
- *   operator sees the unsupported flow.  PR 14 widens the supported set
- *   (FS/FILES/SIGHAND/PARENT/VFORK/PIDFD) once the lucas-side semantics
- *   are wired.
+ * Scope reduction (PR 8 · widened by PR 14):
+ *   PR 8 only honoured the POSIX-thread case (CLONE_VM|CLONE_THREAD) and
+ *   rejected everything else with -ENOSYS.  PR 14 widens the dispatcher
+ *   (see procd_handle_clone below) so the broader pthread / Wine
+ *   canonical set (CLONE_FS / FILES / SIGHAND / PARENT / VFORK / PIDFD /
+ *   PARENT_SETTID) is handled · the namespace + ptrace flags stay
+ *   rejected with -ENOSYS so an operator-visible CLONE_FLAG_ENOSYS event
+ *   fires if a sotbox tries to escape via unshare-like semantics.
  *
- * On success procd:
+ * On the thread path procd:
  *   1. Allocates a thread_t entry, assigning a monotonic fake_tid.
  *   2. Records tls_base + clear_tid_ptr for the future PR 13 robust_list
  *      cleanup / futex wake on exit.  ipc_buffer_vaddr stays 0 · lucas
@@ -428,25 +429,13 @@ procd_reply_t procd_handle_exec(const procd_request_t *req) {
  *
  * The reply encodes the fake_tid in `result` (>0) so the caller can
  * stash it for the eventual OP_THREAD_EXIT correspondence; `out_slot`
- * echoes the owner slot, `out_extra` carries the thread table index. */
-procd_reply_t procd_handle_clone(const procd_request_t *req) {
-    /* CLONE_THREAD = 0x10000, CLONE_VM = 0x100 · sotbox /
-     * pthread fixtures use exactly this combo (see
-     * src/lucas/handlers_proc.c lucas_sys_clone).  Mask the flags to the
-     * thread set and refuse anything else. */
-    const uint64_t LX_CLONE_VM     = 0x00000100ull;
-    const uint64_t LX_CLONE_THREAD = 0x00010000ull;
-    if (!(req->clone.flags & LX_CLONE_THREAD) ||
-        !(req->clone.flags & LX_CLONE_VM)) {
-        procd_event_ring_t *ring = procd_shm_ring();
-        if (ring) procd_event_publish(ring, PROCD_EV_CLONE_FLAG_ENOSYS,
-                                       req->caller_slot,
-                                       (uint32_t)req->clone.flags);
-        printf("[procd] clone REJECTED · unsupported flags=0x%lx caller_slot=%u\n",
-               (unsigned long)req->clone.flags, req->caller_slot);
-        return (procd_reply_t){ .result = -38 /* -ENOSYS */ };
-    }
-
+ * echoes the owner slot, `out_extra` carries the thread table index.
+ *
+ * PR 14 · this function is now a *helper* invoked by procd_handle_clone
+ * after the dispatcher has classified the flag set as thread-path.  The
+ * dispatcher already checked CLONE_VM + CLONE_SIGHAND and rejected the
+ * out-of-scope namespace flags · we don't repeat those checks here. */
+static procd_reply_t procd_clone_thread(const procd_request_t *req) {
     proc_t *owner = procd_table_get(req->caller_slot);
     if (!owner || owner->state == PROC_STATE_FREE ||
                   owner->state == PROC_STATE_DEAD) {
@@ -503,6 +492,192 @@ procd_reply_t procd_handle_clone(const procd_request_t *req) {
     return (procd_reply_t){ .result    = (int32_t)t->tid,
                              .out_slot  = req->caller_slot,
                              .out_extra = tslot };
+}
+
+/* PR 14 · OP_CLONE · fork-like path.
+ *
+ * Triggered when clone() lacks CLONE_THREAD (so the caller wants a new
+ * proc_t, not a thread_t).  Mirrors procd_handle_fork's allocation but
+ * also honours the Wine-canonical inheritance flags:
+ *
+ *   CLONE_PARENT          · child inherits parent's ppid (instead of
+ *                            the parent becoming the ppid).  Used by
+ *                            posix_spawn / vfork's CLONE_PARENT path.
+ *   CLONE_FS / FILES /
+ *     SIGHAND             · recorded in proc_t.share_flags so a future
+ *                            orch read of the bitmask can drive the
+ *                            actual cwd / fd-table / signal-handler
+ *                            sharing.  PR 14 records intent only · the
+ *                            mechanics stay in orch (see scope
+ *                            reductions in the PR plan).
+ *   CLONE_VFORK           · publishes a second PROCD_EV_PROC_BORN with
+ *                            the 0xVF000000 marker so orch can suspend
+ *                            the parent's TCB until the child does
+ *                            exec/exit.  Actual TCB_Suspend stays in
+ *                            orch/fork.c.
+ *
+ * The orch-side caller (orch_procd_fork() / orch's clone() handler in
+ * a future PR) is responsible for honouring CLONE_PIDFD and
+ * CLONE_PARENT_SETTID by writing the appropriate value into the user's
+ * parent_tid_ptr after this returns · those are user-vspace writes
+ * that procd cannot perform.
+ *
+ * The reply encodes the new child slot in `result` (>0); `out_slot`
+ * echoes it and `out_extra` carries the child's fake_pid. */
+static procd_reply_t procd_clone_fork_like(const procd_request_t *req) {
+    proc_t *parent = procd_table_get(req->caller_slot);
+    if (!parent || parent->state == PROC_STATE_FREE ||
+                   parent->state == PROC_STATE_DEAD) {
+        printf("[procd] clone fork-like · invalid parent slot=%u (state=%d)\n",
+               req->caller_slot, parent ? (int)parent->state : -1);
+        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+
+    uint32_t slot = 0;
+    if (procd_slot_alloc(&slot) != 0) {
+        procd_event_ring_t *ring = procd_shm_ring();
+        if (ring) procd_event_publish(ring, PROCD_EV_TABLE_FULL,
+                                       req->caller_slot, 0);
+        printf("[procd] clone fork-like FAILED · table full (parent=%u)\n",
+               req->caller_slot);
+        return (procd_reply_t){ .result = -11 /* -EAGAIN */ };
+    }
+
+    proc_t *child = procd_table_get(slot);
+    if (!child) {
+        return (procd_reply_t){ .result = -11 };
+    }
+
+    procd_seqlock_begin(child);
+    /* CLONE_PARENT · child's ppid = parent's ppid (becomes a sibling).
+     * Otherwise standard fork inheritance · ppid = parent's fake_pid. */
+    if (req->clone.flags & LX_CLONE_PARENT) {
+        child->ppid = parent->ppid;
+    } else {
+        child->ppid = parent->fake_pid;
+    }
+    child->pgid          = parent->pgid;
+    child->sid           = parent->sid;
+    child->state         = PROC_STATE_NASCENT;
+    child->tier          = parent->tier;
+    child->functor_fs    = parent->functor_fs;
+    child->functor_net   = parent->functor_net;
+    child->functor_proc  = parent->functor_proc;
+    child->pledge_mask   = parent->pledge_mask;
+    child->exit_code     = 0;
+    /* PR 14 · record CLONE_FS / FILES / SIGHAND inheritance intent.
+     * The actual sharing mechanism (orch's fd-table sharing, sighand
+     * struct sharing, etc.) is left to orch · procd just records the
+     * intent so audit / sentinel can observe what the caller asked
+     * for.  Mask only the three share-flag bits so unrelated bits
+     * don't leak into share_flags. */
+    child->share_flags = (uint32_t)(req->clone.flags &
+        (LX_CLONE_FS | LX_CLONE_FILES | LX_CLONE_SIGHAND));
+    procd_seqlock_end(child);
+
+    procd_event_ring_t *ring = procd_shm_ring();
+    if (ring) {
+        procd_event_publish(ring, PROCD_EV_PROC_BORN, slot, child->fake_pid);
+    }
+
+    /* CLONE_VFORK · caller suspends until child does exec/exit.  Procd
+     * publishes a second PROC_BORN event with the 0xVF000000 marker so
+     * orch (the only TCB-suspending authority) can find this slot and
+     * apply seL4_TCB_Suspend on the parent.  PR 14 scope reduction ·
+     * we just record the intent; the resume side rides on the
+     * existing wait4 / SIGCHLD path that already runs at child
+     * exec/exit. */
+    if (req->clone.flags & LX_CLONE_VFORK) {
+        /* 0xFF000000 high-byte tag · fake_pid values are minted from a
+         * 1-based monotonic counter capped by PROCD_MAX_PROCS (256)
+         * today, so the high byte stays well below 0xFF and the tag
+         * is unambiguous when orch decodes the marker payload. */
+        if (ring) {
+            procd_event_publish(ring, PROCD_EV_PROC_BORN,
+                                 slot, 0xFF000000u | child->fake_pid);
+        }
+        printf("[procd] clone fork-like · CLONE_VFORK marker · parent_slot=%u "
+               "child_slot=%u (orch honours suspend)\n",
+               req->caller_slot, slot);
+    }
+
+    printf("[procd] clone fork-like slot=%u fake_pid=%u ppid=%u flags=0x%lx "
+           "share=0x%x%s\n",
+           slot, child->fake_pid, child->ppid,
+           (unsigned long)req->clone.flags,
+           child->share_flags,
+           (req->clone.flags & LX_CLONE_VFORK) ? " VFORK" : "");
+
+    return (procd_reply_t){ .result    = (int32_t)slot,
+                             .out_slot  = slot,
+                             .out_extra = child->fake_pid };
+}
+
+/* PR 14 · OP_CLONE dispatcher · widen the supported flag set.
+ *
+ * Linux pthread_create (glibc/musl) uses the canonical set
+ *   CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
+ *   | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID
+ *   | CLONE_CHILD_CLEARTID
+ * which Python observes as 0x3d0f00.  PR 8 only honoured CLONE_VM +
+ * CLONE_THREAD (and CLONE_SETTLS, CLONE_CHILD_CLEARTID) · this PR adds
+ * CLONE_FS / CLONE_FILES / CLONE_SIGHAND / CLONE_PARENT / CLONE_VFORK /
+ * CLONE_PIDFD / CLONE_PARENT_SETTID so glibc / Wine / posix_spawn paths
+ * can land cleanly.
+ *
+ * Out of scope · the namespace flags (CLONE_NEW{NS,PID,USER,NET,IPC,UTS,
+ * CGROUP}) and CLONE_PTRACE return -ENOSYS with a PROCD_EV_CLONE_FLAG_ENOSYS
+ * event so an operator-visible audit fires on any unshare-like escape
+ * attempt.  Tier 2/3 sotboxes can't legitimately want these flags ·
+ * the rejection is intentional.
+ *
+ * Dispatch logic:
+ *   1. Reject the out-of-scope namespace / ptrace flags · -ENOSYS.
+ *   2. CLONE_THREAD set · validate CLONE_VM + CLONE_SIGHAND, delegate
+ *      to procd_clone_thread (existing PR 8 implementation).
+ *   3. Otherwise · fork-like path · delegate to procd_clone_fork_like
+ *      (new in PR 14).
+ *
+ * Spec: see plan PR 14 step 14.2. */
+procd_reply_t procd_handle_clone(const procd_request_t *req) {
+    uint64_t flags = req->clone.flags;
+
+    /* Reject the namespace + ptrace flags that are explicitly out of
+     * scope.  Operator sees CLONE_FLAG_ENOSYS with the offending mask
+     * so audit pipelines can attribute the attempt to the caller. */
+    const uint64_t unsupported = LX_CLONE_NEWNS | LX_CLONE_NEWPID |
+                                  LX_CLONE_NEWUSER | LX_CLONE_NEWNET |
+                                  LX_CLONE_NEWIPC | LX_CLONE_NEWUTS |
+                                  LX_CLONE_NEWCGROUP | LX_CLONE_PTRACE;
+    if (flags & unsupported) {
+        procd_event_ring_t *ring = procd_shm_ring();
+        if (ring) procd_event_publish(ring, PROCD_EV_CLONE_FLAG_ENOSYS,
+                                       req->caller_slot,
+                                       (uint32_t)(flags & unsupported));
+        printf("[procd] clone REJECTED · namespace/ptrace flags=0x%lx caller_slot=%u\n",
+               (unsigned long)(flags & unsupported), req->caller_slot);
+        return (procd_reply_t){ .result = -38 /* -ENOSYS */ };
+    }
+
+    /* Thread path · CLONE_THREAD requires CLONE_VM + CLONE_SIGHAND per
+     * Linux ABI (kernel/fork.c · do_clone validates this combo).  A
+     * bare CLONE_THREAD without VM/SIGHAND is meaningless and Linux
+     * returns -EINVAL; we mirror that. */
+    if (flags & LX_CLONE_THREAD) {
+        if (!(flags & LX_CLONE_VM) || !(flags & LX_CLONE_SIGHAND)) {
+            printf("[procd] clone · CLONE_THREAD without VM+SIGHAND · -EINVAL "
+                   "(flags=0x%lx caller_slot=%u)\n",
+                   (unsigned long)flags, req->caller_slot);
+            return (procd_reply_t){ .result = -22 /* -EINVAL */ };
+        }
+        return procd_clone_thread(req);
+    }
+
+    /* Fork-like path · new proc_t, eager-copy by orch.  PR 14 honours
+     * CLONE_PARENT inheritance and stashes CLONE_FS/FILES/SIGHAND
+     * intent on the child's share_flags; CLONE_VFORK publishes the
+     * extra marker event for orch to consume. */
+    return procd_clone_fork_like(req);
 }
 
 /* PR 9 · OP_SETSID / OP_SETPGID / OP_GETPGID · process group + session
