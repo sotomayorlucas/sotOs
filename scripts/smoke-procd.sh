@@ -39,6 +39,13 @@ declare -a CHECKS=(
   "PROCD·ring·unit:\\[procd-unit\\] PASS test_event_ring_overflow"
   "PROCD·ring·marker:\\[procd\\] event channel marker published"
   "PROCD·ring·e2e:\\[orch\\] procd-ev kind=0x10 slot=0"
+  # PR 5 · OP_SPAWN announce / handler smoke checks.  The handler line
+  # only fires when PROCD_TAKEOVER_SPAWN=ON · the announce line is the
+  # client-side gate.  Both should appear once OFF→ON flip is exercised
+  # by the configure-time -DPROCD_TAKEOVER_SPAWN=ON build (run
+  # bash scripts/smoke-procd.sh AFTER the ON build for the final 11/11).
+  "PROCD·spawn·announce:\\[orch\\] procd announced slot="
+  "PROCD·spawn·handler:\\[procd\\] spawn slot="
 )
 
 fail=0

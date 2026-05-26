@@ -21,7 +21,10 @@ target_link_libraries(sotos-procd-lib
     muslc
     sel4_autoconf)
 
-add_executable(sotOs-procd main.c shm_init.c)
+# PR 5 · handlers_lifecycle.c lives in the procd ELF (not the shared lib)
+# so the procd-unit test ELF doesn't drag in a printf-using object it
+# never calls.  Mirrors the shm_init.c split for the same reason.
+add_executable(sotOs-procd main.c shm_init.c handlers_lifecycle.c)
 
 target_include_directories(sotOs-procd PRIVATE
     ${CMAKE_SOURCE_DIR}/include)

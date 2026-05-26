@@ -122,6 +122,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->procd_event_ntf_slot >= free_start) {
         free_start = (seL4_CPtr)bs->procd_event_ntf_slot + 1;
     }
+    /* procd PR 5: root may have placed the procd listen EP cap into orch's CSpace
+     * (used by orch_procd_spawn for OP_SPAWN announce).  Same free_start dance. */
+    if (bs->procd_listen_ep_slot != 0
+        && (seL4_CPtr)bs->procd_listen_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->procd_listen_ep_slot + 1;
+    }
     seL4_CPtr free_end   = (seL4_CPtr)1u << 17;   /* T3 created a 17-bit cnode · L11-β-2 */
 
     g_allocman = bootstrap_use_current_1level(

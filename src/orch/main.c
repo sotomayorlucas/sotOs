@@ -265,6 +265,19 @@ int main(int argc, char *argv[]) {
                        (unsigned long)g_procd_ntf, (void *)g_procd_ring,
                        g_procd_ring ? "drain" : "only");
 
+                /* procd PR 5 · CROSSING-OF-RUBICON · capture the listen
+                 * EP cap so orch can seL4_Call into procd.  Defined in
+                 * procd_client.c; 0 means "not delegated" and the
+                 * announce becomes a no-op (legacy orch path stays
+                 * authoritative). */
+                {
+                    extern seL4_CPtr g_procd_listen_ep;
+                    g_procd_listen_ep = (seL4_CPtr)bs.procd_listen_ep_slot;
+                    printf("[orch] procd listen EP slot=%lu (%s)\n",
+                           (unsigned long)g_procd_listen_ep,
+                           g_procd_listen_ep ? "active" : "absent · announce disabled");
+                }
+
                 int rc = orch_bootstrap_init(&bs);
                 if (rc != 0) {
                     printf("[orch] orch_bootstrap_init failed (rc=%d)\n", rc);
@@ -411,6 +424,37 @@ int main(int argc, char *argv[]) {
                 int rc = sotbox_init(elf_bytes, elf_size, spawn_argv,
                                      (int)msg.initial_tier, msg.pledge);
                 printf("[orch] SPAWN '%s' sotbox_init rc=%d\n", msg.binname, rc);
+
+#ifdef PROCD_TAKEOVER_SPAWN
+                /* PR 5 · CROSSING-OF-RUBICON · shadow-announce every new
+                 * sotbox to procd so it can own the proc_t/tier/functor
+                 * accounting.  Orch still owns the seL4 mechanics for
+                 * PR 5; PR 6/7 flips full ownership.  On failure we keep
+                 * the legacy path live (rc-from-procd is informational
+                 * only · we don't unwind the sotbox). */
+                if (rc == 0) {
+                    extern int orch_procd_spawn(uint64_t, uint32_t, int,
+                                                  const char *const argv[],
+                                                  proc_tier_t, uint64_t,
+                                                  uint32_t *, uint32_t *);
+                    uint32_t procd_slot = 0, procd_fake_pid = 0;
+                    int pd_rc = orch_procd_spawn(
+                        /* elf_offset · unused in PR 5 */ 0,
+                        /* elf_size   · unused in PR 5 */ 0,
+                        (int)msg.argc,
+                        spawn_argv,
+                        (proc_tier_t)msg.initial_tier,
+                        msg.pledge,
+                        &procd_slot, &procd_fake_pid);
+                    if (pd_rc < 0) {
+                        printf("[orch] procd OP_SPAWN announce failed rc=%d · sotbox still spawned\n",
+                               pd_rc);
+                    } else {
+                        printf("[orch] procd announced slot=%u fake_pid=%u\n",
+                               procd_slot, procd_fake_pid);
+                    }
+                }
+#endif
 
                 /* Reply to root BEFORE entering the fault loop (root is
                  * blocked on IPC waiting for our reply; we must reply before
@@ -1086,6 +1130,35 @@ int main(int argc, char *argv[]) {
                                                        s_msg.pledge);
                                 printf("[orch] sotShell SPAWN '%s' sotbox_init rc=%d\n",
                                        s_msg.binname, s_rc);
+#ifdef PROCD_TAKEOVER_SPAWN
+                                /* PR 5 · same shadow-announce as the root
+                                 * SPAWN path · see ORCH_OP_SPAWN handler
+                                 * above for the rationale. */
+                                if (s_rc == 0) {
+                                    extern int orch_procd_spawn(uint64_t,
+                                                                  uint32_t,
+                                                                  int,
+                                                                  const char *const argv[],
+                                                                  proc_tier_t,
+                                                                  uint64_t,
+                                                                  uint32_t *,
+                                                                  uint32_t *);
+                                    uint32_t procd_slot = 0, procd_fake_pid = 0;
+                                    int pd_rc = orch_procd_spawn(
+                                        0, 0,
+                                        (int)s_msg.argc, s_argv,
+                                        (proc_tier_t)s_msg.initial_tier,
+                                        s_msg.pledge,
+                                        &procd_slot, &procd_fake_pid);
+                                    if (pd_rc < 0) {
+                                        printf("[orch] procd OP_SPAWN announce failed rc=%d · sotbox still spawned\n",
+                                               pd_rc);
+                                    } else {
+                                        printf("[orch] procd announced slot=%u fake_pid=%u\n",
+                                               procd_slot, procd_fake_pid);
+                                    }
+                                }
+#endif
                                 seL4_Reply(seL4_MessageInfo_new(s_rc != 0 ? 1 : 0,
                                                                  0, 0, 0));
                                 if (s_rc == 0) {

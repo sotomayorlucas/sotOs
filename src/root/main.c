@@ -497,12 +497,34 @@ int main(void)
             &orch_proc, pd_ntf_path_for_orch, seL4_AllRights, 0 /* unbadged */);
         if (procd_ntf_slot_in_orch != 0) {
             bs.procd_event_ntf_slot = (uint64_t)procd_ntf_slot_in_orch;
-            /* PR 5 will populate bs.procd_shm_base via vspace_share_mem_at_vaddr. */
+            /* PR 5 keeps the SHM cross-vspace mapping deferred to PR 6+
+             * because the OP_SPAWN payload fits in MRs (5 words today,
+             * 120-word budget).  procd_shm_base stays 0 so orch's main
+             * loop keeps the NTF-only synthesizer branch live. */
             bs.procd_shm_base       = 0;
             printf("[root] procd NTF minted into orch · orch_slot=%lu\n",
                    (unsigned long)procd_ntf_slot_in_orch);
         } else {
             printf("[root] procd NTF mint into orch failed · event channel half-wired\n");
+        }
+
+        /* procd PR 5 · CROSSING-OF-RUBICON · also mint the procd LISTEN
+         * EP into orch's CSpace so orch_procd_spawn can seL4_Call procd
+         * with OP_SPAWN payloads.  Unbadged because procd only has one
+         * caller in PR 5 (orch); badging arrives when sentinel and
+         * lucas start calling too (PR 10+). */
+        cspacepath_t pd_listen_path_for_orch;
+        vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
+                             &pd_listen_path_for_orch);
+        seL4_CPtr procd_listen_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, pd_listen_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (procd_listen_slot_in_orch != 0) {
+            bs.procd_listen_ep_slot = (uint64_t)procd_listen_slot_in_orch;
+            printf("[root] procd listen EP minted into orch · orch_slot=%lu\n",
+                   (unsigned long)procd_listen_slot_in_orch);
+        } else {
+            bs.procd_listen_ep_slot = 0;
+            printf("[root] procd listen EP mint into orch failed · OP_SPAWN announce disabled\n");
         }
     }
 

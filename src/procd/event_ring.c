@@ -22,17 +22,26 @@ void procd_event_ring_init(procd_event_ring_t *r) {
 
 void procd_event_publish(procd_event_ring_t *r, uint32_t kind,
                           uint32_t slot, uint32_t extra32) {
-    /* Reserve a slot via atomic increment.  Single-writer in practice
-     * (only procd publishes) but the fetch_add keeps us safe if PR 5
-     * adds a publish from procd's IPC worker thread. */
-    uint64_t seq = __atomic_fetch_add(&r->head_seq, 1, __ATOMIC_ACQ_REL);
-    procd_event_t *e = &r->entries[seq & (PROCD_EVENT_RING_N - 1)];
-    e->seq     = seq;
+    /* PR 5 fix · single-writer (procd) SPSC publish:
+     *   1. Read head (RELAXED) to reserve next slot · no concurrent writer
+     *      exists, so no atomicity needed on the reservation itself.
+     *   2. Write entry · also no barrier needed because no other writer
+     *      can race us.
+     *   3. Publish head+1 (RELEASE) so concurrent readers observe the
+     *      entry payload BEFORE they observe the head increment.  PR 4's
+     *      fetch_add-first ordering let a reader see head=N+1 while
+     *      entries[N] still held stale data.
+     *
+     * Multi-writer would need fetch_add + retry, but procd is the only
+     * publisher in sotOs (the IPC dispatcher runs single-threaded). */
+    uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_RELAXED);
+    procd_event_t *e = &r->entries[head & (PROCD_EVENT_RING_N - 1)];
+    e->seq     = head;
     e->kind    = kind;
     e->slot    = slot;
     e->extra32 = extra32;
     e->_pad    = 0;
-    __atomic_thread_fence(__ATOMIC_RELEASE);
+    __atomic_store_n(&r->head_seq, head + 1, __ATOMIC_RELEASE);
 }
 
 uint32_t procd_event_drain(const procd_event_ring_t *r, uint64_t *tail,

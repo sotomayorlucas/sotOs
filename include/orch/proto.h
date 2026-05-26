@@ -125,6 +125,14 @@ typedef struct orch_bootstrap_info {
      * into orch's vspace.  0 until PR 5 ships the cross-vspace mapping;
      * orch treats 0 as "drain disabled · NTF-only mode". */
     uint64_t  procd_shm_base;
+    /* procd PR 5 · CROSSING-OF-RUBICON · listen-EP cap in orch's CSpace
+     * that orch seL4_Calls on to send OP_SPAWN (and PR 6+ OP_FORK / EXIT /
+     * EXEC / ... ) to procd.  Minted by root from procd_listen_ep_obj
+     * after the orch process exists.  0 if procd was not pre-spawned by
+     * root or the mint failed · orch_procd_spawn short-circuits in that
+     * case so the legacy orch sotbox_init path remains the source of
+     * truth. */
+    uint64_t  procd_listen_ep_slot;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.

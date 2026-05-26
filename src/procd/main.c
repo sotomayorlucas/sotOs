@@ -10,11 +10,19 @@
  *           present, procd seL4_Signals on it after publishing each
  *           event so subscribers (orch first) can wake up + drain.
  *
+ * PR 5 · CROSSING-OF-RUBICON · the idle Yield loop is replaced by a real
+ * IPC dispatcher.  Requests arrive packed in MRs (MR(0)=op, MR(1..)=op-
+ * specific payload).  For OP_SPAWN today we accept caller_slot in MR(1),
+ * initial_tier in MR(2), and the pledge mask split across MR(3) (lo32)
+ * and MR(4) (hi32).  Cross-vspace SHM scratch passing is deferred to
+ * PR 6+ when ops need bigger payloads.
+ *
  * Spec: docs/superpowers/specs/2026-05-26-procd-process-server-design.md
  */
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sel4/sel4.h>
 #include <procd/proto.h>
 #include <procd/proc.h>
@@ -23,6 +31,7 @@
 #include <procd/functor.h>
 
 extern void *procd_shm_init(void);
+extern procd_reply_t procd_handle_spawn(const procd_request_t *req);
 
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
@@ -63,6 +72,66 @@ int main(int argc, char *argv[]) {
         printf("[procd] event ring unavailable · marker not published\n");
     }
 
-    while (1) seL4_Yield();
+    /* PR 5 · enter the IPC dispatcher.  Without a valid listen EP we
+     * fall back to the PR 4 idle loop so a broken Phase 1 mint doesn't
+     * lock procd out of debugging.  In normal boots listen_ep is the
+     * EP that orch calls into via the procd_listen_ep_slot delegated
+     * through BOOTSTRAP. */
+    if (listen_ep == 0) {
+        printf("[procd] no listen EP · idling\n");
+        while (1) seL4_Yield();
+    }
+
+    printf("[procd] dispatcher entering · listen_ep=%lu\n",
+           (unsigned long)listen_ep);
+
+    while (1) {
+        seL4_Word badge = 0;
+        seL4_MessageInfo_t info = seL4_Recv(listen_ep, &badge);
+        (void)info;
+        seL4_Word op = seL4_GetMR(0);
+
+        procd_request_t req;
+        memset(&req, 0, sizeof(req));
+        req.op           = (uint32_t)op;
+        req.caller_slot  = (uint32_t)seL4_GetMR(1);
+
+        /* PR 5 · OP_SPAWN-specific MR unpack.  Future ops add their own
+         * branch here once SHM scratch passing lands. */
+        if (op == PROCD_OP_SPAWN) {
+            req.spawn.initial_tier   = (uint32_t)seL4_GetMR(2);
+            uint64_t pl_lo           = (uint64_t)seL4_GetMR(3);
+            uint64_t pl_hi           = (uint64_t)seL4_GetMR(4);
+            req.spawn.initial_pledge = (pl_hi << 32) | (pl_lo & 0xFFFFFFFFull);
+        }
+
+        procd_reply_t rep = { .result = -38 /* -ENOSYS */,
+                               .out_slot = 0,
+                               .out_extra = 0 };
+
+        switch (op) {
+            case PROCD_OP_SPAWN:
+                rep = procd_handle_spawn(&req);
+                /* If we just published PROC_BORN, signal the subscriber
+                 * NTF so orch's main loop wakes up + drains the ring on
+                 * its next pass (in PR 4-style NTF-only mode the wake
+                 * is enough · PR 5 leaves the SHM-drain branch dormant
+                 * since SHM is not yet cross-mapped, see plan). */
+                if (rep.result >= 0 && ev_ntf) {
+                    seL4_Signal(ev_ntf);
+                }
+                break;
+            /* PR 6+ adds OP_FORK, OP_EXIT, OP_EXEC, ... */
+            default:
+                printf("[procd] unknown op=0x%lx caller=%u\n",
+                       (unsigned long)op, req.caller_slot);
+                break;
+        }
+
+        seL4_SetMR(0, (seL4_Word)rep.result);
+        seL4_SetMR(1, (seL4_Word)rep.out_slot);
+        seL4_SetMR(2, (seL4_Word)rep.out_extra);
+        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 3));
+    }
     return 0;
 }

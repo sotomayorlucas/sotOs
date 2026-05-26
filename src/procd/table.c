@@ -14,6 +14,7 @@
 #include <string.h>
 #include <procd/proc.h>
 #include <procd/shm.h>
+#include <procd/events.h>
 
 static procd_shm_header_t *g_hdr;
 static proc_t   *g_procs;
@@ -32,7 +33,12 @@ void procd_table_init(void *shm_base) {
     g_hdr->thread_n    = PROCD_MAX_THREADS;
     g_hdr->evring_ofs  = g_hdr->thread_ofs + sizeof(thread_t) * PROCD_MAX_THREADS;
     g_hdr->evring_n    = PROCD_EVENT_RING_N;
-    g_hdr->scratch_ofs = g_hdr->evring_ofs + 16 + 24 * PROCD_EVENT_RING_N;
+    /* PR 5 fix · scratch_ofs must advance past the full procd_event_ring_t
+     * structure.  The previous formula (16 + 24*N) undersized by 48 bytes
+     * because procd_event_ring_t carries a 56-byte cacheline pad (_pad[7])
+     * not 8.  Using sizeof keeps offset arithmetic in lock-step with the
+     * struct definition for future layout edits. */
+    g_hdr->scratch_ofs = g_hdr->evring_ofs + sizeof(procd_event_ring_t);
     g_hdr->scratch_size = PROCD_SHM_BYTES - g_hdr->scratch_ofs;
 
     g_procs   = (proc_t *)((uint8_t *)shm_base + g_hdr->table_ofs);
