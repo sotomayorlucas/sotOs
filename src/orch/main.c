@@ -436,8 +436,12 @@ int main(int argc, char *argv[]) {
                     extern int orch_procd_spawn(uint64_t, uint32_t, int,
                                                   const char *const argv[],
                                                   proc_tier_t, uint64_t,
-                                                  uint32_t *, uint32_t *);
+                                                  uint32_t, uint32_t *,
+                                                  uint32_t *);
                     uint32_t procd_slot = 0, procd_fake_pid = 0;
+                    /* PR 6 carry-over fix · root-driven SPAWN has no parent
+                     * sotbox; pass 0 to mean "init".  Procd interprets
+                     * caller_slot=0 as the ppid for the new process. */
                     int pd_rc = orch_procd_spawn(
                         /* elf_offset · unused in PR 5 */ 0,
                         /* elf_size   · unused in PR 5 */ 0,
@@ -445,6 +449,7 @@ int main(int argc, char *argv[]) {
                         spawn_argv,
                         (proc_tier_t)msg.initial_tier,
                         msg.pledge,
+                        /* caller_slot · 0 = init */ 0,
                         &procd_slot, &procd_fake_pid);
                     if (pd_rc < 0) {
                         printf("[orch] procd OP_SPAWN announce failed rc=%d · sotbox still spawned\n",
@@ -452,6 +457,12 @@ int main(int argc, char *argv[]) {
                     } else {
                         printf("[orch] procd announced slot=%u fake_pid=%u\n",
                                procd_slot, procd_fake_pid);
+                        /* PR 6 · stash the procd slot in the sotbox so
+                         * lucas_sys_exit_group can later announce OP_EXIT
+                         * against the right slot.  sotbox_init always
+                         * places the primary sotbox at orch slot 0. */
+                        lucas_state_t *st = sotbox_get_slot(0);
+                        if (st) st->procd_slot = procd_slot;
                     }
                 }
 #endif
@@ -1141,14 +1152,23 @@ int main(int argc, char *argv[]) {
                                                                   const char *const argv[],
                                                                   proc_tier_t,
                                                                   uint64_t,
+                                                                  uint32_t,
                                                                   uint32_t *,
                                                                   uint32_t *);
                                     uint32_t procd_slot = 0, procd_fake_pid = 0;
+                                    /* PR 6 carry-over fix · sotShell-nested
+                                     * SPAWN should pass sotShell's procd slot
+                                     * as the parent, but sotShell's slot is
+                                     * not yet tracked in orch (TODO PR 8 ·
+                                     * clone path adds the wiring).  Pass 0
+                                     * for now so the new sotbox parents to
+                                     * init; procd treats 0 as "no parent". */
                                     int pd_rc = orch_procd_spawn(
                                         0, 0,
                                         (int)s_msg.argc, s_argv,
                                         (proc_tier_t)s_msg.initial_tier,
                                         s_msg.pledge,
+                                        /* caller_slot · 0 = init (TODO PR 8) */ 0,
                                         &procd_slot, &procd_fake_pid);
                                     if (pd_rc < 0) {
                                         printf("[orch] procd OP_SPAWN announce failed rc=%d · sotbox still spawned\n",
@@ -1156,6 +1176,10 @@ int main(int argc, char *argv[]) {
                                     } else {
                                         printf("[orch] procd announced slot=%u fake_pid=%u\n",
                                                procd_slot, procd_fake_pid);
+                                        /* PR 6 · stash procd_slot · see
+                                         * root-driven SPAWN handler above. */
+                                        lucas_state_t *st = sotbox_get_slot(0);
+                                        if (st) st->procd_slot = procd_slot;
                                     }
                                 }
 #endif

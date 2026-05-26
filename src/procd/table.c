@@ -101,3 +101,19 @@ proc_t *procd_table_get(uint32_t slot) {
     if (slot >= PROCD_MAX_PROCS) return NULL;
     return &g_procs[slot];
 }
+
+/* PR 6 · OP_WAIT support · find the first ZOMBIE child of the given parent
+ * fake_pid.  Skip slot 0 (the "no parent" sentinel).  Returns NULL when
+ * the caller has no reapable children.
+ *
+ * O(N) over PROCD_MAX_PROCS is acceptable today · PR 7+ adds an explicit
+ * children-list per parent if profiling shows the wait path becomes hot. */
+proc_t *procd_table_first_zombie_child(uint32_t ppid) {
+    for (uint32_t i = 1; i < PROCD_MAX_PROCS; i++) {
+        if (g_procs[i].state == PROC_STATE_ZOMBIE &&
+            g_procs[i].ppid  == ppid) {
+            return &g_procs[i];
+        }
+    }
+    return NULL;
+}

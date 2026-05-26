@@ -966,6 +966,43 @@ static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_procd_fork_test · PR 6 · spawn the tiny procd_fork_test.bin    */
+/*                       fixture from orch's CPIO.  The binary forks  */
+/*                       once, the child exits 42, the parent wait4s */
+/*                       and exits 0 · exercises OP_FORK + OP_EXIT + */
+/*                       OP_WAIT shadow-announces against procd.     */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_fork_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t pft_msg;
+    memset(&pft_msg, 0, sizeof(pft_msg));
+    const char *pft_argv[] = { "procd_fork_test" };
+    strlcpy(pft_msg.binname, "procd_fork_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    pft_msg.argc         = 1;
+    pft_msg.profile      = 0;
+    pft_msg.initial_tier = 0;
+    pft_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(pft_argv[0]) + 1;
+    memcpy(pft_msg.argv_pool + off, pft_argv[0], l);
+    size_t nw = sizeof(pft_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&pft_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-fork-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-fork-test] spawn OK · fork+wait4 in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_inject_script · read a Python script from sotfs and spawn       */
 /*                     python3.12-static with `-c <script>`.          */
 /*                                                                    */
@@ -1629,6 +1666,10 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strncmp(cmd, "inject-script", 13) == 0 && line[i] == ' ') {
         return cmd_inject_script(orch_ep, line + i + 1);
     }
+    /* PR 6 · spawn the procd fork/exit/wait4 smoke fixture. */
+    if (strcmp(cmd, "procd-fork-test") == 0) {
+        return cmd_procd_fork_test(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -1767,6 +1808,7 @@ int main(int argc, char *argv[]) {
         "dns lookup ransomware-pay.example.",   /* sotNet-ζ · honey tripwire HIT demo */
         "phantom-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven phantom redirect demo */
         "phantom-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
+        "procd-fork-test",                      /* procd PR 6 · fork/exit/wait4 shadow-announce smoke */
         "python \"print('hello from python on sotOs · stdlib loaded')\"",  /* L11-γ · operator-driven Python spawn */
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that

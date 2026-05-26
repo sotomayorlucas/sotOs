@@ -32,6 +32,9 @@
 
 extern void *procd_shm_init(void);
 extern procd_reply_t procd_handle_spawn(const procd_request_t *req);
+extern procd_reply_t procd_handle_fork (const procd_request_t *req);
+extern procd_reply_t procd_handle_exit (const procd_request_t *req);
+extern procd_reply_t procd_handle_wait (const procd_request_t *req);
 
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
@@ -96,13 +99,21 @@ int main(int argc, char *argv[]) {
         req.op           = (uint32_t)op;
         req.caller_slot  = (uint32_t)seL4_GetMR(1);
 
-        /* PR 5 · OP_SPAWN-specific MR unpack.  Future ops add their own
-         * branch here once SHM scratch passing lands. */
+        /* MR unpack · per-op layout.  Future ops with bigger payloads
+         * use the SHM scratch region (lands once cross-vspace SHM is
+         * mapped · PR 7+). */
         if (op == PROCD_OP_SPAWN) {
             req.spawn.initial_tier   = (uint32_t)seL4_GetMR(2);
             uint64_t pl_lo           = (uint64_t)seL4_GetMR(3);
             uint64_t pl_hi           = (uint64_t)seL4_GetMR(4);
             req.spawn.initial_pledge = (pl_hi << 32) | (pl_lo & 0xFFFFFFFFull);
+        } else if (op == PROCD_OP_FORK) {
+            /* No extra payload · MR(1) (caller_slot) is the parent slot. */
+        } else if (op == PROCD_OP_EXIT) {
+            req.exit.exit_status = (int32_t)seL4_GetMR(2);
+        } else if (op == PROCD_OP_WAIT) {
+            req.wait.which   = (int32_t)seL4_GetMR(2);
+            req.wait.options = (int32_t)seL4_GetMR(3);
         }
 
         procd_reply_t rep = { .result = -38 /* -ENOSYS */,
@@ -121,7 +132,29 @@ int main(int argc, char *argv[]) {
                     seL4_Signal(ev_ntf);
                 }
                 break;
-            /* PR 6+ adds OP_FORK, OP_EXIT, OP_EXEC, ... */
+            case PROCD_OP_FORK:
+                rep = procd_handle_fork(&req);
+                /* Same NTF-wake invariant as SPAWN · a fork publishes
+                 * PROC_BORN so subscribers want to drain the ring. */
+                if (rep.result >= 0 && ev_ntf) {
+                    seL4_Signal(ev_ntf);
+                }
+                break;
+            case PROCD_OP_EXIT:
+                rep = procd_handle_exit(&req);
+                /* Exit publishes PROC_EXITED + SIGCHLD; both want wake. */
+                if (rep.result >= 0 && ev_ntf) {
+                    seL4_Signal(ev_ntf);
+                }
+                break;
+            case PROCD_OP_WAIT:
+                rep = procd_handle_wait(&req);
+                /* PROC_REAPED is published when a zombie was found. */
+                if (rep.result > 0 && ev_ntf) {
+                    seL4_Signal(ev_ntf);
+                }
+                break;
+            /* PR 7+ adds OP_EXEC, OP_CLONE, OP_THREAD_EXIT, ... */
             default:
                 printf("[procd] unknown op=0x%lx caller=%u\n",
                        (unsigned long)op, req.caller_slot);

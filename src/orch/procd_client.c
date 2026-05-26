@@ -1,25 +1,43 @@
-/* sotOs · orch · procd RPC client (PR 5 · CROSSING-OF-RUBICON).
+/* sotOs · orch · procd RPC client (PR 5 · CROSSING-OF-RUBICON,
+ *                                   PR 6 · OP_FORK + OP_EXIT + OP_WAIT).
  *
- * PR 5 ships the OP_SPAWN announce path · orch tells procd about every
+ * PR 5 shipped the OP_SPAWN announce path · orch tells procd about every
  * new sotbox so procd can own the proc_t slot/tier/functor accounting.
- * The seL4 mechanics (TCB/CSpace/VSpace) stay in orch for PR 5 (see
+ * The seL4 mechanics (TCB/CSpace/VSpace) stay in orch for PR 5+ (see
  * src/procd/handlers_lifecycle.c for the scope-reduction rationale).
  *
- * Payload encoding (MR-only path · see plan PR 5):
- *   MR(0) = PROCD_OP_SPAWN
- *   MR(1) = caller_slot      (parent ppid · 0 means "init" / root spawn)
- *   MR(2) = initial_tier     (proc_tier_t)
- *   MR(3) = pledge & 0xFFFFFFFF        (low 32 bits)
- *   MR(4) = (pledge >> 32) & 0xFFFFFFFF (high 32 bits)
+ * PR 6 adds three more shadow-announce helpers · OP_FORK (parent slot →
+ * child slot/fake_pid), OP_EXIT (caller exits with a status), and
+ * OP_WAIT (poll for a zombie child).  All three keep the same "orch
+ * keeps the seL4 mechanics, procd keeps the accounting" split.
  *
- * Reply:
- *   MR(0) = result (signed · slot >= 0 or -errno)
+ * Payload encoding (MR-only path):
+ *   OP_SPAWN
+ *     MR(0) = PROCD_OP_SPAWN
+ *     MR(1) = caller_slot      (parent ppid · 0 means "init" / root spawn)
+ *     MR(2) = initial_tier     (proc_tier_t)
+ *     MR(3) = pledge & 0xFFFFFFFF        (low 32 bits)
+ *     MR(4) = (pledge >> 32) & 0xFFFFFFFF (high 32 bits)
+ *   OP_FORK
+ *     MR(0) = PROCD_OP_FORK
+ *     MR(1) = parent_slot   (procd slot of the forking parent)
+ *   OP_EXIT
+ *     MR(0) = PROCD_OP_EXIT
+ *     MR(1) = caller_slot
+ *     MR(2) = exit_status   (signed)
+ *   OP_WAIT
+ *     MR(0) = PROCD_OP_WAIT
+ *     MR(1) = caller_slot
+ *     MR(2) = which         (-1 = any child; >0 = specific pid)
+ *     MR(3) = options       (WNOHANG=1 stub flag)
+ *
+ * Reply (all ops · result is op-specific):
+ *   MR(0) = result (signed · slot/pid >= 0 or -errno)
  *   MR(1) = out_slot
- *   MR(2) = out_extra (fake_pid)
+ *   MR(2) = out_extra (fake_pid for SPAWN/FORK · status for WAIT)
  *
- * SHM scratch passing is deferred to PR 6 · it requires mapping procd's
- * 1 MiB region RO into orch's vspace and the request fits in MRs today
- * (5 words used of the 120-word budget).
+ * SHM scratch passing is still deferred · the four ops above all fit in
+ * MRs today (worst case 5 words used of the 120-word budget).
  *
  * Spec: docs/superpowers/specs/2026-05-26-procd-process-server-design.md §5.1.
  */
@@ -45,6 +63,7 @@ void *g_procd_shm_base = 0;
 int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
                       int argc, const char *const argv[],
                       proc_tier_t initial_tier, uint64_t pledge,
+                      uint32_t caller_slot,
                       uint32_t *out_slot, uint32_t *out_fake_pid)
 {
     /* PR 5 doesn't actually use the ELF / argv payload yet · procd owns
@@ -61,7 +80,10 @@ int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
     }
 
     seL4_SetMR(0, PROCD_OP_SPAWN);
-    seL4_SetMR(1, 0 /* caller_slot · 0 = init / root spawn */);
+    /* PR 6 fix · caller_slot now flows from the caller.  Root-driven
+     * SPAWN passes 0 (init); sotShell-nested SPAWN passes 0 too until
+     * PR 8 plumbs sotShell's procd slot through (TODO). */
+    seL4_SetMR(1, (seL4_Word)caller_slot);
     seL4_SetMR(2, (seL4_Word)initial_tier);
     seL4_SetMR(3, (seL4_Word)(pledge & 0xFFFFFFFFull));
     seL4_SetMR(4, (seL4_Word)((pledge >> 32) & 0xFFFFFFFFull));
@@ -73,5 +95,60 @@ int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
     int32_t result = (int32_t)seL4_GetMR(0);
     if (out_slot)     *out_slot     = (uint32_t)seL4_GetMR(1);
     if (out_fake_pid) *out_fake_pid = (uint32_t)seL4_GetMR(2);
+    return result;
+}
+
+/* PR 6 · OP_FORK · announce a fork from parent_slot.  Procd allocates a
+ * fresh slot and inherits ppid/pgid/sid/tier/functor/pledge from parent.
+ * Returns the child's procd slot (>=0) or -errno; on success writes
+ * out_slot / out_fake_pid. */
+int orch_procd_fork(uint32_t parent_slot,
+                     uint32_t *out_slot, uint32_t *out_fake_pid)
+{
+    if (g_procd_listen_ep == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_FORK);
+    seL4_SetMR(1, (seL4_Word)parent_slot);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 2));
+    (void)r;
+    int32_t result = (int32_t)seL4_GetMR(0);
+    if (out_slot)     *out_slot     = (uint32_t)seL4_GetMR(1);
+    if (out_fake_pid) *out_fake_pid = (uint32_t)seL4_GetMR(2);
+    return result;
+}
+
+/* PR 6 · OP_EXIT · announce that caller_slot has exited with the given
+ * status.  Procd marks the slot ZOMBIE, publishes PROC_EXITED + SIGCHLD,
+ * and notifies subscribers.  Returns 0 on success or -errno. */
+int orch_procd_exit(uint32_t caller_slot, int32_t exit_status)
+{
+    if (g_procd_listen_ep == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_EXIT);
+    seL4_SetMR(1, (seL4_Word)caller_slot);
+    seL4_SetMR(2, (seL4_Word)exit_status);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 3));
+    (void)r;
+    return (int32_t)seL4_GetMR(0);
+}
+
+/* PR 6 · OP_WAIT · poll-style wait4.  which: -1 = any child; >0 = pid.
+ * options: WNOHANG (=1) returns 0 if no zombie ready.  Returns the
+ * reaped pid (>0) on success, 0 when WNOHANG and no zombie, or -errno.
+ * On success the reaped child's exit_status is written to *out_status. */
+int orch_procd_wait(uint32_t caller_slot, int32_t which, int32_t options,
+                     int32_t *out_pid, int32_t *out_status)
+{
+    if (g_procd_listen_ep == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_WAIT);
+    seL4_SetMR(1, (seL4_Word)caller_slot);
+    seL4_SetMR(2, (seL4_Word)which);
+    seL4_SetMR(3, (seL4_Word)options);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 4));
+    (void)r;
+    int32_t result = (int32_t)seL4_GetMR(0);
+    if (out_pid)    *out_pid    = result;  /* result encodes the pid */
+    if (out_status) *out_status = (int32_t)(uint32_t)seL4_GetMR(2);
     return result;
 }

@@ -803,6 +803,43 @@ int main(void)
             printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
         }
 
+        /* PROCD PR 6 · fork/exit/wait4 smoke fixture.  Tiny static
+         * Linux ELF that forks once, the child exits 42, the parent
+         * wait4s and exits 0.  With PROCD_TAKEOVER_SPAWN=ON the
+         * shadow-announce path lights up four log lines that
+         * scripts/smoke-procd.sh greps for:
+         *   - [orch] procd fork announced
+         *   - [procd] fork slot=
+         *   - [procd] exit slot=
+         *   - [procd] EV_SIGCHLD
+         * With the gate OFF the legacy in-orch fork path still works
+         * and the [fork-test] marker lines confirm the fixture itself
+         * ran end to end. */
+        {
+            static orch_spawn_msg_t pft_msg;
+            memset(&pft_msg, 0, sizeof(pft_msg));
+            const char *pft_argv[] = { "procd_fork_test" };
+            strlcpy(pft_msg.binname, "procd_fork_test.bin",
+                    ORCH_SPAWN_BINNAME_BYTES);
+            pft_msg.argc         = 1;
+            pft_msg.profile      = 0;
+            pft_msg.initial_tier = 0;
+            size_t pft_off = 0;
+            size_t pft_l = strlen(pft_argv[0]) + 1;
+            memcpy(pft_msg.argv_pool + pft_off, pft_argv[0], pft_l);
+            size_t nwords_pft = sizeof(pft_msg) / sizeof(seL4_Word);
+            seL4_Word *src_pft = (seL4_Word *)&pft_msg;
+            for (size_t i = 0; i < nwords_pft; ++i)
+                seL4_SetMR(i, src_pft[i]);
+            seL4_MessageInfo_t info_pft = seL4_MessageInfo_new(
+                ORCH_OP_SPAWN, 0, 0, nwords_pft);
+            printf("[root] procd PR 6 · spawning procd_fork_test.bin (fork+wait4 smoke)\n");
+            seL4_MessageInfo_t reply_pft = seL4_Call(orch_ep, info_pft);
+            seL4_Word rc_pft = seL4_MessageInfo_get_label(reply_pft);
+            printf("[root] procd PR 6 · procd_fork_test.bin spawn rc=%lu\n",
+                   (unsigned long)rc_pft);
+        }
+
         /* PY4 · arch_prctl minimal reproducer.  Tiny static ELF that
          * issues `arch_prctl(ARCH_SET_FS, 0xdeadbeef)` immediately
          * followed by `ret` — the exact `syscall ; ret` pattern that
