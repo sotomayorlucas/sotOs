@@ -8,7 +8,8 @@
 #     NOT carry an unused 1 MiB .bss buffer (it carries its own).
 #   - sotOs-procd (ELF) · the daemon itself · main.c + shm_init.c + lib.
 set(PROCD_LIB_SOURCES
-    table.c)
+    table.c
+    event_ring.c)
 
 add_library(sotos-procd-lib STATIC ${PROCD_LIB_SOURCES})
 

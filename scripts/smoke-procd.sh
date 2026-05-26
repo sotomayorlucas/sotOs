@@ -36,6 +36,9 @@ declare -a CHECKS=(
   "PROCD·unit·table_full:\\[procd-unit\\] PASS test_table_full"
   "PROCD·unit·seqlock:\\[procd-unit\\] PASS test_seqlock_round_trip"
   "PROCD·unit·all:\\[procd-unit\\] ALL PASS"
+  "PROCD·ring·unit:\\[procd-unit\\] PASS test_event_ring_overflow"
+  "PROCD·ring·marker:\\[procd\\] event channel marker published"
+  "PROCD·ring·e2e:\\[orch\\] procd-ev kind=0x10 slot=0"
 )
 
 fail=0

@@ -99,6 +99,7 @@ target_include_directories(sotOs-lucas-orch PRIVATE
 target_link_libraries(sotOs-lucas-orch
     sotos-string
     sotos-sotguard
+    sotos-procd-lib    # PR 4 · procd_event_drain for the procd→orch NTF channel
     sotOs-lucas
     sel4
     muslc

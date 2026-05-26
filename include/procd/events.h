@@ -6,6 +6,7 @@
 #define PROCD_EVENTS_H
 
 #include <stdint.h>
+#include <procd/shm.h>  /* PROCD_EVENT_RING_N */
 
 typedef enum {
     /* Lifecycle */
@@ -44,5 +45,29 @@ typedef struct {
 } procd_event_t;
 
 _Static_assert(sizeof(procd_event_t) == 24, "procd_event_t size must be 24");
+
+/* PR 4 · event ring layout living inside the SHM region at offset
+ * hdr->evring_ofs.  Single writer (procd) / multi reader (orch, lucas,
+ * sentinel).  head_seq is monotonic; entry index = seq % N.
+ * Readers maintain their own tail cursor; if they lag more than N/2
+ * behind, procd_event_drain reports OVERFLOW and the tail snaps
+ * forward (dropping the oldest entries). */
+typedef struct {
+    volatile uint64_t head_seq;       /* writer cursor; monotonic */
+    uint64_t          _pad[7];        /* cacheline separation */
+    procd_event_t     entries[PROCD_EVENT_RING_N];
+} procd_event_ring_t;
+
+void     procd_event_ring_init(procd_event_ring_t *r);
+void     procd_event_publish (procd_event_ring_t *r, uint32_t kind,
+                                uint32_t slot, uint32_t extra32);
+uint32_t procd_event_drain   (const procd_event_ring_t *r, uint64_t *tail,
+                                procd_event_t *out_buf, uint32_t max_n,
+                                int *out_overflow);
+
+/* PR 4 · accessor implemented by shm_init.c; returns NULL before
+ * procd_shm_init() has been invoked.  Only meaningful inside procd
+ * itself (orch/sentinel/lucas get the base via root delegation). */
+procd_event_ring_t *procd_shm_ring(void);
 
 #endif /* PROCD_EVENTS_H */

@@ -55,6 +55,25 @@ static int test_seqlock_round_trip(void) {
     return 0;
 }
 
+/* PR 4 · publish N + 100 events into a fresh ring then drain with
+ * tail=0.  The consumer is now N+100 behind the writer · drain MUST
+ * report overflow=1 and snap the tail forward.  Stack-allocate a
+ * static ring (28 KiB) to keep it off the test's already-stretched
+ * .bss budget. */
+static procd_event_ring_t s_test_ring;
+
+static int test_event_ring_overflow(void) {
+    procd_event_ring_init(&s_test_ring);
+    for (uint32_t i = 0; i < PROCD_EVENT_RING_N + 100; i++) {
+        procd_event_publish(&s_test_ring, PROCD_EV_PROC_BORN, i, 0);
+    }
+    procd_event_t buf[32];
+    uint64_t tail = 0;
+    int overflow = 0;
+    procd_event_drain(&s_test_ring, &tail, buf, 32, &overflow);
+    return overflow ? 0 : 1;
+}
+
 int main(int argc, char *argv[]) {
     (void)argc; (void)argv;
     printf("[procd-unit] start\n");
@@ -72,6 +91,11 @@ int main(int argc, char *argv[]) {
 
     rc = test_seqlock_round_trip();
     printf("[procd-unit] %s test_seqlock_round_trip rc=%d\n",
+           rc == 0 ? "PASS" : "FAIL", rc);
+    if (rc) return 1;
+
+    rc = test_event_ring_overflow();
+    printf("[procd-unit] %s test_event_ring_overflow rc=%d\n",
            rc == 0 ? "PASS" : "FAIL", rc);
     if (rc) return 1;
 
