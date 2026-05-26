@@ -2,8 +2,8 @@
  * sotOs · sotOs-sentinel · external sentinel process.
  *
  * Receives ORCH_OP_SENTINEL_EVENT IPCs from orch, evaluates rules
- * (currently: write_count > 5 → promote Tier 1), sends
- * ORCH_OP_PROMOTE_TIER back to orch via the delegated callback EP.
+ * (currently: write_count > SENTINEL_EXT_WRITE_THRESHOLD → promote Tier 1),
+ * sends ORCH_OP_PROMOTE_TIER back to orch via the delegated callback EP.
  *
  * argv[0] = "sotOs-sentinel"
  * argv[1] = event EP cap slot (sentinel seL4_Recvs on this)
@@ -16,6 +16,15 @@
 #include <stdbool.h>
 #include <sel4/sel4.h>
 #include <orch/proto.h>
+
+/* S-THRESH · per-pid write threshold for the Tier-0 → Tier-1 auto-promote
+ * rule.  Raised 5 → 50 so that the agent_deception demo (inject-script
+ * /agent_deception.py) does NOT fire promotion during Python stdlib boot
+ * (~20 prints) + Stage 1 (2 prints) + Stage 2 (3 prints).  Promotion now
+ * fires inside Stage 3 (7 ransomware writes to /tmp/doc_N.enc) once the
+ * cumulative count crosses 50.  In-orch sentinel.c (deadlock guard) keeps
+ * forwarding events up to threshold+1 so this rule can actually trip. */
+#define SENTINEL_EXT_WRITE_THRESHOLD 50u
 
 int main(int argc, char *argv[]) {
     seL4_CPtr recv_ep    = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
@@ -250,10 +259,12 @@ int main(int argc, char *argv[]) {
         } else if (kind == SENTINEL_EV_WRITE) {
             if (pid >= 1 && pid < 16) {
                 write_counts[pid]++;
-                if (write_counts[pid] > 5 && orch_ep != 0 && !promoted[pid]) {
+                if (write_counts[pid] > SENTINEL_EXT_WRITE_THRESHOLD &&
+                    orch_ep != 0 && !promoted[pid]) {
                     promoted[pid] = true;  /* fire promotion exactly once per pid */
-                    printf("[sentinel-ext] promoting pid=%d to Tier 1 (write_count=%u)\n",
-                           pid, write_counts[pid]);
+                    printf("[sentinel-ext] promoting pid=%d to Tier 1 (write_count=%u > %u)\n",
+                           pid, write_counts[pid],
+                           (unsigned)SENTINEL_EXT_WRITE_THRESHOLD);
                     seL4_SetMR(0, (seL4_Word)pid);
                     seL4_SetMR(1, (seL4_Word)1);  /* tier 1 */
                     seL4_Call(orch_ep,

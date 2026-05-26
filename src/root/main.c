@@ -742,21 +742,31 @@ int main(void)
             printf("[root] L3c demo (cat /proc/self/maps · Alpine) completed\n");
         }
 
-        /* Demo #3 · A3-Z sentinel stress · 8 sequential echo writes at Tier 0.
+        /* Demo #3 · A3-Z sentinel stress · sequential echo writes at Tier 0.
          * sentinel_on_write() forwards SENTINEL_EV_WRITE to sentinel-ext for
-         * each write syscall.  After 6 writes the external sentinel (threshold
-         * > 5) fires ORCH_OP_PROMOTE_TIER for the REAL sotbox pid · replacing
-         * the C2-B synthetic trigger (pid=7) with an organic round-trip driven
-         * by real Linux sotbox writes.  Uses the same allocman slot as old Demo
-         * #3 (no new pool pressure). */
+         * each write syscall.  After SENTINEL_EXT_WRITE_THRESHOLD writes the
+         * external sentinel (threshold > 50 · S-THRESH) fires
+         * ORCH_OP_PROMOTE_TIER for the REAL sotbox pid · replacing the C2-B
+         * synthetic trigger (pid=7) with an organic round-trip driven by
+         * real Linux sotbox writes.  The shell uses a POSIX `while` loop
+         * (no `seq` dependency) so the inline command stays inside the
+         * argv_pool budget while still producing enough writes to cross
+         * the threshold.  Uses the same allocman slot as old Demo #3 (no
+         * new pool pressure). */
         {
             static orch_spawn_msg_t spawn_msg3;
             memset(&spawn_msg3, 0, sizeof(spawn_msg3));
 
             const char *binname = "busybox-static.bin";
+            /* S-THRESH · 60 echo writes (threshold=50, margin=10).  A
+             * POSIX `while` loop with `$((i+1))` arithmetic produces the
+             * required volume without depending on an external `seq`
+             * applet (busybox builds vary).  The inline shell command
+             * stays under 60 chars so it fits comfortably in the
+             * argv_pool (368 bytes total). */
             const char *stress_argv[] = {
                 "busybox", "sh", "-c",
-                "echo 1; echo 2; echo 3; echo 4; echo 5; echo 6"
+                "i=1; while [ $i -le 60 ]; do echo $i; i=$((i+1)); done"
             };
             const int   stress_argc = 4;
 
@@ -779,7 +789,7 @@ int main(void)
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] A3-Z sentinel stress (8 echo writes · Tier 0) completed\n");
+            printf("[root] A3-Z sentinel stress (60 echo writes · Tier 0) completed\n");
         }
 
     }

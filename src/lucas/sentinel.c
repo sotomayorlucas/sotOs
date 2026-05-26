@@ -7,8 +7,9 @@
  *
  * A3-Phase-B (separate process): sentinel_on_write now ALSO forwards
  * SENTINEL_EV_WRITE events to the external sentinel process so that
- * real Linux sotbox writes organically cross the external threshold (> 5)
- * and drive the full round-trip without any synthetic trigger.
+ * real Linux sotbox writes organically cross the external threshold
+ * (> SENTINEL_EXT_WRITE_THRESHOLD) and drive the full round-trip
+ * without any synthetic trigger.
  */
 #include <lucas/sentinel.h>
 #include <lucas/functor.h>
@@ -19,7 +20,14 @@
 #include <orch/proto.h>
 #include <sotguard/event.h>
 
-#define SENTINEL_WRITE_THRESHOLD 100   /* in-orch fallback · dormant; external sentinel threshold=5 governs */
+#define SENTINEL_WRITE_THRESHOLD 100   /* in-orch fallback · dormant; external sentinel threshold=50 governs */
+
+/* S-THRESH · external-sentinel forwarding window.  Must equal the
+ * SENTINEL_EXT_WRITE_THRESHOLD in src/sentinel/main.c so the deadlock
+ * guard stops forwarding exactly one event past the promotion point.
+ * Raised 5 → 50 so Python stdlib boot + agent_deception Stages 1+2
+ * don't trip Tier-1 promotion before Stage 3's ransomware writes. */
+#define SENTINEL_EXT_FORWARD_LIMIT 51u   /* = SENTINEL_EXT_WRITE_THRESHOLD + 1 */
 
 extern seL4_CPtr orch_get_sentinel_ep(void);
 
@@ -34,19 +42,22 @@ void sentinel_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
 
     /* A3-Phase-B · Forward SENTINEL_EV_WRITE to external sentinel process.
      * The external sentinel (src/sentinel/main.c) accumulates per-pid write_counts
-     * and fires promotion when write_count > 5, driving the real round-trip.
+     * and fires promotion when write_count > SENTINEL_EXT_WRITE_THRESHOLD (50),
+     * driving the real round-trip.
      * Only forward for real sotboxes (fake_pid >= 1).
      *
-     * Deadlock guard: stop forwarding after write_count > 6 (threshold+1).
-     * Once sentinel fires (at write_count==6) it calls seL4_Call(orch_ep) and
-     * blocks waiting for orch.  If orch is inside orch_fault_loop (serving the
-     * same sotbox), subsequent seL4_Call(sent_ep) from sentinel_on_write would
-     * deadlock (sentinel can't receive while blocked on orch_ep).  By capping
-     * at write_count <= 6 we ensure no more events are sent after the threshold
-     * fires, letting the sotbox finish naturally and the fault loop exit so orch
-     * can receive the PROMOTE_TIER callback. */
+     * Deadlock guard: stop forwarding past SENTINEL_EXT_FORWARD_LIMIT
+     * (= threshold+1 = 51).  Once sentinel fires (at write_count==51) it
+     * calls seL4_Call(orch_ep) and blocks waiting for orch.  If orch is
+     * inside orch_fault_loop (serving the same sotbox), subsequent
+     * seL4_Call(sent_ep) from sentinel_on_write would deadlock (sentinel
+     * can't receive while blocked on orch_ep).  By capping forwarding at
+     * the threshold-fire write we ensure no more events are sent after
+     * promotion, letting the sotbox finish naturally and the fault loop
+     * exit so orch can receive the PROMOTE_TIER callback. */
     seL4_CPtr sent_ep = orch_get_sentinel_ep();
-    if (sent_ep != 0 && st->fake_pid >= 1 && st->write_count <= 6) {
+    if (sent_ep != 0 && st->fake_pid >= 1 &&
+        st->write_count <= SENTINEL_EXT_FORWARD_LIMIT) {
         seL4_SetMR(0, (seL4_Word)st->fake_pid);
         seL4_SetMR(1, (seL4_Word)SENTINEL_EV_WRITE);
         seL4_SetMR(2, (seL4_Word)bytes);

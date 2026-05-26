@@ -288,11 +288,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
            (unsigned long)fault_ep_obj.cptr);
 
     /* A3 · in-orch synthetic sentinel demonstration.
-     * We fire sentinel Rule 1 (write_count > 5 → promote Tier 0 → 1)
-     * against a stack-allocated probe sotBox so the [sentinel] line
-     * appears at bootstrap time without requiring an extra SPAWN.
-     * A3-Phase-B (separate process) will replace this with real writes
-     * from a client sotBox reaching the threshold in its fault-loop. */
+     * We fire sentinel Rule 1 (write_count > 100 → promote Tier 0 → 1
+     * via the in-orch fallback) against a stack-allocated probe sotBox
+     * so the [sentinel] line appears at bootstrap time without requiring
+     * an extra SPAWN.  A3-Phase-B (separate process) replaced the live
+     * round-trip with real sotbox writes crossing the external sentinel
+     * threshold (> 50 · S-THRESH). */
     {
         lucas_state_t probe;
         __builtin_memset(&probe, 0, sizeof(probe));
@@ -351,8 +352,9 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         /* A3-Z · synthetic trigger removed.  The round-trip is now driven
          * purely by real Linux sotbox writes: sentinel_on_write() in
          * src/lucas/sentinel.c forwards SENTINEL_EV_WRITE for every real
-         * write syscall, and the external sentinel (threshold > 5) fires
-         * ORCH_OP_PROMOTE_TIER when a sotbox crosses 6 writes organically. */
+         * write syscall, and the external sentinel (threshold > 50 ·
+         * S-THRESH) fires ORCH_OP_PROMOTE_TIER when a sotbox crosses 51
+         * writes organically. */
     }
     /* Captured sotfs.img sector-0 bytes, used later for PCR 10 measured-boot.
      * 512 B is enough to fingerprint the on-disk header without hammering
