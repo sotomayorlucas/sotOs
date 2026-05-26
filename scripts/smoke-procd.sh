@@ -120,6 +120,16 @@ declare -a CHECKS=(
   # to drive the inject (e.g. via expect) gets credit for the evidence.
   "PROCD·phantom·fork:\\[procd\\] EV_PHANTOM_FORK slot="
   "PROCD·phantom·orch:\\[orch\\] phantom fork"
+  # PR 12 · futex REQUEUE / CMP_REQUEUE / WAKE_OP / WAIT_BITSET /
+  # WAKE_BITSET handler.  The end-to-end smoke driver is the
+  # procd-cond-test fixture (3 workers FUTEX_WAIT_BITSET on the same
+  # cond, main thread FUTEX_WAKE_BITSET broadcasts) · its PASS line is
+  # the operator-visible evidence.  The fixture only runs when the
+  # demo loop reaches "procd-cond-test"; smoke-procd.sh's 60 s window
+  # is enough on KVM but if the demo list is truncated this pattern
+  # may not fire in a given run.  The pattern is listed here so a
+  # full demo-loop run gets credit.
+  "PROCD·cond·broadcast:\\[cond-test\\] PASS"
 )
 
 fail=0

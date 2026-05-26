@@ -1077,6 +1077,46 @@ static int cmd_procd_pthread_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_procd_cond_test · PR 12 · spawn the procd_cond_test.bin        */
+/*                       fixture · 3 workers FUTEX_WAIT_BITSET on a    */
+/*                       cond, main FUTEX_WAKE_BITSET broadcasts.     */
+/*                       Exercises the bitset filter + many-waiter    */
+/*                       queue paths added in PR 12 (REQUEUE /         */
+/*                       CMP_REQUEUE / WAKE_OP helpers are unit-tested */
+/*                       on the same queue · this fixture is the      */
+/*                       end-to-end smoke for the broadcast pattern). */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_cond_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t pct_msg;
+    memset(&pct_msg, 0, sizeof(pct_msg));
+    const char *pct_argv[] = { "procd_cond_test" };
+    strlcpy(pct_msg.binname, "procd_cond_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    pct_msg.argc         = 1;
+    pct_msg.profile      = 0;
+    pct_msg.initial_tier = 0;
+    pct_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(pct_argv[0]) + 1;
+    memcpy(pct_msg.argv_pool + off, pct_argv[0], l);
+    size_t nw = sizeof(pct_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&pct_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-cond-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-cond-test] spawn OK · 3-waiter FUTEX_WAIT_BITSET in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_procd_exec_test · PR 7 · spawn busybox-static.bin with argv    */
 /*                       {"sh", "-c", "ls /"}.  busybox sh parses    */
 /*                       the -c form with a single command and tail- */
@@ -1799,6 +1839,10 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "procd-pg-test") == 0) {
         return cmd_procd_pg_test(orch_ep);
     }
+    /* PR 12 · spawn the cond-test fixture (WAIT_BITSET/WAKE_BITSET smoke). */
+    if (strcmp(cmd, "procd-cond-test") == 0) {
+        return cmd_procd_cond_test(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -1941,6 +1985,7 @@ int main(int argc, char *argv[]) {
         "procd-exec-test",                      /* procd PR 7 · execve shadow-announce smoke */
         "procd-pthread-test",                   /* procd PR 8 · clone(CLONE_VM|CLONE_THREAD) shadow-announce smoke */
         "procd-pg-test",                        /* procd PR 9 · setsid/getpgid shadow-announce smoke */
+        "procd-cond-test",                      /* procd PR 12 · futex WAIT_BITSET/WAKE_BITSET broadcast smoke */
         "python \"print('hello from python on sotOs · stdlib loaded')\"",  /* L11-γ · operator-driven Python spawn */
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that

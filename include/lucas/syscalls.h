@@ -122,6 +122,32 @@
  * Distinct from LUCAS_WAIT4_DEFERRED which suppresses Reply entirely. */
 #define LUCAS_EXEC_REPLY_RAW    ((int64_t)(INT64_MIN + 1))
 
+/* PR 12 · Linux futex op codes (uapi/linux/futex.h).
+ *
+ * Mask FUTEX_PRIVATE_FLAG (128) + FUTEX_CLOCK_REALTIME (256) with
+ * LX_FUTEX_CMD_MASK to obtain the bare op.  PRIVATE_FLAG signals a
+ * proc-local optimization (futex visible only within the calling
+ * process) · lucas is single-proc per sotbox so the flag is stripped
+ * and the same handler path is taken.  CLOCK_REALTIME only affects
+ * the timeout interpretation (lucas's futex_wait blocks indefinitely
+ * today · the flag is stripped harmlessly).
+ *
+ * Defining the constants in the public header keeps the values in one
+ * place and avoids the duplicate per-TU #defines we had in
+ * handlers_python.c. */
+#ifndef LX_FUTEX_WAIT
+#define LX_FUTEX_WAIT             0
+#define LX_FUTEX_WAKE             1
+#define LX_FUTEX_REQUEUE          3
+#define LX_FUTEX_CMP_REQUEUE      4
+#define LX_FUTEX_WAKE_OP          5
+#define LX_FUTEX_WAIT_BITSET      9
+#define LX_FUTEX_WAKE_BITSET      10
+#define LX_FUTEX_PRIVATE_FLAG     128
+#define LX_FUTEX_CLOCK_REALTIME   256
+#define LX_FUTEX_CMD_MASK         (~(LX_FUTEX_PRIVATE_FLAG | LX_FUTEX_CLOCK_REALTIME))
+#endif
+
 /* L11-α-1 · syscall stubs for Python/CPython compatibility.
  * Numbers from Linux x86_64 ABI (arch/x86/entry/syscalls/syscall_64.tbl). */
 #define LX_SYS_madvise         28  /* madvise · PyMalloc arena trim · stub returns 0 */

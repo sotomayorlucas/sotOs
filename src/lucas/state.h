@@ -221,7 +221,8 @@ typedef struct lucas_state {
         seL4_CPtr reply_cap;        /* saved reply for blocked sotbox */
         int       owner_slot;       /* sotbox slot of waiter */
         int       in_use;
-    } futex_waiters[16];
+        uint32_t  bitset;           /* PR 12 · WAIT_BITSET filter (default ~0u) */
+    } futex_waiters[32];
     int       n_futex_waiters;
     int       next_tid;             /* monotonic per-state thread id allocator */
 

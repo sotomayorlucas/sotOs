@@ -4,8 +4,14 @@
  * Two responsibilities:
  *
  *   1. Futex waiter queue · enqueue / dequeue by userspace address.
- *      Bounded array (state.futex_waiters[16]).  enqueue saves a reply
+ *      Bounded array (state.futex_waiters[32]).  enqueue saves a reply
  *      cap so a later FUTEX_WAKE can seL4_Send to it.
+ *
+ *      PR 12 widened the queue to 32 slots (was 16 · too tight for
+ *      pthread_cond_broadcast with 3+ waiters), added a per-waiter
+ *      bitset filter for FUTEX_WAIT_BITSET/WAKE_BITSET, and grew
+ *      helpers for FUTEX_REQUEUE / CMP_REQUEUE / WAKE_OP so glibc/musl
+ *      pthread_cond_* + pthread_rwlock fast paths terminate.
  *
  *   2. TCB allocation for clone(CLONE_VM | CLONE_THREAD) · alloc a fresh
  *      TCB that shares the caller's vspace and cnode, set IP/SP/TLS,
@@ -54,46 +60,59 @@ _Static_assert((sizeof(((lucas_state_t *)0)->thread_list) % 8) == 0,
 _Static_assert((sizeof(((lucas_state_t *)0)->thread_list) /
                  sizeof(((lucas_state_t *)0)->thread_list[0])) == 8,
                "OBSD-ε: thread_list must have 8 slots");
+/* PR 12 · pthread_cond_broadcast with N threads enqueues N waiters
+ * simultaneously on the cond.  glibc/musl cap unique cond waiters at
+ * runtime via thread count, but a single fixture can stack 8+ waiters
+ * across mutex + cond + rwlock fast paths.  Bumping from 16 → 32 keeps
+ * the bounded-no-malloc invariant while giving headroom for the
+ * pthread_cond_broadcast smoke + future rwlock fixtures.  Whenever
+ * this constant is changed, update both the array literal in state.h
+ * AND the literal `32` in the loop bounds below. */
 _Static_assert((sizeof(((lucas_state_t *)0)->futex_waiters) /
-                 sizeof(((lucas_state_t *)0)->futex_waiters[0])) == 16,
-               "OBSD-ε: futex_waiters must have 16 slots");
+                 sizeof(((lucas_state_t *)0)->futex_waiters[0])) == 32,
+               "OBSD-ε: futex_waiters must have 32 slots");
+#define LUCAS_FUTEX_WAITERS_MAX 32
 
 /* --- futex waiter queue ------------------------------------------------- */
 
-/* Enqueue (uaddr, reply_cap, owner_slot) on the futex waiter queue.
- * Returns 0 on success, -1 if the queue is full. */
-int lucas_futex_enqueue(lucas_state_t *st, uint64_t uaddr,
-                        seL4_CPtr reply_cap, int owner_slot) {
-    for (int i = 0; i < 16; ++i) {
-        if (!st->futex_waiters[i].in_use) {
-            st->futex_waiters[i].addr       = uaddr;
-            st->futex_waiters[i].reply_cap  = reply_cap;
-            st->futex_waiters[i].owner_slot = owner_slot;
-            st->futex_waiters[i].in_use     = 1;
-            if (st->n_futex_waiters < 16) ++st->n_futex_waiters;
-            return 0;
-        }
-    }
-    return -1;
-}
+/* PR 12 · internal helper · wake the i-th waiter (already known matching
+ * uaddr + bitset by caller).  Sends the 0-reply on the saved cap, bumps
+ * the waiter's RIP past syscall + sets rax=0, restores state machine,
+ * frees the cslot, and zeroes the queue entry.  No-op if the slot is
+ * already free.  Extracted from the body of the original lucas_futex_wake
+ * so it can be reused by REQUEUE (which wakes some waiters then moves
+ * others to a different uaddr).  Returns 1 if a waiter was woken, 0
+ * otherwise (slot already free). */
+static int futex_wake_slot(lucas_state_t *st, int i) {
+    if (!st->futex_waiters[i].in_use) return 0;
 
-/* Wake up to `max_wake` waiters on `uaddr`.  Each woken waiter is
- * removed from the queue, a 0-reply is sent on its saved cap, and the
- * cslot is freed.  Returns the number of waiters actually woken. */
-int lucas_futex_wake(lucas_state_t *st, uint64_t uaddr, int max_wake) {
-    int woken = 0;
-    for (int i = 0; i < 16 && woken < max_wake; ++i) {
-        if (!st->futex_waiters[i].in_use) continue;
-        if (st->futex_waiters[i].addr != uaddr) continue;
+    seL4_CPtr cap = st->futex_waiters[i].reply_cap;
 
-        seL4_CPtr cap = st->futex_waiters[i].reply_cap;
-
-        /* Bump the waiter's RIP past `syscall` and set rax=0 so the
-         * waiter sees a clean FUTEX_WAIT return value (Linux returns 0
-         * on a normal wake).  Look up the waiter's TCB via slot table. */
-        extern lucas_state_t *sotbox_get_slot(int idx);
-        lucas_state_t *waiter = sotbox_get_slot(st->futex_waiters[i].owner_slot);
-        if (waiter) {
+    /* Look up the waiter's logical sotbox state via slot table.
+     *
+     * PR 12 · the TCB register fixup below (rax=0, rip+=2) is only
+     * applied when the waiter is a SINGLE-THREADED sotbox (n_threads
+     * == 0).  In single-thread mode `waiter->client_tcb` IS the
+     * waiter's TCB and the fixup matches the seL4_Send unblock path.
+     *
+     * In multi-thread mode (n_threads > 0, e.g. procd-cond-test or any
+     * pthread_cond_broadcast) ALL threads share the same lucas_state ·
+     * `waiter->client_tcb` is the PARENT's TCB, NOT the worker's TCB
+     * that's actually parked.  The worker's reply cap (saved at
+     * FUTEX_WAIT enqueue time) targets the correct TCB, so the
+     * subsequent seL4_Send already handles rip/rax for the receiver.
+     * Doing the register fixup on the parent's TCB at this moment
+     * corrupts the parent's running state (the main thread that just
+     * called WAKE) and prevents post-wake forward progress.
+     *
+     * The state-machine reset (WAITING_FOR_FUTEX → RUNNING + clear
+     * waiting_reply_cap) is benign in both modes because it operates
+     * on the shared sotbox state and only affects the wait4 deferred
+     * reply path · we still skip it when state != WAITING_FOR_FUTEX. */
+    extern lucas_state_t *sotbox_get_slot(int idx);
+    lucas_state_t *waiter = sotbox_get_slot(st->futex_waiters[i].owner_slot);
+    if (waiter) {
+        if (waiter->n_threads == 0) {
             seL4_UserContext regs;
             int rerr = seL4_TCB_ReadRegisters(waiter->client_tcb, false, 0, 18, &regs);
             if (rerr == 0) {
@@ -109,31 +128,207 @@ int lucas_futex_wake(lucas_state_t *st, uint64_t uaddr, int max_wake) {
 #endif
                 seL4_TCB_WriteRegisters(waiter->client_tcb, false, 0, 18, &regs);
             }
-            /* Restore state machine. */
-            if (waiter->state == SOTBOX_STATE_WAITING_FOR_FUTEX) {
-                waiter->state             = SOTBOX_STATE_RUNNING;
-                waiter->waiting_reply_cap = 0;
-            }
         }
+        /* Restore state machine. */
+        if (waiter->state == SOTBOX_STATE_WAITING_FOR_FUTEX) {
+            waiter->state             = SOTBOX_STATE_RUNNING;
+            waiter->waiting_reply_cap = 0;
+        }
+    }
 
-        /* Reply to unblock the waiter. */
-        seL4_Send(cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    /* Reply to unblock the waiter. */
+    seL4_Send(cap, seL4_MessageInfo_new(0, 0, 0, 0));
 
-        /* Free the cslot we minted for SaveCaller. */
-        vka_cspace_free(st->vka, cap);
+    /* Free the cslot we minted for SaveCaller. */
+    vka_cspace_free(st->vka, cap);
 
-        st->futex_waiters[i].in_use     = 0;
-        st->futex_waiters[i].addr       = 0;
-        st->futex_waiters[i].reply_cap  = 0;
-        st->futex_waiters[i].owner_slot = -1;
-        if (st->n_futex_waiters > 0) --st->n_futex_waiters;
-        /* OBSD-ε OMALLOC · junk on free · zero the whole waiter slot AFTER
-         * the queue bookkeeping above so a future UAF cannot misuse a stale
-         * reply_cap or owner_slot index.  Defense-in-depth. */
-        memset(&st->futex_waiters[i], 0, sizeof(st->futex_waiters[i]));
-        ++woken;
+    st->futex_waiters[i].in_use     = 0;
+    st->futex_waiters[i].addr       = 0;
+    st->futex_waiters[i].reply_cap  = 0;
+    st->futex_waiters[i].owner_slot = -1;
+    st->futex_waiters[i].bitset     = 0;
+    if (st->n_futex_waiters > 0) --st->n_futex_waiters;
+    /* OBSD-ε OMALLOC · junk on free · zero the whole waiter slot AFTER
+     * the queue bookkeeping above so a future UAF cannot misuse a stale
+     * reply_cap or owner_slot index.  Defense-in-depth. */
+    memset(&st->futex_waiters[i], 0, sizeof(st->futex_waiters[i]));
+    return 1;
+}
+
+/* Enqueue (uaddr, reply_cap, owner_slot, bitset) on the futex waiter
+ * queue.  Returns 0 on success, -1 if the queue is full.
+ *
+ * PR 12 · bitset defaults to ~0u when callers pass 0 (legacy FUTEX_WAIT
+ * path · "match every WAKE/WAKE_BITSET").  WAIT_BITSET callers pass the
+ * uapi val3 verbatim. */
+int lucas_futex_enqueue(lucas_state_t *st, uint64_t uaddr,
+                        seL4_CPtr reply_cap, int owner_slot,
+                        uint32_t bitset) {
+    if (bitset == 0) bitset = ~(uint32_t)0;
+    for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX; ++i) {
+        if (!st->futex_waiters[i].in_use) {
+            st->futex_waiters[i].addr       = uaddr;
+            st->futex_waiters[i].reply_cap  = reply_cap;
+            st->futex_waiters[i].owner_slot = owner_slot;
+            st->futex_waiters[i].in_use     = 1;
+            st->futex_waiters[i].bitset     = bitset;
+            if (st->n_futex_waiters < LUCAS_FUTEX_WAITERS_MAX)
+                ++st->n_futex_waiters;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* PR 12 · WAKE_BITSET path · wake up to `max_wake` waiters on `uaddr`
+ * whose stored bitset has any bit in common with `bitset`.  The legacy
+ * lucas_futex_wake() is a thin wrapper that passes ~0u so every waiter
+ * matches.  Returns the number of waiters actually woken. */
+int lucas_futex_wake_bitset(lucas_state_t *st, uint64_t uaddr,
+                              int max_wake, uint32_t bitset) {
+    if (bitset == 0) return 0;
+    int woken = 0;
+    for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX && woken < max_wake; ++i) {
+        if (!st->futex_waiters[i].in_use) continue;
+        if (st->futex_waiters[i].addr != uaddr) continue;
+        if ((st->futex_waiters[i].bitset & bitset) == 0) continue;
+        if (futex_wake_slot(st, i)) ++woken;
     }
     return woken;
+}
+
+/* Legacy FUTEX_WAKE wrapper · matches every waiter regardless of bitset.
+ * Kept for binary compatibility with the original signature; new call
+ * sites should use lucas_futex_wake_bitset directly. */
+int lucas_futex_wake(lucas_state_t *st, uint64_t uaddr, int max_wake) {
+    return lucas_futex_wake_bitset(st, uaddr, max_wake, ~(uint32_t)0);
+}
+
+/* PR 12 · FUTEX_REQUEUE / FUTEX_CMP_REQUEUE.
+ *
+ * Wake `nr_wake` waiters on `uaddr` (full bitset match), then move up
+ * to `nr_requeue` remaining waiters from `uaddr` to `uaddr2` (no wake,
+ * just rewrite their `addr` field).  CMP_REQUEUE additionally requires
+ * that the current value at `uaddr` equals `cmpval` · returns -EAGAIN
+ * otherwise to match the kernel's drop-on-race semantics.
+ *
+ * Linux returns the SUM (woken + requeued).  Glibc/musl pthread_cond
+ * uses this to splice the cond's wait queue onto the mutex's wait queue
+ * on signal/broadcast so woken waiters contend on the mutex rather than
+ * thundering. */
+int lucas_futex_requeue(lucas_state_t *st, uint64_t uaddr, int nr_wake,
+                          uint64_t uaddr2, int nr_requeue,
+                          int check_cmp, uint32_t cmpval) {
+    if (check_cmp) {
+        /* Read the userspace value at uaddr · if it doesn't equal
+         * cmpval, the cond may have been signaled before us, return
+         * -EAGAIN so the caller spins.  We read via the client's
+         * copy_from helper which validates the address. */
+        extern int lucas_copy_from_client(lucas_state_t *st,
+                                            uintptr_t client_vaddr,
+                                            void *buf, size_t size);
+        uint32_t cur = 0;
+        if (lucas_copy_from_client(st, (uintptr_t)uaddr,
+                                    &cur, sizeof(cur)) != 0) {
+            return -14;  /* -EFAULT */
+        }
+        if (cur != cmpval) return -11;  /* -EAGAIN */
+    }
+
+    int woken = 0, requeued = 0;
+    for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX; ++i) {
+        if (!st->futex_waiters[i].in_use) continue;
+        if (st->futex_waiters[i].addr != uaddr) continue;
+        if (woken < nr_wake) {
+            if (futex_wake_slot(st, i)) ++woken;
+        } else if (requeued < nr_requeue) {
+            /* Move this waiter to uaddr2 · do NOT wake.  A later WAKE
+             * on uaddr2 will fire futex_wake_slot on this entry. */
+            st->futex_waiters[i].addr = uaddr2;
+            ++requeued;
+        } else {
+            break;
+        }
+    }
+    return woken + requeued;
+}
+
+/* PR 12 · FUTEX_WAKE_OP.
+ *
+ * Atomic op on `uaddr2` then wake `nr_wake` on `uaddr1`; if a predicate
+ * on the pre-op value at `uaddr2` holds, additionally wake `nr_wake2`
+ * on `uaddr2`.  val3 encodes (opcode, oparg, cmp, cmparg) per
+ * include/uapi/linux/futex.h:
+ *
+ *   bits 28-31 : opcode  (SET / ADD / OR / ANDN / XOR; high bit = shift)
+ *   bits 24-27 : cmp     (EQ / NE / LT / LE / GT / GE)
+ *   bits 12-23 : oparg   (12-bit)
+ *   bits  0-11 : cmparg  (12-bit)
+ *
+ * If the top bit of the opcode field is set, oparg is interpreted as a
+ * shift amount (op = 1 << oparg).
+ *
+ * Returns total wakeups (sum of both addrs) on success, -EINVAL on bad
+ * opcode/cmp.  Used by glibc pthread_cond_signal/broadcast plus a few
+ * rwlock variants. */
+int lucas_futex_wake_op(lucas_state_t *st, uint64_t uaddr, int nr_wake,
+                         uint64_t uaddr2, int nr_wake2, uint32_t val3) {
+    extern int lucas_copy_from_client(lucas_state_t *st,
+                                        uintptr_t client_vaddr,
+                                        void *buf, size_t size);
+    extern int lucas_copy_to_client(lucas_state_t *st,
+                                      uintptr_t client_vaddr,
+                                      const void *host_buf, size_t len);
+
+    uint32_t old = 0;
+    if (lucas_copy_from_client(st, (uintptr_t)uaddr2,
+                                &old, sizeof(old)) != 0) {
+        return -14;  /* -EFAULT */
+    }
+
+    int opcode = (int)((val3 >> 28) & 0xf);
+    int oparg  = (int)((val3 >> 12) & 0xfff);
+    int cmp    = (int)((val3 >> 24) & 0xf);
+    int cmparg = (int)(val3 & 0xfff);
+
+    /* High bit of opcode (bit 31 of val3, bit 3 of the 4-bit opcode
+     * field) means "interpret oparg as a shift amount". */
+    int shift = (opcode & 0x8);
+    opcode &= 0x7;
+    if (shift) oparg = 1 << oparg;
+
+    uint32_t newv = old;
+    switch (opcode) {
+        case 0: newv = (uint32_t)oparg;          break;  /* FUTEX_OP_SET */
+        case 1: newv = old + (uint32_t)oparg;    break;  /* FUTEX_OP_ADD */
+        case 2: newv = old | (uint32_t)oparg;    break;  /* FUTEX_OP_OR  */
+        case 3: newv = old & ~(uint32_t)oparg;   break;  /* FUTEX_OP_ANDN */
+        case 4: newv = old ^ (uint32_t)oparg;    break;  /* FUTEX_OP_XOR */
+        default:                                          /* unsupported */
+            return -22;  /* -EINVAL */
+    }
+    if (lucas_copy_to_client(st, (uintptr_t)uaddr2,
+                              &newv, sizeof(newv)) != 0) {
+        return -14;  /* -EFAULT */
+    }
+
+    int ret = lucas_futex_wake_bitset(st, uaddr, nr_wake, ~(uint32_t)0);
+
+    int cond;
+    switch (cmp) {
+        case 0: cond = (old == (uint32_t)cmparg); break;  /* CMP_EQ */
+        case 1: cond = (old != (uint32_t)cmparg); break;  /* CMP_NE */
+        case 2: cond = (old <  (uint32_t)cmparg); break;  /* CMP_LT */
+        case 3: cond = (old <= (uint32_t)cmparg); break;  /* CMP_LE */
+        case 4: cond = (old >  (uint32_t)cmparg); break;  /* CMP_GT */
+        case 5: cond = (old >= (uint32_t)cmparg); break;  /* CMP_GE */
+        default:
+            return -22;  /* -EINVAL */
+    }
+    if (cond) {
+        ret += lucas_futex_wake_bitset(st, uaddr2, nr_wake2, ~(uint32_t)0);
+    }
+    return ret;
 }
 
 /* --- thread cleanup on sotBox exit --------------------------------------- */
