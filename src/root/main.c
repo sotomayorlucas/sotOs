@@ -33,6 +33,7 @@
 #define BADGE_SENTINEL_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in sentinel's CSpace */
 #define BADGE_ORCH_PHANTOM_EVENT     0xA006  /* sotNet-γ Phase 3-A · phantom event EP in orch's CSpace */
 #define BADGE_PHANTOM_RESPONSE_TO_ORCH 0xA007 /* sotNet-γ Phase 3-D · badged orch main EP in phantom's CSpace */
+#define BADGE_PROCD_EVENT            0xA008  /* procd PR 4 · badged NTF cap in procd's CSpace (signals OR'd) */
 
 static sotos_env_t env;
 
@@ -144,13 +145,21 @@ int main(void)
      * root's allocman pool is fresh; procd is load-bearing once OP_SPAWN
      * migrates (see plan PR 5). procd's listen EP is the one clients
      * (orch, lucas, sentinel) seL4_Call for mutations.
+     *
+     * PR 4 · also allocate the event notification object here so procd
+     * can seL4_Signal it after publishing to the SHM event ring, and
+     * orch (Phase 2 below, once spawned) can seL4_Poll it on each main
+     * loop pass.  Allocating up-front keeps cap layout deterministic.
      */
     vka_object_t procd_listen_ep_obj;
     memset(&procd_listen_ep_obj, 0, sizeof(procd_listen_ep_obj));
+    vka_object_t procd_event_ntf_obj;
+    memset(&procd_event_ntf_obj, 0, sizeof(procd_event_ntf_obj));
     sel4utils_process_t procd_proc;
     memset(&procd_proc, 0, sizeof(procd_proc));
     int procd_configured = 0;
     seL4_CPtr procd_listen_slot = 0;
+    seL4_CPtr procd_ntf_slot_in_procd = 0;   /* set during Phase 1 */
 
     {
         int pd_ev_err = vka_alloc_endpoint(&env.vka, &procd_listen_ep_obj);
@@ -179,6 +188,36 @@ int main(void)
                            (unsigned long)procd_listen_slot);
                 } else {
                     printf("[root] procd listen EP mint failed\n");
+                }
+
+                /* PR 4 · allocate procd's event notification object and
+                 * mint it into procd's CSpace with BADGE_PROCD_EVENT so
+                 * subscribers can detect the signal via the notification
+                 * word (seL4_Poll surfaces the badge in *sender).  Orch's
+                 * Wait-side copy is minted in Phase 2 below, once
+                 * orch_proc exists.  Failure here is non-fatal: procd
+                 * still boots, just without the event channel. */
+                if (procd_configured) {
+                    int ntf_err = vka_alloc_notification(&env.vka, &procd_event_ntf_obj);
+                    if (ntf_err != 0) {
+                        printf("[root] procd NTF alloc failed (err=%d) · event channel disabled\n",
+                               ntf_err);
+                    } else {
+                        cspacepath_t pd_ntf_path;
+                        vka_cspace_make_path(&env.vka, procd_event_ntf_obj.cptr,
+                                             &pd_ntf_path);
+                        procd_ntf_slot_in_procd = sel4utils_mint_cap_to_process(
+                            &procd_proc, pd_ntf_path, seL4_AllRights,
+                            BADGE_PROCD_EVENT);
+                        if (procd_ntf_slot_in_procd != 0) {
+                            printf("[root] procd NTF minted · ntf=%lu procd_slot=%lu badge=0x%x\n",
+                                   (unsigned long)procd_event_ntf_obj.cptr,
+                                   (unsigned long)procd_ntf_slot_in_procd,
+                                   (unsigned)BADGE_PROCD_EVENT);
+                        } else {
+                            printf("[root] procd NTF mint into procd failed · event channel disabled\n");
+                        }
+                    }
                 }
             }
         }
@@ -444,25 +483,48 @@ int main(void)
     }
 
     /* procd Path D · Phase 2: now that orch is spawned and the rest of the
-     * Path D siblings are configured, resume procd with argv = [name, listen_slot].
-     * PR 1 scaffold: procd just prints its banner and sleeps; subsequent PRs
-     * wire it to orch/lucas/sentinel via proto + SHM (PR 2-4) and migrate
-     * spawn/fork/exec into it (PR 5-7). */
+     * Path D siblings are configured, resume procd with argv = [name, listen_slot, ntf_slot].
+     * PR 4 · also mint procd's event NTF into orch's CSpace so orch can
+     * seL4_Poll for procd-publish-wakeups in its main loop.  The SHM
+     * cross-vspace mapping (procd_shm_base) ships in PR 5 alongside the
+     * OP_SPAWN migration; until then orch operates in NTF-only mode and
+     * just prints '[orch] procd signaled' when the NTF fires. */
+    if (procd_configured && procd_ntf_slot_in_procd != 0 && orch_ep != 0) {
+        cspacepath_t pd_ntf_path_for_orch;
+        vka_cspace_make_path(&env.vka, procd_event_ntf_obj.cptr,
+                             &pd_ntf_path_for_orch);
+        seL4_CPtr procd_ntf_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, pd_ntf_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (procd_ntf_slot_in_orch != 0) {
+            bs.procd_event_ntf_slot = (uint64_t)procd_ntf_slot_in_orch;
+            /* PR 5 will populate bs.procd_shm_base via vspace_share_mem_at_vaddr. */
+            bs.procd_shm_base       = 0;
+            printf("[root] procd NTF minted into orch · orch_slot=%lu\n",
+                   (unsigned long)procd_ntf_slot_in_orch);
+        } else {
+            printf("[root] procd NTF mint into orch failed · event channel half-wired\n");
+        }
+    }
+
     if (procd_configured) {
         char procd_argv0[16];
         char procd_argv1[32];
+        char procd_argv2[32];
         snprintf(procd_argv0, sizeof(procd_argv0), "sotOs-procd");
         snprintf(procd_argv1, sizeof(procd_argv1), "%lu",
                  (unsigned long)procd_listen_slot);
-        char *procd_argv_ptrs[2] = { procd_argv0, procd_argv1 };
+        snprintf(procd_argv2, sizeof(procd_argv2), "%lu",
+                 (unsigned long)procd_ntf_slot_in_procd);
+        char *procd_argv_ptrs[3] = { procd_argv0, procd_argv1, procd_argv2 };
 
         int pd_run_rc = sel4utils_spawn_process_v(
-            &procd_proc, &env.vka, &env.vspace, 2, procd_argv_ptrs, 1 /* resume */);
+            &procd_proc, &env.vka, &env.vspace, 3, procd_argv_ptrs, 1 /* resume */);
         if (pd_run_rc != 0) {
             printf("[root] procd spawn failed (rc=%d)\n", pd_run_rc);
         } else {
-            printf("[root] procd spawned · pid=%lu\n",
-                   (unsigned long)procd_proc.thread.tcb.cptr);
+            printf("[root] procd spawned · pid=%lu ntf_slot=%lu\n",
+                   (unsigned long)procd_proc.thread.tcb.cptr,
+                   (unsigned long)procd_ntf_slot_in_procd);
         }
     }
 

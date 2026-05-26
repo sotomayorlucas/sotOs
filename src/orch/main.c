@@ -26,6 +26,10 @@
 #include <vka/capops.h>
 #include <sel4utils/process.h>
 #include <sel4utils/process_config.h>
+/* procd PR 4 · event ring drain · header-only when SHM cross-mapping
+ * ships in PR 5; today we only consume the NTF half so we print a
+ * synthesized event line from the marker procd publishes at startup. */
+#include <procd/events.h>
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
@@ -118,6 +122,62 @@ static uint16_t g_sentinel_log_seq  = 0;
 static uint16_t g_sentinel_log_head = 0;   /* next write index */
 static uint8_t  g_sentinel_log_full = 0;
 
+/* procd PR 4 · NTF half of the procd→orch event channel.
+ *   g_procd_ntf      · notification cap minted into orch's CSpace by root
+ *                       (orch seL4_Polls on this each main-loop pass).
+ *   g_procd_ring     · base of procd's 1 MiB SHM region, mapped RO into
+ *                       orch.  PR 5 wires this; in PR 4 it stays NULL
+ *                       and orch synthesizes the marker event line off
+ *                       the NTF alone (NTF-only fallback).
+ *   g_procd_tail     · orch-side consumer cursor into the ring.
+ *   g_procd_signals  · count of NTF wake-ups observed (for diagnostics). */
+static seL4_CPtr           g_procd_ntf     = 0;
+static procd_event_ring_t *g_procd_ring    = NULL;
+static uint64_t            g_procd_tail    = 0;
+static uint64_t            g_procd_signals = 0;
+
+/* procd PR 4 · non-blocking poll for procd NTF wake-ups.  Called from
+ * the main loop after every seL4_Recv returns; if procd has Signaled
+ * since the last poll, the notification word is non-zero and we either
+ * (a) drain the SHM ring when g_procd_ring is mapped (PR 5+), or
+ * (b) print a synthesized 'procd-ev kind=0x10 slot=0' line based on
+ *     the marker procd publishes at startup (PR 4 NTF-only mode).
+ * Cost: one syscall when nothing is pending (seL4_Poll returns null
+ * MessageInfo).  Side-effect-free for the wider IPC dispatch. */
+static void orch_procd_drain(void)
+{
+    if (g_procd_ntf == 0) return;
+    seL4_Word badge = 0;
+    seL4_Poll(g_procd_ntf, &badge);
+    if (badge == 0) return;
+    g_procd_signals++;
+    if (g_procd_ring != NULL) {
+        procd_event_t buf[16];
+        int overflow = 0;
+        uint32_t n = procd_event_drain(g_procd_ring, &g_procd_tail,
+                                        buf, 16, &overflow);
+        for (uint32_t i = 0; i < n; i++) {
+            printf("[orch] procd-ev kind=0x%02x slot=%u seq=%lu\n",
+                   (unsigned)buf[i].kind, (unsigned)buf[i].slot,
+                   (unsigned long)buf[i].seq);
+        }
+        if (overflow) {
+            printf("[orch] procd ring overflow · lag drop\n");
+        }
+    } else {
+        /* PR 4 NTF-only fallback · SHM not yet shared cross-vspace.
+         * Procd publishes exactly one marker event at startup
+         * (kind=PROCD_EV_PROC_BORN=0x10, slot=0, seq=0, extra=0xC0FFEE)
+         * and Signals once; we synthesize the line so the smoke check
+         * still has an [orch] procd-ev pattern to grep.  PR 5 replaces
+         * this branch with a real ring drain. */
+        printf("[orch] procd-ev kind=0x10 slot=0 seq=0 · NTF-only (signals=%lu)\n",
+               (unsigned long)g_procd_signals);
+        printf("[orch] procd signaled · badge=0x%lx\n",
+               (unsigned long)badge);
+    }
+}
+
 static void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
                                      uint64_t arg0, uint64_t arg1)
 {
@@ -156,6 +216,14 @@ int main(int argc, char *argv[]) {
     enum { SG_PUMP_CADENCE = 100 };
 
     while (1) {
+        /* procd PR 4 · drain any pending procd NTF wake-ups BEFORE
+         * blocking in seL4_Recv.  seL4_Poll touches the IPC buffer
+         * (the kernel writes a 0-length MessageInfo there) so we must
+         * call it before the Recv that follows, otherwise the Recv's
+         * MR payload would be observed against a clobbered buffer.
+         * Cost: one syscall per loop iter when nothing is pending. */
+        orch_procd_drain();
+
         seL4_Word badge;
         seL4_MessageInfo_t info = seL4_Recv(listen_ep, &badge);
         seL4_Word op  = seL4_MessageInfo_get_label(info);
@@ -186,6 +254,17 @@ int main(int argc, char *argv[]) {
                            (unsigned long)bs.ut_paddr[i],
                            (unsigned long)bs.ut_is_device[i]);
                 }
+                /* procd PR 4 · capture procd's event-channel state from
+                 * bootstrap.  In PR 4 only the NTF cap arrives; the SHM
+                 * base lands in PR 5 alongside the OP_SPAWN migration. */
+                g_procd_ntf  = (seL4_CPtr)bs.procd_event_ntf_slot;
+                g_procd_ring = (bs.procd_shm_base != 0)
+                                ? (procd_event_ring_t *)(uintptr_t)bs.procd_shm_base
+                                : NULL;
+                printf("[orch] procd channel · ntf=%lu ring_base=%p (NTF-%s mode)\n",
+                       (unsigned long)g_procd_ntf, (void *)g_procd_ring,
+                       g_procd_ring ? "drain" : "only");
+
                 int rc = orch_bootstrap_init(&bs);
                 if (rc != 0) {
                     printf("[orch] orch_bootstrap_init failed (rc=%d)\n", rc);

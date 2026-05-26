@@ -116,6 +116,15 @@ typedef struct orch_bootstrap_info {
     /* sotNet-γ Phase 3-A · Path D · EP that orch/phantom.c sends PHANTOM_REDIRECT events on.
      * 0 if sotOs-net-phantom was not pre-spawned by root (Phase 3-A disabled). */
     uint64_t  phantom_event_ep_slot;
+    /* procd PR 4 · notification cap that procd Signals after publishing
+     * to the event ring.  Orch seL4_Polls on this on every main-loop
+     * pass and drains the ring (when SHM cross-mapping lands in PR 5).
+     * 0 if procd was not pre-spawned by root or the NTF mint failed. */
+    uint64_t  procd_event_ntf_slot;
+    /* procd PR 4/5 · base vaddr of procd's 1 MiB SHM region mapped RO
+     * into orch's vspace.  0 until PR 5 ships the cross-vspace mapping;
+     * orch treats 0 as "drain disabled · NTF-only mode". */
+    uint64_t  procd_shm_base;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.

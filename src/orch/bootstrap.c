@@ -116,6 +116,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->phantom_event_ep_slot >= free_start) {
         free_start = (seL4_CPtr)bs->phantom_event_ep_slot + 1;
     }
+    /* procd PR 4: root may have placed the procd event NTF cap into orch's CSpace.
+     * Advance free_start past it so allocman does not hand out an occupied slot. */
+    if (bs->procd_event_ntf_slot != 0
+        && (seL4_CPtr)bs->procd_event_ntf_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->procd_event_ntf_slot + 1;
+    }
     seL4_CPtr free_end   = (seL4_CPtr)1u << 17;   /* T3 created a 17-bit cnode · L11-β-2 */
 
     g_allocman = bootstrap_use_current_1level(
