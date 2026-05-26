@@ -32,6 +32,13 @@ const lucas_functor_t *lucas_functor_for_tier(int tier) {
     }
 }
 
+/* procd PR 10 · forward decl · authoritative tier mutation through
+ * procd's badged listen EP.  Lives in src/orch/procd_client.c.
+ * No-op (returns -1) if the badged EP isn't wired or procd_slot is 0;
+ * lucas_set_tier still flips is_ghost/is_shadow regardless · the demo
+ * invariant only depends on those flags. */
+extern int orch_procd_set_tier(uint32_t target_slot, uint32_t new_tier);
+
 void lucas_set_tier(struct lucas_state *st, int tier) {
     if (!st) return;
     const lucas_functor_t *prev = st->functor;
@@ -44,6 +51,16 @@ void lucas_set_tier(struct lucas_state *st, int tier) {
                st->functor->name,
                prev ? (int)prev->tier : -1,
                tier);
+    }
+
+    /* PR 10 dual-write · mirror this tier flip into procd's authoritative
+     * proc_t state.  procd publishes EV_TIER_CHANGED + EV_FUNCTOR_REBOUND
+     * under the proc_t seqlock so future cross-vspace SHM readers (PR 14+)
+     * observe the new tier coherently.  Best-effort · failures are silent
+     * because the legacy flag flip above has already done the operator-
+     * visible work for this PR. */
+    if (st->procd_slot != 0) {
+        (void)orch_procd_set_tier(st->procd_slot, (uint32_t)tier);
     }
 
     /* TIER1-REVOKE-GATES · do NOT auto-lock already-open writable fds on

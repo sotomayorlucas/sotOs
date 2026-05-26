@@ -111,6 +111,27 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
      * entry in the zombie table for the normal exit path. */
     sotbox_try_wakeup_waiter(st->fake_pid, st->exit_code);
 
+    /* PR 6/7 · shadow-announce the exit to procd so procd's view of the
+     * proc_t flips to ZOMBIE and a PROC_EXITED + SIGCHLD event lands on
+     * the ring for subscribers.  Lucas's authoritative SaveCaller path
+     * stays in charge of unblocking blocked wait4 callers · procd's
+     * polling wait does NOT replace it (blocking wait moves to procd
+     * once reply-cap saving lands · a future PR).  PR 7 dropped the
+     * PROCD_TAKEOVER_SPAWN gate · the announce is now unconditional.
+     *
+     * caller_slot is the procd-side slot cached on lucas_state_t at
+     * spawn/fork announce time.  0 means "not announced" (announce
+     * failed) · we skip the call to avoid handing procd the reserved
+     * "no parent" slot 0. */
+    if (st->procd_slot != 0) {
+        extern int orch_procd_exit(uint32_t caller_slot, int32_t exit_status);
+        int pd_rc = orch_procd_exit(st->procd_slot, (int32_t)code);
+        if (pd_rc < 0) {
+            printf("[lucas] procd OP_EXIT announce failed rc=%d (slot=%u)\n",
+                   pd_rc, st->procd_slot);
+        }
+    }
+
     /* Return value irrelevant · client is gone. */
     return 0;
 }
@@ -451,48 +472,98 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
     /* L11-α-3 · log threading flags for visibility.  Python uses
      * CLONE_VM | CLONE_FILES | CLONE_FS | CLONE_SIGHAND | CLONE_THREAD
      * | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID |
-     * CLONE_CHILD_CLEARTID = 0x3d0f00.  Detect and log. */
-#define LX_CLONE_VM            0x00000100
-#define LX_CLONE_FS            0x00000200
-#define LX_CLONE_FILES         0x00000400
-#define LX_CLONE_SIGHAND       0x00000800
-#define LX_CLONE_PTRACE        0x00002000
-#define LX_CLONE_VFORK         0x00004000
-#define LX_CLONE_PARENT        0x00008000
-#define LX_CLONE_THREAD        0x00010000
-#define LX_CLONE_NEWNS         0x00020000
-#define LX_CLONE_SYSVSEM       0x00040000
-#define LX_CLONE_SETTLS        0x00080000
-#define LX_CLONE_CHILD_CLEARTID 0x00200000
+     * CLONE_CHILD_CLEARTID = 0x3d0f00.  Detect and log.
+     *
+     * PR 14 · LX_CLONE_* values come from lucas/syscalls.h (canonical
+     * source shared with procd) instead of local #defines so the bit
+     * positions stay in lockstep across the ABI. */
 
     int is_thread_create = (flags & LX_CLONE_VM) && (flags & LX_CLONE_THREAD);
-    printf("[clone] pid=%d flags=0x%lx %s%s%s%s%s%s· %s\n",
+    printf("[clone] pid=%d flags=0x%lx %s%s%s%s%s%s%s%s%s· %s\n",
            st->fake_pid, (unsigned long)flags,
-           (flags & LX_CLONE_VM)      ? "VM "      : "",
-           (flags & LX_CLONE_FS)      ? "FS "      : "",
-           (flags & LX_CLONE_FILES)   ? "FILES "   : "",
-           (flags & LX_CLONE_SIGHAND) ? "SIGHAND " : "",
-           (flags & LX_CLONE_THREAD)  ? "THREAD "  : "",
-           (flags & LX_CLONE_SETTLS)  ? "SETTLS "  : "",
+           (flags & LX_CLONE_VM)             ? "VM "      : "",
+           (flags & LX_CLONE_FS)             ? "FS "      : "",
+           (flags & LX_CLONE_FILES)          ? "FILES "   : "",
+           (flags & LX_CLONE_SIGHAND)        ? "SIGHAND " : "",
+           (flags & LX_CLONE_THREAD)         ? "THREAD "  : "",
+           (flags & LX_CLONE_SETTLS)         ? "SETTLS "  : "",
+           (flags & LX_CLONE_PARENT)         ? "PARENT "  : "",
+           (flags & LX_CLONE_VFORK)          ? "VFORK "   : "",
+           (flags & LX_CLONE_PIDFD)          ? "PIDFD "   : "",
            is_thread_create
                ? "POSIX-thread-create · real-TCB shared-vspace path (U2)"
                : "(treating as fork)");
 
-    (void)ptid; (void)ctid; (void)_5;
+    (void)_5;
 
     if (is_thread_create) {
         /* U2 · real threading: allocate a fresh TCB sharing parent's
          * vspace + cnode.  Helper is in threading.c · extern in-body to
-         * comply with U2's no-file-scope-additions constraint. */
+         * comply with U2's no-file-scope-additions constraint.
+         *
+         * PR 13 · pass ctid (child_tid_ptr) through so the helper can
+         * stash it in thread_list[slot].clear_tid_ptr for the per-thread
+         * exit path's futex(addr, 1) wake (joiners block on this
+         * address inside pthread_join). */
+        (void)ptid;  /* thread-path: parent_tid_ptr handled by glibc-side
+                       PARENT_SETTID flag which we honour for fork-like
+                       below; the thread path doesn't write back. */
         extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t newsp,
-                                          uint64_t tls, uint64_t flags);
-        return lucas_thread_clone(st, newsp, tls, flags);
+                                          uint64_t tls, uint64_t flags,
+                                          uint64_t ctid);
+        return lucas_thread_clone(st, newsp, tls, flags, ctid);
     }
 
-    /* L3a: ignore clone-specific flags · treat as plain fork. */
+    /* L3a: ignore clone-specific flags · treat as plain fork.
+     *
+     * PR 14 · honour CLONE_PARENT_SETTID and CLONE_PIDFD on the
+     * fork-like path · both write a uint32_t into the caller's
+     * parent_tid_ptr (Linux ABI · the ptr serves double duty).  We do
+     * the fork first so we have a child pid to report, then write back
+     * to the parent's vspace before returning.
+     *
+     * CLONE_PIDFD scope reduction · we don't allocate a real
+     * "pidfd" object (procd has no per-sotbox fd table accessible
+     * from procd's vspace today).  Instead we write the child's
+     * fake_pid into parent_tid_ptr · operator-visible note logged so
+     * a future PR landing real pidfd_open() can stop fudging this. */
     (void)newsp; (void)tls;
     printf("[clone] forwarding to fork (no CLONE_THREAD)\n");
-    return sotbox_fork(st);
+    int64_t child_pid = sotbox_fork(st);
+
+    if (child_pid > 0 && ptid != 0) {
+        if (flags & LX_CLONE_PARENT_SETTID) {
+            uint32_t pid32 = (uint32_t)child_pid;
+            if (lucas_copy_to_client(st, (uintptr_t)ptid,
+                                       &pid32, sizeof(pid32)) != 0) {
+                printf("[clone] CLONE_PARENT_SETTID · copy_to_client failed "
+                       "(ptid=0x%lx child=%ld)\n",
+                       (unsigned long)ptid, (long)child_pid);
+            } else {
+                printf("[clone] CLONE_PARENT_SETTID · wrote child_pid=%u to "
+                       "ptid=0x%lx\n", pid32, (unsigned long)ptid);
+            }
+        }
+        if (flags & LX_CLONE_PIDFD) {
+            /* PR 14 scope reduction · no real pidfd object today.  We
+             * stash the child's fake_pid in ptid so the caller can
+             * still address the child via the existing kill / waitpid
+             * surfaces.  A future PR adding a real per-sotbox fd table
+             * accessible across vspaces can replace this with a true
+             * pidfd. */
+            uint32_t pidfd_placeholder = (uint32_t)child_pid;
+            if (lucas_copy_to_client(st, (uintptr_t)ptid,
+                                       &pidfd_placeholder,
+                                       sizeof(pidfd_placeholder)) != 0) {
+                printf("[clone] CLONE_PIDFD recorded · copy_to_client failed\n");
+            } else {
+                printf("[clone] CLONE_PIDFD recorded · fd allocation deferred · "
+                       "placeholder=%u at ptid=0x%lx\n",
+                       pidfd_placeholder, (unsigned long)ptid);
+            }
+        }
+    }
+    return child_pid;
 }
 
 /*
@@ -508,7 +579,7 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
 int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                         uint64_t options, uint64_t rusage,
                         uint64_t _4, uint64_t _5) {
-    (void)options; (void)rusage; (void)_4; (void)_5;
+    (void)rusage; (void)_4; (void)_5;
 
     /* Quick path: zombie already reaped. */
     int exit_code = 0;
@@ -521,6 +592,36 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
         }
         printf("[lucas] wait4(pid=%d): reaped pid=%d exit_code=%d (immediate)\n",
                (int)(int64_t)pid, reaped, exit_code);
+        /* PR 6/7 · shadow-announce the wait to procd so procd flips the
+         * zombie slot to DEAD and publishes PROC_REAPED.  The legacy
+         * sotbox_reap above already produced the wait4 return value ·
+         * procd's reply is informational (procd may report -ECHILD
+         * because the zombie wasn't shadow-announced via OP_EXIT yet,
+         * which is fine · the announce path is best-effort).  PR 7
+         * dropped the PROCD_TAKEOVER_SPAWN gate · announce is now
+         * unconditional. */
+        if (st->procd_slot != 0) {
+            extern int orch_procd_wait(uint32_t caller_slot, int32_t which,
+                                        int32_t options_, int32_t *out_pid,
+                                        int32_t *out_status);
+            int32_t  out_pid = 0, out_status = 0;
+            int pd_rc = orch_procd_wait(st->procd_slot,
+                                         (int32_t)(int64_t)pid,
+                                         (int32_t)options,
+                                         &out_pid, &out_status);
+            if (pd_rc >= 0) {
+                printf("[lucas] procd OP_WAIT reaped slot=%u pd_pid=%d status=%d\n",
+                       st->procd_slot, out_pid, out_status);
+            } else {
+                /* PR 7 code-review carry-over · log the failure side for
+                 * symmetry with the success path above.  The local result
+                 * (`reaped` / `exit_code`) is already authoritative · this
+                 * trace makes the announce-failed case operator-visible
+                 * instead of silently hidden behind the >=0 branch. */
+                printf("[lucas] procd OP_WAIT announce failed rc=%d · using local result\n",
+                       pd_rc);
+            }
+        }
         return (int64_t)reaped;
     }
 
@@ -531,6 +632,20 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     if (!sotbox_has_children(st->slot_index)) {
         printf("[lucas] wait4(pid=%d): no children · -ECHILD\n", (int)(int64_t)pid);
         return -(int64_t)10;  /* -ECHILD */
+    }
+
+    /* PR 11 · WNOHANG (options & 1) · return 0 immediately instead of
+     * parking the caller.  Necessary for phantom-fork demos where the
+     * "child" never produces a real exit (no TCB · ghost slot in procd
+     * only).  Linux semantics: wait4 returns 0 when WNOHANG is set and
+     * no zombie is reapable.  Pre-PR-11 lucas ignored options entirely;
+     * the only known caller relying on WNOHANG before this PR was the
+     * agent_deception Stage 6 fork, which only exists in PR 11+. */
+#define LX_WNOHANG 0x00000001ull
+    if (options & LX_WNOHANG) {
+        printf("[lucas] wait4(pid=%d) WNOHANG · no zombie ready · returning 0\n",
+               (int)(int64_t)pid);
+        return 0;
     }
 
     /* Slow path: no zombie but children still alive · SaveCaller + park. */
@@ -571,10 +686,30 @@ int64_t lucas_sys_getppid(lucas_state_t *st,
     return 1;
 }
 
+/* PR 9 · setsid / setpgid / getpgid / getpgrp · route through procd so
+ * the proc_t.sid / .pgid fields stay in sync across the audit + sentinel
+ * views.  When procd_slot == 0 (announce failed at spawn, or feature
+ * gate disabled) we keep the legacy stub semantics so the smoke + demo
+ * stay green.  See src/procd/handlers_lifecycle.c for the procd-side
+ * Linux-semantics rules (EPERM on duplicate setsid, target_pid==0 = self,
+ * etc.). */
 int64_t lucas_sys_getpgrp(lucas_state_t *st,
                            uint64_t _a0, uint64_t _a1, uint64_t _a2,
                            uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->procd_slot != 0) {
+        extern int orch_procd_getpgid(uint32_t caller_slot,
+                                       uint32_t target_pid,
+                                       uint32_t *out_pgid);
+        uint32_t pgid = 0;
+        int pd_rc = orch_procd_getpgid(st->procd_slot, 0, &pgid);
+        if (pd_rc < 0) {
+            printf("[lucas] procd OP_GETPGID(getpgrp) announce failed rc=%d\n",
+                   pd_rc);
+            return (int64_t)pd_rc;
+        }
+        return (int64_t)pgid;
+    }
     /* OBSD-ζ · process-group id mirrors the randomized display_pid so
      * anti-fingerprinting is consistent across all pid-returning calls. */
     if (st->display_pid == 0) st->display_pid = sotos_arc4random();
@@ -585,7 +720,20 @@ int64_t lucas_sys_getpgrp(lucas_state_t *st,
 int64_t lucas_sys_setpgid(lucas_state_t *st,
                            uint64_t pid, uint64_t pgid,
                            uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)pid; (void)pgid; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    uint32_t target_pid = (uint32_t)pid;
+    uint32_t new_pgid   = (uint32_t)pgid;
+    if (st->procd_slot != 0) {
+        extern int orch_procd_setpgid(uint32_t caller_slot,
+                                       uint32_t target_pid_,
+                                       uint32_t new_pgid_);
+        int pd_rc = orch_procd_setpgid(st->procd_slot, target_pid, new_pgid);
+        if (pd_rc < 0) {
+            printf("[lucas] procd OP_SETPGID announce failed rc=%d (target=%u pgid=%u)\n",
+                   pd_rc, target_pid, new_pgid);
+        }
+        return (int64_t)pd_rc;
+    }
     /* No-op: L3b has a single process group. */
     return 0;
 }
@@ -594,7 +742,17 @@ int64_t lucas_sys_getpgid(lucas_state_t *st,
                            uint64_t pid,
                            uint64_t _a1, uint64_t _a2, uint64_t _a3,
                            uint64_t _a4, uint64_t _a5) {
-    (void)pid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    uint32_t target_pid = (uint32_t)pid;
+    if (st->procd_slot != 0) {
+        extern int orch_procd_getpgid(uint32_t caller_slot,
+                                       uint32_t target_pid_,
+                                       uint32_t *out_pgid);
+        uint32_t pgid = 0;
+        int pd_rc = orch_procd_getpgid(st->procd_slot, target_pid, &pgid);
+        if (pd_rc < 0) return (int64_t)pd_rc;
+        return (int64_t)pgid;
+    }
     /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotos_arc4random();
     if (st->display_pid == 0) st->display_pid = 1;
@@ -605,6 +763,21 @@ int64_t lucas_sys_setsid(lucas_state_t *st,
                           uint64_t _a0, uint64_t _a1, uint64_t _a2,
                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    if (st->procd_slot != 0) {
+        extern int orch_procd_setsid(uint32_t caller_slot, uint32_t *out_sid);
+        uint32_t sid = 0;
+        int pd_rc = orch_procd_setsid(st->procd_slot, &sid);
+        if (pd_rc < 0) {
+            /* -1 (Linux EPERM) is expected when the caller is already a
+             * pgrp leader · forward unchanged.  Other negatives are
+             * announce failures · log for operator visibility. */
+            if (pd_rc != -1) {
+                printf("[lucas] procd OP_SETSID announce failed rc=%d\n", pd_rc);
+            }
+            return (int64_t)pd_rc;
+        }
+        return (int64_t)sid;
+    }
     /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotos_arc4random();
     if (st->display_pid == 0) st->display_pid = 1;
@@ -663,16 +836,69 @@ int64_t lucas_sys_nanosleep(lucas_state_t *st,
     return 0;
 }
 
-/* set_robust_list: musl thread init publishes its robust-futex list head.
- * U6 · store head/len in state so a subsequent get_robust_list reads back
- * the same values.  Kernel never dereferences these inside our model. */
+/* set_robust_list: pthread thread init publishes its robust-futex list head.
+ *
+ * PR 13 · we now ALSO:
+ *   1. Stash head into thread_list[i].robust_list_head for the most likely
+ *      calling thread (the most recently spawned worker that hasn't yet
+ *      published a robust head), so the per-thread exit path can walk
+ *      this list and mark owned mutexes FUTEX_OWNER_DIED.  Falls back to
+ *      st->robust_list_head when no thread slot is a plausible match
+ *      (main thread case).
+ *   2. Shadow-announce to procd via OP_SET_ROBUST so procd's thread_t
+ *      entry tracks the same head pointer · operator sees the
+ *      `[procd] set_robust tid=N head=0x..` line at every pthread init.
+ *
+ * Lucas single-vCPU model means we can't reliably tell which thread issued
+ * the syscall from the badge alone (all threads share the parent badge in
+ * the shared fault EP); the "most-recent-with-empty-head" heuristic is
+ * deliberate scope reduction · pthread init's set_robust_list happens
+ * immediately after the clone returns, so the heuristic matches in
+ * practice.  If main calls set_robust_list (glibc's first thread), there
+ * are no thread_list slots yet and we fall back to st->robust_list_head +
+ * tid=0 (procd's "main thread" sentinel). */
 int64_t lucas_sys_set_robust_list(lucas_state_t *st,
                                     uint64_t head, uint64_t len,
                                     uint64_t _a2, uint64_t _a3,
                                     uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    st->robust_list_head = head;
-    st->robust_list_len  = (size_t)len;
+
+    /* Find the most-recent thread slot that has no robust head yet ·
+     * that's the most likely caller.  Scan in reverse so newer threads
+     * win over older ones if both happen to be empty. */
+    uint32_t pd_tid = 0;
+    int target_idx = -1;
+    for (int i = 7; i >= 0; --i) {
+        if (st->thread_list[i].tcb != 0 &&
+            st->thread_list[i].robust_list_head == 0) {
+            target_idx = i;
+            pd_tid     = st->thread_list[i].procd_tid;
+            break;
+        }
+    }
+    if (target_idx >= 0) {
+        st->thread_list[target_idx].robust_list_head = head;
+    } else {
+        /* Main thread or fallback · store on the legacy per-state slot. */
+        st->robust_list_head = head;
+        st->robust_list_len  = (size_t)len;
+    }
+
+    /* Shadow-announce to procd · best-effort.  pd_tid == 0 means "main
+     * thread" · procd's handler can interpret 0 by falling back to the
+     * proc's first thread_t entry (we keep the call so the smoke gate
+     * fires even on the main-thread path). */
+    if (st->procd_slot != 0) {
+        extern int orch_procd_set_robust(uint32_t caller_slot, uint32_t tid,
+                                           uint64_t robust_head);
+        int pd_rc = orch_procd_set_robust(st->procd_slot, pd_tid, head);
+        if (pd_rc < 0) {
+            printf("[lucas] procd OP_SET_ROBUST announce failed rc=%d (tid=%u head=0x%lx)\n",
+                   pd_rc, pd_tid, (unsigned long)head);
+        }
+    }
+    printf("[lucas] set_robust_list head=0x%lx len=%lu local_tid=%d pd_tid=%u\n",
+           (unsigned long)head, (unsigned long)len, target_idx, pd_tid);
     return 0;
 }
 

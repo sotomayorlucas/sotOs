@@ -292,6 +292,14 @@ static const char *sentinel_kind_label(uint16_t kind)
         case SENTINEL_EV_CURVATURE:        return "CURVATURE";
         case SENTINEL_EV_DNS_HIT:          return "DNS_HIT";
         case SENTINEL_EV_TCP_OPEN:         return "TCP_OPEN";
+        /* procd PR 15 · audit-trail bridge labels */
+        case SENTINEL_EV_PROCD_PROC_BORN:        return "PROCD_PROC_BORN";
+        case SENTINEL_EV_PROCD_PROC_EXITED:      return "PROCD_PROC_EXITED";
+        case SENTINEL_EV_PROCD_TIER_CHANGED:     return "PROCD_TIER_CHANGED";
+        case SENTINEL_EV_PROCD_FUNCTOR_REBOUND:  return "PROCD_FUNCTOR_REBOUND";
+        case SENTINEL_EV_PROCD_PHANTOM_FORK:     return "PROCD_PHANTOM_FORK";
+        case SENTINEL_EV_PROCD_DENIED_TIER3:     return "PROCD_DENIED_TIER3";
+        case SENTINEL_EV_PROCD_OTHER:            return "PROCD_OTHER";
         default:                           return "UNKNOWN";
     }
 }
@@ -966,6 +974,238 @@ static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_procd_fork_test · PR 6 · spawn the tiny procd_fork_test.bin    */
+/*                       fixture from orch's CPIO.  The binary forks  */
+/*                       once, the child exits 42, the parent wait4s */
+/*                       and exits 0 · exercises OP_FORK + OP_EXIT + */
+/*                       OP_WAIT shadow-announces against procd.     */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_fork_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t pft_msg;
+    memset(&pft_msg, 0, sizeof(pft_msg));
+    const char *pft_argv[] = { "procd_fork_test" };
+    strlcpy(pft_msg.binname, "procd_fork_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    pft_msg.argc         = 1;
+    pft_msg.profile      = 0;
+    pft_msg.initial_tier = 0;
+    pft_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(pft_argv[0]) + 1;
+    memcpy(pft_msg.argv_pool + off, pft_argv[0], l);
+    size_t nw = sizeof(pft_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&pft_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-fork-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-fork-test] spawn OK · fork+wait4 in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_procd_pg_test · PR 9 · spawn the tiny procd_pg_test.bin        */
+/*                       fixture from orch's CPIO.  The binary forks  */
+/*                       once; the child calls setsid + getpgid(0)   */
+/*                       and prints a one-line summary · exercises   */
+/*                       the OP_SETSID + OP_GETPGID shadow-announces. */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_pg_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t pgt_msg;
+    memset(&pgt_msg, 0, sizeof(pgt_msg));
+    const char *pgt_argv[] = { "procd_pg_test" };
+    strlcpy(pgt_msg.binname, "procd_pg_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    pgt_msg.argc         = 1;
+    pgt_msg.profile      = 0;
+    pgt_msg.initial_tier = 0;
+    pgt_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(pgt_argv[0]) + 1;
+    memcpy(pgt_msg.argv_pool + off, pgt_argv[0], l);
+    size_t nw = sizeof(pgt_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&pgt_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-pg-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-pg-test] spawn OK · setsid+getpgid in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_procd_pthread_test · PR 8 · spawn the tiny pthread_test.bin    */
+/*                       fixture from orch's CPIO.  The binary calls  */
+/*                       clone(CLONE_VM|CLONE_THREAD|CLONE_SETTLS) +  */
+/*                       futex WAIT/WAKE · exercises the OP_CLONE    */
+/*                       shadow-announce path against procd.         */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_pthread_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t ptt_msg;
+    memset(&ptt_msg, 0, sizeof(ptt_msg));
+    const char *ptt_argv[] = { "pthread_test" };
+    strlcpy(ptt_msg.binname, "pthread_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    ptt_msg.argc         = 1;
+    ptt_msg.profile      = 0;
+    ptt_msg.initial_tier = 0;
+    ptt_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(ptt_argv[0]) + 1;
+    memcpy(ptt_msg.argv_pool + off, ptt_argv[0], l);
+    size_t nw = sizeof(ptt_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&ptt_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-pthread-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-pthread-test] spawn OK · clone(CLONE_VM|CLONE_THREAD) in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_procd_cond_test · PR 12 · spawn the procd_cond_test.bin        */
+/*                       fixture · 3 workers FUTEX_WAIT_BITSET on a    */
+/*                       cond, main FUTEX_WAKE_BITSET broadcasts.     */
+/*                       Exercises the bitset filter + many-waiter    */
+/*                       queue paths added in PR 12 (REQUEUE /         */
+/*                       CMP_REQUEUE / WAKE_OP helpers are unit-tested */
+/*                       on the same queue · this fixture is the      */
+/*                       end-to-end smoke for the broadcast pattern). */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_cond_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t pct_msg;
+    memset(&pct_msg, 0, sizeof(pct_msg));
+    const char *pct_argv[] = { "procd_cond_test" };
+    strlcpy(pct_msg.binname, "procd_cond_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    pct_msg.argc         = 1;
+    pct_msg.profile      = 0;
+    pct_msg.initial_tier = 0;
+    pct_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(pct_argv[0]) + 1;
+    memcpy(pct_msg.argv_pool + off, pct_argv[0], l);
+    size_t nw = sizeof(pct_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&pct_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-cond-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-cond-test] spawn OK · 3-waiter FUTEX_WAIT_BITSET in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_procd_robust_test · PR 13 · spawn the procd_robust_test.bin    */
+/*                         fixture · main thread + 1 worker each call */
+/*                         set_robust_list(2).  Exercises the         */
+/*                         OP_SET_ROBUST shadow-announce + the lucas- */
+/*                         side robust_list walk on thread exit.     */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_robust_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t prt_msg;
+    memset(&prt_msg, 0, sizeof(prt_msg));
+    const char *prt_argv[] = { "procd_robust_test" };
+    strlcpy(prt_msg.binname, "procd_robust_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    prt_msg.argc         = 1;
+    prt_msg.profile      = 0;
+    prt_msg.initial_tier = 0;
+    prt_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(prt_argv[0]) + 1;
+    memcpy(prt_msg.argv_pool + off, prt_argv[0], l);
+    size_t nw = sizeof(prt_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&prt_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-robust-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-robust-test] spawn OK · set_robust_list(2) announces in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_procd_exec_test · PR 7 · spawn busybox-static.bin with argv    */
+/*                       {"sh", "-c", "ls /"}.  busybox sh parses    */
+/*                       the -c form with a single command and tail- */
+/*                       execve()s `ls` (no intermediate fork · shell */
+/*                       optimisation) into the same sotbox slot.    */
+/*                       L3b-T6's same-binary in-place ELF reuse     */
+/*                       makes the execve succeed and triggers the   */
+/*                       OP_EXEC shadow-announce to procd.           */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_exec_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t pet_msg;
+    memset(&pet_msg, 0, sizeof(pet_msg));
+    const char *pet_argv[] = { "sh", "-c", "ls /" };
+    strlcpy(pet_msg.binname, "busybox-static.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    pet_msg.argc         = 3;
+    pet_msg.profile      = 0;
+    pet_msg.initial_tier = 0;
+    pet_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    for (int ai = 0; ai < 3; ++ai) {
+        size_t l = strlen(pet_argv[ai]) + 1;
+        if (off + l >= ORCH_SPAWN_ARGV_BYTES) break;
+        memcpy(pet_msg.argv_pool + off, pet_argv[ai], l);
+        off += l;
+    }
+    size_t nw = sizeof(pet_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&pet_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-exec-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-exec-test] spawn OK · busybox sh -c 'ls /' · execve in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_inject_script · read a Python script from sotfs and spawn       */
 /*                     python3.12-static with `-c <script>`.          */
 /*                                                                    */
@@ -1629,6 +1869,29 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strncmp(cmd, "inject-script", 13) == 0 && line[i] == ' ') {
         return cmd_inject_script(orch_ep, line + i + 1);
     }
+    /* PR 6 · spawn the procd fork/exit/wait4 smoke fixture. */
+    if (strcmp(cmd, "procd-fork-test") == 0) {
+        return cmd_procd_fork_test(orch_ep);
+    }
+    if (strcmp(cmd, "procd-exec-test") == 0) {
+        return cmd_procd_exec_test(orch_ep);
+    }
+    /* PR 8 · spawn the pthread fixture (clone+futex smoke). */
+    if (strcmp(cmd, "procd-pthread-test") == 0) {
+        return cmd_procd_pthread_test(orch_ep);
+    }
+    /* PR 9 · spawn the pg-test fixture (setsid/getpgid smoke). */
+    if (strcmp(cmd, "procd-pg-test") == 0) {
+        return cmd_procd_pg_test(orch_ep);
+    }
+    /* PR 12 · spawn the cond-test fixture (WAIT_BITSET/WAKE_BITSET smoke). */
+    if (strcmp(cmd, "procd-cond-test") == 0) {
+        return cmd_procd_cond_test(orch_ep);
+    }
+    /* PR 13 · spawn the robust-test fixture (set_robust_list smoke). */
+    if (strcmp(cmd, "procd-robust-test") == 0) {
+        return cmd_procd_robust_test(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -1767,6 +2030,12 @@ int main(int argc, char *argv[]) {
         "dns lookup ransomware-pay.example.",   /* sotNet-ζ · honey tripwire HIT demo */
         "phantom-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven phantom redirect demo */
         "phantom-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
+        "procd-fork-test",                      /* procd PR 6 · fork/exit/wait4 shadow-announce smoke */
+        "procd-exec-test",                      /* procd PR 7 · execve shadow-announce smoke */
+        "procd-pthread-test",                   /* procd PR 8 · clone(CLONE_VM|CLONE_THREAD) shadow-announce smoke */
+        "procd-pg-test",                        /* procd PR 9 · setsid/getpgid shadow-announce smoke */
+        "procd-cond-test",                      /* procd PR 12 · futex WAIT_BITSET/WAKE_BITSET broadcast smoke */
+        "procd-robust-test",                    /* procd PR 13 · set_robust_list announce + thread-exit walk smoke */
         "python \"print('hello from python on sotOs · stdlib loaded')\"",  /* L11-γ · operator-driven Python spawn */
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that

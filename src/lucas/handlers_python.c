@@ -27,16 +27,9 @@
 extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                  const void *host_buf, size_t len);
 
-/* Linux futex op codes (masking FUTEX_PRIVATE_FLAG=128). */
-#define FUTEX_WAIT         0
-#define FUTEX_WAKE         1
-#define FUTEX_REQUEUE      3
-#define FUTEX_CMP_REQUEUE  4
-#define FUTEX_WAKE_OP      5
-#define FUTEX_WAIT_BITSET  9
-#define FUTEX_WAKE_BITSET  10
-#define FUTEX_PRIVATE_FLAG 128
-#define FUTEX_CLOCK_REALTIME 256
+/* PR 12 · futex op constants now live in include/lucas/syscalls.h
+ * (LX_FUTEX_*).  The local FUTEX_* aliases were removed to keep the
+ * values in one place; the handler switch below uses LX_FUTEX_*. */
 
 extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                                     void *buf, size_t size);
@@ -44,20 +37,39 @@ extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
 int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                          uint64_t val, uint64_t timeout, uint64_t addr2,
                          uint64_t val3) {
-    (void)timeout; (void)addr2; (void)val3;
+    (void)timeout;
 
     /* threading.c helpers (file-scope forward-decls would normally live at
      * the top of this TU, but U2 may only modify the body of this function ·
-     * extern declarations inside a function body are valid C11). */
-    extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, seL4_CPtr, int);
-    extern int lucas_futex_wake   (lucas_state_t *, uint64_t, int);
+     * extern declarations inside a function body are valid C11).
+     *
+     * PR 12 · enqueue gained a bitset parameter, and we now call into
+     * three new helpers (wake_bitset / requeue / wake_op). */
+    extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, seL4_CPtr, int,
+                                    uint32_t);
+    extern int lucas_futex_wake_bitset(lucas_state_t *, uint64_t, int,
+                                        uint32_t);
+    extern int lucas_futex_requeue(lucas_state_t *, uint64_t, int,
+                                    uint64_t, int, int, uint32_t);
+    extern int lucas_futex_wake_op(lucas_state_t *, uint64_t, int,
+                                    uint64_t, int, uint32_t);
 
     /* Strip the PRIVATE + CLOCK flags · keep the bare op. */
-    uint64_t bare_op = op & ~(uint64_t)(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
+    uint64_t bare_op = op & (uint64_t)LX_FUTEX_CMD_MASK;
 
     switch (bare_op) {
-        case FUTEX_WAIT:
-        case FUTEX_WAIT_BITSET: {
+        case LX_FUTEX_WAIT:
+        case LX_FUTEX_WAIT_BITSET: {
+            /* WAIT_BITSET callers supply val3 as the bitset (default
+             * ~0u for legacy WAIT to match every WAKE).  A zero bitset
+             * is invalid per the kernel contract → -EINVAL. */
+            uint32_t wait_bitset = (bare_op == LX_FUTEX_WAIT_BITSET)
+                                    ? (uint32_t)val3 : ~(uint32_t)0;
+            if (wait_bitset == 0) {
+                printf("[futex] WAIT_BITSET pid=%d addr=0x%lx bitset=0 · -EINVAL\n",
+                       st->fake_pid, (unsigned long)addr);
+                return -(int64_t)22;  /* -EINVAL */
+            }
             /* Read the userspace value at addr.  If it doesn't equal val,
              * return -EAGAIN (=-11) per futex(2) semantics (the value
              * changed before we could wait · spin again). */
@@ -98,23 +110,31 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;
             }
-            if (lucas_futex_enqueue(st, addr, cslot, st->slot_index) != 0) {
+            if (lucas_futex_enqueue(st, addr, cslot, st->slot_index,
+                                     wait_bitset) != 0) {
                 printf("[futex] waiter queue full · -EAGAIN\n");
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;
             }
             st->state             = SOTBOX_STATE_WAITING_FOR_FUTEX;
             st->waiting_reply_cap = cslot;
-            printf("[futex] WAIT pid=%d addr=0x%lx val=%u · PARKED (cslot=%lu)\n",
+            printf("[futex] WAIT pid=%d addr=0x%lx val=%u bitset=0x%x · PARKED (cslot=%lu)\n",
                    st->fake_pid, (unsigned long)addr, (unsigned)val,
+                   (unsigned)wait_bitset,
                    (unsigned long)cslot);
             return LUCAS_WAIT4_DEFERRED;
         }
 
-        case FUTEX_WAKE:
-        case FUTEX_WAKE_BITSET: {
-            /* Walk the futex waiter queue · wake up to `val` matchers. */
-            int n = lucas_futex_wake(st, addr, (int)val);
+        case LX_FUTEX_WAKE:
+        case LX_FUTEX_WAKE_BITSET: {
+            /* Walk the futex waiter queue · wake up to `val` matchers.
+             * For legacy WAKE the bitset is ~0u (match all); WAKE_BITSET
+             * uses val3 verbatim, with 0 mapped to ~0u so a misordered
+             * caller still wakes something. */
+            uint32_t wake_bitset = (bare_op == LX_FUTEX_WAKE_BITSET)
+                                    ? (uint32_t)val3 : ~(uint32_t)0;
+            if (wake_bitset == 0) wake_bitset = ~(uint32_t)0;
+            int n = lucas_futex_wake_bitset(st, addr, (int)val, wake_bitset);
             /* L6 · throttle FUTEX_WAKE log spam.
              * After L5 fixed args-from-MR, musl-pthread's unlock-vacant
              * loop pours ~272k WAKE printf lines onto serial during Python
@@ -208,17 +228,43 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             return (int64_t)n;
         }
 
-        case FUTEX_REQUEUE:
-        case FUTEX_CMP_REQUEUE: {
-            printf("[futex] REQUEUE pid=%d addr=0x%lx · returning 0 (no actual move)\n",
-                   st->fake_pid, (unsigned long)addr);
-            return 0;
+        case LX_FUTEX_REQUEUE:
+        case LX_FUTEX_CMP_REQUEUE: {
+            /* PR 12 · REQUEUE wakes `val` waiters on `addr`, then moves
+             * up to `timeout` (signed-cast) remaining waiters from
+             * `addr` to `addr2`.  CMP_REQUEUE additionally checks
+             * *addr == val3 and returns -EAGAIN on mismatch.
+             *
+             * Yes, Linux really overloads the `timeout` arg as nr_requeue
+             * for this op (see kernel/futex.c:do_futex). */
+            int nr_wake    = (int)(int32_t)val;
+            int nr_requeue = (int)(int32_t)timeout;
+            int check_cmp  = (bare_op == LX_FUTEX_CMP_REQUEUE);
+            int rc = lucas_futex_requeue(st, addr, nr_wake,
+                                          addr2, nr_requeue,
+                                          check_cmp, (uint32_t)val3);
+            printf("[futex] REQUEUE pid=%d addr=0x%lx addr2=0x%lx wake=%d requeue=%d cmp=%d rc=%d\n",
+                   st->fake_pid, (unsigned long)addr,
+                   (unsigned long)addr2, nr_wake, nr_requeue,
+                   check_cmp, rc);
+            return (int64_t)rc;
         }
 
-        case FUTEX_WAKE_OP: {
-            printf("[futex] WAKE_OP pid=%d addr=0x%lx · returning 0\n",
-                   st->fake_pid, (unsigned long)addr);
-            return 0;
+        case LX_FUTEX_WAKE_OP: {
+            /* PR 12 · WAKE_OP atomically updates *addr2 per val3.opcode,
+             * wakes `val` on addr; if val3.cmp(old_*addr2, cmparg) holds,
+             * wakes another `timeout` (signed-cast as nr_wake2) on addr2.
+             * Same overloading-of-timeout as REQUEUE. */
+            int nr_wake  = (int)(int32_t)val;
+            int nr_wake2 = (int)(int32_t)timeout;
+            int rc = lucas_futex_wake_op(st, addr, nr_wake,
+                                          addr2, nr_wake2,
+                                          (uint32_t)val3);
+            printf("[futex] WAKE_OP pid=%d addr=0x%lx addr2=0x%lx wake=%d wake2=%d val3=0x%x rc=%d\n",
+                   st->fake_pid, (unsigned long)addr,
+                   (unsigned long)addr2, nr_wake, nr_wake2,
+                   (unsigned)val3, rc);
+            return (int64_t)rc;
         }
 
         default:

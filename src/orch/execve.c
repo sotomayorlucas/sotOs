@@ -377,6 +377,25 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
            (unsigned long)st->entry_point,
            (unsigned long)st->stack_top);
 
+    /* PR 7 · shadow-announce the image replacement to procd so its proc_t
+     * view flips to RUNNING and EV_EXEC_OK lands on the ring.  Procd
+     * keeps the same slot · POSIX-correct identity is preserved across
+     * the image swap.  Orch retains the seL4 mechanics above (vspace,
+     * ELF map, register reset); the announce is informational for
+     * procd's accounting + subscribers.
+     *
+     * procd_slot==0 means "no procd binding" (spawn announce failed or
+     * the slot was reset between fork and the image swap · the announce
+     * becomes a no-op then, mirroring the OP_EXIT fallback shape). */
+    if (st->procd_slot != 0) {
+        extern int orch_procd_exec(uint32_t caller_slot);
+        int pd_rc = orch_procd_exec(st->procd_slot);
+        if (pd_rc < 0) {
+            printf("[lucas] procd OP_EXEC announce failed rc=%d · sotbox continues\n",
+                   pd_rc);
+        }
+    }
+
     /* Return LUCAS_EXEC_REPLY_RAW: the fault loop sends seL4_Reply (unblocking
      * the client's syscall entry) but does NOT overwrite our fresh registers. */
     return LUCAS_EXEC_REPLY_RAW;

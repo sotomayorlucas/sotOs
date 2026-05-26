@@ -116,6 +116,17 @@ typedef struct lucas_state {
      * Stored so the fault loop can recover state from the badge. */
     int         slot_index;
 
+    /* procd PR 6/7 · procd-side slot index assigned by OP_SPAWN / OP_FORK.
+     * Distinct from slot_index because procd allocates monotonically
+     * (zombies/dead slots never reuse) while orch's sotbox table
+     * recycles slot 0 across processes via sotbox_reset_primary.  0
+     * means "no procd slot bound yet" (e.g. spawn announce failed at
+     * runtime · safe sentinel because procd's slot 0 is the "no parent"
+     * reservation).  PR 7 removed the PROCD_TAKEOVER_SPAWN cmake gate ·
+     * announce is now unconditional, so the 0-sentinel path is only
+     * taken on a true runtime failure. */
+    uint32_t    procd_slot;
+
     /* L3a-T12: set by sotbox_fork() BEFORE the nested child fault loop
      * so the outer fault loop uses seL4_Send(saved_reply_cap) instead
      * of seL4_Reply() (the nested Recvs clobber the reply slot). */
@@ -196,8 +207,28 @@ typedef struct lucas_state {
     size_t   sigaltstack_size;
     int      in_signal_handler;    /* nonzero while running a handler · prevents re-entry storms */
 
-    /* === U2 · threading · owned by futex+clone worker === */
-    seL4_CPtr thread_list[8];      /* additional TCBs sharing this vspace · 0 = empty */
+    /* === U2 · threading · owned by futex+clone worker ===
+     *
+     * PR 13 promoted thread_list[] from a bare cap array to a struct array
+     * so each cloned thread carries:
+     *   - tcb           · the seL4 TCB cap (was the only field pre-PR-13)
+     *   - procd_tid     · procd-assigned fake_tid from the OP_CLONE reply ·
+     *                     needed by OP_THREAD_EXIT + OP_SET_ROBUST so the
+     *                     announce addresses the same thread_t entry that
+     *                     was minted at clone-announce time.
+     *   - robust_list_head · per-thread head pointer published by
+     *                     set_robust_list(2) · walked on thread exit to
+     *                     mark owned robust mutexes with FUTEX_OWNER_DIED.
+     *   - clear_tid_ptr · userspace address the kernel zeroes on thread
+     *                     exit + wakes via futex(addr, 1).  Mirror of the
+     *                     procd-side thread_t.clear_tid_ptr · plumbed
+     *                     locally for per-thread exit path. */
+    struct {
+        seL4_CPtr  tcb;                 /* 0 = empty slot */
+        uint32_t   procd_tid;           /* tid assigned by procd at clone announce · 0 if not announced */
+        uint64_t   robust_list_head;    /* per-thread robust list head ptr · 0 = none registered */
+        uint64_t   clear_tid_ptr;       /* per-thread clear_child_tid · 0 = none registered */
+    } thread_list[8];
     int       n_threads;
     /* L8-set_tid · Linux clear_child_tid: address in the calling thread's
      * user space that the kernel zeroes on thread exit (futex wake target
@@ -210,7 +241,8 @@ typedef struct lucas_state {
         seL4_CPtr reply_cap;        /* saved reply for blocked sotbox */
         int       owner_slot;       /* sotbox slot of waiter */
         int       in_use;
-    } futex_waiters[16];
+        uint32_t  bitset;           /* PR 12 · WAIT_BITSET filter (default ~0u) */
+    } futex_waiters[32];
     int       n_futex_waiters;
     int       next_tid;             /* monotonic per-state thread id allocator */
 

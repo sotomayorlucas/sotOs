@@ -64,6 +64,23 @@
                                          *  MR(2) = rip    (syscall site address)
                                          *  MR(3) = sysno  (attempted syscall number) */
 
+/* procd PR 15 · audit-trail bridge.  procd publishes events through its
+ * SHM ring; orch drains them and re-emits the load-bearing ones into the
+ * unified sentinel-log so the operator sees a single timeline.  We do NOT
+ * map one-to-one to PROCD_EV_* · only the events that matter to a human
+ * operator triaging an incident get a dedicated kind.  Everything else
+ * collapses to SENTINEL_EV_PROCD_OTHER with the original kind in arg1
+ * (so curious operators can still decode rare events from the dump). */
+#define SENTINEL_EV_PROCD_PROC_BORN        9   /* arg0=slot (fake_pid · same field) */
+#define SENTINEL_EV_PROCD_PROC_EXITED     10   /* arg0=slot · arg1=exit_code */
+#define SENTINEL_EV_PROCD_TIER_CHANGED    11   /* arg0=slot · arg1=new_tier */
+#define SENTINEL_EV_PROCD_FUNCTOR_REBOUND 12   /* arg0=slot · arg1=functor_id */
+#define SENTINEL_EV_PROCD_PHANTOM_FORK    13   /* arg0=child_slot · arg1=parent_slot */
+#define SENTINEL_EV_PROCD_DENIED_TIER3    14   /* arg0=slot · arg1=op */
+#define SENTINEL_EV_PROCD_OTHER           15   /* arg0=slot · arg1=PROCD_EV_* kind
+                                                 *   catch-all for thread lifecycle,
+                                                 *   exec_ok, sigchld, errors, etc. */
+
 typedef struct orch_promote_msg {
     int pid;     /* sotBox fake_pid */
     int tier;    /* 0/1/2 */
@@ -116,6 +133,32 @@ typedef struct orch_bootstrap_info {
     /* sotNet-γ Phase 3-A · Path D · EP that orch/phantom.c sends PHANTOM_REDIRECT events on.
      * 0 if sotOs-net-phantom was not pre-spawned by root (Phase 3-A disabled). */
     uint64_t  phantom_event_ep_slot;
+    /* procd PR 4 · notification cap that procd Signals after publishing
+     * to the event ring.  Orch seL4_Polls on this on every main-loop
+     * pass and drains the ring (when SHM cross-mapping lands in PR 5).
+     * 0 if procd was not pre-spawned by root or the NTF mint failed. */
+    uint64_t  procd_event_ntf_slot;
+    /* procd PR 4/5 · base vaddr of procd's 1 MiB SHM region mapped RO
+     * into orch's vspace.  0 until PR 5 ships the cross-vspace mapping;
+     * orch treats 0 as "drain disabled · NTF-only mode". */
+    uint64_t  procd_shm_base;
+    /* procd PR 5 · CROSSING-OF-RUBICON · listen-EP cap in orch's CSpace
+     * that orch seL4_Calls on to send OP_SPAWN (and PR 6+ OP_FORK / EXIT /
+     * EXEC / ... ) to procd.  Minted by root from procd_listen_ep_obj
+     * after the orch process exists.  0 if procd was not pre-spawned by
+     * root or the mint failed · orch_procd_spawn short-circuits in that
+     * case so the legacy orch sotbox_init path remains the source of
+     * truth. */
+    uint64_t  procd_listen_ep_slot;
+    /* procd PR 10 · BADGED listen-EP cap in orch's CSpace with badge
+     * BADGE_SENTINEL_OP_SET_TIER (0xA009) · used by lucas_set_tier() to
+     * dual-write tier mutations to procd.  Distinct from
+     * procd_listen_ep_slot (unbadged) because OP_SET_TIER / OP_REBIND_FUNCTOR
+     * are badge-gated · the unbadged cap can't drive them.  0 if procd
+     * was not pre-spawned or the badged mint failed · lucas_set_tier
+     * still flips is_ghost/is_shadow (demo invariant); procd just doesn't
+     * accumulate the authoritative tier history in that case. */
+    uint64_t  procd_set_tier_ep_slot;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.

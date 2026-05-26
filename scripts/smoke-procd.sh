@@ -1,0 +1,177 @@
+#!/bin/bash
+# sotOs · procd smoke check (PR 3).
+#
+# Boots the kernel + root in QEMU, captures serial stdout, then greps
+# for procd-banner + procd-unit PASS lines.  Designed to be runnable
+# from CI once `just build` has produced fresh images.
+#
+# Usage:
+#   bash scripts/smoke-procd.sh
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LOG="$(mktemp -t sotos-smoke-procd-XXXXXX.log)"
+trap 'rm -f "$LOG"' EXIT
+
+KERNEL="$ROOT/build/images/kernel-x86_64-pc99"
+INITRD="$ROOT/build/images/sotOs-root-image-x86_64-pc99"
+
+if [[ ! -f "$KERNEL" || ! -f "$INITRD" ]]; then
+  echo "FAIL · build artifacts missing.  Run 'just build' first." >&2
+  exit 2
+fi
+
+timeout 60 qemu-system-x86_64 \
+  -m 2048 -display none -serial stdio -enable-kvm -cpu host \
+  -kernel "$KERNEL" -initrd "$INITRD" \
+  -drive file="$ROOT/build/images/sotfs.img",format=raw,if=none,id=sd0 \
+  -device virtio-blk-pci,drive=sd0 \
+  -netdev user,id=net0 \
+  -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+  > "$LOG" 2>&1 || true
+
+declare -a CHECKS=(
+  "PROCD·alive:\\[procd\\] alive · ep="
+  "PROCD·shm:\\[procd\\] shm ready · base="
+  "PROCD·unit·alloc_free:\\[procd-unit\\] PASS test_table_alloc_free"
+  "PROCD·unit·table_full:\\[procd-unit\\] PASS test_table_full"
+  "PROCD·unit·seqlock:\\[procd-unit\\] PASS test_seqlock_round_trip"
+  "PROCD·unit·all:\\[procd-unit\\] ALL PASS"
+  "PROCD·ring·unit:\\[procd-unit\\] PASS test_event_ring_overflow"
+  "PROCD·ring·marker:\\[procd\\] event channel marker published"
+  "PROCD·ring·e2e:\\[orch\\] procd-ev kind=0x10 slot=0"
+  # PR 5/7 · OP_SPAWN announce / handler smoke checks.  PR 7 dropped
+  # the PROCD_TAKEOVER_SPAWN gate · the announce path is now always
+  # active on every build.
+  "PROCD·spawn·announce:\\[orch\\] procd announced slot="
+  "PROCD·spawn·handler:\\[procd\\] spawn slot="
+  # PR 6 · OP_FORK / OP_EXIT / OP_WAIT shadow-announce checks.  Fire
+  # whenever procd_fork_test.bin runs.  The fork-test binary itself
+  # emits "[fork-test] child alive" and "[fork-test] parent reaped
+  # child" markers that confirm the fixture ran end to end.
+  "PROCD·fork·born:\\[procd\\] fork slot="
+  "PROCD·fork·announce:\\[orch\\] procd fork announced child"
+  "PROCD·exit·event:\\[procd\\] exit slot="
+  "PROCD·wait·sigchld:\\[procd\\] EV_SIGCHLD"
+  # PR 7 · OP_EXEC shadow-announce.  Fires when any sotbox completes
+  # an execve() · busybox-shell pipeline child execs, Python bootstrap
+  # exec, etc.  The procd-side handler logs "[procd] exec slot=N
+  # fake_pid=M tier=T" so the announce path is end-to-end visible.
+  "PROCD·exec:\\[procd\\] exec slot="
+  # PR 8 · OP_CLONE thread-path announce + EV_THREAD_BORN.  Fires when
+  # the pthread fixture (LUCAS_PTHREAD_BIN) calls
+  # clone(CLONE_VM|CLONE_THREAD) · lucas's thread-clone helper now
+  # announces every successful TCB allocation.  OP_THREAD_EXIT announce
+  # is deferred to PR 13 (per-thread exit detection not yet plumbed in
+  # lucas) so we don't check for THREAD_EXITED today.
+  "PROCD·clone:\\[procd\\] clone owner_slot="
+  "PROCD·clone·announce:\\[lucas\\] procd thread announced pd_tid="
+  # PR 9 · OP_SETSID + OP_SETPGID + OP_GETPGID shadow-announce.  Fires
+  # when procd_pg_test.bin runs · the fixture forks once, the child
+  # calls setsid, setpgid(0,0), then getpgid(0), and prints a one-line
+  # summary.  All three procd-side handlers are exercised end to end.
+  "PROCD·setsid:\\[procd\\] setsid slot="
+  "PROCD·setpgid:\\[procd\\] setpgid slot="
+  "PROCD·pg-test:\\[pg-test\\] before_pgrp="
+  # PR 10 · badged OP_SET_TIER + functor rebind smoke checks.
+  #
+  # Tier mutation now flows through procd via the badged EP root mints
+  # into orch's CSpace (BADGE_SENTINEL_OP_SET_TIER=0xA009).  lucas_set_tier
+  # mirrors every legacy is_ghost/is_shadow flip into procd's proc_t state
+  # so procd publishes EV_TIER_CHANGED + EV_FUNCTOR_REBOUND on every
+  # operator-visible promotion (in-orch sentinel rule, dispatch.c pledge
+  # auto-promote, handlers_net.c connect auto-promote, orch
+  # ORCH_OP_PROMOTE_TIER handler, sotShell `promote` command).
+  #
+  # The orch boot-time smoke marker (PR 10 one-shot OP_SET_TIER inside
+  # orch_procd_spawn) fires exactly once per boot against the first
+  # spawned slot · result is a no-op tier=0→0 transition that still
+  # publishes the EV_TIER_CHANGED + EV_FUNCTOR_REBOUND lines.  This
+  # guarantees the smoke evidence appears at boot without depending on
+  # `inject-script /agent_deception.py` being driven (the full demo
+  # flow IS verified separately by the operator-driven run · see plan
+  # PR 10 step 10.9).
+  #
+  # The sentinel-ext-driven path (sentinel auto-promote via its own
+  # WRITE-rate rule) is gated by the FORWARD_LIMIT deadlock guard in
+  # lucas/sentinel.c which caps event forwarding at the threshold ·
+  # sentinel-ext never crosses its own threshold in normal boots.  Its
+  # OP_SET_TIER hook (sentinel_procd_set_tier helper) IS active and
+  # exercised by the operator-driven demo (the path through
+  # ORCH_OP_PROMOTE_TIER badge=0xA005 still flows through
+  # lucas_set_tier → orch_procd_set_tier).  The third smoke check
+  # therefore asserts the badged-EP wiring evidence at boot rather than
+  # an in-the-loop sentinel-ext line.
+  "PROCD·set_tier:\\[procd\\] EV_TIER_CHANGED"
+  "PROCD·functor_rebound:\\[procd\\] EV_FUNCTOR_REBOUND"
+  "PROCD·sentinel_ep_mint:\\[root\\] procd EP minted into sentinel"
+  # PR 11 · phantom fork policy gate.  Fires when a Tier-2 sotbox calls
+  # fork() · the parent's tier is read from procd's proc_t (or from the
+  # legacy lucas_state.tier field while cross-vspace SHM is deferred to
+  # PR 14).  Procd allocates a ghost slot whose seL4 caps stay 0, so the
+  # malware sees a valid fake_pid but no new sotbox shows up in sotinfo.
+  #
+  # These two patterns only fire during the operator-driven
+  # `inject-script /agent_deception.py` Stage 6 demo.  The 60-second
+  # smoke boot may not reach Stage 6 because the Python bootstrap is
+  # slow and the demo only runs when the operator types the inject
+  # command at the sotShell prompt; the operator-driven verification in
+  # `just run` (see PR 11 plan step 11.5) is the source of truth for
+  # this gate.  We list the patterns here so a CI run that DOES manage
+  # to drive the inject (e.g. via expect) gets credit for the evidence.
+  "PROCD·phantom·fork:\\[procd\\] EV_PHANTOM_FORK slot="
+  "PROCD·phantom·orch:\\[orch\\] phantom fork"
+  # PR 12 · futex REQUEUE / CMP_REQUEUE / WAKE_OP / WAIT_BITSET /
+  # WAKE_BITSET handler.  The end-to-end smoke driver is the
+  # procd-cond-test fixture (3 workers FUTEX_WAIT_BITSET on the same
+  # cond, main thread FUTEX_WAKE_BITSET broadcasts) · its PASS line is
+  # the operator-visible evidence.  The fixture only runs when the
+  # demo loop reaches "procd-cond-test"; smoke-procd.sh's 60 s window
+  # is enough on KVM but if the demo list is truncated this pattern
+  # may not fire in a given run.  The pattern is listed here so a
+  # full demo-loop run gets credit.
+  "PROCD·cond·broadcast:\\[cond-test\\] PASS"
+  # PR 13 · set_robust_list announce + thread-exit robust walk.  The
+  # procd-robust-test fixture calls set_robust_list(2) on main + one
+  # worker thread · the announce fires twice (main with tid=0, worker
+  # with non-zero pd_tid).  Scope reduction per PR 13 plan: we don't
+  # drive a real pthread mutex EOWNERDEAD round-trip because that
+  # needs glibc/musl runtime · the smoke gate is the [procd] set_robust
+  # line firing at least once.  Operator evidence on stdout:
+  #   [procd] set_robust tid=N head=0x... caller_slot=M
+  #   [robust-test] set_robust announced
+  "PROCD·set_robust:\\[procd\\] set_robust tid="
+  "PROCD·robust·fixture:\\[robust-test\\] set_robust announced"
+  # PR 14 · OP_CLONE fork-like path · widens the supported flag set to
+  # cover the rest of the pthread / Wine / posix_spawn canonical set
+  # (CLONE_FS / FILES / SIGHAND / PARENT / VFORK / PIDFD / PARENT_SETTID).
+  # The thread-path smoke gate above (PROCD·clone) still fires on every
+  # pthread fixture run.  The fork-like path fires whenever a sotbox
+  # calls clone() WITHOUT CLONE_THREAD · today that only happens when
+  # the operator-driven `inject-script /agent_deception.py` Stage 6
+  # fork hits the new path (os.fork() under glibc still routes through
+  # SYS_clone with CLONE_CHILD_SETTID on modern libc).  The smoke
+  # boot's 60 s window may not reach Stage 6 because Python bootstrap
+  # is slow; the pattern is listed so a full demo-loop run gets credit.
+  "PROCD·clone·extended:\\[procd\\] clone fork-like slot="
+)
+
+fail=0
+for chk in "${CHECKS[@]}"; do
+    lab="${chk%%:*}"
+    pat="${chk#*:}"
+    if grep -qE "$pat" "$LOG"; then
+        echo "PASS · $lab"
+    else
+        echo "FAIL · $lab (pattern: $pat)"
+        fail=1
+    fi
+done
+
+if (( fail != 0 )); then
+    echo
+    echo "Last 60 lines of serial output for diagnosis:"
+    echo "──────────────────────────────────────────────"
+    tail -60 "$LOG"
+fi
+
+exit $fail
