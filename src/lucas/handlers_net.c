@@ -392,20 +392,16 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
     }
 
     if (st->functor && st->functor->is_shadow) {
-        /* Mirror Phantom · sotNet-γ Phase 2/3 · N-PHANTOM-SYNTH.  Bytes
-         * are diverted to the phantom server (sotOs-net-phantom).  We
-         * log via phantom_record_redirect() · which forwards to the
-         * phantom server via the existing seL4_NBSend path · and return
-         * synthetic full-byte-count success without touching the wire.
-         *
-         * dest_vaddr may be 0 when the caller used send()/sendall()/
-         * write() on a connected TCP socket (Python's socket.sendall path
-         * after socket.connect).  In that case we skip the sockaddr_in
-         * read and report 0/0 as the redirect destination · the connect
-         * peer (set by N-CONNECT) is what really matters and is logged
-         * elsewhere by phantom-srv. */
-        extern void phantom_record_redirect(uint32_t, uint32_t, uint16_t, uint32_t);
-        uint32_t dst_ip_be = 0;
+        /* Peek at the destination port early · DNS UDP queries (dest
+         * port 53) must NOT be phantom-redirected.  sotnet's DNS
+         * subsystem (sotNet-ε) intercepts them downstream and returns
+         * the honey IP for known domains, which is the operator-visible
+         * narrative for Stage 5.  Phantom redirect is the wrong layer
+         * for DNS because the phantom server doesn't parse the DNS
+         * query · it would just synthesize an opaque ACK that gives the
+         * malware "Try again" (no response packet on the read side).
+         * Let DNS fall through to the real sotnet path. */
+        uint32_t dst_ip_be   = 0;
         uint16_t dst_port_be = 0;
         if (dest_vaddr != 0) {
             struct sockaddr_in_min {
@@ -419,11 +415,21 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
                 dst_port_be = sa.port_be;
             }
         }
-        phantom_record_redirect((uint32_t)st->fake_pid,
-                                dst_ip_be, dst_port_be, (uint32_t)len);
-        printf("[phantom-srv] pid=%d sendto fd=%lu len=%lu (synthetic ack · no wire egress)\n",
-               st->fake_pid, (unsigned long)fd, (unsigned long)len);
-        return (int64_t)len;
+        uint16_t dst_port_h = (uint16_t)(((dst_port_be & 0xFF) << 8) |
+                                         ((dst_port_be >> 8) & 0xFF));
+        if (dst_port_h != 53) {
+            /* Mirror Phantom · sotNet-γ Phase 2/3 · N-PHANTOM-SYNTH.
+             * Bytes are diverted to the phantom server.  Return
+             * synthetic full-byte-count success without wire egress. */
+            extern void phantom_record_redirect(uint32_t, uint32_t,
+                                                uint16_t, uint32_t);
+            phantom_record_redirect((uint32_t)st->fake_pid,
+                                    dst_ip_be, dst_port_be, (uint32_t)len);
+            printf("[phantom-srv] pid=%d sendto fd=%lu len=%lu (synthetic ack · no wire egress)\n",
+                   st->fake_pid, (unsigned long)fd, (unsigned long)len);
+            return (int64_t)len;
+        }
+        /* else: DNS · fall through to sotnet UDP / DNS subsystem. */
     }
 
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
