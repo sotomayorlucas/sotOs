@@ -116,6 +116,15 @@ typedef struct lucas_state {
      * Stored so the fault loop can recover state from the badge. */
     int         slot_index;
 
+    /* procd PR 6 · procd-side slot index assigned by OP_SPAWN / OP_FORK.
+     * Distinct from slot_index because procd allocates monotonically
+     * (zombies/dead slots never reuse) while orch's sotbox table
+     * recycles slot 0 across processes via sotbox_reset_primary.  0
+     * means "no procd slot bound yet" (e.g. spawn announce failed or
+     * PROCD_TAKEOVER_SPAWN was OFF · safe sentinel because procd's
+     * slot 0 is the "no parent" reservation). */
+    uint32_t    procd_slot;
+
     /* L3a-T12: set by sotbox_fork() BEFORE the nested child fault loop
      * so the outer fault loop uses seL4_Send(saved_reply_cap) instead
      * of seL4_Reply() (the nested Recvs clobber the reply slot). */

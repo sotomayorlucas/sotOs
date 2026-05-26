@@ -43,9 +43,18 @@ declare -a CHECKS=(
   # only fires when PROCD_TAKEOVER_SPAWN=ON · the announce line is the
   # client-side gate.  Both should appear once OFF→ON flip is exercised
   # by the configure-time -DPROCD_TAKEOVER_SPAWN=ON build (run
-  # bash scripts/smoke-procd.sh AFTER the ON build for the final 11/11).
+  # bash scripts/smoke-procd.sh AFTER the ON build for the final 15/15).
   "PROCD·spawn·announce:\\[orch\\] procd announced slot="
   "PROCD·spawn·handler:\\[procd\\] spawn slot="
+  # PR 6 · OP_FORK / OP_EXIT / OP_WAIT shadow-announce checks.  These
+  # fire when procd_fork_test.bin runs under PROCD_TAKEOVER_SPAWN=ON.
+  # The fork-test binary itself emits "[fork-test] child alive" and
+  # "[fork-test] parent reaped child" markers that confirm the fixture
+  # ran end to end even when the gate is OFF.
+  "PROCD·fork·born:\\[procd\\] fork slot="
+  "PROCD·fork·announce:\\[orch\\] procd fork announced child"
+  "PROCD·exit·event:\\[procd\\] exit slot="
+  "PROCD·wait·sigchld:\\[procd\\] EV_SIGCHLD"
 )
 
 fail=0

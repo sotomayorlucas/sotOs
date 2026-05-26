@@ -197,6 +197,11 @@ int64_t sotbox_fork(lucas_state_t *parent) {
 
     /* --- Step 2: shallow-copy parent state, reset owned caps --- */
     *child = *parent;
+    /* Reset the procd binding · child must get its own slot via the
+     * announce below. If announce fails, procd_slot stays 0 and lucas
+     * skips the exit/wait announces, preserving the invariant
+     * "procd_slot==0 means no procd binding". */
+    child->procd_slot = 0;
     /* Borrowed env (simple, vka, parent_vspace) intentionally kept. */
     child->client_tcb               = 0;
     child->client_vspace            = 0;
@@ -352,6 +357,39 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     }
     printf("[fork] child resumed (slot=%d pid=%d) · no nested loop · returning to parent\n",
            slot, child->fake_pid);
+
+#ifdef PROCD_TAKEOVER_SPAWN
+    /* PR 6 · shadow-announce the new child to procd so procd owns the
+     * proc_t accounting (ppid, pgid, sid, tier, functor binding,
+     * pledge) for the freshly forked sotbox.  Orch keeps the eager
+     * vspace-copy seL4 mechanics that just executed above · this is
+     * announce-only.
+     *
+     * parent_slot is the parent's procd-side slot · cached on
+     * lucas_state_t at the spawn announce.  0 (sentinel) means the
+     * parent has no procd binding (gate was OFF during spawn, or an
+     * announce earlier failed); procd treats 0 as "no parent" and
+     * still allocates a valid child slot. */
+    {
+        extern int orch_procd_fork(uint32_t parent_slot,
+                                    uint32_t *out_slot,
+                                    uint32_t *out_fake_pid);
+        uint32_t parent_slot   = parent->procd_slot;
+        uint32_t pd_child_slot = 0, pd_child_pid = 0;
+        int rc = orch_procd_fork(parent_slot,
+                                  &pd_child_slot, &pd_child_pid);
+        if (rc < 0) {
+            printf("[orch] procd OP_FORK announce failed rc=%d · sotbox still spawned\n",
+                   rc);
+        } else {
+            printf("[orch] procd fork announced child slot=%u fake_pid=%u (parent_slot=%u)\n",
+                   pd_child_slot, pd_child_pid, parent_slot);
+            /* Stash procd_slot on the new lucas_state_t so the child's
+             * later exit_group can announce against the right slot. */
+            child->procd_slot = pd_child_slot;
+        }
+    }
+#endif
 
     /* Return child_pid to parent's fault handler.
      * orch_fault_loop writes this into parent's rax and replies normally.
