@@ -139,6 +139,51 @@ int main(void)
         }
     }
 
+    /* procd Path D · Phase 1: allocate procd listen EP + configure procd
+     * process BEFORE spawning orch. Same rationale as sentinel/phantom:
+     * root's allocman pool is fresh; procd is load-bearing once OP_SPAWN
+     * migrates (see plan PR 5). procd's listen EP is the one clients
+     * (orch, lucas, sentinel) seL4_Call for mutations.
+     */
+    vka_object_t procd_listen_ep_obj;
+    memset(&procd_listen_ep_obj, 0, sizeof(procd_listen_ep_obj));
+    sel4utils_process_t procd_proc;
+    memset(&procd_proc, 0, sizeof(procd_proc));
+    int procd_configured = 0;
+    seL4_CPtr procd_listen_slot = 0;
+
+    {
+        int pd_ev_err = vka_alloc_endpoint(&env.vka, &procd_listen_ep_obj);
+        if (pd_ev_err != 0) {
+            printf("[root] procd listen EP alloc failed (err=%d) · procd disabled\n",
+                   pd_ev_err);
+        } else {
+            sel4utils_process_config_t procd_config = process_config_default_simple(
+                &env.simple, "sotOs-procd", seL4_MaxPrio);
+            procd_config = process_config_mcp(procd_config, seL4_MaxPrio);
+
+            int pd_sp_err = sel4utils_configure_process_custom(
+                &procd_proc, &env.vka, &env.vspace, procd_config);
+            if (pd_sp_err != 0) {
+                printf("[root] procd configure_process_custom failed (err=%d)\n",
+                       pd_sp_err);
+            } else {
+                cspacepath_t pd_ev_path;
+                vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr, &pd_ev_path);
+                procd_listen_slot = sel4utils_mint_cap_to_process(
+                    &procd_proc, pd_ev_path, seL4_AllRights, 0 /* unbadged */);
+                if (procd_listen_slot != 0) {
+                    procd_configured = 1;
+                    printf("[root] procd configured · listen_ep=%lu procd_listen_slot=%lu\n",
+                           (unsigned long)procd_listen_ep_obj.cptr,
+                           (unsigned long)procd_listen_slot);
+                } else {
+                    printf("[root] procd listen EP mint failed\n");
+                }
+            }
+        }
+    }
+
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
     sel4utils_process_t orch_proc;
@@ -372,6 +417,29 @@ int main(void)
         }
     } else if (phantom_configured && orch_ep == 0) {
         printf("[root] phantom configured but orch failed · Phase 3-A disabled\n");
+    }
+
+    /* procd Path D · Phase 2: now that orch is spawned and the rest of the
+     * Path D siblings are configured, resume procd with argv = [name, listen_slot].
+     * PR 1 scaffold: procd just prints its banner and sleeps; subsequent PRs
+     * wire it to orch/lucas/sentinel via proto + SHM (PR 2-4) and migrate
+     * spawn/fork/exec into it (PR 5-7). */
+    if (procd_configured) {
+        char procd_argv0[16];
+        char procd_argv1[32];
+        snprintf(procd_argv0, sizeof(procd_argv0), "sotOs-procd");
+        snprintf(procd_argv1, sizeof(procd_argv1), "%lu",
+                 (unsigned long)procd_listen_slot);
+        char *procd_argv_ptrs[2] = { procd_argv0, procd_argv1 };
+
+        int pd_run_rc = sel4utils_spawn_process_v(
+            &procd_proc, &env.vka, &env.vspace, 2, procd_argv_ptrs, 1 /* resume */);
+        if (pd_run_rc != 0) {
+            printf("[root] procd spawn failed (rc=%d)\n", pd_run_rc);
+        } else {
+            printf("[root] procd spawned · pid=%lu\n",
+                   (unsigned long)procd_proc.thread.tcb.cptr);
+        }
     }
 
     if (orch_ep != 0) {

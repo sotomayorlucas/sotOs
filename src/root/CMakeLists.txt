@@ -15,6 +15,7 @@ set(CHILD_BINS
     "$<TARGET_FILE:sotOs-lucas-orch>"
     "$<TARGET_FILE:sotOs-sentinel>"
     "$<TARGET_FILE:sotOs-net-phantom>"
+    "$<TARGET_FILE:sotOs-procd>"
     "${LUCAS_HELLO_BIN}"
     "${LUCAS_BUSYBOX_BIN}"
     "${LUCAS_UDP_SEND_BIN}"
@@ -26,6 +27,7 @@ MakeCPIO(children_archive.o "${CHILD_BINS}"
             sotOs-lucas-orch
             sotOs-sentinel
             sotOs-net-phantom
+            sotOs-procd
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_BUSYBOX_BIN}"
             "${LUCAS_UDP_SEND_BIN}"
