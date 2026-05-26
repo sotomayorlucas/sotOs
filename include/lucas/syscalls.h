@@ -122,6 +122,68 @@
  * Distinct from LUCAS_WAIT4_DEFERRED which suppresses Reply entirely. */
 #define LUCAS_EXEC_REPLY_RAW    ((int64_t)(INT64_MIN + 1))
 
+/* PR 14 · canonical Linux CLONE_* flag values (uapi/linux/sched.h).
+ *
+ * Shared between lucas (src/lucas/handlers_proc.c) and procd
+ * (src/procd/handlers_lifecycle.c) so the two layers agree on the bit
+ * positions when interpreting clone() flag masks.  The legacy local
+ * #defines inside lucas_sys_clone (handlers_proc.c) shadow the same
+ * constants for backward source-compat; the names below use the LX_
+ * prefix that the rest of the LUCAS ABI uses.  Values are stable across
+ * kernel versions (set by the kernel ABI back in 2.4.x). */
+#ifndef LX_CLONE_VM
+#define LX_CLONE_VM             0x00000100ull
+#define LX_CLONE_FS             0x00000200ull
+#define LX_CLONE_FILES          0x00000400ull
+#define LX_CLONE_SIGHAND        0x00000800ull
+#define LX_CLONE_PIDFD          0x00001000ull
+#define LX_CLONE_PTRACE         0x00002000ull
+#define LX_CLONE_VFORK          0x00004000ull
+#define LX_CLONE_PARENT         0x00008000ull
+#define LX_CLONE_THREAD         0x00010000ull
+#define LX_CLONE_NEWNS          0x00020000ull
+#define LX_CLONE_SYSVSEM        0x00040000ull
+#define LX_CLONE_SETTLS         0x00080000ull
+#define LX_CLONE_PARENT_SETTID  0x00100000ull
+#define LX_CLONE_CHILD_CLEARTID 0x00200000ull
+#define LX_CLONE_DETACHED       0x00400000ull
+#define LX_CLONE_UNTRACED       0x00800000ull
+#define LX_CLONE_CHILD_SETTID   0x01000000ull
+#define LX_CLONE_NEWCGROUP      0x02000000ull
+#define LX_CLONE_NEWUTS         0x04000000ull
+#define LX_CLONE_NEWIPC         0x08000000ull
+#define LX_CLONE_NEWUSER        0x10000000ull
+#define LX_CLONE_NEWPID         0x20000000ull
+#define LX_CLONE_NEWNET         0x40000000ull
+#define LX_CLONE_IO             0x80000000ull
+#endif
+
+/* PR 12 · Linux futex op codes (uapi/linux/futex.h).
+ *
+ * Mask FUTEX_PRIVATE_FLAG (128) + FUTEX_CLOCK_REALTIME (256) with
+ * LX_FUTEX_CMD_MASK to obtain the bare op.  PRIVATE_FLAG signals a
+ * proc-local optimization (futex visible only within the calling
+ * process) · lucas is single-proc per sotbox so the flag is stripped
+ * and the same handler path is taken.  CLOCK_REALTIME only affects
+ * the timeout interpretation (lucas's futex_wait blocks indefinitely
+ * today · the flag is stripped harmlessly).
+ *
+ * Defining the constants in the public header keeps the values in one
+ * place and avoids the duplicate per-TU #defines we had in
+ * handlers_python.c. */
+#ifndef LX_FUTEX_WAIT
+#define LX_FUTEX_WAIT             0
+#define LX_FUTEX_WAKE             1
+#define LX_FUTEX_REQUEUE          3
+#define LX_FUTEX_CMP_REQUEUE      4
+#define LX_FUTEX_WAKE_OP          5
+#define LX_FUTEX_WAIT_BITSET      9
+#define LX_FUTEX_WAKE_BITSET      10
+#define LX_FUTEX_PRIVATE_FLAG     128
+#define LX_FUTEX_CLOCK_REALTIME   256
+#define LX_FUTEX_CMD_MASK         (~(LX_FUTEX_PRIVATE_FLAG | LX_FUTEX_CLOCK_REALTIME))
+#endif
+
 /* L11-α-1 · syscall stubs for Python/CPython compatibility.
  * Numbers from Linux x86_64 ABI (arch/x86/entry/syscalls/syscall_64.tbl). */
 #define LX_SYS_madvise         28  /* madvise · PyMalloc arena trim · stub returns 0 */

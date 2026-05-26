@@ -8,6 +8,15 @@ cmake_minimum_required(VERSION 3.16.0)
 # generator expressions ($<TARGET_FILE:...>), so those targets must be
 # declared first.
 
+# PR 7 · the PROCD_TAKEOVER_SPAWN gate has been removed.  The
+# announce path (orch → procd OP_SPAWN/OP_FORK/OP_EXIT/OP_WAIT/OP_EXEC)
+# is unconditional from this point forward.  The legacy "procd-off"
+# fallback branches in orch + lucas have been deleted with the gate.
+# Cross-process untyped delegation (procd owning TCB/CSpace/VSpace
+# creation) remains a future PR · for now procd still owns only
+# the proc_t accounting · see src/procd/handlers_lifecycle.c for the
+# scope-reduction rationale carried forward from PR 5/6.
+
 add_subdirectory(sotos)
 add_subdirectory(sotguard)
 add_subdirectory(sotfs)

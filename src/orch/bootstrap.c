@@ -116,6 +116,25 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->phantom_event_ep_slot >= free_start) {
         free_start = (seL4_CPtr)bs->phantom_event_ep_slot + 1;
     }
+    /* procd PR 4: root may have placed the procd event NTF cap into orch's CSpace.
+     * Advance free_start past it so allocman does not hand out an occupied slot. */
+    if (bs->procd_event_ntf_slot != 0
+        && (seL4_CPtr)bs->procd_event_ntf_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->procd_event_ntf_slot + 1;
+    }
+    /* procd PR 5: root may have placed the procd listen EP cap into orch's CSpace
+     * (used by orch_procd_spawn for OP_SPAWN announce).  Same free_start dance. */
+    if (bs->procd_listen_ep_slot != 0
+        && (seL4_CPtr)bs->procd_listen_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->procd_listen_ep_slot + 1;
+    }
+    /* procd PR 10: root may have placed the BADGED procd listen EP into
+     * orch's CSpace (used by lucas_set_tier → orch_procd_set_tier for the
+     * OP_SET_TIER dual-write).  Same free_start dance. */
+    if (bs->procd_set_tier_ep_slot != 0
+        && (seL4_CPtr)bs->procd_set_tier_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->procd_set_tier_ep_slot + 1;
+    }
     seL4_CPtr free_end   = (seL4_CPtr)1u << 17;   /* T3 created a 17-bit cnode · L11-β-2 */
 
     g_allocman = bootstrap_use_current_1level(
@@ -299,6 +318,11 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         __builtin_memset(&probe, 0, sizeof(probe));
         probe.fake_pid = 0;   /* pid=0 marks this as a synthetic probe */
         probe.tier     = 0;
+        /* procd_slot stays 0 · the probe is a synthetic in-orch construct
+         * not a real proc · lucas_set_tier's procd dual-write short-
+         * circuits on procd_slot==0, preserving the probe's silent local
+         * mutation semantics. */
+        probe.procd_slot = 0;
         /* Drive 101 synthetic writes (threshold = 100, so write #101 fires).
          * C2-B raised SENTINEL_WRITE_THRESHOLD from 5 → 100 so sentinel-ext
          * drives promotion under normal workloads; the probe must cross 100. */
@@ -309,6 +333,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         printf("[sentinel] bootstrap probe done · probe.tier=%d triggers=%u\n",
                probe.tier, probe.sentinel_triggers);
     }
+
 
     /* sotFS-β-Phase-B · if root delegated a pre-existing STO endpoint (future
      * path where root spawns sotOs-sto before orch), capture it now.

@@ -33,6 +33,8 @@
 #define BADGE_SENTINEL_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in sentinel's CSpace */
 #define BADGE_ORCH_PHANTOM_EVENT     0xA006  /* sotNet-γ Phase 3-A · phantom event EP in orch's CSpace */
 #define BADGE_PHANTOM_RESPONSE_TO_ORCH 0xA007 /* sotNet-γ Phase 3-D · badged orch main EP in phantom's CSpace */
+#define BADGE_PROCD_EVENT            0xA008  /* procd PR 4 · badged NTF cap in procd's CSpace (signals OR'd) */
+#define BADGE_SENTINEL_OP_SET_TIER   0xA009  /* procd PR 10 · sentinel's badged procd EP (OP_SET_TIER + OP_REBIND_FUNCTOR) */
 
 static sotos_env_t env;
 
@@ -144,13 +146,21 @@ int main(void)
      * root's allocman pool is fresh; procd is load-bearing once OP_SPAWN
      * migrates (see plan PR 5). procd's listen EP is the one clients
      * (orch, lucas, sentinel) seL4_Call for mutations.
+     *
+     * PR 4 · also allocate the event notification object here so procd
+     * can seL4_Signal it after publishing to the SHM event ring, and
+     * orch (Phase 2 below, once spawned) can seL4_Poll it on each main
+     * loop pass.  Allocating up-front keeps cap layout deterministic.
      */
     vka_object_t procd_listen_ep_obj;
     memset(&procd_listen_ep_obj, 0, sizeof(procd_listen_ep_obj));
+    vka_object_t procd_event_ntf_obj;
+    memset(&procd_event_ntf_obj, 0, sizeof(procd_event_ntf_obj));
     sel4utils_process_t procd_proc;
     memset(&procd_proc, 0, sizeof(procd_proc));
     int procd_configured = 0;
     seL4_CPtr procd_listen_slot = 0;
+    seL4_CPtr procd_ntf_slot_in_procd = 0;   /* set during Phase 1 */
 
     {
         int pd_ev_err = vka_alloc_endpoint(&env.vka, &procd_listen_ep_obj);
@@ -180,7 +190,61 @@ int main(void)
                 } else {
                     printf("[root] procd listen EP mint failed\n");
                 }
+
+                /* PR 4 · allocate procd's event notification object and
+                 * mint it into procd's CSpace with BADGE_PROCD_EVENT so
+                 * subscribers can detect the signal via the notification
+                 * word (seL4_Poll surfaces the badge in *sender).  Orch's
+                 * Wait-side copy is minted in Phase 2 below, once
+                 * orch_proc exists.  Failure here is non-fatal: procd
+                 * still boots, just without the event channel. */
+                if (procd_configured) {
+                    int ntf_err = vka_alloc_notification(&env.vka, &procd_event_ntf_obj);
+                    if (ntf_err != 0) {
+                        printf("[root] procd NTF alloc failed (err=%d) · event channel disabled\n",
+                               ntf_err);
+                    } else {
+                        cspacepath_t pd_ntf_path;
+                        vka_cspace_make_path(&env.vka, procd_event_ntf_obj.cptr,
+                                             &pd_ntf_path);
+                        procd_ntf_slot_in_procd = sel4utils_mint_cap_to_process(
+                            &procd_proc, pd_ntf_path, seL4_AllRights,
+                            BADGE_PROCD_EVENT);
+                        if (procd_ntf_slot_in_procd != 0) {
+                            printf("[root] procd NTF minted · ntf=%lu procd_slot=%lu badge=0x%x\n",
+                                   (unsigned long)procd_event_ntf_obj.cptr,
+                                   (unsigned long)procd_ntf_slot_in_procd,
+                                   (unsigned)BADGE_PROCD_EVENT);
+                        } else {
+                            printf("[root] procd NTF mint into procd failed · event channel disabled\n");
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    /* PR 3 · procd unit test ELF · CONFIGURED HERE (Phase 1) while the
+     * allocman pool is still fresh; spawned later (Phase 2) after orch
+     * exists, so root has moved on by the time procd-unit starts running
+     * its tests.  configure_process_custom maps ~2 MiB of writable BSS
+     * for the test's static SHM scratch buffer; doing this AFTER orch's
+     * delegation eats untypeds reliably failed silently in PR 3 testing.
+     */
+    sel4utils_process_t procd_unit_proc;
+    memset(&procd_unit_proc, 0, sizeof(procd_unit_proc));
+    int procd_unit_configured = 0;
+    {
+        sel4utils_process_config_t unit_cfg = process_config_default_simple(
+            &env.simple, "sotOs-procd-unit", seL4_MaxPrio);
+        unit_cfg = process_config_mcp(unit_cfg, seL4_MaxPrio);
+        int unit_cfg_rc = sel4utils_configure_process_custom(
+            &procd_unit_proc, &env.vka, &env.vspace, unit_cfg);
+        if (unit_cfg_rc != 0) {
+            printf("[root] procd-unit configure failed (rc=%d)\n", unit_cfg_rc);
+        } else {
+            procd_unit_configured = 1;
+            printf("[root] procd-unit configured\n");
         }
     }
 
@@ -324,33 +388,65 @@ int main(void)
             &sentinel_proc, orch_ep_path, seL4_AllRights,
             BADGE_SENTINEL_ORCH_CALLBACK);
 
+        /* (b') procd PR 10 · mint procd's listen EP into sentinel's CSpace
+         * badged with BADGE_SENTINEL_OP_SET_TIER (0xA009).  Sentinel
+         * seL4_Calls this for OP_SET_TIER + OP_REBIND_FUNCTOR; procd's
+         * dispatcher reads the badge off seL4_Recv and only honours the
+         * mutation when badge == 0xA009.  Non-fatal if procd never came
+         * up · sentinel falls back to the legacy ORCH_OP_PROMOTE_TIER
+         * path so the dual-write demo invariant still drives the
+         * is_ghost/is_shadow flag flip. */
+        seL4_CPtr sentinel_procd_ep_slot = 0;
+        if (procd_configured) {
+            cspacepath_t procd_listen_path;
+            vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
+                                 &procd_listen_path);
+            sentinel_procd_ep_slot = sel4utils_mint_cap_to_process(
+                &sentinel_proc, procd_listen_path, seL4_AllRights,
+                BADGE_SENTINEL_OP_SET_TIER);
+            if (sentinel_procd_ep_slot != 0) {
+                printf("[root] procd EP minted into sentinel (badged 0x%x) · slot=%lu\n",
+                       (unsigned)BADGE_SENTINEL_OP_SET_TIER,
+                       (unsigned long)sentinel_procd_ep_slot);
+            } else {
+                printf("[root] procd EP mint into sentinel failed · OP_SET_TIER disabled (legacy path remains)\n");
+            }
+        }
+
         if (orch_event_slot != 0 && sentinel_callback_slot != 0) {
             bs.sentinel_event_ep_slot = (uint64_t)orch_event_slot;
 
-            /* (c) Resume sentinel with full argv. */
-            char ev_slot_str[32], cb_slot_str[32];
+            /* (c) Resume sentinel with full argv.  PR 10 adds the optional
+             * procd_ep slot as argv[3] · the sentinel binary reads it as
+             * g_procd_ep and falls back to the legacy orch callback path
+             * when 0 (procd not configured / mint failed). */
+            char ev_slot_str[32], cb_slot_str[32], pd_slot_str[32];
             snprintf(ev_slot_str, sizeof(ev_slot_str), "%lu",
                      (unsigned long)sentinel_event_slot);
             snprintf(cb_slot_str, sizeof(cb_slot_str), "%lu",
                      (unsigned long)sentinel_callback_slot);
+            snprintf(pd_slot_str, sizeof(pd_slot_str), "%lu",
+                     (unsigned long)sentinel_procd_ep_slot);
             char *sentinel_argv[] = {
                 "sotOs-sentinel",
                 ev_slot_str,
                 cb_slot_str,
+                pd_slot_str,
                 NULL
             };
             int launch_err = sel4utils_spawn_process_v(
                 &sentinel_proc, &env.vka, &env.vspace,
-                3, sentinel_argv, 1 /* resume */);
+                4, sentinel_argv, 1 /* resume */);
             if (launch_err != 0) {
                 printf("[root] sentinel spawn_process_v failed (err=%d) · A3-Phase-B disabled\n",
                        launch_err);
                 bs.sentinel_event_ep_slot = 0;
             } else {
-                printf("[root] sentinel ready · orch_event_slot=%lu sentinel_event_slot=%lu callback_slot=%lu\n",
+                printf("[root] sentinel ready · orch_event_slot=%lu sentinel_event_slot=%lu callback_slot=%lu procd_ep_slot=%lu\n",
                        (unsigned long)orch_event_slot,
                        (unsigned long)sentinel_event_slot,
-                       (unsigned long)sentinel_callback_slot);
+                       (unsigned long)sentinel_callback_slot,
+                       (unsigned long)sentinel_procd_ep_slot);
             }
         } else {
             printf("[root] sentinel Phase 2 cap minting failed (orch_slot=%lu cb_slot=%lu) · A3-Phase-B disabled\n",
@@ -420,25 +516,112 @@ int main(void)
     }
 
     /* procd Path D · Phase 2: now that orch is spawned and the rest of the
-     * Path D siblings are configured, resume procd with argv = [name, listen_slot].
-     * PR 1 scaffold: procd just prints its banner and sleeps; subsequent PRs
-     * wire it to orch/lucas/sentinel via proto + SHM (PR 2-4) and migrate
-     * spawn/fork/exec into it (PR 5-7). */
+     * Path D siblings are configured, resume procd with argv = [name, listen_slot, ntf_slot].
+     * PR 4 · also mint procd's event NTF into orch's CSpace so orch can
+     * seL4_Poll for procd-publish-wakeups in its main loop.  The SHM
+     * cross-vspace mapping (procd_shm_base) ships in PR 5 alongside the
+     * OP_SPAWN migration; until then orch operates in NTF-only mode and
+     * just prints '[orch] procd signaled' when the NTF fires. */
+    if (procd_configured && procd_ntf_slot_in_procd != 0 && orch_ep != 0) {
+        cspacepath_t pd_ntf_path_for_orch;
+        vka_cspace_make_path(&env.vka, procd_event_ntf_obj.cptr,
+                             &pd_ntf_path_for_orch);
+        seL4_CPtr procd_ntf_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, pd_ntf_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (procd_ntf_slot_in_orch != 0) {
+            bs.procd_event_ntf_slot = (uint64_t)procd_ntf_slot_in_orch;
+            /* PR 5 keeps the SHM cross-vspace mapping deferred to PR 6+
+             * because the OP_SPAWN payload fits in MRs (5 words today,
+             * 120-word budget).  procd_shm_base stays 0 so orch's main
+             * loop keeps the NTF-only synthesizer branch live. */
+            bs.procd_shm_base       = 0;
+            printf("[root] procd NTF minted into orch · orch_slot=%lu\n",
+                   (unsigned long)procd_ntf_slot_in_orch);
+        } else {
+            printf("[root] procd NTF mint into orch failed · event channel half-wired\n");
+        }
+
+        /* procd PR 5 · CROSSING-OF-RUBICON · also mint the procd LISTEN
+         * EP into orch's CSpace so orch_procd_spawn can seL4_Call procd
+         * with OP_SPAWN payloads.  Unbadged because procd only has one
+         * caller in PR 5 (orch); badging arrives when sentinel and
+         * lucas start calling too (PR 10+). */
+        cspacepath_t pd_listen_path_for_orch;
+        vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
+                             &pd_listen_path_for_orch);
+        seL4_CPtr procd_listen_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, pd_listen_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (procd_listen_slot_in_orch != 0) {
+            bs.procd_listen_ep_slot = (uint64_t)procd_listen_slot_in_orch;
+            printf("[root] procd listen EP minted into orch · orch_slot=%lu\n",
+                   (unsigned long)procd_listen_slot_in_orch);
+        } else {
+            bs.procd_listen_ep_slot = 0;
+            printf("[root] procd listen EP mint into orch failed · OP_SPAWN announce disabled\n");
+        }
+
+        /* procd PR 10 · BADGED procd listen EP for orch's CSpace.  Distinct
+         * from the unbadged copy above · this one carries
+         * BADGE_SENTINEL_OP_SET_TIER (0xA009) so the OP_SET_TIER /
+         * OP_REBIND_FUNCTOR ops accept the call.  Used by
+         * lucas_set_tier() (which runs inside orch's vspace) to mirror
+         * every legacy tier flip into procd's authoritative proc_t state.
+         * Without this orch's lucas_set_tier sites would have only the
+         * unbadged cap and procd would reject the mutation with -EPERM.
+         * The badge is shared with sentinel-ext's copy because procd
+         * only checks the badge identity (not who minted what cap from
+         * where) when deciding whether to honour OP_SET_TIER. */
+        seL4_CPtr procd_set_tier_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, pd_listen_path_for_orch, seL4_AllRights,
+            BADGE_SENTINEL_OP_SET_TIER);
+        if (procd_set_tier_slot_in_orch != 0) {
+            bs.procd_set_tier_ep_slot = (uint64_t)procd_set_tier_slot_in_orch;
+            printf("[root] procd badged EP minted into orch (0x%x) · orch_slot=%lu\n",
+                   (unsigned)BADGE_SENTINEL_OP_SET_TIER,
+                   (unsigned long)procd_set_tier_slot_in_orch);
+        } else {
+            bs.procd_set_tier_ep_slot = 0;
+            printf("[root] procd badged EP mint into orch failed · OP_SET_TIER from lucas_set_tier disabled\n");
+        }
+    }
+
     if (procd_configured) {
         char procd_argv0[16];
         char procd_argv1[32];
+        char procd_argv2[32];
         snprintf(procd_argv0, sizeof(procd_argv0), "sotOs-procd");
         snprintf(procd_argv1, sizeof(procd_argv1), "%lu",
                  (unsigned long)procd_listen_slot);
-        char *procd_argv_ptrs[2] = { procd_argv0, procd_argv1 };
+        snprintf(procd_argv2, sizeof(procd_argv2), "%lu",
+                 (unsigned long)procd_ntf_slot_in_procd);
+        char *procd_argv_ptrs[3] = { procd_argv0, procd_argv1, procd_argv2 };
 
         int pd_run_rc = sel4utils_spawn_process_v(
-            &procd_proc, &env.vka, &env.vspace, 2, procd_argv_ptrs, 1 /* resume */);
+            &procd_proc, &env.vka, &env.vspace, 3, procd_argv_ptrs, 1 /* resume */);
         if (pd_run_rc != 0) {
             printf("[root] procd spawn failed (rc=%d)\n", pd_run_rc);
         } else {
-            printf("[root] procd spawned · pid=%lu\n",
-                   (unsigned long)procd_proc.thread.tcb.cptr);
+            printf("[root] procd spawned · pid=%lu ntf_slot=%lu\n",
+                   (unsigned long)procd_proc.thread.tcb.cptr,
+                   (unsigned long)procd_ntf_slot_in_procd);
+        }
+    }
+
+    /* PR 3 · Run procd unit tests at boot · the ELF prints PASS/FAIL
+     * lines that scripts/smoke-procd.sh greps from the QEMU serial log.
+     * Test ELF blocks forever after; that's fine, root has already moved
+     * on to the orch BOOTSTRAP message + demo workload below.  The proc
+     * was configured during Phase 1 above (allocman pool fresh).  We
+     * just resume it here. */
+    if (procd_unit_configured) {
+        char *unit_argv[1] = { "sotOs-procd-unit" };
+        int unit_run_rc = sel4utils_spawn_process_v(
+            &procd_unit_proc, &env.vka, &env.vspace,
+            1, unit_argv, 1 /* resume */);
+        if (unit_run_rc == 0) {
+            printf("[root] procd-unit spawned\n");
+        } else {
+            printf("[root] procd-unit spawn failed (rc=%d)\n", unit_run_rc);
         }
     }
 
@@ -675,6 +858,43 @@ int main(void)
             seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
             seL4_Word rc = seL4_MessageInfo_get_label(reply);
             printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
+        }
+
+        /* PROCD PR 6/7 · fork/exit/wait4 smoke fixture.  Tiny static
+         * Linux ELF that forks once, the child exits 42, the parent
+         * wait4s and exits 0.  PR 7 dropped the PROCD_TAKEOVER_SPAWN
+         * gate · the shadow-announce path is now unconditional and
+         * always lights up four log lines that scripts/smoke-procd.sh
+         * greps for:
+         *   - [orch] procd fork announced
+         *   - [procd] fork slot=
+         *   - [procd] exit slot=
+         *   - [procd] EV_SIGCHLD
+         * The [fork-test] marker lines independently confirm the
+         * fixture itself ran end to end. */
+        {
+            static orch_spawn_msg_t pft_msg;
+            memset(&pft_msg, 0, sizeof(pft_msg));
+            const char *pft_argv[] = { "procd_fork_test" };
+            strlcpy(pft_msg.binname, "procd_fork_test.bin",
+                    ORCH_SPAWN_BINNAME_BYTES);
+            pft_msg.argc         = 1;
+            pft_msg.profile      = 0;
+            pft_msg.initial_tier = 0;
+            size_t pft_off = 0;
+            size_t pft_l = strlen(pft_argv[0]) + 1;
+            memcpy(pft_msg.argv_pool + pft_off, pft_argv[0], pft_l);
+            size_t nwords_pft = sizeof(pft_msg) / sizeof(seL4_Word);
+            seL4_Word *src_pft = (seL4_Word *)&pft_msg;
+            for (size_t i = 0; i < nwords_pft; ++i)
+                seL4_SetMR(i, src_pft[i]);
+            seL4_MessageInfo_t info_pft = seL4_MessageInfo_new(
+                ORCH_OP_SPAWN, 0, 0, nwords_pft);
+            printf("[root] procd PR 6 · spawning procd_fork_test.bin (fork+wait4 smoke)\n");
+            seL4_MessageInfo_t reply_pft = seL4_Call(orch_ep, info_pft);
+            seL4_Word rc_pft = seL4_MessageInfo_get_label(reply_pft);
+            printf("[root] procd PR 6 · procd_fork_test.bin spawn rc=%lu\n",
+                   (unsigned long)rc_pft);
         }
 
         /* PY4 · arch_prctl minimal reproducer.  Tiny static ELF that

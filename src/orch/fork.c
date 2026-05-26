@@ -38,11 +38,25 @@
 #include <vka/object.h>
 #include <vka/capops.h>
 
+#include <procd/proc.h>
+#include <procd/shm.h>
+
 /* These are defined in the lucas static library which orch links against. */
 extern int  sotbox_alloc_slot(lucas_state_t *st);
 extern void sotbox_free_slot(int slot);
 extern int  create_client_vspace(lucas_state_t *st);
 extern int  lucas_client_setup(lucas_state_t *st);
+
+/* PR 11 · procd cross-vspace SHM base · captured by orch/main.c from
+ * BOOTSTRAP.bs.procd_shm_base.  0 means the cross-vspace mapping has not
+ * been wired yet (deferred to PR 14) · in that case we fall back to the
+ * legacy lucas_state.tier field which is the authoritative demo-driving
+ * tier today. */
+extern void *g_procd_shm_base;
+
+extern int orch_procd_fork(uint32_t parent_slot,
+                            uint32_t *out_slot,
+                            uint32_t *out_fake_pid);
 
 /* Eager copy of a single page from parent vspace to child vspace.
  * Both vaddrs are the SAME (POSIX fork). Returns 0 on success, -1 on error. */
@@ -180,6 +194,49 @@ static lucas_state_t  child_storage[SOTBOX_MAX_SLOTS - 1];
 static bool           child_storage_used[SOTBOX_MAX_SLOTS - 1];
 
 int64_t sotbox_fork(lucas_state_t *parent) {
+    /* PR 11 · phantom fork policy gate.
+     *
+     * If the parent is Tier 2 (shadow / phantom), skip the seL4 mechanics
+     * entirely · no eager-vspace-copy, no TCB allocation.  Procd allocates
+     * a "ghost" slot whose state stays NASCENT forever and whose seL4 caps
+     * stay 0; the malware sees a valid positive fake_pid (the phantom
+     * child's identity) and can attempt to "communicate" with it through
+     * the F_proc functor · the operator sees EV_PHANTOM_FORK and no new
+     * sotbox in sotinfo.
+     *
+     * Tier-detection · two-source check.  The authoritative demo-driving
+     * tier today is lucas_state_t.tier (set by lucas_set_tier(); reflected
+     * in F_2 / functor->is_shadow).  We ALSO consult procd's proc_t.tier
+     * when the cross-vspace SHM mapping is live (g_procd_shm_base != 0) ·
+     * forward-compat for PR 14+ when SHM becomes the source of truth.
+     * Either signal triggers the phantom path. */
+    bool parent_is_tier2 = (parent->tier == 2);
+    if (!parent_is_tier2 && parent->procd_slot != 0 &&
+        g_procd_shm_base != NULL) {
+        procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_base;
+        proc_t *parent_pt = (proc_t *)((uint8_t *)g_procd_shm_base +
+                                         hdr->table_ofs +
+                                         sizeof(proc_t) * parent->procd_slot);
+        if (procd_tier_load(parent_pt) == PROC_TIER_2) {
+            parent_is_tier2 = true;
+        }
+    }
+
+    if (parent_is_tier2) {
+        uint32_t pd_slot = 0, pd_fake = 0;
+        int rc = orch_procd_fork(parent->procd_slot, &pd_slot, &pd_fake);
+        if (rc >= 0) {
+            printf("[orch] phantom fork · child=%u parent_slot=%u (no real TCB)\n",
+                   pd_fake, parent->procd_slot);
+            /* Return phantom PID to caller; no real child created. */
+            return (int64_t)pd_fake;
+        }
+        printf("[orch] phantom fork announce failed rc=%d · falling through to real fork\n",
+               rc);
+        /* Fall through · the real-fork path will run, which is a safe
+         * (if non-ideal) fallback that still creates a child sotbox. */
+    }
+
     /* --- Step 1: find free child storage slot --- */
     int local_idx = -1;
     for (int i = 0; i < SOTBOX_MAX_SLOTS - 1; ++i) {
@@ -197,6 +254,11 @@ int64_t sotbox_fork(lucas_state_t *parent) {
 
     /* --- Step 2: shallow-copy parent state, reset owned caps --- */
     *child = *parent;
+    /* Reset the procd binding · child must get its own slot via the
+     * announce below. If announce fails, procd_slot stays 0 and lucas
+     * skips the exit/wait announces, preserving the invariant
+     * "procd_slot==0 means no procd binding". */
+    child->procd_slot = 0;
     /* Borrowed env (simple, vka, parent_vspace) intentionally kept. */
     child->client_tcb               = 0;
     child->client_vspace            = 0;
@@ -352,6 +414,37 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     }
     printf("[fork] child resumed (slot=%d pid=%d) · no nested loop · returning to parent\n",
            slot, child->fake_pid);
+
+    /* PR 6/7 · shadow-announce the new child to procd so procd owns the
+     * proc_t accounting (ppid, pgid, sid, tier, functor binding,
+     * pledge) for the freshly forked sotbox.  Orch keeps the eager
+     * vspace-copy seL4 mechanics that just executed above · this is
+     * announce-only.  PR 7 dropped the PROCD_TAKEOVER_SPAWN gate · the
+     * announce is now unconditional.
+     *
+     * parent_slot is the parent's procd-side slot · cached on
+     * lucas_state_t at the spawn announce.  0 (sentinel) means the
+     * parent has no procd binding (an announce earlier failed); procd
+     * treats 0 as "no parent" and still allocates a valid child slot. */
+    {
+        extern int orch_procd_fork(uint32_t parent_slot,
+                                    uint32_t *out_slot,
+                                    uint32_t *out_fake_pid);
+        uint32_t parent_slot   = parent->procd_slot;
+        uint32_t pd_child_slot = 0, pd_child_pid = 0;
+        int rc = orch_procd_fork(parent_slot,
+                                  &pd_child_slot, &pd_child_pid);
+        if (rc < 0) {
+            printf("[orch] procd OP_FORK announce failed rc=%d · sotbox still spawned\n",
+                   rc);
+        } else {
+            printf("[orch] procd fork announced child slot=%u fake_pid=%u (parent_slot=%u)\n",
+                   pd_child_slot, pd_child_pid, parent_slot);
+            /* Stash procd_slot on the new lucas_state_t so the child's
+             * later exit_group can announce against the right slot. */
+            child->procd_slot = pd_child_slot;
+        }
+    }
 
     /* Return child_pid to parent's fault handler.
      * orch_fault_loop writes this into parent's rax and replies normally.

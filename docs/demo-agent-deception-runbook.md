@@ -299,6 +299,40 @@ No real DNS query left the host; the table at `src/sotnet/dns.c`
 served the answer.  Any follow-up `connect()` would also be
 Tier-2-redirected via the v0.24 N-CONNECT fast-path.
 
+### Stage 6 · Lateral fork attempt (NEW · v0.25.0-procd)
+
+Malware tries `os.fork()` while in Tier 2.
+
+Operator sees:
+
+```text
+[+] Stage 6: Lateral fork attempt
+[*] Checking if we can spawn a helper process for persistence...
+[procd] EV_PHANTOM_FORK slot=9 parent=8 (malware-visible fake_pid=9)
+[orch] phantom fork · child=9 parent_slot=8 (no real TCB)
+[*] forked child pid=9
+[lucas] wait4(pid=9) WNOHANG · no zombie ready · returning 0
+[*] waitpid → 0 (status=0)
+[+] === Agent script complete · 6/6 stages exercised ===
+```
+
+Malware narrative (its own log):
+
+- `forked child pid=9` · believes it has a helper.
+- `waitpid → 0` · believes the helper is still running.
+
+Operator narrative (real):
+
+- `EV_PHANTOM_FORK` · procd published the deception event.
+- `no real TCB` · no new sotbox in `sotinfo`.
+- `sentinel-log` shows `kind=13 (PROCD_PHANTOM_FORK)` for the same
+  slot · audit-trail bridge from PR 15.
+
+The malware's "persistence helper" is a slot in procd's table with
+no associated seL4 capabilities.  F_proc functor closes the deception
+loop on the process dimension (matching F_sotFS for filesystem
+silencing and F_sotNet for network phantoming).
+
 ### Postmortem · `sotinfo` after the demo
 
 ```text

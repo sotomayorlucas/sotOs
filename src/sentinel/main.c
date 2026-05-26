@@ -8,6 +8,13 @@
  * argv[0] = "sotOs-sentinel"
  * argv[1] = event EP cap slot (sentinel seL4_Recvs on this)
  * argv[2] = callback EP cap slot (sentinel seL4_Calls this for PROMOTE_TIER)
+ * argv[3] = (PR 10) procd badged EP cap slot · sentinel seL4_Calls this
+ *           for OP_SET_TIER / OP_REBIND_FUNCTOR.  Badge is
+ *           BADGE_SENTINEL_OP_SET_TIER (0xA009) so procd accepts the
+ *           mutation.  0 if procd is not configured or the mint failed
+ *           · sentinel falls back to the legacy orch callback path so
+ *           the agent_deception demo's is_ghost / is_shadow flips still
+ *           drive the operator-visible narrative.
  */
 
 #include <stdio.h>
@@ -16,6 +23,7 @@
 #include <stdbool.h>
 #include <sel4/sel4.h>
 #include <orch/proto.h>
+#include <procd/proto.h>
 
 /* S-THRESH · per-pid write threshold for the Tier-0 → Tier-1 auto-promote
  * rule.  Raised 5 → 50 so that the agent_deception demo (inject-script
@@ -26,9 +34,34 @@
  * forwarding events up to threshold+1 so this rule can actually trip. */
 #define SENTINEL_EXT_WRITE_THRESHOLD 20u  /* lowered from 50 · Python stdlib boot + Stages 1-2 emit ~25 writes before Stage 3 starts; threshold at 20 fires Tier-1 promote DURING the ransomware-write stage so the operator sees ghost-rollback events in sequence with the malware's "[*] Encrypted" prints. */
 
+/* PR 10 · sentinel dual-write helper · sends OP_SET_TIER to procd's badged
+ * EP after the legacy ORCH_OP_PROMOTE_TIER round-trip has already flipped
+ * the lucas is_ghost/is_shadow flags.  procd publishes EV_TIER_CHANGED +
+ * EV_FUNCTOR_REBOUND under the same seqlock so future SHM readers (lucas,
+ * audit) observe a coherent tier transition.  No-op if either
+ * (a) procd_ep is 0 (procd not wired · sentinel was spawned without a
+ *     badged EP), or
+ * (b) procd_slot is 0 (sotbox's procd slot hasn't been announced yet,
+ *     usually because the sotbox spawned before procd came up).
+ * Failure to deliver the procd write is non-fatal · the legacy path has
+ * already done the work for the demo. */
+static void sentinel_procd_set_tier(seL4_CPtr procd_ep,
+                                    uint32_t procd_slot,
+                                    uint32_t target_tier) {
+    if (procd_ep == 0 || procd_slot == 0) return;
+    seL4_SetMR(0, PROCD_OP_SET_TIER);
+    seL4_SetMR(1, procd_slot);     /* caller_slot · sotbox procd slot */
+    seL4_SetMR(2, target_tier);
+    seL4_Call(procd_ep, seL4_MessageInfo_new(0, 0, 0, 3));
+    int32_t result = (int32_t)seL4_GetMR(0);
+    printf("[sentinel-ext] OP_SET_TIER slot=%u new_tier=%u rc=%d\n",
+           procd_slot, target_tier, result);
+}
+
 int main(int argc, char *argv[]) {
     seL4_CPtr recv_ep    = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
     seL4_CPtr orch_ep    = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
+    seL4_CPtr procd_ep   = (argc > 3) ? (seL4_CPtr)atol(argv[3]) : 0;
 
     if (recv_ep == 0) {
         printf("[sentinel-ext] FATAL · no event EP in argv[1]\n");
@@ -37,12 +70,21 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    printf("[sentinel-ext] spawned · receiving on EP slot=%lu · orch callback EP=%lu\n",
-           (unsigned long)recv_ep, (unsigned long)orch_ep);
+    printf("[sentinel-ext] spawned · receiving on EP slot=%lu · orch callback EP=%lu · procd EP=%lu\n",
+           (unsigned long)recv_ep, (unsigned long)orch_ep,
+           (unsigned long)procd_ep);
 
     /* Per-sotbox write counters · indexed by fake_pid (1-based, max 15). */
     uint32_t write_counts[16];
     memset(write_counts, 0, sizeof(write_counts));
+    /* PR 10 · cache the procd_slot per fake_pid as it arrives in each
+     * SENTINEL_EVENT (lucas senders ship st->procd_slot in MR(4)).  Used
+     * as the caller_slot argument when sentinel dual-writes OP_SET_TIER
+     * to procd.  Indexed by fake_pid so a single sotbox's tier flip
+     * resolves to the right procd slot even across non-write event
+     * sources (DNS_HIT, TCP_OPEN, MSYSCALL, CURVATURE). */
+    uint32_t procd_slots[16];
+    memset(procd_slots, 0, sizeof(procd_slots));
     /* A3-Z · promotion-once flag · prevent repeated seL4_Call(orch_ep) deadlock.
      * Once a pid crosses the threshold and we call orch, mark it promoted.
      * Subsequent writes for the same pid (from later demo re-uses of pid=1) are
@@ -125,6 +167,15 @@ int main(int argc, char *argv[]) {
                 seL4_SetMR(1, (seL4_Word)2);  /* Tier-2 */
                 seL4_Call(orch_ep,
                           seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                /* PR 10 dual-write · authoritative tier history in procd.
+                 * Uses procd_slots[pid] cached from earlier WRITE events
+                 * (the WRITE event ships st->procd_slot in MR(4)).  0
+                 * means "never observed a WRITE from this pid" — sentinel
+                 * skips the procd write and relies on the legacy flag
+                 * flip only.  No-op in NET_PRECOMMIT-only paths until the
+                 * sender side learns to carry procd_slot in this event
+                 * (deferred · not load-bearing for the demo). */
+                sentinel_procd_set_tier(procd_ep, procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%u escalated via NET_PRECOMMIT (cumulative %u B)\n",
                        (unsigned int)pid, (unsigned int)pid_bytes_out[pid]);
 
@@ -170,6 +221,8 @@ int main(int argc, char *argv[]) {
                 seL4_SetMR(1, (seL4_Word)2);  /* Tier-2 · Mirror Phantom */
                 seL4_Call(orch_ep,
                           seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                /* PR 10 dual-write · see NET_PRECOMMIT comment above. */
+                sentinel_procd_set_tier(procd_ep, procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%d escalated via CURVATURE (rule=%s)\n",
                        pid, rule_name);
             }
@@ -217,6 +270,8 @@ int main(int argc, char *argv[]) {
                 seL4_SetMR(1, (seL4_Word)2);   /* Tier-2 · Mirror Phantom */
                 seL4_Call(orch_ep,
                           seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                /* PR 10 dual-write · see NET_PRECOMMIT comment above. */
+                sentinel_procd_set_tier(procd_ep, procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%d escalated via DNS_HIT (honey domain)\n",
                        pid);
             }
@@ -240,6 +295,8 @@ int main(int argc, char *argv[]) {
                 seL4_SetMR(1, (seL4_Word)2);  /* Tier-2 */
                 seL4_Call(orch_ep, seL4_MessageInfo_new(
                           ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                /* PR 10 dual-write · see NET_PRECOMMIT comment above. */
+                sentinel_procd_set_tier(procd_ep, procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%u escalated via MSYSCALL (shellcode rip=0x%x)\n",
                        (unsigned int)pid, rip);
             }
@@ -265,6 +322,15 @@ int main(int argc, char *argv[]) {
                  * Fall back to local counter if MR(3) == 0 (old lucas
                  * builds that don't send it · forward compatibility). */
                 uint32_t lucas_count = (uint32_t)seL4_GetMR(3);
+                /* PR 10 · cache the procd_slot from MR(4) so we can dual-
+                 * write OP_SET_TIER when the threshold rule fires.  0
+                 * means "not bound yet" (forward-compat with senders that
+                 * don't ship MR(4) · sentinel skips the procd write in
+                 * that case). */
+                uint32_t pd_slot = (uint32_t)seL4_GetMR(4);
+                if (pd_slot != 0) {
+                    procd_slots[pid] = pd_slot;
+                }
                 if (lucas_count == 0) {
                     write_counts[pid]++;
                     lucas_count = write_counts[pid];
@@ -285,10 +351,20 @@ int main(int argc, char *argv[]) {
                     printf("[sentinel-ext] promoting pid=%d to Tier 1 (write_count=%u > %u)\n",
                            pid, lucas_count,
                            (unsigned)SENTINEL_EXT_WRITE_THRESHOLD);
+                    /* LEGACY path · drives the demo · orch flips
+                     * is_ghost/is_shadow flags on lucas_state_t.  Still
+                     * load-bearing for PR 10 because lucas reads those
+                     * flags directly (cross-vspace SHM mapping lands in
+                     * a future PR). */
                     seL4_SetMR(0, (seL4_Word)pid);
                     seL4_SetMR(1, (seL4_Word)1);  /* tier 1 */
                     seL4_Call(orch_ep,
                               seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                    /* PR 10 dual-write · NEW path · procd becomes the
+                     * authoritative tier history holder.  Publishes
+                     * EV_TIER_CHANGED + EV_FUNCTOR_REBOUND under proc_t
+                     * seqlock for future SHM readers. */
+                    sentinel_procd_set_tier(procd_ep, procd_slots[pid], 1);
                     /* Reset both counters so a subsequent respawn at the
                      * same slot starts clean.  promoted[pid] stays set
                      * (single-fire) until pid_reset (TODO). */
@@ -325,6 +401,8 @@ int main(int argc, char *argv[]) {
                     seL4_SetMR(1, (seL4_Word)2);   /* Tier-2 */
                     seL4_Call(orch_ep,
                               seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
+                    /* PR 10 dual-write · see NET_PRECOMMIT comment above. */
+                    sentinel_procd_set_tier(procd_ep, procd_slots[pid], 2);
                 }
             }
         }
