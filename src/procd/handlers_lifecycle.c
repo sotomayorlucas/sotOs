@@ -50,9 +50,13 @@
 #include <procd/events.h>
 #include <procd/functor.h>
 
-extern proc_t *procd_table_get(uint32_t slot);
-extern proc_t *procd_table_first_zombie_child(uint32_t ppid);
-extern int     procd_slot_alloc(uint32_t *out_slot);
+extern proc_t   *procd_table_get(uint32_t slot);
+extern proc_t   *procd_table_first_zombie_child(uint32_t ppid);
+extern int       procd_slot_alloc(uint32_t *out_slot);
+extern int       procd_thread_alloc(uint32_t *out_tslot);
+extern int       procd_thread_free (uint32_t tslot);
+extern thread_t *procd_thread_at_index(uint32_t i);
+extern thread_t *procd_thread_by_tid (uint32_t tid);
 extern procd_event_ring_t *procd_shm_ring(void);
 
 procd_reply_t procd_handle_spawn(const procd_request_t *req) {
@@ -308,4 +312,161 @@ procd_reply_t procd_handle_exec(const procd_request_t *req) {
     return (procd_reply_t){ .result    = 0,
                              .out_slot  = p->slot,
                              .out_extra = p->fake_pid };
+}
+
+/* PR 8 · OP_CLONE · thread-path announce.
+ *
+ * Scope reduction (carried forward to PR 14):
+ *   Only the POSIX thread case (CLONE_VM|CLONE_THREAD) is honoured.  A
+ *   bare clone() that lacks CLONE_THREAD is fork-equivalent · the caller
+ *   should route through OP_FORK instead.  Any other flag combination is
+ *   rejected with -ENOSYS and a PROCD_EV_CLONE_FLAG_ENOSYS event so the
+ *   operator sees the unsupported flow.  PR 14 widens the supported set
+ *   (FS/FILES/SIGHAND/PARENT/VFORK/PIDFD) once the lucas-side semantics
+ *   are wired.
+ *
+ * On success procd:
+ *   1. Allocates a thread_t entry, assigning a monotonic fake_tid.
+ *   2. Records tls_base + clear_tid_ptr for the future PR 13 robust_list
+ *      cleanup / futex wake on exit.  ipc_buffer_vaddr stays 0 · lucas
+ *      owns that mapping and does not ship it across the announce wire.
+ *   3. Bumps owner.proc_t.n_threads under the seqlock so readers (audit
+ *      / sentinel) observe an atomically-consistent thread count.
+ *   4. Publishes PROCD_EV_THREAD_BORN with (owner_slot, fake_tid).
+ *
+ * The reply encodes the fake_tid in `result` (>0) so the caller can
+ * stash it for the eventual OP_THREAD_EXIT correspondence; `out_slot`
+ * echoes the owner slot, `out_extra` carries the thread table index. */
+procd_reply_t procd_handle_clone(const procd_request_t *req) {
+    /* CLONE_THREAD = 0x10000, CLONE_VM = 0x100 · sotbox /
+     * pthread fixtures use exactly this combo (see
+     * src/lucas/handlers_proc.c lucas_sys_clone).  Mask the flags to the
+     * thread set and refuse anything else. */
+    const uint64_t LX_CLONE_VM     = 0x00000100ull;
+    const uint64_t LX_CLONE_THREAD = 0x00010000ull;
+    if (!(req->clone.flags & LX_CLONE_THREAD) ||
+        !(req->clone.flags & LX_CLONE_VM)) {
+        procd_event_ring_t *ring = procd_shm_ring();
+        if (ring) procd_event_publish(ring, PROCD_EV_CLONE_FLAG_ENOSYS,
+                                       req->caller_slot,
+                                       (uint32_t)req->clone.flags);
+        printf("[procd] clone REJECTED · unsupported flags=0x%lx caller_slot=%u\n",
+               (unsigned long)req->clone.flags, req->caller_slot);
+        return (procd_reply_t){ .result = -38 /* -ENOSYS */ };
+    }
+
+    proc_t *owner = procd_table_get(req->caller_slot);
+    if (!owner || owner->state == PROC_STATE_FREE ||
+                  owner->state == PROC_STATE_DEAD) {
+        printf("[procd] clone · invalid owner slot=%u (state=%d)\n",
+               req->caller_slot, owner ? (int)owner->state : -1);
+        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+
+    uint32_t tslot = 0;
+    if (procd_thread_alloc(&tslot) != 0) {
+        procd_event_ring_t *ring = procd_shm_ring();
+        if (ring) procd_event_publish(ring, PROCD_EV_TABLE_FULL,
+                                       req->caller_slot, 0);
+        printf("[procd] clone FAILED · thread table full (caller=%u)\n",
+               req->caller_slot);
+        return (procd_reply_t){ .result = -11 /* -EAGAIN */ };
+    }
+
+    thread_t *t = procd_thread_at_index(tslot);
+    if (!t) {
+        /* Defensive · should never happen because procd_thread_alloc
+         * just returned this index, but a stale index would otherwise
+         * NULL-deref below. */
+        return (procd_reply_t){ .result = -11 };
+    }
+
+    /* Fill the audit fields.  TCB cap + IPC buffer vaddr stay zero —
+     * lucas owns those; procd records the operator-visible composition
+     * (TLS base, clear_tid_ptr, owner_slot) so audit + sentinel can see
+     * a coherent per-thread record. */
+    t->owner_slot       = req->caller_slot;
+    t->tls_base         = (uintptr_t)req->clone.tls;
+    t->ipc_buffer_vaddr = 0;
+    t->clear_tid_ptr    = (uintptr_t)req->clone.child_tid_ptr;
+    t->robust_list_head = 0;
+    /* state already = 1 (running) per procd_thread_alloc */
+
+    procd_seqlock_begin(owner);
+    owner->n_threads += 1;
+    procd_seqlock_end(owner);
+
+    procd_event_ring_t *ring = procd_shm_ring();
+    if (ring) {
+        procd_event_publish(ring, PROCD_EV_THREAD_BORN,
+                             req->caller_slot, t->tid);
+    }
+
+    printf("[procd] clone owner_slot=%u tid=%u tls=0x%lx clear_tid=0x%lx flags=0x%lx\n",
+           req->caller_slot, t->tid,
+           (unsigned long)t->tls_base,
+           (unsigned long)t->clear_tid_ptr,
+           (unsigned long)req->clone.flags);
+
+    return (procd_reply_t){ .result    = (int32_t)t->tid,
+                             .out_slot  = req->caller_slot,
+                             .out_extra = tslot };
+}
+
+/* PR 8 · OP_THREAD_EXIT · per-thread teardown announce.
+ *
+ * The caller (lucas) addresses the dying thread by its procd-assigned
+ * fake_tid (req->thread_exit.tid).  Procd:
+ *   1. Translates the tid to a thread_t via linear scan.
+ *   2. Decrements owner.n_threads under the seqlock (clamped at 0 so a
+ *      double-announce can't go negative).
+ *   3. Frees the thread_t slot · state=0, tid=0 so the slot can be
+ *      reused by a later OP_CLONE.
+ *   4. Publishes PROCD_EV_THREAD_EXITED with (owner_slot, fake_tid).
+ *
+ * PR 13 augments this path with robust_list walk + clear_tid_ptr futex
+ * wake on the lucas side; here we record the teardown only. */
+procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
+    thread_t *t = procd_thread_by_tid(req->thread_exit.tid);
+    if (!t) {
+        printf("[procd] thread_exit · unknown tid=%u caller_slot=%u\n",
+               req->thread_exit.tid, req->caller_slot);
+        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+
+    uint32_t owner_slot = t->owner_slot;
+    proc_t *owner = procd_table_get(owner_slot);
+    if (owner) {
+        procd_seqlock_begin(owner);
+        if (owner->n_threads > 0) owner->n_threads -= 1;
+        procd_seqlock_end(owner);
+    }
+
+    /* Find the thread's index via the same linear scan procd_thread_by_tid
+     * already used · we could refactor to return both pointer + index but
+     * PR 8's scan is cold-path-only (one per thread exit).  PR 13 may
+     * factor it once the same code path also walks robust_list. */
+    uint32_t found_idx = 0;
+    for (uint32_t i = 1; i < PROCD_MAX_THREADS; i++) {
+        if (procd_thread_at_index(i) == t) {
+            found_idx = i;
+            break;
+        }
+    }
+    if (found_idx != 0) {
+        procd_thread_free(found_idx);
+    }
+
+    procd_event_ring_t *ring = procd_shm_ring();
+    if (ring) {
+        procd_event_publish(ring, PROCD_EV_THREAD_EXITED,
+                             owner_slot, req->thread_exit.tid);
+    }
+
+    printf("[procd] thread_exit owner_slot=%u tid=%u\n",
+           owner_slot, req->thread_exit.tid);
+
+    return (procd_reply_t){ .result   = 0,
+                             .out_slot = owner_slot,
+                             .out_extra = found_idx };
 }

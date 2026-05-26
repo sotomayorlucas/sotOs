@@ -173,3 +173,64 @@ int orch_procd_exec(uint32_t caller_slot)
     (void)r;
     return (int32_t)seL4_GetMR(0);
 }
+
+/* PR 8 · OP_CLONE · thread-path announce.
+ *
+ * The lucas-side TCB allocation in src/lucas/threading.c calls this
+ * helper after seL4_TCB_Configure + Resume succeed so procd can record
+ * the thread_t (owner_slot, tls_base, clear_tid_ptr) and publish
+ * PROCD_EV_THREAD_BORN.  procd assigns the fake_tid (its own monotonic
+ * counter, distinct from lucas's state.next_tid); the lucas caller
+ * stashes the returned tid in the per-thread bookkeeping so the future
+ * OP_THREAD_EXIT addresses the same thread_t entry.
+ *
+ * Payload encoding:
+ *   MR(0) = PROCD_OP_CLONE
+ *   MR(1) = caller_slot       (procd slot of the parent process)
+ *   MR(2) = flags             (Linux clone flag bitmask)
+ *   MR(3) = tls               (TLS base · CLONE_SETTLS payload)
+ *   MR(4) = child_tid_ptr     (clear_child_tid futex address)
+ *
+ * Reply:
+ *   MR(0) = fake_tid (>0) or -errno
+ *   MR(1) = owner_slot (echo of caller_slot on success)
+ *   MR(2) = thread table index (procd-internal · for diagnostics) */
+int orch_procd_clone_thread(uint32_t caller_slot, uint64_t flags,
+                             uint64_t tls, uint64_t child_tid_ptr,
+                             uint32_t *out_tid)
+{
+    if (g_procd_listen_ep == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_CLONE);
+    seL4_SetMR(1, (seL4_Word)caller_slot);
+    seL4_SetMR(2, (seL4_Word)flags);
+    seL4_SetMR(3, (seL4_Word)tls);
+    seL4_SetMR(4, (seL4_Word)child_tid_ptr);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 5));
+    (void)r;
+    int32_t result = (int32_t)seL4_GetMR(0);
+    if (out_tid) *out_tid = (result > 0) ? (uint32_t)result : 0u;
+    return result;
+}
+
+/* PR 8 · OP_THREAD_EXIT · announce that a CLONE_THREAD-spawned thread
+ * has terminated.  The tid passed here is the procd-assigned fake_tid
+ * returned by the matching orch_procd_clone_thread() call · NOT lucas's
+ * own state.next_tid counter (which is process-local and may collide
+ * with procd's monotonic allocator across sotboxes).  Procd decrements
+ * the owner.n_threads count under its seqlock, frees the thread_t slot,
+ * and publishes PROCD_EV_THREAD_EXITED.
+ *
+ * Returns 0 on success or -errno (in particular -3/-ESRCH if the tid
+ * doesn't match any live thread_t · double-announce or wrong tid). */
+int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid)
+{
+    if (g_procd_listen_ep == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_THREAD_EXIT);
+    seL4_SetMR(1, (seL4_Word)caller_slot);
+    seL4_SetMR(2, (seL4_Word)tid);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 3));
+    (void)r;
+    return (int32_t)seL4_GetMR(0);
+}

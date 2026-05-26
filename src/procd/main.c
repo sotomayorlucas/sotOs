@@ -31,11 +31,13 @@
 #include <procd/functor.h>
 
 extern void *procd_shm_init(void);
-extern procd_reply_t procd_handle_spawn(const procd_request_t *req);
-extern procd_reply_t procd_handle_fork (const procd_request_t *req);
-extern procd_reply_t procd_handle_exit (const procd_request_t *req);
-extern procd_reply_t procd_handle_wait (const procd_request_t *req);
-extern procd_reply_t procd_handle_exec (const procd_request_t *req);
+extern procd_reply_t procd_handle_spawn      (const procd_request_t *req);
+extern procd_reply_t procd_handle_fork       (const procd_request_t *req);
+extern procd_reply_t procd_handle_exit       (const procd_request_t *req);
+extern procd_reply_t procd_handle_wait       (const procd_request_t *req);
+extern procd_reply_t procd_handle_exec       (const procd_request_t *req);
+extern procd_reply_t procd_handle_clone      (const procd_request_t *req);
+extern procd_reply_t procd_handle_thread_exit(const procd_request_t *req);
 
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
@@ -119,6 +121,19 @@ int main(int argc, char *argv[]) {
             /* No extra payload · MR(1) (caller_slot) identifies the
              * sotbox whose image was just replaced.  PR 10+ may add
              * a new-tier / new-functor flag here. */
+        } else if (op == PROCD_OP_CLONE) {
+            /* PR 8 · thread-path clone.  We carry the minimal payload
+             * that procd needs to record the thread_t entry (flags +
+             * tls + child_tid_ptr); the remaining clone fields
+             * (child_stack, parent_tid, start_func) are lucas-side
+             * mechanics and stay out of the announce wire for now. */
+            req.clone.flags         = (uint64_t)seL4_GetMR(2);
+            req.clone.tls           = (uint64_t)seL4_GetMR(3);
+            req.clone.child_tid_ptr = (uint64_t)seL4_GetMR(4);
+        } else if (op == PROCD_OP_THREAD_EXIT) {
+            /* PR 8 · thread exit · MR(2) is the procd-assigned fake_tid
+             * from the matching OP_CLONE reply. */
+            req.thread_exit.tid     = (uint32_t)seL4_GetMR(2);
         }
 
         procd_reply_t rep = { .result = -38 /* -ENOSYS */,
@@ -166,7 +181,25 @@ int main(int argc, char *argv[]) {
                     seL4_Signal(ev_ntf);
                 }
                 break;
-            /* PR 8+ adds OP_CLONE, OP_THREAD_EXIT, OP_SETSID, OP_SET_TIER */
+            case PROCD_OP_CLONE:
+                rep = procd_handle_clone(&req);
+                /* On success publishes PROCD_EV_THREAD_BORN; on the
+                 * -ENOSYS rejection path publishes CLONE_FLAG_ENOSYS —
+                 * both want a wake so observers see the event without
+                 * waiting for the next op. */
+                if (ev_ntf) {
+                    seL4_Signal(ev_ntf);
+                }
+                break;
+            case PROCD_OP_THREAD_EXIT:
+                rep = procd_handle_thread_exit(&req);
+                /* Publishes PROCD_EV_THREAD_EXITED on success · wake
+                 * subscribers so the audit cursor advances quickly. */
+                if (rep.result >= 0 && ev_ntf) {
+                    seL4_Signal(ev_ntf);
+                }
+                break;
+            /* PR 9+ adds OP_SETSID, OP_SET_TIER, OP_REBIND_FUNCTOR */
             default:
                 printf("[procd] unknown op=0x%lx caller=%u\n",
                        (unsigned long)op, req.caller_slot);

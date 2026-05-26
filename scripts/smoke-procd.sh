@@ -57,6 +57,14 @@ declare -a CHECKS=(
   # exec, etc.  The procd-side handler logs "[procd] exec slot=N
   # fake_pid=M tier=T" so the announce path is end-to-end visible.
   "PROCD·exec:\\[procd\\] exec slot="
+  # PR 8 · OP_CLONE thread-path announce + EV_THREAD_BORN.  Fires when
+  # the pthread fixture (LUCAS_PTHREAD_BIN) calls
+  # clone(CLONE_VM|CLONE_THREAD) · lucas's thread-clone helper now
+  # announces every successful TCB allocation.  OP_THREAD_EXIT announce
+  # is deferred to PR 13 (per-thread exit detection not yet plumbed in
+  # lucas) so we don't check for THREAD_EXITED today.
+  "PROCD·clone:\\[procd\\] clone owner_slot="
+  "PROCD·clone·announce:\\[lucas\\] procd thread announced pd_tid="
 )
 
 fail=0

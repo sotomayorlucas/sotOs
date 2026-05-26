@@ -562,6 +562,14 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
             if (pd_rc >= 0) {
                 printf("[lucas] procd OP_WAIT reaped slot=%u pd_pid=%d status=%d\n",
                        st->procd_slot, out_pid, out_status);
+            } else {
+                /* PR 7 code-review carry-over · log the failure side for
+                 * symmetry with the success path above.  The local result
+                 * (`reaped` / `exit_code`) is already authoritative · this
+                 * trace makes the announce-failed case operator-visible
+                 * instead of silently hidden behind the >=0 branch. */
+                printf("[lucas] procd OP_WAIT announce failed rc=%d · using local result\n",
+                       pd_rc);
             }
         }
         return (int64_t)reaped;

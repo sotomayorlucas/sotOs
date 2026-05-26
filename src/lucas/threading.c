@@ -202,7 +202,12 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
 int64_t lucas_thread_clone(lucas_state_t *st,
                            uint64_t newsp, uint64_t tls,
                            uint64_t flags) {
-    (void)flags;
+    /* PR 8 · the caller may need the clear_child_tid for the procd
+     * OP_CLONE announce (PR 13 will use it for futex wake on exit).
+     * For PR 8 we have no convenient access to ctid through this entry
+     * point · the announce just passes 0 for child_tid_ptr.  Wider
+     * surgery in PR 13 will plumb ctid through · today the announce is
+     * informational (THREAD_BORN event payload). */
 
     if (st->n_threads >= 8) {
         printf("[clone] thread_list full · -EAGAIN\n");
@@ -342,6 +347,41 @@ int64_t lucas_thread_clone(lucas_state_t *st,
            tid, (unsigned long)st->client_vspace,
            (unsigned long)newsp, (unsigned long)tls,
            (unsigned long)ipc_vaddr);
+
+    /* PR 8 · shadow-announce the new thread to procd so it can allocate
+     * the thread_t entry, bump owner.n_threads under the seqlock, and
+     * publish PROCD_EV_THREAD_BORN.  The seL4 mechanics above are the
+     * source of truth for the thread's actual execution · the announce
+     * is informational for procd accounting + audit subscribers.
+     *
+     * PR 8 scope reduction · we do NOT plumb child_tid_ptr through this
+     * entry point yet (lucas_sys_clone has it as `ctid` but the helper
+     * signature stops at flags/newsp/tls).  PR 13 will widen the helper
+     * to also receive ctid so robust_list cleanup can wake the joiner
+     * via the recorded clear_tid_ptr.  Passing 0 today means the
+     * thread_t entry records "no clear_tid waiter" · safe because PR 8
+     * doesn't act on the value yet.
+     *
+     * The OP_THREAD_EXIT announce is similarly deferred to PR 13 since
+     * lucas has no per-thread exit detection today (only the parent
+     * exit_group sweep via lucas_threads_suspend_all).  PR 13 adds the
+     * per-thread exit path and announces both endpoints. */
+    if (st->procd_slot != 0) {
+        extern int orch_procd_clone_thread(uint32_t caller_slot, uint64_t flags,
+                                            uint64_t tls_, uint64_t child_tid_ptr,
+                                            uint32_t *out_tid);
+        uint32_t pd_tid = 0;
+        int pd_rc = orch_procd_clone_thread(st->procd_slot, flags,
+                                             tls, /* child_tid_ptr */ 0,
+                                             &pd_tid);
+        if (pd_rc < 0) {
+            printf("[lucas] procd OP_CLONE announce failed rc=%d · thread continues\n",
+                   pd_rc);
+        } else {
+            printf("[lucas] procd thread announced pd_tid=%u (owner_slot=%u local_tid=%d)\n",
+                   pd_tid, st->procd_slot, tid);
+        }
+    }
 
     return (int64_t)tid;
 }

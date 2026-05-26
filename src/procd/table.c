@@ -97,6 +97,28 @@ int procd_thread_free(uint32_t tslot) {
     return 0;
 }
 
+/* PR 8 · thread_t accessors for OP_CLONE / OP_THREAD_EXIT handlers.
+ *
+ * procd_thread_at_index returns the thread_t at slot `i` (slot 0 is the
+ * "no thread" sentinel · NULL is returned for it and any out-of-range
+ * index).  procd_thread_by_tid does a linear scan over the thread table
+ * to translate a fake_tid (assigned by procd_thread_alloc's monotonic
+ * counter) back to the owning slot · O(N) over PROCD_MAX_THREADS which
+ * is acceptable for the smoke / demo budget today.  PR 13's robust-list
+ * cleanup will revisit if the scan becomes hot. */
+thread_t *procd_thread_at_index(uint32_t i) {
+    if (i == 0 || i >= PROCD_MAX_THREADS) return NULL;
+    return &g_threads[i];
+}
+
+thread_t *procd_thread_by_tid(uint32_t tid) {
+    if (tid == 0) return NULL;
+    for (uint32_t i = 1; i < PROCD_MAX_THREADS; i++) {
+        if (g_threads[i].tid == tid) return &g_threads[i];
+    }
+    return NULL;
+}
+
 proc_t *procd_table_get(uint32_t slot) {
     if (slot >= PROCD_MAX_PROCS) return NULL;
     return &g_procs[slot];

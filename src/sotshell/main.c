@@ -1003,6 +1003,43 @@ static int cmd_procd_fork_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_procd_pthread_test · PR 8 · spawn the tiny pthread_test.bin    */
+/*                       fixture from orch's CPIO.  The binary calls  */
+/*                       clone(CLONE_VM|CLONE_THREAD|CLONE_SETTLS) +  */
+/*                       futex WAIT/WAKE · exercises the OP_CLONE    */
+/*                       shadow-announce path against procd.         */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_pthread_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t ptt_msg;
+    memset(&ptt_msg, 0, sizeof(ptt_msg));
+    const char *ptt_argv[] = { "pthread_test" };
+    strlcpy(ptt_msg.binname, "pthread_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    ptt_msg.argc         = 1;
+    ptt_msg.profile      = 0;
+    ptt_msg.initial_tier = 0;
+    ptt_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(ptt_argv[0]) + 1;
+    memcpy(ptt_msg.argv_pool + off, ptt_argv[0], l);
+    size_t nw = sizeof(ptt_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&ptt_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-pthread-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-pthread-test] spawn OK · clone(CLONE_VM|CLONE_THREAD) in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_procd_exec_test · PR 7 · spawn busybox-static.bin with argv    */
 /*                       {"sh", "-c", "ls /"}.  busybox sh parses    */
 /*                       the -c form with a single command and tail- */
@@ -1717,6 +1754,10 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "procd-exec-test") == 0) {
         return cmd_procd_exec_test(orch_ep);
     }
+    /* PR 8 · spawn the pthread fixture (clone+futex smoke). */
+    if (strcmp(cmd, "procd-pthread-test") == 0) {
+        return cmd_procd_pthread_test(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -1857,6 +1898,7 @@ int main(int argc, char *argv[]) {
         "phantom-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
         "procd-fork-test",                      /* procd PR 6 · fork/exit/wait4 shadow-announce smoke */
         "procd-exec-test",                      /* procd PR 7 · execve shadow-announce smoke */
+        "procd-pthread-test",                   /* procd PR 8 · clone(CLONE_VM|CLONE_THREAD) shadow-announce smoke */
         "python \"print('hello from python on sotOs · stdlib loaded')\"",  /* L11-γ · operator-driven Python spawn */
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that
