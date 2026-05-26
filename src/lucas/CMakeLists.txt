@@ -47,6 +47,7 @@ add_library(sotOs-lucas STATIC
     sentinel.c
     signals.c
     threading.c
+    procd_view.c
 )
 
 add_dependencies(sotOs-lucas agent-deception-header)
