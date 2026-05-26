@@ -377,7 +377,10 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         sto_local_tx_t tx = sto_local_begin("sotfs:create_file", op_extra);
         int rc = sotfs_rewrite_create_file(&g_sotfs, parent_id, leaf,
                                             mode ? mode : 0644);
-        if (rc != SOTFS_OK) {
+        /* sotfs_rewrite_create_file returns positive inode_id on success,
+         * negative error code (SOTFS_ERR_*) on failure.  Checking
+         * `!= SOTFS_OK` (== 0) would incorrectly abort on success. */
+        if (rc <= 0) {
             sto_local_abort(tx);
             return -28; /* -ENOSPC */
         }
@@ -634,7 +637,9 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
     snprintf(op_extra, sizeof(op_extra), "path=%s", path);
     sto_local_tx_t tx = sto_local_begin("sotfs:mkdir", op_extra);
     int rc = sotfs_rewrite_mkdir(&g_sotfs, parent_id, leaf, mode ? mode : 0755);
-    if (rc != SOTFS_OK) {
+    /* sotfs_rewrite_mkdir returns positive inode_id on success, negative
+     * SOTFS_ERR_* on failure.  `!= SOTFS_OK` (== 0) aborts on success. */
+    if (rc <= 0) {
         sto_local_abort(tx);
         return -28;
     }
