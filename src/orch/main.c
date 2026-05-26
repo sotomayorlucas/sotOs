@@ -425,13 +425,14 @@ int main(int argc, char *argv[]) {
                                      (int)msg.initial_tier, msg.pledge);
                 printf("[orch] SPAWN '%s' sotbox_init rc=%d\n", msg.binname, rc);
 
-#ifdef PROCD_TAKEOVER_SPAWN
-                /* PR 5 · CROSSING-OF-RUBICON · shadow-announce every new
-                 * sotbox to procd so it can own the proc_t/tier/functor
-                 * accounting.  Orch still owns the seL4 mechanics for
-                 * PR 5; PR 6/7 flips full ownership.  On failure we keep
-                 * the legacy path live (rc-from-procd is informational
-                 * only · we don't unwind the sotbox). */
+                /* PR 5/6/7 · shadow-announce every new sotbox to procd
+                 * so it owns the proc_t/tier/functor accounting.  PR 7
+                 * dropped the PROCD_TAKEOVER_SPAWN gate · the announce
+                 * is now unconditional.  Orch still owns the seL4
+                 * mechanics (TCB/CSpace/VSpace creation) · cross-process
+                 * untyped delegation lands in a future PR.  rc-from-procd
+                 * is informational only · we don't unwind the sotbox on
+                 * announce failure. */
                 if (rc == 0) {
                     extern int orch_procd_spawn(uint64_t, uint32_t, int,
                                                   const char *const argv[],
@@ -439,7 +440,7 @@ int main(int argc, char *argv[]) {
                                                   uint32_t, uint32_t *,
                                                   uint32_t *);
                     uint32_t procd_slot = 0, procd_fake_pid = 0;
-                    /* PR 6 carry-over fix · root-driven SPAWN has no parent
+                    /* PR 6 carry-over · root-driven SPAWN has no parent
                      * sotbox; pass 0 to mean "init".  Procd interprets
                      * caller_slot=0 as the ppid for the new process. */
                     int pd_rc = orch_procd_spawn(
@@ -465,7 +466,6 @@ int main(int argc, char *argv[]) {
                         if (st) st->procd_slot = procd_slot;
                     }
                 }
-#endif
 
                 /* Reply to root BEFORE entering the fault loop (root is
                  * blocked on IPC waiting for our reply; we must reply before
@@ -1141,10 +1141,11 @@ int main(int argc, char *argv[]) {
                                                        s_msg.pledge);
                                 printf("[orch] sotShell SPAWN '%s' sotbox_init rc=%d\n",
                                        s_msg.binname, s_rc);
-#ifdef PROCD_TAKEOVER_SPAWN
-                                /* PR 5 · same shadow-announce as the root
-                                 * SPAWN path · see ORCH_OP_SPAWN handler
-                                 * above for the rationale. */
+                                /* PR 5/6/7 · same shadow-announce as the
+                                 * root SPAWN path above · see that handler
+                                 * for rationale.  PR 7 dropped the
+                                 * PROCD_TAKEOVER_SPAWN gate · the announce
+                                 * is now unconditional. */
                                 if (s_rc == 0) {
                                     extern int orch_procd_spawn(uint64_t,
                                                                   uint32_t,
@@ -1156,7 +1157,7 @@ int main(int argc, char *argv[]) {
                                                                   uint32_t *,
                                                                   uint32_t *);
                                     uint32_t procd_slot = 0, procd_fake_pid = 0;
-                                    /* PR 6 carry-over fix · sotShell-nested
+                                    /* PR 6 carry-over · sotShell-nested
                                      * SPAWN should pass sotShell's procd slot
                                      * as the parent, but sotShell's slot is
                                      * not yet tracked in orch (TODO PR 8 ·
@@ -1182,7 +1183,6 @@ int main(int argc, char *argv[]) {
                                         if (st) st->procd_slot = procd_slot;
                                     }
                                 }
-#endif
                                 seL4_Reply(seL4_MessageInfo_new(s_rc != 0 ? 1 : 0,
                                                                  0, 0, 0));
                                 if (s_rc == 0) {

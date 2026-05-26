@@ -1003,6 +1003,50 @@ static int cmd_procd_fork_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_procd_exec_test · PR 7 · spawn busybox-static.bin with argv    */
+/*                       {"sh", "-c", "ls /"}.  busybox sh parses    */
+/*                       the -c form with a single command and tail- */
+/*                       execve()s `ls` (no intermediate fork · shell */
+/*                       optimisation) into the same sotbox slot.    */
+/*                       L3b-T6's same-binary in-place ELF reuse     */
+/*                       makes the execve succeed and triggers the   */
+/*                       OP_EXEC shadow-announce to procd.           */
+/* ------------------------------------------------------------------ */
+static int cmd_procd_exec_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t pet_msg;
+    memset(&pet_msg, 0, sizeof(pet_msg));
+    const char *pet_argv[] = { "sh", "-c", "ls /" };
+    strlcpy(pet_msg.binname, "busybox-static.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    pet_msg.argc         = 3;
+    pet_msg.profile      = 0;
+    pet_msg.initial_tier = 0;
+    pet_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    for (int ai = 0; ai < 3; ++ai) {
+        size_t l = strlen(pet_argv[ai]) + 1;
+        if (off + l >= ORCH_SPAWN_ARGV_BYTES) break;
+        memcpy(pet_msg.argv_pool + off, pet_argv[ai], l);
+        off += l;
+    }
+    size_t nw = sizeof(pet_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&pet_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[procd-exec-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[procd-exec-test] spawn OK · busybox sh -c 'ls /' · execve in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_inject_script · read a Python script from sotfs and spawn       */
 /*                     python3.12-static with `-c <script>`.          */
 /*                                                                    */
@@ -1670,6 +1714,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "procd-fork-test") == 0) {
         return cmd_procd_fork_test(orch_ep);
     }
+    if (strcmp(cmd, "procd-exec-test") == 0) {
+        return cmd_procd_exec_test(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -1809,6 +1856,7 @@ int main(int argc, char *argv[]) {
         "phantom-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven phantom redirect demo */
         "phantom-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
         "procd-fork-test",                      /* procd PR 6 · fork/exit/wait4 shadow-announce smoke */
+        "procd-exec-test",                      /* procd PR 7 · execve shadow-announce smoke */
         "python \"print('hello from python on sotOs · stdlib loaded')\"",  /* L11-γ · operator-driven Python spawn */
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that

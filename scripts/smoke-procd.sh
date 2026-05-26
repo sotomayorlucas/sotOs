@@ -39,22 +39,24 @@ declare -a CHECKS=(
   "PROCD·ring·unit:\\[procd-unit\\] PASS test_event_ring_overflow"
   "PROCD·ring·marker:\\[procd\\] event channel marker published"
   "PROCD·ring·e2e:\\[orch\\] procd-ev kind=0x10 slot=0"
-  # PR 5 · OP_SPAWN announce / handler smoke checks.  The handler line
-  # only fires when PROCD_TAKEOVER_SPAWN=ON · the announce line is the
-  # client-side gate.  Both should appear once OFF→ON flip is exercised
-  # by the configure-time -DPROCD_TAKEOVER_SPAWN=ON build (run
-  # bash scripts/smoke-procd.sh AFTER the ON build for the final 15/15).
+  # PR 5/7 · OP_SPAWN announce / handler smoke checks.  PR 7 dropped
+  # the PROCD_TAKEOVER_SPAWN gate · the announce path is now always
+  # active on every build.
   "PROCD·spawn·announce:\\[orch\\] procd announced slot="
   "PROCD·spawn·handler:\\[procd\\] spawn slot="
-  # PR 6 · OP_FORK / OP_EXIT / OP_WAIT shadow-announce checks.  These
-  # fire when procd_fork_test.bin runs under PROCD_TAKEOVER_SPAWN=ON.
-  # The fork-test binary itself emits "[fork-test] child alive" and
-  # "[fork-test] parent reaped child" markers that confirm the fixture
-  # ran end to end even when the gate is OFF.
+  # PR 6 · OP_FORK / OP_EXIT / OP_WAIT shadow-announce checks.  Fire
+  # whenever procd_fork_test.bin runs.  The fork-test binary itself
+  # emits "[fork-test] child alive" and "[fork-test] parent reaped
+  # child" markers that confirm the fixture ran end to end.
   "PROCD·fork·born:\\[procd\\] fork slot="
   "PROCD·fork·announce:\\[orch\\] procd fork announced child"
   "PROCD·exit·event:\\[procd\\] exit slot="
   "PROCD·wait·sigchld:\\[procd\\] EV_SIGCHLD"
+  # PR 7 · OP_EXEC shadow-announce.  Fires when any sotbox completes
+  # an execve() · busybox-shell pipeline child execs, Python bootstrap
+  # exec, etc.  The procd-side handler logs "[procd] exec slot=N
+  # fake_pid=M tier=T" so the announce path is end-to-end visible.
+  "PROCD·exec:\\[procd\\] exec slot="
 )
 
 fail=0

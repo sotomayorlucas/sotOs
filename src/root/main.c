@@ -803,18 +803,18 @@ int main(void)
             printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
         }
 
-        /* PROCD PR 6 · fork/exit/wait4 smoke fixture.  Tiny static
+        /* PROCD PR 6/7 · fork/exit/wait4 smoke fixture.  Tiny static
          * Linux ELF that forks once, the child exits 42, the parent
-         * wait4s and exits 0.  With PROCD_TAKEOVER_SPAWN=ON the
-         * shadow-announce path lights up four log lines that
-         * scripts/smoke-procd.sh greps for:
+         * wait4s and exits 0.  PR 7 dropped the PROCD_TAKEOVER_SPAWN
+         * gate · the shadow-announce path is now unconditional and
+         * always lights up four log lines that scripts/smoke-procd.sh
+         * greps for:
          *   - [orch] procd fork announced
          *   - [procd] fork slot=
          *   - [procd] exit slot=
          *   - [procd] EV_SIGCHLD
-         * With the gate OFF the legacy in-orch fork path still works
-         * and the [fork-test] marker lines confirm the fixture itself
-         * ran end to end. */
+         * The [fork-test] marker lines independently confirm the
+         * fixture itself ran end to end. */
         {
             static orch_spawn_msg_t pft_msg;
             memset(&pft_msg, 0, sizeof(pft_msg));

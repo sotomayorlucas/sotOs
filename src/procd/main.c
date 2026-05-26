@@ -35,6 +35,7 @@ extern procd_reply_t procd_handle_spawn(const procd_request_t *req);
 extern procd_reply_t procd_handle_fork (const procd_request_t *req);
 extern procd_reply_t procd_handle_exit (const procd_request_t *req);
 extern procd_reply_t procd_handle_wait (const procd_request_t *req);
+extern procd_reply_t procd_handle_exec (const procd_request_t *req);
 
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
@@ -114,6 +115,10 @@ int main(int argc, char *argv[]) {
         } else if (op == PROCD_OP_WAIT) {
             req.wait.which   = (int32_t)seL4_GetMR(2);
             req.wait.options = (int32_t)seL4_GetMR(3);
+        } else if (op == PROCD_OP_EXEC) {
+            /* No extra payload · MR(1) (caller_slot) identifies the
+             * sotbox whose image was just replaced.  PR 10+ may add
+             * a new-tier / new-functor flag here. */
         }
 
         procd_reply_t rep = { .result = -38 /* -ENOSYS */,
@@ -154,7 +159,14 @@ int main(int argc, char *argv[]) {
                     seL4_Signal(ev_ntf);
                 }
                 break;
-            /* PR 7+ adds OP_EXEC, OP_CLONE, OP_THREAD_EXIT, ... */
+            case PROCD_OP_EXEC:
+                rep = procd_handle_exec(&req);
+                /* Publishes PROCD_EV_EXEC_OK · wake subscribers. */
+                if (rep.result >= 0 && ev_ntf) {
+                    seL4_Signal(ev_ntf);
+                }
+                break;
+            /* PR 8+ adds OP_CLONE, OP_THREAD_EXIT, OP_SETSID, OP_SET_TIER */
             default:
                 printf("[procd] unknown op=0x%lx caller=%u\n",
                        (unsigned long)op, req.caller_slot);

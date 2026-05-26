@@ -111,18 +111,18 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
      * entry in the zombie table for the normal exit path. */
     sotbox_try_wakeup_waiter(st->fake_pid, st->exit_code);
 
-#ifdef PROCD_TAKEOVER_SPAWN
-    /* PR 6 · shadow-announce the exit to procd so procd's view of the
+    /* PR 6/7 · shadow-announce the exit to procd so procd's view of the
      * proc_t flips to ZOMBIE and a PROC_EXITED + SIGCHLD event lands on
      * the ring for subscribers.  Lucas's authoritative SaveCaller path
      * stays in charge of unblocking blocked wait4 callers · procd's
-     * polling wait does NOT replace it for PR 6 (blocking wait moves
-     * in PR 7+ when procd grows reply-cap saving).
+     * polling wait does NOT replace it (blocking wait moves to procd
+     * once reply-cap saving lands · a future PR).  PR 7 dropped the
+     * PROCD_TAKEOVER_SPAWN gate · the announce is now unconditional.
      *
      * caller_slot is the procd-side slot cached on lucas_state_t at
-     * spawn/fork announce time.  0 means "not announced" (PROCD gate
-     * was OFF or announce failed) · we skip the call to avoid handing
-     * procd the reserved "no parent" slot 0. */
+     * spawn/fork announce time.  0 means "not announced" (announce
+     * failed) · we skip the call to avoid handing procd the reserved
+     * "no parent" slot 0. */
     if (st->procd_slot != 0) {
         extern int orch_procd_exit(uint32_t caller_slot, int32_t exit_status);
         int pd_rc = orch_procd_exit(st->procd_slot, (int32_t)code);
@@ -131,7 +131,6 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
                    pd_rc, st->procd_slot);
         }
     }
-#endif
 
     /* Return value irrelevant · client is gone. */
     return 0;
@@ -531,9 +530,6 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                         uint64_t options, uint64_t rusage,
                         uint64_t _4, uint64_t _5) {
     (void)rusage; (void)_4; (void)_5;
-#ifndef PROCD_TAKEOVER_SPAWN
-    (void)options;
-#endif
 
     /* Quick path: zombie already reaped. */
     int exit_code = 0;
@@ -546,13 +542,14 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
         }
         printf("[lucas] wait4(pid=%d): reaped pid=%d exit_code=%d (immediate)\n",
                (int)(int64_t)pid, reaped, exit_code);
-#ifdef PROCD_TAKEOVER_SPAWN
-        /* PR 6 · shadow-announce the wait to procd so procd flips the
+        /* PR 6/7 · shadow-announce the wait to procd so procd flips the
          * zombie slot to DEAD and publishes PROC_REAPED.  The legacy
          * sotbox_reap above already produced the wait4 return value ·
          * procd's reply is informational (procd may report -ECHILD
          * because the zombie wasn't shadow-announced via OP_EXIT yet,
-         * which is fine for PR 6 · the announce path is best-effort). */
+         * which is fine · the announce path is best-effort).  PR 7
+         * dropped the PROCD_TAKEOVER_SPAWN gate · announce is now
+         * unconditional. */
         if (st->procd_slot != 0) {
             extern int orch_procd_wait(uint32_t caller_slot, int32_t which,
                                         int32_t options_, int32_t *out_pid,
@@ -567,7 +564,6 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                        st->procd_slot, out_pid, out_status);
             }
         }
-#endif
         return (int64_t)reaped;
     }
 

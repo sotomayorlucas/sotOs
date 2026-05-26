@@ -1,5 +1,6 @@
 /* sotOs · orch · procd RPC client (PR 5 · CROSSING-OF-RUBICON,
- *                                   PR 6 · OP_FORK + OP_EXIT + OP_WAIT).
+ *                                   PR 6 · OP_FORK + OP_EXIT + OP_WAIT,
+ *                                   PR 7 · OP_EXEC).
  *
  * PR 5 shipped the OP_SPAWN announce path · orch tells procd about every
  * new sotbox so procd can own the proc_t slot/tier/functor accounting.
@@ -30,6 +31,9 @@
  *     MR(1) = caller_slot
  *     MR(2) = which         (-1 = any child; >0 = specific pid)
  *     MR(3) = options       (WNOHANG=1 stub flag)
+ *   OP_EXEC
+ *     MR(0) = PROCD_OP_EXEC
+ *     MR(1) = caller_slot   (sotbox whose image was just replaced)
  *
  * Reply (all ops · result is op-specific):
  *   MR(0) = result (signed · slot/pid >= 0 or -errno)
@@ -151,4 +155,21 @@ int orch_procd_wait(uint32_t caller_slot, int32_t which, int32_t options,
     if (out_pid)    *out_pid    = result;  /* result encodes the pid */
     if (out_status) *out_status = (int32_t)(uint32_t)seL4_GetMR(2);
     return result;
+}
+
+/* PR 7 · OP_EXEC · announce that caller_slot has replaced its image.
+ * Procd keeps the same slot, flips state to RUNNING, publishes the
+ * PROCD_EV_EXEC_OK marker.  Returns 0 on success or -errno.  The real
+ * seL4 mechanics (vspace + register reset) already ran in orch's
+ * sotbox-side image swap before this call · the announce is purely
+ * informational for procd accounting + ring subscribers. */
+int orch_procd_exec(uint32_t caller_slot)
+{
+    if (g_procd_listen_ep == 0) return -1;
+    seL4_SetMR(0, PROCD_OP_EXEC);
+    seL4_SetMR(1, (seL4_Word)caller_slot);
+    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
+        seL4_MessageInfo_new(0, 0, 0, 2));
+    (void)r;
+    return (int32_t)seL4_GetMR(0);
 }

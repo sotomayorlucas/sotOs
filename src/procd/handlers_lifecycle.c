@@ -1,5 +1,5 @@
 /* sotOs · procd · lifecycle op handlers (OP_SPAWN, OP_FORK, OP_EXIT,
- *                  OP_WAIT · OP_EXEC lands in PR 7).
+ *                  OP_WAIT, OP_EXEC).
  *
  * PR 5 scope reduction (carried forward into PR 6 unchanged):
  *   The plan called for procd to take over the seL4 mechanics of sotbox
@@ -272,4 +272,40 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
     return (procd_reply_t){ .result    = pid,
                              .out_slot  = zombie->slot,
                              .out_extra = (uint64_t)(uint32_t)status };
+}
+
+/* PR 7 · OP_EXEC · shadow-announce that the caller has replaced its image.
+ *
+ * The image swap keeps the same procd slot (POSIX semantics · exec
+ * inherits the same proc identity) but refreshes the state to RUNNING
+ * so any transient NASCENT-from-fork marker is cleared.  PR 7 does NOT
+ * mutate tier / functor / pledge on the announce · the new image
+ * inherits the existing sotbox identity (Tier 1 stays Tier 1, etc.).
+ * Future PR 10+ may add a flag for sentinel-driven functor re-binding.
+ *
+ * The real seL4 mechanics (vspace tear-down + new ELF mapping + reg
+ * reset) stay in orch's sotbox_execve · procd is announce-only here. */
+procd_reply_t procd_handle_exec(const procd_request_t *req) {
+    proc_t *p = procd_table_get(req->caller_slot);
+    if (!p || p->state == PROC_STATE_FREE || p->state == PROC_STATE_DEAD) {
+        printf("[procd] OP_EXEC stale slot=%u (state=%d)\n",
+               req->caller_slot, p ? (int)p->state : -1);
+        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+
+    procd_seqlock_begin(p);
+    p->state = PROC_STATE_RUNNING;
+    procd_seqlock_end(p);
+
+    procd_event_ring_t *ring = procd_shm_ring();
+    if (ring) {
+        procd_event_publish(ring, PROCD_EV_EXEC_OK, p->slot, 0);
+    }
+
+    printf("[procd] exec slot=%u fake_pid=%u tier=%u\n",
+           p->slot, p->fake_pid, (unsigned)p->tier);
+
+    return (procd_reply_t){ .result    = 0,
+                             .out_slot  = p->slot,
+                             .out_extra = p->fake_pid };
 }

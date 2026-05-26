@@ -8,16 +8,14 @@ cmake_minimum_required(VERSION 3.16.0)
 # generator expressions ($<TARGET_FILE:...>), so those targets must be
 # declared first.
 
-# PR 5 · CROSSING-OF-RUBICON gate · when ON, orch announces every new
-# sotbox to procd via OP_SPAWN so procd owns the proc_t table.  Default
-# OFF · the PR 5 build path lands the wiring without changing behavior;
-# the gate flips on as the final step once the OFF path is verified.
-# Defined BEFORE add_subdirectory(orch) so the propagated compile
-# definition reaches orch's main.c (where the announce is gated).
-option(PROCD_TAKEOVER_SPAWN "Route sotbox spawn through procd OP_SPAWN" OFF)
-if(PROCD_TAKEOVER_SPAWN)
-    add_compile_definitions(PROCD_TAKEOVER_SPAWN=1)
-endif()
+# PR 7 · the PROCD_TAKEOVER_SPAWN gate has been removed.  The
+# announce path (orch → procd OP_SPAWN/OP_FORK/OP_EXIT/OP_WAIT/OP_EXEC)
+# is unconditional from this point forward.  The legacy "procd-off"
+# fallback branches in orch + lucas have been deleted with the gate.
+# Cross-process untyped delegation (procd owning TCB/CSpace/VSpace
+# creation) remains a future PR · for now procd still owns only
+# the proc_t accounting · see src/procd/handlers_lifecycle.c for the
+# scope-reduction rationale carried forward from PR 5/6.
 
 add_subdirectory(sotos)
 add_subdirectory(sotguard)

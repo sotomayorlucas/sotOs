@@ -116,13 +116,15 @@ typedef struct lucas_state {
      * Stored so the fault loop can recover state from the badge. */
     int         slot_index;
 
-    /* procd PR 6 · procd-side slot index assigned by OP_SPAWN / OP_FORK.
+    /* procd PR 6/7 · procd-side slot index assigned by OP_SPAWN / OP_FORK.
      * Distinct from slot_index because procd allocates monotonically
      * (zombies/dead slots never reuse) while orch's sotbox table
      * recycles slot 0 across processes via sotbox_reset_primary.  0
-     * means "no procd slot bound yet" (e.g. spawn announce failed or
-     * PROCD_TAKEOVER_SPAWN was OFF · safe sentinel because procd's
-     * slot 0 is the "no parent" reservation). */
+     * means "no procd slot bound yet" (e.g. spawn announce failed at
+     * runtime · safe sentinel because procd's slot 0 is the "no parent"
+     * reservation).  PR 7 removed the PROCD_TAKEOVER_SPAWN cmake gate ·
+     * announce is now unconditional, so the 0-sentinel path is only
+     * taken on a true runtime failure. */
     uint32_t    procd_slot;
 
     /* L3a-T12: set by sotbox_fork() BEFORE the nested child fault loop

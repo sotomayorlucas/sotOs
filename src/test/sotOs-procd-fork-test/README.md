@@ -1,13 +1,15 @@
-# sotOs-procd-fork-test · PR 6 fork/exit/wait4 smoke fixture
+# sotOs-procd-fork-test · PR 6/7 fork/exit/wait4 smoke fixture
 
 Tiny static x86_64 Linux binary that exercises the PR 6 OP_FORK + OP_EXIT
-+ OP_WAIT shadow-announce path against the procd process server.
++ OP_WAIT shadow-announce path against the procd process server.  PR 7
+dropped the PROCD_TAKEOVER_SPAWN gate · the announce path is now
+unconditional, so this fixture's evidence lines always appear.
 
 The parent forks once, the child writes `[fork-test] child alive\n` and
 exits with status 42, the parent waits with `wait4(-1, NULL, 0, NULL)`,
 then writes `[fork-test] parent reaped child\n` and exits 0.
 
-## Smoke evidence (PROCD_TAKEOVER_SPAWN=ON)
+## Smoke evidence
 
 ```
 [orch] sotShell SPAWN 'procd_fork_test.bin' · 4568 bytes
@@ -20,9 +22,10 @@ then writes `[fork-test] parent reaped child\n` and exits 0.
 [procd] exit slot=1 code=0 ppid=0
 ```
 
-scripts/smoke-procd.sh greps for the four new procd evidence lines plus
-the existing PR 5 spawn announce/handler lines for a 15/15 total when
-the gate is ON.
+scripts/smoke-procd.sh greps for the four PR 6 procd evidence lines
+plus the PR 5 spawn announce/handler lines, the PR 7 exec announce line,
+and the PR 4 ring marker/e2e lines for a 16/16 total · with PR 7 the
+gate is gone, so the announce path is always active.
 
 ## Rebuild
 
