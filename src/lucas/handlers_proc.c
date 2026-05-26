@@ -584,6 +584,20 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
         return -(int64_t)10;  /* -ECHILD */
     }
 
+    /* PR 11 · WNOHANG (options & 1) · return 0 immediately instead of
+     * parking the caller.  Necessary for phantom-fork demos where the
+     * "child" never produces a real exit (no TCB · ghost slot in procd
+     * only).  Linux semantics: wait4 returns 0 when WNOHANG is set and
+     * no zombie is reapable.  Pre-PR-11 lucas ignored options entirely;
+     * the only known caller relying on WNOHANG before this PR was the
+     * agent_deception Stage 6 fork, which only exists in PR 11+. */
+#define LX_WNOHANG 0x00000001ull
+    if (options & LX_WNOHANG) {
+        printf("[lucas] wait4(pid=%d) WNOHANG · no zombie ready · returning 0\n",
+               (int)(int64_t)pid);
+        return 0;
+    }
+
     /* Slow path: no zombie but children still alive · SaveCaller + park. */
     seL4_CPtr cslot;
     int err = vka_cspace_alloc(st->vka, &cslot);

@@ -104,6 +104,22 @@ declare -a CHECKS=(
   "PROCD·set_tier:\\[procd\\] EV_TIER_CHANGED"
   "PROCD·functor_rebound:\\[procd\\] EV_FUNCTOR_REBOUND"
   "PROCD·sentinel_ep_mint:\\[root\\] procd EP minted into sentinel"
+  # PR 11 · phantom fork policy gate.  Fires when a Tier-2 sotbox calls
+  # fork() · the parent's tier is read from procd's proc_t (or from the
+  # legacy lucas_state.tier field while cross-vspace SHM is deferred to
+  # PR 14).  Procd allocates a ghost slot whose seL4 caps stay 0, so the
+  # malware sees a valid fake_pid but no new sotbox shows up in sotinfo.
+  #
+  # These two patterns only fire during the operator-driven
+  # `inject-script /agent_deception.py` Stage 6 demo.  The 60-second
+  # smoke boot may not reach Stage 6 because the Python bootstrap is
+  # slow and the demo only runs when the operator types the inject
+  # command at the sotShell prompt; the operator-driven verification in
+  # `just run` (see PR 11 plan step 11.5) is the source of truth for
+  # this gate.  We list the patterns here so a CI run that DOES manage
+  # to drive the inject (e.g. via expect) gets credit for the evidence.
+  "PROCD·phantom·fork:\\[procd\\] EV_PHANTOM_FORK slot="
+  "PROCD·phantom·orch:\\[orch\\] phantom fork"
 )
 
 fail=0

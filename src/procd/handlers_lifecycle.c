@@ -126,20 +126,25 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
 }
 
 /* PR 6 · OP_FORK · shadow-announce mode.
+ * PR 11 · phantom fork policy gate · branch on parent->tier.
  *
- * Procd allocates a fresh slot for the child and inherits all the
- * "Linux process composition" fields from the parent · ppid points to
- * the parent's fake_pid, pgid/sid stay in the parent's group/session,
- * tier + functor binding + pledge propagate exactly.  The seL4 caps
- * stay zero · orch/fork.c continues to do the eager-vspace-copy + TCB
- * setup outside procd for PR 6.  PR 7+ will flip that ownership too. */
-procd_reply_t procd_handle_fork(const procd_request_t *req) {
-    proc_t *parent = procd_table_get(req->caller_slot);
-    if (!parent) {
-        printf("[procd] fork · invalid parent slot=%u\n", req->caller_slot);
-        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
-    }
+ * Tier 0 / Tier 1 · do_fork_real: same as PR 6.  Procd allocates a
+ *   fresh slot, inherits the "Linux process composition" fields from
+ *   the parent, publishes PROCD_EV_PROC_BORN.  The seL4 caps stay zero
+ *   · orch/fork.c continues to do the eager-vspace-copy + TCB setup.
+ *
+ * Tier 2 · do_fork_phantom: procd allocates a slot in NASCENT state but
+ *   marks it with functor_proc = FPROC_PHANTOM_FORK.  No real TCB will
+ *   ever back this slot · the operator sees PROCD_EV_PHANTOM_FORK and
+ *   the malware sees a valid fake_pid it can "communicate" with through
+ *   the F_proc functor (subsequent syscalls on phantom slots return
+ *   shaped lies · spec follow-up).  Closes the deception narrative on
+ *   the process dimension (sotFS GHOST + sotNet PHANTOM + PROC PHANTOM_FORK).
+ *
+ * Tier 3 · denied · PROCD_EV_DENIED_TIER3 published, -EPERM returned.
+ *   Tier-3 sotboxes are fully revoked and may not spawn descendants. */
 
+static procd_reply_t do_fork_real(proc_t *parent, const procd_request_t *req) {
     uint32_t slot = 0;
     if (procd_slot_alloc(&slot) != 0) {
         procd_event_ring_t *r = procd_shm_ring();
@@ -183,6 +188,93 @@ procd_reply_t procd_handle_fork(const procd_request_t *req) {
     return (procd_reply_t){ .result    = (int32_t)slot,
                              .out_slot  = slot,
                              .out_extra = child->fake_pid };
+}
+
+/* PR 11 · do_fork_phantom · allocate a ghost slot that the malware can
+ * see (positive fake_pid return) but which has no real TCB / seL4 caps
+ * behind it.  Subsequent syscalls on the phantom child route through
+ * F_proc · FPROC_PHANTOM_FORK and return shaped lies.  The operator
+ * sees EV_PHANTOM_FORK and no new sotbox shows up in `sotinfo`. */
+static procd_reply_t do_fork_phantom(proc_t *parent,
+                                       const procd_request_t *req) {
+    uint32_t slot = 0;
+    if (procd_slot_alloc(&slot) != 0) {
+        procd_event_ring_t *r = procd_shm_ring();
+        if (r) procd_event_publish(r, PROCD_EV_TABLE_FULL,
+                                    req->caller_slot, 0);
+        printf("[procd] phantom fork FAILED · table full (parent=%u)\n",
+               req->caller_slot);
+        return (procd_reply_t){ .result = -11 /* -EAGAIN */ };
+    }
+
+    proc_t *child = procd_table_get(slot);
+    if (!child) {
+        return (procd_reply_t){ .result = -11 };
+    }
+
+    procd_seqlock_begin(child);
+    child->ppid          = parent->fake_pid;
+    child->pgid          = parent->pgid;
+    child->sid           = parent->sid;
+    /* NASCENT · never transitions to RUNNING because no real TCB will
+     * ever back this slot.  The F_proc functor is responsible for
+     * synthesising the lie when the malware tries to communicate. */
+    child->state         = PROC_STATE_NASCENT;
+    child->tier          = PROC_TIER_2;
+    child->functor_fs    = FFS_SHADOW;
+    child->functor_net   = FNET_PHANTOM;
+    child->functor_proc  = FPROC_PHANTOM_FORK;
+    child->pledge_mask   = parent->pledge_mask;
+    child->exit_code     = 0;
+    /* seL4 caps stay 0 · this is a ghost in the table only.  No TCB,
+     * no CSpace, no VSpace will ever be allocated for this slot. */
+    procd_seqlock_end(child);
+
+    procd_event_ring_t *ring = procd_shm_ring();
+    if (ring) {
+        procd_event_publish(ring, PROCD_EV_PHANTOM_FORK,
+                             slot, parent->fake_pid);
+    }
+
+    printf("[procd] EV_PHANTOM_FORK slot=%u parent=%u (malware-visible fake_pid=%u)\n",
+           slot, parent->fake_pid, child->fake_pid);
+
+    /* Malware sees a positive return value (the fake_pid) and can attempt
+     * to "communicate" with the child · subsequent syscalls on phantom
+     * slots return shaped lies (F_proc functor · spec follow-up). */
+    return (procd_reply_t){ .result    = (int32_t)child->fake_pid,
+                             .out_slot  = slot,
+                             .out_extra = child->fake_pid };
+}
+
+procd_reply_t procd_handle_fork(const procd_request_t *req) {
+    proc_t *parent = procd_table_get(req->caller_slot);
+    if (!parent) {
+        printf("[procd] fork · invalid parent slot=%u\n", req->caller_slot);
+        return (procd_reply_t){ .result = -3 /* -ESRCH */ };
+    }
+
+    /* PR 11 · dispatch on parent->tier.  Tier 0/1 keep the PR 6
+     * shadow-announce path; Tier 2 generates a phantom slot; Tier 3 is
+     * denied because the parent's caps are fully revoked. */
+    switch (parent->tier) {
+        case PROC_TIER_0:
+        case PROC_TIER_1:
+            return do_fork_real(parent, req);
+        case PROC_TIER_2:
+            return do_fork_phantom(parent, req);
+        case PROC_TIER_3: {
+            procd_event_ring_t *ring = procd_shm_ring();
+            if (ring) {
+                procd_event_publish(ring, PROCD_EV_DENIED_TIER3,
+                                     req->caller_slot, PROCD_OP_FORK);
+            }
+            printf("[procd] OP_FORK DENIED (tier=3) caller_slot=%u\n",
+                   req->caller_slot);
+            return (procd_reply_t){ .result = -1 /* -EPERM */ };
+        }
+    }
+    return (procd_reply_t){ .result = -22 /* -EINVAL */ };
 }
 
 /* PR 6 · OP_EXIT · the calling sotbox has terminated with exit_status.

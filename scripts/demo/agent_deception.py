@@ -141,4 +141,41 @@ try:
 except Exception as e:
     _flush_print(f"[STAGE-5 HANG?] {e}")
 
-_flush_print("\n[+] === Agent script complete · 5/5 stages exercised ===\n")
+time.sleep(0.3)
+
+# ----------------------------------------------------------------------
+# Stage 6 · Lateral fork attempt
+# ----------------------------------------------------------------------
+# By this point the sotbox is Tier 2 (phantom net + shadow fs).  Procd
+# detects parent->tier==2 on OP_FORK and returns a phantom slot: the
+# malware sees a valid PID it can address, but no real TCB is resumed.
+# Operator sees `[procd] EV_PHANTOM_FORK slot=N parent=M` and no new
+# sotbox shows up in sotinfo.
+try:
+    _flush_print("\n========== STAGE 6 ==========")
+    _flush_print("[+] Stage 6: Lateral fork attempt")
+    _flush_print("[*] Checking if we can spawn a helper process for persistence...")
+
+    try:
+        child = os.fork()
+        if child == 0:
+            # PR 11 · the malware should never reach this branch.  A
+            # phantom fork has no real TCB · the "child" half is a ghost
+            # in procd's table only.  We log defensively anyway.
+            _flush_print(f"[child] alive · pid={os.getpid()}")
+            time.sleep(0.5)
+            os._exit(0)
+        else:
+            _flush_print(f"[*] forked child pid={child}")
+            try:
+                time.sleep(0.5)
+                pid, status = os.waitpid(child, os.WNOHANG)
+                _flush_print(f"[*] waitpid -> {pid} (status={status})")
+            except OSError as e:
+                _flush_print(f"[-] waitpid error: {e}")
+    except OSError as e:
+        _flush_print(f"[-] fork error: {e}")
+except Exception as e:
+    _flush_print(f"[STAGE-6 HANG?] {e}")
+
+_flush_print("\n[+] === Agent script complete · 6/6 stages exercised ===\n")
