@@ -46,7 +46,11 @@ _start:
     mov $parent_msg_len, %rdx
     syscall
 
-    /* exit_group(0) · sys 231 · success */
+    /* exit_group(0) · sys 231 · success
+     * Note: fixture always exits parent with 0 · status check is via
+     * the [fork-test] parent reaped log line, not the parent's exit
+     * code. The child's status (42) is captured in wait4's status arg
+     * (passed as NULL above · we don't propagate it to parent rdi). */
     mov $231, %rax
     xor %rdi, %rdi
     syscall

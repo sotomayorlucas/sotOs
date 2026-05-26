@@ -197,6 +197,11 @@ int64_t sotbox_fork(lucas_state_t *parent) {
 
     /* --- Step 2: shallow-copy parent state, reset owned caps --- */
     *child = *parent;
+    /* Reset the procd binding · child must get its own slot via the
+     * announce below. If announce fails, procd_slot stays 0 and lucas
+     * skips the exit/wait announces, preserving the invariant
+     * "procd_slot==0 means no procd binding". */
+    child->procd_slot = 0;
     /* Borrowed env (simple, vka, parent_vspace) intentionally kept. */
     child->client_tcb               = 0;
     child->client_vspace            = 0;
