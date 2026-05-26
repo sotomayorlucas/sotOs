@@ -51,6 +51,7 @@ struct lx_utsname {
 #define LX_TIOCSPGRP     0x5410
 #define LX_TIOCGPGRP     0x540F
 #define LX_FIONREAD      0x541B
+#define LX_FIONBIO       0x5421
 
 struct lx_termios {
     uint32_t c_iflag, c_oflag, c_cflag, c_lflag;

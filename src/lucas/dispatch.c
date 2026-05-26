@@ -137,6 +137,9 @@ int64_t lucas_sys_fchown             (lucas_state_t *, uint64_t, uint64_t, uint6
 int64_t lucas_sys_utimensat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_mknod              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_mknodat            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* N-MISC-SYS · misc syscalls Python may invoke during /agent_deception.py. */
+int64_t lucas_sys_sendfile           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_epoll_pwait        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -365,6 +368,9 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_utimensat:            return lucas_sys_utimensat;
         case LX_SYS_mknod:                return lucas_sys_mknod;
         case LX_SYS_mknodat:              return lucas_sys_mknodat;
+        /* N-MISC-SYS · syscalls Python may invoke during the demo. */
+        case LX_SYS_sendfile:             return lucas_sys_sendfile;
+        case LX_SYS_epoll_pwait:          return lucas_sys_epoll_pwait;
         default:                  return sys_enosys;
     }
 }

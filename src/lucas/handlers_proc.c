@@ -295,6 +295,28 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                 return -(int64_t)LX_EFAULT;
             return 0;
         }
+        case LX_FIONBIO: {
+            /* N-MISC-SYS · FIONBIO(*int) toggles non-blocking mode on the
+             * fd.  Mirror the per-fd flag that fcntl(F_SETFL, O_NONBLOCK)
+             * already manipulates so that Python's socket / selectors
+             * paths see consistent state regardless of which ABI surface
+             * they use.  Linux value: O_NONBLOCK == 04000 (octal). */
+            #define LX_O_NONBLOCK_LOCAL 04000
+            if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+            lucas_fd_t *e = &st->fds[fd];
+            if (e->kind == LUCAS_FD_INVALID && !e->is_std)
+                return -(int64_t)LX_EBADF;
+            if (arg == 0) return -(int64_t)LX_EFAULT;
+            uint32_t on = 0;
+            if (lucas_copy_from_client(st, (uintptr_t)arg,
+                                         &on, sizeof(on)) != 0)
+                return -(int64_t)LX_EFAULT;
+            if (on)
+                e->flags |= LX_O_NONBLOCK_LOCAL;
+            else
+                e->flags &= ~LX_O_NONBLOCK_LOCAL;
+            return 0;
+        }
         default:
             return -(int64_t)25;  /* -ENOTTY */
     }
