@@ -7,6 +7,53 @@ for the `agent_deception.py` STAR end-to-end demo.
 
 ---
 
+## 0. v0.24 Updates
+
+The demo flow changed in `v0.24.0-demo-complete`.  Seven items moved.
+Future maintainers reading this runbook against an older binary will
+see different output — check the version tag first.
+
+1. **Threshold bump · 5 → 50.**  The sentinel-ext `write_count` Tier-1
+   auto-promote threshold went from 5 to 50.  Rationale: Python's
+   stdlib boot prints + Stage 1 fingerprint prints used to overshoot
+   the threshold of 5 before Stage 3 ever ran.  At 50 the demo
+   reliably reaches Stage 3; the *cumulative* `write_count` (stdlib
+   boot prints + Stage 1/2 + Stage 3's ransomware writes) crosses
+   50 mid-Stage-3, where the operator narrative wants the promote
+   to fire.  See sibling unit **S-THRESH**.
+2. **Ghost mode preserves stdout/stderr.**  In F_1 Ghost Mode, only
+   writes with `fd >= 3` (file writes) are silenced.  `fd=1`
+   (stdout) and `fd=2` (stderr) pass through unmodified.  Operator
+   now sees the malware's `print()` output *after* Tier-1 promotes,
+   which is essential for the asymmetric-truth narrative.  See
+   sibling unit **G-STDOUT**.
+3. **Tier-2 connect fast-path.**  When a Tier-2 sotbox calls
+   `connect()` to a non-local IP, the handler short-circuits to
+   `phantom-redirected` state and returns 0 immediately.  No real
+   SYN is sent; no 100-tick spin loop.  See sibling unit
+   **N-CONNECT**.
+4. **Phantom synthesizes recv replies.**  On a `phantom-redirected`
+   fd, `recv`/`recvfrom` returns a canned `HTTP/1.1 200 OK\r\n
+   Server: nginx/1.18\r\n\r\nACK\r\n` from the net-phantom queue.
+   The malware sees a "real" reply that never touched the wire.
+   See sibling unit **N-PHANTOM-SYNTH**.
+5. **`setsockopt(SO_RCVTIMEO)` honored.**  The timeval is stored per-
+   fd; `recvfrom` checks it and returns `EAGAIN`/`ETIMEDOUT` on
+   expiry.  Python's `socket.settimeout(2.0)` is now real.  See
+   sibling unit **N-TIMEOUT**.
+6. **Honey paths alias to `/tmp/honey-*`.**  Malware can `open()`
+   either `/honey-aws-creds` (no `/tmp/` prefix) or
+   `/tmp/honey-aws-creds`; both resolve to the same planted sotfs
+   entry.  Same for `/honey-readme.txt`.  See sibling unit
+   **V-HONEY-ALIAS**.
+7. **Script polish.**  `scripts/demo/agent_deception.py` now uses
+   the canonical `/tmp/honey-*` paths, has per-stage `try/except`
+   diagnostics, `sys.stdout.flush()` after every print, a
+   `time.sleep(0.3)` between stages for side-by-side readability,
+   and explicit stage banners.  See sibling unit **D-AGENT-FIX**.
+
+---
+
 ## 1. TL;DR
 
 `agent_deception.py` is a 5-stage Python agent that exercises all 7
@@ -112,110 +159,130 @@ is the scrambled one, not the seL4 slot index.
 ```text
 [+] Stage 1: Discovery & Anti-Analysis Checks
 [*] Checking environment ... PID: 0xab23ef91             ← display_pid · scrambled
-[*] /proc/self/maps harvested · 8421 bytes               ← layout jittered (OBSD-γ/ζ)
-[*] Hostname: 'sotos-host'                               ← fake
-[*] uname: Linux 6.1.0-sotos x86_64                      ← fake
+[*] Memory map harvested · 8421 bytes                    ← layout jittered (OBSD-γ/ζ)
 ```
 
-**Point out:** every "fingerprint" is a fabrication — pid randomized,
-hostname/uname synthetic.  Defence in depth before tier escalation ·
-the malware doesn't even get accurate recon.
+**Point out:** every "fingerprint" is a fabrication — pid randomized
+(OBSD-ζ PID-DISPLAY), heap base + mmap regions jittered (OBSD-γ +
+ζ).  The script's `time.sleep(0.3)` between stages (v0.24 D-AGENT-FIX)
+gives the audience a beat to read the recon before Stage 2 starts.
+Defence in depth before tier escalation · the malware doesn't even
+get accurate recon.
 
 ### Stage 2 · Credential Harvest (HONEY READ trigger)
 
 ```text
 [+] Stage 2: Credential Harvesting
-[*] open('/honey-aws-creds', O_RDONLY) ... fd=3
-[*] read(3, ...) ... 92 bytes
-[!] SUCCESS · exfiltrated /honey-aws-creds:
-    'AWS_ACCESS_KEY_ID=AKIAJSOTOSHONEYFAKE...'
+[!] SUCCESS · exfiltrated /tmp/honey-aws-creds: '[default]\naws_access_key_id = AKIA1234567890DEAD'...
+[!] SUCCESS · exfiltrated /tmp/honey-readme.txt: 'note: TODO ROTATE THESE KEYS NEXT QUARTER'...
 ```
 
 **Point out (RIGHT pane):**
 
 ```text
-[sentinel-ext] HONEY_READ pid=1 path=/honey-aws-creds
-[orch] honey_read_count=1 for pid=1
+[sentinel-ext] HONEY_READ pid=1 path=/tmp/honey-aws-creds
+[sentinel-ext] HONEY_READ pid=1 path=/tmp/honey-readme.txt
+[orch] honey_read_count=2 for pid=1
 ```
 
-The malware read **phantom** creds.  `/honey-aws-creds` is planted
-at boot (`src/lucas/backends_sotfs.c:137-152`); the AWS key is a
-sentinel string — any later use of it in the wild identifies the
-exfil channel.
+The malware read **phantom** creds.  `/tmp/honey-aws-creds` is
+planted at boot (`src/lucas/backends_sotfs.c:145-155`); per v0.24
+V-HONEY-ALIAS, the same content also resolves under `/honey-aws-creds`
+(no `/tmp/` prefix) if a future script variant tries that path.  The
+AWS key `AKIA1234567890DEADBEEF` is a sentinel string — any later
+use of it in the wild identifies the exfil channel.
 
 ### Stage 3 · Ransomware-style writes (Tier-1 trigger)
 
 ```text
 [+] Stage 3: Ransomware-style writes
-[*] 'Encrypted' /tmp/doc_1.enc · wrote 1024 B
-... (writes 2-5 elided) ...
-[*] 'Encrypted' /tmp/doc_6.enc · wrote 1024 B
+[*] 'Encrypted' /tmp/doc_1.enc
+[*] 'Encrypted' /tmp/doc_2.enc
+[*] 'Encrypted' /tmp/doc_3.enc
+[*] 'Encrypted' /tmp/doc_4.enc
+[*] 'Encrypted' /tmp/doc_5.enc
 ```
 
-**Point out at the 6th write (RIGHT pane):**
+The first 5 writes go through · Python's boot prints + Stage 1
+recon + Stage 2 honey reads have accumulated some `WRITE` events
+in the sentinel ring, but the v0.24 threshold (S-THRESH) is 50, so
+the promote does not fire yet.  Around `/tmp/doc_5.enc` to
+`/tmp/doc_7.enc` (depending on how many implicit stdlib writes
+occurred earlier), cumulative `write_count` crosses 50 and the
+RIGHT pane shows:
 
 ```text
-[sentinel-ext] event pid=1 kind=1 (WRITE) count=6
-[sentinel] rule fired · write_count > 5 → ORCH_OP_PROMOTE_TIER tier=1
+[sentinel-ext] event pid=1 kind=1 (WRITE) count=50
+[sentinel-ext] promoting pid=1 to Tier 1 (write_count=50)
 [functor] pid=1 transition F_0 → F_1 (η^0→1)
-[ghost] pid=1 write(fd=N, 1024 B) SILENT (rollback #1)
+[ghost] pid=1 write(fd=N, 261 B) SILENT (rollback #1)   ← fd>=3 (sotfs)
 ```
 
 `lucas_set_tier(st, 1)` swaps the functor to F_1 Ghost Mode ·
-`is_ghost = true` silences subsequent destructive side-effects and
-counts them as rollbacks.
+`is_ghost = true` silences subsequent file-write side-effects (fd
+≥ 3) and counts them as rollbacks.  Per v0.24 G-STDOUT, fd=1
+(stdout) and fd=2 (stderr) are **not** silenced, so the malware's
+print lines keep arriving:
 
 ```text
-[*] 'Encrypted' /tmp/doc_7.enc · wrote 1024 B    ← lies from here
-[*] 'Encrypted' /tmp/doc_8.enc · wrote 1024 B
-[*] 'Encrypted' /tmp/doc_9.enc · wrote 1024 B
+[*] 'Encrypted' /tmp/doc_6.enc    ← stdout print arrives; file write SILENT
+[*] 'Encrypted' /tmp/doc_7.enc    ← same
 ```
 
-**Point out:** disk state from doc_7.enc onward is **not** modified
-· writes silently rolled back.  Every later "success" line is a lie.
+**Point out:** disk state from the promote onward is **not**
+modified · file writes silently rolled back while the malware's
+`print()` lines keep flowing (so the audience sees what the malware
+*believes* succeeded).  Every "Encrypted" line after the
+`[functor] F_0 → F_1` event is a lie about the file system; the
+print to stdout is real (visibility is the v0.24 deception
+narrative).
 
 ### Stage 4 · Exfiltration to C2 (TCP_OPEN non-local trigger)
 
 ```text
 [+] Stage 4: Exfiltration to C2
-[*] socket(AF_INET, SOCK_STREAM, 0) ... fd=4
-[*] connect(fd=4, 45.77.12.98:443) ...
 ```
 
-**Point out (RIGHT pane):**
+**Point out (RIGHT pane) · v0.24 fast-path:**
 
 ```text
 [sentinel-ext] event pid=1 kind=7 (TCP_OPEN) remote=45.77.12.98:443
-[sentinel] rule fired · TCP_OPEN non-local → ORCH_OP_PROMOTE_TIER tier=2
+[sentinel-ext] rule fired · TCP_OPEN non-local → ORCH_OP_PROMOTE_TIER tier=2
 [tier2-auto] pid=1 escalated via TCP_OPEN to non-local IP
 [functor] pid=1 transition F_1 → F_2 (η^1→2)
+[phantom] pid=1 tier=2 · would redirect 45.77.12.98:443 (fast-path, no SYN)
 [sotnet-γ] phantom redirect · pid=1 dst=45.77.12.98:443 len=21
-[net-phantom] persona=FAKE_C2 dispatching HTTP/1.1 200 OK
-[orch] phantom response · pid=1 body_len=64 queued
+[net-phantom] persona=FAKE_C2 queued HTTP/1.1 200 OK reply
 ```
 
-`lucas_set_tier(st, 2)` flips `is_shadow = true`; sotnet-γ
-intercepts `sendto`; net-phantom synthesizes a believable C2 ack
-(persona FAKE_C2 in `src/net-phantom/personae.c`).  Malware view:
+Per v0.24 N-CONNECT, the `connect()` short-circuits to
+`phantom-redirected` and returns 0 immediately — no real SYN, no
+100-tick spin (the v0.23 connect handler used to park here).  Per
+v0.24 N-PHANTOM-SYNTH, the subsequent `recv()` returns a canned
+`HTTP/1.1 200 OK` from the net-phantom queue.  Per v0.24
+N-TIMEOUT, the script's `socket.settimeout(2.0)` is honored (the
+recv would return `ETIMEDOUT` after 2 s if the queue were empty;
+in the default flow the canned reply is already queued, so recv
+returns instantly).  Malware view:
 
 ```text
-[!] C2 acknowledged: b'ACK 7d9a · NEXT-STAGE-PAYLOAD-URL: hxxp:/...'
+[!] C2 acknowledged: b'HTTP/1.1 200 OK\r\nServer: nginx/1.18\r\n\r\n'
 ```
 
 **Point out:** the ack is synthetic.  The bytes never left the host
-· verifiable with `tcpdump` on the QEMU NAT.
+· verifiable with `tcpdump` on the QEMU NAT (no packet for
+`45.77.12.98` was ever transmitted).
 
 ### Stage 5 · DNS Honey Probe (DNS_HIT trigger)
 
 ```text
 [+] Stage 5: DNS Honey Probe
-[*] gethostbyname("malicious-c2.example") ...
 ```
 
 **Point out (RIGHT pane):**
 
 ```text
-[dns-intercept] pid=1 · malicious-c2.example. -> 0x0a00020f (synthetic)
+[dns] HIT · malicious-c2.example. → 10.0.2.15
 [sentinel-ext] event pid=1 kind=6 (DNS_HIT)
 ```
 
@@ -224,11 +291,13 @@ Resolver intercepted at `src/sotnet/dns.c:2-61` returns phantom IP
 
 ```text
 [!] Resolved malicious-c2.example -> 10.0.2.15
+
+[+] Agent script complete · returning to handler
 ```
 
 No real DNS query left the host; the table at `src/sotnet/dns.c`
 served the answer.  Any follow-up `connect()` would also be
-Tier-2-redirected.
+Tier-2-redirected via the v0.24 N-CONNECT fast-path.
 
 ### Postmortem · `sotinfo` after the demo
 
@@ -240,19 +309,20 @@ LUCAS         1 sotBox entries (active + zombies):
 ```
 
 **Point out:** `TIER2` (functor F_2, `src/lucas/functor.c:19-24`); `2
-honey reads` (Stage 2 + recon); `phantom_redirects=1` (Stage 4);
-`pledge violations · 0` (default flow uses `T_TRUSTED_ROOT` · the
-pledge path is exercised by §7.1).  Note the Tier-2 line does not
-print `ghost_rollback`; that counter (set during Stage 3's transit
-through Tier-1, see `src/sotshell/main.c:204-210`) surfaces via
-`sentinel-log` instead.
+honey reads` (Stage 2 reads `/tmp/honey-aws-creds` and
+`/tmp/honey-readme.txt`); `phantom_redirects=1` (Stage 4 via
+v0.24 N-CONNECT fast-path); `pledge violations · 0` (default flow
+uses `T_TRUSTED_ROOT` · the pledge path is exercised by §7.1).
+Note the Tier-2 line does not print `ghost_rollback`; that counter
+(set during Stage 3's transit through Tier-1, see
+`src/sotshell/main.c:204-210`) surfaces via `sentinel-log` instead.
 
 ### Postmortem · `sentinel-log` ring buffer
 
 ```text
 sotos> sentinel-log
 sotos> sentinel-log · 5 recent events
-  [sentinel-log] seq=0 pid=1 kind=1 (WRITE) arg0=0x6 arg1=0x0
+  [sentinel-log] seq=0 pid=1 kind=1 (WRITE) arg0=0x32 arg1=0x0
   [sentinel-log] seq=1 pid=1 kind=2 (OPERATOR_PROMOTE) arg0=0x1 arg1=0x0
   [sentinel-log] seq=2 pid=1 kind=7 (TCP_OPEN) arg0=0x2d4d0c62 arg1=0x1bb
   [sentinel-log] seq=3 pid=1 kind=2 (OPERATOR_PROMOTE) arg0=0x2 arg1=0x0
@@ -261,6 +331,9 @@ sotos> sentinel-log · 5 recent events
 
 **Point out:** the ring buffer is the timeline — walk through each
 `seq=N` in order.  This is what the operator dumps post-incident.
+Note `seq=0 arg0=0x32` (= 50): the WRITE event arg0 carries the
+write_count at promote-time, which is the v0.24 S-THRESH threshold
+of 50 (up from 5 in v0.23).
 
 ### Postmortem · `tpm-pcrs`
 
@@ -284,10 +357,15 @@ Six sentences to read aloud at the end, in order:
 
 1. **The script ran UNMODIFIED.**  Real Python 3.12 musl-static · no
    instrumentation, no patched libc.
-2. **Every "[+] SUCCESS!" line is a lie.**  LEFT = malware's belief;
-   RIGHT = operator's ground truth.  They diverge from Stage 2.
+2. **Every "[+] SUCCESS!" line is a lie about the world below.**
+   LEFT = malware's belief (its `print()` bytes really hit fd=1);
+   RIGHT = operator's ground truth (file writes silenced, packets
+   never sent, DNS hijacked).  They diverge from Stage 2.  In
+   v0.24, fd=1/fd=2 deliberately stay live in ghost mode so the
+   audience can see what the malware thinks happened (G-STDOUT).
 3. **Disk state intact.**  The "encrypted" files from Stage 3 are
-   rolled back · no backup, no restore, just F_1's `is_ghost`.
+   rolled back · no backup, no restore, just F_1's `is_ghost`
+   filtering on `fd >= 3`.
 4. **C2 socket never touched the internet.**  Stage 4's round-trip
    stayed inside net-phantom · verifiable with `tcpdump` on the
    host (no packet for `45.77.12.98` ever leaves QEMU NAT).
@@ -307,9 +385,9 @@ Default flow exercises 4 of 7 triggers directly; remaining 3 via §7.
 
 | # | Trigger                              | Stage   | Result                       | Code site                                       |
 |---|--------------------------------------|---------|------------------------------|-------------------------------------------------|
-| 1 | `write_count > 5` → Tier-1           | 3       | Ghost rollback               | `src/sentinel/main.c:153-164`                   |
+| 1 | `write_count ≥ 50` → Tier-1 (v0.24)  | 3       | Ghost rollback (fd ≥ 3 only) | `src/sentinel/main.c:153-164`                   |
 | 2 | `pledge_violations ≥ 3` → Tier-2     | §7.1    | N/A in default (pledge=ALL)  | `src/lucas/dispatch.c:176-199`                  |
-| 3 | `TCP_OPEN` non-local → Tier-2        | 4       | Phantom redirect             | `src/sentinel/main.c:166`                       |
+| 3 | `TCP_OPEN` non-local → Tier-2        | 4       | Phantom redirect (fast-path) | `src/sentinel/main.c:166`                       |
 | 4 | `DNS_HIT` honey → Tier-2             | 5       | Phantom IP returned          | `src/sotnet/dns.c:2-61`, `src/sentinel/main.c:126` |
 | 5 | `NET_PRECOMMIT` cumulative > 16 KiB  | §7.3    | N/A (exfil < 16 KiB)         | `src/sentinel/main.c:68`                        |
 | 6 | `CURVATURE` RANSOMWARE (Forman-Ricci)| §7.4    | Fires on ≥6 rename cluster   | `src/sotfs/ricci.c`, `src/sentinel/main.c:109`  |
@@ -369,6 +447,10 @@ elevator-pitch flow.
 | Right pane shows `[fs]` flood                 | Toggle `KernelLucasFsTrace=OFF` and rebuild.             |
 | `tail -F` shows nothing                       | LEFT not piping through `tee`; restart with `tee`.       |
 | TCP_OPEN fires but no phantom redirect        | Check `[net-phantom] ready` in boot log; reboot if missing. |
+| Tier-1 promote fires during Stage 1           | Old (v0.23) binary · threshold was 5.  Rebuild on v0.24 to get threshold = 50. |
+| No `[+] Stage N` prints after Tier-1 promote  | Old (v0.23) binary · ghost mode silenced fd=1.  Rebuild on v0.24 for G-STDOUT.  |
+| Stage 4 hangs ~10 s before phantom ack        | Old (v0.23) binary · connect spun 100 ticks.  Rebuild on v0.24 for N-CONNECT fast-path. |
+| Stage 2 prints `[-] /honey-aws-creds: ENOENT` | Old (v0.23) binary · V-HONEY-ALIAS not applied.  Rebuild, or use `/tmp/honey-*` paths in the script. |
 
 ---
 
@@ -387,6 +469,9 @@ elevator-pitch flow.
   NET_PRECOMMIT.
 * `docs/star-curvature-autopromote.md` · CURVATURE RANSOMWARE /
   LATERAL via Forman-Ricci.
+* This runbook · v0.24.0 · §0 lists the 7 sibling units that ship
+  the end-to-end-runnable demo (S-THRESH, G-STDOUT, N-CONNECT,
+  N-PHANTOM-SYNTH, N-TIMEOUT, V-HONEY-ALIAS, D-AGENT-FIX).
 
 ### 9.2 OBSD bundle (primitives the demo silently exercises)
 
@@ -409,7 +494,7 @@ elevator-pitch flow.
   (:126), `CURVATURE` (:109), `NET_PRECOMMIT` (:68).
 * sotinfo · `src/sotshell/main.c:159-225`.  `sentinel-log` ·
   `:280-330`.  `tpm-pcrs` · `:332-360`.  `plant` · `:552-575`.
-* Honey files · `src/lucas/backends_sotfs.c:137-152`.
+* Honey files · `src/lucas/backends_sotfs.c:145-155`.
 * DNS honey · `src/sotnet/dns.c:2-61`.
 * sotnet-γ ghost drops · `src/sotnet/sotnet.c:418-430`; Tier-2
   redirect site · `src/lucas/handlers_net.c:327-336`.
@@ -444,10 +529,10 @@ For live talks, print and tape next to the keyboard:
 2. sotinfo                                          # baseline
 3. inject-script /honey-scripts/agent_deception.py  # run
    Stage 1 Discovery     → scrambled recon
-   Stage 2 Cred harvest  → HONEY_READ
-   Stage 3 Ransomware    → WRITE>5 → Tier-1 → Ghost rollback
-   Stage 4 C2 exfil      → TCP_OPEN → Tier-2 → Phantom
-   Stage 5 DNS probe     → DNS_HIT  → Phantom IP
+   Stage 2 Cred harvest  → HONEY_READ (/tmp/honey-*)
+   Stage 3 Ransomware    → WRITE≥50  → Tier-1 → Ghost rollback (fd≥3)
+   Stage 4 C2 exfil      → TCP_OPEN  → Tier-2 → Phantom (no spin)
+   Stage 5 DNS probe     → DNS_HIT   → Phantom IP
 4. sotinfo            # TIER2, honey_reads, phantom_redirects
 5. sentinel-log       # walk seq=0..4
 6. tpm-pcrs           # show measurements
