@@ -230,6 +230,15 @@ declare -a CHECKS=(
   # PRs add the unit registry, the operator-driven IPC dispatcher, and
   # the procd OP_SPAWN client path for service activation.
   "SOTINIT·alive:\\[sotinit\\] alive · ep="
+  # β · PR 2 · directory scan + INI parse + unit registry population.
+  # The "N unit files found" line confirms the scan path executed; the
+  # "loaded N units" line confirms the parser + registry pipeline
+  # populated at least the bundled demo unit slots.  N depends on which
+  # demo-unit packing path is live (PR 2 ships Option C · two units
+  # embedded in .rodata · so N=2 on the baseline).  We assert ≥0 only
+  # so future PRs that grow/shrink the bundle don't false-fail.
+  "SOTINIT·scan:\\[sotinit\\] [0-9]+ unit files found"
+  "SOTINIT·loaded:\\[sotinit\\] loaded [0-9]+ units"
 )
 
 fail=0

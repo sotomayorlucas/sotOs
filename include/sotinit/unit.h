@@ -60,4 +60,26 @@ typedef struct {
  * PR 1 self-review note for the live sizeof at PR-land time. */
 _Static_assert(sizeof(unit_t) <= 700, "unit_t too large");
 
+/* ── unit registry (PR 2) ─────────────────────────────────────────────────
+ *
+ * Backing store + lookup API · bounded by SOTINIT_MAX_UNITS.  Today the
+ * table lives in sotinit's .bss; a later PR moves it into a 64 KiB SHM
+ * region shared read-only with sotcron (spec §4.5).  Call sites depend
+ * only on these prototypes so the storage swap is invisible.
+ */
+unit_t  *sotinit_unit_alloc(void);
+unit_t  *sotinit_unit_by_index(uint32_t idx);
+unit_t  *sotinit_unit_by_name(const char *name);
+unit_t  *sotinit_unit_by_procd_slot(uint32_t slot);
+uint32_t sotinit_unit_count(void);
+unit_t  *sotinit_unit_table(void);
+
+/* Scan + parse the bundled `/etc/systemd/system/*.{service,timer,target}`
+ * candidates · returns the number of units successfully loaded, or a
+ * negative value if the source directory is unreachable.  Prints the
+ * "[sotinit] N unit files found" + "[sotinit] loaded N units" banners
+ * that the smoke gates assert against.
+ */
+int sotinit_scan_units(const char *dir);
+
 #endif

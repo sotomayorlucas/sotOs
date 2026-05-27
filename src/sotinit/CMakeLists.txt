@@ -9,7 +9,9 @@
 #
 # Spec: docs/superpowers/specs/2026-05-27-init-cron-scheduler-design.md §3.
 set(SOTINIT_LIB_SOURCES
-    ini_parser.c)
+    ini_parser.c
+    unit_registry.c
+    scan.c)
 
 add_library(sotos-sotinit-lib STATIC ${SOTINIT_LIB_SOURCES})
 
