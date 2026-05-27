@@ -291,6 +291,24 @@ declare -a CHECKS=(
   "SOTCRON·scan:\\[sotcron\\] scan loaded demo-tick.timer"
   "SOTCRON·fire:\\[sotcron\\] fire demo-tick.timer · target=demo-noop.service"
   "SOTINIT·activate:\\[sotinit\\] ACTIVATE demo-noop.service · result="
+  # init-cron PR 10 · lucas shell-hook · execve argv rewrite.  The
+  # shellhook-test fixture forks a child that execve("/bin/sh", {"sh"},
+  # NULL).  lucas_sys_execve detects the shell target and rewrites argv
+  # to `sh -c 'source /etc/bashrc; source /root/.bashrc; exec sh'`.  Two
+  # operator-visible gates:
+  #   SHELLHOOK·fired   · the [lucas] shellhook line in orch's serial
+  #                       output (proof the hook fired in the execve
+  #                       handler).
+  #   SHELLHOOK·marker  · the [BASHRC-MARKER] echo line from the
+  #                       sourced rc file (proof the wrapper command
+  #                       reached the wrapped shell and ran).
+  # If only the first fires, the rewrite landed but the wrapped shell
+  # never reached the echo · usually a busybox-static -c parsing issue
+  # or a stack-setup regression.  Diagnostics: tail the last 60 lines
+  # of the smoke log; the [shellhook-test] before/parent reaped pair
+  # confirms fork/wait4 still work.
+  "SHELLHOOK·fired:\\[lucas\\] shellhook · injected"
+  "SHELLHOOK·marker:\\[BASHRC-MARKER\\]"
 )
 
 fail=0

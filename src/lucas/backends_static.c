@@ -74,6 +74,25 @@ static const char proc_meminfo[] =
 static const char etc_alpine_release[] = "3.18.4\n";
 static const char etc_shells[]         = "/bin/sh\n/bin/ash\n";
 
+/* PR 10 · shell-hook rc files.  Source of [BASHRC-MARKER] when lucas's
+ * execve handler rewrites argv to `sh -c 'source /etc/bashrc; ... exec sh'`.
+ * Operator-visible serial line: the embedded echo runs as the wrapped
+ * shell starts up.  Content is intentionally minimal · the marker is
+ * the operator-grep-able token; the surrounding banner gives a human
+ * a one-line "yes this fired" indicator.
+ *
+ * Used by all three profiles (alpine + ubuntu + honey) because the
+ * shellhook whitelist is the same in every tier · only the underlying
+ * rc-file content differs across profiles (alpine + ubuntu share the
+ * canonical marker; honey re-uses it so a Tier-2 sotbox sees the same
+ * shell experience after auto-promotion). */
+static const char etc_bashrc[] =
+    "# /etc/bashrc · sotOs static profile · sourced by lucas shellhook\n"
+    "echo '[BASHRC-MARKER] /etc/bashrc sourced by shellhook'\n";
+static const char root_bashrc[] =
+    "# /root/.bashrc · sotOs static profile · sourced by lucas shellhook\n"
+    "echo '[BASHRC-MARKER] /root/.bashrc sourced by shellhook'\n";
+
 #define ENTRY(path_, content_, mode_, type_) \
     { (path_), (content_), sizeof(content_) - 1, (mode_), (type_) }
 
@@ -133,6 +152,10 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/etc/alpine-release", etc_alpine_release, LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/resolv.conf",    etc_resolv_conf,    LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/shells",         etc_shells,         LX_S_IFREG | 0644, LX_DT_REG),
+    /* PR 10 · shell-hook rc files · sourced by lucas's execve wrapper. */
+    ENTRY("/root",               "",                 LX_S_IFDIR | 0700, LX_DT_DIR),
+    ENTRY("/etc/bashrc",         etc_bashrc,         LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/root/.bashrc",       root_bashrc,        LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/proc/version",       proc_version,       LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/cpuinfo",       proc_cpuinfo,       LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/meminfo",       proc_meminfo,       LX_S_IFREG | 0444, LX_DT_REG),
@@ -214,6 +237,10 @@ static const static_entry_t ubuntu_entries[] = {
     ENTRY("/etc/lsb-release",    ubuntu_lsb_release,    LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/resolv.conf",    ubuntu_resolv_conf,    LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/shells",         ubuntu_shells,         LX_S_IFREG | 0644, LX_DT_REG),
+    /* PR 10 · shell-hook rc files · sourced by lucas's execve wrapper. */
+    ENTRY("/root",               "",                    LX_S_IFDIR | 0700, LX_DT_DIR),
+    ENTRY("/etc/bashrc",         etc_bashrc,            LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/root/.bashrc",       root_bashrc,           LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/proc/version",       ubuntu_proc_version,   LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/cpuinfo",       ubuntu_proc_cpuinfo,   LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/meminfo",       ubuntu_proc_meminfo,   LX_S_IFREG | 0444, LX_DT_REG),
@@ -280,6 +307,11 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/etc/os-release",     honey_os_release,    LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/resolv.conf",    honey_resolv_conf,   LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/shells",         honey_shells,        LX_S_IFREG | 0644, LX_DT_REG),
+    /* PR 10 · shell-hook rc files · same canonical marker as alpine + ubuntu
+     * so a Tier-2 promotion does not silently disable the hook evidence. */
+    ENTRY("/root",               "",                  LX_S_IFDIR | 0700, LX_DT_DIR),
+    ENTRY("/etc/bashrc",         etc_bashrc,          LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/root/.bashrc",       root_bashrc,         LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/proc/version",       "Linux version 5.15.0-72-generic (root@ubuntu) (gcc) #79-Ubuntu SMP\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Xeon Gold 6248\n\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/meminfo",       "MemTotal:       16777216 kB\nMemFree:        14680064 kB\n", LX_S_IFREG | 0444, LX_DT_REG),

@@ -1212,6 +1212,44 @@ static int cmd_procd_robust_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_shellhook_test · init-cron PR 10 · spawn shellhook_test.bin    */
+/*                       fixture · parent fork()s a child that        */
+/*                       execve("/bin/sh", {"sh"}, NULL).  Lucas's    */
+/*                       shellhook rewrites argv to source /etc/bashrc */
+/*                       + /root/.bashrc so [BASHRC-MARKER] lines     */
+/*                       appear in the serial log.                    */
+/* ------------------------------------------------------------------ */
+static int cmd_shellhook_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t sht_msg;
+    memset(&sht_msg, 0, sizeof(sht_msg));
+    const char *sht_argv[] = { "shellhook_test" };
+    strlcpy(sht_msg.binname, "shellhook_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    sht_msg.argc         = 1;
+    sht_msg.profile      = 0;
+    sht_msg.initial_tier = 0;
+    sht_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(sht_argv[0]) + 1;
+    memcpy(sht_msg.argv_pool + off, sht_argv[0], l);
+    size_t nw = sizeof(sht_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&sht_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[shellhook-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[shellhook-test] spawn OK · execve(/bin/sh) shellhook in flight\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_procd_exec_test · PR 7 · spawn busybox-static.bin with argv    */
 /*                       {"sh", "-c", "ls /"}.  busybox sh parses    */
 /*                       the -c form with a single command and tail- */
@@ -2142,6 +2180,13 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "procd-robust-test") == 0) {
         return cmd_procd_robust_test(orch_ep);
     }
+    /* init-cron PR 10 · spawn the shellhook-test fixture
+     * (execve argv-rewrite smoke).  Lucas's shellhook injects
+     * /etc/bashrc + /root/.bashrc · the operator sees both the
+     * [lucas] shellhook line and the [BASHRC-MARKER] echoes. */
+    if (strcmp(cmd, "shellhook-test") == 0) {
+        return cmd_shellhook_test(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -2301,6 +2346,7 @@ int main(int argc, char *argv[]) {
         "procd-pg-test",                        /* procd PR 9 · setsid/getpgid shadow-announce smoke */
         "procd-cond-test",                      /* procd PR 12 · futex WAIT_BITSET/WAKE_BITSET broadcast smoke */
         "procd-robust-test",                    /* procd PR 13 · set_robust_list announce + thread-exit walk smoke */
+        "shellhook-test",                       /* init-cron PR 10 · lucas execve argv-rewrite smoke (BASHRC-MARKER) */
         /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
          * the 5-phase teardown + respawn + replay-apply in orch's vspace.
          * Placed AFTER mkdir + sentinel-log so the WAL has real records
