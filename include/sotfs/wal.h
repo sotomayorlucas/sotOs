@@ -137,6 +137,9 @@ int   sotfs_wal_append(const sotfs_wal_record_t *rec);
 int   sotfs_wal_replay(sotfs_graph_t *g);
 void  sotfs_wal_flush(void);
 
+/* α · v2 write cursor · used by per-subsystem writers (PR 3-4). */
+uint64_t sotfs_wal_cursor(void);
+
 /* Convenience emitters · one per kind.  Each builds a record and
  * calls sotfs_wal_append. */
 void  sotfs_wal_log_create_file(uint64_t tx, int parent, const char *name, uint32_t mode);

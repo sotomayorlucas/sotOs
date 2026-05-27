@@ -14,13 +14,18 @@
 #include <sotfs/graph.h>
 #include <sotfs/rewrite.h>
 #include <sotfs/layout.h>
+#include <sotfs/crc64.h>
 #include <stdio.h>
 #include <string.h>
 #include <sotos/string.h>
 
 static sotfs_storage_t g_storage;
-static uint64_t        g_offset;       /* write cursor · next record goes here */
+static uint64_t        g_wal_cursor;   /* write cursor · next record goes here (absolute backend offset) */
+static uint64_t        g_wal_seq = 1;  /* v2 outer header seq counter · 0 reserved as end-of-log sentinel */
 static int             g_initialised;
+
+/* Public getter · PR 3-4 writer hooks use this rather than the file-static. */
+uint64_t sotfs_wal_cursor(void) { return g_wal_cursor; }
 
 static uint64_t rdtsc_now(void) {
     uint32_t lo, hi;
@@ -30,7 +35,8 @@ static uint64_t rdtsc_now(void) {
 
 void sotfs_wal_init(sotfs_storage_t *storage) {
     g_storage    = *storage;
-    g_offset     = SOTFS_WAL_OFFSET;   /* L11-γ · WAL lives in [28M..32M); [0..28M) is stdlib */
+    g_wal_cursor = SOTFS_WAL_OFFSET;   /* L11-γ · WAL lives in [28M..32M); [0..28M) is stdlib */
+    g_wal_seq    = 1;
     g_initialised = 1;
     printf("[wal] init · backend capacity=%lu bytes · WAL offset=%u (stdlib region in [0..%u))\n",
            (unsigned long)g_storage.ops->capacity_bytes(g_storage.backend_state),
@@ -40,15 +46,28 @@ void sotfs_wal_init(sotfs_storage_t *storage) {
 int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     if (!g_initialised) return -22;
     uint64_t cap = g_storage.ops->capacity_bytes(g_storage.backend_state);
-    if (g_offset + rec->length > cap) {
+
+    /* v2 framing · prepend a 24 B outer header carrying seq + kind + len + crc64. */
+    sotfs_wal_v2_header_t hdr;
+    hdr.seq   = g_wal_seq++;
+    hdr.kind  = (uint32_t)rec->kind;
+    hdr.len   = (uint32_t)(sizeof(hdr) + sizeof(*rec));
+    hdr.crc64 = sotfs_crc64(rec, sizeof(*rec));
+
+    if (g_wal_cursor + hdr.len > cap) {
         printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu\n",
-               (unsigned long)g_offset, rec->length, (unsigned long)cap);
+               (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap);
         return -28;
     }
+
     int rc = g_storage.ops->write_block(g_storage.backend_state,
-                                         g_offset, rec, rec->length);
+                                         g_wal_cursor, &hdr, sizeof(hdr));
     if (rc < 0) return rc;
-    g_offset += rec->length;
+    rc = g_storage.ops->write_block(g_storage.backend_state,
+                                     g_wal_cursor + sizeof(hdr),
+                                     rec, sizeof(*rec));
+    if (rc < 0) return rc;
+    g_wal_cursor += hdr.len;
     return 0;
 }
 
@@ -85,32 +104,50 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
 
 int sotfs_wal_replay(sotfs_graph_t *g) {
     if (!g_initialised) return -22;
-    int n = 0;
-    int applied = 0;
-    uint64_t last_tx = 0;
     uint64_t off = SOTFS_WAL_OFFSET;   /* L11-γ · WAL region starts at 28 MiB */
-    uint64_t cap = g_storage.ops->capacity_bytes(g_storage.backend_state);
-    while (off + sizeof(sotfs_wal_record_t) <= cap) {
-        sotfs_wal_record_t rec;
+    const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    uint32_t applied = 0;
+    uint64_t last_seq = 0;
+
+    while (off + sizeof(sotfs_wal_v2_header_t) <= cap) {
+        sotfs_wal_v2_header_t hdr;
         int rc = g_storage.ops->read_block(g_storage.backend_state,
-                                             off, &rec, sizeof(rec));
-        if (rc < 0) {
-            printf("[wal] truncated partial record at offset %lu\n",
-                   (unsigned long)off);
-            g_offset = off;   /* future appends overwrite the partial tail */
-            break;
+                                             off, &hdr, sizeof(hdr));
+        if (rc < 0) break;
+        if (hdr.seq == 0 || hdr.len < sizeof(hdr)) break;  /* end of WAL · zeroed/unwritten slot */
+        if (off + hdr.len > cap) break;
+
+        /* α · skip non-FS kinds · PR 6 routes them to per-subsystem replays. */
+        if (hdr.kind >= SOTFS_WAL_KIND_PROCD_MUT) {
+            off += hdr.len;
+            last_seq = hdr.seq;
+            continue;
         }
-        if (rec.magic != SOTFS_WAL_MAGIC) break;   /* end of log */
-        n++;
-        if (rec.tx_id > last_tx) last_tx = rec.tx_id;
-        int ar = apply_record(g, &rec);
-        if (ar >= 0) applied++;
-        off += rec.length;
+
+        /* FS record · read payload and CRC-validate. */
+        if (hdr.len - sizeof(hdr) == sizeof(sotfs_wal_record_t)) {
+            sotfs_wal_record_t rec;
+            rc = g_storage.ops->read_block(g_storage.backend_state,
+                                            off + sizeof(hdr),
+                                            &rec, sizeof(rec));
+            if (rc >= 0 && sotfs_crc64(&rec, sizeof(rec)) == hdr.crc64) {
+                int ar = apply_record(g, &rec);
+                if (ar >= 0) applied++;
+            }
+            /* CRC mismatch or read failure → silently skip torn record · PR 5 horizon-trims. */
+        }
+        off += hdr.len;
+        last_seq = hdr.seq;
     }
-    printf("[wal] replay applied %d records · last_tx=%lu\n",
-           applied, (unsigned long)last_tx);
-    (void)n;
-    return applied;
+
+    /* Position the write cursor past the last good record · future
+     * appends overwrite the partial / zeroed tail. */
+    g_wal_cursor = off;
+    if (last_seq >= g_wal_seq) g_wal_seq = last_seq + 1;
+
+    printf("[wal] replay applied %u records · last_seq=%lu cursor=%lu\n",
+           applied, (unsigned long)last_seq, (unsigned long)g_wal_cursor);
+    return (int)applied;
 }
 
 void sotfs_wal_flush(void) {
