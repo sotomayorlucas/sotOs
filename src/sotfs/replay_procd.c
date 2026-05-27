@@ -28,8 +28,14 @@
 #include <sotfs/wal.h>
 #include <sotfs/crc64.h>
 #include <sotfs/layout.h>
+#include <sotguard/event.h>
 #include <procd/proc.h>
 #include <procd/shm.h>
+
+/* α · PR 9 · audit-event bridge · weak-stub override lives in
+ * src/orch/main.c.  Declared as `extern` so the C front-end accepts
+ * the call even though the weak no-op stub is defined in wal.c. */
+extern void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0);
 
 /* g_procd_shm_base lives in orch's procd_client.c · still 0 in PR 6
  * because the SHM cross-vspace mapping is deferred (root/main.c:560-564).
@@ -67,6 +73,7 @@ int procd_wal_replay(void) {
         }
         if (sotfs_crc64(&p, sizeof(p)) != hdr.crc64) {
             skipped_torn++;
+            sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_TORN_RECORD, hdr.seq);
             off += hdr.len;
             continue;
         }

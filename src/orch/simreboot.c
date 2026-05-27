@@ -37,12 +37,18 @@
 #include <sotfs/wal.h>
 #include <sotfs/graph.h>
 #include <orch/proto.h>
+#include <sotguard/event.h>
 
 /* From src/lucas/backends_sotfs.c · accessor returns the singleton
  * sotfs graph orch sees, or NULL if lazy_init hasn't fired yet.  The
  * graph itself (g_sotfs) is `static` in that TU; this is the only
  * exported way to reach it from outside lucas. */
 extern struct sotfs_graph *backends_sotfs_get_graph(void);
+
+/* α · PR 9 · sentinel-log writer · defined non-static in src/orch/main.c.
+ * Same address space (orch) · direct C call, no IPC. */
+extern void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
+                                     uint64_t arg0, uint64_t arg1);
 
 /* Bump per simreboot · feeds the CHECKPOINT payload's epoch_seq +
  * simreboot_count.  Static so it persists across calls within this
@@ -52,6 +58,13 @@ static uint32_t g_simreboot_count = 0;
 int orch_simreboot_cascade(void)
 {
     int rc;
+
+    /* α · PR 9 · audit event · operator marks the boundary in the
+     * sentinel-log timeline.  arg0 = simreboot count BEFORE this
+     * cascade runs (matches the count Phase 1's CHECKPOINT stamps
+     * for the new epoch · g_simreboot_count + 1 lands AFTER). */
+    orch_sentinel_log_append(0, SOTGUARD_KIND_SIMREBOOT_BEGIN,
+                              (uint64_t)g_simreboot_count, 0);
 
     printf("[root] simreboot · phase 1/5 · checkpoint WAL\n");
     {
@@ -130,6 +143,12 @@ int orch_simreboot_cascade(void)
             }
         }
     }
+
+    /* α · PR 9 · audit event · arg0 = g_simreboot_count (post-bump
+     * from Phase 1 above · matches the new epoch_seq that the
+     * CHECKPOINT just stamped). */
+    orch_sentinel_log_append(0, SOTGUARD_KIND_SIMREBOOT_END,
+                              (uint64_t)g_simreboot_count, 0);
 
     printf("[root] simreboot complete · uptime continuation\n");
     return 0;

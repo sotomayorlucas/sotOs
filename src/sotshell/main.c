@@ -28,6 +28,7 @@
 #include <sel4/sel4.h>
 #include <sel4utils/process.h>   /* SEL4UTILS_TCB_SLOT */
 #include <orch/proto.h>
+#include <sotguard/event.h>       /* α · PR 9 · SOTGUARD_KIND_* audit kinds */
 #include <lucas/pledge.h>         /* SPAWN-PLEDGE-CLI · PLEDGE_T_* + PLEDGE_* bits */
 #include "parser.h"               /* v0.7 · S2 · parser layer */
 #include "glob.h"                 /* v0.7 · S2 · glob expansion */
@@ -301,6 +302,12 @@ static const char *sentinel_kind_label(uint16_t kind)
         case SENTINEL_EV_PROCD_PHANTOM_FORK:     return "PROCD_PHANTOM_FORK";
         case SENTINEL_EV_PROCD_DENIED_TIER3:     return "PROCD_DENIED_TIER3";
         case SENTINEL_EV_PROCD_OTHER:            return "PROCD_OTHER";
+        /* α · PR 9 · v0.26.0-persistence-substrate · audit-event labels */
+        case SOTGUARD_KIND_WAL_FULL_DROP:    return "WAL_FULL_DROP";
+        case SOTGUARD_KIND_WAL_TORN_RECORD:  return "WAL_TORN_RECORD";
+        case SOTGUARD_KIND_WAL_REPLAY_DONE:  return "WAL_REPLAY_DONE";
+        case SOTGUARD_KIND_SIMREBOOT_BEGIN:  return "SIMREBOOT_BEGIN";
+        case SOTGUARD_KIND_SIMREBOOT_END:    return "SIMREBOOT_END";
         default:                           return "UNKNOWN";
     }
 }

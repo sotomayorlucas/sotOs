@@ -150,9 +150,12 @@ static uint64_t            g_procd_signals = 0;
 int g_wal_attached = 0;
 
 /* Forward declaration · the audit-trail bridge in orch_procd_drain
- * (PR 15) calls orch_sentinel_log_append which is defined below. */
-static void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
-                                     uint64_t arg0, uint64_t arg1);
+ * (PR 15) calls orch_sentinel_log_append which is defined below.
+ * α · PR 9 · v0.26.0 · NOT static so wal.c (via weak-symbol bridge
+ * sotfs_wal_audit_emit) and simreboot.c can append audit events
+ * directly into the sentinel-log ring without going through IPC. */
+void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
+                              uint64_t arg0, uint64_t arg1);
 
 /* procd PR 4 · non-blocking poll for procd NTF wake-ups.  Called from
  * the main loop after every seL4_Recv returns; if procd has Signaled
@@ -239,8 +242,8 @@ static void orch_procd_drain(void)
     }
 }
 
-static void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
-                                     uint64_t arg0, uint64_t arg1)
+void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
+                              uint64_t arg0, uint64_t arg1)
 {
     orch_sentinel_log_entry_t *e = &g_sentinel_log[g_sentinel_log_head];
     e->pid  = pid;
@@ -250,6 +253,18 @@ static void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
     e->arg1 = arg1;
     g_sentinel_log_head = (uint16_t)((g_sentinel_log_head + 1) % ORCH_SENTINEL_LOG_MAX);
     if (g_sentinel_log_head == 0) g_sentinel_log_full = 1;
+}
+
+/* α · PR 9 · v0.26.0-persistence-substrate · strong override of the
+ * weak no-op stub defined in src/sotfs/wal.c.  Routes WAL/replay audit
+ * events from inside sotos-sotfs (which has no orch headers) into the
+ * in-orch sentinel-log ring so sotShell `sentinel-log` surfaces them
+ * in the unified operator timeline.  pid=0 = "system / wal-internal"
+ * (the events have no per-sotbox attribution · they are system-level
+ * persistence-substrate signals). */
+void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0)
+{
+    orch_sentinel_log_append(0, kind, arg0, 0);
 }
 
 int main(int argc, char *argv[]) {

@@ -19,6 +19,12 @@
 #include <stdio.h>
 #include <sotfs/wal.h>
 #include <sotfs/graph.h>
+#include <sotguard/event.h>
+
+/* α · PR 9 · audit-event bridge · weak-stub override lives in
+ * src/orch/main.c.  Declared as `extern` so the C front-end accepts
+ * the call even though the weak no-op stub is defined in wal.c. */
+extern void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0);
 
 /* PR 6 · per-subsystem replay handlers · defined in replay_procd.c /
  * replay_sentinel.c / replay_sotnet.c.  Returns count of records
@@ -52,5 +58,10 @@ int sotfs_wal_replay_apply(sotfs_graph_t *g) {
 
     printf("[sotfs] WAL replay apply · procd=%d sentinel=%d sotnet=%d\n",
            procd_n, sentinel_n, sotnet_n);
-    return files + procd_n + sentinel_n + sotnet_n;
+    int total = files + procd_n + sentinel_n + sotnet_n;
+    /* α · PR 9 · audit event · arg0 = total records applied across all
+     * subsystems · operator sees a single REPLAY_DONE marker per cold
+     * boot (and again per simreboot Phase 5). */
+    sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_REPLAY_DONE, (uint64_t)total);
+    return total;
 }

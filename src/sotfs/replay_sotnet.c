@@ -22,7 +22,13 @@
 #include <sotfs/wal.h>
 #include <sotfs/crc64.h>
 #include <sotfs/layout.h>
+#include <sotguard/event.h>
 #include <sotnet/phantom.h>
+
+/* α · PR 9 · audit-event bridge · weak-stub override lives in
+ * src/orch/main.c.  Declared as `extern` so the C front-end accepts
+ * the call even though the weak no-op stub is defined in wal.c. */
+extern void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0);
 
 int sotnet_wal_replay(void) {
     uint64_t off = SOTFS_WAL_OFFSET;
@@ -44,6 +50,7 @@ int sotnet_wal_replay(void) {
         }
         if (sotfs_crc64(&p, sizeof(p)) != hdr.crc64) {
             skipped_torn++;
+            sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_TORN_RECORD, hdr.seq);
             off += hdr.len;
             continue;
         }

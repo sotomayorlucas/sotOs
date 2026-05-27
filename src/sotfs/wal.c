@@ -18,9 +18,22 @@
 #include <sotfs/rewrite.h>
 #include <sotfs/layout.h>
 #include <sotfs/crc64.h>
+#include <sotguard/event.h>
 #include <stdio.h>
 #include <string.h>
 #include <sotos/string.h>
+
+/* α · PR 9 · v0.26.0 · audit-event bridge.  Defined as a weak no-op
+ * stub here so sotos-sotfs links cleanly without orch headers; the
+ * real implementation lives in src/orch/main.c where it routes the
+ * (kind, arg0) pair into the in-orch sentinel-log ring (the same
+ * ring sotShell's `sentinel-log` reads).  Same pattern as
+ * sotfs_ricci_sentinel_notify in src/sotfs/ricci.c. */
+void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0) __attribute__((weak));
+void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0)
+{
+    (void)kind; (void)arg0;  /* default no-op stub */
+}
 
 static sotfs_storage_t g_storage;
 static uint64_t        g_wal_cursor;   /* write cursor · next record goes here (absolute backend offset) */
@@ -106,6 +119,10 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     if (g_wal_cursor + hdr.len > cap) {
         printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu\n",
                (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap);
+        /* α · PR 9 · audit event · operator triages WAL exhaustion
+         * from sentinel-log.  arg0 = current cursor so the operator
+         * sees the wrap point. */
+        sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, g_wal_cursor);
         return -28;
     }
 
@@ -198,6 +215,9 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
                 printf("[wal] CRC mismatch · skip torn record · off=%lu seq=%lu kind=0x%x\n",
                        (unsigned long)off, (unsigned long)hdr.seq, hdr.kind);
                 torn++;
+                /* α · PR 9 · audit event · arg0 = seq of the torn frame
+                 * so the operator can correlate against the WAL hex dump. */
+                sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_TORN_RECORD, hdr.seq);
             }
         }
         off += hdr.len;
@@ -371,6 +391,9 @@ static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
     if (g_wal_cursor + hdr.len > cap) {
         printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu kind=0x%x\n",
                (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap, kind);
+        /* α · PR 9 · same audit event as the FS-record path · operator
+         * sees the wrap regardless of which writer hit the cap first. */
+        sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, g_wal_cursor);
         return -28; /* ENOSPC */
     }
 
