@@ -12,6 +12,7 @@ set(SOTCRON_LIB_SOURCES
     tsc.c
     calendar.c
     scan.c
+    sotfs_scan.c
     queries.c
     audit_ipc.c)
 

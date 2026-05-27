@@ -51,6 +51,12 @@ extern int sotcron_scan(void);
 extern uint64_t sotcron_compute_next_calendar(const sotcron_calendar_spec_t *,
                                                uint64_t);
 
+/* γ · PR 9 · F_persistence path-pattern stub registration · sotfs_scan.c.
+ * Mirrors PR 8 sotinit_sotfs_scan_now · runs after sotcron_scan so the
+ * never-fire stubs sit alongside the β rodata-bundled timers in the same
+ * g_timers[] table.  Called once at boot before the polling loop. */
+extern int sotcron_sotfs_scan_now(void);
+
 /* PR 9 · operator-driven query handlers · queries.c.  Same shape as the
  * sotinit handler split: tiny pure functions over the registry, MR pack
  * lives here in main.c's listen drain. */
@@ -217,6 +223,13 @@ int main(int argc, char *argv[]) {
      * pass refreshes it so the smoke log "next_fire=+Ns" deltas read as
      * small positive integers. */
     sotcron_scan();
+
+    /* γ · PR 9 · F_persistence pass · register backdoor.timer (and any
+     * future sotcron_sotfs_timer_paths[] entries) as never-fire stubs.
+     * Runs AFTER sotcron_scan so the β baseline timers are loaded first
+     * and the F_persistence stubs occupy contiguous indices behind them ·
+     * keeps the timer registry walk order deterministic for smoke. */
+    sotcron_sotfs_scan_now();
 
     uint64_t last_poll = sotcron_tsc_now();
     uint64_t poll_interval = g_tsc_per_second;
