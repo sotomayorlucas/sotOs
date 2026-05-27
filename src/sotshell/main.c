@@ -337,6 +337,9 @@ static const char *sentinel_kind_label(uint16_t kind)
         case SOTGUARD_KIND_SHELLHOOK_FIRED:        return "SHELLHOOK_FIRED";
         case SOTGUARD_KIND_SHELLHOOK_SKIPPED:      return "SHELLHOOK_SKIPPED";
         case SOTGUARD_KIND_SHELLHOOK_FAILED:       return "SHELLHOOK_FAILED";
+        case SOTGUARD_KIND_PERSISTENCE_INSTALL:        return "PERSISTENCE_INSTALL";
+        case SOTGUARD_KIND_PERSISTENCE_NEVER_ACTIVATE: return "PERSISTENCE_NEVER_ACTIVATE";
+        case SOTGUARD_KIND_PERSISTENCE_NEVER_FIRE:     return "PERSISTENCE_NEVER_FIRE";
         default:                           return "UNKNOWN";
     }
 }

@@ -26,7 +26,9 @@
 #include <orch/pipe.h>
 #include <sotos/random.h>
 #include <sotos/path_matcher.h>
+#include <sotos/audit_ipc.h>
 #include <sotfs/wal_ipc.h>
+#include <sotguard/event.h>
 
 /* Linux open() access-mode mask · O_RDONLY=0, O_WRONLY=1, O_RDWR=2.
  * Used by the unveil gate to map open flags to UNVEIL_R/W perms. */
@@ -370,6 +372,8 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
             st->pending_sotfs_hint |= SOTFS_HINT_FUNCTOR_PERSISTENCE;
             printf("[lucas] persistence install · path=%s · slot=%d (openat)\n",
                    path, st->slot_index);
+            sotos_audit_emit(SOTGUARD_KIND_PERSISTENCE_INSTALL,
+                             (uint32_t)st->slot_index, /*arg0=*/0);
         }
     }
 
