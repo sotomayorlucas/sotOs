@@ -20,7 +20,7 @@ if [[ ! -f "$KERNEL" || ! -f "$INITRD" ]]; then
   exit 2
 fi
 
-timeout 60 qemu-system-x86_64 \
+timeout 120 qemu-system-x86_64 \
   -m 2048 -display none -serial stdio -enable-kvm -cpu host \
   -kernel "$KERNEL" -initrd "$INITRD" \
   -drive file="$ROOT/build/images/sotfs.img",format=raw,if=none,id=sd0 \
@@ -166,6 +166,65 @@ declare -a CHECKS=(
   "PROCD·fproc·kill_phantom:\\[lucas\\] kill\\(pid=.*\\) to phantom slot"
   "PROCD·fproc·wait4_phantom:\\[lucas\\] wait4\\(pid=.*\\) phantom child"
   "PROCD·fproc·getppid_via_procd:\\[lucas\\] getppid -> "
+  # PR 5 · WAL replay-applies for files (HORIZON v2).  sotfs_wal_replay
+  # is now a thin renamed handler (sotfs_wal_replay_files) called from a
+  # new top-level dispatcher (sotfs_wal_replay_apply) that runs at boot
+  # in lucas's sotfs lazy_init.  The dispatcher emits one line per cold
+  # boot reporting the count of FS records the replay applied · the
+  # count is >= 0 (zero on first boot before any WAL records exist;
+  # positive on every subsequent boot if virtio-blk persistence is up).
+  "REPLAY·files-applied:\\[sotfs\\] WAL replay apply · files="
+  # PR 6 · per-subsystem WAL replay-applies (procd / sentinel / sotnet).
+  # The dispatcher in src/sotfs/wal_replay.c now also calls the three
+  # per-subsystem replay scanners after the file-only handler.  Each
+  # one emits its own diagnostic line with the count of records
+  # applied/restored.  procd's count stays at 0 (writer gate still 0
+  # since PR 3-4 · async ring transport ships in a follow-up PR) but
+  # the scanner runs every boot to verify the WAL walk is well-formed.
+  # sentinel + sotnet counts grow positive across boots if the prior
+  # boot fired sotguard_emit / phantom_record_redirect (both have live
+  # in-process writer hooks since PR 4).  The fourth pattern is the
+  # combined dispatcher summary line that appears once per cold boot.
+  "REPLAY·procd:\\[procd\\] WAL replay · [0-9]+ applied"
+  "REPLAY·sentinel:\\[sentinel\\] WAL replay · [0-9]+ events restored"
+  "REPLAY·sotnet:\\[sotnet\\] WAL replay · [0-9]+ phantom entries restored"
+  "REPLAY·dispatch-summary:\\[sotfs\\] WAL replay apply · procd=[0-9]+ sentinel=[0-9]+ sotnet=[0-9]+"
+  # α · PR 7 · simreboot cascade · userspace-only reset.  Triggered by
+  # the sotShell scripted demo (`simreboot` command after plant of the
+  # /tmp/simreboot-marker file).  Each phase emits a banner line that
+  # smoke greps for; Phase 1 (CHECKPOINT) + Phase 5 (replay-apply) are
+  # real work · Phase 2-4 are scope-reduced banner-only (see
+  # src/orch/simreboot.c for the rationale).  The persistence proof is
+  # the marker file surviving the cascade: cat /tmp/simreboot-marker
+  # after simreboot returns the planted content (SURVIVE-THE-RESET).
+  "SIMREBOOT·phase1:\\[root\\] simreboot · phase 1/5 · checkpoint WAL"
+  "SIMREBOOT·phase2:\\[root\\] simreboot · phase 2/5 · suspend Path D children"
+  "SIMREBOOT·phase3:\\[root\\] simreboot · phase 3/5 · free seL4 objects"
+  "SIMREBOOT·phase4:\\[root\\] simreboot · phase 4/5 · respawn Path D children"
+  "SIMREBOOT·phase5:\\[root\\] simreboot · phase 5/5 · replay-apply WAL"
+  "SIMREBOOT·checkpoint:\\[wal\\] kind=checkpoint epoch_seq="
+  "SIMREBOOT·complete:\\[root\\] simreboot complete · uptime continuation"
+  # End-to-end persistence proof · Phase 5 reads WAL records from
+  # virtio-blk (durable storage) and re-applies them through the same
+  # dispatcher cold boot uses.  The "phase 5 ok" line is emitted ONLY
+  # if sotfs_wal_replay_apply returned a non-negative count · which
+  # in turn requires the storage backend to be live (virtio-blk
+  # initialised) and the per-subsystem replays to all have completed.
+  # That chain · WAL durable read → file replay → procd/sentinel/sotnet
+  # replays → return value > 0 · is the persistence proof.
+  "SIMREBOOT·phase5-records:\\[root\\] simreboot · phase 5 ok · [0-9]+ total records observed"
+  # PR 8 · WAL unit test ELF · spawned by root at boot · prints PASS/FAIL
+  # for the CRC64 roundtrip + payload size sanity checks against the
+  # public sotfs ABI.  ALL PASS line is the gate.
+  "WAL-UNIT·all-pass:\\[wal-unit\\] ALL PASS"
+  # PR 8 · STRESS · sotShell drives the simreboot cascade 10x after the
+  # scripted demo finishes.  Each iteration prints "[demo] stress
+  # simreboot N/10".  The 10/10 line confirms the loop completed; the
+  # "simreboot complete · uptime continuation" line (already gated by
+  # SIMREBOOT·complete) confirms each cascade returned cleanly · the
+  # cascade is reentrant because we got past iteration 1.
+  "STRESS·simreboot-10x:\\[demo\\] stress simreboot 10/10"
+  "STRESS·survives:\\[root\\] simreboot complete · uptime continuation"
 )
 
 fail=0

@@ -134,7 +134,10 @@ static void lazy_init(void)
         printf("[sotfs] WAL backend = RAM · NOT persistent (virtio-blk not ready)\n");
     }
     sotfs_wal_init(&storage);
-    sotfs_wal_replay(&g_sotfs);   /* replays any records written in a prior boot */
+    /* PR 5 · top-level WAL replay dispatcher.  Drives the file-only
+     * handler today; PR 6 will extend it to dispatch non-FS kinds
+     * (procd / sentinel / sotnet) to per-subsystem replays. */
+    sotfs_wal_replay_apply(&g_sotfs);   /* replays any records written in a prior boot */
 
     /* sotFS-ζ · plant welcome + honey bait files via the new API. */
     const char *welcome = "HOLA from sotFS-α DPO\n";

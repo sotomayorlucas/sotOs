@@ -248,6 +248,29 @@ int main(void)
         }
     }
 
+    /* PR 8 · WAL unit test ELF · configured here while the allocman
+     * pool is fresh, spawned later (Phase 2) alongside procd-unit so
+     * both tests print PASS/FAIL lines before orch's main demo starts.
+     * Same rationale as procd-unit · configure_process_custom after
+     * orch's untyped delegation has been failing silently in earlier
+     * PRs, so we keep the "configure before delegate" pattern. */
+    sel4utils_process_t wal_unit_proc;
+    memset(&wal_unit_proc, 0, sizeof(wal_unit_proc));
+    int wal_unit_configured = 0;
+    {
+        sel4utils_process_config_t wal_cfg = process_config_default_simple(
+            &env.simple, "sotOs-wal-unit", seL4_MaxPrio);
+        wal_cfg = process_config_mcp(wal_cfg, seL4_MaxPrio);
+        int wal_cfg_rc = sel4utils_configure_process_custom(
+            &wal_unit_proc, &env.vka, &env.vspace, wal_cfg);
+        if (wal_cfg_rc != 0) {
+            printf("[root] wal-unit configure failed (rc=%d)\n", wal_cfg_rc);
+        } else {
+            wal_unit_configured = 1;
+            printf("[root] wal-unit configured\n");
+        }
+    }
+
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
     sel4utils_process_t orch_proc;
@@ -413,40 +436,67 @@ int main(void)
             }
         }
 
+        /* PR 4 · WAL IPC · mint an UNBADGED copy of orch's listen EP into
+         * sentinel's CSpace.  sentinel uses this to seL4_Call
+         * SOTFS_OP_WAL_LOG and mirror sentinel events into the sotfs
+         * WAL.  Distinct from sentinel_callback_slot (badged 0xA005 for
+         * ORCH_OP_PROMOTE_TIER) · the WAL op routes purely on the message
+         * label so an unbadged cap is sufficient.  0 if mint fails ·
+         * sentinel's g_wal_attached stays 0 and the writer hook is a no-op. */
+        seL4_CPtr sentinel_wal_ep_slot = sel4utils_mint_cap_to_process(
+            &sentinel_proc, orch_ep_path, seL4_AllRights,
+            0 /* unbadged · op label routes the call */);
+        if (sentinel_wal_ep_slot != 0) {
+            printf("[root] sentinel WAL EP (orch listen) minted · sentinel_slot=%lu\n",
+                   (unsigned long)sentinel_wal_ep_slot);
+        } else {
+            printf("[root] sentinel WAL EP mint failed · WAL IPC disabled\n");
+        }
+
         if (orch_event_slot != 0 && sentinel_callback_slot != 0) {
             bs.sentinel_event_ep_slot = (uint64_t)orch_event_slot;
 
             /* (c) Resume sentinel with full argv.  PR 10 adds the optional
              * procd_ep slot as argv[3] · the sentinel binary reads it as
              * g_procd_ep and falls back to the legacy orch callback path
-             * when 0 (procd not configured / mint failed). */
+             * when 0 (procd not configured / mint failed).
+             *
+             * PR 4 · adds the WAL EP slot as argv[4] · the sentinel binary
+             * reads it as g_sotfs_wal_ep and uses it to seL4_Call
+             * SOTFS_OP_WAL_LOG.  Flips g_wal_attached = 1 once verified
+             * non-zero so the sotguard_emit-side mirror starts logging. */
             char ev_slot_str[32], cb_slot_str[32], pd_slot_str[32];
+            char wal_slot_str[32];
             snprintf(ev_slot_str, sizeof(ev_slot_str), "%lu",
                      (unsigned long)sentinel_event_slot);
             snprintf(cb_slot_str, sizeof(cb_slot_str), "%lu",
                      (unsigned long)sentinel_callback_slot);
             snprintf(pd_slot_str, sizeof(pd_slot_str), "%lu",
                      (unsigned long)sentinel_procd_ep_slot);
+            snprintf(wal_slot_str, sizeof(wal_slot_str), "%lu",
+                     (unsigned long)sentinel_wal_ep_slot);
             char *sentinel_argv[] = {
                 "sotOs-sentinel",
                 ev_slot_str,
                 cb_slot_str,
                 pd_slot_str,
+                wal_slot_str,
                 NULL
             };
             int launch_err = sel4utils_spawn_process_v(
                 &sentinel_proc, &env.vka, &env.vspace,
-                4, sentinel_argv, 1 /* resume */);
+                5, sentinel_argv, 1 /* resume */);
             if (launch_err != 0) {
                 printf("[root] sentinel spawn_process_v failed (err=%d) · A3-Phase-B disabled\n",
                        launch_err);
                 bs.sentinel_event_ep_slot = 0;
             } else {
-                printf("[root] sentinel ready · orch_event_slot=%lu sentinel_event_slot=%lu callback_slot=%lu procd_ep_slot=%lu\n",
+                printf("[root] sentinel ready · orch_event_slot=%lu sentinel_event_slot=%lu callback_slot=%lu procd_ep_slot=%lu wal_ep_slot=%lu\n",
                        (unsigned long)orch_event_slot,
                        (unsigned long)sentinel_event_slot,
                        (unsigned long)sentinel_callback_slot,
-                       (unsigned long)sentinel_procd_ep_slot);
+                       (unsigned long)sentinel_procd_ep_slot,
+                       (unsigned long)sentinel_wal_ep_slot);
             }
         } else {
             printf("[root] sentinel Phase 2 cap minting failed (orch_slot=%lu cb_slot=%lu) · A3-Phase-B disabled\n",
@@ -585,25 +635,51 @@ int main(void)
         }
     }
 
+    /* PR 4 · WAL IPC · mint orch's listen EP into procd's CSpace (unbadged)
+     * so procd can seL4_Call SOTFS_OP_WAL_LOG to log proc_t mutations to
+     * the sotfs WAL.  Orch hosts sotos-sotfs as a linked library; the WAL
+     * EP is just orch's listen EP with a new op label.  0 if orch was not
+     * spawned or the mint failed · procd's g_wal_attached stays 0 and the
+     * PROCD_SEQLOCK_END_LOGGED macro degenerates to plain seqlock_end. */
+    seL4_CPtr procd_wal_ep_slot = 0;
+    if (procd_configured && orch_ep != 0) {
+        cspacepath_t orch_ep_path_for_procd;
+        vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path_for_procd);
+        procd_wal_ep_slot = sel4utils_mint_cap_to_process(
+            &procd_proc, orch_ep_path_for_procd, seL4_AllRights,
+            0 /* unbadged · op label routes the call */);
+        if (procd_wal_ep_slot != 0) {
+            printf("[root] procd WAL EP (orch listen) minted · procd_slot=%lu\n",
+                   (unsigned long)procd_wal_ep_slot);
+        } else {
+            printf("[root] procd WAL EP mint failed · WAL IPC disabled\n");
+        }
+    }
+
     if (procd_configured) {
         char procd_argv0[16];
         char procd_argv1[32];
         char procd_argv2[32];
+        char procd_argv3[32];
         snprintf(procd_argv0, sizeof(procd_argv0), "sotOs-procd");
         snprintf(procd_argv1, sizeof(procd_argv1), "%lu",
                  (unsigned long)procd_listen_slot);
         snprintf(procd_argv2, sizeof(procd_argv2), "%lu",
                  (unsigned long)procd_ntf_slot_in_procd);
-        char *procd_argv_ptrs[3] = { procd_argv0, procd_argv1, procd_argv2 };
+        snprintf(procd_argv3, sizeof(procd_argv3), "%lu",
+                 (unsigned long)procd_wal_ep_slot);
+        char *procd_argv_ptrs[4] = { procd_argv0, procd_argv1, procd_argv2,
+                                     procd_argv3 };
 
         int pd_run_rc = sel4utils_spawn_process_v(
-            &procd_proc, &env.vka, &env.vspace, 3, procd_argv_ptrs, 1 /* resume */);
+            &procd_proc, &env.vka, &env.vspace, 4, procd_argv_ptrs, 1 /* resume */);
         if (pd_run_rc != 0) {
             printf("[root] procd spawn failed (rc=%d)\n", pd_run_rc);
         } else {
-            printf("[root] procd spawned · pid=%lu ntf_slot=%lu\n",
+            printf("[root] procd spawned · pid=%lu ntf_slot=%lu wal_ep_slot=%lu\n",
                    (unsigned long)procd_proc.thread.tcb.cptr,
-                   (unsigned long)procd_ntf_slot_in_procd);
+                   (unsigned long)procd_ntf_slot_in_procd,
+                   (unsigned long)procd_wal_ep_slot);
         }
     }
 
@@ -622,6 +698,22 @@ int main(void)
             printf("[root] procd-unit spawned\n");
         } else {
             printf("[root] procd-unit spawn failed (rc=%d)\n", unit_run_rc);
+        }
+    }
+
+    /* PR 8 · WAL unit test · prints [wal-unit] PASS lines + ALL PASS.
+     * Spawned right after procd-unit so both tests fire before the
+     * heavier L4-L11 demo workload below.  Blocks forever after via
+     * seL4_Yield · that's fine, root has moved on. */
+    if (wal_unit_configured) {
+        char *wal_unit_argv[1] = { "sotOs-wal-unit" };
+        int wal_run_rc = sel4utils_spawn_process_v(
+            &wal_unit_proc, &env.vka, &env.vspace,
+            1, wal_unit_argv, 1 /* resume */);
+        if (wal_run_rc == 0) {
+            printf("[root] wal-unit spawned\n");
+        } else {
+            printf("[root] wal-unit spawn failed (rc=%d)\n", wal_run_rc);
         }
     }
 

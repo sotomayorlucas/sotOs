@@ -29,6 +29,55 @@
 #include <procd/shm.h>
 #include <procd/events.h>
 #include <procd/functor.h>
+#include <sotfs/wal.h>      /* PR 3 · sotfs_wal_payload_procd_mut_t */
+#include <sotfs/wal_ipc.h>  /* PR 4 · SOTFS_OP_WAL_LOG wire op */
+
+/* PR 3 · WAL writer attach flag · referenced by procd_wal_log_p in
+ * include/procd/wal_log_helper.h.  Stays 0 until PR 4's IPC stub
+ * verifies a non-zero g_sotfs_wal_ep slot from argv[3]; after that
+ * point procd_wal_log_p starts mirroring every proc_t mutation into
+ * the sotfs WAL via SOTFS_OP_WAL_LOG. */
+int g_wal_attached = 0;
+
+/* α · PR 4 · sotfs WAL EP cap in procd's CSpace.  Minted by root from
+ * orch's listen EP (unbadged · op label routes the call).  The IPC
+ * stub below seL4_Calls this slot with SOTFS_OP_WAL_LOG and packs the
+ * 48-byte procd_mut payload into MR(2..7).  0 until argv[3] arrives. */
+seL4_CPtr g_sotfs_wal_ep = 0;
+
+/* α · PR 4 · cross-process WAL writer IPC client.  Sends the procd_mut
+ * payload to orch over the WAL EP and returns the orch-side rc.  Payload
+ * is 48 B = 6 MRs (matches sotfs_wal_payload_procd_mut_t alignment).
+ *
+ * On the wire:
+ *   call info · label = SOTFS_OP_WAL_LOG, length = 8 words
+ *   MR(0) = op label echo (some seL4 configs put label in MR(0) too · safe to set)
+ *   MR(1) = kind = SOTFS_WAL_KIND_PROCD_MUT
+ *   MR(2..7) = 48 B payload packed as 6 uint64_t MRs
+ *
+ * Reply · MR(0) = rc.  Errors propagate up unchanged so the caller can
+ * decide whether to surface them; procd_wal_log_p discards rc with
+ * (void) because the inline helper is best-effort. */
+int sotfs_wal_log_procd_mut(const sotfs_wal_payload_procd_mut_t *p) {
+    if (g_sotfs_wal_ep == 0) return -38; /* -ENOSYS · WAL EP not wired */
+    if (p == NULL) return -22;            /* -EINVAL */
+
+    /* Pack the 48-byte payload into 6 MRs (MR(2..7)).  The struct is
+     * uint64_t-aligned (pledge_mask trailing) so a direct cast is sound.
+     * Compile-time sanity check guards future field reordering. */
+    _Static_assert(sizeof(sotfs_wal_payload_procd_mut_t) == 48,
+                   "procd_mut must remain 48 B for 6-MR packing");
+    const uint64_t *src = (const uint64_t *)p;
+    seL4_SetMR(0, (seL4_Word)SOTFS_OP_WAL_LOG);
+    seL4_SetMR(1, (seL4_Word)SOTFS_WAL_KIND_PROCD_MUT);
+    for (int i = 0; i < 6; i++) {
+        seL4_SetMR(2 + i, (seL4_Word)src[i]);
+    }
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(SOTFS_OP_WAL_LOG,
+                                                    0, 0, 8);
+    (void)seL4_Call(g_sotfs_wal_ep, info);
+    return (int)seL4_GetMR(0);
+}
 
 extern void *procd_shm_init(void);
 extern procd_reply_t procd_handle_spawn      (const procd_request_t *req);
@@ -62,9 +111,42 @@ extern procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
     seL4_CPtr ev_ntf    = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
+    /* α · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
+     * The cap is captured so a future non-blocking transport (PR 5+ async
+     * SHM ring or dedicated sotfs daemon) can flip g_wal_attached without
+     * a fresh root mint.
+     *
+     * IMPORTANT · g_wal_attached stays 0 in PR 4 because the synchronous
+     * seL4_Call back into orch's listen EP would deadlock: every procd
+     * lifecycle handler is itself invoked via seL4_Call from orch/lucas,
+     * so orch is blocked waiting for procd's reply at that moment and
+     * NOT in seL4_Recv on its listen EP.  The procd→orch WAL IPC would
+     * never complete.  PR 5 introduces an async SHM-ring transport that
+     * sidesteps this and flips the gate.
+     *
+     * Coverage parity for PR 4: lucas-side emitters in orch's address
+     * space already mirror their mutations via sotguard_emit (which
+     * directly calls sotfs_wal_log_sentinel_ev in-process · no IPC).
+     * Phantom redirects are mirrored directly from lucas/handlers_net.c
+     * via the in-process WAL call.  Only the procd-authoritative proc_t
+     * deltas miss this PR · they ship in PR 5. */
+    seL4_CPtr wal_ep    = (argc > 3) ? (seL4_CPtr)atol(argv[3]) : 0;
 
-    printf("[procd] alive · ep=%lu ntf=%lu\n",
-           (unsigned long)listen_ep, (unsigned long)ev_ntf);
+    if (wal_ep != 0) {
+        g_sotfs_wal_ep = wal_ep;
+        /* PR 4 · DEFER the gate flip · synchronous WAL IPC back into orch
+         * would deadlock during procd handler execution (see comment
+         * above).  PR 5 lands the async transport and flips the gate. */
+        g_wal_attached = 0;
+        printf("[procd] WAL EP captured · wal_ep=%lu (g_wal_attached=0 · IPC deferred to PR 5)\n",
+               (unsigned long)wal_ep);
+    } else {
+        printf("[procd] WAL writer disabled · no wal_ep in argv[3]\n");
+    }
+
+    printf("[procd] alive · ep=%lu ntf=%lu wal_ep=%lu\n",
+           (unsigned long)listen_ep, (unsigned long)ev_ntf,
+           (unsigned long)wal_ep);
     printf("[procd] abi v%u · sizeof(proc_t)=%zu thread_t=%zu req=%zu reply=%zu event=%zu\n",
            (unsigned)PROCD_ABI_VERSION,
            sizeof(proc_t), sizeof(thread_t),

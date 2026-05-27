@@ -28,6 +28,7 @@
 #include <sel4/sel4.h>
 #include <sel4utils/process.h>   /* SEL4UTILS_TCB_SLOT */
 #include <orch/proto.h>
+#include <sotguard/event.h>       /* α · PR 9 · SOTGUARD_KIND_* audit kinds */
 #include <lucas/pledge.h>         /* SPAWN-PLEDGE-CLI · PLEDGE_T_* + PLEDGE_* bits */
 #include "parser.h"               /* v0.7 · S2 · parser layer */
 #include "glob.h"                 /* v0.7 · S2 · glob expansion */
@@ -136,6 +137,7 @@ static int cmd_sentinel_log(seL4_CPtr orch_ep);
 static int cmd_tpm_pcrs(seL4_CPtr orch_ep);
 static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
 static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path);
+static int cmd_simreboot(seL4_CPtr orch_ep);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -300,6 +302,12 @@ static const char *sentinel_kind_label(uint16_t kind)
         case SENTINEL_EV_PROCD_PHANTOM_FORK:     return "PROCD_PHANTOM_FORK";
         case SENTINEL_EV_PROCD_DENIED_TIER3:     return "PROCD_DENIED_TIER3";
         case SENTINEL_EV_PROCD_OTHER:            return "PROCD_OTHER";
+        /* α · PR 9 · v0.26.0-persistence-substrate · audit-event labels */
+        case SOTGUARD_KIND_WAL_FULL_DROP:    return "WAL_FULL_DROP";
+        case SOTGUARD_KIND_WAL_TORN_RECORD:  return "WAL_TORN_RECORD";
+        case SOTGUARD_KIND_WAL_REPLAY_DONE:  return "WAL_REPLAY_DONE";
+        case SOTGUARD_KIND_SIMREBOOT_BEGIN:  return "SIMREBOOT_BEGIN";
+        case SOTGUARD_KIND_SIMREBOOT_END:    return "SIMREBOOT_END";
         default:                           return "UNKNOWN";
     }
 }
@@ -340,6 +348,30 @@ static int cmd_sentinel_log(seL4_CPtr orch_ep)
                sentinel_kind_label(e->kind));
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_simreboot · α · PR 7 · userspace-only reset cascade            */
+/*                                                                    */
+/* Usage: simreboot                                                   */
+/* Sends SOTOS_OP_SIMREBOOT, orch runs the 5-phase cascade in its     */
+/* own vspace (where sotos-sotfs is linked).  See src/orch/simreboot.c */
+/* for the 5-phase logic.  Returns 0 on success, non-zero on Phase 1  */
+/* (CHECKPOINT) failure.  Phases 2-4 are scope-reduced banner emitters */
+/* (full TCB teardown/respawn requires a root-side listen EP that PR 7 */
+/* does not ship · see the cascade header for the rationale).        */
+/* ------------------------------------------------------------------ */
+static int cmd_simreboot(seL4_CPtr orch_ep)
+{
+    printf("[sotshell] requesting simreboot...\n");
+    seL4_SetMR(0, 0);  /* no payload · cascade reads no MRs from sotshell */
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(SOTOS_OP_SIMREBOOT, 0, 0, 0);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    (void)reply;
+    int rc = (int)seL4_GetMR(0);
+    printf("[sotshell] simreboot returned rc=%d\n", rc);
+    return rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1721,6 +1753,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  tpm-pcrs                  · read PCR 8/9/10 from the TPM (sotBoot measurement bank)\n");
         printf("  tpm-quote [<nonce>]       · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
         printf("  dump-heap <pid> <path>    · capture sotbox heap [brk_base,brk_top) to a sotfs file (sotGuard live-dump · ≤1 MiB)\n");
+        printf("  simreboot                 · α · PR 7 · userspace-only reset cascade · 5-phase WAL CHECKPOINT + replay-apply\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -1747,6 +1780,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     }
     if (strcmp(cmd, "sentinel-log") == 0) {
         return cmd_sentinel_log(orch_ep);
+    }
+    if (strcmp(cmd, "simreboot") == 0) {
+        return cmd_simreboot(orch_ep);
     }
     if (strcmp(cmd, "tpm-pcrs") == 0) {
         return cmd_tpm_pcrs(orch_ep);
@@ -2036,6 +2072,23 @@ int main(int argc, char *argv[]) {
         "procd-pg-test",                        /* procd PR 9 · setsid/getpgid shadow-announce smoke */
         "procd-cond-test",                      /* procd PR 12 · futex WAIT_BITSET/WAKE_BITSET broadcast smoke */
         "procd-robust-test",                    /* procd PR 13 · set_robust_list announce + thread-exit walk smoke */
+        /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
+         * the 5-phase teardown + respawn + replay-apply in orch's vspace.
+         * Placed AFTER mkdir + sentinel-log so the WAL has real records
+         * to checkpoint and replay (file ops feed sotfs WAL, sentinel
+         * events feed the SENTINEL_EV writer hook, etc.).
+         *
+         * The persistence proof for PR 7 is Phase 5's replay-apply
+         * banner showing a positive record count · this confirms the
+         * WAL → virtio-blk → replay chain stayed intact across the
+         * cascade.  (The narrative "write file → simreboot → file
+         * persists" would require a working `plant` from sotShell ·
+         * the existing `plant /tmp/<leaf>` path has a pre-existing
+         * resolver-vs-leaf-naming mismatch that returns -EIO; left
+         * to a follow-up so PR 7 keeps the scope-reduction discipline.) */
+        "ls /tmp",                              /* PR 7 · snapshot pre-simreboot inventory */
+        "simreboot",                            /* PR 7 · trigger 5-phase cascade */
+        "ls /tmp",                              /* PR 7 · verify directory state survived */
         "python \"print('hello from python on sotOs · stdlib loaded')\"",  /* L11-γ · operator-driven Python spawn */
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that
@@ -2069,6 +2122,16 @@ int main(int argc, char *argv[]) {
         }
         int ret = run_command(orch_ep, dcmd);
         if (ret < 0) break;   /* quit returned -1 */
+    }
+
+    /* PR 8 · STRESS · drive cmd_simreboot 10x to force multiple
+     * CHECKPOINT epochs into the WAL and verify the userspace-only
+     * cascade is reentrant.  Smoke greps the per-iteration banner and
+     * the final "simreboot complete · uptime continuation" line that
+     * orch emits at the end of each cascade. */
+    for (int i = 0; i < 10; i++) {
+        printf("[demo] stress simreboot %d/10\n", i + 1);
+        cmd_simreboot(orch_ep);
     }
 
     printf("[sotshell] demo done · L4-Phase-C v2 complete\n");

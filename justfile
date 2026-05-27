@@ -153,7 +153,8 @@ run-headless timeout="240" log="/tmp/sotos-boot.log":
     @echo ""
     @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
-# Run smoke test suite (L1-L11 milestones).  Expected: 46/46.
+# Run smoke test suite (L1-L11 milestones + PR 8 STRESS + WAL-UNIT).
+# Budget bumped to ~300s for PR 8 · 10x simreboot stress.
 smoke:
     @test -f scripts/smoke-l1-l8.sh || (echo "scripts/smoke-l1-l8.sh missing"; exit 1)
     pkill -9 qemu-system-x86_64 2>/dev/null || true

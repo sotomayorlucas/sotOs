@@ -23,7 +23,7 @@
 | sotNet-δ Phase 2 · Rollback | 2–3 | 1 | Core / Network |
 | L9 Concurrency story | ~5 | 1–2 | Core |
 | sotShell extensibility | ~3 | 1 | UX |
-| sotFS persistence v2 (WAL replay) | ~2 | 1 | Core |
+| sotFS persistence v2 (WAL replay) | Done · v0.26.0-persistence-substrate |
 | Performance benchmarks | ~3 | 1 | Validation |
 
 ---
@@ -501,15 +501,31 @@ A plugin architecture prevents the main binary from becoming unwieldy.
 
 ### sotFS Persistence v2 · WAL Replay Actually Applies Records
 
-**Goal**: On reboot, the WAL replay pass does not just scan-and-report but
-actually re-applies committed transactions. The filesystem state after reboot
-matches the state at shutdown.
+**Status**: Done · v0.26.0-persistence-substrate (Stage 7 spec α).
 
-**Why later**: Current WAL replay logs "found committed tx" but does not
-actually reconstruct the post-commit inode state. This means filesystem
-persistence is log-only, not durable. v2 closes this gap.
+The 9-PR `persistence-substrate` plan landed the WAL v2 record framing
+(CRC64 + 24 B outer header + 4 new payload kinds), per-subsystem replay
+handlers for procd / sentinel / sotnet, the simreboot cascade, CHECKPOINT
+throttling, audit events through the unified sentinel-log, and perf
+baselines in `docs/bench/wal-v2-baseline.md`.  Five new audit kinds
+(`WAL_FULL_DROP`, `WAL_TORN_RECORD`, `WAL_REPLAY_DONE`, `SIMREBOOT_BEGIN`,
+`SIMREBOOT_END`) flow through `sentinel-log` for operator triage.
 
-**Estimated effort**: ~2 dispatches · 1 session
+See `docs/bench/wal-v2-baseline.md` for measured baselines and known α
+scope reductions.
+
+### Stage 7 follow-ups (post-α)
+
+- **β · Init + Cron Scheduler** · `sotinit` ELF, unit file format, cron tick driver. Builds on α's persistence.
+- **γ · Fake-Persistence Functor + Stage 7 Demo** · `F_persistence` functor for `/etc/cron.d/*`, `~/.bashrc`, etc · sentinel rules around persistence install · Stage 7 demo narrative. Builds on α + β.
+
+### α deferred items
+
+- procd writer gate (deadlock workaround · needs async SHM-ring transport)
+- simreboot Phases 2-4 real teardown/respawn (currently banner-only)
+- Replay narrowing via `sotfs_wal_find_last_checkpoint`
+- Sentinel history cap > 256 (currently drops 1000+ records per boot)
+- True kernel restart (QEMU shutdown + restore)
 
 ---
 

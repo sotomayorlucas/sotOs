@@ -24,6 +24,32 @@
 #include <sel4/sel4.h>
 #include <orch/proto.h>
 #include <procd/proto.h>
+/* α · PR 4 · sentinel writer · mirror events to the sotfs WAL over the
+ * orch listen EP via SOTFS_OP_WAL_LOG.  sentinel is a separate process
+ * that does NOT link sotos-sotfs, so the WAL log path is pure IPC. */
+#include <sotfs/wal.h>
+#include <sotfs/wal_ipc.h>
+
+/* sentinel-side WAL writer state · gated by g_wal_attached, populated
+ * at startup from argv[4].  The IPC stub seL4_Calls orch's listen EP
+ * with SOTFS_OP_WAL_LOG and packs the 24 B sentinel_ev payload into
+ * 3 MRs (MR(2..4)).  Mirrors the procd writer in src/procd/main.c. */
+int g_wal_attached = 0;
+static seL4_CPtr g_sotfs_wal_ep = 0;
+
+static void sentinel_wal_log_ev(const sotfs_wal_payload_sentinel_ev_t *p) {
+    if (!g_wal_attached || g_sotfs_wal_ep == 0 || p == NULL) return;
+    _Static_assert(sizeof(sotfs_wal_payload_sentinel_ev_t) == 24,
+                   "sentinel_ev must remain 24 B for 3-MR packing");
+    const uint64_t *src = (const uint64_t *)p;
+    seL4_SetMR(0, (seL4_Word)SOTFS_OP_WAL_LOG);
+    seL4_SetMR(1, (seL4_Word)SOTFS_WAL_KIND_SENTINEL_EV);
+    for (int i = 0; i < 3; i++) {
+        seL4_SetMR(2 + i, (seL4_Word)src[i]);
+    }
+    (void)seL4_Call(g_sotfs_wal_ep,
+                    seL4_MessageInfo_new(SOTFS_OP_WAL_LOG, 0, 0, 5));
+}
 
 /* S-THRESH · per-pid write threshold for the Tier-0 → Tier-1 auto-promote
  * rule.  Raised 5 → 50 so that the agent_deception demo (inject-script
@@ -62,6 +88,10 @@ int main(int argc, char *argv[]) {
     seL4_CPtr recv_ep    = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
     seL4_CPtr orch_ep    = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
     seL4_CPtr procd_ep   = (argc > 3) ? (seL4_CPtr)atol(argv[3]) : 0;
+    /* α · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
+     * 0 = WAL IPC disabled · g_wal_attached stays 0 and the mirror call
+     * inside the dispatch loop becomes a no-op. */
+    seL4_CPtr wal_ep     = (argc > 4) ? (seL4_CPtr)atol(argv[4]) : 0;
 
     if (recv_ep == 0) {
         printf("[sentinel-ext] FATAL · no event EP in argv[1]\n");
@@ -70,9 +100,27 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    printf("[sentinel-ext] spawned · receiving on EP slot=%lu · orch callback EP=%lu · procd EP=%lu\n",
+    if (wal_ep != 0) {
+        g_sotfs_wal_ep = wal_ep;
+        /* PR 4 · DEFER the gate flip · synchronous WAL IPC back into orch
+         * would deadlock during sentinel-event handling because orch /
+         * lucas invokes sentinel via seL4_Call and blocks waiting for
+         * sentinel's reply.  A sentinel→orch WAL call inside that window
+         * cannot complete.  Coverage parity is achieved by the
+         * sotguard_emit hook (in orch's address space, direct call · no
+         * IPC) which fires before the sentinel-ext IPC at every emitter
+         * site.  PR 5 lands the async SHM-ring transport that lifts the
+         * deadlock and flips this gate. */
+        g_wal_attached = 0;
+        printf("[sentinel-ext] WAL EP captured · wal_ep=%lu (g_wal_attached=0 · IPC deferred to PR 5)\n",
+               (unsigned long)wal_ep);
+    } else {
+        printf("[sentinel-ext] WAL writer disabled · no wal_ep in argv[4]\n");
+    }
+
+    printf("[sentinel-ext] spawned · receiving on EP slot=%lu · orch callback EP=%lu · procd EP=%lu · wal EP=%lu\n",
            (unsigned long)recv_ep, (unsigned long)orch_ep,
-           (unsigned long)procd_ep);
+           (unsigned long)procd_ep, (unsigned long)wal_ep);
 
     /* Per-sotbox write counters · indexed by fake_pid (1-based, max 15). */
     uint32_t write_counts[16];
@@ -112,6 +160,21 @@ int main(int argc, char *argv[]) {
 
         printf("[sentinel-ext] event pid=%d kind=%d arg=%lu\n",
                pid, kind, (unsigned long)arg);
+
+        /* α · PR 4 · WAL mirror is INTENTIONALLY NOT performed here.
+         * Calling seL4_Call(g_sotfs_wal_ep) inside this loop would
+         * deadlock because orch is blocked waiting for OUR reply (the
+         * SENTINEL_EVENT IPC is a synchronous call from orch / lucas).
+         * Orch's listen-EP is not in seL4_Recv during that window so a
+         * sentinel→orch WAL call would never complete.  The equivalent
+         * coverage is achieved by the sotguard_emit hook in
+         * src/sotguard/event_bus.c · lucas-side emitters call it
+         * BEFORE seL4_Call(sentinel_ep), so the WAL append happens in
+         * orch's address space (direct sotos-sotfs link) where no IPC
+         * is needed.  sentinel-ext's g_wal_attached + g_sotfs_wal_ep
+         * stay populated for future post-reply mirror points (e.g.
+         * tier-promote decisions) once the IPC ordering can guarantee
+         * orch is back in seL4_Recv. */
 
         /* sotNet-δ Phase 3 · NET_PRECOMMIT must reply with a decision
          * BEFORE the caller can proceed.  Handle it first, then continue

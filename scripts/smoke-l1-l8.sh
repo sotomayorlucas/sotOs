@@ -24,8 +24,8 @@ if [[ ! -f "$KERNEL" || ! -f "$INITRD" ]]; then
   exit 2
 fi
 
-echo "Booting sotOs in QEMU (90s budget · bumped from 40s after L11-β-2: Python init takes ~50s)..."
-timeout 90 qemu-system-x86_64 \
+echo "Booting sotOs in QEMU (120s budget · PR 8 bumped from 90s for 10x simreboot stress · virtio-blk per-read log throttled)..."
+timeout 120 qemu-system-x86_64 \
   -m 2048 -display none -serial stdio -enable-kvm -cpu host \
   -kernel "$KERNEL" -initrd "$INITRD" \
   -drive file="$ROOT/build/images/sotfs.img",format=raw,if=none,id=sd0 \
