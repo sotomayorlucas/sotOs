@@ -271,6 +271,52 @@ int main(void)
         }
     }
 
+    /* sotinit Path D · Phase 1: allocate sotinit listen EP + configure
+     * sotinit process BEFORE spawning orch · same allocman-pool-freshness
+     * rationale as procd above.  sotinit is the systemd-style init
+     * scheduler · sibling of orch / procd in the Path D layout.  PR 1
+     * scaffold spawns the ELF with a single listen EP slot in argv[1];
+     * subsequent PRs add unit file parsing, the procd OP_SPAWN client
+     * path for service activation, and the operator query handlers.
+     *
+     * Spec: docs/superpowers/specs/2026-05-27-init-cron-scheduler-design.md §3.
+     */
+    vka_object_t sotinit_listen_ep_obj;
+    memset(&sotinit_listen_ep_obj, 0, sizeof(sotinit_listen_ep_obj));
+    sel4utils_process_t sotinit_proc;
+    memset(&sotinit_proc, 0, sizeof(sotinit_proc));
+    int sotinit_configured = 0;
+    seL4_CPtr sotinit_listen_slot = 0;
+
+    {
+        int rc = vka_alloc_endpoint(&env.vka, &sotinit_listen_ep_obj);
+        if (rc != 0) {
+            printf("[root] sotinit listen EP alloc failed (err=%d) · sotinit disabled\n", rc);
+        } else {
+            sel4utils_process_config_t cfg = process_config_default_simple(
+                &env.simple, "sotOs-sotinit", seL4_MaxPrio);
+            cfg = process_config_mcp(cfg, seL4_MaxPrio);
+            int cfg_rc = sel4utils_configure_process_custom(
+                &sotinit_proc, &env.vka, &env.vspace, cfg);
+            if (cfg_rc != 0) {
+                printf("[root] sotinit configure_process_custom failed (err=%d)\n", cfg_rc);
+            } else {
+                cspacepath_t path;
+                vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr, &path);
+                sotinit_listen_slot = sel4utils_mint_cap_to_process(
+                    &sotinit_proc, path, seL4_AllRights, 0 /* unbadged */);
+                if (sotinit_listen_slot != 0) {
+                    sotinit_configured = 1;
+                    printf("[root] sotinit configured · listen_ep=%lu slot=%lu\n",
+                           (unsigned long)sotinit_listen_ep_obj.cptr,
+                           (unsigned long)sotinit_listen_slot);
+                } else {
+                    printf("[root] sotinit listen EP mint failed\n");
+                }
+            }
+        }
+    }
+
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
     sel4utils_process_t orch_proc;
@@ -714,6 +760,35 @@ int main(void)
             printf("[root] wal-unit spawned\n");
         } else {
             printf("[root] wal-unit spawn failed (rc=%d)\n", wal_run_rc);
+        }
+    }
+
+    /* sotinit Path D · Phase 2: now that orch is spawned and procd is up,
+     * resume sotinit with argv = [name, listen_slot].  PR 1 is scaffold-
+     * only · the banner + idle yield is enough to verify the cascade.
+     * Subsequent PRs add operator-driven IPC handlers + the procd
+     * OP_SPAWN client path for activating services.
+     *
+     * Placed after procd's Phase 2 spawn so the boot order is:
+     *   orch (Path D root) -> sentinel -> phantom -> procd -> sotinit
+     * which matches the dependency order: sotinit calls procd OP_SPAWN
+     * for activated services (PR 3+), and procd needs orch alive for
+     * the WAL EP. */
+    if (sotinit_configured) {
+        char sotinit_argv0[16];
+        char sotinit_argv1[32];
+        snprintf(sotinit_argv0, sizeof(sotinit_argv0), "sotOs-sotinit");
+        snprintf(sotinit_argv1, sizeof(sotinit_argv1), "%lu",
+                 (unsigned long)sotinit_listen_slot);
+        char *sotinit_argv_ptrs[2] = { sotinit_argv0, sotinit_argv1 };
+        int rc = sel4utils_spawn_process_v(&sotinit_proc, &env.vka,
+                                            &env.vspace, 2,
+                                            sotinit_argv_ptrs, 1 /* resume */);
+        if (rc == 0) {
+            printf("[root] sotinit spawned · pid=%lu\n",
+                   (unsigned long)sotinit_proc.thread.tcb.cptr);
+        } else {
+            printf("[root] sotinit spawn failed rc=%d\n", rc);
         }
     }
 

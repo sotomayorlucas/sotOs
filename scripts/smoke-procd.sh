@@ -225,6 +225,11 @@ declare -a CHECKS=(
   # cascade is reentrant because we got past iteration 1.
   "STRESS·simreboot-10x:\\[demo\\] stress simreboot 10/10"
   "STRESS·survives:\\[root\\] simreboot complete · uptime continuation"
+  # β · PR 1 · sotinit scaffold ELF.  Spawned by root as a Path D sibling
+  # of procd · banner-only in PR 1 (idle yield after print).  Subsequent
+  # PRs add the unit registry, the operator-driven IPC dispatcher, and
+  # the procd OP_SPAWN client path for service activation.
+  "SOTINIT·alive:\\[sotinit\\] alive · ep="
 )
 
 fail=0
