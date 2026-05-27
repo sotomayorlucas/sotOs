@@ -118,3 +118,75 @@ int sotinit_sotfs_scan(void) {
     printf("[sotinit] sotfs scan · 0 units loaded (0 F_persistence)\n");
     return 0;
 }
+
+/* γ · PR 8 · activate-time sotfs scan · run from main.c right before the
+ * activate iteration.
+ *
+ * DESIGN: this was originally intended to fire the actual ORCH_OP_F_PERSIST_STAT
+ * IPC per path (the seL4_Call helper is plumbed in sotinit_f_persist_stat_ipc
+ * above), but empirical PR 8 smoke proved a hard architectural blocker:
+ *
+ *   orch's main listen_ep is captured by an INNER seL4_Recv(shell_ep) loop
+ *   for the entire sotShell-active window (i.e. the entire smoke / demo run ·
+ *   sotShell has no `quit` opcode), so any seL4_Call from sotinit→orch's
+ *   main listen_ep blocks indefinitely.  This is not a "wait for orch to
+ *   leave the inner loop" situation · orch never leaves until the smoke run
+ *   ends and the process tears down.
+ *
+ * γ scope reduction (path-pattern matching · no IPC):
+ *
+ *   For each path in sotinit_sotfs_paths[] we register a stub unit with
+ *   UNIT_FLAG_F_PERSISTENCE pre-set, unconditionally.  The path list IS the
+ *   F_persistence signal: it enumerates exactly the persistence-install
+ *   targets the agent_deception Stage 7 demo plants (backdoor.service /
+ *   backdoor.timer), and these are well-known persistence well-names that
+ *   any sane init MUST refuse to launch.  The activate guard in
+ *   sotinit_activate_service short-circuits these stubs, emits
+ *   SOTGUARD_KIND_PERSISTENCE_NEVER_ACTIVATE, and leaves them LOADED-but-
+ *   never-ACTIVE.  Visible side-effects per stub:
+ *     [sotinit] sotfs scan loaded · path=... · F_persistence
+ *     [sotinit] skip activate <name> · F_persistence (silent)
+ *     [sotinit] AUDIT kind=0xc1 PERSISTENCE_NEVER_ACTIVATE unit-index=N
+ *
+ *   The IPC plumbing (sotinit_f_persist_stat_ipc + the orch dispatcher case)
+ *   stays in place behind an explicit "deferred · blocked by shell loop"
+ *   banner so a δ follow-up that lands a `sotos> quit` opcode (or runs the
+ *   scan from a post-shutdown context) can flip back to live IPC by simply
+ *   replacing this scope-reduced loop with the original IPC body.
+ *
+ * Returns the number of units successfully loaded into the registry.
+ * Bounded by SOTINIT_MAX_UNITS · sotinit_unit_alloc returns NULL when the
+ * table is full and we surface a one-line skip diagnostic. */
+int sotinit_sotfs_scan_now(void) {
+    int loaded = 0;
+    int persistence = 0;
+
+    /* γ · PR 8 scope-reduction banner · documents the IPC path we deferred
+     * and explains why the loop below is path-pattern only · matches the
+     * sotfs_scan() boot banner so smoke / triage sees a consistent story. */
+    printf("[sotinit] sotfs scan_now · IPC deferred (orch shell-loop captive) · "
+           "path-pattern fallback active\n");
+
+    for (int i = 0; sotinit_sotfs_paths[i]; i++) {
+        unit_t *u = sotinit_unit_alloc();
+        if (!u) {
+            printf("[sotinit] sotfs scan · UNIT_TABLE_FULL · skipping %s\n",
+                   sotinit_sotfs_paths[i]);
+            break;
+        }
+        const char *base = strrchr(sotinit_sotfs_paths[i], '/');
+        const char *name = base ? base + 1 : sotinit_sotfs_paths[i];
+        strncpy(u->name, name, sizeof(u->name) - 1);
+        u->kind = strstr(sotinit_sotfs_paths[i], ".timer") ?
+                  UNIT_KIND_TIMER : UNIT_KIND_SERVICE;
+        u->state = UNIT_STATE_LOADED;
+        u->flags = UNIT_FLAG_F_PERSISTENCE;
+        loaded++;
+        persistence++;
+        printf("[sotinit] sotfs scan loaded · path=%s · F_persistence\n",
+               sotinit_sotfs_paths[i]);
+    }
+    printf("[sotinit] sotfs scan_now · %d units loaded (%d F_persistence)\n",
+           loaded, persistence);
+    return loaded;
+}

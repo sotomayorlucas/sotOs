@@ -82,6 +82,13 @@ int main(int argc, char *argv[]) {
      * of the activation order · PR 8 hands them an audit-only path). */
     sotinit_sotfs_scan();
 
+    /* γ · PR 8 · activate-time sotfs scan · path-pattern registration of
+     * F_persistence stub units, ran BEFORE the topo sort so those stubs
+     * land in the activation order alongside the rest.  The scope-reduction
+     * rationale (why this is no longer the real IPC) lives in
+     * sotfs_scan.c::sotinit_sotfs_scan_now's header. */
+    sotinit_sotfs_scan_now();
+
     /* PR 4 · resolve activation order via Kahn's topological sort over
      * the After= dependency DAG.  On cycle, sotinit_topo_sort still
      * returns a full permutation (acyclic prefix + remaining units in
@@ -97,7 +104,11 @@ int main(int argc, char *argv[]) {
 
     /* PR 3 · activate every .service in state=LOADED via procd OP_SPAWN.
      * Targets stay in LOADED (no ExecStart to fire); timers wait for PR 7+.
-     * Activation order now respects After= via the topo-sorted walk above. */
+     * Activation order now respects After= via the topo-sorted walk above.
+     *
+     * γ · PR 8 · units tagged UNIT_FLAG_F_PERSISTENCE by sotinit_sotfs_scan_now
+     * are walked here too · sotinit_activate_service short-circuits with an
+     * audit emit instead of dispatching to procd. */
     uint32_t active = 0;
     for (uint32_t i = 0; i < order_n; i++) {
         unit_t *u = sotinit_unit_by_index(order[i]);
