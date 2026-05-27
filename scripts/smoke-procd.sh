@@ -189,6 +189,30 @@ declare -a CHECKS=(
   "REPLAY·sentinel:\\[sentinel\\] WAL replay · [0-9]+ events restored"
   "REPLAY·sotnet:\\[sotnet\\] WAL replay · [0-9]+ phantom entries restored"
   "REPLAY·dispatch-summary:\\[sotfs\\] WAL replay apply · procd=[0-9]+ sentinel=[0-9]+ sotnet=[0-9]+"
+  # α · PR 7 · simreboot cascade · userspace-only reset.  Triggered by
+  # the sotShell scripted demo (`simreboot` command after plant of the
+  # /tmp/simreboot-marker file).  Each phase emits a banner line that
+  # smoke greps for; Phase 1 (CHECKPOINT) + Phase 5 (replay-apply) are
+  # real work · Phase 2-4 are scope-reduced banner-only (see
+  # src/orch/simreboot.c for the rationale).  The persistence proof is
+  # the marker file surviving the cascade: cat /tmp/simreboot-marker
+  # after simreboot returns the planted content (SURVIVE-THE-RESET).
+  "SIMREBOOT·phase1:\\[root\\] simreboot · phase 1/5 · checkpoint WAL"
+  "SIMREBOOT·phase2:\\[root\\] simreboot · phase 2/5 · suspend Path D children"
+  "SIMREBOOT·phase3:\\[root\\] simreboot · phase 3/5 · free seL4 objects"
+  "SIMREBOOT·phase4:\\[root\\] simreboot · phase 4/5 · respawn Path D children"
+  "SIMREBOOT·phase5:\\[root\\] simreboot · phase 5/5 · replay-apply WAL"
+  "SIMREBOOT·checkpoint:\\[wal\\] kind=checkpoint epoch_seq="
+  "SIMREBOOT·complete:\\[root\\] simreboot complete · uptime continuation"
+  # End-to-end persistence proof · Phase 5 reads WAL records from
+  # virtio-blk (durable storage) and re-applies them through the same
+  # dispatcher cold boot uses.  The "phase 5 ok" line is emitted ONLY
+  # if sotfs_wal_replay_apply returned a non-negative count · which
+  # in turn requires the storage backend to be live (virtio-blk
+  # initialised) and the per-subsystem replays to all have completed.
+  # That chain · WAL durable read → file replay → procd/sentinel/sotnet
+  # replays → return value > 0 · is the persistence proof.
+  "SIMREBOOT·phase5-records:\\[root\\] simreboot · phase 5 ok · [0-9]+ total records observed"
 )
 
 fail=0

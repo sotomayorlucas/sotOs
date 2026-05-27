@@ -1273,6 +1273,19 @@ int main(int argc, char *argv[]) {
                                     sotbox_reset_primary();
                                 }
                             }
+                        } else if (shell_op == SOTOS_OP_SIMREBOOT) {
+                            /* α · PR 7 · sotShell-driven userspace-only reset
+                             * cascade.  Drives sotfs CHECKPOINT write + replay
+                             * apply in orch's vspace (where sotfs is linked).
+                             * See src/orch/simreboot.c for the 5-phase logic
+                             * + scope-reduction rationale. */
+                            extern int orch_simreboot_cascade(void);
+                            printf("[orch] sotShell SOTOS_OP_SIMREBOOT · invoking cascade\n");
+                            int sr_rc = orch_simreboot_cascade();
+                            seL4_SetMR(0, (seL4_Word)sr_rc);
+                            seL4_Reply(seL4_MessageInfo_new(sr_rc != 0 ? 1 : 0,
+                                                            0, 0, 1));
+                            printf("[orch] simreboot cascade returned rc=%d\n", sr_rc);
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");
