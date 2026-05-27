@@ -1439,6 +1439,24 @@ int main(int argc, char *argv[]) {
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 return 0;
             }
+            /* γ · F_persistence PR 5 · cross-process audit emission.
+             *
+             * sotinit / sotcron seL4_Call here to land their audit events
+             * in orch's sentinel_log ring (same buffer sotShell queries via
+             * ORCH_OP_QUERY_SENTINEL_LOG).  Lucas — in orch's vspace —
+             * calls orch_sentinel_log_append directly; this op only serves
+             * the out-of-vspace callers.  Wire format documented in
+             * include/orch/proto.h alongside the op define. */
+            case ORCH_OP_AUDIT_APPEND: {
+                uint64_t packed = seL4_GetMR(1);
+                uint16_t kind = (uint16_t)(packed & 0xFFFF);
+                uint32_t slot = (uint32_t)((packed >> 16) & 0xFFFFFFFF);
+                uint64_t arg0 = seL4_GetMR(2);
+                orch_sentinel_log_append(slot, kind, arg0, /*arg1=*/0);
+                seL4_SetMR(0, 0);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
+                break;
+            }
             /* α · PR 4 · cross-process WAL writer EP.
              * Path D siblings (procd, sentinel) call this op to mirror
              * their proc_t / event mutations into the sotfs WAL · sotfs

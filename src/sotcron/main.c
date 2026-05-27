@@ -3,6 +3,8 @@
  * argv[0] = "sotOs-sotcron"
  * argv[1] = listen EP slot
  * argv[2] = sotinit listen EP slot (PR 8 · 0 if sotinit was not configured)
+ * argv[3] = orch audit EP slot (γ · F_persistence PR 5 · 0 disables
+ *          cross-process audit · audit_emit falls back to printf-only)
  *
  * PR 7 · scaffold + TSC calibration + idle poll loop.
  * PR 8 · OnCalendar / OnUnitActiveSec parsers + fire dispatch into sotinit
@@ -35,6 +37,7 @@
 #include <sotcron/proto.h>
 #include <sotcron/timer.h>
 #include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTCRON_FIRE[_FAILED] */
+#include <sotos/audit_ipc.h> /* γ · F_persistence PR 5 · sotos_audit_set_ep */
 
 extern void sotcron_tsc_calibrate(void);
 extern uint64_t sotcron_tsc_now(void);
@@ -194,6 +197,16 @@ int main(int argc, char *argv[]) {
     g_sotinit_ep        = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
     printf("[sotcron] alive · ep=%lu sotinit_ep=%lu\n",
            (unsigned long)listen_ep, (unsigned long)g_sotinit_ep);
+
+    /* γ · F_persistence PR 5 · wire the audit-emit EP captured from argv[3]
+     * into audit_ipc.c.  After this call, sotos_audit_emit seL4_Calls the
+     * orch dispatcher (ORCH_OP_AUDIT_APPEND) so events land in the same
+     * sentinel-log ring sotShell queries.  When argv[3] is 0 (root could
+     * not mint), set_ep is still called · sotos_audit_emit detects the
+     * zero EP and falls back to a "(NO_EP)"-tagged printf. */
+    if (argc > 3) {
+        sotos_audit_set_ep((uintptr_t)atol(argv[3]));
+    }
 
     sotcron_tsc_calibrate();
 

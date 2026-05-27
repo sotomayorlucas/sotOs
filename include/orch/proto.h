@@ -430,4 +430,26 @@ typedef struct orch_dump_heap_reply {
  */
 #define SOTOS_OP_SIMREBOOT  0x80
 
+/* γ · F_persistence PR 5 · cross-process audit emission.
+ *
+ * sotinit / sotcron (separate ELFs from orch) marshal their audit events
+ * over this op so they all land in orch's unified sentinel-log ring (the
+ * same buffer sotShell `sentinel-log` queries).  Lucas — which lives in
+ * orch's vspace — calls orch_sentinel_log_append directly · no IPC.
+ *
+ * Wire format:
+ *   MR(0) = ORCH_OP_AUDIT_APPEND
+ *   MR(1) = (slot << 16) | (kind & 0xFFFF)
+ *   MR(2) = arg0
+ *   MR(3) = reserved (0)
+ *
+ * Reply · MR(0) = 0 (always success today · the ring is a fixed-size
+ * wrap buffer · overflow drops oldest, no error path).
+ *
+ * Value 0x91 chosen to sit just above SOTFS_OP_WAL_LOG (0x90) which is
+ * the WAL writer EP · keeps the cross-process orch-bound op codes
+ * clustered in 0x80-0x9F.
+ */
+#define ORCH_OP_AUDIT_APPEND  0x91
+
 #endif

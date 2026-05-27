@@ -12,7 +12,8 @@ set(SOTCRON_LIB_SOURCES
     tsc.c
     calendar.c
     scan.c
-    queries.c)
+    queries.c
+    audit_ipc.c)
 
 add_library(sotos-sotcron-lib STATIC ${SOTCRON_LIB_SOURCES})
 

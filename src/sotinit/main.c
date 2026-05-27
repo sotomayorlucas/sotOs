@@ -3,6 +3,8 @@
  * argv[0] = "sotOs-sotinit"
  * argv[1] = listen EP slot
  * argv[2] = procd listen EP slot (PR 3 · 0 if procd was not configured)
+ * argv[3] = orch audit EP slot (γ · F_persistence PR 5 · 0 disables
+ *          cross-process audit · audit_emit falls back to printf-only)
  *
  * PR 1 · scaffold (banner + idle yield · cascade smoke).
  * PR 2 · directory scan + INI parser + unit registry population.
@@ -17,6 +19,7 @@
 #include <sel4/sel4.h>
 #include <sotinit/proto.h>
 #include <sotinit/unit.h>
+#include <sotos/audit_ipc.h>
 
 /* PR 3 · launcher.c side · the procd listen EP captured from argv[2].
  * Defined here (not in launcher.c) so the launcher TU can be linked into
@@ -52,6 +55,16 @@ int main(int argc, char *argv[]) {
     g_procd_listen_ep   = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
     printf("[sotinit] alive · ep=%lu procd_ep=%lu\n",
            (unsigned long)listen_ep, (unsigned long)g_procd_listen_ep);
+
+    /* γ · F_persistence PR 5 · wire the audit-emit EP captured from argv[3]
+     * into audit_ipc.c.  After this call, sotos_audit_emit seL4_Calls the
+     * orch dispatcher (ORCH_OP_AUDIT_APPEND) so events land in the same
+     * sentinel-log ring sotShell queries.  When argv[3] is 0 (root could
+     * not mint), set_ep is still called · sotos_audit_emit detects the
+     * zero EP and falls back to a "(NO_EP)"-tagged printf. */
+    if (argc > 3) {
+        sotos_audit_set_ep((uintptr_t)atol(argv[3]));
+    }
 
     /* PR 2 · scan + parse the bundled demo unit fragments into the
      * registry.  Returns the count of loaded units · printed as part
