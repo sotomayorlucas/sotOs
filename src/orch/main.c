@@ -21,6 +21,11 @@
 #include <orch/sotbox.h>
 #include <cpio/cpio.h>
 #include <lucas/functor.h>
+/* PR 4 · WAL IPC dispatch · cross-process clients (procd / sentinel)
+ * seL4_Call the orch listen EP with SOTFS_OP_WAL_LOG; we unpack the kind
+ * from MR(1) and route to the local sotfs_wal_log_* function. */
+#include <sotfs/wal.h>
+#include <sotfs/wal_ipc.h>
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <vka/capops.h>
@@ -135,6 +140,14 @@ static seL4_CPtr           g_procd_ntf     = 0;
 static procd_event_ring_t *g_procd_ring    = NULL;
 static uint64_t            g_procd_tail    = 0;
 static uint64_t            g_procd_signals = 0;
+
+/* α · PR 4 · WAL writer gate for orch-internal callers (lucas/handlers_net.c
+ * → sotfs_wal_log_sotnet_phantom, sotguard_emit → sotfs_wal_log_sentinel_ev).
+ * Set to 1 after BOOTSTRAP completes · orch hosts sotos-sotfs as a linked
+ * library so the writes are direct calls (no IPC).  This is the LOCAL
+ * version of g_wal_attached for orch's address space · procd / sentinel
+ * own their own copies that gate their seL4_Call into SOTFS_OP_WAL_LOG. */
+int g_wal_attached = 0;
 
 /* Forward declaration · the audit-trail bridge in orch_procd_drain
  * (PR 15) calls orch_sentinel_log_append which is defined below. */
@@ -342,6 +355,15 @@ int main(int argc, char *argv[]) {
                     printf("[orch] orch_bootstrap_init failed (rc=%d)\n", rc);
                 } else {
                     bootstrapped = true;
+                    /* α · PR 4 · activate the in-process WAL writer gate.
+                     * sotos-sotfs is linked into orch via sotOs-lucas;
+                     * bootstrap completed so sotfs_wal_init has run (in
+                     * orch_bootstrap_init via the storage_virtio_blk or
+                     * storage_ram path).  Flip the gate so the
+                     * sotguard_emit + phantom_record_redirect hooks start
+                     * mirroring to WAL. */
+                    g_wal_attached = 1;
+                    printf("[orch] g_wal_attached=1 · WAL writer hooks armed\n");
 
                     /* sotFS-β-Phase-B · spawn sotOs-sto from orch's own VKA
                      * so sto_local.c can do real seL4_Call IPC.  The ELF is in
@@ -1313,6 +1335,66 @@ int main(int argc, char *argv[]) {
                 printf("[orch] SHUTDOWN received · halting\n");
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 return 0;
+            }
+            /* α · PR 4 · cross-process WAL writer EP.
+             * Path D siblings (procd, sentinel) call this op to mirror
+             * their proc_t / event mutations into the sotfs WAL · sotfs
+             * lives inside orch as a linked library so we just unpack the
+             * payload and call the local sotfs_wal_log_* function.
+             *
+             * Wire format · see include/sotfs/wal_ipc.h:
+             *   MR(1) = kind (SOTFS_WAL_KIND_*)
+             *   MR(2..N) = payload bytes packed 8 B per MR
+             *
+             * Reply · MR(0) = rc (0 on commit, negative on full / IO error).
+             */
+            case SOTFS_OP_WAL_LOG: {
+                uint32_t kind = (uint32_t)seL4_GetMR(1);
+                int rc = -22; /* EINVAL default · unknown kind */
+
+                if (kind == SOTFS_WAL_KIND_PROCD_MUT) {
+                    /* 48-byte payload · 6 MRs (MR(2..7)). */
+                    sotfs_wal_payload_procd_mut_t p;
+                    memset(&p, 0, sizeof(p));
+                    uint64_t *dst = (uint64_t *)&p;
+                    for (size_t i = 0; i < sizeof(p) / sizeof(uint64_t); i++) {
+                        dst[i] = (uint64_t)seL4_GetMR(2 + i);
+                    }
+                    rc = sotfs_wal_log_procd_mut(&p);
+                } else if (kind == SOTFS_WAL_KIND_SENTINEL_EV) {
+                    /* 24-byte payload · 3 MRs (MR(2..4)). */
+                    sotfs_wal_payload_sentinel_ev_t p;
+                    memset(&p, 0, sizeof(p));
+                    uint64_t *dst = (uint64_t *)&p;
+                    for (size_t i = 0; i < sizeof(p) / sizeof(uint64_t); i++) {
+                        dst[i] = (uint64_t)seL4_GetMR(2 + i);
+                    }
+                    rc = sotfs_wal_log_sentinel_ev(&p);
+                } else if (kind == SOTFS_WAL_KIND_SOTNET_PHANTOM) {
+                    /* 16-byte payload · 2 MRs (MR(2..3)). */
+                    sotfs_wal_payload_sotnet_phantom_t p;
+                    memset(&p, 0, sizeof(p));
+                    uint64_t *dst = (uint64_t *)&p;
+                    for (size_t i = 0; i < sizeof(p) / sizeof(uint64_t); i++) {
+                        dst[i] = (uint64_t)seL4_GetMR(2 + i);
+                    }
+                    rc = sotfs_wal_log_sotnet_phantom(&p);
+                } else if (kind == SOTFS_WAL_KIND_CHECKPOINT) {
+                    /* 24-byte payload · 3 MRs (MR(2..4)). */
+                    sotfs_wal_payload_checkpoint_t p;
+                    memset(&p, 0, sizeof(p));
+                    uint64_t *dst = (uint64_t *)&p;
+                    for (size_t i = 0; i < sizeof(p) / sizeof(uint64_t); i++) {
+                        dst[i] = (uint64_t)seL4_GetMR(2 + i);
+                    }
+                    rc = sotfs_wal_log_checkpoint(&p);
+                } else {
+                    printf("[orch] WAL_LOG · unknown kind=0x%x · ignored\n", kind);
+                }
+
+                seL4_SetMR(0, (seL4_Word)rc);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
+                break;
             }
             default: {
                 printf("[orch] unknown op=%lu · NAK\n", (unsigned long)op);

@@ -28,6 +28,11 @@
 #include <sotnet/sotnet.h>
 #include <sotnet/tcp_conn.h>
 #include <sotnet/dns.h>
+/* α · PR 4 · WAL writer for phantom redirects.  sotos-sotfs is linked
+ * into the orch ELF (via sotOs-lucas) so this is an in-process call ·
+ * gated by g_wal_attached from <sotfs/wal_ipc.h>. */
+#include <sotfs/wal.h>
+#include <sotfs/wal_ipc.h>
 
 #include <sel4/sel4.h>
 #include <vka/vka.h>
@@ -427,6 +432,24 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
                                     dst_ip_be, dst_port_be, (uint32_t)len);
             printf("[phantom-srv] pid=%d sendto fd=%lu len=%lu (synthetic ack · no wire egress)\n",
                    st->fake_pid, (unsigned long)fd, (unsigned long)len);
+
+            /* α · PR 4 · mirror the phantom redirect to the sotfs WAL
+             * so a simreboot can replay the deception event timeline.
+             * Direct in-process call · gated by orch's g_wal_attached.
+             * src_slot uses procd_slot when bound (PR 10 path) and
+             * falls back to fake_pid when procd hasn't seen this sotbox
+             * yet · keeps the WAL evidence usable on either path. */
+            if (g_wal_attached) {
+                sotfs_wal_payload_sotnet_phantom_t rec = {
+                    .src_slot         = (st->procd_slot != 0)
+                                          ? st->procd_slot
+                                          : (uint32_t)st->fake_pid,
+                    .dst_ip_be        = dst_ip_be,
+                    .dst_port_be      = dst_port_be,
+                    .bytes_redirected = (uint32_t)len,
+                };
+                (void)sotfs_wal_log_sotnet_phantom(&rec);
+            }
             return (int64_t)len;
         }
         /* else: DNS · fall through to sotnet UDP / DNS subsystem. */
