@@ -49,6 +49,7 @@ add_library(sotOs-lucas STATIC
     threading.c
     procd_view.c
     shellhook.c
+    path_matcher.c
 )
 
 add_dependencies(sotOs-lucas agent-deception-header)
