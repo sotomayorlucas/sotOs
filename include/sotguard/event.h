@@ -64,6 +64,34 @@ typedef enum {
     SOTGUARD_KIND_WAL_REPLAY_DONE  = 0x72,
     SOTGUARD_KIND_SIMREBOOT_BEGIN  = 0x73,
     SOTGUARD_KIND_SIMREBOOT_END    = 0x74,
+
+    /* β · PR 11 · v0.27.0-init-cron · audit event kinds.
+     *
+     * These extend the 0x70+ block (PR 9 added WAL/simreboot at 0x70-0x74)
+     * with one sub-block per init-cron-scheduler subsystem:
+     *   0x90-0x94 · sotinit lifecycle (service start/exit/failed,
+     *                                  cycle-detected, unit-invalid)
+     *   0xA0-0xA1 · sotcron fire / fire-failed
+     *   0xB0-0xB2 · lucas shellhook fired / skipped / failed
+     *
+     * Producer-side wiring lives in sotinit / sotcron / lucas (printf
+     * audit lines today · routed into orch_sentinel_log_append once the
+     * cross-process audit IPC channel lands · α PR 4 deferred work).
+     * The sentinel_kind_label switch in sotshell decodes them so the
+     * unified `sotos> sentinel-log` view surfaces a readable label as
+     * soon as the routing arrives.  Scope-reduction note: the values are
+     * stable contract today even though only the labels (and the printf
+     * lines that mention them) are externally observable. */
+    SOTGUARD_KIND_SOTINIT_SERVICE_START   = 0x90,
+    SOTGUARD_KIND_SOTINIT_SERVICE_EXIT    = 0x91,
+    SOTGUARD_KIND_SOTINIT_SERVICE_FAILED  = 0x92,
+    SOTGUARD_KIND_SOTINIT_CYCLE_DETECTED  = 0x93,
+    SOTGUARD_KIND_SOTINIT_UNIT_INVALID    = 0x94,
+    SOTGUARD_KIND_SOTCRON_FIRE            = 0xA0,
+    SOTGUARD_KIND_SOTCRON_FIRE_FAILED     = 0xA1,
+    SOTGUARD_KIND_SHELLHOOK_FIRED         = 0xB0,
+    SOTGUARD_KIND_SHELLHOOK_SKIPPED       = 0xB1,
+    SOTGUARD_KIND_SHELLHOOK_FAILED        = 0xB2,
 } sotguard_kind_t;
 
 typedef struct {

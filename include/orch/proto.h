@@ -159,6 +159,29 @@ typedef struct orch_bootstrap_info {
      * still flips is_ghost/is_shadow (demo invariant); procd just doesn't
      * accumulate the authoritative tier history in that case. */
     uint64_t  procd_set_tier_ep_slot;
+    /* β · PR 5 · sotinit listen-EP cap in orch's CSpace.  Minted by root
+     * from sotinit_listen_ep_obj after orch is spawned · orch forwards
+     * the same slot to sotShell on ORCH_OP_SPAWN_NATIVE so the operator
+     * can drive `systemctl list/status/start/stop` directly against
+     * sotinit's operator-query IPC loop.  0 if sotinit was not
+     * pre-spawned by root or the mint failed · sotShell prints
+     * "sotinit EP not available" and the systemctl command short-
+     * circuits.  Unbadged because sotinit accepts the wire protocol
+     * verb (MR(0)) without per-caller authentication in PR 5 · badge
+     * gating arrives once cron/lucas join as additional callers. */
+    uint64_t  sotinit_listen_ep_slot;
+    /* β · PR 9 · sotcron listen-EP cap in orch's CSpace.  Minted by root
+     * from sotcron_listen_ep_obj after orch is spawned · orch forwards
+     * the same slot to sotShell on ORCH_OP_SPAWN_NATIVE so the operator
+     * can drive `cron list` / `cron now <timer>` directly against
+     * sotcron's non-blocking IPC drain (PR 9).  0 if sotcron was not
+     * pre-spawned by root or the mint failed · sotShell prints
+     * "sotcron EP not available" and the cmd_cron command short-
+     * circuits.  Badged with BADGE_SOTCRON_OPERATOR when forwarded into
+     * sotShell so sotcron's drain can distinguish "real message arrived"
+     * from "no message pending" via the badge register (the kernel
+     * zeroes badge on doNBRecvFailedTransfer). */
+    uint64_t  sotcron_listen_ep_slot;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.

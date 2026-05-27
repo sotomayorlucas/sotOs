@@ -35,6 +35,13 @@
  * ships in PR 5; today we only consume the NTF half so we print a
  * synthesized event line from the marker procd publishes at startup. */
 #include <procd/events.h>
+/* β · init-cron PR 6 · orch forwards each PROCD_EV_PROC_EXITED into
+ * sotinit's listen EP as a one-way SOTINIT_OP_PROC_EXITED notification.
+ * sotinit applies its per-unit Restart= policy (no / on-failure /
+ * always) with a 500 ms TSC backoff.  Forward is best-effort: NBSend
+ * drops the message if sotinit isn't currently in Recv (e.g. mid-spawn);
+ * sotinit catches up the next time procd publishes. */
+#include <sotinit/proto.h>
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
@@ -45,6 +52,8 @@ extern seL4_CPtr orch_get_fault_ep(void);
 extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
 extern int orch_spawn_native(const char *binname, const void *elf_bytes,
                                unsigned long elf_size, seL4_CPtr listen_ep,
+                               seL4_CPtr extra_cap_in_orch,
+                               seL4_CPtr extra_cap_in_orch_2,
                                seL4_CPtr *out_shell_ep);
 /* sotFS-β-Phase-B · STO endpoint accessor from sotbox_table.c */
 extern void orch_set_sto_ep(seL4_CPtr ep);
@@ -141,6 +150,20 @@ static procd_event_ring_t *g_procd_ring    = NULL;
 static uint64_t            g_procd_tail    = 0;
 static uint64_t            g_procd_signals = 0;
 
+/* β · PR 5 · sotinit listen EP cap in orch's CSpace.  Captured from the
+ * BOOTSTRAP message (bs.sotinit_listen_ep_slot) so the ORCH_OP_SPAWN_NATIVE
+ * handler can forward the same slot to sotShell as argv[3].  0 if root
+ * did not pre-spawn sotinit or the mint failed · sotShell's
+ * cmd_systemctl short-circuits with "sotinit EP not available". */
+static seL4_CPtr           g_sotinit_listen_ep = 0;
+
+/* β · PR 9 · sotcron listen EP cap in orch's CSpace.  Captured from the
+ * BOOTSTRAP message (bs.sotcron_listen_ep_slot) so the ORCH_OP_SPAWN_NATIVE
+ * handler can forward the same slot to sotShell as argv[4].  0 if root
+ * did not pre-spawn sotcron or the mint failed · sotShell's cmd_cron
+ * short-circuits with "sotcron EP not available". */
+static seL4_CPtr           g_sotcron_listen_ep = 0;
+
 /* α · PR 4 · WAL writer gate for orch-internal callers (lucas/handlers_net.c
  * → sotfs_wal_log_sotnet_phantom, sotguard_emit → sotfs_wal_log_sentinel_ev).
  * Set to 1 after BOOTSTRAP completes · orch hosts sotos-sotfs as a linked
@@ -224,6 +247,23 @@ static void orch_procd_drain(void)
             }
             orch_sentinel_log_append((uint32_t)buf[i].slot, skind,
                                       (uint64_t)buf[i].slot, arg1);
+
+            /* β · init-cron PR 6 · forward PROC_EXITED to sotinit so it
+             * can apply Restart= policy.  One-way NBSend so orch never
+             * blocks on sotinit · if sotinit isn't currently in seL4_Recv
+             * the message is dropped and the next event resyncs.  We do
+             * this AFTER the sentinel-log append so the audit trail is
+             * always complete even if sotinit happens to be busy. */
+            if (g_sotinit_listen_ep != 0 &&
+                buf[i].kind == PROCD_EV_PROC_EXITED) {
+                seL4_SetMR(0, SOTINIT_OP_PROC_EXITED);
+                seL4_SetMR(1, (seL4_Word)buf[i].slot);
+                seL4_SetMR(2, (seL4_Word)buf[i].extra32);
+                seL4_NBSend(g_sotinit_listen_ep,
+                            seL4_MessageInfo_new(0, 0, 0, 3));
+                printf("[orch] proc_exited · forwarded slot=%u code=%u to sotinit\n",
+                       (unsigned)buf[i].slot, (unsigned)buf[i].extra32);
+            }
         }
         if (overflow) {
             printf("[orch] procd ring overflow · lag drop\n");
@@ -365,6 +405,26 @@ int main(int argc, char *argv[]) {
                            g_procd_set_tier_ep ? "active" : "absent · OP_SET_TIER disabled");
                 }
 
+                /* β · PR 5 · capture sotinit's listen EP slot so the
+                 * SPAWN_NATIVE handler can forward it to sotShell as
+                 * argv[3] for operator-driven `systemctl` queries.  0 if
+                 * sotinit wasn't pre-spawned · sotShell short-circuits
+                 * cmd_systemctl with a "not available" line. */
+                g_sotinit_listen_ep = (seL4_CPtr)bs.sotinit_listen_ep_slot;
+                printf("[orch] sotinit listen EP slot=%lu (%s)\n",
+                       (unsigned long)g_sotinit_listen_ep,
+                       g_sotinit_listen_ep ? "active" : "absent · systemctl disabled");
+
+                /* β · PR 9 · capture sotcron's listen EP slot so the
+                 * SPAWN_NATIVE handler can forward it to sotShell as
+                 * argv[4] for operator-driven `cron` queries.  0 if
+                 * sotcron wasn't pre-spawned · sotShell short-circuits
+                 * cmd_cron with a "not available" line. */
+                g_sotcron_listen_ep = (seL4_CPtr)bs.sotcron_listen_ep_slot;
+                printf("[orch] sotcron listen EP slot=%lu (%s)\n",
+                       (unsigned long)g_sotcron_listen_ep,
+                       g_sotcron_listen_ep ? "active" : "absent · cron disabled");
+
                 int rc = orch_bootstrap_init(&bs);
                 if (rc != 0) {
                     printf("[orch] orch_bootstrap_init failed (rc=%d)\n", rc);
@@ -406,6 +466,8 @@ int main(int argc, char *argv[]) {
                         seL4_CPtr sto_listen_ep = 0;
                         int sto_rc = orch_spawn_native("sotOs-sto", sto_elf,
                                                         sto_elf_size, listen_ep,
+                                                        0 /* no extra cap for sotOs-sto */,
+                                                        0 /* no extra cap 2 for sotOs-sto */,
                                                         &sto_listen_ep);
                         if (sto_rc == 0 && sto_listen_ep != 0) {
                             /* Badge the endpoint with BADGE_ORCH_STO=0xA003 so
@@ -699,8 +761,21 @@ int main(int argc, char *argv[]) {
                        msg.binname, elf_size);
 
                 seL4_CPtr shell_ep = 0;
+                /* β · PR 5 · forward the sotinit listen EP to sotShell so the
+                 * operator can drive `systemctl <action> <unit>` directly.
+                 * g_sotinit_listen_ep is 0 when sotinit wasn't pre-spawned ·
+                 * orch_spawn_native skips the mint silently and the child
+                 * sees "0" in argv[3].
+                 *
+                 * β · PR 9 · also forward the sotcron listen EP so the
+                 * operator can drive `cron list` / `cron now <timer>`
+                 * directly.  g_sotcron_listen_ep is 0 when sotcron wasn't
+                 * pre-spawned · same silent-skip pattern · sotShell sees
+                 * "0" in argv[4] and cmd_cron short-circuits. */
                 int rc = orch_spawn_native(msg.binname, elf_bytes, elf_size,
-                                            listen_ep, &shell_ep);
+                                            listen_ep, g_sotinit_listen_ep,
+                                            g_sotcron_listen_ep,
+                                            &shell_ep);
 
                 /* Reply to root BEFORE blocking on the shell EP. */
                 seL4_Reply(seL4_MessageInfo_new(rc != 0 ? 1 : 0, 0, 0, 0));
