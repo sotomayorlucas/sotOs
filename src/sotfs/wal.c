@@ -257,3 +257,87 @@ void sotfs_wal_log_plant(uint64_t tx, const char *path,
     printf("[wal] tx=%lu kind=plant path=%s len=%u\n",
            (unsigned long)tx, path, len);
 }
+
+/* α · per-subsystem WAL writers (PR 1 declared prototypes · PR 3 lands
+ * the implementations).  Each builds a v2 outer header for the payload
+ * type, CRC-stamps the payload, and appends the frame to the storage
+ * backend at g_wal_cursor.  Pre-init mutations are rejected with
+ * -EINVAL so the writer is safe to call from any subsystem (PR 4 wires
+ * the actual cross-process IPC).
+ *
+ * Cap check matches sotfs_wal_append's discipline · seq is bumped only
+ * after both writes succeed so failed appends don't burn sequence
+ * numbers.  Returns:
+ *    0       · committed
+ *   -EINVAL  · null payload or pre-init
+ *   -ENOSPC  · WAL region full
+ *   negative · storage backend IO error
+ */
+static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
+    if (!g_initialised) return -22;
+    if (p == NULL || len == 0) return -22;
+    uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+
+    sotfs_wal_v2_header_t hdr;
+    hdr.seq   = g_wal_seq;
+    hdr.kind  = kind;
+    hdr.len   = (uint32_t)(sizeof(hdr) + len);
+    hdr.crc64 = sotfs_crc64(p, len);
+
+    if (g_wal_cursor + hdr.len > cap) {
+        printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu kind=0x%x\n",
+               (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap, kind);
+        return -28; /* ENOSPC */
+    }
+
+    int rc = g_storage.ops->write_block(g_storage.backend_state,
+                                          g_wal_cursor, &hdr, sizeof(hdr));
+    if (rc < 0) return rc;
+    rc = g_storage.ops->write_block(g_storage.backend_state,
+                                      g_wal_cursor + sizeof(hdr), p, len);
+    if (rc < 0) return rc;
+    g_wal_cursor += hdr.len;
+    g_wal_seq++;
+    return 0;
+}
+
+int sotfs_wal_log_procd_mut(const sotfs_wal_payload_procd_mut_t *p) {
+    int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_PROCD_MUT, p, sizeof(*p));
+    if (rc == 0) {
+        printf("[wal] kind=procd_mut slot=%u fake_pid=%u tier=%u "
+               "state=%u pledge=0x%llx\n",
+               p->slot, p->fake_pid, (unsigned)p->tier,
+               (unsigned)p->state, (unsigned long long)p->pledge_mask);
+    }
+    return rc;
+}
+
+int sotfs_wal_log_sentinel_ev(const sotfs_wal_payload_sentinel_ev_t *p) {
+    int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_SENTINEL_EV, p, sizeof(*p));
+    if (rc == 0) {
+        printf("[wal] kind=sentinel_ev pid=%u kind=%u arg0=%u arg1=%u\n",
+               p->pid, (unsigned)p->kind, p->arg0, p->arg1);
+    }
+    return rc;
+}
+
+int sotfs_wal_log_sotnet_phantom(const sotfs_wal_payload_sotnet_phantom_t *p) {
+    int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_SOTNET_PHANTOM, p, sizeof(*p));
+    if (rc == 0) {
+        printf("[wal] kind=sotnet_phantom src_slot=%u dst_ip=0x%x:%u bytes=%u\n",
+               p->src_slot, p->dst_ip_be,
+               (unsigned)p->dst_port_be, p->bytes_redirected);
+    }
+    return rc;
+}
+
+int sotfs_wal_log_checkpoint(const sotfs_wal_payload_checkpoint_t *p) {
+    int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_CHECKPOINT, p, sizeof(*p));
+    if (rc == 0) {
+        printf("[wal] kind=checkpoint epoch_seq=%lu simreboot_count=%u "
+               "shutdown_reason=%u total_records=%lu\n",
+               (unsigned long)p->epoch_seq, p->simreboot_count,
+               p->shutdown_reason, (unsigned long)p->total_records);
+    }
+    return rc;
+}

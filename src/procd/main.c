@@ -29,6 +29,35 @@
 #include <procd/shm.h>
 #include <procd/events.h>
 #include <procd/functor.h>
+#include <sotfs/wal.h>  /* PR 3 · sotfs_wal_payload_procd_mut_t for stub */
+
+/* PR 3 · WAL writer attach flag · referenced by procd_wal_log_p in
+ * include/procd/wal_log_helper.h.  Stays 0 throughout PR 3 because the
+ * cross-process WAL EP isn't wired yet (procd's ELF doesn't link
+ * sotos-sotfs · the real sotfs_wal_log_procd_mut lives in the orch
+ * process).  PR 4 introduces the WAL IPC
+ * (SOTFS_OP_WAL_LOG_PROCD_MUT or equivalent) and flips this to 1 after
+ * the EP is verified.  Until then PROCD_SEQLOCK_END_LOGGED degenerates
+ * to procd_seqlock_end · the macro call sites are in place so PR 4
+ * only needs to wire the transport. */
+int g_wal_attached = 0;
+
+/* PR 3 scope reduction · procd's ELF does NOT link sotos-sotfs (the
+ * real implementation of sotfs_wal_log_procd_mut is in
+ * src/sotfs/wal.c, which is statically linked into the orch ELF
+ * only).  Provide a procd-local stub here so the link succeeds when
+ * the gated inline call site in procd_wal_log_p references the
+ * symbol.  In PR 3 g_wal_attached stays 0 so the inline returns
+ * early and this stub is never reached; PR 4 replaces the stub with a
+ * seL4_Call into sotfs's WAL EP, packing the payload into MRs. */
+int sotfs_wal_log_procd_mut(const sotfs_wal_payload_procd_mut_t *p) {
+    (void)p;
+    /* Unreachable in PR 3 · the inline helper short-circuits on
+     * g_wal_attached == 0.  Returning -ENOSYS marks the path so a
+     * future caller that bypasses the gate sees a clear "not wired
+     * yet" signal in audit logs. */
+    return -38; /* -ENOSYS */
+}
 
 extern void *procd_shm_init(void);
 extern procd_reply_t procd_handle_spawn      (const procd_request_t *req);

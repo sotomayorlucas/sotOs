@@ -49,6 +49,7 @@
 #include <procd/shm.h>
 #include <procd/events.h>
 #include <procd/functor.h>
+#include <procd/wal_log_helper.h>  /* PR 3 · PROCD_SEQLOCK_END_LOGGED · pair seqlock_end with WAL append */
 #include <lucas/syscalls.h>  /* PR 14 · LX_CLONE_* canonical flag values */
 
 extern proc_t   *procd_table_get(uint32_t slot);
@@ -104,7 +105,7 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
         p->functor_proc = procd_default_functor_for_tier[p->tier].proc;
     }
     p->pledge_mask   = req->spawn.initial_pledge;
-    procd_seqlock_end(p);
+    PROCD_SEQLOCK_END_LOGGED(p);
 
     /* Publish the lifecycle event so subscribers (orch, sentinel, lucas)
      * can wake up and observe the new slot.  PROCD_EV_PROC_BORN is the
@@ -176,7 +177,7 @@ static procd_reply_t do_fork_real(proc_t *parent, const procd_request_t *req) {
     child->functor_proc  = parent->functor_proc;
     child->pledge_mask   = parent->pledge_mask;
     child->exit_code     = 0;
-    procd_seqlock_end(child);
+    PROCD_SEQLOCK_END_LOGGED(child);
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
@@ -229,7 +230,7 @@ static procd_reply_t do_fork_phantom(proc_t *parent,
     child->exit_code     = 0;
     /* seL4 caps stay 0 · this is a ghost in the table only.  No TCB,
      * no CSpace, no VSpace will ever be allocated for this slot. */
-    procd_seqlock_end(child);
+    PROCD_SEQLOCK_END_LOGGED(child);
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
@@ -297,7 +298,7 @@ procd_reply_t procd_handle_exit(const procd_request_t *req) {
     procd_seqlock_begin(p);
     p->state     = PROC_STATE_ZOMBIE;
     p->exit_code = code;
-    procd_seqlock_end(p);
+    PROCD_SEQLOCK_END_LOGGED(p);
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
@@ -355,7 +356,7 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
 
     procd_seqlock_begin(zombie);
     zombie->state = PROC_STATE_DEAD;
-    procd_seqlock_end(zombie);
+    PROCD_SEQLOCK_END_LOGGED(zombie);
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
@@ -392,7 +393,7 @@ procd_reply_t procd_handle_exec(const procd_request_t *req) {
 
     procd_seqlock_begin(p);
     p->state = PROC_STATE_RUNNING;
-    procd_seqlock_end(p);
+    PROCD_SEQLOCK_END_LOGGED(p);
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
@@ -475,7 +476,7 @@ static procd_reply_t procd_clone_thread(const procd_request_t *req) {
 
     procd_seqlock_begin(owner);
     owner->n_threads += 1;
-    procd_seqlock_end(owner);
+    PROCD_SEQLOCK_END_LOGGED(owner);
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
@@ -573,7 +574,7 @@ static procd_reply_t procd_clone_fork_like(const procd_request_t *req) {
      * don't leak into share_flags. */
     child->share_flags = (uint32_t)(req->clone.flags &
         (LX_CLONE_FS | LX_CLONE_FILES | LX_CLONE_SIGHAND));
-    procd_seqlock_end(child);
+    PROCD_SEQLOCK_END_LOGGED(child);
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
@@ -722,7 +723,7 @@ procd_reply_t procd_handle_setsid(const procd_request_t *req) {
     procd_seqlock_begin(p);
     p->sid  = p->fake_pid;
     p->pgid = p->fake_pid;
-    procd_seqlock_end(p);
+    PROCD_SEQLOCK_END_LOGGED(p);
     printf("[procd] setsid slot=%u sid=%u pgid=%u\n",
            p->slot, p->sid, p->pgid);
     return (procd_reply_t){ .result    = (int32_t)p->sid,
@@ -756,7 +757,7 @@ procd_reply_t procd_handle_setpgid(const procd_request_t *req,
     uint32_t pgid = (new_pgid == 0) ? target->fake_pid : new_pgid;
     procd_seqlock_begin(target);
     target->pgid = pgid;
-    procd_seqlock_end(target);
+    PROCD_SEQLOCK_END_LOGGED(target);
 
     printf("[procd] setpgid slot=%u pgid=%u (target_pid=%u caller_slot=%u)\n",
            target->slot, target->pgid, target_pid, req->caller_slot);
@@ -807,7 +808,7 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
     if (owner) {
         procd_seqlock_begin(owner);
         if (owner->n_threads > 0) owner->n_threads -= 1;
-        procd_seqlock_end(owner);
+        PROCD_SEQLOCK_END_LOGGED(owner);
     }
 
     /* Find the thread's index via the same linear scan procd_thread_by_tid
@@ -891,7 +892,7 @@ procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
     p->functor_fs   = procd_default_functor_for_tier[new_tier_arg].fs;
     p->functor_net  = procd_default_functor_for_tier[new_tier_arg].net;
     p->functor_proc = procd_default_functor_for_tier[new_tier_arg].proc;
-    procd_seqlock_end(p);
+    PROCD_SEQLOCK_END_LOGGED(p);
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
@@ -1011,7 +1012,7 @@ procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
     p->functor_fs   = (uint16_t)new_fs;
     p->functor_net  = (uint16_t)new_net;
     p->functor_proc = (uint16_t)new_proc;
-    procd_seqlock_end(p);
+    PROCD_SEQLOCK_END_LOGGED(p);
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
