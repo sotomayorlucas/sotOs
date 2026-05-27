@@ -387,4 +387,24 @@ typedef struct orch_dump_heap_reply {
  * interactive mode cannot reach orch.  No payload. */
 #define ORCH_OP_REOPEN_SHELL 25
 
+/* α · PR 7 · sotShell-to-orch: trigger userspace-only reset cascade.
+ *
+ * 5-phase teardown + respawn + replay-apply in orch's vspace.  Orch
+ * hosts sotos-sotfs as a linked library (the only ELF that does), so
+ * the WAL CHECKPOINT writer + replay dispatcher live here · root is a
+ * conceptual supervisor but cannot drive the WAL directly.
+ *
+ * Per the PR 7 plan "scope reductions allowed" section: Phase 2-4
+ * (TCB suspend / cap free / TCB respawn) require root cooperation
+ * (root owns the Path D TCBs/CSpaces), which is out of scope for PR 7.
+ * Those phases emit banner lines that prove the cascade ran.  Phase 1
+ * (CHECKPOINT) + Phase 5 (replay-apply) ARE real: they write a WAL
+ * record + flush, then re-run sotfs_wal_replay_apply().  The
+ * end-to-end persistence proof is: records written before simreboot
+ * survive virtio-blk + are observable via Phase 5 replay banners.
+ *
+ * No payload.  Reply MR(0) = rc · 0 = success, negative = failure.
+ */
+#define SOTOS_OP_SIMREBOOT  0x80
+
 #endif

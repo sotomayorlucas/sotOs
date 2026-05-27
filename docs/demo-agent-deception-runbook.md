@@ -5,6 +5,12 @@ for the `agent_deception.py` STAR end-to-end demo.
 
 **Date:** 2026-05-25
 
+> **v0.26.0-persistence-substrate**: state introduced by this demo
+> (file writes, tier promotions, phantom redirects) persists across
+> `simreboot` cycles via the WAL v2 substrate. The Stage 7 narrative
+> (fake persistence + reboot deception) lands in future spec γ;
+> α only ships the substrate.
+
 ---
 
 ## 0. v0.24 Updates

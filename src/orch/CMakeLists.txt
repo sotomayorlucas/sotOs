@@ -37,9 +37,15 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${PROCD_COND_TEST_BIN}"
             "${PROCD_ROBUST_TEST_BIN}")
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c orch_archive.o
+add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
+    # PR 6 · per-subsystem WAL replay-applies · procd path needs
+    # procd/proc.h (which transitively pulls autoconf via sel4/sel4.h)
+    # so it builds inside orch's autoconf-aware translation unit set.
+    # replay_sentinel.c + replay_sotnet.c live in sotos-sotfs (no
+    # autoconf deps); only replay_procd.c lives here.
+    ${CMAKE_SOURCE_DIR}/src/sotfs/replay_procd.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/dhcp.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/phantom.c
@@ -58,6 +64,10 @@ add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox
 # the other sotfs storage files.  It needs seL4 syscall headers which orch
 # already has via target_link_libraries(... sel4 ...).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
+    PROPERTIES COMPILE_FLAGS "-Os")
+# PR 6 · procd WAL replay-applies · same -Os discipline as the rest of
+# the sotfs source set.  Keeps the orch.elf text section budget intact.
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/replay_procd.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet-β-1 · virtio-net PCI discovery at -Os alongside virtio-blk.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c

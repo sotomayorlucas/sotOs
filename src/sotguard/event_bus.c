@@ -9,8 +9,14 @@
  * Overflow semantics: lossy.  Once g_total >= SOTGUARD_RING_CAPACITY the
  * head index laps and overwrites the oldest entry.  Rules MUST tolerate
  * gaps.
+ *
+ * α · PR 4 · every successful emit is mirrored to the sotfs WAL via
+ * sotfs_wal_log_sentinel_ev (gated by g_wal_attached so the boot-time
+ * pre-bootstrap events from lazy_init paths stay out of the WAL).
  */
 #include <sotguard/event.h>
+#include <sotfs/wal.h>
+#include <sotfs/wal_ipc.h>
 
 static sotguard_event_t g_ring[SOTGUARD_RING_CAPACITY];
 static size_t           g_head;   /* next slot to write */
@@ -39,6 +45,60 @@ sotguard_emit(const sotguard_event_t *ev)
     g_ring[g_head] = *ev;
     g_head = (g_head + 1) % SOTGUARD_RING_CAPACITY;
     g_total++;
+
+    /* α · PR 4 · mirror to sotfs WAL.  In orch (host of sotos-sotfs)
+     * this is a direct call; in other subsystems that link sotguard
+     * but not sotos-sotfs (none today, but future-proofing) the symbol
+     * stays unresolved and the call would fail at link time.  Today
+     * sotguard only ships inside orch / sotOs-lucas via the orch
+     * executable so direct linkage is safe.  Pack the most useful
+     * subset of the union into the sentinel_ev payload · the WAL
+     * record carries the kind already in its outer header. */
+    if (g_wal_attached) {
+        sotfs_wal_payload_sentinel_ev_t rec = {
+            .timestamp = ev->timestamp,
+            .pid       = ev->pid,
+            .kind      = ev->type,
+            .arg0      = 0,
+            .arg1      = 0,
+        };
+        /* Carry the most descriptive field of each detail union into
+         * arg0/arg1 · best-effort, not a stable ABI.  PR 6 (replay-
+         * applies) decodes by kind so this mapping can evolve. */
+        switch (ev->type) {
+        case SG_EV_FS_READ:
+        case SG_EV_FS_WRITE:
+        case SG_EV_FS_OPEN:
+            rec.arg0 = (uint32_t)ev->detail.fs.fd;
+            rec.arg1 = (uint32_t)ev->detail.fs.bytes;
+            break;
+        case SG_EV_NET_CONNECT:
+        case SG_EV_NET_SEND:
+        case SG_EV_NET_RECV:
+            rec.arg0 = ev->detail.net.ip_be;
+            rec.arg1 = (uint32_t)(((uint32_t)ev->detail.net.port_be << 16)
+                                  | (uint32_t)ev->detail.net.len);
+            break;
+        case SG_EV_DNS_LOOKUP:
+            rec.arg0 = ev->detail.dns.ip_be;
+            rec.arg1 = 0;
+            break;
+        case SG_EV_FAULT_SYSCALL:
+            rec.arg0 = ev->detail.fault.syscall_nr;
+            rec.arg1 = (uint32_t)ev->detail.fault.rip;
+            break;
+        case SG_EV_RICCI_RANSOM:
+        case SG_EV_RICCI_LATERAL:
+            rec.arg0 = ev->detail.ricci.rule_kind;
+            rec.arg1 = ev->detail.ricci.severity;
+            break;
+        default:
+            /* SG_EV_NONE, SG_EV_PLEDGE_VIOL, SG_EV_HONEY_READ · no
+             * structured detail beyond pid/type/timestamp · args stay 0. */
+            break;
+        }
+        (void)sotfs_wal_log_sentinel_ev(&rec);
+    }
     return 0;
 }
 

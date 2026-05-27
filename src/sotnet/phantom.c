@@ -116,3 +116,17 @@ uint32_t phantom_get_redirects_pid(uint32_t pid) {
     if (pid == 0 || pid > ORCH_STATUS_MAX_ENTRIES) return 0;
     return g_phantom_redirects_pid[pid];
 }
+
+/* PR 6 · WAL replay-applies path · increments redirect totals + per-pid
+ * counter using the same arithmetic phantom_redirect_emit uses, but
+ * silently · no synthetic boot trigger, no orch ORCH_OP_PHANTOM_REDIRECT
+ * IPC, no printf.  This restores the pre-reboot counter state on cold
+ * boot without re-driving any live deception side effects.  Out-of-
+ * range pids skip the per-pid bump (mirrors emit's clamp). */
+void phantom_replay_bump(uint32_t src_slot, uint32_t bytes) {
+    g_phantom_redirects_total++;
+    g_phantom_bytes_total += bytes;
+    if (src_slot > 0 && src_slot <= ORCH_STATUS_MAX_ENTRIES) {
+        g_phantom_redirects_pid[src_slot]++;
+    }
+}

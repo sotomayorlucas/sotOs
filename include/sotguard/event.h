@@ -48,6 +48,24 @@ typedef enum {
     SG_EV_HONEY_READ   = 12,
 } sotguard_event_type_t;
 
+/* α · PR 9 · v0.26.0-persistence-substrate · audit event kinds.
+ *
+ * These reuse the uint16_t `kind` field in orch_sentinel_log_entry_t · the
+ * values are picked at 0x70+ to leave 1..15 (existing SENTINEL_EV_*) and
+ * the procd PR 15 block (9..15) untouched.  They surface in the
+ * sentinel-log view via sotshell's sentinel_kind_label switch and let
+ * an operator triage WAL exhaustion / torn records / simreboot cycles
+ * from the same chronological audit dump as the rest of the security
+ * events.  No producer-side wiring beyond the WAL/simreboot emit sites
+ * is required · these are pure audit signals. */
+typedef enum {
+    SOTGUARD_KIND_WAL_FULL_DROP    = 0x70,
+    SOTGUARD_KIND_WAL_TORN_RECORD  = 0x71,
+    SOTGUARD_KIND_WAL_REPLAY_DONE  = 0x72,
+    SOTGUARD_KIND_SIMREBOOT_BEGIN  = 0x73,
+    SOTGUARD_KIND_SIMREBOOT_END    = 0x74,
+} sotguard_kind_t;
+
 typedef struct {
     uint32_t pid;
     uint16_t type;          /* sotguard_event_type_t */
