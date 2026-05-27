@@ -34,6 +34,12 @@ extern sotinit_reply_t sotinit_handle_status(const sotinit_request_t *req);
 extern sotinit_reply_t sotinit_handle_start(const sotinit_request_t *req);
 extern sotinit_reply_t sotinit_handle_stop(const sotinit_request_t *req);
 
+/* PR 6 · restart-policy handler · defined in restart.c.  Called from the
+ * listen loop on SOTINIT_OP_PROC_EXITED (a one-way NBSend from orch's
+ * procd-event drain).  Applies the unit's Restart= directive with a
+ * per-unit 500 ms TSC backoff to bound crash loops. */
+extern void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code);
+
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
     g_procd_listen_ep   = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
@@ -102,6 +108,18 @@ int main(int argc, char *argv[]) {
         /* Read name (64 chars = 8 MRs from MR(2..9)). */
         for (int i = 0; i < 8; i++) {
             ((uint64_t *)req.name)[i] = (uint64_t)seL4_GetMR(2 + i);
+        }
+
+        /* PR 6 · SOTINIT_OP_PROC_EXITED is a one-way NBSend from orch ·
+         * orch's procd-event drain forwards each PROCD_EV_PROC_EXITED
+         * with MR(1)=procd slot, MR(2)=exit_code.  We MUST NOT seL4_Reply
+         * here · orch did not seL4_Call so there is no Reply cap waiting.
+         * Skip the reply path entirely for this opcode. */
+        if (op == SOTINIT_OP_PROC_EXITED) {
+            uint32_t slot      = (uint32_t)seL4_GetMR(1);
+            int32_t  exit_code = (int32_t)seL4_GetMR(2);
+            sotinit_on_proc_exited(slot, exit_code);
+            continue;
         }
 
         sotinit_reply_t r = {0};

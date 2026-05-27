@@ -35,6 +35,13 @@
  * ships in PR 5; today we only consume the NTF half so we print a
  * synthesized event line from the marker procd publishes at startup. */
 #include <procd/events.h>
+/* β · init-cron PR 6 · orch forwards each PROCD_EV_PROC_EXITED into
+ * sotinit's listen EP as a one-way SOTINIT_OP_PROC_EXITED notification.
+ * sotinit applies its per-unit Restart= policy (no / on-failure /
+ * always) with a 500 ms TSC backoff.  Forward is best-effort: NBSend
+ * drops the message if sotinit isn't currently in Recv (e.g. mid-spawn);
+ * sotinit catches up the next time procd publishes. */
+#include <sotinit/proto.h>
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
@@ -232,6 +239,23 @@ static void orch_procd_drain(void)
             }
             orch_sentinel_log_append((uint32_t)buf[i].slot, skind,
                                       (uint64_t)buf[i].slot, arg1);
+
+            /* β · init-cron PR 6 · forward PROC_EXITED to sotinit so it
+             * can apply Restart= policy.  One-way NBSend so orch never
+             * blocks on sotinit · if sotinit isn't currently in seL4_Recv
+             * the message is dropped and the next event resyncs.  We do
+             * this AFTER the sentinel-log append so the audit trail is
+             * always complete even if sotinit happens to be busy. */
+            if (g_sotinit_listen_ep != 0 &&
+                buf[i].kind == PROCD_EV_PROC_EXITED) {
+                seL4_SetMR(0, SOTINIT_OP_PROC_EXITED);
+                seL4_SetMR(1, (seL4_Word)buf[i].slot);
+                seL4_SetMR(2, (seL4_Word)buf[i].extra32);
+                seL4_NBSend(g_sotinit_listen_ep,
+                            seL4_MessageInfo_new(0, 0, 0, 3));
+                printf("[orch] proc_exited · forwarded slot=%u code=%u to sotinit\n",
+                       (unsigned)buf[i].slot, (unsigned)buf[i].extra32);
+            }
         }
         if (overflow) {
             printf("[orch] procd ring overflow · lag drop\n");

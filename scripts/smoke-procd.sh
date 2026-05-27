@@ -264,6 +264,14 @@ declare -a CHECKS=(
   # forwarded into sotShell's CSpace as argv[3]).
   "SOTINIT·listen:\\[sotinit\\] listen loop entering"
   "SOTINIT·query:\\[sotshell\\] systemctl"
+  # β · PR 6 · restart policy fixture · demo-fail.service is parsed
+  # with Restart=on-failure (ExecStart=/bin/false).  The bundled unit
+  # MUST be loaded + dispatched through sotinit_activate_service at
+  # boot · the "started · slot=" line proves the parser+registry+
+  # launcher pipeline accepted Restart=.  The actual respawn loop
+  # only fires when an EV_PROC_EXITED arrives for the unit's procd
+  # slot (manual gate · procd's test-only kill opcode is post-PR-6).
+  "SOTINIT·restart-fixture:\\[sotinit\\] demo-fail.service started"
 )
 
 fail=0

@@ -66,6 +66,22 @@ static const char k_demo_b_service[] =
     "Type=simple\n"
     "ExecStart=/bin/true\n";
 
+/* PR 6 · restart-policy demo · ExecStart=/bin/false exits with code=1
+ * which triggers Restart=on-failure.  The procd announce-only path
+ * doesn't actually fork the child today (procd PR 5/6 punted ELF load
+ * to a future series) so the spawn lifecycle is observable but the
+ * exit isn't auto-fired here · operator can synthesize one via the
+ * SHM ring or via a future `procd-test` opcode.  PR 6's value is the
+ * machinery (parser → registry → sotinit_on_proc_exited dispatch →
+ * sotinit_activate_service) being in place and exercisable. */
+static const char k_demo_fail_service[] =
+    "[Unit]\n"
+    "Description=Demo failure (exits 1)\n"
+    "[Service]\n"
+    "Type=simple\n"
+    "ExecStart=/bin/false\n"
+    "Restart=on-failure\n";
+
 typedef struct {
     const char *name;
     const char *body;
@@ -83,6 +99,14 @@ static const bundled_unit_t g_bundled[] = {
        sizeof(k_demo_b_service) - 1 },
     { "demo-a.service", k_demo_a_service,
        sizeof(k_demo_a_service) - 1 },
+    /* PR 6 · Restart=on-failure fixture · scan/parse pipeline must
+     * surface this and store restart_policy=1 in the registry · the
+     * smoke gate greps for "[sotinit] demo-fail.service started" to
+     * prove the unit was loaded + dispatched at boot.  Actual restart
+     * loop is observable when an EV_PROC_EXITED arrives for this
+     * unit's procd slot (requires the procd kill/exit path · spec §3). */
+    { "demo-fail.service", k_demo_fail_service,
+       sizeof(k_demo_fail_service) - 1 },
 };
 
 #define G_BUNDLED_N ((uint32_t)(sizeof(g_bundled) / sizeof(g_bundled[0])))

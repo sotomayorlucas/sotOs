@@ -14,7 +14,8 @@ set(SOTINIT_LIB_SOURCES
     scan.c
     launcher.c
     topo_sort.c
-    queries.c)
+    queries.c
+    restart.c)
 
 add_library(sotos-sotinit-lib STATIC ${SOTINIT_LIB_SOURCES})
 
