@@ -25,6 +25,7 @@
 #define SOTINIT_NAME_MAX  64
 #define SOTINIT_DESC_MAX  128
 #define SOTINIT_EXEC_MAX  256
+#define SOTINIT_MAX_AFTER 3
 
 typedef enum {
     UNIT_KIND_SERVICE = 1,
@@ -52,13 +53,21 @@ typedef struct {
     uint32_t      restart_policy;
     uint64_t      next_fire_tsc;
     uint64_t      last_fire_tsc;
+    /* PR 4 · After= dependency names · whitespace-split from the
+     * `[Unit] After=` directive · sotinit_topo_sort walks these to
+     * build the activation order.  Capped at SOTINIT_MAX_AFTER=3 per
+     * unit · enough for the demo (demo-b → demo-a) plus head-room for
+     * a small fan-in (e.g. "After=multi-user.target network.target"). */
+    char          after[SOTINIT_MAX_AFTER][SOTINIT_NAME_MAX];
+    uint8_t       after_count;
 } unit_t;
 
-/* Plan budget · 700 B is an upper bound.  Char-array fields are 8-aligned
- * which keeps the layout dense; if a future PR grows the trailing 8-byte
- * scalars beyond 4, raise this in lockstep with the actual layout.  See
- * PR 1 self-review note for the live sizeof at PR-land time. */
-_Static_assert(sizeof(unit_t) <= 700, "unit_t too large");
+/* Plan budget · 900 B is the post-PR-4 upper bound.  PR 4 added 3 × 64-byte
+ * name slots + a 1-byte counter (192 B + padding · live sizeof = 816 B).
+ * Char-array fields are 8-aligned which keeps the layout dense; if a future
+ * PR grows the trailing 8-byte scalars beyond 4, raise this in lockstep
+ * with the actual layout. */
+_Static_assert(sizeof(unit_t) <= 900, "unit_t too large");
 
 /* ── unit registry (PR 2) ─────────────────────────────────────────────────
  *
@@ -81,5 +90,17 @@ unit_t  *sotinit_unit_table(void);
  * that the smoke gates assert against.
  */
 int sotinit_scan_units(const char *dir);
+
+/* ── topological sort (PR 4) ──────────────────────────────────────────────
+ *
+ * Kahn's algorithm over the After= dependency DAG.  Writes the activation
+ * order (indices into the unit table) into `out_order` and the count into
+ * `*out_n`.  Returns 0 on success and -1 on cycle detection · in the
+ * cycle case the remaining units are appended in definition order so the
+ * caller can still drive activation (degraded but progresses).  The
+ * "[sotinit] CYCLE_DETECTED · N units left out" diagnostic is printed on
+ * the fallback path.
+ */
+int sotinit_topo_sort(uint32_t *out_order, uint32_t *out_n);
 
 #endif

@@ -45,6 +45,27 @@ static const char k_demo_noop_service[] =
     "[Install]\n"
     "WantedBy=multi-user.target\n";
 
+/* PR 4 · ordering-test fixtures.  demo-a has no deps · demo-b declares
+ * After=demo-a.service.  Kahn's algorithm must emit demo-a first; the
+ * smoke gate proves this by greping for the "started" lines in order.
+ * Registry insertion order is intentionally inverted (B before A) so a
+ * naive linear-walk launcher would FAIL the smoke check · the only way
+ * to pass is for sotinit_topo_sort to flip the order. */
+static const char k_demo_a_service[] =
+    "[Unit]\n"
+    "Description=Demo A (first)\n"
+    "[Service]\n"
+    "Type=simple\n"
+    "ExecStart=/bin/true\n";
+
+static const char k_demo_b_service[] =
+    "[Unit]\n"
+    "Description=Demo B (after A)\n"
+    "After=demo-a.service\n"
+    "[Service]\n"
+    "Type=simple\n"
+    "ExecStart=/bin/true\n";
+
 typedef struct {
     const char *name;
     const char *body;
@@ -56,6 +77,12 @@ static const bundled_unit_t g_bundled[] = {
        sizeof(k_demo_multi_user_target) - 1 },
     { "demo-noop.service", k_demo_noop_service,
        sizeof(k_demo_noop_service) - 1 },
+    /* Intentionally inverted insertion order · B is parsed before A so
+     * the topo sort must flip the activation order at boot. */
+    { "demo-b.service", k_demo_b_service,
+       sizeof(k_demo_b_service) - 1 },
+    { "demo-a.service", k_demo_a_service,
+       sizeof(k_demo_a_service) - 1 },
 };
 
 #define G_BUNDLED_N ((uint32_t)(sizeof(g_bundled) / sizeof(g_bundled[0])))
@@ -76,8 +103,24 @@ static int kv_callback(ini_section_t section,
         if (strcmp(key, "Description") == 0) {
             strncpy(u->description, value, SOTINIT_DESC_MAX - 1);
             u->description[SOTINIT_DESC_MAX - 1] = '\0';
+        } else if (strcmp(key, "After") == 0) {
+            /* PR 4 · whitespace-split After= value · store up to
+             * SOTINIT_MAX_AFTER dependency names.  Tokens longer than
+             * SOTINIT_NAME_MAX-1 are truncated · matches systemd's
+             * forgiving behavior for over-long names. */
+            const char *p = value;
+            while (*p && u->after_count < SOTINIT_MAX_AFTER) {
+                while (*p == ' ' || *p == '\t') p++;
+                if (!*p) break;
+                const char *start = p;
+                while (*p && *p != ' ' && *p != '\t') p++;
+                size_t len = (size_t)(p - start);
+                if (len >= SOTINIT_NAME_MAX) len = SOTINIT_NAME_MAX - 1;
+                memcpy(u->after[u->after_count], start, len);
+                u->after[u->after_count][len] = 0;
+                u->after_count++;
+            }
         }
-        /* After= deferred to PR 4 · topo sort. */
     } else if (section == INI_SECTION_SERVICE) {
         if (strcmp(key, "ExecStart") == 0) {
             strncpy(u->exec_start, value, SOTINIT_EXEC_MAX - 1);

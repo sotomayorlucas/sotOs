@@ -36,14 +36,25 @@ int main(int argc, char *argv[]) {
      * of the "[sotinit] loaded N units" banner from inside scan(). */
     sotinit_scan_units("/etc/systemd/system");
 
+    /* PR 4 · resolve activation order via Kahn's topological sort over
+     * the After= dependency DAG.  On cycle, sotinit_topo_sort still
+     * returns a full permutation (acyclic prefix + remaining units in
+     * definition order) so we can always drive activation · degraded
+     * but progresses (spec §4.5).  The "fell back · cycle" diagnostic
+     * is printed once when rc < 0 so operators can investigate. */
+    uint32_t order[SOTINIT_MAX_UNITS];
+    uint32_t order_n = 0;
+    int topo_rc = sotinit_topo_sort(order, &order_n);
+    if (topo_rc < 0) {
+        printf("[sotinit] activation order fell back · cycle\n");
+    }
+
     /* PR 3 · activate every .service in state=LOADED via procd OP_SPAWN.
      * Targets stay in LOADED (no ExecStart to fire); timers wait for PR 7+.
-     * Activation order is registry insertion order today · After= topo sort
-     * lands in PR 4 and re-orders the walk before procd OP_SPAWN fires. */
+     * Activation order now respects After= via the topo-sorted walk above. */
     uint32_t active = 0;
-    uint32_t n = sotinit_unit_count();
-    for (uint32_t i = 0; i < n; i++) {
-        unit_t *u = sotinit_unit_by_index(i);
+    for (uint32_t i = 0; i < order_n; i++) {
+        unit_t *u = sotinit_unit_by_index(order[i]);
         if (!u) continue;
         if (u->kind == UNIT_KIND_SERVICE && u->state == UNIT_STATE_LOADED) {
             if (sotinit_activate_service(u) == 0) active++;

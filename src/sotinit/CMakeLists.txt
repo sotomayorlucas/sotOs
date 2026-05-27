@@ -12,7 +12,8 @@ set(SOTINIT_LIB_SOURCES
     ini_parser.c
     unit_registry.c
     scan.c
-    launcher.c)
+    launcher.c
+    topo_sort.c)
 
 add_library(sotos-sotinit-lib STATIC ${SOTINIT_LIB_SOURCES})
 

@@ -248,6 +248,14 @@ declare -a CHECKS=(
   # line is the count of successful activations (1 in the baseline).
   "SOTINIT·service-start:\\[sotinit\\] demo-noop.service started"
   "SOTINIT·services-active:\\[sotinit\\] [0-9]+ services activated"
+  # β · PR 4 · After= topological sort.  scan.c's g_bundled[] inserts
+  # demo-b BEFORE demo-a (insertion order is intentionally inverted)
+  # so the only way demo-a.service can appear in the activation log
+  # before demo-b.service is for sotinit_topo_sort to have flipped the
+  # walk order via Kahn's algorithm.  Two separate gates · manual
+  # ordering inspection in the serial log confirms demo-a → demo-b.
+  "SOTINIT·topo-a:\\[sotinit\\] demo-a.service started · slot="
+  "SOTINIT·topo-b:\\[sotinit\\] demo-b.service started · slot="
 )
 
 fail=0
