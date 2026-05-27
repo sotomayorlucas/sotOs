@@ -147,6 +147,14 @@ void  sotfs_wal_flush(void);
 /* α · v2 write cursor · used by per-subsystem writers (PR 3-4). */
 uint64_t sotfs_wal_cursor(void);
 
+/* PR 6 · raw storage read helper · per-subsystem replays (procd,
+ * sentinel, sotnet) walk the WAL region using this thin wrapper around
+ * the storage vtable's read_block.  Returns 0 on success, negative
+ * errno on backend failure or pre-init.  Bytes copied are guaranteed
+ * to be exactly `len` when the return is 0.  Used by replay_procd.c /
+ * replay_sentinel.c / replay_sotnet.c in src/sotfs/. */
+int sotfs_storage_read(uint64_t off, void *buf, uint32_t len);
+
 /* Convenience emitters · one per kind.  Each builds a record and
  * calls sotfs_wal_append. */
 void  sotfs_wal_log_create_file(uint64_t tx, int parent, const char *name, uint32_t mode);

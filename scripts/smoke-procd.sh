@@ -174,6 +174,21 @@ declare -a CHECKS=(
   # count is >= 0 (zero on first boot before any WAL records exist;
   # positive on every subsequent boot if virtio-blk persistence is up).
   "REPLAY·files-applied:\\[sotfs\\] WAL replay apply · files="
+  # PR 6 · per-subsystem WAL replay-applies (procd / sentinel / sotnet).
+  # The dispatcher in src/sotfs/wal_replay.c now also calls the three
+  # per-subsystem replay scanners after the file-only handler.  Each
+  # one emits its own diagnostic line with the count of records
+  # applied/restored.  procd's count stays at 0 (writer gate still 0
+  # since PR 3-4 · async ring transport ships in a follow-up PR) but
+  # the scanner runs every boot to verify the WAL walk is well-formed.
+  # sentinel + sotnet counts grow positive across boots if the prior
+  # boot fired sotguard_emit / phantom_record_redirect (both have live
+  # in-process writer hooks since PR 4).  The fourth pattern is the
+  # combined dispatcher summary line that appears once per cold boot.
+  "REPLAY·procd:\\[procd\\] WAL replay · [0-9]+ applied"
+  "REPLAY·sentinel:\\[sentinel\\] WAL replay · [0-9]+ events restored"
+  "REPLAY·sotnet:\\[sotnet\\] WAL replay · [0-9]+ phantom entries restored"
+  "REPLAY·dispatch-summary:\\[sotfs\\] WAL replay apply · procd=[0-9]+ sentinel=[0-9]+ sotnet=[0-9]+"
 )
 
 fail=0

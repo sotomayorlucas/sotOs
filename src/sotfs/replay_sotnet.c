@@ -1,0 +1,59 @@
+/* sotOs · sotfs · WAL replay-applies for SOTNET_PHANTOM records (PR 6).
+ *
+ * Walks the WAL region scanning for SOTFS_WAL_KIND_SOTNET_PHANTOM
+ * frames and bumps the in-orch phantom counter table for each one
+ * (total redirects, total bytes, per-pid redirects).  The per-pid
+ * bump is only applied when src_slot falls inside the bounded
+ * 1..ORCH_STATUS_MAX_ENTRIES range · the phantom_replay_bump helper
+ * mirrors the same clamp phantom_redirect_emit uses for live calls.
+ *
+ * We do NOT re-issue the orch ORCH_OP_PHANTOM_REDIRECT IPC to net-
+ * phantom · those would queue scripted-persona responses in net-
+ * phantom that have nothing to do with the current sotbox stream.
+ * Replay is silent counter restoration, no side effects on the
+ * live deception loop.
+ *
+ * Runs inside orch's address space (Option B · all replays in-orch).
+ * phantom.c is compiled into orch directly (see src/orch/CMakeLists.txt)
+ * so the bump call is a direct local function reference.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <sotfs/wal.h>
+#include <sotfs/crc64.h>
+#include <sotfs/layout.h>
+#include <sotnet/phantom.h>
+
+int sotnet_wal_replay(void) {
+    uint64_t off = SOTFS_WAL_OFFSET;
+    const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    uint32_t restored = 0;
+    uint32_t skipped_torn = 0;
+
+    while (off + sizeof(sotfs_wal_v2_header_t) <= cap) {
+        sotfs_wal_v2_header_t hdr;
+        if (sotfs_storage_read(off, &hdr, sizeof(hdr)) < 0) break;
+        if (hdr.seq == 0 || hdr.len < sizeof(hdr)) break;
+        if (off + hdr.len > cap) break;
+        if (hdr.kind != SOTFS_WAL_KIND_SOTNET_PHANTOM) { off += hdr.len; continue; }
+
+        sotfs_wal_payload_sotnet_phantom_t p;
+        if (hdr.len - sizeof(hdr) != sizeof(p)) { off += hdr.len; continue; }
+        if (sotfs_storage_read(off + sizeof(hdr), &p, sizeof(p)) < 0) {
+            off += hdr.len; continue;
+        }
+        if (sotfs_crc64(&p, sizeof(p)) != hdr.crc64) {
+            skipped_torn++;
+            off += hdr.len;
+            continue;
+        }
+
+        phantom_replay_bump(p.src_slot, p.bytes_redirected);
+        restored++;
+        off += hdr.len;
+    }
+
+    printf("[sotnet] WAL replay · %u phantom entries restored · %u torn\n",
+           restored, skipped_torn);
+    return (int)restored;
+}

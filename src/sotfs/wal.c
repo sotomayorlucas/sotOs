@@ -30,6 +30,24 @@ static int             g_initialised;
 /* Public getter · PR 3-4 writer hooks use this rather than the file-static. */
 uint64_t sotfs_wal_cursor(void) { return g_wal_cursor; }
 
+/* PR 6 · raw storage read helper · exposed so per-subsystem replay
+ * scanners (replay_procd.c / replay_sentinel.c / replay_sotnet.c) can
+ * walk the WAL region without each duplicating the storage-vtable
+ * indirection.  Returns 0 on success, negative on backend error /
+ * pre-init.  -22 = EINVAL (not initialised / null ops); -19 = ENODEV
+ * (no read_block in vtable).  read_block returns the byte count or
+ * negative on IO error · we collapse the success case to 0 to match
+ * the simpler "either it all worked or it didn't" contract the
+ * replays need. */
+int sotfs_storage_read(uint64_t off, void *buf, uint32_t len) {
+    if (!g_initialised || buf == NULL || len == 0) return -22;
+    if (g_storage.ops == NULL || g_storage.ops->read_block == NULL) return -19;
+    int rc = g_storage.ops->read_block(g_storage.backend_state, off, buf, len);
+    if (rc < 0) return rc;
+    if ((uint32_t)rc != len) return -5; /* EIO · short read */
+    return 0;
+}
+
 static uint64_t rdtsc_now(void) {
     uint32_t lo, hi;
     __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));

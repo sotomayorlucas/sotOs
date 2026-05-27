@@ -1,25 +1,56 @@
 /* sotOs · sotfs · WAL replay dispatcher · scans v2 records, dispatches
  * by kind to per-subsystem handlers.  PR 5 lands the file-only path
- * (sotfs's own FS kinds).  Non-FS kinds (PROCD_MUT, SENTINEL_EV,
- * SOTNET_PHANTOM, CHECKPOINT) are surfaced via per-subsystem replay
- * IPCs in PR 6 · for now they're SKIPPED in this dispatcher (the
- * file-only handler already steps past them via the
- * `>= SOTFS_WAL_KIND_PROCD_MUT` skip arm landed in PR 2).
+ * (sotfs's own FS kinds).  PR 6 extends the dispatcher to call the
+ * per-subsystem replay scanners for the three non-FS kinds that have
+ * live writer hooks today (PROCD_MUT, SENTINEL_EV, SOTNET_PHANTOM);
+ * CHECKPOINT replays land in PR 8 alongside the throttling write.
  *
- * Boot-time call site: src/lucas/backends_sotfs.c lazy_init() · the
- * old `sotfs_wal_replay()` call site has been swapped for the
- * sotfs_wal_replay_apply() dispatcher so future PRs can extend the
- * dispatch tree without touching the lucas backend.
+ * Option B (per the PR 6 plan): ALL replay handlers run inside orch's
+ * address space (the only ELF linked against sotos-sotfs).  Their
+ * source lives in src/sotfs/ as replay_<subsys>.c so they have direct
+ * access to the same storage_read helper sotfs_wal_replay_files uses.
+ *
+ * Boot-time call site: src/lucas/backends_sotfs.c lazy_init() (which
+ * runs in orch's address space because lucas is statically linked
+ * into the orch executable).  The dispatcher emits one line per
+ * subsystem so a single boot's serial log surfaces all four replay
+ * counts side-by-side.
  */
 #include <stdio.h>
 #include <sotfs/wal.h>
 #include <sotfs/graph.h>
 
+/* PR 6 · per-subsystem replay handlers · defined in replay_procd.c /
+ * replay_sentinel.c / replay_sotnet.c.  Returns count of records
+ * successfully applied.  Negative return on init/IO failure would be
+ * surfaced as `=0` in the boot log · we treat any non-positive return
+ * as "no records applied" since the replays themselves print their
+ * own diagnostic lines. */
+extern int procd_wal_replay(void);
+extern int sentinel_wal_replay(void);
+extern int sotnet_wal_replay(void);
+
 int sotfs_wal_replay_apply(sotfs_graph_t *g) {
-    /* PR 5: only file kinds.  PR 6 will add per-subsystem dispatchers
-     * (procd / sentinel / sotnet) that consume the non-FS kinds the
-     * file-only handler currently skips. */
-    int n = sotfs_wal_replay_files(g);
-    printf("[sotfs] WAL replay apply · files=%d\n", n);
-    return n;
+    int files = sotfs_wal_replay_files(g);
+    printf("[sotfs] WAL replay apply · files=%d\n", files);
+
+    /* PR 6 · per-subsystem replays · all run in orch's address space.
+     * Order: procd → sentinel → sotnet.  Independent scans · each one
+     * walks the WAL from offset 0 in isolation.  This is O(N·K) for K
+     * subsystems but the WAL region is bounded at 4 MiB and the per-
+     * subsystem scans only memcmp-and-skip on non-matching kinds, so
+     * total cost is dominated by virtio-blk sector reads (cached after
+     * first pass).  PR 8+ will collapse into a single multi-handler
+     * walk if profiling shows hotness. */
+    int procd_n    = procd_wal_replay();
+    int sentinel_n = sentinel_wal_replay();
+    int sotnet_n   = sotnet_wal_replay();
+
+    if (procd_n    < 0) procd_n    = 0;
+    if (sentinel_n < 0) sentinel_n = 0;
+    if (sotnet_n   < 0) sotnet_n   = 0;
+
+    printf("[sotfs] WAL replay apply · procd=%d sentinel=%d sotnet=%d\n",
+           procd_n, sentinel_n, sotnet_n);
+    return files + procd_n + sentinel_n + sotnet_n;
 }
