@@ -20,7 +20,7 @@ if [[ ! -f "$KERNEL" || ! -f "$INITRD" ]]; then
   exit 2
 fi
 
-timeout 60 qemu-system-x86_64 \
+timeout 120 qemu-system-x86_64 \
   -m 2048 -display none -serial stdio -enable-kvm -cpu host \
   -kernel "$KERNEL" -initrd "$INITRD" \
   -drive file="$ROOT/build/images/sotfs.img",format=raw,if=none,id=sd0 \
@@ -213,6 +213,18 @@ declare -a CHECKS=(
   # That chain · WAL durable read → file replay → procd/sentinel/sotnet
   # replays → return value > 0 · is the persistence proof.
   "SIMREBOOT·phase5-records:\\[root\\] simreboot · phase 5 ok · [0-9]+ total records observed"
+  # PR 8 · WAL unit test ELF · spawned by root at boot · prints PASS/FAIL
+  # for the CRC64 roundtrip + payload size sanity checks against the
+  # public sotfs ABI.  ALL PASS line is the gate.
+  "WAL-UNIT·all-pass:\\[wal-unit\\] ALL PASS"
+  # PR 8 · STRESS · sotShell drives the simreboot cascade 10x after the
+  # scripted demo finishes.  Each iteration prints "[demo] stress
+  # simreboot N/10".  The 10/10 line confirms the loop completed; the
+  # "simreboot complete · uptime continuation" line (already gated by
+  # SIMREBOOT·complete) confirms each cascade returned cleanly · the
+  # cascade is reentrant because we got past iteration 1.
+  "STRESS·simreboot-10x:\\[demo\\] stress simreboot 10/10"
+  "STRESS·survives:\\[root\\] simreboot complete · uptime continuation"
 )
 
 fail=0

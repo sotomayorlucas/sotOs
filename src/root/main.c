@@ -248,6 +248,29 @@ int main(void)
         }
     }
 
+    /* PR 8 · WAL unit test ELF · configured here while the allocman
+     * pool is fresh, spawned later (Phase 2) alongside procd-unit so
+     * both tests print PASS/FAIL lines before orch's main demo starts.
+     * Same rationale as procd-unit · configure_process_custom after
+     * orch's untyped delegation has been failing silently in earlier
+     * PRs, so we keep the "configure before delegate" pattern. */
+    sel4utils_process_t wal_unit_proc;
+    memset(&wal_unit_proc, 0, sizeof(wal_unit_proc));
+    int wal_unit_configured = 0;
+    {
+        sel4utils_process_config_t wal_cfg = process_config_default_simple(
+            &env.simple, "sotOs-wal-unit", seL4_MaxPrio);
+        wal_cfg = process_config_mcp(wal_cfg, seL4_MaxPrio);
+        int wal_cfg_rc = sel4utils_configure_process_custom(
+            &wal_unit_proc, &env.vka, &env.vspace, wal_cfg);
+        if (wal_cfg_rc != 0) {
+            printf("[root] wal-unit configure failed (rc=%d)\n", wal_cfg_rc);
+        } else {
+            wal_unit_configured = 1;
+            printf("[root] wal-unit configured\n");
+        }
+    }
+
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
     sel4utils_process_t orch_proc;
@@ -675,6 +698,22 @@ int main(void)
             printf("[root] procd-unit spawned\n");
         } else {
             printf("[root] procd-unit spawn failed (rc=%d)\n", unit_run_rc);
+        }
+    }
+
+    /* PR 8 · WAL unit test · prints [wal-unit] PASS lines + ALL PASS.
+     * Spawned right after procd-unit so both tests fire before the
+     * heavier L4-L11 demo workload below.  Blocks forever after via
+     * seL4_Yield · that's fine, root has moved on. */
+    if (wal_unit_configured) {
+        char *wal_unit_argv[1] = { "sotOs-wal-unit" };
+        int wal_run_rc = sel4utils_spawn_process_v(
+            &wal_unit_proc, &env.vka, &env.vspace,
+            1, wal_unit_argv, 1 /* resume */);
+        if (wal_run_rc == 0) {
+            printf("[root] wal-unit spawned\n");
+        } else {
+            printf("[root] wal-unit spawn failed (rc=%d)\n", wal_run_rc);
         }
     }
 

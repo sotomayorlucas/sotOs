@@ -2117,6 +2117,16 @@ int main(int argc, char *argv[]) {
         if (ret < 0) break;   /* quit returned -1 */
     }
 
+    /* PR 8 · STRESS · drive cmd_simreboot 10x to force multiple
+     * CHECKPOINT epochs into the WAL and verify the userspace-only
+     * cascade is reentrant.  Smoke greps the per-iteration banner and
+     * the final "simreboot complete · uptime continuation" line that
+     * orch emits at the end of each cascade. */
+    for (int i = 0; i < 10; i++) {
+        printf("[demo] stress simreboot %d/10\n", i + 1);
+        cmd_simreboot(orch_ep);
+    }
+
     printf("[sotshell] demo done · L4-Phase-C v2 complete\n");
 
     /* L4-Phase-C v2 · poll for interactive input AFTER scripted demo.

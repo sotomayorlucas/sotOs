@@ -475,11 +475,22 @@ int virtio_blk_read_sector(uint64_t sector, void *out_buf)
     /* Success. */
     if (out_buf) memcpy(out_buf, req->data, 512);
 
-    printf("[virtio-blk] read sector %lu OK · first 16 bytes:",
-           (unsigned long)sector);
-    for (int i = 0; i < 16; ++i)
-        printf(" %02x", (unsigned)req->data[i]);
-    printf("\n");
+    /* PR 8 · throttle the per-sector debug trace · was unconditional
+     * in PR 2-3 which made the 10x simreboot stress run blow the
+     * smoke budget (each cascade replay = 24k sector reads = 22s of
+     * serial bandwidth).  Log only the first 16 reads of each boot
+     * so the virtio-blk path remains observable but the cascade is
+     * not serial-bound during stress.  A future PR can wire this to
+     * a verbose flag · the call site is otherwise unchanged. */
+    static uint32_t s_read_log_budget = 16;
+    if (s_read_log_budget > 0) {
+        s_read_log_budget--;
+        printf("[virtio-blk] read sector %lu OK · first 16 bytes:",
+               (unsigned long)sector);
+        for (int i = 0; i < 16; ++i)
+            printf(" %02x", (unsigned)req->data[i]);
+        printf("\n");
+    }
 
     return 0;
 }

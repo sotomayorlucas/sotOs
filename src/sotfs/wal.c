@@ -27,6 +27,32 @@ static uint64_t        g_wal_cursor;   /* write cursor · next record goes here 
 static uint64_t        g_wal_seq = 1;  /* v2 outer header seq counter · 0 reserved as end-of-log sentinel */
 static int             g_initialised;
 
+/* PR 8 · CHECKPOINT throttling.  Every SOTFS_WAL_CHECKPOINT_INTERVAL
+ * records (any kind, including CHECKPOINT itself), the shared append
+ * paths emit a periodic CHECKPOINT record so operators can locate
+ * epoch boundaries in the WAL hex dump.  The in_checkpoint flag
+ * prevents recursion if sotfs_wal_log_checkpoint re-enters the
+ * payload writer that triggered it. */
+#define SOTFS_WAL_CHECKPOINT_INTERVAL 4096u
+static uint32_t g_records_since_checkpoint = 0;
+static int      g_in_checkpoint = 0;
+
+static void wal_maybe_checkpoint(void) {
+    if (g_in_checkpoint) return;
+    g_records_since_checkpoint++;
+    if (g_records_since_checkpoint < SOTFS_WAL_CHECKPOINT_INTERVAL) return;
+    g_records_since_checkpoint = 0;
+    sotfs_wal_payload_checkpoint_t ck;
+    memset(&ck, 0, sizeof(ck));
+    ck.epoch_seq        = g_wal_seq;
+    ck.simreboot_count  = 0;     /* periodic · not simreboot-driven */
+    ck.shutdown_reason  = 0;
+    ck.total_records    = g_wal_seq;
+    g_in_checkpoint = 1;
+    sotfs_wal_log_checkpoint(&ck);
+    g_in_checkpoint = 0;
+}
+
 /* Public getter · PR 3-4 writer hooks use this rather than the file-static. */
 uint64_t sotfs_wal_cursor(void) { return g_wal_cursor; }
 
@@ -92,6 +118,9 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     if (rc < 0) return rc;
     g_wal_cursor += hdr.len;
     g_wal_seq++;
+    /* PR 8 · periodic CHECKPOINT throttle · in_checkpoint guard
+     * prevents recursion when the CHECKPOINT itself is being written. */
+    wal_maybe_checkpoint();
     return 0;
 }
 
@@ -187,6 +216,36 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
 
 void sotfs_wal_flush(void) {
     if (g_initialised) g_storage.ops->flush(g_storage.backend_state);
+}
+
+/* PR 8 · scan the WAL region forward and return the absolute storage
+ * offset of the LAST CHECKPOINT record.  Walks the same v2 frames the
+ * replays do · stops at the first zero/short slot (end-of-log
+ * sentinel).  Returns SOTFS_WAL_OFFSET if no CHECKPOINT exists yet
+ * (callers should treat that as "scan from the start").
+ *
+ * NOTE on replay narrowing: PR 6's per-subsystem replays scan from
+ * SOTFS_WAL_OFFSET unconditionally.  Narrowing them to start at the
+ * value returned by this helper would bound replay time, BUT requires
+ * the invariant that CHECKPOINT is written AFTER all subsystem state
+ * ≤ epoch_seq is durable.  PR 8 KEEPS the full-scan behaviour and
+ * provides this helper for OPERATIONAL inspection only · a future PR
+ * can wire the narrowing once the durability invariant is enforced.
+ */
+uint64_t sotfs_wal_find_last_checkpoint(void) {
+    if (!g_initialised) return SOTFS_WAL_OFFSET;
+    uint64_t off = SOTFS_WAL_OFFSET;
+    const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    uint64_t last_ck = SOTFS_WAL_OFFSET;
+    while (off + sizeof(sotfs_wal_v2_header_t) <= cap) {
+        sotfs_wal_v2_header_t hdr;
+        if (sotfs_storage_read(off, &hdr, sizeof(hdr)) < 0) break;
+        if (hdr.seq == 0 || hdr.len < sizeof(hdr)) break;
+        if (off + hdr.len > cap) break;
+        if (hdr.kind == SOTFS_WAL_KIND_CHECKPOINT) last_ck = off;
+        off += hdr.len;
+    }
+    return last_ck;
 }
 
 /* --- per-kind emitters --- */
@@ -323,6 +382,12 @@ static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
     if (rc < 0) return rc;
     g_wal_cursor += hdr.len;
     g_wal_seq++;
+    /* PR 8 · periodic CHECKPOINT throttle · shared with the FS path.
+     * The g_in_checkpoint flag in wal_maybe_checkpoint prevents the
+     * CHECKPOINT-driven append from recursively triggering another
+     * CHECKPOINT.  Counter includes CHECKPOINT records themselves so
+     * the cadence is exactly 1 per 4096 frames. */
+    wal_maybe_checkpoint();
     return 0;
 }
 

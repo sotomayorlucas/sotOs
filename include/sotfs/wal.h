@@ -147,6 +147,13 @@ void  sotfs_wal_flush(void);
 /* α · v2 write cursor · used by per-subsystem writers (PR 3-4). */
 uint64_t sotfs_wal_cursor(void);
 
+/* PR 8 · scan WAL forward and return offset of LAST CHECKPOINT record.
+ * Returns SOTFS_WAL_OFFSET if no CHECKPOINT exists yet.  Used for
+ * operational inspection · the per-subsystem replays in PR 6 keep
+ * their full-scan behaviour for correctness (CHECKPOINT-bounded
+ * replay is a future optimisation pending the durability invariant). */
+uint64_t sotfs_wal_find_last_checkpoint(void);
+
 /* PR 6 · raw storage read helper · per-subsystem replays (procd,
  * sentinel, sotnet) walk the WAL region using this thin wrapper around
  * the storage vtable's read_block.  Returns 0 on success, negative
