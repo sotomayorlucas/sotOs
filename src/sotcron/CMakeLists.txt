@@ -9,7 +9,9 @@
 #
 # Spec: docs/superpowers/specs/2026-05-27-init-cron-scheduler-design.md §4.
 set(SOTCRON_LIB_SOURCES
-    tsc.c)
+    tsc.c
+    calendar.c
+    scan.c)
 
 add_library(sotos-sotcron-lib STATIC ${SOTCRON_LIB_SOURCES})
 

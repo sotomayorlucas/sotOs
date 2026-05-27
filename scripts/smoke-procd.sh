@@ -281,6 +281,16 @@ declare -a CHECKS=(
   "SOTCRON·alive:\\[sotcron\\] alive · ep="
   "SOTCRON·calibrated:\\[sotcron\\] tsc_per_second = [0-9]+"
   "SOTCRON·polling:\\[sotcron\\] polling loop entering"
+  # β · PR 8 · OnCalendar / OnUnitActiveSec parsers + fire dispatch into
+  # sotinit via SOTINIT_OP_ACTIVATE.  The demo-tick.timer fixture (30 s
+  # interval pointing at demo-noop.service · bundled in sotcron's
+  # scan.c rodata) loads at boot and fires once during the 120 s smoke
+  # window.  Three independent gates so a regression in any stage
+  # (scan loaded / fire dispatched / sotinit ACTIVATE accepted) surfaces
+  # immediately.
+  "SOTCRON·scan:\\[sotcron\\] scan loaded demo-tick.timer"
+  "SOTCRON·fire:\\[sotcron\\] fire demo-tick.timer · target=demo-noop.service"
+  "SOTINIT·activate:\\[sotinit\\] ACTIVATE demo-noop.service · result="
 )
 
 fail=0

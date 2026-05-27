@@ -40,6 +40,13 @@ extern sotinit_reply_t sotinit_handle_stop(const sotinit_request_t *req);
  * per-unit 500 ms TSC backoff to bound crash loops. */
 extern void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code);
 
+/* PR 8 · timer-fire dispatch · sotcron seL4_Calls SOTINIT_OP_ACTIVATE with
+ * the target unit name packed into MR(2..9).  Handler looks up the unit
+ * in the registry and runs sotinit_activate_service · idempotent on
+ * ACTIVE.  Defined in queries.c next to the operator-driven START/STOP
+ * handlers (same activation primitive). */
+extern sotinit_reply_t sotinit_handle_activate(const sotinit_request_t *req);
+
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
     g_procd_listen_ep   = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
@@ -124,14 +131,11 @@ int main(int argc, char *argv[]) {
 
         sotinit_reply_t r = {0};
         switch (op) {
-            case SOTINIT_OP_LIST:   r = sotinit_handle_list(&req); break;
-            case SOTINIT_OP_STATUS: r = sotinit_handle_status(&req); break;
-            case SOTINIT_OP_START:  r = sotinit_handle_start(&req); break;
-            case SOTINIT_OP_STOP:   r = sotinit_handle_stop(&req); break;
-            case SOTINIT_OP_ACTIVATE:
-                /* PR 8 wires this for sotcron timer-fire announce. */
-                r.result = -38;
-                break;
+            case SOTINIT_OP_LIST:     r = sotinit_handle_list(&req); break;
+            case SOTINIT_OP_STATUS:   r = sotinit_handle_status(&req); break;
+            case SOTINIT_OP_START:    r = sotinit_handle_start(&req); break;
+            case SOTINIT_OP_STOP:     r = sotinit_handle_stop(&req); break;
+            case SOTINIT_OP_ACTIVATE: r = sotinit_handle_activate(&req); break;
             default:
                 r.result = -38;
         }

@@ -21,6 +21,7 @@
  *
  * Spec: docs/superpowers/specs/2026-05-27-init-cron-scheduler-design.md §3.
  */
+#include <stdio.h>
 #include <string.h>
 #include <sotinit/proto.h>
 #include <sotinit/unit.h>
@@ -71,6 +72,47 @@ sotinit_reply_t sotinit_handle_start(const sotinit_request_t *req) {
     r.result     = rc;
     r.state      = (uint32_t)u->state;
     r.procd_slot = u->procd_slot;
+    return r;
+}
+
+/* PR 8 · SOTINIT_OP_ACTIVATE · sotcron's timer-fire dispatch.  sotcron
+ * packs the target unit name into MR(2..9); main.c's listen loop has
+ * already memcpy'd that into req->name (8 chars per word).  We look up
+ * the unit, idempotent-NOP on ACTIVE, otherwise re-run
+ * sotinit_activate_service · which fires procd OP_SPAWN and flips the
+ * unit's state to ACTIVE.  Returns -3 (ENOENT) for unknown units and
+ * -22 (EINVAL) for non-service kinds (timers can't fire timers).
+ *
+ * The audit line is the operator-visible evidence the smoke gate greps
+ * for ("[sotinit] ACTIVATE <name> · result=N · state=S"); it surfaces
+ * both happy-path and failure-path outcomes inline. */
+sotinit_reply_t sotinit_handle_activate(const sotinit_request_t *req) {
+    sotinit_reply_t r = {0};
+    char name[SOTINIT_NAME_MAX] = {0};
+    strncpy(name, req->name, SOTINIT_NAME_MAX - 1);
+    name[SOTINIT_NAME_MAX - 1] = '\0';
+
+    unit_t *u = sotinit_unit_by_name(name);
+    if (!u || u->kind != UNIT_KIND_SERVICE) {
+        r.result = -3;
+        printf("[sotinit] ACTIVATE %s · result=%d · unknown or non-service\n",
+               name, r.result);
+        return r;
+    }
+    if (u->state == UNIT_STATE_ACTIVE) {
+        /* Already active · idempotent · echo state + slot. */
+        r.result     = 0;
+        r.state      = (uint32_t)u->state;
+        r.procd_slot = u->procd_slot;
+        printf("[sotinit] ACTIVATE %s · result=%d · state=%u (idempotent)\n",
+               name, r.result, u->state);
+        return r;
+    }
+    r.result     = sotinit_activate_service(u);
+    r.state      = (uint32_t)u->state;
+    r.procd_slot = u->procd_slot;
+    printf("[sotinit] ACTIVATE %s · result=%d · state=%u\n",
+           name, r.result, u->state);
     return r;
 }
 

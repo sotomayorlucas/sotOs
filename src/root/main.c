@@ -886,25 +886,56 @@ int main(void)
         }
     }
 
-    /* sotcron Path D · Phase 2: resume sotcron with argv = [name, listen_slot].
-     * PR 7 is scaffold-only · the banner + TSC calibration + idle polling
-     * loop is enough to verify the cascade.  PR 8 adds the timer registry +
-     * fire dispatch into sotinit; PR 9 adds the operator query handlers.
+    /* sotcron Path D · Phase 2: resume sotcron with argv = [name, listen_slot,
+     * sotinit_ep_slot].  PR 7 was scaffold-only (banner + TSC calibration +
+     * idle polling loop); PR 8 adds the timer registry + fire dispatch into
+     * sotinit via SOTINIT_OP_ACTIVATE, so sotcron now needs sotinit's listen
+     * EP minted into its CSpace.
      *
-     * Placed right after sotinit's Phase 2 spawn so the boot order is:
+     * Mirrors the orch -> sotinit and sotinit -> procd mint patterns used
+     * above: unbadged copy because sotinit's dispatcher routes purely on the
+     * op label (badge gating arrives if/when sentinel-driven ACTIVATE calls
+     * land in a follow-up PR).  Non-fatal if sotinit was not configured ·
+     * sotcron's process_timers detects g_sotinit_ep == 0 and emits a SKIPPED
+     * log line so the per-tick walk still surfaces.
+     *
+     * Boot order:
      *   orch (Path D root) -> sentinel -> phantom -> procd -> sotinit -> sotcron
-     * sotcron does not call sotinit's listen EP yet (PR 8 wires that) so
-     * argv carries only the local listen slot.
+     * PR 9 adds the operator query handlers (cron list / cron now).
      */
     if (sotcron_configured) {
+        /* PR 8 · mint sotinit's listen EP into sotcron's CSpace so the
+         * scheduler can seL4_Call SOTINIT_OP_ACTIVATE for every timer
+         * fire.  Same unbadged pattern used for orch -> sotinit and
+         * sotinit -> procd above. */
+        seL4_CPtr sotinit_ep_in_sotcron = 0;
+        if (sotinit_configured) {
+            cspacepath_t si_path;
+            vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr,
+                                 &si_path);
+            sotinit_ep_in_sotcron = sel4utils_mint_cap_to_process(
+                &sotcron_proc, si_path, seL4_AllRights, 0 /* unbadged */);
+            if (sotinit_ep_in_sotcron != 0) {
+                printf("[root] sotinit EP minted into sotcron · slot=%lu\n",
+                       (unsigned long)sotinit_ep_in_sotcron);
+            } else {
+                printf("[root] sotinit EP mint into sotcron failed · "
+                       "fire dispatch disabled\n");
+            }
+        }
+
         char sotcron_argv0[16];
         char sotcron_argv1[32];
+        char sotcron_argv2[32];
         snprintf(sotcron_argv0, sizeof(sotcron_argv0), "sotOs-sotcron");
         snprintf(sotcron_argv1, sizeof(sotcron_argv1), "%lu",
                  (unsigned long)sotcron_listen_slot);
-        char *sotcron_argv_ptrs[2] = { sotcron_argv0, sotcron_argv1 };
+        snprintf(sotcron_argv2, sizeof(sotcron_argv2), "%lu",
+                 (unsigned long)sotinit_ep_in_sotcron);
+        char *sotcron_argv_ptrs[3] = { sotcron_argv0, sotcron_argv1,
+                                       sotcron_argv2 };
         int rc = sel4utils_spawn_process_v(&sotcron_proc, &env.vka,
-                                            &env.vspace, 2,
+                                            &env.vspace, 3,
                                             sotcron_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] sotcron spawned · pid=%lu\n",
