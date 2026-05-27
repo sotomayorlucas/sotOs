@@ -26,6 +26,11 @@
  * from MR(1) and route to the local sotfs_wal_log_* function. */
 #include <sotfs/wal.h>
 #include <sotfs/wal_ipc.h>
+/* γ · F_persistence PR 7 · cross-process sotfs inode stat.
+ * sotinit / sotcron seL4_Call ORCH_OP_F_PERSIST_STAT to query the
+ * in-orch sotfs_graph (via backends_sotfs_get_graph) for an inode's
+ * functor_persistence byte · keeps the graph singleton local to orch. */
+#include <sotfs/graph.h>
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <vka/capops.h>
@@ -75,6 +80,12 @@ extern int lucas_sotfs_read_file(const char *path, void *buf, size_t max);
 extern int lucas_sotfs_plant(const char *path, const void *content, size_t len);
 extern int lucas_sotfs_mkdir(const char *path, uint32_t mode);
 extern int lucas_sotfs_unlink(const char *path);
+/* γ · F_persistence PR 7 · accessor returning the singleton sotfs graph
+ * lucas/backends_sotfs.c lazily initialises.  Defined non-static in that
+ * TU · the same symbol simreboot.c uses to drive replay-apply.  Returns
+ * NULL only if lazy_init hasn't fired yet (impossible after the first
+ * lucas_sotfs_* call · we treat NULL as "no inode" in the dispatcher). */
+extern sotfs_graph_t *backends_sotfs_get_graph(void);
 /* sotGuard live-dump · read sotbox heap via the LUCAS page-walk helper.
  * Defined in src/lucas/handlers_fs.c · linked via target sotOs-lucas. */
 extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
@@ -1455,6 +1466,40 @@ int main(int argc, char *argv[]) {
                 orch_sentinel_log_append(slot, kind, arg0, /*arg1=*/0);
                 seL4_SetMR(0, 0);
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
+                break;
+            }
+            /* γ · F_persistence PR 7 · sotfs inode stat for F_persistence.
+             *
+             * sotinit_sotfs_scan (and the sotcron sister scan from PR 9)
+             * seL4_Calls here with a 128-byte path packed into MR(0..15).
+             * We resolve the path through the in-orch sotfs_graph (the
+             * same graph lucas/backends_sotfs.c manages · accessed via
+             * backends_sotfs_get_graph) and report back the inode's
+             * functor_persistence byte.  Returning result=-1 for "not
+             * resolved" keeps the caller's loop trivial · no path means
+             * no tag, fall through with zero side effects.  Wire format
+             * documented in include/orch/proto.h alongside the op define. */
+            case ORCH_OP_F_PERSIST_STAT: {
+                char path[ORCH_F_PERSIST_STAT_PATH_BYTES];
+                memset(path, 0, sizeof(path));
+                for (int i = 0; i < 16; i++) {
+                    uint64_t w = (uint64_t)seL4_GetMR(i);
+                    memcpy(&path[i * 8], &w, sizeof(w));
+                }
+                path[ORCH_F_PERSIST_STAT_PATH_BYTES - 1] = '\0';
+
+                sotfs_graph_t *g = backends_sotfs_get_graph();
+                int inode_id = (g != NULL) ? sotfs_resolve_path(g, path) : -1;
+                if (g == NULL || inode_id <= 0) {
+                    seL4_SetMR(0, (seL4_Word)(int64_t)-1);
+                    seL4_SetMR(1, 0);
+                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 2));
+                    break;
+                }
+                uint8_t flag = g->inodes[inode_id].functor_persistence;
+                seL4_SetMR(0, 0);
+                seL4_SetMR(1, (seL4_Word)flag);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 2));
                 break;
             }
             /* α · PR 4 · cross-process WAL writer EP.

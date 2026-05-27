@@ -20,3 +20,9 @@ void sotos_audit_emit(uint16_t kind, uint32_t slot, uint64_t arg0) {
 void sotos_audit_set_ep(uintptr_t ep_slot) {
     (void)ep_slot;
 }
+
+uintptr_t sotos_audit_get_ep(void) {
+    /* Lucas runs in orch's vspace · no IPC EP needed.  Return 0 so any
+     * caller that pivots to seL4_Call short-circuits gracefully. */
+    return 0;
+}

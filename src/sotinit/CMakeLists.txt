@@ -16,7 +16,8 @@ set(SOTINIT_LIB_SOURCES
     topo_sort.c
     queries.c
     restart.c
-    audit_ipc.c)
+    audit_ipc.c
+    sotfs_scan.c)
 
 add_library(sotos-sotinit-lib STATIC ${SOTINIT_LIB_SOURCES})
 

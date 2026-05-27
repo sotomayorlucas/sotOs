@@ -71,6 +71,17 @@ int main(int argc, char *argv[]) {
      * of the "[sotinit] loaded N units" banner from inside scan(). */
     sotinit_scan_units("/etc/systemd/system");
 
+    /* γ · PR 7 · sotfs scan for F_persistence-tagged unit files.  Walks
+     * a hardcoded path list (the agent_deception Stage 7 demo plants
+     * /etc/systemd/system/backdoor.{service,timer}) and seL4_Calls
+     * orch's ORCH_OP_F_PERSIST_STAT op to query each path's inode flag.
+     * Tagged hits become stub LOADED units with UNIT_FLAG_F_PERSISTENCE
+     * set · PR 8 wires the activate-side skip so they never reach procd.
+     * Must run AFTER the rodata scan (so we share the registry's bump
+     * allocator) but BEFORE the topo sort (so persistence stubs are part
+     * of the activation order · PR 8 hands them an audit-only path). */
+    sotinit_sotfs_scan();
+
     /* PR 4 · resolve activation order via Kahn's topological sort over
      * the After= dependency DAG.  On cycle, sotinit_topo_sort still
      * returns a full permutation (acyclic prefix + remaining units in

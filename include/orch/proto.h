@@ -452,4 +452,40 @@ typedef struct orch_dump_heap_reply {
  */
 #define ORCH_OP_AUDIT_APPEND  0x91
 
+/* γ · F_persistence PR 7 · cross-process sotfs inode stat for F_persistence.
+ *
+ * sotinit / sotcron (separate ELFs) seL4_Call this op to ask orch's in-vspace
+ * sotfs_graph (backends_sotfs_get_graph) whether a path resolves to an inode
+ * carrying functor_persistence=1.  Used at boot by sotinit_sotfs_scan / the
+ * sotcron sister scan (PR 9) to tag persistence-install unit files (e.g.
+ * /etc/systemd/system/backdoor.service) without dragging the full sotfs
+ * graph into every daemon's vspace.
+ *
+ * Wire format (LABEL-based · matches PHANTOM_RESPONSE / ORCH_OP_SPAWN
+ * convention · the AUDIT_APPEND op is the lone exception that stuffs the
+ * op into MR(0)):
+ *   request:
+ *     label    = ORCH_OP_F_PERSIST_STAT
+ *     MR(0..15) = path[128] packed 8 chars per word, null-terminated
+ *   reply:
+ *     MR(0) = result (0 = found, -1 = not found / not resolved)
+ *     MR(1) = functor_persistence (uint8_t · 0 or 1 · meaningful only if result==0)
+ *
+ * Value 0x92 chosen to sit just above AUDIT_APPEND (0x91) · keeps the
+ * cross-process orch-bound op codes clustered in 0x80-0x9F.
+ */
+#define ORCH_OP_F_PERSIST_STAT  0x92
+
+#define ORCH_F_PERSIST_STAT_PATH_BYTES 128
+
+typedef struct orch_f_persist_stat_req {
+    char path[ORCH_F_PERSIST_STAT_PATH_BYTES];
+} orch_f_persist_stat_req_t;
+
+typedef struct orch_f_persist_stat_reply {
+    int32_t  result;                /* 0 = found, -1 = not found */
+    uint8_t  functor_persistence;   /* 0 / 1 · meaningful when result==0 */
+    uint8_t  pad[3];
+} orch_f_persist_stat_reply_t;
+
 #endif
