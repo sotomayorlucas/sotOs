@@ -24,7 +24,11 @@ typedef struct sotfs_inode {
     uint32_t            size;
     uint32_t            generation;
     int                 nlink;
+    uint8_t             functor_persistence;  /* γ · 0 = identity, 1 = F_persistence */
+    uint8_t             _pad[3];              /* explicit pad for 4-byte alignment */
 } sotfs_inode_t;
+
+_Static_assert(sizeof(sotfs_inode_t) == 28, "sotfs_inode_t size · 24->28 in γ");
 
 typedef struct sotfs_edge {
     int    id;

@@ -36,6 +36,18 @@
 
 #define SOTFS_OP_WAL_LOG  0x90
 
+/* γ · PR 3 · per-op hint bits read by the sotfs write/create handler.
+ * Producer (lucas, PR 4) sets bits before the VFS op; consumer (sotfs
+ * backend) inspects req->hint after the inode is resolved/allocated and
+ * stamps inode->functor_persistence accordingly.  Hints are advisory ·
+ * silently ignored on unknown bits to keep ABI forward-compatible.
+ *
+ * The hint is plumbed via lucas_state_t.pending_sotfs_hint (set by the
+ * caller right before issuing the op, cleared by the backend after it
+ * applies).  There is no separate sotfs_request_t in the current
+ * codebase — VFS dispatch is via direct vfs_ops_t function pointers. */
+#define SOTFS_HINT_FUNCTOR_PERSISTENCE  (1u << 0)
+
 /* α · PR 4 · per-subsystem WAL writer gate.  Each process that mirrors
  * mutations to the WAL owns its own definition of this symbol (orch:
  * src/orch/main.c, procd: src/procd/main.c, sentinel: src/sentinel/main.c).
