@@ -166,6 +166,14 @@ declare -a CHECKS=(
   "PROCD·fproc·kill_phantom:\\[lucas\\] kill\\(pid=.*\\) to phantom slot"
   "PROCD·fproc·wait4_phantom:\\[lucas\\] wait4\\(pid=.*\\) phantom child"
   "PROCD·fproc·getppid_via_procd:\\[lucas\\] getppid -> "
+  # PR 5 · WAL replay-applies for files (HORIZON v2).  sotfs_wal_replay
+  # is now a thin renamed handler (sotfs_wal_replay_files) called from a
+  # new top-level dispatcher (sotfs_wal_replay_apply) that runs at boot
+  # in lucas's sotfs lazy_init.  The dispatcher emits one line per cold
+  # boot reporting the count of FS records the replay applied · the
+  # count is >= 0 (zero on first boot before any WAL records exist;
+  # positive on every subsequent boot if virtio-blk persistence is up).
+  "REPLAY·files-applied:\\[sotfs\\] WAL replay apply · files="
 )
 
 fail=0

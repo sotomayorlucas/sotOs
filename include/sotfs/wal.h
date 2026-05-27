@@ -134,7 +134,14 @@ sotfs_storage_t sotfs_storage_ram(void);
 /* WAL operations · public API. */
 void  sotfs_wal_init(sotfs_storage_t *storage);
 int   sotfs_wal_append(const sotfs_wal_record_t *rec);
-int   sotfs_wal_replay(sotfs_graph_t *g);
+/* PR 5 · file-only replay handler (renamed from sotfs_wal_replay).
+ * Public so the dispatcher in wal_replay.c can call it.  Returns the
+ * count of FS records successfully applied. */
+int   sotfs_wal_replay_files(sotfs_graph_t *g);
+/* PR 5 · top-level WAL replay dispatcher.  Cold boot calls this.  For
+ * PR 5 it only dispatches the file kinds (via sotfs_wal_replay_files);
+ * PR 6 will add per-subsystem replays for the non-FS kinds. */
+int   sotfs_wal_replay_apply(sotfs_graph_t *g);
 void  sotfs_wal_flush(void);
 
 /* α · v2 write cursor · used by per-subsystem writers (PR 3-4). */

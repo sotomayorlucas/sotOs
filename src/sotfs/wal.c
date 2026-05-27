@@ -108,7 +108,14 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
     }
 }
 
-int sotfs_wal_replay(sotfs_graph_t *g) {
+/* PR 5 · file-only WAL replay handler.  Was sotfs_wal_replay() pre-PR-5;
+ * the top-level dispatcher sotfs_wal_replay_apply() (in wal_replay.c)
+ * now calls this for the FS kinds and (in PR 6) will route non-FS kinds
+ * to per-subsystem replays.  Behaviour for FS kinds is identical to the
+ * pre-PR-5 function: scan v2 frames, CRC-validate FS records, apply
+ * via the local apply_record() switch, skip non-FS kinds, count torn
+ * records, advance g_wal_cursor + g_wal_seq past the last good slot. */
+int sotfs_wal_replay_files(sotfs_graph_t *g) {
     if (!g_initialised) return -22;
     uint64_t off = SOTFS_WAL_OFFSET;   /* L11-γ · WAL region starts at 28 MiB */
     const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
