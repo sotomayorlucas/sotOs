@@ -6,9 +6,12 @@
  * The record format is stable across phases · once Phase 2 lands,
  * existing logs replay correctly on reboot.
  *
- * Log layout: linear, append-only.  Offset 0 starts the first record;
- * each record's `length` field walks the iterator forward.  EOF is the
- * first record where magic != SOTFS_WAL_MAGIC.
+ * Log layout (v2): linear, append-only inside the WAL region
+ * [SOTFS_WAL_OFFSET, SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES).  Each
+ * frame is a 24 B outer header (sotfs_wal_v2_header_t · seq + kind +
+ * len + crc64) followed by a payload of `len - sizeof(header)` bytes.
+ * The iterator walks forward by hdr.len; EOF is the first slot where
+ * hdr.seq == 0 (the zeroed/unwritten sentinel) or hdr.len underflows.
  */
 #include <sotfs/wal.h>
 #include <sotfs/graph.h>
@@ -47,9 +50,11 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     if (!g_initialised) return -22;
     uint64_t cap = g_storage.ops->capacity_bytes(g_storage.backend_state);
 
-    /* v2 framing · prepend a 24 B outer header carrying seq + kind + len + crc64. */
+    /* v2 framing · prepend a 24 B outer header carrying seq + kind + len + crc64.
+     * Stamp seq with g_wal_seq but DO NOT bump until after the cap check + writes
+     * succeed · prevents burning sequence numbers on failed appends. */
     sotfs_wal_v2_header_t hdr;
-    hdr.seq   = g_wal_seq++;
+    hdr.seq   = g_wal_seq;
     hdr.kind  = (uint32_t)rec->kind;
     hdr.len   = (uint32_t)(sizeof(hdr) + sizeof(*rec));
     hdr.crc64 = sotfs_crc64(rec, sizeof(*rec));
@@ -68,6 +73,7 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
                                      rec, sizeof(*rec));
     if (rc < 0) return rc;
     g_wal_cursor += hdr.len;
+    g_wal_seq++;
     return 0;
 }
 
@@ -107,6 +113,7 @@ int sotfs_wal_replay(sotfs_graph_t *g) {
     uint64_t off = SOTFS_WAL_OFFSET;   /* L11-γ · WAL region starts at 28 MiB */
     const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
     uint32_t applied = 0;
+    uint32_t torn = 0;
     uint64_t last_seq = 0;
 
     while (off + sizeof(sotfs_wal_v2_header_t) <= cap) {
@@ -133,8 +140,11 @@ int sotfs_wal_replay(sotfs_graph_t *g) {
             if (rc >= 0 && sotfs_crc64(&rec, sizeof(rec)) == hdr.crc64) {
                 int ar = apply_record(g, &rec);
                 if (ar >= 0) applied++;
+            } else {
+                printf("[wal] CRC mismatch · skip torn record · off=%lu seq=%lu kind=0x%x\n",
+                       (unsigned long)off, (unsigned long)hdr.seq, hdr.kind);
+                torn++;
             }
-            /* CRC mismatch or read failure → silently skip torn record · PR 5 horizon-trims. */
         }
         off += hdr.len;
         last_seq = hdr.seq;
@@ -145,8 +155,8 @@ int sotfs_wal_replay(sotfs_graph_t *g) {
     g_wal_cursor = off;
     if (last_seq >= g_wal_seq) g_wal_seq = last_seq + 1;
 
-    printf("[wal] replay applied %u records · last_seq=%lu cursor=%lu\n",
-           applied, (unsigned long)last_seq, (unsigned long)g_wal_cursor);
+    printf("[wal] replay applied %u records · torn %u · last_seq=%lu cursor=%lu\n",
+           applied, torn, (unsigned long)last_seq, (unsigned long)g_wal_cursor);
     return (int)applied;
 }
 
