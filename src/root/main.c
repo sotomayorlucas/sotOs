@@ -317,6 +317,53 @@ int main(void)
         }
     }
 
+    /* sotcron Path D · Phase 1: allocate sotcron listen EP + configure
+     * sotcron process BEFORE spawning orch · same allocman-pool-freshness
+     * rationale as sotinit above.  sotcron is the systemd-style timer
+     * scheduler · sibling of sotinit / procd in the Path D layout.  PR 7
+     * scaffold spawns the ELF with a single listen EP slot in argv[1];
+     * subsequent PRs add OnCalendar / OnUnitActiveSec parsers, the fire
+     * dispatch path into sotinit (SOTINIT_OP_ACTIVATE), and the operator
+     * query handlers.
+     *
+     * Spec: docs/superpowers/specs/2026-05-27-init-cron-scheduler-design.md §4.
+     */
+    vka_object_t sotcron_listen_ep_obj;
+    memset(&sotcron_listen_ep_obj, 0, sizeof(sotcron_listen_ep_obj));
+    sel4utils_process_t sotcron_proc;
+    memset(&sotcron_proc, 0, sizeof(sotcron_proc));
+    int sotcron_configured = 0;
+    seL4_CPtr sotcron_listen_slot = 0;
+
+    {
+        int rc = vka_alloc_endpoint(&env.vka, &sotcron_listen_ep_obj);
+        if (rc != 0) {
+            printf("[root] sotcron listen EP alloc failed (err=%d) · sotcron disabled\n", rc);
+        } else {
+            sel4utils_process_config_t cfg = process_config_default_simple(
+                &env.simple, "sotOs-sotcron", seL4_MaxPrio);
+            cfg = process_config_mcp(cfg, seL4_MaxPrio);
+            int cfg_rc = sel4utils_configure_process_custom(
+                &sotcron_proc, &env.vka, &env.vspace, cfg);
+            if (cfg_rc != 0) {
+                printf("[root] sotcron configure_process_custom failed (err=%d)\n", cfg_rc);
+            } else {
+                cspacepath_t path;
+                vka_cspace_make_path(&env.vka, sotcron_listen_ep_obj.cptr, &path);
+                sotcron_listen_slot = sel4utils_mint_cap_to_process(
+                    &sotcron_proc, path, seL4_AllRights, 0 /* unbadged */);
+                if (sotcron_listen_slot != 0) {
+                    sotcron_configured = 1;
+                    printf("[root] sotcron configured · listen_ep=%lu slot=%lu\n",
+                           (unsigned long)sotcron_listen_ep_obj.cptr,
+                           (unsigned long)sotcron_listen_slot);
+                } else {
+                    printf("[root] sotcron listen EP mint failed\n");
+                }
+            }
+        }
+    }
+
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
     sel4utils_process_t orch_proc;
@@ -836,6 +883,34 @@ int main(void)
                    (unsigned long)sotinit_proc.thread.tcb.cptr);
         } else {
             printf("[root] sotinit spawn failed rc=%d\n", rc);
+        }
+    }
+
+    /* sotcron Path D · Phase 2: resume sotcron with argv = [name, listen_slot].
+     * PR 7 is scaffold-only · the banner + TSC calibration + idle polling
+     * loop is enough to verify the cascade.  PR 8 adds the timer registry +
+     * fire dispatch into sotinit; PR 9 adds the operator query handlers.
+     *
+     * Placed right after sotinit's Phase 2 spawn so the boot order is:
+     *   orch (Path D root) -> sentinel -> phantom -> procd -> sotinit -> sotcron
+     * sotcron does not call sotinit's listen EP yet (PR 8 wires that) so
+     * argv carries only the local listen slot.
+     */
+    if (sotcron_configured) {
+        char sotcron_argv0[16];
+        char sotcron_argv1[32];
+        snprintf(sotcron_argv0, sizeof(sotcron_argv0), "sotOs-sotcron");
+        snprintf(sotcron_argv1, sizeof(sotcron_argv1), "%lu",
+                 (unsigned long)sotcron_listen_slot);
+        char *sotcron_argv_ptrs[2] = { sotcron_argv0, sotcron_argv1 };
+        int rc = sel4utils_spawn_process_v(&sotcron_proc, &env.vka,
+                                            &env.vspace, 2,
+                                            sotcron_argv_ptrs, 1 /* resume */);
+        if (rc == 0) {
+            printf("[root] sotcron spawned · pid=%lu\n",
+                   (unsigned long)sotcron_proc.thread.tcb.cptr);
+        } else {
+            printf("[root] sotcron spawn failed rc=%d\n", rc);
         }
     }
 

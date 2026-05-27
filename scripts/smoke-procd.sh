@@ -272,6 +272,15 @@ declare -a CHECKS=(
   # only fires when an EV_PROC_EXITED arrives for the unit's procd
   # slot (manual gate · procd's test-only kill opcode is post-PR-6).
   "SOTINIT·restart-fixture:\\[sotinit\\] demo-fail.service started"
+  # β · PR 7 · sotcron scaffold ELF · cron-like timer scheduler · sibling
+  # of sotinit / procd · spawned by root as a Path D process.  PR 7 ships
+  # the banner + TSC calibration + idle polling loop; subsequent PRs wire
+  # OnCalendar / OnUnitActiveSec parsers and the SOTINIT_OP_ACTIVATE fire
+  # dispatch.  Three independent gates so a regression in any stage
+  # (alive / calibrated / polling) surfaces immediately.
+  "SOTCRON·alive:\\[sotcron\\] alive · ep="
+  "SOTCRON·calibrated:\\[sotcron\\] tsc_per_second = [0-9]+"
+  "SOTCRON·polling:\\[sotcron\\] polling loop entering"
 )
 
 fail=0
