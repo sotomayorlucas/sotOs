@@ -271,6 +271,99 @@ int main(void)
         }
     }
 
+    /* sotinit Path D · Phase 1: allocate sotinit listen EP + configure
+     * sotinit process BEFORE spawning orch · same allocman-pool-freshness
+     * rationale as procd above.  sotinit is the systemd-style init
+     * scheduler · sibling of orch / procd in the Path D layout.  PR 1
+     * scaffold spawns the ELF with a single listen EP slot in argv[1];
+     * subsequent PRs add unit file parsing, the procd OP_SPAWN client
+     * path for service activation, and the operator query handlers.
+     *
+     * Spec: docs/superpowers/specs/2026-05-27-init-cron-scheduler-design.md §3.
+     */
+    vka_object_t sotinit_listen_ep_obj;
+    memset(&sotinit_listen_ep_obj, 0, sizeof(sotinit_listen_ep_obj));
+    sel4utils_process_t sotinit_proc;
+    memset(&sotinit_proc, 0, sizeof(sotinit_proc));
+    int sotinit_configured = 0;
+    seL4_CPtr sotinit_listen_slot = 0;
+
+    {
+        int rc = vka_alloc_endpoint(&env.vka, &sotinit_listen_ep_obj);
+        if (rc != 0) {
+            printf("[root] sotinit listen EP alloc failed (err=%d) · sotinit disabled\n", rc);
+        } else {
+            sel4utils_process_config_t cfg = process_config_default_simple(
+                &env.simple, "sotOs-sotinit", seL4_MaxPrio);
+            cfg = process_config_mcp(cfg, seL4_MaxPrio);
+            int cfg_rc = sel4utils_configure_process_custom(
+                &sotinit_proc, &env.vka, &env.vspace, cfg);
+            if (cfg_rc != 0) {
+                printf("[root] sotinit configure_process_custom failed (err=%d)\n", cfg_rc);
+            } else {
+                cspacepath_t path;
+                vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr, &path);
+                sotinit_listen_slot = sel4utils_mint_cap_to_process(
+                    &sotinit_proc, path, seL4_AllRights, 0 /* unbadged */);
+                if (sotinit_listen_slot != 0) {
+                    sotinit_configured = 1;
+                    printf("[root] sotinit configured · listen_ep=%lu slot=%lu\n",
+                           (unsigned long)sotinit_listen_ep_obj.cptr,
+                           (unsigned long)sotinit_listen_slot);
+                } else {
+                    printf("[root] sotinit listen EP mint failed\n");
+                }
+            }
+        }
+    }
+
+    /* sotcron Path D · Phase 1: allocate sotcron listen EP + configure
+     * sotcron process BEFORE spawning orch · same allocman-pool-freshness
+     * rationale as sotinit above.  sotcron is the systemd-style timer
+     * scheduler · sibling of sotinit / procd in the Path D layout.  PR 7
+     * scaffold spawns the ELF with a single listen EP slot in argv[1];
+     * subsequent PRs add OnCalendar / OnUnitActiveSec parsers, the fire
+     * dispatch path into sotinit (SOTINIT_OP_ACTIVATE), and the operator
+     * query handlers.
+     *
+     * Spec: docs/superpowers/specs/2026-05-27-init-cron-scheduler-design.md §4.
+     */
+    vka_object_t sotcron_listen_ep_obj;
+    memset(&sotcron_listen_ep_obj, 0, sizeof(sotcron_listen_ep_obj));
+    sel4utils_process_t sotcron_proc;
+    memset(&sotcron_proc, 0, sizeof(sotcron_proc));
+    int sotcron_configured = 0;
+    seL4_CPtr sotcron_listen_slot = 0;
+
+    {
+        int rc = vka_alloc_endpoint(&env.vka, &sotcron_listen_ep_obj);
+        if (rc != 0) {
+            printf("[root] sotcron listen EP alloc failed (err=%d) · sotcron disabled\n", rc);
+        } else {
+            sel4utils_process_config_t cfg = process_config_default_simple(
+                &env.simple, "sotOs-sotcron", seL4_MaxPrio);
+            cfg = process_config_mcp(cfg, seL4_MaxPrio);
+            int cfg_rc = sel4utils_configure_process_custom(
+                &sotcron_proc, &env.vka, &env.vspace, cfg);
+            if (cfg_rc != 0) {
+                printf("[root] sotcron configure_process_custom failed (err=%d)\n", cfg_rc);
+            } else {
+                cspacepath_t path;
+                vka_cspace_make_path(&env.vka, sotcron_listen_ep_obj.cptr, &path);
+                sotcron_listen_slot = sel4utils_mint_cap_to_process(
+                    &sotcron_proc, path, seL4_AllRights, 0 /* unbadged */);
+                if (sotcron_listen_slot != 0) {
+                    sotcron_configured = 1;
+                    printf("[root] sotcron configured · listen_ep=%lu slot=%lu\n",
+                           (unsigned long)sotcron_listen_ep_obj.cptr,
+                           (unsigned long)sotcron_listen_slot);
+                } else {
+                    printf("[root] sotcron listen EP mint failed\n");
+                }
+            }
+        }
+    }
+
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
     sel4utils_process_t orch_proc;
@@ -635,6 +728,53 @@ int main(void)
         }
     }
 
+    /* β · PR 5 · mint sotinit's listen EP into orch's CSpace.  Orch then
+     * forwards the same slot to sotShell on ORCH_OP_SPAWN_NATIVE so the
+     * operator can drive `systemctl <action> <unit>` directly against
+     * sotinit's operator-query IPC loop.  0 if sotinit was not
+     * pre-spawned · the bootstrap field stays 0 and sotShell's
+     * cmd_systemctl prints "sotinit EP not available". */
+    if (sotinit_configured && orch_ep != 0) {
+        cspacepath_t sotinit_path_for_orch;
+        vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr,
+                             &sotinit_path_for_orch);
+        seL4_CPtr sotinit_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, sotinit_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (sotinit_slot_in_orch != 0) {
+            bs.sotinit_listen_ep_slot = (uint64_t)sotinit_slot_in_orch;
+            printf("[root] sotinit listen EP minted into orch · orch_slot=%lu\n",
+                   (unsigned long)sotinit_slot_in_orch);
+        } else {
+            bs.sotinit_listen_ep_slot = 0;
+            printf("[root] sotinit listen EP mint into orch failed · systemctl disabled\n");
+        }
+    }
+
+    /* β · PR 9 · mint sotcron's listen EP into orch's CSpace.  Orch then
+     * forwards the same slot to sotShell on ORCH_OP_SPAWN_NATIVE so the
+     * operator can drive `cron list` / `cron now <timer>` directly
+     * against sotcron's non-blocking IPC drain.  0 if sotcron was not
+     * pre-spawned · the bootstrap field stays 0 and sotShell's cmd_cron
+     * prints "sotcron EP not available".  Minted UNBADGED into orch ·
+     * orch re-mints it BADGED with BADGE_SOTCRON_OPERATOR when forwarding
+     * to sotShell so sotcron's NBRecv drain can detect the empty-queue
+     * vs message-arrived distinction via the badge register. */
+    if (sotcron_configured && orch_ep != 0) {
+        cspacepath_t sotcron_path_for_orch;
+        vka_cspace_make_path(&env.vka, sotcron_listen_ep_obj.cptr,
+                             &sotcron_path_for_orch);
+        seL4_CPtr sotcron_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, sotcron_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (sotcron_slot_in_orch != 0) {
+            bs.sotcron_listen_ep_slot = (uint64_t)sotcron_slot_in_orch;
+            printf("[root] sotcron listen EP minted into orch · orch_slot=%lu\n",
+                   (unsigned long)sotcron_slot_in_orch);
+        } else {
+            bs.sotcron_listen_ep_slot = 0;
+            printf("[root] sotcron listen EP mint into orch failed · cron disabled\n");
+        }
+    }
+
     /* PR 4 · WAL IPC · mint orch's listen EP into procd's CSpace (unbadged)
      * so procd can seL4_Call SOTFS_OP_WAL_LOG to log proc_t mutations to
      * the sotfs WAL.  Orch hosts sotos-sotfs as a linked library; the WAL
@@ -714,6 +854,119 @@ int main(void)
             printf("[root] wal-unit spawned\n");
         } else {
             printf("[root] wal-unit spawn failed (rc=%d)\n", wal_run_rc);
+        }
+    }
+
+    /* sotinit Path D · Phase 2: now that orch is spawned and procd is up,
+     * resume sotinit with argv = [name, listen_slot].  PR 1 is scaffold-
+     * only · the banner + idle yield is enough to verify the cascade.
+     * Subsequent PRs add operator-driven IPC handlers + the procd
+     * OP_SPAWN client path for activating services.
+     *
+     * Placed after procd's Phase 2 spawn so the boot order is:
+     *   orch (Path D root) -> sentinel -> phantom -> procd -> sotinit
+     * which matches the dependency order: sotinit calls procd OP_SPAWN
+     * for activated services (PR 3+), and procd needs orch alive for
+     * the WAL EP. */
+    if (sotinit_configured) {
+        /* PR 3 · mint procd's listen EP into sotinit's CSpace so sotinit
+         * can seL4_Call OP_SPAWN for each activated service.  Mirror
+         * pattern used for orch above (line ~648) · unbadged copy is
+         * sufficient because procd's dispatcher routes purely on the
+         * op label for SPAWN (badge gating only applies to OP_SET_TIER /
+         * OP_REBIND_FUNCTOR · PR 10).  Non-fatal if procd was not
+         * configured · sotinit's activate_service falls back to marking
+         * units FAILED + logging "procd EP unavailable". */
+        seL4_CPtr procd_ep_in_sotinit = 0;
+        if (procd_configured) {
+            cspacepath_t pd_path;
+            vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr, &pd_path);
+            procd_ep_in_sotinit = sel4utils_mint_cap_to_process(
+                &sotinit_proc, pd_path, seL4_AllRights, 0 /* unbadged */);
+            if (procd_ep_in_sotinit != 0) {
+                printf("[root] procd EP minted into sotinit · slot=%lu\n",
+                       (unsigned long)procd_ep_in_sotinit);
+            } else {
+                printf("[root] procd EP mint into sotinit failed · OP_SPAWN client disabled\n");
+            }
+        }
+
+        char sotinit_argv0[16];
+        char sotinit_argv1[32];
+        char sotinit_argv2[32];
+        snprintf(sotinit_argv0, sizeof(sotinit_argv0), "sotOs-sotinit");
+        snprintf(sotinit_argv1, sizeof(sotinit_argv1), "%lu",
+                 (unsigned long)sotinit_listen_slot);
+        snprintf(sotinit_argv2, sizeof(sotinit_argv2), "%lu",
+                 (unsigned long)procd_ep_in_sotinit);
+        char *sotinit_argv_ptrs[3] = { sotinit_argv0, sotinit_argv1, sotinit_argv2 };
+        int rc = sel4utils_spawn_process_v(&sotinit_proc, &env.vka,
+                                            &env.vspace, 3,
+                                            sotinit_argv_ptrs, 1 /* resume */);
+        if (rc == 0) {
+            printf("[root] sotinit spawned · pid=%lu\n",
+                   (unsigned long)sotinit_proc.thread.tcb.cptr);
+        } else {
+            printf("[root] sotinit spawn failed rc=%d\n", rc);
+        }
+    }
+
+    /* sotcron Path D · Phase 2: resume sotcron with argv = [name, listen_slot,
+     * sotinit_ep_slot].  PR 7 was scaffold-only (banner + TSC calibration +
+     * idle polling loop); PR 8 adds the timer registry + fire dispatch into
+     * sotinit via SOTINIT_OP_ACTIVATE, so sotcron now needs sotinit's listen
+     * EP minted into its CSpace.
+     *
+     * Mirrors the orch -> sotinit and sotinit -> procd mint patterns used
+     * above: unbadged copy because sotinit's dispatcher routes purely on the
+     * op label (badge gating arrives if/when sentinel-driven ACTIVATE calls
+     * land in a follow-up PR).  Non-fatal if sotinit was not configured ·
+     * sotcron's process_timers detects g_sotinit_ep == 0 and emits a SKIPPED
+     * log line so the per-tick walk still surfaces.
+     *
+     * Boot order:
+     *   orch (Path D root) -> sentinel -> phantom -> procd -> sotinit -> sotcron
+     * PR 9 adds the operator query handlers (cron list / cron now).
+     */
+    if (sotcron_configured) {
+        /* PR 8 · mint sotinit's listen EP into sotcron's CSpace so the
+         * scheduler can seL4_Call SOTINIT_OP_ACTIVATE for every timer
+         * fire.  Same unbadged pattern used for orch -> sotinit and
+         * sotinit -> procd above. */
+        seL4_CPtr sotinit_ep_in_sotcron = 0;
+        if (sotinit_configured) {
+            cspacepath_t si_path;
+            vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr,
+                                 &si_path);
+            sotinit_ep_in_sotcron = sel4utils_mint_cap_to_process(
+                &sotcron_proc, si_path, seL4_AllRights, 0 /* unbadged */);
+            if (sotinit_ep_in_sotcron != 0) {
+                printf("[root] sotinit EP minted into sotcron · slot=%lu\n",
+                       (unsigned long)sotinit_ep_in_sotcron);
+            } else {
+                printf("[root] sotinit EP mint into sotcron failed · "
+                       "fire dispatch disabled\n");
+            }
+        }
+
+        char sotcron_argv0[16];
+        char sotcron_argv1[32];
+        char sotcron_argv2[32];
+        snprintf(sotcron_argv0, sizeof(sotcron_argv0), "sotOs-sotcron");
+        snprintf(sotcron_argv1, sizeof(sotcron_argv1), "%lu",
+                 (unsigned long)sotcron_listen_slot);
+        snprintf(sotcron_argv2, sizeof(sotcron_argv2), "%lu",
+                 (unsigned long)sotinit_ep_in_sotcron);
+        char *sotcron_argv_ptrs[3] = { sotcron_argv0, sotcron_argv1,
+                                       sotcron_argv2 };
+        int rc = sel4utils_spawn_process_v(&sotcron_proc, &env.vka,
+                                            &env.vspace, 3,
+                                            sotcron_argv_ptrs, 1 /* resume */);
+        if (rc == 0) {
+            printf("[root] sotcron spawned · pid=%lu\n",
+                   (unsigned long)sotcron_proc.thread.tcb.cptr);
+        } else {
+            printf("[root] sotcron spawn failed rc=%d\n", rc);
         }
     }
 

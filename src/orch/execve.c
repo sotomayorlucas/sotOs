@@ -15,6 +15,7 @@
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
 #include <lucas/syscalls.h>
+#include <lucas/shellhook.h>   /* PR 10 · execve argv shell-hook rewrite */
 #include <sotos/random.h>
 #include <string.h>
 #include <stdbool.h>
@@ -434,6 +435,37 @@ int64_t lucas_sys_execve(lucas_state_t *st,
         return -(int64_t)14;  /* -EFAULT */
     }
     argv_local[n_argv] = NULL;
+
+    /* PR 10 · shell-hook · if the target is a shell binary, rewrite
+     * argv to source /etc/bashrc + /root/.bashrc before running the
+     * intended command.  This runs BEFORE sotbox_execve so the rewritten
+     * argv flows through the normal lucas_stack_setup path into the new
+     * vspace.  No client-vspace writes; no register patching.
+     *
+     * The scratch buffer is sized for the worst-case wrapper string
+     * ("source /etc/bashrc 2>/dev/null; source /root/.bashrc 2>/dev/null;
+     *  exec sh" = ~80 chars) with comfortable headroom.  argv_pool is
+     * left untouched so existing argv strings remain valid pointers.
+     *
+     * Failure modes:
+     *   should_apply==0 · non-shell target · skip silently (preserves
+     *                     the demo's Python / native ELF execve paths).
+     *   apply returns 0 · already-wrapped argv (-c present) · skip.
+     *   apply returns -1 · scratch too small · log + continue with
+     *                     untouched argv (safer than blocking the
+     *                     execve).
+     */
+    if (lucas_shellhook_should_apply(path)) {
+        static char shellhook_scratch[512];
+        int rc = lucas_shellhook_apply(path, argv_local,
+                                        LUCAS_EXEC_ARGV_MAX + 1,
+                                        shellhook_scratch,
+                                        sizeof(shellhook_scratch));
+        if (rc < 0) {
+            printf("[execve] shellhook apply failed · proceeding with "
+                   "original argv\n");
+        }
+    }
 
     /* For L3b we pass an empty envp — busybox doesn't need it for ls/grep. */
     static const char *envp_empty[] = { NULL };

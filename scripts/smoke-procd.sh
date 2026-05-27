@@ -225,6 +225,90 @@ declare -a CHECKS=(
   # cascade is reentrant because we got past iteration 1.
   "STRESS·simreboot-10x:\\[demo\\] stress simreboot 10/10"
   "STRESS·survives:\\[root\\] simreboot complete · uptime continuation"
+  # β · PR 1 · sotinit scaffold ELF.  Spawned by root as a Path D sibling
+  # of procd · banner-only in PR 1 (idle yield after print).  Subsequent
+  # PRs add the unit registry, the operator-driven IPC dispatcher, and
+  # the procd OP_SPAWN client path for service activation.
+  "SOTINIT·alive:\\[sotinit\\] alive · ep="
+  # β · PR 2 · directory scan + INI parse + unit registry population.
+  # The "N unit files found" line confirms the scan path executed; the
+  # "loaded N units" line confirms the parser + registry pipeline
+  # populated at least the bundled demo unit slots.  N depends on which
+  # demo-unit packing path is live (PR 2 ships Option C · two units
+  # embedded in .rodata · so N=2 on the baseline).  We assert ≥0 only
+  # so future PRs that grow/shrink the bundle don't false-fail.
+  "SOTINIT·scan:\\[sotinit\\] [0-9]+ unit files found"
+  "SOTINIT·loaded:\\[sotinit\\] loaded [0-9]+ units"
+  # β · PR 3 · service launcher · sotinit calls procd OP_SPAWN for every
+  # .service in state=LOADED.  The demo-noop.service unit is the canonical
+  # fixture (bundled in scan.c's .rodata · ExecStart=/bin/true).  The
+  # "[sotinit] demo-noop.service started · slot=N fake_pid=M" line is the
+  # operator-visible evidence that the procd OP_SPAWN announce round-trip
+  # completed end to end.  The "[sotinit] N services activated" summary
+  # line is the count of successful activations (1 in the baseline).
+  "SOTINIT·service-start:\\[sotinit\\] demo-noop.service started"
+  "SOTINIT·services-active:\\[sotinit\\] [0-9]+ services activated"
+  # β · PR 4 · After= topological sort.  scan.c's g_bundled[] inserts
+  # demo-b BEFORE demo-a (insertion order is intentionally inverted)
+  # so the only way demo-a.service can appear in the activation log
+  # before demo-b.service is for sotinit_topo_sort to have flipped the
+  # walk order via Kahn's algorithm.  Two separate gates · manual
+  # ordering inspection in the serial log confirms demo-a → demo-b.
+  "SOTINIT·topo-a:\\[sotinit\\] demo-a.service started · slot="
+  "SOTINIT·topo-b:\\[sotinit\\] demo-b.service started · slot="
+  # β · PR 5 · listen EP + 4 operator query handlers + sotShell systemctl
+  # command.  The listen-loop banner fires once after sotinit finishes its
+  # activation walk and enters the operator-driven IPC dispatch loop.
+  # The systemctl line fires from sotShell's scripted demo_commands array
+  # (drives `systemctl list` against the sotinit listen EP that orch
+  # forwarded into sotShell's CSpace as argv[3]).
+  "SOTINIT·listen:\\[sotinit\\] listen loop entering"
+  "SOTINIT·query:\\[sotshell\\] systemctl"
+  # β · PR 6 · restart policy fixture · demo-fail.service is parsed
+  # with Restart=on-failure (ExecStart=/bin/false).  The bundled unit
+  # MUST be loaded + dispatched through sotinit_activate_service at
+  # boot · the "started · slot=" line proves the parser+registry+
+  # launcher pipeline accepted Restart=.  The actual respawn loop
+  # only fires when an EV_PROC_EXITED arrives for the unit's procd
+  # slot (manual gate · procd's test-only kill opcode is post-PR-6).
+  "SOTINIT·restart-fixture:\\[sotinit\\] demo-fail.service started"
+  # β · PR 7 · sotcron scaffold ELF · cron-like timer scheduler · sibling
+  # of sotinit / procd · spawned by root as a Path D process.  PR 7 ships
+  # the banner + TSC calibration + idle polling loop; subsequent PRs wire
+  # OnCalendar / OnUnitActiveSec parsers and the SOTINIT_OP_ACTIVATE fire
+  # dispatch.  Three independent gates so a regression in any stage
+  # (alive / calibrated / polling) surfaces immediately.
+  "SOTCRON·alive:\\[sotcron\\] alive · ep="
+  "SOTCRON·calibrated:\\[sotcron\\] tsc_per_second = [0-9]+"
+  "SOTCRON·polling:\\[sotcron\\] polling loop entering"
+  # β · PR 8 · OnCalendar / OnUnitActiveSec parsers + fire dispatch into
+  # sotinit via SOTINIT_OP_ACTIVATE.  The demo-tick.timer fixture (30 s
+  # interval pointing at demo-noop.service · bundled in sotcron's
+  # scan.c rodata) loads at boot and fires once during the 120 s smoke
+  # window.  Three independent gates so a regression in any stage
+  # (scan loaded / fire dispatched / sotinit ACTIVATE accepted) surfaces
+  # immediately.
+  "SOTCRON·scan:\\[sotcron\\] scan loaded demo-tick.timer"
+  "SOTCRON·fire:\\[sotcron\\] fire demo-tick.timer · target=demo-noop.service"
+  "SOTINIT·activate:\\[sotinit\\] ACTIVATE demo-noop.service · result="
+  # init-cron PR 10 · lucas shell-hook · execve argv rewrite.  The
+  # shellhook-test fixture forks a child that execve("/bin/sh", {"sh"},
+  # NULL).  lucas_sys_execve detects the shell target and rewrites argv
+  # to `sh -c 'source /etc/bashrc; source /root/.bashrc; exec sh'`.  Two
+  # operator-visible gates:
+  #   SHELLHOOK·fired   · the [lucas] shellhook line in orch's serial
+  #                       output (proof the hook fired in the execve
+  #                       handler).
+  #   SHELLHOOK·marker  · the [BASHRC-MARKER] echo line from the
+  #                       sourced rc file (proof the wrapper command
+  #                       reached the wrapped shell and ran).
+  # If only the first fires, the rewrite landed but the wrapped shell
+  # never reached the echo · usually a busybox-static -c parsing issue
+  # or a stack-setup regression.  Diagnostics: tail the last 60 lines
+  # of the smoke log; the [shellhook-test] before/parent reaped pair
+  # confirms fork/wait4 still work.
+  "SHELLHOOK·fired:\\[lucas\\] shellhook · injected"
+  "SHELLHOOK·marker:\\[BASHRC-MARKER\\]"
 )
 
 fail=0

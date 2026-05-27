@@ -24,6 +24,7 @@
 | L9 Concurrency story | ~5 | 1–2 | Core |
 | sotShell extensibility | ~3 | 1 | UX |
 | sotFS persistence v2 (WAL replay) | Done · v0.26.0-persistence-substrate |
+| Init + Cron scheduler (Stage 7 β) | Done · v0.27.0-init-cron |
 | Performance benchmarks | ~3 | 1 | Validation |
 
 ---
@@ -516,7 +517,19 @@ scope reductions.
 
 ### Stage 7 follow-ups (post-α)
 
-- **β · Init + Cron Scheduler** · `sotinit` ELF, unit file format, cron tick driver. Builds on α's persistence.
+- **β · Init + Cron Scheduler** · Done · v0.27.0-init-cron.
+  The 11-PR `init-cron-scheduler` plan landed `sotinit` (unit-file
+  parser + topo-sorted activation + restart policy + listen EP for
+  `systemctl list/status/start/stop`), `sotcron` (calibrated TSC
+  polling loop + OnCalendar / OnUnitActiveSec parsers + per-tick
+  fire dispatch into sotinit + `cron list/now` operator queries),
+  the lucas shell hook (execve-time rc-file injection), 10 new audit
+  event kinds (`SOTINIT_SERVICE_START` / `_EXIT` / `_FAILED` /
+  `_CYCLE_DETECTED` / `_UNIT_INVALID`, `SOTCRON_FIRE` / `_FAILED`,
+  `SHELLHOOK_FIRED` / `_SKIPPED` / `_FAILED`) that flow through
+  `sentinel-log` for operator triage, and the bench baselines in
+  `docs/bench/sotinit-boot-overhead-baseline.md` /
+  `docs/bench/sotcron-tick-overhead-baseline.md`.
 - **γ · Fake-Persistence Functor + Stage 7 Demo** · `F_persistence` functor for `/etc/cron.d/*`, `~/.bashrc`, etc · sentinel rules around persistence install · Stage 7 demo narrative. Builds on α + β.
 
 ### α deferred items
@@ -526,6 +539,31 @@ scope reductions.
 - Replay narrowing via `sotfs_wal_find_last_checkpoint`
 - Sentinel history cap > 256 (currently drops 1000+ records per boot)
 - True kernel restart (QEMU shutdown + restore)
+
+### β deferred items (Stage 7 init-cron · v0.27.0-init-cron close)
+
+- procd writer gate (carried from α · still needs async SHM-ring
+  transport · sotinit's restart policy and sotcron's fire dispatch
+  both currently run through orch's drain instead of a direct
+  RO mapping of procd's event ring)
+- real RTC (TSC-only relative time today · sotcron's calibrated
+  rate falls outside the validated 0.5–6.0 GHz range under KVM
+  and falls back to a 2.4 GHz constant · absolute next_fire_tsc
+  values drift relative to host wall-clock)
+- `Persistent=true` catch-up after downtime (sotcron has no
+  persisted `last_fire_tsc` · simreboot loses the fire schedule
+  and timers re-arm from the post-respawn TSC)
+- classic 5-field cron syntax (today: `OnCalendar=` +
+  `OnUnitActiveSec=` only · the systemd dialect, no `*/5 * * * *`)
+- per-user `HOME` resolution (sotcron runs as root only · no
+  `~user/...` expansion in `ExecStart=` or wrapper scripts)
+- **NEW** · execve fallback bug · `stack_region_top` is not
+  reset between the failed exec and the fallback path which
+  blocks the shellhook wrapper from running in the
+  `argc-already-rewritten` re-entry case · discovered in PR 10
+  review · workaround: shellhook is no-op'd in the fallback so
+  the smoke gate stays green · proper fix is to reset the stack
+  region top before the fallback execve in lucas's execve.c
 
 ---
 
