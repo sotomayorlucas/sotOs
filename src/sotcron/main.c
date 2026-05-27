@@ -34,6 +34,7 @@
 #include <sotinit/proto.h>
 #include <sotcron/proto.h>
 #include <sotcron/timer.h>
+#include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTCRON_FIRE[_FAILED] */
 
 extern void sotcron_tsc_calibrate(void);
 extern uint64_t sotcron_tsc_now(void);
@@ -93,12 +94,30 @@ void sotcron_process_timers(uint64_t now_tsc) {
             int rc = (int)seL4_GetMR(0);
             if (rc == 0) {
                 printf("[sotcron] fire %s · target=%s\n", t->name, t->target_unit);
+                /* β · PR 11 · audit · per-fire success event for the
+                 * unified sentinel-log timeline. */
+                printf("[sotcron] AUDIT kind=0x%02x SOTCRON_FIRE timer=%s target=%s\n",
+                       (unsigned)SOTGUARD_KIND_SOTCRON_FIRE,
+                       t->name, t->target_unit);
             } else {
                 printf("[sotcron] fire %s FAILED rc=%d · target=%s\n",
                        t->name, rc, t->target_unit);
+                /* β · PR 11 · audit · per-fire failure event with the rc
+                 * carried through so operators can triage the activate
+                 * NAK without scraping the verbose [sotcron] line. */
+                printf("[sotcron] AUDIT kind=0x%02x SOTCRON_FIRE_FAILED timer=%s target=%s rc=%d\n",
+                       (unsigned)SOTGUARD_KIND_SOTCRON_FIRE_FAILED,
+                       t->name, t->target_unit, rc);
             }
         } else {
             printf("[sotcron] fire %s SKIPPED · no sotinit EP · target=%s\n",
+                   t->name, t->target_unit);
+            /* β · PR 11 · audit · "no sotinit EP" is a configuration
+             * fault (root did not pass argv[2]) · surface as FIRE_FAILED
+             * with a distinct rc so the operator can distinguish it from
+             * an OP_ACTIVATE NAK. */
+            printf("[sotcron] AUDIT kind=0x%02x SOTCRON_FIRE_FAILED timer=%s target=%s rc=-ENOENT\n",
+                   (unsigned)SOTGUARD_KIND_SOTCRON_FIRE_FAILED,
                    t->name, t->target_unit);
         }
         t->last_fire_tsc = now_tsc;

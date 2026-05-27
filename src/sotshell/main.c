@@ -326,6 +326,17 @@ static const char *sentinel_kind_label(uint16_t kind)
         case SOTGUARD_KIND_WAL_REPLAY_DONE:  return "WAL_REPLAY_DONE";
         case SOTGUARD_KIND_SIMREBOOT_BEGIN:  return "SIMREBOOT_BEGIN";
         case SOTGUARD_KIND_SIMREBOOT_END:    return "SIMREBOOT_END";
+        /* β · PR 11 · v0.27.0-init-cron · audit-event labels */
+        case SOTGUARD_KIND_SOTINIT_SERVICE_START:  return "SOTINIT_SERVICE_START";
+        case SOTGUARD_KIND_SOTINIT_SERVICE_EXIT:   return "SOTINIT_SERVICE_EXIT";
+        case SOTGUARD_KIND_SOTINIT_SERVICE_FAILED: return "SOTINIT_SERVICE_FAILED";
+        case SOTGUARD_KIND_SOTINIT_CYCLE_DETECTED: return "SOTINIT_CYCLE_DETECTED";
+        case SOTGUARD_KIND_SOTINIT_UNIT_INVALID:   return "SOTINIT_UNIT_INVALID";
+        case SOTGUARD_KIND_SOTCRON_FIRE:           return "SOTCRON_FIRE";
+        case SOTGUARD_KIND_SOTCRON_FIRE_FAILED:    return "SOTCRON_FIRE_FAILED";
+        case SOTGUARD_KIND_SHELLHOOK_FIRED:        return "SHELLHOOK_FIRED";
+        case SOTGUARD_KIND_SHELLHOOK_SKIPPED:      return "SHELLHOOK_SKIPPED";
+        case SOTGUARD_KIND_SHELLHOOK_FAILED:       return "SHELLHOOK_FAILED";
         default:                           return "UNKNOWN";
     }
 }

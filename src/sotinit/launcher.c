@@ -45,6 +45,7 @@
 #include <procd/proto.h>
 #include <procd/proc.h>
 #include <sotinit/unit.h>
+#include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTINIT_* audit kinds */
 
 /* procd listen EP in sotinit's CSpace · set from argv[2] in main().  0 means
  * root either did not configure procd or the mint failed · activate_service
@@ -115,6 +116,10 @@ int sotinit_activate_service(unit_t *u) {
     if (argc == 0) {
         u->state = UNIT_STATE_FAILED;
         printf("[sotinit] %s · empty ExecStart · marked FAILED\n", u->name);
+        /* β · PR 11 · audit · empty ExecStart is a structural unit defect ·
+         * surface as UNIT_INVALID so operators can triage from sentinel-log. */
+        printf("[sotinit] AUDIT kind=0x%02x SOTINIT_UNIT_INVALID unit=%s reason=empty_execstart\n",
+               (unsigned)SOTGUARD_KIND_SOTINIT_UNIT_INVALID, u->name);
         return -1;
     }
 
@@ -122,6 +127,8 @@ int sotinit_activate_service(unit_t *u) {
         u->state = UNIT_STATE_FAILED;
         printf("[sotinit] %s · procd EP unavailable · marked FAILED\n",
                u->name);
+        printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_FAILED unit=%s reason=no_procd_ep\n",
+               (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_FAILED, u->name);
         return -1;
     }
 
@@ -140,6 +147,8 @@ int sotinit_activate_service(unit_t *u) {
         u->state = UNIT_STATE_FAILED;
         printf("[sotinit] %s · procd OP_SPAWN failed rc=%d · marked FAILED\n",
                u->name, rc);
+        printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_FAILED unit=%s rc=%d\n",
+               (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_FAILED, u->name, rc);
         return rc;
     }
 
@@ -147,5 +156,10 @@ int sotinit_activate_service(unit_t *u) {
     u->state      = UNIT_STATE_ACTIVE;
     printf("[sotinit] %s started · slot=%u fake_pid=%u argc=%d exec=%s\n",
            u->name, slot, fake_pid, argc, argv_buf[0]);
+    /* β · PR 11 · audit · per-service start event for the unified sentinel-log
+     * timeline.  arg0=procd_slot, arg1=fake_pid carry the same identifiers
+     * that the [sotinit] started line above already prints. */
+    printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_START unit=%s slot=%u fake_pid=%u\n",
+           (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_START, u->name, slot, fake_pid);
     return 0;
 }

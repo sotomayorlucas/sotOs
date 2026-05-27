@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sotinit/ini.h>
 #include <sotinit/unit.h>
+#include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTINIT_UNIT_INVALID */
 
 /* ── bundled demo units (Option C · embedded in .rodata) ────────────────
  *
@@ -195,11 +196,24 @@ int sotinit_scan_units(const char *dir) {
     for (uint32_t i = 0; i < n; i++) {
         const bundled_unit_t *src = &g_bundled[i];
         unit_kind_t kind = kind_from_filename(src->name);
-        if (kind == 0) continue;
+        if (kind == 0) {
+            /* β · PR 11 · audit · file rejected for unknown suffix.  The
+             * bundled list is curated so this branch is unreachable today,
+             * but emitting the kind here makes the contract visible for
+             * the future sotfs-IPC scan path where arbitrary directories
+             * may contain stray files. */
+            printf("[sotinit] AUDIT kind=0x%02x SOTINIT_UNIT_INVALID name=%s reason=unknown_suffix\n",
+                   (unsigned)SOTGUARD_KIND_SOTINIT_UNIT_INVALID, src->name);
+            continue;
+        }
 
         unit_t *u = sotinit_unit_alloc();
         if (!u) {
             printf("[sotinit] %s · ERROR · registry full\n", src->name);
+            /* β · PR 11 · audit · registry-exhaustion bubble.  Operator-
+             * visible signal that the next units (if any) will be dropped. */
+            printf("[sotinit] AUDIT kind=0x%02x SOTINIT_UNIT_INVALID name=%s reason=registry_full\n",
+                   (unsigned)SOTGUARD_KIND_SOTINIT_UNIT_INVALID, src->name);
             break;
         }
         u->kind = kind;

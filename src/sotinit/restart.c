@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <sotinit/unit.h>
+#include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTINIT_* audit kinds */
 
 extern unit_t *sotinit_unit_by_procd_slot(uint32_t slot);
 extern int sotinit_activate_service(unit_t *u);
@@ -70,8 +71,22 @@ void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code) {
     if (!u) {
         printf("[sotinit] proc_exited slot=%u · no matching unit\n",
                (unsigned)procd_slot);
+        /* β · PR 11 · audit · still record the exit even if no unit
+         * binding · slot may have been recycled or unit stopped.  This
+         * gives an operator a fail-closed signal in sentinel-log that
+         * orch's procd-event drain saw an unbindable EXIT. */
+        printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_EXIT slot=%u exit_code=%d unit=(unbound)\n",
+               (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_EXIT,
+               (unsigned)procd_slot, (int)exit_code);
         return;
     }
+
+    /* β · PR 11 · audit · every observed exit emits one SERVICE_EXIT event
+     * at the entry of the handler · prior to restart-policy evaluation so
+     * the timeline shows EXIT then (optionally) FAILED on backoff hit. */
+    printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_EXIT unit=%s slot=%u exit_code=%d\n",
+           (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_EXIT,
+           u->name, (unsigned)procd_slot, (int)exit_code);
 
     /* Clear the slot binding so a subsequent restart's OP_SPAWN reply
      * can rebind cleanly · sotinit_activate_service writes the fresh
@@ -93,6 +108,11 @@ void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code) {
                     now - g_last_restart_tsc[u->index] < BACKOFF_TSC) {
                     u->state = UNIT_STATE_FAILED;
                     printf("[sotinit] %s · restart backoff\n", u->name);
+                    /* β · PR 11 · audit · restart policy gave up under
+                     * crash-loop backoff · operator-visible FAILED event. */
+                    printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_FAILED unit=%s reason=backoff_on_failure\n",
+                           (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_FAILED,
+                           u->name);
                     break;
                 }
                 if (u->index < SOTINIT_MAX_UNITS) {
@@ -115,6 +135,9 @@ void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code) {
                     now - g_last_restart_tsc[u->index] < BACKOFF_TSC) {
                     u->state = UNIT_STATE_FAILED;
                     printf("[sotinit] %s · restart backoff\n", u->name);
+                    printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_FAILED unit=%s reason=backoff_always\n",
+                           (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_FAILED,
+                           u->name);
                     break;
                 }
                 if (u->index < SOTINIT_MAX_UNITS) {

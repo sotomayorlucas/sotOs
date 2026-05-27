@@ -31,6 +31,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <sotinit/unit.h>
+#include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTINIT_CYCLE_DETECTED */
 
 int sotinit_topo_sort(uint32_t *out_order, uint32_t *out_n) {
     uint32_t n = sotinit_unit_count();
@@ -89,6 +90,13 @@ int sotinit_topo_sort(uint32_t *out_order, uint32_t *out_n) {
          * full permutation to walk (degraded path · spec §4.5 mandates
          * "warn + fall back" semantics). */
         printf("[sotinit] CYCLE_DETECTED · %u units left out\n",
+               n - out_count);
+        /* β · PR 11 · audit · structured kind-tagged line so the unified
+         * sentinel-log can surface dependency cycles next to other init
+         * failures.  arg0 carries the count of units that fell into the
+         * cycle (== n - out_count). */
+        printf("[sotinit] AUDIT kind=0x%02x SOTINIT_CYCLE_DETECTED left_out=%u\n",
+               (unsigned)SOTGUARD_KIND_SOTINIT_CYCLE_DETECTED,
                n - out_count);
         for (uint32_t i = 0; i < n; i++) {
             int found = 0;
