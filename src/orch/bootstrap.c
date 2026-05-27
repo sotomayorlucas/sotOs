@@ -135,6 +135,14 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->procd_set_tier_ep_slot >= free_start) {
         free_start = (seL4_CPtr)bs->procd_set_tier_ep_slot + 1;
     }
+    /* β · PR 5: root may have placed the sotinit listen EP into orch's
+     * CSpace (orch forwards it to sotShell so the operator can drive
+     * `systemctl <action> <unit>` against sotinit's IPC loop).  Same
+     * free_start dance · don't let allocman reuse the slot. */
+    if (bs->sotinit_listen_ep_slot != 0
+        && (seL4_CPtr)bs->sotinit_listen_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->sotinit_listen_ep_slot + 1;
+    }
     seL4_CPtr free_end   = (seL4_CPtr)1u << 17;   /* T3 created a 17-bit cnode · L11-β-2 */
 
     g_allocman = bootstrap_use_current_1level(

@@ -681,6 +681,28 @@ int main(void)
         }
     }
 
+    /* β · PR 5 · mint sotinit's listen EP into orch's CSpace.  Orch then
+     * forwards the same slot to sotShell on ORCH_OP_SPAWN_NATIVE so the
+     * operator can drive `systemctl <action> <unit>` directly against
+     * sotinit's operator-query IPC loop.  0 if sotinit was not
+     * pre-spawned · the bootstrap field stays 0 and sotShell's
+     * cmd_systemctl prints "sotinit EP not available". */
+    if (sotinit_configured && orch_ep != 0) {
+        cspacepath_t sotinit_path_for_orch;
+        vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr,
+                             &sotinit_path_for_orch);
+        seL4_CPtr sotinit_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, sotinit_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (sotinit_slot_in_orch != 0) {
+            bs.sotinit_listen_ep_slot = (uint64_t)sotinit_slot_in_orch;
+            printf("[root] sotinit listen EP minted into orch · orch_slot=%lu\n",
+                   (unsigned long)sotinit_slot_in_orch);
+        } else {
+            bs.sotinit_listen_ep_slot = 0;
+            printf("[root] sotinit listen EP mint into orch failed · systemctl disabled\n");
+        }
+    }
+
     /* PR 4 · WAL IPC · mint orch's listen EP into procd's CSpace (unbadged)
      * so procd can seL4_Call SOTFS_OP_WAL_LOG to log proc_t mutations to
      * the sotfs WAL.  Orch hosts sotos-sotfs as a linked library; the WAL

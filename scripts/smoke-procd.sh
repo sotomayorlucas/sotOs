@@ -256,6 +256,14 @@ declare -a CHECKS=(
   # ordering inspection in the serial log confirms demo-a → demo-b.
   "SOTINIT·topo-a:\\[sotinit\\] demo-a.service started · slot="
   "SOTINIT·topo-b:\\[sotinit\\] demo-b.service started · slot="
+  # β · PR 5 · listen EP + 4 operator query handlers + sotShell systemctl
+  # command.  The listen-loop banner fires once after sotinit finishes its
+  # activation walk and enters the operator-driven IPC dispatch loop.
+  # The systemctl line fires from sotShell's scripted demo_commands array
+  # (drives `systemctl list` against the sotinit listen EP that orch
+  # forwarded into sotShell's CSpace as argv[3]).
+  "SOTINIT·listen:\\[sotinit\\] listen loop entering"
+  "SOTINIT·query:\\[sotshell\\] systemctl"
 )
 
 fail=0

@@ -13,7 +13,8 @@ set(SOTINIT_LIB_SOURCES
     unit_registry.c
     scan.c
     launcher.c
-    topo_sort.c)
+    topo_sort.c
+    queries.c)
 
 add_library(sotos-sotinit-lib STATIC ${SOTINIT_LIB_SOURCES})
 

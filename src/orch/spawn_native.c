@@ -38,19 +38,26 @@ extern seL4_CPtr    orch_get_io_port_cap(void);
 /*
  * orch_spawn_native — spawn a native seL4 binary from orch's CPIO.
  *
- * binname      : CPIO filename (e.g. "sotOs-shell")
- * elf_bytes    : ELF data (already located in CPIO by caller)
- * elf_size     : byte count
- * listen_ep    : unused (kept for API compatibility; was the badged EP from
- *               root — cannot be re-minted)
- * out_shell_ep : on success, receives the fresh unbadged EP allocated from
- *               orch's VKA that the child will use to call back into orch.
- *               The caller must seL4_Recv on this EP to serve the child.
+ * binname        : CPIO filename (e.g. "sotOs-shell")
+ * elf_bytes      : ELF data (already located in CPIO by caller)
+ * elf_size       : byte count
+ * listen_ep      : unused (kept for API compatibility; was the badged EP from
+ *                 root — cannot be re-minted)
+ * extra_cap_in_orch : β · PR 5 · optional extra cap (in orch's CSpace) to
+ *                     mint unbadged into the child as argv[3].  Today this
+ *                     is the sotinit listen EP forwarded to sotShell so the
+ *                     operator can drive `systemctl <action> <unit>`.  Pass 0
+ *                     to skip the mint · argv[3] then carries "0" and the
+ *                     child treats it as "feature disabled".
+ * out_shell_ep   : on success, receives the fresh unbadged EP allocated from
+ *                 orch's VKA that the child will use to call back into orch.
+ *                 The caller must seL4_Recv on this EP to serve the child.
  *
  * Returns 0 on success, -1 on failure.
  */
 int orch_spawn_native(const char *binname, const void *elf_bytes,
                       unsigned long elf_size, seL4_CPtr listen_ep,
+                      seL4_CPtr extra_cap_in_orch,
                       seL4_CPtr *out_shell_ep)
 {
     (void)listen_ep;   /* badged — cannot be re-minted; we use a fresh EP */
@@ -111,27 +118,53 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
         printf("[orch] spawn_native(%s): no IO_Port cap available · serial disabled\n", binname);
     }
 
-    /* Build argv: argv[0]=binname, argv[1]=orch_ep_slot, argv[2]=io_port_slot */
+    /* β · PR 5 · mint the optional extra cap (sotinit listen EP) into the
+     * child's CSpace unbadged.  Skips silently when extra_cap_in_orch is 0
+     * (sotinit not pre-spawned by root) · the child sees "0" in argv[3]
+     * and disables the dependent feature (cmd_systemctl for sotShell).
+     * Unbadged because sotinit's PR 5 IPC loop accepts the wire protocol
+     * verb (MR(0)) without per-caller authentication. */
+    seL4_CPtr extra_child_slot = 0;
+    if (extra_cap_in_orch != 0) {
+        cspacepath_t extra_path;
+        vka_cspace_make_path(vka, extra_cap_in_orch, &extra_path);
+        extra_child_slot = sel4utils_mint_cap_to_process(
+            &child, extra_path, seL4_AllRights, 0 /* unbadged */);
+        if (extra_child_slot == 0) {
+            printf("[orch] spawn_native(%s): mint extra cap (slot=%lu) failed · feature disabled\n",
+                   binname, (unsigned long)extra_cap_in_orch);
+        } else {
+            printf("[orch] spawn_native(%s): extra cap minted · child_slot=%lu (sotinit EP forward)\n",
+                   binname, (unsigned long)extra_child_slot);
+        }
+    }
+
+    /* Build argv: argv[0]=binname, argv[1]=orch_ep_slot, argv[2]=io_port_slot,
+     * argv[3]=sotinit_ep_slot (β · PR 5 · 0 if not forwarded). */
     char slot_str[32];
     char io_slot_str[32];
-    snprintf(slot_str,    sizeof(slot_str),    "%lu", (unsigned long)child_slot);
-    snprintf(io_slot_str, sizeof(io_slot_str), "%lu", (unsigned long)io_port_child_slot);
-    char *argv[4];
+    char extra_slot_str[32];
+    snprintf(slot_str,       sizeof(slot_str),       "%lu", (unsigned long)child_slot);
+    snprintf(io_slot_str,    sizeof(io_slot_str),    "%lu", (unsigned long)io_port_child_slot);
+    snprintf(extra_slot_str, sizeof(extra_slot_str), "%lu", (unsigned long)extra_child_slot);
+    char *argv[5];
     argv[0] = (char *)binname;
     argv[1] = slot_str;
     argv[2] = io_slot_str;
-    argv[3] = NULL;
+    argv[3] = extra_slot_str;
+    argv[4] = NULL;
 
     err = sel4utils_spawn_process_v(&child, vka, vs,
-                                     3, argv, 1 /* resume */);
+                                     4, argv, 1 /* resume */);
     if (err) {
         printf("[orch] spawn_native(%s): spawn_process_v failed (err=%d)\n",
                binname, err);
         return -1;
     }
 
-    printf("[orch] spawn_native(%s) OK · shell_ep=%lu child_slot=%lu\n",
-           binname, (unsigned long)shell_ep_obj.cptr, (unsigned long)child_slot);
+    printf("[orch] spawn_native(%s) OK · shell_ep=%lu child_slot=%lu extra_slot=%lu\n",
+           binname, (unsigned long)shell_ep_obj.cptr,
+           (unsigned long)child_slot, (unsigned long)extra_child_slot);
 
     if (out_shell_ep) *out_shell_ep = shell_ep_obj.cptr;
     return 0;

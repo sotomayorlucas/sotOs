@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sel4/sel4.h>
+#include <sotinit/proto.h>
 #include <sotinit/unit.h>
 
 /* PR 3 · launcher.c side · the procd listen EP captured from argv[2].
@@ -24,6 +25,14 @@
 seL4_CPtr g_procd_listen_ep = 0;
 
 extern int sotinit_activate_service(unit_t *u);
+
+/* PR 5 · operator-driven query handlers · defined in queries.c.  Decoupled
+ * from main.c so the listen loop here is just MR (un)pack + dispatch · the
+ * handlers themselves are pure functions over the unit registry. */
+extern sotinit_reply_t sotinit_handle_list(const sotinit_request_t *req);
+extern sotinit_reply_t sotinit_handle_status(const sotinit_request_t *req);
+extern sotinit_reply_t sotinit_handle_start(const sotinit_request_t *req);
+extern sotinit_reply_t sotinit_handle_stop(const sotinit_request_t *req);
 
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
@@ -62,6 +71,56 @@ int main(int argc, char *argv[]) {
     }
     printf("[sotinit] %u services activated\n", active);
 
-    while (1) seL4_Yield();
+    /* PR 5 · operator-driven IPC loop on listen_ep.  Wire layout matches
+     * sotinit_request_t / sotinit_reply_t (include/sotinit/proto.h):
+     *   request (in):
+     *     MR(0)     = op  (SOTINIT_OP_LIST / _STATUS / _START / _STOP)
+     *     MR(1)     = arg32 (index for STATUS when name is empty)
+     *     MR(2..9)  = name[64] packed 8 chars per word
+     *   reply (out):
+     *     MR(0)     = result (>=0 success / -errno)
+     *     MR(1)     = state  (unit_state_t enum value)
+     *     MR(2)     = procd_slot
+     *
+     * Total request length = 10 words · reply length = 3 words.  Well
+     * within the 120-word MR budget so no SHM scratch is required.
+     *
+     * PR 8 wires SOTINIT_OP_ACTIVATE (timer-fire path from sotcron); for
+     * now we NAK it with -38 (ENOSYS) so sotcron's announce silently
+     * degrades without crashing sotinit when stacked early. */
+    printf("[sotinit] listen loop entering · ep=%lu\n",
+           (unsigned long)listen_ep);
+    while (1) {
+        seL4_Word badge = 0;
+        seL4_MessageInfo_t info = seL4_Recv(listen_ep, &badge);
+        seL4_Word op = seL4_GetMR(0);
+        (void)info;
+
+        sotinit_request_t req = {0};
+        req.op    = (uint32_t)op;
+        req.arg32 = (uint32_t)seL4_GetMR(1);
+        /* Read name (64 chars = 8 MRs from MR(2..9)). */
+        for (int i = 0; i < 8; i++) {
+            ((uint64_t *)req.name)[i] = (uint64_t)seL4_GetMR(2 + i);
+        }
+
+        sotinit_reply_t r = {0};
+        switch (op) {
+            case SOTINIT_OP_LIST:   r = sotinit_handle_list(&req); break;
+            case SOTINIT_OP_STATUS: r = sotinit_handle_status(&req); break;
+            case SOTINIT_OP_START:  r = sotinit_handle_start(&req); break;
+            case SOTINIT_OP_STOP:   r = sotinit_handle_stop(&req); break;
+            case SOTINIT_OP_ACTIVATE:
+                /* PR 8 wires this for sotcron timer-fire announce. */
+                r.result = -38;
+                break;
+            default:
+                r.result = -38;
+        }
+        seL4_SetMR(0, (seL4_Word)r.result);
+        seL4_SetMR(1, (seL4_Word)r.state);
+        seL4_SetMR(2, (seL4_Word)r.procd_slot);
+        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 3));
+    }
     return 0;
 }
