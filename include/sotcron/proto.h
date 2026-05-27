@@ -21,6 +21,17 @@ typedef enum {
     SOTCRON_OP_FIRE_NOW = 0x02,
 } sotcron_op_t;
 
+/* PR 9 · badge for the operator-driven listen EP forwarded into sotShell.
+ * sotcron's non-blocking IPC drain (src/sotcron/main.c) uses the badge
+ * to distinguish "real message arrived" from "no message pending" · the
+ * kernel zeroes the badge register on doNBRecvFailedTransfer but writes
+ * the cap badge into it on a successful seL4_NBRecv.  An unbadged listen
+ * EP (badge==0 for both states) leaves no way to disambiguate.
+ *
+ * Distinct from BADGE_ORCH_SENTINEL_EVENT (0xA004) / SET_TIER (0xA009)
+ * so any future audit consumers can attribute the call site. */
+#define BADGE_SOTCRON_OPERATOR  0xC0FFE9UL
+
 typedef struct {
     uint32_t op;
     char     name[64];

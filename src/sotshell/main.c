@@ -31,6 +31,8 @@
 #include <sotguard/event.h>       /* α · PR 9 · SOTGUARD_KIND_* audit kinds */
 #include <lucas/pledge.h>         /* SPAWN-PLEDGE-CLI · PLEDGE_T_* + PLEDGE_* bits */
 #include <sotinit/proto.h>        /* β · PR 5 · SOTINIT_OP_* + sotinit_*_t */
+#include <sotcron/proto.h>        /* β · PR 9 · SOTCRON_OP_* + sotcron_*_t */
+#include <sotcron/timer.h>        /* SOTCRON_NAME_MAX */
 #include "parser.h"               /* v0.7 · S2 · parser layer */
 #include "glob.h"                 /* v0.7 · S2 · glob expansion */
 
@@ -53,6 +55,13 @@ static seL4_CPtr g_io_port_cap = 0;
  * forward mint failed · cmd_systemctl short-circuits with a "not available"
  * message in that case. */
 static seL4_CPtr g_sotinit_ep_slot = 0;
+
+/* β · PR 9 · sotcron listen EP cap in sotShell's CSpace · filled from argv[4]
+ * by orch_spawn_native.  0 when sotcron wasn't pre-spawned by root or the
+ * forward mint failed · cmd_cron short-circuits with a "not available"
+ * message in that case.  Minted BADGED with BADGE_SOTCRON_OPERATOR by orch
+ * so sotcron's NBRecv drain can disambiguate empty-queue vs message-arrived. */
+static seL4_CPtr g_sotcron_ep_slot = 0;
 
 /*
  * serial_getchar — poll UART for one byte.
@@ -146,6 +155,7 @@ static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
 static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path);
 static int cmd_simreboot(seL4_CPtr orch_ep);
 static int cmd_systemctl(int argc, char **argv);
+static int cmd_cron(int argc, char **argv);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ */
@@ -1580,6 +1590,71 @@ static int cmd_systemctl(int argc, char **argv)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_cron · β · PR 9 · operator-driven sotcron query verbs          */
+/*                                                                    */
+/* Usage: cron <list|now> [name]                                      */
+/*                                                                    */
+/* Packs sotcron_request_t into MRs (no SHM scratch required ·        */
+/* up to 10 words total: MR(0)=op, MR(1)=pad, MR(2..9)=name[64]).     */
+/* Reply unpacks sotcron_reply_t from MR(0..2):                       */
+/*   MR(0) = result (>=0 timer count for LIST, 0 for FIRE_NOW OK,     */
+/*           -3 for unknown name, -1 unknown op).                     */
+/*   MR(1) = timer_count                                              */
+/*   MR(2) = next_fire_tsc                                            */
+/*                                                                    */
+/* The verb-to-op mapping mirrors sotcron/proto.h:                    */
+/*   list  → SOTCRON_OP_LIST      · returns timer_count.              */
+/*   now   → SOTCRON_OP_FIRE_NOW  · operator-fires a named timer ·    */
+/*                                  sets next_fire_tsc=now so the     */
+/*                                  next polling tick runs the fire   */
+/*                                  dispatch path into sotinit.       */
+/*                                                                    */
+/* Operator-driven · NOT in demo_commands (smoke gates are MANUAL).   */
+/* ------------------------------------------------------------------ */
+static int cmd_cron(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("[sotshell] usage: cron <list|now> [name]\n");
+        return -1;
+    }
+    if (g_sotcron_ep_slot == 0) {
+        printf("[sotshell] cron · sotcron EP not available · root did not pre-spawn\n");
+        return -1;
+    }
+    seL4_Word op;
+    if      (strcmp(argv[1], "list") == 0) op = SOTCRON_OP_LIST;
+    else if (strcmp(argv[1], "now")  == 0) op = SOTCRON_OP_FIRE_NOW;
+    else {
+        printf("[sotshell] cron · unknown action '%s' · usage: cron <list|now> [name]\n",
+               argv[1]);
+        return -1;
+    }
+
+    /* Pack request: op + pad + 64-byte name (8 words).  For LIST we still
+     * send the full 10-word frame so sotcron's drain has uniform MR layout
+     * (the name slot is just ignored when op=LIST). */
+    seL4_SetMR(0, op);
+    seL4_SetMR(1, 0);
+    char name[SOTCRON_NAME_MAX] = {0};
+    if (argc > 2) {
+        strncpy(name, argv[2], sizeof(name) - 1);
+    }
+    for (int i = 0; i < 8; i++) {
+        seL4_Word w = 0;
+        memcpy(&w, name + i * 8, sizeof(seL4_Word) < 8 ? sizeof(seL4_Word) : 8);
+        seL4_SetMR(2 + i, w);
+    }
+
+    seL4_Call(g_sotcron_ep_slot, seL4_MessageInfo_new(0, 0, 0, 10));
+    int32_t  result   = (int32_t)seL4_GetMR(0);
+    uint32_t count    = (uint32_t)seL4_GetMR(1);
+    uint64_t nextfire = seL4_GetMR(2);
+    printf("[sotshell] cron %s · result=%d · timer_count=%u · next_fire=%lu\n",
+           argv[1], result, count, (unsigned long)nextfire);
+    return result;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_quit · send ORCH_OP_SHUTDOWN as the quit signal                */
 /* ------------------------------------------------------------------ */
 static int cmd_quit(seL4_CPtr orch_ep)
@@ -1827,6 +1902,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  dump-heap <pid> <path>    · capture sotbox heap [brk_base,brk_top) to a sotfs file (sotGuard live-dump · ≤1 MiB)\n");
         printf("  simreboot                 · α · PR 7 · userspace-only reset cascade · 5-phase WAL CHECKPOINT + replay-apply\n");
         printf("  systemctl <action> [unit] · β · PR 5 · operator-driven sotinit query (list|status|start|stop)\n");
+        printf("  cron <action> [timer]     · β · PR 9 · operator-driven sotcron query (list|now)\n");
         return 0;
     }
     if (strcmp(cmd, "kill") == 0) {
@@ -1888,6 +1964,39 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
             }
         }
         return cmd_systemctl(local_argc, local_argv);
+    }
+    if (strcmp(cmd, "cron") == 0) {
+        /* β · PR 9 · parse argv inline · same single-space split pattern
+         * used for systemctl above.  Two args max (action + optional timer
+         * name).  Operator-driven verb · NOT in demo_commands so the
+         * smoke gate stays MANUAL (the operator types `cron list` or
+         * `cron now <timer>` from interactive sotShell). */
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        while (*rest == ' ') rest++;
+        char action_buf[16] = {0};
+        char name_buf[64] = {0};
+        int local_argc = 1;
+        char *local_argv[3] = { (char *)"cron", NULL, NULL };
+        if (*rest) {
+            const char *sp = strchr(rest, ' ');
+            size_t alen = sp ? (size_t)(sp - rest) : strlen(rest);
+            if (alen >= sizeof(action_buf)) alen = sizeof(action_buf) - 1;
+            memcpy(action_buf, rest, alen);
+            local_argv[1] = action_buf;
+            local_argc = 2;
+            if (sp) {
+                const char *nm = sp + 1;
+                while (*nm == ' ') nm++;
+                if (*nm) {
+                    size_t nlen = strlen(nm);
+                    if (nlen >= sizeof(name_buf)) nlen = sizeof(name_buf) - 1;
+                    memcpy(name_buf, nm, nlen);
+                    local_argv[2] = name_buf;
+                    local_argc = 3;
+                }
+            }
+        }
+        return cmd_cron(local_argc, local_argv);
     }
     if (strcmp(cmd, "tpm-pcrs") == 0) {
         return cmd_tpm_pcrs(orch_ep);
@@ -2141,6 +2250,14 @@ int main(int argc, char *argv[]) {
     if (argc > 3) {
         g_sotinit_ep_slot = (seL4_CPtr)atol(argv[3]);
     }
+    /* β · PR 9 · argv[4] = sotcron listen EP slot (0 if root did not
+     * pre-spawn sotcron or the forward mint failed).  cmd_cron
+     * short-circuits with a "not available" message when 0.  Minted
+     * BADGED with BADGE_SOTCRON_OPERATOR so sotcron's NBRecv drain
+     * sees a non-zero badge on operator queries. */
+    if (argc > 4) {
+        g_sotcron_ep_slot = (seL4_CPtr)atol(argv[4]);
+    }
 
     /* v0.7 · S1 · install readline backend (serial poll + orch EP). */
     sotshell_readline_init(serial_getchar, orch_ep);
@@ -2151,9 +2268,9 @@ int main(int argc, char *argv[]) {
     printf("======================================================\n");
     printf("  sotShell · operator console · L4-Phase-C v2\n");
     printf("======================================================\n");
-    printf("[sotshell] orch EP = %lu · IO_Port cap = %lu · sotinit EP = %lu\n\n",
+    printf("[sotshell] orch EP = %lu · IO_Port cap = %lu · sotinit EP = %lu · sotcron EP = %lu\n\n",
            (unsigned long)orch_ep, (unsigned long)g_io_port_cap,
-           (unsigned long)g_sotinit_ep_slot);
+           (unsigned long)g_sotinit_ep_slot, (unsigned long)g_sotcron_ep_slot);
 
     /* For now we drive sotShell from a synthetic input stream so the
      * autonomous demo can run.  L4-Phase-C (real interactive console)

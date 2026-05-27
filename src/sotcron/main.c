@@ -9,10 +9,19 @@
  *        via SOTINIT_OP_ACTIVATE.  Each fire packs the target unit name in
  *        MR(2..9) (64 bytes, 8 chars per word) so sotinit's listen loop can
  *        memcpy the name and run sotinit_activate_service.
+ * PR 9 · operator-driven query loop (SOTCRON_OP_LIST / SOTCRON_OP_FIRE_NOW)
+ *        layered on top of the polling cadence via seL4_NBRecv.  The
+ *        polling loop NEVER blocks · seL4_NBRecv returns immediately when
+ *        no message is pending so the per-second timer walk keeps running.
+ *        Operator queries are reply-and-resume · the same single thread
+ *        services both the timer walk and the IPC handlers.  We gate on
+ *        the badge register (kernel zeroes it on doNBRecvFailedTransfer
+ *        and writes the cap's badge on a successful receive) to detect
+ *        message arrival · operator caps are minted with
+ *        BADGE_SOTCRON_OPERATOR so badge==0 unambiguously means empty.
  *
  * sotcron is the systemd-style timer scheduler · sibling of sotinit / procd
- * in the Path D layout.  PR 9 will add the operator-driven query loop
- * (SOTCRON_OP_LIST / SOTCRON_OP_FIRE_NOW) on top of this PR 8 baseline.
+ * in the Path D layout.
  *
  * Spec: docs/superpowers/specs/2026-05-27-init-cron-scheduler-design.md §4.
  */
@@ -23,6 +32,7 @@
 #include <sel4/sel4.h>
 
 #include <sotinit/proto.h>
+#include <sotcron/proto.h>
 #include <sotcron/timer.h>
 
 extern void sotcron_tsc_calibrate(void);
@@ -36,6 +46,12 @@ extern uint32_t g_timer_count;
 extern int sotcron_scan(void);
 extern uint64_t sotcron_compute_next_calendar(const sotcron_calendar_spec_t *,
                                                uint64_t);
+
+/* PR 9 · operator-driven query handlers · queries.c.  Same shape as the
+ * sotinit handler split: tiny pure functions over the registry, MR pack
+ * lives here in main.c's listen drain. */
+extern sotcron_reply_t sotcron_handle_list(const sotcron_request_t *req);
+extern sotcron_reply_t sotcron_handle_fire_now(const sotcron_request_t *req);
 
 /* sotinit's listen EP in sotcron's CSpace · set from argv[2] in main().
  * 0 means root either did not configure sotinit or the mint failed ·
@@ -95,6 +111,64 @@ void sotcron_process_timers(uint64_t now_tsc) {
     }
 }
 
+/* PR 9 · drain operator-driven IPC requests from the listen EP.  Single
+ * non-blocking pass per polling tick · seL4_NBRecv returns immediately
+ * when no message is pending so the timer walk keeps cadence.  When a
+ * message IS pending we unpack sotcron_request_t (op + 64-byte name),
+ * dispatch on op, and seL4_Reply with sotcron_reply_t (3 words).
+ *
+ * Wire layout (matches include/sotcron/proto.h):
+ *   request (in):
+ *     MR(0)     = op  (SOTCRON_OP_LIST / SOTCRON_OP_FIRE_NOW)
+ *     MR(1)     = pad (reserved · 0)
+ *     MR(2..9)  = name[64] packed 8 chars per word
+ *   reply (out):
+ *     MR(0)     = result        (>=0 success / -errno)
+ *     MR(1)     = timer_count
+ *     MR(2)     = next_fire_tsc
+ *
+ * Total request length = 10 words for FIRE_NOW (name carried in 8 words);
+ * LIST sends 2 words (op + pad) and ignores the name.  Reply length is
+ * always 3 words.  Well within the 120-word MR budget.
+ *
+ * Message-arrival gate: the kernel zeroes the badge register via
+ * doNBRecvFailedTransfer on a failed non-blocking receive and writes
+ * the cap's badge on a successful one.  The libsel4 inline NBRecv
+ * unconditionally copies the kernel's mr0..mr3 into the IPC buffer
+ * even on failure, so MR(0) by itself can't differentiate stale from
+ * fresh.  Operator caps are minted with BADGE_SOTCRON_OPERATOR so
+ * badge==0 unambiguously means "queue empty". */
+static void sotcron_drain_ipc(seL4_CPtr listen_ep) {
+    if (listen_ep == 0) return;
+    seL4_Word badge = 0;
+    seL4_NBRecv(listen_ep, &badge);
+    if (badge == 0) return;   /* no message pending */
+
+    seL4_Word op = seL4_GetMR(0);
+    sotcron_request_t req = {0};
+    req.op = (uint32_t)op;
+    /* Unpack name from MR(2..9) · 8 chars per word, 64 bytes total. */
+    for (int i = 0; i < 8; i++) {
+        ((uint64_t *)req.name)[i] = (uint64_t)seL4_GetMR(2 + i);
+    }
+    req.name[sizeof(req.name) - 1] = '\0';
+
+    sotcron_reply_t r = {0};
+    switch (op) {
+        case SOTCRON_OP_LIST:     r = sotcron_handle_list(&req);     break;
+        case SOTCRON_OP_FIRE_NOW: r = sotcron_handle_fire_now(&req); break;
+        default:
+            r.result = -1;
+            printf("[sotcron] drain · unknown op=0x%lx · badge=0x%lx\n",
+                   (unsigned long)op, (unsigned long)badge);
+            break;
+    }
+    seL4_SetMR(0, (seL4_Word)r.result);
+    seL4_SetMR(1, (seL4_Word)r.timer_count);
+    seL4_SetMR(2, (seL4_Word)r.next_fire_tsc);
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 3));
+}
+
 int main(int argc, char *argv[]) {
     (void)argc; (void)argv;
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
@@ -114,7 +188,7 @@ int main(int argc, char *argv[]) {
 
     uint64_t last_poll = sotcron_tsc_now();
     uint64_t poll_interval = g_tsc_per_second;
-    printf("[sotcron] polling loop entering · interval=1s\n");
+    printf("[sotcron] polling loop entering · interval=1s · IPC drain armed\n");
 
     while (1) {
         uint64_t now = sotcron_tsc_now();
@@ -122,6 +196,12 @@ int main(int argc, char *argv[]) {
             sotcron_process_timers(now);
             last_poll = now;
         }
+        /* PR 9 · single non-blocking IPC drain per loop iteration ·
+         * keeps the timer cadence intact while still servicing operator
+         * `cron list` / `cron now` calls.  Badge gate inside drain
+         * (kernel zeroes badge on failed NBRecv) avoids acting on
+         * stale IPC-buffer contents. */
+        sotcron_drain_ipc(listen_ep);
         seL4_Yield();
     }
     return 0;

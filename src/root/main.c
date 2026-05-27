@@ -750,6 +750,31 @@ int main(void)
         }
     }
 
+    /* β · PR 9 · mint sotcron's listen EP into orch's CSpace.  Orch then
+     * forwards the same slot to sotShell on ORCH_OP_SPAWN_NATIVE so the
+     * operator can drive `cron list` / `cron now <timer>` directly
+     * against sotcron's non-blocking IPC drain.  0 if sotcron was not
+     * pre-spawned · the bootstrap field stays 0 and sotShell's cmd_cron
+     * prints "sotcron EP not available".  Minted UNBADGED into orch ·
+     * orch re-mints it BADGED with BADGE_SOTCRON_OPERATOR when forwarding
+     * to sotShell so sotcron's NBRecv drain can detect the empty-queue
+     * vs message-arrived distinction via the badge register. */
+    if (sotcron_configured && orch_ep != 0) {
+        cspacepath_t sotcron_path_for_orch;
+        vka_cspace_make_path(&env.vka, sotcron_listen_ep_obj.cptr,
+                             &sotcron_path_for_orch);
+        seL4_CPtr sotcron_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, sotcron_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (sotcron_slot_in_orch != 0) {
+            bs.sotcron_listen_ep_slot = (uint64_t)sotcron_slot_in_orch;
+            printf("[root] sotcron listen EP minted into orch · orch_slot=%lu\n",
+                   (unsigned long)sotcron_slot_in_orch);
+        } else {
+            bs.sotcron_listen_ep_slot = 0;
+            printf("[root] sotcron listen EP mint into orch failed · cron disabled\n");
+        }
+    }
+
     /* PR 4 · WAL IPC · mint orch's listen EP into procd's CSpace (unbadged)
      * so procd can seL4_Call SOTFS_OP_WAL_LOG to log proc_t mutations to
      * the sotfs WAL.  Orch hosts sotos-sotfs as a linked library; the WAL
