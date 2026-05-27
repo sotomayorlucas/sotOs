@@ -775,14 +775,39 @@ int main(void)
      * for activated services (PR 3+), and procd needs orch alive for
      * the WAL EP. */
     if (sotinit_configured) {
+        /* PR 3 · mint procd's listen EP into sotinit's CSpace so sotinit
+         * can seL4_Call OP_SPAWN for each activated service.  Mirror
+         * pattern used for orch above (line ~648) · unbadged copy is
+         * sufficient because procd's dispatcher routes purely on the
+         * op label for SPAWN (badge gating only applies to OP_SET_TIER /
+         * OP_REBIND_FUNCTOR · PR 10).  Non-fatal if procd was not
+         * configured · sotinit's activate_service falls back to marking
+         * units FAILED + logging "procd EP unavailable". */
+        seL4_CPtr procd_ep_in_sotinit = 0;
+        if (procd_configured) {
+            cspacepath_t pd_path;
+            vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr, &pd_path);
+            procd_ep_in_sotinit = sel4utils_mint_cap_to_process(
+                &sotinit_proc, pd_path, seL4_AllRights, 0 /* unbadged */);
+            if (procd_ep_in_sotinit != 0) {
+                printf("[root] procd EP minted into sotinit · slot=%lu\n",
+                       (unsigned long)procd_ep_in_sotinit);
+            } else {
+                printf("[root] procd EP mint into sotinit failed · OP_SPAWN client disabled\n");
+            }
+        }
+
         char sotinit_argv0[16];
         char sotinit_argv1[32];
+        char sotinit_argv2[32];
         snprintf(sotinit_argv0, sizeof(sotinit_argv0), "sotOs-sotinit");
         snprintf(sotinit_argv1, sizeof(sotinit_argv1), "%lu",
                  (unsigned long)sotinit_listen_slot);
-        char *sotinit_argv_ptrs[2] = { sotinit_argv0, sotinit_argv1 };
+        snprintf(sotinit_argv2, sizeof(sotinit_argv2), "%lu",
+                 (unsigned long)procd_ep_in_sotinit);
+        char *sotinit_argv_ptrs[3] = { sotinit_argv0, sotinit_argv1, sotinit_argv2 };
         int rc = sel4utils_spawn_process_v(&sotinit_proc, &env.vka,
-                                            &env.vspace, 2,
+                                            &env.vspace, 3,
                                             sotinit_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] sotinit spawned · pid=%lu\n",

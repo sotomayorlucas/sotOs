@@ -239,6 +239,15 @@ declare -a CHECKS=(
   # so future PRs that grow/shrink the bundle don't false-fail.
   "SOTINIT·scan:\\[sotinit\\] [0-9]+ unit files found"
   "SOTINIT·loaded:\\[sotinit\\] loaded [0-9]+ units"
+  # β · PR 3 · service launcher · sotinit calls procd OP_SPAWN for every
+  # .service in state=LOADED.  The demo-noop.service unit is the canonical
+  # fixture (bundled in scan.c's .rodata · ExecStart=/bin/true).  The
+  # "[sotinit] demo-noop.service started · slot=N fake_pid=M" line is the
+  # operator-visible evidence that the procd OP_SPAWN announce round-trip
+  # completed end to end.  The "[sotinit] N services activated" summary
+  # line is the count of successful activations (1 in the baseline).
+  "SOTINIT·service-start:\\[sotinit\\] demo-noop.service started"
+  "SOTINIT·services-active:\\[sotinit\\] [0-9]+ services activated"
 )
 
 fail=0
