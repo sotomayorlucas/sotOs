@@ -156,6 +156,7 @@ static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path);
 static int cmd_simreboot(seL4_CPtr orch_ep);
 static int cmd_systemctl(int argc, char **argv);
 static int cmd_cron(int argc, char **argv);
+static int cmd_edit(seL4_CPtr orch_ep, const char *path);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ *
@@ -661,6 +662,309 @@ static int cmd_plant(seL4_CPtr orch_ep, const char *path, const char *content)
         printf("sotos> plant %s · FAILED (rc=%lu)\n", req.path, (unsigned long)rc);
     }
     return (int)rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_edit · in-shell line-based editor with preview                 */
+/*                                                                    */
+/* Usage: edit <path>                                                 */
+/*                                                                    */
+/* Operator-friendly editor that loads an existing sotfs file (if     */
+/* any) via SOTFS_CAT, accepts line input, and writes back via        */
+/* SOTFS_PLANT.  Not a real cursor-based editor (the host terminal    */
+/* would need stty -icanon -echo for raw mode), but covers the demo   */
+/* use case of "write a quick Python script and run it".              */
+/*                                                                    */
+/* Commands inside the editor:                                        */
+/*   <text>       · append (or insert if in :i mode)                  */
+/*   :p           · preview (box-framed)                              */
+/*   :d <N>       · delete line N (1-indexed)                         */
+/*   :i <N>       · next text input inserts before line N             */
+/*   :r <N> <txt> · replace line N with txt                           */
+/*   :wq / :w     · save & quit / save                                */
+/*   :q / :q!     · quit (! discards unsaved changes)                 */
+/*   :h           · help                                              */
+/*                                                                    */
+/* Constraints: ORCH_SOTFS_PLANT_CONTENT_MAX = 256 bytes total file   */
+/* size.  Editor keeps up to EDIT_MAX_LINES lines · suitable for      */
+/* short Python scripts (<= ~30 lines).                               */
+/* ------------------------------------------------------------------ */
+#define EDIT_MAX_LINES   32
+#define EDIT_MAX_LINE    100
+#define EDIT_MAX_BUF     240    /* leave headroom under PLANT_CONTENT_MAX */
+
+typedef struct {
+    char text[EDIT_MAX_LINE];
+    int  len;
+} edit_line_t;
+
+static edit_line_t g_edit_lines[EDIT_MAX_LINES];
+static int  g_edit_n_lines;
+static int  g_edit_dirty;
+static int  g_edit_insert_at;   /* -1 = append, otherwise = index */
+static char g_edit_path[ORCH_SOTFS_PATH_MAX];
+
+static void edit_reset(void) {
+    g_edit_n_lines = 0;
+    g_edit_dirty = 0;
+    g_edit_insert_at = -1;
+    memset(g_edit_lines, 0, sizeof(g_edit_lines));
+}
+
+static int edit_parse_int(const char *s, const char **end) {
+    int n = 0;
+    while (*s == ' ') s++;
+    while (*s >= '0' && *s <= '9') { n = n * 10 + (*s - '0'); s++; }
+    if (end) *end = s;
+    return n;
+}
+
+static void edit_load(seL4_CPtr orch_ep, const char *path) {
+    orch_sotfs_path_req_t req;
+    memset(&req, 0, sizeof(req));
+    strncpy(req.path, path, ORCH_SOTFS_PATH_MAX - 1);
+    size_t nw = sizeof(req) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&req;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nw);
+    info = seL4_Call(orch_ep, info);
+
+    orch_sotfs_cat_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t rlen = seL4_MessageInfo_get_length(info);
+    size_t rnw  = sizeof(reply) / sizeof(seL4_Word);
+    if (rlen > rnw) rlen = rnw;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+    if (reply.rc < 0) return;  /* file doesn't exist · start empty */
+
+    uint32_t pos = 0;
+    while (pos < reply.data_len && g_edit_n_lines < EDIT_MAX_LINES) {
+        edit_line_t *L = &g_edit_lines[g_edit_n_lines];
+        L->len = 0;
+        while (pos < reply.data_len && L->len < EDIT_MAX_LINE - 1) {
+            char c = (char)reply.data[pos++];
+            if (c == '\n') break;
+            L->text[L->len++] = c;
+        }
+        L->text[L->len] = '\0';
+        g_edit_n_lines++;
+    }
+}
+
+static void edit_print_rule(int width) {
+    for (int i = 0; i < width; i++) printf("-");
+}
+
+static void edit_preview(void) {
+    int total = 0;
+    for (int i = 0; i < g_edit_n_lines; i++) total += g_edit_lines[i].len + 1;
+    printf("\n+-- %s · %d lines · %d bytes ",
+           g_edit_path, g_edit_n_lines, total);
+    int hdr_used = 4 + (int)strlen(g_edit_path) + 24;
+    if (hdr_used < 60) edit_print_rule(60 - hdr_used);
+    printf("+\n");
+    if (g_edit_n_lines == 0) {
+        printf("|  (empty)\n");
+    } else {
+        for (int i = 0; i < g_edit_n_lines; i++) {
+            printf("| %2d | %s\n", i + 1, g_edit_lines[i].text);
+        }
+    }
+    printf("+");
+    edit_print_rule(58);
+    printf("+\n\n");
+}
+
+static int edit_save(seL4_CPtr orch_ep) {
+    static char buf[EDIT_MAX_BUF + 16];
+    int len = 0;
+    for (int i = 0; i < g_edit_n_lines; i++) {
+        if (len + g_edit_lines[i].len + 1 >= EDIT_MAX_BUF) {
+            printf("[edit] WARN · output exceeds %d bytes · truncating at line %d\n",
+                   EDIT_MAX_BUF, i);
+            break;
+        }
+        memcpy(buf + len, g_edit_lines[i].text, g_edit_lines[i].len);
+        len += g_edit_lines[i].len;
+        buf[len++] = '\n';
+    }
+    buf[len] = '\0';
+
+    orch_sotfs_plant_req_t req;
+    memset(&req, 0, sizeof(req));
+    strncpy(req.path, g_edit_path, ORCH_SOTFS_PATH_MAX - 1);
+    size_t clen = (size_t)len;
+    if (clen >= ORCH_SOTFS_PLANT_CONTENT_MAX) clen = ORCH_SOTFS_PLANT_CONTENT_MAX - 1;
+    memcpy(req.content, buf, clen);
+    req.content_len = (uint32_t)clen;
+
+    size_t nw = sizeof(req) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&req;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SOTFS_PLANT, 0, 0, nw);
+    info = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(info);
+    if (rc == 0) {
+        printf("[edit] saved %d lines · %d bytes to %s\n",
+               g_edit_n_lines, len, g_edit_path);
+        g_edit_dirty = 0;
+        return 0;
+    }
+    printf("[edit] save FAILED · rc=%lu\n", (unsigned long)rc);
+    return (int)rc;
+}
+
+static void edit_help(void) {
+    printf("[edit] commands:\n");
+    printf("  <text>       · append (or insert if in :i mode)\n");
+    printf("  :p           · preview\n");
+    printf("  :d <N>       · delete line N (1-indexed)\n");
+    printf("  :i <N>       · next text input inserts before line N\n");
+    printf("  :r <N> <txt> · replace line N with txt\n");
+    printf("  :w / :wq     · save / save & quit\n");
+    printf("  :q / :q!     · quit (q! discards changes)\n");
+    printf("  :h           · help\n");
+}
+
+static int cmd_edit(seL4_CPtr orch_ep, const char *path)
+{
+    if (!path || !*path) {
+        printf("usage: edit <path>\n");
+        return -1;
+    }
+
+    edit_reset();
+    strncpy(g_edit_path, path, ORCH_SOTFS_PATH_MAX - 1);
+    g_edit_path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
+    edit_load(orch_ep, path);
+
+    printf("\n+-- edit %s ", g_edit_path);
+    if (g_edit_n_lines == 0) printf("· new file ");
+    else                     printf("· %d lines loaded ", g_edit_n_lines);
+    edit_print_rule(28);
+    printf("+\n");
+    printf("[edit] type lines · :p preview · :wq save&quit · :q abort · :h help\n");
+    if (g_edit_n_lines > 0) edit_preview();
+
+    char buf[EDIT_MAX_LINE + 32];
+    while (1) {
+        if (g_edit_insert_at >= 0) printf("%d*>> ", g_edit_insert_at + 1);
+        else                       printf("%d>>> ", g_edit_n_lines + 1);
+
+        int n = read_line(buf, sizeof(buf));
+        if (n < 0) {
+            printf("[edit] EOF · aborting (use :wq next time to save)\n");
+            return -1;
+        }
+
+        /* Empty line · append a blank line (legitimate in scripts/text). */
+        if (buf[0] == '\0') {
+            if (g_edit_n_lines >= EDIT_MAX_LINES) {
+                printf("[edit] at max %d lines\n", EDIT_MAX_LINES);
+                continue;
+            }
+            int target = (g_edit_insert_at >= 0) ? g_edit_insert_at : g_edit_n_lines;
+            if (g_edit_insert_at >= 0) {
+                for (int i = g_edit_n_lines; i > target; i--)
+                    g_edit_lines[i] = g_edit_lines[i - 1];
+                g_edit_insert_at = -1;
+            }
+            g_edit_lines[target].text[0] = '\0';
+            g_edit_lines[target].len = 0;
+            g_edit_n_lines++;
+            g_edit_dirty = 1;
+            continue;
+        }
+
+        if (buf[0] == ':') {
+            if (strcmp(buf, ":p") == 0) {
+                edit_preview();
+            } else if (strcmp(buf, ":wq") == 0) {
+                int rc = edit_save(orch_ep);
+                if (rc == 0) return 0;
+            } else if (strcmp(buf, ":w") == 0) {
+                edit_save(orch_ep);
+            } else if (strcmp(buf, ":q") == 0) {
+                if (g_edit_dirty) {
+                    printf("[edit] unsaved changes · use :q! to force or :wq to save\n");
+                } else {
+                    printf("[edit] quit\n");
+                    return 0;
+                }
+            } else if (strcmp(buf, ":q!") == 0) {
+                printf("[edit] aborted · changes discarded\n");
+                return 0;
+            } else if (strcmp(buf, ":h") == 0) {
+                edit_help();
+            } else if (buf[1] == 'd' && buf[2] == ' ') {
+                int lineno = edit_parse_int(buf + 3, NULL);
+                if (lineno < 1 || lineno > g_edit_n_lines) {
+                    printf("[edit] :d <N> · N out of range (have %d lines)\n",
+                           g_edit_n_lines);
+                } else {
+                    for (int i = lineno - 1; i < g_edit_n_lines - 1; i++)
+                        g_edit_lines[i] = g_edit_lines[i + 1];
+                    g_edit_n_lines--;
+                    g_edit_dirty = 1;
+                    printf("[edit] deleted line %d\n", lineno);
+                }
+            } else if (buf[1] == 'i' && buf[2] == ' ') {
+                int lineno = edit_parse_int(buf + 3, NULL);
+                if (lineno < 1 || lineno > g_edit_n_lines + 1) {
+                    printf("[edit] :i <N> · N out of range (1..%d)\n",
+                           g_edit_n_lines + 1);
+                } else {
+                    g_edit_insert_at = lineno - 1;
+                    printf("[edit] insert mode at line %d · next input goes there\n",
+                           lineno);
+                }
+            } else if (buf[1] == 'r' && buf[2] == ' ') {
+                const char *p = NULL;
+                int lineno = edit_parse_int(buf + 3, &p);
+                if (lineno < 1 || lineno > g_edit_n_lines) {
+                    printf("[edit] :r <N> <txt> · N out of range\n");
+                } else {
+                    if (p && *p == ' ') p++;
+                    edit_line_t *L = &g_edit_lines[lineno - 1];
+                    L->len = 0;
+                    while (p && *p && L->len < EDIT_MAX_LINE - 1)
+                        L->text[L->len++] = *p++;
+                    L->text[L->len] = '\0';
+                    g_edit_dirty = 1;
+                    printf("[edit] replaced line %d\n", lineno);
+                }
+            } else {
+                printf("[edit] unknown command '%s' · :h for help\n", buf);
+            }
+            continue;
+        }
+
+        /* Regular text input · append or insert. */
+        if (g_edit_n_lines >= EDIT_MAX_LINES) {
+            printf("[edit] at max %d lines · save and split\n", EDIT_MAX_LINES);
+            continue;
+        }
+        int target;
+        if (g_edit_insert_at >= 0) {
+            target = g_edit_insert_at;
+            for (int i = g_edit_n_lines; i > target; i--)
+                g_edit_lines[i] = g_edit_lines[i - 1];
+            g_edit_insert_at = -1;
+            printf("[edit] inserted at line %d\n", target + 1);
+        } else {
+            target = g_edit_n_lines;
+        }
+        edit_line_t *L = &g_edit_lines[target];
+        L->len = 0;
+        for (int i = 0; buf[i] && L->len < EDIT_MAX_LINE - 1; i++)
+            L->text[L->len++] = buf[i];
+        L->text[L->len] = '\0';
+        g_edit_n_lines++;
+        g_edit_dirty = 1;
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2007,7 +2311,13 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  simreboot                 · α · PR 7 · userspace-only reset cascade · 5-phase WAL CHECKPOINT + replay-apply\n");
         printf("  systemctl <action> [unit] · β · PR 5 · operator-driven sotinit query (list|status|start|stop)\n");
         printf("  cron <action> [timer]     · β · PR 9 · operator-driven sotcron query (list|now)\n");
+        printf("  edit <path>               · open the in-shell line editor on a sotfs file (max 240 bytes)\n");
         return 0;
+    }
+    if (strncmp(cmd, "edit", 4) == 0 && (cmd[4] == ' ' || cmd[4] == '\0')) {
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        while (*rest == ' ') ++rest;
+        return cmd_edit(orch_ep, rest);
     }
     if (strcmp(cmd, "kill") == 0) {
         int pid = (line[i] == ' ') ? atoi(line + i + 1) : 0;
