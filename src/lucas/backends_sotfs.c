@@ -757,6 +757,11 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
     return 0;
 }
 
+/* Spec A · unlink a file by path.  WAL-logged by parent_id+name (stable
+ * across replay like create_file) so the deletion survives simreboot.
+ * Accepts either a raw VFS path (/tmp/...) from the lucas_sys_unlink
+ * handler or an already-root-relative path from orch (orch_strip_tmp) ·
+ * strip_tmp_prefix is idempotent on a path with no /tmp prefix. */
 int lucas_sotfs_unlink(const char *path)
 {
     lazy_init();
@@ -771,13 +776,15 @@ int lucas_sotfs_unlink(const char *path)
         }
     }
 
+    if (!path) return -22; /* EINVAL */
+    const char *fs_path = strip_tmp_prefix(path);
     char parent_path[256];
     const char *leaf;
-    if (split_path(path, parent_path, &leaf) != 0) return -22;
+    if (split_path(fs_path, parent_path, &leaf) != 0) return -22;
     int parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
     if (parent_id == 0) return -2;
     char op_extra[64];
-    snprintf(op_extra, sizeof(op_extra), "path=%s", path);
+    snprintf(op_extra, sizeof(op_extra), "path=%s", fs_path);
     sto_local_tx_t tx = sto_local_begin("sotfs:unlink", op_extra);
     int rc = sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
     if (rc != SOTFS_OK) {
@@ -792,7 +799,52 @@ int lucas_sotfs_unlink(const char *path)
         uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
         sotfs_ricci_on_commit(cpid, "sotfs:unlink"); /* sotFS-η */
     }
-    printf("[rm] %s · unlinked\n", path);
+    printf("[rm] %s · unlinked\n", fs_path);
+    return 0;
+}
+
+/* Spec A · rmdir a directory by path (used by unlinkat AT_REMOVEDIR in
+ * PR 2).  Mirrors lucas_sotfs_unlink: Tier-2 mirror guard, /tmp strip,
+ * WAL-log by parent_id+name, ricci hook.  sotfs_rewrite_rmdir returns
+ * SOTFS_OK(0) or a negative SOTFS_ERR_* (e.g. NOTEMPTY/NOENT). */
+int lucas_sotfs_rmdir(const char *path)
+{
+    lazy_init();
+
+    /* sotFS-ε: Tier 2 Mirror Phantom · silence rmdir, no graph mutation. */
+    {
+        lucas_state_t *caller = lucas_get_current_caller();
+        if (caller && caller->functor && caller->functor->is_shadow) {
+            printf("[mirror] pid=%d tier=2 · sotfs rmdir %s silently dropped (Phantom branch)\n",
+                   caller->fake_pid, path);
+            return -13; /* -EACCES */
+        }
+    }
+
+    if (!path) return -22; /* EINVAL */
+    const char *fs_path = strip_tmp_prefix(path);
+    char parent_path[256];
+    const char *leaf;
+    if (split_path(fs_path, parent_path, &leaf) != 0) return -22;
+    int parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
+    if (parent_id == 0) return -2;
+    char op_extra[64];
+    snprintf(op_extra, sizeof(op_extra), "path=%s", fs_path);
+    sto_local_tx_t tx = sto_local_begin("sotfs:rmdir", op_extra);
+    int rc = sotfs_rewrite_rmdir(&g_sotfs, parent_id, leaf);
+    if (rc < 0) {
+        sto_local_abort(tx);
+        return rc;
+    }
+    sotfs_wal_log_rmdir((uint64_t)tx, parent_id, leaf);
+    sto_local_commit(tx);
+    /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
+    {
+        lucas_state_t *caller = lucas_get_current_caller();
+        uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
+        sotfs_ricci_on_commit(cpid, "sotfs:rmdir"); /* sotFS-η */
+    }
+    printf("[rmdir] %s · removed\n", fs_path);
     return 0;
 }
 

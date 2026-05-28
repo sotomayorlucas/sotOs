@@ -48,6 +48,7 @@ int64_t lucas_sys_clock_gettime   (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_fcntl           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_munmap          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_writev          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_readv           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_clone           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_fork            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_execve          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -83,6 +84,8 @@ int64_t lucas_sys_poll            (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_pselect6        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_ppoll           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_openat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_unlink          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_unlinkat        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_pread64         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* L11-α-1 · Python compatibility stubs (handlers_python.c) */
 int64_t lucas_sys_futex           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -238,17 +241,48 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
     return handler(st, a0, a1, a2, a3, a4, a5);
 }
 
+/* Spec A · hint-only syscalls that are safe to no-op (return 0) because
+ * ignoring them affects only performance/advice, never correctness.  Each
+ * entry is justified; the table is the single source of truth.  Everything
+ * NOT here keeps returning ENOSYS (the honest default) — we never noop by
+ * default, which would mask real gaps with fake success. */
+static const unsigned int safe_noop[] = {
+    LX_SYS_madvise,     /* 28  · memory-use advice · hint only */
+    LX_SYS_fadvise64,   /* 221 · file-access advice · hint only */
+    LX_SYS_sched_yield, /* 24  · cooperative yield · returning 0 is valid */
+    LX_SYS_mlock,       /* 149 · best-effort page lock · no swap in sotOs */
+    LX_SYS_munlock,     /* 150 · inverse of mlock */
+    LX_SYS_fsync,       /* 74  · durability hint · sotfs persists per-write via WAL */
+    LX_SYS_fdatasync,   /* 75  · as fsync */
+};
+
+static int64_t sys_noop(lucas_state_t *st,
+                        uint64_t a0, uint64_t a1, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)st; (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[lucas] noop sysno=%u (hint·safe)\n", lucas_last_enosys_sysno);
+    return 0;
+}
+
+static int is_safe_noop(unsigned int sysno) {
+    for (size_t i = 0; i < sizeof(safe_noop)/sizeof(safe_noop[0]); ++i)
+        if (safe_noop[i] == sysno) return 1;
+    return 0;
+}
+
 lucas_handler_fn lucas_dispatch(unsigned int sysno) {
     switch (sysno) {
         case LX_SYS_read:         return lucas_sys_read;
         case LX_SYS_write:        return lucas_sys_write;
         case LX_SYS_open:         return lucas_sys_open;
+        case LX_SYS_unlink:       return lucas_sys_unlink;
         case LX_SYS_close:        return lucas_sys_close;
         case LX_SYS_lseek:        return lucas_sys_lseek;
         case LX_SYS_stat:         return lucas_sys_stat;
         case LX_SYS_lstat:        return lucas_sys_stat;  /* L2: no symlinks · alias to stat */
         case LX_SYS_fstat:        return lucas_sys_fstat;
         case LX_SYS_newfstatat:   return lucas_sys_newfstatat;
+        case LX_SYS_unlinkat:     return lucas_sys_unlinkat;
         case LX_SYS_getdents64:   return lucas_sys_getdents64;
         case LX_SYS_access:       return lucas_sys_access;
         case LX_SYS_readlink:     return lucas_sys_readlink;
@@ -278,6 +312,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_clock_gettime:return lucas_sys_clock_gettime;
         case LX_SYS_fcntl:        return lucas_sys_fcntl;
         case LX_SYS_munmap:       return lucas_sys_munmap;
+        case LX_SYS_readv:        return lucas_sys_readv;
         case LX_SYS_writev:       return lucas_sys_writev;
         case LX_SYS_clone:        return lucas_sys_clone;
         case LX_SYS_fork:         return lucas_sys_fork;
@@ -372,6 +407,10 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         /* N-MISC-SYS · syscalls Python may invoke during the demo. */
         case LX_SYS_sendfile:             return lucas_sys_sendfile;
         case LX_SYS_epoll_pwait:          return lucas_sys_epoll_pwait;
-        default:                  return sys_enosys;
+        default:
+            /* PR 4 · consult the hint-only allowlist before ENOSYS.  An
+             * explicit case above (e.g. madvise) still takes precedence;
+             * the table only governs the otherwise-unhandled fall-through. */
+            return is_safe_noop(sysno) ? sys_noop : sys_enosys;
     }
 }

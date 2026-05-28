@@ -26,6 +26,9 @@
 | sotFS persistence v2 (WAL replay) | Done · v0.26.0-persistence-substrate |
 | Init + Cron scheduler (Stage 7 β) | Done · v0.27.0-init-cron |
 | Stage 7 γ · F_persistence + demo | Done · v0.28.0-f-persistence |
+| LUCAS POSIX surface (Spec A) | Done · v0.30.0-posix-surface |
+| Sentinel heuristic (Spec B) | ~5 | 1–2 | Core / Deception |
+| procd reaper (Spec C) | ~3 | 1 | Core |
 | Performance benchmarks | ~3 | 1 | Validation |
 
 ---
@@ -544,6 +547,45 @@ scope reductions.
   `docs/bench/f-persistence-overhead-baseline.md`.  See γ deferred
   items below for the documented scope reductions.
 
+### LUCAS POSIX surface (Spec A) · Done · v0.30.0-posix-surface
+
+The 7-PR `lucas-posix-surface` plan closed the POSIX gaps the L11 Python
+milestone exposed.  Landed: `unlink(87)` + `unlinkat(263)`
+(AT_FDCWD + AT_REMOVEDIR · WAL-logged by parent_id+name so deletions
+survive simreboot · `torn=0` replay), `readv(19)` + `writev(20)`
+scatter-gather over the existing per-fd read/write (bounded iovcnt +
+partial-return), a conservative `safe_noop[]` allowlist for hint-only
+syscalls (madvise / fadvise64 / sched_yield / mlock / munlock / fsync /
+fdatasync · everything else still ENOSYS · no noop-by-default), and the
+console/FS boundary (`sentinel_on_write` early-returns for fd 1/2 so
+stdout writes stop being miscounted as filesystem mutations and a
+print-only program no longer crosses the Tier-1 threshold).  A
+raw-syscall C-static fixture (`sotOs-syscall-test`) exercises the whole
+arc end-to-end (`[syscall-test] ALL PASS` · smoke gate
+`SYSCALL·all-pass`) and the closure adds the `POSIX·unlink-replay-clean`
+gate proving the deleted file stays deleted across the simreboot replay.
+
+**Queued siblings** (this arc deliberately kept the baseline quiet for
+them to build on):
+
+- **Spec B · Sentinel heuristic** — the richer promotion model
+  (weighting FS vs net vs exec vs cred writes rather than a flat
+  `write_count` threshold) + a suspicion policy for unlink.  Spec A did
+  NOT change the promotion threshold or give unlink any suspicion
+  policy; B owns that.  **~5 dispatches · 1–2 sessions.**
+- **Spec C · procd reaper** — zombie-table reaping in procd (the full
+  wait4/SIGCHLD lifecycle GC).  Spec A did not touch the zombie table.
+  **~3 dispatches · 1 session.**
+
+### Spec A deferred syscalls
+
+Out of scope for the POSIX-surface arc, queued for a follow-up surface PR:
+
+- `pread64` / `pwrite64` (positional IO · offset-aware read/write)
+- `rename` / `renameat` (atomic path move · two-edge sotfs rewrite)
+- dirfd-relative `unlinkat` (today AT_FDCWD only · real dir-fd handles
+  return EBADF · needs VFS dir-handle → node resolution)
+
 ### α deferred items
 
 - procd writer gate (deadlock workaround · needs async SHM-ring transport)
@@ -721,4 +763,4 @@ For reference when scoping syscall stub work.
 
 ---
 
-*End of HORIZON.md — updated 2026-05-22 at session close after C5 cluster.*
+*End of HORIZON.md — updated 2026-05-28 at session close after the LUCAS POSIX surface arc (Spec A · v0.30.0-posix-surface).*

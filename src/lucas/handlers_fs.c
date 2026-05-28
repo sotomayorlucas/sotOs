@@ -841,6 +841,61 @@ int64_t lucas_sys_openat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
     return rc;
 }
 
+/* === Spec A · unlink(87) · delete a file by path ========================== */
+
+extern int lucas_sotfs_unlink(const char *path);
+
+/* unlink(path): copy the path from the client vspace and route to the sotfs
+ * backend, which WAL-logs the deletion by parent_id+name (replay-stable like
+ * create_file) so the removal survives simreboot.  The [vfs] log line makes
+ * the /tmp→root path-namespace mapping explicit. */
+int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
+                         uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                         uint64_t _a4, uint64_t _a5)
+{
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    char path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)path_vaddr,
+                                    path, sizeof(path)) < 0)
+        return -(int64_t)LX_EFAULT;
+    printf("[vfs] unlink %s\n", path);
+    int rc = lucas_sotfs_unlink(path);
+    return (rc == 0) ? 0 : (int64_t)rc;
+}
+
+extern int lucas_sotfs_rmdir(const char *path);
+
+/* unlinkat(dirfd, path, flags): the *at variant of unlink.  sotOs has a single
+ * /tmp-rooted namespace, so only AT_FDCWD (cwd-relative · cwd is "/") is
+ * meaningful; any other dirfd returns -EBADF (dirfd-relative paths are a future
+ * extension).  AT_REMOVEDIR routes to lucas_sotfs_rmdir (directory removal),
+ * otherwise to lucas_sotfs_unlink (file removal).  LX_AT_FDCWD is already
+ * defined above for the openat/newfstatat dirfd validators. */
+#ifndef LX_AT_REMOVEDIR
+#define LX_AT_REMOVEDIR 0x200
+#endif
+
+int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
+                           uint64_t flags, uint64_t _a3, uint64_t _a4, uint64_t _a5)
+{
+    (void)_a3; (void)_a4; (void)_a5;
+    /* Reject any dirfd other than AT_FDCWD · single flat namespace. */
+    if ((int64_t)(int)dirfd != LX_AT_FDCWD)
+        return -(int64_t)LX_EBADF;
+    char path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)path_vaddr,
+                                    path, sizeof(path)) < 0)
+        return -(int64_t)LX_EFAULT;
+    if (flags & LX_AT_REMOVEDIR) {
+        printf("[vfs] unlinkat(rmdir) %s\n", path);
+        int rc = lucas_sotfs_rmdir(path);
+        return (rc == 0) ? 0 : (int64_t)rc;
+    }
+    printf("[vfs] unlinkat %s\n", path);
+    int rc = lucas_sotfs_unlink(path);
+    return (rc == 0) ? 0 : (int64_t)rc;
+}
+
 /* === L10: pread64 · positional read ======================================= */
 
 /* pread64(fd, buf, count, offset): vi reads file content at a specific offset.
@@ -934,55 +989,57 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
     }
 }
 
-/* === L2 writev: scatter-gather write ====================================== */
+/* === Spec A · readv(19) / writev(20): scatter-gather IO =================== */
 
+/* Bounded iovcnt · Linux IOV_MAX is 1024.  An iovcnt outside [0, IOV_MAX]
+ * is -EINVAL. */
+#define LX_IOV_MAX 1024
+
+/* x86_64 struct iovec · 16 bytes (void *iov_base; size_t iov_len). */
 struct lx_iovec { uint64_t iov_base; uint64_t iov_len; };
 
+/* Vectored write.  Iterate the iovec array, copying each 16-byte entry from
+ * the client vspace and delegating the segment to the existing per-fd
+ * lucas_sys_write (which validates the fd and the per-iov data pointer via
+ * its own lucas_copy_*, and applies the console/FS sentinel boundary).
+ * Partial-return: stop at the first short/error and return bytes so far;
+ * return the error only when nothing has been written yet.  iovcnt bounded
+ * to [0, IOV_MAX] → -EINVAL. */
 int64_t lucas_sys_writev(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
                          uint64_t iovcnt, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
-    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
-    {
-        lucas_fd_t *e = &st->fds[fd];
-        if (e->kind == LUCAS_FD_INVALID && !e->is_std && fd != 1 && fd != 2)
-            return -(int64_t)LX_EBADF;
-    }
-    if (iovcnt == 0) return 0;
-    if (iovcnt > 32) iovcnt = 32;  /* L2 bounded · matches IOV_MAX expectation */
-
-    /* Copy the iovec array from client vspace into a local buffer. */
-    struct lx_iovec local_iovs[32];
-    if (lucas_copy_cstr_from_client(st, iov_vaddr, (char *)local_iovs,
-                                     sizeof(struct lx_iovec) * iovcnt) < 0) {
-        /* lucas_copy_cstr stops at NUL · for binary data we need a raw copy. */
-    }
-    /* Raw copy via memcpy from a dup_and_map of the iovec page. */
-    {
-        uintptr_t addr = (uintptr_t)iov_vaddr;
-        uintptr_t page_base = addr & ~0xFFFUL;
-        size_t   off = (size_t)(addr - page_base);
-        size_t   want = sizeof(struct lx_iovec) * iovcnt;
-        if (off + want > 4096) want = 4096 - off;  /* L2: don't cross pages */
-        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
-        if (!frame) return -(int64_t)LX_EFAULT;
-        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame, seL4_PageBits);
-        if (!local) return -(int64_t)LX_EFAULT;
-        memcpy(local_iovs, (uint8_t *)local + off, want);
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
-    }
-
+    if ((int64_t)iovcnt < 0 || iovcnt > LX_IOV_MAX) return -(int64_t)LX_EINVAL;
     int64_t total = 0;
     for (uint64_t i = 0; i < iovcnt; ++i) {
-        if (local_iovs[i].iov_len == 0) continue;
-        int64_t n = lucas_sys_write(st, fd, local_iovs[i].iov_base,
-                                     local_iovs[i].iov_len, 0, 0, 0);
-        if (n < 0) {
-            if (total > 0) return total;
-            return n;
-        }
+        struct lx_iovec iov;
+        if (lucas_copy_from_client(st, (uintptr_t)(iov_vaddr + i * sizeof(iov)),
+                                   &iov, sizeof(iov)) != 0)
+            return (total > 0) ? total : -(int64_t)LX_EFAULT;
+        if (iov.iov_len == 0) continue;
+        int64_t n = lucas_sys_write(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+        if (n < 0) return (total > 0) ? total : n;   /* partial → return so far */
         total += n;
-        if ((uint64_t)n < local_iovs[i].iov_len) break;  /* short write */
+        if ((uint64_t)n < iov.iov_len) break;          /* short write · stop */
+    }
+    return total;
+}
+
+/* Vectored read · mirror of writev over lucas_sys_read. */
+int64_t lucas_sys_readv(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
+                        uint64_t iovcnt, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a3; (void)_a4; (void)_a5;
+    if ((int64_t)iovcnt < 0 || iovcnt > LX_IOV_MAX) return -(int64_t)LX_EINVAL;
+    int64_t total = 0;
+    for (uint64_t i = 0; i < iovcnt; ++i) {
+        struct lx_iovec iov;
+        if (lucas_copy_from_client(st, (uintptr_t)(iov_vaddr + i * sizeof(iov)),
+                                   &iov, sizeof(iov)) != 0)
+            return (total > 0) ? total : -(int64_t)LX_EFAULT;
+        if (iov.iov_len == 0) continue;
+        int64_t n = lucas_sys_read(st, fd, iov.iov_base, iov.iov_len, 0, 0, 0);
+        if (n < 0) return (total > 0) ? total : n;
+        total += n;
+        if ((uint64_t)n < iov.iov_len) break;          /* short read (EOF) · stop */
     }
     return total;
 }
