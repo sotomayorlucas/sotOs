@@ -1618,6 +1618,47 @@ static int cmd_stage7_demo(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_syscall_test · POSIX-surface PR 6 · spawn syscall_test.bin ·   */
+/*                    raw-syscall C-static fixture that validates the */
+/*                    LUCAS POSIX surface arc (PRs 1-5) at runtime:    */
+/*                    unlink(87) + readv/writev(19/20) + madvise noop  */
+/*                    (28) + the fd-1/2 console/FS boundary.  Prints   */
+/*                    [syscall-test] ALL PASS on success · smoke gate  */
+/*                    SYSCALL·all-pass.  Spawns at Tier-0 (initial_tier */
+/*                    =0): the stdout writes must NOT promote the box,  */
+/*                    which is exactly the PR 5 boundary under test.    */
+/* ------------------------------------------------------------------ */
+static int cmd_syscall_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t sc_msg;
+    memset(&sc_msg, 0, sizeof(sc_msg));
+    const char *sc_argv[] = { "syscall_test" };
+    strlcpy(sc_msg.binname, "syscall_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    sc_msg.argc         = 1;
+    sc_msg.profile      = 0;
+    sc_msg.initial_tier = 0;  /* PR 5 · stdout writes must not promote */
+    sc_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(sc_argv[0]) + 1;
+    memcpy(sc_msg.argv_pool + off, sc_argv[0], l);
+    size_t nw = sizeof(sc_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&sc_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[syscall-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[syscall-test] spawn OK · validating unlink/iov/madvise/console\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_procd_exec_test · PR 7 · spawn busybox-static.bin with argv    */
 /*                       {"sh", "-c", "ls /"}.  busybox sh parses    */
 /*                       the -c form with a single command and tail- */
@@ -2569,6 +2610,12 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "stage7-demo") == 0) {
         return cmd_stage7_demo(orch_ep);
     }
+    /* POSIX-surface PR 6 · spawn the syscall-test fixture · raw-syscall
+     * C-static validation of unlink/readv/writev/madvise + the fd-1/2
+     * console/FS boundary.  Operator sees [syscall-test] ALL PASS. */
+    if (strcmp(cmd, "syscall-test") == 0) {
+        return cmd_syscall_test(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -2730,6 +2777,7 @@ int main(int argc, char *argv[]) {
         "procd-robust-test",                    /* procd PR 13 · set_robust_list announce + thread-exit walk smoke */
         "shellhook-test",                       /* init-cron PR 10 · lucas execve argv-rewrite smoke (BASHRC-MARKER) */
         "stage7-demo",                          /* γ · Stage 7 · F_persistence end-to-end via C-static fixture */
+        "syscall-test",                         /* POSIX-surface PR 6 · unlink/iov/madvise + console/FS boundary (ALL PASS) */
         /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
          * the 5-phase teardown + respawn + replay-apply in orch's vspace.
          * Placed AFTER mkdir + sentinel-log so the WAL has real records

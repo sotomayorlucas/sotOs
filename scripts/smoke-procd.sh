@@ -309,6 +309,15 @@ declare -a CHECKS=(
   # confirms fork/wait4 still work.
   "SHELLHOOK·fired:\\[lucas\\] shellhook · injected"
   "SHELLHOOK·marker:\\[BASHRC-MARKER\\]"
+  # POSIX-surface PR 6 · syscall-test fixture · raw-syscall C-static
+  # validation of the LUCAS POSIX surface arc (PRs 1-5): unlink(87) +
+  # readv/writev(19/20) + madvise noop(28) + the fd-1/2 console/FS
+  # boundary.  The fixture creates+writes+unlinks /tmp/sc.tmp, asserts
+  # the re-open returns ENOENT, runs an iov round-trip, checks madvise
+  # returns 0, and prints "[syscall-test] ALL PASS" iff every step
+  # held.  The single gate below is the end-to-end proof that all five
+  # POSIX-surface PRs work together at runtime (not just compile).
+  "SYSCALL·all-pass:\\[syscall-test\\] ALL PASS"
   # γ · PR 11 · F_persistence functor + Stage 7 demo gates.  Six
   # operator-driven gates with the same documented FAIL pattern as the
   # PROCD·phantom·* group above · they only fire when the operator runs
