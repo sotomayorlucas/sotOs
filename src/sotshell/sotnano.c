@@ -287,6 +287,14 @@ void sotnano_undo_end_batch(void) {
     g_undo_pending = 0;                               /* next edit starts a fresh snapshot */
 }
 
+/* Reset the undo ring · MUST be called on editor entry so a second nano
+ * invocation does not inherit the previous session's snapshots (an early
+ * Ctrl+Z would otherwise restore the prior file's text into the new one). */
+void sotnano_undo_reset(void) {
+    g_undo_top = 0;
+    g_undo_pending = 0;
+}
+
 /* Snapshot before the first edit of a batch.  No-op while a batch is
  * already pending so a burst of chars shares one snapshot. */
 static void sotnano_undo_begin_batch(sotnano_editor_t *e) {

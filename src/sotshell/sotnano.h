@@ -66,6 +66,10 @@ int  sotnano_handle_key(sotnano_editor_t *e, int c);
  * fresh snapshot · Ctrl+Z then undoes a burst, not a single char. */
 void sotnano_undo_end_batch(void);
 
+/* Reset the undo ring · called on editor entry so a fresh nano session
+ * does not inherit the previous session's snapshots. */
+void sotnano_undo_reset(void);
+
 /* Editor entry point (wired in later PRs). */
 int sotnano_run(seL4_CPtr orch_ep, const char *path);
 

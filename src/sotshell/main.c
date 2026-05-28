@@ -1035,6 +1035,7 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
     memset(&e, 0, sizeof(e));
     e.orch_ep = orch_ep;
     strncpy(e.path, path && *path ? path : "/tmp/untitled", sizeof(e.path) - 1);
+    sotnano_undo_reset();                     /* PR 10 fix · clear ring from any prior session */
     sotnano_load(&e);
     extern int serial_getchar(void);
     sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
