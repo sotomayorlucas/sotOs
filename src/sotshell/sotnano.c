@@ -197,6 +197,51 @@ void sotnano_uncut_line(sotnano_editor_t *e) {
     e->dirty = 1;
 }
 
+/* ------------------------------------------------------------------ */
+/* PR 9 · search (Ctrl+W) + status-bar prompt.                          */
+/* serial_getchar is `static` in main.c → sotnano.c cannot link to it.  */
+/* Inject `getch` (just like sotnano_probe_size) so search is testable  */
+/* + decoupled · the dispatch in main.c passes serial_getchar.          */
+/* ------------------------------------------------------------------ */
+
+/* Read a line into `out` from the status bar · Enter ends, Esc cancels (ret 0). */
+static int sotnano_prompt(sotnano_editor_t *e, const char *label,
+                          char *out, uint32_t max, int (*getch)(void)) {
+    uint32_t n = 0;
+    for (;;) {
+        printf("\033[%d;1H\033[7m\033[K %s%.*s\033[0m", e->rows, label, (int)n, out);
+        fflush(stdout);
+        int c = 0; while ((c = getch()) == 0) seL4_Yield();
+        if (c == 0x0D || c == 0x0A) { out[n] = '\0'; return 1; }
+        if (c == 0x1B) return 0;                       /* Esc · cancel */
+        if ((c == 0x7F || c == 0x08) && n > 0) { n--; continue; }
+        if (c >= 0x20 && c < 0x7F && n < max - 1) out[n++] = (char)c;
+    }
+}
+
+static char g_sotnano_search[128];
+
+void sotnano_search_fwd(sotnano_editor_t *e, int (*getch)(void)) {
+    if (!sotnano_prompt(e, "Search: ", g_sotnano_search, sizeof(g_sotnano_search), getch))
+        return;
+    uint32_t qlen = (uint32_t)strlen(g_sotnano_search);
+    if (qlen == 0) return;
+    uint32_t len = sotnano_gap_len(&e->gap);
+    uint32_t from = e->gap.gap_start + 1;
+    for (uint32_t i = from; i + qlen <= len; ++i) {
+        uint32_t k = 0;
+        while (k < qlen && sotnano_gap_char_at(&e->gap, i + k) == g_sotnano_search[k]) k++;
+        if (k == qlen) { sotnano_gap_move_to(&e->gap, i); return; }
+    }
+    /* wrap from start */
+    for (uint32_t i = 0; i + qlen <= from && i + qlen <= len; ++i) {
+        uint32_t k = 0;
+        while (k < qlen && sotnano_gap_char_at(&e->gap, i + k) == g_sotnano_search[k]) k++;
+        if (k == qlen) { sotnano_gap_move_to(&e->gap, i); return; }
+    }
+    /* not found · status shown by next render */
+}
+
 void sotnano_probe_size(int (*getch)(void), int *rows, int *cols) {
     *rows = 24; *cols = 80;                 /* fallback */
     printf("\033[999;999H\033[6n");

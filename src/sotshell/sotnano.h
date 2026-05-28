@@ -48,6 +48,10 @@ void sotnano_move_end(sotnano_editor_t *e);              /* line end            
 void sotnano_cut_line(sotnano_editor_t *e);              /* cut current logical line */
 void sotnano_uncut_line(sotnano_editor_t *e);            /* paste cut buffer + \n    */
 
+/* Search (PR 9) · Ctrl+W.  getch injected (serial_getchar is static in
+ * main.c) · status-bar prompt then forward substring scan with wrap. */
+void sotnano_search_fwd(sotnano_editor_t *e, int (*getch)(void));
+
 /* Editor entry point (wired in later PRs). */
 int sotnano_run(seL4_CPtr orch_ep, const char *path);
 

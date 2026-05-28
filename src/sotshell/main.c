@@ -1121,6 +1121,8 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
             sotnano_cut_line(&e);
         } else if (c == 0x15) {               /* Ctrl+U · uncut line */
             sotnano_uncut_line(&e);
+        } else if (c == 0x17) {               /* Ctrl+W · search forward */
+            sotnano_search_fwd(&e, serial_getchar);
         } else if (c == 0x7F || c == 0x08) {  /* Backspace */
             sotnano_gap_delete_back(&e.gap); e.dirty = 1;
         } else if (c == 0x0D || c == 0x0A) {  /* Enter */
