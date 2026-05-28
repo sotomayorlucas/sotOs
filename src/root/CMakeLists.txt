@@ -18,6 +18,7 @@ set(CHILD_BINS
     "$<TARGET_FILE:sotOs-procd>"
     "$<TARGET_FILE:sotOs-procd-unit>"
     "$<TARGET_FILE:sotOs-wal-unit>"
+    "$<TARGET_FILE:sotOs-sotnano-unit>"
     "$<TARGET_FILE:sotOs-sotinit>"
     "$<TARGET_FILE:sotOs-sotcron>"
     "${LUCAS_HELLO_BIN}"
@@ -34,6 +35,7 @@ MakeCPIO(children_archive.o "${CHILD_BINS}"
             sotOs-procd
             sotOs-procd-unit
             sotOs-wal-unit
+            sotOs-sotnano-unit
             sotOs-sotinit
             sotOs-sotcron
             "${LUCAS_HELLO_BIN}"

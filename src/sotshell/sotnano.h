@@ -1,0 +1,30 @@
+#ifndef SOTNANO_H
+#define SOTNANO_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <sel4/sel4.h>
+
+#define SOTNANO_BUF_MAX  8192
+
+typedef struct {
+    char     buf[SOTNANO_BUF_MAX];
+    uint32_t gap_start;   /* cursor · first byte of gap */
+    uint32_t gap_end;     /* one past last gap byte */
+} sotnano_gap_t;
+
+/* Gap buffer ops (PR 2). */
+void     sotnano_gap_init(sotnano_gap_t *g);
+uint32_t sotnano_gap_len(const sotnano_gap_t *g);            /* logical text length */
+void     sotnano_gap_move_to(sotnano_gap_t *g, uint32_t pos);/* cursor → logical pos */
+int      sotnano_gap_insert(sotnano_gap_t *g, char c);       /* 0 ok, -1 full */
+int      sotnano_gap_delete_back(sotnano_gap_t *g);          /* backspace */
+int      sotnano_gap_delete_fwd(sotnano_gap_t *g);           /* delete */
+char     sotnano_gap_char_at(const sotnano_gap_t *g, uint32_t i); /* logical read */
+uint32_t sotnano_gap_serialize(const sotnano_gap_t *g, char *out, uint32_t max);
+void     sotnano_gap_cursor_rowcol(const sotnano_gap_t *g, int *row, int *col);
+
+/* Editor entry point (wired in later PRs). */
+int sotnano_run(seL4_CPtr orch_ep, const char *path);
+
+#endif /* SOTNANO_H */
