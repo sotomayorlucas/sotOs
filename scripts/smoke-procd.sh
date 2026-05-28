@@ -338,6 +338,32 @@ declare -a CHECKS=(
   # as the unlink-replay-safety signal · a dedicated cross-simreboot
   # file-absence check is a future hardening if needed.
   "POSIX·unlink-replay-clean:\\[wal\\] replay applied .* torn 0"
+  # SENTINEL PR 7 · weighted-score test fixture · raw-syscall C-static
+  # fixture (sentinel_test.bin) that runs as a sotbox AT BOOT and drives
+  # the monitor's per-pid suspicion score deterministically across BOTH
+  # tier thresholds (T1=20, T2=40).  Unlike the operator-driven graded
+  # demo below, this fixture is launched from the scripted boot sequence,
+  # so these three gates fire in the UNATTENDED smoke · always-on
+  # regression proof of the PR 1-5 scoring engine.
+  #
+  # Score arithmetic (single sotbox · all in one run):
+  #   stage 1  open("/honey-aws-creds")  EV_CRED_ACCESS  +15  → 15  (under T1)
+  #   stage 2  5x write(fd>=3, 1B)       EV_WRITE x5     +5   → 20  (crosses T1)
+  #   stage 3  unlink /tmp/st_b0..b5     escalating burst +42 → 62  (crosses T2)
+  #            (i-th unlink in a run adds min(2*i,12): 2+4+6+8+10+12=42 ·
+  #             T2=40 is crossed at the 4th unlink: 20+2+4+6+8=40)
+  # The fixture creates the six burst files + the write fd while still
+  # Tier 0 (open-with-write is revoke-gated once Ghost/Tier 1), then runs
+  # cred → writes → unlink-burst and prints "[sentinel-test] ALL PASS".
+  #   SENTINEL·test·all-pass · the fixture ran to completion w/o faulting.
+  #   SENTINEL·test·tier1    · the engine logged the reply-driven 0→1 flip
+  #                            ([sentinel] ... · src/lucas/sentinel.c).
+  #   SENTINEL·test·tier2    · the engine logged the functor F_1→F_2 rebind
+  #                            ([functor] ... · src/lucas/functor.c).
+  # The pid is matched with a [0-9]+ wildcard (boot-time slot assignment).
+  "SENTINEL·test·all-pass:\\[sentinel-test\\] ALL PASS"
+  "SENTINEL·test·tier1:\\[sentinel\\] pid=[0-9]+ reply-driven promote Tier 0 → 1"
+  "SENTINEL·test·tier2:\\[functor\\] pid=[0-9]+ .* → F_2"
   # γ · PR 11 · F_persistence functor + Stage 7 demo gates.  Six
   # operator-driven gates with the same documented FAIL pattern as the
   # PROCD·phantom·* group above · they only fire when the operator runs
@@ -365,6 +391,31 @@ declare -a CHECKS=(
   "FPERSIST·sotinit-scan:\\[sotinit\\] sotfs scan_now"
   "FPERSIST·never-activate:\\[sotinit\\] skip activate .* · F_persistence"
   "FPERSIST·sotcron-never:\\[sotcron\\] AUDIT kind=0xc2"
+  # sentinel PR 6 · graded multi-signal agent_deception narrative.  Three
+  # operator-driven gates with the SAME documented FAIL pattern as the
+  # FPERSIST·* / PROCD·phantom·* groups above · they only fire when the
+  # operator runs `inject-script /honey-scripts/agent_deception.py` at the
+  # sotShell prompt.  The unattended 60 s smoke boot does NOT drive the
+  # demo, so all three FAIL in non-operator runs · that is the documented
+  # operator-driven convention, not a regression.  The patterns are listed
+  # here so a full demo-loop run (e.g. via expect) gets credit for the
+  # graded score evidence chain.  The three beats walk the unified score
+  # through both promotion thresholds:
+  #   SENTINEL·recon-credread · the cred-access classifier flagging the
+  #                             Stage-2 recon read of /honey-aws-creds
+  #                             (CRED_ACCESS=+15 · score 15 · under T1=20 ·
+  #                             [lucas] cred-access · pid=N path=/honey-aws-creds).
+  #   SENTINEL·graded-tier1   · the Stage-3 encrypt writes carrying the
+  #                             score 15 → >=20 · the sentinel reply-driven
+  #                             Tier 0 → 1 promotion ([sentinel] pid=N
+  #                             reply-driven promote Tier 0 → 1).
+  #   SENTINEL·graded-tier2   · the Stage-4 second cred read + unlink burst +
+  #                             C2 exfil crossing T2=40 · the functor rebind
+  #                             to F_2 ([functor] pid=N transition F_1 → F_2
+  #                             (η^1→2)).
+  "SENTINEL·recon-credread:\\[lucas\\] cred-access · pid=[0-9]+ path=/honey-aws-creds"
+  "SENTINEL·graded-tier1:\\[sentinel\\] pid=[0-9]+ reply-driven promote Tier 0 → 1"
+  "SENTINEL·graded-tier2:\\[functor\\] pid=[0-9]+ .* → F_2"
 )
 
 fail=0

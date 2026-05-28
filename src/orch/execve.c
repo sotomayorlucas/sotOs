@@ -14,7 +14,9 @@
 
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
+#include <orch/proto.h>        /* Spec B · SENTINEL_EV_EXEC */
 #include <lucas/syscalls.h>
+#include <lucas/sentinel.h>    /* Spec B · sentinel_forward_sync / apply_reply_tier */
 #include <lucas/shellhook.h>   /* PR 10 · execve argv shell-hook rewrite */
 #include <sotos/random.h>
 #include <string.h>
@@ -466,6 +468,14 @@ int64_t lucas_sys_execve(lucas_state_t *st,
             printf("[execve] shellhook apply failed · proceeding with "
                    "original argv\n");
         }
+    }
+
+    /* Spec B · exec signal (weight 8).  Forward to the sentinel and
+     * apply the reply tier (reply-driven · no callback).  Fires before
+     * the image swap so the attempt is scored even if exec later fails. */
+    {
+        int target = sentinel_forward_sync(st, SENTINEL_EV_EXEC, 0);
+        if (target > 0) sentinel_apply_reply_tier(st, target);
     }
 
     /* For L3b we pass an empty envp — busybox doesn't need it for ls/grep. */

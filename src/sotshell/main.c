@@ -1586,6 +1586,49 @@ static int cmd_syscall_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_sentinel_test · SENTINEL PR 7 · spawn sentinel_test.bin ·      */
+/*                     raw-syscall C-static fixture that deterministi- */
+/*                     cally drives a sotbox's weighted suspicion      */
+/*                     score across BOTH tier thresholds: cred recon   */
+/*                     (+15, under T1) → 5 real-file writes (score 20, */
+/*                     crosses T1) → 6-unlink burst (escalating        */
+/*                     2+4+6+8+10+12, crosses T2).  Prints             */
+/*                     [sentinel-test] ALL PASS on success · smoke     */
+/*                     gates SENTINEL·test·all-pass / tier1 / tier2.   */
+/*                     Spawns at Tier-0 (initial_tier=0): the engine    */
+/*                     must promote it 0→1→2 from the syscall events.  */
+/* ------------------------------------------------------------------ */
+static int cmd_sentinel_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t st_msg;
+    memset(&st_msg, 0, sizeof(st_msg));
+    const char *st_argv[] = { "sentinel_test" };
+    strlcpy(st_msg.binname, "sentinel_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    st_msg.argc         = 1;
+    st_msg.profile      = 0;
+    st_msg.initial_tier = 0;  /* engine must promote 0→1→2 from events */
+    st_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(st_argv[0]) + 1;
+    memcpy(st_msg.argv_pool + off, st_argv[0], l);
+    size_t nw = sizeof(st_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&st_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[sentinel-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[sentinel-test] spawn OK · driving score cred+writes+unlink-burst (T1→T2)\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_procd_exec_test · PR 7 · spawn busybox-static.bin with argv    */
 /*                       {"sh", "-c", "ls /"}.  busybox sh parses    */
 /*                       the -c form with a single command and tail- */
@@ -2550,6 +2593,13 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "syscall-test") == 0) {
         return cmd_syscall_test(orch_ep);
     }
+    /* SENTINEL PR 7 · spawn the sentinel-test fixture · raw-syscall
+     * C-static fixture that drives a sotbox's weighted suspicion score
+     * across T1/T2 (cred recon + writes + unlink burst).  Operator
+     * sees [sentinel-test] ALL PASS; the engine logs the tier flips. */
+    if (strcmp(cmd, "sentinel-test") == 0) {
+        return cmd_sentinel_test(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -2712,6 +2762,7 @@ int main(int argc, char *argv[]) {
         "shellhook-test",                       /* init-cron PR 10 · lucas execve argv-rewrite smoke (BASHRC-MARKER) */
         "stage7-demo",                          /* γ · Stage 7 · F_persistence end-to-end via C-static fixture */
         "syscall-test",                         /* POSIX-surface PR 6 · unlink/iov/madvise + console/FS boundary (ALL PASS) */
+        "sentinel-test",                        /* SENTINEL PR 7 · cred+writes+unlink-burst drives score across T1/T2 (ALL PASS) */
         /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
          * the 5-phase teardown + respawn + replay-apply in orch's vspace.
          * Placed AFTER mkdir + sentinel-log so the WAL has real records

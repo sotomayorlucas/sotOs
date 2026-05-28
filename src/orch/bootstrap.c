@@ -324,35 +324,6 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     printf("[orch] shared fault EP cap=%lu\n",
            (unsigned long)fault_ep_obj.cptr);
 
-    /* A3 · in-orch synthetic sentinel demonstration.
-     * We fire sentinel Rule 1 (write_count > 100 → promote Tier 0 → 1
-     * via the in-orch fallback) against a stack-allocated probe sotBox
-     * so the [sentinel] line appears at bootstrap time without requiring
-     * an extra SPAWN.  A3-Phase-B (separate process) replaced the live
-     * round-trip with real sotbox writes crossing the external sentinel
-     * threshold (> 50 · S-THRESH). */
-    {
-        lucas_state_t probe;
-        __builtin_memset(&probe, 0, sizeof(probe));
-        probe.fake_pid = 0;   /* pid=0 marks this as a synthetic probe */
-        probe.tier     = 0;
-        /* procd_slot stays 0 · the probe is a synthetic in-orch construct
-         * not a real proc · lucas_set_tier's procd dual-write short-
-         * circuits on procd_slot==0, preserving the probe's silent local
-         * mutation semantics. */
-        probe.procd_slot = 0;
-        /* Drive 101 synthetic writes (threshold = 100, so write #101 fires).
-         * C2-B raised SENTINEL_WRITE_THRESHOLD from 5 → 100 so sentinel-ext
-         * drives promotion under normal workloads; the probe must cross 100. */
-        for (int _w = 0; _w < 101; _w++) {
-            sentinel_on_write(&probe, 1, 16);
-        }
-        /* probe.tier is now 1 and probe.sentinel_triggers == 1. */
-        printf("[sentinel] bootstrap probe done · probe.tier=%d triggers=%u\n",
-               probe.tier, probe.sentinel_triggers);
-    }
-
-
     /* sotFS-β-Phase-B · if root delegated a pre-existing STO endpoint (future
      * path where root spawns sotOs-sto before orch), capture it now.
      * In the current deployment, root does NOT spawn sotOs-sto; orch spawns

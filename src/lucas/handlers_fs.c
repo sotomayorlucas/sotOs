@@ -24,6 +24,7 @@
 #include <lucas/fs_trace.h>
 #include <lucas/unveil.h>
 #include <orch/pipe.h>
+#include <orch/proto.h>
 #include <sotos/random.h>
 #include <sotos/path_matcher.h>
 #include <sotos/audit_ipc.h>
@@ -318,6 +319,17 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     char path[LUCAS_PATH_MAX];
     int slen = lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path));
     if (slen < 0) return -(int64_t)LX_EFAULT;
+
+    /* Spec B · cred-access signal.  Any open of a credential path (read
+     * OR write intent) is a recon signal at ANY tier — a write-open of
+     * /etc/shadow is at least as suspicious as a read.  Fires pre-unveil:
+     * the attempt itself is the signal, even if a later gate denies it.
+     * Forward to the sentinel and apply the reply tier (reply-driven). */
+    if (sotos_path_is_cred_sensitive(path)) {
+        printf("[lucas] cred-access · pid=%d path=%s\n", st->fake_pid, path);
+        int target = sentinel_forward_sync(st, SENTINEL_EV_CRED_ACCESS, 0);
+        if (target > 0) sentinel_apply_reply_tier(st, target);
+    }
 
     /* UNVEIL-CORE · gate by path before resolving the mount.  Map
      * O_RDONLY → R, O_WRONLY → W, O_RDWR → R|W. */
@@ -860,7 +872,17 @@ int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
         return -(int64_t)LX_EFAULT;
     printf("[vfs] unlink %s\n", path);
     int rc = lucas_sotfs_unlink(path);
-    return (rc == 0) ? 0 : (int64_t)rc;
+    if (rc != 0) return (int64_t)rc;
+    /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
+     * the deleted path is credential/honey (weighs higher · mass-delete
+     * of decoys is a strong ransomware tell).  Burst escalation is
+     * computed sentinel-side. */
+    {
+        uint64_t flag = sotos_path_is_cred_sensitive(path) ? 1u : 0u;
+        int target = sentinel_forward_sync(st, SENTINEL_EV_UNLINK, flag);
+        if (target > 0) sentinel_apply_reply_tier(st, target);
+    }
+    return 0;
 }
 
 extern int lucas_sotfs_rmdir(const char *path);
@@ -893,7 +915,17 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
     }
     printf("[vfs] unlinkat %s\n", path);
     int rc = lucas_sotfs_unlink(path);
-    return (rc == 0) ? 0 : (int64_t)rc;
+    if (rc != 0) return (int64_t)rc;
+    /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
+     * the deleted path is credential/honey (weighs higher · mass-delete
+     * of decoys is a strong ransomware tell).  Burst escalation is
+     * computed sentinel-side. */
+    {
+        uint64_t flag = sotos_path_is_cred_sensitive(path) ? 1u : 0u;
+        int target = sentinel_forward_sync(st, SENTINEL_EV_UNLINK, flag);
+        if (target > 0) sentinel_apply_reply_tier(st, target);
+    }
+    return 0;
 }
 
 /* === L10: pread64 · positional read ======================================= */

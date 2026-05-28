@@ -120,7 +120,7 @@ Reply-driven application removes the second IPC on the synchronous path:
 
 A new classifier `lucas_is_cred_path(const char *path)` in `src/lucas/path_matcher.c`. Matches (exact + suffix/prefix globs):
 
-- `/etc/shadow`, `/etc/gshadow`, `/etc/passwd`, `/etc/sudoers`
+- `/etc/shadow`, `/etc/gshadow`, `/etc/sudoers` (the real secrets — **`/etc/passwd` is deliberately excluded**: it is world-readable and read by routine libc/NSS calls, so weighting it as cred-access falsely promotes benign processes — confirmed at boot during the PR 6 arc and removed)
 - `/honey-*` (already aliased to the sotfs honey mount in `src/lucas/vfs.c:56`), `/honey-aws-creds`
 - `/root/.ssh/*`, `~/.ssh/*` (and resolved `$HOME/.ssh/*`)
 - `~/.aws/credentials`

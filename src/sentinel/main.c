@@ -1,9 +1,13 @@
 /*
  * sotOs · sotOs-sentinel · external sentinel process.
  *
- * Receives ORCH_OP_SENTINEL_EVENT IPCs from orch, evaluates rules
- * (currently: write_count > SENTINEL_EXT_WRITE_THRESHOLD → promote Tier 1),
- * sends ORCH_OP_PROMOTE_TIER back to orch via the delegated callback EP.
+ * Receives ORCH_OP_SENTINEL_EVENT IPCs from orch, evaluates rules.
+ * Spec B · sync-origin kinds (WRITE/UNLINK/CRED/EXEC) fold into a unified
+ * weighted suspicion score (T1=20 → Tier 1, T2=40 → Tier 2) and reply the
+ * authoritative target tier in MR(0) for lucas to apply locally — no
+ * orch_ep callback (avoids the orch-blocked deadlock).  Async kinds
+ * (NET_PRECOMMIT/CURVATURE/DNS_HIT/TCP_OPEN/MSYSCALL) still drive promotion
+ * via ORCH_OP_PROMOTE_TIER over the delegated callback EP.
  *
  * argv[0] = "sotOs-sentinel"
  * argv[1] = event EP cap slot (sentinel seL4_Recvs on this)
@@ -51,14 +55,80 @@ static void sentinel_wal_log_ev(const sotfs_wal_payload_sentinel_ev_t *p) {
                     seL4_MessageInfo_new(SOTFS_OP_WAL_LOG, 0, 0, 5));
 }
 
-/* S-THRESH · per-pid write threshold for the Tier-0 → Tier-1 auto-promote
- * rule.  Raised 5 → 50 so that the agent_deception demo (inject-script
- * /agent_deception.py) does NOT fire promotion during Python stdlib boot
- * (~20 prints) + Stage 1 (2 prints) + Stage 2 (3 prints).  Promotion now
- * fires inside Stage 3 (7 ransomware writes to /tmp/doc_N.enc) once the
- * cumulative count crosses 50.  In-orch sentinel.c (deadlock guard) keeps
- * forwarding events up to threshold+1 so this rule can actually trip. */
-#define SENTINEL_EXT_WRITE_THRESHOLD 20u  /* lowered from 50 · Python stdlib boot + Stages 1-2 emit ~25 writes before Stage 3 starts; threshold at 20 fires Tier-1 promote DURING the ransomware-write stage so the operator sees ghost-rollback events in sequence with the malware's "[*] Encrypted" prints. */
+/* Spec B · unified weighted suspicion score thresholds.  score[pid]
+ * accumulates weight(kind) (+ unlink burst bonus); crossing T1 → Tier 1,
+ * T2 → Tier 2.  T1=20 keeps ~20 plain writes (weight 1) crossing Tier 1,
+ * matching the pre-Spec-B write_count>20 boundary.  Any single >=40
+ * contribution crosses T2 in one occurrence (instant escalation for
+ * unambiguous threats). */
+#define SENTINEL_T1_THRESHOLD 20u
+#define SENTINEL_T2_THRESHOLD 40u
+
+/* Per-kind base weights.  Contributions are EVENT COUNTS (1 per event),
+ * never byte counts.  unlink burst escalation is computed in
+ * sentinel_handle_sync from the per-pid run counter, not here. */
+static uint32_t sentinel_weight(int kind) {
+    switch (kind) {
+        case SENTINEL_EV_WRITE:        return 1;
+        case SENTINEL_EV_UNLINK:       return 2;   /* base · escalates by burst */
+        case SENTINEL_EV_EXEC:         return 8;
+        case SENTINEL_EV_CRED_ACCESS:  return 15;
+        case SENTINEL_EV_NET_PRECOMMIT:
+        case SENTINEL_EV_CURVATURE:
+        case SENTINEL_EV_DNS_HIT:
+        case SENTINEL_EV_TCP_OPEN:
+        case SENTINEL_EV_MSYSCALL:     return SENTINEL_T2_THRESHOLD; /* instant T2 */
+        default:                       return 0;
+    }
+}
+
+/* Spec B · unified weighted suspicion score · authoritative per-pid state.
+ * Hoisted to file scope (was locals in main) so sentinel_handle_sync /
+ * sentinel_score_fold can be clean file-scope functions reachable from the
+ * dispatch loop.  All indexed by fake_pid (1-based, max 15).  procd_ep is
+ * likewise hoisted (populated once at startup from argv[3]) so the sync
+ * handler can dual-write OP_SET_TIER without threading the cap through. */
+static uint32_t sentinel_score[16];
+static uint8_t  sentinel_applied_tier[16];
+/* Fresh-tenant watermark · NOT a promotion driver (the write threshold is
+ * gone).  Holds lucas's last per-state monotonic write count; a drop below
+ * it means a new sotbox took this pid slot, triggering a score reset. */
+static uint32_t sentinel_write_counts[16];
+static uint32_t sentinel_procd_slots[16];
+static bool     sentinel_promoted[16];
+static uint32_t sentinel_unlink_run[16];          /* consecutive-unlink burst counter */
+static uint32_t sentinel_events_since_unlink[16]; /* events since last unlink · burst window */
+static seL4_CPtr sentinel_procd_ep = 0;
+
+/* Fold one event into pid's score and return the authoritative target
+ * tier (0/1/2).  burst_bonus is the unlink-specific extra weight (0 for
+ * non-unlink kinds · computed by the caller in PR 4). */
+static int sentinel_score_fold(uint32_t *score, uint8_t *applied_tier,
+                               int pid, int kind, uint32_t burst_bonus) {
+    if (pid < 1 || pid >= 16) return 0;
+    score[pid] += sentinel_weight(kind) + burst_bonus;
+    int target = (score[pid] >= SENTINEL_T2_THRESHOLD) ? 2
+               : (score[pid] >= SENTINEL_T1_THRESHOLD) ? 1 : 0;
+    if (target > applied_tier[pid]) {
+        applied_tier[pid] = (uint8_t)target;
+        printf("[sentinel-ext] pid=%d score=%u → Tier %d (T1=%u T2=%u)\n",
+               pid, score[pid], target, SENTINEL_T1_THRESHOLD, SENTINEL_T2_THRESHOLD);
+        return target;
+    }
+    return 0;
+}
+
+/* Spec B · fold one async-origin Tier-2 event into the unified score and
+ * age the unlink-burst window.  The score_fold return is intentionally
+ * ignored: async branches already applied the tier via their orch_ep
+ * callback, and the monotonic applied_tier check makes this idempotent
+ * (no double-promote, no downgrade).  Keeps the unified score the single
+ * source of truth for suspicion even for network/curvature-driven escalation. */
+static inline void sentinel_fold_async(int pid, int kind) {
+    if (pid < 1 || pid >= 16) return;
+    (void)sentinel_score_fold(sentinel_score, sentinel_applied_tier, pid, kind, 0);
+    sentinel_events_since_unlink[pid]++;
+}
 
 /* PR 10 · sentinel dual-write helper · sends OP_SET_TIER to procd's badged
  * EP after the legacy ORCH_OP_PROMOTE_TIER round-trip has already flipped
@@ -84,10 +154,66 @@ static void sentinel_procd_set_tier(seL4_CPtr procd_ep,
            procd_slot, target_tier, result);
 }
 
+/* Handle a sync-origin event (rides a lucas Call · reply carries tier).
+ * Returns the authoritative target tier (0 = no change). */
+static int sentinel_handle_sync(int pid, int kind, seL4_Word mr2,
+                                uint32_t lucas_count, uint32_t pd_slot) {
+    if (pid < 1 || pid >= 16) return 0;
+    if (pd_slot != 0) sentinel_procd_slots[pid] = pd_slot;
+    /* fresh-tenant reset · lucas's per-state monotonic counter dropping
+     * below the stored value means a new sotbox took this slot. */
+    if (lucas_count != 0 && lucas_count < sentinel_write_counts[pid]) {
+        sentinel_score[pid] = 0; sentinel_applied_tier[pid] = 0;
+        sentinel_unlink_run[pid] = 0; sentinel_events_since_unlink[pid] = 0;
+        sentinel_promoted[pid] = false;
+    }
+    sentinel_write_counts[pid] = (lucas_count != 0) ? lucas_count
+                                                    : sentinel_write_counts[pid] + 1;
+
+    uint32_t burst_bonus = 0;
+    /* UNLINK burst escalation · a run of consecutive unlinks (each within
+     * K scored events of the previous) ramps super-linearly; spaced
+     * cleanup deletes are aged out by non-unlink scored events and stay
+     * flat at BASE.  CRED/EXEC/WRITE fold plainly but age the window. */
+    switch (kind) {
+        case SENTINEL_EV_UNLINK: {
+            const uint32_t K = 8, BASE = 2, CAP = BASE * 6;
+            uint32_t cred = (uint32_t)mr2 & 1u;
+            if (sentinel_events_since_unlink[pid] > K) sentinel_unlink_run[pid] = 0;
+            sentinel_unlink_run[pid]++;
+            sentinel_events_since_unlink[pid] = 0;
+            uint32_t step = BASE * sentinel_unlink_run[pid];
+            if (step > CAP) step = CAP;
+            burst_bonus = step - BASE;          /* score_fold adds BASE; top up to step */
+            if (cred) burst_bonus += BASE;      /* cred/honey delete weighs higher */
+            break;
+        }
+        case SENTINEL_EV_WRITE:
+        case SENTINEL_EV_CRED_ACCESS:
+        case SENTINEL_EV_EXEC:
+            /* Non-unlink scored event ages the unlink-burst window so
+             * spaced cleanup deletes decay instead of escalating. */
+            sentinel_events_since_unlink[pid]++;
+            break;
+        default:
+            return 0; /* not a sync kind */
+    }
+    int target = sentinel_score_fold(sentinel_score, sentinel_applied_tier,
+                                     pid, kind, burst_bonus);
+    if (target > 0)
+        sentinel_procd_set_tier(sentinel_procd_ep, sentinel_procd_slots[pid],
+                                (uint32_t)target);
+    return target;
+}
+
 int main(int argc, char *argv[]) {
     seL4_CPtr recv_ep    = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
     seL4_CPtr orch_ep    = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
     seL4_CPtr procd_ep   = (argc > 3) ? (seL4_CPtr)atol(argv[3]) : 0;
+    /* Spec B · mirror procd_ep to file scope so sentinel_handle_sync can
+     * dual-write OP_SET_TIER without threading the cap through the dispatch
+     * loop.  The local procd_ep stays in use by the async branches below. */
+    sentinel_procd_ep = procd_ep;
     /* α · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
      * 0 = WAL IPC disabled · g_wal_attached stays 0 and the mirror call
      * inside the dispatch loop becomes a no-op. */
@@ -121,26 +247,6 @@ int main(int argc, char *argv[]) {
     printf("[sentinel-ext] spawned · receiving on EP slot=%lu · orch callback EP=%lu · procd EP=%lu · wal EP=%lu\n",
            (unsigned long)recv_ep, (unsigned long)orch_ep,
            (unsigned long)procd_ep, (unsigned long)wal_ep);
-
-    /* Per-sotbox write counters · indexed by fake_pid (1-based, max 15). */
-    uint32_t write_counts[16];
-    memset(write_counts, 0, sizeof(write_counts));
-    /* PR 10 · cache the procd_slot per fake_pid as it arrives in each
-     * SENTINEL_EVENT (lucas senders ship st->procd_slot in MR(4)).  Used
-     * as the caller_slot argument when sentinel dual-writes OP_SET_TIER
-     * to procd.  Indexed by fake_pid so a single sotbox's tier flip
-     * resolves to the right procd slot even across non-write event
-     * sources (DNS_HIT, TCP_OPEN, MSYSCALL, CURVATURE). */
-    uint32_t procd_slots[16];
-    memset(procd_slots, 0, sizeof(procd_slots));
-    /* A3-Z · promotion-once flag · prevent repeated seL4_Call(orch_ep) deadlock.
-     * Once a pid crosses the threshold and we call orch, mark it promoted.
-     * Subsequent writes for the same pid (from later demo re-uses of pid=1) are
-     * still counted but do NOT trigger another seL4_Call.  This avoids the
-     * sentinel blocking on seL4_Call(orch_ep) while orch is inside a fault loop
-     * for a different sotbox, which would deadlock the NET_PRECOMMIT path. */
-    bool promoted[16];
-    memset(promoted, 0, sizeof(promoted));
 
     while (1) {
         seL4_Word badge = 0;
@@ -216,9 +322,9 @@ int main(int argc, char *argv[]) {
             if (pid >= 1 && pid < 16 &&
                 first_octet != 10 &&
                 pid_bytes_out[pid] > 16384 &&
-                !promoted[pid] &&
+                !sentinel_promoted[pid] &&
                 orch_ep != 0) {
-                promoted[pid] = true;
+                sentinel_promoted[pid] = true;
                 decision = 2;  /* PHANTOM */
                 reason   = "sustained-exfil-phantom";
 
@@ -231,16 +337,18 @@ int main(int argc, char *argv[]) {
                 seL4_Call(orch_ep,
                           seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
                 /* PR 10 dual-write · authoritative tier history in procd.
-                 * Uses procd_slots[pid] cached from earlier WRITE events
+                 * Uses sentinel_procd_slots[pid] cached from earlier WRITE events
                  * (the WRITE event ships st->procd_slot in MR(4)).  0
                  * means "never observed a WRITE from this pid" — sentinel
                  * skips the procd write and relies on the legacy flag
                  * flip only.  No-op in NET_PRECOMMIT-only paths until the
                  * sender side learns to carry procd_slot in this event
                  * (deferred · not load-bearing for the demo). */
-                sentinel_procd_set_tier(procd_ep, procd_slots[pid], 2);
+                sentinel_procd_set_tier(procd_ep, sentinel_procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%u escalated via NET_PRECOMMIT (cumulative %u B)\n",
                        (unsigned int)pid, (unsigned int)pid_bytes_out[pid]);
+
+                sentinel_fold_async(pid, kind);  /* unified score + burst window */
 
                 /* Re-set MR(0) for the sotnet reply (the seL4_Call above
                  * may have left MRs in an unknown state). */
@@ -278,16 +386,17 @@ int main(int argc, char *argv[]) {
              * audit-only · the gate `pid >= 1` keeps the rule dormant
              * until a sotbox is actually attributed. */
             if (pid >= 1 && pid < 16 && rule_kind >= 1 && rule_kind <= 2 &&
-                !promoted[pid] && orch_ep != 0) {
-                promoted[pid] = true;
+                !sentinel_promoted[pid] && orch_ep != 0) {
+                sentinel_promoted[pid] = true;
                 seL4_SetMR(0, (seL4_Word)pid);
                 seL4_SetMR(1, (seL4_Word)2);  /* Tier-2 · Mirror Phantom */
                 seL4_Call(orch_ep,
                           seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
                 /* PR 10 dual-write · see NET_PRECOMMIT comment above. */
-                sentinel_procd_set_tier(procd_ep, procd_slots[pid], 2);
+                sentinel_procd_set_tier(procd_ep, sentinel_procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%d escalated via CURVATURE (rule=%s)\n",
                        pid, rule_name);
+                sentinel_fold_async(pid, kind);  /* unified score + burst window */
             }
             /* Default reply · ricci hook doesn't await a decision. */
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
@@ -327,16 +436,17 @@ int main(int argc, char *argv[]) {
              * Phantom).  Today all callers pass pid=0 (operator / bootstrap),
              * so the gate `pid >= 1` keeps the rule dormant.  Existing
              * sentinel state uses a hardcoded 16 for the pid space. */
-            if (pid >= 1 && pid < 16 && !promoted[pid] && orch_ep != 0) {
-                promoted[pid] = true;
+            if (pid >= 1 && pid < 16 && !sentinel_promoted[pid] && orch_ep != 0) {
+                sentinel_promoted[pid] = true;
                 seL4_SetMR(0, (seL4_Word)pid);
                 seL4_SetMR(1, (seL4_Word)2);   /* Tier-2 · Mirror Phantom */
                 seL4_Call(orch_ep,
                           seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
                 /* PR 10 dual-write · see NET_PRECOMMIT comment above. */
-                sentinel_procd_set_tier(procd_ep, procd_slots[pid], 2);
+                sentinel_procd_set_tier(procd_ep, sentinel_procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%d escalated via DNS_HIT (honey domain)\n",
                        pid);
+                sentinel_fold_async(pid, kind);  /* unified score + burst window */
             }
             /* Default reply · DNS hook doesn't await a decision (audit-only). */
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
@@ -352,18 +462,35 @@ int main(int argc, char *argv[]) {
             uint32_t sysno = (uint32_t)seL4_GetMR(3);
             printf("[sentinel-ext] MSYSCALL · pid=%d rip=0x%x sysno=%u\n",
                    pid, rip, sysno);
-            if (pid >= 1 && pid < 16 && !promoted[pid] && orch_ep != 0) {
-                promoted[pid] = true;
+            if (pid >= 1 && pid < 16 && !sentinel_promoted[pid] && orch_ep != 0) {
+                sentinel_promoted[pid] = true;
                 seL4_SetMR(0, (seL4_Word)pid);
                 seL4_SetMR(1, (seL4_Word)2);  /* Tier-2 */
                 seL4_Call(orch_ep, seL4_MessageInfo_new(
                           ORCH_OP_PROMOTE_TIER, 0, 0, 2));
                 /* PR 10 dual-write · see NET_PRECOMMIT comment above. */
-                sentinel_procd_set_tier(procd_ep, procd_slots[pid], 2);
+                sentinel_procd_set_tier(procd_ep, sentinel_procd_slots[pid], 2);
                 printf("[tier2-auto] pid=%u escalated via MSYSCALL (shellcode rip=0x%x)\n",
                        (unsigned int)pid, rip);
+                sentinel_fold_async(pid, kind);  /* unified score + burst window */
             }
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            continue;
+        }
+
+        /* Spec B · sync-origin kinds ride a lucas Call and the reply
+         * carries the authoritative target tier in MR(0); lucas applies
+         * it locally (no orch_ep callback · that avoids the orch-blocked
+         * deadlock).  WRITE/CRED/UNLINK are emitted today; EXEC lands in
+         * PR 5. */
+        if (kind == SENTINEL_EV_WRITE || kind == SENTINEL_EV_UNLINK ||
+            kind == SENTINEL_EV_CRED_ACCESS || kind == SENTINEL_EV_EXEC) {
+            uint32_t lucas_count = (uint32_t)seL4_GetMR(3);
+            uint32_t pd_slot     = (uint32_t)seL4_GetMR(4);
+            int sync_target = sentinel_handle_sync(pid, kind, seL4_GetMR(2),
+                                                   lucas_count, pd_slot);
+            seL4_SetMR(0, (seL4_Word)sync_target);
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
             continue;
         }
 
@@ -376,64 +503,6 @@ int main(int argc, char *argv[]) {
         } else if (kind == SENTINEL_EV_PLEDGE_VIOLATION) {
             printf("[sentinel-ext] pid=%d pledge violation · sysno=%lu (tier already promoted by dispatcher)\n",
                    pid, (unsigned long)seL4_GetMR(2));
-        } else if (kind == SENTINEL_EV_WRITE) {
-            if (pid >= 1 && pid < 16) {
-                /* Per-sotbox monotonic count from lucas (MR(3)) is the
-                 * authoritative counter · it resets to 0 on each new
-                 * sotbox spawn, so the threshold rule never carries stale
-                 * counts across respawns of the same fake_pid slot.
-                 * Fall back to local counter if MR(3) == 0 (old lucas
-                 * builds that don't send it · forward compatibility). */
-                uint32_t lucas_count = (uint32_t)seL4_GetMR(3);
-                /* PR 10 · cache the procd_slot from MR(4) so we can dual-
-                 * write OP_SET_TIER when the threshold rule fires.  0
-                 * means "not bound yet" (forward-compat with senders that
-                 * don't ship MR(4) · sentinel skips the procd write in
-                 * that case). */
-                uint32_t pd_slot = (uint32_t)seL4_GetMR(4);
-                if (pd_slot != 0) {
-                    procd_slots[pid] = pd_slot;
-                }
-                if (lucas_count == 0) {
-                    write_counts[pid]++;
-                    lucas_count = write_counts[pid];
-                } else {
-                    /* Fresh sotbox detection: when lucas's per-state
-                     * counter drops below our stored count, a new sotbox
-                     * has taken the slot · clear residual state (both the
-                     * counter and the promoted-once flag) so this fresh
-                     * tenant gets a clean slate. */
-                    if (lucas_count < write_counts[pid]) {
-                        promoted[pid] = false;
-                    }
-                    write_counts[pid] = lucas_count;
-                }
-                if (lucas_count > SENTINEL_EXT_WRITE_THRESHOLD &&
-                    orch_ep != 0 && !promoted[pid]) {
-                    promoted[pid] = true;  /* fire promotion exactly once per pid */
-                    printf("[sentinel-ext] promoting pid=%d to Tier 1 (write_count=%u > %u)\n",
-                           pid, lucas_count,
-                           (unsigned)SENTINEL_EXT_WRITE_THRESHOLD);
-                    /* LEGACY path · drives the demo · orch flips
-                     * is_ghost/is_shadow flags on lucas_state_t.  Still
-                     * load-bearing for PR 10 because lucas reads those
-                     * flags directly (cross-vspace SHM mapping lands in
-                     * a future PR). */
-                    seL4_SetMR(0, (seL4_Word)pid);
-                    seL4_SetMR(1, (seL4_Word)1);  /* tier 1 */
-                    seL4_Call(orch_ep,
-                              seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
-                    /* PR 10 dual-write · NEW path · procd becomes the
-                     * authoritative tier history holder.  Publishes
-                     * EV_TIER_CHANGED + EV_FUNCTOR_REBOUND under proc_t
-                     * seqlock for future SHM readers. */
-                    sentinel_procd_set_tier(procd_ep, procd_slots[pid], 1);
-                    /* Reset both counters so a subsequent respawn at the
-                     * same slot starts clean.  promoted[pid] stays set
-                     * (single-fire) until pid_reset (TODO). */
-                    write_counts[pid] = 0;
-                }
-            }
         } else if (kind == SENTINEL_EV_TCP_OPEN) {
             /* sotNet-δ-2 · TCP open audit + auto-promote on non-local connect.
              *   MR(0) = origin_pid (sotbox fake_pid, 0 = system/passive)
@@ -454,10 +523,10 @@ int main(int argc, char *argv[]) {
             /* TCP-OPEN-AUTOPROMOTE · attributed connect to a non-local IP
              * escalates the sotbox to Tier-2.  Local 10.x.x.x is the QEMU
              * subnet · always safe.  Single-fire per pid via promoted[]. */
-            if (pid >= 1 && pid < 16 && !promoted[pid] && orch_ep != 0) {
+            if (pid >= 1 && pid < 16 && !sentinel_promoted[pid] && orch_ep != 0) {
                 uint8_t first_octet = (uint8_t)(rip_be & 0xFFu);
                 if (first_octet != 10) {
-                    promoted[pid] = true;
+                    sentinel_promoted[pid] = true;
                     printf("[tier2-auto] pid=%d escalated via TCP_OPEN to non-local IP\n",
                            pid);
                     seL4_SetMR(0, (seL4_Word)pid);
@@ -465,7 +534,10 @@ int main(int argc, char *argv[]) {
                     seL4_Call(orch_ep,
                               seL4_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2));
                     /* PR 10 dual-write · see NET_PRECOMMIT comment above. */
-                    sentinel_procd_set_tier(procd_ep, procd_slots[pid], 2);
+                    sentinel_procd_set_tier(procd_ep, sentinel_procd_slots[pid], 2);
+                    /* post-reply position · MR state irrelevant (fold touches
+                     * in-memory score only, no MRs) */
+                    sentinel_fold_async(pid, kind);  /* unified score + burst window */
                 }
             }
         }

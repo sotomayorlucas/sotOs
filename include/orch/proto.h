@@ -64,6 +64,14 @@
                                          *  MR(2) = rip    (syscall site address)
                                          *  MR(3) = sysno  (attempted syscall number) */
 
+/* Spec B · weighted-suspicion signals (sync-origin · ride a lucas Call).
+ * For these kinds the sentinel reply carries the authoritative target
+ * tier in MR(0) (0/1/2); the caller (lucas) applies it via lucas_set_tier.
+ * Values 16+ stay below sotguard/event.h's reserved 0x70 band. */
+#define SENTINEL_EV_CRED_ACCESS     16  /* MR(2) = cred path category (0 = generic) */
+#define SENTINEL_EV_UNLINK          17  /* MR(2) = bit0: unlinked path was cred/honey */
+#define SENTINEL_EV_EXEC            18  /* MR(2) = 0 (reserved) */
+
 /* procd PR 15 · audit-trail bridge.  procd publishes events through its
  * SHM ring; orch drains them and re-emits the load-bearing ones into the
  * unified sentinel-log so the operator sees a single timeline.  We do NOT

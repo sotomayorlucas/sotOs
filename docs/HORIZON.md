@@ -28,7 +28,7 @@
 | Stage 7 γ · F_persistence + demo | Done · v0.28.0-f-persistence |
 | sotnano · full-screen sotShell editor | Done · v0.29.0-sotnano |
 | LUCAS POSIX surface (Spec A) | Done · v0.30.0-posix-surface |
-| Sentinel heuristic (Spec B) | ~5 | 1–2 | Core / Deception |
+| Sentinel heuristic (Spec B) | Done · v0.31.0-sentinel-heuristic |
 | procd reaper (Spec C) | ~3 | 1 | Core |
 | Performance benchmarks | ~3 | 1 | Validation |
 
@@ -592,6 +592,61 @@ Out of scope for the POSIX-surface arc, queued for a follow-up surface PR:
 - dirfd-relative `unlinkat` (today AT_FDCWD only · real dir-fd handles
   return EBADF · needs VFS dir-handle → node resolution)
 
+### Sentinel heuristic (Spec B) · Done · v0.31.0-sentinel-heuristic
+
+The 8-PR `sentinel-heuristic` plan replaced the flat `write_count`
+promotion threshold (duplicated in `src/lucas/sentinel.c` + the external
+`src/sentinel/main.c`) with a **unified weighted suspicion score** owned
+authoritatively by the external sentinel.  Each event folds
+`weight(kind)` into a per-pid score (`T1=20` → Tier 1, `T2=40` → Tier 2):
+write=1, unlink=2 (burst-escalating), exec=8, cred-access=15, and the
+async kinds (net-exfil / curvature / dns / tcp / msyscall) sized at 40
+(instant Tier-2).  **Reply-driven promotion**: the sync-origin kinds
+(write/unlink/cred/exec) ride a lucas Call and the sentinel returns the
+authoritative tier in `MR(0)`; lucas applies it locally via
+`lucas_set_tier` — so `SENTINEL_EXT_FORWARD_LIMIT` and the in-orch
+`write_count` rule were retired (no sentinel→orch callback on the sync
+path = no deadlock).  Async-origin rules keep their `seL4_Call(orch_ep)`
+callback and additionally fold into the score (idempotent via the
+monotonic `applied_tier`) through the `sentinel_fold_async` helper.
+
+New signals: **cred-access** (a tier-independent path classifier
+`sotos_path_is_cred_sensitive` at `open`/`openat` — `/etc/shadow`,
+`/etc/gshadow`, `/etc/sudoers`, `/honey-*`, ssh keys, `*.pem`/`*.key` ·
+`/etc/passwd` deliberately excluded after a boot-time false-positive
+promotion of a benign process), and **unlink burst escalation** (the
+i-th consecutive unlink in an event-count window of K=8 adds `2*i`,
+capped at 12 · mass-delete ramps toward T2, spaced cleanup stays flat).
+The operator demo (`agent_deception.py`) was re-authored to a graded
+multi-signal arc (cred recon under T1 → encrypt writes cross T1/ghost →
+second cred read + unlink burst + exfil cross T2/phantom).  A raw-syscall
+C-static fixture (`sotOs-sentinel-test`) runs at boot and drives a sotbox
+through Tier 0→1→2 deterministically — the always-on regression proof
+(`[sentinel-test] ALL PASS` · gates `SENTINEL·test·all-pass` /
+`SENTINEL·test·tier1` / `SENTINEL·test·tier2`, all green in the
+unattended smoke unlike the operator-driven demo gates).  The vestigial
+in-orch bootstrap sentinel probe (a no-op since Spec A's fd-1/2 console
+boundary) was removed.
+
+**Last queued sibling**: **Spec C · procd reaper** — zombie-table reaping
+in procd (the full wait4/SIGCHLD lifecycle GC).  **~3 dispatches · 1 session.**
+
+### Spec B deferred items
+
+- **Trusted-process exemption** (NEW · surfaced by Spec B) — a legitimate
+  high-activity workload (e.g. an in-OS C compiler doing temp-file
+  write/unlink bursts + exec) would trip the score and be ghosted.  The
+  model needs an operator-trusted / tier-0-pinned sotbox concept before
+  such workloads can run.  (Relevant to a future in-sotOs toolchain.)
+- Async SHM-ring transport (the sentinel pushing promotions autonomously,
+  fully decoupled from lucas Calls) · still deferred from α · reply-driven
+  achieved an authoritative external score without it.
+- Score persistence across simreboot — the score is runtime suspicion;
+  it resets per boot and per fresh tenant (not WAL-backed).
+- Wall-clock suspicion windows — no reliable RTC; the unlink-burst window
+  is measured in event counts, not seconds.
+- procd writer gate (carried from α · still relevant).
+
 ### α deferred items
 
 - procd writer gate (deadlock workaround · needs async SHM-ring transport)
@@ -769,4 +824,4 @@ For reference when scoping syscall stub work.
 
 ---
 
-*End of HORIZON.md — updated 2026-05-28 at session close after the LUCAS POSIX surface arc (Spec A · v0.30.0-posix-surface).*
+*End of HORIZON.md — updated 2026-05-28 at session close after the Sentinel heuristic arc (Spec B · v0.31.0-sentinel-heuristic).  Spec C (procd reaper) is the last queued sibling.*
