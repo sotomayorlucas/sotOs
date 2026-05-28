@@ -199,11 +199,14 @@ typedef struct orch_bootstrap_info {
  *   argc (uint32_t)      — number of argv strings (not including NULL terminator)
  *   profile (uint32_t)   — lucas_profile_t: 0=ALPINE (default) 1=UBUNTU
  *   initial_tier (uint32_t) — L6: 0=Tier0 pass-through, 1=Tier1 ghost mode
- *   pad1 (uint32_t)      — reserved / alignment
+ *   trusted (uint32_t)   — SP1: 1 = operator-trusted; monitor never promotes
+ *                          (occupies the former `pad1` reserved slot)
  *   pledge (uint64_t)   — obsd-δ: pledge template; 0 = use default (PLEDGE_ALL)
  *   argv_pool[368]      — sequential null-terminated argv strings
  *
- * Total = 64 + 16 + 8 + 368 = 456 bytes = 57 seL4 words (unchanged, fits in 120 MR limit).
+ * Total = 64 + 16 + 8 + 368 = 456 bytes = 57 seL4 words.  `trusted` reused
+ * the `pad1` alignment slot (the four u32 fields keep `pledge` 8-byte
+ * aligned), so SP1 PR2 added the field at no size cost.
  */
 #define ORCH_SPAWN_BINNAME_BYTES  64
 #define ORCH_SPAWN_ARGV_BYTES     368   /* reduced by 8 to accommodate pledge field */
@@ -213,10 +216,13 @@ typedef struct orch_spawn_msg {
     uint32_t argc;
     uint32_t profile;       /* lucas_profile_t · 0=ALPINE 1=UBUNTU */
     uint32_t initial_tier;  /* L6: 0=Tier0 1=Tier1 Ghost Mode */
-    uint32_t pad1;          /* reserved */
+    uint32_t trusted;       /* SP1 · 1 = operator-trusted · monitor never promotes
+                             * (reuses the former pad1 alignment slot) */
     uint64_t pledge;        /* obsd-δ: pledge template; 0 = default (PLEDGE_ALL) */
     char     argv_pool[ORCH_SPAWN_ARGV_BYTES];  /* sequential null-terminated strings */
 } orch_spawn_msg_t;  /* total = 64 + 16 + 8 + 368 = 456 bytes = 57 words */
+_Static_assert(sizeof(orch_spawn_msg_t) == 456,
+               "orch_spawn_msg_t must be 456 bytes (57 seL4 words) · SP1 PR2's `trusted` reused the pad1 slot");
 
 /* sotNet-ζ · query active network flows from sotShell.
  * Orch replies with an orch_net_flows_reply_t packed into MRs. */

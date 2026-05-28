@@ -1200,7 +1200,17 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
     /* Build seL4 rights from Linux PROT_* bits.
      * Linux: PROT_NONE=0 PROT_READ=1 PROT_WRITE=2 PROT_EXEC=4.
      * seL4 on x86_64 has no separate execute bit; PROT_EXEC implies
-     * read.  PROT_WRITE without PROT_READ is unusual but mappable. */
+     * read.  PROT_WRITE without PROT_READ is unusual but mappable.
+     *
+     * SP1 PR 4 · note on W^X: unlike the mmap rights blocks in
+     * handlers_mem.c, mprotect has never carried the OBSD-ε W^X
+     * rejection — a PROT_WRITE|PROT_EXEC request here maps to
+     * can_read=1,can_write=1 (ReadWrite caprights, executable via the
+     * default no-NX VMAttributes below) for trusted AND untrusted alike.
+     * That already satisfies the trusted in-OS compiler's need for
+     * writable-executable memory, so no trusted bypass is added here;
+     * adding an untrusted W^X rejection would CHANGE existing untrusted
+     * behavior, which SP1 PR 4 explicitly must not do. */
     seL4_CapRights_t rights;
     if (prot == 0) {
         /* PROT_NONE · drop all access. */

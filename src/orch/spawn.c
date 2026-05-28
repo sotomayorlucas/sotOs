@@ -405,7 +405,7 @@ extern void lucas_fault_loop_reset_slot(int slot);
 
 int sotbox_init(const void *elf_bytes, unsigned long elf_size,
                 const char *const argv[], int initial_tier,
-                uint64_t pledge_mask) {
+                uint64_t pledge_mask, bool trusted) {
     if (orch_env_init() != 0) return -1;
 
     if (g_primary_inited) {
@@ -419,6 +419,7 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     st->vka           = orch_vka();
     st->parent_vspace = &g_parent_vspace;
     st->tier          = initial_tier;       /* L6: Tier 1 = Ghost Mode */
+    st->trusted       = trusted;             /* SP1: operator-trusted · tier-pinned by lucas_set_tier */
     st->functor       = lucas_functor_for_tier(initial_tier); /* sotFS-ι: silent init */
     st->ghost_rollback_count = 0;
     /* obsd-δ: propagate pledge from spawn message; 0 means use default PLEDGE_ALL. */

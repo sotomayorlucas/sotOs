@@ -17,6 +17,27 @@ add_custom_command(
 add_custom_target(agent-deception-header
     DEPENDS "${AGENT_DECEPTION_HEADER}")
 
+# SP1 PR 5 · embed the vendored TinyCC `runmain.o` (the `-run` startup
+# stub that calls main) as a C array so the root task can plant it into
+# sotfs at boot.  `tcc -run` of a freestanding source needs only this one
+# runtime object (with -nostdlib · no libc, no libtcc1.a); planting it at
+# sotfs /runmain.o lets the trusted tcc sotbox find it via -B/tmp.
+set(TCC_RUNMAIN_HEADER
+    "${CMAKE_BINARY_DIR}/include/lucas/tcc_runmain_o.h")
+add_custom_command(
+    OUTPUT "${TCC_RUNMAIN_HEADER}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${CMAKE_BINARY_DIR}/include/lucas"
+    COMMAND bash -c
+            "cd ${CMAKE_SOURCE_DIR}/src/test/tcc-bin && xxd -i runmain.o \
+                > ${TCC_RUNMAIN_HEADER}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/src/test/tcc-bin/runmain.o"
+    COMMENT "Embedding TinyCC runmain.o as a C array"
+    VERBATIM
+)
+add_custom_target(tcc-runmain-header
+    DEPENDS "${TCC_RUNMAIN_HEADER}")
+
 add_library(sotOs-lucas STATIC
     functor.c
     lucas_l1.c
@@ -54,6 +75,7 @@ add_library(sotOs-lucas STATIC
 )
 
 add_dependencies(sotOs-lucas agent-deception-header)
+add_dependencies(sotOs-lucas tcc-runmain-header)
 
 target_include_directories(sotOs-lucas PUBLIC
     ${CMAKE_SOURCE_DIR}/include

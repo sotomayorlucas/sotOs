@@ -4,9 +4,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define SOTFS_MAX_INODES   32  /* reduced from 64 for Phase 2 BSS budget */
+#define SOTFS_MAX_INODES   40  /* SP1 PR 5 · +8 over 32 · agent_deception.py + 3 honey + 8 .enc + st-hello.c + runmain.o, plus WAL-replay headroom */
 #define SOTFS_MAX_EDGES    64  /* reduced from 128 for Phase 2 BSS budget */
-#define SOTFS_MAX_BLOCKS   48  /* host agent_deception.py (5.7 KB · 12 blocks) + 3 honey files + 7 demo doc_N.enc writes (~28 blocks total) */
+#define SOTFS_MAX_BLOCKS   64  /* SP1 PR 5 · +16 over 48 · agent_deception.py (~30 blocks) + welcome + 2 honey + st-hello.c + runmain.o (7 blocks), plus WAL-replay churn headroom */
 #define SOTFS_MAX_NAME     32
 #define SOTFS_BLOCK_SIZE   512 /* reduced from 4096 for Phase 2 BSS budget */
 

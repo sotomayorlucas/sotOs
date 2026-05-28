@@ -25,6 +25,7 @@
 #include <orch/proto.h>
 #include <sotguard/event.h>
 #include <lucas/agent_deception_py.h>   /* xxd-generated · plants /agent_deception.py */
+#include <lucas/tcc_runmain_o.h>        /* xxd-generated · plants /runmain.o (tcc -run stub) */
 #include "sto_local.h"
 #include "state.h"
 #include <string.h>
@@ -180,6 +181,38 @@ static void lazy_init(void)
         "note: TODO ROTATE THESE KEYS NEXT QUARTER · also remove this file\n"
         "owner: lucas@example.internal\n";
     lucas_sotfs_plant("/honey-readme.txt", readme, strlen(readme));
+
+    /* SP1 PR 5 · plant the `tcc -run` milestone files FIRST (before the
+     * ~30-block agent_deception.py) so their blocks are reserved while the
+     * sotfs graph has the most free space · the boot-driven TCC gates
+     * depend on both being present every boot, even after WAL replay has
+     * pre-populated the graph from prior boots.
+     *
+     * runmain.o · `tcc -run` ALWAYS links its _runmain entry (the stub that
+     * calls main) from <tccdir>/runmain.o, even for a freestanding source.
+     * With -nostdlib (no libc) and a freestanding program (no headers, no
+     * compiler-helper symbols) this is the ONLY runtime object TCC needs —
+     * libtcc1.a is not pulled in.  Planted at sotfs /runmain.o, it appears
+     * to the sotbox VFS as /tmp/runmain.o, so the trusted tcc sotbox finds
+     * it via "-B/tmp".  (~3.5 KiB · 7 sotfs blocks.) */
+    lucas_sotfs_plant("/runmain.o", runmain_o, runmain_o_len);
+
+    /* st-hello.c · the freestanding C source for the milestone.  No libc,
+     * no headers, raw inline-asm syscalls — so TinyCC needs no runtime lib
+     * (libtcc1.a) nor system include path to compile + JIT it.  Planted at
+     * sotfs root "/st-hello.c"; the sotfs is mounted at /tmp inside the
+     * sotbox, so the trusted tcc sotbox opens it as "/tmp/st-hello.c" (the
+     * path cmd_tcc is invoked with at boot). */
+    static const char st_hello_c[] =
+        "/* st-hello.c · freestanding · raw syscalls, no libc, no headers. */\n"
+        "static long sc3(long n,long a,long b,long c){long r;\n"
+        "  __asm__ volatile(\"syscall\":\"=a\"(r):\"a\"(n),\"D\"(a),\"S\"(b),\"d\"(c):\"rcx\",\"r11\",\"memory\");\n"
+        "  return r;}\n"
+        "int main(void){ const char m[]=\"[st-hello] tcc-run OK\\n\";\n"
+        "  sc3(1,1,(long)m,sizeof(m)-1);   /* write(1,m,len) */\n"
+        "  sc3(60,0,0,0);                  /* exit(0) */\n"
+        "  return 0;}\n";
+    lucas_sotfs_plant("/st-hello.c", st_hello_c, sizeof(st_hello_c) - 1);
 
     /* STAR demo · plant the agent_deception.py script (5-stage Python agent
      * that exercises all 7 STAR triggers).  Operator runs it via:

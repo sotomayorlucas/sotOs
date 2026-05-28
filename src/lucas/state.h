@@ -157,6 +157,11 @@ typedef struct lucas_state {
     /* L6: Tier (0 = pass-through, 1 = ghost mode).  Set at spawn time from
      * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */
     int                    tier;     /* legacy · still read by call sites */
+    /* SP1 · operator-trusted sotbox (the in-OS C compiler).  When set,
+     * lucas_set_tier refuses promotion: the monitor still scores + logs
+     * this sotbox (observability) but it stays pinned at Tier 0.  Set at
+     * spawn from orch_spawn_msg_t.trusted; never visible to the client. */
+    bool        trusted;
     const lucas_functor_t *functor;  /* sotFS-ι · new · Phase 2 reads this */
     int         ghost_rollback_count;  /* writes silenced in Tier 1 */
     int         honey_read_count;      /* L8 · Tier 2 sotBox reads of honey files */

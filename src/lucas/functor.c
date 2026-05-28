@@ -41,6 +41,11 @@ extern int orch_procd_set_tier(uint32_t target_slot, uint32_t new_tier);
 
 void lucas_set_tier(struct lucas_state *st, int tier) {
     if (!st) return;
+    if (st->trusted && tier > 0) {
+        printf("[functor] pid=%d trusted · tier-pin · would promote → %d · suppressed\n",
+               st->fake_pid, tier);
+        return;   /* never promote a trusted sotbox */
+    }
     const lucas_functor_t *prev = st->functor;
     st->tier    = tier;
     st->functor = lucas_functor_for_tier(tier);

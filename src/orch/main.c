@@ -51,7 +51,7 @@
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
                         const char *const argv[], int initial_tier,
-                        uint64_t pledge);
+                        uint64_t pledge, bool trusted);
 extern void orch_fault_loop(seL4_CPtr shared_ep);
 extern seL4_CPtr orch_get_fault_ep(void);
 extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
@@ -591,7 +591,8 @@ int main(int argc, char *argv[]) {
                 vfs_set_tier((int)msg.initial_tier);
 
                 int rc = sotbox_init(elf_bytes, elf_size, spawn_argv,
-                                     (int)msg.initial_tier, msg.pledge);
+                                     (int)msg.initial_tier, msg.pledge,
+                                     (msg.trusted != 0));
                 printf("[orch] SPAWN '%s' sotbox_init rc=%d\n", msg.binname, rc);
 
                 /* PR 5/6/7 · shadow-announce every new sotbox to procd
@@ -1361,7 +1362,8 @@ int main(int argc, char *argv[]) {
                                 vfs_set_tier((int)s_msg.initial_tier);
                                 int s_rc = sotbox_init(s_elf, s_elf_size, s_argv,
                                                        (int)s_msg.initial_tier,
-                                                       s_msg.pledge);
+                                                       s_msg.pledge,
+                                                       (s_msg.trusted != 0));
                                 printf("[orch] sotShell SPAWN '%s' sotbox_init rc=%d\n",
                                        s_msg.binname, s_rc);
                                 /* PR 5/6/7 · same shadow-announce as the

@@ -364,6 +364,37 @@ declare -a CHECKS=(
   "SENTINEL·test·all-pass:\\[sentinel-test\\] ALL PASS"
   "SENTINEL·test·tier1:\\[sentinel\\] pid=[0-9]+ reply-driven promote Tier 0 → 1"
   "SENTINEL·test·tier2:\\[functor\\] pid=[0-9]+ .* → F_2"
+  # SP1 PR 4 · writable-executable-memory test fixture (execmap_test.bin)
+  # spawned TRUSTED at boot.  It mmaps a page PROT_READ|PROT_WRITE|PROT_EXEC,
+  # copies x86_64 machine code into it, and jumps in.  The "[execmap-test]
+  # exec OK" marker is printed BY THE CODE RUNNING IN THE WRITABLE-MAPPED
+  # PAGE — so this gate is the always-on empirical proof that LUCAS's W^X
+  # relaxation for st->trusted actually yields an executable writable page
+  # (the gating capability the in-OS C compiler's code generation needs).
+  # Untrusted sotboxes still get the W^X rejection; none in the smoke do
+  # RWX, so there is no behavior change for them.
+  "EXECMAP·exec-ok:\\[execmap-test\\] exec OK"
+  # SP1 PR 5 · the milestone · `tcc -run` of a freestanding C source AT
+  # BOOT.  A trusted tcc sotbox compiles + JIT-executes /tmp/st-hello.c
+  # (planted at sotfs /st-hello.c · sotfs is mounted at /tmp).  Both gates
+  # are ALWAYS-ON · the run is boot-driven from sotShell's demo_commands
+  # array (`tcc /tmp/st-hello.c`), so they fire in the unattended smoke.
+  #   TCC·run-output       · the "[st-hello] tcc-run OK" line is printed BY
+  #                          the JIT-compiled program itself (via its raw
+  #                          write(1) syscall executing from a writable JIT
+  #                          page) · the end-to-end proof that TinyCC
+  #                          compiled the source in memory and ran it.
+  #   TCC·trusted-msyscall · the JIT'd program's write/exit syscalls run
+  #                          from a writable page (RIP outside .text) so
+  #                          they trip the MSYSCALL detector · for a trusted
+  #                          sotbox LUCAS logs the detection audit-only and
+  #                          does NOT do the blocking forward/promote (which
+  #                          would hang the box).  This gate proves the
+  #                          tier-pin-with-observability exemption held.
+  # Untrusted MSYSCALL behavior is unchanged (the forward/promote branch is
+  # gated on !st->trusted).
+  "TCC·run-output:\\[st-hello\\] tcc-run OK"
+  "TCC·trusted-msyscall:\\[msyscall\\] trusted pid=[0-9]+ .* audit-only · not promoted"
   # γ · PR 11 · F_persistence functor + Stage 7 demo gates.  Six
   # operator-driven gates with the same documented FAIL pattern as the
   # PROCD·phantom·* group above · they only fire when the operator runs

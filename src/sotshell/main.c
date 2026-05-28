@@ -150,6 +150,7 @@ static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char
 static int cmd_phantom_queue(seL4_CPtr orch_ep);
 static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask);
 static int cmd_inject_script(seL4_CPtr orch_ep, const char *path);
+static int cmd_tcc(seL4_CPtr orch_ep, const char *path);
 static int cmd_sentinel_log(seL4_CPtr orch_ep);
 static int cmd_tpm_pcrs(seL4_CPtr orch_ep);
 static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
@@ -1629,6 +1630,51 @@ static int cmd_sentinel_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_execmap_test · SP1 PR 4 · spawn execmap_test.bin TRUSTED ·     */
+/*                    raw-syscall C-static fixture that mmaps a page  */
+/*                    PROT_READ|PROT_WRITE|PROT_EXEC, copies x86_64   */
+/*                    machine code into it, and jumps in.  The code   */
+/*                    running IN the writable-mapped page prints      */
+/*                    "[execmap-test] exec OK" · smoke gate           */
+/*                    EXECMAP·exec-ok.  This is the always-on proof   */
+/*                    that the PR 4 W^X relaxation actually yields an  */
+/*                    executable writable page for a trusted sotbox    */
+/*                    (the gating capability for the in-OS compiler).  */
+/*                    Spawned TRUSTED (trusted=1) · the mmap RWX is    */
+/*                    rejected with -EINVAL on an untrusted box.       */
+/* ------------------------------------------------------------------ */
+static int cmd_execmap_test(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t em_msg;
+    memset(&em_msg, 0, sizeof(em_msg));
+    const char *em_argv[] = { "execmap_test" };
+    strlcpy(em_msg.binname, "execmap_test.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    em_msg.argc         = 1;
+    em_msg.profile      = 0;
+    em_msg.initial_tier = 0;  /* SP1 · trusted pins the tier; start at 0 */
+    em_msg.trusted      = 1;  /* SP1 · RWX mmap is only granted to trusted */
+    em_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(em_argv[0]) + 1;
+    memcpy(em_msg.argv_pool + off, em_argv[0], l);
+    size_t nw = sizeof(em_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&em_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[execmap-test] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[execmap-test] spawn OK · trusted · mmap RWX + execute in writable page\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_procd_exec_test · PR 7 · spawn busybox-static.bin with argv    */
 /*                       {"sh", "-c", "ls /"}.  busybox sh parses    */
 /*                       the -c form with a single command and tail- */
@@ -1781,6 +1827,94 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
     }
     printf("[inject-script] spawn OK · sotfs=%s vfs=%s (file-mode, no size limit)\n",
            req.path, vfs_path);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_tcc · SP1 PR 3 · spawn the embedded TinyCC (CPIO entry         */
+/*           "tcc.bin") TRUSTED (tier-pinned) with argv               */
+/*           ["tcc","-B/tmp","-nostdlib","-run",<path>] so an         */
+/*           operator can compile+run a freestanding C source from    */
+/*           sotfs.  (-B/tmp finds /tmp/runmain.o; -nostdlib are SP1   */
+/*           freestanding flags · PR 6 musl-linked compiles must drop  */
+/*           -nostdlib + plant libtcc1.a.)  Arg packing mirrors        */
+/*           cmd_inject_script: argc + sequential NUL-terminated      */
+/*           strings written into argv_pool; orch unpacks the full    */
+/*           vector (incl. argv[0]) generically.                      */
+/*                                                                    */
+/* Usage: tcc <sotfs-path-to-.c>                                      */
+/*                                                                    */
+/* NOTE: `tcc -run` will fault until PR 4 grants executable JIT       */
+/*       memory to trusted sotboxes; this PR only adds the command    */
+/*       (no boot-time invocation · the boot milestone is PR 5).      */
+/* ------------------------------------------------------------------ */
+static int cmd_tcc(seL4_CPtr orch_ep, const char *path)
+{
+    if (!path || !*path) {
+        printf("usage: tcc <sotfs-path-to-.c>\n");
+        return -1;
+    }
+    /* Skip leading whitespace (run_command passes us line+i+1). */
+    while (*path == ' ') ++path;
+    if (!*path) {
+        printf("usage: tcc <sotfs-path-to-.c>\n");
+        return -1;
+    }
+
+    static orch_spawn_msg_t tcc_msg;
+    memset(&tcc_msg, 0, sizeof(tcc_msg));
+    strlcpy(tcc_msg.binname, "tcc.bin", ORCH_SPAWN_BINNAME_BYTES);
+    tcc_msg.argc         = 5;
+    tcc_msg.profile      = 0;
+    tcc_msg.initial_tier = 0;       /* SP1 · trusted pins the tier; start at 0 */
+    tcc_msg.trusted      = 1;       /* SP1 · tier-pinned · monitor never promotes */
+    tcc_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+
+    /* Pack argv = {"tcc","-B/tmp","-nostdlib","-run",<path>} sequentially
+     * into argv_pool, each NUL-terminated · exactly the convention
+     * cmd_inject_script uses (which orch unpacks generically into the
+     * spawned argv).
+     *
+     * SP1 PR 5 · the two extra flags make `tcc -run` work for a
+     * freestanding source in sotOs:
+     *   -B/tmp     · TCC's runtime/tccdir prefix.  `tcc -run` always links
+     *                its _runmain entry stub from <prefix>/runmain.o; we
+     *                plant that object at sotfs /runmain.o (seen by the
+     *                sotbox VFS as /tmp/runmain.o, sotfs mounts at /tmp),
+     *                so -B/tmp resolves <prefix>/runmain.o.
+     *   -nostdlib  · don't link the standard crt/libc (we have neither and
+     *                a freestanding raw-syscall source needs neither); this
+     *                also stops TCC from auto-adding libtcc1.a, which a
+     *                freestanding program never references. */
+    const char *tcc_argv[5] = { "tcc", "-B/tmp", "-nostdlib", "-run", path };
+    size_t off = 0;
+    int truncated = 0;
+    for (int ai = 0; ai < 5; ++ai) {
+        size_t l = strlen(tcc_argv[ai]) + 1;
+        if (off + l > ORCH_SPAWN_ARGV_BYTES) {
+            truncated = 1;
+            break;
+        }
+        memcpy(tcc_msg.argv_pool + off, tcc_argv[ai], l);
+        off += l;
+    }
+    if (truncated) {
+        printf("[tcc] WARNING · argv truncated · path too long\n");
+        return -1;
+    }
+
+    size_t nw = sizeof(tcc_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&tcc_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[tcc] spawn failed · rc=%lu\n", (unsigned long)rc);
+        return 1;
+    }
+    printf("[tcc] spawn OK · trusted tier-0 · argv=[tcc,-B/tmp,-nostdlib,-run,%s]\n", path);
     return 0;
 }
 
@@ -2320,6 +2454,8 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
         printf("  inject-script <path>      · read a Python script from sotfs and spawn it via python3.12-static -c\n");
+        printf("  tcc <path>                · SP1 · spawn embedded TinyCC trusted · argv [tcc,-B/tmp,-nostdlib,-run,<path>] · compile+run a freestanding C source\n");
+        printf("  execmap-test              · SP1 PR 4 · spawn a trusted fixture that mmaps RWX + executes the writable page (exec OK)\n");
         printf("  sentinel-log              · dump in-orch ring of recent sentinel events\n");
         printf("  tpm-pcrs                  · read PCR 8/9/10 from the TPM (sotBoot measurement bank)\n");
         printf("  tpm-quote [<nonce>]       · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
@@ -2551,6 +2687,13 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strncmp(cmd, "inject-script", 13) == 0 && line[i] == ' ') {
         return cmd_inject_script(orch_ep, line + i + 1);
     }
+    /* SP1 PR 3 · spawn the embedded TinyCC trusted with
+     * argv ["tcc","-B/tmp","-nostdlib","-run",<path>] · compile+run a
+     * freestanding C source from sotfs. */
+    if (strcmp(cmd, "tcc") == 0) {
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        return cmd_tcc(orch_ep, rest);
+    }
     /* PR 6 · spawn the procd fork/exit/wait4 smoke fixture. */
     if (strcmp(cmd, "procd-fork-test") == 0) {
         return cmd_procd_fork_test(orch_ep);
@@ -2599,6 +2742,12 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
      * sees [sentinel-test] ALL PASS; the engine logs the tier flips. */
     if (strcmp(cmd, "sentinel-test") == 0) {
         return cmd_sentinel_test(orch_ep);
+    }
+    /* SP1 PR 4 · spawn the execmap-test fixture TRUSTED · proves a trusted
+     * sotbox can execute memory it mapped writable (mmap RWX + jump in).
+     * Operator sees [execmap-test] exec OK · gates the in-OS compiler. */
+    if (strcmp(cmd, "execmap-test") == 0) {
+        return cmd_execmap_test(orch_ep);
     }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
@@ -2763,6 +2912,16 @@ int main(int argc, char *argv[]) {
         "stage7-demo",                          /* γ · Stage 7 · F_persistence end-to-end via C-static fixture */
         "syscall-test",                         /* POSIX-surface PR 6 · unlink/iov/madvise + console/FS boundary (ALL PASS) */
         "sentinel-test",                        /* SENTINEL PR 7 · cred+writes+unlink-burst drives score across T1/T2 (ALL PASS) */
+        "execmap-test",                         /* SP1 PR 4 · trusted mmap RWX + execute writable page (exec OK) */
+        /* SP1 PR 5 · the milestone · trusted tcc compiles + JIT-executes a
+         * freestanding C source planted at sotfs /st-hello.c (seen by the
+         * sotbox VFS as /tmp/st-hello.c · sotfs is mounted at /tmp).  The
+         * JIT'd program prints "[st-hello] tcc-run OK"; its write/exit
+         * syscalls run from a writable JIT page so MSYSCALL detects them
+         * audit-only (trusted · not promoted).  Boot-driven so the always-on
+         * gates TCC·run-output + TCC·trusted-msyscall fire unattended.
+         * Runs AFTER execmap-test (sequential-spawn). */
+        "tcc /tmp/st-hello.c",
         /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
          * the 5-phase teardown + respawn + replay-apply in orch's vspace.
          * Placed AFTER mkdir + sentinel-log so the WAL has real records

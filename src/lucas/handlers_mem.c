@@ -156,14 +156,21 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         const uint64_t R = LX_PROT_READ;
 
         if ((prot & W) && (prot & X)) {
-            /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
-             * with -EINVAL.  Sentinel logs this as an exploit indicator. */
-            printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting (file-backed)\n",
-                   st->fake_pid, (unsigned long)prot);
-            return -(int64_t)22;  /* -EINVAL */
-        }
-
-        if (prot & X) {
+            if (st->trusted) {
+                /* SP1 · the trusted in-OS C compiler needs writable-executable
+                 * memory for code generation.  Grant ReadWrite caprights;
+                 * pages stay executable via the default (no-NX) VMAttributes
+                 * the mapping path already uses.  Untrusted sotboxes keep the
+                 * W^X rejection below. */
+                rights = seL4_ReadWrite;
+            } else {
+                /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
+                 * with -EINVAL.  Sentinel logs this as an exploit indicator. */
+                printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting (file-backed)\n",
+                       st->fake_pid, (unsigned long)prot);
+                return -(int64_t)22;  /* -EINVAL */
+            }
+        } else if (prot & X) {
             /* Execute-only request · we don't have pure XO on x86_64
              * but seL4_CanRead is the closest (still readable, but at least
              * not writable · same as OpenBSD's fallback on non-XO archs). */
@@ -336,14 +343,21 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     const uint64_t R = LX_PROT_READ;
 
     if ((prot & W) && (prot & X)) {
-        /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
-         * with -EINVAL.  Sentinel logs this as an exploit indicator. */
-        printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting\n",
-               st->fake_pid, (unsigned long)prot);
-        return -(int64_t)22;  /* -EINVAL */
-    }
-
-    if (prot & X) {
+        if (st->trusted) {
+            /* SP1 · the trusted in-OS C compiler needs writable-executable
+             * memory for code generation.  Grant ReadWrite caprights; pages
+             * stay executable via the default (no-NX) VMAttributes the mapping
+             * path already uses.  Untrusted sotboxes keep the W^X rejection
+             * below. */
+            rights = seL4_ReadWrite;
+        } else {
+            /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
+             * with -EINVAL.  Sentinel logs this as an exploit indicator. */
+            printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting\n",
+                   st->fake_pid, (unsigned long)prot);
+            return -(int64_t)22;  /* -EINVAL */
+        }
+    } else if (prot & X) {
         /* Execute-only request · we don't have pure XO on x86_64
          * but seL4_CanRead is the closest (still readable, but at least
          * not writable · same as OpenBSD's fallback on non-XO archs). */

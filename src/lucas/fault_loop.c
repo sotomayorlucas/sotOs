@@ -190,7 +190,24 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         if (syscall_site < LUCAS_TEXT_LOW || syscall_site >= LUCAS_TEXT_HIGH) {
             uint32_t prev = st->msyscall_violations;
             st->msyscall_violations++;
-            if (prev == 0) {
+            if (st->trusted) {
+                /* SP1 PR 5 · tier-pin with observability.  A trusted sotbox
+                 * (the in-OS C compiler) legitimately executes JIT-generated
+                 * code from a writable-mapped page — so EVERY syscall it
+                 * issues (the compiled program's write/exit) has RIP outside
+                 * .text and trips this detector.  We must NOT do the blocking
+                 * seL4_Call forward/promote here: that mid-fault Call would
+                 * HANG the sotbox (PR 4 investigation).  Log the detection
+                 * audit-only on the first hit and CONTINUE so the JIT syscall
+                 * is dispatched normally below.  Untrusted boxes fall through
+                 * to the forward/promote branch unchanged. */
+                if (prev == 0) {
+                    printf("[msyscall] trusted pid=%d rip=0x%lx sysno=%u "
+                           "audit-only · not promoted\n",
+                           st->fake_pid, (unsigned long)syscall_site,
+                           (unsigned int)sysno);
+                }
+            } else if (prev == 0) {
                 printf("[msyscall] pid=%d rip=0x%lx sysno=%u OUTSIDE-TEXT\n",
                        st->fake_pid, (unsigned long)syscall_site,
                        (unsigned int)sysno);

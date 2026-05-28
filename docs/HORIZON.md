@@ -29,6 +29,7 @@
 | sotnano · full-screen sotShell editor | Done · v0.29.0-sotnano |
 | LUCAS POSIX surface (Spec A) | Done · v0.30.0-posix-surface |
 | Sentinel heuristic (Spec B) | Done · v0.31.0-sentinel-heuristic |
+| TCC -run in-sotOs (SP1) | Done · v0.32.0-tcc-run |
 | procd reaper (Spec C) | ~3 | 1 | Core |
 | Performance benchmarks | ~3 | 1 | Validation |
 
@@ -633,11 +634,12 @@ in procd (the full wait4/SIGCHLD lifecycle GC).  **~3 dispatches · 1 session.**
 
 ### Spec B deferred items
 
-- **Trusted-process exemption** (NEW · surfaced by Spec B) — a legitimate
-  high-activity workload (e.g. an in-OS C compiler doing temp-file
-  write/unlink bursts + exec) would trip the score and be ghosted.  The
-  model needs an operator-trusted / tier-0-pinned sotbox concept before
-  such workloads can run.  (Relevant to a future in-sotOs toolchain.)
+- **Trusted-process exemption** (NEW · surfaced by Spec B) — **SATISFIED by
+  SP1 (`v0.32.0-tcc-run`)**: the `trusted` flag on `lucas_state_t` (set at
+  spawn) tier-pins a sotbox via the `lucas_set_tier` guard and makes the
+  MSYSCALL detector audit-only for it, so a legitimate high-activity
+  workload (the in-OS C compiler) runs without being ghosted while the
+  monitor still observes it.
 - Async SHM-ring transport (the sentinel pushing promotions autonomously,
   fully decoupled from lucas Calls) · still deferred from α · reply-driven
   achieved an authoritative external score without it.
@@ -646,6 +648,55 @@ in procd (the full wait4/SIGCHLD lifecycle GC).  **~3 dispatches · 1 session.**
 - Wall-clock suspicion windows — no reliable RTC; the unlink-burst window
   is measured in event counts, not seconds.
 - procd writer gate (carried from α · still relevant).
+
+### TCC -run in-sotOs (SP1) · Done · v0.32.0-tcc-run
+
+First sub-project of the **in-OS C dev environment** initiative.  A
+prebuilt static TinyCC (vendored under `src/test/tcc-bin/`, provenance in
+`VENDOR.md`) is embedded in the boot CPIO; the sotShell `tcc <path>`
+command trusted-spawns it to **compile and execute a C source in memory**
+(`tcc -run`).  Landed across 7 PRs:
+
+- **Trusted-process model** — a `trusted` flag on `lucas_state_t` (set at
+  spawn from `orch_spawn_msg_t`, reusing the old `pad1` slot · no message
+  growth).  A single guard in `lucas_set_tier` refuses to promote a
+  trusted sotbox: the sentinel still scores + logs it (observability) but
+  it stays pinned at Tier 0.
+- **Writable-executable memory for trusted** — the OBSD-ε W^X policy
+  (reject `PROT_WRITE|PROT_EXEC`, downgrade execute→read-only) is relaxed
+  *only for `st->trusted`* at all mmap/mprotect rights-decision sites, so
+  TinyCC's JIT codegen page is both writable and executable.  Untrusted
+  W^X is byte-for-byte unchanged.  The `sotOs-execmap-test` fixture proves
+  a trusted sotbox executes writable-mapped memory (`EXECMAP·exec-ok`).
+- **MSYSCALL audit-only for trusted** — code produced by `tcc -run`
+  executes from a non-`.text` page, so every syscall it issues trips the
+  MSYSCALL (rip-outside-text) detector, whose blocking forward would hang
+  the box.  For a trusted sotbox the detector now logs audit-only and
+  continues (no forward/promote); untrusted behavior unchanged.
+- **The milestone** — a freestanding raw-syscall source planted at
+  `/st-hello.c` (seen by the sotbox VFS as `/tmp/st-hello.c`) is compiled
+  + JIT-executed at boot via `tcc -B/tmp -nostdlib -run /tmp/st-hello.c`,
+  printing `[st-hello] tcc-run OK` (gate `TCC·run-output`; the trusted
+  MSYSCALL audit gate `TCC·trusted-msyscall` proves the exemption).
+  `tcc -run` always links a `_runmain` startup stub, so `runmain.o` (same
+  pinned TinyCC commit) is committed + planted at `/runmain.o` and found
+  via `-B/tmp`.  No new syscalls were needed (CPython had exercised the
+  surface).  The sotfs graph budget was bumped (inodes 32→40, blocks
+  48→64) to fit the new planted files alongside the demo + WAL-replay churn.
+
+**Slipped from SP1**: the **musl-linked stretch** (a `printf`/libc program
+via `tcc -run`) is deferred to a follow-up arc **`v0.33.0-tcc-libc`** — it
+needs musl headers + `libc.a` + crt reachable by TCC and a non-`-nostdlib`
+invocation, which is significant new plumbing beyond the freestanding
+milestone.
+
+**Queued siblings** (the rest of the in-OS dev environment):
+
+- **SP2** — emit a standalone ELF to sotfs + a generalized "load + run an
+  arbitrary ELF from sotfs" path (at which point TinyCC migrates from the
+  CPIO into sotfs and becomes a regular, updatable binary).
+- **SP3** — the integrated dev loop (sotnano edit ↔ tcc ↔ run) + source/
+  binary persistence and ergonomics.
 
 ### α deferred items
 
@@ -824,4 +875,4 @@ For reference when scoping syscall stub work.
 
 ---
 
-*End of HORIZON.md — updated 2026-05-28 at session close after the Sentinel heuristic arc (Spec B · v0.31.0-sentinel-heuristic).  Spec C (procd reaper) is the last queued sibling.*
+*End of HORIZON.md — updated 2026-05-28 at session close after the TCC -run in-sotOs arc (SP1 · v0.32.0-tcc-run).  Queued: SP2 (ELF emit + sotfs load), SP3 (dev-loop UX), the slipped musl stretch (v0.33.0-tcc-libc), and Spec C (procd reaper).*

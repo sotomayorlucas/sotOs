@@ -21,6 +21,10 @@ build-*/
 *.bin
 *.iso
 
+# SP1 · vendored TinyCC runtime artifacts (committed binaries, not build
+# outputs) · the `-run` startup stub planted into sotfs for `tcc -run`.
+!src/test/tcc-bin/runmain.o
+
 # CMake cache
 CMakeCache.txt
 CMakeFiles/
