@@ -19,6 +19,7 @@
 #include <sotfs/rewrite.h>
 #include <sotfs/ricci.h>
 #include <sotfs/wal.h>
+#include <sotfs/wal_ipc.h>
 #include <sotfs/storage_virtio_blk.h>
 #include <lucas/vfs.h>
 #include <orch/proto.h>
@@ -57,6 +58,28 @@ sotfs_graph_t *backends_sotfs_get_graph(void)
 {
     if (!g_initialised) return NULL;
     return &g_sotfs;
+}
+
+/* γ · PR 3 · apply caller's pending SOTFS hint to the just-resolved inode.
+ * Reads lucas_state_t.pending_sotfs_hint (set by PR 4 right before the op),
+ * stamps inode->functor_persistence on SOTFS_HINT_FUNCTOR_PERSISTENCE, and
+ * clears the hint so it never bleeds across subsequent ops.  No-op when
+ * there is no caller (boot-time plant, internal init). */
+static void apply_pending_sotfs_hint(int inode_id)
+{
+    if (inode_id <= 0) return;
+    int slot = inode_id - 1;
+    if (slot < 0 || slot >= SOTFS_MAX_INODES) return;
+
+    lucas_state_t *caller = lucas_get_current_caller();
+    if (!caller) return;
+    uint32_t hint = caller->pending_sotfs_hint;
+    if (hint == 0) return;
+
+    if (hint & SOTFS_HINT_FUNCTOR_PERSISTENCE) {
+        g_sotfs.inodes[slot].functor_persistence = 1;
+    }
+    caller->pending_sotfs_hint = 0;
 }
 
 /* sotFS-ζ · honey-planting API · atomic create-or-overwrite.
@@ -398,6 +421,11 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
 
         inode_id = sotfs_resolve_path(&g_sotfs, path);
         if (inode_id == 0) return -5; /* -EIO: shouldn't happen */
+
+        /* γ · PR 3 · stamp F_persistence at create time so an
+         * open(O_CREAT|O_WRONLY, ...) install gets flagged on the very
+         * first byte (write follows on the same handle). */
+        apply_pending_sotfs_hint(inode_id);
     }
 
     /* Allocate a handle slot. */
@@ -479,6 +507,9 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     }
     sotfs_wal_log_write((uint64_t)tx, h->inode_id, (uint32_t)cursor, buf, (uint32_t)rc);
     sto_local_commit(tx);
+    /* γ · PR 3 · stamp F_persistence at write time too · covers the
+     * truncate-then-write install pattern where O_CREAT was never used. */
+    apply_pending_sotfs_hint(h->inode_id);
     /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
     {
         lucas_state_t *caller = lucas_get_current_caller();

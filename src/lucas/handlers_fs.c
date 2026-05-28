@@ -25,6 +25,10 @@
 #include <lucas/unveil.h>
 #include <orch/pipe.h>
 #include <sotos/random.h>
+#include <sotos/path_matcher.h>
+#include <sotos/audit_ipc.h>
+#include <sotfs/wal_ipc.h>
+#include <sotguard/event.h>
 
 /* Linux open() access-mode mask · O_RDONLY=0, O_WRONLY=1, O_RDWR=2.
  * Used by the unveil gate to map open flags to UNVEIL_R/W perms. */
@@ -347,12 +351,49 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
     if (!m || !m->ops->open) return -(int64_t)2;  /* -ENOENT */
 
+    /* F_persistence γ PR 4 · when a Tier-2 sotbox opens a persistence-sensitive
+     * path with create-or-write intent, flag the inode via the pending hint so
+     * sotfs's apply_pending_sotfs_hint() (PR 3) stamps functor_persistence=1.
+     * The hint is consumed by the very next VFS op on this caller, then
+     * cleared by the backend.  Tier-0/1 writes pass through unmodified.
+     *
+     * Scope: openat / open with O_CREAT|O_WRONLY|O_RDWR · dominant install
+     * vector.  write-by-fd (lucas_sys_write) is NOT instrumented · the fd
+     * table has no path field, so a fd→path lookup is not trivially
+     * available.  The malware's first call to a persistence path goes
+     * through openat, so this single intercept catches the install. */
+    {
+        uint64_t accmode = flags & LUCAS_O_ACCMODE;
+        bool writeable = (accmode == LX_O_WRONLY) || (accmode == LX_O_RDWR) ||
+                         (flags & 0x40 /* O_CREAT */) ||
+                         (flags & 0x200 /* O_TRUNC */);
+        if (st->tier == 2 && writeable &&
+            sotos_path_is_persistence_sensitive(path)) {
+            st->pending_sotfs_hint |= SOTFS_HINT_FUNCTOR_PERSISTENCE;
+            printf("[lucas] persistence install · path=%s · slot=%d (openat)\n",
+                   path, st->slot_index);
+            sotos_audit_emit(SOTGUARD_KIND_PERSISTENCE_INSTALL,
+                             (uint32_t)st->slot_index, /*arg0=*/0);
+        }
+    }
+
     void *handle = NULL;
     /* L8-ε: thread caller state so op_open can attribute tier info. */
     lucas_set_current_caller(st);
     int rc = m->ops->open(m->backend_state, suffix, (int)flags,
                            (uint32_t)mode, &handle);
     lucas_set_current_caller(NULL);
+
+    /* γ · PR 4 follow-up · clear pending_sotfs_hint unconditionally so it
+     * does not bleed into the next syscall from this caller.  On success
+     * paths the hint was already consumed (and cleared) by
+     * apply_pending_sotfs_hint() inside the sotfs backend (op_open create
+     * branch / op_write).  On error paths (e.g. shadow -EACCES, -ENOENT
+     * without O_CREAT, -EMFILE) the consumer never fires, so without this
+     * clear a future open()/write() from the same sotbox would incorrectly
+     * inherit the F_persistence flag and stamp an unrelated inode. */
+    st->pending_sotfs_hint = 0;
+
     if (rc < 0) return (int64_t)rc;
 
     int fd = alloc_fd(st);

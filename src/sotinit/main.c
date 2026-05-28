@@ -3,6 +3,8 @@
  * argv[0] = "sotOs-sotinit"
  * argv[1] = listen EP slot
  * argv[2] = procd listen EP slot (PR 3 · 0 if procd was not configured)
+ * argv[3] = orch audit EP slot (γ · F_persistence PR 5 · 0 disables
+ *          cross-process audit · audit_emit falls back to printf-only)
  *
  * PR 1 · scaffold (banner + idle yield · cascade smoke).
  * PR 2 · directory scan + INI parser + unit registry population.
@@ -17,6 +19,7 @@
 #include <sel4/sel4.h>
 #include <sotinit/proto.h>
 #include <sotinit/unit.h>
+#include <sotos/audit_ipc.h>
 
 /* PR 3 · launcher.c side · the procd listen EP captured from argv[2].
  * Defined here (not in launcher.c) so the launcher TU can be linked into
@@ -53,10 +56,38 @@ int main(int argc, char *argv[]) {
     printf("[sotinit] alive · ep=%lu procd_ep=%lu\n",
            (unsigned long)listen_ep, (unsigned long)g_procd_listen_ep);
 
+    /* γ · F_persistence PR 5 · wire the audit-emit EP captured from argv[3]
+     * into audit_ipc.c.  After this call, sotos_audit_emit seL4_Calls the
+     * orch dispatcher (ORCH_OP_AUDIT_APPEND) so events land in the same
+     * sentinel-log ring sotShell queries.  When argv[3] is 0 (root could
+     * not mint), set_ep is still called · sotos_audit_emit detects the
+     * zero EP and falls back to a "(NO_EP)"-tagged printf. */
+    if (argc > 3) {
+        sotos_audit_set_ep((uintptr_t)atol(argv[3]));
+    }
+
     /* PR 2 · scan + parse the bundled demo unit fragments into the
      * registry.  Returns the count of loaded units · printed as part
      * of the "[sotinit] loaded N units" banner from inside scan(). */
     sotinit_scan_units("/etc/systemd/system");
+
+    /* γ · PR 7 · sotfs scan for F_persistence-tagged unit files.  Walks
+     * a hardcoded path list (the agent_deception Stage 7 demo plants
+     * /etc/systemd/system/backdoor.{service,timer}) and seL4_Calls
+     * orch's ORCH_OP_F_PERSIST_STAT op to query each path's inode flag.
+     * Tagged hits become stub LOADED units with UNIT_FLAG_F_PERSISTENCE
+     * set · PR 8 wires the activate-side skip so they never reach procd.
+     * Must run AFTER the rodata scan (so we share the registry's bump
+     * allocator) but BEFORE the topo sort (so persistence stubs are part
+     * of the activation order · PR 8 hands them an audit-only path). */
+    sotinit_sotfs_scan();
+
+    /* γ · PR 8 · activate-time sotfs scan · path-pattern registration of
+     * F_persistence stub units, ran BEFORE the topo sort so those stubs
+     * land in the activation order alongside the rest.  The scope-reduction
+     * rationale (why this is no longer the real IPC) lives in
+     * sotfs_scan.c::sotinit_sotfs_scan_now's header. */
+    sotinit_sotfs_scan_now();
 
     /* PR 4 · resolve activation order via Kahn's topological sort over
      * the After= dependency DAG.  On cycle, sotinit_topo_sort still
@@ -73,7 +104,11 @@ int main(int argc, char *argv[]) {
 
     /* PR 3 · activate every .service in state=LOADED via procd OP_SPAWN.
      * Targets stay in LOADED (no ExecStart to fire); timers wait for PR 7+.
-     * Activation order now respects After= via the topo-sorted walk above. */
+     * Activation order now respects After= via the topo-sorted walk above.
+     *
+     * γ · PR 8 · units tagged UNIT_FLAG_F_PERSISTENCE by sotinit_sotfs_scan_now
+     * are walked here too · sotinit_activate_service short-circuits with an
+     * audit emit instead of dispatching to procd. */
     uint32_t active = 0;
     for (uint32_t i = 0; i < order_n; i++) {
         unit_t *u = sotinit_unit_by_index(order[i]);

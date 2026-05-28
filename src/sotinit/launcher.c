@@ -46,6 +46,7 @@
 #include <procd/proc.h>
 #include <sotinit/unit.h>
 #include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTINIT_* audit kinds */
+#include <sotos/audit_ipc.h> /* γ · PR 8 · sotos_audit_emit for NEVER_ACTIVATE */
 
 /* procd listen EP in sotinit's CSpace · set from argv[2] in main().  0 means
  * root either did not configure procd or the mint failed · activate_service
@@ -102,6 +103,28 @@ int sotinit_procd_spawn(uint32_t caller_slot, uint32_t initial_tier,
  * round-trip · well under the 5 ms per-service activation budget in §6.2. */
 int sotinit_activate_service(unit_t *u) {
     if (!u || u->kind != UNIT_KIND_SERVICE) return -1;
+
+    /* γ · PR 8 · F_persistence short-circuit.
+     *
+     * Units tagged UNIT_FLAG_F_PERSISTENCE were registered by the
+     * sotinit_sotfs_scan_now() pass that ran at the top of the activate
+     * loop.  The sotfs inode carries functor_persistence=1, meaning the
+     * backing file looks like a persistence-install (e.g. the
+     * agent_deception Stage 7 demo's backdoor.service planted into
+     * /etc/systemd/system).  Policy: stay LOADED but NEVER reach procd ·
+     * no ELF loads, no procd slot, no PROC_BORN event.  We "lie" to the
+     * caller by returning 0 (success) so the operator-visible list still
+     * shows the unit and malware that polls `systemctl status` sees its
+     * install present.  An AUDIT line + SOTGUARD_KIND_PERSISTENCE_NEVER_ACTIVATE
+     * event surface the silent skip on the sentinel timeline. */
+    if (u->flags & UNIT_FLAG_F_PERSISTENCE) {
+        printf("[sotinit] skip activate %s · F_persistence (silent)\n",
+               u->name);
+        sotos_audit_emit(SOTGUARD_KIND_PERSISTENCE_NEVER_ACTIVATE,
+                         u->index, /*arg0=*/0);
+        u->state = UNIT_STATE_LOADED;  /* stays loaded but never active */
+        return 0;  /* lie · report success so callers don't escalate */
+    }
 
     /* Tokenise ExecStart into a private buffer so the registry copy stays
      * intact for operator queries (PR 5+ systemctl status).  argv[] points

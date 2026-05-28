@@ -25,6 +25,7 @@
 | sotShell extensibility | ~3 | 1 | UX |
 | sotFS persistence v2 (WAL replay) | Done · v0.26.0-persistence-substrate |
 | Init + Cron scheduler (Stage 7 β) | Done · v0.27.0-init-cron |
+| Stage 7 γ · F_persistence + demo | Done · v0.28.0-f-persistence |
 | Performance benchmarks | ~3 | 1 | Validation |
 
 ---
@@ -530,7 +531,18 @@ scope reductions.
   `sentinel-log` for operator triage, and the bench baselines in
   `docs/bench/sotinit-boot-overhead-baseline.md` /
   `docs/bench/sotcron-tick-overhead-baseline.md`.
-- **γ · Fake-Persistence Functor + Stage 7 Demo** · `F_persistence` functor for `/etc/cron.d/*`, `~/.bashrc`, etc · sentinel rules around persistence install · Stage 7 demo narrative. Builds on α + β.
+- **γ · Fake-Persistence Functor + Stage 7 Demo** · Done · v0.28.0-f-persistence.
+  The 11-PR `f-persistence` plan landed the `F_persistence` functor for
+  `/etc/cron.d/*`, `~/.bashrc`, etc (path_matcher heuristic library +
+  sotfs_inode_t functor_persistence flag + lucas write/openat detection),
+  cross-process audit IPC routing, three new audit kinds
+  (`PERSISTENCE_INSTALL` / `_NEVER_ACTIVATE` / `_NEVER_FIRE` · 0xc0–0xc2)
+  flowing through `sentinel-log`, sotinit + sotcron path-pattern stub
+  registration (γ pragmatic workaround for orch shell_ep captivity ·
+  see deferred items), the Stage 7 operator demo in
+  `agent_deception.py`, and the bench baseline in
+  `docs/bench/f-persistence-overhead-baseline.md`.  See γ deferred
+  items below for the documented scope reductions.
 
 ### α deferred items
 
@@ -564,6 +576,24 @@ scope reductions.
   review · workaround: shellhook is no-op'd in the fallback so
   the smoke gate stays green · proper fix is to reset the stack
   region top before the fallback execve in lucas's execve.c
+
+### γ deferred items (Stage 7 close · v0.28.0-f-persistence)
+
+- Cross-process audit ring scaling (today 1024 slots · spam may drop oldest)
+- F_persistence in stat() · st_mode/st_size reflect content not the lie
+  (consistency holds since content IS what was written)
+- Multiple persistence functor instances · YAGNI for γ · binary 0/1
+- procd writer gate (carried from α · still relevant)
+- real RTC (TSC-relative time today)
+- Per-user HOME resolution (root only)
+- Classic 5-field cron syntax
+- **NEW** · sotShell `quit` command · unblocks orch's main listen EP
+  during the shell window so sotinit/sotcron can do live sotfs IPC
+  instead of path-pattern stub registration (γ workaround)
+- **NEW** · listdir IPC for sotinit/sotcron · today hardcoded paths
+  (backdoor.service / backdoor.timer) · δ should expose
+  sotfs_listdir via orch op so malware paths are discovered
+  dynamically rather than enumerated
 
 ---
 

@@ -279,6 +279,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         st->brk_base          = 0;
         st->brk_top           = 0;
         st->mmap_high_water   = 0;
+        st->stack_region_top  = 0;   /* γ-0 · clear so stack_setup allocates fresh */
 
         if (create_client_vspace(st) != 0) {
             printf("[execve] create_client_vspace failed\n");

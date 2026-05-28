@@ -3,6 +3,8 @@
  * argv[0] = "sotOs-sotcron"
  * argv[1] = listen EP slot
  * argv[2] = sotinit listen EP slot (PR 8 · 0 if sotinit was not configured)
+ * argv[3] = orch audit EP slot (γ · F_persistence PR 5 · 0 disables
+ *          cross-process audit · audit_emit falls back to printf-only)
  *
  * PR 7 · scaffold + TSC calibration + idle poll loop.
  * PR 8 · OnCalendar / OnUnitActiveSec parsers + fire dispatch into sotinit
@@ -35,6 +37,7 @@
 #include <sotcron/proto.h>
 #include <sotcron/timer.h>
 #include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTCRON_FIRE[_FAILED] */
+#include <sotos/audit_ipc.h> /* γ · F_persistence PR 5 · sotos_audit_set_ep */
 
 extern void sotcron_tsc_calibrate(void);
 extern uint64_t sotcron_tsc_now(void);
@@ -47,6 +50,12 @@ extern uint32_t g_timer_count;
 extern int sotcron_scan(void);
 extern uint64_t sotcron_compute_next_calendar(const sotcron_calendar_spec_t *,
                                                uint64_t);
+
+/* γ · PR 9 · F_persistence path-pattern stub registration · sotfs_scan.c.
+ * Mirrors PR 8 sotinit_sotfs_scan_now · runs after sotcron_scan so the
+ * never-fire stubs sit alongside the β rodata-bundled timers in the same
+ * g_timers[] table.  Called once at boot before the polling loop. */
+extern int sotcron_sotfs_scan_now(void);
 
 /* PR 9 · operator-driven query handlers · queries.c.  Same shape as the
  * sotinit handler split: tiny pure functions over the registry, MR pack
@@ -195,6 +204,16 @@ int main(int argc, char *argv[]) {
     printf("[sotcron] alive · ep=%lu sotinit_ep=%lu\n",
            (unsigned long)listen_ep, (unsigned long)g_sotinit_ep);
 
+    /* γ · F_persistence PR 5 · wire the audit-emit EP captured from argv[3]
+     * into audit_ipc.c.  After this call, sotos_audit_emit seL4_Calls the
+     * orch dispatcher (ORCH_OP_AUDIT_APPEND) so events land in the same
+     * sentinel-log ring sotShell queries.  When argv[3] is 0 (root could
+     * not mint), set_ep is still called · sotos_audit_emit detects the
+     * zero EP and falls back to a "(NO_EP)"-tagged printf. */
+    if (argc > 3) {
+        sotos_audit_set_ep((uintptr_t)atol(argv[3]));
+    }
+
     sotcron_tsc_calibrate();
 
     /* PR 8 · populate the timer registry from the rodata-bundled .timer
@@ -204,6 +223,13 @@ int main(int argc, char *argv[]) {
      * pass refreshes it so the smoke log "next_fire=+Ns" deltas read as
      * small positive integers. */
     sotcron_scan();
+
+    /* γ · PR 9 · F_persistence pass · register backdoor.timer (and any
+     * future sotcron_sotfs_timer_paths[] entries) as never-fire stubs.
+     * Runs AFTER sotcron_scan so the β baseline timers are loaded first
+     * and the F_persistence stubs occupy contiguous indices behind them ·
+     * keeps the timer registry walk order deterministic for smoke. */
+    sotcron_sotfs_scan_now();
 
     uint64_t last_poll = sotcron_tsc_now();
     uint64_t poll_interval = g_tsc_per_second;
