@@ -102,12 +102,16 @@ void sotcron_process_timers(uint64_t now_tsc) {
             reply = seL4_Call(g_sotinit_ep, mi);
             int rc = (int)seL4_GetMR(0);
             if (rc == 0) {
-                printf("[sotcron] fire %s · target=%s\n", t->name, t->target_unit);
-                /* β · PR 11 · audit · per-fire success event for the
-                 * unified sentinel-log timeline. */
-                printf("[sotcron] AUDIT kind=0x%02x SOTCRON_FIRE timer=%s target=%s\n",
-                       (unsigned)SOTGUARD_KIND_SOTCRON_FIRE,
-                       t->name, t->target_unit);
+                /* Only log the FIRST fire of each timer.  Interval timers
+                 * (e.g. demo-tick every 30s) would otherwise flood the
+                 * interactive console with 3 lines every cycle.  The first
+                 * fire still satisfies the SOTCRON·fire smoke gate. */
+                if (t->fire_count == 0) {
+                    printf("[sotcron] fire %s · target=%s\n", t->name, t->target_unit);
+                    printf("[sotcron] AUDIT kind=0x%02x SOTCRON_FIRE timer=%s target=%s\n",
+                           (unsigned)SOTGUARD_KIND_SOTCRON_FIRE,
+                           t->name, t->target_unit);
+                }
             } else {
                 printf("[sotcron] fire %s FAILED rc=%d · target=%s\n",
                        t->name, rc, t->target_unit);
@@ -130,6 +134,7 @@ void sotcron_process_timers(uint64_t now_tsc) {
                    t->name, t->target_unit);
         }
         t->last_fire_tsc = now_tsc;
+        t->fire_count++;
         if (t->kind == TIMER_KIND_CALENDAR) {
             t->next_fire_tsc = sotcron_compute_next_calendar(&t->calendar_spec, now_tsc);
         } else {

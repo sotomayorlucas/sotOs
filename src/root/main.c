@@ -271,6 +271,28 @@ int main(void)
         }
     }
 
+    /* sotnano PR 2 · gap-buffer unit test ELF · configured here while the
+     * allocman pool is fresh, spawned later (Phase 2) alongside the other
+     * unit fixtures so all tests print PASS/FAIL lines before orch's main
+     * demo starts.  Same "configure before delegate" rationale as the
+     * procd/wal unit fixtures above. */
+    sel4utils_process_t sotnano_unit_proc;
+    memset(&sotnano_unit_proc, 0, sizeof(sotnano_unit_proc));
+    int sotnano_unit_configured = 0;
+    {
+        sel4utils_process_config_t sn_cfg = process_config_default_simple(
+            &env.simple, "sotOs-sotnano-unit", seL4_MaxPrio);
+        sn_cfg = process_config_mcp(sn_cfg, seL4_MaxPrio);
+        int sn_cfg_rc = sel4utils_configure_process_custom(
+            &sotnano_unit_proc, &env.vka, &env.vspace, sn_cfg);
+        if (sn_cfg_rc != 0) {
+            printf("[root] sotnano-unit configure failed (rc=%d)\n", sn_cfg_rc);
+        } else {
+            sotnano_unit_configured = 1;
+            printf("[root] sotnano-unit configured\n");
+        }
+    }
+
     /* sotinit Path D · Phase 1: allocate sotinit listen EP + configure
      * sotinit process BEFORE spawning orch · same allocman-pool-freshness
      * rationale as procd above.  sotinit is the systemd-style init
@@ -854,6 +876,22 @@ int main(void)
             printf("[root] wal-unit spawned\n");
         } else {
             printf("[root] wal-unit spawn failed (rc=%d)\n", wal_run_rc);
+        }
+    }
+
+    /* sotnano PR 2 · gap-buffer unit test · prints [sotnano-unit] PASS
+     * lines + ALL PASS.  Spawned alongside the other unit fixtures so all
+     * tests fire before the heavier demo workload below.  Blocks forever
+     * after via seL4_Yield · that's fine, root has moved on. */
+    if (sotnano_unit_configured) {
+        char *sotnano_unit_argv[1] = { "sotOs-sotnano-unit" };
+        int sn_run_rc = sel4utils_spawn_process_v(
+            &sotnano_unit_proc, &env.vka, &env.vspace,
+            1, sotnano_unit_argv, 1 /* resume */);
+        if (sn_run_rc == 0) {
+            printf("[root] sotnano-unit spawned\n");
+        } else {
+            printf("[root] sotnano-unit spawn failed (rc=%d)\n", sn_run_rc);
         }
     }
 
