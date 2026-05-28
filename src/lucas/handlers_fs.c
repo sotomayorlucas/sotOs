@@ -841,6 +841,28 @@ int64_t lucas_sys_openat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
     return rc;
 }
 
+/* === Spec A · unlink(87) · delete a file by path ========================== */
+
+extern int lucas_sotfs_unlink(const char *path);
+
+/* unlink(path): copy the path from the client vspace and route to the sotfs
+ * backend, which WAL-logs the deletion by parent_id+name (replay-stable like
+ * create_file) so the removal survives simreboot.  The [vfs] log line makes
+ * the /tmp→root path-namespace mapping explicit. */
+int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
+                         uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                         uint64_t _a4, uint64_t _a5)
+{
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    char path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)path_vaddr,
+                                    path, sizeof(path)) < 0)
+        return -(int64_t)LX_EFAULT;
+    printf("[vfs] unlink %s\n", path);
+    int rc = lucas_sotfs_unlink(path);
+    return (rc == 0) ? 0 : (int64_t)rc;
+}
+
 /* === L10: pread64 · positional read ======================================= */
 
 /* pread64(fd, buf, count, offset): vi reads file content at a specific offset.

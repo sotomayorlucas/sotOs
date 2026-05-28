@@ -83,6 +83,7 @@ int64_t lucas_sys_poll            (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_pselect6        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_ppoll           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_openat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_unlink          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_pread64         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* L11-α-1 · Python compatibility stubs (handlers_python.c) */
 int64_t lucas_sys_futex           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -243,6 +244,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_read:         return lucas_sys_read;
         case LX_SYS_write:        return lucas_sys_write;
         case LX_SYS_open:         return lucas_sys_open;
+        case LX_SYS_unlink:       return lucas_sys_unlink;
         case LX_SYS_close:        return lucas_sys_close;
         case LX_SYS_lseek:        return lucas_sys_lseek;
         case LX_SYS_stat:         return lucas_sys_stat;

@@ -43,6 +43,7 @@
 #define LX_SYS_kill          62
 #define LX_SYS_uname         63
 #define LX_SYS_fcntl         72
+#define LX_SYS_unlink        87
 #define LX_SYS_getcwd        79
 #define LX_SYS_readlink      89
 #define LX_SYS_getrlimit     97
