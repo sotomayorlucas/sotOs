@@ -172,6 +172,8 @@ void  sotfs_wal_log_rename     (uint64_t tx, int p_src,  const char *old_name,
                                               int p_dst,  const char *new_name);
 void  sotfs_wal_log_write      (uint64_t tx, int file_id, uint32_t offset,
                                   const void *buf, uint32_t len);
+void  sotfs_wal_log_write_path (uint64_t tx, const char *path, uint32_t offset,
+                                  const void *buf, uint32_t len);
 void  sotfs_wal_log_plant      (uint64_t tx, const char *path,
                                   const void *content, uint32_t len);
 

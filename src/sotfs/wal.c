@@ -156,6 +156,17 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
         return sotfs_rewrite_rename(g, rec->parent_id, rec->name,
                                        rec->new_parent_id, rec->name2);
     case SOTFS_WAL_KIND_WRITE:
+        /* If the record carries a path (rec->name set), resolve the inode
+         * by path · inode IDs are NOT stable across replay (the demo plants
+         * run after replay in lazy_init, shifting allocation), so a write
+         * keyed only on target_id lands on the wrong/absent inode and the
+         * file replays empty.  Path resolution is stable like PLANT.
+         * Legacy writes with no name fall back to target_id. */
+        if (rec->name[0] != '\0') {
+            int fid = sotfs_resolve_path(g, rec->name);
+            if (fid == 0) return -2; /* ENOENT · create_file record precedes it */
+            return sotfs_file_write(g, fid, rec->offset, rec->blob, rec->blob_len);
+        }
         return sotfs_file_write(g, rec->target_id, rec->offset,
                                    rec->blob, rec->blob_len);
     case SOTFS_WAL_KIND_PLANT: {
@@ -347,6 +358,29 @@ void sotfs_wal_log_write(uint64_t tx, int file_id, uint32_t offset,
     sotfs_wal_append(&r);
     printf("[wal] tx=%lu kind=write inode=%d off=%u len=%u\n",
            (unsigned long)tx, file_id, offset, len);
+}
+
+/* Path-keyed write · replay resolves the inode by path (stable across
+ * reboots) instead of target_id (which is not).  Used by sotnano's
+ * chunked save so edited files survive simreboot. */
+void sotfs_wal_log_write_path(uint64_t tx, const char *path, uint32_t offset,
+                              const void *buf, uint32_t len) {
+    sotfs_wal_record_t r;
+    prep_header(&r, SOTFS_WAL_KIND_WRITE, tx);
+    r.target_id = 0;
+    r.offset    = offset;
+    if (path) {
+        size_t pl = strlen(path);
+        if (pl >= SOTFS_WAL_NAME_BYTES) pl = SOTFS_WAL_NAME_BYTES - 1;
+        memcpy(r.name, path, pl);
+        r.name[pl] = '\0';
+    }
+    uint32_t n = len > SOTFS_WAL_MAX_BLOB ? SOTFS_WAL_MAX_BLOB : len;
+    r.blob_len  = n;
+    memcpy(r.blob, buf, n);
+    sotfs_wal_append(&r);
+    printf("[wal] tx=%lu kind=write path=%s off=%u len=%u\n",
+           (unsigned long)tx, path ? path : "?", offset, len);
 }
 
 void sotfs_wal_log_plant(uint64_t tx, const char *path,

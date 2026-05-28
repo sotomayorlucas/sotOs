@@ -434,7 +434,11 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
     sto_local_tx_t tx = sto_local_begin("sotfs:write", ex2);
     int w = sotfs_file_write(&g_sotfs, file_id, off, data, len);
     if (w < 0) { sto_local_abort(tx); return -28; }
-    sotfs_wal_log_write((uint64_t)tx, file_id, off, data, len);
+    /* Log keyed on PATH (not inode_id) so the file survives simreboot:
+     * inode IDs are not stable across WAL replay (demo plants run after
+     * replay and shift allocation), so a target_id-keyed write replays to
+     * the wrong inode and the edited file comes back empty. */
+    sotfs_wal_log_write_path((uint64_t)tx, fs_path, off, data, len);
     sto_local_commit(tx);
     return w;
 }
