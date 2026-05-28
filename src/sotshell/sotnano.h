@@ -44,6 +44,10 @@ void sotnano_move_horiz(sotnano_editor_t *e, int delta); /* left/right by one ch
 void sotnano_move_home(sotnano_editor_t *e);             /* line start               */
 void sotnano_move_end(sotnano_editor_t *e);              /* line end                 */
 
+/* Cut / uncut line (PR 8) · Ctrl+K / Ctrl+U. */
+void sotnano_cut_line(sotnano_editor_t *e);              /* cut current logical line */
+void sotnano_uncut_line(sotnano_editor_t *e);            /* paste cut buffer + \n    */
+
 /* Editor entry point (wired in later PRs). */
 int sotnano_run(seL4_CPtr orch_ep, const char *path);
 

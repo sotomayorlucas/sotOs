@@ -1117,6 +1117,10 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
         } else if (c == 0x0C) {               /* Ctrl+L · re-probe + redraw */
             sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
             printf("\033[2J");
+        } else if (c == 0x0B) {               /* Ctrl+K · cut line */
+            sotnano_cut_line(&e);
+        } else if (c == 0x15) {               /* Ctrl+U · uncut line */
+            sotnano_uncut_line(&e);
         } else if (c == 0x7F || c == 0x08) {  /* Backspace */
             sotnano_gap_delete_back(&e.gap); e.dirty = 1;
         } else if (c == 0x0D || c == 0x0A) {  /* Enter */

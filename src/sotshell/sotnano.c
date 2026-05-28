@@ -165,6 +165,38 @@ void sotnano_move_end(sotnano_editor_t *e) {
     sotnano_gap_move_to(&e->gap, pos);
 }
 
+/* ------------------------------------------------------------------ */
+/* PR 8 · cut / uncut line (Ctrl+K / Ctrl+U).  These live here beside  */
+/* sotnano_row_start / sotnano_total_rows (static) which they need ·   */
+/* exposed to the run loop in main.c via sotnano.h prototypes.         */
+/* ------------------------------------------------------------------ */
+
+static char g_sotnano_cut[SOTNANO_BUF_MAX]; static uint32_t g_sotnano_cut_len;
+
+void sotnano_cut_line(sotnano_editor_t *e) {
+    int row, col; sotnano_gap_cursor_rowcol(&e->gap, &row, &col);
+    uint32_t start = sotnano_row_start(&e->gap, row);
+    uint32_t len = sotnano_gap_len(&e->gap);
+    uint32_t end = start;
+    while (end < len && sotnano_gap_char_at(&e->gap, end) != '\n') end++;
+    /* copy [start,end) to cut buffer */
+    g_sotnano_cut_len = 0;
+    for (uint32_t i = start; i < end && g_sotnano_cut_len < SOTNANO_BUF_MAX; ++i)
+        g_sotnano_cut[g_sotnano_cut_len++] = sotnano_gap_char_at(&e->gap, i);
+    /* delete [start, end] including trailing newline if present */
+    uint32_t del_end = (end < len) ? end + 1 : end;
+    sotnano_gap_move_to(&e->gap, del_end);
+    for (uint32_t i = start; i < del_end; ++i) sotnano_gap_delete_back(&e->gap);
+    e->dirty = 1;
+}
+
+void sotnano_uncut_line(sotnano_editor_t *e) {
+    for (uint32_t i = 0; i < g_sotnano_cut_len; ++i)
+        sotnano_gap_insert(&e->gap, g_sotnano_cut[i]);
+    sotnano_gap_insert(&e->gap, '\n');
+    e->dirty = 1;
+}
+
 void sotnano_probe_size(int (*getch)(void), int *rows, int *cols) {
     *rows = 24; *cols = 80;                 /* fallback */
     printf("\033[999;999H\033[6n");
