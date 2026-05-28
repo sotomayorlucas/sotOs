@@ -67,6 +67,65 @@ void sotnano_gap_cursor_rowcol(const sotnano_gap_t *g, int *row, int *col) {
     *row = r; *col = c;
 }
 
+/* Count total logical rows (newlines + 1). */
+static int sotnano_total_rows(const sotnano_gap_t *g) {
+    int rows = 1; uint32_t len = sotnano_gap_len(g);
+    for (uint32_t i = 0; i < len; ++i)
+        if (sotnano_gap_char_at(g, i) == '\n') rows++;
+    return rows;
+}
+
+/* Logical offset of the first char of logical row `target` (0-based). */
+static uint32_t sotnano_row_start(const sotnano_gap_t *g, int target) {
+    if (target <= 0) return 0;
+    int row = 0; uint32_t len = sotnano_gap_len(g);
+    for (uint32_t i = 0; i < len; ++i)
+        if (sotnano_gap_char_at(g, i) == '\n') { if (++row == target) return i + 1; }
+    return len;
+}
+
+void sotnano_render(sotnano_editor_t *e) {
+    int text_rows = e->rows - 2;             /* title + status reserve 2 */
+    int cur_row, cur_col;
+    sotnano_gap_cursor_rowcol(&e->gap, &cur_row, &cur_col);
+
+    /* keep cursor visible */
+    if (cur_row < e->scroll_top) e->scroll_top = cur_row;
+    if (cur_row >= e->scroll_top + text_rows) e->scroll_top = cur_row - text_rows + 1;
+
+    printf("\033[H");                        /* home (no full clear · per-row \e[K) */
+    /* Title bar (reverse video). */
+    printf("\033[7m\033[K sotnano · %s · %d lines%s\033[0m\r\n",
+           e->path, sotnano_total_rows(&e->gap), e->dirty ? " · [modified]" : "");
+
+    uint32_t len = sotnano_gap_len(&e->gap);
+    for (int sr = 0; sr < text_rows; ++sr) {
+        int lr = e->scroll_top + sr;
+        printf("\033[K");
+        if (lr < sotnano_total_rows(&e->gap)) {
+            uint32_t off = sotnano_row_start(&e->gap, lr);
+            int col = 0;
+            for (uint32_t i = off; i < len; ++i) {
+                char ch = sotnano_gap_char_at(&e->gap, i);
+                if (ch == '\n') break;
+                if (col >= e->cols - 1) { printf(">"); break; }
+                putchar(ch); col++;
+            }
+        } else {
+            printf("~");
+        }
+        printf("\r\n");
+    }
+    /* Status bar. */
+    printf("\033[7m\033[K ^O Save  ^X Exit  ^K Cut  ^U Uncut  ^W Search  ^Z Undo\033[0m");
+
+    /* Place hardware cursor. */
+    int screen_row = (cur_row - e->scroll_top) + 2;   /* +1 title, +1 to 1-based */
+    int screen_col = (cur_col < e->cols - 1 ? cur_col : e->cols - 1) + 1;
+    printf("\033[%d;%dH", screen_row, screen_col);
+    fflush(stdout);
+}
+
 void sotnano_probe_size(int (*getch)(void), int *rows, int *cols) {
     *rows = 24; *cols = 80;                 /* fallback */
     printf("\033[999;999H\033[6n");

@@ -35,6 +35,8 @@ typedef struct {
 
 void sotnano_probe_size(int (*getch)(void), int *rows, int *cols);
 
+void sotnano_render(sotnano_editor_t *e);
+
 /* Editor entry point (wired in later PRs). */
 int sotnano_run(seL4_CPtr orch_ep, const char *path);
 

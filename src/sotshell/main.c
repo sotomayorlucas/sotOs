@@ -35,6 +35,7 @@
 #include <sotcron/timer.h>        /* SOTCRON_NAME_MAX */
 #include "parser.h"               /* v0.7 · S2 · parser layer */
 #include "glob.h"                 /* v0.7 · S2 · glob expansion */
+#include "sotnano.h"              /* sotnano · full-screen editor */
 
 /* Forward decl from parser.c · set from main(). */
 extern seL4_CPtr g_parser_orch_ep;
@@ -965,6 +966,34 @@ static int cmd_edit(seL4_CPtr orch_ep, const char *path)
         g_edit_n_lines++;
         g_edit_dirty = 1;
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* sotnano_run · PR 4 dev-only · empty buffer + render + Ctrl+X exit   */
+/* Replaced by PR 5/11 (full key dispatch + real nano/edit verbs).     */
+/* ------------------------------------------------------------------ */
+/* PR 4 dev-only · empty buffer + render + Ctrl+X to leave. Replaced by PR 5/11. */
+int sotnano_run(seL4_CPtr orch_ep, const char *path) {
+    static sotnano_editor_t e;
+    memset(&e, 0, sizeof(e));
+    e.orch_ep = orch_ep;
+    strncpy(e.path, path && *path ? path : "/tmp/untitled", sizeof(e.path) - 1);
+    sotnano_gap_init(&e.gap);
+    extern int serial_getchar(void);
+    sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
+    printf("\033[2J");
+    sotnano_render(&e);
+    while (1) {
+        int c = serial_getchar();
+        if (c == 0) { seL4_Yield(); continue; }
+        if (c == 0x18) break;                /* Ctrl+X */
+        if (c >= 0x20 && c < 0x7F) { sotnano_gap_insert(&e.gap, (char)c); e.dirty = 1; }
+        else if (c == 0x0D || c == 0x0A) sotnano_gap_insert(&e.gap, '\n');
+        else if (c == 0x7F || c == 0x08) sotnano_gap_delete_back(&e.gap);
+        sotnano_render(&e);
+    }
+    printf("\033[2J\033[H");
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2313,6 +2342,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  cron <action> [timer]     · β · PR 9 · operator-driven sotcron query (list|now)\n");
         printf("  edit <path>               · open the in-shell line editor on a sotfs file (max 240 bytes)\n");
         return 0;
+    }
+    if (strncmp(cmd, "nano-dev", 8) == 0) {
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        while (*rest == ' ') ++rest;
+        return sotnano_run(orch_ep, rest);
     }
     if (strncmp(cmd, "edit", 4) == 0 && (cmd[4] == ' ' || cmd[4] == '\0')) {
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
