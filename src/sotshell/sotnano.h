@@ -29,6 +29,7 @@ typedef struct {
     int   rows, cols;       /* screen size */
     int   scroll_top;       /* first visible logical row */
     int   dirty;
+    int   paste_mode;       /* PR 7 · 1 between \e[200~ and \e[201~ markers */
     char  path[128];
     seL4_CPtr orch_ep;
 } sotnano_editor_t;

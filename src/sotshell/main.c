@@ -1038,6 +1038,7 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
     sotnano_load(&e);
     extern int serial_getchar(void);
     sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
+    printf("\033[?2004h");                    /* PR 7 · enable bracketed paste */
     printf("\033[2J");
     sotnano_render(&e);
 
@@ -1046,23 +1047,60 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
         int c = serial_getchar();
         if (c == 0) { seL4_Yield(); continue; }
 
-        if (c == 0x1B) {                      /* ESC · arrows/Home/End/Pg */
+        if (c == 0x1B) {                      /* ESC · arrows/Home/End/Pg/paste */
             int b1 = 0; while ((b1 = serial_getchar()) == 0) seL4_Yield();
             if (b1 != '[') continue;
             int b2 = 0; while ((b2 = serial_getchar()) == 0) seL4_Yield();
-            switch (b2) {
+            /* Unified CSI parser · PR 7.  If b2 is a digit, accumulate the
+             * full number and read the final byte; numeric-CSI ends in '~'
+             * (5~/6~ PgUp/PgDn · 200~/201~ bracketed-paste markers).  A
+             * non-digit b2 is a letter-CSI final byte (A/B/C/D/H/F) handled
+             * by the movement switch below.  Plain arrows therefore still
+             * dispatch correctly on terminals without bracketed paste. */
+            int num = 0, fb = b2, got_num = 0;
+            if (fb >= '0' && fb <= '9') {
+                num = fb - '0'; got_num = 1;
+                int d; while ((d = serial_getchar()) == 0) seL4_Yield();
+                while (d >= '0' && d <= '9') {
+                    num = num * 10 + (d - '0');
+                    while ((d = serial_getchar()) == 0) seL4_Yield();
+                }
+                fb = d;                          /* final byte after the digits */
+            }
+            if (got_num && fb == '~') {
+                if (num == 200) {                /* paste begin · no redraw */
+                    e.paste_mode = 1;
+                } else if (num == 201) {         /* paste end · single redraw */
+                    e.paste_mode = 0;
+                    sotnano_render(&e);
+                } else if (num == 5) {           /* PgUp · preserve redraw */
+                    sotnano_move_vert(&e, -(e.rows - 3));
+                    sotnano_render(&e);
+                } else if (num == 6) {           /* PgDn · preserve redraw */
+                    sotnano_move_vert(&e, +(e.rows - 3));
+                    sotnano_render(&e);
+                }
+                continue;                        /* numeric-CSI fully consumed */
+            }
+            /* letter-CSI · fb is a final byte (A/B/C/D/H/F) */
+            switch (fb) {
                 case 'A': sotnano_move_vert(&e, -1); break;
                 case 'B': sotnano_move_vert(&e, +1); break;
                 case 'C': sotnano_move_horiz(&e, +1); break;
                 case 'D': sotnano_move_horiz(&e, -1); break;
                 case 'H': sotnano_move_home(&e); break;
                 case 'F': sotnano_move_end(&e); break;
-                case '5': { int t; while ((t = serial_getchar()) == 0) seL4_Yield(); (void)t; }
-                          sotnano_move_vert(&e, -(e.rows-3)); break; /* PgUp · consume '~' */
-                case '6': { int t; while ((t = serial_getchar()) == 0) seL4_Yield(); (void)t; }
-                          sotnano_move_vert(&e, +(e.rows-3)); break; /* PgDn · consume '~' */
                 default: break;
             }
+        } else if (e.paste_mode) {            /* PR 7 · inside bracketed paste */
+            /* Defensive: only printable + newline.  Ignore other control
+             * bytes (the 201~ marker exits paste via the ESC path above). */
+            if (c == 0x0D || c == 0x0A) sotnano_gap_insert(&e.gap, '\n'), e.dirty = 1;
+            else if (c >= 0x20 && c < 0x7F) {
+                if (sotnano_gap_insert(&e.gap, (char)c) == 0) e.dirty = 1;
+            }
+            /* no per-char render · single redraw on 201~ */
+            continue;
         } else if (c == 0x0F) {               /* Ctrl+O · save */
             int rc = sotnano_save(&e);
             /* status line shown on next render; transient message optional */
@@ -1088,8 +1126,9 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
                 /* full · ignore (status shown by render of [modified]) */;
             else e.dirty = 1;
         }
-        sotnano_render(&e);
+        if (!e.paste_mode) sotnano_render(&e);   /* PR 7 · suppress per-char render mid-paste */
     }
+    printf("\033[?2004l");                    /* PR 7 · disable bracketed paste */
     printf("\033[2J\033[H");
     return 0;
 }
