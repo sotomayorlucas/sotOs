@@ -54,7 +54,14 @@ extern seL4_CPtr orch_get_sentinel_ep(void);
 static uint64_t sg_sentinel_monotonic = 0;
 
 void sentinel_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
-    (void)fd;
+    /* Spec A · console/FS boundary.  Writes to stdout(1)/stderr(2) are
+     * console output, not filesystem mutations.  They must NOT count
+     * toward write_count nor forward a SENTINEL_EV_WRITE — otherwise a
+     * print-only program (e.g. a Python script) crosses the Tier-1
+     * threshold and floods the log.  Real-file writes (fd >= 3) are
+     * unchanged.  The serial write itself already happened in
+     * lucas_sys_write before this hook, so console output is unaffected. */
+    if (fd == 1 || fd == 2) return;
     st->write_count++;
 
     /* A3-Phase-B · Forward SENTINEL_EV_WRITE to external sentinel process.
