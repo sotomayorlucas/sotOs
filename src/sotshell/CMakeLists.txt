@@ -4,7 +4,8 @@ add_executable(sotOs-shell
     history.c
     completion.c
     parser.c
-    glob.c)
+    glob.c
+    sotnano.c)
 
 target_include_directories(sotOs-shell PRIVATE
     ${CMAKE_SOURCE_DIR}/include)

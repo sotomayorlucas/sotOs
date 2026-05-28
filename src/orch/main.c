@@ -968,6 +968,47 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(pr != 0 ? 1 : 0, 0, 0, 1));
                             printf("[orch] sotShell SOTFS_PLANT path=%s len=%u rc=%d\n",
                                    req.path, req.content_len, pr);
+                        } else if (shell_op == ORCH_OP_SOTFS_WRITE_AT) {
+                            orch_sotfs_write_at_req_t req;
+                            memset(&req, 0, sizeof(req));
+                            {
+                                size_t nw = sizeof(req) / sizeof(seL4_Word);
+                                if (shell_len < nw) nw = shell_len;
+                                seL4_Word *dst = (seL4_Word *)&req;
+                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
+                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
+                            }
+                            extern int lucas_sotfs_write_at(const char *, uint32_t, const uint8_t *,
+                                                            uint32_t, int);
+                            int rc = lucas_sotfs_write_at(req.path, req.offset, req.data,
+                                                          req.len, req.truncate);
+                            seL4_Reply(seL4_MessageInfo_new((unsigned)(rc < 0 ? -rc : 0), 0, 0, 0));
+                            printf("[orch] sotShell SOTFS_WRITE_AT path=%s off=%u len=%u trunc=%u rc=%d\n",
+                                   req.path, req.offset, req.len, req.truncate, rc);
+                        } else if (shell_op == ORCH_OP_SOTFS_READ_AT) {
+                            orch_sotfs_read_at_req_t req;
+                            memset(&req, 0, sizeof(req));
+                            {
+                                size_t nw = sizeof(req) / sizeof(seL4_Word);
+                                if (shell_len < nw) nw = shell_len;
+                                seL4_Word *dst = (seL4_Word *)&req;
+                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
+                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
+                            }
+                            orch_sotfs_read_at_reply_t rep;
+                            memset(&rep, 0, sizeof(rep));
+                            extern int lucas_sotfs_read_at(const char *, uint32_t, uint8_t *, uint32_t);
+                            uint32_t want = req.max > ORCH_SOTFS_READ_AT_CHUNK
+                                          ? ORCH_SOTFS_READ_AT_CHUNK : req.max;
+                            int nr = lucas_sotfs_read_at(req.path, req.offset, rep.data, want);
+                            rep.rc  = nr;
+                            rep.len = (nr > 0) ? (uint32_t)nr : 0;
+                            size_t nw_r = sizeof(rep) / sizeof(seL4_Word);
+                            seL4_Word *src_r = (seL4_Word *)&rep;
+                            for (size_t i = 0; i < nw_r; ++i) seL4_SetMR(i, src_r[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_r));
+                            printf("[orch] sotShell SOTFS_READ_AT path=%s off=%u rc=%d\n",
+                                   req.path, req.offset, nr);
                         } else if (shell_op == ORCH_OP_SOTFS_MKDIR) {
                             orch_sotfs_path_req_t req;
                             memset(&req, 0, sizeof(req));

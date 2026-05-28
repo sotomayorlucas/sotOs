@@ -35,6 +35,7 @@
 #include <sotcron/timer.h>        /* SOTCRON_NAME_MAX */
 #include "parser.h"               /* v0.7 · S2 · parser layer */
 #include "glob.h"                 /* v0.7 · S2 · glob expansion */
+#include "sotnano.h"              /* sotnano · full-screen editor */
 
 /* Forward decl from parser.c · set from main(). */
 extern seL4_CPtr g_parser_orch_ep;
@@ -156,7 +157,6 @@ static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path);
 static int cmd_simreboot(seL4_CPtr orch_ep);
 static int cmd_systemctl(int argc, char **argv);
 static int cmd_cron(int argc, char **argv);
-static int cmd_edit(seL4_CPtr orch_ep, const char *path);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ *
@@ -627,12 +627,41 @@ static int cmd_cat(seL4_CPtr orch_ep, const char *path)
         printf("[cat] error rc=%d\n", reply.rc);
         return 1;
     }
-    /* Print raw bytes (null-terminate for safety). */
-    if (reply.data_len < ORCH_SOTFS_CAT_MAX_BYTES)
-        reply.data[reply.data_len] = '\0';
-    else
-        reply.data[ORCH_SOTFS_CAT_MAX_BYTES - 1] = '\0';
-    printf("%s\n", (char *)reply.data);
+
+    /* The single CAT op returns only the first 512 bytes.  Print them, then
+     * continue with chunked READ_AT so the WHOLE file is shown (not just the
+     * head · the previous version truncated every file at 512 bytes). */
+    uint32_t shown = reply.data_len;
+    if (shown > ORCH_SOTFS_CAT_MAX_BYTES) shown = ORCH_SOTFS_CAT_MAX_BYTES;
+    for (uint32_t k = 0; k < shown; ++k) putchar((char)reply.data[k]);
+
+    uint32_t off = shown;
+    while (shown == ORCH_SOTFS_CAT_MAX_BYTES) {   /* head was full · more may follow */
+        orch_sotfs_read_at_req_t rreq;
+        memset(&rreq, 0, sizeof(rreq));
+        strncpy(rreq.path, req.path, ORCH_SOTFS_PATH_MAX - 1);
+        rreq.offset = off;
+        rreq.max    = ORCH_SOTFS_READ_AT_CHUNK;
+        size_t nw = sizeof(rreq) / sizeof(seL4_Word);
+        seL4_Word *s2 = (seL4_Word *)&rreq;
+        for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, s2[i]);
+        seL4_MessageInfo_t ri =
+            seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_SOTFS_READ_AT, 0, 0, nw));
+        orch_sotfs_read_at_reply_t rrep;
+        memset(&rrep, 0, sizeof(rrep));
+        size_t rl = seL4_MessageInfo_get_length(ri);
+        size_t rn = sizeof(rrep) / sizeof(seL4_Word);
+        if (rl > rn) rl = rn;
+        seL4_Word *d2 = (seL4_Word *)&rrep;
+        for (size_t i = 0; i < rl; ++i) d2[i] = seL4_GetMR(i);
+        if (rrep.rc < 0 || rrep.len == 0) break;
+        uint32_t got = rrep.len > ORCH_SOTFS_READ_AT_CHUNK
+                     ? ORCH_SOTFS_READ_AT_CHUNK : rrep.len;
+        for (uint32_t k = 0; k < got; ++k) putchar((char)rrep.data[k]);
+        off += got;
+        if (got < ORCH_SOTFS_READ_AT_CHUNK) break;   /* short read = EOF */
+    }
+    putchar('\n');
     return 0;
 }
 
@@ -665,306 +694,204 @@ static int cmd_plant(seL4_CPtr orch_ep, const char *path, const char *content)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_edit · in-shell line-based editor with preview                 */
-/*                                                                    */
-/* Usage: edit <path>                                                 */
-/*                                                                    */
-/* Operator-friendly editor that loads an existing sotfs file (if     */
-/* any) via SOTFS_CAT, accepts line input, and writes back via        */
-/* SOTFS_PLANT.  Not a real cursor-based editor (the host terminal    */
-/* would need stty -icanon -echo for raw mode), but covers the demo   */
-/* use case of "write a quick Python script and run it".              */
-/*                                                                    */
-/* Commands inside the editor:                                        */
-/*   <text>       · append (or insert if in :i mode)                  */
-/*   :p           · preview (box-framed)                              */
-/*   :d <N>       · delete line N (1-indexed)                         */
-/*   :i <N>       · next text input inserts before line N             */
-/*   :r <N> <txt> · replace line N with txt                           */
-/*   :wq / :w     · save & quit / save                                */
-/*   :q / :q!     · quit (! discards unsaved changes)                 */
-/*   :h           · help                                              */
-/*                                                                    */
-/* Constraints: ORCH_SOTFS_PLANT_CONTENT_MAX = 256 bytes total file   */
-/* size.  Editor keeps up to EDIT_MAX_LINES lines · suitable for      */
-/* short Python scripts (<= ~30 lines).                               */
+/* sotnano load/save · PR 6 · chunked sotfs I/O over orch_ep.          */
+/* Live here (not sotnano.c) because they need orch_ep + the ORCH_OP_* */
+/* SOTFS constants from <orch/proto.h> (already included above) and    */
+/* sit right beside sotnano_run, which owns the orch_ep handle.        */
 /* ------------------------------------------------------------------ */
-#define EDIT_MAX_LINES   32
-#define EDIT_MAX_LINE    100
-#define EDIT_MAX_BUF     240    /* leave headroom under PLANT_CONTENT_MAX */
-
-typedef struct {
-    char text[EDIT_MAX_LINE];
-    int  len;
-} edit_line_t;
-
-static edit_line_t g_edit_lines[EDIT_MAX_LINES];
-static int  g_edit_n_lines;
-static int  g_edit_dirty;
-static int  g_edit_insert_at;   /* -1 = append, otherwise = index */
-static char g_edit_path[ORCH_SOTFS_PATH_MAX];
-
-static void edit_reset(void) {
-    g_edit_n_lines = 0;
-    g_edit_dirty = 0;
-    g_edit_insert_at = -1;
-    memset(g_edit_lines, 0, sizeof(g_edit_lines));
-}
-
-static int edit_parse_int(const char *s, const char **end) {
-    int n = 0;
-    while (*s == ' ') s++;
-    while (*s >= '0' && *s <= '9') { n = n * 10 + (*s - '0'); s++; }
-    if (end) *end = s;
-    return n;
-}
-
-static void edit_load(seL4_CPtr orch_ep, const char *path) {
-    orch_sotfs_path_req_t req;
-    memset(&req, 0, sizeof(req));
-    strncpy(req.path, path, ORCH_SOTFS_PATH_MAX - 1);
-    size_t nw = sizeof(req) / sizeof(seL4_Word);
-    seL4_Word *src = (seL4_Word *)&req;
-    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nw);
-    info = seL4_Call(orch_ep, info);
-
-    orch_sotfs_cat_reply_t reply;
-    memset(&reply, 0, sizeof(reply));
-    size_t rlen = seL4_MessageInfo_get_length(info);
-    size_t rnw  = sizeof(reply) / sizeof(seL4_Word);
-    if (rlen > rnw) rlen = rnw;
-    seL4_Word *dst = (seL4_Word *)&reply;
-    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
-
-    if (reply.rc < 0) return;  /* file doesn't exist · start empty */
-
-    uint32_t pos = 0;
-    while (pos < reply.data_len && g_edit_n_lines < EDIT_MAX_LINES) {
-        edit_line_t *L = &g_edit_lines[g_edit_n_lines];
-        L->len = 0;
-        while (pos < reply.data_len && L->len < EDIT_MAX_LINE - 1) {
-            char c = (char)reply.data[pos++];
-            if (c == '\n') break;
-            L->text[L->len++] = c;
-        }
-        L->text[L->len] = '\0';
-        g_edit_n_lines++;
+static void sotnano_load(sotnano_editor_t *e) {
+    sotnano_gap_init(&e->gap);
+    uint32_t off = 0;
+    while (off < SOTNANO_BUF_MAX) {
+        orch_sotfs_read_at_req_t req; memset(&req, 0, sizeof(req));
+        strncpy(req.path, e->path, ORCH_SOTFS_PATH_MAX - 1);
+        req.offset = off; req.max = ORCH_SOTFS_READ_AT_CHUNK;
+        size_t nw = sizeof(req)/sizeof(seL4_Word);
+        seL4_Word *src = (seL4_Word *)&req;
+        for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+        seL4_MessageInfo_t info =
+            seL4_Call(e->orch_ep, seL4_MessageInfo_new(ORCH_OP_SOTFS_READ_AT, 0, 0, nw));
+        orch_sotfs_read_at_reply_t rep; memset(&rep, 0, sizeof(rep));
+        size_t rl = seL4_MessageInfo_get_length(info);
+        size_t rn = sizeof(rep)/sizeof(seL4_Word);
+        if (rl > rn) rl = rn;
+        seL4_Word *dst = (seL4_Word *)&rep;
+        for (size_t i = 0; i < rl; ++i) dst[i] = seL4_GetMR(i);
+        if (rep.rc < 0 || rep.len == 0) break;     /* ENOENT or EOF */
+        for (uint32_t i = 0; i < rep.len; ++i)
+            if (sotnano_gap_insert(&e->gap, (char)rep.data[i]) < 0) break;
+        off += rep.len;
+        if (rep.len < ORCH_SOTFS_READ_AT_CHUNK) break; /* short read = EOF */
     }
+    sotnano_gap_move_to(&e->gap, 0);               /* cursor to top */
+    e->dirty = 0;
 }
 
-static void edit_print_rule(int width) {
-    for (int i = 0; i < width; i++) printf("-");
+static int sotnano_save(sotnano_editor_t *e) {
+    static char linear[SOTNANO_BUF_MAX];
+    uint32_t total = sotnano_gap_serialize(&e->gap, linear, SOTNANO_BUF_MAX);
+    uint32_t off = 0; int truncate = 1;
+    do {
+        uint32_t n = total - off;
+        if (n > ORCH_SOTFS_WRITE_AT_CHUNK) n = ORCH_SOTFS_WRITE_AT_CHUNK;
+        orch_sotfs_write_at_req_t req; memset(&req, 0, sizeof(req));
+        strncpy(req.path, e->path, ORCH_SOTFS_PATH_MAX - 1);
+        req.offset = off; req.len = n; req.truncate = (uint8_t)truncate;
+        if (n) memcpy(req.data, linear + off, n);
+        size_t nw = sizeof(req)/sizeof(seL4_Word);
+        seL4_Word *src = (seL4_Word *)&req;
+        for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+        seL4_MessageInfo_t info =
+            seL4_Call(e->orch_ep, seL4_MessageInfo_new(ORCH_OP_SOTFS_WRITE_AT, 0, 0, nw));
+        unsigned rc = seL4_MessageInfo_get_label(info);
+        if (rc != 0) return -(int)rc;
+        truncate = 0; off += n;
+    } while (off < total);
+    e->dirty = 0;
+    return (int)total;
 }
 
-static void edit_preview(void) {
-    int total = 0;
-    for (int i = 0; i < g_edit_n_lines; i++) total += g_edit_lines[i].len + 1;
-    printf("\n+-- %s · %d lines · %d bytes ",
-           g_edit_path, g_edit_n_lines, total);
-    int hdr_used = 4 + (int)strlen(g_edit_path) + 24;
-    if (hdr_used < 60) edit_print_rule(60 - hdr_used);
-    printf("+\n");
-    if (g_edit_n_lines == 0) {
-        printf("|  (empty)\n");
-    } else {
-        for (int i = 0; i < g_edit_n_lines; i++) {
-            printf("| %2d | %s\n", i + 1, g_edit_lines[i].text);
-        }
-    }
-    printf("+");
-    edit_print_rule(58);
-    printf("+\n\n");
+/* Surface the save result on the bottom status row · nano-style transient
+ * message overwritten by the next sotnano_render.  Without this a failed
+ * save is invisible and looks like success: -28 when the 32-inode sotfs
+ * table is full, -22 on a relative path (no leading '/'), -2 when the
+ * parent dir is missing, -13 on a Tier-2 mirror-dropped create. */
+static void sotnano_save_status(const sotnano_editor_t *e, int rc) {
+    const char *hint = "";
+    if      (rc == -28) hint = " · sotfs table full";
+    else if (rc == -22) hint = " · bad path (need leading '/')";
+    else if (rc == -2)  hint = " · parent dir missing";
+    else if (rc == -13) hint = " · permission denied";
+    if (rc < 0)
+        printf("\033[%d;1H\033[7m\033[K [ SAVE FAILED · rc=%d%s ] \033[0m",
+               e->rows, rc, hint);
+    else
+        printf("\033[%d;1H\033[7m\033[K [ Wrote %d bytes to %s ] \033[0m",
+               e->rows, rc, e->path);
+    fflush(stdout);
 }
 
-static int edit_save(seL4_CPtr orch_ep) {
-    static char buf[EDIT_MAX_BUF + 16];
-    int len = 0;
-    for (int i = 0; i < g_edit_n_lines; i++) {
-        if (len + g_edit_lines[i].len + 1 >= EDIT_MAX_BUF) {
-            printf("[edit] WARN · output exceeds %d bytes · truncating at line %d\n",
-                   EDIT_MAX_BUF, i);
-            break;
-        }
-        memcpy(buf + len, g_edit_lines[i].text, g_edit_lines[i].len);
-        len += g_edit_lines[i].len;
-        buf[len++] = '\n';
-    }
-    buf[len] = '\0';
+/* ------------------------------------------------------------------ */
+/* sotnano_run · PR 5 · full key dispatch (cursor movement + edit).    */
+/* Movement helpers live static-free in sotnano.c (sotnano.h protos).  */
+/* ------------------------------------------------------------------ */
+int sotnano_run(seL4_CPtr orch_ep, const char *path) {
+    static sotnano_editor_t e;
+    memset(&e, 0, sizeof(e));
+    e.orch_ep = orch_ep;
+    strncpy(e.path, path && *path ? path : "/tmp/untitled", sizeof(e.path) - 1);
+    sotnano_undo_reset();                     /* PR 10 fix · clear ring from any prior session */
+    sotnano_load(&e);
+    extern int serial_getchar(void);
+    sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
+    printf("\033[?2004h");                    /* PR 7 · enable bracketed paste */
+    printf("\033[2J");
+    sotnano_render(&e);
 
-    orch_sotfs_plant_req_t req;
-    memset(&req, 0, sizeof(req));
-    strncpy(req.path, g_edit_path, ORCH_SOTFS_PATH_MAX - 1);
-    size_t clen = (size_t)len;
-    if (clen >= ORCH_SOTFS_PLANT_CONTENT_MAX) clen = ORCH_SOTFS_PLANT_CONTENT_MAX - 1;
-    memcpy(req.content, buf, clen);
-    req.content_len = (uint32_t)clen;
+    int running = 1;
+    while (running) {
+        int c = serial_getchar();
+        if (c == 0) { seL4_Yield(); continue; }
 
-    size_t nw = sizeof(req) / sizeof(seL4_Word);
-    seL4_Word *src = (seL4_Word *)&req;
-    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info =
-        seL4_MessageInfo_new(ORCH_OP_SOTFS_PLANT, 0, 0, nw);
-    info = seL4_Call(orch_ep, info);
-    seL4_Word rc = seL4_MessageInfo_get_label(info);
-    if (rc == 0) {
-        printf("[edit] saved %d lines · %d bytes to %s\n",
-               g_edit_n_lines, len, g_edit_path);
-        g_edit_dirty = 0;
-        return 0;
-    }
-    printf("[edit] save FAILED · rc=%lu\n", (unsigned long)rc);
-    return (int)rc;
-}
-
-static void edit_help(void) {
-    printf("[edit] commands:\n");
-    printf("  <text>       · append (or insert if in :i mode)\n");
-    printf("  :p           · preview\n");
-    printf("  :d <N>       · delete line N (1-indexed)\n");
-    printf("  :i <N>       · next text input inserts before line N\n");
-    printf("  :r <N> <txt> · replace line N with txt\n");
-    printf("  :w / :wq     · save / save & quit\n");
-    printf("  :q / :q!     · quit (q! discards changes)\n");
-    printf("  :h           · help\n");
-}
-
-static int cmd_edit(seL4_CPtr orch_ep, const char *path)
-{
-    if (!path || !*path) {
-        printf("usage: edit <path>\n");
-        return -1;
-    }
-
-    edit_reset();
-    strncpy(g_edit_path, path, ORCH_SOTFS_PATH_MAX - 1);
-    g_edit_path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
-    edit_load(orch_ep, path);
-
-    printf("\n+-- edit %s ", g_edit_path);
-    if (g_edit_n_lines == 0) printf("· new file ");
-    else                     printf("· %d lines loaded ", g_edit_n_lines);
-    edit_print_rule(28);
-    printf("+\n");
-    printf("[edit] type lines · :p preview · :wq save&quit · :q abort · :h help\n");
-    if (g_edit_n_lines > 0) edit_preview();
-
-    char buf[EDIT_MAX_LINE + 32];
-    while (1) {
-        if (g_edit_insert_at >= 0) printf("%d*>> ", g_edit_insert_at + 1);
-        else                       printf("%d>>> ", g_edit_n_lines + 1);
-
-        int n = read_line(buf, sizeof(buf));
-        if (n < 0) {
-            printf("[edit] EOF · aborting (use :wq next time to save)\n");
-            return -1;
-        }
-
-        /* Empty line · append a blank line (legitimate in scripts/text). */
-        if (buf[0] == '\0') {
-            if (g_edit_n_lines >= EDIT_MAX_LINES) {
-                printf("[edit] at max %d lines\n", EDIT_MAX_LINES);
-                continue;
+        if (c == 0x1B) {                      /* ESC · arrows/Home/End/Pg/paste */
+            int b1 = 0; while ((b1 = serial_getchar()) == 0) seL4_Yield();
+            if (b1 != '[') continue;
+            int b2 = 0; while ((b2 = serial_getchar()) == 0) seL4_Yield();
+            /* Unified CSI parser · PR 7.  If b2 is a digit, accumulate the
+             * full number and read the final byte; numeric-CSI ends in '~'
+             * (5~/6~ PgUp/PgDn · 200~/201~ bracketed-paste markers).  A
+             * non-digit b2 is a letter-CSI final byte (A/B/C/D/H/F) handled
+             * by the movement switch below.  Plain arrows therefore still
+             * dispatch correctly on terminals without bracketed paste. */
+            int num = 0, fb = b2, got_num = 0;
+            if (fb >= '0' && fb <= '9') {
+                num = fb - '0'; got_num = 1;
+                int d; while ((d = serial_getchar()) == 0) seL4_Yield();
+                while (d >= '0' && d <= '9') {
+                    num = num * 10 + (d - '0');
+                    while ((d = serial_getchar()) == 0) seL4_Yield();
+                }
+                fb = d;                          /* final byte after the digits */
             }
-            int target = (g_edit_insert_at >= 0) ? g_edit_insert_at : g_edit_n_lines;
-            if (g_edit_insert_at >= 0) {
-                for (int i = g_edit_n_lines; i > target; i--)
-                    g_edit_lines[i] = g_edit_lines[i - 1];
-                g_edit_insert_at = -1;
+            if (got_num && fb == '~') {
+                if (num == 200) {                /* paste begin · no redraw */
+                    /* PR 10 · a paste is its own undo batch · end any open
+                     * batch so the first pasted char snapshots the pre-paste
+                     * state · Ctrl+Z then removes the whole block. */
+                    sotnano_undo_end_batch();
+                    e.paste_mode = 1;
+                } else if (num == 201) {         /* paste end · single redraw */
+                    e.paste_mode = 0;
+                    sotnano_undo_end_batch();     /* close the paste batch */
+                    sotnano_render(&e);
+                } else if (num == 5) {           /* PgUp · preserve redraw */
+                    sotnano_move_vert(&e, -(e.rows - 3));
+                    sotnano_undo_end_batch();     /* cursor move ends any edit batch */
+                    sotnano_render(&e);
+                } else if (num == 6) {           /* PgDn · preserve redraw */
+                    sotnano_move_vert(&e, +(e.rows - 3));
+                    sotnano_undo_end_batch();
+                    sotnano_render(&e);
+                }
+                continue;                        /* numeric-CSI fully consumed */
             }
-            g_edit_lines[target].text[0] = '\0';
-            g_edit_lines[target].len = 0;
-            g_edit_n_lines++;
-            g_edit_dirty = 1;
-            continue;
-        }
-
-        if (buf[0] == ':') {
-            if (strcmp(buf, ":p") == 0) {
-                edit_preview();
-            } else if (strcmp(buf, ":wq") == 0) {
-                int rc = edit_save(orch_ep);
-                if (rc == 0) return 0;
-            } else if (strcmp(buf, ":w") == 0) {
-                edit_save(orch_ep);
-            } else if (strcmp(buf, ":q") == 0) {
-                if (g_edit_dirty) {
-                    printf("[edit] unsaved changes · use :q! to force or :wq to save\n");
-                } else {
-                    printf("[edit] quit\n");
-                    return 0;
-                }
-            } else if (strcmp(buf, ":q!") == 0) {
-                printf("[edit] aborted · changes discarded\n");
-                return 0;
-            } else if (strcmp(buf, ":h") == 0) {
-                edit_help();
-            } else if (buf[1] == 'd' && buf[2] == ' ') {
-                int lineno = edit_parse_int(buf + 3, NULL);
-                if (lineno < 1 || lineno > g_edit_n_lines) {
-                    printf("[edit] :d <N> · N out of range (have %d lines)\n",
-                           g_edit_n_lines);
-                } else {
-                    for (int i = lineno - 1; i < g_edit_n_lines - 1; i++)
-                        g_edit_lines[i] = g_edit_lines[i + 1];
-                    g_edit_n_lines--;
-                    g_edit_dirty = 1;
-                    printf("[edit] deleted line %d\n", lineno);
-                }
-            } else if (buf[1] == 'i' && buf[2] == ' ') {
-                int lineno = edit_parse_int(buf + 3, NULL);
-                if (lineno < 1 || lineno > g_edit_n_lines + 1) {
-                    printf("[edit] :i <N> · N out of range (1..%d)\n",
-                           g_edit_n_lines + 1);
-                } else {
-                    g_edit_insert_at = lineno - 1;
-                    printf("[edit] insert mode at line %d · next input goes there\n",
-                           lineno);
-                }
-            } else if (buf[1] == 'r' && buf[2] == ' ') {
-                const char *p = NULL;
-                int lineno = edit_parse_int(buf + 3, &p);
-                if (lineno < 1 || lineno > g_edit_n_lines) {
-                    printf("[edit] :r <N> <txt> · N out of range\n");
-                } else {
-                    if (p && *p == ' ') p++;
-                    edit_line_t *L = &g_edit_lines[lineno - 1];
-                    L->len = 0;
-                    while (p && *p && L->len < EDIT_MAX_LINE - 1)
-                        L->text[L->len++] = *p++;
-                    L->text[L->len] = '\0';
-                    g_edit_dirty = 1;
-                    printf("[edit] replaced line %d\n", lineno);
-                }
-            } else {
-                printf("[edit] unknown command '%s' · :h for help\n", buf);
+            /* letter-CSI · fb is a final byte (A/B/C/D/H/F) */
+            switch (fb) {
+                case 'A': sotnano_move_vert(&e, -1); break;
+                case 'B': sotnano_move_vert(&e, +1); break;
+                case 'C': sotnano_move_horiz(&e, +1); break;
+                case 'D': sotnano_move_horiz(&e, -1); break;
+                case 'H': sotnano_move_home(&e); break;
+                case 'F': sotnano_move_end(&e); break;
+                default: break;
             }
+            sotnano_undo_end_batch();             /* PR 10 · cursor move ends edit batch */
+        } else if (e.paste_mode) {            /* PR 7 · inside bracketed paste */
+            /* Defensive: only printable + newline.  Ignore other control
+             * bytes (the 201~ marker exits paste via the ESC path above).
+             * PR 10 · route through handle_key · the open paste batch
+             * (begun by sotnano_undo_begin_batch on the first char) means
+             * the whole paste shares one snapshot. */
+            if (c == 0x0D || c == 0x0A || (c >= 0x20 && c < 0x7F))
+                sotnano_handle_key(&e, c);
+            /* no per-char render · single redraw on 201~ */
             continue;
-        }
-
-        /* Regular text input · append or insert. */
-        if (g_edit_n_lines >= EDIT_MAX_LINES) {
-            printf("[edit] at max %d lines · save and split\n", EDIT_MAX_LINES);
-            continue;
-        }
-        int target;
-        if (g_edit_insert_at >= 0) {
-            target = g_edit_insert_at;
-            for (int i = g_edit_n_lines; i > target; i--)
-                g_edit_lines[i] = g_edit_lines[i - 1];
-            g_edit_insert_at = -1;
-            printf("[edit] inserted at line %d\n", target + 1);
+        } else if (c == 0x0F) {               /* Ctrl+O · save */
+            int rc = sotnano_save(&e);
+            sotnano_save_status(&e, rc);       /* surface result · was silently dropped */
+            sotnano_undo_end_batch();          /* PR 10 · save ends edit batch */
+        } else if (c == 0x18) {               /* Ctrl+X */
+            if (e.dirty) {
+                printf("\033[%d;1H\033[7m\033[K Save modified buffer? (y/n/Esc) \033[0m", e.rows);
+                fflush(stdout);
+                int k = 0; while ((k = serial_getchar()) == 0) seL4_Yield();
+                if (k == 'y' || k == 'Y') {
+                    int rc = sotnano_save(&e);
+                    /* On failure stay open so the buffer isn't lost silently. */
+                    if (rc < 0) sotnano_save_status(&e, rc);
+                    else running = 0;
+                }
+                else if (k == 'n' || k == 'N') running = 0;
+                /* else cancel */
+            } else running = 0;
+        } else if (c == 0x0C) {               /* Ctrl+L · re-probe + redraw */
+            sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
+            printf("\033[2J");
+        } else if (c == 0x17) {               /* Ctrl+W · search forward */
+            sotnano_search_fwd(&e, serial_getchar);
+            sotnano_undo_end_batch();          /* PR 10 · search ends edit batch */
         } else {
-            target = g_edit_n_lines;
+            /* PR 10 · pure edit keys (printable / Backspace / Enter /
+             * Ctrl+K cut / Ctrl+U uncut / Ctrl+Z undo) · routed through the
+             * IPC-free handler · undo batching lives inside it. */
+            sotnano_handle_key(&e, c);
         }
-        edit_line_t *L = &g_edit_lines[target];
-        L->len = 0;
-        for (int i = 0; buf[i] && L->len < EDIT_MAX_LINE - 1; i++)
-            L->text[L->len++] = buf[i];
-        L->text[L->len] = '\0';
-        g_edit_n_lines++;
-        g_edit_dirty = 1;
+        if (!e.paste_mode) sotnano_render(&e);   /* PR 7 · suppress per-char render mid-paste */
     }
+    printf("\033[?2004l");                    /* PR 7 · disable bracketed paste */
+    printf("\033[2J\033[H\033[?25h");         /* clear · home · ensure cursor visible */
+    fflush(stdout);                           /* flush so the shell prompt starts clean */
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2340,6 +2267,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotinfo") == 0)  return cmd_sotinfo(orch_ep);
     if (strcmp(cmd, "list") == 0)     return cmd_list(orch_ep);
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
+    if (strcmp(cmd, "clear") == 0) {  /* ANSI clear screen + home cursor */
+        printf("\033[2J\033[H");
+        fflush(stdout);
+        return 0;
+    }
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
@@ -2352,13 +2284,15 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  simreboot                 · α · PR 7 · userspace-only reset cascade · 5-phase WAL CHECKPOINT + replay-apply\n");
         printf("  systemctl <action> [unit] · β · PR 5 · operator-driven sotinit query (list|status|start|stop)\n");
         printf("  cron <action> [timer]     · β · PR 9 · operator-driven sotcron query (list|now)\n");
-        printf("  edit <path>               · open the in-shell line editor on a sotfs file (max 240 bytes)\n");
+        printf("  nano <path> (or edit)     · full-screen editor · arrows, ^O save, ^X exit, ^W search, ^K/^U cut, ^Z undo\n");
         return 0;
     }
-    if (strncmp(cmd, "edit", 4) == 0 && (cmd[4] == ' ' || cmd[4] == '\0')) {
+    if ((strncmp(cmd, "nano", 4) == 0 && (cmd[4] == ' ' || cmd[4] == '\0')) ||
+        (strncmp(cmd, "edit", 4) == 0 && (cmd[4] == ' ' || cmd[4] == '\0'))) {
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
         while (*rest == ' ') ++rest;
-        return cmd_edit(orch_ep, rest);
+        if (!*rest) { printf("usage: nano <path>\n"); return -1; }
+        return sotnano_run(orch_ep, rest);
     }
     if (strcmp(cmd, "kill") == 0) {
         int pid = (line[i] == ' ') ? atoi(line + i + 1) : 0;

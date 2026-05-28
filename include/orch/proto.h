@@ -276,6 +276,44 @@ typedef struct orch_sotfs_plant_req {
     char content[ORCH_SOTFS_PLANT_CONTENT_MAX];
 } orch_sotfs_plant_req_t;
 
+/* sotnano · chunked offset I/O (op codes 26/27). */
+#define ORCH_OP_SOTFS_WRITE_AT 26
+#define ORCH_OP_SOTFS_READ_AT  27
+
+#define ORCH_SOTFS_WRITE_AT_CHUNK 256
+typedef struct {
+    char     path[ORCH_SOTFS_PATH_MAX];   /* 128 */
+    uint32_t offset;
+    uint32_t len;
+    uint8_t  truncate;                     /* 1 on first chunk → reset file to 0 */
+    uint8_t  _pad[7];                      /* pad struct to a multiple of 8 bytes */
+    uint8_t  data[ORCH_SOTFS_WRITE_AT_CHUNK];
+} orch_sotfs_write_at_req_t;
+/* reply: MessageInfo label = rc (0 ok, <0 error) */
+/* CRITICAL: the MR marshalling does nw = sizeof/sizeof(seL4_Word) · if the
+ * struct is not a whole number of words, the trailing bytes of data[] are
+ * never transferred and the receiver reads them as zero → null bytes
+ * corrupt every 256-byte save chunk.  Keep sizeof a multiple of 8. */
+_Static_assert(sizeof(orch_sotfs_write_at_req_t) % sizeof(long) == 0,
+               "write_at req must be a whole number of seL4 words");
+
+#define ORCH_SOTFS_READ_AT_CHUNK 512
+typedef struct {
+    char     path[ORCH_SOTFS_PATH_MAX];
+    uint32_t offset;
+    uint32_t max;
+} orch_sotfs_read_at_req_t;
+typedef struct {
+    int32_t  rc;       /* >=0 = bytes read, <0 = error */
+    uint32_t len;
+    uint8_t  data[ORCH_SOTFS_READ_AT_CHUNK];
+} orch_sotfs_read_at_reply_t;
+
+_Static_assert(sizeof(orch_sotfs_write_at_req_t)   <= 120 * sizeof(long),
+               "write_at req exceeds seL4 MR budget");
+_Static_assert(sizeof(orch_sotfs_read_at_reply_t)  <= 120 * sizeof(long),
+               "read_at reply exceeds seL4 MR budget");
+
 /* sotNet-ζ · DNS deception operator interface.
  * ORCH_OP_DNS_LIST  · list all honey domain entries.
  * ORCH_OP_DNS_PLANT · operator plants a new honey domain at runtime.

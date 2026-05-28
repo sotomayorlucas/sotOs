@@ -50,6 +50,7 @@ typedef enum {
  * never-fire guard (PR 9).
  */
 #define UNIT_FLAG_F_PERSISTENCE  (1u << 0)
+#define UNIT_FLAG_ACTIVATE_LOGGED (1u << 1)  /* idempotent-activate line already printed once */
 
 typedef struct {
     uint32_t      index;
