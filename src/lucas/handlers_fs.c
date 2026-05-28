@@ -863,6 +863,39 @@ int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
     return (rc == 0) ? 0 : (int64_t)rc;
 }
 
+extern int lucas_sotfs_rmdir(const char *path);
+
+/* unlinkat(dirfd, path, flags): the *at variant of unlink.  sotOs has a single
+ * /tmp-rooted namespace, so only AT_FDCWD (cwd-relative · cwd is "/") is
+ * meaningful; any other dirfd returns -EBADF (dirfd-relative paths are a future
+ * extension).  AT_REMOVEDIR routes to lucas_sotfs_rmdir (directory removal),
+ * otherwise to lucas_sotfs_unlink (file removal).  LX_AT_FDCWD is already
+ * defined above for the openat/newfstatat dirfd validators. */
+#ifndef LX_AT_REMOVEDIR
+#define LX_AT_REMOVEDIR 0x200
+#endif
+
+int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
+                           uint64_t flags, uint64_t _a3, uint64_t _a4, uint64_t _a5)
+{
+    (void)_a3; (void)_a4; (void)_a5;
+    /* Reject any dirfd other than AT_FDCWD · single flat namespace. */
+    if ((int64_t)(int)dirfd != LX_AT_FDCWD)
+        return -(int64_t)LX_EBADF;
+    char path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)path_vaddr,
+                                    path, sizeof(path)) < 0)
+        return -(int64_t)LX_EFAULT;
+    if (flags & LX_AT_REMOVEDIR) {
+        printf("[vfs] unlinkat(rmdir) %s\n", path);
+        int rc = lucas_sotfs_rmdir(path);
+        return (rc == 0) ? 0 : (int64_t)rc;
+    }
+    printf("[vfs] unlinkat %s\n", path);
+    int rc = lucas_sotfs_unlink(path);
+    return (rc == 0) ? 0 : (int64_t)rc;
+}
+
 /* === L10: pread64 · positional read ======================================= */
 
 /* pread64(fd, buf, count, offset): vi reads file content at a specific offset.
