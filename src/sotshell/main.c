@@ -1264,6 +1264,49 @@ static int cmd_shellhook_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_stage7_demo · γ · spawn stage7_demo.bin fixture · the sotbox   */
+/*                   spawns at Tier-2 and writes to 4 sensitive paths */
+/*                   (crontab + bashrc + backdoor.service +           */
+/*                    backdoor.timer).  Lucas intercepts each write   */
+/*                   via path_matcher and sets functor_persistence    */
+/*                   on the inode.  Post-simreboot the lie survives.  */
+/*                                                                    */
+/*                   Why C-static and not Python?  The Python         */
+/*                   stdlib zip is not populated in the install image */
+/*                   today, so agent_deception.py can't drive the     */
+/*                   demo.  This fixture provides a non-Python path.  */
+/* ------------------------------------------------------------------ */
+static int cmd_stage7_demo(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t s7_msg;
+    memset(&s7_msg, 0, sizeof(s7_msg));
+    const char *s7_argv[] = { "stage7_demo" };
+    strlcpy(s7_msg.binname, "stage7_demo.bin",
+            ORCH_SPAWN_BINNAME_BYTES);
+    s7_msg.argc         = 1;
+    s7_msg.profile      = 0;
+    s7_msg.initial_tier = 2;  /* γ · spawn at Tier-2 so F_persistence fires */
+    s7_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(s7_argv[0]) + 1;
+    memcpy(s7_msg.argv_pool + off, s7_argv[0], l);
+    size_t nw = sizeof(s7_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&s7_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[stage7-c] spawn failed · rc=%lu\n",
+               (unsigned long)rc);
+    } else {
+        printf("[stage7-c] spawn OK · Tier-2 sotbox writing to crontab/bashrc/.service/.timer\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_procd_exec_test · PR 7 · spawn busybox-static.bin with argv    */
 /*                       {"sh", "-c", "ls /"}.  busybox sh parses    */
 /*                       the -c form with a single command and tail- */
@@ -2201,6 +2244,12 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "shellhook-test") == 0) {
         return cmd_shellhook_test(orch_ep);
     }
+    /* γ · spawn the stage7-demo fixture · Tier-2 sotbox writes to
+     * 4 sensitive paths so lucas fires F_persistence + sotfs sets
+     * inode.functor_persistence=1.  Post-simreboot the lie survives. */
+    if (strcmp(cmd, "stage7-demo") == 0) {
+        return cmd_stage7_demo(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -2361,6 +2410,7 @@ int main(int argc, char *argv[]) {
         "procd-cond-test",                      /* procd PR 12 · futex WAIT_BITSET/WAKE_BITSET broadcast smoke */
         "procd-robust-test",                    /* procd PR 13 · set_robust_list announce + thread-exit walk smoke */
         "shellhook-test",                       /* init-cron PR 10 · lucas execve argv-rewrite smoke (BASHRC-MARKER) */
+        "stage7-demo",                          /* γ · Stage 7 · F_persistence end-to-end via C-static fixture */
         /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
          * the 5-phase teardown + respawn + replay-apply in orch's vspace.
          * Placed AFTER mkdir + sentinel-log so the WAL has real records
