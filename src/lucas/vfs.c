@@ -1,5 +1,6 @@
 #include <lucas/vfs.h>
 #include <lucas/backends_python_stdlib.h>  /* L11-γ · U2 provides */
+#include <sotos/path_matcher.h>             /* γ · F_persistence sensitive-path detector */
 
 #include "state.h"
 #include <string.h>
@@ -53,6 +54,26 @@ const vfs_mount_t *vfs_resolve(struct lucas_state *st,
      * root, so "/honey-aws-creds" resolves directly without rewriting. */
     if (best && best_len == 1 && best->prefix[0] == '/' &&
         strncmp(path, "/honey-", 7) == 0) {
+        for (size_t i = 0; i < LUCAS_MAX_MOUNTS; ++i) {
+            const vfs_mount_t *m = &st->mount_table[i];
+            if (m->prefix != NULL && strcmp(m->prefix, "/tmp") == 0) {
+                *out_suffix = path;
+                return m;
+            }
+        }
+        /* sotFS mount missing · fall through to root mount (will ENOENT). */
+    }
+
+    /* F-PERSISTENCE-ALIAS · paths that path_matcher considers persistence-
+     * install vectors (crontab, unit files, shell rc, freedesktop autostart)
+     * MUST route to the writable sotfs backend rather than vfs_static_ops
+     * (which is read-only and returns -ENOENT for unknown paths).  Without
+     * this alias the malware's open(O_CREAT) calls silently fail and the γ
+     * demo never persists anything · post-simreboot `cat /etc/crontab`
+     * returns -ENOENT instead of the lie.  Mirrors the V-HONEY-ALIAS
+     * pattern · sotfs_resolve_path accepts the leading-slash path as-is. */
+    if (best && best_len == 1 && best->prefix[0] == '/' &&
+        sotos_path_is_persistence_sensitive(path)) {
         for (size_t i = 0; i < LUCAS_MAX_MOUNTS; ++i) {
             const vfs_mount_t *m = &st->mount_table[i];
             if (m->prefix != NULL && strcmp(m->prefix, "/tmp") == 0) {
