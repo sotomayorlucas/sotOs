@@ -969,10 +969,9 @@ static int cmd_edit(seL4_CPtr orch_ep, const char *path)
 }
 
 /* ------------------------------------------------------------------ */
-/* sotnano_run · PR 4 dev-only · empty buffer + render + Ctrl+X exit   */
-/* Replaced by PR 5/11 (full key dispatch + real nano/edit verbs).     */
+/* sotnano_run · PR 5 · full key dispatch (cursor movement + edit).    */
+/* Movement helpers live static-free in sotnano.c (sotnano.h protos).  */
 /* ------------------------------------------------------------------ */
-/* PR 4 dev-only · empty buffer + render + Ctrl+X to leave. Replaced by PR 5/11. */
 int sotnano_run(seL4_CPtr orch_ep, const char *path) {
     static sotnano_editor_t e;
     memset(&e, 0, sizeof(e));
@@ -983,13 +982,41 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
     sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
     printf("\033[2J");
     sotnano_render(&e);
-    while (1) {
+
+    int running = 1;
+    while (running) {
         int c = serial_getchar();
         if (c == 0) { seL4_Yield(); continue; }
-        if (c == 0x18) break;                /* Ctrl+X */
-        if (c >= 0x20 && c < 0x7F) { sotnano_gap_insert(&e.gap, (char)c); e.dirty = 1; }
-        else if (c == 0x0D || c == 0x0A) sotnano_gap_insert(&e.gap, '\n');
-        else if (c == 0x7F || c == 0x08) sotnano_gap_delete_back(&e.gap);
+
+        if (c == 0x1B) {                      /* ESC · arrows/Home/End/Pg */
+            int b1 = 0; while ((b1 = serial_getchar()) == 0) seL4_Yield();
+            if (b1 != '[') continue;
+            int b2 = 0; while ((b2 = serial_getchar()) == 0) seL4_Yield();
+            switch (b2) {
+                case 'A': sotnano_move_vert(&e, -1); break;
+                case 'B': sotnano_move_vert(&e, +1); break;
+                case 'C': sotnano_move_horiz(&e, +1); break;
+                case 'D': sotnano_move_horiz(&e, -1); break;
+                case 'H': sotnano_move_home(&e); break;
+                case 'F': sotnano_move_end(&e); break;
+                case '5': (void)serial_getchar(); sotnano_move_vert(&e, -(e.rows-3)); break; /* PgUp '~' */
+                case '6': (void)serial_getchar(); sotnano_move_vert(&e, +(e.rows-3)); break; /* PgDn '~' */
+                default: break;
+            }
+        } else if (c == 0x18) {               /* Ctrl+X */
+            running = 0;
+        } else if (c == 0x0C) {               /* Ctrl+L · re-probe + redraw */
+            sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
+            printf("\033[2J");
+        } else if (c == 0x7F || c == 0x08) {  /* Backspace */
+            sotnano_gap_delete_back(&e.gap); e.dirty = 1;
+        } else if (c == 0x0D || c == 0x0A) {  /* Enter */
+            sotnano_gap_insert(&e.gap, '\n'); e.dirty = 1;
+        } else if (c >= 0x20 && c < 0x7F) {   /* printable */
+            if (sotnano_gap_insert(&e.gap, (char)c) < 0)
+                /* full · ignore (status shown by render of [modified]) */;
+            else e.dirty = 1;
+        }
         sotnano_render(&e);
     }
     printf("\033[2J\033[H");

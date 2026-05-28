@@ -126,6 +126,45 @@ void sotnano_render(sotnano_editor_t *e) {
     fflush(stdout);
 }
 
+/* ------------------------------------------------------------------ */
+/* PR 5 · cursor movement helpers.  Cursor position is gap_start        */
+/* (logical).  Movement maps row/col intent back to a logical offset.   */
+/* Exposed via sotnano.h so the run loop in main.c can dispatch keys.    */
+/* ------------------------------------------------------------------ */
+
+/* Move cursor up/down by one display row, preserving column where possible. */
+void sotnano_move_vert(sotnano_editor_t *e, int delta) {
+    int row, col; sotnano_gap_cursor_rowcol(&e->gap, &row, &col);
+    int target = row + delta;
+    if (target < 0) target = 0;
+    int total = sotnano_total_rows(&e->gap);
+    if (target >= total) target = total - 1;
+    uint32_t start = sotnano_row_start(&e->gap, target);
+    /* advance col chars within the target line (stop at newline) */
+    uint32_t len = sotnano_gap_len(&e->gap);
+    uint32_t pos = start; int c = 0;
+    while (pos < len && c < col && sotnano_gap_char_at(&e->gap, pos) != '\n') { pos++; c++; }
+    sotnano_gap_move_to(&e->gap, pos);
+}
+
+void sotnano_move_horiz(sotnano_editor_t *e, int delta) {
+    uint32_t pos = e->gap.gap_start;
+    if (delta < 0 && pos > 0) sotnano_gap_move_to(&e->gap, pos - 1);
+    else if (delta > 0 && pos < sotnano_gap_len(&e->gap)) sotnano_gap_move_to(&e->gap, pos + 1);
+}
+
+void sotnano_move_home(sotnano_editor_t *e) {
+    int row, col; sotnano_gap_cursor_rowcol(&e->gap, &row, &col);
+    sotnano_gap_move_to(&e->gap, sotnano_row_start(&e->gap, row));
+}
+void sotnano_move_end(sotnano_editor_t *e) {
+    int row, col; sotnano_gap_cursor_rowcol(&e->gap, &row, &col);
+    uint32_t pos = sotnano_row_start(&e->gap, row);
+    uint32_t len = sotnano_gap_len(&e->gap);
+    while (pos < len && sotnano_gap_char_at(&e->gap, pos) != '\n') pos++;
+    sotnano_gap_move_to(&e->gap, pos);
+}
+
 void sotnano_probe_size(int (*getch)(void), int *rows, int *cols) {
     *rows = 24; *cols = 80;                 /* fallback */
     printf("\033[999;999H\033[6n");

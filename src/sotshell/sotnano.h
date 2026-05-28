@@ -37,6 +37,12 @@ void sotnano_probe_size(int (*getch)(void), int *rows, int *cols);
 
 void sotnano_render(sotnano_editor_t *e);
 
+/* Cursor movement helpers (PR 5) · used by the key-dispatch loop. */
+void sotnano_move_vert(sotnano_editor_t *e, int delta);  /* up/down · preserve col */
+void sotnano_move_horiz(sotnano_editor_t *e, int delta); /* left/right by one char  */
+void sotnano_move_home(sotnano_editor_t *e);             /* line start               */
+void sotnano_move_end(sotnano_editor_t *e);              /* line end                 */
+
 /* Editor entry point (wired in later PRs). */
 int sotnano_run(seL4_CPtr orch_ep, const char *path);
 
