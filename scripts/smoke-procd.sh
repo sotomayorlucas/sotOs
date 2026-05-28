@@ -221,6 +221,10 @@ declare -a CHECKS=(
   # prints PASS/FAIL for insert/serialize/move/delete/cursor_rowcol on the
   # freestanding gap buffer.  ALL PASS line is the gate.
   "SOTNANO-UNIT·all-pass:\\[sotnano-unit\\] ALL PASS"
+  # sotnano PR 10 · headless selftest · drives synthetic keystrokes through
+  # the IPC-free sotnano_handle_key (type/Enter/undo) with no orch and
+  # asserts buffer state + undo.  The done line is the gate.
+  "SOTNANO-SELFTEST·done:\\[sotnano-selftest\\] done"
   # PR 8 · STRESS · sotShell drives the simreboot cascade 10x after the
   # scripted demo finishes.  Each iteration prints "[demo] stress
   # simreboot N/10".  The 10/10 line confirms the loop completed; the

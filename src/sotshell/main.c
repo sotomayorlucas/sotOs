@@ -1069,15 +1069,22 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
             }
             if (got_num && fb == '~') {
                 if (num == 200) {                /* paste begin · no redraw */
+                    /* PR 10 · a paste is its own undo batch · end any open
+                     * batch so the first pasted char snapshots the pre-paste
+                     * state · Ctrl+Z then removes the whole block. */
+                    sotnano_undo_end_batch();
                     e.paste_mode = 1;
                 } else if (num == 201) {         /* paste end · single redraw */
                     e.paste_mode = 0;
+                    sotnano_undo_end_batch();     /* close the paste batch */
                     sotnano_render(&e);
                 } else if (num == 5) {           /* PgUp · preserve redraw */
                     sotnano_move_vert(&e, -(e.rows - 3));
+                    sotnano_undo_end_batch();     /* cursor move ends any edit batch */
                     sotnano_render(&e);
                 } else if (num == 6) {           /* PgDn · preserve redraw */
                     sotnano_move_vert(&e, +(e.rows - 3));
+                    sotnano_undo_end_batch();
                     sotnano_render(&e);
                 }
                 continue;                        /* numeric-CSI fully consumed */
@@ -1092,19 +1099,22 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
                 case 'F': sotnano_move_end(&e); break;
                 default: break;
             }
+            sotnano_undo_end_batch();             /* PR 10 · cursor move ends edit batch */
         } else if (e.paste_mode) {            /* PR 7 · inside bracketed paste */
             /* Defensive: only printable + newline.  Ignore other control
-             * bytes (the 201~ marker exits paste via the ESC path above). */
-            if (c == 0x0D || c == 0x0A) sotnano_gap_insert(&e.gap, '\n'), e.dirty = 1;
-            else if (c >= 0x20 && c < 0x7F) {
-                if (sotnano_gap_insert(&e.gap, (char)c) == 0) e.dirty = 1;
-            }
+             * bytes (the 201~ marker exits paste via the ESC path above).
+             * PR 10 · route through handle_key · the open paste batch
+             * (begun by sotnano_undo_begin_batch on the first char) means
+             * the whole paste shares one snapshot. */
+            if (c == 0x0D || c == 0x0A || (c >= 0x20 && c < 0x7F))
+                sotnano_handle_key(&e, c);
             /* no per-char render · single redraw on 201~ */
             continue;
         } else if (c == 0x0F) {               /* Ctrl+O · save */
             int rc = sotnano_save(&e);
             /* status line shown on next render; transient message optional */
             (void)rc;
+            sotnano_undo_end_batch();          /* PR 10 · save ends edit batch */
         } else if (c == 0x18) {               /* Ctrl+X */
             if (e.dirty) {
                 printf("\033[%d;1H\033[7m\033[K Save modified buffer? (y/n/Esc) \033[0m", e.rows);
@@ -1117,20 +1127,14 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
         } else if (c == 0x0C) {               /* Ctrl+L · re-probe + redraw */
             sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
             printf("\033[2J");
-        } else if (c == 0x0B) {               /* Ctrl+K · cut line */
-            sotnano_cut_line(&e);
-        } else if (c == 0x15) {               /* Ctrl+U · uncut line */
-            sotnano_uncut_line(&e);
         } else if (c == 0x17) {               /* Ctrl+W · search forward */
             sotnano_search_fwd(&e, serial_getchar);
-        } else if (c == 0x7F || c == 0x08) {  /* Backspace */
-            sotnano_gap_delete_back(&e.gap); e.dirty = 1;
-        } else if (c == 0x0D || c == 0x0A) {  /* Enter */
-            sotnano_gap_insert(&e.gap, '\n'); e.dirty = 1;
-        } else if (c >= 0x20 && c < 0x7F) {   /* printable */
-            if (sotnano_gap_insert(&e.gap, (char)c) < 0)
-                /* full · ignore (status shown by render of [modified]) */;
-            else e.dirty = 1;
+            sotnano_undo_end_batch();          /* PR 10 · search ends edit batch */
+        } else {
+            /* PR 10 · pure edit keys (printable / Backspace / Enter /
+             * Ctrl+K cut / Ctrl+U uncut / Ctrl+Z undo) · routed through the
+             * IPC-free handler · undo batching lives inside it. */
+            sotnano_handle_key(&e, c);
         }
         if (!e.paste_mode) sotnano_render(&e);   /* PR 7 · suppress per-char render mid-paste */
     }

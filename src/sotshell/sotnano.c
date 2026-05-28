@@ -242,6 +242,92 @@ void sotnano_search_fwd(sotnano_editor_t *e, int (*getch)(void)) {
     /* not found · status shown by next render */
 }
 
+/* ------------------------------------------------------------------ */
+/* PR 10 · undo snapshot ring + pure per-key handler.                  */
+/*                                                                      */
+/* The full sotnano_run loop in main.c mixes IPC/serial keys (Ctrl+O    */
+/* save, Ctrl+X dirty-prompt, Ctrl+W search, ESC arrows/paste · all     */
+/* need extra serial_getchar reads or an orch_ep) with pure edit keys.  */
+/* sotnano_handle_key handles ONLY the pure subset so the headless unit */
+/* fixture can drive synthetic keystrokes with no terminal / no orch.   */
+/*                                                                      */
+/* Undo batching: snapshot is taken on the FIRST edit key of a burst    */
+/* (g_undo_pending==0), then g_undo_pending is set so subsequent chars  */
+/* of the same burst share that one snapshot.  main.c calls             */
+/* sotnano_undo_end_batch() after any non-edit key (cursor move / save  */
+/* / search / paste) to reset the flag · so Ctrl+Z rolls back a whole   */
+/* burst rather than one character.                                     */
+/* ------------------------------------------------------------------ */
+
+typedef struct { char text[SOTNANO_BUF_MAX]; uint32_t len; uint32_t cursor; } sotnano_snap_t;
+static sotnano_snap_t g_undo[SOTNANO_UNDO_DEPTH];
+static int g_undo_top;        /* number of valid snapshots */
+static int g_undo_pending;    /* 1 if an edit batch has started since last snapshot */
+
+static void sotnano_snapshot(sotnano_editor_t *e) {
+    if (g_undo_top == SOTNANO_UNDO_DEPTH) {           /* ring · drop oldest */
+        memmove(&g_undo[0], &g_undo[1], (SOTNANO_UNDO_DEPTH - 1) * sizeof(g_undo[0]));
+        g_undo_top--;
+    }
+    sotnano_snap_t *s = &g_undo[g_undo_top++];
+    s->len = sotnano_gap_serialize(&e->gap, s->text, SOTNANO_BUF_MAX);
+    s->cursor = e->gap.gap_start;
+}
+
+static void sotnano_restore(sotnano_editor_t *e) {
+    if (g_undo_top == 0) return;
+    sotnano_snap_t *s = &g_undo[--g_undo_top];
+    sotnano_gap_init(&e->gap);
+    for (uint32_t i = 0; i < s->len; ++i) sotnano_gap_insert(&e->gap, s->text[i]);
+    sotnano_gap_move_to(&e->gap, s->cursor);
+    e->dirty = 1;
+}
+
+void sotnano_undo_end_batch(void) {
+    g_undo_pending = 0;                               /* next edit starts a fresh snapshot */
+}
+
+/* Snapshot before the first edit of a batch.  No-op while a batch is
+ * already pending so a burst of chars shares one snapshot. */
+static void sotnano_undo_begin_batch(sotnano_editor_t *e) {
+    if (g_undo_pending == 0) {
+        sotnano_snapshot(e);
+        g_undo_pending = 1;
+    }
+}
+
+int sotnano_handle_key(sotnano_editor_t *e, int c) {
+    if (c == 0x1A) {                          /* Ctrl+Z · undo last batch */
+        sotnano_restore(e);
+        sotnano_undo_end_batch();             /* a fresh edit starts a new snapshot */
+        return 1;
+    } else if (c == 0x0B) {                   /* Ctrl+K · cut line */
+        sotnano_undo_begin_batch(e);
+        sotnano_cut_line(e);
+    } else if (c == 0x15) {                   /* Ctrl+U · uncut line */
+        sotnano_undo_begin_batch(e);
+        sotnano_uncut_line(e);
+    } else if (c == 0x7F || c == 0x08) {      /* Backspace */
+        sotnano_undo_begin_batch(e);
+        sotnano_gap_delete_back(&e->gap); e->dirty = 1;
+    } else if (c == 0x0D || c == 0x0A) {      /* Enter */
+        /* Interactive newline is a natural undo boundary · close the
+         * current batch then snapshot fresh so the line just typed and the
+         * next line are undoable independently (Ctrl+Z after "abc<CR>d" →
+         * "abc").  Inside a bracketed paste the whole block is ONE batch,
+         * so a pasted newline must NOT split it · just join the open batch. */
+        if (!e->paste_mode) sotnano_undo_end_batch();
+        sotnano_undo_begin_batch(e);
+        sotnano_gap_insert(&e->gap, '\n'); e->dirty = 1;
+    } else if (c >= 0x20 && c < 0x7F) {       /* printable */
+        sotnano_undo_begin_batch(e);
+        if (sotnano_gap_insert(&e->gap, (char)c) < 0)
+            /* full · ignore (status shown by render of [modified]) */;
+        else e->dirty = 1;
+    }
+    return 1;
+}
+
 void sotnano_probe_size(int (*getch)(void), int *rows, int *cols) {
     *rows = 24; *cols = 80;                 /* fallback */
     printf("\033[999;999H\033[6n");
