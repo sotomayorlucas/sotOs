@@ -381,13 +381,27 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         /* Linux O_CREAT is 0x40 (64) on x86_64. */
         if (!(flags & 0x40 /* O_CREAT */)) return -2; /* -ENOENT */
 
-        /* sotFS-ε: Tier 2 Mirror Phantom · silence create, no graph mutation. */
+        /* sotFS-ε: Tier 2 Mirror Phantom · silence create, no graph mutation.
+         *
+         * γ · F_persistence override: persistence-sensitive paths (crontab,
+         * unit files, shell rc, freedesktop autostart) MUST be allowed to
+         * create even from a Tier-2 sotbox · the whole point of the lie is
+         * that the malware reads back its install intact post-simreboot.
+         * sotinit/sotcron then refuse to fire on functor_persistence=1
+         * inodes · the bytes persist but nothing executes. */
         {
             lucas_state_t *caller = lucas_get_current_caller();
-            if (caller && caller->functor && caller->functor->is_shadow) {
+            bool fpersist_override = (caller != NULL) &&
+                (caller->pending_sotfs_hint & SOTFS_HINT_FUNCTOR_PERSISTENCE);
+            if (caller && caller->functor && caller->functor->is_shadow &&
+                !fpersist_override) {
                 printf("[mirror] pid=%d tier=2 · sotfs create_file %s silently dropped (Phantom branch)\n",
                        caller->fake_pid, path);
                 return -13; /* -EACCES · shell will report "Permission denied" */
+            }
+            if (fpersist_override) {
+                printf("[mirror+fpersist] pid=%d tier=2 · %s · F_persistence override · proceeding with create\n",
+                       caller ? caller->fake_pid : -1, path);
             }
         }
 
@@ -396,7 +410,61 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         if (split_path(path, parent_path, &leaf) != 0) return -22; /* -EINVAL */
 
         int parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
-        if (parent_id == 0) return -2; /* -ENOENT */
+        if (parent_id == 0) {
+            /* γ · F_persistence mkdir -p · for persistence-install paths
+             * (/etc/systemd/system/foo.service, /etc/cron.d/bar, etc.) the
+             * intermediate directories likely don't exist in the sotfs
+             * graph yet · auto-create them so the malware's open(O_CREAT)
+             * succeeds the same way it would on a real Linux system. */
+            lucas_state_t *caller_for_mkdir = lucas_get_current_caller();
+            bool needs_auto_mkdir = (caller_for_mkdir != NULL) &&
+                (caller_for_mkdir->pending_sotfs_hint & SOTFS_HINT_FUNCTOR_PERSISTENCE);
+            if (!needs_auto_mkdir) return -2; /* -ENOENT · non-persistence path */
+
+            /* Walk components left-to-right under the root, creating each
+             * missing directory.  parent_path looks like "/etc/systemd/system"
+             * · we mkdir "/etc", "/etc/systemd", "/etc/systemd/system" as
+             * needed. */
+            char cur[256];
+            cur[0] = '\0';
+            int cur_parent = sotfs_resolve_path(&g_sotfs, "/");
+            if (cur_parent == 0) return -2;
+            const char *p = parent_path;
+            if (*p == '/') p++;          /* skip leading slash */
+            while (*p) {
+                const char *seg_start = p;
+                while (*p && *p != '/') p++;
+                size_t seg_len = (size_t)(p - seg_start);
+                if (seg_len == 0 || seg_len >= 64) return -22;
+                char seg[64];
+                memcpy(seg, seg_start, seg_len);
+                seg[seg_len] = '\0';
+
+                /* extend cur for path lookup */
+                size_t cur_len = strlen(cur);
+                if (cur_len + 1 + seg_len + 1 >= sizeof(cur)) return -22;
+                cur[cur_len] = '/';
+                memcpy(cur + cur_len + 1, seg, seg_len + 1);
+
+                int existing = sotfs_resolve_path(&g_sotfs, cur);
+                if (existing == 0) {
+                    /* auto-mkdir this component */
+                    char mk_extra[80];
+                    snprintf(mk_extra, sizeof(mk_extra), "path=%s", cur);
+                    sto_local_tx_t mtx = sto_local_begin("sotfs:mkdir", mk_extra);
+                    int mrc = sotfs_rewrite_mkdir(&g_sotfs, cur_parent, seg, 0755);
+                    if (mrc <= 0) { sto_local_abort(mtx); return -28; }
+                    sotfs_wal_log_mkdir((uint64_t)mtx, cur_parent, seg, 0755);
+                    sto_local_commit(mtx);
+                    existing = sotfs_resolve_path(&g_sotfs, cur);
+                    if (existing == 0) return -5;
+                    printf("[fpersist] auto-mkdir %s · inode=%d\n", cur, existing);
+                }
+                cur_parent = existing;
+                if (*p == '/') p++;
+            }
+            parent_id = cur_parent;
+        }
 
         char op_extra[64];
         snprintf(op_extra, sizeof(op_extra), "path=%s", path);
