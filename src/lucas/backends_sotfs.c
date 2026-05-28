@@ -367,6 +367,68 @@ int lucas_sotfs_read_file(const char *path, void *buf, size_t max)
     return rc;
 }
 
+/* sotnano · read up to `max` bytes from `path` starting at `off`.
+ * Returns bytes read (0 at/after EOF), or negative errno-style on error. */
+int lucas_sotfs_read_at(const char *path, uint32_t off, uint8_t *out, uint32_t max)
+{
+    lazy_init();
+    if (!path || !out || max == 0) return -22; /* EINVAL */
+    const char *fs_path = strip_tmp_prefix(path);
+    int file_id = sotfs_resolve_path(&g_sotfs, fs_path);
+    if (file_id == 0) return -2; /* ENOENT */
+    int slot = file_id - 1;
+    if (slot < 0 || slot >= SOTFS_MAX_INODES) return -2;
+    if (g_sotfs.inodes[slot].kind == SOTFS_KIND_DIR) return -21; /* EISDIR */
+    int rc = sotfs_file_read(&g_sotfs, file_id, off, out, max);
+    return rc; /* sotfs_file_read returns bytes read (clamped at EOF) */
+}
+
+/* sotnano · write `len` bytes to `path` at `off`.  If `truncate`, the file
+ * is reset to empty first (unlink+recreate) so a shrunk document leaves no
+ * stale tail.  Creates the file if missing.  WAL-logged → survives simreboot. */
+int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
+                         uint32_t len, int truncate)
+{
+    lazy_init();
+    if (!path) return -22;
+    const char *fs_path = strip_tmp_prefix(path);
+
+    char parent_path[256];
+    const char *leaf;
+    if (split_path(fs_path, parent_path, &leaf) != 0) return -22;
+    int parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
+    if (parent_id == 0) return -2; /* ENOENT · parent dir missing */
+
+    if (truncate) {
+        int existing = sotfs_find_edge(&g_sotfs, parent_id, leaf);
+        if (existing != 0) sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
+    }
+
+    int file_id = sotfs_resolve_path(&g_sotfs, fs_path);
+    if (file_id == 0) {
+        char ex[80];
+        snprintf(ex, sizeof(ex), "path=%s", fs_path);
+        sto_local_tx_t ctx = sto_local_begin("sotfs:create_file", ex);
+        int rc = sotfs_rewrite_create_file(&g_sotfs, parent_id, leaf, 0644);
+        if (rc <= 0) { sto_local_abort(ctx); return -28; }
+        sotfs_wal_log_create_file((uint64_t)ctx, parent_id, leaf, 0644);
+        sto_local_commit(ctx);
+        file_id = sotfs_resolve_path(&g_sotfs, fs_path);
+        if (file_id == 0) return -5;
+    }
+
+    if (len == 0) return 0; /* truncate-only call (empty file) */
+
+    char ex2[80];
+    snprintf(ex2, sizeof(ex2), "off=%u len=%u", off, len);
+    sto_local_tx_t tx = sto_local_begin("sotfs:write", ex2);
+    int w = sotfs_file_write(&g_sotfs, file_id, off, data, len);
+    if (w < 0) { sto_local_abort(tx); return -28; }
+    sotfs_wal_log_write((uint64_t)tx, file_id, off, data, len);
+    sto_local_commit(tx);
+    return w;
+}
+
 /* ── op_open ──────────────────────────────────────────────────────────── */
 
 static int op_open(void *backend, const char *path, int flags, uint32_t mode,
