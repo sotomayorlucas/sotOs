@@ -158,6 +158,13 @@ static int cmd_systemctl(int argc, char **argv);
 static int cmd_cron(int argc, char **argv);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
+/* ------------------------------------------------------------------ *
+ * SOTSHELL_QUIT_SIGNAL · sentinel return value reserved for cmd_quit so
+ * the interactive loop only exits when the user types "quit", not every
+ * time a command returns -1 (which any command-with-bad-args may do).
+ * ------------------------------------------------------------------ */
+#define SOTSHELL_QUIT_SIGNAL  (-255)
+
 /* ------------------------------------------------------------------ */
 /* Helper: build + return orch_status_reply_t                         */
 /* ------------------------------------------------------------------ */
@@ -1713,7 +1720,7 @@ static int cmd_quit(seL4_CPtr orch_ep)
 {
     seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SHUTDOWN, 0, 0, 0);
     seL4_Call(orch_ep, info);
-    return -1;   /* signal to exit loop */
+    return SOTSHELL_QUIT_SIGNAL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1732,11 +1739,13 @@ static int cmd_interactive(seL4_CPtr orch_ep)
         if (len < 0) return -1;
         if (buf[0] == '\0') continue;   /* empty line */
         int rc = run_command(orch_ep, buf);
-        if (rc < 0) {
-            /* run_command returns -1 on quit · break out cleanly. */
+        if (rc == SOTSHELL_QUIT_SIGNAL) {
             printf("[sotshell] exiting interactive mode\n");
             break;
         }
+        /* All other non-zero return codes are command-specific failures
+         * (bad args, missing file, IPC error). Keep the loop running so
+         * the operator can retry · interactive mode only exits on `quit`. */
     }
     return 0;
 }
