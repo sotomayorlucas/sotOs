@@ -751,6 +751,26 @@ static int sotnano_save(sotnano_editor_t *e) {
     return (int)total;
 }
 
+/* Surface the save result on the bottom status row · nano-style transient
+ * message overwritten by the next sotnano_render.  Without this a failed
+ * save is invisible and looks like success: -28 when the 32-inode sotfs
+ * table is full, -22 on a relative path (no leading '/'), -2 when the
+ * parent dir is missing, -13 on a Tier-2 mirror-dropped create. */
+static void sotnano_save_status(const sotnano_editor_t *e, int rc) {
+    const char *hint = "";
+    if      (rc == -28) hint = " · sotfs table full";
+    else if (rc == -22) hint = " · bad path (need leading '/')";
+    else if (rc == -2)  hint = " · parent dir missing";
+    else if (rc == -13) hint = " · permission denied";
+    if (rc < 0)
+        printf("\033[%d;1H\033[7m\033[K [ SAVE FAILED · rc=%d%s ] \033[0m",
+               e->rows, rc, hint);
+    else
+        printf("\033[%d;1H\033[7m\033[K [ Wrote %d bytes to %s ] \033[0m",
+               e->rows, rc, e->path);
+    fflush(stdout);
+}
+
 /* ------------------------------------------------------------------ */
 /* sotnano_run · PR 5 · full key dispatch (cursor movement + edit).    */
 /* Movement helpers live static-free in sotnano.c (sotnano.h protos).  */
@@ -838,15 +858,19 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
             continue;
         } else if (c == 0x0F) {               /* Ctrl+O · save */
             int rc = sotnano_save(&e);
-            /* status line shown on next render; transient message optional */
-            (void)rc;
+            sotnano_save_status(&e, rc);       /* surface result · was silently dropped */
             sotnano_undo_end_batch();          /* PR 10 · save ends edit batch */
         } else if (c == 0x18) {               /* Ctrl+X */
             if (e.dirty) {
                 printf("\033[%d;1H\033[7m\033[K Save modified buffer? (y/n/Esc) \033[0m", e.rows);
                 fflush(stdout);
                 int k = 0; while ((k = serial_getchar()) == 0) seL4_Yield();
-                if (k == 'y' || k == 'Y') { sotnano_save(&e); running = 0; }
+                if (k == 'y' || k == 'Y') {
+                    int rc = sotnano_save(&e);
+                    /* On failure stay open so the buffer isn't lost silently. */
+                    if (rc < 0) sotnano_save_status(&e, rc);
+                    else running = 0;
+                }
                 else if (k == 'n' || k == 'N') running = 0;
                 /* else cancel */
             } else running = 0;
