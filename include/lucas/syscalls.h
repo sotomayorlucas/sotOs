@@ -230,6 +230,16 @@
 #define LX_SYS_mknodat            259  /* mknodat(dirfd, path, mode, dev) · -EPERM */
 #define LX_SYS_utimensat          280  /* utimensat(dirfd, path, times, flags) · accept */
 
+/* PR 4 · hint-only syscalls in the safe_noop[] allowlist (src/lucas/dispatch.c).
+ * Returning 0 affects only performance/advice, never correctness · numbers from
+ * arch/x86/entry/syscalls/syscall_64.tbl.  (madvise=28, sched_yield=24 already
+ * defined above.) */
+#define LX_SYS_fsync         74   /* fsync · durability hint · sotfs persists per-write via WAL */
+#define LX_SYS_fdatasync     75   /* fdatasync · as fsync */
+#define LX_SYS_mlock        149   /* mlock · best-effort page lock · no swap in sotOs */
+#define LX_SYS_munlock      150   /* munlock · inverse of mlock */
+#define LX_SYS_fadvise64    221   /* fadvise64 · file-access advice · hint only */
+
 /* OBSD-δ-1 · LUCAS-private syscall numbers, allocated above the Linux ABI
  * range to avoid collisions with arch/x86/entry/syscalls/syscall_64.tbl.
  * The dispatcher owns this namespace · userland calls into LUCAS via the

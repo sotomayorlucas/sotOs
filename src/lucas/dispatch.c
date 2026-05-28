@@ -241,6 +241,35 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
     return handler(st, a0, a1, a2, a3, a4, a5);
 }
 
+/* Spec A · hint-only syscalls that are safe to no-op (return 0) because
+ * ignoring them affects only performance/advice, never correctness.  Each
+ * entry is justified; the table is the single source of truth.  Everything
+ * NOT here keeps returning ENOSYS (the honest default) — we never noop by
+ * default, which would mask real gaps with fake success. */
+static const unsigned int safe_noop[] = {
+    LX_SYS_madvise,     /* 28  · memory-use advice · hint only */
+    LX_SYS_fadvise64,   /* 221 · file-access advice · hint only */
+    LX_SYS_sched_yield, /* 24  · cooperative yield · returning 0 is valid */
+    LX_SYS_mlock,       /* 149 · best-effort page lock · no swap in sotOs */
+    LX_SYS_munlock,     /* 150 · inverse of mlock */
+    LX_SYS_fsync,       /* 74  · durability hint · sotfs persists per-write via WAL */
+    LX_SYS_fdatasync,   /* 75  · as fsync */
+};
+
+static int64_t sys_noop(lucas_state_t *st,
+                        uint64_t a0, uint64_t a1, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)st; (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[lucas] noop sysno=%u (hint·safe)\n", lucas_last_enosys_sysno);
+    return 0;
+}
+
+static int is_safe_noop(unsigned int sysno) {
+    for (size_t i = 0; i < sizeof(safe_noop)/sizeof(safe_noop[0]); ++i)
+        if (safe_noop[i] == sysno) return 1;
+    return 0;
+}
+
 lucas_handler_fn lucas_dispatch(unsigned int sysno) {
     switch (sysno) {
         case LX_SYS_read:         return lucas_sys_read;
@@ -378,6 +407,10 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         /* N-MISC-SYS · syscalls Python may invoke during the demo. */
         case LX_SYS_sendfile:             return lucas_sys_sendfile;
         case LX_SYS_epoll_pwait:          return lucas_sys_epoll_pwait;
-        default:                  return sys_enosys;
+        default:
+            /* PR 4 · consult the hint-only allowlist before ENOSYS.  An
+             * explicit case above (e.g. madvise) still takes precedence;
+             * the table only governs the otherwise-unhandled fall-through. */
+            return is_safe_noop(sysno) ? sys_noop : sys_enosys;
     }
 }
