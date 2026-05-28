@@ -26,7 +26,13 @@
 | sotFS persistence v2 (WAL replay) | Done · v0.26.0-persistence-substrate |
 | Init + Cron scheduler (Stage 7 β) | Done · v0.27.0-init-cron |
 | Stage 7 γ · F_persistence + demo | Done · v0.28.0-f-persistence |
+| sotnano · full-screen sotShell editor | Done · v0.29.0-sotnano |
 | Performance benchmarks | ~3 | 1 | Validation |
+
+> **sotnano v2 deferrals** (out of scope for v0.29.0-sotnano): horizontal
+> scroll (long lines truncate with a `>` marker), search-and-replace (only
+> forward search is wired), files larger than the 8 KB gap buffer (rejected
+> with a status warning), and goto-line. Tracked for a future sotnano v2.
 
 ---
 
