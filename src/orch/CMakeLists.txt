@@ -27,7 +27,10 @@ set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}"
     # γ · Stage 7 · F_persistence end-to-end fixture (C-static; the
     # Python agent_deception.py path can't run today because the
     # python312 stdlib zip is not populated in the install image).
-    "${STAGE7_DEMO_BIN}")
+    "${STAGE7_DEMO_BIN}"
+    # POSIX-surface PR 6 · syscall-test fixture (unlink/iov/madvise +
+    # console/FS boundary · validates PRs 1-5 at runtime).
+    "${SYSCALL_TEST_BIN}")
 # L11-β-2 · CPython 3.12 static (24 MiB) embedded · pair this with the
 # ALLOCATOR_STATIC_POOL_SIZE bump in src/root/bootstrap.c to handle the
 # 26 MiB orch.elf at root load time.
@@ -43,7 +46,8 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${PROCD_COND_TEST_BIN}"
             "${PROCD_ROBUST_TEST_BIN}"
             "${SHELLHOOK_TEST_BIN}"
-            "${STAGE7_DEMO_BIN}")
+            "${STAGE7_DEMO_BIN}"
+            "${SYSCALL_TEST_BIN}")
 
 add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c

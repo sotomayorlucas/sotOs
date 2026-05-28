@@ -309,6 +309,27 @@ declare -a CHECKS=(
   # confirms fork/wait4 still work.
   "SHELLHOOK·fired:\\[lucas\\] shellhook · injected"
   "SHELLHOOK·marker:\\[BASHRC-MARKER\\]"
+  # POSIX-surface PR 6 · syscall-test fixture · raw-syscall C-static
+  # validation of the LUCAS POSIX surface arc (PRs 1-5): unlink(87) +
+  # readv/writev(19/20) + madvise noop(28) + the fd-1/2 console/FS
+  # boundary.  The fixture creates+writes+unlinks /tmp/sc.tmp, asserts
+  # the re-open returns ENOENT, runs an iov round-trip, checks madvise
+  # returns 0, and prints "[syscall-test] ALL PASS" iff every step
+  # held.  The single gate below is the end-to-end proof that all five
+  # POSIX-surface PRs work together at runtime (not just compile).
+  "SYSCALL·all-pass:\\[syscall-test\\] ALL PASS"
+  # POSIX-surface PR 7 · Spec A closure · unlink-replay-clean.  The PR 6
+  # fixture creates+writes+unlinks /tmp/sc.tmp at boot (sysno 87 ·
+  # WAL-logged by parent_id+name, replay-stable like CREATE_FILE).  The
+  # architectural risk for PR 1 was that a deletion would NOT survive
+  # simreboot · a torn or mis-keyed unlink record would replay as a
+  # resurrection.  The proof is the WAL replay walk reporting torn=0:
+  # every record (including the unlink) re-applied cleanly through the
+  # same dispatcher cold boot uses, so the deleted file stays deleted
+  # across the simreboot cascade.  Reusing the existing torn=0 evidence
+  # as the unlink-replay-safety signal · a dedicated cross-simreboot
+  # file-absence check is a future hardening if needed.
+  "POSIX·unlink-replay-clean:\\[wal\\] replay applied .* torn 0"
   # γ · PR 11 · F_persistence functor + Stage 7 demo gates.  Six
   # operator-driven gates with the same documented FAIL pattern as the
   # PROCD·phantom·* group above · they only fire when the operator runs

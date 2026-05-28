@@ -25,6 +25,7 @@
 #define LX_SYS_rt_sigaction  13
 #define LX_SYS_rt_sigprocmask 14
 #define LX_SYS_ioctl         16
+#define LX_SYS_readv         19
 #define LX_SYS_writev        20
 #define LX_SYS_access        21
 #define LX_SYS_pipe          22
@@ -43,6 +44,7 @@
 #define LX_SYS_kill          62
 #define LX_SYS_uname         63
 #define LX_SYS_fcntl         72
+#define LX_SYS_unlink        87
 #define LX_SYS_getcwd        79
 #define LX_SYS_readlink      89
 #define LX_SYS_getrlimit     97
@@ -60,6 +62,7 @@
 #define LX_SYS_clock_gettime 228
 #define LX_SYS_exit_group    231
 #define LX_SYS_newfstatat    262
+#define LX_SYS_unlinkat      263
 #define LX_SYS_getdents64    217
 #define LX_SYS_prlimit64     302
 
@@ -226,6 +229,16 @@
 #define LX_SYS_mknod              133  /* mknod(path, mode, dev) · -EPERM (no device files) */
 #define LX_SYS_mknodat            259  /* mknodat(dirfd, path, mode, dev) · -EPERM */
 #define LX_SYS_utimensat          280  /* utimensat(dirfd, path, times, flags) · accept */
+
+/* PR 4 · hint-only syscalls in the safe_noop[] allowlist (src/lucas/dispatch.c).
+ * Returning 0 affects only performance/advice, never correctness · numbers from
+ * arch/x86/entry/syscalls/syscall_64.tbl.  (madvise=28, sched_yield=24 already
+ * defined above.) */
+#define LX_SYS_fsync         74   /* fsync · durability hint · sotfs persists per-write via WAL */
+#define LX_SYS_fdatasync     75   /* fdatasync · as fsync */
+#define LX_SYS_mlock        149   /* mlock · best-effort page lock · no swap in sotOs */
+#define LX_SYS_munlock      150   /* munlock · inverse of mlock */
+#define LX_SYS_fadvise64    221   /* fadvise64 · file-access advice · hint only */
 
 /* OBSD-δ-1 · LUCAS-private syscall numbers, allocated above the Linux ABI
  * range to avoid collisions with arch/x86/entry/syscalls/syscall_64.tbl.
