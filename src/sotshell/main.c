@@ -969,6 +969,64 @@ static int cmd_edit(seL4_CPtr orch_ep, const char *path)
 }
 
 /* ------------------------------------------------------------------ */
+/* sotnano load/save · PR 6 · chunked sotfs I/O over orch_ep.          */
+/* Live here (not sotnano.c) because they need orch_ep + the ORCH_OP_* */
+/* SOTFS constants from <orch/proto.h> (already included above) and    */
+/* sit right beside sotnano_run, which owns the orch_ep handle.        */
+/* ------------------------------------------------------------------ */
+static void sotnano_load(sotnano_editor_t *e) {
+    sotnano_gap_init(&e->gap);
+    uint32_t off = 0;
+    while (off < SOTNANO_BUF_MAX) {
+        orch_sotfs_read_at_req_t req; memset(&req, 0, sizeof(req));
+        strncpy(req.path, e->path, ORCH_SOTFS_PATH_MAX - 1);
+        req.offset = off; req.max = ORCH_SOTFS_READ_AT_CHUNK;
+        size_t nw = sizeof(req)/sizeof(seL4_Word);
+        seL4_Word *src = (seL4_Word *)&req;
+        for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+        seL4_MessageInfo_t info =
+            seL4_Call(e->orch_ep, seL4_MessageInfo_new(ORCH_OP_SOTFS_READ_AT, 0, 0, nw));
+        orch_sotfs_read_at_reply_t rep; memset(&rep, 0, sizeof(rep));
+        size_t rl = seL4_MessageInfo_get_length(info);
+        size_t rn = sizeof(rep)/sizeof(seL4_Word);
+        if (rl > rn) rl = rn;
+        seL4_Word *dst = (seL4_Word *)&rep;
+        for (size_t i = 0; i < rl; ++i) dst[i] = seL4_GetMR(i);
+        if (rep.rc < 0 || rep.len == 0) break;     /* ENOENT or EOF */
+        for (uint32_t i = 0; i < rep.len; ++i)
+            if (sotnano_gap_insert(&e->gap, (char)rep.data[i]) < 0) break;
+        off += rep.len;
+        if (rep.len < ORCH_SOTFS_READ_AT_CHUNK) break; /* short read = EOF */
+    }
+    sotnano_gap_move_to(&e->gap, 0);               /* cursor to top */
+    e->dirty = 0;
+}
+
+static int sotnano_save(sotnano_editor_t *e) {
+    static char linear[SOTNANO_BUF_MAX];
+    uint32_t total = sotnano_gap_serialize(&e->gap, linear, SOTNANO_BUF_MAX);
+    uint32_t off = 0; int truncate = 1;
+    do {
+        uint32_t n = total - off;
+        if (n > ORCH_SOTFS_WRITE_AT_CHUNK) n = ORCH_SOTFS_WRITE_AT_CHUNK;
+        orch_sotfs_write_at_req_t req; memset(&req, 0, sizeof(req));
+        strncpy(req.path, e->path, ORCH_SOTFS_PATH_MAX - 1);
+        req.offset = off; req.len = n; req.truncate = (uint8_t)truncate;
+        if (n) memcpy(req.data, linear + off, n);
+        size_t nw = sizeof(req)/sizeof(seL4_Word);
+        seL4_Word *src = (seL4_Word *)&req;
+        for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+        seL4_MessageInfo_t info =
+            seL4_Call(e->orch_ep, seL4_MessageInfo_new(ORCH_OP_SOTFS_WRITE_AT, 0, 0, nw));
+        unsigned rc = seL4_MessageInfo_get_label(info);
+        if (rc != 0) return -(int)rc;
+        truncate = 0; off += n;
+    } while (off < total);
+    e->dirty = 0;
+    return (int)total;
+}
+
+/* ------------------------------------------------------------------ */
 /* sotnano_run · PR 5 · full key dispatch (cursor movement + edit).    */
 /* Movement helpers live static-free in sotnano.c (sotnano.h protos).  */
 /* ------------------------------------------------------------------ */
@@ -977,7 +1035,7 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
     memset(&e, 0, sizeof(e));
     e.orch_ep = orch_ep;
     strncpy(e.path, path && *path ? path : "/tmp/untitled", sizeof(e.path) - 1);
-    sotnano_gap_init(&e.gap);
+    sotnano_load(&e);
     extern int serial_getchar(void);
     sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
     printf("\033[2J");
@@ -1005,8 +1063,19 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
                           sotnano_move_vert(&e, +(e.rows-3)); break; /* PgDn · consume '~' */
                 default: break;
             }
+        } else if (c == 0x0F) {               /* Ctrl+O · save */
+            int rc = sotnano_save(&e);
+            /* status line shown on next render; transient message optional */
+            (void)rc;
         } else if (c == 0x18) {               /* Ctrl+X */
-            running = 0;
+            if (e.dirty) {
+                printf("\033[%d;1H\033[7m\033[K Save modified buffer? (y/n/Esc) \033[0m", e.rows);
+                fflush(stdout);
+                int k = 0; while ((k = serial_getchar()) == 0) seL4_Yield();
+                if (k == 'y' || k == 'Y') { sotnano_save(&e); running = 0; }
+                else if (k == 'n' || k == 'N') running = 0;
+                /* else cancel */
+            } else running = 0;
         } else if (c == 0x0C) {               /* Ctrl+L · re-probe + redraw */
             sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
             printf("\033[2J");
