@@ -309,6 +309,33 @@ declare -a CHECKS=(
   # confirms fork/wait4 still work.
   "SHELLHOOK·fired:\\[lucas\\] shellhook · injected"
   "SHELLHOOK·marker:\\[BASHRC-MARKER\\]"
+  # γ · PR 11 · F_persistence functor + Stage 7 demo gates.  Six
+  # operator-driven gates with the same documented FAIL pattern as the
+  # PROCD·phantom·* group above · they only fire when the operator runs
+  # `inject-script /agent_deception.py` Stage 7 (persistence install
+  # narrative) at the sotShell prompt.  The smoke-boot 60 s window does
+  # not drive that flow, so all six will FAIL in non-operator runs.  The
+  # patterns are listed here so a full demo-loop run gets credit for
+  # the evidence chain:
+  #   FPERSIST·install         · [lucas] persistence install line at the
+  #                              write/openat detection point.
+  #   FPERSIST·audit-emit      · cross-process AUDIT IPC of kind 0xc0
+  #                              (PERSISTENCE_INSTALL) routed to orch.
+  #   FPERSIST·sentinel-log    · the unified sentinel-log line stamped
+  #                              with PERSISTENCE_INSTALL for triage.
+  #   FPERSIST·sotinit-scan    · sotinit's boot-time sotfs scan_now line
+  #                              for the persistence path patterns.
+  #   FPERSIST·never-activate  · sotinit's guard rejecting activation
+  #                              of any unit flagged F_persistence.
+  #   FPERSIST·sotcron-never   · sotcron's AUDIT kind 0xc2 emitted when
+  #                              a timer flagged F_persistence is
+  #                              prevented from firing.
+  "FPERSIST·install:\\[lucas\\] persistence install · path="
+  "FPERSIST·audit-emit:\\[lucas\\] AUDIT kind=0xc0"
+  "FPERSIST·sentinel-log:PERSISTENCE_INSTALL"
+  "FPERSIST·sotinit-scan:\\[sotinit\\] sotfs scan_now"
+  "FPERSIST·never-activate:\\[sotinit\\] skip activate .* · F_persistence"
+  "FPERSIST·sotcron-never:\\[sotcron\\] AUDIT kind=0xc2"
 )
 
 fail=0

@@ -430,4 +430,62 @@ typedef struct orch_dump_heap_reply {
  */
 #define SOTOS_OP_SIMREBOOT  0x80
 
+/* γ · F_persistence PR 5 · cross-process audit emission.
+ *
+ * sotinit / sotcron (separate ELFs from orch) marshal their audit events
+ * over this op so they all land in orch's unified sentinel-log ring (the
+ * same buffer sotShell `sentinel-log` queries).  Lucas — which lives in
+ * orch's vspace — calls orch_sentinel_log_append directly · no IPC.
+ *
+ * Wire format:
+ *   MR(0) = ORCH_OP_AUDIT_APPEND
+ *   MR(1) = (slot << 16) | (kind & 0xFFFF)
+ *   MR(2) = arg0
+ *   MR(3) = reserved (0)
+ *
+ * Reply · MR(0) = 0 (always success today · the ring is a fixed-size
+ * wrap buffer · overflow drops oldest, no error path).
+ *
+ * Value 0x91 chosen to sit just above SOTFS_OP_WAL_LOG (0x90) which is
+ * the WAL writer EP · keeps the cross-process orch-bound op codes
+ * clustered in 0x80-0x9F.
+ */
+#define ORCH_OP_AUDIT_APPEND  0x91
+
+/* γ · F_persistence PR 7 · cross-process sotfs inode stat for F_persistence.
+ *
+ * sotinit / sotcron (separate ELFs) seL4_Call this op to ask orch's in-vspace
+ * sotfs_graph (backends_sotfs_get_graph) whether a path resolves to an inode
+ * carrying functor_persistence=1.  Used at boot by sotinit_sotfs_scan / the
+ * sotcron sister scan (PR 9) to tag persistence-install unit files (e.g.
+ * /etc/systemd/system/backdoor.service) without dragging the full sotfs
+ * graph into every daemon's vspace.
+ *
+ * Wire format (LABEL-based · matches PHANTOM_RESPONSE / ORCH_OP_SPAWN
+ * convention · the AUDIT_APPEND op is the lone exception that stuffs the
+ * op into MR(0)):
+ *   request:
+ *     label    = ORCH_OP_F_PERSIST_STAT
+ *     MR(0..15) = path[128] packed 8 chars per word, null-terminated
+ *   reply:
+ *     MR(0) = result (0 = found, -1 = not found / not resolved)
+ *     MR(1) = functor_persistence (uint8_t · 0 or 1 · meaningful only if result==0)
+ *
+ * Value 0x92 chosen to sit just above AUDIT_APPEND (0x91) · keeps the
+ * cross-process orch-bound op codes clustered in 0x80-0x9F.
+ */
+#define ORCH_OP_F_PERSIST_STAT  0x92
+
+#define ORCH_F_PERSIST_STAT_PATH_BYTES 128
+
+typedef struct orch_f_persist_stat_req {
+    char path[ORCH_F_PERSIST_STAT_PATH_BYTES];
+} orch_f_persist_stat_req_t;
+
+typedef struct orch_f_persist_stat_reply {
+    int32_t  result;                /* 0 = found, -1 = not found */
+    uint8_t  functor_persistence;   /* 0 / 1 · meaningful when result==0 */
+    uint8_t  pad[3];
+} orch_f_persist_stat_reply_t;
+
 #endif

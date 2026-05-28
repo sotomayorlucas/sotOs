@@ -891,17 +891,43 @@ int main(void)
             }
         }
 
+        /* γ · F_persistence PR 5 · mint orch's listen EP into sotinit's
+         * CSpace.  sotinit's audit_ipc.c uses this EP to seL4_Call
+         * ORCH_OP_AUDIT_APPEND so its audit events land in the same
+         * sentinel-log ring sotShell queries.  Reuses orch's existing
+         * listen EP · no new allocation (the dispatcher in orch/main.c
+         * routes by op label).  Non-fatal if orch_ep == 0 · sotinit's
+         * audit_emit falls back to printf-only (NO_EP marker). */
+        seL4_CPtr orch_audit_ep_in_sotinit = 0;
+        if (orch_ep != 0) {
+            cspacepath_t orch_path;
+            vka_cspace_make_path(&env.vka, orch_ep, &orch_path);
+            orch_audit_ep_in_sotinit = sel4utils_mint_cap_to_process(
+                &sotinit_proc, orch_path, seL4_AllRights, 0 /* unbadged */);
+            if (orch_audit_ep_in_sotinit != 0) {
+                printf("[root] orch audit EP minted into sotinit · slot=%lu\n",
+                       (unsigned long)orch_audit_ep_in_sotinit);
+            } else {
+                printf("[root] orch audit EP mint into sotinit failed · "
+                       "audit_emit falls back to printf-only\n");
+            }
+        }
+
         char sotinit_argv0[16];
         char sotinit_argv1[32];
         char sotinit_argv2[32];
+        char sotinit_argv3[32];
         snprintf(sotinit_argv0, sizeof(sotinit_argv0), "sotOs-sotinit");
         snprintf(sotinit_argv1, sizeof(sotinit_argv1), "%lu",
                  (unsigned long)sotinit_listen_slot);
         snprintf(sotinit_argv2, sizeof(sotinit_argv2), "%lu",
                  (unsigned long)procd_ep_in_sotinit);
-        char *sotinit_argv_ptrs[3] = { sotinit_argv0, sotinit_argv1, sotinit_argv2 };
+        snprintf(sotinit_argv3, sizeof(sotinit_argv3), "%lu",
+                 (unsigned long)orch_audit_ep_in_sotinit);
+        char *sotinit_argv_ptrs[4] = { sotinit_argv0, sotinit_argv1,
+                                       sotinit_argv2, sotinit_argv3 };
         int rc = sel4utils_spawn_process_v(&sotinit_proc, &env.vka,
-                                            &env.vspace, 3,
+                                            &env.vspace, 4,
                                             sotinit_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] sotinit spawned · pid=%lu\n",
@@ -949,18 +975,40 @@ int main(void)
             }
         }
 
+        /* γ · F_persistence PR 5 · mint orch's listen EP into sotcron's
+         * CSpace · same rationale as the sotinit mint above (audit_ipc.c
+         * uses this EP to seL4_Call ORCH_OP_AUDIT_APPEND).  Non-fatal if
+         * orch_ep == 0. */
+        seL4_CPtr orch_audit_ep_in_sotcron = 0;
+        if (orch_ep != 0) {
+            cspacepath_t orch_path_c;
+            vka_cspace_make_path(&env.vka, orch_ep, &orch_path_c);
+            orch_audit_ep_in_sotcron = sel4utils_mint_cap_to_process(
+                &sotcron_proc, orch_path_c, seL4_AllRights, 0 /* unbadged */);
+            if (orch_audit_ep_in_sotcron != 0) {
+                printf("[root] orch audit EP minted into sotcron · slot=%lu\n",
+                       (unsigned long)orch_audit_ep_in_sotcron);
+            } else {
+                printf("[root] orch audit EP mint into sotcron failed · "
+                       "audit_emit falls back to printf-only\n");
+            }
+        }
+
         char sotcron_argv0[16];
         char sotcron_argv1[32];
         char sotcron_argv2[32];
+        char sotcron_argv3[32];
         snprintf(sotcron_argv0, sizeof(sotcron_argv0), "sotOs-sotcron");
         snprintf(sotcron_argv1, sizeof(sotcron_argv1), "%lu",
                  (unsigned long)sotcron_listen_slot);
         snprintf(sotcron_argv2, sizeof(sotcron_argv2), "%lu",
                  (unsigned long)sotinit_ep_in_sotcron);
-        char *sotcron_argv_ptrs[3] = { sotcron_argv0, sotcron_argv1,
-                                       sotcron_argv2 };
+        snprintf(sotcron_argv3, sizeof(sotcron_argv3), "%lu",
+                 (unsigned long)orch_audit_ep_in_sotcron);
+        char *sotcron_argv_ptrs[4] = { sotcron_argv0, sotcron_argv1,
+                                       sotcron_argv2, sotcron_argv3 };
         int rc = sel4utils_spawn_process_v(&sotcron_proc, &env.vka,
-                                            &env.vspace, 3,
+                                            &env.vspace, 4,
                                             sotcron_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] sotcron spawned · pid=%lu\n",

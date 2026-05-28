@@ -290,6 +290,15 @@ typedef struct lucas_state {
      * phantom layer).  Placed at end of struct to avoid disturbing any
      * implicit field offsets used elsewhere. */
     uint32_t    msyscall_violations;
+
+    /* γ · PR 3 · pending SOTFS hint bits (SOTFS_HINT_* in wal_ipc.h).
+     * Producer (PR 4 · lucas write/openat F_persistence detector) sets
+     * this just before invoking the sotfs VFS op; the sotfs backend
+     * (backends_sotfs.c · op_open create branch + op_write) inspects it
+     * after resolving/allocating the target inode and stamps
+     * inode->functor_persistence.  Cleared by the backend after apply
+     * so a single hint never bleeds across distinct ops. */
+    uint32_t    pending_sotfs_hint;
 } lucas_state_t;
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read
