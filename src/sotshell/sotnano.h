@@ -24,6 +24,17 @@ char     sotnano_gap_char_at(const sotnano_gap_t *g, uint32_t i); /* logical rea
 uint32_t sotnano_gap_serialize(const sotnano_gap_t *g, char *out, uint32_t max);
 void     sotnano_gap_cursor_rowcol(const sotnano_gap_t *g, int *row, int *col);
 
+typedef struct {
+    sotnano_gap_t gap;
+    int   rows, cols;       /* screen size */
+    int   scroll_top;       /* first visible logical row */
+    int   dirty;
+    char  path[128];
+    seL4_CPtr orch_ep;
+} sotnano_editor_t;
+
+void sotnano_probe_size(int (*getch)(void), int *rows, int *cols);
+
 /* Editor entry point (wired in later PRs). */
 int sotnano_run(seL4_CPtr orch_ep, const char *path);
 

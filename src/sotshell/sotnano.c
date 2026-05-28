@@ -1,6 +1,7 @@
 /* sotOs · sotnano · gap-buffer text model. */
 #include "sotnano.h"
 #include <string.h>
+#include <stdio.h>
 
 void sotnano_gap_init(sotnano_gap_t *g) {
     g->gap_start = 0;
@@ -64,4 +65,32 @@ void sotnano_gap_cursor_rowcol(const sotnano_gap_t *g, int *row, int *col) {
         else c++;
     }
     *row = r; *col = c;
+}
+
+void sotnano_probe_size(int (*getch)(void), int *rows, int *cols) {
+    *rows = 24; *cols = 80;                 /* fallback */
+    printf("\033[999;999H\033[6n");
+    fflush(stdout);
+    /* Expect "\033[<rows>;<cols>R".  Bounded poll loop ~ up to 20000 idle reads. */
+    int state = 0, r = 0, c = 0, idle = 0;
+    while (idle < 20000) {
+        int ch = getch();
+        if (ch == 0) { idle++; continue; }
+        idle = 0;
+        switch (state) {
+            case 0: if (ch == 0x1B) state = 1; break;          /* ESC */
+            case 1: state = (ch == '[') ? 2 : 0; break;
+            case 2: if (ch >= '0' && ch <= '9') { r = r*10 + (ch-'0'); }
+                    else if (ch == ';') state = 3; else state = 0; break;
+            case 3: if (ch >= '0' && ch <= '9') { c = c*10 + (ch-'0'); }
+                    else if (ch == 'R') {
+                        if (r >= 4 && r <= 200 && c >= 20 && c <= 400) {
+                            *rows = r; *cols = c;
+                        }
+                        return;
+                    } else state = 0;
+                    break;
+        }
+    }
+    /* timeout → keep fallback */
 }
