@@ -401,7 +401,17 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
 
     if (truncate) {
         int existing = sotfs_find_edge(&g_sotfs, parent_id, leaf);
-        if (existing != 0) sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
+        if (existing != 0) {
+            /* WAL-log the unlink inside a tx · without this the shrink is
+             * not replayed on simreboot and the old (longer) file
+             * resurrects, leaving a stale tail past the new content. */
+            char ux[80];
+            snprintf(ux, sizeof(ux), "path=%s", fs_path);
+            sto_local_tx_t utx = sto_local_begin("sotfs:unlink", ux);
+            sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
+            sotfs_wal_log_unlink((uint64_t)utx, parent_id, leaf);
+            sto_local_commit(utx);
+        }
     }
 
     int file_id = sotfs_resolve_path(&g_sotfs, fs_path);
