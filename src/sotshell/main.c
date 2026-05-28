@@ -999,8 +999,10 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
                 case 'D': sotnano_move_horiz(&e, -1); break;
                 case 'H': sotnano_move_home(&e); break;
                 case 'F': sotnano_move_end(&e); break;
-                case '5': (void)serial_getchar(); sotnano_move_vert(&e, -(e.rows-3)); break; /* PgUp '~' */
-                case '6': (void)serial_getchar(); sotnano_move_vert(&e, +(e.rows-3)); break; /* PgDn '~' */
+                case '5': { int t; while ((t = serial_getchar()) == 0) seL4_Yield(); (void)t; }
+                          sotnano_move_vert(&e, -(e.rows-3)); break; /* PgUp · consume '~' */
+                case '6': { int t; while ((t = serial_getchar()) == 0) seL4_Yield(); (void)t; }
+                          sotnano_move_vert(&e, +(e.rows-3)); break; /* PgDn · consume '~' */
                 default: break;
             }
         } else if (c == 0x18) {               /* Ctrl+X */
