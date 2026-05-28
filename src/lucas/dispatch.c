@@ -48,6 +48,7 @@ int64_t lucas_sys_clock_gettime   (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_fcntl           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_munmap          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_writev          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_readv           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_clone           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_fork            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_execve          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -282,6 +283,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_clock_gettime:return lucas_sys_clock_gettime;
         case LX_SYS_fcntl:        return lucas_sys_fcntl;
         case LX_SYS_munmap:       return lucas_sys_munmap;
+        case LX_SYS_readv:        return lucas_sys_readv;
         case LX_SYS_writev:       return lucas_sys_writev;
         case LX_SYS_clone:        return lucas_sys_clone;
         case LX_SYS_fork:         return lucas_sys_fork;

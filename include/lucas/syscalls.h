@@ -25,6 +25,7 @@
 #define LX_SYS_rt_sigaction  13
 #define LX_SYS_rt_sigprocmask 14
 #define LX_SYS_ioctl         16
+#define LX_SYS_readv         19
 #define LX_SYS_writev        20
 #define LX_SYS_access        21
 #define LX_SYS_pipe          22
