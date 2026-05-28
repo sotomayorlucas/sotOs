@@ -286,10 +286,16 @@ typedef struct {
     uint32_t offset;
     uint32_t len;
     uint8_t  truncate;                     /* 1 on first chunk → reset file to 0 */
-    uint8_t  _pad[3];
+    uint8_t  _pad[7];                      /* pad struct to a multiple of 8 bytes */
     uint8_t  data[ORCH_SOTFS_WRITE_AT_CHUNK];
 } orch_sotfs_write_at_req_t;
 /* reply: MessageInfo label = rc (0 ok, <0 error) */
+/* CRITICAL: the MR marshalling does nw = sizeof/sizeof(seL4_Word) · if the
+ * struct is not a whole number of words, the trailing bytes of data[] are
+ * never transferred and the receiver reads them as zero → null bytes
+ * corrupt every 256-byte save chunk.  Keep sizeof a multiple of 8. */
+_Static_assert(sizeof(orch_sotfs_write_at_req_t) % sizeof(long) == 0,
+               "write_at req must be a whole number of seL4 words");
 
 #define ORCH_SOTFS_READ_AT_CHUNK 512
 typedef struct {

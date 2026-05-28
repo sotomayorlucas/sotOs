@@ -627,12 +627,41 @@ static int cmd_cat(seL4_CPtr orch_ep, const char *path)
         printf("[cat] error rc=%d\n", reply.rc);
         return 1;
     }
-    /* Print raw bytes (null-terminate for safety). */
-    if (reply.data_len < ORCH_SOTFS_CAT_MAX_BYTES)
-        reply.data[reply.data_len] = '\0';
-    else
-        reply.data[ORCH_SOTFS_CAT_MAX_BYTES - 1] = '\0';
-    printf("%s\n", (char *)reply.data);
+
+    /* The single CAT op returns only the first 512 bytes.  Print them, then
+     * continue with chunked READ_AT so the WHOLE file is shown (not just the
+     * head · the previous version truncated every file at 512 bytes). */
+    uint32_t shown = reply.data_len;
+    if (shown > ORCH_SOTFS_CAT_MAX_BYTES) shown = ORCH_SOTFS_CAT_MAX_BYTES;
+    for (uint32_t k = 0; k < shown; ++k) putchar((char)reply.data[k]);
+
+    uint32_t off = shown;
+    while (shown == ORCH_SOTFS_CAT_MAX_BYTES) {   /* head was full · more may follow */
+        orch_sotfs_read_at_req_t rreq;
+        memset(&rreq, 0, sizeof(rreq));
+        strncpy(rreq.path, req.path, ORCH_SOTFS_PATH_MAX - 1);
+        rreq.offset = off;
+        rreq.max    = ORCH_SOTFS_READ_AT_CHUNK;
+        size_t nw = sizeof(rreq) / sizeof(seL4_Word);
+        seL4_Word *s2 = (seL4_Word *)&rreq;
+        for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, s2[i]);
+        seL4_MessageInfo_t ri =
+            seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_SOTFS_READ_AT, 0, 0, nw));
+        orch_sotfs_read_at_reply_t rrep;
+        memset(&rrep, 0, sizeof(rrep));
+        size_t rl = seL4_MessageInfo_get_length(ri);
+        size_t rn = sizeof(rrep) / sizeof(seL4_Word);
+        if (rl > rn) rl = rn;
+        seL4_Word *d2 = (seL4_Word *)&rrep;
+        for (size_t i = 0; i < rl; ++i) d2[i] = seL4_GetMR(i);
+        if (rrep.rc < 0 || rrep.len == 0) break;
+        uint32_t got = rrep.len > ORCH_SOTFS_READ_AT_CHUNK
+                     ? ORCH_SOTFS_READ_AT_CHUNK : rrep.len;
+        for (uint32_t k = 0; k < got; ++k) putchar((char)rrep.data[k]);
+        off += got;
+        if (got < ORCH_SOTFS_READ_AT_CHUNK) break;   /* short read = EOF */
+    }
+    putchar('\n');
     return 0;
 }
 
@@ -836,7 +865,8 @@ int sotnano_run(seL4_CPtr orch_ep, const char *path) {
         if (!e.paste_mode) sotnano_render(&e);   /* PR 7 · suppress per-char render mid-paste */
     }
     printf("\033[?2004l");                    /* PR 7 · disable bracketed paste */
-    printf("\033[2J\033[H");
+    printf("\033[2J\033[H\033[?25h");         /* clear · home · ensure cursor visible */
+    fflush(stdout);                           /* flush so the shell prompt starts clean */
     return 0;
 }
 
@@ -2172,6 +2202,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotinfo") == 0)  return cmd_sotinfo(orch_ep);
     if (strcmp(cmd, "list") == 0)     return cmd_list(orch_ep);
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
+    if (strcmp(cmd, "clear") == 0) {  /* ANSI clear screen + home cursor */
+        printf("\033[2J\033[H");
+        fflush(stdout);
+        return 0;
+    }
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");

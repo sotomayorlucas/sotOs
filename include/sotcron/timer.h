@@ -35,6 +35,7 @@ typedef struct {
     uint64_t interval_tsc;
     uint64_t next_fire_tsc;
     uint64_t last_fire_tsc;
+    uint32_t fire_count;     /* number of times this timer has fired */
 } sotcron_timer_t;
 
 #endif

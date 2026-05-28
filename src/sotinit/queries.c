@@ -100,12 +100,18 @@ sotinit_reply_t sotinit_handle_activate(const sotinit_request_t *req) {
         return r;
     }
     if (u->state == UNIT_STATE_ACTIVE) {
-        /* Already active · idempotent · echo state + slot. */
+        /* Already active · idempotent · echo state + slot.  Log only the
+         * FIRST idempotent activate per unit · a 30s cron timer would
+         * otherwise flood the interactive console.  The first line still
+         * satisfies the SOTINIT·activate smoke gate. */
         r.result     = 0;
         r.state      = (uint32_t)u->state;
         r.procd_slot = u->procd_slot;
-        printf("[sotinit] ACTIVATE %s · result=%d · state=%u (idempotent)\n",
-               name, r.result, u->state);
+        if (!(u->flags & UNIT_FLAG_ACTIVATE_LOGGED)) {
+            printf("[sotinit] ACTIVATE %s · result=%d · state=%u (idempotent)\n",
+                   name, r.result, u->state);
+            u->flags |= UNIT_FLAG_ACTIVATE_LOGGED;
+        }
         return r;
     }
     r.result     = sotinit_activate_service(u);
