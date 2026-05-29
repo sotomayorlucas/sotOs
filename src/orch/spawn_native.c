@@ -286,7 +286,8 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
  * Returns 0 on success, -1 on failure.
  */
 int orch_spawn_bench(const char *binname, const void *elf_bytes,
-                     unsigned long elf_size, seL4_CPtr sto_ep, seL4_Word badge)
+                     unsigned long elf_size, seL4_CPtr sto_ep, seL4_Word badge,
+                     seL4_CPtr *out_done_ep)
 {
     if (orch_env_init() != 0) return -1;
     vka_t    *vka  = orch_vka();
@@ -366,20 +367,42 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
         return -1;
     }
 
-    char slot_str[32];
+    /* Isolation · a fresh orch-owned "done" EP minted into the bench as argv[2].
+     * The bench seL4_Sends on it after emitting its JSON; orch seL4_Recvs on it
+     * (in the SPAWN_BENCH handler) so the bench runs ALONE — orch and the shell
+     * stay blocked until it finishes, giving clean (un-preempted) numbers. */
+    vka_object_t done_ep_obj;
+    if (vka_alloc_endpoint(vka, &done_ep_obj) != 0) {
+        printf("[orch] spawn_bench(%s): vka_alloc_endpoint(done) failed\n", binname);
+        return -1;
+    }
+    cspacepath_t done_path;
+    vka_cspace_make_path(vka, done_ep_obj.cptr, &done_path);
+    seL4_CPtr done_child_slot = sel4utils_mint_cap_to_process(&child, done_path,
+                                                              seL4_AllRights, 0);
+    if (done_child_slot == 0) {
+        printf("[orch] spawn_bench(%s): mint done EP into child failed\n", binname);
+        return -1;
+    }
+
+    char slot_str[32], done_str[32];
     snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)sto_child_slot);
-    char *argv[3];
+    snprintf(done_str, sizeof(done_str), "%lu", (unsigned long)done_child_slot);
+    char *argv[4];
     argv[0] = (char *)binname;
     argv[1] = slot_str;
-    argv[2] = NULL;
+    argv[2] = done_str;
+    argv[3] = NULL;
 
-    err = sel4utils_spawn_process_v(&child, vka, vs, 2, argv, 1 /* resume */);
+    err = sel4utils_spawn_process_v(&child, vka, vs, 3, argv, 1 /* resume */);
     if (err) {
         printf("[orch] spawn_bench(%s): spawn_process_v failed (err=%d)\n", binname, err);
         return -1;
     }
 
-    printf("[orch] spawn_bench(%s) OK · sto_session_slot=%lu · badge=0x%lx\n",
-           binname, (unsigned long)sto_child_slot, (unsigned long)badge);
+    if (out_done_ep) *out_done_ep = done_ep_obj.cptr;
+    printf("[orch] spawn_bench(%s) OK · sto_session_slot=%lu · badge=0x%lx · done_ep=%lu\n",
+           binname, (unsigned long)sto_child_slot, (unsigned long)badge,
+           (unsigned long)done_ep_obj.cptr);
     return 0;
 }

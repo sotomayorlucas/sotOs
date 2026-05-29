@@ -54,6 +54,13 @@ int main(int argc, char *argv[])
     bench_emit_json(&run);
     bench_emit_footer();
 
+    /* Isolation · signal orch on the done EP (argv[2]) so it stops blocking
+     * and the next bench / demo resumes (this bench ran alone). */
+    if (argc >= 3) {
+        seL4_CPtr done_ep = (seL4_CPtr)strtoul(argv[2], NULL, 10);
+        if (done_ep) seL4_Send(done_ep, seL4_MessageInfo_new(0, 0, 0, 0));
+    }
+
     while (1) seL4_Yield();
     return 0;
 }

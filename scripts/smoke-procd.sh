@@ -499,6 +499,12 @@ declare -a CHECKS=(
   # 16 ops to stay within STO_MAX_TX (0 STO errors).
   "BENCH·sto-ops:\"bench\":\"micro_sto_ops\""
   "BENCH·sto-ops-commit:\"name\":\"commit\",\"n\":1000,"
+  # Isolated benches (v0.46.0) · orch blocks on each bench's done EP so it runs
+  # alone → clean numbers.  throughput now completes all 10000 txs; sweep_cost
+  # runs to n16 without exhausting the wrapped-cap pool.
+  "BENCH·throughput:\"completed\":10000,"
+  "BENCH·sweep:\"name\":\"rollback_n16\",\"n\":50,"
+  "BENCH·isolated:· isolated run complete"
   # C2 #10 · display_pid is deterministic-by-design (fixed seed, keyed on
   # fake_pid) · these exact values prove reproducibility in a single boot ·
   # ASLR/entropy stream untouched (separate PRNG).

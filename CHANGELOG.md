@@ -38,6 +38,44 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.46.0-bench-iso] · 2026-05-29
+
+Run each benchmark harness ALONE so its numbers are clean (tight p99/max), and
+all four STO harnesses complete — boot-driven, not just isolated operator runs.
+
+### Added / Changed
+
+- **Per-bench "done" rendezvous**: `orch_spawn_bench` allocates a fresh
+  orch-owned done EP, mints it into the bench as `argv[2]`, and returns it. Each
+  harness `seL4_Send`s on it after emitting its JSON. The `ORCH_OP_SPAWN_BENCH`
+  handler **replies to the shell first** (spawn ack · no reply-cap conflict),
+  then **`seL4_Recv`s on the done EP** — so orch is unavailable until the bench
+  finishes: the shell + demo pause and the bench runs ALONE (no preemption, no
+  concurrent STO clients). The four benches are listed consecutively in the demo
+  → they serialize, each isolated.
+- All four benches now auto-run boot-driven (gates `BENCH·throughput` =
+  `"completed":10000`, `BENCH·sweep` = `rollback_n16`, `BENCH·isolated`).
+
+### Results (eyeballed · clean isolated boot)
+
+| Bench | Before (concurrent) | After (isolated) |
+|---|---|---|
+| baseline IPC roundtrip | median 70782 · max ~30M | **median 6760 · p99 7072** |
+| sto_ops commit | median 23188 | **median 8284 · p99 8614** |
+| throughput | completed 1–270 · 4.1e9 cyc/tx | **10000/10000 · 37137 cyc/tx** |
+| sweep_cost rollback | inverted (n1 3.9M) | **flat n1=574 … n16=624** |
+
+### Notes
+
+- No reply-cap save/restore (orch replies before the Recv) · no fixed timing
+  (the Recv waits exactly until done) · hang-safe in practice (harnesses
+  reliably Send after emitting). One done EP per spawn is not freed (negligible).
+- Load-bearing path UNREGRESSED: REPLAY·*, STRESS·simreboot-10x, TCC·run,
+  RUN·sotfs-elf, LIBC·*, SENTINEL·graded, MIGRAR·*, REAPER, PIDRAND, POWEROFF
+  all PASS. Demo continues after the bench phase and reaches the clean poweroff.
+
+---
+
 ## [v0.45.0-sto-gc] · 2026-05-29
 
 Reclaim the STO server's bounded tables so non-recycling clients (the

@@ -82,6 +82,12 @@ int main(int argc, char *argv[])
 
     bench_emit_footer();
 
+    /* Isolation · signal orch on the done EP (argv[2]) · see micro_baseline. */
+    if (argc >= 3) {
+        seL4_CPtr done_ep = (seL4_CPtr)strtoul(argv[2], NULL, 10);
+        if (done_ep) seL4_Send(done_ep, seL4_MessageInfo_new(0, 0, 0, 0));
+    }
+
     while (1) seL4_Yield();
     return 0;
 }

@@ -8,14 +8,21 @@ Esta carpeta documenta cómo reproducir las mediciones del paper §9.3.
 |---|---|---|---|
 | `sotOs-bench_baseline` | IPC roundtrip puro (`STO_OP_BENCH_PING`) | latency p50/p99 | ✓ **boot-driven** (v0.40.0) |
 | `sotOs-bench_sto_ops` | latency de cada op STO + cap_ext | p50/p99 por op | ✓ **boot-driven** (v0.44.0 · badge 0xB001) |
-| `sotOs-bench_throughput` | cycles/tx steady-state, conflict rate | cycles_per_tx | ✓ operator-runnable (`bench throughput` · 0xB002) · completa 10000/10000 aislado (v0.45.0) |
-| `sotOs-bench_sweep_cost` | rollback cost vs N caps wrapped | latency por N | ✓ operator-runnable (`bench sweep_cost` · 0xB003) · curva sana aislado (v0.45.0) |
+| `sotOs-bench_throughput` | cycles/tx steady-state, conflict rate | cycles_per_tx | ✓ **boot-driven aislado** (0xB002 · 10000/10000 · ~37k cyc/tx · v0.46.0) |
+| `sotOs-bench_sweep_cost` | rollback cost vs N caps wrapped | latency por N | ✓ **boot-driven aislado** (0xB003 · curva plana ~600 cyc · v0.46.0) |
 
 Los cuatro harnesses están en el CPIO de orch y se spawnean vía `ORCH_OP_SPAWN_BENCH` → `orch_spawn_bench`. **`baseline`** copia el STO EP badgeado de orch (0xA003) y hace `seL4_Call(STO_OP_BENCH_PING)` (el server responde inmediato y silencioso) cronometrando el roundtrip puro. Los **tres harnesses de sesión** (`sto_ops`/`throughput`/`sweep_cost`) reciben un **badge propio** (0xB001/2/3) minteado del EP listen **sin badge** del STO server (seL4 prohíbe re-badgear el 0xA003) → cada uno tiene su propio namespace de tx.
 
-`baseline` y `sto_ops` corren boot-driven (gates `BENCH·*`). `sto_ops` recicla su tx cada 16 ops para mantenerse bajo `STO_MAX_TX=32`.
+**Los cuatro corren boot-driven + AISLADOS** (v0.46.0-bench-iso · gates `BENCH·*`). Aislamiento: orch bloquea en un "done EP" por-bench tras spawnearlo, así que el shell + demo pausan y el bench corre SOLO (sin preempción, sin otros clientes STO) hasta que señaliza done. Combinado con el registry GC (v0.45.0), los cuatro completan con distribuciones ajustadas:
 
-**`throughput` / `sweep_cost`** (operator-runnable, no auto-demo): NO reciclan su tx. El registry GC (v0.45.0-sto-gc) ya reclama el slot `active[]` al commit, limpia el `commit_log` al quedar idle, y libera los slots del wrapped-pool al revocar, así que **corren limpios cuando se corren SOLOS** (verificado: `throughput` 10000/10000 completed · `sweep_cost` curva plana ~700 ciclos sin inversión). NO se auto-corren en el demo porque correr todos los benches concurrentes mantiene siempre un tx activo → el clear idle del commit_log no dispara y los números se contaminan por scheduling. Para figuras limpias, correlos desde la consola operador ociosa (uno a la vez). El auto-isolation queda como refinamiento separado.
+| Bench | min | median | p99 | nota |
+|---|---|---|---|---|
+| baseline (IPC roundtrip) | 6700 | 6760 | 7072 | — |
+| sto_ops `commit` | 8148 | 8284 | 8614 | per-op (begin/read/stage/commit/rollback/wrap/invoke) |
+| throughput | — | — | — | 10000/10000 · 37137 cyc/tx · 0 conflicts |
+| sweep_cost `rollback_nN` | — | 574–624 | — | curva plana (N=1..16) |
+
+(Ciclos TSC bajo QEMU·KVM · reproducibles-relativos, no wall-clock absoluto · ver caveats.)
 
 ## Reproducir
 

@@ -3242,25 +3242,17 @@ int main(int argc, char *argv[]) {
          * the later deception phase). */
         "banner PHASE 1 · BASELINE (benign read · no promotion)",
         "cat /tmp/welcome",
-        /* Performance benchmark · IPC-roundtrip micro_baseline · spawned EARLY
-         * (orch allocman pool still fresh · before the fixtures/tcc/python) ·
-         * emits a ===BENCH-JSON=== block to serial. */
+        /* Performance benchmarks · spawned EARLY (allocman pool fresh).  Each
+         * `bench` is now ISOLATED (v0.46.0-bench-iso): orch blocks on the
+         * bench's done EP after spawning it, so the shell + demo pause and the
+         * bench runs ALONE — no preemption, no concurrent STO clients — until it
+         * Sends done.  Combined with the STO registry GC (v0.45.0), all four
+         * complete cleanly with low-jitter numbers.  Run consecutively (no
+         * command between) so each stays isolated. */
         "bench baseline",
-        /* STO-session benchmark · per-op latency · own badge (0xB001).  Auto-run
-         * because it recycles its tx every 16 ops and stays clean under the
-         * demo's mild concurrency.
-         *
-         * `bench throughput` (0xB002) and `bench sweep_cost` (0xB003) are wired
-         * + operator-runnable.  The STO registry GC (v0.45.0-sto-gc · committed-
-         * slot reclamation + idle commit_log clear + wrapped-pool reclaim) lets
-         * them complete cleanly WHEN RUN ALONE (verified: throughput 10000/10000
-         * completed · sweep_cost a flat ~700-cycle rollback curve, no inversion).
-         * They are NOT auto-run here: running all benches concurrently keeps a tx
-         * always active, so the idle commit_log clear can't fire and their
-         * numbers get scheduling-polluted.  Run them from the idle operator
-         * console for clean figures (the bench-isolation refinement is tracked
-         * separately). */
         "bench sto_ops",
+        "bench throughput",
+        "bench sweep_cost",
         "sotinfo",
         "list",
         "promote 1 1",

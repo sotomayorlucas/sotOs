@@ -1155,10 +1155,11 @@ int main(int argc, char *argv[]) {
                             const void *bbytes = NULL; unsigned long bsize = 0; const char *bsrc = "?";
                             int lr = spawn_load_elf(binname, &bbytes, &bsize, &bsrc);
                             int rc = -1;
+                            seL4_CPtr bench_done_ep = 0;
                             if (lr == 0) {
                                 extern seL4_CPtr orch_get_sto_ep(void);
                                 extern seL4_CPtr orch_get_sto_listen_ep(void);
-                                extern int orch_spawn_bench(const char *, const void *, unsigned long, seL4_CPtr, seL4_Word);
+                                extern int orch_spawn_bench(const char *, const void *, unsigned long, seL4_CPtr, seL4_Word, seL4_CPtr *);
                                 /* baseline only pings (badge irrelevant) → copy the
                                  * 0xA003 EP (badge 0).  The STO-session benches each
                                  * get a DISTINCT badge minted from the unbadged EP. */
@@ -1169,13 +1170,25 @@ int main(int argc, char *argv[]) {
                                 seL4_CPtr bep = (bench_badge == 0)
                                               ? orch_get_sto_ep()          /* badged 0xA003 */
                                               : orch_get_sto_listen_ep();  /* unbadged · mint from */
-                                rc = orch_spawn_bench(binname, bbytes, bsize, bep, bench_badge);
+                                rc = orch_spawn_bench(binname, bbytes, bsize, bep, bench_badge, &bench_done_ep);
                             } else {
                                 printf("[orch] bench '%s' not found (rc=%d)\n", binname, lr);
                             }
                             seL4_SetMR(0, (seL4_Word)rc);
                             seL4_Reply(seL4_MessageInfo_new(rc == 0 ? 0 : 1, 0, 0, 1));
                             printf("[orch] sotShell SPAWN_BENCH name=%s · rc=%d\n", binname, rc);
+                            /* Isolation · block until the bench signals done on its
+                             * done EP.  orch is unavailable to the shell meanwhile, so
+                             * the demo pauses and the bench runs ALONE (no preemption
+                             * from the shell · no concurrent STO clients) → clean
+                             * numbers.  The bench reliably Sends after emitting its
+                             * JSON; the Reply above already returned to the shell so
+                             * there is no reply-cap conflict with this Recv. */
+                            if (rc == 0 && bench_done_ep != 0) {
+                                seL4_Word done_badge;
+                                seL4_Recv(bench_done_ep, &done_badge);
+                                printf("[orch] bench '%s' · isolated run complete\n", binname);
+                            }
                         } else if (shell_op == ORCH_OP_SOTFS_MKDIR) {
                             orch_sotfs_path_req_t req;
                             memset(&req, 0, sizeof(req));
