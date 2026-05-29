@@ -593,6 +593,7 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
  * =========================================================================*/
 #include <sotfs/wal.h>      /* sotfs_storage_t, sotfs_storage_ops_t */
 #include <sotfs/layout.h>   /* SOTFS_IMG_TOTAL_BYTES · single source of truth */
+#include <sotfs/storage_virtio_blk.h>  /* A2 · vblk_write_block prototype */
 
 #define VBLK_SECTOR_SIZE 512u
 /* SP2 · capacity tracks the image size (layout.h) so the relocated WAL at
@@ -602,7 +603,7 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
 
 static uint8_t g_sector_buf[VBLK_SECTOR_SIZE];   /* scratch for RMW */
 
-static int vblk_write_block(void *backend, uint64_t offset, const void *buf, size_t len)
+int vblk_write_block(void *backend, uint64_t offset, const void *buf, size_t len)
 {
     (void)backend;
     if (offset + len > VBLK_CAPACITY) return -28;  /* ENOSPC */

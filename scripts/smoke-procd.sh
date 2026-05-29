@@ -467,6 +467,14 @@ declare -a CHECKS=(
   "MIGRAR·sto-binstore:\\[spawn\\] load 'sotOs-sto' · source=binstore"
   # A1 PR3 · shell bytes sourced from binstore
   "MIGRAR·shell-binstore:\\[spawn\\] load 'sotOs-shell' · source=binstore"
+  # A2 PR4 · resolver checks rwbinstore first (still resolves binstore/CPIO when empty)
+  "RWBIN·resolve-order:\\[spawn\\] load 'tcc.bin' · source=binstore"
+  # A2 PR5 · `bininstall tcc.bin tcc.bin` copies tcc into the writable store,
+  #          then the next tcc spawn resolves from rwbinstore (shadows binstore).
+  "RWBIN·write-spawn:\\[spawn\\] load 'tcc.bin' · source=rwbinstore"
+  # A2 PR5 · after the simreboot cascade, the rwbinstore index is re-read from
+  #          disk with the installed entry still present (persistence proof).
+  "RWBIN·persist-simreboot:\\[rwbinstore\\] ready · [1-9][0-9]* entries"
 )
 
 fail=0

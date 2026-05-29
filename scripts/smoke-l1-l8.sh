@@ -133,8 +133,16 @@ declare -a CHECKS=(
   #  live macros, so only one graph-cap assertion can match)
   # tcc-libc PR5 · writable graph bumped 256 -> 1024 blocks for hosted emitted ELFs
   "LIBC·graph-cap:\\[sotfs\\] graph capacity · inodes=64 edges=128 blocks=1024"
-  # tcc-libc PR1 · WAL relocated to 76 MiB after image grew to 80 MiB
-  "LIBC·wal-offset:\\[wal\\] init · backend capacity=[0-9]+ bytes · WAL offset=79691776"
+  # tcc-libc PR1 · WAL was at 76 MiB (80 MiB image) · SUPERSEDED by RWBIN·wal-offset below
+  # (A2 PR1 relocated the WAL to 92 MiB / 96 MiB image · only one WAL offset can exist)
+  # A2 PR1 · WAL relocated to 92 MiB after image grew to 96 MiB
+  "RWBIN·wal-offset:\\[wal\\] init · backend capacity=[0-9]+ bytes · WAL offset=96468992"
+  # A2 PR2 · rwbinstore backend initializes (empty on a fresh image)
+  "RWBIN·ready:\\[rwbinstore\\] ready · [0-9]+ entries"
+  # A2 PR3 · rwbinstore write -> read-back round-trip
+  # (the literal '+' in "wrote+read" is escaped so grep -E treats it as a
+  #  literal, not the one-or-more quantifier; the boot prints "wrote+read")
+  "RWBIN·selftest:\\[rwbinstore\\] selftest OK · wrote\\+read 4 bytes 'RWBT'"
   # tcc-libc PR4 · sysroot backend mounted, header read-back + getdents
   "LIBC·sysroot-ready:\\[sysroot\\] ready · [0-9]+ entries · mounted /usr"
 )

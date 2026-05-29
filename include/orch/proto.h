@@ -294,6 +294,15 @@ typedef struct orch_sotfs_plant_req {
 #define ORCH_OP_SOTFS_WRITE_AT 26
 #define ORCH_OP_SOTFS_READ_AT  27
 
+/* A2 · rwbinstore · install (copy) a binary into the writable on-disk store.
+ * src = a binstore name (bare) or a sotfs path ('/'-prefixed); dest = the
+ * rwbinstore entry name to write/replace. op id 16 is taken (DNS_LIST) → 28. */
+#define ORCH_OP_RWBIN_INSTALL 28
+typedef struct orch_rwbin_install_req {
+    char src[64];
+    char dest[64];
+} orch_rwbin_install_req_t;
+
 #define ORCH_SOTFS_WRITE_AT_CHUNK 256
 typedef struct {
     char     path[ORCH_SOTFS_PATH_MAX];   /* 128 */

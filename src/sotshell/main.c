@@ -696,6 +696,56 @@ static int cmd_plant(seL4_CPtr orch_ep, const char *path, const char *content)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_bininstall · ORCH_OP_RWBIN_INSTALL · A2 · copy a binary into    */
+/* the writable on-disk store (rwbinstore).  src = binstore name (bare)*/
+/* or sotfs path ('/'-prefixed); dest = rwbinstore entry name.  Once   */
+/* installed it shadows the read-only binstore at spawn time, so e.g.  */
+/* `bininstall tcc.bin tcc.bin` makes `tcc` run from the writable copy.*/
+/* ------------------------------------------------------------------ */
+static int cmd_bininstall(seL4_CPtr orch_ep, const char *args)
+{
+    /* args = "<src> <dest>" (dest optional → defaults to src). */
+    char src[64]  = {0};
+    char dest[64] = {0};
+    if (args) {
+        while (*args == ' ') ++args;
+        size_t si = 0;
+        while (args[si] && args[si] != ' ' && si < sizeof(src) - 1) { src[si] = args[si]; ++si; }
+        src[si] = '\0';
+        const char *d = args + si;
+        while (*d == ' ') ++d;
+        size_t di = 0;
+        while (d[di] && d[di] != ' ' && di < sizeof(dest) - 1) { dest[di] = d[di]; ++di; }
+        dest[di] = '\0';
+    }
+    if (src[0] == '\0') {
+        printf("sotos> usage: bininstall <src> [dest]\n");
+        return -1;
+    }
+    if (dest[0] == '\0') strncpy(dest, src, sizeof(dest) - 1);
+
+    orch_rwbin_install_req_t req;
+    memset(&req, 0, sizeof(req));
+    strncpy(req.src,  src,  sizeof(req.src)  - 1);
+    strncpy(req.dest, dest, sizeof(req.dest) - 1);
+
+    size_t nwords = sizeof(req) / sizeof(seL4_Word);
+    seL4_Word *mr = (seL4_Word *)&req;
+    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, mr[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_RWBIN_INSTALL, 0, 0, nwords);
+    info = seL4_Call(orch_ep, info);
+
+    seL4_Word rc = seL4_MessageInfo_get_label(info);
+    if (rc == 0) {
+        printf("sotos> bininstall %s -> rwbinstore:%s · OK\n", req.src, req.dest);
+    } else {
+        printf("sotos> bininstall %s -> %s · FAILED (rc=%lu)\n",
+               req.src, req.dest, (unsigned long)rc);
+    }
+    return (int)rc;
+}
+
+/* ------------------------------------------------------------------ */
 /* sotnano load/save · PR 6 · chunked sotfs I/O over orch_ep.          */
 /* Live here (not sotnano.c) because they need orch_ep + the ORCH_OP_* */
 /* SOTFS constants from <orch/proto.h> (already included above) and    */
@@ -2766,6 +2816,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
         return cmd_run(orch_ep, rest);
     }
+    /* A2 · install a binary into the writable on-disk store (rwbinstore). */
+    if (strcmp(cmd, "bininstall") == 0) {
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        return cmd_bininstall(orch_ep, rest);
+    }
     /* PR 6 · spawn the procd fork/exit/wait4 smoke fixture. */
     if (strcmp(cmd, "procd-fork-test") == 0) {
         return cmd_procd_fork_test(orch_ep);
@@ -3004,10 +3059,17 @@ int main(int argc, char *argv[]) {
         "tcc -nostdlib -o /tmp/sp2-hello.elf /tmp/st-hello-emit.c",
         /* SP2 · run the just-emitted standalone ELF from sotfs (untrusted). */
         "run /tmp/sp2-hello.elf",
+        /* A2 · updatable-TCC · copy the read-only binstore tcc.bin into the
+         * writable on-disk store (rwbinstore).  After this, spawn_load_elf
+         * resolves 'tcc.bin' from rwbinstore (it shadows the baked copy) —
+         * so the next `tcc` invocation runs the writable, replaceable binary.
+         * Proves write→persist→spawn from the writable store. */
+        "bininstall tcc.bin tcc.bin",
         /* tcc-libc · hosted milestone · compile a REAL libc program (#include
          * <stdio.h> + printf) against the /usr musl sysroot (cmd_tcc injects
          * -I/usr/include -B/usr/lib -static · no -nostdlib → links musl), then
-         * run the emitted ELF from sotfs (untrusted). */
+         * run the emitted ELF from sotfs (untrusted).  Post-bininstall this
+         * tcc.bin is served from rwbinstore (gate RWBIN·write-spawn). */
         "tcc -o /tmp/hello-libc.elf /tmp/hello-libc.c",
         "run /tmp/hello-libc.elf",
         /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives

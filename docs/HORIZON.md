@@ -34,6 +34,7 @@
 | SP2-migración (python+busybox → binstore) | Done · v0.33.1-tcc-migración (sto/shell deferred · orch_spawn_native CPIO-bound) |
 | musl-linked tcc emit · hosted C in-OS | Done · v0.34.0-tcc-libc (/usr musl sysroot · printf hello runs) |
 | Native-spawn ELF-from-bytes + migrate sto/shell (A1) | Done · v0.35.0-native-spawn (orch_spawn_native loads from bytes · sto/shell CPIO→binstore · binstore 5 entries) |
+| Writable on-disk binstore + updatable TCC (A2) | Done · v0.36.0-rwbinstore (rwbinstore [80,92M) · `bininstall` · tcc runs from writable copy · persists simreboot) |
 | procd reaper (Spec C) | ~3 | 1 | Core |
 | Performance benchmarks | ~3 | 1 | Validation |
 
@@ -814,12 +815,41 @@ binstore now holds **5 entries** (tcc + python + busybox + sto + shell);
 The byte loader is the enabler for A2 (spawning binaries from a writable
 store).
 
-**Queued sibling**:
+### Writable on-disk binstore + updatable TCC (A2) · Done · v0.36.0-rwbinstore
 
-- **A2 · writable on-disk binary store + updatable TCC** — reuses this
-  ELF-from-bytes loader to spawn binaries supplied as bytes from a
-  *writable* store (vs. A1's read-only binstore), making TCC and other
-  in-OS binaries truly updatable.
+Second of the two-arc loader initiative (A1 above).  Adds a **writable
+on-disk binary store** that reuses A1's ELF-from-bytes loader to spawn
+binaries from a *mutable, persistent* region (vs. A1's read-only binstore),
+making TCC and other in-OS binaries truly updatable.  Six PRs (image grow →
+read → write → resolve → bininstall → closure) on `rwbinstore/arc`:
+
+- **`rwbinstore` region `[80,92 MiB)`** — image grown 80 → 96 MiB; WAL
+  relocated to `[92,96)`; CMake bakes an empty `'RWBN'` header (count = 0)
+  on a fresh image (`include/sotfs/layout.h`, `src/CMakeLists.txt`).
+- **rwbinstore backend** (`src/lucas/backends_rwbinstore.c`) — `'RWBN'`
+  header + 16-entry mutable table; `rwbinstore_read`/`_lookup` (sector
+  reads, mirrors binstore) + `rwbinstore_write` (bump-allocate 4 KiB-aligned
+  · `vblk_write_block` RMW · rewrite the header/table so the index survives
+  reboot).  Lazy-init treats an absent magic as an empty store, so a fresh
+  image falls through cleanly to the read-only binstore.  Boot self-test
+  round-trips `'RWBT'`.
+- **`spawn_load_elf` resolves rwbinstore first** (`src/orch/main.c`) — for
+  bare names the order is `rwbinstore → binstore → sotfs-graph → CPIO`, so
+  an installed copy shadows the baked one with no change to `cmd_tcc`.
+- **`bininstall <src> [dest]`** (`src/sotshell/main.c` · `ORCH_OP_RWBIN_INSTALL`)
+  — orch reads the source bytes (binstore name or `/`-prefixed sotfs path)
+  and writes them into rwbinstore.  Demo `bininstall tcc.bin tcc.bin` makes
+  the next `tcc` run from the writable copy (gate `RWBIN·write-spawn` ·
+  `source=rwbinstore`).
+- **Persists across simreboot** — the cascade re-reads the rwbinstore index
+  from disk (`rwbinstore_reinit`), the writable-store analogue of Phase 5
+  WAL replay; the post-cascade `[rwbinstore] ready · N entries` proves the
+  installed binaries survived (gate `RWBIN·persist-simreboot`).
+
+Persistence is the disk itself (writeback virtio-blk) — no separate WAL for
+binaries.  Non-goals: no external upload channel (populated from binaries
+already in the image), no deception functors on the binary region, no
+`sel4utils` change (spawn reuses A1's loader).
 
 ### α deferred items
 

@@ -16,6 +16,10 @@ int virtio_blk_init_queue(void);
 int virtio_blk_read_sector (uint64_t sector, void       *out_buf);
 int virtio_blk_write_sector(uint64_t sector, const void *buf);
 
+/* A2 · sector-aligned RMW byte-write helper (same one the WAL uses · the
+ * rwbinstore backend writes binaries + its on-disk index through this). */
+int vblk_write_block(void *backend, uint64_t offset, const void *buf, size_t len);
+
 /* Storage vtable constructor + readiness query (Phase 2d). */
 sotfs_storage_t sotfs_storage_virtio_blk(void);
 int             sotfs_storage_virtio_blk_ready(void);

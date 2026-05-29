@@ -395,6 +395,25 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         extern void binstore_selftest(void);
         binstore_selftest();
     }
+    /* A2 PR2 · rwbinstore lazy-init (a fresh image = empty store · count=0). */
+    {
+        extern long rwbinstore_lookup(const char *name, uint64_t *offset_out);
+        rwbinstore_lookup("", NULL);
+    }
+    /* A2 · rwbinstore write self-test (write a tiny blob, read it back). */
+    {
+        extern int  rwbinstore_write(const char *name, const void *bytes, size_t len);
+        extern long rwbinstore_read(const char *name, void *buf, size_t cap);
+        const char blob[4] = { 'R','W','B','T' };
+        char rd[4] = {0};
+        if (rwbinstore_write("__selftest", blob, 4) == 0 &&
+            rwbinstore_read("__selftest", rd, 4) == 4 &&
+            memcmp(blob, rd, 4) == 0) {
+            printf("[rwbinstore] selftest OK · wrote+read 4 bytes 'RWBT'\n");
+        } else {
+            printf("[rwbinstore] selftest FAILED\n");
+        }
+    }
     {
         /* sotNet-β-1: discover virtio-net on PCI bus 0.
          * sotNet-β-2: init virtqueues (RX + TX) when device is present.

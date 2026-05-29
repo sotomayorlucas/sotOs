@@ -178,6 +178,22 @@ static int spawn_load_elf(const char *name, const void **out_bytes,
         return -1;
     }
 
+    /* A2 · writable store shadows the read-only binstore. */
+    {
+        extern long rwbinstore_lookup(const char *name, uint64_t *offset_out);
+        extern long rwbinstore_read(const char *name, void *buf, size_t cap);
+        uint64_t rw_off = 0;
+        long rw_size = rwbinstore_lookup(name, &rw_off);
+        if (rw_size > 0) {
+            void *buf = spawn_pick_buf((size_t)rw_size);
+            if (buf && rwbinstore_read(name, buf, (size_t)rw_size) == rw_size) {
+                *out_bytes = buf; *out_len = (unsigned long)rw_size; *out_src = "rwbinstore";
+                printf("[spawn] load '%s' · source=rwbinstore · %ld bytes\n", name, rw_size);
+                return 0;
+            }
+        }
+    }
+
     /* binstore: look up the size first, then stage a buffer that fits it. */
     extern long binstore_lookup(const char *name, uint64_t *offset_out);
     uint64_t bs_off = 0;
@@ -1080,6 +1096,43 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_r));
                             printf("[orch] sotShell SOTFS_READ_AT path=%s off=%u rc=%d\n",
                                    req.path, req.offset, nr);
+                        } else if (shell_op == ORCH_OP_RWBIN_INSTALL) {
+                            /* A2 · copy a binary (binstore name or sotfs path)
+                             * into the writable on-disk store, then it shadows
+                             * the read-only binstore at spawn time. */
+                            orch_rwbin_install_req_t req;
+                            memset(&req, 0, sizeof(req));
+                            {
+                                size_t nw = sizeof(req) / sizeof(seL4_Word);
+                                if (shell_len < nw) nw = shell_len;
+                                seL4_Word *dst = (seL4_Word *)&req;
+                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
+                                req.src[sizeof(req.src) - 1]   = '\0';
+                                req.dest[sizeof(req.dest) - 1] = '\0';
+                            }
+                            extern int  lucas_sotfs_read_file(const char *path, void *buf, size_t max);
+                            extern long binstore_lookup(const char *name, uint64_t *offset_out);
+                            extern long binstore_read(const char *name, void *buf, size_t cap);
+                            extern int  rwbinstore_write(const char *name, const void *bytes, size_t len);
+                            long  n   = -1;
+                            void *buf = NULL;
+                            if (req.src[0] == '/') {
+                                n   = lucas_sotfs_read_file(req.src, g_spawn_elf_buf, sizeof(g_spawn_elf_buf));
+                                buf = g_spawn_elf_buf;
+                            } else {
+                                uint64_t off = 0;
+                                long sz = binstore_lookup(req.src, &off);
+                                if (sz > 0) {
+                                    buf = spawn_pick_buf((size_t)sz);
+                                    if (buf) n = binstore_read(req.src, buf, (size_t)sz);
+                                }
+                            }
+                            int rc = -1;
+                            if (n > 0 && buf) rc = rwbinstore_write(req.dest, buf, (size_t)n);
+                            seL4_SetMR(0, (seL4_Word)rc);
+                            seL4_Reply(seL4_MessageInfo_new(rc == 0 ? 0 : 1, 0, 0, 1));
+                            printf("[orch] sotShell RWBIN_INSTALL src=%s dest=%s · %ld bytes · rc=%d\n",
+                                   req.src, req.dest, n, rc);
                         } else if (shell_op == ORCH_OP_SOTFS_MKDIR) {
                             orch_sotfs_path_req_t req;
                             memset(&req, 0, sizeof(req));
@@ -1493,6 +1546,13 @@ int main(int argc, char *argv[]) {
                             extern int orch_simreboot_cascade(void);
                             printf("[orch] sotShell SOTOS_OP_SIMREBOOT · invoking cascade\n");
                             int sr_rc = orch_simreboot_cascade();
+                            /* A2 · persistence proof · re-read the rwbinstore
+                             * index from disk after the reset boundary so the
+                             * post-cascade "ready · N entries" line proves any
+                             * installed binaries survived (analogue of Phase 5
+                             * WAL replay for the writable binary store). */
+                            extern void rwbinstore_reinit(void);
+                            rwbinstore_reinit();
                             seL4_SetMR(0, (seL4_Word)sr_rc);
                             seL4_Reply(seL4_MessageInfo_new(sr_rc != 0 ? 1 : 0,
                                                             0, 0, 1));
