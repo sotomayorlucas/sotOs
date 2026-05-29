@@ -479,6 +479,12 @@ declare -a CHECKS=(
   #         proof at bootstrap (2 oldest evicted · newest still reapable · no
   #         exit silently lost).
   "REAPER·selftest:\\[sotbox\\] reaper selftest OK · cap=32 · evicted 2 · newest reapable"
+  # Arc C2 · demo mode · phase banners, guest-stdout tag, incident rollup,
+  #          post-attack integrity proof.
+  "DEMO·phase-banners:PHASE 1 · BASELINE"
+  "DEMO·guest-tag:│guest:"
+  "DEMO·incident-summary:═══ INCIDENT SUMMARY"
+  "DEMO·integrity-ok:\\[verify\\] /tmp/welcome OK · real data intact"
 )
 
 fail=0

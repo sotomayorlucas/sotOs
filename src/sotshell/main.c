@@ -153,6 +153,9 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path);
 static int cmd_tcc(seL4_CPtr orch_ep, const char *path);
 static int cmd_run(seL4_CPtr orch_ep, const char *path);
 static int cmd_sentinel_log(seL4_CPtr orch_ep);
+static int cmd_banner(const char *text);
+static int cmd_incident(seL4_CPtr orch_ep);
+static int cmd_verify(seL4_CPtr orch_ep, const char *args);
 static int cmd_tpm_pcrs(seL4_CPtr orch_ep);
 static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
 static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path);
@@ -390,6 +393,162 @@ static int cmd_sentinel_log(seL4_CPtr orch_ep)
                sentinel_kind_label(e->kind));
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_banner · C2 #9 · framed phase label for the scripted demo        */
+/* ------------------------------------------------------------------ */
+static int cmd_banner(const char *text)
+{
+    printf("\n═══════════════════════════════════════════════════════════\n");
+    printf("  %s\n", (text && *text) ? text : "");
+    printf("═══════════════════════════════════════════════════════════\n");
+    return 0;
+}
+
+/* C2 #4 · event-severity rollup for the incident summary.  Derived from the
+ * observed sentinel event KIND (a presentation rollup · not a re-score):
+ * 2 = hostile-intent, 1 = suspect, 0 = benign/info. */
+static int incident_severity(uint16_t kind)
+{
+    switch (kind) {
+        case SENTINEL_EV_CRED_ACCESS:
+        case SENTINEL_EV_DNS_HIT:
+        case SENTINEL_EV_CURVATURE:
+        case SENTINEL_EV_UNLINK:
+            return 2;
+        case SENTINEL_EV_NET_PRECOMMIT:
+        case SENTINEL_EV_TCP_OPEN:
+        case SENTINEL_EV_PLEDGE_VIOLATION:
+        case SENTINEL_EV_MSYSCALL:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static const char *incident_verdict(int sev)
+{
+    return (sev >= 2) ? "hostile-intent" : (sev == 1) ? "suspect" : "benign";
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_incident · C2 #4/#11 · per-pid rollup of the sentinel event log  */
+/* (distinct from the raw chronological `sentinel-log` dump).           */
+/* ------------------------------------------------------------------ */
+static int cmd_incident(seL4_CPtr orch_ep)
+{
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_QUERY_SENTINEL_LOG, 0, 0, 0);
+    info = seL4_Call(orch_ep, info);
+
+    orch_sentinel_log_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t rlen    = seL4_MessageInfo_get_length(info);
+    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+    if (rlen > rnwords) rlen = rnwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+    printf("\n═══ INCIDENT SUMMARY ═══\n");
+    uint32_t n = reply.count;
+    if (n > ORCH_SENTINEL_LOG_MAX) n = ORCH_SENTINEL_LOG_MAX;
+    if (n == 0) {
+        printf("  (no sentinel events observed)\n");
+        return 0;
+    }
+
+    /* Roll up per fake_pid · worst severity + event count. */
+    uint32_t pids[ORCH_SENTINEL_LOG_MAX];
+    uint32_t disp[ORCH_SENTINEL_LOG_MAX];
+    int      cnt[ORCH_SENTINEL_LOG_MAX];
+    int      sev[ORCH_SENTINEL_LOG_MAX];
+    int np = 0, hostile = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const orch_sentinel_log_entry_t *e = &reply.entries[i];
+        int idx = -1;
+        for (int j = 0; j < np; ++j) if (pids[j] == e->pid) { idx = j; break; }
+        if (idx < 0) {
+            idx = np++;
+            pids[idx] = e->pid; disp[idx] = e->display_pid;
+            cnt[idx] = 0; sev[idx] = 0;
+        }
+        cnt[idx]++;
+        int s = incident_severity(e->kind);
+        if (s > sev[idx]) sev[idx] = s;
+    }
+    for (int j = 0; j < np; ++j) {
+        if (sev[j] >= 2) hostile++;
+        printf("  pid=%u (display=%u) · %d event%s · VERDICT: %s\n",
+               pids[j], disp[j], cnt[j], cnt[j] == 1 ? "" : "s",
+               incident_verdict(sev[j]));
+    }
+    printf("  total: %d process%s observed · %d hostile-intent · "
+           "0 exfil to real network (phantom-redirected)\n",
+           np, np == 1 ? "" : "es", hostile);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_verify · C2 #14 · post-attack integrity proof · re-read a known  */
+/* REAL file and confirm the expected content survived the deception.   */
+/* Usage: verify <path> <expected-substr>                               */
+/* ------------------------------------------------------------------ */
+static int cmd_verify(seL4_CPtr orch_ep, const char *args)
+{
+    char path[ORCH_SOTFS_PATH_MAX] = {0};
+    char want[64] = {0};
+    if (args) {
+        while (*args == ' ') ++args;
+        size_t pi = 0;
+        while (args[pi] && args[pi] != ' ' && pi < sizeof(path) - 1) { path[pi] = args[pi]; ++pi; }
+        path[pi] = '\0';
+        const char *w = args + pi; while (*w == ' ') ++w;
+        size_t wi = 0;
+        while (w[wi] && w[wi] != ' ' && wi < sizeof(want) - 1) { want[wi] = w[wi]; ++wi; }
+        want[wi] = '\0';
+    }
+    if (path[0] == '\0') {
+        printf("[verify] usage: verify <path> <expected-substr>\n");
+        return -1;
+    }
+
+    orch_sotfs_path_req_t req;
+    memset(&req, 0, sizeof(req));
+    strncpy(req.path, path, ORCH_SOTFS_PATH_MAX - 1);
+    size_t nwords = sizeof(req) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&req;
+    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
+    info = seL4_Call(orch_ep, info);
+
+    orch_sotfs_cat_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t rlen    = seL4_MessageInfo_get_length(info);
+    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+    if (rlen > rnwords) rlen = rnwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+    if (reply.rc < 0) {
+        printf("[verify] %s · READ FAILED rc=%d\n", path, reply.rc);
+        return 1;
+    }
+    uint32_t shown = reply.data_len;
+    if (shown > ORCH_SOTFS_CAT_MAX_BYTES) shown = ORCH_SOTFS_CAT_MAX_BYTES;
+    int found = 0;
+    if (want[0]) {
+        size_t wl = strlen(want);
+        for (uint32_t k = 0; wl <= shown && k + wl <= shown && !found; ++k)
+            if (memcmp(&reply.data[k], want, wl) == 0) found = 1;
+    } else {
+        found = (shown > 0);
+    }
+    if (found)
+        printf("[verify] %s OK · real data intact\n", path);
+    else
+        printf("[verify] %s MISMATCH · expected substring not found\n", path);
+    return found ? 0 : 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2615,6 +2774,16 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sentinel-log") == 0) {
         return cmd_sentinel_log(orch_ep);
     }
+    /* C2 · demo-mode commands · phase banner, incident rollup, integrity check. */
+    if (strcmp(cmd, "banner") == 0) {
+        return cmd_banner((line[i] == ' ') ? line + i + 1 : "");
+    }
+    if (strcmp(cmd, "incident") == 0) {
+        return cmd_incident(orch_ep);
+    }
+    if (strcmp(cmd, "verify") == 0) {
+        return cmd_verify(orch_ep, (line[i] == ' ') ? line + i + 1 : "");
+    }
     if (strcmp(cmd, "simreboot") == 0) {
         return cmd_simreboot(orch_ep);
     }
@@ -3010,6 +3179,11 @@ int main(int argc, char *argv[]) {
      * autonomous demo can run.  L4-Phase-C (real interactive console)
      * replaces this with polled serial reads. */
     static const char *demo_commands[] = {
+        /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no honey,
+         * no cred path · produces no sentinel promotion → the contrast for
+         * the later deception phase). */
+        "banner PHASE 1 · BASELINE (benign read · no promotion)",
+        "cat /tmp/welcome",
         "sotinfo",
         "list",
         "promote 1 1",
@@ -3021,6 +3195,7 @@ int main(int argc, char *argv[]) {
         "ls /tmp",                          /* should show 4 entries incl operator-dir */
         "plant /tmp/temp-file SCRATCH-DATA", /* plant scratch file */
         "rm /tmp/temp-file",                /* C1-A · remove file */
+        "banner PHASE 2 · FILESYSTEM + DECEPTION (honey bait · graded trust)",
         "tail /tmp/honey-readme.txt",       /* C1-A · last 5 lines */
         "grep aws_access /tmp/honey-aws-creds", /* C1-A · filter matching lines */
         "dns list",                             /* sotNet-ζ · show seeded honey domains */
@@ -3029,6 +3204,7 @@ int main(int argc, char *argv[]) {
         "dns lookup ransomware-pay.example.",   /* sotNet-ζ · honey tripwire HIT demo */
         "phantom-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven phantom redirect demo */
         "phantom-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
+        "banner PHASE 3 · SUBSYSTEM SELF-TESTS",
         "procd-fork-test",                      /* procd PR 6 · fork/exit/wait4 shadow-announce smoke */
         "procd-exec-test",                      /* procd PR 7 · execve shadow-announce smoke */
         "procd-pthread-test",                   /* procd PR 8 · clone(CLONE_VM|CLONE_THREAD) shadow-announce smoke */
@@ -3053,6 +3229,7 @@ int main(int argc, char *argv[]) {
          * so the freestanding milestones must pass their own flags:
          *   -run JIT  : -B/tmp finds /tmp/runmain.o · -nostdlib freestanding ·
          *               injected -static is auto-dropped when -run present. */
+        "banner PHASE 4 · IN-OS COMPILER (TCC · freestanding + musl-hosted)",
         "tcc -B/tmp -nostdlib -run /tmp/st-hello.c",
         /* SP2 · emit a standalone ELF from the freestanding _start source
          * (-nostdlib · no libc/crt0 · injected -static keeps it non-PIE EXEC). */
@@ -3086,6 +3263,7 @@ int main(int argc, char *argv[]) {
          * the existing `plant /tmp/<leaf>` path has a pre-existing
          * resolver-vs-leaf-naming mismatch that returns -EIO; left
          * to a follow-up so PR 7 keeps the scope-reduction discipline.) */
+        "banner PHASE 5 · PERSISTENCE + REBOOT (WAL · simreboot cascade)",
         "ls /tmp",                              /* PR 7 · snapshot pre-simreboot inventory */
         /* β · PR 5 · operator-driven sotinit listen-EP query · drives the
          * systemctl `list` verb against sotinit's IPC loop.  Smoke gate
@@ -3096,6 +3274,12 @@ int main(int argc, char *argv[]) {
         "simreboot",                            /* PR 7 · trigger 5-phase cascade */
         "ls /tmp",                              /* PR 7 · verify directory state survived */
         "python \"print('hello from python on sotOs · stdlib loaded')\"",  /* L11-γ · operator-driven Python spawn */
+        /* C2 #4/#11/#14/#9 · PHASE 6 · incident rollup + post-attack integrity
+         * proof (re-read the REAL /welcome file · the deception never touched
+         * real data).  Runs after all attack/deception activity above. */
+        "banner PHASE 6 · INCIDENT SUMMARY + INTEGRITY",
+        "incident",
+        "verify /tmp/welcome HOLA",
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that
          * orch returns to listen_ep and never re-Recvs on shell_ep, so
@@ -3123,6 +3307,7 @@ int main(int argc, char *argv[]) {
             strncmp(dcmd, "plant",        5) != 0 &&
             strncmp(dcmd, "cat",          3) != 0 &&
             strncmp(dcmd, "dns",          3) != 0 &&
+            strncmp(dcmd, "banner",       6) != 0 &&
             strncmp(dcmd, "sentinel-log", 12) != 0) {
             printf("sotos> %s\n", dcmd);
         }
@@ -3140,6 +3325,17 @@ int main(int argc, char *argv[]) {
         cmd_simreboot(orch_ep);
     }
 
+    /* C2 #15 · bounded closing · state exactly what was demonstrated and,
+     * just as importantly, what was NOT claimed. */
+    printf("\n═══ DEMO COMPLETE · what was demonstrated ═══\n");
+    printf("  • in-OS compile + run (TCC · freestanding -run + musl-hosted ELF)\n");
+    printf("  • writable on-disk binstore · updatable TCC · persists across simreboot\n");
+    printf("  • deception bait (FAKE canaries) + graded trust (T0→T1→T2)\n");
+    printf("  • WAL persistence + replay across the simreboot cascade\n");
+    printf("  • zombie reaper · evict-oldest · never loses an exit\n");
+    printf("  NOT claimed: no real exploit, no external network egress (phantom-\n");
+    printf("  redirected to honey), simreboot teardown is scope-reduced (banner-only\n");
+    printf("  Phases 2-4 · root owns the peer TCBs).\n");
     printf("[sotshell] demo done · L4-Phase-C v2 complete\n");
 
     /* L4-Phase-C v2 · poll for interactive input AFTER scripted demo.

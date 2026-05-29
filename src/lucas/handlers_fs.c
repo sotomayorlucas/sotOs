@@ -119,6 +119,13 @@ int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
     return (int)(buf_size - 1);
 }
 
+/* C2 #3 · guest-stdout tagging · the bytes a sotbox writes to its own
+ * stdout/stderr (fd 1/2) are tagged with a "│guest:<pid>│ " line-prefix so
+ * the guest program's OWN output is visually distinct from the sotOs
+ * "[subsystem]" system trace on the shared serial console.  File-scope state
+ * tracks line boundaries across chunked writes (orch is single-threaded). */
+static int g_guest_at_line_start = 1;
+
 /* Serial write helper: emit bytes from local buffer to the debug console. */
 static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t count) {
     if (count == 0) return 0;
@@ -146,7 +153,12 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
         }
         const char *src = (const char *)mapped + page_off;
         for (size_t i = 0; i < this_chunk; ++i) {
+            if (g_guest_at_line_start) {
+                printf("│guest:%d│ ", st->fake_pid);
+                g_guest_at_line_start = 0;
+            }
             serial_putc(src[i]);
+            if (src[i] == '\n') g_guest_at_line_start = 1;
         }
         sel4utils_unmap_dup(st->vka, st->parent_vspace, mapped, seL4_PageBits);
         total_written += this_chunk;

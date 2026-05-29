@@ -38,6 +38,57 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.39.0-demomode] · 2026-05-29
+
+Demo mode (Arc C2 · demo-feedback #3, #4, #7, #9, #14, #15 · #10 deferred).
+A thin narrative/observability layer over the existing capabilities — it adds
+no OS features, it makes the existing ones legible and honest. Closes the
+15-point demo feedback (with C1).
+
+### Added
+
+- **Phase banners** (#9) — a `banner <text>` sotShell command + five framed
+  `═══ PHASE N · … ═══` labels grouping the demo flow (BASELINE · DECEPTION ·
+  SELF-TESTS · COMPILER · PERSISTENCE · SUMMARY). The existing command order is
+  unchanged (gate-order safe).
+- **Benign baseline** (#7) — PHASE 1 prepends `cat /tmp/welcome`, a normal read
+  with no honey/cred path that produces no sentinel promotion — the contrast
+  for the later attack phase.
+- **Guest-stdout tag** (#3) — `lucas_sys_write` (`src/lucas/handlers_fs.c`)
+  prefixes a sotbox's own stdout/stderr (fd 1/2) with `│guest:<pid>│ ` at line
+  starts, so the guest program's output is visually distinct from the sotOs
+  `[subsystem]` system trace on the shared serial. Gate-safe (guest-output
+  gates match substrings).
+- **Incident summary + `incident` command** (#4, #11) — `cmd_incident` folds
+  the sentinel event log (`ORCH_OP_QUERY_SENTINEL_LOG`) per `fake_pid` into an
+  event count + worst-severity `VERDICT` (hostile-intent / suspect / benign,
+  derived from observed event kinds — a presentation rollup, not a re-score).
+  An `incident` command on the existing sotShell, **not** a new `sotctl`
+  binary. PHASE 5/6 demo step.
+- **Post-attack integrity check** (#14) — `cmd_verify <path> <substr>` re-reads
+  a REAL file and confirms it survived; PHASE 6 runs `verify /tmp/welcome HOLA`
+  proving the deception never mutated real data.
+
+### Changed
+
+- **Bounded closing** (#15) — the demo ends by stating exactly what was
+  demonstrated AND what was NOT claimed (no real exploit, no external network
+  egress · phantom-redirected, scope-reduced simreboot teardown).
+
+### Notes
+
+- **#10 (demo seed) deferred** — a fixed `arc4random` seed for reproducible
+  display-pids was the lowest-value item; seeding the shared RNG with a
+  constant would weaken ASLR (a real security property) and shift gate-matched
+  pids. Splitting a separate display-pid stream is more invasive than the
+  reproducibility nicety justifies. Deferred (documented).
+- Fresh-image smoke: `DEMO·phase-banners`, `DEMO·guest-tag`,
+  `DEMO·incident-summary`, `DEMO·integrity-ok` PASS; `TCC·run-output` /
+  `LIBC·run-output` (guest output) still PASS under the guest tag;
+  SENTINEL / RWBIN / MIGRAR / REAPER unregressed.
+
+---
+
 ## [v0.38.0-loghygiene] · 2026-05-29
 
 Demo log hygiene (Arc C1 · demo-feedback #2, #5, #6, #8, #12, #13).
