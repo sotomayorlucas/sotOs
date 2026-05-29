@@ -485,6 +485,13 @@ declare -a CHECKS=(
   "DEMO·phase-banners:PHASE 1 · BASELINE"
   "DEMO·incident-summary:═══ INCIDENT SUMMARY"
   "DEMO·integrity-ok:\\[verify\\] /tmp/welcome OK · real data intact"
+  # Performance benchmarks · micro_baseline IPC-roundtrip harness emits a JSON
+  # block to serial (presence/structure gates · TSC under QEMU is reproducible-
+  # ratio-only, never gate on absolute cycle magnitudes).
+  "BENCH·begin:===BENCH-JSON-BEGIN==="
+  "BENCH·end:===BENCH-JSON-END==="
+  "BENCH·identity:\"bench\":\"micro_baseline\""
+  "BENCH·run-stats:\"name\":\"ipc_roundtrip_invalid\",\"n\":1000,"
 )
 
 fail=0

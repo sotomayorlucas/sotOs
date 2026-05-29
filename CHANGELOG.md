@@ -38,6 +38,53 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.40.0-benchmarks] · 2026-05-29
+
+Wire the (built-but-orphaned) `src/bench` harnesses to actually run, emit, and
+be gate-asserted — closing the HORIZON "Performance benchmarks" item for the
+first harness, `micro_baseline` (IPC roundtrip).
+
+### Added
+
+- **`orch_spawn_bench`** (`src/orch/spawn_native.c`) — spawns a bench harness
+  (byte-loaded like `orch_spawn_native`) and COPIES orch's STO endpoint
+  (`orch_get_sto_ep`, badged `0xA003`) into the child as its `argv[1]` session
+  cap. The bench `seL4_Call`s the STO server directly and times the roundtrip.
+- **`ORCH_OP_SPAWN_BENCH` (29)** + `orch_bench_req_t` + orch handler (resolve
+  `sotOs-bench_<name>` via `spawn_load_elf` → `orch_spawn_bench`).
+- **`bench [name]`** sotShell command (default `baseline`); `bench baseline`
+  runs boot-driven in the demo (PHASE 1 · allocman pool fresh).
+- **`sotOs-bench_baseline` baked into orch's CPIO** (`ORCH_CHILD_BINS` ·
+  `$<TARGET_FILE:…>`).
+- **`STO_OP_BENCH_PING` (0xFFFF)** — the STO server replies SILENTLY (no
+  per-call print), so the timed path is pure IPC (not IPC+printf) and the
+  serial isn't flooded with 1000+ "unknown opcode" lines.
+- **Gates** `BENCH·begin` / `BENCH·end` / `BENCH·identity` / `BENCH·run-stats`
+  (presence/structure · never absolute cycles).
+- `docs/eval/results/` (+ `.gitkeep`); `scripts/bench.sh` + `docs/eval/README.md`
+  rewritten to the real boot-driven flow (the old `sotos_spawn_child`/`sto_hello`
+  instructions were stale).
+
+### Changed
+
+- `micro_baseline` emits its JSON block AFTER the measure loop so it lands as
+  one contiguous burst (the header-before-loop ordering split it across the
+  demo output running concurrently during the ~1000 measured calls).
+
+### Notes
+
+- **Honest numbers:** `min`/`median` are the pure-IPC-roundtrip estimate
+  (e.g. min≈13.5k, median≈71k cycles under KVM); `p99`/`max`/`stddev` are
+  inflated by the bench running concurrently with the boot demo (scheduling
+  jitter), not by IPC cost. QEMU TSC is reproducible-ratio-only, never
+  wall-clock (gates assert presence/structure only). An isolated bench mode to
+  clean the tail is future work.
+- **Pending:** the three STO-session harnesses (`sto_ops`, `throughput`,
+  `sweep_cost`) need a real per-bench STO session (begin/commit with a session
+  badge), not just a replying endpoint; wiring those is queued.
+
+---
+
 ## [v0.39.1-demomode] · 2026-05-29
 
 Follow-up to v0.39.0: **revert the #3 guest-stdout tag**. A boot-output review

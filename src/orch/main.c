@@ -1133,6 +1133,32 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(rc == 0 ? 0 : 1, 0, 0, 1));
                             printf("[orch] sotShell RWBIN_INSTALL src=%s dest=%s · %ld bytes · rc=%d\n",
                                    req.src, req.dest, n, rc);
+                        } else if (shell_op == ORCH_OP_SPAWN_BENCH) {
+                            /* Perf benchmarks · spawn sotOs-bench_<name> with a
+                             * copy of orch's STO endpoint as its argv[1]. */
+                            orch_bench_req_t req;
+                            memset(&req, 0, sizeof(req));
+                            {
+                                size_t nw = sizeof(req) / sizeof(seL4_Word);
+                                if (shell_len < nw) nw = shell_len;
+                                seL4_Word *dst = (seL4_Word *)&req;
+                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
+                                req.name[sizeof(req.name) - 1] = '\0';
+                            }
+                            const char *binname = req.name[0] ? req.name : "sotOs-bench_baseline";
+                            const void *bbytes = NULL; unsigned long bsize = 0; const char *bsrc = "?";
+                            int lr = spawn_load_elf(binname, &bbytes, &bsize, &bsrc);
+                            int rc = -1;
+                            if (lr == 0) {
+                                extern seL4_CPtr orch_get_sto_ep(void);
+                                extern int orch_spawn_bench(const char *, const void *, unsigned long, seL4_CPtr);
+                                rc = orch_spawn_bench(binname, bbytes, bsize, orch_get_sto_ep());
+                            } else {
+                                printf("[orch] bench '%s' not found (rc=%d)\n", binname, lr);
+                            }
+                            seL4_SetMR(0, (seL4_Word)rc);
+                            seL4_Reply(seL4_MessageInfo_new(rc == 0 ? 0 : 1, 0, 0, 1));
+                            printf("[orch] sotShell SPAWN_BENCH name=%s · rc=%d\n", binname, rc);
                         } else if (shell_op == ORCH_OP_SOTFS_MKDIR) {
                             orch_sotfs_path_req_t req;
                             memset(&req, 0, sizeof(req));

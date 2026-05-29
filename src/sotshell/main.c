@@ -156,6 +156,7 @@ static int cmd_sentinel_log(seL4_CPtr orch_ep);
 static int cmd_banner(const char *text);
 static int cmd_incident(seL4_CPtr orch_ep);
 static int cmd_verify(seL4_CPtr orch_ep, const char *args);
+static int cmd_bench(seL4_CPtr orch_ep, const char *name);
 static int cmd_tpm_pcrs(seL4_CPtr orch_ep);
 static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
 static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path);
@@ -549,6 +550,42 @@ static int cmd_verify(seL4_CPtr orch_ep, const char *args)
     else
         printf("[verify] %s MISMATCH · expected substring not found\n", path);
     return found ? 0 : 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_bench · ORCH_OP_SPAWN_BENCH · spawn a perf-benchmark harness     */
+/* (sotOs-bench_<name>) with orch's STO endpoint as its argv[1].  The   */
+/* harness prints its ===BENCH-JSON-BEGIN===…===BENCH-JSON-END=== block */
+/* to serial.  Usage: bench [name]  (default: baseline)                 */
+/* ------------------------------------------------------------------ */
+static int cmd_bench(seL4_CPtr orch_ep, const char *name)
+{
+    char shortn[20] = {0};
+    if (name) {
+        while (*name == ' ') ++name;
+        size_t i = 0;
+        while (name[i] && name[i] != ' ' && i < sizeof(shortn) - 1) { shortn[i] = name[i]; ++i; }
+        shortn[i] = '\0';
+    }
+    if (shortn[0] == '\0') strncpy(shortn, "baseline", sizeof(shortn) - 1);
+
+    orch_bench_req_t req;
+    memset(&req, 0, sizeof(req));
+    snprintf(req.name, sizeof(req.name), "sotOs-bench_%s", shortn);
+
+    size_t nwords = sizeof(req) / sizeof(seL4_Word);
+    seL4_Word *mr = (seL4_Word *)&req;
+    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, mr[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN_BENCH, 0, 0, nwords);
+    info = seL4_Call(orch_ep, info);
+
+    seL4_Word rc = seL4_MessageInfo_get_label(info);
+    if (rc == 0)
+        printf("sotos> bench %s · spawned (%s) · see ===BENCH-JSON=== block below\n",
+               shortn, req.name);
+    else
+        printf("sotos> bench %s · FAILED (rc=%lu)\n", shortn, (unsigned long)rc);
+    return (int)rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2784,6 +2821,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "verify") == 0) {
         return cmd_verify(orch_ep, (line[i] == ' ') ? line + i + 1 : "");
     }
+    if (strcmp(cmd, "bench") == 0) {
+        return cmd_bench(orch_ep, (line[i] == ' ') ? line + i + 1 : "");
+    }
     if (strcmp(cmd, "simreboot") == 0) {
         return cmd_simreboot(orch_ep);
     }
@@ -3184,6 +3224,10 @@ int main(int argc, char *argv[]) {
          * the later deception phase). */
         "banner PHASE 1 · BASELINE (benign read · no promotion)",
         "cat /tmp/welcome",
+        /* Performance benchmark · IPC-roundtrip micro_baseline · spawned EARLY
+         * (orch allocman pool still fresh · before the fixtures/tcc/python) ·
+         * emits a ===BENCH-JSON=== block to serial. */
+        "bench baseline",
         "sotinfo",
         "list",
         "promote 1 1",
@@ -3308,6 +3352,7 @@ int main(int argc, char *argv[]) {
             strncmp(dcmd, "cat",          3) != 0 &&
             strncmp(dcmd, "dns",          3) != 0 &&
             strncmp(dcmd, "banner",       6) != 0 &&
+            strncmp(dcmd, "bench",        5) != 0 &&
             strncmp(dcmd, "sentinel-log", 12) != 0) {
             printf("sotos> %s\n", dcmd);
         }

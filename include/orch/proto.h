@@ -303,6 +303,13 @@ typedef struct orch_rwbin_install_req {
     char dest[64];
 } orch_rwbin_install_req_t;
 
+/* Performance benchmarks · spawn a bench harness (sotOs-bench_<name>) with a
+ * copy of orch's STO endpoint minted in as its argv[1] session cap. */
+#define ORCH_OP_SPAWN_BENCH 29
+typedef struct orch_bench_req {
+    char name[32];   /* harness suffix · "baseline" → sotOs-bench_baseline */
+} orch_bench_req_t;
+
 #define ORCH_SOTFS_WRITE_AT_CHUNK 256
 typedef struct {
     char     path[ORCH_SOTFS_PATH_MAX];   /* 128 */

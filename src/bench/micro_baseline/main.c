@@ -28,10 +28,6 @@ int main(int argc, char *argv[])
     static uint64_t samples[BENCH_MAX_SAMPLES];
     bench_run_t run;
 
-    bench_emit_header("micro_baseline",
-                       "x86_64-pc99-debug;1cpu;512MB",
-                       0xC0FFEE);
-
     bench_run_init(&run, "ipc_roundtrip_invalid", samples, BENCH_MAX_SAMPLES);
 
     for (int i = 0; i < BENCH_WARMUP_ITERATIONS; ++i) {
@@ -48,6 +44,13 @@ int main(int argc, char *argv[])
     }
 
     bench_run_sort(&run);
+    /* Emit the WHOLE JSON block (header+run+footer) AFTER the measure loop so
+     * it lands as one contiguous burst on the shared serial · emitting the
+     * header before the loop split the block across the demo output that runs
+     * concurrently during the ~1000 measured IPC calls. */
+    bench_emit_header("micro_baseline",
+                       "x86_64-pc99-debug;1cpu;512MB",
+                       0xC0FFEE);
     bench_emit_json(&run);
     bench_emit_footer();
 

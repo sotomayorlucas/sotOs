@@ -35,6 +35,12 @@ enum sto_op {
     STO_OP_WRAP     = 6,
     STO_OP_UNWRAP   = 7,
     STO_OP_INVOKE   = 8,
+    /* Benchmark ping · the micro_baseline harness sends this to measure pure
+     * seL4_Call→reply IPC roundtrip cost.  The server replies STO_OK
+     * immediately and SILENTLY (no per-call print → no serial flood, and the
+     * timed path is pure IPC, not IPC+printf).  Value matches the harness's
+     * literal BASELINE_INVALID_OP (0xFFFF). */
+    STO_OP_BENCH_PING = 0xFFFF,
 };
 
 /*

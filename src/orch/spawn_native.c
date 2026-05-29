@@ -270,3 +270,99 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
     if (out_shell_ep) *out_shell_ep = shell_ep_obj.cptr;
     return 0;
 }
+
+/*
+ * orch_spawn_bench — spawn a performance-benchmark harness.
+ *
+ * Mirrors orch_spawn_native's byte-load path (no-ELF config + manual
+ * elf_newFile + sel4utils_elf_load + auxv bookkeeping) but, instead of
+ * minting a fresh orch callback EP, it COPIES orch's STO endpoint (sto_ep,
+ * already badged 0xA003 in orch's CSpace) into the child and passes that slot
+ * as argv[1] — the bench's `session_ep` contract (it seL4_Calls the STO
+ * server directly and times the roundtrip). No IO/sotinit/sotcron caps.
+ *
+ *   binname   : "sotOs-bench_<name>" (resolved to bytes by the caller)
+ *   sto_ep    : orch_get_sto_ep() · the STO server endpoint to hand the bench
+ * Returns 0 on success, -1 on failure.
+ */
+int orch_spawn_bench(const char *binname, const void *elf_bytes,
+                     unsigned long elf_size, seL4_CPtr sto_ep)
+{
+    if (orch_env_init() != 0) return -1;
+    vka_t    *vka  = orch_vka();
+    simple_t *simp = orch_simple();
+    vspace_t *vs   = orch_parent_vspace_ptr();
+
+    if (sto_ep == 0) {
+        printf("[orch] spawn_bench(%s): no STO EP available · bench would halt\n", binname);
+        return -1;
+    }
+
+    sel4utils_process_config_t config = process_config_default_simple(
+        simp, binname, seL4_MaxPrio);
+    config = process_config_mcp(config, seL4_MaxPrio);
+
+    sel4utils_process_t child;
+    int err;
+
+    if (elf_bytes != NULL) {
+        config.is_elf = false;
+        err = sel4utils_configure_process_custom(&child, vka, vs, config);
+        if (err) {
+            printf("[orch] spawn_bench(%s): configure_process_custom failed (err=%d)\n", binname, err);
+            return -1;
+        }
+        elf_t elf;
+        if (elf_newFile(elf_bytes, (size_t)elf_size, &elf)) {
+            printf("[orch] spawn_bench(%s): elf_newFile failed\n", binname);
+            return -1;
+        }
+        void *entry = sel4utils_elf_load(&child.vspace, vs, vka, vka, &elf);
+        if (entry == NULL) {
+            printf("[orch] spawn_bench(%s): sel4utils_elf_load failed\n", binname);
+            return -1;
+        }
+        child.entry_point = entry;
+        child.sysinfo = sel4utils_elf_get_vsyscall(&elf);
+        child.num_elf_phdrs = sel4utils_elf_num_phdrs(&elf);
+        child.elf_phdrs = calloc(child.num_elf_phdrs, sizeof(Elf_Phdr));
+        if (child.elf_phdrs == NULL) {
+            printf("[orch] spawn_bench(%s): elf_phdrs calloc failed\n", binname);
+            return -1;
+        }
+        sel4utils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
+        for (uint32_t i = 0; i < child.num_elf_phdrs; i++)
+            if (child.elf_phdrs[i].p_type == PT_PHDR)
+                child.elf_phdrs[i].p_type = PT_NULL;
+    } else {
+        err = sel4utils_configure_process_custom(&child, vka, vs, config);
+        if (err) {
+            printf("[orch] spawn_bench(%s): configure_process_custom failed (err=%d)\n", binname, err);
+            return -1;
+        }
+    }
+
+    /* Copy orch's (badged) STO endpoint into the bench → its argv[1] session cap. */
+    seL4_CPtr sto_child_slot = sel4utils_copy_cap_to_process(&child, vka, sto_ep);
+    if (sto_child_slot == 0) {
+        printf("[orch] spawn_bench(%s): copy STO cap into child failed\n", binname);
+        return -1;
+    }
+
+    char slot_str[32];
+    snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)sto_child_slot);
+    char *argv[3];
+    argv[0] = (char *)binname;
+    argv[1] = slot_str;
+    argv[2] = NULL;
+
+    err = sel4utils_spawn_process_v(&child, vka, vs, 2, argv, 1 /* resume */);
+    if (err) {
+        printf("[orch] spawn_bench(%s): spawn_process_v failed (err=%d)\n", binname, err);
+        return -1;
+    }
+
+    printf("[orch] spawn_bench(%s) OK · sto_session_slot=%lu\n",
+           binname, (unsigned long)sto_child_slot);
+    return 0;
+}

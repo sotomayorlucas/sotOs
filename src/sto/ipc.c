@@ -159,6 +159,11 @@ void sto_serve(seL4_CPtr listen_ep)
             case STO_OP_INVOKE:   handle_invoke(badge);   break;
             /* STO_OP_UNWRAP is, in v1, equivalent to invoke with COMMIT_ONLY
              * semantics — already covered by handle_invoke. */
+            case STO_OP_BENCH_PING:
+                /* Benchmark IPC-roundtrip ping · reply silently (no print) so
+                 * the bench measures pure IPC and the serial isn't flooded. */
+                reply_status(STO_OK);
+                break;
             default:
                 printf("[sto] unknown opcode %lu (badge=%lu)\n",
                        (unsigned long)seL4_MessageInfo_get_label(info),
