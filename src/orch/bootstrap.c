@@ -395,6 +395,13 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         extern void binstore_selftest(void);
         binstore_selftest();
     }
+    /* Arc B · zombie-table over-capacity self-test (runs before children
+     * spawn · on an empty table · drains itself · evict-oldest never loses
+     * the newest exit). */
+    {
+        extern void sotbox_reaper_selftest(void);
+        sotbox_reaper_selftest();
+    }
     /* A2 PR2 · rwbinstore lazy-init (a fresh image = empty store · count=0). */
     {
         extern long rwbinstore_lookup(const char *name, uint64_t *offset_out);

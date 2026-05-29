@@ -110,20 +110,62 @@ lucas_state_t *sotbox_lookup_by_badge(seL4_Word badge) {
 }
 
 /* Reaped-but-not-yet-waited-for table.  wait4(pid) pops from here.
- * L3a-T9 single-parent assumption: at most one outstanding zombie. */
-#define MAX_ZOMBIES 8
-static struct { int pid; int exit_code; bool waiting; } g_zombies[MAX_ZOMBIES];
+ * L3a-T9 single-parent assumption; 32 slots give honest headroom so an
+ * eviction is a rare, logged event rather than routine. */
+#define MAX_ZOMBIES 32
+static struct { int pid; int exit_code; bool waiting; uint64_t seq; } g_zombies[MAX_ZOMBIES];
+static uint64_t g_zombie_seq      = 0;   /* monotonic insertion order */
+static uint64_t g_zombies_evicted = 0;   /* total oldest-evictions (honest accounting) */
 
 void sotbox_record_exit(int pid, int exit_code) {
+    /* First free slot. */
     for (int i = 0; i < MAX_ZOMBIES; ++i) {
         if (!g_zombies[i].waiting) {
-            g_zombies[i].pid = pid;
+            g_zombies[i].pid       = pid;
             g_zombies[i].exit_code = exit_code;
-            g_zombies[i].waiting = true;
+            g_zombies[i].waiting   = true;
+            g_zombies[i].seq       = ++g_zombie_seq;
             return;
         }
     }
-    printf("[sotbox] record_exit: zombie table full, pid=%d lost\n", pid);
+    /* Full · evict the OLDEST waiting zombie (smallest seq) so the NEW exit is
+     * never lost — the newest exit is the one most likely to be waited on. */
+    int oldest = 0;
+    for (int i = 1; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].seq < g_zombies[oldest].seq) oldest = i;
+    ++g_zombies_evicted;
+    printf("[sotbox] zombie table full · evicted oldest pid=%d (evicted %lu total) to record pid=%d\n",
+           g_zombies[oldest].pid, (unsigned long)g_zombies_evicted, pid);
+    g_zombies[oldest].pid       = pid;
+    g_zombies[oldest].exit_code = exit_code;
+    g_zombies[oldest].waiting   = true;
+    g_zombies[oldest].seq       = ++g_zombie_seq;
+}
+
+uint64_t sotbox_zombies_evicted(void) { return g_zombies_evicted; }
+
+/* Deterministic over-capacity proof.  Runs at orch bootstrap BEFORE any
+ * sotbox exits, on an empty table, and drains itself so the live table is
+ * left pristine.  REAP_TEST_PID_BASE is far above any real fake_pid (which is
+ * slot+1 <= SOTBOX_MAX_SLOTS) so synthetic pids never collide with a sotbox. */
+#define REAP_TEST_PID_BASE 0x70000000
+void sotbox_reaper_selftest(void) {
+    uint64_t base_evicted = sotbox_zombies_evicted();
+    int n = MAX_ZOMBIES + 2;                 /* 2 over capacity */
+    for (int k = 0; k < n; ++k)
+        sotbox_record_exit(REAP_TEST_PID_BASE + k, 0x100 + k);
+    uint64_t evicted = sotbox_zombies_evicted() - base_evicted;
+    int out = -1;
+    int newest = REAP_TEST_PID_BASE + (n - 1);
+    int got = sotbox_reap(newest, &out);
+    bool newest_ok = (got == newest && out == (0x100 + (n - 1)));
+    int drain = 0;
+    while (sotbox_reap(-1, &drain) != -1) { /* pop everything the test inserted */ }
+    if (evicted == 2 && newest_ok)
+        printf("[sotbox] reaper selftest OK · cap=%d · evicted 2 · newest reapable\n", MAX_ZOMBIES);
+    else
+        printf("[sotbox] reaper selftest FAILED · evicted=%lu newest_ok=%d\n",
+               (unsigned long)evicted, (int)newest_ok);
 }
 
 /* L4-T1: dump zombie table entries into entries[] starting at start_idx.

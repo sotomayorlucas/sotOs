@@ -38,6 +38,53 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.37.0-reaper] · 2026-05-29
+
+Interim hardening of orch's process reaper (Spec C · demo-feedback #1).
+orch is the reaper today: when a sotbox exits, `sotbox_record_exit` parks a
+zombie until a parent `wait4`s it.  The fixed 8-slot table dropped the
+**newest** exit on overflow and logged "zombie table full, pid=X lost" — the
+code was unrecoverable and the wording read as corruption.  The
+procd-authoritative reaper (procd owns the table + GCs over an SHM ring)
+remains blocked by the procd writer-gate, so this arc hardens the interim
+orch reaper honestly without waiting on it.
+
+### Changed
+
+- **Evict-oldest zombie ring** (`src/orch/sotbox_table.c`): `MAX_ZOMBIES`
+  8 → 32 with a per-entry monotonic `seq`.  On overflow `sotbox_record_exit`
+  evicts the **oldest** waiting zombie (smallest `seq`) instead of dropping
+  the new exit — the newest exit (most likely to be waited on) is never lost.
+  `sotbox_reap` / `sotbox_dump_zombies` / `sotbox_has_children` are
+  order-independent and unchanged; the load-bearing `wait4`/wakeup path is
+  untouched.
+- **Honest accounting**: a `g_zombies_evicted` counter +
+  `sotbox_zombies_evicted()` accessor; the log line is now `[sotbox] zombie
+  table full · evicted oldest pid=Y (evicted N total) to record pid=X` — no
+  more "lost".
+
+### Added
+
+- **Deterministic over-capacity self-test** `sotbox_reaper_selftest()` (run
+  at orch bootstrap beside `binstore_selftest`, before children spawn, on an
+  empty table, draining itself): records `cap + 2` synthetic exits in a
+  reserved high pid range, asserts the 2 oldest were evicted and the newest
+  is reapable.  Gate `REAPER·selftest` (`[sotbox] reaper selftest OK · cap=32
+  · evicted 2 · newest reapable`) — depth-independent, unlike the flaky
+  deep-boot PROCD gates.
+
+### Notes
+
+- **Deferred** (→ procd-authoritative reaper): ppid-scoped reaping (the data
+  model has no parent id; the L3a-T9 single-parent assumption holds) and the
+  full procd-owned process GC (blocked by the procd writer-gate · async
+  SHM-ring transport).  The evicted counter makes the bound observable
+  (ties to demo-feedback #15 "bounded claims").
+- Fresh-image smoke: `REAPER·selftest` + `PROCD·fork·born/announce/exec` PASS
+  (reaper path intact); RWBIN + MIGRAR gates unregressed.
+
+---
+
 ## [v0.36.0-rwbinstore] · 2026-05-29
 
 Second of the two-arc loader initiative (A2).  Adds a **writable on-disk

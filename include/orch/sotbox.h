@@ -11,6 +11,7 @@
 #define SOTOS_ORCH_SOTBOX_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <sel4/sel4.h>
 #include "../../src/lucas/state.h"   /* gets lucas_state_t */
 #include <orch/proto.h>              /* gets orch_status_entry_t for L4 */
@@ -32,6 +33,10 @@ lucas_state_t  *sotbox_lookup_by_badge(seL4_Word badge);
 /* L3a-T9: zombie-wait table (implemented in sotbox_table.c). */
 void            sotbox_record_exit(int pid, int exit_code);
 int             sotbox_reap(int pid_want, int *out_exit);
+/* Arc B: total oldest-evictions from the zombie table (honest accounting). */
+uint64_t        sotbox_zombies_evicted(void);
+/* Arc B: deterministic over-capacity self-test (run once at bootstrap). */
+void            sotbox_reaper_selftest(void);
 
 /* L3b-T1: shared fault EP singleton (implemented in sotbox_table.c). */
 void            orch_set_fault_ep(seL4_CPtr ep);

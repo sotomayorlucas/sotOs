@@ -475,6 +475,10 @@ declare -a CHECKS=(
   # A2 PR5 · after the simreboot cascade, the rwbinstore index is re-read from
   #          disk with the installed entry still present (persistence proof).
   "RWBIN·persist-simreboot:\\[rwbinstore\\] ready · [1-9][0-9]* entries"
+  # Arc B · zombie-table evict-oldest hardening · deterministic over-capacity
+  #         proof at bootstrap (2 oldest evicted · newest still reapable · no
+  #         exit silently lost).
+  "REAPER·selftest:\\[sotbox\\] reaper selftest OK · cap=32 · evicted 2 · newest reapable"
 )
 
 fail=0

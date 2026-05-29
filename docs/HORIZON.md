@@ -35,7 +35,7 @@
 | musl-linked tcc emit · hosted C in-OS | Done · v0.34.0-tcc-libc (/usr musl sysroot · printf hello runs) |
 | Native-spawn ELF-from-bytes + migrate sto/shell (A1) | Done · v0.35.0-native-spawn (orch_spawn_native loads from bytes · sto/shell CPIO→binstore · binstore 5 entries) |
 | Writable on-disk binstore + updatable TCC (A2) | Done · v0.36.0-rwbinstore (rwbinstore [80,92M) · `bininstall` · tcc runs from writable copy · persists simreboot) |
-| procd reaper (Spec C) | ~3 | 1 | Core |
+| procd reaper (Spec C) | Interim done · v0.37.0-reaper (orch zombie-table evict-oldest + honest evicted accounting + deterministic self-test · procd-authoritative GC still gated on the procd writer-gate) |
 | Performance benchmarks | ~3 | 1 | Validation |
 
 > **sotnano v2 deferrals** (out of scope for v0.29.0-sotnano): horizontal
