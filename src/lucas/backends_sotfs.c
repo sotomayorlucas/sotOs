@@ -233,6 +233,14 @@ static void lazy_init(void)
         "}\n";
     lucas_sotfs_plant("/st-hello-emit.c", st_hello_emit_c, sizeof(st_hello_emit_c) - 1);
 
+    /* tcc-libc · hosted milestone source: a REAL libc program (#include <stdio.h>
+     * + printf), linked against the standard x86_64 musl sysroot at /usr.
+     * Planted at sotfs /hello-libc.c (sotbox sees /tmp/hello-libc.c). */
+    static const char hello_libc_c[] =
+        "#include <stdio.h>\n"
+        "int main(void){ printf(\"[sp2-libc] hello from musl printf\\n\"); return 0; }\n";
+    lucas_sotfs_plant("/hello-libc.c", hello_libc_c, sizeof(hello_libc_c) - 1);
+
     /* STAR demo · plant the agent_deception.py script (5-stage Python agent
      * that exercises all 7 STAR triggers).  Operator runs it via:
      *   sotos> inject-script /agent_deception.py

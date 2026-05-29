@@ -4,9 +4,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define SOTFS_MAX_INODES   48  /* SP2 · +8 over 40 · emit-source + emitted ELFs + headroom */
-#define SOTFS_MAX_EDGES    96  /* SP2 · +32 over 64 · matches inode headroom */
-#define SOTFS_MAX_BLOCKS   256 /* SP2 · 64 -> 256 (128 KiB writable) · room for TCC-emitted ELFs */
+#define SOTFS_MAX_INODES   64   /* tcc-libc · +16 · hosted emitted ELFs + headroom */
+#define SOTFS_MAX_EDGES    128  /* tcc-libc · +32 */
+#define SOTFS_MAX_BLOCKS   1024 /* tcc-libc · 256 -> 1024 (512 KiB writable) · hosted ELFs */
 #define SOTFS_MAX_NAME     32
 #define SOTFS_BLOCK_SIZE   512 /* reduced from 4096 for Phase 2 BSS budget */
 

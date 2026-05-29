@@ -403,6 +403,9 @@ declare -a CHECKS=(
   "TCC·emit-elf:\\[spawn\\] load '/tmp/sp2-hello.elf' · source=sotfs-graph · [0-9]+ bytes"
   # SP2 PR7 · emitted ELF loads from sotfs graph and executes (untrusted)
   "RUN·sotfs-elf-output:\\[sp2-hello\\] elf-run OK"
+  # tcc-libc · hosted milestone · musl-linked printf hello: emit + run from sotfs
+  "LIBC·emit:\\[spawn\\] load '/tmp/hello-libc.elf' · source=sotfs-graph · [0-9]+ bytes"
+  "LIBC·run-output:\\[sp2-libc\\] hello from musl printf"
   # SP2-migración PR2 · python + busybox load from binstore
   "MIGRAR·python-binstore:\\[spawn\\] load 'python3.12-static' · source=binstore"
   "MIGRAR·busybox-binstore:\\[spawn\\] load 'busybox-static.bin' · source=binstore"

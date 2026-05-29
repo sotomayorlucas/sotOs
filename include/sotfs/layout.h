@@ -1,12 +1,13 @@
 /*
  * sotOs · sotfs.img on-disk layout constants (L11-γ).
  *
- * The single 64 MiB sotfs.img backing store is partitioned into:
+ * The single 80 MiB sotfs.img backing store is partitioned into:
  *
  *   [0..4 KiB)        · stdlib header (struct sotfs_stdlib_header)
  *   [4 KiB..28 MiB)   · python312.zip + free space
  *   [28 MiB..60 MiB)  · binary blob region (binstore · SP2)
- *   [60 MiB..64 MiB)  · sotFS WAL region
+ *   [60 MiB..76 MiB)  · musl sysroot tree (read-only · tcc-libc · mounted /usr)
+ *   [76 MiB..80 MiB)  · sotFS WAL region
  *
  * The packer (scripts/build-python-stdlib-zip.sh) writes the header + zip at
  * build time.  The VFS backend (src/lucas/backends_python_stdlib.c) reads
@@ -19,7 +20,7 @@
 
 #include <stdint.h>
 
-#define SOTFS_IMG_TOTAL_BYTES        (64u * 1024u * 1024u)   /* SP2 · grown 32 -> 64 MiB */
+#define SOTFS_IMG_TOTAL_BYTES        (80u * 1024u * 1024u)   /* tcc-libc · grown 64 -> 80 MiB */
 #define SOTFS_STDLIB_HEADER_OFFSET   0u
 #define SOTFS_STDLIB_ZIP_OFFSET      4096u
 #define SOTFS_STDLIB_REGION_BYTES    (28u * 1024u * 1024u)
@@ -29,7 +30,12 @@
 #define SOTFS_BINARIES_REGION_BYTES  (32u * 1024u * 1024u)
 #define SOTFS_BINSTORE_HEADER_OFFSET SOTFS_BINARIES_OFFSET
 #define SOTFS_BINSTORE_DATA_OFFSET   (SOTFS_BINARIES_OFFSET + 4096u)
-#define SOTFS_WAL_OFFSET             (60u * 1024u * 1024u)   /* SP2 · moved 28 -> 60 MiB */
+/* tcc-libc · read-only musl sysroot tree · [60 MiB, 76 MiB). */
+#define SOTFS_SYSROOT_OFFSET         (60u * 1024u * 1024u)
+#define SOTFS_SYSROOT_REGION_BYTES   (16u * 1024u * 1024u)
+#define SOTFS_SYSROOT_HEADER_OFFSET  SOTFS_SYSROOT_OFFSET
+#define SOTFS_SYSROOT_DATA_OFFSET    (SOTFS_SYSROOT_OFFSET + 64u * 1024u)  /* 64 KiB header+table area */
+#define SOTFS_WAL_OFFSET             (76u * 1024u * 1024u)   /* tcc-libc · moved 60 -> 76 MiB */
 #define SOTFS_WAL_REGION_BYTES       (4u * 1024u * 1024u)
 #define SOTFS_STDLIB_MAGIC           0x53544c42u   /* 'STLB' */
 #define SOTFS_STDLIB_VERSION         1u

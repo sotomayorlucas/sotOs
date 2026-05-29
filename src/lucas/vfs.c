@@ -1,5 +1,6 @@
 #include <lucas/vfs.h>
 #include <lucas/backends_python_stdlib.h>  /* L11-γ · U2 provides */
+#include <lucas/backends_sysroot.h>        /* tcc-libc · /usr musl sysroot */
 #include <sotos/path_matcher.h>             /* γ · F_persistence sensitive-path detector */
 
 #include "state.h"
@@ -128,6 +129,10 @@ void vfs_install_defaults(struct lucas_state *st) {
 
     /* L11-γ scaffold · /install/lib for Python stdlib zip (slot 6). */
     st->mount_table[6] = lucas_python_stdlib_mount();
+
+    /* tcc-libc · /usr musl sysroot (slot 7). */
+    st->mount_table[7] = lucas_sysroot_mount();
+    printf("[vfs] /usr mount installed (tcc-libc · musl sysroot)\n");
 
     /* The legacy "(4 entries ..." log line is preserved verbatim for the
      * smoke harness, then augmented with the U4 mount on a second line. */

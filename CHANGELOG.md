@@ -38,6 +38,36 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.34.0-tcc-libc] · 2026-05-29
+
+Hosted C in-OS: the in-OS TinyCC compiles + links a program that
+`#include <stdio.h>` and calls `printf`, against a real musl sysroot —
+the in-OS C dev environment now builds real libc programs, not just
+freestanding raw-syscall ones.
+
+### Added
+- **Image grown 64 → 80 MiB**; new read-only **musl sysroot region** `[60,76 MiB)`;
+  WAL relocated 60 → 76 MiB (simreboot 10/10 holds).
+- **`/usr` directory-tree VFS backend** (`backends_sysroot.c` · open/read/stat/getdents)
+  serving a baked musl sysroot — a real, browsable `/usr/include` + `/usr/lib`.
+- **`scripts/build-sysroot.sh`** packer (header `SYSR` + entry table + 4-KiB-aligned data).
+- **`libtcc1.a`** vendored (full TinyCC make) for hosted linking.
+- **`cmd_tcc` passthrough**: tokenizes the operator line, injects
+  `-I/usr/include -B/usr/lib -static`, forwards the rest (freestanding = pass `-nostdlib`).
+- Writable DPO graph bumped 256 → 1024 blocks (512 KiB) for hosted emitted ELFs.
+- Hosted milestone: `tcc -o /tmp/hello-libc.elf /tmp/hello-libc.c` → emits a 28 KB
+  static musl EXEC → `run` it → `[sp2-libc] hello from musl printf`. Gates
+  `LIBC·emit` + `LIBC·run-output` + `LIBC·sysroot-ready` + `LIBC·wal-offset` + `LIBC·graph-cap`.
+
+### Notes
+- The sysroot bakes a **separate standard x86_64 musl** (Alpine musl-dev · raw `syscall`,
+  `__set_thread_area` = inline `arch_prctl`), vendored at `src/test/musl-x86_64`. The OS's
+  own `x86_64_sel4` musl (whose syscalls route through a sel4 `__sysinfo` shim) is **wrong
+  for a LUCAS Linux guest** — it has no `AT_SYSINFO`, so a hosted ELF SIGSEGVs in `__init_tp`.
+  Using the standard musl for the sysroot fixed it, and left the OS musl untouched (no OS relink).
+
+---
+
 ## [v0.33.1-tcc-migración] · 2026-05-29
 
 Follow-on to `v0.33.0-tcc-emit`: migrate large binaries out of orch's boot

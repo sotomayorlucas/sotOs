@@ -1832,22 +1832,29 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_tcc · SP1 PR 3 · spawn the embedded TinyCC (CPIO entry         */
-/*           "tcc.bin") TRUSTED (tier-pinned) with argv               */
-/*           ["tcc","-B/tmp","-nostdlib","-run",<path>] so an         */
-/*           operator can compile+run a freestanding C source from    */
-/*           sotfs.  (-B/tmp finds /tmp/runmain.o; -nostdlib are SP1   */
-/*           freestanding flags · PR 6 musl-linked compiles must drop  */
-/*           -nostdlib + plant libtcc1.a.)  Arg packing mirrors        */
-/*           cmd_inject_script: argc + sequential NUL-terminated      */
-/*           strings written into argv_pool; orch unpacks the full    */
-/*           vector (incl. argv[0]) generically.                      */
-/*                                                                    */
-/* Usage: tcc <sotfs-path-to-.c>                                      */
-/*                                                                    */
-/* NOTE: `tcc -run` will fault until PR 4 grants executable JIT       */
-/*       memory to trusted sotboxes; this PR only adds the command    */
-/*       (no boot-time invocation · the boot milestone is PR 5).      */
+/* cmd_tcc · tcc-libc · passthrough tokenizer · spawn the embedded    */
+/*           TinyCC (binstore entry "tcc.bin") TRUSTED (tier-pinned).  */
+/*           The operator's line is whitespace-split into tokens and   */
+/*           forwarded verbatim AFTER the injected sysroot search +    */
+/*           loadability flags, so argv becomes:                       */
+/*             ["tcc","-I/usr/include","-B/usr/lib","-static",         */
+/*              <operator tokens...>]                                   */
+/*           -I/usr/include + -B/usr/lib expose the musl sysroot tree  */
+/*           (mounted /usr · tcc-libc) so hosted sources can           */
+/*           #include <stdio.h> + link musl; -static forces a loadable */
+/*           static non-PIE EXEC (the L1 loader rejects PT_INTERP ·    */
+/*           SP2 PR7).  Hosted is the default; freestanding = the      */
+/*           operator passes -nostdlib (the -I is then unused).        */
+/*                                                                     */
+/*           Special case: `tcc -run` JIT-executes in-process and      */
+/*           -static conflicts with -run in TinyCC, so the injected    */
+/*           -static is DROPPED when any operator token is -run.       */
+/*                                                                     */
+/*           Arg packing mirrors cmd_inject_script: argc + sequential  */
+/*           NUL-terminated strings written into argv_pool; orch       */
+/*           unpacks the full vector (incl. argv[0]) generically.      */
+/*                                                                     */
+/* Usage: tcc [flags...] <sotfs-path-to-.c>                            */
 /* ------------------------------------------------------------------ */
 static int cmd_tcc(seL4_CPtr orch_ep, const char *path)
 {
@@ -1865,68 +1872,64 @@ static int cmd_tcc(seL4_CPtr orch_ep, const char *path)
     static orch_spawn_msg_t tcc_msg;
     memset(&tcc_msg, 0, sizeof(tcc_msg));
     strlcpy(tcc_msg.binname, "tcc.bin", ORCH_SPAWN_BINNAME_BYTES);
-    tcc_msg.profile      = 0;
-    tcc_msg.initial_tier = 0;
-    tcc_msg.trusted      = 1;             /* the compiler runs trusted (SP1) */
-    tcc_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    tcc_msg.profile = 0; tcc_msg.initial_tier = 0;
+    tcc_msg.trusted = 1;             /* the compiler runs trusted (SP1) */
+    tcc_msg.pledge  = (uint64_t)-1;
 
-    /* SP2 · emit mode:  tcc -o <out> <src>  →  argv=[tcc,-nostdlib,-static,-o,<out>,<src>]
-     *   -static forces a non-PIE static EXEC (no PT_INTERP) · the L1 ELF loader
-     *   rejects dynamic ELFs, and TCC defaults to a dynamic exe otherwise.
-     * legacy -run mode:  tcc <src>          →  argv=[tcc,-B/tmp,-nostdlib,-run,<src>] */
-    const char *tcc_argv[6];
-    int tcc_argc;
-    char out_buf[64];
-    if (strncmp(path, "-o ", 3) == 0) {
-        const char *p = path + 3;
-        while (*p == ' ') ++p;
-        /* out token */
-        int oi = 0;
-        while (*p && *p != ' ' && oi < (int)sizeof(out_buf) - 1) out_buf[oi++] = *p++;
-        out_buf[oi] = '\0';
-        while (*p == ' ') ++p;             /* p now at <src> */
-        if (!*out_buf || !*p) {
-            printf("usage: tcc -o <out.elf> <src.c>\n");
-            return -1;
-        }
-        tcc_argv[0] = "tcc"; tcc_argv[1] = "-nostdlib"; tcc_argv[2] = "-static";
-        tcc_argv[3] = "-o"; tcc_argv[4] = out_buf; tcc_argv[5] = p;
-        tcc_argc = 6;
-    } else {
-        tcc_argv[0] = "tcc"; tcc_argv[1] = "-B/tmp"; tcc_argv[2] = "-nostdlib";
-        tcc_argv[3] = "-run"; tcc_argv[4] = path;
-        tcc_argc = 5;
+    /* tcc-libc · passthrough: inject the musl sysroot search paths + the flags
+     * that guarantee a loadable static non-PIE EXEC (the L1 loader rejects
+     * PT_INTERP · SP2 PR7), then forward the operator's own tokens.  Hosted is
+     * the default (operator's source can #include <stdio.h> + link musl);
+     * freestanding = the operator passes -nostdlib (the -I is then unused). */
+    #define TCC_MAX_ARGV 24
+    const char *argv[TCC_MAX_ARGV];
+    int argc = 0;
+    argv[argc++] = "tcc";
+    argv[argc++] = "-I/usr/include";
+    argv[argc++] = "-B/usr/lib";
+    /* -static slot · index 3 · may be dropped below if -run is present. */
+    int static_idx = argc;
+    argv[argc++] = "-static";
+    /* tokenize the operator's line in-place (whitespace-split). */
+    static char linebuf[256];
+    strlcpy(linebuf, path, sizeof(linebuf));
+    char *p = linebuf;
+    int op_first = argc;             /* first operator-token slot */
+    while (*p && argc < TCC_MAX_ARGV) {
+        while (*p == ' ') *p++ = '\0';
+        if (!*p) break;
+        argv[argc++] = p;
+        while (*p && *p != ' ') ++p;
     }
-    tcc_msg.argc = tcc_argc;
+    /* -run JIT-executes in-process; -static conflicts with -run in TinyCC, so
+     * drop the injected -static (shift the operator tokens down one slot).
+     * Scan the FINALIZED tokens (they are NUL-terminated only after the loop
+     * places the next separator). */
+    int have_run = 0;
+    for (int i = op_first; i < argc; ++i)
+        if (strcmp(argv[i], "-run") == 0) { have_run = 1; break; }
+    if (have_run) {
+        for (int i = static_idx; i + 1 < argc; ++i) argv[i] = argv[i + 1];
+        --argc;
+    }
+    tcc_msg.argc = argc;
 
-    size_t off = 0;
-    int truncated = 0;
-    for (int ai = 0; ai < tcc_argc; ++ai) {
-        size_t l = strlen(tcc_argv[ai]) + 1;
+    size_t off = 0; int truncated = 0;
+    for (int i = 0; i < argc; ++i) {
+        size_t l = strlen(argv[i]) + 1;
         if (off + l > ORCH_SPAWN_ARGV_BYTES) { truncated = 1; break; }
-        memcpy(tcc_msg.argv_pool + off, tcc_argv[ai], l);
+        memcpy(tcc_msg.argv_pool + off, argv[i], l);
         off += l;
     }
-    if (truncated) {
-        printf("[tcc] WARNING · argv truncated · path too long\n");
-        return -1;
-    }
+    if (truncated) { printf("[tcc] WARNING · argv truncated\n"); return -1; }
 
     size_t nw = sizeof(tcc_msg) / sizeof(seL4_Word);
     seL4_Word *src = (seL4_Word *)&tcc_msg;
     for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info =
-        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
-    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw));
     seL4_Word rc = seL4_MessageInfo_get_label(reply);
-    if (rc != 0) {
-        printf("[tcc] spawn failed · rc=%lu\n", (unsigned long)rc);
-        return 1;
-    }
-    printf("[tcc] spawn OK · trusted tier-0 · argv=[");
-    for (int ai = 0; ai < tcc_argc; ++ai)
-        printf("%s%s", tcc_argv[ai], ai + 1 < tcc_argc ? "," : "");
-    printf("]\n");
+    if (rc != 0) { printf("[tcc] spawn failed · rc=%lu\n", (unsigned long)rc); return 1; }
+    printf("[tcc] spawn OK · trusted tier-0 · argc=%d\n", argc);
     return 0;
 }
 
@@ -2990,11 +2993,23 @@ int main(int argc, char *argv[]) {
          * audit-only (trusted · not promoted).  Boot-driven so the always-on
          * gates TCC·run-output + TCC·trusted-msyscall fire unattended.
          * Runs AFTER execmap-test (sequential-spawn). */
-        "tcc /tmp/st-hello.c",
-        /* SP2 · emit a standalone ELF from the freestanding _start source. */
-        "tcc -o /tmp/sp2-hello.elf /tmp/st-hello-emit.c",
+        /* tcc-libc · cmd_tcc is now a passthrough tokenizer (injects
+         * -I/usr/include -B/usr/lib -static, then forwards operator tokens),
+         * so the freestanding milestones must pass their own flags:
+         *   -run JIT  : -B/tmp finds /tmp/runmain.o · -nostdlib freestanding ·
+         *               injected -static is auto-dropped when -run present. */
+        "tcc -B/tmp -nostdlib -run /tmp/st-hello.c",
+        /* SP2 · emit a standalone ELF from the freestanding _start source
+         * (-nostdlib · no libc/crt0 · injected -static keeps it non-PIE EXEC). */
+        "tcc -nostdlib -o /tmp/sp2-hello.elf /tmp/st-hello-emit.c",
         /* SP2 · run the just-emitted standalone ELF from sotfs (untrusted). */
         "run /tmp/sp2-hello.elf",
+        /* tcc-libc · hosted milestone · compile a REAL libc program (#include
+         * <stdio.h> + printf) against the /usr musl sysroot (cmd_tcc injects
+         * -I/usr/include -B/usr/lib -static · no -nostdlib → links musl), then
+         * run the emitted ELF from sotfs (untrusted). */
+        "tcc -o /tmp/hello-libc.elf /tmp/hello-libc.c",
+        "run /tmp/hello-libc.elf",
         /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
          * the 5-phase teardown + respawn + replay-apply in orch's vspace.
          * Placed AFTER mkdir + sentinel-log so the WAL has real records

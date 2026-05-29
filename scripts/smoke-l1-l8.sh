@@ -124,12 +124,19 @@ declare -a CHECKS=(
   "γ-Phase-3-D-2·queue:\\[sotnet-γ\\] queued recv · pid="
   # PR1: procd Path D scaffold · banner-and-sleep ELF spawned by root
   "PROCD·alive:\\[procd\\] alive · ep="
-  # SP2 PR1 · WAL relocated to 60 MiB after image grew to 64 MiB
-  "SP2·wal-offset:\\[wal\\] init · backend capacity=[0-9]+ bytes · WAL offset=62914560"
+  # SP2 PR1 · WAL was at 60 MiB (64 MiB image) · SUPERSEDED by LIBC·wal-offset below
+  # (tcc-libc PR1 relocated the WAL to 76 MiB / 80 MiB image · only one WAL offset can exist)
   # SP2 PR2 · binstore region populated + round-trip read of tcc.bin
   "SP2·binstore-selftest:\\[binstore\\] selftest tcc.bin · elf-magic OK · size=423896"
-  # SP2 PR5 · writable graph bumped to 256 blocks
-  "SP2·graph-cap:\\[sotfs\\] graph capacity · inodes=48 edges=96 blocks=256"
+  # SP2 PR5 · writable graph was 256 blocks · SUPERSEDED by LIBC·graph-cap below
+  # (tcc-libc PR5 bumped the graph to 1024 blocks · the capacity log prints the
+  #  live macros, so only one graph-cap assertion can match)
+  # tcc-libc PR5 · writable graph bumped 256 -> 1024 blocks for hosted emitted ELFs
+  "LIBC·graph-cap:\\[sotfs\\] graph capacity · inodes=64 edges=128 blocks=1024"
+  # tcc-libc PR1 · WAL relocated to 76 MiB after image grew to 80 MiB
+  "LIBC·wal-offset:\\[wal\\] init · backend capacity=[0-9]+ bytes · WAL offset=79691776"
+  # tcc-libc PR4 · sysroot backend mounted, header read-back + getdents
+  "LIBC·sysroot-ready:\\[sysroot\\] ready · [0-9]+ entries · mounted /usr"
 )
 
 pass=0

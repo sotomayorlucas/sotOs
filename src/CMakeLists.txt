@@ -39,6 +39,18 @@ add_subdirectory(root)
 set(SOTFS_IMG_PATH "${CMAKE_BINARY_DIR}/images/sotfs.img")
 set(SOTFS_PACKER "${CMAKE_SOURCE_DIR}/scripts/build-python-stdlib-zip.sh")
 set(SOTFS_BINSTORE_PACKER "${CMAKE_SOURCE_DIR}/scripts/build-binstore.sh")
+# tcc-libc · musl sysroot packer.  Sources a SEPARATE STANDARD x86_64 musl
+# (raw `syscall` · vendored under src/test/musl-x86_64/lib) — NOT the OS's
+# x86_64_sel4 musl, whose syscalls route through a sel4 `__sysinfo` shim that a
+# LUCAS Linux guest has no AT_SYSINFO for (→ SIGSEGV in __init_tp).  The OS
+# musllibc build is left untouched (no OS relink).  libc.a + crt1/crti/crtn.o +
+# the vendored libtcc1.a are assembled into a build-staging lib dir, packed
+# with the committed external musl headers.
+set(SOTFS_SYSROOT_PACKER "${CMAKE_SOURCE_DIR}/scripts/build-sysroot.sh")
+set(SOTFS_SYSROOT_INCLUDE "${CMAKE_SOURCE_DIR}/src/test/musl-x86_64/include")
+set(SOTFS_MUSL_LIB "${CMAKE_SOURCE_DIR}/src/test/musl-x86_64/lib")
+set(SOTFS_LIBTCC1 "${CMAKE_SOURCE_DIR}/src/test/tcc-bin/libtcc1.a")
+set(SOTFS_SYSROOT_LIB "${CMAKE_BINARY_DIR}/sysroot-lib")
 # ENCODINGS-3: always run the packer.  An OUTPUT-driven custom_command only
 # fires when the output is missing or DEPENDS are newer · it cannot detect
 # when sotfs.img exists but is corrupt (e.g. zeroed first 32 bytes, which
@@ -49,10 +61,26 @@ set(SOTFS_BINSTORE_PACKER "${CMAKE_SOURCE_DIR}/scripts/build-binstore.sh")
 # breaking Python at runtime.
 add_custom_target(sotfs-img ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
-    COMMAND truncate -s 64M "${SOTFS_IMG_PATH}"
+    COMMAND truncate -s 80M "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}"
+    # tcc-libc · assemble the standard x86_64 musl (libc.a + crt1/crti/crtn.o)
+    # + the vendored libtcc1.a into a build-staging lib dir, then bake the
+    # sysroot tree (/usr/include + /usr/lib) into [60,76 MiB).
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SOTFS_SYSROOT_LIB}"
+    COMMAND ${CMAKE_COMMAND} -E copy
+            "${SOTFS_MUSL_LIB}/libc.a" "${SOTFS_MUSL_LIB}/crt1.o"
+            "${SOTFS_MUSL_LIB}/crti.o" "${SOTFS_MUSL_LIB}/crtn.o"
+            "${SOTFS_LIBTCC1}" "${SOTFS_SYSROOT_LIB}/"
+    COMMAND bash "${SOTFS_SYSROOT_PACKER}" "${SOTFS_IMG_PATH}"
+            "${SOTFS_SYSROOT_INCLUDE}"
+            "${SOTFS_SYSROOT_LIB}"
     BYPRODUCTS "${SOTFS_IMG_PATH}"
-    COMMENT "Verifying sotfs.img · 64 MiB layout · [0..28M)=stdlib, [28M..60M)=binstore, [60M..64M)=WAL"
+    COMMENT "Verifying sotfs.img · 80 MiB layout · [0..28M)=stdlib, [28..60M)=binstore, [60..76M)=sysroot, [76..80M)=WAL"
     VERBATIM
 )
+# The sysroot's musl is the vendored standard x86_64 build (src/test/musl-x86_64),
+# NOT the OS musllibc output — so the sysroot no longer depends on muslc_gen.
+# muslc_gen still builds the OS libc that the OS binaries link; keeping the
+# (harmless) ordering edge avoids racing the shared images/ dir at build time.
+add_dependencies(sotfs-img muslc_gen)

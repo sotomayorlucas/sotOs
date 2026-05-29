@@ -93,6 +93,46 @@ podman run --rm -v "$PWD:/out:Z" docker.io/library/alpine:latest sh -c '
 - `*.o` is gitignored project-wide; `runmain.o` is exempted via a `!`
   negation rule in the top-level `.gitignore`.
 
+## `libtcc1.a` (tcc-libc · TinyCC runtime helper lib for hosted linking)
+
+When `tcc -o out.elf src.c` links a **hosted** musl program (no
+`-nostdlib`), TinyCC pulls in its compiler-runtime helpers — the 64-bit
+integer/float helpers (`__divdi3`, `__moddi3`, `__floatundisf`, …), the
+soft-float/`alloca`/`va_list`/atomic stubs — from `<tccdir>/libtcc1.a`.
+The freestanding `-nostdlib -run` path of SP1 never needed it; the hosted
+milestone (tcc-libc PR7) does, so `libtcc1.a` is baked into the `/usr/lib`
+sysroot (`-B/usr/lib`).  It is built from the **same** pinned TinyCC commit
+as `tcc.bin` / `runmain.o` (the full `make` target produces it).
+
+Rebuild recipe (same Alpine/musl container as `tcc.bin`, full `make`):
+
+```sh
+podman run --rm -v "$PWD/src/test/tcc-bin:/out:Z" docker.io/library/alpine:latest sh -c '
+  apk add --no-cache git build-base
+  cd /tmp && git clone https://github.com/TinyCC/tinycc tinycc && cd tinycc
+  git checkout 3b1fe97a596a7c69e693e962f4fe9b35128b68fd
+  ./configure --cpu=x86_64 \
+      --extra-cflags="-static -fno-pie" --extra-ldflags="-static -no-pie"
+  make -j4                       # full build · produces libtcc1.a (+ runmain.o)
+  cp libtcc1.a /out/libtcc1.a
+'
+```
+
+- sha256 (`libtcc1.a`): `a3cf4af6b049c3bef107a9012065cf0fb8bb26ec2345352321a82c8e3fe5033b`
+- size: 50614 bytes (~50 KiB)
+- members: `libtcc1.o stdatomic.o atomic.o builtin.o alloca.o alloca-bt.o
+  tcov.o va_list.o dsohandle.o` (each `ELF 64-bit LSB relocatable, x86-64`).
+- `*.a` is gitignored project-wide; `libtcc1.a` is exempted via a `!`
+  negation rule in the top-level `.gitignore` (next to `runmain.o`).
+
+Note: the full `make` errors out later on `bcheck.o`
+(`__ctype_b_loc` is glibc-only; the musl/Alpine toolchain lacks it), but
+that object is the **bounds-checker** stub (`-b` mode), which is NOT a
+member of `libtcc1.a` — it is archived separately into `libtcc1-bt.a`,
+which the hosted (non-bounds-checked) link does not use.  `libtcc1.a` is
+fully assembled by the `tcc -ar rcs ../libtcc1.a …` step that runs *before*
+the `bcheck.o` failure, so the committed archive is complete and valid.
+
 ## CPIO embedding
 
 `tcc.bin` is added to `ORCH_CHILD_BINS` and the `MakeCPIO` list in

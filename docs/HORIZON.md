@@ -32,6 +32,7 @@
 | TCC -run in-sotOs (SP1) | Done · v0.32.0-tcc-run |
 | TCC emit + sotfs load/run (SP2) | Done · v0.33.0-tcc-emit |
 | SP2-migración (python+busybox → binstore) | Done · v0.33.1-tcc-migración (sto/shell deferred · orch_spawn_native CPIO-bound) |
+| musl-linked tcc emit · hosted C in-OS | Done · v0.34.0-tcc-libc (/usr musl sysroot · printf hello runs) |
 | procd reaper (Spec C) | ~3 | 1 | Core |
 | Performance benchmarks | ~3 | 1 | Validation |
 
@@ -952,4 +953,4 @@ For reference when scoping syscall stub work.
 
 ---
 
-*End of HORIZON.md — updated 2026-05-29 at session close after the TCC emit + sotfs load/run arc (SP2 · v0.33.0-tcc-emit · image grown to 64 MiB, binstore region + backend, unified spawn_load_elf resolver, TCC migrated CPIO→binstore, writable graph 64→256 blocks, `tcc -o` emit + untrusted `run`).  SP2-migración shipped (v0.33.1-tcc-migración · python+busybox CPIO→binstore · orch.elf −24.4 MiB; sto/shell stay in CPIO since orch_spawn_native is sel4utils CPIO-by-name · ELF-bytes native-spawn loader queued).  Queued: the musl emit arc v0.34.0-tcc-libc (printf/libc programs · the next dev-env step), and Spec C (procd reaper).  SP3 (editor-integrated dev loop) was dropped 2026-05-29 — anti-Unix; the edit→compile→run flow already works post-SP2 (sotnano + tcc -o + run = nano + cc + ./a.out).*
+*End of HORIZON.md — updated 2026-05-29 at session close after the TCC emit + sotfs load/run arc (SP2 · v0.33.0-tcc-emit · image grown to 64 MiB, binstore region + backend, unified spawn_load_elf resolver, TCC migrated CPIO→binstore, writable graph 64→256 blocks, `tcc -o` emit + untrusted `run`).  SP2-migración shipped (v0.33.1-tcc-migración · python+busybox CPIO→binstore · orch.elf −24.4 MiB; sto/shell stay in CPIO since orch_spawn_native is sel4utils CPIO-by-name · ELF-bytes native-spawn loader queued).  v0.34.0-tcc-libc shipped (hosted C in-OS · 80 MiB image · /usr musl sysroot via a directory-tree VFS backend · a SEPARATE standard x86_64 musl since the OS x86_64_sel4 musl routes syscalls through a sel4 __sysinfo shim that a LUCAS guest lacks · printf hello compiles+links+runs).  Queued: a writable-binstore/ELF-bytes native-spawn loader (would let sto/shell migrate + make TCC truly updatable), and Spec C (procd reaper).  SP3 (editor-integrated dev loop) was dropped 2026-05-29 — anti-Unix; the edit→compile→run flow already works post-SP2 (sotnano + tcc -o + run = nano + cc + ./a.out).*
