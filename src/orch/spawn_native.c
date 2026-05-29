@@ -286,13 +286,18 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
  * Returns 0 on success, -1 on failure.
  */
 int orch_spawn_bench(const char *binname, const void *elf_bytes,
-                     unsigned long elf_size, seL4_CPtr sto_ep)
+                     unsigned long elf_size, seL4_CPtr sto_ep, seL4_Word badge)
 {
     if (orch_env_init() != 0) return -1;
     vka_t    *vka  = orch_vka();
     simple_t *simp = orch_simple();
     vspace_t *vs   = orch_parent_vspace_ptr();
 
+    /* badge == 0 → copy orch's badged (0xA003) STO EP as-is (micro_baseline ·
+     *              only needs a replying endpoint for the invalid-op ping).
+     * badge != 0 → sto_ep is the UNBADGED listen EP · mint a DISTINCT
+     *              per-bench session badge from it so the STO-session benches
+     *              (sto_ops/throughput/sweep_cost) get their own tx namespace. */
     if (sto_ep == 0) {
         printf("[orch] spawn_bench(%s): no STO EP available · bench would halt\n", binname);
         return -1;
@@ -342,10 +347,22 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
         }
     }
 
-    /* Copy orch's (badged) STO endpoint into the bench → its argv[1] session cap. */
-    seL4_CPtr sto_child_slot = sel4utils_copy_cap_to_process(&child, vka, sto_ep);
+    /* Give the bench its argv[1] STO session cap.  badge==0 → copy orch's
+     * badged 0xA003 EP (baseline ping); badge!=0 → mint a fresh per-bench
+     * badge from the unbadged listen EP (sto_ep) so the bench has its own
+     * STO tx namespace. */
+    seL4_CPtr sto_child_slot;
+    if (badge == 0) {
+        sto_child_slot = sel4utils_copy_cap_to_process(&child, vka, sto_ep);
+    } else {
+        cspacepath_t sto_path;
+        vka_cspace_make_path(vka, sto_ep, &sto_path);
+        sto_child_slot = sel4utils_mint_cap_to_process(&child, sto_path,
+                                                        seL4_AllRights, badge);
+    }
     if (sto_child_slot == 0) {
-        printf("[orch] spawn_bench(%s): copy STO cap into child failed\n", binname);
+        printf("[orch] spawn_bench(%s): %s STO cap into child failed\n",
+               binname, badge == 0 ? "copy" : "mint");
         return -1;
     }
 
@@ -362,7 +379,7 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
         return -1;
     }
 
-    printf("[orch] spawn_bench(%s) OK · sto_session_slot=%lu\n",
-           binname, (unsigned long)sto_child_slot);
+    printf("[orch] spawn_bench(%s) OK · sto_session_slot=%lu · badge=0x%lx\n",
+           binname, (unsigned long)sto_child_slot, (unsigned long)badge);
     return 0;
 }

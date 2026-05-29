@@ -37,10 +37,14 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # in-OS C compiler's code generation).  Always-on regression proof of the
     # W^X relaxation for st->trusted.
     "${EXECMAP_TEST_BIN}"
-    # Performance benchmarks · micro_baseline IPC-roundtrip harness · spawned
-    # via ORCH_OP_SPAWN_BENCH with a copy of orch's STO endpoint as its argv[1].
-    # CPIO entry basename = "sotOs-bench_baseline" (resolved by spawn_load_elf).
-    "$<TARGET_FILE:sotOs-bench_baseline>")
+    # Performance benchmarks · spawned via ORCH_OP_SPAWN_BENCH.  micro_baseline
+    # gets orch's badged 0xA003 STO EP (ping); the three STO-session harnesses
+    # each get a distinct per-bench badge minted from the unbadged listen EP.
+    # CPIO entry basenames resolved by spawn_load_elf as "sotOs-bench_<name>".
+    "$<TARGET_FILE:sotOs-bench_baseline>"
+    "$<TARGET_FILE:sotOs-bench_sto_ops>"
+    "$<TARGET_FILE:sotOs-bench_throughput>"
+    "$<TARGET_FILE:sotOs-bench_sweep_cost>")
     # SP2 PR4 · TCC migrated out of orch's CPIO into the sotfs binstore region.
     # tcc.bin is now resolved at runtime via spawn_load_elf (binstore-first), so
     # the CPIO copy is removed to drop ~414 KiB from orch.elf.
@@ -63,7 +67,10 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${SYSCALL_TEST_BIN}"
             "${SENTINEL_TEST_BIN}"
             "${EXECMAP_TEST_BIN}"
-            "$<TARGET_FILE:sotOs-bench_baseline>")
+            "$<TARGET_FILE:sotOs-bench_baseline>"
+            "$<TARGET_FILE:sotOs-bench_sto_ops>"
+            "$<TARGET_FILE:sotOs-bench_throughput>"
+            "$<TARGET_FILE:sotOs-bench_sweep_cost>")
 
 add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c

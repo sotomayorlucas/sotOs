@@ -495,6 +495,10 @@ declare -a CHECKS=(
   "BENCH·end:===BENCH-JSON-END==="
   "BENCH·identity:\"bench\":\"micro_baseline\""
   "BENCH·run-stats:\"name\":\"ipc_roundtrip_invalid\",\"n\":1000,"
+  # STO-session bench · per-op latency · own badge (0xB001) · recycles tx every
+  # 16 ops to stay within STO_MAX_TX (0 STO errors).
+  "BENCH·sto-ops:\"bench\":\"micro_sto_ops\""
+  "BENCH·sto-ops-commit:\"name\":\"commit\",\"n\":1000,"
   # C2 #10 · display_pid is deterministic-by-design (fixed seed, keyed on
   # fake_pid) · these exact values prove reproducibility in a single boot ·
   # ASLR/entropy stream untouched (separate PRNG).

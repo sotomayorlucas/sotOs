@@ -56,6 +56,15 @@ static seL4_CPtr g_sto_ep = 0;
 void orch_set_sto_ep(seL4_CPtr ep) { g_sto_ep = ep; }
 seL4_CPtr orch_get_sto_ep(void) { return g_sto_ep; }
 
+/* The UNBADGED STO listen endpoint (orch-owned · the cap orch_spawn_native
+ * returned before orch minted its own 0xA003-badged copy).  Kept so orch can
+ * mint a DISTINCT per-bench session badge from it — seL4 forbids re-badging an
+ * already-badged cap, so the benches' sessions must derive from this unbadged
+ * source, not from g_sto_ep. 0 = not available. */
+static seL4_CPtr g_sto_listen_ep = 0;
+void orch_set_sto_listen_ep(seL4_CPtr ep) { g_sto_listen_ep = ep; }
+seL4_CPtr orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
+
 /* virtio-blk Phase 2b · x86 IOPort cap delegated from root at BOOTSTRAP.
  * 0 = not delegated (PCI probe will be skipped). */
 static seL4_CPtr g_io_port_cap = 0;

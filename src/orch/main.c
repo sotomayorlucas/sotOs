@@ -571,6 +571,12 @@ int main(int argc, char *argv[]) {
                                                         0 /* no extra cap 2 for sotOs-sto */,
                                                         &sto_listen_ep);
                         if (sto_rc == 0 && sto_listen_ep != 0) {
+                            /* Keep the UNBADGED listen EP so orch can later mint
+                             * a DISTINCT per-bench session badge from it (the
+                             * STO-session benchmarks each need their own badge;
+                             * seL4 forbids re-badging the 0xA003 copy below). */
+                            extern void orch_set_sto_listen_ep(seL4_CPtr ep);
+                            orch_set_sto_listen_ep(sto_listen_ep);
                             /* Badge the endpoint with BADGE_ORCH_STO=0xA003 so
                              * the STO server can attribute calls from orch.
                              * We copy-with-badge using vka_cspace_alloc + CNode_Mint. */
@@ -1151,8 +1157,19 @@ int main(int argc, char *argv[]) {
                             int rc = -1;
                             if (lr == 0) {
                                 extern seL4_CPtr orch_get_sto_ep(void);
-                                extern int orch_spawn_bench(const char *, const void *, unsigned long, seL4_CPtr);
-                                rc = orch_spawn_bench(binname, bbytes, bsize, orch_get_sto_ep());
+                                extern seL4_CPtr orch_get_sto_listen_ep(void);
+                                extern int orch_spawn_bench(const char *, const void *, unsigned long, seL4_CPtr, seL4_Word);
+                                /* baseline only pings (badge irrelevant) → copy the
+                                 * 0xA003 EP (badge 0).  The STO-session benches each
+                                 * get a DISTINCT badge minted from the unbadged EP. */
+                                seL4_Word bench_badge = 0;
+                                if      (strstr(binname, "sto_ops")    != NULL) bench_badge = 0xB001;
+                                else if (strstr(binname, "throughput") != NULL) bench_badge = 0xB002;
+                                else if (strstr(binname, "sweep_cost") != NULL) bench_badge = 0xB003;
+                                seL4_CPtr bep = (bench_badge == 0)
+                                              ? orch_get_sto_ep()          /* badged 0xA003 */
+                                              : orch_get_sto_listen_ep();  /* unbadged · mint from */
+                                rc = orch_spawn_bench(binname, bbytes, bsize, bep, bench_badge);
                             } else {
                                 printf("[orch] bench '%s' not found (rc=%d)\n", binname, lr);
                             }

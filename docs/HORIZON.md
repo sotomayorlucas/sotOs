@@ -38,7 +38,7 @@
 | procd reaper (Spec C) | Interim done · v0.37.0-reaper (orch zombie-table evict-oldest + honest evicted accounting + deterministic self-test · procd-authoritative GC still gated on the procd writer-gate) |
 | Demo log hygiene (C1) | Done · v0.38.0-loghygiene (STO fallback wording · canary creds · [trust] transition line · deception-policy banner · ricci human reading · mmap log coalescing) |
 | Demo mode (C2 · 15-pt feedback) | Done · v0.39.0-demomode + v0.39.1 (phase banners · benign baseline · incident summary + `incident` cmd · post-attack integrity check · bounded claims). #3 guest-stdout tag redone correctly in v0.41.0-guest-channel (per-sotbox line buffering · serial_putc-only); #10 reproducible display_pid in v0.42.0-pidrand (separate stateless PRNG · ASLR untouched). **All 15/15 feedback items done.** |
-| Performance benchmarks | In progress · v0.40.0-benchmarks (micro_baseline IPC-roundtrip wired boot-driven via `bench` + STO_OP_BENCH_PING + JSON gates · docs/eval flow real; the 3 STO-session harnesses pending a per-bench STO session) |
+| Performance benchmarks | In progress · v0.40.0-benchmarks (micro_baseline IPC-roundtrip) + v0.44.0-bench-sto (sto_ops per-op latency boot-driven · per-bench STO session badges minted from the unbadged listen EP). throughput/sweep_cost wired + operator-runnable but exhaust the OCC registry without tx-recycling (documented · deferred: active-slot reclamation in the STO server). |
 | Clean poweroff | Done · v0.43.0-poweroff (`poweroff`/`shutdown` cmd + unattended auto-poweroff · WAL checkpoint+flush then ACPI S5 port 0x604 · QEMU exits code 0 · no new cap / no QEMU flag) |
 
 > **sotnano v2 deferrals** (out of scope for v0.29.0-sotnano): horizontal

@@ -7,13 +7,15 @@ Esta carpeta documenta cómo reproducir las mediciones del paper §9.3.
 | Binary | Mide | Output | Estado |
 |---|---|---|---|
 | `sotOs-bench_baseline` | IPC roundtrip puro (`STO_OP_BENCH_PING`) | latency p50/p99 | ✓ **boot-driven** (v0.40.0) |
-| `sotOs-bench_sto_ops` | latency de cada op STO + cap_ext | p50/p99 por op | … pendiente (necesita sesión STO) |
-| `sotOs-bench_throughput` | cycles/tx steady-state, conflict rate | cycles_per_tx | … pendiente (necesita sesión STO) |
-| `sotOs-bench_sweep_cost` | rollback cost vs N caps wrapped | latency por N | … pendiente (necesita sesión STO) |
+| `sotOs-bench_sto_ops` | latency de cada op STO + cap_ext | p50/p99 por op | ✓ **boot-driven** (v0.44.0 · badge 0xB001) |
+| `sotOs-bench_throughput` | cycles/tx steady-state, conflict rate | cycles_per_tx | ⚠ operator-runnable (`bench throughput` · badge 0xB002) · ver caveat |
+| `sotOs-bench_sweep_cost` | rollback cost vs N caps wrapped | latency por N | ⚠ operator-runnable (`bench sweep_cost` · badge 0xB003) · ver caveat |
 
-`sotOs-bench_baseline` está embebido en el CPIO de orch y se spawnea boot-driven: el demo de sotShell emite `bench baseline` temprano, que llega a orch (`ORCH_OP_SPAWN_BENCH`) → `orch_spawn_bench` copia el STO endpoint de orch al child como su `argv[1]`. El bench hace `seL4_Call(STO_OP_BENCH_PING)` (el server responde inmediato y **silencioso**) y cronometra el roundtrip puro.
+Los cuatro harnesses están en el CPIO de orch y se spawnean vía `ORCH_OP_SPAWN_BENCH` → `orch_spawn_bench`. **`baseline`** copia el STO EP badgeado de orch (0xA003) y hace `seL4_Call(STO_OP_BENCH_PING)` (el server responde inmediato y silencioso) cronometrando el roundtrip puro. Los **tres harnesses de sesión** (`sto_ops`/`throughput`/`sweep_cost`) reciben un **badge propio** (0xB001/2/3) minteado del EP listen **sin badge** del STO server (seL4 prohíbe re-badgear el 0xA003) → cada uno tiene su propio namespace de tx.
 
-Los otros tres harnesses necesitan una **sesión** STO real (begin/commit con badge por-cliente), no solo un endpoint que responda; cablearlos requiere que orch mintee una sesión STO fresca por bench (trabajo futuro).
+`baseline` y `sto_ops` corren boot-driven (gates `BENCH·*`). `sto_ops` recicla su tx cada 16 ops para mantenerse bajo `STO_MAX_TX=32`.
+
+**Caveat `throughput` / `sweep_cost`** (operator-runnable, no auto-demo): NO reciclan su tx. El registry OCC retiene los txs COMMITTED para detección de conflictos (no los recicla), así que estos benches agotan `STO_MAX_TX=32` y reportan números degenerados (`throughput` completed=1 · `sweep_cost` patrón invertido). Para números confiables ahí hace falta reciclar el tx en el harness, o reclamar el slot active[] en `src/sto/registry.c` (cambio al STO server load-bearing · diferido).
 
 ## Reproducir
 

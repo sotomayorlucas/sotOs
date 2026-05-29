@@ -38,6 +38,42 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.44.0-bench-sto] · 2026-05-29
+
+Wire the STO-session benchmark harnesses (the 3 that need a real STO session,
+not just a replying endpoint), via per-bench session badges.
+
+### Added
+
+- **Per-bench STO session badge**: orch now keeps the **unbadged** STO listen
+  EP (`orch_set/get_sto_listen_ep` · `src/orch/sotbox_table.c`) in addition to
+  its own 0xA003-badged copy. `orch_spawn_bench` gains a `badge` arg: `badge==0`
+  copies orch's 0xA003 EP (baseline ping); `badge!=0` **mints a distinct badge
+  from the unbadged listen EP** into the bench (seL4 forbids re-badging the
+  0xA003 copy), giving each session bench its own tx namespace.
+- The SPAWN_BENCH handler maps `sto_ops`→0xB001, `throughput`→0xB002,
+  `sweep_cost`→0xB003. All three harness ELFs baked into orch's CPIO.
+- **`bench sto_ops`** runs boot-driven (gates `BENCH·sto-ops` +
+  `BENCH·sto-ops-commit`): per-op latency for begin/read/stage/commit/rollback/
+  wrap/invoke, n=1000 each, **0 STO errors** (it recycles its tx every 16 ops to
+  stay within `STO_MAX_TX=32`). Eyeballed: e.g. commit median ≈ 18.5k cycles,
+  rollback ≈ 760, with tight distributions for the recycled ops.
+
+### Notes
+
+- **`throughput` (0xB002) + `sweep_cost` (0xB003)** are wired (CPIO + per-bench
+  badge + `bench` dispatch) and operator-runnable, but **not auto-run**: they do
+  not recycle their tx, so they exhaust the OCC registry (committed txs are
+  retained for conflict detection, not reclaimed) and report degenerate numbers
+  (`throughput` completed=1 · `sweep_cost` inverted). Reliable numbers need
+  tx-recycling in the harness or active-slot reclamation in `src/sto/registry.c`
+  (a change to the load-bearing STO server · deferred). Documented in
+  `docs/eval/README.md`.
+- Per-bench sessions verified by eyeball: spawns show `badge=0xb001/2/3`; the
+  STO server processes their ops with 0 errors.
+
+---
+
 ## [v0.43.0-poweroff] · 2026-05-29
 
 Clean VM poweroff: a `poweroff`/`shutdown` command (and unattended-boot
