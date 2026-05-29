@@ -38,6 +38,52 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.38.0-loghygiene] · 2026-05-29
+
+Demo log hygiene (Arc C1 · demo-feedback #2, #5, #6, #8, #12, #13).
+Observability-only — six edits to the boot/demo serial output so it reads
+honestly; no behavioural logic change (the mmap item only coalesces log
+lines).
+
+### Changed
+
+- **STO local fallback wording** (`src/lucas/sto_local.c`) — `(local · STO
+  server error)` → `(local fallback · no STO server reply)`; the local tx
+  counter is a designed fallback when the STO server returns 0, not a bug.
+- **Honey credentials are unambiguous canaries** (`src/lucas/backends_sotfs.c`)
+  — a `# SOTOS CANARY · FAKE tripwire credentials · NOT real secrets` header
+  + `AKIAFAKECANARY0SOTOS` / `FAKEcanary…` values (and a canary `/honey-readme`).
+  Field names (`aws_access_key_id`) kept so `grep aws_access` still matches;
+  the `sotFS-ζ·plant` smoke gate updated to the new value. The bait mechanism
+  (path + read-count) is unchanged — a Tier-2 read still trips the sentinel.
+- **Trust transition is explicit** (`src/lucas/sentinel.c`) — the gate-matched
+  `[sentinel] … reply-driven promote Tier X → Y` line is kept and a human
+  companion is added: `[trust] pid=N Tier X→Y (untrusted→suspect) · sentinel
+  rule fired`.
+- **Ricci line carries a human reading** (`src/sotfs/ricci.c`) — the `[ricci]
+  op=… mean_k=… min_k=…` line gains a trailing interpretation (tight cluster /
+  tree-like backbone / fragmenting · bridges forming); the head is unchanged
+  so the `sotFS-η·ricci` gate still matches.
+- **file-backed mmap coalesced to one line** (`src/lucas/handlers_mem.c`) — the
+  per-call entry + ok prints merge into a single `[mmap] file-backed ok · …`
+  summary (fd/offset/len/prot/flags + vaddr/pages/seeded); Python/busybox
+  startup no longer floods the trace. Error-path lines unchanged.
+
+### Added
+
+- **Deception policy banner** (`src/orch/bootstrap.c`) — one line at boot:
+  `[deception] policy · /honey-* + planted creds are FAKE canaries (tripwires)
+  · real secrets untouched · ghost/shadow functors serve lies to Tier-2
+  sotboxes`, so a viewer can tell the lies are intentional and bounded.
+
+### Notes
+
+- Fresh-image smoke: all C1-coupled gates (`sotFS-ζ·plant` new value,
+  `sotFS-η·ricci`, `sotShell·grep`, `SENTINEL·test·tier1`/`graded-tier1`/
+  `recon-credread`) PASS; RWBIN/MIGRAR/REAPER unregressed.
+
+---
+
 ## [v0.37.0-reaper] · 2026-05-29
 
 Interim hardening of orch's process reaper (Spec C · demo-feedback #1).

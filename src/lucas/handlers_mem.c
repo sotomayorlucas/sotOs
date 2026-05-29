@@ -121,10 +121,6 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         return -(int64_t)LX_ENOSYS;
     }
 
-    printf("[mmap] file-backed pid=%d fd=%d offset=%lu len=%lu prot=0x%lx flags=0x%lx\n",
-           st->fake_pid, fd, (unsigned long)offset, (unsigned long)length,
-           (unsigned long)prot, (unsigned long)flags);
-
     size_t pages = (length + 4095) / 4096;
 
     /* Pick vaddr · mirror the MAP_ANONYMOUS branch (without ASLR jitter for
@@ -281,7 +277,12 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     }
 #endif
 
-    printf("[mmap] file-backed ok · vaddr=0x%lx pages=%zu seeded=%zu bytes\n",
+    /* C1 · one line per successful file-backed mmap (entry+ok coalesced) ·
+     * Python/busybox startup maps many files, so a single summary line per
+     * call keeps the trace readable; error paths above keep their own lines. */
+    printf("[mmap] file-backed ok · pid=%d fd=%d off=%lu len=%lu prot=0x%lx flags=0x%lx · vaddr=0x%lx pages=%zu seeded=%zu bytes\n",
+           st->fake_pid, fd, (unsigned long)offset, (unsigned long)length,
+           (unsigned long)prot, (unsigned long)flags,
            (unsigned long)chosen_vaddr, pages, total_filled);
     return (int64_t)chosen_vaddr;
 }

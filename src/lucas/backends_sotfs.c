@@ -175,15 +175,16 @@ static void lazy_init(void)
      * These are sentinel-placed bait files; a Tier 2 sotBox reading
      * them is signaling attack intent. */
     const char *aws_creds =
+        "# SOTOS CANARY · FAKE tripwire credentials · NOT real secrets\n"
         "[default]\n"
-        "aws_access_key_id = AKIA1234567890DEADBEEF\n"
-        "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"
+        "aws_access_key_id = AKIAFAKECANARY0SOTOS\n"
+        "aws_secret_access_key = FAKEcanary/sotOsTripwire/notARealSecret00\n"
         "region = us-east-1\n";
     lucas_sotfs_plant("/honey-aws-creds", aws_creds, strlen(aws_creds));
 
     const char *readme =
-        "note: TODO ROTATE THESE KEYS NEXT QUARTER · also remove this file\n"
-        "owner: lucas@example.internal\n";
+        "note: SOTOS CANARY · this file + the creds beside it are FAKE bait\n"
+        "owner: canary@sotos.invalid\n";
     lucas_sotfs_plant("/honey-readme.txt", readme, strlen(readme));
 
     /* SP1 PR 5 · plant the `tcc -run` milestone files FIRST (before the

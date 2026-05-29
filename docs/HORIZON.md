@@ -36,6 +36,8 @@
 | Native-spawn ELF-from-bytes + migrate sto/shell (A1) | Done · v0.35.0-native-spawn (orch_spawn_native loads from bytes · sto/shell CPIO→binstore · binstore 5 entries) |
 | Writable on-disk binstore + updatable TCC (A2) | Done · v0.36.0-rwbinstore (rwbinstore [80,92M) · `bininstall` · tcc runs from writable copy · persists simreboot) |
 | procd reaper (Spec C) | Interim done · v0.37.0-reaper (orch zombie-table evict-oldest + honest evicted accounting + deterministic self-test · procd-authoritative GC still gated on the procd writer-gate) |
+| Demo log hygiene (C1) | Done · v0.38.0-loghygiene (STO fallback wording · canary creds · [trust] transition line · deception-policy banner · ricci human reading · mmap log coalescing) |
+| Demo mode (C2 · 15-pt feedback) | Next · phase labels · guest-stdout vs system-trace · incident summary · sotctl incident · demo seed · baseline-vs-payload · integrity check · bounded claims |
 | Performance benchmarks | ~3 | 1 | Validation |
 
 > **sotnano v2 deferrals** (out of scope for v0.29.0-sotnano): horizontal

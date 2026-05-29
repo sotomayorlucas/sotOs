@@ -45,6 +45,16 @@ int sentinel_forward_sync(lucas_state_t *st, int kind, uint64_t magnitude) {
     return (int)seL4_GetMR(0); /* authoritative target tier · 0 = no change */
 }
 
+/* Human-readable trust-tier label for the operator-visible transition line. */
+static const char *sentinel_tier_name(int t) {
+    switch (t) {
+        case 0:  return "untrusted";
+        case 1:  return "suspect";
+        case 2:  return "hostile";
+        default: return "?";
+    }
+}
+
 /* Apply a reply tier locally · never downgrade. */
 void sentinel_apply_reply_tier(lucas_state_t *st, int target) {
     if (target > st->tier) {
@@ -54,6 +64,11 @@ void sentinel_apply_reply_tier(lucas_state_t *st, int target) {
         st->sentinel_triggers++;
         printf("[sentinel] pid=%d reply-driven promote Tier %d → %d\n",
                st->fake_pid, st->tier, target);
+        /* C1 · make the trust transition explicit + human (companion line ·
+         * emitted before lucas_set_tier so st->tier is still the old tier). */
+        printf("[trust] pid=%d Tier %d→%d (%s→%s) · sentinel rule fired\n",
+               st->fake_pid, st->tier, target,
+               sentinel_tier_name(st->tier), sentinel_tier_name(target));
         lucas_set_tier(st, target);
     }
 }

@@ -72,8 +72,8 @@ declare -a CHECKS=(
   "A3·sentinel:\\[sentinel\\] pid=. · trigger=write_count"
   # sotFS-η·ricci: Forman-Ricci curvature monitor emits [ricci] line after init
   "sotFS-η·ricci:\\[ricci\\] op=sotfs:.* mean_k="
-  # sotFS-ζ·plant: honey-planting API plants bait credential file
-  "sotFS-ζ·plant:AKIA1234567890DEADBEEF"
+  # sotFS-ζ·plant: honey-planting API plants bait credential file (canary value)
+  "sotFS-ζ·plant:AKIAFAKECANARY0SOTOS"
   # sotFS-ε·mirror: Tier 2 write silenced by Mirror Phantom branching
   "sotFS-ε·mirror:\\[mirror\\] pid=. tier=2 · sotfs"
   # sotFS-ι·functor: deception functor transition log line (sentinel probe fires F_0→F_1)

@@ -41,10 +41,10 @@ sto_local_tx_t sto_local_begin(const char *op_label, const char *extra)
             /* Server returned 0 = failure · fall back to local counter. */
             tx = ++g_local_tx;
             if (extra && extra[0] != '\0') {
-                printf("[sto] tx=%u BEGIN op=%s %s (local · STO server error)\n",
+                printf("[sto] tx=%u BEGIN op=%s %s (local fallback · no STO server reply)\n",
                        tx, op_label, extra);
             } else {
-                printf("[sto] tx=%u BEGIN op=%s (local · STO server error)\n",
+                printf("[sto] tx=%u BEGIN op=%s (local fallback · no STO server reply)\n",
                        tx, op_label);
             }
         } else {

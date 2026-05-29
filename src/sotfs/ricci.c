@@ -164,11 +164,17 @@ void sotfs_ricci_on_commit(uint32_t pid, const char *op_name)
     int mean_abs = mean_raw < 0 ? -mean_raw : mean_raw;
     int min_abs  = min_raw  < 0 ? -min_raw  : min_raw;
 
-    printf("[ricci] op=%s mean_k=%s%d.%03d min_edge=%d min_k=%s%d.%03d\n",
+    /* C1 · human reading of the mean curvature so the number isn't bare:
+     * κ>0 → tight cluster, κ≈0 → tree-like backbone, κ<0 → fragmenting. */
+    const char *interp = (mean_k >  0.5) ? "tight cluster (healthy structure)"
+                       : (mean_k < -0.5) ? "fragmenting · bridges forming (watch)"
+                       :                   "tree-like backbone (normal)";
+    printf("[ricci] op=%s mean_k=%s%d.%03d min_edge=%d min_k=%s%d.%03d · %s\n",
            op_name,
            mean_sign, mean_abs / 1000, mean_abs % 1000,
            min_edge_id,
-           min_sign, min_abs / 1000, min_abs % 1000);
+           min_sign, min_abs / 1000, min_abs % 1000,
+           interp);
 
     /* sotFS-θ · Rule 1 · ransomware signature.
      * Mean κ drops ≥ 2.0 in a single op (mass new bridge edges typical

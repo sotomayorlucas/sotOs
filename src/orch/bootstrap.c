@@ -457,6 +457,13 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         dns_lookup(0, "malicious-c2.example.", &test_ip);
     }
 
+    /* C1 · state the deception policy once at boot so the serial output is
+     * unambiguous: the planted bait is fake-by-design, real secrets are
+     * untouched, and the lies are served only to promoted (Tier-2) sotboxes. */
+    printf("[deception] policy · /honey-* + planted creds are FAKE canaries "
+           "(tripwires) · real secrets untouched · ghost/shadow functors serve "
+           "lies to Tier-2 sotboxes\n");
+
     /* OBSD-η · userland TPM 2.0 TIS driver + measured boot.
      *
      * tpm_init attempts to map MMIO at TPM_TIS_BASE (0xFED40000) via
