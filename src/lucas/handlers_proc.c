@@ -54,6 +54,10 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
                               uint64_t _a1, uint64_t _a2, uint64_t _a3,
                               uint64_t _a4, uint64_t _a5) {
     (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* C2 #3 (v2) · flush any buffered partial guest stdout line (a program that
+     * exits without a trailing newline) before the system trace below. */
+    extern void lucas_guest_line_flush(lucas_state_t *st);
+    lucas_guest_line_flush(st);
     printf("[lucas] lucas_sys_exit_group(%lu) · client terminating\n",
            (unsigned long)code);
 

@@ -119,6 +119,35 @@ int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
     return (int)(buf_size - 1);
 }
 
+/* Emit a NUL-terminated string DIRECTLY to the console (byte-by-byte via
+ * serial_putc · seL4_DebugPutChar). */
+static void serial_puts(const char *s) { while (*s) { serial_putc(*s); ++s; } }
+
+/* C2 #3 (v2) · flush one complete guest stdout/stderr line with a per-sotbox
+ * "│guest:<pid>│ " prefix.  CRITICAL: the ENTIRE line (prefix + content + \n)
+ * is emitted via serial_putc (DIRECT), never printf.  printf in this build is
+ * line-buffered (flushes on \n); mixing a no-newline printf prefix with
+ * serial_putc'd content left the prefix in printf's buffer to be prepended to
+ * the next [subsystem] line — exactly the mis-attribution that sank the
+ * v0.39.0 attempt.  serial_putc-only keeps prefix+content ordered + atomic.
+ * Non-static: lucas_sys_exit_group flushes any trailing partial line at exit. */
+void lucas_guest_line_flush(lucas_state_t *st) {
+    if (st == NULL || st->guest_line_len == 0) return;
+    serial_puts("\xe2\x94\x82guest:");          /* "│guest:" (UTF-8) */
+    int v = st->fake_pid;
+    if (v <= 0) {
+        serial_putc('0');
+    } else {
+        char d[12]; int n = 0;
+        while (v > 0 && n < 12) { d[n++] = (char)('0' + (v % 10)); v /= 10; }
+        while (n > 0) serial_putc(d[--n]);
+    }
+    serial_puts("\xe2\x94\x82 ");                /* "│ " (UTF-8 + space) */
+    for (uint16_t k = 0; k < st->guest_line_len; ++k) serial_putc(st->guest_line[k]);
+    serial_putc('\n');
+    st->guest_line_len = 0;
+}
+
 /* Serial write helper: emit bytes from local buffer to the debug console. */
 static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t count) {
     if (count == 0) return 0;
@@ -146,7 +175,14 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
         }
         const char *src = (const char *)mapped + page_off;
         for (size_t i = 0; i < this_chunk; ++i) {
-            serial_putc(src[i]);
+            char c = src[i];
+            if (c == '\n') {
+                lucas_guest_line_flush(st);            /* emit the complete line */
+            } else {
+                if (st->guest_line_len >= (uint16_t)(sizeof(st->guest_line) - 1))
+                    lucas_guest_line_flush(st);        /* overflow · force a break */
+                st->guest_line[st->guest_line_len++] = c;
+            }
         }
         sel4utils_unmap_dup(st->vka, st->parent_vspace, mapped, seL4_PageBits);
         total_written += this_chunk;

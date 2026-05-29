@@ -112,6 +112,15 @@ typedef struct lucas_state {
     int         exited;
     int         exit_code;
 
+    /* C2 #3 (v2) · per-sotbox stdout/stderr line buffer.  write_serial
+     * accumulates the guest's own output here and flushes WHOLE lines with a
+     * "│guest:<pid>│ " prefix, so guest output is correctly attributed and can
+     * never interleave mid-line with the system "[subsystem]" trace on the
+     * shared serial (the v0.39.0 global-flag attempt mis-attributed · reverted
+     * in v0.39.1).  Flushed on newline, on overflow, and at exit_group. */
+    char        guest_line[256];
+    uint16_t    guest_line_len;
+
     /* L3a-T7: which slot we occupy in the orchestrator's sotbox_table.
      * Stored so the fault loop can recover state from the badge. */
     int         slot_index;

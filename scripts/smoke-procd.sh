@@ -485,6 +485,9 @@ declare -a CHECKS=(
   "DEMO·phase-banners:PHASE 1 · BASELINE"
   "DEMO·incident-summary:═══ INCIDENT SUMMARY"
   "DEMO·integrity-ok:\\[verify\\] /tmp/welcome OK · real data intact"
+  # C2 #3 (v2) · guest stdout correctly tagged · the HEADLINE guest line is
+  # prefixed (per-sotbox line buffering · no system line is mis-tagged).
+  "DEMO·guest-tag:│guest:[0-9]+│ \\[st-hello\\] tcc-run OK"
   # Performance benchmarks · micro_baseline IPC-roundtrip harness emits a JSON
   # block to serial (presence/structure gates · TSC under QEMU is reproducible-
   # ratio-only, never gate on absolute cycle magnitudes).

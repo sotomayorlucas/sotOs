@@ -38,6 +38,39 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.41.0-guest-channel] · 2026-05-29
+
+Re-implement demo-feedback **#3** (guest stdout visually distinct from system
+trace) correctly, after the v0.39.0 attempt was reverted in v0.39.1 for
+mis-attribution.
+
+### Added / Changed
+
+- **Per-sotbox line buffer** (`lucas_state_t.guest_line[256]`,
+  `src/lucas/handlers_fs.c`) — `write_serial` accumulates a guest's own fd 1/2
+  output and flushes WHOLE lines, each tagged `│guest:<pid>│ `, so every line
+  is attributed to the writing sotbox and never breaks mid-line. Flushed on
+  newline, on overflow, and at `lucas_sys_exit_group` (trailing partial line).
+- The flush (`lucas_guest_line_flush`) emits the entire line — prefix + content
+  + newline — via `serial_putc` (direct) ONLY, never `printf`. printf here is
+  line-buffered; the v0.39.0 attempt mixed a no-newline printf prefix with
+  serial_putc content, leaving the prefix in printf's buffer to be prepended to
+  the next `[subsystem]` line (the mis-attribution). serial_putc-only keeps
+  prefix+content ordered and atomic.
+
+### Notes
+
+- Eyeballed (per [[feedback_eyeball_observability_output]] — the lesson from
+  this very feature): 0/29 guest tags mis-attributed; headline guest output
+  (`[st-hello] tcc-run OK`, `[sp2-libc] hello from musl printf`, the fixtures)
+  all correctly `│guest:N│`-prefixed; no `[lucas]`/`[orch]` system line tagged.
+- Gate `DEMO·guest-tag` re-added (asserts a headline guest line is prefixed);
+  `TCC·run-output`/`LIBC·run-output` still pass (substring survives the prefix).
+- Closes #3 → 14/15 demo-feedback items now done (only #10 demo-seed remained
+  at this point).
+
+---
+
 ## [v0.40.0-benchmarks] · 2026-05-29
 
 Wire the (built-but-orphaned) `src/bench` harnesses to actually run, emit, and
