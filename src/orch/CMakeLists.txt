@@ -7,11 +7,10 @@ include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 # L4: sotOs-shell in orch's CPIO.  Orch spawns it via ORCH_OP_SPAWN_NATIVE
 # after Linux demos complete.  Orch has its own delegated untypeds so this
 # doesn't drain root's VKA budget.
-set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}"
+set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     "$<TARGET_FILE:sotOs-shell>"
     "$<TARGET_FILE:sotOs-sto>"
     "${LUCAS_UDP_SEND_BIN}"
-    "${LUCAS_PYTHON_BIN}"
     "${LUCAS_PTHREAD_BIN}"
     "${LUCAS_ARCH_PRCTL_BIN}"
     # PR 6 · procd fork/exit/wait4 smoke fixture.
@@ -49,8 +48,8 @@ set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}"
 # PY4 · arch_prctl_test.bin is a ~4.5 KiB asm isolator for the Python
 # `entry+2` mystery (see src/test/lucas_arch_prctl).
 MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
-    DEPENDS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}" sotOs-shell sotOs-sto
-            "${LUCAS_UDP_SEND_BIN}" "${LUCAS_PYTHON_BIN}"
+    DEPENDS "${LUCAS_FORK_TEST_BIN}" sotOs-shell sotOs-sto
+            "${LUCAS_UDP_SEND_BIN}"
             "${LUCAS_PTHREAD_BIN}"
             "${LUCAS_ARCH_PRCTL_BIN}"
             "${PROCD_FORK_TEST_BIN}"

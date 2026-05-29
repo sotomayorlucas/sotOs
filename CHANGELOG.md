@@ -38,6 +38,28 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.33.1-tcc-migración] · 2026-05-29
+
+Follow-on to `v0.33.0-tcc-emit`: migrate large binaries out of orch's boot
+CPIO into the sotfs binstore region `[28,60 MiB)`.
+
+### Added
+- **On-demand large-binary staging buffer** (`orch_spawn_stage`): `spawn_load_elf`
+  uses a 2 MiB static buffer for small loads, else lazily maps up to 28 MiB from
+  orch's parent vspace (only on the first >2 MiB spawn — boot footprint unaffected).
+
+### Changed
+- **`python3.12-static` (24.4 MB) + `busybox-static` (1.1 MB) migrated CPIO → binstore.**
+  `orch.elf` shrank **26.7 MB → 1.1 MB (−24.4 MiB)**, relieving root's untyped/load
+  budget. binstore now holds tcc + python + busybox (3 entries). `execve.c`
+  `resolve_path` routed binstore-first (CPIO fallback) so busybox re-exec still works.
+
+### Deferred (documented)
+- **`sotOs-sto` + `sotOs-shell` stay in the CPIO.** They spawn via `orch_spawn_native`,
+  which loads the ELF *by name* through sel4utils (it ignores ELF bytes), so they
+  can't be served from binstore without a new ELF-bytes-capable native-spawn loader.
+  Out of scope here; both are small (116 KB / 190 KB). Queued.
+
 ## [v0.33.0-tcc-emit] · 2026-05-28
 
 Second sub-project of the in-OS C dev environment initiative (after

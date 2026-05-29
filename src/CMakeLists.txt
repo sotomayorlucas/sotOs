@@ -51,7 +51,7 @@ add_custom_target(sotfs-img ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
     COMMAND truncate -s 64M "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
-    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}"
+    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}"
     BYPRODUCTS "${SOTFS_IMG_PATH}"
     COMMENT "Verifying sotfs.img · 64 MiB layout · [0..28M)=stdlib, [28M..60M)=binstore, [60M..64M)=WAL"
     VERBATIM

@@ -28,6 +28,7 @@
 #include <sel4utils/mapping.h>
 #include <vspace/vspace.h>
 #include <cpio/cpio.h>
+#include <sotfs/binstore.h>    /* SP2-migración · binstore_lookup/read for busybox re-exec */
 
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];
@@ -169,6 +170,26 @@ static const void *resolve_path(const char *path, unsigned long *out_size) {
     if (!path_is_busybox_applet(path)) {
         printf("[execve] '%s' not a known busybox applet path\n", path);
         return NULL;
+    }
+    /* SP2-migración · busybox-static.bin moved CPIO->binstore.  This execve
+     * re-exec path is a fourth CPIO-direct fetch the migration spec did not
+     * enumerate (alongside sto/SPAWN_NATIVE); route it binstore-first, then
+     * CPIO fallback, mirroring spawn_load_elf.  busybox (1.1 MB) is read into
+     * the on-demand staging region (orch_spawn_stage · reused, sequential). */
+    extern void *orch_spawn_stage(size_t bytes);
+    uint64_t bs_off = 0;
+    long bs_size = binstore_lookup("busybox-static.bin", &bs_off);
+    if (bs_size > 0) {
+        void *buf = orch_spawn_stage((size_t)bs_size);
+        if (buf) {
+            long bn = binstore_read("busybox-static.bin", buf, (size_t)bs_size);
+            if (bn == bs_size) {
+                *out_size = (unsigned long)bn;
+                printf("[spawn] load 'busybox-static.bin' · source=binstore · %ld bytes\n", bn);
+                return buf;
+            }
+            printf("[execve] busybox-static.bin · binstore short read %ld/%ld\n", bn, bs_size);
+        }
     }
     unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
     return cpio_get_file(_cpio_archive, cpio_size, "busybox-static.bin", out_size);

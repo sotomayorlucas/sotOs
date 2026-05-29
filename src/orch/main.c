@@ -138,16 +138,25 @@ extern char _cpio_archive[];
 extern char _cpio_archive_end[];
 
 #include <sotfs/binstore.h>
+#include "spawn.h"
 
 /* SP2 · unified ELF-source resolver.
  *   "/path"   → sotfs writable DPO graph (TCC-emitted ELFs)
  *   "name"    → binstore (migrated binaries) first, else CPIO fallback
  * On success returns 0, sets *out_bytes / *out_len, and *out_src (label).
- * For sotfs/binstore the bytes are read into a static transient buffer that
+ * For sotfs/binstore the bytes are read into a transient buffer that
  * persists through validate+load (orch is single-threaded · safe).  For CPIO
  * *out_bytes points into the archive (no copy). */
-#define ORCH_SPAWN_ELF_BUF_BYTES (1u * 1024u * 1024u)   /* covers tcc.bin (414 KiB) + emitted ELFs */
+#define ORCH_SPAWN_ELF_BUF_BYTES (2u * 1024u * 1024u)   /* small binaries + emitted ELFs */
 static uint8_t g_spawn_elf_buf[ORCH_SPAWN_ELF_BUF_BYTES];
+
+/* Pick a buffer that fits `need` bytes: the static 2 MiB for small loads,
+ * else the on-demand staging region (up to 28 MiB · python). */
+static void *spawn_pick_buf(size_t need)
+{
+    if (need <= sizeof(g_spawn_elf_buf)) return g_spawn_elf_buf;
+    return orch_spawn_stage(need);
+}
 
 static int spawn_load_elf(const char *name, const void **out_bytes,
                           unsigned long *out_len, const char **out_src)
@@ -155,6 +164,7 @@ static int spawn_load_elf(const char *name, const void **out_bytes,
     if (!name || !*name) return -1;
 
     if (name[0] == '/') {
+        /* sotfs writable graph · emitted ELFs are small → static buffer. */
         extern int lucas_sotfs_read_file(const char *path, void *buf, size_t max);
         int n = lucas_sotfs_read_file(name, g_spawn_elf_buf, sizeof(g_spawn_elf_buf));
         if (n > 0) {
@@ -168,13 +178,26 @@ static int spawn_load_elf(const char *name, const void **out_bytes,
         return -1;
     }
 
-    long bn = binstore_read(name, g_spawn_elf_buf, sizeof(g_spawn_elf_buf));
-    if (bn > 0) {
-        *out_bytes = g_spawn_elf_buf;
-        *out_len   = (unsigned long)bn;
-        *out_src   = "binstore";
-        printf("[spawn] load '%s' · source=binstore · %ld bytes\n", name, bn);
-        return 0;
+    /* binstore: look up the size first, then stage a buffer that fits it. */
+    extern long binstore_lookup(const char *name, uint64_t *offset_out);
+    uint64_t bs_off = 0;
+    long bs_size = binstore_lookup(name, &bs_off);
+    if (bs_size > 0) {
+        void *buf = spawn_pick_buf((size_t)bs_size);
+        if (!buf) {
+            printf("[spawn] load '%s' · no staging buffer for %ld bytes\n", name, bs_size);
+            return -1;
+        }
+        long bn = binstore_read(name, buf, (size_t)bs_size);
+        if (bn == bs_size) {
+            *out_bytes = buf;
+            *out_len   = (unsigned long)bn;
+            *out_src   = "binstore";
+            printf("[spawn] load '%s' · source=binstore · %ld bytes\n", name, bn);
+            return 0;
+        }
+        printf("[spawn] load '%s' · binstore short read %ld/%ld\n", name, bn, bs_size);
+        return -1;
     }
 
     unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);

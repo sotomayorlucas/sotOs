@@ -212,6 +212,40 @@ static void *orch_parent_new_pages(vspace_t *vs, seL4_CapRights_t rights,
     return (void *)vaddr;
 }
 
+/* SP2-migración · reusable staging region for loading LARGE binaries from
+ * binstore/sotfs.  The CPIO path is zero-copy (pointer into orch's archive),
+ * but binstore/sotfs binaries must be read into a contiguous RAM buffer for
+ * the ELF loader (elf_newFile needs random access).  python3.12-static is
+ * 24.4 MB — far past the 1 MiB static buffer.  We lazily map ORCH_STAGE_MAX
+ * bytes from orch's parent vspace ON FIRST USE (i.e. the first >2 MiB spawn,
+ * which happens post-boot), so orch's boot footprint is unaffected — the
+ * whole point of moving python out of the CPIO.  Reused across spawns
+ * (orch is single-threaded · spawns are sequential). */
+#define ORCH_STAGE_MAX_BYTES (28u * 1024u * 1024u)   /* >= python3.12-static (24.4 MB) */
+static uint8_t *g_stage_base = NULL;
+
+void *orch_spawn_stage(size_t bytes)
+{
+    if (bytes > ORCH_STAGE_MAX_BYTES) {
+        printf("[orch] stage: %zu bytes exceeds ORCH_STAGE_MAX_BYTES (%u)\n",
+               bytes, ORCH_STAGE_MAX_BYTES);
+        return NULL;
+    }
+    if (g_stage_base == NULL) {
+        size_t npages = ORCH_STAGE_MAX_BYTES / PAGE_SIZE_4K;
+        g_stage_base = (uint8_t *)orch_parent_new_pages(NULL, seL4_AllRights,
+                                                        npages, seL4_PageBits);
+        if (g_stage_base == NULL) {
+            printf("[orch] stage: failed to map %zu pages (%u MiB)\n",
+                   npages, ORCH_STAGE_MAX_BYTES / (1024 * 1024));
+            return NULL;
+        }
+        printf("[orch] stage: mapped %u MiB staging region @ %p\n",
+               ORCH_STAGE_MAX_BYTES / (1024 * 1024), (void *)g_stage_base);
+    }
+    return g_stage_base;
+}
+
 /* ---------------------------------------------------------------------------
  * orch_parent_map_pages — (B) map caller-provided caps into orch's address space.
  *
