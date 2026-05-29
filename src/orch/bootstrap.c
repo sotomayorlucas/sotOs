@@ -390,6 +390,11 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
             }
         }
     }
+    /* SP2 PR2 · binstore region self-test (binary blob region round-trip). */
+    {
+        extern void binstore_selftest(void);
+        binstore_selftest();
+    }
     {
         /* sotNet-β-1: discover virtio-net on PCI bus 0.
          * sotNet-β-2: init virtqueues (RX + TX) when device is present.

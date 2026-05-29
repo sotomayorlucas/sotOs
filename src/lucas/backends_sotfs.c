@@ -147,6 +147,10 @@ static void lazy_init(void)
     sotfs_graph_init(&g_sotfs);
     g_initialised = true;
 
+    printf("[sotfs] graph capacity · inodes=%d edges=%d blocks=%d (%d KiB writable)\n",
+           SOTFS_MAX_INODES, SOTFS_MAX_EDGES, SOTFS_MAX_BLOCKS,
+           (SOTFS_MAX_BLOCKS * SOTFS_BLOCK_SIZE) / 1024);
+
     /* sotFS-γ Phase 2d · prefer virtio-blk if the device is ready;
      * fall back to RAM if virtio-blk failed init (keeps boot safe). */
     sotfs_storage_t storage;
@@ -213,6 +217,21 @@ static void lazy_init(void)
         "  sc3(60,0,0,0);                  /* exit(0) */\n"
         "  return 0;}\n";
     lucas_sotfs_plant("/st-hello.c", st_hello_c, sizeof(st_hello_c) - 1);
+
+    /* SP2 · freestanding source that DEFINES _start (no crt0) so `tcc -o`
+     * emits a valid static EXEC with e_entry=_start (no runmain.o needed,
+     * that is a `-run`-only stub).  Planted at sotfs /st-hello-emit.c · the
+     * sotbox sees it as /tmp/st-hello-emit.c (sotfs mounts at /tmp). */
+    static const char st_hello_emit_c[] =
+        "/* st-hello-emit.c · freestanding · defines _start · no libc/crt0. */\n"
+        "static long sc3(long n,long a,long b,long c){long r;\n"
+        "  __asm__ volatile(\"syscall\":\"=a\"(r):\"a\"(n),\"D\"(a),\"S\"(b),\"d\"(c):\"rcx\",\"r11\",\"memory\");\n"
+        "  return r;}\n"
+        "void _start(void){ const char m[]=\"[sp2-hello] elf-run OK\\n\";\n"
+        "  sc3(1,1,(long)m,sizeof(m)-1);   /* write(1,m,len) */\n"
+        "  sc3(60,0,0,0);                  /* exit(0) */\n"
+        "}\n";
+    lucas_sotfs_plant("/st-hello-emit.c", st_hello_emit_c, sizeof(st_hello_emit_c) - 1);
 
     /* STAR demo · plant the agent_deception.py script (5-stage Python agent
      * that exercises all 7 STAR triggers).  Operator runs it via:

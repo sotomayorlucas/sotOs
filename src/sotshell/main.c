@@ -151,6 +151,7 @@ static int cmd_phantom_queue(seL4_CPtr orch_ep);
 static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask);
 static int cmd_inject_script(seL4_CPtr orch_ep, const char *path);
 static int cmd_tcc(seL4_CPtr orch_ep, const char *path);
+static int cmd_run(seL4_CPtr orch_ep, const char *path);
 static int cmd_sentinel_log(seL4_CPtr orch_ep);
 static int cmd_tpm_pcrs(seL4_CPtr orch_ep);
 static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
@@ -1864,37 +1865,45 @@ static int cmd_tcc(seL4_CPtr orch_ep, const char *path)
     static orch_spawn_msg_t tcc_msg;
     memset(&tcc_msg, 0, sizeof(tcc_msg));
     strlcpy(tcc_msg.binname, "tcc.bin", ORCH_SPAWN_BINNAME_BYTES);
-    tcc_msg.argc         = 5;
     tcc_msg.profile      = 0;
-    tcc_msg.initial_tier = 0;       /* SP1 · trusted pins the tier; start at 0 */
-    tcc_msg.trusted      = 1;       /* SP1 · tier-pinned · monitor never promotes */
+    tcc_msg.initial_tier = 0;
+    tcc_msg.trusted      = 1;             /* the compiler runs trusted (SP1) */
     tcc_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
 
-    /* Pack argv = {"tcc","-B/tmp","-nostdlib","-run",<path>} sequentially
-     * into argv_pool, each NUL-terminated · exactly the convention
-     * cmd_inject_script uses (which orch unpacks generically into the
-     * spawned argv).
-     *
-     * SP1 PR 5 · the two extra flags make `tcc -run` work for a
-     * freestanding source in sotOs:
-     *   -B/tmp     · TCC's runtime/tccdir prefix.  `tcc -run` always links
-     *                its _runmain entry stub from <prefix>/runmain.o; we
-     *                plant that object at sotfs /runmain.o (seen by the
-     *                sotbox VFS as /tmp/runmain.o, sotfs mounts at /tmp),
-     *                so -B/tmp resolves <prefix>/runmain.o.
-     *   -nostdlib  · don't link the standard crt/libc (we have neither and
-     *                a freestanding raw-syscall source needs neither); this
-     *                also stops TCC from auto-adding libtcc1.a, which a
-     *                freestanding program never references. */
-    const char *tcc_argv[5] = { "tcc", "-B/tmp", "-nostdlib", "-run", path };
+    /* SP2 · emit mode:  tcc -o <out> <src>  →  argv=[tcc,-nostdlib,-static,-o,<out>,<src>]
+     *   -static forces a non-PIE static EXEC (no PT_INTERP) · the L1 ELF loader
+     *   rejects dynamic ELFs, and TCC defaults to a dynamic exe otherwise.
+     * legacy -run mode:  tcc <src>          →  argv=[tcc,-B/tmp,-nostdlib,-run,<src>] */
+    const char *tcc_argv[6];
+    int tcc_argc;
+    char out_buf[64];
+    if (strncmp(path, "-o ", 3) == 0) {
+        const char *p = path + 3;
+        while (*p == ' ') ++p;
+        /* out token */
+        int oi = 0;
+        while (*p && *p != ' ' && oi < (int)sizeof(out_buf) - 1) out_buf[oi++] = *p++;
+        out_buf[oi] = '\0';
+        while (*p == ' ') ++p;             /* p now at <src> */
+        if (!*out_buf || !*p) {
+            printf("usage: tcc -o <out.elf> <src.c>\n");
+            return -1;
+        }
+        tcc_argv[0] = "tcc"; tcc_argv[1] = "-nostdlib"; tcc_argv[2] = "-static";
+        tcc_argv[3] = "-o"; tcc_argv[4] = out_buf; tcc_argv[5] = p;
+        tcc_argc = 6;
+    } else {
+        tcc_argv[0] = "tcc"; tcc_argv[1] = "-B/tmp"; tcc_argv[2] = "-nostdlib";
+        tcc_argv[3] = "-run"; tcc_argv[4] = path;
+        tcc_argc = 5;
+    }
+    tcc_msg.argc = tcc_argc;
+
     size_t off = 0;
     int truncated = 0;
-    for (int ai = 0; ai < 5; ++ai) {
+    for (int ai = 0; ai < tcc_argc; ++ai) {
         size_t l = strlen(tcc_argv[ai]) + 1;
-        if (off + l > ORCH_SPAWN_ARGV_BYTES) {
-            truncated = 1;
-            break;
-        }
+        if (off + l > ORCH_SPAWN_ARGV_BYTES) { truncated = 1; break; }
         memcpy(tcc_msg.argv_pool + off, tcc_argv[ai], l);
         off += l;
     }
@@ -1914,7 +1923,62 @@ static int cmd_tcc(seL4_CPtr orch_ep, const char *path)
         printf("[tcc] spawn failed · rc=%lu\n", (unsigned long)rc);
         return 1;
     }
-    printf("[tcc] spawn OK · trusted tier-0 · argv=[tcc,-B/tmp,-nostdlib,-run,%s]\n", path);
+    printf("[tcc] spawn OK · trusted tier-0 · argv=[");
+    for (int ai = 0; ai < tcc_argc; ++ai)
+        printf("%s%s", tcc_argv[ai], ai + 1 < tcc_argc ? "," : "");
+    printf("]\n");
+    return 0;
+}
+
+/* SP2 · run a standalone ELF from sotfs (writable graph) as a NEW UNTRUSTED
+ * sotbox.  Emitted ELFs run from their own .text, so their syscalls have RIP
+ * inside .text → MSYSCALL does not fire and the sentinel observes them as an
+ * ordinary subject (may score + promote).  trusted is reserved for tcc -run. */
+static int cmd_run(seL4_CPtr orch_ep, const char *path)
+{
+    while (*path == ' ') ++path;
+    if (!*path || path[0] != '/') {
+        printf("usage: run /tmp/<elf> [args...]\n");
+        return -1;
+    }
+    /* Split <path> from any trailing args (args ignored for SP2's argv[0]-only
+     * milestone; extra tokens are still packed so future programs see them). */
+    char pbuf[64];
+    int pi = 0;
+    while (path[pi] && path[pi] != ' ' && pi < (int)sizeof(pbuf) - 1) {
+        pbuf[pi] = path[pi]; ++pi;
+    }
+    pbuf[pi] = '\0';
+
+    /* basename for argv[0]. */
+    const char *base = pbuf;
+    for (const char *q = pbuf; *q; ++q) if (*q == '/') base = q + 1;
+
+    static orch_spawn_msg_t run_msg;
+    memset(&run_msg, 0, sizeof(run_msg));
+    strlcpy(run_msg.binname, pbuf, ORCH_SPAWN_BINNAME_BYTES);
+    run_msg.argc         = 1;
+    run_msg.profile      = 0;
+    run_msg.initial_tier = 0;
+    run_msg.trusted      = 0;             /* observed · NOT pinned */
+    run_msg.pledge       = (uint64_t)-1; /* PLEDGE_ALL */
+
+    size_t off = 0;
+    size_t l = strlen(base) + 1;
+    if (l > ORCH_SPAWN_ARGV_BYTES) { printf("[run] argv too long\n"); return -1; }
+    memcpy(run_msg.argv_pool + off, base, l);
+
+    size_t nw = sizeof(run_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&run_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[run] spawn '%s' failed · rc=%lu\n", pbuf, (unsigned long)rc);
+        return 1;
+    }
+    printf("[run] spawn OK · untrusted · %s\n", pbuf);
     return 0;
 }
 
@@ -2694,6 +2758,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
         return cmd_tcc(orch_ep, rest);
     }
+    /* SP2 PR 7 · load+execute a standalone ELF from sotfs (untrusted). */
+    if (strcmp(cmd, "run") == 0) {
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        return cmd_run(orch_ep, rest);
+    }
     /* PR 6 · spawn the procd fork/exit/wait4 smoke fixture. */
     if (strcmp(cmd, "procd-fork-test") == 0) {
         return cmd_procd_fork_test(orch_ep);
@@ -2922,6 +2991,10 @@ int main(int argc, char *argv[]) {
          * gates TCC·run-output + TCC·trusted-msyscall fire unattended.
          * Runs AFTER execmap-test (sequential-spawn). */
         "tcc /tmp/st-hello.c",
+        /* SP2 · emit a standalone ELF from the freestanding _start source. */
+        "tcc -o /tmp/sp2-hello.elf /tmp/st-hello-emit.c",
+        /* SP2 · run the just-emitted standalone ELF from sotfs (untrusted). */
+        "run /tmp/sp2-hello.elf",
         /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
          * the 5-phase teardown + respawn + replay-apply in orch's vspace.
          * Placed AFTER mkdir + sentinel-log so the WAL has real records

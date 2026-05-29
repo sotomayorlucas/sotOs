@@ -30,6 +30,7 @@
 | LUCAS POSIX surface (Spec A) | Done · v0.30.0-posix-surface |
 | Sentinel heuristic (Spec B) | Done · v0.31.0-sentinel-heuristic |
 | TCC -run in-sotOs (SP1) | Done · v0.32.0-tcc-run |
+| TCC emit + sotfs load/run (SP2) | Done · v0.33.0-tcc-emit |
 | procd reaper (Spec C) | ~3 | 1 | Core |
 | Performance benchmarks | ~3 | 1 | Validation |
 
@@ -685,16 +686,82 @@ command trusted-spawns it to **compile and execute a C source in memory**
   48→64) to fit the new planted files alongside the demo + WAL-replay churn.
 
 **Slipped from SP1**: the **musl-linked stretch** (a `printf`/libc program
-via `tcc -run`) is deferred to a follow-up arc **`v0.33.0-tcc-libc`** — it
+via `tcc -run`) is deferred to a follow-up arc — it
 needs musl headers + `libc.a` + crt reachable by TCC and a non-`-nostdlib`
 invocation, which is significant new plumbing beyond the freestanding
-milestone.
+milestone.  (This was originally reserved as `v0.33.0-tcc-libc`; that
+version is now taken by the emit arc, so the musl stretch renumbers to
+`v0.34.0-tcc-libc` — see the footer.)
 
 **Queued siblings** (the rest of the in-OS dev environment):
 
 - **SP2** — emit a standalone ELF to sotfs + a generalized "load + run an
   arbitrary ELF from sotfs" path (at which point TinyCC migrates from the
   CPIO into sotfs and becomes a regular, updatable binary).
+- **SP3** — the integrated dev loop (sotnano edit ↔ tcc ↔ run) + source/
+  binary persistence and ergonomics.
+
+### TCC emit + sotfs load/run (SP2) · Done · v0.33.0-tcc-emit
+
+Second sub-project of the **in-OS C dev environment** initiative.  SP1 ran
+the compiler in-memory (`tcc -run`); SP2 makes a compiled binary a
+first-class, persistable sotfs artifact and turns TinyCC itself into a
+regular updatable sotfs binary rather than a CPIO-embedded fixture.  Landed
+across 7 feature PRs:
+
+- **Image grown 32 → 64 MiB + repartitioned** — `include/sotfs/layout.h`
+  now describes a four-region image: `[0..4 KiB)` stdlib header,
+  `[4 KiB..28 MiB)` python312.zip + free space, `[28 MiB..60 MiB)` the new
+  read-only **binary blob region (binstore)**, and `[60 MiB..64 MiB)` the
+  sotFS WAL (moved 28 → 60 MiB).  The CMake `sotfs-img` target `truncate`s
+  to 64M (zero-extending an existing 32 MiB image · `[0..32 MiB)`
+  preserved).  Gate `SP2·wal-offset` asserts the WAL re-inits at the
+  62914560-byte offset.
+- **binstore region + backend + packer** — `src/lucas/backends_binstore.c`
+  reads the region via `virtio_blk_read_sector`, mirroring the
+  python-stdlib backend (ADR-010): a `struct sotfs_binstore_header`
+  (magic/version/count + up to 16 name/offset/size entries) at the region
+  base, binaries laid out 4 KiB-aligned after it.  Large binaries never
+  enter the in-RAM deception graph.  `scripts/build-binstore.sh` bakes
+  `tcc.bin` at build time; `binstore_selftest()` round-trips it at boot
+  (gate `SP2·binstore-selftest` · `elf-magic OK · size=423896`).
+- **Unified `spawn_load_elf` resolver** — orch's `ORCH_OP_SPAWN` handler
+  now routes through one resolver: `"/path"` → sotfs writable DPO graph
+  (TCC-emitted ELFs), bare `"name"` → binstore first, else CPIO fallback.
+  Each resolution logs `[spawn] load '<name>' · source=<binstore|sotfs-graph|cpio>`
+  (gate `SP2·resolve-cpio` proves the CPIO fallback still fires for the
+  in-CPIO boot fixtures).
+- **TCC migrated out of the CPIO into binstore** — `${TCC_BIN}` removed
+  from `ORCH_CHILD_BINS` / the orch CPIO; TinyCC is now sourced
+  exclusively from the binstore region (gate `TCC·from-binstore` ·
+  `[spawn] load 'tcc.bin' · source=binstore`).  The SP1 TCC gates
+  (`TCC·run-output`, `TCC·trusted-msyscall`) stay green, proving the
+  binstore-loaded compiler behaves identically to the CPIO copy.
+- **Writable graph 64 → 256 blocks** — `include/sotfs/graph.h` bumped
+  (inodes 40→48, edges 64→96, blocks 64→256 · 128 KiB writable) for the
+  emit-source + emitted ELFs alongside the boot-plant + WAL-replay churn
+  (gate `SP2·graph-cap` · `inodes=48 edges=96 blocks=256`).
+- **`tcc -o` emit mode** — `cmd_tcc` parses `tcc -o <out> <src>` →
+  `argv=[tcc,-nostdlib,-static,-o,<out>,<src>]` (legacy `-run` path
+  unchanged).  `-static` forces a non-PIE static EXEC (no `PT_INTERP`) the L1
+  ELF loader accepts — TCC otherwise defaults to a dynamic exe the loader
+  rejects.  A
+  freestanding `_start` source (no crt0/libc) is planted at
+  `/st-hello-emit.c`; the boot demo emits it to `/tmp/sp2-hello.elf` in the
+  writable graph (gate `TCC·emit-elf`).
+- **`run` command (untrusted)** — `cmd_run /tmp/<elf>` load+executes a
+  standalone ELF from the sotfs graph as a **new untrusted** sotbox
+  (`run_msg.trusted = 0` · NOT pinned · the sentinel observes it as an
+  ordinary subject; `trusted` is reserved for the `tcc -run` JIT path).
+  The boot demo `run /tmp/sp2-hello.elf` closes the emit→run loop, printing
+  `[sp2-hello] elf-run OK` (gate `RUN·sotfs-elf-output`).
+
+**Queued siblings**:
+
+- **SP2-migración** — migrate the remaining CPIO binaries (busybox /
+  CPython / shell / sto) into binstore and shrink the CPIO accordingly.
+  The 32 MiB binstore region is deliberately pre-provisioned with headroom
+  for CPython.
 - **SP3** — the integrated dev loop (sotnano edit ↔ tcc ↔ run) + source/
   binary persistence and ergonomics.
 
@@ -875,4 +942,4 @@ For reference when scoping syscall stub work.
 
 ---
 
-*End of HORIZON.md — updated 2026-05-28 at session close after the TCC -run in-sotOs arc (SP1 · v0.32.0-tcc-run).  Queued: SP2 (ELF emit + sotfs load), SP3 (dev-loop UX), the slipped musl stretch (v0.33.0-tcc-libc), and Spec C (procd reaper).*
+*End of HORIZON.md — updated 2026-05-28 at session close after the TCC emit + sotfs load/run arc (SP2 · v0.33.0-tcc-emit · image grown to 64 MiB, binstore region + backend, unified spawn_load_elf resolver, TCC migrated CPIO→binstore, writable graph 64→256 blocks, `tcc -o` emit + untrusted `run`).  Queued: SP2-migración (busybox/CPython/shell/sto → binstore + CPIO shrink), SP3 (dev-loop UX), the slipped musl stretch (renumbers to v0.34.0-tcc-libc, since v0.33.0 is now taken by this emit arc), and Spec C (procd reaper).*

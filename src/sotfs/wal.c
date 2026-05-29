@@ -95,7 +95,7 @@ static uint64_t rdtsc_now(void) {
 
 void sotfs_wal_init(sotfs_storage_t *storage) {
     g_storage    = *storage;
-    g_wal_cursor = SOTFS_WAL_OFFSET;   /* L11-γ · WAL lives in [28M..32M); [0..28M) is stdlib */
+    g_wal_cursor = SOTFS_WAL_OFFSET;   /* L11-γ · WAL lives at [SOTFS_WAL_OFFSET, +SOTFS_WAL_REGION_BYTES); see include/sotfs/layout.h */
     g_wal_seq    = 1;
     g_initialised = 1;
     printf("[wal] init · backend capacity=%lu bytes · WAL offset=%u (stdlib region in [0..%u))\n",
@@ -192,7 +192,7 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
  * records, advance g_wal_cursor + g_wal_seq past the last good slot. */
 int sotfs_wal_replay_files(sotfs_graph_t *g) {
     if (!g_initialised) return -22;
-    uint64_t off = SOTFS_WAL_OFFSET;   /* L11-γ · WAL region starts at 28 MiB */
+    uint64_t off = SOTFS_WAL_OFFSET;   /* L11-γ · WAL region starts at SOTFS_WAL_OFFSET (see include/sotfs/layout.h) */
     const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
     uint32_t applied = 0;
     uint32_t torn = 0;

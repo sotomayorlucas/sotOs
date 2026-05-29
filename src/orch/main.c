@@ -137,6 +137,59 @@ __attribute__((weak)) int tpm_quote(const uint8_t *nonce, size_t nonce_len,
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];
 
+#include <sotfs/binstore.h>
+
+/* SP2 · unified ELF-source resolver.
+ *   "/path"   → sotfs writable DPO graph (TCC-emitted ELFs)
+ *   "name"    → binstore (migrated binaries) first, else CPIO fallback
+ * On success returns 0, sets *out_bytes / *out_len, and *out_src (label).
+ * For sotfs/binstore the bytes are read into a static transient buffer that
+ * persists through validate+load (orch is single-threaded · safe).  For CPIO
+ * *out_bytes points into the archive (no copy). */
+#define ORCH_SPAWN_ELF_BUF_BYTES (1u * 1024u * 1024u)   /* covers tcc.bin (414 KiB) + emitted ELFs */
+static uint8_t g_spawn_elf_buf[ORCH_SPAWN_ELF_BUF_BYTES];
+
+static int spawn_load_elf(const char *name, const void **out_bytes,
+                          unsigned long *out_len, const char **out_src)
+{
+    if (!name || !*name) return -1;
+
+    if (name[0] == '/') {
+        extern int lucas_sotfs_read_file(const char *path, void *buf, size_t max);
+        int n = lucas_sotfs_read_file(name, g_spawn_elf_buf, sizeof(g_spawn_elf_buf));
+        if (n > 0) {
+            *out_bytes = g_spawn_elf_buf;
+            *out_len   = (unsigned long)n;
+            *out_src   = "sotfs-graph";
+            printf("[spawn] load '%s' · source=sotfs-graph · %d bytes\n", name, n);
+            return 0;
+        }
+        printf("[spawn] load '%s' · sotfs-graph miss (rc=%d)\n", name, n);
+        return -1;
+    }
+
+    long bn = binstore_read(name, g_spawn_elf_buf, sizeof(g_spawn_elf_buf));
+    if (bn > 0) {
+        *out_bytes = g_spawn_elf_buf;
+        *out_len   = (unsigned long)bn;
+        *out_src   = "binstore";
+        printf("[spawn] load '%s' · source=binstore · %ld bytes\n", name, bn);
+        return 0;
+    }
+
+    unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
+    unsigned long elf_size  = 0;
+    const void *eb = cpio_get_file(_cpio_archive, cpio_size, name, &elf_size);
+    if (eb) {
+        *out_bytes = eb;
+        *out_len   = elf_size;
+        *out_src   = "cpio";
+        printf("[spawn] load '%s' · source=cpio · %lu bytes\n", name, elf_size);
+        return 0;
+    }
+    return -1;
+}
+
 /* SENTINEL-DASHBOARD · in-orch ring buffer of recent sentinel events.
  * Populated alongside every ORCH_OP_SENTINEL_EVENT IPC orch fires (today:
  * sotShell-driven PROMOTE_TIER · future producer sites should call
@@ -567,13 +620,11 @@ int main(int argc, char *argv[]) {
                     }
                 }
 
-                unsigned long cpio_size =
-                    (unsigned long)(_cpio_archive_end - _cpio_archive);
+                const void *elf_bytes = NULL;
                 unsigned long elf_size = 0;
-                const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
-                                                       msg.binname, &elf_size);
-                if (!elf_bytes) {
-                    printf("[orch] SPAWN '%s' not found in CPIO\n", msg.binname);
+                const char  *elf_src  = "?";
+                if (spawn_load_elf(msg.binname, &elf_bytes, &elf_size, &elf_src) != 0) {
+                    printf("[orch] SPAWN '%s' not found (binstore/sotfs/CPIO)\n", msg.binname);
                     seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
                     break;
                 }
@@ -1343,15 +1394,12 @@ int main(int argc, char *argv[]) {
                                 }
                             }
 
-                            unsigned long s_cpio_size =
-                                (unsigned long)(_cpio_archive_end - _cpio_archive);
+                            const void *s_elf = NULL;
                             unsigned long s_elf_size = 0;
-                            const void *s_elf = cpio_get_file(_cpio_archive,
-                                                              s_cpio_size,
-                                                              s_msg.binname,
-                                                              &s_elf_size);
-                            if (!s_elf) {
-                                printf("[orch] sotShell SPAWN '%s' not found in CPIO\n",
+                            const char  *s_elf_src  = "?";
+                            if (spawn_load_elf(s_msg.binname, &s_elf,
+                                               &s_elf_size, &s_elf_src) != 0) {
+                                printf("[orch] sotShell SPAWN '%s' not found (binstore/sotfs/CPIO)\n",
                                        s_msg.binname);
                                 seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
                             } else {

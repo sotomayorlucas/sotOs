@@ -124,6 +124,12 @@ declare -a CHECKS=(
   "γ-Phase-3-D-2·queue:\\[sotnet-γ\\] queued recv · pid="
   # PR1: procd Path D scaffold · banner-and-sleep ELF spawned by root
   "PROCD·alive:\\[procd\\] alive · ep="
+  # SP2 PR1 · WAL relocated to 60 MiB after image grew to 64 MiB
+  "SP2·wal-offset:\\[wal\\] init · backend capacity=[0-9]+ bytes · WAL offset=62914560"
+  # SP2 PR2 · binstore region populated + round-trip read of tcc.bin
+  "SP2·binstore-selftest:\\[binstore\\] selftest tcc.bin · elf-magic OK · size=423896"
+  # SP2 PR5 · writable graph bumped to 256 blocks
+  "SP2·graph-cap:\\[sotfs\\] graph capacity · inodes=48 edges=96 blocks=256"
 )
 
 pass=0

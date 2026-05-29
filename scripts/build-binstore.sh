@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# sotOs · bake binaries into the sotfs.img binstore region [28 MiB, 60 MiB).
+# Mirror of include/sotfs/layout.h + include/sotfs/binstore.h · keep in sync.
+#
+# USAGE: bash scripts/build-binstore.sh <sotfs.img> <bin-path> [<bin-path>...]
+# Entry name = basename of each <bin-path>.
+set -euo pipefail
+
+if [ "$#" -lt 2 ]; then
+    echo "usage: $0 <sotfs.img> <bin>..." >&2
+    exit 2
+fi
+
+IMG="$1"; shift
+
+BIN_OFFSET=$((28 * 1024 * 1024))      # SOTFS_BINSTORE_HEADER_OFFSET
+DATA_OFFSET=$((BIN_OFFSET + 4096))    # SOTFS_BINSTORE_DATA_OFFSET (4 KiB-aligned)
+
+names=(); offs=(); sizes=()
+cur=$DATA_OFFSET
+for bin in "$@"; do
+    [ -f "$bin" ] || { echo "[binstore-pack] missing $bin" >&2; exit 1; }
+    name="$(basename "$bin")"
+    size="$(stat -c %s "$bin")"
+    # cur is 4 KiB-aligned · write in 4 KiB blocks (fast; dd handles a short tail).
+    dd if="$bin" of="$IMG" bs=4096 seek=$((cur / 4096)) conv=notrunc status=none
+    names+=("$name"); offs+=("$cur"); sizes+=("$size")
+    cur=$(( (cur + size + 4095) / 4096 * 4096 ))   # advance, 4 KiB-aligned
+    echo "[binstore-pack] $name · off=$((offs[-1])) size=$size"
+done
+
+python3 - "$IMG" "$BIN_OFFSET" "${#names[@]}" "${names[@]}" "${offs[@]}" "${sizes[@]}" <<'PY'
+import struct, sys
+img = sys.argv[1]
+hdr_off = int(sys.argv[2])
+count = int(sys.argv[3])
+rest = sys.argv[4:]
+names = rest[0:count]
+offs  = rest[count:2*count]
+sizes = rest[2*count:3*count]
+
+MAGIC = 0x4e494253; VERSION = 1; MAX_ENTRIES = 16; NAME = 64
+buf = struct.pack('<IIII', MAGIC, VERSION, count, 0)
+for i in range(MAX_ENTRIES):
+    if i < count:
+        nm = names[i].encode()[:NAME].ljust(NAME, b'\x00')
+        buf += nm + struct.pack('<QQ', int(offs[i]), int(sizes[i]))
+    else:
+        buf += b'\x00' * (NAME + 16)
+
+with open(img, 'r+b') as f:
+    f.seek(hdr_off)
+    f.write(buf)
+print(f"[binstore-pack] wrote header @ {hdr_off} · {count} entr" + ("y" if count == 1 else "ies"))
+PY

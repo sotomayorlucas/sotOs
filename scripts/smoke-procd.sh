@@ -395,6 +395,14 @@ declare -a CHECKS=(
   # gated on !st->trusted).
   "TCC·run-output:\\[st-hello\\] tcc-run OK"
   "TCC·trusted-msyscall:\\[msyscall\\] trusted pid=[0-9]+ .* audit-only · not promoted"
+  # SP2 PR4 · TCC migrated out of CPIO · loaded from binstore
+  "TCC·from-binstore:\\[spawn\\] load 'tcc.bin' · source=binstore"
+  # SP2 PR3 · unified resolver · existing CPIO spawns still resolve
+  "SP2·resolve-cpio:\\[spawn\\] load '[^']+' · source=cpio"
+  # SP2 PR6 · TCC emits a standalone ELF into the writable graph
+  "TCC·emit-elf:\\[spawn\\] load '/tmp/sp2-hello.elf' · source=sotfs-graph · [0-9]+ bytes"
+  # SP2 PR7 · emitted ELF loads from sotfs graph and executes (untrusted)
+  "RUN·sotfs-elf-output:\\[sp2-hello\\] elf-run OK"
   # γ · PR 11 · F_persistence functor + Stage 7 demo gates.  Six
   # operator-driven gates with the same documented FAIL pattern as the
   # PROCD·phantom·* group above · they only fire when the operator runs

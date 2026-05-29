@@ -58,6 +58,7 @@ add_library(sotOs-lucas STATIC
     backends_static.c
     backends_proc.c
     backends_python_stdlib.c
+    backends_binstore.c
     backends_sotfs.c
     backends_pty.c
     backends_shm.c

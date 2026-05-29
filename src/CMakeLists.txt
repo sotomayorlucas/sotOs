@@ -38,6 +38,7 @@ add_subdirectory(root)
 # Phase 2d swaps the WAL RAM backend to virtio-blk so the log persists.
 set(SOTFS_IMG_PATH "${CMAKE_BINARY_DIR}/images/sotfs.img")
 set(SOTFS_PACKER "${CMAKE_SOURCE_DIR}/scripts/build-python-stdlib-zip.sh")
+set(SOTFS_BINSTORE_PACKER "${CMAKE_SOURCE_DIR}/scripts/build-binstore.sh")
 # ENCODINGS-3: always run the packer.  An OUTPUT-driven custom_command only
 # fires when the output is missing or DEPENDS are newer · it cannot detect
 # when sotfs.img exists but is corrupt (e.g. zeroed first 32 bytes, which
@@ -48,9 +49,10 @@ set(SOTFS_PACKER "${CMAKE_SOURCE_DIR}/scripts/build-python-stdlib-zip.sh")
 # breaking Python at runtime.
 add_custom_target(sotfs-img ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
-    COMMAND test -f "${SOTFS_IMG_PATH}" || truncate -s 32M "${SOTFS_IMG_PATH}"
+    COMMAND truncate -s 64M "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
+    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}"
     BYPRODUCTS "${SOTFS_IMG_PATH}"
-    COMMENT "Verifying sotfs.img · 32 MiB layout · [0..28M)=stdlib, [28M..32M)=WAL"
+    COMMENT "Verifying sotfs.img · 64 MiB layout · [0..28M)=stdlib, [28M..60M)=binstore, [60M..64M)=WAL"
     VERBATIM
 )

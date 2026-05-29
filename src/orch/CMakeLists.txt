@@ -39,10 +39,10 @@ set(ORCH_CHILD_BINS "${LUCAS_BUSYBOX_BIN}" "${LUCAS_FORK_TEST_BIN}"
     # sotbox can execute memory it mapped RWX (the gating capability for the
     # in-OS C compiler's code generation).  Always-on regression proof of the
     # W^X relaxation for st->trusted.
-    "${EXECMAP_TEST_BIN}"
-    # SP1 PR 1 · prebuilt static TinyCC binary (CPIO entry "tcc.bin") ·
-    # embedded only · no runtime use yet (tcc command lands in PR 3-4).
-    "${TCC_BIN}")
+    "${EXECMAP_TEST_BIN}")
+    # SP2 PR4 · TCC migrated out of orch's CPIO into the sotfs binstore region.
+    # tcc.bin is now resolved at runtime via spawn_load_elf (binstore-first), so
+    # the CPIO copy is removed to drop ~414 KiB from orch.elf.
 # L11-β-2 · CPython 3.12 static (24 MiB) embedded · pair this with the
 # ALLOCATOR_STATIC_POOL_SIZE bump in src/root/bootstrap.c to handle the
 # 26 MiB orch.elf at root load time.
@@ -61,8 +61,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${STAGE7_DEMO_BIN}"
             "${SYSCALL_TEST_BIN}"
             "${SENTINEL_TEST_BIN}"
-            "${EXECMAP_TEST_BIN}"
-            "${TCC_BIN}")
+            "${EXECMAP_TEST_BIN}")
 
 add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c

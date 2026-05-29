@@ -1,11 +1,12 @@
 /*
  * sotOs · sotfs.img on-disk layout constants (L11-γ).
  *
- * The single 32 MiB sotfs.img backing store is partitioned into:
+ * The single 64 MiB sotfs.img backing store is partitioned into:
  *
  *   [0..4 KiB)        · stdlib header (struct sotfs_stdlib_header)
- *   [4 KiB..28 MiB)   · python312.zip + free space (28 MiB - 4 KiB usable)
- *   [28 MiB..32 MiB)  · sotFS WAL region (sotfs_wal_append cursor lives here)
+ *   [4 KiB..28 MiB)   · python312.zip + free space
+ *   [28 MiB..60 MiB)  · binary blob region (binstore · SP2)
+ *   [60 MiB..64 MiB)  · sotFS WAL region
  *
  * The packer (scripts/build-python-stdlib-zip.sh) writes the header + zip at
  * build time.  The VFS backend (src/lucas/backends_python_stdlib.c) reads
@@ -18,12 +19,17 @@
 
 #include <stdint.h>
 
-#define SOTFS_IMG_TOTAL_BYTES        (32u * 1024u * 1024u)
+#define SOTFS_IMG_TOTAL_BYTES        (64u * 1024u * 1024u)   /* SP2 · grown 32 -> 64 MiB */
 #define SOTFS_STDLIB_HEADER_OFFSET   0u
 #define SOTFS_STDLIB_ZIP_OFFSET      4096u
 #define SOTFS_STDLIB_REGION_BYTES    (28u * 1024u * 1024u)
 #define SOTFS_STDLIB_MAX_BYTES       (SOTFS_STDLIB_REGION_BYTES - SOTFS_STDLIB_ZIP_OFFSET)
-#define SOTFS_WAL_OFFSET             (28u * 1024u * 1024u)
+/* SP2 · read-only binary blob region (binstore) · [28 MiB, 60 MiB). */
+#define SOTFS_BINARIES_OFFSET        (28u * 1024u * 1024u)
+#define SOTFS_BINARIES_REGION_BYTES  (32u * 1024u * 1024u)
+#define SOTFS_BINSTORE_HEADER_OFFSET SOTFS_BINARIES_OFFSET
+#define SOTFS_BINSTORE_DATA_OFFSET   (SOTFS_BINARIES_OFFSET + 4096u)
+#define SOTFS_WAL_OFFSET             (60u * 1024u * 1024u)   /* SP2 · moved 28 -> 60 MiB */
 #define SOTFS_WAL_REGION_BYTES       (4u * 1024u * 1024u)
 #define SOTFS_STDLIB_MAGIC           0x53544c42u   /* 'STLB' */
 #define SOTFS_STDLIB_VERSION         1u

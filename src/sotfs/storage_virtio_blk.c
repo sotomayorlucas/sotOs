@@ -591,10 +591,14 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
  * head/tail of a transfer, and full-sector pass-through for aligned
  * middle ranges.
  * =========================================================================*/
-#include <sotfs/wal.h>   /* sotfs_storage_t, sotfs_storage_ops_t */
+#include <sotfs/wal.h>      /* sotfs_storage_t, sotfs_storage_ops_t */
+#include <sotfs/layout.h>   /* SOTFS_IMG_TOTAL_BYTES · single source of truth */
 
 #define VBLK_SECTOR_SIZE 512u
-#define VBLK_CAPACITY    (32u * 1024u * 1024u)  /* L11-γ · 32 MiB image (stdlib + WAL) */
+/* SP2 · capacity tracks the image size (layout.h) so the relocated WAL at
+ * 60 MiB is addressable.  Was hardcoded 32 MiB (stdlib + WAL); now 64 MiB
+ * (stdlib + binstore + WAL). */
+#define VBLK_CAPACITY    (SOTFS_IMG_TOTAL_BYTES)
 
 static uint8_t g_sector_buf[VBLK_SECTOR_SIZE];   /* scratch for RMW */
 

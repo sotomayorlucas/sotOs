@@ -38,6 +38,68 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.33.0-tcc-emit] · 2026-05-28
+
+Second sub-project of the in-OS C dev environment initiative (after
+`v0.32.0-tcc-run`).  A compiled binary becomes a first-class, persistable
+sotfs artifact; TinyCC itself migrates out of the boot CPIO into a new
+read-only binary blob region (`binstore`) and becomes a regular updatable
+sotfs binary.  Seven feature PRs on `tcc-emit/sp2`.
+
+### Added — image layout + binstore region
+
+- **sotfs.img grown 32 → 64 MiB · repartitioned** into four regions:
+  `[0..4 KiB)` stdlib header, `[4 KiB..28 MiB)` python312.zip + free space,
+  `[28 MiB..60 MiB)` binary blob region (binstore), `[60 MiB..64 MiB)` WAL
+  (moved 28 → 60 MiB).  `include/sotfs/layout.h` drives the offsets; the
+  CMake `sotfs-img` target `truncate`s to 64M (zero-extends an existing
+  32 MiB image, preserving `[0..32 MiB)`).  Gate `SP2·wal-offset`.
+- **binstore region · backend + packer + bake** · `include/sotfs/binstore.h`
+  (header magic/version/count + ≤16 name/offset/size entries),
+  `src/lucas/backends_binstore.c` (sector-read backend mirroring the
+  python-stdlib pattern · ADR-010 · large binaries never enter the in-RAM
+  deception graph), `scripts/build-binstore.sh` (build-time bake of
+  `tcc.bin`), and `binstore_selftest()` round-tripping the ELF magic at
+  boot.  Gate `SP2·binstore-selftest` (`elf-magic OK · size=423896`).
+
+### Added — unified spawn resolver + TCC migration
+
+- **Unified `spawn_load_elf` resolver** in orch · `ORCH_OP_SPAWN` routes
+  through one helper: `"/path"` → sotfs writable DPO graph (TCC-emitted
+  ELFs), bare `"name"` → binstore first then CPIO fallback.  Logs
+  `[spawn] load '<name>' · source=<binstore|sotfs-graph|cpio>`.  Gate
+  `SP2·resolve-cpio`.
+- **TCC migrated CPIO → binstore** · `${TCC_BIN}` removed from
+  `ORCH_CHILD_BINS` / the orch CPIO; TinyCC is now sourced exclusively from
+  binstore.  Gate `TCC·from-binstore`; the SP1 gates `TCC·run-output` /
+  `TCC·trusted-msyscall` stay green (identical behavior from binstore).
+
+### Added — emit-to-file + run + graph capacity
+
+- **Writable DPO graph 64 → 256 blocks** (`include/sotfs/graph.h` · inodes
+  40→48, edges 64→96 · 128 KiB writable) for the emit source + emitted
+  ELFs.  Gate `SP2·graph-cap` (`inodes=48 edges=96 blocks=256`).
+- **`tcc -o <out.elf> <src.c>` emit mode** · `cmd_tcc` parses `-o` →
+  `argv=[tcc,-nostdlib,-static,-o,<out>,<src>]` (legacy `-run` path
+  unchanged).  `-static` forces a non-PIE static EXEC (no `PT_INTERP`) that
+  the L1 ELF loader accepts — TCC otherwise defaults to a dynamic exe the
+  loader rejects.  A
+  freestanding `_start` source (no crt0/libc) is planted at
+  `/st-hello-emit.c`; the boot demo emits it to `/tmp/sp2-hello.elf` in the
+  graph.  Gate `TCC·emit-elf`.
+- **`run /tmp/<elf>` command (untrusted)** · `cmd_run` load+executes a
+  standalone ELF from the sotfs graph as a new untrusted sotbox
+  (`trusted = 0` · NOT pinned · `trusted` reserved for `tcc -run` JIT).
+  The boot demo closes the emit→run loop, printing `[sp2-hello] elf-run OK`.
+  Gate `RUN·sotfs-elf-output`.
+
+> **Version note**: the queued musl stretch was reserved as
+> `v0.33.0-tcc-libc` in HORIZON; this emit arc shipped first and takes
+> `v0.33.0-tcc-emit`.  The musl arc renumbers (e.g. `v0.34.0-tcc-libc`) when
+> it lands.
+
+---
+
 ## [v0.5-showcase] · 2026-05-23 (proposed)
 
 The release-candidate cut for the v0.5 showcase. Smoke 46/46 green.
