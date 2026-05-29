@@ -33,6 +33,7 @@
 | TCC emit + sotfs load/run (SP2) | Done · v0.33.0-tcc-emit |
 | SP2-migración (python+busybox → binstore) | Done · v0.33.1-tcc-migración (sto/shell deferred · orch_spawn_native CPIO-bound) |
 | musl-linked tcc emit · hosted C in-OS | Done · v0.34.0-tcc-libc (/usr musl sysroot · printf hello runs) |
+| Native-spawn ELF-from-bytes + migrate sto/shell (A1) | Done · v0.35.0-native-spawn (orch_spawn_native loads from bytes · sto/shell CPIO→binstore · binstore 5 entries) |
 | procd reaper (Spec C) | ~3 | 1 | Core |
 | Performance benchmarks | ~3 | 1 | Validation |
 
@@ -776,6 +777,50 @@ across 7 feature PRs:
   ergonomics (`run` argv beyond argv[0], listing emitted binaries) are
   YAGNI — done opportunistically, not as an arc.
 
+### Native-spawn ELF-from-bytes + migrate sto/shell (A1) · Done · v0.35.0-native-spawn
+
+First of the two-arc loader initiative (A1 here; A2 below).  Closes the
+deferred SP2-migración tail (`sotOs-sto` + `sotOs-shell` · documented as
+"stay in the CPIO" under v0.33.1-tcc-migración) by making
+`orch_spawn_native` **actually use** its `elf_bytes` argument instead of
+ignoring it and auto-loading the ELF from the CPIO by name.  Landed across
+3 feature PRs + closure on `native-spawn/arc`:
+
+- **Byte-aware `orch_spawn_native`** — when `elf_bytes != NULL`, build a
+  no-ELF `sel4utils` process config (`config.is_elf = false`) so
+  `sel4utils_configure_process_custom` only sets up CNode/fault-EP/vspace/
+  IPC-buffer, then load the segments manually with the **same**
+  `elf_newFile` + `sel4utils_elf_load` the CPIO path uses
+  (libsel4utils `process.c:548-551`) and set `child.entry_point` before
+  `sel4utils_spawn_process_v`.  When `elf_bytes == NULL` the legacy
+  CPIO-by-name path is unchanged (backward-compatible).  No `sel4utils`
+  library modification — built from the existing public API.  Gate
+  `NATIVE·sto-from-bytes` (`[spawn-native] 'sotOs-sto' from bytes · NNN
+  bytes · entry=0x...`).
+- **`sotOs-sto` migrated CPIO → binstore** — its spawn (`src/orch/main.c`)
+  now routes through `spawn_load_elf` (binstore→CPIO) and feeds the bytes
+  to the byte-aware loader; baked into binstore, removed from
+  `ORCH_CHILD_BINS` + the orch `MakeCPIO DEPENDS`.  sto is load-bearing
+  (it serves sotfs IPC) and still comes up + serves real IPC from the
+  binstore bytes.  Gate `MIGRAR·sto-binstore` (`[spawn] load 'sotOs-sto' ·
+  source=binstore`).
+- **`sotOs-shell` migrated CPIO → binstore** — same migration at the
+  `ORCH_OP_SPAWN_NATIVE` handler; the sotShell comes up from binstore
+  bytes (`[spawn-native] 'sotOs-shell' from bytes ...`).  Gate
+  `MIGRAR·shell-binstore` (`[spawn] load 'sotOs-shell' · source=binstore`).
+
+binstore now holds **5 entries** (tcc + python + busybox + sto + shell);
+`orch.elf` shrank by ~306 KB (sto 116 KB + shell 190 KB out of the CPIO).
+The byte loader is the enabler for A2 (spawning binaries from a writable
+store).
+
+**Queued sibling**:
+
+- **A2 · writable on-disk binary store + updatable TCC** — reuses this
+  ELF-from-bytes loader to spawn binaries supplied as bytes from a
+  *writable* store (vs. A1's read-only binstore), making TCC and other
+  in-OS binaries truly updatable.
+
 ### α deferred items
 
 - procd writer gate (deadlock workaround · needs async SHM-ring transport)
@@ -953,4 +998,4 @@ For reference when scoping syscall stub work.
 
 ---
 
-*End of HORIZON.md — updated 2026-05-29 at session close after the TCC emit + sotfs load/run arc (SP2 · v0.33.0-tcc-emit · image grown to 64 MiB, binstore region + backend, unified spawn_load_elf resolver, TCC migrated CPIO→binstore, writable graph 64→256 blocks, `tcc -o` emit + untrusted `run`).  SP2-migración shipped (v0.33.1-tcc-migración · python+busybox CPIO→binstore · orch.elf −24.4 MiB; sto/shell stay in CPIO since orch_spawn_native is sel4utils CPIO-by-name · ELF-bytes native-spawn loader queued).  v0.34.0-tcc-libc shipped (hosted C in-OS · 80 MiB image · /usr musl sysroot via a directory-tree VFS backend · a SEPARATE standard x86_64 musl since the OS x86_64_sel4 musl routes syscalls through a sel4 __sysinfo shim that a LUCAS guest lacks · printf hello compiles+links+runs).  Queued: a writable-binstore/ELF-bytes native-spawn loader (would let sto/shell migrate + make TCC truly updatable), and Spec C (procd reaper).  SP3 (editor-integrated dev loop) was dropped 2026-05-29 — anti-Unix; the edit→compile→run flow already works post-SP2 (sotnano + tcc -o + run = nano + cc + ./a.out).*
+*End of HORIZON.md — updated 2026-05-29 at session close after the TCC emit + sotfs load/run arc (SP2 · v0.33.0-tcc-emit · image grown to 64 MiB, binstore region + backend, unified spawn_load_elf resolver, TCC migrated CPIO→binstore, writable graph 64→256 blocks, `tcc -o` emit + untrusted `run`).  SP2-migración shipped (v0.33.1-tcc-migración · python+busybox CPIO→binstore · orch.elf −24.4 MiB; sto/shell stay in CPIO since orch_spawn_native is sel4utils CPIO-by-name · ELF-bytes native-spawn loader queued).  v0.34.0-tcc-libc shipped (hosted C in-OS · 80 MiB image · /usr musl sysroot via a directory-tree VFS backend · a SEPARATE standard x86_64 musl since the OS x86_64_sel4 musl routes syscalls through a sel4 __sysinfo shim that a LUCAS guest lacks · printf hello compiles+links+runs).  v0.35.0-native-spawn shipped (A1 · `orch_spawn_native` now loads the ELF from its `elf_bytes` argument via a no-ELF `sel4utils` config + `sel4utils_elf_load` instead of auto-loading from the CPIO by name · sto + shell migrated CPIO→binstore · binstore now 5 entries · orch.elf −~306 KB · closes the deferred SP2-migración tail).  Queued: A2 (writable on-disk binary store + updatable TCC · reuses this ELF-from-bytes loader), and Spec C (procd reaper).  SP3 (editor-integrated dev loop) was dropped 2026-05-29 — anti-Unix; the edit→compile→run flow already works post-SP2 (sotnano + tcc -o + run = nano + cc + ./a.out).*

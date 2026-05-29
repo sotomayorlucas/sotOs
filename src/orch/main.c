@@ -530,13 +530,11 @@ int main(int argc, char *argv[]) {
                     /* sotFS-β-Phase-B · spawn sotOs-sto from orch's own VKA
                      * so sto_local.c can do real seL4_Call IPC.  The ELF is in
                      * orch's CPIO archive (added by orch/CMakeLists.txt). */
-                    unsigned long cpio_size =
-                        (unsigned long)(_cpio_archive_end - _cpio_archive);
+                    const void *sto_elf = NULL;
                     unsigned long sto_elf_size = 0;
-                    const void *sto_elf = cpio_get_file(_cpio_archive, cpio_size,
-                                                         "sotOs-sto", &sto_elf_size);
-                    if (!sto_elf) {
-                        printf("[orch] sotOs-sto not found in CPIO · real IPC disabled\n");
+                    const char  *sto_src = "?";
+                    if (spawn_load_elf("sotOs-sto", &sto_elf, &sto_elf_size, &sto_src) != 0) {
+                        printf("[orch] sotOs-sto not found (binstore/CPIO) · real IPC disabled\n");
                     } else {
                         /* Spawn STO server from orch's VKA.
                          * Endpoint allocation: orch allocates EP, mints it into
@@ -833,13 +831,11 @@ int main(int argc, char *argv[]) {
                 }
                 msg.binname[ORCH_SPAWN_BINNAME_BYTES - 1] = '\0';
 
-                unsigned long cpio_size =
-                    (unsigned long)(_cpio_archive_end - _cpio_archive);
+                const void *elf_bytes = NULL;
                 unsigned long elf_size = 0;
-                const void *elf_bytes = cpio_get_file(_cpio_archive, cpio_size,
-                                                       msg.binname, &elf_size);
-                if (!elf_bytes) {
-                    printf("[orch] SPAWN_NATIVE '%s' not found in CPIO\n", msg.binname);
+                const char  *elf_src  = "?";
+                if (spawn_load_elf(msg.binname, &elf_bytes, &elf_size, &elf_src) != 0) {
+                    printf("[orch] SPAWN_NATIVE '%s' not found (binstore/CPIO)\n", msg.binname);
                     seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
                     break;
                 }

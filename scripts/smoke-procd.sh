@@ -461,6 +461,12 @@ declare -a CHECKS=(
   "SENTINEL·recon-credread:\\[lucas\\] cred-access · pid=[0-9]+ path=/honey-aws-creds"
   "SENTINEL·graded-tier1:\\[sentinel\\] pid=[0-9]+ reply-driven promote Tier 0 → 1"
   "SENTINEL·graded-tier2:\\[functor\\] pid=[0-9]+ .* → F_2"
+  # A1 PR1 · native spawn loads the ELF from bytes (sto/shell call sites pass non-NULL bytes)
+  "NATIVE·sto-from-bytes:\\[spawn-native\\] 'sotOs-sto' from bytes · [0-9]+ bytes · entry=0x"
+  # A1 PR2 · sto bytes sourced from binstore
+  "MIGRAR·sto-binstore:\\[spawn\\] load 'sotOs-sto' · source=binstore"
+  # A1 PR3 · shell bytes sourced from binstore
+  "MIGRAR·shell-binstore:\\[spawn\\] load 'sotOs-shell' · source=binstore"
 )
 
 fail=0

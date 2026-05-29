@@ -38,6 +38,54 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.35.0-native-spawn] · 2026-05-29
+
+First of the two-arc loader initiative (A1).  Makes `orch_spawn_native`
+**actually use** its `elf_bytes` argument — instead of ignoring it and
+auto-loading the process ELF from the boot CPIO by name — then migrates
+`sotOs-sto` + `sotOs-shell` out of the CPIO into the binstore region.
+Closes the deferred SP2-migración tail (sto/shell · documented as "stay in
+the CPIO" under v0.33.1-tcc-migración because `orch_spawn_native` was
+CPIO-by-name bound).  Three feature PRs + closure on `native-spawn/arc`.
+
+### Added
+
+- **Byte-aware `orch_spawn_native`** (`src/orch/spawn_native.c`): when
+  `elf_bytes != NULL`, build a no-ELF `sel4utils` process config
+  (`config.is_elf = false`) so `sel4utils_configure_process_custom` only
+  sets up CNode/fault-EP/vspace/IPC-buffer, then load the ELF segments
+  manually with the **same** `elf_newFile` + `sel4utils_elf_load` the CPIO
+  path uses (libsel4utils `process.c:548-551`) into the child vspace and
+  set `child.entry_point` before `sel4utils_spawn_process_v`.  No
+  `sel4utils` library modification (built from the existing public API).
+  Gate `NATIVE·sto-from-bytes` (`[spawn-native] 'sotOs-sto' from bytes ·
+  NNN bytes · entry=0x...`).
+
+### Changed
+
+- **`sotOs-sto` (116 KB) + `sotOs-shell` (190 KB) migrated CPIO →
+  binstore.**  Both spawns (`src/orch/main.c` · sto block + the
+  `ORCH_OP_SPAWN_NATIVE` handler) now route their byte-fetch through
+  `spawn_load_elf` (binstore→CPIO) and feed the bytes to the byte-aware
+  loader; both removed from `ORCH_CHILD_BINS` + the orch `MakeCPIO
+  DEPENDS`, baked into binstore (`src/CMakeLists.txt` packer).  binstore
+  now holds **5 entries** (tcc + python + busybox + sto + shell);
+  `orch.elf` shrank by ~306 KB.  sto is load-bearing (it serves sotfs IPC)
+  and still comes up + serves real IPC from binstore bytes; the sotShell
+  comes up from binstore bytes.  Gates `MIGRAR·sto-binstore` +
+  `MIGRAR·shell-binstore` (`[spawn] load '<name>' · source=binstore`).
+
+### Notes
+
+- `elf_bytes == NULL` keeps the legacy CPIO-by-name path unchanged
+  (backward-compatible) — the truly-early servers (sentinel / phantom /
+  procd / sotinit / sotcron + orch itself) stay in the CPIO since they
+  spawn before binstore exists.
+- The byte loader is the enabler for **A2** (writable on-disk binary store
+  + updatable TCC · reuses this ELF-from-bytes path · queued).
+
+---
+
 ## [v0.34.0-tcc-libc] · 2026-05-29
 
 Hosted C in-OS: the in-OS TinyCC compiles + links a program that

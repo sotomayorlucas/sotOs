@@ -8,8 +8,6 @@ include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 # after Linux demos complete.  Orch has its own delegated untypeds so this
 # doesn't drain root's VKA budget.
 set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
-    "$<TARGET_FILE:sotOs-shell>"
-    "$<TARGET_FILE:sotOs-sto>"
     "${LUCAS_UDP_SEND_BIN}"
     "${LUCAS_PTHREAD_BIN}"
     "${LUCAS_ARCH_PRCTL_BIN}"
@@ -48,7 +46,7 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
 # PY4 · arch_prctl_test.bin is a ~4.5 KiB asm isolator for the Python
 # `entry+2` mystery (see src/test/lucas_arch_prctl).
 MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
-    DEPENDS "${LUCAS_FORK_TEST_BIN}" sotOs-shell sotOs-sto
+    DEPENDS "${LUCAS_FORK_TEST_BIN}"
             "${LUCAS_UDP_SEND_BIN}"
             "${LUCAS_PTHREAD_BIN}"
             "${LUCAS_ARCH_PRCTL_BIN}"

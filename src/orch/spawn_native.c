@@ -22,6 +22,8 @@
 #include <sel4/sel4.h>
 #include <sel4utils/process.h>
 #include <sel4utils/process_config.h>
+#include <sel4utils/elf.h>   /* A1 · sel4utils_elf_load from a byte buffer */
+#include <elf/elf.h>         /* A1 · elf_newFile */
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <vka/capops.h>
@@ -89,18 +91,74 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
         return -1;
     }
 
-    /* Configure the child process using orch's simple and VKA.
-     * We use a default CNode size (no need for a 14-bit node here). */
+    /* Configure the child process using orch's simple and VKA. */
     sel4utils_process_config_t config = process_config_default_simple(
         simp, binname, seL4_MaxPrio);
     config = process_config_mcp(config, seL4_MaxPrio);
 
     sel4utils_process_t child;
-    err = sel4utils_configure_process_custom(&child, vka, vs, config);
-    if (err) {
-        printf("[orch] spawn_native(%s): configure_process_custom failed (err=%d)\n",
-               binname, err);
-        return -1;
+
+    if (elf_bytes != NULL) {
+        /* A1 · load the ELF from the supplied byte buffer (binstore/sotfs)
+         * instead of letting sel4utils auto-load it from the CPIO by name.
+         * Disable the config's ELF auto-load so configure_process_custom only
+         * sets up CNode/fault-EP/vspace/IPC-buffer, then load the segments
+         * manually with the SAME elf_newFile + sel4utils_elf_load the CPIO
+         * path uses (libsel4utils process.c:548-551). */
+        config.is_elf = false;
+        err = sel4utils_configure_process_custom(&child, vka, vs, config);
+        if (err) {
+            printf("[orch] spawn_native(%s): configure_process_custom failed (err=%d)\n",
+                   binname, err);
+            return -1;
+        }
+        elf_t elf;
+        int eerr = elf_newFile(elf_bytes, (size_t)elf_size, &elf);
+        if (eerr) {
+            printf("[orch] spawn_native(%s): elf_newFile failed (err=%d)\n", binname, eerr);
+            return -1;
+        }
+        void *entry = sel4utils_elf_load(&child.vspace, vs, vka, vka, &elf);
+        if (entry == NULL) {
+            printf("[orch] spawn_native(%s): sel4utils_elf_load failed\n", binname);
+            return -1;
+        }
+        child.entry_point = entry;
+
+        /* A1 · the is_elf auto-load path (process.c:567-590) ALSO records the
+         * sysinfo (vsyscall) pointer and the ELF program headers on the
+         * process struct.  sel4utils_spawn_process_v consumes both
+         * (process.c:275-299) to write the phdrs onto the child stack and to
+         * build the auxv (AT_PHDR / AT_PHNUM / AT_SYSINFO).  With is_elf=false
+         * configure_process_custom leaves these zero/NULL, which yields a
+         * broken auxv and a C runtime that loads but never starts.  Mirror the
+         * auto-load bookkeeping here (public sel4utils API · no lib change). */
+        child.sysinfo = sel4utils_elf_get_vsyscall(&elf);
+        child.num_elf_phdrs = sel4utils_elf_num_phdrs(&elf);
+        child.elf_phdrs = calloc(child.num_elf_phdrs, sizeof(Elf_Phdr));
+        if (child.elf_phdrs == NULL) {
+            printf("[orch] spawn_native(%s): elf_phdrs calloc failed\n", binname);
+            return -1;
+        }
+        sel4utils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
+        /* Neutralise PT_PHDR so muslc does not relocate the phdr block (the
+         * exact fixup the auto-load path applies · process.c:578-590). */
+        for (uint32_t i = 0; i < child.num_elf_phdrs; i++) {
+            if (child.elf_phdrs[i].p_type == PT_PHDR) {
+                child.elf_phdrs[i].p_type = PT_NULL;
+            }
+        }
+
+        printf("[spawn-native] '%s' from bytes · %lu bytes · entry=%p\n",
+               binname, elf_size, entry);
+    } else {
+        /* Legacy path · ELF auto-loaded from the CPIO by image_name=binname. */
+        err = sel4utils_configure_process_custom(&child, vka, vs, config);
+        if (err) {
+            printf("[orch] spawn_native(%s): configure_process_custom failed (err=%d)\n",
+                   binname, err);
+            return -1;
+        }
     }
 
     /* Mint the fresh (orch-owned, unbadged) EP into child's CSpace. */
