@@ -1588,6 +1588,43 @@ int main(int argc, char *argv[]) {
                             printf("[orch] sotShell quit · closing command window\n");
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                             shell_done = true;
+                        } else if (shell_op == ORCH_OP_POWEROFF) {
+                            /* Clean poweroff · persist state (WAL checkpoint +
+                             * flush · the simreboot Phase 1 "fsync boundary")
+                             * then power off the QEMU VM via the ACPI PM1a
+                             * control port (S5 soft-off · outw(0x604,0x2000)).
+                             * orch holds the full-range x86 IOPort cap, so no
+                             * new capability is needed. */
+                            printf("[orch] POWEROFF · clean shutdown requested\n");
+                            {
+                                sotfs_wal_payload_checkpoint_t ck;
+                                memset(&ck, 0, sizeof(ck));
+                                ck.shutdown_reason = 2;   /* POWEROFF (vs SIMREBOOT=1) */
+                                ck.total_records   = sotfs_wal_cursor();
+                                int wrc = sotfs_wal_log_checkpoint(&ck);
+                                sotfs_wal_flush();        /* durability boundary */
+                                printf("[orch] POWEROFF · WAL checkpoint+flush · rc=%d · records=%lu\n",
+                                       wrc, (unsigned long)ck.total_records);
+                            }
+                            /* Reply so the caller's seL4_Call returns before the VM dies. */
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                            printf("[orch] POWEROFF · powering off VM (ACPI S5 · port 0x604)\n");
+                            {
+                                extern seL4_CPtr orch_get_io_port_cap(void);
+                                seL4_CPtr iocap = orch_get_io_port_cap();
+                                if (iocap != 0) {
+                                    /* Modern QEMU (PIIX4/Q35, PMBA=0x600):
+                                     * PM1a_CNT=0x604 · 0x2000 = SLP_EN|S5 → exit.
+                                     * Try the older 0xB004 base as a fallback. */
+                                    seL4_X86_IOPort_Out16(iocap, 0x604, 0x2000);
+                                    seL4_X86_IOPort_Out16(iocap, 0xB004, 0x2000);
+                                }
+                            }
+                            /* If still alive (port unavailable) halt the CPU so
+                             * we don't busy-spin · QEMU's timeout then reaps it. */
+                            printf("[orch] POWEROFF · ACPI write returned · halting CPU\n");
+                            seL4_DebugHalt();
+                            for (;;) seL4_Yield();
                         } else {
                             printf("[orch] sotShell sent unexpected op=%lu · NAK\n",
                                    (unsigned long)shell_op);

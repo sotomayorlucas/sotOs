@@ -499,6 +499,10 @@ declare -a CHECKS=(
   # fake_pid) · these exact values prove reproducibility in a single boot ·
   # ASLR/entropy stream untouched (separate PRNG).
   "PIDRAND·deterministic:\\[pidrand\\] selftest · display\\(1\\)=43465 display\\(2\\)=5110"
+  # Clean poweroff · unattended boot persists state (WAL checkpoint+flush) then
+  # powers off the QEMU VM via ACPI S5 (the VM exits before the 120s timeout).
+  "POWEROFF·checkpoint:\\[orch\\] POWEROFF · WAL checkpoint\\+flush"
+  "POWEROFF·acpi:\\[orch\\] POWEROFF · powering off VM \\(ACPI S5"
 )
 
 fail=0

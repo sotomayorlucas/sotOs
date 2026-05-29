@@ -310,6 +310,10 @@ typedef struct orch_bench_req {
     char name[32];   /* harness suffix · "baseline" → sotOs-bench_baseline */
 } orch_bench_req_t;
 
+/* Clean poweroff · persist state (WAL checkpoint + flush · like simreboot
+ * Phase 1) then power off the QEMU VM via the ACPI PM1a S5 port.  No payload. */
+#define ORCH_OP_POWEROFF 30
+
 #define ORCH_SOTFS_WRITE_AT_CHUNK 256
 typedef struct {
     char     path[ORCH_SOTFS_PATH_MAX];   /* 128 */

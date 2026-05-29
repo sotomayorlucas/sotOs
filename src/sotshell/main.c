@@ -2529,6 +2529,22 @@ static int cmd_quit(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_poweroff · ORCH_OP_POWEROFF · clean shutdown + power off the VM  */
+/* orch persists state (WAL checkpoint + flush) then writes the ACPI    */
+/* PM1a S5 port so QEMU exits.  Usage: poweroff  (alias: shutdown)      */
+/* ------------------------------------------------------------------ */
+static int cmd_poweroff(seL4_CPtr orch_ep)
+{
+    printf("sotos> poweroff · persisting state + powering off the VM...\n");
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_POWEROFF, 0, 0, 0);
+    seL4_Call(orch_ep, info);
+    /* Reaching here means the VM did not power off (ACPI port unavailable);
+     * fall through to a normal shell exit. */
+    printf("sotos> poweroff returned · VM still alive (ACPI port unavailable)\n");
+    return SOTSHELL_QUIT_SIGNAL;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_interactive · real serial-input console loop (L4-Phase-C v2) */
 /* ------------------------------------------------------------------ */
 static int cmd_interactive(seL4_CPtr orch_ep)
@@ -2763,6 +2779,8 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         return 0;
     }
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
+    if (strcmp(cmd, "poweroff") == 0 || strcmp(cmd, "shutdown") == 0)
+        return cmd_poweroff(orch_ep);
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
@@ -3406,7 +3424,12 @@ int main(int argc, char *argv[]) {
         printf("[sotshell] interactive input detected · entering operator console\n");
         cmd_interactive(orch_ep);
     } else {
-        printf("[sotshell] no interactive input · exiting clean\n");
+        /* Unattended boot · no operator · power the VM off cleanly (persist
+         * state + ACPI S5).  An interactive operator instead reaches the
+         * console above and can type `poweroff` when done. */
+        printf("[sotshell] no interactive input · clean poweroff\n");
+        cmd_poweroff(orch_ep);
+        /* cmd_poweroff only returns if the ACPI port was unavailable. */
     }
 
     /* Suspend this thread.  sotShell is a sel4utils child; its TCB cap is at

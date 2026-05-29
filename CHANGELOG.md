@@ -38,6 +38,39 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.43.0-poweroff] · 2026-05-29
+
+Clean VM poweroff: a `poweroff`/`shutdown` command (and unattended-boot
+auto-poweroff) that persists state and then actually powers off the QEMU VM.
+
+### Added
+
+- **`ORCH_OP_POWEROFF` (30)** + orch shell-op handler (`src/orch/main.c`):
+  WAL checkpoint (`shutdown_reason = 2` · distinct from SIMREBOOT=1) +
+  `sotfs_wal_flush` (the simreboot Phase 1 "fsync boundary"), then power off
+  the QEMU VM by writing the ACPI PM1a S5 value to port `0x604`
+  (`seL4_X86_IOPort_Out16(orch_get_io_port_cap(), 0x604, 0x2000)`, `0xB004`
+  fallback, `seL4_DebugHalt` last resort). orch already holds a full-range x86
+  IOPort cap, so **no new capability** and **no QEMU flag change** are needed.
+- **`poweroff` / `shutdown`** sotShell commands (`cmd_poweroff`). `quit` keeps
+  its shell-close meaning (Unix-like separation).
+- **Unattended auto-poweroff**: after the demo's 5 s input poll with no input,
+  sotShell issues `poweroff` so an unattended boot exits cleanly; an
+  interactive operator reaches the console and can `poweroff` when done.
+- Gates `POWEROFF·checkpoint` + `POWEROFF·acpi`.
+
+### Notes
+
+- Verified by eyeball: a fresh boot exits with **QEMU code 0 in ~29 s** (not
+  the 120 s timeout). Serial: `POWEROFF · clean shutdown` → `[wal] checkpoint
+  shutdown_reason=2` → `WAL checkpoint+flush rc=0` → `powering off VM (ACPI S5
+  · port 0x604)` → QEMU exits (the `halting CPU` fallback never prints — 0x604
+  killed QEMU immediately).
+- Side benefit: the smoke now exits cleanly when the demo completes instead of
+  hanging to the 120 s `timeout` · all gates fire before the poweroff.
+
+---
+
 ## [v0.42.0-pidrand] · 2026-05-29
 
 Demo-feedback **#10**: make the per-sotbox `display_pid` reproducible across
