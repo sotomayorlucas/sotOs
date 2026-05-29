@@ -3246,20 +3246,20 @@ int main(int argc, char *argv[]) {
          * (orch allocman pool still fresh · before the fixtures/tcc/python) ·
          * emits a ===BENCH-JSON=== block to serial. */
         "bench baseline",
-        /* STO-session benchmark · per-op latency (begin/read/stage/commit/…) ·
-         * spawned with its OWN session badge (0xB001) minted from the unbadged
-         * STO listen EP → isolated tx namespace.  sto_ops recycles its tx
-         * every 16 ops so it stays within STO_MAX_TX.
+        /* STO-session benchmark · per-op latency · own badge (0xB001).  Auto-run
+         * because it recycles its tx every 16 ops and stays clean under the
+         * demo's mild concurrency.
          *
-         * NOTE: `bench throughput` (0xB002) and `bench sweep_cost` (0xB003) are
-         * also wired (CPIO + per-bench badge + `bench` dispatch) and runnable
-         * from the operator console, but are NOT auto-run here: they do NOT
-         * recycle their tx, so they exhaust the OCC registry (STO_MAX_TX=32 ·
-         * committed txs are retained for conflict detection, not reclaimed) and
-         * report degenerate numbers (throughput completed=1 · sweep_cost
-         * inverted). Reliable numbers there need either tx-recycling in the
-         * harness or active-slot reclamation in src/sto/registry.c (a change to
-         * the load-bearing STO server · deferred). */
+         * `bench throughput` (0xB002) and `bench sweep_cost` (0xB003) are wired
+         * + operator-runnable.  The STO registry GC (v0.45.0-sto-gc · committed-
+         * slot reclamation + idle commit_log clear + wrapped-pool reclaim) lets
+         * them complete cleanly WHEN RUN ALONE (verified: throughput 10000/10000
+         * completed · sweep_cost a flat ~700-cycle rollback curve, no inversion).
+         * They are NOT auto-run here: running all benches concurrently keeps a tx
+         * always active, so the idle commit_log clear can't fire and their
+         * numbers get scheduling-polluted.  Run them from the idle operator
+         * console for clean figures (the bench-isolation refinement is tracked
+         * separately). */
         "bench sto_ops",
         "sotinfo",
         "list",

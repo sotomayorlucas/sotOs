@@ -93,6 +93,24 @@ bool sto_registry_can_commit(const sto_registry_t *r,
     return true;
 }
 
+/* Registry GC · reclaim bounded resources without weakening OCC.
+ * Recomputes active_count to the non-FREE high-water (keeps find() scans
+ * tight) and, when NO transaction is still ACTIVE, clears the commit_log:
+ * its only consumer is sto_registry_can_commit for ACTIVE txs (I2), so with
+ * none active no pending validation can need those records.  This bounds the
+ * commit_log for sequential single-client workloads (the throughput bench and
+ * orch's own sotfs commits), which otherwise hit STO_MAX_COMMIT_LOG. */
+static void sto_registry_gc(sto_registry_t *r)
+{
+    size_t live_active = 0, high = 0;
+    for (size_t i = 0; i < STO_MAX_TX; ++i) {
+        if (r->active[i].phase == STO_PHASE_ACTIVE)  live_active++;
+        if (r->active[i].phase != STO_PHASE_FREE)    high = i + 1;
+    }
+    r->active_count = high;
+    if (live_active == 0) r->commit_log_count = 0;
+}
+
 int sto_registry_commit(sto_registry_t *r, sto_transaction_t *tx)
 {
     if (r->commit_log_count >= STO_MAX_COMMIT_LOG) return STO_QUOTA;
@@ -100,12 +118,6 @@ int sto_registry_commit(sto_registry_t *r, sto_transaction_t *tx)
     sto_commit_entry_t *entry = &r->commit_log[r->commit_log_count++];
     entry->tx_id     = tx->tx_id;
     entry->write_set = tx->write_set;
-
-    /* IMPORTANT: keep phase = COMMITTED here, NOT FREE, until the sweep
-     * has decided which wrapped caps to revoke. sto_registry_wrapped_invocable
-     * looks up the tx's phase to decide invocability, so we must not free
-     * the slot before COMMIT_ONLY caps are observed by their clients. */
-    tx->phase = STO_PHASE_COMMITTED;
 
     /* Sweep ACTIVE_OK caps only · COMMIT_ONLY caps become invocable
      * exactly here and must remain LIVE. A naive
@@ -115,11 +127,23 @@ int sto_registry_commit(sto_registry_t *r, sto_transaction_t *tx)
      * spec (the model checker catches that). */
     sto_registry_sweep_wrapped_by_mode(r, tx, STO_CAP_ACTIVE_OK);
 
-    /* TODO(lucas): real slot reclamation needs a deferred-free pass
-     * after all COMMIT_ONLY clients have invoked-or-given-up. For v1
-     * we leave the slot in COMMITTED phase indefinitely; this leaks
-     * STO_MAX_TX worth of slots over the server's lifetime but is
-     * fine for the demo workload. */
+    /* Slot reclamation: free this tx's active slot UNLESS a COMMIT_ONLY
+     * wrapped cap still depends on its COMMITTED phase for invocability
+     * (I5 CommitOnlyVisibility · sto_registry_wrapped_invocable reads the
+     * parent tx's phase).  The conflict record lives in the SEPARATE
+     * commit_log, so freeing the active slot preserves NoLostUpdate (I2).
+     * The common begin/read/stage/commit tx (no wrapped caps · the
+     * throughput bench, orch's sotfs commits) is reclaimed immediately —
+     * fixing the STO_MAX_TX leak that the old "keep COMMITTED forever"
+     * TODO left behind. */
+    bool has_live_commit_only = false;
+    for (size_t i = 0; i < tx->wrapped_count; ++i) {
+        sto_wrapped_cap_t *wc = sto_registry_wrapped_find(r, tx->wrapped_caps[i]);
+        if (wc && wc->mode == STO_CAP_COMMIT_ONLY) { has_live_commit_only = true; break; }
+    }
+    tx->phase = has_live_commit_only ? STO_PHASE_COMMITTED : STO_PHASE_FREE;
+
+    sto_registry_gc(r);
     return STO_OK;
 }
 
@@ -127,10 +151,11 @@ void sto_registry_abort(sto_registry_t *r, sto_transaction_t *tx)
 {
     /* On abort/rollback, revoke ALL wrapped caps regardless of mode.
      * Enforces NoEffectsFromAborted: once aborted, no further invocation
-     * of any cap derived from this tx will succeed (revoked flag set,
-     * sto_registry_wrapped_find returns NULL). */
+     * of any cap derived from this tx will succeed (the wrapped slot is
+     * freed below · sto_registry_wrapped_find returns NULL). */
     sto_registry_sweep_wrapped(r, tx);
     tx->phase = STO_PHASE_FREE;
+    sto_registry_gc(r);
 }
 
 /* === cap_ext === */
@@ -201,7 +226,15 @@ void sto_registry_sweep_wrapped(sto_registry_t *r, sto_transaction_t *tx)
         sto_wrapped_id_t target = tx->wrapped_caps[i];
         for (size_t j = 0; j < STO_MAX_WRAPPED_CAPS; ++j) {
             if (r->wrapped_pool[j].id == target) {
+                /* Revoke AND reclaim the pool slot.  Externally equivalent to
+                 * leaving it revoked (wrapped_find returns NULL → invocable
+                 * false · I4 NoEffectsFromAborted holds) but frees the slot for
+                 * reuse — fixing the STO_MAX_WRAPPED_CAPS leak that made the
+                 * sweep_cost bench exhaust the pool.  Monotonic next_wrapped_id
+                 * means a freed slot is reused only with a fresh id, so a stale
+                 * id never collides. */
                 r->wrapped_pool[j].revoked = true;
+                r->wrapped_pool[j].id      = 0;   /* reclaim */
             }
         }
     }
@@ -220,6 +253,7 @@ void sto_registry_sweep_wrapped_by_mode(sto_registry_t *r,
             if (r->wrapped_pool[j].id == target
                 && r->wrapped_pool[j].mode == mode) {
                 r->wrapped_pool[j].revoked = true;
+                r->wrapped_pool[j].id      = 0;   /* reclaim (see sweep_wrapped) */
             }
         }
     }

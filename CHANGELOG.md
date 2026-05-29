@@ -38,6 +38,44 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.45.0-sto-gc] · 2026-05-29
+
+Reclaim the STO server's bounded tables so non-recycling clients (the
+`throughput`/`sweep_cost` benches + orch's own sotfs commits) don't exhaust
+them — without weakening the OCC invariants of the load-bearing STO server.
+Three "v1 leaks the slot" TODOs in `src/sto/registry.c` are closed:
+
+### Changed
+
+- **active[] reclamation** (`sto_registry_commit`): a committed tx's slot is
+  freed (`STO_PHASE_FREE`) unless a live COMMIT_ONLY wrapped cap still needs its
+  COMMITTED phase (I5). Safe because the conflict record lives in the separate
+  `commit_log` (I2 NoLostUpdate). Fixes the `STO_MAX_TX` leak.
+- **commit_log GC** (`sto_registry_gc`, called from commit + abort): recompute
+  `active_count` to the non-FREE high-water and, when no tx is ACTIVE, clear the
+  whole commit_log (its only consumer is `can_commit` for ACTIVE txs). Bounds
+  the log for sequential single-client workloads. Fixes the `STO_MAX_COMMIT_LOG`
+  leak.
+- **wrapped-pool reclamation** (`sweep_wrapped` / `sweep_wrapped_by_mode`): free
+  the slot (`id = 0`) when revoking — externally identical to leaving it revoked
+  (I4 NoEffectsFromAborted) but reusable; monotonic `next_wrapped_id` prevents
+  stale-id collisions. Fixes the `STO_MAX_WRAPPED_CAPS` leak.
+
+### Notes
+
+- **Load-bearing path verified unregressed** (orch's sotfs writes → `sto_local`
+  → STO commit): REPLAY·*, STRESS·simreboot-10x, TCC·run/emit, RUN·sotfs-elf,
+  LIBC·*, SENTINEL·graded, MIGRAR·* all PASS.
+- **Benches unblocked when run alone** (eyeballed isolated boots):
+  `throughput` 10000/10000 completed (was 1); `sweep_cost` flat ~700-cycle
+  rollback curve, no inversion (was 3.9M/inverted); `sto_ops` clean (≈23k commit
+  · 0 STO errors). Under 4-way concurrency their numbers are still
+  scheduling-polluted (idle commit_log clear can't fire) → operator-runnable for
+  clean figures; auto-isolation is a separate refinement.
+- Latent win for orch: its per-commit slot + commit_log no longer leak.
+
+---
+
 ## [v0.44.0-bench-sto] · 2026-05-29
 
 Wire the STO-session benchmark harnesses (the 3 that need a real STO session,
