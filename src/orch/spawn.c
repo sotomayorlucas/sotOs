@@ -36,6 +36,7 @@
 #include <lucas/pledge.h>
 #include <lucas/functor.h>
 #include <sotos/random.h>
+#include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
 #include <stdio.h>
 #include <string.h>
 #include <sel4/sel4.h>
@@ -467,10 +468,11 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     }
     st->slot_index = slot;
     st->fake_pid   = slot + 1;
-    /* OBSD-ζ PID-DISPLAY-RANDOM · sotbox-visible pid is a random uint32_t.
+    /* OBSD-ζ PID-DISPLAY · sotbox-visible pid · C2 #10 · reproducible-by-design
+     * (deterministic in fake_pid · never 0) · drawn from a SEPARATE stateless
+     * PRNG so the entropy-seeded arc4random/ASLR stream is untouched.
      * fake_pid stays sequential for internal LUCAS/sentinel state indexing. */
-    st->display_pid = sotos_arc4random();
-    if (st->display_pid == 0) st->display_pid = 1;  /* avoid 0 · POSIX-friendly */
+    st->display_pid = sotos_pid_display((uint32_t)st->fake_pid);
     /* v0.10-fix: each fresh sotBox gets a clean non-syscall-fault budget. */
     lucas_fault_loop_reset_slot(slot);
     printf("[orch] sotbox_init: slot=%d pid=%d display_pid=%u\n",

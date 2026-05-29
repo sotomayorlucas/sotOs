@@ -495,6 +495,10 @@ declare -a CHECKS=(
   "BENCH·end:===BENCH-JSON-END==="
   "BENCH·identity:\"bench\":\"micro_baseline\""
   "BENCH·run-stats:\"name\":\"ipc_roundtrip_invalid\",\"n\":1000,"
+  # C2 #10 · display_pid is deterministic-by-design (fixed seed, keyed on
+  # fake_pid) · these exact values prove reproducibility in a single boot ·
+  # ASLR/entropy stream untouched (separate PRNG).
+  "PIDRAND·deterministic:\\[pidrand\\] selftest · display\\(1\\)=43465 display\\(2\\)=5110"
 )
 
 fail=0

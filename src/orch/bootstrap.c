@@ -402,6 +402,14 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         extern void sotbox_reaper_selftest(void);
         sotbox_reaper_selftest();
     }
+    /* C2 #10 · display-pid self-test · deterministic-by-design (fixed seed,
+     * keyed on fake_pid) · the values below are stable across boots and the
+     * ASLR/entropy stream is untouched.  Gate asserts the exact values. */
+    {
+        extern uint32_t sotos_pid_display(uint32_t fake_pid);
+        printf("[pidrand] selftest · display(1)=%u display(2)=%u (deterministic · ASLR untouched)\n",
+               sotos_pid_display(1), sotos_pid_display(2));
+    }
     /* A2 PR2 · rwbinstore lazy-init (a fresh image = empty store · count=0). */
     {
         extern long rwbinstore_lookup(const char *name, uint64_t *offset_out);

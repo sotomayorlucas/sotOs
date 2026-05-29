@@ -38,6 +38,37 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.42.0-pidrand] · 2026-05-29
+
+Demo-feedback **#10**: make the per-sotbox `display_pid` reproducible across
+boots WITHOUT weakening ASLR. Closes the last open demo-feedback item (15/15).
+
+### Added / Changed
+
+- **`src/sotos/pidrand.{c,h}`** — `sotos_pid_display(fake_pid)`: a stateless
+  SplitMix64 finalizer over (fixed compile-time seed + `fake_pid`), folded to a
+  plausible pid range `[1000,60000)` (never 0). Stateless + keyed on `fake_pid`
+  (= slot+1) → reproducible across boots AND independent of call order (the lazy
+  re-draws now reproduce the spawn-time value). It NEVER reads the global
+  `arc4random` stream.
+- Rewired all 8 `display_pid` assignment sites (`src/orch/spawn.c`,
+  `src/orch/fork.c`, `src/lucas/handlers_proc.c` ×6) to `sotos_pid_display`.
+  The ASLR consumers (mmap/heap jitter, stack AT_RANDOM) and the bootstrap
+  entropy seed are **untouched** — ASLR keeps full entropy.
+- Bootstrap self-test `[pidrand] selftest · display(1)=43465 display(2)=5110`;
+  gate `PIDRAND·deterministic` asserts the exact values (reproducibility proven
+  in a single boot).
+
+### Notes
+
+- Verified: the OS computes 43465/5110 (matches a host reference); ASLR still
+  varies boot-to-boot (mmap jitter unchanged · separate streams).
+- `display_pid` now repeats for reused slots (`fake_pid` is reused after reap);
+  proto translation keys on `fake_pid`, not `display_pid`, so this is safe.
+- With #3 (v0.41.0) and #10 here, all 15 demo-feedback items are addressed.
+
+---
+
 ## [v0.41.0-guest-channel] · 2026-05-29
 
 Re-implement demo-feedback **#3** (guest stdout visually distinct from system

@@ -28,6 +28,7 @@
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
 #include <sotos/random.h>
+#include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
@@ -302,11 +303,11 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     }
     child->slot_index = slot;
     child->fake_pid   = slot + 1;   /* simple but collision-free for L3b */
-    /* OBSD-ζ PID-DISPLAY-RANDOM · child gets a fresh random display_pid so
-     * the Linux-visible getpid() differs between parent and child, matching
-     * real fork() semantics and preserving anti-fingerprinting. */
-    child->display_pid = sotos_arc4random();
-    if (child->display_pid == 0) child->display_pid = 1;
+    /* OBSD-ζ PID-DISPLAY · child gets a display_pid distinct from the parent
+     * (keyed on the child's own fake_pid) so the Linux-visible getpid() differs
+     * between parent and child · C2 #10 · reproducible-by-design (deterministic
+     * · never 0) · SEPARATE PRNG so the ASLR/entropy stream is untouched. */
+    child->display_pid = sotos_pid_display((uint32_t)child->fake_pid);
     printf("[fork] parent pid=%d → child pid=%d (slot=%d) child_display_pid=%u\n",
            parent->fake_pid, child->fake_pid, slot,
            (unsigned int)child->display_pid);

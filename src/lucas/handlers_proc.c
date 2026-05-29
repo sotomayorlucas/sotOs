@@ -13,6 +13,7 @@
 #include <lucas/procd_view.h>
 #include <procd/functor.h>
 #include <sotos/random.h>
+#include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
 #include <stdbool.h>
 
 #include <sel4/sel4.h>
@@ -236,8 +237,7 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
 int64_t lucas_sys_getpid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
-    if (st->display_pid == 0) st->display_pid = 1;
+    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->fake_pid); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -247,8 +247,7 @@ int64_t lucas_sys_getpid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
 int64_t lucas_sys_gettid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
-    if (st->display_pid == 0) st->display_pid = 1;
+    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->fake_pid); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -737,8 +736,7 @@ int64_t lucas_sys_getpgrp(lucas_state_t *st,
     }
     /* OBSD-ζ · process-group id mirrors the randomized display_pid so
      * anti-fingerprinting is consistent across all pid-returning calls. */
-    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
-    if (st->display_pid == 0) st->display_pid = 1;
+    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->fake_pid); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -779,8 +777,7 @@ int64_t lucas_sys_getpgid(lucas_state_t *st,
         return (int64_t)pgid;
     }
     /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
-    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
-    if (st->display_pid == 0) st->display_pid = 1;
+    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->fake_pid); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -804,8 +801,7 @@ int64_t lucas_sys_setsid(lucas_state_t *st,
         return (int64_t)sid;
     }
     /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
-    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
-    if (st->display_pid == 0) st->display_pid = 1;
+    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->fake_pid); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -825,8 +821,7 @@ int64_t lucas_sys_getsid(lucas_state_t *st,
     if (ok && view.valid && view.sid != 0) return (int64_t)view.sid;
 
     /* Fallback · OBSD-ζ anti-fingerprinting: return randomized display_pid. */
-    if (st->display_pid == 0) st->display_pid = sotos_arc4random();
-    if (st->display_pid == 0) st->display_pid = 1;
+    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->fake_pid); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
