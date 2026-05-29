@@ -762,8 +762,17 @@ across 7 feature PRs:
   CPython / shell / sto) into binstore and shrink the CPIO accordingly.
   The 32 MiB binstore region is deliberately pre-provisioned with headroom
   for CPython.
-- **SP3** — the integrated dev loop (sotnano edit ↔ tcc ↔ run) + source/
-  binary persistence and ergonomics.
+- **`v0.34.0-tcc-libc`** — musl-linked `tcc -o` emit, so emitted programs
+  can use `printf`/libc instead of only freestanding raw syscalls.  The
+  genuinely valuable next step for the in-OS dev environment.
+- **SP3 — dropped (2026-05-29).**  The original SP3 sketch was an
+  editor-integrated edit↔compile↔run loop; it is **not being built**.  In
+  the natural Unix flow the editor and compile/run stay separate, so baking
+  compile-run into the editor would be an anti-pattern — and the flow
+  already works post-SP2: `sotnano /tmp/x.c` → `tcc -o /tmp/x.elf
+  /tmp/x.c` → `run /tmp/x.elf` (= nano + cc + ./a.out).  Any leftover
+  ergonomics (`run` argv beyond argv[0], listing emitted binaries) are
+  YAGNI — done opportunistically, not as an arc.
 
 ### α deferred items
 
@@ -942,4 +951,4 @@ For reference when scoping syscall stub work.
 
 ---
 
-*End of HORIZON.md — updated 2026-05-28 at session close after the TCC emit + sotfs load/run arc (SP2 · v0.33.0-tcc-emit · image grown to 64 MiB, binstore region + backend, unified spawn_load_elf resolver, TCC migrated CPIO→binstore, writable graph 64→256 blocks, `tcc -o` emit + untrusted `run`).  Queued: SP2-migración (busybox/CPython/shell/sto → binstore + CPIO shrink), SP3 (dev-loop UX), the slipped musl stretch (renumbers to v0.34.0-tcc-libc, since v0.33.0 is now taken by this emit arc), and Spec C (procd reaper).*
+*End of HORIZON.md — updated 2026-05-29 at session close after the TCC emit + sotfs load/run arc (SP2 · v0.33.0-tcc-emit · image grown to 64 MiB, binstore region + backend, unified spawn_load_elf resolver, TCC migrated CPIO→binstore, writable graph 64→256 blocks, `tcc -o` emit + untrusted `run`).  Queued: SP2-migración (busybox/CPython/shell/sto → binstore + CPIO shrink), the musl emit arc v0.34.0-tcc-libc (printf/libc programs · the next dev-env step), and Spec C (procd reaper).  SP3 (editor-integrated dev loop) was dropped 2026-05-29 — anti-Unix; the edit→compile→run flow already works post-SP2 (sotnano + tcc -o + run = nano + cc + ./a.out).*
