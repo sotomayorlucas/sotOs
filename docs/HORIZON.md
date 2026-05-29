@@ -37,7 +37,7 @@
 | Writable on-disk binstore + updatable TCC (A2) | Done · v0.36.0-rwbinstore (rwbinstore [80,92M) · `bininstall` · tcc runs from writable copy · persists simreboot) |
 | procd reaper (Spec C) | Interim done · v0.37.0-reaper (orch zombie-table evict-oldest + honest evicted accounting + deterministic self-test · procd-authoritative GC still gated on the procd writer-gate) |
 | Demo log hygiene (C1) | Done · v0.38.0-loghygiene (STO fallback wording · canary creds · [trust] transition line · deception-policy banner · ricci human reading · mmap log coalescing) |
-| Demo mode (C2 · 15-pt feedback) | Done · v0.39.0-demomode (phase banners · benign baseline · guest-stdout tag · incident summary + `incident` cmd · post-attack integrity check · bounded claims · #10 demo-seed deferred). Closes the 15-point demo feedback with C1. |
+| Demo mode (C2 · 15-pt feedback) | Done · v0.39.0-demomode + v0.39.1 (phase banners · benign baseline · incident summary + `incident` cmd · post-attack integrity check · bounded claims). #3 guest-stdout tag reverted in v0.39.1 (mis-attributed on the shared serial) · #3 + #10 deferred. 13/15 feedback items closed with C1. |
 | Performance benchmarks | ~3 | 1 | Validation |
 
 > **sotnano v2 deferrals** (out of scope for v0.29.0-sotnano): horizontal

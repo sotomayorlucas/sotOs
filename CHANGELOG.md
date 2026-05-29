@@ -38,6 +38,33 @@ Placeholder for the next milestone. Work currently in flight:
 
 ---
 
+## [v0.39.1-demomode] · 2026-05-29
+
+Follow-up to v0.39.0: **revert the #3 guest-stdout tag**. A boot-output review
+showed the `│guest:<pid>│` line-prefix was **mis-attributing**: 22 of 26 tags
+landed on system `[lucas]`/`[orch]` trace lines, while the headline guest
+output (`[st-hello] tcc-run OK`, `[sp2-libc] hello from musl printf`) was left
+untagged. Root cause: guest output (`write_serial`) and system trace
+(`printf`) interleave on the one shared serial console, and a single global
+line-start flag desyncs whenever a guest write lacks a trailing newline — so
+the prefix precedes the next (often system) line. The tag was therefore
+*more* confusing than no tag (the opposite of #3's intent).
+
+### Changed
+
+- Reverted the `lucas_sys_write` / `write_serial` guest tag
+  (`src/lucas/handlers_fs.c`) and removed the `DEMO·guest-tag` gate.
+
+### Notes
+
+- **#3 deferred (with #10).** Correct guest-output separation on a shared
+  console needs either a real second channel or per-line buffering with the
+  system trace cooperating on line boundaries — out of scope for a patch.
+  The other six C2 items (phases, baseline, incident summary, integrity
+  check, bounded claims) are unaffected and stay.
+
+---
+
 ## [v0.39.0-demomode] · 2026-05-29
 
 Demo mode (Arc C2 · demo-feedback #3, #4, #7, #9, #14, #15 · #10 deferred).
