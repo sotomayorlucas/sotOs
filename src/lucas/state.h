@@ -81,6 +81,12 @@ typedef struct lucas_fd {
      * Python's recv-loop terminates cleanly.  Cleared by close() via the
      * existing memset-on-free path. */
     uint8_t            phantom_recv_consumed;
+    /* L12-beta · narrow AF_UNIX route state for /run/user/1000/wayland-0.
+     * General AF_UNIX stays out of scope; this records only the compositor
+     * path and route cap captured by orch bootstrap. */
+    uint8_t            wayland_connected;
+    seL4_CPtr          wayland_route_ep;
+    char               unix_path[108];
     /* sotNet γ-3-γ-2b · connected-socket peer cached at connect() time, so a
      * connected send()/recv() (no per-call address) routes over the byte-pipe.
      * Network byte order · 0 = not connected. */

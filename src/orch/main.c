@@ -281,6 +281,12 @@ static uint32_t g_p2c_rd         = 0;
  * orch_get_phantom_event_ep. */
 int orch_bytepipe_ready(void) { return g_bytepipe_ready; }
 
+/* L12-beta · Wayland compositor route.  The cap itself stays in orch's CSpace;
+ * LUCAS only needs readiness for connect(AF_UNIX, wayland-0) in this cut. */
+static seL4_CPtr g_wayland_listen_ep = 0;
+int orch_wayland_ready(void) { return g_wayland_listen_ep != 0; }
+seL4_CPtr orch_wayland_listen_ep(void) { return g_wayland_listen_ep; }
+
 /* sotNet γ-3-γ-1 · drain any reply bytes the responder pushed into p2c and
  * deliver them to the addressed sotbox's recv queue.  Cursor-driven and
  * idempotent: safe to call both opportunistically (every main-loop pass) and
@@ -693,6 +699,11 @@ int main(int argc, char *argv[]) {
                 printf("[orch] sotcron listen EP slot=%lu (%s)\n",
                        (unsigned long)g_sotcron_listen_ep,
                        g_sotcron_listen_ep ? "active" : "absent · cron disabled");
+
+                g_wayland_listen_ep = (seL4_CPtr)bs.wayland_listen_ep_slot;
+                printf("[orch] wayland route slot=%lu (%s)\n",
+                       (unsigned long)g_wayland_listen_ep,
+                       g_wayland_listen_ep ? "active" : "absent · wayland-0 disabled");
 
                 int rc = orch_bootstrap_init(&bs);
                 if (rc != 0) {

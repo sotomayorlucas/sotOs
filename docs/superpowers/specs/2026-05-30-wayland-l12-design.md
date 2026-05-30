@@ -1,6 +1,6 @@
 # L12 Wayland compositor · design
 
-> **Status**: DESIGNED · operator-approved direction (2026-05-30) · execution-ready for L12-alpha.
+> **Status**: L12-alpha shipped · L12-beta implemented locally · next cut is L12-gamma.
 > **Scope**: native sotOs Wayland substrate, deliberately narrow for the first
 > arc. L12 exits when a real Wayland-ish client can connect to
 > `/run/user/1000/wayland-0`, perform the minimal `wl_display` / `wl_registry`
@@ -63,8 +63,9 @@ does not alter socket behavior yet.
 - `connect()` parses `sockaddr_un`; the one supported path is
   `/run/user/1000/wayland-0`.
 - A connected fd records domain/path and the compositor route slot.
-- Gate: a static test client reaches `connect()` success; other AF_UNIX paths
-  still fail clearly.
+- Gate: static fixture `wayland_connect.bin` first proves an unsupported
+  AF_UNIX path is refused, then reaches `connect()` success on
+  `/run/user/1000/wayland-0`.
 
 ### L12-gamma · minimal wl_display sync
 
@@ -100,3 +101,10 @@ L12-alpha, require:
   re-exposes the known redirected-recv timing window, widen the spin-yield bound
   to 300k as the already-designed hardening.
 - existing boot gates around procd/sotnet/poweroff do not regress
+
+For L12-beta, additionally require:
+
+- `[wayland-connect] bad path refused OK`
+- `[wayland-connect] connect OK`
+- `[wayland] ... /run/user/1000/wayland-0 ... -> OK`
+- TLS probe still reaches `handshake OK` and `app-data OK`
