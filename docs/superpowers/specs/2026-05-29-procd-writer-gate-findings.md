@@ -1,10 +1,36 @@
 # procd writer-gate / authoritative-GC · investigation + attempt findings
 
-> **Status**: Investigated + attempted + reverted (boot-safe). NOT shipped — the
-> RO cross-mapping has a real blocker (below). This doc is the design-of-record
-> so the next attempt is a clean, well-scoped arc.
+> **Status**: ✅ RESOLVED — shipped. Implemented per the plan
+> `docs/superpowers/plans/2026-05-29-procd-authoritative-gc.md`. The original
+> blocker (`vspace_share_mem` faulting the leaky root vspace) is sidestepped;
+> the cross-vspace SHM (RW→procd, RO→orch), the real ring drain, and the WAL
+> writer-gate flip are all in. This doc is retained as the design-of-record +
+> post-mortem of the two dead-ends hit on the way.
 > **Relates to**: the long-deferred α/β/γ item "procd writer gate (deadlock
 > workaround · needs async SHM-ring transport)" / "procd-authoritative GC".
+>
+> ## What shipped (vs §3-4 below)
+> - **Mapping recipe** — NOT `vspace_share_mem` (§3) and NOT the higher-level
+>   `vspace_t` abstraction (`vspace_reserve_range`/`vspace_map_pages_at_vaddr`)
+>   either: that ALSO faults the rootserver because it walks sel4utils
+>   bookkeeping allocated in root's leaky vspace. The working path is
+>   **`sel4utils_map_page` on the child PD caps** (`procd->pd.cptr` /
+>   `orch->pd.cptr`) at fixed high vaddrs (0x800000000 RW / 0x900000000 RO) —
+>   raw cap ops + vka-allocated paging structures, no bookkeeping. (`src/root/
+>   procd_shm_map.c`.) 256 frames + RO copies (`vka_cnode_copy(seL4_CanRead)`).
+> - **WAL gate** — flipped the non-blocking way: orch snapshots procd's
+>   authoritative `proc_t` table to the WAL **in-process** at WAL-init time
+>   (`procd_wal_snapshot` in `src/sotfs/replay_procd.c`, invoked from
+>   `backends_sotfs.c` after `sotfs_wal_replay_apply`). procd's blocking
+>   `g_wal_attached` path stays 0 (retired) — no procd→orch `seL4_Call`.
+> - **SCOPED OUT (deliberate · §5 "Option a" caveat)** — the latency-critical
+>   hot-path readers (`lucas_procd_view_*`, `fork.c` phantom detection) are
+>   left on their fast legacy path: `procd_client.c`'s `g_procd_shm_base` stays
+>   0. Pointing it at the live table puts an unbounded-seqlock-spin + 256-slot
+>   scan on every syscall lookup and slows the demo ~3×. orch's WAL/drain uses
+>   a DEDICATED `g_procd_shm_ro` instead. Routing the hot-path readers through
+>   the live table is a separate future arc — exactly the "do NOT re-route the
+>   wait4 quick-path" guidance in §5.
 
 ## 1 · What's already DONE (verified by a 5-reader exploration)
 - **procd's event writer is COMPLETE**: every lifecycle handler

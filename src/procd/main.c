@@ -9,6 +9,10 @@
  * argv[2] = (optional) PR 4 · notification slot in procd's CSpace; if
  *           present, procd seL4_Signals on it after publishing each
  *           event so subscribers (orch first) can wake up + drain.
+ * argv[4] = (optional) procd-authoritative-GC · RW vaddr of the 1 MiB SHM
+ *           that root cross-mapped into procd's vspace (and RO into orch).
+ *           When present procd initializes the shared frames (visible RO to
+ *           orch) instead of the private .bss buffer.
  *
  * PR 5 · CROSSING-OF-RUBICON · the idle Yield loop is replaced by a real
  * IPC dispatcher.  Requests arrive packed in MRs (MR(0)=op, MR(1..)=op-
@@ -79,7 +83,7 @@ int sotfs_wal_log_procd_mut(const sotfs_wal_payload_procd_mut_t *p) {
     return (int)seL4_GetMR(0);
 }
 
-extern void *procd_shm_init(void);
+extern void *procd_shm_init(void *shm_base);
 extern procd_reply_t procd_handle_spawn      (const procd_request_t *req);
 extern procd_reply_t procd_handle_fork       (const procd_request_t *req);
 extern procd_reply_t procd_handle_exit       (const procd_request_t *req);
@@ -131,6 +135,10 @@ int main(int argc, char *argv[]) {
      * via the in-process WAL call.  Only the procd-authoritative proc_t
      * deltas miss this PR · they ship in PR 5. */
     seL4_CPtr wal_ep    = (argc > 3) ? (seL4_CPtr)atol(argv[3]) : 0;
+    /* procd-authoritative-GC · argv[4] = RW vaddr of the 1 MiB SHM that root
+     * cross-mapped into our vspace (and RO into orch).  NULL/absent → fall
+     * back to the private .bss buffer (NTF-only legacy mode). */
+    void *shm_base      = (argc > 4) ? (void *)(uintptr_t)atol(argv[4]) : (void *)0;
 
     if (wal_ep != 0) {
         g_sotfs_wal_ep = wal_ep;
@@ -158,7 +166,7 @@ int main(int argc, char *argv[]) {
      * it that way (NTF-only fallback per the plan).  PR 5 promotes it
      * to a frame-backed mapping shared RO with subscribers as part of
      * the OP_SPAWN migration. */
-    void *shm = procd_shm_init();
+    void *shm = procd_shm_init(shm_base);
     procd_shm_header_t *h = (procd_shm_header_t *)shm;
     printf("[procd] shm ready · base=%p magic=0x%lx abi=%u table_n=%u\n",
            shm, (unsigned long)h->magic, h->abi_version, h->table_n);

@@ -47,6 +47,7 @@ MakeCPIO(children_archive.o "${CHILD_BINS}"
 add_executable(sotOs-root
     main.c
     bootstrap.c
+    procd_shm_map.c
     children_archive.o
 )
 

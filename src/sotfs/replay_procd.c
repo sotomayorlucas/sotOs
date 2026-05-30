@@ -110,3 +110,65 @@ int procd_wal_replay(void) {
            applied, scanned, skipped_torn, skipped_no_shm);
     return (int)applied;
 }
+
+/* procd-authoritative-GC · durable snapshot of procd's authoritative proc
+ * table into the WAL.  The symmetric counterpart to the replay scan above:
+ * replay is WAL→table, this is table→WAL.  Runs once at WAL-replay time
+ * (orch's address space · WAL backend ready · g_procd_shm_base live).
+ *
+ * This is how procd's proc_t state reaches the WAL now that the blocking
+ * procd→orch SOTFS_OP_WAL_LOG writer is retired (procd's g_wal_attached
+ * stays 0 · see src/procd/main.c).  orch reads procd's RO-mapped table and
+ * writes the records itself, in-process, with no IPC.  procd publishes its
+ * boot-time PROC_BORN events before the WAL backend is up, so a drain-time
+ * mirror would miss them; snapshotting at WAL-init captures the live table
+ * regardless of event timing. */
+/* orch's dedicated RO view of procd's SHM (set by orch BOOTSTRAP · main.c).
+ * Distinct from g_procd_shm_base above, which gates the hot-path lucas/fork
+ * readers and stays 0 by design.  The snapshot reads the live table through
+ * this RO mapping without touching the latency-critical path. */
+extern void *g_procd_shm_ro;
+
+int procd_wal_snapshot(void) {
+    if (g_procd_shm_ro == NULL) return 0;
+    procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_ro;
+    if (hdr->magic != PROCD_SHM_MAGIC) return 0;
+    uint32_t n = hdr->table_n;
+    if (n > PROCD_MAX_PROCS) n = PROCD_MAX_PROCS;
+
+    uint32_t wrote = 0;
+    for (uint32_t slot = 1; slot < n; ++slot) {
+        proc_t *p = (proc_t *)((uint8_t *)g_procd_shm_ro + hdr->table_ofs +
+                               sizeof(proc_t) * slot);
+
+        /* seqlock read · snapshot the proc_t between two even, equal version
+         * reads so a concurrent procd mutation cannot tear the record. */
+        proc_t snap;
+        int ok = 0;
+        for (int tries = 0; tries < 8; ++tries) {
+            uint64_t v1 = p->version;
+            if (v1 & 1ull) continue;            /* writer mid-update */
+            memcpy(&snap, p, sizeof(snap));
+            uint64_t v2 = p->version;
+            if (v1 == v2) { ok = 1; break; }
+        }
+        if (!ok || snap.state == PROC_STATE_FREE) continue;
+
+        sotfs_wal_payload_procd_mut_t rec;
+        memset(&rec, 0, sizeof(rec));
+        rec.slot         = snap.slot;
+        rec.fake_pid     = snap.fake_pid;
+        rec.ppid         = snap.ppid;
+        rec.pgid         = snap.pgid;
+        rec.sid          = snap.sid;
+        rec.tier         = (uint16_t)snap.tier;
+        rec.functor_fs   = snap.functor_fs;
+        rec.functor_net  = snap.functor_net;
+        rec.functor_proc = snap.functor_proc;
+        rec.state        = (uint8_t)snap.state;
+        rec.pledge_mask  = snap.pledge_mask;
+        if (sotfs_wal_log_procd_mut(&rec) == 0) wrote++;
+    }
+    printf("[procd] WAL snapshot · %u proc_t record(s) durably logged\n", wrote);
+    return (int)wrote;
+}

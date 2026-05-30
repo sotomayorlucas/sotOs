@@ -39,6 +39,13 @@ declare -a CHECKS=(
   "PROCD·ring·unit:\\[procd-unit\\] PASS test_event_ring_overflow"
   "PROCD·ring·marker:\\[procd\\] event channel marker published"
   "PROCD·ring·e2e:\\[orch\\] procd-ev kind=0x10 slot=0"
+  # procd-authoritative-GC · proves orch read procd's SHM header through the
+  # RO cross-vspace mapping (impossible in the old NTF-only synthesizer mode).
+  "PROCD·xvm:\\[orch\\] procd ring resolved · base="
+  # procd-authoritative-GC · proves the WAL writer gate is flipped: orch
+  # mirrors procd's proc_t mutations to the WAL in-process from its drain
+  # (no procd→orch seL4_Call · the old blocking/deadlock path stays retired).
+  "WAL·procd-mut:\\[wal\\] kind=procd_mut slot="
   # PR 5/7 · OP_SPAWN announce / handler smoke checks.  PR 7 dropped
   # the PROCD_TAKEOVER_SPAWN gate · the announce path is now always
   # active on every build.

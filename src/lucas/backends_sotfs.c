@@ -167,6 +167,14 @@ static void lazy_init(void)
      * (procd / sentinel / sotnet) to per-subsystem replays. */
     sotfs_wal_replay_apply(&g_sotfs);   /* replays any records written in a prior boot */
 
+    /* procd-authoritative-GC · now that the WAL backend is up AND replay-apply
+     * has finalized the append cursor, durably snapshot procd's authoritative
+     * proc table to the WAL (orch-side, in-process · the non-blocking
+     * replacement for procd's retired blocking WAL writer).  Must run AFTER
+     * replay_apply returns — writing mid-replay corrupts the append cursor. */
+    extern int procd_wal_snapshot(void);
+    (void)procd_wal_snapshot();
+
     /* sotFS-ζ · plant welcome + honey bait files via the new API. */
     const char *welcome = "HOLA from sotFS-α DPO\n";
     lucas_sotfs_plant("/welcome", welcome, strlen(welcome));

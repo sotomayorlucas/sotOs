@@ -40,6 +40,9 @@
  * ships in PR 5; today we only consume the NTF half so we print a
  * synthesized event line from the marker procd publishes at startup. */
 #include <procd/events.h>
+/* procd-authoritative-GC · real cross-vspace ring drain + proc_t WAL mirror. */
+#include <procd/shm.h>    /* procd_shm_header_t, PROCD_SHM_MAGIC, PROCD_SHM_BYTES */
+#include <procd/proc.h>   /* proc_t (Task 5 WAL mirror) */
 /* β · init-cron PR 6 · orch forwards each PROCD_EV_PROC_EXITED into
  * sotinit's listen EP as a one-way SOTINIT_OP_PROC_EXITED notification.
  * sotinit applies its per-unit Restart= policy (no / on-failure /
@@ -248,10 +251,23 @@ static uint8_t  g_sentinel_log_full = 0;
  *                       the NTF alone (NTF-only fallback).
  *   g_procd_tail     · orch-side consumer cursor into the ring.
  *   g_procd_signals  · count of NTF wake-ups observed (for diagnostics). */
-static seL4_CPtr           g_procd_ntf     = 0;
-static procd_event_ring_t *g_procd_ring    = NULL;
-static uint64_t            g_procd_tail    = 0;
-static uint64_t            g_procd_signals = 0;
+static seL4_CPtr           g_procd_ntf      = 0;
+static procd_event_ring_t *g_procd_ring     = NULL;
+static uint64_t            g_procd_tail     = 0;
+static uint64_t            g_procd_signals  = 0;
+
+/* orch's RO view of procd's 1 MiB SHM · drives the event-ring drain (real
+ * procd events → sentinel-log) and the boot-time WAL snapshot of procd's
+ * authoritative proc table (sotfs/replay_procd.c reads this).
+ *
+ * DELIBERATELY DISTINCT from procd_client.c's g_procd_shm_base, which gates
+ * the LATENCY-CRITICAL lucas/fork hot-path readers (lucas_procd_view_*,
+ * phantom-fork detection).  That global stays 0 by design: pointing it at the
+ * live table puts an unbounded-seqlock-spin + 256-slot scan on every syscall
+ * lookup and slows the demo ~3×.  Making the hot-path readers consume the live
+ * table is a separate future arc (findings doc §5 · "do NOT re-route the
+ * latency-critical wait4 quick-path"). */
+void *g_procd_shm_ro = NULL;
 
 /* β · PR 5 · sotinit listen EP cap in orch's CSpace.  Captured from the
  * BOOTSTRAP message (bs.sotinit_listen_ep_slot) so the ORCH_OP_SPAWN_NATIVE
@@ -298,6 +314,23 @@ static void orch_procd_drain(void)
     seL4_Poll(g_procd_ntf, &badge);
     if (badge == 0) return;
     g_procd_signals++;
+    /* procd-authoritative-GC · lazy-resolve the ring from the RO SHM header.
+     * procd stamps PROCD_SHM_MAGIC + evring_ofs in procd_shm_init; until then
+     * we stay in the NTF-only fallback.  Magic + bounds checked before we
+     * trust the offset (a stale/uninitialized header must not be treated as
+     * a ring). */
+    if (g_procd_ring == NULL && g_procd_shm_ro != NULL) {
+        procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_ro;
+        if (hdr->magic == PROCD_SHM_MAGIC &&
+            hdr->evring_ofs > 0 &&
+            hdr->evring_ofs + sizeof(procd_event_ring_t) <= PROCD_SHM_BYTES) {
+            g_procd_ring = (procd_event_ring_t *)
+                ((uint8_t *)g_procd_shm_ro + hdr->evring_ofs);
+            printf("[orch] procd ring resolved · base=%p evring_ofs=%u ring=%p\n",
+                   g_procd_shm_ro, (unsigned)hdr->evring_ofs,
+                   (void *)g_procd_ring);
+        }
+    }
     if (g_procd_ring != NULL) {
         procd_event_t buf[16];
         int overflow = 0;
@@ -473,16 +506,16 @@ int main(int argc, char *argv[]) {
                            (unsigned long)bs.ut_paddr[i],
                            (unsigned long)bs.ut_is_device[i]);
                 }
-                /* procd PR 4 · capture procd's event-channel state from
-                 * bootstrap.  In PR 4 only the NTF cap arrives; the SHM
-                 * base lands in PR 5 alongside the OP_SPAWN migration. */
-                g_procd_ntf  = (seL4_CPtr)bs.procd_event_ntf_slot;
-                g_procd_ring = (bs.procd_shm_base != 0)
-                                ? (procd_event_ring_t *)(uintptr_t)bs.procd_shm_base
-                                : NULL;
-                printf("[orch] procd channel · ntf=%lu ring_base=%p (NTF-%s mode)\n",
-                       (unsigned long)g_procd_ntf, (void *)g_procd_ring,
-                       g_procd_ring ? "drain" : "only");
+                /* procd-authoritative-GC · capture procd's event channel.
+                 * The NTF cap is live immediately; the SHM ring is resolved
+                 * lazily in orch_procd_drain (procd may not have stamped the
+                 * header yet at this instant). */
+                g_procd_ntf    = (seL4_CPtr)bs.procd_event_ntf_slot;
+                g_procd_shm_ro = (void *)(uintptr_t)bs.procd_shm_base;
+                g_procd_ring   = NULL;   /* resolved on first valid header */
+                printf("[orch] procd channel · ntf=%lu shm_ro=%p (%s)\n",
+                       (unsigned long)g_procd_ntf, g_procd_shm_ro,
+                       g_procd_shm_ro ? "xvm-drain pending" : "NTF-only");
 
                 /* procd PR 5 · CROSSING-OF-RUBICON · capture the listen
                  * EP cap so orch can seL4_Call into procd.  Defined in

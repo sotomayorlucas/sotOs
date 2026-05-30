@@ -15,6 +15,7 @@
  */
 
 #include "bootstrap.h"
+#include "procd_shm_map.h"
 #include <stdio.h>
 #include <string.h>
 #include <sotos/string.h>
@@ -399,6 +400,28 @@ int main(void)
         printf("[root] orchestrator EP=%lu\n", (unsigned long)orch_ep);
     }
 
+    /* procd-authoritative-GC · cross-vspace SHM mapping (replaces the PR4
+     * NTF-only deferral).  Allocate the 1 MiB SHM as explicit frames NOW,
+     * while the allocman pool is fresh and before untyped delegation, then
+     * map RW into procd + RO into orch.  procd is configured (Phase 1) but
+     * not yet resumed, so it cannot touch the region before it is mapped;
+     * orch is running but never dereferences it until BOOTSTRAP + a drain
+     * signal.  The vaddrs are consumed below: rw → procd argv[4],
+     * ro → bs.procd_shm_base. */
+    uintptr_t procd_shm_rw_vaddr = 0;   /* procd's RW view  → argv[4]          */
+    uintptr_t procd_shm_ro_vaddr = 0;   /* orch's RO view   → bs.procd_shm_base */
+    if (procd_configured && orch_rc == 0 && orch_ep != 0) {
+        int map_rc = root_map_procd_shm(&env, &procd_proc, &orch_proc,
+                                        &procd_shm_rw_vaddr,
+                                        &procd_shm_ro_vaddr);
+        if (map_rc != 0) {
+            printf("[root] procd SHM cross-map failed (rc=%d) · NTF-only fallback\n",
+                   map_rc);
+            procd_shm_rw_vaddr = 0;
+            procd_shm_ro_vaddr = 0;
+        }
+    }
+
     /* T3: iterate untypeds, delegate non-device ones >= 2^18 (256 KiB) into
      * the orchestrator's CSpace, then send the BOOTSTRAP message with the
      * populated orch_bootstrap_info_t payload. */
@@ -695,11 +718,10 @@ int main(void)
             &orch_proc, pd_ntf_path_for_orch, seL4_AllRights, 0 /* unbadged */);
         if (procd_ntf_slot_in_orch != 0) {
             bs.procd_event_ntf_slot = (uint64_t)procd_ntf_slot_in_orch;
-            /* PR 5 keeps the SHM cross-vspace mapping deferred to PR 6+
-             * because the OP_SPAWN payload fits in MRs (5 words today,
-             * 120-word budget).  procd_shm_base stays 0 so orch's main
-             * loop keeps the NTF-only synthesizer branch live. */
-            bs.procd_shm_base       = 0;
+            /* procd-authoritative-GC · hand orch the RO view of the
+             * cross-mapped SHM (allocated + mapped right after orch spawn).
+             * 0 if the mapping failed → orch stays in NTF-only mode. */
+            bs.procd_shm_base       = (uint64_t)procd_shm_ro_vaddr;
             printf("[root] procd NTF minted into orch · orch_slot=%lu\n",
                    (unsigned long)procd_ntf_slot_in_orch);
         } else {
@@ -823,6 +845,7 @@ int main(void)
         char procd_argv1[32];
         char procd_argv2[32];
         char procd_argv3[32];
+        char procd_argv4[32];
         snprintf(procd_argv0, sizeof(procd_argv0), "sotOs-procd");
         snprintf(procd_argv1, sizeof(procd_argv1), "%lu",
                  (unsigned long)procd_listen_slot);
@@ -830,11 +853,13 @@ int main(void)
                  (unsigned long)procd_ntf_slot_in_procd);
         snprintf(procd_argv3, sizeof(procd_argv3), "%lu",
                  (unsigned long)procd_wal_ep_slot);
-        char *procd_argv_ptrs[4] = { procd_argv0, procd_argv1, procd_argv2,
-                                     procd_argv3 };
+        snprintf(procd_argv4, sizeof(procd_argv4), "%lu",
+                 (unsigned long)procd_shm_rw_vaddr);
+        char *procd_argv_ptrs[5] = { procd_argv0, procd_argv1, procd_argv2,
+                                     procd_argv3, procd_argv4 };
 
         int pd_run_rc = sel4utils_spawn_process_v(
-            &procd_proc, &env.vka, &env.vspace, 4, procd_argv_ptrs, 1 /* resume */);
+            &procd_proc, &env.vka, &env.vspace, 5, procd_argv_ptrs, 1 /* resume */);
         if (pd_run_rc != 0) {
             printf("[root] procd spawn failed (rc=%d)\n", pd_run_rc);
         } else {
