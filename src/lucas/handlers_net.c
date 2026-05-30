@@ -623,7 +623,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st,
             uint32_t scap = (buf_size < sizeof(sbuf)) ? (uint32_t)buf_size
                                                       : (uint32_t)sizeof(sbuf);
             uint32_t got = 0;
-            for (int spin = 0; spin < 100000; spin++) {
+            for (int spin = 0; spin < 300000; spin++) {
                 got = orch_bytepipe_p2c_pull(sbuf, scap);
                 if (got > 0) break;
                 seL4_Yield();  /* let the responder run + fill p2c */

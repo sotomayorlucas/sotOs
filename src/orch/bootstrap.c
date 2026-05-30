@@ -153,6 +153,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->sotcron_listen_ep_slot >= free_start) {
         free_start = (seL4_CPtr)bs->sotcron_listen_ep_slot + 1;
     }
+    /* L12-alpha: root may have placed the Wayland compositor listen EP into
+     * orch's CSpace. Reserve the slot for the future AF_UNIX route. */
+    if (bs->wayland_listen_ep_slot != 0
+        && (seL4_CPtr)bs->wayland_listen_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->wayland_listen_ep_slot + 1;
+    }
     seL4_CPtr free_end   = (seL4_CPtr)1u << 17;   /* T3 created a 17-bit cnode · L11-β-2 */
 
     g_allocman = bootstrap_use_current_1level(
@@ -370,6 +376,10 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
          * S-THRESH) fires ORCH_OP_PROMOTE_TIER when a sotbox crosses 51
          * writes organically. */
     }
+
+    printf("[orch] wayland listen EP slot=%lu (%s)\n",
+           (unsigned long)bs->wayland_listen_ep_slot,
+           bs->wayland_listen_ep_slot ? "active" : "absent · wayland-0 disabled");
     /* Captured sotfs.img sector-0 bytes, used later for PCR 10 measured-boot.
      * 512 B is enough to fingerprint the on-disk header without hammering
      * virtio-blk with thousands of follow-up reads at bootstrap time. */
