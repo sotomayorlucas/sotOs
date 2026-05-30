@@ -18,19 +18,34 @@
 >   `orch->pd.cptr`) at fixed high vaddrs (0x800000000 RW / 0x900000000 RO) —
 >   raw cap ops + vka-allocated paging structures, no bookkeeping. (`src/root/
 >   procd_shm_map.c`.) 256 frames + RO copies (`vka_cnode_copy(seL4_CanRead)`).
-> - **WAL gate** — flipped the non-blocking way: orch snapshots procd's
->   authoritative `proc_t` table to the WAL **in-process** at WAL-init time
->   (`procd_wal_snapshot` in `src/sotfs/replay_procd.c`, invoked from
->   `backends_sotfs.c` after `sotfs_wal_replay_apply`). procd's blocking
->   `g_wal_attached` path stays 0 (retired) — no procd→orch `seL4_Call`.
-> - **SCOPED OUT (deliberate · §5 "Option a" caveat)** — the latency-critical
->   hot-path readers (`lucas_procd_view_*`, `fork.c` phantom detection) are
->   left on their fast legacy path: `procd_client.c`'s `g_procd_shm_base` stays
->   0. Pointing it at the live table puts an unbounded-seqlock-spin + 256-slot
->   scan on every syscall lookup and slows the demo ~3×. orch's WAL/drain uses
->   a DEDICATED `g_procd_shm_ro` instead. Routing the hot-path readers through
->   the live table is a separate future arc — exactly the "do NOT re-route the
->   wait4 quick-path" guidance in §5.
+> - **WAL gate** — flipped the non-blocking way: procd's blocking
+>   `g_wal_attached` path is RETIRED (stays 0 permanently); orch writes
+>   procd's `proc_t` state to the WAL **in-process** via `g_procd_shm_ro`.
+>   Three write points (all orch-side, no procd→orch `seL4_Call`):
+>   (a) **boot snapshot** at WAL-init (`procd_wal_snapshot`, from
+>   `backends_sotfs.c` after `sotfs_wal_replay_apply`); (b) **continuous
+>   per-event mirror** in `orch_procd_drain` (`orch_procd_wal_mirror_slot` ·
+>   logs the proc_t for each drained lifecycle event — tier changes, exits);
+>   (c) **final snapshot at poweroff**. Verified: 28 `procd_mut` records across
+>   a demo incl. ZOMBIE procs + `TIER_CHANGED 0→1→2` escalations.
+> - **The WAL is a forward AUDIT TRAIL, not a restore source.** `procd_wal_replay`
+>   scans the records but intentionally does NOT apply them (it gates on
+>   `g_procd_shm_base`=0, and orch's mapping is RO): restoring a prior boot's
+>   procs into a freshly-rebuilt table would be wrong. Closing a restore
+>   round-trip (procd-side replay or an orch→procd boot IPC) is a separate
+>   future arc.
+> - **SCOPED OUT (deliberate · §5 "Option a" caveat) — two named future arcs:**
+>   1. **Hot-path readers consult procd** (`lucas_procd_view_*` for
+>      getppid/getsid/kill/wait4, `fork.c` phantom detection). `g_procd_shm_base`
+>      stays 0; orch's WAL/drain uses a DEDICATED `g_procd_shm_ro` instead. Two
+>      blockers, both real: (a) `lucas_procd_view_load` has an unbounded seqlock
+>      spin + 256-slot scan → ~3× demo slowdown (needs a bounded helper +
+>      slot-direct lookup using `st->procd_slot`); (b) procd's `proc_t` is not
+>      fully populated for `ppid/pgid/sid` at boot, so wiring those syscalls to
+>      read procd today would REGRESS them. Needs table-population work first.
+>   2. **Re-route the wait4/reap GC quick-path through procd.** Explicitly
+>      §5 "do NOT" — orch's evict-oldest zombie ring (v0.37.0) stays the
+>      performance cache. Not a gap.
 
 ## 1 · What's already DONE (verified by a 5-reader exploration)
 - **procd's event writer is COMPLETE**: every lifecycle handler

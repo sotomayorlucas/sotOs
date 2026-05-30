@@ -299,6 +299,54 @@ int g_wal_attached = 0;
 void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
                               uint64_t arg0, uint64_t arg1);
 
+/* procd-authoritative-GC · continuous WAL mirror.  When orch drains a procd
+ * lifecycle event it reads the event's proc_t through the RO cross-mapping
+ * (g_procd_shm_ro · seqlock-safe, bounded retry) and appends a procd_mut
+ * record to the WAL in-process.  This upgrades the boot-time snapshot to a
+ * CONTINUOUS durable mirror of procd's authoritative state as it mutates at
+ * runtime (tier changes, exits, ...).  Off the latency-critical path: it runs
+ * at event-drain time via g_procd_shm_ro, NOT the syscall-hot g_procd_shm_base
+ * (which stays 0 by design).  Best-effort: skips if the WAL isn't armed, the
+ * slot is out of range, or the read tears. */
+static void orch_procd_wal_mirror_slot(uint32_t slot)
+{
+    extern int g_wal_attached;
+    if (!g_wal_attached || g_procd_shm_ro == NULL) return;
+    if (slot == 0 || slot >= PROCD_MAX_PROCS) return;
+
+    procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_ro;
+    if (hdr->magic != PROCD_SHM_MAGIC || slot >= hdr->table_n) return;
+    const volatile proc_t *p = (const volatile proc_t *)
+        ((const uint8_t *)g_procd_shm_ro + hdr->table_ofs
+         + (size_t)slot * sizeof(proc_t));
+
+    proc_t snap;
+    int ok = 0;
+    for (int tries = 0; tries < 8; ++tries) {
+        uint64_t v1 = p->version;
+        if (v1 & 1ull) continue;                 /* writer mid-update */
+        memcpy(&snap, (const void *)p, sizeof(snap));
+        uint64_t v2 = p->version;
+        if (v1 == v2) { ok = 1; break; }
+    }
+    if (!ok || snap.state == PROC_STATE_FREE) return;
+
+    sotfs_wal_payload_procd_mut_t rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.slot         = snap.slot;
+    rec.fake_pid     = snap.fake_pid;
+    rec.ppid         = snap.ppid;
+    rec.pgid         = snap.pgid;
+    rec.sid          = snap.sid;
+    rec.tier         = (uint16_t)snap.tier;
+    rec.functor_fs   = snap.functor_fs;
+    rec.functor_net  = snap.functor_net;
+    rec.functor_proc = snap.functor_proc;
+    rec.state        = (uint8_t)snap.state;
+    rec.pledge_mask  = snap.pledge_mask;
+    (void)sotfs_wal_log_procd_mut(&rec);
+}
+
 /* procd PR 4 · non-blocking poll for procd NTF wake-ups.  Called from
  * the main loop after every seL4_Recv returns; if procd has Signaled
  * since the last poll, the notification word is non-zero and we either
@@ -383,6 +431,11 @@ static void orch_procd_drain(void)
             }
             orch_sentinel_log_append((uint32_t)buf[i].slot, skind,
                                       (uint64_t)buf[i].slot, arg1);
+
+            /* procd-authoritative-GC · continuous WAL mirror · durably log the
+             * authoritative proc_t for this event's slot (off hot-path · via
+             * g_procd_shm_ro at drain time · no procd→orch seL4_Call). */
+            orch_procd_wal_mirror_slot((uint32_t)buf[i].slot);
 
             /* β · init-cron PR 6 · forward PROC_EXITED to sotinit so it
              * can apply Restart= policy.  One-way NBSend so orch never
@@ -1659,6 +1712,14 @@ int main(int argc, char *argv[]) {
                              * orch holds the full-range x86 IOPort cap, so no
                              * new capability is needed. */
                             printf("[orch] POWEROFF · clean shutdown requested\n");
+                            /* procd-authoritative-GC · final durable snapshot
+                             * of procd's authoritative table before the
+                             * checkpoint, so any runtime mutation not yet
+                             * drained is persisted at the shutdown boundary. */
+                            {
+                                extern int procd_wal_snapshot(void);
+                                (void)procd_wal_snapshot();
+                            }
                             {
                                 sotfs_wal_payload_checkpoint_t ck;
                                 memset(&ck, 0, sizeof(ck));

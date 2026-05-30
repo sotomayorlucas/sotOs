@@ -116,24 +116,20 @@ int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
     seL4_CPtr ev_ntf    = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
     /* α · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
-     * The cap is captured so a future non-blocking transport (PR 5+ async
-     * SHM ring or dedicated sotfs daemon) can flip g_wal_attached without
-     * a fresh root mint.
+     * The cap is captured for diagnostics only.
      *
-     * IMPORTANT · g_wal_attached stays 0 in PR 4 because the synchronous
-     * seL4_Call back into orch's listen EP would deadlock: every procd
-     * lifecycle handler is itself invoked via seL4_Call from orch/lucas,
-     * so orch is blocked waiting for procd's reply at that moment and
-     * NOT in seL4_Recv on its listen EP.  The procd→orch WAL IPC would
-     * never complete.  PR 5 introduces an async SHM-ring transport that
-     * sidesteps this and flips the gate.
-     *
-     * Coverage parity for PR 4: lucas-side emitters in orch's address
-     * space already mirror their mutations via sotguard_emit (which
-     * directly calls sotfs_wal_log_sentinel_ev in-process · no IPC).
-     * Phantom redirects are mirrored directly from lucas/handlers_net.c
-     * via the in-process WAL call.  Only the procd-authoritative proc_t
-     * deltas miss this PR · they ship in PR 5. */
+     * IMPORTANT · g_wal_attached stays 0 PERMANENTLY by design (not deferred).
+     * A synchronous seL4_Call from a procd handler back into orch's listen EP
+     * would deadlock: every procd lifecycle handler is itself invoked via
+     * seL4_Call from orch/lucas, so orch is blocked waiting for procd's reply
+     * at that moment and NOT in seL4_Recv.  The procd→orch WAL IPC could never
+     * complete.  The procd-authoritative-GC arc RETIRED this path entirely:
+     * procd's proc_t state reaches the WAL from ORCH's side instead — orch
+     * reads procd's RO-mapped table (g_procd_shm_ro) and writes procd_mut
+     * records in-process (boot + poweroff snapshots in sotfs/replay_procd.c,
+     * and a per-event continuous mirror in orch_procd_drain).  No procd→orch
+     * call, no deadlock.  procd just publishes events to the SHM ring; orch
+     * does the durable logging. */
     seL4_CPtr wal_ep    = (argc > 3) ? (seL4_CPtr)atol(argv[3]) : 0;
     /* procd-authoritative-GC · argv[4] = RW vaddr of the 1 MiB SHM that root
      * cross-mapped into our vspace (and RO into orch).  NULL/absent → fall
@@ -142,11 +138,11 @@ int main(int argc, char *argv[]) {
 
     if (wal_ep != 0) {
         g_sotfs_wal_ep = wal_ep;
-        /* PR 4 · DEFER the gate flip · synchronous WAL IPC back into orch
-         * would deadlock during procd handler execution (see comment
-         * above).  PR 5 lands the async transport and flips the gate. */
+        /* RETIRED by design · the blocking procd→orch WAL IPC would deadlock
+         * (see comment above).  WAL durability of proc_t now comes from orch's
+         * side via g_procd_shm_ro · this gate stays 0 permanently. */
         g_wal_attached = 0;
-        printf("[procd] WAL EP captured · wal_ep=%lu (g_wal_attached=0 · IPC deferred to PR 5)\n",
+        printf("[procd] WAL EP captured · wal_ep=%lu (g_wal_attached=0 · WAL written by orch · blocking path retired)\n",
                (unsigned long)wal_ep);
     } else {
         printf("[procd] WAL writer disabled · no wal_ep in argv[3]\n");

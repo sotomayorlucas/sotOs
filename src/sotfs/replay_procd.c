@@ -1,27 +1,27 @@
-/* sotOs · sotfs · WAL replay-applies for PROCD_MUT records (PR 6).
+/* sotOs · sotfs · procd_mut WAL replay + snapshot (procd-authoritative-GC).
  *
- * Walks the WAL region scanning for SOTFS_WAL_KIND_PROCD_MUT frames
- * and, when the cross-vspace procd SHM mapping is live in orch's
- * address space (g_procd_shm_base != 0), seqlock-mutates the
- * corresponding proc_t slot fields with last-write-wins semantics.
+ * Two halves, both running inside orch's address space (the only place with
+ * direct sotos-sotfs linkage · PR 6 design "Option B"):
  *
- * Scope note · PR 6 · the procd WAL WRITER gate (g_wal_attached in
- * procd's address space) stays at 0 from PR 4 because the synchronous
- * SOTFS_OP_WAL_LOG IPC re-enters orch's main loop and deadlocks (see
- * src/procd/main.c:116-119).  Until the async SHM-ring transport lands
- * in a follow-up PR, this scanner finds 0 records to replay.  The
- * code is correct and ready · it just exercises no records today.
+ * 1. procd_wal_replay() — WAL → table.  Scans the WAL for PROCD_MUT frames.
+ *    The MUTATION step is INTENTIONALLY a no-op: it gates on g_procd_shm_base
+ *    (the hot-path reader base, kept 0 by design — see src/orch/main.c) and
+ *    orch's cross-mapping is read-only anyway, so orch cannot write procd's
+ *    table.  More importantly, restoring a prior boot's proc_t records into a
+ *    freshly-rebuilt table would be WRONG (those procs no longer exist).  So
+ *    the procd_mut records are a forward-only DURABLE AUDIT TRAIL, not a
+ *    restore source; replay scans + counts them (skipped_no_shm) for the boot
+ *    log but does not apply.  Restoring authoritative state across reboot is a
+ *    separate future arc (it needs procd-side replay or an orch→procd boot
+ *    IPC, since orch's mapping is RO).
  *
- * Separately, the cross-vspace procd_shm_base mapping is also still
- * deferred (root/main.c:564 hard-codes bs.procd_shm_base = 0), so
- * even if records did exist, the mutation step would be a no-op
- * because there's no proc_t table reachable from orch's vspace yet.
- * The handler treats both gates as soft fail-paths so the boot line
- * always prints with a record count.
- *
- * Runs inside orch's address space (the only place with direct
- * sotos-sotfs linkage) · per the PR 6 design "Option B": all replay
- * handlers consume records from orch.
+ * 2. procd_wal_snapshot() — table → WAL.  Reads procd's live authoritative
+ *    table via orch's dedicated RO view (g_procd_shm_ro) and writes a
+ *    procd_mut record per live proc.  This is the WRITE side of the audit
+ *    trail, invoked at WAL-init (boot snapshot) and at poweroff (final state);
+ *    the per-event continuous mirror lives in orch_procd_drain.  procd's own
+ *    blocking g_wal_attached path stays 0 (retired · the synchronous
+ *    SOTFS_OP_WAL_LOG IPC would deadlock orch · see src/procd/main.c).
  */
 #include <stdio.h>
 #include <string.h>
@@ -37,9 +37,11 @@
  * the call even though the weak no-op stub is defined in wal.c. */
 extern void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0);
 
-/* g_procd_shm_base lives in orch's procd_client.c · still 0 in PR 6
- * because the SHM cross-vspace mapping is deferred (root/main.c:560-564).
- * Resolved at link time; if 0, we just count records without mutating. */
+/* g_procd_shm_base lives in orch's procd_client.c · kept 0 BY DESIGN (it
+ * gates the latency-critical lucas/fork hot-path readers · enabling it puts a
+ * 256-slot seqlock scan on every syscall · see src/orch/main.c).  Replay's
+ * mutation step therefore never fires — procd_mut records are a forward audit
+ * trail, not a restore source (see file header). */
 extern void *g_procd_shm_base;
 
 static proc_t *procd_shm_proc_at(uint32_t slot) {
@@ -80,9 +82,12 @@ int procd_wal_replay(void) {
 
         proc_t *slot = procd_shm_proc_at(p.slot);
         if (slot == NULL) {
-            /* No cross-vspace SHM mapping · record counts as scanned
-             * but cannot mutate.  Tracked separately so the boot log
-             * surfaces the gate state. */
+            /* EXPECTED · g_procd_shm_base is 0 by design (hot-path latency
+             * protection), so this mutation step never fires.  procd_mut
+             * records are a forward audit trail, not a restore source —
+             * re-applying a prior boot's procs into a freshly-rebuilt table
+             * would be incorrect.  Counted so the boot log shows the records
+             * were seen.  See file header. */
             skipped_no_shm++;
             off += hdr.len;
             continue;
