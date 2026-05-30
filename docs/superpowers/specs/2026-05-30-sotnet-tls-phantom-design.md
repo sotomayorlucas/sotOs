@@ -135,6 +135,22 @@ exchange → serial proof: `[phantom-srv] TLS handshake complete · dst=… ciph
   coverage (one working suite). Upgrading the Python malware with `_ssl`
   (separate, large · the C probe is the TLS client instead).
 
+## BearSSL vendoring feasibility (assessed from the actual build · 2026-05-30)
+
+**Verdict: FEASIBLE · low-moderate integration risk** (lower than first flagged).
+The build integrates a static C lib via the standard CMake pattern already used
+throughout: `find_package(musllibc)` + `musllibc_set_environment_flags()` (sets
+the seL4/musl freestanding cross-compile flags · `tools/cmake-tool/base.cmake`)
++ `add_library(bearssl STATIC <srcs>)` + `target_link_libraries(sotOs-net-phantom
+bearssl)`. BearSSL is purpose-built for freestanding/embedded targets (no OS/libc
+deps beyond `memcpy`-class · it ships in bootloaders) → it should cross-compile
+against this toolchain with no patching. The work is authoring a CMakeLists that
+lists BearSSL's `src/**/*.c` + include dir under `external/bearssl/` (or
+`src/bearssl/`), plus a baked-in self-signed cert/key `.h`. **The real risk in
+γ-3-γ is the byte-pipe (γ-3-γ-1 · boot-load-bearing cross-vspace SHM), NOT the
+BearSSL lib.** So a greenlight to "vendor BearSSL" is the lower-risk half; the
+SHM byte-pipe is the part that needs the careful procd-style execution.
+
 ## Operator greenlight checklist (when you're back)
 
 1. OK to vendor BearSSL under `external/bearssl/`? (vs deferring TLS entirely
