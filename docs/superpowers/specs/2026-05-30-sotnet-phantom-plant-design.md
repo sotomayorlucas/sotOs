@@ -1,6 +1,10 @@
 # sotNet-γ-3-ε · operator persona planting · design
 
-> **Status**: Approved (brainstorm) · ready for implementation plan.
+> **Status**: ✅ SHIPPED · v0.50.0-sotnet-phantom-plant. Concrete CLI is
+> `phantom-plant <a.b.c.d> <port> <persona>` (hyphenated · `phantom` was taken
+> by tier-promotion). Relay is NBSend (non-MCS reply-cap-safe). Boot proof is
+> the deterministic plant line (the served-on-redirect path is the pre-existing
+> fire-and-forget redirect · eyeballed). Siblings still open: γ-3-γ TLS, δ rollback.
 > **Scope**: Spec 1 of 3 in the "finish sotNet" arc. The siblings are
 > **γ-3-γ** (real TLS via BearSSL · separate spec, larger) and **δ Phase 2**
 > (transactional rollback · separate spec). This spec is the small, clean

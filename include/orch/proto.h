@@ -314,6 +314,14 @@ typedef struct orch_bench_req {
  * Phase 1) then power off the QEMU VM via the ACPI PM1a S5 port.  No payload. */
 #define ORCH_OP_POWEROFF 30
 
+/* sotNet-γ-3-ε · operator plants a per-destination phantom persona at runtime.
+ * sotShell `phantom-plant <a.b.c.d> <port> <persona>` → orch → phantom.
+ * MR(0) = dst_ip_be   (destination IP, network byte order)
+ * MR(1) = dst_port_be (destination port, network byte order)
+ * MR(2) = persona_kind (persona_kind_t · see include/net-phantom/personae.h)
+ */
+#define ORCH_OP_PHANTOM_PLANT 31
+
 #define ORCH_SOTFS_WRITE_AT_CHUNK 256
 typedef struct {
     char     path[ORCH_SOTFS_PATH_MAX];   /* 128 */

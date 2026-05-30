@@ -28,6 +28,7 @@
 #include <sel4/sel4.h>
 #include <sel4utils/process.h>   /* SEL4UTILS_TCB_SLOT */
 #include <orch/proto.h>
+#include <net-phantom/personae.h>   /* persona_name_to_kind, persona_kind_t */
 #include <sotguard/event.h>       /* α · PR 9 · SOTGUARD_KIND_* audit kinds */
 #include <lucas/pledge.h>         /* SPAWN-PLEDGE-CLI · PLEDGE_T_* + PLEDGE_* bits */
 #include <sotinit/proto.h>        /* β · PR 5 · SOTINIT_OP_* + sotinit_*_t */
@@ -147,6 +148,8 @@ static int cmd_dns_list(seL4_CPtr orch_ep);
 static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_str);
 static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain);
 static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str);
+static int cmd_phantom_plant(seL4_CPtr orch_ep, const char *ip_str,
+                             const char *port_str, const char *persona_str);
 static int cmd_phantom_queue(seL4_CPtr orch_ep);
 static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask);
 static int cmd_inject_script(seL4_CPtr orch_ep, const char *path);
@@ -1448,6 +1451,46 @@ static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char
                a, b, c, d, port);
     } else {
         printf("[phantom-trigger] orch NAK rc=%lu\n", (unsigned long)rc);
+    }
+    return 0;
+}
+
+/* cmd_phantom_plant · sotNet-γ-3-ε · operator plants a per-destination       */
+/* persona.  Usage: phantom-plant <a.b.c.d> <port> <persona>                  */
+/*   persona ∈ { c2-ack, updater, dns, bank, supply }                        */
+static int cmd_phantom_plant(seL4_CPtr orch_ep, const char *ip_str,
+                             const char *port_str, const char *persona_str)
+{
+    uint32_t a, b, c, d;
+    if (!ip_str || sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
+        printf("[phantom-plant] usage: phantom-plant <a.b.c.d> <port> <persona>\n");
+        return -1;
+    }
+    uint32_t port = port_str ? (uint32_t)atoi(port_str) : 0;
+    if (port == 0 || port > 65535) {
+        printf("[phantom-plant] bad port · expected 1-65535\n");
+        return -1;
+    }
+    persona_kind_t kind = persona_name_to_kind(persona_str);
+    if (kind == PERSONA_UNKNOWN) {
+        printf("[phantom-plant] unknown persona '%s' · expected c2-ack|updater|dns|bank|supply\n",
+               persona_str ? persona_str : "(null)");
+        return -1;
+    }
+    uint32_t ip_be = a | (b << 8) | (c << 16) | (d << 24);
+    uint16_t port_be = (uint16_t)(((port & 0xFF) << 8) | ((port >> 8) & 0xFF));
+
+    seL4_SetMR(0, (seL4_Word)ip_be);
+    seL4_SetMR(1, (seL4_Word)port_be);
+    seL4_SetMR(2, (seL4_Word)kind);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_PHANTOM_PLANT, 0, 0, 3);
+    info = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(info);
+    if (rc == 0) {
+        printf("[phantom-plant] planted · dst=%u.%u.%u.%u:%u persona=%s\n",
+               a, b, c, d, port, persona_str);
+    } else {
+        printf("[phantom-plant] orch NAK rc=%lu\n", (unsigned long)rc);
     }
     return 0;
 }
@@ -2782,7 +2825,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "poweroff") == 0 || strcmp(cmd, "shutdown") == 0)
         return cmd_poweroff(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-plant <ip> <port> <persona>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
         printf("  inject-script <path>      · read a Python script from sotfs and spawn it via python3.12-static -c\n");
         printf("  tcc <path>                · SP1 · spawn embedded TinyCC trusted · argv [tcc,-B/tmp,-nostdlib,-run,<path>] · compile+run a freestanding C source\n");
@@ -3024,6 +3067,25 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         const char *port_str = sp + 1;
         while (*port_str == ' ') port_str++;
         return cmd_phantom_trigger(orch_ep, ip_buf, port_str);
+    }
+    if (strcmp(cmd, "phantom-plant") == 0) {
+        /* phantom-plant <a.b.c.d> <port> <persona> */
+        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
+        while (*rest == ' ') rest++;
+        char ip_buf[32], port_buf[16];
+        const char *sp1 = strchr(rest, ' ');
+        if (!sp1) { printf("[phantom-plant] usage: phantom-plant <a.b.c.d> <port> <persona>\n"); return -1; }
+        size_t iplen = (size_t)(sp1 - rest);
+        if (iplen >= sizeof(ip_buf)) iplen = sizeof(ip_buf) - 1;
+        memcpy(ip_buf, rest, iplen); ip_buf[iplen] = '\0';
+        const char *p2 = sp1 + 1; while (*p2 == ' ') p2++;
+        const char *sp2 = strchr(p2, ' ');
+        if (!sp2) { printf("[phantom-plant] usage: phantom-plant <a.b.c.d> <port> <persona>\n"); return -1; }
+        size_t plen = (size_t)(sp2 - p2);
+        if (plen >= sizeof(port_buf)) plen = sizeof(port_buf) - 1;
+        memcpy(port_buf, p2, plen); port_buf[plen] = '\0';
+        const char *persona = sp2 + 1; while (*persona == ' ') persona++;
+        return cmd_phantom_plant(orch_ep, ip_buf, port_buf, persona);
     }
     if (strcmp(cmd, "phantom-queue") == 0) {
         return cmd_phantom_queue(orch_ep);
@@ -3271,7 +3333,15 @@ int main(int argc, char *argv[]) {
         "dns plant operator-c2.example. 192.168.99.7", /* sotNet-ζ · operator plants entry */
         "dns list",                             /* sotNet-ζ · show 5 entries after plant */
         "dns lookup ransomware-pay.example.",   /* sotNet-ζ · honey tripwire HIT demo */
+        /* γ-3-ε · plant a persona for a destination with NO static entry,
+         * FIRST (the phantom responder is idle → the plant is reliably
+         * delivered + inserted · the deterministic '[phantom-srv] plant ·
+         * dst=203.0.113.7' line is the boot proof).  The "served on redirect"
+         * narrative uses the pre-existing (fire-and-forget · lossy when the
+         * responder is busy) redirect path · eyeballed in operator runs. */
+        "phantom-plant 203.0.113.7 8080 c2-ack",
         "phantom-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven phantom redirect demo */
+        "phantom-trigger 203.0.113.7 8080",
         "phantom-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
         "banner PHASE 3 · SUBSYSTEM SELF-TESTS",
         "procd-fork-test",                      /* procd PR 6 · fork/exit/wait4 shadow-announce smoke */

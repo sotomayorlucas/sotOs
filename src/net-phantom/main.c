@@ -95,6 +95,16 @@ int main(int argc, char *argv[]) {
                            pid, body_len);
                 }
             }
+        } else if (op == ORCH_OP_PHANTOM_PLANT) {
+            uint32_t dst_ip_be   = (uint32_t)seL4_GetMR(0);
+            uint16_t dst_port_be = (uint16_t)seL4_GetMR(1);
+            persona_kind_t kind  = (persona_kind_t)seL4_GetMR(2);
+            int rc = persona_plant(dst_ip_be, dst_port_be, kind);
+            printf("[phantom-srv] plant · dst=%u.%u.%u.%u:%u kind=%d rc=%d\n",
+                   dst_ip_be & 0xFF, (dst_ip_be >> 8) & 0xFF,
+                   (dst_ip_be >> 16) & 0xFF, (dst_ip_be >> 24) & 0xFF,
+                   ((dst_port_be & 0xFF) << 8) | ((dst_port_be >> 8) & 0xFF),
+                   (int)kind, rc);
         } else {
             printf("[phantom-srv] unknown op=%lu\n", (unsigned long)op);
         }

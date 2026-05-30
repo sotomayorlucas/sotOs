@@ -9,14 +9,35 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef enum {
-    PERSONA_UNKNOWN = 0,
-    PERSONA_FAKE_C2,
-    PERSONA_FAKE_UPDATER,
-    PERSONA_FAKE_DNS,
-    PERSONA_FAKE_BANK_LOGIN,
-    PERSONA_FAKE_SUPPLY_CHAIN,
-} persona_kind_t;
+void persona_template(persona_kind_t kind,
+                      const char **out_banner, const char **out_body) {
+    const char *banner = "", *body = "";
+    switch (kind) {
+        case PERSONA_FAKE_C2:
+            banner = "HTTP/1.1 200 OK\r\nServer: nginx/1.18\r\n\r\n";
+            body   = "ACK 7d9a · NEXT-STAGE-PAYLOAD-URL: hxxp://shell.example/x.bin";
+            break;
+        case PERSONA_FAKE_UPDATER:
+            banner = "HTTP/1.1 200 OK\r\nServer: update-server/2.0\r\n\r\n";
+            body   = "{\"version\":\"1.0\",\"url\":\"trap://update.example/v1\"}";
+            break;
+        case PERSONA_FAKE_DNS:
+            banner = "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\n\r\n";
+            body   = "fake-doh-answer";
+            break;
+        case PERSONA_FAKE_BANK_LOGIN:
+            banner = "HTTP/1.1 200 OK\r\nServer: apache\r\n\r\n";
+            body   = "<html><form>fake bank login</form></html>";
+            break;
+        case PERSONA_FAKE_SUPPLY_CHAIN:
+            banner = "HTTP/1.1 200 OK\r\nServer: registry/1.0\r\n\r\n";
+            body   = "{\"dist\":{\"tarball\":\"trap://registry.example/p.tgz\"}}";
+            break;
+        default: break;
+    }
+    if (out_banner) *out_banner = banner;
+    if (out_body)   *out_body   = body;
+}
 
 static const struct {
     uint32_t dst_ip_be;
@@ -40,6 +61,54 @@ static const struct {
 
 #define PERSONA_TABLE_SIZE (sizeof(g_persona_table) / sizeof(g_persona_table[0]))
 
+/* γ-3-ε · operator-planted personae · consulted BEFORE the static table.
+ * Long-lived (the phantom process never exits), so plants persist across
+ * operator commands.  In-memory only · not durable across reboot. */
+#define RUNTIME_PERSONA_MAX 16
+static struct {
+    uint32_t       dst_ip_be;
+    uint16_t       dst_port_be;
+    persona_kind_t kind;
+    int            used;
+} g_runtime_personae[RUNTIME_PERSONA_MAX];
+
+int persona_plant(uint32_t dst_ip_be, uint16_t dst_port_be, persona_kind_t kind) {
+    if (kind == PERSONA_UNKNOWN) return -1;
+    /* Replace an existing entry for the same (ip,port). */
+    for (int i = 0; i < RUNTIME_PERSONA_MAX; ++i) {
+        if (g_runtime_personae[i].used &&
+            g_runtime_personae[i].dst_ip_be == dst_ip_be &&
+            g_runtime_personae[i].dst_port_be == dst_port_be) {
+            g_runtime_personae[i].kind = kind;
+            return 0;
+        }
+    }
+    /* Else take the first free slot. */
+    for (int i = 0; i < RUNTIME_PERSONA_MAX; ++i) {
+        if (!g_runtime_personae[i].used) {
+            g_runtime_personae[i].dst_ip_be  = dst_ip_be;
+            g_runtime_personae[i].dst_port_be = dst_port_be;
+            g_runtime_personae[i].kind       = kind;
+            g_runtime_personae[i].used       = 1;
+            return 0;
+        }
+    }
+    return -1;   /* table full */
+}
+
+/* Runtime lookup · returns the planted kind for (ip,port), or PERSONA_UNKNOWN.
+ * Port 0 in a plant entry is a catch-all for any port on that IP. */
+static persona_kind_t runtime_persona_lookup(uint32_t dst_ip_be, uint16_t dst_port_be) {
+    for (int i = 0; i < RUNTIME_PERSONA_MAX; ++i) {
+        if (!g_runtime_personae[i].used) continue;
+        if (g_runtime_personae[i].dst_ip_be != dst_ip_be) continue;
+        if (g_runtime_personae[i].dst_port_be != 0 &&
+            g_runtime_personae[i].dst_port_be != dst_port_be) continue;
+        return g_runtime_personae[i].kind;
+    }
+    return PERSONA_UNKNOWN;
+}
+
 /* persona_get_payload · Phase 3-C accessor.
  * Returns 0 + fills out_banner/out_body if a persona is found for the given
  * (dst_ip_be, dst_port_be).  Returns -1 if no persona matches. */
@@ -47,6 +116,24 @@ int persona_get_payload(uint32_t dst_ip_be, uint16_t dst_port_be,
                         char *out_banner, size_t banner_max,
                         char *out_body,   size_t body_max)
 {
+    persona_kind_t rk = runtime_persona_lookup(dst_ip_be, dst_port_be);
+    if (rk != PERSONA_UNKNOWN) {
+        const char *banner = NULL, *body = NULL;
+        persona_template(rk, &banner, &body);
+        if (out_banner && banner_max > 0) {
+            size_t blen = banner ? strlen(banner) : 0;
+            if (blen >= banner_max) blen = banner_max - 1;
+            if (banner) memcpy(out_banner, banner, blen);
+            out_banner[blen] = '\0';
+        }
+        if (out_body && body_max > 0) {
+            size_t blen = body ? strlen(body) : 0;
+            if (blen >= body_max) blen = body_max - 1;
+            if (body) memcpy(out_body, body, blen);
+            out_body[blen] = '\0';
+        }
+        return 0;
+    }
     for (size_t i = 0; i < PERSONA_TABLE_SIZE; ++i) {
         if (g_persona_table[i].dst_ip_be != dst_ip_be) continue;
         if (g_persona_table[i].dst_port_be != 0 &&
@@ -73,17 +160,21 @@ int persona_get_payload(uint32_t dst_ip_be, uint16_t dst_port_be,
 }
 
 void persona_dispatch(uint32_t pid, uint32_t dst_ip_be, uint16_t dst_port_be, uint32_t len) {
-    persona_kind_t kind = PERSONA_UNKNOWN;
+    persona_kind_t kind = runtime_persona_lookup(dst_ip_be, dst_port_be);
     const char *banner = NULL;
     const char *body = NULL;
-    for (size_t i = 0; i < PERSONA_TABLE_SIZE; ++i) {
-        if (g_persona_table[i].dst_ip_be != dst_ip_be) continue;
-        if (g_persona_table[i].dst_port_be != 0 &&
-            g_persona_table[i].dst_port_be != dst_port_be) continue;
-        kind = g_persona_table[i].kind;
-        banner = g_persona_table[i].banner;
-        body = g_persona_table[i].body_sample;
-        break;
+    if (kind != PERSONA_UNKNOWN) {
+        persona_template(kind, &banner, &body);
+    } else {
+        for (size_t i = 0; i < PERSONA_TABLE_SIZE; ++i) {
+            if (g_persona_table[i].dst_ip_be != dst_ip_be) continue;
+            if (g_persona_table[i].dst_port_be != 0 &&
+                g_persona_table[i].dst_port_be != dst_port_be) continue;
+            kind   = g_persona_table[i].kind;
+            banner = g_persona_table[i].banner;
+            body   = g_persona_table[i].body_sample;
+            break;
+        }
     }
 
     const char *kind_str = "unknown";

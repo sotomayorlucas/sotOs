@@ -84,6 +84,18 @@ static void phantom_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
     }
 }
 
+/* γ-3-ε · NBSend an operator persona-plant to the phantom server.
+ * Fire-and-forget (same pattern as phantom_redirect_emit) so the caller
+ * (orch's shell-op handler) never blocks / clobbers its reply cap. */
+void phantom_plant_emit(uint32_t dst_ip_be, uint16_t dst_port_be, uint32_t persona_kind) {
+    seL4_CPtr ep = orch_get_phantom_event_ep();
+    if (ep == 0) return;
+    seL4_SetMR(0, (seL4_Word)dst_ip_be);
+    seL4_SetMR(1, (seL4_Word)dst_port_be);
+    seL4_SetMR(2, (seL4_Word)persona_kind);
+    seL4_NBSend(ep, seL4_MessageInfo_new(ORCH_OP_PHANTOM_PLANT, 0, 0, 3));
+}
+
 void phantom_record_redirect(uint32_t pid, uint32_t dst_ip_be,
                               uint16_t dst_port_be, uint32_t len) {
     /* sotNet-γ Phase 3-D-1 · synthetic boot trigger.

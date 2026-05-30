@@ -457,7 +457,9 @@ on existing Phase 2 scaffold with no new architectural dependencies.
 | γ-3-β | HTTP banner + GET handler. Phantom responds to `GET / HTTP/1.1` with a configurable HTML response (persona-dependent). | `curl`-equivalent inside Tier 2 sotbox receives HTTP 200 |
 | γ-3-γ | TLS handshake with self-signed cert. Phantom completes TLS 1.2 server-hello + certificate send; client side proceeds past handshake. | TLS session established (cipher suite negotiated, no cert error for Tier 2 client) |
 | γ-3-δ | Scripted personae per (dst_ip, dst_port). Phantom consults a persona table: fake C2 ack, fake software update response, fake DNS over HTTPS, etc. | Two distinct dst_ip entries return different persona responses |
-| γ-3-ε | Operator-driven persona planting via sotShell. `sotos> phantom plant 1.2.3.4:443 c2-ack` updates the persona table live. | sotShell command takes effect on the next connection to that IP:port |
+| γ-3-ε | ✅ **DONE** (v0.50.0-sotnet-phantom-plant) · `sotos> phantom-plant <a.b.c.d> <port> <persona>` (persona ∈ c2-ack/updater/dns/bank/supply) inserts into a runtime persona table in the net-phantom responder, consulted BEFORE the static defaults. Relay sotShell→orch→phantom via NBSend (non-MCS reply-cap-safe). Deterministic boot proof `[phantom-srv] plant · dst=203.0.113.7:8080 kind=1 rc=0` (gate PHANTOM·plant). | Operator plants a persona for a fresh dst at runtime · served on the next redirect (existing fire-and-forget path) |
+
+> **sotNet-γ Phase 3 STATUS (2026-05-30):** α/β + the close-the-loop response (3-D) + **ε** are DONE. **γ-3-γ (real TLS) remains** — see the dedicated arc (BearSSL · byte-pipe sotbox↔phantom · C TLS-client fixture). The core C2-phantom deception already runs end-to-end; ε added live operator persona planting.
 
 ### Estimated effort
 **3–5 dispatches · 1–2 dedicated sessions**

@@ -1394,6 +1394,23 @@ int main(int argc, char *argv[]) {
                             printf("[orch] sotShell PHANTOM_QUEUE_DUMP\n");
                             sotnet_recv_dump();
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                        } else if (shell_op == ORCH_OP_PHANTOM_PLANT) {
+                            /* γ-3-ε · relay an operator persona-plant to the
+                             * phantom server (NBSend · fire-and-forget · same
+                             * non-blocking pattern as the redirect path · must
+                             * NOT seL4_Call here, which would clobber the
+                             * implicit reply cap to sotShell). */
+                            extern void phantom_plant_emit(uint32_t, uint16_t, uint32_t);
+                            uint32_t pl_ip_be   = (uint32_t)seL4_GetMR(0);
+                            uint16_t pl_port_be = (uint16_t)seL4_GetMR(1);
+                            uint32_t pl_kind    = (uint32_t)seL4_GetMR(2);
+                            printf("[orch] sotShell PHANTOM_PLANT dst=%u.%u.%u.%u:%u kind=%u\n",
+                                   pl_ip_be & 0xFF, (pl_ip_be >> 8) & 0xFF,
+                                   (pl_ip_be >> 16) & 0xFF, (pl_ip_be >> 24) & 0xFF,
+                                   ((pl_port_be & 0xFF) << 8) | ((pl_port_be >> 8) & 0xFF),
+                                   pl_kind);
+                            phantom_plant_emit(pl_ip_be, pl_port_be, pl_kind);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_QUERY_SENTINEL_LOG) {
                             /* SENTINEL-DASHBOARD · pack the ring buffer into
                              * the reply.  Emit entries in chronological order:

@@ -128,6 +128,11 @@ declare -a CHECKS=(
   # to drive the inject (e.g. via expect) gets credit for the evidence.
   "PROCD·phantom·fork:\\[procd\\] EV_PHANTOM_FORK slot="
   "PROCD·phantom·orch:\\[orch\\] phantom fork"
+  # γ-3-ε · operator persona planting · deterministic proof that a
+  # `phantom-plant <ip> <port> <persona>` command reached the net-phantom
+  # responder and was inserted into its runtime table (the "served on
+  # redirect" path is the pre-existing fire-and-forget redirect · eyeballed).
+  "PHANTOM·plant:\\[phantom-srv\\] plant · dst=203.0.113.7:8080 kind=1 rc=0"
   # PR 12 · futex REQUEUE / CMP_REQUEUE / WAKE_OP / WAIT_BITSET /
   # WAKE_BITSET handler.  The end-to-end smoke driver is the
   # procd-cond-test fixture (3 workers FUTEX_WAIT_BITSET on the same
