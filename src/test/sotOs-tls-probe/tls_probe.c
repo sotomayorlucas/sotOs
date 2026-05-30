@@ -72,12 +72,66 @@ int main(void) {
 
     int err = br_ssl_engine_last_error(&cc.eng);
     unsigned st = br_ssl_engine_current_state(&cc.eng);
-    if ((st & BR_SSL_SENDAPP) && err == 0) {
-        br_ssl_session_parameters sp;
-        br_ssl_engine_get_session_parameters(&cc.eng, &sp);
-        printf("[tls-probe] handshake OK · suite=0x%04x\n", (unsigned)sp.cipher_suite);
+    if (!((st & BR_SSL_SENDAPP) && err == 0)) {
+        printf("[tls-probe] handshake FAILED · err=%d state=0x%x\n", err, st);
+        return 1;
+    }
+    br_ssl_session_parameters sp;
+    br_ssl_engine_get_session_parameters(&cc.eng, &sp);
+    printf("[tls-probe] handshake OK · suite=0x%04x\n", (unsigned)sp.cipher_suite);
+
+    /* γ-3-γ-2c · encrypted app-data round-trip over the established session.
+     * Send a beacon, flush, then pump records (same blocking send()/recv() as
+     * the handshake · they cross the byte-pipe to the responder) until the
+     * responder's encrypted persona reply has been decrypted. */
+    static const char beacon[] = "BEACON sotos-probe v1";
+    {
+        size_t off = 0, blen = sizeof(beacon) - 1;
+        while (off < blen) {
+            size_t wlen; unsigned char *wbuf = br_ssl_engine_sendapp_buf(&cc.eng, &wlen);
+            if (!wbuf || wlen == 0) break;
+            size_t n = (blen - off < wlen) ? (blen - off) : wlen;
+            memcpy(wbuf, beacon + off, n);
+            br_ssl_engine_sendapp_ack(&cc.eng, n);
+            off += n;
+        }
+        br_ssl_engine_flush(&cc.eng, 0);
+    }
+
+    char got[64]; int gotlen = -1;
+    for (;;) {
+        unsigned s2 = br_ssl_engine_current_state(&cc.eng);
+        if (s2 & BR_SSL_CLOSED) break;
+        if (s2 & BR_SSL_RECVAPP) {                /* responder's decrypted reply */
+            size_t len; unsigned char *abuf = br_ssl_engine_recvapp_buf(&cc.eng, &len);
+            gotlen = (int)(len < sizeof(got) - 1 ? len : sizeof(got) - 1);
+            memcpy(got, abuf, gotlen);
+            got[gotlen] = '\0';
+            br_ssl_engine_recvapp_ack(&cc.eng, len);
+            break;
+        }
+        if (s2 & BR_SSL_SENDREC) {                /* push our encrypted beacon out first */
+            size_t len; unsigned char *buf = br_ssl_engine_sendrec_buf(&cc.eng, &len);
+            int w = (int)send(fd, buf, len, 0);
+            if (w <= 0) break;
+            br_ssl_engine_sendrec_ack(&cc.eng, (size_t)w);
+            continue;
+        }
+        if (s2 & BR_SSL_RECVREC) {                /* pull the reply record (spin-yield EOF) */
+            size_t len; unsigned char *buf = br_ssl_engine_recvrec_buf(&cc.eng, &len);
+            int r = (int)recv(fd, buf, len, 0);
+            if (r <= 0) break;
+            br_ssl_engine_recvrec_ack(&cc.eng, (size_t)r);
+            continue;
+        }
+        break;
+    }
+
+    if (gotlen > 0) {
+        printf("[tls-probe] app-data OK · got '%s'\n", got);
         return 0;
     }
-    printf("[tls-probe] handshake FAILED · err=%d state=0x%x\n", err, st);
+    printf("[tls-probe] app-data FAILED · state=0x%x err=%d\n",
+           br_ssl_engine_current_state(&cc.eng), br_ssl_engine_last_error(&cc.eng));
     return 1;
 }

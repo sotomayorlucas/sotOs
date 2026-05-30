@@ -53,6 +53,7 @@ static uint32_t g_c2p_rd         = 0;
 typedef struct {
     int      used;
     int      announced;            /* logged "handshake complete" once */
+    int      app_replied;          /* γ-3-γ-2c · sent the persona reply once */
     uint32_t pid, dst_ip_be;
     uint16_t dst_port_be;
     uint32_t last_seen;            /* LRU tick */
@@ -79,7 +80,7 @@ static tls_sess_t *tls_sess_get(uint32_t pid, uint32_t ip_be, uint16_t port_be) 
         else if (lru->used && s->last_seen < lru->last_seen) lru = s;
     }
     tls_sess_t *s = lru;
-    s->used = 1; s->announced = 0;
+    s->used = 1; s->announced = 0; s->app_replied = 0;
     s->pid = pid; s->dst_ip_be = ip_be; s->dst_port_be = port_be;
     s->last_seen = g_tls_clock;
     br_ssl_server_init_minr2g(&s->sc, CHAIN, CHAIN_LEN, &SERVER_KEY);
@@ -195,6 +196,53 @@ int main(int argc, char *argv[]) {
                         memcpy(rbuf, c2p_rx + fed, n);
                         br_ssl_engine_recvrec_ack(eng, n);
                         fed += (uint32_t)n;
+                    }
+                    /* γ-3-γ-2c · service the decrypted application stream on top
+                     * of the proven record pump. The client's encrypted beacon
+                     * record was just fed into recvrec; the engine has decrypted
+                     * it, so recvapp now yields the plaintext (deception
+                     * evidence). Reply once with the persona "tasking", encrypted
+                     * via sendapp + flush; the existing sendrec drain below carries
+                     * those records to p2c in this same iteration. */
+                    {
+                        size_t alen = 0;
+                        unsigned char *abuf = br_ssl_engine_recvapp_buf(eng, &alen);
+                        if (abuf && alen > 0) {
+                            char beacon[41];
+                            uint32_t bn = alen < 40 ? (uint32_t)alen : 40;
+                            memcpy(beacon, abuf, bn);
+                            beacon[bn] = '\0';
+                            printf("[phantom-srv] TLS app-data rx · pid=%u '%s'\n",
+                                   pid, beacon);
+                            br_ssl_engine_recvapp_ack(eng, alen);
+
+                            if (!s->app_replied) {
+                                char banner[128], body[256];
+                                if (persona_get_payload(dst_ip_be, dst_port_be,
+                                                        banner, sizeof banner,
+                                                        body,   sizeof body) != 0) {
+                                    /* persona miss → short fixed body so the
+                                     * round-trip still completes (spec error path) */
+                                    strcpy(body, "sotos-phantom: ack\n");
+                                }
+                                size_t blen = strlen(body), off = 0;
+                                while (off < blen) {
+                                    size_t wlen = 0;
+                                    unsigned char *wbuf =
+                                        br_ssl_engine_sendapp_buf(eng, &wlen);
+                                    if (!wbuf || wlen == 0) break; /* not writable yet */
+                                    size_t n = (blen - off < wlen)
+                                               ? (blen - off) : wlen;
+                                    memcpy(wbuf, body + off, n);
+                                    br_ssl_engine_sendapp_ack(eng, n);
+                                    off += n;
+                                }
+                                br_ssl_engine_flush(eng, 0);
+                                s->app_replied = 1;
+                                printf("[phantom-srv] TLS app-data tx · pid=%u persona %zu B (encrypted)\n",
+                                       pid, blen);
+                            }
+                        }
                     }
                     bytepipe_ring_t *p2c = (bytepipe_ring_t *)BYTEPIPE_P2C_VADDR;
                     bytepipe_set_meta(p2c, pid, dst_ip_be, dst_port_be);
