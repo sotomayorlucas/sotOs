@@ -54,6 +54,7 @@ extern int  lucas_client_setup(lucas_state_t *st);
  * legacy lucas_state.tier field which is the authoritative demo-driving
  * tier today. */
 extern void *g_procd_shm_base;
+extern void *g_procd_shm_ro;   /* procd-readers · orch's RO view of procd's table */
 
 extern int orch_procd_fork(uint32_t parent_slot,
                             uint32_t *out_slot,
@@ -213,13 +214,16 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * Either signal triggers the phantom path. */
     bool parent_is_tier2 = (parent->tier == 2);
     if (!parent_is_tier2 && parent->procd_slot != 0 &&
-        g_procd_shm_base != NULL) {
-        procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_base;
-        proc_t *parent_pt = (proc_t *)((uint8_t *)g_procd_shm_base +
-                                         hdr->table_ofs +
-                                         sizeof(proc_t) * parent->procd_slot);
-        if (procd_tier_load(parent_pt) == PROC_TIER_2) {
-            parent_is_tier2 = true;
+        g_procd_shm_ro != NULL) {
+        procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_ro;
+        if (hdr->magic == PROCD_SHM_MAGIC &&
+            parent->procd_slot < hdr->table_n) {
+            proc_t *parent_pt = (proc_t *)((uint8_t *)g_procd_shm_ro +
+                                             hdr->table_ofs +
+                                             sizeof(proc_t) * parent->procd_slot);
+            if (procd_tier_load_bounded(parent_pt, 64) == PROC_TIER_2) {
+                parent_is_tier2 = true;   /* additive · never downgrades */
+            }
         }
     }
 

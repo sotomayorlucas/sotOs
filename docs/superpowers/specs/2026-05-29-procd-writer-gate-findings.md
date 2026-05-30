@@ -34,16 +34,22 @@
 >   procs into a freshly-rebuilt table would be wrong. Closing a restore
 >   round-trip (procd-side replay or an orch→procd boot IPC) is a separate
 >   future arc.
-> - **SCOPED OUT (deliberate · §5 "Option a" caveat) — two named future arcs:**
->   1. **Hot-path readers consult procd** (`lucas_procd_view_*` for
->      getppid/getsid/kill/wait4, `fork.c` phantom detection). `g_procd_shm_base`
->      stays 0; orch's WAL/drain uses a DEDICATED `g_procd_shm_ro` instead. Two
->      blockers, both real: (a) `lucas_procd_view_load` has an unbounded seqlock
->      spin + 256-slot scan → ~3× demo slowdown (needs a bounded helper +
->      slot-direct lookup using `st->procd_slot`); (b) procd's `proc_t` is not
->      fully populated for `ppid/pgid/sid` at boot, so wiring those syscalls to
->      read procd today would REGRESS them. Needs table-population work first.
->   2. **Re-route the wait4/reap GC quick-path through procd.** Explicitly
+> - **Reader arc — SHIPPED (v0.49.0-procd-readers · plan 2026-05-29-procd-readers.md):**
+>   the SAFE hot-path readers now consult procd's authoritative `proc_t` via a
+>   NEW bounded, slot-direct accessor (`lucas_proct_load` / `lucas_proct_find_fake_pid`,
+>   bounded 64-spin) over the dedicated `g_procd_shm_ro` — no ~3× slowdown.
+>   Wired: `getppid` (→ procd `ppid`), phantom detection in `wait4`/`kill`/`fork.c`
+>   (bounded `procd_tier_load_bounded`). The grounding corrected the earlier fear:
+>   `proc_t` IS populated (every spawn/fork announces post-PR-7). `g_procd_shm_base`
+>   stays 0, so `getsid`/`getpgid` keep the randomized `display_pid` — **the
+>   anti-fingerprinting (OBSD-ζ) deception is preserved by construction**
+>   (verified mechanically: the new accessor never appears in getsid/getpgid).
+> - **STILL SCOPED OUT (named future arcs):**
+>   1. **Multi-generation `ppid`** — all sotShell children flatten to
+>      `caller_slot=0`/init today; wiring real `caller_slot` is a separate enhancement.
+>   2. **getsid/getpgid read procd** — would expose real session/group ids and
+>      break the anti-fingerprinting deception; deliberately excluded.
+>   3. **Re-route the wait4/reap GC quick-path through procd.** Explicitly
 >      §5 "do NOT" — orch's evict-oldest zombie ring (v0.37.0) stays the
 >      performance cache. Not a gap.
 

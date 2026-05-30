@@ -590,7 +590,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
      * without WNOHANG (no real zombie will ever materialize). */
     if ((int64_t)pid > 0) {
         lucas_proc_view_t target_view;
-        if (lucas_procd_view_by_fake_pid((uint32_t)pid, &target_view) == 0 &&
+        if (lucas_proct_find_fake_pid((uint32_t)pid, &target_view) == 0 &&
             target_view.functor_proc == FPROC_PHANTOM_FORK) {
             printf("[lucas] wait4(pid=%d) phantom child · returning 0 (no real zombie)\n",
                    (int)pid);
@@ -701,7 +701,7 @@ int64_t lucas_sys_getppid(lucas_state_t *st,
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
 
     lucas_proc_view_t view;
-    if (lucas_procd_view_load(st->procd_slot, &view) == 0 &&
+    if (lucas_proct_load(st->procd_slot, &view) == 0 &&
         view.valid && view.ppid != 0) {
         printf("[lucas] getppid -> %u (via procd)\n", view.ppid);
         return (int64_t)view.ppid;
@@ -1087,10 +1087,10 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
 
     /* F_proc · load caller's view to know if we're in PHANTOM_FORK mode. */
     lucas_proc_view_t caller, target_view;
-    int have_caller = (lucas_procd_view_load(st->procd_slot, &caller) == 0);
+    int have_caller = (lucas_proct_load(st->procd_slot, &caller) == 0);
 
     /* Try to resolve target via procd's fake_pid table. */
-    int have_target = (lucas_procd_view_by_fake_pid((uint32_t)pid, &target_view) == 0);
+    int have_target = (lucas_proct_find_fake_pid((uint32_t)pid, &target_view) == 0);
 
     if (have_target && target_view.functor_proc == FPROC_PHANTOM_FORK) {
         /* Target is a phantom child · pretend the signal landed. */

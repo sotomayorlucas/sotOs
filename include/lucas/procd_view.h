@@ -28,4 +28,16 @@ int lucas_procd_view_load(uint32_t slot, lucas_proc_view_t *out);
  * Returns -1 if not found. Cold path · ~256 iter worst case. */
 int lucas_procd_view_by_fake_pid(uint32_t fake_pid, lucas_proc_view_t *out);
 
+/* procd-readers · perf-safe accessor over orch's DEDICATED RO view
+ * (g_procd_shm_ro · set at BOOTSTRAP).  Distinct from lucas_procd_view_*
+ * above (which gate on g_procd_shm_base, kept 0 so getsid stays on the
+ * randomized display_pid · anti-fingerprinting).  Bounded seqlock, no
+ * unbounded spin; slot-direct (no 256-scan) for lucas_proct_load. */
+int lucas_proct_load(uint32_t slot, lucas_proc_view_t *out);
+int lucas_proct_find_fake_pid(uint32_t fake_pid, lucas_proc_view_t *out);
+
+/* One-shot boot self-test · prints the first live proc read via
+ * g_procd_shm_ro, proving the accessor works.  Called once at WAL-init. */
+void lucas_proct_selftest(void);
+
 #endif

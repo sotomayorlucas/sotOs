@@ -175,6 +175,13 @@ static void lazy_init(void)
     extern int procd_wal_snapshot(void);
     (void)procd_wal_snapshot();
 
+    /* procd-readers · prove the bounded lucas accessor reads procd's live
+     * table via g_procd_shm_ro (table is populated by now). One-shot. */
+    {
+        extern void lucas_proct_selftest(void);
+        lucas_proct_selftest();
+    }
+
     /* sotFS-ζ · plant welcome + honey bait files via the new API. */
     const char *welcome = "HOLA from sotFS-α DPO\n";
     lucas_sotfs_plant("/welcome", welcome, strlen(welcome));

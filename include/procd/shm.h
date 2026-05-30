@@ -40,6 +40,21 @@ static inline proc_tier_t procd_tier_load(const proc_t *p) {
     }
 }
 
+/* Bounded variant for hot-ish callers (e.g. the fork path) · returns the
+ * tier on a settled read within `max_spins`, or PROC_TIER_0 on timeout
+ * (caller treats that as "no Tier-2 signal" and uses its legacy source). */
+static inline proc_tier_t procd_tier_load_bounded(const proc_t *p, int max_spins) {
+    for (int i = 0; i < max_spins; ++i) {
+        uint64_t v1 = __atomic_load_n(&p->version, __ATOMIC_ACQUIRE);
+        if (v1 & 1ull) { __builtin_ia32_pause(); continue; }
+        proc_tier_t t = p->tier;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint64_t v2 = __atomic_load_n(&p->version, __ATOMIC_RELAXED);
+        if (v1 == v2) return t;
+    }
+    return PROC_TIER_0;
+}
+
 /* Seqlock write helpers · only procd is writer. */
 static inline void procd_seqlock_begin(proc_t *p) {
     __atomic_fetch_or(&p->version, 1ull, __ATOMIC_RELEASE);
