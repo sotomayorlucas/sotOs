@@ -135,6 +135,9 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
             st->fds[i].wayland_connected     = 0;
             st->fds[i].wayland_route_ep      = 0;
             memset(st->fds[i].unix_path, 0, sizeof(st->fds[i].unix_path));
+            memset(st->fds[i].wl_rx, 0, sizeof(st->fds[i].wl_rx));
+            st->fds[i].wl_rx_len    = 0;
+            st->fds[i].wl_rx_cursor = 0;
             st->fds[i].connect_peer_ip_be    = 0;  /* γ-3-γ-2b */
             st->fds[i].connect_peer_port_be  = 0;
             return i;
