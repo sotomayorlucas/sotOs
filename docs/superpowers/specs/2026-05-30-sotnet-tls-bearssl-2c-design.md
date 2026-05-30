@@ -8,6 +8,10 @@
 > delivering the actual fake-C2 persona is a follow-up (a static-table entry
 > destabilized the handshake via `persona_dispatch`'s per-redirect serial verbosity —
 > needs a quieter dispatch path before re-attempting).
+> FOLLOW-UP SHIPPED (v0.55.0-sotnet-persona-fidelity): the reply now serves the
+> real fake-C2 persona body (static g_persona_table row for the probe dst +
+> flattened persona_dispatch to keep the handshake within its serial-latency
+> budget). The fallback body remains only as the persona-miss safety net.
 > **Scope**: sub-arc 2c of 3 in γ-3-γ-2 — the FINAL piece + the operator-chosen
 > bar. Builds on 2b (the real handshake · v0.53.0). After the handshake, the
 > client sends an encrypted request the responder decrypts + logs, and the
