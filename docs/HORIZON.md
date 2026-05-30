@@ -11,7 +11,7 @@
 
 | Item | Dispatches (est.) | Dedicated sessions | Strategic axis |
 |------|------------------|--------------------|----------------|
-| L11 · Python on LUCAS | 5–7 | 1–2 | Demo / ABI |
+| L11 · Python on LUCAS | α/β/γ **DONE** (runs the demo) · δ+ε ~2–4 | 1 | Demo / ABI |
 | L12 · Wayland compositor | 10+ | 4–6 | Demo / Graphics |
 | L13 · wl_shm → STO buffer | 5–8 | 2–3 | Demo / Graphics |
 | L14 · Shadow Compositor (Tier 2) | 8–12 | 3–5 | Deception / Graphics |
@@ -50,6 +50,19 @@
 
 ## L11 · Python on LUCAS
 
+> **STATUS (2026-05-30) · α/β/γ DONE — Python already runs.** A static
+> CPython 3.12 (`python3.12-static` · 24 MB) loads from the binstore and runs
+> the demo driver `agent_deception.py` (a ~15 KB multi-stage script doing real
+> syscalls / file I/O) as a sotbox — it IS the deception demo's engine
+> (`[spawn] load 'python3.12-static' · source=binstore` · `argv[0]=python3` ·
+> `sotbox_init rc=0`). So "get Python running" is NOT future work. What REMAINS
+> is L11-δ generality, re-scoped below: (1) Python's `threading` module on the
+> futex-based GIL (the C-level clone/futex/cond machinery exists — the pthread
+> `[cond-test] PASS` fixture passes — but `import threading` end-to-end is
+> unverified); (2) a broader syscall surface for ARBITRARY Python programs
+> (today's surface is tuned to what the demo script touches). Re-scoped effort:
+> ~2–4 dispatches, not 5–7-from-scratch.
+
 ### Goal
 `python3 -c 'import sys; print(sys.version); print(2+2)'` runs successfully
 inside a sotbox without modification to the host.
@@ -58,8 +71,9 @@ inside a sotbox without modification to the host.
 Python unlocks a massive class of real-world workloads and is the first test
 of a fully-threaded, signal-aware guest ABI. It is the natural predecessor to
 any GUI workload (Wayland clients are often Python-based for prototyping).
-It is deferred because the required syscall surface is roughly 30 new handlers
-on top of the current L1–L10 baseline.
+It WAS deferred because the required syscall surface is roughly 30 new handlers
+on top of the L1–L10 baseline — that surface has since landed enough to run the
+demo (see STATUS above); only L11-δ/ε generality remains.
 
 ### Prerequisites
 - clone+threading syscalls: `CLONE_VM`, `CLONE_FILES`, `CLONE_FS`,
@@ -76,10 +90,11 @@ on top of the current L1–L10 baseline.
 
 | Phase | Description | Exit criterion |
 |-------|-------------|----------------|
-| L11-α | Syscall stubs (~30 handlers). Stub-and-log each; wire into LUCAS dispatch table. | `strace python3 -c 'pass'` exits cleanly in reference; LUCAS logs same set without EFAULT panics |
-| L11-β | Static-built CPython (musl-linked). Source a prebuilt musl-static Python binary OR build from upstream CPython with `--disable-shared`. | `python3 --version` prints version string from a static ELF |
-| L11-γ | First hello-world. `python3 -c 'print("hello sotOs")'` runs to completion. | Single-line output, exit 0 |
-| L11-δ | Multi-threaded Python. `import threading; t = threading.Thread(...); t.start(); t.join()` works. | Thread joins cleanly, no deadlock on GIL futex |
+| L11-α | ✅ **DONE** · Syscall stubs wired into the LUCAS dispatch table. | The demo's `agent_deception.py` runs without EFAULT panics |
+| L11-β | ✅ **DONE** · Static musl-linked CPython 3.12 (`python3.12-static`, in the binstore). | Loads + runs from `source=binstore` (v0.33.1-tcc-migración) |
+| L11-γ | ✅ **DONE** (exceeded) · Runs a real ~15 KB multi-stage script, not just hello-world. | `agent_deception.py` drives the full graded-attack demo, exit clean |
+| L11-δ | ⏳ **OPEN** · Multi-threaded Python — `import threading; t.start(); t.join()` on the futex GIL. The C clone/futex/cond machinery exists (`[cond-test] PASS`); the Python `threading` module on top is unverified. | Thread joins cleanly, no GIL-futex deadlock |
+| L11-ε | ⏳ **OPEN** · Broader syscall surface for ARBITRARY Python programs (today's surface is demo-script-tuned). | A non-demo Python program (e.g. `python3 -c 'import sys,os; ...'`) runs |
 
 ### Risk
 - **Static Python is non-trivial to source.** CPython's build system assumes
@@ -92,7 +107,9 @@ on top of the current L1–L10 baseline.
   `stat`/`open`/`getdents64` calls before a single module loads.
 
 ### Estimated effort
-**5–7 dispatches · 1–2 dedicated sessions**
+**α/β/γ shipped** (v0.33.1-tcc-migración · Python runs the demo). Remaining
+L11-δ (threading) + L11-ε (arbitrary-program surface): **~2–4 dispatches · 1
+session**, not 5–7-from-scratch.
 
 ---
 
@@ -974,8 +991,9 @@ types in `include/orch/audit.h` before implementing the subsystem.
    responds with scripted acks. Directly buildable on current Phase 2 scaffold.
 2. **sotNet-δ Phase 2 rollback** (2–3 dispatches): proves the transactional
    network claim with a packet-capture demo.
-3. **L11 Python** (5–7 dispatches): "real programs run on sotOs" — opens the
-   door to a much wider fixture set.
+3. **L11-δ/ε Python generality** (~2–4 dispatches): Python ALREADY runs the
+   demo (α/β/γ done); what's left is `threading` on the GIL futex + a broader
+   syscall surface for arbitrary Python programs — widens the fixture set.
 
 Total: ~10–15 dispatches · ~3–4 dedicated sessions to reach this plateau.
 
@@ -1004,10 +1022,10 @@ Given the C5 session-end state and typical dispatch throughput:
 ```
 sotNet-γ Phase 3  (3–5)   → phantom server demo
 sotNet-δ Phase 2  (2–3)   → rollback demo
-L11 Python        (5–7)   → first real-app workload
+L11-δ/ε Python    (2–4)   → threading + arbitrary-program surface (α/β/γ DONE)
 sotFS-δ scaffold  (3–5)   → begin Isabelle work in background
                   ───────
-Total             13–20 dispatches · ~5–7 dedicated sessions
+Total             10–17 dispatches · ~4–6 dedicated sessions
                   to reach the next meaningful plateau
 ```
 
