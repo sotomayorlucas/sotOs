@@ -9,9 +9,13 @@
  * persona (synthetic HTTP responses, fake TLS handshakes, etc.).
  */
 #include <sotnet/phantom.h>
+#include <sotnet/bytepipe.h>
 #include <orch/proto.h>
 #include <sel4/sel4.h>
 #include <stdio.h>
+
+/* sotNet γ-3-γ-1 · byte-channel readiness, defined in orch/main.c. */
+extern int orch_bytepipe_ready(void);
 
 static uint32_t g_phantom_redirects_total = 0;
 static uint32_t g_phantom_bytes_total = 0;
@@ -112,10 +116,24 @@ void phantom_record_redirect(uint32_t pid, uint32_t dst_ip_be,
          * persona will match · both call persona_get_payload → 0 →
          * net-phantom seL4_Calls back with ORCH_OP_PHANTOM_RESPONSE,
          * closing the γ Phase 3-D loop visibly in the boot log. */
+        /* γ-3-γ-1 · deterministic byte-channel boot probe: push a recognizable
+         * 200-byte pattern through c2p (this runs in orch, which holds the c2p
+         * RW mapping) so the round-trip exercises with the responder idle. */
+        if (orch_bytepipe_ready()) {
+            static uint8_t probe[200];
+            const char *tag = "BYTEPIPE-PROBE-";  /* 15 bytes */
+            for (size_t i = 0; i < sizeof(probe); ++i)
+                probe[i] = (i < 15) ? (uint8_t)tag[i]
+                                    : (uint8_t)('0' + (int)(i % 10));
+            bytepipe_ring_t *c2p = (bytepipe_ring_t *)BYTEPIPE_C2P_VADDR;
+            uint32_t pushed = bytepipe_push(c2p, probe, sizeof(probe));
+            printf("[sotnet-γ] c2p tx · pid=99 pushed=%u bytes (boot probe)\n",
+                   pushed);
+        }
         phantom_redirect_emit(/*pid=*/99,
                               /*dst_ip_be=*/0x0F02000A,
                               /*dst_port_be=*/0x0050,
-                              /*len=*/16);
+                              /*len=*/200);
     }
 
     phantom_redirect_emit(pid, dst_ip_be, dst_port_be, len);

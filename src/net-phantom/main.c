@@ -24,6 +24,7 @@
 #include <sel4/sel4.h>
 #include <orch/proto.h>
 #include <net-phantom/personae.h>
+#include <sotnet/bytepipe.h>
 
 /* SEL4UTILS_INITIAL_EP_SLOT = 1 in the standard sel4utils layout.
  * The convention: root copies the child's receive EP into slot 1 of
@@ -33,6 +34,12 @@
 /* Phase 3-C: orch callback EP.  Set from argv[2] at startup.
  * 0 means callback is disabled (Phase 3-A/B compatibility). */
 static seL4_CPtr g_orch_callback_ep = 0;
+
+/* sotNet γ-3-γ-1 · byte channel.  The responder is the CONSUMER of c2p (it
+ * drains the bytes a redirected sendto carried) and the PRODUCER of p2c (it
+ * pushes its reply).  g_c2p_rd is the responder's private read cursor. */
+static int      g_bytepipe_ready = 0;
+static uint32_t g_c2p_rd         = 0;
 
 int main(int argc, char *argv[]) {
     seL4_CPtr recv_ep = SEL4UTILS_INITIAL_EP_SLOT;
@@ -53,6 +60,21 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    /* argv[3]: byte-channel readiness (1 = rings mapped by root). */
+    if (argc > 3 && argv[3]) {
+        g_bytepipe_ready = (atol(argv[3]) != 0) ? 1 : 0;
+    }
+    if (g_bytepipe_ready) {
+        bytepipe_producer_init((bytepipe_ring_t *)BYTEPIPE_P2C_VADDR);
+        /* Liveness: read c2p's magic through our RO view.  orch is the c2p
+         * producer and ran bytepipe_producer_init at BOOTSTRAP (before us),
+         * so a matching magic proves the cross-vspace mapping is live. */
+        bytepipe_ring_t *c2p = (bytepipe_ring_t *)BYTEPIPE_C2P_VADDR;
+        uint32_t m = __atomic_load_n(&c2p->magic, __ATOMIC_ACQUIRE);
+        printf("[phantom-srv] bytepipe ready · c2p magic=0x%08x %s\n",
+               m, (m == BYTEPIPE_MAGIC) ? "(live)" : "(NOT live!)");
+    }
+
     printf("[phantom-srv] spawned · recv_ep=%lu callback_ep=%lu · waiting for Tier 2 redirects\n",
            (unsigned long)recv_ep, (unsigned long)g_orch_callback_ep);
 
@@ -65,34 +87,84 @@ int main(int argc, char *argv[]) {
             uint16_t dst_port_be = (uint16_t)seL4_GetMR(2);
             uint32_t len        = (uint32_t)seL4_GetMR(3);
 
+            /* γ-3-γ-1 · drain the exact sent bytes from c2p (the doorbell's
+             * `len` is now advisory; the ring cursor is authoritative). */
+            static uint8_t c2p_rx[BYTEPIPE_DATA_BYTES];
+            uint32_t got = 0;
+            if (g_bytepipe_ready) {
+                bytepipe_ring_t *c2p = (bytepipe_ring_t *)BYTEPIPE_C2P_VADDR;
+                got = bytepipe_pull(c2p, &g_c2p_rd, c2p_rx, sizeof(c2p_rx));
+                char head[33];
+                uint32_t hn = got < 32 ? got : 32;
+                memcpy(head, c2p_rx, hn);
+                head[hn] = '\0';
+                printf("[phantom-srv] c2p rx %u bytes · head='%s'\n", got, head);
+            }
+
             /* Phase 3-B: log persona banner + body. */
             persona_dispatch(pid, dst_ip_be, dst_port_be, len);
 
-            /* Phase 3-C: send synthetic response back to orch.
-             * Only fires if root has wired argv[2] (Phase 3-D bootstrap). */
+            /* Phase 3-C: send the reply back to orch.  Over the byte channel
+             * the body travels in p2c (no 64-byte cap); the doorbell carries
+             * only routing + length.  Only fires if root wired argv[2]. */
             if (g_orch_callback_ep != 0) {
-                char banner[128], body[256];
-                if (persona_get_payload(dst_ip_be, dst_port_be,
-                                        banner, sizeof(banner),
-                                        body,   sizeof(body)) == 0) {
-                    size_t body_len = strlen(body);
-                    if (body_len > 64) body_len = 64;
-                    seL4_SetMR(0, (seL4_Word)pid);
-                    seL4_SetMR(1, (seL4_Word)dst_ip_be);
-                    seL4_SetMR(2, (seL4_Word)dst_port_be);
-                    seL4_SetMR(3, (seL4_Word)body_len);
-                    size_t nwords = (body_len + 7) / 8;
-                    for (size_t i = 0; i < nwords; ++i) {
-                        seL4_Word w = 0;
-                        size_t chunk = (body_len - i * 8 < 8) ? body_len - i * 8 : 8;
-                        memcpy(&w, body + i * 8, chunk);
-                        seL4_SetMR(4 + i, w);
+                /* γ-3-γ-1 echo proof: when the drained request carries the boot
+                 * probe marker, reply with the EXACT drained bytes so the
+                 * round-trip is byte-identical (the deterministic gate).  Over
+                 * the byte channel the body travels in p2c (no 64-byte cap) and
+                 * the response is a fire-and-forget NBSend wake — orch drains
+                 * p2c opportunistically, so the push is observable even if the
+                 * wake is dropped (the ring cursor is the source of truth). */
+                if (g_bytepipe_ready && got >= 15 &&
+                    memcmp(c2p_rx, "BYTEPIPE-PROBE-", 15) == 0) {
+                    bytepipe_ring_t *p2c = (bytepipe_ring_t *)BYTEPIPE_P2C_VADDR;
+                    bytepipe_set_meta(p2c, pid, dst_ip_be, dst_port_be);
+                    uint32_t pushed = bytepipe_push(p2c, c2p_rx, got);
+                    printf("[phantom-srv] p2c tx · pid=%u pushed=%u bytes (echo · >64 ok) · SOTNET·bytepipe OK\n",
+                           pid, pushed);
+                    seL4_NBSend(g_orch_callback_ep,
+                                seL4_MessageInfo_new(ORCH_OP_PHANTOM_RESPONSE,
+                                                     0, 0, 0));
+                } else {
+                    char banner[128], body[256];
+                    if (persona_get_payload(dst_ip_be, dst_port_be,
+                                            banner, sizeof(banner),
+                                            body,   sizeof(body)) == 0) {
+                        size_t body_len = strlen(body);
+                        if (g_bytepipe_ready) {
+                            /* Cap-free path: body in p2c, NBSend wake to orch. */
+                            bytepipe_ring_t *p2c =
+                                (bytepipe_ring_t *)BYTEPIPE_P2C_VADDR;
+                            bytepipe_set_meta(p2c, pid, dst_ip_be, dst_port_be);
+                            uint32_t pushed = bytepipe_push(
+                                p2c, (const uint8_t *)body, (uint32_t)body_len);
+                            printf("[phantom-srv] p2c tx · pid=%u pushed=%u bytes (persona)\n",
+                                   pid, pushed);
+                            seL4_NBSend(g_orch_callback_ep,
+                                        seL4_MessageInfo_new(ORCH_OP_PHANTOM_RESPONSE,
+                                                             0, 0, 0));
+                        } else {
+                            /* Fallback (channel off): pack <=64 B into MRs. */
+                            if (body_len > 64) body_len = 64;
+                            seL4_SetMR(0, (seL4_Word)pid);
+                            seL4_SetMR(1, (seL4_Word)dst_ip_be);
+                            seL4_SetMR(2, (seL4_Word)dst_port_be);
+                            seL4_SetMR(3, (seL4_Word)body_len);
+                            size_t nwords = (body_len + 7) / 8;
+                            for (size_t i = 0; i < nwords; ++i) {
+                                seL4_Word w = 0;
+                                size_t chunk = (body_len - i * 8 < 8)
+                                               ? body_len - i * 8 : 8;
+                                memcpy(&w, body + i * 8, chunk);
+                                seL4_SetMR(4 + i, w);
+                            }
+                            seL4_Call(g_orch_callback_ep,
+                                      seL4_MessageInfo_new(ORCH_OP_PHANTOM_RESPONSE,
+                                                           0, 0, 4 + nwords));
+                            printf("[phantom-srv] Phase 3-C · response IPC sent to orch · pid=%u body_len=%zu\n",
+                                   pid, body_len);
+                        }
                     }
-                    seL4_Call(g_orch_callback_ep,
-                              seL4_MessageInfo_new(ORCH_OP_PHANTOM_RESPONSE,
-                                                   0, 0, 4 + nwords));
-                    printf("[phantom-srv] Phase 3-C · response IPC sent to orch · pid=%u body_len=%zu\n",
-                           pid, body_len);
                 }
             }
         } else if (op == ORCH_OP_PHANTOM_PLANT) {

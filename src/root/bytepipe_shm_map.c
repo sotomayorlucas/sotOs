@@ -1,0 +1,105 @@
+/* sotOs · root · byte-channel cross-vspace SHM mapping.  See header.
+ * Recipe copied from src/root/procd_shm_map.c (vka_alloc_frame +
+ * vka_cnode_copy for the RO view + sel4utils_map_page on the child PD caps);
+ * sel4utils_map_page never touches root's leaky bookkeeping, so a genuine
+ * collision surfaces as a clean error, not a rootserver fault. */
+#include "bytepipe_shm_map.h"
+
+#include <stdio.h>
+#include <sel4/sel4.h>
+#include <vka/vka.h>
+#include <vka/object.h>
+#include <vka/capops.h>
+#include <sel4utils/mapping.h>
+#include <sel4utils/process.h>
+#include <sotnet/bytepipe.h>
+
+/* Lifetime = system: the rings are never torn down. */
+static vka_object_t g_c2p_frames[BYTEPIPE_REGION_PAGES];
+static seL4_CPtr    g_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
+static vka_object_t g_p2c_frames[BYTEPIPE_REGION_PAGES];
+static seL4_CPtr    g_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
+
+/* Allocate `pages` frames + an RO copy of each.  Returns 0 / negative. */
+static int alloc_ring(sotos_env_t *env, vka_object_t *frames,
+                      seL4_CPtr *ro_caps, unsigned pages, const char *tag)
+{
+    for (unsigned i = 0; i < pages; ++i) {
+        if (vka_alloc_frame(&env->vka, seL4_PageBits, &frames[i]) != 0) {
+            printf("[root] bytepipe %s · frame %u alloc failed\n", tag, i);
+            return -2;
+        }
+        seL4_CPtr ro_slot = 0;
+        if (vka_cspace_alloc(&env->vka, &ro_slot) != 0) {
+            printf("[root] bytepipe %s · ro cslot %u alloc failed\n", tag, i);
+            return -3;
+        }
+        cspacepath_t src_path, dst_path;
+        vka_cspace_make_path(&env->vka, frames[i].cptr, &src_path);
+        vka_cspace_make_path(&env->vka, ro_slot, &dst_path);
+        if (vka_cnode_copy(&dst_path, &src_path, seL4_CanRead) != 0) {
+            printf("[root] bytepipe %s · ro cap copy %u failed\n", tag, i);
+            vka_cspace_free(&env->vka, ro_slot);
+            return -4;
+        }
+        ro_caps[i] = ro_slot;
+    }
+    return 0;
+}
+
+/* Map `pages` caps into `proc`'s PD at base+i*4096 with `rights`.  Pass the RW
+ * originals via `objs` (RO copies via `caps`); exactly one is non-NULL.
+ * 0 / negative. */
+static int map_ring(sotos_env_t *env, sel4utils_process_t *proc,
+                    const seL4_CPtr *caps, const vka_object_t *objs,
+                    uintptr_t base, seL4_CapRights_t rights,
+                    unsigned pages, const char *tag)
+{
+    for (unsigned i = 0; i < pages; ++i) {
+        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
+        int npaging = VSPACE_MAP_PAGING_OBJECTS;
+        seL4_CPtr cap = objs ? objs[i].cptr : caps[i];
+        void *vaddr = (void *)(base + (uintptr_t)i * 4096u);
+        int err = sel4utils_map_page(&env->vka, proc->pd.cptr, cap, vaddr,
+                                     rights, 1 /* cacheable */, paging, &npaging);
+        if (err) {
+            printf("[root] bytepipe %s · map[%u] @%p failed (err=%d)\n",
+                   tag, i, vaddr, err);
+            return -5;
+        }
+    }
+    return 0;
+}
+
+int root_map_bytepipe_shm(sotos_env_t *env,
+                          sel4utils_process_t *orch,
+                          sel4utils_process_t *responder)
+{
+    if (!env || !orch || !responder) return -1;
+
+    if (alloc_ring(env, g_c2p_frames, g_c2p_ro_caps,
+                   BYTEPIPE_REGION_PAGES, "c2p") != 0) return -2;
+    if (alloc_ring(env, g_p2c_frames, g_p2c_ro_caps,
+                   BYTEPIPE_REGION_PAGES, "p2c") != 0) return -3;
+
+    /* c2p: RW originals -> orch, RO copies -> responder. */
+    if (map_ring(env, orch, NULL, g_c2p_frames, BYTEPIPE_C2P_VADDR,
+                 seL4_ReadWrite, BYTEPIPE_REGION_PAGES, "c2p->orch(rw)") != 0)
+        return -4;
+    if (map_ring(env, responder, g_c2p_ro_caps, NULL, BYTEPIPE_C2P_VADDR,
+                 seL4_CanRead, BYTEPIPE_REGION_PAGES, "c2p->resp(ro)") != 0)
+        return -5;
+
+    /* p2c: RW originals -> responder, RO copies -> orch. */
+    if (map_ring(env, responder, NULL, g_p2c_frames, BYTEPIPE_P2C_VADDR,
+                 seL4_ReadWrite, BYTEPIPE_REGION_PAGES, "p2c->resp(rw)") != 0)
+        return -6;
+    if (map_ring(env, orch, g_p2c_ro_caps, NULL, BYTEPIPE_P2C_VADDR,
+                 seL4_CanRead, BYTEPIPE_REGION_PAGES, "p2c->orch(ro)") != 0)
+        return -7;
+
+    printf("[root] bytepipe SHM mapped · c2p@0x%lx p2c@0x%lx · %u+%u frames\n",
+           (unsigned long)BYTEPIPE_C2P_VADDR, (unsigned long)BYTEPIPE_P2C_VADDR,
+           BYTEPIPE_REGION_PAGES, BYTEPIPE_REGION_PAGES);
+    return 0;
+}

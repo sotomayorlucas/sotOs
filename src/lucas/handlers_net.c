@@ -28,6 +28,10 @@
 #include <sotnet/sotnet.h>
 #include <sotnet/tcp_conn.h>
 #include <sotnet/dns.h>
+#include <sotnet/bytepipe.h>
+
+/* sotNet γ-3-γ-1 · byte-channel readiness, defined in orch/main.c. */
+extern int orch_bytepipe_ready(void);
 /* α · PR 4 · WAL writer for phantom redirects.  sotos-sotfs is linked
  * into the orch ELF (via sotOs-lucas) so this is an in-process call ·
  * gated by g_wal_attached from <sotfs/wal_ipc.h>. */
@@ -426,6 +430,24 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
             /* Mirror Phantom · sotNet-γ Phase 2/3 · N-PHANTOM-SYNTH.
              * Bytes are diverted to the phantom server.  Return
              * synthetic full-byte-count success without wire egress. */
+            /* γ-3-γ-1 · copy the real payload and push it into the c2p ring so
+             * the responder sees the exact bytes (not just the length).  Falls
+             * back silently to the metadata-only doorbell when the byte channel
+             * is disabled. */
+            if (orch_bytepipe_ready()) {
+                static uint8_t redir_payload[BYTEPIPE_DATA_BYTES];
+                uint32_t plen = (uint32_t)len;
+                if (plen > BYTEPIPE_DATA_BYTES) plen = BYTEPIPE_DATA_BYTES;
+                if (plen && buf_vaddr &&
+                    lucas_copy_from_client(st, (uintptr_t)buf_vaddr,
+                                           redir_payload, plen) == 0) {
+                    bytepipe_ring_t *c2p = (bytepipe_ring_t *)BYTEPIPE_C2P_VADDR;
+                    uint32_t pushed = bytepipe_push(c2p, redir_payload, plen);
+                    printf("[sotnet-γ] c2p tx · pid=%d pushed=%u bytes\n",
+                           st->fake_pid, pushed);
+                }
+            }
+
             extern void phantom_record_redirect(uint32_t, uint32_t,
                                                 uint16_t, uint32_t);
             phantom_record_redirect((uint32_t)st->fake_pid,
@@ -664,6 +686,22 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
          * reply in that case. */
         if (buf_size == 0) {
             return 0;
+        }
+        /* γ-3-γ-1 · prefer a real ring-fed reply if the responder pushed one
+         * for this pid (delivered into the pending_recv queue via the p2c
+         * drain).  Falls through to the static stub when the queue is empty,
+         * preserving the existing single-ACK demo behavior. */
+        {
+            int64_t qr = recvfrom_deliver(st, (uintptr_t)buf_vaddr,
+                                          (size_t)buf_size,
+                                          (uintptr_t)addr_vaddr,
+                                          (uintptr_t)addrlen_vaddr);
+            if (qr != -1) {
+                st->fds[fd].phantom_recv_consumed = 1;
+                printf("[phantom-srv] pid=%d recv fd=%lu · %lld B (ring-fed reply)\n",
+                       st->fake_pid, (unsigned long)fd, (long long)qr);
+                return qr;
+            }
         }
         size_t reply_len = sizeof(PHANTOM_HTTP_REPLY) - 1;  /* strip NUL */
         size_t out_len   = (buf_size < reply_len) ? (size_t)buf_size : reply_len;

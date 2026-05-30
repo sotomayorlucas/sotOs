@@ -1,0 +1,90 @@
+/*
+ * sotOs · sotNet γ-3-γ-1 · cross-vspace byte channel between orch and the
+ * internal network responder.  Two SPSC rings:
+ *   c2p (orch -> responder): RW in orch, RO in responder.  Producer = orch.
+ *   p2c (responder -> orch): RW in responder, RO in orch.  Producer = responder.
+ * The producer owns the write cursor in the ring header (published with a
+ * release store); each consumer keeps its own read cursor in private memory
+ * and drains [read, write).  The cursor is the source of truth, so a lost
+ * wake-up (the doorbell IPC is fire-and-forget) never loses bytes: the next
+ * wake drains everything up to the current cursor.
+ */
+#ifndef SOTNET_BYTEPIPE_H
+#define SOTNET_BYTEPIPE_H
+
+#include <stdint.h>
+#include <string.h>
+
+/* Fixed, 2 MiB-aligned vaddrs, identical in both vspaces (address spaces are
+ * independent; the RW/RO distinction is a property of the mapped cap, not the
+ * address).  Chosen above procd's 0x800000000/0x900000000 region and far above
+ * every ELF image / morecore / mmap area — collision-free by construction. */
+#define BYTEPIPE_C2P_VADDR   0xA00000000UL   /* orch writes here, responder reads */
+#define BYTEPIPE_P2C_VADDR   0xB00000000UL   /* responder writes here, orch reads */
+
+#define BYTEPIPE_REGION_PAGES 4u                                   /* 16 KiB each  */
+#define BYTEPIPE_REGION_BYTES (BYTEPIPE_REGION_PAGES * 4096u)      /* 16384        */
+#define BYTEPIPE_HDR_BYTES    64u
+#define BYTEPIPE_DATA_BYTES   (BYTEPIPE_REGION_BYTES - BYTEPIPE_HDR_BYTES) /* 16320 */
+#define BYTEPIPE_MAGIC        0x50495045u     /* "PIPE" · set by the producer once */
+
+typedef struct {
+    volatile uint32_t magic;        /* BYTEPIPE_MAGIC after the producer inits     */
+    volatile uint32_t w;            /* producer write cursor (monotonic byte count)*/
+    /* p2c only · routing for the current reply, so the consumer (orch) can
+     * deliver an opportunistically-drained reply without relying on a doorbell.
+     * Written by the producer (responder) before it publishes `w`. */
+    volatile uint32_t meta_pid;     /* sotbox the reply is for                     */
+    volatile uint32_t meta_src_ip;  /* peer IP   (network byte order)              */
+    volatile uint32_t meta_src_port;/* peer port (network byte order)              */
+    uint32_t          _rsvd[11];    /* pad header to BYTEPIPE_HDR_BYTES             */
+    uint8_t           data[BYTEPIPE_DATA_BYTES];
+} bytepipe_ring_t;
+
+/* Producer: stamp the routing for the reply about to be pushed (p2c). */
+static inline void bytepipe_set_meta(bytepipe_ring_t *r, uint32_t pid,
+                                     uint32_t src_ip_be, uint32_t src_port_be)
+{
+    r->meta_pid      = pid;
+    r->meta_src_ip   = src_ip_be;
+    r->meta_src_port = src_port_be;
+}
+
+/* Producer init: call once, on the producer side, after the region is mapped. */
+static inline void bytepipe_producer_init(bytepipe_ring_t *r)
+{
+    r->w = 0u;
+    __atomic_store_n(&r->magic, BYTEPIPE_MAGIC, __ATOMIC_RELEASE);
+}
+
+/* Producer push: append n bytes.  Sole producer owns `w`. */
+static inline uint32_t bytepipe_push(bytepipe_ring_t *r,
+                                     const uint8_t *src, uint32_t n)
+{
+    if (n > BYTEPIPE_DATA_BYTES) n = BYTEPIPE_DATA_BYTES;
+    uint32_t w = r->w;
+    for (uint32_t i = 0; i < n; ++i)
+        r->data[(w + i) % BYTEPIPE_DATA_BYTES] = src[i];
+    __atomic_store_n(&r->w, w + n, __ATOMIC_RELEASE);  /* publish after the bytes */
+    return n;
+}
+
+/* Consumer pull: drain up to `max` newly-available bytes from *rd (private
+ * read cursor) into dst.  Returns the count drained; advances *rd. */
+static inline uint32_t bytepipe_pull(bytepipe_ring_t *r, uint32_t *rd,
+                                     uint8_t *dst, uint32_t max)
+{
+    uint32_t w     = __atomic_load_n(&r->w, __ATOMIC_ACQUIRE);
+    uint32_t avail = w - *rd;                 /* unsigned wrap-safe */
+    if (avail > BYTEPIPE_DATA_BYTES) {        /* producer lapped us · keep newest */
+        *rd   = w - BYTEPIPE_DATA_BYTES;
+        avail = BYTEPIPE_DATA_BYTES;
+    }
+    uint32_t n = (avail < max) ? avail : max;
+    for (uint32_t i = 0; i < n; ++i)
+        dst[i] = r->data[(*rd + i) % BYTEPIPE_DATA_BYTES];
+    *rd += n;
+    return n;
+}
+
+#endif /* SOTNET_BYTEPIPE_H */

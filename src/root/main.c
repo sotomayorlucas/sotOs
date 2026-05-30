@@ -16,6 +16,7 @@
 
 #include "bootstrap.h"
 #include "procd_shm_map.h"
+#include "bytepipe_shm_map.h"
 #include <stdio.h>
 #include <string.h>
 #include <sotos/string.h>
@@ -422,11 +423,27 @@ int main(void)
         }
     }
 
+    /* sotNet γ-3-γ-1 · stand up the orch<->responder byte channel.  The
+     * responder is configured (Phase 1) but resumed only in Phase 2 below, so
+     * it cannot touch the region before it is mapped; orch is running but
+     * never dereferences it until BOOTSTRAP sets bytepipe_ready.  On any
+     * failure we leave the channel disabled and fall back to the
+     * message-register path. */
+    int bytepipe_ready = 0;
+    if (phantom_configured && orch_rc == 0 && orch_ep != 0) {
+        if (root_map_bytepipe_shm(&env, &orch_proc, &phantom_proc) == 0) {
+            bytepipe_ready = 1;
+        } else {
+            printf("[root] bytepipe SHM map failed · message-register fallback\n");
+        }
+    }
+
     /* T3: iterate untypeds, delegate non-device ones >= 2^18 (256 KiB) into
      * the orchestrator's CSpace, then send the BOOTSTRAP message with the
      * populated orch_bootstrap_info_t payload. */
     orch_bootstrap_info_t bs;
     memset(&bs, 0, sizeof(bs));
+    bs.bytepipe_ready = (uint64_t)bytepipe_ready;
 
     if (orch_ep != 0) {
         int ut_total = simple_get_untyped_count(&env.simple);
@@ -670,20 +687,22 @@ int main(void)
             bs.phantom_event_ep_slot = (uint64_t)orch_phantom_slot;
 
             /* (c) Resume phantom with full argv (event_slot + callback_slot). */
-            char ph_ev_slot_str[32], ph_cb_slot_str[32];
+            char ph_ev_slot_str[32], ph_cb_slot_str[32], ph_bp_str[8];
             snprintf(ph_ev_slot_str, sizeof(ph_ev_slot_str), "%lu",
                      (unsigned long)phantom_event_slot);
             snprintf(ph_cb_slot_str, sizeof(ph_cb_slot_str), "%lu",
                      (unsigned long)phantom_callback_slot);
+            snprintf(ph_bp_str, sizeof(ph_bp_str), "%d", bytepipe_ready);
             char *phantom_argv[] = {
                 "sotOs-net-phantom",
                 ph_ev_slot_str,
                 ph_cb_slot_str,
+                ph_bp_str,
                 NULL
             };
             int ph_launch_err = sel4utils_spawn_process_v(
                 &phantom_proc, &env.vka, &env.vspace,
-                3, phantom_argv, 1 /* resume */);
+                4, phantom_argv, 1 /* resume */);
             if (ph_launch_err != 0) {
                 printf("[root] phantom spawn_process_v failed (err=%d) · Phase 3-A disabled\n",
                        ph_launch_err);

@@ -150,6 +150,11 @@ typedef struct orch_bootstrap_info {
      * into orch's vspace.  0 until PR 5 ships the cross-vspace mapping;
      * orch treats 0 as "drain disabled · NTF-only mode". */
     uint64_t  procd_shm_base;
+    /* sotNet γ-3-γ-1 · 1 if root mapped the orch<->responder byte channel
+     * (SPSC rings live at BYTEPIPE_C2P_VADDR / BYTEPIPE_P2C_VADDR · see
+     * include/sotnet/bytepipe.h).  0 = disabled · both sides fall back to the
+     * message-register path. */
+    uint64_t  bytepipe_ready;
     /* procd PR 5 · CROSSING-OF-RUBICON · listen-EP cap in orch's CSpace
      * that orch seL4_Calls on to send OP_SPAWN (and PR 6+ OP_FORK / EXIT /
      * EXEC / ... ) to procd.  Minted by root from procd_listen_ep_obj

@@ -1,11 +1,10 @@
 # sotNet-γ-3-γ · real TLS at the phantom (BearSSL) · design
 
-> **Status**: DESIGNED · **execution gated on operator greenlight.** This arc
-> needs two decisions/risks that should NOT be taken blind: (1) vendoring an
-> external crypto library (BearSSL) into the seL4/musl cross-build, and (2) a
-> boot-load-bearing cross-vspace SHM byte-channel. Authored autonomously
-> (operator asleep) as a reviewable design; `main` stays at v0.50.0 until the
-> operator greenlights execution.
+> **Status**: γ-3-γ-1 (byte-pipe) **SHIPPED · v0.51.0-sotnet-bytepipe** · γ-3-γ-2
+> (BearSSL TLS) DESIGNED + now unblocked (operator greenlit BearSSL vendoring).
+> The boot-load-bearing cross-vspace SHM byte-channel (risk #2) is built and
+> verified; the remaining risk is #1 (vendoring + cross-compiling BearSSL for
+> the seL4/musl target), which γ-3-γ-2 takes on next.
 > **Scope**: Spec 2 of 3 in "finish sotNet" (sibling 1 γ-3-ε SHIPPED · v0.50.0;
 > sibling 3 δ rollback separate). This is the largest of the three.
 
@@ -39,6 +38,23 @@ the foundational work is a real byte-pipe.
 ## Decomposition (two sub-arcs · build in order)
 
 ### γ-3-γ-1 · Reliable bidirectional byte-pipe sotbox↔phantom (no external dep)
+
+> **SHIPPED · v0.51.0-sotnet-bytepipe.** Real bytes now flow both ways over two
+> SPSC cross-vspace rings (`c2p` orch→responder, `p2c` responder→orch · 16 KiB
+> each · `include/sotnet/bytepipe.h` + `src/root/bytepipe_shm_map.c`, reusing the
+> procd v0.47 recipe). The producer publishes a release-ordered write cursor in
+> the ring header (the source of truth · robust to the lossy NBSend wake); each
+> consumer keeps a private read cursor. orch drains `p2c` cursor-first from both
+> its main loop and the shell-session loop, so a dropped wake just defers the
+> drain. The 64-byte message-register response cap is removed (v1 delivery rides
+> the 256-byte `pending_recv` queue · still ≫64). A redirected `recvfrom` now
+> prefers the ring-fed reply over the static stub. Gate `SOTNET·bytepipe` = the
+> 200-byte boot probe round-tripping orch→responder→orch **byte-identical**
+> (`c2p tx 200` → `c2p rx 200` → `p2c tx 200 · SOTNET·bytepipe OK` →
+> `bytepipe p2c rx 200` → `queued recv body_len=200`). Regression-delta 0 ·
+> zero rootserver fault. **γ-3-γ-2 (BearSSL TLS) is now unblocked.** Remaining
+> γ-3-γ-2 dependency: multi-KB delivery (widen the recv path beyond the 256-byte
+> queue to carry full TLS records · the rings already carry 16 KiB).
 
 The foundation. Make the actual bytes flow both ways, reliably, in volume.
 

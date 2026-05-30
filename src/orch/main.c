@@ -69,6 +69,7 @@ extern void orch_set_sto_ep(seL4_CPtr ep);
 #include <lucas/vfs.h>
 #include <sotnet/sotnet.h>
 #include <sotnet/phantom.h>
+#include <sotnet/bytepipe.h>
 #include "sotguard_pump.h"
 
 /* From backends_sotfs.c · operator-side VFS accessors (L4-Phase-D). */
@@ -268,6 +269,45 @@ static uint64_t            g_procd_signals  = 0;
  * table is a separate future arc (findings doc §5 · "do NOT re-route the
  * latency-critical wait4 quick-path"). */
 void *g_procd_shm_ro = NULL;
+
+/* sotNet γ-3-γ-1 · byte channel.  g_bytepipe_ready is set from
+ * bs.bytepipe_ready at BOOTSTRAP.  orch is the PRODUCER of c2p (it pushes the
+ * bytes a redirected sendto carried) and the CONSUMER of p2c (it drains the
+ * responder's reply).  g_p2c_rd is orch's private read cursor into p2c. */
+static int      g_bytepipe_ready = 0;
+static uint32_t g_p2c_rd         = 0;
+
+/* Accessor for lucas/sotnet (separate translation units) · mirrors
+ * orch_get_phantom_event_ep. */
+int orch_bytepipe_ready(void) { return g_bytepipe_ready; }
+
+/* sotNet γ-3-γ-1 · drain any reply bytes the responder pushed into p2c and
+ * deliver them to the addressed sotbox's recv queue.  Cursor-driven and
+ * idempotent: safe to call both opportunistically (every main-loop pass) and
+ * on the responder's NBSend wake.  Decoupled from the wake — a dropped doorbell
+ * just means the bytes are drained on the next pass (the ring cursor is the
+ * source of truth).  MUST run before the blocking seL4_Recv (it touches the IPC
+ * buffer via the recv-wake path · same ordering rule as orch_procd_drain). */
+static void orch_bytepipe_drain_p2c(void)
+{
+    if (!g_bytepipe_ready) return;
+    bytepipe_ring_t *p2c = (bytepipe_ring_t *)BYTEPIPE_P2C_VADDR;
+    if (__atomic_load_n(&p2c->w, __ATOMIC_ACQUIRE) == g_p2c_rd) return;
+
+    uint8_t  body[SOTNET_RECV_BODY_MAX];
+    uint32_t got = bytepipe_pull(p2c, &g_p2c_rd, body, sizeof(body));
+    if (got == 0) return;
+
+    uint32_t pid     = p2c->meta_pid;
+    uint32_t ip_be   = p2c->meta_src_ip;
+    uint16_t port_be = (uint16_t)p2c->meta_src_port;
+    uint8_t  src_ip[4] = {
+        (uint8_t)(ip_be & 0xFF),  (uint8_t)((ip_be >> 8)  & 0xFF),
+        (uint8_t)((ip_be >> 16) & 0xFF), (uint8_t)((ip_be >> 24) & 0xFF),
+    };
+    printf("[orch] bytepipe p2c rx %u bytes · pid=%u (cap-free path)\n", got, pid);
+    sotnet_recv_enqueue(pid, src_ip, port_be, body, (size_t)got);
+}
 
 /* β · PR 5 · sotinit listen EP cap in orch's CSpace.  Captured from the
  * BOOTSTRAP message (bs.sotinit_listen_ep_slot) so the ORCH_OP_SPAWN_NATIVE
@@ -529,6 +569,10 @@ int main(int argc, char *argv[]) {
          * Cost: one syscall per loop iter when nothing is pending. */
         orch_procd_drain();
 
+        /* sotNet γ-3-γ-1 · drain any responder reply bytes parked in p2c
+         * (before the blocking Recv · same IPC-buffer ordering rule). */
+        orch_bytepipe_drain_p2c();
+
         seL4_Word badge;
         seL4_MessageInfo_t info = seL4_Recv(listen_ep, &badge);
         seL4_Word op  = seL4_MessageInfo_get_label(info);
@@ -569,6 +613,18 @@ int main(int argc, char *argv[]) {
                 printf("[orch] procd channel · ntf=%lu shm_ro=%p (%s)\n",
                        (unsigned long)g_procd_ntf, g_procd_shm_ro,
                        g_procd_shm_ro ? "xvm-drain pending" : "NTF-only");
+
+                /* sotNet γ-3-γ-1 · capture byte-channel readiness + init the
+                 * c2p ring (orch is its producer).  Idle until a redirected
+                 * sendto pushes bytes; the responder reads our magic to
+                 * confirm the cross-vspace mapping is live. */
+                g_bytepipe_ready = (int)bs.bytepipe_ready;
+                if (g_bytepipe_ready) {
+                    bytepipe_producer_init((bytepipe_ring_t *)BYTEPIPE_C2P_VADDR);
+                    printf("[orch] bytepipe ready · c2p@0x%lx (producer) p2c@0x%lx (consumer)\n",
+                           (unsigned long)BYTEPIPE_C2P_VADDR,
+                           (unsigned long)BYTEPIPE_P2C_VADDR);
+                }
 
                 /* procd PR 5 · CROSSING-OF-RUBICON · capture the listen
                  * EP cap so orch can seL4_Call into procd.  Defined in
@@ -979,6 +1035,12 @@ int main(int argc, char *argv[]) {
                            (unsigned long)shell_ep);
                     bool shell_done = false;
                     while (!shell_done) {
+                        /* sotNet γ-3-γ-1 · drain any responder reply bytes parked
+                         * in p2c between shell commands (orch lives in this nested
+                         * loop during the interactive session · same IPC-buffer
+                         * ordering rule · before the blocking shell Recv). */
+                        orch_bytepipe_drain_p2c();
+
                         seL4_Word shell_badge = 0;
                         seL4_MessageInfo_t shell_info = seL4_Recv(shell_ep, &shell_badge);
                         seL4_Word shell_op  = seL4_MessageInfo_get_label(shell_info);
@@ -1776,10 +1838,17 @@ int main(int argc, char *argv[]) {
                 break;
             }
             case ORCH_OP_PHANTOM_RESPONSE: {
-                /* sotNet-γ Phase 3-C · phantom server sends synthetic response
-                 * back to orch after persona_dispatch resolves a redirect.
-                 * Arrives on orch's main listen_ep (badged by root in Phase 3-D).
-                 * Phase 3-C: decode + log.  Phase 3-D: enqueue for recvfrom(). */
+                /* sotNet-γ · responder signals that a reply is ready.
+                 * γ-3-γ-1 byte-channel path: the reply bytes are in p2c and
+                 * this is a bare NBSend wake (no MRs, no reply expected) · the
+                 * loop-top drain already delivers it, but drain here too for
+                 * immediacy. */
+                if (g_bytepipe_ready) {
+                    orch_bytepipe_drain_p2c();
+                    break;
+                }
+                /* Legacy fallback (byte channel disabled): body packed in MRs,
+                 * delivered by seL4_Call · decode + log + enqueue + Reply. */
                 uint32_t pr_pid      = (uint32_t)seL4_GetMR(0);
                 uint32_t pr_src_ip   = (uint32_t)seL4_GetMR(1);
                 uint16_t pr_src_port = (uint16_t)seL4_GetMR(2);
@@ -1802,9 +1871,6 @@ int main(int argc, char *argv[]) {
                        ((pr_src_port & 0xFF) << 8) | ((pr_src_port >> 8) & 0xFF),
                        pr_body_len, pr_body,
                        pr_body_len > 40 ? "..." : "");
-                /* γ Phase 3-D-2 · enqueue in sotnet pending_recv queue keyed by
-                 * (sotbox_pid, peer_ip, peer_port); LUCAS recvfrom dispatch
-                 * (δ-D-3) will pull from here on the next sotbox syscall. */
                 {
                     uint8_t src_ip[4] = {
                         (uint8_t)(pr_src_ip & 0xFF),
