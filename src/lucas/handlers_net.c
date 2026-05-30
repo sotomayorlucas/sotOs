@@ -113,6 +113,9 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
             /* Stash family in high 16 bits, type in low 16 bits.
              * Phase β will extend this when it allocates a real handle. */
             st->fds[i].flags  = (family << 16) | (type & 0xFFFF);
+            st->fds[i].phantom_recv_consumed = 0;
+            st->fds[i].connect_peer_ip_be    = 0;  /* γ-3-γ-2b */
+            st->fds[i].connect_peer_port_be  = 0;
             return i;
         }
     }
@@ -329,6 +332,13 @@ int64_t lucas_sys_connect(lucas_state_t *st,
         }
     }
 
+    /* γ-3-γ-2b · cache the connect peer so a connected send()/recv() (no
+     * per-call address · how a TLS client talks) routes over the byte-pipe. */
+    if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_SOCKET) {
+        st->fds[fd].connect_peer_ip_be   = sa.addr_be;
+        st->fds[fd].connect_peer_port_be = sa.port_be;
+    }
+
     /* N-CONNECT phantom fast-path · Tier-2 sotbox connecting non-local
      * gets synthetic instant success (no real SYN sent).  Subsequent
      * send/recv land in the phantom synth handler (is_phantom_redirected). */
@@ -423,6 +433,11 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
                 dst_ip_be   = sa.addr_be;
                 dst_port_be = sa.port_be;
             }
+        } else if (fd < LUCAS_MAX_FDS) {
+            /* γ-3-γ-2b · connected send() (no dest) · use the connect() peer
+             * cached on the fd, so a TLS client's stream send routes to c2p. */
+            dst_ip_be   = st->fds[fd].connect_peer_ip_be;
+            dst_port_be = (uint16_t)st->fds[fd].connect_peer_port_be;
         }
         uint16_t dst_port_h = (uint16_t)(((dst_port_be & 0xFF) << 8) |
                                          ((dst_port_be >> 8) & 0xFF));
@@ -589,6 +604,54 @@ static int64_t recvfrom_deliver(lucas_state_t *st,
                                  uintptr_t addr_vaddr,
                                  uintptr_t addrlen_vaddr)
 {
+    /* γ-3-γ-2b · TLS/stream mode: a Tier-2 (shadow) sotbox's recv drains the
+     * p2c ring directly — multi-KB, partial reads, no 256-byte queue cap, no
+     * one-shot EOF.  When the ring is momentarily empty we SPIN-WITH-YIELD:
+     * seL4_Yield() lets the equal-priority responder run (it processes the
+     * client's flight and fills p2c), then we re-drain.  This is required
+     * because orch services this recv inside orch_fault_loop (blocking on the
+     * fault EP) — it would NOT reach its main loop to drain p2c / wake a parked
+     * waiter, so a classic park here would deadlock.  Yield is cooperative (no
+     * busy-spin · returns to us once the responder blocks again).  Bounded:
+     * on timeout we return 0 (EOF) so the client fails gracefully, never hangs
+     * the boot. */
+    {
+        extern int      orch_bytepipe_ready(void);
+        extern uint32_t orch_bytepipe_p2c_pull(uint8_t *dst, uint32_t max);
+        if (st->functor && st->functor->is_shadow && orch_bytepipe_ready()) {
+            static uint8_t sbuf[8192];
+            uint32_t scap = (buf_size < sizeof(sbuf)) ? (uint32_t)buf_size
+                                                      : (uint32_t)sizeof(sbuf);
+            uint32_t got = 0;
+            for (int spin = 0; spin < 100000; spin++) {
+                got = orch_bytepipe_p2c_pull(sbuf, scap);
+                if (got > 0) break;
+                seL4_Yield();  /* let the responder run + fill p2c */
+            }
+            if (got == 0) {
+                printf("[tls-net] pid=%d recv · p2c idle after spin · EOF\n",
+                       st->fake_pid);
+                return 0;      /* graceful EOF · client fails, no boot hang */
+            }
+            if (buf_vaddr && lucas_copy_to_client(st, buf_vaddr, sbuf, got) != 0)
+                return -(int64_t)LX_EFAULT;
+            if (addr_vaddr && addrlen_vaddr) {
+                struct { uint16_t family, port_be; uint32_t addr_be; uint8_t pad[8]; }
+                    __attribute__((packed)) sa;
+                memset(&sa, 0, sizeof sa); sa.family = 2;
+                uint32_t ualen = sizeof sa;
+                (void)lucas_copy_from_client(st, addrlen_vaddr, &ualen, sizeof ualen);
+                uint32_t wl = ualen < sizeof sa ? ualen : sizeof sa;
+                if (wl) (void)lucas_copy_to_client(st, addr_vaddr, &sa, wl);
+                uint32_t act = sizeof sa;
+                (void)lucas_copy_to_client(st, addrlen_vaddr, &act, sizeof act);
+            }
+            printf("[tls-net] pid=%d recv · %u B from p2c (stream)\n",
+                   st->fake_pid, got);
+            return (int64_t)got;
+        }
+    }
+
     /* Bounded kernel scratch buffer · 512B is enough for phantom-tier
      * synthetic UDP replies (SOTNET_RECV_BODY_MAX = 256 currently). */
     uint8_t kbuf[512];
@@ -673,18 +736,21 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
      * does); if non-zero we synthesize a plausible peer sockaddr_in
      * (the connect-time peer · zeroed for now since N-CONNECT owns the
      * fd↔peer mapping). */
-    if (is_phantom_redirected(st, fd)) {
+    /* POSIX · recv with a 0-size buffer returns 0 without consuming. */
+    if (is_phantom_redirected(st, fd) && buf_size == 0) {
+        return 0;
+    }
+    /* γ-3-γ-2b · STREAM MODE (byte-pipe on): skip the legacy one-shot
+     * HTTP-stub / 256-queue / EOF path entirely and fall through to the
+     * normal recvfrom_deliver→park flow below, which drains the p2c ring as a
+     * stream (multi-KB · partial reads · no one-shot EOF · block-on-empty).
+     * The legacy block runs ONLY when the byte channel is disabled. */
+    if (is_phantom_redirected(st, fd) && !orch_bytepipe_ready()) {
         if (st->fds[fd].phantom_recv_consumed) {
             /* Subsequent recv → 0 (EOF).  Lets `c2.recv(1024)` loops
              * terminate after the single ACK without spinning. */
             printf("[phantom-srv] pid=%d recv fd=%lu · EOF (already consumed)\n",
                    st->fake_pid, (unsigned long)fd);
-            return 0;
-        }
-        /* recv(fd, NULL, 0) / recv with 0-size buffer · POSIX says return 0
-         * without affecting the receive queue.  Don't consume the one-shot
-         * reply in that case. */
-        if (buf_size == 0) {
             return 0;
         }
         /* γ-3-γ-1 · prefer a real ring-fed reply if the responder pushed one
@@ -851,6 +917,20 @@ int lucas_recv_wake_waiter(uint32_t pid)
         printf("[sotnet-δ] WAKE recvfrom pid=%u · %lld bytes delivered\n",
                pid, (long long)r);
         return 1;
+    }
+    return 0;
+}
+
+/* γ-3-γ-2b · is a sotbox parked in recvfrom for `pid`?  Used by orch's p2c
+ * drain to decide whether to wake the waiter (stream delivery) vs leave the
+ * bytes in p2c for its next recvfrom.  Mirrors the wake scan. */
+int lucas_recv_waiter_present(uint32_t pid)
+{
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st) continue;
+        if (st->state != SOTBOX_STATE_WAITING_FOR_RECV) continue;
+        if ((uint32_t)st->fake_pid == pid) return 1;
     }
     return 0;
 }

@@ -292,21 +292,45 @@ static void orch_bytepipe_drain_p2c(void)
 {
     if (!g_bytepipe_ready) return;
     bytepipe_ring_t *p2c = (bytepipe_ring_t *)BYTEPIPE_P2C_VADDR;
-    if (__atomic_load_n(&p2c->w, __ATOMIC_ACQUIRE) == g_p2c_rd) return;
+    if (__atomic_load_n(&p2c->w, __ATOMIC_ACQUIRE) == g_p2c_rd) return;  /* nothing new */
 
+    /* Peek the reply's routing without advancing the cursor (the pull below or
+     * the recvfrom stream advances it). */
+    uint32_t pid = p2c->meta_pid;
+
+    /* γ-3-γ-2b · STREAM mode: a real Tier-2 sotbox owns its p2c stream.
+     *  - parked on recvfrom → wake it; the wake drains p2c (recvfrom_deliver).
+     *  - running (not parked) → leave the bytes; its next recvfrom drains them.
+     * Either way orch does NOT consume here (single consumer · shared cursor). */
+    extern int lucas_recv_waiter_present(uint32_t pid);
+    extern int lucas_recv_wake_waiter(uint32_t pid);
+    if (pid != 99u) {
+        if (lucas_recv_waiter_present(pid)) lucas_recv_wake_waiter(pid);
+        return;
+    }
+
+    /* γ-3-γ-1 · synthetic boot probe (pid=99 · no real recv consumer) ·
+     * drain to the pending_recv queue (preserves the SOTNET·bytepipe gate). */
     uint8_t  body[SOTNET_RECV_BODY_MAX];
     uint32_t got = bytepipe_pull(p2c, &g_p2c_rd, body, sizeof(body));
     if (got == 0) return;
-
-    uint32_t pid     = p2c->meta_pid;
     uint32_t ip_be   = p2c->meta_src_ip;
     uint16_t port_be = (uint16_t)p2c->meta_src_port;
     uint8_t  src_ip[4] = {
         (uint8_t)(ip_be & 0xFF),  (uint8_t)((ip_be >> 8)  & 0xFF),
         (uint8_t)((ip_be >> 16) & 0xFF), (uint8_t)((ip_be >> 24) & 0xFF),
     };
-    printf("[orch] bytepipe p2c rx %u bytes · pid=%u (cap-free path)\n", got, pid);
+    printf("[orch] bytepipe p2c rx %u bytes · pid=%u (probe→queue)\n", got, pid);
     sotnet_recv_enqueue(pid, src_ip, port_be, body, (size_t)got);
+}
+
+/* γ-3-γ-2b · pull up to `max` bytes from p2c via the SHARED read cursor (the
+ * sole p2c consumer for real sotboxes · called from recvfrom_deliver). */
+uint32_t orch_bytepipe_p2c_pull(uint8_t *dst, uint32_t max)
+{
+    if (!g_bytepipe_ready) return 0;
+    bytepipe_ring_t *p2c = (bytepipe_ring_t *)BYTEPIPE_P2C_VADDR;
+    return bytepipe_pull(p2c, &g_p2c_rd, dst, max);
 }
 
 /* β · PR 5 · sotinit listen EP cap in orch's CSpace.  Captured from the

@@ -1717,6 +1717,34 @@ static int cmd_procd_cond_test(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_tls_probe · sotNet γ-3-γ-2b · spawn the BearSSL TLS client fixture.   */
+static int cmd_tls_probe(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t tp_msg;
+    memset(&tp_msg, 0, sizeof(tp_msg));
+    const char *tp_argv[] = { "tls_probe" };
+    strlcpy(tp_msg.binname, "tls_probe.bin", ORCH_SPAWN_BINNAME_BYTES);
+    tp_msg.argc         = 1;
+    tp_msg.profile      = 0;
+    tp_msg.initial_tier = 0;
+    tp_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t l = strlen(tp_argv[0]) + 1;
+    memcpy(tp_msg.argv_pool, tp_argv[0], l);
+    size_t nw = sizeof(tp_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&tp_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[tls-probe] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[tls-probe] spawn OK · BearSSL TLS handshake in flight\n");
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* cmd_procd_robust_test · PR 13 · spawn the procd_robust_test.bin    */
 /*                         fixture · main thread + 1 worker each call */
@@ -3165,6 +3193,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "execmap-test") == 0) {
         return cmd_execmap_test(orch_ep);
     }
+    /* sotNet γ-3-γ-2b · spawn the BearSSL TLS client fixture · real TLS 1.2
+     * handshake against the responder over the byte-pipe. */
+    if (strcmp(cmd, "tls-probe") == 0) {
+        return cmd_tls_probe(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -3355,6 +3388,7 @@ int main(int argc, char *argv[]) {
         "syscall-test",                         /* POSIX-surface PR 6 · unlink/iov/madvise + console/FS boundary (ALL PASS) */
         "sentinel-test",                        /* SENTINEL PR 7 · cred+writes+unlink-burst drives score across T1/T2 (ALL PASS) */
         "execmap-test",                         /* SP1 PR 4 · trusted mmap RWX + execute writable page (exec OK) */
+        "tls-probe",                            /* sotNet γ-3-γ-2b · guest BearSSL fixture (T1 sha256 smoke · T4 TLS handshake) */
         /* SP1 PR 5 · the milestone · trusted tcc compiles + JIT-executes a
          * freestanding C source planted at sotfs /st-hello.c (seen by the
          * sotbox VFS as /tmp/st-hello.c · sotfs is mounted at /tmp).  The

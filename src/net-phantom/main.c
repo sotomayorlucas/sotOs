@@ -42,6 +42,57 @@ static seL4_CPtr g_orch_callback_ep = 0;
 static int      g_bytepipe_ready = 0;
 static uint32_t g_c2p_rd         = 0;
 
+/* sotNet γ-3-γ-2b · per-connection TLS server sessions, keyed by (pid,dst).
+ * A real redirected client's handshake spans several redirect doorbells; the
+ * br_ssl_server_context persists across them in a small LRU table. */
+#include <bearssl.h>
+#include "tls_rng.h"
+#include <net-phantom/tls_cert.h>
+
+#define TLS_SESS_MAX 4
+typedef struct {
+    int      used;
+    int      announced;            /* logged "handshake complete" once */
+    uint32_t pid, dst_ip_be;
+    uint16_t dst_port_be;
+    uint32_t last_seen;            /* LRU tick */
+    br_ssl_server_context sc;
+    unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];
+} tls_sess_t;
+static tls_sess_t g_tls_sess[TLS_SESS_MAX];
+static uint32_t   g_tls_clock;
+
+/* Find the session for (pid,dst) or (re)initialize the LRU/free slot as a
+ * fresh TLS server (minr2g · cert · entropy injected BEFORE reset · the 2a
+ * edges). */
+static tls_sess_t *tls_sess_get(uint32_t pid, uint32_t ip_be, uint16_t port_be) {
+    g_tls_clock++;
+    tls_sess_t *lru = &g_tls_sess[0];
+    for (int i = 0; i < TLS_SESS_MAX; i++) {
+        tls_sess_t *s = &g_tls_sess[i];
+        if (s->used && s->pid == pid && s->dst_ip_be == ip_be &&
+            s->dst_port_be == port_be) {
+            s->last_seen = g_tls_clock;
+            return s;
+        }
+        if (!s->used) lru = s;
+        else if (lru->used && s->last_seen < lru->last_seen) lru = s;
+    }
+    tls_sess_t *s = lru;
+    s->used = 1; s->announced = 0;
+    s->pid = pid; s->dst_ip_be = ip_be; s->dst_port_be = port_be;
+    s->last_seen = g_tls_clock;
+    br_ssl_server_init_minr2g(&s->sc, CHAIN, CHAIN_LEN, &SERVER_KEY);
+    br_ssl_engine_set_buffer(&s->sc.eng, s->iobuf, sizeof s->iobuf, 1);
+    uint8_t seed[32];
+    tls_rng_fill(seed, sizeof seed);
+    br_ssl_engine_inject_entropy(&s->sc.eng, seed, sizeof seed);  /* before reset */
+    br_ssl_server_reset(&s->sc);
+    printf("[phantom-srv] TLS session open · pid=%u slot=%ld\n",
+           pid, (long)(s - g_tls_sess));
+    return s;
+}
+
 int main(int argc, char *argv[]) {
     seL4_CPtr recv_ep = SEL4UTILS_INITIAL_EP_SLOT;
 
@@ -129,6 +180,56 @@ int main(int argc, char *argv[]) {
                     seL4_NBSend(g_orch_callback_ep,
                                 seL4_MessageInfo_new(ORCH_OP_PHANTOM_RESPONSE,
                                                      0, 0, 0));
+                } else if (g_bytepipe_ready && got > 0) {
+                    /* γ-3-γ-2b · real TLS · feed the client's flight into the
+                     * per-connection engine, pump, drain the response to p2c.
+                     * The session persists across redirect doorbells. */
+                    tls_sess_t *s = tls_sess_get(pid, dst_ip_be, dst_port_be);
+                    br_ssl_engine_context *eng = &s->sc.eng;
+                    uint32_t fed = 0;
+                    while (fed < got) {
+                        size_t rlen = 0;
+                        unsigned char *rbuf = br_ssl_engine_recvrec_buf(eng, &rlen);
+                        if (rlen == 0) break;        /* engine must flush output first */
+                        size_t n = (got - fed < rlen) ? (size_t)(got - fed) : rlen;
+                        memcpy(rbuf, c2p_rx + fed, n);
+                        br_ssl_engine_recvrec_ack(eng, n);
+                        fed += (uint32_t)n;
+                    }
+                    bytepipe_ring_t *p2c = (bytepipe_ring_t *)BYTEPIPE_P2C_VADDR;
+                    bytepipe_set_meta(p2c, pid, dst_ip_be, dst_port_be);
+                    uint32_t pushed = 0;
+                    for (;;) {
+                        size_t slen = 0;
+                        unsigned char *sbuf = br_ssl_engine_sendrec_buf(eng, &slen);
+                        if (slen == 0) break;
+                        uint32_t w = bytepipe_push(p2c, sbuf, (uint32_t)slen);
+                        br_ssl_engine_sendrec_ack(eng, w);
+                        pushed += w;
+                        if (w < slen) break;          /* ring full · backpressure */
+                    }
+                    (void)fed;
+                    if (pushed) {
+                        printf("[phantom-srv] p2c tx · pid=%u pushed=%u bytes (tls)\n",
+                               pid, pushed);
+                        seL4_NBSend(g_orch_callback_ep,
+                                    seL4_MessageInfo_new(ORCH_OP_PHANTOM_RESPONSE,
+                                                         0, 0, 0));
+                    }
+                    unsigned stf = br_ssl_engine_current_state(eng);
+                    if (!s->announced && (stf & BR_SSL_SENDAPP) &&
+                        br_ssl_engine_last_error(eng) == 0) {
+                        br_ssl_session_parameters sp;
+                        br_ssl_engine_get_session_parameters(eng, &sp);
+                        printf("[phantom-srv] TLS handshake complete · pid=%u suite=0x%04x\n",
+                               pid, (unsigned)sp.cipher_suite);
+                        s->announced = 1;
+                    }
+                    int terr = br_ssl_engine_last_error(eng);
+                    if (terr != 0) {
+                        printf("[phantom-srv] TLS error · pid=%u err=%d\n", pid, terr);
+                        s->used = 0;  /* drop the slot */
+                    }
                 } else {
                     char banner[128], body[256];
                     if (persona_get_payload(dst_ip_be, dst_port_be,

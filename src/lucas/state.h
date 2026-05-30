@@ -81,6 +81,11 @@ typedef struct lucas_fd {
      * Python's recv-loop terminates cleanly.  Cleared by close() via the
      * existing memset-on-free path. */
     uint8_t            phantom_recv_consumed;
+    /* sotNet γ-3-γ-2b · connected-socket peer cached at connect() time, so a
+     * connected send()/recv() (no per-call address) routes over the byte-pipe.
+     * Network byte order · 0 = not connected. */
+    uint32_t           connect_peer_ip_be;
+    uint32_t           connect_peer_port_be;
 } lucas_fd_t;
 
 typedef struct lucas_state {

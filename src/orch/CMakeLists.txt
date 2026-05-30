@@ -37,6 +37,8 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # in-OS C compiler's code generation).  Always-on regression proof of the
     # W^X relaxation for st->trusted.
     "${EXECMAP_TEST_BIN}"
+    # sotNet γ-3-γ-2b · BearSSL TLS client fixture (basename tls_probe.bin).
+    "${TLS_PROBE_BIN}"
     # Performance benchmarks · spawned via ORCH_OP_SPAWN_BENCH.  micro_baseline
     # gets orch's badged 0xA003 STO EP (ping); the three STO-session harnesses
     # each get a distinct per-bench badge minted from the unbadged listen EP.
@@ -67,6 +69,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${SYSCALL_TEST_BIN}"
             "${SENTINEL_TEST_BIN}"
             "${EXECMAP_TEST_BIN}"
+            "${TLS_PROBE_BIN}"
             "$<TARGET_FILE:sotOs-bench_baseline>"
             "$<TARGET_FILE:sotOs-bench_sto_ops>"
             "$<TARGET_FILE:sotOs-bench_throughput>"
