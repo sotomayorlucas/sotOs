@@ -25,6 +25,7 @@
 #include <orch/proto.h>
 #include <net-phantom/personae.h>
 #include <sotnet/bytepipe.h>
+#include "tls_selftest.h"
 
 /* SEL4UTILS_INITIAL_EP_SLOT = 1 in the standard sel4utils layout.
  * The convention: root copies the child's receive EP into slot 1 of
@@ -77,6 +78,9 @@ int main(int argc, char *argv[]) {
 
     printf("[phantom-srv] spawned · recv_ep=%lu callback_ep=%lu · waiting for Tier 2 redirects\n",
            (unsigned long)recv_ep, (unsigned long)g_orch_callback_ep);
+
+    /* γ-3-γ-2a · prove BearSSL runs a full TLS 1.2 handshake on-target. */
+    tls_selftest_run();
 
     while (1) {
         seL4_MessageInfo_t info = seL4_Recv(recv_ep, NULL);

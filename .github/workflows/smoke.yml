@@ -121,6 +121,17 @@ jobs:
           clone_if_missing https://github.com/seL4/seL4_tools   external/seL4_tools
           clone_if_missing https://github.com/seL4/sel4runtime  external/sel4runtime
 
+          # BearSSL 0.6 · vendored TLS lib (sotNet γ-3-γ-2 · bootstrap.sh section 4b)
+          if [ ! -f external/bearssl/inc/bearssl.h ]; then
+            tmp="$(mktemp -d)"
+            curl -sSL -o "$tmp/bearssl.tgz" https://bearssl.org/bearssl-0.6.tar.gz
+            echo "6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14  $tmp/bearssl.tgz" | sha256sum -c -
+            tar xzf "$tmp/bearssl.tgz" -C "$tmp"
+            mkdir -p external/bearssl
+            cp -r "$tmp"/bearssl-0.6/{src,inc,tools,T0,mk,conf,Makefile,LICENSE.txt} external/bearssl/
+            rm -rf "$tmp"
+          fi
+
           # Canonical seL4 layout via symlinks (bootstrap.sh section 7)
           mkdir -p tools projects
           ln -snf external/kernel                              kernel

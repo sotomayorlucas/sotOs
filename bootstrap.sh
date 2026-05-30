@@ -66,6 +66,27 @@ clone_if_missing "https://github.com/seL4/musllibc"     "$EXT_DIR/musllibc"
 clone_if_missing "https://github.com/seL4/seL4_tools"   "$EXT_DIR/seL4_tools"
 clone_if_missing "https://github.com/seL4/sel4runtime"  "$EXT_DIR/sel4runtime"
 
+# --- 4b. BearSSL 0.6 · vendored TLS lib (sotNet γ-3-γ-2) ---
+# Not a git repo upstream · fetched as the release tarball (sha256-pinned).
+# The seL4/musl build glue is tracked at src/bearssl/CMakeLists.txt, which
+# globs external/bearssl/src — so only the upstream source is fetched here.
+BEARSSL_VER="0.6"
+BEARSSL_SHA="6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14"
+if [[ -f "$EXT_DIR/bearssl/inc/bearssl.h" ]]; then
+    log "BearSSL ya presente, omitiendo."
+else
+    log "Fetching BearSSL $BEARSSL_VER..."
+    tmp="$(mktemp -d)"
+    curl -sSL -o "$tmp/bearssl.tgz" "https://bearssl.org/bearssl-$BEARSSL_VER.tar.gz"
+    echo "$BEARSSL_SHA  $tmp/bearssl.tgz" | sha256sum -c - \
+        || die "BearSSL tarball sha256 mismatch (supply-chain)."
+    tar xzf "$tmp/bearssl.tgz" -C "$tmp"
+    mkdir -p "$EXT_DIR/bearssl"
+    cp -r "$tmp/bearssl-$BEARSSL_VER"/{src,inc,tools,T0,mk,conf,Makefile,LICENSE.txt} \
+          "$EXT_DIR/bearssl/"
+    rm -rf "$tmp"
+fi
+
 # --- 5. Python dependencies para el build de seL4 ---
 # `future` no está empaquetado en Fedora 44 como rpm; sel4-deps lo trae
 # como transitive dep. Si pip mete un PEP 668 break, usamos --break-system-packages

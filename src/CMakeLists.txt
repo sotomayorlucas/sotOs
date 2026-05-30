@@ -17,6 +17,7 @@ cmake_minimum_required(VERSION 3.16.0)
 # the proc_t accounting · see src/procd/handlers_lifecycle.c for the
 # scope-reduction rationale carried forward from PR 5/6.
 
+add_subdirectory(bearssl)
 add_subdirectory(sotos)
 add_subdirectory(sotguard)
 add_subdirectory(sotfs)
