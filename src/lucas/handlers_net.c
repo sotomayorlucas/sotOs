@@ -32,6 +32,9 @@
 
 /* sotNet γ-3-γ-1 · byte-channel readiness, defined in orch/main.c. */
 extern int orch_bytepipe_ready(void);
+/* L12-beta · Wayland route readiness, defined in orch/main.c. */
+extern int orch_wayland_ready(void);
+extern seL4_CPtr orch_wayland_listen_ep(void);
 /* α · PR 4 · WAL writer for phantom redirects.  sotos-sotfs is linked
  * into the orch ELF (via sotOs-lucas) so this is an in-process call ·
  * gated by g_wal_attached from <sotfs/wal_ipc.h>. */
@@ -71,6 +74,14 @@ static const char PHANTOM_HTTP_REPLY[] =
     "\r\n"
     "ACK ID=7d9a · NEXT-STAGE=ok\r\n";
 
+#define LUCAS_AF_UNIX       1
+#define LUCAS_AF_INET       2
+#define LUCAS_SOCK_STREAM   1
+#define LUCAS_SOCK_TYPEMASK 0xF
+#define LUCAS_UNIX_PATH_MAX 108
+#define WAYLAND_SOCKET_PATH "/run/user/1000/wayland-0"
+#define LUCAS_WL_MAX_WORDS  16   /* L12-gamma · per-frame MR word cap (== wl_rx/4) */
+
 /* N-PHANTOM-SYNTH · is_phantom_redirected(st, fd).
  *
  * Predicate: should the given socket fd be served by the phantom server
@@ -91,6 +102,14 @@ static inline bool is_phantom_redirected(lucas_state_t *st, uint64_t fd) {
     if (fd >= LUCAS_MAX_FDS) return false;
     if (st->fds[fd].kind != LUCAS_FD_SOCKET) return false;
     return st->functor->is_shadow;
+}
+
+static inline int lucas_socket_family(const lucas_state_t *st, uint64_t fd) {
+    return (int)((st->fds[fd].flags >> 16) & 0xFFFF);
+}
+
+static inline int lucas_socket_type(const lucas_state_t *st, uint64_t fd) {
+    return (int)(st->fds[fd].flags & 0xFFFF);
 }
 
 /* Forward-declare the copy helper defined in handlers_fs.c. */
@@ -114,6 +133,12 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
              * Phase β will extend this when it allocates a real handle. */
             st->fds[i].flags  = (family << 16) | (type & 0xFFFF);
             st->fds[i].phantom_recv_consumed = 0;
+            st->fds[i].wayland_connected     = 0;
+            st->fds[i].wayland_route_ep      = 0;
+            memset(st->fds[i].unix_path, 0, sizeof(st->fds[i].unix_path));
+            memset(st->fds[i].wl_rx, 0, sizeof(st->fds[i].wl_rx));
+            st->fds[i].wl_rx_len    = 0;
+            st->fds[i].wl_rx_cursor = 0;
             st->fds[i].connect_peer_ip_be    = 0;  /* γ-3-γ-2b */
             st->fds[i].connect_peer_port_be  = 0;
             return i;
@@ -280,7 +305,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
                            uint64_t fd, uint64_t addr_vaddr, uint64_t addrlen,
                            uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)addrlen; (void)_3; (void)_4; (void)_5;
+    (void)_3; (void)_4; (void)_5;
     /* In Tier-1 the connect() does NOT outright deny · instead, the
      * destination-aware N-CONNECT-AUTO-T2 block below auto-promotes the
      * sotbox to Tier-2 on any non-local destination, which then triggers
@@ -292,6 +317,54 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
 
+    uint16_t family = 0;
+    if (addrlen < sizeof(family)) {
+        return -(int64_t)22;  /* EINVAL */
+    }
+    if (lucas_copy_from_client(st, (uintptr_t)addr_vaddr, &family, sizeof(family)) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    if (family == LUCAS_AF_UNIX) {
+        struct {
+            uint16_t family;
+            char     path[LUCAS_UNIX_PATH_MAX];
+        } __attribute__((packed)) usa;
+
+        memset(&usa, 0, sizeof(usa));
+        size_t copy_len = addrlen < sizeof(usa) ? (size_t)addrlen : sizeof(usa);
+        if (lucas_copy_from_client(st, (uintptr_t)addr_vaddr, &usa, copy_len) != 0)
+            return -(int64_t)LX_EFAULT;
+        usa.path[LUCAS_UNIX_PATH_MAX - 1] = '\0';
+
+        int sock_family = lucas_socket_family(st, fd);
+        int sock_type   = lucas_socket_type(st, fd);
+        if (sock_family != LUCAS_AF_UNIX
+            || ((sock_type & LUCAS_SOCK_TYPEMASK) != LUCAS_SOCK_STREAM)) {
+            printf("[wayland] pid=%d connect fd=%lu path=%s wrong socket family/type=%d/%d -> -ECONNREFUSED\n",
+                   st->fake_pid, (unsigned long)fd, usa.path,
+                   sock_family, sock_type);
+            return -(int64_t)111;  /* ECONNREFUSED */
+        }
+
+        if (strcmp(usa.path, WAYLAND_SOCKET_PATH) != 0 || !orch_wayland_ready()) {
+            printf("[wayland] pid=%d connect fd=%lu path=%s route=%s -> -ECONNREFUSED\n",
+                   st->fake_pid, (unsigned long)fd, usa.path,
+                   orch_wayland_ready() ? "active" : "absent");
+            return -(int64_t)111;  /* ECONNREFUSED */
+        }
+
+        st->fds[fd].wayland_connected = 1;
+        st->fds[fd].wayland_route_ep  = orch_wayland_listen_ep();
+        memset(st->fds[fd].unix_path, 0, sizeof(st->fds[fd].unix_path));
+        for (size_t i = 0; i < sizeof(st->fds[fd].unix_path) - 1 && usa.path[i]; ++i) {
+            st->fds[fd].unix_path[i] = usa.path[i];
+        }
+        printf("[wayland] pid=%d connect fd=%lu path=%s route_ep=%lu -> OK\n",
+               st->fake_pid, (unsigned long)fd, st->fds[fd].unix_path,
+               (unsigned long)st->fds[fd].wayland_route_ep);
+        return 0;
+    }
+
     /* Parse sockaddr_in from client. */
     struct {
         uint16_t family;
@@ -302,7 +375,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     if (lucas_copy_from_client(st, (uintptr_t)addr_vaddr, &sa, sizeof(sa)) != 0)
         return -(int64_t)LX_EFAULT;
 
-    if (sa.family != 2 /* AF_INET */) {
+    if (sa.family != LUCAS_AF_INET) {
         printf("[connect] pid=%d non-INET family=%u · -ECONNREFUSED\n",
                st->fake_pid, (unsigned int)sa.family);
         return -(int64_t)111;  /* ECONNREFUSED */
@@ -385,6 +458,72 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     /* Free the still-pending conn so we don't leak the slot. */
     tcp_close(conn);
     return -(int64_t)110;  /* ETIMEDOUT */
+}
+
+/* ------------------------------------------------------------------ */
+/* L12-gamma · Wayland wire transport over the compositor route EP.    */
+/* One 32-bit wire word per message register.  Synchronous seL4_Call;  */
+/* the compositor parses MR0/MR1 and replies with the event words.     */
+/* ------------------------------------------------------------------ */
+int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
+                              uint64_t buf_vaddr, uint64_t len)
+{
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET
+        || !st->fds[fd].wayland_connected)
+        return -(int64_t)LX_EBADF;
+    if (len == 0 || (len % 4) != 0)
+        return -(int64_t)22;   /* EINVAL · wire words are 4 bytes */
+
+    uint32_t req[LUCAS_WL_MAX_WORDS];
+    size_t nwords = (size_t)len / 4;
+    if (nwords > LUCAS_WL_MAX_WORDS)
+        return -(int64_t)22;   /* EINVAL · frame too large for L12 control path */
+    if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, req, nwords * 4) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    for (size_t i = 0; i < nwords; ++i)
+        seL4_SetMR(i, (seL4_Word)req[i]);
+
+    seL4_MessageInfo_t info  = seL4_MessageInfo_new(0, 0, 0, nwords);
+    seL4_MessageInfo_t reply = seL4_Call(st->fds[fd].wayland_route_ep, info);
+    size_t rwords = (size_t)seL4_MessageInfo_get_length(reply);
+
+    if (rwords == 0) {
+        printf("[wayland] pid=%d write fd=%lu · compositor empty reply -> -EPROTO\n",
+               st->fake_pid, (unsigned long)fd);
+        return -(int64_t)71;   /* EPROTO · gamma only understands sync */
+    }
+    if (rwords * 4 > sizeof(st->fds[fd].wl_rx))
+        rwords = sizeof(st->fds[fd].wl_rx) / 4;   /* clamp · never overflow wl_rx */
+
+    for (size_t i = 0; i < rwords; ++i) {
+        uint32_t w = (uint32_t)seL4_GetMR(i);
+        memcpy(&st->fds[fd].wl_rx[i * 4], &w, 4);
+    }
+    st->fds[fd].wl_rx_len    = (uint16_t)(rwords * 4);
+    st->fds[fd].wl_rx_cursor = 0;
+    printf("[wayland] pid=%d write fd=%lu len=%lu · sent %zu words, reply %zu words\n",
+           st->fake_pid, (unsigned long)fd, (unsigned long)len, nwords, rwords);
+    return (int64_t)len;
+}
+
+int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
+                            uint64_t buf_vaddr, uint64_t count)
+{
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET
+        || !st->fds[fd].wayland_connected)
+        return -(int64_t)LX_EBADF;
+
+    lucas_fd_t *e = &st->fds[fd];
+    if (e->wl_rx_cursor >= e->wl_rx_len)
+        return 0;   /* EOF · nothing pending · also guards the unsigned subtraction below */
+    size_t avail = (size_t)(e->wl_rx_len - e->wl_rx_cursor);
+    size_t n = (count < avail) ? (size_t)count : avail;
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr,
+                             &e->wl_rx[e->wl_rx_cursor], n) != 0)
+        return -(int64_t)LX_EFAULT;
+    e->wl_rx_cursor += (uint16_t)n;
+    return (int64_t)n;
 }
 
 /* ------------------------------------------------------------------ */
@@ -623,7 +762,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st,
             uint32_t scap = (buf_size < sizeof(sbuf)) ? (uint32_t)buf_size
                                                       : (uint32_t)sizeof(sbuf);
             uint32_t got = 0;
-            for (int spin = 0; spin < 100000; spin++) {
+            for (int spin = 0; spin < 1000000; spin++) {
                 got = orch_bytepipe_p2c_pull(sbuf, scap);
                 if (got > 0) break;
                 seL4_Yield();  /* let the responder run + fill p2c */

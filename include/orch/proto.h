@@ -195,6 +195,11 @@ typedef struct orch_bootstrap_info {
      * from "no message pending" via the badge register (the kernel
      * zeroes badge on doNBRecvFailedTransfer). */
     uint64_t  sotcron_listen_ep_slot;
+    /* L12-alpha · native Wayland compositor listen EP cap in orch's CSpace.
+     * Root mints this from the Path-D `sotOs-wl-compositor` process listen EP.
+     * L12-beta will route connect(AF_UNIX, "/run/user/1000/wayland-0") to this
+     * slot. 0 means compositor unavailable and AF_UNIX wayland-0 must fail. */
+    uint64_t  wayland_listen_ep_slot;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.

@@ -388,6 +388,46 @@ int main(void)
         }
     }
 
+    /* L12-alpha · Wayland compositor Path-D scaffold.  Configure before orch
+     * while root's allocman pool is fresh, matching the other Path-D siblings.
+     * L12-beta will use the orch-visible listen EP slot to route the narrow
+     * /run/user/1000/wayland-0 AF_UNIX special case. */
+    vka_object_t wayland_listen_ep_obj;
+    memset(&wayland_listen_ep_obj, 0, sizeof(wayland_listen_ep_obj));
+    sel4utils_process_t wayland_proc;
+    memset(&wayland_proc, 0, sizeof(wayland_proc));
+    int wayland_configured = 0;
+    seL4_CPtr wayland_listen_slot = 0;
+
+    {
+        int rc = vka_alloc_endpoint(&env.vka, &wayland_listen_ep_obj);
+        if (rc != 0) {
+            printf("[root] wayland listen EP alloc failed (err=%d) · wayland disabled\n", rc);
+        } else {
+            sel4utils_process_config_t cfg = process_config_default_simple(
+                &env.simple, "sotOs-wl-compositor", seL4_MaxPrio);
+            cfg = process_config_mcp(cfg, seL4_MaxPrio);
+            int cfg_rc = sel4utils_configure_process_custom(
+                &wayland_proc, &env.vka, &env.vspace, cfg);
+            if (cfg_rc != 0) {
+                printf("[root] wayland configure_process_custom failed (err=%d)\n", cfg_rc);
+            } else {
+                cspacepath_t path;
+                vka_cspace_make_path(&env.vka, wayland_listen_ep_obj.cptr, &path);
+                wayland_listen_slot = sel4utils_mint_cap_to_process(
+                    &wayland_proc, path, seL4_AllRights, 0 /* unbadged */);
+                if (wayland_listen_slot != 0) {
+                    wayland_configured = 1;
+                    printf("[root] wayland configured · listen_ep=%lu slot=%lu\n",
+                           (unsigned long)wayland_listen_ep_obj.cptr,
+                           (unsigned long)wayland_listen_slot);
+                } else {
+                    printf("[root] wayland listen EP mint failed\n");
+                }
+            }
+        }
+    }
+
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
     sel4utils_process_t orch_proc;
@@ -838,6 +878,25 @@ int main(void)
         }
     }
 
+    /* L12-alpha · mint the compositor listen EP into orch so L12-beta can
+     * route the narrow wayland-0 AF_UNIX connect path without another root
+     * bootstrap change. */
+    if (wayland_configured && orch_ep != 0) {
+        cspacepath_t wayland_path_for_orch;
+        vka_cspace_make_path(&env.vka, wayland_listen_ep_obj.cptr,
+                             &wayland_path_for_orch);
+        seL4_CPtr wayland_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, wayland_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (wayland_slot_in_orch != 0) {
+            bs.wayland_listen_ep_slot = (uint64_t)wayland_slot_in_orch;
+            printf("[root] wayland listen EP minted into orch · orch_slot=%lu\n",
+                   (unsigned long)wayland_slot_in_orch);
+        } else {
+            bs.wayland_listen_ep_slot = 0;
+            printf("[root] wayland listen EP mint into orch failed · wayland-0 disabled\n");
+        }
+    }
+
     /* PR 4 · WAL IPC · mint orch's listen EP into procd's CSpace (unbadged)
      * so procd can seL4_Call SOTFS_OP_WAL_LOG to log proc_t mutations to
      * the sotfs WAL.  Orch hosts sotos-sotfs as a linked library; the WAL
@@ -1097,6 +1156,27 @@ int main(void)
                    (unsigned long)sotcron_proc.thread.tcb.cptr);
         } else {
             printf("[root] sotcron spawn failed rc=%d\n", rc);
+        }
+    }
+
+    /* L12-alpha · resume the native Wayland compositor scaffold.  The process
+     * is intentionally idle until L12-beta routes AF_UNIX wayland-0 connects
+     * to its listen EP. */
+    if (wayland_configured) {
+        char wayland_argv0[24];
+        char wayland_argv1[32];
+        snprintf(wayland_argv0, sizeof(wayland_argv0), "sotOs-wl-compositor");
+        snprintf(wayland_argv1, sizeof(wayland_argv1), "%lu",
+                 (unsigned long)wayland_listen_slot);
+        char *wayland_argv_ptrs[2] = { wayland_argv0, wayland_argv1 };
+        int rc = sel4utils_spawn_process_v(&wayland_proc, &env.vka,
+                                           &env.vspace, 2,
+                                           wayland_argv_ptrs, 1 /* resume */);
+        if (rc == 0) {
+            printf("[root] wayland spawned · pid=%lu\n",
+                   (unsigned long)wayland_proc.thread.tcb.cptr);
+        } else {
+            printf("[root] wayland spawn failed rc=%d\n", rc);
         }
     }
 
