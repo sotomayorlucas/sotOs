@@ -95,6 +95,19 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             if (!st->exited) {
                 sotbox_try_wakeup_waiter(pid, code);
             }
+            /* v1.1 · a sotBox torn down while PARKED in
+             * WAITING_FOR_ACCEPT/WAITING_FOR_RECV still owns the cslot it
+             * allocated via vka_cspace_alloc + SaveCaller (both park paths
+             * share st->waiting_reply_cap).  Neither the exit handler nor
+             * sotbox_free_slot frees it, so a forced/normal exit-while-parked
+             * leaks the cslot.  Free it here (the single teardown chokepoint
+             * for both exit kinds).  Guarded: only when non-zero, zero after,
+             * so the wait4-wakeup path (which already freed + zeroed it)
+             * cannot double-free. */
+            if (st->waiting_reply_cap != 0) {
+                vka_cspace_free(st->vka, st->waiting_reply_cap);
+                st->waiting_reply_cap = 0;
+            }
             sotbox_free_slot(slot);
             /* Note: st memory is not freed here (it lives in child_storage[]
              * in fork.c or on the stack in lucas_run_l1).  The slot is the

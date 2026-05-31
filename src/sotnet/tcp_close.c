@@ -86,8 +86,12 @@ void tcp_close(struct tcp_conn *conn)
         return;
 
     default:
-        /* Not in a closable state · log and free the slot. */
+        /* Not in a closable state · log and free the slot.  Abnormal-state
+         * teardown still owns a session · emit CONN_CLOSE before freeing so
+         * the byte counters are not silently dropped (matches the terminal
+         * emits above · slot −1 → system ring · conn_id correlates ACCEPT). */
         printf("[tcp-close] close from state=%d ignored\n", (int)from);
+        trace_emit_close(-1, 0, conn->conn_id, conn->rx_bytes, conn->tx_bytes);
         tcp_conn_free(conn);
         return;
     }
