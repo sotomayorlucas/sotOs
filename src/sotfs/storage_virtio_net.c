@@ -100,23 +100,30 @@ uint32_t virtio_net_bar0(void) { return g_virtio_net.bar0; }
  * Virtio-blk occupies 0x29000000-0x2A000000 (4 frames × 4 KiB = 16 KiB). */
 #define VNET_DMA_BASE  0x2A000000UL
 
-/* Queue parameters.
- * VNET_QUEUE_SIZE: number of descriptors we use (device may report larger). */
-#define VNET_QUEUE_SIZE    8
+/* Queue parameters.  The legacy virtio queue size is FIXED by the device
+ * (read from reg 0x0C · QEMU reports 256); the driver must lay out the vring
+ * for that size.  For Q=256 the legacy vring needs 3 contiguous pages per
+ * queue: descriptors (page 0), available ring (page 1 · +4096), used ring
+ * (page 2 · +8192).  Mirrors src/sotfs/storage_virtio_blk.c. */
+#define VNET_QUEUE_PAGES   3
 #define VNET_RX_BUF_BYTES  1536   /* max ethernet frame + virtio_net_hdr */
-#define VNET_NUM_RX_BUFS   4
+/* N0 · 32 RX buffers (was 4): the buffer-scan RX path delivers each initial
+ * buffer once and its re-arm/recycle is unreliable, so size the initial pool to
+ * hold a full short exchange without recycling — DHCP(2) + a TCP handshake +
+ * GET-ACK + an HTTP response + FIN all fit in 32 with margin. */
+#define VNET_NUM_RX_BUFS   32
 
 /* Total DMA frames:
- *   [0]       RX queue page  (descriptors + avail ring + used ring · fits in 1 page for Q=8)
- *   [1]       TX queue page  (descriptors + avail ring + used ring)
- *   [2]       TX scratch buffer (1 page, used in β-3)
- *   [3..6]    RX receive buffers (VNET_NUM_RX_BUFS = 4 pages)
+ *   [0..2]    RX queue (desc/avail/used · 3 contiguous pages)
+ *   [3..5]    TX queue (desc/avail/used · 3 contiguous pages)
+ *   [6]       TX scratch buffer (1 page)
+ *   [7..38]   RX receive buffers (VNET_NUM_RX_BUFS = 32 pages)
  */
 #define VNET_FRAME_RX_QUEUE   0
-#define VNET_FRAME_TX_QUEUE   1
-#define VNET_FRAME_TX_BUF     2
-#define VNET_FRAME_RX_BUF0    3
-#define VNET_TOTAL_FRAMES     (3 + VNET_NUM_RX_BUFS)   /* = 7 */
+#define VNET_FRAME_TX_QUEUE   3
+#define VNET_FRAME_TX_BUF     6
+#define VNET_FRAME_RX_BUF0    7
+#define VNET_TOTAL_FRAMES     (2 * VNET_QUEUE_PAGES + 1 + VNET_NUM_RX_BUFS)   /* = 11 */
 
 static vka_object_t  g_vnet_objs[VNET_TOTAL_FRAMES];
 static uintptr_t     g_vnet_paddrs[VNET_TOTAL_FRAMES];
@@ -127,6 +134,11 @@ static void     *g_vn_rx_queue_vaddr = NULL;
 static uintptr_t g_vn_rx_queue_paddr = 0;
 static void     *g_vn_tx_queue_vaddr = NULL;
 static uintptr_t g_vn_tx_queue_paddr = 0;
+
+/* Device-reported (legacy: fixed) queue sizes · set in init_queues from reg 0x0C.
+ * The avail/used ring offsets are computed from these, NOT a hardcoded constant. */
+static uint16_t  g_vn_rx_qsz = 0;
+static uint16_t  g_vn_tx_qsz = 0;
 
 /* I/O helpers bound to virtio-net iobase. */
 static uint16_t g_vn_iobase = 0;
@@ -218,6 +230,20 @@ int virtio_net_init_queues(void)
         g_vnet_paddrs[i] = (uintptr_t)pa.paddr;
     }
 
+    /* The two queue regions (RX frames 0..2, TX frames 3..5) must each be
+     * physically contiguous: QEMU derives the avail (+4096) and used (+8192)
+     * rings from the single queue PFN.  Verify the first 2*VNET_QUEUE_PAGES
+     * frames form one contiguous run + bail otherwise (same guard as
+     * storage_virtio_blk.c). */
+    for (int i = 1; i < 2 * VNET_QUEUE_PAGES; ++i) {
+        if (g_vnet_paddrs[i] != g_vnet_paddrs[0] + (uintptr_t)(i * 4096)) {
+            printf("[virtio-net] queue frame[%d] paddr=0x%lx not contiguous (expected 0x%lx) · init failed\n",
+                   i, (unsigned long)g_vnet_paddrs[i],
+                   (unsigned long)(g_vnet_paddrs[0] + (uintptr_t)(i * 4096)));
+            return -1;
+        }
+    }
+
     /* Phase B: Map ALL frames into orch's address space. */
     uintptr_t vaddr = VNET_DMA_BASE;
     for (int i = 0; i < VNET_TOTAL_FRAMES; ++i) {
@@ -253,6 +279,7 @@ int virtio_net_init_queues(void)
      * ----------------------------------------------------------------------- */
     vn_out16(0x0E, 0);  /* Queue Select 0 = RX */
     uint16_t qs_rx = vn_in16(0x0C);
+    g_vn_rx_qsz = qs_rx;   /* legacy: the device fixes the size · lay out for it */
     printf("[virtio-net] RX queue size = %u (using %d entries)\n",
            (unsigned)qs_rx, VNET_NUM_RX_BUFS);
     if (qs_rx < VNET_NUM_RX_BUFS) {
@@ -270,13 +297,13 @@ int virtio_net_init_queues(void)
         rx_descs[i].next  = 0;
     }
 
-    /* Available ring layout (at queue_vbase + VNET_QUEUE_SIZE * sizeof(vnet_desc_t)):
+    /* Available ring layout (at queue_vbase + g_vn_rx_qsz * sizeof(vnet_desc_t)):
      *   uint16 flags       [0]
      *   uint16 idx         [1]
      *   uint16 ring[Q]     [2 .. 2+Q-1]
      */
     uint16_t *rx_avail = (uint16_t *)((uint8_t *)g_vn_rx_queue_vaddr +
-                                       VNET_QUEUE_SIZE * sizeof(vnet_desc_t));
+                                       (size_t)g_vn_rx_qsz * sizeof(vnet_desc_t));
     for (int i = 0; i < VNET_NUM_RX_BUFS; ++i) {
         rx_avail[2 + i] = (uint16_t)i;
     }
@@ -295,7 +322,12 @@ int virtio_net_init_queues(void)
      * ----------------------------------------------------------------------- */
     vn_out16(0x0E, 1);  /* Queue Select 1 = TX */
     uint16_t qs_tx = vn_in16(0x0C);
+    g_vn_tx_qsz = qs_tx;
     printf("[virtio-net] TX queue size = %u\n", (unsigned)qs_tx);
+    if (qs_tx == 0) {
+        printf("[virtio-net] TX queue size 0 · device unavailable\n");
+        return -1;
+    }
     vn_out32(0x08, (uint32_t)(g_vn_tx_queue_paddr >> 12));
 
     /* DRIVER_OK: device is live. */
@@ -312,7 +344,10 @@ int virtio_net_init_queues(void)
 static inline uint16_t vn_htons(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
 static inline uint16_t vn_ntohs(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
 
-/* virtio_net_hdr (legacy; no GSO fields needed beyond the mandatory 12 bytes). */
+/* virtio_net_hdr · legacy, NO VIRTIO_NET_F_MRG_RXBUF (we negotiate 0 features),
+ * so it is 10 bytes WITHOUT the num_buffers field.  QEMU strips exactly these
+ * 10 bytes on TX and prepends exactly 10 on RX; a 12-byte hdr here desyncs the
+ * frame by 2 bytes (mangled MAC/ethertype · DHCP/ARP unparseable). */
 typedef struct {
     uint8_t  flags;
     uint8_t  gso_type;
@@ -320,7 +355,6 @@ typedef struct {
     uint16_t gso_size;
     uint16_t csum_start;
     uint16_t csum_offset;
-    uint16_t num_buffers;   /* = 0 for legacy single-buffer */
 } __attribute__((packed)) vnet_net_hdr_t;
 
 /* Convenience TX buffer vaddr/paddr (frame VNET_FRAME_TX_BUF, allocated in β-2). */
@@ -392,14 +426,14 @@ int virtio_net_tx(const uint8_t *frame, size_t len)
     descs[0].flags = 0;   /* device-read (not VIRTQ_DESC_F_WRITE) */
     descs[0].next  = 0;
 
-    /* Available ring for TX queue: at offset VNET_QUEUE_SIZE*sizeof(desc).
+    /* Available ring for TX queue: at offset g_vn_tx_qsz*sizeof(desc).
      * Layout: uint16 flags [0], uint16 idx [1], uint16 ring[...].
      * We always publish descriptor 0 by writing ring[avail_idx % size] = 0
      * then bumping idx. */
     uint16_t *tx_avail = (uint16_t *)((uint8_t *)g_vn_tx_queue_vaddr +
-                                       VNET_QUEUE_SIZE * sizeof(vnet_desc_t));
+                                       (size_t)g_vn_tx_qsz * sizeof(vnet_desc_t));
     static uint16_t g_tx_avail_idx = 0;
-    tx_avail[2 + (g_tx_avail_idx & (VNET_QUEUE_SIZE - 1))] = 0;
+    tx_avail[2 + (g_tx_avail_idx % g_vn_tx_qsz)] = 0;
     __asm__ volatile("" ::: "memory");   /* store-store barrier */
     tx_avail[1] = (uint16_t)(g_tx_avail_idx + 1);
     __asm__ volatile("" ::: "memory");
@@ -451,8 +485,8 @@ int virtio_net_rx_poll(uint8_t *out_buf, size_t buf_max, size_t *out_len)
 {
     vn_ensure_buf_ptrs();
 
-    /* Ethertype is 2 bytes at offset 12 (virtio_net_hdr) + 12 (dst+src MACs). */
-    static const int VNET_HDR_SIZE = 12;
+    /* Ethertype is 2 bytes at offset 10 (virtio_net_hdr · no mrg_rxbuf) + 12 (dst+src MACs) = 22. */
+    static const int VNET_HDR_SIZE = 10;
     static const int ETH_TYPE_OFF  = 12;   /* within the Ethernet header */
     static int g_next_rx_idx = 0;
 
@@ -493,12 +527,12 @@ int virtio_net_rx_poll(uint8_t *out_buf, size_t buf_max, size_t *out_len)
          * We update the avail ring index to tell the device one more buffer
          * is available (slot i, descriptor index i). */
         uint16_t *rx_avail = (uint16_t *)((uint8_t *)g_vn_rx_queue_vaddr +
-                                           VNET_QUEUE_SIZE * sizeof(vnet_desc_t));
+                                           (size_t)g_vn_rx_qsz * sizeof(vnet_desc_t));
         /* Place descriptor index i into the next avail ring slot and bump idx.
          * We track a separate avail publish counter to avoid clobbering the
          * initial ring set up in β-2. */
         static uint16_t g_rx_avail_publish = VNET_NUM_RX_BUFS;  /* β-2 published 4 */
-        rx_avail[2 + (g_rx_avail_publish & (VNET_QUEUE_SIZE - 1))] = (uint16_t)i;
+        rx_avail[2 + (g_rx_avail_publish % g_vn_rx_qsz)] = (uint16_t)i;
         __asm__ volatile("" ::: "memory");
         rx_avail[1] = (uint16_t)(g_rx_avail_publish + 1);
         g_rx_avail_publish++;

@@ -28,6 +28,7 @@
 /* Forward declaration so lucas_fd_t can hold a pipe pointer without
  * requiring pipe.h to be included here. */
 struct lucas_pipe;
+struct tcp_conn;
 
 /* L3b-T2/T4: sotBox state machine. */
 typedef enum {
@@ -98,7 +99,32 @@ typedef struct lucas_fd {
      * Network byte order · 0 = not connected. */
     uint32_t           connect_peer_ip_be;
     uint32_t           connect_peer_port_be;
+    /* N1 · δ-2 · the real TCP connection bound to this fd by connect() once it
+     * reaches ESTABLISHED.  NULL unless a real (non-phantom) TCP connect
+     * succeeded; write()/read() then drive tcp_send_data / conn->rx_buf. */
+    struct tcp_conn   *tcp_conn;
+    /* N3/D3 · set when this fd backs a lazy file-backed mmap region.  The
+     * region pins the VFS handle, so close() must NOT op_close it (lazy faults
+     * read through the handle after the guest closes the .so fd). */
+    bool               lazy_pinned;
 } lucas_fd_t;
+
+/* N3/D3 · lazy file-backed mmap region.  A large .so is mapped by reserving its
+ * span WITHOUT frames; pages are backed on first-touch by the VMFault handler,
+ * which reads file bytes via the pinned VFS mount+handle (the guest closes the
+ * .so fd right after mmap, so we cannot use the fd at fault time). */
+#define LUCAS_MAX_LAZY_REGIONS 8
+typedef struct lucas_lazy_region {
+    bool             in_use;
+    uintptr_t        vstart;     /* page-aligned span start */
+    uintptr_t        vend;       /* page-aligned span end (exclusive) */
+    uint64_t         file_off;   /* file offset mapped at vstart */
+    uint64_t         file_len;   /* bytes of real file content (rest = zero) */
+    seL4_CapRights_t rights;     /* rights to map backed pages with */
+    reservation_t    res;        /* the span reservation (for new_pages) */
+    const void      *mount;      /* pinned vfs_mount_t* (survives fd close) */
+    void            *handle;     /* pinned backend handle */
+} lucas_lazy_region_t;
 
 typedef struct lucas_state {
     /* Borrowed from root's environment · NOT freed by lucas. */
@@ -117,6 +143,26 @@ typedef struct lucas_state {
 
     /* Linux process state */
     uintptr_t   entry_point;        /* RIP at start */
+    /* N3/D1 · dynamic ELF loading.  When is_dynamic, the binary is a PIE
+     * loaded at bin_base and its interpreter (ld-musl) at interp_base; the
+     * client RIP is the interpreter's entry, and the auxv carries the binary's
+     * program-header / entry addresses so ld-musl can relocate + hand off. */
+    bool        is_dynamic;         /* binary has PT_INTERP */
+    uintptr_t   bin_base;           /* load base of the main PIE */
+    uintptr_t   interp_base;        /* load base of ld-musl */
+    uintptr_t   bin_phdr_vaddr;     /* AT_PHDR: bin_base + e_phoff */
+    uint16_t    bin_phnum;          /* AT_PHNUM */
+    uint16_t    bin_phent;          /* AT_PHENT */
+    uintptr_t   bin_entry_vaddr;    /* AT_ENTRY: bin_base + binary e_entry */
+    /* N3/D1 · dynamic-load base addresses (client vspace, 2 MiB-aligned),
+     * shared by the loader (lucas_l1.c) and the MSYSCALL text-range check
+     * (fault_loop.c).  The whole [BIN_BASE, BRK_BASE) window is legitimate
+     * program text+data for a dynamic sotbox (the PIE + ld-musl). */
+    #define LUCAS_DYN_BIN_BASE     0x100000000UL   /* 4 GiB · main PIE */
+    #define LUCAS_DYN_INTERP_BASE  0x140000000UL   /* 5 GiB · ld-musl */
+    #define LUCAS_DYN_BRK_BASE     0x180000000UL   /* 6 GiB · dynamic brk */
+    /* N3/D3 · lazy file-backed mmap regions (the .so spans · backed on-fault). */
+    lucas_lazy_region_t lazy_regions[LUCAS_MAX_LAZY_REGIONS];
     uintptr_t   stack_top;          /* RSP at start (final value after content setup) */
     uintptr_t   stack_region_top;   /* Top of the allocated stack region (highest vaddr) */
     uintptr_t   brk_base;

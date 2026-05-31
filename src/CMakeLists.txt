@@ -41,6 +41,15 @@ add_subdirectory(root)
 set(SOTFS_IMG_PATH "${CMAKE_BINARY_DIR}/images/sotfs.img")
 set(SOTFS_PACKER "${CMAKE_SOURCE_DIR}/scripts/build-python-stdlib-zip.sh")
 set(SOTFS_BINSTORE_PACKER "${CMAKE_SOURCE_DIR}/scripts/build-binstore.sh")
+# N3/D1 · dynamic-linker fixtures baked into the binstore.
+set(LUCAS_LD_MUSL "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-dyn/ld-musl-x86_64.so.1")
+set(LUCAS_HELLO_DYN "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-dyn/hello_dyn.bin")
+# N3/D2 · multi-lib dynamic fixtures.
+set(LUCAS_LIBONEFN "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-dyn2/libonefn.so")
+set(LUCAS_HELLO_DYN2 "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-dyn2/hello_dyn2.bin")
+# N3/D3 · OpenSSL bait · real libcrypto.so.3 (4.48 MB · lazy-mmap'd) + the binary.
+set(LUCAS_LIBCRYPTO "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-ssl/libcrypto.so.3")
+set(LUCAS_HELLO_SSL "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-ssl/hello_ssl.bin")
 # tcc-libc · musl sysroot packer.  Sources a SEPARATE STANDARD x86_64 musl
 # (raw `syscall` · vendored under src/test/musl-x86_64/lib) — NOT the OS's
 # x86_64_sel4 musl, whose syscalls route through a sel4 `__sysinfo` shim that a
@@ -65,7 +74,7 @@ add_custom_target(sotfs-img ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
     COMMAND truncate -s 96M "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
-    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotOs-shell>"
+    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}"
     # tcc-libc · assemble the standard x86_64 musl (libc.a + crt1/crti/crtn.o)
     # + the vendored libtcc1.a into a build-staging lib dir, then bake the
     # sysroot tree (/usr/include + /usr/lib) into [60,76 MiB).
@@ -73,7 +82,7 @@ add_custom_target(sotfs-img ALL
     COMMAND ${CMAKE_COMMAND} -E copy
             "${SOTFS_MUSL_LIB}/libc.a" "${SOTFS_MUSL_LIB}/crt1.o"
             "${SOTFS_MUSL_LIB}/crti.o" "${SOTFS_MUSL_LIB}/crtn.o"
-            "${SOTFS_LIBTCC1}" "${SOTFS_SYSROOT_LIB}/"
+            "${SOTFS_LIBTCC1}" "${LUCAS_LIBONEFN}" "${LUCAS_LIBCRYPTO}" "${SOTFS_SYSROOT_LIB}/"
     COMMAND bash "${SOTFS_SYSROOT_PACKER}" "${SOTFS_IMG_PATH}"
             "${SOTFS_SYSROOT_INCLUDE}"
             "${SOTFS_SYSROOT_LIB}"

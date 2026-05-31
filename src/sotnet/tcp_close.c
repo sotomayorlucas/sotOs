@@ -44,6 +44,11 @@
 /* Byte-swap helpers (file-local · keep tcp.c's untouched).           */
 /* ------------------------------------------------------------------ */
 
+static inline uint16_t tcl_ntohs_(uint16_t v)
+{
+    return (uint16_t)((v << 8) | (v >> 8));
+}
+
 static inline uint32_t tcl_ntohl_(uint32_t v)
 {
     return ((v & 0xFFu) << 24) | ((v & 0xFF00u) << 8) |
@@ -113,11 +118,18 @@ void tcp_close_on_fin(struct tcp_conn *conn,
     const struct tcp_hdr *tcp = tcl_tcp_hdr_(frame, len);
     if (!tcp) return;
 
-    /* FIN seq must equal rcv_nxt · otherwise it's out-of-order, drop. */
-    uint32_t fin_seq = tcl_ntohl_(tcp->seq);
+    /* The FIN sits AFTER any data in the segment.  For a pure FIN data_len==0
+     * (fin_seq == seq · the original behavior); for a FIN+data segment the
+     * payload was already consumed by tcp_data_on_segment (which advanced
+     * rcv_nxt by data_len), so the FIN is now at seq + data_len == rcv_nxt. */
+    const struct ipv4_hdr *ip = (const struct ipv4_hdr *)(frame + 14);
+    uint8_t  ihl      = (uint8_t)((ip->ihl_ver & 0x0Fu) * 4u);
+    uint8_t  data_off = (uint8_t)((tcp->data_off >> 4) * 4u);
+    uint16_t ip_total = tcl_ntohs_(ip->total_len);
+    size_t   data_len = (size_t)(ip_total - ihl - data_off);
+    uint32_t fin_seq  = tcl_ntohl_(tcp->seq) + (uint32_t)data_len;
     if (fin_seq != conn->rcv_nxt) {
-        /* Out-of-sequence FIN · ignore silently (sender will retx). */
-        return;
+        return;   /* out-of-sequence FIN · ignore (sender will retx) */
     }
 
     tcp_state_t from = conn->state;

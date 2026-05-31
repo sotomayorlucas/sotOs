@@ -28,6 +28,7 @@ typedef enum {
     FUNCTOR_TIER_0 = 0,   /* Pass-Through */
     FUNCTOR_TIER_1 = 1,   /* Ghost */
     FUNCTOR_TIER_2 = 2,   /* Mirror */
+    FUNCTOR_TIER_EGRESS = 3,   /* Tier-0e · pass-through + authorised REAL egress */
 } lucas_functor_tier_t;
 
 typedef struct lucas_functor {
@@ -35,6 +36,7 @@ typedef struct lucas_functor {
     lucas_functor_tier_t  tier;        /* matches the legacy int */
     bool                  is_ghost;    /* true for F_1 · silences write mutations */
     bool                  is_shadow;   /* true for F_2 · diverts reads to honey + isolates writes */
+    bool                  is_egress;   /* N1 · true for F_0e · this sandbox reaches the REAL wire */
     /* Future · per-op natural transformations.  Phase 1 keeps these
      * NULL; Phase 2 uses them for the actual functorial behavior. */
     /* void (*on_write)(struct lucas_state *, int fd, const void *buf, size_t n); */
@@ -43,6 +45,7 @@ typedef struct lucas_functor {
 extern const lucas_functor_t LUCAS_F_0;
 extern const lucas_functor_t LUCAS_F_1;
 extern const lucas_functor_t LUCAS_F_2;
+extern const lucas_functor_t LUCAS_F_0E;
 
 /* Compat helper · sets BOTH st->tier (int legacy field, still read by
  * call sites) AND st->functor (Phase 2 read sites use this).  Use this

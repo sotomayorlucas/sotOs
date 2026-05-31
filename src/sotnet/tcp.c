@@ -350,11 +350,14 @@ void tcp_handle_packet(const uint8_t *frame, size_t len)
         break;
 
     case TCP_STATE_ESTABLISHED:
+        /* Process any data payload (+ peer-ACK accounting) first.  This is a
+         * no-op for a pure FIN/ACK but, for a FIN+data segment (e.g. a short
+         * HTTP response that the peer combines with its FIN), it copies the
+         * payload into rx_buf and advances rcv_nxt past the data — so the FIN
+         * handler below sees the FIN at the (now-advanced) rcv_nxt. */
+        tcp_data_on_segment(conn, frame, len);
         if (flags & TCP_FLAG_FIN) {
             tcp_close_on_fin(conn, frame, len);
-        } else {
-            /* Data or pure ACK in established state. */
-            tcp_data_on_segment(conn, frame, len);
         }
         break;
 

@@ -86,6 +86,63 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
 #define LX_MAP_SHARED   0x01
 #endif
 
+/* N3/D3 · register a lazy file-backed region (span reserved, no frames yet). */
+static int lucas_lazy_register(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
+                               uint64_t file_off, uint64_t file_len,
+                               seL4_CapRights_t rights, reservation_t res,
+                               const void *mount, void *handle) {
+    for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
+        if (st->lazy_regions[i].in_use) continue;
+        st->lazy_regions[i] = (lucas_lazy_region_t){
+            .in_use = true, .vstart = vstart, .vend = vend,
+            .file_off = file_off, .file_len = file_len, .rights = rights,
+            .res = res, .mount = mount, .handle = handle };
+        return 0;
+    }
+    return -1;  /* table full */
+}
+
+/* N3/D3 · back one page of a lazy region on first-touch.  Returns 0 if the
+ * fault address fell in a lazy region (we backed it, or consumed the fault),
+ * -1 if it is not in any lazy region (caller falls through to normal fault). */
+int lucas_lazy_back_page(lucas_state_t *st, uintptr_t fault_vaddr) {
+    uintptr_t page = fault_vaddr & ~0xFFFUL;
+    for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
+        lucas_lazy_region_t *r = &st->lazy_regions[i];
+        if (!r->in_use || page < r->vstart || page >= r->vend) continue;
+
+        /* Already backed? (second fault on the same page) → just succeed. */
+        if (vspace_get_cap(&st->client_vspace_abs, (void *)page) != seL4_CapNull)
+            return 0;
+
+        int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
+                                            (void *)page, 1, 12, r->res);
+        if (err) {
+            printf("[lazy] back page 0x%lx · new_pages err=%d\n",
+                   (unsigned long)page, err);
+            return 0;  /* consume the fault (avoid a tight refault loop) */
+        }
+        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page);
+        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
+                                            frame, seL4_PageBits);
+        if (local) {
+            memset(local, 0, 4096);
+            uint64_t off_in_region = (uint64_t)(page - r->vstart);
+            if (off_in_region < r->file_len) {
+                size_t want = 4096;
+                if (off_in_region + want > r->file_len)
+                    want = (size_t)(r->file_len - off_in_region);
+                const vfs_mount_t *m = (const vfs_mount_t *)r->mount;
+                (void)m->ops->read(m->backend_state, r->handle, local, want,
+                                   (int64_t)(r->file_off + off_in_region));
+            }
+            sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        }
+        return 0;
+    }
+    return -1;
+}
+
 /* U5 · MS-M5 partial · file-backed mmap (MAP_PRIVATE only).
  *
  * Allocates frames in the client's vspace and seeds them with file content
@@ -98,10 +155,13 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
 static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                                        uint64_t length, uint64_t prot,
                                        uint64_t flags, int fd, uint64_t offset) {
-    /* δ-1 scope cap · larger file-backed mappings deferred to MS-M5 full. */
-    const size_t LUCAS_MMAP_FILE_MAX = 1 * 1024 * 1024;  /* 1 MiB */
+    /* N3/D2 · file-backed mappings up to 16 MiB (real .so segments).  The
+     * ceiling bounds eager frame seeding against the static allocman pool;
+     * a single musl .so segment is well under this.  (Lazy fault-in is a
+     * future optimisation; eager is the lower-risk D2 path.) */
+    const size_t LUCAS_MMAP_FILE_MAX = 16 * 1024 * 1024;  /* 16 MiB */
     if (length > LUCAS_MMAP_FILE_MAX) {
-        printf("[mmap] file-backed · len=%lu > 1 MiB cap · -ENOMEM (deferred)\n",
+        printf("[mmap] file-backed · len=%lu > 16 MiB cap · -ENOMEM\n",
                (unsigned long)length);
         return -(int64_t)LX_ENOMEM;
     }
@@ -196,23 +256,117 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * actually-observable side-effects (writes, sockets, connects).
      * See docs/star-tier2-hardening.md for the cap-revoke audit. */
 
-    /* Reserve + allocate frames at chosen_vaddr. */
-    reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
-                                                 (void *)chosen_vaddr,
-                                                 pages * 4096,
-                                                 rights, 1 /*cacheable*/);
-    if (res.res == NULL) {
-        printf("[mmap] file-backed · reserve_range_at failed at 0x%lx (pages=%zu)\n",
-               (unsigned long)chosen_vaddr, pages);
-        return -(int64_t)LX_ENOMEM;
+    /* N3/D3 · LAZY path for large file-backed MAP_PRIVATE mappings (the .so
+     * span reservation the dynamic loader makes).  Reserve the span WITHOUT
+     * allocating/seeding frames; register a lazy region; the VMFault handler
+     * backs pages on first-touch.  Keep D2's eager path for small mappings and
+     * for the MAP_FIXED segment overlays (handled below).  Pin the VFS handle:
+     * the guest closes the .so fd right after mmap, so the region owns it. */
+    #define LUCAS_LAZY_THRESHOLD (64 * 1024)   /* 64 KiB */
+    if (!(flags & LX_MAP_FIXED) && length >= LUCAS_LAZY_THRESHOLD) {
+        reservation_t lres = vspace_reserve_range_at(&st->client_vspace_abs,
+                                                     (void *)chosen_vaddr,
+                                                     pages * 4096,
+                                                     rights, 1 /*cacheable*/);
+        if (lres.res == NULL) {
+            printf("[mmap] lazy · reserve_range_at failed at 0x%lx (pages=%zu)\n",
+                   (unsigned long)chosen_vaddr, pages);
+            return -(int64_t)LX_ENOMEM;
+        }
+        if (lucas_lazy_register(st, chosen_vaddr, chosen_vaddr + pages * 4096,
+                                offset, length, rights, lres,
+                                fde->mount, fde->handle) != 0) {
+            printf("[mmap] lazy · region table full · -ENOMEM\n");
+            vspace_free_reservation(&st->client_vspace_abs, lres);
+            return -(int64_t)LX_ENOMEM;
+        }
+        fde->lazy_pinned = true;   /* close() must not free the handle */
+        printf("[mmap] lazy ok · pid=%d fd=%d off=%lu len=%lu prot=0x%lx · vaddr=0x%lx pages=%zu (on-demand)\n",
+               st->fake_pid, fd, (unsigned long)offset, (unsigned long)length,
+               (unsigned long)prot, (unsigned long)chosen_vaddr, pages);
+        return (int64_t)chosen_vaddr;
     }
-    int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                         (void *)chosen_vaddr,
-                                         pages, 12, res);
-    if (err) {
-        printf("[mmap] file-backed · new_pages_at_vaddr failed (err=%d)\n", err);
-        vspace_free_reservation(&st->client_vspace_abs, res);
-        return -(int64_t)LX_ENOMEM;
+
+    /* N3/D2 · MAP_FIXED overlay.  The musl dynamic loader reserves a .so's
+     * whole span with one mmap, then MAP_FIXED-overlays each PT_LOAD segment
+     * (e.g. the RW data segment) onto that span.  Those target pages are
+     * already mapped, so vspace_reserve_range_at would fail with "Range not
+     * available".  Detect the overlay and RE-MAP the existing frames with the
+     * new prot's rights (seL4_X86_Page_Map · the mprotect idiom) instead of
+     * reserving fresh; the seed loop below then overwrites their content. */
+    /* Find a lazy region covering chosen_vaddr (a MAP_FIXED segment overlay
+     * onto a lazily-reserved .so span · e.g. the RW data segment). */
+    lucas_lazy_region_t *lazy_hit = NULL;
+    if (flags & LX_MAP_FIXED) {
+        for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
+            lucas_lazy_region_t *r = &st->lazy_regions[i];
+            if (r->in_use && chosen_vaddr >= r->vstart &&
+                chosen_vaddr + pages * 4096 <= r->vend) { lazy_hit = r; break; }
+        }
+    }
+    bool overlay = false;
+    if ((flags & LX_MAP_FIXED) &&
+        vspace_get_cap(&st->client_vspace_abs, (void *)chosen_vaddr) != seL4_CapNull) {
+        overlay = true;
+    }
+
+    if (overlay) {
+        for (size_t i = 0; i < pages; ++i) {
+            uintptr_t pv = chosen_vaddr + i * 4096;
+            seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            if (!frame) {
+                /* Overlay must stay within the already-reserved span. */
+                printf("[mmap] file-backed overlay · gap page at 0x%lx · -ENOMEM\n",
+                       (unsigned long)pv);
+                return -(int64_t)LX_ENOMEM;
+            }
+            int merr = seL4_X86_Page_Map(frame, st->client_vspace, (seL4_Word)pv,
+                                         rights, seL4_X86_Default_VMAttributes);
+            if (merr) {
+                printf("[mmap] file-backed overlay · Page_Map failed at 0x%lx (err=%d)\n",
+                       (unsigned long)pv, merr);
+                return -(int64_t)LX_ENOMEM;
+            }
+        }
+    } else if (lazy_hit) {
+        /* MAP_FIXED segment overlay onto a lazy span · alloc just these pages
+         * into the lazy region's existing reservation (small · the RW data
+         * segment) + map with the overlay's rights.  The seed loop below then
+         * fills their file content. */
+        for (size_t i = 0; i < pages; ++i) {
+            uintptr_t pv = chosen_vaddr + i * 4096;
+            if (vspace_get_cap(&st->client_vspace_abs, (void *)pv) == seL4_CapNull) {
+                int e = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
+                                                  (void *)pv, 1, 12, lazy_hit->res);
+                if (e) {
+                    printf("[mmap] lazy-overlay · new_pages err=%d at 0x%lx\n",
+                           e, (unsigned long)pv);
+                    return -(int64_t)LX_ENOMEM;
+                }
+            }
+            seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
+                                    seL4_X86_Default_VMAttributes);
+        }
+    } else {
+        /* Reserve + allocate fresh frames at chosen_vaddr. */
+        reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
+                                                     (void *)chosen_vaddr,
+                                                     pages * 4096,
+                                                     rights, 1 /*cacheable*/);
+        if (res.res == NULL) {
+            printf("[mmap] file-backed · reserve_range_at failed at 0x%lx (pages=%zu)\n",
+                   (unsigned long)chosen_vaddr, pages);
+            return -(int64_t)LX_ENOMEM;
+        }
+        int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
+                                             (void *)chosen_vaddr,
+                                             pages, 12, res);
+        if (err) {
+            printf("[mmap] file-backed · new_pages_at_vaddr failed (err=%d)\n", err);
+            vspace_free_reservation(&st->client_vspace_abs, res);
+            return -(int64_t)LX_ENOMEM;
+        }
     }
 
     /* Seed each frame with file content via the VFS op_read.  Use the
@@ -393,6 +547,37 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * for the companion to be able to read/write client buffers via
      * dup_and_map.  sel4utils_map_page_leaky was "leaky" in the sense
      * that it bypassed this bookkeeping. */
+    /* N3/D3 · anonymous MAP_FIXED overlay onto a lazy span (the .so's bss tail:
+     * musl maps the zero-fill bss as a separate MAP_ANONYMOUS|MAP_FIXED region
+     * at the end of the data segment, INSIDE the lazily-reserved span).  Those
+     * vaddrs are owned by the lazy reservation, so reserve_range_at would fail.
+     * Alloc the pages into the lazy region's reservation (seL4 zero-fills) +
+     * map with the rights · no seeding (anonymous = zero). */
+    lucas_lazy_region_t *anon_lazy_hit = NULL;
+    if (flags & LX_MAP_FIXED) {
+        for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
+            lucas_lazy_region_t *r = &st->lazy_regions[i];
+            if (r->in_use && chosen_vaddr >= r->vstart &&
+                chosen_vaddr + pages * 4096 <= r->vend) { anon_lazy_hit = r; break; }
+        }
+    }
+    if (anon_lazy_hit) {
+        for (size_t i = 0; i < pages; ++i) {
+            uintptr_t pv = chosen_vaddr + i * 4096;
+            if (vspace_get_cap(&st->client_vspace_abs, (void *)pv) == seL4_CapNull) {
+                int e = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
+                                                  (void *)pv, 1, 12, anon_lazy_hit->res);
+                if (e) {
+                    printf("[lucas] sys_mmap: anon lazy-overlay new_pages err=%d at 0x%lx\n",
+                           e, (unsigned long)pv);
+                    return -(int64_t)LX_ENOMEM;
+                }
+            }
+            seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
+                                    seL4_X86_Default_VMAttributes);
+        }
+    } else {
     reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
                                                   (void *)chosen_vaddr,
                                                   pages * 4096,
@@ -409,6 +594,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         printf("[lucas] sys_mmap: vspace_new_pages_at_vaddr failed (err=%d)\n", err);
         vspace_free_reservation(&st->client_vspace_abs, res);
         return -(int64_t)LX_ENOMEM;
+    }
     }
 
 #ifdef CONFIG_X86_MPK

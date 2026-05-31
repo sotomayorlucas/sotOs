@@ -1832,6 +1832,122 @@ static int cmd_wayland_info(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_egress_probe · N1a · spawn the Tier-0e real-egress probe. */
+static int cmd_egress_probe(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t eg_msg;
+    memset(&eg_msg, 0, sizeof(eg_msg));
+    const char *eg_argv[] = { "egress_probe" };
+    strlcpy(eg_msg.binname, "egress_probe.bin", ORCH_SPAWN_BINNAME_BYTES);
+    eg_msg.argc         = 1;
+    eg_msg.profile      = 0;
+    eg_msg.initial_tier = 3;   /* FUNCTOR_TIER_EGRESS · Tier-0e */
+    eg_msg.trusted      = 1;   /* pin against sentinel promotion mid-connection */
+    eg_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t l = strlen(eg_argv[0]) + 1;
+    memcpy(eg_msg.argv_pool, eg_argv[0], l);
+    size_t nw = sizeof(eg_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&eg_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[egress-probe] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[egress-probe] spawn OK · Tier-0e real-egress probe in flight\n");
+    }
+    return 0;
+}
+
+/* cmd_hello_dyn · N3/D1 · spawn the dynamically-linked-against-musl probe.
+ * Ordinary sotbox (Tier-0 pass-through · untrusted · PLEDGE_ALL): proves the
+ * dynamic-loading path (kernel loads the PIE + ld-musl, ld-musl relocates). */
+static int cmd_hello_dyn(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t hd_msg;
+    memset(&hd_msg, 0, sizeof(hd_msg));
+    const char *hd_argv[] = { "hello_dyn" };
+    strlcpy(hd_msg.binname, "hello_dyn.bin", ORCH_SPAWN_BINNAME_BYTES);
+    hd_msg.argc         = 1;
+    hd_msg.profile      = 0;
+    hd_msg.initial_tier = 0;             /* Tier-0 · F_0 pass-through */
+    hd_msg.trusted      = 0;
+    hd_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL · ld-musl startup syscalls */
+    size_t l = strlen(hd_argv[0]) + 1;
+    memcpy(hd_msg.argv_pool, hd_argv[0], l);
+    size_t nw = sizeof(hd_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&hd_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[hello-dyn] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[hello-dyn] spawn OK · dynamic-musl probe in flight\n");
+    }
+    return 0;
+}
+
+/* cmd_hello_dyn2 · N3/D2 · spawn the multi-lib dynamic probe (DT_NEEDED an
+ * extra libonefn.so beyond libc · runtime file-backed mmap). */
+static int cmd_hello_dyn2(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t hd_msg;
+    memset(&hd_msg, 0, sizeof(hd_msg));
+    const char *hd_argv[] = { "hello_dyn2" };
+    strlcpy(hd_msg.binname, "hello_dyn2.bin", ORCH_SPAWN_BINNAME_BYTES);
+    hd_msg.argc         = 1;
+    hd_msg.profile      = 0;
+    hd_msg.initial_tier = 0;             /* Tier-0 · F_0 pass-through */
+    hd_msg.trusted      = 0;
+    hd_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL · ld-musl + lib startup */
+    size_t l = strlen(hd_argv[0]) + 1;
+    memcpy(hd_msg.argv_pool, hd_argv[0], l);
+    size_t nw = sizeof(hd_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&hd_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[hello-dyn2] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[hello-dyn2] spawn OK · multi-lib dynamic probe in flight\n");
+    }
+    return 0;
+}
+
+/* cmd_hello_ssl · N3/D3 · spawn the OpenSSL bait (DT_NEEDED real libcrypto.so.3,
+ * 4.48 MB · lazy file-backed mmap · RAND_bytes + SHA-256). */
+static int cmd_hello_ssl(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t hs_msg;
+    memset(&hs_msg, 0, sizeof(hs_msg));
+    const char *hs_argv[] = { "hello_ssl" };
+    strlcpy(hs_msg.binname, "hello_ssl.bin", ORCH_SPAWN_BINNAME_BYTES);
+    hs_msg.argc         = 1;
+    hs_msg.profile      = 0;
+    hs_msg.initial_tier = 0;             /* Tier-0 · F_0 pass-through */
+    hs_msg.trusted      = 0;
+    hs_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL · OpenSSL startup */
+    size_t l = strlen(hs_argv[0]) + 1;
+    memcpy(hs_msg.argv_pool, hs_argv[0], l);
+    size_t nw = sizeof(hs_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&hs_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[hello-ssl] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[hello-ssl] spawn OK · OpenSSL bait in flight (lazy-mmap libcrypto)\n");
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* cmd_procd_robust_test · PR 13 · spawn the procd_robust_test.bin    */
 /*                         fixture · main thread + 1 worker each call */
@@ -3294,6 +3410,18 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "wayland-info") == 0) {
         return cmd_wayland_info(orch_ep);
     }
+    if (strcmp(cmd, "egress-probe") == 0) {
+        return cmd_egress_probe(orch_ep);
+    }
+    if (strcmp(cmd, "hello-dyn") == 0) {
+        return cmd_hello_dyn(orch_ep);
+    }
+    if (strcmp(cmd, "hello-dyn2") == 0) {
+        return cmd_hello_dyn2(orch_ep);
+    }
+    if (strcmp(cmd, "hello-ssl") == 0) {
+        return cmd_hello_ssl(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -3488,6 +3616,15 @@ int main(int argc, char *argv[]) {
         "wayland-connect",                      /* L12-beta · AF_UNIX /run/user/1000/wayland-0 route smoke */
         "wayland-sync",                         /* L12-gamma · wl_display.sync round trip → callback done */
         "wayland-info",                         /* L12-delta · wl_registry globals + bind */
+        "hello-dyn",                            /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
+        "hello-dyn2",                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */
+        "hello-ssl",                            /* N3/D3 · OpenSSL bait · lazy-mmap real libcrypto.so.3 (4.5MB) → [hello-ssl] libcrypto OK 7ba514f8 */
+        /* N1a · egress-probe stays a MANUAL command (`egress-probe`), NOT auto-run.
+         * The TCP FIN+data dispatch fix is in, but the guest read() still can't get
+         * the HTTP response because virtio-net RX delivery stalls after the initial
+         * buffers — the 5th+ frame (the 301) is never pulled by virtio_net_rx_poll.
+         * Re-enable once the virtio-net RX recycling is fixed (proper used-ring +
+         * likely a volatile/barrier on used->idx for DMA coherency). */
         /* SP1 PR 5 · the milestone · trusted tcc compiles + JIT-executes a
          * freestanding C source planted at sotfs /st-hello.c (seen by the
          * sotbox VFS as /tmp/st-hello.c · sotfs is mounted at /tmp).  The

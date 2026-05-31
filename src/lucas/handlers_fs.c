@@ -196,6 +196,11 @@ int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
 int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
                             uint64_t buf_vaddr, uint64_t count);
 
+/* N1 · δ-2 · connected-TCP data path (defined in handlers_net.c). */
+int64_t lucas_tcp_send(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint64_t len);
+int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint64_t count);
+void    lucas_socket_close_conn(lucas_state_t *st, uint64_t fd);
+
 int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                         uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
@@ -271,6 +276,10 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 ret = lucas_wayland_forward(st, fd, buf_vaddr, count);
                 break;
             }
+            if (e->tcp_conn != NULL) {       /* N1 · δ-2 · real connected TCP */
+                ret = lucas_tcp_send(st, fd, buf_vaddr, count);
+                break;
+            }
             return -(int64_t)LX_EBADF;
         default:
             /* Legacy path: treat fd 1/2 as stdio for old-style initialised fds
@@ -331,6 +340,10 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
         case LUCAS_FD_SOCKET:
             if (e->wayland_connected) {
                 rc = lucas_wayland_drain(st, fd, buf_vaddr, count);
+                goto out;
+            }
+            if (e->tcp_conn != NULL) {       /* N1 · δ-2 · real connected TCP */
+                rc = lucas_tcp_recv(st, fd, buf_vaddr, count);
                 goto out;
             }
             rc = -(int64_t)LX_EBADF;
@@ -511,7 +524,12 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return 0;
         case LUCAS_FD_VFS:
-            if (e->mount && e->mount->ops->close) {
+            /* N3/D3 · a lazy file-backed mmap region pinned this fd's VFS
+             * handle; lazy faults read through it AFTER the guest closes the
+             * .so fd.  Skip op_close so the backend handle stays alive (the
+             * region holds its own mount+handle copies · the slot memset below
+             * is harmless to those). */
+            if (!e->lazy_pinned && e->mount && e->mount->ops->close) {
                 rc = e->mount->ops->close(e->mount->backend_state, e->handle);
             }
             e->mount  = NULL;
@@ -522,7 +540,7 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return (int64_t)rc;
         case LUCAS_FD_SOCKET:
-            /* sotNet-α stub: no real resource to release yet. */
+            lucas_socket_close_conn(st, fd);   /* N1 · δ-2 · release the real TCP conn */
             e->kind  = LUCAS_FD_INVALID;
             e->flags = 0;
             /* OBSD-ε OMALLOC · junk on free. */
