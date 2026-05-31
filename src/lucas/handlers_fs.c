@@ -190,6 +190,12 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
     return (int64_t)total_written;
 }
 
+/* L12-gamma · Wayland wire transport (defined in handlers_net.c). */
+int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
+                              uint64_t buf_vaddr, uint64_t len);
+int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
+                            uint64_t buf_vaddr, uint64_t count);
+
 int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                         uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
@@ -260,6 +266,12 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 break;
             }
             return -(int64_t)LX_EBADF;
+        case LUCAS_FD_SOCKET:
+            if (e->wayland_connected) {
+                ret = lucas_wayland_forward(st, fd, buf_vaddr, count);
+                break;
+            }
+            return -(int64_t)LX_EBADF;
         default:
             /* Legacy path: treat fd 1/2 as stdio for old-style initialised fds
              * (is_std == true but kind may still be INVALID in pre-T4 sotBoxes). */
@@ -316,6 +328,13 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 rc = got;
                 goto out;
             }
+        case LUCAS_FD_SOCKET:
+            if (e->wayland_connected) {
+                rc = lucas_wayland_drain(st, fd, buf_vaddr, count);
+                goto out;
+            }
+            rc = -(int64_t)LX_EBADF;
+            goto out;
         default:
             break;
     }

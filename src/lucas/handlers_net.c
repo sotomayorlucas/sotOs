@@ -80,6 +80,7 @@ static const char PHANTOM_HTTP_REPLY[] =
 #define LUCAS_SOCK_TYPEMASK 0xF
 #define LUCAS_UNIX_PATH_MAX 108
 #define WAYLAND_SOCKET_PATH "/run/user/1000/wayland-0"
+#define LUCAS_WL_MAX_WORDS  16   /* L12-gamma · per-frame MR word cap (== wl_rx/4) */
 
 /* N-PHANTOM-SYNTH · is_phantom_redirected(st, fd).
  *
@@ -457,6 +458,72 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     /* Free the still-pending conn so we don't leak the slot. */
     tcp_close(conn);
     return -(int64_t)110;  /* ETIMEDOUT */
+}
+
+/* ------------------------------------------------------------------ */
+/* L12-gamma · Wayland wire transport over the compositor route EP.    */
+/* One 32-bit wire word per message register.  Synchronous seL4_Call;  */
+/* the compositor parses MR0/MR1 and replies with the event words.     */
+/* ------------------------------------------------------------------ */
+int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
+                              uint64_t buf_vaddr, uint64_t len)
+{
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET
+        || !st->fds[fd].wayland_connected)
+        return -(int64_t)LX_EBADF;
+    if (len == 0 || (len % 4) != 0)
+        return -(int64_t)22;   /* EINVAL · wire words are 4 bytes */
+
+    uint32_t req[LUCAS_WL_MAX_WORDS];
+    size_t nwords = (size_t)len / 4;
+    if (nwords > LUCAS_WL_MAX_WORDS)
+        return -(int64_t)22;   /* EINVAL · frame too large for L12 control path */
+    if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, req, nwords * 4) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    for (size_t i = 0; i < nwords; ++i)
+        seL4_SetMR(i, (seL4_Word)req[i]);
+
+    seL4_MessageInfo_t info  = seL4_MessageInfo_new(0, 0, 0, nwords);
+    seL4_MessageInfo_t reply = seL4_Call(st->fds[fd].wayland_route_ep, info);
+    size_t rwords = (size_t)seL4_MessageInfo_get_length(reply);
+
+    if (rwords == 0) {
+        printf("[wayland] pid=%d write fd=%lu · compositor empty reply -> -EPROTO\n",
+               st->fake_pid, (unsigned long)fd);
+        return -(int64_t)71;   /* EPROTO · gamma only understands sync */
+    }
+    if (rwords * 4 > sizeof(st->fds[fd].wl_rx))
+        rwords = sizeof(st->fds[fd].wl_rx) / 4;   /* clamp · never overflow wl_rx */
+
+    for (size_t i = 0; i < rwords; ++i) {
+        uint32_t w = (uint32_t)seL4_GetMR(i);
+        memcpy(&st->fds[fd].wl_rx[i * 4], &w, 4);
+    }
+    st->fds[fd].wl_rx_len    = (uint16_t)(rwords * 4);
+    st->fds[fd].wl_rx_cursor = 0;
+    printf("[wayland] pid=%d write fd=%lu len=%lu · sent %zu words, reply %zu words\n",
+           st->fake_pid, (unsigned long)fd, (unsigned long)len, nwords, rwords);
+    return (int64_t)len;
+}
+
+int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
+                            uint64_t buf_vaddr, uint64_t count)
+{
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET
+        || !st->fds[fd].wayland_connected)
+        return -(int64_t)LX_EBADF;
+
+    lucas_fd_t *e = &st->fds[fd];
+    if (e->wl_rx_cursor >= e->wl_rx_len)
+        return 0;   /* EOF · nothing pending · also guards the unsigned subtraction below */
+    size_t avail = (size_t)(e->wl_rx_len - e->wl_rx_cursor);
+    size_t n = (count < avail) ? (size_t)count : avail;
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr,
+                             &e->wl_rx[e->wl_rx_cursor], n) != 0)
+        return -(int64_t)LX_EFAULT;
+    e->wl_rx_cursor += (uint16_t)n;
+    return (int64_t)n;
 }
 
 /* ------------------------------------------------------------------ */
