@@ -1,7 +1,8 @@
 # L12 Wayland compositor · design
 
-> **Status**: L12-alpha + L12-beta committed on branch · L12-gamma designed (this
-> doc, decisions 6-7 + the gamma milestone below) · next step is the gamma impl.
+> **Status**: L12-alpha + L12-beta + L12-gamma SHIPPED as `v0.56.0-wayland-compositor`
+> (super-PR → main). L12-delta designed (this doc, decisions 6-9 + the delta milestone
+> below); next step is the delta impl on branch `l12-wayland-delta`.
 > **Scope**: native sotOs Wayland substrate, deliberately narrow for the first
 > arc. L12 exits when a real Wayland-ish client can connect to
 > `/run/user/1000/wayland-0`, perform the minimal `wl_display` / `wl_registry`
@@ -34,6 +35,20 @@
    aligned. After a `sync` the compositor emits BOTH `wl_callback.done` and
    `wl_display.delete_id`, exactly like a real server, so a real libwayland
    client could speak it unchanged and L12-delta/weston-info is set up cleanly.
+8. **Reply status = the IPC label** (L12-delta): the compositor reply's
+   MessageInfo *label* is the status (`0` = OK, with or without event words;
+   `errno != 0` = error). This replaces L12-gamma's "0 reply words = error"
+   rule, which would have mis-flagged `wl_registry.bind` (a legitimate request
+   that produces NO reply events) as `-EPROTO`. LUCAS `forward` returns
+   `-label` when nonzero, else buffers the `length` event words (0 allowed) and
+   returns the write byte count. Unhandled op → label `EPROTO`; unknown bind
+   name → label `EINVAL`.
+9. **One Call → one buffered multi-event reply** (L12-delta): `get_registry`
+   returns ALL `wl_registry.global` events in a single synchronous reply
+   (the synchronous request→reply model is unchanged). `wl_rx` grows 64 → 256
+   bytes and `LUCAS_WL_MAX_WORDS` 16 → 64 to hold the multi-event reply (two
+   globals are 16 words / 64 B — exactly the old cap, so headroom is needed).
+   No async event-stream / compositor-push model.
 
 ## Architecture
 
@@ -131,18 +146,61 @@ Request is 3 words; the reply is 6 words (24 B) — both fit in message register
 
 - `write` `len` not a multiple of 4, or `> sizeof(wl_rx)` → `-EINVAL`.
 - Non-`sync` request (`id!=1` or `opcode!=0`) → compositor replies empty
-  (`length=0`); LUCAS returns `-EPROTO`. (registry is L12-delta.)
+  (`length=0`); LUCAS returns `-EPROTO`. (registry is L12-delta. NOTE: L12-delta
+  supersedes this "0 words = error" rule with label-as-status per decision 8, so
+  that `bind`'s legitimate no-event reply is not mis-flagged.)
 - `read` with no pending `wl_rx` → 0 (EOF).
 - Socket-case write/read on a non-wayland-connected fd → `-EBADF`.
 
 Gate: static client exits 0 after a byte-exact sync callback;
 `[wayland-sync] callback done OK` on the serial.
 
-### L12-delta · registry globals
+### L12-delta · registry globals + bind
 
-- Implement `wl_display.get_registry`, `wl_registry.bind`, and advertise
-  `wl_compositor` + `wl_shm` with stable version numbers.
-- Gate: local `weston-info`-equivalent fixture prints those globals.
+Exit: a client does `connect` → `wl_display.get_registry(new_id)` → receives the
+`wl_registry.global` events for `wl_compositor` (v4) and `wl_shm` (v1) byte-exact
+→ `wl_registry.bind(wl_compositor)` → the compositor records/logs it → exits 0.
+Reuses the L12-gamma MR-carried transport (decisions 6-7) plus the label-status
+and multi-event-reply refinements (decisions 8-9).
+
+**Wire frames** (header `[obj][(size<<16)|opcode]`; string = `[len incl-NUL][bytes
+padded to 4]`):
+
+- Request `wl_display.get_registry(new_id)`: obj=1, opcode=1, arg=new_id(2) →
+  `[1, (12<<16)|1, 2]` (3 words).
+- Event `wl_registry.global(name, interface, version)` on the registry obj
+  (opcode 0):
+  - wl_compositor: name=1, "wl_compositor" (len 14 → 16 B / 4 words), v4 →
+    9 words, size 36.
+  - wl_shm: name=2, "wl_shm" (len 7 → 8 B / 2 words), v1 → 7 words, size 28.
+  - `get_registry` reply = 9 + 7 = 16 words (64 B) in one buffered reply.
+- Request `wl_registry.bind(name, interface, version, new_id)` on the registry
+  obj (opcode 0): bind wl_compositor → `[2,(40<<16)|0, 1, 14,
+  "wl_c","ompo","sito","r\0\0\0", 4, 3]` (10 words). Reply `label=0, length=0`.
+
+**Compositor**: a static globals table `{1:"wl_compositor":4, 2:"wl_shm":1}`;
+`get_registry` emits one `global` event per table entry into the reply MRs;
+`bind` parses the string, validates the name, logs `[wl-compositor] bind name=..
+interface=.. version=.. new_id=..`, and acks (`label=0, length=0`). The reply
+contract becomes label-as-status (decision 8): sync/get_registry → label 0;
+bind → label 0, length 0; unhandled → label `EPROTO`; unknown bind name → label
+`EINVAL`. The bound object is NOT persisted (no requests handled on it until
+L13). Serial counter and the `seL4_Recv`/`seL4_Reply` loop are unchanged.
+
+**LUCAS**: `LUCAS_WL_MAX_WORDS` 16 → 64; `wl_rx[64]` → `wl_rx[256]`; `forward`
+reads the reply label as status (decision 8) instead of treating 0 words as
+`-EPROTO`. `drain` unchanged.
+
+**Errors**: get_registry/bind with wrong obj/opcode → label `EPROTO`; bind with
+unknown name → label `EINVAL`; forward `len%4 != 0` or `> sizeof(wl_rx)` →
+`-EINVAL`; read with empty `wl_rx` → 0 (EOF); bind succeeds with no events → the
+write returns the byte count and the next read returns 0.
+
+**Gate**: new raw-syscall fixture `sotOs-wayland-info/wayland_info.bin`: connect →
+get_registry → byte-exact assert `wl_compositor`(v4) + `wl_shm`(v1) → bind
+wl_compositor(new_id=3) → assert the write succeeded → exit 0. Logs
+`[wayland-info] globals OK` + `[wayland-info] bind OK`; the compositor logs the
+bind. Added to the scripted demo in sotshell.
 
 ## Non-goals
 
@@ -186,3 +244,16 @@ For L12-gamma, additionally require:
   responder timing. If a boot-eyeball shows it re-exposes that window, the
   already-designed hardening (widen the spin bound) is the fix — decided after
   eyeballing the serial, not blind.
+
+For L12-delta, additionally require:
+
+- `make -C src/test/sotOs-wayland-info -f Makefile.fixture` builds the fixture
+- `[wl-compositor] get_registry` + two `wl_registry.global` events emitted
+- `[wayland-info] globals OK` (byte-exact `wl_compositor` v4 + `wl_shm` v1)
+- `[wl-compositor] bind name=1 interface=wl_compositor version=4 ...` + `[wayland-info] bind OK`
+- the L12-gamma `wayland-sync` gate still passes (`callback done OK`) — the
+  label-status contract change must not regress sync
+- TLS probe still reaches `handshake OK` + `app-data OK`; clean POWEROFF; narrow
+  root-fault gate 0; regression-delta vs the v0.56.0 parent
+- eyeball the serial with `LC_ALL=C grep -a` (a UTF-8 locale + a truncated
+  multibyte char from trace/banner interleave makes plain grep silently empty)
