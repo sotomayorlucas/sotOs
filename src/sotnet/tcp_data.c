@@ -22,6 +22,7 @@
 #include <sotnet/tcp.h>
 #include <sotnet/tcp_conn.h>
 #include <sotnet/sotnet.h>      /* struct eth_hdr, struct ipv4_hdr */
+#include <sottrace/trace.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -72,6 +73,7 @@ int tcp_send_data(struct tcp_conn *conn, const uint8_t *buf, size_t len)
 
     /* Advance snd_nxt by the number of payload bytes consumed. */
     conn->snd_nxt = seq_before + (uint32_t)len;
+    conn->tx_bytes += (uint64_t)len;
 
     const uint8_t *rip = (const uint8_t *)&conn->remote_ip_be;
     printf("[tcp-data] send pid=%u seq=%u len=%u to %u.%u.%u.%u:%u\n",
@@ -139,6 +141,8 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
             /* Advance rcv_nxt by the on-wire data length (not the truncated
              * copy length) · the peer expects us to ACK what it sent. */
             conn->rcv_nxt = their_seq + (uint32_t)data_len;
+            conn->rx_bytes += (uint64_t)data_len;
+            sottrace_capture_append(conn->conn_id, payload, (uint32_t)data_len);
 
             /* Send pure ACK. */
             (void)tcp_send_segment(conn, TCP_FLAG_ACK, NULL, 0);

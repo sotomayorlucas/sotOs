@@ -32,4 +32,11 @@ int lucas_copy_from_client(struct lucas_state *st, uintptr_t client_vaddr,
  * saved reply cap.  Returns 1 if a waiter was woken, 0 otherwise. */
 int lucas_recv_wake_waiter(uint32_t pid);
 
+/* sottrace v1 · accept wake-up hook · called by tcp_server_on_ack when a
+ * handshake reaches ESTABLISHED.  If a sotbox is parked in
+ * SOTBOX_STATE_WAITING_FOR_ACCEPT, dequeues the completed conn, allocates a
+ * fresh fd, rewrites RAX and Sends to the saved reply cap.  Returns 1 if a
+ * waiter was woken, 0 otherwise (no box parked / queue race). */
+int lucas_accept_wake_waiter(void);
+
 #endif

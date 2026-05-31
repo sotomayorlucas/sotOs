@@ -430,6 +430,22 @@ typedef struct orch_sentinel_log_reply {
 #define ORCH_OP_TRACE_LIVE 33   /* MR(0)=1 enable live drain, 0 disable */
 #define ORCH_TRACE_REPLY_MAX 24   /* entries per reply (97 words <= 120 MR cap) */
 
+/* sottrace · `sottrace payload <conn_id>` · paginated dump of a connection's
+ * captured forensic payload (T8 store). Request: MR(0)=conn_id, MR(1)=offset.
+ * Reply = orch_trace_payload_reply_t in MRs, one page per Call. */
+#define ORCH_OP_QUERY_TRACE_PAYLOAD 34
+#define ORCH_TRACE_PAYLOAD_PAGE 896   /* bytes per reply page (fits the seL4 MR budget) */
+typedef struct orch_trace_payload_reply {
+    uint16_t conn_id;
+    uint16_t found;        /* 1 if the conn_id has a capture slot */
+    uint32_t total_len;    /* total captured bytes */
+    uint32_t dropped;      /* bytes seen past CAP */
+    uint32_t page_len;     /* bytes in this page */
+    uint8_t  page[ORCH_TRACE_PAYLOAD_PAGE];
+} orch_trace_payload_reply_t;
+_Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
+    "orch_trace_payload_reply_t must fit the seL4 MR budget");
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* fake_pid (0 for system ring, e.g. DNS) */

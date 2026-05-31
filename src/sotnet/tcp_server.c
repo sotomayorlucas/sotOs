@@ -25,6 +25,13 @@
 #include <stddef.h>
 #include <string.h>
 
+/* v1 · monotonic connection id source. conn_id 0 is reserved for "none". */
+static uint16_t g_conn_id_next = 1;
+
+/* sottrace v1 · wake a sotbox parked in blocking accept() (no-op returning 0
+ * when no box is parked).  Defined in src/lucas/handlers_net.c. */
+extern int lucas_accept_wake_waiter(void);
+
 /* ------------------------------------------------------------------ */
 /* Byte-swap helpers (file-local · mirror tcp.c).                     */
 /* ------------------------------------------------------------------ */
@@ -75,6 +82,11 @@ void tcp_server_on_syn(const uint8_t *frame, size_t len)
         printf("[tcp-server] SYN drop · conn table full\n");
         return;
     }
+
+    conn->conn_id  = g_conn_id_next++;
+    if (g_conn_id_next == 0) g_conn_id_next = 1;   /* skip 0 on wrap */
+    conn->rx_bytes = 0;
+    conn->tx_bytes = 0;
 
     conn->state          = TCP_STATE_SYN_RCVD;
     conn->remote_ip_be   = ip->src;
@@ -132,6 +144,10 @@ void tcp_server_on_ack(struct tcp_conn *conn, const uint8_t *frame, size_t len)
     /* Notify sentinel (weak hook · T8 may override). */
     tcp_audit_open(conn);
 
+    /* sottrace v1 · wake any sotbox parked in blocking accept() · the conn is
+     * now ESTABLISHED + accept-ready (listen_slot >= 0).  No-op if none. */
+    lucas_accept_wake_waiter();
+
     const uint8_t *rip = (const uint8_t *)&conn->remote_ip_be;
     printf("[tcp-server] ESTABLISHED %u.%u.%u.%u:%u \xe2\x86\x94 :%u (conn ready for accept)\n",
            rip[0], rip[1], rip[2], rip[3],
@@ -163,6 +179,7 @@ struct tcp_conn *tcp_passive_open(uint16_t local_port_be)
     conn->listen_slot   = -1;  /* this IS the listen slot · points to nothing */
     /* δ-2 · LISTEN slot has no originating sotbox. */
     conn->origin_pid    = 0;
+    conn->conn_id       = 0;   /* v1 · LISTEN is not a session */
 
     printf("[tcp-server] LISTEN on local port :%u\n", srv_ntohs_(local_port_be));
     return conn;

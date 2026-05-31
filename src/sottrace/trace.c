@@ -86,6 +86,34 @@ void trace_emit_dns(uint32_t pid, const char *domain, uint32_t ip_be) {
     ring_publish(SOTTRACE_SYS_RING, &ev);   /* unattributed → system ring */
 }
 
+void trace_emit_accept(int slot, uint32_t fake_pid, uint16_t conn_id,
+                       uint32_t remote_ip_be, uint16_t remote_port_be,
+                       uint16_t local_port_be) {
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.pid = fake_pid; ev.type = SG_EV_INBOUND_ACCEPT;
+    ev.conn_id = conn_id; ev.timestamp = ++g_trace_seq;
+    ev.detail.net.ip_be = remote_ip_be;
+    ev.detail.net.port_be = remote_port_be;
+    ev.detail.net.pad = local_port_be;     /* reuse pad to carry the local port */
+    ring_publish(ring_of(slot), &ev);
+}
+void trace_emit_close(int slot, uint32_t fake_pid, uint16_t conn_id,
+                      uint64_t rx_bytes, uint64_t tx_bytes) {
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.pid = fake_pid; ev.type = SG_EV_CONN_CLOSE;
+    ev.conn_id = conn_id; ev.timestamp = ++g_trace_seq;
+    ev.detail.net.len = rx_bytes;              /* rx (full u64) in net.len */
+    ev.detail.net.ip_be = (uint32_t)tx_bytes;  /* tx low-32 in net.ip_be (>4GB truncated · fine for honey sessions) */
+    ring_publish(ring_of(slot), &ev);
+}
+void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path) {
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.pid = fake_pid; ev.type = SG_EV_MIRROR_DROP;
+    ev.timestamp = ++g_trace_seq;
+    if (path) strncpy(ev.detail.fs.path, path, sizeof(ev.detail.fs.path) - 1);
+    ring_publish(ring_of(slot), &ev);
+}
+
 void sottrace_reset_slot(int slot) {
     int idx = ring_of(slot);
     if (idx == SOTTRACE_SYS_RING && (slot < 0 || slot >= SOTTRACE_MAX_SLOTS)) return;
@@ -158,6 +186,22 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
             snprintf(buf, n, "[sottrace] seq=%llu pid=%u DNS   %s -> 0x%x",
                 (unsigned long long)e->timestamp, e->pid,
                 e->detail.dns.domain, e->detail.dns.ip_be);
+            break;
+        case SG_EV_INBOUND_ACCEPT: {
+            uint32_t ip = e->detail.net.ip_be;
+            snprintf(buf, n, "[sottrace] seq=%llu pid=%u conn=%u ACCEPT from %u.%u.%u.%u:%u -> :%u",
+                (unsigned long long)e->timestamp, e->pid, e->conn_id,
+                ip&0xFF,(ip>>8)&0xFF,(ip>>16)&0xFF,(ip>>24)&0xFF,
+                __builtin_bswap16(e->detail.net.port_be), __builtin_bswap16(e->detail.net.pad));
+            break; }
+        case SG_EV_CONN_CLOSE:
+            snprintf(buf, n, "[sottrace] seq=%llu pid=%u conn=%u CLOSE rx=%llu tx=%u",
+                (unsigned long long)e->timestamp, e->pid, e->conn_id,
+                (unsigned long long)e->detail.net.len, e->detail.net.ip_be);
+            break;
+        case SG_EV_MIRROR_DROP:
+            snprintf(buf, n, "[sottrace] seq=%llu pid=%u MIRROR_DROP path=%s",
+                (unsigned long long)e->timestamp, e->pid, e->detail.fs.path);
             break;
         default:
             snprintf(buf, n, "[sottrace] seq=%llu pid=%u kind=%u",

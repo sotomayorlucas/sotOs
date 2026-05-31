@@ -158,6 +158,7 @@ static int cmd_run(seL4_CPtr orch_ep, const char *path);
 static int cmd_sentinel_log(seL4_CPtr orch_ep);
 static int cmd_sottrace(seL4_CPtr orch_ep);
 static int cmd_sottrace_live(seL4_CPtr orch_ep, int on);
+static int cmd_sottrace_payload(seL4_CPtr orch_ep, uint16_t conn_id);
 static int cmd_banner(const char *text);
 static int cmd_incident(seL4_CPtr orch_ep);
 static int cmd_verify(seL4_CPtr orch_ep, const char *args);
@@ -410,6 +411,35 @@ static int cmd_sottrace_live(seL4_CPtr orch_ep, int on)
     return 0;
 }
 
+/* sottrace · paginated hex dump of a connection's captured forensic payload
+ * (the T8 store). Loops ORCH_OP_QUERY_TRACE_PAYLOAD pages until drained. */
+static int cmd_sottrace_payload(seL4_CPtr orch_ep, uint16_t conn_id)
+{
+    uint32_t offset = 0, total = 0, dropped = 0; int found = 0;
+    for (;;) {
+        seL4_SetMR(0, conn_id); seL4_SetMR(1, offset);
+        seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_QUERY_TRACE_PAYLOAD, 0, 0, 2));
+        orch_trace_payload_reply_t pr; memset(&pr, 0, sizeof(pr));
+        size_t nw = sizeof(pr)/sizeof(seL4_Word); seL4_Word *d=(seL4_Word*)&pr;
+        for (size_t i=0;i<nw;++i) d[i]=seL4_GetMR(i);
+        found = pr.found; total = pr.total_len; dropped = pr.dropped;
+        if (!pr.found || pr.page_len == 0) break;
+        /* print the page as hex+ASCII, 16 bytes/line */
+        for (uint32_t i = 0; i < pr.page_len; i += 16) {
+            char line[80]; int p = 0;
+            p += snprintf(line+p, sizeof(line)-p, "  %04x: ", offset + i);
+            for (uint32_t j = 0; j < 16 && i+j < pr.page_len; ++j)
+                p += snprintf(line+p, sizeof(line)-p, "%02x ", pr.page[i+j]);
+            printf("%s\n", line);
+        }
+        offset += pr.page_len;
+        if (offset >= pr.total_len) break;
+    }
+    printf("[sottrace] payload conn=%u · %s · %u bytes (%u dropped)\n",
+           conn_id, found ? "found" : "no capture", total, dropped);
+    return 0;
+}
+
 /* sottrace · snapshot the trace rings (newest-first across all sandboxes). */
 static int cmd_sottrace(seL4_CPtr orch_ep)
 {
@@ -458,6 +488,24 @@ static int cmd_sottrace(seL4_CPtr orch_ep)
                 printf("  [sottrace] seq=%llu pid=%u DNS   ip=0x%llx\n",
                        (unsigned long long)e->seq, e->pid,
                        (unsigned long long)e->a);
+                break;
+            case SG_EV_INBOUND_ACCEPT:
+                /* a = remote ip_be · b = (remote_port_be<<16)|local_port_be */
+                printf("  [sottrace] seq=%llu pid=%u ACCEPT conn=%u rip=0x%llx rport=%u lport=%u\n",
+                       (unsigned long long)e->seq, e->pid, e->pad,
+                       (unsigned long long)e->a,
+                       (unsigned)((e->b >> 16) & 0xFFFF),
+                       (unsigned)(e->b & 0xFFFF));
+                break;
+            case SG_EV_CONN_CLOSE:
+                /* a = rx bytes · b = tx bytes (low-32) */
+                printf("  [sottrace] seq=%llu pid=%u CLOSE conn=%u rx=%llu tx=%llu\n",
+                       (unsigned long long)e->seq, e->pid, e->pad,
+                       (unsigned long long)e->a, (unsigned long long)e->b);
+                break;
+            case SG_EV_MIRROR_DROP:
+                printf("  [sottrace] seq=%llu pid=%u MIRROR_DROP conn=%u\n",
+                       (unsigned long long)e->seq, e->pid, e->pad);
                 break;
             default:
                 printf("  [sottrace] seq=%llu pid=%u kind=%u\n",
@@ -1931,6 +1979,67 @@ static int cmd_egress_probe(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_honey_service · sottrace-v1 T10 · spawn the Tier-0e honey-service that
+ * listen(:80)/accept()/recv()s an inbound connection (parking on accept until
+ * the T3 liveness poll wakes it).  Same tier/trusted/pledge as the egress probe
+ * so its socket path bypasses deception interception and reaches the real fd. */
+static int cmd_honey_service(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t hs_msg;
+    memset(&hs_msg, 0, sizeof(hs_msg));
+    const char *hs_argv[] = { "honey_service" };
+    strlcpy(hs_msg.binname, "honey_service.bin", ORCH_SPAWN_BINNAME_BYTES);
+    hs_msg.argc         = 1;
+    hs_msg.profile      = 0;
+    hs_msg.initial_tier = 3;   /* FUNCTOR_TIER_EGRESS · Tier-0e */
+    hs_msg.trusted      = 1;   /* pin against sentinel promotion mid-connection */
+    hs_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t l = strlen(hs_argv[0]) + 1;
+    memcpy(hs_msg.argv_pool, hs_argv[0], l);
+    size_t nw = sizeof(hs_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&hs_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[honey-svc] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[honey-svc] spawn OK · Tier-0e honey-service listening :80\n");
+    }
+    return 0;
+}
+
+/* cmd_honey_read · sottrace-v1 T11 · spawn the Tier-2 honey-read fixture that
+ * reads /etc/passwd through the guest VFS honey backend, firing the v0
+ * trace_emit_honey (SG_EV_HONEY_READ) producer end-to-end. */
+static int cmd_honey_read(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t hr_msg;
+    memset(&hr_msg, 0, sizeof(hr_msg));
+    const char *hr_argv[] = { "honey_read" };
+    strlcpy(hr_msg.binname, "honey_read.bin", ORCH_SPAWN_BINNAME_BYTES);
+    hr_msg.argc         = 1;
+    hr_msg.profile      = 0;
+    hr_msg.initial_tier = 2;   /* Tier-2 · honey backend active for op_read */
+    hr_msg.trusted      = 0;   /* NOT trusted so trace_emit_honey fires */
+    hr_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t l = strlen(hr_argv[0]) + 1;
+    memcpy(hr_msg.argv_pool, hr_argv[0], l);
+    size_t nw = sizeof(hr_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&hr_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[honey-read] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[honey-read] spawn OK · Tier-2 sotbox reading /etc/passwd via honey VFS\n");
+    }
+    return 0;
+}
+
 /* cmd_hello_dyn · N3/D1 · spawn the dynamically-linked-against-musl probe.
  * Ordinary sotbox (Tier-0 pass-through · untrusted · PLEDGE_ALL): proves the
  * dynamic-loading path (kernel loads the PIE + ld-musl, ld-musl relocates). */
@@ -3182,6 +3291,12 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         while (*arg == ' ') arg++;
         if (strcmp(arg, "on") == 0)  return cmd_sottrace_live(orch_ep, 1);
         if (strcmp(arg, "off") == 0) return cmd_sottrace_live(orch_ep, 0);
+        if (strncmp(arg, "payload", 7) == 0 && (arg[7] == ' ' || arg[7] == '\0')) {
+            const char *n = arg + 7;
+            while (*n == ' ') n++;
+            int id = atoi(n);            /* same atoi idiom as kill/ghost */
+            return cmd_sottrace_payload(orch_ep, (uint16_t)id);
+        }
         return cmd_sottrace(orch_ep);
     }
     /* C2 · demo-mode commands · phase banner, incident rollup, integrity check. */
@@ -3494,6 +3609,12 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "egress-probe") == 0) {
         return cmd_egress_probe(orch_ep);
     }
+    if (strcmp(cmd, "honey-service") == 0) {
+        return cmd_honey_service(orch_ep);
+    }
+    if (strcmp(cmd, "honey-read") == 0) {
+        return cmd_honey_read(orch_ep);
+    }
     if (strcmp(cmd, "hello-dyn") == 0) {
         return cmd_hello_dyn(orch_ep);
     }
@@ -3771,6 +3892,38 @@ int main(int argc, char *argv[]) {
         "banner PHASE 6 · INCIDENT SUMMARY + INTEGRITY",
         "incident",
         "verify /tmp/welcome HOLA",
+        /* sottrace-v1 · T11 · honey-read · spawn a Tier-2 sotbox that reads
+         * /etc/passwd through the guest VFS honey backend, firing the v0
+         * trace_emit_honey (SG_EV_HONEY_READ) producer end-to-end.
+         * initial_tier=2 activates honey_entries immediately; trusted=0 so
+         * the [honey] pid= + [sottrace] HONEY event fire on the first read. */
+        "honey-read",
+        /* sottrace-v1 · T12 (FINAL) · turn the LIVE serial drain ON *before* the
+         * honey-service spawns so ACCEPT/CONN_CLOSE events stream to serial AS THEY
+         * HAPPEN — snapshot-timing-independent.  The scripted demo can't easily
+         * synchronize "snapshot AFTER the nc connects", so the live drain is the
+         * reliable observation path; the trailing `sottrace`/`sottrace payload 1`
+         * then add the snapshot + the captured forensic bytes. */
+        "sottrace on",
+        /* sottrace-v1 · T10 · honey-service · spawn the Tier-0e listen/accept/recv
+         * sotbox so the boot reaches it and the spawned thread PARKS on
+         * accept (woken by the T3 liveness poll when an inbound connection
+         * completes).  The spawn call itself returns immediately, so the shell's
+         * remaining demo (the trailing snapshot + payload dump) is NOT blocked —
+         * only the honey-service's own thread parks, which gives a host
+         * `nc 127.0.0.1 18080` time to connect.  Drive a real inbound connection
+         * with `just run-honeypot` (QEMU hostfwd tcp::18080-:80) + nc; the inbound
+         * connection drives [accept] + rx + live ACCEPT/CONN_CLOSE in the trace. */
+        "honey-service",
+        /* re-snapshot the trace AFTER the honey-service so an inbound connection's
+         * INBOUND_ACCEPT/CONN_CLOSE shows up (the earlier sottrace ran pre-honey).
+         * The live drain (above) is the primary observation; this is the snapshot
+         * back-stop (may or may not catch the conn depending on timing). */
+        "sottrace",
+        /* sottrace-v1 · T12 (FINAL) · dump the captured adversary bytes for the
+         * first passive-open session (conn_id 1) — the forensic payload recorded
+         * at the TCP ingest regardless of whether the guest read() drained it. */
+        "sottrace payload 1",
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that
          * orch returns to listen_ep and never re-Recvs on shell_ep, so
