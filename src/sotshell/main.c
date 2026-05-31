@@ -156,6 +156,8 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path);
 static int cmd_tcc(seL4_CPtr orch_ep, const char *path);
 static int cmd_run(seL4_CPtr orch_ep, const char *path);
 static int cmd_sentinel_log(seL4_CPtr orch_ep);
+static int cmd_sottrace(seL4_CPtr orch_ep);
+static int cmd_sottrace_live(seL4_CPtr orch_ep, int on);
 static int cmd_banner(const char *text);
 static int cmd_incident(seL4_CPtr orch_ep);
 static int cmd_verify(seL4_CPtr orch_ep, const char *args);
@@ -396,6 +398,75 @@ static int cmd_sentinel_log(seL4_CPtr orch_ep)
                (unsigned long)e->arg0, (unsigned long)e->arg1,
                sentinel_kind_label(e->kind));
     }
+    return 0;
+}
+
+/* sottrace · toggle the live serial drain (sottrace on/off). */
+static int cmd_sottrace_live(seL4_CPtr orch_ep, int on)
+{
+    seL4_SetMR(0, (seL4_Word)(on ? 1 : 0));
+    seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
+    printf("[sottrace] live drain %s\n", on ? "ON" : "OFF");
+    return 0;
+}
+
+/* sottrace · snapshot the trace rings (newest-first across all sandboxes). */
+static int cmd_sottrace(seL4_CPtr orch_ep)
+{
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_QUERY_TRACE_RING, 0, 0, 0);
+    info = seL4_Call(orch_ep, info);
+
+    orch_trace_reply_t reply;
+    memset(&reply, 0, sizeof(reply));
+    size_t rlen    = seL4_MessageInfo_get_length(info);
+    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+    if (rlen > rnwords) rlen = rnwords;
+    seL4_Word *dst = (seL4_Word *)&reply;
+    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
+
+    uint32_t n = reply.count;
+    if (n > ORCH_TRACE_REPLY_MAX) n = ORCH_TRACE_REPLY_MAX;
+    uint32_t syscalls = 0, tiers = 0;
+    /* print oldest-first for readability (reply is newest-first) */
+    for (int32_t i = (int32_t)n - 1; i >= 0; --i) {
+        const orch_trace_entry_t *e = &reply.entries[i];
+        switch (e->kind) {
+            case SG_EV_SYSCALL_ENTER:
+                printf("  [sottrace] seq=%llu pid=%u ENTER sys=%llu arg0=0x%llx\n",
+                       (unsigned long long)e->seq, e->pid,
+                       (unsigned long long)e->a, (unsigned long long)e->b);
+                syscalls++;
+                break;
+            case SG_EV_SYSCALL_EXIT:
+                printf("  [sottrace] seq=%llu pid=%u EXIT  sys=%llu ret=%lld\n",
+                       (unsigned long long)e->seq, e->pid,
+                       (unsigned long long)e->a, (long long)e->b);
+                syscalls++;
+                break;
+            case SG_EV_TIER_ASSIGN:
+                printf("  [sottrace] seq=%llu pid=%u TIER  %llu->%llu\n",
+                       (unsigned long long)e->seq, e->pid,
+                       (unsigned long long)e->a, (unsigned long long)e->b);
+                tiers++;
+                break;
+            case SG_EV_HONEY_READ:
+                printf("  [sottrace] seq=%llu pid=%u HONEY\n",
+                       (unsigned long long)e->seq, e->pid);
+                break;
+            case SG_EV_DNS_LOOKUP:
+                printf("  [sottrace] seq=%llu pid=%u DNS   ip=0x%llx\n",
+                       (unsigned long long)e->seq, e->pid,
+                       (unsigned long long)e->a);
+                break;
+            default:
+                printf("  [sottrace] seq=%llu pid=%u kind=%u\n",
+                       (unsigned long long)e->seq, e->pid, e->kind);
+                break;
+        }
+    }
+    printf("[sottrace] ok · %u events · %u syscalls · %u tier (total avail %u)\n",
+           reply.count, syscalls, tiers, reply.total);
     return 0;
 }
 
@@ -3103,6 +3174,16 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sentinel-log") == 0) {
         return cmd_sentinel_log(orch_ep);
     }
+    if (strcmp(cmd, "sottrace") == 0) {
+        /* arg comes from `line` (cmd holds only the first token); same idiom
+         * as cmd_banner below. "sottrace on"/"off" toggle the live drain;
+         * bare "sottrace" snapshots the rings. */
+        const char *arg = (line[i] == ' ') ? line + i + 1 : "";
+        while (*arg == ' ') arg++;
+        if (strcmp(arg, "on") == 0)  return cmd_sottrace_live(orch_ep, 1);
+        if (strcmp(arg, "off") == 0) return cmd_sottrace_live(orch_ep, 0);
+        return cmd_sottrace(orch_ep);
+    }
     /* C2 · demo-mode commands · phase banner, incident rollup, integrity check. */
     if (strcmp(cmd, "banner") == 0) {
         return cmd_banner((line[i] == ' ') ? line + i + 1 : "");
@@ -3611,6 +3692,7 @@ int main(int argc, char *argv[]) {
         "stage7-demo",                          /* γ · Stage 7 · F_persistence end-to-end via C-static fixture */
         "syscall-test",                         /* POSIX-surface PR 6 · unlink/iov/madvise + console/FS boundary (ALL PASS) */
         "sentinel-test",                        /* SENTINEL PR 7 · cred+writes+unlink-burst drives score across T1/T2 (ALL PASS) */
+        "sottrace",                             /* sottrace · snapshot the trace plane (syscalls + tier + dns) */
         "execmap-test",                         /* SP1 PR 4 · trusted mmap RWX + execute writable page (exec OK) */
         "tls-probe",                            /* sotNet γ-3-γ-2b · guest BearSSL fixture (T1 sha256 smoke · T4 TLS handshake) */
         "wayland-connect",                      /* L12-beta · AF_UNIX /run/user/1000/wayland-0 route smoke */

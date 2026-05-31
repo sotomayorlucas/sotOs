@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sottrace/trace.h>
 
 /* === Static entries (path, content, size, mode, dirent_type). === */
 typedef struct {
@@ -468,6 +469,9 @@ static int64_t op_read(void *backend, void *handle, void *buf,
                 : "?";
             printf("[honey] pid=%d read /etc/%s · count=%d\n",
                    caller->fake_pid, fname, caller->honey_read_count);
+            /* sottrace · first-ever SG_EV_HONEY_READ producer */
+            trace_emit_honey(caller->slot_index, (uint32_t)caller->fake_pid,
+                             h->entry->path);
         }
     }
 

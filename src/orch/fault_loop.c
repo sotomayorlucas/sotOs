@@ -17,6 +17,7 @@
 #include <lucas/syscalls.h>
 #include <sel4/sel4.h>
 #include <stdio.h>
+#include <sottrace/trace.h>
 
 /* Defined in lucas/fault_loop.c (part of sotOs-lucas static lib). */
 extern int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info);
@@ -30,6 +31,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
 
     while (sotbox_alive_count() > 0) {
         seL4_Word badge = 0;
+        sottrace_drain_to_serial();          /* gated: no-op unless g_trace_live */
         seL4_MessageInfo_t info = seL4_Recv(shared_ep, &badge);
 
         if (badge == 0) {

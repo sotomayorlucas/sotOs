@@ -481,6 +481,19 @@ int virtio_net_tx(const uint8_t *frame, size_t len)
  *
  * Returns 0 and fills *out_len if a frame was found, -1 if nothing arrived.
  */
+/* N1-DRAIN · debug accessors for the standalone in-orch RX-delivery probe.
+ * kick = notify the RX queue (re-arm QEMU); ring_state = read avail.idx/used.idx
+ * (the driver-published count vs QEMU's completed count) to isolate whether QEMU
+ * delivers >4 frames under sustained in-orch polling+kicking (no sotbox path). */
+void virtio_net_rx_kick(void) { vn_out16(0x10, 0); }
+void virtio_net_rx_ring_state(uint16_t *avail_idx, uint16_t *used_idx) {
+    volatile uint16_t *a = (volatile uint16_t *)((uint8_t *)g_vn_rx_queue_vaddr + 4096 + 2);
+    volatile uint16_t *u = (volatile uint16_t *)((uint8_t *)g_vn_rx_queue_vaddr + 8192 + 2);
+    __asm__ volatile("" ::: "memory");
+    if (avail_idx) *avail_idx = *a;
+    if (used_idx)  *used_idx  = *u;
+}
+
 int virtio_net_rx_poll(uint8_t *out_buf, size_t buf_max, size_t *out_len)
 {
     vn_ensure_buf_ptrs();

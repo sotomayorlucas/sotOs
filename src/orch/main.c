@@ -19,6 +19,7 @@
 #include <sel4/sel4.h>
 #include <orch/proto.h>
 #include <orch/sotbox.h>
+#include <sottrace/trace.h>
 #include <cpio/cpio.h>
 #include <lucas/functor.h>
 /* PR 4 · WAL IPC dispatch · cross-process clients (procd / sentinel)
@@ -143,6 +144,9 @@ extern char _cpio_archive_end[];
 
 #include <sotfs/binstore.h>
 #include "spawn.h"
+
+_Static_assert(SOTTRACE_MAX_SLOTS == SOTBOX_MAX_SLOTS,
+    "sottrace ring count must track the sotbox slot count");
 
 /* SP2 · unified ELF-source resolver.
  *   "/path"   → sotfs writable DPO graph (TCC-emitted ELFs)
@@ -1541,6 +1545,50 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_s));
                             printf("[orch] sotShell QUERY_SENTINEL_LOG served (%u entries)\n",
                                    slog_reply.count);
+                        } else if (shell_op == ORCH_OP_QUERY_TRACE_RING) {
+                            sotguard_event_t recent[ORCH_TRACE_REPLY_MAX];
+                            uint32_t total = 0;
+                            uint32_t n = sottrace_peek_recent(recent,
+                                            ORCH_TRACE_REPLY_MAX, &total);
+                            orch_trace_reply_t tr;
+                            memset(&tr, 0, sizeof(tr));
+                            tr.count = n;
+                            tr.total = total;
+                            for (uint32_t k = 0; k < n; ++k) {
+                                const sotguard_event_t *e = &recent[k];
+                                tr.entries[k].seq  = e->timestamp;
+                                tr.entries[k].pid  = e->pid;
+                                tr.entries[k].kind = e->type;
+                                switch (e->type) {
+                                    case SG_EV_SYSCALL_ENTER:
+                                        tr.entries[k].a = e->detail.syscall.sysno;
+                                        tr.entries[k].b = e->detail.syscall.args[0];
+                                        break;
+                                    case SG_EV_SYSCALL_EXIT:
+                                        tr.entries[k].a = e->detail.syscall.sysno;
+                                        tr.entries[k].b = (uint64_t)e->detail.syscall.ret;
+                                        break;
+                                    case SG_EV_TIER_ASSIGN:
+                                        tr.entries[k].a = e->detail.tier.old_tier;
+                                        tr.entries[k].b = e->detail.tier.new_tier;
+                                        break;
+                                    case SG_EV_DNS_LOOKUP:
+                                        tr.entries[k].a = e->detail.dns.ip_be;
+                                        break;
+                                    default: break;
+                                }
+                            }
+                            size_t nwords_tr = sizeof(tr) / sizeof(seL4_Word);
+                            seL4_Word *src_tr = (seL4_Word *)&tr;
+                            for (size_t i = 0; i < nwords_tr; ++i) seL4_SetMR(i, src_tr[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_tr));
+                            printf("[orch] sotShell QUERY_TRACE_RING served (%u of %u)\n",
+                                   tr.count, tr.total);
+                        } else if (shell_op == ORCH_OP_TRACE_LIVE) {
+                            g_trace_live = (int)seL4_GetMR(0);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                            printf("[orch] sottrace live drain %s\n",
+                                   g_trace_live ? "ON" : "OFF");
                         } else if (shell_op == ORCH_OP_TPM_PCRS) {
                             /* OBSD-η · operator reads PCR 8/9/10 (sotBoot bank). */
                             orch_tpm_pcrs_reply_t tpm_reply;

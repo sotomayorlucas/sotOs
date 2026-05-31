@@ -90,6 +90,7 @@ target_link_libraries(sotOs-lucas
     sotos-string
     sotos-sotfs
     sotos-sotguard
+    sotos-sottrace
     sel4
     muslc
     sel4muslcsys

@@ -1,0 +1,192 @@
+/* sotOs · sottrace · ring + non-blocking emit + consumers. seL4-free. */
+#include <sottrace/trace.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdio.h>
+
+int g_trace_live = 0;
+
+static sottrace_ring_t g_trace_rings[SOTTRACE_NRINGS];
+static uint64_t        g_trace_tail[SOTTRACE_NRINGS];   /* live-drain owned cursors */
+static uint64_t        g_trace_seq = 0;                 /* global monotonic order */
+
+/* Map any slot to a valid ring index; out-of-range → system ring. */
+static int ring_of(int slot) {
+    if (slot < 0 || slot >= SOTTRACE_MAX_SLOTS) return SOTTRACE_SYS_RING;
+    return slot;
+}
+
+/* SPSC publish (procd_event_publish pattern): RELAXED-load head, write the
+ * entry, RELEASE-store head+1 so a reader sees the payload before the bump.
+ * NO printf/malloc/lock/seL4_Call/WAL — this is the mid-fault-safe invariant. */
+static void ring_publish(int ring_idx, const sotguard_event_t *ev) {
+    sottrace_ring_t *r = &g_trace_rings[ring_idx];
+    uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_RELAXED);
+    r->entries[head & (SOTTRACE_RING_N - 1)] = *ev;   /* POD struct copy */
+    __atomic_store_n(&r->head_seq, head + 1, __ATOMIC_RELEASE);
+}
+
+void trace_emit_enter(int slot, uint32_t fake_pid, uint32_t sysno,
+                      const uint64_t args[6], uint64_t rip) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = fake_pid;
+    ev.type = SG_EV_SYSCALL_ENTER;
+    ev.timestamp = ++g_trace_seq;
+    ev.detail.syscall.sysno = sysno;
+    ev.detail.syscall.ret = 0;
+    ev.detail.syscall.rip = rip;
+    for (int i = 0; i < 6; ++i) ev.detail.syscall.args[i] = args ? args[i] : 0;
+    ring_publish(ring_of(slot), &ev);
+}
+
+void trace_emit_exit(int slot, uint32_t fake_pid, uint32_t sysno,
+                     int64_t ret, uint64_t rip) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = fake_pid;
+    ev.type = SG_EV_SYSCALL_EXIT;
+    ev.timestamp = ++g_trace_seq;
+    ev.detail.syscall.sysno = sysno;
+    ev.detail.syscall.ret = ret;
+    ev.detail.syscall.rip = rip;
+    ring_publish(ring_of(slot), &ev);
+}
+
+void trace_emit_tier(int slot, uint32_t fake_pid, uint32_t old_tier,
+                     uint32_t new_tier) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = fake_pid;
+    ev.type = SG_EV_TIER_ASSIGN;
+    ev.timestamp = ++g_trace_seq;
+    ev.detail.tier.old_tier = old_tier;
+    ev.detail.tier.new_tier = new_tier;
+    ring_publish(ring_of(slot), &ev);
+}
+
+void trace_emit_honey(int slot, uint32_t fake_pid, const char *path) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = fake_pid;
+    ev.type = SG_EV_HONEY_READ;
+    ev.timestamp = ++g_trace_seq;
+    if (path) strncpy(ev.detail.fs.path, path, sizeof(ev.detail.fs.path) - 1);
+    ring_publish(ring_of(slot), &ev);
+}
+
+void trace_emit_dns(uint32_t pid, const char *domain, uint32_t ip_be) {
+    sotguard_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = pid;
+    ev.type = SG_EV_DNS_LOOKUP;
+    ev.timestamp = ++g_trace_seq;
+    if (domain) strncpy(ev.detail.dns.domain, domain, sizeof(ev.detail.dns.domain) - 1);
+    ev.detail.dns.ip_be = ip_be;
+    ring_publish(SOTTRACE_SYS_RING, &ev);   /* unattributed → system ring */
+}
+
+void sottrace_reset_slot(int slot) {
+    int idx = ring_of(slot);
+    if (idx == SOTTRACE_SYS_RING && (slot < 0 || slot >= SOTTRACE_MAX_SLOTS)) return;
+    memset(&g_trace_rings[idx], 0, sizeof(g_trace_rings[idx]));
+    g_trace_tail[idx] = 0;
+}
+
+uint32_t sottrace_peek_recent(sotguard_event_t *out, uint32_t max,
+                              uint32_t *total_available) {
+    uint32_t count = 0;
+    uint64_t total = 0;
+    if (max == 0) { if (total_available) *total_available = 0; return 0; }
+    for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
+        sottrace_ring_t *r = &g_trace_rings[rdx];
+        uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
+        uint64_t used = head < SOTTRACE_RING_N ? head : SOTTRACE_RING_N;
+        total += used;
+        for (uint64_t s = head - used; s < head; ++s) {
+            const sotguard_event_t *e = &r->entries[s & (SOTTRACE_RING_N - 1)];
+            /* insert into out[0..count), kept sorted DESC by timestamp, cap max */
+            if (count < max) {
+                uint32_t i = count++;
+                out[i] = *e;
+                while (i > 0 && out[i].timestamp > out[i - 1].timestamp) {
+                    sotguard_event_t t = out[i]; out[i] = out[i - 1]; out[i - 1] = t; i--;
+                }
+            } else if (e->timestamp > out[count - 1].timestamp) {
+                uint32_t i = count - 1;
+                out[i] = *e;
+                while (i > 0 && out[i].timestamp > out[i - 1].timestamp) {
+                    sotguard_event_t t = out[i]; out[i] = out[i - 1]; out[i - 1] = t; i--;
+                }
+            }
+        }
+    }
+    if (total_available) *total_available = (uint32_t)total; /* total <= NRINGS*RING_N = 1152, fits u32 */
+    return count;
+}
+
+void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
+    switch (e->type) {
+        case SG_EV_SYSCALL_ENTER:
+            snprintf(buf, n,
+                "[sottrace] seq=%llu pid=%u ENTER sys=%u args=%llx,%llx,%llx,%llx,%llx,%llx rip=0x%llx",
+                (unsigned long long)e->timestamp, e->pid, e->detail.syscall.sysno,
+                (unsigned long long)e->detail.syscall.args[0],
+                (unsigned long long)e->detail.syscall.args[1],
+                (unsigned long long)e->detail.syscall.args[2],
+                (unsigned long long)e->detail.syscall.args[3],
+                (unsigned long long)e->detail.syscall.args[4],
+                (unsigned long long)e->detail.syscall.args[5],
+                (unsigned long long)e->detail.syscall.rip);
+            break;
+        case SG_EV_SYSCALL_EXIT:
+            snprintf(buf, n, "[sottrace] seq=%llu pid=%u EXIT  sys=%u ret=%lld rip=0x%llx",
+                (unsigned long long)e->timestamp, e->pid, e->detail.syscall.sysno,
+                (long long)e->detail.syscall.ret,
+                (unsigned long long)e->detail.syscall.rip);
+            break;
+        case SG_EV_TIER_ASSIGN:
+            snprintf(buf, n, "[sottrace] seq=%llu pid=%u TIER  %u->%u",
+                (unsigned long long)e->timestamp, e->pid,
+                e->detail.tier.old_tier, e->detail.tier.new_tier);
+            break;
+        case SG_EV_HONEY_READ:
+            snprintf(buf, n, "[sottrace] seq=%llu pid=%u HONEY path=%s",
+                (unsigned long long)e->timestamp, e->pid, e->detail.fs.path);
+            break;
+        case SG_EV_DNS_LOOKUP:
+            snprintf(buf, n, "[sottrace] seq=%llu pid=%u DNS   %s -> 0x%x",
+                (unsigned long long)e->timestamp, e->pid,
+                e->detail.dns.domain, e->detail.dns.ip_be);
+            break;
+        default:
+            snprintf(buf, n, "[sottrace] seq=%llu pid=%u kind=%u",
+                (unsigned long long)e->timestamp, e->pid, e->type);
+            break;
+    }
+}
+
+void sottrace_drain_to_serial(void) {
+    if (!g_trace_live) return;
+    char line[256];   /* ENTER worst-case ~201 chars + NUL; 256 gives headroom */
+    for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
+        sottrace_ring_t *r = &g_trace_rings[rdx];
+        uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
+        uint64_t *tail = &g_trace_tail[rdx];
+        if (*tail > head) { *tail = head; continue; }
+        uint64_t lag = head - *tail;
+        if (lag > SOTTRACE_RING_N) {
+            /* consumer lapped · snap to the freshest N and report the drop */
+            uint64_t dropped = lag - SOTTRACE_RING_N;
+            printf("[sottrace] (lost %llu events on ring %d)\n",
+                   (unsigned long long)dropped, rdx);
+            *tail = head - SOTTRACE_RING_N;
+        }
+        while (*tail < head) {
+            const sotguard_event_t *e = &r->entries[*tail & (SOTTRACE_RING_N - 1)];
+            sottrace_format_line(line, sizeof(line), e);
+            printf("%s\n", line);     /* one complete printf, newline-terminated */
+            (*tail)++;
+        }
+    }
+}

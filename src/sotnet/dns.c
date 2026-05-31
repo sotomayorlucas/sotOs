@@ -13,6 +13,7 @@
 #include <sotguard/event.h>
 #include <string.h>
 #include <stdio.h>
+#include <sottrace/trace.h>
 
 /* SG-NET Phase 2 · per-emit monotonic timestamp for sotGuard event bus.
  * Static, file-local; ticks once per honey-domain HIT.  See
@@ -91,6 +92,9 @@ int dns_lookup(uint32_t pid, const char *domain, uint32_t *out_ip_be) {
                 ev.detail.dns.ip_be = *out_ip_be;
                 (void)sotguard_emit(&ev);
             }
+            /* sottrace · honey-domain lookup → system ring (no slot context
+             * in the poll-loop resolution path). */
+            trace_emit_dns(pid, domain, *out_ip_be);
             return 0;
         }
     }

@@ -46,7 +46,18 @@ typedef enum {
     SG_EV_RICCI_RANSOM = 10,
     SG_EV_RICCI_LATERAL= 11,
     SG_EV_HONEY_READ   = 12,
+    SG_EV_SYSCALL_ENTER= 13,   /* sottrace · syscall decoded (args known) */
+    SG_EV_SYSCALL_EXIT = 14,   /* sottrace · syscall return (ret known)  */
+    SG_EV_TIER_ASSIGN  = 15,   /* sottrace · trust-tier transition       */
 } sotguard_event_type_t;
+
+/* sotguard_emit accepts ONLY kinds 1..SG_EV_HONEY_READ (the security/
+ * correlation + WAL ring). The sottrace kinds (SG_EV_SYSCALL_ENTER/EXIT/
+ * TIER_ASSIGN, 13..15) are observability-plane-only: they are published via
+ * sottrace's trace_emit into its own non-blocking rings and must NEVER be
+ * passed to sotguard_emit (which would route them through blocking WAL I/O).
+ * The validity gate in sotguard_emit rejects anything above this ceiling. */
+#define SOTGUARD_EMIT_MAX_KIND  SG_EV_HONEY_READ
 
 /* α · PR 9 · v0.26.0-persistence-substrate · audit event kinds.
  *
@@ -108,8 +119,14 @@ typedef struct {
         struct { uint32_t syscall_nr; uint64_t rip; } fault;
         struct { uint32_t rule_kind; uint32_t severity; } ricci;
         struct { char domain[64]; uint32_t ip_be; } dns;
+        struct { uint32_t sysno; int64_t ret; uint64_t rip; uint64_t args[6]; } syscall; /* 72B < fs's 80B */
+        struct { uint32_t old_tier; uint32_t new_tier; } tier;                            /* 8B */
     } detail;
 } sotguard_event_t;
+
+_Static_assert(sizeof(sotguard_event_t) == 96,
+    "sotguard_event_t must stay 96B (16B header + 80B fs/dns union arm); "
+    "the sottrace syscall arm is 72B and must NOT grow the union");
 
 #define SOTGUARD_RING_CAPACITY 256
 
