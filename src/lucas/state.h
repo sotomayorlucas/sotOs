@@ -42,6 +42,7 @@ typedef enum {
     SOTBOX_STATE_WAITING_FOR_EPOLL      = 6,  /* U3 · epoll_wait blocking */
     SOTBOX_STATE_WAITING_FOR_SIGNAL     = 7,  /* U1 · sigsuspend / rt_sigtimedwait */
     SOTBOX_STATE_WAITING_FOR_RECV       = 8,  /* sotNet · blocking recvfrom (BG2) */
+    SOTBOX_STATE_WAITING_FOR_ACCEPT     = 9,  /* sottrace v1 · blocking accept (mirrors RECV) */
 } sotbox_state_t;
 
 #define LUCAS_MAX_FDS         16
@@ -225,6 +226,14 @@ typedef struct lucas_state {
     size_t                  waiting_recv_buf_size;    /* user buf capacity */
     uintptr_t               waiting_recv_addr_vaddr;  /* user sockaddr · 0 = ignore */
     uintptr_t               waiting_recv_addrlen_vaddr;
+
+    /* sottrace v1 · accept-blocking fields (valid when state == WAITING_FOR_ACCEPT).
+     * Stash the caller's accept args so the wake-up path can dequeue the
+     * completed conn, alloc a fresh fd, copy out the peer sockaddr_in, then
+     * Send to the saved reply cap (reuses waiting_reply_cap). */
+    int                     waiting_accept_fd;            /* listening socket fd */
+    uintptr_t               waiting_accept_addr_vaddr;    /* user sockaddr · 0 = ignore */
+    uintptr_t               waiting_accept_addrlen_vaddr;
 
     /* L6: Tier (0 = pass-through, 1 = ghost mode).  Set at spawn time from
      * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */

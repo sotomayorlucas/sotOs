@@ -16,6 +16,21 @@
 extern "C" {
 #endif
 
+/* ---- Forensic per-connection payload capture store ---- */
+#define SOTTRACE_CAPTURE_CAP   4096
+#define SOTTRACE_CAPTURE_SLOTS 8          /* last 8 sessions (an LRU) */
+typedef struct {
+    uint16_t conn_id;     /* 0 = free */
+    uint16_t _pad;
+    uint32_t len;         /* bytes stored (<= CAP) */
+    uint32_t dropped;     /* bytes seen past CAP */
+    uint32_t bound;       /* monotonic bind-order, for LRU eviction (0 = free) */
+    uint8_t  buf[SOTTRACE_CAPTURE_CAP];
+} sottrace_capture_t;
+void     sottrace_capture_append(uint16_t conn_id, const uint8_t *data, uint32_t len);
+void     sottrace_capture_release(uint16_t conn_id);   /* explicit free (NOT wired to conn_free) */
+const sottrace_capture_t *sottrace_capture_get(uint16_t conn_id);  /* NULL if none */
+
 /* Must stay a power of two (index = seq & (N-1)). */
 #define SOTTRACE_RING_N      128
 /* One ring per sotbox slot + one "system" ring for unattributed events
@@ -47,6 +62,12 @@ void trace_emit_tier (int slot, uint32_t fake_pid, uint32_t old_tier,
                       uint32_t new_tier);
 void trace_emit_honey(int slot, uint32_t fake_pid, const char *path);
 void trace_emit_dns  (uint32_t pid, const char *domain, uint32_t ip_be);
+void trace_emit_accept(int slot, uint32_t fake_pid, uint16_t conn_id,
+                       uint32_t remote_ip_be, uint16_t remote_port_be,
+                       uint16_t local_port_be);
+void trace_emit_close (int slot, uint32_t fake_pid, uint16_t conn_id,
+                       uint64_t rx_bytes, uint64_t tx_bytes);
+void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path);
 
 /* --- slot lifecycle --- */
 void sottrace_reset_slot(int slot);      /* zero a reused slot's ring */

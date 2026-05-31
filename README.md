@@ -2,7 +2,9 @@
 
 > Capability-based OS in pure C on top of seL4 · runs Linux ELF binaries unmodified through **sotBox** (LUCAS + STAR), with built-in transactional deception.
 
-**Status (session-end 2026-05-22):** killer-feature roadmap L1-L10 minimal-viable complete. 41/41 smoke checks pass. Deception engine end-to-end: Forman-Ricci curvature monitor → sentinel tier promotion → Tier 1 ghost + Tier 2 phantom. sotShell operator console with 18+ commands. sotNet-δ transactional sendto. PTY VFS at /dev/p. OpenBSD lineage vendored.
+**Status (2026-05-22 baseline):** killer-feature roadmap L1-L10 minimal-viable complete. 41/41 smoke checks pass. Deception engine end-to-end: Forman-Ricci curvature monitor → sentinel tier promotion → Tier 1 ghost + Tier 2 phantom. sotShell operator console with 18+ commands. sotNet-δ transactional sendto. PTY VFS at /dev/p. OpenBSD lineage vendored.
+
+**Latest (2026-05-31 · `v0.60.0`):** native Wayland compositor (L12), real-internet egress (virtio-net over QEMU NAT), a dynamic-linker path running real OpenSSL `libcrypto.so.3`, and **sottrace** — a native observability/tracing plane — now extended to observe an **inbound honeypot session end-to-end** (accept → recv → close + forensic payload capture). See "Recent additions" below.
 
 ## What it is
 
@@ -46,6 +48,16 @@ ops:x:1002:1002:OpsEng,,,:/home/ops:/bin/bash
 ```
 
 (Earlier demos · L1 hello-world, L2 `ls /etc`, L3 `sh -c "ls /etc | grep passwd"`, L3c `cat /proc/self/maps` · also fire under their tiers, subject to the known allocman-pool exhaustion limit · see the spec.)
+
+## Recent additions (2026-05-31 · through v0.60.0)
+
+| Version | Feature | Summary |
+|---|---|---|
+| **v0.60.0** | **sottrace v1 · inbound-honeypot observability** | An inbound adversary connection is observed end-to-end: `INBOUND_ACCEPT` → `CONN_CLOSE` (correlated by a per-connection `conn_id`) + full **forensic payload capture** (8-session LRU at the TCP ingest), dumpable via `sottrace payload <id>`. Plus `MIRROR_DROP` events (a Tier-2 adversary's silently-dropped persistence write becomes visible to the defender). Liveness via an `NBRecv`+poll fault loop; a parking honey-service sotbox + `just run-honeypot` (QEMU `hostfwd`). |
+| **v0.59.0** | **sottrace v0 · observability plane** | Native trace plane (NOT a strace clone): per-sandbox lock-free SPSC rings written by a non-blocking `trace_emit` (never the WAL-blocking security bus), capturing syscall enter/exit (args+ret), trust-tier transitions, and deception events. Surfaced via the `sottrace` sotShell command + an opt-in live serial drain (`sottrace on`/`off`, default off → boots stay byte-identical). Bundled the N1 egress-read fix. |
+| **v0.58.0** | **N3 dynamic linker** | Static→dynamic→multi-lib→real-OpenSSL: a PIE + `ld-musl` interpreter, file-backed lazy `mmap`, and a real Alpine `libcrypto.so.3` (4.5 MB) running in a sotBox (gate `[hello-ssl] libcrypto OK`). |
+| **v0.53–0.55** | **sotNet real egress + TLS** | Reaches the real internet (virtio-net legacy vring fix over QEMU NAT · DHCP + TCP handshake + HTTP `301` on the wire), then a real TLS 1.2 handshake + bidirectional app-data over the byte-pipe, and a fake-C2 persona over TLS. |
+| **v0.56–0.57** | **Native Wayland compositor (L12)** | Native Wayland substrate: AF_UNIX `wl_display.sync` round-trip + `wl_registry` globals/bind, in-OS (no Linux). |
 
 ## Recent additions (2026-05-22)
 
@@ -130,7 +142,8 @@ After boot, sotShell auto-runs a scripted demo, then polls serial for 100 ms. If
 ```
 sotos> help
 commands: sotinfo, list, sotnet, ls, cat, mkdir, rm, tail, grep,
-          plant, ghost, phantom, clear, promote, kill, interactive, quit
+          plant, ghost, phantom, clear, promote, kill, interactive, quit,
+          sentinel-log, sottrace [on|off|payload <id>]
 
 sotos> ls /tmp
   welcome           23 bytes  file
@@ -151,6 +164,25 @@ sotos> promote 2 2
 ```
 
 The `plant` command writes a honey file into a sotBox VFS; `phantom` shows the current phantom-redirect stub status. All operator actions are logged to the sentinel audit trail.
+
+The **sottrace** observability plane (v0.59+) surfaces the trace rings to the operator:
+
+```
+sotos> sottrace                      # snapshot recent events (syscalls + tier + deception)
+  [sottrace] seq=509 pid=1 ENTER sys=2 arg0=0x401026
+  [sottrace] seq=510 pid=1 EXIT  sys=2 ret=6
+  [sottrace] ok · 24 events · 23 syscalls · 1 tier
+
+sotos> sottrace on                   # opt-in live serial stream (default off)
+
+# inbound honeypot (just run-honeypot · QEMU hostfwd tcp::18080-:80):
+[sottrace] conn=1 ACCEPT from 10.0.2.2:56176 -> :80    # an adversary connected
+[sottrace] conn=1 CLOSE rx=58 tx=0                      # session closed · 58 bytes in
+sotos> sottrace payload 1            # dump that session's captured bytes
+  [sottrace] payload conn=1 · found · 58 bytes (0 dropped)
+```
+
+The trace plane lives in orch's vspace, below the LUCAS ABI boundary, so a sandboxed process can't `ptrace`/enumerate it — though it adds no detectability beyond what LUCAS interception already implies (timing side-channels exist).
 
 ## Layout
 

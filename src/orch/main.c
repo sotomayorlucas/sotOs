@@ -1559,6 +1559,7 @@ int main(int argc, char *argv[]) {
                                 tr.entries[k].seq  = e->timestamp;
                                 tr.entries[k].pid  = e->pid;
                                 tr.entries[k].kind = e->type;
+                                tr.entries[k].pad  = e->conn_id;  /* v1 · session correlation id */
                                 switch (e->type) {
                                     case SG_EV_SYSCALL_ENTER:
                                         tr.entries[k].a = e->detail.syscall.sysno;
@@ -1575,6 +1576,15 @@ int main(int argc, char *argv[]) {
                                     case SG_EV_DNS_LOOKUP:
                                         tr.entries[k].a = e->detail.dns.ip_be;
                                         break;
+                                    case SG_EV_INBOUND_ACCEPT:
+                                        tr.entries[k].a = e->detail.net.ip_be;
+                                        tr.entries[k].b = ((uint64_t)e->detail.net.port_be << 16)
+                                                          | e->detail.net.pad;
+                                        break;
+                                    case SG_EV_CONN_CLOSE:
+                                        tr.entries[k].a = e->detail.net.len;      /* rx */
+                                        tr.entries[k].b = e->detail.net.ip_be;    /* tx */
+                                        break;
                                     default: break;
                                 }
                             }
@@ -1589,6 +1599,29 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                             printf("[orch] sottrace live drain %s\n",
                                    g_trace_live ? "ON" : "OFF");
+                        } else if (shell_op == ORCH_OP_QUERY_TRACE_PAYLOAD) {
+                            /* sottrace payload <conn_id> · paginated dump of the
+                             * T8 forensic capture store. MR(0)=conn_id, MR(1)=offset. */
+                            uint16_t conn_id = (uint16_t)seL4_GetMR(0);
+                            uint32_t offset = (uint32_t)seL4_GetMR(1);
+                            const sottrace_capture_t *c = sottrace_capture_get(conn_id);
+                            orch_trace_payload_reply_t pr;
+                            memset(&pr, 0, sizeof(pr));
+                            pr.conn_id = conn_id;
+                            if (c) {
+                                pr.found = 1; pr.total_len = c->len; pr.dropped = c->dropped;
+                                if (offset < c->len) {
+                                    uint32_t avail = c->len - offset;
+                                    pr.page_len = avail < ORCH_TRACE_PAYLOAD_PAGE ? avail : ORCH_TRACE_PAYLOAD_PAGE;
+                                    memcpy(pr.page, c->buf + offset, pr.page_len);
+                                }
+                            }
+                            size_t nw = sizeof(pr) / sizeof(seL4_Word);
+                            seL4_Word *src = (seL4_Word *)&pr;
+                            for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw));
+                            printf("[orch] QUERY_TRACE_PAYLOAD conn=%u found=%u total=%u page=%u\n",
+                                   conn_id, pr.found, pr.total_len, pr.page_len);
                         } else if (shell_op == ORCH_OP_TPM_PCRS) {
                             /* OBSD-η · operator reads PCR 8/9/10 (sotBoot bank). */
                             orch_tpm_pcrs_reply_t tpm_reply;

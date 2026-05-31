@@ -49,6 +49,9 @@ typedef enum {
     SG_EV_SYSCALL_ENTER= 13,   /* sottrace · syscall decoded (args known) */
     SG_EV_SYSCALL_EXIT = 14,   /* sottrace · syscall return (ret known)  */
     SG_EV_TIER_ASSIGN  = 15,   /* sottrace · trust-tier transition       */
+    SG_EV_INBOUND_ACCEPT = 16,  /* sottrace · inbound connection accepted */
+    SG_EV_CONN_CLOSE     = 17,  /* sottrace · connection closed (byte totals) */
+    SG_EV_MIRROR_DROP    = 18,  /* sottrace · Tier-2 shadow write silently dropped */
 } sotguard_event_type_t;
 
 /* sotguard_emit accepts ONLY kinds 1..SG_EV_HONEY_READ (the security/
@@ -111,7 +114,7 @@ typedef enum {
 typedef struct {
     uint32_t pid;
     uint16_t type;          /* sotguard_event_type_t */
-    uint16_t reserved;
+    uint16_t conn_id;
     uint64_t timestamp;     /* monotonic counter · not wall-clock */
     union {
         struct { uint64_t fd; uint64_t bytes; char path[64]; } fs;

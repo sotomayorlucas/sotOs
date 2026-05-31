@@ -2,8 +2,10 @@
  * sotOs · orchestrator · shared fault EP loop (L3b-T1).
  *
  * orch_fault_loop runs in orch's main thread after all sotBoxes have been
- * initialised.  It calls seL4_Recv on the shared fault EP, reads the badge
- * to identify the faulting sotBox, and dispatches to lucas_handle_one_fault.
+ * initialised.  It calls seL4_NBRecv on the shared fault EP (non-blocking
+ * busy-poll: when no fault is pending it drives sotnet_poll + tcp_timer_tick
+ * + seL4_Yield to keep the inbound TCP stack live), reads the badge to
+ * identify the faulting sotBox, and dispatches to lucas_handle_one_fault.
  *
  * Badge encoding (set by client_setup.c via vka_cnode_mint):
  *   badge = st->slot_index + 1
@@ -25,6 +27,9 @@ extern int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info);
 /* L3b-T2: declared in sotbox.h · forward-declare here for clarity. */
 extern int sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
 
+extern int  sotnet_poll(void);     /* drains one inbound frame · -1 if RX empty */
+extern void tcp_timer_tick(void);  /* retransmit/timeout timers · self-gated */
+
 void orch_fault_loop(seL4_CPtr shared_ep) {
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
            (unsigned long)shared_ep, sotbox_alive_count());
@@ -32,11 +37,17 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
     while (sotbox_alive_count() > 0) {
         seL4_Word badge = 0;
         sottrace_drain_to_serial();          /* gated: no-op unless g_trace_live */
-        seL4_MessageInfo_t info = seL4_Recv(shared_ep, &badge);
+        seL4_MessageInfo_t info = seL4_NBRecv(shared_ep, &badge);
 
         if (badge == 0) {
-            printf("[orch] orch_fault_loop: unbadged message · ignored\n");
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            /* v1 · no fault pending. Pump the inbound TCP stack + retransmit
+             * timers so an inbound SYN is drained and a parked honey-service
+             * accept/recv is woken even while no sotbox is faulting. The kernel
+             * zeroes badge on an empty NBRecv → no sender to Reply to.
+             * seL4_Yield keeps this a cooperative busy-poll (the sotcron pattern). */
+            (void)sotnet_poll();
+            tcp_timer_tick();
+            seL4_Yield();
             continue;
         }
 

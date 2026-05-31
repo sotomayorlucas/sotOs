@@ -29,6 +29,7 @@
 #include <sotnet/tcp_conn.h>
 #include <sotnet/dns.h>
 #include <sotnet/bytepipe.h>
+#include <sottrace/trace.h>
 
 /* sotNet γ-3-γ-1 · byte-channel readiness, defined in orch/main.c. */
 extern int orch_bytepipe_ready(void);
@@ -222,25 +223,32 @@ int64_t lucas_sys_listen(lucas_state_t *st,
 /* On success, allocates a fresh LUCAS_FD_SOCKET fd for the new conn    */
 /* and fills *addr_out / *addrlen_out (when non-NULL) with the peer.    */
 /* ------------------------------------------------------------------ */
-int64_t lucas_sys_accept(lucas_state_t *st,
-                          uint64_t fd, uint64_t addr_vaddr,
-                          uint64_t addrlen_vaddr,
-                          uint64_t _3, uint64_t _4, uint64_t _5)
+/* do_accept · the accept "success tail" shared by the in-syscall fast path
+ * (lucas_sys_accept) and the wake-up path (lucas_accept_wake_waiter).
+ *
+ *   dequeue (tcp_accept_dequeue) -> alloc_sotnet_fd -> bind st->fds[].tcp_conn
+ *   -> fill peer sockaddr_in -> trace_emit_accept -> return new_fd.
+ *
+ * Returns:
+ *   >= 0          · new fd for the accepted conn (success)
+ *   -(int64_t)11  · EAGAIN sentinel · accept queue empty (no conn dequeued)
+ *   < 0 (other)   · negative errno (fd-alloc / copy fault)
+ *
+ * Callers distinguish "no conn" from "got a conn" by the EAGAIN sentinel:
+ * the fast path parks on it, the wake path stays parked on it (race). */
+static int64_t do_accept(lucas_state_t *st, int listen_fd,
+                         uintptr_t addr_vaddr, uintptr_t addrlen_vaddr)
 {
-    (void)_3; (void)_4; (void)_5;
-    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
-        return -(int64_t)LX_EBADF;
-
     uint16_t local_port_be = lucas_default_local_port_be();
     struct tcp_conn *conn = tcp_accept_dequeue(local_port_be);
     if (!conn) {
-        return -(int64_t)11;  /* EAGAIN */
+        return -(int64_t)11;  /* EAGAIN · accept queue empty */
     }
 
     /* Allocate a new fd for the accepted connection.  Inherit family/type
      * from the listening socket's flags stash (high/low 16 bits). */
-    int family = (int)((st->fds[fd].flags >> 16) & 0xFFFF);
-    int type   = (int)( st->fds[fd].flags        & 0xFFFF);
+    int family = (int)((st->fds[listen_fd].flags >> 16) & 0xFFFF);
+    int type   = (int)( st->fds[listen_fd].flags        & 0xFFFF);
     int new_fd = alloc_sotnet_fd(st, family, type, 0);
     if (new_fd < 0) {
         return (int64_t)new_fd;
@@ -274,6 +282,14 @@ int64_t lucas_sys_accept(lucas_state_t *st,
                                    &actual, sizeof(actual));
     }
 
+    /* N1/v1 · bind the accepted conn to the new fd so lucas_tcp_send/recv work.
+     * Without this, read/write on an accepted fd hits the tcp_conn==NULL guard
+     * and returns EBADF (the v0 inbound dead-path). Mirrors connect at :460. */
+    st->fds[new_fd].tcp_conn = conn;
+
+    trace_emit_accept(st->slot_index, (uint32_t)st->fake_pid, conn->conn_id,
+                      conn->remote_ip_be, conn->remote_port_be, lucas_default_local_port_be());
+
     uint32_t rip = conn->remote_ip_be;
     uint16_t rport_host = (uint16_t)(((conn->remote_port_be & 0xFF) << 8) |
                                      ((conn->remote_port_be >> 8) & 0xFF));
@@ -285,6 +301,51 @@ int64_t lucas_sys_accept(lucas_state_t *st,
            (unsigned)((rip >> 24) & 0xFF),
            (unsigned)rport_host, new_fd);
     return (int64_t)new_fd;
+}
+
+int64_t lucas_sys_accept(lucas_state_t *st,
+                          uint64_t fd, uint64_t addr_vaddr,
+                          uint64_t addrlen_vaddr,
+                          uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_3; (void)_4; (void)_5;
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
+        return -(int64_t)LX_EBADF;
+
+    int64_t r = do_accept(st, (int)fd,
+                          (uintptr_t)addr_vaddr, (uintptr_t)addrlen_vaddr);
+    if (r != -(int64_t)11) {
+        /* Got a conn (>=0) or a hard errno · return it directly. */
+        return r;
+    }
+
+    /* Accept queue empty · park the sotbox (mirror the recvfrom BG2 park).
+     * SaveCaller stashes the reply cap · lucas_accept_wake_waiter Sends to it
+     * once a handshake reaches ESTABLISHED. */
+    seL4_CPtr cslot;
+    if (vka_cspace_alloc(st->vka, &cslot) != 0) {
+        printf("[sotnet] pid=%d accept park · vka_cspace_alloc FAILED · -EAGAIN\n",
+               st->fake_pid);
+        return -(int64_t)11;  /* EAGAIN · best-effort fall back */
+    }
+    cspacepath_t cpath;
+    vka_cspace_make_path(st->vka, cslot, &cpath);
+    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    if (err) {
+        vka_cspace_free(st->vka, cslot);
+        printf("[sotnet] pid=%d accept park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
+               st->fake_pid, err);
+        return -(int64_t)11;
+    }
+
+    st->waiting_reply_cap            = cslot;
+    st->waiting_accept_fd            = (int)fd;
+    st->waiting_accept_addr_vaddr    = (uintptr_t)addr_vaddr;
+    st->waiting_accept_addrlen_vaddr = (uintptr_t)addrlen_vaddr;
+    st->state                        = SOTBOX_STATE_WAITING_FOR_ACCEPT;
+    printf("[sotnet] PARK accept pid=%d fd=%lu\n",
+           st->fake_pid, (unsigned long)fd);
+    return LUCAS_WAIT4_DEFERRED;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1171,6 +1232,66 @@ int lucas_recv_waiter_present(uint32_t pid)
         if (!st) continue;
         if (st->state != SOTBOX_STATE_WAITING_FOR_RECV) continue;
         if ((uint32_t)st->fake_pid == pid) return 1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* sottrace v1 · accept wake-up hook · called by tcp_server_on_ack     */
+/* when a handshake reaches ESTABLISHED (a conn becomes accept-ready). */
+/* If a sotbox is parked in WAITING_FOR_ACCEPT, dequeue the conn via   */
+/* do_accept, rewrite RAX=new_fd and Send to the saved reply cap.      */
+/* No-op (returns 0) when no box is parked or the queue is still empty */
+/* (race · stay parked for the next ESTABLISHED).                      */
+/*                                                                     */
+/* Returns 1 if a waiter was woken, 0 otherwise.                       */
+/* ------------------------------------------------------------------ */
+int lucas_accept_wake_waiter(void)
+{
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st) continue;
+        if (st->state != SOTBOX_STATE_WAITING_FOR_ACCEPT) continue;
+
+        /* Dequeue one completed conn into a fresh fd.  do_accept returns the
+         * EAGAIN sentinel when the queue is still empty (race with another
+         * consumer) · safely leave the sotbox parked for the next wake. */
+        int64_t r = do_accept(st, st->waiting_accept_fd,
+                              st->waiting_accept_addr_vaddr,
+                              st->waiting_accept_addrlen_vaddr);
+        if (r == -(int64_t)11) {
+            printf("[sotnet] WAKE accept pid=%d · queue empty (race) · stay parked\n",
+                   st->fake_pid);
+            return 0;
+        }
+
+        /* Unblock: rewrite RAX/RIP and Send to the saved reply cap.
+         * Same epilogue as recvfrom_wake (rip+=2, rcx, r11, WriteRegisters). */
+        seL4_UserContext regs;
+        if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
+            regs.rax = (uint64_t)r;
+            regs.rip += 2;          /* advance past syscall instruction */
+            regs.rcx  = regs.rip;
+            regs.r11  = regs.rflags;
+#ifdef LUCAS_TRACE_L2_WR
+            printf("[l:wr-handlers_net] tcb=%lu rax=0x%lx rip=0x%lx (accept_wake)\n",
+                   (unsigned long)st->client_tcb,
+                   (unsigned long)regs.rax,
+                   (unsigned long)regs.rip);
+#endif
+            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+        }
+        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        vka_cspace_free(st->vka, st->waiting_reply_cap);
+
+        st->waiting_reply_cap            = 0;
+        st->waiting_accept_fd            = 0;
+        st->waiting_accept_addr_vaddr    = 0;
+        st->waiting_accept_addrlen_vaddr = 0;
+        st->state                        = SOTBOX_STATE_RUNNING;
+        printf("[sotnet] WAKE accept pid=%d · fd=%lld delivered\n",
+               st->fake_pid, (long long)r);
+        return 1;
     }
     return 0;
 }

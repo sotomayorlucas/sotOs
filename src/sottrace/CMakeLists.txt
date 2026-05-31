@@ -2,6 +2,7 @@
 # Reuses sotguard's event struct/enum but has its own non-blocking emit + ring.
 set(SOTTRACE_SOURCES
     trace.c
+    capture.c
 )
 
 add_library(sotos-sottrace STATIC ${SOTTRACE_SOURCES})

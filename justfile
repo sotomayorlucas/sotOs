@@ -153,6 +153,33 @@ run-headless timeout="240" log="/tmp/sotos-boot.log":
     @echo ""
     @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
+# Usage: just run-honeypot [timeout_s] [log_path]
+# Boots with QEMU hostfwd tcp::18080-:80 so a real HOST client can connect
+# INBOUND to the guest honey-service (spawned by the `honey-service` demo step,
+# parked on accept).  NO `pkill` here — that would kill the operator's QEMU.
+# If the sotfs.img write-lock is held the boot just fails; report BLOCKED.
+run-honeypot timeout="150" log="/tmp/sottrace-honeypot.log":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    @echo "Booting {{timeout}}s · hostfwd tcp::18080-:80 · log → {{log}}"
+    timeout {{timeout}} qemu-system-x86_64 \
+        -m 2048 -display none -serial stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0,hostfwd=tcp::18080-:80 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+        > {{log}} 2>&1 || true
+    @echo ""
+    @echo "=== Quick summary ==="
+    @grep -E "honey-svc\]|\[accept\] pid|INBOUND_ACCEPT|CONN_CLOSE|POWEROFF" {{log}} | head -10 || echo "(no markers matched)"
+    @echo ""
+    @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
+
 # Usage: just run-egress [timeout_s] [log_path]
 run-egress timeout="90" log="/tmp/n1a.log":
     @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \

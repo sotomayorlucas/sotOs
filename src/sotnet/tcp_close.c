@@ -35,6 +35,7 @@
 #include <sotnet/tcp.h>
 #include <sotnet/tcp_conn.h>
 #include <sotnet/sotnet.h>      /* struct ipv4_hdr (for FIN seq validation) */
+#include <sottrace/trace.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -155,11 +156,14 @@ void tcp_close_on_fin(struct tcp_conn *conn,
         return;
 
     case TCP_STATE_FIN_WAIT_2:
-        /* Our FIN was already ACKed.  ACK theirs and enter TIME_WAIT. */
+        /* Our FIN was already ACKed.  ACK theirs and enter TIME_WAIT.
+         * TERMINAL (active close) · rx/tx are both final here · emit the
+         * CONN_CLOSE.  slot −1 → system ring; conn_id correlates to ACCEPT. */
         conn->rcv_nxt += 1u;
         (void)tcp_send_segment(conn, TCP_FLAG_ACK, NULL, 0);
         conn->state          = TCP_STATE_TIME_WAIT;
         conn->time_wait_tick = tcp_now_ms();
+        trace_emit_close(-1, 0, conn->conn_id, conn->rx_bytes, conn->tx_bytes);
         printf("[tcp-close] FIN recv state=%d -> %d\n",
                (int)from, (int)conn->state);
         return;
@@ -200,7 +204,11 @@ void tcp_close_on_finack(struct tcp_conn *conn,
         return;
 
     case TCP_STATE_LAST_ACK:
-        /* Final ACK of our FIN in the passive-close path · connection done. */
+        /* Final ACK of our FIN in the passive-close path · connection done.
+         * TERMINAL · rx/tx are both final here · emit BEFORE tcp_conn_free
+         * (which clears conn fields).  slot −1 → system ring; conn_id
+         * correlates this CLOSE to its ACCEPT regardless of ring. */
+        trace_emit_close(-1, 0, conn->conn_id, conn->rx_bytes, conn->tx_bytes);
         printf("[tcp-close] ACK recv state=%d -> %d (LAST_ACK -> CLOSED)\n",
                (int)from, (int)TCP_STATE_CLOSED);
         tcp_conn_free(conn);

@@ -15,6 +15,7 @@
  *     sotBoxes (orch is single-threaded).
  */
 
+#include <sottrace/trace.h>
 #include <sotfs/graph.h>
 #include <sotfs/rewrite.h>
 #include <sotfs/ricci.h>
@@ -549,6 +550,8 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 !fpersist_override) {
                 printf("[mirror] pid=%d tier=2 · sotfs create_file %s silently dropped (Phantom branch)\n",
                        caller->fake_pid, path);
+                if (caller) trace_emit_mirror_drop(caller->slot_index,
+                                                   (uint32_t)caller->fake_pid, path);
                 return -13; /* -EACCES · shell will report "Permission denied" */
             }
             if (fpersist_override) {
@@ -711,6 +714,8 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
         if (caller && caller->functor && caller->functor->is_shadow) {
             printf("[mirror] pid=%d tier=2 · sotfs write inode=%d len=%zu silently dropped (Phantom branch)\n",
                    caller->fake_pid, h->inode_id, count);
+            if (caller) trace_emit_mirror_drop(caller->slot_index,
+                                               (uint32_t)caller->fake_pid, "");
             return (int64_t)count;   /* synthetic success · no graph mutation */
         }
     }
@@ -878,6 +883,8 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
         if (caller && caller->functor && caller->functor->is_shadow) {
             printf("[mirror] pid=%d tier=2 · sotfs mkdir %s silently dropped (Phantom branch)\n",
                    caller->fake_pid, path);
+            if (caller) trace_emit_mirror_drop(caller->slot_index,
+                                               (uint32_t)caller->fake_pid, path);
             return -13; /* -EACCES */
         }
     }
@@ -924,6 +931,8 @@ int lucas_sotfs_unlink(const char *path)
         if (caller && caller->functor && caller->functor->is_shadow) {
             printf("[mirror] pid=%d tier=2 · sotfs unlink %s silently dropped (Phantom branch)\n",
                    caller->fake_pid, path);
+            if (caller) trace_emit_mirror_drop(caller->slot_index,
+                                               (uint32_t)caller->fake_pid, path);
             return -13; /* -EACCES */
         }
     }
@@ -969,6 +978,8 @@ int lucas_sotfs_rmdir(const char *path)
         if (caller && caller->functor && caller->functor->is_shadow) {
             printf("[mirror] pid=%d tier=2 · sotfs rmdir %s silently dropped (Phantom branch)\n",
                    caller->fake_pid, path);
+            if (caller) trace_emit_mirror_drop(caller->slot_index,
+                                               (uint32_t)caller->fake_pid, path);
             return -13; /* -EACCES */
         }
     }

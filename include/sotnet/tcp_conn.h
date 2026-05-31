@@ -34,6 +34,7 @@ typedef enum {
 
 struct tcp_conn {
     int          in_use;
+    uint16_t     conn_id;     /* v1 · monotonic per-connection id for sottrace session correlation */
     tcp_state_t  state;
 
     /* 4-tuple.  All BE (network order). */
@@ -60,6 +61,8 @@ struct tcp_conn {
     /* Inbound buffer (data received and waiting for app). */
     uint8_t      rx_buf[TCP_RX_BUF_SIZE];
     size_t       rx_len;
+    uint64_t     rx_bytes;    /* v1 · cumulative inbound bytes (on-wire, pre-truncation) */
+    uint64_t     tx_bytes;    /* v1 · cumulative outbound bytes */
 
     /* For accept queue · -1 if not on queue, else the LISTEN slot index. */
     int          listen_slot;
