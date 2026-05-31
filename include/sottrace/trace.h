@@ -1,0 +1,74 @@
+/* sotOs · sottrace · native observability plane (v0).
+ *
+ * Per-sandbox lock-free rings of sotguard_event_t, written by a non-blocking
+ * trace_emit (ring store only — NO printf/malloc/lock/seL4_Call/WAL). Single
+ * writer = the orch thread, so the SPSC discipline (procd_event_ring_t) is
+ * race-free. Consumers: a gated live serial drain + an on-demand snapshot.
+ */
+#ifndef SOTTRACE_TRACE_H
+#define SOTTRACE_TRACE_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <sotguard/event.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Must stay a power of two (index = seq & (N-1)). */
+#define SOTTRACE_RING_N      128
+/* One ring per sotbox slot + one "system" ring for unattributed events
+ * (DNS resolved in the poll loop, future system lifecycle). Keep
+ * SOTTRACE_MAX_SLOTS == SOTBOX_MAX_SLOTS (include/orch/sotbox.h); a
+ * _Static_assert in src/orch/main.c pins this equality. */
+#define SOTTRACE_MAX_SLOTS   8
+#define SOTTRACE_NRINGS      (SOTTRACE_MAX_SLOTS + 1)
+#define SOTTRACE_SYS_RING    SOTTRACE_MAX_SLOTS   /* index of the system ring */
+_Static_assert((uint64_t)SOTTRACE_NRINGS * SOTTRACE_RING_N <= 0xFFFFFFFFull,
+               "trace ring total must fit in uint32_t");
+
+typedef struct {
+    volatile uint64_t head_seq;          /* writer cursor; monotonic */
+    uint64_t          _pad[7];           /* cacheline separation */
+    sotguard_event_t  entries[SOTTRACE_RING_N];
+} sottrace_ring_t;
+
+/* Live serial drain toggle. Default 0 (OFF) so a normal boot is
+ * byte-identical to an untraced boot. Flipped by `sottrace on`/`off`. */
+extern int g_trace_live;
+
+/* --- producers (all called on the orch thread, mid-fault-safe) --- */
+void trace_emit_enter(int slot, uint32_t fake_pid, uint32_t sysno,
+                      const uint64_t args[6], uint64_t rip);
+void trace_emit_exit (int slot, uint32_t fake_pid, uint32_t sysno,
+                      int64_t ret, uint64_t rip);
+void trace_emit_tier (int slot, uint32_t fake_pid, uint32_t old_tier,
+                      uint32_t new_tier);
+void trace_emit_honey(int slot, uint32_t fake_pid, const char *path);
+void trace_emit_dns  (uint32_t pid, const char *domain, uint32_t ip_be);
+
+/* --- slot lifecycle --- */
+void sottrace_reset_slot(int slot);      /* zero a reused slot's ring */
+
+/* --- consumers --- */
+/* Snapshot: fill out[] with the newest min(max,total) events across all
+ * rings, NEWEST-FIRST by global seq. Returns count; sets *total_available
+ * (so the caller can report truncation). Does NOT advance any cursor.
+ * out must have room for at least max entries. */
+uint32_t sottrace_peek_recent(sotguard_event_t *out, uint32_t max,
+                              uint32_t *total_available);
+
+/* Live: drain each ring's new entries (advancing per-ring owned tails) and
+ * print one "[sottrace] ...\n" line per event. No-op when g_trace_live==0. */
+void sottrace_drain_to_serial(void);
+
+/* Format ONE event into buf as a single line (no trailing newline).
+ * Shared by the live drain; exposed for the host unit test. */
+void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SOTTRACE_TRACE_H */

@@ -101,7 +101,14 @@ void sentinel_on_write(lucas_state_t *st, uint64_t fd, uint64_t bytes) {
 
     /* Spec B · forward EV_WRITE; the external sentinel returns the
      * authoritative tier from its weighted score.  Reply-driven · no
-     * local threshold rule, no FORWARD_LIMIT cap. */
+     * local threshold rule, no FORWARD_LIMIT cap.
+     * N1 · SKIP the blocking forward for TRUSTED sotboxes: lucas_set_tier
+     * suppresses promotion for them anyway (the reply is a no-op), AND the
+     * blocking seL4_Call DEADLOCKS when the sentinel is stuck in its own
+     * TCP_OPEN auto-escalation Call to orch (which orch_fault_loop doesn't
+     * service) — this is what hung the trusted Tier-0e egress probe after its
+     * GET write, so its read() never ran. */
+    if (st->trusted) return;
     int target = sentinel_forward_sync(st, SENTINEL_EV_WRITE, bytes);
     if (target > 0) sentinel_apply_reply_tier(st, target);
 }

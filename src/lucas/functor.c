@@ -1,6 +1,7 @@
 #include <lucas/functor.h>
 #include "state.h"
 #include <stdio.h>
+#include <sottrace/trace.h>
 
 const lucas_functor_t LUCAS_F_0 = {
     .name      = "F_0",
@@ -65,6 +66,13 @@ void lucas_set_tier(struct lucas_state *st, int tier) {
                st->functor->name,
                prev ? (int)prev->tier : -1,
                tier);
+        /* sottrace · trust-tier transition. Single chokepoint → captures
+         * sentinel-driven, auto-T2, and pledge-gate promotions uniformly.
+         * (functor identity is redundant with the tier here — F_0↔0, F_1↔1,
+         * F_2↔2 — so we record only old→new.) */
+        trace_emit_tier(st->slot_index, (uint32_t)st->fake_pid,
+                        (uint32_t)(prev ? prev->tier : 0),
+                        (uint32_t)tier);
     }
 
     /* PR 10 dual-write · mirror this tier flip into procd's authoritative

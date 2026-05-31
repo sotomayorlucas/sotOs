@@ -515,12 +515,17 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
     struct tcp_conn *conn = st->fds[fd].tcp_conn;
 
     /* Drain any already-buffered segment first; else spin RX until a data
-     * segment lands, the peer closes, or the budget is exhausted.  Pure RX
-     * poll · tick sparsely (every 4096) so our retransmit timer is paced. */
+     * segment lands, the peer closes, or the budget is exhausted.
+     * N1 · KICK the RX queue every iteration while waiting (re-arm QEMU) — the
+     * in-orch RX-drain probe proved this is what unsticks delivery past the
+     * initial burst (the scan-hack only kicked on delivery → QEMU stayed dry →
+     * the response was never delivered).  Wide budget for a real-internet RTT. */
+    extern void virtio_net_rx_kick(void);
     if (conn->rx_len == 0) {
-        for (int i = 0; i < 20000; ++i) {
+        for (long i = 0; i < 1500000L; ++i) {
             (void)sotnet_poll();
-            if ((i & 0xFFF) == 0) tcp_timer_tick();
+            virtio_net_rx_kick();                /* re-arm QEMU while waiting (proven by the in-orch drain) */
+            if ((i & 0xFF) == 0) tcp_timer_tick();
             if (conn->rx_len > 0) break;
             if (conn->state != TCP_STATE_ESTABLISHED &&
                 conn->state != TCP_STATE_CLOSE_WAIT) break;   /* peer done */

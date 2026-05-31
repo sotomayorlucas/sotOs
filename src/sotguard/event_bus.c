@@ -38,8 +38,8 @@ sotguard_emit(const sotguard_event_t *ev)
     if (ev == NULL) {
         return -1;
     }
-    if (ev->type == SG_EV_NONE || ev->type > SG_EV_HONEY_READ) {
-        return -1;
+    if (ev->type == SG_EV_NONE || ev->type > SOTGUARD_EMIT_MAX_KIND) {
+        return -1;   /* sottrace kinds 13..15 are ring-only · rejected here */
     }
 
     g_ring[g_head] = *ev;
@@ -93,8 +93,10 @@ sotguard_emit(const sotguard_event_t *ev)
             rec.arg1 = ev->detail.ricci.severity;
             break;
         default:
-            /* SG_EV_NONE, SG_EV_PLEDGE_VIOL, SG_EV_HONEY_READ · no
-             * structured detail beyond pid/type/timestamp · args stay 0. */
+            /* SG_EV_PLEDGE_VIOL, SG_EV_HONEY_READ · no structured detail
+             * beyond pid/type/timestamp · args stay 0. (The sottrace kinds
+             * 13..15 never reach here — they are rejected at the validity
+             * gate above, being ring-only / never routed through WAL.) */
             break;
         }
         (void)sotfs_wal_log_sentinel_ev(&rec);

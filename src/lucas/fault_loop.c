@@ -4,6 +4,7 @@
 #include <lucas/syscalls.h>
 #include <orch/proto.h>
 #include <sotguard/event.h>
+#include <sottrace/trace.h>
 
 #include <sel4/sel4.h>
 #include <sel4utils/vspace.h>
@@ -97,6 +98,7 @@ void lucas_fault_loop_reset_slot(int slot) {
     if (slot >= 0 && slot < MAX_VM_FAULT_SLOTS) {
         g_vm_fault_cap[slot] = VM_FAULT_CAP_INITIAL;
     }
+    sottrace_reset_slot(slot);
 }
 
 /*
@@ -157,6 +159,16 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             return 0;
         }
 
+        /* sottrace · syscall ENTER. Read args from the MR snapshot locals
+         * (mr_rdi..mr_r9 captured @126-133), NEVER regs.* — ReadRegisters
+         * (next line) clobbers MR[4..17] (the K6 bug). Sits AFTER both
+         * stale-redelivery guards so it never logs a phantom syscall. */
+        {
+            uint64_t _tr_args[6] = { mr_rdi, mr_rsi, mr_rdx, mr_r10, mr_r8, mr_r9 };
+            trace_emit_enter(st->slot_index, (uint32_t)st->fake_pid,
+                             sysno, _tr_args, (uint64_t)mr_faultip);
+        }
+
         /* Linux syscall · the path we already know works. */
         seL4_UserContext regs;
         int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
@@ -164,7 +176,9 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         if (err) {
             printf("[lucas] ReadRegisters failed (err=%d)\n", err);
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
-            /* Treat as fatal: stop servicing this client. */
+            /* Treat as fatal: stop servicing this client.
+             * (sottrace: ENTER was already emitted; no EXIT follows — same benign
+             *  ENTER-only asymmetry as the deferred/execve paths; slot reuse resets the ring.) */
             st->exited    = 1;
             st->exit_code = 1;
             return 1;
@@ -300,6 +314,12 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         }
 
         regs.rax = (uint64_t)ret;
+        /* sottrace · syscall EXIT. The deferred/execve magic paths early-returned
+         * above (@299 WAIT4_DEFERRED, @309 EXEC_REPLY_RAW), so ret here is a real
+         * code. A deferred (wait4/recv) syscall therefore shows ENTER with no
+         * EXIT — which is exactly the hung-syscall signature we want. */
+        trace_emit_exit(st->slot_index, (uint32_t)st->fake_pid,
+                        sysno, ret, (uint64_t)regs.rip);
         /* PY6 · generalize PY2 manual-ret simulation.
          * Some CPU/seL4 combos botch the post-syscall `ret`: instead of
          * popping RSP into RIP, the thread resumes with RIP just +2 above

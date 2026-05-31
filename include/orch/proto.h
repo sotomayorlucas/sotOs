@@ -425,6 +425,32 @@ typedef struct orch_sentinel_log_reply {
     orch_sentinel_log_entry_t entries[ORCH_SENTINEL_LOG_MAX];
 } orch_sentinel_log_reply_t;  /* 8 + 16*32 = 520 bytes = 65 words */
 
+/* sottrace · sotShell `sottrace` snapshot. Reply = orch_trace_reply_t in MRs. */
+#define ORCH_OP_QUERY_TRACE_RING 32
+#define ORCH_OP_TRACE_LIVE 33   /* MR(0)=1 enable live drain, 0 disable */
+#define ORCH_TRACE_REPLY_MAX 24   /* entries per reply (97 words <= 120 MR cap) */
+
+typedef struct orch_trace_entry {
+    uint64_t seq;          /* global monotonic order */
+    uint32_t pid;          /* fake_pid (0 for system ring, e.g. DNS) */
+    uint16_t kind;         /* sotguard_event_type_t */
+    uint16_t pad;
+    uint64_t a;            /* ENTER/EXIT: sysno · TIER: old_tier · DNS: ip_be */
+    uint64_t b;            /* ENTER: arg0 · EXIT: ret · TIER: new_tier */
+} orch_trace_entry_t;      /* 32 bytes = 4 words */
+
+typedef struct orch_trace_reply {
+    uint32_t count;        /* entries returned (0..ORCH_TRACE_REPLY_MAX) */
+    uint32_t total;        /* events currently held across all rings (ring-window
+                            * size, <= NRINGS*RING_N = 1152) · truncation visibility
+                            * · NOT a monotonic total-ever-emitted count */
+    orch_trace_entry_t entries[ORCH_TRACE_REPLY_MAX];
+} orch_trace_reply_t;      /* 8 + 24*32 = 776 bytes = 97 words */
+_Static_assert(sizeof(orch_trace_entry_t) == 32,
+    "orch_trace_entry_t must be 32 bytes (4 message-register words)");
+_Static_assert(sizeof(orch_trace_reply_t) <= 120 * sizeof(long),
+    "orch_trace_reply_t must fit in the 120-word seL4 message-register cap");
+
 /* OBSD-η / sotBoot · sotShell operator commands for TPM attestation.
  * Companion to TPM driver (sibling unit T2).
  *
