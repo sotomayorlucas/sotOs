@@ -1803,6 +1803,35 @@ static int cmd_wayland_sync(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_wayland_info · L12-delta · spawn wl_registry globals + bind fixture. */
+static int cmd_wayland_info(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t wi_msg;
+    memset(&wi_msg, 0, sizeof(wi_msg));
+    const char *wi_argv[] = { "wayland_info" };
+    strlcpy(wi_msg.binname, "wayland_info.bin", ORCH_SPAWN_BINNAME_BYTES);
+    wi_msg.argc         = 1;
+    wi_msg.profile      = 0;
+    wi_msg.initial_tier = 0;
+    wi_msg.trusted      = 1;
+    wi_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t l = strlen(wi_argv[0]) + 1;
+    memcpy(wi_msg.argv_pool, wi_argv[0], l);
+    size_t nw = sizeof(wi_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&wi_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[wayland-info] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[wayland-info] spawn OK · wl_registry probe in flight\n");
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* cmd_procd_robust_test · PR 13 · spawn the procd_robust_test.bin    */
 /*                         fixture · main thread + 1 worker each call */
@@ -3262,6 +3291,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "wayland-sync") == 0) {
         return cmd_wayland_sync(orch_ep);
     }
+    if (strcmp(cmd, "wayland-info") == 0) {
+        return cmd_wayland_info(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -3455,6 +3487,7 @@ int main(int argc, char *argv[]) {
         "tls-probe",                            /* sotNet γ-3-γ-2b · guest BearSSL fixture (T1 sha256 smoke · T4 TLS handshake) */
         "wayland-connect",                      /* L12-beta · AF_UNIX /run/user/1000/wayland-0 route smoke */
         "wayland-sync",                         /* L12-gamma · wl_display.sync round trip → callback done */
+        "wayland-info",                         /* L12-delta · wl_registry globals + bind */
         /* SP1 PR 5 · the milestone · trusted tcc compiles + JIT-executes a
          * freestanding C source planted at sotfs /st-hello.c (seen by the
          * sotbox VFS as /tmp/st-hello.c · sotfs is mounted at /tmp).  The
