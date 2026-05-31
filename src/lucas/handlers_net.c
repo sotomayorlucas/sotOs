@@ -112,6 +112,11 @@ static inline int lucas_socket_type(const lucas_state_t *st, uint64_t fd) {
     return (int)(st->fds[fd].flags & 0xFFFF);
 }
 
+/* N1 · Tier-0e · true when this sandbox is authorised for REAL wire egress. */
+static inline bool lucas_is_egress(const lucas_state_t *st) {
+    return st && st->functor && st->functor->is_egress;
+}
+
 /* Forward-declare the copy helper defined in handlers_fs.c. */
 int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
                           const void *src_buf, size_t size);
@@ -141,6 +146,7 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
             st->fds[i].wl_rx_cursor = 0;
             st->fds[i].connect_peer_ip_be    = 0;  /* γ-3-γ-2b */
             st->fds[i].connect_peer_port_be  = 0;
+            st->fds[i].tcp_conn = NULL;             /* N1 · δ-2 */
             return i;
         }
     }
@@ -397,7 +403,12 @@ int64_t lucas_sys_connect(lucas_state_t *st,
      * and 10.0.2.0/24 (QEMU NAT · the synthetic local subnet). */
     {
         bool non_local = (a != 127) && !(a == 10 && b == 0 && c == 2);
-        if (non_local && st->functor && !st->functor->is_shadow) {
+        if (non_local && lucas_is_egress(st)) {
+            /* N1 · Tier-0e · authorised for REAL egress · do NOT promote to the
+             * phantom Tier-2 · fall through to the real tcp_active_open below. */
+            printf("[egress] pid=%d → REAL connect %u.%u.%u.%u:%u (Tier-0e · wire)\n",
+                   st->fake_pid, a, b, c, d, port_host);
+        } else if (non_local && st->functor && !st->functor->is_shadow) {
             extern void lucas_set_tier(struct lucas_state *st, int tier);
             printf("[connect] pid=%d → non-local %u.%u.%u.%u · auto-promote Tier→2 (phantom redirect)\n",
                    st->fake_pid, a, b, c, d);
@@ -432,8 +443,13 @@ int64_t lucas_sys_connect(lucas_state_t *st,
         return -(int64_t)105;  /* ENOBUFS */
     }
 
-    /* Synchronous poll · drive RX + timer for up to 100 ticks. */
-    for (int i = 0; i < 100; ++i) {
+    /* Synchronous poll · drive RX + timer until ESTABLISHED/CLOSED or budget.
+     * N1 · a Tier-0e egress connect must wait for a REAL internet SYN-ACK
+     * (~ms = thousands of polls), not the µs a synthetic/local connect needs,
+     * so widen the spin for egress.  Early-breaks on ESTABLISHED, so a fast
+     * connect is unaffected; a non-egress connect keeps the original 100. */
+    int spin = lucas_is_egress(st) ? 200000 : 100;
+    for (int i = 0; i < spin; ++i) {
         (void)sotnet_poll();
         tcp_timer_tick();
 
@@ -441,8 +457,9 @@ int64_t lucas_sys_connect(lucas_state_t *st,
          * field then reads as 0 = TCP_STATE_CLOSED, which is what we
          * want for the refused branch. */
         if (conn->state == TCP_STATE_ESTABLISHED) {
-            printf("[connect] pid=%d → %u.%u.%u.%u:%u ESTABLISHED\n",
-                   st->fake_pid, a, b, c, d, port_host);
+            st->fds[fd].tcp_conn = conn;   /* N1 · δ-2 · bind conn to fd for write/read */
+            printf("[connect] pid=%d → %u.%u.%u.%u:%u ESTABLISHED · fd=%lu bound\n",
+                   st->fake_pid, a, b, c, d, port_host, (unsigned long)fd);
             return 0;
         }
         if (conn->state == TCP_STATE_CLOSED) {
@@ -458,6 +475,85 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     /* Free the still-pending conn so we don't leak the slot. */
     tcp_close(conn);
     return -(int64_t)110;  /* ETIMEDOUT */
+}
+
+/* ------------------------------------------------------------------ */
+/* N1 · δ-2 · connected-TCP data path.  write()/read() on a socket fd  */
+/* bound to a real tcp_conn (Tier-0e egress) drive the existing        */
+/* tcp_send_data() / conn->rx_buf primitives in src/sotnet/tcp_data.c. */
+/* ------------------------------------------------------------------ */
+int64_t lucas_tcp_send(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint64_t len)
+{
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET
+        || st->fds[fd].tcp_conn == NULL)
+        return -(int64_t)LX_EBADF;
+    struct tcp_conn *conn = st->fds[fd].tcp_conn;
+    if (conn->state != TCP_STATE_ESTABLISHED)
+        return -(int64_t)107;   /* ENOTCONN */
+    if (len == 0) return 0;
+
+    static uint8_t txb[TCP_TX_BUF_SIZE];
+    size_t n = (len < TCP_TX_BUF_SIZE) ? (size_t)len : TCP_TX_BUF_SIZE;
+    if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, txb, n) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    int sent = tcp_send_data(conn, txb, n);
+    if (sent < 0) return -(int64_t)5;   /* EIO */
+
+    /* Drive the stack so the peer's ACK of our data is processed. */
+    for (int i = 0; i < 200; ++i) { (void)sotnet_poll(); tcp_timer_tick(); }
+    printf("[egress] pid=%d write fd=%lu · sent %d bytes on the wire\n",
+           st->fake_pid, (unsigned long)fd, sent);
+    return (int64_t)sent;
+}
+
+int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint64_t count)
+{
+    if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET
+        || st->fds[fd].tcp_conn == NULL)
+        return -(int64_t)LX_EBADF;
+    struct tcp_conn *conn = st->fds[fd].tcp_conn;
+
+    /* Drain any already-buffered segment first; else spin RX until a data
+     * segment lands, the peer closes, or the budget is exhausted.  Pure RX
+     * poll · tick sparsely (every 4096) so our retransmit timer is paced. */
+    if (conn->rx_len == 0) {
+        for (int i = 0; i < 20000; ++i) {
+            (void)sotnet_poll();
+            if ((i & 0xFFF) == 0) tcp_timer_tick();
+            if (conn->rx_len > 0) break;
+            if (conn->state != TCP_STATE_ESTABLISHED &&
+                conn->state != TCP_STATE_CLOSE_WAIT) break;   /* peer done */
+        }
+    }
+    if (conn->rx_len == 0)
+        return 0;   /* EOF · no data (peer closed or budget exhausted) */
+
+    size_t n = (count < conn->rx_len) ? (size_t)count : conn->rx_len;
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, conn->rx_buf, n) != 0)
+        return -(int64_t)LX_EFAULT;
+    /* Consume n bytes from the single-segment rx_buf; keep any remainder so a
+     * short read() doesn't lose the rest of the segment (rx_buf is overwritten
+     * only when the next in-order segment arrives, which we only poll for when
+     * rx_len == 0). */
+    if (n < conn->rx_len) {
+        memmove(conn->rx_buf, conn->rx_buf + n, conn->rx_len - n);
+        conn->rx_len -= n;
+    } else {
+        conn->rx_len = 0;
+    }
+    printf("[egress] pid=%d read fd=%lu · got %zu bytes from the wire\n",
+           st->fake_pid, (unsigned long)fd, n);
+    return (int64_t)n;
+}
+
+void lucas_socket_close_conn(lucas_state_t *st, uint64_t fd)
+{
+    if (fd >= LUCAS_MAX_FDS) return;
+    if (st->fds[fd].tcp_conn) {
+        tcp_close(st->fds[fd].tcp_conn);
+        st->fds[fd].tcp_conn = NULL;
+    }
 }
 
 /* ------------------------------------------------------------------ */

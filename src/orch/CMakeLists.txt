@@ -45,6 +45,8 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     "${WAYLAND_SYNC_BIN}"
     # L12-delta · wl_registry globals + bind fixture.
     "${WAYLAND_INFO_BIN}"
+    # N1a · real-egress probe fixture.
+    "${EGRESS_PROBE_BIN}"
     # Performance benchmarks · spawned via ORCH_OP_SPAWN_BENCH.  micro_baseline
     # gets orch's badged 0xA003 STO EP (ping); the three STO-session harnesses
     # each get a distinct per-bench badge minted from the unbadged listen EP.
@@ -79,6 +81,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${WAYLAND_CONNECT_BIN}"
             "${WAYLAND_SYNC_BIN}"
             "${WAYLAND_INFO_BIN}"
+            "${EGRESS_PROBE_BIN}"
             "$<TARGET_FILE:sotOs-bench_baseline>"
             "$<TARGET_FILE:sotOs-bench_sto_ops>"
             "$<TARGET_FILE:sotOs-bench_throughput>"

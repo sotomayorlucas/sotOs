@@ -67,6 +67,19 @@ uint64_t lucas_elf_entry(const void *elf_bytes);
  * with the stack or other fixed-address regions. */
 uint64_t lucas_elf_load_end(const void *elf_bytes);
 
+/* True if the ELF has a PT_INTERP segment (dynamically linked). */
+bool lucas_elf_is_dynamic(const void *elf_bytes);
+
+/* Copy the PT_INTERP path into out (NUL-terminated, bounded by out_sz).
+ * Returns true if a PT_INTERP was found and copied. */
+bool lucas_elf_get_interp(const void *elf_bytes, size_t size,
+                          char *out, size_t out_sz);
+
+/* Program-header table accessors (for building the auxv). */
+uint64_t lucas_elf_phoff(const void *elf_bytes);
+uint16_t lucas_elf_phnum(const void *elf_bytes);
+uint16_t lucas_elf_phentsize(const void *elf_bytes);
+
 /* Callback called for each PT_LOAD segment. Return false to abort. */
 typedef bool (*lucas_pt_load_cb)(const lucas_elf64_phdr_t *ph,
                                   const void *segment_data,
@@ -83,5 +96,18 @@ struct lucas_state;
 /* Allocate a fresh client vspace inside `st->client_vspace_abs`, then
  * map each PT_LOAD segment of `elf_bytes` into it. Returns 0 on success. */
 int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes, size_t elf_size);
+
+/* N3/D1 · Load every PT_LOAD of a validated ELF at (base + p_vaddr) into the
+ * client vspace.  For ET_DYN/PIE, base is the chosen load base; for ET_EXEC
+ * pass base=0.  Zero-fills BSS (memsz>filesz).  Returns 0 on success. */
+int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
+                           size_t elf_size, uint64_t base);
+
+/* N3/D1 · Load a validated program (static OR dynamic) into the ALREADY-CREATED
+ * client vspace.  Sets st->entry_point; for dynamic ELFs also loads ld-musl and
+ * sets the auxv state (bin_* and interp_base) + brk_base.  Returns 0 on success.
+ * Shared by lucas_run_l1 and sotbox_init (spawn.c). */
+int lucas_elf_load_program(struct lucas_state *st, const void *elf_bytes,
+                           unsigned long elf_size);
 
 #endif /* SOTOS_LUCAS_ELF_LOADER_H */

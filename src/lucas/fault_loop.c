@@ -187,10 +187,22 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         #define LUCAS_TEXT_LOW   0x00400000UL
         #define LUCAS_TEXT_HIGH  0x01300000UL
         uintptr_t syscall_site = (uintptr_t)regs.rip;
-        if (syscall_site < LUCAS_TEXT_LOW || syscall_site >= LUCAS_TEXT_HIGH) {
+        /* N3/D1 · a dynamic sotbox legitimately executes from the PIE +
+         * ld-musl load window [BIN_BASE, BRK_BASE).  Treat that whole region
+         * as legitimate text so ld-musl's startup syscalls (arch_prctl, mmap,
+         * mprotect, …) don't trip the OUTSIDE-TEXT detector — which for an
+         * untrusted box would do a blocking mid-fault seL4_Call and park it. */
+        bool site_in_text = (syscall_site >= LUCAS_TEXT_LOW &&
+                             syscall_site < LUCAS_TEXT_HIGH);
+        if (st->is_dynamic &&
+            syscall_site >= LUCAS_DYN_BIN_BASE &&
+            syscall_site < LUCAS_DYN_BRK_BASE) {
+            site_in_text = true;
+        }
+        if (!site_in_text) {
             uint32_t prev = st->msyscall_violations;
             st->msyscall_violations++;
-            if (st->trusted) {
+            if (st->trusted || st->is_dynamic) {
                 /* SP1 PR 5 · tier-pin with observability.  A trusted sotbox
                  * (the in-OS C compiler) legitimately executes JIT-generated
                  * code from a writable-mapped page — so EVERY syscall it
@@ -202,10 +214,26 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                  * is dispatched normally below.  Untrusted boxes fall through
                  * to the forward/promote branch unchanged. */
                 if (prev == 0) {
-                    printf("[msyscall] trusted pid=%d rip=0x%lx sysno=%u "
+                    printf("[msyscall] %s pid=%d rip=0x%lx sysno=%u "
                            "audit-only · not promoted\n",
+                           st->trusted ? "trusted" : "dynamic",
                            st->fake_pid, (unsigned long)syscall_site,
                            (unsigned int)sysno);
+                    /* N3/D2 · a dynamic box runs real lib code from the mmap
+                     * region (outside the PIE text window) · record the
+                     * deception signal in sotGuard, but NEVER the blocking
+                     * mid-fault seL4_Call (it would hang the box · cf. D1). */
+                    if (st->is_dynamic && !st->trusted) {
+                        static uint64_t sg_dyn_seq;
+                        sotguard_event_t ev;
+                        memset(&ev, 0, sizeof(ev));
+                        ev.pid = (uint32_t)st->fake_pid;
+                        ev.type = SG_EV_FAULT_SYSCALL;
+                        ev.timestamp = ++sg_dyn_seq;
+                        ev.detail.fault.syscall_nr = (uint32_t)sysno;
+                        ev.detail.fault.rip = (uint64_t)syscall_site;
+                        (void)sotguard_emit(&ev);
+                    }
                 }
             } else if (prev == 0) {
                 printf("[msyscall] pid=%d rip=0x%lx sysno=%u OUTSIDE-TEXT\n",
@@ -417,6 +445,20 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
     seL4_Word mr1 = seL4_GetMR(1);
     seL4_Word mr2 = seL4_GetMR(2);
     seL4_Word mr3 = seL4_GetMR(3);
+
+    /* N3/D3 · lazy file-backed mmap backing.  A dynamic box faulting inside a
+     * registered lazy .so region gets the page backed on-demand here, then
+     * re-executes the faulting instruction.  Resume WITHOUT touching the fault
+     * cap (else libcrypto's first page-faults would suspend the box) and BEFORE
+     * the noisy fault logging below (libcrypto lazily faults many pages).  Gated
+     * on is_dynamic so the static/trusted hot path is untouched. */
+    if (label == LUCAS_FAULT_VM && st->is_dynamic) {
+        extern int lucas_lazy_back_page(lucas_state_t *st, uintptr_t fault_vaddr);
+        if (lucas_lazy_back_page(st, (uintptr_t)mr1) == 0) {
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return 0;
+        }
+    }
 
     seL4_UserContext regs;
     int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,

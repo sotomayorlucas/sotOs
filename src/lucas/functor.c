@@ -23,11 +23,20 @@ const lucas_functor_t LUCAS_F_2 = {
     .is_shadow = true,
 };
 
+const lucas_functor_t LUCAS_F_0E = {
+    .name      = "F_0e",
+    .tier      = FUNCTOR_TIER_EGRESS,
+    .is_ghost  = false,
+    .is_shadow = false,
+    .is_egress = true,
+};
+
 const lucas_functor_t *lucas_functor_for_tier(int tier) {
     switch (tier) {
         case 0:  return &LUCAS_F_0;
         case 1:  return &LUCAS_F_1;
         case 2:  return &LUCAS_F_2;
+        case FUNCTOR_TIER_EGRESS: return &LUCAS_F_0E;
         default: return &LUCAS_F_0;
     }
 }

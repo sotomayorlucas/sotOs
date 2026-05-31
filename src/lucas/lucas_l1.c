@@ -27,6 +27,14 @@
 extern int  sotbox_alloc_slot(lucas_state_t *st);
 extern void sotbox_free_slot(int slot);
 
+/* LUCAS_DYN_BIN_BASE / _INTERP_BASE / _BRK_BASE are defined in state.h
+ * (shared with the MSYSCALL text-range check in fault_loop.c). */
+
+/* Interp bytes come from the binstore (mirrors execve.c busybox fetch). */
+extern void *orch_spawn_stage(size_t bytes);
+extern long  binstore_lookup(const char *name, uint64_t *offset_out);
+extern long  binstore_read(const char *name, void *buf, size_t cap);
+
 int create_client_vspace(lucas_state_t *st) {
     /* Allocate VSpace root (PML4 on x86_64). */
     vka_object_t vspace_root_obj;
@@ -66,6 +74,92 @@ int create_client_vspace(lucas_state_t *st) {
     return 0;
 }
 
+/*
+ * lucas_elf_load_program — load a validated program (static OR dynamic) into
+ * the ALREADY-CREATED client vspace, setting st->entry_point and, for dynamic
+ * binaries, the auxv state (bin_* and interp_base) and brk_base.
+ *
+ * Shared by lucas_run_l1 (initial slot-0 boot) and sotbox_init (spawn.c, the
+ * fixture-spawn path) so both honour PT_INTERP.  Static path is unchanged
+ * (sel4utils_elf_load at fixed vaddrs); dynamic path loads the PIE at
+ * LUCAS_DYN_BIN_BASE + ld-musl at LUCAS_DYN_INTERP_BASE and jumps to ld-musl.
+ */
+int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
+                           unsigned long elf_size)
+{
+    st->is_dynamic = lucas_elf_is_dynamic(elf_bytes);
+
+    if (!st->is_dynamic) {
+        /* Static ET_EXEC: unchanged path (sel4utils_elf_load, fixed vaddrs). */
+        st->entry_point = lucas_elf_entry(elf_bytes);
+        if (lucas_elf_load_into_client(st, elf_bytes, elf_size) != 0) {
+            printf("[lucas] segment mapping failed\n");
+            return -1;
+        }
+        return 0;
+    }
+
+    /* Dynamic PIE: load the binary at BIN_BASE, then ld-musl at INTERP_BASE,
+     * then jump to ld-musl's entry. */
+    char interp[128] = {0};
+    if (!lucas_elf_get_interp(elf_bytes, (size_t)elf_size,
+                              interp, sizeof(interp))) {
+        printf("[lucas] dynamic ELF but no PT_INTERP path\n");
+        return -1;
+    }
+    printf("[lucas] dynamic ELF · interp='%s'\n", interp);
+
+    /* 1. Load the main binary at BIN_BASE and capture its phdr/entry BEFORE
+     *    re-staging clobbers elf_bytes. */
+    if (lucas_elf_load_at_base(st, elf_bytes, elf_size,
+                               LUCAS_DYN_BIN_BASE) != 0) {
+        printf("[lucas] binary base-load failed\n");
+        return -1;
+    }
+    st->bin_base        = LUCAS_DYN_BIN_BASE;
+    st->bin_phdr_vaddr  = LUCAS_DYN_BIN_BASE + lucas_elf_phoff(elf_bytes);
+    st->bin_phnum       = lucas_elf_phnum(elf_bytes);
+    st->bin_phent       = lucas_elf_phentsize(elf_bytes);
+    st->bin_entry_vaddr = LUCAS_DYN_BIN_BASE + lucas_elf_entry(elf_bytes);
+
+    /* 2. Fetch ld-musl from the binstore by its basename.  The INTERP path is
+     *    an absolute "/lib/..." string; the binstore is keyed by basename. */
+    const char *base = interp;
+    for (const char *p = interp; *p; ++p) if (*p == '/') base = p + 1;
+    uint64_t ld_off = 0;
+    long ld_size = binstore_lookup(base, &ld_off);
+    if (ld_size <= 0) {
+        printf("[lucas] interp '%s' not in binstore\n", base);
+        return -1;
+    }
+    void *ld_buf = orch_spawn_stage((size_t)ld_size);
+    if (!ld_buf || binstore_read(base, ld_buf, (size_t)ld_size) != ld_size) {
+        printf("[lucas] interp '%s' binstore read failed\n", base);
+        return -1;
+    }
+    if (!lucas_elf_validate(ld_buf, (size_t)ld_size)) {
+        printf("[lucas] interp failed ELF validation\n");
+        return -1;
+    }
+
+    /* 3. Load ld-musl at INTERP_BASE and set the entry to its entrypoint. */
+    if (lucas_elf_load_at_base(st, ld_buf, (size_t)ld_size,
+                               LUCAS_DYN_INTERP_BASE) != 0) {
+        printf("[lucas] interp base-load failed\n");
+        return -1;
+    }
+    st->interp_base = LUCAS_DYN_INTERP_BASE;
+    st->entry_point = LUCAS_DYN_INTERP_BASE + lucas_elf_entry(ld_buf);
+    st->brk_base    = LUCAS_DYN_BRK_BASE;
+    st->brk_top     = st->brk_base;
+    printf("[lucas] dynamic ready · bin_base=0x%lx interp_base=0x%lx "
+           "entry=0x%lx phdr=0x%lx phnum=%u\n",
+           (unsigned long)st->bin_base, (unsigned long)st->interp_base,
+           (unsigned long)st->entry_point, (unsigned long)st->bin_phdr_vaddr,
+           st->bin_phnum);
+    return 0;
+}
+
 int lucas_run_l1(simple_t *simple,
                  vka_t *vka,
                  vspace_t *parent_vspace,
@@ -94,15 +188,13 @@ int lucas_run_l1(simple_t *simple,
         printf("[lucas] ELF validation failed · aborting client\n");
         return -1;
     }
-    st.entry_point = lucas_elf_entry(elf_bytes);
-
     if (create_client_vspace(&st) != 0) {
         printf("[lucas] client vspace setup failed · halting\n");
         return -1;
     }
 
-    if (lucas_elf_load_into_client(&st, elf_bytes, elf_size) != 0) {
-        printf("[lucas] segment mapping failed · halting\n");
+    if (lucas_elf_load_program(&st, elf_bytes, elf_size) != 0) {
+        printf("[lucas] program load failed · halting\n");
         return -1;
     }
     printf("[lucas] all segments mapped · entry=0x%lx\n",

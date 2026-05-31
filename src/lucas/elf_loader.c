@@ -40,33 +40,10 @@ bool lucas_elf_validate(const void *elf_bytes, size_t size) {
         return false;
     }
 
-    /* Static ELF check: must NOT have PT_INTERP.
-     * MS-M3 scaffold: when present, capture & log the interpreter path
-     * for future dynamic linker integration. We still reject for now. */
-    const lucas_elf64_phdr_t *ph =
-        (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
-    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
-        if (ph[i].p_type == LUCAS_PT_INTERP) {
-            /* Bounded read of the interpreter path. The PT_INTERP segment
-             * is a NUL-terminated string at elf_bytes + p_offset, length
-             * p_filesz.  We bound by 127 chars + NUL for logging. */
-            char interp[128];
-            interp[0] = '\0';
-            uint64_t off = ph[i].p_offset;
-            uint64_t fsz = ph[i].p_filesz;
-            if (fsz > 0 && off <= (uint64_t)size &&
-                fsz <= (uint64_t)size - off) {
-                size_t n = (size_t)fsz;
-                if (n > sizeof(interp) - 1) n = sizeof(interp) - 1;
-                memcpy(interp, (const uint8_t *)elf_bytes + off, n);
-                interp[n] = '\0';
-            }
-            printf("[lucas] PT_INTERP detected · path='%s' · dynamic loading TBD (MS-M3)\n",
-                   interp);
-            printf("[lucas] elf: PT_INTERP present (dynamic ELF), not supported in L1\n");
-            return false;
-        }
-    }
+    /* PT_INTERP (dynamic ELF): D1 supports this via the base-relocating
+     * loader + ld-musl interpreter.  Validation no longer rejects it; the
+     * dynamic-vs-static decision is made in lucas_run_l1 via
+     * lucas_elf_is_dynamic(). */
 
     printf("[lucas] elf: valid 64-bit x86_64 %s, entry=0x%lx, phnum=%u\n",
            eh->e_type == LUCAS_ET_EXEC ? "EXEC" : "DYN",
@@ -77,6 +54,44 @@ bool lucas_elf_validate(const void *elf_bytes, size_t size) {
 uint64_t lucas_elf_entry(const void *elf_bytes) {
     const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
     return eh->e_entry;
+}
+
+bool lucas_elf_is_dynamic(const void *elf_bytes) {
+    const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+    const lucas_elf64_phdr_t *ph =
+        (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
+    for (uint16_t i = 0; i < eh->e_phnum; ++i)
+        if (ph[i].p_type == LUCAS_PT_INTERP) return true;
+    return false;
+}
+
+bool lucas_elf_get_interp(const void *elf_bytes, size_t size,
+                          char *out, size_t out_sz) {
+    const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+    const lucas_elf64_phdr_t *ph =
+        (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type != LUCAS_PT_INTERP) continue;
+        uint64_t off = ph[i].p_offset, fsz = ph[i].p_filesz;
+        if (fsz == 0 || off > (uint64_t)size || fsz > (uint64_t)size - off)
+            return false;
+        size_t n = (size_t)fsz;
+        if (n > out_sz - 1) n = out_sz - 1;
+        memcpy(out, (const uint8_t *)elf_bytes + off, n);
+        out[n] = '\0';
+        return true;
+    }
+    return false;
+}
+
+uint64_t lucas_elf_phoff(const void *elf_bytes) {
+    return ((const lucas_elf64_ehdr_t *)elf_bytes)->e_phoff;
+}
+uint16_t lucas_elf_phnum(const void *elf_bytes) {
+    return ((const lucas_elf64_ehdr_t *)elf_bytes)->e_phnum;
+}
+uint16_t lucas_elf_phentsize(const void *elf_bytes) {
+    return ((const lucas_elf64_ehdr_t *)elf_bytes)->e_phentsize;
 }
 
 /* Returns the first page-aligned address after the last byte mapped by

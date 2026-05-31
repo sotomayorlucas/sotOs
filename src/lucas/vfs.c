@@ -84,6 +84,24 @@ const vfs_mount_t *vfs_resolve(struct lucas_state *st,
         }
         /* sotFS mount missing · fall through to root mount (will ENOENT). */
     }
+
+    /* N3/D2 · /lib → sysroot /usr/lib alias.  ld-musl resolves DT_NEEDED .so's
+     * via its default search path (/lib first).  The /lib mount is a static
+     * placeholder that ENOENTs; route "/lib/<x>" to the sysroot mount (prefix
+     * "/usr") which holds the packed .so's.  The sysroot keys entries relative
+     * to /usr ("lib/<x>") and rel() strips the leading '/', so handing it the
+     * full "/lib/<x>" path as the suffix resolves to "lib/<x>". */
+    if (strncmp(path, "/lib/", 5) == 0) {
+        for (size_t i = 0; i < LUCAS_MAX_MOUNTS; ++i) {
+            const vfs_mount_t *m = &st->mount_table[i];
+            if (m->prefix != NULL && strcmp(m->prefix, "/usr") == 0) {
+                *out_suffix = path;   /* "/lib/x.so" → sysroot rel() → "lib/x.so" */
+                return m;
+            }
+        }
+        /* sysroot mount missing · fall through (will hit /lib placeholder → ENOENT). */
+    }
+
     if (best) {
         if (best_len == 1 && best->prefix[0] == '/') {
             /* For root mount, the suffix is the full path. */

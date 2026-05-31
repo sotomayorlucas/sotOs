@@ -153,6 +153,32 @@ run-headless timeout="240" log="/tmp/sotos-boot.log":
     @echo ""
     @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
+# Usage: just run-egress [timeout_s] [log_path]
+run-egress timeout="90" log="/tmp/n1a.log":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    pkill -9 qemu-system-x86_64 2>/dev/null || true
+    sleep 1
+    @echo "Booting {{timeout}}s · log → {{log}}"
+    timeout {{timeout}} qemu-system-x86_64 \
+        -m 2048 -display none -serial stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+        -object filter-dump,id=f0,netdev=net0,file=/tmp/egress.pcap \
+        > {{log}} 2>&1 || true
+    @echo ""
+    @echo "=== Quick summary ==="
+    @grep -E "L11-γ.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
+    @echo ""
+    @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
+
 # Run smoke test suite (L1-L11 milestones + PR 8 STRESS + WAL-UNIT).
 # Budget bumped to ~300s for PR 8 · 10x simreboot stress.
 smoke:

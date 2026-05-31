@@ -429,6 +429,10 @@ extern uint64_t lucas_elf_load_end(const void *elf_bytes);
 extern int lucas_elf_load_into_client(lucas_state_t *st,
                                        const void *elf_bytes,
                                        unsigned long elf_size);
+/* N3/D1 · static-or-dynamic program loader (honours PT_INTERP via ld-musl). */
+extern int lucas_elf_load_program(lucas_state_t *st,
+                                  const void *elf_bytes,
+                                  unsigned long elf_size);
 extern int lucas_stack_setup(lucas_state_t *st,
                               const char *const argv[],
                               const char *const envp[]);
@@ -507,7 +511,10 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
         return -1;
     }
 
-    if (lucas_elf_load_into_client(st, elf_bytes, elf_size) != 0) {
+    /* N3/D1 · dynamic-aware load (PT_INTERP → ld-musl at a PIE base).  For
+     * dynamic binaries this overrides st->entry_point (→ ld-musl entry) and
+     * brk_base (→ above the high load bases); static binaries are unchanged. */
+    if (lucas_elf_load_program(st, elf_bytes, elf_size) != 0) {
         printf("[orch] sotbox_init: elf_load failed\n");
         sotbox_free_slot(slot);
         return -1;
