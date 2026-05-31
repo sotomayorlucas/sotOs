@@ -80,7 +80,7 @@ static const char PHANTOM_HTTP_REPLY[] =
 #define LUCAS_SOCK_TYPEMASK 0xF
 #define LUCAS_UNIX_PATH_MAX 108
 #define WAYLAND_SOCKET_PATH "/run/user/1000/wayland-0"
-#define LUCAS_WL_MAX_WORDS  16   /* L12-gamma · per-frame MR word cap (== wl_rx/4) */
+#define LUCAS_WL_MAX_WORDS  64   /* L12-delta · per-frame MR word cap (== wl_rx/4 = 256/4) */
 
 /* N-PHANTOM-SYNTH · is_phantom_redirected(st, fd).
  *
@@ -486,13 +486,13 @@ int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
 
     seL4_MessageInfo_t info  = seL4_MessageInfo_new(0, 0, 0, nwords);
     seL4_MessageInfo_t reply = seL4_Call(st->fds[fd].wayland_route_ep, info);
-    size_t rwords = (size_t)seL4_MessageInfo_get_length(reply);
-
-    if (rwords == 0) {
-        printf("[wayland] pid=%d write fd=%lu · compositor empty reply -> -EPROTO\n",
-               st->fake_pid, (unsigned long)fd);
-        return -(int64_t)71;   /* EPROTO · gamma only understands sync */
+    seL4_Word status = seL4_MessageInfo_get_label(reply);
+    if (status != 0) {
+        printf("[wayland] pid=%d write fd=%lu · compositor status=%lu -> error\n",
+               st->fake_pid, (unsigned long)fd, (unsigned long)status);
+        return -(int64_t)status;   /* L12-delta · label carries the errno */
     }
+    size_t rwords = (size_t)seL4_MessageInfo_get_length(reply);
     if (rwords * 4 > sizeof(st->fds[fd].wl_rx))
         rwords = sizeof(st->fds[fd].wl_rx) / 4;   /* clamp · never overflow wl_rx */
 

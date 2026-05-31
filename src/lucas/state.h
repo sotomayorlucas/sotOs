@@ -90,7 +90,7 @@ typedef struct lucas_fd {
     /* L12-gamma · compositor reply bytes buffered by a wayland write(),
      * drained by the following read(s).  Tiny control frames only; the
      * whole fd struct is memset on close, so this clears automatically. */
-    uint8_t            wl_rx[64];
+    uint8_t            wl_rx[256];   /* L12-delta · holds the multi-event get_registry reply */
     uint16_t           wl_rx_len;
     uint16_t           wl_rx_cursor;
     /* sotNet γ-3-γ-2b · connected-socket peer cached at connect() time, so a
