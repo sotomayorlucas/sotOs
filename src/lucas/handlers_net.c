@@ -275,6 +275,7 @@ static int64_t do_accept(lucas_state_t *st, int listen_fd,
                                               &sa, write_len) != 0) {
             /* Roll the fd back so we don't leak it. */
             st->fds[new_fd].kind = LUCAS_FD_INVALID;
+            tcp_close(conn);   /* v1.1 · don't orphan the dequeued conn on EFAULT */
             return -(int64_t)LX_EFAULT;
         }
         uint32_t actual = sizeof(sa);
