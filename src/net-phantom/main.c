@@ -71,12 +71,14 @@ typedef struct {
 static tls_sess_t g_tls_sess[TLS_SESS_MAX];
 static uint32_t   g_tls_clock;
 
-/* N2-R · the shared TLS-server engine init (minr2g · cert · entropy injected
- * BEFORE reset · the 2a edges).  Used by both the outbound (pid,dst) session
- * and the inbound (conn_id) session so the cert/seed logic lives in one place. */
+/* N2-R · the shared TLS-server engine init (mine2g · ECDHE-RSA PFS · cert ·
+ * entropy injected BEFORE reset — the seed also feeds the ECDHE ephemeral key).
+ * Used by both the outbound (pid,dst) session and the inbound (conn_id) session
+ * so the cert/seed/suite logic lives in one place. JA3S Fase 1: ECDHE-RSA
+ * (0xc02f) replaces the static-RSA 0x009c tell to match a credible Nginx. */
 static void tls_engine_init(tls_sess_t *s) {
     s->announced = 0; s->app_replied = 0;
-    br_ssl_server_init_minr2g(&s->sc, CHAIN, CHAIN_LEN, &SERVER_KEY);
+    br_ssl_server_init_mine2g(&s->sc, CHAIN, CHAIN_LEN, &SERVER_KEY);
     br_ssl_engine_set_buffer(&s->sc.eng, s->iobuf, sizeof s->iobuf, 1);
     uint8_t seed[32];
     tls_rng_fill(seed, sizeof seed);
@@ -85,7 +87,7 @@ static void tls_engine_init(tls_sess_t *s) {
 }
 
 /* Find the session for (pid,dst) or (re)initialize the LRU/free slot as a
- * fresh TLS server (minr2g · cert · entropy injected BEFORE reset · the 2a
+ * fresh TLS server (mine2g · cert · entropy injected BEFORE reset · the 2a
  * edges). */
 static tls_sess_t *tls_sess_get(uint32_t pid, uint32_t ip_be, uint16_t port_be) {
     g_tls_clock++;
