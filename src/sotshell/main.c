@@ -3914,16 +3914,13 @@ int main(int argc, char *argv[]) {
          * `nc 127.0.0.1 18080` time to connect.  Drive a real inbound connection
          * with `just run-honeypot` (QEMU hostfwd tcp::18080-:80) + nc; the inbound
          * connection drives [accept] + rx + live ACCEPT/CONN_CLOSE in the trace. */
-        "honey-service",
-        /* re-snapshot the trace AFTER the honey-service so an inbound connection's
-         * INBOUND_ACCEPT/CONN_CLOSE shows up (the earlier sottrace ran pre-honey).
-         * The live drain (above) is the primary observation; this is the snapshot
-         * back-stop (may or may not catch the conn depending on timing). */
+        /* N2-T · the v1 honey-service passive sink is SUPERSEDED by orch's boot
+         * LISTEN :80/:22 + the inbound bridge (the orchestra is now the responder,
+         * no guest).  Removed from the demo so it does not contend for the :80
+         * LISTEN slot.  The inbound path is exercised by an external client via
+         * `just run-honeypot` + ncat (and the conn-specific `sottrace payload <id>`
+         * dump is run there), not by a scripted demo step. */
         "sottrace",
-        /* sottrace-v1 · T12 (FINAL) · dump the captured adversary bytes for the
-         * first passive-open session (conn_id 1) — the forensic payload recorded
-         * at the TCP ingest regardless of whether the guest read() drained it. */
-        "sottrace payload 1",
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that
          * orch returns to listen_ep and never re-Recvs on shell_ep, so

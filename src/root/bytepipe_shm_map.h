@@ -15,4 +15,11 @@ int root_map_bytepipe_shm(sotos_env_t *env,
                           sel4utils_process_t *orch,
                           sel4utils_process_t *responder);
 
+/* N2-T · inbound framed transport · maps the SECOND ring pair (in_c2p RW->orch /
+ * RO->responder, in_p2c RW->responder / RO->orch) at BYTEPIPE_IN_*_VADDR.  Same
+ * 0/negative contract as root_map_bytepipe_shm. */
+int root_map_bytepipe_shm2(sotos_env_t *env,
+                           sel4utils_process_t *orch,
+                           sel4utils_process_t *responder);
+
 #endif /* SOTOS_ROOT_BYTEPIPE_SHM_MAP_H */

@@ -144,6 +144,8 @@ extern char _cpio_archive_end[];
 
 #include <sotfs/binstore.h>
 #include "spawn.h"
+#include <sotnet/bytepipe_frame.h>
+#include <sotnet/tcp_conn.h>
 
 _Static_assert(SOTTRACE_MAX_SLOTS == SOTBOX_MAX_SLOTS,
     "sottrace ring count must track the sotbox slot count");
@@ -280,6 +282,9 @@ void *g_procd_shm_ro = NULL;
  * responder's reply).  g_p2c_rd is orch's private read cursor into p2c. */
 static int      g_bytepipe_ready = 0;
 static uint32_t g_p2c_rd         = 0;
+/* N2-T · inbound framed transport · orch is the in_c2p producer + in_p2c consumer. */
+static int      g_bytepipe2_ready = 0;
+static uint32_t g_in_p2c_rd       = 0;   /* orch is the in_p2c consumer */
 
 /* Accessor for lucas/sotnet (separate translation units) · mirrors
  * orch_get_phantom_event_ep. */
@@ -298,6 +303,20 @@ seL4_CPtr orch_wayland_listen_ep(void) { return g_wayland_listen_ep; }
  * just means the bytes are drained on the next pass (the ring cursor is the
  * source of truth).  MUST run before the blocking seL4_Recv (it touches the IPC
  * buffer via the recv-wake path · same ordering rule as orch_procd_drain). */
+/* N2-T · push one inbound request frame to in_c2p + ring the inbound doorbell.
+ * Called from sotnet (tcp_data_on_segment) on the orch thread. No-op until ready. */
+void orch_inbound_push(uint16_t conn_id, uint16_t local_port,
+                       const uint8_t *data, uint32_t len)
+{
+    if (!g_bytepipe2_ready) return;
+    bytepipe_ring_t *in_c2p = (bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR;
+    if (bytepipe_push_frame(in_c2p, conn_id, local_port, data, len) == 0) return;
+    extern seL4_CPtr orch_get_phantom_event_ep(void);
+    seL4_CPtr ep = orch_get_phantom_event_ep();
+    if (ep != 0)
+        seL4_NBSend(ep, seL4_MessageInfo_new(ORCH_OP_PHANTOM_INBOUND, 0, 0, 0));
+}
+
 static void orch_bytepipe_drain_p2c(void)
 {
     if (!g_bytepipe_ready) return;
@@ -332,6 +351,24 @@ static void orch_bytepipe_drain_p2c(void)
     };
     printf("[orch] bytepipe p2c rx %u bytes · pid=%u (probe→queue)\n", got, pid);
     sotnet_recv_enqueue(pid, src_ip, port_be, body, (size_t)got);
+}
+
+/* N2-T · drain inbound reply frames from in_p2c and send each back to its
+ * connection by conn_id. orch is the in_p2c consumer (poll-driven, no doorbell). */
+static void orch_bytepipe_drain_in_p2c(void)
+{
+    if (!g_bytepipe2_ready) return;
+    bytepipe_ring_t *in_p2c = (bytepipe_ring_t *)BYTEPIPE_IN_P2C_VADDR;
+    if (__atomic_load_n(&in_p2c->w, __ATOMIC_ACQUIRE) == g_in_p2c_rd) return;
+    bytepipe_frame_hdr_t fh;
+    static uint8_t rbuf[BYTEPIPE_DATA_BYTES];
+    while (bytepipe_pull_frame(in_p2c, &g_in_p2c_rd, &fh, rbuf, sizeof rbuf)) {
+        struct tcp_conn *c = tcp_conn_by_id(fh.conn_id);
+        if (!c) continue;                            /* conn closed · drop reply */
+        (void)tcp_send_data(c, rbuf, (size_t)fh.len);
+        printf("[orch] inbound reply · conn=%u %u bytes → tcp_send_data\n",
+               fh.conn_id, fh.len);
+    }
 }
 
 /* γ-3-γ-2b · pull up to `max` bytes from p2c via the SHARED read cursor (the
@@ -606,12 +643,35 @@ int main(int argc, char *argv[]) {
         /* sotNet γ-3-γ-1 · drain any responder reply bytes parked in p2c
          * (before the blocking Recv · same IPC-buffer ordering rule). */
         orch_bytepipe_drain_p2c();
+        /* N2-T · drain inbound reply frames (in_p2c) → tcp_send_data by conn_id. */
+        orch_bytepipe_drain_in_p2c();
 
         seL4_Word badge;
-        seL4_MessageInfo_t info = seL4_Recv(listen_ep, &badge);
+        /* N2-T · honeypot idle-pump: NON-blocking receive so the inbound TCP
+         * stack stays live even when no sotbox is running.  listen_ep is
+         * UNBADGED and every real ORCH op label is >= 1 (BOOTSTRAP=1), so the
+         * kernel's label-0 zero-length MessageInfo on an empty NBRecv is an
+         * unambiguous "nothing pending".  On idle, pump sotnet_poll +
+         * tcp_timer_tick (answer inbound SYNs, flush tcp_send_data segments,
+         * process the peer's ACKs) and seL4_Yield cooperatively (the sotcron
+         * busy-poll pattern; no HW timer exists).  sotnet_poll/tcp_timer_tick
+         * never touch the IPC buffer, so they cannot clobber a real message's
+         * MRs (they only run before the `continue`). */
+        seL4_MessageInfo_t info = seL4_NBRecv(listen_ep, &badge);
         seL4_Word op  = seL4_MessageInfo_get_label(info);
+        if (op == 0) {
+            extern int  sotnet_poll(void);
+            extern void tcp_timer_tick(void);
+            (void)sotnet_poll();
+            tcp_timer_tick();
+            seL4_Yield();
+            continue;
+        }
         seL4_Word len = seL4_MessageInfo_get_length(info);
 
+        /* N2-T note: below the op==0 idle branch, so the sotguard pump now ticks
+         * only on real-message iterations (observation-only · fires on every
+         * operator/spawn IPC · benign). */
         if ((++sg_pump_iter % SG_PUMP_CADENCE) == 0) {
             sotguard_pump_tick();
         }
@@ -658,6 +718,15 @@ int main(int argc, char *argv[]) {
                     printf("[orch] bytepipe ready · c2p@0x%lx (producer) p2c@0x%lx (consumer)\n",
                            (unsigned long)BYTEPIPE_C2P_VADDR,
                            (unsigned long)BYTEPIPE_P2C_VADDR);
+                }
+
+                /* N2-T · inbound framed transport · orch produces in_c2p. */
+                g_bytepipe2_ready = (int)bs.bytepipe2_ready;
+                if (g_bytepipe2_ready) {
+                    bytepipe_producer_init((bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR);
+                    printf("[orch] inbound bytepipe ready · in_c2p@0x%lx (producer) in_p2c@0x%lx (consumer)\n",
+                           (unsigned long)BYTEPIPE_IN_C2P_VADDR,
+                           (unsigned long)BYTEPIPE_IN_P2C_VADDR);
                 }
 
                 /* procd PR 5 · CROSSING-OF-RUBICON · capture the listen
@@ -1079,10 +1148,33 @@ int main(int argc, char *argv[]) {
                          * loop during the interactive session · same IPC-buffer
                          * ordering rule · before the blocking shell Recv). */
                         orch_bytepipe_drain_p2c();
+                        /* N2-T · drain inbound reply frames (in_p2c) → tcp_send_data. */
+                        orch_bytepipe_drain_in_p2c();
 
                         seL4_Word shell_badge = 0;
-                        seL4_MessageInfo_t shell_info = seL4_Recv(shell_ep, &shell_badge);
+                        /* N2-T · honeypot idle-pump in the operator/demo sub-loop:
+                         * NBRecv so the inbound TCP stack stays live while orch waits
+                         * between shell commands (otherwise an inbound SYN sits
+                         * undrained during the scripted demo · no SYN-ACK).  shell_ep
+                         * is unbadged and every real shell op label is >= 1, so a
+                         * label-0 zero-length empty NBRecv is unambiguous "nothing
+                         * pending" → pump sotnet_poll + tcp_timer_tick + seL4_Yield
+                         * (sotnet/tcp never touch the IPC buffer). */
+                        seL4_MessageInfo_t shell_info = seL4_NBRecv(shell_ep, &shell_badge);
                         seL4_Word shell_op  = seL4_MessageInfo_get_label(shell_info);
+                        if (shell_op == 0) {
+                            /* Empty NBRecv · no real shell op is label 0 (lowest is
+                             * ORCH_OP_SHUTDOWN=3), so label==0 is unambiguous
+                             * "nothing pending".  Pump the inbound TCP stack + yield,
+                             * do NOT fall into the op-switch (it would NAK op=0 in a
+                             * busy-loop · the bug that starved the netstack). */
+                            extern int  sotnet_poll(void);
+                            extern void tcp_timer_tick(void);
+                            (void)sotnet_poll();
+                            tcp_timer_tick();
+                            seL4_Yield();
+                            continue;
+                        }
                         seL4_Word shell_len = seL4_MessageInfo_get_length(shell_info);
                         printf("[orch] sotShell sent op=%lu\n", (unsigned long)shell_op);
 
