@@ -1,4 +1,4 @@
-add_executable(sotOs-net-phantom main.c personae.c tls_rng.c tls_selftest.c)
+add_executable(sotOs-net-phantom main.c personae.c tls_rng.c tls_selftest.c inbound_http.c inbound_ssh.c)
 
 target_include_directories(sotOs-net-phantom PRIVATE
     ${CMAKE_SOURCE_DIR}/include)

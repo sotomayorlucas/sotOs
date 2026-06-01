@@ -365,9 +365,19 @@ static void orch_bytepipe_drain_in_p2c(void)
     while (bytepipe_pull_frame(in_p2c, &g_in_p2c_rd, &fh, rbuf, sizeof rbuf)) {
         struct tcp_conn *c = tcp_conn_by_id(fh.conn_id);
         if (!c) continue;                            /* conn closed · drop reply */
-        (void)tcp_send_data(c, rbuf, (size_t)fh.len);
-        printf("[orch] inbound reply · conn=%u %u bytes → tcp_send_data\n",
-               fh.conn_id, fh.len);
+        /* N2-R · tcp_send_data caps one segment at TCP_TX_BUF_SIZE (256 B), so a
+         * reply larger than that (e.g. a >1 KB TLS ServerHello+Cert flight, or a
+         * full HTTP body) must go out as several back-to-back segments.  Loop over
+         * the frame, advancing by the bytes each call actually consumed. */
+        uint32_t sent = 0;
+        while (sent < fh.len) {
+            int n = tcp_send_data(c, rbuf + sent, (size_t)(fh.len - sent));
+            if (n <= 0) break;                       /* conn not sendable · stop */
+            sent += (uint32_t)n;
+        }
+        trace_emit_persona(-1, fh.conn_id, fh.local_port, sent);  /* sottrace · persona served (slot=-1 → system ring) */
+        printf("[orch] inbound reply · conn=%u %u/%u bytes → tcp_send_data (segmented)\n",
+               fh.conn_id, sent, fh.len);
     }
 }
 

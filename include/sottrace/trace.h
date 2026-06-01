@@ -67,6 +67,9 @@ void trace_emit_accept(int slot, uint32_t fake_pid, uint16_t conn_id,
                        uint16_t local_port_be);
 void trace_emit_close (int slot, uint32_t fake_pid, uint16_t conn_id,
                        uint64_t rx_bytes, uint64_t tx_bytes);
+/* sottrace · an inbound persona reply (HTTP/SSH/HTTPS) was served on conn_id.
+ * local_port is host-order (80/22/443); reply_len is the bytes handed to TCP. */
+void trace_emit_persona(int slot, uint16_t conn_id, uint16_t local_port, uint32_t reply_len);
 void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path);
 
 /* --- slot lifecycle --- */
