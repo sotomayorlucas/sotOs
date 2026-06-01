@@ -460,6 +460,10 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                     sotnet_poll();
                     tcp_timer_tick();
                 }
+                extern struct tcp_conn *tcp_passive_open(uint16_t local_port_be);
+                (void)tcp_passive_open(__builtin_bswap16(80));   /* N2 honey HTTP */
+                (void)tcp_passive_open(__builtin_bswap16(22));   /* N2 honey SSH  */
+                printf("[orch] N2 inbound LISTEN · :80 :22\n");
             }
         }
     }

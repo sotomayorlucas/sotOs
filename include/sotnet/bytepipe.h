@@ -22,6 +22,12 @@
 #define BYTEPIPE_C2P_VADDR   0xA00000000UL   /* orch writes here, responder reads */
 #define BYTEPIPE_P2C_VADDR   0xB00000000UL   /* responder writes here, orch reads */
 
+/* N2-T · inbound framed transport · a SECOND SPSC ring pair (root-mapped,
+ * same direction discipline as the outbound pair above).  in_c2p carries the
+ * inbound REQUEST (orch -> phantom); in_p2c carries the REPLY (phantom -> orch). */
+#define BYTEPIPE_IN_C2P_VADDR  0xC00000000UL   /* orch writes (inbound request), phantom reads */
+#define BYTEPIPE_IN_P2C_VADDR  0xD00000000UL   /* phantom writes (reply), orch reads */
+
 #define BYTEPIPE_REGION_PAGES 4u                                   /* 16 KiB each  */
 #define BYTEPIPE_REGION_BYTES (BYTEPIPE_REGION_PAGES * 4096u)      /* 16384        */
 #define BYTEPIPE_HDR_BYTES    64u

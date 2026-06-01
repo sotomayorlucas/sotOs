@@ -20,6 +20,12 @@ static seL4_CPtr    g_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
 static vka_object_t g_p2c_frames[BYTEPIPE_REGION_PAGES];
 static seL4_CPtr    g_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
 
+/* N2-T · inbound ring pair · same lifetime/discipline as the outbound arrays. */
+static vka_object_t g_in_c2p_frames[BYTEPIPE_REGION_PAGES];
+static seL4_CPtr    g_in_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
+static vka_object_t g_in_p2c_frames[BYTEPIPE_REGION_PAGES];
+static seL4_CPtr    g_in_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
+
 /* Allocate `pages` frames + an RO copy of each.  Returns 0 / negative. */
 static int alloc_ring(sotos_env_t *env, vka_object_t *frames,
                       seL4_CPtr *ro_caps, unsigned pages, const char *tag)
@@ -101,5 +107,33 @@ int root_map_bytepipe_shm(sotos_env_t *env,
     printf("[root] bytepipe SHM mapped · c2p@0x%lx p2c@0x%lx · %u+%u frames\n",
            (unsigned long)BYTEPIPE_C2P_VADDR, (unsigned long)BYTEPIPE_P2C_VADDR,
            BYTEPIPE_REGION_PAGES, BYTEPIPE_REGION_PAGES);
+    return 0;
+}
+
+/* N2-T · inbound framed transport · a SECOND ring pair mapped exactly like the
+ * outbound pair (reuses alloc_ring/map_ring verbatim · SAME RW/RO direction):
+ *   in_c2p (orch -> phantom): RW originals -> orch, RO copies -> responder.
+ *   in_p2c (phantom -> orch): RW originals -> responder, RO copies -> orch. */
+int root_map_bytepipe_shm2(sotos_env_t *env,
+                           sel4utils_process_t *orch,
+                           sel4utils_process_t *responder)
+{
+    if (!env || !orch || !responder) return -1;
+    if (alloc_ring(env, g_in_c2p_frames, g_in_c2p_ro_caps,
+                   BYTEPIPE_REGION_PAGES, "in_c2p") != 0) return -2;
+    if (alloc_ring(env, g_in_p2c_frames, g_in_p2c_ro_caps,
+                   BYTEPIPE_REGION_PAGES, "in_p2c") != 0) return -3;
+    /* in_c2p: RW -> orch (producer), RO -> responder. */
+    if (map_ring(env, orch, NULL, g_in_c2p_frames, BYTEPIPE_IN_C2P_VADDR,
+                 seL4_ReadWrite, BYTEPIPE_REGION_PAGES, "in_c2p->orch(rw)") != 0) return -4;
+    if (map_ring(env, responder, g_in_c2p_ro_caps, NULL, BYTEPIPE_IN_C2P_VADDR,
+                 seL4_CanRead, BYTEPIPE_REGION_PAGES, "in_c2p->resp(ro)") != 0) return -5;
+    /* in_p2c: RW -> responder (producer), RO -> orch. */
+    if (map_ring(env, responder, NULL, g_in_p2c_frames, BYTEPIPE_IN_P2C_VADDR,
+                 seL4_ReadWrite, BYTEPIPE_REGION_PAGES, "in_p2c->resp(rw)") != 0) return -6;
+    if (map_ring(env, orch, g_in_p2c_ro_caps, NULL, BYTEPIPE_IN_P2C_VADDR,
+                 seL4_CanRead, BYTEPIPE_REGION_PAGES, "in_p2c->orch(ro)") != 0) return -7;
+    printf("[root] inbound bytepipe SHM mapped · in_c2p@0x%lx in_p2c@0x%lx\n",
+           (unsigned long)BYTEPIPE_IN_C2P_VADDR, (unsigned long)BYTEPIPE_IN_P2C_VADDR);
     return 0;
 }

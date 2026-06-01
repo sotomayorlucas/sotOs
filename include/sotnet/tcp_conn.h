@@ -84,6 +84,8 @@ struct tcp_conn *tcp_conn_lookup(uint32_t remote_ip_be, uint16_t remote_port_be,
                                   uint16_t local_port_be);
 /* Find a LISTEN-state conn for the given local port. */
 struct tcp_conn *tcp_conn_find_listen(uint16_t local_port_be);
+/* Find an in-use, non-LISTEN conn by its monotonic conn_id (0 = invalid). */
+struct tcp_conn *tcp_conn_by_id(uint16_t conn_id);
 /* Iterate · returns slot 0..TCP_CONN_MAX-1, NULL when done.  Caller may pass
  * iter_state = -1 to start. */
 struct tcp_conn *tcp_conn_iter(int *iter_state);

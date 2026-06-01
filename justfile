@@ -171,7 +171,7 @@ run-honeypot timeout="150" log="/tmp/sottrace-honeypot.log":
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
         -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
         -device virtio-blk-pci,drive=sd0 \
-        -netdev user,id=net0,hostfwd=tcp::18080-:80 \
+        -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22 \
         -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
         > {{log}} 2>&1 || true
     @echo ""

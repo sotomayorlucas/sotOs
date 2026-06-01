@@ -53,8 +53,16 @@ static inline uint32_t t3_self_pid_(void) { return 0u; }
 int tcp_send_data(struct tcp_conn *conn, const uint8_t *buf, size_t len)
 {
     if (!conn) return -1;
-    if (conn->state != TCP_STATE_ESTABLISHED) {
-        printf("[tcp-data] send refused · state=%d not ESTABLISHED\n",
+    /* N2-T · also allow CLOSE_WAIT: a half-closed peer (it sent FIN, e.g. ncat
+     * after pushing its request) has stopped sending but our side can still
+     * transmit our reply.  A non-interactive honeypot client FINs immediately
+     * after the request, so the persona/echo reply round-trips back through the
+     * byte-pipe only after the conn is already in CLOSE_WAIT — refusing here
+     * silently dropped every reply. ESTABLISHED + CLOSE_WAIT are the two states
+     * where our send is valid. */
+    if (conn->state != TCP_STATE_ESTABLISHED &&
+        conn->state != TCP_STATE_CLOSE_WAIT) {
+        printf("[tcp-data] send refused · state=%d (not ESTABLISHED/CLOSE_WAIT)\n",
                (int)conn->state);
         return -1;
     }
@@ -143,6 +151,14 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
             conn->rcv_nxt = their_seq + (uint32_t)data_len;
             conn->rx_bytes += (uint64_t)data_len;
             sottrace_capture_append(conn->conn_id, payload, (uint32_t)data_len);
+
+            /* N2-T · if this is an inbound persona-port conn (local :80/:22),
+             * bridge the request to the net-phantom responder via in_c2p. */
+            uint16_t lport = __builtin_bswap16(conn->local_port_be);
+            if (lport == 80 || lport == 22) {
+                extern void orch_inbound_push(uint16_t, uint16_t, const uint8_t *, uint32_t);
+                orch_inbound_push(conn->conn_id, lport, payload, (uint32_t)data_len);
+            }
 
             /* Send pure ACK. */
             (void)tcp_send_segment(conn, TCP_FLAG_ACK, NULL, 0);

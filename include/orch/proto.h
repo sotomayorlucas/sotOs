@@ -200,6 +200,12 @@ typedef struct orch_bootstrap_info {
      * L12-beta will route connect(AF_UNIX, "/run/user/1000/wayland-0") to this
      * slot. 0 means compositor unavailable and AF_UNIX wayland-0 must fail. */
     uint64_t  wayland_listen_ep_slot;
+    /* N2-T · inbound framed transport · 1 if root mapped the SECOND (inbound)
+     * byte-pipe ring pair (SPSC rings live at BYTEPIPE_IN_C2P_VADDR /
+     * BYTEPIPE_IN_P2C_VADDR · see include/sotnet/bytepipe.h).  0 = inbound
+     * disabled.  Appended as the LAST field (no layout/word-index change to any
+     * existing EP-slot field · root serializes word-by-word). */
+    uint64_t  bytepipe2_ready;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.
@@ -331,6 +337,12 @@ typedef struct orch_bench_req {
  * MR(2) = persona_kind (persona_kind_t · see include/net-phantom/personae.h)
  */
 #define ORCH_OP_PHANTOM_PLANT 31
+
+/* N2-T · inbound framed transport · drive the inbound byte-pipe (in_c2p) from
+ * an external request and read the phantom's reply (in_p2c).  Opcodes 1-34 are
+ * all taken; 35 is the next free value. */
+#define ORCH_OP_PHANTOM_INBOUND 35
+void orch_inbound_push(uint16_t conn_id, uint16_t local_port, const uint8_t *data, uint32_t len);
 
 #define ORCH_SOTFS_WRITE_AT_CHUNK 256
 typedef struct {

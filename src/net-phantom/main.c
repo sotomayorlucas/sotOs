@@ -25,6 +25,7 @@
 #include <orch/proto.h>
 #include <net-phantom/personae.h>
 #include <sotnet/bytepipe.h>
+#include <sotnet/bytepipe_frame.h>
 #include "tls_selftest.h"
 
 /* SEL4UTILS_INITIAL_EP_SLOT = 1 in the standard sel4utils layout.
@@ -41,6 +42,10 @@ static seL4_CPtr g_orch_callback_ep = 0;
  * pushes its reply).  g_c2p_rd is the responder's private read cursor. */
 static int      g_bytepipe_ready = 0;
 static uint32_t g_c2p_rd         = 0;
+/* N2-T · inbound framed transport · phantom is the in_c2p consumer + in_p2c producer.
+ * File-scope so the responder loop branch (later task) can read them. */
+static int      g_bytepipe2_ready = 0;
+static uint32_t g_in_c2p_rd       = 0;   /* phantom is the in_c2p consumer */
 
 /* sotNet γ-3-γ-2b · per-connection TLS server sessions, keyed by (pid,dst).
  * A real redirected client's handshake spans several redirect doorbells; the
@@ -125,6 +130,17 @@ int main(int argc, char *argv[]) {
         bytepipe_ring_t *c2p = (bytepipe_ring_t *)BYTEPIPE_C2P_VADDR;
         uint32_t m = __atomic_load_n(&c2p->magic, __ATOMIC_ACQUIRE);
         printf("[phantom-srv] bytepipe ready · c2p magic=0x%08x %s\n",
+               m, (m == BYTEPIPE_MAGIC) ? "(live)" : "(NOT live!)");
+    }
+
+    /* argv[4]: N2-T · inbound framed transport · phantom produces in_p2c +
+     * verifies orch's in_c2p magic is live cross-vspace. */
+    if (argc > 4 && argv[4]) g_bytepipe2_ready = (atol(argv[4]) != 0) ? 1 : 0;
+    if (g_bytepipe2_ready) {
+        bytepipe_producer_init((bytepipe_ring_t *)BYTEPIPE_IN_P2C_VADDR);
+        bytepipe_ring_t *in_c2p = (bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR;
+        uint32_t m = __atomic_load_n(&in_c2p->magic, __ATOMIC_ACQUIRE);
+        printf("[phantom-srv] inbound bytepipe ready · in_c2p magic=0x%08x %s\n",
                m, (m == BYTEPIPE_MAGIC) ? "(live)" : "(NOT live!)");
     }
 
@@ -320,6 +336,22 @@ int main(int argc, char *argv[]) {
                     }
                 }
             }
+        } else if (op == ORCH_OP_PHANTOM_INBOUND) {
+            /* N2-T · drain inbound request frames from in_c2p and ECHO each back
+             * on in_p2c, tagged with the same conn_id. (Throwaway — N2-R replaces
+             * the echo with the persona engine.) orch drains in_p2c by poll, so no
+             * callback NBSend is needed here. */
+            if (g_bytepipe2_ready) {
+                bytepipe_ring_t *in_c2p = (bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR;
+                bytepipe_ring_t *in_p2c = (bytepipe_ring_t *)BYTEPIPE_IN_P2C_VADDR;
+                bytepipe_frame_hdr_t fh;
+                static uint8_t fbuf[BYTEPIPE_DATA_BYTES];
+                while (bytepipe_pull_frame(in_c2p, &g_in_c2p_rd, &fh, fbuf, sizeof fbuf)) {
+                    bytepipe_push_frame(in_p2c, fh.conn_id, fh.local_port, fbuf, fh.len);
+                    printf("[phantom-srv] inbound echo · conn=%u port=%u %u bytes\n",
+                           fh.conn_id, fh.local_port, fh.len);
+                }
+            }
         } else if (op == ORCH_OP_PHANTOM_PLANT) {
             uint32_t dst_ip_be   = (uint32_t)seL4_GetMR(0);
             uint16_t dst_port_be = (uint16_t)seL4_GetMR(1);
@@ -333,7 +365,15 @@ int main(int argc, char *argv[]) {
         } else {
             printf("[phantom-srv] unknown op=%lu\n", (unsigned long)op);
         }
-        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+        /* N2-T · ORCH_OP_PHANTOM_INBOUND is delivered by orch via seL4_NBSend
+         * (no reply cap) and its reply travels back over the in_p2c ring, so it
+         * needs no IPC reply.  Replying to its absent reply cap is a wasted
+         * syscall on every inbound segment — skip it.  (The other ops also
+         * arrive via NBSend today, but their shared Reply is the pre-existing
+         * harmless pattern; only the new inbound op is guarded here to avoid the
+         * per-segment waste.) */
+        if (op != ORCH_OP_PHANTOM_INBOUND)
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
     }
     return 0;
 }

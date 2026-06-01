@@ -139,6 +139,15 @@ struct tcp_conn *tcp_conn_find_listen(uint16_t local_port_be)
     return NULL;
 }
 
+struct tcp_conn *tcp_conn_by_id(uint16_t conn_id)
+{
+    if (conn_id == 0) return NULL;                 /* 0 = LISTEN slot / invalid */
+    for (int i = 0; i < TCP_CONN_MAX; ++i)
+        if (g_tcp_conns[i].in_use && g_tcp_conns[i].conn_id == conn_id)
+            return &g_tcp_conns[i];
+    return NULL;
+}
+
 struct tcp_conn *tcp_conn_iter(int *iter_state)
 {
     if (!iter_state) return NULL;
