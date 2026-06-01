@@ -30,11 +30,12 @@ void tls_selftest_run(void) {
     static br_x509_minimal_context xc;
     uint8_t seed[32];
 
-    /* Server: static-RSA single suite (TLS_RSA_WITH_AES_128_CBC_SHA).
-     * BearSSL's engine owns its HMAC-DRBG; there is no OS seeder on this
-     * freestanding target, so inject entropy BEFORE reset (reset generates the
-     * handshake random immediately and would otherwise fail with NO_RANDOM). */
-    br_ssl_server_init_minr2g(&sc, CHAIN, CHAIN_LEN, &SERVER_KEY);
+    /* Server: ECDHE-RSA single suite (TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+     * 0xc02f · PFS · JA3S Fase 1). BearSSL's engine owns its HMAC-DRBG; there is
+     * no OS seeder on this freestanding target, so inject entropy BEFORE reset
+     * (reset generates the handshake random + the ECDHE ephemeral immediately and
+     * would otherwise fail with NO_RANDOM). */
+    br_ssl_server_init_mine2g(&sc, CHAIN, CHAIN_LEN, &SERVER_KEY);
     br_ssl_engine_set_buffer(&sc.eng, g_srv_iobuf, sizeof g_srv_iobuf, 1);
     tls_rng_fill(seed, sizeof seed);
     br_ssl_engine_inject_entropy(&sc.eng, seed, sizeof seed);
