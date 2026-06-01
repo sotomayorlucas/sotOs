@@ -106,6 +106,14 @@ void trace_emit_close(int slot, uint32_t fake_pid, uint16_t conn_id,
     ev.detail.net.ip_be = (uint32_t)tx_bytes;  /* tx low-32 in net.ip_be (>4GB truncated · fine for honey sessions) */
     ring_publish(ring_of(slot), &ev);
 }
+void trace_emit_persona(int slot, uint16_t conn_id, uint16_t local_port, uint32_t reply_len) {
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.type = SG_EV_PERSONA_SERVED;
+    ev.conn_id = conn_id; ev.timestamp = ++g_trace_seq;
+    ev.detail.net.port_be = local_port;        /* host-order local port, stored as-is */
+    ev.detail.net.len = reply_len;             /* bytes served back to the adversary */
+    ring_publish(ring_of(slot), &ev);
+}
 void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid; ev.type = SG_EV_MIRROR_DROP;
@@ -203,6 +211,14 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
             snprintf(buf, n, "[sottrace] seq=%llu pid=%u MIRROR_DROP path=%s",
                 (unsigned long long)e->timestamp, e->pid, e->detail.fs.path);
             break;
+        case SG_EV_PERSONA_SERVED: {
+            const char *proto = e->detail.net.port_be == 80  ? "HTTP"  :
+                                e->detail.net.port_be == 22  ? "SSH"   :
+                                e->detail.net.port_be == 443 ? "HTTPS" : "?";
+            snprintf(buf, n, "[sottrace] seq=%llu conn=%u PERSONA %s :%u served %llu bytes",
+                (unsigned long long)e->timestamp, e->conn_id, proto,
+                e->detail.net.port_be, (unsigned long long)e->detail.net.len);
+            break; }
         default:
             snprintf(buf, n, "[sottrace] seq=%llu pid=%u kind=%u",
                 (unsigned long long)e->timestamp, e->pid, e->type);

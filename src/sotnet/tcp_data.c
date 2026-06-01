@@ -155,7 +155,7 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
             /* N2-T · if this is an inbound persona-port conn (local :80/:22),
              * bridge the request to the net-phantom responder via in_c2p. */
             uint16_t lport = __builtin_bswap16(conn->local_port_be);
-            if (lport == 80 || lport == 22) {
+            if (lport == 80 || lport == 22 || lport == 443) {
                 extern void orch_inbound_push(uint16_t, uint16_t, const uint8_t *, uint32_t);
                 orch_inbound_push(conn->conn_id, lport, payload, (uint32_t)data_len);
             }

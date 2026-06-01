@@ -31,6 +31,10 @@ static uint16_t g_conn_id_next = 1;
 /* sottrace v1 · wake a sotbox parked in blocking accept() (no-op returning 0
  * when no box is parked).  Defined in src/lucas/handlers_net.c. */
 extern int lucas_accept_wake_waiter(void);
+/* N2-R Phase B · orch's inbound-push doorbell (defined in src/orch/main.c).
+ * A len=0 push is the SSH server-speaks-first greet trigger. */
+extern void orch_inbound_push(uint16_t conn_id, uint16_t local_port,
+                              const uint8_t *data, uint32_t len);
 
 /* ------------------------------------------------------------------ */
 /* Byte-swap helpers (file-local · mirror tcp.c).                     */
@@ -147,6 +151,12 @@ void tcp_server_on_ack(struct tcp_conn *conn, const uint8_t *frame, size_t len)
     /* sottrace v1 · wake any sotbox parked in blocking accept() · the conn is
      * now ESTABLISHED + accept-ready (listen_slot >= 0).  No-op if none. */
     lucas_accept_wake_waiter();
+
+    /* N2-R Phase B · SSH is server-speaks-first: the instant a :22 conn is
+     * ESTABLISHED, fire a len=0 greet so net-phantom emits the SSH banner
+     * without waiting for client bytes.  (Banner logic = Task B2.) */
+    if (srv_ntohs_(conn->local_port_be) == 22)
+        orch_inbound_push(conn->conn_id, 22, (const uint8_t *)0, 0);
 
     const uint8_t *rip = (const uint8_t *)&conn->remote_ip_be;
     printf("[tcp-server] ESTABLISHED %u.%u.%u.%u:%u \xe2\x86\x94 :%u (conn ready for accept)\n",
