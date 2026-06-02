@@ -89,6 +89,11 @@ void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path);
  * on cursor==0 so it fires once per open (not per chunk). */
 void trace_emit_fs(int slot, uint32_t pid, uint16_t op, uint64_t bytes,
                    const char *path);
+/* sottrace · P3a · a network connection event into the trace rings. type =
+ * SG_EV_NET_CONNECT (egress connect; SEND/RECV reserved). ip_be/port_be are
+ * network byte order; conn_id is 0 for egress conns (no conn_id allocated). */
+void trace_emit_net(int slot, uint32_t pid, uint16_t conn_id, uint16_t type,
+                    uint32_t ip_be, uint16_t port_be, uint64_t bytes);
 
 /* --- slot lifecycle --- */
 void sottrace_reset_slot(int slot);      /* zero a reused slot's ring */

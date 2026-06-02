@@ -166,6 +166,22 @@ void trace_emit_fs(int slot, uint32_t pid, uint16_t op, uint64_t bytes,
     ring_publish(ring_of(slot), &ev);
 }
 
+/* sottrace · P3a · a network connection event (egress CONNECT primarily; SEND/
+ * RECV reserved). ip_be/port_be are network byte order (as stored on the wire /
+ * in sockaddr_in); the formatter decomposes them LSB-first like the ACCEPT case.
+ * conn_id is 0 for egress conns (tcp_active_open conns carry no conn_id). */
+void trace_emit_net(int slot, uint32_t pid, uint16_t conn_id, uint16_t type,
+                    uint32_t ip_be, uint16_t port_be, uint64_t bytes) {
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.pid = pid; ev.type = type;
+    ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
+    ev.detail.net.ip_be = ip_be;
+    ev.detail.net.port_be = port_be;
+    ev.detail.net.pad = 0;
+    ev.detail.net.len = bytes;
+    ring_publish(ring_of(slot), &ev);
+}
+
 void sottrace_reset_slot(int slot) {
     int idx = ring_of(slot);
     if (idx == SOTTRACE_SYS_RING && (slot < 0 || slot >= SOTTRACE_MAX_SLOTS)) return;
@@ -251,6 +267,19 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->pid, e->conn_id,
                 ip&0xFF,(ip>>8)&0xFF,(ip>>16)&0xFF,(ip>>24)&0xFF,
                 __builtin_bswap16(e->detail.net.port_be), __builtin_bswap16(e->detail.net.pad));
+            break; }
+        case SG_EV_NET_CONNECT:
+        case SG_EV_NET_SEND:
+        case SG_EV_NET_RECV: {
+            const char *op = e->type == SG_EV_NET_CONNECT ? "CONNECT" :
+                             e->type == SG_EV_NET_SEND     ? "SEND"    : "RECV";
+            uint32_t ip = e->detail.net.ip_be;
+            snprintf(buf, n,
+                "[sottrace] tsc=%llu pid=%u NET %s %u.%u.%u.%u:%u bytes=%llu conn=%u",
+                (unsigned long long)e->timestamp, e->pid, op,
+                ip&0xFF,(ip>>8)&0xFF,(ip>>16)&0xFF,(ip>>24)&0xFF,
+                __builtin_bswap16(e->detail.net.port_be),
+                (unsigned long long)e->detail.net.len, e->conn_id);
             break; }
         case SG_EV_CONN_CLOSE:
             snprintf(buf, n, "[sottrace] tsc=%llu pid=%u conn=%u CLOSE rx=%llu tx=%u",
