@@ -425,6 +425,12 @@ typedef struct lucas_state {
      * must be torn down WITHOUT freeing the shared frame objects (B2). */
     int         seL4_objects_owned;
     int         forked;
+
+    /* P2b · anti-DoS fork-bomb containment. */
+    uint32_t fork_attempts;     /* cumulative fork+clone calls (success OR -EAGAIN) */
+    int      doomed;            /* 1 = flagged for teardown (frozen hostile cell/subtree) */
+    int      parent_slot;       /* fork parent's slot_index; -1 for the primary / non-forked */
+    int      child_storage_idx; /* fork.c child_storage[] index, or -1; freed on reap */
 } lucas_state_t;
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read

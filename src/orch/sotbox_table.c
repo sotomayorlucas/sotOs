@@ -140,12 +140,11 @@ void sotbox_destroy(int slot) {
     lucas_state_t *st = g_slots[slot];
     if (!st || !st->seL4_objects_owned) return;
 
-    /* B2 deferred: a forked child shares parent frames as cap-copies that are
-     * NOT children of its arena untyped → revoke wouldn't reclaim them, and its
-     * arena was never acquired (fork path doesn't arena-back yet).  Skip. */
-    if (st->forked || !st->arena) {
-        printf("[p2a] destroy slot=%d pid=%d · no arena (forked/legacy) — SKIP\n",
-               slot, st->fake_pid);
+    /* P2b · forked children now acquire their OWN arena (fork.c), and the shared-TEXT
+     * cap-copies live in the child arena's cslot range so the uniform delete-sweep in
+     * sotbox_arena_revoke reclaims them.  So a forked child is reclaimed like any sotbox;
+     * only a truly arena-less state (no arena to revoke) is skipped. */
+    if (!st->arena) {   /* no arena → nothing to revoke */
         return;
     }
     vka_t *vka = st->vka;

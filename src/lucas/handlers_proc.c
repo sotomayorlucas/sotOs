@@ -7,6 +7,7 @@
 
 #include "handlers.h"
 #include "state.h"
+#include "antidos.h"        /* P2b · SOTBOX_FORK_QUOTA + lucas_antidos_freeze */
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
 #include <lucas/fs_trace.h>
@@ -467,6 +468,8 @@ int64_t lucas_sys_fork(lucas_state_t *st,
                        uint64_t _0, uint64_t _1, uint64_t _2,
                        uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)_0; (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    if (++st->fork_attempts > SOTBOX_FORK_QUOTA)
+        return lucas_antidos_freeze(st);
     printf("[lucas] fork()\n");
     return sotbox_fork(st);
 }
@@ -533,6 +536,10 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
      * fake_pid into parent_tid_ptr · operator-visible note logged so
      * a future PR landing real pidfd_open() can stop fudging this. */
     (void)newsp; (void)tls;
+    /* P2b · count a fork-like clone toward the fork-bomb quota (a real pthread
+     * thread-create — CLONE_VM|CLONE_THREAD — is handled above and NOT counted). */
+    if (++st->fork_attempts > SOTBOX_FORK_QUOTA)
+        return lucas_antidos_freeze(st);
     printf("[clone] forwarding to fork (no CLONE_THREAD)\n");
     int64_t child_pid = sotbox_fork(st);
 

@@ -137,17 +137,27 @@ void sotbox_arena_revoke(sotbox_arena_t *a)
     if (!a) return;
     cspacepath_t p;
     vka_cspace_make_path(orch_vka(), a->ut, &p);
-    int e = seL4_CNode_Revoke(p.root, p.capPtr, p.capDepth);  /* delete all children + reset freeIndex */
+    int e = seL4_CNode_Revoke(p.root, p.capPtr, p.capDepth);   /* delete untyped children + reset freeIndex */
     if (e != seL4_NoError) {
-        /* A failed revoke means objects survive AND we are about to reset the bump
-         * → next acquire would retype into occupied slots.  Loud + do NOT reuse. */
         printf("[arena] FATAL revoke ut=%lu FAILED err=%d · arena NOT returned to pool\n",
                (unsigned long)a->ut, e);
         return;   /* leave in_use=true so the corrupt arena is never re-acquired */
     }
+    /* P2b · SWEEP the cslot range: delete any FOREIGN cap left behind — caps that are
+     * NOT children of this untyped and so survive the Revoke: the badged-EP mint
+     * (client_setup), parked kernel reply caps, and a fork child's shared-TEXT cap-copies
+     * (share_region_ro). seL4_CNode_Delete on an already-empty (revoked) slot is a harmless
+     * no-op. This makes revoke uniformly correct for primary + forked sotboxes. */
+    seL4_Word n = a->cslot_bump;
+    for (seL4_Word i = 0; i < n; ++i) {
+        cspacepath_t cp;
+        vka_cspace_make_path(orch_vka(), a->cslot_base + i, &cp);
+        seL4_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
+    }
     a->cslot_bump = 0;
     a->in_use     = false;
-    printf("[arena] revoke ut=%lu · reclaimed\n", (unsigned long)a->ut);
+    printf("[arena] revoke ut=%lu · reclaimed (+swept %lu cslots)\n",
+           (unsigned long)a->ut, (unsigned long)n);
 }
 
 int sotbox_arena_pool_count_free(void)

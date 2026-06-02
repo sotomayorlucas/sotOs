@@ -128,6 +128,13 @@ void trace_emit_input_inject(int slot, uint16_t conn_id, uint32_t n_events) {
     ev.detail.net.len = n_events;              /* event count injected into the Tier-2 seat */
     ring_publish(ring_of(slot), &ev);
 }
+void trace_emit_forkbomb_frozen(int slot, uint32_t fake_pid, uint32_t attempts) {
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.pid = fake_pid; ev.type = SG_EV_FORKBOMB_FROZEN;
+    ev.timestamp = ++g_trace_seq;
+    ev.detail.net.len = attempts;              /* cumulative fork/clone attempts at freeze */
+    ring_publish(ring_of(slot), &ev);
+}
 void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid; ev.type = SG_EV_MIRROR_DROP;
@@ -241,6 +248,11 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
         case SG_EV_INPUT_INJECT:
             snprintf(buf, n, "[sottrace] seq=%llu conn=%u INPUT_INJECT %llu events",
                 (unsigned long long)e->timestamp, e->conn_id,
+                (unsigned long long)e->detail.net.len);
+            break;
+        case SG_EV_FORKBOMB_FROZEN:
+            snprintf(buf, n, "[sottrace] seq=%llu pid=%u FORKBOMB_FROZEN attempts=%llu",
+                (unsigned long long)e->timestamp, e->pid,
                 (unsigned long long)e->detail.net.len);
             break;
         default:
