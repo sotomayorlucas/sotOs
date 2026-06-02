@@ -42,6 +42,22 @@ static inline uint32_t tcp_htonl_(uint32_t v) {
 }
 static inline uint32_t tcp_ntohl_(uint32_t v) { return tcp_htonl_(v); }
 
+/* JA3S Fase 2 · TCP/IP SYN-ACK fingerprint.
+ * Real TS-off Linux SYN-ACK option layout (captured from nginx:alpine,
+ * net.ipv4.tcp_timestamps=0): MSS=1460, NOP, NOP, SACK-permitted, NOP,
+ * Window-Scale=10 — 12 bytes, no EOL. Emitted ONLY on SYN-flagged segments
+ * (server SYN-ACK + client active-open SYN); non-SYN segments stay optionless
+ * (correct for a TS-off Linux). */
+static const uint8_t LINUX_SYNACK_OPTS[] = {
+    0x02, 0x04, 0x05, 0xb4,   /* MSS = 1460                          */
+    0x01, 0x01,               /* NOP, NOP                            */
+    0x04, 0x02,               /* SACK permitted                      */
+    0x01,                     /* NOP                                 */
+    0x03, 0x03, 0x0a,         /* Window scale = 10                   */
+};  /* sizeof == 12, a multiple of 4 */
+#define LINUX_SYNACK_WINDOW 64240u
+#define IP_FLAGS_DF tcp_htons_(0x4000)   /* Don't Fragment */
+
 static uint16_t tcp_csum(const uint8_t *pseudo, size_t pseudo_len,
                          const uint8_t *seg, size_t seg_len)
 {
@@ -171,9 +187,11 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
                      const uint8_t *data, size_t data_len)
 {
     if (!conn) return -1;
-    if (data_len > TCP_TX_BUF_SIZE) return -1;
+    /* JA3S Fase 2 · Linux TCP options only on SYN-flagged segments. */
+    size_t opt_len = (flags & TCP_FLAG_SYN) ? sizeof(LINUX_SYNACK_OPTS) : 0;
+    if (opt_len + data_len > TCP_TX_BUF_SIZE) return -1;   /* frame buffer bound */
 
-    size_t pkt_len = 14 + 20 + 20 + data_len;
+    size_t pkt_len = 14 + 20 + 20 + opt_len + data_len;
     if (pkt_len > 1500) return -1;
 
     static uint8_t frame[14 + 20 + 20 + TCP_TX_BUF_SIZE];
@@ -196,9 +214,9 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     /* IPv4 */
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->tos        = 0;
-    ip->total_len  = tcp_htons_((uint16_t)(20 + 20 + data_len));
-    ip->ident      = tcp_htons_(0x1234);
-    ip->flags_frag = 0;
+    ip->total_len  = tcp_htons_((uint16_t)(20 + 20 + opt_len + data_len));
+    ip->ident      = 0;                       /* modern Linux w/ DF: IP-ID 0 */
+    ip->flags_frag = IP_FLAGS_DF;             /* Don't Fragment (was 0) */
     ip->ttl        = 64;
     ip->proto      = 6;
     ip->hdr_csum   = 0;
@@ -211,14 +229,17 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     tcp->dst_port  = conn->remote_port_be;
     tcp->seq       = tcp_htonl_(conn->snd_nxt);
     tcp->ack       = tcp_htonl_(conn->rcv_nxt);
-    tcp->data_off  = (5u << 4);
+    tcp->data_off  = (uint8_t)(((20 + opt_len) / 4) << 4);
     tcp->flags     = flags;
-    tcp->window    = tcp_htons_(8192);
+    tcp->window    = tcp_htons_(LINUX_SYNACK_WINDOW);
     tcp->csum      = 0;
     tcp->urgent    = 0;
 
+    if (opt_len > 0) {
+        memcpy(frame + 14 + 20 + 20, LINUX_SYNACK_OPTS, opt_len);
+    }
     if (data && data_len > 0) {
-        memcpy(frame + 14 + 20 + 20, data, data_len);
+        memcpy(frame + 14 + 20 + 20 + opt_len, data, data_len);
     }
 
     /* TCP checksum over pseudo-header + segment (header + data) */
@@ -227,11 +248,11 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     memcpy(pseudo + 4, &ip->dst, 4);
     pseudo[8]  = 0;
     pseudo[9]  = 6;
-    uint16_t tcp_len_be = tcp_htons_((uint16_t)(20 + data_len));
+    uint16_t tcp_len_be = tcp_htons_((uint16_t)(20 + opt_len + data_len));
     memcpy(pseudo + 10, &tcp_len_be, 2);
 
     tcp->csum = tcp_csum(pseudo, sizeof(pseudo),
-                         (const uint8_t *)tcp, 20 + data_len);
+                         (const uint8_t *)tcp, 20 + opt_len + data_len);
 
     /* Cache the segment for retx (T5). */
     if (data && data_len > 0) {
@@ -271,7 +292,8 @@ static void send_rst(const uint8_t *in_frame, size_t in_len)
 
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->total_len  = tcp_htons_(40);
-    ip->ident      = tcp_htons_(0x1235);
+    ip->ident      = 0;                /* was tcp_htons_(0x1235) */
+    ip->flags_frag = IP_FLAGS_DF;      /* add this line — was left 0 by memset */
     ip->ttl        = 64;
     ip->proto      = 6;
     ip->src        = in_ip->dst;
@@ -288,6 +310,7 @@ static void send_rst(const uint8_t *in_frame, size_t in_len)
     uint8_t pseudo[12];
     memcpy(pseudo + 0, &ip->src, 4);
     memcpy(pseudo + 4, &ip->dst, 4);
+    pseudo[8] = 0;
     pseudo[9] = 6;
     uint16_t tlen = tcp_htons_(20);
     memcpy(pseudo + 10, &tlen, 2);
