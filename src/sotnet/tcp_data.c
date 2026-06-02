@@ -150,7 +150,7 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
              * copy length) · the peer expects us to ACK what it sent. */
             conn->rcv_nxt = their_seq + (uint32_t)data_len;
             conn->rx_bytes += (uint64_t)data_len;
-            sottrace_capture_append(conn->conn_id, payload, (uint32_t)data_len);
+            sottrace_capture_append(conn->conn_id, SOTTRACE_DIR_IN, payload, (uint32_t)data_len);
 
             /* N2-T · if this is an inbound persona-port conn (local :80/:22),
              * bridge the request to the net-phantom responder via in_c2p. */

@@ -412,13 +412,17 @@ static int cmd_sottrace_live(seL4_CPtr orch_ep, int on)
     return 0;
 }
 
-/* sottrace · paginated hex dump of a connection's captured forensic payload
- * (the T8 store). Loops ORCH_OP_QUERY_TRACE_PAYLOAD pages until drained. */
-static int cmd_sottrace_payload(seL4_CPtr orch_ep, uint16_t conn_id)
+/* sottrace · dump ONE direction of a connection's captured forensic payload.
+ * dir_bit = 0 (IN) or 0x80000000u (OUT) — encoded in MR(1)'s high bit so the
+ * Call stays length=2 (no extra MR). Loops pages until drained. label is the
+ * "IN"/"OUT" header tag. */
+static int sottrace_payload_stream(seL4_CPtr orch_ep, uint16_t conn_id,
+                                   uint32_t dir_bit, const char *label)
 {
     uint32_t offset = 0, total = 0, dropped = 0; int found = 0;
+    printf("[payload] %s conn=%u\n", label, conn_id);
     for (;;) {
-        seL4_SetMR(0, conn_id); seL4_SetMR(1, offset);
+        seL4_SetMR(0, conn_id); seL4_SetMR(1, offset | dir_bit);
         seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_QUERY_TRACE_PAYLOAD, 0, 0, 2));
         orch_trace_payload_reply_t pr; memset(&pr, 0, sizeof(pr));
         size_t nw = sizeof(pr)/sizeof(seL4_Word); seL4_Word *d=(seL4_Word*)&pr;
@@ -436,8 +440,17 @@ static int cmd_sottrace_payload(seL4_CPtr orch_ep, uint16_t conn_id)
         offset += pr.page_len;
         if (offset >= pr.total_len) break;
     }
-    printf("[sottrace] payload conn=%u · %s · %u bytes (%u dropped)\n",
-           conn_id, found ? "found" : "no capture", total, dropped);
+    printf("[payload] %s conn=%u · %s · %u bytes (%u dropped)\n",
+           label, conn_id, found ? "found" : "no capture", total, dropped);
+    return 0;
+}
+
+/* sottrace · paginated hex dump of a connection's captured forensic payload
+ * (the T8 store), BOTH directions: request (IN) then reply (OUT). */
+static int cmd_sottrace_payload(seL4_CPtr orch_ep, uint16_t conn_id)
+{
+    sottrace_payload_stream(orch_ep, conn_id, 0u, "IN");
+    sottrace_payload_stream(orch_ep, conn_id, 0x80000000u, "OUT");
     return 0;
 }
 
