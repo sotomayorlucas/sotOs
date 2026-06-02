@@ -674,6 +674,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         /* L14a-C1 · honey screenshot map (RO view into the Tier-2 client). */
         extern uintptr_t orch_honey_map_view(vspace_t*, uintptr_t, uint32_t*, uint32_t*, uint32_t*);
         extern int orch_honey_ready(void);
+        extern void trace_emit_input_inject(int, uint16_t, uint32_t);
 
         /* wl_registry.bind(name, iface, version, new_id): obj is a registry id
          * (!= the wl_display id 1), opcode 0.  Wire (matches compositor):
@@ -694,6 +695,15 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
             uint32_t bound = req[nwords - 1];   /* bound new_id is the last word */
             st->fds[fd].wl_capture_obj_id = bound;
             printf("[l14a-bind] registry=%u name=3 (sotos_capture) -> obj_id=%u\n",
+                   obj, bound);
+        }
+
+        /* L14b · wl_registry.bind for the wl_seat global (name==4).  Record the
+         * bound new_id so a later poll request on it triggers synthetic input. */
+        else if (obj != 1 && opcode == 0 && nwords >= 4 && req[2] == 4) {
+            uint32_t bound = req[nwords - 1];   /* bound new_id is the last word */
+            st->fds[fd].wl_seat_obj_id = bound;
+            printf("[l14b-bind] registry=%u name=4 (wl_seat) -> obj_id=%u\n",
                    obj, bound);
         }
 
@@ -749,6 +759,34 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                        st->fake_pid, (unsigned long)va, cw, ch);
                 return (int64_t)len;   /* write() succeeds; the client read()s the 5-word reply */
             }
+        }
+
+        /* L14b · wl_seat poll: a Tier-2 client polled the bound wl_seat object.
+         * Inject a deterministic synthetic input batch into the client's read
+         * buffer so the honey desktop looks "live".  Gated on the bound obj id
+         * + opcode 1 so it never fires on get_registry/bind/capture frames. */
+        else if (st->tier >= 2
+                 && st->fds[fd].wl_seat_obj_id != 0
+                 && obj == st->fds[fd].wl_seat_obj_id
+                 && opcode == 1) {                          /* sotOs wl_seat poll */
+            /* deterministic synthetic input batch: [count, count*(type,a,b)].
+             * type 1 = pointer motion (a=x,b=y); type 2 = key (a=keycode,b=state). */
+            static const uint32_t EV[8][3] = {
+                {1,100,100},{1,120,110},{1,140,90},{1,160,120},   /* cursor path */
+                {2,38,1},{2,38,0},{2,39,1},{2,28,1},              /* keys: l down/up, s down, Enter down */
+            };
+            uint32_t batch[1 + 8*3];
+            batch[0] = 8;
+            for (int e = 0; e < 8; ++e) { batch[1+e*3]=EV[e][0]; batch[2+e*3]=EV[e][1]; batch[3+e*3]=EV[e][2]; }
+            memcpy(st->fds[fd].wl_rx, batch, sizeof batch);        /* 100 bytes <= wl_rx[256] */
+            st->fds[fd].wl_rx_len = sizeof batch; st->fds[fd].wl_rx_cursor = 0;
+            /* byte-wise FNV-1a over the 100 batch bytes — MUST match the fixture's
+             * byte-wise checksum (same as the L14a capture-loop style). */
+            uint32_t hh = 2166136261u; const uint8_t *bp = (const uint8_t*)batch;
+            for (size_t i = 0; i < sizeof batch; ++i) { hh ^= bp[i]; hh *= 16777619u; }
+            trace_emit_input_inject(-1, 0, 8);
+            printf("[l14b-inject] pid=%u 8 events fnv1a=0x%08x\n", st->fake_pid, hh);
+            return (int64_t)len;
         }
     }
 

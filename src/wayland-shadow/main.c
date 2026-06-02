@@ -25,11 +25,12 @@ static const struct wl_global GLOBALS[] = {
     { 1, "wl_compositor",  14, 4 },
     { 2, "wl_shm",          7, 1 },
     { 3, "sotos_capture",  14, 1 },
+    { 4, "wl_seat",         8, 1 },
 };
 #define N_GLOBALS (sizeof(GLOBALS) / sizeof(GLOBALS[0]))
 
 /* Server-side object table — same approach as honest compositor. */
-enum wl_otype { WL_NONE=0, WL_REGISTRY, WL_SHM, WL_COMPOSITOR_OBJ, WL_POOL, WL_BUFFER, WL_SURFACE };
+enum wl_otype { WL_NONE=0, WL_REGISTRY, WL_SHM, WL_COMPOSITOR_OBJ, WL_POOL, WL_BUFFER, WL_SURFACE, WL_CAPTURE_OBJ, WL_SEAT_OBJ };
 struct wl_obj { uint32_t id; enum wl_otype type; };
 static struct wl_obj g_objs[32]; static int g_nobjs = 0;
 static struct wl_obj *obj_add(uint32_t id, enum wl_otype t){
@@ -149,7 +150,11 @@ int main(int argc, char *argv[])
                     seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
                     continue;
                 }
-                obj_add(bound, name == 1 ? WL_COMPOSITOR_OBJ : WL_SHM);
+                enum wl_otype t = (name==1) ? WL_COMPOSITOR_OBJ
+                                : (name==2) ? WL_SHM
+                                : (name==3) ? WL_CAPTURE_OBJ
+                                : (name==4) ? WL_SEAT_OBJ : WL_NONE;
+                obj_add(bound, t);
                 printf("[wl-shadow] bind name=%u interface=%s version=%u new_id=%u · ack\n",
                        name, g->iface, version, bound);
                 /* Capture-request handling for sotos_capture (name=3) is a LATER task.
