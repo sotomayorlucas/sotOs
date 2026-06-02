@@ -121,6 +121,13 @@ void trace_emit_honey_screenshot(int slot, uint16_t conn_id, uint32_t reply_len)
     ev.detail.net.len = reply_len;             /* bytes of honey pixels exposed to the client */
     ring_publish(ring_of(slot), &ev);
 }
+void trace_emit_input_inject(int slot, uint16_t conn_id, uint32_t n_events) {
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.type = SG_EV_INPUT_INJECT;
+    ev.conn_id = conn_id; ev.timestamp = ++g_trace_seq;
+    ev.detail.net.len = n_events;              /* event count injected into the Tier-2 seat */
+    ring_publish(ring_of(slot), &ev);
+}
 void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid; ev.type = SG_EV_MIRROR_DROP;
@@ -228,6 +235,11 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
             break; }
         case SG_EV_HONEY_SCREENSHOT:
             snprintf(buf, n, "[sottrace] seq=%llu conn=%u HONEY_SCREENSHOT served %llu bytes",
+                (unsigned long long)e->timestamp, e->conn_id,
+                (unsigned long long)e->detail.net.len);
+            break;
+        case SG_EV_INPUT_INJECT:
+            snprintf(buf, n, "[sottrace] seq=%llu conn=%u INPUT_INJECT %llu events",
                 (unsigned long long)e->timestamp, e->conn_id,
                 (unsigned long long)e->detail.net.len);
             break;

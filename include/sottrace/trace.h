@@ -72,6 +72,9 @@ void trace_emit_close (int slot, uint32_t fake_pid, uint16_t conn_id,
 void trace_emit_persona(int slot, uint16_t conn_id, uint16_t local_port, uint32_t reply_len);
 /* sottrace · L14a · a honey screenshot view was mapped RO into a Tier-2 client. */
 void trace_emit_honey_screenshot(int slot, uint16_t conn_id, uint32_t reply_len);
+/* sottrace · L14b · synthetic input event(s) injected into a Tier-2 wl_seat client.
+ * n_events is the count of wl_pointer/wl_keyboard/wl_touch events injected. */
+void trace_emit_input_inject(int slot, uint16_t conn_id, uint32_t n_events);
 void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path);
 
 /* --- slot lifecycle --- */

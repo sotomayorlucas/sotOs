@@ -197,6 +197,84 @@ void _start(void)
         log_capture(pfx, sizeof(pfx) - 1, w, h, chk);
     }
 
+    /* === wl_seat flow: bind + poll + read synthetic input batch === */
+
+    /* 5) wl_registry.bind(name=4, "wl_seat", version=1, new_id=4).
+     * "wl_seat" = 7 chars + NUL = 8 bytes; padded to 8 (2 words).
+     * Frame = [reg, hdr, name, slen, str0, str1, version, new_id] = 8 words (32 bytes). */
+    {
+        u32 b[8];
+        b[0] = 2;                           /* registry object id */
+        b[1] = ((u32)32 << 16) | 0;         /* size 32, opcode 0 = bind */
+        b[2] = 4;                           /* global name = 4 (wl_seat) */
+        b[3] = 8;                           /* interface strlen incl NUL */
+        /* "wl_seat\0" packed little-endian into 2 words */
+        b[4] = (u32)'w' | ((u32)'l' << 8) | ((u32)'_' << 16) | ((u32)'s' << 24);
+        b[5] = (u32)'e' | ((u32)'a' << 8) | ((u32)'t' << 16) | (0u << 24);
+        b[6] = 1;                           /* version */
+        b[7] = 4;                           /* bound new_id = wl_seat id */
+        if (raw_syscall3(SYS_write, fd, (long)b, (long)sizeof(b))
+            != (long)sizeof(b))
+            DIE_LIT("[wl-evil] bind wl_seat write FAIL\n");
+    }
+
+    /* 6) wl_seat.poll() on obj=4, opcode 1, 8 bytes (2 words). */
+    {
+        u32 p[2];
+        p[0] = 4;                           /* wl_seat object id */
+        p[1] = ((u32)8 << 16) | 1;          /* size 8, opcode 1 = poll */
+        if (raw_syscall3(SYS_write, fd, (long)p, (long)sizeof(p))
+            != (long)sizeof(p))
+            DIE_LIT("[wl-evil] wl_seat poll write FAIL\n");
+    }
+
+    /* 7) read the synthetic input event batch in one call.
+     * Format: [count, count*(type,a,b)] → count=8 → 1+24=25 u32 = 100 bytes.
+     * FNV-1a byte-wise over (1 + count*3)*4 bytes to match LUCAS's injected value. */
+    {
+        u8 buf[256];
+        for (usize i = 0; i < sizeof(buf); ++i) buf[i] = 0;
+        long n = raw_syscall3(SYS_read, fd, (long)buf, (long)sizeof(buf));
+        if (n <= 0)
+            DIE_LIT("[wl-evil] wl_seat read FAIL\n");
+
+        u32 count = ((u32 *)buf)[0];
+        usize blen = (usize)(1u + count * 3u) * 4u;
+
+        /* byte-wise FNV-1a — identical to capture checksum loop */
+        u32 h = 2166136261u;
+        for (usize i = 0; i < blen; ++i) {
+            h ^= buf[i];
+            h *= 16777619u;
+        }
+
+        /* log "[wl-evil] input N events fnv1a=0xHHHHHHHH\n" */
+        {
+            static const char hexd[] = "0123456789abcdef";
+            static const char pfx[]  = "[wl-evil] input ";
+            static const char mid[]  = " events fnv1a=0x";
+            char tmp[10];
+            int t = 0;
+            u32 x = count;
+            if (x == 0) tmp[t++] = '0';
+            while (x) { tmp[t++] = (char)('0' + (x % 10)); x /= 10; }
+            /* reverse digits */
+            char cnt_str[10];
+            usize cnt_len = 0;
+            while (t) cnt_str[cnt_len++] = tmp[--t];
+
+            char hex_str[9];
+            for (int i = 0; i < 8; ++i)
+                hex_str[i] = hexd[(h >> ((7 - i) * 4)) & 0xF];
+
+            write_lit(pfx,     sizeof(pfx) - 1);
+            write_lit(cnt_str, cnt_len);
+            write_lit(mid,     sizeof(mid) - 1);
+            write_lit(hex_str, 8);
+            write_lit("\n",    1);
+        }
+    }
+
     (void)raw_syscall3(SYS_exit, 0, 0, 0);
     for (;;) {}
 }
