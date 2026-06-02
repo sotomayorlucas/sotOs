@@ -214,6 +214,12 @@ typedef struct orch_bootstrap_info {
      * disabled.  Appended as the LAST field (no layout/word-index change to any
      * existing EP-slot field · root serializes word-by-word). */
     uint64_t  bytepipe2_ready;
+    /* L14a-A1 · shadow compositor listen EP cap in orch's CSpace.
+     * Root mints the wayland-shadow process's listen EP into orch so a later
+     * task can route flagged-hostile clients to the shadow (away from the
+     * honest compositor).  0 if shadow was not pre-spawned or mint failed
+     * → L14a deception routing disabled. */
+    uint64_t  wayland_shadow_ep_slot;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.

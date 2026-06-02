@@ -1980,6 +1980,40 @@ static int cmd_wl_shm(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_wl_evil · L14a-D1 · spawn the hostile screen-capture client AT TIER 2.
+ * Mirrors cmd_wl_shm but sets initial_tier=2 AND trusted=0: a trusted process
+ * cannot be tiered up (functor.c:54 `if (st->trusted && tier>0) return;`), so
+ * trusted=0 lets initial_tier=2 stick.  st->tier latches at spawn BEFORE the
+ * client's connect, so LUCAS deterministically routes it to the SHADOW
+ * compositor — where the only thing it can capture is the planted honey scene. */
+static int cmd_wl_evil(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t wle_msg;
+    memset(&wle_msg, 0, sizeof(wle_msg));
+    const char *wle_argv[] = { "wl_evil" };
+    strlcpy(wle_msg.binname, "wl_evil.bin", ORCH_SPAWN_BINNAME_BYTES);
+    wle_msg.argc         = 1;
+    wle_msg.profile      = 0;
+    wle_msg.initial_tier = 2;   /* Tier-2 · route to the SHADOW compositor */
+    wle_msg.trusted      = 0;   /* NOT trusted so the Tier-2 promotion sticks */
+    wle_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t l = strlen(wle_argv[0]) + 1;
+    memcpy(wle_msg.argv_pool, wle_argv[0], l);
+    size_t nw = sizeof(wle_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&wle_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[wl-evil] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[wl-evil] spawn OK · Tier-2 hostile capture client in flight\n");
+    }
+    return 0;
+}
+
 /* cmd_egress_probe · N1a · spawn the Tier-0e real-egress probe. */
 static int cmd_egress_probe(seL4_CPtr orch_ep)
 {
@@ -3638,6 +3672,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "wl-shm") == 0) {
         return cmd_wl_shm(orch_ep);
     }
+    if (strcmp(cmd, "wl-evil") == 0) {
+        return cmd_wl_evil(orch_ep);
+    }
     if (strcmp(cmd, "egress-probe") == 0) {
         return cmd_egress_probe(orch_ep);
     }
@@ -3852,6 +3889,7 @@ int main(int argc, char *argv[]) {
         "wayland-sync",                         /* L12-gamma · wl_display.sync round trip → callback done */
         "wayland-info",                         /* L12-delta · wl_registry globals + bind */
         "wl-shm",                               /* L13-D1 · hand-rolled wl_shm zero-copy pixel client → compositor commit checksum */
+        "wl-evil",                              /* L14a-D1 · Tier-2 (trusted=0) hostile capture client → reads planted Honey Screenshot from shadow compositor */
         "hello-dyn",                            /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
         "hello-dyn2",                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */
         "hello-ssl",                            /* N3/D3 · OpenSSL bait · lazy-mmap real libcrypto.so.3 (4.5MB) → [hello-ssl] libcrypto OK 7ba514f8 */

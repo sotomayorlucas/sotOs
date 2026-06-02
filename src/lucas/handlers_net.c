@@ -38,6 +38,8 @@ extern int orch_wayland_ready(void);
 extern seL4_CPtr orch_wayland_listen_ep(void);
 /* L13-A1 · compositor PD cap (PML4) minted by root, defined in orch/main.c. */
 extern seL4_CPtr orch_wayland_pd_cap(void);
+/* L14a-A1 · shadow compositor listen EP minted by root, defined in orch/main.c. */
+extern seL4_CPtr orch_wayland_shadow_ep(void);
 /* α · PR 4 · WAL writer for phantom redirects.  sotos-sotfs is linked
  * into the orch ELF (via sotOs-lucas) so this is an in-process call ·
  * gated by g_wal_attached from <sotfs/wal_ipc.h>. */
@@ -87,6 +89,9 @@ static const char PHANTOM_HTTP_REPLY[] =
 /* L13-B3 · compositor read base for wl_shm pools.  MUST equal the compositor's
  * read base in C1 (built to 0x60000000); A3 smoke mapped a frame here OK. */
 #define COMPOSITOR_SHM_POOL_BASE 0x60000000UL
+/* L14a-C1 · client vaddr base where the honey screenshot RO view is mapped.
+ * Clear of LUCAS_SHM_POOL_BASE 0x200000000 (L13's guest pool span) + anon/D3/N3. */
+#define LUCAS_HONEY_VIEW_BASE 0x210000000UL
 
 /* N-PHANTOM-SYNTH · is_phantom_redirected(st, fd).
  *
@@ -427,11 +432,15 @@ int64_t lucas_sys_connect(lucas_state_t *st,
         }
 
         st->fds[fd].wayland_connected = 1;
-        st->fds[fd].wayland_route_ep  = orch_wayland_listen_ep();
+        st->fds[fd].wayland_route_ep  = (st->tier >= 2 && orch_wayland_shadow_ep() != 0)
+            ? orch_wayland_shadow_ep()      /* hostile → isolated shadow compositor */
+            : orch_wayland_listen_ep();     /* normal → honest compositor */
         memset(st->fds[fd].unix_path, 0, sizeof(st->fds[fd].unix_path));
         for (size_t i = 0; i < sizeof(st->fds[fd].unix_path) - 1 && usa.path[i]; ++i) {
             st->fds[fd].unix_path[i] = usa.path[i];
         }
+        printf("[wayland] pid=%u connect tier=%d route=%s\n",
+               st->fake_pid, st->tier, (st->tier >= 2 && orch_wayland_shadow_ep() != 0) ? "SHADOW" : "compositor");
         printf("[wayland] pid=%d connect fd=%lu path=%s route_ep=%lu -> OK\n",
                st->fake_pid, (unsigned long)fd, st->fds[fd].unix_path,
                (unsigned long)st->fds[fd].wayland_route_ep);
@@ -662,6 +671,9 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
     if (n_extra == 0 && nwords >= 2) {
         uint32_t obj    = req[0];
         uint32_t opcode = req[1] & 0xFFFFu;
+        /* L14a-C1 · honey screenshot map (RO view into the Tier-2 client). */
+        extern uintptr_t orch_honey_map_view(vspace_t*, uintptr_t, uint32_t*, uint32_t*, uint32_t*);
+        extern int orch_honey_ready(void);
 
         /* wl_registry.bind(name, iface, version, new_id): obj is a registry id
          * (!= the wl_display id 1), opcode 0.  Wire (matches compositor):
@@ -672,6 +684,16 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
             uint32_t bound = req[nwords - 1];   /* bound new_id is the last word */
             st->fds[fd].wl_shm_obj_id = bound;
             printf("[l13-bind] registry=%u name=2 (wl_shm) -> obj_id=%u\n",
+                   obj, bound);
+        }
+
+        /* L14a-A1/C1 · wl_registry.bind for the sotos_capture global (name==3,
+         * advertised by the shadow compositor).  Record the bound new_id so a
+         * later request on it triggers the honey-screenshot map. */
+        else if (obj != 1 && opcode == 0 && nwords >= 4 && req[2] == 3) {
+            uint32_t bound = req[nwords - 1];   /* bound new_id is the last word */
+            st->fds[fd].wl_capture_obj_id = bound;
+            printf("[l14a-bind] registry=%u name=3 (sotos_capture) -> obj_id=%u\n",
                    obj, bound);
         }
 
@@ -703,6 +725,29 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                 printf("[l13-create_pool] memfd=%u pool=%d -> compositor @0x%lx size=%u\n",
                        memfd_fd, pid, (unsigned long)cva, cp_extra[1]);
                 return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, cp_extra, 2);
+            }
+        }
+
+        /* L14a-C1 · sotos_capture request: a Tier-2 client issued a capture on
+         * the bound sotos_capture object.  Map a fresh RO view of the planted
+         * honey screenshot frame into the client and reply addr+dims, so the
+         * client reads the planted GNOME scene.  Gated on the bound obj id so it
+         * never fires on get_registry/bind frames. */
+        else if (st->tier >= 2                       /* defense-in-depth: only hostile clients capture */
+                 && st->fds[fd].wl_capture_obj_id != 0
+                 && obj == st->fds[fd].wl_capture_obj_id
+                 && opcode == 0 && orch_honey_ready()) {
+            uint32_t cw=0, ch=0, cstride=0;
+            uintptr_t va = orch_honey_map_view(&st->client_vspace_abs, LUCAS_HONEY_VIEW_BASE, &cw, &ch, &cstride);
+            if (va) {
+                /* va is >32-bit (0x210000000) → send BOTH halves. 5 words = 20 bytes. */
+                uint32_t reply[5] = { (uint32_t)va, (uint32_t)(va >> 32), cw, ch, cstride };
+                memcpy(st->fds[fd].wl_rx, reply, sizeof reply);
+                st->fds[fd].wl_rx_len = sizeof reply; st->fds[fd].wl_rx_cursor = 0;
+                trace_emit_honey_screenshot(-1, 0 /* no conn_id · honey capture is fd-local */, cw*ch*4);
+                printf("[l14a-capture] pid=%u -> honey view @0x%lx %ux%u\n",
+                       st->fake_pid, (unsigned long)va, cw, ch);
+                return (int64_t)len;   /* write() succeeds; the client read()s the 5-word reply */
             }
         }
     }
