@@ -20,6 +20,7 @@
 #include <sotnet/tcp_conn.h>
 #include <sotnet/sotnet.h>
 #include <sotos/random.h>
+#include <sottrace/trace.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -163,6 +164,15 @@ void tcp_server_on_ack(struct tcp_conn *conn, const uint8_t *frame, size_t len)
            rip[0], rip[1], rip[2], rip[3],
            srv_ntohs_(conn->remote_port_be),
            srv_ntohs_(conn->local_port_be));
+
+    /* P3 · BLOCKER-1 · the inbound bridge serves host conns WITHOUT a guest
+     * accept() handler firing, so emit INBOUND_ACCEPT here at the ESTABLISHED
+     * point — this is the only conn_id->5-tuple record the host correlate tool
+     * can join on.  slot=-1 → system ring.  local_port_be is the REAL per-conn
+     * destination port from the SYN (NOT a hardcoded 80). */
+    trace_emit_accept(-1 /* system ring */, 0 /* server-side, no pid */,
+                      conn->conn_id, conn->remote_ip_be,
+                      conn->remote_port_be, conn->local_port_be);
 }
 
 /* ------------------------------------------------------------------ */

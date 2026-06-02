@@ -79,6 +79,11 @@ void trace_emit_input_inject(int slot, uint16_t conn_id, uint32_t n_events);
  * fake_pid is the offending cell's display pid; attempts is its fork/clone count. */
 void trace_emit_forkbomb_frozen(int slot, uint32_t fake_pid, uint32_t attempts);
 void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path);
+/* sottrace · P3 · a backend FS op (open/read/write) with the resolved VFS path.
+ * op = SG_EV_FS_OPEN / SG_EV_FS_READ / SG_EV_FS_WRITE. Read/write callers guard
+ * on cursor==0 so it fires once per open (not per chunk). */
+void trace_emit_fs(int slot, uint32_t pid, uint16_t op, uint64_t bytes,
+                   const char *path);
 
 /* --- slot lifecycle --- */
 void sottrace_reset_slot(int slot);      /* zero a reused slot's ring */
@@ -98,6 +103,15 @@ void sottrace_drain_to_serial(void);
 /* Format ONE event into buf as a single line (no trailing newline).
  * Shared by the live drain; exposed for the host unit test. */
 void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e);
+
+/* Emit a "[sottrace] tsc-anchor tsc=<TSC>\n" serial line. The host stamps it
+ * with its own wall-clock on read, giving a coarse per-boot TSC<->wall map. */
+void sottrace_emit_tsc_anchor(void);
+
+/* Build a process->file disk-mutation graph into out (cap bytes): one
+ * "G pid= tier= op= bytes= path=\n" line per SG_EV_FS_OPEN/READ/WRITE across all
+ * rings. Returns bytes written. Consumed by tools/sottrace_graph.py. */
+size_t sottrace_graph_build(char *out, size_t cap);
 
 #ifdef __cplusplus
 }

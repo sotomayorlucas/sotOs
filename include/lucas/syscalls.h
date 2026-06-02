@@ -72,6 +72,7 @@
 
 /* L3b-T6: additional syscalls needed by busybox sh / ls / grep. */
 #define LX_SYS_getppid       110
+#define LX_SYS_ptrace        101  /* P3 · anti-debug stub · PTRACE_TRACEME(0)->0, else -1 */
 #define LX_SYS_chdir         80
 #define LX_SYS_fchdir        81
 #define LX_SYS_set_robust_list 273

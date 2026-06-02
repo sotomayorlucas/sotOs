@@ -33,7 +33,7 @@ int main(void) {
         trace_emit_exit(1, 9, 1, i, 0);
     n = sottrace_peek_recent(out, 4, &total);
     assert(n == 4);
-    assert(out[0].timestamp > out[1].timestamp);   /* sorted desc */
+    assert(out[0].timestamp >= out[1].timestamp);   /* sorted desc; rdtsc ties are legal */
 
     /* loss visibility (spec §8 crit 7): ring 1 now holds N+50 undrained events
      * (tail=0, head=N+50 ⇒ lag > N), so the live drain MUST report the drop.

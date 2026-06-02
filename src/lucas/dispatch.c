@@ -60,6 +60,7 @@ int64_t lucas_sys_dup3            (lucas_state_t *, uint64_t, uint64_t, uint64_t
 /* L3b-T6: new syscall handlers for busybox sh support. */
 int64_t lucas_sys_dup             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getppid         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_ptrace          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_chdir           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_fchdir          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getcwd          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -329,6 +330,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         /* L3b-T6: syscalls needed by busybox sh / ls / grep */
         case LX_SYS_dup:          return lucas_sys_dup;
         case LX_SYS_getppid:      return lucas_sys_getppid;
+        case LX_SYS_ptrace:       return lucas_sys_ptrace;
         case LX_SYS_chdir:        return lucas_sys_chdir;
         case LX_SYS_fchdir:       return lucas_sys_fchdir;
         case LX_SYS_getcwd:       return lucas_sys_getcwd;

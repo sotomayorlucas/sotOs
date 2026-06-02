@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sotos/pidrand.h>   /* P3 · seed st->display_pid for /self/status Pid */
 
 /* Per-companion state pointer · so the backend can read st->fake_pid. */
 typedef struct {
@@ -24,7 +25,7 @@ typedef struct {
 } proc_state_t;
 
 typedef struct {
-    int   kind;        /* 1 = cmdline, 2 = exe (symlink target), 3 = self dir, 4 = maps */
+    int   kind;        /* 1 = cmdline, 2 = exe (symlink target), 3 = self dir, 4 = maps, 5 = status */
     int64_t inode;
     char  buf[1024];
     size_t buf_len;
@@ -155,6 +156,44 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         return 0;
     }
 
+    /* /self/status · synthesize a credible Linux-format /proc/self/status.
+     * P3 anti-debug fidelity: TracerPid:0 (untraced) + Pid == display_pid so a
+     * prober comparing status-Pid to getpid() sees a consistent identity. */
+    if (strcmp(path, "/self/status") == 0) {
+        int rc = alloc_handle(5 /* kind=status */, &h);
+        if (rc) return rc;
+
+        proc_state_t *ps = (proc_state_t *)backend;
+        struct lucas_state *st = ps ? ps->st : NULL;
+
+        /* Mirror getpid's lazy display_pid seeding so the value matches
+         * exactly what the client's getpid() returns. */
+        uint32_t pid = 1;
+        if (st) {
+            if (st->display_pid == 0)
+                st->display_pid = sotos_pid_display((uint32_t)st->fake_pid);
+            pid = st->display_pid;
+        }
+
+        int total = snprintf(h->buf, sizeof(h->buf),
+                     "Name:\tsotsh\n"
+                     "State:\tR (running)\n"
+                     "Tgid:\t%u\n"
+                     "Pid:\t%u\n"
+                     "PPid:\t1\n"
+                     "TracerPid:\t0\n"
+                     "Uid:\t0\t0\t0\t0\n"
+                     "Gid:\t0\t0\t0\t0\n"
+                     "VmRSS:\t  2048 kB\n"
+                     "Threads:\t1\n",
+                     pid, pid);
+        h->buf_len = (total > 0) ? (size_t)total : 0;
+        *out_handle = h;
+        printf("[proc_vfs] open /self/status · synthesized %d bytes (Pid=%u)\n",
+               total, pid);
+        return 0;
+    }
+
     /* /self/exe is a symlink · client should call readlink, not open. */
     return -2;  /* -ENOENT */
 }
@@ -172,7 +211,7 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     (void)backend;
     proc_handle_t *h = handle;
     if (!h) return -9;  /* -EBADF */
-    if (h->kind != 1 && h->kind != 4) return -9;  /* only cmdline/maps support read */
+    if (h->kind != 1 && h->kind != 4 && h->kind != 5) return -9;  /* only cmdline/maps/status support read */
     if (cursor >= (int64_t)h->buf_len) return 0;
     size_t avail = h->buf_len - (size_t)cursor;
     size_t to_copy = count < avail ? count : avail;
@@ -215,8 +254,9 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out) {
     memset(out, 0, sizeof(*out));
     /* kind 1=cmdline (REG), 3=directory (DIR), 4=maps (REG).  Python's
      * open() in text mode rejects directories (errno EISDIR) when fstat
-     * reports S_IFDIR · classify kind 4 (synthetic /self/maps) as REG. */
-    if (h->kind == 1 || h->kind == 4) {
+     * reports S_IFDIR · classify kind 4 (synthetic /self/maps) and kind 5
+     * (synthetic /self/status) as REG. */
+    if (h->kind == 1 || h->kind == 4 || h->kind == 5) {
         out->st_mode = LX_S_IFREG | 0444;
         out->st_size = (h->buf_len > 0) ? (int64_t)h->buf_len : 0;
     } else {

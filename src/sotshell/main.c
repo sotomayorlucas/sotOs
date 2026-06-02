@@ -159,6 +159,7 @@ static int cmd_sentinel_log(seL4_CPtr orch_ep);
 static int cmd_sottrace(seL4_CPtr orch_ep);
 static int cmd_sottrace_live(seL4_CPtr orch_ep, int on);
 static int cmd_sottrace_payload(seL4_CPtr orch_ep, uint16_t conn_id);
+static int cmd_sottrace_graph(seL4_CPtr orch_ep);
 static int cmd_banner(const char *text);
 static int cmd_incident(seL4_CPtr orch_ep);
 static int cmd_verify(seL4_CPtr orch_ep, const char *args);
@@ -440,6 +441,30 @@ static int cmd_sottrace_payload(seL4_CPtr orch_ep, uint16_t conn_id)
     return 0;
 }
 
+/* sottrace · P3 · dump the process->file FS-mutation graph as TEXT, framed by
+ * [graph] BEGIN / [graph] END. Loops ORCH_OP_QUERY_TRACE_GRAPH pages until
+ * drained; the host tools/sottrace_graph.py parses the G lines. */
+static int cmd_sottrace_graph(seL4_CPtr orch_ep)
+{
+    uint32_t offset = 0, total = 0;
+    printf("[graph] BEGIN\n");
+    for (;;) {
+        seL4_SetMR(0, 0); seL4_SetMR(1, offset);
+        seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_QUERY_TRACE_GRAPH, 0, 0, 2));
+        orch_trace_payload_reply_t gr; memset(&gr, 0, sizeof(gr));
+        size_t nw = sizeof(gr)/sizeof(seL4_Word); seL4_Word *d=(seL4_Word*)&gr;
+        for (size_t i=0;i<nw;++i) d[i]=seL4_GetMR(i);
+        total = gr.total_len;
+        if (gr.page_len == 0) break;
+        /* page bytes are NUL-free text lines; print directly */
+        for (uint32_t i = 0; i < gr.page_len; ++i) putchar((char)gr.page[i]);
+        offset += gr.page_len;
+        if (offset >= gr.total_len) break;
+    }
+    printf("[graph] END (%u bytes)\n", total);
+    return 0;
+}
+
 /* sottrace · snapshot the trace rings (newest-first across all sandboxes). */
 static int cmd_sottrace(seL4_CPtr orch_ep)
 {
@@ -463,35 +488,35 @@ static int cmd_sottrace(seL4_CPtr orch_ep)
         const orch_trace_entry_t *e = &reply.entries[i];
         switch (e->kind) {
             case SG_EV_SYSCALL_ENTER:
-                printf("  [sottrace] seq=%llu pid=%u ENTER sys=%llu arg0=0x%llx\n",
+                printf("  [sottrace] tsc=%llu pid=%u ENTER sys=%llu arg0=0x%llx\n",
                        (unsigned long long)e->seq, e->pid,
                        (unsigned long long)e->a, (unsigned long long)e->b);
                 syscalls++;
                 break;
             case SG_EV_SYSCALL_EXIT:
-                printf("  [sottrace] seq=%llu pid=%u EXIT  sys=%llu ret=%lld\n",
+                printf("  [sottrace] tsc=%llu pid=%u EXIT  sys=%llu ret=%lld\n",
                        (unsigned long long)e->seq, e->pid,
                        (unsigned long long)e->a, (long long)e->b);
                 syscalls++;
                 break;
             case SG_EV_TIER_ASSIGN:
-                printf("  [sottrace] seq=%llu pid=%u TIER  %llu->%llu\n",
+                printf("  [sottrace] tsc=%llu pid=%u TIER  %llu->%llu\n",
                        (unsigned long long)e->seq, e->pid,
                        (unsigned long long)e->a, (unsigned long long)e->b);
                 tiers++;
                 break;
             case SG_EV_HONEY_READ:
-                printf("  [sottrace] seq=%llu pid=%u HONEY\n",
+                printf("  [sottrace] tsc=%llu pid=%u HONEY\n",
                        (unsigned long long)e->seq, e->pid);
                 break;
             case SG_EV_DNS_LOOKUP:
-                printf("  [sottrace] seq=%llu pid=%u DNS   ip=0x%llx\n",
+                printf("  [sottrace] tsc=%llu pid=%u DNS   ip=0x%llx\n",
                        (unsigned long long)e->seq, e->pid,
                        (unsigned long long)e->a);
                 break;
             case SG_EV_INBOUND_ACCEPT:
                 /* a = remote ip_be · b = (remote_port_be<<16)|local_port_be */
-                printf("  [sottrace] seq=%llu pid=%u ACCEPT conn=%u rip=0x%llx rport=%u lport=%u\n",
+                printf("  [sottrace] tsc=%llu pid=%u ACCEPT conn=%u rip=0x%llx rport=%u lport=%u\n",
                        (unsigned long long)e->seq, e->pid, e->pad,
                        (unsigned long long)e->a,
                        (unsigned)((e->b >> 16) & 0xFFFF),
@@ -499,16 +524,16 @@ static int cmd_sottrace(seL4_CPtr orch_ep)
                 break;
             case SG_EV_CONN_CLOSE:
                 /* a = rx bytes · b = tx bytes (low-32) */
-                printf("  [sottrace] seq=%llu pid=%u CLOSE conn=%u rx=%llu tx=%llu\n",
+                printf("  [sottrace] tsc=%llu pid=%u CLOSE conn=%u rx=%llu tx=%llu\n",
                        (unsigned long long)e->seq, e->pid, e->pad,
                        (unsigned long long)e->a, (unsigned long long)e->b);
                 break;
             case SG_EV_MIRROR_DROP:
-                printf("  [sottrace] seq=%llu pid=%u MIRROR_DROP conn=%u\n",
+                printf("  [sottrace] tsc=%llu pid=%u MIRROR_DROP conn=%u\n",
                        (unsigned long long)e->seq, e->pid, e->pad);
                 break;
             default:
-                printf("  [sottrace] seq=%llu pid=%u kind=%u\n",
+                printf("  [sottrace] tsc=%llu pid=%u kind=%u\n",
                        (unsigned long long)e->seq, e->pid, e->kind);
                 break;
         }
@@ -2020,6 +2045,37 @@ static int cmd_fork_bomb(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_antidbg · Pillar-3 sottrace-Pro · spawn the anti-debug invisibility
+ * probe ONCE.  Like cmd_fork_bomb it spawns trusted=0 / initial_tier=0 so the
+ * fixture runs as an UNtrusted guest (trusted=1 would route around the real
+ * syscall surface) — the probe calls ptrace(TRACEME), reads /proc/self/status
+ * for TracerPid, getppid()s, and prints `[antidbg] ... invisible=YES` iff
+ * TRACEME→0 and TracerPid==0 (the black-box anti-ptrace invisibility cert's
+ * live evidence).  pledge=ALL so ptrace/open/read/getppid pass the pledge
+ * gate and reach the real handlers. */
+static int cmd_antidbg(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t ad_msg;
+    memset(&ad_msg, 0, sizeof(ad_msg));
+    const char *ad_argv[] = { "antidbg_probe" };
+    strlcpy(ad_msg.binname, "antidbg_probe.bin", ORCH_SPAWN_BINNAME_BYTES);
+    ad_msg.argc         = 1;
+    ad_msg.profile      = 0;
+    ad_msg.initial_tier = 0;            /* untrusted · real syscall surface */
+    ad_msg.trusted      = 0;
+    ad_msg.pledge       = (uint64_t)-1; /* PLEDGE_ALL · ptrace/open/read pass */
+    size_t l = strlen(ad_argv[0]) + 1;
+    memcpy(ad_msg.argv_pool, ad_argv[0], l);
+    size_t nw = sizeof(ad_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&ad_msg;
+    for (size_t k = 0; k < nw; ++k) seL4_SetMR(k, src[k]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    printf("[antidbg] spawn antidbg_probe.bin rc=%ld\n", (long)rc);
+    return 0;
+}
+
 /* cmd_wl_shm · L13-D1 · spawn the hand-rolled wl_shm zero-copy pixel client. */
 static int cmd_wl_shm(seL4_CPtr orch_ep)
 {
@@ -3360,6 +3416,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "list") == 0)     return cmd_list(orch_ep);
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "fork-bomb") == 0) return cmd_fork_bomb(orch_ep);
+    if (strcmp(cmd, "antidbg") == 0)  return cmd_antidbg(orch_ep);
     if (strcmp(cmd, "churn") == 0)    return cmd_churn(orch_ep);
     if (strcmp(cmd, "clear") == 0) {  /* ANSI clear screen + home cursor */
         printf("\033[2J\033[H");
@@ -3425,6 +3482,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         while (*arg == ' ') arg++;
         if (strcmp(arg, "on") == 0)  return cmd_sottrace_live(orch_ep, 1);
         if (strcmp(arg, "off") == 0) return cmd_sottrace_live(orch_ep, 0);
+        if (strcmp(arg, "graph") == 0) return cmd_sottrace_graph(orch_ep);
         if (strncmp(arg, "payload", 7) == 0 && (arg[7] == ' ' || arg[7] == '\0')) {
             const char *n = arg + 7;
             while (*n == ' ') n++;
@@ -3925,6 +3983,12 @@ int main(int argc, char *argv[]) {
         "ls /tmp",                          /* should show 4 entries incl operator-dir */
         "plant /tmp/temp-file SCRATCH-DATA", /* plant scratch file */
         "rm /tmp/temp-file",                /* C1-A · remove file */
+        "ls /tmp",                          /* C1-A · post-rm listing */
+        /* Pillar-3 sottrace-Pro · run EARLY (before the slow wl/fork-bomb/churn/
+         * tcc block) so the invisibility cert + FS graph always emit even when
+         * the later heavy demo overruns the boot budget. */
+        "antidbg",                          /* Pillar-3 · spawn the anti-debug probe (trusted=0/tier=0) · ptrace(TRACEME)→0 + /proc/self/status TracerPid:0 → [antidbg] ... invisible=YES (the black-box invisibility cert's live evidence) */
+        "sottrace graph",                   /* Pillar-3 · emit the FS provenance graph ([graph] BEGIN ... G pid=... [graph] END) from the cat/ls/plant/rm FS ops already in the ring */
         "banner PHASE 2 · FILESYSTEM + DECEPTION (honey bait · graded trust)",
         "tail /tmp/honey-readme.txt",       /* C1-A · last 5 lines */
         "grep aws_access /tmp/honey-aws-creds", /* C1-A · filter matching lines */
@@ -3963,7 +4027,7 @@ int main(int argc, char *argv[]) {
         "wl-evil",                              /* L14a-D1 · Tier-2 (trusted=0) hostile capture client → reads planted Honey Screenshot from shadow compositor */
         "fork-bomb",                            /* Pillar-2 P2b · fork-bomb gate · spawn the fixture that raw-fork()s past the quota → detected + frozen + arm-killed; the churn below proves the runtime survived */
         "churn",                                /* Pillar-2 P2a · spawn+exit immortality gate · runs AFTER the L13/L14/TLS regression markers, BEFORE the slow tcc/hello-dyn steps */
-        "hello-dyn",                            /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
+        "hello-dyn",                          /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
         "hello-dyn2",                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */
         "hello-ssl",                            /* N3/D3 · OpenSSL bait · lazy-mmap real libcrypto.so.3 (4.5MB) → [hello-ssl] libcrypto OK 7ba514f8 */
         /* N1a · egress-probe stays a MANUAL command (`egress-probe`), NOT auto-run.

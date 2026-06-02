@@ -43,6 +43,7 @@ typedef struct {
     int  inode_id;
     int  flags;
     size_t next_child_edge; /* getdents iterator: index into g_sotfs.edges[] */
+    char path[64];          /* sottrace · P3 · VFS path captured at open time */
 } sotfs_handle_t;
 
 /* Single shared graph for the whole orch instance. */
@@ -658,7 +659,19 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             g_handles[i].inode_id        = inode_id;
             g_handles[i].flags           = flags;
             g_handles[i].next_child_edge = 0;
+            g_handles[i].path[0]         = '\0';
+            if (path) {
+                strncpy(g_handles[i].path, path, sizeof(g_handles[i].path) - 1);
+                g_handles[i].path[sizeof(g_handles[i].path) - 1] = '\0';
+            }
             *out_handle = &g_handles[i];
+            /* sottrace · P3 · FS_OPEN with the resolved VFS path. */
+            {
+                lucas_state_t *caller = lucas_get_current_caller();
+                trace_emit_fs(caller ? caller->slot_index : -1,
+                              caller ? (uint32_t)caller->fake_pid : 0u,
+                              SG_EV_FS_OPEN, 0, g_handles[i].path);
+            }
             return 0;
         }
     }
@@ -692,6 +705,13 @@ static int64_t op_read(void *backend, void *handle, void *buf,
                               (uint32_t)cursor,
                               (uint8_t *)buf, (uint32_t)count);
     if (rc < 0) return (int64_t)rc;
+    /* sottrace · P3 · FS_READ once per open (cursor==0), path from the handle. */
+    if (cursor == 0) {
+        lucas_state_t *rc_caller = lucas_get_current_caller();
+        trace_emit_fs(rc_caller ? rc_caller->slot_index : -1,
+                      rc_caller ? (uint32_t)rc_caller->fake_pid : 0u,
+                      SG_EV_FS_READ, (uint64_t)rc, h->path);
+    }
     return (int64_t)rc;
 }
 
@@ -744,6 +764,13 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
 
     printf("[sotfs] write inode=%d offset=%ld len=%zu · %d bytes\n",
            h->inode_id, (long)cursor, count, rc);
+    /* sottrace · P3 · FS_WRITE once per open (cursor==0), path from the handle. */
+    if (cursor == 0) {
+        lucas_state_t *fs_caller = lucas_get_current_caller();
+        trace_emit_fs(fs_caller ? fs_caller->slot_index : -1,
+                      fs_caller ? (uint32_t)fs_caller->fake_pid : 0u,
+                      SG_EV_FS_WRITE, (uint64_t)rc, h->path);
+    }
     return (int64_t)rc;
 }
 
