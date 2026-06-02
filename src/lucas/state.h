@@ -118,6 +118,7 @@ typedef struct lucas_fd {
     uint64_t  shm_pool_size;   /* ftruncate size */
     uint64_t  shm_guest_vaddr; /* set by mmap (Task B2), else 0 */
     uint32_t  wl_shm_obj_id;   /* L13-B3 · bound wl_shm object id (0 = not yet bound) */
+    uint32_t  wl_capture_obj_id; /* L14a-C1 · bound sotos_capture object id (0 = not yet bound) */
 } lucas_fd_t;
 
 /* N3/D3 · lazy file-backed mmap region.  A large .so is mapped by reserving its

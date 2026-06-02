@@ -47,6 +47,10 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     "${WAYLAND_INFO_BIN}"
     # L13-D1 · hand-rolled wl_shm zero-copy pixel client fixture.
     "${WL_SHM_BIN}"
+    # L14a-D1 · hostile screen-capture client fixture (Tier-2 infostealer sim).
+    "${WL_EVIL_BIN}"
+    # L14a · baked Honey Screenshot asset (GNOME+Files BGRA 256x192).
+    "${HONEY_GNOME_RGBA}"
     # N1a · real-egress probe fixture.
     "${EGRESS_PROBE_BIN}"
     # sottrace-v1 · T10 · honey-service listen/accept/recv fixture.
@@ -88,6 +92,8 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${WAYLAND_SYNC_BIN}"
             "${WAYLAND_INFO_BIN}"
             "${WL_SHM_BIN}"
+            "${WL_EVIL_BIN}"
+            "${HONEY_GNOME_RGBA}"
             "${EGRESS_PROBE_BIN}"
             "${HONEY_SERVICE_BIN}"
             "${HONEY_READ_BIN}"
@@ -96,7 +102,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "$<TARGET_FILE:sotOs-bench_throughput>"
             "$<TARGET_FILE:sotOs-bench_sweep_cost>")
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c orch_archive.o
+add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c honey.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     # PR 6 · per-subsystem WAL replay-applies · procd path needs

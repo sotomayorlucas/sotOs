@@ -55,3 +55,4 @@ formal/tla/*.toolbox/
 
 # Logs
 *.log
+.superpowers/

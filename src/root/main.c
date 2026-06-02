@@ -428,6 +428,46 @@ int main(void)
         }
     }
 
+    /* L14a-A1 · Wayland shadow compositor Path-D scaffold.  Configure before orch
+     * while root's allocman pool is fresh, matching the other Path-D siblings.
+     * A later task will route flagged-hostile clients here (away from the honest
+     * compositor) by using the orch-visible listen EP slot. */
+    vka_object_t shadow_listen_ep_obj;
+    memset(&shadow_listen_ep_obj, 0, sizeof(shadow_listen_ep_obj));
+    sel4utils_process_t shadow_proc;
+    memset(&shadow_proc, 0, sizeof(shadow_proc));
+    int shadow_configured = 0;
+    seL4_CPtr shadow_listen_slot = 0;
+
+    {
+        int rc = vka_alloc_endpoint(&env.vka, &shadow_listen_ep_obj);
+        if (rc != 0) {
+            printf("[root] shadow listen EP alloc failed (err=%d) · shadow disabled\n", rc);
+        } else {
+            sel4utils_process_config_t cfg = process_config_default_simple(
+                &env.simple, "sotOs-wl-shadow", seL4_MaxPrio);
+            cfg = process_config_mcp(cfg, seL4_MaxPrio);
+            int cfg_rc = sel4utils_configure_process_custom(
+                &shadow_proc, &env.vka, &env.vspace, cfg);
+            if (cfg_rc != 0) {
+                printf("[root] shadow configure_process_custom failed (err=%d)\n", cfg_rc);
+            } else {
+                cspacepath_t path;
+                vka_cspace_make_path(&env.vka, shadow_listen_ep_obj.cptr, &path);
+                shadow_listen_slot = sel4utils_mint_cap_to_process(
+                    &shadow_proc, path, seL4_AllRights, 0 /* unbadged */);
+                if (shadow_listen_slot != 0) {
+                    shadow_configured = 1;
+                    printf("[root] shadow configured · listen_ep=%lu slot=%lu\n",
+                           (unsigned long)shadow_listen_ep_obj.cptr,
+                           (unsigned long)shadow_listen_slot);
+                } else {
+                    printf("[root] shadow listen EP mint failed\n");
+                }
+            }
+        }
+    }
+
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
     sel4utils_process_t orch_proc;
@@ -929,6 +969,25 @@ int main(void)
         }
     }
 
+    /* L14a-A1 · mint the shadow compositor listen EP into orch so a later
+     * task can route flagged-hostile clients to the shadow.  Mirrors the
+     * compositor listen-EP-to-orch mint (L12-alpha) exactly. */
+    if (shadow_configured && orch_ep != 0) {
+        cspacepath_t shadow_path_for_orch;
+        vka_cspace_make_path(&env.vka, shadow_listen_ep_obj.cptr,
+                             &shadow_path_for_orch);
+        seL4_CPtr shadow_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, shadow_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (shadow_slot_in_orch != 0) {
+            bs.wayland_shadow_ep_slot = (uint64_t)shadow_slot_in_orch;
+            printf("[root] wayland shadow EP minted to orch · slot=%lu\n",
+                   (unsigned long)shadow_slot_in_orch);
+        } else {
+            bs.wayland_shadow_ep_slot = 0;
+            printf("[root] wayland shadow EP mint into orch failed · L14a routing disabled\n");
+        }
+    }
+
     /* PR 4 · WAL IPC · mint orch's listen EP into procd's CSpace (unbadged)
      * so procd can seL4_Call SOTFS_OP_WAL_LOG to log proc_t mutations to
      * the sotfs WAL.  Orch hosts sotos-sotfs as a linked library; the WAL
@@ -1209,6 +1268,26 @@ int main(void)
                    (unsigned long)wayland_proc.thread.tcb.cptr);
         } else {
             printf("[root] wayland spawn failed rc=%d\n", rc);
+        }
+    }
+
+    /* L14a-A1 · resume the Wayland shadow compositor.  Idle until a later
+     * task routes a flagged-hostile client's traffic here. */
+    if (shadow_configured) {
+        char shadow_argv0[20];
+        char shadow_argv1[32];
+        snprintf(shadow_argv0, sizeof(shadow_argv0), "sotOs-wl-shadow");
+        snprintf(shadow_argv1, sizeof(shadow_argv1), "%lu",
+                 (unsigned long)shadow_listen_slot);
+        char *shadow_argv_ptrs[2] = { shadow_argv0, shadow_argv1 };
+        int rc = sel4utils_spawn_process_v(&shadow_proc, &env.vka,
+                                           &env.vspace, 2,
+                                           shadow_argv_ptrs, 1 /* resume */);
+        if (rc == 0) {
+            printf("[root] shadow spawned · pid=%lu\n",
+                   (unsigned long)shadow_proc.thread.tcb.cptr);
+        } else {
+            printf("[root] shadow spawn failed rc=%d\n", rc);
         }
     }
 

@@ -166,6 +166,13 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->wayland_pd_slot >= free_start) {
         free_start = (seL4_CPtr)bs->wayland_pd_slot + 1;
     }
+    /* L14a-A1: root may have placed the shadow compositor listen EP into orch's
+     * CSpace for hostile-client routing.  Reserve the slot so allocman does not
+     * clobber it during untyped retype. */
+    if (bs->wayland_shadow_ep_slot != 0
+        && (seL4_CPtr)bs->wayland_shadow_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->wayland_shadow_ep_slot + 1;
+    }
     seL4_CPtr free_end   = (seL4_CPtr)1u << 17;   /* T3 created a 17-bit cnode · L11-β-2 */
 
     g_allocman = bootstrap_use_current_1level(

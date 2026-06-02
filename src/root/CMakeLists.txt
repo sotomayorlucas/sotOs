@@ -22,6 +22,7 @@ set(CHILD_BINS
     "$<TARGET_FILE:sotOs-sotinit>"
     "$<TARGET_FILE:sotOs-sotcron>"
     "$<TARGET_FILE:sotOs-wl-compositor>"
+    "$<TARGET_FILE:sotOs-wl-shadow>"
     "${LUCAS_HELLO_BIN}"
     "${LUCAS_BUSYBOX_BIN}"
     "${LUCAS_UDP_SEND_BIN}"
@@ -40,6 +41,7 @@ MakeCPIO(children_archive.o "${CHILD_BINS}"
             sotOs-sotinit
             sotOs-sotcron
             sotOs-wl-compositor
+            sotOs-wl-shadow
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_BUSYBOX_BIN}"
             "${LUCAS_UDP_SEND_BIN}"

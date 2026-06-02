@@ -53,6 +53,7 @@ typedef enum {
     SG_EV_CONN_CLOSE     = 17,  /* sottrace · connection closed (byte totals) */
     SG_EV_MIRROR_DROP    = 18,  /* sottrace · Tier-2 shadow write silently dropped */
     SG_EV_PERSONA_SERVED = 19,  /* sottrace · inbound persona reply served (HTTP/SSH/HTTPS) */
+    SG_EV_HONEY_SCREENSHOT = 20, /* sottrace · L14a honey screenshot view mapped RO into a Tier-2 client */
 } sotguard_event_type_t;
 
 /* sotguard_emit accepts ONLY kinds 1..SG_EV_HONEY_READ (the security/

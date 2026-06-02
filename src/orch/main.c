@@ -22,6 +22,7 @@
 #include <sottrace/trace.h>
 #include <cpio/cpio.h>
 #include <lucas/functor.h>
+#include "honey.h"   /* L14a · orch Honey Screenshot pool */
 /* PR 4 · WAL IPC dispatch · cross-process clients (procd / sentinel)
  * seL4_Call the orch listen EP with SOTFS_OP_WAL_LOG; we unpack the kind
  * from MR(1) and route to the local sotfs_wal_log_* function. */
@@ -301,6 +302,12 @@ seL4_CPtr orch_wayland_listen_ep(void) { return g_wayland_listen_ep; }
  * install shared SHM frames into the compositor vspace.  0 = absent. */
 static seL4_CPtr g_wayland_pd_cap = 0;
 seL4_CPtr orch_wayland_pd_cap(void) { return g_wayland_pd_cap; }
+
+/* L14a-A1 · shadow compositor listen EP minted by root into orch's CSpace.
+ * Used by L14a routing logic to forward flagged-hostile clients to the shadow
+ * instead of the honest compositor.  0 = absent · L14a deception disabled. */
+static seL4_CPtr g_wayland_shadow_ep = 0;
+seL4_CPtr orch_wayland_shadow_ep(void) { return g_wayland_shadow_ep; }
 
 /* sotNet γ-3-γ-1 · drain any reply bytes the responder pushed into p2c and
  * deliver them to the addressed sotbox's recv queue.  Cursor-driven and
@@ -799,6 +806,11 @@ int main(int argc, char *argv[]) {
                        (unsigned long)g_wayland_pd_cap,
                        g_wayland_pd_cap ? "active" : "absent · L13 shm disabled");
 
+                g_wayland_shadow_ep = (seL4_CPtr)bs.wayland_shadow_ep_slot;
+                printf("[orch] wayland shadow EP slot=%lu (%s)\n",
+                       (unsigned long)g_wayland_shadow_ep,
+                       g_wayland_shadow_ep ? "active" : "absent · L14a routing disabled");
+
                 int rc = orch_bootstrap_init(&bs);
                 if (rc != 0) {
                     printf("[orch] orch_bootstrap_init failed (rc=%d)\n", rc);
@@ -885,6 +897,21 @@ int main(int argc, char *argv[]) {
                             printf("[orch] sotOs-sto spawn failed (rc=%d) · fallback to local\n",
                                    sto_rc);
                         }
+                    }
+
+                    /* L14a · Honey Screenshot pool · read the baked GNOME
+                     * desktop asset straight out of orch's CPIO (zero-copy
+                     * pointer into the archive) and plant it RW in orch's own
+                     * PML4.  Later mapped RO into a hostile capture client. */
+                    {
+                        unsigned long hlen = 0;
+                        const void *hbytes = cpio_get_file(_cpio_archive,
+                                              (size_t)(_cpio_archive_end - _cpio_archive),
+                                              "honey-gnome.rgba", &hlen);
+                        if (hbytes && hlen == 256ul*192ul*4ul)
+                            orch_honey_init((const uint8_t*)hbytes, (uint32_t)hlen, 256, 192);
+                        else
+                            printf("[honey] asset not found / wrong size (%lu) · honey disabled\n", hlen);
                     }
                 }
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
