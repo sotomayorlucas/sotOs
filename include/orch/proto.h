@@ -200,6 +200,14 @@ typedef struct orch_bootstrap_info {
      * L12-beta will route connect(AF_UNIX, "/run/user/1000/wayland-0") to this
      * slot. 0 means compositor unavailable and AF_UNIX wayland-0 must fail. */
     uint64_t  wayland_listen_ep_slot;
+    /* L13-A1 · compositor page-directory (PML4) cap in orch's CSpace.
+     * Root mints wayland_proc.pd.cptr into orch immediately after the
+     * wayland_listen_ep_slot mint (same condition: wayland_configured).
+     * Orch uses this cap as the target vspace root for sel4utils_map_page
+     * calls that install shared SHM frames into the compositor address space
+     * (L13-A2 shm_pool).  0 if compositor was not pre-spawned or mint failed
+     * → L13 SHM disabled. */
+    uint64_t  wayland_pd_slot;
     /* N2-T · inbound framed transport · 1 if root mapped the SECOND (inbound)
      * byte-pipe ring pair (SPSC rings live at BYTEPIPE_IN_C2P_VADDR /
      * BYTEPIPE_IN_P2C_VADDR · see include/sotnet/bytepipe.h).  0 = inbound

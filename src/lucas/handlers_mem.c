@@ -443,6 +443,20 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
 
 int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                        uint64_t prot, uint64_t flags, uint64_t fd, uint64_t offset) {
+    /* L13 · wl_shm pool: map the shared frames RW into the guest. Must precede the
+     * file-backed early-return (MAP_SHARED would otherwise hit -ENOSYS). */
+    if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd && (flags & LX_MAP_SHARED)) {
+        int pid = st->fds[fd].shm_pool_id;
+        if (pid < 0) return -22;                  /* -EINVAL: ftruncate must precede mmap */
+        extern uintptr_t orch_shm_pool_map_guest(int, vspace_t *, uintptr_t);
+        uintptr_t va = orch_shm_pool_map_guest(pid, &st->client_vspace_abs, LUCAS_SHM_POOL_BASE);
+        if (!va) return -12;                       /* -ENOMEM */
+        st->fds[fd].shm_guest_vaddr = va;
+        printf("[l13-mmap] memfd fd=%lu pool=%d -> guest @0x%lx (%lu B)\n",
+               (unsigned long)fd, pid, (unsigned long)va,
+               (unsigned long)st->fds[fd].shm_pool_size);
+        return (int64_t)va;
+    }
     /* File-backed path · MS-M5 partial (U5). */
     if (!(flags & LX_MAP_ANONYMOUS)) {
         if (length == 0) return -(int64_t)LX_EINVAL;

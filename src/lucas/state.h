@@ -49,6 +49,10 @@ typedef enum {
 #define LUCAS_PATH_MAX        256
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
+/* L13 · wl_shm pool guest vaddr window. Chosen clear of LUCAS_MMAP_BASE (0x40000000
+ * anon high-water) and the D3/N3 lazy file-backed spans (PIE 0x100000000,
+ * ld-musl 0x140000000). */
+#define LUCAS_SHM_POOL_BASE   0x200000000UL
 
 /* L3b-T4: fd kind discriminant. */
 typedef enum {
@@ -108,6 +112,12 @@ typedef struct lucas_fd {
      * region pins the VFS handle, so close() must NOT op_close it (lazy faults
      * read through the handle after the guest closes the .so fd). */
     bool               lazy_pinned;
+    /* L13 · wl_shm pool fd: memfd_create -> ftruncate sizes/allocs the pool -> mmap maps it. */
+    int       is_memfd;        /* 1 if this fd was memfd_create'd */
+    int       shm_pool_id;     /* orch_shm_pool id, or -1 */
+    uint64_t  shm_pool_size;   /* ftruncate size */
+    uint64_t  shm_guest_vaddr; /* set by mmap (Task B2), else 0 */
+    uint32_t  wl_shm_obj_id;   /* L13-B3 · bound wl_shm object id (0 = not yet bound) */
 } lucas_fd_t;
 
 /* N3/D3 · lazy file-backed mmap region.  A large .so is mapped by reserving its

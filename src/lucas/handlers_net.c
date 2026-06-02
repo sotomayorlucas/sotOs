@@ -36,6 +36,8 @@ extern int orch_bytepipe_ready(void);
 /* L12-beta · Wayland route readiness, defined in orch/main.c. */
 extern int orch_wayland_ready(void);
 extern seL4_CPtr orch_wayland_listen_ep(void);
+/* L13-A1 · compositor PD cap (PML4) minted by root, defined in orch/main.c. */
+extern seL4_CPtr orch_wayland_pd_cap(void);
 /* α · PR 4 · WAL writer for phantom redirects.  sotos-sotfs is linked
  * into the orch ELF (via sotOs-lucas) so this is an in-process call ·
  * gated by g_wal_attached from <sotfs/wal_ipc.h>. */
@@ -82,6 +84,9 @@ static const char PHANTOM_HTTP_REPLY[] =
 #define LUCAS_UNIX_PATH_MAX 108
 #define WAYLAND_SOCKET_PATH "/run/user/1000/wayland-0"
 #define LUCAS_WL_MAX_WORDS  64   /* L12-delta · per-frame MR word cap (== wl_rx/4 = 256/4) */
+/* L13-B3 · compositor read base for wl_shm pools.  MUST equal the compositor's
+ * read base in C1 (built to 0x60000000); A3 smoke mapped a frame here OK. */
+#define COMPOSITOR_SHM_POOL_BASE 0x60000000UL
 
 /* N-PHANTOM-SYNTH · is_phantom_redirected(st, fd).
  *
@@ -628,8 +633,14 @@ void lucas_socket_close_conn(lucas_state_t *st, uint64_t fd)
 /* One 32-bit wire word per message register.  Synchronous seL4_Call;  */
 /* the compositor parses MR0/MR1 and replies with the event words.     */
 /* ------------------------------------------------------------------ */
-int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
-                              uint64_t buf_vaddr, uint64_t len)
+/* L13-B3 · forward a Wayland wire frame to the compositor, optionally appending
+ * `n_extra` sotOs-internal words after the `len`-byte request frame.  The base
+ * `lucas_wayland_forward` is the thin wrapper (extra=NULL,n_extra=0); the
+ * create_pool recognition path (below) calls this with the mapped compositor
+ * vaddr + pool size as the two extra words. */
+static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
+                                        uint64_t buf_vaddr, uint64_t len,
+                                        const uint32_t *extra, size_t n_extra)
 {
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET
         || !st->fds[fd].wayland_connected)
@@ -641,13 +652,67 @@ int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
     size_t nwords = (size_t)len / 4;
     if (nwords > LUCAS_WL_MAX_WORDS)
         return -(int64_t)22;   /* EINVAL · frame too large for L12 control path */
+    if (nwords + n_extra > LUCAS_WL_MAX_WORDS)
+        return -(int64_t)22;   /* EINVAL · request + appended words exceed MR cap */
     if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, req, nwords * 4) != 0)
         return -(int64_t)LX_EFAULT;
 
+    /* L13-B3 · request recognition (only on the direct entry path · n_extra==0,
+     * so the recursive create_pool forward below does not re-trigger). */
+    if (n_extra == 0 && nwords >= 2) {
+        uint32_t obj    = req[0];
+        uint32_t opcode = req[1] & 0xFFFFu;
+
+        /* wl_registry.bind(name, iface, version, new_id): obj is a registry id
+         * (!= the wl_display id 1), opcode 0.  Wire (matches compositor):
+         *   word2=name, word3=iface strlen, word[4..4+nstr)=string,
+         *   word[4+nstr]=version, word[4+nstr+1]=bound new_id (last word).
+         * When name==2 (wl_shm global), record the bound new_id. */
+        if (obj != 1 && opcode == 0 && nwords >= 4 && req[2] == 2) {
+            uint32_t bound = req[nwords - 1];   /* bound new_id is the last word */
+            st->fds[fd].wl_shm_obj_id = bound;
+            printf("[l13-bind] registry=%u name=2 (wl_shm) -> obj_id=%u\n",
+                   obj, bound);
+        }
+
+        /* wl_shm.create_pool(pool_new_id, opcode 0): the request object id is the
+         * bound wl_shm id, opcode 0.  sotOs wire (4 words):
+         *   word0=pool_new_id, word1=(size<<16)|0, word2=memfd_fd, word3=pool_sz */
+        else if (st->fds[fd].wl_shm_obj_id != 0
+                 && obj == st->fds[fd].wl_shm_obj_id
+                 && opcode == 0 && nwords >= 5) {
+            /* create_pool wire: [wl_shm_id, hdr, pool_new_id, memfd_fd, pool_size].
+             * word0 is the wl_shm object (request target); args start at req[2]. */
+            uint32_t memfd_fd = req[3];
+            uint32_t pool_sz  = req[4];
+            (void)pool_sz;
+            if (memfd_fd < LUCAS_MAX_FDS && st->fds[memfd_fd].is_memfd
+                && st->fds[memfd_fd].shm_pool_id >= 0) {
+                extern uintptr_t orch_shm_pool_map_compositor(int, seL4_CPtr, uintptr_t);
+                extern size_t    orch_shm_pool_size(int);
+                int pid = st->fds[memfd_fd].shm_pool_id;
+                uintptr_t cva = orch_shm_pool_map_compositor(pid, orch_wayland_pd_cap(),
+                                                             COMPOSITOR_SHM_POOL_BASE);
+                if (!cva) {
+                    printf("[l13-create_pool] memfd=%u pool=%d · compositor map FAILED · forwarding unmodified\n",
+                           memfd_fd, pid);
+                    return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, NULL, 0);
+                }
+                uint32_t cp_extra[2] = { (uint32_t)(cva & 0xFFFFFFFFu),
+                                         (uint32_t)orch_shm_pool_size(pid) };
+                printf("[l13-create_pool] memfd=%u pool=%d -> compositor @0x%lx size=%u\n",
+                       memfd_fd, pid, (unsigned long)cva, cp_extra[1]);
+                return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, cp_extra, 2);
+            }
+        }
+    }
+
     for (size_t i = 0; i < nwords; ++i)
         seL4_SetMR(i, (seL4_Word)req[i]);
+    for (size_t i = 0; i < n_extra; ++i)
+        seL4_SetMR(nwords + i, (seL4_Word)extra[i]);
 
-    seL4_MessageInfo_t info  = seL4_MessageInfo_new(0, 0, 0, nwords);
+    seL4_MessageInfo_t info  = seL4_MessageInfo_new(0, 0, 0, nwords + n_extra);
     seL4_MessageInfo_t reply = seL4_Call(st->fds[fd].wayland_route_ep, info);
     seL4_Word status = seL4_MessageInfo_get_label(reply);
     if (status != 0) {
@@ -666,8 +731,16 @@ int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
     st->fds[fd].wl_rx_len    = (uint16_t)(rwords * 4);
     st->fds[fd].wl_rx_cursor = 0;
     printf("[wayland] pid=%d write fd=%lu len=%lu · sent %zu words, reply %zu words\n",
-           st->fake_pid, (unsigned long)fd, (unsigned long)len, nwords, rwords);
+           st->fake_pid, (unsigned long)fd, (unsigned long)len,
+           nwords + n_extra, rwords);
     return (int64_t)len;
+}
+
+/* L12-gamma entry · thin wrapper: forward with no appended sotOs words. */
+int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
+                              uint64_t buf_vaddr, uint64_t len)
+{
+    return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, NULL, 0);
 }
 
 int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,

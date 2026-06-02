@@ -98,6 +98,7 @@ int64_t lucas_sys_eventfd2        (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_getcpu          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_madvise         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_ftruncate       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_memfd_create    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_get_robust_list (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getgroups       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* SYSCALL-FIVE · post-L9 stub-audit top 5 (handlers_python.c) */
@@ -378,6 +379,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_getcpu:          return lucas_sys_getcpu;
         case LX_SYS_madvise:         return lucas_sys_madvise;
         case LX_SYS_ftruncate:       return lucas_sys_ftruncate;
+        case LX_SYS_memfd_create:    return lucas_sys_memfd_create;
         case LX_SYS_get_robust_list: return lucas_sys_get_robust_list;
         case LX_SYS_getgroups:       return lucas_sys_getgroups;
         /* SYSCALL-FIVE · post-L9 stub-audit top 5 (handlers_python.c). */

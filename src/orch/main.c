@@ -296,6 +296,12 @@ static seL4_CPtr g_wayland_listen_ep = 0;
 int orch_wayland_ready(void) { return g_wayland_listen_ep != 0; }
 seL4_CPtr orch_wayland_listen_ep(void) { return g_wayland_listen_ep; }
 
+/* L13-A1 · compositor page-directory (PML4) cap minted by root into orch's
+ * CSpace.  Used by L13-A2 orch_shm_pool to call sel4utils_map_page and
+ * install shared SHM frames into the compositor vspace.  0 = absent. */
+static seL4_CPtr g_wayland_pd_cap = 0;
+seL4_CPtr orch_wayland_pd_cap(void) { return g_wayland_pd_cap; }
+
 /* sotNet γ-3-γ-1 · drain any reply bytes the responder pushed into p2c and
  * deliver them to the addressed sotbox's recv queue.  Cursor-driven and
  * idempotent: safe to call both opportunistically (every main-loop pass) and
@@ -787,6 +793,11 @@ int main(int argc, char *argv[]) {
                 printf("[orch] wayland route slot=%lu (%s)\n",
                        (unsigned long)g_wayland_listen_ep,
                        g_wayland_listen_ep ? "active" : "absent · wayland-0 disabled");
+
+                g_wayland_pd_cap = (seL4_CPtr)bs.wayland_pd_slot;
+                printf("[orch] wayland PD cap slot=%lu (%s)\n",
+                       (unsigned long)g_wayland_pd_cap,
+                       g_wayland_pd_cap ? "active" : "absent · L13 shm disabled");
 
                 int rc = orch_bootstrap_init(&bs);
                 if (rc != 0) {

@@ -1951,6 +1951,35 @@ static int cmd_wayland_info(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_wl_shm · L13-D1 · spawn the hand-rolled wl_shm zero-copy pixel client. */
+static int cmd_wl_shm(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t wls_msg;
+    memset(&wls_msg, 0, sizeof(wls_msg));
+    const char *wls_argv[] = { "wl_shm" };
+    strlcpy(wls_msg.binname, "wl_shm.bin", ORCH_SPAWN_BINNAME_BYTES);
+    wls_msg.argc         = 1;
+    wls_msg.profile      = 0;
+    wls_msg.initial_tier = 0;
+    wls_msg.trusted      = 1;
+    wls_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t l = strlen(wls_argv[0]) + 1;
+    memcpy(wls_msg.argv_pool, wls_argv[0], l);
+    size_t nw = sizeof(wls_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&wls_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info =
+        seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[wl-shm] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[wl-shm] spawn OK · wl_shm zero-copy pixel client in flight\n");
+    }
+    return 0;
+}
+
 /* cmd_egress_probe · N1a · spawn the Tier-0e real-egress probe. */
 static int cmd_egress_probe(seL4_CPtr orch_ep)
 {
@@ -3606,6 +3635,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "wayland-info") == 0) {
         return cmd_wayland_info(orch_ep);
     }
+    if (strcmp(cmd, "wl-shm") == 0) {
+        return cmd_wl_shm(orch_ep);
+    }
     if (strcmp(cmd, "egress-probe") == 0) {
         return cmd_egress_probe(orch_ep);
     }
@@ -3819,6 +3851,7 @@ int main(int argc, char *argv[]) {
         "wayland-connect",                      /* L12-beta · AF_UNIX /run/user/1000/wayland-0 route smoke */
         "wayland-sync",                         /* L12-gamma · wl_display.sync round trip → callback done */
         "wayland-info",                         /* L12-delta · wl_registry globals + bind */
+        "wl-shm",                               /* L13-D1 · hand-rolled wl_shm zero-copy pixel client → compositor commit checksum */
         "hello-dyn",                            /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
         "hello-dyn2",                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */
         "hello-ssl",                            /* N3/D3 · OpenSSL bait · lazy-mmap real libcrypto.so.3 (4.5MB) → [hello-ssl] libcrypto OK 7ba514f8 */

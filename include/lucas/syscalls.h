@@ -76,6 +76,7 @@
 #define LX_SYS_fchdir        81
 #define LX_SYS_set_robust_list 273
 #define LX_SYS_getrandom     318
+#define LX_SYS_memfd_create  319  /* L13 · wl_shm pool fd · ftruncate sizes/allocs the pool */
 #define LX_SYS_rseq          334
 #define LX_SYS_getpgrp       111
 #define LX_SYS_setpgid       109
