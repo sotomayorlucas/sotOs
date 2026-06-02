@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 #include <sel4/sel4.h>
 
 #define SEL4UTILS_INITIAL_EP_SLOT 1
@@ -19,6 +20,26 @@ static const struct wl_global GLOBALS[] = {
     { 2, "wl_shm",         7, 1 },
 };
 #define N_GLOBALS (sizeof(GLOBALS) / sizeof(GLOBALS[0]))
+
+/* L13-C1 · server-side object table. Dispatch is by object TYPE, not by
+ * (obj!=1): wl_shm.create_pool and wl_registry.bind are both (obj!=1, op0). */
+enum wl_otype { WL_NONE=0, WL_REGISTRY, WL_SHM, WL_COMPOSITOR_OBJ, WL_POOL, WL_BUFFER, WL_SURFACE };
+struct wl_obj { uint32_t id; enum wl_otype type;
+                uintptr_t vaddr; uint32_t size;                  /* pool */
+                uint32_t offset, w, h, stride, format;           /* buffer (vaddr=pool.vaddr+offset) */
+                uint32_t pending_buffer; };                      /* surface */
+static struct wl_obj g_objs[32]; static int g_nobjs = 0;
+static struct wl_obj *obj_add(uint32_t id, enum wl_otype t){
+    if (g_nobjs >= 32) return 0;
+    struct wl_obj *o = &g_objs[g_nobjs++]; memset(o,0,sizeof(*o)); o->id=id; o->type=t; return o; }
+/* Return the MOST-RECENT object with this id. The L13 object table is global
+ * across all wayland clients, but Wayland object ids are per-connection; when
+ * sequential clients reuse an id, latest-binding-wins approximates per-client
+ * semantics (the active client's objects were added last). Per-connection state
+ * is a future (L14 multi-client) refinement. */
+static struct wl_obj *obj_find(uint32_t id){
+    for (int i=g_nobjs-1;i>=0;--i) if (g_objs[i].id==id) return &g_objs[i]; return 0; }
+static uint32_t fnv1a(const uint8_t *p, size_t n){ uint32_t h=2166136261u; for(size_t i=0;i<n;i++){h^=p[i];h*=16777619u;} return h; }
 
 /* Emit one wl_registry.global(name, interface, version) event into the reply
  * message registers starting at word index `mr`; return the next free index.
@@ -65,7 +86,7 @@ int main(int argc, char *argv[])
         seL4_MessageInfo_t info = seL4_Recv(listen_ep, NULL);
         seL4_Word len = seL4_MessageInfo_get_length(info);
 
-        if (len < 3) {
+        if (len < 2) {   /* min valid request = object id + header word (e.g. wl_surface.commit) */
             printf("[wl-compositor] short frame len=%lu · status EPROTO\n",
                    (unsigned long)len);
             seL4_Reply(seL4_MessageInfo_new(71, 0, 0, 0));   /* EPROTO */
@@ -94,6 +115,7 @@ int main(int argc, char *argv[])
 
         if (obj == 1 && opcode == 1) {        /* wl_display.get_registry(new_id) */
             uint32_t registry = arg2;
+            obj_add(registry, WL_REGISTRY);
             size_t mr = 0;
             for (size_t i = 0; i < N_GLOBALS; ++i)
                 mr = emit_global(mr, registry, &GLOBALS[i]);
@@ -103,36 +125,146 @@ int main(int argc, char *argv[])
             continue;
         }
 
-        if (obj != 1 && opcode == 0) {        /* wl_registry.bind(name, iface, version, new_id) */
-            uint32_t name = arg2;             /* MR2 */
-            if (len < 4) {
-                printf("[wl-compositor] bind short frame len=%lu · status EPROTO\n",
-                       (unsigned long)len);
-                seL4_Reply(seL4_MessageInfo_new(71, 0, 0, 0));
+        /* obj != 1 · dispatch by OBJECT TYPE (not by obj!=1): wl_shm.create_pool
+         * and wl_registry.bind are both (obj!=1, op0) and must not collide. */
+        struct wl_obj *o = obj_find(obj);
+        if (o) {
+            if (o->type == WL_REGISTRY && opcode == 0) {   /* wl_registry.bind(name,iface,ver,new_id) */
+                uint32_t name = arg2;             /* MR2 */
+                if (len < 4) {
+                    printf("[wl-compositor] bind short frame len=%lu · status EPROTO\n",
+                           (unsigned long)len);
+                    seL4_Reply(seL4_MessageInfo_new(71, 0, 0, 0));
+                    continue;
+                }
+                uint32_t slen = (uint32_t)seL4_GetMR(3);
+                uint32_t nstr = ((slen + 3u) & ~3u) / 4;
+                if (slen > 64 || len < (seL4_Word)(4 + nstr + 2)) {
+                    printf("[wl-compositor] bind name=%u bad iface len=%u (frame %lu words) · status EINVAL\n",
+                           name, slen, (unsigned long)len);
+                    seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+                    continue;
+                }
+                uint32_t version = (uint32_t)seL4_GetMR(4 + nstr);
+                uint32_t bound   = (uint32_t)seL4_GetMR(4 + nstr + 1);
+                const struct wl_global *g = 0;
+                for (size_t i = 0; i < N_GLOBALS; ++i)
+                    if (GLOBALS[i].name == name) g = &GLOBALS[i];
+                if (!g) {
+                    printf("[wl-compositor] bind name=%u UNKNOWN · status EINVAL\n", name);
+                    seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+                    continue;
+                }
+                obj_add(bound, name == 1 ? WL_COMPOSITOR_OBJ : WL_SHM);
+                printf("[wl-compositor] bind name=%u interface=%s version=%u new_id=%u\n",
+                       name, g->iface, version, bound);
+                if (name == 2) {                  /* wl_shm: advertise supported formats */
+                    seL4_SetMR(0, (seL4_Word)bound);
+                    seL4_SetMR(1, ((seL4_Word)12 << 16) | 0);   /* wl_shm.format */
+                    seL4_SetMR(2, (seL4_Word)0);                /* ARGB8888 */
+                    seL4_SetMR(3, (seL4_Word)bound);
+                    seL4_SetMR(4, ((seL4_Word)12 << 16) | 0);
+                    seL4_SetMR(5, (seL4_Word)1);                /* XRGB8888 */
+                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 6));
+                } else {
+                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));    /* ack · no events */
+                }
                 continue;
             }
-            uint32_t slen = (uint32_t)seL4_GetMR(3);
-            uint32_t nstr = ((slen + 3u) & ~3u) / 4;
-            if (slen > 64 || len < (seL4_Word)(4 + nstr + 2)) {
-                printf("[wl-compositor] bind name=%u bad iface len=%u (frame %lu words) · status EINVAL\n",
-                       name, slen, (unsigned long)len);
-                seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+
+            if (o->type == WL_SHM && opcode == 0) {        /* wl_shm.create_pool(new_id, fd, size) */
+                /* wire [wl_shm_id(obj), hdr, pool_new_id, memfd_fd, pool_size] + 2
+                 * appended sotOs words from LUCAS: [compositor_vaddr_lo32, pool_size].
+                 * obj is the wl_shm target; the new pool id is arg0 at MR2. The
+                 * delivered message length is 7; the appended words are the last 2. */
+                uint32_t pool_id = (uint32_t)seL4_GetMR(2);
+                uintptr_t vaddr  = (uintptr_t)seL4_GetMR(len - 2);
+                uint32_t size    = (uint32_t)seL4_GetMR(len - 1);
+                struct wl_obj *o2 = obj_add(pool_id, WL_POOL);
+                if (!o2) {
+                    printf("[wl-compositor] create_pool id=%u · object table full · status EINVAL\n", pool_id);
+                    seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+                    continue;
+                }
+                o2->vaddr = vaddr; o2->size = size;
+                printf("[wl-compositor] create_pool id=%u vaddr=0x%lx size=%u\n",
+                       pool_id, (unsigned long)vaddr, size);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
-            uint32_t version = (uint32_t)seL4_GetMR(4 + nstr);
-            uint32_t bound   = (uint32_t)seL4_GetMR(4 + nstr + 1);
-            const struct wl_global *g = 0;
-            for (size_t i = 0; i < N_GLOBALS; ++i)
-                if (GLOBALS[i].name == name) g = &GLOBALS[i];
-            if (!g) {
-                printf("[wl-compositor] bind name=%u UNKNOWN · status EINVAL\n", name);
-                seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+
+            if (o->type == WL_POOL && opcode == 0) {       /* wl_shm_pool.create_buffer */
+                /* wire [pool_obj, hdr, buffer_new_id, offset, w, h, stride, format] */
+                if (len < 8) {
+                    printf("[wl-compositor] create_buffer short frame len=%lu · status EPROTO\n",
+                           (unsigned long)len);
+                    seL4_Reply(seL4_MessageInfo_new(71, 0, 0, 0));
+                    continue;
+                }
+                uint32_t buffer_id = (uint32_t)seL4_GetMR(2);
+                uint32_t offset    = (uint32_t)seL4_GetMR(3);
+                uint32_t w         = (uint32_t)seL4_GetMR(4);
+                uint32_t h         = (uint32_t)seL4_GetMR(5);
+                uint32_t stride    = (uint32_t)seL4_GetMR(6);
+                uint32_t format    = (uint32_t)seL4_GetMR(7);
+                if ((uint64_t)offset + (uint64_t)h * stride > o->size) {
+                    printf("[wl-compositor] create_buffer id=%u out of pool bounds "
+                           "(off=%u h=%u stride=%u pool=%u) · status EPROTO\n",
+                           buffer_id, offset, h, stride, o->size);
+                    seL4_Reply(seL4_MessageInfo_new(71, 0, 0, 0));   /* EPROTO */
+                    continue;
+                }
+                struct wl_obj *b = obj_add(buffer_id, WL_BUFFER);
+                if (!b) {
+                    printf("[wl-compositor] create_buffer id=%u · object table full · status EINVAL\n", buffer_id);
+                    seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+                    continue;
+                }
+                b->offset = offset; b->w = w; b->h = h;
+                b->stride = stride; b->format = format;
+                b->vaddr = o->vaddr + offset;
+                printf("[wl-compositor] create_buffer id=%u %ux%u stride=%u fmt=%u off=%u\n",
+                       buffer_id, w, h, stride, format, offset);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
-            printf("[wl-compositor] bind name=%u interface=%s version=%u new_id=%u\n",
-                   name, g->iface, version, bound);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));        /* ack · no events */
-            continue;
+
+            if (o->type == WL_COMPOSITOR_OBJ && opcode == 0) {  /* wl_compositor.create_surface */
+                uint32_t surface_id = arg2;       /* MR2 */
+                obj_add(surface_id, WL_SURFACE);
+                printf("[wl-compositor] create_surface id=%u\n", surface_id);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+
+            if (o->type == WL_SURFACE && opcode == 1) {    /* wl_surface.attach(buffer,x,y) */
+                o->pending_buffer = arg2;         /* MR2 = buffer id */
+                printf("[wl-compositor] attach surf=%u buf=%u\n", obj, o->pending_buffer);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+
+            if (o->type == WL_SURFACE && opcode == 6) {    /* wl_surface.commit */
+                struct wl_obj *buf = obj_find(o->pending_buffer);
+                if (buf && buf->vaddr) {
+                    uint32_t sum = fnv1a((const uint8_t *)buf->vaddr,
+                                         (size_t)buf->h * buf->stride);
+                    uint32_t px0 = *(volatile uint32_t *)buf->vaddr;
+                    printf("[wl-compositor] commit surf=%u buf=%u %ux%u stride=%u fmt=%u "
+                           "fnv1a=0x%08x px0=0x%08x\n",
+                           obj, buf->id, buf->w, buf->h, buf->stride, buf->format, sum, px0);
+                    if (px0 == 0xDEADBEEFu)
+                        printf("[wl-compositor] zero-copy sentinel observed\n");
+                    /* wl_buffer.release event on the buffer id */
+                    seL4_SetMR(0, (seL4_Word)buf->id);
+                    seL4_SetMR(1, ((seL4_Word)8 << 16) | 0);
+                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 2));
+                } else {
+                    printf("[wl-compositor] commit surf=%u · no attached buffer\n", obj);
+                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                }
+                continue;
+            }
         }
 
         printf("[wl-compositor] unhandled obj=%u op=%u size=%u · status EPROTO\n",

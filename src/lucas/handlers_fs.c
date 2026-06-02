@@ -380,6 +380,29 @@ static int alloc_fd(lucas_state_t *st) {
     return -1;
 }
 
+/* L13 · memfd_create(name, flags) → allocate a fresh fd flagged as a wl_shm
+ * pool backing.  The fd is sized + pool-allocated by a later ftruncate (the
+ * orch shm-pool from A2), then mapped into the guest by mmap (Task B2).  The
+ * name/flags are advisory and ignored. */
+int64_t lucas_sys_memfd_create(lucas_state_t *st,
+                               uint64_t name_ptr, uint64_t flags,
+                               uint64_t _a2, uint64_t _a3,
+                               uint64_t _a4, uint64_t _a5)
+{
+    (void)name_ptr; (void)flags; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    int fd = alloc_fd(st);
+    if (fd < 0) return -24;                 /* -EMFILE */
+    /* Mark the slot in-use so alloc_fd won't hand it out again before mmap.
+     * VFS kind with no mount/handle is inert until ftruncate/mmap wire it. */
+    st->fds[fd].kind            = LUCAS_FD_VFS;
+    st->fds[fd].is_memfd        = 1;
+    st->fds[fd].shm_pool_id     = -1;
+    st->fds[fd].shm_pool_size   = 0;
+    st->fds[fd].shm_guest_vaddr = 0;
+    printf("[l13-memfd] fd=%d\n", fd);
+    return fd;
+}
+
 int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
                        uint64_t flags, uint64_t mode,
                        uint64_t _a3, uint64_t _a4, uint64_t _a5) {

@@ -461,6 +461,18 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
                               uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
     (void)length; (void)_2; (void)_3; (void)_4; (void)_5;
+    /* L13 · a memfd_create'd fd: ftruncate sizes + allocates the wl_shm pool
+     * via the orch shm-pool module (A2).  mmap (Task B2) maps it to the guest. */
+    extern int orch_shm_pool_alloc(size_t);
+    if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd) {
+        int pid = orch_shm_pool_alloc((size_t)length);
+        if (pid < 0) return -12;            /* -ENOMEM */
+        st->fds[fd].shm_pool_id   = pid;
+        st->fds[fd].shm_pool_size = (uint64_t)length;
+        printf("[l13-ftruncate] memfd fd=%lu size=%lu pool=%d\n",
+               (unsigned long)fd, (unsigned long)length, pid);
+        return 0;
+    }
     if (fd >= LUCAS_MAX_FDS) {
         /* Out-of-range fd · still return 0 to keep Python tempfile happy;
          * a hard EBADF here breaks shutil/tempfile cleanup paths. */
