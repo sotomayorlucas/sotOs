@@ -1,0 +1,50 @@
+#ifndef SOTOS_ORCH_ARENA_H
+#define SOTOS_ORCH_ARENA_H
+
+#include <sel4/sel4.h>
+#include <vka/vka.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+/* Per-sotbox arena: one WHOLE delegated untyped + a contiguous cslot range in
+ * orch's CNode.  A custom minimal vka allocates the sotbox's objects from here;
+ * sotbox_arena_revoke() reclaims everything in O(1) via seL4_CNode_Revoke. */
+typedef struct sotbox_arena {
+    seL4_CPtr  ut;            /* the whole arena untyped cap (orch cspace) */
+    size_t     ut_size_bits;  /* its size_bits (>= SOTBOX_ARENA_MIN_BITS) */
+    seL4_CPtr  cslot_base;    /* base of this arena's reserved contiguous cslot range */
+    seL4_Word  cslot_n;       /* range size (SOTBOX_ARENA_CSLOTS) */
+    seL4_Word  cslot_bump;    /* next free cslot offset; reset to 0 on revoke */
+    vka_t      vka;           /* the vka_t handed to the sotbox (data = this struct) */
+    bool       in_use;
+} sotbox_arena_t;
+
+#define SOTBOX_ARENA_MIN_BITS  23     /* 8 MiB · covers churn + busybox(1.1MB) + demos */
+#define SOTBOX_ARENA_CSLOTS    768    /* 256 stack frames + ELF + PTs + objects + headroom */
+
+/* Register one reserved arena (called by bootstrap once per reserved untyped).
+ * ut = the delegated untyped cap; cslot_base = first cslot of its reserved range. */
+void sotbox_arena_pool_add(seL4_CPtr ut, size_t ut_size_bits, seL4_CPtr cslot_base);
+
+/* Pop a free arena (sets up its vka) or NULL if the pool is exhausted. */
+sotbox_arena_t *sotbox_arena_acquire(void);
+
+/* Reclaim EVERYTHING the arena holds: explicit caller must have already deleted
+ * any NON-child caps living in the cslot range (e.g. the minted fault-EP copy),
+ * then this revokes the untyped (deletes all children, resets freeIndex),
+ * resets the cslot bump, and returns the arena to the free-list. */
+void sotbox_arena_revoke(sotbox_arena_t *a);
+
+int  sotbox_arena_pool_count_free(void);   /* diagnostics */
+
+/* NOTE (adversarial review): we deliberately do NOT introduce a g_active_arena_vka
+ * to route orch_parent_new_pages/map_pages through the arena.  Doing so would pull
+ * orch's OWN persistent staging region (g_stage_base, 28 MiB) and orch-PML4
+ * page-table intermediates (mapped at the monotonic, never-reset bump range) into
+ * the arena untyped — revoke would then delete memory orch's own address space
+ * references (blockers 1 & 2).  Only the CLIENT's own objects (allocated via
+ * st->vka and mapped into the CLIENT vspace) are arena-backed.  orch's parent-vspace
+ * bookkeeping + staging stay on orch_vka() (a small per-vspace bookkeeping residual
+ * — NOT the K=104 frame leak; documented follow-up). */
+
+#endif

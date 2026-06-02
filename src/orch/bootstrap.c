@@ -45,6 +45,7 @@
 
 #include <orch/proto.h>
 #include <orch/sotbox.h>
+#include <orch/arena.h>
 #include <orch/tpm.h>
 #include <sotos/random.h>
 #include <sotos/sha256.h>
@@ -173,6 +174,53 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->wayland_shadow_ep_slot >= free_start) {
         free_start = (seL4_CPtr)bs->wayland_shadow_ep_slot + 1;
     }
+
+    /* ---- P2a · select arena untypeds + reserve their cslot ranges BEFORE the
+     * allocman bootstrap consumes free_start, and BEFORE the add-loop excludes
+     * them.  Declared at function scope so the add-loop (line ~252) and the
+     * pool registration (after allocman_make_vka) can see them. ----
+     *
+     * Only the SINGLE primary sotbox is arena-backed (g_primary_inited → one at a
+     * time; fork children use the global allocman).  The primary revokes+releases
+     * its arena each reap and re-acquires next spawn, so a pool of 2 (1 active +
+     * 1 spare) is ample.  Reserve SMALL untypeds (smallest ≥ the floor) so the
+     * allocman keeps its big blocks for orch's long-lived objects (blocker 4). */
+    #define SOTBOX_ARENA_COUNT  2
+    bool      is_arena[ORCH_MAX_DELEGATED_UNTYPEDS] = { false };
+    seL4_CPtr arena_uts[SOTBOX_ARENA_COUNT];
+    size_t    arena_sb [SOTBOX_ARENA_COUNT];
+    int       arena_n = 0;
+    /* Log the full delegated size_bits distribution so the window is validatable. */
+    printf("[orch] P2a delegated untypeds (%u):", bs->untyped_count);
+    for (uint32_t i = 0; i < bs->untyped_count; ++i)
+        printf(" %s%zu", bs->ut_is_device[i] ? "dev" : "", (size_t)bs->ut_size_bits[i]);
+    printf("\n");
+    /* Two passes: prefer the SMALLEST non-device untypeds at/above the floor so
+     * we never strand the allocman's large blocks.  (Simple selection-min ×N.) */
+    for (int pick = 0; pick < SOTBOX_ARENA_COUNT; ++pick) {
+        int best = -1; size_t best_sb = (size_t)-1;
+        for (uint32_t i = 0; i < bs->untyped_count; ++i) {
+            if (is_arena[i] || bs->ut_is_device[i]) continue;
+            size_t sb = (size_t)bs->ut_size_bits[i];
+            if (sb < SOTBOX_ARENA_MIN_BITS) continue;     /* must hold a whole sotbox */
+            if (sb < best_sb) { best_sb = sb; best = (int)i; }
+        }
+        if (best < 0) break;
+        is_arena[best]       = true;
+        arena_uts[arena_n]   = (seL4_CPtr)bs->cnode_slot_first + (uint32_t)best;
+        arena_sb [arena_n]   = best_sb;
+        ++arena_n;
+    }
+    seL4_CPtr arena_cslot_base = free_start;
+    free_start += (seL4_CPtr)SOTBOX_ARENA_COUNT * SOTBOX_ARENA_CSLOTS;
+    printf("[orch] P2a arenas: %d/%d reserved (floor szbits=%d) + cslots [%lu..%lu) · free_start=%lu (CNode 1<<17=%u)\n",
+           arena_n, SOTBOX_ARENA_COUNT, SOTBOX_ARENA_MIN_BITS,
+           (unsigned long)arena_cslot_base, (unsigned long)free_start,
+           (unsigned long)free_start, (unsigned)(1u << 17));
+    if (arena_n == 0)
+        printf("[orch] WARNING P2a: NO arena untypeds found ≥ szbits %d · teardown disabled (leak)\n",
+               SOTBOX_ARENA_MIN_BITS);
+
     seL4_CPtr free_end   = (seL4_CPtr)1u << 17;   /* T3 created a 17-bit cnode · L11-β-2 */
 
     g_allocman = bootstrap_use_current_1level(
@@ -249,7 +297,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
             sizes_d [nd] = (size_t)bs->ut_size_bits[i];
             paddrs_d[nd] = (uintptr_t)bs->ut_paddr[i];
             ++nd;
-        } else {
+        } else if (!is_arena[i]) {
             paths_k [nk] = allocman_cspace_make_path(g_allocman, ut_slot);
             sizes_k [nk] = (size_t)bs->ut_size_bits[i];
             paddrs_k[nk] = (uintptr_t)bs->ut_paddr[i];
@@ -277,6 +325,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     }
 
     allocman_make_vka(&g_vka, g_allocman);
+
+    for (int a = 0; a < arena_n; ++a) {
+        sotbox_arena_pool_add(arena_uts[a], arena_sb[a],
+                              arena_cslot_base + (seL4_CPtr)a * SOTBOX_ARENA_CSLOTS);
+    }
+    printf("[orch] P2a arena pool ready · %d arenas free\n", sotbox_arena_pool_count_free());
 
     /* obsd-β: seed arc4random immediately after allocman is ready.
      * Sources: rdtsc (always available on x86_64) + low bytes of

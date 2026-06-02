@@ -43,6 +43,7 @@
 #include <procd/shm.h>
 
 /* These are defined in the lucas static library which orch links against. */
+extern vka_t *orch_vka(void);
 extern int  sotbox_alloc_slot(lucas_state_t *st);
 extern void sotbox_free_slot(int slot);
 extern int  create_client_vspace(lucas_state_t *st);
@@ -259,6 +260,12 @@ int64_t sotbox_fork(lucas_state_t *parent) {
 
     /* --- Step 2: shallow-copy parent state, reset owned caps --- */
     *child = *parent;
+    /* P2a · fork children are NOT arena-backed (B2 deferred). Force them onto the
+     * global allocman vka so they never allocate from the parent's arena (which is
+     * revoked when the parent reaps). They leak into the global pool (bounded, as
+     * pre-P2a); sotbox_destroy skips them via the !arena guard. */
+    child->arena = NULL;
+    child->vka   = orch_vka();
     /* Reset the procd binding · child must get its own slot via the
      * announce below. If announce fails, procd_slot stays 0 and lucas
      * skips the exit/wait announces, preserving the invariant
@@ -450,6 +457,14 @@ int64_t sotbox_fork(lucas_state_t *parent) {
             child->procd_slot = pd_child_slot;
         }
     }
+
+    /* P2a · the child's own seL4 objects (fresh vspace/TCB/CNode/IPC frame/
+     * fault EP) are built and the child is resumed.  Mark it owned so reap
+     * reclaims them.  forked=1: the child's TEXT frames are RO cap-copies of
+     * the LIVE parent's frames (share_region_ro above), so sotbox_destroy must
+     * tear the child's vspace down WITHOUT freeing the shared frame objects. */
+    child->seL4_objects_owned = 1;
+    child->forked             = 1;
 
     /* Return child_pid to parent's fault handler.
      * orch_fault_loop writes this into parent's rax and replies normally.

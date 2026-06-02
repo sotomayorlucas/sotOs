@@ -30,6 +30,12 @@ int             sotbox_alloc_slot(lucas_state_t *st);
 void            sotbox_free_slot(int slot);
 lucas_state_t  *sotbox_lookup_by_badge(seL4_Word badge);
 
+/* P2a · zero-leak teardown.  Manually reclaim all of a reaped sotbox's owned
+ * seL4 objects (vspace + TCB + CNode + IPC frame + badged fault-EP cslot) so
+ * the allocman pool returns to baseline.  No-op unless st->seL4_objects_owned.
+ * Called from orch_fault_loop immediately before sotbox_free_slot at reap. */
+void            sotbox_destroy(int slot);
+
 /* L3a-T9: zombie-wait table (implemented in sotbox_table.c). */
 void            sotbox_record_exit(int pid, int exit_code);
 int             sotbox_reap(int pid_want, int *out_exit);

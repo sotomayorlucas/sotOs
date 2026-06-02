@@ -44,6 +44,7 @@ int create_client_vspace(lucas_state_t *st) {
         return err;
     }
     st->client_vspace = vspace_root_obj.cptr;
+    st->client_vspace_obj = vspace_root_obj;   /* P2a · capture for teardown (needs .ut) */
 
     /* Assign an ASID to the PML4 so the kernel marks it as valid.
      * seL4_X86_ASIDPool_Assign sets capPML4IsMapped=1 which is required

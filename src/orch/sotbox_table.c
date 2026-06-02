@@ -16,10 +16,16 @@
 
 #include <orch/sotbox.h>
 #include <orch/proto.h>
+#include <orch/arena.h>
 #include <vka/capops.h>
+#include <vka/object.h>      /* P2a · vka_free_object */
+#include <vspace/vspace.h>   /* P2a · vspace_t */
 #include <sel4/sel4.h>
 #include <stdio.h>
 #include <stdbool.h>
+
+/* P2a · safe client-vspace reclaim (spawn.c — needs orch's g_parent_vspace). */
+extern void orch_reclaim_client_vspace(vspace_t *client_abs);
 
 static lucas_state_t *g_slots[SOTBOX_MAX_SLOTS];
 
@@ -109,6 +115,64 @@ void sotbox_free_slot(int slot) {
     if (slot >= 0 && slot < SOTBOX_MAX_SLOTS) {
         g_slots[slot] = NULL;
     }
+}
+
+/* P2a · orch-owned shm pools etc. attached to a sotbox.  A later P2a task
+ * defines the real implementation in the lucas lib; this weak empty stub lets
+ * sotbox_destroy link now and is overridden at link time by the strong def. */
+__attribute__((weak)) void lucas_free_owned_frames(lucas_state_t *st) { (void)st; }
+
+/*
+ * sotbox_destroy — P2a zero-leak teardown.  Manually reclaims every seL4
+ * object the reaped sotbox owns so the allocman pool returns to baseline.
+ *
+ * CRITICAL · the reaped sotbox is NOT a sel4utils_process_t.  Its objects were
+ * vka_alloc_*'d one-by-one in create_client_vspace + lucas_client_setup, and
+ * the full vka_object_t (incl. the .ut allocman cookie) was captured on the
+ * lucas_state_t at that time.  vka_free_object dereferences .ut to return the
+ * untyped, so we MUST free the captured originals — a hand-built {.cptr,.ut=0}
+ * would NULL-deref the allocator.  Every free is guarded on cptr != 0 so a
+ * spawn-FAILURE state (objects never built · seL4_objects_owned==0) and a
+ * partially-built one stay safe.
+ */
+void sotbox_destroy(int slot) {
+    if (slot < 0 || slot >= SOTBOX_MAX_SLOTS) return;
+    lucas_state_t *st = g_slots[slot];
+    if (!st || !st->seL4_objects_owned) return;
+
+    /* B2 deferred: a forked child shares parent frames as cap-copies that are
+     * NOT children of its arena untyped → revoke wouldn't reclaim them, and its
+     * arena was never acquired (fork path doesn't arena-back yet).  Skip. */
+    if (st->forked || !st->arena) {
+        printf("[p2a] destroy slot=%d pid=%d · no arena (forked/legacy) — SKIP\n",
+               slot, st->fake_pid);
+        return;
+    }
+    vka_t *vka = st->vka;
+
+    /* The badged fault EP is a MINT/copy of orch's shared fault EP — it is NOT a
+     * child of the arena untyped, so seL4_CNode_Revoke won't delete it.  Delete
+     * the copy explicitly FIRST (its cslot is in the arena range → the bump
+     * reset reclaims the slot).  The shared source EP (orch global cspace) is
+     * untouched. */
+    if (st->fault_ep) {
+        cspacepath_t p; vka_cspace_make_path(vka, st->fault_ep, &p);
+        seL4_CNode_Delete(p.root, p.capPtr, p.capDepth);
+        st->fault_ep = 0;
+    }
+
+    /* Revoke the arena untyped → TCB, client CNode (+ its EP copy), vspace/PML4,
+     * IPC frame, ELF/stack frames, page-table intermediates, client-vspace
+     * bookkeeping all gone at once; untyped freeIndex resets; cslot bump resets;
+     * arena returns to the free-list. */
+    sotbox_arena_revoke(st->arena);
+    st->arena = NULL;
+    st->seL4_objects_owned = 0;
+    /* The cap mirror fields now dangle (objects revoked); zero them so nothing
+     * re-uses a stale cptr. */
+    st->client_tcb = 0; st->client_cnode = 0; st->client_vspace = 0;
+    st->client_ipc_buffer_frame = 0;
+    printf("[p2a] destroy slot=%d pid=%d · arena revoked\n", slot, st->fake_pid);
 }
 
 lucas_state_t *sotbox_lookup_by_badge(seL4_Word badge) {
