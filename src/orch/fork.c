@@ -26,6 +26,7 @@
  */
 
 #include <orch/sotbox.h>
+#include <orch/arena.h>
 #include <orch/pipe.h>
 #include <sotos/random.h>
 #include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
@@ -157,15 +158,15 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
         /* Cap-copy the parent's frame cap into a fresh cslot so we can
          * pass it to vspace_map_pages_at_vaddr. */
         seL4_CPtr tmp_cptr;
-        if (vka_cspace_alloc(parent->vka, &tmp_cptr) != 0) {
+        if (vka_cspace_alloc(child->vka, &tmp_cptr) != 0) {
             vspace_free_reservation(&child->client_vspace_abs, res);
             continue;
         }
         cspacepath_t src_path, dst_path;
         vka_cspace_make_path(parent->vka, p_frame, &src_path);
-        vka_cspace_make_path(parent->vka, tmp_cptr, &dst_path);
+        vka_cspace_make_path(child->vka, tmp_cptr, &dst_path);
         if (vka_cnode_copy(&dst_path, &src_path, seL4_CanRead) != 0) {
-            vka_cspace_free(parent->vka, tmp_cptr);
+            vka_cspace_free(child->vka, tmp_cptr);
             vspace_free_reservation(&child->client_vspace_abs, res);
             continue;
         }
@@ -177,7 +178,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
                                             (void *)p, 1, 12, res);
         if (err != 0) {
             vka_cnode_delete(&dst_path);
-            vka_cspace_free(parent->vka, tmp_cptr);
+            vka_cspace_free(child->vka, tmp_cptr);   /* tmp_cptr was alloc'd from child->vka */
             vspace_free_reservation(&child->client_vspace_abs, res);
             continue;
         }
@@ -260,12 +261,14 @@ int64_t sotbox_fork(lucas_state_t *parent) {
 
     /* --- Step 2: shallow-copy parent state, reset owned caps --- */
     *child = *parent;
-    /* P2a · fork children are NOT arena-backed (B2 deferred). Force them onto the
-     * global allocman vka so they never allocate from the parent's arena (which is
-     * revoked when the parent reaps). They leak into the global pool (bounded, as
-     * pre-P2a); sotbox_destroy skips them via the !arena guard. */
-    child->arena = NULL;
-    child->vka   = orch_vka();
+    /* P2b · arena-backed fork child (closes P2a's B2 leak); acquired after slot alloc. */
+    child->arena             = NULL;   /* set below, after sotbox_alloc_slot */
+    child->fork_attempts     = 0;      /* do NOT inherit the parent's count (*child=*parent) */
+    child->doomed            = 0;
+    child->parent_slot       = parent->slot_index;
+    child->child_storage_idx = local_idx;
+    /* child->vka stays the inherited parent value for now; overwritten below
+     * (after the arena acquire) before any allocation. */
     /* Reset the procd binding · child must get its own slot via the
      * announce below. If announce fails, procd_slot stays 0 and lucas
      * skips the exit/wait announces, preserving the invariant
@@ -323,12 +326,23 @@ int64_t sotbox_fork(lucas_state_t *parent) {
            parent->fake_pid, child->fake_pid, slot,
            (unsigned int)child->display_pid);
 
+    /* P2b · the child's OWN objects (PML4/TCB/copy_page DATA+STACK frames + client-side
+     * page-tables) come from a dedicated arena → revoked wholesale at reap. orch's
+     * parent-vspace bookkeeping stays on orch_vka() (orch_parent_new_pages is NOT routed —
+     * the P2a blocker-1/2 lesson). */
+    child->arena = sotbox_arena_acquire();
+    if (!child->arena) {
+        printf("[fork] no free arena for child · pool exhausted\n");
+        sotbox_free_slot(slot);
+        child_storage_used[local_idx] = false;
+        return -(int64_t)11;  /* -EAGAIN */
+    }
+    child->vka = &child->arena->vka;   /* overrides the inherited parent vka */
+
     /* --- Step 3: create child vspace (fresh PML4 + ASID) --- */
     if (create_client_vspace(child) != 0) {
         printf("[fork] create_client_vspace failed\n");
-        sotbox_free_slot(slot);
-        child_storage_used[local_idx] = false;
-        return -(int64_t)12;  /* -ENOMEM */
+        goto fail_child;
     }
 
     /* --- Step 4: eager-copy memory regions ---
@@ -366,9 +380,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * but we overwrite them in step 6. */
     if (lucas_client_setup(child) != 0) {
         printf("[fork] lucas_client_setup failed\n");
-        sotbox_free_slot(slot);
-        child_storage_used[local_idx] = false;
-        return -(int64_t)12;
+        goto fail_child;
     }
 
     /* --- Step 6: set child's register state ---
@@ -385,9 +397,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
                                       sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
     if (rerr) {
         printf("[fork] ReadRegisters(parent) failed err=%d\n", rerr);
-        sotbox_free_slot(slot);
-        child_storage_used[local_idx] = false;
-        return -(int64_t)5;  /* -EIO */
+        goto fail_child;
     }
     /* Child sees rax=0 (fork returns 0 in child), rip advanced past syscall. */
     p_regs.rax = 0;
@@ -406,9 +416,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
                                        sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
     if (werr) {
         printf("[fork] WriteRegisters(child) failed err=%d\n", werr);
-        sotbox_free_slot(slot);
-        child_storage_used[local_idx] = false;
-        return -(int64_t)5;
+        goto fail_child;
     }
 
     /* --- Step 7: resume child and return IMMEDIATELY to parent ---
@@ -420,9 +428,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     int rerr2 = seL4_TCB_Resume(child->client_tcb);
     if (rerr2) {
         printf("[fork] TCB_Resume(child) failed err=%d\n", rerr2);
-        sotbox_free_slot(slot);
-        child_storage_used[local_idx] = false;
-        return -(int64_t)5;
+        goto fail_child;
     }
     printf("[fork] child resumed (slot=%d pid=%d) · no nested loop · returning to parent\n",
            slot, child->fake_pid);
@@ -470,4 +476,25 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * orch_fault_loop writes this into parent's rax and replies normally.
      * Child and parent are now both live TCBs in the shared-EP table. */
     return (int64_t)child->fake_pid;
+
+fail_child:
+    /* P2b · every post-acquire failure lands here: revoke the child's arena
+     * (else it permanently burns 1 of 8 arenas → pool drain under churn) and
+     * release the slot + child_storage index. */
+    if (child->arena) { sotbox_arena_revoke(child->arena); child->arena = NULL; }
+    sotbox_free_slot(slot);
+    child_storage_used[local_idx] = false;
+    return -(int64_t)12;  /* -ENOMEM */
+}
+
+/* P2b · release the child_storage[] slot a forked child occupies, at its reap.
+ * Without this the slot leaks (set true at fork, never cleared on a successful
+ * child's exit) → after SOTBOX_MAX_SLOTS-1 lifetime forks every fork -> -EAGAIN. */
+void sotbox_fork_release_storage(lucas_state_t *st)
+{
+    if (st && st->child_storage_idx >= 0 &&
+        st->child_storage_idx < (int)(SOTBOX_MAX_SLOTS - 1)) {
+        child_storage_used[st->child_storage_idx] = false;
+        st->child_storage_idx = -1;
+    }
 }

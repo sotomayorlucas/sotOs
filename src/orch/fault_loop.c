@@ -18,6 +18,7 @@
 #include <orch/sotbox.h>
 #include <lucas/syscalls.h>
 #include <sel4/sel4.h>
+#include <vka/capops.h>
 #include <stdio.h>
 #include <sottrace/trace.h>
 
@@ -119,9 +120,30 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * BEFORE freeing the slot. */
             sotbox_destroy(slot);
             sotbox_free_slot(slot);
+            sotbox_fork_release_storage(st);   /* P2b · free the child_storage slot if forked */
             /* Note: st memory is not freed here (it lives in child_storage[]
              * in fork.c or on the stack in lucas_run_l1).  The slot is the
              * important thing to clear so sotbox_alive_count() decrements. */
+        }
+
+        /* P2b · reap any cell flagged doomed by lucas_antidos_freeze (a frozen
+         * fork-bomb subtree). They are suspended (won't fault again) so they must be
+         * reaped explicitly here rather than via their own fault. */
+        for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
+            lucas_state_t *d = sotbox_get_slot(s);
+            if (d && d->doomed) {
+                printf("[p2b] reaping doomed slot=%d pid=%d\n", s, d->fake_pid);
+                if (d->waiting_reply_cap != 0) {
+                    cspacepath_t rp; vka_cspace_make_path(d->vka, d->waiting_reply_cap, &rp);
+                    seL4_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
+                    vka_cspace_free(d->vka, d->waiting_reply_cap);
+                    d->waiting_reply_cap = 0;
+                }
+                d->doomed = 0;
+                sotbox_destroy(s);
+                sotbox_free_slot(s);
+                sotbox_fork_release_storage(d);
+            }
         }
     }
 

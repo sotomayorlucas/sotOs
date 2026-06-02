@@ -185,7 +185,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * its arena each reap and re-acquires next spawn, so a pool of 2 (1 active +
      * 1 spare) is ample.  Reserve SMALL untypeds (smallest ≥ the floor) so the
      * allocman keeps its big blocks for orch's long-lived objects (blocker 4). */
-    #define SOTBOX_ARENA_COUNT  2
+    #define SOTBOX_ARENA_COUNT  SOTBOX_MAX_SLOTS
     bool      is_arena[ORCH_MAX_DELEGATED_UNTYPEDS] = { false };
     seL4_CPtr arena_uts[SOTBOX_ARENA_COUNT];
     size_t    arena_sb [SOTBOX_ARENA_COUNT];

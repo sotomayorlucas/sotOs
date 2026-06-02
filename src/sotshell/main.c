@@ -1991,6 +1991,35 @@ static int cmd_churn(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_fork_bomb · Pillar-2 P2b · spawn the fork-bomb gate fixture ONCE.  Unlike
+ * cmd_churn this spawns trusted=0 / initial_tier=0 so the fixture forks FOR REAL
+ * (trusted=1 would suppress the Tier-2 promotion at functor.c:54 and may route to
+ * the phantom-fork path) — the OS is expected to detect the abusive fork rate,
+ * freeze the cell (Tier-2 + suspend subtree) and arm-kill it.  pledge=ALL so the
+ * fork syscall passes the pledge gate and actually reaches the quota check. */
+static int cmd_fork_bomb(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t fb_msg;
+    memset(&fb_msg, 0, sizeof(fb_msg));
+    const char *fb_argv[] = { "fork_bomb" };
+    strlcpy(fb_msg.binname, "fork_bomb.bin", ORCH_SPAWN_BINNAME_BYTES);
+    fb_msg.argc         = 1;
+    fb_msg.profile      = 0;
+    fb_msg.initial_tier = 0;            /* NOT trusted — must forge for real */
+    fb_msg.trusted      = 0;
+    fb_msg.pledge       = (uint64_t)-1; /* PLEDGE_ALL · fork passes the pledge gate */
+    size_t l = strlen(fb_argv[0]) + 1;
+    memcpy(fb_msg.argv_pool, fb_argv[0], l);
+    size_t nw = sizeof(fb_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&fb_msg;
+    for (size_t k = 0; k < nw; ++k) seL4_SetMR(k, src[k]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    printf("[fork-bomb] spawn fork_bomb.bin rc=%ld\n", (long)rc);
+    return 0;
+}
+
 /* cmd_wl_shm · L13-D1 · spawn the hand-rolled wl_shm zero-copy pixel client. */
 static int cmd_wl_shm(seL4_CPtr orch_ep)
 {
@@ -3330,6 +3359,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotinfo") == 0)  return cmd_sotinfo(orch_ep);
     if (strcmp(cmd, "list") == 0)     return cmd_list(orch_ep);
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
+    if (strcmp(cmd, "fork-bomb") == 0) return cmd_fork_bomb(orch_ep);
     if (strcmp(cmd, "churn") == 0)    return cmd_churn(orch_ep);
     if (strcmp(cmd, "clear") == 0) {  /* ANSI clear screen + home cursor */
         printf("\033[2J\033[H");
@@ -3931,6 +3961,7 @@ int main(int argc, char *argv[]) {
         "wayland-info",                         /* L12-delta · wl_registry globals + bind */
         "wl-shm",                               /* L13-D1 · hand-rolled wl_shm zero-copy pixel client → compositor commit checksum */
         "wl-evil",                              /* L14a-D1 · Tier-2 (trusted=0) hostile capture client → reads planted Honey Screenshot from shadow compositor */
+        "fork-bomb",                            /* Pillar-2 P2b · fork-bomb gate · spawn the fixture that raw-fork()s past the quota → detected + frozen + arm-killed; the churn below proves the runtime survived */
         "churn",                                /* Pillar-2 P2a · spawn+exit immortality gate · runs AFTER the L13/L14/TLS regression markers, BEFORE the slow tcc/hello-dyn steps */
         "hello-dyn",                            /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
         "hello-dyn2",                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */

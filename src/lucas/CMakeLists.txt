@@ -49,6 +49,7 @@ add_library(sotOs-lucas STATIC
     dispatch.c
     handlers_fs.c
     handlers_proc.c
+    antidos.c
     handlers_mem.c
     handlers_net.c
     handlers_python.c

@@ -61,6 +61,10 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # trivial L1 static-Linux ELF cmd_churn spawns in a tight loop to measure
     # the per-spawn capability leak (baseline before the teardown fix).
     "${LUCAS_HELLO_BIN}"
+    # Pillar-2 P2b · fork-bomb gate fixture (basename fork_bomb.bin) · a static
+    # ELF that raw-fork()s in a tight loop past SOTBOX_FORK_QUOTA to drive the
+    # anti-DoS freeze + arm-kill path.
+    "${LUCAS_FORK_BOMB_BIN}"
     # Performance benchmarks · spawned via ORCH_OP_SPAWN_BENCH.  micro_baseline
     # gets orch's badged 0xA003 STO EP (ping); the three STO-session harnesses
     # each get a distinct per-bench badge minted from the unbadged listen EP.
@@ -102,6 +106,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${HONEY_SERVICE_BIN}"
             "${HONEY_READ_BIN}"
             "${LUCAS_HELLO_BIN}"
+            "${LUCAS_FORK_BOMB_BIN}"
             "$<TARGET_FILE:sotOs-bench_baseline>"
             "$<TARGET_FILE:sotOs-bench_sto_ops>"
             "$<TARGET_FILE:sotOs-bench_throughput>"

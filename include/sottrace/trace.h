@@ -75,6 +75,9 @@ void trace_emit_honey_screenshot(int slot, uint16_t conn_id, uint32_t reply_len)
 /* sottrace · L14b · synthetic input event(s) injected into a Tier-2 wl_seat client.
  * n_events is the count of wl_pointer/wl_keyboard/wl_touch events injected. */
 void trace_emit_input_inject(int slot, uint16_t conn_id, uint32_t n_events);
+/* sottrace · P2b · a fork-bomb cell was detected and frozen/arm-killed.
+ * fake_pid is the offending cell's display pid; attempts is its fork/clone count. */
+void trace_emit_forkbomb_frozen(int slot, uint32_t fake_pid, uint32_t attempts);
 void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path);
 
 /* --- slot lifecycle --- */

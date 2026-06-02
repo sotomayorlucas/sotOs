@@ -62,6 +62,9 @@ int             sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
 /* L3b-T4: per-slot accessor used by pipe.c to iterate live sotBoxes. */
 lucas_state_t  *sotbox_get_slot(int i);
 
+/* P2b · release the child_storage[] slot a forked child occupies, at its reap. */
+void            sotbox_fork_release_storage(lucas_state_t *st);
+
 /* S-PID · translate fake_pid (sentinel-ring index = slot+1) to the random
  * display_pid the sotbox sees through getpid() (OBSD-ζ).  Returns 0 if the
  * slot is empty or fake_pid is out of range.  Display-layer helper used
