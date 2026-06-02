@@ -57,6 +57,10 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     "${HONEY_SERVICE_BIN}"
     # sottrace-v1 · T11 · honey-read Tier-2 fixture (exercises trace_emit_honey).
     "${HONEY_READ_BIN}"
+    # Pillar-2 P2a · churn-harness fixture (basename hello-linux.bin) · the
+    # trivial L1 static-Linux ELF cmd_churn spawns in a tight loop to measure
+    # the per-spawn capability leak (baseline before the teardown fix).
+    "${LUCAS_HELLO_BIN}"
     # Performance benchmarks · spawned via ORCH_OP_SPAWN_BENCH.  micro_baseline
     # gets orch's badged 0xA003 STO EP (ping); the three STO-session harnesses
     # each get a distinct per-bench badge minted from the unbadged listen EP.
@@ -97,12 +101,13 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${EGRESS_PROBE_BIN}"
             "${HONEY_SERVICE_BIN}"
             "${HONEY_READ_BIN}"
+            "${LUCAS_HELLO_BIN}"
             "$<TARGET_FILE:sotOs-bench_baseline>"
             "$<TARGET_FILE:sotOs-bench_sto_ops>"
             "$<TARGET_FILE:sotOs-bench_throughput>"
             "$<TARGET_FILE:sotOs-bench_sweep_cost>")
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c honey.c orch_archive.o
+add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c honey.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     # PR 6 · per-subsystem WAL replay-applies · procd path needs

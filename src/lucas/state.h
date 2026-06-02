@@ -20,6 +20,7 @@
 #include <lucas/functor.h>
 #include <sel4/sel4.h>
 #include <vka/vka.h>
+#include <vka/object.h>   /* P2a · vka_object_t (owned-object capture for teardown) */
 #include <vspace/vspace.h>
 #include <simple/simple.h>
 #include <sel4utils/vspace.h>
@@ -29,6 +30,7 @@
  * requiring pipe.h to be included here. */
 struct lucas_pipe;
 struct tcp_conn;
+struct sotbox_arena;
 
 /* L3b-T2/T4: sotBox state machine. */
 typedef enum {
@@ -153,6 +155,21 @@ typedef struct lucas_state {
     seL4_CPtr   client_ipc_buffer_frame;
     vspace_t    client_vspace_abs;
     sel4utils_alloc_data_t client_vspace_data;
+
+    /* P2a · the untyped arena this sotbox allocates from; revoked wholesale at
+     * reap.  NULL for sotboxes not yet arena-backed (fork children · slots>=1). */
+    struct sotbox_arena *arena;
+
+    /* P2a · zero-leak teardown.  The full vka_object_t captured at the moment
+     * each owned object is vka_alloc_*'d.  vka_free_object NEEDS the .ut cookie
+     * (allocman casts it back to a utspace node and dereferences it) — a
+     * hand-built {.cptr,.size_bits,.ut=0} would NULL-deref the allocator, so we
+     * keep the originals here and free THESE at reap (sotbox_destroy).  cptr==0
+     * (memset-zeroed state) means "not allocated / already freed". */
+    vka_object_t client_tcb_obj;
+    vka_object_t client_cnode_obj;
+    vka_object_t client_vspace_obj;       /* PML4 / vspace root */
+    vka_object_t client_ipc_buffer_obj;
 
     /* Linux process state */
     uintptr_t   entry_point;        /* RIP at start */
@@ -397,6 +414,17 @@ typedef struct lucas_state {
      * inode->functor_persistence.  Cleared by the backend after apply
      * so a single hint never bleeds across distinct ops. */
     uint32_t    pending_sotfs_hint;
+
+    /* P2a · zero-leak teardown ownership flags.
+     * seL4_objects_owned == 1 once sotbox_init / sotbox_fork has fully built
+     * the client's seL4 objects (vspace + TCB + CNode + IPC frame + fault EP)
+     * and resumed the child.  sotbox_destroy() is a no-op unless this is set,
+     * so spawn-FAILURE paths (which return before the flag is set) and sibling
+     * slots stay safe no-ops.  forked == 1 marks a child built by sotbox_fork:
+     * its TEXT frames are cap-COPIES of the LIVE parent's frames, so its vspace
+     * must be torn down WITHOUT freeing the shared frame objects (B2). */
+    int         seL4_objects_owned;
+    int         forked;
 } lucas_state_t;
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read

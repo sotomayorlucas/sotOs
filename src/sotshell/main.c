@@ -1951,6 +1951,46 @@ static int cmd_wayland_info(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* Pillar-2 P2a · churn-harness · the synchronous spawn loop that MEASURES the
+ * per-spawn capability leak.  ORCH_OP_SPAWN is synchronous (orch runs sotbox_init
+ * → inline orch_fault_loop → returns when the child exits → replies), so this
+ * shell-side loop fully serializes: each hello-linux.bin child reaps before the
+ * next spawn Call.  CHURN_M is a large baseline cap; the controller tunes it
+ * once the exhaustion point K is known.  NO teardown logic here. */
+#define CHURN_M 250
+static int cmd_churn(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t ch_msg;
+    for (int i = 1; i <= CHURN_M; i++) {
+        memset(&ch_msg, 0, sizeof(ch_msg));
+        const char *ch_argv[] = { "hello" };
+        strlcpy(ch_msg.binname, "hello-linux.bin", ORCH_SPAWN_BINNAME_BYTES);
+        ch_msg.argc         = 1;
+        ch_msg.profile      = 0;
+        ch_msg.initial_tier = 0;
+        ch_msg.trusted      = 1;
+        ch_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+        size_t l = strlen(ch_argv[0]) + 1;
+        memcpy(ch_msg.argv_pool, ch_argv[0], l);
+        size_t nw = sizeof(ch_msg) / sizeof(seL4_Word);
+        seL4_Word *src = (seL4_Word *)&ch_msg;
+        for (size_t k = 0; k < nw; ++k) seL4_SetMR(k, src[k]);
+        seL4_MessageInfo_t info =
+            seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+        seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+        seL4_Word rc = seL4_MessageInfo_get_label(reply);
+        printf("[churn] iter %d/%d spawn=%s rc=%ld\n",
+               i, CHURN_M, rc == 0 ? "OK" : "FAIL", (long)rc);
+        if (rc != 0) {
+            printf("[churn] STOP at iter %d · rc=%ld (exhaustion point K)\n",
+                   i, (long)rc);
+            return 0;
+        }
+    }
+    printf("[churn] %d/%d spawn OK · survived\n", CHURN_M, CHURN_M);
+    return 0;
+}
+
 /* cmd_wl_shm · L13-D1 · spawn the hand-rolled wl_shm zero-copy pixel client. */
 static int cmd_wl_shm(seL4_CPtr orch_ep)
 {
@@ -3290,6 +3330,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotinfo") == 0)  return cmd_sotinfo(orch_ep);
     if (strcmp(cmd, "list") == 0)     return cmd_list(orch_ep);
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
+    if (strcmp(cmd, "churn") == 0)    return cmd_churn(orch_ep);
     if (strcmp(cmd, "clear") == 0) {  /* ANSI clear screen + home cursor */
         printf("\033[2J\033[H");
         fflush(stdout);
@@ -3890,6 +3931,7 @@ int main(int argc, char *argv[]) {
         "wayland-info",                         /* L12-delta · wl_registry globals + bind */
         "wl-shm",                               /* L13-D1 · hand-rolled wl_shm zero-copy pixel client → compositor commit checksum */
         "wl-evil",                              /* L14a-D1 · Tier-2 (trusted=0) hostile capture client → reads planted Honey Screenshot from shadow compositor */
+        "churn",                                /* Pillar-2 P2a · spawn+exit immortality gate · runs AFTER the L13/L14/TLS regression markers, BEFORE the slow tcc/hello-dyn steps */
         "hello-dyn",                            /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
         "hello-dyn2",                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */
         "hello-ssl",                            /* N3/D3 · OpenSSL bait · lazy-mmap real libcrypto.so.3 (4.5MB) → [hello-ssl] libcrypto OK 7ba514f8 */
@@ -4002,6 +4044,11 @@ int main(int argc, char *argv[]) {
          * spawns (sent via listen_ep) block until sotShell exits · they
          * won't run in this mode.  Smoke compatibility regression
          * tracked separately. */
+        /* Pillar-2 P2a · churn-harness · LAST so the regression demos above run
+         * first.  Synchronous spawn loop of CHURN_M=1000 hello-linux.bin
+         * sotboxes · measures the per-spawn capability leak (baseline; STOP at
+         * exhaustion point K prints rc!=0).  NO teardown fix yet. */
+        "churn",
     };
 
     for (size_t i = 0; i < sizeof(demo_commands)/sizeof(demo_commands[0]); ++i) {

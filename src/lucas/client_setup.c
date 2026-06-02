@@ -67,6 +67,7 @@ int lucas_client_setup(lucas_state_t *st) {
     err = vka_alloc_cnode_object(st->vka, CLIENT_CNODE_BITS, &cnode_obj);
     if (err) { printf("[lucas] cnode alloc failed (%d)\n", err); return err; }
     st->client_cnode = cnode_obj.cptr;
+    st->client_cnode_obj = cnode_obj;   /* P2a · capture for teardown (size_bits + .ut cookie) */
 
     /* Copy the BADGED endpoint cap into the client's CNode slot 1.
      *
@@ -115,6 +116,7 @@ int lucas_client_setup(lucas_state_t *st) {
     err = vka_alloc_frame(st->vka, 12, &ipc_frame_obj);
     if (err) { printf("[lucas] IPC frame alloc failed (%d)\n", err); return err; }
     st->client_ipc_buffer_frame = ipc_frame_obj.cptr;
+    st->client_ipc_buffer_obj = ipc_frame_obj;   /* P2a · capture for teardown (.ut cookie) */
 
     uintptr_t ipc_vaddr = 0x7ffff1000000UL;
     err = sel4utils_map_page_leaky(st->vka, st->client_vspace,
@@ -128,6 +130,7 @@ int lucas_client_setup(lucas_state_t *st) {
     err = vka_alloc_tcb(st->vka, &tcb_obj);
     if (err) { printf("[lucas] TCB alloc failed (%d)\n", err); return err; }
     st->client_tcb = tcb_obj.cptr;
+    st->client_tcb_obj = tcb_obj;   /* P2a · capture for teardown (.ut cookie) */
 
     /* cspace_root_data: the kernel uses this to set the guard on the root
      * CNode when resolving caps in the client's CSpace.  For a single-level

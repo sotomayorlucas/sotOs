@@ -105,9 +105,19 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * so the wait4-wakeup path (which already freed + zeroed it)
              * cannot double-free. */
             if (st->waiting_reply_cap != 0) {
-                vka_cspace_free(st->vka, st->waiting_reply_cap);
+                /* P2a · DELETE the kernel-minted reply cap (arena_cspace_free is a
+                 * no-op + revoke won't touch a non-arena-untyped-child cap, so the
+                 * cap must be explicitly deleted or the slot stays occupied). */
+                cspacepath_t rp;
+                vka_cspace_make_path(st->vka, st->waiting_reply_cap, &rp);
+                seL4_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
+                vka_cspace_free(st->vka, st->waiting_reply_cap); /* no-op for arena; frees cslot for global */
                 st->waiting_reply_cap = 0;
             }
+            /* P2a · arena-revoke teardown · reclaim the sotbox's whole arena
+             * untyped (client PML4/TCB/CNode/IPC/ELF/stack + client-side PTs)
+             * BEFORE freeing the slot. */
+            sotbox_destroy(slot);
             sotbox_free_slot(slot);
             /* Note: st memory is not freed here (it lives in child_storage[]
              * in fork.c or on the stack in lucas_run_l1).  The slot is the

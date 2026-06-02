@@ -33,6 +33,7 @@
 
 #include <orch/sotbox.h>
 #include <orch/proto.h>
+#include <orch/arena.h>
 #include <lucas/pledge.h>
 #include <lucas/functor.h>
 #include <sotos/random.h>
@@ -412,6 +413,40 @@ int orch_env_init(void) {
 }
 
 /* ---------------------------------------------------------------------------
+ * P2a · orch_reclaim_client_vspace — safely tear down a sotbox's client vspace.
+ *
+ * vspace_tear_down() does two things: (1) walks the client vspace's own levels
+ * and frees every mapped frame + leaf page-table via the client vspace's REAL
+ * sel4utils unmap (correct — returns the untyped to the vka), then (2) a FINAL
+ * vspace_unmap_pages(data->bootstrap, top_level, VSPACE_FREE) to drop the
+ * client's bookkeeping, which it routes through the BOOTSTRAP vspace — here that
+ * is orch's hand-rolled g_parent_vspace, whose unmap callback
+ * (orch_parent_unmap_pages) can't find the bookkeeping cap, ignores free_vka,
+ * and does a bump-pointer ROLLBACK never designed for teardown → allocman
+ * corruption + an eventual abort.
+ *
+ * Fix: swap g_parent_vspace.unmap_pages to a benign no-op for the duration of
+ * the tear-down.  Step (1) — the bulk frame reclaim — still runs correctly;
+ * step (2) becomes a no-op, leaking only the small per-vspace bookkeeping frame
+ * (a few KiB) instead of corrupting the pool.  Restore the real callback after.
+ * ---------------------------------------------------------------------------*/
+static void orch_parent_unmap_noop(vspace_t *vs, void *vaddr_p,
+                                    size_t num_pages, size_t size_bits, vka_t *free_vka)
+{
+    (void)vs; (void)vaddr_p; (void)num_pages; (void)size_bits; (void)free_vka;
+    /* Intentionally empty — do NOT run orch_parent_unmap_pages' bump rollback
+     * during a client-vspace teardown. */
+}
+
+void orch_reclaim_client_vspace(vspace_t *client_abs)
+{
+    void *saved = (void *)g_parent_vspace.unmap_pages;
+    g_parent_vspace.unmap_pages = orch_parent_unmap_noop;
+    vspace_tear_down(client_abs, VSPACE_FREE);
+    g_parent_vspace.unmap_pages = (typeof(g_parent_vspace.unmap_pages))saved;
+}
+
+/* ---------------------------------------------------------------------------
  * sotbox_init — L3b-T1: set up the primary sotBox WITHOUT entering the fault
  * loop.  The caller (main.c SPAWN handler) must call orch_fault_loop()
  * separately AFTER replying to root.
@@ -482,10 +517,21 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     printf("[orch] sotbox_init: slot=%d pid=%d display_pid=%u\n",
            slot, st->fake_pid, (unsigned int)st->display_pid);
 
-    if (!lucas_elf_validate(elf_bytes, elf_size)) {
-        printf("[orch] sotbox_init: ELF validation failed\n");
+    /* P2a · all this sotbox's OWN objects (PML4/TCB/CNode/IPC frame + ELF/stack
+     * frames + client-side page-tables) come from a dedicated arena untyped, so
+     * sotbox_destroy reclaims them wholesale via revoke.  orch's parent-vspace
+     * bookkeeping + staging stay on orch_vka() (NOT routed — see arena.h note). */
+    st->arena = sotbox_arena_acquire();
+    if (!st->arena) {
+        printf("[orch] sotbox_init: no free arena · teardown pool exhausted\n");
         sotbox_free_slot(slot);
         return -1;
+    }
+    st->vka = &st->arena->vka;   /* overrides the line-492 default for this sotbox */
+
+    if (!lucas_elf_validate(elf_bytes, elf_size)) {
+        printf("[orch] sotbox_init: ELF validation failed\n");
+        goto fail;
     }
     st->entry_point = lucas_elf_entry(elf_bytes);
     /* Initialise brk_base from ELF load end so the heap doesn't alias
@@ -507,8 +553,7 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
 
     if (create_client_vspace(st) != 0) {
         printf("[orch] sotbox_init: create_client_vspace failed\n");
-        sotbox_free_slot(slot);
-        return -1;
+        goto fail;
     }
 
     /* N3/D1 · dynamic-aware load (PT_INTERP → ld-musl at a PIE base).  For
@@ -516,21 +561,18 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
      * brk_base (→ above the high load bases); static binaries are unchanged. */
     if (lucas_elf_load_program(st, elf_bytes, elf_size) != 0) {
         printf("[orch] sotbox_init: elf_load failed\n");
-        sotbox_free_slot(slot);
-        return -1;
+        goto fail;
     }
 
     static const char *envp[] = { "PATH=/bin:/usr/bin", "TERM=xterm", NULL };
     if (lucas_stack_setup(st, argv, envp) != 0) {
         printf("[orch] sotbox_init: stack_setup failed\n");
-        sotbox_free_slot(slot);
-        return -1;
+        goto fail;
     }
 
     if (lucas_client_setup(st) != 0) {
         printf("[orch] sotbox_init: client_setup failed\n");
-        sotbox_free_slot(slot);
-        return -1;
+        goto fail;
     }
 
     vfs_install_defaults(st);
@@ -548,13 +590,24 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
 
     if (lucas_client_resume(st) != 0) {
         printf("[orch] sotbox_init: client_resume failed\n");
-        sotbox_free_slot(slot);
-        return -1;
+        goto fail;
     }
+
+    /* P2a · the client's seL4 objects (vspace/TCB/CNode/IPC frame/fault EP)
+     * are now fully built and the child is resumed.  Mark this sotbox as the
+     * owner so sotbox_destroy() reclaims them at reap.  Failure paths above
+     * returned early, so the flag stays 0 and destroy is a no-op for them. */
+    st->seL4_objects_owned = 1;
+    st->forked             = 0;
 
     g_primary_inited = 1;
     printf("[orch] sotbox_init done · slot=%d · entering shared fault loop\n", slot);
     return 0;
+
+fail:
+    if (st->arena) { sotbox_arena_revoke(st->arena); st->arena = NULL; }
+    sotbox_free_slot(slot);
+    return -1;
 }
 
 /* ---------------------------------------------------------------------------

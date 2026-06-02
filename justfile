@@ -153,6 +153,33 @@ run-headless timeout="240" log="/tmp/sotos-boot.log":
     @echo ""
     @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
+# Pillar-2 P2a · churn-harness boot · COPY of run-headless WITHOUT the
+# `pkill -9 qemu-system-x86_64` (that would kill the operator's QEMU) and with a
+# longer default timeout for the 1000-spawn loop.  The `churn` demo step runs
+# LAST; the controller measures the per-spawn capability leak from {{log}}.
+# Usage: just run-churn [timeout_s] [log_path]
+run-churn timeout="400" log="/tmp/sotos-churn.log":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    @echo "Booting {{timeout}}s · log → {{log}}"
+    timeout {{timeout}} qemu-system-x86_64 \
+        -m 2048 -display none -serial stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+        > {{log}} 2>&1 || true
+    @echo ""
+    @echo "=== Quick summary ==="
+    @grep -E "L11-γ.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
+    @echo ""
+    @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
+
 # Usage: just run-honeypot [timeout_s] [log_path]
 # Boots with QEMU hostfwd tcp::18080-:80 so a real HOST client can connect
 # INBOUND to the guest honey-service (spawned by the `honey-service` demo step,
