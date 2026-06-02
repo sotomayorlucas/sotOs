@@ -65,6 +65,11 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # ELF that raw-fork()s in a tight loop past SOTBOX_FORK_QUOTA to drive the
     # anti-DoS freeze + arm-kill path.
     "${LUCAS_FORK_BOMB_BIN}"
+    # Pillar-3 sottrace-Pro · anti-debug invisibility probe (basename
+    # antidbg_probe.bin) · a static ELF that calls ptrace(TRACEME) + reads
+    # /proc/self/status's TracerPid + getppid and prints an invisible=YES/NO
+    # verdict · drives the black-box anti-ptrace invisibility cert.
+    "${LUCAS_ANTIDBG_BIN}"
     # Performance benchmarks · spawned via ORCH_OP_SPAWN_BENCH.  micro_baseline
     # gets orch's badged 0xA003 STO EP (ping); the three STO-session harnesses
     # each get a distinct per-bench badge minted from the unbadged listen EP.
@@ -107,6 +112,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${HONEY_READ_BIN}"
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_FORK_BOMB_BIN}"
+            "${LUCAS_ANTIDBG_BIN}"
             "$<TARGET_FILE:sotOs-bench_baseline>"
             "$<TARGET_FILE:sotOs-bench_sto_ops>"
             "$<TARGET_FILE:sotOs-bench_throughput>"

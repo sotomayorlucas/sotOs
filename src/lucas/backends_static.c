@@ -426,6 +426,13 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             handle_pool[i].entry = e;
             handle_pool[i].next_child_idx = 0;
             *out_handle = &handle_pool[i];
+            /* sottrace · P3 · FS_OPEN with the resolved path (the handle's). */
+            {
+                lucas_state_t *caller = lucas_get_current_caller();
+                trace_emit_fs(caller ? caller->slot_index : -1,
+                              caller ? (uint32_t)caller->fake_pid : 0u,
+                              SG_EV_FS_OPEN, e->size, e->path);
+            }
             return 0;
         }
     }
@@ -453,6 +460,14 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     size_t avail = e->size - (size_t)cursor;
     size_t to_copy = count < avail ? count : avail;
     memcpy(buf, e->content + cursor, to_copy);
+
+    /* sottrace · P3 · FS_READ once per open (cursor==0) for any static file. */
+    if (cursor == 0) {
+        lucas_state_t *rc_caller = lucas_get_current_caller();
+        trace_emit_fs(rc_caller ? rc_caller->slot_index : -1,
+                      rc_caller ? (uint32_t)rc_caller->fake_pid : 0u,
+                      SG_EV_FS_READ, e->size, h->entry->path);
+    }
 
     /* L8: honey access tracking.
      * When the active VFS is serving honey_entries (Tier 2) and a caller

@@ -472,6 +472,12 @@ typedef struct orch_trace_payload_reply {
 _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
     "orch_trace_payload_reply_t must fit the seL4 MR budget");
 
+/* sottrace · P3 · `sottrace graph` · paginated dump of the process->file FS
+ * mutation graph (G pid= tier= op= bytes= path= text lines built by
+ * sottrace_graph_build). Request: MR(1)=offset. Reply reuses
+ * orch_trace_payload_reply_t (conn_id/found unused; page carries text). */
+#define ORCH_OP_QUERY_TRACE_GRAPH 36
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* fake_pid (0 for system ring, e.g. DNS) */

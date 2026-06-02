@@ -6,6 +6,14 @@
 
 int g_trace_live = 0;
 
+/* TSC cycle clock. The =A form bootstrap.c uses is 32-bit (EAX:EDX); use the
+ * explicit =a/=d 64-bit form so the full counter is captured on x86_64. */
+static inline uint64_t sottrace_rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
 static sottrace_ring_t g_trace_rings[SOTTRACE_NRINGS];
 static uint64_t        g_trace_tail[SOTTRACE_NRINGS];   /* live-drain owned cursors */
 static uint64_t        g_trace_seq = 0;                 /* global monotonic order */
@@ -32,7 +40,7 @@ void trace_emit_enter(int slot, uint32_t fake_pid, uint32_t sysno,
     memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid;
     ev.type = SG_EV_SYSCALL_ENTER;
-    ev.timestamp = ++g_trace_seq;
+    ev.timestamp = sottrace_rdtsc();
     ev.detail.syscall.sysno = sysno;
     ev.detail.syscall.ret = 0;
     ev.detail.syscall.rip = rip;
@@ -46,7 +54,7 @@ void trace_emit_exit(int slot, uint32_t fake_pid, uint32_t sysno,
     memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid;
     ev.type = SG_EV_SYSCALL_EXIT;
-    ev.timestamp = ++g_trace_seq;
+    ev.timestamp = sottrace_rdtsc();
     ev.detail.syscall.sysno = sysno;
     ev.detail.syscall.ret = ret;
     ev.detail.syscall.rip = rip;
@@ -59,7 +67,7 @@ void trace_emit_tier(int slot, uint32_t fake_pid, uint32_t old_tier,
     memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid;
     ev.type = SG_EV_TIER_ASSIGN;
-    ev.timestamp = ++g_trace_seq;
+    ev.timestamp = sottrace_rdtsc();
     ev.detail.tier.old_tier = old_tier;
     ev.detail.tier.new_tier = new_tier;
     ring_publish(ring_of(slot), &ev);
@@ -70,7 +78,7 @@ void trace_emit_honey(int slot, uint32_t fake_pid, const char *path) {
     memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid;
     ev.type = SG_EV_HONEY_READ;
-    ev.timestamp = ++g_trace_seq;
+    ev.timestamp = sottrace_rdtsc();
     if (path) strncpy(ev.detail.fs.path, path, sizeof(ev.detail.fs.path) - 1);
     ring_publish(ring_of(slot), &ev);
 }
@@ -80,7 +88,7 @@ void trace_emit_dns(uint32_t pid, const char *domain, uint32_t ip_be) {
     memset(&ev, 0, sizeof(ev));
     ev.pid = pid;
     ev.type = SG_EV_DNS_LOOKUP;
-    ev.timestamp = ++g_trace_seq;
+    ev.timestamp = sottrace_rdtsc();
     if (domain) strncpy(ev.detail.dns.domain, domain, sizeof(ev.detail.dns.domain) - 1);
     ev.detail.dns.ip_be = ip_be;
     ring_publish(SOTTRACE_SYS_RING, &ev);   /* unattributed → system ring */
@@ -91,7 +99,7 @@ void trace_emit_accept(int slot, uint32_t fake_pid, uint16_t conn_id,
                        uint16_t local_port_be) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid; ev.type = SG_EV_INBOUND_ACCEPT;
-    ev.conn_id = conn_id; ev.timestamp = ++g_trace_seq;
+    ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
     ev.detail.net.ip_be = remote_ip_be;
     ev.detail.net.port_be = remote_port_be;
     ev.detail.net.pad = local_port_be;     /* reuse pad to carry the local port */
@@ -101,7 +109,7 @@ void trace_emit_close(int slot, uint32_t fake_pid, uint16_t conn_id,
                       uint64_t rx_bytes, uint64_t tx_bytes) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid; ev.type = SG_EV_CONN_CLOSE;
-    ev.conn_id = conn_id; ev.timestamp = ++g_trace_seq;
+    ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
     ev.detail.net.len = rx_bytes;              /* rx (full u64) in net.len */
     ev.detail.net.ip_be = (uint32_t)tx_bytes;  /* tx low-32 in net.ip_be (>4GB truncated · fine for honey sessions) */
     ring_publish(ring_of(slot), &ev);
@@ -109,7 +117,7 @@ void trace_emit_close(int slot, uint32_t fake_pid, uint16_t conn_id,
 void trace_emit_persona(int slot, uint16_t conn_id, uint16_t local_port, uint32_t reply_len) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.type = SG_EV_PERSONA_SERVED;
-    ev.conn_id = conn_id; ev.timestamp = ++g_trace_seq;
+    ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
     ev.detail.net.port_be = local_port;        /* host-order local port, stored as-is */
     ev.detail.net.len = reply_len;             /* bytes served back to the adversary */
     ring_publish(ring_of(slot), &ev);
@@ -117,28 +125,43 @@ void trace_emit_persona(int slot, uint16_t conn_id, uint16_t local_port, uint32_
 void trace_emit_honey_screenshot(int slot, uint16_t conn_id, uint32_t reply_len) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.type = SG_EV_HONEY_SCREENSHOT;
-    ev.conn_id = conn_id; ev.timestamp = ++g_trace_seq;
+    ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
     ev.detail.net.len = reply_len;             /* bytes of honey pixels exposed to the client */
     ring_publish(ring_of(slot), &ev);
 }
 void trace_emit_input_inject(int slot, uint16_t conn_id, uint32_t n_events) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.type = SG_EV_INPUT_INJECT;
-    ev.conn_id = conn_id; ev.timestamp = ++g_trace_seq;
+    ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
     ev.detail.net.len = n_events;              /* event count injected into the Tier-2 seat */
     ring_publish(ring_of(slot), &ev);
 }
 void trace_emit_forkbomb_frozen(int slot, uint32_t fake_pid, uint32_t attempts) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid; ev.type = SG_EV_FORKBOMB_FROZEN;
-    ev.timestamp = ++g_trace_seq;
+    ev.timestamp = sottrace_rdtsc();
     ev.detail.net.len = attempts;              /* cumulative fork/clone attempts at freeze */
     ring_publish(ring_of(slot), &ev);
 }
 void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.pid = fake_pid; ev.type = SG_EV_MIRROR_DROP;
-    ev.timestamp = ++g_trace_seq;
+    ev.timestamp = sottrace_rdtsc();
+    if (path) strncpy(ev.detail.fs.path, path, sizeof(ev.detail.fs.path) - 1);
+    ring_publish(ring_of(slot), &ev);
+}
+
+/* sottrace · P3 · a backend FS operation (open/read/write) with the resolved
+ * VFS path attached. op is one of SG_EV_FS_OPEN / SG_EV_FS_READ / SG_EV_FS_WRITE.
+ * Emitted from the sotfs/static backend ops (the handle carries the path);
+ * read/write callers guard on cursor==0 so it fires once per open, not per
+ * chunk (a 128-entry ring would otherwise lap and evict the conn's ACCEPT). */
+void trace_emit_fs(int slot, uint32_t pid, uint16_t op, uint64_t bytes,
+                   const char *path) {
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.pid = pid; ev.type = op;
+    ev.timestamp = sottrace_rdtsc();
+    ev.detail.fs.bytes = bytes;
     if (path) strncpy(ev.detail.fs.path, path, sizeof(ev.detail.fs.path) - 1);
     ring_publish(ring_of(slot), &ev);
 }
@@ -182,11 +205,17 @@ uint32_t sottrace_peek_recent(sotguard_event_t *out, uint32_t max,
     return count;
 }
 
+/* Emit a serial line carrying the current TSC. The host stamps it with its own
+ * wall-clock on read, giving a coarse TSC<->wall reference per boot. */
+void sottrace_emit_tsc_anchor(void) {
+    printf("[sottrace] tsc-anchor tsc=%llu\n", (unsigned long long)sottrace_rdtsc());
+}
+
 void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
     switch (e->type) {
         case SG_EV_SYSCALL_ENTER:
             snprintf(buf, n,
-                "[sottrace] seq=%llu pid=%u ENTER sys=%u args=%llx,%llx,%llx,%llx,%llx,%llx rip=0x%llx",
+                "[sottrace] tsc=%llu pid=%u ENTER sys=%u args=%llx,%llx,%llx,%llx,%llx,%llx rip=0x%llx",
                 (unsigned long long)e->timestamp, e->pid, e->detail.syscall.sysno,
                 (unsigned long long)e->detail.syscall.args[0],
                 (unsigned long long)e->detail.syscall.args[1],
@@ -197,66 +226,75 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->detail.syscall.rip);
             break;
         case SG_EV_SYSCALL_EXIT:
-            snprintf(buf, n, "[sottrace] seq=%llu pid=%u EXIT  sys=%u ret=%lld rip=0x%llx",
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u EXIT  sys=%u ret=%lld rip=0x%llx",
                 (unsigned long long)e->timestamp, e->pid, e->detail.syscall.sysno,
                 (long long)e->detail.syscall.ret,
                 (unsigned long long)e->detail.syscall.rip);
             break;
         case SG_EV_TIER_ASSIGN:
-            snprintf(buf, n, "[sottrace] seq=%llu pid=%u TIER  %u->%u",
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u TIER  %u->%u",
                 (unsigned long long)e->timestamp, e->pid,
                 e->detail.tier.old_tier, e->detail.tier.new_tier);
             break;
         case SG_EV_HONEY_READ:
-            snprintf(buf, n, "[sottrace] seq=%llu pid=%u HONEY path=%s",
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u HONEY path=%s",
                 (unsigned long long)e->timestamp, e->pid, e->detail.fs.path);
             break;
         case SG_EV_DNS_LOOKUP:
-            snprintf(buf, n, "[sottrace] seq=%llu pid=%u DNS   %s -> 0x%x",
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u DNS   %s -> 0x%x",
                 (unsigned long long)e->timestamp, e->pid,
                 e->detail.dns.domain, e->detail.dns.ip_be);
             break;
         case SG_EV_INBOUND_ACCEPT: {
             uint32_t ip = e->detail.net.ip_be;
-            snprintf(buf, n, "[sottrace] seq=%llu pid=%u conn=%u ACCEPT from %u.%u.%u.%u:%u -> :%u",
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u conn=%u ACCEPT from %u.%u.%u.%u:%u -> :%u",
                 (unsigned long long)e->timestamp, e->pid, e->conn_id,
                 ip&0xFF,(ip>>8)&0xFF,(ip>>16)&0xFF,(ip>>24)&0xFF,
                 __builtin_bswap16(e->detail.net.port_be), __builtin_bswap16(e->detail.net.pad));
             break; }
         case SG_EV_CONN_CLOSE:
-            snprintf(buf, n, "[sottrace] seq=%llu pid=%u conn=%u CLOSE rx=%llu tx=%u",
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u conn=%u CLOSE rx=%llu tx=%u",
                 (unsigned long long)e->timestamp, e->pid, e->conn_id,
                 (unsigned long long)e->detail.net.len, e->detail.net.ip_be);
             break;
         case SG_EV_MIRROR_DROP:
-            snprintf(buf, n, "[sottrace] seq=%llu pid=%u MIRROR_DROP path=%s",
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u MIRROR_DROP path=%s",
                 (unsigned long long)e->timestamp, e->pid, e->detail.fs.path);
             break;
+        case SG_EV_FS_OPEN:
+        case SG_EV_FS_READ:
+        case SG_EV_FS_WRITE: {
+            const char *fop = e->type == SG_EV_FS_OPEN  ? "OPEN"  :
+                              e->type == SG_EV_FS_READ   ? "READ"  : "WRITE";
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u FS %s bytes=%llu path=%s",
+                (unsigned long long)e->timestamp, e->pid, fop,
+                (unsigned long long)e->detail.fs.bytes, e->detail.fs.path);
+            break; }
         case SG_EV_PERSONA_SERVED: {
             const char *proto = e->detail.net.port_be == 80  ? "HTTP"  :
                                 e->detail.net.port_be == 22  ? "SSH"   :
                                 e->detail.net.port_be == 443 ? "HTTPS" : "?";
-            snprintf(buf, n, "[sottrace] seq=%llu conn=%u PERSONA %s :%u served %llu bytes",
+            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u PERSONA %s :%u served %llu bytes",
                 (unsigned long long)e->timestamp, e->conn_id, proto,
                 e->detail.net.port_be, (unsigned long long)e->detail.net.len);
             break; }
         case SG_EV_HONEY_SCREENSHOT:
-            snprintf(buf, n, "[sottrace] seq=%llu conn=%u HONEY_SCREENSHOT served %llu bytes",
+            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u HONEY_SCREENSHOT served %llu bytes",
                 (unsigned long long)e->timestamp, e->conn_id,
                 (unsigned long long)e->detail.net.len);
             break;
         case SG_EV_INPUT_INJECT:
-            snprintf(buf, n, "[sottrace] seq=%llu conn=%u INPUT_INJECT %llu events",
+            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u INPUT_INJECT %llu events",
                 (unsigned long long)e->timestamp, e->conn_id,
                 (unsigned long long)e->detail.net.len);
             break;
         case SG_EV_FORKBOMB_FROZEN:
-            snprintf(buf, n, "[sottrace] seq=%llu pid=%u FORKBOMB_FROZEN attempts=%llu",
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u FORKBOMB_FROZEN attempts=%llu",
                 (unsigned long long)e->timestamp, e->pid,
                 (unsigned long long)e->detail.net.len);
             break;
         default:
-            snprintf(buf, n, "[sottrace] seq=%llu pid=%u kind=%u",
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u kind=%u",
                 (unsigned long long)e->timestamp, e->pid, e->type);
             break;
     }
@@ -280,9 +318,74 @@ void sottrace_drain_to_serial(void) {
         }
         while (*tail < head) {
             const sotguard_event_t *e = &r->entries[*tail & (SOTTRACE_RING_N - 1)];
+            /* live drain emits only forensic events — skip the per-syscall flood
+             * (it would swamp the serial and stall the boot demo). `sottrace
+             * recent` still shows ENTER/EXIT from the snapshot path. */
+            if (e->type == SG_EV_SYSCALL_ENTER || e->type == SG_EV_SYSCALL_EXIT) {
+                (*tail)++;
+                continue;
+            }
             sottrace_format_line(line, sizeof(line), e);
             printf("%s\n", line);     /* one complete printf, newline-terminated */
             (*tail)++;
         }
     }
+}
+
+/* Resolve the latest tier for a pid by scanning every ring for the most recent
+ * (highest-TSC) SG_EV_TIER_ASSIGN naming that pid. Default 0 if none seen. */
+static int graph_tier_of(uint32_t pid) {
+    int tier = 0;
+    uint64_t best_ts = 0;
+    for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
+        sottrace_ring_t *r = &g_trace_rings[rdx];
+        uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
+        uint64_t used = head < SOTTRACE_RING_N ? head : SOTTRACE_RING_N;
+        for (uint64_t s = head - used; s < head; ++s) {
+            const sotguard_event_t *e = &r->entries[s & (SOTTRACE_RING_N - 1)];
+            if (e->type == SG_EV_TIER_ASSIGN && e->pid == pid &&
+                e->timestamp >= best_ts) {
+                best_ts = e->timestamp;
+                tier = (int)e->detail.tier.new_tier;
+            }
+        }
+    }
+    return tier;
+}
+
+/* Build a process->file disk-mutation graph: one "G pid= tier= op= bytes=
+ * path=" line per SG_EV_FS_OPEN/READ/WRITE across all rings (newest-first walk,
+ * matching sottrace_peek_recent's idiom). Returns bytes written (NUL-included
+ * not guaranteed past cap). For the host tools/sottrace_graph.py consumer. */
+size_t sottrace_graph_build(char *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    size_t used_out = 0;
+    out[0] = '\0';
+    for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
+        sottrace_ring_t *r = &g_trace_rings[rdx];
+        uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
+        uint64_t ring_used = head < SOTTRACE_RING_N ? head : SOTTRACE_RING_N;
+        /* newest-first: walk from the freshest entry backwards */
+        for (uint64_t k = 0; k < ring_used; ++k) {
+            uint64_t s = head - 1 - k;
+            const sotguard_event_t *e = &r->entries[s & (SOTTRACE_RING_N - 1)];
+            if (e->type != SG_EV_FS_OPEN && e->type != SG_EV_FS_READ &&
+                e->type != SG_EV_FS_WRITE) continue;
+            const char *op = e->type == SG_EV_FS_OPEN  ? "OPEN"  :
+                             e->type == SG_EV_FS_READ   ? "READ"  : "WRITE";
+            int tier = graph_tier_of(e->pid);
+            char line[160];
+            int ln = snprintf(line, sizeof(line),
+                "G pid=%u tier=%d op=%s bytes=%llu path=%s\n",
+                e->pid, tier, op,
+                (unsigned long long)e->detail.fs.bytes, e->detail.fs.path);
+            if (ln < 0) continue;
+            if (used_out + (size_t)ln >= cap) goto done;  /* leave room for NUL */
+            memcpy(out + used_out, line, (size_t)ln);
+            used_out += (size_t)ln;
+        }
+    }
+done:
+    out[used_out] = '\0';
+    return used_out;
 }

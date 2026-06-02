@@ -642,6 +642,12 @@ int main(int argc, char *argv[]) {
     }
     printf("[orch] alive · listening on EP slot=%lu\n", (unsigned long)listen_ep);
 
+    /* P3 · enable the live trace drain for the gate path (so inbound OS events
+     * stream before any operator `sottrace on`), and emit an early TSC anchor
+     * now that serial/printf works — one of two host per-clock references. */
+    g_trace_live = 1;
+    sottrace_emit_tsc_anchor();
+
     /* sotGuard Phase 3 · initialize the policy engine.  The pump runs
      * observation-only verdicts off the recent-events ring; promotion
      * decisions stay inline at the existing trigger sites until Phase 4. */
@@ -687,6 +693,9 @@ int main(int argc, char *argv[]) {
             extern void tcp_timer_tick(void);
             (void)sotnet_poll();
             tcp_timer_tick();
+            /* P3 · BLOCKER-2 · stream inbound OS events even with no sotbox
+             * faulting (self-gates on g_trace_live). */
+            sottrace_drain_to_serial();
             seL4_Yield();
             continue;
         }
@@ -1220,6 +1229,19 @@ int main(int argc, char *argv[]) {
                             extern void tcp_timer_tick(void);
                             (void)sotnet_poll();
                             tcp_timer_tick();
+                            /* P3 · second TSC anchor at first shell idle — the
+                             * other per-clock host reference (one-shot). */
+                            {
+                                static int p3_shell_anchor_done = 0;
+                                if (!p3_shell_anchor_done) {
+                                    p3_shell_anchor_done = 1;
+                                    sottrace_emit_tsc_anchor();
+                                }
+                            }
+                            /* P3 · BLOCKER-2 · stream inbound OS events during
+                             * the shell command window (self-gates on
+                             * g_trace_live). */
+                            sottrace_drain_to_serial();
                             seL4_Yield();
                             continue;
                         }
@@ -1369,6 +1391,11 @@ int main(int argc, char *argv[]) {
                             seL4_Word *src_cat = (seL4_Word *)&cat_reply;
                             for (size_t i = 0; i < nw_cat; ++i) seL4_SetMR(i, src_cat[i]);
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_cat));
+                            /* sottrace · P3 · operator/shell disk read → forensic graph
+                             * (slot=-1 → system ring · pid 0 → operator). cat is one-shot
+                             * (whole file in one reply), so emit once on success. */
+                            if (nr >= 0)
+                                trace_emit_fs(-1, 0, SG_EV_FS_READ, (uint64_t)nr, req.path);
                             printf("[orch] sotShell SOTFS_CAT path=%s · %d bytes\n",
                                    req.path, nr);
                         } else if (shell_op == ORCH_OP_SOTFS_PLANT) {
@@ -1386,6 +1413,11 @@ int main(int argc, char *argv[]) {
                             int pr = lucas_sotfs_plant(req.path, req.content, req.content_len);
                             seL4_SetMR(0, (seL4_Word)pr);
                             seL4_Reply(seL4_MessageInfo_new(pr != 0 ? 1 : 0, 0, 0, 1));
+                            /* sottrace · P3 · operator/shell disk write (plant/overwrite)
+                             * → forensic graph. one-shot per command, emit on success. */
+                            if (pr == 0)
+                                trace_emit_fs(-1, 0, SG_EV_FS_WRITE,
+                                              (uint64_t)req.content_len, req.path);
                             printf("[orch] sotShell SOTFS_PLANT path=%s len=%u rc=%d\n",
                                    req.path, req.content_len, pr);
                         } else if (shell_op == ORCH_OP_SOTFS_WRITE_AT) {
@@ -1427,6 +1459,11 @@ int main(int argc, char *argv[]) {
                             seL4_Word *src_r = (seL4_Word *)&rep;
                             for (size_t i = 0; i < nw_r; ++i) seL4_SetMR(i, src_r[i]);
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_r));
+                            /* sottrace · P3 · paged read → forensic graph. READ_AT is
+                             * chunked, so emit once on the first page (offset==0) to
+                             * avoid flooding the ring on a multi-page cat. */
+                            if (nr > 0 && req.offset == 0)
+                                trace_emit_fs(-1, 0, SG_EV_FS_READ, (uint64_t)nr, req.path);
                             printf("[orch] sotShell SOTFS_READ_AT path=%s off=%u rc=%d\n",
                                    req.path, req.offset, nr);
                         } else if (shell_op == ORCH_OP_RWBIN_INSTALL) {
@@ -1762,6 +1799,30 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw));
                             printf("[orch] QUERY_TRACE_PAYLOAD conn=%u found=%u total=%u page=%u\n",
                                    conn_id, pr.found, pr.total_len, pr.page_len);
+                        } else if (shell_op == ORCH_OP_QUERY_TRACE_GRAPH) {
+                            /* sottrace graph · paginated dump of the process->file
+                             * FS-mutation graph. MR(1)=offset; build on offset==0. */
+                            static char g_graph_buf[32 * 1024];
+                            static uint32_t g_graph_len = 0;
+                            uint32_t offset = (uint32_t)seL4_GetMR(1);
+                            if (offset == 0)
+                                g_graph_len = (uint32_t)sottrace_graph_build(
+                                    g_graph_buf, sizeof(g_graph_buf));
+                            orch_trace_payload_reply_t gr;
+                            memset(&gr, 0, sizeof(gr));
+                            gr.found = 1;
+                            gr.total_len = g_graph_len;
+                            if (offset < g_graph_len) {
+                                uint32_t avail = g_graph_len - offset;
+                                gr.page_len = avail < ORCH_TRACE_PAYLOAD_PAGE ? avail : ORCH_TRACE_PAYLOAD_PAGE;
+                                memcpy(gr.page, g_graph_buf + offset, gr.page_len);
+                            }
+                            size_t nwg = sizeof(gr) / sizeof(seL4_Word);
+                            seL4_Word *srcg = (seL4_Word *)&gr;
+                            for (size_t i = 0; i < nwg; ++i) seL4_SetMR(i, srcg[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwg));
+                            printf("[orch] QUERY_TRACE_GRAPH offset=%u total=%u page=%u\n",
+                                   offset, gr.total_len, gr.page_len);
                         } else if (shell_op == ORCH_OP_TPM_PCRS) {
                             /* OBSD-η · operator reads PCR 8/9/10 (sotBoot bank). */
                             orch_tpm_pcrs_reply_t tpm_reply;

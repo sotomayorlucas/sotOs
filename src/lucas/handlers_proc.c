@@ -717,6 +717,17 @@ int64_t lucas_sys_getppid(lucas_state_t *st,
     return 1;
 }
 
+/* P3 · ptrace stub for anti-debug fidelity.  Pre-state was -ENOSYS, itself an
+ * anomaly a debugger-detection probe can flag.  A clean, untraced Linux
+ * process calling ptrace(PTRACE_TRACEME=0) gets 0; any other request we do
+ * not implement returns -1.  No real tracing occurs. */
+int64_t lucas_sys_ptrace(lucas_state_t *st,
+                          uint64_t request, uint64_t pid, uint64_t addr,
+                          uint64_t data, uint64_t a4, uint64_t a5) {
+    (void)st; (void)pid; (void)addr; (void)data; (void)a4; (void)a5;
+    return request == 0 /*PTRACE_TRACEME*/ ? 0 : -1;
+}
+
 /* PR 9 · setsid / setpgid / getpgid / getpgrp · route through procd so
  * the proc_t.sid / .pgid fields stay in sync across the audit + sentinel
  * views.  When procd_slot == 0 (announce failed at spawn, or feature
