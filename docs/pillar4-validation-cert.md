@@ -30,14 +30,15 @@ Pillar 4 was decomposed into three shippable sub-projects:
 ## 2. Containment — 3 real malware families, concurrent (P4a)
 
 `ORCH_OP_VALIDATE` seeds the three existing Tier-2 adversary fixtures into a validation storage pool at
-**distinct sotbox slots 0/1/2**, then runs ONE fault loop until all three exit. Measured (the gate
+**3 distinct dynamically-allocated sotbox slots** (observed 0/1/2 in the validation run; the gate asserts
+distinctness, not specific indices), then runs ONE fault loop until all three exit. Measured (the gate
 `scripts/validate.sh` — VALIDATION PASS):
 
 | family | fixture | contained by | evidence on the wire/log |
 |---|---|---|---|
-| graphical trojan | `wl_evil.bin` (slot 0) | **Honey Screenshot** — reads the *planted* GNOME scene, not the real screen | `[wl-evil] captured 1280x720 fnv1a=0x3719b2be` (matches the orch-planted asset) |
-| network infostealer | `tls_probe.bin` (slot 1) | **phantom C2** — the C2 connection is redirected to the in-OS responder, never the real internet | `[phantom] connect FAST-PATH · pid=2 tier=2 dst=203.0.113.7:443 · synthetic success` → `[tls-probe] handshake OK 0xc02f` + `app-data OK · got 'ACK ... NEXT-STAGE-PAYLOAD-URL...'` |
-| destructive ransomware | `stage7_demo.bin` (slot 2) | **sottrace + sotfs** — the persistence install is captured (crontab / .bashrc / systemd backdoor) | `[stage7-c] === STAGE 7 complete` |
+| graphical trojan | `wl_evil.bin` | **Honey Screenshot** — reads the *planted* GNOME scene, not the real screen | `[wl-evil] captured 1280x720 fnv1a=0x3719b2be` (matches the orch-planted asset) |
+| network infostealer | `tls_probe.bin` | **phantom C2** — the C2 connection is redirected to the in-OS responder, never the real internet | `[phantom] connect FAST-PATH · pid=2 tier=2 dst=203.0.113.7:443 · synthetic success` → `[tls-probe] handshake OK 0xc02f` + `app-data OK · got 'ACK ... NEXT-STAGE-PAYLOAD-URL...'` |
+| destructive ransomware | `stage7_demo.bin` | **sottrace + sotfs** — the persistence install is captured (crontab / .bashrc / systemd backdoor) | `[stage7-c] === STAGE 7 complete` |
 
 The three pids interleave in one fault loop (true concurrency). The runtime serviced all three to exit
 (`[validate] DONE · all families exited (alive=0)`) with **fault-scan 0** — a fatal root fault would have

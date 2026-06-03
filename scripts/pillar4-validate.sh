@@ -24,11 +24,12 @@ if ! just build >/dev/null 2>&1; then echo "[pillar4] build FAILED"; exit 2; fi
 
 echo "[pillar4] boot · just run-soak ${TIMEOUT}s (demo runs validate + soak) → ${LOG}"
 just run-soak "$TIMEOUT" "$LOG" >/dev/null 2>&1 &
+SOAK_PID=$!
 for i in $(seq 1 $((TIMEOUT + 40))); do
     LC_ALL=C grep -aqiE '\[soak\] [0-9]+/[0-9]+ survived|\[soak\] STOP|POWEROFF' "$LOG" 2>/dev/null && break
     sleep 1
 done
-wait 2>/dev/null
+wait "$SOAK_PID" 2>/dev/null   # wait for THIS boot only (not stray bg jobs)
 
 echo; echo "========== P4a · concurrent 3-malware containment =========="
 bash scripts/validate.sh "$LOG"; va=$?
