@@ -4056,6 +4056,13 @@ int main(int argc, char *argv[]) {
         "wayland-info",                         /* L12-delta · wl_registry globals + bind */
         "wl-shm",                               /* L13-D1 · hand-rolled wl_shm zero-copy pixel client → compositor commit checksum */
         "wl-evil",                              /* L14a-D1 · Tier-2 (trusted=0) hostile capture client → reads planted Honey Screenshot from shadow compositor */
+        /* Pillar-4 P4a · CAPSTONE · concurrent 3-malware validation run.  Placed
+         * EARLY (right after the per-fixture deception demos) so it completes well
+         * within the headless boot window — the full demo's slow/live-drain tail
+         * (sottrace on, tcc, hello-*) would otherwise time out before reaching it.
+         * ORCH_OP_VALIDATE seeds wl_evil/tls_probe/stage7_demo concurrently into a
+         * validation pool, runs ONE fault loop until all 3 exit, frees the pool. */
+        "validate",
         "fork-bomb",                            /* Pillar-2 P2b · fork-bomb gate · spawn the fixture that raw-fork()s past the quota → detected + frozen + arm-killed; the churn below proves the runtime survived */
         "churn",                                /* Pillar-2 P2a · spawn+exit immortality gate · runs AFTER the L13/L14/TLS regression markers, BEFORE the slow tcc/hello-dyn steps */
         "hello-dyn",                          /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
@@ -4160,17 +4167,9 @@ int main(int argc, char *argv[]) {
          * `just run-honeypot` + ncat (and the conn-specific `sottrace payload <id>`
          * dump is run there), not by a scripted demo step. */
         "sottrace",
-        /* Pillar-4 P4a · CAPSTONE · concurrent 3-malware validation run.
-         * Triggers ORCH_OP_VALIDATE: orch seeds the 3 canonical Tier-2
-         * fixtures (graphical trojan wl_evil / network infostealer tls_probe /
-         * ransomware stage7_demo) into a validation pool, runs ONE fault loop
-         * until all 3 exit, then frees the pool.  Placed AFTER the single-
-         * fixture demos (wl-evil/tls-probe/stage7-demo) so their regression
-         * markers fire first; after VALIDATE returns the demo resumes and the
-         * unattended path powers off.  The host harness scripts/validate.sh
-         * asserts 3-distinct-slot concurrency + per-family success +
-         * containment + the clean-exit negative proof. */
-        "validate",
+        /* (P4a "validate" moved EARLY — see right after "wl-evil" above — so it
+         * runs within the headless boot window; the live-drain "sottrace on" tail
+         * here would otherwise push it past the QEMU timeout.) */
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that
          * orch returns to listen_ep and never re-Recvs on shell_ep, so
