@@ -62,6 +62,27 @@ static uint32_t be32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 
+/* Bounded SSH-wire readers over pl[0..pllen). Each advances *off and returns 0,
+ * or -1 if the field would read past pllen (wrap-safe). */
+static int ssh_rd_u32(const uint8_t *pl, uint32_t pllen, uint32_t *off, uint32_t *v) {
+    uint32_t o = *off;
+    if (o > pllen || pllen - o < 4) return -1;       /* o<=pllen first, so pllen-o can't wrap */
+    *v = be32(pl + o); *off = o + 4; return 0;
+}
+static int ssh_rd_byte(const uint8_t *pl, uint32_t pllen, uint32_t *off, uint8_t *v) {
+    uint32_t o = *off;
+    if (o >= pllen) return -1;
+    *v = pl[o]; *off = o + 1; return 0;
+}
+/* string = u32 len + len bytes. Sets *ptr/*len, advances *off past the body. */
+static int ssh_rd_str(const uint8_t *pl, uint32_t pllen, uint32_t *off,
+                      const uint8_t **ptr, uint32_t *len) {
+    uint32_t o = *off, n;
+    if (ssh_rd_u32(pl, pllen, &o, &n) != 0) return -1;
+    if (n > pllen - o) return -1;                    /* o<=pllen (rd_u32 advanced ≤pllen) → no wrap */
+    *ptr = pl + o; *len = n; *off = o + n; return 0;
+}
+
 /* Frame + (post-NEWKEYS) encrypt-and-MAC one binary packet; counts seq_out.
  * Returns bytes written to out, or 0 on overflow (caller aborts). */
 static uint32_t ssh_emit(ssh_conn_t *c, uint8_t *out, uint32_t outmax,
@@ -285,6 +306,14 @@ static uint32_t emit_userauth_failure(ssh_conn_t *c, uint8_t *out, uint32_t outm
     return ssh_emit(c, out, outmax, pl, p);
 }
 
+/* USERAUTH_SUCCESS = byte 52 (no fields). */
+static uint32_t emit_userauth_success(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
+    uint8_t pl[4]; uint32_t p = 0;
+    p = ssh_put_byte(pl, p, sizeof pl, SSH_MSG_USERAUTH_SUCCESS);
+    if (p == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    return ssh_emit(c, out, outmax, pl, p);
+}
+
 /* Drain c->rx: client ID line, then each complete binary packet (decrypted
  * after NEWKEYS). Returns bytes written to out. */
 static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
@@ -341,7 +370,33 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 c->phase = SSH_PHASE_AUTH;
                 printf("[phantom-srv] inbound SSH userauth · conn=%u\n", (unsigned)c->conn_id);
             }
-            off += emit_userauth_failure(c, out + off, outmax - off);  /* always fail → password prompt */
+            /* byte 50 || string user || string service || string method [|| bool || string pw].
+             * All reads via the bounded helpers (wrap-safe). */
+            uint32_t q = 1;
+            const uint8_t *user = NULL, *method = NULL, *pw = NULL;
+            uint32_t ulen = 0, svlen = 0, mlen = 0, pwlen = 0; uint8_t pwbool = 0;
+            const uint8_t *svc = NULL;
+            int is_password = 0;
+            if (ssh_rd_str(c->pl, c->pllen, &q, &user, &ulen) == 0 &&
+                ssh_rd_str(c->pl, c->pllen, &q, &svc, &svlen) == 0 &&
+                ssh_rd_str(c->pl, c->pllen, &q, &method, &mlen) == 0) {
+                is_password = (mlen == 8 && memcmp(method, "password", 8) == 0);
+                /* honeypot credential capture: bounded user + (password only) cleartext pw. */
+                if (is_password &&
+                    ssh_rd_byte(c->pl, c->pllen, &q, &pwbool) == 0 &&
+                    ssh_rd_str (c->pl, c->pllen, &q, &pw, &pwlen) == 0) {
+                    int ul = ulen > 64 ? 64 : (int)ulen;
+                    int pl_ = pwlen > 64 ? 64 : (int)pwlen;
+                    printf("[phantom-srv] SSH cred conn=%u user=%.*s pass=%.*s\n",
+                           (unsigned)c->conn_id, ul, user, pl_, pw);
+                }
+            }
+            if (is_password && c->auth_fails >= 2) {
+                off += emit_userauth_success(c, out + off, outmax - off);  /* 3rd attempt → in */
+            } else {
+                if (is_password) c->auth_fails++;
+                off += emit_userauth_failure(c, out + off, outmax - off);   /* none/early → fail */
+            }
         }
         if (c->aborted) return off;
     }
