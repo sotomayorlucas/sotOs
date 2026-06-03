@@ -3200,6 +3200,23 @@ static int cmd_poweroff(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_validate · ORCH_OP_VALIDATE · Pillar-4 P4a · trigger the          */
+/* concurrent 3-malware validation run.  No payload — the 3-fixture     */
+/* triple (graphical trojan / network infostealer / ransomware) is      */
+/* orch-side.  orch seeds all 3 into a validation pool, runs ONE fault  */
+/* loop until they all exit, frees the pool, then replies.  The demo    */
+/* resumes here and the unattended path powers off.                     */
+/* ------------------------------------------------------------------ */
+static int cmd_validate(seL4_CPtr orch_ep)
+{
+    printf("[validate] requesting concurrent 3-malware validation run\n");
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_VALIDATE, 0, 0, 0);
+    seL4_Call(orch_ep, info);
+    printf("[validate] validation run returned\n");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_interactive · real serial-input console loop (L4-Phase-C v2) */
 /* ------------------------------------------------------------------ */
 static int cmd_interactive(seL4_CPtr orch_ep)
@@ -3439,6 +3456,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "quit") == 0)     return cmd_quit(orch_ep);
     if (strcmp(cmd, "poweroff") == 0 || strcmp(cmd, "shutdown") == 0)
         return cmd_poweroff(orch_ep);
+    if (strcmp(cmd, "validate") == 0) return cmd_validate(orch_ep);
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-plant <ip> <port> <persona>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
@@ -4038,6 +4056,13 @@ int main(int argc, char *argv[]) {
         "wayland-info",                         /* L12-delta · wl_registry globals + bind */
         "wl-shm",                               /* L13-D1 · hand-rolled wl_shm zero-copy pixel client → compositor commit checksum */
         "wl-evil",                              /* L14a-D1 · Tier-2 (trusted=0) hostile capture client → reads planted Honey Screenshot from shadow compositor */
+        /* Pillar-4 P4a · CAPSTONE · concurrent 3-malware validation run.  Placed
+         * EARLY (right after the per-fixture deception demos) so it completes well
+         * within the headless boot window — the full demo's slow/live-drain tail
+         * (sottrace on, tcc, hello-*) would otherwise time out before reaching it.
+         * ORCH_OP_VALIDATE seeds wl_evil/tls_probe/stage7_demo concurrently into a
+         * validation pool, runs ONE fault loop until all 3 exit, frees the pool. */
+        "validate",
         "fork-bomb",                            /* Pillar-2 P2b · fork-bomb gate · spawn the fixture that raw-fork()s past the quota → detected + frozen + arm-killed; the churn below proves the runtime survived */
         "churn",                                /* Pillar-2 P2a · spawn+exit immortality gate · runs AFTER the L13/L14/TLS regression markers, BEFORE the slow tcc/hello-dyn steps */
         "hello-dyn",                          /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
@@ -4142,6 +4167,9 @@ int main(int argc, char *argv[]) {
          * `just run-honeypot` + ncat (and the conn-specific `sottrace payload <id>`
          * dump is run there), not by a scripted demo step. */
         "sottrace",
+        /* (P4a "validate" moved EARLY — see right after "wl-evil" above — so it
+         * runs within the headless boot window; the live-drain "sottrace on" tail
+         * here would otherwise push it past the QEMU timeout.) */
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
          * (op=3) closes orch's command window for sotShell.  After that
          * orch returns to listen_ep and never re-Recvs on shell_ep, so

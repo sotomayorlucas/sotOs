@@ -477,17 +477,15 @@ extern void vfs_install_defaults(lucas_state_t *st);
 extern int  sotbox_alloc_slot(lucas_state_t *st);
 extern void lucas_fault_loop_reset_slot(int slot);
 
-int sotbox_init(const void *elf_bytes, unsigned long elf_size,
-                const char *const argv[], int initial_tier,
-                uint64_t pledge_mask, bool trusted) {
+/* The real init — parameterized on the state storage so multiple independent
+ * sotboxes can coexist (P4a).  Behavior-identical to the old sotbox_init body
+ * (operates on the caller-provided st; the g_primary_inited guard + set move
+ * to the sotbox_init wrapper below). */
+int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long elf_size,
+                      const char *const argv[], int initial_tier,
+                      uint64_t pledge_mask, bool trusted) {
     if (orch_env_init() != 0) return -1;
 
-    if (g_primary_inited) {
-        printf("[orch] sotbox_init: already initialised (multi-spawn not yet supported)\n");
-        return -1;
-    }
-
-    lucas_state_t *st = &g_primary_st;
     memset(st, 0, sizeof(*st));
     st->simple        = &g_simple;
     st->vka           = orch_vka();
@@ -502,7 +500,7 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
 
     int slot = sotbox_alloc_slot(st);
     if (slot < 0) {
-        printf("[orch] sotbox_init: sotbox_alloc_slot failed\n");
+        printf("[orch] sotbox_spawn_into: sotbox_alloc_slot failed\n");
         return -1;
     }
     st->slot_index = slot;
@@ -516,7 +514,7 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     st->display_pid = sotos_pid_display((uint32_t)st->fake_pid);
     /* v0.10-fix: each fresh sotBox gets a clean non-syscall-fault budget. */
     lucas_fault_loop_reset_slot(slot);
-    printf("[orch] sotbox_init: slot=%d pid=%d display_pid=%u\n",
+    printf("[orch] sotbox_spawn_into: slot=%d pid=%d display_pid=%u\n",
            slot, st->fake_pid, (unsigned int)st->display_pid);
 
     /* P2a · all this sotbox's OWN objects (PML4/TCB/CNode/IPC frame + ELF/stack
@@ -525,14 +523,14 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
      * bookkeeping + staging stay on orch_vka() (NOT routed — see arena.h note). */
     st->arena = sotbox_arena_acquire();
     if (!st->arena) {
-        printf("[orch] sotbox_init: no free arena · teardown pool exhausted\n");
+        printf("[orch] sotbox_spawn_into: no free arena · teardown pool exhausted\n");
         sotbox_free_slot(slot);
         return -1;
     }
-    st->vka = &st->arena->vka;   /* overrides the line-492 default for this sotbox */
+    st->vka = &st->arena->vka;   /* overrides the default st->vka for this sotbox */
 
     if (!lucas_elf_validate(elf_bytes, elf_size)) {
-        printf("[orch] sotbox_init: ELF validation failed\n");
+        printf("[orch] sotbox_spawn_into: ELF validation failed\n");
         goto fail;
     }
     st->entry_point = lucas_elf_entry(elf_bytes);
@@ -554,7 +552,7 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
            (unsigned long)st->brk_base);
 
     if (create_client_vspace(st) != 0) {
-        printf("[orch] sotbox_init: create_client_vspace failed\n");
+        printf("[orch] sotbox_spawn_into: create_client_vspace failed\n");
         goto fail;
     }
 
@@ -562,18 +560,18 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
      * dynamic binaries this overrides st->entry_point (→ ld-musl entry) and
      * brk_base (→ above the high load bases); static binaries are unchanged. */
     if (lucas_elf_load_program(st, elf_bytes, elf_size) != 0) {
-        printf("[orch] sotbox_init: elf_load failed\n");
+        printf("[orch] sotbox_spawn_into: elf_load failed\n");
         goto fail;
     }
 
     static const char *envp[] = { "PATH=/bin:/usr/bin", "TERM=xterm", NULL };
     if (lucas_stack_setup(st, argv, envp) != 0) {
-        printf("[orch] sotbox_init: stack_setup failed\n");
+        printf("[orch] sotbox_spawn_into: stack_setup failed\n");
         goto fail;
     }
 
     if (lucas_client_setup(st) != 0) {
-        printf("[orch] sotbox_init: client_setup failed\n");
+        printf("[orch] sotbox_spawn_into: client_setup failed\n");
         goto fail;
     }
 
@@ -591,7 +589,7 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     }
 
     if (lucas_client_resume(st) != 0) {
-        printf("[orch] sotbox_init: client_resume failed\n");
+        printf("[orch] sotbox_spawn_into: client_resume failed\n");
         goto fail;
     }
 
@@ -602,14 +600,28 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     st->seL4_objects_owned = 1;
     st->forked             = 0;
 
-    g_primary_inited = 1;
-    printf("[orch] sotbox_init done · slot=%d · entering shared fault loop\n", slot);
+    printf("[orch] sotbox_spawn_into done · slot=%d\n", slot);
     return 0;
 
 fail:
     if (st->arena) { sotbox_arena_revoke(st->arena); st->arena = NULL; }
     sotbox_free_slot(slot);
     return -1;
+}
+
+/* The primary single-spawn path keeps its exact old semantics: a thin wrapper
+ * around sotbox_spawn_into on g_primary_st, gated by g_primary_inited. */
+int sotbox_init(const void *elf_bytes, unsigned long elf_size,
+                const char *const argv[], int initial_tier,
+                uint64_t pledge_mask, bool trusted) {
+    if (g_primary_inited) {
+        printf("[orch] sotbox_init: already initialised (use ORCH_OP_VALIDATE for multi-spawn)\n");
+        return -1;
+    }
+    int rc = sotbox_spawn_into(&g_primary_st, elf_bytes, elf_size, argv,
+                               initial_tier, pledge_mask, trusted);
+    if (rc == 0) g_primary_inited = 1;
+    return rc;
 }
 
 /* ---------------------------------------------------------------------------

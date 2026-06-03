@@ -56,3 +56,4 @@ formal/tla/*.toolbox/
 # Logs
 *.log
 .superpowers/
+scripts/validate-report.txt

@@ -58,6 +58,11 @@ extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
                         const char *const argv[], int initial_tier,
                         uint64_t pledge, bool trusted);
+/* P4a · the real from-scratch init parameterized on a caller-provided state,
+ * so independent sotboxes can coexist (concurrent multi-spawn). */
+extern int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long elf_size,
+                             const char *const argv[], int initial_tier,
+                             uint64_t pledge_mask, bool trusted);
 extern void orch_fault_loop(seL4_CPtr shared_ep);
 extern seL4_CPtr orch_get_fault_ep(void);
 extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
@@ -239,6 +244,58 @@ static int spawn_load_elf(const char *name, const void **out_bytes,
         return 0;
     }
     return -1;
+}
+
+/* Pillar-4 P4a · concurrent 3-malware validation. Seeds the 3 canonical Tier-2
+ * fixtures into a small storage pool (independent of g_primary_st / fork's
+ * child_storage), runs ONE fault loop until all exit, then frees the pool.
+ * REAP INVARIANT: each pool sotbox is reaped solely by the normal exit path
+ * (lucas_sys_exit_group -> orch_fault_loop -> sotbox_destroy + sotbox_free_slot);
+ * this handler must NEVER call sotbox_destroy itself (double-revoke). It does NOT
+ * touch g_primary_inited (pool sotboxes are not the primary). */
+#define P4_VALIDATE_MAX 4
+static lucas_state_t g_validate_st[P4_VALIDATE_MAX];
+static bool          g_validate_used[P4_VALIDATE_MAX];
+
+static void orch_handle_validate(void)
+{
+    static const struct { const char *name; int tier; bool trusted; } TRIPLE[3] = {
+        { "wl_evil.bin",     2, false },   /* graphical trojan  (honey capture)  */
+        { "tls_probe.bin",   2, false },   /* network infostealer (phantom C2)   */
+        { "stage7_demo.bin", 2, false },   /* destructive ransomware (persistence) */
+    };
+    extern int orch_procd_spawn(uint64_t, uint32_t, int, const char *const argv[],
+                                proc_tier_t, uint64_t, uint32_t, uint32_t *, uint32_t *);
+    vfs_set_profile(0);
+    vfs_set_tier(2);                       /* all 3 tier-2 -> the global switch is consistent;
+                                              is_shadow functor makes egress phantom-redirect (5-critic (b)) */
+    int seeded = 0;
+    for (int i = 0; i < 3; ++i) {
+        const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
+        if (spawn_load_elf(TRIPLE[i].name, &elf, &sz, &src) != 0) {
+            printf("[validate] fixture '%s' not found · ABORT\n", TRIPLE[i].name); break;
+        }
+        int p = -1; for (int k = 0; k < P4_VALIDATE_MAX; ++k) if (!g_validate_used[k]) { p = k; break; }
+        if (p < 0) { printf("[validate] pool full\n"); break; }
+        const char *argv[2] = { TRIPLE[i].name, NULL };
+        int rc = sotbox_spawn_into(&g_validate_st[p], elf, sz, argv, TRIPLE[i].tier, 0, TRIPLE[i].trusted);
+        if (rc != 0) { printf("[validate] spawn '%s' rc=%d · ABORT\n", TRIPLE[i].name, rc); break; }
+        g_validate_used[p] = true;
+        lucas_state_t *st = &g_validate_st[p];
+        uint32_t pslot = 0, pfpid = 0;
+        orch_procd_spawn(0, 0, 1, argv, (proc_tier_t)TRIPLE[i].tier, 0, 0, &pslot, &pfpid);  /* per-sotbox, NOT slot 0 */
+        st->procd_slot = pslot;
+        printf("[validate] spawn '%s' slot=%d pid=%d\n", TRIPLE[i].name, st->slot_index, st->fake_pid);
+        seeded++;
+    }
+    if (seeded == 3) { printf("[validate] START 3 families concurrent\n"); seL4_Reply(seL4_MessageInfo_new(0,0,0,0)); }
+    else             { printf("[validate] seeded %d/3 · draining\n", seeded); seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); }
+
+    orch_fault_loop(orch_get_fault_ep());   /* services ALL seeded sotboxes until alive_count==0 */
+    printf("[validate] DONE · all families exited (alive=%d)\n", sotbox_alive_count());
+
+    /* slots + arenas were already reclaimed at each reap; only release the pool bookkeeping. */
+    for (int k = 0; k < P4_VALIDATE_MAX; ++k) g_validate_used[k] = false;
 }
 
 /* SENTINEL-DASHBOARD · in-orch ring buffer of recent sentinel events.
@@ -1069,6 +1126,11 @@ int main(int argc, char *argv[]) {
                     /* Reset primary state so the next ORCH_OP_SPAWN works. */
                     sotbox_reset_primary();
                 }
+                break;
+            }
+            case ORCH_OP_VALIDATE: {
+                if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
+                orch_handle_validate();   /* seeds 3, replies internally, runs the loop, frees the pool */
                 break;
             }
             case ORCH_OP_QUERY_STATUS: {
@@ -2120,6 +2182,15 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(sr_rc != 0 ? 1 : 0,
                                                             0, 0, 1));
                             printf("[orch] simreboot cascade returned rc=%d\n", sr_rc);
+                        } else if (shell_op == ORCH_OP_VALIDATE) {
+                            /* Pillar-4 P4a · concurrent 3-malware validation run.
+                             * The demo's cmd_validate routes here (shell-window
+                             * loop), NOT the top-level op switch.  orch_handle_validate
+                             * seeds the 3 fixtures, REPLIES internally, runs ONE
+                             * fault loop until all exit, then frees the pool —
+                             * exactly like the SPAWN branch enters orch_fault_loop.
+                             * No extra reply needed here. */
+                            orch_handle_validate();
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");

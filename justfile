@@ -235,6 +235,35 @@ run-honeypot-pcap timeout="150" log="/tmp/sottrace-honeypot-pcap.log":
     @echo ""
     @echo "pcap: /tmp/honeypot.pcap · Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
+# Usage: just run-validate [timeout_s] [log_path]
+# Pillar-4 P4a · headless validation run.  Clone of run-honeypot-pcap (so the
+# C2/phantom responder + a filter-dump pcap are live for the infostealer leg)
+# but WITHOUT the closed-port :18099 forward (P4a doesn't need it) and the pcap
+# is written to /tmp/validate.pcap.  NO pkill — the operator's QEMU holds the
+# sotfs.img write lock; if the lock is held the boot just fails, report BLOCKED.
+run-validate timeout="180" log="/tmp/p4a.log":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    @echo "Booting {{timeout}}s · hostfwd :80/:22/:443 · pcap → /tmp/validate.pcap · log → {{log}}"
+    timeout {{timeout}} qemu-system-x86_64 \
+        -m 2048 -display none -serial stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+        -object filter-dump,id=f0,netdev=net0,file=/tmp/validate.pcap \
+        > {{log}} 2>&1 || true
+    @echo ""
+    @echo "=== Quick summary ==="
+    @grep -E "\[validate\] (START|spawn|DONE)|POWEROFF" {{log}} | head -10 || echo "(no markers matched)"
+    @echo ""
+    @echo "pcap: /tmp/validate.pcap · Full log: {{log}} ($(wc -l < {{log}}) lines)"
+
 # Usage: just run-egress [timeout_s] [log_path]
 run-egress timeout="90" log="/tmp/n1a.log":
     @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
