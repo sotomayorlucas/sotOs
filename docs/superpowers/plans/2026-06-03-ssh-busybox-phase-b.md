@@ -310,3 +310,69 @@ void orch_ssh_shell_run(uint16_t conn_id) {
    (per [[project_interactive_shell]]); the gate uses `busybox id` + `cat`.
 7. **bytepipe3 gating** — every new path is a no-op when `g_bytepipe3_ready==0` (mapping failed) so
    the honeypot degrades to Phase A echo, never crashes.
+
+---
+
+## 5-critic revisions (AUTHORITATIVE overrides — apply these on top of the tasks above)
+
+**R0 · LUCAS runs in orch's vspace (resolves the "map into LUCAS" blockers).** LUCAS handlers
+(`handlers_fs.c`) execute IN orch's process/vspace — `write_serial` maps client frames via
+`st->parent_vspace` (= orch's). So SHELL_IN/OUT mapped into ORCH (Task 1) are directly
+dereferenceable from `handlers_fs.c`; there is **no** separate LUCAS vspace and
+`root_map_bytepipe_shm3` keeps the `(env, orch, responder)` signature (exactly shm2). The SHELL_IN
+consumer cursor lives on the (single) SSH-shell sotbox state (`g_ssh_shell_st.shell_in_rd`); the
+SHELL_OUT consumer cursor is net-phantom's global `g_shell_out_rd`.
+
+**R1 · HOIST the busybox spawn OUT of `orch_bytepipe_drain_in_p2c` (re-entrancy blocker, HIGH).**
+Do NOT call `orch_ssh_shell_run` from inside the drain (it re-enters `orch_fault_loop`, whose idle
+branch calls the drain AGAIN → re-entrant mutation of the static `g_in_p2c_rd`). Instead:
+- Task 4 Step 1: the SHELL_START frame handler sets a file-scope `static uint16_t g_ssh_shell_pending = conn_id;` and `continue;` (consumes the frame, no spawn).
+- Both loop sites that call `orch_bytepipe_drain_in_p2c()` (the op loop ~main.c:757 AND the
+  shell-window loop ~main.c:1309) gain, immediately AFTER the drain call:
+  `if (g_ssh_shell_pending) { uint16_t cid = g_ssh_shell_pending; g_ssh_shell_pending = 0; orch_ssh_shell_run(cid); }`
+  Now `orch_ssh_shell_run`'s nested `orch_fault_loop` is the ONLY drain active (the outer drain
+  already returned), so `g_in_p2c_rd` is never re-entrantly advanced.
+
+**R2 · Single concurrent SSH shell (enforced in code, blocker).**
+- orch: a `static bool g_ssh_shell_active;` — `orch_ssh_shell_run` returns immediately if it is
+  already true; set it true before the fault loop, false after `sotbox_reset_primary`.
+- net-phantom: a guard so a 2nd concurrent shell-req is refused — when `consume()` would set
+  `shell_active`/`shell_start_pending`, if `g_ssh_shell_conn != 0` (a shell is live) emit
+  `CHANNEL_FAILURE` for that channel-request instead of SHELL_START. v1 = one attacker shell at a time.
+
+**R3 · BOOTSTRAP struct: append `bytepipe3_ready` as the NEW last field** — AFTER
+`wayland_shadow_ep_slot` in `include/orch/proto.h` (the current last field), NOT between existing
+fields (the struct is MR-serialized word-by-word; insertion shifts every later word). Move the
+"LAST field" comment to `bytepipe3_ready`.
+
+**R4 · EOF / lifecycle (both directions).**
+- busybox exit → `orch_ssh_shell_run` pushes SHELL_EOF on in_c2p → net-phantom emits CHANNEL_EOF +
+  CHANNEL_CLOSE on that conn + clears `g_ssh_shell_conn`.
+- attacker CHANNEL_EOF (msg 96) in `consume()` → push a **zero-length SHELL_IN write is not an EOF
+  signal** (the ring can't carry EOF), so instead set a per-conn `client_eof` flag and push
+  SHELL_KILL on in_p2c (orch suspends busybox → fault loop returns → SHELL_EOF path). attacker
+  CHANNEL_CLOSE (97) → same SHELL_KILL. So both a clean `exit` (busybox-side) and an attacker
+  disconnect terminate the session and reap the sotbox.
+
+**R5 · SHELL_OUT drain-fully each iteration (truncation/latency).** Task 5 Step 3: loop
+`bytepipe_pull(SHELL_OUT,…,sbuf,1024)` until it returns 0, emitting a CHANNEL_DATA per chunk, so a
+>1 KB burst (e.g. honey `/etc/passwd`) isn't left in the ring or truncated. The ring is 16 KiB;
+draining fully each main-loop pass keeps it from filling.
+
+**R6 · seq_out/cc_out coherence (single-threaded).** net-phantom is ONE seL4 thread; `consume()`
+(inbound dispatch) and the SHELL_OUT pump both run in the SAME main-loop body, SEQUENTIALLY (pump
+AFTER the inbound dispatch, never interleaved). `ssh_emit_channel_data` therefore mutates the
+conn's `seq_out`/`cc_out` with no concurrency. Keep the pump in the same loop body — do NOT move it
+to a separate thread/callback. (A wrong ordering = AES-CTR nonce reuse / MAC failure.)
+
+**R7 · Degrade to Phase A echo.** Every shell path is gated on `g_bytepipe3_ready`. If the rings
+did not map (==0), `consume()` keeps the Phase A CHANNEL_DATA **echo** (so the attacker still gets
+feedback) and never signals SHELL_START. No crash, graceful Phase-A fallback.
+
+**R8 · Reserve the control-marker port range.** Document in `include/sotnet/bytepipe_frame.h` that
+`local_port` values `0xFF00–0xFFFF` are reserved in-band control markers (real listen ports are
+22/80/443 — never collide).
+
+**R9 · console_src + shell_in_rd init BEFORE spawn.** Set `g_ssh_shell_st.console_src`/`shell_in_rd`
+BEFORE `sotbox_spawn_into` returns the running box (Task 4) so busybox's first `read(fd0)` already
+sees SSH_RING (no race with a UART read).
