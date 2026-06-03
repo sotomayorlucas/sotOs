@@ -397,6 +397,55 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 if (is_password) c->auth_fails++;
                 off += emit_userauth_failure(c, out + off, outmax - off);   /* none/early → fail */
             }
+        } else if (msg == SSH_MSG_GLOBAL_REQUEST && c->recv_enc) {
+            /* byte 80 || string request-name || bool want_reply [|| ...] · we want no globals. */
+            uint32_t q = 1; const uint8_t *rn; uint32_t rnlen; uint8_t want = 0;
+            if (ssh_rd_str(c->pl, c->pllen, &q, &rn, &rnlen) == 0)
+                (void)ssh_rd_byte(c->pl, c->pllen, &q, &want);
+            if (want) {
+                uint8_t rep[4]; uint32_t r = ssh_put_byte(rep, 0, sizeof rep, SSH_MSG_REQUEST_FAILURE);
+                if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
+                    if (!n) { c->aborted = 1; return off; } off += n; }
+            }
+        } else if (msg == SSH_MSG_CHANNEL_OPEN && c->recv_enc) {
+            /* byte 90 || string chan-type || u32 sender-chan || u32 init-window || u32 max-pkt */
+            uint32_t q = 1; const uint8_t *ct; uint32_t ctlen, sender = 0, win = 0;
+            if (ssh_rd_str(c->pl, c->pllen, &q, &ct, &ctlen) == 0 &&
+                ssh_rd_u32(c->pl, c->pllen, &q, &sender) == 0 &&
+                ssh_rd_u32(c->pl, c->pllen, &q, &win) == 0) {
+                c->peer_chan = sender; c->peer_window = win;
+                /* CONFIRMATION: recipient=peer, sender=0, our window 1 MiB, max packet 32 KiB */
+                uint8_t rep[20]; uint32_t r = 0;
+                r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_OPEN_CONFIRM);
+                r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
+                r = ssh_put_u32 (rep, r, sizeof rep, 0);
+                r = ssh_put_u32 (rep, r, sizeof rep, 0x00100000);
+                r = ssh_put_u32 (rep, r, sizeof rep, 0x00008000);
+                if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
+                    if (!n) { c->aborted = 1; return off; } off += n; }
+            }
+        } else if (msg == SSH_MSG_CHANNEL_REQUEST && c->recv_enc) {
+            /* byte 98 || u32 recipient || string req-type || bool want_reply [|| type-specific] */
+            uint32_t q = 1, recip = 0; const uint8_t *rtype; uint32_t rtlen; uint8_t want = 0;
+            if (ssh_rd_u32(c->pl, c->pllen, &q, &recip) == 0 &&
+                ssh_rd_str(c->pl, c->pllen, &q, &rtype, &rtlen) == 0) {
+                (void)ssh_rd_byte(c->pl, c->pllen, &q, &want);
+                int is_shell = (rtlen == 5 && memcmp(rtype, "shell", 5) == 0) ||
+                               (rtlen == 4 && memcmp(rtype, "exec", 4) == 0);
+                if (is_shell) c->shell_active = 1;
+                if (want) {  /* pty-req / shell / exec / env / window-change → SUCCESS */
+                    uint8_t rep[8]; uint32_t r = 0;
+                    r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_SUCCESS);
+                    r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
+                    if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
+                        if (!n) { c->aborted = 1; return off; } off += n; }
+                }
+            }
+        } else if (msg == SSH_MSG_CHANNEL_WINDOW_ADJUST && c->recv_enc) {
+            uint32_t q = 1, recip = 0, add = 0;
+            if (ssh_rd_u32(c->pl, c->pllen, &q, &recip) == 0 &&
+                ssh_rd_u32(c->pl, c->pllen, &q, &add) == 0)
+                c->peer_window += add;   /* client granted us more send room */
         }
         if (c->aborted) return off;
     }
