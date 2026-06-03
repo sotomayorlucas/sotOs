@@ -168,6 +168,7 @@ static int cmd_tpm_pcrs(seL4_CPtr orch_ep);
 static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
 static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path);
 static int cmd_simreboot(seL4_CPtr orch_ep);
+static int cmd_bbsh(seL4_CPtr orch_ep);
 static int cmd_systemctl(int argc, char **argv);
 static int cmd_cron(int argc, char **argv);
 static int run_command(seL4_CPtr orch_ep, const char *line);
@@ -3258,6 +3259,25 @@ static int cmd_validate(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_bbsh · ORCH_OP_BBSH · interactive honey shell                   */
+/* ------------------------------------------------------------------ */
+/* Spawn a foreground `busybox sh -i` at Tier-2 (honey VFS) and hand   */
+/* the serial console to it.  orch replies to this seL4_Call ONLY      */
+/* AFTER busybox exits, so this thread stays BLOCKED for the whole     */
+/* session — that is what stops sotShell's readline from polling the   */
+/* UART while busybox owns it (no serial contention · single reader).  */
+/* No payload — the busybox argv is orch-side.                         */
+/* ------------------------------------------------------------------ */
+static int cmd_bbsh(seL4_CPtr orch_ep)
+{
+    printf("[sotshell] bbsh · launching interactive busybox sh -i (Tier-2 honey) · type 'exit' to return\n");
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_BBSH, 0, 0, 0);
+    seL4_Call(orch_ep, info);   /* blocks until busybox exits */
+    printf("\n[sotshell] bbsh · busybox exited · back at sotShell\n");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_interactive · real serial-input console loop (L4-Phase-C v2) */
 /* ------------------------------------------------------------------ */
 static int cmd_interactive(seL4_CPtr orch_ep)
@@ -3499,6 +3519,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "poweroff") == 0 || strcmp(cmd, "shutdown") == 0)
         return cmd_poweroff(orch_ep);
     if (strcmp(cmd, "validate") == 0) return cmd_validate(orch_ep);
+    if (strcmp(cmd, "bbsh") == 0)     return cmd_bbsh(orch_ep);
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-plant <ip> <port> <persona>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
@@ -3510,6 +3531,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  tpm-quote [<nonce>]       · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
         printf("  dump-heap <pid> <path>    · capture sotbox heap [brk_base,brk_top) to a sotfs file (sotGuard live-dump · ≤1 MiB)\n");
         printf("  simreboot                 · α · PR 7 · userspace-only reset cascade · 5-phase WAL CHECKPOINT + replay-apply\n");
+        printf("  bbsh                      · launch an interactive busybox sh -i at Tier-2 (honey VFS) over the serial console · 'exit' to return\n");
         printf("  systemctl <action> [unit] · β · PR 5 · operator-driven sotinit query (list|status|start|stop)\n");
         printf("  cron <action> [timer]     · β · PR 9 · operator-driven sotcron query (list|now)\n");
         printf("  nano <path> (or edit)     · full-screen editor · arrows, ^O save, ^X exit, ^W search, ^K/^U cut, ^Z undo\n");

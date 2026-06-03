@@ -45,6 +45,7 @@ typedef enum {
     SOTBOX_STATE_WAITING_FOR_SIGNAL     = 7,  /* U1 · sigsuspend / rt_sigtimedwait */
     SOTBOX_STATE_WAITING_FOR_RECV       = 8,  /* sotNet · blocking recvfrom (BG2) */
     SOTBOX_STATE_WAITING_FOR_ACCEPT     = 9,  /* sottrace v1 · blocking accept (mirrors RECV) */
+    SOTBOX_STATE_WAITING_FOR_CONSOLE    = 10, /* interactive shell · blocking read(fd0) on serial */
 } sotbox_state_t;
 
 #define LUCAS_MAX_FDS         16
@@ -263,6 +264,17 @@ typedef struct lucas_state {
     int                     waiting_accept_fd;            /* listening socket fd */
     uintptr_t               waiting_accept_addr_vaddr;    /* user sockaddr · 0 = ignore */
     uintptr_t               waiting_accept_addrlen_vaddr;
+
+    /* interactive console · read(fd0) park/resume (valid when state ==
+     * WAITING_FOR_CONSOLE).  Mirrors the recv stash: the client dst vaddr for
+     * the one byte the UART RX wake delivers. */
+    uint64_t                console_buf_vaddr;   /* valid when state==WAITING_FOR_CONSOLE: client dst for the byte */
+    uint8_t                 console_interactive; /* 1 = stdout flushes per-write (no line buffer); set by bbsh spawn */
+    seL4_CPtr               console_reply_cslot; /* 0 = unallocated · ONE reusable reply cslot for console read-park.
+                                                  * The arena vka's cspace_free is a NO-OP (reclaimed wholesale by
+                                                  * revoke), so a fresh cslot per read-park would exhaust the 768-slot
+                                                  * arena on an interactive shell (one read per keystroke). Allocate
+                                                  * once, SaveCaller into it each park, reuse forever. */
 
     /* L6: Tier (0 = pass-through, 1 = ghost mode).  Set at spawn time from
      * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */

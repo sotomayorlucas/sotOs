@@ -259,6 +259,10 @@ int64_t lucas_sys_sched_yield(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
     return 0;
 }
 
+/* Defined below · TIOCGPGRP must mirror its value (see the case). */
+int64_t lucas_sys_getpgrp(lucas_state_t *st, uint64_t, uint64_t, uint64_t,
+                          uint64_t, uint64_t, uint64_t);
+
 int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                          uint64_t arg, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
@@ -306,8 +310,15 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
         }
         case LX_TIOCGPGRP: {
             if (!fd_is_tty) return -(int64_t)25;  /* -ENOTTY */
-            /* Return our pid as the process group leader. */
-            int32_t pgrp = st->fake_pid;
+            /* MUST return the SAME value as getpgrp() — busybox ash's
+             * setjobctl spins `while (tcgetpgrp(tty) != getpgrp()) killpg(SIGTTIN)`
+             * to become the foreground pgrp.  Returning fake_pid here while
+             * getpgrp() returns display_pid (anti-fingerprint) made the two
+             * never match → an infinite job-control loop that hung the
+             * interactive shell before it ever printed a prompt.  Reuse the
+             * exact getpgrp path so they always agree. */
+            int64_t pg = lucas_sys_getpgrp(st, 0, 0, 0, 0, 0, 0);
+            int32_t pgrp = (int32_t)(pg < 0 ? st->fake_pid : pg);
             if (lucas_copy_to_client(st, arg, &pgrp, sizeof(pgrp)) != 0)
                 return -(int64_t)LX_EFAULT;
             return 0;

@@ -84,8 +84,17 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
     if (fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
     const lucas_fd_t *e = &st->fds[fd];
     switch (e->kind) {
-        case LUCAS_FD_STDIO:
-            return IOMUX_WRITABLE;
+        case LUCAS_FD_STDIO: {
+            /* stdout/stderr always writable. stdin (fd 0) is readable when the
+             * serial UART has a byte waiting — lets an interactive shell's
+             * poll(stdin,-1) wake when the operator types. */
+            int mask = IOMUX_WRITABLE;
+            if (fd == 0) {
+                extern int lucas_console_data_ready(void);
+                if (lucas_console_data_ready()) mask |= IOMUX_READABLE;
+            }
+            return mask;
+        }
         case LUCAS_FD_PIPE_READ: {
             int mask = 0;
             if (lucas_pipe_read_ready(e->pipe)) mask |= IOMUX_READABLE;

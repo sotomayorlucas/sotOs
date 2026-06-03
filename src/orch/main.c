@@ -2219,6 +2219,50 @@ int main(int argc, char *argv[]) {
                              * exactly like the SPAWN branch enters orch_fault_loop.
                              * No extra reply needed here. */
                             orch_handle_validate();
+                        } else if (shell_op == ORCH_OP_BBSH) {
+                            /* Interactive honey shell · foreground `busybox sh -i`
+                             * at Tier-2.  Structurally identical to the shell-window
+                             * ORCH_OP_SPAWN branch above, with ONE difference: orch
+                             * replies to sotShell ONLY AFTER orch_fault_loop returns
+                             * (busybox exit) — so sotShell stays blocked and does NOT
+                             * poll the serial UART while busybox owns it (no serial
+                             * contention).  busybox spawns interactive · we set
+                             * console_interactive=1 so stdout flushes per-write (the
+                             * prompt has no trailing \n). */
+                            const char *bb_argv[] = { "busybox", "sh", "-i", NULL };
+                            const void *bb_elf = NULL;
+                            unsigned long bb_elf_size = 0;
+                            const char  *bb_elf_src  = "?";
+                            if (spawn_load_elf("busybox-static.bin", &bb_elf,
+                                               &bb_elf_size, &bb_elf_src) != 0 &&
+                                spawn_load_elf("busybox", &bb_elf,
+                                               &bb_elf_size, &bb_elf_src) != 0) {
+                                printf("[orch] bbsh: busybox not found (binstore/sotfs/CPIO)\n");
+                                seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
+                            } else {
+                                printf("[orch] bbsh: spawning interactive 'busybox sh -i' Tier-2 · %lu bytes\n",
+                                       bb_elf_size);
+                                vfs_set_profile(LUCAS_PROFILE_ALPINE);
+                                vfs_set_tier(2);
+                                int bb_rc = sotbox_init(bb_elf, bb_elf_size, bb_argv,
+                                                        /*initial_tier=*/2,
+                                                        /*pledge=*/0,
+                                                        /*trusted=*/false);
+                                printf("[orch] bbsh: sotbox_init rc=%d\n", bb_rc);
+                                if (bb_rc == 0) {
+                                    /* sotbox_init always places the primary at slot 0.
+                                     * Mark it interactive so write_serial flushes each
+                                     * byte (prompt + echo appear immediately). */
+                                    lucas_state_t *bb_st = sotbox_get_slot(0);
+                                    if (bb_st) bb_st->console_interactive = 1;
+                                    printf("[orch] bbsh: entering fault loop (reply AFTER busybox exits)\n");
+                                    orch_fault_loop(orch_get_fault_ep());
+                                    printf("[orch] bbsh: fault loop returned · busybox exited · resuming shell\n");
+                                    sotbox_reset_primary();
+                                }
+                                /* Reply AFTER the fault loop · sotShell now resumes. */
+                                seL4_Reply(seL4_MessageInfo_new(bb_rc != 0 ? 1 : 0, 0, 0, 0));
+                            }
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");
