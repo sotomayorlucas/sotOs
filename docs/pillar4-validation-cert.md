@@ -53,9 +53,9 @@ killed the fault loop and `DONE` would never have printed (the liveness proof).
   point — the P2a per-sotbox arena + `seL4_CNode_Revoke` model reclaims a reaped sotbox's capabilities
   **wholesale**, with no arena drift across the soak.
 - **Measured residual:** the only resource that grows is the documented client-vspace bookkeeping on
-  orch's ROOT vka — measured here at **DRIFT = 7.336 frames/spawn** (cumulative `root_pages`, monotone,
-  linear). This is the first *continuous* leak-rate measurement of this residual (P2a only had the binary
-  exhaustion-point K). It is bounded and the fix is a tracked follow-up (§5).
+  orch's ROOT vka — measured at **DRIFT ≈ 7.3 frames/spawn** (7.336–7.348 across boots; cumulative
+  `root_pages`, monotone, linear). This is the first *continuous* leak-rate measurement of this residual
+  (P2a only had the binary exhaustion-point K). It is bounded and the fix is a tracked follow-up (§5).
 
 ---
 
@@ -72,7 +72,7 @@ the guest) is certified separately in [`docs/sottrace-invisibility-cert.md`](sot
 
 - **Scaled proxy, not literal 24h.** This certificate covers a **single-boot concurrent 3-malware run**
   plus a **300-spawn soak**. A literal 24h-3-malware-parallel run is millions of spawns over a day and is
-  not iterable in the development sandbox; the 7.336 frames/spawn drift is the basis for *extrapolation*,
+  not iterable in the development sandbox; the ≈7.3 frames/spawn drift is the basis for *extrapolation*,
   not a 24h measurement.
 - **Soak workload.** The soak spawns `hello-linux.bin` (a clean, monotone signal). A Tier-2 / Wayland /
   forking workload allocates more client-vspace bookkeeping per spawn and may leak ~2-3× more — a tracked
