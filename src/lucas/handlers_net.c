@@ -92,6 +92,7 @@ static const char PHANTOM_HTTP_REPLY[] =
 /* L14a-C1 · client vaddr base where the honey screenshot RO view is mapped.
  * Clear of LUCAS_SHM_POOL_BASE 0x200000000 (L13's guest pool span) + anon/D3/N3. */
 #define LUCAS_HONEY_VIEW_BASE 0x210000000UL
+#define LUCAS_KEYMAP_VIEW_BASE 0x220000000UL   /* clear of honey 0x210000000 */
 
 /* N-PHANTOM-SYNTH · is_phantom_redirected(st, fd).
  *
@@ -680,6 +681,9 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         /* L14a-C1 · honey screenshot map (RO view into the Tier-2 client). */
         extern uintptr_t orch_honey_map_view(vspace_t*, uintptr_t, uint32_t*, uint32_t*, uint32_t*);
         extern int orch_honey_ready(void);
+        /* L14b · orch xkb keymap pool (mirrors the honey externs above). */
+        extern uintptr_t orch_keymap_map_view(vspace_t*, uintptr_t, uint32_t*);
+        extern int orch_keymap_ready(void);
         extern void trace_emit_input_inject(int, uint16_t, uint32_t);
 
         /* wl_registry.bind(name, iface, version, new_id): obj is a registry id
@@ -793,6 +797,25 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
             trace_emit_input_inject(-1, 0, 8);
             printf("[l14b-inject] pid=%u 8 events fnv1a=0x%08x\n", st->fake_pid, hh);
             return (int64_t)len;
+        }
+
+        /* L14b · wl_seat.get_keyboard (opcode 2): deliver a real xkb keymap. Map
+         * the orch keymap blob RO into the client + reply [vaddr_lo, vaddr_hi,
+         * size, format=1 (XKB_V1)] so the synthetic keyboard is protocol-correct. */
+        else if (st->tier >= 2
+                 && st->fds[fd].wl_seat_obj_id != 0
+                 && obj == st->fds[fd].wl_seat_obj_id
+                 && opcode == 2 && orch_keymap_ready()) {
+            uint32_t ksize = 0;
+            uintptr_t kva = orch_keymap_map_view(&st->client_vspace_abs, LUCAS_KEYMAP_VIEW_BASE, &ksize);
+            if (kva) {
+                uint32_t reply[4] = { (uint32_t)kva, (uint32_t)(kva >> 32), ksize, 1 /* XKB_V1 */ };
+                memcpy(st->fds[fd].wl_rx, reply, sizeof reply);
+                st->fds[fd].wl_rx_len = sizeof reply; st->fds[fd].wl_rx_cursor = 0;
+                printf("[l14b-keymap] pid=%u -> keymap @0x%lx %u B\n",
+                       st->fake_pid, (unsigned long)kva, ksize);
+                return (int64_t)len;
+            }
         }
     }
 

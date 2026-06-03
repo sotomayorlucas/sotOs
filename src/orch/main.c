@@ -23,6 +23,7 @@
 #include <cpio/cpio.h>
 #include <lucas/functor.h>
 #include "honey.h"   /* L14a · orch Honey Screenshot pool */
+#include "keymap.h"  /* L14b · orch xkb keymap pool */
 /* PR 4 · WAL IPC dispatch · cross-process clients (procd / sentinel)
  * seL4_Call the orch listen EP with SOTFS_OP_WAL_LOG; we unpack the kind
  * from MR(1) and route to the local sotfs_wal_log_* function. */
@@ -924,6 +925,20 @@ int main(int argc, char *argv[]) {
                             orch_honey_init((const uint8_t*)hbytes, (uint32_t)hlen, 1280, 720);
                         else
                             printf("[honey] asset not found / wrong size (%lu) · honey disabled\n", hlen);
+                    }
+                    /* L14b · xkb keymap pool: load the baked us keymap blob out of
+                     * orch's CPIO + plant it RW in orch's PML4, later mapped RO
+                     * into a Tier-2 client so the synthetic wl_keyboard delivers a
+                     * real keymap (mirrors the honey-asset bootstrap above). */
+                    {
+                        unsigned long kmlen = 0;
+                        const void *kmbytes = cpio_get_file(_cpio_archive,
+                                              (size_t)(_cpio_archive_end - _cpio_archive),
+                                              "keymap-us.xkb", &kmlen);
+                        if (kmbytes && kmlen > 0)
+                            orch_keymap_init((const uint8_t *)kmbytes, (uint32_t)kmlen);
+                        else
+                            printf("[keymap] asset missing — keyboard keymap disabled\n");
                     }
                 }
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
