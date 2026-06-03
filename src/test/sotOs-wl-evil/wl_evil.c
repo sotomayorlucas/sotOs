@@ -218,7 +218,65 @@ void _start(void)
             DIE_LIT("[wl-evil] bind wl_seat write FAIL\n");
     }
 
-    /* 6) wl_seat.poll() on obj=4, opcode 1, 8 bytes (2 words). */
+    /* 6) wl_seat.get_keyboard() on obj=4, opcode 2, 8 bytes (2 words).
+     * LUCAS maps a fresh RO view of the planted xkb keymap blob and replies with
+     * a 4-word [kva_lo, kva_hi, size, format(=1 XKB_V1)] pointing at it. */
+    {
+        u32 gk[2];
+        gk[0] = 4;                          /* wl_seat object id */
+        gk[1] = ((u32)8 << 16) | 2;         /* size 8, opcode 2 = get_keyboard */
+        if (raw_syscall3(SYS_write, fd, (long)gk, (long)sizeof(gk))
+            != (long)sizeof(gk))
+            DIE_LIT("[wl-evil] get_keyboard write FAIL\n");
+    }
+
+    /* 6b) read the 4-word (16-byte) keymap reply: [kva_lo, kva_hi, size, format].
+     * Reconstruct the 64-bit keymap view vaddr (RO-mapped like the honey scene),
+     * FNV-1a over `size` bytes read directly at that vaddr. */
+    {
+        u32 kreply[4];
+        for (int i = 0; i < 4; ++i) kreply[i] = 0;
+        long n = raw_syscall3(SYS_read, fd, (long)kreply, (long)sizeof(kreply));
+        if (n != (long)sizeof(kreply))
+            DIE_LIT("[wl-evil] keymap reply short read FAIL\n");
+
+        u64 kva   = (u64)kreply[0] | ((u64)kreply[1] << 32);
+        u32 ksize = kreply[2];
+
+        const u8 *kp = (const u8 *)(usize)kva;
+        u32 chk = 2166136261u;
+        for (usize i = 0; i < (usize)ksize; ++i) {
+            chk ^= kp[i];
+            chk *= 16777619u;
+        }
+
+        /* log "[wl-evil] keymap <size> fnv1a=0xHHHHHHHH\n" */
+        {
+            static const char hexd[] = "0123456789abcdef";
+            static const char pfx[]  = "[wl-evil] keymap ";
+            static const char mid[]  = " fnv1a=0x";
+            char tmp[10];
+            int t = 0;
+            u32 x = ksize;
+            if (x == 0) tmp[t++] = '0';
+            while (x) { tmp[t++] = (char)('0' + (x % 10)); x /= 10; }
+            char sz_str[10];
+            usize sz_len = 0;
+            while (t) sz_str[sz_len++] = tmp[--t];
+
+            char hex_str[9];
+            for (int i = 0; i < 8; ++i)
+                hex_str[i] = hexd[(chk >> ((7 - i) * 4)) & 0xF];
+
+            write_lit(pfx,    sizeof(pfx) - 1);
+            write_lit(sz_str, sz_len);
+            write_lit(mid,    sizeof(mid) - 1);
+            write_lit(hex_str, 8);
+            write_lit("\n",   1);
+        }
+    }
+
+    /* 7) wl_seat.poll() on obj=4, opcode 1, 8 bytes (2 words). */
     {
         u32 p[2];
         p[0] = 4;                           /* wl_seat object id */
@@ -228,9 +286,9 @@ void _start(void)
             DIE_LIT("[wl-evil] wl_seat poll write FAIL\n");
     }
 
-    /* 7) read the synthetic input event batch in one call.
-     * Format: [count, count*(type,a,b)] → count=8 → 1+24=25 u32 = 100 bytes.
-     * FNV-1a byte-wise over (1 + count*3)*4 bytes to match LUCAS's injected value. */
+    /* 8) read the synthetic input event batch in one call.
+     * Format: [count, count*(type,arg0,arg1,ts_ms)] → count=15 → 1+60=61 u32 = 244 bytes.
+     * FNV-1a byte-wise over (1 + count*4)*4 bytes to match LUCAS's injected value. */
     {
         u8 buf[256];
         for (usize i = 0; i < sizeof(buf); ++i) buf[i] = 0;
@@ -239,7 +297,7 @@ void _start(void)
             DIE_LIT("[wl-evil] wl_seat read FAIL\n");
 
         u32 count = ((u32 *)buf)[0];
-        usize blen = (usize)(1u + count * 3u) * 4u;
+        usize blen = (usize)(1u + count * 4u) * 4u;
 
         /* byte-wise FNV-1a — identical to capture checksum loop */
         u32 h = 2166136261u;
