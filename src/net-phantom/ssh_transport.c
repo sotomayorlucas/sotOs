@@ -18,9 +18,21 @@
 #include <bearssl.h>
 #include <string.h>
 #include <stdio.h>
+#include <sotnet/bytepipe.h>   /* Phase B · SHELL_IN/OUT rings */
 
 #define SSH_SESS_MAX 8
 static ssh_conn_t g_ssh[SSH_SESS_MAX];
+
+/* Phase B · 1 if root mapped the shell rings (set from main.c).  When 0 the
+ * CHANNEL_DATA handler keeps the Phase A echo (R7 · graceful fallback). */
+static int g_ssh_shell_rings_ready = 0;
+void ssh_shell_rings_set_ready(int ready) { g_ssh_shell_rings_ready = ready ? 1 : 0; }
+
+/* Phase B · R2 · 1 while a busybox shell is live (set by main.c when it pushes
+ * SHELL_START, cleared on SHELL_EOF/CLOSE).  A 2nd concurrent shell-request is
+ * refused with CHANNEL_FAILURE — one attacker shell at a time for v1. */
+static int g_ssh_shell_busy = 0;
+void ssh_shell_set_busy(int busy) { g_ssh_shell_busy = busy ? 1 : 0; }
 
 static const char SSH_ID[]   = "SSH-2.0-OpenSSH_9.6\r\n";  /* sent on the wire (with CRLF) */
 static const char SSH_VS[]   = "SSH-2.0-OpenSSH_9.6";       /* V_S for H (CRLF stripped, 19B) */
@@ -432,7 +444,24 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 (void)ssh_rd_byte(c->pl, c->pllen, &q, &want);
                 int is_shell = (rtlen == 5 && memcmp(rtype, "shell", 5) == 0) ||
                                (rtlen == 4 && memcmp(rtype, "exec", 4) == 0);
-                if (is_shell) c->shell_active = 1;
+                /* Phase B · R2 · refuse a 2nd concurrent shell while one is live
+                 * (rings up): reply CHANNEL_FAILURE, never signal SHELL_START. */
+                if (is_shell && g_ssh_shell_rings_ready && g_ssh_shell_busy) {
+                    if (want) {
+                        uint8_t rep[8]; uint32_t r = 0;
+                        r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_FAILURE);
+                        r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
+                        if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
+                            if (!n) { c->aborted = 1; return off; } off += n; }
+                    }
+                    if (c->aborted) return off;
+                    continue;
+                }
+                if (is_shell) {
+                    c->shell_active = 1;
+                    /* Phase B · ask main.c to spawn busybox (once) when rings are up. */
+                    if (g_ssh_shell_rings_ready) c->shell_start_pending = 1;
+                }
                 if (want) {  /* pty-req / shell / exec / env / window-change → SUCCESS */
                     uint8_t rep[8]; uint32_t r = 0;
                     r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_SUCCESS);
@@ -447,22 +476,30 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 ssh_rd_u32(c->pl, c->pllen, &q, &add) == 0)
                 c->peer_window += add;   /* client granted us more send room */
         } else if (msg == SSH_MSG_CHANNEL_DATA && c->recv_enc) {
-            /* byte 94 || u32 recipient || string data.  Phase A: echo `data` back as our own
-             * CHANNEL_DATA to the client's channel (proves the encrypted channel round-trips).
-             * Phase B replaces this with the busybox shell_in/shell_out rings. */
+            /* byte 94 || u32 recipient || string data.  Phase B: when the busybox
+             * shell is live (rings up), write the decrypted keystrokes to SHELL_IN
+             * (orch/busybox stdin).  The shell's stdout returns via the SHELL_OUT
+             * pump in main.c as a separate CHANNEL_DATA.  Phase A fallback (rings
+             * absent · R7): echo `data` back so the attacker still gets feedback. */
             uint32_t q = 1, recip = 0; const uint8_t *data = NULL; uint32_t dlen = 0;
             if (ssh_rd_u32(c->pl, c->pllen, &q, &recip) == 0 &&
                 ssh_rd_str(c->pl, c->pllen, &q, &data, &dlen) == 0 &&
                 dlen > 0 && dlen <= 1024) {
-                uint8_t rep[1024 + 16]; uint32_t r = 0;
-                r = ssh_put_byte  (rep, r, sizeof rep, SSH_MSG_CHANNEL_DATA);
-                r = ssh_put_u32   (rep, r, sizeof rep, c->peer_chan);
-                r = ssh_put_string(rep, r, sizeof rep, data, dlen);
-                if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-                    if (!n) { c->aborted = 1; return off; } off += n; }
+                if (g_ssh_shell_rings_ready && c->shell_active) {
+                    bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR, data, dlen);
+                } else {
+                    uint8_t rep[1024 + 16]; uint32_t r = 0;
+                    r = ssh_put_byte  (rep, r, sizeof rep, SSH_MSG_CHANNEL_DATA);
+                    r = ssh_put_u32   (rep, r, sizeof rep, c->peer_chan);
+                    r = ssh_put_string(rep, r, sizeof rep, data, dlen);
+                    if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
+                        if (!n) { c->aborted = 1; return off; } off += n; }
+                }
             }
         } else if (msg == SSH_MSG_CHANNEL_EOF && c->recv_enc) {
-            /* client signalled no-more-data; nothing to flush in Phase A. */
+            /* client signalled no-more-data.  Phase B · R4: flag so main.c pushes
+             * SHELL_KILL to reap busybox (the ring can't carry an EOF byte). */
+            if (g_ssh_shell_rings_ready && c->shell_active) c->client_eof = 1;
         } else if (msg == SSH_MSG_CHANNEL_CLOSE && c->recv_enc) {
             uint8_t rep[8]; uint32_t r = 0;
             r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_CLOSE);
@@ -471,6 +508,8 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
                 if (!n) { c->aborted = 1; return off; } off += n;
             }
+            /* Phase B · R4 · attacker closed the channel → reap busybox. */
+            if (g_ssh_shell_rings_ready && c->shell_active) c->client_eof = 1;
             c->shell_active = 0;
         }
         if (c->aborted) return off;
@@ -493,5 +532,56 @@ uint32_t ssh_respond(uint16_t conn_id, const uint8_t *req, uint32_t reqlen,
         memcpy(c->rx + c->rxlen, req, reqlen); c->rxlen += reqlen;
         off += consume(c, out + off, outmax - off);
     }
+    return off;
+}
+
+/* Phase B · find an EXISTING slot for conn_id (no allocation). NULL if none. */
+static ssh_conn_t *ssh_find(uint16_t conn_id) {
+    for (int i = 0; i < SSH_SESS_MAX; ++i)
+        if (g_ssh[i].used && g_ssh[i].conn_id == conn_id) return &g_ssh[i];
+    return NULL;
+}
+
+int ssh_take_shell_start(uint16_t conn_id) {
+    ssh_conn_t *c = ssh_find(conn_id);
+    if (c && c->shell_start_pending) { c->shell_start_pending = 0; return 1; }
+    return 0;
+}
+
+int ssh_take_client_eof(uint16_t conn_id) {
+    ssh_conn_t *c = ssh_find(conn_id);
+    if (c && c->client_eof) { c->client_eof = 0; return 1; }
+    return 0;
+}
+
+uint32_t ssh_emit_channel_data(uint16_t conn_id, const uint8_t *data, uint32_t len,
+                               uint8_t *out, uint32_t outmax) {
+    ssh_conn_t *c = ssh_find(conn_id);
+    if (!c || c->aborted || !c->send_enc) return 0;
+    if (len == 0 || len > 1024) return 0;
+    uint8_t rep[1024 + 16]; uint32_t r = 0;
+    r = ssh_put_byte  (rep, r, sizeof rep, SSH_MSG_CHANNEL_DATA);
+    r = ssh_put_u32   (rep, r, sizeof rep, c->peer_chan);
+    r = ssh_put_string(rep, r, sizeof rep, data, len);
+    if (r == SSH_WIRE_ERR) return 0;
+    return ssh_emit(c, out, outmax, rep, r);
+}
+
+uint32_t ssh_emit_channel_close(uint16_t conn_id, uint8_t *out, uint32_t outmax) {
+    ssh_conn_t *c = ssh_find(conn_id);
+    if (!c || c->aborted || !c->send_enc) return 0;
+    uint32_t off = 0;
+    /* CHANNEL_EOF then CHANNEL_CLOSE on the attacker's channel. */
+    { uint8_t rep[8]; uint32_t r = 0;
+      r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_EOF);
+      r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
+      if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
+          if (!n) return off; off += n; } }
+    { uint8_t rep[8]; uint32_t r = 0;
+      r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_CLOSE);
+      r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
+      if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
+          if (!n) return off; off += n; } }
+    c->shell_active = 0;
     return off;
 }

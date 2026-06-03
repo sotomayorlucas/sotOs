@@ -582,6 +582,28 @@ static void orch_bytepipe_drain_in_p2c(void)
  * during an SSH session.  Mirrors how sotnet_poll is reached from fault_loop.c. */
 void orch_bytepipe_drain_in_p2c_pub(void) { orch_bytepipe_drain_in_p2c(); }
 
+/* SSH honey shell (Phase B) · busybox stdout lands in SHELL_OUT (a ring net-
+ * phantom consumes), but net-phantom blocks in seL4_Recv between inbound frames.
+ * When busybox produces output without a coincident keystroke, net-phantom would
+ * not wake to pump SHELL_OUT → the wire.  So while an SSH shell is live, kick
+ * net-phantom (the same fire-and-forget NBSend orch_inbound_push uses) whenever
+ * SHELL_OUT's write cursor advances.  net-phantom then runs its SHELL_OUT pump
+ * (R5/R6) in the SAME main-loop body as the inbound dispatch.  Called from the
+ * fault-loop idle branch (fault_loop.c) — a separate TU, hence non-static. */
+void orch_ssh_shell_kick_out(void)
+{
+    if (!g_bytepipe3_ready || !g_ssh_shell_active) return;
+    static uint32_t last_w = 0;
+    bytepipe_ring_t *so = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR;
+    uint32_t w = __atomic_load_n(&so->w, __ATOMIC_ACQUIRE);
+    if (w == last_w) return;                 /* no new busybox output */
+    last_w = w;
+    extern seL4_CPtr orch_get_phantom_event_ep(void);
+    seL4_CPtr ep = orch_get_phantom_event_ep();
+    if (ep != 0)
+        seL4_NBSend(ep, seL4_MessageInfo_new(ORCH_OP_PHANTOM_INBOUND, 0, 0, 0));
+}
+
 /* γ-3-γ-2b · pull up to `max` bytes from p2c via the SHARED read cursor (the
  * sole p2c consumer for real sotboxes · called from recvfrom_deliver). */
 uint32_t orch_bytepipe_p2c_pull(uint8_t *dst, uint32_t max)

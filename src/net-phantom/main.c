@@ -195,6 +195,7 @@ int main(int argc, char *argv[]) {
         printf("[phantom-srv] shell bytepipe ready · shell_out magic=0x%08x %s\n",
                m, (m == BYTEPIPE_MAGIC) ? "(live)" : "(NOT live!)");
     }
+    ssh_shell_rings_set_ready(g_bytepipe3_ready);   /* R7 · transport gates on this */
 
     printf("[phantom-srv] spawned · recv_ep=%lu callback_ep=%lu · waiting for Tier 2 redirects\n",
            (unsigned long)recv_ep, (unsigned long)g_orch_callback_ep);
@@ -400,6 +401,18 @@ int main(int argc, char *argv[]) {
                 static uint8_t fbuf[BYTEPIPE_DATA_BYTES];
                 static uint8_t respbuf[BYTEPIPE_DATA_BYTES];
                 while (bytepipe_pull_frame(in_c2p, &g_in_c2p_rd, &fh, fbuf, sizeof fbuf)) {
+                    if (fh.local_port == BYTEPIPE_PORT_SHELL_EOF) {
+                        /* Phase B · R4 · busybox exited (orch pushed SHELL_EOF on
+                         * in_c2p) → CHANNEL_EOF + CHANNEL_CLOSE on the wire + clear
+                         * the live-shell state so a new shell can start. */
+                        uint32_t rlen = ssh_emit_channel_close(fh.conn_id, respbuf, sizeof respbuf);
+                        if (rlen) bytepipe_push_frame(in_p2c, fh.conn_id, 22, respbuf, rlen);
+                        if (g_ssh_shell_conn == fh.conn_id) g_ssh_shell_conn = 0;
+                        ssh_shell_set_busy(0);
+                        printf("[phantom-srv] ssh-shell EOF · conn=%u → CHANNEL_CLOSE %u bytes\n",
+                               fh.conn_id, rlen);
+                        continue;
+                    }
                     if (fh.local_port == 80) {
                         /* N2-R Phase A · serve the fake Nginx persona in-vspace. */
                         uint32_t rlen = http_route(fbuf, fh.len, respbuf, sizeof respbuf);
@@ -413,6 +426,21 @@ int main(int argc, char *argv[]) {
                             bytepipe_push_frame(in_p2c, fh.conn_id, 22, respbuf, rlen);
                             printf("[phantom-srv] inbound SSH · conn=%u req=%u resp=%u bytes\n",
                                    fh.conn_id, fh.len, rlen);
+                        }
+                        /* Phase B · the shell-request handler set a pending flag →
+                         * signal orch to spawn busybox (once) on in_p2c, and mark the
+                         * shell live (R2 · refuse a 2nd; track the conn for SHELL_OUT). */
+                        if (g_bytepipe3_ready && ssh_take_shell_start(fh.conn_id)) {
+                            bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SHELL_START, NULL, 0);
+                            g_ssh_shell_conn = fh.conn_id;
+                            ssh_shell_set_busy(1);
+                            printf("[phantom-srv] ssh-shell START · conn=%u → orch\n", fh.conn_id);
+                        }
+                        /* Phase B · R4 · attacker disconnected (CHANNEL_EOF/CLOSE) →
+                         * tell orch to reap busybox (SHELL_KILL on in_p2c). */
+                        if (g_bytepipe3_ready && ssh_take_client_eof(fh.conn_id)) {
+                            bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SHELL_KILL, NULL, 0);
+                            printf("[phantom-srv] ssh-shell KILL · conn=%u → orch\n", fh.conn_id);
                         }
                     } else if (fh.local_port == 443) {
                         /* N2-R Phase C · terminate real TLS per conn_id, serve http_route
@@ -472,6 +500,24 @@ int main(int argc, char *argv[]) {
                         bytepipe_push_frame(in_p2c, fh.conn_id, fh.local_port, fbuf, fh.len);
                         printf("[phantom-srv] inbound echo · conn=%u port=%u %u bytes\n",
                                fh.conn_id, fh.local_port, fh.len);
+                    }
+                }
+
+                /* Phase B · R5/R6 · SHELL_OUT pump.  In the SAME single-threaded
+                 * main-loop body as the inbound dispatch (sequential, so seq_out/
+                 * cc_out stay coherent · R6), drain busybox stdout FULLY each pass
+                 * (R5 · cap 1 KB per pull, one encrypted CHANNEL_DATA per chunk →
+                 * a >1 KB burst like honey /etc/passwd is never truncated/stranded). */
+                if (g_bytepipe3_ready && g_ssh_shell_conn != 0) {
+                    bytepipe_ring_t *so = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR;
+                    static uint8_t sbuf[1024];
+                    static uint8_t resp[1024 + 64];
+                    uint32_t n;
+                    while ((n = bytepipe_pull(so, &g_shell_out_rd, sbuf, sizeof sbuf)) > 0) {
+                        uint32_t rl = ssh_emit_channel_data(g_ssh_shell_conn, sbuf, n,
+                                                            resp, sizeof resp);
+                        if (rl) bytepipe_push_frame(in_p2c, g_ssh_shell_conn, 22, resp, rl);
+                        if (n < sizeof sbuf) break;   /* ring drained */
                     }
                 }
             }
