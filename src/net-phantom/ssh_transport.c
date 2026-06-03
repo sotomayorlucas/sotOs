@@ -50,7 +50,11 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
         if (g_ssh[i].aborted || g_ssh[i].phase == SSH_PHASE_KEXED) {
             ssh_slot_init(&g_ssh[i], conn_id); return &g_ssh[i];
         }
-    ssh_slot_init(&g_ssh[0], conn_id);   /* all 8 in-flight (rare) → recycle slot 0 */
+    /* all 8 in-flight (rare) → sacrifice a pre-KEX (IDSENT) slot before an
+     * active authenticated one; only clobber slot 0 as an absolute last resort. */
+    for (int i = 0; i < SSH_SESS_MAX; ++i)
+        if (g_ssh[i].phase == SSH_PHASE_IDSENT) { ssh_slot_init(&g_ssh[i], conn_id); return &g_ssh[i]; }
+    ssh_slot_init(&g_ssh[0], conn_id);
     return &g_ssh[0];
 }
 
@@ -96,6 +100,7 @@ static uint32_t ssh_emit(ssh_conn_t *c, uint8_t *out, uint32_t outmax,
 /* RFC 4253 §7.2 key derivation: key = SHA256( mpint(K) || H || 'X' || session_id ). */
 static void ssh_kdf_one(ssh_conn_t *c, char label, uint8_t *out, uint32_t outlen) {
     uint8_t kmp[40]; uint32_t kl = ssh_put_mpint(kmp, 0, sizeof kmp, c->k_raw, 32);
+    if (kl == SSH_WIRE_ERR) { c->aborted = 1; return; }   /* unreachable for a 32B K; guards a giant br_sha256_update */
     uint8_t lb = (uint8_t)label;
     br_sha256_context sh; br_sha256_init(&sh);
     br_sha256_update(&sh, kmp, kl);
@@ -251,6 +256,7 @@ static int ssh_next_packet(ssh_conn_t *c) {
     }
     uint32_t total = 4 + pktlen;
     if (c->rxlen < total + 32) return 0;             /* full packet + MAC not buffered yet */
+    uint32_t cc_saved = c->cc_in;                    /* advance the cipher counter only on MAC success */
     c->cc_in = br_aes_ct64_ctr_run(&c->cin, c->iv_in, c->cc_in, c->rx, total);
     uint8_t seqb[4] = { (uint8_t)(c->seq_in>>24),(uint8_t)(c->seq_in>>16),
                         (uint8_t)(c->seq_in>>8),(uint8_t)c->seq_in };
@@ -258,7 +264,7 @@ static int ssh_next_packet(ssh_conn_t *c) {
     br_hmac_context hc;     br_hmac_init(&hc, &kc, 0);
     br_hmac_update(&hc, seqb, 4); br_hmac_update(&hc, c->rx, total);
     uint8_t mac[32]; br_hmac_out(&hc, mac);
-    if (memcmp(mac, c->rx + total, 32) != 0) { c->aborted = 1; return 0; }  /* Corrupted MAC */
+    if (memcmp(mac, c->rx + total, 32) != 0) { c->cc_in = cc_saved; c->aborted = 1; return 0; }  /* Corrupted MAC → keep cipher state clean */
     uint8_t padlen = c->rx[4];
     if ((uint32_t)padlen + 1 > pktlen) { c->aborted = 1; return 0; }
     uint32_t pl = pktlen - padlen - 1;
@@ -306,6 +312,9 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     while (ssh_next_packet(c) == 1) {
         uint8_t msg = c->pllen >= 1 ? c->pl[0] : 0;
         if (msg == SSH_MSG_KEXINIT) {
+            /* Only the client's initial KEXINIT (during our IDSENT phase) is valid;
+             * a later one is an unsupported rekey / a flood that would overwrite I_C. */
+            if (c->phase > SSH_PHASE_IDSENT) { c->aborted = 1; return off; }
             if (c->pllen > SSH_IC_MAX) { c->aborted = 1; return off; }  /* never hash a truncated I_C */
             memcpy(c->ic, c->pl, c->pllen); c->ic_len = c->pllen;
         } else if (msg == SSH_MSG_KEX_ECDH_INIT) {
@@ -315,8 +324,9 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
             } else { c->aborted = 1; }
         } else if (msg == SSH_MSG_NEWKEYS) {
             c->recv_enc = 1;                          /* the NEXT packet from the client is encrypted */
-        } else if (msg == SSH_MSG_SERVICE_REQUEST) {
-            /* byte 5 || string service-name → SERVICE_ACCEPT echoing the name. */
+        } else if (msg == SSH_MSG_SERVICE_REQUEST && c->recv_enc) {
+            /* (must be encrypted — a pre-NEWKEYS SERVICE_REQUEST is a protocol violation)
+             * byte 5 || string service-name → SERVICE_ACCEPT echoing the name. */
             uint32_t snlen = c->pllen >= 5 ? be32(c->pl + 1) : 0;
             if (snlen > 40 || (uint32_t)5 + snlen > c->pllen) snlen = 0;
             uint8_t rep[64]; uint32_t r = 0;
@@ -326,7 +336,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
                 if (!n) { c->aborted = 1; return off; } off += n;
             }
-        } else if (msg == SSH_MSG_USERAUTH_REQUEST) {
+        } else if (msg == SSH_MSG_USERAUTH_REQUEST && c->recv_enc) {
             if (c->phase != SSH_PHASE_AUTH) {
                 c->phase = SSH_PHASE_AUTH;
                 printf("[phantom-srv] inbound SSH userauth · conn=%u\n", (unsigned)c->conn_id);
