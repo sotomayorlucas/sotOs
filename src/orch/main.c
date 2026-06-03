@@ -2182,6 +2182,15 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(sr_rc != 0 ? 1 : 0,
                                                             0, 0, 1));
                             printf("[orch] simreboot cascade returned rc=%d\n", sr_rc);
+                        } else if (shell_op == ORCH_OP_VALIDATE) {
+                            /* Pillar-4 P4a · concurrent 3-malware validation run.
+                             * The demo's cmd_validate routes here (shell-window
+                             * loop), NOT the top-level op switch.  orch_handle_validate
+                             * seeds the 3 fixtures, REPLIES internally, runs ONE
+                             * fault loop until all exit, then frees the pool —
+                             * exactly like the SPAWN branch enters orch_fault_loop.
+                             * No extra reply needed here. */
+                            orch_handle_validate();
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */
                             printf("[orch] sotShell quit · closing command window\n");
