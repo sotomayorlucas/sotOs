@@ -364,6 +364,10 @@ static uint32_t g_p2c_rd         = 0;
 /* N2-T · inbound framed transport · orch is the in_c2p producer + in_p2c consumer. */
 static int      g_bytepipe2_ready = 0;
 static uint32_t g_in_p2c_rd       = 0;   /* orch is the in_p2c consumer */
+/* SSH honey shell (Phase B) · orch is the SHELL_OUT producer (busybox stdout)
+ * and the SHELL_IN consumer (the consumer cursor lives on the SSH-shell sotbox
+ * state · g_ssh_shell_st.shell_in_rd · per critic-revision R0). */
+static int      g_bytepipe3_ready = 0;
 
 /* Accessor for lucas/sotnet (separate translation units) · mirrors
  * orch_get_phantom_event_ep. */
@@ -840,6 +844,16 @@ int main(int argc, char *argv[]) {
                     printf("[orch] inbound bytepipe ready · in_c2p@0x%lx (producer) in_p2c@0x%lx (consumer)\n",
                            (unsigned long)BYTEPIPE_IN_C2P_VADDR,
                            (unsigned long)BYTEPIPE_IN_P2C_VADDR);
+                }
+
+                /* SSH honey shell (Phase B) · orch produces SHELL_OUT (busybox
+                 * stdout) and consumes SHELL_IN (decrypted keystrokes). */
+                g_bytepipe3_ready = (int)bs.bytepipe3_ready;
+                if (g_bytepipe3_ready) {
+                    bytepipe_producer_init((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR);
+                    printf("[orch] shell bytepipe ready · shell_in@0x%lx (consumer) shell_out@0x%lx (producer)\n",
+                           (unsigned long)BYTEPIPE_SHELL_IN_VADDR,
+                           (unsigned long)BYTEPIPE_SHELL_OUT_VADDR);
                 }
 
                 /* procd PR 5 · CROSSING-OF-RUBICON · capture the listen

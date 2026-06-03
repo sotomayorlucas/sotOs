@@ -48,6 +48,13 @@ static uint32_t g_c2p_rd         = 0;
  * File-scope so the responder loop branch (later task) can read them. */
 static int      g_bytepipe2_ready = 0;
 static uint32_t g_in_c2p_rd       = 0;   /* phantom is the in_c2p consumer */
+/* SSH honey shell (Phase B) · phantom is the SHELL_IN producer (decrypted
+ * keystrokes -> busybox) and the SHELL_OUT consumer (busybox stdout -> wire).
+ * g_shell_out_rd is phantom's private read cursor into SHELL_OUT.  At most one
+ * concurrent SSH shell (R2): g_ssh_shell_conn is the live shell's conn_id (0 = none). */
+static int      g_bytepipe3_ready = 0;
+static uint32_t g_shell_out_rd    = 0;
+static uint16_t g_ssh_shell_conn  = 0;
 
 /* sotNet γ-3-γ-2b · per-connection TLS server sessions, keyed by (pid,dst).
  * A real redirected client's handshake spans several redirect doorbells; the
@@ -175,6 +182,17 @@ int main(int argc, char *argv[]) {
         bytepipe_ring_t *in_c2p = (bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR;
         uint32_t m = __atomic_load_n(&in_c2p->magic, __ATOMIC_ACQUIRE);
         printf("[phantom-srv] inbound bytepipe ready · in_c2p magic=0x%08x %s\n",
+               m, (m == BYTEPIPE_MAGIC) ? "(live)" : "(NOT live!)");
+    }
+
+    /* argv[5]: SSH honey shell (Phase B) · phantom produces SHELL_IN +
+     * consumes SHELL_OUT (orch ran the SHELL_OUT producer_init at BOOTSTRAP). */
+    if (argc > 5 && argv[5]) g_bytepipe3_ready = (atol(argv[5]) != 0) ? 1 : 0;
+    if (g_bytepipe3_ready) {
+        bytepipe_producer_init((bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR);
+        bytepipe_ring_t *so = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR;
+        uint32_t m = __atomic_load_n(&so->magic, __ATOMIC_ACQUIRE);
+        printf("[phantom-srv] shell bytepipe ready · shell_out magic=0x%08x %s\n",
                m, (m == BYTEPIPE_MAGIC) ? "(live)" : "(NOT live!)");
     }
 

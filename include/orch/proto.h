@@ -220,6 +220,12 @@ typedef struct orch_bootstrap_info {
      * honest compositor).  0 if shadow was not pre-spawned or mint failed
      * → L14a deception routing disabled. */
     uint64_t  wayland_shadow_ep_slot;
+    /* SSH honey shell (Phase B) · 1 if root mapped the THIRD (shell) byte-pipe
+     * ring pair (SPSC rings at BYTEPIPE_SHELL_IN_VADDR / BYTEPIPE_SHELL_OUT_VADDR ·
+     * see include/sotnet/bytepipe.h).  0 = SSH busybox shell disabled (Phase A
+     * CHANNEL_DATA echo fallback).  Appended as the LAST field (no layout/word-
+     * index change to any existing field · root serializes word-by-word). */
+    uint64_t  bytepipe3_ready;
 } orch_bootstrap_info_t;
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.

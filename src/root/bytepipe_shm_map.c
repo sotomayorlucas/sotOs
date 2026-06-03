@@ -26,6 +26,12 @@ static seL4_CPtr    g_in_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
 static vka_object_t g_in_p2c_frames[BYTEPIPE_REGION_PAGES];
 static seL4_CPtr    g_in_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
 
+/* SSH honey shell (Phase B) · the decrypted-shell ring pair · same lifetime. */
+static vka_object_t g_shell_in_frames[BYTEPIPE_REGION_PAGES];
+static seL4_CPtr    g_shell_in_ro_caps[BYTEPIPE_REGION_PAGES];
+static vka_object_t g_shell_out_frames[BYTEPIPE_REGION_PAGES];
+static seL4_CPtr    g_shell_out_ro_caps[BYTEPIPE_REGION_PAGES];
+
 /* Allocate `pages` frames + an RO copy of each.  Returns 0 / negative. */
 static int alloc_ring(sotos_env_t *env, vka_object_t *frames,
                       seL4_CPtr *ro_caps, unsigned pages, const char *tag)
@@ -135,5 +141,33 @@ int root_map_bytepipe_shm2(sotos_env_t *env,
                  seL4_CanRead, BYTEPIPE_REGION_PAGES, "in_p2c->orch(ro)") != 0) return -7;
     printf("[root] inbound bytepipe SHM mapped · in_c2p@0x%lx in_p2c@0x%lx\n",
            (unsigned long)BYTEPIPE_IN_C2P_VADDR, (unsigned long)BYTEPIPE_IN_P2C_VADDR);
+    return 0;
+}
+
+/* SSH honey shell (Phase B) · a THIRD ring pair carrying the decrypted shell
+ * stream, mapped exactly like the inbound pair (reuses alloc_ring/map_ring).
+ *   shell_in  (net-phantom -> orch/busybox): RW originals -> responder, RO -> orch.
+ *   shell_out (orch/busybox -> net-phantom): RW originals -> orch,      RO -> responder. */
+int root_map_bytepipe_shm3(sotos_env_t *env,
+                           sel4utils_process_t *orch,
+                           sel4utils_process_t *responder)
+{
+    if (!env || !orch || !responder) return -1;
+    if (alloc_ring(env, g_shell_in_frames, g_shell_in_ro_caps,
+                   BYTEPIPE_REGION_PAGES, "shell_in") != 0) return -2;
+    if (alloc_ring(env, g_shell_out_frames, g_shell_out_ro_caps,
+                   BYTEPIPE_REGION_PAGES, "shell_out") != 0) return -3;
+    /* shell_in: RW -> responder (net-phantom is the producer), RO -> orch. */
+    if (map_ring(env, responder, NULL, g_shell_in_frames, BYTEPIPE_SHELL_IN_VADDR,
+                 seL4_ReadWrite, BYTEPIPE_REGION_PAGES, "shell_in->resp(rw)") != 0) return -4;
+    if (map_ring(env, orch, g_shell_in_ro_caps, NULL, BYTEPIPE_SHELL_IN_VADDR,
+                 seL4_CanRead, BYTEPIPE_REGION_PAGES, "shell_in->orch(ro)") != 0) return -5;
+    /* shell_out: RW -> orch (busybox is the producer), RO -> responder. */
+    if (map_ring(env, orch, NULL, g_shell_out_frames, BYTEPIPE_SHELL_OUT_VADDR,
+                 seL4_ReadWrite, BYTEPIPE_REGION_PAGES, "shell_out->orch(rw)") != 0) return -6;
+    if (map_ring(env, responder, g_shell_out_ro_caps, NULL, BYTEPIPE_SHELL_OUT_VADDR,
+                 seL4_CanRead, BYTEPIPE_REGION_PAGES, "shell_out->resp(ro)") != 0) return -7;
+    printf("[root] shell bytepipe SHM mapped · shell_in@0x%lx shell_out@0x%lx\n",
+           (unsigned long)BYTEPIPE_SHELL_IN_VADDR, (unsigned long)BYTEPIPE_SHELL_OUT_VADDR);
     return 0;
 }
