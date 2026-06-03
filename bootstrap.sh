@@ -85,6 +85,19 @@ else
     cp -r "$tmp/bearssl-$BEARSSL_VER"/{src,inc,tools,T0,mk,conf,Makefile,LICENSE.txt} \
           "$EXT_DIR/bearssl/"
     rm -rf "$tmp"
+
+    # sotOs customizations on top of pristine BearSSL 0.6 (arc-gamma byte-exact
+    # JA3S: native ServerHello ec_point_formats/session_ticket/EMS extensions +
+    # real RFC 7627 EMS key derivation). Tracked under patches/bearssl/, mirroring
+    # patches/kernel/. The patch includes the regenerated ssl_hs_server.c, so the
+    # T0 compiler is NOT needed here (only when re-editing the .t0; see
+    # tools/bearssl-regen-t0.sh). --forward = idempotent (skips already-applied).
+    for p in "$SCRIPT_DIR"/patches/bearssl/*.patch; do
+        [ -e "$p" ] || continue
+        log "Applying BearSSL patch $(basename "$p")..."
+        ( cd "$EXT_DIR/bearssl" && patch -p1 --forward --silent < "$p" ) \
+            || die "BearSSL patch $(basename "$p") failed to apply."
+    done
 fi
 
 # --- 5. Python dependencies para el build de seL4 ---
