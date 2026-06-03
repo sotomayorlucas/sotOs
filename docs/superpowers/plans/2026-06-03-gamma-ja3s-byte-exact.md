@@ -96,6 +96,16 @@ prototype). The full build is gated in Task 3.
 - Create: `tools/bearssl-regen-t0.sh`
 - Regenerate (commit): `external/bearssl/src/ssl/ssl_hs_server.c`
 
+> **Edit discipline:** the line numbers below are the *pre-edit* positions — they SHIFT after the first
+> insertion. Anchor every `Edit` on the unique surrounding text (the OLD strings quoted here are unique
+> in the file), NOT on absolute line numbers. Apply the steps in order but re-locate by context each time.
+>
+> **Note on `tls_probe.bin`:** `src/test/sotOs-tls-probe/tls_probe.bin` is prebuilt-committed and
+> statically links the *whole* BearSSL tree, and is NOT rebuilt by `just build` (Makefile.fixture). It
+> intentionally stays on the old BearSSL baseline — that is fine: it is an EMS-**non-offering CLIENT**,
+> so it never triggers the new server emission, and the gate targets the freshly CMake-built `:443`
+> **server** in `src/net-phantom`. Do not rebuild `tls_probe.bin` for this arc.
+
 - [ ] **Step 1: Accessors** — after `addr-ctx: sign_hash_id` (~line 406):
   ```
   addr-ctx: ems_offered
@@ -216,10 +226,15 @@ prototype). The full build is gated in Task 3.
   binstore persist-coupling). Expect success; a BearSSL compile error here means a C/Forth edit is wrong.
 
 - [ ] **Step 2: Boot regression** — the controller boots (e.g. `just run` to a known log path, or the
-  existing TLS-exercising demo) and asserts, with `LC_ALL=C grep -a`:
-  - `[tls-probe] handshake OK 0xc02f` AND the fake-C2 `app-data OK` still present (the BearSSL-client
-    path does not offer EMS → unchanged).
-  - The BearSSL self-test marker still passes.
+  existing TLS-exercising demo) and asserts, with `LC_ALL=C grep -a` (match the **real** wire strings —
+  the log uses a middle-dot separator, so do NOT grep a concatenated `handshake OK 0xc02f`):
+  - `[tls-probe] handshake OK` AND `suite=0xc02f` AND `[tls-probe] app-data OK`
+    (`src/test/sotOs-tls-probe/tls_probe.c:81,131` — real wire `handshake OK · suite=0xc02f`).
+  - `[bearssl] self-handshake OK` (the in-process self-test, `src/net-phantom/tls_selftest.c:70`).
+  - The guard is **"these TLS handshakes still COMPLETE + exchange app-data"**, NOT a byte-zero-delta:
+    the now-unconditional `ec_point_formats` adds 6 bytes to these ServerHellos, but the BearSSL client
+    tolerates the `0x000b` it itself offered, so the handshakes still complete. The conditional
+    `0x0023`/`0x0017` never fire (the in-tree client offers neither).
   - No new root faults; regression-delta vs v0.77.0 == 0.
   - NEVER pkill operator QEMU (`ps -C qemu-system-x86_64 --no-headers` first → BLOCKED if present).
 
@@ -235,37 +250,51 @@ prototype). The full build is gated in Task 3.
   ```bash
   #!/usr/bin/env bash
   # arc-γ gate: prove the :443 ServerHello byte-matches nginx (JA3S) AND that
-  # RFC 7627 EMS key derivation is correct (a real EMS-offering openssl client
-  # completes the handshake and exchanges app-data — Finished verified).
-  # Usage: tools/ja3s-ems-gate.sh <443-host-port> <pcap-path>
+  # RFC 7627 EMS key derivation is correct.
+  #   - JA3S match  = the fingerprint goal (parsed from a FRESH :443 pcap).
+  #   - app-data    = the LOAD-BEARING EMS-correctness proof: an HTTP body only
+  #                   returns after the Finished MAC verifies, which requires both
+  #                   sides to derive the SAME EMS master secret. The openssl
+  #                   "Extended master secret: yes" banner only proves the server
+  #                   ECHOED 0x0017 — it is a secondary signal, NOT crypto proof.
+  # Usage: tools/ja3s-ems-gate.sh [443-host-port] [pcap-path]
+  #   Default port 18443 = the run-honeypot-pcap hostfwd (justfile: tcp::18443-:443).
   set -uo pipefail
-  PORT="${1:-4443}"; PCAP="${2:-/tmp/honeypot.pcap}"
+  PORT="${1:-18443}"; PCAP="${2:-/tmp/honeypot.pcap}"
   cd "$(dirname "$0")/.." || exit 2
   TARGET_MD5="1af33e1657631357c73119488045302c"
   TARGET_STR="771,49199,65281-11-35-23"
 
-  echo "[γ-gate] openssl s_client (offers ec_point_formats + session_ticket + EMS) → :$PORT"
+  START=$(date +%s)
+  echo "[γ-gate] openssl s_client (offers ec_point_formats + session_ticket + EMS; NO -alpn) → :$PORT"
   OUT="$(printf 'GET / HTTP/1.0\r\n\r\n' | openssl s_client -connect 127.0.0.1:"$PORT" -tls1_2 -ign_eof 2>&1)"
-  rc=$?
-  ems="$(printf '%s' "$OUT" | LC_ALL=C grep -aiE 'Extended master secret: *yes' || true)"
+  ems="$(printf '%s' "$OUT"     | LC_ALL=C grep -aiE 'Extended master secret: *yes' || true)"
   appdata="$(printf '%s' "$OUT" | LC_ALL=C grep -aiE 'HTTP/1|Server:|nginx|<html' || true)"
-  if [ -n "$ems" ]; then echo "  PASS  EMS negotiated: $ems"; else echo "  FAIL  EMS not negotiated"; fi
-  if [ -n "$appdata" ]; then echo "  PASS  app-data returned (Finished verified ⇒ EMS master secret correct)"; else echo "  FAIL  no app-data — handshake aborted (EMS derivation likely wrong)"; fi
+  [ -n "$ems" ]     && echo "  ok    banner: EMS extension echoed (secondary signal)" || echo "  WARN  no EMS banner"
+  if [ -n "$appdata" ]; then echo "  PASS  app-data returned ⇒ Finished verified ⇒ EMS master secret CORRECT";
+  else echo "  FAIL  no app-data — handshake aborted (EMS derivation wrong, or :443 unreachable)"; fi
 
-  echo "[γ-gate] JA3S from the captured pcap"
-  JS="$(JA3S_SERVER_PORT=443 python3 tools/ja3s.py "$PCAP" 2>/dev/null)"
+  echo "[γ-gate] JA3S freshness + match"
+  if [ ! -f "$PCAP" ]; then echo "  FAIL  pcap missing: $PCAP"; fresh=""; else
+    MT=$(stat -c %Y "$PCAP" 2>/dev/null || echo 0)
+    if [ "$MT" -ge "$START" ]; then fresh=1; echo "  ok    pcap is fresh (mtime ≥ connect start)";
+    else fresh=""; echo "  FAIL  STALE pcap (mtime < connect start) — capture a new one via run-honeypot-pcap"; fi
+  fi
+  JS="$(JA3S_SERVER_PORT=443 python3 tools/ja3s.py "$PCAP" 2>/dev/null || true)"
   echo "$JS"
-  md5ok=$(printf '%s' "$JS" | LC_ALL=C grep -aoE "$TARGET_MD5" | head -1)
-  strok=$(printf '%s' "$JS" | LC_ALL=C grep -aoE "$TARGET_STR" | head -1)
+  md5ok=$(printf '%s' "$JS" | LC_ALL=C grep -aoF "$TARGET_MD5" | head -1)
+  strok=$(printf '%s' "$JS" | LC_ALL=C grep -aoF "$TARGET_STR" | head -1)
   [ -n "$md5ok" ] && echo "  PASS  JA3S md5 == nginx ($TARGET_MD5)" || echo "  FAIL  JA3S md5 != nginx target"
 
-  if [ -n "$ems" ] && [ -n "$appdata" ] && [ -n "$md5ok" ] && [ -n "$strok" ]; then
-      echo "=== ARC-γ GATE: PASS (byte-exact JA3S + correct EMS) ==="; exit 0
+  # app-data (EMS proof) + fresh JA3S match are BOTH required.
+  if [ -n "$appdata" ] && [ -n "$fresh" ] && [ -n "$md5ok" ] && [ -n "$strok" ]; then
+      echo "=== ARC-γ GATE: PASS (byte-exact JA3S + correct EMS, fresh capture) ==="; exit 0
   else
       echo "=== ARC-γ GATE: FAIL ==="; exit 1
   fi
   ```
-  `chmod +x tools/ja3s-ems-gate.sh`.
+  `chmod +x tools/ja3s-ems-gate.sh`. (The app-data check is load-bearing — never drop it in a future
+  edit; a JA3S-string match alone would pass with a silently-broken EMS secret.)
 
 - [ ] **Step 2: Commit**
   ```bash
@@ -274,11 +303,16 @@ prototype). The full build is gated in Task 3.
   ```
 
 - [ ] **Step 3 (CONTROLLER): run the live gate.** The controller boots `just run-honeypot-pcap`
-  (filter-dumps guest `:443` to a pcap; never pkill operator QEMU), runs
-  `tools/ja3s-ems-gate.sh <fwd-port> <pcap>`, and records the result. If host→guest `:443` is not
-  reachable in the sandbox, document the gate as host-reproducible / sandbox-deferred (per the spec
-  §Risks.8) and rely on Task 3 regression + the offline nginx-ref md5 cross-check + a manual
-  ServerHello-bytes inspection from any captured `:443` pcap.
+  (filter-dumps guest `:443` to `/tmp/honeypot.pcap`; never pkill operator QEMU), then runs
+  `tools/ja3s-ems-gate.sh 18443 /tmp/honeypot.pcap` and records the result.
+  - **Sandbox reality (state plainly in the close-out):** byte-exact JA3S is **host-reproducible-only /
+    UNVERIFIED-IN-SANDBOX** — every existing capture (`/tmp/honeypot.pcap`, `validate.pcap`, `soak.pcap`)
+    contains only a handful of non-TLS frames, confirming a completed host→guest `:443` openssl
+    handshake is not reliably capturable here. So the in-sandbox evidence is: clean `just build` +
+    boot **regression-delta == 0** (Task 3) + the **offline nginx-ref md5 cross-check**
+    (`ja3s-compare.sh`'s ephemeral-nginx leg re-confirms the target `1af33e16…`). The live
+    EMS+JA3S gate (this step) is the **host reproduction** step, not a CI gate — do not imply CI
+    coverage in the cert.
 
 ---
 

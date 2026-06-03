@@ -25,7 +25,8 @@ offered it (every modern client / openssl / nmap-ssl does) commits the server, p
 the master secret over the **handshake-transcript hash** instead of `client_random ‖ server_random`.
 Emit-without-implement → the client computes a different master secret → Finished MAC mismatch →
 handshake abort. So γ must implement **real server-side EMS key derivation**, conditional on the client
-offer. (`ec_point_formats` is informational; the empty `session_ticket` is inert — see §Risks.)
+offer. (`ec_point_formats` is informational; the empty `session_ticket` echo is a fingerprint-only spoof
+with a documented divergence — see §Known fingerprint residuals.)
 
 ## Why this is tractable (verified, file:line)
 
@@ -53,12 +54,17 @@ offer. (`ec_point_formats` is informational; the empty `session_ticket` is inert
      `do-ecdhe-part2` → `ecdh_common` → the master-secret call (`ssl_hs_server.t0:1274`, `108`). So a
      snapshot taken at the derivation point = the RFC 7627 session_hash (transcript through
      ClientKeyExchange).
-3. **The regression surface is nil.** The only BearSSL **clients** in-tree
-   (`src/test/sotOs-tls-probe/tls_probe.c:34`, `src/net-phantom/tls_selftest.c:49`) do **not** offer
-   `0x0017` — proven by the complete client extension enumeration `ssl_hs_client.t0:430-434` /
-   `489-563` (no `ext-ems`). The live deception paths (inbound `:443`, outbound fake-C2) are BearSSL
-   **servers**. So a conditional-on-offer server emission never triggers for the in-tree clients →
-   those handshakes are byte-for-byte unchanged.
+3. **The regression surface is non-breaking** (NOT byte-for-byte — corrected after review). The
+   conditional extensions `0x0023`/`0x0017` never fire for the in-tree BearSSL **clients**
+   (`src/test/sotOs-tls-probe/tls_probe.c:34`, `src/net-phantom/tls_selftest.c:49`) — they offer
+   neither, proven by the complete client extension enumeration `ssl_hs_client.t0:430-434` / `489-563`
+   (no `ext-ems`, no `0x0023`). BUT `ec_point_formats` (`0x000b`) is emitted on `use-ecdhe?` **alone**
+   (not gated on a client offer), so the in-tree self-test / fake-C2 ServerHello **gains 6 bytes** — the
+   handshake still **completes** because the BearSSL client's strict-allowlist extension parser
+   (`ssl_hs_client.t0`, `ok-points` armed since it itself offered `0x000b`) tolerates the echoed
+   `ec_point_formats`. So the regression guard is **"the in-tree TLS handshakes still complete + exchange
+   app-data"** (Task 3 markers), NOT a byte-zero-delta claim. The live deception paths (inbound `:443`,
+   outbound fake-C2) are BearSSL **servers**.
 4. **The flag has a home.** T0 curly-brace locals are per-word-frame and do NOT span the separate words
    (`read-ClientHello` parses; `write-ServerHello` emits; `ecdh_common` derives). The established
    pattern for cross-word handshake state is a **C struct field** with an `addr-ctx:` accessor —
@@ -193,14 +199,23 @@ fingerprint AND the crypto, with an EMS-offering real client:
 
 - **`tools/ja3s-ems-gate.sh`** (new): against a booted sotOs with the inbound `:443` responder live
   (via `just run-honeypot-pcap`, which filter-dumps the guest `:443` traffic to a pcap):
-  1. `printf 'GET / HTTP/1.0\r\n\r\n' | openssl s_client -connect 127.0.0.1:<443-fwd> -tls1_2 -ign_eof`
-     — openssl offers `ec_point_formats` + `session_ticket` + `extended_master_secret` by default in
-     TLS1.2, and **not** `max_fragment_length`/ALPN → sotOs echoes exactly `65281,11,35,23`.
-  2. **EMS-correctness assertion:** the openssl session prints `Extended master secret: yes` AND the
-     persona HTTP response body returns (app-data only flows after the Finished verify) — a broken EMS
-     master secret aborts before app-data. Assert both.
+  1. `printf 'GET / HTTP/1.0\r\n\r\n' | openssl s_client -connect 127.0.0.1:18443 -tls1_2 -ign_eof`
+     — the guest `:443` is host-forwarded to **18443** (justfile `run-honeypot-pcap` hostfwd
+     `tcp::18443-:443`). openssl offers `ec_point_formats` + `session_ticket` + `extended_master_secret`
+     by default in TLS1.2, and **not** `max_fragment_length`/ALPN (do **not** pass `-alpn`) → sotOs
+     echoes exactly `65281,11,35,23`.
+  2. **EMS-correctness assertion — the load-bearing check is app-data, NOT the banner.** openssl's
+     `Extended master secret: yes` only confirms the server *echoed* the `0x0017` extension; it does
+     **not** prove `compute_master_ext` derived the correct secret. The decisive proof is that the
+     **persona HTTP body returns** (`Server: nginx/1.18.0` / an HTTP response) — app-data only flows
+     **after** the Finished MAC verifies, which requires both sides to have derived the *same* EMS
+     master secret. A broken `session_hash` snapshot aborts before any app-data. Assert the app-data
+     return as the EMS gate (the banner is a secondary signal).
   3. **JA3S assertion:** parse the captured pcap with `tools/ja3s.py` → md5 ==
-     `1af33e1657631357c73119488045302c`, string == `771,49199,65281-11-35-23`.
+     `1af33e1657631357c73119488045302c`, string == `771,49199,65281-11-35-23`. **Freshness:** the pcap
+     must be from *this* run (recreated by `run-honeypot-pcap`), correlated to the live openssl connect
+     (mtime-after-start or matching `server_random`) — the JA3S leg and the openssl leg must not pass on
+     a stale leftover pcap.
 - **Regression (boot-side):** the existing `[tls-probe] handshake OK 0xc02f` + `app-data OK` (outbound
   fake-C2) and the BearSSL self-test still pass — those clients don't offer EMS, so the conditional
   emission doesn't fire and their handshakes are unchanged. Judge by regression-delta vs v0.77.0.
@@ -246,14 +261,34 @@ fingerprint AND the crypto, with an EMS-offering real client:
    echo wouldn't appear) — the EMS-offering openssl connect is essential; if it cannot run in the
    sandbox, document the gate as "host-reproducible, sandbox-deferred" like other live legs.
 
+## Known fingerprint residuals (honest cert — documented, not hidden)
+
+γ matches nginx's **ServerHello JA3S** byte-for-byte for the reference client/scanner, but two
+behavioural divergences remain — a *deep stateful* prober (not a JA3S hash) could still distinguish:
+
+1. **session_ticket echoed without a NewSessionTicket.** RFC 5077 §3.3: a server that echoes the empty
+   `0x0023` in ServerHello SHOULD then send a `NewSessionTicket` after ChangeCipherSpec. BearSSL has
+   **zero** ticket machinery (no handshake-type-4 anywhere in `ssl_hs_server.t0`); the nginx box we
+   spoof has `ssl_session_tickets on` by default and **does** send an (encrypted) NST. So sotOs echoes
+   `0x0023` but never sends the NST — a lenient client (openssl) completes fine and gets no ticket (no
+   failure), but a prober inspecting the post-handshake flight can flag the missing NST. Emitting a real
+   NST is **out of scope** (no ticket store); this is a documented residual, not a silent gap.
+2. **ec_point_formats emitted on ECDHE regardless of client offer.** sotOs emits `0x000b` whenever the
+   suite is ECDHE (`use-ecdhe?`), not gated on the client's `supported_point_formats`. This matches
+   nginx for any client that offers `0x000b` (openssl, the BearSSL client, typical browsers), but
+   diverges for an ECDHE client that omits it (some JARM/nmap-style probes) — sotOs would still emit
+   `…-11`. So the match is **conditional-correct for offering clients**, not unconditionally byte-exact.
+
+These are recorded in the close-out so the JA3S claim is honest ("byte-exact JA3S for an EMS-offering
+TLS-1.2 client like openssl/nmap-ssl", not "indistinguishable from nginx under all probes").
+
 ## Scope (out)
 
 - **Client-side EMS** (symmetric `ssl_hs_client.t0` offer + derivation, for a hermetic in-process EMS
   self-test). Not needed for the goal (the goal is the server fingerprint to an external EMS client) and
-  the regression-nil property depends on the client NOT offering EMS. Documented follow-up.
-- **Real session-ticket machinery** (NewSessionTicket / resumption). The empty `0x0023` echo is a
-  fingerprint spoof; BearSSL has no ticket store. Acceptable for the honeypot (a client gets no ticket,
-  no failure). A behaviour-complete ticket is out of scope.
+  the non-regression property depends on the client NOT offering EMS. Documented follow-up.
+- **Real session-ticket machinery** (NewSessionTicket / resumption) — see Known fingerprint residuals §1.
+- **A real NewSessionTicket emit** to close residual §1 (would need a ticket store / key) — deferred.
 - **TLS 1.3** (pozo-ε) and **real SSH crypto** (pozo-ζ) — the other deferred pozos, separate arcs.
 - **JA4/JA4S** — separate fingerprint family.
 
