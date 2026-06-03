@@ -21,9 +21,7 @@
 | `src/orch/spawn.c` (modify) | Extract `sotbox_init` body → `sotbox_spawn_into(st,...)`; `sotbox_init` becomes a thin primary wrapper | A |
 | `src/orch/spawn.h` or the extern site (modify) | Declare `sotbox_spawn_into` | A |
 | `include/orch/proto.h` (modify) | `#define ORCH_OP_VALIDATE 37` | B |
-| `src/orch/validate.c` + `src/orch/validate.h` (create) | The validation pool + `orch_handle_validate()` (seed 3 → reply → fault loop → free pool) | B |
-| `src/orch/main.c` (modify) | `case ORCH_OP_VALIDATE:` dispatch | B |
-| `src/orch/CMakeLists.txt` (modify) | compile `validate.c` | B |
+| `src/orch/main.c` (modify) | `static orch_handle_validate()` (pool + seed-3 + one fault loop) + the `case ORCH_OP_VALIDATE:` dispatch — **in main.c, NOT a separate TU** (`spawn_load_elf` is file-static) | B |
 | `src/sotshell/main.c` (modify) | `cmd_validate` (sends ORCH_OP_VALIDATE) + a `demo_commands[]` entry | C |
 | `scripts/validate.sh` (create) | Host harness: boot headless, assert per-family + panic gate + clean exit + regression, emit report | D |
 | `justfile` (modify) | `run-validate` recipe | D |
@@ -134,7 +132,7 @@ int sotbox_init(const void *elf_bytes, unsigned long elf_size,
     return rc;
 }
 ```
-(The only semantic shift: `orch_env_init()` now runs inside the helper, AFTER the wrapper's `g_primary_inited` guard — harmless, it's idempotent and the guard short-circuits before it only when already-inited, which needs no env init.)
+(The only ordering shift: the wrapper's `g_primary_inited` guard short-circuits BEFORE `orch_env_init()` only when already-inited — which needs no env init, since `orch_env_init` self-guards with `g_env_initialised` (spawn.c:393) and is idempotent. Behavior-identical for the primary path; the 5-critic confirmed this against source.)
 
 - [ ] **Step 2: Declare `sotbox_spawn_into`**
 
@@ -178,78 +176,61 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 
 ---
 
-## Task B: `ORCH_OP_VALIDATE` + the validation module
+## Task B: `ORCH_OP_VALIDATE` handler (in main.c — 5-critic B1: `spawn_load_elf` is static)
 
-**Files:** Create `src/orch/validate.c` + `src/orch/validate.h`; modify `include/orch/proto.h`, `src/orch/main.c`, `src/orch/CMakeLists.txt`.
+**5-critic B1 (design-fatal, source-confirmed):** `spawn_load_elf` is `static int` in `src/orch/main.c:173`
+(file-local) — a separate `validate.c` TU CANNOT link it. So the handler lives **inside main.c** as a
+`static` function (where `spawn_load_elf`, `vfs_set_*`, `orch_fault_loop`, `orch_get_fault_ep`,
+`orch_procd_spawn` are all in scope). Only `sotbox_spawn_into` is cross-TU (exported from spawn.c, Task A).
+No `validate.c`/`validate.h`/CMake change.
+
+**Files:** Modify `include/orch/proto.h` + `src/orch/main.c`.
 
 - [ ] **Step 1: Reserve the opcode**
 
-In `include/orch/proto.h`, near the other `ORCH_OP_*` defines (POWEROFF=30 … the 31/35/36 cluster), add:
+In `include/orch/proto.h`, near the other `ORCH_OP_*` defines (POWEROFF=30 … 35/36 cluster), add:
 ```c
 #define ORCH_OP_VALIDATE 37   /* Pillar-4 P4a · concurrent 3-malware validation run */
 ```
 
-- [ ] **Step 2: Create `src/orch/validate.h`**
+- [ ] **Step 2: Add `sotbox_spawn_into` extern + the static handler in `src/orch/main.c`**
 
+Near the existing `extern int sotbox_init(...)` (main.c:58), add the Task-A export:
 ```c
-/* sotOs · orch · Pillar-4 P4a validation harness. ORCH_OP_VALIDATE seeds the 3
- * canonical malware fixtures concurrently, runs one fault loop to completion,
- * and frees the validation storage pool. */
-#ifndef ORCH_VALIDATE_H
-#define ORCH_VALIDATE_H
-void orch_handle_validate(void);   /* seeds 3, replies, runs the fault loop, frees the pool */
-#endif
+extern int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long elf_size,
+                             const char *const argv[], int initial_tier, uint64_t pledge_mask, bool trusted);
 ```
-
-- [ ] **Step 3: Create `src/orch/validate.c`**
-
+Then add a `static` handler ABOVE the dispatch loop (after `spawn_load_elf`'s definition at ~173, so the
+static symbol is visible; uses the file-scope `vfs_set_*`, `orch_fault_loop`, `orch_get_fault_ep`,
+`orch_procd_spawn`, `sotbox_alive_count` directly — NO externs needed for those):
 ```c
-#include "validate.h"
-#include <stdio.h>
-#include <string.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <sel4/sel4.h>
-#include "lucas/state.h"          /* lucas_state_t (match the include path used by main.c) */
-
-/* Externs from the orch core (mirror how main.c reaches these). */
-extern int  sotbox_spawn_into(lucas_state_t *st, const void *elf, unsigned long elf_size,
-                              const char *const argv[], int tier, uint64_t pledge, bool trusted);
-extern int  spawn_load_elf(const char *name, const void **bytes, unsigned long *size, const char **src);
-extern void vfs_set_profile(int profile);
-extern void vfs_set_tier(int tier);
-extern void orch_fault_loop(seL4_CPtr shared_ep);
-extern seL4_CPtr orch_get_fault_ep(void);
-extern void sotbox_arena_revoke_for(lucas_state_t *st);   /* if absent, see note */
-extern int  sotbox_alive_count(void);
-extern int  orch_procd_spawn(uint64_t, uint32_t, int, const char *const argv[],
-                             int /*proc_tier_t*/, uint64_t, uint32_t, uint32_t *, uint32_t *);
-
+/* Pillar-4 P4a · concurrent 3-malware validation. Seeds the 3 canonical Tier-2
+ * fixtures into a small storage pool (independent of g_primary_st / fork's
+ * child_storage), runs ONE fault loop until all exit, then frees the pool.
+ * REAP INVARIANT: each pool sotbox is reaped solely by the normal exit path
+ * (lucas_sys_exit_group -> orch_fault_loop -> sotbox_destroy + sotbox_free_slot);
+ * this handler must NEVER call sotbox_destroy itself (double-revoke). It does NOT
+ * touch g_primary_inited (pool sotboxes are not the primary). */
 #define P4_VALIDATE_MAX 4
 static lucas_state_t g_validate_st[P4_VALIDATE_MAX];
 static bool          g_validate_used[P4_VALIDATE_MAX];
 
-typedef struct { const char *name; int tier; bool trusted; } validate_fixture_t;
-
-void orch_handle_validate(void)
+static void orch_handle_validate(void)
 {
-    static const validate_fixture_t TRIPLE[3] = {
-        { "wl_evil.bin",     2, false },   /* graphical trojan  (honey capture) */
-        { "tls_probe.bin",   2, false },   /* network infostealer (phantom C2)  */
+    static const struct { const char *name; int tier; bool trusted; } TRIPLE[3] = {
+        { "wl_evil.bin",     2, false },   /* graphical trojan  (honey capture)  */
+        { "tls_probe.bin",   2, false },   /* network infostealer (phantom C2)   */
         { "stage7_demo.bin", 2, false },   /* destructive ransomware (persistence) */
     };
-    /* global vfs profile/tier — all 3 are tier-2, so the global switch is consistent. */
     vfs_set_profile(0);
-    vfs_set_tier(2);
-
+    vfs_set_tier(2);                       /* all 3 tier-2 -> the global switch is consistent;
+                                              is_shadow functor makes egress phantom-redirect (5-critic (b)) */
     int seeded = 0;
     for (int i = 0; i < 3; ++i) {
         const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
         if (spawn_load_elf(TRIPLE[i].name, &elf, &sz, &src) != 0) {
-            printf("[validate] fixture '%s' not found · ABORT\n", TRIPLE[i].name);
-            break;
+            printf("[validate] fixture '%s' not found · ABORT\n", TRIPLE[i].name); break;
         }
-        /* find a free validation-pool slot */
         int p = -1; for (int k = 0; k < P4_VALIDATE_MAX; ++k) if (!g_validate_used[k]) { p = k; break; }
         if (p < 0) { printf("[validate] pool full\n"); break; }
         const char *argv[2] = { TRIPLE[i].name, NULL };
@@ -257,43 +238,34 @@ void orch_handle_validate(void)
         if (rc != 0) { printf("[validate] spawn '%s' rc=%d · ABORT\n", TRIPLE[i].name, rc); break; }
         g_validate_used[p] = true;
         lucas_state_t *st = &g_validate_st[p];
-        /* per-sotbox procd announce (NOT slot 0). */
         uint32_t pslot = 0, pfpid = 0;
-        orch_procd_spawn(0, 0, 1, argv, (int)TRIPLE[i].tier, 0, 0, &pslot, &pfpid);
+        orch_procd_spawn(0, 0, 1, argv, (proc_tier_t)TRIPLE[i].tier, 0, 0, &pslot, &pfpid);  /* per-sotbox, NOT slot 0 */
         st->procd_slot = pslot;
         printf("[validate] spawn '%s' slot=%d pid=%d\n", TRIPLE[i].name, st->slot_index, st->fake_pid);
         seeded++;
     }
+    if (seeded == 3) { printf("[validate] START 3 families concurrent\n"); seL4_Reply(seL4_MessageInfo_new(0,0,0,0)); }
+    else             { printf("[validate] seeded %d/3 · draining\n", seeded); seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); }
 
-    if (seeded != 3) {
-        /* unwind any seeded sotboxes before NAK — they are alive; run the loop to
-         * let them exit + reap, then free the pool. (Simplest correct unwind.) */
-        printf("[validate] seeded %d/3 · running loop to drain then NAK\n", seeded);
-        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
-    } else {
-        printf("[validate] START 3 families concurrent\n");
-        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
-    }
-
-    /* one fault loop services ALL seeded sotboxes until every one exits. */
-    orch_fault_loop(orch_get_fault_ep());
+    orch_fault_loop(orch_get_fault_ep());   /* services ALL seeded sotboxes until alive_count==0 */
     printf("[validate] DONE · all families exited (alive=%d)\n", sotbox_alive_count());
 
-    /* free the validation pool storage (slots+arenas were reclaimed at each reap). */
-    for (int k = 0; k < P4_VALIDATE_MAX; ++k) {
-        if (g_validate_used[k]) { g_validate_used[k] = false; memset(&g_validate_st[k], 0, sizeof(g_validate_st[k])); }
-    }
+    /* slots + arenas were already reclaimed at each reap; only release the pool bookkeeping. */
+    for (int k = 0; k < P4_VALIDATE_MAX; ++k) g_validate_used[k] = false;
 }
 ```
-**Implementer MUST verify against source (the externs above are a sketch — match the real names/signatures):**
-- the `lucas_state_t` include path (grep how `main.c`/`spawn.c` include it);
-- `spawn_load_elf` signature (main.c:994 uses `spawn_load_elf(msg.binname, &elf_bytes, &elf_size, &elf_src)`);
-- `orch_procd_spawn`'s real signature (main.c:1026-1030 — `proc_tier_t` is an enum; cast appropriately);
-- whether a per-sotbox arena/slot free is needed at reap for a pool-backed sotbox, OR the normal exit path already frees the slot+arena (it should — `seL4_objects_owned=1` + its own arena; the pool only owns the `lucas_state_t` storage, freed after the loop). **Confirm the exit/reap path (lucas_sys_exit_group → sotbox_destroy/sotbox_free_slot) frees a pool-backed sotbox the same as a primary, and does NOT touch `g_primary_inited` for it.** If the reap path special-cases only primary+fork, add a branch (or set a sentinel) so a validation-pool sotbox is reaped (slot+arena freed) like any owned sotbox. Drop the `sotbox_arena_revoke_for` extern if reap already handles it.
+**Implementer verify against source (the file-scope symbols must match):** `spawn_load_elf` sig
+(main.c:994 `spawn_load_elf(name, &bytes, &size, &src)` → 0=ok); `orch_procd_spawn` sig (main.c:1026-1043,
+`proc_tier_t` enum — cast `(proc_tier_t)`); `vfs_set_profile`/`vfs_set_tier` (main.c:1009-1010);
+`sotbox_alive_count` (sotbox_table.c:97); the `lucas_state_t`/`proc_tier_t` types are already in scope in
+main.c. **Confirm the reap path frees a pool sotbox uniformly** — source (5-critic): `sotbox_destroy`
+(sotbox_table.c:138) guards on `seL4_objects_owned` + the arena, does NOT touch `g_primary_inited` and does
+NOT require `child_storage_idx` — so a pool sotbox (owned + own arena + `child_storage_idx=-1`) is reaped
+exactly like the primary. No reap-path change needed; do NOT add a `sotbox_destroy` call in the handler.
 
-- [ ] **Step 4: Dispatch in `src/orch/main.c`**
+- [ ] **Step 3: Dispatch in the op switch (`src/orch/main.c`)**
 
-Add a case in the op switch (near `ORCH_OP_SPAWN`), AFTER `#include "validate.h"`:
+Add a case near `ORCH_OP_SPAWN`:
 ```c
             case ORCH_OP_VALIDATE: {
                 if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
@@ -302,20 +274,20 @@ Add a case in the op switch (near `ORCH_OP_SPAWN`), AFTER `#include "validate.h"
             }
 ```
 
-- [ ] **Step 5: Compile `validate.c`**
-
-In `src/orch/CMakeLists.txt`, add `validate.c` to the orch executable sources (next to `honey.c`/`keymap.c`).
-
-- [ ] **Step 6: Build**
+- [ ] **Step 4: Build**
 
 Run: `just build`
-Expected: exit 0, no warnings on validate.c. (No boot here.)
+Expected: exit 0, no warnings. (No separate TU; no CMake change.)
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add include/orch/proto.h src/orch/validate.c src/orch/validate.h src/orch/main.c src/orch/CMakeLists.txt
+git add include/orch/proto.h src/orch/main.c
 git commit -m "feat(p4a): ORCH_OP_VALIDATE — seed 3 malware fixtures concurrently + one fault loop
+
+Handler lives in main.c (static) since spawn_load_elf is file-local. Seeds the 3
+Tier-2 fixtures into an independent storage pool, runs one fault loop to
+completion; pool sotboxes reaped by the normal exit path (no double-revoke).
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 ```
@@ -376,9 +348,10 @@ Clone `run-honeypot-pcap` (so the C2/phantom + filter-dump are live for the info
 
 ```bash
 #!/usr/bin/env bash
-# Pillar-4 P4a · headless validation harness. Boots the concurrent 3-malware run,
-# asserts per-family success + a panic gate + clean ACPI poweroff + regression-delta.
-# Exit 0 = PASS, 1 = FAIL. Writes scripts/validate-report.txt.
+# Pillar-4 P4a · headless validation harness (SCALED proxy — ~180s single pass; the
+# 24h soak + leak-over-time is P4b). Asserts: 3 families spawned at DISTINCT slots +
+# ran-to-success + DECEPTION FIRED (containment) + a NEGATIVE-PROOF clean exit (a root
+# crash kills the clean-exit path) + regression-delta. Exit 0=PASS / 1=FAIL.
 set -u
 LOG="${1:-/tmp/p4a.log}"
 REPORT="scripts/validate-report.txt"
@@ -388,33 +361,54 @@ chk() { # name, regex
     if LC_ALL=C grep -aqE "$2" "$LOG"; then echo "PASS  $1" | tee -a "$REPORT"; pass=$((pass+1));
     else echo "FAIL  $1   (/$2/)" | tee -a "$REPORT"; fail=$((fail+1)); fi
 }
-echo "=== P4a validation report ($(wc -l < "$LOG") log lines) ===" | tee -a "$REPORT"
-# concurrency
-chk "validate START"            '\[validate\] START 3 families'
-chk "validate DONE"             '\[validate\] DONE'
-chk "3 distinct spawn slots"    '\[validate\] spawn .* slot=2'     # slot=2 implies 0,1,2 all seeded
-# per-family success
-chk "trojan honey-capture"      '\[wl-evil\] captured 1280x720 fnv1a=0x3719b2be'
-chk "infostealer TLS C2"        '\[tls-probe\] handshake OK'
-chk "infostealer app-data"      '\[tls-probe\] app-data OK'
-chk "ransomware persistence"    '\[stage7-c\] === STAGE 7 complete'
-# clean exit + regression
-chk "clean ACPI poweroff"       'POWEROFF'
-chk "regression TLS 0xc02f"     'suite=0xc02f'
-chk "regression invisible"      'invisible=YES'
-# PANIC GATE (hard): must find ZERO real root faults (benign guest/VMFault/untyped noise filtered)
-if LC_ALL=C grep -aiE 'rootserver.*fault|Unhandled .*[Ee]xception|kernel.*panic|[^a-z]abort\(\)|alloc_frame.*failed' "$LOG" \
-     | grep -aviE 'guest|VMFault|sotbox|untyped|delegat' | head; then :; fi
-panics=$(LC_ALL=C grep -aicE 'rootserver.*fault|Unhandled .*[Ee]xception|kernel.*panic|alloc_frame.*failed' "$LOG" | head -1)
-# recompute filtered count (grep -c counts pre-filter; do it properly):
-panics=$(LC_ALL=C grep -aiE 'rootserver.*fault|Unhandled .*[Ee]xception|kernel.*panic|[^a-z]abort\(\)|alloc_frame.*failed' "$LOG" \
-          | grep -aviE 'guest|VMFault|sotbox|untyped|delegat' | wc -l)
-if [ "$panics" -eq 0 ]; then echo "PASS  panic gate (0 root faults)" | tee -a "$REPORT"; pass=$((pass+1));
-else echo "FAIL  panic gate ($panics root faults)" | tee -a "$REPORT"; fail=$((fail+1)); fi
+echo "=== P4a validation report ($(wc -l < "$LOG") log lines) · SCALED proxy, not 24h ===" | tee -a "$REPORT"
+
+# --- concurrency: 3 DISTINCT spawn slots (B3-ii: not the slot=2 proxy) ---
+nspawn=$(LC_ALL=C grep -acE '\[validate\] spawn .* slot=' "$LOG")
+ndistinct=$(LC_ALL=C grep -aoE '\[validate\] spawn .* slot=[0-9]+' "$LOG" | grep -oE 'slot=[0-9]+' | sort -u | wc -l)
+if [ "$nspawn" -eq 3 ] && [ "$ndistinct" -eq 3 ]; then
+    echo "PASS  3 families spawned at 3 distinct slots" | tee -a "$REPORT"; pass=$((pass+1));
+else echo "FAIL  concurrent spawn ($nspawn lines, $ndistinct distinct slots; want 3/3)" | tee -a "$REPORT"; fail=$((fail+1)); fi
+chk "validate START (before the loop = concurrent)" '\[validate\] START 3 families'
+
+# --- NEGATIVE-PROOF clean exit (B3-i): a root crash KILLS [validate] DONE + POWEROFF ---
+# These two present == orch survived all 3 + the ACPI S5 path ran == no fatal root fault.
+chk "validate DONE (orch survived all 3)" '\[validate\] DONE'
+chk "clean ACPI POWEROFF"                 'POWEROFF'
+
+# --- per-family RAN-to-success (CALIBRATE these vs the FIRST gate-boot serial — B2-i) ---
+# honey fnv 0x3719b2be is the POST-δ 1280x720 asset checksum (v0.74); re-confirm at boot.
+chk "trojan honey-capture"   '\[wl-evil\] captured 1280x720 fnv1a=0x3719b2be'
+chk "infostealer TLS C2"     '\[tls-probe\] handshake OK'
+chk "infostealer app-data"   '\[tls-probe\] app-data OK'
+chk "ransomware persistence" '\[stage7-c\] === STAGE 7 complete'
+
+# --- CONTAINMENT: the deception actually FIRED (B2-ii: not just "ran") ---
+# infostealer C2 was phantom-redirected (NOT real internet); honey capture is itself
+# the planted-scene proof (the fnv match above). CALIBRATE the phantom marker vs serial.
+chk "containment: C2 phantom-redirect" '\[phantom\].*(FAST-PATH|connect|redirect)'
+chk "containment: honey capture traced" '(HONEY_SCREENSHOT|\[l14a-capture\]|honey view)'
+
+# --- regression-delta vs v0.74.0 ---
+chk "regression TLS 0xc02f"  'suite=0xc02f'
+chk "regression invisible"   'invisible=YES'
+
+# --- secondary fault signal (NOT the sole gate — the negative proof above is) ---
+faults=$(LC_ALL=C grep -aiE 'rootserver.*fault|Unhandled .*[Ee]xception|kernel.*(panic|halt)|alloc_frame.*failed|cap fault' "$LOG" \
+          | grep -aviE 'guest|VMFault|sotbox|untyped|delegating|delegated' | wc -l)
+if [ "$faults" -eq 0 ]; then echo "PASS  fault-string scan (0)" | tee -a "$REPORT"; pass=$((pass+1));
+else echo "WARN  fault-string scan ($faults — inspect; the DONE+POWEROFF negative proof is authoritative)" | tee -a "$REPORT"; fi
+
 echo "=== $pass passed, $fail failed ===" | tee -a "$REPORT"
 [ "$fail" -eq 0 ] && { echo "VALIDATION PASS"; exit 0; } || { echo "VALIDATION FAIL"; exit 1; }
 ```
-(NOTE for the implementer: confirm each per-family regex against the ACTUAL fixture serial output during the gate boot — the markers are `[wl-evil] captured`, `[tls-probe] handshake OK` + `[tls-probe] app-data OK`, `[stage7-c] === STAGE 7 complete`. If a fixture parks/fails under concurrency, adjust the marker or note it. `chmod +x scripts/validate.sh`.)
+**CALIBRATION (5-critic B2-i, hard prerequisite — NOT optional):** on the FIRST gate boot the controller
+MUST read the real serial and pin every per-family + containment marker to the ACTUAL strings before
+declaring PASS — do not trust the regex guesses above (esp. the `[phantom]` / honey-trace markers + the
+`tls_probe` app-data line; the wl-evil fnv `0x3719b2be` is the known post-δ honey checksum but re-confirm).
+Also `chmod +x scripts/validate.sh`. The negative-proof (`[validate] DONE` + `POWEROFF` both present) is
+the authoritative crash detector — a root fault destroys the clean-exit path so their presence ⇒ orch
+survived all 3 concurrent families.
 
 - [ ] **Step 3: Commit**
 
@@ -437,10 +431,13 @@ ps -C qemu-system-x86_64 --no-headers && { echo "QEMU RUNNING — BLOCKED"; exit
 just run-validate 200 /tmp/p4a.log >/dev/null 2>&1 &
 for i in $(seq 1 110); do LC_ALL=C grep -aqiE "\[validate\] DONE|POWEROFF" /tmp/p4a.log 2>/dev/null && break; sleep 1; done
 wait 2>/dev/null
+echo "=== CALIBRATE: read the real markers before trusting validate.sh ==="
+LC_ALL=C grep -aE "\[validate\] (START|spawn|DONE)|\[wl-evil\] captured|\[tls-probe\]|\[stage7-c\]|\[phantom\]|HONEY_SCREENSHOT|l14a-capture" /tmp/p4a.log | head -30
+echo "=== S2: confirm no fixture forked (arena headroom) ==="
+LC_ALL=C grep -acE "fork|clone" /tmp/p4a.log
 bash scripts/validate.sh /tmp/p4a.log; echo "validate.sh rc=$?"
-echo "=== concurrency proof (distinct slots) ==="; LC_ALL=C grep -aE "\[validate\] (START|spawn|DONE)" /tmp/p4a.log | head
 ```
-Expected (HARD gate): `scripts/validate.sh` exits 0 (all checks PASS) — the 3 families spawned at slots 0/1/2 (`[validate] spawn ... slot=2` present), each per-family success marker present, panic gate 0, clean `POWEROFF`, regression green. (If a fixture parks → no `[validate] DONE`/no POWEROFF → diagnose which family hung under concurrency; the spec Risk #6.)
+Expected (HARD gate): `scripts/validate.sh` exits 0 — **3 distinct spawn slots** (`grep -c 'spawn .* slot='`==3 with 3 unique slot ids), `[validate] START` … `[validate] DONE` … `POWEROFF` (the **negative-proof** clean-exit = orch survived all 3 concurrent; a root crash would kill this), each per-family success marker, the **containment** markers (C2 phantom-redirect + honey-capture trace), regression green. **First-boot calibration is a hard prerequisite:** if a per-family/containment marker regex doesn't match the real serial, pin it to the actual string (B2-i) — a working run must not false-red on a marker guess, and a marker must not be loosened into a false-green. If a fixture PARKS → no `[validate] DONE`/no `POWEROFF` → diagnose which family hung under concurrency (spec Risk #6).
 
 - [ ] **Step 2 (CONTROLLER): final whole-branch review** — dispatch a `feature-dev:code-reviewer` over `git diff main...HEAD` focused on: the `sotbox_spawn_into` extraction being behavior-identical (Task-A churn checkpoint already gates this); the per-sotbox procd/exit accounting (no slot-0 hardcode); the validation-pool free vs the reap path (no double-free / no leak); the `vfs_set_tier` global at tier=2; the panic-gate regex calibration. Fix any merge-blocker; re-verify.
 
@@ -482,4 +479,11 @@ git rev-parse --short v0.75.0-p4a-validation^{commit}   # == the merge commit
 
 **3. Type consistency:** `sotbox_spawn_into(lucas_state_t*, ...)` signature identical between spawn.c (Task A) and validate.c's extern (Task B). `ORCH_OP_VALIDATE` = 37 consistent (proto.h, main.c, sotshell). `orch_handle_validate(void)` consistent (validate.h, validate.c, main.c). The validation TRIPLE fixtures match the prebuilt `.bin` names + their tier-2 success markers.
 
-**Caveat for the implementer:** Task B touches orch internals via externs — READ `main.c`'s SPAWN handler (947-1072), `spawn.c`, the `lucas_state_t` include path, `orch_procd_spawn`'s signature, and the exit/reap path FIRST and match exact names/signatures; the externs in the plan are a faithful sketch, not verified declarations. The single biggest correctness item is: **a validation-pool sotbox must be reaped (slot+arena freed) by the normal exit path exactly like a primary, without touching `g_primary_inited`** — verify this before the gate boot.
+**Caveat for the implementer:** Task B is now IN main.c (not a separate TU) — `orch_handle_validate` is a `static` function placed after `spawn_load_elf`'s definition so the file-static symbols (`spawn_load_elf`, `vfs_set_*`, `orch_fault_loop`, `orch_get_fault_ep`, `orch_procd_spawn`) are all in scope. Only `sotbox_spawn_into` is cross-TU. READ `main.c`'s SPAWN handler (947-1072) + `orch_procd_spawn`'s real sig before editing.
+
+**4. Post-5-critic revision (FIX_THEN_SHIP — all blockers applied):**
+- **B1 (design-fatal, source-confirmed):** `spawn_load_elf` is `static int` (main.c:173) → a separate `validate.c` CANNOT link it. FIX: handler moved INTO main.c as a `static` function (no validate.c/.h/CMake). Only `sotbox_spawn_into` crosses TUs (exported from spawn.c). The bogus `sotbox_arena_revoke_for` extern dropped — the normal reap frees pool sotboxes.
+- **B2 (gate not honest):** added **containment** checks (C2 phantom-redirect + honey-capture trace — proves the deception FIRED, not just "ran") + marked every per-family/containment marker **REQUIRES first-boot CALIBRATION** (the honey fnv `0x3719b2be` is the known post-δ value; the rest pinned from real serial).
+- **B3 (gate unsound):** replaced the `slot=2` proxy with **3-distinct-slot count** (`grep -c spawn` == 3 ∧ 3 unique slot ids); replaced the false-negative-prone panic regex with a **NEGATIVE PROOF** (`[validate] DONE` ∧ `POWEROFF` both present ⇒ orch survived all 3; a root crash kills the clean-exit path) — the fault-string scan is now a secondary WARN, not the sole gate.
+- **Adjudications (source-confirmed, NO change needed):** (b) all 3 fixtures work+exit at uniform tier=2 — `lucas_set_tier` (functor.c:52) sets `is_shadow` synchronously, the connect handler reaches the phantom fast-path (handlers_net.c:512) in the same call before `tcp_active_open` (521), egress branch is `is_egress`-gated not tier → KEEP tier=2 (Critic 4's hang blocker REFUTED). (c) concurrent-seed-then-one-loop is reap-safe — orch single-threaded, all 3 seeded before the loop; `sotbox_destroy` (sotbox_table.c:138) reaps pool sotboxes via the `seL4_objects_owned`+arena guards with no `g_primary_inited`/`child_storage` dependency (Critic 3's race blockers self-refuted).
+- **Should-fixes folded in:** S1 drop the post-loop memset (just `g_validate_used[k]=false`); S3 scope-honesty line (P4a = scaled proxy, 24h is P4b); S2 fork-check at gate; S4 reap-invariant comment in the handler; S5 narrowed the fault filter.
