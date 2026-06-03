@@ -150,6 +150,15 @@ static void orch_simple_init(simple_t *s)
 
 static uintptr_t g_parent_vspace_bump = ORCH_PARENT_VSPACE_BASE;
 
+/* P4b · CUMULATIVE count of ROOT-vka DATA pages backed for PER-SPAWN client-vspace
+ * bookkeeping (the residual that is NOT arena-revoked — arena.h:47; sotbox_destroy
+ * only arena-revokes, orch_reclaim_client_vspace is never called, so these pages
+ * genuinely accumulate). Its slope over a soak == the per-spawn leak rate. This is
+ * a LOWER BOUND: it counts the data frame, not the sel4utils paging intermediates.
+ * NOT an inflight gauge (no decrement — reap never reclaims these). */
+static long g_root_pages_total = 0;
+long orch_root_pages_total(void) { return g_root_pages_total; }
+
 /* One-slot loader-page tracking (elf.c uses at most one at a time). */
 #define LOADER_SLOTS 4
 static struct {
@@ -164,7 +173,7 @@ static struct {
 static void *orch_parent_new_pages(vspace_t *vs, seL4_CapRights_t rights,
                                     size_t num_pages, size_t size_bits)
 {
-    (void)vs; (void)rights;
+    (void)rights;
     if (size_bits != seL4_PageBits) {
         printf("[orch] orch_parent_new_pages: unsupported size_bits=%zu\n", size_bits);
         return NULL;
@@ -206,6 +215,8 @@ static void *orch_parent_new_pages(vspace_t *vs, seL4_CapRights_t rights,
                    page_vaddr, err);
             return NULL;
         }
+
+        if (vs) ++g_root_pages_total;   /* P4b · per-spawn client-vspace bookkeeping only */
 
         /* Zero the newly mapped page so bookkeeping structs are clean. */
         memset((void *)page_vaddr, 0, PAGE_SIZE_4K);
