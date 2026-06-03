@@ -14,6 +14,7 @@
 
 #include <sotnet/tcp.h>
 #include <sotnet/tcp_conn.h>
+#include <sotnet/tcp_fp.h>
 #include <sotnet/sotnet.h>
 #include <sotos/random.h>
 #include <stdint.h>
@@ -120,6 +121,18 @@ void tcp_client_on_synack(struct tcp_conn *conn, const uint8_t *frame, size_t le
     conn->snd_una = expected_ack;
     conn->snd_nxt = expected_ack;        /* next data segment seq */
     conn->state   = TCP_STATE_ESTABLISHED;
+
+    /* β · parse the peer's window-scale from the SYN-ACK. */
+    {
+        const struct ipv4_hdr *ip = (const struct ipv4_hdr *)(frame + 14);
+        uint8_t  ihl  = (uint8_t)((ip->ihl_ver & 0x0Fu) * 4u);
+        const struct tcp_hdr *th = (const struct tcp_hdr *)(frame + 14 + ihl);
+        uint8_t  doff = (uint8_t)((th->data_off >> 4) * 4u);
+        if (doff > 20 && (size_t)(14 + ihl + doff) <= len) {
+            const uint8_t *opts = frame + 14 + ihl + 20;
+            conn->peer_wscale = sotfp_parse_wscale(opts, (size_t)(doff - 20));
+        }
+    }
 
     /* Final ACK of the 3-way handshake. */
     if (tcp_send_segment(conn, TCP_FLAG_ACK, NULL, 0) != 0) {

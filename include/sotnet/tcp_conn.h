@@ -48,6 +48,12 @@ struct tcp_conn {
     /* Expected next inbound seq (host order). */
     uint32_t     rcv_nxt;
 
+    /* β · peer's window-scale shift (0..14) parsed from its SYN/SYN-ACK; and the
+     * peer's most-recently-advertised window, already scaled. PARSE-ONLY — NOT
+     * read by send logic (replies are <=256B; forward-compat for >256B replies). */
+    uint8_t      peer_wscale;
+    uint32_t     snd_wnd;
+
     /* Last-tx tick (monotonic counter from tcp_timer.c). */
     uint32_t     last_tx_ms;
     /* TIME_WAIT entry tick. */
