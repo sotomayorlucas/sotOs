@@ -920,8 +920,8 @@ int main(int argc, char *argv[]) {
                         const void *hbytes = cpio_get_file(_cpio_archive,
                                               (size_t)(_cpio_archive_end - _cpio_archive),
                                               "honey-gnome.rgba", &hlen);
-                        if (hbytes && hlen == 256ul*192ul*4ul)
-                            orch_honey_init((const uint8_t*)hbytes, (uint32_t)hlen, 256, 192);
+                        if (hbytes && hlen == 1280ul*720ul*4ul)   /* W*H*4 — MUST equal gen-honey.py W,H */
+                            orch_honey_init((const uint8_t*)hbytes, (uint32_t)hlen, 1280, 720);
                         else
                             printf("[honey] asset not found / wrong size (%lu) · honey disabled\n", hlen);
                     }
