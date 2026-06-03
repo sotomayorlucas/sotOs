@@ -483,6 +483,13 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * exit, then frees the pool.  No payload (the triple is orch-side). */
 #define ORCH_OP_VALIDATE 37
 
+/* Interactive honey shell · sotShell `bbsh` builtin spawns a foreground
+ * interactive `busybox sh -i` at Tier-2 (honey VFS).  Unlike ORCH_OP_SPAWN,
+ * orch replies to sotShell ONLY AFTER the fault loop returns (busybox exit),
+ * so sotShell stays blocked and does not poll the serial UART concurrently.
+ * No payload (the busybox argv is orch-side). */
+#define ORCH_OP_BBSH 38
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* fake_pid (0 for system ring, e.g. DNS) */

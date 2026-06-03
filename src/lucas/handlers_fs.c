@@ -77,6 +77,33 @@ static void serial_putc(char c)
 #endif
 }
 
+/* Interactive console RX · poll one byte from the UART (0x3F8) via orch's
+ * IO_Port cap.  Returns 0..255, or -1 if none. Mirrors sotshell serial_getchar
+ * (LSR 0x3FD bit0 → data 0x3F8). LUCAS handlers run in orch's CSpace, so the
+ * cap is directly usable. */
+extern seL4_CPtr orch_get_io_port_cap(void);   /* src/orch/sotbox_table.c */
+static int lucas_console_getbyte(void)
+{
+    seL4_CPtr io = orch_get_io_port_cap();
+    if (io == 0) return -1;
+    seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(io, 0x3FD);
+    if (lsr.error || !(lsr.result & 0x01)) return -1;
+    seL4_X86_IOPort_In8_t data = seL4_X86_IOPort_In8(io, 0x3F8);
+    return data.error ? -1 : (int)data.result;
+}
+
+/* Non-consuming readiness check: 1 if the UART has a byte waiting (LSR bit0),
+ * else 0.  Used by poll/select on stdin so an interactive shell's blocking
+ * poll(stdin,-1) returns once the operator types — without draining the byte
+ * (the subsequent read() consumes it via lucas_console_getbyte). */
+int lucas_console_data_ready(void)
+{
+    seL4_CPtr io = orch_get_io_port_cap();
+    if (io == 0) return 0;
+    seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(io, 0x3FD);
+    return (!lsr.error && (lsr.result & 0x01)) ? 1 : 0;
+}
+
 /* Copy a NUL-terminated C string from client_vaddr in the client's
  * vspace into the local `buf` (size `buf_size`).  Returns the string
  * length on success, or -1 on EFAULT.  Walks page-by-page to support
@@ -176,6 +203,14 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
         const char *src = (const char *)mapped + page_off;
         for (size_t i = 0; i < this_chunk; ++i) {
             char c = src[i];
+            if (st->console_interactive) {
+                /* Interactive sotbox (bbsh): emit each byte raw + unbuffered so
+                 * busybox's prompt ("/ # ", no trailing \n) and per-keystroke
+                 * echo appear immediately — the line buffer would hide them
+                 * until a newline. */
+                serial_putc(c);
+                continue;
+            }
             if (c == '\n') {
                 lucas_guest_line_flush(st);            /* emit the complete line */
             } else {
@@ -300,6 +335,78 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     return ret;
 }
 
+/* Interactive console read · fd0 STDIO. Deliver one raw byte from the serial
+ * UART (no echo / no line discipline — busybox ash lineedit does that). If none
+ * is buffered, PARK (mirror WAITING_FOR_RECV) and let orch_fault_loop's idle
+ * pump wake us. A 1-byte short read is correct — lineedit reads byte-at-a-time.
+ * Returns: 1 (byte delivered) / 0 (count==0) / -EFAULT / -EAGAIN, OR
+ * LUCAS_WAIT4_DEFERRED when the caller must propagate the park up to the fault
+ * loop (do NOT fall through to a Reply). */
+static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
+                                          uint64_t count)
+{
+    if (count == 0) return 0;
+    int b = lucas_console_getbyte();
+    if (b >= 0) {
+        uint8_t ch = (uint8_t)b;
+        if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, &ch, 1) != 0)
+            return -(int64_t)LX_EFAULT;
+        return 1;
+    }
+    /* No byte → park.  Reuse ONE per-sotbox reply cslot: the arena vka's
+     * cspace_free is a no-op (reclaimed wholesale by revoke), and an
+     * interactive shell parks once per keystroke, so a fresh cslot per read
+     * would exhaust the 768-slot arena.  Allocate lazily on the first park,
+     * then SaveCaller into the SAME slot every park (only one console read is
+     * ever outstanding — the client blocks until resumed). */
+    if (st->console_reply_cslot == 0) {
+        seL4_CPtr cslot;
+        if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11 /*EAGAIN*/;
+        st->console_reply_cslot = cslot;
+    }
+    cspacepath_t cpath;
+    vka_cspace_make_path(st->vka, st->console_reply_cslot, &cpath);
+    /* The previous reply cap was consumed by seL4_Send in the resume; Delete
+     * first so SaveCaller always lands in an empty slot (idempotent on empty). */
+    seL4_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
+    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
+        return -(int64_t)11;   /* keep the cslot for the next attempt */
+    }
+    st->waiting_reply_cap  = st->console_reply_cslot;
+    st->console_buf_vaddr  = (uint64_t)buf_vaddr;
+    st->console_wait_kind  = LUCAS_CONSOLE_WAIT_READ;
+    st->state              = SOTBOX_STATE_WAITING_FOR_CONSOLE;
+    return LUCAS_WAIT4_DEFERRED;   /* fault loop leaves us parked (result==-2) */
+}
+
+/* Task 5 · park a blocking poll(stdin,-1).  Same machinery as the read-park
+ * (reusable console_reply_cslot + SOTBOX_STATE_WAITING_FOR_CONSOLE), but the
+ * resume re-runs iomux_poll_scan (writing revents) and wakes with the
+ * ready-count.  Caller (lucas_sys_poll) has already verified the scan returned
+ * 0, timeout<0, and the only POLLIN fd is stdin.  Returns LUCAS_WAIT4_DEFERRED
+ * on success, or a negative errno / 0 (don't park → immediate scan) on failure. */
+int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
+                                uint32_t nfds)
+{
+    if (st->console_reply_cslot == 0) {
+        seL4_CPtr cslot;
+        if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0; /* fall back to scan */
+        st->console_reply_cslot = cslot;
+    }
+    cspacepath_t cpath;
+    vka_cspace_make_path(st->vka, st->console_reply_cslot, &cpath);
+    seL4_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
+    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
+        return 0;   /* fall back to immediate scan */
+    }
+    st->waiting_reply_cap       = st->console_reply_cslot;
+    st->console_poll_fds_vaddr  = fds_vaddr;
+    st->console_poll_nfds       = nfds;
+    st->console_wait_kind       = LUCAS_CONSOLE_WAIT_POLL;
+    st->state                   = SOTBOX_STATE_WAITING_FOR_CONSOLE;
+    return LUCAS_WAIT4_DEFERRED;
+}
+
 int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                        uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
@@ -310,7 +417,12 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
 
     switch (e->kind) {
         case LUCAS_FD_STDIO:
-            /* Stdin is always EOF in L1/L2. */
+            if (fd == 0) {
+                rc = lucas_console_read_or_park(st, buf_vaddr, count);
+                if (rc == LUCAS_WAIT4_DEFERRED) return rc;  /* propagate park */
+                goto out;
+            }
+            /* Stdout/stderr are not readable. */
             rc = 0;
             goto out;
         case LUCAS_FD_PIPE_READ:
@@ -351,13 +463,77 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
         default:
             break;
     }
-    /* Legacy path for is_std fd=0 before kind was set. */
-    if (e->is_std && fd == 0) { rc = 0; goto out; }
+    /* Legacy path for is_std fd=0 before kind was set (pre-T4 sotBoxes). */
+    if (e->is_std && fd == 0) {
+        rc = lucas_console_read_or_park(st, buf_vaddr, count);
+        if (rc == LUCAS_WAIT4_DEFERRED) return rc;  /* propagate park */
+        goto out;
+    }
     rc = -(int64_t)LX_EBADF;
 out:
     LUCAS_FS_TRACE("read fd=%lu count=%lu -> %ld",
                    (unsigned long)fd, (unsigned long)count, (long)rc);
     return rc;
+}
+
+extern lucas_state_t *sotbox_get_slot(int i);
+#ifndef SOTBOX_MAX_SLOTS
+#define SOTBOX_MAX_SLOTS 8  /* fall-back · matches include/orch/sotbox.h */
+#endif
+
+/* Called from orch_fault_loop's idle branch. If a sotbox is parked in
+ * WAITING_FOR_CONSOLE and a UART byte is ready, deliver it and unblock the
+ * read(fd0). Single foreground shell → at most one parked reader in practice.
+ * Wake is best-effort: it fires only in the idle branch (no sotbox faulting);
+ * with one interactive busybox that is always true. No deadlock — faults are
+ * finite — but with concurrent sotboxes a parked read may wait for a fault to
+ * clear (acceptable: this arc runs one foreground shell). */
+void lucas_console_resume_parked(void)
+{
+    extern int64_t iomux_poll_scan(lucas_state_t *st, uintptr_t fds_vaddr,
+                                   unsigned int nfds);
+    for (int slot = 0; slot < SOTBOX_MAX_SLOTS; ++slot) {
+        lucas_state_t *st = sotbox_get_slot(slot);
+        if (!st || st->state != SOTBOX_STATE_WAITING_FOR_CONSOLE) continue;
+
+        int64_t r;
+        if (st->console_wait_kind == LUCAS_CONSOLE_WAIT_POLL) {
+            /* poll(stdin,-1): only wake once the UART has a byte (do NOT consume
+             * it — the client's follow-up read(fd0) drains it). Re-run the scan
+             * so revents is written back; wake with the ready-count. */
+            if (!lucas_console_data_ready()) continue;
+            r = iomux_poll_scan(st, (uintptr_t)st->console_poll_fds_vaddr,
+                                (unsigned int)st->console_poll_nfds);
+            if (r == 0) continue;   /* still nothing the client asked for · stay parked */
+        } else {
+            /* read(fd0): deliver exactly one byte. */
+            int b = lucas_console_getbyte();
+            if (b < 0) continue;
+            uint8_t ch = (uint8_t)b;
+            r = (lucas_copy_to_client(st, st->console_buf_vaddr, &ch, 1) == 0)
+                    ? 1 : -(int64_t)LX_EFAULT;
+        }
+
+        seL4_UserContext regs;
+        if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
+            regs.rax = (uint64_t)r;
+            regs.rip += 2;          /* advance past the syscall instruction */
+            regs.rcx  = regs.rip;
+            regs.r11  = regs.rflags;
+            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+        }
+        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        /* Do NOT free console_reply_cslot — it is REUSED for the next park
+         * (the arena cspace_free is a no-op anyway; the slot is reclaimed
+         * wholesale at sotbox teardown via arena revoke). Just drop the
+         * waiting marker so the exit-teardown chokepoint won't re-handle it. */
+        st->waiting_reply_cap      = 0;
+        st->console_buf_vaddr      = 0;
+        st->console_poll_fds_vaddr = 0;
+        st->console_poll_nfds      = 0;
+        st->console_wait_kind      = LUCAS_CONSOLE_WAIT_READ;
+        st->state                  = SOTBOX_STATE_RUNNING;
+    }
 }
 
 /* OBSD-ε RANDOM-FD · pick a random free slot from [3, LUCAS_MAX_FDS).
