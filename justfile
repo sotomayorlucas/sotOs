@@ -264,6 +264,36 @@ run-validate timeout="180" log="/tmp/p4a.log":
     @echo ""
     @echo "pcap: /tmp/validate.pcap · Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
+# Usage: just run-soak [timeout_s] [log_path]
+# Pillar-4 P4b · soak / stability-over-time run.  Clone of run-validate (so the
+# C2/phantom responder + a filter-dump pcap are live) but the pcap is written to
+# /tmp/soak.pcap and the default log is /tmp/p4b.log.  Drives cmd_soak (the scaled
+# 24h proxy); orch emits [stats] every STATS_EVERY spawns for scripts/soak.sh.
+# NO pkill — the operator's QEMU holds the sotfs.img write lock; if the lock is
+# held the boot just fails, report BLOCKED.
+run-soak timeout="240" log="/tmp/p4b.log":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    @echo "Booting {{timeout}}s · hostfwd :80/:22/:443 · pcap → /tmp/soak.pcap · log → {{log}}"
+    timeout {{timeout}} qemu-system-x86_64 \
+        -m 2048 -display none -serial stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+        -object filter-dump,id=f0,netdev=net0,file=/tmp/soak.pcap \
+        > {{log}} 2>&1 || true
+    @echo ""
+    @echo "=== Quick summary ==="
+    @grep -E "\[soak\] (start|iter|STOP)|\[soak\] [0-9]+/[0-9]+ survived|\[stats\]|POWEROFF" {{log}} | head -10 || echo "(no markers matched)"
+    @echo ""
+    @echo "pcap: /tmp/soak.pcap · Full log: {{log}} ($(wc -l < {{log}}) lines)"
+
 # Usage: just run-egress [timeout_s] [log_path]
 run-egress timeout="90" log="/tmp/n1a.log":
     @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
