@@ -34,17 +34,20 @@
 
 Near the other file-scope statics (e.g. by `g_parent_vspace_bump`), add:
 ```c
-/* P4b · cumulative count of ROOT-vka pages backed for client-vspace bookkeeping
- * (the per-spawn residual that is NOT arena-revoked — see arena.h:47). Its slope
- * over a soak == the client-vspace leak rate (frames/spawn). */
+/* P4b · CUMULATIVE count of ROOT-vka DATA pages backed for PER-SPAWN client-vspace
+ * bookkeeping (the residual that is NOT arena-revoked — arena.h:47; sotbox_destroy
+ * only arena-revokes, orch_reclaim_client_vspace is never called, so these pages
+ * genuinely accumulate). Its slope over a soak == the per-spawn leak rate. This is
+ * a LOWER BOUND: it counts the data frame, not the sel4utils paging intermediates.
+ * NOT an inflight gauge (no decrement — reap never reclaims these). */
 static long g_root_pages_total = 0;
 long orch_root_pages_total(void) { return g_root_pages_total; }
 ```
-In `orch_parent_new_pages`, in the per-page loop, AFTER the successful `vka_alloc_frame` + `sel4utils_map_page` (≈spawn.c:186-200, once per page actually backed), increment:
+In `orch_parent_new_pages`, in the per-page loop, AFTER the `sel4utils_map_page` success check (after the `if (err) { ...; return NULL; }` at ≈spawn.c:204-208), increment — **GUARDED on `vs` to EXCLUDE the one-time staging path** (5-critic B1, make-or-break):
 ```c
-        ++g_root_pages_total;   /* P4b leak watermark */
+        if (vs) ++g_root_pages_total;   /* P4b · per-spawn client-vspace bookkeeping only */
 ```
-Place it where a page is definitively allocated+mapped (after the map succeeds, before the loop's next iter). (These pages are the documented residual; counting allocs == the leak, since they're not reclaimed at reap.)
+**WHY the `if (vs)`:** `orch_parent_new_pages` has exactly TWO callers — `orch_spawn_stage` (spawn.c:238) calls it `(NULL, ...)` for the ONE-TIME 28 MiB / 7168-page staging region; the PER-SPAWN client-vspace path (`create_client_vspace`→`sel4utils_get_vspace`→`g_parent_vspace.new_pages`, wired at spawn.c:405) is invoked by the vspace lib with the vspace pointer (non-NULL). Counting BOTH would dwarf the per-spawn residual (~a few frames) with the 7168-page staging bump and make the slope garbage. `if (vs)` counts only the per-spawn residual. (honey.c/shm_pool.c only *copy the idiom* — they do not call this function, so they do not pollute the counter.) The metric is cumulative (the per-spawn residual is never reclaimed at reap — confirmed sotbox_table.c:167 arena-revoke-only); no decrement.
 
 - [ ] **Step 2: Declare the accessor for main.c**
 
@@ -68,12 +71,12 @@ static void orch_emit_stats(uint32_t iter)
     extern int sotbox_arena_pool_count_free(void);
     extern int sotbox_alive_count(void);
     printf("[stats] iter=%u free_arenas=%d/%d live_sotbox=%d root_pages=%ld tsc=%llu\n",
-           iter, sotbox_arena_pool_count_free(), (int)SOTBOX_ARENA_MAX,
+           iter, sotbox_arena_pool_count_free(), (int)SOTBOX_MAX_SLOTS,
            sotbox_alive_count(), orch_root_pages_total(),
            (unsigned long long)sottrace_rdtsc());
 }
 ```
-(Confirm `SOTBOX_ARENA_MAX` is visible — it's in `include/orch/arena.h` / sotbox.h; if not, use the literal cap or include the header. `sottrace_rdtsc()` is from P3 — confirm it's reachable in main.c, else drop the `tsc=` field.)
+(**5-critic B4: use `SOTBOX_MAX_SLOTS`** — `SOTBOX_ARENA_MAX` is a PRIVATE `#define` in arena.c, NOT visible in main.c; `SOTBOX_MAX_SLOTS`=8 is in sotbox.h (already included). `sottrace_rdtsc()` is from P3 — confirm reachable in main.c (grep its decl), else drop the `tsc=` field. The `free_arenas` X/Y prints Y=SOTBOX_MAX_SLOTS=8 literally, but `sotbox_arena_pool_count_free()` counts free among the LAZILY-grown `g_arena_count` (arena.c:163) — so the gate anchors arena-no-leak to the FIRST sample's observed value, not the literal 8, see Task C.)
 
 - [ ] **Step 4: Call it from the shell-window SPAWN reap (every `STATS_EVERY`)**
 
@@ -84,8 +87,13 @@ In `src/orch/main.c`, the shell-window SPAWN branch, AFTER `orch_fault_loop` ret
                                     orch_fault_loop(orch_get_fault_ep());
                                     printf("[orch] sotShell SPAWN fault loop returned · resuming shell\n");
                                     sotbox_reset_primary();
-                                    /* P4b · periodic stats heartbeat across the soak. */
-                                    if (++g_soak_spawn_count % STATS_EVERY == 0)
+                                    /* P4b · stats heartbeat: at the FIRST spawn (start
+                                     * anchor, S4) + every STATS_EVERY after. Fires at the
+                                     * post-reap point so free_arenas/live_sotbox are at
+                                     * steady-state (no in-flight sibling). */
+                                    ++g_soak_spawn_count;
+                                    if (g_soak_spawn_count == 1 ||
+                                        g_soak_spawn_count % STATS_EVERY == 0)
                                         orch_emit_stats(g_soak_spawn_count);
                                 }
 ```
@@ -126,17 +134,20 @@ After `cmd_churn`, add (mirror its body exactly; SOAK_N is a boot-safe proxy, NO
  * sequential spawn+reap iters of hello-linux.bin; orch emits [stats] every
  * STATS_EVERY spawns (free_arenas/live_sotbox/root_pages). The host gate
  * scripts/soak.sh computes the root_pages slope (frames/iter) + projects 24h. */
-#define SOAK_N 500
+#define SOAK_N 300   /* 5-critic B3 · scaled 24h PROXY; 500 times out (~0.88s/spawn · P4a evidence) */
 static int cmd_soak(seL4_CPtr orch_ep)
 {
-    printf("[soak] start · %d iterations (scaled proxy)\n", SOAK_N);
+    printf("[soak] start · %d iterations (SCALED PROXY · not literal 24h)\n", SOAK_N);
     for (int i = 1; i <= SOAK_N; i++) {
         static orch_spawn_msg_t s_msg;   /* static · 456B · keep off the stack */
         memset(&s_msg, 0, sizeof(s_msg));
         strlcpy(s_msg.binname, "hello-linux.bin", ORCH_SPAWN_BINNAME_BYTES);
         s_msg.argc = 1;
-        strlcpy(s_msg.argv_pool, "hello-linux.bin", ORCH_SPAWN_ARGV_BYTES);
-        s_msg.initial_tier = 0; s_msg.trusted = 0; s_msg.profile = 0; s_msg.pledge = 0;
+        memcpy(s_msg.argv_pool, "hello", sizeof("hello"));   /* argv[0]="hello" — MIRROR cmd_churn (S2) */
+        /* MIRROR cmd_churn exactly (S1): trusted=1, pledge=PLEDGE_ALL — the soak is the
+         * stability/immortality proof (a longer churn), NOT the fork-bomb/Tier-2 path;
+         * trusted=0 would change promotion + break the churn->soak scaling. */
+        s_msg.initial_tier = 0; s_msg.trusted = 1; s_msg.pledge = (uint64_t)-1; s_msg.profile = 0;
         size_t nw = sizeof(s_msg) / sizeof(seL4_Word);
         seL4_Word *src = (seL4_Word *)&s_msg;
         for (size_t w = 0; w < nw; ++w) seL4_SetMR(w, src[w]);
@@ -191,60 +202,82 @@ Clone `run-validate` (the P4a recipe — headless + filter-dump). Name it `run-s
 
 ```bash
 #!/usr/bin/env bash
-# Pillar-4 P4b · host leak-drift gate (SCALED proxy — SOAK_N spawns, NOT literal 24h).
-# Parses [stats] over the soak: survival + arena-no-leak + the root_pages SLOPE
-# (frames/iter) + a 24h projection. Exit 0 = survived + drift quantified.
+# Pillar-4 P4b · host leak-drift gate.
+# *** SCALED 300-spawn PROXY MEASUREMENT — NOT a literal 24h validation. ***
+# The slope enables extrapolation only. Parses [stats] (ANCHORED per-line so the
+# fields stay paired even amid the flood): survival + arena-no-leak + the root_pages
+# SLOPE (frames/iter) + a projection. Exit 0 = survived + drift quantified.
 set -u
 LOG="${1:-/tmp/p4b.log}"
 REPORT="scripts/soak-report.txt"; : > "$REPORT"
-echo "=== P4b soak report ($(wc -l < "$LOG") log lines) · SCALED proxy, not 24h ===" | tee -a "$REPORT"
+say(){ echo "$*" | tee -a "$REPORT"; }
+say "=== P4b soak report ($(wc -l < "$LOG") log lines) ==="
+say "    *** SCALED 300-spawn PROXY · NOT a literal 24h validation (extrapolation only) ***"
 fail=0
 
 # survival
 if LC_ALL=C grep -aqE '\[soak\] [0-9]+/[0-9]+ survived' "$LOG"; then
-    echo "PASS  soak survived ($(LC_ALL=C grep -aoE '\[soak\] [0-9]+/[0-9]+ survived' "$LOG" | head -1))" | tee -a "$REPORT"
-else echo "FAIL  soak did NOT survive (exhaustion or never ran)" | tee -a "$REPORT"; fail=1; fi
+    say "PASS  soak survived ($(LC_ALL=C grep -aoE '\[soak\] [0-9]+/[0-9]+ survived' "$LOG" | head -1))"
+else say "FAIL  soak did NOT survive (exhaustion or never ran)"; fail=1; fi
 
-# stats samples
-mapfile -t arenas < <(LC_ALL=C grep -aoE 'free_arenas=[0-9]+/[0-9]+' "$LOG" | grep -oE '^free_arenas=[0-9]+' | grep -oE '[0-9]+$')
-mapfile -t rootp  < <(LC_ALL=C grep -aoE 'root_pages=[0-9]+' "$LOG" | grep -oE '[0-9]+$')
-mapfile -t iters  < <(LC_ALL=C grep -aoE '\[stats\] iter=[0-9]+' "$LOG" | grep -oE '[0-9]+$')
+# ANCHORED parse (B2): pull each WHOLE [stats] line, extract the 3 fields per-line in
+# lockstep into paired arrays (independent greps would desync on flood-spliced lines).
+iters=(); arenas=(); arena_den=(); rootp=()
+while IFS= read -r line; do
+    it=$(printf '%s' "$line" | grep -oE 'iter=[0-9]+'        | grep -oE '[0-9]+')
+    af=$(printf '%s' "$line" | grep -oE 'free_arenas=[0-9]+' | grep -oE '[0-9]+')
+    ad=$(printf '%s' "$line" | grep -oE 'free_arenas=[0-9]+/[0-9]+' | grep -oE '/[0-9]+' | grep -oE '[0-9]+')
+    rp=$(printf '%s' "$line" | grep -oE 'root_pages=[0-9]+'  | grep -oE '[0-9]+')
+    [ -n "$it" ] && [ -n "$rp" ] || continue   # skip a serial-spliced/garbled [stats] line
+    iters+=("$it"); arenas+=("$af"); arena_den+=("$ad"); rootp+=("$rp")
+done < <(LC_ALL=C grep -aE '\[stats\] iter=[0-9]+ free_arenas=[0-9]+/[0-9]+ live_sotbox=[0-9]+ root_pages=[0-9]+' "$LOG")
 nsamp=${#rootp[@]}
-echo "INFO  $nsamp [stats] samples" | tee -a "$REPORT"
-if [ "$nsamp" -lt 2 ]; then echo "FAIL  <2 stats samples — soak/stats not emitting" | tee -a "$REPORT"; fail=1; fi
+say "INFO  $nsamp clean [stats] samples"
+if [ "$nsamp" -lt 2 ]; then say "FAIL  <2 stats samples — soak/stats not emitting (cannot compute slope)"; fail=1; fi
 
-# arena no-leak: every sample's free_arenas should equal the MAX (the 2nd number)
-arena_max=$(LC_ALL=C grep -aoE 'free_arenas=[0-9]+/[0-9]+' "$LOG" | grep -oE '/[0-9]+$' | grep -oE '[0-9]+' | head -1)
-arena_leak=0; for a in "${arenas[@]}"; do [ "${a:-0}" -ne "${arena_max:-8}" ] && arena_leak=1; done
-if [ "$arena_leak" -eq 0 ]; then echo "PASS  arena no-leak (free_arenas==$arena_max at every sample)" | tee -a "$REPORT"
-else echo "WARN  arena free dipped below $arena_max at some sample (live spawn in-flight at sampling — inspect)" | tee -a "$REPORT"; fi
+# print every sample (transparency) + check root_pages monotone non-decreasing
+mono=1
+for ((i=0;i<nsamp;i++)); do
+    say "      sample: iter=${iters[i]} free_arenas=${arenas[i]}/${arena_den[i]} root_pages=${rootp[i]}"
+    [ "$i" -gt 0 ] && [ "${rootp[i]}" -lt "${rootp[i-1]}" ] && mono=0
+done
+[ "$nsamp" -ge 2 ] && { [ "$mono" -eq 1 ] && say "PASS  root_pages monotone non-decreasing" || say "WARN  root_pages NON-monotone (suspect parse/measurement)"; }
 
-# leak slope: (last root_pages - first) / (last iter - first iter) = frames/iter
+# arena no-leak (S3): anchor to the FIRST sample's steady-state value (pool grows lazily;
+# the printf denominator is the literal 8, not necessarily the steady free count).
+if [ "$nsamp" -ge 1 ]; then
+    base="${arenas[0]}"; arena_leak=0
+    for a in "${arenas[@]}"; do [ "${a:-0}" -ne "${base:-0}" ] && arena_leak=1; done
+    [ "$arena_leak" -eq 0 ] && say "PASS  arena no-leak (free_arenas==$base steady at every post-reap sample)" \
+                            || say "WARN  free_arenas varied (a [stats] caught a sibling in-flight — inspect)"
+fi
+
+# leak SLOPE (B2/S8): first vs last; dr==0 with di>0 is SUSPECT (flag), not auto-PASS.
 if [ "$nsamp" -ge 2 ]; then
     rp0=${rootp[0]}; rpN=${rootp[$((nsamp-1))]}; it0=${iters[0]}; itN=${iters[$((nsamp-1))]}
     di=$((itN - it0)); dr=$((rpN - rp0))
     if [ "$di" -gt 0 ]; then
-        # frames per iter, scaled x1000 for integer math
-        slope_milli=$(( dr * 1000 / di ))
-        echo "INFO  root_pages: $rp0 -> $rpN over $di iters · drift = ${slope_milli} milli-frames/iter ($(( slope_milli / 1000 )).$(( slope_milli % 1000 )) frames/iter)" | tee -a "$REPORT"
-        # 24h projection: assume ~the soak's spawn rate; report headroom in iters if slope>0
-        if [ "$slope_milli" -gt 0 ]; then
-            echo "INFO  positive drift = the documented client-vspace residual; projected exhaustion depends on root-vka capacity (P-future fix)" | tee -a "$REPORT"
+        slope_milli=$(( dr * 1000 / di ))   # milli-frames/spawn
+        say "INFO  root_pages $rp0 -> $rpN over $di spawns · DRIFT = $((slope_milli/1000)).$(printf '%03d' $((slope_milli%1000))) frames/spawn"
+        if [ "$dr" -eq 0 ]; then
+            say "WARN  zero drift over the window — SUSPECT (residual is ~few frames/spawn; verify the counter fired, not a parse miss)"
         else
-            echo "PASS  root_pages drift ~flat over the soak (no growth in the sampled window)" | tee -a "$REPORT"
+            # projection: spawns-to-exhaustion is unknown without the root-vka capacity;
+            # report the drift + that a real 24h is many millions of spawns (extrapolation).
+            say "INFO  drift>0 = the documented client-vspace residual (P2a/P-future fix). At ~$((slope_milli/1000)) frames/spawn the cumulative root-vka bookkeeping grows linearly; a literal 24h (millions of spawns) is the EXTRAPOLATION, not run here."
         fi
     fi
 fi
 
 # regression + fault
-LC_ALL=C grep -aqE 'suite=0xc02f' "$LOG" && echo "PASS  regression 0xc02f" | tee -a "$REPORT" || { echo "FAIL  regression 0xc02f missing" | tee -a "$REPORT"; fail=1; }
+LC_ALL=C grep -aqE 'suite=0xc02f' "$LOG" && say "PASS  regression 0xc02f" || { say "FAIL  regression 0xc02f missing"; fail=1; }
 faults=$(LC_ALL=C grep -aiE 'rootserver.*fault|Unhandled .*[Ee]xception|kernel.*(panic|halt)|alloc_frame.*failed' "$LOG" | grep -aviE 'guest|VMFault|sotbox|untyped|delegat' | wc -l)
-[ "$faults" -eq 0 ] && echo "PASS  fault-scan 0" | tee -a "$REPORT" || echo "WARN  fault-scan $faults (inspect)" | tee -a "$REPORT"
+[ "$faults" -eq 0 ] && say "PASS  fault-scan 0" || say "WARN  fault-scan $faults (inspect)"
 
-echo "=== $( [ "$fail" -eq 0 ] && echo SOAK PASS || echo SOAK FAIL ) ===" | tee -a "$REPORT"
+say "=== $( [ "$fail" -eq 0 ] && echo 'SOAK PASS (scaled proxy)' || echo 'SOAK FAIL' ) ==="
 exit "$fail"
 ```
-(`chmod +x scripts/soak.sh`. The slope math is integer milli-frames/iter; the deliverable is the REPORTED drift number — the first continuous leak-rate measurement beyond P2a's binary exhaustion-point K. CALIBRATE the `[stats]`/`[soak]` regexes against the real serial on the first boot.)
+(`chmod +x scripts/soak.sh`. The DELIVERABLE is the REPORTED frames/spawn drift — the first continuous leak-rate beyond P2a's binary exhaustion-K. The gate PASSES on survival + a credibly-parsed, monotone, non-zero slope being *reported* (it is a reporter, not a hard threshold — the residual is documented). CALIBRATE the `[stats]`/`[soak]` regexes against the real serial on the first boot.)
 
 - [ ] **Step 3: Commit**
 
@@ -311,4 +344,13 @@ git rev-parse --short v0.76.0-p4b-soak^{commit}   # == merge commit
 
 **3. Type consistency:** `g_root_pages_total`/`orch_root_pages_total()` consistent (spawn.c def, main.c extern, orch_emit_stats use). `STATS_EVERY`/`g_soak_spawn_count` consistent. `cmd_soak`/`SOAK_N`/`"soak"` consistent (def, dispatch, demo entry). `[stats]`/`[soak]` markers consistent between the C printf and soak.sh regexes.
 
-**Caveat for the implementer:** Task A's counter must increment ONLY for real client-vspace bookkeeping pages in `orch_parent_new_pages` (the ROOT-vka residual), once per page actually backed — read the loop (spawn.c:182-200) and place the `++` after the map succeeds. Task B must match the REAL `orch_spawn_msg_t` field names + the churn fixture name (grep `cmd_churn` + the struct). The first boot CALIBRATES the `[stats]`/`[soak]` regexes against the real serial.
+**Caveat for the implementer:** Task A's counter increments ONLY when `vs` is non-NULL (the per-spawn client-vspace path) — `orch_spawn_stage` passes NULL for the one-time 28 MiB staging and MUST be excluded. Task B mirrors `cmd_churn` EXACTLY (argv `"hello"` via memcpy, `trusted=1`, `pledge=(uint64_t)-1`). The first boot CALIBRATES the `[stats]`/`[soak]` regexes against the real serial.
+
+**4. Post-5-critic revision (FIX_THEN_SHIP — RETHINK downgraded; all blockers applied):**
+- **B1 (make-or-break, source-confirmed):** `orch_parent_new_pages` has TWO callers — `orch_spawn_stage`(NULL, 7168 staging pages) + the per-spawn `g_parent_vspace.new_pages`(non-NULL). The planned cumulative counter conflated them → garbage slope. FIX: `if (vs) ++g_root_pages_total;` excludes staging (Task A Step 1). Cumulative is honest (reap never reclaims — sotbox_destroy arena-revoke-only, `orch_reclaim_client_vspace` never called); counts the data frame only (documented lower bound; paging intermediates excluded for a clean per-spawn-constant signal — counting them adds noise/risk).
+- **B2 (gate parsing):** soak.sh now ANCHORS extraction to whole `[stats]` lines + parses the 3 fields per-line in lockstep (independent greps desync on flood-spliced lines), prints every sample, flags non-monotone `root_pages`, and treats `dr==0,di>0` as SUSPECT not auto-PASS.
+- **B3 (boot):** `SOAK_N=500→300` (500 ≈ 440s orch work > the window; P4a churn-250 evidence).
+- **B4:** `SOTBOX_ARENA_MAX` is private to arena.c → use `SOTBOX_MAX_SLOTS` (sotbox.h) in orch_emit_stats.
+- **B5:** the `extern long orch_root_pages_total(void);` in main.c (Task A Step 2) is a do-not-skip checklist item (else link failure).
+- **Should-fixes:** S1 soak mirrors churn `trusted=1`/`pledge=-1` (not the fork-bomb path); S2 argv `"hello"` via memcpy (not the binname); S3 arena-no-leak anchored to the first sample's steady value (pool grows lazily); S4 `[stats]` at the first spawn too (start anchor); S5 every output tagged "SCALED 300-spawn PROXY — NOT 24h validation"; S7 `"soak"` inserted once after `"validate"`, before `"fork-bomb"`, leaving the late `"churn"` (≈4187) untouched; S8 the projection line.
+- **Adjudications:** keep `hello-linux` (clean monotone signal; a Tier-2/Wayland workload may leak 2-3× more — documented as future, not a blocker); the slope is a REPORTER not a hard threshold (the residual is documented); paging-intermediates counted-as-blocker REFUTED (data-frame-only is a valid per-spawn-constant slope + a stated lower bound).
