@@ -79,7 +79,12 @@ now-obsolete CapFault reinterpret. A blocking poll(-1) on stdin parks instead of
         UNREACHABLE();
     }
 ```
-  (Mirrors `slowpath`'s `handleUnknownSyscall(...); restore_user_context();` tail.)
+  (Mirrors `slowpath`'s `handleUnknownSyscall(...); restore_user_context();` tail.) The
+  ADR-005 RSP-save (`x64KS_user_rsp_save`, read in `handleUnknownSyscall`) covers this path:
+  it is written in `handle_fastsyscall` (traps.S), and only the LSTAR path
+  (`handle_fastsyscall`) is wired (`IA32_LSTAR_MSR` in `64/kernel/vspace.c`) — `handle_syscall`
+  is unreachable in this config (5-critic verified). The gate runs after `NODE_LOCK_SYS` is held
+  and is a plain `tcbFlags` read (flag set once pre-resume, never mutated) — no lock/race issue.
 
 - [ ] **Step 3: Capture the patch.** From the repo root:
   `git -C external/kernel diff > patches/kernel/0002-x86_64-linux-abi-syscall-route.patch`
@@ -155,14 +160,17 @@ now-obsolete CapFault reinterpret. A blocking poll(-1) on stdin parks instead of
 
 - [ ] **Step 1: Bring the self-contained shell pieces.** These files' shell changes do NOT
   exist on `main` (only the arena fix shipped). Apply the branch's versions of the
-  self-contained pieces:
+  self-contained pieces — **including `include/orch/proto.h`** (the `ORCH_OP_BBSH 38` define
+  that `orch/main.c` references; omitting it breaks the build — 5-critic blocker):
 ```bash
+git checkout interactive-honey-shell -- include/orch/proto.h
 git checkout interactive-honey-shell -- src/orch/main.c src/sotshell/main.c
 git checkout interactive-honey-shell -- src/lucas/handlers_proc.c src/lucas/iomux.c
 ```
-  (`orch/main.c` = the `bbsh` shell-window handler + `ORCH_OP_BBSH`; `sotshell/main.c` = the
-  `cmd_bbsh` builtin; `handlers_proc.c` = the `TIOCGPGRP`==`getpgrp` job-control fix;
-  `iomux.c` = poll fd0 readability.)
+  (`proto.h` = `ORCH_OP_BBSH 38`; `orch/main.c` = the `bbsh` shell-window handler;
+  `sotshell/main.c` = the `cmd_bbsh` builtin; `handlers_proc.c` = the `TIOCGPGRP`==`getpgrp`
+  job-control fix; `iomux.c` = poll fd0 readability.) Verify proto.h gained ONLY the
+  `ORCH_OP_BBSH` define (no other op renumbering) with `git diff main -- include/orch/proto.h`.
 
 - [ ] **Step 2: state.h console fields.** Add to the sotbox state struct (from the branch):
   `console_buf_vaddr`, `console_interactive`, `console_reply_cslot`, and the
@@ -194,7 +202,20 @@ git checkout interactive-honey-shell -- src/lucas/handlers_proc.c src/lucas/iomu
 
 ### Task 5: poll(timeout<0) blocking park on stdin
 
-**Files:** `src/lucas/handlers_proc.c` (`lucas_sys_poll`), `src/lucas/iomux.c`.
+**Files:** `src/lucas/state.h`, `src/lucas/handlers_proc.c` (`lucas_sys_poll`), `src/lucas/iomux.c`,
+`src/lucas/handlers_fs.c` (the resume).
+
+- [ ] **Step 0: state.h fields for poll-park (5-critic blocker — these don't exist yet).** Add
+  to the interactive-console field cluster in the sotbox state struct (alongside the rehydrated
+  `console_buf_vaddr`/`console_interactive`/`console_reply_cslot`):
+```c
+    uint8_t  console_wait_kind;       /* 0 = read-park (1 byte), 1 = poll-park (revents+count) */
+    uint64_t console_poll_fds_vaddr;  /* poll-park: client pollfds array vaddr */
+    uint32_t console_poll_nfds;       /* poll-park: nfds */
+```
+  Define the discriminator values (e.g. `#define LUCAS_CONSOLE_WAIT_READ 0` /
+  `LUCAS_CONSOLE_WAIT_POLL 1`). The read-park path sets `console_wait_kind = READ`; the
+  poll-park path sets `POLL`. Both reuse `console_reply_cslot` + `SOTBOX_STATE_WAITING_FOR_CONSOLE`.
 
 - [ ] **Step 1: Park a blocking stdin poll.** `lucas_sys_poll` currently calls
   `iomux_poll_scan` and ignores `timeout`. busybox's interactive `poll(stdin, -1)` then returns
@@ -229,7 +250,11 @@ git checkout interactive-honey-shell -- src/lucas/handlers_proc.c src/lucas/iomu
     `src/sotshell/main.c`, `rm build/images/sotfs.img && just build`, then boot with QEMU
     `-serial stdio`, the input stream feeding (after ~25s): `id\nwhoami\ncat /etc/passwd\ncat
     /tmp/honey-aws-creds\necho CORRUPTED > /tmp/probe\nexit\n`, capturing to
-    `/tmp/sotos-bbsh-gate.log`. (See [[project_interactive_shell]] for the harness.)
+    `/tmp/sotos-bbsh-gate.log`. (See [[project_interactive_shell]] for the harness.) Use plain
+    **`-serial stdio`** (NOT the justfile `run` target's `mon:stdio` — the monitor mux interferes
+    with injected stdin; 5-critic note). The throwaway `"bbsh",` line is a LOCAL uncommitted edit
+    to `src/sotshell/main.c` — NOT part of the gate script; `git checkout src/sotshell/main.c`
+    reverts it before any commit.
   - Assert (`LC_ALL=C grep -a`, presence-only — busybox echoes input): the busybox prompt
     appears; `uid=` (id); honey from `/etc/passwd` AND `/tmp/honey-aws-creds`; the mirror-drop
     `Permission denied`/`[mirror]` on the write; `[orch] bbsh: fault loop returned · busybox
@@ -271,7 +296,12 @@ git checkout interactive-honey-shell -- src/lucas/handlers_proc.c src/lucas/iomu
 1. **Highest blast radius:** the ADR-006 gate routes EVERY flagged thread's EVERY syscall to
    UnknownSyscall. rdx≥0 syscalls already trapped there, so it should be behaviour-neutral —
    Task 7 regression-delta is the safeguard; if churn/validate/dynamic-linker regress, the gate
-   placement or an unflagged-vs-flagged assumption is wrong.
+   placement or an unflagged-vs-flagged assumption is wrong. **VERIFIED (5-critic): the guest
+   never executes a real seL4 syscall** — all seL4 IPC (incl. the Wayland `seL4_Call` at
+   `handlers_net.c:849` and the futex `seL4_Send`) runs in the ORCH thread via
+   `orch_fault_loop → lucas_handle_one_fault → lucas_dispatch_call` while the guest is blocked in
+   its fault. orch is native + UNflagged, so flagging the guest does not touch those. The
+   guest-only-Linux-syscalls assumption holds → no Wayland/futex breakage from the flag.
 2. **Gate placement** — must be after the FaultIP/NextIP setup (so the UnknownSyscall fault
    carries the right FaultIP) and before the FASTPATH check. Wrong order → wrong FaultIP or the
    fastpath still catches SysCall.
