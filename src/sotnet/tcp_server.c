@@ -18,6 +18,7 @@
 
 #include <sotnet/tcp.h>
 #include <sotnet/tcp_conn.h>
+#include <sotnet/tcp_fp.h>
 #include <sotnet/sotnet.h>
 #include <sotos/random.h>
 #include <sottrace/trace.h>
@@ -108,8 +109,18 @@ void tcp_server_on_syn(const uint8_t *frame, size_t len)
     /* Their SYN consumes one sequence; rcv_nxt = their_seq + 1. */
     conn->rcv_nxt = srv_ntohl_(tcp->seq) + 1u;
 
+    /* β · parse the peer's window-scale option (RX-parse correctness). */
+    {
+        uint8_t  doff = (uint8_t)((tcp->data_off >> 4) * 4u);   /* TCP header len */
+        if (doff > 20 && (size_t)(14 + ihl + doff) <= len) {
+            const uint8_t *opts = frame + 14 + ihl + 20;
+            conn->peer_wscale = sotfp_parse_wscale(opts, (size_t)(doff - 20));
+        }
+    }
+
     /* Send SYN-ACK.  tcp_send_segment uses snd_nxt for seq and rcv_nxt for ack. */
-    (void)tcp_send_segment(conn, TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0);
+    uint8_t synack_flags = sotfp_synack_flags(tcp->flags);   /* β · echo ECE iff ECN-setup SYN */
+    (void)tcp_send_segment(conn, synack_flags, NULL, 0);
 
     const uint8_t *sip = (const uint8_t *)&ip->src;
     printf("[tcp-server] SYN from %u.%u.%u.%u:%u \xe2\x86\x92 SYN_RCVD lport=%u\n",

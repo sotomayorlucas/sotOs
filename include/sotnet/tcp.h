@@ -42,6 +42,9 @@ struct tcp_hdr {
 #define TCP_FLAG_RST 0x04
 #define TCP_FLAG_PSH 0x08
 #define TCP_FLAG_ACK 0x10
+#define TCP_FLAG_URG 0x20
+#define TCP_FLAG_ECE 0x40
+#define TCP_FLAG_CWR 0x80
 
 /*
  * tcp_handle_syn: parse an incoming Ethernet+IPv4+TCP frame; if it is a SYN

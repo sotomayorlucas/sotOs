@@ -27,6 +27,7 @@
 #include <sotnet/sotnet.h>
 #include <sotnet/tcp.h>
 #include <sotnet/tcp_conn.h>
+#include <sotnet/tcp_fp.h>
 #include <sotnet/ipv6.h>
 #include <sotnet/arp.h>
 #include <sotnet/route.h>
@@ -101,6 +102,8 @@ static uint16_t inet_csum(const void *buf, size_t len)
 void sotnet_init(uint32_t our_ip_be)
 {
     g_our_ip = our_ip_be;
+    /* β · seed the egress IP-ID counter from our IP so the sequence start isn't a fixed 1. */
+    sotfp_ip_id_seed((uint16_t)(g_our_ip ^ (g_our_ip >> 16)));
     virtio_net_get_mac(g_our_mac);
     /* N5 · ARP cache · ensure clean LRU state on every boot. */
     arp_cache_init();
@@ -221,7 +224,10 @@ static void handle_icmp(const uint8_t *frame, size_t len)
     uint32_t tmp_ip   = rep_ip->src;
     rep_ip->src       = rep_ip->dst;
     rep_ip->dst       = tmp_ip;
-    rep_ip->ttl       = 64;
+    /* β · ICMP echo-reply IP fingerprint (MEASURED real Linux): own INCREMENTING
+     * IP-ID + DF CLEAR + TTL 64. Was echoing the prober's IP-ID (via the memcpy
+     * above) with no DF — the egregious tell. ihl==20 for a normal echo. */
+    sotfp_ip_set(rep_ip, sotfp_next_ip_id(), 0);
     rep_ip->hdr_csum  = 0;
     rep_ip->hdr_csum  = inet_csum(rep_ip, (size_t)ihl);
 
@@ -291,13 +297,11 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->tos        = 0;
     ip->total_len  = htons_((uint16_t)(20 + 8 + data_len));
-    ip->ident      = htons_(0x1234);
-    ip->flags_frag = 0;
-    ip->ttl        = 64;
     ip->proto      = 17;   /* UDP */
-    ip->hdr_csum   = 0;
     ip->src        = g_our_ip;
     ip->dst        = dst_ip_be;
+    sotfp_ip_set(ip, sotfp_next_ip_id(), 0);   /* β · incrementing IP-ID + DF clear (was 0x1234 swapped) */
+    ip->hdr_csum   = 0;
     ip->hdr_csum   = inet_csum(ip, 20);
     off += 20;
 

@@ -21,6 +21,7 @@
 
 #include <sotnet/tcp.h>
 #include <sotnet/tcp_conn.h>
+#include <sotnet/tcp_fp.h>
 #include <sotnet/sotnet.h>      /* struct eth_hdr, struct ipv4_hdr */
 #include <stdio.h>
 #include <string.h>
@@ -56,7 +57,7 @@ static const uint8_t LINUX_SYNACK_OPTS[] = {
     0x03, 0x03, 0x0a,         /* Window scale = 10                   */
 };  /* sizeof == 12, a multiple of 4 */
 #define LINUX_SYNACK_WINDOW 64240u
-#define IP_FLAGS_DF tcp_htons_(0x4000)   /* Don't Fragment */
+#define IP_FLAGS_DF tcp_htons_(0x4000)   /* β: superseded by sotfp_ip_set; kept for reference */
 
 static uint16_t tcp_csum(const uint8_t *pseudo, size_t pseudo_len,
                          const uint8_t *seg, size_t seg_len)
@@ -215,9 +216,9 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->tos        = 0;
     ip->total_len  = tcp_htons_((uint16_t)(20 + 20 + opt_len + data_len));
-    ip->ident      = 0;                       /* modern Linux w/ DF: IP-ID 0 */
-    ip->flags_frag = IP_FLAGS_DF;             /* Don't Fragment (was 0) */
-    ip->ttl        = 64;
+    /* β · MEASURED Linux: SYN-ACK -> IP-ID 0 (keeps the α gate); established data/
+     * ACK/FIN -> incrementing per-socket IP-ID (was wrongly 0); DF set always. */
+    sotfp_ip_set(ip, (flags & TCP_FLAG_SYN) ? 0 : sotfp_next_ip_id(), 1);
     ip->proto      = 6;
     ip->hdr_csum   = 0;
     ip->src        = sotnet_get_our_ip();
@@ -292,9 +293,7 @@ static void send_rst(const uint8_t *in_frame, size_t in_len)
 
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->total_len  = tcp_htons_(40);
-    ip->ident      = 0;                /* was tcp_htons_(0x1235) */
-    ip->flags_frag = IP_FLAGS_DF;      /* add this line — was left 0 by memset */
-    ip->ttl        = 64;
+    sotfp_ip_set(ip, 0, 1);    /* β · RST: IP-ID 0 + DF set + TTL 64 (measured) */
     ip->proto      = 6;
     ip->src        = in_ip->dst;
     ip->dst        = in_ip->src;
@@ -302,10 +301,25 @@ static void send_rst(const uint8_t *in_frame, size_t in_len)
 
     tcp->src_port = in_tcp->dst_port;
     tcp->dst_port = in_tcp->src_port;
-    tcp->seq      = 0;
-    tcp->ack      = tcp_htonl_(tcp_ntohl_(in_tcp->seq) + 1u);
+    /* β · RFC 9293 reset: ACK-triggered -> seq=in.ack, flags=RST (no ACK);
+     * otherwise seq=0, ack=in.seq+seglen, flags=RST|ACK. */
+    uint8_t  in_doff   = (uint8_t)((in_tcp->data_off >> 4) * 4u);
+    uint32_t payload   = 0;
+    {
+        size_t hdrs = (size_t)(14 + ihl + in_doff);
+        if (in_len > hdrs) payload = (uint32_t)(in_len - hdrs);
+    }
+    uint32_t seg_len = payload
+                     + ((in_tcp->flags & TCP_FLAG_SYN) ? 1u : 0u)
+                     + ((in_tcp->flags & TCP_FLAG_FIN) ? 1u : 0u);
+    sotfp_rst_t rf = sotfp_rst_fields(in_tcp->flags,
+                                      tcp_ntohl_(in_tcp->seq),
+                                      tcp_ntohl_(in_tcp->ack),
+                                      seg_len);
+    tcp->seq      = tcp_htonl_(rf.seq);
+    tcp->ack      = tcp_htonl_(rf.ack);
     tcp->data_off = (5u << 4);
-    tcp->flags    = TCP_FLAG_RST | TCP_FLAG_ACK;
+    tcp->flags    = rf.flags;
 
     uint8_t pseudo[12];
     memcpy(pseudo + 0, &ip->src, 4);
@@ -339,26 +353,23 @@ void tcp_handle_packet(const uint8_t *frame, size_t len)
     struct tcp_conn *conn = tcp_conn_lookup(ip->src, tcp->src_port, tcp->dst_port);
 
     if (!conn) {
-        /* No existing conn.  If incoming is SYN AND a listener exists, hand
-         * off to T1 (server-side 3WHS).  Otherwise send RST. */
-        if ((flags & TCP_FLAG_SYN) && !(flags & TCP_FLAG_ACK) && !(flags & TCP_FLAG_RST)) {
-            if (tcp_conn_find_listen(tcp->dst_port) != NULL) {
-                tcp_server_on_syn(frame, len);
-                return;
-            }
-            /* No listener · RST the unsolicited SYN (N2 stub behavior). */
+        int has_listener = (tcp_conn_find_listen(tcp->dst_port) != NULL);
+        switch (sotfp_unsolicited_action(flags, has_listener)) {
+        case SOTFP_ACT_SYN_ACCEPT:
+            tcp_server_on_syn(frame, len);
+            return;
+        case SOTFP_ACT_RST: {
             const uint8_t *sip = (const uint8_t *)&ip->src;
-            printf("[tcp] SYN from %u.%u.%u.%u:%u -> dport=%u · no listener · RST\n",
-                   sip[0], sip[1], sip[2], sip[3],
+            printf("[tcp] unsolicited flags=0x%02x from %u.%u.%u.%u:%u -> dport=%u · RST\n",
+                   flags, sip[0], sip[1], sip[2], sip[3],
                    tcp_ntohs_(tcp->src_port), tcp_ntohs_(tcp->dst_port));
             send_rst(frame, len);
             return;
         }
-        /* Other unsolicited packet · RST. */
-        if (!(flags & TCP_FLAG_RST)) {
-            send_rst(frame, len);
+        case SOTFP_ACT_DROP:
+        default:
+            return;   /* β · open-port NULL/FIN/Xmas silence; never answer a RST */
         }
-        return;
     }
 
     /* Existing connection · dispatch by state. */

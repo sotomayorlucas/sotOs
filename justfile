@@ -225,7 +225,7 @@ run-honeypot-pcap timeout="150" log="/tmp/sottrace-honeypot-pcap.log":
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
         -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
         -device virtio-blk-pci,drive=sd0 \
-        -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443 \
+        -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443,hostfwd=tcp::18099-:99 \
         -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
         -object filter-dump,id=f0,netdev=net0,file=/tmp/honeypot.pcap \
         > {{log}} 2>&1 || true
@@ -268,6 +268,11 @@ smoke:
     pkill -9 qemu-system-x86_64 2>/dev/null || true
     sleep 1
     bash scripts/smoke-l1-l8.sh 2>&1 | tail -5
+
+# arc β · host unit test for the pure TCP/IP fingerprint logic (the primary β gate).
+test-sotnet-fp-unit:
+    cc -I include src/test/sotnet_fp_unit/sotnet_fp_unit.c src/sotnet/tcp_fp.c -o /tmp/sotnet_fp_unit
+    /tmp/sotnet_fp_unit
 
 # Enable diagnostic traces (kernel + fs).  Rebuilds.
 # Output prefixes: [k:mrs-fault] [k:iretq] [k:sysrt] [fs] ...

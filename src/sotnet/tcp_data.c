@@ -123,6 +123,9 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
     uint32_t their_ack = t3_ntohl_(tcp->ack);
     uint8_t  flags     = tcp->flags;
 
+    /* β · track the peer's scaled advertised window (parse-only; replies <=256B). */
+    conn->snd_wnd = (uint32_t)t3_ntohs_(tcp->window) << conn->peer_wscale;
+
     size_t data_len = (size_t)(ip_total - ihl - data_off);
 
     /* ---- ACK handling: advance snd_una if peer ACK'd new ground. ---- */
