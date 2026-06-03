@@ -100,6 +100,15 @@ else
     done
 fi
 
+# sotOs kernel customizations (ADR-005 RSP-save, ADR-006 Linux-ABI syscall route).
+# Tracked under patches/kernel/ (external/kernel is gitignored). --forward = idempotent
+# (a patch already baked into the clone is skipped, not fatal).
+for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
+    [ -e "$p" ] || continue
+    log "Applying kernel patch $(basename "$p")..."
+    ( cd "$EXT_DIR/kernel" && patch -p1 --forward --silent < "$p" ) || true
+done
+
 # --- 5. Python dependencies para el build de seL4 ---
 # `future` no está empaquetado en Fedora 44 como rpm; sel4-deps lo trae
 # como transitive dep. Si pip mete un PEP 668 break, usamos --break-system-packages
