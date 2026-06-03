@@ -54,6 +54,68 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
     return &g_ssh[0];
 }
 
+static uint32_t be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+/* Frame + (post-NEWKEYS) encrypt-and-MAC one binary packet; counts seq_out.
+ * Returns bytes written to out, or 0 on overflow (caller aborts). */
+static uint32_t ssh_emit(ssh_conn_t *c, uint8_t *out, uint32_t outmax,
+                         const uint8_t *payload, uint32_t plen) {
+    if (!c->send_enc) {
+        uint32_t n = ssh_pkt_frame(out, outmax, payload, plen);  /* cleartext, mult-of-8 */
+        if (n) c->seq_out++;
+        return n;
+    }
+    /* encrypted: pad so the whole 4+packet_length region is a multiple of 16
+     * (RFC 4253 §6: 4 length + 1 padlen + payload + padding ≡ 0 mod block). */
+    uint32_t pad = (16u - ((plen + 5u) % 16u)) % 16u;
+    if (pad < 4) pad += 16;
+    uint32_t pktlen = 1u + plen + pad;
+    uint32_t total = 4u + pktlen;                 /* multiple of 16 */
+    if (total + 32u > outmax) return 0;
+    out[0] = (uint8_t)(pktlen >> 24); out[1] = (uint8_t)(pktlen >> 16);
+    out[2] = (uint8_t)(pktlen >> 8);  out[3] = (uint8_t)pktlen;
+    out[4] = (uint8_t)pad;
+    if (plen) memcpy(out + 5, payload, plen);
+    tls_rng_fill(out + 5 + plen, pad);            /* random padding */
+    /* MAC = HMAC-SHA256(Int_s2c, seq_be32 || cleartext_packet), computed BEFORE encrypt. */
+    uint8_t seqb[4] = { (uint8_t)(c->seq_out>>24),(uint8_t)(c->seq_out>>16),
+                        (uint8_t)(c->seq_out>>8),(uint8_t)c->seq_out };
+    br_hmac_key_context kc; br_hmac_key_init(&kc, &br_sha256_vtable, c->mac_out, 32);
+    br_hmac_context hc;     br_hmac_init(&hc, &kc, 0);
+    br_hmac_update(&hc, seqb, 4); br_hmac_update(&hc, out, total);
+    uint8_t mac[32]; br_hmac_out(&hc, mac);
+    /* encrypt packet_length..padding in place, then append the MAC in clear. */
+    c->cc_out = br_aes_ct64_ctr_run(&c->cout, c->iv_out, c->cc_out, out, total);
+    memcpy(out + total, mac, 32);
+    c->seq_out++;
+    return total + 32;
+}
+
+/* RFC 4253 §7.2 key derivation: key = SHA256( mpint(K) || H || 'X' || session_id ). */
+static void ssh_kdf_one(ssh_conn_t *c, char label, uint8_t *out, uint32_t outlen) {
+    uint8_t kmp[40]; uint32_t kl = ssh_put_mpint(kmp, 0, sizeof kmp, c->k_raw, 32);
+    uint8_t lb = (uint8_t)label;
+    br_sha256_context sh; br_sha256_init(&sh);
+    br_sha256_update(&sh, kmp, kl);
+    br_sha256_update(&sh, c->session_id, 32);   /* H (== session_id for the first/only KEX) */
+    br_sha256_update(&sh, &lb, 1);
+    br_sha256_update(&sh, c->session_id, 32);   /* session_id */
+    uint8_t d[32]; br_sha256_out(&sh, d);
+    memcpy(out, d, outlen <= 32 ? outlen : 32);  /* IV/enc take first 16; integrity takes 32 */
+}
+
+static void ssh_kdf(ssh_conn_t *c) {
+    uint8_t iv[16], enc_c2s[16], enc_s2c[16];
+    ssh_kdf_one(c, 'A', iv, 16);      memcpy(c->iv_in,  iv, 12); c->cc_in  = be32(iv + 12);
+    ssh_kdf_one(c, 'B', iv, 16);      memcpy(c->iv_out, iv, 12); c->cc_out = be32(iv + 12);
+    ssh_kdf_one(c, 'C', enc_c2s, 16); br_aes_ct64_ctr_init(&c->cin,  enc_c2s, 16);
+    ssh_kdf_one(c, 'D', enc_s2c, 16); br_aes_ct64_ctr_init(&c->cout, enc_s2c, 16);
+    ssh_kdf_one(c, 'E', c->mac_in, 32);
+    ssh_kdf_one(c, 'F', c->mac_out, 32);
+}
+
 /* Emit our ID line + the server KEXINIT; capture I_S into c->is (pre-frame). */
 static uint32_t emit_id_kexinit(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     uint32_t off = 0;
@@ -81,7 +143,7 @@ static uint32_t emit_id_kexinit(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     if (p == SSH_WIRE_ERR) { c->aborted = 1; return off; }
     c->is_len = p;
 
-    uint32_t n = ssh_pkt_frame(out + off, outmax - off, c->is, p);
+    uint32_t n = ssh_emit(c, out + off, outmax - off, c->is, p);  /* seq_out = 0 (cleartext) */
     if (!n) { c->aborted = 1; return off; }
     off += n;
     c->phase = SSH_PHASE_IDSENT;
@@ -97,6 +159,7 @@ static uint32_t do_kex(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, uint32_t 
     uint32_t ok = br_ec_c25519_m31.mul(k, 32, c->scalar, 32, BR_EC_curve25519);
     uint8_t z = 0; for (int i = 0; i < 32; ++i) z |= k[i];
     if (!ok || z == 0) { c->aborted = 1; return 0; }   /* all-zero K is the mandatory guard */
+    memcpy(c->k_raw, k, 32);                            /* shared secret for the §7.2 KDF (post-guard) */
 
     /* 2. host-key blob K_S = string"ssh-rsa" || mpint e || mpint n (one buffer, hashed AND sent). */
     uint8_t ks[320]; uint32_t kso = 0;
@@ -119,11 +182,16 @@ static uint32_t do_kex(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, uint32_t 
     if (ho == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
     uint8_t H[32];
     br_sha256_context sh; br_sha256_init(&sh); br_sha256_update(&sh, hb, ho); br_sha256_out(&sh, H);
-    memcpy(c->session_id, H, 32);
+    memcpy(c->session_id, H, 32);   /* session_id = the exchange hash H (KDF input) */
 
-    /* 4. sign H (rsa-sha2-256 = PKCS#1 v1.5 over the SHA-256 digest H). */
+    /* 4. sign the host-key signature. RSASSA-PKCS1-v1.5 signs H as a MESSAGE:
+     * it hashes H with SHA-256, so the embedded digest is SHA256(H), NOT H.
+     * (Signing H directly as the digest is silently accepted by ssh-keyscan but
+     * REJECTED by every verifying SSH client — the ζ1 interop bug.) */
+    uint8_t HH[32];
+    br_sha256_context sh2; br_sha256_init(&sh2); br_sha256_update(&sh2, H, 32); br_sha256_out(&sh2, HH);
     uint8_t sig[256];
-    if (!br_rsa_i31_pkcs1_sign(BR_HASH_OID_SHA256, H, 32, &SERVER_KEY, sig)) { c->aborted = 1; return 0; }
+    if (!br_rsa_i31_pkcs1_sign(BR_HASH_OID_SHA256, HH, 32, &SERVER_KEY, sig)) { c->aborted = 1; return 0; }
     uint8_t sb[320]; uint32_t sbo = 0;
     sbo = ssh_put_cstr  (sb, sbo, sizeof sb, "rsa-sha2-256");
     sbo = ssh_put_string(sb, sbo, sizeof sb, sig, 256);
@@ -138,23 +206,81 @@ static uint32_t do_kex(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, uint32_t 
     if (ro == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
 
     uint32_t off = 0, n;
-    n = ssh_pkt_frame(out + off, outmax - off, rep, ro);
+    n = ssh_emit(c, out + off, outmax - off, rep, ro);     /* seq_out = 1 (cleartext) */
     if (!n) { c->aborted = 1; return off; } off += n;
     uint8_t nk = SSH_MSG_NEWKEYS;
-    n = ssh_pkt_frame(out + off, outmax - off, &nk, 1);
+    n = ssh_emit(c, out + off, outmax - off, &nk, 1);      /* seq_out = 2 (cleartext) */
     if (!n) { c->aborted = 1; return off; } off += n;
 
+    /* Our NEWKEYS is sent in clear; everything we send AFTER it is encrypted. */
+    ssh_kdf(c);
+    c->send_enc = 1;
     c->phase = SSH_PHASE_KEXED;
     printf("[phantom-srv] inbound SSH KEX complete · conn=%u\n", (unsigned)c->conn_id);
     return off;
 }
 
-static uint32_t be32(const uint8_t *p) {
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+/* Pull the next complete binary packet from c->rx into c->pl (decrypting +
+ * MAC-verifying when recv_enc). Returns 1 if a packet is ready (rx advanced,
+ * seq_in++), 0 if more bytes are needed; sets c->aborted on a protocol error. */
+static int ssh_next_packet(ssh_conn_t *c) {
+    if (!c->recv_enc) {
+        if (c->rxlen < 4) return 0;
+        uint32_t pktlen = be32(c->rx);
+        if (pktlen < 2 || pktlen > (uint32_t)(SSH_RX_MAX - 4)) { c->aborted = 1; return 0; }
+        uint32_t total = 4 + pktlen;
+        if (c->rxlen < total) return 0;
+        uint8_t padlen = c->rx[4];
+        if ((uint32_t)padlen + 1 > pktlen) { c->aborted = 1; return 0; }
+        uint32_t pl = pktlen - padlen - 1;
+        if (pl > SSH_PL_MAX) { c->aborted = 1; return 0; }
+        memcpy(c->pl, c->rx + 5, pl); c->pllen = pl;
+        memmove(c->rx, c->rx + total, c->rxlen - total); c->rxlen -= total;
+        c->seq_in++;
+        return 1;
+    }
+    /* encrypted: peek packet_length from a decrypted CLONE of the first block
+     * (do NOT advance cc_in), then one contiguous decrypt of the whole packet. */
+    if (c->rxlen < 16) return 0;
+    uint8_t blk[16]; memcpy(blk, c->rx, 16);
+    uint32_t cc_clone = c->cc_in;
+    (void)br_aes_ct64_ctr_run(&c->cin, c->iv_in, cc_clone, blk, 16);
+    uint32_t pktlen = be32(blk);
+    if (pktlen < 12 || pktlen > (uint32_t)(SSH_RX_MAX - 4 - 32) || ((4 + pktlen) & 15)) {
+        c->aborted = 1; return 0;
+    }
+    uint32_t total = 4 + pktlen;
+    if (c->rxlen < total + 32) return 0;             /* full packet + MAC not buffered yet */
+    c->cc_in = br_aes_ct64_ctr_run(&c->cin, c->iv_in, c->cc_in, c->rx, total);
+    uint8_t seqb[4] = { (uint8_t)(c->seq_in>>24),(uint8_t)(c->seq_in>>16),
+                        (uint8_t)(c->seq_in>>8),(uint8_t)c->seq_in };
+    br_hmac_key_context kc; br_hmac_key_init(&kc, &br_sha256_vtable, c->mac_in, 32);
+    br_hmac_context hc;     br_hmac_init(&hc, &kc, 0);
+    br_hmac_update(&hc, seqb, 4); br_hmac_update(&hc, c->rx, total);
+    uint8_t mac[32]; br_hmac_out(&hc, mac);
+    if (memcmp(mac, c->rx + total, 32) != 0) { c->aborted = 1; return 0; }  /* Corrupted MAC */
+    uint8_t padlen = c->rx[4];
+    if ((uint32_t)padlen + 1 > pktlen) { c->aborted = 1; return 0; }
+    uint32_t pl = pktlen - padlen - 1;
+    if (pl > SSH_PL_MAX) { c->aborted = 1; return 0; }
+    memcpy(c->pl, c->rx + 5, pl); c->pllen = pl;
+    memmove(c->rx, c->rx + total + 32, c->rxlen - (total + 32)); c->rxlen -= (total + 32);
+    c->seq_in++;
+    return 1;
 }
 
-/* Drain c->rx: parse the client ID line then complete binary packets; emit a
- * KEX reply when KEX_ECDH_INIT completes. Returns bytes written to out. */
+/* USERAUTH_FAILURE = byte 51 || name-list "password" || boolean 0 (always fail). */
+static uint32_t emit_userauth_failure(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
+    uint8_t pl[32]; uint32_t p = 0;
+    p = ssh_put_byte(pl, p, sizeof pl, SSH_MSG_USERAUTH_FAILURE);
+    p = ssh_put_cstr(pl, p, sizeof pl, "password");
+    p = ssh_put_byte(pl, p, sizeof pl, 0);
+    if (p == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    return ssh_emit(c, out, outmax, pl, p);
+}
+
+/* Drain c->rx: client ID line, then each complete binary packet (decrypted
+ * after NEWKEYS). Returns bytes written to out. */
 static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     uint32_t off = 0;
 
@@ -175,40 +301,38 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     }
     if (!c->id_done) return off;
 
-    /* (2) binary packets */
-    while (c->rxlen >= 4) {
-        uint32_t pktlen = be32(c->rx);
-        /* No-wrap bound: SSH_RX_MAX-4 is a positive compile-time constant, so this
-         * rejects every pktlen that would overflow `4 + pktlen` (the old `pktlen+4
-         * > SSH_RX_MAX` wrapped → total could be 0 → infinite loop wedging the
-         * single-threaded phantom drain loop on a ~6-byte hostile frame). */
-        if (pktlen < 2 || pktlen > (uint32_t)(SSH_RX_MAX - 4)) { c->aborted = 1; return off; }
-        uint32_t total = 4 + pktlen;                 /* guaranteed 6..SSH_RX_MAX → loop always advances */
-        if (c->rxlen < total) break;                 /* wait for the rest of the packet */
-        uint8_t padlen = c->rx[4];
-        if ((uint32_t)padlen + 1 > pktlen) { c->aborted = 1; return off; }
-        uint32_t plen = pktlen - padlen - 1;          /* payload length */
-        const uint8_t *payload = c->rx + 5;
-        if (plen >= 1) {
-            uint8_t msg = payload[0];
-            if (msg == SSH_MSG_KEXINIT) {
-                if (plen > SSH_IC_MAX) { c->aborted = 1; return off; }  /* never hash a truncated I_C */
-                memcpy(c->ic, payload, plen); c->ic_len = plen;
-            } else if (msg == SSH_MSG_KEX_ECDH_INIT) {
-                /* Reject a repeated KEX (post-NEWKEYS rekey / flood) — without this
-                 * an attacker can pack many KEX_ECDH_INITs into one buffer and force
-                 * an RSA-2048 sign per packet (CPU-amplification DoS). */
-                if (c->phase == SSH_PHASE_KEXED) { c->aborted = 1; return off; }
-                /* payload = byte 30 || string Q_C (32 bytes) */
-                if (plen >= 1 + 4) {
-                    uint32_t qclen = be32(payload + 1);
-                    if (qclen == 32 && plen >= 1 + 4 + 32) {
-                        off += do_kex(c, payload + 5, out + off, outmax - off);
-                    } else { c->aborted = 1; }
-                } else { c->aborted = 1; }
+    /* (2) binary packets — ssh_next_packet re-checks recv_enc each iteration, so a
+     * coalesced NEWKEYS(cleartext)+SERVICE_REQUEST(encrypted) both drain in one pass. */
+    while (ssh_next_packet(c) == 1) {
+        uint8_t msg = c->pllen >= 1 ? c->pl[0] : 0;
+        if (msg == SSH_MSG_KEXINIT) {
+            if (c->pllen > SSH_IC_MAX) { c->aborted = 1; return off; }  /* never hash a truncated I_C */
+            memcpy(c->ic, c->pl, c->pllen); c->ic_len = c->pllen;
+        } else if (msg == SSH_MSG_KEX_ECDH_INIT) {
+            if (c->phase >= SSH_PHASE_KEXED) { c->aborted = 1; return off; }  /* no rekey / RSA-amp flood */
+            if (c->pllen >= 1 + 4 && be32(c->pl + 1) == 32 && c->pllen >= 1 + 4 + 32) {
+                off += do_kex(c, c->pl + 5, out + off, outmax - off);
+            } else { c->aborted = 1; }
+        } else if (msg == SSH_MSG_NEWKEYS) {
+            c->recv_enc = 1;                          /* the NEXT packet from the client is encrypted */
+        } else if (msg == SSH_MSG_SERVICE_REQUEST) {
+            /* byte 5 || string service-name → SERVICE_ACCEPT echoing the name. */
+            uint32_t snlen = c->pllen >= 5 ? be32(c->pl + 1) : 0;
+            if (snlen > 40 || (uint32_t)5 + snlen > c->pllen) snlen = 0;
+            uint8_t rep[64]; uint32_t r = 0;
+            r = ssh_put_byte  (rep, r, sizeof rep, SSH_MSG_SERVICE_ACCEPT);
+            r = ssh_put_string(rep, r, sizeof rep, c->pl + 5, snlen);
+            if (r != SSH_WIRE_ERR) {
+                uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
+                if (!n) { c->aborted = 1; return off; } off += n;
             }
+        } else if (msg == SSH_MSG_USERAUTH_REQUEST) {
+            if (c->phase != SSH_PHASE_AUTH) {
+                c->phase = SSH_PHASE_AUTH;
+                printf("[phantom-srv] inbound SSH userauth · conn=%u\n", (unsigned)c->conn_id);
+            }
+            off += emit_userauth_failure(c, out + off, outmax - off);  /* always fail → password prompt */
         }
-        memmove(c->rx, c->rx + total, c->rxlen - total); c->rxlen -= total;
         if (c->aborted) return off;
     }
     return off;
