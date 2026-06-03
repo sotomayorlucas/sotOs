@@ -446,6 +446,32 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
             if (ssh_rd_u32(c->pl, c->pllen, &q, &recip) == 0 &&
                 ssh_rd_u32(c->pl, c->pllen, &q, &add) == 0)
                 c->peer_window += add;   /* client granted us more send room */
+        } else if (msg == SSH_MSG_CHANNEL_DATA && c->recv_enc) {
+            /* byte 94 || u32 recipient || string data.  Phase A: echo `data` back as our own
+             * CHANNEL_DATA to the client's channel (proves the encrypted channel round-trips).
+             * Phase B replaces this with the busybox shell_in/shell_out rings. */
+            uint32_t q = 1, recip = 0; const uint8_t *data = NULL; uint32_t dlen = 0;
+            if (ssh_rd_u32(c->pl, c->pllen, &q, &recip) == 0 &&
+                ssh_rd_str(c->pl, c->pllen, &q, &data, &dlen) == 0 &&
+                dlen > 0 && dlen <= 1024) {
+                uint8_t rep[1024 + 16]; uint32_t r = 0;
+                r = ssh_put_byte  (rep, r, sizeof rep, SSH_MSG_CHANNEL_DATA);
+                r = ssh_put_u32   (rep, r, sizeof rep, c->peer_chan);
+                r = ssh_put_string(rep, r, sizeof rep, data, dlen);
+                if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
+                    if (!n) { c->aborted = 1; return off; } off += n; }
+            }
+        } else if (msg == SSH_MSG_CHANNEL_EOF && c->recv_enc) {
+            /* client signalled no-more-data; nothing to flush in Phase A. */
+        } else if (msg == SSH_MSG_CHANNEL_CLOSE && c->recv_enc) {
+            uint8_t rep[8]; uint32_t r = 0;
+            r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_CLOSE);
+            r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
+            if (r != SSH_WIRE_ERR) {
+                uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
+                if (!n) { c->aborted = 1; return off; } off += n;
+            }
+            c->shell_active = 0;
         }
         if (c->aborted) return off;
     }
