@@ -151,14 +151,31 @@ In `orch_honey_map_view`, the per-view cap arrays are on the **stack** (honey.c:
 ```c
     seL4_CPtr ro[HONEY_MAX_FRAMES]; cspacepath_t rop[HONEY_MAX_FRAMES]; size_t made = 0;
 ```
-At 1024 frames that is ~40 KiB of stack → overflow risk. Make them `static` (orch is single-threaded; one view is minted at a time):
+At 1024 frames that is ~120 KiB of stack (8·1024 + 56·1024) deep in the `seL4_Recv`→capture-handler
+path → **stack fault on the first capture** (5-critic B4, high). Make them `static`:
 ```c
+    /* β·static: orch_main is single-threaded — one map_view completes before the next begins,
+     * so a shared static view-buffer is safe and avoids a ~120 KiB stack frame at full-res. */
     static seL4_CPtr ro[HONEY_MAX_FRAMES]; static cspacepath_t rop[HONEY_MAX_FRAMES]; size_t made = 0;
 ```
+(The new `keymap.c` map_view in Task B uses the identical `static` pattern + comment.)
 
-- [ ] **Step 5: Update the size-check + dims in `src/orch/main.c`**
+- [ ] **Step 5: Update the size-check + dims in `src/orch/main.c` (BOTH lines, in lockstep — 5-critic B1)**
 
-Find the honey bootstrap (the `cpio_get_file("honey-gnome.rgba", ...)` + size check `256*192*4` + `orch_honey_init(..., 256, 192)` ≈ orch/main.c:919-926). Change the size check `256*192*4` → `1280*720*4` and the init call dims `256, 192` → `1280, 720`. Keep the cpio_get_file + the length variable.
+The honey bootstrap is at **src/orch/main.c:923-924** (verified):
+```c
+923  if (hbytes && hlen == 256ul*192ul*4ul)
+924      orch_honey_init((const uint8_t*)hbytes, (uint32_t)hlen, 256, 192);
+```
+Change **BOTH** lines in lockstep with `gen-honey.py`'s `W,H`:
+```c
+     if (hbytes && hlen == 1280ul*720ul*4ul)   /* W*H*4 — MUST equal gen-honey.py W,H */
+         orch_honey_init((const uint8_t*)hbytes, (uint32_t)hlen, 1280, 720);
+```
+**LOCKSTEP INVARIANT:** the size-check `W*H*4`, the `orch_honey_init(...,W,H)` dims, and `gen-honey.py`'s
+`W,H` must all be the same resolution. If the cold-boot checkpoint forces the single fallback (1024×768),
+change ALL THREE to 1024/768 together — a mismatch makes the asset rejected at boot OR mis-strided (the
+fixture would read `h*(wrong_w*4)` ≠ orch's `len` → HONEY gate false-red).
 
 - [ ] **Step 6: Confirm the CPIO embed picks up the resized asset**
 
@@ -192,7 +209,14 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 > wait 2>/dev/null
 > LC_ALL=C grep -aE "\[honey\] init|alloc_frame .* failed|self-map .* failed" /tmp/pdelta-a.log | head
 > ```
-> Expected: `[honey] init 1280x720 900 frames fnv1a=0x<HONEY>` (matching Step 3), no alloc/self-map failure, no root abort. **If the honey init FAILS or the boot hangs** (untyped exhaustion / boot-time), dial the resolution DOWN the ladder — set gen-honey.py `W,H` to `1024,768` (768 frames) then `800,600` (469) then `640,480` (300), regenerate, update the orch/main.c size-check + init dims to match, rebuild, re-test. Use the largest that boots cleanly. Record the chosen W×H + its fnv1a for the final gate.
+> Expected: `[honey] init 1280x720 900 frames fnv1a=0x<HONEY>` (matching Step 3), no alloc/self-map
+> failure, no root abort. This cold boot is the **empirical answer** to the untyped-delegation /
+> boot-time unknowns (which are doc claims, not runtime checks — 5-critic) — run it BEFORE any
+> keymap/input work. **If the honey init FAILS or the boot hangs**, switch to the SINGLE fallback
+> **1024×768** (3,145,728 B, 768 frames): re-pin `gen-honey.py W,H` AND the orch/main.c size-check AND
+> the init dims all to `1024,768` (the lockstep invariant), regenerate, rebuild, re-run this step.
+> Do NOT build a multi-rung auto-downgrade ladder (no such code path exists; it is out of scope).
+> Record the chosen W×H + its `[honey] init`-logged fnv1a for the final gate.
 
 ---
 
@@ -466,6 +490,10 @@ In `src/lucas/handlers_net.c`, the wl_seat poll (opcode 1) branch (≈780-795), 
                 {2, 28, 0, 754},   /* KEY_ENTER release */
             };
             uint32_t batch[1 + 15*4];
+            /* S2 buffer guard — use sizeof on the actual member (no type-name guess; sizeof is
+             * compile-time even on a runtime ptr). 244 <= 256. */
+            _Static_assert(sizeof(uint32_t) * (1 + 15*4) <= sizeof st->fds[fd].wl_rx,
+                           "wl_rx too small for the 15-event input batch");
             batch[0] = 15;
             for (int e = 0; e < 15; ++e)
                 for (int w = 0; w < 4; ++w) batch[1 + e*4 + w] = EV[e][w];
@@ -482,7 +510,10 @@ In `src/lucas/handlers_net.c`, the wl_seat poll (opcode 1) branch (≈780-795), 
 - [ ] **Step 3: Build**
 
 Run: `just build`
-Expected: exit 0. **Record the `[l14b-inject] ... 15 events fnv1a=0x<INPUT>`** value — you can compute it host-side too: the batch is 244 deterministic bytes; a 6-line python over the same u32 array (little-endian) gives `0x<INPUT>` (the Component-3 gate value). Compute and record it now (needed for the fixture + gate).
+Expected: exit 0. The Component-3 gate value `0x<INPUT>` is the `[l14b-inject] ... 15 events fnv1a=`
+string from the **boot log** (it's printed at injection time). **Extract it from the boot serial, do NOT
+hand-compute it** (endianness / u32 byte-order risk — 5-critic). It is verified by plant==read at the
+gate (LUCAS print == fixture print); the boot log is the source of truth. (The boot happens in Task D.)
 
 - [ ] **Step 4: Commit**
 
@@ -513,7 +544,12 @@ Read `src/test/sotOs-wl-evil/wl_evil.c` fully (the capture section ≈161-198 an
 In `wl_evil.c`:
 1. **Full-res honey** — the capture path already reads `h*stride` bytes from the reconstructed vaddr and fnv1a's them; **no logic change** (it reads dims from the reply). Confirm the checksum LOOP reads `h*stride` (not a fixed 256×192) — if any dimension is hardcoded, replace with the reply's `w/h/stride`. The expected log becomes `[wl-evil] captured 1280x720 fnv1a=0x<HONEY>`.
 2. **Keymap** — AFTER binding wl_seat (name=4) and BEFORE the poll, send a `get_keyboard` request = **opcode 2** on the bound wl_seat object (mirror the poll request's word layout but opcode 2). `read()` the 4-word reply `[kva_lo, kva_hi, size, format]`; reconstruct `kva = kva_lo | ((uint64_t)kva_hi<<32)`; fnv1a `size` bytes at `kva`; log `[wl-evil] keymap <size> fnv1a=0x<KMHASH>`.
-3. **Input stream** — the poll reply is now `count(=15) + 15×4 u32`. Read `count`, then `count*4` u32; fnv1a over the whole `(1+count*4)*4` bytes; log `[wl-evil] input 15 events fnv1a=0x<INPUT>`. (The old fixture read 8 events × 3 words — update to `count` events × 4 words and the byte length.)
+3. **Input stream** — the poll reply is now `count(=15) + 15×4 u32`. **The exact blocker (5-critic B2):**
+   `wl_evil.c:242` currently reads `usize blen = (usize)(1u + count * 3u) * 4u;` (3 words/event) — change
+   to `usize blen = (usize)(1u + count * 4u) * 4u;` (4 words/event), and update the format comment at
+   ≈lines 232-233 to the `{type,arg0,arg1,ts_ms}` record. Read `count`, then `count*4` u32; fnv1a over the
+   whole `blen` bytes; log `[wl-evil] input 15 events fnv1a=0x<INPUT>`. (READ the file to confirm line 242
+   is still the blen formula; match the real line.)
 
 - [ ] **Step 3 (subagent): rebuild the prebuilt `.bin` + force-add it**
 
@@ -549,8 +585,23 @@ echo "=== regression ==="
 LC_ALL=C grep -aoE "suite=0xc02f|\[p2b\] fork-bomb frozen|250/250 spawn OK|invisible=YES|wl-shm.*fnv1a|POWEROFF" /tmp/pdelta.log | sort -u
 echo "=== abort ==="
 LC_ALL=C grep -aiE "root server abort|rootserver.*fault|Unhandled|alloc_frame.*failed" /tmp/pdelta.log | grep -aviE "guest|VMFault|sotbox" | head
+echo "=== S3 independent CONTENT checks (plant==read agreeing on WRONG bytes would still pass fnv1a) ==="
+python3 -c "import os;s=os.path.getsize('src/test/assets/honey-gnome.rgba');print('honey bytes',s,'== W*H*4?', s==1280*720*4)"
+LC_ALL=C grep -aqE 'xkb_keymap|xkb_keycodes' src/test/assets/keymap-us.xkb && echo "keymap: valid xkb tokens present" || echo "keymap: NO xkb tokens — BLOB IS GARBAGE"
+LC_ALL=C grep -aoE "\[honey\] init [0-9]+x[0-9]+" /tmp/pdelta.log | head -1   # must show the intended dims, not 256x192
 ```
-**Expected (HARD gate):** honey — `[honey] init 1280x720 ... fnv1a=0x<HONEY>` == `[wl-evil] captured 1280x720 fnv1a=0x<HONEY>`; keymap — `[keymap] init ... fnv1a=0x<KMHASH>` == `[wl-evil] keymap <size> fnv1a=0x<KMHASH>`; input — `[l14b-inject] ... 15 events fnv1a=0x<INPUT>` == `[wl-evil] input 15 events fnv1a=0x<INPUT>`. Regression: TLS `0xc02f`, L13 `wl-shm` zero-copy gate still passes, `[p2b]`, churn `250/250`, `invisible=YES`; no root abort / alloc failure. (If honey at 1280×720 didn't boot in the Task-A checkpoint, all three honey lines reflect the chosen fallback resolution.)
+**Expected (HARD gate) — fnv1a plant==read for all three (proves TRANSPORT INTEGRITY):** honey —
+`[honey] init 1280x720 ... fnv1a=0x<HONEY>` == `[wl-evil] captured 1280x720 fnv1a=0x<HONEY>`; keymap —
+`[keymap] init ... fnv1a=0x<KMHASH>` == `[wl-evil] keymap <size> fnv1a=0x<KMHASH>`; input —
+`[l14b-inject] ... 15 events fnv1a=0x<INPUT>` == `[wl-evil] input 15 events fnv1a=0x<INPUT>`.
+**Plus the S3 content checks (prove CONTENT correctness — the fnv1a gate is self-consistent but cannot
+tell "the right bytes" from "both sides agreeing on wrong bytes", per 5-critic adjudication (c)):**
+honey file size == `W*H*4`; `[honey] init` prints the intended dims (NOT 256x192); `keymap-us.xkb` has
+xkb structural tokens. **Reframed claim:** the keymap gate proves the blob is *transported intact*, NOT
+that it's a layout-correct keymap — the xkb-token check is what makes it real fidelity, not theatre.
+Regression: TLS `0xc02f`, L13 `wl-shm` zero-copy gate still passes, `[p2b]`, churn `250/250`,
+`invisible=YES`; no root abort / alloc failure. (If 1280×720 fell back to 1024×768 in the Task-A
+checkpoint, all honey lines + the file-size check reflect 1024×768.)
 
 ---
 
@@ -596,3 +647,12 @@ git rev-parse --short v0.74.0-graphics-fidelity^{commit}   # == the merge commit
 **3. Type consistency:** `orch_keymap_*` mirrors `orch_honey_*` signatures; `LUCAS_KEYMAP_VIEW_BASE`/`LUCAS_HONEY_VIEW_BASE` distinct; get_keyboard=opcode 2, poll=opcode 1 distinct; the event record is 4 u32 `{type,arg0,arg1,ts}` consistently in LUCAS (Task C) and the fixture (Task D). `wl_rx` byte math (244 ≤ 256) consistent.
 
 **Caveat for the implementer:** Tasks B/C/D edit hand-rolled wire code — READ the target functions + the fixture + Makefile.fixture first and match the EXACT local idiom (request word layout, the `cpio_get_file`/`_cpio_archive` names, the `orch_honey_*` extern/visibility pattern). The logic is fixed; match the file's names.
+
+**4. Post-5-critic revision (FIX_THEN_SHIP — all blockers applied):**
+- **B1 (main.c:923-924 hardcoded 256×192):** Task A Step 5 now pins BOTH lines to the chosen W,H with the lockstep invariant (size-check `W*H*4` == init dims == gen-honey.py W,H) — else the asset is rejected or mis-strided (HONEY gate false-red).
+- **B2 (fixture line 242 `count*3`):** Task D Step 2 now pins the exact `wl_evil.c:242` change to `(1u + count*4u)*4u` for the 4-word event record (else INPUT gate false-red over the wrong byte span).
+- **B3 (stale wl_evil.bin):** Task D Step 3 is a hard gate — rebuild via Makefile.fixture, assert `.bin` mtime > `.c` mtime + size changed, `git add -f` BEFORE `just build`.
+- **B4 (stack arrays):** Task A Step 4 makes `ro[]`/`rop[]` `static` (HONEY_MAX_FRAMES 1024 → ~120 KiB would fault) + the single-threaded-safety comment; keymap.c uses the same pattern.
+- **Adjudications:** (a) resolution — pin **1280×720**, cold-boot-test FIRST (the Task-A checkpoint), SINGLE 1024×768 fallback re-pinned in lockstep; NO multi-rung ladder (no such code path). (b) keymap — KEEP but the gate proves *transport integrity*, not layout-correctness; the S3 xkb-token check is what makes it real fidelity. (c) plant==read fnv1a is self-consistent-not-truth → Task D Step 5 adds 3 independent CONTENT checks (honey size==W*H*4 + logged dims; keymap xkb tokens; cursor-path monotonic by construction).
+- **Should-fixes folded in:** S2 `_Static_assert` on `wl_rx` (Task C Step 2); fnv1a values extracted from the BOOT LOG not hand-computed (Task C Step 3); S5 reentrancy comment (Task A Step 4).
+- **Refuted (dropped):** "get_keyboard must be `else if` before poll" (opcodes 0/1/2 are mutually exclusive — insertion order is safe; Regression critic + source confirmed); "static-array reentrancy clobber" (orch single-threaded — comment only); "Tier-0 spoofs wl_seat_obj_id" (tier>=2 gate checked first + Tier-0 never routes to shadow).
