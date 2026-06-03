@@ -300,6 +300,93 @@ static void orch_handle_validate(void)
     for (int k = 0; k < P4_VALIDATE_MAX; ++k) g_validate_used[k] = false;
 }
 
+/* SSH honey shell (Phase B) · spawn a real `busybox sh -i` at Tier-2 bound to
+ * the SHELL_IN/SHELL_OUT rings + run a nested fault loop until busybox exits.
+ *
+ * Mirrors orch_handle_validate / the bbsh handler.  Called by the op/shell-window
+ * loops AFTER their orch_bytepipe_drain_in_p2c() returns (the SHELL_START frame
+ * handler only stashes g_ssh_shell_pending · per critic-revision R1) so the
+ * nested orch_fault_loop here is the SOLE in_p2c drainer while it runs — no
+ * re-entrant g_in_p2c_rd corruption.  At most one concurrent shell (R2). */
+/* SSH honey shell (Phase B) · orch is the SHELL_OUT producer (busybox stdout)
+ * and the SHELL_IN consumer (the consumer cursor lives on the SSH-shell sotbox
+ * state · g_ssh_shell_st.shell_in_rd · per critic-revision R0).  Defined here
+ * (above the users) so orch_ssh_shell_run can gate on it (R7). */
+static int           g_bytepipe3_ready = 0;
+static lucas_state_t g_ssh_shell_st;
+static bool          g_ssh_shell_active = false;
+static uint16_t      g_ssh_shell_conn   = 0;   /* conn_id of the live SSH shell (0 = none) */
+/* R1 · SHELL_START stashes the conn_id here; the op/shell-window loops hoist
+ * the actual spawn OUT of the drain to avoid re-entering orch_fault_loop. */
+static uint16_t      g_ssh_shell_pending = 0;
+
+void orch_ssh_shell_run(uint16_t conn_id)
+{
+    if (!g_bytepipe3_ready) return;            /* R7 · no-op if the shell rings didn't map */
+    if (g_ssh_shell_active) {                  /* R2 · single concurrent shell */
+        printf("[orch] ssh-shell: already active · refusing conn=%u\n", conn_id);
+        return;
+    }
+    const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("busybox-static.bin", &elf, &sz, &src) != 0 &&
+        spawn_load_elf("busybox", &elf, &sz, &src) != 0) {
+        printf("[orch] ssh-shell: busybox not found\n");
+        return;
+    }
+    const char *argv[] = { "busybox", "sh", "-i", NULL };
+    vfs_set_profile(LUCAS_PROFILE_ALPINE);
+    vfs_set_tier(2);
+    if (sotbox_spawn_into(&g_ssh_shell_st, elf, sz, argv, 2, 0, false) != 0) {
+        printf("[orch] ssh-shell: spawn failed\n");
+        return;
+    }
+    /* R9 · re-source busybox stdin/stdout to the SSH rings BEFORE the box runs
+     * (so its first read(fd0) already sees SSH_RING · no UART race). */
+    g_ssh_shell_st.console_interactive = 1;
+    g_ssh_shell_st.console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
+    g_ssh_shell_st.shell_in_rd         = 0;
+    g_ssh_shell_active = true;
+    g_ssh_shell_conn   = conn_id;
+    printf("[orch] ssh-shell: busybox sh -i Tier-2 over SSH conn=%u · entering fault loop\n", conn_id);
+
+    orch_fault_loop(orch_get_fault_ep());      /* idle branch keeps draining in_p2c (Task 2) */
+
+    sotbox_reset_primary();
+    g_ssh_shell_active = false;
+    /* R4 · busybox exited → tell net-phantom to CHANNEL_EOF+CLOSE this conn. */
+    bytepipe_ring_t *in_c2p = (bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR;
+    bytepipe_push_frame(in_c2p, conn_id, BYTEPIPE_PORT_SHELL_EOF, NULL, 0);
+    g_ssh_shell_conn = 0;
+    printf("[orch] ssh-shell: busybox exited · SHELL_EOF → conn=%u\n", conn_id);
+}
+
+/* SSH honey shell (Phase B) · R4 · attacker disconnected (net-phantom pushed
+ * SHELL_KILL on in_p2c).  Suspend the live SSH-shell busybox + tear down its
+ * slot so its nested orch_fault_loop returns (alive_count→0).  Mirrors the
+ * antidos doom-reap teardown. */
+static void orch_ssh_shell_kill(uint16_t conn_id)
+{
+    if (!g_ssh_shell_active) return;
+    if (conn_id != 0 && conn_id != g_ssh_shell_conn) return;  /* not our shell */
+    lucas_state_t *st = &g_ssh_shell_st;
+    printf("[orch] ssh-shell: SHELL_KILL · reaping busybox (conn=%u slot=%d)\n",
+           conn_id, st->slot_index);
+    if (st->client_tcb != 0) seL4_TCB_Suspend(st->client_tcb);
+    if (st->waiting_reply_cap != 0) {
+        cspacepath_t rp;
+        vka_cspace_make_path(st->vka, st->waiting_reply_cap, &rp);
+        seL4_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
+        vka_cspace_free(st->vka, st->waiting_reply_cap);
+        st->waiting_reply_cap = 0;
+    }
+    int slot = st->slot_index;
+    sotbox_destroy(slot);
+    sotbox_free_slot(slot);
+    sotbox_fork_release_storage(st);
+    /* alive_count now 0 → the nested fault loop in orch_ssh_shell_run returns,
+     * which pushes SHELL_EOF and clears g_ssh_shell_conn/active. */
+}
+
 /* P4b · periodic stability heartbeat. free_arenas (wholesale-reclaim metric — must
  * return to MAX each reap → no arena leak); live_sotbox (must return to baseline);
  * root_pages (cumulative ROOT-vka bookkeeping pages — the leak slope). printf ALONE
@@ -364,10 +451,7 @@ static uint32_t g_p2c_rd         = 0;
 /* N2-T · inbound framed transport · orch is the in_c2p producer + in_p2c consumer. */
 static int      g_bytepipe2_ready = 0;
 static uint32_t g_in_p2c_rd       = 0;   /* orch is the in_p2c consumer */
-/* SSH honey shell (Phase B) · orch is the SHELL_OUT producer (busybox stdout)
- * and the SHELL_IN consumer (the consumer cursor lives on the SSH-shell sotbox
- * state · g_ssh_shell_st.shell_in_rd · per critic-revision R0). */
-static int      g_bytepipe3_ready = 0;
+/* g_bytepipe3_ready is defined earlier (above orch_ssh_shell_run, which uses it). */
 
 /* Accessor for lucas/sotnet (separate translation units) · mirrors
  * orch_get_phantom_event_ep. */
@@ -458,6 +542,19 @@ static void orch_bytepipe_drain_in_p2c(void)
     bytepipe_frame_hdr_t fh;
     static uint8_t rbuf[BYTEPIPE_DATA_BYTES];
     while (bytepipe_pull_frame(in_p2c, &g_in_p2c_rd, &fh, rbuf, sizeof rbuf)) {
+        /* SSH honey shell (Phase B) · in-band control markers (R1/R4) · these
+         * are NOT wire data — never tcp_send them. */
+        if (fh.local_port == BYTEPIPE_PORT_SHELL_START) {
+            /* R1 · stash + continue · the op/shell-window loop hoists the spawn
+             * OUT of this drain (re-entering orch_fault_loop here would corrupt
+             * g_in_p2c_rd via the nested idle drain). */
+            if (g_bytepipe3_ready) g_ssh_shell_pending = fh.conn_id;
+            continue;
+        }
+        if (fh.local_port == BYTEPIPE_PORT_SHELL_KILL) {
+            orch_ssh_shell_kill(fh.conn_id);         /* R4 · attacker gone · reap busybox */
+            continue;
+        }
         struct tcp_conn *c = tcp_conn_by_id(fh.conn_id);
         if (!c) continue;                            /* conn closed · drop reply */
         /* N2-R · tcp_send_data caps one segment at TCP_TX_BUF_SIZE (256 B), so a
@@ -765,6 +862,12 @@ int main(int argc, char *argv[]) {
         orch_bytepipe_drain_p2c();
         /* N2-T · drain inbound reply frames (in_p2c) → tcp_send_data by conn_id. */
         orch_bytepipe_drain_in_p2c();
+        /* SSH honey shell (Phase B) · R1 · hoist the busybox spawn OUT of the
+         * drain (the SHELL_START handler only stashed the conn_id). */
+        if (g_ssh_shell_pending) {
+            uint16_t cid = g_ssh_shell_pending; g_ssh_shell_pending = 0;
+            orch_ssh_shell_run(cid);
+        }
 
         seL4_Word badge;
         /* N2-T · honeypot idle-pump: NON-blocking receive so the inbound TCP
@@ -1327,6 +1430,12 @@ int main(int argc, char *argv[]) {
                         orch_bytepipe_drain_p2c();
                         /* N2-T · drain inbound reply frames (in_p2c) → tcp_send_data. */
                         orch_bytepipe_drain_in_p2c();
+                        /* SSH honey shell (Phase B) · R1 · hoist the busybox spawn
+                         * OUT of the drain (SHELL_START only stashed the conn_id). */
+                        if (g_ssh_shell_pending) {
+                            uint16_t cid = g_ssh_shell_pending; g_ssh_shell_pending = 0;
+                            orch_ssh_shell_run(cid);
+                        }
 
                         seL4_Word shell_badge = 0;
                         /* N2-T · honeypot idle-pump in the operator/demo sub-loop:
