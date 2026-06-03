@@ -25,6 +25,20 @@
 #define SSH_MSG_USERAUTH_REQUEST 50
 #define SSH_MSG_USERAUTH_FAILURE 51
 #define SSH_MSG_USERAUTH_BANNER  53
+/* SSH connection protocol (RFC 4254) — Phase A channel layer */
+#define SSH_MSG_USERAUTH_SUCCESS       52
+#define SSH_MSG_GLOBAL_REQUEST         80
+#define SSH_MSG_REQUEST_FAILURE        82
+#define SSH_MSG_CHANNEL_OPEN           90
+#define SSH_MSG_CHANNEL_OPEN_CONFIRM   91
+#define SSH_MSG_CHANNEL_OPEN_FAILURE   92
+#define SSH_MSG_CHANNEL_WINDOW_ADJUST  93
+#define SSH_MSG_CHANNEL_DATA           94
+#define SSH_MSG_CHANNEL_EOF            96
+#define SSH_MSG_CHANNEL_CLOSE          97
+#define SSH_MSG_CHANNEL_REQUEST        98
+#define SSH_MSG_CHANNEL_SUCCESS        99
+#define SSH_MSG_CHANNEL_FAILURE        100
 
 enum { SSH_PHASE_FRESH = 0, SSH_PHASE_IDSENT, SSH_PHASE_KEXED, SSH_PHASE_AUTH };
 
@@ -53,6 +67,11 @@ typedef struct {
     uint8_t  mac_in[32], mac_out[32]; /* hmac-sha2-256 integrity keys (Int_c2s / Int_s2c) */
     uint32_t pllen;
     uint8_t  pl[SSH_PL_MAX];      /* decrypted-payload scratch for dispatch */
+    /* Phase A connection/channel protocol */
+    uint8_t  auth_fails;     /* password attempts rejected so far (accept on the 3rd) */
+    uint8_t  shell_active;   /* a "shell"/"exec" CHANNEL_REQUEST succeeded */
+    uint32_t peer_chan;      /* the client's sender-channel id (recipient for our channel msgs) */
+    uint32_t peer_window;    /* client's advertised receive window (we decrement as we send DATA) */
 } ssh_conn_t;
 
 #endif /* NET_PHANTOM_SSH_TRANSPORT_H */
