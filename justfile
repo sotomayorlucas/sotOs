@@ -333,6 +333,11 @@ test-sotnet-fp-unit:
     cc -I include src/test/sotnet_fp_unit/sotnet_fp_unit.c src/sotnet/tcp_fp.c -o /tmp/sotnet_fp_unit
     /tmp/sotnet_fp_unit
 
+# arc ζ1 · host unit test for the pure SSH wire encoders (byte-exact mpint/string/framer).
+test-ssh-kex-unit:
+    cc -I include src/test/ssh_kex_unit/ssh_kex_unit.c src/net-phantom/ssh_wire.c -o /tmp/ssh_kex_unit
+    /tmp/ssh_kex_unit
+
 # Enable diagnostic traces (kernel + fs).  Rebuilds.
 # Output prefixes: [k:mrs-fault] [k:iretq] [k:sysrt] [fs] ...
 trace-on:
