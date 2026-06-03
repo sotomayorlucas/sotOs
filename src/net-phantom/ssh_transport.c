@@ -25,18 +25,32 @@ static ssh_conn_t g_ssh[SSH_SESS_MAX];
 static const char SSH_ID[]   = "SSH-2.0-OpenSSH_9.6\r\n";  /* sent on the wire (with CRLF) */
 static const char SSH_VS[]   = "SSH-2.0-OpenSSH_9.6";       /* V_S for H (CRLF stripped, 19B) */
 
-static ssh_conn_t *ssh_slot(uint16_t conn_id) {
+static void ssh_slot_init(ssh_conn_t *c, uint16_t conn_id) {
+    memset(c, 0, sizeof *c);
+    c->used = 1; c->conn_id = conn_id; c->phase = SSH_PHASE_FRESH;
+}
+
+/* Find-or-allocate the slot for conn_id. `fresh_connect` (the len==0 ESTABLISHED
+ * greet) means a NEW TCP connection — reset any stale slot for this conn_id so a
+ * reused conn_id (the 16-bit counter wraps) starts clean and re-greets. With no
+ * CONN_CLOSE hook in ζ1, slot reclamation relies on (a) fresh-reset on reuse and
+ * (b) evicting a TERMINAL slot (aborted or completed KEX) before any in-flight
+ * one when the pool is full — so a flood of malformed handshakes cannot wedge an
+ * active session (a CONN_CLOSE-driven free is a ζ2 follow-up). */
+static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
     for (int i = 0; i < SSH_SESS_MAX; ++i)
-        if (g_ssh[i].used && g_ssh[i].conn_id == conn_id) return &g_ssh[i];
-    for (int i = 0; i < SSH_SESS_MAX; ++i)
-        if (!g_ssh[i].used) {
-            memset(&g_ssh[i], 0, sizeof g_ssh[i]);
-            g_ssh[i].used = 1; g_ssh[i].conn_id = conn_id; g_ssh[i].phase = SSH_PHASE_FRESH;
+        if (g_ssh[i].used && g_ssh[i].conn_id == conn_id) {
+            if (fresh_connect) ssh_slot_init(&g_ssh[i], conn_id);
             return &g_ssh[i];
         }
-    /* full → recycle slot 0 (zero it so no stale KEX state leaks) */
-    memset(&g_ssh[0], 0, sizeof g_ssh[0]);
-    g_ssh[0].used = 1; g_ssh[0].conn_id = conn_id; g_ssh[0].phase = SSH_PHASE_FRESH;
+    for (int i = 0; i < SSH_SESS_MAX; ++i)
+        if (!g_ssh[i].used) { ssh_slot_init(&g_ssh[i], conn_id); return &g_ssh[i]; }
+    /* pool full → evict a terminal slot (aborted/KEXED) before an in-flight one */
+    for (int i = 0; i < SSH_SESS_MAX; ++i)
+        if (g_ssh[i].aborted || g_ssh[i].phase == SSH_PHASE_KEXED) {
+            ssh_slot_init(&g_ssh[i], conn_id); return &g_ssh[i];
+        }
+    ssh_slot_init(&g_ssh[0], conn_id);   /* all 8 in-flight (rare) → recycle slot 0 */
     return &g_ssh[0];
 }
 
@@ -152,8 +166,8 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
         uint32_t linelen = nl;                       /* bytes before '\n' */
         if (linelen > 0 && c->rx[linelen - 1] == '\r') linelen--;  /* strip CR */
         if (linelen >= 4 && memcmp(c->rx, "SSH-", 4) == 0) {
-            uint32_t cap = linelen < SSH_VC_MAX ? linelen : SSH_VC_MAX;
-            memcpy(c->vc, c->rx, cap); c->vc_len = cap; c->id_done = 1;
+            if (linelen >= SSH_VC_MAX) { c->aborted = 1; return off; }  /* over-long ID → never hash a truncated V_C */
+            memcpy(c->vc, c->rx, linelen); c->vc_len = linelen; c->id_done = 1;
         }
         /* shift the line (incl '\n') out of rx; non-SSH preamble lines are skipped */
         uint32_t adv = nl + 1;
@@ -164,8 +178,12 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     /* (2) binary packets */
     while (c->rxlen >= 4) {
         uint32_t pktlen = be32(c->rx);
-        if (pktlen < 2 || pktlen + 4 > SSH_RX_MAX) { c->aborted = 1; return off; }
-        uint32_t total = 4 + pktlen;
+        /* No-wrap bound: SSH_RX_MAX-4 is a positive compile-time constant, so this
+         * rejects every pktlen that would overflow `4 + pktlen` (the old `pktlen+4
+         * > SSH_RX_MAX` wrapped → total could be 0 → infinite loop wedging the
+         * single-threaded phantom drain loop on a ~6-byte hostile frame). */
+        if (pktlen < 2 || pktlen > (uint32_t)(SSH_RX_MAX - 4)) { c->aborted = 1; return off; }
+        uint32_t total = 4 + pktlen;                 /* guaranteed 6..SSH_RX_MAX → loop always advances */
         if (c->rxlen < total) break;                 /* wait for the rest of the packet */
         uint8_t padlen = c->rx[4];
         if ((uint32_t)padlen + 1 > pktlen) { c->aborted = 1; return off; }
@@ -177,6 +195,10 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 if (plen > SSH_IC_MAX) { c->aborted = 1; return off; }  /* never hash a truncated I_C */
                 memcpy(c->ic, payload, plen); c->ic_len = plen;
             } else if (msg == SSH_MSG_KEX_ECDH_INIT) {
+                /* Reject a repeated KEX (post-NEWKEYS rekey / flood) — without this
+                 * an attacker can pack many KEX_ECDH_INITs into one buffer and force
+                 * an RSA-2048 sign per packet (CPU-amplification DoS). */
+                if (c->phase == SSH_PHASE_KEXED) { c->aborted = 1; return off; }
                 /* payload = byte 30 || string Q_C (32 bytes) */
                 if (plen >= 1 + 4) {
                     uint32_t qclen = be32(payload + 1);
@@ -195,7 +217,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
 /* :22 dispatch entry (called per inbound frame from main.c). */
 uint32_t ssh_respond(uint16_t conn_id, const uint8_t *req, uint32_t reqlen,
                      uint8_t *out, uint32_t outmax) {
-    ssh_conn_t *c = ssh_slot(conn_id);
+    ssh_conn_t *c = ssh_slot(conn_id, reqlen == 0);   /* len==0 greet = a new TCP connection */
     if (c->aborted) return 0;
     uint32_t off = 0;
 
