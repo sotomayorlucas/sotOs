@@ -58,6 +58,11 @@ extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
                         const char *const argv[], int initial_tier,
                         uint64_t pledge, bool trusted);
+/* P4a · the real from-scratch init parameterized on a caller-provided state,
+ * so independent sotboxes can coexist (concurrent multi-spawn). */
+extern int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long elf_size,
+                             const char *const argv[], int initial_tier,
+                             uint64_t pledge_mask, bool trusted);
 extern void orch_fault_loop(seL4_CPtr shared_ep);
 extern seL4_CPtr orch_get_fault_ep(void);
 extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
