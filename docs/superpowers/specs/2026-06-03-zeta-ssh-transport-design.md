@@ -66,8 +66,8 @@ typedef struct {
     uint8_t  id_done;                                   /* client ID line parsed */
     /* exchange-hash inputs (captured verbatim) */
     uint8_t  vc[256];  uint32_t vc_len;                /* client ID, CRLF stripped */
-    uint8_t  ic[1400]; uint32_t ic_len;                /* client KEXINIT payload  */
-    uint8_t  is[400];  uint32_t is_len;                /* server KEXINIT payload   */
+    uint8_t  ic[2048]; uint32_t ic_len;                /* client KEXINIT payload (ABORT, don't truncate, on overflow — a short I_C corrupts H) */
+    uint8_t  is[400];  uint32_t is_len;                /* server KEXINIT payload (captured BEFORE ssh_pkt framing) */
     uint8_t  scalar[32]; uint8_t qs[32];               /* our ephemeral X25519     */
     uint8_t  session_id[32];                            /* = first H (for ζ2 KDF)   */
     /* ζ2 only: derived keys, per-dir seqnums + AES-CTR counters, recv cipher state */
@@ -79,15 +79,23 @@ KEXINIT) → KEXED (sent KEX_ECDH_REPLY + NEWKEYS; ζ1 terminal) → [ζ2] ENCRY
 ## ζ1 — cleartext KEX core (this branch, ships v0.79.0-ssh-kex)
 
 1. **FRESH + greet (len==0):** emit `V_S + CRLF` then the **server KEXINIT** (msg 20) with concrete
-   name-lists: `kex=curve25519-sha256`, `server_host_key=rsa-sha2-256` (advertise
-   `rsa-sha2-256,rsa-sha2-512`), `enc_c2s=enc_s2c=aes128-ctr`, `mac_c2s=mac_s2c=hmac-sha2-256`,
+   name-lists: `kex=curve25519-sha256`, `server_host_key=rsa-sha2-256` **ONLY** (do NOT also advertise
+   rsa-sha2-512 — the OpenSSH client lists 512 before 256, so advertising both makes it negotiate 512,
+   but we only sign SHA-256 → RFC 8332 §3.2 algname mismatch → hard reject; LIVE-VERIFIED gate-blocker),
+   `enc_c2s=enc_s2c=aes128-ctr`, `mac_c2s=mac_s2c=hmac-sha2-256`,
    `compression=none`, languages empty, `first_kex_follows=0`, `reserved=0`. Capture the KEXINIT payload
    (msg-20…reserved) as `I_S`. → IDSENT.
 2. **Accumulate inbound** into `rx`; parse the client ID line (`"SSH-2.0-…\r\n"`, capture `V_C`
    CRLF-stripped), then parse complete binary packets. On the client **KEXINIT** (msg 20) capture its
    payload verbatim as `I_C`. On **KEX_ECDH_INIT** (msg 30) extract `Q_C` (the 32-byte string).
-3. **KEX:** generate `scalar` (`tls_rng_fill`), `Q_S = mulgen(scalar)`, `K = mul(Q_C, scalar)` (abort if
-   all-zero). Build `K_S = string"ssh-rsa" || mpint e || mpint n`. Compute
+3. **KEX:** generate `scalar` (`tls_rng_fill`), `Q_S = mulgen(scalar)`, `K = mul(Q_C, scalar)`.
+   **NO byte-swap** — BearSSL's `br_ec_c25519_m31` consumes/emits the X25519 point + scalar in RFC 7748
+   wire form; `Q_S`/`Q_C` hash as the raw 32 bytes, and the 32-byte shared output is fed straight into
+   `ssh_put_mpint` with `byte[0]` as the most-significant byte (identical to OpenSSH `kexc25519.c`). **The
+   all-zero scan of `K` is the MANDATORY guard** (OR-fold all 32 bytes → abort if zero); `mul`'s return
+   value is only a length sanity check (BearSSL `api_mul` never returns 0 for a bad/low-order point).
+   Build `K_S = string"ssh-rsa" || mpint e || mpint n` (ONE shared buffer, hashed AND sent — `n` leads
+   with 0xE7 so its mpint body is 257 bytes). Compute
    `H = SHA256(string V_C || string V_S || string I_C || string I_S || string K_S || string Q_C ||
    string Q_S || mpint K)`. `session_id = H`. Sign: `sig_blob = string"rsa-sha2-256" || string
    RSASSA-PKCS1v1.5(SHA256, H)`.

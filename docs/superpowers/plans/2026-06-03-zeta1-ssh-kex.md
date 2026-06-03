@@ -42,9 +42,15 @@ sign). `inbound_ssh.c::ssh_respond` delegates to it. A host unit test gates the 
 
 - [ ] **Step 2: Host unit test.** `src/test/ssh-kex-unit/main.c` asserts the RFC 4251 §5 mpint vectors:
   `0 → 00000000`; `{0x00,0x80} → 00000002 0080`; `{0x09,0xa3,0x78,0xf9,0xb2,0xe3,0x32,0xa7} →
-  00000008 09a378f9b2e332a7`; a value with leading zeros `{0x00,0x00,0x12,0x34} → 00000002 1234`; and
-  `ssh_put_string("ssh-rsa") → 00000007 7373682d727361`. Add a `just test-ssh-kex-unit` target (mirror
-  `just test-sotnet-fp-unit`). Build it natively (host gcc), run, assert all vectors pass.
+  00000008 09a378f9b2e332a7`; leading zeros `{0x00,0x00,0x12,0x34} → 00000002 1234`; and
+  `ssh_put_string("ssh-rsa") → 00000007 7373682d727361`. **PLUS (review patch 4 — the load-bearing
+  boundary cases):** `{0xff} → 00000002 00ff` (minimal MSB prepend); `e={0x01,0x00,0x01} → 00000003
+  010001` (the host-key exponent, MSB clear → no prepend); empty `ssh_put_string("") → 00000000`; and
+  **the RSA modulus `n` = `TA0_RSA_N` (256 bytes, first byte 0xE7, MSB set) → length prefix `00 00 01 01`
+  + a prepended `0x00` + the 256 bytes (257-byte body)** — this is the >127-byte boundary where the u32
+  length's upper bytes go non-zero, untested by the small vectors and the single most load-bearing mpint
+  in the handshake. Optionally add the RFC 7748 §5.2 X25519 known-answer vector to confirm no byte-swap.
+  Add a `just test-ssh-kex-unit` target (mirror `just test-sotnet-fp-unit`); build native, run, assert.
 
 - [ ] **Step 3: The `ssh_conn_t` struct + constants** in the header (per the spec — phase enum FRESH/
   IDSENT/KEXED, rx buffer, vc/ic/is/scalar/qs/session_id). Define `SSH_RX_MAX 2560`, the msg constants
@@ -60,9 +66,12 @@ sign). `inbound_ssh.c::ssh_respond` delegates to it. A host unit test gates the 
 
 - [ ] **Step 1: `ssh_build_kexinit(out, cap, is_buf, &is_len)`** — build the KEXINIT payload (byte 20 +
   16-byte cookie from `tls_rng_fill` + the 10 name-lists + first_kex_follows=0 + reserved=0), copy the
-  payload (msg20…reserved, NOT the packet framing) into `is_buf` as `I_S`, and frame it with `ssh_pkt`
-  into `out`. Name-lists: `curve25519-sha256` / `rsa-sha2-256,rsa-sha2-512` / `aes128-ctr` (×2) /
-  `hmac-sha2-256` (×2) / `none` (×2) / empty (×2).
+  payload (msg20…reserved, NOT the packet framing) into `is_buf` as `I_S` **BEFORE** framing, then frame
+  it with `ssh_pkt_local` into `out`. Name-lists (in order): `curve25519-sha256` / **`rsa-sha2-256`
+  (ONLY — NOT rsa-sha2-512; see review patch 1, the live-verified gate-blocker)** / `aes128-ctr` (×2) /
+  `hmac-sha2-256` (×2) / `none` (×2) / empty (×2). **`ssh_pkt` is `static` in `inbound_ssh.c` and cannot
+  be called from `ssh_transport.c` (separate TU) → `ssh_transport.c` carries its own `ssh_pkt_local`
+  copy** (the RFC 4253 §6 padding math is verified correct).
 
 - [ ] **Step 2: Reassembly + parse.** `ssh_rx_append(c, data, len)` appends into `c->rx` (bounded by
   SSH_RX_MAX → on overflow set an error/abort). A consume loop:
@@ -72,8 +81,10 @@ sign). `inbound_ssh.c::ssh_respond` delegates to it. A host unit test gates the 
   - Then parse complete binary packets from `rx`: need ≥4 bytes for `packet_length`; a full packet is
     `4 + packet_length` bytes. When complete, extract `payload = rx[5 .. 5+(packet_length-padding_length-1)]`
     (`padding_length = rx[4]`), dispatch on `payload[0]`, then shift the packet out of `rx`.
-  - Dispatch: msg 20 (KEXINIT) → capture the payload verbatim into `c->ic` as `I_C`. msg 30
-    (KEX_ECDH_INIT) → the payload is `byte 30 || string Q_C`; extract the 32-byte `Q_C` → hand to Task 3.
+  - Dispatch: msg 20 (KEXINIT) → capture the payload verbatim into `c->ic` as `I_C`; **if the payload
+    length > sizeof(c->ic) (2048), ABORT the connection — never hash a truncated I_C** (it would corrupt
+    H → "incorrect signature"). msg 30 (KEX_ECDH_INIT) → the payload is `byte 30 || string Q_C`; extract
+    the 32-byte `Q_C` → hand to Task 3.
 
 - [ ] **Step 3: Commit** (`feat(ssh-ζ1): server KEXINIT + inbound reassembly/packet parser`).
 
@@ -84,9 +95,12 @@ sign). `inbound_ssh.c::ssh_respond` delegates to it. A host unit test gates the 
 **Files:** Modify `src/net-phantom/ssh_transport.c`.
 
 - [ ] **Step 1: X25519.** On KEX_ECDH_INIT(Q_C): `tls_rng_fill(c->scalar, 32)`; compute `c->qs` via
-  `br_ec_c25519_m31.mulgen(c->qs, c->scalar, 32, BR_EC_curve25519)`; copy `Q_C` to a 32-byte `k`; `int ok
-  = br_ec_c25519_m31.mul(k, 32, c->scalar, 32, BR_EC_curve25519)`; if `!ok` or `k` all-zero → abort
-  (drop/disconnect). `k` now holds the 32-byte shared secret (big-endian unsigned per RFC 7748/8731).
+  `br_ec_c25519_m31.mulgen(c->qs, c->scalar, 32, BR_EC_curve25519)`; copy `Q_C` to a 32-byte `k`; `uint32_t
+  ok = br_ec_c25519_m31.mul(k, 32, c->scalar, 32, BR_EC_curve25519)`. **The MANDATORY guard is the all-zero
+  scan: `uint8_t z=0; for i in 0..31: z |= k[i]; if (z==0) abort;`** (`mul` returns 0 only on a length
+  error, NEVER for a low-order/identity point → `!ok` alone is NOT a security guard; keep it as a length
+  sanity). `k` holds the 32-byte shared secret. **NO byte-swap** — feed `k` straight into `ssh_put_mpint`
+  with `k[0]` as MSB (BearSSL c25519 wire form == OpenSSH); `Q_S`/`Q_C` are the raw 32-byte strings.
 
 - [ ] **Step 2: K_S host-key blob.** `K_S = string"ssh-rsa" || mpint e || mpint n`, with `e = TA0_RSA_E`
   (`{01,00,01}`, 3 bytes) and `n = TA0_RSA_N` (256 bytes, `tls_cert.h`). Build into a `ks[]` buffer
@@ -135,10 +149,12 @@ needed, `src/net-phantom/CMakeLists.txt` (add `ssh_transport.c`).
 - [ ] **Step 1:** `just build` (BearSSL + net-phantom; no sotshell change → no rm-sotfs needed, but
   `ps -C qemu-system-x86_64` first → BLOCKED if operator QEMU). Expect clean compile.
 - [ ] **Step 2: Gate script** `tools/ssh-kex-gate.sh` — boot `run-honeypot-pcap` in bg, poll the log for
-  `[orch] N2 inbound LISTEN` (or `[tcp-server] LISTEN on local port :22`), then as the SOLE :22 connection
-  run `ssh-keyscan -p 18022 -T 15 127.0.0.1` and assert it prints a non-empty `ssh-rsa AAAA…` host-key
-  line; also assert the serial shows `[phantom-srv] inbound SSH KEX complete`. (Responder is
-  low-connection-budget per boot — one keyscan.)
+  the REAL marker `[tcp-server] LISTEN on local port :22` (tcp_server.c:215; the `[orch] N2 inbound
+  LISTEN` string is the combined one, fine too — pin to the literal). Then run
+  **`ssh-keyscan -4 -t rsa -p 18022 -T 15 127.0.0.1`** (the `-4 -t rsa` forces EXACTLY ONE IPv4
+  connection — the default opens 5, one per key type, which would consume 5/8 g_ssh slots with no
+  slot-free; `-t rsa` also proves exactly the rsa-sha2-256 path). Assert it prints a non-empty
+  `… ssh-rsa AAAA…` host-key line AND the serial shows `[phantom-srv] inbound SSH KEX complete`.
 - [ ] **Step 3 (CONTROLLER):** run it; record PASS (host key printed = X25519 + H + sig byte-exact). If
   ssh-keyscan reports "incorrect signature" → H/mpint encoding bug (iterate with `ssh-keyscan -v` /
   `ssh -v` debug output). Regression: confirm `:443`/`:80`/fake-C2 unaffected (boot delta vs v0.78.0).
