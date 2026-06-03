@@ -54,6 +54,10 @@ typedef enum {
 #define LUCAS_CONSOLE_WAIT_READ 0
 #define LUCAS_CONSOLE_WAIT_POLL 1
 
+/* SSH honey shell (Phase B) · console byte source (console_src field). */
+#define LUCAS_CONSOLE_SRC_SERIAL   0   /* UART (bbsh / operator) */
+#define LUCAS_CONSOLE_SRC_SSH_RING 1   /* SHELL_IN/OUT bytepipe (decrypted SSH) */
+
 #define LUCAS_MAX_FDS         16
 #define LUCAS_PATH_MAX        256
 #define LUCAS_INITIAL_STACK   (64 * 1024)
@@ -276,6 +280,11 @@ typedef struct lucas_state {
      * the one byte the UART RX wake delivers. */
     uint64_t                console_buf_vaddr;   /* valid when state==WAITING_FOR_CONSOLE: client dst for the byte */
     uint8_t                 console_interactive; /* 1 = stdout flushes per-write (no line buffer); set by bbsh spawn */
+    /* SSH honey shell (Phase B) · console byte source selector.  SERIAL = the
+     * UART (the bbsh / operator path); SSH_RING = the SHELL_IN/SHELL_OUT
+     * bytepipes (decrypted SSH stream · set by orch_ssh_shell_run). */
+    uint8_t                 console_src;         /* LUCAS_CONSOLE_SRC_{SERIAL,SSH_RING} */
+    uint32_t                shell_in_rd;         /* private read cursor into SHELL_IN (console_src==SSH_RING) */
     seL4_CPtr               console_reply_cslot; /* 0 = unallocated · ONE reusable reply cslot for console read-park.
                                                   * The arena vka's cspace_free is a NO-OP (reclaimed wholesale by
                                                   * revoke), so a fresh cslot per read-park would exhaust the 768-slot

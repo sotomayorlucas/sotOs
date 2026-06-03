@@ -30,6 +30,7 @@
 #include <sotos/audit_ipc.h>
 #include <sotfs/wal_ipc.h>
 #include <sotguard/event.h>
+#include <sotnet/bytepipe.h>   /* SSH honey shell · SHELL_IN/OUT bytepipes */
 
 /* Linux open() access-mode mask · O_RDONLY=0, O_WRONLY=1, O_RDWR=2.
  * Used by the unveil gate to map open flags to UNVEIL_R/W perms. */
@@ -207,8 +208,15 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
                 /* Interactive sotbox (bbsh): emit each byte raw + unbuffered so
                  * busybox's prompt ("/ # ", no trailing \n) and per-keystroke
                  * echo appear immediately — the line buffer would hide them
-                 * until a newline. */
-                serial_putc(c);
+                 * until a newline.  SSH honey shell (Phase B): when the console
+                 * source is the SSH ring, push the byte to SHELL_OUT (net-phantom
+                 * encrypts it as CHANNEL_DATA) instead of the UART. */
+                if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
+                    bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR,
+                                  (const uint8_t *)&c, 1);
+                } else {
+                    serial_putc(c);
+                }
                 continue;
             }
             if (c == '\n') {
@@ -342,11 +350,26 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
  * Returns: 1 (byte delivered) / 0 (count==0) / -EFAULT / -EAGAIN, OR
  * LUCAS_WAIT4_DEFERRED when the caller must propagate the park up to the fault
  * loop (do NOT fall through to a Reply). */
+/* SSH honey shell (Phase B) · fetch one console byte respecting console_src:
+ * SSH_RING pulls from the SHELL_IN bytepipe (the consumer cursor lives on the
+ * sotbox state), SERIAL reads the UART.  Returns the byte (0..255) or <0 if
+ * none is available right now (caller parks). */
+static int lucas_console_src_getbyte(lucas_state_t *st)
+{
+    if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
+        bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR;
+        uint8_t ch;
+        if (bytepipe_pull(in, &st->shell_in_rd, &ch, 1) == 1) return (int)ch;
+        return -1;
+    }
+    return lucas_console_getbyte();   /* existing UART path */
+}
+
 static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
                                           uint64_t count)
 {
     if (count == 0) return 0;
-    int b = lucas_console_getbyte();
+    int b = lucas_console_src_getbyte(st);
     if (b >= 0) {
         uint8_t ch = (uint8_t)b;
         if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, &ch, 1) != 0)
@@ -498,16 +521,24 @@ void lucas_console_resume_parked(void)
 
         int64_t r;
         if (st->console_wait_kind == LUCAS_CONSOLE_WAIT_POLL) {
-            /* poll(stdin,-1): only wake once the UART has a byte (do NOT consume
+            /* poll(stdin,-1): only wake once a byte is ready (do NOT consume
              * it — the client's follow-up read(fd0) drains it). Re-run the scan
-             * so revents is written back; wake with the ready-count. */
-            if (!lucas_console_data_ready()) continue;
+             * so revents is written back; wake with the ready-count.  SSH honey
+             * shell (Phase B): an SSH_RING box's readiness is the SHELL_IN ring,
+             * not the UART. */
+            if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
+                bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR;
+                if (__atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == st->shell_in_rd)
+                    continue;   /* no SSH byte yet · stay parked */
+            } else if (!lucas_console_data_ready()) {
+                continue;
+            }
             r = iomux_poll_scan(st, (uintptr_t)st->console_poll_fds_vaddr,
                                 (unsigned int)st->console_poll_nfds);
             if (r == 0) continue;   /* still nothing the client asked for · stay parked */
         } else {
-            /* read(fd0): deliver exactly one byte. */
-            int b = lucas_console_getbyte();
+            /* read(fd0): deliver exactly one byte (UART or SHELL_IN per console_src). */
+            int b = lucas_console_src_getbyte(st);
             if (b < 0) continue;
             uint8_t ch = (uint8_t)b;
             r = (lucas_copy_to_client(st, st->console_buf_vaddr, &ch, 1) == 0)
