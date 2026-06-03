@@ -478,6 +478,11 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * orch_trace_payload_reply_t (conn_id/found unused; page carries text). */
 #define ORCH_OP_QUERY_TRACE_GRAPH 36
 
+/* Pillar-4 P4a · concurrent 3-malware validation run · seeds the 3 canonical
+ * Tier-2 fixtures into a validation storage pool, runs one fault loop until all
+ * exit, then frees the pool.  No payload (the triple is orch-side). */
+#define ORCH_OP_VALIDATE 37
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* fake_pid (0 for system ring, e.g. DNS) */
