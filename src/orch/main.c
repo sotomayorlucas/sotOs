@@ -479,6 +479,12 @@ static void orch_bytepipe_drain_in_p2c(void)
     }
 }
 
+/* SSH honey shell (Phase B) · non-static wrapper so orch_fault_loop's idle
+ * branch (fault_loop.c, a separate TU) can drain in_p2c while busybox runs —
+ * the encrypted CHANNEL_DATA replies pushed by net-phantom must keep flowing
+ * during an SSH session.  Mirrors how sotnet_poll is reached from fault_loop.c. */
+void orch_bytepipe_drain_in_p2c_pub(void) { orch_bytepipe_drain_in_p2c(); }
+
 /* γ-3-γ-2b · pull up to `max` bytes from p2c via the SHARED read cursor (the
  * sole p2c consumer for real sotboxes · called from recvfrom_deliver). */
 uint32_t orch_bytepipe_p2c_pull(uint8_t *dst, uint32_t max)
