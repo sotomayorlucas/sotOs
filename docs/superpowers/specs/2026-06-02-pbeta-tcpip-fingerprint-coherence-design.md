@@ -16,11 +16,13 @@ program authorization ("Quiero todos … dejar completo todo para luego realizar
 Make the sotOs TCP/IP stack present a **single, coherent OS fingerprint across all protocols and probe
 types** — closing the residuals JA3S Fase 2 explicitly deferred:
 
-1. **IP-ID / DF coherence** — TCP already emits IP-ID=0 + DF=1 + TTL=64 (Fase 2). ICMP echo-reply
-   currently *echoes the prober's IP-ID* (it `memcpy`s the whole incoming frame) and never sets DF;
-   UDP uses IP-ID=`0x1234` (byte-swapped) + no DF. An nmap IP-ID sequence-class test (TI/CI/II) reads
-   three *different* IP-ID policies and flags the host as incoherent/synthetic. Unify all three to the
-   modern-Linux atomic-datagram profile (IP-ID=0, DF=1, TTL=64) behind one helper.
+1. **IP-ID / DF coherence** — match the **measured** real-Linux per-path IP-ID/DF model (captured, not
+   guessed — see "Measured Linux reference" below). ICMP echo-reply currently *echoes the prober's IP-ID*
+   (it `memcpy`s the whole incoming frame, so IP-ID tracks the *input* — the egregious tell) and never
+   sets a coherent DF; UDP uses IP-ID=`0x1234` (byte-swapped) + no DF. The fix is **not** a single
+   "unify to 0+DF" (that would be wrong for ICMP) but the per-path Linux profile: SYN-ACK + RST →
+   IP-ID 0, DF set; established-conn TCP segments + ICMP echo-reply + UDP → a **global incrementing**
+   IP-ID (nmap class "I"); DF set on TCP, **clear on ICMP/UDP**; TTL 64 everywhere.
 2. **Window-scale on RX** — the SYN-ACK advertises WS=10, but the stack never *parses* the peer's WS
    option, never stores it, and never applies it when interpreting the peer's advertised window. A
    stateful checker that opens with a non-default WS and small windows sees flow-control arithmetic that
@@ -33,6 +35,34 @@ types** — closing the residuals JA3S Fase 2 explicitly deferred:
    closed port.
 
 ---
+
+## Measured Linux reference (captured 2026-06-02 — don't-guess)
+
+Real `alpine:3.19` egress, captured guest-side via a podman netns + `tcpdump` sidecar (the α
+`tcpfp-compare.sh` pattern), parsed for IP-ID/DF/TTL. Pcap archived at
+`docs/superpowers/specs/2026-06-02-pbeta-linux-ipid-reference.pcap`:
+
+| egress packet | IP-ID | DF | TTL |
+|---|---|---|---|
+| ICMP echo-reply #1 | 29579 | **0** | 64 |
+| ICMP echo-reply #2 | 30480 (**+901, incrementing**) | **0** | 64 |
+| TCP SYN-ACK (listener) | **0** | **1** | 64 |
+| TCP data ACK (established) | 20976 (**incrementing**) | **1** | 64 |
+| TCP FIN-ACK | 20977 (**+1**) | **1** | 64 |
+| TCP RST (closed port) | **0** | **1** | 64 |
+
+**The model this dictates** (and corrects the first-draft "unify to 0+DF", which was wrong for ICMP):
+- **IP-ID = 0** for the socketless control segments: TCP **SYN-ACK** (listener path) and **RST**.
+- **IP-ID = global incrementing counter** (nmap class "I") for: TCP **established-conn** segments
+  (data/ACK/FIN), **ICMP** echo-reply, **UDP**.
+- **DF set** on all TCP; **DF clear (0)** on ICMP and UDP.
+- **TTL = 64** everywhere.
+
+This keeps the α-proven SYN-ACK fingerprint (IP-ID 0 + DF) intact while fixing the real tells: ICMP no
+longer echoes the prober's IP-ID (now its own incrementing, DF-clear stream) and TCP data segments
+increment like a real socket. A single global `g_ip_id` source yields nmap TI=Z (SYN-ACK/RST all-zero —
+matches the measured 0s) and II=I (ICMP incrementing — matches), i.e. a *coherent* Linux class across
+probe families.
 
 ## The verification constraint that shapes the architecture (verified)
 
@@ -63,13 +93,19 @@ functions (no I/O, no globals, no seL4). The existing builders (`tcp_send_segmen
 #include <stdint.h>
 #include <stddef.h>
 
-/* The single OS IP-layer fingerprint profile (modern TS-off Linux, atomic datagrams). */
-#define SOTFP_TTL      64
-#define SOTFP_IP_ID    0
-/* DF bit (0x4000) in network byte order, endian-correct on the wire. */
-uint16_t sotfp_df_be(void);
-/* Stamp ident=0, flags_frag=DF, ttl=64 on an IPv4 header (raw 20B at p). Recompute csum is caller's. */
-void     sotfp_ip_apply(void *ipv4_hdr20);
+#define SOTFP_TTL  64
+
+/* Stamp the IP-layer fingerprint onto a raw 20-byte IPv4 header: ident = ip_id_host
+ * (written network-order), DF bit per df_set, TTL=64. Caller recomputes csum after.
+ * Pure (operates on raw bytes; no globals). */
+void sotfp_ip_set(void *ipv4_hdr20, uint16_t ip_id_host, int df_set);
+
+/* Global incrementing IP-ID source (nmap class "I"). Returns the next id and advances.
+ * Used for ICMP / UDP / established-conn TCP segments; SYN-ACK and RST pass 0 instead. */
+uint16_t sotfp_next_ip_id(void);
+/* Seed the counter once at boot (e.g. low bits of rdtsc) so the start isn't predictable;
+ * optional — unseeded it is deterministic, which the host unit test relies on. */
+void     sotfp_ip_id_seed(uint16_t seed);
 
 /* Parse a TCP option block; return the window-scale shift (0..14), or 0 if absent/oversized. */
 uint8_t  sotfp_parse_wscale(const uint8_t *opts, size_t opt_len);
@@ -110,21 +146,33 @@ sotfp_action_t sotfp_unsolicited_action(uint8_t in_flags, int has_listener);
 
 ## Components
 
-### Component 1 — IP-ID/DF coherence (the clear win)
-- `tcp_fp.c`: `sotfp_ip_apply()` sets `ident=0; flags_frag=sotfp_df_be(); ttl=64`. `sotfp_df_be()` returns
-  `0x4000` in network byte order (endian-correct).
-- `src/sotnet/sotnet.c handle_icmp` (≈206-226): after the `memcpy(reply, frame, len)`, call
-  `sotfp_ip_apply(rep_ip)` **before** recomputing `hdr_csum`. Stops echoing the prober's IP-ID, adds DF.
-  (TTL already 64; now also IP-ID=0 + DF.)
-- `src/sotnet/sotnet.c sotnet_send_udp` (≈291-301): replace `ident=htons_(0x1234); flags_frag=0` with
-  `sotfp_ip_apply(ip)` before `hdr_csum`. Fixes the byte-order bug + adds DF + IP-ID=0.
-- `src/sotnet/tcp.c tcp_send_segment` (218-220) and `send_rst` (295-297): switch the inline
-  `ident=0/flags_frag=DF/ttl=64` to `sotfp_ip_apply()` — single source of truth (no behavior change;
-  TCP already emits this profile, so the α SYN-ACK gate is unaffected).
+### Component 1 — IP-ID/DF coherence (per the measured model)
+- `tcp_fp.c`: `sotfp_ip_set(ip, id, df)` writes `ident` (network order), the DF bit (0x4000 big-endian
+  iff `df`), and `ttl=64` onto the raw 20-byte header. `sotfp_next_ip_id()` returns `++g_ip_id`
+  (module-global; seeded by `sotfp_ip_id_seed` at sotnet init from low rdtsc bits).
+- `src/sotnet/sotnet.c handle_icmp` (≈206-226): after the IP-address swap, replace the `ttl=64`-only with
+  `sotfp_ip_set(rep_ip, sotfp_next_ip_id(), 0)` **before** recomputing `hdr_csum`. This stops echoing the
+  prober's IP-ID (the real tell) and matches the measured ICMP profile: **incrementing IP-ID, DF clear**.
+- `src/sotnet/sotnet.c sotnet_send_udp` (≈291-301): replace `ident=htons_(0x1234); flags_frag=0; ttl=64`
+  with `sotfp_ip_set(ip, sotfp_next_ip_id(), 0)` before `hdr_csum`. Fixes the byte-order bug; matches
+  UDP: **incrementing IP-ID, DF clear**.
+- `src/sotnet/tcp.c tcp_send_segment` (218-220): replace the inline `ident=0/DF/ttl` with
+  `sotfp_ip_set(ip, (flags & TCP_FLAG_SYN) ? 0 : sotfp_next_ip_id(), 1)` — **SYN-ACK → IP-ID 0**
+  (matches measured + keeps the α gate), **established data/ACK/FIN → incrementing** (matches the
+  measured data-segment increment, was wrongly 0), **DF set** always.
+- `src/sotnet/tcp.c send_rst` (295-297): `sotfp_ip_set(ip, 0, 1)` — **RST → IP-ID 0, DF set** (matches
+  measured). (`IP_FLAGS_DF` macro then has no remaining users — assert and remove/document.)
 
-### Component 2 — window-scale on RX
+### Component 2 — window-scale on RX (parse-only / forward-compat)
+**Framing (per the 5-critic adjudication):** this is **RX-parse correctness + forward-compat for >256 B
+replies**, *not* a fingerprint-coherence claim. `snd_wnd` is parsed and stored but **not read by send
+logic** (replies are ≤256 B, so flow-control is never exercised, and no nmap/p0f probe reads back our
+window arithmetic). It closes the "stack understands WScale on RX" residual the manifesto names for β and
+is proven by the unit test; it is honestly *not* observable externally. Kept (not cut) because the parser
+is small, well-tested, and the right home for future large-reply support.
 - `include/sotnet/tcp_conn.h struct tcp_conn`: add `uint8_t peer_wscale;` and `uint32_t snd_wnd;`
-  (after the seq cursors). `tcp_conn_alloc` already memsets → default 0.
+  (after the seq cursors), each commented `/* β · parse-only, not used in send logic */`.
+  `tcp_conn_alloc` already memsets → default 0.
 - `tcp_fp.c`: `sotfp_parse_wscale()` walks the option block (EOL=0 stop, NOP=1 skip-1, else
   `kind,len` TLV; on kind==3/len==3 return `opts[i+2]`, clamp ≤14; bounds-checked, never reads past
   `opt_len`).
@@ -180,18 +228,26 @@ this spec's results section. Best-effort (podman/netns availability); not a hard
 truth for the targets.
 
 ### (3) Live boot gate (controller, regression-delta vs v0.72.0)
-- `justfile`: `run-honeypot-pcap` adds a `hostfwd tcp::18099-:99` to an **unlistened** guest port.
-  The gate `ncat 127.0.0.1 18099` → SLIRP sends a clean SYN to guest:99 → no listener →
-  `sotfp_unsolicited_action` returns `RST` → guest emits RST → captured in `/tmp/honeypot.pcap`.
-  `tools/ipfp.py` (or `tcpfp.py` extended) parses the guest RST → assert **IP-ID=0, DF=1,
-  flags=RST|ACK, window=0** (SLIRP's SYN is non-ACK → `RST|ACK, ack=seq+1`, matching the table).
-- Existing **SYN-ACK fingerprint** on :80 still matches the α `sig_os` (no regression — ECE absent when
-  the client doesn't request ECN; `sotfp_ip_apply` emits the same bytes TCP already did).
-- Personas still serve (:80 HTTP, :443 TLS), regression markers green
+The β IP-ID change IS live-observable (the QEMU `filter-dump` taps the **guest side**, pre-SLIRP-rewrite,
+so the guest's true IP-IDs are in the pcap). The gate drives a real HTTP persona conn and asserts the
+*per-path* model:
+- **SYN-ACK on :80 → IP-ID 0, DF 1** (α regression: unchanged; β: SYN path still 0).
+- **HTTP-response data segments on :80 → IP-ID nonzero AND incrementing across segments** — this is the
+  β delta (data segments were IP-ID 0, now `g_ip_id++`). The real β proof SLIRP *can* deliver.
+- `justfile`: `run-honeypot-pcap` adds `hostfwd tcp::18099-:99` (unlistened). `ncat 127.0.0.1 18099` →
+  clean SYN → no listener → RST → captured → **IP-ID 0, DF 1, flags RST|ACK, window 0**. (Documents the
+  control-path; same as α for a SYN-trigger, so it is a regression check, not a β-distinguishing one.)
+- **Pre-gate α baseline:** also confirm an *unchanged* baseline RST shows IP-ID 0 / DF 1 (i.e. the :99
+  RST is the *guest's*, not a SLIRP RST — if it shows IP-ID≠0/DF=0 the RST is SLIRP's and that assertion
+  is demoted to documentation).
+- Existing **SYN-ACK `sig_os`** matches α (`tcpfp.py`); ECE absent for non-ECN clients (byte-identical).
+- Personas serve (:80 HTTP, :443 TLS), regression markers green
   (`0xc02f`, `0x3c44f3e1`, `0xbfc495ff`, `[p2b] fork-bomb frozen`, churn `250/250`, `invisible=YES`),
   root-fault 0, clean boot.
-- ICMP live-through-SLIRP is uncertain (SLIRP intercepts ICMP) → ICMP is **unit + reference** verified,
-  not a hard live assertion.
+- **Unit-test-only** (SLIRP can't deliver them): the RST seq/ack/flags quirks (ACK-triggered → bare RST),
+  the ECN echo, and the 11 non-SYN dispatcher cases (NULL/Xmas/ACK to open/closed). ICMP IP-ID/DF is
+  **unit + reference** verified (SLIRP intercepts ICMP). These are exhaustively covered by
+  `sotnet_fp_unit` + the measured reference pcap.
 
 ---
 
@@ -213,8 +269,13 @@ truth for the targets.
 6. **WS-RX is functionally inert** (≤256 B replies). Risk = over-claiming. The spec already demotes it to
    coherence + parsing; critics ensure the gate doesn't assert a behavior the stack can't exhibit.
 7. **The new `hostfwd :18099` + drop routing must not break existing inbound** (:80/:22/:443 personas).
-8. **Refactoring `send_rst`/`tcp_send_segment` to `sotfp_ip_apply` is behavior-preserving for TCP** — the
-   α gate (and the existing TLS/persona boots) must stay green; this is pure de-duplication.
+8. **`tcp_send_segment`'s IP-ID now branches on the SYN flag** (SYN→0, else→counter). The α gate
+   (SYN-ACK IP-ID 0) and the TLS/persona boots must stay green; data-segment IP-ID becoming nonzero is
+   the intended β change, not a regression.
+9. **Open-port = LISTEN only** (`tcp_conn_lookup` excludes LISTEN; there is no `tcp_conn_find_established`).
+   A port with only an ESTABLISHED conn (no LISTEN socket) is treated as *closed* for NULL/Xmas routing —
+   a documented scope limit, **low-risk** because sotOS only listens on :80/:22/:443 and only initiates
+   egress conns; no nmap probe in scope hits an established-but-unlistened port. Not fixing for β.
 
 ## Scope (out)
 - Full nmap -O OS-DB match / live active-probe delivery (SLIRP-blocked; unit-verified instead).

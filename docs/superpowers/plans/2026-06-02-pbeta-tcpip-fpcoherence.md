@@ -4,7 +4,7 @@
 
 **Goal:** Make the sotOs TCP/IP stack present one coherent OS fingerprint across protocols/probes — IP-ID=0+DF unified over TCP/ICMP/UDP, window-scale parsed on RX, and nmap T2-T7 + ECN probe responses matching real Linux.
 
-**Architecture:** Extract the fingerprint *logic* into a pure, dependency-free module `src/sotnet/tcp_fp.c` (functions: `sotfp_ip_apply`, `sotfp_parse_wscale`, `sotfp_rst_fields`, `sotfp_synack_flags`, `sotfp_unsolicited_action`). The existing builders (`handle_icmp`, `sotnet_send_udp`, `tcp_send_segment`, `send_rst`, `tcp_handle_packet`, `tcp_server_on_syn`, `tcp_client_on_synack`, `tcp_data_on_segment`) are refactored to *call* these. Because QEMU SLIRP can't deliver malformed active probes to the guest, the primary gate is a host unit test over the pure module; the live boot verifies only the SLIRP-deliverable RST + SYN-ACK + regression.
+**Architecture:** Extract the fingerprint *logic* into a leaf module `src/sotnet/tcp_fp.c` (functions: `sotfp_ip_set`, `sotfp_next_ip_id`/`sotfp_ip_id_seed`, `sotfp_parse_wscale`, `sotfp_rst_fields`, `sotfp_synack_flags`, `sotfp_unsolicited_action`). The existing builders (`handle_icmp`, `sotnet_send_udp`, `tcp_send_segment`, `send_rst`, `tcp_handle_packet`, `tcp_server_on_syn`, `tcp_client_on_synack`, `tcp_data_on_segment`) are refactored to *call* these. The IP-ID/DF model is the **measured** real-Linux per-path profile (SYN-ACK+RST→IP-ID 0/DF; ICMP/UDP/established-TCP→incrementing IP-ID; DF clear on ICMP/UDP), captured at `docs/superpowers/specs/2026-06-02-pbeta-linux-ipid-reference.pcap` — not guessed. Because QEMU SLIRP can't deliver malformed active probes to the guest, the primary gate is a host unit test over the pure logic; the live boot verifies the SLIRP-deliverable signals (SYN-ACK IP-ID 0 + **data-segment incrementing IP-ID** = the β delta, closed-port RST, regression).
 
 **Tech Stack:** C (freestanding seL4 + host-compiled unit test via `cc`), Python 3 stdlib (pcap parser), podman/tcpdump (best-effort reference capture), QEMU `filter-dump` pcap, `ncat`.
 
@@ -23,8 +23,8 @@
 | `src/test/sotnet_fp_unit/sotnet_fp_unit.c` (create) | Host unit test over `tcp_fp.c` (primary gate) | A |
 | `include/sotnet/tcp.h` (modify) | Add `TCP_FLAG_ECE`/`TCP_FLAG_CWR` | A |
 | CMake (sotnet lib) (modify) | Add `tcp_fp.c` to the sotnet library sources | A |
-| `src/sotnet/sotnet.c` (modify) | `handle_icmp` + `sotnet_send_udp` → `sotfp_ip_apply` | B |
-| `src/sotnet/tcp.c` (modify) | `tcp_send_segment`/`send_rst` → `sotfp_ip_apply`; `send_rst` RST quirks; dispatcher routing | B, D |
+| `src/sotnet/sotnet.c` (modify) | `handle_icmp`+`sotnet_send_udp` → `sotfp_ip_set` (incrementing, DF clear); seed at init | B |
+| `src/sotnet/tcp.c` (modify) | `tcp_send_segment`/`send_rst` → `sotfp_ip_set` (SYN-ACK/RST 0, data incrementing); `send_rst` RST quirks; dispatcher routing | B, D |
 | `include/sotnet/tcp_conn.h` (modify) | Add `peer_wscale` + `snd_wnd` fields | C |
 | `src/sotnet/tcp_server.c` (modify) | Parse peer WS from inbound SYN; ECN-echo SYN-ACK flags | C, D |
 | `src/sotnet/tcp_client.c` (modify) | Parse peer WS from inbound SYN-ACK | C |
@@ -88,17 +88,21 @@ After the existing `#define TCP_FLAG_ACK ...` line, add:
 #define SOTFP_F_ECE 0x40u
 #define SOTFP_F_CWR 0x80u
 
-/* The single OS IP-layer fingerprint profile (modern TS-off Linux, atomic
- * datagrams: IP-ID 0, Don't-Fragment set, TTL 64). */
+/* OS IP-layer fingerprint TTL (modern Linux). */
 #define SOTFP_TTL   64u
 
-/* Stamp ident=0, flags_frag=DF (0x4000 big-endian), ttl=64 onto a 20-byte IPv4
- * header. Operates on raw bytes (offsets per RFC 791) to stay leaf — caller
- * recomputes the header checksum AFTER this. */
-void sotfp_ip_apply(void *ipv4_hdr20);
+/* Stamp the IP fingerprint onto a 20-byte IPv4 header: ident = ip_id_host (written
+ * network/big-endian), DF bit set iff df_set, ttl=64. Raw-byte offsets (RFC 791) to
+ * stay leaf — caller recomputes the header checksum AFTER this. Per the MEASURED
+ * real-Linux model (see spec): SYN-ACK + RST pass ip_id=0,df=1; ICMP/UDP pass
+ * next-counter,df=0; established TCP segments pass next-counter,df=1. */
+void sotfp_ip_set(void *ipv4_hdr20, uint16_t ip_id_host, int df_set);
 
-/* DF bit (0x4000) in network byte order — for callers that want the uint16. */
-uint16_t sotfp_df_be(void);
+/* Global incrementing IP-ID source (nmap class "I"). Returns the next id, advances. */
+uint16_t sotfp_next_ip_id(void);
+/* Seed the counter once at sotnet init (derive from g_our_ip) so the start isn't a
+ * fixed 1; optional — unseeded it is deterministic, which the host unit test uses. */
+void     sotfp_ip_id_seed(uint16_t seed);
 
 /* Parse a TCP option block; return the window-scale shift (0..14), 0 if absent.
  * Bounds-checked: never reads past opt_len. */
@@ -127,26 +131,24 @@ sotfp_action_t sotfp_unsolicited_action(uint8_t in_flags, int has_listener);
 - [ ] **Step 4: Create `src/sotnet/tcp_fp.c`**
 
 ```c
-/* sotOs · sotNet · arc β · pure TCP/IP fingerprint logic. See tcp_fp.h. */
+/* sotOs · sotNet · arc β · TCP/IP fingerprint logic. See tcp_fp.h. */
 #include <sotnet/tcp_fp.h>
 
-uint16_t sotfp_df_be(void)
-{
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    return 0x4000u;
-#else
-    return __builtin_bswap16(0x4000u);   /* -> 0x0040 stored as bytes {0x40,0x00} */
-#endif
-}
+/* Global incrementing IP-ID source. Module-global mutable state (still leaf at LINK
+ * time — no external symbols). Starts at 0 -> first sotfp_next_ip_id() returns 1. */
+static uint16_t g_ip_id = 0;
 
-void sotfp_ip_apply(void *ipv4_hdr20)
+uint16_t sotfp_next_ip_id(void) { return ++g_ip_id; }
+void     sotfp_ip_id_seed(uint16_t seed) { g_ip_id = seed; }
+
+void sotfp_ip_set(void *ipv4_hdr20, uint16_t ip_id_host, int df_set)
 {
     uint8_t *p = (uint8_t *)ipv4_hdr20;
-    p[4] = 0x00;            /* ident hi  */
-    p[5] = 0x00;            /* ident lo  -> IP-ID = 0 */
-    p[6] = 0x40;            /* flags/frag hi -> DF (big-endian 0x4000) */
-    p[7] = 0x00;            /* flags/frag lo */
-    p[8] = (uint8_t)SOTFP_TTL;   /* ttl = 64 */
+    p[4] = (uint8_t)(ip_id_host >> 8);     /* ident hi (network/big-endian) */
+    p[5] = (uint8_t)(ip_id_host & 0xFFu);  /* ident lo */
+    p[6] = df_set ? 0x40 : 0x00;           /* flags hi: DF=0x4000 -> 0x40; frag-off bits 0 */
+    p[7] = 0x00;                           /* frag-offset lo = 0 (unfragmented) */
+    p[8] = (uint8_t)SOTFP_TTL;             /* ttl = 64 */
 }
 
 uint8_t sotfp_parse_wscale(const uint8_t *opts, size_t opt_len)
@@ -221,16 +223,25 @@ static int fails = 0;
 
 int main(void)
 {
-    /* --- sotfp_ip_apply --- */
+    /* --- sotfp_ip_set: SYN-ACK/RST profile (id 0, DF set) --- */
     uint8_t ip[20]; memset(ip, 0xAB, sizeof ip);
-    sotfp_ip_apply(ip);
+    sotfp_ip_set(ip, 0, 1);
     CHECK(ip[4] == 0x00 && ip[5] == 0x00);      /* IP-ID 0 */
-    CHECK(ip[6] == 0x40 && ip[7] == 0x00);      /* DF set, big-endian */
+    CHECK(ip[6] == 0x40 && ip[7] == 0x00);      /* DF set, big-endian 0x4000 */
     CHECK(ip[8] == 64);                          /* TTL */
+    /* --- sotfp_ip_set: ICMP/UDP profile (counter id, DF clear) --- */
+    memset(ip, 0xAB, sizeof ip);
+    sotfp_ip_set(ip, 0x1234, 0);
+    CHECK(ip[4] == 0x12 && ip[5] == 0x34);      /* IP-ID written network/big-endian */
+    CHECK(ip[6] == 0x00 && ip[7] == 0x00);      /* DF CLEAR (ICMP/UDP) */
+    CHECK(ip[8] == 64);
 
-    /* --- sotfp_df_be: wire bytes must be {0x40,0x00} --- */
-    uint16_t df = sotfp_df_be(); uint8_t dfb[2]; memcpy(dfb, &df, 2);
-    CHECK(dfb[0] == 0x40 && dfb[1] == 0x00);
+    /* --- sotfp_next_ip_id increments; seed resets (nmap class "I") --- */
+    sotfp_ip_id_seed(100);
+    CHECK(sotfp_next_ip_id() == 101);
+    CHECK(sotfp_next_ip_id() == 102);
+    sotfp_ip_id_seed(0);
+    CHECK(sotfp_next_ip_id() == 1);             /* unseeded base -> first id nonzero */
 
     /* --- sotfp_parse_wscale --- */
     /* The real Linux SYN-ACK option block: MSS,NOP,NOP,SACKperm,NOP,WS=10 */
@@ -265,6 +276,8 @@ int main(void)
           == (SOTFP_F_SYN | SOTFP_F_ACK | SOTFP_F_ECE));
     CHECK(sotfp_synack_flags(SOTFP_F_SYN | SOTFP_F_ECE)   /* ECE without CWR -> no echo */
           == (SOTFP_F_SYN | SOTFP_F_ACK));
+    CHECK(sotfp_synack_flags(SOTFP_F_SYN | SOTFP_F_CWR)   /* CWR without ECE -> no echo */
+          == (SOTFP_F_SYN | SOTFP_F_ACK));
 
     /* --- sotfp_unsolicited_action (the T2-T7 table) --- */
     CHECK(sotfp_unsolicited_action(SOTFP_F_SYN, 1) == SOTFP_ACT_SYN_ACCEPT);  /* SYN -> open */
@@ -278,7 +291,10 @@ int main(void)
     CHECK(sotfp_unsolicited_action(SOTFP_F_RST, 1) == SOTFP_ACT_DROP);         /* never answer RST */
     CHECK(sotfp_unsolicited_action(SOTFP_F_RST, 0) == SOTFP_ACT_DROP);
     CHECK(sotfp_unsolicited_action(SOTFP_F_SYN|SOTFP_F_FIN, 1) == SOTFP_ACT_SYN_ACCEPT); /* T3 SYN wins */
-    CHECK(sotfp_unsolicited_action(SOTFP_F_SYN|SOTFP_F_ACK, 0) == SOTFP_ACT_RST);        /* stray SYN+ACK */
+    CHECK(sotfp_unsolicited_action(SOTFP_F_SYN|SOTFP_F_ACK, 0) == SOTFP_ACT_RST);        /* stray SYN+ACK -> closed */
+    CHECK(sotfp_unsolicited_action(SOTFP_F_SYN|SOTFP_F_ACK, 1) == SOTFP_ACT_RST);        /* stray SYN+ACK -> open */
+    /* adversarial WScale parse: olen=0 must not hang/OOB */
+    { const uint8_t bad[] = {0x03,0x00,0x0a}; CHECK(sotfp_parse_wscale(bad, sizeof bad) == 0); }
 
     if (fails == 0) printf("[sotnet_fp] all cases OK\n");
     else            printf("[sotnet_fp] %d FAIL\n", fails);
@@ -302,6 +318,18 @@ grep -rln 'tcp_server.c' --include=CMakeLists.txt .
 ```
 Add `tcp_fp.c` to the same `add_library`/sources list as `tcp.c` (alphabetical/adjacent to the other `tcp_*.c`). Keep the existing formatting.
 
+- [ ] **Step 7b: Add a `justfile` recipe so the primary gate is runnable/automatic**
+
+In `justfile`, add a recipe near the other test/tool recipes:
+```make
+# arc β · host unit test for the pure TCP/IP fingerprint logic (the primary β gate).
+test-sotnet-fp-unit:
+    cc -I include src/test/sotnet_fp_unit/sotnet_fp_unit.c src/sotnet/tcp_fp.c -o /tmp/sotnet_fp_unit
+    /tmp/sotnet_fp_unit
+```
+(Match the justfile's existing recipe indentation/style — it uses 4-space or tab bodies; copy a neighbor.)
+Run it: `just test-sotnet-fp-unit` → `[sotnet_fp] all cases OK`.
+
 - [ ] **Step 8: Build the full image to confirm `tcp_fp.c` compiles in the seL4 toolchain**
 
 Run: `just build`
@@ -310,7 +338,7 @@ Expected: exit 0, image built, no warnings on `tcp_fp.c`. (No behavior change ye
 - [ ] **Step 9: Commit**
 
 ```bash
-git add include/sotnet/tcp_fp.h src/sotnet/tcp_fp.c src/test/sotnet_fp_unit/sotnet_fp_unit.c include/sotnet/tcp.h
+git add include/sotnet/tcp_fp.h src/sotnet/tcp_fp.c src/test/sotnet_fp_unit/sotnet_fp_unit.c include/sotnet/tcp.h justfile
 git add $(grep -rln 'tcp_server.c' --include=CMakeLists.txt .)
 git commit -m "feat(pbeta): pure TCP/IP fingerprint-logic module tcp_fp + host unit test
 
@@ -319,11 +347,15 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 
 ---
 
-## Task B: Component 1 — IP-ID/DF coherence (wire `sotfp_ip_apply` into all egress)
+## Task B: Component 1 — IP-ID/DF coherence (the MEASURED per-path Linux model)
+
+**The per-path model (measured real `alpine:3.19`, see spec):** SYN-ACK + RST → IP-ID **0**, DF **1**;
+established-conn TCP segments + ICMP echo-reply + UDP → **incrementing** IP-ID (`sotfp_next_ip_id()`);
+DF **1** on TCP, **0** on ICMP/UDP; TTL **64** everywhere.
 
 **Files:**
-- Modify: `src/sotnet/sotnet.c` (`handle_icmp` ≈206-226, `sotnet_send_udp` ≈291-301)
-- Modify: `src/sotnet/tcp.c` (`tcp_send_segment` 215-225, `send_rst` 293-301)
+- Modify: `src/sotnet/sotnet.c` (`handle_icmp` ≈206-226, `sotnet_send_udp` ≈291-301, sotnet init for the seed)
+- Modify: `src/sotnet/tcp.c` (`tcp_send_segment` 218-220, `send_rst` 295-297)
 
 - [ ] **Step 1: Add the include to both files**
 
@@ -332,7 +364,7 @@ In `src/sotnet/sotnet.c` and `src/sotnet/tcp.c`, add near the other `#include <s
 #include <sotnet/tcp_fp.h>
 ```
 
-- [ ] **Step 2: `handle_icmp` — stop echoing the prober's IP-ID; set IP-ID=0 + DF + TTL**
+- [ ] **Step 2: `handle_icmp` — own incrementing IP-ID + DF clear (matches measured ICMP)**
 
 In `src/sotnet/sotnet.c`, in `handle_icmp`, the current block (≈220-226):
 ```c
@@ -350,16 +382,17 @@ becomes:
     uint32_t tmp_ip   = rep_ip->src;
     rep_ip->src       = rep_ip->dst;
     rep_ip->dst       = tmp_ip;
-    /* β · coherent IP fingerprint: IP-ID 0 + DF + TTL 64 (was echoing the
-     * prober's IP-ID via the memcpy above, with no DF). Note: ihl is 20 here
-     * for a normal probe; sotfp_ip_apply stamps the fixed 20-byte prefix. */
-    sotfp_ip_apply(rep_ip);
+    /* β · ICMP echo-reply IP fingerprint (MEASURED real Linux): own INCREMENTING
+     * IP-ID + DF CLEAR + TTL 64. Was echoing the prober's IP-ID (via the memcpy
+     * above) with no DF — the egregious tell. ihl==20 for a normal echo. */
+    sotfp_ip_set(rep_ip, sotfp_next_ip_id(), 0);
     rep_ip->hdr_csum  = 0;
     rep_ip->hdr_csum  = inet_csum(rep_ip, (size_t)ihl);
 ```
-(`sotfp_ip_apply` writes the first 20 bytes; for IPv4 with options `ihl>20` the option bytes after offset 20 are untouched, which is correct — but a normal echo request has `ihl==20`.)
+(`sotfp_ip_set` writes the first 20 bytes; for IPv4 with options `ihl>20` the option bytes after offset
+20 are untouched, which is correct — a normal echo request has `ihl==20`.)
 
-- [ ] **Step 3: `sotnet_send_udp` — fix the IP-ID byte-order bug + add DF**
+- [ ] **Step 3: `sotnet_send_udp` — incrementing IP-ID + DF clear (fixes the byte-order bug)**
 
 In `src/sotnet/sotnet.c`, in `sotnet_send_udp`, the current block (≈291-301):
 ```c
@@ -375,7 +408,7 @@ In `src/sotnet/sotnet.c`, in `sotnet_send_udp`, the current block (≈291-301):
     ip->dst        = dst_ip_be;
     ip->hdr_csum   = inet_csum(ip, 20);
 ```
-becomes (drop the `ident`/`flags_frag`/`ttl` lines; `sotfp_ip_apply` sets all three):
+becomes (drop the `ident`/`flags_frag`/`ttl` lines; `sotfp_ip_set` sets all three):
 ```c
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->tos        = 0;
@@ -383,12 +416,12 @@ becomes (drop the `ident`/`flags_frag`/`ttl` lines; `sotfp_ip_apply` sets all th
     ip->proto      = 17;   /* UDP */
     ip->src        = g_our_ip;
     ip->dst        = dst_ip_be;
-    sotfp_ip_apply(ip);    /* β · IP-ID 0 + DF + TTL 64 (was 0x1234 byte-swapped, no DF) */
+    sotfp_ip_set(ip, sotfp_next_ip_id(), 0);   /* β · incrementing IP-ID + DF clear (was 0x1234 swapped) */
     ip->hdr_csum   = 0;
     ip->hdr_csum   = inet_csum(ip, 20);
 ```
 
-- [ ] **Step 4: `tcp_send_segment` — single source of truth (no behavior change)**
+- [ ] **Step 4: `tcp_send_segment` — SYN-ACK IP-ID 0, established segments incrementing, DF set**
 
 In `src/sotnet/tcp.c`, `tcp_send_segment`, the block (218-220):
 ```c
@@ -398,10 +431,12 @@ In `src/sotnet/tcp.c`, `tcp_send_segment`, the block (218-220):
 ```
 becomes:
 ```c
-    sotfp_ip_apply(ip);    /* β · IP-ID 0 + DF + TTL 64 (unchanged bytes; one source of truth) */
+    /* β · MEASURED Linux: SYN-ACK -> IP-ID 0 (keeps the α gate); established data/
+     * ACK/FIN -> incrementing per-socket IP-ID (was wrongly 0); DF set always. */
+    sotfp_ip_set(ip, (flags & TCP_FLAG_SYN) ? 0 : sotfp_next_ip_id(), 1);
 ```
 
-- [ ] **Step 5: `send_rst` — same single source of truth**
+- [ ] **Step 5: `send_rst` — IP-ID 0 + DF set (matches measured RST)**
 
 In `src/sotnet/tcp.c`, `send_rst`, the block (295-297):
 ```c
@@ -411,27 +446,48 @@ In `src/sotnet/tcp.c`, `send_rst`, the block (295-297):
 ```
 becomes:
 ```c
-    sotfp_ip_apply(ip);    /* β · IP-ID 0 + DF + TTL 64 */
+    sotfp_ip_set(ip, 0, 1);    /* β · RST: IP-ID 0 + DF set + TTL 64 (measured) */
 ```
 
-- [ ] **Step 6: Build**
+- [ ] **Step 6: Seed the IP-ID counter once at sotnet init (avoid a fixed start; not dead code)**
+
+Find sotnet's init function in `src/sotnet/sotnet.c` (where `g_our_ip` / `g_our_mac` are set — grep
+`g_our_ip =`). After `g_our_ip` is assigned, add:
+```c
+    /* β · seed the egress IP-ID counter from our IP so the sequence start isn't a fixed 1. */
+    sotfp_ip_id_seed((uint16_t)(g_our_ip ^ (g_our_ip >> 16)));
+```
+
+- [ ] **Step 7: Macro hygiene — assert no inline DF/IP-ID profile remains**
+
+Run: `grep -n 'IP_FLAGS_DF' src/sotnet/tcp.c`
+Expected: ONLY the `#define IP_FLAGS_DF ...` line (no remaining *uses* — Steps 4-5 routed both through
+`sotfp_ip_set`). If any use remains, route it through `sotfp_ip_set`. Then either delete the now-unused
+`#define IP_FLAGS_DF` or leave it with a comment `/* β: superseded by sotfp_ip_set; kept for reference */`.
+Likewise confirm no other `ip->ident =` / `flags_frag =` literal remains in tcp.c/sotnet.c egress paths
+(`grep -nE 'ip->ident|flags_frag' src/sotnet/tcp.c src/sotnet/sotnet.c` — every hit should be inside
+`sotfp_ip_set` callers or an INBOUND parse, not an outbound literal).
+
+- [ ] **Step 8: Build**
 
 Run: `just build`
-Expected: exit 0, no warnings. `IP_FLAGS_DF` may now be unused in tcp.c — if the compiler warns about an unused macro it won't (macros don't warn); leave the `#define` (still documents the profile) or remove if a lint complains.
+Expected: exit 0, no warnings.
 
-- [ ] **Step 7: Re-run the host unit test (still green — module unchanged)**
+- [ ] **Step 9: Re-run the host unit test (still green — module unchanged)**
 
-Run: `cc -I include src/test/sotnet_fp_unit/sotnet_fp_unit.c src/sotnet/tcp_fp.c -o /tmp/sotnet_fp_unit && /tmp/sotnet_fp_unit`
+Run: `just test-sotnet-fp-unit`
 Expected: `[sotnet_fp] all cases OK`.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 10: Commit**
 
 ```bash
 git add src/sotnet/sotnet.c src/sotnet/tcp.c
-git commit -m "feat(pbeta): IP-ID/DF coherence — ICMP+UDP+TCP egress via sotfp_ip_apply
+git commit -m "feat(pbeta): IP-ID/DF coherence — measured per-path Linux model
 
-ICMP echo-reply no longer echoes the prober's IP-ID; UDP IP-ID byte-order bug
-fixed; all three protocols now emit IP-ID 0 + DF + TTL 64 from one helper.
+ICMP echo-reply stops echoing the prober's IP-ID (now own incrementing IP-ID +
+DF clear); UDP byte-order bug fixed (incrementing + DF clear); TCP SYN-ACK/RST
+keep IP-ID 0 + DF, established segments now increment per-socket. Matches the
+captured alpine:3.19 reference.
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 ```
@@ -454,26 +510,26 @@ In `include/sotnet/tcp_conn.h`, in `struct tcp_conn`, after the `rcv_nxt` line (
     uint32_t     rcv_nxt;
 
     /* β · peer's window-scale shift (0..14) parsed from its SYN/SYN-ACK; and the
-     * peer's most-recently-advertised window, already scaled. Coherence only —
-     * replies are <=256B so flow-control is never functionally exercised. */
+     * peer's most-recently-advertised window, already scaled. PARSE-ONLY — NOT
+     * read by send logic (replies are <=256B; forward-compat for >256B replies). */
     uint8_t      peer_wscale;
     uint32_t     snd_wnd;
 ```
 
 - [ ] **Step 2: Add a small option-extent helper note + parse in `tcp_server_on_syn`**
 
-In `src/sotnet/tcp_server.c`, add `#include <sotnet/tcp_fp.h>` near the other includes. Inside `tcp_server_on_syn`, AFTER the new conn is allocated and its 4-tuple is filled, parse the inbound SYN's TCP options into `conn->peer_wscale`. The options live between the fixed TCP header and the data offset. Read the inbound headers the same way the function already locates `tcp` (it already has `frame`, `len`, and computes `ihl`). Add:
+In `src/sotnet/tcp_server.c`, add `#include <sotnet/tcp_fp.h>` near the other includes. Inside `tcp_server_on_syn`, AFTER the new conn is allocated and its 4-tuple is filled, parse the inbound SYN's TCP options into `conn->peer_wscale`. **VERIFIED names (tcp_server.c:73-75):** the function declares `ihl` and the inbound TCP header as `tcp` (NOT `in_tcp`). Add:
 ```c
-    /* β · parse the peer's window-scale option (coherence on RX). */
+    /* β · parse the peer's window-scale option (RX-parse correctness). */
     {
-        uint8_t  doff = (uint8_t)((in_tcp->data_off >> 4) * 4u);   /* TCP header len */
+        uint8_t  doff = (uint8_t)((tcp->data_off >> 4) * 4u);   /* TCP header len */
         if (doff > 20 && (size_t)(14 + ihl + doff) <= len) {
             const uint8_t *opts = frame + 14 + ihl + 20;
             conn->peer_wscale = sotfp_parse_wscale(opts, (size_t)(doff - 20));
         }
     }
 ```
-(Use the function's existing names for the inbound IP-header-length `ihl` and TCP-header pointer; if it names them differently — e.g. `tcp` not `in_tcp` — match the local names. If `ihl` isn't already computed in this function, compute `uint8_t ihl = (((const struct ipv4_hdr *)(frame+14))->ihl_ver & 0x0F) * 4u;` first.)
+(`ihl` is computed at tcp_server.c:73, `tcp` at :75 — confirmed in scope. If a future refactor renames them, match the local names.)
 
 - [ ] **Step 3: Parse in `tcp_client_on_synack` (egress active-open path)**
 
@@ -495,12 +551,12 @@ In `src/sotnet/tcp_client.c`, add `#include <sotnet/tcp_fp.h>`. In `tcp_client_o
 
 - [ ] **Step 4: Store the scaled peer window in `tcp_data_on_segment`**
 
-In `src/sotnet/tcp_data.c`, in `tcp_data_on_segment`, where the inbound `tcp` header is already located, add (after the header is parsed, before/after the ACK accounting — anywhere it has `tcp` + `conn`):
+In `src/sotnet/tcp_data.c`, in `tcp_data_on_segment`, where the inbound `tcp` header is already located, add (after the header is parsed, anywhere it has `tcp` + `conn`):
 ```c
-    /* β · track the peer's scaled advertised window (coherence; replies <=256B). */
-    conn->snd_wnd = (uint32_t)ntohs_(tcp->window) << conn->peer_wscale;
+    /* β · track the peer's scaled advertised window (parse-only; replies <=256B). */
+    conn->snd_wnd = (uint32_t)t3_ntohs_(tcp->window) << conn->peer_wscale;
 ```
-(Use the file's existing host-order-16 helper — it may be `ntohs_`, `tcp_ntohs_`, or `ntohs`. Grep the file for `ntohs` to match.)
+**VERIFIED:** the file's host-order-16 helper is `t3_ntohs_` (tcp_data.c:36), NOT `ntohs_`. Use `t3_ntohs_`.
 
 - [ ] **Step 5: Build**
 
@@ -526,12 +582,15 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 
 - [ ] **Step 1: ECN echo — pass the inbound SYN flags through `sotfp_synack_flags`**
 
-In `src/sotnet/tcp_server.c`, find where `tcp_server_on_syn` calls `tcp_send_segment(conn, TCP_FLAG_SYN | TCP_FLAG_ACK, ...)` (≈line 112). Replace the literal flag with the computed one:
+In `src/sotnet/tcp_server.c`, find where `tcp_server_on_syn` calls `tcp_send_segment(conn, TCP_FLAG_SYN | TCP_FLAG_ACK, ...)` (≈line 112). Replace the literal flag with the computed one (**VERIFIED:** the inbound TCP header is `tcp`, not `in_tcp`):
 ```c
-    uint8_t synack_flags = sotfp_synack_flags(in_tcp->flags);   /* β · echo ECE iff ECN-setup SYN */
+    uint8_t synack_flags = sotfp_synack_flags(tcp->flags);   /* β · echo ECE iff ECN-setup SYN */
     tcp_send_segment(conn, synack_flags, NULL, 0);
 ```
-(Use the inbound TCP header pointer this function already has for the SYN — match its local name. The flags byte feeds straight into `tcp->flags` in `tcp_send_segment`, which adds no options for non-SYN but DOES still add the Linux options because the SYN bit is set — correct.)
+(The flags byte feeds straight into `tcp->flags` in `tcp_send_segment`, which still adds the Linux SYN
+options because the SYN bit is set — correct. Requires `TCP_FLAG_ECE`/`TCP_FLAG_CWR` from Task A Step 2,
+but note `sotfp_synack_flags` checks the bits internally via `SOTFP_F_*`, so this call site only needs
+`tcp->flags` raw.)
 
 - [ ] **Step 2: Rewrite `send_rst` to use RFC-correct seq/ack/flags**
 
@@ -619,7 +678,7 @@ Expected: exit 0, no warnings.
 
 - [ ] **Step 5: Re-run the host unit test (module unchanged — still green)**
 
-Run: `cc -I include src/test/sotnet_fp_unit/sotnet_fp_unit.c src/sotnet/tcp_fp.c -o /tmp/sotnet_fp_unit && /tmp/sotnet_fp_unit`
+Run: `just test-sotnet-fp-unit`
 Expected: `[sotnet_fp] all cases OK`.
 
 - [ ] **Step 6: Commit**
@@ -668,15 +727,26 @@ def test_icmp_reply():
     assert r == {"ip_id": 0, "df": 1, "ttl": 64, "icmp_type": 0}, r
 
 def test_rst():
-    # RST|ACK, seq=0, ack=1001, window=0
+    # RST|ACK from source port 99 (closed guest port), seq=0, ack=1001, window=0
     tcp = struct.pack("!HHIIBBHHH", 99, 40000, 0, 1001, (5<<4), 0x14, 0, 0, 0)
     frame = _eth(_ip(6, 0, 0x4000, 64, tcp))
     r = ipfp.parse_rst(frame)
     assert r == {"ip_id": 0, "df": 1, "ttl": 64, "flags": 0x14,
                  "seq": 0, "ack": 1001, "window": 0}, r
 
+def test_tcp_synack_and_data():
+    # SYN-ACK from :80, ip_id 0 (atomic); then a data/PSH-ACK seg, ip_id incrementing.
+    sa = struct.pack("!HHIIBBHHH", 80, 5000, 99, 1, (5<<4), 0x12, 64240, 0, 0)
+    fr_sa = _eth(_ip(6, 0, 0x4000, 64, sa))
+    t = ipfp.parse_tcp(fr_sa)
+    assert t["src_port"] == 80 and t["ip_id"] == 0 and t["flags"] == 0x12 and t["df"] == 1, t
+    data = struct.pack("!HHIIBBHHH", 80, 5000, 100, 1, (5<<4), 0x18, 64240, 0, 0) + b"hello"
+    fr_d = _eth(_ip(6, 7777, 0x4000, 64, data))
+    t = ipfp.parse_tcp(fr_d)
+    assert t["src_port"] == 80 and t["ip_id"] == 7777 and t["df"] == 1, t
+
 if __name__ == "__main__":
-    test_icmp_reply(); test_rst()
+    test_icmp_reply(); test_rst(); test_tcp_synack_and_data()
     print("[test_ipfp] OK")
 ```
 
@@ -689,10 +759,14 @@ Expected: `ModuleNotFoundError: No module named 'ipfp'` (or AttributeError once 
 
 ```python
 #!/usr/bin/env python3
-"""ipfp — stdlib pcap parser for ICMP-echo-reply + TCP-RST IP/TCP fingerprint
-fields (arc β reference rigor). Mirrors tools/tcpfp.py's libpcap handling: no
-scapy/tshark. parse_icmp/parse_rst take a single Ethernet frame (bytes); main()
-walks a .pcap and prints the first ICMP-reply and the first RST it finds.
+"""ipfp — stdlib pcap parser for ICMP-echo-reply + TCP IP/TCP fingerprint fields
+(arc β). Mirrors tools/tcpfp.py's libpcap handling: no scapy/tshark.
+parse_icmp/parse_rst/parse_tcp take a single Ethernet frame (bytes).
+Usage:
+  ipfp.py <pcap>                  -> first ICMP-reply + first RST
+  ipfp.py <pcap> --rst-sport N    -> first RST whose SOURCE port == N (the closed guest port)
+  ipfp.py <pcap> --tcp-ipids N    -> the IP-ID + flags of every TCP segment with SOURCE port N
+                                     (the guest's :80 egress: SYN-ACK ip_id 0, data segs incrementing)
 """
 import struct, sys
 
@@ -719,18 +793,27 @@ def parse_icmp(frame, linktype=1):
         return None
     return {"ip_id": ident, "df": df, "ttl": ttl, "icmp_type": payload[0]}
 
-def parse_rst(frame, linktype=1):
+def parse_tcp(frame, linktype=1):
+    """Any TCP segment -> IP/TCP fingerprint fields (or None)."""
     ipdata, _et = _l2_strip(linktype, frame)
     ihl, ident, df, ttl, proto, payload = _ip_fields(ipdata)
     if proto != 6 or len(payload) < 20:
         return None
+    sport, dport = struct.unpack("!HH", payload[0:4])
     seq, ack = struct.unpack("!II", payload[4:12])
     flags = payload[13]
     window = struct.unpack("!H", payload[14:16])[0]
-    if not (flags & 0x04):   # RST bit
-        return None
     return {"ip_id": ident, "df": df, "ttl": ttl, "flags": flags,
+            "src_port": sport, "dst_port": dport,
             "seq": seq, "ack": ack, "window": window}
+
+def parse_rst(frame, linktype=1):
+    t = parse_tcp(frame, linktype)
+    if not t or not (t["flags"] & 0x04):   # RST bit
+        return None
+    return {"ip_id": t["ip_id"], "df": t["df"], "ttl": t["ttl"],
+            "flags": t["flags"], "seq": t["seq"], "ack": t["ack"],
+            "window": t["window"]}
 
 def _frames(path):
     with open(path, "rb") as f:
@@ -750,15 +833,34 @@ def _frames(path):
 
 def main(argv):
     if len(argv) < 2:
-        print("usage: ipfp.py <pcap>", file=sys.stderr); return 2
+        print("usage: ipfp.py <pcap> [--rst-sport N | --tcp-ipids N]", file=sys.stderr); return 2
+    path = argv[1]
+    # --tcp-ipids N : list every guest-egress TCP segment from source port N
+    if len(argv) >= 4 and argv[2] == "--tcp-ipids":
+        sport = int(argv[3]); rows = []
+        for lt, d in _frames(path):
+            t = parse_tcp(d, lt)
+            if t and t["src_port"] == sport:
+                rows.append(t)
+        for t in rows:
+            print("[ipfp] tcp src=%d flags=0x%02x ip_id=%d df=%d ttl=%d"
+                  % (t["src_port"], t["flags"], t["ip_id"], t["df"], t["ttl"]))
+        ids = [t["ip_id"] for t in rows]
+        print("[ipfp] tcp_ipids src=%d -> %s" % (sport, ids))
+        return 0
+    # --rst-sport N : the RST whose SOURCE port is N (the closed guest port)
+    rst_sport = None
+    if len(argv) >= 4 and argv[2] == "--rst-sport":
+        rst_sport = int(argv[3])
     icmp = rst = None
-    for linktype, data in _frames(argv[1]):
+    for lt, d in _frames(path):
         if icmp is None:
-            r = parse_icmp(data, linktype)
+            r = parse_icmp(d, lt)
             if r and r["icmp_type"] == 0: icmp = r   # echo reply
         if rst is None:
-            r = parse_rst(data, linktype)
-            if r: rst = r
+            t = parse_tcp(d, lt)
+            if t and (t["flags"] & 0x04) and (rst_sport is None or t["src_port"] == rst_sport):
+                rst = parse_rst(d, lt)
     print("[ipfp] icmp_reply:", icmp)
     print("[ipfp] rst:", rst)
     return 0
@@ -858,13 +960,32 @@ wait 2>/dev/null
 
 ```bash
 cd /home/lkz/sotOs
-echo "=== guest RST captured (β RST path) ==="; python3 tools/ipfp.py /tmp/honeypot.pcap
+echo "=== β-DISTINGUISHING: guest :80 egress TCP IP-IDs (SYN-ACK 0, data incrementing) ==="
+python3 tools/ipfp.py /tmp/honeypot.pcap --tcp-ipids 80
+echo "=== closed-port RST on :99 (control path; regression, not β-distinguishing) ==="
+python3 tools/ipfp.py /tmp/honeypot.pcap --rst-sport 99
 echo "=== SYN-ACK fingerprint (α regression) ==="; python3 tools/tcpfp.py /tmp/honeypot.pcap 2>/dev/null | head
 echo "=== regression markers ==="; LC_ALL=C grep -aoE "0x3c44f3e1|0xbfc495ff|suite=0xc02f|\[p2b\] fork-bomb frozen|250/250 spawn OK|invisible=YES" /tmp/pbeta.log | sort -u
-echo "=== unsolicited RST log ==="; LC_ALL=C grep -aE "unsolicited flags=|no listener" /tmp/pbeta.log | head -3
+echo "=== unsolicited RST log (new routing exercised) ==="; LC_ALL=C grep -aE "unsolicited flags=" /tmp/pbeta.log | head -3
 echo "=== abort ==="; LC_ALL=C grep -aiE "root server abort|rootserver.*fault|Unhandled" /tmp/pbeta.log | grep -aviE "guest|VMFault|sotbox|honey" | head
 ```
-Expected (HARD gate): `[ipfp] rst:` shows `ip_id=0, df=1, flags=0x14 (RST|ACK), window=0` for the :99 RST; `tcpfp.py` SYN-ACK still matches the α `sig_os` (`12:10:...ws`, TTL=64, DF=1, IP-ID=0); regression markers all present; no root abort. (ICMP not asserted live — SLIRP-dependent; covered by unit test + ipfp-compare reference.)
+**Expected — HARD gate (the β-distinguishing assertions, which CANNOT pass with α code):**
+- `--tcp-ipids 80`: the SYN-ACK segment (`flags=0x12`) has `ip_id=0`; the HTTP-response **data
+  segments** (`flags` with PSH/0x18 or ACK/0x10 carrying bytes) have **nonzero, incrementing** `ip_id`.
+  Under α all guest TCP IP-IDs were 0 → the nonzero data-segment IDs prove the β change live.
+- `tcpfp.py` SYN-ACK still matches the α `sig_os` (`12:10:...ws`, TTL=64, DF=1, **IP-ID=0**) — α
+  regression intact (SYN path still 0).
+- regression markers all present; `unsolicited flags=` appears (new dispatcher routing ran); no root abort.
+
+**Regression (not β-distinguishing):** `--rst-sport 99` shows `ip_id=0, df=1, flags=0x14, window=0`. This
+is identical to α for a SYN-trigger (so it does NOT prove the β RST logic — that is unit-tested). **If it
+shows `ip_id≠0` or `df=0`, the RST is SLIRP's, not the guest's** → demote this line to documentation and
+rely on the unit test for RST fields. The RST seq/ack-by-trigger quirks, ECN echo, and the 11 non-SYN
+dispatcher cases are **unit-test-only** (SLIRP can't deliver malformed probes) — confirm
+`just test-sotnet-fp-unit` is green as part of this gate.
+
+(ICMP IP-ID/DF is unit + `ipfp-compare.sh` reference verified — SLIRP intercepts inbound ICMP, so it is
+not a live assertion.)
 
 ---
 
@@ -898,17 +1019,33 @@ git rev-parse --short v0.73.0-tcpip-fpcoherence^{commit}   # confirm == the merg
 ## Self-Review
 
 **1. Spec coverage:**
-- Component 1 (IP-ID/DF) → Task B (ICMP+UDP+TCP via `sotfp_ip_apply`). ✓
-- Component 2 (WS-RX) → Task C (fields + parse server/client + apply data). ✓
+- Component 1 (IP-ID/DF, measured per-path model) → Task B (ICMP/UDP/TCP via `sotfp_ip_set` + counter). ✓
+- Component 2 (WS-RX, parse-only) → Task C (fields + parse server/client + apply data). ✓
 - Component 3 (ECN + RST quirks + open-port silence) → Task D. ✓
-- Pure module + primary unit gate → Task A. ✓
+- Pure module + primary unit gate + justfile recipe → Task A. ✓
 - Reference rigor (ipfp.py + compare) → Task E. ✓
-- Live boot gate (closed-port RST + SYN-ACK regression) → Task F. ✓
+- Live boot gate (data-segment incrementing IP-ID = β delta + closed-port RST + SYN-ACK regression) → Task F. ✓
 - Closure (super-PR + tag + memory) → Task G. ✓
-- Spec's "verify TCP flag bits" risk → Task A Step 1. ✓ SLIRP constraint → Task F scope (RST+SYN-ACK only). ✓
+- "verify TCP flag bits" → Task A Step 1; flag-add → Step 2. SLIRP constraint → Task F scope. ✓
 
 **2. Placeholder scan:** No TBD/TODO. All code blocks complete. Task F/G bodies are controller actions with concrete commands (the PR/tag summary text is intentionally author-at-time, not a code placeholder).
 
-**3. Type consistency:** `sotfp_*` names + `sotfp_rst_t`/`sotfp_action_t` match between tcp_fp.h (Task A), tcp_fp.c (Task A), and the call sites (B/C/D). `peer_wscale`/`snd_wnd` consistent C↔struct. `SOTFP_F_*` flag bits == standard TCP bits == tcp.h `TCP_FLAG_*` (Task A Step 1 verifies). `parse_icmp`/`parse_rst` consistent between ipfp.py and test_ipfp.py.
+**3. Type consistency:** `sotfp_*` names + `sotfp_rst_t`/`sotfp_action_t` match between tcp_fp.h (Task A), tcp_fp.c (Task A), and the call sites (B/C/D). `peer_wscale`/`snd_wnd` consistent C↔struct. `SOTFP_F_*` flag bits == standard TCP bits == tcp.h `TCP_FLAG_*` (Task A Step 1 verifies). `parse_icmp`/`parse_rst`/`parse_tcp` consistent between ipfp.py and test_ipfp.py.
 
-**Caveat for the implementer:** several call-site edits (Tasks C/D) say "match the function's existing local names" for the inbound IP/TCP header pointers (`in_tcp` vs `tcp`, whether `ihl` is already computed). READ the target function first and adapt the snippet's local names — the logic is fixed, the variable names must match the file.
+**4. Post-5-critic revision (FIX_THEN_SHIP — all blockers applied):**
+- **B1 (IP-ID target):** the first-draft "unify to 0+DF" was empirically WRONG. **Measured** real
+  `alpine:3.19` (artifact pcap in specs/) → per-path model: SYN-ACK+RST = IP-ID 0/DF; ICMP/UDP/established-TCP
+  = incrementing IP-ID, DF clear on ICMP/UDP. Module now `sotfp_ip_set(ip,id,df)` + `sotfp_next_ip_id()`.
+- **B2 (compile names — VERIFIED against source):** tcp_server.c uses `tcp` (not `in_tcp`); tcp_data.c
+  helper is `t3_ntohs_` (not `ntohs_`); `send_rst`'s `in_tcp`/`ihl`/`in_len` ARE in scope (kept). tcp.h
+  flags URG/ECE/CWR added in Task A Step 2.
+- **B3 (false-green live gate):** the closed-port RST is identical old-vs-new for a SYN-trigger, so it's
+  reframed as regression-only; the **β-distinguishing** live assertion is the guest's :80 data-segment
+  IP-IDs being nonzero/incrementing (`ipfp.py --tcp-ipids 80`) — impossible under α (all-0). RST quirks +
+  ECN + 11 dispatcher cases are unit-only (SLIRP can't deliver them) and exhaustively covered.
+- **Should-fixes folded in:** unit-test negatives (ECE-alone, CWR-alone, SYN+ACK→open, olen=0);
+  `just test-sotnet-fp-unit` recipe; macro-hygiene step (Task B Step 7); WS-RX relabeled parse-only;
+  ipfp.py `--rst-sport`/`--tcp-ipids` filters; open-port=LISTEN-only documented in spec Risk 9.
+- **Adjudications:** WS-RX KEPT (small, tested, forward-compat) but honestly relabeled; the regression
+  critic's two DROP-breaks-TIME_WAIT "blockers" REFUTED (TIME_WAIT keeps `in_use=1`, retransmits match
+  `tcp_conn_lookup` and never hit the `!conn` dispatcher).
