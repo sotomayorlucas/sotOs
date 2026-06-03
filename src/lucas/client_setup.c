@@ -174,6 +174,12 @@ int lucas_client_setup(lucas_state_t *st) {
         /* non-fatal */
     }
 
+    /* ADR-006 · mark this as a Linux-ABI thread so the kernel routes ALL its
+     * syscalls to UnknownSyscall (LUCAS dispatches; avoids the seL4 syscall-selector
+     * collision on e.g. poll(timeout=-1)). clear=0, set=linuxABI. */
+    err = seL4_TCB_SetFlags(st->client_tcb, 0, seL4_TCBFlag_linuxABI).error;
+    if (err) printf("[lucas] SetFlags(linuxABI) failed (err=%d) on main tcb\n", err);
+
     /* Write initial registers: RIP = entry_point, RSP = stack_top, all else 0.
      * seL4_UserContext on x86_64 has fields: rip, rsp, rflags, rax..r15,
      * fs_base, gs_base (confirmed from

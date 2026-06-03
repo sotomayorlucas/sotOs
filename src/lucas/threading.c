@@ -662,6 +662,14 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         }
     }
 
+    /* ADR-006 · flag the child as a Linux-ABI thread too (each clone/pthread
+     * child can issue a colliding syscall, e.g. poll(timeout=-1), independently)
+     * so the kernel routes ALL its syscalls to UnknownSyscall. */
+    {
+        int ferr = seL4_TCB_SetFlags(new_tcb, 0, seL4_TCBFlag_linuxABI).error;
+        if (ferr) printf("[clone] SetFlags(linuxABI) failed err=%d on child tcb\n", ferr);
+    }
+
     /* Resume the new TCB. */
     int rerr = seL4_TCB_Resume(new_tcb);
     if (rerr) {
