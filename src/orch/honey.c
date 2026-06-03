@@ -29,7 +29,7 @@
 
 extern vka_t *orch_vka(void);
 #define PAGE_4K 4096u
-#define HONEY_MAX_FRAMES 64
+#define HONEY_MAX_FRAMES 1024
 #define HONEY_ORCH_VIEW_BASE 0x3000000000UL   /* orch self-view window to draw the asset */
 
 static struct { int used; size_t nframes; uint32_t w,h,stride,csum; uintptr_t orch_va;
@@ -72,7 +72,9 @@ uintptr_t orch_honey_map_view(vspace_t *cv, uintptr_t base, uint32_t *w, uint32_
 {
     if (!g_honey.used || !cv) return 0;
     vka_t *vka = orch_vka();
-    seL4_CPtr ro[HONEY_MAX_FRAMES]; cspacepath_t rop[HONEY_MAX_FRAMES]; size_t made = 0;
+    /* β·static: orch_main is single-threaded — one map_view completes before the next begins,
+     * so a shared static view-buffer is safe and avoids a ~120 KiB stack frame at full-res. */
+    static seL4_CPtr ro[HONEY_MAX_FRAMES]; static cspacepath_t rop[HONEY_MAX_FRAMES]; size_t made = 0;
     for (size_t i=0;i<g_honey.nframes;++i) {            /* fresh RO copy per view */
         cspacepath_t src; vka_cspace_make_path(vka, g_honey.frames[i].cptr, &src);
         if (vka_cspace_alloc_path(vka,&rop[i]) || vka_cnode_copy(&rop[i],&src,seL4_CanRead)) {

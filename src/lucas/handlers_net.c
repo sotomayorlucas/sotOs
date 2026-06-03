@@ -92,6 +92,7 @@ static const char PHANTOM_HTTP_REPLY[] =
 /* L14a-C1 · client vaddr base where the honey screenshot RO view is mapped.
  * Clear of LUCAS_SHM_POOL_BASE 0x200000000 (L13's guest pool span) + anon/D3/N3. */
 #define LUCAS_HONEY_VIEW_BASE 0x210000000UL
+#define LUCAS_KEYMAP_VIEW_BASE 0x220000000UL   /* clear of honey 0x210000000 */
 
 /* N-PHANTOM-SYNTH · is_phantom_redirected(st, fd).
  *
@@ -680,6 +681,9 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         /* L14a-C1 · honey screenshot map (RO view into the Tier-2 client). */
         extern uintptr_t orch_honey_map_view(vspace_t*, uintptr_t, uint32_t*, uint32_t*, uint32_t*);
         extern int orch_honey_ready(void);
+        /* L14b · orch xkb keymap pool (mirrors the honey externs above). */
+        extern uintptr_t orch_keymap_map_view(vspace_t*, uintptr_t, uint32_t*);
+        extern int orch_keymap_ready(void);
         extern void trace_emit_input_inject(int, uint16_t, uint32_t);
 
         /* wl_registry.bind(name, iface, version, new_id): obj is a registry id
@@ -775,24 +779,64 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                  && st->fds[fd].wl_seat_obj_id != 0
                  && obj == st->fds[fd].wl_seat_obj_id
                  && opcode == 1) {                          /* sotOs wl_seat poll */
-            /* deterministic synthetic input batch: [count, count*(type,a,b)].
-             * type 1 = pointer motion (a=x,b=y); type 2 = key (a=keycode,b=state). */
-            static const uint32_t EV[8][3] = {
-                {1,100,100},{1,120,110},{1,140,90},{1,160,120},   /* cursor path */
-                {2,38,1},{2,38,0},{2,39,1},{2,28,1},              /* keys: l down/up, s down, Enter down */
+            /* L14b · realistic synthetic input: smooth wl_fixed pointer motion +
+             * timed key sequence. Record = {type,a,b,ts_ms}. type1=motion (a,b are
+             * wl_fixed 24.8 = px<<8), type2=key (a=keycode,b=state). Deterministic
+             * (hand-authored jitter) so the fnv1a gate is reproducible. */
+            #define WLFX(px) ((uint32_t)((px) << 8))
+            static const uint32_t EV[15][4] = {
+                /* 11 smooth pointer steps (700,420)->(760,450), jittered timing */
+                {1, WLFX(700), WLFX(420),   0},
+                {1, WLFX(706), WLFX(423),  14},
+                {1, WLFX(713), WLFX(426),  27},
+                {1, WLFX(719), WLFX(429),  39},
+                {1, WLFX(726), WLFX(432),  54},
+                {1, WLFX(732), WLFX(435),  66},
+                {1, WLFX(739), WLFX(438),  81},
+                {1, WLFX(745), WLFX(441),  93},
+                {1, WLFX(752), WLFX(444), 108},
+                {1, WLFX(758), WLFX(447), 121},
+                {1, WLFX(760), WLFX(450), 133},
+                /* key sequence: 'l' down/up, Enter down/up — real evdev keycodes */
+                {2, 38, 1, 360},   /* KEY_L  press   (evdev 38) */
+                {2, 38, 0, 432},   /* KEY_L  release */
+                {2, 28, 1, 690},   /* KEY_ENTER press (evdev 28) */
+                {2, 28, 0, 754},   /* KEY_ENTER release */
             };
-            uint32_t batch[1 + 8*3];
-            batch[0] = 8;
-            for (int e = 0; e < 8; ++e) { batch[1+e*3]=EV[e][0]; batch[2+e*3]=EV[e][1]; batch[3+e*3]=EV[e][2]; }
-            memcpy(st->fds[fd].wl_rx, batch, sizeof batch);        /* 100 bytes <= wl_rx[256] */
+            uint32_t batch[1 + 15*4];
+            /* S2 buffer guard — use sizeof on the actual member (no type-name guess; sizeof is
+             * compile-time even on a runtime ptr). 244 <= 256. */
+            _Static_assert(sizeof(uint32_t) * (1 + 15*4) <= sizeof st->fds[fd].wl_rx,
+                           "wl_rx too small for the 15-event input batch");
+            batch[0] = 15;
+            for (int e = 0; e < 15; ++e)
+                for (int w = 0; w < 4; ++w) batch[1 + e*4 + w] = EV[e][w];
+            memcpy(st->fds[fd].wl_rx, batch, sizeof batch);   /* 244 bytes <= wl_rx[256] */
             st->fds[fd].wl_rx_len = sizeof batch; st->fds[fd].wl_rx_cursor = 0;
-            /* byte-wise FNV-1a over the 100 batch bytes — MUST match the fixture's
-             * byte-wise checksum (same as the L14a capture-loop style). */
             uint32_t hh = 2166136261u; const uint8_t *bp = (const uint8_t*)batch;
             for (size_t i = 0; i < sizeof batch; ++i) { hh ^= bp[i]; hh *= 16777619u; }
-            trace_emit_input_inject(-1, 0, 8);
-            printf("[l14b-inject] pid=%u 8 events fnv1a=0x%08x\n", st->fake_pid, hh);
+            trace_emit_input_inject(-1, 0, 15);
+            printf("[l14b-inject] pid=%u 15 events fnv1a=0x%08x\n", st->fake_pid, hh);
             return (int64_t)len;
+        }
+
+        /* L14b · wl_seat.get_keyboard (opcode 2): deliver a real xkb keymap. Map
+         * the orch keymap blob RO into the client + reply [vaddr_lo, vaddr_hi,
+         * size, format=1 (XKB_V1)] so the synthetic keyboard is protocol-correct. */
+        else if (st->tier >= 2
+                 && st->fds[fd].wl_seat_obj_id != 0
+                 && obj == st->fds[fd].wl_seat_obj_id
+                 && opcode == 2 && orch_keymap_ready()) {
+            uint32_t ksize = 0;
+            uintptr_t kva = orch_keymap_map_view(&st->client_vspace_abs, LUCAS_KEYMAP_VIEW_BASE, &ksize);
+            if (kva) {
+                uint32_t reply[4] = { (uint32_t)kva, (uint32_t)(kva >> 32), ksize, 1 /* XKB_V1 */ };
+                memcpy(st->fds[fd].wl_rx, reply, sizeof reply);
+                st->fds[fd].wl_rx_len = sizeof reply; st->fds[fd].wl_rx_cursor = 0;
+                printf("[l14b-keymap] pid=%u -> keymap @0x%lx %u B\n",
+                       st->fake_pid, (unsigned long)kva, ksize);
+                return (int64_t)len;
+            }
         }
     }
 

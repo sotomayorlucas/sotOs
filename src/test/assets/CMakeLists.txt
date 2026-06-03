@@ -5,3 +5,11 @@ set(HONEY_GNOME_RGBA "${CMAKE_CURRENT_SOURCE_DIR}/honey-gnome.rgba"
 if(NOT EXISTS "${HONEY_GNOME_RGBA}")
     message(WARNING "L14a: ${HONEY_GNOME_RGBA} missing; run 'python3 gen-honey.py'")
 endif()
+
+# L14b · baked xkb_v1 keymap asset (us layout).
+# Pre-built raw blob (see gen-keymap.py; not compiled by CMake).
+set(KEYMAP_US_XKB "${CMAKE_CURRENT_SOURCE_DIR}/keymap-us.xkb"
+    CACHE FILEPATH "Pre-built L14b xkb keymap asset" FORCE)
+if(NOT EXISTS "${KEYMAP_US_XKB}")
+    message(WARNING "L14b: ${KEYMAP_US_XKB} missing; run 'python3 gen-keymap.py'")
+endif()
