@@ -57,3 +57,4 @@ formal/tla/*.toolbox/
 *.log
 .superpowers/
 scripts/validate-report.txt
+scripts/soak-report.txt

@@ -63,6 +63,8 @@ extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
 extern int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long elf_size,
                              const char *const argv[], int initial_tier,
                              uint64_t pledge_mask, bool trusted);
+/* P4b · root-vka leak watermark accessor (defined in spawn.c). */
+extern long orch_root_pages_total(void);
 extern void orch_fault_loop(seL4_CPtr shared_ep);
 extern seL4_CPtr orch_get_fault_ep(void);
 extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
@@ -296,6 +298,24 @@ static void orch_handle_validate(void)
 
     /* slots + arenas were already reclaimed at each reap; only release the pool bookkeeping. */
     for (int k = 0; k < P4_VALIDATE_MAX; ++k) g_validate_used[k] = false;
+}
+
+/* P4b · periodic stability heartbeat. free_arenas (wholesale-reclaim metric — must
+ * return to MAX each reap → no arena leak); live_sotbox (must return to baseline);
+ * root_pages (cumulative ROOT-vka bookkeeping pages — the leak slope). printf ALONE
+ * on the line (serial_putc interleave gotcha).
+ * NOTE: tsc=%llu field DROPPED — sottrace_rdtsc() is static-inline-private to
+ * src/sottrace/trace.c (not declared in <sottrace/trace.h>), so unreachable here
+ * (plan Step 3 fallback). */
+#define STATS_EVERY 25u
+static uint32_t g_soak_spawn_count = 0;
+static void orch_emit_stats(uint32_t iter)
+{
+    extern int sotbox_arena_pool_count_free(void);
+    extern int sotbox_alive_count(void);
+    printf("[stats] iter=%u free_arenas=%d/%d live_sotbox=%d root_pages=%ld\n",
+           iter, sotbox_arena_pool_count_free(), (int)SOTBOX_MAX_SLOTS,
+           sotbox_alive_count(), orch_root_pages_total());
 }
 
 /* SENTINEL-DASHBOARD · in-orch ring buffer of recent sentinel events.
@@ -2160,6 +2180,14 @@ int main(int argc, char *argv[]) {
                                     orch_fault_loop(orch_get_fault_ep());
                                     printf("[orch] sotShell SPAWN fault loop returned · resuming shell\n");
                                     sotbox_reset_primary();
+                                    /* P4b · stats heartbeat: at the FIRST spawn (start
+                                     * anchor, S4) + every STATS_EVERY after. Fires at the
+                                     * post-reap point so free_arenas/live_sotbox are at
+                                     * steady-state (no in-flight sibling). */
+                                    ++g_soak_spawn_count;
+                                    if (g_soak_spawn_count == 1 ||
+                                        g_soak_spawn_count % STATS_EVERY == 0)
+                                        orch_emit_stats(g_soak_spawn_count);
                                 }
                             }
                         } else if (shell_op == SOTOS_OP_SIMREBOOT) {

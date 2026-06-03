@@ -2029,6 +2029,47 @@ static int cmd_churn(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* P4b · soak = a longer churn (SCALED 24h PROXY, not literal 24h). Drives SOAK_N
+ * sequential spawn+reap iters of hello-linux.bin; orch emits [stats] every
+ * STATS_EVERY spawns (free_arenas/live_sotbox/root_pages). The host gate
+ * scripts/soak.sh computes the root_pages slope (frames/iter) + projects 24h.
+ * MIRRORS cmd_churn's spawn idiom EXACTLY (trusted=1/pledge=ALL/argv "hello") —
+ * the soak is the stability/immortality proof (a longer churn), NOT the
+ * fork-bomb/Tier-2 path. */
+#define SOAK_N 300   /* 5-critic B3 · scaled 24h PROXY; 500 times out (~0.88s/spawn · P4a evidence) */
+static int cmd_soak(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t s_msg;
+    printf("[soak] start · %d iterations (SCALED PROXY · not literal 24h)\n", SOAK_N);
+    for (int i = 1; i <= SOAK_N; i++) {
+        memset(&s_msg, 0, sizeof(s_msg));
+        const char *s_argv[] = { "hello" };
+        strlcpy(s_msg.binname, "hello-linux.bin", ORCH_SPAWN_BINNAME_BYTES);
+        s_msg.argc         = 1;
+        s_msg.profile      = 0;
+        s_msg.initial_tier = 0;
+        s_msg.trusted      = 1;
+        s_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+        size_t l = strlen(s_argv[0]) + 1;
+        memcpy(s_msg.argv_pool, s_argv[0], l);
+        size_t nw = sizeof(s_msg) / sizeof(seL4_Word);
+        seL4_Word *src = (seL4_Word *)&s_msg;
+        for (size_t k = 0; k < nw; ++k) seL4_SetMR(k, src[k]);
+        seL4_MessageInfo_t info =
+            seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+        seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+        long rc = (long)seL4_MessageInfo_get_label(reply);
+        if ((i % 50) == 0)
+            printf("[soak] iter %d/%d rc=%ld\n", i, SOAK_N, rc);
+        if (rc != 0) {
+            printf("[soak] STOP at iter %d · rc=%ld (exhaustion)\n", i, rc);
+            return 0;
+        }
+    }
+    printf("[soak] %d/%d survived\n", SOAK_N, SOAK_N);
+    return 0;
+}
+
 /* cmd_fork_bomb · Pillar-2 P2b · spawn the fork-bomb gate fixture ONCE.  Unlike
  * cmd_churn this spawns trusted=0 / initial_tier=0 so the fixture forks FOR REAL
  * (trusted=1 would suppress the Tier-2 promotion at functor.c:54 and may route to
@@ -3448,6 +3489,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "fork-bomb") == 0) return cmd_fork_bomb(orch_ep);
     if (strcmp(cmd, "antidbg") == 0)  return cmd_antidbg(orch_ep);
     if (strcmp(cmd, "churn") == 0)    return cmd_churn(orch_ep);
+    if (strcmp(cmd, "soak") == 0)     return cmd_soak(orch_ep);
     if (strcmp(cmd, "clear") == 0) {  /* ANSI clear screen + home cursor */
         printf("\033[2J\033[H");
         fflush(stdout);
@@ -4063,6 +4105,7 @@ int main(int argc, char *argv[]) {
          * ORCH_OP_VALIDATE seeds wl_evil/tls_probe/stage7_demo concurrently into a
          * validation pool, runs ONE fault loop until all 3 exit, frees the pool. */
         "validate",
+        "soak",                                 /* Pillar-4 P4b · scaled 24h-proxy soak · SOAK_N spawn+reap iters of hello-linux.bin; orch emits [stats] every STATS_EVERY → scripts/soak.sh computes the root_pages leak-drift slope. EARLY so it finishes in the boot window; leaves the late "churn" 250 regression untouched */
         "fork-bomb",                            /* Pillar-2 P2b · fork-bomb gate · spawn the fixture that raw-fork()s past the quota → detected + frozen + arm-killed; the churn below proves the runtime survived */
         "churn",                                /* Pillar-2 P2a · spawn+exit immortality gate · runs AFTER the L13/L14/TLS regression markers, BEFORE the slow tcc/hello-dyn steps */
         "hello-dyn",                          /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
