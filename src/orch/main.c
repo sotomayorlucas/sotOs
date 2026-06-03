@@ -388,6 +388,9 @@ static void orch_bytepipe_drain_in_p2c(void)
             if (n <= 0) break;                       /* conn not sendable · stop */
             sent += (uint32_t)n;
         }
+        /* sottrace · record the wire reply bytes as this conn's OUT stream.
+         * Fires per in_p2c frame and ACCUMULATES (a multi-frame reply chunks). */
+        sottrace_capture_append(fh.conn_id, SOTTRACE_DIR_OUT, rbuf, (uint32_t)sent);
         trace_emit_persona(-1, fh.conn_id, fh.local_port, sent);  /* sottrace · persona served (slot=-1 → system ring) */
         printf("[orch] inbound reply · conn=%u %u/%u bytes → tcp_send_data (segmented)\n",
                fh.conn_id, sent, fh.len);
@@ -1778,19 +1781,26 @@ int main(int argc, char *argv[]) {
                                    g_trace_live ? "ON" : "OFF");
                         } else if (shell_op == ORCH_OP_QUERY_TRACE_PAYLOAD) {
                             /* sottrace payload <conn_id> · paginated dump of the
-                             * T8 forensic capture store. MR(0)=conn_id, MR(1)=offset. */
+                             * T8 forensic capture store. MR(0)=conn_id, MR(1)=offset
+                             * with bit31 = stream selector (0=IN, 1=OUT); cap=4096
+                             * so bit31 of a real offset is always free (no MR(2)). */
                             uint16_t conn_id = (uint16_t)seL4_GetMR(0);
-                            uint32_t offset = (uint32_t)seL4_GetMR(1);
+                            uint32_t raw = (uint32_t)seL4_GetMR(1);
+                            int dir = (raw >> 31) & 1;
+                            uint32_t offset = raw & 0x7fffffffu;
                             const sottrace_capture_t *c = sottrace_capture_get(conn_id);
                             orch_trace_payload_reply_t pr;
                             memset(&pr, 0, sizeof(pr));
                             pr.conn_id = conn_id;
                             if (c) {
-                                pr.found = 1; pr.total_len = c->len; pr.dropped = c->dropped;
-                                if (offset < c->len) {
-                                    uint32_t avail = c->len - offset;
+                                const uint8_t *src_buf = (dir == SOTTRACE_DIR_OUT) ? c->buf_out : c->buf;
+                                uint32_t       src_len = (dir == SOTTRACE_DIR_OUT) ? c->len_out : c->len;
+                                uint32_t       src_drp = (dir == SOTTRACE_DIR_OUT) ? c->dropped_out : c->dropped;
+                                pr.found = 1; pr.total_len = src_len; pr.dropped = src_drp;
+                                if (offset < src_len) {
+                                    uint32_t avail = src_len - offset;
                                     pr.page_len = avail < ORCH_TRACE_PAYLOAD_PAGE ? avail : ORCH_TRACE_PAYLOAD_PAGE;
-                                    memcpy(pr.page, c->buf + offset, pr.page_len);
+                                    memcpy(pr.page, src_buf + offset, pr.page_len);
                                 }
                             }
                             size_t nw = sizeof(pr) / sizeof(seL4_Word);

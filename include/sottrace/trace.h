@@ -19,15 +19,20 @@ extern "C" {
 /* ---- Forensic per-connection payload capture store ---- */
 #define SOTTRACE_CAPTURE_CAP   4096
 #define SOTTRACE_CAPTURE_SLOTS 8          /* last 8 sessions (an LRU) */
+#define SOTTRACE_DIR_IN  0                /* request bytes (peer -> honeypot) */
+#define SOTTRACE_DIR_OUT 1                /* reply bytes (honeypot -> peer, wire) */
 typedef struct {
     uint16_t conn_id;     /* 0 = free */
     uint16_t _pad;
-    uint32_t len;         /* bytes stored (<= CAP) */
-    uint32_t dropped;     /* bytes seen past CAP */
+    uint32_t len;         /* IN bytes stored (<= CAP) */
+    uint32_t dropped;     /* IN bytes seen past CAP */
     uint32_t bound;       /* monotonic bind-order, for LRU eviction (0 = free) */
-    uint8_t  buf[SOTTRACE_CAPTURE_CAP];
+    uint8_t  buf[SOTTRACE_CAPTURE_CAP];        /* IN stream */
+    uint32_t len_out;     /* OUT bytes stored (<= CAP) */
+    uint32_t dropped_out; /* OUT bytes seen past CAP */
+    uint8_t  buf_out[SOTTRACE_CAPTURE_CAP];    /* OUT stream */
 } sottrace_capture_t;
-void     sottrace_capture_append(uint16_t conn_id, const uint8_t *data, uint32_t len);
+void     sottrace_capture_append(uint16_t conn_id, int dir, const uint8_t *data, uint32_t len);
 void     sottrace_capture_release(uint16_t conn_id);   /* explicit free (NOT wired to conn_free) */
 const sottrace_capture_t *sottrace_capture_get(uint16_t conn_id);  /* NULL if none */
 
@@ -84,6 +89,11 @@ void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path);
  * on cursor==0 so it fires once per open (not per chunk). */
 void trace_emit_fs(int slot, uint32_t pid, uint16_t op, uint64_t bytes,
                    const char *path);
+/* sottrace · P3a · a network connection event into the trace rings. type =
+ * SG_EV_NET_CONNECT (egress connect; SEND/RECV reserved). ip_be/port_be are
+ * network byte order; conn_id is 0 for egress conns (no conn_id allocated). */
+void trace_emit_net(int slot, uint32_t pid, uint16_t conn_id, uint16_t type,
+                    uint32_t ip_be, uint16_t port_be, uint64_t bytes);
 
 /* --- slot lifecycle --- */
 void sottrace_reset_slot(int slot);      /* zero a reused slot's ring */

@@ -484,6 +484,12 @@ int64_t lucas_sys_connect(lucas_state_t *st,
              * phantom Tier-2 · fall through to the real tcp_active_open below. */
             printf("[egress] pid=%d → REAL connect %u.%u.%u.%u:%u (Tier-0e · wire)\n",
                    st->fake_pid, a, b, c, d, port_host);
+            /* P3a · push the egress connect into the trace rings (netgraph
+             * keys egress on pid+peer). Use the LOCAL sa decode (network
+             * order) — st->fds[fd].connect_peer_* is written later, still 0.
+             * Egress conns carry no conn_id (tcp_active_open → 0). */
+            trace_emit_net(st->slot_index, (uint32_t)st->fake_pid, 0,
+                           SG_EV_NET_CONNECT, sa.addr_be, sa.port_be, 0);
         } else if (non_local && st->functor && !st->functor->is_shadow) {
             extern void lucas_set_tier(struct lucas_state *st, int tier);
             printf("[connect] pid=%d → non-local %u.%u.%u.%u · auto-promote Tier→2 (phantom redirect)\n",
