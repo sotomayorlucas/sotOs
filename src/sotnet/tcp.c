@@ -21,6 +21,7 @@
 
 #include <sotnet/tcp.h>
 #include <sotnet/tcp_conn.h>
+#include <sotnet/tcp_fp.h>
 #include <sotnet/sotnet.h>      /* struct eth_hdr, struct ipv4_hdr */
 #include <stdio.h>
 #include <string.h>
@@ -56,7 +57,7 @@ static const uint8_t LINUX_SYNACK_OPTS[] = {
     0x03, 0x03, 0x0a,         /* Window scale = 10                   */
 };  /* sizeof == 12, a multiple of 4 */
 #define LINUX_SYNACK_WINDOW 64240u
-#define IP_FLAGS_DF tcp_htons_(0x4000)   /* Don't Fragment */
+#define IP_FLAGS_DF tcp_htons_(0x4000)   /* β: superseded by sotfp_ip_set; kept for reference */
 
 static uint16_t tcp_csum(const uint8_t *pseudo, size_t pseudo_len,
                          const uint8_t *seg, size_t seg_len)
@@ -215,9 +216,9 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->tos        = 0;
     ip->total_len  = tcp_htons_((uint16_t)(20 + 20 + opt_len + data_len));
-    ip->ident      = 0;                       /* modern Linux w/ DF: IP-ID 0 */
-    ip->flags_frag = IP_FLAGS_DF;             /* Don't Fragment (was 0) */
-    ip->ttl        = 64;
+    /* β · MEASURED Linux: SYN-ACK -> IP-ID 0 (keeps the α gate); established data/
+     * ACK/FIN -> incrementing per-socket IP-ID (was wrongly 0); DF set always. */
+    sotfp_ip_set(ip, (flags & TCP_FLAG_SYN) ? 0 : sotfp_next_ip_id(), 1);
     ip->proto      = 6;
     ip->hdr_csum   = 0;
     ip->src        = sotnet_get_our_ip();
@@ -292,9 +293,7 @@ static void send_rst(const uint8_t *in_frame, size_t in_len)
 
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->total_len  = tcp_htons_(40);
-    ip->ident      = 0;                /* was tcp_htons_(0x1235) */
-    ip->flags_frag = IP_FLAGS_DF;      /* add this line — was left 0 by memset */
-    ip->ttl        = 64;
+    sotfp_ip_set(ip, 0, 1);    /* β · RST: IP-ID 0 + DF set + TTL 64 (measured) */
     ip->proto      = 6;
     ip->src        = in_ip->dst;
     ip->dst        = in_ip->src;
