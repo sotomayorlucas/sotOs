@@ -261,34 +261,38 @@ fingerprint AND the crypto, with an EMS-offering real client:
    echo wouldn't appear) — the EMS-offering openssl connect is essential; if it cannot run in the
    sandbox, document the gate as "host-reproducible, sandbox-deferred" like other live legs.
 
-## Known fingerprint residuals (honest cert — documented, not hidden)
+## Fingerprint fidelity — resolved + remaining (honest cert)
 
-γ matches nginx's **ServerHello JA3S** byte-for-byte for the reference client/scanner, but two
-behavioural divergences remain — a *deep stateful* prober (not a JA3S hash) could still distinguish:
+γ matches nginx's **ServerHello JA3S** byte-for-byte AND completes a correct handshake for an
+EMS+ticket-offering client. The one behavioural gap the review flagged was **resolved during
+execution**, not merely documented:
 
-1. **session_ticket echoed without a NewSessionTicket.** RFC 5077 §3.3: a server that echoes the empty
-   `0x0023` in ServerHello SHOULD then send a `NewSessionTicket` after ChangeCipherSpec. BearSSL has
-   **zero** ticket machinery (no handshake-type-4 anywhere in `ssl_hs_server.t0`); the nginx box we
-   spoof has `ssl_session_tickets on` by default and **does** send an (encrypted) NST. So sotOs echoes
-   `0x0023` but never sends the NST — a lenient client (openssl) completes fine and gets no ticket (no
-   failure), but a prober inspecting the post-handshake flight can flag the missing NST. Emitting a real
-   NST is **out of scope** (no ticket store); this is a documented residual, not a silent gap.
-2. **ec_point_formats emitted on ECDHE regardless of client offer.** sotOs emits `0x000b` whenever the
-   suite is ECDHE (`use-ecdhe?`), not gated on the client's `supported_point_formats`. This matches
-   nginx for any client that offers `0x000b` (openssl, the BearSSL client, typical browsers), but
-   diverges for an ECDHE client that omits it (some JARM/nmap-style probes) — sotOs would still emit
-   `…-11`. So the match is **conditional-correct for offering clients**, not unconditionally byte-exact.
-
-These are recorded in the close-out so the JA3S claim is honest ("byte-exact JA3S for an EMS-offering
-TLS-1.2 client like openssl/nmap-ssl", not "indistinguishable from nginx under all probes").
+1. **session_ticket → NewSessionTicket — RESOLVED (was the review's Blocker 1).** RFC 5077 §3.3: a
+   server that echoes `0x0023` in ServerHello MUST send a `NewSessionTicket` before its ChangeCipherSpec.
+   The first live test confirmed the danger empirically: openssl (offering EMS + session_ticket) aborted
+   with `ossl_statem_client_read_transition: unexpected message` — the missing NST. **Fix shipped:** a
+   decoy `write-NewSessionTicket` (`ssl_hs_server.t0`) emitted between the client and server CCS-Finished
+   when `ticket_offered` (opaque ticket = the session id, zero lifetime; never accepted back — no
+   session cache). Verified live: the handshake now completes with `Extended master secret: yes` + an
+   `HTTP/1.1 200 nginx` body. So this is **behaviour-complete for the handshake**, not a residual.
+   (Minor remaining: the decoy ticket is not a real encrypted-state ticket — a prober that captured a
+   ticket and replayed it for resumption would get a fresh full handshake, like a server whose ticket
+   key rotated. Acceptable for the honeypot.)
+2. **ec_point_formats emitted on ECDHE regardless of client offer (minor divergence).** sotOs emits
+   `0x000b` whenever the suite is ECDHE (`use-ecdhe?`), not gated on the client's
+   `supported_point_formats`. This matches nginx for any client that offers `0x000b` (openssl, the
+   BearSSL client, typical browsers), but diverges for an ECDHE client that omits it (some JARM-style
+   probes) — sotOs would still emit `…-11`. So the match is **byte-exact for offering clients** (openssl,
+   nmap-ssl, browsers), conditional for the rare non-offering ECDHE client.
 
 ## Scope (out)
 
 - **Client-side EMS** (symmetric `ssl_hs_client.t0` offer + derivation, for a hermetic in-process EMS
   self-test). Not needed for the goal (the goal is the server fingerprint to an external EMS client) and
   the non-regression property depends on the client NOT offering EMS. Documented follow-up.
-- **Real session-ticket machinery** (NewSessionTicket / resumption) — see Known fingerprint residuals §1.
-- **A real NewSessionTicket emit** to close residual §1 (would need a ticket store / key) — deferred.
+- **A real (encrypted, resumable) session ticket + a session cache.** We emit a *decoy* NewSessionTicket
+  (handshake-completing, §Fidelity 1) but have no ticket store, so resumption is never honored. A real
+  ticket key + cache is out of scope.
 - **TLS 1.3** (pozo-ε) and **real SSH crypto** (pozo-ζ) — the other deferred pozos, separate arcs.
 - **JA4/JA4S** — separate fingerprint family.
 
