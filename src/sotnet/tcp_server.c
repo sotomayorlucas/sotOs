@@ -119,7 +119,8 @@ void tcp_server_on_syn(const uint8_t *frame, size_t len)
     }
 
     /* Send SYN-ACK.  tcp_send_segment uses snd_nxt for seq and rcv_nxt for ack. */
-    (void)tcp_send_segment(conn, TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0);
+    uint8_t synack_flags = sotfp_synack_flags(tcp->flags);   /* β · echo ECE iff ECN-setup SYN */
+    (void)tcp_send_segment(conn, synack_flags, NULL, 0);
 
     const uint8_t *sip = (const uint8_t *)&ip->src;
     printf("[tcp-server] SYN from %u.%u.%u.%u:%u \xe2\x86\x92 SYN_RCVD lport=%u\n",
