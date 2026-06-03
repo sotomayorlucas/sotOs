@@ -48,6 +48,12 @@ typedef enum {
     SOTBOX_STATE_WAITING_FOR_CONSOLE    = 10, /* interactive shell · blocking read(fd0) on serial */
 } sotbox_state_t;
 
+/* console_wait_kind discriminator (Task 5) · a box parked in
+ * SOTBOX_STATE_WAITING_FOR_CONSOLE is either waiting on read(fd0) (deliver 1
+ * byte) or on a blocking poll(stdin,-1) (re-scan + deliver revents+ready-count). */
+#define LUCAS_CONSOLE_WAIT_READ 0
+#define LUCAS_CONSOLE_WAIT_POLL 1
+
 #define LUCAS_MAX_FDS         16
 #define LUCAS_PATH_MAX        256
 #define LUCAS_INITIAL_STACK   (64 * 1024)
@@ -275,6 +281,15 @@ typedef struct lucas_state {
                                                   * revoke), so a fresh cslot per read-park would exhaust the 768-slot
                                                   * arena on an interactive shell (one read per keystroke). Allocate
                                                   * once, SaveCaller into it each park, reuse forever. */
+
+    /* interactive console · poll(stdin,-1) blocking park (Task 5).  Both the
+     * read-park and the poll-park share console_reply_cslot + the
+     * SOTBOX_STATE_WAITING_FOR_CONSOLE state and the same idle-pump UART wake;
+     * console_wait_kind discriminates what the resume delivers (1 byte vs poll
+     * revents+ready-count). */
+    uint8_t                 console_wait_kind;       /* LUCAS_CONSOLE_WAIT_{READ,POLL} */
+    uint64_t                console_poll_fds_vaddr;  /* poll-park: client pollfds array vaddr */
+    uint32_t                console_poll_nfds;       /* poll-park: nfds */
 
     /* L6: Tier (0 = pass-through, 1 = ghost mode).  Set at spawn time from
      * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */

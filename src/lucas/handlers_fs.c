@@ -374,8 +374,37 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
     }
     st->waiting_reply_cap  = st->console_reply_cslot;
     st->console_buf_vaddr  = (uint64_t)buf_vaddr;
+    st->console_wait_kind  = LUCAS_CONSOLE_WAIT_READ;
     st->state              = SOTBOX_STATE_WAITING_FOR_CONSOLE;
     return LUCAS_WAIT4_DEFERRED;   /* fault loop leaves us parked (result==-2) */
+}
+
+/* Task 5 · park a blocking poll(stdin,-1).  Same machinery as the read-park
+ * (reusable console_reply_cslot + SOTBOX_STATE_WAITING_FOR_CONSOLE), but the
+ * resume re-runs iomux_poll_scan (writing revents) and wakes with the
+ * ready-count.  Caller (lucas_sys_poll) has already verified the scan returned
+ * 0, timeout<0, and the only POLLIN fd is stdin.  Returns LUCAS_WAIT4_DEFERRED
+ * on success, or a negative errno / 0 (don't park → immediate scan) on failure. */
+int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
+                                uint32_t nfds)
+{
+    if (st->console_reply_cslot == 0) {
+        seL4_CPtr cslot;
+        if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0; /* fall back to scan */
+        st->console_reply_cslot = cslot;
+    }
+    cspacepath_t cpath;
+    vka_cspace_make_path(st->vka, st->console_reply_cslot, &cpath);
+    seL4_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
+    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
+        return 0;   /* fall back to immediate scan */
+    }
+    st->waiting_reply_cap       = st->console_reply_cslot;
+    st->console_poll_fds_vaddr  = fds_vaddr;
+    st->console_poll_nfds       = nfds;
+    st->console_wait_kind       = LUCAS_CONSOLE_WAIT_POLL;
+    st->state                   = SOTBOX_STATE_WAITING_FOR_CONSOLE;
+    return LUCAS_WAIT4_DEFERRED;
 }
 
 int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
@@ -461,14 +490,30 @@ extern lucas_state_t *sotbox_get_slot(int i);
  * clear (acceptable: this arc runs one foreground shell). */
 void lucas_console_resume_parked(void)
 {
+    extern int64_t iomux_poll_scan(lucas_state_t *st, uintptr_t fds_vaddr,
+                                   unsigned int nfds);
     for (int slot = 0; slot < SOTBOX_MAX_SLOTS; ++slot) {
         lucas_state_t *st = sotbox_get_slot(slot);
         if (!st || st->state != SOTBOX_STATE_WAITING_FOR_CONSOLE) continue;
-        int b = lucas_console_getbyte();
-        if (b < 0) continue;
-        uint8_t ch = (uint8_t)b;
-        int64_t r = (lucas_copy_to_client(st, st->console_buf_vaddr, &ch, 1) == 0)
-                        ? 1 : -(int64_t)LX_EFAULT;
+
+        int64_t r;
+        if (st->console_wait_kind == LUCAS_CONSOLE_WAIT_POLL) {
+            /* poll(stdin,-1): only wake once the UART has a byte (do NOT consume
+             * it — the client's follow-up read(fd0) drains it). Re-run the scan
+             * so revents is written back; wake with the ready-count. */
+            if (!lucas_console_data_ready()) continue;
+            r = iomux_poll_scan(st, (uintptr_t)st->console_poll_fds_vaddr,
+                                (unsigned int)st->console_poll_nfds);
+            if (r == 0) continue;   /* still nothing the client asked for · stay parked */
+        } else {
+            /* read(fd0): deliver exactly one byte. */
+            int b = lucas_console_getbyte();
+            if (b < 0) continue;
+            uint8_t ch = (uint8_t)b;
+            r = (lucas_copy_to_client(st, st->console_buf_vaddr, &ch, 1) == 0)
+                    ? 1 : -(int64_t)LX_EFAULT;
+        }
+
         seL4_UserContext regs;
         if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
             regs.rax = (uint64_t)r;
@@ -482,9 +527,12 @@ void lucas_console_resume_parked(void)
          * (the arena cspace_free is a no-op anyway; the slot is reclaimed
          * wholesale at sotbox teardown via arena revoke). Just drop the
          * waiting marker so the exit-teardown chokepoint won't re-handle it. */
-        st->waiting_reply_cap = 0;
-        st->console_buf_vaddr = 0;
-        st->state             = SOTBOX_STATE_RUNNING;
+        st->waiting_reply_cap      = 0;
+        st->console_buf_vaddr      = 0;
+        st->console_poll_fds_vaddr = 0;
+        st->console_poll_nfds      = 0;
+        st->console_wait_kind      = LUCAS_CONSOLE_WAIT_READ;
+        st->state                  = SOTBOX_STATE_RUNNING;
     }
 }
 

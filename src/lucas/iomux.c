@@ -505,3 +505,35 @@ int64_t iomux_poll_scan(lucas_state_t *st, uintptr_t fds_vaddr,
     }
     return (int64_t)ready;
 }
+
+/* Task 5 · poll-park eligibility.  Returns 1 iff this poll set is a pure
+ * "wait for stdin input" — i.e. at least one fd is STDIO stdin (fd 0) asking
+ * for POLLIN, and NO other fd in the set requests POLLIN.  (Other fds polling
+ * only for POLLOUT are fine — STDIO/VFS are always writable, so they were
+ * already reported ready by the scan; if we reach the park path the scan
+ * returned 0, meaning no such writable fd was requested.)  A finite/zero
+ * timeout or any non-stdin readable interest disqualifies the park so we keep
+ * the current immediate-scan behaviour.  Returns 0 on copy failure (caller
+ * then takes the safe immediate-scan path). */
+int iomux_poll_is_stdin_block(lucas_state_t *st, uintptr_t fds_vaddr,
+                              unsigned int nfds) {
+    if (nfds == 0 || fds_vaddr == 0) return 0;
+    if (nfds > LUCAS_MAX_FDS) nfds = LUCAS_MAX_FDS;
+
+    struct lx_pollfd pfds[LUCAS_MAX_FDS];
+    size_t bytes = (size_t)nfds * sizeof(struct lx_pollfd);
+    if (lucas_copy_from_client(st, fds_vaddr, pfds, bytes) != 0) return 0;
+
+    int stdin_in = 0;
+    for (unsigned int i = 0; i < nfds; ++i) {
+        if (pfds[i].fd < 0) continue;
+        if (!(pfds[i].events & LX_POLLIN)) continue;   /* only POLLIN interest matters */
+        if (pfds[i].fd == 0 && pfds[i].fd < LUCAS_MAX_FDS &&
+            st->fds[0].kind == LUCAS_FD_STDIO) {
+            stdin_in = 1;
+        } else {
+            return 0;   /* some other fd wants to read → not a pure stdin block */
+        }
+    }
+    return stdin_in;
+}

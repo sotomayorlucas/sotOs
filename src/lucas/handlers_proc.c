@@ -1324,6 +1324,10 @@ extern int64_t iomux_select_scan(lucas_state_t *st, int nfds,
                                   uintptr_t efds_vaddr);
 extern int64_t iomux_poll_scan  (lucas_state_t *st, uintptr_t fds_vaddr,
                                   unsigned int nfds);
+extern int     iomux_poll_is_stdin_block(lucas_state_t *st, uintptr_t fds_vaddr,
+                                          unsigned int nfds);
+extern int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
+                                       uint32_t nfds);
 
 /* select: walk the fd_set bitmaps via iomux.c · timeout is honoured as
  * "return immediately with whatever's ready right now" (no real timer). */
@@ -1335,12 +1339,30 @@ int64_t lucas_sys_select(lucas_state_t *st,
                               (uintptr_t)wfds, (uintptr_t)efds);
 }
 
-/* poll: walk the struct-pollfd array via iomux.c. */
+/* poll: walk the struct-pollfd array via iomux.c.
+ *
+ * Task 5 · busybox's interactive ash blocks in poll(stdin, -1).  An immediate
+ * scan returns 0 (nothing ready) → busybox busy-loops, pinning the CPU.  When
+ * the scan finds nothing ready, the timeout is infinite (<0), and the only
+ * readable interest is stdin, PARK the caller on the console (reuses the
+ * read-park machinery) so it sleeps until the operator types — the idle pump
+ * (lucas_console_resume_parked) re-scans on UART data and wakes with the
+ * ready-count.  Finite/zero timeouts and non-stdin polls keep the existing
+ * immediate-scan behaviour. */
 int64_t lucas_sys_poll(lucas_state_t *st,
                        uint64_t fds, uint64_t nfds, uint64_t timeout,
                        uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)timeout; (void)_a3; (void)_a4; (void)_a5;
-    return iomux_poll_scan(st, (uintptr_t)fds, (unsigned int)nfds);
+    (void)_a3; (void)_a4; (void)_a5;
+    int64_t scanned = iomux_poll_scan(st, (uintptr_t)fds, (unsigned int)nfds);
+    if (scanned != 0) return scanned;   /* something ready, or a copy error */
+    if ((int)timeout < 0 &&
+        iomux_poll_is_stdin_block(st, (uintptr_t)fds, (unsigned int)nfds)) {
+        int64_t pk = lucas_console_poll_park(st, fds, (uint32_t)nfds);
+        if (pk == LUCAS_WAIT4_DEFERRED) return pk;
+        /* park unavailable (cap-alloc/SaveCaller failed) → fall through to the
+         * immediate-scan result (0) rather than hang. */
+    }
+    return scanned;   /* 0 · immediate-timeout / non-stdin / non-blocking */
 }
 
 /* pselect6: signal-safe select · we ignore the sigmask (U1 owns signals). */
