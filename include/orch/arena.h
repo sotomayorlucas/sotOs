@@ -5,6 +5,7 @@
 #include <vka/vka.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* Per-sotbox arena: one WHOLE delegated untyped + a contiguous cslot range in
  * orch's CNode.  A custom minimal vka allocates the sotbox's objects from here;
@@ -14,9 +15,18 @@ typedef struct sotbox_arena {
     size_t     ut_size_bits;  /* its size_bits (>= SOTBOX_ARENA_MIN_BITS) */
     seL4_CPtr  cslot_base;    /* base of this arena's reserved contiguous cslot range */
     seL4_Word  cslot_n;       /* range size (SOTBOX_ARENA_CSLOTS) */
-    seL4_Word  cslot_bump;    /* next free cslot offset; reset to 0 on revoke */
+    seL4_Word  cslot_bump;    /* high-water mark of allocated cslots; reset to 0 on revoke.
+                               * The revoke sweep deletes [base, base+bump), so this stays the
+                               * max-ever-used even with free-list reuse below. */
     vka_t      vka;           /* the vka_t handed to the sotbox (data = this struct) */
     bool       in_use;
+    /* In-life cslot reuse · without this, cspace_free was a no-op and every
+     * sel4utils_dup_and_map (write/copy/mmap) permanently consumed a slot —
+     * a long-lived sotbox (e.g. an interactive shell writing a prompt per
+     * keystroke) exhausted the 768-slot range during startup. The LIFO holds
+     * freed cslot OFFSETS (relative to cslot_base) for re-handout. */
+    seL4_Word  cslot_free_n;
+    uint16_t   cslot_free[768 /* SOTBOX_ARENA_CSLOTS */];
 } sotbox_arena_t;
 
 #define SOTBOX_ARENA_MIN_BITS  23     /* 8 MiB · covers churn + busybox(1.1MB) + demos */

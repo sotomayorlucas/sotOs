@@ -17,6 +17,11 @@ static int            g_arena_count = 0;
 static int arena_cspace_alloc(void *data, seL4_CPtr *res)
 {
     sotbox_arena_t *a = data;
+    /* Reuse a reclaimed slot first (in-life churn from dup_and_map etc.). */
+    if (a->cslot_free_n > 0) {
+        *res = a->cslot_base + a->cslot_free[--a->cslot_free_n];
+        return 0;
+    }
     if (a->cslot_bump >= a->cslot_n) {
         printf("[arena] cspace exhausted (%lu/%lu)\n",
                (unsigned long)a->cslot_bump, (unsigned long)a->cslot_n);
@@ -37,7 +42,20 @@ static void arena_cspace_make_path(void *data, seL4_CPtr slot, cspacepath_t *res
 
 static void arena_cspace_free(void *data, seL4_CPtr slot)
 {
-    (void)data; (void)slot;   /* no-op · reclaimed wholesale by revoke */
+    sotbox_arena_t *a = data;
+    /* Ignore slots outside this arena's range (defensive). */
+    if (slot < a->cslot_base || slot >= a->cslot_base + a->cslot_n) return;
+    /* Delete whatever cap occupies the slot BEFORE reclaiming it, so a future
+     * SaveCaller/CNode_Copy/retype into the reused slot always lands empty.
+     * Delete on an already-empty slot is a harmless no-op, so this is correct
+     * for callers that delete-then-free AND callers that relied on the old
+     * no-op (which leaked the cap until the wholesale revoke). */
+    cspacepath_t cp;
+    vka_cspace_make_path(orch_vka(), slot, &cp);
+    seL4_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
+    /* Reclaim the slot for in-life reuse (LIFO of offsets). */
+    if (a->cslot_free_n < a->cslot_n)
+        a->cslot_free[a->cslot_free_n++] = (uint16_t)(slot - a->cslot_base);
 }
 
 static int arena_utspace_alloc(void *data, const cspacepath_t *dest,
@@ -123,8 +141,9 @@ sotbox_arena_t *sotbox_arena_acquire(void)
 {
     for (int i = 0; i < g_arena_count; ++i) {
         if (!g_arenas[i].in_use) {
-            g_arenas[i].in_use     = true;
-            g_arenas[i].cslot_bump = 0;
+            g_arenas[i].in_use       = true;
+            g_arenas[i].cslot_bump   = 0;
+            g_arenas[i].cslot_free_n = 0;   /* fresh life · no reclaimed slots yet */
             return &g_arenas[i];
         }
     }
@@ -154,8 +173,9 @@ void sotbox_arena_revoke(sotbox_arena_t *a)
         vka_cspace_make_path(orch_vka(), a->cslot_base + i, &cp);
         seL4_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
     }
-    a->cslot_bump = 0;
-    a->in_use     = false;
+    a->cslot_bump   = 0;
+    a->cslot_free_n = 0;   /* drop reclaimed-slot list · whole range is fresh post-revoke */
+    a->in_use       = false;
     printf("[arena] revoke ut=%lu · reclaimed (+swept %lu cslots)\n",
            (unsigned long)a->ut, (unsigned long)n);
 }
