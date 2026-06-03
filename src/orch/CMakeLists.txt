@@ -132,6 +132,7 @@ add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c spawn.c spawn_native.
     ${CMAKE_SOURCE_DIR}/src/sotnet/phantom.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/dns.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp.c
+    ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_fp.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_server.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_client.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_data.c
@@ -167,6 +168,9 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/dns.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · N2 · TCP-RST visibility responder.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp.c
+    PROPERTIES COMPILE_FLAGS "-Os")
+# sotNet · arc β · pure TCP/IP fingerprint logic (leaf module).
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_fp.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · T1 · TCP server-side 3-way handshake.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_server.c

@@ -269,6 +269,11 @@ smoke:
     sleep 1
     bash scripts/smoke-l1-l8.sh 2>&1 | tail -5
 
+# arc β · host unit test for the pure TCP/IP fingerprint logic (the primary β gate).
+test-sotnet-fp-unit:
+    cc -I include src/test/sotnet_fp_unit/sotnet_fp_unit.c src/sotnet/tcp_fp.c -o /tmp/sotnet_fp_unit
+    /tmp/sotnet_fp_unit
+
 # Enable diagnostic traces (kernel + fs).  Rebuilds.
 # Output prefixes: [k:mrs-fault] [k:iretq] [k:sysrt] [fs] ...
 trace-on:
