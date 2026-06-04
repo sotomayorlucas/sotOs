@@ -181,7 +181,10 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
     struct lx_utsname utsname;
     memset(&utsname, 0, sizeof(utsname));
     strcpy(utsname.sysname,  "Linux");
-    strcpy(utsname.nodename, "linux-host");
+    /* Fidelity · the nodename MUST match the honey /etc/hostname an attacker can
+     * `cat`, else `uname -n` vs `cat /etc/hostname` is a tell. Tier-2 honey boxes
+     * report the planted production hostname; others keep the generic name. */
+    strcpy(utsname.nodename, (st->tier >= 2) ? "prod-db-01" : "linux-host");
     strcpy(utsname.release,  "6.1.0");
     strcpy(utsname.version,  "#1 SMP PREEMPT_DYNAMIC Wed May 21 2026");
     strcpy(utsname.machine,  "x86_64");
