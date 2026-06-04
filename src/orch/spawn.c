@@ -148,16 +148,44 @@ static void orch_simple_init(simple_t *s)
 #define ORCH_PARENT_VSPACE_BASE  0x20000000UL
 #define ORCH_PARENT_VSPACE_LIMIT 0x28000000UL   /* 128 MiB range · supports 5+ vspaces */
 
-static uintptr_t g_parent_vspace_bump = ORCH_PARENT_VSPACE_BASE;
+/* ZERO-LEAK (client-vspace bookkeeping) · per-sotbox PT-aligned windows.
+ * The client-vspace bookkeeping (sel4utils data pages, allocated by
+ * orch_parent_new_pages) used to come from orch_vka + a single global bump and
+ * was NEVER freed (arena-revoke only reclaims the sotbox's OWN objects) → a
+ * ~7.3 frame/spawn leak. Fix: give each sotbox slot its own 2 MiB (= one x86 PT)
+ * window so NO page-table is shared between slots, and back the leaf bookkeeping
+ * FRAMES from the owning sotbox's ARENA (so arena-revoke frees + unmaps them
+ * wholesale). The window's paging structs (the PT) stay on orch_vka — allocated
+ * once per slot, reused across that slot's spawns (the window bump resets on
+ * teardown). The global bump (loader dup_and_map · orch_parent_map_pages) lives
+ * ABOVE the windows so the two allocators never collide. */
+#define ORCH_BK_WINDOW_BYTES     0x200000UL                       /* 2 MiB = 1 PT */
+#define ORCH_BK_WINDOWS_END      (ORCH_PARENT_VSPACE_BASE + (unsigned long)SOTBOX_MAX_SLOTS * ORCH_BK_WINDOW_BYTES)
 
-/* P4b · CUMULATIVE count of ROOT-vka DATA pages backed for PER-SPAWN client-vspace
- * bookkeeping (the residual that is NOT arena-revoked — arena.h:47; sotbox_destroy
- * only arena-revokes, orch_reclaim_client_vspace is never called, so these pages
- * genuinely accumulate). Its slope over a soak == the per-spawn leak rate. This is
- * a LOWER BOUND: it counts the data frame, not the sel4utils paging intermediates.
- * NOT an inflight gauge (no decrement — reap never reclaims these). */
+static uintptr_t g_parent_vspace_bump = ORCH_BK_WINDOWS_END;  /* loader/dup path · above the windows */
+static size_t    g_bk_window_used[SOTBOX_MAX_SLOTS];          /* leaf pages live in each slot's window */
+
+/* The sotbox currently being charged for client-vspace bookkeeping. Set around
+ * create_client_vspace + ELF load (spawn/fork) and around fault dispatch (lazy
+ * mmap growth); NULL → fall back to the legacy global-bump + orch_vka path. */
+static lucas_state_t *g_vspace_owner = NULL;
+void orch_set_vspace_owner(lucas_state_t *st) { g_vspace_owner = st; }
+
+/* NET count of leaf client-vspace bookkeeping pages currently live (++ on alloc,
+ * -= a slot's window on teardown). Was a cumulative-no-decrement leak gauge; now
+ * NET so a soak slope of ~0 proves the bookkeeping is reclaimed. */
 static long g_root_pages_total = 0;
 long orch_root_pages_total(void) { return g_root_pages_total; }
+
+/* Teardown hook · the arena-revoke already freed + unmapped this slot's leaf
+ * bookkeeping frames; reset the window bump so the next spawn into this slot
+ * reuses the same address range (and its already-allocated PT), and drop the
+ * net page count. Safe to call for a slot that never allocated (used==0). */
+void orch_vspace_window_release(int slot) {
+    if (slot < 0 || slot >= SOTBOX_MAX_SLOTS) return;
+    g_root_pages_total -= (long)g_bk_window_used[slot];
+    g_bk_window_used[slot] = 0;
+}
 
 /* One-slot loader-page tracking (elf.c uses at most one at a time). */
 #define LOADER_SLOTS 4
@@ -179,31 +207,57 @@ static void *orch_parent_new_pages(vspace_t *vs, seL4_CapRights_t rights,
         return NULL;
     }
 
-    uintptr_t vaddr = g_parent_vspace_bump;
-    uintptr_t end   = vaddr + num_pages * (1ul << size_bits);
-    if (end > ORCH_PARENT_VSPACE_LIMIT) {
-        printf("[orch] orch_parent_new_pages: bump range exhausted\n");
-        return NULL;
-    }
-    g_parent_vspace_bump = end;
+    /* ZERO-LEAK · client-vspace bookkeeping (vs != NULL) for a sotbox that has
+     * an arena uses that sotbox's PT-aligned window + arena-backed leaf frames,
+     * so arena-revoke reclaims them. orch's own staging (vs == NULL) and the
+     * no-owner fallback keep the legacy global-bump + orch_vka path. */
+    lucas_state_t *owner = (vs != NULL) ? g_vspace_owner : NULL;
+    int use_window = (owner && owner->arena &&
+                      owner->slot_index >= 0 && owner->slot_index < SOTBOX_MAX_SLOTS);
+    int       slot      = -1;
+    uintptr_t vaddr, end;
+    vka_t    *frame_vka = orch_vka();
 
-    vka_t *vka = orch_vka();
+    if (use_window) {
+        slot = owner->slot_index;
+        uintptr_t wbase = ORCH_PARENT_VSPACE_BASE + (uintptr_t)slot * ORCH_BK_WINDOW_BYTES;
+        vaddr = wbase + (uintptr_t)g_bk_window_used[slot] * PAGE_SIZE_4K;
+        end   = vaddr + num_pages * (1ul << size_bits);
+        if (end > wbase + ORCH_BK_WINDOW_BYTES) {
+            printf("[orch] new_pages: slot=%d bookkeeping window full · orch_vka fallback\n", slot);
+            use_window = 0;                       /* degrade to legacy path below */
+        } else {
+            frame_vka = &owner->arena->vka;       /* arena-backed → freed by revoke */
+        }
+    }
+    if (!use_window) {
+        vaddr = g_parent_vspace_bump;
+        end   = vaddr + num_pages * (1ul << size_bits);
+        if (end > ORCH_PARENT_VSPACE_LIMIT) {
+            printf("[orch] orch_parent_new_pages: bump range exhausted\n");
+            return NULL;
+        }
+        g_parent_vspace_bump = end;
+    }
+
     for (size_t i = 0; i < num_pages; ++i) {
         uintptr_t page_vaddr = vaddr + i * PAGE_SIZE_4K;
 
         vka_object_t frame;
-        int err = vka_alloc_frame(vka, size_bits, &frame);
+        int err = vka_alloc_frame(frame_vka, size_bits, &frame);
         if (err) {
             printf("[orch] orch_parent_new_pages: vka_alloc_frame failed (err=%d)\n", err);
             return NULL;
         }
 
-        /* Map the frame into orch's PML4 at page_vaddr.
-         * sel4utils_map_page allocates and installs any missing
-         * PDPT/PD/PT structures automatically. */
+        /* Map the frame into orch's PML4 at page_vaddr.  The PAGING structs
+         * (PDPT/PD/PT) always come from orch_vka — for a window they are
+         * allocated once for that slot's 2 MiB PT and reused across the slot's
+         * spawns (the leaf frame is arena-backed + freed by revoke; the PT is
+         * not, so it persists for reuse). */
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
         int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        err = sel4utils_map_page(vka,
+        err = sel4utils_map_page(orch_vka(),
                                   SEL4UTILS_PD_SLOT,
                                   frame.cptr,
                                   (void *)page_vaddr,
@@ -216,7 +270,8 @@ static void *orch_parent_new_pages(vspace_t *vs, seL4_CapRights_t rights,
             return NULL;
         }
 
-        if (vs) ++g_root_pages_total;   /* P4b · per-spawn client-vspace bookkeeping only */
+        if (vs) ++g_root_pages_total;             /* NET leaf bookkeeping pages */
+        if (use_window) g_bk_window_used[slot]++;
 
         /* Zero the newly mapped page so bookkeeping structs are clean. */
         memset((void *)page_vaddr, 0, PAGE_SIZE_4K);
@@ -540,6 +595,7 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
         return -1;
     }
     st->vka = &st->arena->vka;   /* overrides the default st->vka for this sotbox */
+    orch_set_vspace_owner(st);   /* zero-leak · charge client-vspace bookkeeping to st's window+arena */
 
     if (!lucas_elf_validate(elf_bytes, elf_size)) {
         printf("[orch] sotbox_spawn_into: ELF validation failed\n");
@@ -612,11 +668,14 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
     st->seL4_objects_owned = 1;
     st->forked             = 0;
 
+    orch_set_vspace_owner(NULL);   /* spawn-time bookkeeping done */
     printf("[orch] sotbox_spawn_into done · slot=%d\n", slot);
     return 0;
 
 fail:
+    orch_set_vspace_owner(NULL);
     if (st->arena) { sotbox_arena_revoke(st->arena); st->arena = NULL; }
+    orch_vspace_window_release(slot);   /* reset window used-count for the freed slot */
     sotbox_free_slot(slot);
     return -1;
 }

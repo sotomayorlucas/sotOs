@@ -166,6 +166,11 @@ void sotbox_destroy(int slot) {
      * arena returns to the free-list. */
     sotbox_arena_revoke(st->arena);
     st->arena = NULL;
+    /* zero-leak · the revoke just freed + unmapped this slot's arena-backed
+     * client-vspace bookkeeping leaf frames; reset the slot's bookkeeping window
+     * (reuse its address range + PT next spawn) and drop the net page count. */
+    extern void orch_vspace_window_release(int slot);
+    orch_vspace_window_release(slot);
     st->seL4_objects_owned = 0;
     /* The cap mirror fields now dangle (objects revoked); zero them so nothing
      * re-uses a stale cptr. */

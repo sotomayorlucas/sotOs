@@ -350,6 +350,8 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         return -(int64_t)11;  /* -EAGAIN */
     }
     child->vka = &child->arena->vka;   /* overrides the inherited parent vka */
+    extern void orch_set_vspace_owner(lucas_state_t *st);
+    orch_set_vspace_owner(child);      /* zero-leak · charge child bookkeeping to its window+arena */
 
     /* --- Step 3: create child vspace (fresh PML4 + ASID) --- */
     if (create_client_vspace(child) != 0) {
@@ -384,6 +386,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         copy_region(parent, child, 0x40000000UL,
                     parent->mmap_high_water - 0x40000000UL, "MMAP");
     }
+    orch_set_vspace_owner(NULL);   /* child bookkeeping done */
 
     /* --- Step 5: lucas_client_setup for child ---
      * Mints a badged copy of the shared fault EP (badge = child->slot_index+1),
@@ -494,6 +497,8 @@ fail_child:
      * (else it permanently burns 1 of 8 arenas → pool drain under churn) and
      * release the slot + child_storage index. */
     if (child->arena) { sotbox_arena_revoke(child->arena); child->arena = NULL; }
+    extern void orch_vspace_window_release(int slot);
+    orch_vspace_window_release(slot);
     sotbox_free_slot(slot);
     child_storage_used[local_idx] = false;
     return -(int64_t)12;  /* -ENOMEM */
