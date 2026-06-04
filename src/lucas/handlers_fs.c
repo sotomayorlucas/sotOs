@@ -217,6 +217,15 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
                 } else {
                     serial_putc(c);
                 }
+                /* ANSI DSR detect: busybox lineedit emits ESC[6n; queue the
+                 * "\x1b[1;1R" reply for the next read(fd0) (lucas_console_src_getbyte). */
+                switch (st->dsr_scan) {
+                    case 0: st->dsr_scan = (c == 0x1b) ? 1 : 0; break;
+                    case 1: st->dsr_scan = (c == '[')  ? 2 : (c == 0x1b ? 1 : 0); break;
+                    case 2: st->dsr_scan = (c == '6')  ? 3 : (c == 0x1b ? 1 : 0); break;
+                    case 3: if (c == 'n') st->dsr_emit = 6;
+                            st->dsr_scan = (c == 0x1b ? 1 : 0); break;
+                }
                 continue;
             }
             if (c == '\n') {
@@ -356,6 +365,15 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
  * none is available right now (caller parks). */
 static int lucas_console_src_getbyte(lucas_state_t *st)
 {
+    /* ANSI DSR responder: if busybox just wrote ESC[6n (detected in write_serial),
+     * feed back "\x1b[1;1R" before any real input so its lineedit doesn't eat the
+     * next typed command as the cursor-position reply. */
+    if (st->dsr_emit > 0) {
+        static const char rep[6] = { 0x1b, '[', '1', ';', '1', 'R' };
+        char ch = rep[6 - st->dsr_emit];
+        st->dsr_emit--;
+        return (unsigned char)ch;
+    }
     if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
         bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR;
         uint8_t ch;

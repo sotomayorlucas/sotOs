@@ -497,9 +497,11 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 }
             }
         } else if (msg == SSH_MSG_CHANNEL_EOF && c->recv_enc) {
-            /* client signalled no-more-data.  Phase B · R4: flag so main.c pushes
-             * SHELL_KILL to reap busybox (the ring can't carry an EOF byte). */
-            if (g_ssh_shell_rings_ready && c->shell_active) c->client_eof = 1;
+            /* client signalled no-more-INPUT (stdin closed) — the channel is still
+             * OPEN and busybox keeps running the already-buffered commands (incl its
+             * own `exit`). Do NOT reap on EOF: an automated/heredoc client sends all
+             * commands then EOF immediately, and killing here would reap busybox
+             * before it runs them. Only CHANNEL_CLOSE / TCP-RST reaps. */
         } else if (msg == SSH_MSG_CHANNEL_CLOSE && c->recv_enc) {
             uint8_t rep[8]; uint32_t r = 0;
             r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_CLOSE);

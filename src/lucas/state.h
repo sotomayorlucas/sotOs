@@ -299,6 +299,12 @@ typedef struct lucas_state {
     uint8_t                 console_wait_kind;       /* LUCAS_CONSOLE_WAIT_{READ,POLL} */
     uint64_t                console_poll_fds_vaddr;  /* poll-park: client pollfds array vaddr */
     uint32_t                console_poll_nfds;       /* poll-park: nfds */
+    /* ANSI DSR responder · busybox ash lineedit writes ESC[6n (cursor-position
+     * request) then READS the reply; without one it eats the next typed command
+     * as the (malformed) reply. dsr_scan matches ESC[6n in the output stream;
+     * dsr_emit counts the bytes of "\x1b[1;1R" left to inject into read(fd0). */
+    uint8_t                 dsr_scan;
+    uint8_t                 dsr_emit;
 
     /* L6: Tier (0 = pass-through, 1 = ghost mode).  Set at spawn time from
      * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */
