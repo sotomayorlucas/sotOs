@@ -47,6 +47,26 @@ run mem="2048":
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56
 
+# Boot with a real QEMU window + virtio-gpu (and virtio-keyboard for later input).
+# NO pkill — never kill the operator's QEMU.  Ctrl-A C → monitor, Ctrl-A X → exit.
+run-interactive mem="2048":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    qemu-system-x86_64 \
+        -m {{mem}} -display gtk -vga none -serial mon:stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+        -device virtio-gpu-pci \
+        -device virtio-keyboard-pci \
+        -device virtio-tablet-pci
+
 # Boot with QEMU + software TPM 2.0 (swtpm).
 # Install: apt install swtpm  |  pacman -S swtpm  |  dnf install swtpm
 # Documentation: https://github.com/stefanberger/swtpm
@@ -366,6 +386,31 @@ test-sotnet-fp-unit:
 test-ssh-kex-unit:
     cc -I include src/test/ssh_kex_unit/ssh_kex_unit.c src/net-phantom/ssh_wire.c -o /tmp/ssh_kex_unit
     /tmp/ssh_kex_unit
+
+# host unit test for the pure framebuffer text-console renderer.
+test-console-fb-unit:
+    cc -DCONSOLE_FB_HOST_TEST -I include src/test/console_fb_unit/console_fb_unit.c src/orch/console_fb.c -o /tmp/cfb
+    /tmp/cfb
+
+# host unit test for the pure keycode->ASCII translation.
+test-virtio-input-unit:
+    cc -DVIRTIO_INPUT_HOST_TEST -I include src/test/virtio_input_unit/virtio_input_unit.c src/orch/virtio_input.c -o /tmp/viu
+    /tmp/viu
+
+# host unit test for the pure virtio modern cap-chain parser.
+test-virtio-modern-unit:
+    cc -DVIRTIO_MODERN_HOST_TEST -I include src/test/virtio_modern_unit/virtio_modern_unit.c src/sotfs/virtio_pci_modern.c -o /tmp/vmu
+    /tmp/vmu
+
+# host unit test for the pure framebuffer scale-fill blit.
+test-fb-blit-unit:
+    cc -I include src/test/fb_blit_unit/fb_blit_unit.c src/orch/fb_blit.c -o /tmp/fbb
+    /tmp/fbb
+
+# host unit test for the pure tablet abs->screen mapping.
+test-virtio-mouse-unit:
+    cc -DVIRTIO_MOUSE_HOST_TEST -I include src/test/virtio_mouse_unit/virtio_mouse_unit.c src/orch/virtio_mouse.c -o /tmp/vmo
+    /tmp/vmo
 
 # Enable diagnostic traces (kernel + fs).  Rebuilds.
 # Output prefixes: [k:mrs-fault] [k:iretq] [k:sysrt] [fs] ...

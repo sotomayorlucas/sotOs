@@ -557,47 +557,65 @@ int main(void)
          * device untyped whose [paddr, paddr+(1<<size_bits)) interval
          * straddles 0xFED40000. */
         const uintptr_t TPM_TIS_PADDR = 0xFED40000UL;
+        /* PCI MMIO BAR window (below the IOAPIC at 0xFEC00000): this is where
+         * QEMU assigns virtio-gpu / virtio-keyboard BARs. We delegate device
+         * untypeds overlapping it (so orch can map those BARs) PLUS the TPM TIS
+         * frame — but NOT the ~20 tiny APIC/HPET device untypeds, which would
+         * otherwise flood ORCH_MAX_DELEGATED_UNTYPEDS and crowd out the RAM
+         * untypeds orch needs for its allocman + arena pool. */
+        const uintptr_t PCI_MMIO_LO = 0x80000000UL;
+        const uintptr_t PCI_MMIO_HI = 0xFEC00000UL;
         uint32_t taken = 0;
-        for (int i = 0; i < ut_total && taken < ORCH_MAX_DELEGATED_UNTYPEDS; ++i) {
-            size_t   size_bits = 0;
-            uintptr_t paddr    = 0;
-            bool     is_device = false;
-            seL4_CPtr ut = simple_get_nth_untyped(&env.simple, i,
-                                                    &size_bits, &paddr,
-                                                    &is_device);
-            int delegate_anyway = 0;
-            if (is_device) {
-                /* Only forward device untypeds that cover the TPM TIS frame. */
-                uintptr_t end = paddr + ((uintptr_t)1u << size_bits);
-                if (paddr <= TPM_TIS_PADDR && TPM_TIS_PADDR < end) {
-                    delegate_anyway = 1;
+        /* Two passes so RAM untypeds are NEVER crowded out by device untypeds
+         * (the device untypeds are enumerated first on QEMU; a single capped
+         * loop filled all 32 slots with device untypeds → orch got 0 RAM → its
+         * arena pool came up empty and bootstrap failed). Pass 0 = RAM,
+         * Pass 1 = the selected device untypeds. Slots are allocated
+         * sequentially by sel4utils_copy_cap_to_process, so the delegated caps
+         * still land in consecutive orch CSpace slots from cnode_slot_first. */
+        for (int pass = 0; pass < 2 && taken < ORCH_MAX_DELEGATED_UNTYPEDS; ++pass) {
+            for (int i = 0; i < ut_total && taken < ORCH_MAX_DELEGATED_UNTYPEDS; ++i) {
+                size_t   size_bits = 0;
+                uintptr_t paddr    = 0;
+                bool     is_device = false;
+                seL4_CPtr ut = simple_get_nth_untyped(&env.simple, i,
+                                                        &size_bits, &paddr,
+                                                        &is_device);
+                if (pass == 0) {
+                    /* RAM untypeds (essential: orch's allocman + arena pool). */
+                    if (is_device) continue;
+                    if (size_bits < MIN_BITS) continue;
                 } else {
+                    /* Device untypeds: only the PCI MMIO BAR window + the TPM. */
+                    if (!is_device) continue;
+                    uintptr_t end = paddr + ((uintptr_t)1u << size_bits);
+                    int in_pci = (paddr < PCI_MMIO_HI) && (end > PCI_MMIO_LO);
+                    int is_tpm = (paddr <= TPM_TIS_PADDR) && (TPM_TIS_PADDR < end);
+                    if (!in_pci && !is_tpm) continue;
+                }
+                /* Copy the untyped cap into orch's CSpace.
+                 * seL4_CNode_Copy calls deriveCap/ensureNoChildren on the source.
+                 * If root's allocman has already retyped this untyped (to create
+                 * frames for loading orch's ELF etc.), the copy will fail with
+                 * seL4_RevokeFirst.  Skip such untypeds; only delegate clear ones
+                 * that orch can actually retype from. */
+                seL4_CPtr dst_slot = sel4utils_copy_cap_to_process(&orch_proc,
+                                                                     &env.vka,
+                                                                     ut);
+                if (dst_slot == 0) {
+                    /* already retyped (or CSpace full) — skip silently */
                     continue;
                 }
+                if (taken == 0) bs.cnode_slot_first = dst_slot;
+                bs.ut_size_bits[taken] = (uint64_t)size_bits;
+                bs.ut_paddr[taken]     = (uint64_t)paddr;
+                bs.ut_is_device[taken] = is_device ? 1 : 0;
+                if (is_device) {
+                    printf("[root] delegating device untyped (PCI BAR/TPM) · paddr=0x%lx size_bits=%zu\n",
+                           (unsigned long)paddr, size_bits);
+                }
+                ++taken;
             }
-            if (!delegate_anyway && size_bits < MIN_BITS) continue;
-            /* Copy the untyped cap into orch's CSpace.
-             * seL4_CNode_Copy calls deriveCap/ensureNoChildren on the source.
-             * If root's allocman has already retyped this untyped (to create
-             * frames for loading orch's ELF etc.), the copy will fail with
-             * seL4_RevokeFirst.  Skip such untypeds; only delegate clear ones
-             * that orch can actually retype from. */
-            seL4_CPtr dst_slot = sel4utils_copy_cap_to_process(&orch_proc,
-                                                                 &env.vka,
-                                                                 ut);
-            if (dst_slot == 0) {
-                /* already retyped (or CSpace full) — skip silently */
-                continue;
-            }
-            if (taken == 0) bs.cnode_slot_first = dst_slot;
-            bs.ut_size_bits[taken] = (uint64_t)size_bits;
-            bs.ut_paddr[taken]     = (uint64_t)paddr;
-            bs.ut_is_device[taken] = is_device ? 1 : 0;
-            if (is_device) {
-                printf("[root] delegating TPM device untyped · paddr=0x%lx size_bits=%zu\n",
-                       (unsigned long)paddr, size_bits);
-            }
-            ++taken;
         }
         bs.untyped_count = taken;
         printf("[root] delegated %u untypeds to orchestrator (first slot=%lu)\n",

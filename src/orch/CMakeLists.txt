@@ -121,9 +121,10 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "$<TARGET_FILE:sotOs-bench_throughput>"
             "$<TARGET_FILE:sotOs-bench_sweep_cost>")
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c honey.c keymap.c orch_archive.o
+add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c honey.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
+    ${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c
     # PR 6 · per-subsystem WAL replay-applies · procd path needs
     # procd/proc.h (which transitively pulls autoconf via sel4/sel4.h)
     # so it builds inside orch's autoconf-aware translation unit set.
@@ -156,6 +157,9 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/replay_procd.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet-β-1 · virtio-net PCI discovery at -Os alongside virtio-blk.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
+    PROPERTIES COMPILE_FLAGS "-Os")
+# virtio-modern · PCI cap-chain + BAR map + negotiate + virtqueue + request/poll.
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet-β-3 · minimal ARP/ICMP stack.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c
