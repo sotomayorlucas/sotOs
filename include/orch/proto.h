@@ -496,6 +496,12 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * No payload (the busybox argv is orch-side). */
 #define ORCH_OP_BBSH 38
 
+/* Doom-on-sotOs phase 1 · spawn doomgeneric (doom.bin) at Tier-0 trusted.
+ * doom.bin + doom1.wad are bundled in the binstore; /doom1.wad is served by
+ * the doom-wad VFS backend.  orch replies immediately after spawning, then
+ * runs orch_fault_loop until doom exits (200 render ticks).  No payload. */
+#define ORCH_OP_DOOM 39
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* fake_pid (0 for system ring, e.g. DNS) */

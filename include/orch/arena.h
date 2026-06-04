@@ -26,11 +26,14 @@ typedef struct sotbox_arena {
      * keystroke) exhausted the 768-slot range during startup. The LIFO holds
      * freed cslot OFFSETS (relative to cslot_base) for re-handout. */
     seL4_Word  cslot_free_n;
-    uint16_t   cslot_free[768 /* SOTBOX_ARENA_CSLOTS */];
+    uint16_t   cslot_free[4096 /* SOTBOX_ARENA_CSLOTS */];
 } sotbox_arena_t;
 
-#define SOTBOX_ARENA_MIN_BITS  23     /* 8 MiB · covers churn + busybox(1.1MB) + demos */
-#define SOTBOX_ARENA_CSLOTS    768    /* 256 stack frames + ELF + PTs + objects + headroom */
+#define SOTBOX_ARENA_MIN_BITS  23     /* 8 MiB floor · the delegated untypeds picked are 24-29 bits */
+/* 4096 (was 768): Doom's ~6 MiB zone heap + 1 MiB framebuffer + ELF + stack =
+ * ~2000 mapped pages, each needing a frame cslot; 768 exhausted mid-Z_Init.
+ * 8 arenas × 4096 = 32768 cslots, well within orch's 1<<17 CNode. */
+#define SOTBOX_ARENA_CSLOTS    4096   /* per-sotbox cslot range (frames + ELF + PTs + objects) */
 
 /* Register one reserved arena (called by bootstrap once per reserved untyped).
  * ut = the delegated untyped cap; cslot_base = first cslot of its reserved range. */

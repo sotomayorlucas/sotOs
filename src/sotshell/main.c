@@ -169,6 +169,7 @@ static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
 static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path);
 static int cmd_simreboot(seL4_CPtr orch_ep);
 static int cmd_bbsh(seL4_CPtr orch_ep);
+static int cmd_doom(seL4_CPtr orch_ep);
 static int cmd_systemctl(int argc, char **argv);
 static int cmd_cron(int argc, char **argv);
 static int run_command(seL4_CPtr orch_ep, const char *line);
@@ -3278,6 +3279,24 @@ static int cmd_bbsh(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_doom · ORCH_OP_DOOM · Doom-on-sotOs phase 1                    */
+/* ------------------------------------------------------------------ */
+/* Spawn doomgeneric (doom.bin) at Tier-0 trusted.  doom.bin +        */
+/* doom1.wad are bundled in the binstore; /doom1.wad is served by the */
+/* doom-wad VFS backend.  orch replies immediately after spawning,    */
+/* then runs orch_fault_loop until doom exits (200 render ticks).     */
+/* No payload — the doom argv + WAD path are orch-side.               */
+/* ------------------------------------------------------------------ */
+static int cmd_doom(seL4_CPtr orch_ep)
+{
+    printf("[sotshell] doom · launching doomgeneric (Tier-0 trusted)\n");
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_DOOM, 0, 0, 0);
+    seL4_Call(orch_ep, info);
+    printf("[sotshell] doom · handler returned\n");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_interactive · real serial-input console loop (L4-Phase-C v2) */
 /* ------------------------------------------------------------------ */
 static int cmd_interactive(seL4_CPtr orch_ep)
@@ -3520,6 +3539,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         return cmd_poweroff(orch_ep);
     if (strcmp(cmd, "validate") == 0) return cmd_validate(orch_ep);
     if (strcmp(cmd, "bbsh") == 0)     return cmd_bbsh(orch_ep);
+    if (strcmp(cmd, "doom") == 0)     return cmd_doom(orch_ep);
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-plant <ip> <port> <persona>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
@@ -4133,6 +4153,7 @@ int main(int argc, char *argv[]) {
         "hello-dyn",                          /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
         "hello-dyn2",                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */
         "hello-ssl",                            /* N3/D3 · OpenSSL bait · lazy-mmap real libcrypto.so.3 (4.5MB) → [hello-ssl] libcrypto OK 7ba514f8 */
+        "doom",                                 /* Doom Phase 1a · spawn doom.bin (doomgeneric, static-musl) · opens /doom1.wad (binstore VFS) + renders the title demo → frames present to /dev/fb0 → [doom] frame=N markers */
         /* N1a · egress-probe stays a MANUAL command (`egress-probe`), NOT auto-run.
          * The TCP FIN+data dispatch fix is in, but the guest read() still can't get
          * the HTTP response because virtio-net RX delivery stalls after the initial

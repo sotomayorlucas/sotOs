@@ -1,6 +1,7 @@
 #include <lucas/vfs.h>
 #include <lucas/backends_python_stdlib.h>  /* L11-γ · U2 provides */
 #include <lucas/backends_sysroot.h>        /* tcc-libc · /usr musl sysroot */
+#include "backends_doom_wad.h"             /* doom · /doom1.wad WAD backend */
 #include <sotos/path_matcher.h>             /* γ · F_persistence sensitive-path detector */
 
 #include "state.h"
@@ -151,6 +152,10 @@ void vfs_install_defaults(struct lucas_state *st) {
     /* tcc-libc · /usr musl sysroot (slot 7). */
     st->mount_table[7] = lucas_sysroot_mount();
     printf("[vfs] /usr mount installed (tcc-libc · musl sysroot)\n");
+
+    /* doom · /doom1.wad WAD backend (slot 8). */
+    st->mount_table[8] = lucas_doom_wad_mount();
+    printf("[vfs] /doom1.wad mount installed (doom-wad backend)\n");
 
     /* The legacy "(4 entries ..." log line is preserved verbatim for the
      * smoke harness, then augmented with the U4 mount on a second line. */
