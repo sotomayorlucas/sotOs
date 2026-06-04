@@ -32,13 +32,16 @@ nsamp=${#rootp[@]}
 say "INFO  $nsamp clean [stats] samples"
 if [ "$nsamp" -lt 2 ]; then say "FAIL  <2 stats samples — soak/stats not emitting (cannot compute slope)"; fail=1; fi
 
-# print every sample (transparency) + check root_pages monotone non-decreasing
-mono=1
+# print every sample (transparency) + measure the root_pages BAND (max-min). Net
+# gauge (post-fix): a tight band == bookkeeping reclaimed; the old monotone-growth
+# expectation no longer holds (the counter dips on every reap).
+rp_min=${rootp[0]}; rp_max=${rootp[0]}
 for ((i=0;i<nsamp;i++)); do
     say "      sample: iter=${iters[i]} free_arenas=${arenas[i]}/${arena_den[i]} root_pages=${rootp[i]}"
-    [ "$i" -gt 0 ] && [ "${rootp[i]}" -lt "${rootp[i-1]}" ] && mono=0
+    [ "${rootp[i]}" -lt "$rp_min" ] && rp_min=${rootp[i]}
+    [ "${rootp[i]}" -gt "$rp_max" ] && rp_max=${rootp[i]}
 done
-[ "$nsamp" -ge 2 ] && { [ "$mono" -eq 1 ] && say "PASS  root_pages monotone non-decreasing" || say "WARN  root_pages NON-monotone (suspect parse/measurement)"; }
+[ "$nsamp" -ge 2 ] && say "INFO  root_pages band: min=$rp_min max=$rp_max (range=$((rp_max-rp_min)) · bounded == reclaimed)"
 
 # arena no-leak (S3): anchor to the FIRST sample's steady-state value (pool grows lazily;
 # the printf denominator is the literal 8, not necessarily the steady free count).
@@ -54,14 +57,20 @@ if [ "$nsamp" -ge 2 ]; then
     rp0=${rootp[0]}; rpN=${rootp[$((nsamp-1))]}; it0=${iters[0]}; itN=${iters[$((nsamp-1))]}
     di=$((itN - it0)); dr=$((rpN - rp0))
     if [ "$di" -gt 0 ]; then
-        slope_milli=$(( dr * 1000 / di ))   # milli-frames/spawn
+        # NET gauge (post v0.86 zero-leak fix): orch_root_pages_total is now
+        # net-live (++ on bookkeeping alloc, -= a slot's window on reap), so a
+        # FLAT line == per-spawn client-vspace bookkeeping fully reclaimed. The
+        # net counter can also dip, so use |slope| over an absolute first→last.
+        adr=${dr#-}                          # |dr|
+        slope_milli=$(( adr * 1000 / di ))   # milli-frames/spawn (magnitude)
         say "INFO  root_pages $rp0 -> $rpN over $di spawns · DRIFT = $((slope_milli/1000)).$(printf '%03d' $((slope_milli%1000))) frames/spawn"
-        if [ "$dr" -eq 0 ]; then
-            say "WARN  zero drift over the window — SUSPECT (residual is ~few frames/spawn; verify the counter fired, not a parse miss)"
+        # Zero-leak: |slope| < 1 frame/spawn (the bookkeeping is reclaimed; only
+        # a constant ~boot baseline of owner-less allocations remains). A residual
+        # ≥ 1 frame/spawn means the per-spawn bookkeeping is leaking again.
+        if [ "$slope_milli" -lt 1000 ]; then
+            say "PASS  ZERO-LEAK · client-vspace bookkeeping reclaimed (|drift| < 1 frame/spawn)"
         else
-            # projection: spawns-to-exhaustion is unknown without the root-vka capacity;
-            # report the drift + that a real 24h is many millions of spawns (extrapolation).
-            say "INFO  drift>0 = the documented client-vspace residual (P2a/P-future fix). At ~$((slope_milli/1000)) frames/spawn the cumulative root-vka bookkeeping grows linearly; a literal 24h (millions of spawns) is the EXTRAPOLATION, not run here."
+            say "FAIL  client-vspace bookkeeping LEAK · ~$((slope_milli/1000)) frames/spawn (regression of the v0.86 zero-leak fix)"; fail=1
         fi
     fi
 fi
