@@ -38,6 +38,7 @@
 #define LX_SYS_getpid        39
 #define LX_SYS_clone         56
 #define LX_SYS_fork          57
+#define LX_SYS_vfork         58   /* vfork · busybox spawn path · treat as fork */
 #define LX_SYS_execve        59
 #define LX_SYS_exit          60
 #define LX_SYS_wait4         61
@@ -268,5 +269,88 @@
  * in the LUCAS-private namespace, well clear of any current or near-future
  * Linux x86_64 syscall numbers. */
 #define LX_SYS_unveil             1003 /* unveil(path, perms_str) · narrows path access */
+
+/* ==========================================================================
+ * Linux-ABI tiers (deception) · x86_64 numbers from syscall_64.tbl.
+ *   Tier 1 · file mutations + realistic errno
+ *   Tier 2 · modern-binary compatibility
+ *   Tier 3 · capture juicy attacker behaviors
+ * ========================================================================== */
+/* Tier 1 · file mutations */
+#define LX_SYS_truncate          76
+#define LX_SYS_rename            82
+#define LX_SYS_mkdir             83
+#define LX_SYS_mkdirat           258
+#define LX_SYS_rmdir             84
+#define LX_SYS_link              86
+#define LX_SYS_symlink           88
+#define LX_SYS_chmod             90
+#define LX_SYS_chown             92
+#define LX_SYS_lchown            94
+#define LX_SYS_utime             132
+#define LX_SYS_utimes            235
+#define LX_SYS_fchownat          260
+#define LX_SYS_futimesat         261
+#define LX_SYS_renameat          264
+#define LX_SYS_linkat            265
+#define LX_SYS_symlinkat         266
+#define LX_SYS_fchmodat          268
+#define LX_SYS_faccessat         269
+#define LX_SYS_renameat2         316
+#define LX_SYS_faccessat2        439
+/* Tier 2 · modern-binary compatibility */
+#define LX_SYS_flock             73
+#define LX_SYS_setreuid          113
+#define LX_SYS_setregid          114
+#define LX_SYS_setgroups         116
+#define LX_SYS_setresuid         117
+#define LX_SYS_getresuid         118
+#define LX_SYS_setresgid         119
+#define LX_SYS_getresgid         120
+#define LX_SYS_setfsuid          122
+#define LX_SYS_setfsgid          123
+#define LX_SYS_rt_sigpending     127
+#define LX_SYS_rt_sigtimedwait   128
+#define LX_SYS_rt_sigsuspend     130
+#define LX_SYS_prctl             157
+#define LX_SYS_waitid            247
+#define LX_SYS_inotify_add_watch 254
+#define LX_SYS_inotify_rm_watch  255
+#define LX_SYS_timerfd_create    283
+#define LX_SYS_timerfd_settime   286
+#define LX_SYS_timerfd_gettime   287
+#define LX_SYS_signalfd4         289
+#define LX_SYS_inotify_init1     294
+#define LX_SYS_recvmmsg          299
+#define LX_SYS_sendmmsg          307
+#define LX_SYS_membarrier        324
+#define LX_SYS_statx             332
+#define LX_SYS_clone3            435
+/* Tier 3 · capture juicy attacker behaviors */
+#define LX_SYS_pivot_root        155
+#define LX_SYS_chroot            161
+#define LX_SYS_settimeofday      164
+#define LX_SYS_adjtimex          159
+#define LX_SYS_clock_settime     227
+#define LX_SYS_mount             165
+#define LX_SYS_umount2           166
+#define LX_SYS_reboot            169
+#define LX_SYS_sethostname       170
+#define LX_SYS_setdomainname     171
+#define LX_SYS_init_module       175
+#define LX_SYS_delete_module     176
+#define LX_SYS_setxattr          188
+#define LX_SYS_lsetxattr         189
+#define LX_SYS_fsetxattr         190
+#define LX_SYS_getxattr          191
+#define LX_SYS_lgetxattr         192
+#define LX_SYS_fgetxattr         193
+#define LX_SYS_listxattr         194
+#define LX_SYS_removexattr       197
+#define LX_SYS_add_key           248
+#define LX_SYS_keyctl            250
+#define LX_SYS_perf_event_open   298
+#define LX_SYS_bpf               321
+#define LX_SYS_finit_module      313
 
 #endif /* SOTOS_LUCAS_SYSCALLS_H */

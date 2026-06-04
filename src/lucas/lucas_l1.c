@@ -201,7 +201,7 @@ int lucas_run_l1(simple_t *simple,
     printf("[lucas] all segments mapped · entry=0x%lx\n",
            (unsigned long)st.entry_point);
 
-    static const char *envp[] = { "PATH=/bin:/usr/bin", "TERM=xterm", NULL };
+    static const char *envp[] = { "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "TERM=xterm", NULL };
     if (lucas_stack_setup(&st, argv, envp) != 0) {
         printf("[lucas] stack setup failed · halting\n");
         return -1;
