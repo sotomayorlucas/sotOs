@@ -226,7 +226,11 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * each fork, and its arena is revoked at reap.  We lift ONLY the
      * "don't really run children" deception for this subtree. */
     bool honey_shell_real_fork =
-        (parent->console_src == LUCAS_CONSOLE_SRC_SSH_RING);
+        (parent->console_src == LUCAS_CONSOLE_SRC_SSH_RING) ||
+        parent->console_interactive;   /* local keyboard bbsh too: its applets
+                                        * (id/ls/...) must really run so the
+                                        * on-screen shell is usable. Same tier-2
+                                        * containment as the SSH subtree. */
     if (!parent_is_tier2 && parent->procd_slot != 0 &&
         g_procd_shm_ro != NULL) {
         procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_ro;

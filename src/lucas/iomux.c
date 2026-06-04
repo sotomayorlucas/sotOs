@@ -102,8 +102,14 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
                         __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) != st->shell_in_rd)
                         mask |= IOMUX_READABLE;
                 } else {
+                    /* SERIAL/keyboard console: report readable when a pending
+                     * ANSI-DSR reply (dsr_emit) is queued too — else after
+                     * busybox writes ESC[6n, poll(stdin) parks and the DSR reply
+                     * only flows once a key arrives, racing the keystrokes (the
+                     * SSH_RING branch above already does this). */
                     extern int lucas_console_data_ready(void);
-                    if (lucas_console_data_ready()) mask |= IOMUX_READABLE;
+                    if (st->dsr_emit > 0 || lucas_console_data_ready())
+                        mask |= IOMUX_READABLE;
                 }
             }
             return mask;

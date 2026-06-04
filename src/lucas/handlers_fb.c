@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <orch/virtio_gpu.h>
+#include <orch/fb_blit.h>
 
 #define DOOM_RESX 640
 #define DOOM_RESY 400
@@ -41,6 +43,11 @@ int64_t lucas_fb_present(lucas_state_t *st, uint64_t buf_vaddr, uint64_t count) 
     if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, frame, n) != 0)
         return (int64_t)count;
     uint32_t h = lucas_fnv1a(frame, n);
+    /* Derive frame dimensions from byte count so we know the resolution. */
+    int w = 0, ht = 0;
+    if      (n == 320u * 200u * 4u) { w = 320; ht = 200; }
+    else if (n >= (size_t)DOOM_RESX * DOOM_RESY * 4) { w = DOOM_RESX; ht = DOOM_RESY; }
+
     int f = ++st->doom_frame;
     printf("[doom] frame=%d fnv1a=0x%08x bytes=%zu\n", f, h, n);
     if (f == DOOM_DUMP_FRAME && n >= (size_t)DOOM_RESX*DOOM_RESY*4) {
@@ -58,6 +65,17 @@ int64_t lucas_fb_present(lucas_state_t *st, uint64_t buf_vaddr, uint64_t count) 
             fb_b64_line(row, sizeof(row));
         }
         printf("[doom-ppm-end]\n");
+    }
+    /* Live plane: if the virtio-gpu console is up, scale-fill this Doom frame
+     * into the scanout and flush — Doom renders live in the QEMU window.
+     * (The hash + PPM dump stay for the headless doom-gate.) */
+    if (w) {
+        int gw, gh, gstride;
+        uint8_t *gfb = gpu_fb(&gw, &gh, &gstride);
+        if (gfb) {
+            fb_blit_scale_fill(gfb, gw, gh, gstride, frame, w, ht);
+            gpu_flush(0, 0, gw, gh);
+        }
     }
     return (int64_t)count;
 }

@@ -81,6 +81,14 @@ extern void orch_set_sto_ep(seL4_CPtr ep);
 #include <sotnet/phantom.h>
 #include <sotnet/bytepipe.h>
 #include "sotguard_pump.h"
+#include <orch/virtio_gpu.h>   /* gpu_init · virtio-gpu probe + GET_DISPLAY_INFO spike */
+
+/* Set when a real virtio-keyboard is present (just run-interactive). Gates the
+ * ORCH_OP_BBSH_AUTO default-interactive-shell so headless boots stay no-op. */
+static int g_kbd_present = 0;
+#include <orch/console_fb.h>
+#include <orch/virtio_input.h>
+#include <orch/virtio_mouse.h>
 
 /* From backends_sotfs.c · operator-side VFS accessors (L4-Phase-D). */
 typedef struct sotfs_dirent {
@@ -309,9 +317,11 @@ static void orch_handle_doom(void)
 {
     printf("[doom] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("doomsdl.bin", &elf, &sz, &src) != 0 &&
-        spawn_load_elf("doom.bin", &elf, &sz, &src) != 0) {
-        printf("[doom] doomsdl.bin/doom.bin not found in binstore/sotfs/CPIO · ABORT\n");
+    /* doom.bin (doomgeneric-direct) FIRST: it has the /dev/doomkbd real-keyboard
+     * play path (M2). doomsdl.bin (SDL showcase) is the fallback. */
+    if (spawn_load_elf("doom.bin", &elf, &sz, &src) != 0 &&
+        spawn_load_elf("doomsdl.bin", &elf, &sz, &src) != 0) {
+        printf("[doom] doom.bin/doomsdl.bin not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
     }
@@ -1209,6 +1219,17 @@ int main(int argc, char *argv[]) {
                             orch_keymap_init((const uint8_t *)kmbytes, (uint32_t)kmlen);
                         else
                             printf("[keymap] asset missing — keyboard keymap disabled\n");
+                    }
+                    /* virtio-gpu probe · GET_DISPLAY_INFO spike validates transport.
+                     * Runs after bootstrap (orch_vka / IOPort cap ready) and before
+                     * the long-running demo/shell loop.  Gracefully headless on miss. */
+                    if (gpu_init() == 0) {
+                        console_fb_init();
+                        printf("[orch] interactive console ONLINE\n");
+                        if (kbd_init() == 0) { g_kbd_present = 1; printf("[orch] keyboard ONLINE\n"); }
+                        if (mouse_init() == 0) printf("[orch] mouse ONLINE\n");
+                    } else {
+                        printf("[orch] headless (no virtio-gpu)\n");
                     }
                 }
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
@@ -2429,7 +2450,13 @@ int main(int argc, char *argv[]) {
                              * runs ONE fault loop until doom exits, frees pool.
                              * No extra reply needed here. */
                             orch_handle_doom();
-                        } else if (shell_op == ORCH_OP_BBSH) {
+                        } else if (shell_op == ORCH_OP_BBSH_AUTO && !g_kbd_present) {
+                            /* Default-interactive-shell request, but headless (no
+                             * virtio-keyboard) → no-op so the demo + gates are
+                             * unchanged. Reply immediately; sotShell continues. */
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                        } else if (shell_op == ORCH_OP_BBSH ||
+                                   shell_op == ORCH_OP_BBSH_AUTO) {
                             /* Interactive honey shell · foreground `busybox sh -i`
                              * at Tier-2.  Structurally identical to the shell-window
                              * ORCH_OP_SPAWN branch above, with ONE difference: orch

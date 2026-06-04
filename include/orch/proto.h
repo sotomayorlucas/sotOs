@@ -502,6 +502,14 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * runs orch_fault_loop until doom exits (200 render ticks).  No payload. */
 #define ORCH_OP_DOOM 39
 
+/* Interactive-mode default shell · sotShell sends this as the LAST demo command.
+ * orch spawns the SAME `busybox sh -i` as ORCH_OP_BBSH but ONLY when a real
+ * keyboard (virtio-keyboard) is present — i.e. `just run-interactive`. When
+ * headless (no keyboard), orch replies immediately (no-op) so the demo + gates
+ * are unchanged. This drops a `run-interactive` session into a keyboard-driven
+ * on-screen busybox shell automatically. No payload. */
+#define ORCH_OP_BBSH_AUTO 40
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* fake_pid (0 for system ring, e.g. DNS) */

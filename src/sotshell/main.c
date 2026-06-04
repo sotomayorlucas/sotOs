@@ -169,6 +169,7 @@ static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex);
 static int cmd_dump_heap(seL4_CPtr orch_ep, int pid, const char *out_path);
 static int cmd_simreboot(seL4_CPtr orch_ep);
 static int cmd_bbsh(seL4_CPtr orch_ep);
+static int cmd_bbsh_auto(seL4_CPtr orch_ep);
 static int cmd_doom(seL4_CPtr orch_ep);
 static int cmd_systemctl(int argc, char **argv);
 static int cmd_cron(int argc, char **argv);
@@ -3278,6 +3279,18 @@ static int cmd_bbsh(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_bbsh_auto · ORCH_OP_BBSH_AUTO · default interactive shell.       */
+/* Sent as the LAST demo command. orch spawns the keyboard busybox shell */
+/* ONLY when a virtio-keyboard is present (just run-interactive); when   */
+/* headless it replies immediately (no-op) and the demo finishes.        */
+static int cmd_bbsh_auto(seL4_CPtr orch_ep)
+{
+    printf("[sotshell] bbsh-auto · if a keyboard is present, dropping into busybox sh -i (else continue)\n");
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_BBSH_AUTO, 0, 0, 0);
+    seL4_Call(orch_ep, info);   /* blocks until busybox exits (interactive) or returns at once (headless) */
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* cmd_doom · ORCH_OP_DOOM · Doom-on-sotOs phase 1                    */
 /* ------------------------------------------------------------------ */
@@ -3539,6 +3552,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         return cmd_poweroff(orch_ep);
     if (strcmp(cmd, "validate") == 0) return cmd_validate(orch_ep);
     if (strcmp(cmd, "bbsh") == 0)     return cmd_bbsh(orch_ep);
+    if (strcmp(cmd, "bbsh-auto") == 0) return cmd_bbsh_auto(orch_ep);
     if (strcmp(cmd, "doom") == 0)     return cmd_doom(orch_ep);
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-plant <ip> <port> <persona>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
@@ -4154,6 +4168,11 @@ int main(int argc, char *argv[]) {
         "hello-dyn2",                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */
         "hello-ssl",                            /* N3/D3 · OpenSSL bait · lazy-mmap real libcrypto.so.3 (4.5MB) → [hello-ssl] libcrypto OK 7ba514f8 */
         "doom",                                 /* Doom Phase 1a · spawn doom.bin (doomgeneric, static-musl) · opens /doom1.wad (binstore VFS) + renders the title demo → frames present to /dev/fb0 → [doom] frame=N markers */
+        /* M2 · default interactive shell · when a virtio-keyboard is present
+         * (just run-interactive) orch drops into a keyboard-driven `busybox
+         * sh -i` right here (after the deception+Doom highlights); headless
+         * (no keyboard) it is a no-op so all gates are unchanged. */
+        "bbsh-auto",
         /* N1a · egress-probe stays a MANUAL command (`egress-probe`), NOT auto-run.
          * The TCP FIN+data dispatch fix is in, but the guest read() still can't get
          * the HTTP response because virtio-net RX delivery stalls after the initial

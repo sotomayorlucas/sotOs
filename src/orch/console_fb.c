@@ -1,0 +1,92 @@
+#include <orch/console_fb.h>
+#include "console_font8x8.h"   /* char font8x8_basic[128][8] (public domain) */
+#include <stdint.h>
+#include <string.h>
+
+#ifndef CONSOLE_FB_HOST_TEST
+#include <orch/virtio_gpu.h>
+#else
+static uint8_t *g_test_fb; static int g_test_w,g_test_h,g_test_stride;
+uint8_t *gpu_fb(int*w,int*h,int*s){ if(w)*w=g_test_w; if(h)*h=g_test_h; if(s)*s=g_test_stride; return g_test_fb; }
+void gpu_flush(int x,int y,int w,int h){ (void)x;(void)y;(void)w;(void)h; }
+void console_fb_test_install(uint8_t*fb,int w,int h,int stride){ g_test_fb=fb; g_test_w=w; g_test_h=h; g_test_stride=stride; }
+#endif
+
+static uint8_t *g_fb; static int g_w, g_h, g_stride;
+static int g_cols, g_rows, g_cx, g_cy;
+static uint32_t g_fg = 0x00C0C0C0, g_bg = 0x00000000;  /* BGRX light grey on black */
+static int g_in;
+static int g_esc; static int g_params[8], g_nparam;
+
+static void put_px(int x, int y, uint32_t bgrx) {
+    if ((unsigned)x >= (unsigned)g_w || (unsigned)y >= (unsigned)g_h) return;
+    uint8_t *p = g_fb + (size_t)y*g_stride + (size_t)x*4;
+    p[0]=(uint8_t)bgrx; p[1]=(uint8_t)(bgrx>>8); p[2]=(uint8_t)(bgrx>>16); p[3]=0xFF;
+}
+static void draw_glyph(int cx, int cy, unsigned char c) {
+    const char *g = (c < 128) ? font8x8_basic[c] : font8x8_basic[(int)'?'];
+    for (int row=0; row<8; ++row)
+        for (int col=0; col<8; ++col)
+            put_px(cx*8+col, cy*8+row, ((g[row]>>col)&1) ? g_fg : g_bg);
+}
+static void clear_all(void){ for (int y=0;y<g_h;++y) for (int x=0;x<g_w;++x) put_px(x,y,g_bg); }
+static void scroll_up(void) {
+    memmove(g_fb, g_fb + (size_t)8*g_stride, (size_t)(g_h-8)*g_stride);
+    for (int y=g_h-8; y<g_h; ++y) for (int x=0;x<g_w;++x) put_px(x,y,g_bg);
+    gpu_flush(0,0,g_w,g_h);
+}
+static void newline(void){ g_cx=0; g_cy++; if (g_cy>=g_rows){ scroll_up(); g_cy=g_rows-1; } }
+
+void console_fb_init(void) {
+    int w,h,s; uint8_t *fb = gpu_fb(&w,&h,&s);
+    if (!fb) { g_fb=0; return; }
+    g_fb=fb; g_w=w; g_h=h; g_stride=s;
+    g_cols=w/8; g_rows=h/8; g_cx=0; g_cy=0; g_esc=0; g_nparam=0;
+    g_fg=0x00C0C0C0; g_bg=0x00000000;
+    clear_all(); gpu_flush(0,0,w,h);
+}
+int console_fb_active(void){ return g_fb != 0; }
+
+static uint32_t ansi_fg(int idx) {
+    static const uint32_t rgb[8] = {0x000000,0xC00000,0x00C000,0xC0C000,
+                                    0x0000C0,0xC000C0,0x00C0C0,0xC0C0C0};
+    uint32_t v = rgb[idx & 7];
+    uint8_t r=(v>>16)&0xFF, gg=(v>>8)&0xFF, b=v&0xFF;
+    return (uint32_t)b | ((uint32_t)gg<<8) | ((uint32_t)r<<16);   /* -> BGRX */
+}
+
+void console_fb_putc(char ch) {
+    if (!g_fb) return;
+#ifndef CONSOLE_FB_HOST_TEST
+    if (g_in) return;            /* gpu error -> printf -> serial_putc recursion */
+#endif
+    g_in = 1;
+    unsigned char c = (unsigned char)ch;
+    if (g_esc == 1) { g_esc = (c=='[')?2:0; if(g_esc==2){g_nparam=0;g_params[0]=0;} g_in=0; return; }
+    if (g_esc == 2) {
+        if (c>='0'&&c<='9'){ g_params[g_nparam]=g_params[g_nparam]*10+(c-'0'); g_in=0; return; }
+        if (c==';'){ if(g_nparam<7){g_nparam++;g_params[g_nparam]=0;} g_in=0; return; }
+        if (c=='m'){ for(int i=0;i<=g_nparam;++i){int p=g_params[i];
+                       if(p==0)g_fg=0x00C0C0C0; else if(p>=30&&p<=37)g_fg=ansi_fg(p-30);
+                       else if(p>=90&&p<=97)g_fg=ansi_fg(p-90);} }
+        else if (c=='J'){ clear_all(); g_cx=0; g_cy=0; gpu_flush(0,0,g_w,g_h); }
+        else if (c=='H'){ g_cy=g_params[0]?g_params[0]-1:0; g_cx=(g_nparam>=1&&g_params[1])?g_params[1]-1:0;
+                          if(g_cy>=g_rows)g_cy=g_rows-1; if(g_cx>=g_cols)g_cx=g_cols-1; }
+        g_esc=0; g_in=0; return;
+    }
+    switch (c) {
+        case 0x1b: g_esc=1; break;
+        case '\n': newline(); gpu_flush(0,(g_cy>0?g_cy-1:0)*8,g_w,16); break;
+        case '\r': g_cx=0; break;
+        case '\b': if(g_cx>0)g_cx--; break;
+        case '\t': g_cx=(g_cx+8)&~7; if(g_cx>=g_cols)newline(); break;
+        default:
+            if (c>=0x20 && c<0x7f) {
+                draw_glyph(g_cx,g_cy,c);
+                gpu_flush(g_cx*8,g_cy*8,8,8);
+                g_cx++; if(g_cx>=g_cols) newline();
+            }
+            break;
+    }
+    g_in = 0;
+}

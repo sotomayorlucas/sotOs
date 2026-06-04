@@ -77,6 +77,8 @@ typedef enum {
     LUCAS_FD_SOCKET     = 5,   /* sotNet-α · stub socket fd (spec §12.8.4) */
     LUCAS_FD_EPOLL      = 6,   /* U3 · epoll instance fd */
     LUCAS_FD_FB         = 7,   /* Doom · /dev/fb0 present sink */
+    LUCAS_FD_DOOMKBD    = 8,   /* Doom · /dev/doomkbd raw-key source (virtio-keyboard) */
+    LUCAS_FD_DOOMMOUSE  = 9,   /* Doom · /dev/doommouse relative-motion source (virtio-tablet) */
 } lucas_fd_kind_t;
 
 /* Per-open-fd entry for the companion's fd table. */

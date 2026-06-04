@@ -31,6 +31,9 @@
 #include <sotfs/wal_ipc.h>
 #include <sotguard/event.h>
 #include <sotnet/bytepipe.h>   /* SSH honey shell · SHELL_IN/OUT bytepipes */
+#include <orch/console_fb.h>
+#include <orch/virtio_input.h>
+#include <orch/virtio_mouse.h>
 
 /* Linux open() access-mode mask · O_RDONLY=0, O_WRONLY=1, O_RDWR=2.
  * Used by the unveil gate to map open flags to UNVEIL_R/W perms. */
@@ -76,6 +79,7 @@ static void serial_putc(char c)
 #else
     (void)c;
 #endif
+    console_fb_putc(c);      /* mirror to the on-screen console (no-op if headless) */
 }
 
 /* Interactive console RX · poll one byte from the UART (0x3F8) via orch's
@@ -85,6 +89,8 @@ static void serial_putc(char c)
 extern seL4_CPtr orch_get_io_port_cap(void);   /* src/orch/sotbox_table.c */
 static int lucas_console_getbyte(void)
 {
+    int kb = kbd_getbyte();
+    if (kb >= 0) return kb;
     seL4_CPtr io = orch_get_io_port_cap();
     if (io == 0) return -1;
     seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(io, 0x3FD);
@@ -99,6 +105,8 @@ static int lucas_console_getbyte(void)
  * (the subsequent read() consumes it via lucas_console_getbyte). */
 int lucas_console_data_ready(void)
 {
+    if (kbd_ready()) return 1;
+    mouse_poll();   /* drain tablet events + redraw cursor; does not affect stdin */
     seL4_CPtr io = orch_get_io_port_cap();
     if (io == 0) return 0;
     seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(io, 0x3FD);
@@ -602,6 +610,41 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
         case LUCAS_FD_PIPE_READ:
             rc = lucas_pipe_read(st, e->pipe, (uintptr_t)buf_vaddr, (size_t)count);
             goto out;
+        case LUCAS_FD_DOOMKBD: {
+            /* M2 · Doom raw keyboard. Drain pending events as 2-byte pairs
+             * {keycode, down}; non-blocking (rc=0 → DG_GetKey reports "no key").
+             * Poll fresh first so a key pressed since the last read is seen. */
+            extern void kbd_poll(void);
+            extern int  kbd_raw_get(uint8_t*, int*);
+            kbd_poll();
+            uint8_t kbuf[64]; size_t n = 0;
+            size_t cap = (count < sizeof(kbuf)) ? (size_t)count : sizeof(kbuf);
+            uint8_t code; int down;
+            while (n + 2 <= cap && kbd_raw_get(&code, &down) == 0) {
+                kbuf[n++] = code; kbuf[n++] = (uint8_t)down;
+            }
+            if (n == 0) { rc = 0; goto out; }
+            if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, kbuf, n) != 0) {
+                rc = -(int64_t)LX_EFAULT; goto out;
+            }
+            rc = (int64_t)n; goto out;
+        }
+        case LUCAS_FD_DOOMMOUSE: {
+            /* M2 · Doom mouse-look · one 5-byte sample {dx(LE16),dy(LE16),btn}. */
+            extern int mouse_raw_get(int*, int*, int*);
+            int dx = 0, dy = 0, btn = 0;
+            if (mouse_raw_get(&dx, &dy, &btn) != 0) { rc = 0; goto out; }
+            if (dx > 32767) dx = 32767; if (dx < -32768) dx = -32768;
+            if (dy > 32767) dy = 32767; if (dy < -32768) dy = -32768;
+            uint8_t mb[5] = { (uint8_t)(dx & 0xff), (uint8_t)((dx >> 8) & 0xff),
+                              (uint8_t)(dy & 0xff), (uint8_t)((dy >> 8) & 0xff),
+                              (uint8_t)btn };
+            size_t want = (count < 5) ? (size_t)count : 5;
+            if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, mb, want) != 0) {
+                rc = -(int64_t)LX_EFAULT; goto out;
+            }
+            rc = (int64_t)want; goto out;
+        }
         case LUCAS_FD_VFS:
             if (!e->mount || !e->mount->ops->read) { rc = -(int64_t)LX_EBADF; goto out; }
             {
@@ -837,6 +880,31 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         int fd = alloc_fd(st);
         if (fd < 0) return -(int64_t)24;  /* -EMFILE */
         st->fds[fd].kind   = LUCAS_FD_FB;
+        st->fds[fd].is_std = false;
+        return (int64_t)fd;
+    }
+
+    /* M2 · Doom keyboard source. /dev/doomkbd opens ONLY when a real
+     * virtio-keyboard is present (just run-interactive); read() returns raw
+     * 2-byte {keycode,down} events. Headless → -ENOENT so the doom shim falls
+     * back to its scripted g_keyseq + frame cap (gates unchanged). */
+    if (strcmp(path, "/dev/doomkbd") == 0) {
+        extern int kbd_present(void);
+        if (!kbd_present()) return -(int64_t)2;   /* -ENOENT */
+        int fd = alloc_fd(st);
+        if (fd < 0) return -(int64_t)24;
+        st->fds[fd].kind   = LUCAS_FD_DOOMKBD;
+        st->fds[fd].is_std = false;
+        return (int64_t)fd;
+    }
+    /* M2 · Doom mouse-look source · /dev/doommouse · only when a virtio-tablet
+     * is present. read() → 5 bytes {dx(LE16), dy(LE16), buttons}. */
+    if (strcmp(path, "/dev/doommouse") == 0) {
+        extern int mouse_present(void);
+        if (!mouse_present()) return -(int64_t)2;   /* -ENOENT */
+        int fd = alloc_fd(st);
+        if (fd < 0) return -(int64_t)24;
+        st->fds[fd].kind   = LUCAS_FD_DOOMMOUSE;
         st->fds[fd].is_std = false;
         return (int64_t)fd;
     }
