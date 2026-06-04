@@ -4153,6 +4153,7 @@ int main(int argc, char *argv[]) {
         "hello-dyn",                          /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
         "hello-dyn2",                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */
         "hello-ssl",                            /* N3/D3 · OpenSSL bait · lazy-mmap real libcrypto.so.3 (4.5MB) → [hello-ssl] libcrypto OK 7ba514f8 */
+        "doom",                                 /* Doom Phase 1a · spawn doom.bin (doomgeneric, static-musl) · opens /doom1.wad (binstore VFS) + renders the title demo → frames present to /dev/fb0 → [doom] frame=N markers */
         /* N1a · egress-probe stays a MANUAL command (`egress-probe`), NOT auto-run.
          * The TCP FIN+data dispatch fix is in, but the guest read() still can't get
          * the HTTP response because virtio-net RX delivery stalls after the initial
