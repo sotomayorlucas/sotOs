@@ -142,6 +142,27 @@ int64_t lucas_sys_fchown             (lucas_state_t *, uint64_t, uint64_t, uint6
 int64_t lucas_sys_utimensat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_mknod              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_mknodat            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* Linux-ABI Tier 1 · file mutations (handlers_abi.c) */
+int64_t lucas_sys_mkdir              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_mkdirat            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rmdir              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rename             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_renameat           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_renameat2          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_chmod              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fchmodat           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_chown              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_lchown             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fchownat           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_symlink            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_symlinkat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_link               (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_linkat             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_truncate           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_utime              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_utimes             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_futimesat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_faccessat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* N-MISC-SYS · misc syscalls Python may invoke during /agent_deception.py. */
 int64_t lucas_sys_sendfile           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_epoll_pwait        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -408,6 +429,28 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_utimensat:            return lucas_sys_utimensat;
         case LX_SYS_mknod:                return lucas_sys_mknod;
         case LX_SYS_mknodat:              return lucas_sys_mknodat;
+        /* Linux-ABI Tier 1 · file mutations · don't leak the honeypot via ENOSYS. */
+        case LX_SYS_mkdir:                return lucas_sys_mkdir;
+        case LX_SYS_mkdirat:              return lucas_sys_mkdirat;
+        case LX_SYS_rmdir:                return lucas_sys_rmdir;
+        case LX_SYS_rename:               return lucas_sys_rename;
+        case LX_SYS_renameat:             return lucas_sys_renameat;
+        case LX_SYS_renameat2:            return lucas_sys_renameat2;
+        case LX_SYS_chmod:                return lucas_sys_chmod;
+        case LX_SYS_fchmodat:             return lucas_sys_fchmodat;
+        case LX_SYS_chown:                return lucas_sys_chown;
+        case LX_SYS_lchown:               return lucas_sys_lchown;
+        case LX_SYS_fchownat:             return lucas_sys_fchownat;
+        case LX_SYS_symlink:              return lucas_sys_symlink;
+        case LX_SYS_symlinkat:            return lucas_sys_symlinkat;
+        case LX_SYS_link:                 return lucas_sys_link;
+        case LX_SYS_linkat:               return lucas_sys_linkat;
+        case LX_SYS_truncate:             return lucas_sys_truncate;
+        case LX_SYS_utime:                return lucas_sys_utime;
+        case LX_SYS_utimes:               return lucas_sys_utimes;
+        case LX_SYS_futimesat:            return lucas_sys_futimesat;
+        case LX_SYS_faccessat:            return lucas_sys_faccessat;
+        case LX_SYS_faccessat2:           return lucas_sys_faccessat;  /* same ABI */
         /* N-MISC-SYS · syscalls Python may invoke during the demo. */
         case LX_SYS_sendfile:             return lucas_sys_sendfile;
         case LX_SYS_epoll_pwait:          return lucas_sys_epoll_pwait;

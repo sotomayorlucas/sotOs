@@ -41,6 +41,23 @@ struct lx_utsname {
 #define LX_EINVAL        22
 #define LX_EFAULT        14
 #define LX_ENOMEM        12
+/* Linux-ABI tiers · realistic errno set so unimplemented/contained syscalls
+ * fail like a real (locked-down / read-only) kernel — never ENOSYS, which is
+ * the honeypot's biggest tell under strace. */
+#define LX_EPERM         1
+#define LX_ENOENT        2
+#define LX_ECHILD        10
+#define LX_EAGAIN        11
+#define LX_EACCES        13
+#define LX_EEXIST        17
+#define LX_EXDEV         18
+#define LX_ENOTDIR       20
+#define LX_EISDIR        21
+#define LX_ENOSPC        28
+#define LX_EROFS         30
+#define LX_ENOTEMPTY     39
+#define LX_ENODATA       61
+#define LX_EOPNOTSUPP    95
 
 /* ioctl request numbers (subset · termios + size) */
 #define LX_TCGETS        0x5401

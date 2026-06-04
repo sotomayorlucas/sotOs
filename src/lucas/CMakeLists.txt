@@ -48,6 +48,7 @@ add_library(sotOs-lucas STATIC
     fault_loop.c
     dispatch.c
     handlers_fs.c
+    handlers_abi.c
     handlers_fb.c
     handlers_proc.c
     antidos.c
