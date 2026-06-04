@@ -194,6 +194,86 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         return 0;
     }
 
+    /* Tier-4 · static /proc files · consistent Ubuntu 20.04 / 5.15 persona.
+     * (cpuinfo/meminfo/version/uptime/loadavg/mounts/net/tcp are served by the
+     * static honey backend; we add only the paths recon tools also expect.) */
+    {
+        static const struct { const char *p; const char *c; } T[] = {
+            { "/cmdline",
+              "BOOT_IMAGE=/boot/vmlinuz-5.15.0-72-generic root=UUID=4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f ro quiet\n" },
+            { "/filesystems",
+              "nodev\tsysfs\nnodev\tproc\nnodev\ttmpfs\nnodev\tdevtmpfs\nnodev\tcgroup\nnodev\tmqueue\n\text3\n\text4\n\txfs\n\tvfat\n" },
+            { "/stat",
+              "cpu  294821 4123 88210 19384726 5821 0 1942 0 0 0\n"
+              "cpu0 294821 4123 88210 19384726 5821 0 1942 0 0 0\n"
+              "intr 38271654\nctxt 91827364\nbtime 1700000000\nprocesses 28471\n"
+              "procs_running 2\nprocs_blocked 0\n" },
+            { "/sys/kernel/osrelease",        "5.15.0-72-generic\n" },
+            { "/sys/kernel/ostype",           "Linux\n" },
+            { "/sys/kernel/hostname",         "prod-db-01\n" },
+            { "/sys/kernel/version",          "#79-Ubuntu SMP Mon May 1 12:00:00 UTC 2023\n" },
+            { "/sys/kernel/random/boot_id",   "4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f\n" },
+            { "/sys/kernel/random/uuid",      "7c2e9f10-3a4b-4d5e-9f80-1a2b3c4d5e6f\n" },
+            { "/sys/kernel/pid_max",          "4194304\n" },
+        };
+        for (size_t i = 0; i < sizeof(T)/sizeof(T[0]); ++i) {
+            if (strcmp(path, T[i].p) == 0) {
+                int rc = alloc_handle(1, &h);
+                if (rc) return rc;
+                size_t l = strlen(T[i].c);
+                if (l > sizeof(h->buf)) l = sizeof(h->buf);
+                memcpy(h->buf, T[i].c, l);
+                h->buf_len = l;
+                *out_handle = h;
+                return 0;
+            }
+        }
+    }
+
+    /* /self/environ · NUL-separated · attackers read it for secrets. */
+    if (strcmp(path, "/self/environ") == 0) {
+        static const char env[] =
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
+            "TERM=xterm\0HOME=/root\0USER=root\0LOGNAME=root\0SHELL=/bin/bash\0PWD=/root\0";
+        int rc = alloc_handle(1, &h);
+        if (rc) return rc;
+        memcpy(h->buf, env, sizeof(env));
+        h->buf_len = sizeof(env);
+        *out_handle = h;
+        return 0;
+    }
+
+    /* /self/stat + /self/statm · ps/htop parse these. */
+    if (strcmp(path, "/self/stat") == 0) {
+        proc_state_t *ps = (proc_state_t *)backend;
+        struct lucas_state *st = ps ? ps->st : NULL;
+        uint32_t pid = 1;
+        if (st) {
+            if (st->display_pid == 0)
+                st->display_pid = sotos_pid_display((uint32_t)st->fake_pid);
+            pid = st->display_pid;
+        }
+        int rc = alloc_handle(1, &h);
+        if (rc) return rc;
+        int n = snprintf(h->buf, sizeof(h->buf),
+            "%u (sotsh) R 1 %u %u 34816 -1 4194304 512 0 0 0 12 8 0 0 "
+            "20 0 1 0 1000 5242880 612 18446744073709551615 4194304 "
+            "5242880 140737488347136 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",
+            pid, pid, pid);
+        h->buf_len = (n > 0) ? (size_t)n : 0;
+        *out_handle = h;
+        return 0;
+    }
+    if (strcmp(path, "/self/statm") == 0) {
+        int rc = alloc_handle(1, &h);
+        if (rc) return rc;
+        const char s[] = "1280 612 110 5 0 60 0\n";
+        memcpy(h->buf, s, sizeof(s));
+        h->buf_len = sizeof(s) - 1;
+        *out_handle = h;
+        return 0;
+    }
+
     /* /self/exe is a symlink · client should call readlink, not open. */
     return -2;  /* -ENOENT */
 }
@@ -240,6 +320,17 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
     if (strcmp(path, "/self/exe") == 0) {
         out->st_mode    = LX_S_IFLNK | 0777;
         out->st_size    = 16;
+        out->st_blksize = 4096;
+        out->st_nlink   = 1;
+        return 0;
+    }
+    /* Tier-4 · static /proc files + /self/* extras (REG · /proc lies about size). */
+    if (strcmp(path, "/cmdline") == 0 || strcmp(path, "/filesystems") == 0 ||
+        strcmp(path, "/stat") == 0 || strcmp(path, "/self/environ") == 0 ||
+        strcmp(path, "/self/stat") == 0 || strcmp(path, "/self/statm") == 0 ||
+        strncmp(path, "/sys/kernel", 11) == 0) {
+        out->st_mode    = LX_S_IFREG | 0444;
+        out->st_size    = 0;
         out->st_blksize = 4096;
         out->st_nlink   = 1;
         return 0;
