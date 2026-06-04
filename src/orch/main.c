@@ -309,8 +309,9 @@ static void orch_handle_doom(void)
 {
     printf("[doom] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("doom.bin", &elf, &sz, &src) != 0) {
-        printf("[doom] doom.bin not found in binstore/sotfs/CPIO · ABORT\n");
+    if (spawn_load_elf("doomsdl.bin", &elf, &sz, &src) != 0 &&
+        spawn_load_elf("doom.bin", &elf, &sz, &src) != 0) {
+        printf("[doom] doomsdl.bin/doom.bin not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
     }
