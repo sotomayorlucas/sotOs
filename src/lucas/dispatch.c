@@ -163,6 +163,20 @@ int64_t lucas_sys_utime              (lucas_state_t *, uint64_t, uint64_t, uint6
 int64_t lucas_sys_utimes             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_futimesat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_faccessat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* Linux-ABI Tier 2 · modern-binary compatibility (handlers_abi.c) */
+int64_t lucas_sys_prctl              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_clone3             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setresuid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setresgid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setreuid           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setregid           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setfsuid           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setfsgid           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setgroups          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getresuid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getresgid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_membarrier         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_flock              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* N-MISC-SYS · misc syscalls Python may invoke during /agent_deception.py. */
 int64_t lucas_sys_sendfile           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_epoll_pwait        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -451,6 +465,20 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_futimesat:            return lucas_sys_futimesat;
         case LX_SYS_faccessat:            return lucas_sys_faccessat;
         case LX_SYS_faccessat2:           return lucas_sys_faccessat;  /* same ABI */
+        /* Linux-ABI Tier 2 · modern-binary compatibility (no clean fallback). */
+        case LX_SYS_prctl:                return lucas_sys_prctl;
+        case LX_SYS_clone3:               return lucas_sys_clone3;
+        case LX_SYS_setresuid:            return lucas_sys_setresuid;
+        case LX_SYS_setresgid:            return lucas_sys_setresgid;
+        case LX_SYS_setreuid:             return lucas_sys_setreuid;
+        case LX_SYS_setregid:             return lucas_sys_setregid;
+        case LX_SYS_setfsuid:             return lucas_sys_setfsuid;
+        case LX_SYS_setfsgid:             return lucas_sys_setfsgid;
+        case LX_SYS_setgroups:            return lucas_sys_setgroups;
+        case LX_SYS_getresuid:            return lucas_sys_getresuid;
+        case LX_SYS_getresgid:            return lucas_sys_getresgid;
+        case LX_SYS_membarrier:           return lucas_sys_membarrier;
+        case LX_SYS_flock:                return lucas_sys_flock;
         /* N-MISC-SYS · syscalls Python may invoke during the demo. */
         case LX_SYS_sendfile:             return lucas_sys_sendfile;
         case LX_SYS_epoll_pwait:          return lucas_sys_epoll_pwait;

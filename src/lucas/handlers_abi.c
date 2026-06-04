@@ -24,6 +24,8 @@
 /* Helpers implemented in handlers_fs.c (non-static) + the sotfs rw backend. */
 extern int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                                        char *buf, size_t buf_size);
+extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                const void *buf, size_t n);
 extern int lucas_sotfs_mkdir(const char *path, uint32_t mode);
 extern int lucas_sotfs_rmdir(const char *path);
 extern int64_t lucas_sys_access(lucas_state_t *, uint64_t, uint64_t, uint64_t,
@@ -230,3 +232,117 @@ int64_t lucas_sys_faccessat(lucas_state_t *st, uint64_t dirfd, uint64_t path_v,
     if ((int64_t)(int)dirfd != LX_AT_FDCWD) return -(int64_t)LX_EBADF;
     return lucas_sys_access(st, path_v, mode, 0, 0, 0, 0);
 }
+
+/* ==========================================================================
+ * Tier 2 · modern-binary compatibility (no clean libc fallback → must work).
+ * statx/waitid/recvmmsg/timerfd/signalfd/inotify deliberately stay ENOSYS:
+ * libc falls back (fstatat/wait4/recvmsg) and an inert timerfd/inotify fd
+ * would risk hanging a poll loop — a clean error is safer + still plausible.
+ * ========================================================================== */
+
+extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                  void *buf, size_t n);
+extern int64_t lucas_sys_clone(lucas_state_t *, uint64_t, uint64_t, uint64_t,
+                               uint64_t, uint64_t, uint64_t);
+
+/* prctl · most ops are advisory; succeed.  A few GETs return a plausible value
+ * so a program that branches on them behaves like it's on a normal box. */
+#define LX_PR_SET_DUMPABLE       4
+#define LX_PR_GET_DUMPABLE       3
+#define LX_PR_SET_NAME           15
+#define LX_PR_GET_NAME           16
+#define LX_PR_CAPBSET_READ       23
+#define LX_PR_GET_NO_NEW_PRIVS   39
+int64_t lucas_sys_prctl(lucas_state_t *st, uint64_t option, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)st; (void)a3; (void)a4; (void)a5; (void)a6;
+    switch ((int)option) {
+        case LX_PR_GET_DUMPABLE:     return 1;   /* normal process is dumpable */
+        case LX_PR_GET_NO_NEW_PRIVS: return 0;
+        case LX_PR_CAPBSET_READ:     return 1;   /* root · cap present */
+        case LX_PR_SET_NAME:
+            printf("[abi] prctl(PR_SET_NAME) (accepted)\n");
+            return 0;
+        default:
+            (void)a2;
+            return 0;                 /* SET_DUMPABLE / NO_NEW_PRIVS / ... succeed */
+    }
+}
+
+/* clone3(struct clone_args *, size) · translate to the clone() path so modern
+ * glibc/musl thread + process creation works.  clone_args layout (uapi):
+ *   0:flags 8:pidfd 16:child_tid 24:parent_tid 32:exit_signal 40:stack
+ *   48:stack_size 56:tls ...  Note clone3 passes the stack BASE+size; clone
+ *   wants the stack TOP, so newsp = stack + stack_size. */
+int64_t lucas_sys_clone3(lucas_state_t *st, uint64_t args_v, uint64_t size,
+                         uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
+{
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    uint64_t a[8] = {0};
+    size_t n = (size < sizeof(a)) ? (size_t)size : sizeof(a);
+    if (lucas_copy_from_client(st, (uintptr_t)args_v, a, n) != 0)
+        return -(int64_t)LX_EFAULT;
+    uint64_t flags  = a[0];
+    uint64_t ctid   = a[2];
+    uint64_t ptid   = a[3];
+    uint64_t stack  = a[5];
+    uint64_t ssize  = a[6];
+    uint64_t tls    = a[7];
+    uint64_t newsp  = stack ? (stack + ssize) : 0;
+    printf("[abi] clone3 flags=0x%lx → clone\n", (unsigned long)flags);
+    return lucas_sys_clone(st, flags, newsp, ptid, ctid, tls, 0);
+}
+
+/* Privilege ops · root would succeed · accept (contained: no real uid change). */
+int64_t lucas_sys_setresuid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t s,
+                            uint64_t _a3, uint64_t _a4, uint64_t _a5)
+{
+    (void)st; (void)_a3; (void)_a4; (void)_a5;
+    printf("[abi] setresuid r=%d e=%d s=%d (accepted)\n", (int)r, (int)e, (int)s);
+    return 0;
+}
+int64_t lucas_sys_setresgid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t s,
+                            uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)r;(void)e;(void)s;(void)a3;(void)a4;(void)a5; return 0; }
+int64_t lucas_sys_setreuid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t a2,
+                           uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)r;(void)e;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+int64_t lucas_sys_setregid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t a2,
+                           uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)r;(void)e;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+int64_t lucas_sys_setfsuid(lucas_state_t *st, uint64_t u, uint64_t a1, uint64_t a2,
+                           uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)u;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5; return 0; /* prev fsuid (root) */ }
+int64_t lucas_sys_setfsgid(lucas_state_t *st, uint64_t g, uint64_t a1, uint64_t a2,
+                           uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)g;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+int64_t lucas_sys_setgroups(lucas_state_t *st, uint64_t n, uint64_t list, uint64_t a2,
+                            uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)n;(void)list;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+
+/* getresuid/getresgid · write {root,root,root} into the three out pointers. */
+int64_t lucas_sys_getresuid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t s,
+                            uint64_t _a3, uint64_t _a4, uint64_t _a5)
+{
+    (void)_a3; (void)_a4; (void)_a5;
+    uint32_t zero = 0;
+    if (r) lucas_copy_to_client(st, (uintptr_t)r, &zero, sizeof(zero));
+    if (e) lucas_copy_to_client(st, (uintptr_t)e, &zero, sizeof(zero));
+    if (s) lucas_copy_to_client(st, (uintptr_t)s, &zero, sizeof(zero));
+    return 0;
+}
+int64_t lucas_sys_getresgid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t s,
+                            uint64_t a3, uint64_t a4, uint64_t a5)
+{ return lucas_sys_getresuid(st, r, e, s, a3, a4, a5); }
+
+/* membarrier(cmd,flags) · QUERY(0) returns 0 (no commands → caller uses its
+ * fallback barrier); other cmds succeed. */
+int64_t lucas_sys_membarrier(lucas_state_t *st, uint64_t cmd, uint64_t a1, uint64_t a2,
+                             uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)cmd;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+
+/* flock(fd,op) · advisory lock · succeed. */
+int64_t lucas_sys_flock(lucas_state_t *st, uint64_t fd, uint64_t op, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)fd;(void)op;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
