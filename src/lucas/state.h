@@ -306,6 +306,14 @@ typedef struct lucas_state {
     uint8_t                 dsr_scan;
     uint8_t                 dsr_emit;
 
+    /* Fidelity · per-sotbox current working directory (honey-shell `cd`/`ls`).
+     * Empty string == "/" (the default · avoids touching every spawn path).
+     * chdir/fchdir set it; relative + "."/".." client paths resolve against it
+     * (lucas_resolve_path); inherited by fork via *child=*parent; execve keeps
+     * it. Stays "/" for non-shell sotboxes so existing absolute-path callers are
+     * unaffected. */
+    char                    cwd[LUCAS_PATH_MAX];
+
     /* L6: Tier (0 = pass-through, 1 = ghost mode).  Set at spawn time from
      * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */
     int                    tier;     /* legacy · still read by call sites */
@@ -480,5 +488,11 @@ typedef struct lucas_state {
 extern lucas_state_t *g_current_caller_st;
 void  lucas_set_current_caller(lucas_state_t *st);
 lucas_state_t *lucas_get_current_caller(void);
+
+/* Fidelity · cwd-aware path resolution (defined in handlers_fs.c). */
+void    lucas_resolve_path(lucas_state_t *st, const char *in, char *out, size_t outsz);
+/* chdir core: resolve `in` against cwd, verify it's a directory in the VFS, and
+ * store it as the new cwd. Returns 0 or a negative Linux errno. */
+int64_t lucas_chdir_resolve(lucas_state_t *st, const char *in);
 
 #endif /* SOTOS_LUCAS_STATE_H */

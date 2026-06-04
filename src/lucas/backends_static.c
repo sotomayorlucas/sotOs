@@ -290,18 +290,48 @@ static const char honey_resolv_conf[] =
 
 static const char honey_shells[] = "/bin/sh\n/bin/bash\n/bin/dash\n";
 
+/* Fidelity · recon-surface honey files an attacker reaches via ls/cat.  All
+ * FAKE canaries (the credentials/hosts are tripwires, not real secrets). */
+static const char honey_bash_history[] =
+    "ls -la\n"
+    "cat /etc/passwd\n"
+    "mysql -u root -p'Pr0dDB!2023' prod_customers\n"
+    "ssh deploy@10.0.4.12\n"
+    "aws s3 cp backup.tar.gz s3://acme-prod-backups/\n"
+    "sudo systemctl restart payments-api\n"
+    "curl -H \"Authorization: Bearer eyJ0eXAiOi...\" https://api.internal/v1/keys\n"
+    "history -c\n";
+static const char honey_authlog[] =
+    "May 28 02:14:07 prod-db-01 sshd[2291]: Accepted password for admin from 10.0.4.12 port 51234 ssh2\n"
+    "May 28 02:31:55 prod-db-01 sudo:    admin : TTY=pts/0 ; PWD=/home/admin ; USER=root ; COMMAND=/bin/bash\n"
+    "May 28 03:02:11 prod-db-01 sshd[2410]: Failed password for root from 185.142.236.34 port 40221 ssh2\n";
+static const char honey_proc_mounts[] =
+    "/dev/sda1 / ext4 rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n"
+    "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n";
+static const char honey_proc_loadavg[] = "0.08 0.03 0.01 1/214 2531\n";
+static const char honey_proc_uptime[]  = "184726.43 1438209.11\n";
+static const char honey_proc_nettcp[]  =
+    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+    "   0: 0100007F:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 14523 1\n";
+
 /* /proc entries · same generic Linux as the other profiles. */
 static const static_entry_t honey_entries[] = {
+    ENTRY("/",                   "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/proc",               "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/proc/net",           "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/bin",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/usr",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/usr/bin",            "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sbin",               "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/lib",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/tmp",                "",                  LX_S_IFDIR | 01777, LX_DT_DIR),
     ENTRY("/home",               "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/admin",         "",                  LX_S_IFDIR | 0750, LX_DT_DIR),
+    ENTRY("/home/admin/.ssh",    "",                  LX_S_IFDIR | 0700, LX_DT_DIR),
     ENTRY("/var",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/var/backups",        "",                  LX_S_IFDIR | 0750, LX_DT_DIR),
+    ENTRY("/var/log",            "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/passwd",         honey_passwd,        LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/shadow",         honey_shadow,        LX_S_IFREG | 0640, LX_DT_REG),
     ENTRY("/etc/hostname",       honey_hostname,      LX_S_IFREG | 0644, LX_DT_REG),
@@ -313,12 +343,20 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/root",               "",                  LX_S_IFDIR | 0700, LX_DT_DIR),
     ENTRY("/etc/bashrc",         etc_bashrc,          LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/root/.bashrc",       root_bashrc,         LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/root/.bash_history", honey_bash_history,  LX_S_IFREG | 0600, LX_DT_REG),
+    ENTRY("/var/log/auth.log",   honey_authlog,       LX_S_IFREG | 0640, LX_DT_REG),
     ENTRY("/proc/version",       "Linux version 5.15.0-72-generic (root@ubuntu) (gcc) #79-Ubuntu SMP\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Xeon Gold 6248\n\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/meminfo",       "MemTotal:       16777216 kB\nMemFree:        14680064 kB\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/mounts",        honey_proc_mounts,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/loadavg",       honey_proc_loadavg,  LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/uptime",        honey_proc_uptime,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/net/tcp",       honey_proc_nettcp,   LX_S_IFREG | 0444, LX_DT_REG),
     /* sotFS-ε: reads at Tier 2 unaffected · busybox applet stubs must be
      * present so that shell commands (cat, echo, sh) can be found.
-     * Executable resolution routes to busybox-static.bin via execve.c. */
+     * Executable resolution routes to busybox-static.bin via execve.c.
+     * Fidelity · the common recon set (id/uname/ps/...) so a bare applet name
+     * resolves via PATH (busybox is multi-call → needs /bin/<applet>). */
     ENTRY("/bin/busybox",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/sh",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/ash",            bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
@@ -326,8 +364,35 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/bin/echo",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/ls",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/grep",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/id",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/uname",          bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/whoami",         bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/hostname",       bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/w",              bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/env",            bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/date",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/head",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/tail",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/wc",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/find",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/du",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/df",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/free",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/mount",          bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/ps",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/netstat",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/mkdir",          bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/touch",          bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/printf",         bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/test",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/true",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/false",          bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/sleep",          bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/busybox",    bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/cat",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/id",         bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/whoami",     bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/env",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
 };
 #define HONEY_ENTRIES_COUNT (sizeof(honey_entries) / sizeof(honey_entries[0]))
 

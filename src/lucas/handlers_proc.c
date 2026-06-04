@@ -855,13 +855,20 @@ int64_t lucas_sys_getsid(lucas_state_t *st,
 }
 
 /* chdir / fchdir stubs: pretend we're always at "/". */
+extern int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                       char *out, size_t cap);
+
 int64_t lucas_sys_chdir(lucas_state_t *st,
                          uint64_t path_vaddr,
                          uint64_t _a1, uint64_t _a2, uint64_t _a3,
                          uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)path_vaddr; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    /* L3b: no real cwd state · accept any chdir silently. */
-    return 0;
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* Fidelity · resolve + validate the target dir against the VFS and store it
+     * as the per-sotbox cwd so `cd X; ls`/relative paths behave like a real FS. */
+    char raw[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)path_vaddr, raw, sizeof(raw)) < 0)
+        return -(int64_t)LX_EFAULT;
+    return lucas_chdir_resolve(st, raw);
 }
 
 int64_t lucas_sys_fchdir(lucas_state_t *st,
@@ -879,8 +886,8 @@ int64_t lucas_sys_getcwd(lucas_state_t *st,
                           uint64_t buf_vaddr, uint64_t size,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    static const char cwd[] = "/";
-    size_t len = sizeof(cwd);  /* includes NUL */
+    const char *cwd = (st->cwd[0]) ? st->cwd : "/";   /* fidelity · real per-sotbox cwd */
+    size_t len = 0; while (cwd[len]) len++; len++;     /* include NUL */
     if ((uint64_t)len > size) return -(int64_t)LX_EINVAL;
     if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, cwd, len) != 0)
         return -(int64_t)LX_EFAULT;

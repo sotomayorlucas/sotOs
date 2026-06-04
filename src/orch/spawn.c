@@ -505,6 +505,7 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
     st->trusted       = trusted;             /* SP1: operator-trusted · tier-pinned by lucas_set_tier */
     st->functor       = lucas_functor_for_tier(initial_tier); /* sotFS-ι: silent init */
     st->ghost_rollback_count = 0;
+    st->cwd[0] = '\0';   /* fidelity · fresh cwd ("/") per spawn · no cross-session bleed */
     /* obsd-δ: propagate pledge from spawn message; 0 means use default PLEDGE_ALL. */
     st->pledge = (pledge_mask == 0) ? PLEDGE_ALL : pledge_mask;
     st->pledge_violations = 0;
