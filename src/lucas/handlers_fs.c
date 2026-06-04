@@ -280,6 +280,26 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
     if (ein->kind != LUCAS_FD_VFS || !ein->mount || !ein->mount->ops->read)
         return 0;
 
+    /* CONTAINMENT PARITY · sendfile is a general syscall (any sotbox, incl.
+     * Tier-1/Tier-2 fixtures), so the SINK must pass the SAME gates as
+     * lucas_sys_write BEFORE any backend write fires — else sendfile is a
+     * write-containment bypass.  These are copied verbatim from lucas_sys_write
+     * (the honey-shell case is fd_out==1/2 STDIO, for which both are no-ops). */
+    if (eout->ghost_locked) {
+        st->cap_revoke_count++;
+        printf("[tier1-revoke] pid=%d sendfile(fd_out=%lu) on locked fd · -EACCES (cap_revokes=%u)\n",
+               st->fake_pid, (unsigned long)fd_out,
+               (unsigned int)st->cap_revoke_count);
+        return -(int64_t)LUCAS_EACCES_VAL;
+    }
+    if (st->functor && st->functor->is_ghost && fd_out >= 3) {
+        st->ghost_rollback_count++;
+        printf("[ghost] pid=%d sendfile(fd_out=%lu, file-backed, %lu bytes) · SILENT (rollback #%d)\n",
+               st->fake_pid, (unsigned long)fd_out, (unsigned long)count,
+               st->ghost_rollback_count);
+        return (int64_t)count;   /* claim full success, write nothing */
+    }
+
     /* Resolve the read offset + whether to write it back. */
     int64_t cursor   = ein->cursor;
     int     have_off = 0;
@@ -299,6 +319,11 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
     if (!out_is_stdio && !out_is_vfs)
         return 0;   /* unsupported sink · let the caller fall back */
 
+    /* Thread the caller so the backend read/write ops apply Tier-2 phantom
+     * containment + honey-read observability + unveil/persistence hints
+     * exactly as lucas_sys_read / lucas_sys_write do (g_current_caller_st).
+     * Cleared on EVERY path that leaves the backend-op region below. */
+    lucas_set_current_caller(st);
     static uint8_t sf_buf[4096];
     int64_t total = 0;
     while ((uint64_t)total < count) {
@@ -322,6 +347,7 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
         cursor += r;
         total  += r;
     }
+    lucas_set_current_caller(NULL);
 
     if (total > 0) {
         if (have_off) {
