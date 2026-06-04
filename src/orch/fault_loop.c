@@ -35,6 +35,8 @@ extern void orch_bytepipe_drain_in_p2c_pub(void); /* SSH replies flow while busy
 extern void orch_ssh_shell_kick_out(void);        /* wake net-phantom to pump busybox stdout */
 extern void kbd_poll(void);    /* virtio-keyboard · no-op if no device (headless) */
 extern void mouse_poll(void);  /* virtio-tablet  · no-op if no device · moves the cursor */
+extern int  g_doom_request;    /* M2 · operator typed 'doom' in the terminal */
+extern void orch_spawn_doom_pool(void);  /* spawn Doom into the current fault loop */
 
 void orch_fault_loop(seL4_CPtr shared_ep) {
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
@@ -55,6 +57,10 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             tcp_timer_tick();
             kbd_poll();                      /* continuous input: keys flow into the ring */
             mouse_poll();                    /* continuous input: cursor moves even when idle */
+            if (g_doom_request) {            /* operator typed 'doom' → spawn it into THIS loop */
+                g_doom_request = 0;
+                orch_spawn_doom_pool();
+            }
             lucas_console_resume_parked();   /* wake a shell parked on read(fd0) */
             orch_bytepipe_drain_in_p2c_pub();/* SSH replies flow while busybox runs */
             orch_ssh_shell_kick_out();       /* wake net-phantom to pump busybox stdout */

@@ -79,6 +79,7 @@ typedef enum {
     LUCAS_FD_FB         = 7,   /* Doom · /dev/fb0 present sink */
     LUCAS_FD_DOOMKBD    = 8,   /* Doom · /dev/doomkbd raw-key source (virtio-keyboard) */
     LUCAS_FD_DOOMMOUSE  = 9,   /* Doom · /dev/doommouse relative-motion source (virtio-tablet) */
+    LUCAS_FD_NULL       = 10,  /* /dev/null · reads EOF, writes discarded */
 } lucas_fd_kind_t;
 
 /* Per-open-fd entry for the companion's fd table. */

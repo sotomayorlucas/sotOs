@@ -142,6 +142,10 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/bin/test",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/true",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/false",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    /* M2 · 'doom' launcher · busybox PATH-search finds this stub + execve's it;
+     * LUCAS intercepts the exec (basename "doom") → orch spawns the real Doom. */
+    ENTRY("/bin/doom",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/games/doom",     bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/busybox",    bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/ls",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/grep",       bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
@@ -365,6 +369,9 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/bin/ls",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/grep",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/id",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    /* M2 · 'doom' launcher (Tier-2 honey shell uses THIS table) · busybox PATH-
+     * finds it + execs it → LUCAS intercept (basename "doom") spawns the real Doom. */
+    ENTRY("/bin/doom",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/uname",          bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/whoami",         bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/hostname",       bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),

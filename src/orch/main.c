@@ -86,6 +86,11 @@ extern void orch_set_sto_ep(seL4_CPtr ep);
 /* Set when a real virtio-keyboard is present (just run-interactive). Gates the
  * ORCH_OP_BBSH_AUTO default-interactive-shell so headless boots stay no-op. */
 static int g_kbd_present = 0;
+
+/* M2 · set by LUCAS execve when the operator types 'doom' in the terminal; the
+ * orch fault-loop idle branch spawns Doom into the same loop (serviced alongside
+ * the live busybox shell). NON-static: execve.c + fault_loop.c extern it. */
+int g_doom_request = 0;
 #include <orch/console_fb.h>
 #include <orch/virtio_input.h>
 #include <orch/virtio_mouse.h>
@@ -306,6 +311,26 @@ static void orch_handle_validate(void)
 
     /* slots + arenas were already reclaimed at each reap; only release the pool bookkeeping. */
     for (int k = 0; k < P4_VALIDATE_MAX; ++k) g_validate_used[k] = false;
+}
+
+/* M2 · spawn Doom into a dedicated box WITHOUT a nested fault loop — the CURRENT
+ * orch_fault_loop (the interactive bbsh terminal loop) services it alongside the
+ * live shell. Triggered by g_doom_request (operator typed 'doom'). Tier-0 trusted
+ * via the param so it can mmap the zone + isn't ghost-suppressed; the global vfs
+ * tier is NOT touched (busybox stays contained at Tier-2). */
+void orch_spawn_doom_pool(void)
+{
+    static lucas_state_t s_term_doom_st;
+    const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("doom.bin", &elf, &sz, &src) != 0 &&
+        spawn_load_elf("doomsdl.bin", &elf, &sz, &src) != 0) {
+        printf("[doom] (terminal) doom.bin not found\n"); return;
+    }
+    const char *argv[] = { "doom", "-iwad", "/doom1.wad", NULL };
+    int rc = sotbox_spawn_into(&s_term_doom_st, elf, sz, argv,
+                               /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    printf("[doom] (terminal) spawn rc=%d slot=%d\n",
+           rc, rc == 0 ? s_term_doom_st.slot_index : -1);
 }
 
 /* doom · spawn doomgeneric (doom.bin) at Tier-0 trusted so it can mmap freely.
@@ -2450,6 +2475,11 @@ int main(int argc, char *argv[]) {
                              * runs ONE fault loop until doom exits, frees pool.
                              * No extra reply needed here. */
                             orch_handle_doom();
+                        } else if (shell_op == ORCH_OP_QUERY_INTERACTIVE) {
+                            /* sotShell asks if this is an interactive boot (kbd
+                             * present) → reply label = 1/0 so it can skip the demo
+                             * and drop straight into a keyboard terminal. */
+                            seL4_Reply(seL4_MessageInfo_new(g_kbd_present ? 1 : 0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_BBSH_AUTO && !g_kbd_present) {
                             /* Default-interactive-shell request, but headless (no
                              * virtio-keyboard) → no-op so the demo + gates are

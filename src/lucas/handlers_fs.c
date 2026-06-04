@@ -462,6 +462,9 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
             ret = lucas_fb_present(st, buf_vaddr, count);
             break;
         }
+        case LUCAS_FD_NULL:
+            ret = (int64_t)count;   /* /dev/null · discard, report all written */
+            break;
         case LUCAS_FD_SOCKET:
             if (e->wayland_connected) {
                 ret = lucas_wayland_forward(st, fd, buf_vaddr, count);
@@ -645,6 +648,8 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
             }
             rc = (int64_t)want; goto out;
         }
+        case LUCAS_FD_NULL:
+            rc = 0; goto out;   /* /dev/null · EOF */
         case LUCAS_FD_VFS:
             if (!e->mount || !e->mount->ops->read) { rc = -(int64_t)LX_EBADF; goto out; }
             {
@@ -905,6 +910,16 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         int fd = alloc_fd(st);
         if (fd < 0) return -(int64_t)24;
         st->fds[fd].kind   = LUCAS_FD_DOOMMOUSE;
+        st->fds[fd].is_std = false;
+        return (int64_t)fd;
+    }
+
+    /* /dev/null · reads return EOF, writes are discarded. Busybox redirects to
+     * it constantly, so the honey shell needs it to run normally. */
+    if (strcmp(path, "/dev/null") == 0) {
+        int fd = alloc_fd(st);
+        if (fd < 0) return -(int64_t)24;
+        st->fds[fd].kind   = LUCAS_FD_NULL;
         st->fds[fd].is_std = false;
         return (int64_t)fd;
     }
