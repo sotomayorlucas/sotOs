@@ -38,6 +38,10 @@ int64_t lucas_pipe_read(struct lucas_state *st, struct lucas_pipe *p,
 int64_t lucas_pipe_write(struct lucas_state *st, struct lucas_pipe *p,
                           uintptr_t client_vaddr, size_t count);
 
+/* Kernel-buffer pipe write (sendfile sink = pipe write end). Copies `count`
+ * bytes from `buf` into the ring, wakes readers, returns bytes written. */
+int64_t lucas_pipe_write_kbuf(struct lucas_pipe *p, const void *buf, size_t count);
+
 /* Decrement the reader refcount.  If it hits 0, wake any blocked writer
  * with -EPIPE and free the pipe if writers are also zero. */
 void lucas_pipe_close_reader(struct lucas_pipe *p);

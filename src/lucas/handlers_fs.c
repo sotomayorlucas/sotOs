@@ -311,12 +311,14 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
         have_off = 1;
     }
 
-    /* Destination is either stdio (the honey-shell case) or a VFS file. */
+    /* Destination is stdio (honey-shell), a VFS file, or a pipe write end
+     * (busybox `cat FILE | grep X` does sendfile(pipe_wr, file) after dup2). */
     int out_is_stdio = (eout->kind == LUCAS_FD_STDIO) ||
                        (eout->is_std && (fd_out == 1 || fd_out == 2));
     int out_is_vfs   = (eout->kind == LUCAS_FD_VFS && eout->mount &&
                         eout->mount->ops->write);
-    if (!out_is_stdio && !out_is_vfs)
+    int out_is_pipe  = (eout->kind == LUCAS_FD_PIPE_WRITE && eout->pipe);
+    if (!out_is_stdio && !out_is_vfs && !out_is_pipe)
         return 0;   /* unsupported sink · let the caller fall back */
 
     /* Thread the caller so the backend read/write ops apply Tier-2 phantom
@@ -336,6 +338,10 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
         if (out_is_stdio) {
             for (int64_t i = 0; i < r; ++i)
                 lucas_stdio_emit_byte(st, (char)sf_buf[i]);
+        } else if (out_is_pipe) {
+            int64_t w = lucas_pipe_write_kbuf(eout->pipe, sf_buf, (size_t)r);
+            if (w <= 0) break;
+            if (w < r) { cursor += w; total += w; break; }
         } else {
             int64_t w = eout->mount->ops->write(eout->mount->backend_state,
                                                 eout->handle, sf_buf,
