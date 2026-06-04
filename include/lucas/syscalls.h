@@ -38,6 +38,7 @@
 #define LX_SYS_getpid        39
 #define LX_SYS_clone         56
 #define LX_SYS_fork          57
+#define LX_SYS_vfork         58   /* vfork · busybox spawn path · treat as fork */
 #define LX_SYS_execve        59
 #define LX_SYS_exit          60
 #define LX_SYS_wait4         61
@@ -329,6 +330,8 @@
 #define LX_SYS_pivot_root        155
 #define LX_SYS_chroot            161
 #define LX_SYS_settimeofday      164
+#define LX_SYS_adjtimex          159
+#define LX_SYS_clock_settime     227
 #define LX_SYS_mount             165
 #define LX_SYS_umount2           166
 #define LX_SYS_reboot            169

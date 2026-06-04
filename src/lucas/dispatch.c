@@ -177,6 +177,30 @@ int64_t lucas_sys_getresuid          (lucas_state_t *, uint64_t, uint64_t, uint6
 int64_t lucas_sys_getresgid          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_membarrier         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_flock              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* Linux-ABI Tier 3 · capture juicy attacker behavior (handlers_abi.c) */
+int64_t lucas_sys_init_module        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_finit_module       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_delete_module      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_mount              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_umount2            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_chroot             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_pivot_root         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setxattr           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_lsetxattr          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_fsetxattr          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getxattr           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_listxattr          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_removexattr        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_bpf                (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_perf_event_open    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_keyctl             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_add_key            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_sethostname        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_setdomainname      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_reboot             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_settimeofday       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_clock_settime      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_adjtimex           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* N-MISC-SYS · misc syscalls Python may invoke during /agent_deception.py. */
 int64_t lucas_sys_sendfile           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_epoll_pwait        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -353,6 +377,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_writev:       return lucas_sys_writev;
         case LX_SYS_clone:        return lucas_sys_clone;
         case LX_SYS_fork:         return lucas_sys_fork;
+        case LX_SYS_vfork:        return lucas_sys_fork;  /* vfork → fork (busybox spawn) */
         case LX_SYS_execve:       return lucas_sys_execve;
         case LX_SYS_wait4:        return lucas_sys_wait4;
         case LX_SYS_kill:         return lucas_sys_kill;
@@ -479,6 +504,32 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_getresgid:            return lucas_sys_getresgid;
         case LX_SYS_membarrier:           return lucas_sys_membarrier;
         case LX_SYS_flock:                return lucas_sys_flock;
+        /* Linux-ABI Tier 3 · capture juicy attacker behavior (log + plausible). */
+        case LX_SYS_init_module:          return lucas_sys_init_module;
+        case LX_SYS_finit_module:         return lucas_sys_finit_module;
+        case LX_SYS_delete_module:        return lucas_sys_delete_module;
+        case LX_SYS_mount:                return lucas_sys_mount;
+        case LX_SYS_umount2:              return lucas_sys_umount2;
+        case LX_SYS_chroot:               return lucas_sys_chroot;
+        case LX_SYS_pivot_root:           return lucas_sys_pivot_root;
+        case LX_SYS_setxattr:             return lucas_sys_setxattr;
+        case LX_SYS_lsetxattr:            return lucas_sys_lsetxattr;
+        case LX_SYS_fsetxattr:            return lucas_sys_fsetxattr;
+        case LX_SYS_getxattr:             return lucas_sys_getxattr;
+        case LX_SYS_lgetxattr:            return lucas_sys_getxattr;
+        case LX_SYS_fgetxattr:            return lucas_sys_getxattr;
+        case LX_SYS_listxattr:            return lucas_sys_listxattr;
+        case LX_SYS_removexattr:          return lucas_sys_removexattr;
+        case LX_SYS_bpf:                  return lucas_sys_bpf;
+        case LX_SYS_perf_event_open:      return lucas_sys_perf_event_open;
+        case LX_SYS_keyctl:               return lucas_sys_keyctl;
+        case LX_SYS_add_key:              return lucas_sys_add_key;
+        case LX_SYS_sethostname:          return lucas_sys_sethostname;
+        case LX_SYS_setdomainname:        return lucas_sys_setdomainname;
+        case LX_SYS_reboot:               return lucas_sys_reboot;
+        case LX_SYS_settimeofday:         return lucas_sys_settimeofday;
+        case LX_SYS_clock_settime:        return lucas_sys_clock_settime;
+        case LX_SYS_adjtimex:             return lucas_sys_adjtimex;
         /* N-MISC-SYS · syscalls Python may invoke during the demo. */
         case LX_SYS_sendfile:             return lucas_sys_sendfile;
         case LX_SYS_epoll_pwait:          return lucas_sys_epoll_pwait;

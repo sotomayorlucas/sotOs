@@ -346,3 +346,171 @@ int64_t lucas_sys_membarrier(lucas_state_t *st, uint64_t cmd, uint64_t a1, uint6
 int64_t lucas_sys_flock(lucas_state_t *st, uint64_t fd, uint64_t op, uint64_t a2,
                         uint64_t a3, uint64_t a4, uint64_t a5)
 { (void)st;(void)fd;(void)op;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+
+/* ==========================================================================
+ * Tier 3 · capture juicy attacker behavior.  These are the syscalls an
+ * intruder uses to install a rootkit, escape, or tamper with the host.  We
+ * LOG them loudly ([abi-capture] · deception intelligence) and return what a
+ * real (contained / unprivileged-for-this-op) Linux returns — usually EPERM —
+ * so the attacker sees a believable failure while we record the attempt.
+ * ========================================================================== */
+
+/* Kernel-module loading · the classic rootkit vector. */
+int64_t lucas_sys_init_module(lucas_state_t *st, uint64_t _img, uint64_t len,
+                              uint64_t _param, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)st; (void)_img; (void)_param; (void)a3; (void)a4; (void)a5;
+    printf("[abi-capture] init_module len=%lu · ROOTKIT-LOAD attempt · -EPERM\n",
+           (unsigned long)len);
+    return -(int64_t)LX_EPERM;
+}
+int64_t lucas_sys_finit_module(lucas_state_t *st, uint64_t fd, uint64_t _param,
+                               uint64_t flags, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)st; (void)_param; (void)a3; (void)a4; (void)a5;
+    printf("[abi-capture] finit_module fd=%d flags=0x%lx · ROOTKIT-LOAD attempt · -EPERM\n",
+           (int)fd, (unsigned long)flags);
+    return -(int64_t)LX_EPERM;
+}
+int64_t lucas_sys_delete_module(lucas_state_t *st, uint64_t name_v, uint64_t flags,
+                                uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)flags; (void)a2; (void)a3; (void)a4; (void)a5;
+    char name[64];
+    abi_path(st, name_v, name, sizeof(name));
+    printf("[abi-capture] delete_module '%s' · -EPERM\n", name);
+    return -(int64_t)LX_EPERM;
+}
+
+/* Filesystem escape / remount. */
+int64_t lucas_sys_mount(lucas_state_t *st, uint64_t _src, uint64_t tgt_v,
+                        uint64_t fstype_v, uint64_t flags, uint64_t _data, uint64_t a5)
+{
+    (void)_src; (void)_data; (void)a5;
+    char tgt[LUCAS_PATH_MAX], fstype[32];
+    abi_path(st, tgt_v, tgt, sizeof(tgt));
+    abi_path(st, fstype_v, fstype, sizeof(fstype));
+    printf("[abi-capture] mount type=%s target=%s flags=0x%lx · -EPERM\n",
+           fstype, tgt, (unsigned long)flags);
+    return -(int64_t)LX_EPERM;
+}
+int64_t lucas_sys_umount2(lucas_state_t *st, uint64_t tgt_v, uint64_t flags,
+                          uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)flags; (void)a2; (void)a3; (void)a4; (void)a5;
+    char tgt[LUCAS_PATH_MAX];
+    abi_path(st, tgt_v, tgt, sizeof(tgt));
+    printf("[abi-capture] umount2 %s · -EPERM\n", tgt);
+    return -(int64_t)LX_EPERM;
+}
+int64_t lucas_sys_chroot(lucas_state_t *st, uint64_t path_v, uint64_t a1, uint64_t a2,
+                         uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    char path[LUCAS_PATH_MAX];
+    abi_path(st, path_v, path, sizeof(path));
+    printf("[abi-capture] chroot %s · -EPERM\n", path);
+    return -(int64_t)LX_EPERM;
+}
+int64_t lucas_sys_pivot_root(lucas_state_t *st, uint64_t newr, uint64_t oldr,
+                             uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)newr; (void)oldr; (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[abi-capture] pivot_root · CONTAINER-ESCAPE attempt · -EPERM\n");
+    (void)st; return -(int64_t)LX_EPERM;
+}
+
+/* Extended attributes · capabilities / immutable-flag tampering.  Accept SETs
+ * (so `setcap`/`chattr`-style tools "work"), report no data on GETs. */
+int64_t lucas_sys_setxattr(lucas_state_t *st, uint64_t path_v, uint64_t name_v,
+                           uint64_t _val, uint64_t size, uint64_t flags, uint64_t a5)
+{
+    (void)_val; (void)flags; (void)a5;
+    char path[LUCAS_PATH_MAX], name[64];
+    abi_path(st, path_v, path, sizeof(path));
+    abi_path(st, name_v, name, sizeof(name));
+    printf("[abi-capture] setxattr %s name=%s size=%lu (accepted)\n",
+           path, name, (unsigned long)size);
+    return 0;
+}
+int64_t lucas_sys_lsetxattr(lucas_state_t *st, uint64_t p, uint64_t n, uint64_t v,
+                            uint64_t s, uint64_t f, uint64_t a5)
+{ return lucas_sys_setxattr(st, p, n, v, s, f, a5); }
+int64_t lucas_sys_fsetxattr(lucas_state_t *st, uint64_t fd, uint64_t name_v, uint64_t _v,
+                            uint64_t size, uint64_t f, uint64_t a5)
+{
+    (void)_v; (void)f; (void)a5;
+    char name[64]; abi_path(st, name_v, name, sizeof(name));
+    printf("[abi-capture] fsetxattr fd=%d name=%s size=%lu (accepted)\n",
+           (int)fd, name, (unsigned long)size);
+    return 0;
+}
+int64_t lucas_sys_getxattr(lucas_state_t *st, uint64_t p, uint64_t n, uint64_t v,
+                           uint64_t s, uint64_t a4, uint64_t a5)
+{ (void)st;(void)p;(void)n;(void)v;(void)s;(void)a4;(void)a5; return -(int64_t)LX_ENODATA; }
+int64_t lucas_sys_listxattr(lucas_state_t *st, uint64_t p, uint64_t l, uint64_t s,
+                            uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)p;(void)l;(void)s;(void)a3;(void)a4;(void)a5; return 0; /* no xattrs */ }
+int64_t lucas_sys_removexattr(lucas_state_t *st, uint64_t p, uint64_t n, uint64_t a2,
+                              uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)p;(void)n;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+
+/* Advanced recon / privileged subsystems · capture + EPERM. */
+int64_t lucas_sys_bpf(lucas_state_t *st, uint64_t cmd, uint64_t a1, uint64_t a2,
+                      uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)st; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[abi-capture] bpf cmd=%d · -EPERM\n", (int)cmd);
+    return -(int64_t)LX_EPERM;
+}
+int64_t lucas_sys_perf_event_open(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,
+                                  uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)st; (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[abi-capture] perf_event_open · -EPERM\n");
+    return -(int64_t)LX_EPERM;
+}
+int64_t lucas_sys_keyctl(lucas_state_t *st, uint64_t op, uint64_t a1, uint64_t a2,
+                         uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)st; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[abi-capture] keyctl op=%d · -EOPNOTSUPP\n", (int)op);
+    return -(int64_t)LX_EOPNOTSUPP;
+}
+int64_t lucas_sys_add_key(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,
+                          uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+  printf("[abi-capture] add_key · -EOPNOTSUPP\n"); return -(int64_t)LX_EOPNOTSUPP; }
+
+/* Host identity / time tampering · capture + EPERM. */
+int64_t lucas_sys_sethostname(lucas_state_t *st, uint64_t name_v, uint64_t len,
+                              uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)len; (void)a2; (void)a3; (void)a4; (void)a5;
+    char name[64]; abi_path(st, name_v, name, sizeof(name));
+    printf("[abi-capture] sethostname '%s' · -EPERM\n", name);
+    return -(int64_t)LX_EPERM;
+}
+int64_t lucas_sys_setdomainname(lucas_state_t *st, uint64_t n, uint64_t l, uint64_t a2,
+                                uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)n;(void)l;(void)a2;(void)a3;(void)a4;(void)a5;
+  printf("[abi-capture] setdomainname · -EPERM\n"); return -(int64_t)LX_EPERM; }
+int64_t lucas_sys_reboot(lucas_state_t *st, uint64_t m1, uint64_t m2, uint64_t cmd,
+                         uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)st; (void)m1; (void)m2; (void)a3; (void)a4; (void)a5;
+    printf("[abi-capture] reboot cmd=0x%x · HOST-REBOOT attempt · -EPERM\n", (unsigned)cmd);
+    return -(int64_t)LX_EPERM;
+}
+int64_t lucas_sys_settimeofday(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,
+                               uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+  printf("[abi-capture] settimeofday · -EPERM\n"); return -(int64_t)LX_EPERM; }
+int64_t lucas_sys_clock_settime(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,
+                                uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+  printf("[abi-capture] clock_settime · -EPERM\n"); return -(int64_t)LX_EPERM; }
+int64_t lucas_sys_adjtimex(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,
+                           uint64_t a3, uint64_t a4, uint64_t a5)
+{ (void)st;(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+  printf("[abi-capture] adjtimex · -EPERM\n"); return -(int64_t)LX_EPERM; }

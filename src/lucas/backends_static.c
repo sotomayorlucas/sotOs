@@ -421,6 +421,15 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/bin/vi",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/wget",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/nc",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    /* Tier-3 capture surface · the tools an intruder reaches for (kernel-module
+     * load, chroot escape, capability set).  Their syscalls hit [abi-capture]. */
+    ENTRY("/sbin/insmod",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/sbin/rmmod",         bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/sbin/modprobe",      bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/sbin/chroot",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/sbin/chroot",    bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/sbin/setcap",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/sbin/lsmod",         bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/busybox",    bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/cat",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/id",         bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
