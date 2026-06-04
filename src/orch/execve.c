@@ -479,7 +479,17 @@ int64_t lucas_sys_execve(lucas_state_t *st,
      *                     untouched argv (safer than blocking the
      *                     execve).
      */
-    if (lucas_shellhook_should_apply(path)) {
+    /* SSH honey-shell (Phase B): SKIP the shellhook for the interactive SSH
+     * subtree (console_src == SSH_RING, inherited through fork).  busybox is a
+     * multi-call binary — every applet the attacker runs (`cat`, `id`, `ls`)
+     * is an execve("/bin/busybox", [applet,...]), whose path matches the
+     * shellhook whitelist.  Rewriting it to the `. /root/.bashrc; exec sh`
+     * wrapper would discard the real applet and the attacker would never see
+     * `cat /etc/passwd` output.  The honey-.bashrc planting stays active for
+     * the serial demo shell (console_src == SERIAL); over SSH, a working shell
+     * that streams real honey content back is the higher-fidelity deception. */
+    if (st->console_src != LUCAS_CONSOLE_SRC_SSH_RING &&
+        lucas_shellhook_should_apply(path)) {
         static char shellhook_scratch[512];
         int rc = lucas_shellhook_apply(path, argv_local,
                                         LUCAS_EXEC_ARGV_MAX + 1,

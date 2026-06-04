@@ -667,26 +667,10 @@ int64_t lucas_sys_getrusage(lucas_state_t *st,
     return 0;
 }
 
-/* N-MISC-SYS · sendfile(fd_out, fd_in, *offset, count) · "EOF / nothing sent".
- *
- * Python's importlib calls sendfile() during stdlib zip-loading on the fast
- * path that copies bytes from the zip-archive fd directly to a destination
- * fd (cache file or extracted module).  CPython tolerates short / zero
- * returns and falls back to a plain read+write loop, so returning 0 here is
- * the cheapest correct behaviour.
- *
- * If *offset is non-NULL we leave it untouched · the kernel contract is that
- * *offset is updated only if bytes were actually transferred. */
-int64_t lucas_sys_sendfile(lucas_state_t *st,
-                            uint64_t fd_out, uint64_t fd_in,
-                            uint64_t offset_vaddr, uint64_t count,
-                            uint64_t _4, uint64_t _5)
-{
-    (void)st; (void)fd_out; (void)fd_in;
-    (void)offset_vaddr; (void)count;
-    (void)_4; (void)_5;
-    return 0;
-}
+/* N-MISC-SYS · sendfile(2) moved to src/lucas/handlers_fs.c · it now performs a
+ * REAL file→fd copy (busybox `cat` streams files to stdout via sendfile, not
+ * read/write).  CPython's importlib still works: a correct byte-transferring
+ * sendfile satisfies its fast path too. */
 
 /* N-MISC-SYS · epoll_pwait(epfd, *events, maxevents, timeout, *sigmask, sigsetsize)
  *

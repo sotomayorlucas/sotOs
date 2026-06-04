@@ -177,6 +177,44 @@ void lucas_guest_line_flush(lucas_state_t *st) {
 }
 
 /* Serial write helper: emit bytes from local buffer to the debug console. */
+/* Emit ONE stdout/stderr byte for a sotbox, honouring its console routing.
+ * Factored out of write_serial so sendfile(2) (kernel-side file→stdout copy)
+ * can stream bytes through the exact same path: interactive boxes emit raw
+ * (SSH honey shell → SHELL_OUT ring; serial demo → UART) while non-interactive
+ * boxes accumulate into the per-sotbox guest-line buffer. */
+static void lucas_stdio_emit_byte(lucas_state_t *st, char c) {
+    if (st->console_interactive) {
+        /* Interactive sotbox (bbsh): emit each byte raw + unbuffered so
+         * busybox's prompt ("/ # ", no trailing \n) and per-keystroke echo
+         * appear immediately.  SSH honey shell (Phase B): when the console
+         * source is the SSH ring, push the byte to SHELL_OUT (net-phantom
+         * encrypts it as CHANNEL_DATA) instead of the UART. */
+        if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
+            bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR,
+                          (const uint8_t *)&c, 1);
+        } else {
+            serial_putc(c);
+        }
+        /* ANSI DSR detect: busybox lineedit emits ESC[6n; queue the
+         * "\x1b[1;1R" reply for the next read(fd0) (lucas_console_src_getbyte). */
+        switch (st->dsr_scan) {
+            case 0: st->dsr_scan = (c == 0x1b) ? 1 : 0; break;
+            case 1: st->dsr_scan = (c == '[')  ? 2 : (c == 0x1b ? 1 : 0); break;
+            case 2: st->dsr_scan = (c == '6')  ? 3 : (c == 0x1b ? 1 : 0); break;
+            case 3: if (c == 'n') st->dsr_emit = 6;
+                    st->dsr_scan = (c == 0x1b ? 1 : 0); break;
+        }
+        return;
+    }
+    if (c == '\n') {
+        lucas_guest_line_flush(st);            /* emit the complete line */
+    } else {
+        if (st->guest_line_len >= (uint16_t)(sizeof(st->guest_line) - 1))
+            lucas_guest_line_flush(st);        /* overflow · force a break */
+        st->guest_line[st->guest_line_len++] = c;
+    }
+}
+
 static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t count) {
     if (count == 0) return 0;
     const size_t page_sz = (size_t)1 << seL4_PageBits;
@@ -203,43 +241,99 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
         }
         const char *src = (const char *)mapped + page_off;
         for (size_t i = 0; i < this_chunk; ++i) {
-            char c = src[i];
-            if (st->console_interactive) {
-                /* Interactive sotbox (bbsh): emit each byte raw + unbuffered so
-                 * busybox's prompt ("/ # ", no trailing \n) and per-keystroke
-                 * echo appear immediately — the line buffer would hide them
-                 * until a newline.  SSH honey shell (Phase B): when the console
-                 * source is the SSH ring, push the byte to SHELL_OUT (net-phantom
-                 * encrypts it as CHANNEL_DATA) instead of the UART. */
-                if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
-                    bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR,
-                                  (const uint8_t *)&c, 1);
-                } else {
-                    serial_putc(c);
-                }
-                /* ANSI DSR detect: busybox lineedit emits ESC[6n; queue the
-                 * "\x1b[1;1R" reply for the next read(fd0) (lucas_console_src_getbyte). */
-                switch (st->dsr_scan) {
-                    case 0: st->dsr_scan = (c == 0x1b) ? 1 : 0; break;
-                    case 1: st->dsr_scan = (c == '[')  ? 2 : (c == 0x1b ? 1 : 0); break;
-                    case 2: st->dsr_scan = (c == '6')  ? 3 : (c == 0x1b ? 1 : 0); break;
-                    case 3: if (c == 'n') st->dsr_emit = 6;
-                            st->dsr_scan = (c == 0x1b ? 1 : 0); break;
-                }
-                continue;
-            }
-            if (c == '\n') {
-                lucas_guest_line_flush(st);            /* emit the complete line */
-            } else {
-                if (st->guest_line_len >= (uint16_t)(sizeof(st->guest_line) - 1))
-                    lucas_guest_line_flush(st);        /* overflow · force a break */
-                st->guest_line[st->guest_line_len++] = c;
-            }
+            lucas_stdio_emit_byte(st, src[i]);
         }
         sel4utils_unmap_dup(st->vka, st->parent_vspace, mapped, seL4_PageBits);
         total_written += this_chunk;
     }
     return (int64_t)total_written;
+}
+
+/* sendfile(2) · L-sendfile · real file→fd copy (replaces the importlib stub).
+ *
+ * busybox `cat FILE` (and other coreutils) copy a regular file to stdout with
+ * sendfile(out_fd, in_fd, NULL, count) rather than a read()/write() loop — the
+ * old stub returned 0 ("nothing sent"), so over the SSH honey shell the
+ * attacker saw an empty `cat /etc/passwd`.  We now stream the bytes for real:
+ * read from in_fd's VFS backend into a kernel bounce, then emit to out_fd via
+ * the shared stdio path (STDIO → SHELL_OUT / UART) or the VFS backend write.
+ *
+ * in_fd must be a VFS-backed regular file (the only sendfile source we serve);
+ * any other source returns 0 so CPython's importlib falls back to read+write
+ * exactly as before.  *offset semantics: if offset_vaddr is non-NULL we copy
+ * from that absolute offset and write the new offset back WITHOUT advancing the
+ * fd cursor (Linux contract); otherwise we read from and advance in_fd's
+ * cursor. */
+int64_t lucas_sys_sendfile(lucas_state_t *st,
+                            uint64_t fd_out, uint64_t fd_in,
+                            uint64_t offset_vaddr, uint64_t count,
+                            uint64_t _4, uint64_t _5)
+{
+    (void)_4; (void)_5;
+    if (fd_in >= LUCAS_MAX_FDS || fd_out >= LUCAS_MAX_FDS)
+        return -(int64_t)LX_EBADF;
+
+    lucas_fd_t *ein  = &st->fds[fd_in];
+    lucas_fd_t *eout = &st->fds[fd_out];
+
+    /* Source must be a readable VFS file · else fall back (return 0). */
+    if (ein->kind != LUCAS_FD_VFS || !ein->mount || !ein->mount->ops->read)
+        return 0;
+
+    /* Resolve the read offset + whether to write it back. */
+    int64_t cursor   = ein->cursor;
+    int     have_off = 0;
+    if (offset_vaddr) {
+        int64_t off = 0;
+        if (lucas_copy_from_client(st, (uintptr_t)offset_vaddr, &off, sizeof(off)) != 0)
+            return -(int64_t)LX_EFAULT;
+        cursor   = off;
+        have_off = 1;
+    }
+
+    /* Destination is either stdio (the honey-shell case) or a VFS file. */
+    int out_is_stdio = (eout->kind == LUCAS_FD_STDIO) ||
+                       (eout->is_std && (fd_out == 1 || fd_out == 2));
+    int out_is_vfs   = (eout->kind == LUCAS_FD_VFS && eout->mount &&
+                        eout->mount->ops->write);
+    if (!out_is_stdio && !out_is_vfs)
+        return 0;   /* unsupported sink · let the caller fall back */
+
+    static uint8_t sf_buf[4096];
+    int64_t total = 0;
+    while ((uint64_t)total < count) {
+        size_t want = (count - (uint64_t)total) < sizeof(sf_buf)
+                      ? (size_t)(count - (uint64_t)total) : sizeof(sf_buf);
+        int64_t r = ein->mount->ops->read(ein->mount->backend_state,
+                                          ein->handle, sf_buf, want, cursor);
+        if (r <= 0) break;                       /* EOF or error */
+
+        if (out_is_stdio) {
+            for (int64_t i = 0; i < r; ++i)
+                lucas_stdio_emit_byte(st, (char)sf_buf[i]);
+        } else {
+            int64_t w = eout->mount->ops->write(eout->mount->backend_state,
+                                                eout->handle, sf_buf,
+                                                (size_t)r, eout->cursor);
+            if (w <= 0) break;
+            eout->cursor += w;
+            if (w < r) { cursor += w; total += w; break; }
+        }
+        cursor += r;
+        total  += r;
+    }
+
+    if (total > 0) {
+        if (have_off) {
+            if (lucas_copy_to_client(st, (uintptr_t)offset_vaddr,
+                                     &cursor, sizeof(cursor)) != 0)
+                return -(int64_t)LX_EFAULT;
+        } else {
+            ein->cursor = cursor;
+        }
+        sentinel_on_write(st, fd_out, (uint64_t)total);
+    }
+    return total;
 }
 
 /* L12-gamma · Wayland wire transport (defined in handlers_net.c). */
@@ -377,7 +471,9 @@ static int lucas_console_src_getbyte(lucas_state_t *st)
     if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
         bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR;
         uint8_t ch;
-        if (bytepipe_pull(in, &st->shell_in_rd, &ch, 1) == 1) return (int)ch;
+        if (bytepipe_pull(in, &st->shell_in_rd, &ch, 1) == 1) {
+            return (int)ch;
+        }
         return -1;
     }
     return lucas_console_getbyte();   /* existing UART path */

@@ -204,7 +204,16 @@ int main(int argc, char *argv[]) {
     tls_selftest_run();
 
     while (1) {
-        seL4_MessageInfo_t info = seL4_Recv(recv_ep, NULL);
+        /* SSH honey shell active: do NOT block on the doorbell — busybox stdout
+         * (SHELL_OUT) and the attacker's typed commands (in_c2p) flow WITHOUT a
+         * coincident PHANTOM_INBOUND doorbell while orch is inside busybox's
+         * nested fault loop. Busy-poll (NBRecv + Yield) so the in_c2p drain +
+         * SHELL_OUT pump run every iteration. Revert to blocking Recv when no
+         * shell is live (the normal idle path). */
+        int shell_live = (g_bytepipe3_ready && g_ssh_shell_conn != 0);
+        seL4_MessageInfo_t info;
+        if (shell_live) { seL4_Word b = 0; info = seL4_NBRecv(recv_ep, &b); }
+        else            { info = seL4_Recv(recv_ep, NULL); }
         seL4_Word op = seL4_MessageInfo_get_label(info);
         if (op == ORCH_OP_PHANTOM_REDIRECT) {
             uint32_t pid        = (uint32_t)seL4_GetMR(0);
@@ -389,8 +398,11 @@ int main(int argc, char *argv[]) {
                     }
                 }
             }
-        } else if (op == ORCH_OP_PHANTOM_INBOUND) {
-            /* N2-T/N2-R · drain inbound request frames from in_c2p and answer each
+        } else if (op == ORCH_OP_PHANTOM_INBOUND || shell_live) {
+            /* (`|| shell_live`: while an SSH shell is up we busy-poll, so this
+             *  inbound drain + SHELL_OUT pump must run every iteration even when
+             *  NBRecv returned no doorbell — op is then 0.)
+             * N2-T/N2-R · drain inbound request frames from in_c2p and answer each
              * on in_p2c (same conn_id).  Port 80 → fake-Nginx persona via http_route;
              * other ports still echo (SSH/HTTPS personas land in Phases B/C).  orch
              * drains in_p2c by poll, so no callback NBSend is needed here. */
@@ -541,8 +553,11 @@ int main(int argc, char *argv[]) {
          * arrive via NBSend today, but their shared Reply is the pre-existing
          * harmless pattern; only the new inbound op is guarded here to avoid the
          * per-segment waste.) */
-        if (op != ORCH_OP_PHANTOM_INBOUND)
+        if (op != ORCH_OP_PHANTOM_INBOUND && !shell_live)
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+        /* SSH shell busy-poll: cooperative yield so we re-drain in_c2p + pump
+         * SHELL_OUT promptly without burning the CPU. (NBRecv above won't block.) */
+        if (shell_live) seL4_Yield();
     }
     return 0;
 }
