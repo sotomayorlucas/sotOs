@@ -133,6 +133,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         seL4_Word mr_r8      = seL4_GetMR(seL4_UnknownSyscall_R8);
         seL4_Word mr_r9      = seL4_GetMR(seL4_UnknownSyscall_R9);
         seL4_Word mr_faultip = seL4_GetMR(seL4_UnknownSyscall_FaultIP);
+        seL4_Word mr_sp      = seL4_GetMR(seL4_UnknownSyscall_SP);
 
         /* L3-fix · stale-re-delivery guard (zero-FaultIP class).
          * After LUCAS replies to an UnknownSyscall fault the kernel may
@@ -169,10 +170,42 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                              sysno, _tr_args, (uint64_t)mr_faultip);
         }
 
-        /* Linux syscall · the path we already know works. */
+        /* Linux syscall · the path we already know works.
+         *
+         * MULTI-THREAD · all pthread children share this sotbox's badged
+         * fault EP (clone configures fault_ep slot 1 in the shared CSpace),
+         * so a child's syscall arrives here keyed by the PARENT's badge.
+         * The register read/modify/write-back below MUST target the THREAD
+         * that actually faulted — else a child's return value + RIP advance
+         * land on the parent's TCB while the child resumes UNCHANGED and
+         * re-faults the identical syscall forever (observed as an SDL2
+         * thread spinning ~733k× on rt_sigprocmask under Chocolate Doom).
+         * seL4_Reply uses the implicit reply cap so the RIGHT thread resumes;
+         * we only have to pick the right TCB to ReadRegisters/WriteRegisters.
+         *
+         * Identify by RSP: the fault message's SP (mr_sp, MR[16], captured
+         * pre-clobber) equals the faulting thread's saved rsp, and threads
+         * have distinct stacks. The common case (single-thread box, or the
+         * main thread faulting) matches client_tcb on the first read → no
+         * extra ReadRegisters. */
+        seL4_CPtr fault_tcb = st->client_tcb;
         seL4_UserContext regs;
-        int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
+        int err = seL4_TCB_ReadRegisters(fault_tcb, false, 0,
                                           sizeof(regs)/sizeof(seL4_Word), &regs);
+        if (!err && st->n_threads > 0 && (seL4_Word)regs.rsp != mr_sp) {
+            for (int ti = 0; ti < 8; ++ti) {
+                seL4_CPtr tcb = st->thread_list[ti].tcb;
+                if (!tcb) continue;
+                seL4_UserContext tr;
+                int terr = seL4_TCB_ReadRegisters(tcb, false, 0,
+                                                  sizeof(tr)/sizeof(seL4_Word), &tr);
+                if (terr == 0 && (seL4_Word)tr.rsp == mr_sp) {
+                    fault_tcb = tcb;
+                    regs      = tr;   /* operate on the faulting thread's context */
+                    break;
+                }
+            }
+        }
         if (err) {
             printf("[lucas] ReadRegisters failed (err=%d)\n", err);
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
@@ -292,6 +325,14 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                                            sysno,
                                            mr_rdi, mr_rsi, mr_rdx,
                                            mr_r10, mr_r8,  mr_r9);
+
+        /* DOOM-DBG · bracket the text-frame corruption to a single syscall.
+         * Probe the victim page 0x54b000 after EVERY syscall; the first trip
+         * names the syscall (and PID) that flipped it to the mtio.h header. */
+        {
+            extern void lucas_doom_probe_sys(unsigned long sysno, int pid);
+            lucas_doom_probe_sys((unsigned long)sysno, st ? st->fake_pid : -1);
+        }
 
         /* L3b-T2: wait4 SaveCaller deferred path.
          * The handler saved the reply cap and parked the sotBox.
@@ -436,7 +477,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                    sysno);
         }
 #endif
-        err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
+        err = seL4_TCB_WriteRegisters(fault_tcb, false, 0,
                                        18, &regs);
         if (err) printf("[lucas] WriteRegisters failed (err=%d)\n", err);
 
@@ -494,6 +535,90 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         printf("[lucas]         rdi=0x%lx rsi=0x%lx rdx=0x%lx rcx=0x%lx\n",
                (unsigned long)regs.rdi, (unsigned long)regs.rsi,
                (unsigned long)regs.rdx, (unsigned long)regs.rcx);
+    }
+
+    /* DOOM-DBG · one-shot ground-truth dump for a TRUSTED box's first VMFault.
+     * Confirms whether the loaded opcode bytes at rip match the on-disk ELF
+     * (corruption check) and exposes the de-interleaved musl aux[] array +
+     * the stack, since the reported fault MRs are internally inconsistent. */
+    if (err == 0 && label == LUCAS_FAULT_VM && st->trusted
+        && slot >= 0 && slot < MAX_VM_FAULT_SLOTS
+        && g_vm_fault_cap[slot] == VM_FAULT_CAP_INITIAL) {
+        uint8_t ob[16] = {0};
+        if (lucas_copy_from_client(st, (uintptr_t)regs.rip, ob, sizeof(ob)) == 0) {
+            printf("[doom-dbg] rip-bytes:");
+            for (int i = 0; i < 16; ++i) printf(" %02x", ob[i]);
+            printf("\n");
+        } else {
+            printf("[doom-dbg] rip 0x%lx NOT readable in client\n",
+                   (unsigned long)regs.rip);
+        }
+        uint64_t qw[8] = {0};
+        if (lucas_copy_from_client(st, (uintptr_t)regs.rsp, qw, sizeof(qw)) == 0) {
+            printf("[doom-dbg] [rsp+0..7]:");
+            for (int i = 0; i < 8; ++i) printf(" 0x%lx", (unsigned long)qw[i]);
+            printf("\n");
+        }
+        /* Read other known text locations to test whether the page at rip is
+         * coherent: 0x54b8b6 = __init_tls entry (push rbx = 0x53...), and the
+         * page base 0x54b000.  If entry reads as code but rip reads as a
+         * string on the SAME 4K page, copy_from_client / the mapping is the
+         * liar, not the CPU. */
+        uint8_t e0[8] = {0}, pb[8] = {0}, lo[8] = {0};
+        lucas_copy_from_client(st, 0x54b8b6, e0, sizeof(e0));
+        lucas_copy_from_client(st, 0x54b000, pb, sizeof(pb));
+        lucas_copy_from_client(st, 0x400000, lo, sizeof(lo));
+        printf("[doom-dbg] @0x54b8b6:");
+        for (int i=0;i<8;++i) printf(" %02x", e0[i]);
+        printf("  @0x54b000:");
+        for (int i=0;i<8;++i) printf(" %02x", pb[i]);
+        printf("  @0x400000:");
+        for (int i=0;i<8;++i) printf(" %02x", lo[i]);
+        printf("\n");
+        uint64_t ax[8] = {0};   /* de-interleaved aux[]: ax[3]=PHDR ax[4]=PHENT ax[5]=PHNUM */
+        if (lucas_copy_from_client(st, (uintptr_t)regs.rdi, ax, sizeof(ax)) == 0) {
+            printf("[doom-dbg] [rdi+0..7] aux[]: ");
+            for (int i = 0; i < 8; ++i) printf(" a%d=0x%lx", i, (unsigned long)ax[i]);
+            printf("\n");
+        } else {
+            printf("[doom-dbg] rdi 0x%lx NOT readable\n", (unsigned long)regs.rdi);
+        }
+
+        /* PHYS-ALIAS SCAN · the clobbered text page (0x54b000) was byte-correct
+         * at pre-resume but holds foreign content now, and the box made NO
+         * syscall before this fault → some vaddr the box WROTE shares the SAME
+         * physical frame as 0x54b000.  Get the paddr of each page's frame and
+         * scan text + data/bss + the early mmap window for a paddr collision. */
+        uint64_t target_pa = 0;
+        seL4_CPtr fc = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+        if (fc) {
+            seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(fc);
+            if (!r.error) target_pa = (uint64_t)r.paddr;
+        }
+        printf("[doom-dbg] FAULT paddr(0x54b000)=0x%lx cap=%lu · scanning for alias…\n",
+               (unsigned long)target_pa, (unsigned long)fc);
+        if (target_pa) {
+            int hits = 0;
+            /* ranges: text, data+bss, stack, the obsd mmap window */
+            struct { uint64_t lo, hi; } rg[] = {
+                {0x400000UL, 0x5c5000UL}, {0x7c5000UL, 0x8a1000UL},
+                {0x10000000UL, 0x10101000UL}, {0x40000000UL, 0x40120000UL},
+            };
+            for (int g = 0; g < 4 && hits < 12; ++g) {
+                for (uint64_t v = rg[g].lo; v < rg[g].hi && hits < 12; v += 0x1000) {
+                    if (v == 0x54b000UL) continue;
+                    seL4_CPtr c = vspace_get_cap(&st->client_vspace_abs, (void *)v);
+                    if (!c) continue;
+                    seL4_X86_Page_GetAddress_t pr = seL4_X86_Page_GetAddress(c);
+                    if (!pr.error && (uint64_t)pr.paddr == target_pa) {
+                        printf("[doom-dbg] ALIAS! vaddr=0x%lx shares paddr=0x%lx with 0x54b000\n",
+                               (unsigned long)v, (unsigned long)target_pa);
+                        ++hits;
+                    }
+                }
+            }
+            if (!hits) printf("[doom-dbg] no paddr alias found in scanned ranges\n");
+        }
     }
 
     if (--g_vm_fault_cap[slot] <= 0) {

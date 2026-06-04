@@ -638,6 +638,13 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
         goto fail;
     }
 
+    /* DOOM-DBG · pin which setup step clobbers a client text frame (large
+     * static binaries only). Verify-only after stack_setup. */
+    if (st->trusted) {
+        extern int lucas_verify_text_pages(lucas_state_t *, const void *, int, const char *);
+        lucas_verify_text_pages(st, elf_bytes, 0, "post-stack");
+    }
+
     if (lucas_client_setup(st) != 0) {
         printf("[orch] sotbox_spawn_into: client_setup failed\n");
         goto fail;
@@ -656,9 +663,27 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
         st->fds[i].pipe   = NULL;
     }
 
+    /* DOOM-DBG · verify+repair the client text immediately before resume —
+     * heals any frame clobbered during stack/client setup so the box executes
+     * the real code (vs. foreign frame content). */
+    if (st->trusted) {
+        extern int lucas_verify_text_pages(lucas_state_t *, const void *, int, const char *);
+        lucas_verify_text_pages(st, elf_bytes, 1, "pre-resume");
+    }
+
     if (lucas_client_resume(st) != 0) {
         printf("[orch] sotbox_spawn_into: client_resume failed\n");
         goto fail;
+    }
+
+    /* DOOM-DBG · probe the victim text page the instant Resume returns — the
+     * box has NOT been scheduled yet (orch is still on-CPU), so this reads the
+     * exact handoff state.  Corrupt here => the corruption is at/before Resume
+     * (verify-vs-real-PTE divergence or the resume path); clean here => the box
+     * (or a concurrent orch thread) corrupts it once it runs. */
+    {
+        extern void lucas_doom_probe(const char *tag);
+        lucas_doom_probe("spawn:post-resume(handoff)");
     }
 
     /* P2a · the client's seL4 objects (vspace/TCB/CNode/IPC frame/fault EP)

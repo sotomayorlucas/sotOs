@@ -26,14 +26,22 @@ typedef struct sotbox_arena {
      * keystroke) exhausted the 768-slot range during startup. The LIFO holds
      * freed cslot OFFSETS (relative to cslot_base) for re-handout. */
     seL4_Word  cslot_free_n;
-    uint16_t   cslot_free[4096 /* SOTBOX_ARENA_CSLOTS */];
+    uint16_t   cslot_free[8192 /* SOTBOX_ARENA_CSLOTS */];
 } sotbox_arena_t;
 
-#define SOTBOX_ARENA_MIN_BITS  23     /* 8 MiB floor · the delegated untypeds picked are 24-29 bits */
-/* 4096 (was 768): Doom's ~6 MiB zone heap + 1 MiB framebuffer + ELF + stack =
- * ~2000 mapped pages, each needing a frame cslot; 768 exhausted mid-Z_Init.
- * 8 arenas × 4096 = 32768 cslots, well within orch's 1<<17 CNode. */
-#define SOTBOX_ARENA_CSLOTS    4096   /* per-sotbox cslot range (frames + ELF + PTs + objects) */
+/* 25 (was 23 = 8 MiB): Chocolate Doom + SDL2 needs a ~16 MiB zone + 2.2 MiB
+ * binary + SDL surfaces + stacks + client-vspace bookkeeping = ~24 MiB, which
+ * overflowed a 16 MiB (24-bit) arena untyped → "Untyped Retype: 0 bytes
+ * available" → libsel4utils perform_reservation ASSERT → root abort. A 32 MiB
+ * floor leaves comfortable headroom. The delegated untypeds are 24-29 bits;
+ * floor 25 strands only the lone 24-bit (16 MiB) block to the allocman, which
+ * keeps a 29-bit (512 MiB) block — plenty for orch's 28 MiB staging. */
+#define SOTBOX_ARENA_MIN_BITS  25     /* 32 MiB floor */
+/* 8192 (was 4096): Chocolate's 16 MiB default zone alone is 4096 frames = the
+ * whole old range; +binary +SDL +stacks +PTs ~ 6000 cslots → "cspace exhausted
+ * (4096/4096)". 8 arenas × 8192 = 65536 cslots, still half of orch's 1<<17
+ * CNode (allocman keeps ~65k). */
+#define SOTBOX_ARENA_CSLOTS    8192   /* per-sotbox cslot range (frames + ELF + PTs + objects) */
 
 /* Register one reserved arena (called by bootstrap once per reserved untyped).
  * ut = the delegated untyped cap; cslot_base = first cslot of its reserved range. */

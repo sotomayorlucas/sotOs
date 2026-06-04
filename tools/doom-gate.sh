@@ -16,7 +16,9 @@ timeout 260 qemu-system-x86_64 -m 2048 -display none -serial stdio -enable-kvm -
 echo "=== DOOM PHASE-1a gate ==="; fail=0
 sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
 [ "$(LC_ALL=C grep -aci 'adding /doom1.wad\|W_Init' "$SLOG")" -ge 1 ] && echo "PASS · WAD loaded (POSIX file I/O over the binstore VFS)" || { echo "FAIL · WAD not loaded"; fail=1; }
-[ "$(LC_ALL=C grep -aci 'I_InitGraphics' "$SLOG")" -ge 1 ] && echo "PASS · engine init (Z/V/W/R/P/S_Init + I_InitGraphics)" || { echo "FAIL · engine did not init"; fail=1; }
+# engine-init marker: doomgeneric prints "I_InitGraphics"; Chocolate Doom prints
+# "I_Init: Setting up machine state." + "R_Init: Init DOOM refresh daemon".
+[ "$(LC_ALL=C grep -aci 'I_InitGraphics\|I_Init: Setting up machine state\|R_Init: Init DOOM refresh daemon' "$SLOG")" -ge 1 ] && echo "PASS · engine init (Z/V/W/R/P/S_Init + graphics)" || { echo "FAIL · engine did not init"; fail=1; }
 nframes=$(LC_ALL=C grep -aoE '\[doom\] frame=[0-9]+' "$SLOG" | sed -E 's/.*=//' | sort -n | tail -1)
 [ "${nframes:-0}" -ge 100 ] && echo "PASS · ${nframes} frames presented (the render loop ran)" || { echo "FAIL · only ${nframes:-0} frames"; fail=1; }
 uniqhash=$(LC_ALL=C grep -aoE 'fnv1a=0x[0-9a-f]+' "$SLOG" | sort -u | wc -l)

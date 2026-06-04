@@ -11,7 +11,7 @@ python3 - "$IMG" "$INC" "$LIB" <<'PY'
 import os, struct, sys
 img, inc_dir, lib_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 
-SYSROOT_OFFSET = 60 * 1024 * 1024           # SOTFS_SYSROOT_OFFSET
+SYSROOT_OFFSET = 64 * 1024 * 1024           # SOTFS_SYSROOT_OFFSET (60->64 MiB · round-11 binstore-overlap fix)
 DATA_OFFSET    = SYSROOT_OFFSET + 64 * 1024 # SOTFS_SYSROOT_DATA_OFFSET
 REGION_END     = SYSROOT_OFFSET + 16 * 1024 * 1024
 MAGIC, VERSION = 0x52535953, 1

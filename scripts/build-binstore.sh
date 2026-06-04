@@ -15,6 +15,9 @@ IMG="$1"; shift
 
 BIN_OFFSET=$((28 * 1024 * 1024))      # SOTFS_BINSTORE_HEADER_OFFSET
 DATA_OFFSET=$((BIN_OFFSET + 4096))    # SOTFS_BINSTORE_DATA_OFFSET (4 KiB-aligned)
+REGION_END=$((64 * 1024 * 1024))      # SOTFS_SYSROOT_OFFSET · binstore must end before this
+                                      # (round-11 fix: chocodoom overran 60 MiB into the
+                                      # sysroot region → its tail got overwritten with mtio.h)
 
 names=(); offs=(); sizes=()
 cur=$DATA_OFFSET
@@ -22,6 +25,13 @@ for bin in "$@"; do
     [ -f "$bin" ] || { echo "[binstore-pack] missing $bin" >&2; exit 1; }
     name="$(basename "$bin")"
     size="$(stat -c %s "$bin")"
+    end=$(( cur + size ))
+    if [ "$end" -gt "$REGION_END" ]; then
+        echo "[binstore-pack] FATAL: '$name' ends at $end > binstore region end $REGION_END" >&2
+        echo "[binstore-pack]   binstore [$BIN_OFFSET, $REGION_END) overflows into the sysroot region." >&2
+        echo "[binstore-pack]   Enlarge SOTFS_BINARIES_REGION_BYTES + SOTFS_SYSROOT_OFFSET (layout.h + build-sysroot.sh)." >&2
+        exit 1
+    fi
     # cur is 4 KiB-aligned · write in 4 KiB blocks (fast; dd handles a short tail).
     dd if="$bin" of="$IMG" bs=4096 seek=$((cur / 4096)) conv=notrunc status=none
     names+=("$name"); offs+=("$cur"); sizes+=("$size")

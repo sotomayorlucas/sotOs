@@ -494,8 +494,18 @@ int64_t lucas_sys_fork(lucas_state_t *st,
     return sotbox_fork(st);
 }
 
+/* x86-64 raw clone ABI: clone(flags, stack, parent_tid, child_tid, tls)
+ * = (rdi, rsi, rdx, r10, r8).  The dispatcher passes args positionally as
+ * (a0..a5) = (rdi, rsi, rdx, r10, r8, r9), so the 4th handler arg is r10
+ * (child_tid = ctid) and the 5th is r8 (tls).  These were previously NAMED
+ * the other way round (tls, ctid), so CLONE_SETTLS handed the child_tid
+ * POINTER to seL4_TCB_SetTLSBase instead of the real TLS base → the child's
+ * %fs:0 self-pointer was bogus → the first TLS-relative access (e.g.
+ * pthread_setcanceltype reading %fs:0 then [self+0x41]) faulted on a
+ * near-NULL address.  Latent until Chocolate Doom: doomgeneric/doomsdl never
+ * open audio so never spawn a pthread; Chocolate's sound thread is the first. */
 int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
-                        uint64_t ptid, uint64_t tls, uint64_t ctid,
+                        uint64_t ptid, uint64_t ctid, uint64_t tls,
                         uint64_t _5) {
     /* L11-α-3 · log threading flags for visibility.  Python uses
      * CLONE_VM | CLONE_FILES | CLONE_FS | CLONE_SIGHAND | CLONE_THREAD

@@ -322,11 +322,14 @@ void orch_spawn_doom_pool(void)
 {
     static lucas_state_t s_term_doom_st;
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("doom.bin", &elf, &sz, &src) != 0 &&
+    if (spawn_load_elf("chocodoom.bin", &elf, &sz, &src) != 0 &&
+        spawn_load_elf("doom.bin", &elf, &sz, &src) != 0 &&
         spawn_load_elf("doomsdl.bin", &elf, &sz, &src) != 0) {
-        printf("[doom] (terminal) doom.bin not found\n"); return;
+        printf("[doom] (terminal) chocodoom/doom not found\n"); return;
     }
-    const char *argv[] = { "doom", "-iwad", "/doom1.wad", NULL };
+    /* -mb 8 caps Chocolate's zone to fit the 32 MiB / 8192-cslot arena
+     * (doomgeneric ignores it). */
+    const char *argv[] = { "doom", "-iwad", "/doom1.wad", "-mb", "8", NULL };
     int rc = sotbox_spawn_into(&s_term_doom_st, elf, sz, argv,
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     printf("[doom] (terminal) spawn rc=%d slot=%d\n",
@@ -342,11 +345,13 @@ static void orch_handle_doom(void)
 {
     printf("[doom] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    /* doom.bin (doomgeneric-direct) FIRST: it has the /dev/doomkbd real-keyboard
-     * play path (M2). doomsdl.bin (SDL showcase) is the fallback. */
-    if (spawn_load_elf("doom.bin", &elf, &sz, &src) != 0 &&
+    /* chocodoom.bin (full Chocolate Doom 3.1.1 / real SDL2) FIRST — the marquee
+     * target.  doom.bin (doomgeneric-direct, /dev/doomkbd play path) +
+     * doomsdl.bin (SDL showcase) are fallbacks. */
+    if (spawn_load_elf("chocodoom.bin", &elf, &sz, &src) != 0 &&
+        spawn_load_elf("doom.bin", &elf, &sz, &src) != 0 &&
         spawn_load_elf("doomsdl.bin", &elf, &sz, &src) != 0) {
-        printf("[doom] doom.bin/doomsdl.bin not found in binstore/sotfs/CPIO · ABORT\n");
+        printf("[doom] chocodoom/doom/doomsdl not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
     }
@@ -360,13 +365,20 @@ static void orch_handle_doom(void)
         return;
     }
 
-    const char *argv[] = { "doom", "-iwad", "/doom1.wad", NULL };
+    /* -mb 8 caps the engine zone heap at 8 MiB (Chocolate's default is 16 MiB,
+     * which alone needs 4096 frame-cslots + a 16 MiB arena slice; 8 MiB keeps
+     * the footprint comfortably inside the 32 MiB / 8192-cslot arena). doom-
+     * generic ignores the unknown arg; Chocolate honours it. */
+    const char *argv[] = { "doom", "-iwad", "/doom1.wad", "-mb", "8", NULL };
     vfs_set_profile(LUCAS_PROFILE_ALPINE);
     vfs_set_tier(0);   /* Tier-0: pass-through, not ghost-suppressed */
 
+    extern void sotbox_arena_trace(int on);
+    sotbox_arena_trace(0);   /* corruption root cause fixed · per-frame trace off */
     int rc = sotbox_spawn_into(&g_validate_st[p], elf, sz, argv,
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) {
+        sotbox_arena_trace(0);
         printf("[doom] sotbox_spawn_into rc=%d · ABORT\n", rc);
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -378,6 +390,7 @@ static void orch_handle_doom(void)
     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 
     orch_fault_loop(orch_get_fault_ep());
+    sotbox_arena_trace(0);   /* ARENA-DBG off · trace covered spawn + fault loop */
     printf("[doom] handler DONE alive=%d\n", sotbox_alive_count());
 
     g_validate_used[p] = false;

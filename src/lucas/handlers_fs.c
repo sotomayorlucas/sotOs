@@ -42,6 +42,7 @@
 
 #include <sel4utils/vspace.h>
 #include <sel4utils/mapping.h>
+#include <sel4utils/process.h>   /* SEL4UTILS_PD_SLOT · round-10 sentinel raw read */
 #include <vspace/vspace.h>
 #include <sel4/sel4.h>
 #include <stdio.h>
@@ -653,9 +654,12 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
         case LUCAS_FD_VFS:
             if (!e->mount || !e->mount->ops->read) { rc = -(int64_t)LX_EBADF; goto out; }
             {
-                /* VFS read: use a local bounce buffer. */
-                static uint8_t bounce[4096];
-                size_t want = (count < sizeof(bounce)) ? (size_t)count : sizeof(bounce);
+                /* VFS read bounce buffer (file-scope g_rd_bounce so the doom
+                 * sentinel probe can write a marker into the exact buffer mtio.h
+                 * is read into · round-8 suspect for the arena↔orch alias). */
+                extern uint8_t g_rd_bounce[4096];
+                uint8_t *bounce = g_rd_bounce;
+                size_t want = (count < 4096) ? (size_t)count : 4096;
                 /* L8: thread caller state into op_read for honey tracking. */
                 lucas_set_current_caller(st);
                 int64_t got = e->mount->ops->read(e->mount->backend_state,
@@ -1104,6 +1108,154 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     return (int64_t)rc;
 }
 
+/* DOOM-DBG · write-path paddr watch.  Armed by lucas_verify_text_pages with the
+ * REAL text-frame paddr (the chocodoom text page 0x54b000).  Every client-frame
+ * WRITE site calls lucas_doom_watch_frame() with the frame cap it is about to
+ * memcpy into + the client vaddr it thinks it is targeting.  A hit names the
+ * exact call (and the vaddr) that physically clobbers the text frame — the
+ * smoking gun for the chocodoom text-corruption.  Off until armed. */
+uint64_t g_doom_watch_pa = 0;
+int      g_doom_wp_on     = 0;
+/* Victim-content probe · stash the doom box st so any orch code path can re-read
+ * the text page 0x54b000 (→ cap 376 → paddr 0x3158000) and detect the exact
+ * moment its content flips to the foreign mtio.h header ("#ifndef "). */
+lucas_state_t *g_doom_st = NULL;
+static int     g_doom_probe_done = 0;
+/* file-scope VFS read bounce (used by sys_read) so the sentinel can mark it. */
+uint8_t g_rd_bounce[4096];
+
+/* ROUND 11 · reliable client-frame read (no dup_and_map window): cnode_copy the
+ * frame cap → sel4utils_map_page to a fresh bumped orch vaddr (allocates PTs) →
+ * read → explicit unmap. Ground truth, unlike copy_from_client. -1 on failure. */
+int lucas_reliable_read(lucas_state_t *st, uintptr_t vaddr, void *buf, size_t n) {
+    uintptr_t base = vaddr & ~0xFFFUL; size_t off = (size_t)(vaddr - base);
+    if (off + n > 4096) n = 4096 - off;
+    seL4_CPtr fc = vspace_get_cap(&st->client_vspace_abs, (void *)base);
+    if (!fc) return -1;
+    cspacepath_t src, dst;
+    vka_cspace_make_path(st->vka, fc, &src);
+    if (vka_cspace_alloc_path(st->vka, &dst) != 0) return -1;
+    int rc = -1;
+    if (seL4_CNode_Copy(dst.root, dst.capPtr, dst.capDepth,
+                        src.root, src.capPtr, src.capDepth, seL4_AllRights) == seL4_NoError) {
+        static uintptr_t va_bump = 0x2E000000UL;
+        if (va_bump > 0x2FE00000UL) va_bump = 0x2E000000UL;   /* bounded window */
+        void *va = (void *)va_bump; va_bump += 0x10000;
+        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int np = VSPACE_MAP_PAGING_OBJECTS;
+        if (sel4utils_map_page(st->vka, SEL4UTILS_PD_SLOT, dst.capPtr, va,
+                               seL4_AllRights, 1, paging, &np) == 0) {
+            memcpy(buf, (uint8_t *)va + off, n); rc = 0;
+            seL4_X86_Page_Unmap(dst.capPtr);
+        }
+        seL4_CNode_Delete(dst.root, dst.capPtr, dst.capDepth);
+    }
+    vka_cspace_free(st->vka, dst.capPtr);
+    return rc;
+}
+
+/* ROUND 10 · SENTINEL TEST. Write a unique marker into the orch staging buffer
+ * `g_rd_bounce`, then read chocodoom's text frame (0x54b000 → cap 376 → paddr
+ * 0x3158000). If the marker appears in the box frame, that buffer is PHYSICALLY
+ * the box text frame → arena↔orch double-use CONFIRMED (a freshly-written marker
+ * can only appear there if they share RAM — robust even to a stale-window read).
+ * Read it BOTH ways: copy_from_client (the suspect tool) AND a reliable raw
+ * Page_Map of a fresh cap copy to a dedicated orch vaddr + explicit unmap (no
+ * window reuse) → also settles whether copy_from_client is reliable here. */
+void lucas_doom_sentinel_probe(const char *tag) {
+    if (!g_doom_st) { printf("[doom-sentinel] %s · g_doom_st NULL · skip\n", tag); return; }
+    static const uint8_t SENT[8] = {0xAA,0xBB,0xCC,0xDD,0xEE,0xFF,0x11,0x22};
+    memcpy(g_rd_bounce, SENT, 8);   /* mark the sys_read bounce */
+
+    /* (1) copy_from_client read of the box text page. */
+    uint8_t a[8] = {0};
+    int rc_a = lucas_copy_from_client(g_doom_st, 0x54b000UL, a, 8);
+
+    /* (2) reliable read: copy cap376, map to a dedicated fresh vaddr, read, unmap. */
+    uint8_t b[8] = {0}; int rc_b = -1; uint64_t pa = 0;
+    seL4_CPtr fc = vspace_get_cap(&g_doom_st->client_vspace_abs, (void *)0x54b000UL);
+    if (fc) {
+        seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(fc);
+        if (!r.error) pa = (uint64_t)r.paddr;
+        cspacepath_t src, dst;
+        vka_cspace_make_path(g_doom_st->vka, fc, &src);
+        if (vka_cspace_alloc_path(g_doom_st->vka, &dst) == 0) {
+            if (seL4_CNode_Copy(dst.root, dst.capPtr, dst.capDepth,
+                                src.root, src.capPtr, src.capDepth, seL4_AllRights) == seL4_NoError) {
+                /* fresh vaddr per call (avoids PT-reuse conflict); sel4utils_map_page
+                 * allocates the intermediate page tables, then explicit unmap flushes. */
+                static uintptr_t va_bump = 0x2E000000UL;
+                void *va = (void *)va_bump; va_bump += 0x10000;
+                vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int np = VSPACE_MAP_PAGING_OBJECTS;
+                if (sel4utils_map_page(g_doom_st->vka, SEL4UTILS_PD_SLOT, dst.capPtr, va,
+                                       seL4_AllRights, 1, paging, &np) == 0) {
+                    memcpy(b, va, 8); rc_b = 0;
+                    seL4_X86_Page_Unmap(dst.capPtr);   /* flush this mapping */
+                }
+                seL4_CNode_Delete(dst.root, dst.capPtr, dst.capDepth);
+            }
+            vka_cspace_free(g_doom_st->vka, dst.capPtr);
+        }
+    }
+    int hit_a = (rc_a==0 && memcmp(a, SENT, 8)==0);
+    int hit_b = (rc_b==0 && memcmp(b, SENT, 8)==0);
+    printf("[doom-sentinel] %s · cap=%lu paddr=0x%lx\n", tag, (unsigned long)fc, (unsigned long)pa);
+    printf("[doom-sentinel]   copy_from_client(rc=%d): %02x%02x%02x%02x%02x%02x%02x%02x %s\n",
+           rc_a,a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7], hit_a?"<<SENTINEL HIT":"");
+    printf("[doom-sentinel]   reliable-rawmap(rc=%d): %02x%02x%02x%02x%02x%02x%02x%02x %s\n",
+           rc_b,b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7], hit_b?"<<SENTINEL HIT":"");
+    if (hit_a || hit_b)
+        printf("[doom-sentinel] %s · RESULT: bounce IS the box text frame → arena↔orch DOUBLE-USE CONFIRMED\n", tag);
+    else if (rc_a==0 || rc_b==0)
+        printf("[doom-sentinel] %s · RESULT: no overlap with bounce (box frame != g_rd_bounce)\n", tag);
+    if (rc_a==0 && rc_b==0 && memcmp(a,b,8)!=0)
+        printf("[doom-sentinel] %s · NOTE: copy_from_client != reliable-rawmap → copy_from_client IS UNRELIABLE here\n", tag);
+}
+void lucas_doom_watch_set(uint64_t pa) { g_doom_watch_pa = pa; g_doom_wp_on = (pa != 0); }
+void lucas_doom_st_set(lucas_state_t *st) { g_doom_st = st; g_doom_probe_done = 0; }
+int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr, void *dst_buf, size_t size);
+/* On a trip, print the cap# + its GetAddress paddr the abs-view resolves 0x54b000
+ * to, so we can tell a real physical change of 0x3158000 from a stale-window
+ * read or an abs-view↔real-PTE divergence. */
+static void doom_trip_report(const char *tag, const uint8_t *cur) {
+    seL4_CPtr c = vspace_get_cap(&g_doom_st->client_vspace_abs, (void *)0x54b000UL);
+    uint64_t pa = 0;
+    if (c) { seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(c);
+             if (!r.error) pa = (uint64_t)r.paddr; }
+    printf("[doom-dbg] PROBE-TRIP tag=%s · abs-view 0x54b000 → cap=%lu paddr=0x%lx · bytes %02x %02x %02x %02x %02x %02x %02x %02x\n",
+           tag, (unsigned long)c, (unsigned long)pa,
+           cur[0],cur[1],cur[2],cur[3],cur[4],cur[5],cur[6],cur[7]);
+}
+void lucas_doom_probe(const char *tag) {
+    if (!g_doom_wp_on || !g_doom_st || g_doom_probe_done) return;
+    uint8_t cur[8];
+    if (lucas_copy_from_client(g_doom_st, 0x54b000UL, cur, 8) != 0) return;
+    if (memcmp(cur, "#ifndef ", 8) == 0) {
+        g_doom_probe_done = 1;
+        doom_trip_report(tag, cur);
+    }
+}
+void lucas_doom_probe_sys(unsigned long sysno, int pid) {
+    if (!g_doom_wp_on || !g_doom_st || g_doom_probe_done) return;
+    uint8_t cur[8];
+    if (lucas_copy_from_client(g_doom_st, 0x54b000UL, cur, 8) != 0) return;
+    if (memcmp(cur, "#ifndef ", 8) == 0) {
+        g_doom_probe_done = 1;
+        char t[48];
+        /* tag carries syscall+pid */
+        (void)pid;
+        snprintf(t, sizeof(t), "syscall=%lu", sysno);
+        doom_trip_report(t, cur);
+    }
+}
+void lucas_doom_watch_frame(seL4_CPtr frame, uintptr_t client_vaddr, const char *tag) {
+    if (!g_doom_wp_on || !frame) return;
+    seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(frame);
+    if (!r.error && (uint64_t)r.paddr == g_doom_watch_pa)
+        printf("[doom-dbg] CLOBBER %s WRITE client_vaddr=0x%lx paddr=0x%lx (==text) frame=%lu\n",
+               tag, (unsigned long)client_vaddr, (unsigned long)r.paddr,
+               (unsigned long)frame);
+}
+
 /* Copy `size` bytes from the client's vspace at client_vaddr into the local
  * buffer dst_buf.  Returns 0 on success, -1 on EFAULT.  Walks page-by-page. */
 int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
@@ -1142,6 +1294,7 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
         if (in_page > size - copied) in_page = size - copied;
         seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
         if (!frame) return -1;
+        lucas_doom_watch_frame(frame, addr, "copy_to_client");
         void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
                                              frame, seL4_PageBits);
         if (!local) return -1;
