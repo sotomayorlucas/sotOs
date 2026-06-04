@@ -15,7 +15,7 @@ SRC := $(filter-out $(DG)/doomgeneric_xlib.c $(DG)/doomgeneric_sdl.c \
         $(wildcard $(DG)/*.c))
 
 doom.bin: doomgeneric_sotos.c $(SRC)
-	$(CC) -static -O2 -DNORMALUNIX -DLINUX -DDOOMGENERIC \
+	$(CC) -static -no-pie -fno-pie -O2 -DNORMALUNIX -DLINUX -DDOOMGENERIC \
 	      -I$(DG) -o $@ doomgeneric_sotos.c $(SRC) -lm
 	strip $@
 	@echo "built $@ ($$(stat -c%s $@) bytes)"

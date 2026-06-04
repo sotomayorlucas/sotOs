@@ -352,7 +352,7 @@ typedef struct lucas_state {
     lucas_unveil_state_t unveil;
 
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
-#define LUCAS_MAX_MOUNTS 8
+#define LUCAS_MAX_MOUNTS 9
     vfs_mount_t mount_table[LUCAS_MAX_MOUNTS];
 
     /* === LUCAS-surface batch · pre-scaffolded sentinels ===

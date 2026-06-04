@@ -33,7 +33,7 @@ void DG_SleepMs(uint32_t ms) {
 }
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
-    char* av[] = { "doom", "-iwad", "/freedoom1.wad", NULL };
+    char* av[] = { "doom", "-iwad", "/doom1.wad", NULL };
     doomgeneric_Create(3, av);
     for (g_frames = 0; g_frames < DOOM_MAX_FRAMES; ++g_frames) doomgeneric_Tick();
     printf("[doom-shim] %d frames ticked · exiting\n", g_frames);

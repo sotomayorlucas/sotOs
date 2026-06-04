@@ -300,6 +300,53 @@ static void orch_handle_validate(void)
     for (int k = 0; k < P4_VALIDATE_MAX; ++k) g_validate_used[k] = false;
 }
 
+/* doom · spawn doomgeneric (doom.bin) at Tier-0 trusted so it can mmap freely.
+ * Mirrors orch_handle_validate: spawn into pool slot 0, run ONE fault loop until
+ * doom exits, then release the pool bookkeeping.
+ * doom's main() calls doomgeneric_Create(3, {"doom","-iwad","/doom1.wad"}) then
+ * 200 render ticks.  /doom1.wad is served by the doom-wad VFS backend. */
+static void orch_handle_doom(void)
+{
+    printf("[doom] handler START\n");
+    const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("doom.bin", &elf, &sz, &src) != 0) {
+        printf("[doom] doom.bin not found in binstore/sotfs/CPIO · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    printf("[doom] doom.bin found via %s · %lu bytes\n", src, sz);
+
+    /* Use pool slot 0 (same as validate). */
+    int p = 0;
+    if (g_validate_used[p]) {
+        printf("[doom] pool slot 0 busy · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+
+    const char *argv[] = { "doom", "-iwad", "/doom1.wad", NULL };
+    vfs_set_profile(LUCAS_PROFILE_ALPINE);
+    vfs_set_tier(0);   /* Tier-0: pass-through, not ghost-suppressed */
+
+    int rc = sotbox_spawn_into(&g_validate_st[p], elf, sz, argv,
+                               /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    if (rc != 0) {
+        printf("[doom] sotbox_spawn_into rc=%d · ABORT\n", rc);
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    g_validate_used[p] = true;
+    printf("[doom] spawned doom.bin · slot=%d pid=%d\n",
+           g_validate_st[p].slot_index, g_validate_st[p].fake_pid);
+
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+
+    orch_fault_loop(orch_get_fault_ep());
+    printf("[doom] handler DONE alive=%d\n", sotbox_alive_count());
+
+    g_validate_used[p] = false;
+}
+
 /* SSH honey shell (Phase B) · spawn a real `busybox sh -i` at Tier-2 bound to
  * the SHELL_IN/SHELL_OUT rings + run a nested fault loop until busybox exits.
  *
@@ -1296,6 +1343,11 @@ int main(int argc, char *argv[]) {
             case ORCH_OP_VALIDATE: {
                 if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
                 orch_handle_validate();   /* seeds 3, replies internally, runs the loop, frees the pool */
+                break;
+            }
+            case ORCH_OP_DOOM: {
+                if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
+                orch_handle_doom();   /* spawns doom.bin, replies, runs the loop until doom exits */
                 break;
             }
             case ORCH_OP_QUERY_STATUS: {
@@ -2370,6 +2422,12 @@ int main(int argc, char *argv[]) {
                              * exactly like the SPAWN branch enters orch_fault_loop.
                              * No extra reply needed here. */
                             orch_handle_validate();
+                        } else if (shell_op == ORCH_OP_DOOM) {
+                            /* doom · spawn doomgeneric at Tier-0 trusted.
+                             * orch_handle_doom seeds doom.bin, REPLIES internally,
+                             * runs ONE fault loop until doom exits, frees pool.
+                             * No extra reply needed here. */
+                            orch_handle_doom();
                         } else if (shell_op == ORCH_OP_BBSH) {
                             /* Interactive honey shell · foreground `busybox sh -i`
                              * at Tier-2.  Structurally identical to the shell-window

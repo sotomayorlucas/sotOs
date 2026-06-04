@@ -294,6 +294,35 @@ run-soak timeout="240" log="/tmp/p4b.log":
     @echo ""
     @echo "pcap: /tmp/soak.pcap · Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
+# Usage: just run-doom [timeout_s] [log_path]
+# Doom-on-sotOs phase 1 · boot and trigger doomgeneric via the sotshell `doom` command.
+# doom.bin + doom1.wad are bundled in the binstore; /doom1.wad served by the doom-wad
+# VFS backend.  The controller verifies [doom] handler START/DONE in the serial log.
+# NO pkill — the operator's QEMU holds the sotfs.img write lock; if the lock is
+# held the boot just fails, report BLOCKED.
+run-doom timeout="240" log="/tmp/doom.log":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    @echo "Booting {{timeout}}s · hostfwd :80/:22/:443 · pcap → /tmp/doom.pcap · log → {{log}}"
+    timeout {{timeout}} qemu-system-x86_64 \
+        -m 2048 -display none -serial stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+        -object filter-dump,id=f0,netdev=net0,file=/tmp/doom.pcap \
+        > {{log}} 2>&1 || true
+    @echo ""
+    @echo "=== Quick summary ==="
+    @grep -E "\[doom\] (handler START|handler DONE|doom\.bin|spawn)" {{log}} | head -10 || echo "(no markers matched)"
+    @echo ""
+    @echo "pcap: /tmp/doom.pcap · Full log: {{log}} ($(wc -l < {{log}}) lines)"
+
 # Usage: just run-egress [timeout_s] [log_path]
 run-egress timeout="90" log="/tmp/n1a.log":
     @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
