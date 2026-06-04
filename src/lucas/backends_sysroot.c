@@ -100,12 +100,16 @@ static int64_t op_read(void *b, void *h, void *buf, size_t count, int64_t cursor
     if ((uint64_t)count > remaining) count = (size_t)remaining;
     uint64_t disk = e->offset + (uint64_t)cursor;
     size_t copied = 0; static uint8_t sec[512];
+    extern void lucas_doom_probe(const char *tag);
+    lucas_doom_probe("sysroot:op_read-entry");
     while (copied < count) {
         uint64_t s = disk / 512u; size_t inner = (size_t)(disk % 512u);
         if (virtio_blk_read_sector(s, sec) != 0) return -5;
+        lucas_doom_probe("sysroot:after-blk-read");
         size_t chunk = 512 - inner;
         if (chunk > count - copied) chunk = count - copied;
         memcpy((uint8_t *)buf + copied, sec + inner, chunk);
+        lucas_doom_probe("sysroot:after-memcpy-to-buf");
         copied += chunk; disk += chunk;
     }
     return (int64_t)copied;

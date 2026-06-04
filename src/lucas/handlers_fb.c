@@ -43,26 +43,25 @@ int64_t lucas_fb_present(lucas_state_t *st, uint64_t buf_vaddr, uint64_t count) 
     if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, frame, n) != 0)
         return (int64_t)count;
     uint32_t h = lucas_fnv1a(frame, n);
-    /* Derive frame dimensions from byte count so we know the resolution. */
-    int w = 0, ht = 0;
-    if      (n == 320u * 200u * 4u) { w = 320; ht = 200; }
-    else if (n >= (size_t)DOOM_RESX * DOOM_RESY * 4) { w = DOOM_RESX; ht = DOOM_RESY; }
-
     int f = ++st->doom_frame;
     printf("[doom] frame=%d fnv1a=0x%08x bytes=%zu\n", f, h, n);
-    if (f == DOOM_DUMP_FRAME && n >= (size_t)DOOM_RESX*DOOM_RESY*4) {
-        printf("[doom-ppm-begin] %dx%d\n", DOOM_RESX, DOOM_RESY);
-        const char *hdr = "P6\n640 400\n255\n";
-        fb_b64_line((const uint8_t*)hdr, strlen(hdr));
-        static uint8_t row[DOOM_RESX * 3];
-        for (int y = 0; y < DOOM_RESY; ++y) {
-            const uint8_t *s = frame + (size_t)y * DOOM_RESX * 4;
-            for (int x = 0; x < DOOM_RESX; ++x) {   /* mem is [B,G,R,A] → PPM RGB */
+    /* Derive the frame dims from the byte count · doomgeneric presents 640x400,
+     * Chocolate Doom presents the native 320x200. The decoder builds the PPM
+     * header from the [doom-ppm-begin] WxH line, so we b64 only the RGB rows. */
+    int w = 0, ht = 0;
+    if      (n == (size_t)320 * 200 * 4) { w = 320; ht = 200; }
+    else if (n == (size_t)640 * 400 * 4) { w = 640; ht = 400; }
+    if (f == DOOM_DUMP_FRAME && w) {
+        printf("[doom-ppm-begin] %dx%d\n", w, ht);
+        static uint8_t row[640 * 3];
+        for (int y = 0; y < ht; ++y) {
+            const uint8_t *s = frame + (size_t)y * w * 4;
+            for (int x = 0; x < w; ++x) {   /* mem is [B,G,R,A] → PPM RGB */
                 row[x*3+0] = s[x*4+2];  /* R */
                 row[x*3+1] = s[x*4+1];  /* G */
                 row[x*3+2] = s[x*4+0];  /* B */
             }
-            fb_b64_line(row, sizeof(row));
+            fb_b64_line(row, (size_t)w * 3);
         }
         printf("[doom-ppm-end]\n");
     }

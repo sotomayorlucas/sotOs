@@ -206,7 +206,10 @@ int lucas_client_setup(lucas_state_t *st) {
 }
 
 int lucas_client_resume(lucas_state_t *st) {
+    extern void lucas_doom_probe(const char *tag);
+    lucas_doom_probe("client_resume:PRE-TCB_Resume");
     int err = seL4_TCB_Resume(st->client_tcb);
+    lucas_doom_probe("client_resume:POST-TCB_Resume");
     if (err) printf("[lucas] TCB_Resume failed (%d)\n", err);
     else      printf("[lucas] client resumed · executing Linux ELF\n");
     return err;

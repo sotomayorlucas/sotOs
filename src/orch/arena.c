@@ -58,6 +58,16 @@ static void arena_cspace_free(void *data, seL4_CPtr slot)
         a->cslot_free[a->cslot_free_n++] = (uint16_t)(slot - a->cslot_base);
 }
 
+/* ARENA-DBG · per-box trace of retyped FRAME paddrs to catch a physical frame
+ * being handed out twice within one sotbox's life (the suspected chocodoom
+ * text-clobber root cause). Reset on acquire; one box loads at a time. */
+#define ARENA_TRACE_MAX 4096
+static uint64_t g_atrace_pa[ARENA_TRACE_MAX];
+static seL4_Word g_atrace_cslot[ARENA_TRACE_MAX];
+static int g_atrace_n = 0;
+static int g_atrace_on = 0;
+void sotbox_arena_trace(int on) { g_atrace_on = on; g_atrace_n = 0; }
+
 static int arena_utspace_alloc(void *data, const cspacepath_t *dest,
                                seL4_Word type, seL4_Word size_bits, seL4_Word *res)
 {
@@ -72,6 +82,25 @@ static int arena_utspace_alloc(void *data, const cspacepath_t *dest,
     }
     /* cookie: any non-zero token (free is a no-op, so its value is irrelevant). */
     if (res) *res = (seL4_Word)(a->cslot_bump);
+
+    if (g_atrace_on) {
+        seL4_X86_Page_GetAddress_t pa = seL4_X86_Page_GetAddress(dest->capPtr);
+        if (!pa.error) {   /* only page/frame caps answer; PT/TCB/etc error out */
+            for (int i = 0; i < g_atrace_n; ++i) {
+                if (g_atrace_pa[i] == (uint64_t)pa.paddr) {
+                    printf("[arena-dbg] DUP paddr=0x%lx · new cslot=%lu prev cslot=%lu\n",
+                           (unsigned long)pa.paddr,
+                           (unsigned long)dest->capPtr,
+                           (unsigned long)g_atrace_cslot[i]);
+                }
+            }
+            if (g_atrace_n < ARENA_TRACE_MAX) {
+                g_atrace_pa[g_atrace_n]    = (uint64_t)pa.paddr;
+                g_atrace_cslot[g_atrace_n] = dest->capPtr;
+                g_atrace_n++;
+            }
+        }
+    }
     return 0;
 }
 

@@ -48,6 +48,110 @@ int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
     return 0;
 }
 
+/* DOOM-DBG · re-read every file-backed PT_LOAD page from the client vspace and
+ * compare to the ELF file bytes.  Ground-truth showed a large static binary
+ * (chocodoom) loads correctly (this returns 0 right after the load) yet has a
+ * text page clobbered with foreign frame content by the time it runs — a frame
+ * gets reused/aliased in the load→resume window.  Called at two points
+ * (post-stack-setup verify, pre-resume verify+repair) to pin the window and
+ * heal the text so the box executes the real code.  repair!=0 re-copies the
+ * correct bytes on mismatch.  Returns the mismatched-page count. */
+int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
+                            int repair, const char *tag)
+{
+    extern int lucas_copy_from_client(lucas_state_t *, uintptr_t, void *, size_t);
+    extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+    const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+    const lucas_elf64_phdr_t *ph =
+        (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
+    size_t total_mismatch = 0, repaired = 0;
+    static uint8_t pg[4096];
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type != LUCAS_PT_LOAD) continue;
+        uint64_t vaddr = ph[i].p_vaddr, filesz = ph[i].p_filesz;
+        const uint8_t *src = (const uint8_t *)elf_bytes + ph[i].p_offset;
+        for (uint64_t off = 0; off < filesz; off += 4096) {
+            size_t n = (filesz - off < 4096) ? (size_t)(filesz - off) : 4096;
+            /* ROUND 11 · for the known-corrupt text page, print the ELF SOURCE
+             * (loader input) vs a RELIABLE frame read → load-contamination (a)
+             * vs vspace-divergence (b). */
+            if ((vaddr + off) == 0x54b000UL) {
+                extern int lucas_reliable_read(lucas_state_t *, uintptr_t, void *, size_t);
+                uint8_t rel[8] = {0}; int rr = lucas_reliable_read(st, 0x54b000UL, rel, 8);
+                printf("[doom-r11] %s 0x54b000 ELF-src: %02x %02x %02x %02x %02x %02x %02x %02x | reliable-frame(rc=%d): %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                       tag, src[off],src[off+1],src[off+2],src[off+3],src[off+4],src[off+5],src[off+6],src[off+7],
+                       rr, rel[0],rel[1],rel[2],rel[3],rel[4],rel[5],rel[6],rel[7]);
+            }
+            if (lucas_copy_from_client(st, (uintptr_t)(vaddr + off), pg, n) != 0)
+                continue;
+            if (memcmp(pg, src + off, n) != 0) {
+                if (total_mismatch < 8)
+                    printf("[doom-dbg] %s MISMATCH vaddr=0x%lx (file[0]=%02x mem[0]=%02x)\n",
+                           tag, (unsigned long)(vaddr + off), src[off], pg[0]);
+                ++total_mismatch;
+                if (repair && lucas_copy_to_client(st, (uintptr_t)(vaddr + off),
+                                                   src + off, n) == 0)
+                    ++repaired;
+            }
+            /* DOOM-DBG BISECT · after processing each page, re-read 0x54b000 to
+             * pin the exact iteration it "flips" to mtio.h.  On the first hit,
+             * MULTI-SAMPLE: read 0x54b000 three times + 0x400000 (control, known
+             * "7f 45 4c 46") to tell a stale dup_and_map window (reads disagree)
+             * from real frame corruption (reads agree + control still correct). */
+            if ((vaddr + off) != 0x54b000UL) {
+                static int bis_done = 0;
+                uint8_t v8[8];
+                if (!bis_done &&
+                    lucas_copy_from_client(st, 0x54b000UL, v8, 8) == 0 &&
+                    memcmp(v8, "#ifndef ", 8) == 0) {
+                    bis_done = 1;
+                    uint8_t a[8], b[8], c[8], hdr[8];
+                    int ra = lucas_copy_from_client(st, 0x54b000UL, a, 8);
+                    int rb = lucas_copy_from_client(st, 0x54b000UL, b, 8);
+                    int rc = lucas_copy_from_client(st, 0x54b000UL, c, 8);
+                    int rh = lucas_copy_from_client(st, 0x400000UL, hdr, 8);
+                    printf("[doom-dbg] BISECT-TRIP after page 0x%lx (%s)\n",
+                           (unsigned long)(vaddr + off), tag);
+                    printf("[doom-dbg]   0x54b000 #1(%d): %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                           ra, a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]);
+                    printf("[doom-dbg]   0x54b000 #2(%d): %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                           rb, b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7]);
+                    printf("[doom-dbg]   0x54b000 #3(%d): %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                           rc, c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7]);
+                    printf("[doom-dbg]   0x400000 ctl(%d): %02x %02x %02x %02x (expect 7f 45 4c 46)\n",
+                           rh, hdr[0],hdr[1],hdr[2],hdr[3]);
+                    seL4_CPtr cb = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+                    uint64_t pab = 0;
+                    if (cb) { seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(cb);
+                              if (!r.error) pab = (uint64_t)r.paddr; }
+                    printf("[doom-dbg]   iter0 0x54b000 → cap=%lu paddr=0x%lx (end-of-verify prints 376/0x3158000)\n",
+                           (unsigned long)cb, (unsigned long)pab);
+                }
+            }
+        }
+    }
+    /* Log the physical frame backing 0x54b000 at this checkpoint, so the
+     * fault-time paddr can be compared: same paddr + correct content here =>
+     * the frame is overwritten externally later; different paddr => the
+     * client vspace remapped that vaddr to another frame. */
+    {
+        seL4_CPtr c = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+        uint64_t pa = 0;
+        if (c) { seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(c);
+                 if (!r.error) pa = (uint64_t)r.paddr; }
+        printf("[doom-dbg] %s paddr(0x54b000)=0x%lx cap=%lu\n",
+               tag, (unsigned long)pa, (unsigned long)c);
+        /* Rounds 10/11 instrumentation DISABLED — corruption root cause
+         * (binstore/sysroot overlap) is fixed. The per-syscall doom probe
+         * (armed by lucas_doom_watch_set) was a big perf hit on Chocolate.
+         * Re-arm only to re-investigate. */
+        (void)pa;
+    }
+    printf("[doom-dbg] %s verify · mismatched=%zu repaired=%zu\n",
+           tag, total_mismatch, repaired);
+    return (int)total_mismatch;
+}
+
 /*
  * lucas_elf_reload_data — L3b-T6 in-place execve optimisation.
  *

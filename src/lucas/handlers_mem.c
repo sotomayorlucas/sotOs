@@ -20,6 +20,10 @@
 #include <stdio.h>
 #include <string.h>
 
+/* DOOM-DBG · write-path paddr watch (defined in handlers_fs.c).  Flags any
+ * client-frame WRITE whose dest physical frame == the chocodoom text frame. */
+void lucas_doom_watch_frame(seL4_CPtr frame, uintptr_t client_vaddr, const char *tag);
+
 #define LUCAS_BRK_BASE  0x10000000UL    /* fixed location for heap */
 
 int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
@@ -123,6 +127,7 @@ int lucas_lazy_back_page(lucas_state_t *st, uintptr_t fault_vaddr) {
             return 0;  /* consume the fault (avoid a tight refault loop) */
         }
         seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page);
+        lucas_doom_watch_frame(frame, page, "lazy-back");
         void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
                                             frame, seL4_PageBits);
         if (local) {
@@ -320,6 +325,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                        (unsigned long)pv);
                 return -(int64_t)LX_ENOMEM;
             }
+            lucas_doom_watch_frame(frame, pv, "mmap-overlay");
             int merr = seL4_X86_Page_Map(frame, st->client_vspace, (seL4_Word)pv,
                                          rights, seL4_X86_Default_VMAttributes);
             if (merr) {
@@ -380,6 +386,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                    (unsigned long)pv);
             return -(int64_t)LX_ENOMEM;
         }
+        lucas_doom_watch_frame(frame, pv, "mmap-seed");
         void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
                                              frame, seL4_PageBits);
         if (!local) {
