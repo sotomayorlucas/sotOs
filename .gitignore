@@ -1,6 +1,7 @@
 # External dependencies, populated by bootstrap.sh
 external/*
 !external/.gitkeep
+external/doomgeneric/
 
 # Symlinks materializing the canonical seL4 layout (created by bootstrap.sh)
 /kernel
