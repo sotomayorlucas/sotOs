@@ -311,12 +311,14 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
         have_off = 1;
     }
 
-    /* Destination is either stdio (the honey-shell case) or a VFS file. */
+    /* Destination is stdio (honey-shell), a VFS file, or a pipe write end
+     * (busybox `cat FILE | grep X` does sendfile(pipe_wr, file) after dup2). */
     int out_is_stdio = (eout->kind == LUCAS_FD_STDIO) ||
                        (eout->is_std && (fd_out == 1 || fd_out == 2));
     int out_is_vfs   = (eout->kind == LUCAS_FD_VFS && eout->mount &&
                         eout->mount->ops->write);
-    if (!out_is_stdio && !out_is_vfs)
+    int out_is_pipe  = (eout->kind == LUCAS_FD_PIPE_WRITE && eout->pipe);
+    if (!out_is_stdio && !out_is_vfs && !out_is_pipe)
         return 0;   /* unsupported sink · let the caller fall back */
 
     /* Thread the caller so the backend read/write ops apply Tier-2 phantom
@@ -336,6 +338,10 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
         if (out_is_stdio) {
             for (int64_t i = 0; i < r; ++i)
                 lucas_stdio_emit_byte(st, (char)sf_buf[i]);
+        } else if (out_is_pipe) {
+            int64_t w = lucas_pipe_write_kbuf(eout->pipe, sf_buf, (size_t)r);
+            if (w <= 0) break;
+            if (w < r) { cursor += w; total += w; break; }
         } else {
             int64_t w = eout->mount->ops->write(eout->mount->backend_state,
                                                 eout->handle, sf_buf,
@@ -750,13 +756,75 @@ int64_t lucas_sys_memfd_create(lucas_state_t *st,
     return fd;
 }
 
+/* Resolve a client pathname against the sotbox cwd into an absolute, normalized
+ * path (collapses "//", ".", ".."). Relative inputs are prefixed with cwd
+ * (empty cwd == "/"). Output always starts with '/'. Fidelity: lets the honey
+ * shell's `cd`/`ls .`/relative paths behave like a real FS; absolute-path
+ * callers are unaffected (an already-absolute, already-normal path round-trips). */
+void lucas_resolve_path(lucas_state_t *st, const char *in, char *out, size_t outsz) {
+    if (outsz == 0) return;
+    char tmp[LUCAS_PATH_MAX * 2];
+    const char *cwd = (st && st->cwd[0]) ? st->cwd : "/";
+    size_t ti = 0;
+    if (in[0] != '/') {                          /* relative → prefix cwd + '/' */
+        for (size_t i = 0; cwd[i] && ti < sizeof(tmp) - 2; ++i) tmp[ti++] = cwd[i];
+        if (ti == 0 || tmp[ti - 1] != '/') tmp[ti++] = '/';
+    }
+    for (size_t i = 0; in[i] && ti < sizeof(tmp) - 1; ++i) tmp[ti++] = in[i];
+    tmp[ti] = '\0';
+
+    /* Segment-wise normalize: skip empty + ".", pop on "..". */
+    const char *segs[64]; size_t seglen[64]; int n = 0;
+    size_t i = 0;
+    while (tmp[i] && n < 64) {
+        while (tmp[i] == '/') i++;
+        if (!tmp[i]) break;
+        size_t j = i;
+        while (tmp[j] && tmp[j] != '/') j++;
+        size_t len = j - i;
+        if (len == 1 && tmp[i] == '.') {
+            /* current dir · skip */
+        } else if (len == 2 && tmp[i] == '.' && tmp[i + 1] == '.') {
+            if (n > 0) n--;                       /* parent · pop (clamps at root) */
+        } else {
+            segs[n] = tmp + i; seglen[n] = len; n++;
+        }
+        i = j;
+    }
+
+    size_t oi = 0;
+    if (n == 0) { if (outsz >= 2) { out[0] = '/'; out[1] = '\0'; } else out[0] = '\0'; return; }
+    for (int s = 0; s < n; ++s) {
+        if (oi < outsz - 1) out[oi++] = '/';
+        for (size_t k = 0; k < seglen[s] && oi < outsz - 1; ++k) out[oi++] = segs[s][k];
+    }
+    out[oi] = '\0';
+}
+
+int64_t lucas_chdir_resolve(lucas_state_t *st, const char *in) {
+    char resolved[LUCAS_PATH_MAX];
+    lucas_resolve_path(st, in, resolved, sizeof(resolved));
+    const char *suffix;
+    const vfs_mount_t *m = vfs_resolve(st, resolved, &suffix);
+    if (!m || !m->ops->stat) return -(int64_t)2;             /* -ENOENT */
+    struct lx_stat sb;
+    if (m->ops->stat(m->backend_state, suffix, &sb) < 0) return -(int64_t)2;
+    if ((sb.st_mode & LX_S_IFMT) != LX_S_IFDIR) return -(int64_t)20;  /* -ENOTDIR */
+    size_t i = 0;
+    for (; resolved[i] && i < sizeof(st->cwd) - 1; ++i) st->cwd[i] = resolved[i];
+    st->cwd[i] = '\0';
+    return 0;
+}
+
 int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
                        uint64_t flags, uint64_t mode,
                        uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
-    char path[LUCAS_PATH_MAX];
-    int slen = lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path));
+    char rawpath[LUCAS_PATH_MAX];
+    int slen = lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath));
     if (slen < 0) return -(int64_t)LX_EFAULT;
+    char path[LUCAS_PATH_MAX];
+    lucas_resolve_path(st, rawpath, path, sizeof(path));   /* cwd + "."/".." → absolute */
 
     /* Spec B · cred-access signal.  Any open of a credential path (read
      * OR write intent) is a recon signal at ANY tier — a write-open of
@@ -990,9 +1058,11 @@ int64_t lucas_sys_stat(lucas_state_t *st, uint64_t path_vaddr,
                        uint64_t out_statbuf, uint64_t _a2, uint64_t _a3,
                        uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    char path[LUCAS_PATH_MAX];
-    if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
+    char rawpath[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
         return -(int64_t)LX_EFAULT;
+    char path[LUCAS_PATH_MAX];
+    lucas_resolve_path(st, rawpath, path, sizeof(path));   /* cwd + "."/".." → absolute */
 
     /* UNVEIL-CORE · stat requires UNVEIL_R · refuse if path is unveiled
      * but lacks read perms. */
@@ -1186,9 +1256,11 @@ int64_t lucas_sys_access(lucas_state_t *st, uint64_t path_vaddr,
                          uint64_t mode, uint64_t _a2, uint64_t _a3,
                          uint64_t _a4, uint64_t _a5) {
     (void)mode; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    char path[LUCAS_PATH_MAX];
-    if (lucas_copy_cstr_from_client(st, path_vaddr, path, sizeof(path)) < 0)
+    char rawpath[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
         return -(int64_t)LX_EFAULT;
+    char path[LUCAS_PATH_MAX];
+    lucas_resolve_path(st, rawpath, path, sizeof(path));   /* cwd + "."/".." → absolute */
     const char *suffix;
     const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
     if (!m || !m->ops->stat) return -(int64_t)2;

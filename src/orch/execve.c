@@ -134,36 +134,18 @@ static int read_cstr_array_from_client(lucas_state_t *st,
  * busybox-static.bin.  Busybox dispatches to the correct applet via argv[0].
  * The list below covers what busybox sh uses for the pipeline demo. */
 static bool path_is_busybox_applet(const char *path) {
-    /* Explicit busybox binary paths. */
-    if (strcmp(path, "/bin/busybox")      == 0) return true;
-    if (strcmp(path, "/usr/bin/busybox")  == 0) return true;
-    /* Shells. */
-    if (strcmp(path, "/bin/sh")           == 0) return true;
-    if (strcmp(path, "/bin/ash")          == 0) return true;
-    if (strcmp(path, "/usr/bin/sh")       == 0) return true;
-    /* Core utils used by the demo. */
-    if (strcmp(path, "/bin/ls")           == 0) return true;
-    if (strcmp(path, "/usr/bin/ls")       == 0) return true;
-    if (strcmp(path, "/bin/grep")         == 0) return true;
-    if (strcmp(path, "/usr/bin/grep")     == 0) return true;
-    /* Other common applets busybox sh might exec. */
-    if (strcmp(path, "/bin/cat")          == 0) return true;
-    if (strcmp(path, "/bin/echo")         == 0) return true;
-    if (strcmp(path, "/bin/test")         == 0) return true;
-    if (strcmp(path, "/bin/true")         == 0) return true;
-    if (strcmp(path, "/bin/false")        == 0) return true;
-    if (strcmp(path, "/bin/printf")       == 0) return true;
-    if (strcmp(path, "/usr/bin/printf")   == 0) return true;
-    if (strcmp(path, "/bin/head")         == 0) return true;
-    if (strcmp(path, "/bin/tail")         == 0) return true;
-    if (strcmp(path, "/bin/sort")         == 0) return true;
-    if (strcmp(path, "/bin/uniq")         == 0) return true;
-    if (strcmp(path, "/bin/wc")           == 0) return true;
-    if (strcmp(path, "/bin/awk")          == 0) return true;
-    if (strcmp(path, "/usr/bin/awk")      == 0) return true;
-    if (strcmp(path, "/bin/sed")          == 0) return true;
-    if (strcmp(path, "/usr/bin/sed")      == 0) return true;
-    return false;
+    /* busybox-static is the single multi-call binary; EVERY executable under
+     * the standard bin dirs resolves to it (it dispatches to the right applet
+     * via argv[0]). A broad prefix match (vs the old hardcoded strcmp list)
+     * means bare recon commands — `uname`/`id`/`whoami`/`ps`/`hostname`/… — work
+     * over the honey shell the moment a /bin/<applet> stub exists in the VFS.
+     * If a path names a non-applet, busybox itself prints "applet not found"
+     * (realistic), so the broad match is safe. The static-VFS PATH-search only
+     * resolves stubs that actually exist, so non-stub names never reach here. */
+    return strncmp(path, "/bin/", 5)      == 0 ||
+           strncmp(path, "/usr/bin/", 9)  == 0 ||
+           strncmp(path, "/sbin/", 6)     == 0 ||
+           strncmp(path, "/usr/sbin/", 10) == 0;
 }
 
 static const void *resolve_path(const char *path, unsigned long *out_size) {

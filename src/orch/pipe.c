@@ -268,6 +268,29 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
     return LUCAS_WAIT4_DEFERRED;
 }
 
+/* Kernel-buffer pipe write · used by sendfile(2) when the sink fd is the write
+ * end of a pipe (busybox `cat FILE | grep X` does sendfile(pipe_wr, file)).
+ * Copies from a kernel pointer (no client vspace) into the ring + wakes readers.
+ * Returns bytes written (0 if the ring is full · the sendfile loop then stops;
+ * honey pipe payloads are < the 4 KiB ring so this is non-truncating in
+ * practice). Does NOT park — a single sendfile call drains what fits. */
+int64_t lucas_pipe_write_kbuf(struct lucas_pipe *p, const void *buf, size_t count) {
+    if (count == 0) return 0;
+    if (p->readers_open == 0) return -(int64_t)32;  /* -EPIPE */
+    size_t free_space = LUCAS_PIPE_BUF_SIZE - p->count;
+    if (free_space == 0) return 0;
+    size_t to_write = (count < free_space) ? count : free_space;
+    const uint8_t *src = (const uint8_t *)buf;
+    for (size_t i = 0; i < to_write; ++i) {
+        p->buf[p->head] = src[i];
+        p->head = (p->head + 1) % LUCAS_PIPE_BUF_SIZE;
+    }
+    p->count += to_write;
+    lucas_pipe_wake_readers(p);
+    iomux_check_epoll_waiters(p);
+    return (int64_t)to_write;
+}
+
 int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
                           uintptr_t client_vaddr, size_t count) {
     if (count == 0) return 0;
