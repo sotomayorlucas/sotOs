@@ -68,6 +68,15 @@ class Qmp:
                  "key": {"type": "qcode", "data": qcode}}}])
             time.sleep(0.02)
 
+    def mouse_abs(self, x, y):
+        self.cmd("input-send-event", events=[
+            {"type": "abs", "data": {"axis": "x", "value": x}},
+            {"type": "abs", "data": {"axis": "y", "value": y}}])
+
+    def mouse_btn(self, down, button="left"):
+        self.cmd("input-send-event", events=[
+            {"type": "btn", "data": {"down": down, "button": button}}])
+
     def type_str(self, s):
         for ch in s:
             qc = QCODE.get(ch)
@@ -102,6 +111,22 @@ def main():
             q.key(qc)
             time.sleep(0.4)
         time.sleep(2)
+    # optional mouse-fire test: argv[5]=="fire" → screendump before, hold left
+    # button (fire), screendump during, release.  OUT2 = OUT + "_fire".
+    if len(sys.argv) > 5 and sys.argv[5] == "fire":
+        out2 = OUT.rsplit(".", 1)[0] + "_fire." + OUT.rsplit(".", 1)[1]
+        q.mouse_abs(16384, 16384)   # seed tablet position (center)
+        time.sleep(0.4)
+        q.cmd("screendump", filename=OUT)     # before fire
+        print(f"[probe] screendump (pre-fire) → {OUT}")
+        print("[probe] holding LEFT mouse button (fire)…")
+        q.mouse_btn(True)
+        time.sleep(1.6)
+        q.cmd("screendump", filename=out2)    # during fire
+        q.mouse_btn(False)
+        print(f"[probe] screendump (firing) → {out2}")
+        time.sleep(1)
+        return
     q.cmd("screendump", filename=OUT)
     time.sleep(1)
     print(f"[probe] screendump → {OUT}")
