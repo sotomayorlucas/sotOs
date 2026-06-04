@@ -20,6 +20,7 @@
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
 #include <orch/pipe.h>
+#include <sotnet/bytepipe.h>
 
 #include <sel4/sel4.h>
 #include <vka/vka.h>
@@ -87,11 +88,23 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
         case LUCAS_FD_STDIO: {
             /* stdout/stderr always writable. stdin (fd 0) is readable when the
              * serial UART has a byte waiting — lets an interactive shell's
-             * poll(stdin,-1) wake when the operator types. */
+             * poll(stdin,-1) wake when the operator types.  Phase B: an SSH
+             * honey-shell box's stdin source is the SHELL_IN bytepipe ring
+             * (console_src == SSH_RING), NOT the UART — poll/select/epoll must
+             * report fd0 readable when the ring has unread bytes (w != rd) or a
+             * pending ANSI-DSR reply (dsr_emit), otherwise busybox's poll(stdin)
+             * parks forever while net-phantom's commands sit in the ring. */
             int mask = IOMUX_WRITABLE;
             if (fd == 0) {
-                extern int lucas_console_data_ready(void);
-                if (lucas_console_data_ready()) mask |= IOMUX_READABLE;
+                if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
+                    bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR;
+                    if (st->dsr_emit > 0 ||
+                        __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) != st->shell_in_rd)
+                        mask |= IOMUX_READABLE;
+                } else {
+                    extern int lucas_console_data_ready(void);
+                    if (lucas_console_data_ready()) mask |= IOMUX_READABLE;
+                }
             }
             return mask;
         }

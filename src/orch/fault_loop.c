@@ -31,6 +31,8 @@ extern int sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
 extern int  sotnet_poll(void);     /* drains one inbound frame · -1 if RX empty */
 extern void tcp_timer_tick(void);  /* retransmit/timeout timers · self-gated */
 extern void lucas_console_resume_parked(void); /* wake a shell parked on read(fd0) */
+extern void orch_bytepipe_drain_in_p2c_pub(void); /* SSH replies flow while busybox runs */
+extern void orch_ssh_shell_kick_out(void);        /* wake net-phantom to pump busybox stdout */
 
 void orch_fault_loop(seL4_CPtr shared_ep) {
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
@@ -50,6 +52,8 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             (void)sotnet_poll();
             tcp_timer_tick();
             lucas_console_resume_parked();   /* wake a shell parked on read(fd0) */
+            orch_bytepipe_drain_in_p2c_pub();/* SSH replies flow while busybox runs */
+            orch_ssh_shell_kick_out();       /* wake net-phantom to pump busybox stdout */
             seL4_Yield();
             continue;
         }

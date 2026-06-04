@@ -528,6 +528,16 @@ int main(void)
             printf("[root] inbound bytepipe SHM map failed · inbound disabled\n");
     }
 
+    /* SSH honey shell (Phase B) · a THIRD ring pair carrying the decrypted shell
+     * stream, mapped only if the inbound pair (and thus phantom + orch) is up. */
+    int bytepipe3_ready = 0;
+    if (bytepipe2_ready) {
+        if (root_map_bytepipe_shm3(&env, &orch_proc, &phantom_proc) == 0)
+            bytepipe3_ready = 1;
+        else
+            printf("[root] shell bytepipe SHM map failed · SSH shell disabled\n");
+    }
+
     /* T3: iterate untypeds, delegate non-device ones >= 2^18 (256 KiB) into
      * the orchestrator's CSpace, then send the BOOTSTRAP message with the
      * populated orch_bootstrap_info_t payload. */
@@ -535,6 +545,7 @@ int main(void)
     memset(&bs, 0, sizeof(bs));
     bs.bytepipe_ready = (uint64_t)bytepipe_ready;
     bs.bytepipe2_ready = (uint64_t)bytepipe2_ready;
+    bs.bytepipe3_ready = (uint64_t)bytepipe3_ready;
 
     if (orch_ep != 0) {
         int ut_total = simple_get_untyped_count(&env.simple);
@@ -780,23 +791,26 @@ int main(void)
             /* (c) Resume phantom with full argv (event_slot + callback_slot). */
             char ph_ev_slot_str[32], ph_cb_slot_str[32], ph_bp_str[8];
             char ph_bp2_str[8];   /* N2-T · inbound bytepipe ready flag (argv[4]) */
+            char ph_bp3_str[8];   /* SSH honey shell · shell bytepipe ready (argv[5]) */
             snprintf(ph_ev_slot_str, sizeof(ph_ev_slot_str), "%lu",
                      (unsigned long)phantom_event_slot);
             snprintf(ph_cb_slot_str, sizeof(ph_cb_slot_str), "%lu",
                      (unsigned long)phantom_callback_slot);
             snprintf(ph_bp_str, sizeof(ph_bp_str), "%d", bytepipe_ready);
             snprintf(ph_bp2_str, sizeof(ph_bp2_str), "%d", bytepipe2_ready);
+            snprintf(ph_bp3_str, sizeof(ph_bp3_str), "%d", bytepipe3_ready);
             char *phantom_argv[] = {
                 "sotOs-net-phantom",
                 ph_ev_slot_str,
                 ph_cb_slot_str,
                 ph_bp_str,
                 ph_bp2_str,
+                ph_bp3_str,
                 NULL
             };
             int ph_launch_err = sel4utils_spawn_process_v(
                 &phantom_proc, &env.vka, &env.vspace,
-                5, phantom_argv, 1 /* resume */);
+                6, phantom_argv, 1 /* resume */);
             if (ph_launch_err != 0) {
                 printf("[root] phantom spawn_process_v failed (err=%d) · Phase 3-A disabled\n",
                        ph_launch_err);

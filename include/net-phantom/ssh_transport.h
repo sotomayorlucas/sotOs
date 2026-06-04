@@ -70,6 +70,8 @@ typedef struct {
     /* Phase A connection/channel protocol */
     uint8_t  auth_fails;     /* password attempts rejected so far (accept on the 3rd) */
     uint8_t  shell_active;   /* a "shell"/"exec" CHANNEL_REQUEST succeeded */
+    uint8_t  shell_start_pending; /* Phase B · signal main.c to push SHELL_START (once) */
+    uint8_t  client_eof;     /* Phase B · client sent CHANNEL_EOF/CLOSE → reap busybox */
     uint32_t peer_chan;      /* the client's sender-channel id (recipient for our channel msgs) */
     uint32_t peer_window;    /* client's advertised receive window (we decrement as we send DATA) */
 } ssh_conn_t;

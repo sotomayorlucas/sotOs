@@ -54,6 +54,10 @@ typedef enum {
 #define LUCAS_CONSOLE_WAIT_READ 0
 #define LUCAS_CONSOLE_WAIT_POLL 1
 
+/* SSH honey shell (Phase B) · console byte source (console_src field). */
+#define LUCAS_CONSOLE_SRC_SERIAL   0   /* UART (bbsh / operator) */
+#define LUCAS_CONSOLE_SRC_SSH_RING 1   /* SHELL_IN/OUT bytepipe (decrypted SSH) */
+
 #define LUCAS_MAX_FDS         16
 #define LUCAS_PATH_MAX        256
 #define LUCAS_INITIAL_STACK   (64 * 1024)
@@ -276,6 +280,11 @@ typedef struct lucas_state {
      * the one byte the UART RX wake delivers. */
     uint64_t                console_buf_vaddr;   /* valid when state==WAITING_FOR_CONSOLE: client dst for the byte */
     uint8_t                 console_interactive; /* 1 = stdout flushes per-write (no line buffer); set by bbsh spawn */
+    /* SSH honey shell (Phase B) · console byte source selector.  SERIAL = the
+     * UART (the bbsh / operator path); SSH_RING = the SHELL_IN/SHELL_OUT
+     * bytepipes (decrypted SSH stream · set by orch_ssh_shell_run). */
+    uint8_t                 console_src;         /* LUCAS_CONSOLE_SRC_{SERIAL,SSH_RING} */
+    uint32_t                shell_in_rd;         /* private read cursor into SHELL_IN (console_src==SSH_RING) */
     seL4_CPtr               console_reply_cslot; /* 0 = unallocated · ONE reusable reply cslot for console read-park.
                                                   * The arena vka's cspace_free is a NO-OP (reclaimed wholesale by
                                                   * revoke), so a fresh cslot per read-park would exhaust the 768-slot
@@ -290,6 +299,12 @@ typedef struct lucas_state {
     uint8_t                 console_wait_kind;       /* LUCAS_CONSOLE_WAIT_{READ,POLL} */
     uint64_t                console_poll_fds_vaddr;  /* poll-park: client pollfds array vaddr */
     uint32_t                console_poll_nfds;       /* poll-park: nfds */
+    /* ANSI DSR responder · busybox ash lineedit writes ESC[6n (cursor-position
+     * request) then READS the reply; without one it eats the next typed command
+     * as the (malformed) reply. dsr_scan matches ESC[6n in the output stream;
+     * dsr_emit counts the bytes of "\x1b[1;1R" left to inject into read(fd0). */
+    uint8_t                 dsr_scan;
+    uint8_t                 dsr_emit;
 
     /* L6: Tier (0 = pass-through, 1 = ghost mode).  Set at spawn time from
      * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */

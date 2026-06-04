@@ -215,6 +215,18 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * forward-compat for PR 14+ when SHM becomes the source of truth.
      * Either signal triggers the phantom path. */
     bool parent_is_tier2 = (parent->tier == 2);
+
+    /* SSH honey-shell exception (Phase B).  An interactive honey shell served
+     * over SSH (console_src == SSH_RING, inherited by the whole fork subtree
+     * via `*child = *parent`) MUST run its children for real — the attacker
+     * has to SEE real `cat /etc/passwd` / `ls` / `id` output streamed back as
+     * CHANNEL_DATA, which only a real fork+exec produces.  Containment is
+     * still intact: the child inherits tier == 2, so its file writes are
+     * ghost-dropped, its network is phantom, the fork-bomb quota still counts
+     * each fork, and its arena is revoked at reap.  We lift ONLY the
+     * "don't really run children" deception for this subtree. */
+    bool honey_shell_real_fork =
+        (parent->console_src == LUCAS_CONSOLE_SRC_SSH_RING);
     if (!parent_is_tier2 && parent->procd_slot != 0 &&
         g_procd_shm_ro != NULL) {
         procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_ro;
@@ -229,7 +241,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         }
     }
 
-    if (parent_is_tier2) {
+    if (parent_is_tier2 && !honey_shell_real_fork) {
         uint32_t pd_slot = 0, pd_fake = 0;
         int rc = orch_procd_fork(parent->procd_slot, &pd_slot, &pd_fake);
         if (rc >= 0) {

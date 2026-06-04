@@ -48,6 +48,13 @@ static uint32_t g_c2p_rd         = 0;
  * File-scope so the responder loop branch (later task) can read them. */
 static int      g_bytepipe2_ready = 0;
 static uint32_t g_in_c2p_rd       = 0;   /* phantom is the in_c2p consumer */
+/* SSH honey shell (Phase B) · phantom is the SHELL_IN producer (decrypted
+ * keystrokes -> busybox) and the SHELL_OUT consumer (busybox stdout -> wire).
+ * g_shell_out_rd is phantom's private read cursor into SHELL_OUT.  At most one
+ * concurrent SSH shell (R2): g_ssh_shell_conn is the live shell's conn_id (0 = none). */
+static int      g_bytepipe3_ready = 0;
+static uint32_t g_shell_out_rd    = 0;
+static uint16_t g_ssh_shell_conn  = 0;
 
 /* sotNet γ-3-γ-2b · per-connection TLS server sessions, keyed by (pid,dst).
  * A real redirected client's handshake spans several redirect doorbells; the
@@ -178,6 +185,18 @@ int main(int argc, char *argv[]) {
                m, (m == BYTEPIPE_MAGIC) ? "(live)" : "(NOT live!)");
     }
 
+    /* argv[5]: SSH honey shell (Phase B) · phantom produces SHELL_IN +
+     * consumes SHELL_OUT (orch ran the SHELL_OUT producer_init at BOOTSTRAP). */
+    if (argc > 5 && argv[5]) g_bytepipe3_ready = (atol(argv[5]) != 0) ? 1 : 0;
+    if (g_bytepipe3_ready) {
+        bytepipe_producer_init((bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR);
+        bytepipe_ring_t *so = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR;
+        uint32_t m = __atomic_load_n(&so->magic, __ATOMIC_ACQUIRE);
+        printf("[phantom-srv] shell bytepipe ready · shell_out magic=0x%08x %s\n",
+               m, (m == BYTEPIPE_MAGIC) ? "(live)" : "(NOT live!)");
+    }
+    ssh_shell_rings_set_ready(g_bytepipe3_ready);   /* R7 · transport gates on this */
+
     printf("[phantom-srv] spawned · recv_ep=%lu callback_ep=%lu · waiting for Tier 2 redirects\n",
            (unsigned long)recv_ep, (unsigned long)g_orch_callback_ep);
 
@@ -185,7 +204,16 @@ int main(int argc, char *argv[]) {
     tls_selftest_run();
 
     while (1) {
-        seL4_MessageInfo_t info = seL4_Recv(recv_ep, NULL);
+        /* SSH honey shell active: do NOT block on the doorbell — busybox stdout
+         * (SHELL_OUT) and the attacker's typed commands (in_c2p) flow WITHOUT a
+         * coincident PHANTOM_INBOUND doorbell while orch is inside busybox's
+         * nested fault loop. Busy-poll (NBRecv + Yield) so the in_c2p drain +
+         * SHELL_OUT pump run every iteration. Revert to blocking Recv when no
+         * shell is live (the normal idle path). */
+        int shell_live = (g_bytepipe3_ready && g_ssh_shell_conn != 0);
+        seL4_MessageInfo_t info;
+        if (shell_live) { seL4_Word b = 0; info = seL4_NBRecv(recv_ep, &b); }
+        else            { info = seL4_Recv(recv_ep, NULL); }
         seL4_Word op = seL4_MessageInfo_get_label(info);
         if (op == ORCH_OP_PHANTOM_REDIRECT) {
             uint32_t pid        = (uint32_t)seL4_GetMR(0);
@@ -370,8 +398,11 @@ int main(int argc, char *argv[]) {
                     }
                 }
             }
-        } else if (op == ORCH_OP_PHANTOM_INBOUND) {
-            /* N2-T/N2-R · drain inbound request frames from in_c2p and answer each
+        } else if (op == ORCH_OP_PHANTOM_INBOUND || shell_live) {
+            /* (`|| shell_live`: while an SSH shell is up we busy-poll, so this
+             *  inbound drain + SHELL_OUT pump must run every iteration even when
+             *  NBRecv returned no doorbell — op is then 0.)
+             * N2-T/N2-R · drain inbound request frames from in_c2p and answer each
              * on in_p2c (same conn_id).  Port 80 → fake-Nginx persona via http_route;
              * other ports still echo (SSH/HTTPS personas land in Phases B/C).  orch
              * drains in_p2c by poll, so no callback NBSend is needed here. */
@@ -382,6 +413,18 @@ int main(int argc, char *argv[]) {
                 static uint8_t fbuf[BYTEPIPE_DATA_BYTES];
                 static uint8_t respbuf[BYTEPIPE_DATA_BYTES];
                 while (bytepipe_pull_frame(in_c2p, &g_in_c2p_rd, &fh, fbuf, sizeof fbuf)) {
+                    if (fh.local_port == BYTEPIPE_PORT_SHELL_EOF) {
+                        /* Phase B · R4 · busybox exited (orch pushed SHELL_EOF on
+                         * in_c2p) → CHANNEL_EOF + CHANNEL_CLOSE on the wire + clear
+                         * the live-shell state so a new shell can start. */
+                        uint32_t rlen = ssh_emit_channel_close(fh.conn_id, respbuf, sizeof respbuf);
+                        if (rlen) bytepipe_push_frame(in_p2c, fh.conn_id, 22, respbuf, rlen);
+                        if (g_ssh_shell_conn == fh.conn_id) g_ssh_shell_conn = 0;
+                        ssh_shell_set_busy(0);
+                        printf("[phantom-srv] ssh-shell EOF · conn=%u → CHANNEL_CLOSE %u bytes\n",
+                               fh.conn_id, rlen);
+                        continue;
+                    }
                     if (fh.local_port == 80) {
                         /* N2-R Phase A · serve the fake Nginx persona in-vspace. */
                         uint32_t rlen = http_route(fbuf, fh.len, respbuf, sizeof respbuf);
@@ -395,6 +438,21 @@ int main(int argc, char *argv[]) {
                             bytepipe_push_frame(in_p2c, fh.conn_id, 22, respbuf, rlen);
                             printf("[phantom-srv] inbound SSH · conn=%u req=%u resp=%u bytes\n",
                                    fh.conn_id, fh.len, rlen);
+                        }
+                        /* Phase B · the shell-request handler set a pending flag →
+                         * signal orch to spawn busybox (once) on in_p2c, and mark the
+                         * shell live (R2 · refuse a 2nd; track the conn for SHELL_OUT). */
+                        if (g_bytepipe3_ready && ssh_take_shell_start(fh.conn_id)) {
+                            bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SHELL_START, NULL, 0);
+                            g_ssh_shell_conn = fh.conn_id;
+                            ssh_shell_set_busy(1);
+                            printf("[phantom-srv] ssh-shell START · conn=%u → orch\n", fh.conn_id);
+                        }
+                        /* Phase B · R4 · attacker disconnected (CHANNEL_EOF/CLOSE) →
+                         * tell orch to reap busybox (SHELL_KILL on in_p2c). */
+                        if (g_bytepipe3_ready && ssh_take_client_eof(fh.conn_id)) {
+                            bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SHELL_KILL, NULL, 0);
+                            printf("[phantom-srv] ssh-shell KILL · conn=%u → orch\n", fh.conn_id);
                         }
                     } else if (fh.local_port == 443) {
                         /* N2-R Phase C · terminate real TLS per conn_id, serve http_route
@@ -456,6 +514,24 @@ int main(int argc, char *argv[]) {
                                fh.conn_id, fh.local_port, fh.len);
                     }
                 }
+
+                /* Phase B · R5/R6 · SHELL_OUT pump.  In the SAME single-threaded
+                 * main-loop body as the inbound dispatch (sequential, so seq_out/
+                 * cc_out stay coherent · R6), drain busybox stdout FULLY each pass
+                 * (R5 · cap 1 KB per pull, one encrypted CHANNEL_DATA per chunk →
+                 * a >1 KB burst like honey /etc/passwd is never truncated/stranded). */
+                if (g_bytepipe3_ready && g_ssh_shell_conn != 0) {
+                    bytepipe_ring_t *so = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR;
+                    static uint8_t sbuf[1024];
+                    static uint8_t resp[1024 + 64];
+                    uint32_t n;
+                    while ((n = bytepipe_pull(so, &g_shell_out_rd, sbuf, sizeof sbuf)) > 0) {
+                        uint32_t rl = ssh_emit_channel_data(g_ssh_shell_conn, sbuf, n,
+                                                            resp, sizeof resp);
+                        if (rl) bytepipe_push_frame(in_p2c, g_ssh_shell_conn, 22, resp, rl);
+                        if (n < sizeof sbuf) break;   /* ring drained */
+                    }
+                }
             }
         } else if (op == ORCH_OP_PHANTOM_PLANT) {
             uint32_t dst_ip_be   = (uint32_t)seL4_GetMR(0);
@@ -477,8 +553,11 @@ int main(int argc, char *argv[]) {
          * arrive via NBSend today, but their shared Reply is the pre-existing
          * harmless pattern; only the new inbound op is guarded here to avoid the
          * per-segment waste.) */
-        if (op != ORCH_OP_PHANTOM_INBOUND)
+        if (op != ORCH_OP_PHANTOM_INBOUND && !shell_live)
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+        /* SSH shell busy-poll: cooperative yield so we re-drain in_c2p + pump
+         * SHELL_OUT promptly without burning the CPU. (NBRecv above won't block.) */
+        if (shell_live) seL4_Yield();
     }
     return 0;
 }
