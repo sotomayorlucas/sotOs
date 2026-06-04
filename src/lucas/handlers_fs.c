@@ -449,6 +449,11 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 break;
             }
             return -(int64_t)LX_EBADF;
+        case LUCAS_FD_FB: {
+            extern int64_t lucas_fb_present(lucas_state_t*, uint64_t, uint64_t);
+            ret = lucas_fb_present(st, buf_vaddr, count);
+            break;
+        }
         case LUCAS_FD_SOCKET:
             if (e->wayland_connected) {
                 ret = lucas_wayland_forward(st, fd, buf_vaddr, count);
@@ -825,6 +830,16 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     if (slen < 0) return -(int64_t)LX_EFAULT;
     char path[LUCAS_PATH_MAX];
     lucas_resolve_path(st, rawpath, path, sizeof(path));   /* cwd + "."/".." → absolute */
+
+    /* Doom Phase 1a · /dev/fb0 present sink.  No VFS mount needed; return a
+     * real fd whose kind is LUCAS_FD_FB so write() routes to lucas_fb_present. */
+    if (strcmp(path, "/dev/fb0") == 0) {
+        int fd = alloc_fd(st);
+        if (fd < 0) return -(int64_t)24;  /* -EMFILE */
+        st->fds[fd].kind   = LUCAS_FD_FB;
+        st->fds[fd].is_std = false;
+        return (int64_t)fd;
+    }
 
     /* Spec B · cred-access signal.  Any open of a credential path (read
      * OR write intent) is a recon signal at ANY tier — a write-open of

@@ -76,6 +76,7 @@ typedef enum {
     LUCAS_FD_PIPE_WRITE = 4,
     LUCAS_FD_SOCKET     = 5,   /* sotNet-α · stub socket fd (spec §12.8.4) */
     LUCAS_FD_EPOLL      = 6,   /* U3 · epoll instance fd */
+    LUCAS_FD_FB         = 7,   /* Doom · /dev/fb0 present sink */
 } lucas_fd_kind_t;
 
 /* Per-open-fd entry for the companion's fd table. */
@@ -325,6 +326,7 @@ typedef struct lucas_state {
     const lucas_functor_t *functor;  /* sotFS-ι · new · Phase 2 reads this */
     int         ghost_rollback_count;  /* writes silenced in Tier 1 */
     int         honey_read_count;      /* L8 · Tier 2 sotBox reads of honey files */
+    int         doom_frame;            /* Doom · presented-frame counter (/dev/fb0) */
 
     /* TIER1-REVOKE-GATES · operator-visible counter incremented every
      * time the Tier-1 gates actively deny an escape attempt: a write on

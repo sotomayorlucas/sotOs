@@ -270,6 +270,12 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                          uint64_t arg, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
 
+    /* Doom Phase 1a · fbdev ioctls on a /dev/fb0 fd → early dispatch. */
+    if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_FB) {
+        extern int64_t lucas_fb_ioctl(lucas_state_t*, uint64_t, uint64_t);
+        return lucas_fb_ioctl(st, request, arg);
+    }
+
     /* For tty-related ioctls, check whether the fd is actually a terminal.
      * Pipe ends are NOT terminals; return ENOTTY so apps (ls, grep, …) detect
      * they are writing/reading from a pipe and avoid colour/column formatting. */
