@@ -1,10 +1,19 @@
 # Doom Phase 2 (Chocolate Doom / SDL2) — status & continuation (overnight, 2026-06-04)
 
-**Where it stands:** SDL2 **builds** static-musl for sotOs; an SDL2-backed Doom
-(`doomsdl.bin`) links and spawns, but **crashes during early init on sotOs**
-(before SDL or doomgeneric print anything). This is the milestone + the blocker.
-NOT merged to main (main stays at v0.88.0-doom-input, the working render+input
-Doom). Work lives on branch `doom-chocolate`.
+**RESOLVED — SDL2 RUNS ON sotOs.** SDL2 builds static-musl for sotOs AND now runs:
+an SDL2-backed doomgeneric (`doomsdl.bin`) does the full real SDL2 path
+(SDL_Init → SDL_CreateWindow → SDL_CreateRenderer(SOFTWARE) → SDL_CreateTexture →
+SDL_UpdateTexture/RenderCopy/RenderPresent → SDL_PollEvent) headless and renders
+517 frames of Doom (title → scripted-input → E1M1 gameplay), zero faults, clean
+exit. **The fix: SDL2's Dynamic-API jump table.** Every public SDL function is
+dispatched through a lazily-initialized `jump_table`; under static-musl on sotOs
+that init wasn't running, so the FIRST SDL call (SDL_SetMainReady) jumped through
+a NULL slot → `rip=0x0` crash. Disabling it (`SDL_DYNAMIC_API 0`, which SDL guards
+against `-D` — must EDIT `src/dynapi/SDL_dynapi.h`, captured as
+`patches/sdl2/0001-disable-dynamic-api-for-static-musl.patch`) makes all SDL calls
+direct → no jump table → it runs. This is the Phase-2 core milestone (SDL2 on
+sotOs); **full Chocolate Doom is now the remaining step** (same SDL2 + SDL2_mixer
++ SDL2_net + the bigger engine). Shipped as v0.89.0-doom-sdl.
 
 ## DONE — SDL2 static-musl builds for sotOs ✅
 - `external/SDL2` (release-2.30.x, vendored/gitignored). CMake configure with
