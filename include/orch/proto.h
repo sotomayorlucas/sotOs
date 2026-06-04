@@ -510,6 +510,12 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * on-screen busybox shell automatically. No payload. */
 #define ORCH_OP_BBSH_AUTO 40
 
+/* sotShell asks orch whether this is an interactive boot (a virtio-keyboard is
+ * present · just run-interactive). orch replies with label=1 if interactive,
+ * else 0. sotShell uses it to SKIP the scripted demo and drop straight into a
+ * keyboard busybox terminal (no auto-demo / no churn spam). */
+#define ORCH_OP_QUERY_INTERACTIVE 41
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* fake_pid (0 for system ring, e.g. DNS) */

@@ -12,6 +12,10 @@ void gpu_flush(int x,int y,int w,int h){ (void)x;(void)y;(void)w;(void)h; }
 void console_fb_test_install(uint8_t*fb,int w,int h,int stride){ g_test_fb=fb; g_test_w=w; g_test_h=h; g_test_stride=stride; }
 #endif
 
+/* Font scale: each 8x8 glyph pixel becomes a CONSOLE_SCALE x CONSOLE_SCALE block.
+ * 1x (8px) was unreadably tiny on 1280x800; 3x → 24px cells → ~53x33 chars. */
+#define CONSOLE_SCALE 3
+#define CELL (8 * CONSOLE_SCALE)
 static uint8_t *g_fb; static int g_w, g_h, g_stride;
 static int g_cols, g_rows, g_cx, g_cy;
 static uint32_t g_fg = 0x00C0C0C0, g_bg = 0x00000000;  /* BGRX light grey on black */
@@ -26,13 +30,18 @@ static void put_px(int x, int y, uint32_t bgrx) {
 static void draw_glyph(int cx, int cy, unsigned char c) {
     const char *g = (c < 128) ? font8x8_basic[c] : font8x8_basic[(int)'?'];
     for (int row=0; row<8; ++row)
-        for (int col=0; col<8; ++col)
-            put_px(cx*8+col, cy*8+row, ((g[row]>>col)&1) ? g_fg : g_bg);
+        for (int col=0; col<8; ++col) {
+            uint32_t v = ((g[row]>>col)&1) ? g_fg : g_bg;
+            int px = cx*CELL + col*CONSOLE_SCALE, py = cy*CELL + row*CONSOLE_SCALE;
+            for (int dy=0; dy<CONSOLE_SCALE; ++dy)
+                for (int dx=0; dx<CONSOLE_SCALE; ++dx)
+                    put_px(px+dx, py+dy, v);
+        }
 }
 static void clear_all(void){ for (int y=0;y<g_h;++y) for (int x=0;x<g_w;++x) put_px(x,y,g_bg); }
 static void scroll_up(void) {
-    memmove(g_fb, g_fb + (size_t)8*g_stride, (size_t)(g_h-8)*g_stride);
-    for (int y=g_h-8; y<g_h; ++y) for (int x=0;x<g_w;++x) put_px(x,y,g_bg);
+    memmove(g_fb, g_fb + (size_t)CELL*g_stride, (size_t)(g_h-CELL)*g_stride);
+    for (int y=g_h-CELL; y<g_h; ++y) for (int x=0;x<g_w;++x) put_px(x,y,g_bg);
     gpu_flush(0,0,g_w,g_h);
 }
 static void newline(void){ g_cx=0; g_cy++; if (g_cy>=g_rows){ scroll_up(); g_cy=g_rows-1; } }
@@ -41,7 +50,7 @@ void console_fb_init(void) {
     int w,h,s; uint8_t *fb = gpu_fb(&w,&h,&s);
     if (!fb) { g_fb=0; return; }
     g_fb=fb; g_w=w; g_h=h; g_stride=s;
-    g_cols=w/8; g_rows=h/8; g_cx=0; g_cy=0; g_esc=0; g_nparam=0;
+    g_cols=w/CELL; g_rows=h/CELL; g_cx=0; g_cy=0; g_esc=0; g_nparam=0;
     g_fg=0x00C0C0C0; g_bg=0x00000000;
     clear_all(); gpu_flush(0,0,w,h);
 }
@@ -76,14 +85,14 @@ void console_fb_putc(char ch) {
     }
     switch (c) {
         case 0x1b: g_esc=1; break;
-        case '\n': newline(); gpu_flush(0,(g_cy>0?g_cy-1:0)*8,g_w,16); break;
+        case '\n': newline(); gpu_flush(0,(g_cy>0?g_cy-1:0)*CELL,g_w,2*CELL); break;
         case '\r': g_cx=0; break;
         case '\b': if(g_cx>0)g_cx--; break;
         case '\t': g_cx=(g_cx+8)&~7; if(g_cx>=g_cols)newline(); break;
         default:
             if (c>=0x20 && c<0x7f) {
                 draw_glyph(g_cx,g_cy,c);
-                gpu_flush(g_cx*8,g_cy*8,8,8);
+                gpu_flush(g_cx*CELL,g_cy*CELL,CELL,CELL);
                 g_cx++; if(g_cx>=g_cols) newline();
             }
             break;

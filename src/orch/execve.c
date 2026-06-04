@@ -215,6 +215,23 @@ extern uint64_t lucas_elf_load_end(const void *elf_bytes);
  */
 int64_t sotbox_execve(lucas_state_t *st, const char *path,
                        const char *const argv[], const char *const envp[]) {
+    /* M2 · 'doom' launcher. Typing `doom` in the interactive terminal execs the
+     * /bin/doom stub; intercept it (isolated — no real command is "doom"): flag
+     * orch to spawn the real Doom (serviced by the same fault loop) and cleanly
+     * exit THIS exec'd box via the normal exit path. The live busybox shell
+     * stays (it reaps this child); Doom plays, then back to the shell. */
+    {
+        const char *base = path;
+        for (const char *p = path; *p; ++p) if (*p == '/') base = p + 1;
+        if (strcmp(base, "doom") == 0) {
+            extern int g_doom_request;
+            extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
+                                                uint64_t, uint64_t, uint64_t, uint64_t);
+            printf("[execve] pid=%d · 'doom' → request orch Doom spawn + exit\n", st->fake_pid);
+            g_doom_request = 1;
+            return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
+        }
+    }
     unsigned long elf_size = 0;
     const void *elf_bytes = resolve_path(path, &elf_size);
     if (!elf_bytes) {

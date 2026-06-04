@@ -4292,6 +4292,21 @@ int main(int argc, char *argv[]) {
         "churn",
     };
 
+    /* Interactive boot (a virtio-keyboard is present · just run-interactive)?
+     * Skip the scripted demo entirely and drop straight into a keyboard-driven
+     * busybox terminal — the operator runs commands manually (no auto-demo, no
+     * churn 'hello world' spam). Re-spawn the terminal if it exits. Headless
+     * (no keyboard) falls through to the normal scripted demo (gates intact). */
+    {
+        seL4_MessageInfo_t qi = seL4_Call(orch_ep,
+            seL4_MessageInfo_new(ORCH_OP_QUERY_INTERACTIVE, 0, 0, 0));
+        if (seL4_MessageInfo_get_label(qi) == 1) {
+            printf("[sotshell] interactive boot · dropping into the busybox terminal "
+                   "(demo skipped · type commands; 'doom' to launch Doom)\n");
+            for (;;) { cmd_bbsh(orch_ep); }   /* perpetual terminal · respawn on exit */
+        }
+    }
+
     for (size_t i = 0; i < sizeof(demo_commands)/sizeof(demo_commands[0]); ++i) {
         /* cmd_sotinfo, cmd_list, cmd_sotnet, cmd_ls print their own sotos> prefix.
          * All other commands (promote, kill, quit, unknown) get it here. */

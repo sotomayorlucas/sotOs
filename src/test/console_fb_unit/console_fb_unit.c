@@ -1,7 +1,9 @@
-/* Host test for the pure console_fb renderer.
+/* Host test for the pure console_fb renderer (scale-tolerant).
  *   cc -DCONSOLE_FB_HOST_TEST -I include src/test/console_fb_unit/console_fb_unit.c \
  *      src/orch/console_fb.c -o /tmp/cfb && /tmp/cfb
- * seL4/gpu calls are #ifdef-guarded out; the test installs a fake fb. */
+ * seL4/gpu calls are #ifdef-guarded out; the test installs a fake fb. The font
+ * is scaled (CONSOLE_SCALE in console_fb.c), so checks scan whole cells rather
+ * than fixed 1:1 pixels. A cell is at most 8*4=32 px; W/H are sized to hold 2 cells. */
 #include <orch/console_fb.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,19 +12,32 @@
 void console_fb_test_install(uint8_t *fb, int w, int h, int stride);
 static int fails = 0;
 #define CHECK(c) do{ if(!(c)){printf("FAIL: %s (line %d)\n",#c,__LINE__);fails++;} }while(0)
+
+/* count foreground (non-black) pixels in the rect [x0,x0+w) x [y0,y0+h). */
+static int fg_in(const uint8_t *fb, int stride, int W, int H, int x0, int y0, int w, int h) {
+    int n = 0;
+    for (int y = y0; y < y0 + h && y < H; ++y)
+        for (int x = x0; x < x0 + w && x < W; ++x) {
+            const uint8_t *p = fb + (size_t)y*stride + (size_t)x*4;
+            if (p[0] || p[1] || p[2]) ++n;
+        }
+    return n;
+}
+
 int main(void) {
-    int W=64,H=32,stride=W*4;
-    uint8_t *fb = calloc((size_t)stride*H,1);
+    int W = 96, H = 48, stride = W*4;   /* >= 2 cells wide (max cell 32px), 1+ rows tall */
+    uint8_t *fb = calloc((size_t)stride*H, 1);
     console_fb_test_install(fb, W, H, stride);
     console_fb_init();
-    console_fb_putc('A');                          /* 'A' row0=0x0C -> cols 2,3 set */
-    uint8_t *p_on  = fb + 0*stride + 2*4;          /* col2 row0 = foreground */
-    uint8_t *p_off = fb + 0*stride + 0*4;          /* col0 row0 = background */
-    CHECK(p_on[0]||p_on[1]||p_on[2]);
-    CHECK(!(p_off[0]||p_off[1]||p_off[2]));
-    console_fb_putc('B');                           /* cursor advanced; cell 1 has fg pixels */
-    int any=0; for(int yy=0;yy<8;++yy) for(int xx=8;xx<16;++xx){uint8_t*q=fb+yy*stride+xx*4; if(q[0]||q[1]||q[2])any=1;}
-    CHECK(any);
+    /* fresh screen: cell 0 is all black. */
+    CHECK(fg_in(fb, stride, W, H, 0, 0, 32, 32) == 0);
+    console_fb_putc('A');
+    /* 'A' lights some foreground pixels in cell 0 (whatever the scale). */
+    CHECK(fg_in(fb, stride, W, H, 0, 0, 32, 32) > 0);
+    console_fb_putc('B');
+    /* cursor advanced → cell 1 (x>=32px at the largest scale, but a small scale
+     * puts it lower; scan from one min-cell-width on) has foreground too. */
+    CHECK(fg_in(fb, stride, W, H, 24, 0, 40, 32) > 0);
     if (!fails) printf("console_fb_unit: ALL PASS\n");
-    return fails?1:0;
+    return fails ? 1 : 0;
 }
