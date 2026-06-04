@@ -8,7 +8,7 @@
 
 #define DOOM_RESX 640
 #define DOOM_RESY 400
-#define DOOM_DUMP_FRAME 120   /* dump after the title fades in */
+#define DOOM_DUMP_FRAME 320   /* gameplay · after the scripted ENTERs reach E1M1 */
 
 extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr, void *buf, size_t size);
 extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr, const void *src, size_t n);

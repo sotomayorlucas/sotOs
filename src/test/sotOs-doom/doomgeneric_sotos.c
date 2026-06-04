@@ -11,8 +11,18 @@
 #include <sys/time.h>
 
 static int g_fb = -1;
-#define DOOM_MAX_FRAMES 200
+#define DOOM_MAX_FRAMES 400
 static int g_frames = 0;
+
+/* Phase 1b · scripted input. doomgeneric polls DG_GetKey each tick; we emit a
+ * sequence of ENTER press/release pairs to walk title → main menu → New Game →
+ * skill → E1M1, so the later frames are REAL gameplay (proves the DG_GetKey
+ * input path drives the engine, not just the title auto-demo). KEY_ENTER=13. */
+static int g_keyq = 0;
+static const struct { int frame; int pressed; unsigned char key; } g_keyseq[] = {
+    { 30,1,13},{ 31,0,13}, { 55,1,13},{ 56,0,13}, { 80,1,13},{ 81,0,13},
+    {105,1,13},{106,0,13}, {130,1,13},{131,0,13}, {155,1,13},{156,0,13},
+};
 
 void DG_Init(void) {
     g_fb = open("/dev/fb0", O_WRONLY);
@@ -22,7 +32,16 @@ void DG_DrawFrame(void) {
     if (g_fb >= 0)
         write(g_fb, DG_ScreenBuffer, (size_t)DOOMGENERIC_RESX * DOOMGENERIC_RESY * 4);
 }
-int DG_GetKey(int* pressed, unsigned char* key) { (void)pressed; (void)key; return 0; }
+int DG_GetKey(int* pressed, unsigned char* key) {
+    int n = (int)(sizeof(g_keyseq) / sizeof(g_keyseq[0]));
+    if (g_keyq < n && g_keyseq[g_keyq].frame <= g_frames) {
+        *pressed = g_keyseq[g_keyq].pressed;
+        *key     = g_keyseq[g_keyq].key;
+        g_keyq++;
+        return 1;
+    }
+    return 0;
+}
 void DG_SetWindowTitle(const char* title) { (void)title; }
 uint32_t DG_GetTicksMs(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
