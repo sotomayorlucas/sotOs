@@ -59,3 +59,4 @@ formal/tla/*.toolbox/
 .superpowers/
 scripts/validate-report.txt
 scripts/soak-report.txt
+external/
