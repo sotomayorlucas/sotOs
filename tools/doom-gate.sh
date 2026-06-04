@@ -23,7 +23,7 @@ uniqhash=$(LC_ALL=C grep -aoE 'fnv1a=0x[0-9a-f]+' "$SLOG" | sort -u | wc -l)
 [ "$uniqhash" -ge 5 ] && echo "PASS · ${uniqhash} distinct frame hashes (a MOVING demo, not a blank/static buffer)" || { echo "FAIL · only ${uniqhash} distinct hashes"; fail=1; }
 [ "$(sg 'doom-shim] .* frames ticked')" -ge 1 ] && echo "PASS · clean exit ([doom-shim] frames ticked + [doom] handler DONE)" || echo "WARN · clean-exit marker not seen"
 if LC_ALL=C grep -aq '\[doom-ppm-begin\]' "$SLOG"; then
-  python3 tools/doom-ppm-decode.py "$SLOG" /tmp/doom-title.ppm >/dev/null 2>&1 && echo "PASS · PPM decoded → /tmp/doom-title.ppm (eyeball: it is the DOOM title screen)" || echo "WARN · PPM block present but decode failed"
+  python3 tools/doom-ppm-decode.py "$SLOG" /tmp/doom-title.ppm >/dev/null 2>&1 && echo "PASS · PPM decoded → /tmp/doom-title.ppm (eyeball: it is DOOM E1M1 gameplay)" || echo "WARN · PPM block present but decode failed"
 else echo "WARN · no PPM block dumped"; fi
 { [ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'unhandled syscall')" -eq 0 ]; } && echo "PASS · no cap/unhandled-syscall fault" || { echo "FAIL · fault"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'DOOM PHASE-1a: PASS' || echo 'DOOM PHASE-1a: FAIL' ) ==="
