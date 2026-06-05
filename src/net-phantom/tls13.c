@@ -600,7 +600,7 @@ static int append_and_seal_hs(tls13_sess_t *s, uint8_t *msgbuf, size_t msg_len,
     if (msg_len == 0) return -1;
     if (th_append(s, msgbuf, msg_len) < 0) return -1;
     if (*opos > outcap) return -1;
-    size_t n = tls13_record_seal(s->s_hs_key, s->s_hs_iv, s->seq_tx++,
+    size_t n = tls13_record_seal(s->suite, s->s_hs_key, s->s_hs_iv, s->seq_tx++,
                                  0x16, msgbuf, msg_len,
                                  out + *opos, outcap - *opos);
     if (n == 0) return -1;
@@ -963,7 +963,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
             else if (s->st == TLS13_ST_APP)      { rxk = s->c_ap_key; rxiv = s->c_ap_iv; }
             else { s->st = TLS13_ST_ERR; return -1; }
 
-            if (tls13_record_open(rxk, rxiv, s->seq_rx, rec, reclen,
+            if (tls13_record_open(s->suite, rxk, rxiv, s->seq_rx, rec, reclen,
                                   ptbuf, sizeof ptbuf, &ptlen, &inner) < 0) {
                 s->st = TLS13_ST_ERR; return -1;
             }
@@ -1008,7 +1008,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
             if (!s->tx_app) { s->seq_tx = 0; s->tx_app = 1; }
 
             if (opos > outcap) { s->st = TLS13_ST_ERR; return -1; }
-            size_t sn = tls13_record_seal(s->s_ap_key, s->s_ap_iv, s->seq_tx++,
+            size_t sn = tls13_record_seal(s->suite, s->s_ap_key, s->s_ap_iv, s->seq_tx++,
                                           0x17, reply, rn,
                                           out + opos, outcap - opos);
             if (sn == 0) { s->st = TLS13_ST_ERR; return -1; }
