@@ -163,6 +163,7 @@ int64_t lucas_sys_utime              (lucas_state_t *, uint64_t, uint64_t, uint6
 int64_t lucas_sys_utimes             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_futimesat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_faccessat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_statx              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* Linux-ABI Tier 2 · modern-binary compatibility (handlers_abi.c) */
 int64_t lucas_sys_prctl              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_clone3             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -490,6 +491,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_futimesat:            return lucas_sys_futimesat;
         case LX_SYS_faccessat:            return lucas_sys_faccessat;
         case LX_SYS_faccessat2:           return lucas_sys_faccessat;  /* same ABI */
+        case LX_SYS_statx:                return lucas_sys_statx;
         /* Linux-ABI Tier 2 · modern-binary compatibility (no clean fallback). */
         case LX_SYS_prctl:                return lucas_sys_prctl;
         case LX_SYS_clone3:               return lucas_sys_clone3;

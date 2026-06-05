@@ -1332,6 +1332,70 @@ int64_t lucas_sys_stat(lucas_state_t *st, uint64_t path_vaddr,
             ? -(int64_t)LX_EFAULT : 0;
 }
 
+/* Linux-ABI · statx(dirfd, path, flags, mask, statxbuf).  Modern glibc/musl
+ * coreutils (ls/stat/find) use statx; without it they fall back to fstatat,
+ * and the strace shows `statx = -1 ENOSYS` — a honeypot tell.  Implement the
+ * path-based AT_FDCWD case (the dominant one) by reusing the VFS stat and
+ * translating lx_stat → struct statx.  The fd/AT_EMPTY_PATH case returns
+ * ENOSYS so glibc cleanly falls back to fstat (which is handled). */
+struct lx_statx_ts { int64_t tv_sec; uint32_t tv_nsec; int32_t __res; };
+struct lx_statx {
+    uint32_t stx_mask, stx_blksize;
+    uint64_t stx_attributes;
+    uint32_t stx_nlink, stx_uid, stx_gid;
+    uint16_t stx_mode; uint16_t __spare0[1];
+    uint64_t stx_ino, stx_size, stx_blocks, stx_attributes_mask;
+    struct lx_statx_ts stx_atime, stx_btime, stx_ctime, stx_mtime;
+    uint32_t stx_rdev_major, stx_rdev_minor, stx_dev_major, stx_dev_minor;
+    uint64_t stx_mnt_id;
+    uint64_t __spare2[13];
+};
+#ifndef LX_AT_FDCWD
+#define LX_AT_FDCWD ((int64_t)-100)
+#endif
+#define LX_AT_EMPTY_PATH 0x1000
+#define LX_STATX_BASIC_STATS 0x000007ffU
+
+int64_t lucas_sys_statx(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
+                        uint64_t flags, uint64_t mask, uint64_t statxbuf,
+                        uint64_t _a5) {
+    (void)mask; (void)_a5;
+    /* fd-relative / AT_EMPTY_PATH → ENOSYS so glibc falls back to fstat. */
+    if ((int64_t)(int)dirfd != LX_AT_FDCWD || (flags & LX_AT_EMPTY_PATH))
+        return -(int64_t)LX_ENOSYS;
+    char rawpath[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
+        return -(int64_t)LX_EFAULT;
+    char path[LUCAS_PATH_MAX];
+    lucas_resolve_path(st, rawpath, path, sizeof(path));
+    if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
+        return -(int64_t)LUCAS_EACCES_VAL;
+    const char *suffix;
+    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+    if (!m || !m->ops->stat) return -(int64_t)2;   /* -ENOENT */
+    struct lx_stat sb;
+    int rc = m->ops->stat(m->backend_state, suffix, &sb);
+    if (rc < 0) return (int64_t)rc;
+
+    struct lx_statx sx;
+    memset(&sx, 0, sizeof(sx));
+    sx.stx_mask    = LX_STATX_BASIC_STATS;
+    sx.stx_blksize = (uint32_t)sb.st_blksize;
+    sx.stx_nlink   = (uint32_t)sb.st_nlink;
+    sx.stx_uid     = sb.st_uid;
+    sx.stx_gid     = sb.st_gid;
+    sx.stx_mode    = (uint16_t)sb.st_mode;
+    sx.stx_ino     = sb.st_ino;
+    sx.stx_size    = (uint64_t)sb.st_size;
+    sx.stx_blocks  = (uint64_t)sb.st_blocks;
+    sx.stx_atime.tv_sec = (int64_t)sb.st_atime; sx.stx_atime.tv_nsec = (uint32_t)sb.st_atime_nsec;
+    sx.stx_mtime.tv_sec = (int64_t)sb.st_mtime; sx.stx_mtime.tv_nsec = (uint32_t)sb.st_mtime_nsec;
+    sx.stx_ctime.tv_sec = (int64_t)sb.st_ctime; sx.stx_ctime.tv_nsec = (uint32_t)sb.st_ctime_nsec;
+    sx.stx_btime   = sx.stx_mtime;
+    return lucas_copy_to_client(st, statxbuf, &sx, sizeof(sx))
+            ? -(int64_t)LX_EFAULT : 0;
+}
+
 int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
                         uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
