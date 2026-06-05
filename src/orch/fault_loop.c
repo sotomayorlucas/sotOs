@@ -39,6 +39,8 @@ extern int  g_doom_request;    /* M2 · operator typed 'doom' in the terminal */
 extern void orch_spawn_doom_pool(void);  /* spawn Doom into the current fault loop */
 extern int  g_python_request;  /* attacker execve('python') in the honey shell */
 extern void orch_spawn_python_pool(void);/* spawn CPython into the current fault loop */
+extern int  kbd_f12_take(void);/* F12 toggle · operator pressed F12 (clears) */
+extern int  g_bbsh_exit_f12;   /* set when this loop exits because of F12 (vs a guest exit) */
 
 void orch_fault_loop(seL4_CPtr shared_ep) {
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
@@ -66,6 +68,32 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             if (g_python_request) {          /* attacker ran 'python' → spawn CPython here */
                 g_python_request = 0;
                 orch_spawn_python_pool();
+            }
+            if (kbd_f12_take()) {            /* operator pressed F12 → hand the window
+                                             * back to the sotShell operator console */
+                g_bbsh_exit_f12 = 1;
+                /* Tear the interactive primary (slot 0) down EXACTLY like a guest
+                 * exit (the result==1 path below) so alive_count→0 and this loop
+                 * returns via its NATURAL condition — that is the path whose
+                 * reply-to-sotShell works.  A bare `break` returns through a
+                 * different door (last op was an empty NBRecv) and the bbsh
+                 * handler's post-loop seL4_Reply never reaches sotShell. */
+                lucas_state_t *prim = sotbox_get_slot(0);   /* NULL when slot free */
+                if (prim) {
+                    int slot = prim->slot_index;
+                    sotbox_record_exit(prim->fake_pid, 0);
+                    if (prim->waiting_reply_cap != 0) {
+                        cspacepath_t rp;
+                        vka_cspace_make_path(prim->vka, prim->waiting_reply_cap, &rp);
+                        seL4_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
+                        vka_cspace_free(prim->vka, prim->waiting_reply_cap);
+                        prim->waiting_reply_cap = 0;
+                    }
+                    sotbox_destroy(slot);
+                    sotbox_free_slot(slot);
+                    sotbox_fork_release_storage(prim);
+                }
+                continue;   /* alive_count==0 next check → loop returns like a guest exit */
             }
             lucas_console_resume_parked();   /* wake a shell parked on read(fd0) */
             orch_bytepipe_drain_in_p2c_pub();/* SSH replies flow while busybox runs */

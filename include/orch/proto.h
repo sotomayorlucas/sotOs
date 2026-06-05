@@ -516,6 +516,36 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * keyboard busybox terminal (no auto-demo / no churn spam). */
 #define ORCH_OP_QUERY_INTERACTIVE 41
 
+/* F12 toggle · operator console keyboard fetch.  In the interactive (GTK
+ * window / virtio-keyboard) boot, the operator's sotShell reads the UART, which
+ * the GTK keyboard does not feed.  ORCH_OP_GETKEY lets sotShell poll orch for a
+ * keyboard byte so the operator console becomes keyboard-driven.  orch runs
+ * kbd_poll() then replies:
+ *   label = 0 · no byte available (non-blocking)
+ *   label = 1 · one byte ready in MR(0)
+ *   label = 2 · F12 pressed → sotShell switches back to the honey shell
+ * Used ONLY while the operator console is active (gated sotShell-side), so the
+ * headless demo / smoke serial path is unchanged. */
+#define ORCH_OP_GETKEY 42
+
+/* Badge for the sotShell command EP (orch_spawn_native mints sotShell's cap with
+ * it).  orch's shell-window NBRecv MUST distinguish "real op arrived" from
+ * "nothing pending": the seL4 kernel writes this badge into the badge register on
+ * a successful NBRecv and zeroes it via doNBRecvFailedTransfer on a failed one —
+ * but it does NOT touch the MessageInfo register on failure, so the returned
+ * label is STALE.  Testing the label (== 0) for "empty" is therefore unreliable
+ * (a stale non-zero label busy-floods the op handler); testing shell_badge == 0
+ * is correct.  Same rationale as BADGE_SOTCRON_OPERATOR. */
+#define BADGE_SOTSHELL_OPERATOR 0xC0FFEAUL
+
+/* F12 toggle · render the operator console to the GTK framebuffer.  sotShell is a
+ * native process whose printf goes to the kernel debug console (serial), NOT
+ * through orch's console_fb — so the operator console was invisible in the
+ * window.  While the operator console is active sotShell tees its stdout here:
+ * MR(0)=byte count (<=64), MR(1..8)=packed bytes; orch renders each via
+ * console_fb_putc (which also parses ANSI, so a \033[2J clear works). */
+#define ORCH_OP_FB_PUTS 43
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* fake_pid (0 for system ring, e.g. DNS) */
