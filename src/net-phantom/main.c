@@ -26,6 +26,7 @@
 #include <net-phantom/personae.h>
 #include <net-phantom/inbound_http.h>
 #include <net-phantom/inbound_ssh.h>
+#include <net-phantom/tls13.h>
 #include <sotnet/bytepipe.h>
 #include <sotnet/bytepipe_frame.h>
 #include "tls_selftest.h"
@@ -138,6 +139,42 @@ static tls_sess_t *tls_sess_get_inbound(uint16_t conn_id) {
     printf("[phantom-srv] inbound TLS session open · conn=%u slot=%ld\n",
            conn_id, (long)(s - g_tls_in_sess));
     return s;
+}
+
+/* ε1 · TLS 1.3 inbound sessions, keyed by conn_id, separate LRU from the 1.2 table. */
+#define TLS13_IN_MAX 4
+static tls13_sess_t g_tls13_in[TLS13_IN_MAX];
+static uint32_t     g_tls13_in_clock;
+
+/* per-conn version decision: 0 = undecided, 1 = TLS1.3, 2 = TLS1.2 (mine2g) */
+static struct { uint16_t conn_id; uint8_t decided; } g_tls_ver[8];
+
+static uint8_t tls_ver_decide(uint16_t conn_id, const uint8_t *firstframe, uint32_t len) {
+    for (int i = 0; i < 8; i++)
+        if (g_tls_ver[i].decided && g_tls_ver[i].conn_id == conn_id) return g_tls_ver[i].decided;
+    int is13 = tls13_clienthello_offers_13(firstframe, len);
+    uint8_t d = (is13 == 1) ? 1 : 2;
+    /* record it (find a free slot first; fall back to overwriting slot 0) */
+    for (int i = 0; i < 8; i++) {
+        if (!g_tls_ver[i].decided) { g_tls_ver[i].conn_id = conn_id; g_tls_ver[i].decided = d; return d; }
+    }
+    g_tls_ver[0].conn_id = conn_id; g_tls_ver[0].decided = d; return d;
+}
+
+static tls13_sess_t *tls13_in_get(uint16_t conn_id) {
+    g_tls13_in_clock++;
+    tls13_sess_t *lru = &g_tls13_in[0];
+    for (int i = 0; i < TLS13_IN_MAX; i++) {
+        tls13_sess_t *s = &g_tls13_in[i];
+        if (s->used && s->conn_id == conn_id) { s->last_seen = g_tls13_in_clock; return s; }
+        if (!s->used) lru = s;
+        else if (lru->used && s->last_seen < lru->last_seen) lru = s;
+    }
+    memset(lru, 0, sizeof *lru);
+    lru->used = 1; lru->conn_id = conn_id; lru->last_seen = g_tls13_in_clock;
+    printf("[phantom-srv] inbound TLS1.3 session open · conn=%u slot=%ld\n",
+           conn_id, (long)(lru - g_tls13_in));
+    return lru;
 }
 
 int main(int argc, char *argv[]) {
@@ -455,6 +492,30 @@ int main(int argc, char *argv[]) {
                             printf("[phantom-srv] ssh-shell KILL · conn=%u → orch\n", fh.conn_id);
                         }
                     } else if (fh.local_port == 443) {
+                        if (tls_ver_decide(fh.conn_id, fbuf, fh.len) == 1) {
+                            /* ε1 · TLS 1.3 path: feed the inbound frame; push any produced records. */
+                            tls13_sess_t *t = tls13_in_get(fh.conn_id);
+                            static uint8_t t13_out[8192];
+                            uint32_t t13_olen = 0;
+                            int rc = tls13_inbound_feed(t, fbuf, fh.len, t13_out, sizeof t13_out, &t13_olen, http_route);
+                            if (rc == 0 && t13_olen) {
+                                uint32_t off = 0;
+                                const uint32_t lim = BYTEPIPE_DATA_BYTES - BYTEPIPE_FRAME_HDR_SZ;
+                                while (off < t13_olen) {
+                                    uint32_t k = (t13_olen - off < lim) ? (t13_olen - off) : lim;
+                                    bytepipe_push_frame(in_p2c, fh.conn_id, 443, t13_out + off, k);
+                                    off += k;
+                                }
+                            }
+                            if (rc != 0) {
+                                printf("[phantom-srv] inbound TLS1.3 error · conn=%u\n", fh.conn_id);
+                                t->used = 0;
+                            } else {
+                                printf("[phantom-srv] inbound TLS1.3 · conn=%u in=%u out=%u\n",
+                                       fh.conn_id, fh.len, t13_olen);
+                            }
+                        } else {
+                        /* TLS 1.2 mine2g path — UNCHANGED */
                         /* N2-R Phase C · terminate real TLS per conn_id, serve http_route
                          * inside the tunnel.  Reuses the SHIPPED BearSSL record-pump. */
                         tls_sess_t *s = tls_sess_get_inbound(fh.conn_id);
@@ -507,6 +568,7 @@ int main(int argc, char *argv[]) {
                         int terr = br_ssl_engine_last_error(eng);
                         if (terr != 0) { printf("[phantom-srv] inbound TLS error · conn=%u err=%d\n", fh.conn_id, terr); s->used = 0; }
                         if (pushed) printf("[phantom-srv] inbound HTTPS · conn=%u pushed=%u bytes\n", fh.conn_id, pushed);
+                        } /* end TLS 1.2 mine2g else */
                     } else {
                         /* Unknown ports keep echoing (harmless). */
                         bytepipe_push_frame(in_p2c, fh.conn_id, fh.local_port, fbuf, fh.len);
