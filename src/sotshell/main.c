@@ -4203,6 +4203,7 @@ int main(int argc, char *argv[]) {
      * autonomous demo can run.  L4-Phase-C (real interactive console)
      * replaces this with polled serial reads. */
     static const char *demo_commands[] = {
+        "bbsh",   /* GATE-TEMP · auto-reverted by tools/bbsh-gate.sh */
         /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no honey,
          * no cred path · produces no sentinel promotion → the contrast for
          * the later deception phase). */

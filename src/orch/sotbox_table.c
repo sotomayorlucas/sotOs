@@ -197,9 +197,13 @@ void sotbox_destroy(int slot) {
         int sh_pid = sh->fake_pid;
         sotbox_destroy(s);                  /* recursion depth 1 (root owner only) */
         sotbox_free_slot(s);
-        sotbox_fork_release_storage(sh);
+        /* Mark exited + record the zombie BEFORE releasing the child_storage idx:
+         * fork_release_storage frees sh's child_storage[] slot, after which `sh`
+         * may be reused by a future fork — so it must be the LAST touch of `sh`.
+         * (Safe today single-threaded, but the order makes the contract explicit.) */
         sh->exited = 1;
         sotbox_record_exit(sh_pid, 137);    /* 128+SIGKILL · reaped with owner */
+        sotbox_fork_release_storage(sh);    /* LAST touch of sh (frees its storage idx) */
     }
 
     /* Revoke the arena untyped → TCB, client CNode (+ its EP copy), vspace/PML4,
