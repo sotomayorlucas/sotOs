@@ -72,6 +72,25 @@ int main(void)
     assert(r == -1);
     printf("tampered-tag rejected OK\n");
 
+    /* --- error-path: too-short record must return -1 --- */
+    {
+        uint8_t tmp[64]; size_t tl; uint8_t it;
+        /* 5 bytes total — below the minimum (header + 16-byte tag = 21) */
+        assert(tls13_record_open(KEY, IV, 0,
+                                 (const uint8_t[]){0x17,0x03,0x03,0x00,0x10}, 5,
+                                 tmp, sizeof tmp, &tl, &it) == -1);
+        printf("error-path too-short OK\n");
+    }
+
+    /* --- error-path: truncated record (length-inconsistent) must return -1 --- */
+    {
+        uint8_t tmp[64]; size_t tl; uint8_t it;
+        /* REC0 with the last byte removed — ct_len header field no longer matches */
+        assert(tls13_record_open(KEY, IV, 0, REC0, sizeof(REC0) - 1,
+                                 tmp, sizeof tmp, &tl, &it) == -1);
+        printf("error-path truncated OK\n");
+    }
+
     printf("test_aead OK\n");
     return 0;
 }

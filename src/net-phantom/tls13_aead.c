@@ -22,11 +22,14 @@ size_t tls13_record_seal(const uint8_t key[16], const uint8_t iv[12], uint64_t s
                          uint8_t inner_type, const uint8_t *pt, size_t pt_len,
                          uint8_t *out, size_t out_cap)
 {
+    /* Overflow-safe capacity guard: need at least 5 (header) + pt_len + 1 (inner_type) + 16 (GCM tag) */
+    if (out_cap < 22 || pt_len > out_cap - 22) return 0;
+
     /* inner_plaintext = content || inner_type_byte  (ε1: zero padding) */
     size_t inner_len = pt_len + 1;
     size_t ct_len    = inner_len + 16;   /* +16-byte GCM tag */
     size_t rec_len   = 5 + ct_len;
-    if (rec_len > out_cap) return 0;
+    if (rec_len > out_cap) return 0;     /* redundant but kept for clarity */
 
     /* 5-byte TLSCiphertext header */
     uint8_t *hdr = out;
@@ -88,7 +91,7 @@ int tls13_record_open(const uint8_t key[16], const uint8_t iv[12], uint64_t seq,
     br_gcm_run(&gc, 0 /* decrypt */, pt, inner_len);
 
     /* Constant-time tag check against the tag bytes in the original record */
-    if (!br_gcm_check_tag(&gc, rec + 5 + inner_len)) return -1;
+    if (!br_gcm_check_tag(&gc, rec + 5 + inner_len)) { memset(pt, 0, inner_len); return -1; }
 
     /* Strip trailing zero padding; last non-zero byte is the content type */
     size_t n = inner_len;
