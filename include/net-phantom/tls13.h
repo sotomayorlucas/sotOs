@@ -122,6 +122,8 @@ typedef struct {
     int     has_p384_share;
     int     p384_in_groups;     /* secp384r1 (0x0018) listed in supported_groups */
     int     suite_1301;         /* TLS_AES_128_GCM_SHA256 offered */
+    int     suite_1302;         /* TLS_AES_256_GCM_SHA384 offered */
+    int     suite_1303;         /* TLS_CHACHA20_POLY1305_SHA256 offered */
     int     sigalg_0804;        /* rsa_pss_rsae_sha256 offered */
     uint8_t session_id[32];
     uint8_t session_id_len;
@@ -142,10 +144,11 @@ int tls13_clienthello_offers_13(const uint8_t *rec, uint32_t reclen);
  * Returns the total written length, or 0 on overflow (caller buf too small). */
 
 /* ServerHello (hs_type=0x02). rng_fill provides the 32-byte random.
+ * cipher_suite = the selected suite id (0x1301/0x1302/0x1303).
  * key_share = u16(group) || u16(srv_pub_len) || srv_pub.
  * srv_pub_len is the on-wire key length: 32 (X25519), 65 (P-256), 97 (P-384). */
 size_t tls13_make_serverhello(uint8_t *out, size_t cap,
-                              uint16_t group,
+                              uint16_t suite_id, uint16_t group,
                               const uint8_t *srv_pub, uint16_t srv_pub_len,
                               const uint8_t *session_id, uint8_t sid_len,
                               void (*rng_fill)(uint8_t *, size_t));
@@ -164,16 +167,21 @@ size_t tls13_make_certverify(uint8_t *out, size_t cap,
                              const uint8_t *th, size_t th_len,
                              void (*rng_fill)(uint8_t *, size_t));
 
-/* Finished (hs_type=0x14): HMAC-SHA256(finished_key, th) verify_data. */
+/* Finished (hs_type=0x14): verify_data = HMAC-H(finished_key, th), where H is
+ * the suite hash (SHA-256 for 0x1301/0x1303, SHA-384 for 0x1302).  finished_key
+ * and th must each hold suite->hash_len bytes (32 or 48). */
 size_t tls13_make_finished(uint8_t *out, size_t cap,
-                           const uint8_t finished_key[32],
-                           const uint8_t th[32]);
+                           const tls13_suite_t *suite,
+                           const uint8_t *finished_key,
+                           const uint8_t *th);
 
 /* ── Task 9: HelloRetryRequest ────────────────────────────────────────────
  * HRR is a ServerHello (hs_type=0x02) carrying the fixed special random
  * (RFC 8446 §4.1.3) and a key_share extension that names the selected group
  * but carries NO key — asking the client to retry with a share for `group`.
+ * cipher_suite = the selected suite id (must match the eventual ServerHello).
  * Returns the total handshake-message length, or 0 on overflow. */
-size_t tls13_make_hrr(uint8_t *out, size_t cap, uint16_t group,
+size_t tls13_make_hrr(uint8_t *out, size_t cap,
+                      uint16_t suite_id, uint16_t group,
                       const uint8_t *session_id, uint8_t sid_len);
 #endif

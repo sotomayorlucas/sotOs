@@ -11,10 +11,18 @@
  * key_share, NO HRR, state WAIT_FINISHED, and the X-coord shared secret has the
  * curve's length. */
 #include <net-phantom/tls13.h>
+#include <net-phantom/tls13_keysched.h>
+#include <bearssl.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
+
+/* AEAD seal/open + wire helpers (declared in the .c units linked in SRC_DRV). */
+size_t tls13_record_seal(const tls13_suite_t *suite, const uint8_t *key,
+                         const uint8_t iv[12], uint64_t seq,
+                         uint8_t inner_type, const uint8_t *pt, size_t pt_len,
+                         uint8_t *out, size_t out_cap);
 
 /* Real OpenSSL 1.3 ClientHello (identical capture used by test_parse.c). */
 static const char CH_HEX[] =
@@ -276,6 +284,192 @@ static int run_share_curve(const char *curve, uint16_t group,
     return 0;
 }
 
+/* ── ε3 A5: 0x1302 (TLS_AES_256_GCM_SHA384) suite selection end-to-end ──────
+ *
+ * A CH offering BOTH 0x1302 and 0x1301 with an X25519 key_share must make the
+ * server SELECT 0x1302 (server-preference 0x1302 > 0x1303 > 0x1301).  Then:
+ *   - the ServerHello carries cipher_suite 0x1302,
+ *   - the key schedule runs the SHA-384 (48B) ladder (s.suite->hash_len == 48),
+ *   - the server drives to WAIT_FINISHED,
+ *   - a correctly-formed 48-byte client Finished (HMAC-SHA-384 over the CH..sFin
+ *     transcript with c_finished_key) is ACCEPTED (state → APP),
+ *   - a one-byte-tampered client Finished is REJECTED (state → ERR). */
+
+/* Real on-curve X25519 client public key (32B), lifted from the openssl CH
+ * capture above.  X25519 has no all-zero-output for a real point, so
+ * derive_ecdhe accepts it. */
+static const uint8_t X25519_CLI_PUB[32] = {
+    0xf5,0x59,0x54,0x79,0x15,0xb2,0xba,0x80,0xe0,0xb8,0x42,0x9a,0xd8,0x0f,0x59,0xab,
+    0xc5,0xe1,0x0d,0x15,0xa5,0x5b,0xf4,0x28,0x00,0xf1,0xbc,0xce,0xa8,0x21,0xe2,0x1e
+};
+
+/* Build a CH offering cipher_suites {first, second} (use 0 to omit `second`),
+ * supported_groups X25519, and a single X25519 key_share.  Returns rec length. */
+static uint32_t build_suite_ch(uint16_t first, uint16_t second)
+{
+    cn = 0;
+    c8(0x16); c16(0x0301);
+    uint32_t rec_len_at = cn; c16(0);
+
+    uint32_t hs_start = cn;
+    c8(0x01);
+    uint32_t hs_len_at = cn; c24(0);
+    uint32_t body_start = cn;
+
+    c16(0x0303);                                /* legacy_version */
+    for (int i = 0; i < 32; i++) c8((uint8_t)(0xC0 + i));   /* random */
+    c8(32); for (int i = 0; i < 32; i++) c8((uint8_t)(0x30 + i)); /* session_id */
+    if (second) { c16(4); c16(first); c16(second); }   /* cipher_suites (2) */
+    else        { c16(2); c16(first); }                /* cipher_suites (1) */
+    c8(1); c8(0x00);                            /* compression */
+
+    uint32_t ext_len_at = cn; c16(0);
+    uint32_t ext_start = cn;
+
+    c16(0x002b); c16(3); c8(2); c16(0x0304);    /* supported_versions */
+    c16(0x000a); c16(4); c16(2); c16(0x001d);   /* supported_groups: X25519 */
+    /* signature_algorithms: offer BOTH rsa_pss_rsae_sha256 (0x0804) and
+     * rsa_pss_rsae_sha384 (0x0805) so 0x1302's sigalg is acceptable. */
+    c16(0x000d); c16(6); c16(4); c16(0x0804); c16(0x0805);
+
+    /* key_share: one X25519 KeyShareEntry. */
+    {
+        uint16_t entry    = 2 + 2 + 32;          /* group + klen + key */
+        uint16_t ext_body = 2 + entry;           /* client_shares vec len + entry */
+        c16(0x0033); c16(ext_body);
+        c16(entry);
+        c16(0x001d);                             /* X25519 */
+        c16(32);
+        cn_(X25519_CLI_PUB, 32);
+    }
+
+    uint16_t extlen = (uint16_t)(cn - ext_start);
+    CRAFT[ext_len_at]     = (uint8_t)(extlen >> 8);
+    CRAFT[ext_len_at + 1] = (uint8_t)extlen;
+
+    uint32_t bodylen = cn - body_start;
+    CRAFT[hs_len_at]     = (uint8_t)(bodylen >> 16);
+    CRAFT[hs_len_at + 1] = (uint8_t)(bodylen >> 8);
+    CRAFT[hs_len_at + 2] = (uint8_t)bodylen;
+
+    uint16_t fraglen = (uint16_t)(cn - hs_start);
+    CRAFT[rec_len_at]     = (uint8_t)(fraglen >> 8);
+    CRAFT[rec_len_at + 1] = (uint8_t)fraglen;
+    return cn;
+}
+
+/* Seal a client Finished record under the client handshake key.  verify_data is
+ * HMAC(suite hash)(c_finished_key, transcript_hash(CH..server Finished)).  If
+ * `tamper` is set, flip one byte of verify_data first.  Returns sealed len. */
+static size_t make_client_finished(const tls13_sess_t *s, int tamper,
+                                   uint8_t *out, size_t cap)
+{
+    const tls13_suite_t *su = s->suite;
+    size_t hlen = su->hash_len;
+    const br_hash_class *vt = (const br_hash_class *)su->hash_vtable;
+
+    uint8_t th[48], vd[48];
+    tls13_transcript_hash(su, s->th_buf, s->th_len, th);
+
+    br_hmac_key_context kc; br_hmac_context hc;
+    br_hmac_key_init(&kc, vt, s->c_finished_key, hlen);
+    br_hmac_init(&hc, &kc, hlen);
+    br_hmac_update(&hc, th, hlen);
+    br_hmac_out(&hc, vd);
+    if (tamper) vd[0] ^= 0x01;
+
+    /* msg = 0x14 || u24(hlen) || verify_data(hlen) */
+    uint8_t msg[4 + 48];
+    msg[0] = 0x14;
+    msg[1] = 0x00; msg[2] = (uint8_t)(hlen >> 8); msg[3] = (uint8_t)hlen;
+    memcpy(msg + 4, vd, hlen);
+
+    return tls13_record_seal(su, s->c_hs_key, s->c_hs_iv, /*seq*/0,
+                             0x16, msg, 4 + hlen, out, cap);
+}
+
+static int case_1302_select(void)
+{
+    fprintf(stdout, "--- ε3: 0x1302 suite selection (SHA-384, AES-256-GCM) ---\n");
+
+    /* Offer 0x1302 + 0x1301 (server must prefer 0x1302). */
+    uint32_t chlen = build_suite_ch(TLS13_AES_256_GCM_SHA384,
+                                    TLS13_AES_128_GCM_SHA256);
+    uint8_t *chbuf = malloc(chlen);
+    memcpy(chbuf, CRAFT, chlen);
+
+    /* Sanity: parser flags both suites. */
+    tls13_clienthello_t parsed;
+    ASSERT(tls13_parse_clienthello(chbuf, chlen, &parsed) == 0, "0x1302 CH parses");
+    ASSERT(parsed.ok, "CH offers TLS 1.3");
+    ASSERT(parsed.suite_1302, "parser flags suite_1302");
+    ASSERT(parsed.suite_1301, "parser flags suite_1301 (also offered)");
+    ASSERT(parsed.has_x25519_share, "CH has an X25519 key_share");
+
+    tls13_sess_t s;
+    memset(&s, 0, sizeof s);
+    s.st = TLS13_ST_START;
+
+    uint8_t out[16384];
+    uint32_t outlen = 0;
+    int r = tls13_inbound_feed(&s, chbuf, chlen, out, sizeof out, &outlen, dummy_app);
+
+    ASSERT(r == 0, "tls13_inbound_feed returns 0 (0x1302 happy path)");
+    ASSERT(s.hrr_sent == 0, "no HelloRetryRequest (X25519 share honored)");
+    ASSERT(s.st == TLS13_ST_WAIT_FINISHED, "state == WAIT_FINISHED");
+    ASSERT(s.suite != NULL, "s.suite set");
+    ASSERT(s.suite->id == TLS13_AES_256_GCM_SHA384, "server SELECTED 0x1302 (preference)");
+    ASSERT(s.suite->hash_len == 48, "selected suite is SHA-384 (48B)");
+    ASSERT(s.suite->key_len == 32, "selected suite is AES-256 (32B key)");
+
+    /* ServerHello must carry cipher_suite 0x1302 (not the hardcoded 0x1301). */
+    uint32_t shoff = 0;
+    long shlen = find_record(out, outlen, 0x16, &shoff);
+    ASSERT(shlen > 0, "ServerHello record located");
+    const uint8_t *sh = out + shoff;
+    ASSERT(sh[0] == 0x02, "ServerHello handshake type 0x02");
+    /* cipher_suite sits after: type(1)+len(3)+ver(2)+random(32)+sid_len(1)+sid. */
+    uint8_t sid_len = sh[1+3+2+32];
+    const uint8_t *cs = sh + 1+3+2+32+1 + sid_len;
+    ASSERT(cs[0] == 0x13 && cs[1] == 0x02, "ServerHello cipher_suite == 0x1302");
+
+    /* The 48B schedule fields must be non-zero past byte 32 (SHA-384 ran, not
+     * a truncated SHA-256 schedule). */
+    int hi_nz = 0; for (int i = 32; i < 48; i++) if (s.s_finished_key[i]) { hi_nz = 1; break; }
+    ASSERT(hi_nz, "s_finished_key bytes 32..47 non-zero (SHA-384 finished_key)");
+    int sec_hi_nz = 0; for (int i = 32; i < 48; i++) if (s.master_secret[i]) { sec_hi_nz = 1; break; }
+    ASSERT(sec_hi_nz, "master_secret bytes 32..47 non-zero (SHA-384 secret)");
+    int apkey_hi_nz = 0; for (int i = 16; i < 32; i++) if (s.s_ap_key[i]) { apkey_hi_nz = 1; break; }
+    ASSERT(apkey_hi_nz, "s_ap_key bytes 16..31 non-zero (AES-256 32B key)");
+
+    /* A correctly-formed 48B client Finished must be ACCEPTED. */
+    {
+        tls13_sess_t sok = s;       /* copy: WAIT_FINISHED, suite=0x1302, keys set */
+        uint8_t fin[256];
+        size_t  fn = make_client_finished(&sok, /*tamper*/0, fin, sizeof fin);
+        ASSERT(fn > 0, "client Finished sealed");
+        uint8_t out2[4096]; uint32_t outlen2 = 0;
+        int r2 = tls13_inbound_feed(&sok, fin, (uint32_t)fn, out2, sizeof out2, &outlen2, dummy_app);
+        ASSERT(r2 == 0, "valid 48B client Finished accepted (returns 0)");
+        ASSERT(sok.st == TLS13_ST_APP, "state advanced to APP after valid Finished");
+    }
+
+    /* A tampered client Finished must be REJECTED. */
+    {
+        tls13_sess_t sbad = s;
+        uint8_t fin[256];
+        size_t  fn = make_client_finished(&sbad, /*tamper*/1, fin, sizeof fin);
+        ASSERT(fn > 0, "tampered client Finished sealed");
+        uint8_t out3[4096]; uint32_t outlen3 = 0;
+        int r3 = tls13_inbound_feed(&sbad, fin, (uint32_t)fn, out3, sizeof out3, &outlen3, dummy_app);
+        ASSERT(r3 == -1, "tampered client Finished rejected (returns -1)");
+        ASSERT(sbad.st == TLS13_ST_ERR, "state == ERR after tampered Finished");
+    }
+
+    free(chbuf);
+    return 0;
+}
+
 int main(void)
 {
     fprintf(stdout, "=== test_driver: tls13_inbound_feed server flight ===\n");
@@ -307,16 +501,23 @@ int main(void)
     const uint8_t *sh = out + shoff;
     ASSERT(sh[0] == 0x02, "ServerHello handshake type 0x02");
 
-    /* Scan the SH fragment for the selected cipher suite 0x1301. */
-    int found_suite = 0, found_ks = 0;
+    /* The real openssl CH_HEX offers cipher_suites { 1302 1303 1301 1304 }, so
+     * the server-preference policy (0x1302 > 0x1303 > 0x1301) MUST select 0x1302.
+     * Read the cipher_suite at its exact body offset (after type+len+ver+random+
+     * sid_len+sid) rather than scanning (which could false-match key bytes). */
+    ASSERT(s.suite != NULL && s.suite->id == TLS13_AES_256_GCM_SHA384,
+           "server selected 0x1302 (server preference) for the real openssl CH");
+    uint8_t sid_len = sh[1+3+2+32];
+    const uint8_t *cs = sh + 1+3+2+32+1 + sid_len;
+    ASSERT(cs[0] == 0x13 && cs[1] == 0x02, "ServerHello cipher_suite == 0x1302");
+
+    int found_ks = 0;
     for (long i = 0; i + 1 < shlen; i++) {
-        if (sh[i] == 0x13 && sh[i+1] == 0x01) found_suite = 1;
         /* key_share ext: 00 33 00 24 00 1d 00 20 ... */
         if (i + 7 < shlen && sh[i]==0x00 && sh[i+1]==0x33 &&
             sh[i+2]==0x00 && sh[i+3]==0x24 && sh[i+4]==0x00 && sh[i+5]==0x1d)
             found_ks = 1;
     }
-    ASSERT(found_suite, "ServerHello selects suite 0x1301");
     ASSERT(found_ks, "ServerHello carries an X25519 key_share (0033 0024 001d)");
 
     /* Right after the ServerHello must come a change_cipher_spec record. */
@@ -352,6 +553,9 @@ int main(void)
     /* ── ε2 task 6: prime-curve key_share happy paths (honor the sent share) ── */
     if (run_share_curve("P256", TLS13_GROUP_SECP256R1, 65, 32) != 0) return 1;
     if (run_share_curve("P384", TLS13_GROUP_SECP384R1, 97, 48) != 0) return 1;
+
+    /* ── ε3 A5: 0x1302 (TLS_AES_256_GCM_SHA384) end-to-end selection. ── */
+    if (case_1302_select() != 0) return 1;
 
     fprintf(stdout, "=== PASS ===\n");
     return 0;
