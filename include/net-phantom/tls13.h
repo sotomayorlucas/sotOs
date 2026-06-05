@@ -46,6 +46,11 @@ typedef struct tls13_sess {
 
     uint8_t       legacy_session_id[32];
     uint8_t       legacy_session_id_len;
+
+    /* HelloRetryRequest (RFC 8446 §4.1.4): set once we have emitted an HRR.
+     * State stays TLS13_ST_START while awaiting CH2; hrr_sent disambiguates
+     * the first ClientHello (CH1) from the retry (CH2). */
+    uint8_t       hrr_sent;
 } tls13_sess_t;
 
 typedef uint32_t (*tls13_app_fn)(const uint8_t *req, uint32_t reqlen,
@@ -104,4 +109,12 @@ size_t tls13_make_certverify(uint8_t *out, size_t cap,
 size_t tls13_make_finished(uint8_t *out, size_t cap,
                            const uint8_t finished_key[32],
                            const uint8_t th[32]);
+
+/* ── Task 9: HelloRetryRequest ────────────────────────────────────────────
+ * HRR is a ServerHello (hs_type=0x02) carrying the fixed special random
+ * (RFC 8446 §4.1.3) and a key_share extension that names X25519 (0x001d) but
+ * carries NO key — asking the client to retry with an X25519 share.
+ * Returns the total handshake-message length, or 0 on overflow. */
+size_t tls13_make_hrr(uint8_t *out, size_t cap,
+                      const uint8_t *session_id, uint8_t sid_len);
 #endif

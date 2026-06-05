@@ -383,6 +383,78 @@ size_t tls13_make_serverhello(uint8_t *out, size_t cap,
     return (size_t)(p - out);
 }
 
+/* ── HelloRetryRequest (Task 9) ──────────────────────────────────────────
+ * RFC 8446 §4.1.4: HRR has the same structure as ServerHello but with the
+ * fixed special random and a key_share extension that names the selected
+ * group (X25519, 0x001d) WITHOUT a key.
+ *
+ * The special random (§4.1.3): SHA-256("HelloRetryRequest"). */
+static const uint8_t TLS13_HRR_RANDOM[32] = {
+    0xCF,0x21,0xAD,0x74,0xE5,0x9A,0x61,0x11,0xBE,0x1D,0x8C,0x02,0x1E,0x65,0xB8,0x91,
+    0xC2,0xA2,0x11,0x16,0x7A,0xBB,0x8C,0x5E,0x07,0x9E,0x09,0xE2,0xC8,0xA8,0x33,0x9C
+};
+
+size_t tls13_make_hrr(uint8_t *out, size_t cap,
+                      const uint8_t *session_id, uint8_t sid_len)
+{
+    /* Body:
+     *  2  legacy_version = 0x0303
+     * 32  random = special HRR value
+     *  1  session_id_len
+     * sid_len  session_id echo
+     *  2  cipher_suite = 0x1301
+     *  1  legacy_compression = 0x00
+     *  2  extensions_len
+     *  6  supported_versions ext: 002b 0002 0304
+     *  6  key_share ext:          0033 0002 001d   (selected group, NO key)
+     */
+    size_t body_len = 2 + 32 + 1 + sid_len + 2 + 1 + 2 + 6 + 6;
+    size_t total    = 4 + body_len;
+    CHK_CAP(total, cap);
+
+    uint8_t *p = out;
+
+    /* Handshake header (HRR uses the server_hello type per RFC 8446 §4.1.4). */
+    p += tls13_wr8 (p, 0x02);
+    p += tls13_wr24(p, (uint32_t)body_len);
+
+    /* legacy_version */
+    p += tls13_wr16(p, 0x0303);
+
+    /* random = special HRR value */
+    memcpy(p, TLS13_HRR_RANDOM, 32);
+    p += 32;
+
+    /* session_id echo */
+    p += tls13_wr8(p, sid_len);
+    if (sid_len > 0) {
+        memcpy(p, session_id, sid_len);
+        p += sid_len;
+    }
+
+    /* cipher_suite */
+    p += tls13_wr16(p, 0x1301);
+
+    /* legacy_compression */
+    p += tls13_wr8(p, 0x00);
+
+    /* extensions_len = 6 + 6 = 12 */
+    p += tls13_wr16(p, 12);
+
+    /* supported_versions: type=0x002b, len=2, selected=0x0304 */
+    p += tls13_wr16(p, 0x002b);
+    p += tls13_wr16(p, 0x0002);
+    p += tls13_wr16(p, 0x0304);
+
+    /* key_share (HRR variant): type=0x0033, len=2, selected_group=0x001d.
+     * No key in HRR — the body is just the 2-byte selected group. */
+    p += tls13_wr16(p, 0x0033);
+    p += tls13_wr16(p, 0x0002);
+    p += tls13_wr16(p, 0x001d);   /* X25519 */
+
+    return (size_t)(p - out);
+}
+
 /* ── Certificate ─────────────────────────────────────────────────────── */
 size_t tls13_make_cert(uint8_t *out, size_t cap)
 {
@@ -509,6 +581,90 @@ static int append_and_seal_hs(tls13_sess_t *s, uint8_t *msgbuf, size_t msg_len,
     return 0;
 }
 
+/* Build and emit the full server flight (ServerHello .. server Finished),
+ * shared by the no-HRR path and the HRR path.  PRECONDITION: s->th_buf already
+ * holds the transcript up to and including the ClientHello that precedes the
+ * ServerHello (CH1 for the happy path, or synthetic||HRR||CH2 for the HRR path),
+ * and s->ecdhe_shared / s->srv_x25519_pub / s->legacy_session_id are set.
+ * Drives the key schedule and leaves s->st = TLS13_ST_WAIT_FINISHED.
+ * Returns 0 ok, -1 on failure (caller sets ST_ERR). */
+static int build_server_flight(tls13_sess_t *s,
+                               uint8_t *out, uint32_t outcap, uint32_t *opos)
+{
+    /* (4) ServerHello: build, transcript, emit as a CLEARTEXT record. */
+    uint8_t shmsg[256];
+    size_t  shn = tls13_make_serverhello(shmsg, sizeof shmsg, s->srv_x25519_pub,
+                                         s->legacy_session_id,
+                                         s->legacy_session_id_len, tls_rng_fill);
+    if (shn == 0) return -1;
+    if (th_append(s, shmsg, shn) < 0) return -1;
+    if (emit_cleartext_hs(out, outcap, opos, shmsg, shn) < 0) return -1;
+
+    /* (5) Handshake key schedule (th = CH..SH). New epoch → seq_tx = 0. */
+    uint8_t th_chsh[32];
+    tls13_transcript_hash(s->th_buf, s->th_len, th_chsh);
+    tls13_key_schedule_handshake(s, th_chsh);
+    s->seq_tx = 0;   /* server handshake epoch */
+    s->tx_app = 0;
+
+    /* (6) change_cipher_spec (cleartext, never transcript). */
+    if ((uint64_t)*opos + 6 > outcap) return -1;
+    { static const uint8_t ccs[6] = {0x14,0x03,0x03,0x00,0x01,0x01};
+      memcpy(out + *opos, ccs, 6); *opos += 6; }
+
+    /* (7) EE, Cert, CertVerify, Finished — each appended to transcript then
+     *     sealed under the server handshake key. */
+    uint8_t msg[2048];
+
+    /* EncryptedExtensions */
+    { size_t n = tls13_make_ee(msg, sizeof msg);
+      if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
+
+    /* Certificate */
+    { size_t n = tls13_make_cert(msg, sizeof msg);
+      if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
+
+    /* CertificateVerify: th over CH..Cert (BEFORE appending CertVerify). */
+    { uint8_t th_cert[32];
+      tls13_transcript_hash(s->th_buf, s->th_len, th_cert);
+      size_t n = tls13_make_certverify(msg, sizeof msg, th_cert, tls_rng_fill);
+      if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
+
+    /* server Finished: th over CH..CertVerify, key = s_finished_key. */
+    { uint8_t th_cv[32];
+      tls13_transcript_hash(s->th_buf, s->th_len, th_cv);
+      size_t n = tls13_make_finished(msg, sizeof msg, s->s_finished_key, th_cv);
+      if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
+
+    /* (8) Application key schedule (th = CH..server Finished). */
+    uint8_t th_full[32];
+    tls13_transcript_hash(s->th_buf, s->th_len, th_full);
+    tls13_key_schedule_application(s, th_full);
+
+    s->st     = TLS13_ST_WAIT_FINISHED;
+    s->rx_app = 0;       /* client Finished still uses client handshake key */
+    s->seq_rx = 0;       /* client handshake epoch */
+    return 0;
+}
+
+/* Compute X25519 server ephemeral + ECDHE shared from a ClientHello's share.
+ * Fills s->srv_x25519_priv/pub and s->ecdhe_shared. Returns 0 ok, -1 on a bad
+ * (all-zero) shared secret. */
+static int derive_ecdhe(tls13_sess_t *s, const uint8_t client_x25519[32])
+{
+    tls_rng_fill(s->srv_x25519_priv, 32);
+    (void)br_ec_c25519_m31.mulgen(s->srv_x25519_pub, s->srv_x25519_priv, 32,
+                                  BR_EC_curve25519);
+    uint8_t shared[32];
+    memcpy(shared, client_x25519, 32);   /* mul is in-place on the point */
+    uint32_t ecok = br_ec_c25519_m31.mul(shared, 32, s->srv_x25519_priv, 32,
+                                         BR_EC_curve25519);
+    uint8_t zz = 0; for (int i = 0; i < 32; i++) zz |= shared[i];
+    if (!ecok || zz == 0) return -1;  /* all-zero K guard */
+    memcpy(s->ecdhe_shared, shared, 32);
+    return 0;
+}
+
 int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                        uint8_t *out, uint32_t outcap, uint32_t *outlen,
                        tls13_app_fn app)
@@ -534,93 +690,89 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
         if (rtype == 0x14) continue;
 
         if (rtype == 0x16) {
-            /* Cleartext handshake — the only one we expect is the ClientHello. */
+            /* Cleartext handshake — the only one we expect is a ClientHello.
+             * In ST_START we may see either CH1 (hrr_sent==0) or, after we have
+             * emitted a HelloRetryRequest, the retry CH2 (hrr_sent==1). */
             if (s->st != TLS13_ST_START) { s->st = TLS13_ST_ERR; return -1; }
 
             tls13_clienthello_t ch;
             if (tls13_parse_clienthello(rec, reclen, &ch) < 0) { s->st = TLS13_ST_ERR; return -1; }
             if (!ch.ok || !ch.suite_1301) { s->st = TLS13_ST_ERR; return -1; }
+
             if (!ch.has_x25519_share) {
-                /* Task 9 (HelloRetryRequest) handles the no-X25519-share case.
-                 * For ε1 default openssl always offers X25519 → happy path only. */
-                s->st = TLS13_ST_ERR;
-                return -1;   /* TODO(Task 9): emit HRR instead of failing. */
+                /* No X25519 key_share present. */
+                if (s->hrr_sent) {
+                    /* We already asked for X25519 and the client STILL didn't
+                     * send it → misbehaving client; do not loop. */
+                    s->st = TLS13_ST_ERR;
+                    return -1;
+                }
+                if (!ch.x25519_in_groups) {
+                    /* Client doesn't support X25519 at all → ε1 cannot serve it.
+                     * (ε2 adds P-256.) */
+                    s->st = TLS13_ST_ERR;
+                    return -1;
+                }
+
+                /* ── HelloRetryRequest (RFC 8446 §4.1.4 + §4.4.1) ──────────
+                 * The transcript does NOT start with CH1.  CH1 is replaced by a
+                 * synthetic "message_hash" handshake message:
+                 *   fe || 00 00 20 || SHA-256(CH1)
+                 * (hs_type=254, u24 len=32, body=Hash(CH1)).  Hash covers the
+                 * full CH1 handshake message — the record fragment, no header.
+                 * Then: synthetic || HelloRetryRequest || (CH2 || SH || ...) */
+                uint8_t h1[32];
+                tls13_transcript_hash(frag, fraglen, h1);
+
+                s->th_len = 0;
+                uint8_t synth[36];
+                synth[0] = 0xfe;            /* message_hash type            */
+                synth[1] = 0x00; synth[2] = 0x00; synth[3] = 0x20; /* len=32 */
+                memcpy(synth + 4, h1, 32);
+                if (th_append(s, synth, 36) < 0) { s->st = TLS13_ST_ERR; return -1; }
+
+                /* Remember the session_id to echo in HRR (and later SH). */
+                s->legacy_session_id_len = ch.session_id_len;
+                if (ch.session_id_len)
+                    memcpy(s->legacy_session_id, ch.session_id, ch.session_id_len);
+
+                /* Build HRR, append to transcript, emit as a CLEARTEXT record. */
+                uint8_t hrrmsg[128];
+                size_t  hrrn = tls13_make_hrr(hrrmsg, sizeof hrrmsg,
+                                              s->legacy_session_id,
+                                              s->legacy_session_id_len);
+                if (hrrn == 0) { s->st = TLS13_ST_ERR; return -1; }
+                if (th_append(s, hrrmsg, hrrn) < 0) { s->st = TLS13_ST_ERR; return -1; }
+                if (emit_cleartext_hs(out, outcap, &opos, hrrmsg, hrrn) < 0) { s->st = TLS13_ST_ERR; return -1; }
+
+                /* change_cipher_spec (cleartext, never transcript). */
+                if ((uint64_t)opos + 6 > outcap) { s->st = TLS13_ST_ERR; return -1; }
+                { static const uint8_t ccs[6] = {0x14,0x03,0x03,0x00,0x01,0x01};
+                  memcpy(out + opos, ccs, 6); opos += 6; }
+
+                s->hrr_sent = 1;
+                /* Stay in ST_START awaiting CH2 (hrr_sent disambiguates). */
+                continue;
             }
 
-            /* (2) Transcript: the record fragment IS the ClientHello message. */
-            if (th_append(s, frag, fraglen) < 0) { s->st = TLS13_ST_ERR; return -1; }
+            /* Has an X25519 share — either the happy-path CH1 or the retry CH2. */
+            if (!s->hrr_sent) {
+                /* Happy path: transcript starts with CH1. */
+                if (th_append(s, frag, fraglen) < 0) { s->st = TLS13_ST_ERR; return -1; }
+                s->legacy_session_id_len = ch.session_id_len;
+                if (ch.session_id_len)
+                    memcpy(s->legacy_session_id, ch.session_id, ch.session_id_len);
+            } else {
+                /* HRR path: th_buf already holds synthetic||HRR; append CH2.
+                 * Do NOT reset, do NOT re-derive the session_id (HRR echoed it). */
+                if (th_append(s, frag, fraglen) < 0) { s->st = TLS13_ST_ERR; return -1; }
+            }
 
-            /* (3) Server ephemeral X25519 (copy ssh_transport.c pattern). */
-            tls_rng_fill(s->srv_x25519_priv, 32);
-            (void)br_ec_c25519_m31.mulgen(s->srv_x25519_pub, s->srv_x25519_priv, 32,
-                                          BR_EC_curve25519);
-            uint8_t shared[32];
-            memcpy(shared, ch.client_x25519, 32);   /* mul is in-place on the point */
-            uint32_t ecok = br_ec_c25519_m31.mul(shared, 32, s->srv_x25519_priv, 32,
-                                                 BR_EC_curve25519);
-            uint8_t zz = 0; for (int i = 0; i < 32; i++) zz |= shared[i];
-            if (!ecok || zz == 0) { s->st = TLS13_ST_ERR; return -1; }  /* all-zero K guard */
-            memcpy(s->ecdhe_shared, shared, 32);
+            /* Server ephemeral X25519 + ECDHE shared from this CH's share. */
+            if (derive_ecdhe(s, ch.client_x25519) < 0) { s->st = TLS13_ST_ERR; return -1; }
 
-            s->legacy_session_id_len = ch.session_id_len;
-            if (ch.session_id_len)
-                memcpy(s->legacy_session_id, ch.session_id, ch.session_id_len);
-
-            /* (4) ServerHello: build, transcript, emit as a CLEARTEXT record. */
-            uint8_t shmsg[256];
-            size_t  shn = tls13_make_serverhello(shmsg, sizeof shmsg, s->srv_x25519_pub,
-                                                 s->legacy_session_id,
-                                                 s->legacy_session_id_len, tls_rng_fill);
-            if (shn == 0) { s->st = TLS13_ST_ERR; return -1; }
-            if (th_append(s, shmsg, shn) < 0) { s->st = TLS13_ST_ERR; return -1; }
-            if (emit_cleartext_hs(out, outcap, &opos, shmsg, shn) < 0) { s->st = TLS13_ST_ERR; return -1; }
-
-            /* (5) Handshake key schedule (th = CH..SH). New epoch → seq_tx = 0. */
-            uint8_t th_chsh[32];
-            tls13_transcript_hash(s->th_buf, s->th_len, th_chsh);
-            tls13_key_schedule_handshake(s, th_chsh);
-            s->seq_tx = 0;   /* server handshake epoch */
-            s->tx_app = 0;
-
-            /* (6) change_cipher_spec (cleartext, never transcript). */
-            if ((uint64_t)opos + 6 > outcap) { s->st = TLS13_ST_ERR; return -1; }
-            { static const uint8_t ccs[6] = {0x14,0x03,0x03,0x00,0x01,0x01};
-              memcpy(out + opos, ccs, 6); opos += 6; }
-
-            /* (7) EE, Cert, CertVerify, Finished — each appended to transcript
-             *     then sealed under the server handshake key.  CertVerify hashes
-             *     the transcript through Cert (computed before its own append);
-             *     server Finished hashes through CertVerify.                     */
-            uint8_t msg[2048];
-
-            /* EncryptedExtensions */
-            { size_t n = tls13_make_ee(msg, sizeof msg);
-              if (append_and_seal_hs(s, msg, n, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; } }
-
-            /* Certificate */
-            { size_t n = tls13_make_cert(msg, sizeof msg);
-              if (append_and_seal_hs(s, msg, n, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; } }
-
-            /* CertificateVerify: th over CH..Cert (BEFORE appending CertVerify). */
-            { uint8_t th_cert[32];
-              tls13_transcript_hash(s->th_buf, s->th_len, th_cert);
-              size_t n = tls13_make_certverify(msg, sizeof msg, th_cert, tls_rng_fill);
-              if (append_and_seal_hs(s, msg, n, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; } }
-
-            /* server Finished: th over CH..CertVerify, key = s_finished_key. */
-            { uint8_t th_cv[32];
-              tls13_transcript_hash(s->th_buf, s->th_len, th_cv);
-              size_t n = tls13_make_finished(msg, sizeof msg, s->s_finished_key, th_cv);
-              if (append_and_seal_hs(s, msg, n, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; } }
-
-            /* (8) Application key schedule (th = CH..server Finished). */
-            uint8_t th_full[32];
-            tls13_transcript_hash(s->th_buf, s->th_len, th_full);
-            tls13_key_schedule_application(s, th_full);
-
-            s->st     = TLS13_ST_WAIT_FINISHED;
-            s->rx_app = 0;       /* client Finished still uses client handshake key */
-            s->seq_rx = 0;       /* client handshake epoch */
+            /* Build + emit the full server flight (SH..server Finished). */
+            if (build_server_flight(s, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; }
             continue;
         }
 

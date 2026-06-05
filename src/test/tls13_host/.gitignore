@@ -6,4 +6,5 @@
 /test_parse
 /test_serialize
 /test_driver
+/test_hrr
 *.o
