@@ -3,13 +3,17 @@ CFLAGS := -I../../../include -I../.. -I../../net-phantom -I$(BSSL)/inc -I$(BSSL)
 LIB := $(BSSL)/build/libbearssl.a
 SRC := ../../net-phantom/tls13_wire.c ../../net-phantom/tls13_keysched.c
 SRC_AEAD := $(SRC) ../../net-phantom/tls13_aead.c
-SRC_PARSE := $(SRC) ../../net-phantom/tls13.c ../../net-phantom/tls13_sign.c
-SRC_SER   := $(SRC) ../../net-phantom/tls13.c ../../net-phantom/tls13_sign.c
+# tls13.c now contains the inbound_feed driver → it needs the AEAD + RNG units.
+SRC_DRV   := $(SRC) ../../net-phantom/tls13.c ../../net-phantom/tls13_sign.c \
+             ../../net-phantom/tls13_aead.c ../../net-phantom/tls_rng.c
+SRC_PARSE := $(SRC_DRV)
+SRC_SER   := $(SRC_DRV)
 TESTS := test_wire test_keysched test_schedule test_aead test_parse
-all: $(TESTS) test_sign test_serialize
+all: $(TESTS) test_sign test_serialize test_driver
 	@for t in $(TESTS); do echo "== $$t =="; ./$$t || exit 1; done
 	@echo "== test_sign =="; ./test_sign | python3 verify_sign.py
 	@echo "== test_serialize =="; ./test_serialize
+	@echo "== test_driver =="; ./test_driver
 test_wire: test_wire.c $(SRC)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 test_keysched: test_keysched.c $(SRC)
@@ -24,5 +28,7 @@ test_parse: test_parse.c $(SRC_PARSE)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 test_serialize: test_serialize.c $(SRC_SER)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
+test_driver: test_driver.c $(SRC_DRV)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 clean:
-	rm -f $(TESTS) test_sign test_serialize
+	rm -f $(TESTS) test_sign test_serialize test_driver

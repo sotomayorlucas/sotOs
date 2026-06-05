@@ -2,8 +2,11 @@
               handshake-message serializers (Task 7). */
 #include <net-phantom/tls13.h>
 #include <net-phantom/tls_cert.h>
+#include <net-phantom/tls13_keysched.h>
 #include "tls13_wire.h"
 #include "tls13_sign.h"
+#include "tls13_aead.h"
+#include "tls_rng.h"
 #include <bearssl.h>
 #include <string.h>
 
@@ -452,4 +455,243 @@ size_t tls13_make_finished(uint8_t *out, size_t cap,
     p += 32;
 
     return (size_t)(p - out);
+}
+
+/* ── Task 8: server handshake state machine driver ───────────────────────────
+ *
+ * tls13_inbound_feed processes every TLS record in `in` and appends the server's
+ * response records to `out`.  The transcript (s->th_buf/th_len) holds the
+ * concatenation of handshake MESSAGES (u8 type||u24 len||body) — no record
+ * headers, no change_cipher_spec — in RFC 8446 order.
+ *
+ * Sequence/epoch (RFC 8446 §5.3): the record sequence number resets to 0 every
+ * time the traffic key changes.  We track s->seq_tx/s->seq_rx and reset on each
+ * epoch switch (server handshake → server app; client handshake → client app).
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/* Append a cleartext handshake record [type 0x16 | 0x0303 | u16 len | frag] to out.
+ * Returns 0 ok, -1 on overflow. */
+static int emit_cleartext_hs(uint8_t *out, uint32_t outcap, uint32_t *opos,
+                             const uint8_t *msg, size_t msg_len)
+{
+    if ((uint64_t)*opos + 5 + msg_len > outcap) return -1;
+    uint8_t *p = out + *opos;
+    p[0] = 0x16; p[1] = 0x03; p[2] = 0x03;
+    tls13_wr16(p + 3, (uint16_t)msg_len);
+    memcpy(p + 5, msg, msg_len);
+    *opos += (uint32_t)(5 + msg_len);
+    return 0;
+}
+
+/* Append a handshake message to the transcript buffer. Returns 0 ok, -1 if full. */
+static int th_append(tls13_sess_t *s, const uint8_t *msg, size_t msg_len)
+{
+    if (s->th_len + msg_len > sizeof(s->th_buf)) return -1;
+    memcpy(s->th_buf + s->th_len, msg, msg_len);
+    s->th_len += msg_len;
+    return 0;
+}
+
+/* Build one handshake message via `make`, append it to the transcript, then seal
+ * it as an encrypted record (inner_type 0x16) under the server handshake key and
+ * append it to out.  msgbuf is caller scratch.  Returns 0 ok, -1 on any failure. */
+static int append_and_seal_hs(tls13_sess_t *s, uint8_t *msgbuf, size_t msg_len,
+                              uint8_t *out, uint32_t outcap, uint32_t *opos)
+{
+    if (msg_len == 0) return -1;
+    if (th_append(s, msgbuf, msg_len) < 0) return -1;
+    if (*opos > outcap) return -1;
+    size_t n = tls13_record_seal(s->s_hs_key, s->s_hs_iv, s->seq_tx++,
+                                 0x16, msgbuf, msg_len,
+                                 out + *opos, outcap - *opos);
+    if (n == 0) return -1;
+    *opos += (uint32_t)n;
+    return 0;
+}
+
+int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
+                       uint8_t *out, uint32_t outcap, uint32_t *outlen,
+                       tls13_app_fn app)
+{
+    if (!s || !in || !out || !outlen) { if (s) s->st = TLS13_ST_ERR; return -1; }
+    *outlen = 0;
+    uint32_t opos = 0;
+    uint32_t off  = 0;
+
+    /* Iterate every TLS record in the input buffer. */
+    while (off + 5 <= inlen) {
+        uint8_t  rtype = in[off];
+        uint16_t rlen  = tls13_rd16(in + off + 3);
+        if ((uint64_t)off + 5 + rlen > inlen) { s->st = TLS13_ST_ERR; return -1; }
+
+        const uint8_t *rec  = in + off;          /* full record (hdr+frag)       */
+        const uint8_t *frag = in + off + 5;      /* record fragment              */
+        uint32_t       fraglen = rlen;
+        uint32_t       reclen  = 5 + rlen;       /* full record length on wire   */
+        off += reclen;
+
+        /* change_cipher_spec: middlebox compat — ignore, never transcript. */
+        if (rtype == 0x14) continue;
+
+        if (rtype == 0x16) {
+            /* Cleartext handshake — the only one we expect is the ClientHello. */
+            if (s->st != TLS13_ST_START) { s->st = TLS13_ST_ERR; return -1; }
+
+            tls13_clienthello_t ch;
+            if (tls13_parse_clienthello(rec, reclen, &ch) < 0) { s->st = TLS13_ST_ERR; return -1; }
+            if (!ch.ok || !ch.suite_1301) { s->st = TLS13_ST_ERR; return -1; }
+            if (!ch.has_x25519_share) {
+                /* Task 9 (HelloRetryRequest) handles the no-X25519-share case.
+                 * For ε1 default openssl always offers X25519 → happy path only. */
+                s->st = TLS13_ST_ERR;
+                return -1;   /* TODO(Task 9): emit HRR instead of failing. */
+            }
+
+            /* (2) Transcript: the record fragment IS the ClientHello message. */
+            if (th_append(s, frag, fraglen) < 0) { s->st = TLS13_ST_ERR; return -1; }
+
+            /* (3) Server ephemeral X25519 (copy ssh_transport.c pattern). */
+            tls_rng_fill(s->srv_x25519_priv, 32);
+            (void)br_ec_c25519_m31.mulgen(s->srv_x25519_pub, s->srv_x25519_priv, 32,
+                                          BR_EC_curve25519);
+            uint8_t shared[32];
+            memcpy(shared, ch.client_x25519, 32);   /* mul is in-place on the point */
+            uint32_t ecok = br_ec_c25519_m31.mul(shared, 32, s->srv_x25519_priv, 32,
+                                                 BR_EC_curve25519);
+            uint8_t zz = 0; for (int i = 0; i < 32; i++) zz |= shared[i];
+            if (!ecok || zz == 0) { s->st = TLS13_ST_ERR; return -1; }  /* all-zero K guard */
+            memcpy(s->ecdhe_shared, shared, 32);
+
+            s->legacy_session_id_len = ch.session_id_len;
+            if (ch.session_id_len)
+                memcpy(s->legacy_session_id, ch.session_id, ch.session_id_len);
+
+            /* (4) ServerHello: build, transcript, emit as a CLEARTEXT record. */
+            uint8_t shmsg[256];
+            size_t  shn = tls13_make_serverhello(shmsg, sizeof shmsg, s->srv_x25519_pub,
+                                                 s->legacy_session_id,
+                                                 s->legacy_session_id_len, tls_rng_fill);
+            if (shn == 0) { s->st = TLS13_ST_ERR; return -1; }
+            if (th_append(s, shmsg, shn) < 0) { s->st = TLS13_ST_ERR; return -1; }
+            if (emit_cleartext_hs(out, outcap, &opos, shmsg, shn) < 0) { s->st = TLS13_ST_ERR; return -1; }
+
+            /* (5) Handshake key schedule (th = CH..SH). New epoch → seq_tx = 0. */
+            uint8_t th_chsh[32];
+            tls13_transcript_hash(s->th_buf, s->th_len, th_chsh);
+            tls13_key_schedule_handshake(s, th_chsh);
+            s->seq_tx = 0;   /* server handshake epoch */
+            s->tx_app = 0;
+
+            /* (6) change_cipher_spec (cleartext, never transcript). */
+            if ((uint64_t)opos + 6 > outcap) { s->st = TLS13_ST_ERR; return -1; }
+            { static const uint8_t ccs[6] = {0x14,0x03,0x03,0x00,0x01,0x01};
+              memcpy(out + opos, ccs, 6); opos += 6; }
+
+            /* (7) EE, Cert, CertVerify, Finished — each appended to transcript
+             *     then sealed under the server handshake key.  CertVerify hashes
+             *     the transcript through Cert (computed before its own append);
+             *     server Finished hashes through CertVerify.                     */
+            uint8_t msg[2048];
+
+            /* EncryptedExtensions */
+            { size_t n = tls13_make_ee(msg, sizeof msg);
+              if (append_and_seal_hs(s, msg, n, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; } }
+
+            /* Certificate */
+            { size_t n = tls13_make_cert(msg, sizeof msg);
+              if (append_and_seal_hs(s, msg, n, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; } }
+
+            /* CertificateVerify: th over CH..Cert (BEFORE appending CertVerify). */
+            { uint8_t th_cert[32];
+              tls13_transcript_hash(s->th_buf, s->th_len, th_cert);
+              size_t n = tls13_make_certverify(msg, sizeof msg, th_cert, tls_rng_fill);
+              if (append_and_seal_hs(s, msg, n, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; } }
+
+            /* server Finished: th over CH..CertVerify, key = s_finished_key. */
+            { uint8_t th_cv[32];
+              tls13_transcript_hash(s->th_buf, s->th_len, th_cv);
+              size_t n = tls13_make_finished(msg, sizeof msg, s->s_finished_key, th_cv);
+              if (append_and_seal_hs(s, msg, n, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; } }
+
+            /* (8) Application key schedule (th = CH..server Finished). */
+            uint8_t th_full[32];
+            tls13_transcript_hash(s->th_buf, s->th_len, th_full);
+            tls13_key_schedule_application(s, th_full);
+
+            s->st     = TLS13_ST_WAIT_FINISHED;
+            s->rx_app = 0;       /* client Finished still uses client handshake key */
+            s->seq_rx = 0;       /* client handshake epoch */
+            continue;
+        }
+
+        if (rtype == 0x17) {
+            /* Encrypted record. Choose RX key by epoch, decrypt, dispatch. */
+            uint8_t  ptbuf[4096];
+            size_t   ptlen = 0;
+            uint8_t  inner = 0;
+            const uint8_t *rxk, *rxiv;
+            if (s->st == TLS13_ST_WAIT_FINISHED) { rxk = s->c_hs_key; rxiv = s->c_hs_iv; }
+            else if (s->st == TLS13_ST_APP)      { rxk = s->c_ap_key; rxiv = s->c_ap_iv; }
+            else { s->st = TLS13_ST_ERR; return -1; }
+
+            if (tls13_record_open(rxk, rxiv, s->seq_rx, rec, reclen,
+                                  ptbuf, sizeof ptbuf, &ptlen, &inner) < 0) {
+                s->st = TLS13_ST_ERR; return -1;
+            }
+            s->seq_rx++;
+
+            if (s->st == TLS13_ST_WAIT_FINISHED) {
+                /* Expect client Finished: inner 0x16, msg = 14 00 00 20 || 32B. */
+                if (inner != 0x16) { s->st = TLS13_ST_ERR; return -1; }
+                if (ptlen != 4 + 32 || ptbuf[0] != 0x14) { s->st = TLS13_ST_ERR; return -1; }
+                if (tls13_rd24(ptbuf + 1) != 32) { s->st = TLS13_ST_ERR; return -1; }
+
+                /* verify_data = HMAC-SHA256(c_finished_key, th(CH..server Finished)).
+                 * client Finished not yet appended → s->th_buf is exactly CH..sFin. */
+                uint8_t th_full[32], expect[32];
+                tls13_transcript_hash(s->th_buf, s->th_len, th_full);
+                br_hmac_key_context kc; br_hmac_context hc;
+                br_hmac_key_init(&kc, &br_sha256_vtable, s->c_finished_key, 32);
+                br_hmac_init(&hc, &kc, 32);
+                br_hmac_update(&hc, th_full, 32);
+                br_hmac_out(&hc, expect);
+                /* constant-time compare */
+                uint8_t diff = 0; for (int i = 0; i < 32; i++) diff |= expect[i] ^ ptbuf[4 + i];
+                if (diff != 0) { s->st = TLS13_ST_ERR; return -1; }
+
+                /* Client Finished verified → switch to client app epoch. */
+                s->rx_app = 1;
+                s->seq_rx = 0;
+                s->st     = TLS13_ST_APP;
+                continue;
+            }
+
+            /* ST_APP: app-data (inner 0x17). Hand to app(), seal the reply. */
+            if (inner == 0x15) continue;          /* alert: ignore for ε1      */
+            if (inner != 0x17) { s->st = TLS13_ST_ERR; return -1; }
+            if (!app) continue;                   /* no responder configured   */
+
+            uint8_t reply[4096];
+            uint32_t rn = app(ptbuf, (uint32_t)ptlen, reply, sizeof reply);
+            if (rn == 0) continue;                /* nothing to send back      */
+
+            /* First server app record resets seq_tx to 0 (epoch switch). */
+            if (!s->tx_app) { s->seq_tx = 0; s->tx_app = 1; }
+
+            if (opos > outcap) { s->st = TLS13_ST_ERR; return -1; }
+            size_t sn = tls13_record_seal(s->s_ap_key, s->s_ap_iv, s->seq_tx++,
+                                          0x17, reply, rn,
+                                          out + opos, outcap - opos);
+            if (sn == 0) { s->st = TLS13_ST_ERR; return -1; }
+            opos += (uint32_t)sn;
+            continue;
+        }
+
+        /* Unknown record type. */
+        s->st = TLS13_ST_ERR;
+        return -1;
+    }
+
+    *outlen = opos;
+    return 0;
 }
