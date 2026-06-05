@@ -388,6 +388,39 @@ static size_t make_client_finished(const tls13_sess_t *s, int tamper,
                              0x16, msg, 4 + hlen, out, cap);
 }
 
+/* Seal a client Finished whose verify_data is HMAC'd over a DIFFERENT (wrong)
+ * transcript hash than the server computed — the canonical "transcript mismatch"
+ * (RFC 8446 §4.4.4): the message is well-formed (right length, right header) but
+ * the verify_data binds the wrong transcript, so the server's HMAC compare must
+ * reject.  Distinct from the byte-tamper test (which flips a correct value).
+ * Returns sealed len. */
+static size_t make_client_finished_wrong_transcript(const tls13_sess_t *s,
+                                                     uint8_t *out, size_t cap)
+{
+    const tls13_suite_t *su = s->suite;
+    size_t hlen = su->hash_len;
+    const br_hash_class *vt = (const br_hash_class *)su->hash_vtable;
+
+    /* A wrong transcript hash: HMAC over an all-0xAA buffer of hash_len bytes
+     * instead of the real transcript_hash(CH..server Finished). */
+    uint8_t wrong_th[48], vd[48];
+    memset(wrong_th, 0xAA, hlen);
+
+    br_hmac_key_context kc; br_hmac_context hc;
+    br_hmac_key_init(&kc, vt, s->c_finished_key, hlen);
+    br_hmac_init(&hc, &kc, hlen);
+    br_hmac_update(&hc, wrong_th, hlen);
+    br_hmac_out(&hc, vd);
+
+    uint8_t msg[4 + 48];
+    msg[0] = 0x14;
+    msg[1] = 0x00; msg[2] = (uint8_t)(hlen >> 8); msg[3] = (uint8_t)hlen;
+    memcpy(msg + 4, vd, hlen);
+
+    return tls13_record_seal(su, s->c_hs_key, s->c_hs_iv, /*seq*/0,
+                             0x16, msg, 4 + hlen, out, cap);
+}
+
 static int case_1302_select(void)
 {
     fprintf(stdout, "--- ε3: 0x1302 suite selection (SHA-384, AES-256-GCM) ---\n");
@@ -464,6 +497,19 @@ static int case_1302_select(void)
         int r3 = tls13_inbound_feed(&sbad, fin, (uint32_t)fn, out3, sizeof out3, &outlen3, dummy_app);
         ASSERT(r3 == -1, "tampered client Finished rejected (returns -1)");
         ASSERT(sbad.st == TLS13_ST_ERR, "state == ERR after tampered Finished");
+    }
+
+    /* ── ε3 B3 (g): transcript mismatch — a well-formed Finished whose
+     * verify_data is HMAC'd over the WRONG transcript hash MUST be rejected. ── */
+    {
+        tls13_sess_t swt = s;
+        uint8_t fin[256];
+        size_t  fn = make_client_finished_wrong_transcript(&swt, fin, sizeof fin);
+        ASSERT(fn > 0, "wrong-transcript client Finished sealed");
+        uint8_t out4[4096]; uint32_t outlen4 = 0;
+        int r4 = tls13_inbound_feed(&swt, fin, (uint32_t)fn, out4, sizeof out4, &outlen4, dummy_app);
+        ASSERT(r4 == -1, "wrong-transcript client Finished rejected (returns -1)");
+        ASSERT(swt.st == TLS13_ST_ERR, "state == ERR after transcript-mismatch Finished");
     }
 
     free(chbuf);

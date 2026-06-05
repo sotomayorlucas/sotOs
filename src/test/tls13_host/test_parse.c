@@ -8,6 +8,15 @@
 #include <stdlib.h>
 #include <stdint.h>
 
+/* dummy app responder (unused on the handshake-only / fail-closed paths). */
+static uint32_t dummy_app(const uint8_t *req, uint32_t reqlen,
+                          uint8_t *out, uint32_t outcap)
+{
+    (void)req; (void)reqlen; (void)outcap;
+    out[0] = 'O'; out[1] = 'K';
+    return 2;
+}
+
 /* ── Real OpenSSL 1.3 ClientHello ──────────────────────────────────────── */
 static const char CH_HEX[] =
     "16030105b3010005af03032129faed68685c84fa9420ff7c9366aa4b3b4972e3"
@@ -168,6 +177,212 @@ static uint32_t build_ch_group(uint16_t group, uint16_t klen, uint8_t *share_out
     return cbn;
 }
 
+/* Real on-curve X25519 client public key (32B), lifted from the openssl CH
+ * capture above — X25519 has no all-zero-output for a real point, so the driver's
+ * derive_ecdhe accepts it (lets a CH reach the schedule rather than ECDHE-fail). */
+static const uint8_t X25519_CLI_PUB[32] = {
+    0xf5,0x59,0x54,0x79,0x15,0xb2,0xba,0x80,0xe0,0xb8,0x42,0x9a,0xd8,0x0f,0x59,0xab,
+    0xc5,0xe1,0x0d,0x15,0xa5,0x5b,0xf4,0x28,0x00,0xf1,0xbc,0xce,0xa8,0x21,0xe2,0x1e
+};
+
+/* Build a TLS 1.3 ClientHello with a CALLER-SUPPLIED cipher_suites list
+ * (`suites`, `nsuites` entries, may be 0 for an empty list) and a single
+ * `group` key_share (X25519 share for 0x001d, else a synthetic uncompressed
+ * point).  supported_groups lists X25519 only.  Returns the record length. */
+static uint32_t build_ch_suites(const uint16_t *suites, uint16_t nsuites,
+                                uint16_t group)
+{
+    cbn = 0;
+    w8(0x16); w16(0x0301);
+    uint32_t rec_len_at = cbn; w16(0);
+
+    uint32_t hs_start = cbn;
+    w8(0x01);
+    uint32_t hs_len_at = cbn; w24(0);
+    uint32_t body_start = cbn;
+
+    w16(0x0303);                                /* legacy_version */
+    for (int i = 0; i < 32; i++) w8((uint8_t)(0xA0 + i));   /* random */
+    w8(32); for (int i = 0; i < 32; i++) w8((uint8_t)(0x10 + i)); /* session_id */
+    /* cipher_suites: u16 byte-length + the supplied list (may be empty). */
+    w16((uint16_t)(nsuites * 2));
+    for (uint16_t i = 0; i < nsuites; i++) w16(suites[i]);
+    w8(1); w8(0x00);                            /* compression */
+
+    uint32_t ext_len_at = cbn; w16(0);
+    uint32_t ext_start = cbn;
+
+    w16(0x002b); w16(3); w8(2); w16(0x0304);    /* supported_versions */
+    w16(0x000a); w16(4); w16(2); w16(0x001d);   /* supported_groups: X25519 */
+    /* signature_algorithms: offer both 0x0804 and 0x0805 (covers all suites). */
+    w16(0x000d); w16(6); w16(4); w16(0x0804); w16(0x0805);
+
+    /* key_share: one entry for `group`.  For X25519 use the real on-curve point;
+     * any other group gets a synthetic 32-byte placeholder (group selection
+     * decides before the point is touched in the cases that use this). */
+    {
+        uint8_t pt[32];
+        if (group == 0x001d) memcpy(pt, X25519_CLI_PUB, 32);
+        else for (int i = 0; i < 32; i++) pt[i] = (uint8_t)(0x40 + i);
+        uint16_t entry    = 2 + 2 + 32;
+        uint16_t ext_body = 2 + entry;
+        w16(0x0033); w16(ext_body);
+        w16(entry);
+        w16(group);
+        w16(32);
+        wn(pt, 32);
+    }
+
+    uint16_t extlen = (uint16_t)(cbn - ext_start);
+    CB[ext_len_at]     = (uint8_t)(extlen >> 8);
+    CB[ext_len_at + 1] = (uint8_t)extlen;
+
+    uint32_t bodylen = cbn - body_start;
+    CB[hs_len_at]     = (uint8_t)(bodylen >> 16);
+    CB[hs_len_at + 1] = (uint8_t)(bodylen >> 8);
+    CB[hs_len_at + 2] = (uint8_t)bodylen;
+
+    uint16_t fraglen = (uint16_t)(cbn - hs_start);
+    CB[rec_len_at]     = (uint8_t)(fraglen >> 8);
+    CB[rec_len_at + 1] = (uint8_t)fraglen;
+    return cbn;
+}
+
+/* ── ε3 B3 (a): empty cipher_suites list → no suite flag → select_suite NULL →
+ *               driver fails closed (ST_ERR), no crash / no OOB. ── */
+static int case_empty_cipher_list(void)
+{
+    fprintf(stdout, "--- B3(a): empty cipher_suites list → fail-closed ---\n");
+    uint32_t chlen = build_ch_suites(NULL, 0, 0x001d);
+
+    tls13_clienthello_t p;
+    ASSERT(tls13_parse_clienthello(CB, chlen, &p) == 0, "empty-cipher CH parses (structurally valid)");
+    ASSERT(p.ok == 1, "empty-cipher CH offers TLS 1.3");
+    ASSERT(p.suite_1301 == 0, "no suite_1301 flag (empty list)");
+    ASSERT(p.suite_1302 == 0, "no suite_1302 flag (empty list)");
+    ASSERT(p.suite_1303 == 0, "no suite_1303 flag (empty list)");
+
+    tls13_sess_t s; memset(&s, 0, sizeof s); s.st = TLS13_ST_START;
+    uint8_t out[16384]; uint32_t outlen = 0;
+    int r = tls13_inbound_feed(&s, CB, chlen, out, sizeof out, &outlen, dummy_app);
+    ASSERT(r == -1, "empty-cipher CH rejected by driver (returns -1)");
+    ASSERT(s.st == TLS13_ST_ERR, "state == ERR (select_suite NULL → fail-closed)");
+    ASSERT(s.suite == NULL, "no suite selected for empty-cipher CH");
+    return 0;
+}
+
+/* ── ε3 B3 (b): duplicate suite entries → flags idempotent, still selects the
+ *               suite, no crash. ── */
+static int case_duplicate_suites(void)
+{
+    fprintf(stdout, "--- B3(b): duplicate 0x1302 entries → idempotent select ---\n");
+    const uint16_t dup[] = { 0x1302, 0x1302, 0x1302 };
+    uint32_t chlen = build_ch_suites(dup, 3, 0x001d);
+
+    tls13_clienthello_t p;
+    ASSERT(tls13_parse_clienthello(CB, chlen, &p) == 0, "duplicate-suite CH parses");
+    ASSERT(p.suite_1302 == 1, "suite_1302 flag set (idempotent over duplicates)");
+    ASSERT(p.suite_1301 == 0, "no suite_1301 flag");
+    ASSERT(p.suite_1303 == 0, "no suite_1303 flag");
+
+    tls13_sess_t s; memset(&s, 0, sizeof s); s.st = TLS13_ST_START;
+    uint8_t out[16384]; uint32_t outlen = 0;
+    int r = tls13_inbound_feed(&s, CB, chlen, out, sizeof out, &outlen, dummy_app);
+    ASSERT(r == 0, "duplicate-suite CH accepted (returns 0, no crash)");
+    ASSERT(s.suite != NULL && s.suite->id == TLS13_AES_256_GCM_SHA384,
+           "still selects 0x1302 despite duplicate entries");
+    ASSERT(s.st == TLS13_ST_WAIT_FINISHED, "duplicate-suite CH drives to WAIT_FINISHED");
+    return 0;
+}
+
+/* ── ε3 B3 (c): GREASE / unknown-only cipher list → no suite flag → fail-closed.
+ *               (GREASE 0x0a0a / 0x?a?a + an unassigned suite 0x1305.) ── */
+static int case_grease_only(void)
+{
+    fprintf(stdout, "--- B3(c): GREASE/unknown-only cipher list → fail-closed ---\n");
+    const uint16_t grease[] = { 0x0a0a, 0x1a1a, 0x1305, 0x5a5a };
+    uint32_t chlen = build_ch_suites(grease, 4, 0x001d);
+
+    tls13_clienthello_t p;
+    ASSERT(tls13_parse_clienthello(CB, chlen, &p) == 0, "GREASE-only CH parses");
+    ASSERT(p.suite_1301 == 0, "no suite_1301 flag (GREASE only)");
+    ASSERT(p.suite_1302 == 0, "no suite_1302 flag (GREASE only)");
+    ASSERT(p.suite_1303 == 0, "no suite_1303 flag (GREASE only)");
+
+    tls13_sess_t s; memset(&s, 0, sizeof s); s.st = TLS13_ST_START;
+    uint8_t out[16384]; uint32_t outlen = 0;
+    int r = tls13_inbound_feed(&s, CB, chlen, out, sizeof out, &outlen, dummy_app);
+    ASSERT(r == -1, "GREASE-only CH rejected by driver (returns -1)");
+    ASSERT(s.st == TLS13_ST_ERR, "state == ERR (no servable suite → fail-closed)");
+    ASSERT(s.suite == NULL, "no suite selected for GREASE-only CH");
+    return 0;
+}
+
+/* ── ε3 B3 (d): a SUPPORTED suite offered WITH only an UNSUPPORTED group.
+ *               The CH offers 0x1302 but key_shares ONLY x448 (0x001e, not
+ *               served) while supported_groups lists X25519 (servable).  The
+ *               suite MUST be selected (0x1302) and group selection MUST fall
+ *               back to HRR for the servable group — NOT crash, NOT pick the
+ *               wrong suite, NOT accept the unserved share. ── */
+static int case_suite_ok_group_unsupported(void)
+{
+    fprintf(stdout, "--- B3(d): supported suite (0x1302) + only-unsupported-group share"
+            " → HRR, not crash / wrong-suite ---\n");
+
+    /* Hand-build a CH: cipher_suites {0x1302}, supported_groups {X25519, x448},
+     * key_share = x448 only (a group we do NOT serve). */
+    cbn = 0;
+    w8(0x16); w16(0x0301);
+    uint32_t rec_len_at = cbn; w16(0);
+    uint32_t hs_start = cbn;
+    w8(0x01);
+    uint32_t hs_len_at = cbn; w24(0);
+    uint32_t body_start = cbn;
+    w16(0x0303);
+    for (int i = 0; i < 32; i++) w8((uint8_t)(0xA0 + i));
+    w8(32); for (int i = 0; i < 32; i++) w8((uint8_t)(0x10 + i));
+    w16(2); w16(0x1302);                          /* cipher_suites: ONLY 0x1302 */
+    w8(1); w8(0x00);
+    uint32_t ext_len_at = cbn; w16(0);
+    uint32_t ext_start = cbn;
+    w16(0x002b); w16(3); w8(2); w16(0x0304);
+    /* supported_groups: X25519 (servable, HRR target) AND x448 (the sent share). */
+    w16(0x000a); w16(6); w16(4); w16(0x001d); w16(0x001e);
+    w16(0x000d); w16(6); w16(4); w16(0x0804); w16(0x0805);
+    {                                             /* key_share: x448 only */
+        uint8_t x448[56];
+        for (int i = 0; i < 56; i++) x448[i] = (uint8_t)(0x40 + i);
+        uint16_t entry = 2 + 2 + 56, ext_body = 2 + entry;
+        w16(0x0033); w16(ext_body); w16(entry);
+        w16(0x001e); w16(56); wn(x448, 56);
+    }
+    { uint16_t extlen = (uint16_t)(cbn - ext_start);
+      CB[ext_len_at] = (uint8_t)(extlen >> 8); CB[ext_len_at+1] = (uint8_t)extlen; }
+    { uint32_t bodylen = cbn - body_start;
+      CB[hs_len_at]=(uint8_t)(bodylen>>16); CB[hs_len_at+1]=(uint8_t)(bodylen>>8); CB[hs_len_at+2]=(uint8_t)bodylen; }
+    { uint16_t fraglen = (uint16_t)(cbn - hs_start);
+      CB[rec_len_at]=(uint8_t)(fraglen>>8); CB[rec_len_at+1]=(uint8_t)fraglen; }
+    uint32_t chlen = cbn;
+
+    tls13_clienthello_t p;
+    ASSERT(tls13_parse_clienthello(CB, chlen, &p) == 0, "(d) CH parses");
+    ASSERT(p.suite_1302 == 1, "(d) parser flags suite_1302");
+    ASSERT(p.x25519_in_groups == 1, "(d) X25519 listed in supported_groups");
+    ASSERT(p.has_x25519_share == 0, "(d) NO X25519 key_share (only x448)");
+
+    tls13_sess_t s; memset(&s, 0, sizeof s); s.st = TLS13_ST_START;
+    uint8_t out[16384]; uint32_t outlen = 0;
+    int r = tls13_inbound_feed(&s, CB, chlen, out, sizeof out, &outlen, dummy_app);
+
+    ASSERT(r == 0, "(d) returns 0 (HRR path, no crash)");
+    ASSERT(s.suite != NULL, "(d) a suite WAS selected (suite/group independent)");
+    ASSERT(s.suite->id == TLS13_AES_256_GCM_SHA384, "(d) selected suite is 0x1302 (not wrong-suited)");
+    ASSERT(s.hrr_sent == 1, "(d) genuine HRR emitted for the servable group");
+    ASSERT(s.st == TLS13_ST_START, "(d) state still ST_START (awaiting CH2)");
+    ASSERT(s.selected_group != 0x001e, "(d) did NOT accept the unserved x448 share");
+    return 0;
+}
+
 int main(void)
 {
     fprintf(stdout, "=== test_parse: ClientHello parse + offers_13 ===\n");
@@ -284,6 +499,13 @@ int main(void)
     }
 
     free(ch);
+
+    /* ── ε3 B3: adversarial cipher-suite agility (operator task-7 list a–d) ── */
+    if (case_empty_cipher_list() != 0)         return 1;
+    if (case_duplicate_suites() != 0)          return 1;
+    if (case_grease_only() != 0)               return 1;
+    if (case_suite_ok_group_unsupported() != 0) return 1;
+
     fprintf(stdout, "=== PASS ===\n");
     return 0;
 }
