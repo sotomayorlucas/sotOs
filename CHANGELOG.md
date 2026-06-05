@@ -29,11 +29,12 @@ Phases referenced below:
 ## [Unreleased / Planned]
 
 ### TLS 1.3 remaining sub-arcs (pozo ε)
-- **ε2** — extra key-share groups: secp256r1 (P-256) + secp384r1 (P-384).
-- **ε3** — extra cipher suites: `0x1303` ChaCha20-Poly1305-SHA256 + `0x1302`
-  AES-256-GCM-SHA384 (SHA-384 transcript path). Completes the full nginx suite set.
+- (ε1 X25519 shipped v0.99 #271; **ε2 P-256/P-384 shipped v1.1.0 #274** — see below.)
+- **ε3** — extra cipher suites: `0x1302` AES-256-GCM-**SHA-384** first (the SHA-384
+  transcript/HKDF path — the structural one that breaks the SHA-256 assumption),
+  then `0x1303` ChaCha20-Poly1305-SHA256. Completes the full nginx suite set.
 - **ε4** — JA3S/JA4S byte-exact fingerprint for TLS 1.3 + HRR fidelity; harness
-  extensions to `tools/ja3s.py` + JA4S capture.
+  extensions to `tools/ja3s.py` + JA4S capture. (After ε3 — fingerprint the full set.)
 
 ### Validation / infra
 - **True 24h-on-KVM-CI** — the Pillar-4 validation run is currently a scaled proxy
@@ -41,8 +42,35 @@ Phases referenced below:
   CI runner (`/dev/kvm`; GitHub-hosted runners do not provide it).
 
 ### Deferred code minors
-- TLS 1.3 dead `rx_app` field cleanup; version-cache single-connection concurrency
-  bound (documented). To be addressed in the ε2 follow-up cycle.
+- TLS 1.3 vestigial `rx_app` field cleanup; version-cache single-connection
+  concurrency bound (documented). To be addressed in the ε3 follow-up cycle.
+
+---
+
+## [v1.1.0-tls13-e2-groups] — 2026-06-05 · PR #274
+
+**ε2 — TLS 1.3 P-256 + P-384 ECDHE key-share groups.** Adds secp256r1 (0x0017) +
+secp384r1 (0x0018) alongside ε1's X25519. A real `openssl s_client -tls1_3
+-groups P-256` / `-groups P-384` completes the hand-rolled handshake + receives the
+nginx persona (Finished verified → the ECDHE shared secret is correct on the wire).
+Cipher suite (0x1301) + transcript hash (SHA-256) unchanged — only the ECDHE group.
+
+- Group-dispatched `derive_ecdhe` on BearSSL `br_ec_prime_i31` (curves 23/24).
+  **The crypto trap:** for prime curves the ECDHE secret is ONLY the X-coordinate
+  (`xoff`); for X25519 it's the full `mul()` output. Validated byte-for-byte against
+  an independent Python ECDH oracle (cross-checked vs a from-scratch raw-modular
+  impl); the test proven real by falsification (off-by-one → 2 fails, full-point →
+  8 fails). `br_ec_keygen` for in-range prime scalars.
+- `tls13_sess_t` widened (`srv_eph_*[48/97]` + lengths + `selected_group`); ε1
+  X25519 path **byte-identical** (pure-refactor gate). Keysched HKDF-Extract uses
+  the variable IKM length (32 X25519/P-256, 48 P-384).
+- Group selection **honors the client's sent key_share** (one-shot, no gratuitous
+  HRR); RFC 8446 §4.2.8 enforced (a key_share group must be in `supported_groups`)
+  + §4.1.4 HRR CH2 group-match. Found + fixed by the ε2 adversarial pass (regression
+  test Case C). The v1.0 fork/arena lifetime invariant verified intact.
+- Gates: `tls13-gate` (X25519 + 1.2 + P-256 + P-384 + P-256:X25519 live, nginx body
+  each) · `test-tls13-unit` (oracle-matched `test_ecdhe`, `test_hrr` A/B/C) ·
+  `just v1-rc1` regression PASS.
 
 ---
 
