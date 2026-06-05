@@ -26,6 +26,8 @@ typedef struct sotbox_arena {
      * keystroke) exhausted the 768-slot range during startup. The LIFO holds
      * freed cslot OFFSETS (relative to cslot_base) for re-handout. */
     seL4_Word  cslot_free_n;
+    bool       is_heavy;      /* heavy arena · borrows allocman cslots + an on-demand
+                              * untyped (both freed at revoke); does NOT use cslot_free */
     uint16_t   cslot_free[8192 /* SOTBOX_ARENA_CSLOTS */];
 } sotbox_arena_t;
 
@@ -43,12 +45,25 @@ typedef struct sotbox_arena {
  * CNode (allocman keeps ~65k). */
 #define SOTBOX_ARENA_CSLOTS    8192   /* per-sotbox cslot range (frames + ELF + PTs + objects) */
 
+/* HEAVY arena · for a large guest (CPython · python3.12-static is 24 MiB ≈ 6000+
+ * frame-cslots + heap + 2.6 MiB stdlib) that exceeds a regular arena.  ONE at a
+ * time.  BORROWS cslots from orch's allocman on demand (no bootstrap reservation
+ * → orch keeps its full budget during the demo; growing the CNode instead breaks
+ * the root's untyped delegation) + an on-demand 64 MiB untyped; both returned to
+ * the allocman at revoke.  CSLOTS caps the borrowed-slot tracking array. */
+#define SOTBOX_HEAVY_CSLOTS    16384
+#define SOTBOX_HEAVY_MIN_BITS  26     /* 64 MiB */
+
 /* Register one reserved arena (called by bootstrap once per reserved untyped).
  * ut = the delegated untyped cap; cslot_base = first cslot of its reserved range. */
 void sotbox_arena_pool_add(seL4_CPtr ut, size_t ut_size_bits, seL4_CPtr cslot_base);
 
 /* Pop a free arena (sets up its vka) or NULL if the pool is exhausted. */
 sotbox_arena_t *sotbox_arena_acquire(void);
+
+/* Heavy arena · acquire borrows cslots + a 64 MiB untyped from orch's allocman
+ * on demand (NULL if busy / OOM).  Reaped via sotbox_arena_revoke (is_heavy). */
+sotbox_arena_t *sotbox_heavy_acquire(void);
 
 /* Reclaim EVERYTHING the arena holds: explicit caller must have already deleted
  * any NON-child caps living in the cslot range (e.g. the minted fault-EP copy),

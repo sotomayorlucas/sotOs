@@ -180,6 +180,82 @@ sotbox_arena_t *sotbox_arena_acquire(void)
     return NULL;
 }
 
+/* --- heavy arena · ONE large guest (CPython) at a time ---
+ * Unlike regular arenas (bump over a bootstrap-reserved contiguous cslot
+ * range), the heavy arena BORROWS cslots from orch's allocman ON DEMAND, so it
+ * needs NO bootstrap reservation (which would permanently shrink orch's budget)
+ * and NO CNode growth (a 4 MiB CNode breaks the root's untyped delegation). The
+ * borrowed slots are tracked in g_heavy_alloc[] and returned to the allocman at
+ * revoke; the 64 MiB untyped is allocman-allocated + freed too. orch keeps its
+ * full cslot budget except transiently while python runs (never concurrent with
+ * the demo). */
+#include <vka/object.h>
+
+static sotbox_arena_t g_heavy;
+static vka_object_t   g_heavy_ut;                        /* the on-demand 64 MiB untyped */
+static seL4_CPtr      g_heavy_alloc[SOTBOX_HEAVY_CSLOTS]; /* live borrowed allocman cslots */
+static int            g_heavy_nalloc;
+
+static int heavy_cspace_alloc(void *data, seL4_CPtr *res)
+{
+    (void)data;
+    int e = vka_cspace_alloc(orch_vka(), res);
+    if (e) {
+        printf("[arena] heavy cspace_alloc failed err=%d (allocman cslots exhausted)\n", e);
+        return -1;
+    }
+    if (g_heavy_nalloc < SOTBOX_HEAVY_CSLOTS) g_heavy_alloc[g_heavy_nalloc++] = *res;
+    return 0;
+}
+
+static void heavy_cspace_free(void *data, seL4_CPtr slot)
+{
+    (void)data;
+    cspacepath_t cp;
+    vka_cspace_make_path(orch_vka(), slot, &cp);
+    seL4_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
+    vka_cspace_free(orch_vka(), slot);          /* return the borrowed slot to the allocman */
+    for (int i = 0; i < g_heavy_nalloc; ++i) {  /* drop from the live list (swap-with-last) */
+        if (g_heavy_alloc[i] == slot) { g_heavy_alloc[i] = g_heavy_alloc[--g_heavy_nalloc]; break; }
+    }
+}
+
+static void heavy_vka_init(sotbox_arena_t *a)
+{
+    a->vka.data                       = a;
+    a->vka.cspace_alloc               = heavy_cspace_alloc;
+    a->vka.cspace_make_path           = arena_cspace_make_path;   /* shared · orch CNode */
+    a->vka.cspace_free                = heavy_cspace_free;
+    a->vka.utspace_alloc              = arena_utspace_alloc;       /* retype from a->ut */
+    a->vka.utspace_alloc_maybe_device = arena_utspace_alloc_maybe_device;
+    a->vka.utspace_alloc_at           = arena_utspace_alloc_at;
+    a->vka.utspace_free               = arena_utspace_free;
+    a->vka.utspace_paddr              = arena_utspace_paddr;
+}
+
+sotbox_arena_t *sotbox_heavy_acquire(void)
+{
+    if (g_heavy.in_use) {
+        printf("[arena] heavy acquire FAILED · already in use (1 heavy box at a time)\n");
+        return NULL;
+    }
+    int e = vka_alloc_untyped(orch_vka(), SOTBOX_HEAVY_MIN_BITS, &g_heavy_ut);
+    if (e) {
+        printf("[arena] heavy acquire FAILED · vka_alloc_untyped(64MiB) err=%d\n", e);
+        return NULL;
+    }
+    memset(&g_heavy, 0, sizeof(g_heavy));
+    g_heavy.ut           = g_heavy_ut.cptr;
+    g_heavy.ut_size_bits = SOTBOX_HEAVY_MIN_BITS;
+    g_heavy.in_use       = true;
+    g_heavy.is_heavy     = true;
+    g_heavy_nalloc       = 0;
+    heavy_vka_init(&g_heavy);
+    printf("[arena] heavy acquire · ut=%lu (64 MiB) · cslots borrowed from allocman on-demand\n",
+           (unsigned long)g_heavy.ut);
+    return &g_heavy;
+}
+
 void sotbox_arena_revoke(sotbox_arena_t *a)
 {
     if (!a) return;
@@ -190,6 +266,21 @@ void sotbox_arena_revoke(sotbox_arena_t *a)
         printf("[arena] FATAL revoke ut=%lu FAILED err=%d · arena NOT returned to pool\n",
                (unsigned long)a->ut, e);
         return;   /* leave in_use=true so the corrupt arena is never re-acquired */
+    }
+    /* Heavy arena · its cslots are BORROWED allocman slots (not a contiguous
+     * reserved range), tracked in g_heavy_alloc[]. The Revoke above already
+     * deleted the frame/object caps; return each borrowed slot + the 64 MiB
+     * untyped to the allocman. */
+    if (a->is_heavy) {
+        for (int i = 0; i < g_heavy_nalloc; ++i)
+            vka_cspace_free(orch_vka(), g_heavy_alloc[i]);
+        int freed = g_heavy_nalloc;
+        g_heavy_nalloc = 0;
+        a->in_use = false;
+        vka_free_object(orch_vka(), &g_heavy_ut);   /* return the 64 MiB to the allocman */
+        printf("[arena] heavy revoke ut=%lu · freed %d borrowed cslots + 64 MiB ut\n",
+               (unsigned long)a->ut, freed);
+        return;
     }
     /* P2b · SWEEP the cslot range: delete any FOREIGN cap left behind — caps that are
      * NOT children of this untyped and so survive the Revoke: the badged-EP mint

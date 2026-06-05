@@ -588,7 +588,19 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
      * frames + client-side page-tables) come from a dedicated arena untyped, so
      * sotbox_destroy reclaims them wholesale via revoke.  orch's parent-vspace
      * bookkeeping + staging stay on orch_vka() (NOT routed — see arena.h note). */
-    st->arena = sotbox_arena_acquire();
+    /* A large guest (CPython · python3.12-static is 24 MiB ≈ 6000+ frame-cslots
+     * + heap + 2.6 MiB stdlib) exceeds a regular arena (8192 cslots / 32 MiB) →
+     * route it to the HEAVY arena (borrows cslots + a 64 MiB untyped from the
+     * allocman on demand). Threshold 16 MiB: only python crosses it (busybox 1.1,
+     * chocodoom 2.2, doom 0.5). One heavy box at a time. */
+    if (elf_size > (16u * 1024u * 1024u)) {
+        st->arena = sotbox_heavy_acquire();
+        if (!st->arena)
+            printf("[orch] sotbox_spawn_into: heavy arena unavailable · regular fallback (likely too small)\n");
+    } else {
+        st->arena = NULL;
+    }
+    if (!st->arena) st->arena = sotbox_arena_acquire();
     if (!st->arena) {
         printf("[orch] sotbox_spawn_into: no free arena · teardown pool exhausted\n");
         sotbox_free_slot(slot);
