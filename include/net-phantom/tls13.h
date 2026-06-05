@@ -156,9 +156,12 @@ size_t tls13_make_ee(uint8_t *out, size_t cap);
 /* Certificate (hs_type=0x0b): single cert from CHAIN[0] in tls_cert.h. */
 size_t tls13_make_cert(uint8_t *out, size_t cap);
 
-/* CertificateVerify (hs_type=0x0f): sigalg=0x0804, 256-byte RSA-PSS sig. */
+/* CertificateVerify (hs_type=0x0f): 256-byte RSA-PSS sig.  sigalg + th_len are
+ * taken from `suite` (0x1301/0x1303 → 0x0804 over 32B SHA-256; 0x1302 → 0x0805
+ * over 48B SHA-384).  th must hold suite->hash_len bytes. */
 size_t tls13_make_certverify(uint8_t *out, size_t cap,
-                             const uint8_t th[32],
+                             const tls13_suite_t *suite,
+                             const uint8_t *th, size_t th_len,
                              void (*rng_fill)(uint8_t *, size_t));
 
 /* Finished (hs_type=0x14): HMAC-SHA256(finished_key, th) verify_data. */

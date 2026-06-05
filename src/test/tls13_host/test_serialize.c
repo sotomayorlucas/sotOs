@@ -229,7 +229,8 @@ static void test_certverify(void)
     uint8_t th[32]; memset(th, 0xab, 32);
     uint8_t out[4096];
 
-    size_t n = tls13_make_certverify(out, sizeof(out), th, rng_fill_11);
+    const tls13_suite_t *su = tls13_suite_by_id(0x1301);
+    size_t n = tls13_make_certverify(out, sizeof(out), su, th, 32, rng_fill_11);
 
     /* hs_type 0x0f, body = 2(sigalg)+2(sig_len)+256(sig) = 260 */
     assert(n == 4 + 260);

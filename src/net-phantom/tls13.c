@@ -502,21 +502,29 @@ size_t tls13_make_cert(uint8_t *out, size_t cap)
 
 /* ── CertificateVerify ───────────────────────────────────────────────── */
 size_t tls13_make_certverify(uint8_t *out, size_t cap,
-                             const uint8_t th[32],
+                             const tls13_suite_t *suite,
+                             const uint8_t *th, size_t th_len,
                              void (*rng_fill)(uint8_t *, size_t))
 {
-    /* body: u16(sigalg=0x0804) + u16(sig_len=256) + 256 sig bytes = 260 */
+    /* body: u16(sigalg) + u16(sig_len=256) + 256 sig bytes = 260 */
     size_t total = 4 + 260;
     CHK_CAP(total, cap);
+    if (suite == NULL) return 0;
+
+    /* sigalg + transcript-hash length come from the suite (0x1301/0x1303 →
+     * 0x0804 over 32B SHA-256; 0x1302 → 0x0805 over 48B SHA-384).  The PSS
+     * inner hash is then chosen from the sigalg inside tls13_sign_certverify
+     * (landmine #3: transcript-hash source ≠ PSS-param source). */
+    const uint16_t sigalg = suite->sigalg;
 
     uint8_t *p = out;
     p += tls13_wr8 (p, 0x0f);      /* CertificateVerify */
     p += tls13_wr24(p, 260);
 
-    p += tls13_wr16(p, 0x0804);    /* rsa_pss_rsae_sha256 */
+    p += tls13_wr16(p, sigalg);    /* rsa_pss_rsae_sha256/384 */
     p += tls13_wr16(p, 256);       /* signature length */
 
-    size_t sig_n = tls13_sign_certverify(th, p, 256, rng_fill);
+    size_t sig_n = tls13_sign_certverify(sigalg, th, th_len, p, 256, rng_fill);
     if (sig_n != 256) return 0;
     p += 256;
 
@@ -645,10 +653,16 @@ static int build_server_flight(tls13_sess_t *s,
     { size_t n = tls13_make_cert(msg, sizeof msg);
       if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
 
-    /* CertificateVerify: th over CH..Cert (BEFORE appending CertVerify). */
-    { uint8_t th_cert[32];
+    /* CertificateVerify: th over CH..Cert (BEFORE appending CertVerify).
+     * th sized to the suite hash (32 SHA-256 | 48 SHA-384).  Default to 0x1301
+     * (SHA-256) when no suite is selected yet — mirrors the NULL-tolerant
+     * tls13_transcript_hash path (suite selection lands in A5). */
+    { const tls13_suite_t *cv_suite = s->suite ? s->suite
+                                               : tls13_suite_by_id(0x1301);
+      uint8_t th_cert[48];
       tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_cert);
-      size_t n = tls13_make_certverify(msg, sizeof msg, th_cert, tls_rng_fill);
+      size_t n = tls13_make_certverify(msg, sizeof msg, cv_suite,
+                                       th_cert, cv_suite->hash_len, tls_rng_fill);
       if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
 
     /* server Finished: th over CH..CertVerify, key = s_finished_key. */
