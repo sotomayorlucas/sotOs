@@ -336,6 +336,51 @@ void orch_spawn_doom_pool(void)
            rc, rc == 0 ? s_term_doom_st.slot_index : -1);
 }
 
+/* DECEPTION · attacker `python`/`python3` in the honey shell → real CPython.
+ * Same isolated-launcher pattern as doom: a fork-child execve can't swap its own
+ * arena (its TCB/CNode live in the regular arena), so instead execve records the
+ * argv + flags g_python_request; the orch idle loop spawns python3.12-static into
+ * a fresh HEAVY arena (>16 MiB → heavy; routed by sotbox_spawn_into) here, and
+ * the same fault loop services it.  Output (fd1 → serial_putc) reaches the live
+ * console the attacker is watching.  Tier-2 keeps the VFS honey + write
+ * containment; the python_stdlib mount serves regardless of tier. */
+int  g_python_request = 0;
+static char        g_python_argv_pool[512];
+static const char *g_python_argv[16];
+static int         g_python_argc;
+
+void orch_record_python_argv(const char *const argv[])
+{
+    size_t off = 0; int i = 0;
+    for (; argv && argv[i] && i < 15; i++) {
+        size_t l = strlen(argv[i]) + 1;
+        if (off + l > sizeof(g_python_argv_pool)) break;
+        memcpy(g_python_argv_pool + off, argv[i], l);
+        g_python_argv[i] = g_python_argv_pool + off;
+        off += l;
+    }
+    g_python_argv[i] = NULL;
+    g_python_argc = i;
+}
+
+void orch_spawn_python_pool(void)
+{
+    static lucas_state_t s_py_st;
+    const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
+        printf("[python] (honey) python3.12-static not found\n"); return;
+    }
+    if (g_python_argc == 0) {            /* bare `python` → interactive-style banner */
+        g_python_argv[0] = "python3"; g_python_argv[1] = NULL; g_python_argc = 1;
+    }
+    printf("[python] (honey) spawn argc=%d argv0=%s · %lu bytes · %s\n",
+           g_python_argc, g_python_argv[0], sz, src);
+    int rc = sotbox_spawn_into(&s_py_st, elf, sz, g_python_argv,
+                               /*initial_tier=*/2, /*pledge=*/0, /*trusted=*/false);
+    printf("[python] (honey) spawn rc=%d slot=%d\n",
+           rc, rc == 0 ? s_py_st.slot_index : -1);
+}
+
 /* doom · spawn doomgeneric (doom.bin) at Tier-0 trusted so it can mmap freely.
  * Mirrors orch_handle_validate: spawn into pool slot 0, run ONE fault loop until
  * doom exits, then release the pool bookkeeping.
