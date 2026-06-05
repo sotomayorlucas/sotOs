@@ -17,11 +17,13 @@
 
 For the 1.3 ServerHello extension list `[0x002b, 0x0033]` (which sotOs already emits), JA4S ext-hash is **always** `a56c5b993250`, JA4S version is **always** `13`, ALPN `00`, ext-count `02`. The fingerprint varies **only** by the echoed cipher:
 
-| suite | JA3S string | JA3S md5 | JA4S |
-|---|---|---|---|
-| 0x1301 | `771,4865,43-51` | `f4febc55ea12b31ae17cfb7e614afda8` | `t130200_1301_a56c5b993250` |
-| 0x1302 | `771,4870,43-51` | `85739c14d30735d1a945b00f6c3be4aa` | `t130200_1302_a56c5b993250` |
-| 0x1303 | `771,4871,43-51` | `dec900bb5392e19df4136afa69a551c7` | `t130200_1303_a56c5b993250` |
+| suite | wire dec | JA3S string | JA3S md5 | JA4S |
+|---|---|---|---|---|
+| 0x1301 | 4865 | `771,4865,43-51` | `f4febc55ea12b31ae17cfb7e614afda8` | `t130200_1301_a56c5b993250` |
+| 0x1302 | 4866 | `771,4866,43-51` | `15af977ce25de452b96affa2addb1036` | `t130200_1302_a56c5b993250` |
+| 0x1303 | 4867 | `771,4867,43-51` | `475c9302dc42b2751db9edcac3b74891` | `t130200_1303_a56c5b993250` |
+
+> **Corrected during T1** (the original synthesis transcribed 0x1302/0x1303 as decimal 4870/4871, which are actually 0x1306/0x1307). The JA3S cipher field is the **decimal of the wire suite** (0x1302 = 4866, 0x1303 = 4867); 0x1301 = 4865 was correct and is the **primary discriminating fingerprint** (LANDMINE #1). JA4S uses lowercase hex `1302`/`1303` and was unaffected.
 
 Re-derive: `printf '771,4865,43-51' | md5sum` → `f4febc...`; `python3 -c "import hashlib;print(hashlib.sha256(b'002b,0033').hexdigest()[:12])"` → `a56c5b993250`. (JA4S server: extensions in **wire order, NOT sorted**, no GREASE strip; JA3S version = legacy **771**; JA4S version = negotiated **13** from supported_versions.)
 
