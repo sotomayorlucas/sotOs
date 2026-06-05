@@ -35,6 +35,10 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }; cg(){ LC_ALL=C grep -aic "$1" "$CLOG"; 
 { [ "$(sg 'HONEY path=/etc/passwd')" -ge 1 ] || [ "$(cg 'root:')" -ge 1 ]; } && echo "PASS · honey /etc/passwd served over SSH" || { echo "FAIL · no honey passwd"; fail=1; }
 { [ "$(sg 'silently dropped')" -ge 1 ] || [ "$(cg 'Permission denied')" -ge 1 ]; } && echo "PASS · Tier-2 mirror-drop on write" || echo "WARN · mirror-drop not confirmed"
 [ "$(sg 'ssh-shell: busybox exited')" -ge 1 ] && echo "PASS · clean exit + SHELL_EOF" || echo "WARN · clean-exit marker not seen"
-{ [ "$(cg 'Corrupted MAC')" -eq 0 ] && [ "$(sg 'Invocation of invalid cap')" -eq 0 ]; } && echo "PASS · no MAC/cap fault" || { echo "FAIL · MAC/cap fault"; fail=1; }
+# Catch every abnormal fault class (mirrors the v1-rc1 composite scan): MAC,
+# invalid-cap, the abnormal lucas FAULT names (NOT the normal VMFault/UnknownSyscall),
+# the non-syscall cap escalation, cspace exhaustion, and code=139.
+faults=$(LC_ALL=C grep -aEc 'Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|non-syscall fault cap reached|cspace exhausted|root server abort|exited code=139' "$SLOG")
+{ [ "$(cg 'Corrupted MAC')" -eq 0 ] && [ "${faults:-0}" -eq 0 ]; } && echo "PASS · no MAC/cap/abnormal-fault" || { echo "FAIL · MAC/cap/abnormal-fault ($faults)"; fail=1; }
 echo "=== $( [ $fail -eq 0 ] && echo 'SSH BUSYBOX PHASE-B: PASS' || echo 'SSH BUSYBOX PHASE-B: FAIL' ) ==="
 echo "(serial: $SLOG · client: $CLOG)"; exit $fail

@@ -82,11 +82,17 @@ else say "  FAIL · test_ja3s.py"; RESULT[ja3s_unit]="FAIL"; hard_fail=1; fi
 say ""
 
 # ---- composite cross-cutting invariant: NO faults anywhere ----
-# Real fault markers ONLY. NOTE: a single "[orch] sotShell DNS_PLANT domain=<x>" is
-# the LEGITIMATE demo honey-DNS plant — NOT a fault. The phantom flood this arc
-# fixed was thousands of EMPTY-domain plants; detect that separately as a flood.
+# Catch every ABNORMAL fault class lucas prints ("[lucas] FAULT <name>", names from
+# fault_loop.c fault_name()) + the escalations. DELIBERATELY EXCLUDE the two
+# NORMAL-CONSTANT classes: "FAULT VMFault" fires on every resolved page fault
+# (lazy mmap/brk/stack — 16 in a clean boot) and "FAULT UnknownSyscall" is the
+# normal LUCAS Linux-syscall dispatch path; matching them would false-positive.
+# The remaining FAULT names (CapFault/UserException/NullFault/Timeout) are abnormal
+# (0 in a clean boot), as is "non-syscall fault cap reached". NOTE: a single
+# "[orch] sotShell DNS_PLANT domain=<x>" is the LEGITIMATE demo honey-DNS plant —
+# the phantom flood is thousands of EMPTY-domain plants, detected separately below.
 say "========== composite invariant scan (all gate serial logs) =========="
-FAULT_RE='Invocation of invalid cap|FAULT CapFault|cspace exhausted|root server abort|SIGSEGV|Caught fault|exited code=139'
+FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|Caught fault|exited code=139'
 comp_fail=0
 for key in "${!LOGS[@]}"; do
     f="${LOGS[$key]}"
