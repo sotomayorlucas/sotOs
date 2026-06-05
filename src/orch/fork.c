@@ -138,6 +138,8 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
  * This saves one frame allocation per page — crucial for TEXT which is
  * identical across all busybox instances and never written.
  * Returns 0 (skips non-mapped pages silently). */
+/* Returns the number of pages shared (RO cap-copies) so the caller can record
+ * the TEXT-owner lifetime dependency only when sharing actually happened. */
 static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
                             uintptr_t base, size_t size, const char *what) {
     uintptr_t start = base & ~0xFFFUL;
@@ -189,7 +191,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
 
     printf("[fork]   region %s: 0x%lx..0x%lx · %d pages shared (RO)\n",
            what, (unsigned long)start, (unsigned long)end, shared);
-    return 0;
+    return shared;
 }
 
 /* Storage for child sotBoxes.  We support at most SOTBOX_MAX_SLOTS-1 children
@@ -283,6 +285,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->doomed            = 0;
     child->parent_slot       = parent->slot_index;
     child->child_storage_idx = local_idx;
+    child->text_owner_slot   = -1;     /* set below iff share_region_ro shares TEXT */
     /* child->vka stays the inherited parent value for now; overwritten below
      * (after the arena acquire) before any allocation. */
     /* Reset the procd binding · child must get its own slot via the
@@ -371,7 +374,26 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * TEXT is read-only and identical for all busybox instances — share
      * the parent's frames (RO cap copies) instead of allocating new ones.
      * This halves the frame allocation cost of each fork(). */
-    share_region_ro(parent, child, 0x400000, 0x200000, "TEXT+RODATA");
+    int text_shared = share_region_ro(parent, child, 0x400000, 0x200000,
+                                      "TEXT+RODATA");
+    if (text_shared > 0) {
+        /* v1.0-rc1 lifetime fix · record which arena OWNS the frame objects the
+         * child now executes from.  The child's caps are RO cap-COPIES derived
+         * from the parent's mapped TEXT frames; if the PARENT is itself a sharer
+         * (its TEXT is the grandparent's frames) the true owner is transitive —
+         * inherit parent->text_owner_slot in that case so the dependency points
+         * at the arena that actually backs the frame objects. */
+        child->text_owner_slot = (parent->text_owner_slot >= 0)
+                               ? parent->text_owner_slot
+                               : parent->slot_index;
+        printf("[fork]   TEXT lifetime · owner slot=%d pid=%d → sharer slot=%d pid=%d"
+               " · vrange 0x%lx..0x%lx · %d pages (RO cap-copies of owner arena)\n",
+               child->text_owner_slot,
+               (sotbox_get_slot(child->text_owner_slot)
+                    ? sotbox_get_slot(child->text_owner_slot)->fake_pid : -1),
+               child->slot_index, child->fake_pid,
+               0x400000UL, 0x600000UL, text_shared);
+    }
     /* DATA: second PT_LOAD, typically 0x600000 .. ~0x800000.
      * DATA is writable and must be copied (COW semantics). */
     copy_region(parent, child, 0x600000, 0x200000, "DATA");
