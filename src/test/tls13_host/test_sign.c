@@ -43,5 +43,12 @@ int main(void)
     put_hex("E", TA0_RSA_E, sizeof(TA0_RSA_E));
     put_hex("CONTENT", content, sizeof(content));
     put_hex("SIG", sig, sl);
+
+    /* tampered signature: flip last byte — verifier must REJECT this */
+    uint8_t sigbad[256];
+    memcpy(sigbad, sig, sl);
+    sigbad[sl - 1] ^= 0xff;
+    put_hex("SIGBAD", sigbad, sl);
+
     return 0;
 }

@@ -1,3 +1,6 @@
 /test_wire
 /test_keysched
 /test_schedule
+/test_aead
+/test_sign
+*.o

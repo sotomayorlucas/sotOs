@@ -10,10 +10,10 @@ from cryptography.exceptions import InvalidSignature
 vals = {}
 for line in sys.stdin:
     parts = line.split()
-    if len(parts) == 2 and parts[0] in ("N", "E", "CONTENT", "SIG"):
+    if len(parts) == 2 and parts[0] in ("N", "E", "CONTENT", "SIG", "SIGBAD"):
         vals[parts[0]] = bytes.fromhex(parts[1])
 
-for k in ("N", "E", "CONTENT", "SIG"):
+for k in ("N", "E", "CONTENT", "SIG", "SIGBAD"):
     if k not in vals:
         print("MISSING %s" % k); sys.exit(1)
 
@@ -29,3 +29,12 @@ except InvalidSignature:
     print("PSS VERIFY REJECTED"); sys.exit(1)
 
 print("PSS VERIFY OK")
+
+# Tamper-rejection check: the SIGBAD (last byte XOR 0xff) MUST be rejected.
+try:
+    pub.verify(vals["SIGBAD"], vals["CONTENT"],
+               padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32),
+               hashes.SHA256())
+    print("TAMPER NOT REJECTED"); sys.exit(1)
+except InvalidSignature:
+    print("PSS TAMPER REJECTED OK")
