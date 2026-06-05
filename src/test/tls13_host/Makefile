@@ -13,7 +13,8 @@ SRC_ECDHE := $(SRC_DRV)
 # Self-checking tests: each exits non-zero (assert/abort) on failure.  test_sign
 # is the one exception (it emits bytes verified out-of-band by verify_sign.py).
 TESTS := test_wire test_keysched test_schedule test_aead test_parse \
-         test_serialize test_driver test_hrr test_ecdhe test_suite
+         test_serialize test_driver test_hrr test_ecdhe test_suite \
+         test_fingerprint
 all: $(TESTS) test_sign
 	@echo "== oracle_aead self-check (NIST CAVP GCM-256 KAT) =="; python3 oracle_aead.py --selfcheck
 	@for t in $(TESTS); do echo "== $$t =="; ./$$t || exit 1; done
@@ -41,6 +42,9 @@ test_hrr: test_hrr.c $(SRC_HRR)
 test_ecdhe: test_ecdhe.c $(SRC_ECDHE)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 test_suite: test_suite.c $(SRC)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
+# ε4: pins the ServerHello/HRR extension byte layout (needs the serializers).
+test_fingerprint: test_fingerprint.c $(SRC_SER)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 clean:
 	rm -f $(TESTS) test_sign *.o
