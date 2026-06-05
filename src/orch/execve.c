@@ -231,6 +231,24 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             g_doom_request = 1;
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
         }
+        /* DECEPTION · `python`/`python3` → real CPython, contained. Same isolated
+         * launcher as doom: record the attacker's argv, flag orch to spawn
+         * python3.12-static into a fresh HEAVY arena (>16 MiB → heavy; the regular
+         * arena is too small), and exit THIS child. The python box prints to the
+         * console (serial → the live window) so the attacker sees the output. A
+         * fork-child execve can't swap its own arena (TCB/CNode live in the regular
+         * arena), so the doom-style fresh-box spawn is the clean path. */
+        if (strcmp(base, "python") == 0 || strcmp(base, "python3") == 0 ||
+            strcmp(base, "python3.12") == 0 || strcmp(base, "python2") == 0) {
+            extern int  g_python_request;
+            extern void orch_record_python_argv(const char *const argv[]);
+            extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
+                                                uint64_t, uint64_t, uint64_t, uint64_t);
+            printf("[execve] pid=%d · 'python' → request orch CPython spawn + exit\n", st->fake_pid);
+            orch_record_python_argv(argv);
+            g_python_request = 1;
+            return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
+        }
     }
     unsigned long elf_size = 0;
     const void *elf_bytes = resolve_path(path, &elf_size);

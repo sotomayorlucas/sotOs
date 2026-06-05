@@ -149,6 +149,14 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/usr/bin/busybox",    bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/ls",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/grep",       bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    /* DECEPTION · python launcher · busybox PATH-search finds these stubs +
+     * execve's them → LUCAS intercept (basename python/python3) spawns real
+     * CPython into a fresh heavy arena (see orch_spawn_python_pool). */
+    ENTRY("/usr/bin/python3",    bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/python3.12", bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/python",     bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/python3",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/python",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     /* Files. */
     ENTRY("/etc/passwd",         etc_passwd,         LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/group",          etc_group,          LX_S_IFREG | 0644, LX_DT_REG),
@@ -372,6 +380,12 @@ static const static_entry_t honey_entries[] = {
     /* M2 · 'doom' launcher (Tier-2 honey shell uses THIS table) · busybox PATH-
      * finds it + execs it → LUCAS intercept (basename "doom") spawns the real Doom. */
     ENTRY("/bin/doom",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    /* DECEPTION · python launcher (LUCAS intercept → real CPython heavy box). */
+    ENTRY("/usr/bin/python3",    bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/python3.12", bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/python",     bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/python3",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/python",         bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/uname",          bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/whoami",         bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/hostname",       bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
