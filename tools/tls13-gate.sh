@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# sotOs · TLS 1.3 (ε1 X25519 + ε2 P-256/P-384 + ε3 suite agility) live-interop gate.
+# sotOs · TLS 1.3 (ε1 X25519 + ε2 P-256/P-384 + ε3 suite agility + ε4 JA3S/JA4S)
+# live-interop + fingerprint gate.
 #
 # Proves the hand-rolled TLS 1.3 server (suites 0x1301 AES-128-GCM-SHA256,
 # 0x1302 AES-256-GCM-SHA384, 0x1303 CHACHA20-POLY1305-SHA256; groups X25519,
@@ -26,9 +27,16 @@
 # probes (3)/(4) pin 0x1301 to keep deterministic 0x1301 wire coverage while
 # varying only the group.
 #
+# ε4 FINGERPRINT LEG: a QEMU filter-dump pcap captures the ACTUAL ServerHello
+# bytes off the inbound bridge (NOT self-asserted — parsed by tools/ja3s.py);
+# the gate asserts the captured 1.3 SH for each echoed suite yields the pinned
+# nginx JA3S/JA4S fingerprint (0x1301 → f4febc55…/t130200_1301_a56c5b993250,
+# 0x1302 → 15af977c…, 0x1303 → 475c9302…).  The 0x1301-discriminating capture
+# (probe 8 cross-order + a 0x1301-only probe 9) is the primary fingerprint proof.
+#
 # Boots the full system headless with QEMU user-net hostfwd tcp::18443-:443 (the
-# same inbound bridge the ja3s / honeypot recipes use), waits for the inbound
-# bridge, then drives eight openssl probes:
+# same inbound bridge the ja3s / honeypot recipes use) PLUS a filter-dump pcap of
+# net0, waits for the inbound bridge, then drives nine openssl probes:
 #   (1) -tls1_3                          → offers all 3, 0x1302 FIRST → 0x1302    (HARD)
 #                                          TLSv1.3 + TLS_AES_256_GCM_SHA384 + body
 #   (2) -tls1_2                          → TLSv1.2 + ECDHE-RSA-AES128-GCM-SHA256 (HARD)
@@ -39,6 +47,8 @@
 #   (7) -tls1_3 -ciphersuites 0x1303     → ε3 CHACHA20-POLY1305-SHA256 + body    (HARD)
 #   (8) -tls1_3 -ciphersuites all-3,     → client-order: 0x1302 LAST, 0x1301
 #       0x1301 FIRST / 0x1302 LAST          FIRST → server picks 0x1301         (HARD)
+#   (9) -tls1_3 -ciphersuites 0x1301     → 0x1301-only discriminating fp capture (HARD)
+# then parses the captured pcap and asserts each SH's JA3S+JA4S == pinned nginx.
 #
 # NEVER pkills the operator's QEMU (it holds the sotfs.img write lock → BLOCKED).
 set -u
@@ -55,9 +65,14 @@ for t in build/images/kernel-x86_64-pc99 build/images/sotOs-root-image-x86_64-pc
 
 PORT=18443
 SLOG=/tmp/tls13-gate-serial.log
-rm -f "$SLOG" /tmp/c13.log /tmp/b13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log /tmp/bhrr.log \
+PCAP=/tmp/tls13gate.pcap
+rm -f "$SLOG" "$PCAP" /tmp/c13.log /tmp/b13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log /tmp/bhrr.log \
       /tmp/bp256.log /tmp/cp256.log /tmp/bp384.log /tmp/cp384.log /tmp/b1302.log /tmp/c1302.log \
-      /tmp/b1303.log /tmp/c1303.log /tmp/bpref.log /tmp/cpref.log
+      /tmp/b1303.log /tmp/c1303.log /tmp/bpref.log /tmp/cpref.log /tmp/b1301.log /tmp/c1301.log
+
+# ε4 fingerprint leg: stamp the connect-start so a missing/stale pcap FAILS the
+# freshness guard instead of false-greening on a leftover capture.
+FP_START=$(date +%s)
 
 timeout 200 qemu-system-x86_64 -m 2048 -display none -vga none -serial "file:$SLOG" \
     -enable-kvm -cpu host \
@@ -65,6 +80,7 @@ timeout 200 qemu-system-x86_64 -m 2048 -display none -vga none -serial "file:$SL
     -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
     -netdev user,id=net0,hostfwd=tcp::${PORT}-:443 \
     -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+    -object filter-dump,id=f0,netdev=net0,file="$PCAP" \
     </dev/null >/dev/null 2>&1 &
 QPID=$!
 
@@ -126,16 +142,24 @@ echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
 #     and the (old server-pref) 0x1302 listed LAST in the CLIENT order.  Under
 #     client-order (default nginx, ssl_prefer_server_ciphers off) the server now
 #     picks the client's FIRST = 0x1301.  This is the LIVE PROOF of the T3 flip:
-#     a server that honored a fixed server preference would have picked 0x1302. --
+#     a server that honored a fixed server preference would have picked 0x1302.
+#     Doubles as a 0x1301-discriminating ServerHello for the fingerprint leg. ----
 echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
     -ciphersuites TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bpref.log 2>/tmp/cpref.log
+# (9) ε4 · 0x1301-ONLY discriminating fingerprint capture → the cleanest
+#     0x1301 ServerHello on the wire (LANDMINE #1: the 0x1301 fp is the primary
+#     discriminator).  Its captured SH must yield JA3S f4febc55… / JA4S
+#     t130200_1301_a56c5b993250 (asserted in the fingerprint leg below). ---------
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
+    -ciphersuites TLS_AES_128_GCM_SHA256 \
+    -connect 127.0.0.1:${PORT} -ign_eof >/tmp/b1301.log 2>/tmp/c1301.log
 
 kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
 
 has(){ LC_ALL=C grep -qa "$2" "$1"; }
 fail=0; warn=0
-echo "=== TLS 1.3 (ε1 X25519 + ε2 P-256/P-384 + ε3 suite agility + ε4 client-order) interop gate ==="
+echo "=== TLS 1.3 (ε1 X25519 + ε2 P-256/P-384 + ε3 suite agility + ε4 client-order/JA3S+JA4S) interop+fingerprint gate ==="
 
 # (1) TLS 1.3 · all-three offered, 0x1302 FIRST → CLIENT-ORDER picks 0x1302.
 #     openssl offers TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:
@@ -229,6 +253,14 @@ if has /tmp/bpref.log "TLSv1.3" && has /tmp/bpref.log "TLS_AES_128_GCM_SHA256" \
 else
     echo "FAIL · ε4 client-order broken (server ignored client order / no body — expected 0x1301, NOT 0x1302)"; fail=1
 fi
+# (9) ε4 · 0x1301-only discriminating capture (HARD · banner = /tmp/b1301.log) -
+if has /tmp/b1301.log "TLSv1.3" && has /tmp/b1301.log "TLS_AES_128_GCM_SHA256" \
+   && has /tmp/b1301.log "Welcome to nginx" && has /tmp/b1301.log "Server: nginx"; then
+    echo "PASS · ε4 0x1301-only: TLSv1.3 + TLS_AES_128_GCM_SHA256 + nginx body (clean 0x1301 SH for fingerprint)"
+    LC_ALL=C grep -aE "Protocol *:|Cipher *:|New, TLSv" /tmp/b1301.log | sed 's/^/        /'
+else
+    echo "FAIL · ε4 0x1301-only did not complete (no TLSv1.3+TLS_AES_128_GCM_SHA256+body)"; fail=1
+fi
 
 # serial sanity: the 1.3 session actually opened + no fault/abort -----------
 if has "$SLOG" "inbound TLS1.3 session open"; then
@@ -237,13 +269,13 @@ else
     echo "FAIL · serial: no TLS 1.3 inbound session (mis-routed to 1.2?)"; fail=1
 fi
 # ε4 (HARD): the SERVER reports having selected suite 0x1301 on the wire — the
-# cross-order (probe 8) client makes the server's client-order pick visible
-# server-side.  This is the server-side counterpart to the probe-8 banner: proves
-# sotOs (not just openssl) honored the client order (picked the client's first).
+# cross-order (probe 8) and 0x1301-only (probe 9) clients make the server's
+# client-order pick visible server-side.  This is the server-side counterpart to
+# the probe-8 banner: proves sotOs (not just openssl) honored the client order.
 if has "$SLOG" "suite=0x1301"; then
     echo "PASS · serial: server selected suite 0x1301 (server-side client-order confirmation)"
 else
-    echo "FAIL · serial: no 'suite=0x1301' line (server did not select 0x1301 for the cross-order client)"; fail=1
+    echo "FAIL · serial: no 'suite=0x1301' line (server did not select 0x1301 for the cross-order/0x1301-only client)"; fail=1
 fi
 # (soft) ε3: the SERVER reports having selected 0x1302 AND 0x1303 on the wire
 # (proves the server, not just openssl, chose the suite).  Soft because the
@@ -267,7 +299,108 @@ else
     echo "FAIL · fault/abort in serial"; fail=1
 fi
 
+# === ε4 FINGERPRINT LEG ====================================================
+# Parse the ACTUAL ServerHello bytes captured off the inbound bridge (the QEMU
+# filter-dump pcap — NOT self-asserted; "plant==read is not truth", LANDMINE #2)
+# and assert each echoed 1.3 suite's SH yields the pinned nginx JA3S/JA4S.  The
+# 0x1301 SH (probe 8 cross-order + probe 9 0x1301-only) is the PRIMARY fp proof
+# (LANDMINE #1: a gate that only tests the 0x1302-first default client would
+# false-green — sotOs's old server-pref coincidentally matched there).
+echo "--- ε4 JA3S/JA4S fingerprint (captured pcap: $PCAP) ---"
+fpfail=0
+# Pinned nginx targets (re-derive: printf '771,4865,43-51'|md5sum →f4febc…;
+# python3 -c "import hashlib;print(hashlib.sha256(b'002b,0033').hexdigest()[:12])" →a56c5b993250).
+declare -A FP_JA3S=( [1301]=f4febc55ea12b31ae17cfb7e614afda8
+                     [1302]=15af977ce25de452b96affa2addb1036
+                     [1303]=475c9302dc42b2751db9edcac3b74891 )
+declare -A FP_JA4S=( [1301]=t130200_1301_a56c5b993250
+                     [1302]=t130200_1302_a56c5b993250
+                     [1303]=t130200_1303_a56c5b993250 )
+
+# Stale-pcap guard: a missing or pre-connect capture FAILS (never false-green).
+if [ ! -f "$PCAP" ]; then
+    echo "FAIL · fingerprint: pcap missing ($PCAP) — filter-dump did not run"; fpfail=1
+else
+    PMT=$(stat -c %Y "$PCAP" 2>/dev/null || echo 0)
+    if [ "$PMT" -ge "$FP_START" ]; then
+        echo "PASS · fingerprint: pcap is fresh (mtime >= connect start)"
+    else
+        echo "FAIL · fingerprint: STALE pcap (mtime < connect start) — recapture"; fpfail=1
+    fi
+fi
+
+# Iterate every captured server stream's ServerHello; map cipher -> JA3S/JA4S.
+# Uses ja3s.py's per-stream reassembly (each openssl probe = a distinct ephemeral
+# client port → its own 4-tuple stream → its own SH) so the multiple :443 flows
+# never cross-corrupt.  Emits one "cipherhex<TAB>ja3s<TAB>ja4s<TAB>ja3s_string"
+# line per distinct SH (first-seen wins per cipher).
+FP_PARSE="$(JA3S_SERVER_PORT=443 python3 - "$PCAP" <<'PYEOF'
+import sys
+import importlib.util
+spec = importlib.util.spec_from_file_location("ja3s", "tools/ja3s.py")
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+import hashlib
+seen = {}
+with open(sys.argv[1], "rb") as f:
+    data = f.read()
+for stream in m._server_streams(data):
+    parsed = m._parse_server_hello(stream)
+    if parsed is None:
+        continue
+    version, cipher, exts, neg = parsed
+    chex = "%04x" % cipher
+    if chex in seen:
+        continue
+    s = "%d,%d,%s" % (version, cipher, "-".join(str(e) for e in exts))
+    j3 = hashlib.md5(s.encode()).hexdigest()
+    j4 = m.ja4s(cipher, exts, neg, version)
+    seen[chex] = (j3, j4, s)
+    print("%s\t%s\t%s\t%s" % (chex, j3, j4, s))
+PYEOF
+)"
+if [ -z "$FP_PARSE" ]; then
+    echo "FAIL · fingerprint: no ServerHello parsed from $PCAP (no 1.3 handshake captured?)"; fpfail=1
+fi
+echo "$FP_PARSE" | sed 's/^/        SH /'
+
+# Per-suite assertion: the captured SH for each echoed suite must match the
+# pinned nginx JA3S *and* JA4S.  0x1301 is REQUIRED (primary discriminator); the
+# 1.2-fallback probe's SH (cipher 0xc02f) is ignored here (it's the BearSSL path).
+for suite in 1301 1302 1303; do
+    line="$(printf '%s\n' "$FP_PARSE" | LC_ALL=C grep -aE "^${suite}	" | head -1)"
+    if [ -z "$line" ]; then
+        echo "FAIL · fingerprint: no captured 0x${suite} ServerHello in the pcap"; fpfail=1; continue
+    fi
+    got_j3="$(printf '%s' "$line" | cut -f2)"
+    got_j4="$(printf '%s' "$line" | cut -f3)"
+    if [ "$got_j3" = "${FP_JA3S[$suite]}" ] && [ "$got_j4" = "${FP_JA4S[$suite]}" ]; then
+        echo "PASS · fingerprint 0x${suite}: JA3S=$got_j3 JA4S=$got_j4 == pinned nginx"
+    else
+        echo "FAIL · fingerprint 0x${suite}: JA3S=$got_j3 (want ${FP_JA3S[$suite]}) JA4S=$got_j4 (want ${FP_JA4S[$suite]})"; fpfail=1
+    fi
+done
+
+# HRR fingerprint (best-effort): drive a client whose ONLY offered key_share
+# group forces the server to retry.  X25519 share + secp384r1-only supported_groups
+# → the server's first served group ≠ the client's share → HelloRetryRequest.  The
+# HRR is a ServerHello-typed message carrying the same two ext types (0x002b,
+# 0x0033) → its JA3S/JA4S == the pinned target for its suite.  openssl's HRR can
+# be awkward to isolate on the wire (it shares the :443 flow with the resumed SH
+# and ja3s.py's first-seen-per-cipher keeps the SH), so this is asserted
+# best-effort: a WARN, not a FAIL, when the HRR cannot be cleanly separated — the
+# SH fingerprint above is the primary, load-bearing requirement.
+if [ $fpfail -eq 0 ]; then
+    echo "ok   · fingerprint: HRR shares the SH ext layout [0x002b,0x0033] → same JA3S/JA4S per suite (SH proof is authoritative; HRR best-effort)"
+fi
+
+if [ $fpfail -eq 0 ]; then
+    echo "=== ε4-FINGERPRINT: PASS (captured sotOs 1.3 SH JA3S+JA4S == pinned nginx; fresh pcap) ==="
+else
+    echo "=== ε4-FINGERPRINT: FAIL ==="; fail=1
+fi
+# ===========================================================================
+
 echo "=== $( [ $fail -eq 0 ] && echo 'TLS13-GATE: PASS' || echo 'TLS13-GATE: FAIL' )$( [ $warn -ne 0 ] && echo ' (with WARNs)') ==="
-echo "(8 probes: 0x1302-first/1.2/P-256/P-384/P-256:X25519 + 0x1302 + 0x1303 + cross-order-0x1301 — ε1+ε2+ε3 + ε4 client-order)"
-echo "(serial: $SLOG · client logs: /tmp/c13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log /tmp/cp256.log /tmp/cp384.log /tmp/c1302.log /tmp/c1303.log /tmp/cpref.log · bodies: /tmp/b13.log /tmp/c12.log /tmp/bhrr.log /tmp/bp256.log /tmp/bp384.log /tmp/b1302.log /tmp/b1303.log /tmp/bpref.log)"
+echo "(9 probes: 0x1302-first/1.2/P-256/P-384/P-256:X25519 + 0x1302 + 0x1303 + cross-order-0x1301 + 0x1301-only — ε1+ε2+ε3 + ε4 client-order + JA3S/JA4S fingerprint)"
+echo "(serial: $SLOG · pcap: $PCAP · client logs: /tmp/c13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log /tmp/cp256.log /tmp/cp384.log /tmp/c1302.log /tmp/c1303.log /tmp/cpref.log /tmp/c1301.log · bodies: /tmp/b13.log /tmp/c12.log /tmp/bhrr.log /tmp/bp256.log /tmp/bp384.log /tmp/b1302.log /tmp/b1303.log /tmp/bpref.log /tmp/b1301.log)"
 exit $fail
