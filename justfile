@@ -412,6 +412,10 @@ test-virtio-mouse-unit:
     cc -DVIRTIO_MOUSE_HOST_TEST -I include src/test/virtio_mouse_unit/virtio_mouse_unit.c src/orch/virtio_mouse.c -o /tmp/vmo
     /tmp/vmo
 
+# ε1 · host unit test for the TLS 1.3 wire helpers (big-endian read/write).
+test-tls13-unit:
+    cd src/test/tls13_host && make clean && make CC=gcc
+
 # Enable diagnostic traces (kernel + fs).  Rebuilds.
 # Output prefixes: [k:mrs-fault] [k:iretq] [k:sysrt] [fs] ...
 trace-on:
