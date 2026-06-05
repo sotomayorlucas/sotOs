@@ -78,4 +78,30 @@ int tls13_parse_clienthello(const uint8_t *rec, uint32_t reclen,
 /* Peek a raw ClientHello record: 1 if it offers TLS 1.3 (0x0304 in supported_versions),
    0 if not (→ route to mine2g), -1 if not a ClientHello. */
 int tls13_clienthello_offers_13(const uint8_t *rec, uint32_t reclen);
+
+/* ── Task 7: handshake-message serializers ───────────────────────────────
+ * Each produces one handshake message: u8(hs_type)||u24(body_len)||body.
+ * Returns the total written length, or 0 on overflow (caller buf too small). */
+
+/* ServerHello (hs_type=0x02). rng_fill provides the 32-byte random. */
+size_t tls13_make_serverhello(uint8_t *out, size_t cap,
+                              const uint8_t srv_pub[32],
+                              const uint8_t *session_id, uint8_t sid_len,
+                              void (*rng_fill)(uint8_t *, size_t));
+
+/* EncryptedExtensions (hs_type=0x08): always 6 bytes { 08 00 00 02 00 00 }. */
+size_t tls13_make_ee(uint8_t *out, size_t cap);
+
+/* Certificate (hs_type=0x0b): single cert from CHAIN[0] in tls_cert.h. */
+size_t tls13_make_cert(uint8_t *out, size_t cap);
+
+/* CertificateVerify (hs_type=0x0f): sigalg=0x0804, 256-byte RSA-PSS sig. */
+size_t tls13_make_certverify(uint8_t *out, size_t cap,
+                             const uint8_t th[32],
+                             void (*rng_fill)(uint8_t *, size_t));
+
+/* Finished (hs_type=0x14): HMAC-SHA256(finished_key, th) verify_data. */
+size_t tls13_make_finished(uint8_t *out, size_t cap,
+                           const uint8_t finished_key[32],
+                           const uint8_t th[32]);
 #endif

@@ -1,7 +1,10 @@
-/* tls13.c — ε1 ClientHello parse + TLS 1.3 dispatch peek (Task 6).
-   Tasks 7-10 will add the full state machine. */
+/* tls13.c — ε1 ClientHello parse + TLS 1.3 dispatch peek (Task 6) +
+              handshake-message serializers (Task 7). */
 #include <net-phantom/tls13.h>
+#include <net-phantom/tls_cert.h>
 #include "tls13_wire.h"
+#include "tls13_sign.h"
+#include <bearssl.h>
 #include <string.h>
 
 /* ── internal helpers ────────────────────────────────────────────────────── */
@@ -284,4 +287,169 @@ int tls13_clienthello_offers_13(const uint8_t *rec, uint32_t reclen)
     int r = tls13_parse_clienthello(rec, reclen, &ch);
     if (r < 0) return -1;
     return ch.ok ? 1 : 0;
+}
+
+/* ── Task 7: handshake-message serializers ───────────────────────────────
+ *
+ * All serializers follow the same pattern:
+ *   • Write into a local staging buffer to compute exact body length.
+ *   • bounds-check cap before any write to *out.
+ *   • Return total bytes written, or 0 on overflow.
+ *
+ * Body layout: u8(hs_type) || u24(body_len) || body
+ * The caller manages TLS record framing; we produce raw handshake messages.
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/* Overflow guard: return 0 if total bytes needed exceed cap. */
+#define CHK_CAP(total, cap)  do { if ((total) > (cap)) return 0; } while(0)
+
+/* ── EncryptedExtensions ─────────────────────────────────────────────── */
+size_t tls13_make_ee(uint8_t *out, size_t cap)
+{
+    CHK_CAP(6, cap);
+    uint8_t *p = out;
+    p += tls13_wr8 (p, 0x08);          /* HandshakeType = encrypted_extensions */
+    p += tls13_wr24(p, 2);             /* body length = 2 */
+    p += tls13_wr16(p, 0x0000);        /* empty extensions list */
+    return (size_t)(p - out);
+}
+
+/* ── ServerHello ─────────────────────────────────────────────────────── */
+size_t tls13_make_serverhello(uint8_t *out, size_t cap,
+                              const uint8_t srv_pub[32],
+                              const uint8_t *session_id, uint8_t sid_len,
+                              void (*rng_fill)(uint8_t *, size_t))
+{
+    /* Body:
+     *  2  legacy_version = 0x0303
+     * 32  random
+     *  1  session_id_len
+     * sid_len  session_id echo
+     *  2  cipher_suite = 0x1301
+     *  1  legacy_compression = 0x00
+     *  2  extensions_len
+     *  6  supported_versions ext: 002b 0002 0304
+     * 40  key_share ext:          0033 0024 001d 0020 <32 bytes pub>
+     */
+    size_t body_len = 2 + 32 + 1 + sid_len + 2 + 1 + 2 + 6 + 40;
+    size_t total    = 4 + body_len;
+    CHK_CAP(total, cap);
+
+    uint8_t *p = out;
+
+    /* Handshake header */
+    p += tls13_wr8 (p, 0x02);             /* server_hello */
+    p += tls13_wr24(p, (uint32_t)body_len);
+
+    /* legacy_version */
+    p += tls13_wr16(p, 0x0303);
+
+    /* random (32 bytes from rng_fill) */
+    rng_fill(p, 32);
+    p += 32;
+
+    /* session_id echo */
+    p += tls13_wr8(p, sid_len);
+    if (sid_len > 0) {
+        memcpy(p, session_id, sid_len);
+        p += sid_len;
+    }
+
+    /* cipher_suite */
+    p += tls13_wr16(p, 0x1301);
+
+    /* legacy_compression */
+    p += tls13_wr8(p, 0x00);
+
+    /* extensions_len = 6 + 40 = 46 */
+    p += tls13_wr16(p, 46);
+
+    /* supported_versions: type=0x002b, len=2, selected=0x0304 */
+    p += tls13_wr16(p, 0x002b);
+    p += tls13_wr16(p, 0x0002);
+    p += tls13_wr16(p, 0x0304);
+
+    /* key_share: type=0x0033, ext_body_len=36, group=0x001d, key_len=32, key */
+    p += tls13_wr16(p, 0x0033);
+    p += tls13_wr16(p, 36);          /* ext body = group(2)+klen(2)+key(32) */
+    p += tls13_wr16(p, 0x001d);     /* X25519 */
+    p += tls13_wr16(p, 32);         /* key length */
+    memcpy(p, srv_pub, 32);
+    p += 32;
+
+    return (size_t)(p - out);
+}
+
+/* ── Certificate ─────────────────────────────────────────────────────── */
+size_t tls13_make_cert(uint8_t *out, size_t cap)
+{
+    size_t der_len      = CHAIN[0].data_len;
+    /* cert_list entry: u24(cert_data_len) + cert_data + u16(extensions=0) */
+    size_t cert_entry   = 3 + der_len + 2;
+    /* body: u8(ctx_len=0) + u24(cert_list_len) + cert_entry */
+    size_t body_len     = 1 + 3 + cert_entry;
+    size_t total        = 4 + body_len;
+    CHK_CAP(total, cap);
+
+    uint8_t *p = out;
+
+    p += tls13_wr8 (p, 0x0b);                       /* Certificate */
+    p += tls13_wr24(p, (uint32_t)body_len);
+
+    p += tls13_wr8 (p, 0x00);                        /* empty request context */
+    p += tls13_wr24(p, (uint32_t)cert_entry);        /* cert_list length */
+    p += tls13_wr24(p, (uint32_t)der_len);           /* cert_data length */
+    memcpy(p, CHAIN[0].data, der_len);
+    p += der_len;
+    p += tls13_wr16(p, 0x0000);                      /* extensions (empty) */
+
+    return (size_t)(p - out);
+}
+
+/* ── CertificateVerify ───────────────────────────────────────────────── */
+size_t tls13_make_certverify(uint8_t *out, size_t cap,
+                             const uint8_t th[32],
+                             void (*rng_fill)(uint8_t *, size_t))
+{
+    /* body: u16(sigalg=0x0804) + u16(sig_len=256) + 256 sig bytes = 260 */
+    size_t total = 4 + 260;
+    CHK_CAP(total, cap);
+
+    uint8_t *p = out;
+    p += tls13_wr8 (p, 0x0f);      /* CertificateVerify */
+    p += tls13_wr24(p, 260);
+
+    p += tls13_wr16(p, 0x0804);    /* rsa_pss_rsae_sha256 */
+    p += tls13_wr16(p, 256);       /* signature length */
+
+    size_t sig_n = tls13_sign_certverify(th, p, 256, rng_fill);
+    if (sig_n != 256) return 0;
+    p += 256;
+
+    return (size_t)(p - out);
+}
+
+/* ── Finished ────────────────────────────────────────────────────────── */
+size_t tls13_make_finished(uint8_t *out, size_t cap,
+                           const uint8_t finished_key[32],
+                           const uint8_t th[32])
+{
+    /* body: 32-byte HMAC-SHA256(finished_key, transcript_hash) */
+    size_t total = 4 + 32;
+    CHK_CAP(total, cap);
+
+    uint8_t *p = out;
+    p += tls13_wr8 (p, 0x14);      /* Finished */
+    p += tls13_wr24(p, 32);
+
+    /* HMAC-SHA256 using BearSSL br_hmac */
+    br_hmac_key_context kc;
+    br_hmac_context     hc;
+    br_hmac_key_init(&kc, &br_sha256_vtable, finished_key, 32);
+    br_hmac_init(&hc, &kc, 32);
+    br_hmac_update(&hc, th, 32);
+    br_hmac_out(&hc, p);
+    p += 32;
+
+    return (size_t)(p - out);
 }

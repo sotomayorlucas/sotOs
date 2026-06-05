@@ -3,11 +3,13 @@ CFLAGS := -I../../../include -I../.. -I../../net-phantom -I$(BSSL)/inc -I$(BSSL)
 LIB := $(BSSL)/build/libbearssl.a
 SRC := ../../net-phantom/tls13_wire.c ../../net-phantom/tls13_keysched.c
 SRC_AEAD := $(SRC) ../../net-phantom/tls13_aead.c
-SRC_PARSE := $(SRC) ../../net-phantom/tls13.c
+SRC_PARSE := $(SRC) ../../net-phantom/tls13.c ../../net-phantom/tls13_sign.c
+SRC_SER   := $(SRC) ../../net-phantom/tls13.c ../../net-phantom/tls13_sign.c
 TESTS := test_wire test_keysched test_schedule test_aead test_parse
-all: $(TESTS) test_sign
+all: $(TESTS) test_sign test_serialize
 	@for t in $(TESTS); do echo "== $$t =="; ./$$t || exit 1; done
 	@echo "== test_sign =="; ./test_sign | python3 verify_sign.py
+	@echo "== test_serialize =="; ./test_serialize
 test_wire: test_wire.c $(SRC)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 test_keysched: test_keysched.c $(SRC)
@@ -20,5 +22,7 @@ test_sign: test_sign.c ../../net-phantom/tls13_sign.c
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 test_parse: test_parse.c $(SRC_PARSE)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
+test_serialize: test_serialize.c $(SRC_SER)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 clean:
-	rm -f $(TESTS) test_sign
+	rm -f $(TESTS) test_sign test_serialize
