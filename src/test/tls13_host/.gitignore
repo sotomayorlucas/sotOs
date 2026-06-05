@@ -7,4 +7,5 @@
 /test_serialize
 /test_driver
 /test_hrr
+/test_ecdhe
 *.o

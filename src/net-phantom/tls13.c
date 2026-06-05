@@ -661,25 +661,118 @@ static int build_server_flight(tls13_sess_t *s,
     return 0;
 }
 
-/* Compute X25519 server ephemeral + ECDHE shared from a ClientHello's share.
- * Fills s->srv_eph_priv/pub and s->ecdhe_shared (all 32B for X25519). Returns 0
- * ok, -1 on a bad (all-zero) shared secret. */
-static int derive_ecdhe(tls13_sess_t *s, const uint8_t client_x25519[32])
+/* Test hook (default NULL → production path): when set, derive_ecdhe asks this
+ * for the server ephemeral scalar instead of generating a fresh random one
+ * (via tls_rng_fill for X25519 or br_ec_keygen for the prime curves). This lets
+ * the oracle-gated host test (test_ecdhe.c) feed the SAME fixed scalar the Python
+ * ECDH oracle used, so the C server pub + shared secret byte-match the golden.
+ * Returns the scalar length written into priv, or 0 if it declines (→ fall back
+ * to the real RNG). NEVER invoked when NULL in any production build. */
+int (*tls13_test_scalar_hook)(uint16_t group, uint8_t *priv, size_t cap) = 0;
+
+/* Compute the server ephemeral key + ECDHE shared secret for `group` from a
+ * ClientHello's key_share (client_pub, client_pub_len). Group dispatch:
+ *   X25519 (0x001d): br_ec_c25519_m31, priv/pub/shared all 32B; the full 32B
+ *     mul() output IS the shared secret.
+ *   P-256 (0x0017) / P-384 (0x0018): br_ec_prime_i31, priv 32/48, pub 65/97
+ *     (uncompressed 0x04||X||Y); mul() yields the full uncompressed point in
+ *     place and the ECDHE shared secret is ONLY the X-coordinate, found via
+ *     impl->xoff(curve,&xlen) (offset 1, len 32/48).
+ * Fills s->srv_eph_priv/_len, s->srv_eph_pub/_len, s->ecdhe_shared/_len, and
+ * s->selected_group. Returns 0 ok, -1 on bad input / all-zero shared / overflow. */
+static int derive_ecdhe(tls13_sess_t *s, uint16_t group,
+                        const uint8_t *client_pub, uint16_t client_pub_len)
 {
-    tls_rng_fill(s->srv_eph_priv, 32);
-    s->srv_eph_priv_len = 32;
-    (void)br_ec_c25519_m31.mulgen(s->srv_eph_pub, s->srv_eph_priv, 32,
-                                  BR_EC_curve25519);
-    s->srv_eph_pub_len = 32;
-    uint8_t shared[32];
-    memcpy(shared, client_x25519, 32);   /* mul is in-place on the point */
-    uint32_t ecok = br_ec_c25519_m31.mul(shared, 32, s->srv_eph_priv, 32,
-                                         BR_EC_curve25519);
-    uint8_t zz = 0; for (int i = 0; i < 32; i++) zz |= shared[i];
+    if (!client_pub) return -1;
+
+    if (group == TLS13_GROUP_X25519) {
+        if (client_pub_len != 32) return -1;
+        if (!(tls13_test_scalar_hook &&
+              tls13_test_scalar_hook(group, s->srv_eph_priv, 32) == 32))
+            tls_rng_fill(s->srv_eph_priv, 32);
+        s->srv_eph_priv_len = 32;
+        (void)br_ec_c25519_m31.mulgen(s->srv_eph_pub, s->srv_eph_priv, 32,
+                                      BR_EC_curve25519);
+        s->srv_eph_pub_len = 32;
+        uint8_t shared[32];
+        memcpy(shared, client_pub, 32);   /* mul is in-place on the point */
+        uint32_t ecok = br_ec_c25519_m31.mul(shared, 32, s->srv_eph_priv, 32,
+                                             BR_EC_curve25519);
+        uint8_t zz = 0; for (int i = 0; i < 32; i++) zz |= shared[i];
+        if (!ecok || zz == 0) return -1;  /* all-zero K guard */
+        memcpy(s->ecdhe_shared, shared, 32);
+        s->ecdhe_shared_len = 32;
+        s->selected_group = TLS13_GROUP_X25519;
+        return 0;
+    }
+
+    /* Prime curves P-256 / P-384 via br_ec_prime_i31. */
+    int      curve;
+    size_t   privlen, publen;
+    if (group == TLS13_GROUP_SECP256R1) {
+        curve = BR_EC_secp256r1; privlen = 32; publen = 65;
+    } else if (group == TLS13_GROUP_SECP384R1) {
+        curve = BR_EC_secp384r1; privlen = 48; publen = 97;
+    } else {
+        return -1;  /* unsupported group */
+    }
+    if (client_pub_len != publen || client_pub[0] != 0x04) return -1;
+
+    const br_ec_impl *impl = &br_ec_prime_i31;
+
+    /* Server ephemeral private scalar: in-range (< subgroup order).
+     * br_ec_keygen produces a valid in-range scalar from the PRNG; the test hook
+     * supplies the oracle's fixed (in-range) scalar instead. */
+    if (tls13_test_scalar_hook &&
+        tls13_test_scalar_hook(group, s->srv_eph_priv, privlen) == (int)privlen) {
+        s->srv_eph_priv_len = (uint16_t)privlen;
+    } else {
+        br_hmac_drbg_context rng;
+        uint8_t seed[32];
+        tls_rng_fill(seed, sizeof seed);
+        br_hmac_drbg_init(&rng, &br_sha256_vtable, seed, sizeof seed);
+        br_ec_private_key sk;
+        uint8_t kbuf[48];
+        size_t klen = br_ec_keygen(&rng.vtable, impl, &sk, kbuf, curve);
+        if (klen == 0 || klen > privlen) return -1;
+        /* keygen may emit fewer bytes than privlen (leading zero); right-align
+         * into the fixed-width scalar buffer so mulgen/mul see the full width. */
+        memset(s->srv_eph_priv, 0, privlen);
+        memcpy(s->srv_eph_priv + (privlen - klen), kbuf, klen);
+        s->srv_eph_priv_len = (uint16_t)privlen;
+    }
+
+    /* Server public point = scalar * G (uncompressed 0x04||X||Y). */
+    size_t pn = impl->mulgen(s->srv_eph_pub, s->srv_eph_priv, privlen, curve);
+    if (pn != publen) return -1;
+    s->srv_eph_pub_len = (uint16_t)publen;
+
+    /* Shared point = scalar * client_pub, in place; secret = X-coordinate. */
+    uint8_t pt[97];
+    memcpy(pt, client_pub, publen);
+    uint32_t ecok = impl->mul(pt, publen, s->srv_eph_priv, privlen, curve);
+
+    size_t xlen = 0;
+    size_t xoff = impl->xoff(curve, &xlen);
+    if (xlen == 0 || xoff + xlen > publen || xlen > sizeof s->ecdhe_shared)
+        return -1;
+
+    uint8_t zz = 0; for (size_t i = 0; i < xlen; i++) zz |= pt[xoff + i];
     if (!ecok || zz == 0) return -1;  /* all-zero K guard */
-    memcpy(s->ecdhe_shared, shared, 32);
-    s->ecdhe_shared_len = 32;
+
+    memcpy(s->ecdhe_shared, pt + xoff, xlen);
+    s->ecdhe_shared_len = (uint16_t)xlen;
+    s->selected_group = group;
     return 0;
+}
+
+/* Test-only thin accessor for the static derive_ecdhe (oracle-gated host test
+ * test_ecdhe.c). Not declared in tls13.h; the test declares it extern. Unused in
+ * production (no caller), and the static derive_ecdhe path is unchanged. */
+int tls13_derive_ecdhe_for_test(tls13_sess_t *s, uint16_t group,
+                                const uint8_t *client_pub, uint16_t client_pub_len)
+{
+    return derive_ecdhe(s, group, client_pub, client_pub_len);
 }
 
 int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
@@ -785,8 +878,9 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 if (th_append(s, frag, fraglen) < 0) { s->st = TLS13_ST_ERR; return -1; }
             }
 
-            /* Server ephemeral X25519 + ECDHE shared from this CH's share. */
-            if (derive_ecdhe(s, ch.client_x25519) < 0) { s->st = TLS13_ST_ERR; return -1; }
+            /* Server ephemeral X25519 + ECDHE shared from this CH's share.
+             * (ε2 task 6 generalizes the group selection; ε1 path = X25519.) */
+            if (derive_ecdhe(s, TLS13_GROUP_X25519, ch.client_x25519, 32) < 0) { s->st = TLS13_ST_ERR; return -1; }
 
             /* Build + emit the full server flight (SH..server Finished). */
             if (build_server_flight(s, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; }
