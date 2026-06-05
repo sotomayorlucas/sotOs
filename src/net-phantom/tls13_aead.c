@@ -10,7 +10,10 @@
  *     path; the only difference is the key length fed to br_aes_ct64_ctr_init
  *     (suite->key_len, 16 vs 32 — BearSSL's CTR init takes a variable key len),
  *     which closes the old silent 16-byte key-truncation hole.
- *   - ChaCha20-Poly1305 (0x1303) is implemented in sub-arc B (stub here).
+ *   - ChaCha20-Poly1305 (0x1303) uses BearSSL's one-call AEAD
+ *     br_poly1305_ctmul_run over br_chacha20_ct_run (RFC 7539).  That call does
+ *     NOT verify the tag on decrypt — it recomputes one into a caller buffer — so
+ *     open() does its own constant-time tag compare (diff |= a^b, never memcmp).
  *
  * suite == NULL defaults to 0x1301 (pre-A5 bridge): identical to the shipped
  * AES-128-GCM-SHA256 behaviour. */
@@ -72,6 +75,38 @@ static int gcm_open(const uint8_t *key, uint8_t key_len, const uint8_t nonce[12]
     return br_gcm_check_tag(&gc, tag);       /* constant-time */
 }
 
+/* ChaCha20-Poly1305 seal in place (RFC 7539): buf holds inner_plaintext of
+ * inner_len bytes, encrypted in place, and the 16-byte Poly1305 tag is written
+ * at buf+inner_len.  nonce is the 12-byte TLS record nonce (same construction as
+ * GCM); hdr is the 5-byte AAD.  key is always 32 bytes. */
+static void chacha_seal(const uint8_t *key, const uint8_t nonce[12],
+                        const uint8_t *hdr, uint8_t *buf, size_t inner_len)
+{
+    br_poly1305_ctmul_run(key, nonce, buf, inner_len, hdr, 5,
+                          buf + inner_len /* tag */, &br_chacha20_ct_run,
+                          1 /* encrypt */);
+}
+
+/* ChaCha20-Poly1305 open in place (RFC 7539): pt holds inner_len ciphertext
+ * bytes, decrypted in place; tag is the 16-byte tag from the wire.  BearSSL's
+ * one-call AEAD does NOT verify the tag — it recomputes one — so we constant-time
+ * compare it ourselves.  Returns 1 on tag-valid, 0 on auth failure. */
+static int chacha_open(const uint8_t *key, const uint8_t nonce[12],
+                       const uint8_t *hdr, uint8_t *pt, size_t inner_len,
+                       const uint8_t *tag)
+{
+    uint8_t computed[16];
+    br_poly1305_ctmul_run(key, nonce, pt, inner_len, hdr, 5,
+                          computed, &br_chacha20_ct_run, 0 /* decrypt */);
+
+    /* Constant-time tag compare — never memcmp (timing side-channel +
+     * early-exit).  Mirrors the Finished CT-compare in tls13.c. */
+    uint8_t diff = 0;
+    for (size_t i = 0; i < 16; i++)
+        diff |= computed[i] ^ tag[i];
+    return diff == 0;
+}
+
 size_t tls13_record_seal(const tls13_suite_t *suite, const uint8_t *key,
                          const uint8_t iv[12], uint64_t seq,
                          uint8_t inner_type, const uint8_t *pt, size_t pt_len,
@@ -108,7 +143,8 @@ size_t tls13_record_seal(const tls13_suite_t *suite, const uint8_t *key,
         gcm_seal(key, suite->key_len, nonce, hdr, buf, inner_len);
         break;
     case TLS13_AEAD_CHACHA20_POLY1305:
-        return 0;   /* sub-arc B: not implemented here */
+        chacha_seal(key, nonce, hdr, buf, inner_len);
+        break;
     default:
         return 0;
     }
@@ -149,8 +185,9 @@ int tls13_record_open(const tls13_suite_t *suite, const uint8_t *key,
                           pt, inner_len, rec + 5 + inner_len);
         break;
     case TLS13_AEAD_CHACHA20_POLY1305:
-        memset(pt, 0, inner_len);
-        return -1;   /* sub-arc B: not implemented here */
+        tag_ok = chacha_open(key, nonce, rec /* AAD=hdr */,
+                             pt, inner_len, rec + 5 + inner_len);
+        break;
     default:
         memset(pt, 0, inner_len);
         return -1;
