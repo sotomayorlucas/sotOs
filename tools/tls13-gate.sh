@@ -12,20 +12,24 @@
 # the full SHA-384/AES-256 ladder for 0x1302, and the ChaCha20-Poly1305 record
 # layer for 0x1303, are all dead end-to-end, not just in the host oracle test).
 #
-# ε3 server-preference policy: 0x1302 > 0x1303 > 0x1301 (RFC 8446 §4.1.1 — the
-# server's order wins, the client's order is advisory only).  An openssl client
-# that does NOT pin -ciphersuites offers all three 1.3 suites → the SERVER picks
-# 0x1302.  So probe (1) (no pin) is the LIVE PROOF of server preference, and
-# probe (8) is the STRONGER proof: it offers all three with the server's
-# preferred 0x1302 listed LAST in the client order, and the server STILL picks
-# 0x1302 — proving the policy ignores client order.  The group-isolation probes
-# (3)/(4) pin 0x1301 to keep deterministic 0x1301 wire coverage while varying
-# only the group.
+# ε4 cipher-selection policy: CLIENT-ORDER (RFC 8446 §4.1.1 with
+# `ssl_prefer_server_ciphers off` — the DEFAULT nginx behavior).  The server
+# echoes the client's FIRST-offered served suite, NOT a fixed server preference.
+# (ε3 had shipped a server-preference 0x1302>0x1303>0x1301 policy; ε4/T3 flipped
+# it to client-order to byte-match default nginx's JA3S/JA4S.)  An openssl client
+# that does NOT pin -ciphersuites offers TLS_AES_256_GCM_SHA384 FIRST → the
+# server picks 0x1302.  So probe (1) (no pin) lands on 0x1302 because that is the
+# client's FIRST suite (client-order, NOT server-pref).  Probe (8) is the LIVE
+# PROOF of client-order: it offers all three with 0x1302 listed LAST and 0x1301
+# FIRST, and the server now picks the client's first = 0x1301 (a server-pref
+# policy would have ignored the client and picked 0x1302).  The group-isolation
+# probes (3)/(4) pin 0x1301 to keep deterministic 0x1301 wire coverage while
+# varying only the group.
 #
 # Boots the full system headless with QEMU user-net hostfwd tcp::18443-:443 (the
 # same inbound bridge the ja3s / honeypot recipes use), waits for the inbound
 # bridge, then drives eight openssl probes:
-#   (1) -tls1_3                          → offers all 3 → server prefers 0x1302  (HARD)
+#   (1) -tls1_3                          → offers all 3, 0x1302 FIRST → 0x1302    (HARD)
 #                                          TLSv1.3 + TLS_AES_256_GCM_SHA384 + body
 #   (2) -tls1_2                          → TLSv1.2 + ECDHE-RSA-AES128-GCM-SHA256 (HARD)
 #   (3) -tls1_3 -groups P-256 (pin 1301) → ε2 P-256 ECDHE → TLSv1.3 + 0x1301 + body (HARD)
@@ -33,8 +37,8 @@
 #   (5) -tls1_3 -groups P-256:X25519     → server accepts P-256 first, no HRR    (HARD)
 #   (6) -tls1_3 -ciphersuites 0x1302     → ε3 AES-256-GCM-SHA384 + nginx body    (HARD)
 #   (7) -tls1_3 -ciphersuites 0x1303     → ε3 CHACHA20-POLY1305-SHA256 + body    (HARD)
-#   (8) -tls1_3 -ciphersuites all-3,     → server STILL picks 0x1302 despite the
-#       0x1302 listed LAST                  client de-prioritizing it (pref proof)(HARD)
+#   (8) -tls1_3 -ciphersuites all-3,     → client-order: 0x1302 LAST, 0x1301
+#       0x1301 FIRST / 0x1302 LAST          FIRST → server picks 0x1301         (HARD)
 #
 # NEVER pkills the operator's QEMU (it holds the sotfs.img write lock → BLOCKED).
 set -u
@@ -118,11 +122,11 @@ echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
 echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
     -ciphersuites TLS_CHACHA20_POLY1305_SHA256 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/b1303.log 2>/tmp/c1303.log
-# (8) ε3 · cross-order server preference → offer all three with the server's
-#     preferred 0x1302 listed LAST in the CLIENT order.  Per RFC 8446 §4.1.1 the
-#     server's order wins, so it must STILL select TLS_AES_256_GCM_SHA384.  This
-#     is strictly stronger than probe (1): the client here de-prioritizes 0x1302,
-#     so a server that honored client order would pick 0x1301 instead. -----------
+# (8) ε4 · cross-order CLIENT-ORDER proof → offer all three with 0x1301 FIRST
+#     and the (old server-pref) 0x1302 listed LAST in the CLIENT order.  Under
+#     client-order (default nginx, ssl_prefer_server_ciphers off) the server now
+#     picks the client's FIRST = 0x1301.  This is the LIVE PROOF of the T3 flip:
+#     a server that honored a fixed server preference would have picked 0x1302. --
 echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
     -ciphersuites TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bpref.log 2>/tmp/cpref.log
@@ -131,17 +135,19 @@ kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
 
 has(){ LC_ALL=C grep -qa "$2" "$1"; }
 fail=0; warn=0
-echo "=== TLS 1.3 (ε1 X25519 + ε2 P-256/P-384 + ε3 suite agility) interop gate ==="
+echo "=== TLS 1.3 (ε1 X25519 + ε2 P-256/P-384 + ε3 suite agility + ε4 client-order) interop gate ==="
 
-# (1) TLS 1.3 · all-three offered → SERVER PREFERS 0x1302 (preference proof).
+# (1) TLS 1.3 · all-three offered, 0x1302 FIRST → CLIENT-ORDER picks 0x1302.
 #     openssl offers TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:
-#     TLS_AES_128_GCM_SHA256 by default; the server's §4 policy (0x1302 first)
-#     means a no-pin client MUST land on 0x1302.  (banner+body = /tmp/b13.log) --
+#     TLS_AES_128_GCM_SHA256 by default; under client-order the server echoes the
+#     client's FIRST served suite = 0x1302.  (Same VALUE as the old server-pref
+#     gate, but now justified by client-order, not a fixed server preference —
+#     probe 8 is the discriminator.)  (banner+body = /tmp/b13.log) -------------
 if has /tmp/b13.log "TLSv1.3" && has /tmp/b13.log "TLS_AES_256_GCM_SHA384"; then
-    echo "PASS · TLS 1.3 server-preference: all-3 offered → server picked 0x1302 (TLS_AES_256_GCM_SHA384)"
+    echo "PASS · TLS 1.3 client-order: all-3 offered (0x1302 first) → server echoed client's first 0x1302 (TLS_AES_256_GCM_SHA384)"
     LC_ALL=C grep -aE "Protocol *:|Cipher *:|New, TLSv" /tmp/b13.log | sed 's/^/        /'
 else
-    echo "FAIL · TLS 1.3 server-preference broken (expected 0x1302 from an all-3-offered client)"; fail=1
+    echo "FAIL · TLS 1.3 client-order broken (expected 0x1302 from a 0x1302-first client)"; fail=1
 fi
 if has /tmp/b13.log "Welcome to nginx" && has /tmp/b13.log "Server: nginx"; then
     echo "PASS · nginx persona body returned over TLS 1.3 (Finished verified)"
@@ -209,16 +215,19 @@ if has /tmp/b1303.log "TLSv1.3" && has /tmp/b1303.log "TLS_CHACHA20_POLY1305_SHA
 else
     echo "FAIL · ε3 0x1303 did not complete (no TLSv1.3+TLS_CHACHA20_POLY1305_SHA256+body)"; fail=1
 fi
-# (8) ε3 · cross-order server preference (HARD · banner = /tmp/bpref.log) ----
-#     Offered all three with 0x1302 LAST in client order → the server's §4.1.1
-#     policy must STILL pick TLS_AES_256_GCM_SHA384.  This is the strong form of
-#     probe (1): a server that honored client order would have picked 0x1301.
-if has /tmp/bpref.log "TLSv1.3" && has /tmp/bpref.log "TLS_AES_256_GCM_SHA384" \
+# (8) ε4 · cross-order CLIENT-ORDER proof (HARD · banner = /tmp/bpref.log) ---
+#     Offered all three with 0x1301 FIRST and 0x1302 LAST in client order → under
+#     client-order (default nginx) the server echoes the client's FIRST = 0x1301
+#     (TLS_AES_128_GCM_SHA256).  This is the LIVE PROOF of the T3 flip and the
+#     discriminator vs probe (1): a server that honored a fixed server preference
+#     would have picked 0x1302.  Assert the 0x1301 banner suite + nginx body.
+if has /tmp/bpref.log "TLSv1.3" && has /tmp/bpref.log "TLS_AES_128_GCM_SHA256" \
+   && ! has /tmp/bpref.log "TLS_AES_256_GCM_SHA384" \
    && has /tmp/bpref.log "Welcome to nginx" && has /tmp/bpref.log "Server: nginx"; then
-    echo "PASS · ε3 server-preference (client order 0x1302 LAST): server STILL picked 0x1302 (RFC 8446 §4.1.1)"
+    echo "PASS · ε4 client-order (client order 0x1301 FIRST / 0x1302 LAST): server picked client's first 0x1301 (TLS_AES_128_GCM_SHA256)"
     LC_ALL=C grep -aE "Protocol *:|Cipher *:|New, TLSv" /tmp/bpref.log | sed 's/^/        /'
 else
-    echo "FAIL · ε3 server-preference broken (server honored client order or no body — expected 0x1302)"; fail=1
+    echo "FAIL · ε4 client-order broken (server ignored client order / no body — expected 0x1301, NOT 0x1302)"; fail=1
 fi
 
 # serial sanity: the 1.3 session actually opened + no fault/abort -----------
@@ -226,6 +235,15 @@ if has "$SLOG" "inbound TLS1.3 session open"; then
     echo "PASS · serial: TLS 1.3 inbound session opened"
 else
     echo "FAIL · serial: no TLS 1.3 inbound session (mis-routed to 1.2?)"; fail=1
+fi
+# ε4 (HARD): the SERVER reports having selected suite 0x1301 on the wire — the
+# cross-order (probe 8) client makes the server's client-order pick visible
+# server-side.  This is the server-side counterpart to the probe-8 banner: proves
+# sotOs (not just openssl) honored the client order (picked the client's first).
+if has "$SLOG" "suite=0x1301"; then
+    echo "PASS · serial: server selected suite 0x1301 (server-side client-order confirmation)"
+else
+    echo "FAIL · serial: no 'suite=0x1301' line (server did not select 0x1301 for the cross-order client)"; fail=1
 fi
 # (soft) ε3: the SERVER reports having selected 0x1302 AND 0x1303 on the wire
 # (proves the server, not just openssl, chose the suite).  Soft because the
@@ -250,6 +268,6 @@ else
 fi
 
 echo "=== $( [ $fail -eq 0 ] && echo 'TLS13-GATE: PASS' || echo 'TLS13-GATE: FAIL' )$( [ $warn -ne 0 ] && echo ' (with WARNs)') ==="
-echo "(8 probes: X25519-pref/1.2/P-256/P-384/P-256:X25519 + 0x1302 + 0x1303 + cross-order-pref — ε1+ε2+ε3 suite agility)"
+echo "(8 probes: 0x1302-first/1.2/P-256/P-384/P-256:X25519 + 0x1302 + 0x1303 + cross-order-0x1301 — ε1+ε2+ε3 + ε4 client-order)"
 echo "(serial: $SLOG · client logs: /tmp/c13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log /tmp/cp256.log /tmp/cp384.log /tmp/c1302.log /tmp/c1303.log /tmp/cpref.log · bodies: /tmp/b13.log /tmp/c12.log /tmp/bhrr.log /tmp/bp256.log /tmp/bp384.log /tmp/b1302.log /tmp/b1303.log /tmp/bpref.log)"
 exit $fail
