@@ -46,6 +46,31 @@ Phases referenced below:
 
 ---
 
+## [v1.0.0-deception-host] — 2026-06-05 · 🎯 v1.0
+
+**sotOs v1.0 — the deception host.** Promotion of `v1.0.0-rc1` after the final
+adversarial pass. No new features over rc1 — this is the milestone stamp.
+
+- **Final adversarial pass (5-lens workflow + adversarial verification):** the
+  sibling-bug hunt found **NO other instance** of the rc1 fork-lifetime class
+  (clone threads suspend-before-revoke; fork DATA/STACK copied-not-shared;
+  honey/wl_shm/bytepipe frames orch/root-owned; ordered-teardown
+  double-destroy-guarded); **no security hole** (no remote-SSH→operator-truth-view
+  path). One false-green hole in the validation runner was found + fixed (the
+  composite fault scan now catches every *abnormal* lucas FAULT class — UserException/
+  NullFault/Timeout/cap-reached — while excluding the normal-constant VMFault/
+  UnknownSyscall). 2 importants fixed; pre-existing minor leaks documented + deferred.
+- **Authoritative `just v1-rc1` with the hardened runner: PASS** — composite scan
+  clean across all gate logs.
+- The defensible v1.0 claim (cert `docs/v1.0-release-cert.md`): sotOs can host a
+  credible attacker session over SSH + TLS 1.2/1.3, run real workloads (CPython,
+  DOOM/Chocolate-Doom/SDL2), present operator(truth)⇄attacker(honey) via F12, and
+  hold containment + deception with no leaks and no known faults — gated, not asserted.
+- **Next:** ε2 (P-256/P-384), ε3 (AES-256-GCM-SHA384 + ChaCha20-Poly1305), ε4
+  (JA3S/JA4S) for the full nginx TLS set; true-24h-on-KVM-CI.
+
+---
+
 ## [v1.0.0-rc1-deception-host] — 2026-06-05
 
 **Release-candidate freeze of the deception host (v0.84 → v0.99).** No new
