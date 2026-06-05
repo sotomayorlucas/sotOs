@@ -28,7 +28,7 @@ for t in build/images/kernel-x86_64-pc99 build/images/sotOs-root-image-x86_64-pc
 
 PORT=18443
 SLOG=/tmp/tls13-gate-serial.log
-rm -f "$SLOG" /tmp/c13.log /tmp/b13.log /tmp/c12.log /tmp/chrr.log /tmp/bhrr.log
+rm -f "$SLOG" /tmp/c13.log /tmp/b13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log /tmp/bhrr.log
 
 timeout 150 qemu-system-x86_64 -m 2048 -display none -vga none -serial "file:$SLOG" \
     -enable-kvm -cpu host \
@@ -58,7 +58,7 @@ echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_3 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/b13.log 2>/tmp/c13.log
 # (2) TLS 1.2 fallback -----------------------------------------------------
 echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_2 \
-    -connect 127.0.0.1:${PORT} -ign_eof >/tmp/c12.log 2>&1
+    -connect 127.0.0.1:${PORT} -ign_eof >/tmp/c12.log 2>/tmp/c12err.log
 # (3) HRR (P-256 offered first, X25519 listed) -----------------------------
 echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_3 -groups P-256:X25519 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bhrr.log 2>/tmp/chrr.log
@@ -89,6 +89,11 @@ if has /tmp/c12.log "TLSv1.2" && has /tmp/c12.log "ECDHE-RSA-AES128-GCM-SHA256";
 else
     echo "FAIL · TLS 1.2 fallback broken"; fail=1
 fi
+if has /tmp/c12.log "Welcome to nginx" && has /tmp/c12.log "Server: nginx"; then
+    echo "PASS · nginx persona body returned over TLS 1.2 (app-data path verified)"
+else
+    echo "FAIL · no persona body over TLS 1.2 (handshake aborted / decrypt error)"; fail=1
+fi
 
 # (3) HRR (soft · banner on stdout = /tmp/bhrr.log) -------------------------
 if has /tmp/bhrr.log "TLSv1.3" && has /tmp/bhrr.log "Welcome to nginx"; then
@@ -112,5 +117,5 @@ else
 fi
 
 echo "=== $( [ $fail -eq 0 ] && echo 'TLS13-GATE: PASS' || echo 'TLS13-GATE: FAIL' )$( [ $warn -ne 0 ] && echo ' (with WARNs)') ==="
-echo "(serial: $SLOG · client logs: /tmp/c13.log /tmp/c12.log /tmp/chrr.log · bodies: /tmp/b13.log /tmp/bhrr.log)"
+echo "(serial: $SLOG · client logs: /tmp/c13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log · bodies: /tmp/b13.log /tmp/c12.log /tmp/bhrr.log)"
 exit $fail
