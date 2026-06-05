@@ -1,7 +1,7 @@
 # Pozo ε — TLS 1.3 on sotOs · design
 
 **Date:** 2026-06-05
-**Status:** ε1 ✅ shipped (v0.99.0 #271) · ε2 ✅ shipped (v1.1.0 #274) · ε3 next
+**Status:** ε1 ✅ (v0.99.0 #271) · ε2 ✅ (v1.1.0 #274) · ε3 ✅ (v1.2.0 #276) · ε4 next
 **Pillar:** 1 (semantic deception / wire fidelity). The last/hardest manifesto pozo.
 
 ## Goal
@@ -165,12 +165,13 @@ captured. Harness extends `tools/ja3s.py` + adds JA4S.
 - **ε2 — extra groups: ✅ SHIPPED v1.1.0 (#274).** key_share secp256r1 + secp384r1
   (ECDHE P-256/P-384). X-coord shared-secret trap killed (oracle-gated); group
   selection honors the client's sent key_share + RFC 8446 §4.2.8/§4.1.4.
-- **ε3 — extra suites (NEXT):** 0x1302 AES-256-GCM-SHA384 **first** (the SHA-384
-  transcript/HKDF path — the structural change that breaks the SHA-256 assumption),
-  then 0x1303 ChaCha20-Poly1305-SHA256 → completes the full nginx set.
-- **ε4 — fingerprint:** JA3S/JA4S byte-exact vs nginx 1.3 + HRR fidelity + harness.
+- **ε3 — extra suites: ✅ SHIPPED v1.2.0 (#276).** Suite-agility via a `tls13_suite_t`
+  descriptor: 0x1302 AES-256-GCM-SHA384 (the structural SHA-384 transcript/HKDF/
+  Finished + RSA-PSS-SHA384 path) + 0x1303 ChaCha20-Poly1305-SHA256 (AEAD-only).
+  Server-preference 0x1302 > 0x1303 > 0x1301. Completes the full nginx suite set.
+- **ε4 — fingerprint (NEXT):** JA3S/JA4S byte-exact vs nginx 1.3 + HRR fidelity + harness.
 
-ε1 ✅ + ε2 ✅ shipped; ε3–ε4 each get their own cycle (ε3 next).
+ε1 ✅ + ε2 ✅ + ε3 ✅ shipped; **ε4 is the last ε sub-arc** (fingerprint the now-complete suite/group set).
 
 ## Out of scope (YAGNI)
 - 0-RTT / early data (reject cleanly).
