@@ -3,7 +3,8 @@ CFLAGS := -I../../../include -I../.. -I../../net-phantom -I$(BSSL)/inc -I$(BSSL)
 LIB := $(BSSL)/build/libbearssl.a
 SRC := ../../net-phantom/tls13_wire.c ../../net-phantom/tls13_keysched.c
 SRC_AEAD := $(SRC) ../../net-phantom/tls13_aead.c
-TESTS := test_wire test_keysched test_schedule test_aead
+SRC_PARSE := $(SRC) ../../net-phantom/tls13.c
+TESTS := test_wire test_keysched test_schedule test_aead test_parse
 all: $(TESTS) test_sign
 	@for t in $(TESTS); do echo "== $$t =="; ./$$t || exit 1; done
 	@echo "== test_sign =="; ./test_sign | python3 verify_sign.py
@@ -16,6 +17,8 @@ test_schedule: test_schedule.c $(SRC)
 test_aead: test_aead.c $(SRC_AEAD)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 test_sign: test_sign.c ../../net-phantom/tls13_sign.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
+test_parse: test_parse.c $(SRC_PARSE)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 clean:
 	rm -f $(TESTS) test_sign

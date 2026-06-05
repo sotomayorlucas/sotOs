@@ -57,6 +57,24 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                        uint8_t *out, uint32_t outcap, uint32_t *outlen,
                        tls13_app_fn app);
 
+/* Parsed ClientHello fields relevant to the TLS 1.3 handshake. */
+typedef struct {
+    int     ok;                 /* 1 if a usable TLS 1.3 CH parsed (has supported_versions=0x0304) */
+    uint8_t client_x25519[32];  /* valid when has_x25519_share == 1 */
+    int     has_x25519_share;
+    int     x25519_in_groups;   /* X25519 (0x001d) listed in supported_groups (for HRR) */
+    int     suite_1301;         /* TLS_AES_128_GCM_SHA256 offered */
+    int     sigalg_0804;        /* rsa_pss_rsae_sha256 offered */
+    uint8_t session_id[32];
+    uint8_t session_id_len;
+} tls13_clienthello_t;
+
+/* Parse a full TLS record that is expected to be a ClientHello.  Fills *out.
+   Returns 0 on a structurally valid CH (even if optional fields absent),
+   -1 on malformed / OOB / not-a-CH.  All reads are bounds-checked. */
+int tls13_parse_clienthello(const uint8_t *rec, uint32_t reclen,
+                             tls13_clienthello_t *out);
+
 /* Peek a raw ClientHello record: 1 if it offers TLS 1.3 (0x0304 in supported_versions),
    0 if not (→ route to mine2g), -1 if not a ClientHello. */
 int tls13_clienthello_offers_13(const uint8_t *rec, uint32_t reclen);
