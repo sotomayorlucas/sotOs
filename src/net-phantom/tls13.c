@@ -108,6 +108,10 @@ static int walk_extensions(const uint8_t *rec, uint32_t reclen,
                 if (safe_u16(rec, reclen, goff + i, &grp) < 0) return -1;
                 if (grp == TLS13_GROUP_X25519) {
                     out->x25519_in_groups = 1;
+                } else if (grp == TLS13_GROUP_SECP256R1) {
+                    out->p256_in_groups = 1;
+                } else if (grp == TLS13_GROUP_SECP384R1) {
+                    out->p384_in_groups = 1;
                 }
             }
             break;
@@ -132,6 +136,16 @@ static int walk_extensions(const uint8_t *rec, uint32_t reclen,
                     !out->has_x25519_share) {
                     memcpy(out->client_x25519, rec + soff, 32);
                     out->has_x25519_share = 1;
+                } else if (grp == TLS13_GROUP_SECP256R1 && klen == 65 &&
+                           rec[soff] == 0x04 && !out->has_p256_share) {
+                    /* uncompressed point 0x04||X(32)||Y(32) */
+                    memcpy(out->client_p256, rec + soff, 65);
+                    out->has_p256_share = 1;
+                } else if (grp == TLS13_GROUP_SECP384R1 && klen == 97 &&
+                           rec[soff] == 0x04 && !out->has_p384_share) {
+                    /* uncompressed point 0x04||X(48)||Y(48) */
+                    memcpy(out->client_p384, rec + soff, 97);
+                    out->has_p384_share = 1;
                 }
                 soff += klen;
             }

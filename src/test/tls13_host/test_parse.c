@@ -83,6 +83,91 @@ static uint8_t *hex_decode(const char *hex, uint32_t *outlen)
     fprintf(stdout, "  ok : %s\n", (msg));                              \
 } while(0)
 
+/* ── crafted-ClientHello builder (wXX style, mirrors test_hrr.c) ──────────── */
+static uint8_t  CB[1024];
+static uint32_t cbn;
+static void w8 (uint8_t v)  { CB[cbn++] = v; }
+static void w16(uint16_t v) { CB[cbn++] = (uint8_t)(v >> 8); CB[cbn++] = (uint8_t)v; }
+static void w24(uint32_t v) { CB[cbn++] = (uint8_t)(v>>16); CB[cbn++]=(uint8_t)(v>>8); CB[cbn++]=(uint8_t)v; }
+static void wn (const uint8_t *p, uint32_t n) { memcpy(CB + cbn, p, n); cbn += n; }
+
+/* Build a TLS 1.3 ClientHello that lists X25519 + secp256r1 + secp384r1 in
+ * supported_groups and carries a single key_share for `group` (a `klen`-byte
+ * uncompressed point 0x04||X||Y filled into *share_out for byte-match checks).
+ * Returns the total record length. */
+static uint32_t build_ch_group(uint16_t group, uint16_t klen, uint8_t *share_out)
+{
+    cbn = 0;
+
+    /* Record header: 0x16 0x0301 <u16 frag_len> — patched at the end. */
+    w8(0x16); w16(0x0301);
+    uint32_t rec_len_at = cbn; w16(0);            /* placeholder */
+
+    /* Handshake header: 0x01 <u24 body_len> — patched at the end. */
+    uint32_t hs_start = cbn;
+    w8(0x01);
+    uint32_t hs_len_at = cbn; w24(0);             /* placeholder */
+    uint32_t body_start = cbn;
+
+    /* legacy_version */
+    w16(0x0303);
+    /* random (32 bytes, arbitrary) */
+    for (int i = 0; i < 32; i++) w8((uint8_t)(0xA0 + i));
+    /* session_id: 32 bytes (middlebox-compat) */
+    w8(32);
+    for (int i = 0; i < 32; i++) w8((uint8_t)(0x10 + i));
+    /* cipher_suites: just TLS_AES_128_GCM_SHA256 (0x1301) */
+    w16(2); w16(0x1301);
+    /* compression methods: 1 byte, null */
+    w8(1); w8(0x00);
+
+    /* extensions */
+    uint32_t ext_len_at = cbn; w16(0);            /* placeholder */
+    uint32_t ext_start = cbn;
+
+    /* supported_versions (0x002b): list of 1 → 0x0304 */
+    w16(0x002b); w16(3); w8(2); w16(0x0304);
+
+    /* supported_groups (0x000a): X25519, secp256r1, secp384r1 */
+    w16(0x000a); w16(8); w16(6); w16(0x001d); w16(0x0017); w16(0x0018);
+
+    /* signature_algorithms (0x000d): rsa_pss_rsae_sha256 (0x0804) */
+    w16(0x000d); w16(4); w16(2); w16(0x0804);
+
+    /* key_share (0x0033): a single `group` share (klen-byte uncompressed pt). */
+    {
+        uint8_t pt[97];
+        pt[0] = 0x04;                             /* uncompressed point marker */
+        for (uint16_t i = 1; i < klen; i++) pt[i] = (uint8_t)(0x40 + i);
+        if (share_out) memcpy(share_out, pt, klen);
+        uint16_t entry    = 2 + 2 + klen;         /* group(2)+klen(2)+key       */
+        uint16_t ext_body = 2 + entry;            /* client_shares vector len   */
+        w16(0x0033); w16(ext_body);
+        w16(entry);                               /* client_shares vector len   */
+        w16(group);                               /* selected group             */
+        w16(klen);                                /* key length                 */
+        wn(pt, klen);
+    }
+
+    /* Patch extension length. */
+    uint16_t extlen = (uint16_t)(cbn - ext_start);
+    CB[ext_len_at]     = (uint8_t)(extlen >> 8);
+    CB[ext_len_at + 1] = (uint8_t)extlen;
+
+    /* Patch handshake body length (u24). */
+    uint32_t bodylen = cbn - body_start;
+    CB[hs_len_at]     = (uint8_t)(bodylen >> 16);
+    CB[hs_len_at + 1] = (uint8_t)(bodylen >> 8);
+    CB[hs_len_at + 2] = (uint8_t)bodylen;
+
+    /* Patch record fragment length (u16). */
+    uint16_t fraglen = (uint16_t)(cbn - hs_start);
+    CB[rec_len_at]     = (uint8_t)(fraglen >> 8);
+    CB[rec_len_at + 1] = (uint8_t)fraglen;
+
+    return cbn;
+}
+
 int main(void)
 {
     fprintf(stdout, "=== test_parse: ClientHello parse + offers_13 ===\n");
@@ -120,6 +205,13 @@ int main(void)
     ASSERT(memcmp(parsed.client_x25519, EXPECTED_X25519, 32) == 0,
            "client_x25519 matches expected value");
 
+    /* The captured CH also lists secp256r1 + secp384r1 in supported_groups
+     * (0x0017, 0x0018) but sends only an X25519 key_share. */
+    ASSERT(parsed.p256_in_groups == 1, "parsed.p256_in_groups == 1 (real CH)");
+    ASSERT(parsed.p384_in_groups == 1, "parsed.p384_in_groups == 1 (real CH)");
+    ASSERT(parsed.has_p256_share == 0, "parsed.has_p256_share == 0 (real CH, X25519 only)");
+    ASSERT(parsed.has_p384_share == 0, "parsed.has_p384_share == 0 (real CH, X25519 only)");
+
     /* session_id: the CH has a 32-byte session_id (compat) */
     ASSERT(parsed.session_id_len == 32, "session_id_len == 32");
 
@@ -150,6 +242,46 @@ int main(void)
     tls13_clienthello_t out2;
     pr = tls13_parse_clienthello(ch, 4, &out2);
     ASSERT(pr == -1, "tls13_parse_clienthello(ch,4) == -1");
+
+    /* ── 8. crafted CH with a 65-byte P-256 key_share ──────────────────── */
+    {
+        uint8_t expect_p256[65];
+        uint32_t clen = build_ch_group(TLS13_GROUP_SECP256R1, 65, expect_p256);
+        tls13_clienthello_t p;
+        ASSERT(tls13_parse_clienthello(CB, clen, &p) == 0,
+               "P-256 crafted CH parses");
+        ASSERT(p.ok == 1, "P-256 CH offers TLS 1.3");
+        ASSERT(p.suite_1301 == 1, "P-256 CH offers suite 0x1301");
+        ASSERT(p.p256_in_groups == 1, "P-256 CH: p256_in_groups set");
+        ASSERT(p.p384_in_groups == 1, "P-256 CH: p384_in_groups set");
+        ASSERT(p.x25519_in_groups == 1, "P-256 CH: x25519_in_groups set");
+        ASSERT(p.has_p256_share == 1, "P-256 CH: has_p256_share set");
+        ASSERT(p.has_x25519_share == 0, "P-256 CH: no X25519 share");
+        ASSERT(p.has_p384_share == 0, "P-256 CH: no P-384 share");
+        ASSERT(p.client_p256[0] == 0x04, "P-256 share leads with 0x04");
+        ASSERT(memcmp(p.client_p256, expect_p256, 65) == 0,
+               "client_p256 byte-matches the crafted point");
+    }
+
+    /* ── 9. crafted CH with a 97-byte P-384 key_share ──────────────────── */
+    {
+        uint8_t expect_p384[97];
+        uint32_t clen = build_ch_group(TLS13_GROUP_SECP384R1, 97, expect_p384);
+        tls13_clienthello_t p;
+        ASSERT(tls13_parse_clienthello(CB, clen, &p) == 0,
+               "P-384 crafted CH parses");
+        ASSERT(p.ok == 1, "P-384 CH offers TLS 1.3");
+        ASSERT(p.suite_1301 == 1, "P-384 CH offers suite 0x1301");
+        ASSERT(p.p256_in_groups == 1, "P-384 CH: p256_in_groups set");
+        ASSERT(p.p384_in_groups == 1, "P-384 CH: p384_in_groups set");
+        ASSERT(p.x25519_in_groups == 1, "P-384 CH: x25519_in_groups set");
+        ASSERT(p.has_p384_share == 1, "P-384 CH: has_p384_share set");
+        ASSERT(p.has_x25519_share == 0, "P-384 CH: no X25519 share");
+        ASSERT(p.has_p256_share == 0, "P-384 CH: no P-256 share");
+        ASSERT(p.client_p384[0] == 0x04, "P-384 share leads with 0x04");
+        ASSERT(memcmp(p.client_p384, expect_p384, 97) == 0,
+               "client_p384 byte-matches the crafted point");
+    }
 
     free(ch);
     fprintf(stdout, "=== PASS ===\n");
