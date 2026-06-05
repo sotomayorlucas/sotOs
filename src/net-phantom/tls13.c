@@ -782,6 +782,24 @@ int tls13_derive_ecdhe_for_test(tls13_sess_t *s, uint16_t group,
     return derive_ecdhe(s, group, client_pub, client_pub_len);
 }
 
+/* ── ε2 task 6: group selection ─────────────────────────────────────────────
+ * Choose the ECDHE group to USE from a parsed ClientHello, HONORING the share
+ * the client actually sent so a single round-trip completes (no gratuitous HRR).
+ * Returns the selected group id when the client sent a usable key_share for one
+ * of the curves we serve, or 0 when it sent no usable share (→ HRR fallback).
+ *
+ * Documented preference order X25519 > P-256 > P-384: when the client offered
+ * shares for several served curves at once we take the first in this order. This
+ * is both the server's preference and a stable, deterministic tie-break — the
+ * common single-share ClientHello is honored as-sent regardless. */
+static uint16_t select_group(const tls13_clienthello_t *ch)
+{
+    if (ch->has_x25519_share) return TLS13_GROUP_X25519;
+    if (ch->has_p256_share)   return TLS13_GROUP_SECP256R1;
+    if (ch->has_p384_share)   return TLS13_GROUP_SECP384R1;
+    return 0;   /* no usable share → caller decides HRR vs reject */
+}
+
 int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                        uint8_t *out, uint32_t outcap, uint32_t *outlen,
                        tls13_app_fn app)
@@ -816,20 +834,27 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
             if (tls13_parse_clienthello(rec, reclen, &ch) < 0) { s->st = TLS13_ST_ERR; return -1; }
             if (!ch.ok || !ch.suite_1301) { s->st = TLS13_ST_ERR; return -1; }
 
-            if (!ch.has_x25519_share) {
-                /* No X25519 key_share present. */
+            /* ── ε2 group selection (task 6) ──────────────────────────────
+             * HONOR the client's sent share so the handshake completes in one
+             * round-trip; only HRR when no usable share was sent. */
+            uint16_t pick = select_group(&ch);
+
+            if (pick == 0) {
+                /* No usable key_share present. */
                 if (s->hrr_sent) {
-                    /* We already asked for X25519 and the client STILL didn't
-                     * send it → misbehaving client; do not loop. */
+                    /* We already sent an HRR and the client STILL sent no usable
+                     * share → misbehaving client; do not loop. */
                     s->st = TLS13_ST_ERR;
                     return -1;
                 }
-                if (!ch.x25519_in_groups) {
-                    /* Client doesn't support X25519 at all → ε1 cannot serve it.
-                     * (ε2 adds P-256.) */
-                    s->st = TLS13_ST_ERR;
-                    return -1;
-                }
+                /* HRR is only meaningful if the client lists a group we serve in
+                 * supported_groups (so the retry can carry a share we can use).
+                 * Pick by SERVER preference X25519 > P-256 > P-384. */
+                uint16_t hrr_group;
+                if      (ch.x25519_in_groups) hrr_group = TLS13_GROUP_X25519;
+                else if (ch.p256_in_groups)   hrr_group = TLS13_GROUP_SECP256R1;
+                else if (ch.p384_in_groups)   hrr_group = TLS13_GROUP_SECP384R1;
+                else { s->st = TLS13_ST_ERR; return -1; }  /* no servable group */
 
                 /* ── HelloRetryRequest (RFC 8446 §4.1.4 + §4.4.1) ──────────
                  * The transcript does NOT start with CH1.  CH1 is replaced by a
@@ -853,10 +878,11 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 if (ch.session_id_len)
                     memcpy(s->legacy_session_id, ch.session_id, ch.session_id_len);
 
-                /* Build HRR, append to transcript, emit as a CLEARTEXT record. */
+                /* Build HRR for the chosen servable group, append to transcript,
+                 * emit as a CLEARTEXT record. */
                 uint8_t hrrmsg[128];
                 size_t  hrrn = tls13_make_hrr(hrrmsg, sizeof hrrmsg,
-                                              TLS13_GROUP_X25519,
+                                              hrr_group,
                                               s->legacy_session_id,
                                               s->legacy_session_id_len);
                 if (hrrn == 0) { s->st = TLS13_ST_ERR; return -1; }
@@ -873,7 +899,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 continue;
             }
 
-            /* Has an X25519 share — either the happy-path CH1 or the retry CH2. */
+            /* Client sent a usable share for `pick` — happy-path CH1 or retry CH2. */
             if (!s->hrr_sent) {
                 /* Happy path: transcript starts with CH1. */
                 if (th_append(s, frag, fraglen) < 0) { s->st = TLS13_ST_ERR; return -1; }
@@ -886,9 +912,17 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 if (th_append(s, frag, fraglen) < 0) { s->st = TLS13_ST_ERR; return -1; }
             }
 
-            /* Server ephemeral X25519 + ECDHE shared from this CH's share.
-             * (ε2 task 6 generalizes the group selection; ε1 path = X25519.) */
-            if (derive_ecdhe(s, TLS13_GROUP_X25519, ch.client_x25519, 32) < 0) { s->st = TLS13_ST_ERR; return -1; }
+            /* Server ephemeral + ECDHE shared for the selected group from this
+             * CH's share. derive_ecdhe sets s->selected_group + the _len fields
+             * FRESH each call (no stale leak across an HRR retry). */
+            {
+                const uint8_t *cpub;
+                uint16_t       cpub_len;
+                if (pick == TLS13_GROUP_X25519)        { cpub = ch.client_x25519; cpub_len = 32; }
+                else if (pick == TLS13_GROUP_SECP256R1){ cpub = ch.client_p256;   cpub_len = 65; }
+                else                                   { cpub = ch.client_p384;   cpub_len = 97; }
+                if (derive_ecdhe(s, pick, cpub, cpub_len) < 0) { s->st = TLS13_ST_ERR; return -1; }
+            }
 
             /* Build + emit the full server flight (SH..server Finished). */
             if (build_server_flight(s, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; }

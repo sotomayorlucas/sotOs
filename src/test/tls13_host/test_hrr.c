@@ -1,13 +1,16 @@
-/* test_hrr.c — Task 9: HelloRetryRequest for a missing X25519 key_share.
+/* test_hrr.c — HelloRetryRequest when the client sent no SERVABLE key_share.
  *
- * Hand-crafts a TLS 1.3 ClientHello that:
+ * ε2 honors the client's SENT share (select_group), so HRR now triggers only
+ * when the client sent NO usable share for a curve we serve.  Hand-crafts a
+ * TLS 1.3 ClientHello that:
  *   - offers suite 0x1301 (TLS_AES_128_GCM_SHA256),
- *   - lists X25519 (0x001d) AND secp256r1 (0x0017) in supported_groups,
- *   - sends a key_share for secp256r1 ONLY (a 65-byte P-256 point), NO X25519.
+ *   - lists X25519 (0x001d) in supported_groups (a servable group),
+ *   - sends a key_share for x448 (0x001e) ONLY — a group we do NOT serve — so
+ *     there is no usable share to honor.
  *
- * This is exactly what `openssl s_client -curves P-256:X25519` produces: it
- * lists both groups but sends a P-256 key_share first.  The server must reply
- * with a HelloRetryRequest asking for X25519.
+ * This mimics `openssl s_client -curves x448:X25519`: it advertises X25519 in
+ * supported_groups but key_shares a group the server doesn't support.  The
+ * server must reply with a HelloRetryRequest asking for X25519 (server pref).
  *
  * Asserts:
  *   - tls13_inbound_feed returns 0,
@@ -78,26 +81,26 @@ static uint32_t build_ch(void)
     /* supported_versions (0x002b): list of 1 → 0x0304 */
     w16(0x002b); w16(3); w8(2); w16(0x0304);
 
-    /* supported_groups (0x000a): X25519 (0x001d) AND secp256r1 (0x0017) */
-    w16(0x000a); w16(6); w16(4); w16(0x001d); w16(0x0017);
+    /* supported_groups (0x000a): X25519 (0x001d) AND x448 (0x001e).
+     * X25519 is servable → HRR can ask for it; x448 is the share we send. */
+    w16(0x000a); w16(6); w16(4); w16(0x001d); w16(0x001e);
 
     /* signature_algorithms (0x000d): rsa_pss_rsae_sha256 (0x0804) */
     w16(0x000d); w16(4); w16(2); w16(0x0804);
 
-    /* key_share (0x0033): a single secp256r1 share (65-byte uncompressed pt),
-     * NO X25519 share. */
+    /* key_share (0x0033): a single x448 share (56-byte point) — a group we do
+     * NOT serve.  select_group() finds no usable share → HRR for X25519. */
     {
-        uint8_t p256[65];
-        p256[0] = 0x04;                          /* uncompressed point marker */
-        for (int i = 1; i < 65; i++) p256[i] = (uint8_t)(0x40 + i);
-        /* ext_body = client_shares_len(2) + [group(2)+klen(2)+key(65)] */
-        uint16_t entry = 2 + 2 + 65;             /* one KeyShareEntry          */
+        uint8_t x448[56];
+        for (int i = 0; i < 56; i++) x448[i] = (uint8_t)(0x40 + i);
+        /* ext_body = client_shares_len(2) + [group(2)+klen(2)+key(56)] */
+        uint16_t entry = 2 + 2 + 56;             /* one KeyShareEntry          */
         uint16_t ext_body = 2 + entry;
         w16(0x0033); w16(ext_body);
         w16(entry);                              /* client_shares vector len   */
-        w16(0x0017);                             /* secp256r1                  */
-        w16(65);                                 /* key length                 */
-        wn(p256, 65);
+        w16(0x001e);                             /* x448 (unserved group)      */
+        w16(56);                                 /* key length                 */
+        wn(x448, 56);
     }
 
     /* Patch extension length. */
