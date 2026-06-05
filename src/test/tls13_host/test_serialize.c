@@ -26,15 +26,16 @@ static void test_ee(void)
     puts("PASS test_ee");
 }
 
-/* ── test: ServerHello structure ───────────────────────────────────────── */
+/* ── test: ServerHello structure (X25519 — ε1 byte-identical) ──────────── */
 static void test_serverhello(void)
 {
     uint8_t srv_pub[32]; memset(srv_pub, 0x22, 32);
     uint8_t sid[32];     memset(sid, 0x33, 32);
     uint8_t out[1024];
 
-    size_t n = tls13_make_serverhello(out, sizeof(out), srv_pub, sid, 32,
-                                      rng_fill_11);
+    size_t n = tls13_make_serverhello(out, sizeof(out),
+                                      TLS13_GROUP_X25519, srv_pub, 32,
+                                      sid, 32, rng_fill_11);
     /* hs_type */
     assert(out[0] == 0x02);
 
@@ -73,6 +74,87 @@ static void test_serverhello(void)
     for (int i = 0; i < 32; i++) assert(ks[8 + i] == 0x22);
 
     puts("PASS test_serverhello");
+}
+
+/* ── test: ServerHello key_share header for ANY group (ε2 task 5) ────────
+ * For each of X25519/P-256/P-384, build a SH and byte-verify:
+ *   - key_share ext header (type 0033, ext_body_len, group id, klen)
+ *   - klen == on-wire key length (32/65/97) and the key bytes echoed
+ *   - the parsed handshake body_len == n - 4 (no overflow / length drift). */
+static void check_sh_group(uint16_t group, uint16_t klen, uint8_t fill)
+{
+    uint8_t srv_pub[97]; memset(srv_pub, fill, sizeof srv_pub);
+    uint8_t sid[32];     memset(sid, 0x33, 32);
+    uint8_t out[1024];
+
+    size_t n = tls13_make_serverhello(out, sizeof(out),
+                                      group, srv_pub, klen,
+                                      sid, 32, rng_fill_11);
+    assert(n != 0);
+    assert(out[0] == 0x02);
+
+    /* total == 4 + body_len (header + parsed u24 body); no overflow. */
+    uint32_t body_len = ((uint32_t)out[1]<<16)|((uint32_t)out[2]<<8)|out[3];
+    assert(n == (size_t)(4 + body_len));
+
+    uint8_t *body = out + 4;
+    /* sid len=32 at [34]; cipher suite at [67]; extensions_len at [70]. */
+    assert(body[34] == 32);
+    assert(body[67] == 0x13 && body[68] == 0x01);
+
+    /* extensions_len = 6 (supp_ver) + 8 + klen (key_share). */
+    uint16_t ext_len = ((uint16_t)body[70] << 8) | body[71];
+    assert(ext_len == (uint16_t)(6 + 8 + klen));
+
+    /* key_share ext follows the 6-byte supported_versions ext at body+78. */
+    uint8_t *ks = body + 78;
+    assert(ks[0] == 0x00 && ks[1] == 0x33);                 /* type 0033 */
+    uint16_t ext_body = ((uint16_t)ks[2] << 8) | ks[3];
+    assert(ext_body == (uint16_t)(4 + klen));               /* group+klen+key */
+    assert((((uint16_t)ks[4] << 8) | ks[5]) == group);      /* group id */
+    assert((((uint16_t)ks[6] << 8) | ks[7]) == klen);       /* key length */
+    for (uint16_t i = 0; i < klen; i++) assert(ks[8 + i] == fill);
+}
+
+static void test_serverhello_groups(void)
+{
+    check_sh_group(TLS13_GROUP_X25519,    32, 0x22);
+    check_sh_group(TLS13_GROUP_SECP256R1, 65, 0x44);
+    check_sh_group(TLS13_GROUP_SECP384R1, 97, 0x66);
+    puts("PASS test_serverhello_groups");
+}
+
+/* ── test: HelloRetryRequest key_share group (ε2 task 5) ─────────────────
+ * HRR carries the selected group with NO key: key_share = 00 33 00 02 <group>.
+ * X25519 stays byte-identical to ε1 (00 33 00 02 00 1d); P-256 = 00 17. */
+static void test_hrr(void)
+{
+    uint8_t sid[32]; memset(sid, 0x33, 32);
+    uint8_t out[256];
+
+    /* X25519 HRR — ε1 byte-identical. */
+    size_t n = tls13_make_hrr(out, sizeof(out), TLS13_GROUP_X25519, sid, 32);
+    /* body = 2(lver)+32(rand)+1+32(sid)+2(cs)+1(comp)+2(extlen)+6+6 = 84 */
+    assert(n == 4 + 84);
+    assert(out[0] == 0x02);
+    uint32_t body_len = ((uint32_t)out[1]<<16)|((uint32_t)out[2]<<8)|out[3];
+    assert(body_len == 84);
+    uint8_t *body = out + 4;
+    /* extensions_len = 6 + 6 = 12 */
+    assert(body[70] == 0x00 && body[71] == 12);
+    /* key_share (HRR variant, no key): 00 33 00 02 00 1d */
+    uint8_t *ks = body + 78;
+    uint8_t ks_x25519[] = { 0x00, 0x33, 0x00, 0x02, 0x00, 0x1d };
+    assert(memcmp(ks, ks_x25519, 6) == 0);
+
+    /* P-256 HRR — key_share names secp256r1 (no key): 00 33 00 02 00 17 */
+    size_t n2 = tls13_make_hrr(out, sizeof(out), TLS13_GROUP_SECP256R1, sid, 32);
+    assert(n2 == 4 + 84);  /* HRR key-less group → same length as X25519 */
+    uint8_t *ks2 = out + 4 + 78;
+    uint8_t ks_p256[] = { 0x00, 0x33, 0x00, 0x02, 0x00, 0x17 };
+    assert(memcmp(ks2, ks_p256, 6) == 0);
+
+    puts("PASS test_hrr");
 }
 
 /* ── test: Finished ────────────────────────────────────────────────────── */
@@ -175,6 +257,8 @@ int main(void)
 {
     test_ee();
     test_serverhello();
+    test_serverhello_groups();
+    test_hrr();
     test_finished();
     test_certificate();
     test_certverify();

@@ -333,7 +333,8 @@ size_t tls13_make_ee(uint8_t *out, size_t cap)
 
 /* ── ServerHello ─────────────────────────────────────────────────────── */
 size_t tls13_make_serverhello(uint8_t *out, size_t cap,
-                              const uint8_t srv_pub[32],
+                              uint16_t group,
+                              const uint8_t *srv_pub, uint16_t srv_pub_len,
                               const uint8_t *session_id, uint8_t sid_len,
                               void (*rng_fill)(uint8_t *, size_t))
 {
@@ -346,10 +347,14 @@ size_t tls13_make_serverhello(uint8_t *out, size_t cap,
      *  1  legacy_compression = 0x00
      *  2  extensions_len
      *  6  supported_versions ext: 002b 0002 0304
-     * 40  key_share ext:          0033 0024 001d 0020 <32 bytes pub>
+     *  8+srv_pub_len  key_share ext: 0033 <extlen> <group> <klen> <pub>
+     *      (klen = srv_pub_len = 32 X25519 / 65 P-256 / 97 P-384)
      */
-    size_t body_len = 2 + 32 + 1 + sid_len + 2 + 1 + 2 + 6 + 40;
-    size_t total    = 4 + body_len;
+    size_t ks_ext_body = 2 + 2 + (size_t)srv_pub_len;  /* group + klen + key  */
+    size_t ks_ext      = 4 + ks_ext_body;              /* ext type + ext_len  */
+    size_t ext_total   = 6 + ks_ext;                   /* supp_ver + key_share */
+    size_t body_len    = 2 + 32 + 1 + sid_len + 2 + 1 + 2 + ext_total;
+    size_t total       = 4 + body_len;
     CHK_CAP(total, cap);
 
     uint8_t *p = out;
@@ -378,21 +383,21 @@ size_t tls13_make_serverhello(uint8_t *out, size_t cap,
     /* legacy_compression */
     p += tls13_wr8(p, 0x00);
 
-    /* extensions_len = 6 + 40 = 46 */
-    p += tls13_wr16(p, 46);
+    /* extensions_len = supported_versions(6) + key_share(8+srv_pub_len) */
+    p += tls13_wr16(p, (uint16_t)ext_total);
 
     /* supported_versions: type=0x002b, len=2, selected=0x0304 */
     p += tls13_wr16(p, 0x002b);
     p += tls13_wr16(p, 0x0002);
     p += tls13_wr16(p, 0x0304);
 
-    /* key_share: type=0x0033, ext_body_len=36, group=0x001d, key_len=32, key */
+    /* key_share: type=0x0033, ext_body_len, group, key_len, key */
     p += tls13_wr16(p, 0x0033);
-    p += tls13_wr16(p, 36);          /* ext body = group(2)+klen(2)+key(32) */
-    p += tls13_wr16(p, 0x001d);     /* X25519 */
-    p += tls13_wr16(p, 32);         /* key length */
-    memcpy(p, srv_pub, 32);
-    p += 32;
+    p += tls13_wr16(p, (uint16_t)ks_ext_body); /* group(2)+klen(2)+key(klen) */
+    p += tls13_wr16(p, group);
+    p += tls13_wr16(p, srv_pub_len);
+    memcpy(p, srv_pub, srv_pub_len);
+    p += srv_pub_len;
 
     return (size_t)(p - out);
 }
@@ -408,7 +413,7 @@ static const uint8_t TLS13_HRR_RANDOM[32] = {
     0xC2,0xA2,0x11,0x16,0x7A,0xBB,0x8C,0x5E,0x07,0x9E,0x09,0xE2,0xC8,0xA8,0x33,0x9C
 };
 
-size_t tls13_make_hrr(uint8_t *out, size_t cap,
+size_t tls13_make_hrr(uint8_t *out, size_t cap, uint16_t group,
                       const uint8_t *session_id, uint8_t sid_len)
 {
     /* Body:
@@ -420,7 +425,7 @@ size_t tls13_make_hrr(uint8_t *out, size_t cap,
      *  1  legacy_compression = 0x00
      *  2  extensions_len
      *  6  supported_versions ext: 002b 0002 0304
-     *  6  key_share ext:          0033 0002 001d   (selected group, NO key)
+     *  6  key_share ext:          0033 0002 <group>  (selected group, NO key)
      */
     size_t body_len = 2 + 32 + 1 + sid_len + 2 + 1 + 2 + 6 + 6;
     size_t total    = 4 + body_len;
@@ -460,11 +465,11 @@ size_t tls13_make_hrr(uint8_t *out, size_t cap,
     p += tls13_wr16(p, 0x0002);
     p += tls13_wr16(p, 0x0304);
 
-    /* key_share (HRR variant): type=0x0033, len=2, selected_group=0x001d.
+    /* key_share (HRR variant): type=0x0033, len=2, selected_group.
      * No key in HRR — the body is just the 2-byte selected group. */
     p += tls13_wr16(p, 0x0033);
     p += tls13_wr16(p, 0x0002);
-    p += tls13_wr16(p, 0x001d);   /* X25519 */
+    p += tls13_wr16(p, group);
 
     return (size_t)(p - out);
 }
@@ -607,7 +612,9 @@ static int build_server_flight(tls13_sess_t *s,
 {
     /* (4) ServerHello: build, transcript, emit as a CLEARTEXT record. */
     uint8_t shmsg[256];
-    size_t  shn = tls13_make_serverhello(shmsg, sizeof shmsg, s->srv_eph_pub,
+    size_t  shn = tls13_make_serverhello(shmsg, sizeof shmsg,
+                                         s->selected_group,
+                                         s->srv_eph_pub, s->srv_eph_pub_len,
                                          s->legacy_session_id,
                                          s->legacy_session_id_len, tls_rng_fill);
     if (shn == 0) return -1;
@@ -849,6 +856,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 /* Build HRR, append to transcript, emit as a CLEARTEXT record. */
                 uint8_t hrrmsg[128];
                 size_t  hrrn = tls13_make_hrr(hrrmsg, sizeof hrrmsg,
+                                              TLS13_GROUP_X25519,
                                               s->legacy_session_id,
                                               s->legacy_session_id_len);
                 if (hrrn == 0) { s->st = TLS13_ST_ERR; return -1; }
