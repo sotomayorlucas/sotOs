@@ -257,13 +257,14 @@ int tls13_parse_clienthello(const uint8_t *rec, uint32_t reclen,
     if (safe_u16(rec, hs_end, off, &cs_len) < 0) return -1;
     off += 2;
     if ((uint64_t)off + cs_len > hs_end) return -1;
-    /* Scan for TLS_AES_128_GCM_SHA256 (0x1301) */
+    /* Scan the offered cipher_suites for the three TLS 1.3 suites we serve.
+     * GREASE / unknown suites are ignored (no flag set). */
     for (uint32_t i = 0; i + 2 <= (uint32_t)cs_len; i += 2) {
         uint16_t suite;
         if (safe_u16(rec, hs_end, off + i, &suite) < 0) return -1;
-        if (suite == TLS13_AES_128_GCM_SHA256) {
-            out->suite_1301 = 1;
-        }
+        if      (suite == TLS13_AES_128_GCM_SHA256)       out->suite_1301 = 1;
+        else if (suite == TLS13_AES_256_GCM_SHA384)       out->suite_1302 = 1;
+        else if (suite == TLS13_CHACHA20_POLY1305_SHA256) out->suite_1303 = 1;
     }
     off += cs_len;
 
@@ -333,7 +334,7 @@ size_t tls13_make_ee(uint8_t *out, size_t cap)
 
 /* ── ServerHello ─────────────────────────────────────────────────────── */
 size_t tls13_make_serverhello(uint8_t *out, size_t cap,
-                              uint16_t group,
+                              uint16_t suite_id, uint16_t group,
                               const uint8_t *srv_pub, uint16_t srv_pub_len,
                               const uint8_t *session_id, uint8_t sid_len,
                               void (*rng_fill)(uint8_t *, size_t))
@@ -343,7 +344,7 @@ size_t tls13_make_serverhello(uint8_t *out, size_t cap,
      * 32  random
      *  1  session_id_len
      * sid_len  session_id echo
-     *  2  cipher_suite = 0x1301
+     *  2  cipher_suite = suite_id (0x1301/0x1302/0x1303)
      *  1  legacy_compression = 0x00
      *  2  extensions_len
      *  6  supported_versions ext: 002b 0002 0304
@@ -377,8 +378,8 @@ size_t tls13_make_serverhello(uint8_t *out, size_t cap,
         p += sid_len;
     }
 
-    /* cipher_suite */
-    p += tls13_wr16(p, 0x1301);
+    /* cipher_suite (the selected suite) */
+    p += tls13_wr16(p, suite_id);
 
     /* legacy_compression */
     p += tls13_wr8(p, 0x00);
@@ -413,7 +414,8 @@ static const uint8_t TLS13_HRR_RANDOM[32] = {
     0xC2,0xA2,0x11,0x16,0x7A,0xBB,0x8C,0x5E,0x07,0x9E,0x09,0xE2,0xC8,0xA8,0x33,0x9C
 };
 
-size_t tls13_make_hrr(uint8_t *out, size_t cap, uint16_t group,
+size_t tls13_make_hrr(uint8_t *out, size_t cap,
+                      uint16_t suite_id, uint16_t group,
                       const uint8_t *session_id, uint8_t sid_len)
 {
     /* Body:
@@ -421,7 +423,7 @@ size_t tls13_make_hrr(uint8_t *out, size_t cap, uint16_t group,
      * 32  random = special HRR value
      *  1  session_id_len
      * sid_len  session_id echo
-     *  2  cipher_suite = 0x1301
+     *  2  cipher_suite = suite_id (must match the eventual ServerHello)
      *  1  legacy_compression = 0x00
      *  2  extensions_len
      *  6  supported_versions ext: 002b 0002 0304
@@ -451,8 +453,8 @@ size_t tls13_make_hrr(uint8_t *out, size_t cap, uint16_t group,
         p += sid_len;
     }
 
-    /* cipher_suite */
-    p += tls13_wr16(p, 0x1301);
+    /* cipher_suite (the selected suite; HRR must match the eventual SH) */
+    p += tls13_wr16(p, suite_id);
 
     /* legacy_compression */
     p += tls13_wr8(p, 0x00);
@@ -502,21 +504,29 @@ size_t tls13_make_cert(uint8_t *out, size_t cap)
 
 /* ── CertificateVerify ───────────────────────────────────────────────── */
 size_t tls13_make_certverify(uint8_t *out, size_t cap,
-                             const uint8_t th[32],
+                             const tls13_suite_t *suite,
+                             const uint8_t *th, size_t th_len,
                              void (*rng_fill)(uint8_t *, size_t))
 {
-    /* body: u16(sigalg=0x0804) + u16(sig_len=256) + 256 sig bytes = 260 */
+    /* body: u16(sigalg) + u16(sig_len=256) + 256 sig bytes = 260 */
     size_t total = 4 + 260;
     CHK_CAP(total, cap);
+    if (suite == NULL) return 0;
+
+    /* sigalg + transcript-hash length come from the suite (0x1301/0x1303 →
+     * 0x0804 over 32B SHA-256; 0x1302 → 0x0805 over 48B SHA-384).  The PSS
+     * inner hash is then chosen from the sigalg inside tls13_sign_certverify
+     * (landmine #3: transcript-hash source ≠ PSS-param source). */
+    const uint16_t sigalg = suite->sigalg;
 
     uint8_t *p = out;
     p += tls13_wr8 (p, 0x0f);      /* CertificateVerify */
     p += tls13_wr24(p, 260);
 
-    p += tls13_wr16(p, 0x0804);    /* rsa_pss_rsae_sha256 */
+    p += tls13_wr16(p, sigalg);    /* rsa_pss_rsae_sha256/384 */
     p += tls13_wr16(p, 256);       /* signature length */
 
-    size_t sig_n = tls13_sign_certverify(th, p, 256, rng_fill);
+    size_t sig_n = tls13_sign_certverify(sigalg, th, th_len, p, 256, rng_fill);
     if (sig_n != 256) return 0;
     p += 256;
 
@@ -525,25 +535,30 @@ size_t tls13_make_certverify(uint8_t *out, size_t cap,
 
 /* ── Finished ────────────────────────────────────────────────────────── */
 size_t tls13_make_finished(uint8_t *out, size_t cap,
-                           const uint8_t finished_key[32],
-                           const uint8_t th[32])
+                           const tls13_suite_t *suite,
+                           const uint8_t *finished_key,
+                           const uint8_t *th)
 {
-    /* body: 32-byte HMAC-SHA256(finished_key, transcript_hash) */
-    size_t total = 4 + 32;
+    if (suite == NULL) suite = tls13_suite_by_id(0x1301);   /* pre-A5 default */
+    const br_hash_class *vt   = (const br_hash_class *)suite->hash_vtable;
+    size_t               hlen = suite->finished_len;        /* == hash_len */
+
+    /* body: hlen-byte HMAC-H(finished_key, transcript_hash) */
+    size_t total = 4 + hlen;
     CHK_CAP(total, cap);
 
     uint8_t *p = out;
-    p += tls13_wr8 (p, 0x14);      /* Finished */
-    p += tls13_wr24(p, 32);
+    p += tls13_wr8 (p, 0x14);                /* Finished */
+    p += tls13_wr24(p, (uint32_t)hlen);
 
-    /* HMAC-SHA256 using BearSSL br_hmac */
+    /* HMAC over the suite hash (SHA-256 32B | SHA-384 48B) using BearSSL br_hmac */
     br_hmac_key_context kc;
     br_hmac_context     hc;
-    br_hmac_key_init(&kc, &br_sha256_vtable, finished_key, 32);
-    br_hmac_init(&hc, &kc, 32);
-    br_hmac_update(&hc, th, 32);
+    br_hmac_key_init(&kc, vt, finished_key, hlen);
+    br_hmac_init(&hc, &kc, hlen);
+    br_hmac_update(&hc, th, hlen);
     br_hmac_out(&hc, p);
-    p += 32;
+    p += hlen;
 
     return (size_t)(p - out);
 }
@@ -592,7 +607,7 @@ static int append_and_seal_hs(tls13_sess_t *s, uint8_t *msgbuf, size_t msg_len,
     if (msg_len == 0) return -1;
     if (th_append(s, msgbuf, msg_len) < 0) return -1;
     if (*opos > outcap) return -1;
-    size_t n = tls13_record_seal(s->s_hs_key, s->s_hs_iv, s->seq_tx++,
+    size_t n = tls13_record_seal(s->suite, s->s_hs_key, s->s_hs_iv, s->seq_tx++,
                                  0x16, msgbuf, msg_len,
                                  out + *opos, outcap - *opos);
     if (n == 0) return -1;
@@ -613,6 +628,7 @@ static int build_server_flight(tls13_sess_t *s,
     /* (4) ServerHello: build, transcript, emit as a CLEARTEXT record. */
     uint8_t shmsg[256];
     size_t  shn = tls13_make_serverhello(shmsg, sizeof shmsg,
+                                         s->suite->id,
                                          s->selected_group,
                                          s->srv_eph_pub, s->srv_eph_pub_len,
                                          s->legacy_session_id,
@@ -621,9 +637,11 @@ static int build_server_flight(tls13_sess_t *s,
     if (th_append(s, shmsg, shn) < 0) return -1;
     if (emit_cleartext_hs(out, outcap, opos, shmsg, shn) < 0) return -1;
 
-    /* (5) Handshake key schedule (th = CH..SH). New epoch → seq_tx = 0. */
-    uint8_t th_chsh[32];
-    tls13_transcript_hash(s->th_buf, s->th_len, th_chsh);
+    /* (5) Handshake key schedule (th = CH..SH). New epoch → seq_tx = 0.
+     * th buffers sized to SHA-384 max (48B); transcript_hash writes
+     * suite->hash_len bytes (32 SHA-256 | 48 SHA-384). */
+    uint8_t th_chsh[48];
+    tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_chsh);
     tls13_key_schedule_handshake(s, th_chsh);
     s->seq_tx = 0;   /* server handshake epoch */
     s->tx_app = 0;
@@ -645,21 +663,26 @@ static int build_server_flight(tls13_sess_t *s,
     { size_t n = tls13_make_cert(msg, sizeof msg);
       if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
 
-    /* CertificateVerify: th over CH..Cert (BEFORE appending CertVerify). */
-    { uint8_t th_cert[32];
-      tls13_transcript_hash(s->th_buf, s->th_len, th_cert);
-      size_t n = tls13_make_certverify(msg, sizeof msg, th_cert, tls_rng_fill);
+    /* CertificateVerify: th over CH..Cert (BEFORE appending CertVerify).
+     * th sized to the suite hash (32 SHA-256 | 48 SHA-384). s->suite is set by
+     * select_suite() on CH1, before this flight is built. */
+    { uint8_t th_cert[48];
+      tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_cert);
+      size_t n = tls13_make_certverify(msg, sizeof msg, s->suite,
+                                       th_cert, s->suite->hash_len, tls_rng_fill);
       if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
 
-    /* server Finished: th over CH..CertVerify, key = s_finished_key. */
-    { uint8_t th_cv[32];
-      tls13_transcript_hash(s->th_buf, s->th_len, th_cv);
-      size_t n = tls13_make_finished(msg, sizeof msg, s->s_finished_key, th_cv);
+    /* server Finished: th over CH..CertVerify, key = s_finished_key.
+     * th_cv sized to SHA-384 max; make_finished reads suite->finished_len. */
+    { uint8_t th_cv[48];
+      tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_cv);
+      size_t n = tls13_make_finished(msg, sizeof msg, s->suite,
+                                     s->s_finished_key, th_cv);
       if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
 
     /* (8) Application key schedule (th = CH..server Finished). */
-    uint8_t th_full[32];
-    tls13_transcript_hash(s->th_buf, s->th_len, th_full);
+    uint8_t th_full[48];
+    tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_full);
     tls13_key_schedule_application(s, th_full);
 
     s->st     = TLS13_ST_WAIT_FINISHED;
@@ -804,6 +827,20 @@ static uint16_t select_group(const tls13_clienthello_t *ch)
     return 0;   /* no usable (shared AND listed) group → caller decides HRR vs reject */
 }
 
+/* ── ε3 A5: cipher-suite selection ──────────────────────────────────────────
+ * Choose the cipher suite from a parsed ClientHello by SERVER preference order
+ * 0x1302 > 0x1303 > 0x1301 (client order advisory only, RFC 8446 §4.1.1). This
+ * mirrors OpenSSL's built-in TLS 1.3 default (TLS_AES_256_GCM_SHA384 :
+ * TLS_CHACHA20_POLY1305_SHA256 : TLS_AES_128_GCM_SHA256), which nginx defers to
+ * — the deception target. Returns NULL when none of the three is offered. */
+static const tls13_suite_t *select_suite(const tls13_clienthello_t *ch)
+{
+    if (ch->suite_1302) return tls13_suite_by_id(TLS13_AES_256_GCM_SHA384);
+    if (ch->suite_1303) return tls13_suite_by_id(TLS13_CHACHA20_POLY1305_SHA256);
+    if (ch->suite_1301) return tls13_suite_by_id(TLS13_AES_128_GCM_SHA256);
+    return NULL;
+}
+
 int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                        uint8_t *out, uint32_t outcap, uint32_t *outlen,
                        tls13_app_fn app)
@@ -836,7 +873,22 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
 
             tls13_clienthello_t ch;
             if (tls13_parse_clienthello(rec, reclen, &ch) < 0) { s->st = TLS13_ST_ERR; return -1; }
-            if (!ch.ok || !ch.suite_1301) { s->st = TLS13_ST_ERR; return -1; }
+            if (!ch.ok) { s->st = TLS13_ST_ERR; return -1; }
+
+            /* ── ε3 A5: cipher-suite selection ────────────────────────────
+             * Select the suite BEFORE the HRR branch: the HRR synthetic
+             * message_hash length depends on the selected suite's hash. On CH1
+             * fix s->suite; on CH2 (post-HRR) §4.1.4 forbids changing it, so
+             * reject a CH2 whose selection differs (mirrors the group check). */
+            {
+                const tls13_suite_t *pick_suite = select_suite(&ch);
+                if (pick_suite == NULL) { s->st = TLS13_ST_ERR; return -1; }
+                if (!s->hrr_sent) {
+                    s->suite = pick_suite;
+                } else if (pick_suite != s->suite) {
+                    s->st = TLS13_ST_ERR; return -1;   /* §4.1.4: CH2 must keep the suite */
+                }
+            }
 
             /* ── ε2 group selection (task 6) ──────────────────────────────
              * HONOR the client's sent share so the handshake completes in one
@@ -866,16 +918,20 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                  *   fe || 00 00 20 || SHA-256(CH1)
                  * (hs_type=254, u24 len=32, body=Hash(CH1)).  Hash covers the
                  * full CH1 handshake message — the record fragment, no header.
-                 * Then: synthetic || HelloRetryRequest || (CH2 || SH || ...) */
-                uint8_t h1[32];
-                tls13_transcript_hash(frag, fraglen, h1);
+                 * Then: synthetic || HelloRetryRequest || (CH2 || SH || ...)
+                 * hash is the SELECTED suite's hash (SHA-256 32B for 0x1301/
+                 * 0x1303, SHA-384 48B for 0x1302) — set on CH1 above. */
+                size_t hlen = s->suite->hash_len;     /* 32 | 48 */
+                uint8_t h1[48];
+                tls13_transcript_hash(s->suite, frag, fraglen, h1);
 
                 s->th_len = 0;
-                uint8_t synth[36];
+                uint8_t synth[4 + 48];
                 synth[0] = 0xfe;            /* message_hash type            */
-                synth[1] = 0x00; synth[2] = 0x00; synth[3] = 0x20; /* len=32 */
-                memcpy(synth + 4, h1, 32);
-                if (th_append(s, synth, 36) < 0) { s->st = TLS13_ST_ERR; return -1; }
+                synth[1] = 0x00; synth[2] = 0x00;
+                synth[3] = (uint8_t)hlen;  /* len = hash_len (0x20 | 0x30)  */
+                memcpy(synth + 4, h1, hlen);
+                if (th_append(s, synth, 4 + hlen) < 0) { s->st = TLS13_ST_ERR; return -1; }
 
                 /* Remember the session_id to echo in HRR (and later SH). */
                 s->legacy_session_id_len = ch.session_id_len;
@@ -886,7 +942,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                  * emit as a CLEARTEXT record. */
                 uint8_t hrrmsg[128];
                 size_t  hrrn = tls13_make_hrr(hrrmsg, sizeof hrrmsg,
-                                              hrr_group,
+                                              s->suite->id, hrr_group,
                                               s->legacy_session_id,
                                               s->legacy_session_id_len);
                 if (hrrn == 0) { s->st = TLS13_ST_ERR; return -1; }
@@ -949,29 +1005,33 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
             else if (s->st == TLS13_ST_APP)      { rxk = s->c_ap_key; rxiv = s->c_ap_iv; }
             else { s->st = TLS13_ST_ERR; return -1; }
 
-            if (tls13_record_open(rxk, rxiv, s->seq_rx, rec, reclen,
+            if (tls13_record_open(s->suite, rxk, rxiv, s->seq_rx, rec, reclen,
                                   ptbuf, sizeof ptbuf, &ptlen, &inner) < 0) {
                 s->st = TLS13_ST_ERR; return -1;
             }
             s->seq_rx++;
 
             if (s->st == TLS13_ST_WAIT_FINISHED) {
-                /* Expect client Finished: inner 0x16, msg = 14 00 00 20 || 32B. */
+                /* Expect client Finished: inner 0x16, msg = 14 00 00 <hlen> ||
+                 * hlen-byte verify_data, where hlen is the suite hash length
+                 * (32 SHA-256 for 0x1301/0x1303, 48 SHA-384 for 0x1302). */
+                const br_hash_class *vt   = (const br_hash_class *)s->suite->hash_vtable;
+                size_t               hlen = s->suite->finished_len;   /* == hash_len */
                 if (inner != 0x16) { s->st = TLS13_ST_ERR; return -1; }
-                if (ptlen != 4 + 32 || ptbuf[0] != 0x14) { s->st = TLS13_ST_ERR; return -1; }
-                if (tls13_rd24(ptbuf + 1) != 32) { s->st = TLS13_ST_ERR; return -1; }
+                if (ptlen != 4 + hlen || ptbuf[0] != 0x14) { s->st = TLS13_ST_ERR; return -1; }
+                if (tls13_rd24(ptbuf + 1) != hlen) { s->st = TLS13_ST_ERR; return -1; }
 
-                /* verify_data = HMAC-SHA256(c_finished_key, th(CH..server Finished)).
+                /* verify_data = HMAC-H(c_finished_key, th(CH..server Finished)).
                  * client Finished not yet appended → s->th_buf is exactly CH..sFin. */
-                uint8_t th_full[32], expect[32];
-                tls13_transcript_hash(s->th_buf, s->th_len, th_full);
+                uint8_t th_full[48], expect[48];
+                tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_full);
                 br_hmac_key_context kc; br_hmac_context hc;
-                br_hmac_key_init(&kc, &br_sha256_vtable, s->c_finished_key, 32);
-                br_hmac_init(&hc, &kc, 32);
-                br_hmac_update(&hc, th_full, 32);
+                br_hmac_key_init(&kc, vt, s->c_finished_key, hlen);
+                br_hmac_init(&hc, &kc, hlen);
+                br_hmac_update(&hc, th_full, hlen);
                 br_hmac_out(&hc, expect);
-                /* constant-time compare */
-                uint8_t diff = 0; for (int i = 0; i < 32; i++) diff |= expect[i] ^ ptbuf[4 + i];
+                /* constant-time compare over the suite's hlen bytes */
+                uint8_t diff = 0; for (size_t i = 0; i < hlen; i++) diff |= expect[i] ^ ptbuf[4 + i];
                 if (diff != 0) { s->st = TLS13_ST_ERR; return -1; }
 
                 /* Client Finished verified → switch to client app epoch. */
@@ -994,7 +1054,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
             if (!s->tx_app) { s->seq_tx = 0; s->tx_app = 1; }
 
             if (opos > outcap) { s->st = TLS13_ST_ERR; return -1; }
-            size_t sn = tls13_record_seal(s->s_ap_key, s->s_ap_iv, s->seq_tx++,
+            size_t sn = tls13_record_seal(s->suite, s->s_ap_key, s->s_ap_iv, s->seq_tx++,
                                           0x17, reply, rn,
                                           out + opos, outcap - opos);
             if (sn == 0) { s->st = TLS13_ST_ERR; return -1; }

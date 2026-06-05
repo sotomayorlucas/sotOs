@@ -1,22 +1,40 @@
 #!/usr/bin/env bash
-# sotOs · TLS 1.3 (ε1 X25519 + ε2 P-256/P-384) live-interop gate.
+# sotOs · TLS 1.3 (ε1 X25519 + ε2 P-256/P-384 + ε3 suite agility) live-interop gate.
 #
-# Proves the hand-rolled TLS 1.3 server (suite 0x1301; groups X25519, secp256r1,
-# secp384r1) completes a REAL `openssl s_client -tls1_3` handshake against the
-# honeypot's inbound :443 path and returns the fake-nginx persona body — AND that
-# a TLS 1.2 client still falls back to the shipped BearSSL (mine2g) path (dispatch
-# by supported_versions). A persona body over each group = Finished verified =
-# the ECDHE shared secret is correct on the wire (the X-coordinate trap for the
-# prime curves is dead end-to-end, not just in the host oracle test).
+# Proves the hand-rolled TLS 1.3 server (suites 0x1301 AES-128-GCM-SHA256,
+# 0x1302 AES-256-GCM-SHA384, 0x1303 CHACHA20-POLY1305-SHA256; groups X25519,
+# secp256r1, secp384r1) completes a REAL `openssl s_client -tls1_3` handshake
+# against the honeypot's inbound :443 path and returns the fake-nginx persona
+# body — AND that a TLS 1.2 client still falls back to the shipped BearSSL
+# (mine2g) path (dispatch by supported_versions).  A persona body over each
+# group/suite = Finished verified = the ECDHE shared secret + key schedule +
+# AEAD are all correct on the wire (the X-coordinate trap for the prime curves,
+# the full SHA-384/AES-256 ladder for 0x1302, and the ChaCha20-Poly1305 record
+# layer for 0x1303, are all dead end-to-end, not just in the host oracle test).
+#
+# ε3 server-preference policy: 0x1302 > 0x1303 > 0x1301 (RFC 8446 §4.1.1 — the
+# server's order wins, the client's order is advisory only).  An openssl client
+# that does NOT pin -ciphersuites offers all three 1.3 suites → the SERVER picks
+# 0x1302.  So probe (1) (no pin) is the LIVE PROOF of server preference, and
+# probe (8) is the STRONGER proof: it offers all three with the server's
+# preferred 0x1302 listed LAST in the client order, and the server STILL picks
+# 0x1302 — proving the policy ignores client order.  The group-isolation probes
+# (3)/(4) pin 0x1301 to keep deterministic 0x1301 wire coverage while varying
+# only the group.
 #
 # Boots the full system headless with QEMU user-net hostfwd tcp::18443-:443 (the
 # same inbound bridge the ja3s / honeypot recipes use), waits for the inbound
-# bridge, then drives five openssl probes:
-#   (1) -tls1_3                → TLSv1.3 + TLS_AES_128_GCM_SHA256 + nginx body  (HARD)
-#   (2) -tls1_2                → TLSv1.2 + ECDHE-RSA-AES128-GCM-SHA256 (mine2g) (HARD)
-#   (3) -tls1_3 -groups P-256  → ε2 P-256 ECDHE → TLSv1.3 + body               (HARD)
-#   (4) -tls1_3 -groups P-384  → ε2 P-384 ECDHE → TLSv1.3 + body               (HARD)
-#   (5) -tls1_3 -groups P-256:X25519 → server accepts P-256 first, no HRR      (HARD)
+# bridge, then drives eight openssl probes:
+#   (1) -tls1_3                          → offers all 3 → server prefers 0x1302  (HARD)
+#                                          TLSv1.3 + TLS_AES_256_GCM_SHA384 + body
+#   (2) -tls1_2                          → TLSv1.2 + ECDHE-RSA-AES128-GCM-SHA256 (HARD)
+#   (3) -tls1_3 -groups P-256 (pin 1301) → ε2 P-256 ECDHE → TLSv1.3 + 0x1301 + body (HARD)
+#   (4) -tls1_3 -groups P-384 (pin 1301) → ε2 P-384 ECDHE → TLSv1.3 + 0x1301 + body (HARD)
+#   (5) -tls1_3 -groups P-256:X25519     → server accepts P-256 first, no HRR    (HARD)
+#   (6) -tls1_3 -ciphersuites 0x1302     → ε3 AES-256-GCM-SHA384 + nginx body    (HARD)
+#   (7) -tls1_3 -ciphersuites 0x1303     → ε3 CHACHA20-POLY1305-SHA256 + body    (HARD)
+#   (8) -tls1_3 -ciphersuites all-3,     → server STILL picks 0x1302 despite the
+#       0x1302 listed LAST                  client de-prioritizing it (pref proof)(HARD)
 #
 # NEVER pkills the operator's QEMU (it holds the sotfs.img write lock → BLOCKED).
 set -u
@@ -33,9 +51,11 @@ for t in build/images/kernel-x86_64-pc99 build/images/sotOs-root-image-x86_64-pc
 
 PORT=18443
 SLOG=/tmp/tls13-gate-serial.log
-rm -f "$SLOG" /tmp/c13.log /tmp/b13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log /tmp/bhrr.log
+rm -f "$SLOG" /tmp/c13.log /tmp/b13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log /tmp/bhrr.log \
+      /tmp/bp256.log /tmp/cp256.log /tmp/bp384.log /tmp/cp384.log /tmp/b1302.log /tmp/c1302.log \
+      /tmp/b1303.log /tmp/c1303.log /tmp/bpref.log /tmp/cpref.log
 
-timeout 150 qemu-system-x86_64 -m 2048 -display none -vga none -serial "file:$SLOG" \
+timeout 200 qemu-system-x86_64 -m 2048 -display none -vga none -serial "file:$SLOG" \
     -enable-kvm -cpu host \
     -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
     -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
@@ -57,36 +77,71 @@ sleep 3   # let the listener settle
 # openssl prints the "New, TLSv1.x, Cipher is ..." + "Protocol :" banner to
 # STDOUT (NOT under -quiet, which suppresses it).  We mix the banner with the
 # HTTP body on stdout and grep both.  -ign_eof keeps the conn open after our
-# GET so the full handshake banner is emitted; `timeout` reaps it.
+# GET so the full handshake banner is emitted; `timeout` reaps it.  The
+# handshake+body lands in <1s; the per-probe `timeout 8` is pure idle slack
+# (the server never closes, so openssl blocks until the timer fires).  8 probes
+# × 8s = 64s of probing — comfortably inside the QEMU `timeout 200` budget
+# (the 25s used by the ε1/ε2 6-probe gate × 8 probes would have OVERRUN it,
+# reaping the VM before probes 7/8 connected → spurious connection-refused).
 # (1) TLS 1.3 interop ------------------------------------------------------
-echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_3 \
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/b13.log 2>/tmp/c13.log
 # (2) TLS 1.2 fallback -----------------------------------------------------
-echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_2 \
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_2 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/c12.log 2>/tmp/c12err.log
-# (3) ε2 · P-256 ONLY → server accepts the P-256 key_share directly (no HRR) ---
-echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_3 -groups P-256 \
+# (3) ε2 · P-256 ONLY → server accepts the P-256 key_share directly (no HRR).
+#     ε3: PIN 0x1301 so this isolates the GROUP variable (server now prefers
+#     0x1302 by default) and retains deterministic 0x1301 live wire coverage. ---
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 -groups P-256 \
+    -ciphersuites TLS_AES_128_GCM_SHA256 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bp256.log 2>/tmp/cp256.log
-# (4) ε2 · P-384 ONLY → server accepts the P-384 key_share directly -----------
-echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_3 -groups P-384 \
+# (4) ε2 · P-384 ONLY → server accepts the P-384 key_share directly.
+#     ε3: PIN 0x1301 (group isolation + 0x1301 wire coverage). ----------------
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 -groups P-384 \
+    -ciphersuites TLS_AES_128_GCM_SHA256 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bp384.log 2>/tmp/cp384.log
 # (5) ε2 · P-256:X25519 → client sends P-256 first; ε2 SERVES P-256 so the
-#     server accepts it directly (one-shot, NO HRR — direct-accept policy) -----
-echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_3 -groups P-256:X25519 \
+#     server accepts it directly (one-shot, NO HRR — direct-accept policy).
+#     Suite-agnostic (offers all three) → asserts only TLSv1.3 + body. --------
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 -groups P-256:X25519 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bhrr.log 2>/tmp/chrr.log
+# (6) ε3 · 0x1302 EXPLICIT → AES-256-GCM-SHA384 end-to-end.  -ciphersuites pins
+#     the 1.3 suite; a persona body proves Finished verified + decrypt under the
+#     SHA-384 key schedule + AES-256-GCM record layer (not a 0x1301 fallback). -
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
+    -ciphersuites TLS_AES_256_GCM_SHA384 \
+    -connect 127.0.0.1:${PORT} -ign_eof >/tmp/b1302.log 2>/tmp/c1302.log
+# (7) ε3 · 0x1303 EXPLICIT → CHACHA20-POLY1305-SHA256 end-to-end.  -ciphersuites
+#     pins the 1.3 suite; a persona body proves Finished verified + decrypt under
+#     the SHA-256 key schedule + the hand-rolled ChaCha20-Poly1305 record layer
+#     (NOT a 0x1301 fall-back: the banner suite name is asserted below). ---------
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
+    -ciphersuites TLS_CHACHA20_POLY1305_SHA256 \
+    -connect 127.0.0.1:${PORT} -ign_eof >/tmp/b1303.log 2>/tmp/c1303.log
+# (8) ε3 · cross-order server preference → offer all three with the server's
+#     preferred 0x1302 listed LAST in the CLIENT order.  Per RFC 8446 §4.1.1 the
+#     server's order wins, so it must STILL select TLS_AES_256_GCM_SHA384.  This
+#     is strictly stronger than probe (1): the client here de-prioritizes 0x1302,
+#     so a server that honored client order would pick 0x1301 instead. -----------
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
+    -ciphersuites TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384 \
+    -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bpref.log 2>/tmp/cpref.log
 
 kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
 
 has(){ LC_ALL=C grep -qa "$2" "$1"; }
 fail=0; warn=0
-echo "=== TLS 1.3 (ε1 X25519 + ε2 P-256/P-384) interop gate ==="
+echo "=== TLS 1.3 (ε1 X25519 + ε2 P-256/P-384 + ε3 suite agility) interop gate ==="
 
-# (1) TLS 1.3 (banner + body both land on stdout = /tmp/b13.log) -----------
-if has /tmp/b13.log "TLSv1.3" && has /tmp/b13.log "TLS_AES_128_GCM_SHA256"; then
-    echo "PASS · TLS 1.3 negotiated (TLSv1.3 · TLS_AES_128_GCM_SHA256)"
+# (1) TLS 1.3 · all-three offered → SERVER PREFERS 0x1302 (preference proof).
+#     openssl offers TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:
+#     TLS_AES_128_GCM_SHA256 by default; the server's §4 policy (0x1302 first)
+#     means a no-pin client MUST land on 0x1302.  (banner+body = /tmp/b13.log) --
+if has /tmp/b13.log "TLSv1.3" && has /tmp/b13.log "TLS_AES_256_GCM_SHA384"; then
+    echo "PASS · TLS 1.3 server-preference: all-3 offered → server picked 0x1302 (TLS_AES_256_GCM_SHA384)"
     LC_ALL=C grep -aE "Protocol *:|Cipher *:|New, TLSv" /tmp/b13.log | sed 's/^/        /'
 else
-    echo "FAIL · TLS 1.3 NOT negotiated"; fail=1
+    echo "FAIL · TLS 1.3 server-preference broken (expected 0x1302 from an all-3-offered client)"; fail=1
 fi
 if has /tmp/b13.log "Welcome to nginx" && has /tmp/b13.log "Server: nginx"; then
     echo "PASS · nginx persona body returned over TLS 1.3 (Finished verified)"
@@ -107,25 +162,63 @@ else
     echo "FAIL · no persona body over TLS 1.2 (handshake aborted / decrypt error)"; fail=1
 fi
 
-# (3) ε2 · P-256 ONLY (HARD · banner+body on stdout = /tmp/bp256.log) --------
+# (3) ε2 · P-256 ONLY, 0x1301 pinned (HARD · banner+body = /tmp/bp256.log) ---
 if has /tmp/bp256.log "TLSv1.3" && has /tmp/bp256.log "TLS_AES_128_GCM_SHA256" && has /tmp/bp256.log "Welcome to nginx"; then
-    echo "PASS · ε2 P-256 ECDHE: TLSv1.3 + nginx body (Finished verified, X-coord secret correct)"
+    echo "PASS · ε2 P-256 ECDHE (suite pinned 0x1301): TLSv1.3 + nginx body (Finished verified, X-coord secret correct)"
     LC_ALL=C grep -aE "Server Temp Key|Negotiated TLS|Cipher *:" /tmp/cp256.log | sed 's/^/        /'
 else
-    echo "FAIL · ε2 P-256 ECDHE did not complete (no TLSv1.3+body)"; fail=1
+    echo "FAIL · ε2 P-256 ECDHE did not complete (no TLSv1.3+0x1301+body)"; fail=1
 fi
-# (4) ε2 · P-384 ONLY (HARD · /tmp/bp384.log) -------------------------------
+# (4) ε2 · P-384 ONLY, 0x1301 pinned (HARD · /tmp/bp384.log) ----------------
 if has /tmp/bp384.log "TLSv1.3" && has /tmp/bp384.log "TLS_AES_128_GCM_SHA256" && has /tmp/bp384.log "Welcome to nginx"; then
-    echo "PASS · ε2 P-384 ECDHE: TLSv1.3 + nginx body (Finished verified, 48B X-coord secret correct)"
+    echo "PASS · ε2 P-384 ECDHE (suite pinned 0x1301): TLSv1.3 + nginx body (Finished verified, 48B X-coord secret correct)"
     LC_ALL=C grep -aE "Server Temp Key|Negotiated TLS|Cipher *:" /tmp/cp384.log | sed 's/^/        /'
 else
-    echo "FAIL · ε2 P-384 ECDHE did not complete (no TLSv1.3+body)"; fail=1
+    echo "FAIL · ε2 P-384 ECDHE did not complete (no TLSv1.3+0x1301+body)"; fail=1
 fi
 # (5) ε2 · P-256:X25519 direct-accept, NO HRR (HARD · /tmp/bhrr.log) ---------
 if has /tmp/bhrr.log "TLSv1.3" && has /tmp/bhrr.log "Welcome to nginx"; then
     echo "PASS · ε2 P-256:X25519 completes (server accepts P-256 first — no gratuitous HRR)"
 else
     echo "FAIL · ε2 P-256:X25519 did not complete"; fail=1
+fi
+# (6) ε3 · 0x1302 EXPLICIT (HARD · banner+body = /tmp/b1302.log) -------------
+#     Assert the banner SUITE NAME, not merely TLSv1.3: -ciphersuites is the
+#     only knob that selects a 1.3 suite, and the server prefers 0x1302 anyway
+#     — so a silent -ciphersuites failure would still show 0x1302 here; the body
+#     under SHA-384/AES-256 is the real proof, and asserting the suite name still
+#     catches a fall-back to 0x1301 (which would happen if the server lacked
+#     0x1302 and openssl downgraded its single pinned suite).
+if has /tmp/b1302.log "TLSv1.3" && has /tmp/b1302.log "TLS_AES_256_GCM_SHA384" \
+   && has /tmp/b1302.log "Welcome to nginx" && has /tmp/b1302.log "Server: nginx"; then
+    echo "PASS · ε3 0x1302 AES-256-GCM-SHA384: TLSv1.3 + nginx body (SHA-384 schedule + AES-256 record verified)"
+    LC_ALL=C grep -aE "Protocol *:|Cipher *:|New, TLSv" /tmp/b1302.log | sed 's/^/        /'
+else
+    echo "FAIL · ε3 0x1302 did not complete (no TLSv1.3+TLS_AES_256_GCM_SHA384+body)"; fail=1
+fi
+# (7) ε3 · 0x1303 EXPLICIT (HARD · banner+body = /tmp/b1303.log) -------------
+#     FALSE-GREEN DEFENSE: assert the banner SUITE NAME TLS_CHACHA20_POLY1305_
+#     SHA256, not merely TLSv1.3.  A persona body under ChaCha20-Poly1305 is the
+#     real proof that Finished verified + the hand-rolled Poly1305 tag check and
+#     ChaCha20 keystream are correct on the wire (the host AEAD KAT alone could
+#     not catch a record-layer wiring bug).
+if has /tmp/b1303.log "TLSv1.3" && has /tmp/b1303.log "TLS_CHACHA20_POLY1305_SHA256" \
+   && has /tmp/b1303.log "Welcome to nginx" && has /tmp/b1303.log "Server: nginx"; then
+    echo "PASS · ε3 0x1303 CHACHA20-POLY1305-SHA256: TLSv1.3 + nginx body (ChaCha20-Poly1305 record verified)"
+    LC_ALL=C grep -aE "Protocol *:|Cipher *:|New, TLSv" /tmp/b1303.log | sed 's/^/        /'
+else
+    echo "FAIL · ε3 0x1303 did not complete (no TLSv1.3+TLS_CHACHA20_POLY1305_SHA256+body)"; fail=1
+fi
+# (8) ε3 · cross-order server preference (HARD · banner = /tmp/bpref.log) ----
+#     Offered all three with 0x1302 LAST in client order → the server's §4.1.1
+#     policy must STILL pick TLS_AES_256_GCM_SHA384.  This is the strong form of
+#     probe (1): a server that honored client order would have picked 0x1301.
+if has /tmp/bpref.log "TLSv1.3" && has /tmp/bpref.log "TLS_AES_256_GCM_SHA384" \
+   && has /tmp/bpref.log "Welcome to nginx" && has /tmp/bpref.log "Server: nginx"; then
+    echo "PASS · ε3 server-preference (client order 0x1302 LAST): server STILL picked 0x1302 (RFC 8446 §4.1.1)"
+    LC_ALL=C grep -aE "Protocol *:|Cipher *:|New, TLSv" /tmp/bpref.log | sed 's/^/        /'
+else
+    echo "FAIL · ε3 server-preference broken (server honored client order or no body — expected 0x1302)"; fail=1
 fi
 
 # serial sanity: the 1.3 session actually opened + no fault/abort -----------
@@ -134,6 +227,22 @@ if has "$SLOG" "inbound TLS1.3 session open"; then
 else
     echo "FAIL · serial: no TLS 1.3 inbound session (mis-routed to 1.2?)"; fail=1
 fi
+# (soft) ε3: the SERVER reports having selected 0x1302 AND 0x1303 on the wire
+# (proves the server, not just openssl, chose the suite).  Soft because the
+# suite= field is an additive observability tag — a missing line WARNs but does
+# not fail (the banner-suite assertions above are the authority).
+if has "$SLOG" "suite=0x1302"; then
+    echo "PASS · serial: server selected suite 0x1302 (server-side suite confirmation)"
+else
+    echo "WARN · serial: no 'suite=0x1302' line (server-side suite tag absent; banner assertion stands)"; warn=1
+fi
+if has "$SLOG" "suite=0x1303"; then
+    echo "PASS · serial: server selected suite 0x1303 (ChaCha20-Poly1305 server-side confirmation)"
+else
+    echo "WARN · serial: no 'suite=0x1303' line (server-side suite tag absent; banner assertion stands)"; warn=1
+fi
+LC_ALL=C grep -aoE "inbound TLS1.3 · conn=[0-9]+ in=[0-9]+ out=[0-9]+ suite=0x[0-9a-fA-F]+" "$SLOG" \
+    | sort -u | sed 's/^/        /'
 if [ "$(LC_ALL=C grep -ac 'Invocation of invalid cap\|root server abort' "$SLOG")" -eq 0 ]; then
     echo "PASS · no cap fault / abort"
 else
@@ -141,5 +250,6 @@ else
 fi
 
 echo "=== $( [ $fail -eq 0 ] && echo 'TLS13-GATE: PASS' || echo 'TLS13-GATE: FAIL' )$( [ $warn -ne 0 ] && echo ' (with WARNs)') ==="
-echo "(serial: $SLOG · client logs: /tmp/c13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log · bodies: /tmp/b13.log /tmp/c12.log /tmp/bhrr.log)"
+echo "(8 probes: X25519-pref/1.2/P-256/P-384/P-256:X25519 + 0x1302 + 0x1303 + cross-order-pref — ε1+ε2+ε3 suite agility)"
+echo "(serial: $SLOG · client logs: /tmp/c13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log /tmp/cp256.log /tmp/cp384.log /tmp/c1302.log /tmp/c1303.log /tmp/cpref.log · bodies: /tmp/b13.log /tmp/c12.log /tmp/bhrr.log /tmp/bp256.log /tmp/bp384.log /tmp/b1302.log /tmp/b1303.log /tmp/bpref.log)"
 exit $fail

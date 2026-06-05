@@ -34,7 +34,7 @@ static void test_serverhello(void)
     uint8_t out[1024];
 
     size_t n = tls13_make_serverhello(out, sizeof(out),
-                                      TLS13_GROUP_X25519, srv_pub, 32,
+                                      0x1301, TLS13_GROUP_X25519, srv_pub, 32,
                                       sid, 32, rng_fill_11);
     /* hs_type */
     assert(out[0] == 0x02);
@@ -88,7 +88,7 @@ static void check_sh_group(uint16_t group, uint16_t klen, uint8_t fill)
     uint8_t out[1024];
 
     size_t n = tls13_make_serverhello(out, sizeof(out),
-                                      group, srv_pub, klen,
+                                      0x1301, group, srv_pub, klen,
                                       sid, 32, rng_fill_11);
     assert(n != 0);
     assert(out[0] == 0x02);
@@ -133,7 +133,7 @@ static void test_hrr(void)
     uint8_t out[256];
 
     /* X25519 HRR — ε1 byte-identical. */
-    size_t n = tls13_make_hrr(out, sizeof(out), TLS13_GROUP_X25519, sid, 32);
+    size_t n = tls13_make_hrr(out, sizeof(out), 0x1301, TLS13_GROUP_X25519, sid, 32);
     /* body = 2(lver)+32(rand)+1+32(sid)+2(cs)+1(comp)+2(extlen)+6+6 = 84 */
     assert(n == 4 + 84);
     assert(out[0] == 0x02);
@@ -148,7 +148,7 @@ static void test_hrr(void)
     assert(memcmp(ks, ks_x25519, 6) == 0);
 
     /* P-256 HRR — key_share names secp256r1 (no key): 00 33 00 02 00 17 */
-    size_t n2 = tls13_make_hrr(out, sizeof(out), TLS13_GROUP_SECP256R1, sid, 32);
+    size_t n2 = tls13_make_hrr(out, sizeof(out), 0x1301, TLS13_GROUP_SECP256R1, sid, 32);
     assert(n2 == 4 + 84);  /* HRR key-less group → same length as X25519 */
     uint8_t *ks2 = out + 4 + 78;
     uint8_t ks_p256[] = { 0x00, 0x33, 0x00, 0x02, 0x00, 0x17 };
@@ -160,11 +160,12 @@ static void test_hrr(void)
 /* ── test: Finished ────────────────────────────────────────────────────── */
 static void test_finished(void)
 {
-    /* finished_key = 0x00..0x1f, th = 0xaa*32 */
+    /* ── 0x1301 (SHA-256): finished_key = 0x00..0x1f, th = 0xaa*32 ── */
     uint8_t fk[32]; for (int i=0;i<32;i++) fk[i]=(uint8_t)i;
     uint8_t th[32]; memset(th, 0xaa, 32);
     uint8_t out[64];
-    size_t n = tls13_make_finished(out, sizeof(out), fk, th);
+    size_t n = tls13_make_finished(out, sizeof(out),
+                                   tls13_suite_by_id(0x1301), fk, th);
 
     assert(n == 36);
     assert(out[0] == 0x14);
@@ -180,6 +181,29 @@ static void test_finished(void)
         0xed, 0x3d, 0x5a, 0xcd, 0xed, 0xe9, 0x93, 0x2e
     };
     assert(memcmp(out + 4, golden, 32) == 0);
+
+    /* ── ε3 0x1302 (SHA-384): finished_key = 0x00..0x2f, th = 0xaa*48 ──
+     * length byte 0x30 (48) + a 48-byte HMAC-SHA-384 verify_data. */
+    uint8_t fk6[48]; for (int i=0;i<48;i++) fk6[i]=(uint8_t)i;
+    uint8_t th6[48]; memset(th6, 0xaa, 48);
+    uint8_t out6[64];
+    size_t n6 = tls13_make_finished(out6, sizeof(out6),
+                                    tls13_suite_by_id(0x1302), fk6, th6);
+    assert(n6 == 4 + 48);
+    assert(out6[0] == 0x14);
+    assert(out6[1] == 0x00 && out6[2] == 0x00 && out6[3] == 0x30);
+
+    /* golden: python3 -c "import hmac,hashlib; fk=bytes(range(48));
+       th=bytes([0xaa]*48); print(hmac.new(fk,th,hashlib.sha384).hexdigest())" */
+    static const uint8_t golden6[48] = {
+        0x95, 0x72, 0xd7, 0x03, 0xc2, 0xf4, 0x5e, 0x9d,
+        0xcd, 0x84, 0xb7, 0x5a, 0xad, 0x82, 0x0b, 0x37,
+        0x1e, 0xf0, 0x90, 0xb1, 0xf9, 0x61, 0x84, 0x32,
+        0x13, 0xa6, 0xbc, 0x16, 0x22, 0x31, 0xa0, 0xdf,
+        0xed, 0xc4, 0x4a, 0xd2, 0x4a, 0xf5, 0x9f, 0x2b,
+        0x9c, 0xc9, 0x1e, 0x32, 0xf9, 0x8b, 0x2b, 0xd9
+    };
+    assert(memcmp(out6 + 4, golden6, 48) == 0);
     puts("PASS test_finished");
 }
 
@@ -229,7 +253,8 @@ static void test_certverify(void)
     uint8_t th[32]; memset(th, 0xab, 32);
     uint8_t out[4096];
 
-    size_t n = tls13_make_certverify(out, sizeof(out), th, rng_fill_11);
+    const tls13_suite_t *su = tls13_suite_by_id(0x1301);
+    size_t n = tls13_make_certverify(out, sizeof(out), su, th, 32, rng_fill_11);
 
     /* hs_type 0x0f, body = 2(sigalg)+2(sig_len)+256(sig) = 260 */
     assert(n == 4 + 260);

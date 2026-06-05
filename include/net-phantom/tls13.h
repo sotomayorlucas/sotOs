@@ -4,11 +4,39 @@
 #include <stddef.h>
 
 /* ε1 scope: suite 0x1301 (AES-128-GCM-SHA256), group X25519 (0x001d). */
-#define TLS13_AES_128_GCM_SHA256 0x1301
-#define TLS13_GROUP_X25519       0x001d
+#define TLS13_AES_128_GCM_SHA256       0x1301
+/* ε3 scope: additional cipher suites. */
+#define TLS13_AES_256_GCM_SHA384       0x1302
+#define TLS13_CHACHA20_POLY1305_SHA256 0x1303
+#define TLS13_GROUP_X25519             0x001d
 /* ε2 scope: additional ECDHE key-share groups (prime curves, X-coord secret). */
-#define TLS13_GROUP_SECP256R1    0x0017
-#define TLS13_GROUP_SECP384R1    0x0018
+#define TLS13_GROUP_SECP256R1          0x0017
+#define TLS13_GROUP_SECP384R1          0x0018
+
+/* ── ε3: cipher suite descriptor ──────────────────────────────────────────
+ * Static const immutable descriptor.  hash_vtable is held as const void* so
+ * the header need not pull <bearssl.h>; tls13_keysched.c casts back to
+ * const br_hash_class*. */
+typedef enum {
+    TLS13_AEAD_AES_128_GCM = 0,
+    TLS13_AEAD_AES_256_GCM,
+    TLS13_AEAD_CHACHA20_POLY1305,
+} tls13_aead_kind_t;
+
+typedef struct tls13_suite {
+    uint16_t          id;           /* 0x1301 / 0x1302 / 0x1303              */
+    const void       *hash_vtable;  /* &br_sha256_vtable | &br_sha384_vtable */
+    uint8_t           hash_len;     /* 32 | 48                               */
+    tls13_aead_kind_t aead;
+    uint8_t           key_len;      /* 16 | 32 | 32                          */
+    uint8_t           iv_len;       /* 12 (RFC 8446 §5.3, all suites)        */
+    uint8_t           tag_len;      /* 16                                    */
+    uint8_t           finished_len; /* == hash_len                           */
+    uint16_t          sigalg;       /* 0x0804 (SHA-256) | 0x0805 (SHA-384)  */
+} tls13_suite_t;
+
+/* Lookup by wire id; returns NULL for unknown suites. */
+const tls13_suite_t *tls13_suite_by_id(uint16_t id);
 
 typedef enum {
     TLS13_ST_START = 0,      /* awaiting ClientHello */
@@ -23,7 +51,11 @@ typedef struct tls13_sess {
     uint32_t      last_seen;
     tls13_state_t st;
 
-    /* transcript: a running SHA-256 over every handshake message, in order */
+    /* ε3: active cipher suite (set on CH1, before key schedule). */
+    const tls13_suite_t *suite;
+
+    /* transcript: a running hash over every handshake message, in order.
+     * th_buf holds raw messages; hash computed on demand via suite->hash_vtable. */
     uint8_t       th_buf[16384];
     size_t        th_len;
 
@@ -38,15 +70,18 @@ typedef struct tls13_sess {
     uint16_t      ecdhe_shared_len;
     uint16_t      selected_group;
 
-    /* derived keys (AES-128 key=16, iv=12, finished/secrets=32) */
-    uint8_t       c_hs_key[16], c_hs_iv[12];
-    uint8_t       s_hs_key[16], s_hs_iv[12];
-    uint8_t       c_ap_key[16], c_ap_iv[12];
-    uint8_t       s_ap_key[16], s_ap_iv[12];
-    uint8_t       c_finished_key[32];
-    uint8_t       s_finished_key[32];
-    uint8_t       c_hs_secret[32], s_hs_secret[32];
-    uint8_t       master_secret[32];
+    /* derived keys — widened to SHA-384 max (key=32, iv=12, finished/secrets=48).
+     * ε1/ε2 (0x1301): uses first 16B of key, first 32B of finished/secrets.
+     * ε3/0x1302: uses 32B key, 48B finished/secrets.
+     * *_iv stays 12 (all suites per RFC 8446 §5.3). */
+    uint8_t       c_hs_key[32], c_hs_iv[12];
+    uint8_t       s_hs_key[32], s_hs_iv[12];
+    uint8_t       c_ap_key[32], c_ap_iv[12];
+    uint8_t       s_ap_key[32], s_ap_iv[12];
+    uint8_t       c_finished_key[48];
+    uint8_t       s_finished_key[48];
+    uint8_t       c_hs_secret[48], s_hs_secret[48];
+    uint8_t       master_secret[48];
 
     uint64_t      seq_rx;
     uint64_t      seq_tx;
@@ -87,6 +122,8 @@ typedef struct {
     int     has_p384_share;
     int     p384_in_groups;     /* secp384r1 (0x0018) listed in supported_groups */
     int     suite_1301;         /* TLS_AES_128_GCM_SHA256 offered */
+    int     suite_1302;         /* TLS_AES_256_GCM_SHA384 offered */
+    int     suite_1303;         /* TLS_CHACHA20_POLY1305_SHA256 offered */
     int     sigalg_0804;        /* rsa_pss_rsae_sha256 offered */
     uint8_t session_id[32];
     uint8_t session_id_len;
@@ -107,10 +144,11 @@ int tls13_clienthello_offers_13(const uint8_t *rec, uint32_t reclen);
  * Returns the total written length, or 0 on overflow (caller buf too small). */
 
 /* ServerHello (hs_type=0x02). rng_fill provides the 32-byte random.
+ * cipher_suite = the selected suite id (0x1301/0x1302/0x1303).
  * key_share = u16(group) || u16(srv_pub_len) || srv_pub.
  * srv_pub_len is the on-wire key length: 32 (X25519), 65 (P-256), 97 (P-384). */
 size_t tls13_make_serverhello(uint8_t *out, size_t cap,
-                              uint16_t group,
+                              uint16_t suite_id, uint16_t group,
                               const uint8_t *srv_pub, uint16_t srv_pub_len,
                               const uint8_t *session_id, uint8_t sid_len,
                               void (*rng_fill)(uint8_t *, size_t));
@@ -121,21 +159,29 @@ size_t tls13_make_ee(uint8_t *out, size_t cap);
 /* Certificate (hs_type=0x0b): single cert from CHAIN[0] in tls_cert.h. */
 size_t tls13_make_cert(uint8_t *out, size_t cap);
 
-/* CertificateVerify (hs_type=0x0f): sigalg=0x0804, 256-byte RSA-PSS sig. */
+/* CertificateVerify (hs_type=0x0f): 256-byte RSA-PSS sig.  sigalg + th_len are
+ * taken from `suite` (0x1301/0x1303 → 0x0804 over 32B SHA-256; 0x1302 → 0x0805
+ * over 48B SHA-384).  th must hold suite->hash_len bytes. */
 size_t tls13_make_certverify(uint8_t *out, size_t cap,
-                             const uint8_t th[32],
+                             const tls13_suite_t *suite,
+                             const uint8_t *th, size_t th_len,
                              void (*rng_fill)(uint8_t *, size_t));
 
-/* Finished (hs_type=0x14): HMAC-SHA256(finished_key, th) verify_data. */
+/* Finished (hs_type=0x14): verify_data = HMAC-H(finished_key, th), where H is
+ * the suite hash (SHA-256 for 0x1301/0x1303, SHA-384 for 0x1302).  finished_key
+ * and th must each hold suite->hash_len bytes (32 or 48). */
 size_t tls13_make_finished(uint8_t *out, size_t cap,
-                           const uint8_t finished_key[32],
-                           const uint8_t th[32]);
+                           const tls13_suite_t *suite,
+                           const uint8_t *finished_key,
+                           const uint8_t *th);
 
 /* ── Task 9: HelloRetryRequest ────────────────────────────────────────────
  * HRR is a ServerHello (hs_type=0x02) carrying the fixed special random
  * (RFC 8446 §4.1.3) and a key_share extension that names the selected group
  * but carries NO key — asking the client to retry with a share for `group`.
+ * cipher_suite = the selected suite id (must match the eventual ServerHello).
  * Returns the total handshake-message length, or 0 on overflow. */
-size_t tls13_make_hrr(uint8_t *out, size_t cap, uint16_t group,
+size_t tls13_make_hrr(uint8_t *out, size_t cap,
+                      uint16_t suite_id, uint16_t group,
                       const uint8_t *session_id, uint8_t sid_len);
 #endif

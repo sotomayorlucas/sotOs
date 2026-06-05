@@ -8,4 +8,5 @@
 /test_driver
 /test_hrr
 /test_ecdhe
+/test_suite
 *.o

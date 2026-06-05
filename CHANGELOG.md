@@ -29,12 +29,12 @@ Phases referenced below:
 ## [Unreleased / Planned]
 
 ### TLS 1.3 remaining sub-arcs (pozo ε)
-- (ε1 X25519 shipped v0.99 #271; **ε2 P-256/P-384 shipped v1.1.0 #274** — see below.)
-- **ε3** — extra cipher suites: `0x1302` AES-256-GCM-**SHA-384** first (the SHA-384
-  transcript/HKDF path — the structural one that breaks the SHA-256 assumption),
-  then `0x1303` ChaCha20-Poly1305-SHA256. Completes the full nginx suite set.
+- (ε1 X25519 shipped v0.99 #271; **ε2 P-256/P-384 shipped v1.1.0 #274**; **ε3
+  0x1302+0x1303 cipher suites shipped v1.2.0 #276** — the full nginx suite set is
+  now matched. See below.)
 - **ε4** — JA3S/JA4S byte-exact fingerprint for TLS 1.3 + HRR fidelity; harness
-  extensions to `tools/ja3s.py` + JA4S capture. (After ε3 — fingerprint the full set.)
+  extensions to `tools/ja3s.py` + JA4S capture. (The last ε sub-arc — fingerprint
+  the now-complete suite/group set.)
 
 ### Validation / infra
 - **True 24h-on-KVM-CI** — the Pillar-4 validation run is currently a scaled proxy
@@ -43,7 +43,47 @@ Phases referenced below:
 
 ### Deferred code minors
 - TLS 1.3 vestigial `rx_app` field cleanup; version-cache single-connection
-  concurrency bound (documented). To be addressed in the ε3 follow-up cycle.
+  concurrency bound (documented). Carried through ε3; to be addressed in the ε4
+  follow-up cycle.
+
+---
+
+## [v1.2.0-tls13-e3-suites] — 2026-06-05 · PR #276
+
+**ε3 — TLS 1.3 cipher-suite agility: `0x1302` AES-256-GCM-SHA384 + `0x1303`
+ChaCha20-Poly1305-SHA256.** The hand-rolled TLS 1.3 server now serves the full
+nginx suite set. A real `openssl s_client -tls1_3 -ciphersuites
+TLS_AES_256_GCM_SHA384` / `TLS_CHACHA20_POLY1305_SHA256` completes the handshake and
+receives the nginx persona (Finished verified → schedule + record correct on the
+wire). Server preference is `0x1302 > 0x1303 > 0x1301` (mirrors OpenSSL's TLS-1.3
+default that nginx defers to); the policy is enforced regardless of client order.
+
+- **Suite descriptor object** (`tls13_suite_t`: id, hash vtable, hash_len, AEAD kind,
+  key_len, iv_len, tag_len, finished_len, sigalg) referenced once per session
+  (`s->suite`). Every prior hardcoded SHA-256 / 32-byte / AES-128 / `0x1301`
+  assumption became suite-parameterized — the state machine signatures
+  (`tls13_key_schedule_*`, `tls13_inbound_feed`) are unchanged (no over-refactor).
+- **`0x1302` is the structural one** — SHA-384 transcript + HKDF + 48-byte secrets +
+  48-byte Finished + SHA-384 HRR synthetic-hash + a **RSA-PSS-SHA384** CertVerify
+  (sigalg `0x0805`, 146-byte blob, MGF1-SHA384, salt=48) dispatched off the sig-alg,
+  + AES-256-GCM record (the GCM path shared with AES-128 via a variable key length).
+- **`0x1303`** keeps SHA-256 — an AEAD-only drop-in: ChaCha20-Poly1305 record
+  (`br_poly1305_ctmul_run` over `br_chacha20_ct_run`) with a **constant-time tag
+  compare** (never `memcmp`).
+- **Oracle-gated TDD, every crypto layer vs an independent ground truth:** SHA-384
+  key schedule → re-derived RFC 8446 §7.1 ladder + **RFC 4231** HMAC-SHA384 KAT;
+  AES-256-GCM → Python `AESGCM` + **NIST CAVP GCM-256** KAT; ChaCha20-Poly1305 →
+  **RFC 7539 §2.8.2** canonical vector (pinned to the bare primitive) + Python
+  `ChaCha20Poly1305`; PSS-SHA384 → independent Python `cryptography` PSS verify.
+- **Suite selection + adversarial:** server-preference `select_suite`; RFC 8446
+  §4.1.4 — a CH2 (post-HRR) that changes the suite is rejected. Host coverage for
+  empty / duplicate / GREASE-only cipher lists, supported-suite + unsupported-group,
+  record tamper (each AEAD), transcript mismatch, fragmented ClientHello.
+- Gates: `tls13-gate` (8 live probes: ε1/ε2 regression + 0x1302 + 0x1303 +
+  cross-order preference, nginx body each) · `test-tls13-unit` (all oracle-matched) ·
+  `just v1-rc1` regression zero-delta (0 faults, soak 300/300, `free_arenas=8/8`,
+  `root_pages=42` steady — the v1.0 fork/arena lifetime + zero-leak invariants hold;
+  the only shared-stack change, `TCP_CONN_MAX` 8→16, is a static-capacity bump).
 
 ---
 

@@ -467,6 +467,187 @@ static int case_genuine_hrr(void)
     return 0;
 }
 
+/* ── ε3 A5: build a 0x1302-only HRR-triggering CH ──────────────────────────
+ * cipher_suites = {0x1302}, supported_groups = {X25519, x448}, key_share = x448
+ * (a group we do NOT serve) → select_group()==0 → genuine HRR for X25519 with the
+ * SHA-384 (48B) synthetic message_hash (because the suite is selected pre-HRR). */
+static uint32_t build_ch_hrr_1302(void)
+{
+    chn = 0;
+    w8(0x16); w16(0x0301);
+    uint32_t rec_len_at = chn; w16(0);
+
+    uint32_t hs_start = chn;
+    w8(0x01);
+    uint32_t hs_len_at = chn; w24(0);
+    uint32_t body_start = chn;
+
+    w16(0x0303);
+    for (int i = 0; i < 32; i++) w8((uint8_t)(0xA0 + i));
+    w8(32); for (int i = 0; i < 32; i++) w8((uint8_t)(0x10 + i));
+    w16(2); w16(0x1302);                      /* cipher_suites: ONLY 0x1302 */
+    w8(1); w8(0x00);
+
+    uint32_t ext_len_at = chn; w16(0);
+    uint32_t ext_start = chn;
+
+    w16(0x002b); w16(3); w8(2); w16(0x0304);
+    /* supported_groups: X25519 (servable, HRR target) AND x448 (the sent share).*/
+    w16(0x000a); w16(6); w16(4); w16(0x001d); w16(0x001e);
+    /* signature_algorithms: offer rsa_pss_rsae_sha384 (0x0805) for 0x1302. */
+    w16(0x000d); w16(6); w16(4); w16(0x0804); w16(0x0805);
+
+    /* key_share: a single x448 share (56-byte point) — a group we do NOT serve. */
+    {
+        uint8_t x448[56];
+        for (int i = 0; i < 56; i++) x448[i] = (uint8_t)(0x40 + i);
+        uint16_t entry = 2 + 2 + 56;
+        uint16_t ext_body = 2 + entry;
+        w16(0x0033); w16(ext_body);
+        w16(entry);
+        w16(0x001e);                          /* x448 — unserved group */
+        w16(56);
+        wn(x448, 56);
+    }
+    return finish_ch(rec_len_at, hs_start, hs_len_at, body_start, ext_len_at, ext_start);
+}
+
+/* Build a minimal CH2 carrying a valid X25519 key_share, with a configurable
+ * cipher_suites list, used to test the §4.1.4 CH2-suite-unchanged check. */
+static const uint8_t X25519_CLI_PUB[32] = {
+    0xf5,0x59,0x54,0x79,0x15,0xb2,0xba,0x80,0xe0,0xb8,0x42,0x9a,0xd8,0x0f,0x59,0xab,
+    0xc5,0xe1,0x0d,0x15,0xa5,0x5b,0xf4,0x28,0x00,0xf1,0xbc,0xce,0xa8,0x21,0xe2,0x1e
+};
+static uint32_t build_ch2_x25519(uint16_t suite)
+{
+    chn = 0;
+    w8(0x16); w16(0x0301);
+    uint32_t rec_len_at = chn; w16(0);
+
+    uint32_t hs_start = chn;
+    w8(0x01);
+    uint32_t hs_len_at = chn; w24(0);
+    uint32_t body_start = chn;
+
+    w16(0x0303);
+    for (int i = 0; i < 32; i++) w8((uint8_t)(0xA0 + i));
+    w8(32); for (int i = 0; i < 32; i++) w8((uint8_t)(0x10 + i));
+    w16(2); w16(suite);                       /* cipher_suites: the requested one */
+    w8(1); w8(0x00);
+
+    uint32_t ext_len_at = chn; w16(0);
+    uint32_t ext_start = chn;
+
+    w16(0x002b); w16(3); w8(2); w16(0x0304);
+    w16(0x000a); w16(6); w16(4); w16(0x001d); w16(0x001e);
+    w16(0x000d); w16(6); w16(4); w16(0x0804); w16(0x0805);
+
+    /* key_share: a single X25519 share (the group HRR asked for). */
+    {
+        uint16_t entry = 2 + 2 + 32;
+        uint16_t ext_body = 2 + entry;
+        w16(0x0033); w16(ext_body);
+        w16(entry);
+        w16(0x001d);                          /* X25519 */
+        w16(32);
+        wn(X25519_CLI_PUB, 32);
+    }
+    return finish_ch(rec_len_at, hs_start, hs_len_at, body_start, ext_len_at, ext_start);
+}
+
+/* ── case (D): 0x1302 HRR uses a SHA-384 (48B) synthetic message_hash ── */
+static int case_hrr_1302_sha384(void)
+{
+    fprintf(stdout, "--- case D: 0x1302 HRR → SHA-384 (48B) synthetic message_hash ---\n");
+
+    uint32_t chlen = build_ch_hrr_1302();
+    fprintf(stdout, "  crafted 0x1302 HRR-triggering ClientHello = %u bytes\n", chlen);
+
+    tls13_clienthello_t parsed;
+    ASSERT(tls13_parse_clienthello(CH, chlen, &parsed) == 0, "crafted 0x1302 CH parses");
+    ASSERT(parsed.ok, "CH offers TLS 1.3");
+    ASSERT(parsed.suite_1302, "CH offers suite 0x1302");
+    ASSERT(!parsed.suite_1301, "CH does NOT offer 0x1301");
+    ASSERT(parsed.x25519_in_groups, "CH lists X25519 (servable) in supported_groups");
+    ASSERT(!parsed.has_x25519_share, "CH has NO X25519 key_share (only x448)");
+
+    tls13_sess_t s;
+    memset(&s, 0, sizeof s);
+    s.st = TLS13_ST_START;
+
+    uint8_t out[16384];
+    uint32_t outlen = 0;
+    int r = tls13_inbound_feed(&s, CH, chlen, out, sizeof out, &outlen, NULL);
+
+    ASSERT(r == 0, "tls13_inbound_feed returns 0 (HRR path)");
+    ASSERT(s.hrr_sent == 1, "s.hrr_sent set (real HelloRetryRequest)");
+    ASSERT(s.st == TLS13_ST_START, "state still ST_START (awaiting CH2)");
+
+    /* The suite is selected on CH1 BEFORE the HRR branch. */
+    ASSERT(s.suite != NULL, "s.suite selected on CH1");
+    ASSERT(s.suite->id == TLS13_AES_256_GCM_SHA384, "selected suite is 0x1302");
+    ASSERT(s.suite->hash_len == 48, "selected suite is SHA-384");
+
+    /* The synthetic message_hash is the FIRST message in the transcript buffer:
+     *   fe 00 00 30 || SHA-384(CH1)   (52 bytes: 4 header + 48 hash)
+     * length byte 0x30 == 48 proves the SHA-384 (not SHA-256 0x20) synth. */
+    ASSERT(s.th_buf[0] == 0xfe, "synth message_hash type 0xfe");
+    ASSERT(s.th_buf[1] == 0x00 && s.th_buf[2] == 0x00, "synth u24 high bytes 0x0000");
+    ASSERT(s.th_buf[3] == 0x30, "synth length byte == 0x30 (48 = SHA-384)");
+    /* The synth (52B) is followed by the HRR handshake message in th_buf. */
+    ASSERT(s.th_len > 52, "transcript = 52B synth + HRR message");
+
+    /* The synthetic hash must NOT be a 32B SHA-256 synth (length byte 0x20). */
+    ASSERT(s.th_buf[3] != 0x20, "synth length is NOT 0x20 (no SHA-256 leak on 0x1302)");
+
+    return 0;
+}
+
+/* ── case (E): §4.1.4 — CH2 selecting a DIFFERENT suite than CH1 is REJECTED ──
+ * Drive a genuine 0x1302 HRR, then feed a CH2 that offers a DIFFERENT suite
+ * (0x1301) with a valid X25519 share.  The server MUST reject (ST_ERR). */
+static int case_ch2_suite_change_rejected(void)
+{
+    fprintf(stdout, "--- case E: §4.1.4 CH2 changing suite (0x1302→0x1301) REJECTED ---\n");
+
+    uint32_t ch1len = build_ch_hrr_1302();
+    uint8_t ch1[1024]; memcpy(ch1, CH, ch1len);
+
+    tls13_sess_t s;
+    memset(&s, 0, sizeof s);
+    s.st = TLS13_ST_START;
+    uint8_t out[16384]; uint32_t outlen = 0;
+    int r = tls13_inbound_feed(&s, ch1, ch1len, out, sizeof out, &outlen, NULL);
+    ASSERT(r == 0, "CH1 → HRR ok");
+    ASSERT(s.hrr_sent == 1, "HRR emitted on CH1");
+    ASSERT(s.suite->id == TLS13_AES_256_GCM_SHA384, "CH1 selected 0x1302");
+
+    /* CH2 with a valid X25519 share BUT a different suite (0x1301). */
+    uint32_t ch2len = build_ch2_x25519(TLS13_AES_128_GCM_SHA256);
+    uint8_t ch2[1024]; memcpy(ch2, CH, ch2len);
+
+    uint8_t out2[16384]; uint32_t outlen2 = 0;
+    int r2 = tls13_inbound_feed(&s, ch2, ch2len, out2, sizeof out2, &outlen2, NULL);
+    ASSERT(r2 == -1, "CH2 changing the suite (0x1301 != CH1's 0x1302) is REJECTED");
+    ASSERT(s.st == TLS13_ST_ERR, "state == ERR after suite-change CH2");
+
+    /* Control: a CH2 that KEEPS 0x1302 with a valid X25519 share is ACCEPTED. */
+    tls13_sess_t s2;
+    memset(&s2, 0, sizeof s2);
+    s2.st = TLS13_ST_START;
+    uint8_t o1[16384]; uint32_t ol1 = 0;
+    ASSERT(tls13_inbound_feed(&s2, ch1, ch1len, o1, sizeof o1, &ol1, NULL) == 0, "CH1 → HRR ok (control)");
+    uint32_t ch2ok_len = build_ch2_x25519(TLS13_AES_256_GCM_SHA384);
+    uint8_t ch2ok[1024]; memcpy(ch2ok, CH, ch2ok_len);
+    uint8_t o2[16384]; uint32_t ol2 = 0;
+    int rok = tls13_inbound_feed(&s2, ch2ok, ch2ok_len, o2, sizeof o2, &ol2, NULL);
+    ASSERT(rok == 0, "CH2 keeping 0x1302 + valid X25519 share is ACCEPTED");
+    ASSERT(s2.st == TLS13_ST_WAIT_FINISHED, "control CH2 drives to WAIT_FINISHED");
+    ASSERT(s2.suite->id == TLS13_AES_256_GCM_SHA384, "control session stays 0x1302");
+
+    return 0;
+}
+
 int main(void)
 {
     fprintf(stdout, "=== test_hrr: P-256 direct-accept + genuine HelloRetryRequest"
@@ -474,6 +655,8 @@ int main(void)
     if (case_p256_direct() != 0)       return 1;
     if (case_genuine_hrr() != 0)       return 1;
     if (case_c_ks_not_in_groups() != 0) return 1;
+    if (case_hrr_1302_sha384() != 0)   return 1;
+    if (case_ch2_suite_change_rejected() != 0) return 1;
     fprintf(stdout, "=== PASS ===\n");
     return 0;
 }

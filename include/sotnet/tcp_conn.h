@@ -4,8 +4,16 @@
  * Provides the per-connection state struct, state enum, and lookup/alloc API
  * shared by the TCP per-state handlers (T1-T5+T8 workers).
  *
- * Bounded · 8 simultaneous connections.  No malloc.
+ * Bounded · 16 simultaneous connections.  No malloc.
  * Single-threaded usage from orch's fault loop · no locks needed.
+ *
+ * Sizing: 3 of the slots are permanent LISTENers (:80 :22 :443), leaving 13 for
+ * live connections.  ε3 (TLS 1.3 suite agility) added a 6th sequential :443
+ * probe to tls13-gate.sh; openssl `-ign_eof` holds each conn open (SIGKILL'd by
+ * `timeout`, so the slot only frees on the 60000-tick TIME_WAIT timer, which
+ * does not elapse within the back-to-back gate window).  8 slots (5 live)
+ * exhausted at the 6th probe → SYN drop.  16 gives the gate headroom AND models
+ * a more credible honeypot (real recon opens many concurrent connections).
  */
 
 #ifndef SOTNET_TCP_CONN_H
@@ -14,7 +22,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define TCP_CONN_MAX 8
+#define TCP_CONN_MAX 16
 #define TCP_TX_BUF_SIZE 256
 #define TCP_RX_BUF_SIZE 256
 
