@@ -28,6 +28,7 @@
 #include <vka/object.h>
 #include <vka/capops.h>
 #include <orch/sotbox.h>
+#include <orch/proto.h>      /* BADGE_SOTSHELL_OPERATOR */
 #include <sotcron/proto.h>   /* β · PR 9 · BADGE_SOTCRON_OPERATOR */
 
 /* From spawn.c / bootstrap.c */
@@ -161,11 +162,16 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
         }
     }
 
-    /* Mint the fresh (orch-owned, unbadged) EP into child's CSpace. */
+    /* Mint the fresh EP into child's CSpace BADGED with BADGE_SOTSHELL_OPERATOR.
+     * orch's shell-window NBRecv loop relies on the badge to tell "real op
+     * arrived" (badge != 0) from "nothing pending" (kernel zeroes the badge on a
+     * failed NBRecv but leaves the MessageInfo/label STALE).  Unbadged collapses
+     * both states to badge==0 and the loop busy-floods the stale label's handler
+     * (e.g. a phantom DNS_PLANT storm) — the same bug the sotcron EP avoids. */
     cspacepath_t ep_path;
     vka_cspace_make_path(vka, shell_ep_obj.cptr, &ep_path);
     seL4_CPtr child_slot = sel4utils_mint_cap_to_process(
-        &child, ep_path, seL4_AllRights, 0 /* unbadged */);
+        &child, ep_path, seL4_AllRights, BADGE_SOTSHELL_OPERATOR);
     if (child_slot == 0) {
         printf("[orch] spawn_native(%s): mint_cap_to_process failed\n", binname);
         return -1;

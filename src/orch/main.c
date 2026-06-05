@@ -91,6 +91,10 @@ static int g_kbd_present = 0;
  * orch fault-loop idle branch spawns Doom into the same loop (serviced alongside
  * the live busybox shell). NON-static: execve.c + fault_loop.c extern it. */
 int g_doom_request = 0;
+/* F12 toggle · set by orch_fault_loop (via kbd_f12_take) when the operator
+ * presses F12, so the ORCH_OP_BBSH handler can tell a F12-exit from a guest
+ * `exit` and signal sotShell to open the operator console. fault_loop.c externs it. */
+int g_bbsh_exit_f12 = 0;
 #include <orch/console_fb.h>
 #include <orch/virtio_input.h>
 #include <orch/virtio_mouse.h>
@@ -1627,12 +1631,18 @@ int main(int argc, char *argv[]) {
                          * (sotnet/tcp never touch the IPC buffer). */
                         seL4_MessageInfo_t shell_info = seL4_NBRecv(shell_ep, &shell_badge);
                         seL4_Word shell_op  = seL4_MessageInfo_get_label(shell_info);
-                        if (shell_op == 0) {
-                            /* Empty NBRecv · no real shell op is label 0 (lowest is
-                             * ORCH_OP_SHUTDOWN=3), so label==0 is unambiguous
-                             * "nothing pending".  Pump the inbound TCP stack + yield,
-                             * do NOT fall into the op-switch (it would NAK op=0 in a
-                             * busy-loop · the bug that starved the netstack). */
+                        if (shell_badge == 0) {
+                            /* Empty NBRecv · the kernel zeroes the badge on a failed
+                             * (no-message) NBRecv but leaves the MessageInfo/label
+                             * STALE, so the OLD label==0 test was unreliable: a stale
+                             * non-zero label (e.g. 17=DNS_PLANT) busy-flooded that
+                             * handler whenever orch sat in this loop (surfaced
+                             * catastrophically on the F12 operator-console toggle).
+                             * sotShell's cap is badged BADGE_SOTSHELL_OPERATOR, so
+                             * shell_badge==0 is the reliable "nothing pending" signal.
+                             * Pump the inbound TCP stack + yield, do NOT fall into the
+                             * op-switch (it would NAK in a busy-loop · the bug that
+                             * starved the netstack). */
                             extern int  sotnet_poll(void);
                             extern void tcp_timer_tick(void);
                             (void)sotnet_poll();
@@ -1654,7 +1664,12 @@ int main(int argc, char *argv[]) {
                             continue;
                         }
                         seL4_Word shell_len = seL4_MessageInfo_get_length(shell_info);
-                        printf("[orch] sotShell sent op=%lu\n", (unsigned long)shell_op);
+                        /* ORCH_OP_GETKEY / ORCH_OP_FB_PUTS are high-frequency
+                         * operator-console poll/render ops (F12 toggle) — do NOT log
+                         * them per-call or they flood the serial.  Everything else is
+                         * logged. */
+                        if (shell_op != ORCH_OP_GETKEY && shell_op != ORCH_OP_FB_PUTS)
+                            printf("[orch] sotShell sent op=%lu\n", (unsigned long)shell_op);
 
                         if (shell_op == ORCH_OP_QUERY_STATUS) {
                             orch_status_reply_t reply;
@@ -2538,6 +2553,37 @@ int main(int argc, char *argv[]) {
                              * present) → reply label = 1/0 so it can skip the demo
                              * and drop straight into a keyboard terminal. */
                             seL4_Reply(seL4_MessageInfo_new(g_kbd_present ? 1 : 0, 0, 0, 0));
+                        } else if (shell_op == ORCH_OP_FB_PUTS) {
+                            /* F12 toggle · render the operator console's stdout to
+                             * the GTK framebuffer (sotShell tees it here). */
+                            seL4_Word cnt = seL4_GetMR(0);
+                            if (cnt > 64) cnt = 64;
+                            char fbbuf[64];
+                            for (int i = 0; i < 8; ++i) {
+                                seL4_Word w = seL4_GetMR(1 + i);
+                                memcpy(fbbuf + i * 8, &w, 8);
+                            }
+                            for (seL4_Word i = 0; i < cnt; ++i)
+                                console_fb_putc(fbbuf[i]);
+                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                        } else if (shell_op == ORCH_OP_GETKEY) {
+                            /* F12 toggle · the operator console polls orch for a
+                             * keyboard byte (the GTK keyboard feeds the virtio ring,
+                             * not the UART sotShell reads).  Drain virtio events,
+                             * then reply: label 2 = F12 (switch to honey shell),
+                             * label 1 = byte in MR(0), label 0 = nothing pending. */
+                            kbd_poll();
+                            if (kbd_f12_take()) {
+                                seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
+                            } else {
+                                int kb = kbd_getbyte();
+                                if (kb >= 0) {
+                                    seL4_SetMR(0, (seL4_Word)kb);
+                                    seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 1));
+                                } else {
+                                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                                }
+                            }
                         } else if (shell_op == ORCH_OP_BBSH_AUTO && !g_kbd_present) {
                             /* Default-interactive-shell request, but headless (no
                              * virtio-keyboard) → no-op so the demo + gates are
@@ -2554,16 +2600,38 @@ int main(int argc, char *argv[]) {
                              * contention).  busybox spawns interactive · we set
                              * console_interactive=1 so stdout flushes per-write (the
                              * prompt has no trailing \n). */
+                            /* Reply-after-fault-loop fix · SaveCaller sotShell's
+                             * reply cap NOW, before any op (spawn_load_elf /
+                             * sotbox_init / the fault loop) does a Recv that clobbers
+                             * the single per-thread implicit reply cap.  We reply via
+                             * THIS saved cap after the loop returns.  Without it the
+                             * post-loop seL4_Reply hit a stale fault cap → sotShell
+                             * hung forever → the "perpetual terminal" never respawned
+                             * on `exit` and the F12 operator-console toggle could not
+                             * return.  Mirrors the accept/recv SaveCaller park. */
+                            extern vka_t *orch_vka(void);
+                            vka_t *bb_ov = orch_vka();
+                            seL4_CPtr bb_reply_slot = 0;
+                            if (vka_cspace_alloc(bb_ov, &bb_reply_slot) == 0) {
+                                cspacepath_t bb_rp;
+                                vka_cspace_make_path(bb_ov, bb_reply_slot, &bb_rp);
+                                if (seL4_CNode_SaveCaller(bb_rp.root, bb_rp.capPtr,
+                                                          bb_rp.capDepth) != 0) {
+                                    vka_cspace_free(bb_ov, bb_reply_slot);
+                                    bb_reply_slot = 0;
+                                }
+                            }
                             const char *bb_argv[] = { "busybox", "sh", "-i", NULL };
                             const void *bb_elf = NULL;
                             unsigned long bb_elf_size = 0;
                             const char  *bb_elf_src  = "?";
+                            int bb_label;
                             if (spawn_load_elf("busybox-static.bin", &bb_elf,
                                                &bb_elf_size, &bb_elf_src) != 0 &&
                                 spawn_load_elf("busybox", &bb_elf,
                                                &bb_elf_size, &bb_elf_src) != 0) {
                                 printf("[orch] bbsh: busybox not found (binstore/sotfs/CPIO)\n");
-                                seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
+                                bb_label = 2;
                             } else {
                                 printf("[orch] bbsh: spawning interactive 'busybox sh -i' Tier-2 · %lu bytes\n",
                                        bb_elf_size);
@@ -2582,11 +2650,26 @@ int main(int argc, char *argv[]) {
                                     if (bb_st) bb_st->console_interactive = 1;
                                     printf("[orch] bbsh: entering fault loop (reply AFTER busybox exits)\n");
                                     orch_fault_loop(orch_get_fault_ep());
-                                    printf("[orch] bbsh: fault loop returned · busybox exited · resuming shell\n");
+                                    printf("[orch] bbsh: fault loop returned · %s · resuming shell\n",
+                                           g_bbsh_exit_f12 ? "F12 → operator console" : "busybox exited");
                                     sotbox_reset_primary();
                                 }
-                                /* Reply AFTER the fault loop · sotShell now resumes. */
-                                seL4_Reply(seL4_MessageInfo_new(bb_rc != 0 ? 1 : 0, 0, 0, 0));
+                                /* label 3 = exited via F12 (open the operator console);
+                                 * label 1 = spawn failure; label 0 = normal guest exit. */
+                                bb_label = (bb_rc != 0) ? 1 : (g_bbsh_exit_f12 ? 3 : 0);
+                                g_bbsh_exit_f12 = 0;
+                            }
+                            /* Reply to sotShell via the saved cap (the fault loop
+                             * clobbered the implicit reply cap). */
+                            if (bb_reply_slot) {
+                                seL4_Send(bb_reply_slot,
+                                          seL4_MessageInfo_new(bb_label, 0, 0, 0));
+                                cspacepath_t bb_rp;
+                                vka_cspace_make_path(bb_ov, bb_reply_slot, &bb_rp);
+                                seL4_CNode_Delete(bb_rp.root, bb_rp.capPtr, bb_rp.capDepth);
+                                vka_cspace_free(bb_ov, bb_reply_slot);
+                            } else {
+                                seL4_Reply(seL4_MessageInfo_new(bb_label, 0, 0, 0));
                             }
                         } else if (shell_op == ORCH_OP_SHUTDOWN) {
                             /* sotShell uses SHUTDOWN as its quit signal. */

@@ -45,6 +45,9 @@ static int          g_shift;
 static uint8_t g_ring[256]; static volatile int g_rh, g_rt;       /* ASCII ring (shell) */
 static uint16_t g_raw[256]; static volatile int g_qh, g_qt;       /* raw (keycode|down<<8) ring (Doom) */
 static int g_inited;
+static volatile int g_f12_pending;   /* F12 toggle · set on F12 press, NOT pushed to a ring */
+
+#define KEY_F12 88   /* Linux evdev keycode for F12 (the operator shell-toggle key) */
 
 static void ring_push(uint8_t c){ int n=(g_rh+1)&255; if(n!=g_rt){ g_ring[g_rh]=c; g_rh=n; } }
 static void raw_push(uint8_t code, int down){ int n=(g_qh+1)&255; if(n!=g_qt){ g_raw[g_qh]=(uint16_t)(code | (down?0x100:0)); g_qh=n; } }
@@ -99,7 +102,8 @@ void kbd_poll(void){
         if (e->type == EV_KEY){
             uint16_t code=e->code; uint32_t val=e->value;
             raw_push((uint8_t)code, val!=0);   /* Doom: every press/release, raw keycode */
-            if (code==42||code==54){ g_shift = (val!=0); }
+            if (code==KEY_F12){ if (val==1) g_f12_pending = 1; }  /* operator toggle · swallow (not to a ring) */
+            else if (code==42||code==54){ g_shift = (val!=0); }
             else if (val==1 || val==2){
                 char c = kbd_translate(code, g_shift);
                 if (c) ring_push((uint8_t)c);
@@ -119,7 +123,8 @@ int kbd_getbyte(void){
     uint8_t c=g_ring[g_rt]; g_rt=(g_rt+1)&255; return (int)c;
 }
 int kbd_ready(void){ kbd_poll(); return (g_rt!=g_rh); }
+int kbd_f12_take(void){ int v=g_f12_pending; g_f12_pending=0; return v; }
 #else
 void kbd_poll(void){} int kbd_getbyte(void){return -1;} int kbd_ready(void){return 0;}
-int kbd_init(void){return -1;}
+int kbd_init(void){return -1;} int kbd_f12_take(void){return 0;}
 #endif

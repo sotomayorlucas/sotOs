@@ -52,6 +52,53 @@ extern seL4_CPtr g_parser_orch_ep;
 /* Filled in from argv[2] at startup. */
 static seL4_CPtr g_io_port_cap = 0;
 
+/* F12 toggle · the operator console (cmd_console_kbd) is keyboard-driven over
+ * the GTK window, whose keystrokes reach orch's virtio-keyboard ring — NOT the
+ * UART this shell reads.  When g_use_getkey is set, serial_getchar additionally
+ * polls orch (ORCH_OP_GETKEY) for a keyboard byte.  Gated so the headless demo /
+ * smoke serial path is byte-identical (g_use_getkey stays 0 there).  g_operator_f12
+ * latches an F12 press so the console loop can switch back to the honey shell. */
+static seL4_CPtr     g_getkey_orch_ep = 0;
+static volatile int  g_use_getkey     = 0;
+static volatile int  g_operator_f12   = 0;
+
+/* F12 toggle · framebuffer tee · while the operator console is active, sotShell's
+ * stdout is forwarded to orch (ORCH_OP_FB_PUTS) so it renders in the GTK window
+ * (its native printf only reaches the serial debug console otherwise). */
+#include <arch_stdio.h>                 /* sel4muslcsys_register_stdio_write_fn */
+static write_buf_fn g_orig_stdio_write = NULL;
+
+static void orch_fb_puts(const char *p, size_t n)
+{
+    if (g_getkey_orch_ep == 0) return;
+    while (n > 0) {
+        size_t chunk = n > 64 ? 64 : n;
+        /* Preserve any IPC-buffer args a command staged before printing. */
+        seL4_Word save[16];
+        for (int i = 0; i < 16; ++i) save[i] = seL4_GetMR(i);
+        char buf[64];
+        memset(buf, 0, sizeof(buf));
+        memcpy(buf, p, chunk);
+        seL4_SetMR(0, (seL4_Word)chunk);
+        for (int i = 0; i < 8; ++i) {
+            seL4_Word w;
+            memcpy(&w, buf + i * 8, 8);
+            seL4_SetMR(1 + i, w);
+        }
+        seL4_Call(g_getkey_orch_ep, seL4_MessageInfo_new(ORCH_OP_FB_PUTS, 0, 0, 9));
+        for (int i = 0; i < 16; ++i) seL4_SetMR(i, save[i]);
+        p += chunk; n -= chunk;
+    }
+}
+
+static size_t sotshell_fb_tee_write(void *data, size_t count)
+{
+    size_t r = g_orig_stdio_write ? g_orig_stdio_write(data, count) : count;
+    if (g_use_getkey && g_getkey_orch_ep != 0)
+        orch_fb_puts((const char *)data, count);
+    return r;
+}
+
 /* β · PR 5 · sotinit listen EP cap in sotShell's CSpace · filled from argv[3]
  * by orch_spawn_native.  0 when sotinit wasn't pre-spawned by root or the
  * forward mint failed · cmd_systemctl short-circuits with a "not available"
@@ -73,12 +120,25 @@ static seL4_CPtr g_sotcron_ep_slot = 0;
  */
 static int serial_getchar(void)
 {
-    if (g_io_port_cap == 0) return 0;
-    /* Line Status Register: bit 0 = data ready. */
-    seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(g_io_port_cap, 0x3FD);
-    if (lsr.error || !(lsr.result & 0x01)) return 0;
-    seL4_X86_IOPort_In8_t data = seL4_X86_IOPort_In8(g_io_port_cap, 0x3F8);
-    return data.error ? 0 : (int)data.result;
+    /* UART path · always tried first so the headless serial console is unchanged. */
+    if (g_io_port_cap != 0) {
+        /* Line Status Register: bit 0 = data ready. */
+        seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(g_io_port_cap, 0x3FD);
+        if (!lsr.error && (lsr.result & 0x01)) {
+            seL4_X86_IOPort_In8_t data = seL4_X86_IOPort_In8(g_io_port_cap, 0x3F8);
+            if (!data.error) return (int)data.result;
+        }
+    }
+    /* F12 toggle · keyboard path · only while the operator console is active.
+     * Poll orch for a virtio-keyboard byte (or an F12 press → switch shells). */
+    if (g_use_getkey && g_getkey_orch_ep != 0) {
+        seL4_MessageInfo_t r = seL4_Call(g_getkey_orch_ep,
+            seL4_MessageInfo_new(ORCH_OP_GETKEY, 0, 0, 0));
+        seL4_Word lbl = seL4_MessageInfo_get_label(r);
+        if (lbl == 2) { g_operator_f12 = 1; return 0; }   /* F12 → caller returns to honey shell */
+        if (lbl == 1) return (int)seL4_GetMR(0);
+    }
+    return 0;
 }
 
 /*
@@ -3272,11 +3332,65 @@ static int cmd_validate(seL4_CPtr orch_ep)
 /* ------------------------------------------------------------------ */
 static int cmd_bbsh(seL4_CPtr orch_ep)
 {
-    printf("[sotshell] bbsh · launching interactive busybox sh -i (Tier-2 honey) · type 'exit' to return\n");
+    printf("[sotshell] bbsh · launching interactive busybox sh -i (Tier-2 honey) · type 'exit' to return · F12 = operator console\n");
     seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_BBSH, 0, 0, 0);
-    seL4_Call(orch_ep, info);   /* blocks until busybox exits */
-    printf("\n[sotshell] bbsh · busybox exited · back at sotShell\n");
-    return 0;
+    seL4_MessageInfo_t r = seL4_Call(orch_ep, info);   /* blocks until busybox exits / F12 */
+    int label = (int)seL4_MessageInfo_get_label(r);    /* 3 = exited via F12 */
+    if (label == 3) {
+        printf("\n[sotshell] bbsh · F12 → switching to operator console\n");
+    } else {
+        printf("\n[sotshell] bbsh · busybox exited · back at sotShell\n");
+    }
+    return label;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_console_kbd · F12 toggle · keyboard-driven OPERATOR console      */
+/* ------------------------------------------------------------------ */
+/* Reached when the operator presses F12 in the honey shell.  Unlike    */
+/* cmd_interactive (serial/UART), this reads the GTK keyboard via orch   */
+/* (ORCH_OP_GETKEY, enabled by g_use_getkey).  The operator runs the     */
+/* full command set (list/sotinfo/python/doom/...); pressing F12 again   */
+/* latches g_operator_f12 → this returns so the caller respawns the      */
+/* honey shell.  A deliberately simple read loop (no fancy readline) so  */
+/* the F12 latch is checked on every poll.                              */
+static int cmd_console_kbd(seL4_CPtr orch_ep)
+{
+    g_use_getkey   = 1;   /* enable the GTK-keyboard input + framebuffer tee NOW */
+    g_operator_f12 = 0;
+    /* Wipe the stale honey-shell frame from the window (console_fb parses ANSI). */
+    printf("\033[2J\033[H");
+    fflush(stdout);
+    printf("\n");
+    printf("================================================================\n");
+    printf("  sotOs OPERATOR CONSOLE - the TRUTH view (deception is off)\n");
+    printf("  commands: list sotinfo sotnet ls cat doom python ...\n");
+    printf("  press F12 to return to the attacker honey shell\n");
+    printf("================================================================\n");
+    char buf[128];
+    int ret = 0;
+    for (;;) {
+        printf("sotos# ");
+        size_t pos = 0;
+        for (;;) {
+            if (g_operator_f12) { printf("\n"); goto done; }   /* F12 → back to honey shell */
+            int c = serial_getchar();
+            if (g_operator_f12) { printf("\n"); goto done; }
+            if (c == 0) { seL4_Yield(); continue; }
+            if (c == '\r' || c == '\n') { printf("\n"); buf[pos] = '\0'; break; }
+            if (c == '\b' || c == 0x7F) { if (pos > 0) { pos--; printf("\b \b"); } continue; }
+            if (c >= 0x20 && c < 0x7F && pos < sizeof(buf) - 1) {
+                buf[pos++] = (char)c; printf("%c", c);   /* echo */
+            }
+        }
+        if (buf[0] == '\0') continue;
+        int rc = run_command(orch_ep, buf);
+        if (rc == SOTSHELL_QUIT_SIGNAL) { ret = SOTSHELL_QUIT_SIGNAL; goto done; }
+    }
+done:
+    g_use_getkey   = 0;
+    g_operator_f12 = 0;
+    return ret;
 }
 
 /* cmd_bbsh_auto · ORCH_OP_BBSH_AUTO · default interactive shell.       */
@@ -4072,6 +4186,10 @@ int main(int argc, char *argv[]) {
     sotshell_readline_init(serial_getchar, orch_ep);
     /* v0.7 · S2 · parser needs orch EP for glob expansion via SOTFS_LS. */
     g_parser_orch_ep = orch_ep;
+    /* F12 toggle · the operator console polls this EP for GTK-keyboard bytes
+     * and tees its stdout to orch's framebuffer (so it shows in the window). */
+    g_getkey_orch_ep = orch_ep;
+    g_orig_stdio_write = sel4muslcsys_register_stdio_write_fn(sotshell_fb_tee_write);
 
     printf("\n");
     printf("======================================================\n");
@@ -4301,9 +4419,24 @@ int main(int argc, char *argv[]) {
         seL4_MessageInfo_t qi = seL4_Call(orch_ep,
             seL4_MessageInfo_new(ORCH_OP_QUERY_INTERACTIVE, 0, 0, 0));
         if (seL4_MessageInfo_get_label(qi) == 1) {
-            printf("[sotshell] interactive boot · dropping into the busybox terminal "
-                   "(demo skipped · type commands; 'doom' to launch Doom)\n");
-            for (;;) { cmd_bbsh(orch_ep); }   /* perpetual terminal · respawn on exit */
+            printf("[sotshell] interactive boot · dropping into the busybox honey shell "
+                   "(demo skipped · type commands; 'doom' to launch Doom; F12 = operator console)\n");
+            /* F12 toggle · the GTK window flips between the two shells:
+             *   honey shell (bbsh, Tier-2 deception) ⇄ operator console (the truth).
+             * cmd_bbsh returns 3 when the operator pressed F12 → open the operator
+             * console (keyboard-driven via ORCH_OP_GETKEY); when IT sees F12 it
+             * returns → the loop respawns the honey shell.  A plain `exit` in bbsh
+             * just respawns a fresh honey shell (unchanged). */
+            for (;;) {
+                int br = cmd_bbsh(orch_ep);          /* honey shell · 3 = F12 */
+                if (br == 3) {
+                    int cr = cmd_console_kbd(orch_ep);   /* operator console · F12 → return */
+                    if (cr == SOTSHELL_QUIT_SIGNAL) {    /* operator typed `quit` → power off */
+                        cmd_poweroff(orch_ep);
+                        break;
+                    }
+                }
+            }
         }
     }
 
