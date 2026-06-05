@@ -585,7 +585,7 @@ static int append_and_seal_hs(tls13_sess_t *s, uint8_t *msgbuf, size_t msg_len,
  * shared by the no-HRR path and the HRR path.  PRECONDITION: s->th_buf already
  * holds the transcript up to and including the ClientHello that precedes the
  * ServerHello (CH1 for the happy path, or synthetic||HRR||CH2 for the HRR path),
- * and s->ecdhe_shared / s->srv_x25519_pub / s->legacy_session_id are set.
+ * and s->ecdhe_shared / s->srv_eph_pub / s->legacy_session_id are set.
  * Drives the key schedule and leaves s->st = TLS13_ST_WAIT_FINISHED.
  * Returns 0 ok, -1 on failure (caller sets ST_ERR). */
 static int build_server_flight(tls13_sess_t *s,
@@ -593,7 +593,7 @@ static int build_server_flight(tls13_sess_t *s,
 {
     /* (4) ServerHello: build, transcript, emit as a CLEARTEXT record. */
     uint8_t shmsg[256];
-    size_t  shn = tls13_make_serverhello(shmsg, sizeof shmsg, s->srv_x25519_pub,
+    size_t  shn = tls13_make_serverhello(shmsg, sizeof shmsg, s->srv_eph_pub,
                                          s->legacy_session_id,
                                          s->legacy_session_id_len, tls_rng_fill);
     if (shn == 0) return -1;
@@ -648,20 +648,23 @@ static int build_server_flight(tls13_sess_t *s,
 }
 
 /* Compute X25519 server ephemeral + ECDHE shared from a ClientHello's share.
- * Fills s->srv_x25519_priv/pub and s->ecdhe_shared. Returns 0 ok, -1 on a bad
- * (all-zero) shared secret. */
+ * Fills s->srv_eph_priv/pub and s->ecdhe_shared (all 32B for X25519). Returns 0
+ * ok, -1 on a bad (all-zero) shared secret. */
 static int derive_ecdhe(tls13_sess_t *s, const uint8_t client_x25519[32])
 {
-    tls_rng_fill(s->srv_x25519_priv, 32);
-    (void)br_ec_c25519_m31.mulgen(s->srv_x25519_pub, s->srv_x25519_priv, 32,
+    tls_rng_fill(s->srv_eph_priv, 32);
+    s->srv_eph_priv_len = 32;
+    (void)br_ec_c25519_m31.mulgen(s->srv_eph_pub, s->srv_eph_priv, 32,
                                   BR_EC_curve25519);
+    s->srv_eph_pub_len = 32;
     uint8_t shared[32];
     memcpy(shared, client_x25519, 32);   /* mul is in-place on the point */
-    uint32_t ecok = br_ec_c25519_m31.mul(shared, 32, s->srv_x25519_priv, 32,
+    uint32_t ecok = br_ec_c25519_m31.mul(shared, 32, s->srv_eph_priv, 32,
                                          BR_EC_curve25519);
     uint8_t zz = 0; for (int i = 0; i < 32; i++) zz |= shared[i];
     if (!ecok || zz == 0) return -1;  /* all-zero K guard */
     memcpy(s->ecdhe_shared, shared, 32);
+    s->ecdhe_shared_len = 32;
     return 0;
 }
 

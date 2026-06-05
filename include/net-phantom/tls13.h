@@ -6,6 +6,9 @@
 /* ε1 scope: suite 0x1301 (AES-128-GCM-SHA256), group X25519 (0x001d). */
 #define TLS13_AES_128_GCM_SHA256 0x1301
 #define TLS13_GROUP_X25519       0x001d
+/* ε2 scope: additional ECDHE key-share groups (prime curves, X-coord secret). */
+#define TLS13_GROUP_SECP256R1    0x0017
+#define TLS13_GROUP_SECP384R1    0x0018
 
 typedef enum {
     TLS13_ST_START = 0,      /* awaiting ClientHello */
@@ -24,10 +27,16 @@ typedef struct tls13_sess {
     uint8_t       th_buf[16384];
     size_t        th_len;
 
-    /* X25519 */
-    uint8_t       srv_x25519_priv[32];
-    uint8_t       srv_x25519_pub[32];
-    uint8_t       ecdhe_shared[32];
+    /* ECDHE server ephemeral + shared secret (group-agnostic; sized for P-384).
+     * X25519: priv/pub/shared all 32B. P-256: priv 32, pub 65 (0x04||X||Y),
+     * shared 32 (X only). P-384: priv 48, pub 97, shared 48 (X only). */
+    uint8_t       srv_eph_priv[48];
+    uint16_t      srv_eph_priv_len;
+    uint8_t       srv_eph_pub[97];
+    uint16_t      srv_eph_pub_len;
+    uint8_t       ecdhe_shared[48];
+    uint16_t      ecdhe_shared_len;
+    uint16_t      selected_group;
 
     /* derived keys (AES-128 key=16, iv=12, finished/secrets=32) */
     uint8_t       c_hs_key[16], c_hs_iv[12];
@@ -68,6 +77,12 @@ typedef struct {
     uint8_t client_x25519[32];  /* valid when has_x25519_share == 1 */
     int     has_x25519_share;
     int     x25519_in_groups;   /* X25519 (0x001d) listed in supported_groups (for HRR) */
+    uint8_t client_p256[65];    /* valid when has_p256_share == 1 (0x04||X||Y) */
+    int     has_p256_share;
+    int     p256_in_groups;     /* secp256r1 (0x0017) listed in supported_groups */
+    uint8_t client_p384[97];    /* valid when has_p384_share == 1 (0x04||X||Y) */
+    int     has_p384_share;
+    int     p384_in_groups;     /* secp384r1 (0x0018) listed in supported_groups */
     int     suite_1301;         /* TLS_AES_128_GCM_SHA256 offered */
     int     sigalg_0804;        /* rsa_pss_rsae_sha256 offered */
     uint8_t session_id[32];
