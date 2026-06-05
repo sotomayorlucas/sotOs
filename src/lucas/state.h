@@ -486,6 +486,16 @@ typedef struct lucas_state {
     int      doomed;            /* 1 = flagged for teardown (frozen hostile cell/subtree) */
     int      parent_slot;       /* fork parent's slot_index; -1 for the primary / non-forked */
     int      child_storage_idx; /* fork.c child_storage[] index, or -1; freed on reap */
+
+    /* v1.0-rc1 lifetime fix · slot whose per-sotbox ARENA owns the TEXT+RODATA
+     * frame OBJECTS this sotbox executes from.  A forked child's 0x400000 text
+     * is RO cap-COPIES of the parent's arena frames (share_region_ro); revoking
+     * the parent arena deletes those frame objects, so a still-runnable child
+     * would ifetch-fault at its ELF entry.  INVARIANT: before sotbox_destroy()
+     * revokes an owner's arena, every live sotbox with
+     * forked && text_owner_slot == owner_slot must first be suspended+destroyed.
+     * -1 = self-owned (primary spawn, no shared text). */
+    int      text_owner_slot;
 } lucas_state_t;
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read

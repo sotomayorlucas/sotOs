@@ -423,6 +423,10 @@ test-tls13-unit:
 tls13-gate:
     bash tools/tls13-gate.sh
 
+# v1.0.0-rc1 · validate the whole deception host (v0.84→v0.99 composes, no regress).
+v1-rc1:
+    bash scripts/v1.0-rc1-validate.sh
+
 # Enable diagnostic traces (kernel + fs).  Rebuilds.
 # Output prefixes: [k:mrs-fault] [k:iretq] [k:sysrt] [fs] ...
 trace-on:

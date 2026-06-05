@@ -537,6 +537,41 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                (unsigned long)regs.rdx, (unsigned long)regs.rcx);
     }
 
+    /* v1.0-rc1 lifetime fix · TEARDOWN-RACE CLASSIFICATION.
+     *
+     * If this is an instruction-fetch VMFault from a forked sharer whose
+     * TEXT-owner arena has already been revoked (owner slot no longer alive),
+     * the sharer's executable translation to 0x400000 is permanently gone — it
+     * can NEVER make progress.  Do NOT feed it into the 64-retry cap loop (that
+     * spins out an ifetch storm and reports a misleading code=139 SIGSEGV).
+     * Classify it as killed-by-teardown and reap immediately.
+     *
+     * The ordered-teardown in sotbox_destroy normally reaps sharers BEFORE the
+     * owner's revoke, so this is a belt-and-suspenders guard for any sharer that
+     * faults in the window before its suspend lands (or a slot reused after a
+     * stale owner). owner-gone = the owner slot is empty OR no longer owns seL4
+     * objects (its arena was revoked). */
+    if (label == LUCAS_FAULT_VM && mr2 /* ifetch */ &&
+        st->forked && st->text_owner_slot >= 0) {
+        extern lucas_state_t *sotbox_get_slot(int);
+        lucas_state_t *owner = sotbox_get_slot(st->text_owner_slot);
+        if (owner == NULL || owner == st || !owner->seL4_objects_owned) {
+            printf("[lucas] TEARDOWN-RACE · slot=%d pid=%d ifetch-fault faultIP=0x%lx · "
+                   "TEXT-owner slot=%d is gone · reaping (stale, not code=139)\n",
+                   st->slot_index, st->fake_pid, (unsigned long)mr0,
+                   st->text_owner_slot);
+            seL4_TCB_Suspend(st->client_tcb);
+            {
+                extern void lucas_threads_suspend_all(lucas_state_t *);
+                lucas_threads_suspend_all(st);
+            }
+            st->exited    = 1;
+            st->exit_code = 137;   /* 128+SIGKILL · reaped by teardown, not a crash */
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return 1;
+        }
+    }
+
     /* DOOM-DBG · one-shot ground-truth dump for a TRUSTED box's first VMFault.
      * Confirms whether the loaded opcode bytes at rip match the on-disk ELF
      * (corruption check) and exposes the de-interleaved musl aux[] array +

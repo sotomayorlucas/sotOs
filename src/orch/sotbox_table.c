@@ -160,6 +160,52 @@ void sotbox_destroy(int slot) {
         st->fault_ep = 0;
     }
 
+    /* v1.0-rc1 lifetime fix · ORDERED TEARDOWN.
+     *
+     * INVARIANT: no runnable TCB may retain an executable translation to frames
+     * belonging to an arena that is about to be revoked.  A forked child's
+     * TEXT+RODATA (0x400000) is RO cap-COPIES of THIS slot's arena frames
+     * (share_region_ro); revoking this arena deletes those frame objects, so any
+     * still-runnable sharer would instruction-fetch-fault at its ELF entry
+     * (faultIP=0x40017c, ifetch=1) → exit code=139.  Before we revoke, enumerate
+     * every live sharer (forked && text_owner_slot == this slot) and tear it down
+     * FIRST: suspend its TCB (stop it executing the soon-dead text), then
+     * recursively destroy + free its slot.  The sharer has its OWN arena; its
+     * text cap-copies live in ITS cslot range, so its own revoke sweep reclaims
+     * them — destroying it here is self-contained and does not touch our frames.
+     *
+     * Recursion is bounded: a sharer's text_owner_slot points at the ROOT owner
+     * (inherited transitively in fork.c), never at a sibling, so this loop never
+     * re-enters for `slot` and the depth is 1. */
+    for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
+        if (s == slot) continue;
+        lucas_state_t *sh = g_slots[s];
+        if (!sh || !sh->forked || sh->text_owner_slot != slot) continue;
+        if (!sh->seL4_objects_owned) continue;   /* already torn down */
+        printf("[p2a] ORDERED-TEARDOWN · owner slot=%d pid=%d revoking → first reaping"
+               " TEXT sharer slot=%d pid=%d\n",
+               slot, st->fake_pid, s, sh->fake_pid);
+        /* Stop the sharer executing the about-to-vanish TEXT before we free it. */
+        if (sh->client_tcb) seL4_TCB_Suspend(sh->client_tcb);
+        /* Drop any parked kernel reply cap (mirror the fault-loop exit path). */
+        if (sh->waiting_reply_cap != 0) {
+            cspacepath_t rp; vka_cspace_make_path(sh->vka, sh->waiting_reply_cap, &rp);
+            seL4_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
+            vka_cspace_free(sh->vka, sh->waiting_reply_cap);
+            sh->waiting_reply_cap = 0;
+        }
+        int sh_pid = sh->fake_pid;
+        sotbox_destroy(s);                  /* recursion depth 1 (root owner only) */
+        sotbox_free_slot(s);
+        /* Mark exited + record the zombie BEFORE releasing the child_storage idx:
+         * fork_release_storage frees sh's child_storage[] slot, after which `sh`
+         * may be reused by a future fork — so it must be the LAST touch of `sh`.
+         * (Safe today single-threaded, but the order makes the contract explicit.) */
+        sh->exited = 1;
+        sotbox_record_exit(sh_pid, 137);    /* 128+SIGKILL · reaped with owner */
+        sotbox_fork_release_storage(sh);    /* LAST touch of sh (frees its storage idx) */
+    }
+
     /* Revoke the arena untyped → TCB, client CNode (+ its EP copy), vspace/PML4,
      * IPC frame, ELF/stack frames, page-table intermediates, client-vspace
      * bookkeeping all gone at once; untyped freeIndex resets; cslot bump resets;

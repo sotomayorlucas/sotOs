@@ -573,6 +573,7 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
     st->slot_index = slot;
     st->parent_slot = -1;
     st->child_storage_idx = -1;
+    st->text_owner_slot = -1;   /* v1.0-rc1 · primary spawn owns its own TEXT */
     st->fake_pid   = slot + 1;
     /* OBSD-ζ PID-DISPLAY · sotbox-visible pid · C2 #10 · reproducible-by-design
      * (deterministic in fake_pid · never 0) · drawn from a SEPARATE stateless

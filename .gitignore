@@ -60,3 +60,5 @@ formal/tla/*.toolbox/
 scripts/validate-report.txt
 scripts/soak-report.txt
 external/
+/docs/v1.0-rc1-report.txt
+docs/v1.0-rc1-report.txt
