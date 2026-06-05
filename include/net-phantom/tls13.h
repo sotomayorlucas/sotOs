@@ -124,6 +124,10 @@ typedef struct {
     int     suite_1301;         /* TLS_AES_128_GCM_SHA256 offered */
     int     suite_1302;         /* TLS_AES_256_GCM_SHA384 offered */
     int     suite_1303;         /* TLS_CHACHA20_POLY1305_SHA256 offered */
+    /* ε4: the FIRST suite (in client wire order) that is one of the three we
+     * serve {0x1301,0x1302,0x1303}; 0 if none.  select_suite honors client
+     * order (match default nginx, ssl_prefer_server_ciphers off). */
+    uint16_t first_served_suite;
     int     sigalg_0804;        /* rsa_pss_rsae_sha256 offered */
     uint8_t session_id[32];
     uint8_t session_id_len;

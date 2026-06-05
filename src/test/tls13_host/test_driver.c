@@ -286,8 +286,10 @@ static int run_share_curve(const char *curve, uint16_t group,
 
 /* ── ε3 A5: 0x1302 (TLS_AES_256_GCM_SHA384) suite selection end-to-end ──────
  *
- * A CH offering BOTH 0x1302 and 0x1301 with an X25519 key_share must make the
- * server SELECT 0x1302 (server-preference 0x1302 > 0x1303 > 0x1301).  Then:
+ * A CH offering BOTH 0x1302 and 0x1301 (0x1302 FIRST) with an X25519 key_share
+ * must make the server SELECT 0x1302 — the client's first served suite under
+ * ε4 client-order selection (was justified by ε3 server-preference; the VALUE is
+ * unchanged because 0x1302 is offered first here).  Then:
  *   - the ServerHello carries cipher_suite 0x1302,
  *   - the key schedule runs the SHA-384 (48B) ladder (s.suite->hash_len == 48),
  *   - the server drives to WAIT_FINISHED,
@@ -425,7 +427,7 @@ static int case_1302_select(void)
 {
     fprintf(stdout, "--- ε3: 0x1302 suite selection (SHA-384, AES-256-GCM) ---\n");
 
-    /* Offer 0x1302 + 0x1301 (server must prefer 0x1302). */
+    /* Offer 0x1302 FIRST, then 0x1301 (client-order → server serves 0x1302). */
     uint32_t chlen = build_suite_ch(TLS13_AES_256_GCM_SHA384,
                                     TLS13_AES_128_GCM_SHA256);
     uint8_t *chbuf = malloc(chlen);
@@ -451,7 +453,7 @@ static int case_1302_select(void)
     ASSERT(s.hrr_sent == 0, "no HelloRetryRequest (X25519 share honored)");
     ASSERT(s.st == TLS13_ST_WAIT_FINISHED, "state == WAIT_FINISHED");
     ASSERT(s.suite != NULL, "s.suite set");
-    ASSERT(s.suite->id == TLS13_AES_256_GCM_SHA384, "server SELECTED 0x1302 (preference)");
+    ASSERT(s.suite->id == TLS13_AES_256_GCM_SHA384, "server SELECTED 0x1302 (client's first served suite)");
     ASSERT(s.suite->hash_len == 48, "selected suite is SHA-384 (48B)");
     ASSERT(s.suite->key_len == 32, "selected suite is AES-256 (32B key)");
 
@@ -516,6 +518,69 @@ static int case_1302_select(void)
     return 0;
 }
 
+/* ── ε4: client-order cipher selection (match default nginx) ────────────────
+ * Real default nginx (ssl_prefer_server_ciphers off) honors the CLIENT's
+ * offered cipher order: it serves the client's FIRST-offered suite among the
+ * three we support.  This replaces ε3's server-preference (0x1302>0x1303>0x1301).
+ * Drive build_suite_ch({first, second}) end-to-end and assert the SELECTED suite
+ * (s.suite->id AND the ServerHello cipher_suite bytes) equals the client's first
+ * served suite — NOT the old server-preference winner.
+ *
+ * The discriminating case is [0x1301, 0x1302]: under server-pref the server
+ * would (wrongly) pick 0x1302; under client-order it MUST pick 0x1301. */
+static int run_client_order(uint16_t first, uint16_t second, uint16_t expect)
+{
+    if (second)
+        fprintf(stdout, "  client-order: offer {0x%04x, 0x%04x} → expect 0x%04x\n",
+                first, second, expect);
+    else
+        fprintf(stdout, "  client-order: offer {0x%04x} → expect 0x%04x\n",
+                first, expect);
+
+    uint32_t chlen = build_suite_ch(first, second);
+    uint8_t *chbuf = malloc(chlen);
+    memcpy(chbuf, CRAFT, chlen);
+
+    tls13_sess_t s; memset(&s, 0, sizeof s); s.st = TLS13_ST_START;
+    uint8_t out[16384]; uint32_t outlen = 0;
+    int r = tls13_inbound_feed(&s, chbuf, chlen, out, sizeof out, &outlen, dummy_app);
+
+    ASSERT(r == 0, "client-order CH happy path (returns 0)");
+    ASSERT(s.suite != NULL, "client-order: a suite was selected");
+    ASSERT(s.suite->id == expect, "client-order: s.suite->id == client's first served suite");
+
+    /* And the ServerHello must carry that suite on the wire. */
+    uint32_t shoff = 0;
+    long shlen = find_record(out, outlen, 0x16, &shoff);
+    ASSERT(shlen > 0, "client-order: ServerHello located");
+    const uint8_t *sh = out + shoff;
+    uint8_t sid_len = sh[1+3+2+32];
+    const uint8_t *cs = sh + 1+3+2+32+1 + sid_len;
+    ASSERT(cs[0] == (uint8_t)(expect >> 8) && cs[1] == (uint8_t)expect,
+           "client-order: ServerHello cipher_suite == expected");
+
+    free(chbuf);
+    return 0;
+}
+
+static int case_client_order(void)
+{
+    fprintf(stdout, "--- ε4: client-order cipher selection (match default nginx) ---\n");
+    /* [0x1301, 0x1302] → 0x1301  (THE discriminator: server-pref would pick 0x1302) */
+    if (run_client_order(TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384,
+                         TLS13_AES_128_GCM_SHA256) != 0) return 1;
+    /* [0x1303, 0x1301] → 0x1303 */
+    if (run_client_order(TLS13_CHACHA20_POLY1305_SHA256, TLS13_AES_128_GCM_SHA256,
+                         TLS13_CHACHA20_POLY1305_SHA256) != 0) return 1;
+    /* [0x1302] → 0x1302 */
+    if (run_client_order(TLS13_AES_256_GCM_SHA384, 0,
+                         TLS13_AES_256_GCM_SHA384) != 0) return 1;
+    /* [0x1302, 0x1301] → 0x1302  (0x1302 first → still 0x1302; client-order, not pref) */
+    if (run_client_order(TLS13_AES_256_GCM_SHA384, TLS13_AES_128_GCM_SHA256,
+                         TLS13_AES_256_GCM_SHA384) != 0) return 1;
+    return 0;
+}
+
 int main(void)
 {
     fprintf(stdout, "=== test_driver: tls13_inbound_feed server flight ===\n");
@@ -547,12 +612,13 @@ int main(void)
     const uint8_t *sh = out + shoff;
     ASSERT(sh[0] == 0x02, "ServerHello handshake type 0x02");
 
-    /* The real openssl CH_HEX offers cipher_suites { 1302 1303 1301 1304 }, so
-     * the server-preference policy (0x1302 > 0x1303 > 0x1301) MUST select 0x1302.
-     * Read the cipher_suite at its exact body offset (after type+len+ver+random+
-     * sid_len+sid) rather than scanning (which could false-match key bytes). */
+    /* The real openssl CH_HEX offers cipher_suites { 1302 1303 1301 1304 } —
+     * 0x1302 FIRST — so ε4 client-order selection MUST serve 0x1302 (the client's
+     * first served suite).  Read the cipher_suite at its exact body offset (after
+     * type+len+ver+random+sid_len+sid) rather than scanning (which could
+     * false-match key bytes). */
     ASSERT(s.suite != NULL && s.suite->id == TLS13_AES_256_GCM_SHA384,
-           "server selected 0x1302 (server preference) for the real openssl CH");
+           "server selected 0x1302 (client's first served suite) for the real openssl CH");
     uint8_t sid_len = sh[1+3+2+32];
     const uint8_t *cs = sh + 1+3+2+32+1 + sid_len;
     ASSERT(cs[0] == 0x13 && cs[1] == 0x02, "ServerHello cipher_suite == 0x1302");
@@ -602,6 +668,9 @@ int main(void)
 
     /* ── ε3 A5: 0x1302 (TLS_AES_256_GCM_SHA384) end-to-end selection. ── */
     if (case_1302_select() != 0) return 1;
+
+    /* ── ε4: client-order cipher selection (match default nginx). ── */
+    if (case_client_order() != 0) return 1;
 
     fprintf(stdout, "=== PASS ===\n");
     return 0;

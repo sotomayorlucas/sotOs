@@ -258,13 +258,17 @@ int tls13_parse_clienthello(const uint8_t *rec, uint32_t reclen,
     off += 2;
     if ((uint64_t)off + cs_len > hs_end) return -1;
     /* Scan the offered cipher_suites for the three TLS 1.3 suites we serve.
-     * GREASE / unknown suites are ignored (no flag set). */
+     * GREASE / unknown suites are ignored (no flag set).  ε4: also record the
+     * FIRST served suite in client wire order (first_served_suite) so
+     * select_suite can honor the client's order (match default nginx). */
     for (uint32_t i = 0; i + 2 <= (uint32_t)cs_len; i += 2) {
         uint16_t suite;
         if (safe_u16(rec, hs_end, off + i, &suite) < 0) return -1;
         if      (suite == TLS13_AES_128_GCM_SHA256)       out->suite_1301 = 1;
         else if (suite == TLS13_AES_256_GCM_SHA384)       out->suite_1302 = 1;
         else if (suite == TLS13_CHACHA20_POLY1305_SHA256) out->suite_1303 = 1;
+        else continue;   /* GREASE/unknown: skip without affecting client order */
+        if (out->first_served_suite == 0) out->first_served_suite = suite;
     }
     off += cs_len;
 
@@ -827,18 +831,17 @@ static uint16_t select_group(const tls13_clienthello_t *ch)
     return 0;   /* no usable (shared AND listed) group → caller decides HRR vs reject */
 }
 
-/* ── ε3 A5: cipher-suite selection ──────────────────────────────────────────
- * Choose the cipher suite from a parsed ClientHello by SERVER preference order
- * 0x1302 > 0x1303 > 0x1301 (client order advisory only, RFC 8446 §4.1.1). This
- * mirrors OpenSSL's built-in TLS 1.3 default (TLS_AES_256_GCM_SHA384 :
- * TLS_CHACHA20_POLY1305_SHA256 : TLS_AES_128_GCM_SHA256), which nginx defers to
- * — the deception target. Returns NULL when none of the three is offered. */
+/* ── ε4 A5: cipher-suite selection — CLIENT order ───────────────────────────
+ * Honor the CLIENT's offered cipher order (RFC 8446 §4.1.1 leaves the choice to
+ * the server, but default nginx with `ssl_prefer_server_ciphers off` — and the
+ * OpenSSL stack it defers to — serve the client's FIRST-offered suite). This is
+ * the deception target and is consistent with the shipped 1.2 JA3S reference
+ * (also default nginx).  ε3 shipped server-preference (0x1302>0x1303>0x1301), a
+ * fingerprint divergence corrected here.  first_served_suite is the first served
+ * suite in client wire order (0 if none); returns NULL when none was offered. */
 static const tls13_suite_t *select_suite(const tls13_clienthello_t *ch)
 {
-    if (ch->suite_1302) return tls13_suite_by_id(TLS13_AES_256_GCM_SHA384);
-    if (ch->suite_1303) return tls13_suite_by_id(TLS13_CHACHA20_POLY1305_SHA256);
-    if (ch->suite_1301) return tls13_suite_by_id(TLS13_AES_128_GCM_SHA256);
-    return NULL;
+    return tls13_suite_by_id(ch->first_served_suite);
 }
 
 int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
