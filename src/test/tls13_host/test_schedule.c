@@ -67,6 +67,32 @@ static void unhex(const char *hex, uint8_t *out, int n){
 #define P384_S_HS_IV  "037f57d43c762516f7c25274"
 #define P384_MASTER   "45dc58dcac04033bd7bac639290511acea8aa387172689dfe2c260609e3c6716"
 
+/* ── ε3 task A2: SHA-384 key schedule (suite 0x1302, TLS_AES_256_GCM_SHA384) ──
+ * The STRUCTURAL change: H=SHA-384, HLEN=48 → every secret/finished is 48B, the
+ * AEAD key is 32B (AES-256), iv stays 12B.  Goldens are the INDEPENDENT Python
+ * SHA-384 ladder (oracle_schedule.py "SHA-384 (suite 0x1302)" block), NOT a C
+ * mirror.  Inputs: TH_CHSH=SHA-384("sotos-1302-th-chsh"),
+ * TH_FULL=SHA-384("sotos-1302-th-full"), ECDHE = the 48B P-384 shared reused.
+ * The schedule is driven with s.suite = tls13_suite_by_id(0x1302). */
+#define S384_ECDHE    P384_ECDHE   /* reuse the 48B P-384 shared secret */
+#define S384_TH_CHSH  "e13a84abd80aa10075e8f28f84334771925270465137c11b1ed8ebdb297665b56d0e8dd5b96d4061d70f26fac06f0a53"
+#define S384_TH_FULL  "31e5c8a67bdb153145658828f476f7875359dcca1d534258ea434a8dc63f906be50ae2ea801384205a3754831798c8e2"
+#define S384_C_HS_SEC "164f13f729ca4ecfa09ce8e86d54bfe678c076c5057258c4613980c8c93ae2921bfcbe18deede67ef9b4b4b78c6a52d2"
+#define S384_S_HS_SEC "e1884b84860759faf7106d31f2811eda2778d838f736f27ed113c6d34d2ba2081cec9d84959b182e39b16da729acbdcc"
+#define S384_C_HS_KEY "acb5dbf187e077367899fc2907b106b48df31a637a88fb7a25d8529f013bd02a"
+#define S384_C_HS_IV  "4d01fe4d11bab8043247dbf8"
+#define S384_S_HS_KEY "f8896bb93d54487717dbf65d5d8b75777e5bba406dc555b3354d5ff63af9b39a"
+#define S384_S_HS_IV  "e074a258211ab2d194667d0b"
+#define S384_C_FIN    "e13c3937a175472fb502d7cf9e7e50786b494388366802b68e06dca57bc8a96e040b41c666bbbcebd6296f21a08eaa3b"
+#define S384_S_FIN    "ee0c541736118553f8626c69b0a7ee755d4975d4e8423c966a0ecccbe87e4a9bab1d97c5ebad89c50f5f33f0b0ee8e90"
+#define S384_MASTER   "26cea81ac411e3f546198991d5475709bf3d3d1c546d263d581facef885053a8648a9bd297be8bbca5206fc01f5331c5"
+#define S384_C_AP_SEC "802451ec23d33d61531bfe78a7859f78109cadce6d496a2471e22518021d857a7cf33f5fee65774d5e3dc551b1bc25e9"
+#define S384_S_AP_SEC "d9681f161ecd8e00fe11696e091036737494eef67ddb82ccd23b01486603b18fb0503ecf2f311631a1d2e4526b90bd81"
+#define S384_C_AP_KEY "0316df5007a330ccfa3e70f3aceb901faa376ddc199f3bf4dec3df06d139026f"
+#define S384_C_AP_IV  "a2c2d720ec0c2a2cbe9f1546"
+#define S384_S_AP_KEY "e4c523f4d4b8f63c23dbd0dcbfec53f74816817e445e0aec9c3f61619ed7efab"
+#define S384_S_AP_IV  "cb10bf6f8e6551b7ee3c860c"
+
 int main(void){
     tls13_sess_t s; memset(&s,0,sizeof s);
     uint8_t th_chsh[32], th_full[32];
@@ -89,11 +115,11 @@ int main(void){
      * (RFC §3 server finished PRK = s_hs_secret; the "finished" expanded value is
      * 008d3b66... at lines 433-434). We re-derive via our expand_label to confirm. */
     uint8_t s_fin[32];
-    tls13_expand_label(s.s_hs_secret,"finished",NULL,0,s_fin,32);
+    tls13_expand_label(NULL,s.s_hs_secret,"finished",NULL,0,s_fin,32);
     assert(hexeq(s_fin,"008d3b66f816ea559f96b537e885c31fc068bf492c652f01f288a1d8cdc19fc8",32) && "server finished key");
     assert(memcmp(s_fin, s.s_finished_key, 32)==0 && "s_finished_key populated by schedule");
     uint8_t c_fin[32];
-    tls13_expand_label(s.c_hs_secret,"finished",NULL,0,c_fin,32);
+    tls13_expand_label(NULL,s.c_hs_secret,"finished",NULL,0,c_fin,32);
     assert(hexeq(c_fin,"b80ad01015fb2f0bd65ff7d4da5d6bf83f84821d1f87fdc7d3c75b5a7b42d9c4",32) && "client finished key");
     assert(memcmp(c_fin, s.c_finished_key, 32)==0 && "c_finished_key populated by schedule");
 
@@ -106,13 +132,13 @@ int main(void){
      * produce the RFC server app key/iv we already asserted, plus assert the
      * client app key derives from the RFC client app secret. */
     uint8_t cs[32], ss[32], k[16], iv[12];
-    tls13_derive_secret(s.master_secret,"c ap traffic",th_full,cs);
-    tls13_derive_secret(s.master_secret,"s ap traffic",th_full,ss);
+    tls13_derive_secret(NULL,s.master_secret,"c ap traffic",th_full,cs);
+    tls13_derive_secret(NULL,s.master_secret,"s ap traffic",th_full,ss);
     assert(hexeq(cs, RFC_C_AP_SEC, 32) && "client app traffic secret");
     assert(hexeq(ss, RFC_S_AP_SEC, 32) && "server app traffic secret");
     /* client app key/iv land in c_ap_key/c_ap_iv; cross-check via independent derive */
-    tls13_expand_label(cs,"key",NULL,0,k,16);
-    tls13_expand_label(cs,"iv", NULL,0,iv,12);
+    tls13_expand_label(NULL,cs,"key",NULL,0,k,16);
+    tls13_expand_label(NULL,cs,"iv", NULL,0,iv,12);
     assert(memcmp(k, s.c_ap_key, 16)==0 && "c_ap_key matches independent derive");
     assert(memcmp(iv, s.c_ap_iv, 12)==0 && "c_ap_iv matches independent derive");
 
@@ -137,6 +163,41 @@ int main(void){
         assert(hexeq(p.master_secret, P384_MASTER, 32) && "P-384 master secret (48B IKM)");
     }
 
-    printf("test_schedule OK (RFC 8448 §3 X25519 anchor + P-384 48B-IKM vector: all match)\n");
+    /* ── ε3 task A2: SHA-384 key schedule (suite 0x1302) ────────────────────
+     * Drive the SAME tls13_key_schedule_handshake/_application with
+     * s.suite = tls13_suite_by_id(0x1302) → H=SHA-384, HLEN=48, key=32B.  Assert
+     * every secret/finished/key/iv (48B / 32B / 12B) matches the independent
+     * Python SHA-384 ladder (oracle_schedule.py "SHA-384 (suite 0x1302)").  This
+     * is the structural ε3 change; the SHA-256 anchors above prove 0x1301 stays
+     * byte-identical (regression). */
+    {
+        tls13_sess_t q; memset(&q,0,sizeof q);
+        q.suite = tls13_suite_by_id(0x1302);
+        assert(q.suite && q.suite->hash_len==48 && q.suite->key_len==32 && "0x1302 suite present");
+        uint8_t q_th_chsh[48], q_th_full[48];
+        unhex(S384_ECDHE, q.ecdhe_shared, 48);
+        q.ecdhe_shared_len = 48;
+        unhex(S384_TH_CHSH, q_th_chsh, 48);
+        unhex(S384_TH_FULL, q_th_full, 48);
+
+        tls13_key_schedule_handshake(&q, q_th_chsh);
+        assert(hexeq(q.c_hs_secret, S384_C_HS_SEC, 48) && "0x1302 client hs traffic secret (SHA-384)");
+        assert(hexeq(q.s_hs_secret, S384_S_HS_SEC, 48) && "0x1302 server hs traffic secret (SHA-384)");
+        assert(hexeq(q.c_hs_key,    S384_C_HS_KEY, 32) && "0x1302 client hs key (AES-256)");
+        assert(hexeq(q.c_hs_iv,     S384_C_HS_IV,  12) && "0x1302 client hs iv");
+        assert(hexeq(q.s_hs_key,    S384_S_HS_KEY, 32) && "0x1302 server hs key (AES-256)");
+        assert(hexeq(q.s_hs_iv,     S384_S_HS_IV,  12) && "0x1302 server hs iv");
+        assert(hexeq(q.c_finished_key, S384_C_FIN, 48) && "0x1302 client finished key (48B)");
+        assert(hexeq(q.s_finished_key, S384_S_FIN, 48) && "0x1302 server finished key (48B)");
+        assert(hexeq(q.master_secret, S384_MASTER, 48) && "0x1302 master secret (SHA-384)");
+
+        tls13_key_schedule_application(&q, q_th_full);
+        assert(hexeq(q.c_ap_key, S384_C_AP_KEY, 32) && "0x1302 client app key (AES-256)");
+        assert(hexeq(q.c_ap_iv,  S384_C_AP_IV,  12) && "0x1302 client app iv");
+        assert(hexeq(q.s_ap_key, S384_S_AP_KEY, 32) && "0x1302 server app key (AES-256)");
+        assert(hexeq(q.s_ap_iv,  S384_S_AP_IV,  12) && "0x1302 server app iv");
+    }
+
+    printf("test_schedule OK (RFC 8448 §3 X25519 anchor + P-384 48B-IKM vector + SHA-384 0x1302 ladder: all match)\n");
     return 0;
 }

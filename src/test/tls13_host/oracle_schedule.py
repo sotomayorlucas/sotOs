@@ -119,4 +119,91 @@ print(f"  c_hs_iv      {p384_c_hs_iv.hex()}")
 print(f"  s_hs_key     {p384_s_hs_key.hex()}")
 print(f"  s_hs_iv      {p384_s_hs_iv.hex()}")
 print(f"  master       {p384_master.hex()}")
+
+# ── ε3 task A2: SHA-384 key-schedule vector (suite 0x1302) ───────────────────
+# INDEPENDENT re-derivation of the RFC 8446 §7.1 ladder run with H=SHA-384 /
+# HLEN=48 (NOT a mirror of the C — pure stdlib hmac/hashlib here).  This is the
+# structural change 0x1302 (TLS_AES_256_GCM_SHA384) brings: every secret /
+# finished value is 48B, key=32B, iv stays 12B.  Fixed, reproducible inputs that
+# mirror the P-384 block above:
+#   TH_CHSH = SHA-384("sotos-1302-th-chsh")   (48B transcript hash, fixed)
+#   ECDHE   = the SAME fixed 48B P-384 shared secret reused from above
+# The C test (test_schedule.c, suite 0x1302) pins these exact golden bytes and
+# asserts tls13_key_schedule_handshake / _application reproduce them via SHA-384.
+# Agreement between this independent ladder and the C proves the SHA-384 path.
+def sha384_hkdf_extract(salt, ikm):
+    if not salt:
+        salt = b"\x00" * 48
+    return hmac.new(salt, ikm, hashlib.sha384).digest()
+def sha384_hkdf_expand(prk, info, length):
+    out, t, ctr = b"", b"", 1
+    while len(out) < length:
+        t = hmac.new(prk, t + info + bytes([ctr]), hashlib.sha384).digest()
+        out += t; ctr += 1
+    return out[:length]
+def sha384_expand_label(secret, label, ctx, length):
+    full = b"tls13 " + label.encode()
+    info = length.to_bytes(2, "big") + bytes([len(full)]) + full + bytes([len(ctx)]) + ctx
+    return sha384_hkdf_expand(secret, info, length)
+def sha384_derive_secret(secret, label, th):
+    return sha384_expand_label(secret, label, th, 48)   # HLEN=48 for SHA-384
+
+S384_ECDHE   = P384_ECDHE                                    # reuse the 48B P-384 shared
+S384_TH_CHSH = hashlib.sha384(b"sotos-1302-th-chsh").digest()  # 48B, fixed
+S384_TH_FULL = hashlib.sha384(b"sotos-1302-th-full").digest()  # 48B, fixed
+s384_empty_th = hashlib.sha384(b"").digest()
+s384_early    = sha384_hkdf_extract(None, b"\x00" * 48)
+s384_derived  = sha384_derive_secret(s384_early, "derived", s384_empty_th)
+s384_hs       = sha384_hkdf_extract(s384_derived, S384_ECDHE)
+s384_c_hs     = sha384_derive_secret(s384_hs, "c hs traffic", S384_TH_CHSH)
+s384_s_hs     = sha384_derive_secret(s384_hs, "s hs traffic", S384_TH_CHSH)
+s384_c_hs_key = sha384_expand_label(s384_c_hs, "key", b"", 32)   # AES-256 → 32B key
+s384_c_hs_iv  = sha384_expand_label(s384_c_hs, "iv",  b"", 12)
+s384_s_hs_key = sha384_expand_label(s384_s_hs, "key", b"", 32)
+s384_s_hs_iv  = sha384_expand_label(s384_s_hs, "iv",  b"", 12)
+s384_c_fin    = sha384_expand_label(s384_c_hs, "finished", b"", 48)  # finished=48B
+s384_s_fin    = sha384_expand_label(s384_s_hs, "finished", b"", 48)
+s384_derived2 = sha384_derive_secret(s384_hs, "derived", s384_empty_th)
+s384_master   = sha384_hkdf_extract(s384_derived2, b"\x00" * 48)
+s384_c_ap     = sha384_derive_secret(s384_master, "c ap traffic", S384_TH_FULL)
+s384_s_ap     = sha384_derive_secret(s384_master, "s ap traffic", S384_TH_FULL)
+s384_c_ap_key = sha384_expand_label(s384_c_ap, "key", b"", 32)
+s384_c_ap_iv  = sha384_expand_label(s384_c_ap, "iv",  b"", 12)
+s384_s_ap_key = sha384_expand_label(s384_s_ap, "key", b"", 32)
+s384_s_ap_iv  = sha384_expand_label(s384_s_ap, "iv",  b"", 12)
+print("SHA-384 (suite 0x1302) key-schedule vector:")
+print(f"  TH_CHSH      {S384_TH_CHSH.hex()}")
+print(f"  TH_FULL      {S384_TH_FULL.hex()}")
+print(f"  c_hs_secret  {s384_c_hs.hex()}")
+print(f"  s_hs_secret  {s384_s_hs.hex()}")
+print(f"  c_hs_key     {s384_c_hs_key.hex()}")
+print(f"  c_hs_iv      {s384_c_hs_iv.hex()}")
+print(f"  s_hs_key     {s384_s_hs_key.hex()}")
+print(f"  s_hs_iv      {s384_s_hs_iv.hex()}")
+print(f"  c_finished   {s384_c_fin.hex()}")
+print(f"  s_finished   {s384_s_fin.hex()}")
+print(f"  master       {s384_master.hex()}")
+print(f"  c_ap_secret  {s384_c_ap.hex()}")
+print(f"  s_ap_secret  {s384_s_ap.hex()}")
+print(f"  c_ap_key     {s384_c_ap_key.hex()}")
+print(f"  c_ap_iv      {s384_c_ap_iv.hex()}")
+print(f"  s_ap_key     {s384_s_ap_key.hex()}")
+print(f"  s_ap_iv      {s384_s_ap_iv.hex()}")
+
+# ── ε3 task A2: RFC 4231 §4.5 HMAC-SHA-384 known-answer vector (Test Case 4) ──
+# Anchors the br_sha384_vtable HMAC wiring independently of the schedule.  Key =
+# 0x01..0x19 (25B), Data = 0xcd × 50.  Pinned from RFC 4231 §4.5 (authoritative).
+# The C test (test_keysched.c) drives tls13_hkdf_extract(key, data) — which is
+# HMAC(salt=key, ikm=data) — with the 0x1302 suite and asserts this exact mac.
+RFC4231_TC4_KEY  = bytes(range(0x01, 0x1a))
+RFC4231_TC4_DATA = b"\xcd" * 50
+RFC4231_TC4_MAC  = "3e8a69b7783c25851933ab6290af6ca77a9981480850009cc5577c6e1f573b4e6801dd23c4a7d679ccf8a386c674cffb"
+tc4 = hmac.new(RFC4231_TC4_KEY, RFC4231_TC4_DATA, hashlib.sha384).hexdigest()
+print("RFC 4231 §4.5 HMAC-SHA-384 KAT:")
+print(f"  key          {RFC4231_TC4_KEY.hex()}")
+print(f"  data         {RFC4231_TC4_DATA.hex()}")
+print(f"  mac          {tc4}")
+print("HMAC-SHA-384 reproduces RFC 4231 §4.5:", "PASS" if tc4 == RFC4231_TC4_MAC else "FAIL")
+if tc4 != RFC4231_TC4_MAC: ok = False
+
 raise SystemExit(0 if ok else 1)

@@ -623,7 +623,7 @@ static int build_server_flight(tls13_sess_t *s,
 
     /* (5) Handshake key schedule (th = CH..SH). New epoch → seq_tx = 0. */
     uint8_t th_chsh[32];
-    tls13_transcript_hash(s->th_buf, s->th_len, th_chsh);
+    tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_chsh);
     tls13_key_schedule_handshake(s, th_chsh);
     s->seq_tx = 0;   /* server handshake epoch */
     s->tx_app = 0;
@@ -647,19 +647,19 @@ static int build_server_flight(tls13_sess_t *s,
 
     /* CertificateVerify: th over CH..Cert (BEFORE appending CertVerify). */
     { uint8_t th_cert[32];
-      tls13_transcript_hash(s->th_buf, s->th_len, th_cert);
+      tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_cert);
       size_t n = tls13_make_certverify(msg, sizeof msg, th_cert, tls_rng_fill);
       if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
 
     /* server Finished: th over CH..CertVerify, key = s_finished_key. */
     { uint8_t th_cv[32];
-      tls13_transcript_hash(s->th_buf, s->th_len, th_cv);
+      tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_cv);
       size_t n = tls13_make_finished(msg, sizeof msg, s->s_finished_key, th_cv);
       if (append_and_seal_hs(s, msg, n, out, outcap, opos) < 0) return -1; }
 
     /* (8) Application key schedule (th = CH..server Finished). */
     uint8_t th_full[32];
-    tls13_transcript_hash(s->th_buf, s->th_len, th_full);
+    tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_full);
     tls13_key_schedule_application(s, th_full);
 
     s->st     = TLS13_ST_WAIT_FINISHED;
@@ -868,7 +868,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                  * full CH1 handshake message — the record fragment, no header.
                  * Then: synthetic || HelloRetryRequest || (CH2 || SH || ...) */
                 uint8_t h1[32];
-                tls13_transcript_hash(frag, fraglen, h1);
+                tls13_transcript_hash(s->suite, frag, fraglen, h1);
 
                 s->th_len = 0;
                 uint8_t synth[36];
@@ -964,7 +964,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 /* verify_data = HMAC-SHA256(c_finished_key, th(CH..server Finished)).
                  * client Finished not yet appended → s->th_buf is exactly CH..sFin. */
                 uint8_t th_full[32], expect[32];
-                tls13_transcript_hash(s->th_buf, s->th_len, th_full);
+                tls13_transcript_hash(s->suite, s->th_buf, s->th_len, th_full);
                 br_hmac_key_context kc; br_hmac_context hc;
                 br_hmac_key_init(&kc, &br_sha256_vtable, s->c_finished_key, 32);
                 br_hmac_init(&hc, &kc, 32);
