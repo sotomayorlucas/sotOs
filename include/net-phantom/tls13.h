@@ -41,8 +41,8 @@ typedef struct tls13_sess {
 
     uint64_t      seq_rx;
     uint64_t      seq_tx;
-    int           rx_app;
-    int           tx_app;
+    int           rx_app; /* 0 = handshake key, 1 = app key */
+    int           tx_app; /* 0 = handshake key, 1 = app key */
 
     uint8_t       legacy_session_id[32];
     uint8_t       legacy_session_id_len;
@@ -50,9 +50,14 @@ typedef struct tls13_sess {
 
 typedef uint32_t (*tls13_app_fn)(const uint8_t *req, uint32_t reqlen,
                                  uint8_t *out, uint32_t outcap);
+/* Feed one inbound frame of client TLS record bytes (handshake or app-data).
+   Appends server records to out (caller segments + pushes as in_p2c frames).
+   Returns 0 ok, -1 fatal. app() is called with decrypted request bytes → reply plaintext. */
 int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                        uint8_t *out, uint32_t outcap, uint32_t *outlen,
                        tls13_app_fn app);
 
+/* Peek a raw ClientHello record: 1 if it offers TLS 1.3 (0x0304 in supported_versions),
+   0 if not (→ route to mine2g), -1 if not a ClientHello. */
 int tls13_clienthello_offers_13(const uint8_t *rec, uint32_t reclen);
 #endif
