@@ -19,22 +19,249 @@ Phases referenced below:
 
 ---
 
-## [Unreleased]
+> **v1.0-rc1 freeze point.** The entries from v0.84.0 through v0.99.0
+> represent the feature-complete state of the four pillars. Open items
+> (TLS 1.3 ε2–ε4, true-24h KVM-CI validation) are listed under
+> **Unreleased / Planned**.
 
-Placeholder for the next milestone. Work currently in flight:
+---
 
-- L11-β · static-built CPython on LUCAS (post-α syscall stubs landed).
-- sotNet-γ Phase 3-D-2 · phantom-redirect notification queue + retry
-  (closes the drop window noted in ADR-008).
-- Isabelle sotFS-δ-2 · move from scaffolding lemmas to a closed
-  refinement-style proof of curvature-monitor soundness.
+## [Unreleased / Planned]
 
-### L11-γ · Python stdlib mount (in flight)
-- sotfs.img grown 4 MiB → 32 MiB · stdlib at [0..28M), WAL at [28..32M)
-- python312.zip built from python-build-standalone 20260510 stdlib
-- New /install/lib mount in LUCAS VFS · slot 6
-- sotShell `python "code"` command for operator-driven Python execution
-- ADR-010 documents the architectural choice
+### TLS 1.3 remaining sub-arcs (pozo ε)
+- **ε2** — extra key-share groups: secp256r1 (P-256) + secp384r1 (P-384).
+- **ε3** — extra cipher suites: `0x1303` ChaCha20-Poly1305-SHA256 + `0x1302`
+  AES-256-GCM-SHA384 (SHA-384 transcript path). Completes the full nginx suite set.
+- **ε4** — JA3S/JA4S byte-exact fingerprint for TLS 1.3 + HRR fidelity; harness
+  extensions to `tools/ja3s.py` + JA4S capture.
+
+### Validation / infra
+- **True 24h-on-KVM-CI** — the Pillar-4 validation run is currently a scaled proxy
+  (300-spawn soak + 3-malware concurrent). A literal 24h run requires a KVM-capable
+  CI runner (`/dev/kvm`; GitHub-hosted runners do not provide it).
+
+### Deferred code minors
+- TLS 1.3 dead `rx_app` field cleanup; version-cache single-connection concurrency
+  bound (documented). To be addressed in the ε2 follow-up cycle.
+
+---
+
+## [v0.99.0-tls13-e1-core] — 2026-06-05 · PR #271
+
+### TLS 1.3 ε1 — hand-rolled full interop on :443
+
+- Hand-rolled TLS 1.3 server state machine on BearSSL primitives: suite `0x1301`
+  (TLS_AES_128_GCM_SHA256) + X25519 key share, HKDF key schedule
+  (RFC 8448-validated), AES-128-GCM record AEAD, RSA-PSS CertificateVerify
+  (EMSA-PSS + MGF1, openssl-verified). HRR supported. A real
+  `openssl s_client -tls1_3` completes the full handshake and receives the nginx
+  persona body.
+- TLS 1.2 dispatch preserved byte-exact: `supported_versions` peek routes 1.2-only
+  clients to the existing `mine2g` engine (JA3S == nginx, unchanged).
+- Gate: `tools/tls13-gate.sh`. 12 TDD tasks, subagent-driven, every crypto layer
+  independently oracle-validated before integration.
+
+---
+
+## [v0.98.0-f12-toggle] — 2026-06-05 · PR #270
+
+### F12 operator/attacker console toggle
+
+- F12 flips the interactive GTK window between the attacker honey shell (bbsh,
+  Tier-2) and the operator console (truth view rendered to the framebuffer via
+  `ORCH_OP_FB_PUTS`; keyboard via `ORCH_OP_GETKEY`). Two pre-existing bugs surfaced
+  and fixed: phantom DNS_PLANT IPC flood from an unbadged shell EP (now badged
+  `BADGE_SOTSHELL_OPERATOR`); SaveCaller fix so the perpetual terminal respawns
+  correctly on exit.
+- Gates: `tools/f12-gate.sh`, `tools/python-honey-gate.sh`, `tools/abi-gate.sh`
+  all PASS.
+
+---
+
+## [v0.97.0-attacker-python] — 2026-06-05 · PR #269
+
+### Real CPython in the honey shell (attacker-visible)
+
+- An attacker who types `python` or `python3` in the bbsh honey shell gets a real
+  CPython 3.12 interpreter, contained at Tier-2 (heavy arena, write-contained VFS
+  honey, clean revoke after exit). Pattern mirrors the `doom` launcher: execve
+  intercept in orch → spawn `python3.12-static` into a fresh heavy arena → stdout
+  piped back → bbsh survives.
+- Gate: `tools/python-honey-gate.sh` PASS 7/7.
+
+---
+
+## [v0.96.0-proc-recon] — 2026-06-05 · PR #267
+
+### Richer /proc recon fidelity
+
+- Added persona-consistent `/proc` entries used by attackers to detect rootkits /
+  tampered kernels: `/proc/modules` (believable module list, no out-of-tree
+  entries), `/proc/sys/kernel/tainted=0`, `yama/ptrace_scope=1` (consistent with
+  `invisible=YES`), `/proc/swaps`, `/proc/diskstats`, `/proc/net/{route,dev,udp}`,
+  `/proc/key-users`, and selected sysctl knobs (`ip_forward`, `swappiness`,
+  `overcommit_memory`, `mmap_min_addr`).
+- Gate: `tools/abi-gate.sh` PASS.
+
+---
+
+## [v0.95.0-linux-abi-harden] — 2026-06-04 · PR #266
+
+### Linux ABI hardening — statx + regression gate
+
+- Implemented `statx` (dominant `AT_FDCWD` path: VFS stat → `struct statx`
+  translation, `STATX_BASIC_STATS`), removing the `strace`-visible `ENOSYS` tell
+  forced by modern glibc/musl/CPython falling back to `fstatat`.
+- Added `tools/abi-gate.sh`: headless QMP-keyboard regression gate covering Tier-1
+  file mutations, Tier-3 capture handlers, Tier-4 `/proc` recon, and zero-ENOSYS
+  for all 27+ implemented syscalls.
+
+---
+
+## [v0.94.0-python-heavy-arena] — 2026-06-05 · PR #265
+
+### CPython 3.12 runs on sotOs — heavy arena
+
+- CPython 3.12 (`python3.12-static`, ~24 MiB + 2.6 MiB stdlib) exhausted the
+  regular per-box arena mid-init. Fix: a HEAVY arena that borrows cslots from
+  orch's allocman on demand plus a 64 MiB on-demand untyped, both returned at
+  revoke. `sotbox_spawn_into` routes ELFs > 16 MiB to the heavy arena; revoke
+  frees all borrowed cslots + untyped cleanly. Operator `python "print(40+2)"` → `42`.
+- Gate: `tools/python-honey-gate.sh`.
+
+---
+
+## [v0.93.0-linux-abi-deception] — 2026-06-04 · PR #264
+
+### Linux-ABI deception — 4 tiers
+
+- **Tier 1 (file mutations):** `mkdir`/`rmdir`/`rename`/`chmod`/`chown`/`symlink`/
+  `link`/`truncate`/`utime*`/`faccessat` — real side effects in the sotfs rw layer,
+  realistic errnos; zero ENOSYS for the file-mutation surface. Honey-shell applet
+  list expanded (chmod, ln, mv, cp, rm, sed, awk, wget, nc, …).
+- **Tier 2 (modern-binary compat):** `prctl`/`clone3`/`setres*id` stubs so modern
+  static binaries (glibc, musl) initialise without ENOSYS.
+- **Tier 3 (attacker capture):** dangerous syscalls intercepted and logged with
+  `[abi-capture]` markers for forensic correlation.
+- **Tier 4 (/proc fidelity):** persona-consistent `/proc/self/status`,
+  `/proc/net/tcp`, and related entries. Validated by `tools/abi-shell-probe.py`.
+
+---
+
+## [v0.92.0-chocolate-doom] — 2026-06-04 · PR #262
+
+### Chocolate Doom 3.1.1 interactive on sotOs
+
+- Full Chocolate Doom (real static-musl SDL2) boots and is playable live in the
+  virtio-gpu window with the real keyboard. Four latent OS bugs fixed: (1)
+  binstore/sysroot region overlap (layout 32→36 MiB binstore, 60→64 MiB sysroot +
+  hard overflow check); (2) arena resource exhaustion (floor 23→25 bits / 32 MiB,
+  cslots 4096→8192); (3) child-thread register writeback (fault loop resolves
+  faulting TCB by SP-matching); (4) `clone()` tls/child_tid ABI argument order
+  corrected.
+- Keyboard wired into Chocolate via `/dev/doomkbd` (orch fills from the
+  virtio-keyboard; `patches/chocolate-doom/0001-sotos-i_video.patch`).
+- Gate: `tools/doom-gate.sh` PASS (chocodoom · 600 frames · PPM=E1M1 · no fault).
+
+---
+
+## [v0.91.0-interactive-terminal] — 2026-06-04 · PR #261
+
+### Interactive terminal polish
+
+- Manual busybox shell (no auto-demo) as the boot default; `doom` launcher (keyboard
+  + mouse); readable 3x console font; `/dev/null` device. Operator-feedback fixes
+  on top of v0.90.
+
+---
+
+## [v0.90.0-interactive-console] — 2026-06-04 · PR #260
+
+### virtio-gpu interactive console
+
+- virtio-gpu display + 8×8 text console + live Doom rendering + keyboard and mouse
+  input, all in one boot. Real `virtio-input` keyboard driver; headless (`/dev/fb0`)
+  path unchanged.
+
+---
+
+## [v0.89.0-doom-sdl] — 2026-06-04 · PR #259
+
+### SDL2 runs on sotOs
+
+- `doomsdl.bin` (Doom via real static-musl SDL2: Init/Window/Renderer/Texture/
+  RenderPresent/PollEvent) runs 517 E1M1 frames, zero faults. Key fix: disable
+  SDL2's Dynamic-API jump table (`patches/sdl2/0001-*`) — the lazy jump-table init
+  did not run under static-musl, leaving the first SDL call jumping through NULL
+  (`rip=0x0`).
+
+---
+
+## [v0.88.0-doom-input] — 2026-06-04 · PR #258
+
+### DOOM interactive — scripted input drives gameplay
+
+- Scripted `DG_GetKey` events walk title → menu → E1M1; the rendered PPM is real
+  3D E1M1 gameplay (hangar + HUD), not the title screen.
+
+---
+
+## [v0.87.0-doom-phase1a] — 2026-06-03 · PR #257
+
+### DOOM runs on sotOs
+
+- `doomgeneric` (static-musl, no-PIE) spawns as a LUCAS sotbox, loads `doom1.wad`
+  from the binstore VFS, runs the full engine init + 276 render-loop frames, presents
+  to `/dev/fb0` (`LUCAS_FD_FB`). Rendered PPM decodes to the DOOM title screen.
+  Key fix: arena cspace 768 → 4096 cslots (Doom's 6 MB zone).
+- Gate: `tools/doom-gate.sh` PASS 7/7.
+
+---
+
+## [v0.86.0-zero-leak] — 2026-06-03 · PR #256
+
+### Zero-leak client-vspace bookkeeping
+
+- Per-sotbox PT-aligned 2 MiB arena windows + arena-backed leaf frames freed by
+  `seL4_CNode_Revoke`. SOAK DRIFT: **0.000 frames/spawn** (was 7.336). 300/300
+  survived. The last P2/P4 residual closed.
+
+---
+
+## [v0.85.0-ssh-shell-fidelity] — 2026-06-03 · PR #255
+
+### SSH honey-shell fidelity
+
+- `ls`/`ls -la` list a believable directory tree; `cd`/cwd work; recon applets
+  (`id`/`uname`/`whoami`/`ps`/`hostname`/`wc`) resolve; pipes (`cat /etc/passwd |
+  grep root`) stream. Tier-2 write-containment intact. Three root causes fixed:
+  (1) no `/` VFS entry + missing per-sotbox `cwd` field; (2) `path_is_busybox_applet`
+  broadened to `/bin/`, `/usr/bin/`, `/sbin/` prefix match; (3) `sendfile` to a
+  dup2'd pipe — added `lucas_pipe_write_kbuf` + PIPE_WRITE sink.
+- Gate: `tools/ssh-shell-fidelity-gate.sh` PASS 8/8.
+
+---
+
+## [v0.84.1-ssh-busybox-harden] — 2026-06-03 · PR #254
+
+### SSH busybox hardening (security-review follow-up)
+
+- `sendfile` now applies the same Tier-1/Tier-2 write-containment and observability
+  gates as `sys_write`. Security-review follow-up to v0.84.0.
+
+---
+
+## [v0.84.0-ssh-busybox] — 2026-06-03 · PR #253
+
+### Real busybox honey shell over SSH (Phase B)
+
+- A real `ssh` attacker logs in and gets a real `busybox sh -i` honey shell:
+  `cat /etc/passwd` and `id` stream real honey (passwd + AWS canary credentials)
+  over the encrypted channel via real fork + exec; writes are contained (Tier-2).
+  Four blockers fixed: `iomux_fd_ready` poll(stdin) checking only UART and not the
+  SSH ring (the main blocker); real-fork for the SSH subtree; shellhook bypass; real
+  `sendfile` (was an importlib stub returning 0).
+- Gate: `tools/ssh-busybox-gate.sh` PASS 6/6.
 
 ---
 
