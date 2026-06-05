@@ -26,6 +26,7 @@
 #include <net-phantom/personae.h>
 #include <net-phantom/inbound_http.h>
 #include <net-phantom/inbound_ssh.h>
+#include <net-phantom/tls13.h>
 #include <sotnet/bytepipe.h>
 #include <sotnet/bytepipe_frame.h>
 #include "tls_selftest.h"
@@ -138,6 +139,135 @@ static tls_sess_t *tls_sess_get_inbound(uint16_t conn_id) {
     printf("[phantom-srv] inbound TLS session open · conn=%u slot=%ld\n",
            conn_id, (long)(s - g_tls_in_sess));
     return s;
+}
+
+/* ε1 · TLS 1.3 inbound sessions, keyed by conn_id, separate LRU from the 1.2 table. */
+#define TLS13_IN_MAX 4
+static tls13_sess_t g_tls13_in[TLS13_IN_MAX];
+static uint32_t     g_tls13_in_clock;
+
+/* per-conn version decision: 0 = undecided, 1 = TLS1.3, 2 = TLS1.2 (mine2g).
+ * last_use is a monotonic tick bumped on every hit and on insert; used for LRU
+ * eviction when the table is full (mirrors tls13_in_get / tls_sess_get_inbound). */
+static struct { uint16_t conn_id; uint8_t decided; uint32_t last_use; } g_tls_ver[8];
+static uint32_t g_tls_ver_clock;
+
+/* Cache-only lookup (no insert): 0 = undecided, 1 = TLS1.3, 2 = TLS1.2. */
+static uint8_t tls_ver_peek(uint16_t conn_id) {
+    for (int i = 0; i < 8; i++)
+        if (g_tls_ver[i].decided && g_tls_ver[i].conn_id == conn_id)
+            return g_tls_ver[i].decided;
+    return 0;
+}
+
+static uint8_t tls_ver_decide(uint16_t conn_id, const uint8_t *firstframe, uint32_t len) {
+    g_tls_ver_clock++;
+    for (int i = 0; i < 8; i++) {
+        if (g_tls_ver[i].decided && g_tls_ver[i].conn_id == conn_id) {
+            g_tls_ver[i].last_use = g_tls_ver_clock;
+            return g_tls_ver[i].decided;
+        }
+    }
+    int is13 = tls13_clienthello_offers_13(firstframe, len);
+    uint8_t d = (is13 == 1) ? 1 : 2;
+    /* find a free slot; if full, evict the least-recently-used entry so only a
+     * stale/finished conn is displaced (never an active mid-handshake conn). */
+    int lru_idx = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!g_tls_ver[i].decided) { lru_idx = i; break; }
+        if (g_tls_ver[i].last_use < g_tls_ver[lru_idx].last_use) lru_idx = i;
+    }
+    g_tls_ver[lru_idx].conn_id  = conn_id;
+    g_tls_ver[lru_idx].decided  = d;
+    g_tls_ver[lru_idx].last_use = g_tls_ver_clock;
+    return d;
+}
+
+/* ε1 · LEADING-RECORD REASSEMBLY.  A real `openssl s_client` ClientHello is
+ * ~1.4 KiB and arrives as TWO inbound frames (the kernel MSS splits it, e.g.
+ * 1460 + 4 bytes — observed live).  The version decision (tls_ver_decide) must
+ * see a COMPLETE TLS record: the truncated first frame parses as -1 (record
+ * claims more bytes than present) → tls_ver_decide would wrongly default to the
+ * 1.2 path → BearSSL gets a 1.3 ClientHello → handshake_failure.
+ *
+ * So for an UNDECIDED conn we buffer inbound frames here until the leading TLS
+ * record (5-byte header + declared fragment) is fully present, then hand the
+ * complete record to the dispatcher.  Once the version is decided the cache
+ * short-circuits and frames flow straight through (the 1.3 feed / BearSSL pump
+ * both reassemble subsequent records internally).
+ *
+ * Returns 1 with (*out_ptr,*out_len) set to the complete leading record when
+ * ready; 0 if more frames are needed (caller must wait).  -1 on overflow. */
+#define TLS443_REASM_MAX 4
+static struct {
+    int      used;
+    uint16_t conn_id;
+    uint32_t last_use;
+    uint32_t len;
+    uint8_t  buf[18432];          /* > any single ClientHello record (16 KiB max frag + slack) */
+} g_tls443_reasm[TLS443_REASM_MAX];
+static uint32_t g_tls443_reasm_clock;
+
+static int tls443_reassemble_leading_record(uint16_t conn_id,
+                                            const uint8_t *frame, uint32_t len,
+                                            const uint8_t **out_ptr, uint32_t *out_len) {
+    g_tls443_reasm_clock++;
+    int idx = -1;
+    for (int i = 0; i < TLS443_REASM_MAX; i++)
+        if (g_tls443_reasm[i].used && g_tls443_reasm[i].conn_id == conn_id) { idx = i; break; }
+    if (idx < 0) {
+        /* Fast path: a single frame already carries a complete leading record →
+         * no buffering needed (the common case for small ClientHellos). */
+        if (len >= 5) {
+            uint32_t reclen = 5u + (((uint32_t)frame[3] << 8) | frame[4]);
+            if (len >= reclen) { *out_ptr = frame; *out_len = len; return 1; }
+        }
+        /* Allocate a reassembly slot (LRU-evict if full). */
+        int lru = 0;
+        for (int i = 0; i < TLS443_REASM_MAX; i++) {
+            if (!g_tls443_reasm[i].used) { lru = i; break; }
+            if (g_tls443_reasm[i].last_use < g_tls443_reasm[lru].last_use) lru = i;
+        }
+        idx = lru;
+        g_tls443_reasm[idx].used = 1;
+        g_tls443_reasm[idx].conn_id = conn_id;
+        g_tls443_reasm[idx].len = 0;
+    }
+    g_tls443_reasm[idx].last_use = g_tls443_reasm_clock;
+    if (g_tls443_reasm[idx].len + len > sizeof g_tls443_reasm[idx].buf) {
+        g_tls443_reasm[idx].used = 0;           /* overflow · drop */
+        return -1;
+    }
+    memcpy(g_tls443_reasm[idx].buf + g_tls443_reasm[idx].len, frame, len);
+    g_tls443_reasm[idx].len += len;
+    /* Complete leading record yet? */
+    if (g_tls443_reasm[idx].len >= 5) {
+        uint8_t *b = g_tls443_reasm[idx].buf;
+        uint32_t reclen = 5u + (((uint32_t)b[3] << 8) | b[4]);
+        if (g_tls443_reasm[idx].len >= reclen) {
+            *out_ptr = g_tls443_reasm[idx].buf;
+            *out_len = g_tls443_reasm[idx].len;  /* hand over everything buffered */
+            g_tls443_reasm[idx].used = 0;        /* release; later frames pass through */
+            return 1;
+        }
+    }
+    return 0;                                    /* need more frames */
+}
+
+static tls13_sess_t *tls13_in_get(uint16_t conn_id) {
+    g_tls13_in_clock++;
+    tls13_sess_t *lru = &g_tls13_in[0];
+    for (int i = 0; i < TLS13_IN_MAX; i++) {
+        tls13_sess_t *s = &g_tls13_in[i];
+        if (s->used && s->conn_id == conn_id) { s->last_seen = g_tls13_in_clock; return s; }
+        if (!s->used) lru = s;
+        else if (lru->used && s->last_seen < lru->last_seen) lru = s;
+    }
+    memset(lru, 0, sizeof *lru);
+    lru->used = 1; lru->conn_id = conn_id; lru->last_seen = g_tls13_in_clock;
+    printf("[phantom-srv] inbound TLS1.3 session open · conn=%u slot=%ld\n",
+           conn_id, (long)(lru - g_tls13_in));
+    return lru;
 }
 
 int main(int argc, char *argv[]) {
@@ -455,58 +585,101 @@ int main(int argc, char *argv[]) {
                             printf("[phantom-srv] ssh-shell KILL · conn=%u → orch\n", fh.conn_id);
                         }
                     } else if (fh.local_port == 443) {
-                        /* N2-R Phase C · terminate real TLS per conn_id, serve http_route
-                         * inside the tunnel.  Reuses the SHIPPED BearSSL record-pump. */
-                        tls_sess_t *s = tls_sess_get_inbound(fh.conn_id);
-                        br_ssl_engine_context *eng = &s->sc.eng;
-                        /* feed the client's record bytes (handshake or app-data) */
-                        uint32_t fed = 0;
-                        while (fed < fh.len) {
-                            size_t rl = 0; unsigned char *rb = br_ssl_engine_recvrec_buf(eng, &rl);
-                            if (rl == 0) break;
-                            size_t k = (fh.len - fed < rl) ? (size_t)(fh.len - fed) : rl;
-                            memcpy(rb, fbuf + fed, k); br_ssl_engine_recvrec_ack(eng, k);
-                            fed += (uint32_t)k;
-                        }
-                        /* Drain ALL decrypted app-data this doorbell (a request may span
-                         * multiple TLS records in one frame).  recvapp-once would leave a
-                         * leftover chunk → a spurious 2nd response next doorbell. */
-                        for (;;) {
-                            size_t al = 0; unsigned char *ab = br_ssl_engine_recvapp_buf(eng, &al);
-                            if (!ab || al == 0) break;
-                            uint32_t rlen = http_route(ab, (uint32_t)al, respbuf, sizeof respbuf);
-                            br_ssl_engine_recvapp_ack(eng, al);
-                            size_t off = 0;
-                            while (off < rlen) {
-                                size_t wl = 0; unsigned char *wb = br_ssl_engine_sendapp_buf(eng, &wl);
-                                if (!wb || wl == 0) break;
-                                size_t k = (rlen - off < wl) ? (rlen - off) : wl;
-                                memcpy(wb, respbuf + off, k); br_ssl_engine_sendapp_ack(eng, k);
-                                off += k;
+                        /* ε1 · the version decision needs a COMPLETE leading TLS
+                         * record (the ClientHello), which a real openssl client
+                         * splits across frames.  While undecided, reassemble; once
+                         * decided, frames flow straight through (both paths buffer
+                         * subsequent records internally). */
+                        const uint8_t *dbuf = fbuf;
+                        uint32_t       dlen = fh.len;
+                        if (tls_ver_peek(fh.conn_id) == 0) {
+                            const uint8_t *rec = NULL; uint32_t reclen = 0;
+                            int rr = tls443_reassemble_leading_record(fh.conn_id, fbuf, fh.len, &rec, &reclen);
+                            if (rr == 0) continue;                 /* need more frames */
+                            if (rr < 0) {                          /* overflow · drop conn */
+                                printf("[phantom-srv] inbound TLS · conn=%u leading-record overflow\n", fh.conn_id);
+                                continue;
                             }
-                            br_ssl_engine_flush(eng, 0);
+                            dbuf = rec; dlen = reclen;
                         }
-                        /* drain TLS records (handshake and/or encrypted reply) to in_p2c.
-                         * No backpressure: cap each record to the frameable size and ALWAYS
-                         * ack what BearSSL offered (never under-ack → no infinite re-offer). */
-                        uint32_t pushed = 0;
-                        const uint32_t push_limit = BYTEPIPE_DATA_BYTES - BYTEPIPE_FRAME_HDR_SZ;
-                        for (;;) {
-                            size_t sl = 0; unsigned char *sb = br_ssl_engine_sendrec_buf(eng, &sl);
-                            if (sl == 0) break;
-                            uint32_t k = (uint32_t)(sl > push_limit ? push_limit : sl);
-                            (void)bytepipe_push_frame(in_p2c, fh.conn_id, 443, sb, k);
-                            br_ssl_engine_sendrec_ack(eng, (size_t)k);
-                            pushed += k;
-                        }
-                        unsigned st = br_ssl_engine_current_state(eng);
-                        if (!s->announced && (st & BR_SSL_SENDAPP) && br_ssl_engine_last_error(eng) == 0) {
-                            printf("[phantom-srv] inbound TLS handshake complete · conn=%u\n", fh.conn_id);
-                            s->announced = 1;
-                        }
-                        int terr = br_ssl_engine_last_error(eng);
-                        if (terr != 0) { printf("[phantom-srv] inbound TLS error · conn=%u err=%d\n", fh.conn_id, terr); s->used = 0; }
-                        if (pushed) printf("[phantom-srv] inbound HTTPS · conn=%u pushed=%u bytes\n", fh.conn_id, pushed);
+                        if (tls_ver_decide(fh.conn_id, dbuf, dlen) == 1) {
+                            /* ε1 · TLS 1.3 path: feed the inbound frame; push any produced records. */
+                            tls13_sess_t *t = tls13_in_get(fh.conn_id);
+                            /* server flight (SH+EE+Cert+CertVerify+Finished) < 2 KiB; 8192 is ample */
+                            static uint8_t t13_out[8192];
+                            uint32_t t13_olen = 0;
+                            int rc = tls13_inbound_feed(t, dbuf, dlen, t13_out, sizeof t13_out, &t13_olen, http_route);
+                            if (rc == 0 && t13_olen) {
+                                uint32_t off = 0;
+                                const uint32_t lim = BYTEPIPE_DATA_BYTES - BYTEPIPE_FRAME_HDR_SZ;
+                                while (off < t13_olen) {
+                                    uint32_t k = (t13_olen - off < lim) ? (t13_olen - off) : lim;
+                                    bytepipe_push_frame(in_p2c, fh.conn_id, 443, t13_out + off, k);
+                                    off += k;
+                                }
+                            }
+                            if (rc != 0) {
+                                printf("[phantom-srv] inbound TLS1.3 error · conn=%u\n", fh.conn_id);
+                                t->used = 0;
+                            } else {
+                                printf("[phantom-srv] inbound TLS1.3 · conn=%u in=%u out=%u\n",
+                                       fh.conn_id, dlen, t13_olen);
+                            }
+                        } else {
+                            /* TLS 1.2 mine2g path — UNCHANGED */
+                            /* N2-R Phase C · terminate real TLS per conn_id, serve http_route
+                             * inside the tunnel.  Reuses the SHIPPED BearSSL record-pump. */
+                            tls_sess_t *s = tls_sess_get_inbound(fh.conn_id);
+                            br_ssl_engine_context *eng = &s->sc.eng;
+                            /* feed the client's record bytes (handshake or app-data) */
+                            uint32_t fed = 0;
+                            while (fed < dlen) {
+                                size_t rl = 0; unsigned char *rb = br_ssl_engine_recvrec_buf(eng, &rl);
+                                if (rl == 0) break;
+                                size_t k = (dlen - fed < rl) ? (size_t)(dlen - fed) : rl;
+                                memcpy(rb, dbuf + fed, k); br_ssl_engine_recvrec_ack(eng, k);
+                                fed += (uint32_t)k;
+                            }
+                            /* Drain ALL decrypted app-data this doorbell (a request may span
+                             * multiple TLS records in one frame).  recvapp-once would leave a
+                             * leftover chunk → a spurious 2nd response next doorbell. */
+                            for (;;) {
+                                size_t al = 0; unsigned char *ab = br_ssl_engine_recvapp_buf(eng, &al);
+                                if (!ab || al == 0) break;
+                                uint32_t rlen = http_route(ab, (uint32_t)al, respbuf, sizeof respbuf);
+                                br_ssl_engine_recvapp_ack(eng, al);
+                                size_t off = 0;
+                                while (off < rlen) {
+                                    size_t wl = 0; unsigned char *wb = br_ssl_engine_sendapp_buf(eng, &wl);
+                                    if (!wb || wl == 0) break;
+                                    size_t k = (rlen - off < wl) ? (rlen - off) : wl;
+                                    memcpy(wb, respbuf + off, k); br_ssl_engine_sendapp_ack(eng, k);
+                                    off += k;
+                                }
+                                br_ssl_engine_flush(eng, 0);
+                            }
+                            /* drain TLS records (handshake and/or encrypted reply) to in_p2c.
+                             * No backpressure: cap each record to the frameable size and ALWAYS
+                             * ack what BearSSL offered (never under-ack → no infinite re-offer). */
+                            uint32_t pushed = 0;
+                            const uint32_t push_limit = BYTEPIPE_DATA_BYTES - BYTEPIPE_FRAME_HDR_SZ;
+                            for (;;) {
+                                size_t sl = 0; unsigned char *sb = br_ssl_engine_sendrec_buf(eng, &sl);
+                                if (sl == 0) break;
+                                uint32_t k = (uint32_t)(sl > push_limit ? push_limit : sl);
+                                (void)bytepipe_push_frame(in_p2c, fh.conn_id, 443, sb, k);
+                                br_ssl_engine_sendrec_ack(eng, (size_t)k);
+                                pushed += k;
+                            }
+                            unsigned st = br_ssl_engine_current_state(eng);
+                            if (!s->announced && (st & BR_SSL_SENDAPP) && br_ssl_engine_last_error(eng) == 0) {
+                                printf("[phantom-srv] inbound TLS handshake complete · conn=%u\n", fh.conn_id);
+                                s->announced = 1;
+                            }
+                            int terr = br_ssl_engine_last_error(eng);
+                            if (terr != 0) { printf("[phantom-srv] inbound TLS error · conn=%u err=%d\n", fh.conn_id, terr); s->used = 0; }
+                            if (pushed) printf("[phantom-srv] inbound HTTPS · conn=%u pushed=%u bytes\n", fh.conn_id, pushed);
+                        } /* end TLS 1.2 mine2g else */
                     } else {
                         /* Unknown ports keep echoing (harmless). */
                         bytepipe_push_frame(in_p2c, fh.conn_id, fh.local_port, fbuf, fh.len);
