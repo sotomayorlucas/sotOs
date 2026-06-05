@@ -46,6 +46,36 @@ Phases referenced below:
 
 ---
 
+## [v1.0.0-rc1-deception-host] — 2026-06-05
+
+**Release-candidate freeze of the deception host (v0.84 → v0.99).** No new
+features — this candidate validates that the whole accumulated system composes
+without degradation, and fixes the one regression the freeze exposed.
+
+### Validation
+- `scripts/v1.0-rc1-validate.sh` (`just v1-rc1`) — clean rebuild + the gate suite
+  off one image + a composite "no fault anywhere" scan. **Verdict: PASS.**
+- Cert: `docs/v1.0-release-cert.md`; compat matrix + known-limitations docs.
+- Gates green: tls13 (1.3+1.2), abi (zero ENOSYS), python-honey, f12, bbsh,
+  test-tls13-unit, test_ja3s.py (1.2 JA3S). doom + ssh-busybox are env-flaky soft
+  WARNs (operator-KVM-verified).
+
+### Fixed — fork-child arena-revoke lifetime (the freeze finding)
+- A fork child's TEXT+RODATA frames were RO cap-copies of the **parent's**
+  per-sotbox arena; a sharer could outlive the owner → `sotbox_destroy(owner)` →
+  `arena revoked` pulled the frames → the still-runnable sharer ifetch-faulted at
+  its ELF entry → 64-VMFault cap → `exited code=139` (×8 in the full-demo boot;
+  baseline had 0). A **pre-existing race masked by the phantom DNS_PLANT flood**
+  and unmasked by v0.98's (correct) flood-fix (bisect: v0.97 clean → v0.98 exposed).
+- **Fix:** the `fork.c:486-490` contract is now an executable invariant — *no
+  runnable TCB may retain an executable translation to frames of a revoked arena.*
+  `sotbox_destroy(owner)` does an **ordered teardown** of dependent TEXT sharers
+  (`text_owner_slot` → transitive root) before the arena revoke; a fault-loop
+  classifier reaps a stale sharer fault immediately. Re-verified: `code=139` 8→0,
+  fork-bomb still frozen, arenas steady 8/8 (no new leak).
+
+---
+
 ## [v0.99.0-tls13-e1-core] — 2026-06-05 · PR #271
 
 ### TLS 1.3 ε1 — hand-rolled full interop on :443
