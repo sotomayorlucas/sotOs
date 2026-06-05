@@ -1,7 +1,7 @@
 # Pozo ε — TLS 1.3 on sotOs · design
 
 **Date:** 2026-06-05
-**Status:** approved (brainstorm) → ε1 goes to writing-plans next
+**Status:** ε1 ✅ shipped (v0.99.0 #271) · ε2 ✅ shipped (v1.1.0 #274) · ε3 next
 **Pillar:** 1 (semantic deception / wire fidelity). The last/hardest manifesto pozo.
 
 ## Goal
@@ -158,15 +158,19 @@ captured. Harness extends `tools/ja3s.py` + adds JA4S.
   in-guest reference where possible (the β-arc lesson: host unit test is the gate).
 
 ## Decomposition (each sub-arc ships its own PR + version)
-- **ε1 — core (marquee):** 0x1301 + X25519, **full interop**. dispatch/peek, key
-  schedule, record layer, EE/Cert/CertVerify-PSS/Finished, HRR, app-data → persona.
-  `openssl s_client -tls1_3` completes + persona body. **This spec's plan target.**
-- **ε2 — extra groups:** key_share secp256r1 + secp384r1 (ECDHE P-256/P-384).
-- **ε3 — extra suites:** 0x1303 ChaCha20-Poly1305 + 0x1302 AES-256-GCM-SHA384
-  (SHA-384 transcript path) → completes the full nginx set.
+- **ε1 — core (marquee): ✅ SHIPPED v0.99.0 (#271).** 0x1301 + X25519, **full
+  interop**. dispatch/peek, key schedule, record layer, EE/Cert/CertVerify-PSS/
+  Finished, HRR, app-data → persona. `openssl s_client -tls1_3` completes + persona
+  body.
+- **ε2 — extra groups: ✅ SHIPPED v1.1.0 (#274).** key_share secp256r1 + secp384r1
+  (ECDHE P-256/P-384). X-coord shared-secret trap killed (oracle-gated); group
+  selection honors the client's sent key_share + RFC 8446 §4.2.8/§4.1.4.
+- **ε3 — extra suites (NEXT):** 0x1302 AES-256-GCM-SHA384 **first** (the SHA-384
+  transcript/HKDF path — the structural change that breaks the SHA-256 assumption),
+  then 0x1303 ChaCha20-Poly1305-SHA256 → completes the full nginx set.
 - **ε4 — fingerprint:** JA3S/JA4S byte-exact vs nginx 1.3 + HRR fidelity + harness.
 
-ε1 is brainstormed/specced/planned first; ε2–ε4 each get their own cycle.
+ε1 ✅ + ε2 ✅ shipped; ε3–ε4 each get their own cycle (ε3 next).
 
 ## Out of scope (YAGNI)
 - 0-RTT / early data (reject cleanly).
