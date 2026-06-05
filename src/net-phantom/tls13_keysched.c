@@ -1,5 +1,6 @@
 #include <string.h>
 #include <net-phantom/tls13_keysched.h>
+#include <net-phantom/tls13.h>
 #include "tls13_wire.h"
 #include <bearssl.h>
 
@@ -39,4 +40,41 @@ void tls13_expand_label(const uint8_t secret[32],const char *label,
 void tls13_derive_secret(const uint8_t secret[32],const char *label,
                          const uint8_t *th,uint8_t out[32]){
     tls13_expand_label(secret,label,th,32,out,32);
+}
+
+/* RFC 8446 §7.1 key schedule.
+ *   Early   = HKDF-Extract(0, 0)
+ *   derived = Derive-Secret(Early, "derived", "")
+ *   HS      = HKDF-Extract(derived, ECDHE)
+ *   {c,s} hs traffic = Derive-Secret(HS, "{c,s} hs traffic", th_chsh)
+ *   derived2 = Derive-Secret(HS, "derived", "")
+ *   Master  = HKDF-Extract(derived2, 0)
+ */
+void tls13_key_schedule_handshake(tls13_sess_t *s, const uint8_t th_chsh[32]){
+    uint8_t zero[32]={0}, early[32], derived[32], hs[32], empty_th[32];
+    tls13_transcript_hash((const uint8_t*)"",0,empty_th);
+    tls13_hkdf_extract(NULL,0,zero,32,early);                 /* Early Secret */
+    tls13_derive_secret(early,"derived",empty_th,derived);
+    tls13_hkdf_extract(derived,32,s->ecdhe_shared,32,hs);     /* Handshake Secret */
+    tls13_derive_secret(hs,"c hs traffic",th_chsh,s->c_hs_secret);
+    tls13_derive_secret(hs,"s hs traffic",th_chsh,s->s_hs_secret);
+    tls13_expand_label(s->c_hs_secret,"key",NULL,0,s->c_hs_key,16);
+    tls13_expand_label(s->c_hs_secret,"iv", NULL,0,s->c_hs_iv,12);
+    tls13_expand_label(s->s_hs_secret,"key",NULL,0,s->s_hs_key,16);
+    tls13_expand_label(s->s_hs_secret,"iv", NULL,0,s->s_hs_iv,12);
+    tls13_expand_label(s->c_hs_secret,"finished",NULL,0,s->c_finished_key,32);
+    tls13_expand_label(s->s_hs_secret,"finished",NULL,0,s->s_finished_key,32);
+    uint8_t derived2[32]; tls13_derive_secret(hs,"derived",empty_th,derived2);
+    tls13_hkdf_extract(derived2,32,zero,32,s->master_secret); /* Master Secret */
+}
+
+/*   {c,s} ap traffic = Derive-Secret(Master, "{c,s} ap traffic", th_full) */
+void tls13_key_schedule_application(tls13_sess_t *s, const uint8_t th_full[32]){
+    uint8_t cs[32], ss[32];
+    tls13_derive_secret(s->master_secret,"c ap traffic",th_full,cs);
+    tls13_derive_secret(s->master_secret,"s ap traffic",th_full,ss);
+    tls13_expand_label(cs,"key",NULL,0,s->c_ap_key,16);
+    tls13_expand_label(cs,"iv", NULL,0,s->c_ap_iv,12);
+    tls13_expand_label(ss,"key",NULL,0,s->s_ap_key,16);
+    tls13_expand_label(ss,"iv", NULL,0,s->s_ap_iv,12);
 }
