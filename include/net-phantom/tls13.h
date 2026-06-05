@@ -4,11 +4,39 @@
 #include <stddef.h>
 
 /* ε1 scope: suite 0x1301 (AES-128-GCM-SHA256), group X25519 (0x001d). */
-#define TLS13_AES_128_GCM_SHA256 0x1301
-#define TLS13_GROUP_X25519       0x001d
+#define TLS13_AES_128_GCM_SHA256       0x1301
+/* ε3 scope: additional cipher suites. */
+#define TLS13_AES_256_GCM_SHA384       0x1302
+#define TLS13_CHACHA20_POLY1305_SHA256 0x1303
+#define TLS13_GROUP_X25519             0x001d
 /* ε2 scope: additional ECDHE key-share groups (prime curves, X-coord secret). */
-#define TLS13_GROUP_SECP256R1    0x0017
-#define TLS13_GROUP_SECP384R1    0x0018
+#define TLS13_GROUP_SECP256R1          0x0017
+#define TLS13_GROUP_SECP384R1          0x0018
+
+/* ── ε3: cipher suite descriptor ──────────────────────────────────────────
+ * Static const immutable descriptor.  hash_vtable is held as const void* so
+ * the header need not pull <bearssl.h>; tls13_keysched.c casts back to
+ * const br_hash_class*. */
+typedef enum {
+    TLS13_AEAD_AES_128_GCM = 0,
+    TLS13_AEAD_AES_256_GCM,
+    TLS13_AEAD_CHACHA20_POLY1305,
+} tls13_aead_kind_t;
+
+typedef struct tls13_suite {
+    uint16_t          id;           /* 0x1301 / 0x1302 / 0x1303              */
+    const void       *hash_vtable;  /* &br_sha256_vtable | &br_sha384_vtable */
+    uint8_t           hash_len;     /* 32 | 48                               */
+    tls13_aead_kind_t aead;
+    uint8_t           key_len;      /* 16 | 32 | 32                          */
+    uint8_t           iv_len;       /* 12 (RFC 8446 §5.3, all suites)        */
+    uint8_t           tag_len;      /* 16                                    */
+    uint8_t           finished_len; /* == hash_len                           */
+    uint16_t          sigalg;       /* 0x0804 (SHA-256) | 0x0805 (SHA-384)  */
+} tls13_suite_t;
+
+/* Lookup by wire id; returns NULL for unknown suites. */
+const tls13_suite_t *tls13_suite_by_id(uint16_t id);
 
 typedef enum {
     TLS13_ST_START = 0,      /* awaiting ClientHello */
@@ -23,7 +51,11 @@ typedef struct tls13_sess {
     uint32_t      last_seen;
     tls13_state_t st;
 
-    /* transcript: a running SHA-256 over every handshake message, in order */
+    /* ε3: active cipher suite (set on CH1, before key schedule). */
+    const tls13_suite_t *suite;
+
+    /* transcript: a running hash over every handshake message, in order.
+     * th_buf holds raw messages; hash computed on demand via suite->hash_vtable. */
     uint8_t       th_buf[16384];
     size_t        th_len;
 
@@ -38,15 +70,18 @@ typedef struct tls13_sess {
     uint16_t      ecdhe_shared_len;
     uint16_t      selected_group;
 
-    /* derived keys (AES-128 key=16, iv=12, finished/secrets=32) */
-    uint8_t       c_hs_key[16], c_hs_iv[12];
-    uint8_t       s_hs_key[16], s_hs_iv[12];
-    uint8_t       c_ap_key[16], c_ap_iv[12];
-    uint8_t       s_ap_key[16], s_ap_iv[12];
-    uint8_t       c_finished_key[32];
-    uint8_t       s_finished_key[32];
-    uint8_t       c_hs_secret[32], s_hs_secret[32];
-    uint8_t       master_secret[32];
+    /* derived keys — widened to SHA-384 max (key=32, iv=12, finished/secrets=48).
+     * ε1/ε2 (0x1301): uses first 16B of key, first 32B of finished/secrets.
+     * ε3/0x1302: uses 32B key, 48B finished/secrets.
+     * *_iv stays 12 (all suites per RFC 8446 §5.3). */
+    uint8_t       c_hs_key[32], c_hs_iv[12];
+    uint8_t       s_hs_key[32], s_hs_iv[12];
+    uint8_t       c_ap_key[32], c_ap_iv[12];
+    uint8_t       s_ap_key[32], s_ap_iv[12];
+    uint8_t       c_finished_key[48];
+    uint8_t       s_finished_key[48];
+    uint8_t       c_hs_secret[48], s_hs_secret[48];
+    uint8_t       master_secret[48];
 
     uint64_t      seq_rx;
     uint64_t      seq_tx;

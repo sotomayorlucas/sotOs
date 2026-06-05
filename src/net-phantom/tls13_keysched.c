@@ -4,6 +4,19 @@
 #include "tls13_wire.h"
 #include <bearssl.h>
 
+/* ── ε3: cipher suite table ─────────────────────────────────────────────── */
+static const tls13_suite_t SUITES[] = {
+    /* id      hash_vtable           hash_len aead                           key_len iv_len tag_len finished_len sigalg */
+    { 0x1301, &br_sha256_vtable, 32, TLS13_AEAD_AES_128_GCM,       16, 12, 16, 32, 0x0804 },
+    { 0x1302, &br_sha384_vtable, 48, TLS13_AEAD_AES_256_GCM,       32, 12, 16, 48, 0x0805 },
+    { 0x1303, &br_sha256_vtable, 32, TLS13_AEAD_CHACHA20_POLY1305, 32, 12, 16, 32, 0x0804 },
+};
+const tls13_suite_t *tls13_suite_by_id(uint16_t id) {
+    for (size_t i = 0; i < sizeof SUITES / sizeof SUITES[0]; i++)
+        if (SUITES[i].id == id) return &SUITES[i];
+    return NULL;
+}
+
 void tls13_transcript_hash(const uint8_t *msgs, size_t len, uint8_t out[32]){
     br_sha256_context c; br_sha256_init(&c); br_sha256_update(&c,msgs,len); br_sha256_out(&c,out);
 }
