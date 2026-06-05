@@ -622,8 +622,12 @@ int main(int argc, char *argv[]) {
                                 printf("[phantom-srv] inbound TLS1.3 error · conn=%u\n", fh.conn_id);
                                 t->used = 0;
                             } else {
-                                printf("[phantom-srv] inbound TLS1.3 · conn=%u in=%u out=%u\n",
-                                       fh.conn_id, dlen, t13_olen);
+                                /* ε3: report the SERVER-selected cipher suite (set on
+                                 * CH1 by select_suite) — proves the server, not just
+                                 * openssl, chose the suite. */
+                                printf("[phantom-srv] inbound TLS1.3 · conn=%u in=%u out=%u suite=0x%04x\n",
+                                       fh.conn_id, dlen, t13_olen,
+                                       (unsigned)(t->suite ? t->suite->id : 0));
                             }
                         } else {
                             /* TLS 1.2 mine2g path — UNCHANGED */
