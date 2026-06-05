@@ -416,6 +416,13 @@ test-virtio-mouse-unit:
 test-tls13-unit:
     cd src/test/tls13_host && make clean && make CC=gcc
 
+# ε1 · live-interop gate · openssl s_client -tls1_3 completes the hand-rolled
+# TLS 1.3 handshake against the honeypot :443 (hostfwd :18443) + returns the
+# nginx persona body, AND a -tls1_2 client falls back to mine2g.  Boots the
+# full system headless; NO pkill (operator QEMU holds the sotfs.img write lock).
+tls13-gate:
+    bash tools/tls13-gate.sh
+
 # Enable diagnostic traces (kernel + fs).  Rebuilds.
 # Output prefixes: [k:mrs-fault] [k:iretq] [k:sysrt] [fs] ...
 trace-on:
