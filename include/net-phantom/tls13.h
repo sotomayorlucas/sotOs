@@ -58,8 +58,11 @@ typedef struct tls13_sess {
 
     /* HelloRetryRequest (RFC 8446 §4.1.4): set once we have emitted an HRR.
      * State stays TLS13_ST_START while awaiting CH2; hrr_sent disambiguates
-     * the first ClientHello (CH1) from the retry (CH2). */
+     * the first ClientHello (CH1) from the retry (CH2). hrr_group records the
+     * group HRR asked for, so CH2 can be rejected if it key_shares a different
+     * group (§4.1.4: the client MUST send a share for the indicated group). */
     uint8_t       hrr_sent;
+    uint16_t      hrr_group;
 } tls13_sess_t;
 
 typedef uint32_t (*tls13_app_fn)(const uint8_t *req, uint32_t reqlen,

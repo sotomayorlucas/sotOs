@@ -199,6 +199,133 @@ static long find_record(const uint8_t *buf, uint32_t len, uint8_t type, uint32_t
     return -1;
 }
 
+/* Build CH (C): ONLY X25519 (0x001d) in supported_groups, but key_share is a
+ * P-256 (0x0017) share (65-byte uncompressed point, lead 0x04).
+ * RFC 8446 §4.2.8 compliance: the P-256 share must NOT be accepted because
+ * P-256 is NOT in supported_groups.  The server must fall back to HRR for the
+ * one group that IS listed (X25519). */
+static uint32_t build_ch_case_c(const uint8_t *p256_pub /* 65B */)
+{
+    chn = 0;
+    w8(0x16); w16(0x0301);
+    uint32_t rec_len_at = chn; w16(0);
+
+    uint32_t hs_start = chn;
+    w8(0x01);
+    uint32_t hs_len_at = chn; w24(0);
+    uint32_t body_start = chn;
+
+    w16(0x0303);
+    for (int i = 0; i < 32; i++) w8((uint8_t)(0xB0 + i));   /* random */
+    w8(32); for (int i = 0; i < 32; i++) w8((uint8_t)(0x20 + i)); /* session_id */
+    w16(2); w16(0x1301);                                     /* cipher_suites */
+    w8(1); w8(0x00);                                         /* compression */
+
+    uint32_t ext_len_at = chn; w16(0);
+    uint32_t ext_start = chn;
+
+    w16(0x002b); w16(3); w8(2); w16(0x0304);                 /* supported_versions */
+    /* supported_groups: ONLY X25519 (0x001d) — P-256 deliberately OMITTED. */
+    w16(0x000a); w16(4); w16(2); w16(0x001d);
+    w16(0x000d); w16(4); w16(2); w16(0x0804);                /* signature_algorithms */
+
+    /* key_share: a single P-256 share (65-byte uncompressed point) —
+     * the share group (0x0017) is NOT listed in supported_groups above. */
+    {
+        uint16_t entry    = 2 + 2 + 65;   /* group + klen + key */
+        uint16_t ext_body = 2 + entry;    /* client_shares vec len + entry */
+        w16(0x0033); w16(ext_body);
+        w16(entry);
+        w16(0x0017);                      /* secp256r1 — NOT in supported_groups */
+        w16(65);
+        wn(p256_pub, 65);
+    }
+    return finish_ch(rec_len_at, hs_start, hs_len_at, body_start, ext_len_at, ext_start);
+}
+
+/* ── case (C): RFC 8446 §4.2.8 — key_share for group NOT in supported_groups
+ *              must NOT be accepted; server falls back to HRR for the listed
+ *              servable group (X25519).  select_group() requires *_in_groups,
+ *              so the P-256 share is ignored entirely. ── */
+static int case_c_ks_not_in_groups(void)
+{
+    fprintf(stdout, "--- case C: RFC 8446 §4.2.8 — P-256 key_share NOT in supported_groups"
+            " → HRR for X25519 ---\n");
+
+    /* Reuse the oracle's on-curve P-256 point (any well-formed 65-byte
+     * uncompressed point suffices; the point is irrelevant because the share
+     * must be ignored rather than accepted). */
+    uint8_t p256[65];
+    size_t plen = oracle_cli_pub("P256", p256, sizeof p256);
+    ASSERT(plen == 65, "oracle P256 CLI_PUB is a 65-byte uncompressed point");
+
+    uint32_t chlen = build_ch_case_c(p256);
+    fprintf(stdout, "  crafted Case-C ClientHello = %u bytes\n", chlen);
+
+    /* Sanity: parser sees a P-256 share but P-256 NOT in supported_groups,
+     * and X25519 IS listed but has NO X25519 share. */
+    tls13_clienthello_t parsed;
+    ASSERT(tls13_parse_clienthello(CH, chlen, &parsed) == 0, "crafted Case-C CH parses");
+    ASSERT(parsed.ok, "CH offers TLS 1.3");
+    ASSERT(parsed.suite_1301, "CH offers suite 0x1301");
+    ASSERT(parsed.has_p256_share, "CH has a P-256 key_share (the malformed one)");
+    ASSERT(!parsed.p256_in_groups, "CH does NOT list P-256 in supported_groups");
+    ASSERT(parsed.x25519_in_groups, "CH lists X25519 in supported_groups");
+    ASSERT(!parsed.has_x25519_share, "CH has NO X25519 key_share");
+
+    tls13_sess_t s;
+    memset(&s, 0, sizeof s);
+    s.st = TLS13_ST_START;
+
+    uint8_t out[16384];
+    uint32_t outlen = 0;
+    int r = tls13_inbound_feed(&s, CH, chlen, out, sizeof out, &outlen, NULL);
+
+    /* The P-256 share must NOT be accepted: select_group() returns 0 (share
+     * present but group not in supported_groups), so the server must send
+     * a genuine HRR for X25519 (the one servable group listed). */
+    ASSERT(r == 0, "tls13_inbound_feed returns 0 (HRR path, not direct accept)");
+    ASSERT(outlen > 0, "server emitted a flight");
+    ASSERT(s.hrr_sent == 1, "s.hrr_sent == 1 (genuine HelloRetryRequest)");
+    ASSERT(s.st == TLS13_ST_START, "state still ST_START (awaiting CH2)");
+    ASSERT(s.selected_group != TLS13_GROUP_SECP256R1, "selected_group is NOT P-256 (0x0017)");
+
+    /* The flight must carry the HRR special random — confirms HRR not ServerHello. */
+    int saw_hrr = 0;
+    for (uint32_t i = 0; i + 32 <= outlen; i++)
+        if (memcmp(out + i, HRR_RANDOM, 32) == 0) { saw_hrr = 1; break; }
+    ASSERT(saw_hrr, "server flight carries the HRR special random");
+
+    /* The HRR key_share must name X25519 (0x001d) — the listed servable group. */
+    uint32_t shoff = 0;
+    long shlen = find_record(out, outlen, 0x16, &shoff);
+    ASSERT(shlen > 0, "HRR record located");
+    const uint8_t *hs = out + shoff;
+    ASSERT(hs[0] == 0x02, "HRR handshake type 0x02 (server_hello)");
+    int found_hrr_x25519_ks = 0;
+    for (long i = 0; i + 6 <= shlen; i++) {
+        if (hs[i]==0x00 && hs[i+1]==0x33 && hs[i+2]==0x00 && hs[i+3]==0x02 &&
+            hs[i+4]==0x00 && hs[i+5]==0x1d) { found_hrr_x25519_ks = 1; break; }
+    }
+    ASSERT(found_hrr_x25519_ks, "HRR key_share names X25519 (0033 0002 001d)");
+
+    /* No P-256 ServerHello — confirm the malformed share was not acted upon. */
+    int found_p256_sh = 0;
+    for (long i = 0; i + 8 <= shlen; i++) {
+        if (hs[i]==0x00 && hs[i+1]==0x33 &&
+            (((uint16_t)hs[i+2]<<8)|hs[i+3]) == (uint16_t)(4 + 65) &&
+            (((uint16_t)hs[i+4]<<8)|hs[i+5]) == 0x0017) { found_p256_sh = 1; break; }
+    }
+    ASSERT(!found_p256_sh, "NO P-256 ServerHello key_share in response (share was ignored)");
+
+    /* No handshake keys derived: HRR precedes the key schedule. */
+    int hs_zero = 1;
+    for (int i = 0; i < 16; i++) if (s.s_hs_key[i]) { hs_zero = 0; break; }
+    ASSERT(hs_zero, "no handshake key derived yet (HRR is pre-key-schedule)");
+
+    return 0;
+}
+
 /* ── case (A): P-256 share is honored DIRECTLY (no HRR) ── */
 static int case_p256_direct(void)
 {
@@ -342,9 +469,11 @@ static int case_genuine_hrr(void)
 
 int main(void)
 {
-    fprintf(stdout, "=== test_hrr: P-256 direct-accept + genuine HelloRetryRequest ===\n");
-    if (case_p256_direct() != 0)  return 1;
-    if (case_genuine_hrr() != 0)  return 1;
+    fprintf(stdout, "=== test_hrr: P-256 direct-accept + genuine HelloRetryRequest"
+            " + §4.2.8 regression ===\n");
+    if (case_p256_direct() != 0)       return 1;
+    if (case_genuine_hrr() != 0)       return 1;
+    if (case_c_ks_not_in_groups() != 0) return 1;
     fprintf(stdout, "=== PASS ===\n");
     return 0;
 }

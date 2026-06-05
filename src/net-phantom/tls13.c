@@ -794,10 +794,14 @@ int tls13_derive_ecdhe_for_test(tls13_sess_t *s, uint16_t group,
  * common single-share ClientHello is honored as-sent regardless. */
 static uint16_t select_group(const tls13_clienthello_t *ch)
 {
-    if (ch->has_x25519_share) return TLS13_GROUP_X25519;
-    if (ch->has_p256_share)   return TLS13_GROUP_SECP256R1;
-    if (ch->has_p384_share)   return TLS13_GROUP_SECP384R1;
-    return 0;   /* no usable share → caller decides HRR vs reject */
+    /* RFC 8446 §4.2.8: a KeyShareEntry's group MUST be in supported_groups. A
+     * usable share requires BOTH the share AND the group listed — else a
+     * malformed CH (key_share for a group it didn't list) could bypass the HRR
+     * fallback. Require has_*_share && *_in_groups for each. */
+    if (ch->has_x25519_share && ch->x25519_in_groups) return TLS13_GROUP_X25519;
+    if (ch->has_p256_share   && ch->p256_in_groups)   return TLS13_GROUP_SECP256R1;
+    if (ch->has_p384_share   && ch->p384_in_groups)   return TLS13_GROUP_SECP384R1;
+    return 0;   /* no usable (shared AND listed) group → caller decides HRR vs reject */
 }
 
 int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
@@ -894,7 +898,8 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 { static const uint8_t ccs[6] = {0x14,0x03,0x03,0x00,0x01,0x01};
                   memcpy(out + opos, ccs, 6); opos += 6; }
 
-                s->hrr_sent = 1;
+                s->hrr_sent  = 1;
+                s->hrr_group = hrr_group;   /* CH2 must key_share THIS group (§4.1.4) */
                 /* Stay in ST_START awaiting CH2 (hrr_sent disambiguates). */
                 continue;
             }
@@ -907,7 +912,12 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 if (ch.session_id_len)
                     memcpy(s->legacy_session_id, ch.session_id, ch.session_id_len);
             } else {
-                /* HRR path: th_buf already holds synthetic||HRR; append CH2.
+                /* HRR path: RFC 8446 §4.1.4 — CH2 MUST carry a key_share for the
+                 * exact group HRR asked for. Reject a CH2 that switched groups
+                 * (a compliant client never does this; rejecting keeps the
+                 * transcript/secret coherent instead of failing opaquely later). */
+                if (pick != s->hrr_group) { s->st = TLS13_ST_ERR; return -1; }
+                /* th_buf already holds synthetic||HRR; append CH2.
                  * Do NOT reset, do NOT re-derive the session_id (HRR echoed it). */
                 if (th_append(s, frag, fraglen) < 0) { s->st = TLS13_ST_ERR; return -1; }
             }
