@@ -55,7 +55,7 @@ void tls13_key_schedule_handshake(tls13_sess_t *s, const uint8_t th_chsh[32]){
     tls13_transcript_hash((const uint8_t*)"",0,empty_th);
     tls13_hkdf_extract(NULL,0,zero,32,early);                 /* Early Secret */
     tls13_derive_secret(early,"derived",empty_th,derived);
-    tls13_hkdf_extract(derived,32,s->ecdhe_shared,32,hs);     /* Handshake Secret */
+    tls13_hkdf_extract(derived,32,s->ecdhe_shared,s->ecdhe_shared_len,hs); /* Handshake Secret (IKM len = curve X-coord: 32 X25519/P-256, 48 P-384) */
     tls13_derive_secret(hs,"c hs traffic",th_chsh,s->c_hs_secret);
     tls13_derive_secret(hs,"s hs traffic",th_chsh,s->s_hs_secret);
     tls13_expand_label(s->c_hs_secret,"key",NULL,0,s->c_hs_key,16);

@@ -49,10 +49,29 @@ static void unhex(const char *hex, uint8_t *out, int n){
 #define RFC_S_AP_KEY  "9f02283b6c9c07efc26bb9f2ac92e356"
 #define RFC_S_AP_IV   "cf782b88dd83549aadf1e984"
 
+/* ── ε2 task 7(c): P-384 key-schedule vector (48-byte IKM) ───────────────────
+ * Proves the keysched IKM-length change (tls13_hkdf_extract honors
+ * s->ecdhe_shared_len) is correct for P-384.  ECDHE = oracle_ecdh.py's P384
+ * SHARED (48B X-coordinate); the golden is the SAME RFC 8446 §7.1 ladder run
+ * with a 48B IKM, computed independently in Python (oracle_schedule.py P-384
+ * section, TH_CHSH = SHA-256("sotos-p384-th-chsh")).  X25519/P-256 use a 32B
+ * shared → the ladder is unchanged for them (the RFC 8448 anchor above proves
+ * byte-identity); this vector is the ONLY thing the 48B path changes. */
+#define P384_ECDHE    "40507e0769c6022e52cb96c95a0e7950e89d9a3e94ac482947fbcd8f17309dc7ca28cf6adc256f3b7a122ba20725191f"
+#define P384_TH_CHSH  "fb3b1921f218e919a47e97f61c781ed1d2ffb6fc41ffd80589692b025f6995aa"
+#define P384_C_HS_SEC "414fe14b4060c77250f76d9e0949abad53816ce67f85eb535cfcf8b6267fdbf2"
+#define P384_S_HS_SEC "8d43055e4701b58dad7511610e0902fcdb5608ae6abbc4d3cee8f9257a1e91b1"
+#define P384_C_HS_KEY "1c19be2b87b3ec7c685002484623eac6"
+#define P384_C_HS_IV  "adf8106c7ba973ef49c260c8"
+#define P384_S_HS_KEY "251ce295ad628caf5f908358c70ea48a"
+#define P384_S_HS_IV  "037f57d43c762516f7c25274"
+#define P384_MASTER   "45dc58dcac04033bd7bac639290511acea8aa387172689dfe2c260609e3c6716"
+
 int main(void){
     tls13_sess_t s; memset(&s,0,sizeof s);
     uint8_t th_chsh[32], th_full[32];
     unhex(RFC_ECDHE, s.ecdhe_shared, 32);
+    s.ecdhe_shared_len = 32;   /* X25519/P-256 path: 32B IKM (byte-identical to ε1) */
     unhex(RFC_TH_CHSH, th_chsh, 32);
     unhex(RFC_TH_FULL, th_full, 32);
 
@@ -97,6 +116,27 @@ int main(void){
     assert(memcmp(k, s.c_ap_key, 16)==0 && "c_ap_key matches independent derive");
     assert(memcmp(iv, s.c_ap_iv, 12)==0 && "c_ap_iv matches independent derive");
 
-    printf("test_schedule OK (RFC 8448 §3 anchor: all secrets/keys/ivs match)\n");
+    /* ── ε2 task 7(c): P-384 key schedule with a 48-byte IKM ────────────────
+     * Run the SAME tls13_key_schedule_handshake with ecdhe_shared_len==48 and
+     * assert every handshake secret/key/iv + master match the independent
+     * Python 48B-IKM ladder (oracle_schedule.py).  This is the only behavior the
+     * IKM-length change alters; X25519/P-256 (32B) stay byte-identical above. */
+    {
+        tls13_sess_t p; memset(&p,0,sizeof p);
+        uint8_t p_th_chsh[32];
+        unhex(P384_ECDHE, p.ecdhe_shared, 48);
+        p.ecdhe_shared_len = 48;
+        unhex(P384_TH_CHSH, p_th_chsh, 32);
+        tls13_key_schedule_handshake(&p, p_th_chsh);
+        assert(hexeq(p.c_hs_secret, P384_C_HS_SEC, 32) && "P-384 client hs traffic secret (48B IKM)");
+        assert(hexeq(p.s_hs_secret, P384_S_HS_SEC, 32) && "P-384 server hs traffic secret (48B IKM)");
+        assert(hexeq(p.c_hs_key,    P384_C_HS_KEY, 16) && "P-384 client hs key (48B IKM)");
+        assert(hexeq(p.c_hs_iv,     P384_C_HS_IV,  12) && "P-384 client hs iv (48B IKM)");
+        assert(hexeq(p.s_hs_key,    P384_S_HS_KEY, 16) && "P-384 server hs key (48B IKM)");
+        assert(hexeq(p.s_hs_iv,     P384_S_HS_IV,  12) && "P-384 server hs iv (48B IKM)");
+        assert(hexeq(p.master_secret, P384_MASTER, 32) && "P-384 master secret (48B IKM)");
+    }
+
+    printf("test_schedule OK (RFC 8448 §3 X25519 anchor + P-384 48B-IKM vector: all match)\n");
     return 0;
 }
