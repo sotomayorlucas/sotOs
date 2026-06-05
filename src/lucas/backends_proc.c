@@ -215,6 +215,41 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             { "/sys/kernel/random/boot_id",   "4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f\n" },
             { "/sys/kernel/random/uuid",      "7c2e9f10-3a4b-4d5e-9f80-1a2b3c4d5e6f\n" },
             { "/sys/kernel/pid_max",          "4194304\n" },
+            /* recon-fidelity · the checks an intruder runs to spot a rootkit /
+             * tampered kernel / network posture (all persona-consistent: a clean
+             * Ubuntu 20.04 / 5.15 database server). */
+            { "/sys/kernel/tainted",          "0\n" },   /* clean kernel · no out-of-tree modules */
+            { "/sys/kernel/yama/ptrace_scope","1\n" },   /* restricted ptrace · matches invisible=YES */
+            { "/sys/net/ipv4/ip_forward",     "0\n" },
+            { "/sys/vm/swappiness",           "60\n" },
+            { "/sys/vm/overcommit_memory",    "0\n" },
+            { "/sys/vm/mmap_min_addr",        "65536\n" },
+            { "/modules",
+              "nf_tables 245760 1 - Live 0x0000000000000000\n"
+              "ip_tables 32768 2 iptable_filter - Live 0x0000000000000000\n"
+              "ext4 921600 1 - Live 0x0000000000000000\n"
+              "virtio_net 61440 0 - Live 0x0000000000000000\n"
+              "virtio_blk 20480 2 - Live 0x0000000000000000\n"
+              "crc32c_intel 24576 0 - Live 0x0000000000000000\n" },
+            { "/swaps",
+              "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+              "/swap.img\t\t\t\tfile\t\t2097148\t\t0\t\t-2\n" },
+            { "/diskstats",
+              " 254       0 vda 128934 0 8472310 41203 88210 0 6418240 28471 0 38271 69674 0 0 0 0 0 0\n"
+              " 254       1 vda1 128400 0 8460120 40980 88100 0 6418240 28400 0 38100 69380 0 0 0 0 0 0\n" },
+            { "/net/route",
+              "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+              "eth0\t00000000\t0102000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+              "eth0\t0002000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n" },
+            { "/net/dev",
+              "Inter-|   Receive                                                |  Transmit\n"
+              " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+              "    lo: 1843920    8472    0    0    0     0          0         0  1843920    8472    0    0    0     0       0          0\n"
+              "  eth0:284719283  381726    0    0    0     0          0         0 91827364  284719    0    0    0     0       0          0\n" },
+            { "/net/udp",
+              "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+              "    0: 00000000:0044 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 18421\n" },
+            { "/key-users", "    0:    12 11/11 8/1000000 142/25000000\n" },
         };
         for (size_t i = 0; i < sizeof(T)/sizeof(T[0]); ++i) {
             if (strcmp(path, T[i].p) == 0) {
@@ -328,7 +363,11 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
     if (strcmp(path, "/cmdline") == 0 || strcmp(path, "/filesystems") == 0 ||
         strcmp(path, "/stat") == 0 || strcmp(path, "/self/environ") == 0 ||
         strcmp(path, "/self/stat") == 0 || strcmp(path, "/self/statm") == 0 ||
-        strncmp(path, "/sys/kernel", 11) == 0) {
+        strcmp(path, "/modules") == 0 || strcmp(path, "/swaps") == 0 ||
+        strcmp(path, "/diskstats") == 0 || strcmp(path, "/key-users") == 0 ||
+        strcmp(path, "/net/route") == 0 || strcmp(path, "/net/dev") == 0 ||
+        strcmp(path, "/net/udp") == 0 ||
+        strncmp(path, "/sys/", 5) == 0) {
         out->st_mode    = LX_S_IFREG | 0444;
         out->st_size    = 0;
         out->st_blksize = 4096;
