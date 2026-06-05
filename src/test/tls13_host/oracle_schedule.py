@@ -87,4 +87,36 @@ for name, val in checks:
     if got != want: ok = False
     print(f"  {status:4} {name:12} {got}")
 print("oracle reproduces RFC 8448 §3:", "PASS" if ok else "FAIL")
+
+# ── ε2 task 7(c): P-384 key-schedule vector (48-byte IKM) ───────────────────
+# Proves the keysched IKM-length change (tls13_hkdf_extract uses
+# s->ecdhe_shared_len) is correct for P-384: the SAME RFC 8446 §7.1 ladder run
+# with a 48-byte ECDHE shared secret (from oracle_ecdh.py's P384 SHARED) and a
+# fixed, reproducible transcript hash.  The C test (test_schedule.c) pins these
+# exact golden bytes and asserts tls13_key_schedule_handshake reproduces them
+# when fed s.ecdhe_shared (48B) + s.ecdhe_shared_len==48.
+P384_ECDHE = hexb(
+    "40507e0769c6022e52cb96c95a0e7950e89d9a3e94ac482947fbcd8f17309dc7"
+    "ca28cf6adc256f3b7a122ba20725191f")          # oracle_ecdh.py P384 SHARED (48B)
+P384_TH_CHSH = hashlib.sha256(b"sotos-p384-th-chsh").digest()  # fixed, reproducible
+p384_early   = hkdf_extract(None, b"\x00" * HLEN)
+p384_derived = derive_secret(p384_early, "derived", empty_th)
+p384_hs      = hkdf_extract(p384_derived, P384_ECDHE)          # 48B IKM here
+p384_c_hs    = derive_secret(p384_hs, "c hs traffic", P384_TH_CHSH)
+p384_s_hs    = derive_secret(p384_hs, "s hs traffic", P384_TH_CHSH)
+p384_c_hs_key= expand_label(p384_c_hs, "key", b"", 16)
+p384_c_hs_iv = expand_label(p384_c_hs, "iv",  b"", 12)
+p384_s_hs_key= expand_label(p384_s_hs, "key", b"", 16)
+p384_s_hs_iv = expand_label(p384_s_hs, "iv",  b"", 12)
+p384_derived2= derive_secret(p384_hs, "derived", empty_th)
+p384_master  = hkdf_extract(p384_derived2, b"\x00" * HLEN)
+print("P-384 (48B IKM) key-schedule vector:")
+print(f"  TH_CHSH      {P384_TH_CHSH.hex()}")
+print(f"  c_hs_secret  {p384_c_hs.hex()}")
+print(f"  s_hs_secret  {p384_s_hs.hex()}")
+print(f"  c_hs_key     {p384_c_hs_key.hex()}")
+print(f"  c_hs_iv      {p384_c_hs_iv.hex()}")
+print(f"  s_hs_key     {p384_s_hs_key.hex()}")
+print(f"  s_hs_iv      {p384_s_hs_iv.hex()}")
+print(f"  master       {p384_master.hex()}")
 raise SystemExit(0 if ok else 1)

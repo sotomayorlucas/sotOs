@@ -6,6 +6,9 @@
 /* ε1 scope: suite 0x1301 (AES-128-GCM-SHA256), group X25519 (0x001d). */
 #define TLS13_AES_128_GCM_SHA256 0x1301
 #define TLS13_GROUP_X25519       0x001d
+/* ε2 scope: additional ECDHE key-share groups (prime curves, X-coord secret). */
+#define TLS13_GROUP_SECP256R1    0x0017
+#define TLS13_GROUP_SECP384R1    0x0018
 
 typedef enum {
     TLS13_ST_START = 0,      /* awaiting ClientHello */
@@ -24,10 +27,16 @@ typedef struct tls13_sess {
     uint8_t       th_buf[16384];
     size_t        th_len;
 
-    /* X25519 */
-    uint8_t       srv_x25519_priv[32];
-    uint8_t       srv_x25519_pub[32];
-    uint8_t       ecdhe_shared[32];
+    /* ECDHE server ephemeral + shared secret (group-agnostic; sized for P-384).
+     * X25519: priv/pub/shared all 32B. P-256: priv 32, pub 65 (0x04||X||Y),
+     * shared 32 (X only). P-384: priv 48, pub 97, shared 48 (X only). */
+    uint8_t       srv_eph_priv[48];
+    uint16_t      srv_eph_priv_len;
+    uint8_t       srv_eph_pub[97];
+    uint16_t      srv_eph_pub_len;
+    uint8_t       ecdhe_shared[48];
+    uint16_t      ecdhe_shared_len;
+    uint16_t      selected_group;
 
     /* derived keys (AES-128 key=16, iv=12, finished/secrets=32) */
     uint8_t       c_hs_key[16], c_hs_iv[12];
@@ -49,8 +58,11 @@ typedef struct tls13_sess {
 
     /* HelloRetryRequest (RFC 8446 §4.1.4): set once we have emitted an HRR.
      * State stays TLS13_ST_START while awaiting CH2; hrr_sent disambiguates
-     * the first ClientHello (CH1) from the retry (CH2). */
+     * the first ClientHello (CH1) from the retry (CH2). hrr_group records the
+     * group HRR asked for, so CH2 can be rejected if it key_shares a different
+     * group (§4.1.4: the client MUST send a share for the indicated group). */
     uint8_t       hrr_sent;
+    uint16_t      hrr_group;
 } tls13_sess_t;
 
 typedef uint32_t (*tls13_app_fn)(const uint8_t *req, uint32_t reqlen,
@@ -68,6 +80,12 @@ typedef struct {
     uint8_t client_x25519[32];  /* valid when has_x25519_share == 1 */
     int     has_x25519_share;
     int     x25519_in_groups;   /* X25519 (0x001d) listed in supported_groups (for HRR) */
+    uint8_t client_p256[65];    /* valid when has_p256_share == 1 (0x04||X||Y) */
+    int     has_p256_share;
+    int     p256_in_groups;     /* secp256r1 (0x0017) listed in supported_groups */
+    uint8_t client_p384[97];    /* valid when has_p384_share == 1 (0x04||X||Y) */
+    int     has_p384_share;
+    int     p384_in_groups;     /* secp384r1 (0x0018) listed in supported_groups */
     int     suite_1301;         /* TLS_AES_128_GCM_SHA256 offered */
     int     sigalg_0804;        /* rsa_pss_rsae_sha256 offered */
     uint8_t session_id[32];
@@ -88,9 +106,12 @@ int tls13_clienthello_offers_13(const uint8_t *rec, uint32_t reclen);
  * Each produces one handshake message: u8(hs_type)||u24(body_len)||body.
  * Returns the total written length, or 0 on overflow (caller buf too small). */
 
-/* ServerHello (hs_type=0x02). rng_fill provides the 32-byte random. */
+/* ServerHello (hs_type=0x02). rng_fill provides the 32-byte random.
+ * key_share = u16(group) || u16(srv_pub_len) || srv_pub.
+ * srv_pub_len is the on-wire key length: 32 (X25519), 65 (P-256), 97 (P-384). */
 size_t tls13_make_serverhello(uint8_t *out, size_t cap,
-                              const uint8_t srv_pub[32],
+                              uint16_t group,
+                              const uint8_t *srv_pub, uint16_t srv_pub_len,
                               const uint8_t *session_id, uint8_t sid_len,
                               void (*rng_fill)(uint8_t *, size_t));
 
@@ -112,9 +133,9 @@ size_t tls13_make_finished(uint8_t *out, size_t cap,
 
 /* ── Task 9: HelloRetryRequest ────────────────────────────────────────────
  * HRR is a ServerHello (hs_type=0x02) carrying the fixed special random
- * (RFC 8446 §4.1.3) and a key_share extension that names X25519 (0x001d) but
- * carries NO key — asking the client to retry with an X25519 share.
+ * (RFC 8446 §4.1.3) and a key_share extension that names the selected group
+ * but carries NO key — asking the client to retry with a share for `group`.
  * Returns the total handshake-message length, or 0 on overflow. */
-size_t tls13_make_hrr(uint8_t *out, size_t cap,
+size_t tls13_make_hrr(uint8_t *out, size_t cap, uint16_t group,
                       const uint8_t *session_id, uint8_t sid_len);
 #endif

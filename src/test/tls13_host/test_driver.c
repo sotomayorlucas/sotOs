@@ -3,7 +3,13 @@
  * Feeds the REAL OpenSSL TLS 1.3 ClientHello (same capture as test_parse.c)
  * into tls13_inbound_feed and asserts the structural shape of the server's
  * first flight.  Full crypto interop against openssl is Task 11; this catches
- * structural / state-machine bugs early. */
+ * structural / state-machine bugs early.
+ *
+ * ε2 task 6 adds two group-selection cases: a hand-crafted CH that key_shares
+ * P-256 (then P-384) with a REAL on-curve client point (fetched from the
+ * oracle) must be ACCEPTED directly — ServerHello carries that group's
+ * key_share, NO HRR, state WAIT_FINISHED, and the X-coord shared secret has the
+ * curve's length. */
 #include <net-phantom/tls13.h>
 #include <stdio.h>
 #include <string.h>
@@ -108,6 +114,168 @@ static long find_record(const uint8_t *buf, uint32_t len, uint8_t type, uint32_t
     return -1;
 }
 
+/* ── ε2 task 6: prime-curve key_share ClientHello + on-curve client point ──
+ *
+ * A hand-crafted minimal TLS 1.3 ClientHello that key_shares a SINGLE prime
+ * curve (P-256 or P-384) with a real on-curve point.  The point comes from the
+ * Python ECDH oracle (CLI_PUB), so derive_ecdhe's mul() accepts it. */
+
+static uint8_t  CRAFT[1024];
+static uint32_t cn;
+static void c8 (uint8_t v)  { CRAFT[cn++] = v; }
+static void c16(uint16_t v) { CRAFT[cn++] = (uint8_t)(v >> 8); CRAFT[cn++] = (uint8_t)v; }
+static void c24(uint32_t v) { CRAFT[cn++]=(uint8_t)(v>>16); CRAFT[cn++]=(uint8_t)(v>>8); CRAFT[cn++]=(uint8_t)v; }
+static void cn_(const uint8_t *p, uint32_t n) { memcpy(CRAFT + cn, p, n); cn += n; }
+
+/* Build a CH that lists `group` in supported_groups and sends a single
+ * key_share for it (klen bytes from `cli_pub`).  Returns the record length. */
+static uint32_t build_share_ch(uint16_t group, const uint8_t *cli_pub, uint16_t klen)
+{
+    cn = 0;
+    c8(0x16); c16(0x0301);
+    uint32_t rec_len_at = cn; c16(0);
+
+    uint32_t hs_start = cn;
+    c8(0x01);
+    uint32_t hs_len_at = cn; c24(0);
+    uint32_t body_start = cn;
+
+    c16(0x0303);                              /* legacy_version */
+    for (int i = 0; i < 32; i++) c8((uint8_t)(0xA0 + i));   /* random */
+    c8(32); for (int i = 0; i < 32; i++) c8((uint8_t)(0x10 + i)); /* session_id */
+    c16(2); c16(0x1301);                      /* cipher_suites */
+    c8(1); c8(0x00);                          /* compression */
+
+    uint32_t ext_len_at = cn; c16(0);
+    uint32_t ext_start = cn;
+
+    c16(0x002b); c16(3); c8(2); c16(0x0304);  /* supported_versions */
+    c16(0x000a); c16(4); c16(2); c16(group);  /* supported_groups: just `group` */
+    c16(0x000d); c16(4); c16(2); c16(0x0804); /* signature_algorithms */
+
+    /* key_share: one KeyShareEntry for `group`. */
+    {
+        uint16_t entry    = 2 + 2 + klen;      /* group + klen + key */
+        uint16_t ext_body = 2 + entry;         /* client_shares vec len + entry */
+        c16(0x0033); c16(ext_body);
+        c16(entry);
+        c16(group);
+        c16(klen);
+        cn_(cli_pub, klen);
+    }
+
+    uint16_t extlen = (uint16_t)(cn - ext_start);
+    CRAFT[ext_len_at]     = (uint8_t)(extlen >> 8);
+    CRAFT[ext_len_at + 1] = (uint8_t)extlen;
+
+    uint32_t bodylen = cn - body_start;
+    CRAFT[hs_len_at]     = (uint8_t)(bodylen >> 16);
+    CRAFT[hs_len_at + 1] = (uint8_t)(bodylen >> 8);
+    CRAFT[hs_len_at + 2] = (uint8_t)bodylen;
+
+    uint16_t fraglen = (uint16_t)(cn - hs_start);
+    CRAFT[rec_len_at]     = (uint8_t)(fraglen >> 8);
+    CRAFT[rec_len_at + 1] = (uint8_t)fraglen;
+    return cn;
+}
+
+/* Fetch the oracle's on-curve CLI_PUB for a curve (real point so mul accepts). */
+static int hexnyb(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+static size_t oracle_cli_pub(const char *curve, uint8_t *out, size_t cap)
+{
+    FILE *p = popen("python3 oracle_ecdh.py", "r");
+    if (!p) { fprintf(stderr, "FATAL: cannot run oracle_ecdh.py\n"); exit(2); }
+    char line[1024], want[64];
+    snprintf(want, sizeof want, "%s CLI_PUB", curve);
+    size_t n = 0;
+    while (fgets(line, sizeof line, p)) {
+        if (strncmp(line, want, strlen(want)) != 0) continue;
+        const char *h = line + strlen(want);
+        while (*h == ' ') h++;
+        while (h[0] && h[1]) {
+            if (h[0]=='\n'||h[0]=='\r'||h[0]==' ') { h++; continue; }
+            int hi = hexnyb(h[0]), lo = hexnyb(h[1]);
+            if (hi < 0 || lo < 0) break;
+            if (n >= cap) { fprintf(stderr, "FATAL: CLI_PUB overflow\n"); exit(2); }
+            out[n++] = (uint8_t)((hi << 4) | lo);
+            h += 2;
+        }
+        break;
+    }
+    pclose(p);
+    return n;
+}
+
+/* Drive one prime-curve happy path: CH key_shares `group` with a real point →
+ * SH carries that group's key_share, NO HRR, WAIT_FINISHED, X-coord len = coord. */
+static int run_share_curve(const char *curve, uint16_t group,
+                           uint16_t klen, uint16_t coord_len)
+{
+    fprintf(stdout, "--- %s share CH (group 0x%04x) ---\n", curve, group);
+
+    uint8_t cli_pub[97];
+    size_t  cplen = oracle_cli_pub(curve, cli_pub, sizeof cli_pub);
+    ASSERT(cplen == klen, "oracle CLI_PUB length matches curve key length");
+
+    uint32_t chlen = build_share_ch(group, cli_pub, klen);
+    uint8_t *chbuf = malloc(chlen);
+    memcpy(chbuf, CRAFT, chlen);
+
+    tls13_sess_t s;
+    memset(&s, 0, sizeof s);
+    s.st = TLS13_ST_START;
+
+    uint8_t out[16384];
+    uint32_t outlen = 0;
+    int r = tls13_inbound_feed(&s, chbuf, chlen, out, sizeof out, &outlen, dummy_app);
+
+    ASSERT(r == 0, "tls13_inbound_feed returns 0 (prime-curve happy path)");
+    ASSERT(s.hrr_sent == 0, "no HelloRetryRequest emitted (share honored)");
+    ASSERT(s.st == TLS13_ST_WAIT_FINISHED, "state == TLS13_ST_WAIT_FINISHED");
+    ASSERT(s.selected_group == group, "session selected_group == curve");
+    ASSERT(s.ecdhe_shared_len == coord_len, "ecdhe_shared_len == X-coord length");
+
+    /* No HRR special random anywhere in the flight (the share was accepted). */
+    static const uint8_t HRR_RANDOM[32] = {
+        0xCF,0x21,0xAD,0x74,0xE5,0x9A,0x61,0x11,0xBE,0x1D,0x8C,0x02,0x1E,0x65,0xB8,0x91,
+        0xC2,0xA2,0x11,0x16,0x7A,0xBB,0x8C,0x5E,0x07,0x9E,0x09,0xE2,0xC8,0xA8,0x33,0x9C };
+    int saw_hrr = 0;
+    for (uint32_t i = 0; i + 32 <= outlen; i++)
+        if (memcmp(out + i, HRR_RANDOM, 32) == 0) { saw_hrr = 1; break; }
+    ASSERT(!saw_hrr, "server flight carries NO HRR special random");
+
+    /* ServerHello must carry a key_share for `group` with klen on the wire:
+     * pattern 00 33 <ext_body> <group> <klen> where ext_body = 4 + klen. */
+    uint32_t shoff = 0;
+    long shlen = find_record(out, outlen, 0x16, &shoff);
+    ASSERT(shlen > 0, "ServerHello record located");
+    const uint8_t *sh = out + shoff;
+    ASSERT(sh[0] == 0x02, "ServerHello handshake type 0x02");
+
+    int found_ks = 0;
+    for (long i = 0; i + 8 <= shlen; i++) {
+        if (sh[i]==0x00 && sh[i+1]==0x33 &&
+            (((uint16_t)sh[i+2]<<8)|sh[i+3]) == (uint16_t)(4 + klen) &&
+            (((uint16_t)sh[i+4]<<8)|sh[i+5]) == group &&
+            (((uint16_t)sh[i+6]<<8)|sh[i+7]) == klen) { found_ks = 1; break; }
+    }
+    ASSERT(found_ks, "ServerHello key_share names the selected group + klen");
+
+    /* Key schedule populated (handshake + app keys). */
+    int hs_zero = 1; for (int i = 0; i < 16; i++) if (s.s_hs_key[i]) { hs_zero = 0; break; }
+    ASSERT(!hs_zero, "key schedule populated s_hs_key");
+    int ap_zero = 1; for (int i = 0; i < 16; i++) if (s.s_ap_key[i]) { ap_zero = 0; break; }
+    ASSERT(!ap_zero, "key schedule populated s_ap_key");
+
+    free(chbuf);
+    return 0;
+}
+
 int main(void)
 {
     fprintf(stdout, "=== test_driver: tls13_inbound_feed server flight ===\n");
@@ -180,6 +348,11 @@ int main(void)
     ASSERT(s.th_len > chlen - 5, "transcript spans the full server flight");
 
     free(ch);
+
+    /* ── ε2 task 6: prime-curve key_share happy paths (honor the sent share) ── */
+    if (run_share_curve("P256", TLS13_GROUP_SECP256R1, 65, 32) != 0) return 1;
+    if (run_share_curve("P384", TLS13_GROUP_SECP384R1, 97, 48) != 0) return 1;
+
     fprintf(stdout, "=== PASS ===\n");
     return 0;
 }

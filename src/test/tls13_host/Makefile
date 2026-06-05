@@ -9,13 +9,14 @@ SRC_DRV   := $(SRC) ../../net-phantom/tls13.c ../../net-phantom/tls13_sign.c \
 SRC_PARSE := $(SRC_DRV)
 SRC_SER   := $(SRC_DRV)
 SRC_HRR   := $(SRC_DRV)
-TESTS := test_wire test_keysched test_schedule test_aead test_parse
-all: $(TESTS) test_sign test_serialize test_driver test_hrr
+SRC_ECDHE := $(SRC_DRV)
+# Self-checking tests: each exits non-zero (assert/abort) on failure.  test_sign
+# is the one exception (it emits bytes verified out-of-band by verify_sign.py).
+TESTS := test_wire test_keysched test_schedule test_aead test_parse \
+         test_serialize test_driver test_hrr test_ecdhe
+all: $(TESTS) test_sign
 	@for t in $(TESTS); do echo "== $$t =="; ./$$t || exit 1; done
 	@echo "== test_sign =="; ./test_sign | python3 verify_sign.py
-	@echo "== test_serialize =="; ./test_serialize
-	@echo "== test_driver =="; ./test_driver
-	@echo "== test_hrr =="; ./test_hrr
 test_wire: test_wire.c $(SRC)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 test_keysched: test_keysched.c $(SRC)
@@ -34,5 +35,7 @@ test_driver: test_driver.c $(SRC_DRV)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 test_hrr: test_hrr.c $(SRC_HRR)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
+test_ecdhe: test_ecdhe.c $(SRC_ECDHE)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 clean:
-	rm -f $(TESTS) test_sign test_serialize test_driver test_hrr
+	rm -f $(TESTS) test_sign *.o

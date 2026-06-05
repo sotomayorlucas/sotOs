@@ -108,6 +108,10 @@ static int walk_extensions(const uint8_t *rec, uint32_t reclen,
                 if (safe_u16(rec, reclen, goff + i, &grp) < 0) return -1;
                 if (grp == TLS13_GROUP_X25519) {
                     out->x25519_in_groups = 1;
+                } else if (grp == TLS13_GROUP_SECP256R1) {
+                    out->p256_in_groups = 1;
+                } else if (grp == TLS13_GROUP_SECP384R1) {
+                    out->p384_in_groups = 1;
                 }
             }
             break;
@@ -132,6 +136,16 @@ static int walk_extensions(const uint8_t *rec, uint32_t reclen,
                     !out->has_x25519_share) {
                     memcpy(out->client_x25519, rec + soff, 32);
                     out->has_x25519_share = 1;
+                } else if (grp == TLS13_GROUP_SECP256R1 && klen == 65 &&
+                           rec[soff] == 0x04 && !out->has_p256_share) {
+                    /* uncompressed point 0x04||X(32)||Y(32) */
+                    memcpy(out->client_p256, rec + soff, 65);
+                    out->has_p256_share = 1;
+                } else if (grp == TLS13_GROUP_SECP384R1 && klen == 97 &&
+                           rec[soff] == 0x04 && !out->has_p384_share) {
+                    /* uncompressed point 0x04||X(48)||Y(48) */
+                    memcpy(out->client_p384, rec + soff, 97);
+                    out->has_p384_share = 1;
                 }
                 soff += klen;
             }
@@ -319,7 +333,8 @@ size_t tls13_make_ee(uint8_t *out, size_t cap)
 
 /* ── ServerHello ─────────────────────────────────────────────────────── */
 size_t tls13_make_serverhello(uint8_t *out, size_t cap,
-                              const uint8_t srv_pub[32],
+                              uint16_t group,
+                              const uint8_t *srv_pub, uint16_t srv_pub_len,
                               const uint8_t *session_id, uint8_t sid_len,
                               void (*rng_fill)(uint8_t *, size_t))
 {
@@ -332,10 +347,14 @@ size_t tls13_make_serverhello(uint8_t *out, size_t cap,
      *  1  legacy_compression = 0x00
      *  2  extensions_len
      *  6  supported_versions ext: 002b 0002 0304
-     * 40  key_share ext:          0033 0024 001d 0020 <32 bytes pub>
+     *  8+srv_pub_len  key_share ext: 0033 <extlen> <group> <klen> <pub>
+     *      (klen = srv_pub_len = 32 X25519 / 65 P-256 / 97 P-384)
      */
-    size_t body_len = 2 + 32 + 1 + sid_len + 2 + 1 + 2 + 6 + 40;
-    size_t total    = 4 + body_len;
+    size_t ks_ext_body = 2 + 2 + (size_t)srv_pub_len;  /* group + klen + key  */
+    size_t ks_ext      = 4 + ks_ext_body;              /* ext type + ext_len  */
+    size_t ext_total   = 6 + ks_ext;                   /* supp_ver + key_share */
+    size_t body_len    = 2 + 32 + 1 + sid_len + 2 + 1 + 2 + ext_total;
+    size_t total       = 4 + body_len;
     CHK_CAP(total, cap);
 
     uint8_t *p = out;
@@ -364,21 +383,21 @@ size_t tls13_make_serverhello(uint8_t *out, size_t cap,
     /* legacy_compression */
     p += tls13_wr8(p, 0x00);
 
-    /* extensions_len = 6 + 40 = 46 */
-    p += tls13_wr16(p, 46);
+    /* extensions_len = supported_versions(6) + key_share(8+srv_pub_len) */
+    p += tls13_wr16(p, (uint16_t)ext_total);
 
     /* supported_versions: type=0x002b, len=2, selected=0x0304 */
     p += tls13_wr16(p, 0x002b);
     p += tls13_wr16(p, 0x0002);
     p += tls13_wr16(p, 0x0304);
 
-    /* key_share: type=0x0033, ext_body_len=36, group=0x001d, key_len=32, key */
+    /* key_share: type=0x0033, ext_body_len, group, key_len, key */
     p += tls13_wr16(p, 0x0033);
-    p += tls13_wr16(p, 36);          /* ext body = group(2)+klen(2)+key(32) */
-    p += tls13_wr16(p, 0x001d);     /* X25519 */
-    p += tls13_wr16(p, 32);         /* key length */
-    memcpy(p, srv_pub, 32);
-    p += 32;
+    p += tls13_wr16(p, (uint16_t)ks_ext_body); /* group(2)+klen(2)+key(klen) */
+    p += tls13_wr16(p, group);
+    p += tls13_wr16(p, srv_pub_len);
+    memcpy(p, srv_pub, srv_pub_len);
+    p += srv_pub_len;
 
     return (size_t)(p - out);
 }
@@ -394,7 +413,7 @@ static const uint8_t TLS13_HRR_RANDOM[32] = {
     0xC2,0xA2,0x11,0x16,0x7A,0xBB,0x8C,0x5E,0x07,0x9E,0x09,0xE2,0xC8,0xA8,0x33,0x9C
 };
 
-size_t tls13_make_hrr(uint8_t *out, size_t cap,
+size_t tls13_make_hrr(uint8_t *out, size_t cap, uint16_t group,
                       const uint8_t *session_id, uint8_t sid_len)
 {
     /* Body:
@@ -406,7 +425,7 @@ size_t tls13_make_hrr(uint8_t *out, size_t cap,
      *  1  legacy_compression = 0x00
      *  2  extensions_len
      *  6  supported_versions ext: 002b 0002 0304
-     *  6  key_share ext:          0033 0002 001d   (selected group, NO key)
+     *  6  key_share ext:          0033 0002 <group>  (selected group, NO key)
      */
     size_t body_len = 2 + 32 + 1 + sid_len + 2 + 1 + 2 + 6 + 6;
     size_t total    = 4 + body_len;
@@ -446,11 +465,11 @@ size_t tls13_make_hrr(uint8_t *out, size_t cap,
     p += tls13_wr16(p, 0x0002);
     p += tls13_wr16(p, 0x0304);
 
-    /* key_share (HRR variant): type=0x0033, len=2, selected_group=0x001d.
+    /* key_share (HRR variant): type=0x0033, len=2, selected_group.
      * No key in HRR — the body is just the 2-byte selected group. */
     p += tls13_wr16(p, 0x0033);
     p += tls13_wr16(p, 0x0002);
-    p += tls13_wr16(p, 0x001d);   /* X25519 */
+    p += tls13_wr16(p, group);
 
     return (size_t)(p - out);
 }
@@ -585,7 +604,7 @@ static int append_and_seal_hs(tls13_sess_t *s, uint8_t *msgbuf, size_t msg_len,
  * shared by the no-HRR path and the HRR path.  PRECONDITION: s->th_buf already
  * holds the transcript up to and including the ClientHello that precedes the
  * ServerHello (CH1 for the happy path, or synthetic||HRR||CH2 for the HRR path),
- * and s->ecdhe_shared / s->srv_x25519_pub / s->legacy_session_id are set.
+ * and s->ecdhe_shared / s->srv_eph_pub / s->legacy_session_id are set.
  * Drives the key schedule and leaves s->st = TLS13_ST_WAIT_FINISHED.
  * Returns 0 ok, -1 on failure (caller sets ST_ERR). */
 static int build_server_flight(tls13_sess_t *s,
@@ -593,7 +612,9 @@ static int build_server_flight(tls13_sess_t *s,
 {
     /* (4) ServerHello: build, transcript, emit as a CLEARTEXT record. */
     uint8_t shmsg[256];
-    size_t  shn = tls13_make_serverhello(shmsg, sizeof shmsg, s->srv_x25519_pub,
+    size_t  shn = tls13_make_serverhello(shmsg, sizeof shmsg,
+                                         s->selected_group,
+                                         s->srv_eph_pub, s->srv_eph_pub_len,
                                          s->legacy_session_id,
                                          s->legacy_session_id_len, tls_rng_fill);
     if (shn == 0) return -1;
@@ -647,22 +668,140 @@ static int build_server_flight(tls13_sess_t *s,
     return 0;
 }
 
-/* Compute X25519 server ephemeral + ECDHE shared from a ClientHello's share.
- * Fills s->srv_x25519_priv/pub and s->ecdhe_shared. Returns 0 ok, -1 on a bad
- * (all-zero) shared secret. */
-static int derive_ecdhe(tls13_sess_t *s, const uint8_t client_x25519[32])
+/* Test hook (default NULL → production path): when set, derive_ecdhe asks this
+ * for the server ephemeral scalar instead of generating a fresh random one
+ * (via tls_rng_fill for X25519 or br_ec_keygen for the prime curves). This lets
+ * the oracle-gated host test (test_ecdhe.c) feed the SAME fixed scalar the Python
+ * ECDH oracle used, so the C server pub + shared secret byte-match the golden.
+ * Returns the scalar length written into priv, or 0 if it declines (→ fall back
+ * to the real RNG). NEVER invoked when NULL in any production build. */
+int (*tls13_test_scalar_hook)(uint16_t group, uint8_t *priv, size_t cap) = 0;
+
+/* Compute the server ephemeral key + ECDHE shared secret for `group` from a
+ * ClientHello's key_share (client_pub, client_pub_len). Group dispatch:
+ *   X25519 (0x001d): br_ec_c25519_m31, priv/pub/shared all 32B; the full 32B
+ *     mul() output IS the shared secret.
+ *   P-256 (0x0017) / P-384 (0x0018): br_ec_prime_i31, priv 32/48, pub 65/97
+ *     (uncompressed 0x04||X||Y); mul() yields the full uncompressed point in
+ *     place and the ECDHE shared secret is ONLY the X-coordinate, found via
+ *     impl->xoff(curve,&xlen) (offset 1, len 32/48).
+ * Fills s->srv_eph_priv/_len, s->srv_eph_pub/_len, s->ecdhe_shared/_len, and
+ * s->selected_group. Returns 0 ok, -1 on bad input / all-zero shared / overflow. */
+static int derive_ecdhe(tls13_sess_t *s, uint16_t group,
+                        const uint8_t *client_pub, uint16_t client_pub_len)
 {
-    tls_rng_fill(s->srv_x25519_priv, 32);
-    (void)br_ec_c25519_m31.mulgen(s->srv_x25519_pub, s->srv_x25519_priv, 32,
-                                  BR_EC_curve25519);
-    uint8_t shared[32];
-    memcpy(shared, client_x25519, 32);   /* mul is in-place on the point */
-    uint32_t ecok = br_ec_c25519_m31.mul(shared, 32, s->srv_x25519_priv, 32,
-                                         BR_EC_curve25519);
-    uint8_t zz = 0; for (int i = 0; i < 32; i++) zz |= shared[i];
+    if (!client_pub) return -1;
+
+    if (group == TLS13_GROUP_X25519) {
+        if (client_pub_len != 32) return -1;
+        if (!(tls13_test_scalar_hook &&
+              tls13_test_scalar_hook(group, s->srv_eph_priv, 32) == 32))
+            tls_rng_fill(s->srv_eph_priv, 32);
+        s->srv_eph_priv_len = 32;
+        (void)br_ec_c25519_m31.mulgen(s->srv_eph_pub, s->srv_eph_priv, 32,
+                                      BR_EC_curve25519);
+        s->srv_eph_pub_len = 32;
+        uint8_t shared[32];
+        memcpy(shared, client_pub, 32);   /* mul is in-place on the point */
+        uint32_t ecok = br_ec_c25519_m31.mul(shared, 32, s->srv_eph_priv, 32,
+                                             BR_EC_curve25519);
+        uint8_t zz = 0; for (int i = 0; i < 32; i++) zz |= shared[i];
+        if (!ecok || zz == 0) return -1;  /* all-zero K guard */
+        memcpy(s->ecdhe_shared, shared, 32);
+        s->ecdhe_shared_len = 32;
+        s->selected_group = TLS13_GROUP_X25519;
+        return 0;
+    }
+
+    /* Prime curves P-256 / P-384 via br_ec_prime_i31. */
+    int      curve;
+    size_t   privlen, publen;
+    if (group == TLS13_GROUP_SECP256R1) {
+        curve = BR_EC_secp256r1; privlen = 32; publen = 65;
+    } else if (group == TLS13_GROUP_SECP384R1) {
+        curve = BR_EC_secp384r1; privlen = 48; publen = 97;
+    } else {
+        return -1;  /* unsupported group */
+    }
+    if (client_pub_len != publen || client_pub[0] != 0x04) return -1;
+
+    const br_ec_impl *impl = &br_ec_prime_i31;
+
+    /* Server ephemeral private scalar: in-range (< subgroup order).
+     * br_ec_keygen produces a valid in-range scalar from the PRNG; the test hook
+     * supplies the oracle's fixed (in-range) scalar instead. */
+    if (tls13_test_scalar_hook &&
+        tls13_test_scalar_hook(group, s->srv_eph_priv, privlen) == (int)privlen) {
+        s->srv_eph_priv_len = (uint16_t)privlen;
+    } else {
+        br_hmac_drbg_context rng;
+        uint8_t seed[32];
+        tls_rng_fill(seed, sizeof seed);
+        br_hmac_drbg_init(&rng, &br_sha256_vtable, seed, sizeof seed);
+        br_ec_private_key sk;
+        uint8_t kbuf[48];
+        size_t klen = br_ec_keygen(&rng.vtable, impl, &sk, kbuf, curve);
+        if (klen == 0 || klen > privlen) return -1;
+        /* keygen may emit fewer bytes than privlen (leading zero); right-align
+         * into the fixed-width scalar buffer so mulgen/mul see the full width. */
+        memset(s->srv_eph_priv, 0, privlen);
+        memcpy(s->srv_eph_priv + (privlen - klen), kbuf, klen);
+        s->srv_eph_priv_len = (uint16_t)privlen;
+    }
+
+    /* Server public point = scalar * G (uncompressed 0x04||X||Y). */
+    size_t pn = impl->mulgen(s->srv_eph_pub, s->srv_eph_priv, privlen, curve);
+    if (pn != publen) return -1;
+    s->srv_eph_pub_len = (uint16_t)publen;
+
+    /* Shared point = scalar * client_pub, in place; secret = X-coordinate. */
+    uint8_t pt[97];
+    memcpy(pt, client_pub, publen);
+    uint32_t ecok = impl->mul(pt, publen, s->srv_eph_priv, privlen, curve);
+
+    size_t xlen = 0;
+    size_t xoff = impl->xoff(curve, &xlen);
+    if (xlen == 0 || xoff + xlen > publen || xlen > sizeof s->ecdhe_shared)
+        return -1;
+
+    uint8_t zz = 0; for (size_t i = 0; i < xlen; i++) zz |= pt[xoff + i];
     if (!ecok || zz == 0) return -1;  /* all-zero K guard */
-    memcpy(s->ecdhe_shared, shared, 32);
+
+    memcpy(s->ecdhe_shared, pt + xoff, xlen);
+    s->ecdhe_shared_len = (uint16_t)xlen;
+    s->selected_group = group;
     return 0;
+}
+
+/* Test-only thin accessor for the static derive_ecdhe (oracle-gated host test
+ * test_ecdhe.c). Not declared in tls13.h; the test declares it extern. Unused in
+ * production (no caller), and the static derive_ecdhe path is unchanged. */
+int tls13_derive_ecdhe_for_test(tls13_sess_t *s, uint16_t group,
+                                const uint8_t *client_pub, uint16_t client_pub_len)
+{
+    return derive_ecdhe(s, group, client_pub, client_pub_len);
+}
+
+/* ── ε2 task 6: group selection ─────────────────────────────────────────────
+ * Choose the ECDHE group to USE from a parsed ClientHello, HONORING the share
+ * the client actually sent so a single round-trip completes (no gratuitous HRR).
+ * Returns the selected group id when the client sent a usable key_share for one
+ * of the curves we serve, or 0 when it sent no usable share (→ HRR fallback).
+ *
+ * Documented preference order X25519 > P-256 > P-384: when the client offered
+ * shares for several served curves at once we take the first in this order. This
+ * is both the server's preference and a stable, deterministic tie-break — the
+ * common single-share ClientHello is honored as-sent regardless. */
+static uint16_t select_group(const tls13_clienthello_t *ch)
+{
+    /* RFC 8446 §4.2.8: a KeyShareEntry's group MUST be in supported_groups. A
+     * usable share requires BOTH the share AND the group listed — else a
+     * malformed CH (key_share for a group it didn't list) could bypass the HRR
+     * fallback. Require has_*_share && *_in_groups for each. */
+    if (ch->has_x25519_share && ch->x25519_in_groups) return TLS13_GROUP_X25519;
+    if (ch->has_p256_share   && ch->p256_in_groups)   return TLS13_GROUP_SECP256R1;
+    if (ch->has_p384_share   && ch->p384_in_groups)   return TLS13_GROUP_SECP384R1;
+    return 0;   /* no usable (shared AND listed) group → caller decides HRR vs reject */
 }
 
 int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
@@ -699,20 +838,27 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
             if (tls13_parse_clienthello(rec, reclen, &ch) < 0) { s->st = TLS13_ST_ERR; return -1; }
             if (!ch.ok || !ch.suite_1301) { s->st = TLS13_ST_ERR; return -1; }
 
-            if (!ch.has_x25519_share) {
-                /* No X25519 key_share present. */
+            /* ── ε2 group selection (task 6) ──────────────────────────────
+             * HONOR the client's sent share so the handshake completes in one
+             * round-trip; only HRR when no usable share was sent. */
+            uint16_t pick = select_group(&ch);
+
+            if (pick == 0) {
+                /* No usable key_share present. */
                 if (s->hrr_sent) {
-                    /* We already asked for X25519 and the client STILL didn't
-                     * send it → misbehaving client; do not loop. */
+                    /* We already sent an HRR and the client STILL sent no usable
+                     * share → misbehaving client; do not loop. */
                     s->st = TLS13_ST_ERR;
                     return -1;
                 }
-                if (!ch.x25519_in_groups) {
-                    /* Client doesn't support X25519 at all → ε1 cannot serve it.
-                     * (ε2 adds P-256.) */
-                    s->st = TLS13_ST_ERR;
-                    return -1;
-                }
+                /* HRR is only meaningful if the client lists a group we serve in
+                 * supported_groups (so the retry can carry a share we can use).
+                 * Pick by SERVER preference X25519 > P-256 > P-384. */
+                uint16_t hrr_group;
+                if      (ch.x25519_in_groups) hrr_group = TLS13_GROUP_X25519;
+                else if (ch.p256_in_groups)   hrr_group = TLS13_GROUP_SECP256R1;
+                else if (ch.p384_in_groups)   hrr_group = TLS13_GROUP_SECP384R1;
+                else { s->st = TLS13_ST_ERR; return -1; }  /* no servable group */
 
                 /* ── HelloRetryRequest (RFC 8446 §4.1.4 + §4.4.1) ──────────
                  * The transcript does NOT start with CH1.  CH1 is replaced by a
@@ -736,9 +882,11 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 if (ch.session_id_len)
                     memcpy(s->legacy_session_id, ch.session_id, ch.session_id_len);
 
-                /* Build HRR, append to transcript, emit as a CLEARTEXT record. */
+                /* Build HRR for the chosen servable group, append to transcript,
+                 * emit as a CLEARTEXT record. */
                 uint8_t hrrmsg[128];
                 size_t  hrrn = tls13_make_hrr(hrrmsg, sizeof hrrmsg,
+                                              hrr_group,
                                               s->legacy_session_id,
                                               s->legacy_session_id_len);
                 if (hrrn == 0) { s->st = TLS13_ST_ERR; return -1; }
@@ -750,12 +898,13 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 { static const uint8_t ccs[6] = {0x14,0x03,0x03,0x00,0x01,0x01};
                   memcpy(out + opos, ccs, 6); opos += 6; }
 
-                s->hrr_sent = 1;
+                s->hrr_sent  = 1;
+                s->hrr_group = hrr_group;   /* CH2 must key_share THIS group (§4.1.4) */
                 /* Stay in ST_START awaiting CH2 (hrr_sent disambiguates). */
                 continue;
             }
 
-            /* Has an X25519 share — either the happy-path CH1 or the retry CH2. */
+            /* Client sent a usable share for `pick` — happy-path CH1 or retry CH2. */
             if (!s->hrr_sent) {
                 /* Happy path: transcript starts with CH1. */
                 if (th_append(s, frag, fraglen) < 0) { s->st = TLS13_ST_ERR; return -1; }
@@ -763,13 +912,27 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 if (ch.session_id_len)
                     memcpy(s->legacy_session_id, ch.session_id, ch.session_id_len);
             } else {
-                /* HRR path: th_buf already holds synthetic||HRR; append CH2.
+                /* HRR path: RFC 8446 §4.1.4 — CH2 MUST carry a key_share for the
+                 * exact group HRR asked for. Reject a CH2 that switched groups
+                 * (a compliant client never does this; rejecting keeps the
+                 * transcript/secret coherent instead of failing opaquely later). */
+                if (pick != s->hrr_group) { s->st = TLS13_ST_ERR; return -1; }
+                /* th_buf already holds synthetic||HRR; append CH2.
                  * Do NOT reset, do NOT re-derive the session_id (HRR echoed it). */
                 if (th_append(s, frag, fraglen) < 0) { s->st = TLS13_ST_ERR; return -1; }
             }
 
-            /* Server ephemeral X25519 + ECDHE shared from this CH's share. */
-            if (derive_ecdhe(s, ch.client_x25519) < 0) { s->st = TLS13_ST_ERR; return -1; }
+            /* Server ephemeral + ECDHE shared for the selected group from this
+             * CH's share. derive_ecdhe sets s->selected_group + the _len fields
+             * FRESH each call (no stale leak across an HRR retry). */
+            {
+                const uint8_t *cpub;
+                uint16_t       cpub_len;
+                if (pick == TLS13_GROUP_X25519)        { cpub = ch.client_x25519; cpub_len = 32; }
+                else if (pick == TLS13_GROUP_SECP256R1){ cpub = ch.client_p256;   cpub_len = 65; }
+                else                                   { cpub = ch.client_p384;   cpub_len = 97; }
+                if (derive_ecdhe(s, pick, cpub, cpub_len) < 0) { s->st = TLS13_ST_ERR; return -1; }
+            }
 
             /* Build + emit the full server flight (SH..server Finished). */
             if (build_server_flight(s, out, outcap, &opos) < 0) { s->st = TLS13_ST_ERR; return -1; }

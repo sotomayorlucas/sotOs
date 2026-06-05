@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# sotOs · TLS 1.3 (ε1) live-interop gate.
+# sotOs · TLS 1.3 (ε1 X25519 + ε2 P-256/P-384) live-interop gate.
 #
-# Proves the hand-rolled TLS 1.3 server (suite 0x1301, X25519) completes a REAL
-# `openssl s_client -tls1_3` handshake against the honeypot's inbound :443 path
-# and returns the fake-nginx persona body — AND that a TLS 1.2 client still falls
-# back to the shipped BearSSL (mine2g) path (dispatch by supported_versions).
+# Proves the hand-rolled TLS 1.3 server (suite 0x1301; groups X25519, secp256r1,
+# secp384r1) completes a REAL `openssl s_client -tls1_3` handshake against the
+# honeypot's inbound :443 path and returns the fake-nginx persona body — AND that
+# a TLS 1.2 client still falls back to the shipped BearSSL (mine2g) path (dispatch
+# by supported_versions). A persona body over each group = Finished verified =
+# the ECDHE shared secret is correct on the wire (the X-coordinate trap for the
+# prime curves is dead end-to-end, not just in the host oracle test).
 #
 # Boots the full system headless with QEMU user-net hostfwd tcp::18443-:443 (the
 # same inbound bridge the ja3s / honeypot recipes use), waits for the inbound
-# bridge, then drives three openssl probes:
-#   (1) -tls1_3            → TLSv1.3 + TLS_AES_128_GCM_SHA256 + nginx body  (HARD)
-#   (2) -tls1_2            → TLSv1.2 + ECDHE-RSA-AES128-GCM-SHA256 (mine2g) (HARD)
-#   (3) -tls1_3 P-256 1st  → HelloRetryRequest → TLSv1.3                    (WARN)
+# bridge, then drives five openssl probes:
+#   (1) -tls1_3                → TLSv1.3 + TLS_AES_128_GCM_SHA256 + nginx body  (HARD)
+#   (2) -tls1_2                → TLSv1.2 + ECDHE-RSA-AES128-GCM-SHA256 (mine2g) (HARD)
+#   (3) -tls1_3 -groups P-256  → ε2 P-256 ECDHE → TLSv1.3 + body               (HARD)
+#   (4) -tls1_3 -groups P-384  → ε2 P-384 ECDHE → TLSv1.3 + body               (HARD)
+#   (5) -tls1_3 -groups P-256:X25519 → server accepts P-256 first, no HRR      (HARD)
 #
 # NEVER pkills the operator's QEMU (it holds the sotfs.img write lock → BLOCKED).
 set -u
@@ -59,7 +64,14 @@ echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_3 \
 # (2) TLS 1.2 fallback -----------------------------------------------------
 echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_2 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/c12.log 2>/tmp/c12err.log
-# (3) HRR (P-256 offered first, X25519 listed) -----------------------------
+# (3) ε2 · P-256 ONLY → server accepts the P-256 key_share directly (no HRR) ---
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_3 -groups P-256 \
+    -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bp256.log 2>/tmp/cp256.log
+# (4) ε2 · P-384 ONLY → server accepts the P-384 key_share directly -----------
+echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_3 -groups P-384 \
+    -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bp384.log 2>/tmp/cp384.log
+# (5) ε2 · P-256:X25519 → client sends P-256 first; ε2 SERVES P-256 so the
+#     server accepts it directly (one-shot, NO HRR — direct-accept policy) -----
 echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 25 openssl s_client -tls1_3 -groups P-256:X25519 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bhrr.log 2>/tmp/chrr.log
 
@@ -67,7 +79,7 @@ kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
 
 has(){ LC_ALL=C grep -qa "$2" "$1"; }
 fail=0; warn=0
-echo "=== TLS 1.3 (ε1) interop gate ==="
+echo "=== TLS 1.3 (ε1 X25519 + ε2 P-256/P-384) interop gate ==="
 
 # (1) TLS 1.3 (banner + body both land on stdout = /tmp/b13.log) -----------
 if has /tmp/b13.log "TLSv1.3" && has /tmp/b13.log "TLS_AES_128_GCM_SHA256"; then
@@ -95,13 +107,25 @@ else
     echo "FAIL · no persona body over TLS 1.2 (handshake aborted / decrypt error)"; fail=1
 fi
 
-# (3) HRR (soft · banner on stdout = /tmp/bhrr.log) -------------------------
-if has /tmp/bhrr.log "TLSv1.3" && has /tmp/bhrr.log "Welcome to nginx"; then
-    echo "PASS · HelloRetryRequest path completes (P-256→X25519, TLSv1.3 + body)"
-elif has /tmp/bhrr.log "TLSv1.3"; then
-    echo "WARN · HRR negotiated TLSv1.3 but no body observed"; warn=1
+# (3) ε2 · P-256 ONLY (HARD · banner+body on stdout = /tmp/bp256.log) --------
+if has /tmp/bp256.log "TLSv1.3" && has /tmp/bp256.log "TLS_AES_128_GCM_SHA256" && has /tmp/bp256.log "Welcome to nginx"; then
+    echo "PASS · ε2 P-256 ECDHE: TLSv1.3 + nginx body (Finished verified, X-coord secret correct)"
+    LC_ALL=C grep -aE "Server Temp Key|Negotiated TLS|Cipher *:" /tmp/cp256.log | sed 's/^/        /'
 else
-    echo "WARN · HRR did not complete (P-256-first retry)"; warn=1
+    echo "FAIL · ε2 P-256 ECDHE did not complete (no TLSv1.3+body)"; fail=1
+fi
+# (4) ε2 · P-384 ONLY (HARD · /tmp/bp384.log) -------------------------------
+if has /tmp/bp384.log "TLSv1.3" && has /tmp/bp384.log "TLS_AES_128_GCM_SHA256" && has /tmp/bp384.log "Welcome to nginx"; then
+    echo "PASS · ε2 P-384 ECDHE: TLSv1.3 + nginx body (Finished verified, 48B X-coord secret correct)"
+    LC_ALL=C grep -aE "Server Temp Key|Negotiated TLS|Cipher *:" /tmp/cp384.log | sed 's/^/        /'
+else
+    echo "FAIL · ε2 P-384 ECDHE did not complete (no TLSv1.3+body)"; fail=1
+fi
+# (5) ε2 · P-256:X25519 direct-accept, NO HRR (HARD · /tmp/bhrr.log) ---------
+if has /tmp/bhrr.log "TLSv1.3" && has /tmp/bhrr.log "Welcome to nginx"; then
+    echo "PASS · ε2 P-256:X25519 completes (server accepts P-256 first — no gratuitous HRR)"
+else
+    echo "FAIL · ε2 P-256:X25519 did not complete"; fail=1
 fi
 
 # serial sanity: the 1.3 session actually opened + no fault/abort -----------
