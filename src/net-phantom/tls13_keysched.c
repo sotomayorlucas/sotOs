@@ -26,10 +26,11 @@ static void hkdf_expand(const uint8_t secret[32],const uint8_t *info,size_t il,u
 }
 void tls13_expand_label(const uint8_t secret[32],const char *label,
                         const uint8_t *ctx,size_t cl,uint8_t *out,size_t ol){
-    uint8_t info[512]; size_t p=0; char full[64]; int fl=0;
+    uint8_t info[520]; size_t p=0; char full[64]; int fl=0;
     const char *pre="tls13 ";
     for(const char*q=pre;*q;q++) full[fl++]=*q;
     for(const char*q=label;*q;q++) full[fl++]=*q;
+    if(fl > 60){ memset(out,0,ol); return; }   /* defensive: no RFC 8446 label is this long */
     p+=tls13_wr16(info+p,(uint16_t)ol);
     info[p++]=(uint8_t)fl; memcpy(info+p,full,(size_t)fl); p+=(size_t)fl;
     info[p++]=(uint8_t)cl; if(cl){memcpy(info+p,ctx,cl); p+=cl;}

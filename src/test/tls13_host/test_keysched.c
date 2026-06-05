@@ -11,6 +11,11 @@ int main(void){
     uint8_t secret[32]={0}, out[32];
     tls13_derive_secret(secret,"derived",emptyhash,out);
     assert(eq(out,"70735bf7c7bab21c1f802d8eab67e6fac3c48974f1c9caf8c99962acd585bbd8"));
+    uint8_t zeros[32]={0}, prk[32];
+    tls13_hkdf_extract(NULL,0,zeros,32,prk);          /* default salt + 32-zero IKM = TLS1.3 Early Secret */
+    assert(eq(prk,"33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a"));
+    tls13_hkdf_extract(NULL,0,(const uint8_t*)"",0,prk);
+    assert(eq(prk,"b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"));
     printf("test_keysched OK\n");
     return 0;
 }
