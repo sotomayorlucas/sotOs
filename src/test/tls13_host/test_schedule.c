@@ -32,6 +32,9 @@ static void unhex(const char *hex, uint8_t *out, int n){
 /* client/server handshake traffic secrets, lines 294-295 / 309-310 */
 #define RFC_C_HS_SEC  "b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21"
 #define RFC_S_HS_SEC  "b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38"
+/* client handshake write key (16B) / iv (12B) — from RFC_C_HS_SEC via expand_label("key"/"iv") */
+#define RFC_C_HS_KEY  "dbfaa693d1762c5b666af5d950258d01"
+#define RFC_C_HS_IV   "5bd3c71b836e0b76bb73265f"
 /* server handshake write key (16B) / iv (12B), lines 367-368 / 372 */
 #define RFC_S_HS_KEY  "3fce516009c21727d0f2e4e86ee403bc"
 #define RFC_S_HS_IV   "5d313eb2671276ee13000b30"
@@ -57,6 +60,8 @@ int main(void){
     tls13_key_schedule_handshake(&s, th_chsh);
     assert(hexeq(s.c_hs_secret, RFC_C_HS_SEC, 32) && "client hs traffic secret");
     assert(hexeq(s.s_hs_secret, RFC_S_HS_SEC, 32) && "server hs traffic secret");
+    assert(hexeq(s.c_hs_key,    RFC_C_HS_KEY, 16) && "client hs key");
+    assert(hexeq(s.c_hs_iv,     RFC_C_HS_IV,  12) && "client hs iv");
     assert(hexeq(s.s_hs_key,    RFC_S_HS_KEY, 16) && "server hs key");
     assert(hexeq(s.s_hs_iv,     RFC_S_HS_IV,  12) && "server hs iv");
     assert(hexeq(s.master_secret, RFC_MASTER, 32) && "master secret");
@@ -65,7 +70,6 @@ int main(void){
      * (RFC §3 server finished PRK = s_hs_secret; the "finished" expanded value is
      * 008d3b66... at lines 433-434). We re-derive via our expand_label to confirm. */
     uint8_t s_fin[32];
-    extern void tls13_expand_label(const uint8_t[32],const char*,const uint8_t*,size_t,uint8_t*,size_t);
     tls13_expand_label(s.s_hs_secret,"finished",NULL,0,s_fin,32);
     assert(hexeq(s_fin,"008d3b66f816ea559f96b537e885c31fc068bf492c652f01f288a1d8cdc19fc8",32) && "server finished key");
     assert(memcmp(s_fin, s.s_finished_key, 32)==0 && "s_finished_key populated by schedule");

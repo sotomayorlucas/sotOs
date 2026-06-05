@@ -40,6 +40,8 @@ TH_FULL = hexb("9608102a0f1ccc6db6250b7b7e417b1a000eaada3daae4777a7686c9ff83df13
 G = {
  "c_hs_secret": "b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21",
  "s_hs_secret": "b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38",
+ "c_hs_key":    "dbfaa693d1762c5b666af5d950258d01",
+ "c_hs_iv":     "5bd3c71b836e0b76bb73265f",
  "s_hs_key":    "3fce516009c21727d0f2e4e86ee403bc",
  "s_hs_iv":     "5d313eb2671276ee13000b30",
  "master":      "18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919",
@@ -57,6 +59,8 @@ derived = derive_secret(early, "derived", empty_th)
 hs      = hkdf_extract(derived, ECDHE)
 c_hs    = derive_secret(hs, "c hs traffic", TH_CHSH)
 s_hs    = derive_secret(hs, "s hs traffic", TH_CHSH)
+c_hs_key= expand_label(c_hs, "key", b"", 16)
+c_hs_iv = expand_label(c_hs, "iv",  b"", 12)
 s_hs_key= expand_label(s_hs, "key", b"", 16)
 s_hs_iv = expand_label(s_hs, "iv",  b"", 12)
 s_fin   = expand_label(s_hs, "finished", b"", 32)
@@ -69,7 +73,8 @@ s_ap_key= expand_label(s_ap, "key", b"", 16)
 s_ap_iv = expand_label(s_ap, "iv",  b"", 12)
 
 checks = [
- ("c_hs_secret", c_hs), ("s_hs_secret", s_hs), ("s_hs_key", s_hs_key),
+ ("c_hs_secret", c_hs), ("s_hs_secret", s_hs), ("c_hs_key", c_hs_key),
+ ("c_hs_iv", c_hs_iv), ("s_hs_key", s_hs_key),
  ("s_hs_iv", s_hs_iv), ("master", master), ("s_finished", s_fin),
  ("c_finished", c_fin), ("c_ap_secret", c_ap), ("s_ap_secret", s_ap),
  ("s_ap_key", s_ap_key), ("s_ap_iv", s_ap_iv),
