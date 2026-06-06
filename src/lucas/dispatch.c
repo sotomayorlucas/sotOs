@@ -205,6 +205,13 @@ int64_t lucas_sys_adjtimex           (lucas_state_t *, uint64_t, uint64_t, uint6
 /* N-MISC-SYS · misc syscalls Python may invoke during /agent_deception.py. */
 int64_t lucas_sys_sendfile           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_epoll_pwait        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* L0.5 · fidelity tell #6 · close ENOSYS for common syscalls (handlers_abi.c). */
+int64_t lucas_sys_waitid             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_recvmmsg           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_sendmmsg           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rt_sigpending      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rt_sigtimedwait    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_rt_sigsuspend      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
 extern unsigned int lucas_last_enosys_sysno;  /* set by fault_loop before calling */
@@ -535,6 +542,13 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         /* N-MISC-SYS · syscalls Python may invoke during the demo. */
         case LX_SYS_sendfile:             return lucas_sys_sendfile;
         case LX_SYS_epoll_pwait:          return lucas_sys_epoll_pwait;
+        /* L0.5 · fidelity tell #6 · common syscalls a real Ubuntu never ENOSYSes. */
+        case LX_SYS_waitid:               return lucas_sys_waitid;
+        case LX_SYS_recvmmsg:             return lucas_sys_recvmmsg;
+        case LX_SYS_sendmmsg:             return lucas_sys_sendmmsg;
+        case LX_SYS_rt_sigpending:        return lucas_sys_rt_sigpending;
+        case LX_SYS_rt_sigtimedwait:      return lucas_sys_rt_sigtimedwait;
+        case LX_SYS_rt_sigsuspend:        return lucas_sys_rt_sigsuspend;
         default:
             /* PR 4 · consult the hint-only allowlist before ENOSYS.  An
              * explicit case above (e.g. madvise) still takes precedence;

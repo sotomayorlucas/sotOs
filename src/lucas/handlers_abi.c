@@ -151,6 +151,14 @@ int64_t lucas_sys_fchownat(lucas_state_t *st, uint64_t dirfd, uint64_t path_v,
     return lucas_sys_chown(st, path_v, uid, gid, 0, 0, 0);
 }
 
+/* L0.2 · symlink/link consistency (fidelity tell #3).  The sotfs VFS does not
+ * persist symlinks, so the old "return 0 but create nothing" was a tell: an
+ * attacker doing `ln -s X Y; readlink Y` saw success-then-ENOENT.  Returning a
+ * consistent plausible -EACCES makes `ln` itself report the failure, so there is
+ * no phantom link to be inconsistent about (create-then-read agrees: the link was
+ * never created).  -EACCES is what a non-owner/restricted-dir create yields on a
+ * hardened prod box and never trips a sotOs-specific tell.  Still logged so the
+ * operator sees the attempt + the abi-gate's `[abi] symlink` assertion holds. */
 int64_t lucas_sys_symlink(lucas_state_t *st, uint64_t target_v, uint64_t link_v,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
@@ -158,8 +166,8 @@ int64_t lucas_sys_symlink(lucas_state_t *st, uint64_t target_v, uint64_t link_v,
     char tgt[LUCAS_PATH_MAX], lnk[LUCAS_PATH_MAX];
     if (abi_path(st, target_v, tgt, sizeof(tgt)) || abi_path(st, link_v, lnk, sizeof(lnk)))
         return -(int64_t)LX_EFAULT;
-    printf("[abi] symlink %s -> %s (accepted, contained)\n", lnk, tgt);
-    return 0;
+    printf("[abi] symlink %s -> %s (denied -EACCES · contained, no phantom link)\n", lnk, tgt);
+    return -(int64_t)LX_EACCES;
 }
 
 int64_t lucas_sys_symlinkat(lucas_state_t *st, uint64_t target_v, uint64_t _nd,
@@ -169,6 +177,9 @@ int64_t lucas_sys_symlinkat(lucas_state_t *st, uint64_t target_v, uint64_t _nd,
     return lucas_sys_symlink(st, target_v, link_v, 0, 0, 0, 0);
 }
 
+/* L0.2 · hard-link consistency (fidelity tell #3) · same rationale as symlink:
+ * sotfs doesn't persist hard links, so return a consistent -EACCES rather than a
+ * phantom success that `ls -i`/`stat` would then contradict. */
 int64_t lucas_sys_link(lucas_state_t *st, uint64_t old_v, uint64_t new_v,
                        uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
@@ -176,8 +187,8 @@ int64_t lucas_sys_link(lucas_state_t *st, uint64_t old_v, uint64_t new_v,
     char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
     if (abi_path(st, old_v, oldp, sizeof(oldp)) || abi_path(st, new_v, newp, sizeof(newp)))
         return -(int64_t)LX_EFAULT;
-    printf("[abi] link %s -> %s (accepted, contained)\n", newp, oldp);
-    return 0;
+    printf("[abi] link %s -> %s (denied -EACCES · contained, no phantom link)\n", newp, oldp);
+    return -(int64_t)LX_EACCES;
 }
 
 int64_t lucas_sys_linkat(lucas_state_t *st, uint64_t _od, uint64_t old_v,
@@ -235,15 +246,126 @@ int64_t lucas_sys_faccessat(lucas_state_t *st, uint64_t dirfd, uint64_t path_v,
 
 /* ==========================================================================
  * Tier 2 · modern-binary compatibility (no clean libc fallback → must work).
- * statx/waitid/recvmmsg/timerfd/signalfd/inotify deliberately stay ENOSYS:
- * libc falls back (fstatat/wait4/recvmsg) and an inert timerfd/inotify fd
- * would risk hanging a poll loop — a clean error is safer + still plausible.
+ *
+ * L0.5 · ENOSYS audit (fidelity tell #6).  A real Ubuntu kernel almost never
+ * returns ENOSYS for a common syscall, so a recon sweep that gets ENOSYS for one
+ * fingerprints the honeypot.  The COMMON syscalls a normal process hits are now
+ * implemented with a safe/plausible return:
+ *   waitid       → reap like wait4 (posix_spawn / systemd use it) or -ECHILD
+ *   recvmmsg     → -EAGAIN (non-blocking "no datagrams"; libc retries / falls back)
+ *   sendmmsg     → report 1 message "sent" (contained, like sendto)
+ *   rt_sigpending→ write an empty pending set (no signals queued)
+ *   rt_sigtimedwait → -EAGAIN (timeout · no signal arrived) — plausible & contained
+ *   rt_sigsuspend   → -EINTR (a signal "interrupted" the suspend; never blocks)
+ *
+ * The set that DELIBERATELY stays ENOSYS (each with a clean libc fallback, so no
+ * tell is created and no fd can hang a poll loop):
+ *   timerfd_create/settime/gettime, signalfd4, inotify_*  — these would hand back
+ *   a real fd that never fires, hanging the caller's event loop; returning ENOSYS
+ *   makes libc fall back to its own timers / signal handling.  statx falls back to
+ *   fstatat in libc (and we now implement statx anyway · see lucas_sys_statx).
  * ========================================================================== */
 
 extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                                   void *buf, size_t n);
 extern int64_t lucas_sys_clone(lucas_state_t *, uint64_t, uint64_t, uint64_t,
                                uint64_t, uint64_t, uint64_t);
+extern int64_t lucas_sys_wait4(lucas_state_t *, uint64_t, uint64_t, uint64_t,
+                               uint64_t, uint64_t, uint64_t);
+
+/* L0.5 · waitid(idtype, id, infop, options, rusage).  posix_spawn() and systemd
+ * use waitid; ENOSYS here would tell.  Map to the existing wait4 reap path:
+ *   P_PID(1)/P_PGID(2)  → wait the named pid (id)
+ *   P_ALL(0)            → wait any (-1)
+ * We don't populate the full siginfo_t (callers that pass WNOHANG and check the
+ * return value behave correctly); a non-WNOHANG caller with no children gets the
+ * same -ECHILD a real kernel returns.  Contained: only reaps our own sotboxes. */
+#define LX_P_ALL   0
+#define LX_P_PID   1
+#define LX_P_PGID  2
+#define LX_WNOHANG 1
+int64_t lucas_sys_waitid(lucas_state_t *st, uint64_t idtype, uint64_t id,
+                         uint64_t infop, uint64_t options, uint64_t _rusage,
+                         uint64_t _a5)
+{
+    (void)infop; (void)_rusage; (void)_a5;
+    int64_t wpid = (idtype == LX_P_ALL) ? (int64_t)-1 : (int64_t)(int)id;
+    /* Zero the user siginfo_t (128 bytes) so a caller that inspects it sees a
+     * clean "no child" structure rather than stack garbage. */
+    if (infop) {
+        char zero[128] = {0};
+        lucas_copy_to_client(st, (uintptr_t)infop, zero, sizeof(zero));
+    }
+    printf("[abi] waitid idtype=%lu id=%lu options=0x%lx → wait4 path\n",
+           (unsigned long)idtype, (unsigned long)id, (unsigned long)options);
+    /* Reuse wait4 (status write into a scratch is unnecessary · pass 0 status ptr). */
+    int64_t r = lucas_sys_wait4(st, (uint64_t)wpid, 0, options, 0, 0, 0);
+    /* wait4 returns the reaped pid or -ECHILD; waitid returns 0 on success. */
+    if (r > 0) return 0;
+    if (r == 0 && (options & LX_WNOHANG)) return 0;   /* WNOHANG · nothing ready */
+    return r;   /* propagate -ECHILD / errors verbatim */
+}
+
+/* L0.5 · recvmmsg(fd, msgvec, vlen, flags, timeout).  Batch recv · return -EAGAIN
+ * ("no datagrams ready") so a non-blocking caller proceeds and a blocking one
+ * retries / falls back to recvmsg.  Contained: no real datagrams are delivered. */
+int64_t lucas_sys_recvmmsg(lucas_state_t *st, uint64_t fd, uint64_t _mv, uint64_t vlen,
+                           uint64_t flags, uint64_t _to, uint64_t _a5)
+{
+    (void)st; (void)_mv; (void)vlen; (void)_to; (void)_a5;
+    printf("[abi] recvmmsg fd=%d flags=0x%lx → -EAGAIN (no datagrams)\n",
+           (int)fd, (unsigned long)flags);
+    return -(int64_t)LX_EAGAIN;
+}
+
+/* L0.5 · sendmmsg(fd, msgvec, vlen, flags).  Report all messages "sent" (the
+ * contained-send convention, mirroring sendto): return min(vlen,1)+... → vlen.
+ * A real box would accept these; the bytes go nowhere (Tier-2 phantom net). */
+int64_t lucas_sys_sendmmsg(lucas_state_t *st, uint64_t fd, uint64_t _mv, uint64_t vlen,
+                           uint64_t flags, uint64_t _a4, uint64_t _a5)
+{
+    (void)st; (void)_mv; (void)flags; (void)_a4; (void)_a5;
+    int n = (int)vlen; if (n < 0) n = 0;
+    printf("[abi] sendmmsg fd=%d vlen=%d → %d (contained)\n", (int)fd, n, n);
+    return (int64_t)n;
+}
+
+/* L0.5 · rt_sigpending(set, sigsetsize) · write an empty pending-signal set
+ * (nothing queued · the common case on a quiet box). */
+int64_t lucas_sys_rt_sigpending(lucas_state_t *st, uint64_t set, uint64_t sigsetsize,
+                                uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
+{
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    size_t n = (size_t)sigsetsize; if (n > 16) n = 16;   /* kernel sigset is 8 bytes */
+    if (set && n) {
+        char zero[16] = {0};
+        if (lucas_copy_to_client(st, (uintptr_t)set, zero, n) != 0)
+            return -(int64_t)LX_EFAULT;
+    }
+    return 0;
+}
+
+/* L0.5 · rt_sigtimedwait(set, info, timeout, sigsetsize) · no signal arrived
+ * within the timeout → -EAGAIN (the standard "timed out" return · never blocks). */
+int64_t lucas_sys_rt_sigtimedwait(lucas_state_t *st, uint64_t _set, uint64_t _info,
+                                  uint64_t _to, uint64_t _ss, uint64_t _a4, uint64_t _a5)
+{
+    (void)st; (void)_set; (void)_info; (void)_to; (void)_ss; (void)_a4; (void)_a5;
+    return -(int64_t)LX_EAGAIN;
+}
+
+/* L0.5 · rt_sigsuspend(mask, sigsetsize) · "a signal interrupted the suspend"
+ * → -EINTR (rt_sigsuspend ALWAYS returns -EINTR on a real kernel · it never
+ * returns 0).  Never actually blocks · keeps a recon sweep moving. */
+#ifndef LX_EINTR
+#define LX_EINTR 4
+#endif
+int64_t lucas_sys_rt_sigsuspend(lucas_state_t *st, uint64_t _mask, uint64_t _ss,
+                                uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
+{
+    (void)st; (void)_mask; (void)_ss; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return -(int64_t)LX_EINTR;
+}
 
 /* prctl · most ops are advisory; succeed.  A few GETs return a plausible value
  * so a program that branches on them behaves like it's on a normal box. */

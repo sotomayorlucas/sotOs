@@ -54,7 +54,10 @@ chk "Tier 3 · chroot captured (-EPERM)"  "\[abi-capture\] chroot"
 chk "Tier 4 · /proc/cmdline persona"     "BOOT_IMAGE=/boot/vmlinuz"
 
 # Hard invariant: ZERO ENOSYS for implemented syscalls (the honeypot tell).
-leaks=$(LC_ALL=C grep -aoE "ENOSYS sysno=(58|76|82|83|84|86|88|90|92|94|132|157|161|165|176|188|235|258|260|264|265|266|268|269|316|332|435)" "$SLOG" | sort -u)
+# L0.5 · extended with the common-syscall set closed in v1.4.0-labyrinth (tell #6):
+#   127 rt_sigpending · 128 rt_sigtimedwait · 130 rt_sigsuspend ·
+#   247 waitid · 299 recvmmsg · 307 sendmmsg
+leaks=$(LC_ALL=C grep -aoE "ENOSYS sysno=(58|76|82|83|84|86|88|90|92|94|127|128|130|132|157|161|165|176|188|235|247|258|260|264|265|266|268|269|299|307|316|332|435)" "$SLOG" | sort -u)
 if [ -z "$leaks" ]; then echo "PASS · ZERO ENOSYS for implemented syscalls";
 else echo "FAIL · ENOSYS leak: $leaks"; fail=1; fi
 
