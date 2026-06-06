@@ -8,8 +8,8 @@
 # LAYOUT (matches include/sotfs/layout.h):
 #   [0..32)          · struct sotfs_stdlib_header { magic, version, zip_size, reserved[16] }
 #   [4096..4096+N)   · python312.zip contents
-#   [28 MiB..60 MiB) · binary blob region (binstore · SP2)
-#   [60 MiB..64 MiB) · WAL region (now at 60 MiB; untouched by this packer)
+#   [28 MiB..64 MiB) · binary blob region (binstore · SP2)
+#   [124 MiB..128 MiB) · WAL region (untouched by this packer)
 #
 # USAGE:
 #   bash scripts/build-python-stdlib-zip.sh <path-to-sotfs.img>

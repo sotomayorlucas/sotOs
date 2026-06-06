@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sotOs · bake the musl sysroot tree into sotfs.img [60,76 MiB).
+# sotOs · bake the musl sysroot tree into sotfs.img [64,112 MiB).
 # Mirror of include/sotfs/layout.h + include/sotfs/sysroot.h · keep in sync.
 # USAGE: bash scripts/build-sysroot.sh <sotfs.img> <include-dir> <lib-dir>
 #   <include-dir> → /usr/include (recursive);  <lib-dir> files → /usr/lib (flat)
@@ -12,11 +12,11 @@ import os, struct, sys
 img, inc_dir, lib_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 
 SYSROOT_OFFSET = 64 * 1024 * 1024           # SOTFS_SYSROOT_OFFSET (60->64 MiB · round-11 binstore-overlap fix)
-DATA_OFFSET    = SYSROOT_OFFSET + 64 * 1024 # SOTFS_SYSROOT_DATA_OFFSET
-REGION_END     = SYSROOT_OFFSET + 16 * 1024 * 1024
+DATA_OFFSET    = SYSROOT_OFFSET + 512 * 1024 # SOTFS_SYSROOT_DATA_OFFSET (64K -> 512K header+table area)
+REGION_END     = SYSROOT_OFFSET + 48 * 1024 * 1024  # SOTFS_SYSROOT_REGION_BYTES (16 -> 48 MiB)
 MAGIC, VERSION = 0x52535953, 1
-MAX_ENTRIES, NAME = 384, 128
-DIR, FILE = 0, 1
+MAX_ENTRIES, NAME = 2048, 192               # SOTFS_SYSROOT_MAX_ENTRIES / SOTFS_SYSROOT_PATH_BYTES
+DIR, FILE, LNK = 0, 1, 2                    # LNK mirrors SOTFS_SYSROOT_TYPE_LNK · not emitted yet
 
 entries = []   # (path, type, offset, size)
 blobs   = []   # (offset, bytes)
@@ -61,10 +61,12 @@ hdr = struct.pack('<IIII', MAGIC, VERSION, len(entries), 0)
 tbl = b''
 for path, typ, off, size in entries:
     tbl += path.encode().ljust(NAME, b'\x00') + struct.pack('<IIQQ', typ, 0, off, size)
+assert len(hdr) + len(tbl) <= DATA_OFFSET - SYSROOT_OFFSET, \
+    f"header+table overruns the reserved area: {len(hdr)+len(tbl)} > {DATA_OFFSET-SYSROOT_OFFSET}"
 
 with open(img, 'r+b') as fh:
     fh.seek(SYSROOT_OFFSET); fh.write(hdr + tbl)
     for off, data in blobs:
         fh.seek(off); fh.write(data)
-print(f"[sysroot-pack] {len(entries)} entries · data ends @ {cur} ({(cur-SYSROOT_OFFSET)//1024} KiB used of 16384)")
+print(f"[sysroot-pack] {len(entries)} entries · data ends @ {cur} ({(cur-SYSROOT_OFFSET)//1024} KiB used of {(REGION_END-SYSROOT_OFFSET)//1024})")
 PY

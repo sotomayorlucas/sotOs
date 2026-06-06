@@ -596,9 +596,9 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
 #include <sotfs/storage_virtio_blk.h>  /* A2 · vblk_write_block prototype */
 
 #define VBLK_SECTOR_SIZE 512u
-/* SP2 · capacity tracks the image size (layout.h) so the relocated WAL at
- * 60 MiB is addressable.  Was hardcoded 32 MiB (stdlib + WAL); now 64 MiB
- * (stdlib + binstore + WAL). */
+/* SP2 · capacity tracks the image size (layout.h · single source of truth)
+ * so the WAL at the image tail stays addressable as regions grow (now
+ * 128 MiB · stdlib + binstore + sysroot + rwbinstore + WAL). */
 #define VBLK_CAPACITY    (SOTFS_IMG_TOTAL_BYTES)
 
 static uint8_t g_sector_buf[VBLK_SECTOR_SIZE];   /* scratch for RMW */

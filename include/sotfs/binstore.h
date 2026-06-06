@@ -5,7 +5,7 @@
  * sotOs · sotfs.img binary blob region (binstore · SP2).
  *
  * A read-only, build-time-baked indexed archive of binaries, living in the
- * [28 MiB, 60 MiB) region of sotfs.img (see include/sotfs/layout.h).  Mirrors
+ * [28 MiB, 64 MiB) region of sotfs.img (see include/sotfs/layout.h).  Mirrors
  * the python-stdlib backend pattern (ADR-010): a header at the region base
  * plus binaries laid out sector-aligned after it.  Read at runtime via
  * virtio_blk_read_sector.  No DPO-graph involvement · large binaries never

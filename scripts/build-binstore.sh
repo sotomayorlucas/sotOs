@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sotOs · bake binaries into the sotfs.img binstore region [28 MiB, 60 MiB).
+# sotOs · bake binaries into the sotfs.img binstore region [28 MiB, 64 MiB).
 # Mirror of include/sotfs/layout.h + include/sotfs/binstore.h · keep in sync.
 #
 # USAGE: bash scripts/build-binstore.sh <sotfs.img> <bin-path> [<bin-path>...]

@@ -74,12 +74,12 @@ set(SOTFS_SYSROOT_LIB "${CMAKE_BINARY_DIR}/sysroot-lib")
 # breaking Python at runtime.
 add_custom_target(sotfs-img ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
-    COMMAND truncate -s 96M "${SOTFS_IMG_PATH}"
+    COMMAND truncate -s 128M "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}"
     # tcc-libc · assemble the standard x86_64 musl (libc.a + crt1/crti/crtn.o)
     # + the vendored libtcc1.a into a build-staging lib dir, then bake the
-    # sysroot tree (/usr/include + /usr/lib) into [60,76 MiB).
+    # sysroot tree (/usr/include + /usr/lib) into [64,112 MiB).
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SOTFS_SYSROOT_LIB}"
     COMMAND ${CMAKE_COMMAND} -E copy
             "${SOTFS_MUSL_LIB}/libc.a" "${SOTFS_MUSL_LIB}/crt1.o"
@@ -89,7 +89,7 @@ add_custom_target(sotfs-img ALL
             "${SOTFS_SYSROOT_INCLUDE}"
             "${SOTFS_SYSROOT_LIB}"
     BYPRODUCTS "${SOTFS_IMG_PATH}"
-    COMMENT "Verifying sotfs.img · 96 MiB layout · [0..28M)=stdlib, [28..60M)=binstore, [60..76M)=sysroot, [80..92M)=rwbinstore, [92..96M)=WAL"
+    COMMENT "Verifying sotfs.img · 128 MiB layout · [0..28M)=stdlib, [28..64M)=binstore, [64..112M)=sysroot, [112..124M)=rwbinstore, [124..128M)=WAL"
     VERBATIM
 )
 # The sysroot's musl is the vendored standard x86_64 build (src/test/musl-x86_64),
