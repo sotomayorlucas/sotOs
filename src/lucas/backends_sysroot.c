@@ -180,6 +180,12 @@ static int op_open(void *b, const char *path, int flags, uint32_t mode, void **o
             if (!e) return err;             /* ENOENT / EIO / ELOOP */
         }
     }
+    /* O_DIRECTORY: the resolved entry must be a directory (Linux: ENOTDIR ·
+     * musl opendir() relies on this).  With O_NOFOLLOW a link resolves to
+     * itself, so O_NOFOLLOW|O_DIRECTORY on a link → ENOTDIR, as on Linux.
+     * e == NULL is the /usr root dir (always a directory). */
+    if ((flags & LX_O_DIRECTORY) && e && e->type != SOTFS_SYSROOT_TYPE_DIR)
+        return -20;
     int idx = e ? (int)(e - g_entries) : -1; /* -1 = the /usr root dir */
     for (int i = 0; i < SYSROOT_MAX_HANDLES; ++i)
         if (!g_handles[i].in_use) {
@@ -268,12 +274,20 @@ static int op_fstat(void *b, void *h, struct lx_stat *out)
     return 0;
 }
 
-/* getdents: list entries whose parent dir == the open dir's relpath. */
+/* getdents: list entries whose parent dir == the open dir's relpath.
+ * Symlink-to-dir handles were followed at open (op_open resolves LNK), so
+ * this lists the TARGET dir's children — Linux semantics.  No "." / ".."
+ * entries are synthesized (matches backends_static/sotfs; musl readdir and
+ * plain ls tolerate it · only `ls -a` could tell). */
 static int64_t op_getdents(void *b, void *h, void *dirp, size_t count, int64_t *cursor)
 {
     (void)b;
     struct sysroot_handle *hd = (struct sysroot_handle *)h;
     if (!hd || !hd->in_use || !cursor) return -22;
+    /* getdents64(2) on a non-directory fd → ENOTDIR (a LNK entry can only
+     * get here via an O_NOFOLLOW handle; entry_idx < 0 is the /usr root). */
+    if (hd->entry_idx >= 0 && g_entries[hd->entry_idx].type != SOTFS_SYSROOT_TYPE_DIR)
+        return -20;
     const char *dir = (hd->entry_idx < 0) ? "" : g_entries[hd->entry_idx].path;
     size_t dirlen = strlen(dir);
 
@@ -291,7 +305,12 @@ static int64_t op_getdents(void *b, void *h, void *dirp, size_t count, int64_t *
         if (*p == '\0' || strchr(p, '/')) continue;   /* skip self / grandchildren */
         size_t name_len = strlen(p) + 1;
         size_t reclen = (offsetof(struct lx_dirent64, d_name) + name_len + 7) & ~(size_t)7;
-        if (written + reclen > count) { if (written == 0) return -22; (*cursor)--; break; }
+        if (written + reclen > count) {
+            (*cursor)--;                  /* never consume the unsent entry — */
+            if (written == 0) return -22; /* EINVAL leaves the position unchanged
+                                           * (Linux) · a bigger retry resumes here */
+            break;
+        }
         struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
         de->d_ino = (uint64_t)(*cursor); de->d_off = *cursor; de->d_reclen = (uint16_t)reclen;
         de->d_type = (e->type == SOTFS_SYSROOT_TYPE_DIR) ? LX_DT_DIR

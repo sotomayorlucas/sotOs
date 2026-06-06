@@ -25,6 +25,7 @@ static int fails = 0;
 #define CHECK(c) do{ if(!(c)){printf("FAIL: %s (line %d)\n",#c,__LINE__);fails++;} }while(0)
 
 #define LX_ENOENT  (-2)
+#define LX_ENOTDIR (-20)
 #define LX_EINVAL  (-22)
 #define LX_ELOOP   (-40)
 
@@ -88,6 +89,56 @@ static void fixture_finalize(void)
     sotfs_sysroot_header_t *h = (sotfs_sysroot_header_t *)g_region;
     h->magic = SOTFS_SYSROOT_MAGIC; h->version = SOTFS_SYSROOT_VERSION;
     h->count = g_count;
+}
+
+/* ── getdents harness ───────────────────────────────────────────────────────
+ * Open `path` with `flags`, drain it via repeated getdents calls of `bufsz`
+ * bytes (exercising cursor resumption when bufsz is small), close.  Returns
+ * the entry count, or the negative errno of the first failing call.
+ * Callers must size `max` >= the expected count: entries past `max` are
+ * counted but not stored (the n==K count asserts flip first regardless). */
+struct dent { char name[64]; uint8_t type; };
+
+static int64_t list_dir(const vfs_ops_t *ops, void *b, const char *path,
+                        int flags, size_t bufsz, struct dent *out, int max)
+{
+    void *h = NULL;
+    int rc = ops->open(b, path, flags, 0, &h);
+    if (rc != 0) return rc;
+    uint8_t buf[4096];
+    if (bufsz > sizeof(buf)) bufsz = sizeof(buf);
+    int64_t cur = 0; int n = 0;
+    for (;;) {
+        int64_t got = ops->getdents(b, h, buf, bufsz, &cur);
+        if (got < 0) { ops->close(b, h); return got; }
+        if (got == 0) break;
+        for (int64_t off = 0; off < got;) {
+            struct lx_dirent64 *de = (struct lx_dirent64 *)(buf + off);
+            if (n < max) {
+                snprintf(out[n].name, sizeof(out[n].name), "%s", de->d_name);
+                out[n].type = de->d_type;
+            }
+            n++;
+            off += de->d_reclen;
+        }
+    }
+    ops->close(b, h);
+    return n;
+}
+
+static int find_dent(const struct dent *d, int64_t n, const char *name)
+{
+    for (int64_t i = 0; i < n; i++)
+        if (strcmp(d[i].name, name) == 0) return (int)i;
+    return -1;
+}
+
+static int count_dent(const struct dent *d, int64_t n, const char *name)
+{
+    int c = 0;
+    for (int64_t i = 0; i < n; i++)
+        if (strcmp(d[i].name, name) == 0) c++;
+    return c;
 }
 
 int main(void)
@@ -201,38 +252,109 @@ int main(void)
     CHECK(ops->fstat(b, h, &st) == 0 && (st.st_mode & LX_S_IFMT) == LX_S_IFLNK);
     CHECK(ops->close(b, h) == 0);
 
-    /* ── getdents · d_type REG/DIR/LNK + listing through a dir link ──────── */
+    /* ── getdents64 hierarchy · exact child sets + d_type ─────────────────── */
+    struct dent d[32], d2[32], s[8], r[8];
+    /* root: exactly {include DIR, lib DIR} · nothing deeper */
+    int64_t n = list_dir(ops, b, "/", 0, 4096, r, 8);
+    CHECK(n == 2);
+    CHECK(find_dent(r, n, "include") >= 0 && r[find_dent(r, n, "include")].type == LX_DT_DIR);
+    CHECK(find_dent(r, n, "lib") >= 0 && r[find_dent(r, n, "lib")].type == LX_DT_DIR);
+
+    /* lib: exactly its 20 immediate children · grandchildren excluded ·
+     * no self entry · every name exactly once (no duplicates) */
+    n = list_dir(ops, b, "/lib", 0, 4096, d, 32);
+    CHECK(n == 20);
+    CHECK(find_dent(d, n, "nested.so") < 0);          /* grandchild NOT listed */
+    CHECK(find_dent(d, n, "nested-link.so") < 0);
+    CHECK(find_dent(d, n, "lib") < 0 && find_dent(d, n, "") < 0);   /* not self */
+    {
+        int dups = 0;
+        for (int64_t i = 0; i < n; i++)
+            if (count_dent(d, n, d[i].name) != 1) dups++;
+        CHECK(dups == 0);
+    }
+    {
+        int ix;   /* guarded: a missing name is a clean FAIL, never d[-1] UB */
+        CHECK((ix = find_dent(d, n, "sub")) >= 0 && d[ix].type == LX_DT_DIR);
+        CHECK((ix = find_dent(d, n, "libvfsprobe.so.1")) >= 0 && d[ix].type == LX_DT_REG);
+        CHECK((ix = find_dent(d, n, "libvfsprobe.so")) >= 0 && d[ix].type == LX_DT_LNK);
+        CHECK((ix = find_dent(d, n, "h8")) >= 0 && d[ix].type == LX_DT_LNK);
+        CHECK((ix = find_dent(d, n, "dangling")) >= 0 && d[ix].type == LX_DT_LNK);
+    }
+    /* stable order: entries emit in table order (deterministic packer walk) */
+    CHECK(strcmp(d[0].name, "sub") == 0);
+    CHECK(strcmp(d[1].name, "libvfsprobe.so.1") == 0);
+    CHECK(strcmp(d[2].name, "libvfsprobe.so") == 0);
+
+    /* nested subdir: exactly {nested.so REG, nested-link.so LNK} */
+    n = list_dir(ops, b, "/lib/sub", 0, 4096, s, 8);
+    CHECK(n == 2);
+    CHECK(find_dent(s, n, "nested.so") >= 0 && s[find_dent(s, n, "nested.so")].type == LX_DT_REG);
+    CHECK(find_dent(s, n, "nested-link.so") >= 0 && s[find_dent(s, n, "nested-link.so")].type == LX_DT_LNK);
+
+    /* symlink-to-dir: opening the link lists the TARGET dir's children */
+    n = list_dir(ops, b, "/lib/sublink", 0, 4096, s, 8);
+    CHECK(n == 2);
+    CHECK(find_dent(s, n, "nested.so") >= 0 && find_dent(s, n, "nested-link.so") >= 0);
+
+    /* partial reads: a 64-byte buffer (~1 dirent per call) resumes via the
+     * cursor and yields the SAME sequence as the one-shot 4096 listing */
+    n = list_dir(ops, b, "/lib", 0, 4096, d, 32);
+    int64_t n2 = list_dir(ops, b, "/lib", 0, 64, d2, 32);
+    CHECK(n2 == n);
+    {
+        int same = 1;
+        for (int64_t i = 0; i < n && i < 32; i++)
+            if (strcmp(d[i].name, d2[i].name) != 0 || d[i].type != d2[i].type) same = 0;
+        CHECK(same);
+    }
+
+    /* buffer smaller than the first dirent → EINVAL (Linux getdents64) */
     CHECK(ops->open(b, "/lib", 0, 0, &h) == 0);
     {
-        uint8_t dents[4096]; int64_t cur = 0;
-        int64_t n = ops->getdents(b, h, dents, sizeof(dents), &cur);
-        CHECK(n > 0);
-        int saw_reg = 0, saw_dir = 0, saw_lnk = 0;
-        for (int64_t off = 0; off < n;) {
-            struct lx_dirent64 *de = (struct lx_dirent64 *)(dents + off);
-            if (strcmp(de->d_name, "libvfsprobe.so.1") == 0) saw_reg = (de->d_type == LX_DT_REG);
-            if (strcmp(de->d_name, "sub") == 0)              saw_dir = (de->d_type == LX_DT_DIR);
-            if (strcmp(de->d_name, "libvfsprobe.so") == 0)   saw_lnk = (de->d_type == LX_DT_LNK);
-            off += de->d_reclen;
-        }
-        CHECK(saw_reg && saw_dir && saw_lnk);
+        uint8_t tiny[8]; int64_t cur = 0;
+        CHECK(ops->getdents(b, h, tiny, sizeof(tiny), &cur) == LX_EINVAL);
     }
     CHECK(ops->close(b, h) == 0);
-    /* opening a link-to-dir lists the TARGET dir's children */
-    CHECK(ops->open(b, "/lib/sublink", 0, 0, &h) == 0);
+
+    /* mid-listing EINVAL must NOT consume the unsent entry: Linux leaves the
+     * dir position unchanged, so a bigger-buffer retry still returns it */
+    CHECK(ops->open(b, "/lib", 0, 0, &h) == 0);
     {
-        uint8_t dents[4096]; int64_t cur = 0;
-        int64_t n = ops->getdents(b, h, dents, sizeof(dents), &cur);
-        CHECK(n > 0);
-        int saw_nested = 0, saw_nlink = 0;
-        for (int64_t off = 0; off < n;) {
-            struct lx_dirent64 *de = (struct lx_dirent64 *)(dents + off);
-            if (strcmp(de->d_name, "nested.so") == 0)      saw_nested = 1;
-            if (strcmp(de->d_name, "nested-link.so") == 0) saw_nlink = 1;
-            off += de->d_reclen;
-        }
-        CHECK(saw_nested && saw_nlink);
+        uint8_t big[4096]; uint8_t tiny[8]; int64_t cur = 0;
+        int64_t got = ops->getdents(b, h, big, 24, &cur);   /* exactly "sub" (reclen 24) */
+        struct lx_dirent64 *de = (struct lx_dirent64 *)big;
+        CHECK(got == 24 && strcmp(de->d_name, "sub") == 0);
+        CHECK(ops->getdents(b, h, tiny, sizeof(tiny), &cur) == LX_EINVAL);
+        got = ops->getdents(b, h, big, sizeof(big), &cur);  /* retry, big buffer */
+        CHECK(got > 0);
+        CHECK(strcmp(de->d_name, "libvfsprobe.so.1") == 0); /* NOT silently lost */
     }
+    CHECK(ops->close(b, h) == 0);
+
+    /* getdents on a non-directory fd → ENOTDIR */
+    CHECK(ops->open(b, "/lib/libvfsprobe.so.1", 0, 0, &h) == 0);
+    {
+        uint8_t dents[256]; int64_t cur = 0;
+        CHECK(ops->getdents(b, h, dents, sizeof(dents), &cur) == LX_ENOTDIR);
+    }
+    CHECK(ops->close(b, h) == 0);
+    CHECK(ops->open(b, "/lib/h8", LX_O_NOFOLLOW, 0, &h) == 0);   /* LNK handle */
+    {
+        uint8_t dents[256]; int64_t cur = 0;
+        CHECK(ops->getdents(b, h, dents, sizeof(dents), &cur) == LX_ENOTDIR);
+    }
+    CHECK(ops->close(b, h) == 0);
+
+    /* O_DIRECTORY honored at open (musl opendir's non-dir detection) */
+    CHECK(ops->open(b, "/lib/libvfsprobe.so.1", LX_O_DIRECTORY, 0, &h) == LX_ENOTDIR);
+    CHECK(ops->open(b, "/lib/h8", LX_O_NOFOLLOW | LX_O_DIRECTORY, 0, &h) == LX_ENOTDIR);
+    CHECK(ops->open(b, "/lib/nope", LX_O_DIRECTORY, 0, &h) == LX_ENOENT);
+    CHECK(ops->open(b, "/lib", LX_O_DIRECTORY, 0, &h) == 0);
+    CHECK(ops->close(b, h) == 0);
+    CHECK(ops->open(b, "/lib/sublink", LX_O_DIRECTORY, 0, &h) == 0);  /* follows to DIR */
+    CHECK(ops->close(b, h) == 0);
+    CHECK(ops->open(b, "/", LX_O_DIRECTORY, 0, &h) == 0);             /* mount root */
     CHECK(ops->close(b, h) == 0);
 
     if (fails == 0) printf("sysroot_lnk_unit: ALL PASS\n");
