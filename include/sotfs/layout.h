@@ -57,4 +57,21 @@ struct sotfs_stdlib_header {
     uint8_t  reserved[16];
 } __attribute__((packed));
 
+/* ── layout invariants · the five regions must tile [0, IMG_TOTAL_BYTES) with
+ *    no gap and no overlap.  Any region resize that forgets to shift the ones
+ *    after it trips one of these at compile time. ───────────────────────────── */
+_Static_assert(SOTFS_STDLIB_REGION_BYTES == SOTFS_BINARIES_OFFSET,
+               "stdlib region must end exactly at binstore start");
+_Static_assert(SOTFS_BINARIES_OFFSET + SOTFS_BINARIES_REGION_BYTES == SOTFS_SYSROOT_OFFSET,
+               "binstore region must end exactly at sysroot start");
+_Static_assert(SOTFS_SYSROOT_OFFSET + SOTFS_SYSROOT_REGION_BYTES == SOTFS_RWBIN_OFFSET,
+               "sysroot region must end exactly at rwbinstore start");
+_Static_assert(SOTFS_RWBIN_OFFSET + SOTFS_RWBIN_REGION_BYTES == SOTFS_WAL_OFFSET,
+               "rwbinstore region must end exactly at WAL start");
+_Static_assert(SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES == SOTFS_IMG_TOTAL_BYTES,
+               "WAL region must end exactly at the image total size");
+_Static_assert(SOTFS_SYSROOT_DATA_OFFSET > SOTFS_SYSROOT_HEADER_OFFSET
+                 && SOTFS_SYSROOT_DATA_OFFSET < SOTFS_SYSROOT_OFFSET + SOTFS_SYSROOT_REGION_BYTES,
+               "sysroot data offset must lie inside the sysroot region, past its header");
+
 #endif /* SOTFS_LAYOUT_H */
