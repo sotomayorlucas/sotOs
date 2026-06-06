@@ -79,7 +79,10 @@ def _server_streams(data):
     return streams
 
 def _parse_server_hello(stream):
-    """Walk TLS records; return (version, cipher, [ext_types]) of the ServerHello."""
+    """Walk TLS records; return (version, cipher, [ext_types], neg_version) of the
+    ServerHello. neg_version is the supported_versions (0x002b) value if present
+    (single 2-byte version on a ServerHello, NOT a list) else None — used for the
+    JA4S negotiated-version field; legacy `version` is what JA3S uses."""
     i = 0
     while i + 5 <= len(stream):
         ctype = stream[i]
@@ -102,6 +105,7 @@ def _parse_server_hello(stream):
             cipher = struct.unpack(">H", hs[k:k+2])[0]; k += 2
             k += 1                           # compression method
             exts = []
+            neg_version = None
             if k + 2 <= len(hs):
                 ext_total = struct.unpack(">H", hs[k:k+2])[0]; k += 2
                 stop = k + ext_total
@@ -109,9 +113,37 @@ def _parse_server_hello(stream):
                     et = struct.unpack(">H", hs[k:k+2])[0]
                     el = struct.unpack(">H", hs[k+2:k+4])[0]
                     exts.append(et)
+                    if et == 0x002b and el >= 2:        # supported_versions
+                        neg_version = struct.unpack(">H", hs[k+4:k+6])[0]
                     k += 4 + el
-            return version, cipher, exts
+            return version, cipher, exts, neg_version
     return None   # no ServerHello in this stream
+
+def _ja4s_version(neg_version, legacy_version):
+    """JA4S 2-char version. Prefer the negotiated supported_versions value
+    (0x0304 -> '13'); else fall back to the legacy ServerHello version."""
+    table = {0x0304: "13", 0x0303: "12", 0x0302: "11", 0x0301: "10", 0x0300: "s3"}
+    v = neg_version if neg_version is not None else legacy_version
+    return table.get(v, "00")
+
+def ja4s(cipher, exts, neg_version, legacy_version):
+    """JA4S server fingerprint: t<ver><extcount><alpn>_<cipher>_<exthash>.
+
+    Server path: extensions are taken in WIRE ORDER (no sort, no GREASE strip,
+    unlike the JA4 client fingerprint). ALPN is '00' (a 1.3 ServerHello carries
+    none). ext_hash = first 12 hex of sha256 over the comma-joined, lowercase
+    4-hex ext types; '000000000000' when there are no extensions. Only the ext
+    *types* feed the hash — the key_share body never leaks in."""
+    version = _ja4s_version(neg_version, legacy_version)
+    ext_count = "%02d" % min(len(exts), 99)
+    alpn = "00"
+    cipher_hex = "%04x" % cipher
+    if exts:
+        joined = ",".join("%04x" % e for e in exts)
+        ext_hash = hashlib.sha256(joined.encode()).hexdigest()[:12]
+    else:
+        ext_hash = "000000000000"
+    return "t%s%s%s_%s_%s" % (version, ext_count, alpn, cipher_hex, ext_hash)
 
 def ja3s(path):
     with open(path, "rb") as f:
@@ -120,7 +152,7 @@ def ja3s(path):
         parsed = _parse_server_hello(stream)
         if parsed is None:
             continue
-        version, cipher, exts = parsed
+        version, cipher, exts, neg_version = parsed
         s = "%d,%d,%s" % (version, cipher, "-".join(str(e) for e in exts))
         return {
             "version": version,
@@ -128,21 +160,26 @@ def ja3s(path):
             "extensions": exts,
             "ja3s_string": s,
             "ja3s": hashlib.md5(s.encode()).hexdigest(),
+            "ja4s": ja4s(cipher, exts, neg_version, version),
         }
     raise ValueError("no ServerHello found in any server stream")
 
 def main(argv):
     as_json = "--json" in argv
+    only_ja4s = "--ja4s" in argv
     args = [a for a in argv[1:] if not a.startswith("--")]
     if not args:
-        print("usage: ja3s.py [--json] <capture.pcap>", file=sys.stderr)
+        print("usage: ja3s.py [--json] [--ja4s] <capture.pcap>", file=sys.stderr)
         return 2
     res = ja3s(args[0])
     if as_json:
         print(json.dumps(res))
+    elif only_ja4s:
+        print(res["ja4s"])
     else:
         print("JA3S       = %s" % res["ja3s"])
         print("JA3S string= %s" % res["ja3s_string"])
+        print("JA4S       = %s" % res["ja4s"])
         print("version    = 0x%04x (%d)" % (res["version"], res["version"]))
         print("cipher     = 0x%04x" % res["cipher"])
         print("extensions = %s" % " ".join("0x%04x" % e for e in res["extensions"]))

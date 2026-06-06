@@ -9,4 +9,5 @@
 /test_hrr
 /test_ecdhe
 /test_suite
+/test_fingerprint
 *.o

@@ -1,7 +1,7 @@
 # Pozo ε — TLS 1.3 on sotOs · design
 
 **Date:** 2026-06-05
-**Status:** ε1 ✅ (v0.99.0 #271) · ε2 ✅ (v1.1.0 #274) · ε3 ✅ (v1.2.0 #276) · ε4 next
+**Status:** ε1 ✅ (v0.99.0 #271) · ε2 ✅ (v1.1.0 #274) · ε3 ✅ (v1.2.0 #276) · ε4 ✅ (v1.3.0 #277) · **POZO ε COMPLETE**
 **Pillar:** 1 (semantic deception / wire fidelity). The last/hardest manifesto pozo.
 
 ## Goal
@@ -169,9 +169,14 @@ captured. Harness extends `tools/ja3s.py` + adds JA4S.
   descriptor: 0x1302 AES-256-GCM-SHA384 (the structural SHA-384 transcript/HKDF/
   Finished + RSA-PSS-SHA384 path) + 0x1303 ChaCha20-Poly1305-SHA256 (AEAD-only).
   Server-preference 0x1302 > 0x1303 > 0x1301. Completes the full nginx suite set.
-- **ε4 — fingerprint (NEXT):** JA3S/JA4S byte-exact vs nginx 1.3 + HRR fidelity + harness.
+- **ε4 — fingerprint: ✅ SHIPPED v1.3.0 (#277).** JA3S/JA4S byte-exact vs nginx 1.3.
+  The SH ext layout was already byte-exact; the fix was flipping suite selection to
+  **client-order** (default nginx) — server-pref was a deception leak. `tools/ja3s.py`
+  gained JA4S; the gate captures sotOs's wire pcap + cross-checks live `nginx:alpine`.
 
-ε1 ✅ + ε2 ✅ + ε3 ✅ shipped; **ε4 is the last ε sub-arc** (fingerprint the now-complete suite/group set).
+ε1 ✅ + ε2 ✅ + ε3 ✅ + ε4 ✅ — **POZO ε COMPLETE.** The hand-rolled TLS 1.3 server is
+byte-exact with nginx across version, suite set, key-share groups, and JA3S/JA4S
+ServerHello fingerprint. Pillar 1's last pozo is closed.
 
 ## Out of scope (YAGNI)
 - 0-RTT / early data (reject cleanly).
