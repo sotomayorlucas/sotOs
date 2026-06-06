@@ -422,6 +422,14 @@ test-tls13-unit:
 test-sysroot-pack:
     python3 tools/sysroot-pack-test.py
 
+# v2-vfs · host unit test for the sysroot LNK runtime: bounded symlink follow
+# (-ELOOP at the bound), relative/absolute target join, O_NOFOLLOW link
+# handle, readlink semantics.  Compiles the REAL backends_sysroot.c against a
+# synthetic in-memory image (virtio-blk stubbed) — no boot, no QEMU.
+test-sysroot-lnk-unit:
+    cc -I include src/test/sysroot_lnk_unit/sysroot_lnk_unit.c src/lucas/backends_sysroot.c -o /tmp/srlnk
+    /tmp/srlnk
+
 # ε1 · live-interop gate · openssl s_client -tls1_3 completes the hand-rolled
 # TLS 1.3 handshake against the honeypot :443 (hostfwd :18443) + returns the
 # nginx persona body, AND a -tls1_2 client falls back to mine2g.  Boots the

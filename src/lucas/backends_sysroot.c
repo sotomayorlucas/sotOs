@@ -4,7 +4,8 @@
  * Reads the entry table once (lazy-init) and serves open/read/stat/getdents/
  * readlink from the baked tree in sotfs.img [64,112 MiB) via
  * virtio_blk_read_sector.  LNK entries (symlinks) are followed on open/stat
- * (bounded · SYSROOT_MAX_SYMLINK_FOLLOW) and reported verbatim by readlink.
+ * (bounded · SYSROOT_MAX_SYMLINK_FOLLOW · -ELOOP past the bound) and reported
+ * verbatim by readlink; open(O_NOFOLLOW) yields the link entry itself.
  */
 #include <lucas/backends_sysroot.h>
 #include <lucas/vfs.h>
@@ -126,23 +127,30 @@ static void join_target(const char *link_relpath, const char *target,
     }
 }
 
-/* find() that follows LNK entries up to SYSROOT_MAX_SYMLINK_FOLLOW hops.
- * Returns the final non-link entry, or NULL (ENOENT / ELOOP). */
-static const sotfs_sysroot_entry_t *find_follow(const char *relpath)
+/* find() that follows LNK entries · bound of SYSROOT_MAX_SYMLINK_FOLLOW loop
+ * iterations resolves chains of up to SYSROOT_MAX_SYMLINK_FOLLOW-1 symlinks
+ * (the terminal lookup spends one iteration).  Returns the final non-link
+ * entry, or NULL with *err set to the negative errno: -2 ENOENT (no entry /
+ * dangling or empty target), -5 EIO (blk read failed), -40 ELOOP (bound
+ * exhausted · loop or over-deep chain). */
+static const sotfs_sysroot_entry_t *find_follow(const char *relpath, int *err)
 {
     char buf[SOTFS_SYSROOT_PATH_BYTES];
     const char *cur = relpath;
     for (int hop = 0; hop < SYSROOT_MAX_SYMLINK_FOLLOW; hop++) {
         const sotfs_sysroot_entry_t *e = find(cur);
-        if (!e || e->type != SOTFS_SYSROOT_TYPE_LNK) return e;
+        if (!e) { *err = -2; return NULL; }                      /* ENOENT */
+        if (e->type != SOTFS_SYSROOT_TYPE_LNK) { *err = 0; return e; }
         char target[SOTFS_SYSROOT_PATH_BYTES];
         uint64_t n = e->size < sizeof(target) - 1 ? e->size : sizeof(target) - 1;
-        if (read_blob(e->offset, target, n) != 0) return NULL;
+        if (n == 0) { *err = -2; return NULL; }   /* empty target · Linux: ENOENT */
+        if (read_blob(e->offset, target, n) != 0) { *err = -5; return NULL; }
         target[n] = '\0';
         join_target(cur, target, buf, sizeof(buf));   /* cur==buf alias is safe */
         cur = buf;
     }
-    return NULL;   /* ELOOP */
+    *err = -40;   /* ELOOP */
+    return NULL;
 }
 
 struct sysroot_handle { bool in_use; int entry_idx; };
@@ -151,12 +159,27 @@ static struct sysroot_handle g_handles[SYSROOT_MAX_HANDLES];
 
 static int op_open(void *b, const char *path, int flags, uint32_t mode, void **out)
 {
-    (void)b; (void)flags; (void)mode;
+    (void)b; (void)mode;
     if (sysroot_lazy_init() != 0) return -2;
     const char *r = rel(path);
-    /* follow symlinks: opening "lib/libfoo.so" (a LNK) yields the target's bytes */
-    const sotfs_sysroot_entry_t *e = (*r == '\0') ? NULL : find_follow(r);
-    if (!e && *r != '\0') return -2;        /* ENOENT (or ELOOP past the bound) */
+    const sotfs_sysroot_entry_t *e = NULL;
+    if (*r != '\0') {
+        if (flags & LX_O_NOFOLLOW) {
+            /* O_NOFOLLOW on the final component returns the link itself
+             * (lstat/readlink semantics per the v2-vfs spec) · fstat on the
+             * handle reports IFLNK.  Deliberately O_PATH|O_NOFOLLOW-like —
+             * bare Linux open(O_NOFOLLOW) on a link would ELOOP instead.
+             * Non-links are unaffected, as on Linux. */
+            e = find(r);
+            if (!e) return -2;              /* ENOENT */
+        } else {
+            /* follow symlinks: opening "lib/libfoo.so" (a LNK) yields the
+             * target's bytes */
+            int err;
+            e = find_follow(r, &err);
+            if (!e) return err;             /* ENOENT / EIO / ELOOP */
+        }
+    }
     int idx = e ? (int)(e - g_entries) : -1; /* -1 = the /usr root dir */
     for (int i = 0; i < SYSROOT_MAX_HANDLES; ++i)
         if (!g_handles[i].in_use) {
@@ -218,8 +241,9 @@ static int op_stat(void *b, const char *path, struct lx_stat *out)
     if (sysroot_lazy_init() != 0) return -2;
     const char *r = rel(path);
     if (*r == '\0') { fill_stat(NULL, out); return 0; }   /* /usr root */
-    const sotfs_sysroot_entry_t *e = find_follow(r);      /* stat(2) follows links */
-    if (!e) return -2;
+    int err;
+    const sotfs_sysroot_entry_t *e = find_follow(r, &err); /* stat(2) follows links */
+    if (!e) return err;                                    /* ENOENT / EIO / ELOOP */
     fill_stat(e, out); return 0;
 }
 
