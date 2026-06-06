@@ -366,10 +366,37 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
     }
 
     /* Tier-4 · static /proc files · consistent Ubuntu 22.04 / 5.15 persona.
-     * (cpuinfo/meminfo/version/uptime/loadavg/mounts/net/tcp are served by the
-     * static honey backend; we add only the paths recon tools also expect.) */
+     * L0.1 fix · the /proc mount shadows the static "/" mount, so /proc/version,
+     * /proc/cpuinfo, /proc/meminfo, /proc/uptime, /proc/loadavg, /proc/mounts and
+     * /proc/net/tcp in the static honey table were UNREACHABLE (a `cat
+     * /proc/version` ENOENT'd — a tell, and worse, the kernel string never showed
+     * its now-coherent value).  They are served HERE so the proc persona is both
+     * reachable and coherent with uname / osrelease. */
     {
         static const struct { const char *p; const char *c; } T[] = {
+            { "/version",
+              "Linux version 5.15.0-72-generic (buildd@lcy02-amd64-021) "
+              "(gcc (Ubuntu 11.3.0-1ubuntu1~22.04) 11.3.0, GNU ld (GNU Binutils for Ubuntu) 2.38) "
+              "#79-Ubuntu SMP Mon May 1 12:00:00 UTC 2023\n" },
+            { "/cpuinfo",
+              "processor\t: 0\nvendor_id\t: GenuineIntel\n"
+              "model name\t: Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz\n"
+              "cpu family\t: 6\nmodel\t\t: 85\ncpu MHz\t\t: 2500.000\n"
+              "cache size\t: 28160 KB\nsiblings\t: 1\ncpu cores\t: 1\n"
+              "flags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov\n\n" },
+            { "/meminfo",
+              "MemTotal:       16389472 kB\nMemFree:        14680064 kB\n"
+              "MemAvailable:   15204352 kB\nBuffers:           81920 kB\n"
+              "Cached:          1048576 kB\nSwapTotal:       2097148 kB\n"
+              "SwapFree:        2097148 kB\n" },
+            { "/uptime",  "184726.43 1438209.11\n" },
+            { "/loadavg", "0.08 0.03 0.01 1/214 2531\n" },
+            { "/mounts",
+              "/dev/sda1 / ext4 rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n"
+              "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n" },
+            { "/net/tcp",
+              "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+              "   0: 0100007F:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 14523 1\n" },
             { "/cmdline",
               "BOOT_IMAGE=/boot/vmlinuz-5.15.0-72-generic root=UUID=4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f ro quiet\n" },
             { "/filesystems",
@@ -591,6 +618,11 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
         strcmp(path, "/diskstats") == 0 || strcmp(path, "/key-users") == 0 ||
         strcmp(path, "/net/route") == 0 || strcmp(path, "/net/dev") == 0 ||
         strcmp(path, "/net/udp") == 0 ||
+        /* L0.1 · the kernel-persona files now served by this backend (see T[]). */
+        strcmp(path, "/version") == 0 || strcmp(path, "/cpuinfo") == 0 ||
+        strcmp(path, "/meminfo") == 0 || strcmp(path, "/uptime") == 0 ||
+        strcmp(path, "/loadavg") == 0 || strcmp(path, "/mounts") == 0 ||
+        strcmp(path, "/net/tcp") == 0 ||
         strncmp(path, "/sys/", 5) == 0) {
         out->st_mode    = LX_S_IFREG | 0444;
         out->st_size    = 0;
