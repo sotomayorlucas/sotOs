@@ -299,6 +299,15 @@ it requires writing a TPM driver process from scratch.
 
 ## L16 · Wine on LUCAS
 
+> **Spike recalibration (2026-06-06):** the Wine spike measured the real startup
+> syscall surface + first wall on metal. See
+> `docs/superpowers/specs/2026-06-06-wine-spike-gap-report.md`. Net: the "~50
+> stubs" estimate recalibrates to **5** (3 trivial, 1 moderate, 1 avoidable);
+> the gating cost is STRUCTURAL (real-file VFS for the `.so` tree — THE first
+> wall — then MAP_FIXED address-space model + fault→signal delivery), not
+> syscall count; go/no-go = **GO-after-prereq** (the real-file VFS backend).
+> L16-α reorders: serve alpine's dynamic wine-9.0 tree, don't build static Wine.
+
 ### Goal
 A static Windows PE32+ binary (e.g., `hello.exe`) runs inside Wine inside a
 sotbox. Long-term: a real attacker-emulation fixture (a Windows malware sample)
