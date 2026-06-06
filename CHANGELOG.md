@@ -28,13 +28,12 @@ Phases referenced below:
 
 ## [Unreleased / Planned]
 
-### TLS 1.3 remaining sub-arcs (pozo ε)
-- (ε1 X25519 shipped v0.99 #271; **ε2 P-256/P-384 shipped v1.1.0 #274**; **ε3
-  0x1302+0x1303 cipher suites shipped v1.2.0 #276** — the full nginx suite set is
-  now matched. See below.)
-- **ε4** — JA3S/JA4S byte-exact fingerprint for TLS 1.3 + HRR fidelity; harness
-  extensions to `tools/ja3s.py` + JA4S capture. (The last ε sub-arc — fingerprint
-  the now-complete suite/group set.)
+### Pozo ε (TLS 1.3) — COMPLETE
+- ε1 X25519 (v0.99 #271) · ε2 P-256/P-384 (v1.1.0 #274) · ε3 0x1302+0x1303 cipher
+  suites (v1.2.0 #276) · **ε4 JA3S/JA4S byte-exact fingerprint (v1.3.0 #277)** —
+  Pillar 1's last pozo is closed: the hand-rolled TLS 1.3 server is byte-exact with
+  nginx across version, the full suite set, all three groups, **and** its
+  JA3S/JA4S ServerHello fingerprint.
 
 ### Validation / infra
 - **True 24h-on-KVM-CI** — the Pillar-4 validation run is currently a scaled proxy
@@ -43,8 +42,47 @@ Phases referenced below:
 
 ### Deferred code minors
 - TLS 1.3 vestigial `rx_app` field cleanup; version-cache single-connection
-  concurrency bound (documented). Carried through ε3; to be addressed in the ε4
-  follow-up cycle.
+  concurrency bound (documented). Carried through ε; to be addressed in a future cycle.
+
+---
+
+## [v1.3.0-tls13-e4-fingerprint] — 2026-06-05 · PR #277
+
+**ε4 — TLS 1.3 JA3S/JA4S byte-exact fingerprint. Pozo ε COMPLETE.** A scanner
+fingerprinting the honeypot over TLS 1.3 now sees **nginx** — the ServerHello's
+JA3S and JA4S are byte-identical to real `nginx:alpine` (nginx/1.31.1), captured
+off the wire and cross-checked against a live nginx reference.
+
+- **The finding:** the 1.3 ServerHello extension *layout* was already byte-exact
+  (`[supported_versions 0x002b, key_share 0x0033]`); the only fingerprint
+  divergence was the **cipher-suite selection policy**. ε3 shipped
+  *server-preference* (`0x1302 > 0x1303 > 0x1301`), but real default nginx
+  (`ssl_prefer_server_ciphers off`) **honors the client's offered order** — confirmed
+  empirically on OpenSSL 3.5.5. Server-preference was a deception leak (a client
+  offering `0x1301`-first got `0x1302` from sotOs but `0x1301` from real nginx).
+- **The fix:** `select_suite` now returns the client's **first-offered** served
+  suite (the parser records it in wire order). This is the only C change — pure
+  TLS-1.3 logic; the serializers/key-schedule are untouched. It also makes 1.3
+  consistent with the shipped 1.2 JA3S (`1af33e16` == nginx, also default config).
+- **Harness:** `tools/ja3s.py` gains a `ja4s()` server fingerprint (JA4S uses the
+  negotiated version `13` + wire-order, no-sort, no-GREASE-strip ext hash; JA3S uses
+  legacy `771`); `tools/test_ja3s.py` pins the 1.3 JA3S+JA4S goldens; a host C unit
+  pins the ServerHello/HRR extension byte layout.
+- **Gates (honest, capture-don't-guess):** the live `tls13-gate` adds a fingerprint
+  leg that parses sotOs's **QEMU filter-dump pcap** (real wire, never self-asserted)
+  for the discriminating `0x1301`-first client and asserts JA3S `f4febc55…` / JA4S
+  `t130200_1301_a56c5b993250`; the cross-order probe (`0x1302` last → server picks
+  `0x1301`) proves client-order on the wire. `tools/tls13-ja3s-compare.sh` spins
+  real `nginx:alpine` in a netns and asserts **sotOs == nginx** field-for-field.
+- ε3's `tls13-gate` probe-1/probe-8 assertions (which encoded the old server-pref)
+  were rewritten to assert client-order. `just v1-rc1` regression zero-delta
+  (the `select_suite` change is pure net-phantom TLS logic; fork/arena lifetime +
+  zero-leak invariants untouched).
+
+Per-suite targets (JA3S md5 / JA4S), captured off the wire == nginx == pinned:
+`0x1301` `f4febc55ea12b31ae17cfb7e614afda8` / `t130200_1301_a56c5b993250` ·
+`0x1302` `15af977ce25de452b96affa2addb1036` / `t130200_1302_a56c5b993250` ·
+`0x1303` `475c9302dc42b2751db9edcac3b74891` / `t130200_1303_a56c5b993250`.
 
 ---
 
