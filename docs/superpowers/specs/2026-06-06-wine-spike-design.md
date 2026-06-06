@@ -8,10 +8,10 @@ Approved (brainstorming) — plan pending.
 
 ## Context
 
-After v1.4.0-labyrinth-validation the program pivots to **v2.x = compatibility-host**
-(see `memory/project_v2_compatibility_host.md`): return to the Linux ABI → Wayland →
-Wine → Win32 ladder, reframed so compatibility is the force-multiplier of deception
-(run the attacker's tooling *unmodified*, no special cases).
+After v1.4.0-labyrinth-validation the program pivots to **v2.x = compatibility-host**:
+return to the Linux ABI → Wayland → Wine → Win32 ladder, reframed so compatibility is
+the force-multiplier of deception (run the attacker's tooling *unmodified*, no special
+cases).
 
 In that conversation **Wine was identified as THE swamp** — Wine CLI alone demands a
 large Linux-ABI surface (signals, fine `mmap`/`mprotect` semantics, threads+futex,
@@ -26,9 +26,10 @@ Prior art already exists in-repo:
   syscalls: `mmap`/`mprotect`, `clone`/`fork`/`execve`/`wait4`, full signals
   `rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn`/`sigaltstack`, `ptrace`, `poll`/`select`,
   `getrandom`, `rseq`, …).
-- A working **dynamic linker** (N3 D1–D3, `memory/project_n3_dynamic_linker.md`): real
-  ld-musl 1.2.5 interpreter, lazy file-backed `mmap`, DT_RELR, loads real OpenSSL
-  libcrypto. Wine on Alpine is musl-dynamic, so this is the load path.
+- A working **dynamic linker** (N3 D1–D3; see `src/test/sotOs-hello-dyn/` +
+  `src/test/sotOs-hello-ssl/`): real ld-musl 1.2.5 interpreter, lazy file-backed `mmap`,
+  DT_RELR, loads real OpenSSL libcrypto. Wine on Alpine is musl-dynamic → this is the
+  load path.
 
 ## Goal
 
@@ -90,10 +91,11 @@ estimate, the first wall, the recommended v2 ladder ordering, and the Wine go/no
 ## Constraints / environment
 
 - Build/boot via the existing sotOs flow; **do not clobber a running operator QEMU**
-  (it holds the `build/images/sotfs.img` write-lock — see
-  `memory/feedback_qemu_writelock.md`). At spike start no QEMU was running.
+  (it holds the `build/images/sotfs.img` write-lock). Use `just run-headless`/`run-churn`
+  (they don't `pkill`), never `just run`/`run-tpm`; gate every boot on
+  `pgrep -af qemu-system-x86_64`. At spike start no QEMU was running.
 - Judge sotOs boots by **regression-delta vs parent**, not exit-0 — deep boot gates do
-  not fire in this sandbox (`memory/project_sandbox_smoke_baseline.md`).
+  not fire in this sandbox.
 - Prebuilt `*.bin` fixtures need `git add -f`; `just build` won't rebuild committed
   fixtures (rebuild with the fixture Makefile).
 - `LC_ALL=C grep -a` the serial (UTF-8 locale + truncated multibyte → empty greps).
