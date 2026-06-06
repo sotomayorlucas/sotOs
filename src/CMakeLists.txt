@@ -52,6 +52,10 @@ set(LUCAS_HELLO_DYN2 "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-dyn2/hello_dyn2.b
 # N3/D3 · OpenSSL bait · real libcrypto.so.3 (4.48 MB · lazy-mmap'd) + the binary.
 set(LUCAS_LIBCRYPTO "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-ssl/libcrypto.so.3")
 set(LUCAS_HELLO_SSL "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-ssl/hello_ssl.bin")
+# v2 wine-spike · minimal Approach-B pack (loader ELF; ld-musl already packed
+# above — byte-identical to the alpine wine-9.0 one, see src/test/sotOs-wine/README.md).
+# SPIKE-ONLY instrumentation · removed before merge (plan Task 11).
+set(LUCAS_WINE_BIN "${CMAKE_SOURCE_DIR}/src/test/sotOs-wine/wine.bin")
 # tcc-libc · musl sysroot packer.  Sources a SEPARATE STANDARD x86_64 musl
 # (raw `syscall` · vendored under src/test/musl-x86_64/lib) — NOT the OS's
 # x86_64_sel4 musl, whose syscalls route through a sel4 `__sysinfo` shim that a
@@ -76,7 +80,7 @@ add_custom_target(sotfs-img ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
     COMMAND truncate -s 96M "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
-    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}"
+    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}" "${LUCAS_WINE_BIN}"
     # tcc-libc · assemble the standard x86_64 musl (libc.a + crt1/crti/crtn.o)
     # + the vendored libtcc1.a into a build-staging lib dir, then bake the
     # sysroot tree (/usr/include + /usr/lib) into [60,76 MiB).

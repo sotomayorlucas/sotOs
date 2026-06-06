@@ -445,6 +445,54 @@ static void orch_handle_doom(void)
     g_validate_used[p] = false;
 }
 
+/* v2 wine-spike (BOUNDED, spike-only): ONE attempt to load the wine loader ELF
+ * (alpine wine-9.0 launcher, PT_INTERP ld-musl — the N3 dynamic path).  Goal is
+ * the FIRST wall (missing .so / ENOSYS sysno / faultIP), not running Wine.
+ * Mirrors orch_handle_doom's spawn-into-pool-slot-0 pattern.  Called from the
+ * ORCH_OP_VALIDATE dispatch AFTER orch_handle_validate() returns (validate has
+ * already replied + drained its fault loop — running a fault loop BEFORE the
+ * reply would clobber the implicit reply cap, see the BBSH SaveCaller note).
+ * Remove before merge (wine-spike plan Task 11). */
+static void orch_handle_wine_spike(void)
+{
+    static bool s_done = false;
+    if (s_done) return;
+    s_done = true;
+
+    printf("[wine-spike] attempting spawn_load_elf(wine.bin)\n");
+    const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("wine.bin", &elf, &sz, &src) != 0) {
+        printf("[wine-spike] WALL: wine.bin not resolvable from binstore\n");
+        return;
+    }
+    printf("[wine-spike] wine.bin resolved sz=%lu src=%s · spawning\n", sz, src);
+
+    int p = 0;
+    if (g_validate_used[p]) {
+        printf("[wine-spike] pool slot 0 busy · ABORT\n");
+        return;
+    }
+
+    /* Tier-0 trusted, like doom: the spike measures the ABI wall, not
+     * containment (Wine MAP_FIXEDs + mmaps freely). */
+    const char *argv[] = { "wine", "--version", NULL };
+    vfs_set_profile(LUCAS_PROFILE_ALPINE);
+    vfs_set_tier(0);
+    int rc = sotbox_spawn_into(&g_validate_st[p], elf, sz, argv,
+                               /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    if (rc != 0) {
+        printf("[wine-spike] sotbox_spawn_into rc=%d · WALL at spawn\n", rc);
+        return;
+    }
+    g_validate_used[p] = true;
+    printf("[wine-spike] spawned wine.bin · slot=%d pid=%d\n",
+           g_validate_st[p].slot_index, g_validate_st[p].fake_pid);
+
+    orch_fault_loop(orch_get_fault_ep());
+    printf("[wine-spike] DONE alive=%d\n", sotbox_alive_count());
+    g_validate_used[p] = false;
+}
+
 /* SSH honey shell (Phase B) · spawn a real `busybox sh -i` at Tier-2 bound to
  * the SHELL_IN/SHELL_OUT rings + run a nested fault loop until busybox exits.
  *
@@ -2542,6 +2590,9 @@ int main(int argc, char *argv[]) {
                              * exactly like the SPAWN branch enters orch_fault_loop.
                              * No extra reply needed here. */
                             orch_handle_validate();
+                            /* v2 wine-spike · bounded one-shot AFTER validate
+                             * (reply already sent) · remove before merge. */
+                            orch_handle_wine_spike();
                         } else if (shell_op == ORCH_OP_DOOM) {
                             /* doom · spawn doomgeneric at Tier-0 trusted.
                              * orch_handle_doom seeds doom.bin, REPLIES internally,
