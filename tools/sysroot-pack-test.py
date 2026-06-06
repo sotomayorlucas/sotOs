@@ -17,8 +17,8 @@ DATA_OFFSET = SYSROOT_OFFSET + 512 * 1024  # SOTFS_SYSROOT_DATA_OFFSET
 REGION_END = SYSROOT_OFFSET + 48 * 1024 * 1024
 IMG_BYTES = 128 * 1024 * 1024            # SOTFS_IMG_TOTAL_BYTES
 DIR, FILE, LNK = 0, 1, 2
-FIXTURE_NODES = 8   # include, include/stub.h, lib, lib/sub, libfoo.so.1,
-                    # libfoo.so, lib/sub/nested.so, lib/sub/nested-link.so
+FIXTURE_NODES = 8   # include, include/stub.h, lib, lib/sub, libvfsprobe.so.1,
+                    # libvfsprobe.so, lib/sub/nested.so, lib/sub/nested-link.so
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PACKER = os.path.join(ROOT, "scripts", "build-sysroot.sh")
@@ -71,9 +71,9 @@ def make_fixture(td):
     with open(os.path.join(inc, "stub.h"), "w") as fh:
         fh.write("/*h*/\n")
     os.makedirs(os.path.join(lib, "sub"))                       # a real subdir
-    with open(os.path.join(lib, "libfoo.so.1"), "wb") as fh:    # regular file
+    with open(os.path.join(lib, "libvfsprobe.so.1"), "wb") as fh:    # regular file
         fh.write(b"ELFDATA" * 100)
-    os.symlink("libfoo.so.1", os.path.join(lib, "libfoo.so"))   # relative symlink
+    os.symlink("libvfsprobe.so.1", os.path.join(lib, "libvfsprobe.so"))   # relative symlink
     with open(os.path.join(lib, "sub", "nested.so"), "wb") as fh:  # file in subdir
         fh.write(b"NESTED")
     os.symlink("nested.so", os.path.join(lib, "sub", "nested-link.so"))  # symlink in subdir
@@ -100,6 +100,17 @@ def main():
         check(len(raw) == FIXTURE_NODES,
               f"entry count {len(raw)} != {FIXTURE_NODES}: {[p for p, *_ in raw]}")
         check(len({p for p, *_ in raw}) == len(raw), f"duplicate paths: {raw}")
+
+        # parent-before-child order — the C reader consumes the table linearly
+        # and getdents64 relies on a DIR entry preceding its children; correct
+        # today by os.walk top-down, but a reorder would otherwise ship green.
+        seen = set()
+        for p, *_ in raw:
+            if "/" in p:
+                parent = p.rsplit("/", 1)[0]
+                check(parent in seen, f"{p} emitted before its parent {parent}")
+            seen.add(p)
+
         ents = {p: (t, o, s) for p, t, o, s in raw}
 
         # directories (the backend needs them for getdents64)
@@ -110,16 +121,16 @@ def main():
         # regular files (include + lib + nested)
         t, o, s = ents["include/stub.h"]
         check(t == FILE and blob_at(img, o, s) == b"/*h*/\n", f"include/stub.h: {(t, s)}")
-        t, o, s = ents["lib/libfoo.so.1"]
-        check(t == FILE and s == 700, f"lib/libfoo.so.1: {(t, s)}")
-        check(blob_at(img, o, s) == b"ELFDATA" * 100, "libfoo.so.1 content mismatch")
+        t, o, s = ents["lib/libvfsprobe.so.1"]
+        check(t == FILE and s == 700, f"lib/libvfsprobe.so.1: {(t, s)}")
+        check(blob_at(img, o, s) == b"ELFDATA" * 100, "libvfsprobe.so.1 content mismatch")
         t, o, s = ents["lib/sub/nested.so"]
         check(t == FILE and blob_at(img, o, s) == b"NESTED", f"lib/sub/nested.so: {(t, s)}")
 
         # symlinks → LNK entries whose data bytes are the textual target
-        t, o, s = ents["lib/libfoo.so"]
+        t, o, s = ents["lib/libvfsprobe.so"]
         check(t == LNK, f"symlink not LNK: {t}")
-        check(blob_at(img, o, s) == b"libfoo.so.1", f"target: {blob_at(img, o, s)}")
+        check(blob_at(img, o, s) == b"libvfsprobe.so.1", f"target: {blob_at(img, o, s)}")
         t, o, s = ents["lib/sub/nested-link.so"]
         check(t == LNK, f"subdir symlink not LNK: {t}")
         check(blob_at(img, o, s) == b"nested.so", f"target: {blob_at(img, o, s)}")
