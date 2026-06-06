@@ -72,6 +72,11 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # /proc/self/status's TracerPid + getppid and prints an invisible=YES/NO
     # verdict · drives the black-box anti-ptrace invisibility cert.
     "${LUCAS_ANTIDBG_BIN}"
+    # L1a escape-deny · out-of-text syscall (msyscall) probe (basename
+    # msyscall_probe.bin) · a static UNTRUSTED ELF that issues a syscall from a
+    # stack page (RIP out of .text → [msyscall] OUTSIDE-TEXT + Tier-2, no fault)
+    # and a garbage sysno (clean -ENOSYS) · drives the escape-deny syscall vector.
+    "${LUCAS_MSYSCALL_PROBE_BIN}"
     # Performance benchmarks · spawned via ORCH_OP_SPAWN_BENCH.  micro_baseline
     # gets orch's badged 0xA003 STO EP (ping); the three STO-session harnesses
     # each get a distinct per-bench badge minted from the unbadged listen EP.
@@ -116,6 +121,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_FORK_BOMB_BIN}"
             "${LUCAS_ANTIDBG_BIN}"
+            "${LUCAS_MSYSCALL_PROBE_BIN}"
             "$<TARGET_FILE:sotOs-bench_baseline>"
             "$<TARGET_FILE:sotOs-bench_sto_ops>"
             "$<TARGET_FILE:sotOs-bench_throughput>"

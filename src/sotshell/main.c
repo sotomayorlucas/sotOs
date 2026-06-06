@@ -2193,6 +2193,37 @@ static int cmd_antidbg(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_msyscall_probe · L1a escape-deny · spawn the out-of-text syscall probe
+ * ONCE.  Like cmd_fork_bomb it spawns trusted=0 / initial_tier=0 so the probe
+ * runs as a real UNTRUSTED guest — a trusted box takes the audit-only msyscall
+ * exemption (fault_loop.c) and would NOT exercise the OUTSIDE-TEXT containment
+ * path.  The probe issues a syscall from a stack page (RIP out of .text →
+ * `[msyscall] OUTSIDE-TEXT` + Tier-2 promote, NO fault) then a garbage sysno
+ * 999 (clean -ENOSYS) and prints `[msyscall-probe] survived` to prove it was
+ * contained, not killed.  pledge=ALL so the probe syscalls reach the handlers. */
+static int cmd_msyscall_probe(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t mp_msg;
+    memset(&mp_msg, 0, sizeof(mp_msg));
+    const char *mp_argv[] = { "msyscall_probe" };
+    strlcpy(mp_msg.binname, "msyscall_probe.bin", ORCH_SPAWN_BINNAME_BYTES);
+    mp_msg.argc         = 1;
+    mp_msg.profile      = 0;
+    mp_msg.initial_tier = 0;            /* untrusted · real OUTSIDE-TEXT gate */
+    mp_msg.trusted      = 0;
+    mp_msg.pledge       = (uint64_t)-1; /* PLEDGE_ALL · syscalls reach handlers */
+    size_t l = strlen(mp_argv[0]) + 1;
+    memcpy(mp_msg.argv_pool, mp_argv[0], l);
+    size_t nw = sizeof(mp_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&mp_msg;
+    for (size_t k = 0; k < nw; ++k) seL4_SetMR(k, src[k]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    printf("[msyscall-probe] spawn msyscall_probe.bin rc=%ld\n", (long)rc);
+    return 0;
+}
+
 /* cmd_wl_shm · L13-D1 · spawn the hand-rolled wl_shm zero-copy pixel client. */
 static int cmd_wl_shm(seL4_CPtr orch_ep)
 {
@@ -3654,6 +3685,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "fork-bomb") == 0) return cmd_fork_bomb(orch_ep);
     if (strcmp(cmd, "antidbg") == 0)  return cmd_antidbg(orch_ep);
+    if (strcmp(cmd, "msyscall-probe") == 0) return cmd_msyscall_probe(orch_ep);
     if (strcmp(cmd, "churn") == 0)    return cmd_churn(orch_ep);
     if (strcmp(cmd, "soak") == 0)     return cmd_soak(orch_ep);
     if (strcmp(cmd, "clear") == 0) {  /* ANSI clear screen + home cursor */
