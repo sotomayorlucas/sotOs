@@ -25,7 +25,7 @@ typedef struct {
 } proc_state_t;
 
 typedef struct {
-    int   kind;        /* 1 = cmdline, 2 = exe (symlink target), 3 = self dir, 4 = maps, 5 = status */
+    int   kind;        /* 1=cmdline, 2=exe, 3=self dir, 4=maps, 5=status, 6=fd dir */
     int64_t inode;
     char  buf[1024];
     size_t buf_len;
@@ -36,14 +36,54 @@ typedef struct {
 static proc_handle_t proc_pool[LUCAS_PROC_MAX_OPEN];
 static proc_state_t  proc_state_singleton;
 
-/* /proc/self/ direct children we expose for getdents. */
+/* /proc/self/ direct children we expose for getdents.  L0.4 · `fd` is the dir
+ * real Linux always synthesizes (one symlink per open fd); its absence was the
+ * tell — `ls /proc/self/fd` ENOENT'd. */
 static const struct { const char *name; uint8_t type; } proc_self_children[] = {
     { "cmdline", LX_DT_REG },
     { "exe",     LX_DT_LNK },
+    { "fd",      LX_DT_DIR },
     { "status",  LX_DT_REG },
+    { "stat",    LX_DT_REG },
+    { "statm",   LX_DT_REG },
     { "maps",    LX_DT_REG },
+    { "environ", LX_DT_REG },
 };
 #define PROC_SELF_CHILDREN_N (sizeof(proc_self_children)/sizeof(proc_self_children[0]))
+
+/* L0.4 · plausible symlink target for an open fd, mirroring real Linux
+ * /proc/<pid>/fd/<n> semantics: stdio → a pts, pipes → pipe:[inode],
+ * sockets → socket:[inode], VFS-backed → a generic path under the honey tree.
+ * No real host path is ever exposed. */
+static const char *proc_fd_link_target(const struct lucas_fd *fd, int fdnum,
+                                        char *scratch, size_t scratch_n)
+{
+    if (!fd) return NULL;
+    switch (fd->kind) {
+        case LUCAS_FD_STDIO:
+            return "/dev/pts/0";
+        case LUCAS_FD_PIPE_READ:
+        case LUCAS_FD_PIPE_WRITE:
+            snprintf(scratch, scratch_n, "pipe:[%d]", 30000 + fdnum);
+            return scratch;
+        case LUCAS_FD_SOCKET:
+            snprintf(scratch, scratch_n, "socket:[%d]", 40000 + fdnum);
+            return scratch;
+        case LUCAS_FD_EPOLL:
+            snprintf(scratch, scratch_n, "anon_inode:[eventpoll]");
+            return scratch;
+        case LUCAS_FD_NULL:
+            return "/dev/null";
+        case LUCAS_FD_FB:
+            return "/dev/fb0";
+        case LUCAS_FD_VFS:
+            /* No per-fd path slot is kept; report a plausible generic file. */
+            snprintf(scratch, scratch_n, "/var/log/syslog");
+            return scratch;
+        default:
+            return NULL;
+    }
+}
 
 static int alloc_handle(int kind, proc_handle_t **out) {
     for (size_t i = 0; i < LUCAS_PROC_MAX_OPEN; ++i) {
@@ -58,10 +98,68 @@ static int alloc_handle(int kind, proc_handle_t **out) {
     return -24;
 }
 
+/* L0.4 · the synthetic pids /proc/<pid> exposes: pid 1 (init) + this sotbox's
+ * own display_pid (== getpid()/self).  A numeric suffix matching one of these is
+ * routed to the per-pid synthetic {stat,status,cmdline}; anything else ENOENTs
+ * (no real host pids leak). */
+static uint32_t proc_self_pid(struct lucas_state *st)
+{
+    if (!st) return 1;
+    if (st->display_pid == 0)
+        st->display_pid = sotos_pid_display((uint32_t)st->fake_pid);
+    return st->display_pid;
+}
+
+/* If `suffix` begins with /<digits>, parse it and return the numeric pid + a
+ * pointer to the remainder ("" , "/stat", "/fd", ...).  Returns 0 if not numeric. */
+static uint32_t parse_pid_prefix(const char *suffix, const char **rest)
+{
+    if (suffix[0] != '/' || suffix[1] < '0' || suffix[1] > '9') return 0;
+    uint32_t v = 0;
+    const char *p = suffix + 1;
+    while (*p >= '0' && *p <= '9') { v = v * 10 + (uint32_t)(*p - '0'); p++; }
+    if (*p != '\0' && *p != '/') return 0;   /* e.g. "/12abc" is not a pid dir */
+    *rest = p;
+    return v;
+}
+
+/* Is this numeric pid one we synthesize?  pid 1 (init) or this sotbox's self. */
+static int proc_pid_known(struct lucas_state *st, uint32_t pid)
+{
+    return pid == 1 || pid == proc_self_pid(st);
+}
+
+/* Fill the per-pid status/stat/cmdline buffers (shared by /self/* and /<pid>/*). */
+static void proc_fill_status(char *buf, size_t n, uint32_t pid, uint32_t ppid)
+{
+    snprintf(buf, n,
+             "Name:\tsotsh\n"
+             "State:\tR (running)\n"
+             "Tgid:\t%u\n"
+             "Pid:\t%u\n"
+             "PPid:\t%u\n"
+             "TracerPid:\t0\n"
+             "Uid:\t0\t0\t0\t0\n"
+             "Gid:\t0\t0\t0\t0\n"
+             "VmRSS:\t  2048 kB\n"
+             "Threads:\t1\n",
+             pid, pid, ppid);
+}
+static void proc_fill_stat(char *buf, size_t n, uint32_t pid, uint32_t ppid)
+{
+    snprintf(buf, n,
+             "%u (sotsh) R %u %u %u 34816 -1 4194304 512 0 0 0 12 8 0 0 "
+             "20 0 1 0 1000 5242880 612 18446744073709551615 4194304 "
+             "5242880 140737488347136 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",
+             pid, ppid, pid, pid);
+}
+
 static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                     void **out_handle) {
     (void)flags; (void)mode;
     proc_handle_t *h = NULL;
+    proc_state_t *ps0 = (proc_state_t *)backend;
+    struct lucas_state *st0 = ps0 ? ps0->st : NULL;
 
     /* path is the suffix after "/proc"; e.g. "/", "/self", "/self/cmdline". */
     if (strcmp(path, "/") == 0) {
@@ -77,6 +175,79 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         h->inode = 2000;
         *out_handle = h;
         return 0;
+    }
+    /* L0.4 · /proc/self/fd directory · enumerated from the sotbox fd table. */
+    if (strcmp(path, "/self/fd") == 0 || strcmp(path, "/self/fd/") == 0) {
+        int rc = alloc_handle(6, &h);
+        if (rc) return rc;
+        h->inode = 2100;
+        *out_handle = h;
+        return 0;
+    }
+    /* L0.4 · /proc/<pid> · only pid 1 + self are synthesized. */
+    {
+        const char *rest = NULL;
+        uint32_t pid = parse_pid_prefix(path, &rest);
+        if (pid != 0 && proc_pid_known(st0, pid)) {
+            uint32_t self_pid = proc_self_pid(st0);
+            uint32_t ppid = (pid == 1) ? 0 : 1;
+            if (strcmp(rest, "") == 0 || strcmp(rest, "/") == 0) {
+                int rc = alloc_handle(3, &h);   /* directory */
+                if (rc) return rc;
+                h->inode = 5000 + pid;
+                *out_handle = h;
+                return 0;
+            }
+            if (strcmp(rest, "/fd") == 0 || strcmp(rest, "/fd/") == 0) {
+                /* fd dir only meaningful for self; for pid 1 expose an empty dir. */
+                int rc = alloc_handle(6, &h);
+                if (rc) return rc;
+                h->inode = 5100 + pid;
+                /* mark non-self pid-1 fd dir by a sentinel cursor base. */
+                h->cursor_dir = (pid == self_pid) ? 0 : 9999;
+                *out_handle = h;
+                return 0;
+            }
+            if (strcmp(rest, "/status") == 0) {
+                int rc = alloc_handle(5, &h);
+                if (rc) return rc;
+                proc_fill_status(h->buf, sizeof(h->buf), pid, ppid);
+                h->buf_len = strlen(h->buf);
+                *out_handle = h;
+                return 0;
+            }
+            if (strcmp(rest, "/stat") == 0) {
+                int rc = alloc_handle(1, &h);
+                if (rc) return rc;
+                proc_fill_stat(h->buf, sizeof(h->buf), pid, ppid);
+                h->buf_len = strlen(h->buf);
+                *out_handle = h;
+                return 0;
+            }
+            if (strcmp(rest, "/cmdline") == 0) {
+                int rc = alloc_handle(1, &h);
+                if (rc) return rc;
+                const char *cl = (pid == 1) ? "/sbin/init\0" : "busybox\0";
+                size_t cl_n = (pid == 1) ? sizeof("/sbin/init") : sizeof("busybox");
+                memcpy(h->buf, cl, cl_n);
+                h->buf_len = cl_n;
+                *out_handle = h;
+                return 0;
+            }
+            if (strcmp(rest, "/comm") == 0) {
+                int rc = alloc_handle(1, &h);
+                if (rc) return rc;
+                const char *cm = (pid == 1) ? "systemd\n" : "sotsh\n";
+                size_t cm_n = strlen(cm);
+                memcpy(h->buf, cm, cm_n);
+                h->buf_len = cm_n;
+                *out_handle = h;
+                return 0;
+            }
+            /* /<pid>/exe is a symlink → readlink, not open. */
+            return -2;
+        }
+        if (pid != 0) return -2;   /* numeric but unknown pid → ENOENT (no host leak) */
     }
     if (strcmp(path, "/self/cmdline") == 0) {
         int rc = alloc_handle(1, &h);
@@ -194,7 +365,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         return 0;
     }
 
-    /* Tier-4 · static /proc files · consistent Ubuntu 20.04 / 5.15 persona.
+    /* Tier-4 · static /proc files · consistent Ubuntu 22.04 / 5.15 persona.
      * (cpuinfo/meminfo/version/uptime/loadavg/mounts/net/tcp are served by the
      * static honey backend; we add only the paths recon tools also expect.) */
     {
@@ -217,7 +388,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             { "/sys/kernel/pid_max",          "4194304\n" },
             /* recon-fidelity · the checks an intruder runs to spot a rootkit /
              * tampered kernel / network posture (all persona-consistent: a clean
-             * Ubuntu 20.04 / 5.15 database server). */
+             * Ubuntu 22.04 / 5.15 database server). */
             { "/sys/kernel/tainted",          "0\n" },   /* clean kernel · no out-of-tree modules */
             { "/sys/kernel/yama/ptrace_scope","1\n" },   /* restricted ptrace · matches invisible=YES */
             { "/sys/net/ipv4/ip_forward",     "0\n" },
@@ -335,13 +506,66 @@ static int64_t op_read(void *backend, void *handle, void *buf,
 }
 
 static int op_stat(void *backend, const char *path, struct lx_stat *out) {
-    (void)backend;
+    proc_state_t *ps = (proc_state_t *)backend;
+    struct lucas_state *st = ps ? ps->st : NULL;
     memset(out, 0, sizeof(*out));
     if (strcmp(path, "/") == 0 || strcmp(path, "/self") == 0) {
         out->st_mode    = LX_S_IFDIR | 0555;
         out->st_nlink   = 2;
         out->st_blksize = 4096;
         return 0;
+    }
+    /* L0.4 · /proc/self/fd is a directory. */
+    if (strcmp(path, "/self/fd") == 0 || strcmp(path, "/self/fd/") == 0) {
+        out->st_mode    = LX_S_IFDIR | 0500;
+        out->st_nlink   = 2;
+        out->st_blksize = 4096;
+        return 0;
+    }
+    /* L0.4 · /proc/self/fd/<n> is a symlink (lstat sees LNK). */
+    if (strncmp(path, "/self/fd/", 9) == 0) {
+        const char *num = path + 9;
+        int fdn = 0; for (const char *p = num; *p >= '0' && *p <= '9'; ++p) fdn = fdn*10 + (*p - '0');
+        if (st && fdn >= 0 && fdn < LUCAS_MAX_FDS &&
+            st->fds[fdn].kind != LUCAS_FD_INVALID) {
+            out->st_mode    = LX_S_IFLNK | 0777;
+            out->st_size    = 64;
+            out->st_blksize = 4096;
+            out->st_nlink   = 1;
+            return 0;
+        }
+        return -2;
+    }
+    /* L0.4 · /proc/<pid> dir + its synthetic children. */
+    {
+        const char *rest = NULL;
+        uint32_t pid = parse_pid_prefix(path, &rest);
+        if (pid != 0 && proc_pid_known(st, pid)) {
+            if (strcmp(rest, "") == 0 || strcmp(rest, "/") == 0 ||
+                strcmp(rest, "/fd") == 0 || strcmp(rest, "/fd/") == 0) {
+                out->st_mode    = LX_S_IFDIR | 0555;
+                out->st_nlink   = 2;
+                out->st_blksize = 4096;
+                return 0;
+            }
+            if (strcmp(rest, "/exe") == 0) {
+                out->st_mode    = LX_S_IFLNK | 0777;
+                out->st_size    = 16;
+                out->st_blksize = 4096;
+                out->st_nlink   = 1;
+                return 0;
+            }
+            if (strcmp(rest, "/stat") == 0 || strcmp(rest, "/status") == 0 ||
+                strcmp(rest, "/cmdline") == 0 || strcmp(rest, "/comm") == 0) {
+                out->st_mode    = LX_S_IFREG | 0444;
+                out->st_size    = 0;
+                out->st_blksize = 4096;
+                out->st_nlink   = 1;
+                return 0;
+            }
+            return -2;
+        }
+        if (pid != 0) return -2;
     }
     if (strcmp(path, "/self/cmdline") == 0 ||
         strcmp(path, "/self/status") == 0  ||
@@ -399,12 +623,59 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out) {
 
 static int64_t op_getdents(void *backend, void *handle, void *dirp,
                             size_t count, int64_t *cursor) {
-    (void)backend; (void)cursor;
+    (void)cursor;
     proc_handle_t *h = handle;
-    if (!h || h->kind != 3) return -20;
+    if (!h) return -20;
 
     uint8_t *out = dirp;
     size_t written = 0;
+
+    /* L0.4 · kind 6 = /proc/self/fd (or /<self-pid>/fd): one LNK entry per open
+     * fd in the sotbox fd table.  cursor_dir==9999 marks a non-self pid-1 fd dir
+     * (empty, as we don't model init's fds).  Always include "." and ".." first. */
+    if (h->kind == 6) {
+        proc_state_t *ps = (proc_state_t *)backend;
+        struct lucas_state *st = ps ? ps->st : NULL;
+        /* cursor_dir==9999(+) marks a non-self pid-1 fd dir → emit only "."/".."
+         * via the same virtual-index scheme but skip the fd-slot rows. */
+        int empty = (h->cursor_dir >= 9999);
+        size_t idx = empty ? (h->cursor_dir - 9999) : h->cursor_dir;
+        /* virtual indices: 0=".", 1="..", 2+ = fd slots [0..LUCAS_MAX_FDS). */
+        while (1) {
+            char namebuf[16];
+            const char *name = NULL;
+            uint8_t type = LX_DT_LNK;
+            int64_t ino = 0;
+            if (idx == 0) { name = "."; type = LX_DT_DIR; ino = 2100; }
+            else if (idx == 1) { name = ".."; type = LX_DT_DIR; ino = 2000; }
+            else if (empty) { break; }   /* pid-1 fd dir → only . and .. */
+            else if (st) {
+                size_t fdslot = idx - 2;
+                if (fdslot >= LUCAS_MAX_FDS) break;
+                if (st->fds[fdslot].kind == LUCAS_FD_INVALID) { ++idx; continue; }
+                snprintf(namebuf, sizeof(namebuf), "%zu", fdslot);
+                name = namebuf; type = LX_DT_LNK; ino = 2200 + (int64_t)fdslot;
+            } else {
+                break;
+            }
+            size_t name_len = strlen(name) + 1;
+            size_t reclen = (offsetof(struct lx_dirent64, d_name) + name_len + 7) & ~7UL;
+            if (written + reclen > count) break;
+            struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
+            de->d_ino    = ino;
+            de->d_off    = (int64_t)(idx + 1);
+            de->d_reclen = (uint16_t)reclen;
+            de->d_type   = type;
+            memcpy(de->d_name, name, name_len);
+            written += reclen;
+            ++idx;
+        }
+        h->cursor_dir = empty ? (9999 + idx) : idx;
+        return (int64_t)written;
+    }
+
+    if (h->kind != 3) return -20;
+
     while (h->cursor_dir < PROC_SELF_CHILDREN_N) {
         const char *name = proc_self_children[h->cursor_dir].name;
         uint8_t type     = proc_self_children[h->cursor_dir].type;
@@ -424,9 +695,45 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
 }
 
 static int op_readlink(void *backend, const char *path, char *buf, size_t size) {
-    (void)backend;
-    if (strcmp(path, "/self/exe") != 0) return -22;
-    const char *target = "/bin/busybox";
+    proc_state_t *ps = (proc_state_t *)backend;
+    struct lucas_state *st = ps ? ps->st : NULL;
+    const char *target = NULL;
+    char scratch[64];
+
+    /* /self/exe and /<self-pid>/exe → the running binary. */
+    if (strcmp(path, "/self/exe") == 0) {
+        target = "/bin/busybox";
+    }
+    /* L0.4 · /proc/self/fd/<n> · symlink to the fd's backing object. */
+    else if (strncmp(path, "/self/fd/", 9) == 0) {
+        const char *num = path + 9;
+        int fdn = 0; for (const char *p = num; *p >= '0' && *p <= '9'; ++p) fdn = fdn*10 + (*p - '0');
+        if (st && fdn >= 0 && fdn < LUCAS_MAX_FDS &&
+            st->fds[fdn].kind != LUCAS_FD_INVALID) {
+            target = proc_fd_link_target(&st->fds[fdn], fdn, scratch, sizeof(scratch));
+        }
+        if (!target) return -2;   /* ENOENT · no such fd */
+    }
+    /* L0.4 · /proc/<pid>/exe and /proc/<pid>/fd/<n>. */
+    else {
+        const char *rest = NULL;
+        uint32_t pid = parse_pid_prefix(path, &rest);
+        if (pid != 0 && proc_pid_known(st, pid)) {
+            if (strcmp(rest, "/exe") == 0) {
+                target = (pid == 1) ? "/usr/lib/systemd/systemd" : "/bin/busybox";
+            } else if (strncmp(rest, "/fd/", 4) == 0 && pid == proc_self_pid(st)) {
+                const char *num = rest + 4;
+                int fdn = 0; for (const char *p = num; *p >= '0' && *p <= '9'; ++p) fdn = fdn*10 + (*p - '0');
+                if (st && fdn >= 0 && fdn < LUCAS_MAX_FDS &&
+                    st->fds[fdn].kind != LUCAS_FD_INVALID) {
+                    target = proc_fd_link_target(&st->fds[fdn], fdn, scratch, sizeof(scratch));
+                }
+                if (!target) return -2;
+            }
+        }
+    }
+
+    if (!target) return -22;   /* EINVAL · not a symlink */
     size_t tlen = strlen(target);
     if (tlen > size) tlen = size;
     memcpy(buf, target, tlen);
