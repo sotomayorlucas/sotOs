@@ -185,8 +185,13 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
      * `cat`, else `uname -n` vs `cat /etc/hostname` is a tell. Tier-2 honey boxes
      * report the planted production hostname; others keep the generic name. */
     strcpy(utsname.nodename, (st->tier >= 2) ? "prod-db-01" : "linux-host");
-    strcpy(utsname.release,  "6.1.0");
-    strcpy(utsname.version,  "#1 SMP PREEMPT_DYNAMIC Wed May 21 2026");
+    /* L0.1 · persona coherence (Ubuntu 22.04.3 LTS / kernel 5.15.0-72-generic).
+     * uname MUST agree byte-for-byte with /proc/version, /proc/sys/kernel/osrelease
+     * (backends_proc.c) and /etc/os-release (backends_static.c) — an attacker
+     * cross-checks `uname -r` against /proc/sys/kernel/osrelease, and `uname -v`
+     * against the build string in /proc/version. */
+    strcpy(utsname.release,  "5.15.0-72-generic");
+    strcpy(utsname.version,  "#79-Ubuntu SMP Mon May 1 12:00:00 UTC 2023");
     strcpy(utsname.machine,  "x86_64");
     /* domainname stays empty (memset above) */
 
@@ -231,7 +236,7 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
         copied += chunk;
     }
 
-    printf("[lucas] uname · returned Linux 6.1.0 / x86_64\n");
+    printf("[lucas] uname · returned Linux 5.15.0-72-generic / x86_64\n");
     return 0;
 }
 
@@ -488,8 +493,10 @@ int64_t lucas_sys_fork(lucas_state_t *st,
                        uint64_t _0, uint64_t _1, uint64_t _2,
                        uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)_0; (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
-    if (++st->fork_attempts > SOTBOX_FORK_QUOTA)
-        return lucas_antidos_freeze(st);
+    /* L0.3 · fidelity tell #4 · -EAGAIN for the over-quota band, freeze only past
+     * the hard threshold (the anti-DoS backstop). */
+    { int handled = 0; int64_t r = lucas_antidos_fork_gate(st, &handled);
+      if (handled) return r; }
     printf("[lucas] fork()\n");
     return sotbox_fork(st);
 }
@@ -567,9 +574,10 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
      * a future PR landing real pidfd_open() can stop fudging this. */
     (void)newsp; (void)tls;
     /* P2b · count a fork-like clone toward the fork-bomb quota (a real pthread
-     * thread-create — CLONE_VM|CLONE_THREAD — is handled above and NOT counted). */
-    if (++st->fork_attempts > SOTBOX_FORK_QUOTA)
-        return lucas_antidos_freeze(st);
+     * thread-create — CLONE_VM|CLONE_THREAD — is handled above and NOT counted).
+     * L0.3 · -EAGAIN over-quota, freeze past the hard threshold. */
+    { int handled = 0; int64_t r = lucas_antidos_fork_gate(st, &handled);
+      if (handled) return r; }
     printf("[clone] forwarding to fork (no CLONE_THREAD)\n");
     int64_t child_pid = sotbox_fork(st);
 

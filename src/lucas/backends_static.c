@@ -217,10 +217,12 @@ static const char ubuntu_lsb_release[] =
     "DISTRIB_CODENAME=jammy\n"
     "DISTRIB_DESCRIPTION=\"Ubuntu 22.04.3 LTS\"\n";
 
-/* Ubuntu /proc strings (kernel identity is distro-agnostic; reuse same values). */
+/* Ubuntu /proc strings · L0.1 coherence: 22.04.3 ↔ 5.15.0-72-generic, matching
+ * uname (handlers_proc.c) which reports the SAME kernel for every profile. */
 static const char ubuntu_proc_version[] =
-    "Linux version 6.1.0 (root@build) (gcc) "
-    "#1 SMP PREEMPT_DYNAMIC Wed May 21 2026\n";
+    "Linux version 5.15.0-72-generic (buildd@lcy02-amd64-021) "
+    "(gcc (Ubuntu 11.3.0-1ubuntu1~22.04) 11.3.0, GNU ld (GNU Binutils for Ubuntu) 2.38) "
+    "#79-Ubuntu SMP Mon May 1 12:00:00 UTC 2023\n";
 
 static const char ubuntu_proc_cpuinfo[] =
     "processor\t: 0\n"
@@ -287,13 +289,31 @@ static const char honey_shadow[] =
 
 static const char honey_hostname[] = "prod-db-01\n";
 
+/* L0.1/L0.2 · persona coherence: the honey os-release MUST agree with the kernel
+ * the rest of the persona reports.  /proc/version + /proc/sys/kernel/osrelease +
+ * uname all say 5.15.0-72-generic, which is the GA kernel of Ubuntu 22.04 (Jammy) —
+ * NOT 20.04 (Focal ships 5.4).  The earlier "20.04.6 LTS" string was the tell an
+ * attacker catches by cross-referencing os-release VERSION_ID against `uname -r`.
+ * Unified to Ubuntu 22.04.3 LTS (Jammy Jellyfish) ↔ 5.15.0-72-generic. */
 static const char honey_os_release[] =
-    "PRETTY_NAME=\"Ubuntu 20.04.6 LTS\"\n"   /* lie · matches typical target */
+    "PRETTY_NAME=\"Ubuntu 22.04.3 LTS\"\n"
     "NAME=\"Ubuntu\"\n"
-    "VERSION_ID=\"20.04\"\n"
-    "VERSION=\"20.04.6 LTS (Focal Fossa)\"\n"
+    "VERSION_ID=\"22.04\"\n"
+    "VERSION=\"22.04.3 LTS (Jammy Jellyfish)\"\n"
+    "VERSION_CODENAME=jammy\n"
     "ID=ubuntu\n"
-    "ID_LIKE=debian\n";
+    "ID_LIKE=debian\n"
+    "HOME_URL=\"https://www.ubuntu.com/\"\n"
+    "SUPPORT_URL=\"https://help.ubuntu.com/\"\n"
+    "BUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\n"
+    "UBUNTU_CODENAME=jammy\n";
+
+/* /etc/lsb-release · always present on Ubuntu; must agree with os-release. */
+static const char honey_lsb_release[] =
+    "DISTRIB_ID=Ubuntu\n"
+    "DISTRIB_RELEASE=22.04\n"
+    "DISTRIB_CODENAME=jammy\n"
+    "DISTRIB_DESCRIPTION=\"Ubuntu 22.04.3 LTS\"\n";
 
 static const char honey_resolv_conf[] =
     "nameserver 10.0.0.1\n"      /* lie · suggests internal network */
@@ -348,6 +368,7 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/etc/shadow",         honey_shadow,        LX_S_IFREG | 0640, LX_DT_REG),
     ENTRY("/etc/hostname",       honey_hostname,      LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/os-release",     honey_os_release,    LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/lsb-release",    honey_lsb_release,   LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/resolv.conf",    honey_resolv_conf,   LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/shells",         honey_shells,        LX_S_IFREG | 0644, LX_DT_REG),
     /* PR 10 · shell-hook rc files · same canonical marker as alpine + ubuntu
@@ -357,7 +378,10 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/root/.bashrc",       root_bashrc,         LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/root/.bash_history", honey_bash_history,  LX_S_IFREG | 0600, LX_DT_REG),
     ENTRY("/var/log/auth.log",   honey_authlog,       LX_S_IFREG | 0640, LX_DT_REG),
-    ENTRY("/proc/version",       "Linux version 5.15.0-72-generic (root@ubuntu) (gcc) #79-Ubuntu SMP\n", LX_S_IFREG | 0444, LX_DT_REG),
+    /* L0.1 · persona coherence: version string MUST agree with uname (handlers_proc.c
+     * release=5.15.0-72-generic, version="#79-Ubuntu SMP Mon May 1 12:00:00 UTC 2023")
+     * and /proc/sys/kernel/{osrelease,version} (backends_proc.c). */
+    ENTRY("/proc/version",       "Linux version 5.15.0-72-generic (buildd@lcy02-amd64-021) (gcc (Ubuntu 11.3.0-1ubuntu1~22.04) 11.3.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #79-Ubuntu SMP Mon May 1 12:00:00 UTC 2023\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Xeon Gold 6248\n\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/meminfo",       "MemTotal:       16777216 kB\nMemFree:        14680064 kB\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/mounts",        honey_proc_mounts,   LX_S_IFREG | 0444, LX_DT_REG),

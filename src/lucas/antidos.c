@@ -1,6 +1,7 @@
 #include "antidos.h"
 #include "state.h"
 #include <lucas/functor.h>       /* lucas_set_tier — declared HERE (functor.h:53), NOT sentinel.h */
+#include <lucas/linux_abi.h>     /* LX_EAGAIN */
 #include <orch/sotbox.h>         /* sotbox_get_slot, SOTBOX_MAX_SLOTS */
 #include <sottrace/trace.h>      /* trace_emit_forkbomb_frozen */
 #include <sel4/sel4.h>
@@ -9,6 +10,28 @@
 extern void    lucas_threads_suspend_all(lucas_state_t *st);                 /* threading.c:447 */
 extern int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
                                      uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+
+/* L0.3 · fidelity tell #4 · fork/clone over-quota gate.  See antidos.h.  The
+ * caller increments nothing — this owns st->fork_attempts so the EAGAIN band and
+ * the hard freeze threshold are counted identically for fork() and clone(). */
+int64_t lucas_antidos_fork_gate(lucas_state_t *st, int *out_handled)
+{
+    uint32_t n = ++st->fork_attempts;
+    if (n <= SOTBOX_FORK_QUOTA) {
+        *out_handled = 0;            /* under quota · let the real fork happen */
+        return 0;
+    }
+    if (n <= SOTBOX_FORK_HARD) {
+        /* RLIMIT_NPROC-style soft failure · believable, contained, no kill. */
+        printf("[p2b] fork over-quota pid=%d attempt=%u · -EAGAIN (RLIMIT_NPROC)\n",
+               st->fake_pid, n);
+        *out_handled = 1;
+        return -(int64_t)LX_EAGAIN;
+    }
+    /* Past the hard threshold: a determined fork-bomb ignoring EAGAIN · freeze. */
+    *out_handled = 1;
+    return lucas_antidos_freeze(st);
+}
 
 int64_t lucas_antidos_freeze(lucas_state_t *st)
 {
