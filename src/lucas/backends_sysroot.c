@@ -1,8 +1,10 @@
 /*
  * sotOs · LUCAS · musl sysroot VFS backend (tcc-libc).
  * Mounts the read-only musl tree at "/usr": /usr/include/* + /usr/lib/*.
- * Reads the entry table once (lazy-init) and serves open/read/stat/getdents
- * from the baked tree in sotfs.img [64,112 MiB) via virtio_blk_read_sector.
+ * Reads the entry table once (lazy-init) and serves open/read/stat/getdents/
+ * readlink from the baked tree in sotfs.img [64,112 MiB) via
+ * virtio_blk_read_sector.  LNK entries (symlinks) are followed on open/stat
+ * (bounded · SYSROOT_MAX_SYMLINK_FOLLOW) and reported verbatim by readlink.
  */
 #include <lucas/backends_sysroot.h>
 #include <lucas/vfs.h>
@@ -15,9 +17,29 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#define SYSROOT_MAX_SYMLINK_FOLLOW 8   /* anti-loop bound for LNK resolution */
+
 static sotfs_sysroot_header_t g_hdr;
 static sotfs_sysroot_entry_t  g_entries[SOTFS_SYSROOT_MAX_ENTRIES];
 static int g_initialized = 0, g_ready = 0;
+
+/* Read `len` bytes at absolute image offset `off` into `dst`. 0 on success.
+ * (static sector buffer: lucas serves one syscall at a time, same as op_read) */
+static int read_blob(uint64_t off, void *dst, uint64_t len)
+{
+    static uint8_t sec[512];
+    uint64_t done = 0;
+    while (done < len) {
+        uint64_t disk = off + done;
+        if (virtio_blk_read_sector(disk / 512u, sec) != 0) return -1;
+        size_t inner = (size_t)(disk % 512u);
+        size_t chunk = 512 - inner;
+        if (chunk > len - done) chunk = (size_t)(len - done);
+        memcpy((uint8_t *)dst + done, sec + inner, chunk);
+        done += chunk;
+    }
+    return 0;
+}
 
 static int sysroot_lazy_init(void)
 {
@@ -64,6 +86,65 @@ static const sotfs_sysroot_entry_t *find(const char *relpath)
     return NULL;
 }
 
+/* Join a symlink target against the link's parent directory and normalize
+ * "." / ".." components into a sysroot-relative key (no leading slash).
+ * Absolute targets are accepted only within the mounted tree: "/usr/lib/x"
+ * -> "lib/x", "/lib/x" -> "lib/x" (the /lib alias maps here); other absolute
+ * targets resolve relative to the tree root.  A too-long join truncates and
+ * simply matches no entry (ENOENT).  Caller-owned `out`; out may alias
+ * link_relpath (it is fully consumed into `work` before `out` is written). */
+static void join_target(const char *link_relpath, const char *target,
+                        char *out, size_t outsz)
+{
+    char work[SOTFS_SYSROOT_PATH_BYTES * 2];
+    if (target[0] == '/') {
+        const char *t = target;
+        if (strncmp(t, "/usr/", 5) == 0) t += 5;       /* /usr/lib/x -> lib/x */
+        else if (strncmp(t, "/lib/", 5) == 0) t += 1;  /* /lib/x     -> lib/x */
+        else while (*t == '/') t++;                    /* tree-relative */
+        snprintf(work, sizeof(work), "%s", t);
+    } else {
+        /* relative to the link's parent dir */
+        const char *slash = strrchr(link_relpath, '/');
+        size_t dlen = slash ? (size_t)(slash - link_relpath) : 0;
+        if (dlen) snprintf(work, sizeof(work), "%.*s/%s", (int)dlen, link_relpath, target);
+        else      snprintf(work, sizeof(work), "%s", target);
+    }
+    /* normalize: drop "." segments, collapse "x/.." */
+    char *seg[64]; int n = 0;
+    for (char *p = strtok(work, "/"); p; p = strtok(NULL, "/")) {
+        if (strcmp(p, ".") == 0) continue;
+        if (strcmp(p, "..") == 0) { if (n) n--; continue; }
+        if (n < 64) seg[n++] = p;
+    }
+    size_t w = 0; out[0] = '\0';
+    for (int i = 0; i < n && w + 1 < outsz; i++) {
+        int k = snprintf(out + w, outsz - w, "%s%s", i ? "/" : "", seg[i]);
+        if (k < 0) break;
+        w += (size_t)k;
+        if (w >= outsz) break;   /* truncated · will ENOENT, never underflow */
+    }
+}
+
+/* find() that follows LNK entries up to SYSROOT_MAX_SYMLINK_FOLLOW hops.
+ * Returns the final non-link entry, or NULL (ENOENT / ELOOP). */
+static const sotfs_sysroot_entry_t *find_follow(const char *relpath)
+{
+    char buf[SOTFS_SYSROOT_PATH_BYTES];
+    const char *cur = relpath;
+    for (int hop = 0; hop < SYSROOT_MAX_SYMLINK_FOLLOW; hop++) {
+        const sotfs_sysroot_entry_t *e = find(cur);
+        if (!e || e->type != SOTFS_SYSROOT_TYPE_LNK) return e;
+        char target[SOTFS_SYSROOT_PATH_BYTES];
+        uint64_t n = e->size < sizeof(target) - 1 ? e->size : sizeof(target) - 1;
+        if (read_blob(e->offset, target, n) != 0) return NULL;
+        target[n] = '\0';
+        join_target(cur, target, buf, sizeof(buf));   /* cur==buf alias is safe */
+        cur = buf;
+    }
+    return NULL;   /* ELOOP */
+}
+
 struct sysroot_handle { bool in_use; int entry_idx; };
 #define SYSROOT_MAX_HANDLES 16
 static struct sysroot_handle g_handles[SYSROOT_MAX_HANDLES];
@@ -73,8 +154,9 @@ static int op_open(void *b, const char *path, int flags, uint32_t mode, void **o
     (void)b; (void)flags; (void)mode;
     if (sysroot_lazy_init() != 0) return -2;
     const char *r = rel(path);
-    const sotfs_sysroot_entry_t *e = (*r == '\0') ? NULL : find(r);
-    if (!e && *r != '\0') return -2;        /* ENOENT */
+    /* follow symlinks: opening "lib/libfoo.so" (a LNK) yields the target's bytes */
+    const sotfs_sysroot_entry_t *e = (*r == '\0') ? NULL : find_follow(r);
+    if (!e && *r != '\0') return -2;        /* ENOENT (or ELOOP past the bound) */
     int idx = e ? (int)(e - g_entries) : -1; /* -1 = the /usr root dir */
     for (int i = 0; i < SYSROOT_MAX_HANDLES; ++i)
         if (!g_handles[i].in_use) {
@@ -120,6 +202,9 @@ static void fill_stat(const sotfs_sysroot_entry_t *e, struct lx_stat *out)
     memset(out, 0, sizeof(*out));
     if (!e || e->type == SOTFS_SYSROOT_TYPE_DIR) {
         out->st_mode = LX_S_IFDIR | 0555; out->st_nlink = 2;
+    } else if (e->type == SOTFS_SYSROOT_TYPE_LNK) {
+        out->st_mode = LX_S_IFLNK | 0777; out->st_size = (int64_t)e->size;
+        out->st_nlink = 1;
     } else {
         out->st_mode = LX_S_IFREG | 0444; out->st_size = (int64_t)e->size;
         out->st_blocks = ((int64_t)e->size + 511) / 512; out->st_nlink = 1;
@@ -133,9 +218,21 @@ static int op_stat(void *b, const char *path, struct lx_stat *out)
     if (sysroot_lazy_init() != 0) return -2;
     const char *r = rel(path);
     if (*r == '\0') { fill_stat(NULL, out); return 0; }   /* /usr root */
-    const sotfs_sysroot_entry_t *e = find(r);
+    const sotfs_sysroot_entry_t *e = find_follow(r);      /* stat(2) follows links */
     if (!e) return -2;
     fill_stat(e, out); return 0;
+}
+
+static int op_readlink(void *b, const char *path, char *buf, size_t size)
+{
+    (void)b;
+    if (sysroot_lazy_init() != 0) return -2;
+    const sotfs_sysroot_entry_t *e = find(rel(path));    /* NO follow · the link itself */
+    if (!e) return -2;                                   /* ENOENT */
+    if (e->type != SOTFS_SYSROOT_TYPE_LNK) return -22;   /* EINVAL · not a link */
+    uint64_t n = e->size < size ? e->size : size;        /* readlink(2): silent truncate */
+    if (read_blob(e->offset, buf, n) != 0) return -5;    /* EIO */
+    return (int)n;
 }
 
 static int op_fstat(void *b, void *h, struct lx_stat *out)
@@ -173,7 +270,8 @@ static int64_t op_getdents(void *b, void *h, void *dirp, size_t count, int64_t *
         if (written + reclen > count) { if (written == 0) return -22; (*cursor)--; break; }
         struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
         de->d_ino = (uint64_t)(*cursor); de->d_off = *cursor; de->d_reclen = (uint16_t)reclen;
-        de->d_type = (e->type == SOTFS_SYSROOT_TYPE_DIR) ? LX_DT_DIR : LX_DT_REG;
+        de->d_type = (e->type == SOTFS_SYSROOT_TYPE_DIR) ? LX_DT_DIR
+                   : (e->type == SOTFS_SYSROOT_TYPE_LNK) ? LX_DT_LNK : LX_DT_REG;
         memcpy(de->d_name, p, name_len);
         written += reclen;
     }
@@ -182,7 +280,7 @@ static int64_t op_getdents(void *b, void *h, void *dirp, size_t count, int64_t *
 
 static const vfs_ops_t sysroot_ops = {
     .open = op_open, .close = op_close, .read = op_read, .write = NULL,
-    .stat = op_stat, .fstat = op_fstat, .getdents = op_getdents, .readlink = NULL,
+    .stat = op_stat, .fstat = op_fstat, .getdents = op_getdents, .readlink = op_readlink,
 };
 
 vfs_mount_t lucas_sysroot_mount(void)
