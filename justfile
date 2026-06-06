@@ -427,6 +427,10 @@ tls13-gate:
 v1-rc1:
     bash scripts/v1.0-rc1-validate.sh
 
+# v1.4.0 · labyrinth adversarial campaign: deceives · contains · endures (5 gates).
+labyrinth:
+    bash scripts/labyrinth-validate.sh
+
 # Enable diagnostic traces (kernel + fs).  Rebuilds.
 # Output prefixes: [k:mrs-fault] [k:iretq] [k:sysrt] [fs] ...
 trace-on:
