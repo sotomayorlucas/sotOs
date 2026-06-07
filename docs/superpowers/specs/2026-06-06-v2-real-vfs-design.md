@@ -184,3 +184,29 @@ A dynamic musl binary inside sotOs loads a real `.so` from `/lib`/`/usr/lib` tha
 reachable **only through a symlink in a real recursive tree** packed with **no per-lib
 special-casing**, using the file-backed VFS, with no zero-byte placeholders and no
 abnormal faults — and the existing dyn/dyn2/ssl gates stay green.
+
+## Result / limitations (as shipped on feat/v2-real-vfs)
+
+**Shipped.** Gate E green: `vfsprobe.bin` (DT_NEEDED=`libvfsprobe.so`, a symlink to
+`libvfsprobe.so.1` in the committed recursive tree) loads via the sysroot
+symlink-follow path and passes all five probes (symlink-so / fstat / read+lseek /
+mmap / getdents over `/usr/lib`) with no abnormal fault. The dead zero-byte
+`/lib/*.so` placeholders are gone (`/lib` dir kept for `stat`; `/lib/<x>` routes to
+the real `/usr/lib` tree). Regression: `[hello-dyn] dynamic musl OK`,
+`[hello-dyn2] libonefn OK`, `[hello-ssl] libcrypto OK 7ba514f8` all still green;
+`[sysroot] ready · 237 entries`; rwbinstore + WAL init clean at their offsets.
+Adding a lib = drop it in `src/test/sysroot-lib/` (recursive · symlinks preserved by
+`cp -a` → LNK); no packer or backend edits per library.
+
+Limitations:
+- Read-only; musl-only (interp ld-musl); glibc / real-Wine out of scope.
+- Simplified permissions: files 0444, dirs 0555, links 0777.
+- MAP_SHARED file-backed write-back deferred; file-backed mmap capped at 16 MiB.
+- Caps: 2048 entries, 192-byte paths, 48-MiB sysroot region — raisable later.
+- Symlink follow bounded at depth 8 (-ELOOP beyond).
+- find() is O(n) linear per lookup (acceptable at honeypot scale).
+- `g_entries` is a static ~432 KiB lucas BSS array; on-demand table reads deferred.
+- The fixture's prebuilt `vfsprobe.bin` + `libvfsprobe.so.1` are committed and built
+  with host musl-cross (`make -f Makefile.fixture`); CMake bakes them, it does not
+  build them. `real-vfs` runs first in `demo_commands[]` (before the captive `bbsh`
+  GATE-TEMP) so its markers land in a headless boot window.
