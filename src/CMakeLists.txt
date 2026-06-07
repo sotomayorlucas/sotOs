@@ -52,6 +52,10 @@ set(LUCAS_HELLO_DYN2 "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-dyn2/hello_dyn2.b
 # N3/D3 · OpenSSL bait · real libcrypto.so.3 (4.48 MB · lazy-mmap'd) + the binary.
 set(LUCAS_LIBCRYPTO "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-ssl/libcrypto.so.3")
 set(LUCAS_HELLO_SSL "${CMAKE_SOURCE_DIR}/src/test/sotOs-hello-ssl/hello_ssl.bin")
+# v2-real-vfs · Gate E · dynamic PIE whose DT_NEEDED (libvfsprobe.so) is a
+# symlink to libvfsprobe.so.1 in the committed sysroot tree (exercises the
+# recursive sysroot symlink-follow path end-to-end).
+set(LUCAS_VFSPROBE_BIN "${CMAKE_SOURCE_DIR}/src/test/sotOs-real-vfs/vfsprobe.bin")
 # tcc-libc · musl sysroot packer.  Sources a SEPARATE STANDARD x86_64 musl
 # (raw `syscall` · vendored under src/test/musl-x86_64/lib) — NOT the OS's
 # x86_64_sel4 musl, whose syscalls route through a sel4 `__sysinfo` shim that a
@@ -64,6 +68,9 @@ set(SOTFS_SYSROOT_INCLUDE "${CMAKE_SOURCE_DIR}/src/test/musl-x86_64/include")
 set(SOTFS_MUSL_LIB "${CMAKE_SOURCE_DIR}/src/test/musl-x86_64/lib")
 set(SOTFS_LIBTCC1 "${CMAKE_SOURCE_DIR}/src/test/tcc-bin/libtcc1.a")
 set(SOTFS_SYSROOT_LIB "${CMAKE_BINARY_DIR}/sysroot-lib")
+# v2-real-vfs · committed recursive lib tree (subdirs + the libvfsprobe.so ->
+# libvfsprobe.so.1 symlink) staged with `cp -a` so symlinks survive as LNK.
+set(SOTFS_SYSROOT_TREE "${CMAKE_SOURCE_DIR}/src/test/sysroot-lib")
 # ENCODINGS-3: always run the packer.  An OUTPUT-driven custom_command only
 # fires when the output is missing or DEPENDS are newer · it cannot detect
 # when sotfs.img exists but is corrupt (e.g. zeroed first 32 bytes, which
@@ -76,11 +83,15 @@ add_custom_target(sotfs-img ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
     COMMAND truncate -s 128M "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
-    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}"
+    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}" "${LUCAS_VFSPROBE_BIN}"
     # tcc-libc · assemble the standard x86_64 musl (libc.a + crt1/crti/crtn.o)
     # + the vendored libtcc1.a into a build-staging lib dir, then bake the
-    # sysroot tree (/usr/include + /usr/lib) into [64,112 MiB).
+    # sysroot tree (/usr/include + /usr/lib) into [64,112 MiB).  v2-real-vfs:
+    # stage the committed recursive tree first (cp -a preserves the
+    # libvfsprobe.so symlink → LNK), then the build-generated archives flat.
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${SOTFS_SYSROOT_LIB}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SOTFS_SYSROOT_LIB}"
+    COMMAND bash -c "cp -a '${SOTFS_SYSROOT_TREE}/.' '${SOTFS_SYSROOT_LIB}/'"
     COMMAND ${CMAKE_COMMAND} -E copy
             "${SOTFS_MUSL_LIB}/libc.a" "${SOTFS_MUSL_LIB}/crt1.o"
             "${SOTFS_MUSL_LIB}/crti.o" "${SOTFS_MUSL_LIB}/crtn.o"

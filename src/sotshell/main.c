@@ -2433,6 +2433,37 @@ static int cmd_hello_ssl(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_real_vfs · v2-real-vfs · Gate E · spawn vfsprobe.bin, whose
+ * DT_NEEDED (libvfsprobe.so) is a symlink to libvfsprobe.so.1 in the real
+ * recursive sysroot tree.  Exercises sysroot symlink-follow + openat/fstat/
+ * read/lseek/mmap on /usr/lib/crt1.o + getdents64 over /usr/lib. */
+static int cmd_real_vfs(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t rv_msg;
+    memset(&rv_msg, 0, sizeof(rv_msg));
+    const char *rv_argv[] = { "vfsprobe" };
+    strlcpy(rv_msg.binname, "vfsprobe.bin", ORCH_SPAWN_BINNAME_BYTES);
+    rv_msg.argc         = 1;
+    rv_msg.profile      = 0;
+    rv_msg.initial_tier = 0;             /* Tier-0 · F_0 pass-through */
+    rv_msg.trusted      = 0;
+    rv_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL · ld-musl + lib startup */
+    size_t l = strlen(rv_argv[0]) + 1;
+    memcpy(rv_msg.argv_pool, rv_argv[0], l);
+    size_t nw = sizeof(rv_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&rv_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[real-vfs] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[real-vfs] spawn OK · real-tree probe in flight\n");
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* cmd_procd_robust_test · PR 13 · spawn the procd_robust_test.bin    */
 /*                         fixture · main thread + 1 worker each call */
@@ -4065,6 +4096,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "hello-ssl") == 0) {
         return cmd_hello_ssl(orch_ep);
     }
+    if (strcmp(cmd, "real-vfs") == 0) {
+        return cmd_real_vfs(orch_ep);
+    }
     if (strcmp(cmd, "dump-heap") == 0) {
         /* dump-heap <pid> <out_path> · sotGuard live-dump forensic capture. */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
@@ -4203,6 +4237,7 @@ int main(int argc, char *argv[]) {
      * autonomous demo can run.  L4-Phase-C (real interactive console)
      * replaces this with polled serial reads. */
     static const char *demo_commands[] = {
+        "real-vfs",  /* v2-real-vfs · Gate E · runs BEFORE the (captive) bbsh so the dynamic .so-via-symlink + sysroot syscall probe markers land in a headless boot window */
         "bbsh",   /* GATE-TEMP · auto-reverted by tools/bbsh-gate.sh */
         /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no canary,
          * no cred path · produces no anomaly promotion → the contrast for
