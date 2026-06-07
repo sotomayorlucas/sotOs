@@ -30,7 +30,7 @@ typedef enum {
 
     PROCD_OP_SET_TIER       = 0x40,
     PROCD_OP_REBIND_FUNCTOR = 0x41,
-    PROCD_OP_FREEZE         = 0x42,
+    PROCD_OP_SUSPEND         = 0x42,
     PROCD_OP_TERMINATE      = 0x43,
 } procd_op_t;
 
@@ -82,7 +82,7 @@ typedef struct {
         struct {
             uint64_t robust_head;
             /* PR 13 · the procd-assigned tid for the calling thread ·
-             * 0 is the "main thread" sentinel (procd falls back to the
+             * 0 is the "main thread" anomaly (procd falls back to the
              * proc's first thread_t entry).  Sits adjacent to the head
              * so both fields are read with two seL4_GetMR calls on the
              * receive side. */

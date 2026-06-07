@@ -9,7 +9,7 @@
 #include <string.h>
 
 /* RESERVED local_port range: 0xFF00-0xFFFF are NOT real listen ports (real
- * personas listen on 22/80/443). They are reserved as in-band control markers
+ * response_profiles listen on 22/80/443). They are reserved as in-band control markers
  * carried on the existing inbound rings (e.g. BYTEPIPE_PORT_SHELL_START/EOF/KILL
  * in include/sotnet/bytepipe.h). A frame whose local_port is in this range is a
  * control signal, never wire data — the consumer must NOT tcp_send it. */

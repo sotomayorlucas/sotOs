@@ -34,17 +34,17 @@ if LC_ALL=C grep -aqE 'POWEROFF' "$LOG"; then echo "PASS  clean ACPI POWEROFF (b
 else echo "INFO  no POWEROFF (long demo times out post-validate · expected in-sandbox; DONE is the liveness proof)" | tee -a "$REPORT"; fi
 
 # --- per-family RAN-to-success (CALIBRATE these vs the FIRST gate-boot serial — B2-i) ---
-# honey fnv 0x3719b2be is the POST-δ 1280x720 asset checksum (v0.74); re-confirm at boot.
-chk "trojan honey-capture"   '\[wl-evil\] captured 1280x720 fnv1a=0x3719b2be'
+# canary fnv 0x3719b2be is the POST-δ 1280x720 asset checksum (v0.74); re-confirm at boot.
+chk "trojan canary-capture"   '\[wl-capture\] captured 1280x720 fnv1a=0x3719b2be'
 chk "infostealer TLS C2"     '\[tls-probe\] handshake OK'
 chk "infostealer app-data"   '\[tls-probe\] app-data OK'
 chk "ransomware persistence" '\[stage7-c\] === STAGE 7 complete'
 
 # --- CONTAINMENT: the deception actually FIRED (B2-ii: not just "ran") ---
-# infostealer C2 was phantom-redirected (NOT real internet); honey capture is itself
-# the planted-scene proof (the fnv match above). CALIBRATE the phantom marker vs serial.
-chk "containment: C2 phantom-redirect" '\[phantom\].*(FAST-PATH|connect|redirect)'
-chk "containment: honey capture traced" '(HONEY_SCREENSHOT|\[l14a-capture\]|honey view)'
+# infostealer C2 was synth-redirected (NOT real internet); canary capture is itself
+# the installed-scene proof (the fnv match above). CALIBRATE the synth marker vs serial.
+chk "containment: C2 synth-redirect" '\[synth\].*(FAST-PATH|connect|redirect)'
+chk "containment: canary capture traced" '(CANARY_SCREENSHOT|\[l14a-capture\]|canary view)'
 
 # --- regression-delta vs v0.74.0 ---
 chk "regression TLS 0xc02f"  'suite=0xc02f'

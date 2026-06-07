@@ -92,7 +92,7 @@ int sotinit_topo_sort(uint32_t *out_order, uint32_t *out_n) {
         printf("[sotinit] CYCLE_DETECTED · %u units left out\n",
                n - out_count);
         /* β · PR 11 · audit · structured kind-tagged line so the unified
-         * sentinel-log can surface dependency cycles next to other init
+         * anomaly-log can surface dependency cycles next to other init
          * failures.  arg0 carries the count of units that fell into the
          * cycle (== n - out_count). */
         printf("[sotinit] AUDIT kind=0x%02x SOTINIT_CYCLE_DETECTED left_out=%u\n",

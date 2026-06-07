@@ -2,7 +2,7 @@
    Uses a real OpenSSL TLS 1.3 ClientHello captured from:
      openssl s_client -tls1_3 -connect 127.0.0.1:19443
    (recorded 2026-06-05) */
-#include <net-phantom/tls13.h>
+#include <net-synth/tls13.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>

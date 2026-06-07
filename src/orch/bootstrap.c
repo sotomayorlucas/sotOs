@@ -49,7 +49,7 @@
 #include <orch/tpm.h>
 #include <sotos/random.h>
 #include <sotos/sha256.h>
-#include <lucas/sentinel.h>
+#include <lucas/anomaly.h>
 #include <lucas/mpk.h>
 #include <sotnet/dns.h>
 #include <stdio.h>
@@ -105,17 +105,17 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     if (bs->io_port_slot != 0 && (seL4_CPtr)bs->io_port_slot >= free_start) {
         free_start = (seL4_CPtr)bs->io_port_slot + 1;
     }
-    /* Path D: root may have placed the sentinel event EP into orch's CSpace.
+    /* Path D: root may have placed the anomaly event EP into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
-    if (bs->sentinel_event_ep_slot != 0
-        && (seL4_CPtr)bs->sentinel_event_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->sentinel_event_ep_slot + 1;
+    if (bs->anomaly_event_ep_slot != 0
+        && (seL4_CPtr)bs->anomaly_event_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->anomaly_event_ep_slot + 1;
     }
-    /* sotNet-γ Phase 3-A: root may have placed the phantom event EP into orch's CSpace.
+    /* sotNet-γ Phase 3-A: root may have placed the synth event EP into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
-    if (bs->phantom_event_ep_slot != 0
-        && (seL4_CPtr)bs->phantom_event_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->phantom_event_ep_slot + 1;
+    if (bs->synth_event_ep_slot != 0
+        && (seL4_CPtr)bs->synth_event_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->synth_event_ep_slot + 1;
     }
     /* procd PR 4: root may have placed the procd event NTF cap into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
@@ -170,9 +170,9 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     /* L14a-A1: root may have placed the shadow compositor listen EP into orch's
      * CSpace for hostile-client routing.  Reserve the slot so allocman does not
      * clobber it during untyped retype. */
-    if (bs->wayland_shadow_ep_slot != 0
-        && (seL4_CPtr)bs->wayland_shadow_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->wayland_shadow_ep_slot + 1;
+    if (bs->wayland_canary_ep_slot != 0
+        && (seL4_CPtr)bs->wayland_canary_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->wayland_canary_ep_slot + 1;
     }
 
     /* ---- P2a · select arena untypeds + reserve their cslot ranges BEFORE the
@@ -418,29 +418,29 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                (unsigned long)bs->io_port_slot);
     }
 
-    /* sotNet-γ Phase 3-A · capture the phantom event EP delegated by root.
-     * phantom_record_redirect() sends ORCH_OP_PHANTOM_REDIRECT on this EP
-     * to the sotOs-net-phantom server process. */
-    if (bs->phantom_event_ep_slot != 0) {
-        extern void orch_set_phantom_event_ep(seL4_CPtr ep);
-        orch_set_phantom_event_ep((seL4_CPtr)bs->phantom_event_ep_slot);
-        printf("[orch] phantom event EP received from root · slot=%lu (Phase 3-A active)\n",
-               (unsigned long)bs->phantom_event_ep_slot);
+    /* sotNet-γ Phase 3-A · capture the synth event EP delegated by root.
+     * synth_record_redirect() sends ORCH_OP_SYNTH_REDIRECT on this EP
+     * to the sotOs-net-synth server process. */
+    if (bs->synth_event_ep_slot != 0) {
+        extern void orch_set_synth_event_ep(seL4_CPtr ep);
+        orch_set_synth_event_ep((seL4_CPtr)bs->synth_event_ep_slot);
+        printf("[orch] synth event EP received from root · slot=%lu (Phase 3-A active)\n",
+               (unsigned long)bs->synth_event_ep_slot);
     }
 
-    /* Path D · capture the sentinel event EP delegated by root.
-     * Orch sends ORCH_OP_SENTINEL_EVENT on this badged EP to the sentinel
-     * process whenever lucas_sys_write fires sentinel_on_write(). */
-    if (bs->sentinel_event_ep_slot != 0) {
-        extern void orch_set_sentinel_ep(seL4_CPtr ep);
-        orch_set_sentinel_ep((seL4_CPtr)bs->sentinel_event_ep_slot);
-        printf("[orch] sentinel event EP received from root · slot=%lu (Path D active)\n",
-               (unsigned long)bs->sentinel_event_ep_slot);
+    /* Path D · capture the anomaly event EP delegated by root.
+     * Orch sends ORCH_OP_ANOMALY_EVENT on this badged EP to the anomaly
+     * process whenever lucas_sys_write fires anomaly_on_write(). */
+    if (bs->anomaly_event_ep_slot != 0) {
+        extern void orch_set_anomaly_ep(seL4_CPtr ep);
+        orch_set_anomaly_ep((seL4_CPtr)bs->anomaly_event_ep_slot);
+        printf("[orch] anomaly event EP received from root · slot=%lu (Path D active)\n",
+               (unsigned long)bs->anomaly_event_ep_slot);
 
         /* A3-Z · synthetic trigger removed.  The round-trip is now driven
-         * purely by real Linux sotbox writes: sentinel_on_write() in
-         * src/lucas/sentinel.c forwards SENTINEL_EV_WRITE for every real
-         * write syscall, and the external sentinel (threshold > 50 ·
+         * purely by real Linux sotbox writes: anomaly_on_write() in
+         * src/lucas/anomaly.c forwards ANOMALY_EV_WRITE for every real
+         * write syscall, and the external anomaly (threshold > 50 ·
          * S-THRESH) fires ORCH_OP_PROMOTE_TIER when a sotbox crosses 51
          * writes organically. */
     }
@@ -481,10 +481,10 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         sotbox_reaper_selftest();
     }
     /* C2 #10 · display-pid self-test · deterministic-by-design (fixed seed,
-     * keyed on fake_pid) · the values below are stable across boots and the
+     * keyed on synthetic_pid) · the values below are stable across boots and the
      * ASLR/entropy stream is untouched.  Gate asserts the exact values. */
     {
-        extern uint32_t sotos_pid_display(uint32_t fake_pid);
+        extern uint32_t sotos_pid_display(uint32_t synthetic_pid);
         printf("[pidrand] selftest · display(1)=%u display(2)=%u (deterministic · ASLR untouched)\n",
                sotos_pid_display(1), sotos_pid_display(2));
     }
@@ -529,18 +529,18 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                     tcp_timer_tick();
                 }
                 extern struct tcp_conn *tcp_passive_open(uint16_t local_port_be);
-                (void)tcp_passive_open(__builtin_bswap16(80));   /* N2 honey HTTP  */
-                (void)tcp_passive_open(__builtin_bswap16(22));   /* N2 honey SSH   */
-                (void)tcp_passive_open(__builtin_bswap16(443));  /* N2 honey HTTPS */
+                (void)tcp_passive_open(__builtin_bswap16(80));   /* N2 canary HTTP  */
+                (void)tcp_passive_open(__builtin_bswap16(22));   /* N2 canary SSH   */
+                (void)tcp_passive_open(__builtin_bswap16(443));  /* N2 canary HTTPS */
                 printf("[orch] N2 inbound LISTEN · :80 :22 :443\n");
             }
         }
     }
 
-    /* sotNet-ε Phase 1 · seed the DNS honey domain table and confirm
-     * the phantom A record lookup path is wired.  The first call to
+    /* sotNet-ε Phase 1 · seed the DNS canary domain table and confirm
+     * the synth A record lookup path is wired.  The first call to
      * dns_lookup initialises the table and prints the seeded-count line;
-     * the lookup itself prints '[dns] phantom A record · ...' to prove
+     * the lookup itself prints '[dns] synth A record · ...' to prove
      * the deception path is live at bootstrap. */
     {
         uint32_t test_ip;
@@ -549,10 +549,10 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     }
 
     /* C1 · state the deception policy once at boot so the serial output is
-     * unambiguous: the planted bait is fake-by-design, real secrets are
+     * unambiguous: the installed bait is synthetic-by-design, real secrets are
      * untouched, and the lies are served only to promoted (Tier-2) sotboxes. */
-    printf("[deception] policy · /honey-* + planted creds are FAKE canaries "
-           "(tripwires) · real secrets untouched · ghost/shadow functors serve "
+    printf("[deception] policy · /canary-* + installed creds are SYNTHETIC canaries "
+           "(tripwires) · real secrets untouched · silenced/shadow functors serve "
            "lies to Tier-2 sotboxes\n");
 
     /* OBSD-η · userland TPM 2.0 TIS driver + measured boot.

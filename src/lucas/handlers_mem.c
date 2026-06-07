@@ -226,9 +226,9 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                 rights = seL4_ReadWrite;
             } else {
                 /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
-                 * with -EINVAL.  Sentinel logs this as an exploit indicator. */
+                 * with -EINVAL.  Anomaly logs this as an exploit indicator. */
                 printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting (file-backed)\n",
-                       st->fake_pid, (unsigned long)prot);
+                       st->synthetic_pid, (unsigned long)prot);
                 return -(int64_t)22;  /* -EINVAL */
             }
         } else if (prot & X) {
@@ -251,7 +251,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     }
 
     /* TIER1-MMAP-RO · disabled · forcing seL4_CanRead on every Tier-1
-     * mmap broke the L6·ghost smoke (busybox couldn't allocate writable
+     * mmap broke the L6·silenced smoke (busybox couldn't allocate writable
      * heap and crashed before reaching its silent-success write path).
      * Tier-1 hardening at the mmap level is too aggressive: the sotbox
      * still needs writable heap/stack/data to function · STAR's
@@ -287,7 +287,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         }
         fde->lazy_pinned = true;   /* close() must not free the handle */
         printf("[mmap] lazy ok · pid=%d fd=%d off=%lu len=%lu prot=0x%lx · vaddr=0x%lx pages=%zu (on-demand)\n",
-               st->fake_pid, fd, (unsigned long)offset, (unsigned long)length,
+               st->synthetic_pid, fd, (unsigned long)offset, (unsigned long)length,
                (unsigned long)prot, (unsigned long)chosen_vaddr, pages);
         return (int64_t)chosen_vaddr;
     }
@@ -442,7 +442,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * Python/busybox startup maps many files, so a single summary line per
      * call keeps the trace readable; error paths above keep their own lines. */
     printf("[mmap] file-backed ok · pid=%d fd=%d off=%lu len=%lu prot=0x%lx flags=0x%lx · vaddr=0x%lx pages=%zu seeded=%zu bytes\n",
-           st->fake_pid, fd, (unsigned long)offset, (unsigned long)length,
+           st->synthetic_pid, fd, (unsigned long)offset, (unsigned long)length,
            (unsigned long)prot, (unsigned long)flags,
            (unsigned long)chosen_vaddr, pages, total_filled);
     return (int64_t)chosen_vaddr;
@@ -528,9 +528,9 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
             rights = seL4_ReadWrite;
         } else {
             /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
-             * with -EINVAL.  Sentinel logs this as an exploit indicator. */
+             * with -EINVAL.  Anomaly logs this as an exploit indicator. */
             printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting\n",
-                   st->fake_pid, (unsigned long)prot);
+                   st->synthetic_pid, (unsigned long)prot);
             return -(int64_t)22;  /* -EINVAL */
         }
     } else if (prot & X) {
@@ -552,7 +552,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     }
 
     /* TIER1-MMAP-RO · disabled · forcing seL4_CanRead on every Tier-1
-     * mmap broke the L6·ghost smoke (busybox couldn't allocate writable
+     * mmap broke the L6·silenced smoke (busybox couldn't allocate writable
      * heap and crashed before reaching its silent-success write path).
      * Tier-1 hardening at the mmap level is too aggressive: the sotbox
      * still needs writable heap/stack/data to function · STAR's
@@ -642,13 +642,13 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
 
     /* obsd-γ: log every successful anonymous mmap for visibility.
      * guard@ is the first byte of the unmapped guard page past the
-     * allocation's end.  Sentinel composition point: a VMFault on
+     * allocation's end.  Anomaly composition point: a VMFault on
      * the guard page is the signal sotFS-θ uses for the overrun-
      * detector rule (wired in L6-Phase-B, A3). */
     {
         uintptr_t end = (chosen_vaddr + length + 0xFFFUL) & ~0xFFFUL;
         printf("[mmap] pid=%d obsd-γ vaddr=0x%lx len=%lu guard@0x%lx (jitter=%u pages)\n",
-               st->fake_pid,
+               st->synthetic_pid,
                (unsigned long)chosen_vaddr,
                (unsigned long)length,
                (unsigned long)end,

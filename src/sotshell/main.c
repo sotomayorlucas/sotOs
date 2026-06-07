@@ -6,8 +6,8 @@
  * prints a formatted 'sotinfo' summary.
  *
  * Asymmetry: from inside a Linux sotBox (busybox / ls / cat /etc.)
- * the binary sees fake /etc, fake /proc/self/maps, fake getuid(),
- * fake uname.  sotShell sees the TRUTH: every sotBox that ever ran,
+ * the binary sees synthetic /etc, synthetic /proc/self/maps, synthetic getuid(),
+ * synthetic uname.  sotShell sees the TRUTH: every sotBox that ever ran,
  * its exit state, its tier · the deception layer is invisible to the
  * Linux ABI but obvious to sotOs-native code.
  *
@@ -28,7 +28,7 @@
 #include <sel4/sel4.h>
 #include <sel4utils/process.h>   /* SEL4UTILS_TCB_SLOT */
 #include <orch/proto.h>
-#include <net-phantom/personae.h>   /* persona_name_to_kind, persona_kind_t */
+#include <net-synth/response_profiles.h>   /* response_profile_name_to_kind, response_profile_kind_t */
 #include <sotguard/event.h>       /* α · PR 9 · SOTGUARD_KIND_* audit kinds */
 #include <lucas/pledge.h>         /* SPAWN-PLEDGE-CLI · PLEDGE_T_* + PLEDGE_* bits */
 #include <sotinit/proto.h>        /* β · PR 5 · SOTINIT_OP_* + sotinit_*_t */
@@ -57,7 +57,7 @@ static seL4_CPtr g_io_port_cap = 0;
  * UART this shell reads.  When g_use_getkey is set, serial_getchar additionally
  * polls orch (ORCH_OP_GETKEY) for a keyboard byte.  Gated so the headless demo /
  * smoke serial path is byte-identical (g_use_getkey stays 0 there).  g_operator_f12
- * latches an F12 press so the console loop can switch back to the honey shell. */
+ * latches an F12 press so the console loop can switch back to the canary shell. */
 static seL4_CPtr     g_getkey_orch_ep = 0;
 static volatile int  g_use_getkey     = 0;
 static volatile int  g_operator_f12   = 0;
@@ -135,7 +135,7 @@ static int serial_getchar(void)
         seL4_MessageInfo_t r = seL4_Call(g_getkey_orch_ep,
             seL4_MessageInfo_new(ORCH_OP_GETKEY, 0, 0, 0));
         seL4_Word lbl = seL4_MessageInfo_get_label(r);
-        if (lbl == 2) { g_operator_f12 = 1; return 0; }   /* F12 → caller returns to honey shell */
+        if (lbl == 2) { g_operator_f12 = 1; return 0; }   /* F12 → caller returns to canary shell */
         if (lbl == 1) return (int)seL4_GetMR(0);
     }
     return 0;
@@ -199,23 +199,23 @@ static int cmd_promote(seL4_CPtr orch_ep, int pid, int tier);
 static int cmd_sotnet(seL4_CPtr orch_ep);
 static int cmd_ls(seL4_CPtr orch_ep, const char *path);
 static int cmd_cat(seL4_CPtr orch_ep, const char *path);
-static int cmd_plant(seL4_CPtr orch_ep, const char *path, const char *content);
+static int cmd_install(seL4_CPtr orch_ep, const char *path, const char *content);
 static int cmd_mkdir(seL4_CPtr orch_ep, const char *path);
 static int cmd_rm(seL4_CPtr orch_ep, const char *path);
 static int cmd_tail(seL4_CPtr orch_ep, const char *path);
 static int cmd_grep(seL4_CPtr orch_ep, const char *pattern, const char *path);
 static int cmd_dns_list(seL4_CPtr orch_ep);
-static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_str);
+static int cmd_dns_install(seL4_CPtr orch_ep, const char *domain, const char *ip_str);
 static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain);
-static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str);
-static int cmd_phantom_plant(seL4_CPtr orch_ep, const char *ip_str,
-                             const char *port_str, const char *persona_str);
-static int cmd_phantom_queue(seL4_CPtr orch_ep);
+static int cmd_synth_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str);
+static int cmd_synth_install(seL4_CPtr orch_ep, const char *ip_str,
+                             const char *port_str, const char *response_profile_str);
+static int cmd_synth_queue(seL4_CPtr orch_ep);
 static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask);
 static int cmd_inject_script(seL4_CPtr orch_ep, const char *path);
 static int cmd_tcc(seL4_CPtr orch_ep, const char *path);
 static int cmd_run(seL4_CPtr orch_ep, const char *path);
-static int cmd_sentinel_log(seL4_CPtr orch_ep);
+static int cmd_anomaly_log(seL4_CPtr orch_ep);
 static int cmd_sottrace(seL4_CPtr orch_ep);
 static int cmd_sottrace_live(seL4_CPtr orch_ep, int on);
 static int cmd_sottrace_payload(seL4_CPtr orch_ep, uint16_t conn_id);
@@ -236,7 +236,7 @@ static int cmd_cron(int argc, char **argv);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ *
- * SOTSHELL_QUIT_SIGNAL · sentinel return value reserved for cmd_quit so
+ * SOTSHELL_QUIT_SIGNAL · anomaly return value reserved for cmd_quit so
  * the interactive loop only exits when the user types "quit", not every
  * time a command returns -1 (which any command-with-bad-args may do).
  * ------------------------------------------------------------------ */
@@ -291,8 +291,8 @@ static int cmd_sotinfo(seL4_CPtr orch_ep)
             const char *tier_name;
             switch (e->tier) {
                 case 0: tier_name = "Tier-0 (Pass-Through)";   break;
-                case 1: tier_name = "Tier-1 (Ghost Mode)";     break;
-                case 2: tier_name = "Tier-2 (Phantom Mirror)"; break;
+                case 1: tier_name = "Tier-1 (Silenced Mode)";     break;
+                case 2: tier_name = "Tier-2 (Synth Mirror)"; break;
                 default: tier_name = "?";                       break;
             }
             const char *slot_kind = (e->slot_index == -2) ? "zombie" :
@@ -301,32 +301,32 @@ static int cmd_sotinfo(seL4_CPtr orch_ep)
             /* OBSD-ζ · display the random per-sotbox pid (anti-fingerprinting),
              * with the internal slot index in parentheses for operator clarity. */
             if (e->tier == 2) {
-                printf("              [sotBox pid=%u(slot=%d) %s] state=%-16s exit=%d %s · %d honey reads · phantom_redirects=%u · curvature_alerts=%u\n",
-                       (unsigned int)e->display_pid, e->fake_pid,
+                printf("              [sotBox pid=%u(slot=%d) %s] state=%-16s exit=%d %s · %d canary reads · synth_redirects=%u · curvature_alerts=%u\n",
+                       (unsigned int)e->display_pid, e->synthetic_pid,
                        slot_kind, state_name, e->exit_code,
-                       tier_name, e->honey_read_count,
-                       (unsigned int)e->phantom_redirects,
+                       tier_name, e->canary_read_count,
+                       (unsigned int)e->synth_redirects,
                        (unsigned int)e->curvature_alerts);
             } else if (e->tier == 1) {
-                printf("              [sotBox pid=%u(slot=%d) %s] state=%-16s exit=%d %s · ghost_rollback=%d · phantom_redirects=%u · curvature_alerts=%u\n",
-                       (unsigned int)e->display_pid, e->fake_pid,
+                printf("              [sotBox pid=%u(slot=%d) %s] state=%-16s exit=%d %s · silenced_rollback=%d · synth_redirects=%u · curvature_alerts=%u\n",
+                       (unsigned int)e->display_pid, e->synthetic_pid,
                        slot_kind, state_name, e->exit_code,
-                       tier_name, e->ghost_rollback_count,
-                       (unsigned int)e->phantom_redirects,
+                       tier_name, e->silenced_write_count,
+                       (unsigned int)e->synth_redirects,
                        (unsigned int)e->curvature_alerts);
             } else {
-                printf("              [sotBox pid=%u(slot=%d) %s] state=%-16s exit=%d %s · phantom_redirects=%u · curvature_alerts=%u\n",
-                       (unsigned int)e->display_pid, e->fake_pid,
+                printf("              [sotBox pid=%u(slot=%d) %s] state=%-16s exit=%d %s · synth_redirects=%u · curvature_alerts=%u\n",
+                       (unsigned int)e->display_pid, e->synthetic_pid,
                        slot_kind, state_name, e->exit_code,
                        tier_name,
-                       (unsigned int)e->phantom_redirects,
+                       (unsigned int)e->synth_redirects,
                        (unsigned int)e->curvature_alerts);
             }
             if (e->pledge_violations > 0) {
                 printf("              pledge violations · %u\n", e->pledge_violations);
             }
-            if (e->sentinel_triggers > 0) {
-                printf("              sentinel triggers · %u (A3 rule fired)\n", e->sentinel_triggers);
+            if (e->anomaly_triggers > 0) {
+                printf("              anomaly triggers · %u (A3 rule fired)\n", e->anomaly_triggers);
             }
         }
     }
@@ -347,13 +347,13 @@ static int cmd_list(seL4_CPtr orch_ep)
     for (uint32_t i = 0; i < reply.entry_count && i < ORCH_STATUS_MAX_ENTRIES; ++i) {
         const orch_status_entry_t *e = &reply.entries[i];
         printf("  pid=%d tier=%d state=%d exit=%d\n",
-               e->fake_pid, e->tier, e->state, e->exit_code);
+               e->synthetic_pid, e->tier, e->state, e->exit_code);
     }
     return 0;
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_kill · stub (A3 sentinel will wire this)                       */
+/* cmd_kill · stub (A3 anomaly will wire this)                       */
 /* ------------------------------------------------------------------ */
 static int cmd_kill(seL4_CPtr orch_ep, int pid)
 {
@@ -381,29 +381,29 @@ static int cmd_promote(seL4_CPtr orch_ep, int pid, int tier)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_sentinel_log · SENTINEL-DASHBOARD · dump recent sentinel events */
+/* cmd_anomaly_log · ANOMALY-DASHBOARD · dump recent anomaly events */
 /*                                                                    */
-/* Usage: sentinel-log                                                */
-/* Sends ORCH_OP_QUERY_SENTINEL_LOG, prints chronological event list. */
+/* Usage: anomaly-log                                                */
+/* Sends ORCH_OP_QUERY_ANOMALY_LOG, prints chronological event list. */
 /* ------------------------------------------------------------------ */
-static const char *sentinel_kind_label(uint16_t kind)
+static const char *anomaly_kind_label(uint16_t kind)
 {
     switch (kind) {
-        case SENTINEL_EV_WRITE:            return "WRITE";
-        case SENTINEL_EV_OPERATOR_PROMOTE: return "OPERATOR_PROMOTE";
-        case SENTINEL_EV_PLEDGE_VIOLATION: return "PLEDGE_VIOLATION";
-        case SENTINEL_EV_NET_PRECOMMIT:    return "NET_PRECOMMIT";
-        case SENTINEL_EV_CURVATURE:        return "CURVATURE";
-        case SENTINEL_EV_DNS_HIT:          return "DNS_HIT";
-        case SENTINEL_EV_TCP_OPEN:         return "TCP_OPEN";
+        case ANOMALY_EV_WRITE:            return "WRITE";
+        case ANOMALY_EV_OPERATOR_PROMOTE: return "OPERATOR_PROMOTE";
+        case ANOMALY_EV_PLEDGE_VIOLATION: return "PLEDGE_VIOLATION";
+        case ANOMALY_EV_NET_PRECOMMIT:    return "NET_PRECOMMIT";
+        case ANOMALY_EV_CURVATURE:        return "CURVATURE";
+        case ANOMALY_EV_DNS_HIT:          return "DNS_HIT";
+        case ANOMALY_EV_TCP_OPEN:         return "TCP_OPEN";
         /* procd PR 15 · audit-trail bridge labels */
-        case SENTINEL_EV_PROCD_PROC_BORN:        return "PROCD_PROC_BORN";
-        case SENTINEL_EV_PROCD_PROC_EXITED:      return "PROCD_PROC_EXITED";
-        case SENTINEL_EV_PROCD_TIER_CHANGED:     return "PROCD_TIER_CHANGED";
-        case SENTINEL_EV_PROCD_FUNCTOR_REBOUND:  return "PROCD_FUNCTOR_REBOUND";
-        case SENTINEL_EV_PROCD_PHANTOM_FORK:     return "PROCD_PHANTOM_FORK";
-        case SENTINEL_EV_PROCD_DENIED_TIER3:     return "PROCD_DENIED_TIER3";
-        case SENTINEL_EV_PROCD_OTHER:            return "PROCD_OTHER";
+        case ANOMALY_EV_PROCD_PROC_BORN:        return "PROCD_PROC_BORN";
+        case ANOMALY_EV_PROCD_PROC_EXITED:      return "PROCD_PROC_EXITED";
+        case ANOMALY_EV_PROCD_TIER_CHANGED:     return "PROCD_TIER_CHANGED";
+        case ANOMALY_EV_PROCD_FUNCTOR_REBOUND:  return "PROCD_FUNCTOR_REBOUND";
+        case ANOMALY_EV_PROCD_SYNTH_FORK:     return "PROCD_SYNTH_FORK";
+        case ANOMALY_EV_PROCD_DENIED_TIER3:     return "PROCD_DENIED_TIER3";
+        case ANOMALY_EV_PROCD_OTHER:            return "PROCD_OTHER";
         /* α · PR 9 · v0.26.0-persistence-substrate · audit-event labels */
         case SOTGUARD_KIND_WAL_FULL_DROP:    return "WAL_FULL_DROP";
         case SOTGUARD_KIND_WAL_TORN_RECORD:  return "WAL_TORN_RECORD";
@@ -428,13 +428,13 @@ static const char *sentinel_kind_label(uint16_t kind)
     }
 }
 
-static int cmd_sentinel_log(seL4_CPtr orch_ep)
+static int cmd_anomaly_log(seL4_CPtr orch_ep)
 {
     seL4_MessageInfo_t info =
-        seL4_MessageInfo_new(ORCH_OP_QUERY_SENTINEL_LOG, 0, 0, 0);
+        seL4_MessageInfo_new(ORCH_OP_QUERY_ANOMALY_LOG, 0, 0, 0);
     info = seL4_Call(orch_ep, info);
 
-    orch_sentinel_log_reply_t reply;
+    orch_anomaly_log_reply_t reply;
     memset(&reply, 0, sizeof(reply));
     size_t rlen    = seL4_MessageInfo_get_length(info);
     size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
@@ -442,26 +442,26 @@ static int cmd_sentinel_log(seL4_CPtr orch_ep)
     seL4_Word *dst = (seL4_Word *)&reply;
     for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
 
-    printf("sotos> sentinel-log · %u recent event%s\n",
+    printf("sotos> anomaly-log · %u recent event%s\n",
            reply.count, reply.count == 1 ? "" : "s");
     if (reply.count == 0) {
         printf("  (no events yet)\n");
         return 0;
     }
     uint32_t n = reply.count;
-    if (n > ORCH_SENTINEL_LOG_MAX) n = ORCH_SENTINEL_LOG_MAX;
+    if (n > ORCH_ANOMALY_LOG_MAX) n = ORCH_ANOMALY_LOG_MAX;
     for (uint32_t i = 0; i < n; ++i) {
-        const orch_sentinel_log_entry_t *e = &reply.entries[i];
-        /* S-PID · print BOTH the load-bearing fake_pid (sentinel-ring index)
+        const orch_anomaly_log_entry_t *e = &reply.entries[i];
+        /* S-PID · print BOTH the load-bearing synthetic_pid (anomaly-ring index)
          * and the OBSD-ζ display_pid the sotbox sees through getpid().
          * display_pid=0 means the slot has been freed since the event was
          * logged · still show it so operators can correlate exited pids. */
-        printf("  [sentinel-log] seq=%u fake=%u display=%u kind=%u arg0=0x%lx arg1=0x%lx  (%s)\n",
+        printf("  [anomaly-log] seq=%u synthetic=%u display=%u kind=%u arg0=0x%lx arg1=0x%lx  (%s)\n",
                (unsigned)e->seq,
                (unsigned)e->pid, (unsigned)e->display_pid,
                (unsigned)e->kind,
                (unsigned long)e->arg0, (unsigned long)e->arg1,
-               sentinel_kind_label(e->kind));
+               anomaly_kind_label(e->kind));
     }
     return 0;
 }
@@ -581,8 +581,8 @@ static int cmd_sottrace(seL4_CPtr orch_ep)
                        (unsigned long long)e->a, (unsigned long long)e->b);
                 tiers++;
                 break;
-            case SG_EV_HONEY_READ:
-                printf("  [sottrace] tsc=%llu pid=%u HONEY\n",
+            case SG_EV_CANARY_READ:
+                printf("  [sottrace] tsc=%llu pid=%u CANARY\n",
                        (unsigned long long)e->seq, e->pid);
                 break;
             case SG_EV_DNS_LOOKUP:
@@ -604,8 +604,8 @@ static int cmd_sottrace(seL4_CPtr orch_ep)
                        (unsigned long long)e->seq, e->pid, e->pad,
                        (unsigned long long)e->a, (unsigned long long)e->b);
                 break;
-            case SG_EV_MIRROR_DROP:
-                printf("  [sottrace] tsc=%llu pid=%u MIRROR_DROP conn=%u\n",
+            case SG_EV_ISOLATED_WRITE_DROP:
+                printf("  [sottrace] tsc=%llu pid=%u ISOLATED_WRITE_DROP conn=%u\n",
                        (unsigned long long)e->seq, e->pid, e->pad);
                 break;
             default:
@@ -631,20 +631,20 @@ static int cmd_banner(const char *text)
 }
 
 /* C2 #4 · event-severity rollup for the incident summary.  Derived from the
- * observed sentinel event KIND (a presentation rollup · not a re-score):
+ * observed anomaly event KIND (a presentation rollup · not a re-score):
  * 2 = hostile-intent, 1 = suspect, 0 = benign/info. */
 static int incident_severity(uint16_t kind)
 {
     switch (kind) {
-        case SENTINEL_EV_CRED_ACCESS:
-        case SENTINEL_EV_DNS_HIT:
-        case SENTINEL_EV_CURVATURE:
-        case SENTINEL_EV_UNLINK:
+        case ANOMALY_EV_CRED_ACCESS:
+        case ANOMALY_EV_DNS_HIT:
+        case ANOMALY_EV_CURVATURE:
+        case ANOMALY_EV_UNLINK:
             return 2;
-        case SENTINEL_EV_NET_PRECOMMIT:
-        case SENTINEL_EV_TCP_OPEN:
-        case SENTINEL_EV_PLEDGE_VIOLATION:
-        case SENTINEL_EV_MSYSCALL:
+        case ANOMALY_EV_NET_PRECOMMIT:
+        case ANOMALY_EV_TCP_OPEN:
+        case ANOMALY_EV_PLEDGE_VIOLATION:
+        case ANOMALY_EV_MSYSCALL:
             return 1;
         default:
             return 0;
@@ -657,16 +657,16 @@ static const char *incident_verdict(int sev)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_incident · C2 #4/#11 · per-pid rollup of the sentinel event log  */
-/* (distinct from the raw chronological `sentinel-log` dump).           */
+/* cmd_incident · C2 #4/#11 · per-pid rollup of the anomaly event log  */
+/* (distinct from the raw chronological `anomaly-log` dump).           */
 /* ------------------------------------------------------------------ */
 static int cmd_incident(seL4_CPtr orch_ep)
 {
     seL4_MessageInfo_t info =
-        seL4_MessageInfo_new(ORCH_OP_QUERY_SENTINEL_LOG, 0, 0, 0);
+        seL4_MessageInfo_new(ORCH_OP_QUERY_ANOMALY_LOG, 0, 0, 0);
     info = seL4_Call(orch_ep, info);
 
-    orch_sentinel_log_reply_t reply;
+    orch_anomaly_log_reply_t reply;
     memset(&reply, 0, sizeof(reply));
     size_t rlen    = seL4_MessageInfo_get_length(info);
     size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
@@ -676,20 +676,20 @@ static int cmd_incident(seL4_CPtr orch_ep)
 
     printf("\n═══ INCIDENT SUMMARY ═══\n");
     uint32_t n = reply.count;
-    if (n > ORCH_SENTINEL_LOG_MAX) n = ORCH_SENTINEL_LOG_MAX;
+    if (n > ORCH_ANOMALY_LOG_MAX) n = ORCH_ANOMALY_LOG_MAX;
     if (n == 0) {
-        printf("  (no sentinel events observed)\n");
+        printf("  (no anomaly events observed)\n");
         return 0;
     }
 
-    /* Roll up per fake_pid · worst severity + event count. */
-    uint32_t pids[ORCH_SENTINEL_LOG_MAX];
-    uint32_t disp[ORCH_SENTINEL_LOG_MAX];
-    int      cnt[ORCH_SENTINEL_LOG_MAX];
-    int      sev[ORCH_SENTINEL_LOG_MAX];
+    /* Roll up per synthetic_pid · worst severity + event count. */
+    uint32_t pids[ORCH_ANOMALY_LOG_MAX];
+    uint32_t disp[ORCH_ANOMALY_LOG_MAX];
+    int      cnt[ORCH_ANOMALY_LOG_MAX];
+    int      sev[ORCH_ANOMALY_LOG_MAX];
     int np = 0, hostile = 0;
     for (uint32_t i = 0; i < n; ++i) {
-        const orch_sentinel_log_entry_t *e = &reply.entries[i];
+        const orch_anomaly_log_entry_t *e = &reply.entries[i];
         int idx = -1;
         for (int j = 0; j < np; ++j) if (pids[j] == e->pid) { idx = j; break; }
         if (idx < 0) {
@@ -708,7 +708,7 @@ static int cmd_incident(seL4_CPtr orch_ep)
                incident_verdict(sev[j]));
     }
     printf("  total: %d process%s observed · %d hostile-intent · "
-           "0 exfil to real network (phantom-redirected)\n",
+           "0 exfil to real network (synth-redirected)\n",
            np, np == 1 ? "" : "es", hostile);
     return 0;
 }
@@ -1087,29 +1087,29 @@ static int cmd_cat(seL4_CPtr orch_ep, const char *path)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_plant · ORCH_OP_SOTFS_PLANT · create / overwrite a file        */
+/* cmd_install · ORCH_OP_SOTFS_INSTALL · create / overwrite a file        */
 /* ------------------------------------------------------------------ */
-static int cmd_plant(seL4_CPtr orch_ep, const char *path, const char *content)
+static int cmd_install(seL4_CPtr orch_ep, const char *path, const char *content)
 {
-    orch_sotfs_plant_req_t req;
+    orch_sotfs_install_req_t req;
     memset(&req, 0, sizeof(req));
     strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
     size_t clen = content ? strlen(content) : 0;
-    if (clen >= ORCH_SOTFS_PLANT_CONTENT_MAX) clen = ORCH_SOTFS_PLANT_CONTENT_MAX - 1;
+    if (clen >= ORCH_SOTFS_INSTALL_CONTENT_MAX) clen = ORCH_SOTFS_INSTALL_CONTENT_MAX - 1;
     memcpy(req.content, content ? content : "", clen);
     req.content_len = (uint32_t)clen;
 
     size_t nwords = sizeof(req) / sizeof(seL4_Word);
     seL4_Word *src = (seL4_Word *)&req;
     for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_PLANT, 0, 0, nwords);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_INSTALL, 0, 0, nwords);
     info = seL4_Call(orch_ep, info);
 
     seL4_Word rc = seL4_MessageInfo_get_label(info);
     if (rc == 0) {
-        printf("sotos> plant %s · %zu bytes · OK\n", req.path, clen);
+        printf("sotos> install %s · %zu bytes · OK\n", req.path, clen);
     } else {
-        printf("sotos> plant %s · FAILED (rc=%lu)\n", req.path, (unsigned long)rc);
+        printf("sotos> install %s · FAILED (rc=%lu)\n", req.path, (unsigned long)rc);
     }
     return (int)rc;
 }
@@ -1527,7 +1527,7 @@ static int cmd_grep(seL4_CPtr orch_ep, const char *pattern, const char *path)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_dns_list · sotNet-ζ · list all honey domain entries            */
+/* cmd_dns_list · sotNet-ζ · list all canary domain entries            */
 /* ------------------------------------------------------------------ */
 static int cmd_dns_list(seL4_CPtr orch_ep)
 {
@@ -1541,7 +1541,7 @@ static int cmd_dns_list(seL4_CPtr orch_ep)
     seL4_Word *dst = (seL4_Word *)&reply;
     for (size_t i = 0; i < len; ++i) dst[i] = seL4_GetMR(i);
 
-    printf("sotos> dns list · %u honey domains\n", reply.entry_count);
+    printf("sotos> dns list · %u canary domains\n", reply.entry_count);
     for (uint32_t i = 0; i < reply.entry_count && i < ORCH_DNS_MAX_ENTRIES; ++i) {
         const dns_list_entry_t *e = &reply.entries[i];
         printf("  %-40s → %u.%u.%u.%u\n", e->domain,
@@ -1552,13 +1552,13 @@ static int cmd_dns_list(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_dns_plant · sotNet-ζ · operator plants a new honey domain      */
+/* cmd_dns_install · sotNet-ζ · operator installs a new canary domain      */
 /* ------------------------------------------------------------------ */
-static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_str)
+static int cmd_dns_install(seL4_CPtr orch_ep, const char *domain, const char *ip_str)
 {
     uint32_t a, b, c, d;
     if (sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
-        printf("[sotshell] dns plant · bad IP format · expected A.B.C.D\n");
+        printf("[sotshell] dns install · bad IP format · expected A.B.C.D\n");
         return -1;
     }
     uint32_t ip_be = a | (b << 8) | (c << 16) | (d << 24);
@@ -1573,32 +1573,32 @@ static int cmd_dns_plant(seL4_CPtr orch_ep, const char *domain, const char *ip_s
         seL4_SetMR(i, w);
     }
     seL4_SetMR(8, (seL4_Word)ip_be);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_DNS_PLANT, 0, 0, 9);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_DNS_INSTALL, 0, 0, 9);
     info = seL4_Call(orch_ep, info);
     seL4_Word rc = seL4_MessageInfo_get_label(info);
     if (rc == 0) {
-        printf("[sotshell] dns plant · %s → %u.%u.%u.%u OK\n", domain, a, b, c, d);
+        printf("[sotshell] dns install · %s → %u.%u.%u.%u OK\n", domain, a, b, c, d);
     } else {
-        printf("[sotshell] dns plant · failed rc=%lu (table full?)\n", (unsigned long)rc);
+        printf("[sotshell] dns install · failed rc=%lu (table full?)\n", (unsigned long)rc);
     }
     return 0;
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_dns_lookup · sotNet-ζ · honey-domain lookup tripwire           */
+/* cmd_dns_lookup · sotNet-ζ · canary-domain lookup tripwire           */
 /*                                                                    */
 /* Client-side (Path A): we reuse the existing ORCH_OP_DNS_LIST IPC   */
-/* to pull the full honey table, then match the operator-supplied     */
+/* to pull the full canary table, then match the operator-supplied     */
 /* domain locally.  No new orch op required.                          */
 /*                                                                    */
 /* On HIT we emit two lines:                                          */
-/*   [dns] HIT · <domain> → A.B.C.D (HONEY · tripwire armed)          */
-/*   [dns-audit] pid=. operator-lookup honey-hit <domain> → A.B.C.D   */
+/*   [dns] HIT · <domain> → A.B.C.D (CANARY · tripwire armed)          */
+/*   [dns-audit] pid=. operator-lookup canary-hit <domain> → A.B.C.D   */
 /* On MISS:                                                           */
-/*   [dns] MISS · <domain> not in honey table                         */
+/*   [dns] MISS · <domain> not in canary table                         */
 /*                                                                    */
 /* The dns-audit line follows the sotOs audit-log convention so a     */
-/* future sentinel/audit consumer can grep it downstream.             */
+/* future anomaly/audit consumer can grep it downstream.             */
 /* ------------------------------------------------------------------ */
 static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain)
 {
@@ -1606,7 +1606,7 @@ static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain)
         printf("usage: dns lookup <domain>\n");
         return -1;
     }
-    /* Fetch full honey table via existing DNS_LIST IPC. */
+    /* Fetch full canary table via existing DNS_LIST IPC. */
     seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_DNS_LIST, 0, 0, 0);
     info = seL4_Call(orch_ep, info);
     orch_dns_list_reply_t reply;
@@ -1621,40 +1621,40 @@ static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain)
         const dns_list_entry_t *e = &reply.entries[i];
         if (strcmp(e->domain, domain) == 0) {
             uint32_t ip = e->ip_be;
-            printf("[dns] HIT · %s → %u.%u.%u.%u (HONEY · tripwire armed)\n",
+            printf("[dns] HIT · %s → %u.%u.%u.%u (CANARY · tripwire armed)\n",
                    domain,
                    ip & 0xFF, (ip >> 8) & 0xFF,
                    (ip >> 16) & 0xFF, (ip >> 24) & 0xFF);
-            printf("[dns-audit] pid=. operator-lookup honey-hit %s → %u.%u.%u.%u\n",
+            printf("[dns-audit] pid=. operator-lookup canary-hit %s → %u.%u.%u.%u\n",
                    domain,
                    ip & 0xFF, (ip >> 8) & 0xFF,
                    (ip >> 16) & 0xFF, (ip >> 24) & 0xFF);
             return 0;
         }
     }
-    printf("[dns] MISS · %s not in honey table\n", domain);
+    printf("[dns] MISS · %s not in canary table\n", domain);
     return 0;
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_phantom_trigger · sotNet-γ Phase 3-D-2 · operator-driven redirect */
+/* cmd_synth_trigger · sotNet-γ Phase 3-D-2 · operator-driven redirect */
 /*                                                                    */
-/* Usage: phantom-trigger <a.b.c.d> <port>                            */
-/* Sends ORCH_OP_PHANTOM_TRIGGER to orch · orch synthesizes a Tier 2  */
-/* sendto-style redirect via phantom_record_redirect, which forwards  */
-/* to net-phantom, which calls back with ORCH_OP_PHANTOM_RESPONSE.    */
+/* Usage: synth-trigger <a.b.c.d> <port>                            */
+/* Sends ORCH_OP_SYNTH_TRIGGER to orch · orch synthesizes a Tier 2  */
+/* sendto-style redirect via synth_record_redirect, which forwards  */
+/* to net-synth, which calls back with ORCH_OP_SYNTH_RESPONSE.    */
 /* Exercises the full γ Phase 3-D close-the-loop path on demand.      */
 /* ------------------------------------------------------------------ */
-static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str)
+static int cmd_synth_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str)
 {
     uint32_t a, b, c, d;
     if (!ip_str || sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
-        printf("[phantom-trigger] usage: phantom-trigger <a.b.c.d> <port>\n");
+        printf("[synth-trigger] usage: synth-trigger <a.b.c.d> <port>\n");
         return -1;
     }
     uint32_t port = port_str ? (uint32_t)atoi(port_str) : 0;
     if (port == 0 || port > 65535) {
-        printf("[phantom-trigger] bad port · expected 1-65535\n");
+        printf("[synth-trigger] bad port · expected 1-65535\n");
         return -1;
     }
     uint32_t ip_be = a | (b << 8) | (c << 16) | (d << 24);
@@ -1663,38 +1663,38 @@ static int cmd_phantom_trigger(seL4_CPtr orch_ep, const char *ip_str, const char
 
     seL4_SetMR(0, (seL4_Word)ip_be);
     seL4_SetMR(1, (seL4_Word)port_be);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_PHANTOM_TRIGGER, 0, 0, 2);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SYNTH_TRIGGER, 0, 0, 2);
     info = seL4_Call(orch_ep, info);
     seL4_Word rc = seL4_MessageInfo_get_label(info);
     if (rc == 0) {
-        printf("[phantom-trigger] orch acknowledged · dst=%u.%u.%u.%u:%u\n",
+        printf("[synth-trigger] orch acknowledged · dst=%u.%u.%u.%u:%u\n",
                a, b, c, d, port);
     } else {
-        printf("[phantom-trigger] orch NAK rc=%lu\n", (unsigned long)rc);
+        printf("[synth-trigger] orch NAK rc=%lu\n", (unsigned long)rc);
     }
     return 0;
 }
 
-/* cmd_phantom_plant · sotNet-γ-3-ε · operator plants a per-destination       */
-/* persona.  Usage: phantom-plant <a.b.c.d> <port> <persona>                  */
-/*   persona ∈ { c2-ack, updater, dns, bank, supply }                        */
-static int cmd_phantom_plant(seL4_CPtr orch_ep, const char *ip_str,
-                             const char *port_str, const char *persona_str)
+/* cmd_synth_install · sotNet-γ-3-ε · operator installs a per-destination       */
+/* response_profile.  Usage: synth-install <a.b.c.d> <port> <response_profile>                  */
+/*   response_profile ∈ { c2-ack, updater, dns, bank, supply }                        */
+static int cmd_synth_install(seL4_CPtr orch_ep, const char *ip_str,
+                             const char *port_str, const char *response_profile_str)
 {
     uint32_t a, b, c, d;
     if (!ip_str || sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
-        printf("[phantom-plant] usage: phantom-plant <a.b.c.d> <port> <persona>\n");
+        printf("[synth-install] usage: synth-install <a.b.c.d> <port> <response_profile>\n");
         return -1;
     }
     uint32_t port = port_str ? (uint32_t)atoi(port_str) : 0;
     if (port == 0 || port > 65535) {
-        printf("[phantom-plant] bad port · expected 1-65535\n");
+        printf("[synth-install] bad port · expected 1-65535\n");
         return -1;
     }
-    persona_kind_t kind = persona_name_to_kind(persona_str);
-    if (kind == PERSONA_UNKNOWN) {
-        printf("[phantom-plant] unknown persona '%s' · expected c2-ack|updater|dns|bank|supply\n",
-               persona_str ? persona_str : "(null)");
+    response_profile_kind_t kind = response_profile_name_to_kind(response_profile_str);
+    if (kind == RESPONSE_PROFILE_UNKNOWN) {
+        printf("[synth-install] unknown response_profile '%s' · expected c2-ack|updater|dns|bank|supply\n",
+               response_profile_str ? response_profile_str : "(null)");
         return -1;
     }
     uint32_t ip_be = a | (b << 8) | (c << 16) | (d << 24);
@@ -1703,35 +1703,35 @@ static int cmd_phantom_plant(seL4_CPtr orch_ep, const char *ip_str,
     seL4_SetMR(0, (seL4_Word)ip_be);
     seL4_SetMR(1, (seL4_Word)port_be);
     seL4_SetMR(2, (seL4_Word)kind);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_PHANTOM_PLANT, 0, 0, 3);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SYNTH_INSTALL, 0, 0, 3);
     info = seL4_Call(orch_ep, info);
     seL4_Word rc = seL4_MessageInfo_get_label(info);
     if (rc == 0) {
-        printf("[phantom-plant] planted · dst=%u.%u.%u.%u:%u persona=%s\n",
-               a, b, c, d, port, persona_str);
+        printf("[synth-install] installed · dst=%u.%u.%u.%u:%u response_profile=%s\n",
+               a, b, c, d, port, response_profile_str);
     } else {
-        printf("[phantom-plant] orch NAK rc=%lu\n", (unsigned long)rc);
+        printf("[synth-install] orch NAK rc=%lu\n", (unsigned long)rc);
     }
     return 0;
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_phantom_queue · sotNet-γ Phase 3-D-2 · pending_recv introspection */
+/* cmd_synth_queue · sotNet-γ Phase 3-D-2 · pending_recv introspection */
 /*                                                                    */
-/* Usage: phantom-queue                                               */
-/* Sends ORCH_OP_PHANTOM_QUEUE_DUMP to orch · orch prints the contents */
-/* of sotnet's pending_recv table (synthetic phantom responses staged  */
+/* Usage: synth-queue                                               */
+/* Sends ORCH_OP_SYNTH_QUEUE_DUMP to orch · orch prints the contents */
+/* of sotnet's pending_recv table (synthetic synth responses staged  */
 /* for sotbox recvfrom · δ-D-3 will wire the consumer).               */
 /* ------------------------------------------------------------------ */
-static int cmd_phantom_queue(seL4_CPtr orch_ep)
+static int cmd_synth_queue(seL4_CPtr orch_ep)
 {
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_PHANTOM_QUEUE_DUMP, 0, 0, 0);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SYNTH_QUEUE_DUMP, 0, 0, 0);
     info = seL4_Call(orch_ep, info);
     seL4_Word rc = seL4_MessageInfo_get_label(info);
     if (rc == 0) {
-        printf("[phantom-queue] orch dumped pending_recv table\n");
+        printf("[synth-queue] orch dumped pending_recv table\n");
     } else {
-        printf("[phantom-queue] orch NAK rc=%lu\n", (unsigned long)rc);
+        printf("[synth-queue] orch NAK rc=%lu\n", (unsigned long)rc);
     }
     return 0;
 }
@@ -2136,8 +2136,8 @@ static int cmd_soak(seL4_CPtr orch_ep)
 /* cmd_fork_bomb · Pillar-2 P2b · spawn the fork-bomb gate fixture ONCE.  Unlike
  * cmd_churn this spawns trusted=0 / initial_tier=0 so the fixture forks FOR REAL
  * (trusted=1 would suppress the Tier-2 promotion at functor.c:54 and may route to
- * the phantom-fork path) — the OS is expected to detect the abusive fork rate,
- * freeze the cell (Tier-2 + suspend subtree) and arm-kill it.  pledge=ALL so the
+ * the synth-fork path) — the OS is expected to detect the abusive fork rate,
+ * quarantine the cell (Tier-2 + suspend subtree) and terminate it.  pledge=ALL so the
  * fork syscall passes the pledge gate and actually reaches the quota check. */
 static int cmd_fork_bomb(seL4_CPtr orch_ep)
 {
@@ -2222,21 +2222,21 @@ static int cmd_wl_shm(seL4_CPtr orch_ep)
     return 0;
 }
 
-/* cmd_wl_evil · L14a-D1 · spawn the hostile screen-capture client AT TIER 2.
+/* cmd_wl_capture_client · L14a-D1 · spawn the hostile screen-capture client AT TIER 2.
  * Mirrors cmd_wl_shm but sets initial_tier=2 AND trusted=0: a trusted process
  * cannot be tiered up (functor.c:54 `if (st->trusted && tier>0) return;`), so
  * trusted=0 lets initial_tier=2 stick.  st->tier latches at spawn BEFORE the
- * client's connect, so LUCAS deterministically routes it to the SHADOW
- * compositor — where the only thing it can capture is the planted honey scene. */
-static int cmd_wl_evil(seL4_CPtr orch_ep)
+ * client's connect, so LUCAS deterministically routes it to the CANARY
+ * compositor — where the only thing it can capture is the installed canary scene. */
+static int cmd_wl_capture_client(seL4_CPtr orch_ep)
 {
     static orch_spawn_msg_t wle_msg;
     memset(&wle_msg, 0, sizeof(wle_msg));
-    const char *wle_argv[] = { "wl_evil" };
-    strlcpy(wle_msg.binname, "wl_evil.bin", ORCH_SPAWN_BINNAME_BYTES);
+    const char *wle_argv[] = { "wl_capture_client" };
+    strlcpy(wle_msg.binname, "wl_capture_client.bin", ORCH_SPAWN_BINNAME_BYTES);
     wle_msg.argc         = 1;
     wle_msg.profile      = 0;
-    wle_msg.initial_tier = 2;   /* Tier-2 · route to the SHADOW compositor */
+    wle_msg.initial_tier = 2;   /* Tier-2 · route to the CANARY compositor */
     wle_msg.trusted      = 0;   /* NOT trusted so the Tier-2 promotion sticks */
     wle_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
     size_t l = strlen(wle_argv[0]) + 1;
@@ -2249,9 +2249,9 @@ static int cmd_wl_evil(seL4_CPtr orch_ep)
     seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
     seL4_Word rc = seL4_MessageInfo_get_label(reply);
     if (rc != 0) {
-        printf("[wl-evil] spawn failed · rc=%lu\n", (unsigned long)rc);
+        printf("[wl-capture] spawn failed · rc=%lu\n", (unsigned long)rc);
     } else {
-        printf("[wl-evil] spawn OK · Tier-2 hostile capture client in flight\n");
+        printf("[wl-capture] spawn OK · Tier-2 hostile capture client in flight\n");
     }
     return 0;
 }
@@ -2266,7 +2266,7 @@ static int cmd_egress_probe(seL4_CPtr orch_ep)
     eg_msg.argc         = 1;
     eg_msg.profile      = 0;
     eg_msg.initial_tier = 3;   /* FUNCTOR_TIER_EGRESS · Tier-0e */
-    eg_msg.trusted      = 1;   /* pin against sentinel promotion mid-connection */
+    eg_msg.trusted      = 1;   /* pin against anomaly promotion mid-connection */
     eg_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
     size_t l = strlen(eg_argv[0]) + 1;
     memcpy(eg_msg.argv_pool, eg_argv[0], l);
@@ -2284,20 +2284,20 @@ static int cmd_egress_probe(seL4_CPtr orch_ep)
     return 0;
 }
 
-/* cmd_honey_service · sottrace-v1 T10 · spawn the Tier-0e honey-service that
+/* cmd_canary_service · sottrace-v1 T10 · spawn the Tier-0e canary-service that
  * listen(:80)/accept()/recv()s an inbound connection (parking on accept until
  * the T3 liveness poll wakes it).  Same tier/trusted/pledge as the egress probe
  * so its socket path bypasses deception interception and reaches the real fd. */
-static int cmd_honey_service(seL4_CPtr orch_ep)
+static int cmd_canary_service(seL4_CPtr orch_ep)
 {
     static orch_spawn_msg_t hs_msg;
     memset(&hs_msg, 0, sizeof(hs_msg));
-    const char *hs_argv[] = { "honey_service" };
-    strlcpy(hs_msg.binname, "honey_service.bin", ORCH_SPAWN_BINNAME_BYTES);
+    const char *hs_argv[] = { "canary_service" };
+    strlcpy(hs_msg.binname, "canary_service.bin", ORCH_SPAWN_BINNAME_BYTES);
     hs_msg.argc         = 1;
     hs_msg.profile      = 0;
     hs_msg.initial_tier = 3;   /* FUNCTOR_TIER_EGRESS · Tier-0e */
-    hs_msg.trusted      = 1;   /* pin against sentinel promotion mid-connection */
+    hs_msg.trusted      = 1;   /* pin against anomaly promotion mid-connection */
     hs_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
     size_t l = strlen(hs_argv[0]) + 1;
     memcpy(hs_msg.argv_pool, hs_argv[0], l);
@@ -2308,26 +2308,26 @@ static int cmd_honey_service(seL4_CPtr orch_ep)
     seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
     seL4_Word rc = seL4_MessageInfo_get_label(reply);
     if (rc != 0) {
-        printf("[honey-svc] spawn failed · rc=%lu\n", (unsigned long)rc);
+        printf("[canary-svc] spawn failed · rc=%lu\n", (unsigned long)rc);
     } else {
-        printf("[honey-svc] spawn OK · Tier-0e honey-service listening :80\n");
+        printf("[canary-svc] spawn OK · Tier-0e canary-service listening :80\n");
     }
     return 0;
 }
 
-/* cmd_honey_read · sottrace-v1 T11 · spawn the Tier-2 honey-read fixture that
- * reads /etc/passwd through the guest VFS honey backend, firing the v0
- * trace_emit_honey (SG_EV_HONEY_READ) producer end-to-end. */
-static int cmd_honey_read(seL4_CPtr orch_ep)
+/* cmd_canary_read · sottrace-v1 T11 · spawn the Tier-2 canary-read fixture that
+ * reads /etc/passwd through the guest VFS canary backend, firing the v0
+ * trace_emit_canary (SG_EV_CANARY_READ) producer end-to-end. */
+static int cmd_canary_read(seL4_CPtr orch_ep)
 {
     static orch_spawn_msg_t hr_msg;
     memset(&hr_msg, 0, sizeof(hr_msg));
-    const char *hr_argv[] = { "honey_read" };
-    strlcpy(hr_msg.binname, "honey_read.bin", ORCH_SPAWN_BINNAME_BYTES);
+    const char *hr_argv[] = { "canary_read" };
+    strlcpy(hr_msg.binname, "canary_read.bin", ORCH_SPAWN_BINNAME_BYTES);
     hr_msg.argc         = 1;
     hr_msg.profile      = 0;
-    hr_msg.initial_tier = 2;   /* Tier-2 · honey backend active for op_read */
-    hr_msg.trusted      = 0;   /* NOT trusted so trace_emit_honey fires */
+    hr_msg.initial_tier = 2;   /* Tier-2 · canary backend active for op_read */
+    hr_msg.trusted      = 0;   /* NOT trusted so trace_emit_canary fires */
     hr_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
     size_t l = strlen(hr_argv[0]) + 1;
     memcpy(hr_msg.argv_pool, hr_argv[0], l);
@@ -2338,9 +2338,9 @@ static int cmd_honey_read(seL4_CPtr orch_ep)
     seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
     seL4_Word rc = seL4_MessageInfo_get_label(reply);
     if (rc != 0) {
-        printf("[honey-read] spawn failed · rc=%lu\n", (unsigned long)rc);
+        printf("[canary-read] spawn failed · rc=%lu\n", (unsigned long)rc);
     } else {
-        printf("[honey-read] spawn OK · Tier-2 sotbox reading /etc/passwd via honey VFS\n");
+        printf("[canary-read] spawn OK · Tier-2 sotbox reading /etc/passwd via canary VFS\n");
     }
     return 0;
 }
@@ -2518,7 +2518,7 @@ static int cmd_shellhook_test(seL4_CPtr orch_ep)
 /*                                                                    */
 /*                   Why C-static and not Python?  The Python         */
 /*                   stdlib zip is not populated in the install image */
-/*                   today, so agent_deception.py can't drive the     */
+/*                   today, so simulated_attacker.py can't drive the     */
 /*                   demo.  This fixture provides a non-Python path.  */
 /* ------------------------------------------------------------------ */
 static int cmd_stage7_demo(seL4_CPtr orch_ep)
@@ -2593,24 +2593,24 @@ static int cmd_syscall_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_sentinel_test · SENTINEL PR 7 · spawn sentinel_test.bin ·      */
+/* cmd_anomaly_test · ANOMALY PR 7 · spawn anomaly_test.bin ·      */
 /*                     raw-syscall C-static fixture that deterministi- */
 /*                     cally drives a sotbox's weighted suspicion      */
 /*                     score across BOTH tier thresholds: cred recon   */
 /*                     (+15, under T1) → 5 real-file writes (score 20, */
 /*                     crosses T1) → 6-unlink burst (escalating        */
 /*                     2+4+6+8+10+12, crosses T2).  Prints             */
-/*                     [sentinel-test] ALL PASS on success · smoke     */
-/*                     gates SENTINEL·test·all-pass / tier1 / tier2.   */
+/*                     [anomaly-test] ALL PASS on success · smoke     */
+/*                     gates ANOMALY·test·all-pass / tier1 / tier2.   */
 /*                     Spawns at Tier-0 (initial_tier=0): the engine    */
 /*                     must promote it 0→1→2 from the syscall events.  */
 /* ------------------------------------------------------------------ */
-static int cmd_sentinel_test(seL4_CPtr orch_ep)
+static int cmd_anomaly_test(seL4_CPtr orch_ep)
 {
     static orch_spawn_msg_t st_msg;
     memset(&st_msg, 0, sizeof(st_msg));
-    const char *st_argv[] = { "sentinel_test" };
-    strlcpy(st_msg.binname, "sentinel_test.bin",
+    const char *st_argv[] = { "anomaly_test" };
+    strlcpy(st_msg.binname, "anomaly_test.bin",
             ORCH_SPAWN_BINNAME_BYTES);
     st_msg.argc         = 1;
     st_msg.profile      = 0;
@@ -2627,10 +2627,10 @@ static int cmd_sentinel_test(seL4_CPtr orch_ep)
     seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
     seL4_Word rc = seL4_MessageInfo_get_label(reply);
     if (rc != 0) {
-        printf("[sentinel-test] spawn failed · rc=%lu\n",
+        printf("[anomaly-test] spawn failed · rc=%lu\n",
                (unsigned long)rc);
     } else {
-        printf("[sentinel-test] spawn OK · driving score cred+writes+unlink-burst (T1→T2)\n");
+        printf("[anomaly-test] spawn OK · driving score cred+writes+unlink-burst (T1→T2)\n");
     }
     return 0;
 }
@@ -2775,7 +2775,7 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
 
     printf("sotos> inject-script %s\n", req.path);
     if (reply.rc < 0) {
-        printf("[inject-script] script not found · rc=%d · plant first\n",
+        printf("[inject-script] script not found · rc=%d · install first\n",
                reply.rc);
         return 1;
     }
@@ -2790,7 +2790,7 @@ static int cmd_inject_script(seL4_CPtr orch_ep, const char *path)
     py_msg.pledge = PLEDGE_ALL;
 
     /* Translate sotfs-root path → VFS path the sotbox sees.
-     * sotfs is mounted at /tmp/ inside the sotbox, so a file planted at
+     * sotfs is mounted at /tmp/ inside the sotbox, so a file installed at
      * sotfs root "/<leaf>" appears as "/tmp/<leaf>" through Python's open().
      * If the user already passed "/tmp/<...>", leave it alone. */
     char vfs_path[ORCH_SOTFS_PATH_MAX + 8];
@@ -2940,7 +2940,7 @@ static int cmd_tcc(seL4_CPtr orch_ep, const char *path)
 
 /* SP2 · run a standalone ELF from sotfs (writable graph) as a NEW UNTRUSTED
  * sotbox.  Emitted ELFs run from their own .text, so their syscalls have RIP
- * inside .text → MSYSCALL does not fire and the sentinel observes them as an
+ * inside .text → MSYSCALL does not fire and the anomaly observes them as an
  * ordinary subject (may score + promote).  trusted is reserved for tcc -run. */
 static int cmd_run(seL4_CPtr orch_ep, const char *path)
 {
@@ -2996,7 +2996,7 @@ static int cmd_run(seL4_CPtr orch_ep, const char *path)
 /* Usage: dump-heap <pid> <out_path>                                  */
 /*                                                                    */
 /* Sends ORCH_OP_DUMP_HEAP · orch reads the target sotbox's heap      */
-/* range [brk_base, brk_top) via lucas_copy_from_client and plants it */
+/* range [brk_base, brk_top) via lucas_copy_from_client and installs it */
 /* into <out_path> on sotfs.  Reply carries bytes_dumped (negative on */
 /* error) plus the brk range for operator confirmation.               */
 /*                                                                    */
@@ -3067,7 +3067,7 @@ static const struct shell_pledge_template shell_pledge_templates[] = {
     { "T_TRUSTED_ROOT",    PLEDGE_T_TRUSTED_ROOT   },
     { "T_SHELL",           PLEDGE_T_SHELL          },
     { "T_DAEMON_NETWORK",  PLEDGE_T_DAEMON_NETWORK },
-    { "T_HONEY_TARGET",    PLEDGE_T_HONEY_TARGET   },
+    { "T_CANARY_TARGET",    PLEDGE_T_CANARY_TARGET   },
     { "T_PYTHON_SANDBOX",  PLEDGE_T_PYTHON_SANDBOX },
     { "T_COMPUTE_ONLY",    PLEDGE_T_COMPUTE_ONLY   },
     { "T_PIPELINE_STAGE",  PLEDGE_T_PIPELINE_STAGE },
@@ -3321,9 +3321,9 @@ static int cmd_validate(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_bbsh · ORCH_OP_BBSH · interactive honey shell                   */
+/* cmd_bbsh · ORCH_OP_BBSH · interactive canary shell                   */
 /* ------------------------------------------------------------------ */
-/* Spawn a foreground `busybox sh -i` at Tier-2 (honey VFS) and hand   */
+/* Spawn a foreground `busybox sh -i` at Tier-2 (canary VFS) and hand   */
 /* the serial console to it.  orch replies to this seL4_Call ONLY      */
 /* AFTER busybox exits, so this thread stays BLOCKED for the whole     */
 /* session — that is what stops sotShell's readline from polling the   */
@@ -3332,7 +3332,7 @@ static int cmd_validate(seL4_CPtr orch_ep)
 /* ------------------------------------------------------------------ */
 static int cmd_bbsh(seL4_CPtr orch_ep)
 {
-    printf("[sotshell] bbsh · launching interactive busybox sh -i (Tier-2 honey) · type 'exit' to return · F12 = operator console\n");
+    printf("[sotshell] bbsh · launching interactive busybox sh -i (Tier-2 canary) · type 'exit' to return · F12 = operator console\n");
     seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_BBSH, 0, 0, 0);
     seL4_MessageInfo_t r = seL4_Call(orch_ep, info);   /* blocks until busybox exits / F12 */
     int label = (int)seL4_MessageInfo_get_label(r);    /* 3 = exited via F12 */
@@ -3347,25 +3347,25 @@ static int cmd_bbsh(seL4_CPtr orch_ep)
 /* ------------------------------------------------------------------ */
 /* cmd_console_kbd · F12 toggle · keyboard-driven OPERATOR console      */
 /* ------------------------------------------------------------------ */
-/* Reached when the operator presses F12 in the honey shell.  Unlike    */
+/* Reached when the operator presses F12 in the canary shell.  Unlike    */
 /* cmd_interactive (serial/UART), this reads the GTK keyboard via orch   */
 /* (ORCH_OP_GETKEY, enabled by g_use_getkey).  The operator runs the     */
 /* full command set (list/sotinfo/python/doom/...); pressing F12 again   */
 /* latches g_operator_f12 → this returns so the caller respawns the      */
-/* honey shell.  A deliberately simple read loop (no fancy readline) so  */
+/* canary shell.  A deliberately simple read loop (no fancy readline) so  */
 /* the F12 latch is checked on every poll.                              */
 static int cmd_console_kbd(seL4_CPtr orch_ep)
 {
     g_use_getkey   = 1;   /* enable the GTK-keyboard input + framebuffer tee NOW */
     g_operator_f12 = 0;
-    /* Wipe the stale honey-shell frame from the window (console_fb parses ANSI). */
+    /* Wipe the stale canary-shell frame from the window (console_fb parses ANSI). */
     printf("\033[2J\033[H");
     fflush(stdout);
     printf("\n");
     printf("================================================================\n");
     printf("  sotOs OPERATOR CONSOLE - the TRUTH view (deception is off)\n");
     printf("  commands: list sotinfo sotnet ls cat doom python ...\n");
-    printf("  press F12 to return to the attacker honey shell\n");
+    printf("  press F12 to return to the attacker canary shell\n");
     printf("================================================================\n");
     char buf[128];
     int ret = 0;
@@ -3373,7 +3373,7 @@ static int cmd_console_kbd(seL4_CPtr orch_ep)
         printf("sotos# ");
         size_t pos = 0;
         for (;;) {
-            if (g_operator_f12) { printf("\n"); goto done; }   /* F12 → back to honey shell */
+            if (g_operator_f12) { printf("\n"); goto done; }   /* F12 → back to canary shell */
             int c = serial_getchar();
             if (g_operator_f12) { printf("\n"); goto done; }
             if (c == 0) { seL4_Yield(); continue; }
@@ -3454,7 +3454,7 @@ static int cmd_interactive(seL4_CPtr orch_ep)
 /* execute_pipeline · v0.7 · S2 · run a parsed pipeline               */
 /*                                                                    */
 /* δ-1 scope:                                                         */
-/*  - n_cmds == 1 with stdout redirection · capture output via plant. */
+/*  - n_cmds == 1 with stdout redirection · capture output via install. */
 /*  - n_cmds  > 1 · log "pipes not yet supported · running first      */
 /*    command only" and dispatch the first command's argv.            */
 /*                                                                    */
@@ -3462,7 +3462,7 @@ static int cmd_interactive(seL4_CPtr orch_ep)
 /* libc here, so we adopt a pragmatic shim · for the commands that    */
 /* most commonly want redirection (grep, cat, ls, tail) we re-issue   */
 /* the underlying ORCH_OP_SOTFS_CAT and write its raw bytes into a    */
-/* plant call against the destination path.  For other commands we    */
+/* install call against the destination path.  For other commands we    */
 /* log that redirection isn't wired and dispatch normally.            */
 /* ------------------------------------------------------------------ */
 static int run_argv_via_legacy(seL4_CPtr orch_ep, const struct cmd *c);
@@ -3481,8 +3481,8 @@ static int execute_pipeline(seL4_CPtr orch_ep, const struct parsed_pipeline *pl)
     /* Redirection-to-file via cat-based shim.                                */
     /* If the first argv is a sotfs-backed reader (cat/tail/grep) and we have */
     /* stdout_path, capture its output by re-issuing ORCH_OP_SOTFS_CAT and    */
-    /* writing through ORCH_OP_SOTFS_PLANT.  Limited to 256 bytes by the     */
-    /* PLANT payload cap.                                                     */
+    /* writing through ORCH_OP_SOTFS_INSTALL.  Limited to 256 bytes by the     */
+    /* INSTALL payload cap.                                                     */
     if (c->stdout_path && c->argc >= 2) {
         const char *cmd0 = c->argv[0];
         const char *src_path = NULL;
@@ -3526,7 +3526,7 @@ static int execute_pipeline(seL4_CPtr orch_ep, const struct parsed_pipeline *pl)
             reply.data[dl] = '\0';
 
             /* Filter for grep. */
-            char filt[ORCH_SOTFS_PLANT_CONTENT_MAX];
+            char filt[ORCH_SOTFS_INSTALL_CONTENT_MAX];
             size_t flen = 0;
             const char *to_write = (const char *)reply.data;
             size_t to_write_len = dl;
@@ -3551,13 +3551,13 @@ static int execute_pipeline(seL4_CPtr orch_ep, const struct parsed_pipeline *pl)
                 to_write_len = flen;
             }
 
-            /* Plant into destination path. */
-            orch_sotfs_plant_req_t preq;
+            /* Install into destination path. */
+            orch_sotfs_install_req_t preq;
             memset(&preq, 0, sizeof(preq));
             strncpy(preq.path, c->stdout_path, ORCH_SOTFS_PATH_MAX - 1);
             size_t wlen = to_write_len;
-            if (wlen >= ORCH_SOTFS_PLANT_CONTENT_MAX)
-                wlen = ORCH_SOTFS_PLANT_CONTENT_MAX - 1;
+            if (wlen >= ORCH_SOTFS_INSTALL_CONTENT_MAX)
+                wlen = ORCH_SOTFS_INSTALL_CONTENT_MAX - 1;
             memcpy(preq.content, to_write, wlen);
             preq.content_len = (uint32_t)wlen;
 
@@ -3565,7 +3565,7 @@ static int execute_pipeline(seL4_CPtr orch_ep, const struct parsed_pipeline *pl)
             seL4_Word *psrc = (seL4_Word *)&preq;
             for (size_t i = 0; i < pnw; ++i) seL4_SetMR(i, psrc[i]);
             seL4_MessageInfo_t pinfo =
-                seL4_MessageInfo_new(ORCH_OP_SOTFS_PLANT, 0, 0, pnw);
+                seL4_MessageInfo_new(ORCH_OP_SOTFS_INSTALL, 0, 0, pnw);
             pinfo = seL4_Call(orch_ep, pinfo);
             seL4_Word rc = seL4_MessageInfo_get_label(pinfo);
             printf("[parser] redir %s → %s · %zu bytes · rc=%lu\n",
@@ -3669,17 +3669,17 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "bbsh-auto") == 0) return cmd_bbsh_auto(orch_ep);
     if (strcmp(cmd, "doom") == 0)     return cmd_doom(orch_ep);
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, ghost <pid>, phantom <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, plant <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns plant <domain> <ip>, dns lookup <domain>, phantom-trigger <ip> <port>, phantom-plant <ip> <port> <persona>, phantom-queue, sentinel-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
+        printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, silence <pid>, synth <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, install <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns install <domain> <ip>, dns lookup <domain>, synth-trigger <ip> <port>, synth-install <ip> <port> <response_profile>, synth-queue, anomaly-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
         printf("  inject-script <path>      · read a Python script from sotfs and spawn it via python3.12-static -c\n");
         printf("  tcc <path>                · SP1 · spawn embedded TinyCC trusted · argv [tcc,-B/tmp,-nostdlib,-run,<path>] · compile+run a freestanding C source\n");
         printf("  execmap-test              · SP1 PR 4 · spawn a trusted fixture that mmaps RWX + executes the writable page (exec OK)\n");
-        printf("  sentinel-log              · dump in-orch ring of recent sentinel events\n");
+        printf("  anomaly-log              · dump in-orch ring of recent anomaly events\n");
         printf("  tpm-pcrs                  · read PCR 8/9/10 from the TPM (sotBoot measurement bank)\n");
         printf("  tpm-quote [<nonce>]       · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
         printf("  dump-heap <pid> <path>    · capture sotbox heap [brk_base,brk_top) to a sotfs file (sotGuard live-dump · ≤1 MiB)\n");
         printf("  simreboot                 · α · PR 7 · userspace-only reset cascade · 5-phase WAL CHECKPOINT + replay-apply\n");
-        printf("  bbsh                      · launch an interactive busybox sh -i at Tier-2 (honey VFS) over the serial console · 'exit' to return\n");
+        printf("  bbsh                      · launch an interactive busybox sh -i at Tier-2 (canary VFS) over the serial console · 'exit' to return\n");
         printf("  systemctl <action> [unit] · β · PR 5 · operator-driven sotinit query (list|status|start|stop)\n");
         printf("  cron <action> [timer]     · β · PR 9 · operator-driven sotcron query (list|now)\n");
         printf("  nano <path> (or edit)     · full-screen editor · arrows, ^O save, ^X exit, ^W search, ^K/^U cut, ^Z undo\n");
@@ -3702,11 +3702,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
             sscanf(line + i + 1, "%d %d", &pid, &tier);
         return cmd_promote(orch_ep, pid, tier);
     }
-    if (strcmp(cmd, "ghost") == 0) {
+    if (strcmp(cmd, "silence") == 0) {
         int pid = (line[i] == ' ') ? atoi(line + i + 1) : 0;
         return cmd_promote(orch_ep, pid, 1);
     }
-    if (strcmp(cmd, "phantom") == 0) {
+    if (strcmp(cmd, "synth") == 0) {
         int pid = (line[i] == ' ') ? atoi(line + i + 1) : 0;
         return cmd_promote(orch_ep, pid, 2);
     }
@@ -3714,8 +3714,8 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         int pid = (line[i] == ' ') ? atoi(line + i + 1) : 0;
         return cmd_promote(orch_ep, pid, 0);
     }
-    if (strcmp(cmd, "sentinel-log") == 0) {
-        return cmd_sentinel_log(orch_ep);
+    if (strcmp(cmd, "anomaly-log") == 0) {
+        return cmd_anomaly_log(orch_ep);
     }
     if (strcmp(cmd, "sottrace") == 0) {
         /* arg comes from `line` (cmd holds only the first token); same idiom
@@ -3729,7 +3729,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         if (strncmp(arg, "payload", 7) == 0 && (arg[7] == ' ' || arg[7] == '\0')) {
             const char *n = arg + 7;
             while (*n == ' ') n++;
-            int id = atoi(n);            /* same atoi idiom as kill/ghost */
+            int id = atoi(n);            /* same atoi idiom as kill/silence */
             return cmd_sottrace_payload(orch_ep, (uint16_t)id);
         }
         return cmd_sottrace(orch_ep);
@@ -3833,13 +3833,13 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         const char *path = (line[i] == ' ') ? line + i + 1 : "";
         return cmd_cat(orch_ep, path);
     }
-    if (strcmp(cmd, "plant") == 0) {
-        /* plant <path> <content> — split on first space after path */
+    if (strcmp(cmd, "install") == 0) {
+        /* install <path> <content> — split on first space after path */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
         /* find the space separating path from content */
         const char *sp = strchr(rest, ' ');
         if (!sp) {
-            printf("[sotshell] plant: usage: plant <path> <content>\n");
+            printf("[sotshell] install: usage: install <path> <content>\n");
             return 1;
         }
         char path_buf[128];
@@ -3848,7 +3848,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         memcpy(path_buf, rest, plen);
         path_buf[plen] = '\0';
         const char *content = sp + 1;
-        return cmd_plant(orch_ep, path_buf, content);
+        return cmd_install(orch_ep, path_buf, content);
     }
     if (strcmp(cmd, "mkdir") == 0) {
         const char *path = (line[i] == ' ') ? line + i + 1 : "";
@@ -3879,17 +3879,17 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         return cmd_grep(orch_ep, pat_buf, gpath);
     }
     if (strcmp(cmd, "dns") == 0) {
-        /* `dns list` or `dns plant <domain> <ip>` or `dns lookup <domain>` */
+        /* `dns list` or `dns install <domain> <ip>` or `dns lookup <domain>` */
         const char *args = (line[i] == ' ') ? line + i + 1 : "";
         while (*args == ' ') args++;
         if (strncmp(args, "list", 4) == 0 && (args[4] == '\0' || args[4] == ' ')) {
             return cmd_dns_list(orch_ep);
         }
-        if (strncmp(args, "plant ", 6) == 0) {
+        if (strncmp(args, "install ", 6) == 0) {
             const char *domain = args + 6;
             const char *space = strchr(domain, ' ');
             if (!space) {
-                printf("usage: dns plant <domain> <ip>\n");
+                printf("usage: dns install <domain> <ip>\n");
                 return -1;
             }
             char domain_buf[64];
@@ -3898,7 +3898,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
             memcpy(domain_buf, domain, dlen);
             domain_buf[dlen] = '\0';
             const char *ip_str = space + 1;
-            return cmd_dns_plant(orch_ep, domain_buf, ip_str);
+            return cmd_dns_install(orch_ep, domain_buf, ip_str);
         }
         if (strncmp(args, "lookup ", 7) == 0) {
             const char *domain = args + 7;
@@ -3909,16 +3909,16 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
             }
             return cmd_dns_lookup(orch_ep, domain);
         }
-        printf("usage: dns list  |  dns plant <domain> <ip>  |  dns lookup <domain>\n");
+        printf("usage: dns list  |  dns install <domain> <ip>  |  dns lookup <domain>\n");
         return -1;
     }
-    if (strcmp(cmd, "phantom-trigger") == 0) {
-        /* phantom-trigger <a.b.c.d> <port> */
+    if (strcmp(cmd, "synth-trigger") == 0) {
+        /* synth-trigger <a.b.c.d> <port> */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
         while (*rest == ' ') rest++;
         const char *sp = strchr(rest, ' ');
         if (!sp) {
-            printf("[phantom-trigger] usage: phantom-trigger <a.b.c.d> <port>\n");
+            printf("[synth-trigger] usage: synth-trigger <a.b.c.d> <port>\n");
             return -1;
         }
         char ip_buf[32];
@@ -3928,29 +3928,29 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         ip_buf[iplen] = '\0';
         const char *port_str = sp + 1;
         while (*port_str == ' ') port_str++;
-        return cmd_phantom_trigger(orch_ep, ip_buf, port_str);
+        return cmd_synth_trigger(orch_ep, ip_buf, port_str);
     }
-    if (strcmp(cmd, "phantom-plant") == 0) {
-        /* phantom-plant <a.b.c.d> <port> <persona> */
+    if (strcmp(cmd, "synth-install") == 0) {
+        /* synth-install <a.b.c.d> <port> <response_profile> */
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
         while (*rest == ' ') rest++;
         char ip_buf[32], port_buf[16];
         const char *sp1 = strchr(rest, ' ');
-        if (!sp1) { printf("[phantom-plant] usage: phantom-plant <a.b.c.d> <port> <persona>\n"); return -1; }
+        if (!sp1) { printf("[synth-install] usage: synth-install <a.b.c.d> <port> <response_profile>\n"); return -1; }
         size_t iplen = (size_t)(sp1 - rest);
         if (iplen >= sizeof(ip_buf)) iplen = sizeof(ip_buf) - 1;
         memcpy(ip_buf, rest, iplen); ip_buf[iplen] = '\0';
         const char *p2 = sp1 + 1; while (*p2 == ' ') p2++;
         const char *sp2 = strchr(p2, ' ');
-        if (!sp2) { printf("[phantom-plant] usage: phantom-plant <a.b.c.d> <port> <persona>\n"); return -1; }
+        if (!sp2) { printf("[synth-install] usage: synth-install <a.b.c.d> <port> <response_profile>\n"); return -1; }
         size_t plen = (size_t)(sp2 - p2);
         if (plen >= sizeof(port_buf)) plen = sizeof(port_buf) - 1;
         memcpy(port_buf, p2, plen); port_buf[plen] = '\0';
-        const char *persona = sp2 + 1; while (*persona == ' ') persona++;
-        return cmd_phantom_plant(orch_ep, ip_buf, port_buf, persona);
+        const char *response_profile = sp2 + 1; while (*response_profile == ' ') response_profile++;
+        return cmd_synth_install(orch_ep, ip_buf, port_buf, response_profile);
     }
-    if (strcmp(cmd, "phantom-queue") == 0) {
-        return cmd_phantom_queue(orch_ep);
+    if (strcmp(cmd, "synth-queue") == 0) {
+        return cmd_synth_queue(orch_ep);
     }
     if (strncmp(cmd, "inject-script", 13) == 0 && line[i] == ' ') {
         return cmd_inject_script(orch_ep, line + i + 1);
@@ -4014,12 +4014,12 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "syscall-test") == 0) {
         return cmd_syscall_test(orch_ep);
     }
-    /* SENTINEL PR 7 · spawn the sentinel-test fixture · raw-syscall
+    /* ANOMALY PR 7 · spawn the anomaly-test fixture · raw-syscall
      * C-static fixture that drives a sotbox's weighted suspicion score
      * across T1/T2 (cred recon + writes + unlink burst).  Operator
-     * sees [sentinel-test] ALL PASS; the engine logs the tier flips. */
-    if (strcmp(cmd, "sentinel-test") == 0) {
-        return cmd_sentinel_test(orch_ep);
+     * sees [anomaly-test] ALL PASS; the engine logs the tier flips. */
+    if (strcmp(cmd, "anomaly-test") == 0) {
+        return cmd_anomaly_test(orch_ep);
     }
     /* SP1 PR 4 · spawn the execmap-test fixture TRUSTED · proves a trusted
      * sotbox can execute memory it mapped writable (mmap RWX + jump in).
@@ -4044,17 +4044,17 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "wl-shm") == 0) {
         return cmd_wl_shm(orch_ep);
     }
-    if (strcmp(cmd, "wl-evil") == 0) {
-        return cmd_wl_evil(orch_ep);
+    if (strcmp(cmd, "wl-capture") == 0) {
+        return cmd_wl_capture_client(orch_ep);
     }
     if (strcmp(cmd, "egress-probe") == 0) {
         return cmd_egress_probe(orch_ep);
     }
-    if (strcmp(cmd, "honey-service") == 0) {
-        return cmd_honey_service(orch_ep);
+    if (strcmp(cmd, "canary-service") == 0) {
+        return cmd_canary_service(orch_ep);
     }
-    if (strcmp(cmd, "honey-read") == 0) {
-        return cmd_honey_read(orch_ep);
+    if (strcmp(cmd, "canary-read") == 0) {
+        return cmd_canary_read(orch_ep);
     }
     if (strcmp(cmd, "hello-dyn") == 0) {
         return cmd_hello_dyn(orch_ep);
@@ -4204,8 +4204,8 @@ int main(int argc, char *argv[]) {
      * replaces this with polled serial reads. */
     static const char *demo_commands[] = {
         "bbsh",   /* GATE-TEMP · auto-reverted by tools/bbsh-gate.sh */
-        /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no honey,
-         * no cred path · produces no sentinel promotion → the contrast for
+        /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no canary,
+         * no cred path · produces no anomaly promotion → the contrast for
          * the later deception phase). */
         "banner PHASE 1 · BASELINE (benign read · no promotion)",
         "cat /tmp/welcome",
@@ -4224,36 +4224,36 @@ int main(int argc, char *argv[]) {
         "list",
         "promote 1 1",
         "sotinfo",
-        "sentinel-log",  /* SENTINEL-DASHBOARD · show recent sentinel events */
+        "anomaly-log",  /* ANOMALY-DASHBOARD · show recent anomaly events */
         "sotnet",    /* sotNet-ζ · show active flows */
         "ls /tmp",   /* L4-Phase-D · operator-side VFS · read-only · smoke-safe */
         "mkdir /tmp/operator-dir",          /* C1-A · create directory */
         "ls /tmp",                          /* should show 4 entries incl operator-dir */
-        "plant /tmp/temp-file SCRATCH-DATA", /* plant scratch file */
+        "install /tmp/temp-file SCRATCH-DATA", /* install scratch file */
         "rm /tmp/temp-file",                /* C1-A · remove file */
         "ls /tmp",                          /* C1-A · post-rm listing */
         /* Pillar-3 sottrace-Pro · run EARLY (before the slow wl/fork-bomb/churn/
          * tcc block) so the invisibility cert + FS graph always emit even when
          * the later heavy demo overruns the boot budget. */
         "antidbg",                          /* Pillar-3 · spawn the anti-debug probe (trusted=0/tier=0) · ptrace(TRACEME)→0 + /proc/self/status TracerPid:0 → [antidbg] ... invisible=YES (the black-box invisibility cert's live evidence) */
-        "sottrace graph",                   /* Pillar-3 · emit the FS provenance graph ([graph] BEGIN ... G pid=... [graph] END) from the cat/ls/plant/rm FS ops already in the ring */
-        "banner PHASE 2 · FILESYSTEM + DECEPTION (honey bait · graded trust)",
+        "sottrace graph",                   /* Pillar-3 · emit the FS provenance graph ([graph] BEGIN ... G pid=... [graph] END) from the cat/ls/install/rm FS ops already in the ring */
+        "banner PHASE 2 · FILESYSTEM + DECEPTION (canary bait · graded trust)",
         "tail /tmp/honey-readme.txt",       /* C1-A · last 5 lines */
         "grep aws_access /tmp/honey-aws-creds", /* C1-A · filter matching lines */
-        "dns list",                             /* sotNet-ζ · show seeded honey domains */
-        "dns plant operator-c2.example. 192.168.99.7", /* sotNet-ζ · operator plants entry */
-        "dns list",                             /* sotNet-ζ · show 5 entries after plant */
-        "dns lookup ransomware-pay.example.",   /* sotNet-ζ · honey tripwire HIT demo */
-        /* γ-3-ε · plant a persona for a destination with NO static entry,
-         * FIRST (the phantom responder is idle → the plant is reliably
-         * delivered + inserted · the deterministic '[phantom-srv] plant ·
+        "dns list",                             /* sotNet-ζ · show seeded canary domains */
+        "dns install operator-c2.example. 192.168.99.7", /* sotNet-ζ · operator installs entry */
+        "dns list",                             /* sotNet-ζ · show 5 entries after install */
+        "dns lookup ransomware-pay.example.",   /* sotNet-ζ · canary tripwire HIT demo */
+        /* γ-3-ε · install a response_profile for a destination with NO static entry,
+         * FIRST (the synth responder is idle → the install is reliably
+         * delivered + inserted · the deterministic '[synth-srv] install ·
          * dst=203.0.113.7' line is the boot proof).  The "served on redirect"
          * narrative uses the pre-existing (fire-and-forget · lossy when the
          * responder is busy) redirect path · eyeballed in operator runs. */
-        "phantom-plant 203.0.113.7 8080 c2-ack",
-        "phantom-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven phantom redirect demo */
-        "phantom-trigger 203.0.113.7 8080",
-        "phantom-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
+        "synth-install 203.0.113.7 8080 c2-ack",
+        "synth-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven synth redirect demo */
+        "synth-trigger 203.0.113.7 8080",
+        "synth-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
         "banner PHASE 3 · SUBSYSTEM SELF-TESTS",
         "procd-fork-test",                      /* procd PR 6 · fork/exit/wait4 shadow-announce smoke */
         "procd-exec-test",                      /* procd PR 7 · execve shadow-announce smoke */
@@ -4264,7 +4264,7 @@ int main(int argc, char *argv[]) {
         "shellhook-test",                       /* init-cron PR 10 · lucas execve argv-rewrite smoke (BASHRC-MARKER) */
         "stage7-demo",                          /* γ · Stage 7 · F_persistence end-to-end via C-static fixture */
         "syscall-test",                         /* POSIX-surface PR 6 · unlink/iov/madvise + console/FS boundary (ALL PASS) */
-        "sentinel-test",                        /* SENTINEL PR 7 · cred+writes+unlink-burst drives score across T1/T2 (ALL PASS) */
+        "anomaly-test",                        /* ANOMALY PR 7 · cred+writes+unlink-burst drives score across T1/T2 (ALL PASS) */
         "sottrace",                             /* sottrace · snapshot the trace plane (syscalls + tier + dns) */
         "execmap-test",                         /* SP1 PR 4 · trusted mmap RWX + execute writable page (exec OK) */
         "tls-probe",                            /* sotNet γ-3-γ-2b · guest BearSSL fixture (T1 sha256 smoke · T4 TLS handshake) */
@@ -4272,16 +4272,16 @@ int main(int argc, char *argv[]) {
         "wayland-sync",                         /* L12-gamma · wl_display.sync round trip → callback done */
         "wayland-info",                         /* L12-delta · wl_registry globals + bind */
         "wl-shm",                               /* L13-D1 · hand-rolled wl_shm zero-copy pixel client → compositor commit checksum */
-        "wl-evil",                              /* L14a-D1 · Tier-2 (trusted=0) hostile capture client → reads planted Honey Screenshot from shadow compositor */
+        "wl-capture",                              /* L14a-D1 · Tier-2 (trusted=0) hostile capture client → reads installed Canary Screenshot from shadow compositor */
         /* Pillar-4 P4a · CAPSTONE · concurrent 3-malware validation run.  Placed
          * EARLY (right after the per-fixture deception demos) so it completes well
          * within the headless boot window — the full demo's slow/live-drain tail
          * (sottrace on, tcc, hello-*) would otherwise time out before reaching it.
-         * ORCH_OP_VALIDATE seeds wl_evil/tls_probe/stage7_demo concurrently into a
+         * ORCH_OP_VALIDATE seeds wl_capture_client/tls_probe/stage7_demo concurrently into a
          * validation pool, runs ONE fault loop until all 3 exit, frees the pool. */
         "validate",
         "soak",                                 /* Pillar-4 P4b · scaled 24h-proxy soak · SOAK_N spawn+reap iters of hello-linux.bin; orch emits [stats] every STATS_EVERY → scripts/soak.sh computes the root_pages leak-drift slope. EARLY so it finishes in the boot window; leaves the late "churn" 250 regression untouched */
-        "fork-bomb",                            /* Pillar-2 P2b · fork-bomb gate · spawn the fixture that raw-fork()s past the quota → detected + frozen + arm-killed; the churn below proves the runtime survived */
+        "fork-bomb",                            /* Pillar-2 P2b · fork-bomb gate · spawn the fixture that raw-fork()s past the quota → detected + quarantined + terminated; the churn below proves the runtime survived */
         "churn",                                /* Pillar-2 P2a · spawn+exit immortality gate · runs AFTER the L13/L14/TLS regression markers, BEFORE the slow tcc/hello-dyn steps */
         "hello-dyn",                          /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
         "hello-dyn2",                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */
@@ -4299,7 +4299,7 @@ int main(int argc, char *argv[]) {
          * Re-enable once the virtio-net RX recycling is fixed (proper used-ring +
          * likely a volatile/barrier on used->idx for DMA coherency). */
         /* SP1 PR 5 · the milestone · trusted tcc compiles + JIT-executes a
-         * freestanding C source planted at sotfs /st-hello.c (seen by the
+         * freestanding C source installed at sotfs /st-hello.c (seen by the
          * sotbox VFS as /tmp/st-hello.c · sotfs is mounted at /tmp).  The
          * JIT'd program prints "[st-hello] tcc-run OK"; its write/exit
          * syscalls run from a writable JIT page so MSYSCALL detects them
@@ -4333,16 +4333,16 @@ int main(int argc, char *argv[]) {
         "run /tmp/hello-libc.elf",
         /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
          * the 5-phase teardown + respawn + replay-apply in orch's vspace.
-         * Placed AFTER mkdir + sentinel-log so the WAL has real records
-         * to checkpoint and replay (file ops feed sotfs WAL, sentinel
-         * events feed the SENTINEL_EV writer hook, etc.).
+         * Placed AFTER mkdir + anomaly-log so the WAL has real records
+         * to checkpoint and replay (file ops feed sotfs WAL, anomaly
+         * events feed the ANOMALY_EV writer hook, etc.).
          *
          * The persistence proof for PR 7 is Phase 5's replay-apply
          * banner showing a positive record count · this confirms the
          * WAL → virtio-blk → replay chain stayed intact across the
          * cascade.  (The narrative "write file → simreboot → file
-         * persists" would require a working `plant` from sotShell ·
-         * the existing `plant /tmp/<leaf>` path has a pre-existing
+         * persists" would require a working `install` from sotShell ·
+         * the existing `install /tmp/<leaf>` path has a pre-existing
          * resolver-vs-leaf-naming mismatch that returns -EIO; left
          * to a follow-up so PR 7 keeps the scope-reduction discipline.) */
         "banner PHASE 5 · PERSISTENCE + REBOOT (WAL · simreboot cascade)",
@@ -4362,36 +4362,36 @@ int main(int argc, char *argv[]) {
         "banner PHASE 6 · INCIDENT SUMMARY + INTEGRITY",
         "incident",
         "verify /tmp/welcome HOLA",
-        /* sottrace-v1 · T11 · honey-read · spawn a Tier-2 sotbox that reads
-         * /etc/passwd through the guest VFS honey backend, firing the v0
-         * trace_emit_honey (SG_EV_HONEY_READ) producer end-to-end.
-         * initial_tier=2 activates honey_entries immediately; trusted=0 so
-         * the [honey] pid= + [sottrace] HONEY event fire on the first read. */
-        "honey-read",
+        /* sottrace-v1 · T11 · canary-read · spawn a Tier-2 sotbox that reads
+         * /etc/passwd through the guest VFS canary backend, firing the v0
+         * trace_emit_canary (SG_EV_CANARY_READ) producer end-to-end.
+         * initial_tier=2 activates canary_entries immediately; trusted=0 so
+         * the [canary] pid= + [sottrace] CANARY event fire on the first read. */
+        "canary-read",
         /* sottrace-v1 · T12 (FINAL) · turn the LIVE serial drain ON *before* the
-         * honey-service spawns so ACCEPT/CONN_CLOSE events stream to serial AS THEY
+         * canary-service spawns so ACCEPT/CONN_CLOSE events stream to serial AS THEY
          * HAPPEN — snapshot-timing-independent.  The scripted demo can't easily
          * synchronize "snapshot AFTER the nc connects", so the live drain is the
          * reliable observation path; the trailing `sottrace`/`sottrace payload 1`
          * then add the snapshot + the captured forensic bytes. */
         "sottrace on",
-        /* sottrace-v1 · T10 · honey-service · spawn the Tier-0e listen/accept/recv
+        /* sottrace-v1 · T10 · canary-service · spawn the Tier-0e listen/accept/recv
          * sotbox so the boot reaches it and the spawned thread PARKS on
          * accept (woken by the T3 liveness poll when an inbound connection
          * completes).  The spawn call itself returns immediately, so the shell's
          * remaining demo (the trailing snapshot + payload dump) is NOT blocked —
-         * only the honey-service's own thread parks, which gives a host
+         * only the canary-service's own thread parks, which gives a host
          * `nc 127.0.0.1 18080` time to connect.  Drive a real inbound connection
          * with `just run-honeypot` (QEMU hostfwd tcp::18080-:80) + nc; the inbound
          * connection drives [accept] + rx + live ACCEPT/CONN_CLOSE in the trace. */
-        /* N2-T · the v1 honey-service passive sink is SUPERSEDED by orch's boot
+        /* N2-T · the v1 canary-service passive sink is SUPERSEDED by orch's boot
          * LISTEN :80/:22 + the inbound bridge (the orchestra is now the responder,
          * no guest).  Removed from the demo so it does not contend for the :80
          * LISTEN slot.  The inbound path is exercised by an external client via
          * `just run-honeypot` + ncat (and the conn-specific `sottrace payload <id>`
          * dump is run there), not by a scripted demo step. */
         "sottrace",
-        /* (P4a "validate" moved EARLY — see right after "wl-evil" above — so it
+        /* (P4a "validate" moved EARLY — see right after "wl-capture" above — so it
          * runs within the headless boot window; the live-drain "sottrace on" tail
          * here would otherwise push it past the QEMU timeout.) */
         /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
@@ -4420,16 +4420,16 @@ int main(int argc, char *argv[]) {
         seL4_MessageInfo_t qi = seL4_Call(orch_ep,
             seL4_MessageInfo_new(ORCH_OP_QUERY_INTERACTIVE, 0, 0, 0));
         if (seL4_MessageInfo_get_label(qi) == 1) {
-            printf("[sotshell] interactive boot · dropping into the busybox honey shell "
+            printf("[sotshell] interactive boot · dropping into the busybox canary shell "
                    "(demo skipped · type commands; 'doom' to launch Doom; F12 = operator console)\n");
             /* F12 toggle · the GTK window flips between the two shells:
-             *   honey shell (bbsh, Tier-2 deception) ⇄ operator console (the truth).
+             *   canary shell (bbsh, Tier-2 deception) ⇄ operator console (the truth).
              * cmd_bbsh returns 3 when the operator pressed F12 → open the operator
              * console (keyboard-driven via ORCH_OP_GETKEY); when IT sees F12 it
-             * returns → the loop respawns the honey shell.  A plain `exit` in bbsh
-             * just respawns a fresh honey shell (unchanged). */
+             * returns → the loop respawns the canary shell.  A plain `exit` in bbsh
+             * just respawns a fresh canary shell (unchanged). */
             for (;;) {
-                int br = cmd_bbsh(orch_ep);          /* honey shell · 3 = F12 */
+                int br = cmd_bbsh(orch_ep);          /* canary shell · 3 = F12 */
                 if (br == 3) {
                     int cr = cmd_console_kbd(orch_ep);   /* operator console · F12 → return */
                     if (cr == SOTSHELL_QUIT_SIGNAL) {    /* operator typed `quit` → power off */
@@ -4453,12 +4453,12 @@ int main(int argc, char *argv[]) {
             strncmp(dcmd, "rm",           2) != 0 &&
             strncmp(dcmd, "tail",         4) != 0 &&
             strncmp(dcmd, "grep",         4) != 0 &&
-            strncmp(dcmd, "plant",        5) != 0 &&
+            strncmp(dcmd, "install",        5) != 0 &&
             strncmp(dcmd, "cat",          3) != 0 &&
             strncmp(dcmd, "dns",          3) != 0 &&
             strncmp(dcmd, "banner",       6) != 0 &&
             strncmp(dcmd, "bench",        5) != 0 &&
-            strncmp(dcmd, "sentinel-log", 12) != 0) {
+            strncmp(dcmd, "anomaly-log", 12) != 0) {
             printf("sotos> %s\n", dcmd);
         }
         int ret = run_command(orch_ep, dcmd);
@@ -4480,11 +4480,11 @@ int main(int argc, char *argv[]) {
     printf("\n═══ DEMO COMPLETE · what was demonstrated ═══\n");
     printf("  • in-OS compile + run (TCC · freestanding -run + musl-hosted ELF)\n");
     printf("  • writable on-disk binstore · updatable TCC · persists across simreboot\n");
-    printf("  • deception bait (FAKE canaries) + graded trust (T0→T1→T2)\n");
+    printf("  • deception bait (SYNTHETIC canaries) + graded trust (T0→T1→T2)\n");
     printf("  • WAL persistence + replay across the simreboot cascade\n");
     printf("  • zombie reaper · evict-oldest · never loses an exit\n");
-    printf("  NOT claimed: no real exploit, no external network egress (phantom-\n");
-    printf("  redirected to honey), simreboot teardown is scope-reduced (banner-only\n");
+    printf("  NOT claimed: no real exploit, no external network egress (synth-\n");
+    printf("  redirected to canary), simreboot teardown is scope-reduced (banner-only\n");
     printf("  Phases 2-4 · root owns the peer TCBs).\n");
     printf("[sotshell] demo done · L4-Phase-C v2 complete\n");
 

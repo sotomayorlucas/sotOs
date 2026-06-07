@@ -45,9 +45,9 @@
  * include/sotguard/event.h line 17 for semantics. */
 static uint64_t g_sg_net_send_ts = 0;
 
-/* sotNet-δ Phase 2 · sentinel EP accessor (defined in orch/sotbox_table.c,
+/* sotNet-δ Phase 2 · anomaly EP accessor (defined in orch/sotbox_table.c,
  * linked into the same orch image as sotnet.c). */
-extern seL4_CPtr orch_get_sentinel_ep(void);
+extern seL4_CPtr orch_get_anomaly_ep(void);
 
 /* -------------------------------------------------------------------------
  * sotNet-δ · STS (Secure Transactional Sockets) Phase 1 counters.
@@ -280,7 +280,7 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     if (data_len > 1400) data_len = 1400;
 
     /* sotNet-δ Phase 2 · build the packet INTO a per-tx buffer.
-     * Bytes go into tx_buffer first; only transmitted after sentinel
+     * Bytes go into tx_buffer first; only transmitted after anomaly
      * pre-commit hook grants COMMIT. */
     static uint8_t tx_buffer[1518];
     size_t off = 0;
@@ -318,27 +318,27 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     off += data_len;
     size_t pkt_len = off;
 
-    /* sotNet-δ Phase 2 · sentinel pre-commit hook.
-     * Ask sentinel-ext whether this packet may go to wire.
-     * Decisions: 0 = COMMIT (default), 1 = ABORT, 2 = PHANTOM (redirect). */
-    seL4_CPtr sentinel_ep = orch_get_sentinel_ep();
+    /* sotNet-δ Phase 2 · anomaly pre-commit hook.
+     * Ask anomaly-ext whether this packet may go to wire.
+     * Decisions: 0 = COMMIT (default), 1 = ABORT, 2 = SYNTH (redirect). */
+    seL4_CPtr anomaly_ep = orch_get_anomaly_ep();
     int decision = 0;
-    if (sentinel_ep != 0) {
+    if (anomaly_ep != 0) {
         seL4_SetMR(0, (seL4_Word)pid);
-        seL4_SetMR(1, SENTINEL_EV_NET_PRECOMMIT);
+        seL4_SetMR(1, ANOMALY_EV_NET_PRECOMMIT);
         seL4_SetMR(2, (seL4_Word)dst_ip_be);
         seL4_SetMR(3, (seL4_Word)pkt_len);
         seL4_MessageInfo_t reply_info =
-            seL4_Call(sentinel_ep,
-                      seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
+            seL4_Call(anomaly_ep,
+                      seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
         if (seL4_MessageInfo_get_length(reply_info) > 0) {
             decision = (int)seL4_GetMR(0);
         }
     }
 
     /* SG-NET Phase 2 · ADDITIVE sotGuard event-bus emit.  Sibling of the
-     * SENTINEL_EV_NET_PRECOMMIT IPC above · packet-gate semantics
-     * (decision = COMMIT/ABORT/PHANTOM) stay external in sentinel-ext.
+     * ANOMALY_EV_NET_PRECOMMIT IPC above · packet-gate semantics
+     * (decision = COMMIT/ABORT/SYNTH) stay external in anomaly-ext.
      * This emit only feeds the in-orch correlation ring; it does NOT
      * influence the gate decision.  Best-effort lossy. */
     {
@@ -354,17 +354,17 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     }
 
     if (decision == 2) {
-        /* PHANTOM · sentinel asked us to deflect this packet into the
-         * phantom server (deception path) instead of dropping it.  The
-         * sentinel concurrently fires PROMOTE_TIER for this pid · we
+        /* SYNTH · anomaly asked us to deflect this packet into the
+         * synth server (deception path) instead of dropping it.  The
+         * anomaly concurrently fires PROMOTE_TIER for this pid · we
          * just have to redirect the bytes.  Counted as a "would-be
-         * abort that became phantom" for the existing sto_aborts gauge. */
-        extern void phantom_record_redirect(uint32_t pid,
+         * abort that became synth" for the existing sto_aborts gauge. */
+        extern void synth_record_redirect(uint32_t pid,
                                              uint32_t dst_ip_be,
                                              uint16_t dst_port_be,
                                              uint32_t len);
-        phantom_record_redirect(pid, dst_ip_be, dst_port_be, (uint32_t)pkt_len);
-        printf("[net-phantom] tx=%u PHANTOM · pre-commit redirected pkt_len=%zu\n",
+        synth_record_redirect(pid, dst_ip_be, dst_port_be, (uint32_t)pkt_len);
+        printf("[net-synth] tx=%u SYNTH · pre-commit redirected pkt_len=%zu\n",
                tx, pkt_len);
         sto_local_abort(tx);
         g_sotnet_sto_aborts++;
@@ -377,7 +377,7 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
         return -1;
     }
 
-    /* COMMIT path · sentinel approved · actually transmit. */
+    /* COMMIT path · anomaly approved · actually transmit. */
     /* Log: print dest IP bytes from network-order uint32 (little-endian on x86). */
     const uint8_t *dip = (const uint8_t *)&dst_ip_be;
     printf("[sotnet-β] UDP send · %u.%u.%u.%u:%u len=%zu\n",
@@ -458,22 +458,22 @@ int sotnet_get_flows(sotnet_flow_entry_t *out, int max)
 }
 
 /* -------------------------------------------------------------------------
- * sotNet-γ Phase 1 · Ghost Connection drop counters.
+ * sotNet-γ Phase 1 · Silenced Connection drop counters.
  * -------------------------------------------------------------------------*/
-static uint32_t g_ghost_drops_total = 0;
-static uint32_t g_ghost_bytes_total = 0;
+static uint32_t g_silenced_drops_total = 0;
+static uint32_t g_silenced_bytes_total = 0;
 
-void sotnet_record_ghost_drop(uint32_t pid, uint32_t len) {
+void sotnet_record_silenced_drop(uint32_t pid, uint32_t len) {
     (void)pid;
-    g_ghost_drops_total++;
-    g_ghost_bytes_total += len;
+    g_silenced_drops_total++;
+    g_silenced_bytes_total += len;
 }
 
-uint32_t sotnet_get_ghost_drops(void) { return g_ghost_drops_total; }
-uint32_t sotnet_get_ghost_bytes(void) { return g_ghost_bytes_total; }
+uint32_t sotnet_get_silenced_drops(void) { return g_silenced_drops_total; }
+uint32_t sotnet_get_silenced_bytes(void) { return g_silenced_bytes_total; }
 
 /* -------------------------------------------------------------------------
- * sotNet-γ Phase 3-D-2 · pending_recv queue (synthetic phantom delivery).
+ * sotNet-γ Phase 3-D-2 · pending_recv queue (synthetic synth delivery).
  *
  * Fixed-size static array · 16 slots × 256B body each = 4 KiB BSS.  Sized
  * for the operator-demo close-the-loop path; real RX backpressure for

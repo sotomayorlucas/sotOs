@@ -17,7 +17,7 @@
  *      TCB that shares the caller's vspace and cnode, set IP/SP/TLS,
  *      Resume.  Bookkeeping (cap stored in state.thread_list[]) lets the
  *      sotbox tear them down later.  Each thread also gets a unique
- *      fake_tid from state.next_tid.
+ *      synthetic_tid from state.next_tid.
  *
  * NOTE: per coordinator convention these helpers are top-of-file in this
  * NEW file · the handlers (handlers_python.c / handlers_proc.c) must
@@ -504,7 +504,7 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
     }
     if (st->n_threads > 0) {
         printf("[lucas] threads_suspend_all · suspended %d child TCBs (slot=%d pid=%d)\n",
-               st->n_threads, st->slot_index, st->fake_pid);
+               st->n_threads, st->slot_index, st->synthetic_pid);
     }
     st->n_threads = 0;
     /* OBSD-ε OMALLOC · junk on free · zero the entire thread_list array
@@ -531,7 +531,7 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
  * syscall + 2 (post-syscall), but with rax = 0 and rsp = child_stack ·
  * exactly the fork semantics, only with vspace shared.
  *
- * Returns the new fake_tid on success, or -errno on failure. */
+ * Returns the new synthetic_tid on success, or -errno on failure. */
 int64_t lucas_thread_clone(lucas_state_t *st,
                            uint64_t newsp, uint64_t tls,
                            uint64_t flags, uint64_t ctid) {
@@ -679,7 +679,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         return -(int64_t)5;
     }
 
-    /* Bookkeeping: record cap + allocate fake_tid.
+    /* Bookkeeping: record cap + allocate synthetic_tid.
      *
      * PR 13 · thread_list[] is now a struct array; capture the slot
      * index so subsequent fields (procd_tid, robust_list_head,
@@ -704,7 +704,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * source of truth for the thread's actual execution · the announce
      * is informational for procd accounting + audit subscribers.
      *
-     * PR 13 · capture the procd-assigned fake_tid into thread_list[slot]
+     * PR 13 · capture the procd-assigned synthetic_tid into thread_list[slot]
      * so subsequent OP_SET_ROBUST / OP_THREAD_EXIT announces from this
      * same thread address the same thread_t entry.  PR 13 also threads
      * child_tid_ptr through this helper · the caller (lucas_sys_clone)

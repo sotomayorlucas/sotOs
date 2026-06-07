@@ -57,8 +57,8 @@ static int has_wildcard(const char *p)
 }
 
 /* ------------------------------------------------------------------ */
-/* split_dir_pattern — split "/tmp/honey-*.txt" into dir="/tmp" and  */
-/* basename="honey-*.txt".  If no slash, dir="/tmp" (default).        */
+/* split_dir_pattern — split "/tmp/canary-*.txt" into dir="/tmp" and  */
+/* basename="canary-*.txt".  If no slash, dir="/tmp" (default).        */
 /* ------------------------------------------------------------------ */
 static void split_dir_pattern(const char *pattern, char *dir, size_t dirsz,
                               const char **basename_out)

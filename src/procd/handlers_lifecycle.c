@@ -8,7 +8,7 @@
  *   procd's CSpace, mirroring how it delegates to orch via BOOTSTRAP.
  *   Cross-process untyped delegation is intricate enough to deserve
  *   its own PR; PR 5 stopped at procd owning the *proc_t accounting*
- *   (slot, fake_pid, tier, functor binding, pledge_mask).  The seL4
+ *   (slot, synthetic_pid, tier, functor binding, pledge_mask).  The seL4
  *   mechanics stay in orch's existing sotbox_init for PR 5+.
  *
  * PR 6 adds the same shadow-announce treatment for fork/exit/wait:
@@ -16,7 +16,7 @@
  *   procd_handle_fork
  *     · validates the parent slot,
  *     · allocates a fresh child slot via procd_slot_alloc,
- *     · inherits ppid (parent->fake_pid) + pgid + sid + tier + functors
+ *     · inherits ppid (parent->synthetic_pid) + pgid + sid + tier + functors
  *       + pledge from the parent,
  *     · publishes PROCD_EV_PROC_BORN.
  *     The real seL4 vspace copy + TCB resume stays in orch/fork.c.
@@ -83,13 +83,13 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
      * mechanics (TCB / CSpace / VSpace).  cap fields stay zero · orch
      * fills them via a follow-up OP_BIND in PR 6/7. */
     procd_seqlock_begin(p);
-    /* identidad · slot + fake_pid are set by procd_slot_alloc.  ppid =
+    /* identidad · slot + synthetic_pid are set by procd_slot_alloc.  ppid =
      * caller_slot · 0 means "init" (root spawn).  pgid / sid default to
-     * the new fake_pid · POSIX session leader semantics fold in cleanly
+     * the new synthetic_pid · POSIX session leader semantics fold in cleanly
      * once OP_SETSID lands in PR 9. */
     p->ppid          = req->caller_slot;
-    p->pgid          = p->fake_pid;
-    p->sid           = p->fake_pid;
+    p->pgid          = p->synthetic_pid;
+    p->sid           = p->synthetic_pid;
 
     /* estado · NASCENT.  procd_slot_alloc already set state=NASCENT but
      * we keep the explicit write so this handler is self-documenting. */
@@ -98,7 +98,7 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
     p->exit_code     = 0;
 
     /* functor binding · default for the requested tier.  OP_REBIND_FUNCTOR
-     * (PR 10) lets sentinel override these per-process at runtime. */
+     * (PR 10) lets anomaly override these per-process at runtime. */
     if (p->tier <= PROC_TIER_3) {
         p->functor_fs   = procd_default_functor_for_tier[p->tier].fs;
         p->functor_net  = procd_default_functor_for_tier[p->tier].net;
@@ -107,41 +107,41 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
     p->pledge_mask   = req->spawn.initial_pledge;
     PROCD_SEQLOCK_END_LOGGED(p);
 
-    /* Publish the lifecycle event so subscribers (orch, sentinel, lucas)
+    /* Publish the lifecycle event so subscribers (orch, anomaly, lucas)
      * can wake up and observe the new slot.  PROCD_EV_PROC_BORN is the
      * canonical "new process" marker. */
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
-        procd_event_publish(ring, PROCD_EV_PROC_BORN, slot, p->fake_pid);
+        procd_event_publish(ring, PROCD_EV_PROC_BORN, slot, p->synthetic_pid);
     }
 
-    printf("[procd] spawn slot=%u fake_pid=%u tier=%u ppid=%u pledge=0x%llx\n",
-           slot, p->fake_pid, (unsigned)p->tier, p->ppid,
+    printf("[procd] spawn slot=%u synthetic_pid=%u tier=%u ppid=%u pledge=0x%llx\n",
+           slot, p->synthetic_pid, (unsigned)p->tier, p->ppid,
            (unsigned long long)p->pledge_mask);
 
     procd_reply_t ok = {
         .result    = (int32_t)slot,
         .out_slot  = slot,
-        .out_extra = p->fake_pid,
+        .out_extra = p->synthetic_pid,
     };
     return ok;
 }
 
 /* PR 6 · OP_FORK · shadow-announce mode.
- * PR 11 · phantom fork policy gate · branch on parent->tier.
+ * PR 11 · synth fork policy gate · branch on parent->tier.
  *
  * Tier 0 / Tier 1 · do_fork_real: same as PR 6.  Procd allocates a
  *   fresh slot, inherits the "Linux process composition" fields from
  *   the parent, publishes PROCD_EV_PROC_BORN.  The seL4 caps stay zero
  *   · orch/fork.c continues to do the eager-vspace-copy + TCB setup.
  *
- * Tier 2 · do_fork_phantom: procd allocates a slot in NASCENT state but
- *   marks it with functor_proc = FPROC_PHANTOM_FORK.  No real TCB will
- *   ever back this slot · the operator sees PROCD_EV_PHANTOM_FORK and
- *   the malware sees a valid fake_pid it can "communicate" with through
- *   the F_proc functor (subsequent syscalls on phantom slots return
+ * Tier 2 · do_fork_synth: procd allocates a slot in NASCENT state but
+ *   marks it with functor_proc = FPROC_SYNTH_FORK.  No real TCB will
+ *   ever back this slot · the operator sees PROCD_EV_SYNTH_FORK and
+ *   the malware sees a valid synthetic_pid it can "communicate" with through
+ *   the F_proc functor (subsequent syscalls on synth slots return
  *   shaped lies · spec follow-up).  Closes the deception narrative on
- *   the process dimension (sotFS GHOST + sotNet PHANTOM + PROC PHANTOM_FORK).
+ *   the process dimension (sotFS GHOST + sotNet SYNTH + PROC SYNTH_FORK).
  *
  * Tier 3 · denied · PROCD_EV_DENIED_TIER3 published, -EPERM returned.
  *   Tier-3 sotboxes are fully revoked and may not spawn descendants. */
@@ -164,10 +164,10 @@ static procd_reply_t do_fork_real(proc_t *parent, const procd_request_t *req) {
 
     procd_seqlock_begin(child);
     /* Linux inheritance · child takes parent's identity except for slot
-     * and fake_pid (already minted by procd_slot_alloc).  pgid + sid are
+     * and synthetic_pid (already minted by procd_slot_alloc).  pgid + sid are
      * inherited from parent so process groups survive fork(); OP_SETSID
      * in PR 9 lets the child detach later. */
-    child->ppid          = parent->fake_pid;
+    child->ppid          = parent->synthetic_pid;
     child->pgid          = parent->pgid;
     child->sid           = parent->sid;
     child->state         = PROC_STATE_NASCENT;
@@ -181,30 +181,30 @@ static procd_reply_t do_fork_real(proc_t *parent, const procd_request_t *req) {
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
-        procd_event_publish(ring, PROCD_EV_PROC_BORN, slot, child->fake_pid);
+        procd_event_publish(ring, PROCD_EV_PROC_BORN, slot, child->synthetic_pid);
     }
 
-    printf("[procd] fork slot=%u fake_pid=%u ppid=%u tier=%u\n",
-           slot, child->fake_pid, child->ppid, (unsigned)child->tier);
+    printf("[procd] fork slot=%u synthetic_pid=%u ppid=%u tier=%u\n",
+           slot, child->synthetic_pid, child->ppid, (unsigned)child->tier);
 
     return (procd_reply_t){ .result    = (int32_t)slot,
                              .out_slot  = slot,
-                             .out_extra = child->fake_pid };
+                             .out_extra = child->synthetic_pid };
 }
 
-/* PR 11 · do_fork_phantom · allocate a ghost slot that the malware can
- * see (positive fake_pid return) but which has no real TCB / seL4 caps
- * behind it.  Subsequent syscalls on the phantom child route through
- * F_proc · FPROC_PHANTOM_FORK and return shaped lies.  The operator
- * sees EV_PHANTOM_FORK and no new sotbox shows up in `sotinfo`. */
-static procd_reply_t do_fork_phantom(proc_t *parent,
+/* PR 11 · do_fork_synth · allocate a silenced slot that the malware can
+ * see (positive synthetic_pid return) but which has no real TCB / seL4 caps
+ * behind it.  Subsequent syscalls on the synth child route through
+ * F_proc · FPROC_SYNTH_FORK and return shaped lies.  The operator
+ * sees EV_SYNTH_FORK and no new sotbox shows up in `sotinfo`. */
+static procd_reply_t do_fork_synth(proc_t *parent,
                                        const procd_request_t *req) {
     uint32_t slot = 0;
     if (procd_slot_alloc(&slot) != 0) {
         procd_event_ring_t *r = procd_shm_ring();
         if (r) procd_event_publish(r, PROCD_EV_TABLE_FULL,
                                     req->caller_slot, 0);
-        printf("[procd] phantom fork FAILED · table full (parent=%u)\n",
+        printf("[procd] synth fork FAILED · table full (parent=%u)\n",
                req->caller_slot);
         return (procd_reply_t){ .result = -11 /* -EAGAIN */ };
     }
@@ -215,7 +215,7 @@ static procd_reply_t do_fork_phantom(proc_t *parent,
     }
 
     procd_seqlock_begin(child);
-    child->ppid          = parent->fake_pid;
+    child->ppid          = parent->synthetic_pid;
     child->pgid          = parent->pgid;
     child->sid           = parent->sid;
     /* NASCENT · never transitions to RUNNING because no real TCB will
@@ -223,30 +223,30 @@ static procd_reply_t do_fork_phantom(proc_t *parent,
      * synthesising the lie when the malware tries to communicate. */
     child->state         = PROC_STATE_NASCENT;
     child->tier          = PROC_TIER_2;
-    child->functor_fs    = FFS_SHADOW;
-    child->functor_net   = FNET_PHANTOM;
-    child->functor_proc  = FPROC_PHANTOM_FORK;
+    child->functor_fs    = FFS_ISOLATED;
+    child->functor_net   = FNET_SYNTH;
+    child->functor_proc  = FPROC_SYNTH_FORK;
     child->pledge_mask   = parent->pledge_mask;
     child->exit_code     = 0;
-    /* seL4 caps stay 0 · this is a ghost in the table only.  No TCB,
+    /* seL4 caps stay 0 · this is a silenced in the table only.  No TCB,
      * no CSpace, no VSpace will ever be allocated for this slot. */
     PROCD_SEQLOCK_END_LOGGED(child);
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
-        procd_event_publish(ring, PROCD_EV_PHANTOM_FORK,
-                             slot, parent->fake_pid);
+        procd_event_publish(ring, PROCD_EV_SYNTH_FORK,
+                             slot, parent->synthetic_pid);
     }
 
-    printf("[procd] EV_PHANTOM_FORK slot=%u parent=%u (malware-visible fake_pid=%u)\n",
-           slot, parent->fake_pid, child->fake_pid);
+    printf("[procd] EV_SYNTH_FORK slot=%u parent=%u (malware-visible synthetic_pid=%u)\n",
+           slot, parent->synthetic_pid, child->synthetic_pid);
 
-    /* Malware sees a positive return value (the fake_pid) and can attempt
-     * to "communicate" with the child · subsequent syscalls on phantom
+    /* Malware sees a positive return value (the synthetic_pid) and can attempt
+     * to "communicate" with the child · subsequent syscalls on synth
      * slots return shaped lies (F_proc functor · spec follow-up). */
-    return (procd_reply_t){ .result    = (int32_t)child->fake_pid,
+    return (procd_reply_t){ .result    = (int32_t)child->synthetic_pid,
                              .out_slot  = slot,
-                             .out_extra = child->fake_pid };
+                             .out_extra = child->synthetic_pid };
 }
 
 procd_reply_t procd_handle_fork(const procd_request_t *req) {
@@ -257,14 +257,14 @@ procd_reply_t procd_handle_fork(const procd_request_t *req) {
     }
 
     /* PR 11 · dispatch on parent->tier.  Tier 0/1 keep the PR 6
-     * shadow-announce path; Tier 2 generates a phantom slot; Tier 3 is
+     * shadow-announce path; Tier 2 generates a synth slot; Tier 3 is
      * denied because the parent's caps are fully revoked. */
     switch (parent->tier) {
         case PROC_TIER_0:
         case PROC_TIER_1:
             return do_fork_real(parent, req);
         case PROC_TIER_2:
-            return do_fork_phantom(parent, req);
+            return do_fork_synth(parent, req);
         case PROC_TIER_3: {
             procd_event_ring_t *ring = procd_shm_ring();
             if (ring) {
@@ -304,7 +304,7 @@ procd_reply_t procd_handle_exit(const procd_request_t *req) {
     if (ring) {
         procd_event_publish(ring, PROCD_EV_PROC_EXITED,
                             p->slot, (uint32_t)code);
-        /* SIGCHLD addressed to parent fake_pid · 0 (no parent) means
+        /* SIGCHLD addressed to parent synthetic_pid · 0 (no parent) means
          * init owns the orphan and gets a synthesized notification. */
         uint32_t target = (p->ppid != 0) ? p->ppid : 1u;
         procd_event_publish(ring, PROCD_EV_SIGCHLD, target, p->slot);
@@ -335,7 +335,7 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
         return (procd_reply_t){ .result = -3 /* -ESRCH */ };
     }
 
-    proc_t *zombie = procd_table_first_zombie_child(caller->fake_pid);
+    proc_t *zombie = procd_table_first_zombie_child(caller->synthetic_pid);
     if (!zombie) {
         if (req->wait.options & 1) {
             /* WNOHANG · 0 means "no child reapable right now". */
@@ -347,12 +347,12 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
         return (procd_reply_t){ .result = -10 /* -ECHILD */ };
     }
 
-    /* req->wait.which: -1 = any; > 0 = specific fake_pid.  PR 6 stops
+    /* req->wait.which: -1 = any; > 0 = specific synthetic_pid.  PR 6 stops
      * at "any" semantics · a specific-pid wait that does not match the
      * front-of-queue zombie still returns it (good enough for the demo
      * and the fork-test which uses wait() not waitpid()). */
     int32_t status = zombie->exit_code;
-    int32_t pid    = (int32_t)zombie->fake_pid;
+    int32_t pid    = (int32_t)zombie->synthetic_pid;
 
     procd_seqlock_begin(zombie);
     zombie->state = PROC_STATE_DEAD;
@@ -364,7 +364,7 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
                             zombie->slot, (uint32_t)status);
     }
 
-    printf("[procd] wait reaped slot=%u fake_pid=%d status=%d (caller_slot=%u)\n",
+    printf("[procd] wait reaped slot=%u synthetic_pid=%d status=%d (caller_slot=%u)\n",
            zombie->slot, pid, status, req->caller_slot);
 
     return (procd_reply_t){ .result    = pid,
@@ -379,7 +379,7 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
  * so any transient NASCENT-from-fork marker is cleared.  PR 7 does NOT
  * mutate tier / functor / pledge on the announce · the new image
  * inherits the existing sotbox identity (Tier 1 stays Tier 1, etc.).
- * Future PR 10+ may add a flag for sentinel-driven functor re-binding.
+ * Future PR 10+ may add a flag for anomaly-driven functor re-binding.
  *
  * The real seL4 mechanics (vspace tear-down + new ELF mapping + reg
  * reset) stay in orch's sotbox_execve · procd is announce-only here. */
@@ -400,12 +400,12 @@ procd_reply_t procd_handle_exec(const procd_request_t *req) {
         procd_event_publish(ring, PROCD_EV_EXEC_OK, p->slot, 0);
     }
 
-    printf("[procd] exec slot=%u fake_pid=%u tier=%u\n",
-           p->slot, p->fake_pid, (unsigned)p->tier);
+    printf("[procd] exec slot=%u synthetic_pid=%u tier=%u\n",
+           p->slot, p->synthetic_pid, (unsigned)p->tier);
 
     return (procd_reply_t){ .result    = 0,
                              .out_slot  = p->slot,
-                             .out_extra = p->fake_pid };
+                             .out_extra = p->synthetic_pid };
 }
 
 /* PR 8 · OP_CLONE · thread-path announce.
@@ -420,15 +420,15 @@ procd_reply_t procd_handle_exec(const procd_request_t *req) {
  *   fires if a sotbox tries to escape via unshare-like semantics.
  *
  * On the thread path procd:
- *   1. Allocates a thread_t entry, assigning a monotonic fake_tid.
+ *   1. Allocates a thread_t entry, assigning a monotonic synthetic_tid.
  *   2. Records tls_base + clear_tid_ptr for the future PR 13 robust_list
  *      cleanup / futex wake on exit.  ipc_buffer_vaddr stays 0 · lucas
  *      owns that mapping and does not ship it across the announce wire.
  *   3. Bumps owner.proc_t.n_threads under the seqlock so readers (audit
- *      / sentinel) observe an atomically-consistent thread count.
- *   4. Publishes PROCD_EV_THREAD_BORN with (owner_slot, fake_tid).
+ *      / anomaly) observe an atomically-consistent thread count.
+ *   4. Publishes PROCD_EV_THREAD_BORN with (owner_slot, synthetic_tid).
  *
- * The reply encodes the fake_tid in `result` (>0) so the caller can
+ * The reply encodes the synthetic_tid in `result` (>0) so the caller can
  * stash it for the eventual OP_THREAD_EXIT correspondence; `out_slot`
  * echoes the owner slot, `out_extra` carries the thread table index.
  *
@@ -465,7 +465,7 @@ static procd_reply_t procd_clone_thread(const procd_request_t *req) {
 
     /* Fill the audit fields.  TCB cap + IPC buffer vaddr stay zero —
      * lucas owns those; procd records the operator-visible composition
-     * (TLS base, clear_tid_ptr, owner_slot) so audit + sentinel can see
+     * (TLS base, clear_tid_ptr, owner_slot) so audit + anomaly can see
      * a coherent per-thread record. */
     t->owner_slot       = req->caller_slot;
     t->tls_base         = (uintptr_t)req->clone.tls;
@@ -524,7 +524,7 @@ static procd_reply_t procd_clone_thread(const procd_request_t *req) {
  * that procd cannot perform.
  *
  * The reply encodes the new child slot in `result` (>0); `out_slot`
- * echoes it and `out_extra` carries the child's fake_pid. */
+ * echoes it and `out_extra` carries the child's synthetic_pid. */
 static procd_reply_t procd_clone_fork_like(const procd_request_t *req) {
     proc_t *parent = procd_table_get(req->caller_slot);
     if (!parent || parent->state == PROC_STATE_FREE ||
@@ -551,11 +551,11 @@ static procd_reply_t procd_clone_fork_like(const procd_request_t *req) {
 
     procd_seqlock_begin(child);
     /* CLONE_PARENT · child's ppid = parent's ppid (becomes a sibling).
-     * Otherwise standard fork inheritance · ppid = parent's fake_pid. */
+     * Otherwise standard fork inheritance · ppid = parent's synthetic_pid. */
     if (req->clone.flags & LX_CLONE_PARENT) {
         child->ppid = parent->ppid;
     } else {
-        child->ppid = parent->fake_pid;
+        child->ppid = parent->synthetic_pid;
     }
     child->pgid          = parent->pgid;
     child->sid           = parent->sid;
@@ -569,7 +569,7 @@ static procd_reply_t procd_clone_fork_like(const procd_request_t *req) {
     /* PR 14 · record CLONE_FS / FILES / SIGHAND inheritance intent.
      * The actual sharing mechanism (orch's fd-table sharing, sighand
      * struct sharing, etc.) is left to orch · procd just records the
-     * intent so audit / sentinel can observe what the caller asked
+     * intent so audit / anomaly can observe what the caller asked
      * for.  Mask only the three share-flag bits so unrelated bits
      * don't leak into share_flags. */
     child->share_flags = (uint32_t)(req->clone.flags &
@@ -578,7 +578,7 @@ static procd_reply_t procd_clone_fork_like(const procd_request_t *req) {
 
     procd_event_ring_t *ring = procd_shm_ring();
     if (ring) {
-        procd_event_publish(ring, PROCD_EV_PROC_BORN, slot, child->fake_pid);
+        procd_event_publish(ring, PROCD_EV_PROC_BORN, slot, child->synthetic_pid);
     }
 
     /* CLONE_VFORK · caller suspends until child does exec/exit.  Procd
@@ -589,29 +589,29 @@ static procd_reply_t procd_clone_fork_like(const procd_request_t *req) {
      * existing wait4 / SIGCHLD path that already runs at child
      * exec/exit. */
     if (req->clone.flags & LX_CLONE_VFORK) {
-        /* 0xFF000000 high-byte tag · fake_pid values are minted from a
+        /* 0xFF000000 high-byte tag · synthetic_pid values are minted from a
          * 1-based monotonic counter capped by PROCD_MAX_PROCS (256)
          * today, so the high byte stays well below 0xFF and the tag
          * is unambiguous when orch decodes the marker payload. */
         if (ring) {
             procd_event_publish(ring, PROCD_EV_PROC_BORN,
-                                 slot, 0xFF000000u | child->fake_pid);
+                                 slot, 0xFF000000u | child->synthetic_pid);
         }
         printf("[procd] clone fork-like · CLONE_VFORK marker · parent_slot=%u "
                "child_slot=%u (orch honours suspend)\n",
                req->caller_slot, slot);
     }
 
-    printf("[procd] clone fork-like slot=%u fake_pid=%u ppid=%u flags=0x%lx "
+    printf("[procd] clone fork-like slot=%u synthetic_pid=%u ppid=%u flags=0x%lx "
            "share=0x%x%s\n",
-           slot, child->fake_pid, child->ppid,
+           slot, child->synthetic_pid, child->ppid,
            (unsigned long)req->clone.flags,
            child->share_flags,
            (req->clone.flags & LX_CLONE_VFORK) ? " VFORK" : "");
 
     return (procd_reply_t){ .result    = (int32_t)slot,
                              .out_slot  = slot,
-                             .out_extra = child->fake_pid };
+                             .out_extra = child->synthetic_pid };
 }
 
 /* PR 14 · OP_CLONE dispatcher · widen the supported flag set.
@@ -703,7 +703,7 @@ procd_reply_t procd_handle_clone(const procd_request_t *req) {
  *
  * The caller_slot is the procd-side slot · lucas caches it on
  * lucas_state_t at spawn/fork announce time.  Each handler accesses
- * the slot under the seqlock so concurrent readers (audit / sentinel)
+ * the slot under the seqlock so concurrent readers (audit / anomaly)
  * always see a coherent (pgid, sid) tuple. */
 procd_reply_t procd_handle_setsid(const procd_request_t *req) {
     proc_t *p = procd_table_get(req->caller_slot);
@@ -711,24 +711,24 @@ procd_reply_t procd_handle_setsid(const procd_request_t *req) {
         return (procd_reply_t){ .result = -3 /* -ESRCH */ };
     }
     /* Linux semantics · setsid fails with EPERM if the caller is already
-     * a process group leader (pgid == fake_pid AND sid == fake_pid).
-     * Newly-spawned slots inherit pgid=fake_pid/sid=fake_pid from
+     * a process group leader (pgid == synthetic_pid AND sid == synthetic_pid).
+     * Newly-spawned slots inherit pgid=synthetic_pid/sid=synthetic_pid from
      * procd_handle_spawn so the first setsid() after spawn is a no-op
      * that returns EPERM · matches Linux for shell-spawned processes
      * that fork() then setsid() (the fork() flips the inheritance so
      * the child is no longer its own group leader). */
-    if (p->pgid == p->fake_pid && p->sid == p->fake_pid) {
+    if (p->pgid == p->synthetic_pid && p->sid == p->synthetic_pid) {
         return (procd_reply_t){ .result = -1 /* -EPERM */ };
     }
     procd_seqlock_begin(p);
-    p->sid  = p->fake_pid;
-    p->pgid = p->fake_pid;
+    p->sid  = p->synthetic_pid;
+    p->pgid = p->synthetic_pid;
     PROCD_SEQLOCK_END_LOGGED(p);
     printf("[procd] setsid slot=%u sid=%u pgid=%u\n",
            p->slot, p->sid, p->pgid);
     return (procd_reply_t){ .result    = (int32_t)p->sid,
                              .out_slot  = p->slot,
-                             .out_extra = p->fake_pid };
+                             .out_extra = p->synthetic_pid };
 }
 
 procd_reply_t procd_handle_setpgid(const procd_request_t *req,
@@ -739,14 +739,14 @@ procd_reply_t procd_handle_setpgid(const procd_request_t *req,
     }
 
     /* target_pid == 0 means "caller's own slot" · otherwise we accept
-     * either the caller's own fake_pid (a no-op lookup) or any other
-     * live fake_pid via the table scan helper. */
+     * either the caller's own synthetic_pid (a no-op lookup) or any other
+     * live synthetic_pid via the table scan helper. */
     proc_t *target = caller;
-    if (target_pid != 0 && target_pid != caller->fake_pid) {
-        extern proc_t *procd_table_lookup_by_fake_pid(uint32_t fake_pid);
-        target = procd_table_lookup_by_fake_pid(target_pid);
+    if (target_pid != 0 && target_pid != caller->synthetic_pid) {
+        extern proc_t *procd_table_lookup_by_synthetic_pid(uint32_t synthetic_pid);
+        target = procd_table_lookup_by_synthetic_pid(target_pid);
         if (!target) {
-            printf("[procd] setpgid · no proc with fake_pid=%u (caller_slot=%u)\n",
+            printf("[procd] setpgid · no proc with synthetic_pid=%u (caller_slot=%u)\n",
                    target_pid, req->caller_slot);
             return (procd_reply_t){ .result = -3 /* -ESRCH */ };
         }
@@ -754,7 +754,7 @@ procd_reply_t procd_handle_setpgid(const procd_request_t *req,
 
     /* new_pgid == 0 means "use the target's own pid" (the target becomes
      * a process group leader of a group named after itself). */
-    uint32_t pgid = (new_pgid == 0) ? target->fake_pid : new_pgid;
+    uint32_t pgid = (new_pgid == 0) ? target->synthetic_pid : new_pgid;
     procd_seqlock_begin(target);
     target->pgid = pgid;
     PROCD_SEQLOCK_END_LOGGED(target);
@@ -773,9 +773,9 @@ procd_reply_t procd_handle_getpgid(const procd_request_t *req,
     }
 
     proc_t *target = caller;
-    if (target_pid != 0 && target_pid != caller->fake_pid) {
-        extern proc_t *procd_table_lookup_by_fake_pid(uint32_t fake_pid);
-        target = procd_table_lookup_by_fake_pid(target_pid);
+    if (target_pid != 0 && target_pid != caller->synthetic_pid) {
+        extern proc_t *procd_table_lookup_by_synthetic_pid(uint32_t synthetic_pid);
+        target = procd_table_lookup_by_synthetic_pid(target_pid);
         if (!target) return (procd_reply_t){ .result = -3 /* -ESRCH */ };
     }
     return (procd_reply_t){ .result   = (int32_t)target->pgid,
@@ -785,13 +785,13 @@ procd_reply_t procd_handle_getpgid(const procd_request_t *req,
 /* PR 8 · OP_THREAD_EXIT · per-thread teardown announce.
  *
  * The caller (lucas) addresses the dying thread by its procd-assigned
- * fake_tid (req->thread_exit.tid).  Procd:
+ * synthetic_tid (req->thread_exit.tid).  Procd:
  *   1. Translates the tid to a thread_t via linear scan.
  *   2. Decrements owner.n_threads under the seqlock (clamped at 0 so a
  *      double-announce can't go negative).
  *   3. Frees the thread_t slot · state=0, tid=0 so the slot can be
  *      reused by a later OP_CLONE.
- *   4. Publishes PROCD_EV_THREAD_EXITED with (owner_slot, fake_tid).
+ *   4. Publishes PROCD_EV_THREAD_EXITED with (owner_slot, synthetic_tid).
  *
  * PR 13 augments this path with robust_list walk + clear_tid_ptr futex
  * wake on the lucas side; here we record the teardown only. */
@@ -842,8 +842,8 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
 
 /* PR 10 · OP_SET_TIER · badge-gated tier mutation.
  *
- * Badge contract · sentinel calls this on the procd EP that root minted
- * into sentinel's CSpace with BADGE_SENTINEL_OP_SET_TIER (0xA009).  Any
+ * Badge contract · anomaly calls this on the procd EP that root minted
+ * into anomaly's CSpace with BADGE_ANOMALY_OP_SET_TIER (0xA009).  Any
  * other badge (or an unbadged caller) is rejected with -EPERM and a
  * PROCD_EV_BADGE_REJECT audit event so the operator sees the denied
  * attempt.  This is the authoritative tier-write path; the legacy
@@ -858,11 +858,11 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
  *     path once lucas is wired to map procd's region RO.
  *
  * Spec: docs/superpowers/specs/2026-05-26-procd-process-server-design.md §6.2. */
-#define BADGE_SENTINEL_OP_SET_TIER 0xA009u
+#define BADGE_ANOMALY_OP_SET_TIER 0xA009u
 
 procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
                                       uint32_t new_tier_arg) {
-    if (badge != BADGE_SENTINEL_OP_SET_TIER) {
+    if (badge != BADGE_ANOMALY_OP_SET_TIER) {
         procd_event_ring_t *ring = procd_shm_ring();
         if (ring) {
             procd_event_publish(ring, PROCD_EV_BADGE_REJECT,
@@ -871,7 +871,7 @@ procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
         printf("[procd] OP_SET_TIER REJECT · badge=0x%lx caller_slot=%u "
                "(expected 0x%x)\n",
                (unsigned long)badge, req->caller_slot,
-               (unsigned)BADGE_SENTINEL_OP_SET_TIER);
+               (unsigned)BADGE_ANOMALY_OP_SET_TIER);
         return (procd_reply_t){ .result = -1 /* -EPERM */ };
     }
     proc_t *p = procd_table_get(req->caller_slot);
@@ -930,14 +930,14 @@ procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
  *
  * Lucas's threading layer carries a mirror copy in thread_list[i] for
  * the actual walk on exit · procd's copy is the audit-visible source of
- * truth so any reader (sentinel / sotinfo / audit bridge) can observe
+ * truth so any reader (anomaly / sotinfo / audit bridge) can observe
  * which threads are running with robust mutexes registered. */
 procd_reply_t procd_handle_set_robust(const procd_request_t *req) {
     uint32_t tid = req->set_robust.tid;
 
     thread_t *t = NULL;
     if (tid == 0) {
-        /* Main-thread sentinel · walk the thread table for the first
+        /* Main-thread anomaly · walk the thread table for the first
          * entry owned by caller_slot.  PR 13 falls back to "do not
          * record on a thread_t at all" if no live thread is owned by
          * the caller · the lucas-side mirror still holds the head, so
@@ -976,10 +976,10 @@ procd_reply_t procd_handle_set_robust(const procd_request_t *req) {
 
 /* PR 10 · OP_REBIND_FUNCTOR · badge-gated functor override (no tier change).
  *
- * Same badge contract as OP_SET_TIER · sentinel is the only legitimate
- * caller.  Useful for partial overrides where sentinel wants to keep the
+ * Same badge contract as OP_SET_TIER · anomaly is the only legitimate
+ * caller.  Useful for partial overrides where anomaly wants to keep the
  * tier number but swap one or more functor identities (e.g. force
- * FFS_GHOST on a Tier-0 sotbox without escalating the tier number).
+ * FFS_WRITE_SILENCED on a Tier-0 sotbox without escalating the tier number).
  *
  * Distinct from OP_SET_TIER:
  *   - SET_TIER mutates tier AND derives functors from the default table.
@@ -991,7 +991,7 @@ procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
                                             uint32_t new_fs,
                                             uint32_t new_net,
                                             uint32_t new_proc) {
-    if (badge != BADGE_SENTINEL_OP_SET_TIER) {
+    if (badge != BADGE_ANOMALY_OP_SET_TIER) {
         procd_event_ring_t *ring = procd_shm_ring();
         if (ring) {
             procd_event_publish(ring, PROCD_EV_BADGE_REJECT,
@@ -1000,7 +1000,7 @@ procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
         printf("[procd] OP_REBIND_FUNCTOR REJECT · badge=0x%lx caller_slot=%u "
                "(expected 0x%x)\n",
                (unsigned long)badge, req->caller_slot,
-               (unsigned)BADGE_SENTINEL_OP_SET_TIER);
+               (unsigned)BADGE_ANOMALY_OP_SET_TIER);
         return (procd_reply_t){ .result = -1 /* -EPERM */ };
     }
     proc_t *p = procd_table_get(req->caller_slot);

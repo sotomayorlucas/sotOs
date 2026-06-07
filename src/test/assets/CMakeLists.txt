@@ -1,9 +1,9 @@
-# L14a · baked Honey Screenshot asset (GNOME+Files, BGRA 256x192).
-# Pre-built raw RGBA (see gen-honey.py; not compiled by CMake).
-set(HONEY_GNOME_RGBA "${CMAKE_CURRENT_SOURCE_DIR}/honey-gnome.rgba"
-    CACHE FILEPATH "Pre-built L14a honey-screenshot asset" FORCE)
-if(NOT EXISTS "${HONEY_GNOME_RGBA}")
-    message(WARNING "L14a: ${HONEY_GNOME_RGBA} missing; run 'python3 gen-honey.py'")
+# L14a · baked Canary Screenshot asset (GNOME+Files, BGRA 256x192).
+# Pre-built raw RGBA (see gen-canary-desktop.py; not compiled by CMake).
+set(CANARY_DESKTOP_RGBA "${CMAKE_CURRENT_SOURCE_DIR}/canary-desktop.rgba"
+    CACHE FILEPATH "Pre-built L14a canary-screenshot asset" FORCE)
+if(NOT EXISTS "${CANARY_DESKTOP_RGBA}")
+    message(WARNING "L14a: ${CANARY_DESKTOP_RGBA} missing; run 'python3 gen-canary-desktop.py'")
 endif()
 
 # L14b · baked xkb_v1 keymap asset (us layout).

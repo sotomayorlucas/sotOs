@@ -8,7 +8,7 @@
  *      - Owned caps (client_tcb/vspace/cnode/fault_ep/ipc_buffer) get
  *        fresh allocations.
  *      - Linux process state (entry_point, brk_*, mmap_high_water,
- *        fake_pid, fd_table) copies; fake_pid overridden to slot+1.
+ *        synthetic_pid, fd_table) copies; synthetic_pid overridden to slot+1.
  *   3. Eager-copy parent's vspace into child via copy_page / copy_region.
  *   4. lucas_client_setup for child: mints a badged copy of the shared fault
  *      EP, installs it in child's CNode, allocates IPC buffer and TCB.
@@ -60,7 +60,7 @@ extern void *g_procd_shm_ro;   /* procd-readers · orch's RO view of procd's tab
 
 extern int orch_procd_fork(uint32_t parent_slot,
                             uint32_t *out_slot,
-                            uint32_t *out_fake_pid);
+                            uint32_t *out_synthetic_pid);
 
 /* Eager copy of a single page from parent vspace to child vspace.
  * Both vaddrs are the SAME (POSIX fork). Returns 0 on success, -1 on error. */
@@ -200,34 +200,34 @@ static lucas_state_t  child_storage[SOTBOX_MAX_SLOTS - 1];
 static bool           child_storage_used[SOTBOX_MAX_SLOTS - 1];
 
 int64_t sotbox_fork(lucas_state_t *parent) {
-    /* PR 11 · phantom fork policy gate.
+    /* PR 11 · synth fork policy gate.
      *
-     * If the parent is Tier 2 (shadow / phantom), skip the seL4 mechanics
+     * If the parent is Tier 2 (shadow / synth), skip the seL4 mechanics
      * entirely · no eager-vspace-copy, no TCB allocation.  Procd allocates
-     * a "ghost" slot whose state stays NASCENT forever and whose seL4 caps
-     * stay 0; the malware sees a valid positive fake_pid (the phantom
+     * a "silence" slot whose state stays NASCENT forever and whose seL4 caps
+     * stay 0; the malware sees a valid positive synthetic_pid (the synth
      * child's identity) and can attempt to "communicate" with it through
-     * the F_proc functor · the operator sees EV_PHANTOM_FORK and no new
+     * the F_proc functor · the operator sees EV_SYNTH_FORK and no new
      * sotbox in sotinfo.
      *
      * Tier-detection · two-source check.  The authoritative demo-driving
      * tier today is lucas_state_t.tier (set by lucas_set_tier(); reflected
-     * in F_2 / functor->is_shadow).  We ALSO consult procd's proc_t.tier
+     * in F_2 / functor->is_isolated).  We ALSO consult procd's proc_t.tier
      * when the cross-vspace SHM mapping is live (g_procd_shm_base != 0) ·
      * forward-compat for PR 14+ when SHM becomes the source of truth.
-     * Either signal triggers the phantom path. */
+     * Either signal triggers the synth path. */
     bool parent_is_tier2 = (parent->tier == 2);
 
-    /* SSH honey-shell exception (Phase B).  An interactive honey shell served
+    /* SSH canary-shell exception (Phase B).  An interactive canary shell served
      * over SSH (console_src == SSH_RING, inherited by the whole fork subtree
      * via `*child = *parent`) MUST run its children for real — the attacker
      * has to SEE real `cat /etc/passwd` / `ls` / `id` output streamed back as
      * CHANNEL_DATA, which only a real fork+exec produces.  Containment is
      * still intact: the child inherits tier == 2, so its file writes are
-     * ghost-dropped, its network is phantom, the fork-bomb quota still counts
+     * silenced-dropped, its network is synth, the fork-bomb quota still counts
      * each fork, and its arena is revoked at reap.  We lift ONLY the
      * "don't really run children" deception for this subtree. */
-    bool honey_shell_real_fork =
+    bool canary_shell_real_fork =
         (parent->console_src == LUCAS_CONSOLE_SRC_SSH_RING) ||
         parent->console_interactive;   /* local keyboard bbsh too: its applets
                                         * (id/ls/...) must really run so the
@@ -247,16 +247,16 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         }
     }
 
-    if (parent_is_tier2 && !honey_shell_real_fork) {
-        uint32_t pd_slot = 0, pd_fake = 0;
-        int rc = orch_procd_fork(parent->procd_slot, &pd_slot, &pd_fake);
+    if (parent_is_tier2 && !canary_shell_real_fork) {
+        uint32_t pd_slot = 0, pd_synthetic = 0;
+        int rc = orch_procd_fork(parent->procd_slot, &pd_slot, &pd_synthetic);
         if (rc >= 0) {
-            printf("[orch] phantom fork · child=%u parent_slot=%u (no real TCB)\n",
-                   pd_fake, parent->procd_slot);
-            /* Return phantom PID to caller; no real child created. */
-            return (int64_t)pd_fake;
+            printf("[orch] synth fork · child=%u parent_slot=%u (no real TCB)\n",
+                   pd_synthetic, parent->procd_slot);
+            /* Return synth PID to caller; no real child created. */
+            return (int64_t)pd_synthetic;
         }
-        printf("[orch] phantom fork announce failed rc=%d · falling through to real fork\n",
+        printf("[orch] synth fork announce failed rc=%d · falling through to real fork\n",
                rc);
         /* Fall through · the real-fork path will run, which is a safe
          * (if non-ideal) fallback that still creates a child sotbox. */
@@ -282,7 +282,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     /* P2b · arena-backed fork child (closes P2a's B2 leak); acquired after slot alloc. */
     child->arena             = NULL;   /* set below, after sotbox_alloc_slot */
     child->fork_attempts     = 0;      /* do NOT inherit the parent's count (*child=*parent) */
-    child->doomed            = 0;
+    child->marked_for_teardown            = 0;
     child->parent_slot       = parent->slot_index;
     child->child_storage_idx = local_idx;
     child->text_owner_slot   = -1;     /* set below iff share_region_ro shares TEXT */
@@ -335,14 +335,14 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         return -(int64_t)11;
     }
     child->slot_index = slot;
-    child->fake_pid   = slot + 1;   /* simple but collision-free for L3b */
+    child->synthetic_pid   = slot + 1;   /* simple but collision-free for L3b */
     /* OBSD-ζ PID-DISPLAY · child gets a display_pid distinct from the parent
-     * (keyed on the child's own fake_pid) so the Linux-visible getpid() differs
+     * (keyed on the child's own synthetic_pid) so the Linux-visible getpid() differs
      * between parent and child · C2 #10 · reproducible-by-design (deterministic
      * · never 0) · SEPARATE PRNG so the ASLR/entropy stream is untouched. */
-    child->display_pid = sotos_pid_display((uint32_t)child->fake_pid);
+    child->display_pid = sotos_pid_display((uint32_t)child->synthetic_pid);
     printf("[fork] parent pid=%d → child pid=%d (slot=%d) child_display_pid=%u\n",
-           parent->fake_pid, child->fake_pid, slot,
+           parent->synthetic_pid, child->synthetic_pid, slot,
            (unsigned int)child->display_pid);
 
     /* P2b · the child's OWN objects (PML4/TCB/copy_page DATA+STACK frames + client-side
@@ -390,8 +390,8 @@ int64_t sotbox_fork(lucas_state_t *parent) {
                " · vrange 0x%lx..0x%lx · %d pages (RO cap-copies of owner arena)\n",
                child->text_owner_slot,
                (sotbox_get_slot(child->text_owner_slot)
-                    ? sotbox_get_slot(child->text_owner_slot)->fake_pid : -1),
-               child->slot_index, child->fake_pid,
+                    ? sotbox_get_slot(child->text_owner_slot)->synthetic_pid : -1),
+               child->slot_index, child->synthetic_pid,
                0x400000UL, 0x600000UL, text_shared);
     }
     /* DATA: second PT_LOAD, typically 0x600000 .. ~0x800000.
@@ -472,7 +472,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         goto fail_child;
     }
     printf("[fork] child resumed (slot=%d pid=%d) · no nested loop · returning to parent\n",
-           slot, child->fake_pid);
+           slot, child->synthetic_pid);
 
     /* PR 6/7 · shadow-announce the new child to procd so procd owns the
      * proc_t accounting (ppid, pgid, sid, tier, functor binding,
@@ -482,13 +482,13 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * announce is now unconditional.
      *
      * parent_slot is the parent's procd-side slot · cached on
-     * lucas_state_t at the spawn announce.  0 (sentinel) means the
+     * lucas_state_t at the spawn announce.  0 (anomaly) means the
      * parent has no procd binding (an announce earlier failed); procd
      * treats 0 as "no parent" and still allocates a valid child slot. */
     {
         extern int orch_procd_fork(uint32_t parent_slot,
                                     uint32_t *out_slot,
-                                    uint32_t *out_fake_pid);
+                                    uint32_t *out_synthetic_pid);
         uint32_t parent_slot   = parent->procd_slot;
         uint32_t pd_child_slot = 0, pd_child_pid = 0;
         int rc = orch_procd_fork(parent_slot,
@@ -497,7 +497,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
             printf("[orch] procd OP_FORK announce failed rc=%d · sotbox still spawned\n",
                    rc);
         } else {
-            printf("[orch] procd fork announced child slot=%u fake_pid=%u (parent_slot=%u)\n",
+            printf("[orch] procd fork announced child slot=%u synthetic_pid=%u (parent_slot=%u)\n",
                    pd_child_slot, pd_child_pid, parent_slot);
             /* Stash procd_slot on the new lucas_state_t so the child's
              * later exit_group can announce against the right slot. */
@@ -516,7 +516,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     /* Return child_pid to parent's fault handler.
      * orch_fault_loop writes this into parent's rax and replies normally.
      * Child and parent are now both live TCBs in the shared-EP table. */
-    return (int64_t)child->fake_pid;
+    return (int64_t)child->synthetic_pid;
 
 fail_child:
     /* P2b · every post-acquire failure lands here: revoke the child's arena

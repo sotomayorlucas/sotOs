@@ -28,7 +28,7 @@ typedef enum {
  * the cap badge into it on a successful seL4_NBRecv.  An unbadged listen
  * EP (badge==0 for both states) leaves no way to disambiguate.
  *
- * Distinct from BADGE_ORCH_SENTINEL_EVENT (0xA004) / SET_TIER (0xA009)
+ * Distinct from BADGE_ORCH_ANOMALY_EVENT (0xA004) / SET_TIER (0xA009)
  * so any future audit consumers can attribute the call site. */
 #define BADGE_SOTCRON_OPERATOR  0xC0FFE9UL
 

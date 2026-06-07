@@ -47,15 +47,15 @@ const vfs_mount_t *vfs_resolve(struct lucas_state *st,
             best_len = plen;
         }
     }
-    /* V-HONEY-ALIAS · the agent_deception.py demo opens "/honey-*" without
+    /* V-CANARY-ALIAS · the simulated_attacker.py demo opens "/canary-*" without
      * the "/tmp/" prefix.  Longest-prefix match routes those to the root
-     * mount (vfs_static_ops), which returns ENOENT.  Redirect "/honey-*"
-     * paths to the sotFS mount (where honey files are planted at boot)
+     * mount (vfs_static_ops), which returns ENOENT.  Redirect "/canary-*"
+     * paths to the sotFS mount (where canary files are installed at boot)
      * by handing the sotFS mount the path as its own suffix.  sotFS's
      * sotfs_resolve_path() accepts leading-slash paths relative to its
      * root, so "/honey-aws-creds" resolves directly without rewriting. */
     if (best && best_len == 1 && best->prefix[0] == '/' &&
-        strncmp(path, "/honey-", 7) == 0) {
+        strncmp(path, "/canary-", 7) == 0) {
         for (size_t i = 0; i < LUCAS_MAX_MOUNTS; ++i) {
             const vfs_mount_t *m = &st->mount_table[i];
             if (m->prefix != NULL && strcmp(m->prefix, "/tmp") == 0) {
@@ -72,7 +72,7 @@ const vfs_mount_t *vfs_resolve(struct lucas_state *st,
      * (which is read-only and returns -ENOENT for unknown paths).  Without
      * this alias the malware's open(O_CREAT) calls silently fail and the γ
      * demo never persists anything · post-simreboot `cat /etc/crontab`
-     * returns -ENOENT instead of the lie.  Mirrors the V-HONEY-ALIAS
+     * returns -ENOENT instead of the lie.  Mirrors the V-CANARY-ALIAS
      * pattern · sotfs_resolve_path accepts the leading-slash path as-is. */
     if (best && best_len == 1 && best->prefix[0] == '/' &&
         sotos_path_is_persistence_sensitive(path)) {

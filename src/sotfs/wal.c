@@ -11,7 +11,7 @@
  * frame is a 24 B outer header (sotfs_wal_v2_header_t · seq + kind +
  * len + crc64) followed by a payload of `len - sizeof(header)` bytes.
  * The iterator walks forward by hdr.len; EOF is the first slot where
- * hdr.seq == 0 (the zeroed/unwritten sentinel) or hdr.len underflows.
+ * hdr.seq == 0 (the zeroed/unwritten anomaly) or hdr.len underflows.
  */
 #include <sotfs/wal.h>
 #include <sotfs/graph.h>
@@ -26,9 +26,9 @@
 /* α · PR 9 · v0.26.0 · audit-event bridge.  Defined as a weak no-op
  * stub here so sotos-sotfs links cleanly without orch headers; the
  * real implementation lives in src/orch/main.c where it routes the
- * (kind, arg0) pair into the in-orch sentinel-log ring (the same
- * ring sotShell's `sentinel-log` reads).  Same pattern as
- * sotfs_ricci_sentinel_notify in src/sotfs/ricci.c. */
+ * (kind, arg0) pair into the in-orch anomaly-log ring (the same
+ * ring sotShell's `anomaly-log` reads).  Same pattern as
+ * sotfs_graph_curvature_anomaly_notify in src/sotfs/graph_curvature.c. */
 void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0) __attribute__((weak));
 void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0)
 {
@@ -37,7 +37,7 @@ void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0)
 
 static sotfs_storage_t g_storage;
 static uint64_t        g_wal_cursor;   /* write cursor · next record goes here (absolute backend offset) */
-static uint64_t        g_wal_seq = 1;  /* v2 outer header seq counter · 0 reserved as end-of-log sentinel */
+static uint64_t        g_wal_seq = 1;  /* v2 outer header seq counter · 0 reserved as end-of-log anomaly */
 static int             g_initialised;
 
 /* PR 8 · CHECKPOINT throttling.  Every SOTFS_WAL_CHECKPOINT_INTERVAL
@@ -70,7 +70,7 @@ static void wal_maybe_checkpoint(void) {
 uint64_t sotfs_wal_cursor(void) { return g_wal_cursor; }
 
 /* PR 6 · raw storage read helper · exposed so per-subsystem replay
- * scanners (replay_procd.c / replay_sentinel.c / replay_sotnet.c) can
+ * scanners (replay_procd.c / replay_anomaly.c / replay_sotnet.c) can
  * walk the WAL region without each duplicating the storage-vtable
  * indirection.  Returns 0 on success, negative on backend error /
  * pre-init.  -22 = EINVAL (not initialised / null ops); -19 = ENODEV
@@ -120,7 +120,7 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
         printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu\n",
                (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap);
         /* α · PR 9 · audit event · operator triages WAL exhaustion
-         * from sentinel-log.  arg0 = current cursor so the operator
+         * from anomaly-log.  arg0 = current cursor so the operator
          * sees the wrap point. */
         sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, g_wal_cursor);
         return -28;
@@ -157,10 +157,10 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
                                        rec->new_parent_id, rec->name2);
     case SOTFS_WAL_KIND_WRITE:
         /* If the record carries a path (rec->name set), resolve the inode
-         * by path · inode IDs are NOT stable across replay (the demo plants
+         * by path · inode IDs are NOT stable across replay (the demo installs
          * run after replay in lazy_init, shifting allocation), so a write
          * keyed only on target_id lands on the wrong/absent inode and the
-         * file replays empty.  Path resolution is stable like PLANT.
+         * file replays empty.  Path resolution is stable like INSTALL.
          * Legacy writes with no name fall back to target_id. */
         if (rec->name[0] != '\0') {
             int fid = sotfs_resolve_path(g, rec->name);
@@ -169,8 +169,8 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
         }
         return sotfs_file_write(g, rec->target_id, rec->offset,
                                    rec->blob, rec->blob_len);
-    case SOTFS_WAL_KIND_PLANT: {
-        /* Plant = create + write atomically.  Path stored in rec->name is
+    case SOTFS_WAL_KIND_INSTALL: {
+        /* Install = create + write atomically.  Path stored in rec->name is
          * a full path under root (Phase 1 · /<leaf>).  Strip leading '/'. */
         const char *leaf = (rec->name[0] == '/') ? rec->name + 1 : rec->name;
         (void)sotfs_rewrite_create_file(g, g->root_id, leaf, 0644);
@@ -252,7 +252,7 @@ void sotfs_wal_flush(void) {
 /* PR 8 · scan the WAL region forward and return the absolute storage
  * offset of the LAST CHECKPOINT record.  Walks the same v2 frames the
  * replays do · stops at the first zero/short slot (end-of-log
- * sentinel).  Returns SOTFS_WAL_OFFSET if no CHECKPOINT exists yet
+ * anomaly).  Returns SOTFS_WAL_OFFSET if no CHECKPOINT exists yet
  * (callers should treat that as "scan from the start").
  *
  * NOTE on replay narrowing: PR 6's per-subsystem replays scan from
@@ -383,16 +383,16 @@ void sotfs_wal_log_write_path(uint64_t tx, const char *path, uint32_t offset,
            (unsigned long)tx, path ? path : "?", offset, len);
 }
 
-void sotfs_wal_log_plant(uint64_t tx, const char *path,
+void sotfs_wal_log_install(uint64_t tx, const char *path,
                           const void *content, uint32_t len) {
     sotfs_wal_record_t r;
-    prep_header(&r, SOTFS_WAL_KIND_PLANT, tx);
+    prep_header(&r, SOTFS_WAL_KIND_INSTALL, tx);
     sotos_strlcpy(r.name, path, SOTFS_WAL_NAME_BYTES);
     uint32_t n = len > SOTFS_WAL_MAX_BLOB ? SOTFS_WAL_MAX_BLOB : len;
     r.blob_len = n;
     memcpy(r.blob, content, n);
     sotfs_wal_append(&r);
-    printf("[wal] tx=%lu kind=plant path=%s len=%u\n",
+    printf("[wal] tx=%lu kind=install path=%s len=%u\n",
            (unsigned long)tx, path, len);
 }
 
@@ -451,27 +451,27 @@ static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
 int sotfs_wal_log_procd_mut(const sotfs_wal_payload_procd_mut_t *p) {
     int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_PROCD_MUT, p, sizeof(*p));
     if (rc == 0) {
-        printf("[wal] kind=procd_mut slot=%u fake_pid=%u tier=%u "
+        printf("[wal] kind=procd_mut slot=%u synthetic_pid=%u tier=%u "
                "state=%u pledge=0x%llx\n",
-               p->slot, p->fake_pid, (unsigned)p->tier,
+               p->slot, p->synthetic_pid, (unsigned)p->tier,
                (unsigned)p->state, (unsigned long long)p->pledge_mask);
     }
     return rc;
 }
 
-int sotfs_wal_log_sentinel_ev(const sotfs_wal_payload_sentinel_ev_t *p) {
-    int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_SENTINEL_EV, p, sizeof(*p));
+int sotfs_wal_log_anomaly_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
+    int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_ANOMALY_EV, p, sizeof(*p));
     if (rc == 0) {
-        printf("[wal] kind=sentinel_ev pid=%u kind=%u arg0=%u arg1=%u\n",
+        printf("[wal] kind=anomaly_ev pid=%u kind=%u arg0=%u arg1=%u\n",
                p->pid, (unsigned)p->kind, p->arg0, p->arg1);
     }
     return rc;
 }
 
-int sotfs_wal_log_sotnet_phantom(const sotfs_wal_payload_sotnet_phantom_t *p) {
-    int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_SOTNET_PHANTOM, p, sizeof(*p));
+int sotfs_wal_log_sotnet_synth(const sotfs_wal_payload_sotnet_synth_t *p) {
+    int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_SOTNET_SYNTH, p, sizeof(*p));
     if (rc == 0) {
-        printf("[wal] kind=sotnet_phantom src_slot=%u dst_ip=0x%x:%u bytes=%u\n",
+        printf("[wal] kind=sotnet_synth src_slot=%u dst_ip=0x%x:%u bytes=%u\n",
                p->src_slot, p->dst_ip_be,
                (unsigned)p->dst_port_be, p->bytes_redirected);
     }

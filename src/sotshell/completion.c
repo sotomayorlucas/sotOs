@@ -27,7 +27,7 @@
 /* ------------------------------------------------------------------ */
 static const char *const g_builtins[] = {
     "sotinfo", "list", "sotnet", "ls", "cat", "mkdir", "rm", "tail",
-    "grep", "plant", "ghost", "phantom", "phantom-trigger", "phantom-queue",
+    "grep", "install", "silence", "synth", "synth-trigger", "synth-queue",
     "dns", "promote", "kill", "clear", "help", "quit",
     NULL,
 };

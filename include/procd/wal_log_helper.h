@@ -29,7 +29,7 @@ static inline void procd_wal_log_p(const proc_t *p) {
     if (!p) return;
     sotfs_wal_payload_procd_mut_t rec = {
         .slot         = p->slot,
-        .fake_pid     = p->fake_pid,
+        .synthetic_pid     = p->synthetic_pid,
         .ppid         = p->ppid,
         .pgid         = p->pgid,
         .sid          = p->sid,

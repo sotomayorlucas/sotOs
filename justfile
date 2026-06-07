@@ -202,7 +202,7 @@ run-churn timeout="400" log="/tmp/sotos-churn.log":
 
 # Usage: just run-honeypot [timeout_s] [log_path]
 # Boots with QEMU hostfwd tcp::18080-:80 so a real HOST client can connect
-# INBOUND to the guest honey-service (spawned by the `honey-service` demo step,
+# INBOUND to the guest canary-service (spawned by the `canary-service` demo step,
 # parked on accept).  NO `pkill` here — that would kill the operator's QEMU.
 # If the sotfs.img write-lock is held the boot just fails; report BLOCKED.
 run-honeypot timeout="150" log="/tmp/sottrace-honeypot.log":
@@ -223,7 +223,7 @@ run-honeypot timeout="150" log="/tmp/sottrace-honeypot.log":
         > {{log}} 2>&1 || true
     @echo ""
     @echo "=== Quick summary ==="
-    @grep -E "honey-svc\]|\[accept\] pid|INBOUND_ACCEPT|CONN_CLOSE|POWEROFF" {{log}} | head -10 || echo "(no markers matched)"
+    @grep -E "canary-svc\]|\[accept\] pid|INBOUND_ACCEPT|CONN_CLOSE|POWEROFF" {{log}} | head -10 || echo "(no markers matched)"
     @echo ""
     @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
@@ -251,13 +251,13 @@ run-honeypot-pcap timeout="150" log="/tmp/sottrace-honeypot-pcap.log":
         > {{log}} 2>&1 || true
     @echo ""
     @echo "=== Quick summary ==="
-    @grep -E "honey-svc\]|\[accept\] pid|INBOUND_ACCEPT|CONN_CLOSE|POWEROFF" {{log}} | head -10 || echo "(no markers matched)"
+    @grep -E "canary-svc\]|\[accept\] pid|INBOUND_ACCEPT|CONN_CLOSE|POWEROFF" {{log}} | head -10 || echo "(no markers matched)"
     @echo ""
     @echo "pcap: /tmp/honeypot.pcap · Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
 # Usage: just run-validate [timeout_s] [log_path]
 # Pillar-4 P4a · headless validation run.  Clone of run-honeypot-pcap (so the
-# C2/phantom responder + a filter-dump pcap are live for the infostealer leg)
+# C2/synth responder + a filter-dump pcap are live for the infostealer leg)
 # but WITHOUT the closed-port :18099 forward (P4a doesn't need it) and the pcap
 # is written to /tmp/validate.pcap.  NO pkill — the operator's QEMU holds the
 # sotfs.img write lock; if the lock is held the boot just fails, report BLOCKED.
@@ -286,7 +286,7 @@ run-validate timeout="180" log="/tmp/p4a.log":
 
 # Usage: just run-soak [timeout_s] [log_path]
 # Pillar-4 P4b · soak / stability-over-time run.  Clone of run-validate (so the
-# C2/phantom responder + a filter-dump pcap are live) but the pcap is written to
+# C2/synth responder + a filter-dump pcap are live) but the pcap is written to
 # /tmp/soak.pcap and the default log is /tmp/p4b.log.  Drives cmd_soak (the scaled
 # 24h proxy); orch emits [stats] every STATS_EVERY spawns for scripts/soak.sh.
 # NO pkill — the operator's QEMU holds the sotfs.img write lock; if the lock is
@@ -384,7 +384,7 @@ test-sotnet-fp-unit:
 
 # arc ζ1 · host unit test for the pure SSH wire encoders (byte-exact mpint/string/framer).
 test-ssh-kex-unit:
-    cc -I include src/test/ssh_kex_unit/ssh_kex_unit.c src/net-phantom/ssh_wire.c -o /tmp/ssh_kex_unit
+    cc -I include src/test/ssh_kex_unit/ssh_kex_unit.c src/net-synth/ssh_wire.c -o /tmp/ssh_kex_unit
     /tmp/ssh_kex_unit
 
 # host unit test for the pure framebuffer text-console renderer.
@@ -432,7 +432,7 @@ test-sysroot-lnk-unit:
 
 # ε1 · live-interop gate · openssl s_client -tls1_3 completes the hand-rolled
 # TLS 1.3 handshake against the honeypot :443 (hostfwd :18443) + returns the
-# nginx persona body, AND a -tls1_2 client falls back to mine2g.  Boots the
+# nginx response_profile body, AND a -tls1_2 client falls back to mine2g.  Boots the
 # full system headless; NO pkill (operator QEMU holds the sotfs.img write lock).
 tls13-gate:
     bash tools/tls13-gate.sh
@@ -470,8 +470,8 @@ verify:
 clean:
     rm -rf {{BUILD_DIR}}
 
-# Nuke external/ too. Use with care.
-nuke:
+# Wipe external/ too. Use with care.
+clean-deps:
     rm -rf external/kernel external/seL4_libs external/util_libs \
         external/musllibc external/seL4_tools
     @echo "external/ wiped. Run 'just bootstrap' to repopulate."

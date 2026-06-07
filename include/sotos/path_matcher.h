@@ -13,8 +13,8 @@
 bool sotos_path_is_persistence_sensitive(const char *path);
 
 /* Spec B · credential-bearing path classifier.  True for paths whose
- * READ is a credential-recon signal (drives the sentinel suspicion
- * score independent of tier).  Distinct from honey_read_count, which
+ * READ is a credential-recon signal (drives the anomaly suspicion
+ * score independent of tier).  Distinct from canary_read_count, which
  * only counts at Tier 2. */
 bool sotos_path_is_cred_sensitive(const char *path);
 

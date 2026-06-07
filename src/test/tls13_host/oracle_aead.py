@@ -2,7 +2,7 @@
 """Independent AEAD ground-truth oracle for the TLS 1.3 record layer (ε3).
 
 This is the AUTHORITY for the sealed-record bytes the C path
-(src/net-phantom/tls13_aead.c tls13_record_seal/open) must reproduce. The C
+(src/net-synth/tls13_aead.c tls13_record_seal/open) must reproduce. The C
 path dispatches on suite->aead and feeds suite->key_len into BearSSL's
 br_aes_ct64_ctr_init; a silent key truncation (using 16 bytes for an AES-256
 suite) yields a wrong-but-plausible ciphertext that the *server* never notices

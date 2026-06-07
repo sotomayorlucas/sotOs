@@ -11,7 +11,7 @@
  *     (new mask MUST be a subset of the current mask)
  *
  * The dispatcher gate itself is unchanged; it already emits
- * SENTINEL_EV_PLEDGE_VIOLATION when a categorised syscall falls outside
+ * ANOMALY_EV_PLEDGE_VIOLATION when a categorised syscall falls outside
  * the current mask.  In δ-1 the default mask is PLEDGE_ALL (set at spawn)
  * so no violations fire until a sotBox calls pledge() to narrow.
  */
@@ -140,7 +140,7 @@ uint64_t pledge_category(uint64_t sysno) {
  *
  * pledge_category() above only sees the syscall number, so it routed
  * every openat to PLEDGE_RPATH regardless of the open mode. A
- * T_HONEY_TARGET sotBox (stdio+rpath only, no wpath) could then call
+ * T_CANARY_TARGET sotBox (stdio+rpath only, no wpath) could then call
  * openat(O_WRONLY) and silently pass the gate · maintainer M1 audit
  * follow-up #2.
  *
@@ -260,7 +260,7 @@ static const struct pledge_template_entry pledge_template_table[] = {
     { "T_TRUSTED_ROOT",    PLEDGE_T_TRUSTED_ROOT   },
     { "T_SHELL",           PLEDGE_T_SHELL          },
     { "T_DAEMON_NETWORK",  PLEDGE_T_DAEMON_NETWORK },
-    { "T_HONEY_TARGET",    PLEDGE_T_HONEY_TARGET   },
+    { "T_CANARY_TARGET",    PLEDGE_T_CANARY_TARGET   },
     { "T_PYTHON_SANDBOX",  PLEDGE_T_PYTHON_SANDBOX },
     { "T_COMPUTE_ONLY",    PLEDGE_T_COMPUTE_ONLY   },
     { "T_PIPELINE_STAGE",  PLEDGE_T_PIPELINE_STAGE },
@@ -339,7 +339,7 @@ int64_t lucas_sys_pledge(lucas_state_t *st,
 
     pledge_mask_t current = (pledge_mask_t)st->pledge;
     /* First-call detection: spawn always initialises st->pledge to
-     * PLEDGE_ALL, so PLEDGE_ALL is the sole valid first-call sentinel.
+     * PLEDGE_ALL, so PLEDGE_ALL is the sole valid first-call anomaly.
      * The prior `current == 0` arm was a latent widening trap (no code
      * path produces a zero mask) and has been removed (maintainer M1
      * required follow-up #3). */
@@ -349,7 +349,7 @@ int64_t lucas_sys_pledge(lucas_state_t *st,
         /* Monotonic: every requested bit must already be set. */
         if ((requested & ~current) != 0) {
             printf("[pledge] pid=%d · refused widening · req=0x%llx not subset of 0x%llx\n",
-                   st->fake_pid,
+                   st->synthetic_pid,
                    (unsigned long long)requested,
                    (unsigned long long)current);
             return -(int64_t)LX_EPERM_LOCAL;
@@ -361,7 +361,7 @@ int64_t lucas_sys_pledge(lucas_state_t *st,
                                : (uint64_t)(current & requested);
 
     printf("[pledge] pid=%d · mask=0x%llx (\"%s\")\n",
-           st->fake_pid,
+           st->synthetic_pid,
            (unsigned long long)st->pledge,
            promise_buf);
 

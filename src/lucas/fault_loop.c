@@ -163,10 +163,10 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         /* sottrace · syscall ENTER. Read args from the MR snapshot locals
          * (mr_rdi..mr_r9 captured @126-133), NEVER regs.* — ReadRegisters
          * (next line) clobbers MR[4..17] (the K6 bug). Sits AFTER both
-         * stale-redelivery guards so it never logs a phantom syscall. */
+         * stale-redelivery guards so it never logs a synth syscall. */
         {
             uint64_t _tr_args[6] = { mr_rdi, mr_rsi, mr_rdx, mr_r10, mr_r8, mr_r9 };
-            trace_emit_enter(st->slot_index, (uint32_t)st->fake_pid,
+            trace_emit_enter(st->slot_index, (uint32_t)st->synthetic_pid,
                              sysno, _tr_args, (uint64_t)mr_faultip);
         }
 
@@ -222,13 +222,13 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * ELF text range.  Shellcode running from heap/stack/anon-mmap will
          * have RIP outside this range · first hit triggers STAR Tier-2
          * deception.  OpenBSD's msyscall would kill the process; sotOs
-         * traps it into the phantom layer instead.
+         * traps it into the synth layer instead.
          *
          * regs.rip on UnknownSyscall points AT the `syscall` opcode (same
          * convention used by the c3-peek heuristic at line 253 which reads
          * regs.rip+2 for the post-syscall instruction).
          *
-         * Single-fire gate: only one seL4_Call to sentinel per sotbox
+         * Single-fire gate: only one seL4_Call to anomaly per sotbox
          * even if the shellcode issues a tight syscall loop.  Counter
          * keeps incrementing unconditionally for operator forensics. */
         #define LUCAS_TEXT_LOW   0x00400000UL
@@ -264,7 +264,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                     printf("[msyscall] %s pid=%d rip=0x%lx sysno=%u "
                            "audit-only · not promoted\n",
                            st->trusted ? "trusted" : "dynamic",
-                           st->fake_pid, (unsigned long)syscall_site,
+                           st->synthetic_pid, (unsigned long)syscall_site,
                            (unsigned int)sysno);
                     /* N3/D2 · a dynamic box runs real lib code from the mmap
                      * region (outside the PIE text window) · record the
@@ -274,7 +274,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                         static uint64_t sg_dyn_seq;
                         sotguard_event_t ev;
                         memset(&ev, 0, sizeof(ev));
-                        ev.pid = (uint32_t)st->fake_pid;
+                        ev.pid = (uint32_t)st->synthetic_pid;
                         ev.type = SG_EV_FAULT_SYSCALL;
                         ev.timestamp = ++sg_dyn_seq;
                         ev.detail.fault.syscall_nr = (uint32_t)sysno;
@@ -284,17 +284,17 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                 }
             } else if (prev == 0) {
                 printf("[msyscall] pid=%d rip=0x%lx sysno=%u OUTSIDE-TEXT\n",
-                       st->fake_pid, (unsigned long)syscall_site,
+                       st->synthetic_pid, (unsigned long)syscall_site,
                        (unsigned int)sysno);
-                extern seL4_CPtr orch_get_sentinel_ep(void);
-                seL4_CPtr sep = orch_get_sentinel_ep();
+                extern seL4_CPtr orch_get_anomaly_ep(void);
+                seL4_CPtr sep = orch_get_anomaly_ep();
                 if (sep != 0) {
-                    seL4_SetMR(0, (seL4_Word)st->fake_pid);
-                    seL4_SetMR(1, (seL4_Word)SENTINEL_EV_MSYSCALL);
+                    seL4_SetMR(0, (seL4_Word)st->synthetic_pid);
+                    seL4_SetMR(1, (seL4_Word)ANOMALY_EV_MSYSCALL);
                     seL4_SetMR(2, (seL4_Word)syscall_site);
                     seL4_SetMR(3, (seL4_Word)sysno);
                     seL4_Call(sep, seL4_MessageInfo_new(
-                              ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
+                              ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
                 }
                 /* SG-FAULT Phase 2 · also emit into the sotGuard event bus.
                  * Gated by `prev == 0` so we honour the single-fire policy
@@ -303,7 +303,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                     static uint64_t sg_msyscall_seq;
                     sotguard_event_t ev;
                     memset(&ev, 0, sizeof(ev));
-                    ev.pid = (uint32_t)st->fake_pid;
+                    ev.pid = (uint32_t)st->synthetic_pid;
                     ev.type = SG_EV_FAULT_SYSCALL;
                     ev.timestamp = ++sg_msyscall_seq;
                     ev.detail.fault.syscall_nr = (uint32_t)sysno;
@@ -312,7 +312,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                 }
             }
             /* Continue dispatching the syscall normally · let the malware
-             * "succeed" so it commits to its exploit path; sentinel rule
+             * "succeed" so it commits to its exploit path; anomaly rule
              * already promoted to Tier-2 on the first hit. */
         }
 
@@ -331,7 +331,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * names the syscall (and PID) that flipped it to the mtio.h header. */
         {
             extern void lucas_doom_probe_sys(unsigned long sysno, int pid);
-            lucas_doom_probe_sys((unsigned long)sysno, st ? st->fake_pid : -1);
+            lucas_doom_probe_sys((unsigned long)sysno, st ? st->synthetic_pid : -1);
         }
 
         /* L3b-T2: wait4 SaveCaller deferred path.
@@ -359,7 +359,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * above (@299 WAIT4_DEFERRED, @309 EXEC_REPLY_RAW), so ret here is a real
          * code. A deferred (wait4/recv) syscall therefore shows ENTER with no
          * EXIT — which is exactly the hung-syscall signature we want. */
-        trace_emit_exit(st->slot_index, (uint32_t)st->fake_pid,
+        trace_emit_exit(st->slot_index, (uint32_t)st->synthetic_pid,
                         sysno, ret, (uint64_t)regs.rip);
         /* PY6 · generalize PY2 manual-ret simulation.
          * Some CPU/seL4 combos botch the post-syscall `ret`: instead of
@@ -558,7 +558,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         if (owner == NULL || owner == st || !owner->seL4_objects_owned) {
             printf("[lucas] TEARDOWN-RACE · slot=%d pid=%d ifetch-fault faultIP=0x%lx · "
                    "TEXT-owner slot=%d is gone · reaping (stale, not code=139)\n",
-                   st->slot_index, st->fake_pid, (unsigned long)mr0,
+                   st->slot_index, st->synthetic_pid, (unsigned long)mr0,
                    st->text_owner_slot);
             seL4_TCB_Suspend(st->client_tcb);
             {

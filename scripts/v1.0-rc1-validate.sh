@@ -3,10 +3,10 @@
 #
 # Freezes + validates the system accumulated v0.84 → v0.99 as a complete
 # deception host: it does NOT add features — it proves the accumulated arcs
-# (SSH busybox honey shell, F12 operator/attacker toggle, TLS 1.3 + 1.2,
+# (SSH busybox canary shell, F12 operator/attacker toggle, TLS 1.3 + 1.2,
 # JA3S 1.2, Chocolate Doom/SDL, attacker CPython, zero-leak runtime, zero-ENOSYS
 # ABI) still compose without degradation, plus the cross-cutting invariant: no
-# cap fault / CapFault / cspace exhausted / SIGSEGV / phantom-IPC flood anywhere.
+# cap fault / CapFault / cspace exhausted / SIGSEGV / synth-IPC flood anywhere.
 #
 # Each gate boots its OWN QEMU off the SAME clean image (one clean rebuild up
 # front defeats the rwbinstore persist-coupling). Gates run sequentially (the
@@ -40,12 +40,12 @@ say ""
 
 # gate registry:  key | criterion | script | serial-log | hard(1)/soft(0)
 GATES=(
-  "tls13|TLS 1.3 persona nginx + 1.2→mine2g fallback|tools/tls13-gate.sh|/tmp/tls13-gate-serial.log|1"
-  "abi|Linux ABI · ZERO ENOSYS in a honey-shell session|tools/abi-gate.sh|/tmp/sotos-abi-serial.log|1"
-  "python|attacker CPython runs in the honey shell (contained)|tools/python-honey-gate.sh|/tmp/sotos-pyhoney-serial.log|1"
-  "f12|F12 toggles operator (truth) ⇄ attacker (honey) view|tools/f12-gate.sh|/tmp/sotos-f12-serial.log|1"
-  "bbsh|busybox honey shell (serial) base|tools/bbsh-gate.sh|/tmp/sotos-bbsh-gate.log|1"
-  "ssh-busybox|busybox honey shell over real SSH (operator-KVM; env-flaky in sandbox)|tools/ssh-busybox-gate.sh|/tmp/sotos-ssh-bbx-serial.log|0"
+  "tls13|TLS 1.3 response_profile nginx + 1.2→mine2g fallback|tools/tls13-gate.sh|/tmp/tls13-gate-serial.log|1"
+  "abi|Linux ABI · ZERO ENOSYS in a canary-shell session|tools/abi-gate.sh|/tmp/sotos-abi-serial.log|1"
+  "python|attacker CPython runs in the canary shell (contained)|tools/python-canary-gate.sh|/tmp/sotos-pycanary-serial.log|1"
+  "f12|F12 toggles operator (truth) ⇄ attacker (canary) view|tools/f12-gate.sh|/tmp/sotos-f12-serial.log|1"
+  "bbsh|busybox canary shell (serial) base|tools/bbsh-gate.sh|/tmp/sotos-bbsh-gate.log|1"
+  "ssh-busybox|busybox canary shell over real SSH (operator-KVM; env-flaky in sandbox)|tools/ssh-busybox-gate.sh|/tmp/sotos-ssh-bbx-serial.log|0"
   "doom|Chocolate Doom / SDL2 runs|tools/doom-gate.sh|/tmp/sotos-doom-serial.log|0"
 )
 
@@ -89,8 +89,8 @@ say ""
 # normal LUCAS Linux-syscall dispatch path; matching them would false-positive.
 # The remaining FAULT names (CapFault/UserException/NullFault/Timeout) are abnormal
 # (0 in a clean boot), as is "non-syscall fault cap reached". NOTE: a single
-# "[orch] sotShell DNS_PLANT domain=<x>" is the LEGITIMATE demo honey-DNS plant —
-# the phantom flood is thousands of EMPTY-domain plants, detected separately below.
+# "[orch] sotShell DNS_INSTALL domain=<x>" is the LEGITIMATE demo canary-DNS install —
+# the synth flood is thousands of EMPTY-domain installs, detected separately below.
 say "========== composite invariant scan (all gate serial logs) =========="
 FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|Caught fault|exited code=139'
 comp_fail=0
@@ -98,11 +98,11 @@ for key in "${!LOGS[@]}"; do
     f="${LOGS[$key]}"
     [ -f "$f" ] || continue
     n=$(LC_ALL=C grep -aEc "$FAULT_RE" "$f" 2>/dev/null)
-    flood=$(LC_ALL=C grep -ac 'DNS_PLANT domain= rc' "$f" 2>/dev/null)   # EMPTY domain = the phantom flood
+    flood=$(LC_ALL=C grep -ac 'DNS_INSTALL domain= rc' "$f" 2>/dev/null)   # EMPTY domain = the synth flood
     if [ "${n:-0}" -eq 0 ] && [ "${flood:-0}" -lt 20 ]; then say "  clean · $key ($f)";
     else
         [ "${n:-0}"     -gt 0  ] && { say "  FAULT · $key: $n fault/code=139 hit(s) in $f"; comp_fail=1; hard_fail=1; }
-        [ "${flood:-0}" -ge 20 ] && { say "  FLOOD · $key: $flood empty-domain DNS_PLANT (phantom flood) in $f"; comp_fail=1; hard_fail=1; }
+        [ "${flood:-0}" -ge 20 ] && { say "  FLOOD · $key: $flood empty-domain DNS_INSTALL (synth flood) in $f"; comp_fail=1; hard_fail=1; }
     fi
 done
 say ""
@@ -114,7 +114,7 @@ for key in "${!RESULT[@]}"; do printf '  %-14s %s\n' "$key" "${RESULT[$key]}" | 
 say ""
 if [ "$hard_fail" -eq 0 ]; then
     say "========== sotOs v1.0.0-rc1: PASS$( [ "$soft_warn" -ne 0 ] && echo ' (with env-flaky WARNs)') =========="
-    say "  · deception host composes: SSH+TLS honey, F12 truth/attacker, CPython+Doom workloads,"
+    say "  · deception host composes: SSH+TLS canary, F12 truth/attacker, CPython+Doom workloads,"
     say "    zero-ENOSYS ABI, zero-leak runtime — no cap fault / CapFault / cspace / SIGSEGV / flood."
     say "  See docs/v1.0-release-cert.md for the honest cert + Limits."
     exit 0

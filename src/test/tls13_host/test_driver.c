@@ -10,8 +10,8 @@
  * oracle) must be ACCEPTED directly — ServerHello carries that group's
  * key_share, NO HRR, state WAIT_FINISHED, and the X-coord shared secret has the
  * curve's length. */
-#include <net-phantom/tls13.h>
-#include <net-phantom/tls13_keysched.h>
+#include <net-synth/tls13.h>
+#include <net-synth/tls13_keysched.h>
 #include <bearssl.h>
 #include <stdio.h>
 #include <string.h>

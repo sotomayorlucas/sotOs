@@ -2,11 +2,11 @@
 # sotOs · Linux-ABI regression gate.
 #
 # Boots the interactive (virtio-gpu + keyboard) config headless with a QMP
-# socket, types a battery of Linux-ABI-exercising commands into the bbsh honey
+# socket, types a battery of Linux-ABI-exercising commands into the bbsh canary
 # shell over the virtio-keyboard, and asserts the deception-ABI invariants:
 #   Tier 1 · file mutations fire [abi] handlers (mkdir/chmod/symlink)
 #   Tier 3 · dangerous syscalls are captured ([abi-capture] mount/chroot)
-#   Tier 4 · /proc recon reads return the persona (cmdline)
+#   Tier 4 · /proc recon reads return the response_profile (cmdline)
 #   ZERO ENOSYS for the implemented syscalls (the honeypot's biggest tell)
 #
 # Best-effort: the bbsh line-edit + DSR dance can drop a keystroke, so the gate
@@ -51,7 +51,7 @@ chk "Tier 1 · chmod handler fired"       "\[abi\] chmod"
 chk "Tier 1 · symlink handler fired"     "\[abi\] symlink"
 chk "Tier 3 · mount captured (-EPERM)"   "\[abi-capture\] mount"
 chk "Tier 3 · chroot captured (-EPERM)"  "\[abi-capture\] chroot"
-chk "Tier 4 · /proc/cmdline persona"     "BOOT_IMAGE=/boot/vmlinuz"
+chk "Tier 4 · /proc/cmdline response_profile"     "BOOT_IMAGE=/boot/vmlinuz"
 
 # Hard invariant: ZERO ENOSYS for implemented syscalls (the honeypot tell).
 leaks=$(LC_ALL=C grep -aoE "ENOSYS sysno=(58|76|82|83|84|86|88|90|92|94|132|157|161|165|176|188|235|258|260|264|265|266|268|269|316|332|435)" "$SLOG" | sort -u)

@@ -1,5 +1,5 @@
-/* Host test: cc -I include src/net-phantom/inbound_http.c src/test/inbound_http_unit/inbound_http_unit.c -o /tmp/ihu && /tmp/ihu */
-#include <net-phantom/inbound_http.h>
+/* Host test: cc -I include src/net-synth/inbound_http.c src/test/inbound_http_unit/inbound_http_unit.c -o /tmp/ihu && /tmp/ihu */
+#include <net-synth/inbound_http.h>
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>

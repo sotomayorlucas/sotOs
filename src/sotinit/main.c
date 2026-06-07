@@ -59,7 +59,7 @@ int main(int argc, char *argv[]) {
     /* γ · F_persistence PR 5 · wire the audit-emit EP captured from argv[3]
      * into audit_ipc.c.  After this call, sotos_audit_emit seL4_Calls the
      * orch dispatcher (ORCH_OP_AUDIT_APPEND) so events land in the same
-     * sentinel-log ring sotShell queries.  When argv[3] is 0 (root could
+     * anomaly-log ring sotShell queries.  When argv[3] is 0 (root could
      * not mint), set_ep is still called · sotos_audit_emit detects the
      * zero EP and falls back to a "(NO_EP)"-tagged printf. */
     if (argc > 3) {
@@ -72,7 +72,7 @@ int main(int argc, char *argv[]) {
     sotinit_scan_units("/etc/systemd/system");
 
     /* γ · PR 7 · sotfs scan for F_persistence-tagged unit files.  Walks
-     * a hardcoded path list (the agent_deception Stage 7 demo plants
+     * a hardcoded path list (the simulated_attacker Stage 7 demo installs
      * /etc/systemd/system/backdoor.{service,timer}) and seL4_Calls
      * orch's ORCH_OP_F_PERSIST_STAT op to query each path's inode flag.
      * Tagged hits become stub LOADED units with UNIT_FLAG_F_PERSISTENCE

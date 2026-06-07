@@ -59,31 +59,31 @@ typedef struct {
 extern int g_trace_live;
 
 /* --- producers (all called on the orch thread, mid-fault-safe) --- */
-void trace_emit_enter(int slot, uint32_t fake_pid, uint32_t sysno,
+void trace_emit_enter(int slot, uint32_t synthetic_pid, uint32_t sysno,
                       const uint64_t args[6], uint64_t rip);
-void trace_emit_exit (int slot, uint32_t fake_pid, uint32_t sysno,
+void trace_emit_exit (int slot, uint32_t synthetic_pid, uint32_t sysno,
                       int64_t ret, uint64_t rip);
-void trace_emit_tier (int slot, uint32_t fake_pid, uint32_t old_tier,
+void trace_emit_tier (int slot, uint32_t synthetic_pid, uint32_t old_tier,
                       uint32_t new_tier);
-void trace_emit_honey(int slot, uint32_t fake_pid, const char *path);
+void trace_emit_canary(int slot, uint32_t synthetic_pid, const char *path);
 void trace_emit_dns  (uint32_t pid, const char *domain, uint32_t ip_be);
-void trace_emit_accept(int slot, uint32_t fake_pid, uint16_t conn_id,
+void trace_emit_accept(int slot, uint32_t synthetic_pid, uint16_t conn_id,
                        uint32_t remote_ip_be, uint16_t remote_port_be,
                        uint16_t local_port_be);
-void trace_emit_close (int slot, uint32_t fake_pid, uint16_t conn_id,
+void trace_emit_close (int slot, uint32_t synthetic_pid, uint16_t conn_id,
                        uint64_t rx_bytes, uint64_t tx_bytes);
-/* sottrace · an inbound persona reply (HTTP/SSH/HTTPS) was served on conn_id.
+/* sottrace · an inbound response_profile reply (HTTP/SSH/HTTPS) was served on conn_id.
  * local_port is host-order (80/22/443); reply_len is the bytes handed to TCP. */
-void trace_emit_persona(int slot, uint16_t conn_id, uint16_t local_port, uint32_t reply_len);
-/* sottrace · L14a · a honey screenshot view was mapped RO into a Tier-2 client. */
-void trace_emit_honey_screenshot(int slot, uint16_t conn_id, uint32_t reply_len);
+void trace_emit_response_profile(int slot, uint16_t conn_id, uint16_t local_port, uint32_t reply_len);
+/* sottrace · L14a · a canary screenshot view was mapped RO into a Tier-2 client. */
+void trace_emit_canary_screenshot(int slot, uint16_t conn_id, uint32_t reply_len);
 /* sottrace · L14b · synthetic input event(s) injected into a Tier-2 wl_seat client.
  * n_events is the count of wl_pointer/wl_keyboard/wl_touch events injected. */
 void trace_emit_input_inject(int slot, uint16_t conn_id, uint32_t n_events);
-/* sottrace · P2b · a fork-bomb cell was detected and frozen/arm-killed.
- * fake_pid is the offending cell's display pid; attempts is its fork/clone count. */
-void trace_emit_forkbomb_frozen(int slot, uint32_t fake_pid, uint32_t attempts);
-void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path);
+/* sottrace · P2b · a fork-bomb cell was detected and quarantined/terminated.
+ * synthetic_pid is the offending cell's display pid; attempts is its fork/clone count. */
+void trace_emit_forkbomb_quarantined(int slot, uint32_t synthetic_pid, uint32_t attempts);
+void trace_emit_isolated_write_drop(int slot, uint32_t synthetic_pid, const char *path);
 /* sottrace · P3 · a backend FS op (open/read/write) with the resolved VFS path.
  * op = SG_EV_FS_OPEN / SG_EV_FS_READ / SG_EV_FS_WRITE. Read/write callers guard
  * on cursor==0 so it fires once per open (not per chunk). */

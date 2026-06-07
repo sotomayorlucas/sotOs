@@ -3,11 +3,11 @@
  *
  * Minimal implementations that return "harmless" values:
  *   - futex: per-op dispatch with value check (L11-α-2).
- *   - epoll_create1: fake fd 100
+ *   - epoll_create1: synthetic fd 100
  *   - epoll_ctl: 0 (success)
  *   - epoll_wait: 0 (timeout immediately · no events)
  *   - statfs / fstatfs: -ENOSYS (Python importlib degrades gracefully)
- *   - eventfd2: fake fd 101
+ *   - eventfd2: synthetic fd 101
  *   - getcpu: zeros out cpu+node ptrs, returns 0
  *   - madvise: 0 (PyMalloc arena trim · non-fatal)
  *   - ftruncate: 0 (tempfile module)
@@ -67,7 +67,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                                     ? (uint32_t)val3 : ~(uint32_t)0;
             if (wait_bitset == 0) {
                 printf("[futex] WAIT_BITSET pid=%d addr=0x%lx bitset=0 · -EINVAL\n",
-                       st->fake_pid, (unsigned long)addr);
+                       st->synthetic_pid, (unsigned long)addr);
                 return -(int64_t)22;  /* -EINVAL */
             }
             /* Read the userspace value at addr.  If it doesn't equal val,
@@ -86,7 +86,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 if (wait_eagain_throttle <= 5 ||
                     (wait_eagain_throttle & 0xFFFUL) == 0) {
                     printf("[futex] WAIT pid=%d addr=0x%lx expected=%u got=%u · -EAGAIN (#%lu)\n",
-                           st->fake_pid, (unsigned long)addr,
+                           st->synthetic_pid, (unsigned long)addr,
                            (unsigned)val, (unsigned)current,
                            wait_eagain_throttle);
                 }
@@ -119,7 +119,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             st->state             = SOTBOX_STATE_WAITING_FOR_FUTEX;
             st->waiting_reply_cap = cslot;
             printf("[futex] WAIT pid=%d addr=0x%lx val=%u bitset=0x%x · PARKED (cslot=%lu)\n",
-                   st->fake_pid, (unsigned long)addr, (unsigned)val,
+                   st->synthetic_pid, (unsigned long)addr, (unsigned)val,
                    (unsigned)wait_bitset,
                    (unsigned long)cslot);
             return LUCAS_WAIT4_DEFERRED;
@@ -148,7 +148,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
              * This keeps debug visibility while keeping serial quiet. */
             if (n > 0) {
                 printf("[futex] WAKE pid=%d addr=0x%lx n_req=%u woken=%d\n",
-                       st->fake_pid, (unsigned long)addr,
+                       st->synthetic_pid, (unsigned long)addr,
                        (unsigned)val, n);
             } else {
                 static unsigned long wake_vacant_throttle = 0;
@@ -156,7 +156,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 if (wake_vacant_throttle <= 5 ||
                     (wake_vacant_throttle & 0xFFFUL) == 0) {
                     printf("[futex] WAKE pid=%d addr=0x%lx n_req=%u woken=0 (vacant #%lu)\n",
-                           st->fake_pid, (unsigned long)addr,
+                           st->synthetic_pid, (unsigned long)addr,
                            (unsigned)val, wake_vacant_throttle);
                 }
 
@@ -190,11 +190,11 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 int slot = (st->slot_index >= 0 &&
                             st->slot_index < MUSL_VACANT_SLOTS)
                            ? st->slot_index : 0;
-                /* L7 · if the slot has been recycled (different fake_pid),
+                /* L7 · if the slot has been recycled (different synthetic_pid),
                  * reset the streak so we don't inherit pthread_test's
                  * residual count when Python lands on the same slot. */
-                if (vacant_streak[slot].owner_pid != st->fake_pid) {
-                    vacant_streak[slot].owner_pid = st->fake_pid;
+                if (vacant_streak[slot].owner_pid != st->synthetic_pid) {
+                    vacant_streak[slot].owner_pid = st->synthetic_pid;
                     vacant_streak[slot].addr      = 0;
                     vacant_streak[slot].streak    = 0;
                 }
@@ -244,7 +244,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                                           addr2, nr_requeue,
                                           check_cmp, (uint32_t)val3);
             printf("[futex] REQUEUE pid=%d addr=0x%lx addr2=0x%lx wake=%d requeue=%d cmp=%d rc=%d\n",
-                   st->fake_pid, (unsigned long)addr,
+                   st->synthetic_pid, (unsigned long)addr,
                    (unsigned long)addr2, nr_wake, nr_requeue,
                    check_cmp, rc);
             return (int64_t)rc;
@@ -261,7 +261,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                                           addr2, nr_wake2,
                                           (uint32_t)val3);
             printf("[futex] WAKE_OP pid=%d addr=0x%lx addr2=0x%lx wake=%d wake2=%d val3=0x%x rc=%d\n",
-                   st->fake_pid, (unsigned long)addr,
+                   st->synthetic_pid, (unsigned long)addr,
                    (unsigned long)addr2, nr_wake, nr_wake2,
                    (unsigned)val3, rc);
             return (int64_t)rc;

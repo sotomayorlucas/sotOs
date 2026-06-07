@@ -2,7 +2,7 @@
  * Byte-exact mpint/string vectors (RFC 4251 §5) incl. the 256-byte RSA-modulus
  * boundary (>127 kept length, +1 leading-zero) — the load-bearing case the
  * 5-critic flagged. Build: just test-ssh-kex-unit. */
-#include <net-phantom/ssh_wire.h>
+#include <net-synth/ssh_wire.h>
 #include <stdio.h>
 #include <string.h>
 

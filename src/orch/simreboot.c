@@ -45,9 +45,9 @@
  * exported way to reach it from outside lucas. */
 extern struct sotfs_graph *backends_sotfs_get_graph(void);
 
-/* α · PR 9 · sentinel-log writer · defined non-static in src/orch/main.c.
+/* α · PR 9 · anomaly-log writer · defined non-static in src/orch/main.c.
  * Same address space (orch) · direct C call, no IPC. */
-extern void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
+extern void orch_anomaly_log_append(uint32_t pid, uint16_t kind,
                                      uint64_t arg0, uint64_t arg1);
 
 /* Bump per simreboot · feeds the CHECKPOINT payload's epoch_seq +
@@ -60,10 +60,10 @@ int orch_simreboot_cascade(void)
     int rc;
 
     /* α · PR 9 · audit event · operator marks the boundary in the
-     * sentinel-log timeline.  arg0 = simreboot count BEFORE this
+     * anomaly-log timeline.  arg0 = simreboot count BEFORE this
      * cascade runs (matches the count Phase 1's CHECKPOINT stamps
      * for the new epoch · g_simreboot_count + 1 lands AFTER). */
-    orch_sentinel_log_append(0, SOTGUARD_KIND_SIMREBOOT_BEGIN,
+    orch_anomaly_log_append(0, SOTGUARD_KIND_SIMREBOOT_BEGIN,
                               (uint64_t)g_simreboot_count, 0);
 
     printf("[root] simreboot · phase 1/5 · checkpoint WAL\n");
@@ -105,7 +105,7 @@ int orch_simreboot_cascade(void)
 
     /* Phase 4 · respawn Path D children (re-run boot Phase 1+2 per peer).
      * Scope-reduced: respawn requires the destroy from Phase 3 first.
-     * The existing peers (sentinel / phantom / procd) remain live across
+     * The existing peers (anomaly / synth / procd) remain live across
      * the simreboot · they keep their state.  The in-process sotfs
      * subsystem persists too because it lives in orch's vspace (which
      * also survives).  The "respawn" idea here is satisfied implicitly:
@@ -147,7 +147,7 @@ int orch_simreboot_cascade(void)
     /* α · PR 9 · audit event · arg0 = g_simreboot_count (post-bump
      * from Phase 1 above · matches the new epoch_seq that the
      * CHECKPOINT just stamped). */
-    orch_sentinel_log_append(0, SOTGUARD_KIND_SIMREBOOT_END,
+    orch_anomaly_log_append(0, SOTGUARD_KIND_SIMREBOOT_END,
                               (uint64_t)g_simreboot_count, 0);
 
     printf("[root] simreboot complete · uptime continuation\n");

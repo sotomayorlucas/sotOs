@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# sotOs · SSH busybox honey-shell Phase-B gate (v0.84.0-ssh-busybox)
+# sotOs · SSH busybox canary-shell Phase-B gate (v0.84.0-ssh-busybox)
 # A real ssh -tt logs in (2 rejects → 3rd accepted) and gets a REAL busybox sh -i
-# at Tier-2 over the encrypted SSH channel: cat /etc/passwd = honey, write =
+# at Tier-2 over the encrypted SSH channel: cat /etc/passwd = canary, write =
 # mirror-drop, exit clean. Asserts ZERO invalid-cap/CapFault/cspace/MAC faults.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
@@ -31,8 +31,8 @@ ASK=/tmp/sotos-askpass.sh; printf '#!/bin/sh\necho hunter2\n' > "$ASK"; chmod +x
 echo "=== SSH BUSYBOX PHASE-B gate ==="; fail=0
 sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }; cg(){ LC_ALL=C grep -aic "$1" "$CLOG"; }
 [ "$(sg 'ssh-shell:.*entering fault loop')" -ge 1 ] && echo "PASS · orch spawned busybox sh -i over SSH" || { echo "FAIL · busybox not spawned"; fail=1; }
-[ "$(sg '\[phantom-srv\] SSH cred conn=')" -ge 2 ] && echo "PASS · creds captured (>=2)" || { echo "FAIL · cred capture"; fail=1; }
-{ [ "$(sg 'HONEY path=/etc/passwd')" -ge 1 ] || [ "$(cg 'root:')" -ge 1 ]; } && echo "PASS · honey /etc/passwd served over SSH" || { echo "FAIL · no honey passwd"; fail=1; }
+[ "$(sg '\[synth-srv\] SSH cred conn=')" -ge 2 ] && echo "PASS · creds captured (>=2)" || { echo "FAIL · cred capture"; fail=1; }
+{ [ "$(sg 'CANARY path=/etc/passwd')" -ge 1 ] || [ "$(cg 'root:')" -ge 1 ]; } && echo "PASS · canary /etc/passwd served over SSH" || { echo "FAIL · no canary passwd"; fail=1; }
 { [ "$(sg 'silently dropped')" -ge 1 ] || [ "$(cg 'Permission denied')" -ge 1 ]; } && echo "PASS · Tier-2 mirror-drop on write" || echo "WARN · mirror-drop not confirmed"
 [ "$(sg 'ssh-shell: busybox exited')" -ge 1 ] && echo "PASS · clean exit + SHELL_EOF" || echo "WARN · clean-exit marker not seen"
 # Catch every abnormal fault class (mirrors the v1-rc1 composite scan): MAC,

@@ -2,7 +2,7 @@
  *
  * Path D process spawned by root. Owns the authoritative composition
  * of every sotOs process (TCB+CSpace+VSpace+tier+functor) and acts as
- * the policy gate for tier/functor mutations from Sentinel.
+ * the policy gate for tier/functor mutations from Anomaly.
  *
  * argv[0] = "sotOs-procd"
  * argv[1] = procd listen EP slot in procd's CSpace
@@ -100,7 +100,7 @@ extern procd_reply_t procd_handle_getpgid    (const procd_request_t *req,
                                                uint32_t target_pid);
 /* PR 10 · badge-gated tier mutation + functor rebind.  Both ops carry
  * the caller badge as their first argument so the handler can verify
- * the sentinel's badged-EP origin before mutating proc_t under the
+ * the anomaly's badged-EP origin before mutating proc_t under the
  * seqlock.  Any other badge / unbadged caller is rejected with -EPERM
  * and a PROCD_EV_BADGE_REJECT audit event. */
 extern procd_reply_t procd_handle_set_tier   (seL4_Word badge,
@@ -237,12 +237,12 @@ int main(int argc, char *argv[]) {
             req.clone.tls           = (uint64_t)seL4_GetMR(3);
             req.clone.child_tid_ptr = (uint64_t)seL4_GetMR(4);
         } else if (op == PROCD_OP_THREAD_EXIT) {
-            /* PR 8 · thread exit · MR(2) is the procd-assigned fake_tid
+            /* PR 8 · thread exit · MR(2) is the procd-assigned synthetic_tid
              * from the matching OP_CLONE reply. */
             req.thread_exit.tid     = (uint32_t)seL4_GetMR(2);
         } else if (op == PROCD_OP_SET_ROBUST) {
             /* PR 13 · per-thread robust_list_head registration.
-             * MR(2) = procd-assigned tid (0 = main thread sentinel).
+             * MR(2) = procd-assigned tid (0 = main thread anomaly).
              * MR(3) = user vaddr of the robust_list_head struct. */
             req.set_robust.tid         = (uint32_t)seL4_GetMR(2);
             req.set_robust.robust_head = (uint64_t)seL4_GetMR(3);
@@ -329,7 +329,7 @@ int main(int argc, char *argv[]) {
                 rep = procd_handle_setsid(&req);
                 /* No event published for setsid in PR 9 · the audit cursor
                  * doesn't need a wake for pure accounting changes.  PR 10+
-                 * may add PROCD_EV_SETSID once sentinel needs to observe
+                 * may add PROCD_EV_SETSID once anomaly needs to observe
                  * session-leader transitions. */
                 break;
             case PROCD_OP_SETPGID: {
@@ -345,8 +345,8 @@ int main(int argc, char *argv[]) {
             }
             /* PR 10 · OP_SET_TIER · badge-gated authoritative tier mutation.
              * MR(2) = new tier (0..3).  Caller badge (read from seL4_Recv
-             * above) is BADGE_SENTINEL_OP_SET_TIER (0xA009) when the
-             * sentinel's badged procd EP is used; the handler rejects
+             * above) is BADGE_ANOMALY_OP_SET_TIER (0xA009) when the
+             * anomaly's badged procd EP is used; the handler rejects
              * everything else with -EPERM.  Publishes EV_TIER_CHANGED +
              * EV_FUNCTOR_REBOUND on success · wake subscribers so the
              * cross-vspace SHM readers (PR 14+) observe the new tier

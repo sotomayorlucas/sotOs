@@ -53,7 +53,7 @@ bool sotos_path_is_cred_sensitive(const char *path) {
      * deliberately EXCLUDED: it is world-readable and read by routine
      * libc/NSS calls (getpwuid, login, ls -l), so weighting it as
      * cred-access falsely promotes benign processes to Tier 1.  The
-     * actual secrets (hashes, sudoers) stay.  (/honey-* paths are
+     * actual secrets (hashes, sudoers) stay.  (/canary-* paths are
      * covered by the prefix rule below, so they are NOT listed here.) */
     static const char *const exact[] = {
         "/etc/shadow", "/etc/gshadow", "/etc/sudoers",
@@ -62,9 +62,9 @@ bool sotos_path_is_cred_sensitive(const char *path) {
     for (int i = 0; exact[i]; i++)
         if (strcmp(path, exact[i]) == 0) return true;
 
-    /* 2. Honey mount (vfs aliases /honey-* to the sotfs honey plant ·
+    /* 2. Canary mount (vfs aliases /canary-* to the sotfs canary install ·
      * includes /honey-aws-creds). */
-    if (sotos_path_starts_with(path, "/honey-")) return true;
+    if (sotos_path_starts_with(path, "/canary-")) return true;
 
     /* 3. SSH / cloud key material. */
     if (sotos_path_starts_with(path, "/root/.ssh/")) return true;

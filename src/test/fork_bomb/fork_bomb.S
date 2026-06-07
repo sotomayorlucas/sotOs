@@ -4,8 +4,8 @@
  * No libc, no PT_INTERP, no relocations.  Tiny x86_64 binary that calls
  * fork() in a tight loop FAR past SOTBOX_FORK_QUOTA (16).  The OS is
  * expected to detect the abusive fork rate (per-cell attempt quota),
- * freeze the cell (Tier-2 + suspend subtree) and arm-kill it — so the
- * exit_group() below is never actually reached once frozen.
+ * quarantine the cell (Tier-2 + suspend subtree) and terminate it — so the
+ * exit_group() below is never actually reached once quarantined.
  *
  * Build (matches fork_test.bin recipe):
  *   gcc -no-pie -nostdlib -static -Wl,--build-id=none -o fork_bomb.bin fork_bomb.S
@@ -28,7 +28,7 @@ _start:
     dec %r12
     jnz .Lloop
 
-    /* exit_group(0) · sys 231 · (unreached once frozen) */
+    /* exit_group(0) · sys 231 · (unreached once quarantined) */
     mov $231, %rax
     xor %rdi, %rdi
     syscall

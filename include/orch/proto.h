@@ -26,71 +26,71 @@
 #define ORCH_OP_SPAWN_NATIVE  5
 
 /* A2 / L4-Phase-B: runtime tier promotion.
- * MR(0) = pid (fake_pid, i.e. slot+1), MR(1) = tier (0/1/2).
+ * MR(0) = pid (synthetic_pid, i.e. slot+1), MR(1) = tier (0/1/2).
  * Returns label=0 on success, label=1 (pid out of range),
  * label=2 (pid not found). */
 #define ORCH_OP_PROMOTE_TIER  6
 
-/* A3-Phase-B: sentinel event from orch → external sentinel process.
- * MR(0) = pid       (sotbox fake_pid)
- * MR(1) = event_kind (1 = SENTINEL_EV_WRITE)
+/* A3-Phase-B: anomaly event from orch → external anomaly process.
+ * MR(0) = pid       (sotbox synthetic_pid)
+ * MR(1) = event_kind (1 = ANOMALY_EV_WRITE)
  * MR(2) = arg        (bytes written or similar)
  */
-#define ORCH_OP_SENTINEL_EVENT 7
+#define ORCH_OP_ANOMALY_EVENT 7
 
-/* Sentinel event kinds (used in MR(1) of ORCH_OP_SENTINEL_EVENT). */
-#define SENTINEL_EV_WRITE            1
-#define SENTINEL_EV_OPERATOR_PROMOTE 2
-#define SENTINEL_EV_PLEDGE_VIOLATION 3
-#define SENTINEL_EV_NET_PRECOMMIT    4  /* sotNet-δ Phase 2 · per-tx pre-commit hook */
-#define SENTINEL_EV_CURVATURE        5  /* sotFS-θ rule fires · curvature anomaly */
-#define SENTINEL_EV_DNS_HIT          6  /* sotNet-ε Phase 2 · honey-domain lookup hit
+/* Anomaly event kinds (used in MR(1) of ORCH_OP_ANOMALY_EVENT). */
+#define ANOMALY_EV_WRITE            1
+#define ANOMALY_EV_OPERATOR_PROMOTE 2
+#define ANOMALY_EV_PLEDGE_VIOLATION 3
+#define ANOMALY_EV_NET_PRECOMMIT    4  /* sotNet-δ Phase 2 · per-tx pre-commit hook */
+#define ANOMALY_EV_CURVATURE        5  /* sotFS-θ rule fires · curvature anomaly */
+#define ANOMALY_EV_DNS_HIT          6  /* sotNet-ε Phase 2 · canary-domain lookup hit
                                          *  MR(0) = pid             (0 = system / bootstrap)
-                                         *  MR(1) = SENTINEL_EV_DNS_HIT
-                                         *  MR(2) = ip_be            (phantom A record, network byte order)
+                                         *  MR(1) = ANOMALY_EV_DNS_HIT
+                                         *  MR(2) = ip_be            (synth A record, network byte order)
                                          *  MR(3..9) = domain[0..55] (null-padded ASCII · up to 56 bytes
                                          *                            packed 8 bytes per word, MR(3)=bytes 0..7) */
-#define SENTINEL_EV_TCP_OPEN         7  /* sotNet-δ-2 · TCP connection open (audit + auto-promote)
-                                         *  MR(0) = pid              (originating sotbox fake_pid · 0 = passive/unattributed)
-                                         *  MR(1) = SENTINEL_EV_TCP_OPEN
+#define ANOMALY_EV_TCP_OPEN         7  /* sotNet-δ-2 · TCP connection open (audit + auto-promote)
+                                         *  MR(0) = pid              (originating sotbox synthetic_pid · 0 = passive/unattributed)
+                                         *  MR(1) = ANOMALY_EV_TCP_OPEN
                                          *  MR(2) = remote_ip_be     (peer IP, network byte order)
                                          *  MR(3) = (remote_port_be << 16) | local_port_be (packed ports) */
-#define SENTINEL_EV_MSYSCALL         8  /* OBSD-ε · syscall RIP-origin check (msyscall/pinsyscalls).
+#define ANOMALY_EV_MSYSCALL         8  /* OBSD-ε · syscall RIP-origin check (msyscall/pinsyscalls).
                                          * Fired by lucas_handle_one_fault when the syscall site
                                          * (rip - 2) is outside the legitimate ELF .text range ·
                                          * STAR Tier-2 auto-promote (shellcode deception).
-                                         *  MR(0) = pid    (sotbox fake_pid)
-                                         *  MR(1) = SENTINEL_EV_MSYSCALL
+                                         *  MR(0) = pid    (sotbox synthetic_pid)
+                                         *  MR(1) = ANOMALY_EV_MSYSCALL
                                          *  MR(2) = rip    (syscall site address)
                                          *  MR(3) = sysno  (attempted syscall number) */
 
 /* Spec B · weighted-suspicion signals (sync-origin · ride a lucas Call).
- * For these kinds the sentinel reply carries the authoritative target
+ * For these kinds the anomaly reply carries the authoritative target
  * tier in MR(0) (0/1/2); the caller (lucas) applies it via lucas_set_tier.
  * Values 16+ stay below sotguard/event.h's reserved 0x70 band. */
-#define SENTINEL_EV_CRED_ACCESS     16  /* MR(2) = cred path category (0 = generic) */
-#define SENTINEL_EV_UNLINK          17  /* MR(2) = bit0: unlinked path was cred/honey */
-#define SENTINEL_EV_EXEC            18  /* MR(2) = 0 (reserved) */
+#define ANOMALY_EV_CRED_ACCESS     16  /* MR(2) = cred path category (0 = generic) */
+#define ANOMALY_EV_UNLINK          17  /* MR(2) = bit0: unlinked path was cred/canary */
+#define ANOMALY_EV_EXEC            18  /* MR(2) = 0 (reserved) */
 
 /* procd PR 15 · audit-trail bridge.  procd publishes events through its
  * SHM ring; orch drains them and re-emits the load-bearing ones into the
- * unified sentinel-log so the operator sees a single timeline.  We do NOT
+ * unified anomaly-log so the operator sees a single timeline.  We do NOT
  * map one-to-one to PROCD_EV_* · only the events that matter to a human
  * operator triaging an incident get a dedicated kind.  Everything else
- * collapses to SENTINEL_EV_PROCD_OTHER with the original kind in arg1
+ * collapses to ANOMALY_EV_PROCD_OTHER with the original kind in arg1
  * (so curious operators can still decode rare events from the dump). */
-#define SENTINEL_EV_PROCD_PROC_BORN        9   /* arg0=slot (fake_pid · same field) */
-#define SENTINEL_EV_PROCD_PROC_EXITED     10   /* arg0=slot · arg1=exit_code */
-#define SENTINEL_EV_PROCD_TIER_CHANGED    11   /* arg0=slot · arg1=new_tier */
-#define SENTINEL_EV_PROCD_FUNCTOR_REBOUND 12   /* arg0=slot · arg1=functor_id */
-#define SENTINEL_EV_PROCD_PHANTOM_FORK    13   /* arg0=child_slot · arg1=parent_slot */
-#define SENTINEL_EV_PROCD_DENIED_TIER3    14   /* arg0=slot · arg1=op */
-#define SENTINEL_EV_PROCD_OTHER           15   /* arg0=slot · arg1=PROCD_EV_* kind
+#define ANOMALY_EV_PROCD_PROC_BORN        9   /* arg0=slot (synthetic_pid · same field) */
+#define ANOMALY_EV_PROCD_PROC_EXITED     10   /* arg0=slot · arg1=exit_code */
+#define ANOMALY_EV_PROCD_TIER_CHANGED    11   /* arg0=slot · arg1=new_tier */
+#define ANOMALY_EV_PROCD_FUNCTOR_REBOUND 12   /* arg0=slot · arg1=functor_id */
+#define ANOMALY_EV_PROCD_SYNTH_FORK    13   /* arg0=child_slot · arg1=parent_slot */
+#define ANOMALY_EV_PROCD_DENIED_TIER3    14   /* arg0=slot · arg1=op */
+#define ANOMALY_EV_PROCD_OTHER           15   /* arg0=slot · arg1=PROCD_EV_* kind
                                                  *   catch-all for thread lifecycle,
                                                  *   exec_ok, sigchld, errors, etc. */
 
 typedef struct orch_promote_msg {
-    int pid;     /* sotBox fake_pid */
+    int pid;     /* sotBox synthetic_pid */
     int tier;    /* 0/1/2 */
 } orch_promote_msg_t;
 
@@ -98,18 +98,18 @@ typedef struct orch_promote_msg {
 
 typedef struct orch_status_entry {
     int      slot_index;       /* -1 = unused slot · -2 = zombie marker */
-    int      fake_pid;
+    int      synthetic_pid;
     int      exit_code;
     int      state;            /* sotbox_state_t value */
     int      tier;             /* 0 / 1 / 2 (per spec) */
-    int      ghost_rollback_count;  /* L6: writes silenced in Tier 1 */
-    int      honey_read_count;      /* L8: Tier 2 honey-file reads */
+    int      silenced_write_count;  /* L6: writes silenced in Tier 1 */
+    int      canary_read_count;      /* L8: Tier 2 canary-file reads */
     uint32_t pledge_violations;     /* obsd-δ: pledge violation count */
-    uint32_t sentinel_triggers;     /* A3: sentinel rules fired on this sotbox */
-    uint32_t phantom_redirects;     /* STAR Tier-2: per-pid phantom redirect count */
+    uint32_t anomaly_triggers;     /* A3: anomaly rules fired on this sotbox */
+    uint32_t synth_redirects;     /* STAR Tier-2: per-pid synth redirect count */
     uint32_t curvature_alerts;      /* STAR pillar 4 · Forman-Ricci curvature alerts */
     uint32_t display_pid;          /* OBSD-ζ · sotbox-visible getpid result */
-    char     name[12];         /* program name (trimmed · was 16, -4 for sentinel field) */
+    char     name[12];         /* program name (trimmed · was 16, -4 for anomaly field) */
 } orch_status_entry_t;        /* 7*4 + 4 + 4 + 4 + 4 + 4 + 12 = 60 bytes */
 
 typedef struct orch_status_reply {
@@ -135,12 +135,12 @@ typedef struct orch_bootstrap_info {
     /* virtio-blk Phase 2b · x86 IO_Port cap in orch's CSpace, 0 if not delegated.
      * TODO: tighten to sub-range 0xCF8-0xCFF + virtio device ports once BAR0 is known. */
     uint64_t  io_port_slot;
-    /* Path D · EP that orch sends sentinel events on (badged BADGE_ORCH_SENTINEL_EVENT=0xA004).
-     * 0 if sentinel was not pre-spawned by root (A3-Phase-B disabled). */
-    uint64_t  sentinel_event_ep_slot;
-    /* sotNet-γ Phase 3-A · Path D · EP that orch/phantom.c sends PHANTOM_REDIRECT events on.
-     * 0 if sotOs-net-phantom was not pre-spawned by root (Phase 3-A disabled). */
-    uint64_t  phantom_event_ep_slot;
+    /* Path D · EP that orch sends anomaly events on (badged BADGE_ORCH_ANOMALY_EVENT=0xA004).
+     * 0 if anomaly was not pre-spawned by root (A3-Phase-B disabled). */
+    uint64_t  anomaly_event_ep_slot;
+    /* sotNet-γ Phase 3-A · Path D · EP that orch/synth.c sends SYNTH_REDIRECT events on.
+     * 0 if sotOs-net-synth was not pre-spawned by root (Phase 3-A disabled). */
+    uint64_t  synth_event_ep_slot;
     /* procd PR 4 · notification cap that procd Signals after publishing
      * to the event ring.  Orch seL4_Polls on this on every main-loop
      * pass and drains the ring (when SHM cross-mapping lands in PR 5).
@@ -164,12 +164,12 @@ typedef struct orch_bootstrap_info {
      * truth. */
     uint64_t  procd_listen_ep_slot;
     /* procd PR 10 · BADGED listen-EP cap in orch's CSpace with badge
-     * BADGE_SENTINEL_OP_SET_TIER (0xA009) · used by lucas_set_tier() to
+     * BADGE_ANOMALY_OP_SET_TIER (0xA009) · used by lucas_set_tier() to
      * dual-write tier mutations to procd.  Distinct from
      * procd_listen_ep_slot (unbadged) because OP_SET_TIER / OP_REBIND_FUNCTOR
      * are badge-gated · the unbadged cap can't drive them.  0 if procd
      * was not pre-spawned or the badged mint failed · lucas_set_tier
-     * still flips is_ghost/is_shadow (demo invariant); procd just doesn't
+     * still flips writes_silenced/is_isolated (demo invariant); procd just doesn't
      * accumulate the authoritative tier history in that case. */
     uint64_t  procd_set_tier_ep_slot;
     /* β · PR 5 · sotinit listen-EP cap in orch's CSpace.  Minted by root
@@ -215,12 +215,12 @@ typedef struct orch_bootstrap_info {
      * existing EP-slot field · root serializes word-by-word). */
     uint64_t  bytepipe2_ready;
     /* L14a-A1 · shadow compositor listen EP cap in orch's CSpace.
-     * Root mints the wayland-shadow process's listen EP into orch so a later
+     * Root mints the wayland-canary process's listen EP into orch so a later
      * task can route flagged-hostile clients to the shadow (away from the
      * honest compositor).  0 if shadow was not pre-spawned or mint failed
      * → L14a deception routing disabled. */
-    uint64_t  wayland_shadow_ep_slot;
-    /* SSH honey shell (Phase B) · 1 if root mapped the THIRD (shell) byte-pipe
+    uint64_t  wayland_canary_ep_slot;
+    /* SSH canary shell (Phase B) · 1 if root mapped the THIRD (shell) byte-pipe
      * ring pair (SPSC rings at BYTEPIPE_SHELL_IN_VADDR / BYTEPIPE_SHELL_OUT_VADDR ·
      * see include/sotnet/bytepipe.h).  0 = SSH busybox shell disabled (Phase A
      * CHANNEL_DATA echo fallback).  Appended as the LAST field (no layout/word-
@@ -234,7 +234,7 @@ typedef struct orch_bootstrap_info {
  *   binname[64]          — null-padded CPIO filename of the ELF to spawn
  *   argc (uint32_t)      — number of argv strings (not including NULL terminator)
  *   profile (uint32_t)   — lucas_profile_t: 0=ALPINE (default) 1=UBUNTU
- *   initial_tier (uint32_t) — L6: 0=Tier0 pass-through, 1=Tier1 ghost mode
+ *   initial_tier (uint32_t) — L6: 0=Tier0 pass-through, 1=Tier1 silenced mode
  *   trusted (uint32_t)   — SP1: 1 = operator-trusted; monitor never promotes
  *                          (occupies the former `pad1` reserved slot)
  *   pledge (uint64_t)   — obsd-δ: pledge template; 0 = use default (PLEDGE_ALL)
@@ -251,7 +251,7 @@ typedef struct orch_spawn_msg {
     char     binname[ORCH_SPAWN_BINNAME_BYTES];
     uint32_t argc;
     uint32_t profile;       /* lucas_profile_t · 0=ALPINE 1=UBUNTU */
-    uint32_t initial_tier;  /* L6: 0=Tier0 1=Tier1 Ghost Mode */
+    uint32_t initial_tier;  /* L6: 0=Tier0 1=Tier1 Silenced Mode */
     uint32_t trusted;       /* SP1 · 1 = operator-trusted · monitor never promotes
                              * (reuses the former pad1 alignment slot) */
     uint64_t pledge;        /* obsd-δ: pledge template; 0 = default (PLEDGE_ALL) */
@@ -274,18 +274,18 @@ typedef struct orch_net_flows_reply {
  * MR layout for each op is described inline below. */
 #define ORCH_OP_SOTFS_LS    10
 #define ORCH_OP_SOTFS_CAT   11
-#define ORCH_OP_SOTFS_PLANT 12
+#define ORCH_OP_SOTFS_INSTALL 12
 #define ORCH_OP_SOTFS_MKDIR 13
 #define ORCH_OP_SOTFS_RM    14
 
-/* sotNet-γ Phase 3-A · phantom server event from orch → sotOs-net-phantom.
- * Fired by phantom_record_redirect() when a Tier 2 sotbox calls sendto.
- * MR(0) = pid          (sotbox fake_pid)
+/* sotNet-γ Phase 3-A · synth server event from orch → sotOs-net-synth.
+ * Fired by synth_record_redirect() when a Tier 2 sotbox calls sendto.
+ * MR(0) = pid          (sotbox synthetic_pid)
  * MR(1) = dst_ip_be    (destination IP, network byte order)
  * MR(2) = dst_port_be  (destination port, network byte order)
  * MR(3) = len          (payload length in bytes)
  */
-#define ORCH_OP_PHANTOM_REDIRECT 15
+#define ORCH_OP_SYNTH_REDIRECT 15
 
 /* One directory entry returned by ORCH_OP_SOTFS_LS. */
 typedef struct orch_sotfs_dirent {
@@ -317,14 +317,14 @@ typedef struct orch_sotfs_path_req {
     char path[ORCH_SOTFS_PATH_MAX];
 } orch_sotfs_path_req_t;
 
-/* PLANT request: path + content packed. */
-#define ORCH_SOTFS_PLANT_CONTENT_MAX 256
-typedef struct orch_sotfs_plant_req {
+/* INSTALL request: path + content packed. */
+#define ORCH_SOTFS_INSTALL_CONTENT_MAX 256
+typedef struct orch_sotfs_install_req {
     char path[ORCH_SOTFS_PATH_MAX];
     uint32_t content_len;
     uint32_t pad0;
-    char content[ORCH_SOTFS_PLANT_CONTENT_MAX];
-} orch_sotfs_plant_req_t;
+    char content[ORCH_SOTFS_INSTALL_CONTENT_MAX];
+} orch_sotfs_install_req_t;
 
 /* sotnano · chunked offset I/O (op codes 26/27). */
 #define ORCH_OP_SOTFS_WRITE_AT 26
@@ -350,18 +350,18 @@ typedef struct orch_bench_req {
  * Phase 1) then power off the QEMU VM via the ACPI PM1a S5 port.  No payload. */
 #define ORCH_OP_POWEROFF 30
 
-/* sotNet-γ-3-ε · operator plants a per-destination phantom persona at runtime.
- * sotShell `phantom-plant <a.b.c.d> <port> <persona>` → orch → phantom.
+/* sotNet-γ-3-ε · operator installs a per-destination synth response_profile at runtime.
+ * sotShell `synth-install <a.b.c.d> <port> <response_profile>` → orch → synth.
  * MR(0) = dst_ip_be   (destination IP, network byte order)
  * MR(1) = dst_port_be (destination port, network byte order)
- * MR(2) = persona_kind (persona_kind_t · see include/net-phantom/personae.h)
+ * MR(2) = response_profile_kind (response_profile_kind_t · see include/net-synth/response_profiles.h)
  */
-#define ORCH_OP_PHANTOM_PLANT 31
+#define ORCH_OP_SYNTH_INSTALL 31
 
 /* N2-T · inbound framed transport · drive the inbound byte-pipe (in_c2p) from
- * an external request and read the phantom's reply (in_p2c).  Opcodes 1-34 are
+ * an external request and read the synth's reply (in_p2c).  Opcodes 1-34 are
  * all taken; 35 is the next free value. */
-#define ORCH_OP_PHANTOM_INBOUND 35
+#define ORCH_OP_SYNTH_INBOUND 35
 void orch_inbound_push(uint16_t conn_id, uint16_t local_port, const uint8_t *data, uint32_t len);
 
 #define ORCH_SOTFS_WRITE_AT_CHUNK 256
@@ -399,63 +399,63 @@ _Static_assert(sizeof(orch_sotfs_read_at_reply_t)  <= 120 * sizeof(long),
                "read_at reply exceeds seL4 MR budget");
 
 /* sotNet-ζ · DNS deception operator interface.
- * ORCH_OP_DNS_LIST  · list all honey domain entries.
- * ORCH_OP_DNS_PLANT · operator plants a new honey domain at runtime.
+ * ORCH_OP_DNS_LIST  · list all canary domain entries.
+ * ORCH_OP_DNS_INSTALL · operator installs a new canary domain at runtime.
  */
 #define ORCH_OP_DNS_LIST  16
-#define ORCH_OP_DNS_PLANT 17
+#define ORCH_OP_DNS_INSTALL 17
 
-/* sotNet-γ Phase 3-C · phantom server sends synthetic response BACK to orch.
+/* sotNet-γ Phase 3-C · synth server sends synthetic response BACK to orch.
  * Orch queues it for the originating sotbox's next recvfrom() (Phase 3-D).
- * MR(0) = pid          (sotbox fake_pid)
- * MR(1) = src_ip_be    (phantom's source IP, network byte order)
- * MR(2) = src_port_be  (phantom's source port, network byte order)
+ * MR(0) = pid          (sotbox synthetic_pid)
+ * MR(1) = src_ip_be    (synth's source IP, network byte order)
+ * MR(2) = src_port_be  (synth's source port, network byte order)
  * MR(3) = body_len     (byte count, max 64)
  * MR(4..) = body bytes packed 8 bytes per word (ceil(body_len/8) words)
  */
-#define ORCH_OP_PHANTOM_RESPONSE 18
+#define ORCH_OP_SYNTH_RESPONSE 18
 
-/* sotNet-γ Phase 3-D-2 · operator-driven phantom redirect trigger.
- * sotShell command `phantom-trigger <dst_ip> <dst_port>` synthesizes a Tier 2
+/* sotNet-γ Phase 3-D-2 · operator-driven synth redirect trigger.
+ * sotShell command `synth-trigger <dst_ip> <dst_port>` synthesizes a Tier 2
  * sendto-style redirect on demand, exercising the close-the-loop path for
  * operator demos without needing a real Tier 2 sotbox transmission.
  * MR(0) = dst_ip_be    (destination IP, network byte order)
  * MR(1) = dst_port_be  (destination port, network byte order)
  */
-#define ORCH_OP_PHANTOM_TRIGGER  19
+#define ORCH_OP_SYNTH_TRIGGER  19
 
 /* sotNet-γ Phase 3-D-2 · pending_recv queue introspection.
- * sotShell command `phantom-queue` asks orch to dump the in-orch sotnet
- * pending_recv table (synthetic phantom responses awaiting recvfrom delivery
+ * sotShell command `synth-queue` asks orch to dump the in-orch sotnet
+ * pending_recv table (synthetic synth responses awaiting recvfrom delivery
  * by LUCAS · δ-D-3 will wire the consumer side).  No payload, no reply MRs.
  */
-#define ORCH_OP_PHANTOM_QUEUE_DUMP 20
+#define ORCH_OP_SYNTH_QUEUE_DUMP 20
 
-/* SENTINEL-DASHBOARD · sotShell `sentinel-log` command.
- * Asks orch to return the in-orch ring buffer of recent sentinel events
+/* ANOMALY-DASHBOARD · sotShell `anomaly-log` command.
+ * Asks orch to return the in-orch ring buffer of recent anomaly events
  * (operator promotes, pledge violations, dns hits, etc.).  Reply payload
- * is an orch_sentinel_log_reply_t packed into MRs. */
-#define ORCH_OP_QUERY_SENTINEL_LOG 21
+ * is an orch_anomaly_log_reply_t packed into MRs. */
+#define ORCH_OP_QUERY_ANOMALY_LOG 21
 
-#define ORCH_SENTINEL_LOG_MAX 16   /* ring buffer depth */
+#define ORCH_ANOMALY_LOG_MAX 16   /* ring buffer depth */
 
-typedef struct orch_sentinel_log_entry {
-    uint32_t pid;          /* sotbox fake_pid (load-bearing index into sentinel ring) */
+typedef struct orch_anomaly_log_entry {
+    uint32_t pid;          /* sotbox synthetic_pid (load-bearing index into anomaly ring) */
     uint32_t display_pid;  /* OBSD-ζ · sotbox-visible getpid result · S-PID translation
-                            * filled by orch at reply time via sotbox_fake_to_display_pid;
+                            * filled by orch at reply time via sotbox_synthetic_to_display_pid;
                             * 0 if slot is empty / pid out of range */
-    uint16_t kind;         /* SENTINEL_EV_* */
+    uint16_t kind;         /* ANOMALY_EV_* */
     uint16_t seq;          /* monotonic sequence */
     uint32_t pad0;
     uint64_t arg0;
     uint64_t arg1;
-} orch_sentinel_log_entry_t;   /* 4 + 4 + 2 + 2 + 4 + 8 + 8 = 32 bytes = 4 words */
+} orch_anomaly_log_entry_t;   /* 4 + 4 + 2 + 2 + 4 + 8 + 8 = 32 bytes = 4 words */
 
-typedef struct orch_sentinel_log_reply {
-    uint32_t count;        /* # entries returned (0..ORCH_SENTINEL_LOG_MAX) */
+typedef struct orch_anomaly_log_reply {
+    uint32_t count;        /* # entries returned (0..ORCH_ANOMALY_LOG_MAX) */
     uint32_t pad0;
-    orch_sentinel_log_entry_t entries[ORCH_SENTINEL_LOG_MAX];
-} orch_sentinel_log_reply_t;  /* 8 + 16*32 = 520 bytes = 65 words */
+    orch_anomaly_log_entry_t entries[ORCH_ANOMALY_LOG_MAX];
+} orch_anomaly_log_reply_t;  /* 8 + 16*32 = 520 bytes = 65 words */
 
 /* sottrace · sotShell `sottrace` snapshot. Reply = orch_trace_reply_t in MRs. */
 #define ORCH_OP_QUERY_TRACE_RING 32
@@ -489,8 +489,8 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * exit, then frees the pool.  No payload (the triple is orch-side). */
 #define ORCH_OP_VALIDATE 37
 
-/* Interactive honey shell · sotShell `bbsh` builtin spawns a foreground
- * interactive `busybox sh -i` at Tier-2 (honey VFS).  Unlike ORCH_OP_SPAWN,
+/* Interactive canary shell · sotShell `bbsh` builtin spawns a foreground
+ * interactive `busybox sh -i` at Tier-2 (canary VFS).  Unlike ORCH_OP_SPAWN,
  * orch replies to sotShell ONLY AFTER the fault loop returns (busybox exit),
  * so sotShell stays blocked and does not poll the serial UART concurrently.
  * No payload (the busybox argv is orch-side). */
@@ -523,7 +523,7 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * kbd_poll() then replies:
  *   label = 0 · no byte available (non-blocking)
  *   label = 1 · one byte ready in MR(0)
- *   label = 2 · F12 pressed → sotShell switches back to the honey shell
+ *   label = 2 · F12 pressed → sotShell switches back to the canary shell
  * Used ONLY while the operator console is active (gated sotShell-side), so the
  * headless demo / smoke serial path is unchanged. */
 #define ORCH_OP_GETKEY 42
@@ -548,7 +548,7 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
 
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
-    uint32_t pid;          /* fake_pid (0 for system ring, e.g. DNS) */
+    uint32_t pid;          /* synthetic_pid (0 for system ring, e.g. DNS) */
     uint16_t kind;         /* sotguard_event_type_t */
     uint16_t pad;
     uint64_t a;            /* ENTER/EXIT: sysno · TIER: old_tier · DNS: ip_be */
@@ -619,12 +619,12 @@ typedef struct orch_dns_list_reply {
  * Reply:    orch_dump_heap_reply_t (bytes_dumped + brk range)
  *   bytes_dumped > 0 → success
  *   bytes_dumped < 0 → -errno (e.g. -ESRCH if pid not found, -EFAULT on
- *                       client_vaddr read failure, -EIO on plant failure)
+ *                       client_vaddr read failure, -EIO on install failure)
  */
 #define ORCH_OP_DUMP_HEAP 24
 
 typedef struct orch_dump_heap_msg {
-    uint32_t target_pid;       /* fake_pid of sotbox to dump */
+    uint32_t target_pid;       /* synthetic_pid of sotbox to dump */
     uint32_t pad0;             /* word-align out_path to 13-word struct */
     char     out_path[96];     /* sotfs path to write the dump to */
 } orch_dump_heap_msg_t;        /* 4 + 4 + 96 = 104 bytes = 13 words */
@@ -665,9 +665,9 @@ typedef struct orch_dump_heap_reply {
 /* γ · F_persistence PR 5 · cross-process audit emission.
  *
  * sotinit / sotcron (separate ELFs from orch) marshal their audit events
- * over this op so they all land in orch's unified sentinel-log ring (the
- * same buffer sotShell `sentinel-log` queries).  Lucas — which lives in
- * orch's vspace — calls orch_sentinel_log_append directly · no IPC.
+ * over this op so they all land in orch's unified anomaly-log ring (the
+ * same buffer sotShell `anomaly-log` queries).  Lucas — which lives in
+ * orch's vspace — calls orch_anomaly_log_append directly · no IPC.
  *
  * Wire format:
  *   MR(0) = ORCH_OP_AUDIT_APPEND
@@ -693,7 +693,7 @@ typedef struct orch_dump_heap_reply {
  * /etc/systemd/system/backdoor.service) without dragging the full sotfs
  * graph into every daemon's vspace.
  *
- * Wire format (LABEL-based · matches PHANTOM_RESPONSE / ORCH_OP_SPAWN
+ * Wire format (LABEL-based · matches SYNTH_RESPONSE / ORCH_OP_SPAWN
  * convention · the AUDIT_APPEND op is the lone exception that stuffs the
  * op into MR(0)):
  *   request:

@@ -9,7 +9,7 @@
  *   T3 src/sotnet/tcp_data.c    · ESTABLISHED data path
  *   T4 src/sotnet/tcp_close.c   · FIN_WAIT_*, CLOSE_WAIT, LAST_ACK, TIME_WAIT
  *   T5 src/sotnet/tcp_timer.c   · retx + TIME_WAIT cleanup
- *   T8 src/sotnet/tcp_audit.c   · sentinel TCP_OPEN emission
+ *   T8 src/sotnet/tcp_audit.c   · anomaly TCP_OPEN emission
  *
  * Each handler is declared WEAK here with a no-op default · workers provide
  * STRONG overrides in their owned files.  Build links even before all units

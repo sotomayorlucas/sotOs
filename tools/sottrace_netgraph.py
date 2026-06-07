@@ -4,9 +4,9 @@
 Input: a serial log (argv[1]) carrying the always-on live-drain sottrace lines. Two
 classes of connection are rendered around a central `honeypot` node:
 
-  INBOUND (personas served to attackers) — joined per conn_id from three lines:
+  INBOUND (response_profiles served to attackers) — joined per conn_id from three lines:
     [sottrace] tsc=<d> pid=<d> conn=<id> ACCEPT from <a.b.c.d>:<port> -> :<lport>
-    [sottrace] tsc=<d> pid=<d> conn=<id> PERSONA <PROTO> :<port> served <d> bytes
+    [sottrace] tsc=<d> pid=<d> conn=<id> RESPONSE_PROFILE <PROTO> :<port> served <d> bytes
     [sottrace] tsc=<d> pid=<d> conn=<id> CLOSE rx=<d> tx=<d>
   → one edge `peer:<ip> -> honeypot` labelled `<proto> :<lport> rx=<rx>B`.
 
@@ -31,9 +31,9 @@ RE_ACCEPT = re.compile(
     r"\bconn=(\d+)\s+ACCEPT\s+from\s+"
     r"(\d+\.\d+\.\d+\.\d+):(\d+)\s+->\s+:(\d+)")
 
-# PERSONA (trace.c SG_EV_*PERSONA):  conn=<id> PERSONA <PROTO> :<port> served <d> bytes
-RE_PERSONA = re.compile(
-    r"\bconn=(\d+)\s+PERSONA\s+(\w+)\s+:(\d+)\s+served\s+(\d+)\s+bytes")
+# RESPONSE_PROFILE (trace.c SG_EV_*RESPONSE_PROFILE):  conn=<id> RESPONSE_PROFILE <PROTO> :<port> served <d> bytes
+RE_RESPONSE_PROFILE = re.compile(
+    r"\bconn=(\d+)\s+RESPONSE_PROFILE\s+(\w+)\s+:(\d+)\s+served\s+(\d+)\s+bytes")
 
 # CLOSE (trace.c SG_EV_CONN_CLOSE):  conn=<id> CLOSE rx=<d> tx=<d>
 RE_CLOSE = re.compile(
@@ -86,7 +86,7 @@ def parse(path):
                 c["peer_port"] = int(m.group(3))
                 c["lport"] = int(m.group(4))
                 continue
-            m = RE_PERSONA.search(line)
+            m = RE_RESPONSE_PROFILE.search(line)
             if m:
                 cid = int(m.group(1))
                 c = conns.setdefault(cid, {})

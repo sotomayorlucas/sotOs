@@ -9,7 +9,7 @@
  *   4. Esperar.
  *
  * The CPIO archive with child ELFs (sotOs-sto, sotOs-sto_hello,
- * sotOs-sto_conflict, sotOs-sto_attacker) is bundled into this binary
+ * sotOs-sto_conflict, sotOs-sto_isolation_test) is bundled into this binary
  * by src/root/CMakeLists.txt via MakeCPIO from seL4_tools. sel4utils
  * resolves the elf_name parameter against that embedded archive.
  */
@@ -31,12 +31,12 @@
 #define BADGE_HELLO                  0xA001  /* sto_hello session badge */
 #define BADGE_CAP_REVOKE             0xA002  /* sto_cap_revoke session badge */
 #define BADGE_ORCH_STO               0xA003  /* sotFS-β-Phase-B · orch's STO session badge */
-#define BADGE_ORCH_SENTINEL_EVENT    0xA004  /* Path D · badged sentinel event EP in orch's CSpace */
-#define BADGE_SENTINEL_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in sentinel's CSpace */
-#define BADGE_ORCH_PHANTOM_EVENT     0xA006  /* sotNet-γ Phase 3-A · phantom event EP in orch's CSpace */
-#define BADGE_PHANTOM_RESPONSE_TO_ORCH 0xA007 /* sotNet-γ Phase 3-D · badged orch main EP in phantom's CSpace */
+#define BADGE_ORCH_ANOMALY_EVENT    0xA004  /* Path D · badged anomaly event EP in orch's CSpace */
+#define BADGE_ANOMALY_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in anomaly's CSpace */
+#define BADGE_ORCH_SYNTH_EVENT     0xA006  /* sotNet-γ Phase 3-A · synth event EP in orch's CSpace */
+#define BADGE_SYNTH_RESPONSE_TO_ORCH 0xA007 /* sotNet-γ Phase 3-D · badged orch main EP in synth's CSpace */
 #define BADGE_PROCD_EVENT            0xA008  /* procd PR 4 · badged NTF cap in procd's CSpace (signals OR'd) */
-#define BADGE_SENTINEL_OP_SET_TIER   0xA009  /* procd PR 10 · sentinel's badged procd EP (OP_SET_TIER + OP_REBIND_FUNCTOR) */
+#define BADGE_ANOMALY_OP_SET_TIER   0xA009  /* procd PR 10 · anomaly's badged procd EP (OP_SET_TIER + OP_REBIND_FUNCTOR) */
 
 static sotos_env_t env;
 
@@ -54,100 +54,100 @@ int main(void)
         return -1;
     }
 
-    /* Path D · Phase 1: allocate sentinel event EP + configure sentinel process
+    /* Path D · Phase 1: allocate anomaly event EP + configure anomaly process
      * BEFORE spawning orch, while root's allocman pool is fresh.
-     * Orch's 14-bit CNode consumes significant untyped budget; sentinel must
-     * be configured first.  Sentinel is spawned after orch's EP is known so
+     * Orch's 14-bit CNode consumes significant untyped budget; anomaly must
+     * be configured first.  Anomaly is spawned after orch's EP is known so
      * the callback slot (argv[2]) can be minted before process resume. */
-    vka_object_t sentinel_event_ep_obj;
-    memset(&sentinel_event_ep_obj, 0, sizeof(sentinel_event_ep_obj));
-    sel4utils_process_t sentinel_proc;
-    memset(&sentinel_proc, 0, sizeof(sentinel_proc));
-    int sentinel_configured = 0;
-    seL4_CPtr sentinel_event_slot = 0;   /* event EP slot in sentinel's CSpace */
+    vka_object_t anomaly_event_ep_obj;
+    memset(&anomaly_event_ep_obj, 0, sizeof(anomaly_event_ep_obj));
+    sel4utils_process_t anomaly_proc;
+    memset(&anomaly_proc, 0, sizeof(anomaly_proc));
+    int anomaly_configured = 0;
+    seL4_CPtr anomaly_event_slot = 0;   /* event EP slot in anomaly's CSpace */
 
     {
-        int ev_err = vka_alloc_endpoint(&env.vka, &sentinel_event_ep_obj);
+        int ev_err = vka_alloc_endpoint(&env.vka, &anomaly_event_ep_obj);
         if (ev_err != 0) {
-            printf("[root] sentinel event EP alloc failed (err=%d) · A3-Phase-B disabled\n",
+            printf("[root] anomaly event EP alloc failed (err=%d) · A3-Phase-B disabled\n",
                    ev_err);
         } else {
-            sel4utils_process_config_t sentinel_config = process_config_default_simple(
-                &env.simple, "sotOs-sentinel", seL4_MaxPrio);
-            sentinel_config = process_config_mcp(sentinel_config, seL4_MaxPrio);
+            sel4utils_process_config_t anomaly_config = process_config_default_simple(
+                &env.simple, "sotOs-anomaly", seL4_MaxPrio);
+            anomaly_config = process_config_mcp(anomaly_config, seL4_MaxPrio);
 
             int sp_err = sel4utils_configure_process_custom(
-                &sentinel_proc, &env.vka, &env.vspace, sentinel_config);
+                &anomaly_proc, &env.vka, &env.vspace, anomaly_config);
             if (sp_err != 0) {
-                printf("[root] sentinel configure_process_custom failed (err=%d) · A3-Phase-B disabled\n",
+                printf("[root] anomaly configure_process_custom failed (err=%d) · A3-Phase-B disabled\n",
                        sp_err);
             } else {
-                /* Mint UNBADGED event EP into sentinel's CSpace.
-                 * Sentinel seL4_Recvs on this slot. */
+                /* Mint UNBADGED event EP into anomaly's CSpace.
+                 * Anomaly seL4_Recvs on this slot. */
                 cspacepath_t ev_path;
-                vka_cspace_make_path(&env.vka, sentinel_event_ep_obj.cptr, &ev_path);
-                sentinel_event_slot = sel4utils_mint_cap_to_process(
-                    &sentinel_proc, ev_path, seL4_AllRights, 0 /* unbadged */);
-                if (sentinel_event_slot != 0) {
-                    sentinel_configured = 1;
-                    printf("[root] sentinel configured · event_ep=%lu sentinel_event_slot=%lu\n",
-                           (unsigned long)sentinel_event_ep_obj.cptr,
-                           (unsigned long)sentinel_event_slot);
+                vka_cspace_make_path(&env.vka, anomaly_event_ep_obj.cptr, &ev_path);
+                anomaly_event_slot = sel4utils_mint_cap_to_process(
+                    &anomaly_proc, ev_path, seL4_AllRights, 0 /* unbadged */);
+                if (anomaly_event_slot != 0) {
+                    anomaly_configured = 1;
+                    printf("[root] anomaly configured · event_ep=%lu anomaly_event_slot=%lu\n",
+                           (unsigned long)anomaly_event_ep_obj.cptr,
+                           (unsigned long)anomaly_event_slot);
                 } else {
-                    printf("[root] sentinel event EP mint failed · A3-Phase-B disabled\n");
+                    printf("[root] anomaly event EP mint failed · A3-Phase-B disabled\n");
                 }
             }
         }
     }
 
-    /* sotNet-γ Phase 3-A Path D · Phase 1: allocate phantom event EP + configure
-     * phantom process BEFORE spawning orch (same rationale as sentinel above). */
-    vka_object_t phantom_event_ep_obj;
-    memset(&phantom_event_ep_obj, 0, sizeof(phantom_event_ep_obj));
-    sel4utils_process_t phantom_proc;
-    memset(&phantom_proc, 0, sizeof(phantom_proc));
-    int phantom_configured = 0;
-    seL4_CPtr phantom_event_slot = 0;   /* event EP slot in phantom's CSpace */
+    /* sotNet-γ Phase 3-A Path D · Phase 1: allocate synth event EP + configure
+     * synth process BEFORE spawning orch (same rationale as anomaly above). */
+    vka_object_t synth_event_ep_obj;
+    memset(&synth_event_ep_obj, 0, sizeof(synth_event_ep_obj));
+    sel4utils_process_t synth_proc;
+    memset(&synth_proc, 0, sizeof(synth_proc));
+    int synth_configured = 0;
+    seL4_CPtr synth_event_slot = 0;   /* event EP slot in synth's CSpace */
 
     {
-        int ph_ev_err = vka_alloc_endpoint(&env.vka, &phantom_event_ep_obj);
+        int ph_ev_err = vka_alloc_endpoint(&env.vka, &synth_event_ep_obj);
         if (ph_ev_err != 0) {
-            printf("[root] phantom event EP alloc failed (err=%d) · Phase 3-A disabled\n",
+            printf("[root] synth event EP alloc failed (err=%d) · Phase 3-A disabled\n",
                    ph_ev_err);
         } else {
-            sel4utils_process_config_t phantom_config = process_config_default_simple(
-                &env.simple, "sotOs-net-phantom", seL4_MaxPrio);
-            phantom_config = process_config_mcp(phantom_config, seL4_MaxPrio);
+            sel4utils_process_config_t synth_config = process_config_default_simple(
+                &env.simple, "sotOs-net-synth", seL4_MaxPrio);
+            synth_config = process_config_mcp(synth_config, seL4_MaxPrio);
 
             int ph_sp_err = sel4utils_configure_process_custom(
-                &phantom_proc, &env.vka, &env.vspace, phantom_config);
+                &synth_proc, &env.vka, &env.vspace, synth_config);
             if (ph_sp_err != 0) {
-                printf("[root] phantom configure_process_custom failed (err=%d) · Phase 3-A disabled\n",
+                printf("[root] synth configure_process_custom failed (err=%d) · Phase 3-A disabled\n",
                        ph_sp_err);
             } else {
-                /* Copy UNBADGED event EP into phantom's CSpace (slot 1 = initial EP).
-                 * sotOs-net-phantom seL4_Recvs on this slot. */
+                /* Copy UNBADGED event EP into synth's CSpace (slot 1 = initial EP).
+                 * sotOs-net-synth seL4_Recvs on this slot. */
                 cspacepath_t ph_ev_path;
-                vka_cspace_make_path(&env.vka, phantom_event_ep_obj.cptr, &ph_ev_path);
-                phantom_event_slot = sel4utils_mint_cap_to_process(
-                    &phantom_proc, ph_ev_path, seL4_AllRights, 0 /* unbadged */);
-                if (phantom_event_slot != 0) {
-                    phantom_configured = 1;
-                    printf("[root] phantom configured · event_ep=%lu phantom_event_slot=%lu\n",
-                           (unsigned long)phantom_event_ep_obj.cptr,
-                           (unsigned long)phantom_event_slot);
+                vka_cspace_make_path(&env.vka, synth_event_ep_obj.cptr, &ph_ev_path);
+                synth_event_slot = sel4utils_mint_cap_to_process(
+                    &synth_proc, ph_ev_path, seL4_AllRights, 0 /* unbadged */);
+                if (synth_event_slot != 0) {
+                    synth_configured = 1;
+                    printf("[root] synth configured · event_ep=%lu synth_event_slot=%lu\n",
+                           (unsigned long)synth_event_ep_obj.cptr,
+                           (unsigned long)synth_event_slot);
                 } else {
-                    printf("[root] phantom event EP mint failed · Phase 3-A disabled\n");
+                    printf("[root] synth event EP mint failed · Phase 3-A disabled\n");
                 }
             }
         }
     }
 
     /* procd Path D · Phase 1: allocate procd listen EP + configure procd
-     * process BEFORE spawning orch. Same rationale as sentinel/phantom:
+     * process BEFORE spawning orch. Same rationale as anomaly/synth:
      * root's allocman pool is fresh; procd is load-bearing once OP_SPAWN
      * migrates (see plan PR 5). procd's listen EP is the one clients
-     * (orch, lucas, sentinel) seL4_Call for mutations.
+     * (orch, lucas, anomaly) seL4_Call for mutations.
      *
      * PR 4 · also allocate the event notification object here so procd
      * can seL4_Signal it after publishing to the SHM event ring, and
@@ -432,35 +432,35 @@ int main(void)
      * while root's allocman pool is fresh, matching the other Path-D siblings.
      * A later task will route flagged-hostile clients here (away from the honest
      * compositor) by using the orch-visible listen EP slot. */
-    vka_object_t shadow_listen_ep_obj;
-    memset(&shadow_listen_ep_obj, 0, sizeof(shadow_listen_ep_obj));
-    sel4utils_process_t shadow_proc;
-    memset(&shadow_proc, 0, sizeof(shadow_proc));
-    int shadow_configured = 0;
-    seL4_CPtr shadow_listen_slot = 0;
+    vka_object_t canary_listen_ep_obj;
+    memset(&canary_listen_ep_obj, 0, sizeof(canary_listen_ep_obj));
+    sel4utils_process_t canary_proc;
+    memset(&canary_proc, 0, sizeof(canary_proc));
+    int canary_configured = 0;
+    seL4_CPtr canary_listen_slot = 0;
 
     {
-        int rc = vka_alloc_endpoint(&env.vka, &shadow_listen_ep_obj);
+        int rc = vka_alloc_endpoint(&env.vka, &canary_listen_ep_obj);
         if (rc != 0) {
             printf("[root] shadow listen EP alloc failed (err=%d) · shadow disabled\n", rc);
         } else {
             sel4utils_process_config_t cfg = process_config_default_simple(
-                &env.simple, "sotOs-wl-shadow", seL4_MaxPrio);
+                &env.simple, "sotOs-wl-canary", seL4_MaxPrio);
             cfg = process_config_mcp(cfg, seL4_MaxPrio);
             int cfg_rc = sel4utils_configure_process_custom(
-                &shadow_proc, &env.vka, &env.vspace, cfg);
+                &canary_proc, &env.vka, &env.vspace, cfg);
             if (cfg_rc != 0) {
                 printf("[root] shadow configure_process_custom failed (err=%d)\n", cfg_rc);
             } else {
                 cspacepath_t path;
-                vka_cspace_make_path(&env.vka, shadow_listen_ep_obj.cptr, &path);
-                shadow_listen_slot = sel4utils_mint_cap_to_process(
-                    &shadow_proc, path, seL4_AllRights, 0 /* unbadged */);
-                if (shadow_listen_slot != 0) {
-                    shadow_configured = 1;
+                vka_cspace_make_path(&env.vka, canary_listen_ep_obj.cptr, &path);
+                canary_listen_slot = sel4utils_mint_cap_to_process(
+                    &canary_proc, path, seL4_AllRights, 0 /* unbadged */);
+                if (canary_listen_slot != 0) {
+                    canary_configured = 1;
                     printf("[root] shadow configured · listen_ep=%lu slot=%lu\n",
-                           (unsigned long)shadow_listen_ep_obj.cptr,
-                           (unsigned long)shadow_listen_slot);
+                           (unsigned long)canary_listen_ep_obj.cptr,
+                           (unsigned long)canary_listen_slot);
                 } else {
                     printf("[root] shadow listen EP mint failed\n");
                 }
@@ -510,8 +510,8 @@ int main(void)
      * failure we leave the channel disabled and fall back to the
      * message-register path. */
     int bytepipe_ready = 0;
-    if (phantom_configured && orch_rc == 0 && orch_ep != 0) {
-        if (root_map_bytepipe_shm(&env, &orch_proc, &phantom_proc) == 0) {
+    if (synth_configured && orch_rc == 0 && orch_ep != 0) {
+        if (root_map_bytepipe_shm(&env, &orch_proc, &synth_proc) == 0) {
             bytepipe_ready = 1;
         } else {
             printf("[root] bytepipe SHM map failed · message-register fallback\n");
@@ -519,20 +519,20 @@ int main(void)
     }
 
     /* N2-T · inbound framed transport · a SECOND ring pair, mapped only if the
-     * outbound pipe (and thus phantom + orch) is already up. */
+     * outbound pipe (and thus synth + orch) is already up. */
     int bytepipe2_ready = 0;
     if (bytepipe_ready) {
-        if (root_map_bytepipe_shm2(&env, &orch_proc, &phantom_proc) == 0)
+        if (root_map_bytepipe_shm2(&env, &orch_proc, &synth_proc) == 0)
             bytepipe2_ready = 1;
         else
             printf("[root] inbound bytepipe SHM map failed · inbound disabled\n");
     }
 
-    /* SSH honey shell (Phase B) · a THIRD ring pair carrying the decrypted shell
-     * stream, mapped only if the inbound pair (and thus phantom + orch) is up. */
+    /* SSH canary shell (Phase B) · a THIRD ring pair carrying the decrypted shell
+     * stream, mapped only if the inbound pair (and thus synth + orch) is up. */
     int bytepipe3_ready = 0;
     if (bytepipe2_ready) {
-        if (root_map_bytepipe_shm3(&env, &orch_proc, &phantom_proc) == 0)
+        if (root_map_bytepipe_shm3(&env, &orch_proc, &synth_proc) == 0)
             bytepipe3_ready = 1;
         else
             printf("[root] shell bytepipe SHM map failed · SSH shell disabled\n");
@@ -667,91 +667,91 @@ int main(void)
     }
 
     /* Path D · Phase 2: now that orch is spawned (orch_proc + orch_ep are live),
-     * complete sentinel wiring:
-     *   (a) Mint event EP copy into orch's CSpace → bs.sentinel_event_ep_slot
-     *   (b) Mint orch EP into sentinel's CSpace as callback (badged 0xA005)
-     *   (c) Resume sentinel with argv = [name, event_slot, callback_slot]
-     * sentinel_configured == 1 means Phase 1 succeeded. */
-    if (orch_ep != 0 && sentinel_configured) {
+     * complete anomaly wiring:
+     *   (a) Mint event EP copy into orch's CSpace → bs.anomaly_event_ep_slot
+     *   (b) Mint orch EP into anomaly's CSpace as callback (badged 0xA005)
+     *   (c) Resume anomaly with argv = [name, event_slot, callback_slot]
+     * anomaly_configured == 1 means Phase 1 succeeded. */
+    if (orch_ep != 0 && anomaly_configured) {
         /* (a) Copy event EP into orch's CSpace.
          * sel4utils_copy_cap_to_process uses CNode_Copy (unbadged). */
         seL4_CPtr orch_event_slot = sel4utils_copy_cap_to_process(
-            &orch_proc, &env.vka, sentinel_event_ep_obj.cptr);
+            &orch_proc, &env.vka, anomaly_event_ep_obj.cptr);
 
-        /* (b) Mint orch's listen EP into sentinel's CSpace with badge 0xA005.
-         * Sentinel seL4_Calls this for ORCH_OP_PROMOTE_TIER callbacks. */
+        /* (b) Mint orch's listen EP into anomaly's CSpace with badge 0xA005.
+         * Anomaly seL4_Calls this for ORCH_OP_PROMOTE_TIER callbacks. */
         cspacepath_t orch_ep_path;
         vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path);
-        seL4_CPtr sentinel_callback_slot = sel4utils_mint_cap_to_process(
-            &sentinel_proc, orch_ep_path, seL4_AllRights,
-            BADGE_SENTINEL_ORCH_CALLBACK);
+        seL4_CPtr anomaly_callback_slot = sel4utils_mint_cap_to_process(
+            &anomaly_proc, orch_ep_path, seL4_AllRights,
+            BADGE_ANOMALY_ORCH_CALLBACK);
 
-        /* (b') procd PR 10 · mint procd's listen EP into sentinel's CSpace
-         * badged with BADGE_SENTINEL_OP_SET_TIER (0xA009).  Sentinel
+        /* (b') procd PR 10 · mint procd's listen EP into anomaly's CSpace
+         * badged with BADGE_ANOMALY_OP_SET_TIER (0xA009).  Anomaly
          * seL4_Calls this for OP_SET_TIER + OP_REBIND_FUNCTOR; procd's
          * dispatcher reads the badge off seL4_Recv and only honours the
          * mutation when badge == 0xA009.  Non-fatal if procd never came
-         * up · sentinel falls back to the legacy ORCH_OP_PROMOTE_TIER
+         * up · anomaly falls back to the legacy ORCH_OP_PROMOTE_TIER
          * path so the dual-write demo invariant still drives the
-         * is_ghost/is_shadow flag flip. */
-        seL4_CPtr sentinel_procd_ep_slot = 0;
+         * writes_silenced/is_isolated flag flip. */
+        seL4_CPtr anomaly_procd_ep_slot = 0;
         if (procd_configured) {
             cspacepath_t procd_listen_path;
             vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
                                  &procd_listen_path);
-            sentinel_procd_ep_slot = sel4utils_mint_cap_to_process(
-                &sentinel_proc, procd_listen_path, seL4_AllRights,
-                BADGE_SENTINEL_OP_SET_TIER);
-            if (sentinel_procd_ep_slot != 0) {
-                printf("[root] procd EP minted into sentinel (badged 0x%x) · slot=%lu\n",
-                       (unsigned)BADGE_SENTINEL_OP_SET_TIER,
-                       (unsigned long)sentinel_procd_ep_slot);
+            anomaly_procd_ep_slot = sel4utils_mint_cap_to_process(
+                &anomaly_proc, procd_listen_path, seL4_AllRights,
+                BADGE_ANOMALY_OP_SET_TIER);
+            if (anomaly_procd_ep_slot != 0) {
+                printf("[root] procd EP minted into anomaly (badged 0x%x) · slot=%lu\n",
+                       (unsigned)BADGE_ANOMALY_OP_SET_TIER,
+                       (unsigned long)anomaly_procd_ep_slot);
             } else {
-                printf("[root] procd EP mint into sentinel failed · OP_SET_TIER disabled (legacy path remains)\n");
+                printf("[root] procd EP mint into anomaly failed · OP_SET_TIER disabled (legacy path remains)\n");
             }
         }
 
         /* PR 4 · WAL IPC · mint an UNBADGED copy of orch's listen EP into
-         * sentinel's CSpace.  sentinel uses this to seL4_Call
-         * SOTFS_OP_WAL_LOG and mirror sentinel events into the sotfs
-         * WAL.  Distinct from sentinel_callback_slot (badged 0xA005 for
+         * anomaly's CSpace.  anomaly uses this to seL4_Call
+         * SOTFS_OP_WAL_LOG and mirror anomaly events into the sotfs
+         * WAL.  Distinct from anomaly_callback_slot (badged 0xA005 for
          * ORCH_OP_PROMOTE_TIER) · the WAL op routes purely on the message
          * label so an unbadged cap is sufficient.  0 if mint fails ·
-         * sentinel's g_wal_attached stays 0 and the writer hook is a no-op. */
-        seL4_CPtr sentinel_wal_ep_slot = sel4utils_mint_cap_to_process(
-            &sentinel_proc, orch_ep_path, seL4_AllRights,
+         * anomaly's g_wal_attached stays 0 and the writer hook is a no-op. */
+        seL4_CPtr anomaly_wal_ep_slot = sel4utils_mint_cap_to_process(
+            &anomaly_proc, orch_ep_path, seL4_AllRights,
             0 /* unbadged · op label routes the call */);
-        if (sentinel_wal_ep_slot != 0) {
-            printf("[root] sentinel WAL EP (orch listen) minted · sentinel_slot=%lu\n",
-                   (unsigned long)sentinel_wal_ep_slot);
+        if (anomaly_wal_ep_slot != 0) {
+            printf("[root] anomaly WAL EP (orch listen) minted · anomaly_slot=%lu\n",
+                   (unsigned long)anomaly_wal_ep_slot);
         } else {
-            printf("[root] sentinel WAL EP mint failed · WAL IPC disabled\n");
+            printf("[root] anomaly WAL EP mint failed · WAL IPC disabled\n");
         }
 
-        if (orch_event_slot != 0 && sentinel_callback_slot != 0) {
-            bs.sentinel_event_ep_slot = (uint64_t)orch_event_slot;
+        if (orch_event_slot != 0 && anomaly_callback_slot != 0) {
+            bs.anomaly_event_ep_slot = (uint64_t)orch_event_slot;
 
-            /* (c) Resume sentinel with full argv.  PR 10 adds the optional
-             * procd_ep slot as argv[3] · the sentinel binary reads it as
+            /* (c) Resume anomaly with full argv.  PR 10 adds the optional
+             * procd_ep slot as argv[3] · the anomaly binary reads it as
              * g_procd_ep and falls back to the legacy orch callback path
              * when 0 (procd not configured / mint failed).
              *
-             * PR 4 · adds the WAL EP slot as argv[4] · the sentinel binary
+             * PR 4 · adds the WAL EP slot as argv[4] · the anomaly binary
              * reads it as g_sotfs_wal_ep and uses it to seL4_Call
              * SOTFS_OP_WAL_LOG.  Flips g_wal_attached = 1 once verified
              * non-zero so the sotguard_emit-side mirror starts logging. */
             char ev_slot_str[32], cb_slot_str[32], pd_slot_str[32];
             char wal_slot_str[32];
             snprintf(ev_slot_str, sizeof(ev_slot_str), "%lu",
-                     (unsigned long)sentinel_event_slot);
+                     (unsigned long)anomaly_event_slot);
             snprintf(cb_slot_str, sizeof(cb_slot_str), "%lu",
-                     (unsigned long)sentinel_callback_slot);
+                     (unsigned long)anomaly_callback_slot);
             snprintf(pd_slot_str, sizeof(pd_slot_str), "%lu",
-                     (unsigned long)sentinel_procd_ep_slot);
+                     (unsigned long)anomaly_procd_ep_slot);
             snprintf(wal_slot_str, sizeof(wal_slot_str), "%lu",
-                     (unsigned long)sentinel_wal_ep_slot);
-            char *sentinel_argv[] = {
-                "sotOs-sentinel",
+                     (unsigned long)anomaly_wal_ep_slot);
+            char *anomaly_argv[] = {
+                "sotOs-anomaly",
                 ev_slot_str,
                 cb_slot_str,
                 pd_slot_str,
@@ -759,66 +759,66 @@ int main(void)
                 NULL
             };
             int launch_err = sel4utils_spawn_process_v(
-                &sentinel_proc, &env.vka, &env.vspace,
-                5, sentinel_argv, 1 /* resume */);
+                &anomaly_proc, &env.vka, &env.vspace,
+                5, anomaly_argv, 1 /* resume */);
             if (launch_err != 0) {
-                printf("[root] sentinel spawn_process_v failed (err=%d) · A3-Phase-B disabled\n",
+                printf("[root] anomaly spawn_process_v failed (err=%d) · A3-Phase-B disabled\n",
                        launch_err);
-                bs.sentinel_event_ep_slot = 0;
+                bs.anomaly_event_ep_slot = 0;
             } else {
-                printf("[root] sentinel ready · orch_event_slot=%lu sentinel_event_slot=%lu callback_slot=%lu procd_ep_slot=%lu wal_ep_slot=%lu\n",
+                printf("[root] anomaly ready · orch_event_slot=%lu anomaly_event_slot=%lu callback_slot=%lu procd_ep_slot=%lu wal_ep_slot=%lu\n",
                        (unsigned long)orch_event_slot,
-                       (unsigned long)sentinel_event_slot,
-                       (unsigned long)sentinel_callback_slot,
-                       (unsigned long)sentinel_procd_ep_slot,
-                       (unsigned long)sentinel_wal_ep_slot);
+                       (unsigned long)anomaly_event_slot,
+                       (unsigned long)anomaly_callback_slot,
+                       (unsigned long)anomaly_procd_ep_slot,
+                       (unsigned long)anomaly_wal_ep_slot);
             }
         } else {
-            printf("[root] sentinel Phase 2 cap minting failed (orch_slot=%lu cb_slot=%lu) · A3-Phase-B disabled\n",
+            printf("[root] anomaly Phase 2 cap minting failed (orch_slot=%lu cb_slot=%lu) · A3-Phase-B disabled\n",
                    (unsigned long)orch_event_slot,
-                   (unsigned long)sentinel_callback_slot);
+                   (unsigned long)anomaly_callback_slot);
         }
-    } else if (sentinel_configured && orch_ep == 0) {
-        printf("[root] sentinel configured but orch failed · A3-Phase-B disabled\n");
+    } else if (anomaly_configured && orch_ep == 0) {
+        printf("[root] anomaly configured but orch failed · A3-Phase-B disabled\n");
     }
 
-    /* sotNet-γ Phase 3-A Path D · Phase 2: complete phantom wiring now that orch is live.
-     *   (a) Copy event EP into orch's CSpace → bs.phantom_event_ep_slot
-     *   (b) Mint orch's main EP into phantom's CSpace as Phase 3-D callback EP
-     *       (badged BADGE_PHANTOM_RESPONSE_TO_ORCH=0xA007).  Phantom seL4_Calls
-     *       this with ORCH_OP_PHANTOM_RESPONSE after persona_dispatch.
-     *   (c) Resume phantom with argv = [name, event_slot, callback_slot]
-     * phantom_configured == 1 means Phase 1 succeeded. */
-    if (orch_ep != 0 && phantom_configured) {
+    /* sotNet-γ Phase 3-A Path D · Phase 2: complete synth wiring now that orch is live.
+     *   (a) Copy event EP into orch's CSpace → bs.synth_event_ep_slot
+     *   (b) Mint orch's main EP into synth's CSpace as Phase 3-D callback EP
+     *       (badged BADGE_SYNTH_RESPONSE_TO_ORCH=0xA007).  Synth seL4_Calls
+     *       this with ORCH_OP_SYNTH_RESPONSE after response_profile_dispatch.
+     *   (c) Resume synth with argv = [name, event_slot, callback_slot]
+     * synth_configured == 1 means Phase 1 succeeded. */
+    if (orch_ep != 0 && synth_configured) {
         /* (a) Copy event EP into orch's CSpace (unbadged). */
-        seL4_CPtr orch_phantom_slot = sel4utils_copy_cap_to_process(
-            &orch_proc, &env.vka, phantom_event_ep_obj.cptr);
+        seL4_CPtr orch_synth_slot = sel4utils_copy_cap_to_process(
+            &orch_proc, &env.vka, synth_event_ep_obj.cptr);
 
-        /* (b) Mint orch's listen EP into phantom's CSpace with badge 0xA007.
-         * Phantom seL4_Calls this for ORCH_OP_PHANTOM_RESPONSE callbacks
-         * (closes the γ Phase 3-D phantom→orch loop). */
+        /* (b) Mint orch's listen EP into synth's CSpace with badge 0xA007.
+         * Synth seL4_Calls this for ORCH_OP_SYNTH_RESPONSE callbacks
+         * (closes the γ Phase 3-D synth→orch loop). */
         cspacepath_t orch_ep_path_ph;
         vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path_ph);
-        seL4_CPtr phantom_callback_slot = sel4utils_mint_cap_to_process(
-            &phantom_proc, orch_ep_path_ph, seL4_AllRights,
-            BADGE_PHANTOM_RESPONSE_TO_ORCH);
+        seL4_CPtr synth_callback_slot = sel4utils_mint_cap_to_process(
+            &synth_proc, orch_ep_path_ph, seL4_AllRights,
+            BADGE_SYNTH_RESPONSE_TO_ORCH);
 
-        if (orch_phantom_slot != 0 && phantom_callback_slot != 0) {
-            bs.phantom_event_ep_slot = (uint64_t)orch_phantom_slot;
+        if (orch_synth_slot != 0 && synth_callback_slot != 0) {
+            bs.synth_event_ep_slot = (uint64_t)orch_synth_slot;
 
-            /* (c) Resume phantom with full argv (event_slot + callback_slot). */
+            /* (c) Resume synth with full argv (event_slot + callback_slot). */
             char ph_ev_slot_str[32], ph_cb_slot_str[32], ph_bp_str[8];
             char ph_bp2_str[8];   /* N2-T · inbound bytepipe ready flag (argv[4]) */
-            char ph_bp3_str[8];   /* SSH honey shell · shell bytepipe ready (argv[5]) */
+            char ph_bp3_str[8];   /* SSH canary shell · shell bytepipe ready (argv[5]) */
             snprintf(ph_ev_slot_str, sizeof(ph_ev_slot_str), "%lu",
-                     (unsigned long)phantom_event_slot);
+                     (unsigned long)synth_event_slot);
             snprintf(ph_cb_slot_str, sizeof(ph_cb_slot_str), "%lu",
-                     (unsigned long)phantom_callback_slot);
+                     (unsigned long)synth_callback_slot);
             snprintf(ph_bp_str, sizeof(ph_bp_str), "%d", bytepipe_ready);
             snprintf(ph_bp2_str, sizeof(ph_bp2_str), "%d", bytepipe2_ready);
             snprintf(ph_bp3_str, sizeof(ph_bp3_str), "%d", bytepipe3_ready);
-            char *phantom_argv[] = {
-                "sotOs-net-phantom",
+            char *synth_argv[] = {
+                "sotOs-net-synth",
                 ph_ev_slot_str,
                 ph_cb_slot_str,
                 ph_bp_str,
@@ -827,25 +827,25 @@ int main(void)
                 NULL
             };
             int ph_launch_err = sel4utils_spawn_process_v(
-                &phantom_proc, &env.vka, &env.vspace,
-                6, phantom_argv, 1 /* resume */);
+                &synth_proc, &env.vka, &env.vspace,
+                6, synth_argv, 1 /* resume */);
             if (ph_launch_err != 0) {
-                printf("[root] phantom spawn_process_v failed (err=%d) · Phase 3-A disabled\n",
+                printf("[root] synth spawn_process_v failed (err=%d) · Phase 3-A disabled\n",
                        ph_launch_err);
-                bs.phantom_event_ep_slot = 0;
+                bs.synth_event_ep_slot = 0;
             } else {
-                printf("[root] phantom ready · orch_phantom_slot=%lu phantom_event_slot=%lu callback_slot=%lu (Phase 3-D)\n",
-                       (unsigned long)orch_phantom_slot,
-                       (unsigned long)phantom_event_slot,
-                       (unsigned long)phantom_callback_slot);
+                printf("[root] synth ready · orch_synth_slot=%lu synth_event_slot=%lu callback_slot=%lu (Phase 3-D)\n",
+                       (unsigned long)orch_synth_slot,
+                       (unsigned long)synth_event_slot,
+                       (unsigned long)synth_callback_slot);
             }
         } else {
-            printf("[root] phantom Phase 2 cap minting failed (orch_slot=%lu cb_slot=%lu) · Phase 3-A disabled\n",
-                   (unsigned long)orch_phantom_slot,
-                   (unsigned long)phantom_callback_slot);
+            printf("[root] synth Phase 2 cap minting failed (orch_slot=%lu cb_slot=%lu) · Phase 3-A disabled\n",
+                   (unsigned long)orch_synth_slot,
+                   (unsigned long)synth_callback_slot);
         }
-    } else if (phantom_configured && orch_ep == 0) {
-        printf("[root] phantom configured but orch failed · Phase 3-A disabled\n");
+    } else if (synth_configured && orch_ep == 0) {
+        printf("[root] synth configured but orch failed · Phase 3-A disabled\n");
     }
 
     /* procd Path D · Phase 2: now that orch is spawned and the rest of the
@@ -876,7 +876,7 @@ int main(void)
         /* procd PR 5 · CROSSING-OF-RUBICON · also mint the procd LISTEN
          * EP into orch's CSpace so orch_procd_spawn can seL4_Call procd
          * with OP_SPAWN payloads.  Unbadged because procd only has one
-         * caller in PR 5 (orch); badging arrives when sentinel and
+         * caller in PR 5 (orch); badging arrives when anomaly and
          * lucas start calling too (PR 10+). */
         cspacepath_t pd_listen_path_for_orch;
         vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
@@ -894,22 +894,22 @@ int main(void)
 
         /* procd PR 10 · BADGED procd listen EP for orch's CSpace.  Distinct
          * from the unbadged copy above · this one carries
-         * BADGE_SENTINEL_OP_SET_TIER (0xA009) so the OP_SET_TIER /
+         * BADGE_ANOMALY_OP_SET_TIER (0xA009) so the OP_SET_TIER /
          * OP_REBIND_FUNCTOR ops accept the call.  Used by
          * lucas_set_tier() (which runs inside orch's vspace) to mirror
          * every legacy tier flip into procd's authoritative proc_t state.
          * Without this orch's lucas_set_tier sites would have only the
          * unbadged cap and procd would reject the mutation with -EPERM.
-         * The badge is shared with sentinel-ext's copy because procd
+         * The badge is shared with anomaly-ext's copy because procd
          * only checks the badge identity (not who minted what cap from
          * where) when deciding whether to honour OP_SET_TIER. */
         seL4_CPtr procd_set_tier_slot_in_orch = sel4utils_mint_cap_to_process(
             &orch_proc, pd_listen_path_for_orch, seL4_AllRights,
-            BADGE_SENTINEL_OP_SET_TIER);
+            BADGE_ANOMALY_OP_SET_TIER);
         if (procd_set_tier_slot_in_orch != 0) {
             bs.procd_set_tier_ep_slot = (uint64_t)procd_set_tier_slot_in_orch;
             printf("[root] procd badged EP minted into orch (0x%x) · orch_slot=%lu\n",
-                   (unsigned)BADGE_SENTINEL_OP_SET_TIER,
+                   (unsigned)BADGE_ANOMALY_OP_SET_TIER,
                    (unsigned long)procd_set_tier_slot_in_orch);
         } else {
             bs.procd_set_tier_ep_slot = 0;
@@ -1004,18 +1004,18 @@ int main(void)
     /* L14a-A1 · mint the shadow compositor listen EP into orch so a later
      * task can route flagged-hostile clients to the shadow.  Mirrors the
      * compositor listen-EP-to-orch mint (L12-alpha) exactly. */
-    if (shadow_configured && orch_ep != 0) {
-        cspacepath_t shadow_path_for_orch;
-        vka_cspace_make_path(&env.vka, shadow_listen_ep_obj.cptr,
-                             &shadow_path_for_orch);
-        seL4_CPtr shadow_slot_in_orch = sel4utils_mint_cap_to_process(
-            &orch_proc, shadow_path_for_orch, seL4_AllRights, 0 /* unbadged */);
-        if (shadow_slot_in_orch != 0) {
-            bs.wayland_shadow_ep_slot = (uint64_t)shadow_slot_in_orch;
+    if (canary_configured && orch_ep != 0) {
+        cspacepath_t canary_path_for_orch;
+        vka_cspace_make_path(&env.vka, canary_listen_ep_obj.cptr,
+                             &canary_path_for_orch);
+        seL4_CPtr canary_slot_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, canary_path_for_orch, seL4_AllRights, 0 /* unbadged */);
+        if (canary_slot_in_orch != 0) {
+            bs.wayland_canary_ep_slot = (uint64_t)canary_slot_in_orch;
             printf("[root] wayland shadow EP minted to orch · slot=%lu\n",
-                   (unsigned long)shadow_slot_in_orch);
+                   (unsigned long)canary_slot_in_orch);
         } else {
-            bs.wayland_shadow_ep_slot = 0;
+            bs.wayland_canary_ep_slot = 0;
             printf("[root] wayland shadow EP mint into orch failed · L14a routing disabled\n");
         }
     }
@@ -1128,7 +1128,7 @@ int main(void)
      * OP_SPAWN client path for activating services.
      *
      * Placed after procd's Phase 2 spawn so the boot order is:
-     *   orch (Path D root) -> sentinel -> phantom -> procd -> sotinit
+     *   orch (Path D root) -> anomaly -> synth -> procd -> sotinit
      * which matches the dependency order: sotinit calls procd OP_SPAWN
      * for activated services (PR 3+), and procd needs orch alive for
      * the WAL EP. */
@@ -1158,7 +1158,7 @@ int main(void)
         /* γ · F_persistence PR 5 · mint orch's listen EP into sotinit's
          * CSpace.  sotinit's audit_ipc.c uses this EP to seL4_Call
          * ORCH_OP_AUDIT_APPEND so its audit events land in the same
-         * sentinel-log ring sotShell queries.  Reuses orch's existing
+         * anomaly-log ring sotShell queries.  Reuses orch's existing
          * listen EP · no new allocation (the dispatcher in orch/main.c
          * routes by op label).  Non-fatal if orch_ep == 0 · sotinit's
          * audit_emit falls back to printf-only (NO_EP marker). */
@@ -1209,13 +1209,13 @@ int main(void)
      *
      * Mirrors the orch -> sotinit and sotinit -> procd mint patterns used
      * above: unbadged copy because sotinit's dispatcher routes purely on the
-     * op label (badge gating arrives if/when sentinel-driven ACTIVATE calls
+     * op label (badge gating arrives if/when anomaly-driven ACTIVATE calls
      * land in a follow-up PR).  Non-fatal if sotinit was not configured ·
      * sotcron's process_timers detects g_sotinit_ep == 0 and emits a SKIPPED
      * log line so the per-tick walk still surfaces.
      *
      * Boot order:
-     *   orch (Path D root) -> sentinel -> phantom -> procd -> sotinit -> sotcron
+     *   orch (Path D root) -> anomaly -> synth -> procd -> sotinit -> sotcron
      * PR 9 adds the operator query handlers (cron list / cron now).
      */
     if (sotcron_configured) {
@@ -1305,19 +1305,19 @@ int main(void)
 
     /* L14a-A1 · resume the Wayland shadow compositor.  Idle until a later
      * task routes a flagged-hostile client's traffic here. */
-    if (shadow_configured) {
-        char shadow_argv0[20];
-        char shadow_argv1[32];
-        snprintf(shadow_argv0, sizeof(shadow_argv0), "sotOs-wl-shadow");
-        snprintf(shadow_argv1, sizeof(shadow_argv1), "%lu",
-                 (unsigned long)shadow_listen_slot);
-        char *shadow_argv_ptrs[2] = { shadow_argv0, shadow_argv1 };
-        int rc = sel4utils_spawn_process_v(&shadow_proc, &env.vka,
+    if (canary_configured) {
+        char canary_argv0[20];
+        char canary_argv1[32];
+        snprintf(canary_argv0, sizeof(canary_argv0), "sotOs-wl-canary");
+        snprintf(canary_argv1, sizeof(canary_argv1), "%lu",
+                 (unsigned long)canary_listen_slot);
+        char *canary_argv_ptrs[2] = { canary_argv0, canary_argv1 };
+        int rc = sel4utils_spawn_process_v(&canary_proc, &env.vka,
                                            &env.vspace, 2,
-                                           shadow_argv_ptrs, 1 /* resume */);
+                                           canary_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] shadow spawned · pid=%lu\n",
-                   (unsigned long)shadow_proc.thread.tcb.cptr);
+                   (unsigned long)canary_proc.thread.tcb.cptr);
         } else {
             printf("[root] shadow spawn failed rc=%d\n", rc);
         }
@@ -1377,9 +1377,9 @@ int main(void)
             }
         }
 
-        /* sotFS-ε demo · same sh -c reads all three planted honey files (reads
+        /* sotFS-ε demo · same sh -c reads all three installed canary files (reads
          * are unaffected at Tier 2 in minimal ε) THEN attempts a write which
-         * is silently dropped by the Mirror Phantom · logs [mirror] line +
+         * is silently dropped by the isolated-write path · logs [isolated] line +
          * shell reports "Permission denied".
          * Placed FIRST among Linux demos so the allocman pool is fresh. */
         {
@@ -1394,7 +1394,7 @@ int main(void)
             strlcpy(fs_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
             fs_msg.argc         = (uint32_t)fs_argc;
             fs_msg.profile      = 0;  /* ALPINE */
-            fs_msg.initial_tier = 2;  /* sotFS-ε: Tier 2 Mirror Phantom */
+            fs_msg.initial_tier = 2;  /* sotFS-ε: Tier 2 isolated-write path */
             size_t fs_off = 0;
             for (int i = 0; i < fs_argc; ++i) {
                 size_t l = strlen(fs_argv[i]) + 1;
@@ -1406,38 +1406,38 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] sotFS-ε demo (sh -c cat 3 honey files + mirror write) completed\n");
+            printf("[root] sotFS-ε demo (sh -c cat 3 canary files + mirror write) completed\n");
         }
 
-        /* L6 ghost demo: spawn echo at Tier 1 · 'PHANTOM-OUTPUT-NEVER-SHOULD-APPEAR'
+        /* L6 silenced demo: spawn echo at Tier 1 · 'SYNTH-OUTPUT-NEVER-SHOULD-APPEAR'
          * goes nowhere; the binary believes write() succeeded; operator sees
-         * [ghost] log but NOT the actual string. */
+         * [silenced] log but NOT the actual string. */
         {
-            static orch_spawn_msg_t ghost_msg;
-            memset(&ghost_msg, 0, sizeof(ghost_msg));
+            static orch_spawn_msg_t silenced_msg;
+            memset(&silenced_msg, 0, sizeof(silenced_msg));
             const char *binname = "busybox-static.bin";
-            const char *ghost_argv[] = { "busybox", "echo", "PHANTOM-OUTPUT-NEVER-SHOULD-APPEAR" };
-            strlcpy(ghost_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
-            ghost_msg.argc         = 3;
-            ghost_msg.profile      = 0;  /* ALPINE */
-            ghost_msg.initial_tier = 1;  /* Ghost Mode */
+            const char *silenced_argv[] = { "busybox", "echo", "SYNTH-OUTPUT-NEVER-SHOULD-APPEAR" };
+            strlcpy(silenced_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
+            silenced_msg.argc         = 3;
+            silenced_msg.profile      = 0;  /* ALPINE */
+            silenced_msg.initial_tier = 1;  /* Silenced Mode */
             size_t off = 0;
             for (int i = 0; i < 3; ++i) {
-                size_t l = strlen(ghost_argv[i]) + 1;
-                memcpy(ghost_msg.argv_pool + off, ghost_argv[i], l);
+                size_t l = strlen(silenced_argv[i]) + 1;
+                memcpy(silenced_msg.argv_pool + off, silenced_argv[i], l);
                 off += l;
             }
-            size_t nwords = sizeof(ghost_msg) / sizeof(seL4_Word);
-            seL4_Word *src = (seL4_Word *)&ghost_msg;
+            size_t nwords = sizeof(silenced_msg) / sizeof(seL4_Word);
+            seL4_Word *src = (seL4_Word *)&silenced_msg;
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] L6 ghost demo (echo · Tier 1) completed\n");
+            printf("[root] L6 silenced demo (echo · Tier 1) completed\n");
         }
 
-        /* L7 · Tier 2 Mirror Phantom · busybox reads /etc/passwd, sees honey.
+        /* L7 · Tier 2 isolated-write path · busybox reads /etc/passwd, sees canary.
          * Pool exhaustion consistently hits at the 3rd sotbox spawn; keeping
-         * L7 at position 3 (after sotFS + ghost) still has pool budget.
+         * L7 at position 3 (after sotFS + silenced) still has pool budget.
          * L5 Ubuntu / L3c Alpine demos follow (may hit pool limit). */
         {
             static orch_spawn_msg_t t2_msg;
@@ -1447,7 +1447,7 @@ int main(void)
             strlcpy(t2_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
             t2_msg.argc         = 3;
             t2_msg.profile      = 0;  /* doesn't matter · tier 2 overrides */
-            t2_msg.initial_tier = 2;  /* Mirror Phantom */
+            t2_msg.initial_tier = 2;  /* isolated-write path */
             size_t off = 0;
             for (int i = 0; i < 3; ++i) {
                 size_t l = strlen(argv[i]) + 1;
@@ -1459,7 +1459,7 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] L7 demo (cat /etc/passwd · Tier 2 honey) completed\n");
+            printf("[root] L7 demo (cat /etc/passwd · Tier 2 canary) completed\n");
         }
 
         /* sotNet-β-4 demo · udp_send.bin · tiny asm fixture that calls
@@ -1498,12 +1498,12 @@ int main(void)
             }
         }
 
-        /* sotNet-γ Phase 3-D-1 · udp_send.bin at Tier 2 (Mirror Phantom).
+        /* sotNet-γ Phase 3-D-1 · udp_send.bin at Tier 2 (isolated-write path).
          * Reuses the same tiny ~4.5 KiB asm fixture but with the shadow functor,
-         * so sendto routes through phantom_record_redirect → sotOs-net-phantom →
-         * persona_dispatch → orch ORCH_OP_PHANTOM_RESPONSE.  This closes the
-         * Phase 3-D phantom→orch callback loop and emits the recognizable
-         * '[orch] phantom→sotbox response · pid=' evidence line.  Pool budget:
+         * so sendto routes through synth_record_redirect → sotOs-net-synth →
+         * response_profile_dispatch → orch ORCH_OP_SYNTH_RESPONSE.  This closes the
+         * Phase 3-D synth→orch callback loop and emits the recognizable
+         * '[orch] synth→sotbox response · pid=' evidence line.  Pool budget:
          * the binary's frames are already cached from the Tier 0 spawn above,
          * so the marginal cost is ~1 CSpace + TCB + VSpace per process. */
         {
@@ -1513,7 +1513,7 @@ int main(void)
             strlcpy(udp_t2_msg.binname, "udp_send.bin", ORCH_SPAWN_BINNAME_BYTES);
             udp_t2_msg.argc         = 1;
             udp_t2_msg.profile      = 0;
-            udp_t2_msg.initial_tier = 2;  /* Mirror Phantom · shadow functor */
+            udp_t2_msg.initial_tier = 2;  /* isolated-write path · shadow functor */
             size_t udp_t2_off = 0;
             for (int i = 0; i < 1; ++i) {
                 size_t l = strlen(udp_t2_argv[i]) + 1;
@@ -1531,7 +1531,7 @@ int main(void)
                 printf("[root] γ Phase 3-D-1 Tier 2 udp_send · SPAWN failed (rc=%lu)\n",
                        (unsigned long)rc_udp_t2);
             } else {
-                printf("[root] γ Phase 3-D-1 Tier 2 udp_send.bin spawned · phantom loop active\n");
+                printf("[root] γ Phase 3-D-1 Tier 2 udp_send.bin spawned · synth loop active\n");
             }
         }
 
@@ -1728,10 +1728,10 @@ int main(void)
             printf("[root] L3c demo (cat /proc/self/maps · Alpine) completed\n");
         }
 
-        /* Demo #3 · A3-Z sentinel stress · sequential echo writes at Tier 0.
-         * sentinel_on_write() forwards SENTINEL_EV_WRITE to sentinel-ext for
-         * each write syscall.  After SENTINEL_EXT_WRITE_THRESHOLD writes the
-         * external sentinel (threshold > 50 · S-THRESH) fires
+        /* Demo #3 · A3-Z anomaly stress · sequential echo writes at Tier 0.
+         * anomaly_on_write() forwards ANOMALY_EV_WRITE to anomaly-ext for
+         * each write syscall.  After ANOMALY_EXT_WRITE_THRESHOLD writes the
+         * external anomaly (threshold > 50 · S-THRESH) fires
          * ORCH_OP_PROMOTE_TIER for the REAL sotbox pid · replacing the C2-B
          * synthetic trigger (pid=7) with an organic round-trip driven by
          * real Linux sotbox writes.  The shell uses a POSIX `while` loop
@@ -1758,8 +1758,8 @@ int main(void)
 
             strlcpy(spawn_msg3.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
             spawn_msg3.argc         = (uint32_t)stress_argc;
-            spawn_msg3.profile      = 0;  /* ALPINE · Tier 0 writes visible to sentinel */
-            spawn_msg3.initial_tier = 0;  /* Tier 0 · sentinel counts writes */
+            spawn_msg3.profile      = 0;  /* ALPINE · Tier 0 writes visible to anomaly */
+            spawn_msg3.initial_tier = 0;  /* Tier 0 · anomaly counts writes */
 
             size_t pool_off = 0;
             for (int i = 0; i < stress_argc; ++i) {
@@ -1775,7 +1775,7 @@ int main(void)
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] A3-Z sentinel stress (60 echo writes · Tier 0) completed\n");
+            printf("[root] A3-Z anomaly stress (60 echo writes · Tier 0) completed\n");
         }
 
     }

@@ -254,7 +254,7 @@ int main(int argc, char *argv[])
                            "fnv1a=0x%08x px0=0x%08x\n",
                            obj, buf->id, buf->w, buf->h, buf->stride, buf->format, sum, px0);
                     if (px0 == 0xDEADBEEFu)
-                        printf("[wl-compositor] zero-copy sentinel observed\n");
+                        printf("[wl-compositor] zero-copy anomaly observed\n");
                     /* wl_buffer.release event on the buffer id */
                     seL4_SetMR(0, (seL4_Word)buf->id);
                     seL4_SetMR(1, ((seL4_Word)8 << 16) | 0);

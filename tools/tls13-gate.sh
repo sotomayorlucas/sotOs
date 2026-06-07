@@ -5,9 +5,9 @@
 # Proves the hand-rolled TLS 1.3 server (suites 0x1301 AES-128-GCM-SHA256,
 # 0x1302 AES-256-GCM-SHA384, 0x1303 CHACHA20-POLY1305-SHA256; groups X25519,
 # secp256r1, secp384r1) completes a REAL `openssl s_client -tls1_3` handshake
-# against the honeypot's inbound :443 path and returns the fake-nginx persona
+# against the honeypot's inbound :443 path and returns the synthetic-nginx response_profile
 # body — AND that a TLS 1.2 client still falls back to the shipped BearSSL
-# (mine2g) path (dispatch by supported_versions).  A persona body over each
+# (mine2g) path (dispatch by supported_versions).  A response_profile body over each
 # group/suite = Finished verified = the ECDHE shared secret + key schedule +
 # AEAD are all correct on the wire (the X-coordinate trap for the prime curves,
 # the full SHA-384/AES-256 ladder for 0x1302, and the ChaCha20-Poly1305 record
@@ -126,13 +126,13 @@ echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 -groups P-
 echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 -groups P-256:X25519 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/bhrr.log 2>/tmp/chrr.log
 # (6) ε3 · 0x1302 EXPLICIT → AES-256-GCM-SHA384 end-to-end.  -ciphersuites pins
-#     the 1.3 suite; a persona body proves Finished verified + decrypt under the
+#     the 1.3 suite; a response_profile body proves Finished verified + decrypt under the
 #     SHA-384 key schedule + AES-256-GCM record layer (not a 0x1301 fallback). -
 echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
     -ciphersuites TLS_AES_256_GCM_SHA384 \
     -connect 127.0.0.1:${PORT} -ign_eof >/tmp/b1302.log 2>/tmp/c1302.log
 # (7) ε3 · 0x1303 EXPLICIT → CHACHA20-POLY1305-SHA256 end-to-end.  -ciphersuites
-#     pins the 1.3 suite; a persona body proves Finished verified + decrypt under
+#     pins the 1.3 suite; a response_profile body proves Finished verified + decrypt under
 #     the SHA-256 key schedule + the hand-rolled ChaCha20-Poly1305 record layer
 #     (NOT a 0x1301 fall-back: the banner suite name is asserted below). ---------
 echo -e "GET / HTTP/1.0\r\n\r\n" | timeout 8 openssl s_client -tls1_3 \
@@ -174,9 +174,9 @@ else
     echo "FAIL · TLS 1.3 client-order broken (expected 0x1302 from a 0x1302-first client)"; fail=1
 fi
 if has /tmp/b13.log "Welcome to nginx" && has /tmp/b13.log "Server: nginx"; then
-    echo "PASS · nginx persona body returned over TLS 1.3 (Finished verified)"
+    echo "PASS · nginx response_profile body returned over TLS 1.3 (Finished verified)"
 else
-    echo "FAIL · no persona body over TLS 1.3 (handshake aborted / decrypt error)"; fail=1
+    echo "FAIL · no response_profile body over TLS 1.3 (handshake aborted / decrypt error)"; fail=1
 fi
 
 # (2) TLS 1.2 fallback (banner + body on stdout = /tmp/c12.log) -------------
@@ -187,9 +187,9 @@ else
     echo "FAIL · TLS 1.2 fallback broken"; fail=1
 fi
 if has /tmp/c12.log "Welcome to nginx" && has /tmp/c12.log "Server: nginx"; then
-    echo "PASS · nginx persona body returned over TLS 1.2 (app-data path verified)"
+    echo "PASS · nginx response_profile body returned over TLS 1.2 (app-data path verified)"
 else
-    echo "FAIL · no persona body over TLS 1.2 (handshake aborted / decrypt error)"; fail=1
+    echo "FAIL · no response_profile body over TLS 1.2 (handshake aborted / decrypt error)"; fail=1
 fi
 
 # (3) ε2 · P-256 ONLY, 0x1301 pinned (HARD · banner+body = /tmp/bp256.log) ---
@@ -228,7 +228,7 @@ else
 fi
 # (7) ε3 · 0x1303 EXPLICIT (HARD · banner+body = /tmp/b1303.log) -------------
 #     FALSE-GREEN DEFENSE: assert the banner SUITE NAME TLS_CHACHA20_POLY1305_
-#     SHA256, not merely TLSv1.3.  A persona body under ChaCha20-Poly1305 is the
+#     SHA256, not merely TLSv1.3.  A response_profile body under ChaCha20-Poly1305 is the
 #     real proof that Finished verified + the hand-rolled Poly1305 tag check and
 #     ChaCha20 keystream are correct on the wire (the host AEAD KAT alone could
 #     not catch a record-layer wiring bug).
@@ -301,7 +301,7 @@ fi
 
 # === ε4 FINGERPRINT LEG ====================================================
 # Parse the ACTUAL ServerHello bytes captured off the inbound bridge (the QEMU
-# filter-dump pcap — NOT self-asserted; "plant==read is not truth", LANDMINE #2)
+# filter-dump pcap — NOT self-asserted; "install==read is not truth", LANDMINE #2)
 # and assert each echoed 1.3 suite's SH yields the pinned nginx JA3S/JA4S.  The
 # 0x1301 SH (probe 8 cross-order + probe 9 0x1301-only) is the PRIMARY fp proof
 # (LANDMINE #1: a gate that only tests the 0x1302-first default client would

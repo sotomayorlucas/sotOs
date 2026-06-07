@@ -63,7 +63,7 @@ declare -a CHECKS=(
   # PR 7 · OP_EXEC shadow-announce.  Fires when any sotbox completes
   # an execve() · busybox-shell pipeline child execs, Python bootstrap
   # exec, etc.  The procd-side handler logs "[procd] exec slot=N
-  # fake_pid=M tier=T" so the announce path is end-to-end visible.
+  # synthetic_pid=M tier=T" so the announce path is end-to-end visible.
   "PROCD·exec:\\[procd\\] exec slot="
   # PR 8 · OP_CLONE thread-path announce + EV_THREAD_BORN.  Fires when
   # the pthread fixture (LUCAS_PTHREAD_BIN) calls
@@ -83,10 +83,10 @@ declare -a CHECKS=(
   # PR 10 · badged OP_SET_TIER + functor rebind smoke checks.
   #
   # Tier mutation now flows through procd via the badged EP root mints
-  # into orch's CSpace (BADGE_SENTINEL_OP_SET_TIER=0xA009).  lucas_set_tier
-  # mirrors every legacy is_ghost/is_shadow flip into procd's proc_t state
+  # into orch's CSpace (BADGE_ANOMALY_OP_SET_TIER=0xA009).  lucas_set_tier
+  # mirrors every legacy writes_silenced/is_isolated flip into procd's proc_t state
   # so procd publishes EV_TIER_CHANGED + EV_FUNCTOR_REBOUND on every
-  # operator-visible promotion (in-orch sentinel rule, dispatch.c pledge
+  # operator-visible promotion (in-orch anomaly rule, dispatch.c pledge
   # auto-promote, handlers_net.c connect auto-promote, orch
   # ORCH_OP_PROMOTE_TIER handler, sotShell `promote` command).
   #
@@ -95,44 +95,44 @@ declare -a CHECKS=(
   # spawned slot · result is a no-op tier=0→0 transition that still
   # publishes the EV_TIER_CHANGED + EV_FUNCTOR_REBOUND lines.  This
   # guarantees the smoke evidence appears at boot without depending on
-  # `inject-script /agent_deception.py` being driven (the full demo
+  # `inject-script /simulated_attacker.py` being driven (the full demo
   # flow IS verified separately by the operator-driven run · see plan
   # PR 10 step 10.9).
   #
-  # The sentinel-ext-driven path (sentinel auto-promote via its own
+  # The anomaly-ext-driven path (anomaly auto-promote via its own
   # WRITE-rate rule) is gated by the FORWARD_LIMIT deadlock guard in
-  # lucas/sentinel.c which caps event forwarding at the threshold ·
-  # sentinel-ext never crosses its own threshold in normal boots.  Its
-  # OP_SET_TIER hook (sentinel_procd_set_tier helper) IS active and
+  # lucas/anomaly.c which caps event forwarding at the threshold ·
+  # anomaly-ext never crosses its own threshold in normal boots.  Its
+  # OP_SET_TIER hook (anomaly_procd_set_tier helper) IS active and
   # exercised by the operator-driven demo (the path through
   # ORCH_OP_PROMOTE_TIER badge=0xA005 still flows through
   # lucas_set_tier → orch_procd_set_tier).  The third smoke check
   # therefore asserts the badged-EP wiring evidence at boot rather than
-  # an in-the-loop sentinel-ext line.
+  # an in-the-loop anomaly-ext line.
   "PROCD·set_tier:\\[procd\\] EV_TIER_CHANGED"
   "PROCD·functor_rebound:\\[procd\\] EV_FUNCTOR_REBOUND"
-  "PROCD·sentinel_ep_mint:\\[root\\] procd EP minted into sentinel"
-  # PR 11 · phantom fork policy gate.  Fires when a Tier-2 sotbox calls
+  "PROCD·anomaly_ep_mint:\\[root\\] procd EP minted into anomaly"
+  # PR 11 · synth fork policy gate.  Fires when a Tier-2 sotbox calls
   # fork() · the parent's tier is read from procd's proc_t (or from the
   # legacy lucas_state.tier field while cross-vspace SHM is deferred to
-  # PR 14).  Procd allocates a ghost slot whose seL4 caps stay 0, so the
-  # malware sees a valid fake_pid but no new sotbox shows up in sotinfo.
+  # PR 14).  Procd allocates a silenced slot whose seL4 caps stay 0, so the
+  # malware sees a valid synthetic_pid but no new sotbox shows up in sotinfo.
   #
   # These two patterns only fire during the operator-driven
-  # `inject-script /agent_deception.py` Stage 6 demo.  The 60-second
+  # `inject-script /simulated_attacker.py` Stage 6 demo.  The 60-second
   # smoke boot may not reach Stage 6 because the Python bootstrap is
   # slow and the demo only runs when the operator types the inject
   # command at the sotShell prompt; the operator-driven verification in
   # `just run` (see PR 11 plan step 11.5) is the source of truth for
   # this gate.  We list the patterns here so a CI run that DOES manage
   # to drive the inject (e.g. via expect) gets credit for the evidence.
-  "PROCD·phantom·fork:\\[procd\\] EV_PHANTOM_FORK slot="
-  "PROCD·phantom·orch:\\[orch\\] phantom fork"
-  # γ-3-ε · operator persona planting · deterministic proof that a
-  # `phantom-plant <ip> <port> <persona>` command reached the net-phantom
+  "PROCD·synth·fork:\\[procd\\] EV_SYNTH_FORK slot="
+  "PROCD·synth·orch:\\[orch\\] synth fork"
+  # γ-3-ε · operator response_profile installing · deterministic proof that a
+  # `synth-install <ip> <port> <response_profile>` command reached the net-synth
   # responder and was inserted into its runtime table (the "served on
   # redirect" path is the pre-existing fire-and-forget redirect · eyeballed).
-  "PHANTOM·plant:\\[phantom-srv\\] plant · dst=203.0.113.7:8080 kind=1 rc=0"
+  "SYNTH·install:\\[synth-srv\\] install · dst=203.0.113.7:8080 kind=1 rc=0"
   # PR 12 · futex REQUEUE / CMP_REQUEUE / WAKE_OP / WAIT_BITSET /
   # WAKE_BITSET handler.  The end-to-end smoke driver is the
   # procd-cond-test fixture (3 workers FUTEX_WAIT_BITSET on the same
@@ -160,7 +160,7 @@ declare -a CHECKS=(
   # The thread-path smoke gate above (PROCD·clone) still fires on every
   # pthread fixture run.  The fork-like path fires whenever a sotbox
   # calls clone() WITHOUT CLONE_THREAD · today that only happens when
-  # the operator-driven `inject-script /agent_deception.py` Stage 6
+  # the operator-driven `inject-script /simulated_attacker.py` Stage 6
   # fork hits the new path (os.fork() under glibc still routes through
   # SYS_clone with CLONE_CHILD_SETTID on modern libc).  The smoke
   # boot's 60 s window may not reach Stage 6 because Python bootstrap
@@ -170,14 +170,14 @@ declare -a CHECKS=(
   # closed across kill / wait4 / getppid by routing the four
   # process-introspection handlers through procd's SHM seqlock.  The
   # three patterns below only fire on the operator-driven inject path
-  # (agent_deception.py Stage 6 forks a phantom child then calls
+  # (simulated_attacker.py Stage 6 forks a synth child then calls
   # os.kill / os.waitpid / os.getppid against it).  Same handling as
-  # the PROCD·phantom·* group above: the smoke-boot 60 s window may
+  # the PROCD·synth·* group above: the smoke-boot 60 s window may
   # not reach Stage 6, so these patterns are listed for a full demo-
   # loop run to claim evidence.  Boot-smoke target stays at the prior
   # baseline; the three new checks are operator-verifiable.
-  "PROCD·fproc·kill_phantom:\\[lucas\\] kill\\(pid=.*\\) to phantom slot"
-  "PROCD·fproc·wait4_phantom:\\[lucas\\] wait4\\(pid=.*\\) phantom child"
+  "PROCD·fproc·kill_synth:\\[lucas\\] kill\\(pid=.*\\) to synth slot"
+  "PROCD·fproc·wait4_synth:\\[lucas\\] wait4\\(pid=.*\\) synth child"
   "PROCD·fproc·getppid_via_procd:\\[lucas\\] getppid -> "
   # PR 5 · WAL replay-applies for files (HORIZON v2).  sotfs_wal_replay
   # is now a thin renamed handler (sotfs_wal_replay_files) called from a
@@ -187,29 +187,29 @@ declare -a CHECKS=(
   # count is >= 0 (zero on first boot before any WAL records exist;
   # positive on every subsequent boot if virtio-blk persistence is up).
   "REPLAY·files-applied:\\[sotfs\\] WAL replay apply · files="
-  # PR 6 · per-subsystem WAL replay-applies (procd / sentinel / sotnet).
+  # PR 6 · per-subsystem WAL replay-applies (procd / anomaly / sotnet).
   # The dispatcher in src/sotfs/wal_replay.c now also calls the three
   # per-subsystem replay scanners after the file-only handler.  Each
   # one emits its own diagnostic line with the count of records
   # applied/restored.  procd's count stays at 0 (writer gate still 0
   # since PR 3-4 · async ring transport ships in a follow-up PR) but
   # the scanner runs every boot to verify the WAL walk is well-formed.
-  # sentinel + sotnet counts grow positive across boots if the prior
-  # boot fired sotguard_emit / phantom_record_redirect (both have live
+  # anomaly + sotnet counts grow positive across boots if the prior
+  # boot fired sotguard_emit / synth_record_redirect (both have live
   # in-process writer hooks since PR 4).  The fourth pattern is the
   # combined dispatcher summary line that appears once per cold boot.
   "REPLAY·procd:\\[procd\\] WAL replay · [0-9]+ applied"
-  "REPLAY·sentinel:\\[sentinel\\] WAL replay · [0-9]+ events restored"
-  "REPLAY·sotnet:\\[sotnet\\] WAL replay · [0-9]+ phantom entries restored"
-  "REPLAY·dispatch-summary:\\[sotfs\\] WAL replay apply · procd=[0-9]+ sentinel=[0-9]+ sotnet=[0-9]+"
+  "REPLAY·anomaly:\\[anomaly\\] WAL replay · [0-9]+ events restored"
+  "REPLAY·sotnet:\\[sotnet\\] WAL replay · [0-9]+ synth entries restored"
+  "REPLAY·dispatch-summary:\\[sotfs\\] WAL replay apply · procd=[0-9]+ anomaly=[0-9]+ sotnet=[0-9]+"
   # α · PR 7 · simreboot cascade · userspace-only reset.  Triggered by
-  # the sotShell scripted demo (`simreboot` command after plant of the
+  # the sotShell scripted demo (`simreboot` command after install of the
   # /tmp/simreboot-marker file).  Each phase emits a banner line that
   # smoke greps for; Phase 1 (CHECKPOINT) + Phase 5 (replay-apply) are
   # real work · Phase 2-4 are scope-reduced banner-only (see
   # src/orch/simreboot.c for the rationale).  The persistence proof is
   # the marker file surviving the cascade: cat /tmp/simreboot-marker
-  # after simreboot returns the planted content (SURVIVE-THE-RESET).
+  # after simreboot returns the installed content (SURVIVE-THE-RESET).
   "SIMREBOOT·phase1:\\[root\\] simreboot · phase 1/5 · checkpoint WAL"
   "SIMREBOOT·phase2:\\[root\\] simreboot · phase 2/5 · suspend Path D children"
   "SIMREBOOT·phase3:\\[root\\] simreboot · phase 3/5 · free seL4 objects"
@@ -223,7 +223,7 @@ declare -a CHECKS=(
   # if sotfs_wal_replay_apply returned a non-negative count · which
   # in turn requires the storage backend to be live (virtio-blk
   # initialised) and the per-subsystem replays to all have completed.
-  # That chain · WAL durable read → file replay → procd/sentinel/sotnet
+  # That chain · WAL durable read → file replay → procd/anomaly/sotnet
   # replays → return value > 0 · is the persistence proof.
   "SIMREBOOT·phase5-records:\\[root\\] simreboot · phase 5 ok · [0-9]+ total records observed"
   # PR 8 · WAL unit test ELF · spawned by root at boot · prints PASS/FAIL
@@ -263,7 +263,7 @@ declare -a CHECKS=(
   # β · PR 3 · service launcher · sotinit calls procd OP_SPAWN for every
   # .service in state=LOADED.  The demo-noop.service unit is the canonical
   # fixture (bundled in scan.c's .rodata · ExecStart=/bin/true).  The
-  # "[sotinit] demo-noop.service started · slot=N fake_pid=M" line is the
+  # "[sotinit] demo-noop.service started · slot=N synthetic_pid=M" line is the
   # operator-visible evidence that the procd OP_SPAWN announce round-trip
   # completed end to end.  The "[sotinit] N services activated" summary
   # line is the count of successful activations (1 in the baseline).
@@ -351,8 +351,8 @@ declare -a CHECKS=(
   # as the unlink-replay-safety signal · a dedicated cross-simreboot
   # file-absence check is a future hardening if needed.
   "POSIX·unlink-replay-clean:\\[wal\\] replay applied .* torn 0"
-  # SENTINEL PR 7 · weighted-score test fixture · raw-syscall C-static
-  # fixture (sentinel_test.bin) that runs as a sotbox AT BOOT and drives
+  # ANOMALY PR 7 · weighted-score test fixture · raw-syscall C-static
+  # fixture (anomaly_test.bin) that runs as a sotbox AT BOOT and drives
   # the monitor's per-pid suspicion score deterministically across BOTH
   # tier thresholds (T1=20, T2=40).  Unlike the operator-driven graded
   # demo below, this fixture is launched from the scripted boot sequence,
@@ -366,17 +366,17 @@ declare -a CHECKS=(
   #            (i-th unlink in a run adds min(2*i,12): 2+4+6+8+10+12=42 ·
   #             T2=40 is crossed at the 4th unlink: 20+2+4+6+8=40)
   # The fixture creates the six burst files + the write fd while still
-  # Tier 0 (open-with-write is revoke-gated once Ghost/Tier 1), then runs
-  # cred → writes → unlink-burst and prints "[sentinel-test] ALL PASS".
-  #   SENTINEL·test·all-pass · the fixture ran to completion w/o faulting.
-  #   SENTINEL·test·tier1    · the engine logged the reply-driven 0→1 flip
-  #                            ([sentinel] ... · src/lucas/sentinel.c).
-  #   SENTINEL·test·tier2    · the engine logged the functor F_1→F_2 rebind
+  # Tier 0 (open-with-write is revoke-gated once Silenced/Tier 1), then runs
+  # cred → writes → unlink-burst and prints "[anomaly-test] ALL PASS".
+  #   ANOMALY·test·all-pass · the fixture ran to completion w/o faulting.
+  #   ANOMALY·test·tier1    · the engine logged the reply-driven 0→1 flip
+  #                            ([anomaly] ... · src/lucas/anomaly.c).
+  #   ANOMALY·test·tier2    · the engine logged the functor F_1→F_2 rebind
   #                            ([functor] ... · src/lucas/functor.c).
   # The pid is matched with a [0-9]+ wildcard (boot-time slot assignment).
-  "SENTINEL·test·all-pass:\\[sentinel-test\\] ALL PASS"
-  "SENTINEL·test·tier1:\\[sentinel\\] pid=[0-9]+ reply-driven promote Tier 0 → 1"
-  "SENTINEL·test·tier2:\\[functor\\] pid=[0-9]+ .* → F_2"
+  "ANOMALY·test·all-pass:\\[anomaly-test\\] ALL PASS"
+  "ANOMALY·test·tier1:\\[anomaly\\] pid=[0-9]+ reply-driven promote Tier 0 → 1"
+  "ANOMALY·test·tier2:\\[functor\\] pid=[0-9]+ .* → F_2"
   # SP1 PR 4 · writable-executable-memory test fixture (execmap_test.bin)
   # spawned TRUSTED at boot.  It mmaps a page PROT_READ|PROT_WRITE|PROT_EXEC,
   # copies x86_64 machine code into it, and jumps in.  The "[execmap-test]
@@ -389,7 +389,7 @@ declare -a CHECKS=(
   "EXECMAP·exec-ok:\\[execmap-test\\] exec OK"
   # SP1 PR 5 · the milestone · `tcc -run` of a freestanding C source AT
   # BOOT.  A trusted tcc sotbox compiles + JIT-executes /tmp/st-hello.c
-  # (planted at sotfs /st-hello.c · sotfs is mounted at /tmp).  Both gates
+  # (installed at sotfs /st-hello.c · sotfs is mounted at /tmp).  Both gates
   # are ALWAYS-ON · the run is boot-driven from sotShell's demo_commands
   # array (`tcc /tmp/st-hello.c`), so they fire in the unattended smoke.
   #   TCC·run-output       · the "[st-hello] tcc-run OK" line is printed BY
@@ -424,8 +424,8 @@ declare -a CHECKS=(
   "MIGRAR·busybox-binstore:\\[spawn\\] load 'busybox-static.bin' · source=binstore"
   # γ · PR 11 · F_persistence functor + Stage 7 demo gates.  Six
   # operator-driven gates with the same documented FAIL pattern as the
-  # PROCD·phantom·* group above · they only fire when the operator runs
-  # `inject-script /agent_deception.py` Stage 7 (persistence install
+  # PROCD·synth·* group above · they only fire when the operator runs
+  # `inject-script /simulated_attacker.py` Stage 7 (persistence install
   # narrative) at the sotShell prompt.  The smoke-boot 60 s window does
   # not drive that flow, so all six will FAIL in non-operator runs.  The
   # patterns are listed here so a full demo-loop run gets credit for
@@ -434,7 +434,7 @@ declare -a CHECKS=(
   #                              write/openat detection point.
   #   FPERSIST·audit-emit      · cross-process AUDIT IPC of kind 0xc0
   #                              (PERSISTENCE_INSTALL) routed to orch.
-  #   FPERSIST·sentinel-log    · the unified sentinel-log line stamped
+  #   FPERSIST·anomaly-log    · the unified anomaly-log line stamped
   #                              with PERSISTENCE_INSTALL for triage.
   #   FPERSIST·sotinit-scan    · sotinit's boot-time sotfs scan_now line
   #                              for the persistence path patterns.
@@ -445,35 +445,35 @@ declare -a CHECKS=(
   #                              prevented from firing.
   "FPERSIST·install:\\[lucas\\] persistence install · path="
   "FPERSIST·audit-emit:\\[lucas\\] AUDIT kind=0xc0"
-  "FPERSIST·sentinel-log:PERSISTENCE_INSTALL"
+  "FPERSIST·anomaly-log:PERSISTENCE_INSTALL"
   "FPERSIST·sotinit-scan:\\[sotinit\\] sotfs scan_now"
   "FPERSIST·never-activate:\\[sotinit\\] skip activate .* · F_persistence"
   "FPERSIST·sotcron-never:\\[sotcron\\] AUDIT kind=0xc2"
-  # sentinel PR 6 · graded multi-signal agent_deception narrative.  Three
+  # anomaly PR 6 · graded multi-signal simulated_attacker narrative.  Three
   # operator-driven gates with the SAME documented FAIL pattern as the
-  # FPERSIST·* / PROCD·phantom·* groups above · they only fire when the
-  # operator runs `inject-script /honey-scripts/agent_deception.py` at the
+  # FPERSIST·* / PROCD·synth·* groups above · they only fire when the
+  # operator runs `inject-script /honey-scripts/simulated_attacker.py` at the
   # sotShell prompt.  The unattended 60 s smoke boot does NOT drive the
   # demo, so all three FAIL in non-operator runs · that is the documented
   # operator-driven convention, not a regression.  The patterns are listed
   # here so a full demo-loop run (e.g. via expect) gets credit for the
   # graded score evidence chain.  The three beats walk the unified score
   # through both promotion thresholds:
-  #   SENTINEL·recon-credread · the cred-access classifier flagging the
+  #   ANOMALY·recon-credread · the cred-access classifier flagging the
   #                             Stage-2 recon read of /honey-aws-creds
   #                             (CRED_ACCESS=+15 · score 15 · under T1=20 ·
   #                             [lucas] cred-access · pid=N path=/honey-aws-creds).
-  #   SENTINEL·graded-tier1   · the Stage-3 encrypt writes carrying the
-  #                             score 15 → >=20 · the sentinel reply-driven
-  #                             Tier 0 → 1 promotion ([sentinel] pid=N
+  #   ANOMALY·graded-tier1   · the Stage-3 encrypt writes carrying the
+  #                             score 15 → >=20 · the anomaly reply-driven
+  #                             Tier 0 → 1 promotion ([anomaly] pid=N
   #                             reply-driven promote Tier 0 → 1).
-  #   SENTINEL·graded-tier2   · the Stage-4 second cred read + unlink burst +
+  #   ANOMALY·graded-tier2   · the Stage-4 second cred read + unlink burst +
   #                             C2 exfil crossing T2=40 · the functor rebind
   #                             to F_2 ([functor] pid=N transition F_1 → F_2
   #                             (η^1→2)).
-  "SENTINEL·recon-credread:\\[lucas\\] cred-access · pid=[0-9]+ path=/honey-aws-creds"
-  "SENTINEL·graded-tier1:\\[sentinel\\] pid=[0-9]+ reply-driven promote Tier 0 → 1"
-  "SENTINEL·graded-tier2:\\[functor\\] pid=[0-9]+ .* → F_2"
+  "ANOMALY·recon-credread:\\[lucas\\] cred-access · pid=[0-9]+ path=/honey-aws-creds"
+  "ANOMALY·graded-tier1:\\[anomaly\\] pid=[0-9]+ reply-driven promote Tier 0 → 1"
+  "ANOMALY·graded-tier2:\\[functor\\] pid=[0-9]+ .* → F_2"
   # A1 PR1 · native spawn loads the ELF from bytes (sto/shell call sites pass non-NULL bytes)
   "NATIVE·sto-from-bytes:\\[spawn-native\\] 'sotOs-sto' from bytes · [0-9]+ bytes · entry=0x"
   # A1 PR2 · sto bytes sourced from binstore
@@ -519,7 +519,7 @@ declare -a CHECKS=(
   "BENCH·sweep:\"name\":\"rollback_n16\",\"n\":50,"
   "BENCH·isolated:· isolated run complete"
   # C2 #10 · display_pid is deterministic-by-design (fixed seed, keyed on
-  # fake_pid) · these exact values prove reproducibility in a single boot ·
+  # synthetic_pid) · these exact values prove reproducibility in a single boot ·
   # ASLR/entropy stream untouched (separate PRNG).
   "PIDRAND·deterministic:\\[pidrand\\] selftest · display\\(1\\)=43465 display\\(2\\)=5110"
   # Clean poweroff · unattended boot persists state (WAL checkpoint+flush) then

@@ -2,7 +2,7 @@
  * sotGuard · centralized correlation event bus.
  *
  * Foundation for the v0.22.0+ policy engine.  Producers (lucas fault
- * triggers, sotnet, sotfs, ricci heuristics, honey-file readers) emit
+ * triggers, sotnet, sotfs, graph_curvature heuristics, canary-file readers) emit
  * `sotguard_event_t` records into a bounded ring buffer; consumers
  * (policy engine, telemetry, post-mortem dumps) read recent events to
  * evaluate temporal correlation rules.
@@ -43,35 +43,35 @@ typedef enum {
     SG_EV_DNS_LOOKUP   = 7,
     SG_EV_PLEDGE_VIOL  = 8,
     SG_EV_FAULT_SYSCALL= 9,
-    SG_EV_RICCI_RANSOM = 10,
-    SG_EV_RICCI_LATERAL= 11,
-    SG_EV_HONEY_READ   = 12,
+    SG_EV_GRAPH_CURVATURE_RANSOM = 10,
+    SG_EV_GRAPH_CURVATURE_LATERAL= 11,
+    SG_EV_CANARY_READ   = 12,
     SG_EV_SYSCALL_ENTER= 13,   /* sottrace · syscall decoded (args known) */
     SG_EV_SYSCALL_EXIT = 14,   /* sottrace · syscall return (ret known)  */
     SG_EV_TIER_ASSIGN  = 15,   /* sottrace · trust-tier transition       */
     SG_EV_INBOUND_ACCEPT = 16,  /* sottrace · inbound connection accepted */
     SG_EV_CONN_CLOSE     = 17,  /* sottrace · connection closed (byte totals) */
-    SG_EV_MIRROR_DROP    = 18,  /* sottrace · Tier-2 shadow write silently dropped */
-    SG_EV_PERSONA_SERVED = 19,  /* sottrace · inbound persona reply served (HTTP/SSH/HTTPS) */
-    SG_EV_HONEY_SCREENSHOT = 20, /* sottrace · L14a honey screenshot view mapped RO into a Tier-2 client */
+    SG_EV_ISOLATED_WRITE_DROP    = 18,  /* sottrace · Tier-2 shadow write silently dropped */
+    SG_EV_RESPONSE_PROFILE_SERVED = 19,  /* sottrace · inbound response_profile reply served (HTTP/SSH/HTTPS) */
+    SG_EV_CANARY_SCREENSHOT = 20, /* sottrace · L14a canary screenshot view mapped RO into a Tier-2 client */
     SG_EV_INPUT_INJECT     = 21, /* sottrace · L14b synthetic input event(s) injected into a Tier-2 seat */
-    SG_EV_FORKBOMB_FROZEN  = 22, /* sottrace · P2b fork-bomb detected → frozen + arm-killed */
+    SG_EV_FORKBOMB_QUARANTINED  = 22, /* sottrace · P2b fork-bomb detected → quarantined + terminated */
 } sotguard_event_type_t;
 
-/* sotguard_emit accepts ONLY kinds 1..SG_EV_HONEY_READ (the security/
+/* sotguard_emit accepts ONLY kinds 1..SG_EV_CANARY_READ (the security/
  * correlation + WAL ring). The sottrace kinds (SG_EV_SYSCALL_ENTER/EXIT/
  * TIER_ASSIGN, 13..15) are observability-plane-only: they are published via
  * sottrace's trace_emit into its own non-blocking rings and must NEVER be
  * passed to sotguard_emit (which would route them through blocking WAL I/O).
  * The validity gate in sotguard_emit rejects anything above this ceiling. */
-#define SOTGUARD_EMIT_MAX_KIND  SG_EV_HONEY_READ
+#define SOTGUARD_EMIT_MAX_KIND  SG_EV_CANARY_READ
 
 /* α · PR 9 · v0.26.0-persistence-substrate · audit event kinds.
  *
- * These reuse the uint16_t `kind` field in orch_sentinel_log_entry_t · the
- * values are picked at 0x70+ to leave 1..15 (existing SENTINEL_EV_*) and
+ * These reuse the uint16_t `kind` field in orch_anomaly_log_entry_t · the
+ * values are picked at 0x70+ to leave 1..15 (existing ANOMALY_EV_*) and
  * the procd PR 15 block (9..15) untouched.  They surface in the
- * sentinel-log view via sotshell's sentinel_kind_label switch and let
+ * anomaly-log view via sotshell's anomaly_kind_label switch and let
  * an operator triage WAL exhaustion / torn records / simreboot cycles
  * from the same chronological audit dump as the rest of the security
  * events.  No producer-side wiring beyond the WAL/simreboot emit sites
@@ -93,10 +93,10 @@ typedef enum {
      *   0xB0-0xB2 · lucas shellhook fired / skipped / failed
      *
      * Producer-side wiring lives in sotinit / sotcron / lucas (printf
-     * audit lines today · routed into orch_sentinel_log_append once the
+     * audit lines today · routed into orch_anomaly_log_append once the
      * cross-process audit IPC channel lands · α PR 4 deferred work).
-     * The sentinel_kind_label switch in sotshell decodes them so the
-     * unified `sotos> sentinel-log` view surfaces a readable label as
+     * The anomaly_kind_label switch in sotshell decodes them so the
+     * unified `sotos> anomaly-log` view surfaces a readable label as
      * soon as the routing arrives.  Scope-reduction note: the values are
      * stable contract today even though only the labels (and the printf
      * lines that mention them) are externally observable. */
@@ -124,7 +124,7 @@ typedef struct {
         struct { uint64_t fd; uint64_t bytes; char path[64]; } fs;
         struct { uint32_t ip_be; uint16_t port_be; uint16_t pad; uint64_t len; } net;
         struct { uint32_t syscall_nr; uint64_t rip; } fault;
-        struct { uint32_t rule_kind; uint32_t severity; } ricci;
+        struct { uint32_t rule_kind; uint32_t severity; } graph_curvature;
         struct { char domain[64]; uint32_t ip_be; } dns;
         struct { uint32_t sysno; int64_t ret; uint64_t rip; uint64_t args[6]; } syscall; /* 72B < fs's 80B */
         struct { uint32_t old_tier; uint32_t new_tier; } tier;                            /* 8B */

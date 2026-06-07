@@ -3,11 +3,11 @@
 #
 # Boots interactive (virtio-gpu + keyboard) headless with QMP, then over the
 # virtio-keyboard:
-#   1. F12 in the honey shell (bbsh) → the operator console (the truth view)
+#   1. F12 in the canary shell (bbsh) → the operator console (the truth view)
 #   2. types `list` → an operator-only command runs (ORCH_OP_QUERY_STATUS)
-#   3. F12 in the operator console → a fresh honey shell respawns
+#   3. F12 in the operator console → a fresh canary shell respawns
 # Asserts the toggle both ways + the operator console renders to the framebuffer
-# + no phantom-IPC flood (the bug this arc fixed) + no fault.
+# + no synth-IPC flood (the bug this arc fixed) + no fault.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
@@ -42,11 +42,11 @@ chk(){ if [ "$(sg "$2")" -ge "${3:-1}" ]; then echo "PASS · $1";
 chk "F12 #1 · bbsh → operator console"        "switching to operator console"
 chk "operator console banner shown"           "OPERATOR CONSOLE"
 chk "operator command ran (list→QUERY_STATUS)" "QUERY_STATUS served"
-chk "F12 #2 · operator → honey shell respawn"  "bbsh: entering fault loop" 2
+chk "F12 #2 · operator → canary shell respawn"  "bbsh: entering fault loop" 2
 
-# The phantom DNS_PLANT flood this arc fixed must stay gone.
-if [ "$(sg 'DNS_PLANT domain=')" -eq 0 ]; then echo "PASS · no phantom op flood";
-else echo "FAIL · phantom op flood resurfaced ($(sg 'DNS_PLANT domain=') hits)"; fail=1; fi
+# The synth DNS_INSTALL flood this arc fixed must stay gone.
+if [ "$(sg 'DNS_INSTALL domain=')" -eq 0 ]; then echo "PASS · no synth op flood";
+else echo "FAIL · synth op flood resurfaced ($(sg 'DNS_INSTALL domain=') hits)"; fail=1; fi
 
 # Serial must be sane (the flood ballooned it to ~190k lines).
 lines=$(wc -l < "$SLOG")

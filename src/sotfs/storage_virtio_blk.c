@@ -400,7 +400,7 @@ int virtio_blk_read_sector(uint64_t sector, void *out_buf)
     req->reserved = 0;
     req->sector   = sector;
     memset(req->data, 0, 512);
-    req->status   = 0xFF;   /* sentinel · device writes 0 on success */
+    req->status   = 0xFF;   /* anomaly · device writes 0 on success */
 
     /* Build descriptor table in queue page 0.
      * desc[0]: request header (type=4B + reserved=4B + sector=8B = 16 bytes).
@@ -522,7 +522,7 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
     req->reserved = 0;
     req->sector   = sector;
     if (buf) memcpy(req->data, buf, 512);
-    req->status   = 0xFF;   /* sentinel · device writes 0 on success */
+    req->status   = 0xFF;   /* anomaly · device writes 0 on success */
 
     /* Build descriptor table in queue page 0.
      * desc[0]: request header (type=4B + reserved=4B + sector=8B = 16 bytes).

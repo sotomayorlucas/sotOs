@@ -1,11 +1,11 @@
 BSSL := ../../../external/bearssl
-CFLAGS := -I../../../include -I../.. -I../../net-phantom -I$(BSSL)/inc -I$(BSSL)/src -O2 -Wall
+CFLAGS := -I../../../include -I../.. -I../../net-synth -I$(BSSL)/inc -I$(BSSL)/src -O2 -Wall
 LIB := $(BSSL)/build/libbearssl.a
-SRC := ../../net-phantom/tls13_wire.c ../../net-phantom/tls13_keysched.c
-SRC_AEAD := $(SRC) ../../net-phantom/tls13_aead.c
+SRC := ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c
+SRC_AEAD := $(SRC) ../../net-synth/tls13_aead.c
 # tls13.c now contains the inbound_feed driver → it needs the AEAD + RNG units.
-SRC_DRV   := $(SRC) ../../net-phantom/tls13.c ../../net-phantom/tls13_sign.c \
-             ../../net-phantom/tls13_aead.c ../../net-phantom/tls_rng.c
+SRC_DRV   := $(SRC) ../../net-synth/tls13.c ../../net-synth/tls13_sign.c \
+             ../../net-synth/tls13_aead.c ../../net-synth/tls_rng.c
 SRC_PARSE := $(SRC_DRV)
 SRC_SER   := $(SRC_DRV)
 SRC_HRR   := $(SRC_DRV)
@@ -29,7 +29,7 @@ test_schedule: test_schedule.c $(SRC)
 # it is order-only so it does not feed the C compiler line via $^.
 test_aead: test_aead.c $(SRC_AEAD) | oracle_aead.py
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a,$^) $(LIB)
-test_sign: test_sign.c ../../net-phantom/tls13_sign.c
+test_sign: test_sign.c ../../net-synth/tls13_sign.c
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)
 test_parse: test_parse.c $(SRC_PARSE)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIB)

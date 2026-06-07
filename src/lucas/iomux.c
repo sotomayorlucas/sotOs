@@ -11,7 +11,7 @@
  *   - iomux_poll_scan()           · struct-pollfd helper for poll / ppoll
  *
  * No malloc · fixed bounded tables live inside lucas_state_t under the U3
- * sentinel.  Pipes use the lucas_pipe_*_ready predicates exported by
+ * anomaly.  Pipes use the lucas_pipe_*_ready predicates exported by
  * src/orch/pipe.c.  Sockets are stubs (sotNet has no real readiness yet)
  * and are reported as "never ready" per the U3 spec.
  */
@@ -89,11 +89,11 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
             /* stdout/stderr always writable. stdin (fd 0) is readable when the
              * serial UART has a byte waiting — lets an interactive shell's
              * poll(stdin,-1) wake when the operator types.  Phase B: an SSH
-             * honey-shell box's stdin source is the SHELL_IN bytepipe ring
+             * canary-shell box's stdin source is the SHELL_IN bytepipe ring
              * (console_src == SSH_RING), NOT the UART — poll/select/epoll must
              * report fd0 readable when the ring has unread bytes (w != rd) or a
              * pending ANSI-DSR reply (dsr_emit), otherwise busybox's poll(stdin)
-             * parks forever while net-phantom's commands sit in the ring. */
+             * parks forever while net-synth's commands sit in the ring. */
             int mask = IOMUX_WRITABLE;
             if (fd == 0) {
                 if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
@@ -255,7 +255,7 @@ static int64_t epoll_park(lucas_state_t *st, int slot,
     st->epoll_wait_maxevents     = maxevents;
     st->state                    = SOTBOX_STATE_WAITING_FOR_EPOLL;
     printf("[epoll] PARK pid=%d slot=%d maxevents=%d\n",
-           st->fake_pid, slot, maxevents);
+           st->synthetic_pid, slot, maxevents);
     return LUCAS_WAIT4_DEFERRED;
 }
 
@@ -309,7 +309,7 @@ void iomux_check_epoll_waiters(struct lucas_pipe *p) {
                                               st->epoll_wait_maxevents);
         if (produced > 0) {
             printf("[epoll] WAKE pid=%d · %lld ready fds\n",
-                   st->fake_pid, (long long)produced);
+                   st->synthetic_pid, (long long)produced);
             epoll_resume_sotbox(st, produced);
         } else if (produced < 0) {
             /* Copy-out failed · deliver the error so the syscaller sees it. */

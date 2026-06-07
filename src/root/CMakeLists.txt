@@ -10,11 +10,11 @@ set(CHILD_BINS
     "$<TARGET_FILE:sotOs-sto>"
     "$<TARGET_FILE:sotOs-sto_hello>"
     "$<TARGET_FILE:sotOs-sto_conflict>"
-    "$<TARGET_FILE:sotOs-sto_attacker>"
+    "$<TARGET_FILE:sotOs-sto_isolation_test>"
     "$<TARGET_FILE:sotOs-sto_cap_revoke>"
     "$<TARGET_FILE:sotOs-lucas-orch>"
-    "$<TARGET_FILE:sotOs-sentinel>"
-    "$<TARGET_FILE:sotOs-net-phantom>"
+    "$<TARGET_FILE:sotOs-anomaly>"
+    "$<TARGET_FILE:sotOs-net-synth>"
     "$<TARGET_FILE:sotOs-procd>"
     "$<TARGET_FILE:sotOs-procd-unit>"
     "$<TARGET_FILE:sotOs-wal-unit>"
@@ -22,18 +22,18 @@ set(CHILD_BINS
     "$<TARGET_FILE:sotOs-sotinit>"
     "$<TARGET_FILE:sotOs-sotcron>"
     "$<TARGET_FILE:sotOs-wl-compositor>"
-    "$<TARGET_FILE:sotOs-wl-shadow>"
+    "$<TARGET_FILE:sotOs-wl-canary>"
     "${LUCAS_HELLO_BIN}"
     "${LUCAS_BUSYBOX_BIN}"
     "${LUCAS_UDP_SEND_BIN}"
     "${LUCAS_PTHREAD_BIN}"
     "${LUCAS_ARCH_PRCTL_BIN}")
 MakeCPIO(children_archive.o "${CHILD_BINS}"
-    DEPENDS sotOs-sto sotOs-sto_hello sotOs-sto_conflict sotOs-sto_attacker
+    DEPENDS sotOs-sto sotOs-sto_hello sotOs-sto_conflict sotOs-sto_isolation_test
             sotOs-sto_cap_revoke
             sotOs-lucas-orch
-            sotOs-sentinel
-            sotOs-net-phantom
+            sotOs-anomaly
+            sotOs-net-synth
             sotOs-procd
             sotOs-procd-unit
             sotOs-wal-unit
@@ -41,7 +41,7 @@ MakeCPIO(children_archive.o "${CHILD_BINS}"
             sotOs-sotinit
             sotOs-sotcron
             sotOs-wl-compositor
-            sotOs-wl-shadow
+            sotOs-wl-canary
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_BUSYBOX_BIN}"
             "${LUCAS_UDP_SEND_BIN}"

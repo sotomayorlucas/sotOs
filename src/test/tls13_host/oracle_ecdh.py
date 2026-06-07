@@ -2,7 +2,7 @@
 """Independent ECDH ground-truth oracle for the TLS 1.3 ε2 key-share groups.
 
 This is the AUTHORITY for the prime-curve ECDHE shared secret. The C path
-(src/net-phantom/tls13.c derive_ecdhe) uses BearSSL br_ec_prime_i31: mul()
+(src/net-synth/tls13.c derive_ecdhe) uses BearSSL br_ec_prime_i31: mul()
 yields a FULL uncompressed point 0x04||X||Y in-place, and the TLS 1.3 ECDHE
 shared secret is ONLY the X-coordinate (32B for P-256, 48B for P-384). A wrong
 offset/length there yields a wrong-but-nonzero secret that passes the all-zero

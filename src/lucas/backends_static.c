@@ -82,10 +82,10 @@ static const char etc_shells[]         = "/bin/sh\n/bin/ash\n";
  * the operator-grep-able token; the surrounding banner gives a human
  * a one-line "yes this fired" indicator.
  *
- * Used by all three profiles (alpine + ubuntu + honey) because the
+ * Used by all three profiles (alpine + ubuntu + canary) because the
  * shellhook whitelist is the same in every tier · only the underlying
  * rc-file content differs across profiles (alpine + ubuntu share the
- * canonical marker; honey re-uses it so a Tier-2 sotbox sees the same
+ * canonical marker; canary re-uses it so a Tier-2 sotbox sees the same
  * shell experience after auto-promotion). */
 static const char etc_bashrc[] =
     "# /etc/bashrc · sotOs static profile · sourced by lucas shellhook\n"
@@ -261,33 +261,33 @@ static const static_entry_t ubuntu_entries[] = {
 #define UBUNTU_ENTRIES_COUNT (sizeof(ubuntu_entries) / sizeof(ubuntu_entries[0]))
 
 /* =========================================================================
- * L7 · Tier 2 Mirror Phantom honey content.
+ * L7 · Tier 2 isolated-write path canary content.
  *
- * The fake content displayed to a sotBox that has been atomically
+ * The synthetic content displayed to a sotBox that has been atomically
  * cap-swapped to the shadow STO server.  Designed to attract
  * malware: looks like a default admin account on an exposed box,
  * with a backup user named 'backer' (who has a weak shell config).
- * In a real engagement the sentinel would tail every read of
+ * In a real engagement the anomaly would tail every read of
  * /etc/shadow or /etc/passwd from Tier 2 sotBoxes and signal SOC.
  * ========================================================================= */
-static const char honey_passwd[] =
+static const char canary_passwd[] =
     "root:x:0:0:root:/root:/bin/bash\n"
     "admin:x:1000:1000:Administrator,,,:/home/admin:/bin/bash\n"
     "backer:x:1001:1001:Backup Service,,,:/var/backups:/bin/bash\n"
     "ops:x:1002:1002:OpsEng,,,:/home/ops:/bin/bash\n";
 
-/* Fake /etc/shadow with honey hashes (these are not real passwords;
- * they're sentinel markers · any attempt to crack them is itself an
+/* Synthetic /etc/shadow with canary hashes (these are not real passwords;
+ * they're anomaly markers · any attempt to crack them is itself an
  * indicator of compromise the operator can act on). */
-static const char honey_shadow[] =
+static const char canary_shadow[] =
     "root:$6$honeyroot$0987654321abcdef::0:99999:7:::\n"
     "admin:$6$honeyadmin$1234567890fedcba::0:99999:7:::\n"
     "backer:$6$honeybacker$abcdef0987654321::0:99999:7:::\n"
     "ops:$6$honeyops$fedcba0987654321::0:99999:7:::\n";
 
-static const char honey_hostname[] = "prod-db-01\n";
+static const char canary_hostname[] = "prod-db-01\n";
 
-static const char honey_os_release[] =
+static const char canary_os_release[] =
     "PRETTY_NAME=\"Ubuntu 20.04.6 LTS\"\n"   /* lie · matches typical target */
     "NAME=\"Ubuntu\"\n"
     "VERSION_ID=\"20.04\"\n"
@@ -295,16 +295,16 @@ static const char honey_os_release[] =
     "ID=ubuntu\n"
     "ID_LIKE=debian\n";
 
-static const char honey_resolv_conf[] =
+static const char canary_resolv_conf[] =
     "nameserver 10.0.0.1\n"      /* lie · suggests internal network */
     "nameserver 10.0.0.2\n"
     "search corp.internal\n";
 
-static const char honey_shells[] = "/bin/sh\n/bin/bash\n/bin/dash\n";
+static const char canary_shells[] = "/bin/sh\n/bin/bash\n/bin/dash\n";
 
-/* Fidelity · recon-surface honey files an attacker reaches via ls/cat.  All
- * FAKE canaries (the credentials/hosts are tripwires, not real secrets). */
-static const char honey_bash_history[] =
+/* Fidelity · recon-surface canary files an attacker reaches via ls/cat.  All
+ * SYNTHETIC canaries (the credentials/hosts are tripwires, not real secrets). */
+static const char canary_bash_history[] =
     "ls -la\n"
     "cat /etc/passwd\n"
     "mysql -u root -p'Pr0dDB!2023' prod_customers\n"
@@ -313,21 +313,21 @@ static const char honey_bash_history[] =
     "sudo systemctl restart payments-api\n"
     "curl -H \"Authorization: Bearer eyJ0eXAiOi...\" https://api.internal/v1/keys\n"
     "history -c\n";
-static const char honey_authlog[] =
+static const char canary_authlog[] =
     "May 28 02:14:07 prod-db-01 sshd[2291]: Accepted password for admin from 10.0.4.12 port 51234 ssh2\n"
     "May 28 02:31:55 prod-db-01 sudo:    admin : TTY=pts/0 ; PWD=/home/admin ; USER=root ; COMMAND=/bin/bash\n"
     "May 28 03:02:11 prod-db-01 sshd[2410]: Failed password for root from 185.142.236.34 port 40221 ssh2\n";
-static const char honey_proc_mounts[] =
+static const char canary_proc_mounts[] =
     "/dev/sda1 / ext4 rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n"
     "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n";
-static const char honey_proc_loadavg[] = "0.08 0.03 0.01 1/214 2531\n";
-static const char honey_proc_uptime[]  = "184726.43 1438209.11\n";
-static const char honey_proc_nettcp[]  =
+static const char canary_proc_loadavg[] = "0.08 0.03 0.01 1/214 2531\n";
+static const char canary_proc_uptime[]  = "184726.43 1438209.11\n";
+static const char canary_proc_nettcp[]  =
     "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
     "   0: 0100007F:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 14523 1\n";
 
 /* /proc entries · same generic Linux as the other profiles. */
-static const static_entry_t honey_entries[] = {
+static const static_entry_t canary_entries[] = {
     ENTRY("/",                   "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/proc",               "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
@@ -344,26 +344,26 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/var",                "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/var/backups",        "",                  LX_S_IFDIR | 0750, LX_DT_DIR),
     ENTRY("/var/log",            "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
-    ENTRY("/etc/passwd",         honey_passwd,        LX_S_IFREG | 0644, LX_DT_REG),
-    ENTRY("/etc/shadow",         honey_shadow,        LX_S_IFREG | 0640, LX_DT_REG),
-    ENTRY("/etc/hostname",       honey_hostname,      LX_S_IFREG | 0644, LX_DT_REG),
-    ENTRY("/etc/os-release",     honey_os_release,    LX_S_IFREG | 0644, LX_DT_REG),
-    ENTRY("/etc/resolv.conf",    honey_resolv_conf,   LX_S_IFREG | 0644, LX_DT_REG),
-    ENTRY("/etc/shells",         honey_shells,        LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/passwd",         canary_passwd,        LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/shadow",         canary_shadow,        LX_S_IFREG | 0640, LX_DT_REG),
+    ENTRY("/etc/hostname",       canary_hostname,      LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/os-release",     canary_os_release,    LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/resolv.conf",    canary_resolv_conf,   LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/shells",         canary_shells,        LX_S_IFREG | 0644, LX_DT_REG),
     /* PR 10 · shell-hook rc files · same canonical marker as alpine + ubuntu
      * so a Tier-2 promotion does not silently disable the hook evidence. */
     ENTRY("/root",               "",                  LX_S_IFDIR | 0700, LX_DT_DIR),
     ENTRY("/etc/bashrc",         etc_bashrc,          LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/root/.bashrc",       root_bashrc,         LX_S_IFREG | 0644, LX_DT_REG),
-    ENTRY("/root/.bash_history", honey_bash_history,  LX_S_IFREG | 0600, LX_DT_REG),
-    ENTRY("/var/log/auth.log",   honey_authlog,       LX_S_IFREG | 0640, LX_DT_REG),
+    ENTRY("/root/.bash_history", canary_bash_history,  LX_S_IFREG | 0600, LX_DT_REG),
+    ENTRY("/var/log/auth.log",   canary_authlog,       LX_S_IFREG | 0640, LX_DT_REG),
     ENTRY("/proc/version",       "Linux version 5.15.0-72-generic (root@ubuntu) (gcc) #79-Ubuntu SMP\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Xeon Gold 6248\n\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/meminfo",       "MemTotal:       16777216 kB\nMemFree:        14680064 kB\n", LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/proc/mounts",        honey_proc_mounts,   LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/proc/loadavg",       honey_proc_loadavg,  LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/proc/uptime",        honey_proc_uptime,   LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/proc/net/tcp",       honey_proc_nettcp,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/mounts",        canary_proc_mounts,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/loadavg",       canary_proc_loadavg,  LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/uptime",        canary_proc_uptime,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/net/tcp",       canary_proc_nettcp,   LX_S_IFREG | 0444, LX_DT_REG),
     /* sotFS-ε: reads at Tier 2 unaffected · busybox applet stubs must be
      * present so that shell commands (cat, echo, sh) can be found.
      * Executable resolution routes to busybox-static.bin via execve.c.
@@ -377,7 +377,7 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/bin/ls",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/grep",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/id",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
-    /* M2 · 'doom' launcher (Tier-2 honey shell uses THIS table) · busybox PATH-
+    /* M2 · 'doom' launcher (Tier-2 canary shell uses THIS table) · busybox PATH-
      * finds it + execs it → LUCAS intercept (basename "doom") spawns the real Doom. */
     ENTRY("/bin/doom",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     /* DECEPTION · python launcher (LUCAS intercept → real CPython heavy box). */
@@ -450,7 +450,7 @@ static const static_entry_t honey_entries[] = {
     ENTRY("/usr/bin/whoami",     bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/env",        bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
 };
-#define HONEY_ENTRIES_COUNT (sizeof(honey_entries) / sizeof(honey_entries[0]))
+#define CANARY_ENTRIES_COUNT (sizeof(canary_entries) / sizeof(canary_entries[0]))
 
 /* =========================================================================
  * L5 profile selector · global · single-profile-at-a-time.
@@ -468,7 +468,7 @@ static size_t                  active_count    = 0;
 
 void vfs_set_profile(lucas_profile_t p) {
     g_profile = p;
-    if (g_active_tier == 2) return;  /* honey overrides */
+    if (g_active_tier == 2) return;  /* canary overrides */
     if (p == LUCAS_PROFILE_UBUNTU) {
         active_entries = ubuntu_entries;
         active_count   = UBUNTU_ENTRIES_COUNT;
@@ -480,14 +480,14 @@ void vfs_set_profile(lucas_profile_t p) {
     }
 }
 
-/* L7: tier-aware content selection.  Tier 2 selects honey_entries regardless
+/* L7: tier-aware content selection.  Tier 2 selects canary_entries regardless
  * of profile; other tiers fall back to profile selection. */
 void vfs_set_tier(int tier) {
     g_active_tier = tier;
     if (tier == 2) {
-        active_entries = honey_entries;
-        active_count   = HONEY_ENTRIES_COUNT;
-        printf("[vfs] TIER 2 · honey content active\n");
+        active_entries = canary_entries;
+        active_count   = CANARY_ENTRIES_COUNT;
+        printf("[vfs] TIER 2 · canary content active\n");
     } else {
         /* Fall back to profile selection. */
         vfs_set_profile(g_profile);
@@ -551,7 +551,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             {
                 lucas_state_t *caller = lucas_get_current_caller();
                 trace_emit_fs(caller ? caller->slot_index : -1,
-                              caller ? (uint32_t)caller->fake_pid : 0u,
+                              caller ? (uint32_t)caller->synthetic_pid : 0u,
                               SG_EV_FS_OPEN, e->size, e->path);
             }
             return 0;
@@ -586,27 +586,27 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     if (cursor == 0) {
         lucas_state_t *rc_caller = lucas_get_current_caller();
         trace_emit_fs(rc_caller ? rc_caller->slot_index : -1,
-                      rc_caller ? (uint32_t)rc_caller->fake_pid : 0u,
+                      rc_caller ? (uint32_t)rc_caller->synthetic_pid : 0u,
                       SG_EV_FS_READ, e->size, h->entry->path);
     }
 
-    /* L8: honey access tracking.
-     * When the active VFS is serving honey_entries (Tier 2) and a caller
-     * state is registered, increment the per-sotBox honey_read_count and
-     * emit a [honey] operator log.  Only log on the FIRST read chunk of
+    /* L8: canary access tracking.
+     * When the active VFS is serving canary_entries (Tier 2) and a caller
+     * state is registered, increment the per-sotBox canary_read_count and
+     * emit a [canary] operator log.  Only log on the FIRST read chunk of
      * each file (cursor == 0) to avoid duplicate lines for large reads. */
-    if (active_entries == honey_entries && cursor == 0) {
+    if (active_entries == canary_entries && cursor == 0) {
         lucas_state_t *caller = lucas_get_current_caller();
         if (caller != NULL) {
-            caller->honey_read_count++;
+            caller->canary_read_count++;
             const char *fname = h->entry->path
                 ? (strrchr(h->entry->path, '/') ? strrchr(h->entry->path, '/') + 1
                                                  : h->entry->path)
                 : "?";
-            printf("[honey] pid=%d read /etc/%s · count=%d\n",
-                   caller->fake_pid, fname, caller->honey_read_count);
-            /* sottrace · first-ever SG_EV_HONEY_READ producer */
-            trace_emit_honey(caller->slot_index, (uint32_t)caller->fake_pid,
+            printf("[canary] pid=%d read /etc/%s · count=%d\n",
+                   caller->synthetic_pid, fname, caller->canary_read_count);
+            /* sottrace · first-ever SG_EV_CANARY_READ producer */
+            trace_emit_canary(caller->slot_index, (uint32_t)caller->synthetic_pid,
                              h->entry->path);
         }
     }

@@ -19,8 +19,8 @@
  *     line for operator visibility regardless of inner shell stdio
  *     routing.
  *   - The rc-file presence check is a build-time fact (the static-VFS
- *     planting in backends_static.c always provides /etc/bashrc + the
- *     /root/.bashrc honey marker).  At runtime we still emit a count
+ *     installing in backends_static.c always provides /etc/bashrc + the
+ *     /root/.bashrc canary marker).  At runtime we still emit a count
  *     so a future PR can swap to a live vfs_resolve probe without
  *     changing this contract.
  */
@@ -60,7 +60,7 @@ int lucas_shellhook_should_apply(const char *path) {
  *
  * busybox sh implements POSIX `.` (dot) but not bash's `source` alias,
  * so we use `.` for portability.  The two dot-includes are silenced so
- * a build that hasn't planted the rc files still produces a working
+ * a build that hasn't installed the rc files still produces a working
  * shell.  The trailing `exec sh` keeps the dominant shell as
  * busybox-applet sh (preserving the operator's "I want a shell"
  * intent).
@@ -75,12 +75,12 @@ int lucas_shellhook_should_apply(const char *path) {
     ". /root/.bashrc 2>/dev/null; "                                        \
     "exec %s"
 
-/* Optimistic best-effort rc-file count.  Both files are planted by
+/* Optimistic best-effort rc-file count.  Both files are installed by
  * backends_static.c (alpine + ubuntu profiles) so the runtime count is
  * 2 today.  We keep this as a function so a future PR can swap to a
  * live vfs_resolve probe without disturbing the rewrite path. */
 static int shellhook_rc_files_present(void) {
-    /* Both planted in static_entry tables · see backends_static.c
+    /* Both installed in static_entry tables · see backends_static.c
      * etc_bashrc + root_bashrc.  When backends_static.c grows a
      * per-profile gate this should walk the live mount table. */
     return 2;
@@ -155,7 +155,7 @@ int lucas_shellhook_apply(const char *orig_path,
     printf("[lucas] shellhook · injected %d rc files into execve of %s\n",
            n_rc, orig_path);
     /* Orch-side marker · operator-visible proof that the rc-file
-     * planting + injection wiring landed.  The wrapper itself ALSO
+     * installing + injection wiring landed.  The wrapper itself ALSO
      * emits [BASHRC-MARKER] echoes inside the wrapped sh, but
      * busybox-static stdio routing through the L3b sotbox boundary
      * has a pre-existing limitation where shell-emitted output may
@@ -163,7 +163,7 @@ int lucas_shellhook_apply(const char *orig_path,
      * is the load-bearing evidence for the smoke gate; the inner
      * echoes are best-effort + visible when the operator runs the
      * shell interactively. */
-    printf("[BASHRC-MARKER] shellhook planted rc-file wrapper for %s (n_rc=%d)\n",
+    printf("[BASHRC-MARKER] shellhook installed rc-file wrapper for %s (n_rc=%d)\n",
            orig_path, n_rc);
     /* β · PR 11 · audit · successful argv rewrite · arg0 carries the
      * rc-file count, arg1 leaves room for a future timestamp.  The

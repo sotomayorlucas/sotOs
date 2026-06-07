@@ -4,7 +4,7 @@
  *   1. Tokenises ExecStart= into argv[].
  *   2. Calls procd OP_SPAWN to allocate a procd slot for the service.
  *   3. Stores procd_slot back into the unit_t · flips state to ACTIVE.
- *   4. Logs `[sotinit] <name> started · slot=N fake_pid=M`.
+ *   4. Logs `[sotinit] <name> started · slot=N synthetic_pid=M`.
  *
  * MR layout mirrors src/orch/procd_client.c::orch_procd_spawn exactly · the
  * canonical client that procd_handle_spawn was designed to accept:
@@ -17,7 +17,7 @@
  * Reply:
  *   MR(0) = result (procd slot >= 0, or -errno)
  *   MR(1) = out_slot
- *   MR(2) = out_extra (fake_pid)
+ *   MR(2) = out_extra (synthetic_pid)
  *
  * Scope reductions (PR 3 · "Scope reductions allowed" path #2):
  *   - procd_handle_spawn is announce-only in the current procd build
@@ -76,7 +76,7 @@ static int split_exec(char *line, char **argv, int max) {
  * success or -1/-errno on failure. */
 int sotinit_procd_spawn(uint32_t caller_slot, uint32_t initial_tier,
                          uint64_t pledge,
-                         uint32_t *out_slot, uint32_t *out_fake_pid) {
+                         uint32_t *out_slot, uint32_t *out_synthetic_pid) {
     if (g_procd_listen_ep == 0) return -1;
 
     seL4_SetMR(0, PROCD_OP_SPAWN);
@@ -91,7 +91,7 @@ int sotinit_procd_spawn(uint32_t caller_slot, uint32_t initial_tier,
 
     int32_t result = (int32_t)seL4_GetMR(0);
     if (out_slot)     *out_slot     = (uint32_t)seL4_GetMR(1);
-    if (out_fake_pid) *out_fake_pid = (uint32_t)seL4_GetMR(2);
+    if (out_synthetic_pid) *out_synthetic_pid = (uint32_t)seL4_GetMR(2);
     return result;
 }
 
@@ -110,13 +110,13 @@ int sotinit_activate_service(unit_t *u) {
      * sotinit_sotfs_scan_now() pass that ran at the top of the activate
      * loop.  The sotfs inode carries functor_persistence=1, meaning the
      * backing file looks like a persistence-install (e.g. the
-     * agent_deception Stage 7 demo's backdoor.service planted into
+     * simulated_attacker Stage 7 demo's backdoor.service installed into
      * /etc/systemd/system).  Policy: stay LOADED but NEVER reach procd ·
      * no ELF loads, no procd slot, no PROC_BORN event.  We "lie" to the
      * caller by returning 0 (success) so the operator-visible list still
      * shows the unit and malware that polls `systemctl status` sees its
      * install present.  An AUDIT line + SOTGUARD_KIND_PERSISTENCE_NEVER_ACTIVATE
-     * event surface the silent skip on the sentinel timeline. */
+     * event surface the silent skip on the anomaly timeline. */
     if (u->flags & UNIT_FLAG_F_PERSISTENCE) {
         printf("[sotinit] skip activate %s · F_persistence (silent)\n",
                u->name);
@@ -140,7 +140,7 @@ int sotinit_activate_service(unit_t *u) {
         u->state = UNIT_STATE_FAILED;
         printf("[sotinit] %s · empty ExecStart · marked FAILED\n", u->name);
         /* β · PR 11 · audit · empty ExecStart is a structural unit defect ·
-         * surface as UNIT_INVALID so operators can triage from sentinel-log. */
+         * surface as UNIT_INVALID so operators can triage from anomaly-log. */
         printf("[sotinit] AUDIT kind=0x%02x SOTINIT_UNIT_INVALID unit=%s reason=empty_execstart\n",
                (unsigned)SOTGUARD_KIND_SOTINIT_UNIT_INVALID, u->name);
         return -1;
@@ -161,11 +161,11 @@ int sotinit_activate_service(unit_t *u) {
      * = 0 means "init" · matches procd_handle_spawn's ppid=0 convention
      * for root-initiated spawns. */
     uint32_t slot = 0;
-    uint32_t fake_pid = 0;
+    uint32_t synthetic_pid = 0;
     int rc = sotinit_procd_spawn(0 /* caller_slot = init */,
                                   0 /* tier = 0 */,
                                   0ull /* pledge = none */,
-                                  &slot, &fake_pid);
+                                  &slot, &synthetic_pid);
     if (rc < 0) {
         u->state = UNIT_STATE_FAILED;
         printf("[sotinit] %s · procd OP_SPAWN failed rc=%d · marked FAILED\n",
@@ -177,12 +177,12 @@ int sotinit_activate_service(unit_t *u) {
 
     u->procd_slot = slot;
     u->state      = UNIT_STATE_ACTIVE;
-    printf("[sotinit] %s started · slot=%u fake_pid=%u argc=%d exec=%s\n",
-           u->name, slot, fake_pid, argc, argv_buf[0]);
-    /* β · PR 11 · audit · per-service start event for the unified sentinel-log
-     * timeline.  arg0=procd_slot, arg1=fake_pid carry the same identifiers
+    printf("[sotinit] %s started · slot=%u synthetic_pid=%u argc=%d exec=%s\n",
+           u->name, slot, synthetic_pid, argc, argv_buf[0]);
+    /* β · PR 11 · audit · per-service start event for the unified anomaly-log
+     * timeline.  arg0=procd_slot, arg1=synthetic_pid carry the same identifiers
      * that the [sotinit] started line above already prints. */
-    printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_START unit=%s slot=%u fake_pid=%u\n",
-           (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_START, u->name, slot, fake_pid);
+    printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_START unit=%s slot=%u synthetic_pid=%u\n",
+           (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_START, u->name, slot, synthetic_pid);
     return 0;
 }

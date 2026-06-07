@@ -2,8 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-#include <net-phantom/tls13.h>
-#include <net-phantom/tls13_keysched.h>
+#include <net-synth/tls13.h>
+#include <net-synth/tls13_keysched.h>
 static int eq(const uint8_t*a,const char*hex){
     for(int i=0;i<32;i++){ unsigned v; sscanf(hex+2*i,"%2x",&v); if(a[i]!=(uint8_t)v) return 0; } return 1; }
 static int eqn(const uint8_t*a,const char*hex,int n){

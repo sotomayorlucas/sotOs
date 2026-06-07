@@ -137,8 +137,8 @@ typedef enum {
 
 void vfs_set_profile(lucas_profile_t profile);
 
-/* L7: tier-aware VFS content selection.  Tier 2 activates honey_entries
- * (Mirror Phantom); other tiers use the active profile (Alpine/Ubuntu).
+/* L7: tier-aware VFS content selection.  Tier 2 activates canary_entries
+ * (isolated-write path); other tiers use the active profile (Alpine/Ubuntu).
  * Must be called after vfs_set_profile if both are used. */
 void vfs_set_tier(int tier);
 

@@ -17,7 +17,7 @@
 /* OBSD-δ-1 · bits 9..11 from docs/obsd-delta-pledge-templates.md §3. */
 #define PLEDGE_TTY     (1ULL << 9)   /* ioctl(TIOCGWINSZ/TCSETS), pty pair ops */
 #define PLEDGE_LUCAS   (1ULL << 10)  /* LUCAS-private syscalls (sotinfo, tier query, pledge) */
-#define PLEDGE_SOTFS   (1ULL << 11)  /* sotFS-θ curvature/plant/ghost-mount ops */
+#define PLEDGE_SOTFS   (1ULL << 11)  /* sotFS-θ curvature/install/silenced-mount ops */
 /* OBSD-δ-3 · SETID moved off bit 6 (which is now EXEC). Lives above the spec
  * class range; not listed in spec §3 table, so this bit position is an
  * implementation extension and can occupy any free slot. */
@@ -39,7 +39,7 @@
  * via the PROC alias; now it must be OR'd in. */
 #define PLEDGE_T_SHELL           (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_PROC | PLEDGE_EXEC | PLEDGE_TTY)
 #define PLEDGE_T_DAEMON_NETWORK  (PLEDGE_STDIO | PLEDGE_INET  | PLEDGE_RPATH)
-#define PLEDGE_T_HONEY_TARGET    (PLEDGE_STDIO | PLEDGE_RPATH)
+#define PLEDGE_T_CANARY_TARGET    (PLEDGE_STDIO | PLEDGE_RPATH)
 #define PLEDGE_T_PYTHON_SANDBOX  (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_VMINFO)
 #define PLEDGE_T_COMPUTE_ONLY    (PLEDGE_STDIO | PLEDGE_RPATH)
 /* OBSD-δ-3 · T_PIPELINE_STAGE keeps PROC but does NOT add EXEC · spec §4

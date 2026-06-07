@@ -556,10 +556,10 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
     st->simple        = &g_simple;
     st->vka           = orch_vka();
     st->parent_vspace = &g_parent_vspace;
-    st->tier          = initial_tier;       /* L6: Tier 1 = Ghost Mode */
+    st->tier          = initial_tier;       /* L6: Tier 1 = Silenced Mode */
     st->trusted       = trusted;             /* SP1: operator-trusted · tier-pinned by lucas_set_tier */
     st->functor       = lucas_functor_for_tier(initial_tier); /* sotFS-ι: silent init */
-    st->ghost_rollback_count = 0;
+    st->silenced_write_count = 0;
     st->cwd[0] = '\0';   /* fidelity · fresh cwd ("/") per spawn · no cross-session bleed */
     /* obsd-δ: propagate pledge from spawn message; 0 means use default PLEDGE_ALL. */
     st->pledge = (pledge_mask == 0) ? PLEDGE_ALL : pledge_mask;
@@ -574,16 +574,16 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
     st->parent_slot = -1;
     st->child_storage_idx = -1;
     st->text_owner_slot = -1;   /* v1.0-rc1 · primary spawn owns its own TEXT */
-    st->fake_pid   = slot + 1;
+    st->synthetic_pid   = slot + 1;
     /* OBSD-ζ PID-DISPLAY · sotbox-visible pid · C2 #10 · reproducible-by-design
-     * (deterministic in fake_pid · never 0) · drawn from a SEPARATE stateless
+     * (deterministic in synthetic_pid · never 0) · drawn from a SEPARATE stateless
      * PRNG so the entropy-seeded arc4random/ASLR stream is untouched.
-     * fake_pid stays sequential for internal LUCAS/sentinel state indexing. */
-    st->display_pid = sotos_pid_display((uint32_t)st->fake_pid);
+     * synthetic_pid stays sequential for internal LUCAS/anomaly state indexing. */
+    st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
     /* v0.10-fix: each fresh sotBox gets a clean non-syscall-fault budget. */
     lucas_fault_loop_reset_slot(slot);
     printf("[orch] sotbox_spawn_into: slot=%d pid=%d display_pid=%u\n",
-           slot, st->fake_pid, (unsigned int)st->display_pid);
+           slot, st->synthetic_pid, (unsigned int)st->display_pid);
 
     /* P2a · all this sotbox's OWN objects (PML4/TCB/CNode/IPC frame + ELF/stack
      * frames + client-side page-tables) come from a dedicated arena untyped, so

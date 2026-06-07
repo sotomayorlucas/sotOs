@@ -36,15 +36,15 @@ lucas_state_t *sotbox_get_slot(int i) {
 }
 
 /*
- * S-PID · Translate a fake_pid (sentinel-ring index, slot+1) to the random
- * display_pid the sotbox sees through getpid().  Returns 0 if fake_pid is
- * out of range or the slot is empty.  Used at display-time (sentinel-log
+ * S-PID · Translate a synthetic_pid (anomaly-ring index, slot+1) to the random
+ * display_pid the sotbox sees through getpid().  Returns 0 if synthetic_pid is
+ * out of range or the slot is empty.  Used at display-time (anomaly-log
  * reply build) to attach OBSD-ζ display values without disturbing the
- * load-bearing fake_pid index in producer call sites.
+ * load-bearing synthetic_pid index in producer call sites.
  */
-uint32_t sotbox_fake_to_display_pid(uint32_t fake_pid) {
-    if (fake_pid == 0 || fake_pid > SOTBOX_MAX_SLOTS) return 0;
-    lucas_state_t *st = sotbox_get_slot((int)fake_pid - 1);
+uint32_t sotbox_synthetic_to_display_pid(uint32_t synthetic_pid) {
+    if (synthetic_pid == 0 || synthetic_pid > SOTBOX_MAX_SLOTS) return 0;
+    lucas_state_t *st = sotbox_get_slot((int)synthetic_pid - 1);
     if (!st) return 0;
     return (uint32_t)st->display_pid;
 }
@@ -78,21 +78,21 @@ static seL4_CPtr g_io_port_cap = 0;
 void orch_set_io_port_cap(seL4_CPtr cap) { g_io_port_cap = cap; }
 seL4_CPtr orch_get_io_port_cap(void) { return g_io_port_cap; }
 
-/* A3-Phase-B · external sentinel process event EP.
- * orch sends ORCH_OP_SENTINEL_EVENT to this EP when sentinel_on_write fires.
- * 0 = sentinel process not yet spawned (in-orch fallback rule still runs). */
-static seL4_CPtr g_sentinel_ep = 0;
+/* A3-Phase-B · external anomaly process event EP.
+ * orch sends ORCH_OP_ANOMALY_EVENT to this EP when anomaly_on_write fires.
+ * 0 = anomaly process not yet spawned (in-orch fallback rule still runs). */
+static seL4_CPtr g_anomaly_ep = 0;
 
-void orch_set_sentinel_ep(seL4_CPtr ep) { g_sentinel_ep = ep; }
-seL4_CPtr orch_get_sentinel_ep(void) { return g_sentinel_ep; }
+void orch_set_anomaly_ep(seL4_CPtr ep) { g_anomaly_ep = ep; }
+seL4_CPtr orch_get_anomaly_ep(void) { return g_anomaly_ep; }
 
-/* sotNet-γ Phase 3-A · sotOs-net-phantom process event EP (Path D).
- * phantom_record_redirect() sends ORCH_OP_PHANTOM_REDIRECT on this EP.
- * 0 = phantom server not yet spawned (Phase 3-A disabled). */
-static seL4_CPtr g_phantom_event_ep = 0;
+/* sotNet-γ Phase 3-A · sotOs-net-synth process event EP (Path D).
+ * synth_record_redirect() sends ORCH_OP_SYNTH_REDIRECT on this EP.
+ * 0 = synth server not yet spawned (Phase 3-A disabled). */
+static seL4_CPtr g_synth_event_ep = 0;
 
-void orch_set_phantom_event_ep(seL4_CPtr ep) { g_phantom_event_ep = ep; }
-seL4_CPtr orch_get_phantom_event_ep(void) { return g_phantom_event_ep; }
+void orch_set_synth_event_ep(seL4_CPtr ep) { g_synth_event_ep = ep; }
+seL4_CPtr orch_get_synth_event_ep(void) { return g_synth_event_ep; }
 
 int sotbox_alive_count(void) {
     int n = 0;
@@ -184,7 +184,7 @@ void sotbox_destroy(int slot) {
         if (!sh->seL4_objects_owned) continue;   /* already torn down */
         printf("[p2a] ORDERED-TEARDOWN · owner slot=%d pid=%d revoking → first reaping"
                " TEXT sharer slot=%d pid=%d\n",
-               slot, st->fake_pid, s, sh->fake_pid);
+               slot, st->synthetic_pid, s, sh->synthetic_pid);
         /* Stop the sharer executing the about-to-vanish TEXT before we free it. */
         if (sh->client_tcb) seL4_TCB_Suspend(sh->client_tcb);
         /* Drop any parked kernel reply cap (mirror the fault-loop exit path). */
@@ -194,7 +194,7 @@ void sotbox_destroy(int slot) {
             vka_cspace_free(sh->vka, sh->waiting_reply_cap);
             sh->waiting_reply_cap = 0;
         }
-        int sh_pid = sh->fake_pid;
+        int sh_pid = sh->synthetic_pid;
         sotbox_destroy(s);                  /* recursion depth 1 (root owner only) */
         sotbox_free_slot(s);
         /* Mark exited + record the zombie BEFORE releasing the child_storage idx:
@@ -222,7 +222,7 @@ void sotbox_destroy(int slot) {
      * re-uses a stale cptr. */
     st->client_tcb = 0; st->client_cnode = 0; st->client_vspace = 0;
     st->client_ipc_buffer_frame = 0;
-    printf("[p2a] destroy slot=%d pid=%d · arena revoked\n", slot, st->fake_pid);
+    printf("[p2a] destroy slot=%d pid=%d · arena revoked\n", slot, st->synthetic_pid);
 }
 
 lucas_state_t *sotbox_lookup_by_badge(seL4_Word badge) {
@@ -269,7 +269,7 @@ uint64_t sotbox_zombies_evicted(void) { return g_zombies_evicted; }
 
 /* Deterministic over-capacity proof.  Runs at orch bootstrap BEFORE any
  * sotbox exits, on an empty table, and drains itself so the live table is
- * left pristine.  REAP_TEST_PID_BASE is far above any real fake_pid (which is
+ * left pristine.  REAP_TEST_PID_BASE is far above any real synthetic_pid (which is
  * slot+1 <= SOTBOX_MAX_SLOTS) so synthetic pids never collide with a sotbox. */
 #define REAP_TEST_PID_BASE 0x70000000
 void sotbox_reaper_selftest(void) {
@@ -299,7 +299,7 @@ int sotbox_dump_zombies(orch_status_entry_t *entries, int max, int start_idx) {
         if (g_zombies[i].waiting) {
             orch_status_entry_t *e = &entries[start_idx + added];
             e->slot_index = -2;   /* zombie marker */
-            e->fake_pid   = g_zombies[i].pid;
+            e->synthetic_pid   = g_zombies[i].pid;
             e->exit_code  = g_zombies[i].exit_code;
             e->state      = 4;    /* SOTBOX_STATE_EXITED */
             e->tier       = 0;
@@ -396,7 +396,7 @@ int sotbox_try_wakeup_waiter(int exited_pid, int exit_code) {
         st->waiting_reply_cap = 0;
         st->state = SOTBOX_STATE_RUNNING;
         printf("[orch] WAKEUP · sotbox pid=%d reaped child pid=%d code=%d\n",
-               st->fake_pid, exited_pid, exit_code);
+               st->synthetic_pid, exited_pid, exit_code);
         return 1;
     }
     return 0;

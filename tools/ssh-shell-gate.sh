@@ -59,7 +59,7 @@ echo "=== SSH channel Phase-A gate ==="
 fail=0
 sg() { LC_ALL=C grep -ac "$1" "$SLOG"; }
 cg() { LC_ALL=C grep -aic "$1" "$CLOG"; }
-creds=$(sg '\[phantom-srv\] SSH cred conn=')
+creds=$(sg '\[synth-srv\] SSH cred conn=')
 [ "$creds" -ge 1 ] && echo "PASS · credential capture fired ($creds attempt(s) logged)" || { echo "FAIL · no SSH cred capture in serial"; fail=1; }
 # auth success: the client got past the password prompts (no infinite Permission denied)
 if [ "$(cg 'Permission denied')" -ge 1 ] && [ "$creds" -ge 2 ]; then
