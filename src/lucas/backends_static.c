@@ -103,10 +103,6 @@ static const char root_bashrc[] =
  * (resolve_path maps them all to busybox-static.bin). */
 static const char bin_busybox_stub[] = "";
 
-/* MS-M5 scaffold · placeholders for dynamic linker files.  Empty until real
- * musl shared libraries are built/extracted into the CPIO in a follow-up batch. */
-static const char ld_musl_placeholder[] = "";
-
 /* =========================================================================
  * Alpine entries (L2 default · renamed from entries[] for L5).
  * ========================================================================= */
@@ -120,12 +116,10 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/usr/bin",            "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home",               "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/lucas",         "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
-    /* MS-M5 scaffold · /lib for dynamic loader (zero-byte placeholders ·
-     * real musl shared libraries arrive in a follow-up batch). */
+    /* MS-M5 scaffold · /lib for dynamic loader. The /lib/* file lookups are
+     * served by the real /usr sysroot via the /lib->/usr/lib alias in
+     * vfs_resolve(); only the directory entry remains here so stat("/lib") works. */
     ENTRY("/lib",                              "",                    LX_S_IFDIR | 0755, LX_DT_DIR),
-    ENTRY("/lib/ld-musl-x86_64.so.1",          ld_musl_placeholder,   LX_S_IFREG | 0755, LX_DT_REG),
-    ENTRY("/lib/libc.so",                      ld_musl_placeholder,   LX_S_IFREG | 0755, LX_DT_REG),
-    ENTRY("/lib/libc.so.6",                    ld_musl_placeholder,   LX_S_IFREG | 0755, LX_DT_REG),
     /* L11-γ scaffold · /install + /install/lib dir entries so stat() succeeds
      * along the path before resolution reaches the python_stdlib mount. */
     ENTRY("/install",                          "",                    LX_S_IFDIR | 0755, LX_DT_DIR),

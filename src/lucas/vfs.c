@@ -87,11 +87,10 @@ const vfs_mount_t *vfs_resolve(struct lucas_state *st,
     }
 
     /* N3/D2 · /lib → sysroot /usr/lib alias.  ld-musl resolves DT_NEEDED .so's
-     * via its default search path (/lib first).  The /lib mount is a static
-     * placeholder that ENOENTs; route "/lib/<x>" to the sysroot mount (prefix
-     * "/usr") which holds the packed .so's.  The sysroot keys entries relative
-     * to /usr ("lib/<x>") and rel() strips the leading '/', so handing it the
-     * full "/lib/<x>" path as the suffix resolves to "lib/<x>". */
+     * via its default search path (/lib first).  Route "/lib/<x>" to the sysroot
+     * mount (prefix "/usr"), which serves the real recursive lib tree (incl.
+     * symlinks).  The sysroot keys entries relative to /usr ("lib/<x>") and
+     * rel() strips the leading '/', so "/lib/<x>" resolves to "lib/<x>". */
     if (strncmp(path, "/lib/", 5) == 0) {
         for (size_t i = 0; i < LUCAS_MAX_MOUNTS; ++i) {
             const vfs_mount_t *m = &st->mount_table[i];
