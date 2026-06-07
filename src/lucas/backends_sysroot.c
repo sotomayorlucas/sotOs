@@ -238,7 +238,16 @@ static void fill_stat(const sotfs_sysroot_entry_t *e, struct lx_stat *out)
         out->st_mode = LX_S_IFREG | 0444; out->st_size = (int64_t)e->size;
         out->st_blocks = ((int64_t)e->size + 511) / 512; out->st_nlink = 1;
     }
-    out->st_blksize = 4096; out->st_dev = 7; out->st_ino = 1;
+    out->st_blksize = 4096; out->st_dev = 7;
+    /* Unique inode per entry.  musl's ld.so dedups already-loaded shared
+     * libraries by (st_dev, st_ino); a constant ino made every 2nd+ dependency
+     * fstat identical to the first, so musl treated it as already-loaded and
+     * silently skipped mapping it (a real bin → libwayland → libffi chain:
+     * libffi opened but never mapped → "ffi_call: symbol not found" relocating
+     * libwayland).  The entry index is a stable per-file id; +2 stays clear of
+     * the /usr root dir (ino 1).  A symlink resolves to its target entry first,
+     * so it correctly reports the target's inode. */
+    out->st_ino = e ? (uint64_t)(e - g_entries) + 2 : 1;
 }
 
 static int op_stat(void *b, const char *path, struct lx_stat *out)
