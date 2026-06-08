@@ -158,6 +158,16 @@ void sotbox_destroy(int slot) {
         orch_shm_pool_free_owner((uint32_t)st->synthetic_pid);
     }
 
+    /* Release the VFS backend handles pinned by this sotbox's lazy file-backed
+     * mmaps (one per mapped shared library · skipped at guest close() so faults
+     * could still read).  Without this the GLOBAL sysroot/binstore handle pools
+     * leak a slot per library per launch — a 57-lib GTK3 app exhausts them.
+     * Pure bookkeeping (no cap/vspace ops), so it is order-independent here. */
+    {
+        extern void lucas_release_lazy_regions(lucas_state_t *st);
+        lucas_release_lazy_regions(st);
+    }
+
     vka_t *vka = st->vka;
 
     /* The badged fault EP is a MINT/copy of orch's shared fault EP — it is NOT a

@@ -18,9 +18,10 @@ DATA_OFFSET=$((BIN_OFFSET + 4096))    # SOTFS_BINSTORE_DATA_OFFSET (4 KiB-aligne
 REGION_END=$((64 * 1024 * 1024))      # SOTFS_SYSROOT_OFFSET · binstore must end before this
                                       # (round-11 fix: chocodoom overran 60 MiB into the
                                       # sysroot region → its tail got overwritten with mtio.h)
-MAX_ENTRIES=16                        # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h)
-                                      # + the python header loop below.  The store is at this cap
-                                      # as of v2.3-M5 (doomwl.bin is the 16th).
+MAX_ENTRIES=32                        # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h)
+                                      # + the python header loop below.  Bumped 16→32 for the v2.4
+                                      # GTK fixture; header (16 + 32*80 = 2576 B) still fits the 4 KiB
+                                      # region (backends_binstore.c static-asserts <= 4096).
 
 # Entry-count guard.  The python packer writes a FIXED MAX_ENTRIES header slots but
 # records the raw count; without this, a 17th binary would silently produce a header
@@ -65,7 +66,7 @@ names = rest[0:count]
 offs  = rest[count:2*count]
 sizes = rest[2*count:3*count]
 
-MAGIC = 0x4e494253; VERSION = 1; MAX_ENTRIES = 16; NAME = 64
+MAGIC = 0x4e494253; VERSION = 1; MAX_ENTRIES = 32; NAME = 64  # MUST match binstore.h
 buf = struct.pack('<IIII', MAGIC, VERSION, count, 0)
 for i in range(MAX_ENTRIES):
     if i < count:

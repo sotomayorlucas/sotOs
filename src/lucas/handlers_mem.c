@@ -106,6 +106,38 @@ static int lucas_lazy_register(lucas_state_t *st, uintptr_t vstart, uintptr_t ve
     return -1;  /* table full */
 }
 
+/* Release every lazy region's PINNED VFS backend handle at sotbox teardown.
+ * A lazy file-backed mmap (e.g. a shared library) keeps its backend handle open
+ * past the guest's close() (close() skips op_close when lazy_pinned, so on-demand
+ * faults can still read the .so bytes).  Nothing freed those handles when the
+ * sotbox exited → the GLOBAL backend handle pools (e.g. sysroot's g_handles[])
+ * leaked one slot per mapped library per launch.  Harmless when dynamic apps were
+ * small + few (the pins stayed under the old cap of 16); a 57-lib GTK3 app — or
+ * just many app launches over time — exhausts the pool.  sotbox_destroy calls
+ * this (frames are reclaimed by the arena revoke; these handles are NOT, so this
+ * is the only place they're freed).  op_close is pure bookkeeping (marks the
+ * slot free) — no vspace/cap ops — so ordering vs the arena revoke is irrelevant.
+ *
+ * NOTE (fork): a forked child inherits COPIES of the parent's lazy_regions that
+ * alias the SAME backend handles; if such a child were torn down independently it
+ * would free a handle the parent still faults through.  Today only dynamic apps
+ * have lazy regions and none of them fork (static fixtures have zero lazy
+ * regions, so this loop is a no-op for them), so the alias never arises.  A
+ * future forking dynamic guest would need per-handle refcounting here. */
+void lucas_release_lazy_regions(lucas_state_t *st) {
+    if (!st) return;
+    for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
+        lucas_lazy_region_t *r = &st->lazy_regions[i];
+        if (!r->in_use) continue;
+        const vfs_mount_t *m = (const vfs_mount_t *)r->mount;
+        if (m && m->ops && m->ops->close && r->handle)
+            m->ops->close(m->backend_state, r->handle);
+        r->in_use = false;
+        r->mount  = NULL;
+        r->handle = NULL;
+    }
+}
+
 /* N3/D3 · back one page of a lazy region on first-touch.  Returns 0 if the
  * fault address fell in a lazy region (we backed it, or consumed the fault),
  * -1 if it is not in any lazy region (caller falls through to normal fault). */
@@ -575,14 +607,41 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * Alloc the pages into the lazy region's reservation (seL4 zero-fills) +
      * map with the rights · no seeding (anonymous = zero). */
     lucas_lazy_region_t *anon_lazy_hit = NULL;
+    bool anon_fixed_premapped = false;
     if (flags & LX_MAP_FIXED) {
         for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
             lucas_lazy_region_t *r = &st->lazy_regions[i];
             if (r->in_use && chosen_vaddr >= r->vstart &&
                 chosen_vaddr + pages * 4096 <= r->vend) { anon_lazy_hit = r; break; }
         }
+        /* No lazy region, but the target is ALREADY MAPPED → an anon MAP_FIXED
+         * overlay onto an EAGERLY-mapped (<64 KiB) lib span.  musl maps a small
+         * lib's whole span (incl .bss pages) from the file, then anon-overlays
+         * the .bss pages to zero them.  The lazy path registers a region so this
+         * is caught above; the eager path does NOT — so without this case the
+         * overlay fell through to the fresh-reserve below and failed "Range not
+         * available" (e.g. libeconf/libblkid/libz · the GTK closure's small libs).
+         * Mirror the file-backed `overlay` detection (cap-present, not lazy). */
+        if (!anon_lazy_hit &&
+            vspace_get_cap(&st->client_vspace_abs, (void *)chosen_vaddr) != seL4_CapNull)
+            anon_fixed_premapped = true;
     }
-    if (anon_lazy_hit) {
+    if (anon_fixed_premapped) {
+        extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+        static const uint8_t zero_pg2[4096];
+        for (size_t i = 0; i < pages; ++i) {
+            uintptr_t pv = chosen_vaddr + i * 4096;
+            seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            if (!fr) {   /* a gap inside the overlay (bss beyond the mapped span) */
+                printf("[lucas] sys_mmap: anon fixed-overlay gap at 0x%lx · -ENOMEM\n",
+                       (unsigned long)pv);
+                return -(int64_t)LX_ENOMEM;
+            }
+            (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
+                                    seL4_X86_Default_VMAttributes);
+            (void)lucas_copy_to_client(st, pv, zero_pg2, 4096);   /* anon ≡ zero */
+        }
+    } else if (anon_lazy_hit) {
         extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
         static const uint8_t zero_pg[4096];
         for (size_t i = 0; i < pages; ++i) {

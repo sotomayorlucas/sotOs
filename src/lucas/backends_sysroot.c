@@ -154,7 +154,14 @@ static const sotfs_sysroot_entry_t *find_follow(const char *relpath, int *err)
 }
 
 struct sysroot_handle { bool in_use; int entry_idx; };
-#define SYSROOT_MAX_HANDLES 16
+/* GLOBAL pool (shared across sotboxes).  A lazy file-backed mmap PINS its handle
+ * past the guest's close() (handlers_fs.c · lazy_pinned) so on-demand faults can
+ * still read — so a dynamic guest holds one handle per mapped shared library for
+ * its whole life.  A static-musl app holds ~0; the SDL2 closure ~7; a real GTK3
+ * app drags 57.  Bumped 16→128 for GTK + a full boot's concurrent dynamic apps.
+ * sotbox teardown releases them (lucas_release_lazy_regions) so the pool returns
+ * to baseline per launch. */
+#define SYSROOT_MAX_HANDLES 128
 static struct sysroot_handle g_handles[SYSROOT_MAX_HANDLES];
 
 static int op_open(void *b, const char *path, int flags, uint32_t mode, void **out)

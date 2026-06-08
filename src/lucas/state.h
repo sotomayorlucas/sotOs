@@ -143,7 +143,14 @@ typedef struct lucas_fd {
  * span WITHOUT frames; pages are backed on first-touch by the VMFault handler,
  * which reads file bytes via the pinned VFS mount+handle (the guest closes the
  * .so fd right after mmap, so we cannot use the fd at fault time). */
-#define LUCAS_MAX_LAZY_REGIONS 8
+/* One lazy region per file-backed mmap that stays live for on-demand faulting —
+ * i.e. one per shared library ld-musl maps.  A small static-musl app needs a
+ * handful; the SDL2 closure ~7.  But a real GTK3 app drags a 57-lib closure
+ * (glib/gobject/cairo/pango/harfbuzz/fontconfig/...) + runtime anon/font mmaps,
+ * so 8 overflowed ("region table full · -ENOMEM" → ld-musl "Out of memory"
+ * loading libharfbuzz).  256 covers GTK with headroom (and bigger toolkits to
+ * come).  Per-sotbox cost: 256 * sizeof(lucas_lazy_region_t) ≈ 18 KiB of BSS. */
+#define LUCAS_MAX_LAZY_REGIONS 256
 typedef struct lucas_lazy_region {
     bool             in_use;
     uintptr_t        vstart;     /* page-aligned span start */
