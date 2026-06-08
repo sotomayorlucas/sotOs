@@ -419,8 +419,16 @@ typedef struct lucas_state {
         int       owner_slot;       /* sotbox slot of waiter */
         int       in_use;
         uint32_t  bitset;           /* PR 12 · WAIT_BITSET filter (default ~0u) */
+        seL4_CPtr parked_tcb;       /* the THREAD that called FUTEX_WAIT (NOT
+                                     * necessarily client_tcb in a multi-thread
+                                     * box) · the wake fixup restores ITS regs */
     } futex_waiters[32];
     int       n_futex_waiters;
+    /* The TCB that issued the syscall currently being dispatched.  Set by
+     * lucas_handle_one_fault (the SP-matched faulting thread) before
+     * lucas_dispatch_call so a parking syscall (FUTEX_WAIT) can record WHICH
+     * thread to restore at wake.  In a single-thread box this == client_tcb. */
+    seL4_CPtr cur_fault_tcb;
     int       next_tid;             /* monotonic per-state thread id allocator */
 
     /* === U3 · epoll · owned by io-mux worker === */

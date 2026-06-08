@@ -46,7 +46,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
      * PR 12 · enqueue gained a bitset parameter, and we now call into
      * three new helpers (wake_bitset / requeue / wake_op). */
     extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, seL4_CPtr, int,
-                                    uint32_t);
+                                    uint32_t, seL4_CPtr);
     extern int lucas_futex_wake_bitset(lucas_state_t *, uint64_t, int,
                                         uint32_t);
     extern int lucas_futex_requeue(lucas_state_t *, uint64_t, int,
@@ -110,8 +110,13 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;
             }
+            /* Record the THREAD that's parking (cur_fault_tcb, set by the fault
+             * loop to the SP-matched faulting TCB) so the wake restores ITS
+             * registers — in a multi-thread box this is not always client_tcb. */
+            seL4_CPtr parking_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
+                                                      : st->client_tcb;
             if (lucas_futex_enqueue(st, addr, cslot, st->slot_index,
-                                     wait_bitset) != 0) {
+                                     wait_bitset, parking_tcb) != 0) {
                 printf("[futex] waiter queue full · -EAGAIN\n");
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;

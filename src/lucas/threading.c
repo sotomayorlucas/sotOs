@@ -119,22 +119,35 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
     extern lucas_state_t *sotbox_get_slot(int idx);
     lucas_state_t *waiter = sotbox_get_slot(st->futex_waiters[i].owner_slot);
     if (waiter) {
-        if (waiter->n_threads == 0) {
-            seL4_UserContext regs;
-            int rerr = seL4_TCB_ReadRegisters(waiter->client_tcb, false, 0, 18, &regs);
-            if (rerr == 0) {
-                regs.rax = 0;
-                regs.rip += 2;
-                regs.rcx = regs.rip;
-                regs.r11 = regs.rflags;
+        /* Restore the WOKEN THREAD's registers so its FUTEX_WAIT returns 0
+         * (woken) and resumes on its OWN preserved stack.  Use the per-waiter
+         * parked TCB — in a multi-thread box the parked thread may be a worker,
+         * NOT client_tcb (the main thread).
+         *
+         * This MUST run in multi-thread mode too: the old code skipped it for
+         * n_threads>0 and relied on the bare seL4_Send below to resume the
+         * thread "unchanged" so it re-executes the syscall — but a bare fault
+         * reply does NOT restore the GP registers, so the woken thread came
+         * back with rsp=0 and faulted on its next `call` (the GTK3 pthread
+         * wall: a worker WAKEs the main thread → main resumed rsp=0 → VMFault).
+         * Writing the full register set here (as the single-thread path always
+         * did) is what makes the resume correct. */
+        seL4_CPtr ptcb = st->futex_waiters[i].parked_tcb;
+        if (!ptcb) ptcb = waiter->client_tcb;   /* legacy entries / single-thread */
+        seL4_UserContext regs;
+        int rerr = seL4_TCB_ReadRegisters(ptcb, false, 0, 18, &regs);
+        if (rerr == 0) {
+            regs.rax = 0;
+            regs.rip += 2;
+            regs.rcx = regs.rip;
+            regs.r11 = regs.rflags;
 #ifdef LUCAS_TRACE_L2_WR
-                printf("[l:wr-threading:91] tcb=%lu rax=0x%lx rip=0x%lx (futex_wake)\n",
-                       (unsigned long)waiter->client_tcb,
-                       (unsigned long)regs.rax,
-                       (unsigned long)regs.rip);
+            printf("[l:wr-threading:91] tcb=%lu rax=0x%lx rip=0x%lx (futex_wake)\n",
+                   (unsigned long)ptcb,
+                   (unsigned long)regs.rax,
+                   (unsigned long)regs.rip);
 #endif
-                seL4_TCB_WriteRegisters(waiter->client_tcb, false, 0, 18, &regs);
-            }
+            seL4_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
         }
         /* Restore state machine. */
         if (waiter->state == SOTBOX_STATE_WAITING_FOR_FUTEX) {
@@ -170,7 +183,7 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
  * uapi val3 verbatim. */
 int lucas_futex_enqueue(lucas_state_t *st, uint64_t uaddr,
                         seL4_CPtr reply_cap, int owner_slot,
-                        uint32_t bitset) {
+                        uint32_t bitset, seL4_CPtr parked_tcb) {
     if (bitset == 0) bitset = ~(uint32_t)0;
     for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX; ++i) {
         if (!st->futex_waiters[i].in_use) {
@@ -179,6 +192,7 @@ int lucas_futex_enqueue(lucas_state_t *st, uint64_t uaddr,
             st->futex_waiters[i].owner_slot = owner_slot;
             st->futex_waiters[i].in_use     = 1;
             st->futex_waiters[i].bitset     = bitset;
+            st->futex_waiters[i].parked_tcb = parked_tcb;  /* the waiting THREAD */
             if (st->n_futex_waiters < LUCAS_FUTEX_WAITERS_MAX)
                 ++st->n_futex_waiters;
             return 0;

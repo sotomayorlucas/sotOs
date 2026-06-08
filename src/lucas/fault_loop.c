@@ -321,6 +321,10 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * also returns stale-or-corrupt arg registers under the same K6
          * conditions.  The MR snapshot taken at fault entry is the
          * authoritative arg payload. */
+        /* Record the faulting thread's TCB so a parking syscall (FUTEX_WAIT)
+         * can stash WHICH thread to restore at wake — in a multi-thread box the
+         * parked thread may be a worker, not client_tcb (the GTK pthread wall). */
+        st->cur_fault_tcb = fault_tcb;
         int64_t ret = lucas_dispatch_call(st,
                                            sysno,
                                            mr_rdi, mr_rsi, mr_rdx,
