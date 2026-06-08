@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # sotOs · bake the musl sysroot tree into sotfs.img [64,112 MiB).
 # Mirror of include/sotfs/layout.h + include/sotfs/sysroot.h · keep in sync.
-# USAGE: bash scripts/build-sysroot.sh <sotfs.img> <include-dir> <lib-dir>
-#   <include-dir> → /usr/include;  <lib-dir> → /usr/lib
-#   (both recursive · subdirs + symlinks preserved as LNK entries)
+# USAGE: bash scripts/build-sysroot.sh <sotfs.img> <include-dir> <lib-dir> [share-dir]
+#   <include-dir> → /usr/include;  <lib-dir> → /usr/lib;  [share-dir] → /usr/share
+#   (all recursive · subdirs + symlinks preserved as LNK entries)
 set -euo pipefail
-[ "$#" -eq 3 ] || { echo "usage: $0 <sotfs.img> <include-dir> <lib-dir>" >&2; exit 2; }
-IMG="$1"; INC="$2"; LIB="$3"
+{ [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; } || { echo "usage: $0 <sotfs.img> <include-dir> <lib-dir> [share-dir]" >&2; exit 2; }
+IMG="$1"; INC="$2"; LIB="$3"; SHARE="${4:-}"
 
-python3 - "$IMG" "$INC" "$LIB" <<'PY'
+python3 - "$IMG" "$INC" "$LIB" "$SHARE" <<'PY'
 import os, struct, sys
 img, inc_dir, lib_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+share_dir = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else ""
 
 SYSROOT_OFFSET = 64 * 1024 * 1024           # SOTFS_SYSROOT_OFFSET (60->64 MiB · round-11 binstore-overlap fix)
 DATA_OFFSET    = SYSROOT_OFFSET + 512 * 1024 # SOTFS_SYSROOT_DATA_OFFSET (64K -> 512K header+table area)
@@ -65,6 +66,8 @@ def pack_tree(src_dir, prefix):
 
 pack_tree(inc_dir, "include")   # /usr/include
 pack_tree(lib_dir, "lib")       # /usr/lib
+if share_dir:                   # /usr/share (optional · xkb data etc.)
+    pack_tree(share_dir, "share")
 
 # capacity guards · explicit (NOT assert: must survive PYTHONOPTIMIZE) and
 # BEFORE any image write — an over-long path would ljust-PAD past NAME and

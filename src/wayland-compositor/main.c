@@ -22,13 +22,23 @@ static const struct wl_global GLOBALS[] = {
      * shadow compositor's sotos_capture/wl_seat names that LUCAS bind-tracking
      * special-cases) so a real toolkit binding xdg_wm_base isn't misread. */
     { 5, "xdg_wm_base",   12, 1 },
+    /* M3 · a real toolkit (SDL2) unconditionally derefs d->input in
+     * Wayland_InitMouse, which is only allocated when a wl_seat global exists →
+     * a NULL deref (#PF at +0x100) without one.  name=6 keeps clear of the
+     * shadow compositor's 3/4 (sotos_capture/wl_seat) that LUCAS special-cases. */
+    { 6, "wl_seat",        8, 1 },
+    /* M3 · SDL's Wayland_VideoInit fails ("did not add any displays") unless a
+     * wl_output exists.  v2 → geometry/mode/scale/done finalize one display. */
+    { 7, "wl_output",     10, 2 },
 };
 #define N_GLOBALS (sizeof(GLOBALS) / sizeof(GLOBALS[0]))
 
 /* L13-C1 · server-side object table. Dispatch is by object TYPE, not by
  * (obj!=1): wl_shm.create_pool and wl_registry.bind are both (obj!=1, op0). */
 enum wl_otype { WL_NONE=0, WL_REGISTRY, WL_SHM, WL_COMPOSITOR_OBJ, WL_POOL, WL_BUFFER, WL_SURFACE,
-                WL_XDG_WM_BASE, WL_XDG_SURFACE, WL_XDG_TOPLEVEL };  /* M2 · xdg_shell */
+                WL_XDG_WM_BASE, WL_XDG_SURFACE, WL_XDG_TOPLEVEL,    /* M2 · xdg_shell */
+                WL_SEAT, WL_POINTER, WL_KEYBOARD, WL_TOUCH,         /* M3 · input seat */
+                WL_OUTPUT };                                       /* M3 · display */
 struct wl_obj { uint32_t id; enum wl_otype type;
                 uintptr_t vaddr; uint32_t size;                  /* pool */
                 uint32_t offset, w, h, stride, format;           /* buffer (vaddr=pool.vaddr+offset) */
@@ -75,6 +85,26 @@ static size_t emit_global(size_t mr, uint32_t registry, const struct wl_global *
     }
     seL4_SetMR(mr + 4 + nstr, (seL4_Word)g->version);
     return mr + words;
+}
+
+/* M3 · pack a NUL-terminated, 4-byte-padded Wayland wire string (length word
+ * incl NUL, then the padded bytes little-endian) starting at MR index `mr`;
+ * return the next free index.  Mirrors emit_global's inner string loop — used
+ * by the wl_output.geometry event (make/model strings). */
+static size_t emit_str(size_t mr, const char *s, uint32_t slen)
+{
+    uint32_t padded = (slen + 3u) & ~3u, nstr = padded / 4;
+    seL4_SetMR(mr++, (seL4_Word)slen);
+    for (uint32_t w = 0; w < nstr; ++w) {
+        uint32_t word = 0;
+        for (uint32_t bi = 0; bi < 4; ++bi) {
+            uint32_t idx = w * 4 + bi;
+            uint8_t  c   = (idx < slen) ? (uint8_t)s[idx] : 0;
+            word |= (uint32_t)c << (8 * bi);
+        }
+        seL4_SetMR(mr++, (seL4_Word)word);
+    }
+    return mr;
 }
 
 int main(int argc, char *argv[])
@@ -164,7 +194,9 @@ int main(int argc, char *argv[])
                     continue;
                 }
                 obj_add(bound, name == 1 ? WL_COMPOSITOR_OBJ
-                            : name == 5 ? WL_XDG_WM_BASE : WL_SHM);
+                            : name == 5 ? WL_XDG_WM_BASE
+                            : name == 6 ? WL_SEAT
+                            : name == 7 ? WL_OUTPUT : WL_SHM);
                 printf("[wl-compositor] bind name=%u interface=%s version=%u new_id=%u\n",
                        name, g->iface, version, bound);
                 if (name == 2) {                  /* wl_shm: advertise supported formats */
@@ -175,6 +207,46 @@ int main(int argc, char *argv[])
                     seL4_SetMR(4, ((seL4_Word)12 << 16) | 0);
                     seL4_SetMR(5, (seL4_Word)1);                /* XRGB8888 */
                     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 6));
+                } else if (name == 6) {           /* M3 · wl_seat.capabilities(0) */
+                    /* Capabilities=0: no pointer/keyboard/touch (render-only spike).
+                     * d->input is allocated at bind time regardless, which is all
+                     * Wayland_InitMouse needs · sidesteps wl_keyboard.keymap fd. */
+                    seL4_SetMR(0, (seL4_Word)bound);
+                    seL4_SetMR(1, ((seL4_Word)12 << 16) | 0);   /* wl_seat.capabilities */
+                    seL4_SetMR(2, (seL4_Word)0);
+                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 3));
+                } else if (name == 7) {           /* M3 · wl_output: one 1280x720 display */
+                    /* geometry(0) + mode(1) + scale(3) + done(2): one atomic update
+                     * the client finalizes on `done` → SDL_AddVideoDisplay. */
+                    size_t mr = 0;
+                    size_t g0 = mr;                              /* geometry */
+                    seL4_SetMR(mr++, (seL4_Word)bound);
+                    size_t ghdr = mr++;                          /* size/opcode placeholder */
+                    seL4_SetMR(mr++, 0);                         /* x */
+                    seL4_SetMR(mr++, 0);                         /* y */
+                    seL4_SetMR(mr++, 300);                       /* phys_width  mm */
+                    seL4_SetMR(mr++, 190);                       /* phys_height mm */
+                    seL4_SetMR(mr++, 0);                         /* subpixel unknown */
+                    mr = emit_str(mr, "sotOS", 6);              /* make */
+                    mr = emit_str(mr, "HONEY0", 7);             /* model */
+                    seL4_SetMR(mr++, 0);                         /* transform normal */
+                    seL4_SetMR(ghdr, ((seL4_Word)((mr - g0) * 4) << 16) | 0);
+                    size_t m0 = mr;                              /* mode */
+                    seL4_SetMR(mr++, (seL4_Word)bound);
+                    seL4_SetMR(mr++, ((seL4_Word)(6 * 4) << 16) | 1);
+                    seL4_SetMR(mr++, 0x3);                       /* current|preferred */
+                    seL4_SetMR(mr++, 1280);                      /* width  px */
+                    seL4_SetMR(mr++, 720);                       /* height px */
+                    seL4_SetMR(mr++, 60000);                     /* refresh mHz */
+                    (void)m0;
+                    seL4_SetMR(mr++, (seL4_Word)bound);          /* scale (opcode 3) */
+                    seL4_SetMR(mr++, ((seL4_Word)(3 * 4) << 16) | 3);
+                    seL4_SetMR(mr++, 1);                         /* factor 1 */
+                    seL4_SetMR(mr++, (seL4_Word)bound);          /* done (opcode 2) */
+                    seL4_SetMR(mr++, ((seL4_Word)(2 * 4) << 16) | 2);
+                    printf("[wl-compositor] wl_output %u · 1280x720 geometry+mode+scale+done (%zu words)\n",
+                           bound, mr);
+                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, mr));
                 } else {
                     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));    /* ack · no events */
                 }
@@ -330,6 +402,26 @@ int main(int argc, char *argv[])
                     printf("[wl-compositor] commit surf=%u · no attached buffer\n", obj);
                     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 }
+                continue;
+            }
+
+            /* M3 · wl_seat: get_pointer(0)/get_keyboard(1)/get_touch(2) create the
+             * device object; release(3)/other are no-ops.  With capabilities=0 SDL
+             * shouldn't request these, but accept them so a toolkit that does
+             * doesn't EPROTO-stall. */
+            if (o->type == WL_SEAT) {
+                if (opcode <= 2) {
+                    uint32_t new_id = arg2;       /* MR2 = new device id */
+                    obj_add(new_id, opcode == 0 ? WL_POINTER
+                                  : opcode == 1 ? WL_KEYBOARD : WL_TOUCH);
+                    printf("[wl-compositor] wl_seat op=%u new_id=%u\n", opcode, new_id);
+                }
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+            if (o->type == WL_POINTER || o->type == WL_KEYBOARD ||
+                o->type == WL_TOUCH || o->type == WL_OUTPUT) { /* release/... no-op */
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
 
