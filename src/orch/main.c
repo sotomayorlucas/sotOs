@@ -445,6 +445,58 @@ static void orch_handle_doom(void)
     g_validate_used[p] = false;
 }
 
+/* v2.3-M5 · Doom over REAL Wayland (wl_shm, NO EGL).  Mirrors orch_handle_doom
+ * but spawns doomwl.bin — the doomgeneric engine over the patched DYNAMIC SDL2
+ * (SDL_VIDEODRIVER=wayland + SDL_FRAMEBUFFER_ACCELERATION=0 → the SOFTWARE
+ * renderer's window framebuffer is a wl_shm pool/buffer on the honest
+ * compositor, via patches/sdl2/0002).  Tier-0 trusted so it can mmap the engine
+ * zone + isn't silenced-suppressed; ONE fault loop services it (alongside the
+ * compositor, a separate process) until it exits.  The compositor logs genuine
+ * 640x400 Doom commits over wl_shm (distinct fnv1a per frame = a moving demo).
+ * No /dev/fb0 here — the wl_shm commit IS the present. */
+static void orch_handle_doomwl(void)
+{
+    printf("[doom-wl] handler START\n");
+    const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("doomwl.bin", &elf, &sz, &src) != 0) {
+        printf("[doom-wl] doomwl.bin not found in binstore/sotfs/CPIO · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    printf("[doom-wl] doomwl.bin found via %s · %lu bytes\n", src, sz);
+
+    int p = 0;                       /* same pool slot as doom (never concurrent) */
+    if (g_validate_used[p]) {
+        printf("[doom-wl] pool slot 0 busy · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+
+    const char *argv[] = { "doom", "-iwad", "/doom1.wad", NULL };
+    vfs_set_profile(LUCAS_PROFILE_ALPINE);
+    vfs_set_tier(0);                 /* Tier-0: pass-through, not silenced-suppressed */
+
+    extern void sotbox_arena_trace(int on);
+    sotbox_arena_trace(0);
+    int rc = sotbox_spawn_into(&g_validate_st[p], elf, sz, argv,
+                               /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    if (rc != 0) {
+        printf("[doom-wl] sotbox_spawn_into rc=%d · ABORT\n", rc);
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    g_validate_used[p] = true;
+    printf("[doom-wl] spawned doomwl.bin · slot=%d pid=%d\n",
+           g_validate_st[p].slot_index, g_validate_st[p].synthetic_pid);
+
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+
+    orch_fault_loop(orch_get_fault_ep());
+    printf("[doom-wl] handler DONE alive=%d\n", sotbox_alive_count());
+
+    g_validate_used[p] = false;
+}
+
 /* SSH canary shell (Phase B) · spawn a real `busybox sh -i` at Tier-2 bound to
  * the SHELL_IN/SHELL_OUT rings + run a nested fault loop until busybox exits.
  *
@@ -1457,6 +1509,11 @@ int main(int argc, char *argv[]) {
             case ORCH_OP_DOOM: {
                 if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
                 orch_handle_doom();   /* spawns doom.bin, replies, runs the loop until doom exits */
+                break;
+            }
+            case ORCH_OP_DOOMWL: {
+                if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
+                orch_handle_doomwl(); /* v2.3-M5 · spawns doomwl.bin over real wayland/wl_shm */
                 break;
             }
             case ORCH_OP_QUERY_STATUS: {
@@ -2548,6 +2605,11 @@ int main(int argc, char *argv[]) {
                              * runs ONE fault loop until doom exits, frees pool.
                              * No extra reply needed here. */
                             orch_handle_doom();
+                        } else if (shell_op == ORCH_OP_DOOMWL) {
+                            /* v2.3-M5 · Doom over REAL Wayland (wl_shm).  Same
+                             * spawn-reply-run-loop contract as doom; the demo's
+                             * cmd_doomwl routes here (shell-window loop). */
+                            orch_handle_doomwl();
                         } else if (shell_op == ORCH_OP_QUERY_INTERACTIVE) {
                             /* sotShell asks if this is an interactive boot (kbd
                              * present) → reply label = 1/0 so it can skip the demo

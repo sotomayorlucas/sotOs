@@ -546,6 +546,15 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * console_fb_putc (which also parses ANSI, so a \033[2J clear works). */
 #define ORCH_OP_FB_PUTS 43
 
+/* v2.3-M5 · Doom over REAL Wayland (wl_shm, no EGL) · spawn doomwl.bin — the
+ * doomgeneric engine over the patched dynamic SDL2 (SDL_VIDEODRIVER=wayland +
+ * SDL_FRAMEBUFFER_ACCELERATION=0 → the SW renderer's window framebuffer is a
+ * wl_shm pool/buffer on the honest compositor).  Tier-0 trusted, mirrors
+ * ORCH_OP_DOOM: orch replies after spawning, then runs orch_fault_loop until
+ * doomwl exits (200 render ticks · the compositor logs genuine Doom commits over
+ * wl_shm).  No payload. */
+#define ORCH_OP_DOOMWL 44
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* synthetic_pid (0 for system ring, e.g. DNS) */

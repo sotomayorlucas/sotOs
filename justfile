@@ -343,6 +343,33 @@ run-doom timeout="240" log="/tmp/doom.log":
     @echo ""
     @echo "pcap: /tmp/doom.pcap · Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
+# Usage: just run-doomwl [timeout_s] [log_path]
+# v2.3-M5 · Doom over REAL Wayland (wl_shm, no EGL).  The auto-demo runs `doomwl`
+# EARLY (after `sdlspike`): doomgeneric over the patched DYNAMIC SDL2 (wayland
+# backend, SOFTWARE renderer) → wl_shm commits on the honest compositor.  Use
+# tools/doomwl-gate.sh for the pass/fail assertions; this is the raw boot + a
+# focused summary.  NO pkill — if the operator's QEMU holds the lock, the boot
+# just fails; report BLOCKED.
+run-doomwl timeout="160" log="/tmp/doomwl.log":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    @echo "Booting {{timeout}}s · doomgeneric over real wayland/wl_shm · log → {{log}}"
+    timeout {{timeout}} qemu-system-x86_64 \
+        -m 2048 -display none -serial stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        > {{log}} 2>&1 || true
+    @echo ""
+    @echo "=== Quick summary ==="
+    @LC_ALL=C grep -aE "\[doom-wl\] (spawned|SDL_Init|frames ticked|handler DONE)" {{log}} | head || echo "(no doom-wl markers)"
+    @echo "640x400 wl_shm commits: $(LC_ALL=C grep -acE '\[wl-compositor\] commit .*640x400' {{log}})"
+    @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
+
 # Usage: just run-egress [timeout_s] [log_path]
 run-egress timeout="90" log="/tmp/n1a.log":
     @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \

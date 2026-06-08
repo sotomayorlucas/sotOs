@@ -18,6 +18,22 @@ DATA_OFFSET=$((BIN_OFFSET + 4096))    # SOTFS_BINSTORE_DATA_OFFSET (4 KiB-aligne
 REGION_END=$((64 * 1024 * 1024))      # SOTFS_SYSROOT_OFFSET · binstore must end before this
                                       # (round-11 fix: chocodoom overran 60 MiB into the
                                       # sysroot region → its tail got overwritten with mtio.h)
+MAX_ENTRIES=16                        # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h)
+                                      # + the python header loop below.  The store is at this cap
+                                      # as of v2.3-M5 (doomwl.bin is the 16th).
+
+# Entry-count guard.  The python packer writes a FIXED MAX_ENTRIES header slots but
+# records the raw count; without this, a 17th binary would silently produce a header
+# whose count > slots written → the runtime loader (backends_binstore.c) rejects the
+# WHOLE store ("invalid count") and every binstore binary fails to load.  FATAL here
+# turns that confusing boot failure into a clear build error.  Bumping the cap means
+# growing SOTFS_BINSTORE_MAX_ENTRIES (binstore.h struct) + the python loop together.
+if [ "$#" -gt "$MAX_ENTRIES" ]; then
+    echo "[binstore-pack] FATAL: $# binaries > MAX_ENTRIES=$MAX_ENTRIES" >&2
+    echo "[binstore-pack]   bump SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h) + the" >&2
+    echo "[binstore-pack]   header loop in this script, or drop a fixture." >&2
+    exit 1
+fi
 
 names=(); offs=(); sizes=()
 cur=$DATA_OFFSET
