@@ -876,6 +876,49 @@ int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
     return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, NULL, 0);
 }
 
+/* v2-wl-transport · real libwayland sends a sendmsg byte stream that may pack
+ * MULTIPLE Wayland wire messages back-to-back (e.g. get_registry + the
+ * roundtrip sync); the compositor parses exactly one message per seL4_Call.
+ * Split the stream on wire-header boundaries (size = hdr>>16) and forward each
+ * message via forward_ex, ACCUMULATING the per-message replies into `acc` (the
+ * caller publishes acc into wl_rx once — forward_ex writes wl_rx[0..] per call,
+ * which we'd otherwise clobber on the 2nd message).  base_vaddr is the client
+ * address of the stream; each message is re-copied by forward_ex. */
+static int64_t lucas_wayland_forward_stream(lucas_state_t *st, uint64_t fd,
+                                            uint64_t base_vaddr, uint64_t len,
+                                            uint8_t *acc, size_t acc_cap,
+                                            size_t *acc_len)
+{
+    if (len == 0 || (len % 4) != 0) return -(int64_t)22;   /* EINVAL */
+    uint8_t local[LUCAS_WL_MAX_WORDS * 4 * 4];             /* up to 4 messages */
+    if (len > sizeof(local)) return -(int64_t)22;          /* EINVAL · batch too large (defer) */
+    if (lucas_copy_from_client(st, (uintptr_t)base_vaddr, local, (size_t)len) != 0)
+        return -(int64_t)LX_EFAULT;
+    uint64_t off = 0;
+    while (off + 8 <= len) {
+        uint32_t hdr; memcpy(&hdr, local + off + 4, 4);
+        uint64_t msg_size = (uint64_t)(hdr >> 16);          /* total bytes incl 8B header */
+        if (msg_size < 8 || (msg_size % 4) != 0 || off + msg_size > len)
+            return -(int64_t)22;                            /* EINVAL · malformed wire */
+        int64_t rc = lucas_wayland_forward_ex(st, fd, base_vaddr + off, msg_size, NULL, 0);
+        if (rc < 0) return rc;
+        size_t rlen = st->fds[fd].wl_rx_len;                /* this message's reply */
+        if (*acc_len + rlen > acc_cap) rlen = acc_cap - *acc_len;
+        memcpy(acc + *acc_len, st->fds[fd].wl_rx, rlen);
+        *acc_len += rlen;
+        off += msg_size;
+    }
+    return (int64_t)len;
+}
+
+/* x86_64 struct iovec / struct msghdr (LUCAS-local copies). */
+struct wl_iovec  { uint64_t iov_base; uint64_t iov_len; };
+struct wl_msghdr { uint64_t msg_name; uint32_t msg_namelen; uint32_t _p0;
+                   uint64_t msg_iov;  uint64_t msg_iovlen;
+                   uint64_t msg_control; uint64_t msg_controllen;
+                   int32_t  msg_flags; uint32_t _p1; };
+#define WL_IOV_MAX 1024
+
 int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
                             uint64_t buf_vaddr, uint64_t count)
 {
@@ -1507,30 +1550,101 @@ int lucas_accept_wake_waiter(void)
 /* sendmsg() · no-op success.                                          */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_sendmsg(lucas_state_t *st,
-                           uint64_t fd, uint64_t _1, uint64_t _2,
+                           uint64_t fd, uint64_t msg_vaddr, uint64_t _2,
                            uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)_2; (void)_3; (void)_4; (void)_5;
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
-    printf("[sotnet-α] pid=%d sendmsg(fd=%lu) → 0 (stub)\n",
-           st->synthetic_pid, (unsigned long)fd);
-    return 0;
+    struct wl_msghdr mh;
+    if (lucas_copy_from_client(st, (uintptr_t)msg_vaddr, &mh, sizeof(mh)) != 0)
+        return -(int64_t)LX_EFAULT;
+    if ((int64_t)mh.msg_iovlen < 0 || mh.msg_iovlen > WL_IOV_MAX)
+        return -(int64_t)22;   /* EINVAL */
+
+    /* Non-Wayland sockets: preserve the legacy no-op-success (claim sent). */
+    if (!st->fds[fd].wayland_connected) {
+        int64_t tot = 0;
+        for (uint64_t i = 0; i < mh.msg_iovlen; ++i) {
+            struct wl_iovec iov;
+            if (lucas_copy_from_client(st, (uintptr_t)(mh.msg_iov + i * sizeof(iov)),
+                                       &iov, sizeof(iov)) != 0) break;
+            tot += (int64_t)iov.iov_len;
+        }
+        printf("[sotnet-α] pid=%d sendmsg(fd=%lu) → %lld (non-wl stub)\n",
+               st->synthetic_pid, (unsigned long)fd, (long long)tot);
+        return tot;
+    }
+
+    /* Wayland: gather iovecs, split into wire messages, forward each, then
+     * publish the accumulated compositor replies into wl_rx for the next
+     * recvmsg/read.  SCM_RIGHTS (msg_control) is DEFERRED — create_pool is the
+     * only user and happens after registry roundtrip; ignore, don't error. */
+    if (mh.msg_controllen != 0)
+        printf("[wayland] pid=%d sendmsg · %lu cmsg bytes ignored (SCM_RIGHTS deferred)\n",
+               st->synthetic_pid, (unsigned long)mh.msg_controllen);
+    uint8_t acc[256]; size_t acc_len = 0;
+    int64_t total = 0;
+    for (uint64_t i = 0; i < mh.msg_iovlen; ++i) {
+        struct wl_iovec iov;
+        if (lucas_copy_from_client(st, (uintptr_t)(mh.msg_iov + i * sizeof(iov)),
+                                   &iov, sizeof(iov)) != 0)
+            return (total > 0) ? total : -(int64_t)LX_EFAULT;
+        if (iov.iov_len == 0) continue;
+        int64_t rc = lucas_wayland_forward_stream(st, fd, iov.iov_base, iov.iov_len,
+                                                  acc, sizeof(acc), &acc_len);
+        if (rc < 0) return (total > 0) ? total : rc;
+        total += rc;
+    }
+    if (acc_len > sizeof(st->fds[fd].wl_rx)) acc_len = sizeof(st->fds[fd].wl_rx);
+    memcpy(st->fds[fd].wl_rx, acc, acc_len);
+    st->fds[fd].wl_rx_len    = (uint16_t)acc_len;
+    st->fds[fd].wl_rx_cursor = 0;
+    printf("[wayland] pid=%d sendmsg fd=%lu · %lld bytes forwarded · reply %zu bytes buffered\n",
+           st->synthetic_pid, (unsigned long)fd, (long long)total, acc_len);
+    return total;
 }
 
 /* ------------------------------------------------------------------ */
-/* recvmsg() · return 0 (EOF).                                         */
+/* recvmsg() · Wayland: drain buffered compositor reply (wl_rx) into the  */
+/* iovecs; -EAGAIN when empty (libwayland sets the fd non-blocking).      */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_recvmsg(lucas_state_t *st,
-                           uint64_t fd, uint64_t _1, uint64_t _2,
+                           uint64_t fd, uint64_t msg_vaddr, uint64_t _2,
                            uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)_2; (void)_3; (void)_4; (void)_5;
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
-    printf("[sotnet-α] pid=%d recvmsg(fd=%lu) → 0 (EOF · Phase α stub)\n",
-           st->synthetic_pid, (unsigned long)fd);
-    return 0;
+    if (!st->fds[fd].wayland_connected) {
+        printf("[sotnet-α] pid=%d recvmsg(fd=%lu) → 0 (EOF · non-wl stub)\n",
+               st->synthetic_pid, (unsigned long)fd);
+        return 0;
+    }
+    struct wl_msghdr mh;
+    if (lucas_copy_from_client(st, (uintptr_t)msg_vaddr, &mh, sizeof(mh)) != 0)
+        return -(int64_t)LX_EFAULT;
+    if ((int64_t)mh.msg_iovlen < 0 || mh.msg_iovlen > WL_IOV_MAX)
+        return -(int64_t)22;   /* EINVAL */
+    int64_t total = 0;
+    for (uint64_t i = 0; i < mh.msg_iovlen; ++i) {
+        struct wl_iovec iov;
+        if (lucas_copy_from_client(st, (uintptr_t)(mh.msg_iov + i * sizeof(iov)),
+                                   &iov, sizeof(iov)) != 0)
+            return (total > 0) ? total : -(int64_t)LX_EFAULT;
+        if (iov.iov_len == 0) continue;
+        int64_t n = lucas_wayland_drain(st, fd, iov.iov_base, iov.iov_len);
+        if (n < 0) return (total > 0) ? total : n;
+        total += n;
+        if ((uint64_t)n < iov.iov_len) break;   /* wl_rx exhausted */
+    }
+    /* Clear msg_controllen (offset 40) + msg_flags (offset 48) so libwayland
+     * does not see a stale MSG_CTRUNC. */
+    uint64_t z64 = 0; uint32_t z32 = 0;
+    lucas_copy_to_client(st, (uintptr_t)(msg_vaddr + 40), &z64, 8);
+    lucas_copy_to_client(st, (uintptr_t)(msg_vaddr + 48), &z32, 4);
+    if (total == 0) return -(int64_t)11;   /* EAGAIN · non-blocking, no data yet */
+    return total;
 }
 
 /* ------------------------------------------------------------------ */

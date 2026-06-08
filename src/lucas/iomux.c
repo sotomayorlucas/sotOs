@@ -130,8 +130,16 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
             /* Regular files are always readable + writable in POSIX. */
             return IOMUX_READABLE | IOMUX_WRITABLE;
         case LUCAS_FD_SOCKET:
-            /* sotNet-α stub · never ready until sotNet-δ wires up real
-             * RX/TX queue introspection (future batch). */
+            /* Wayland broker fd: requests are accepted synchronously (always
+             * writable); readable iff a buffered compositor reply (wl_rx) is
+             * pending.  libwayland polls POLLIN before recvmsg in roundtrip. */
+            if (e->wayland_connected) {
+                int mask = IOMUX_WRITABLE;
+                if (e->wl_rx_cursor < e->wl_rx_len) mask |= IOMUX_READABLE;
+                return mask;
+            }
+            /* sotNet-α stub · other sockets: not ready until sotNet-δ wires up
+             * real RX/TX queue introspection (future batch). */
             return 0;
         case LUCAS_FD_EPOLL:
             /* Epoll fds are "readable" iff at least one registered fd has
