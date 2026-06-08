@@ -4303,11 +4303,12 @@ int main(int argc, char *argv[]) {
         "sdlspike",  /* v2.3 · SDL2-over-real-Wayland smoke (sw/wl_shm) · before bbsh */
         "doomwl",    /* v2.3-M5 · Doom over REAL Wayland · doomgeneric → patched dynamic SDL2 (wayland/SOFTWARE) → wl_shm commits on the honest compositor (NO EGL). Grouped with sdlspike at the front so it lands within the headless boot window. */
         /* v2.4 · `gtkspike` (GTK3 over real wayland) is an ON-DEMAND command, NOT
-         * in the auto-demo: the multi-thread futex-wake wall is FIXED, GTK now
-         * inits past the thread pool + signal setup, but still faults on a GTK
-         * NULL-deref during init (faultIP in a GTK lib, addr=0x8).  It would
-         * fault 64× (contained) every boot.  Re-add "gtkspike" here once GTK
-         * init completes. */
+         * in the auto-demo.  Progress: GTK now reaches `gtk_init OK` + a valid
+         * GdkDisplay (the seat/keymap/OOM walls are fixed — wl_data_device_manager
+         * + wl_seat v5 + xkb data + read-only MAP_SHARED + heavy arena).  It still
+         * faults later on a worker-thread stack-canary #GP (__stack_chk_fail), so
+         * it would fault 64× (contained) every boot.  Re-add "gtkspike" once that
+         * wall is fixed. */
         "real-vfs",  /* v2-real-vfs · Gate E · runs BEFORE the (captive) bbsh so the dynamic .so-via-symlink + sysroot syscall probe markers land in a headless boot window */
         "bbsh",   /* GATE-TEMP · auto-reverted by tools/bbsh-gate.sh */
         /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no canary,

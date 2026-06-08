@@ -26,10 +26,19 @@ static const struct wl_global GLOBALS[] = {
      * Wayland_InitMouse, which is only allocated when a wl_seat global exists →
      * a NULL deref (#PF at +0x100) without one.  name=6 keeps clear of the
      * shadow compositor's 3/4 (sotos_capture/wl_seat) that LUCAS special-cases. */
-    { 6, "wl_seat",        8, 1 },
+    /* v2.4 · GTK3's GDK binds wl_seat at MIN(version,5) and builds its GdkSeat
+     * state machine for a modern seat (capabilities + name).  v1 left the seat
+     * degenerate → gdk_display_get_default_seat()==NULL → GDK_IS_SEAT assert →
+     * downstream xkb_keymap_ref(NULL) crash.  Bumped 1→5 + send wl_seat.name. */
+    { 6, "wl_seat",        8, 5 },
     /* M3 · SDL's Wayland_VideoInit fails ("did not add any displays") unless a
      * wl_output exists.  v2 → geometry/mode/scale/done finalize one display. */
     { 7, "wl_output",     10, 2 },
+    /* v2.4 · GTK3's GDK gates GdkWaylandSeat creation on BOTH wl_compositor AND
+     * wl_data_device_manager being present (its deferred seat-creation closure).
+     * Without this global GDK never creates a seat → the crash above.  name=8 is
+     * clear of the shadow compositor's special-cased 3/4. */
+    { 8, "wl_data_device_manager", 23, 3 },
 };
 #define N_GLOBALS (sizeof(GLOBALS) / sizeof(GLOBALS[0]))
 
@@ -38,7 +47,8 @@ static const struct wl_global GLOBALS[] = {
 enum wl_otype { WL_NONE=0, WL_REGISTRY, WL_SHM, WL_COMPOSITOR_OBJ, WL_POOL, WL_BUFFER, WL_SURFACE,
                 WL_XDG_WM_BASE, WL_XDG_SURFACE, WL_XDG_TOPLEVEL,    /* M2 · xdg_shell */
                 WL_SEAT, WL_POINTER, WL_KEYBOARD, WL_TOUCH,         /* M3 · input seat */
-                WL_OUTPUT, WL_REGION };                            /* M3 · display + region */
+                WL_OUTPUT, WL_REGION,                              /* M3 · display + region */
+                WL_DATA_DEVICE_MANAGER, WL_DATA_DEVICE };          /* v2.4 · GTK seat gate */
 struct wl_obj { uint32_t id; enum wl_otype type;
                 uintptr_t vaddr; uint32_t size;                  /* pool */
                 uint32_t offset, w, h, stride, format;           /* buffer (vaddr=pool.vaddr+offset) */
@@ -206,7 +216,8 @@ int main(int argc, char *argv[])
                 obj_add(bound, name == 1 ? WL_COMPOSITOR_OBJ
                             : name == 5 ? WL_XDG_WM_BASE
                             : name == 6 ? WL_SEAT
-                            : name == 7 ? WL_OUTPUT : WL_SHM);
+                            : name == 7 ? WL_OUTPUT
+                            : name == 8 ? WL_DATA_DEVICE_MANAGER : WL_SHM);
                 printf("[wl-compositor] bind name=%u interface=%s version=%u new_id=%u\n",
                        name, g->iface, version, bound);
                 if (name == 2) {                  /* wl_shm: advertise supported formats */
@@ -217,14 +228,21 @@ int main(int argc, char *argv[])
                     seL4_SetMR(4, ((seL4_Word)12 << 16) | 0);
                     seL4_SetMR(5, (seL4_Word)1);                /* XRGB8888 */
                     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 6));
-                } else if (name == 6) {           /* M3 · wl_seat.capabilities(0) */
+                } else if (name == 6) {           /* wl_seat.capabilities(0) + name */
                     /* Capabilities=0: no pointer/keyboard/touch (render-only spike).
                      * d->input is allocated at bind time regardless, which is all
-                     * Wayland_InitMouse needs · sidesteps wl_keyboard.keymap fd. */
+                     * Wayland_InitMouse needs · sidesteps wl_keyboard.keymap fd.
+                     * GDK (v>=2) also needs wl_seat.name to finalize a valid seat;
+                     * with caps=0 it keeps its built-in default xkb keymap (no
+                     * wl_keyboard, so no keymap fd needed). */
                     seL4_SetMR(0, (seL4_Word)bound);
-                    seL4_SetMR(1, ((seL4_Word)12 << 16) | 0);   /* wl_seat.capabilities */
-                    seL4_SetMR(2, (seL4_Word)0);
-                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 3));
+                    seL4_SetMR(1, ((seL4_Word)12 << 16) | 0);   /* wl_seat.capabilities · 12 B */
+                    seL4_SetMR(2, (seL4_Word)0);                /* caps=0 */
+                    seL4_SetMR(3, (seL4_Word)bound);            /* wl_seat.name (opcode 1) */
+                    size_t nhdr = 4;                            /* header word placeholder */
+                    size_t mr = emit_str(5, "seat0", 6);        /* name string from MR5 */
+                    seL4_SetMR(nhdr, ((seL4_Word)((mr - 3) * 4) << 16) | 1);
+                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, mr));
                 } else if (name == 7) {           /* M3 · wl_output: one 1280x720 display */
                     /* geometry(0) + mode(1) + scale(3) + done(2): one atomic update
                      * the client finalizes on `done` → SDL_AddVideoDisplay. */
@@ -474,6 +492,25 @@ int main(int argc, char *argv[])
             }
             if (o->type == WL_POINTER || o->type == WL_KEYBOARD ||
                 o->type == WL_TOUCH || o->type == WL_OUTPUT) { /* release/... no-op */
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+            /* v2.4 · wl_data_device_manager: create_data_source(op=0, new_id) +
+             * get_data_device(op=1, new_id, seat) → a live WL_DATA_DEVICE object
+             * (GDK's _gdk_wayland_device_manager_add_seat HARD-derefs the result
+             * of get_data_device, so it must return a real object).  No
+             * selection/DnD events are needed for startup. */
+            if (o->type == WL_DATA_DEVICE_MANAGER) {
+                if (opcode == 0 || opcode == 1) {
+                    uint32_t new_id = arg2;       /* MR2 = new object id (first arg) */
+                    obj_add(new_id, WL_DATA_DEVICE);
+                    printf("[wl-compositor] wl_data_device_manager op=%u new_id=%u\n",
+                           opcode, new_id);
+                }
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+            if (o->type == WL_DATA_DEVICE) {  /* set_selection/release/... no-op ack */
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }

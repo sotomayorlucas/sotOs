@@ -525,7 +525,9 @@ static void orch_handle_gtkspike(void)
     vfs_set_tier(0);
 
     extern void sotbox_arena_trace(int on);
+    extern void sotbox_request_heavy_next(void);
     sotbox_arena_trace(0);
+    sotbox_request_heavy_next();   /* GTK's 57-lib closure + heap needs the 64 MiB arena */
     int rc = sotbox_spawn_into(&g_validate_st[p], elf, sz, argv,
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) {

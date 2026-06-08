@@ -211,11 +211,20 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                fd, (int)fde->kind);
         return -(int64_t)LX_ENOSYS;
     }
-    /* MS-M5 partial: only MAP_PRIVATE.  MAP_SHARED needs write-back which is
-     * deferred (the musl dynamic linker uses MAP_PRIVATE for code+data). */
+    /* MAP_SHARED handling.  A WRITABLE shared file map needs real write-back
+     * (dirty pages propagated to the file) which is still deferred.  But a
+     * READ-ONLY (no PROT_WRITE) shared map needs NO write-back — it is
+     * semantically identical to a private read-only map (content seeded from the
+     * file, no dirty pages to flush), so we allow it via the same seed path.
+     * Many libraries mmap data files this way: e.g. libxkbcommon maps the xkb
+     * rules/keymap files MAP_SHARED|PROT_READ (GTK keymap compile).  The musl
+     * dynamic linker uses MAP_PRIVATE for code+data. */
     if (!(flags & LX_MAP_PRIVATE)) {
-        printf("[mmap] file-backed · MAP_SHARED write-back not supported · -ENOSYS\n");
-        return -(int64_t)LX_ENOSYS;
+        if (prot & LX_PROT_WRITE) {
+            printf("[mmap] file-backed · writable MAP_SHARED write-back not supported · -ENOSYS\n");
+            return -(int64_t)LX_ENOSYS;
+        }
+        /* read-only MAP_SHARED → fall through, treated as a seeded private map */
     }
 
     size_t pages = (length + 4095) / 4096;

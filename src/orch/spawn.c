@@ -543,6 +543,13 @@ extern void vfs_install_defaults(lucas_state_t *st);
 extern int  sotbox_alloc_slot(lucas_state_t *st);
 extern void lucas_fault_loop_reset_slot(int slot);
 
+/* v2.4 · one-shot "route the NEXT spawn to the heavy (64 MiB) arena" request.
+ * For a small ELF with a large runtime footprint (e.g. gtkspike.bin: 14 KiB but
+ * a ~20 MiB GTK3 closure + big heap) that the ELF-size heavy heuristic misses.
+ * Consumed + cleared inside the next sotbox_spawn_into. */
+static int s_force_heavy_next = 0;
+void sotbox_request_heavy_next(void) { s_force_heavy_next = 1; }
+
 /* The real init — parameterized on the state storage so multiple independent
  * sotboxes can coexist (P4a).  Behavior-identical to the old sotbox_init body
  * (operates on the caller-provided st; the g_primary_inited guard + set move
@@ -593,8 +600,15 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
      * + heap + 2.6 MiB stdlib) exceeds a regular arena (8192 cslots / 32 MiB) →
      * route it to the HEAVY arena (borrows cslots + a 64 MiB untyped from the
      * allocman on demand). Threshold 16 MiB: only python crosses it (busybox 1.1,
-     * chocodoom 2.2, doom 0.5). One heavy box at a time. */
-    if (elf_size > (16u * 1024u * 1024u)) {
+     * chocodoom 2.2, doom 0.5). One heavy box at a time.
+     *
+     * v2.4 · a SMALL ELF can still have a HUGE runtime footprint: gtkspike.bin is
+     * 14 KiB but drags a 57-lib GTK3 closure (~20 MiB eagerly-seeded) + a big
+     * heap (pango/cairo/GObject) → it OOM'd in a regular arena (GLib-ERROR
+     * "failed to allocate 131072 bytes" → G_BREAKPOINT/int3).  An explicit
+     * one-shot request (sotbox_request_heavy_next) routes such a box to heavy. */
+    if (elf_size > (16u * 1024u * 1024u) || s_force_heavy_next) {
+        s_force_heavy_next = 0;
         st->arena = sotbox_heavy_acquire();
         if (!st->arena)
             printf("[orch] sotbox_spawn_into: heavy arena unavailable · regular fallback (likely too small)\n");
