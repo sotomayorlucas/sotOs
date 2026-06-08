@@ -55,6 +55,33 @@ int main(int argc, char **argv) {
       const char *n = dpy ? gdk_display_get_name(dpy) : "(null)";
       SAY("[gtkspike] display = "); write(1, n, strlen(n)); SAY("\n"); }
 
+    /* v2.5 GTK-fidelity · image loading works.  gdk-pixbuf 2.42 is built with GIO
+     * sniffing (GDK_PIXBUF_USE_GIO_MIME): auto-detect routes through
+     * g_content_type_guess()/xdgmime, which needs the shared-mime-info DB at
+     * /usr/share/mime/mime.cache.  We now ship it, so gdk_pixbuf_loader auto-detect
+     * (used by every GtkImage / GtkIconTheme PNG load) resolves instead of
+     * returning GDK_PIXBUF_ERROR_UNKNOWN_TYPE.  This 1x1 PNG load is the regression
+     * guard for that fix (gtk-gate asserts the OK marker). */
+    {
+        static const unsigned char png1x1[] = {
+            0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0x00,0x00,0x00,0x0d,0x49,0x48,0x44,0x52,
+            0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01,0x08,0x06,0x00,0x00,0x00,0x1f,0x15,0xc4,
+            0x89,0x00,0x00,0x00,0x0a,0x49,0x44,0x41,0x54,0x78,0x9c,0x63,0x00,0x01,0x00,0x00,
+            0x05,0x00,0x01,0x0d,0x0a,0x2d,0xb4,0x00,0x00,0x00,0x00,0x49,0x45,0x4e,0x44,0xae,
+            0x42,0x60,0x82
+        };
+        GError *e = NULL;
+        GdkPixbufLoader *ld = gdk_pixbuf_loader_new();
+        gboolean ok = gdk_pixbuf_loader_write(ld, png1x1, sizeof(png1x1), &e)
+                   && gdk_pixbuf_loader_close(ld, &e)
+                   && gdk_pixbuf_loader_get_pixbuf(ld) != NULL;
+        /* NB: SAY() uses sizeof(literal)-1, so it must take a string LITERAL,
+         * never a ternary (that would be sizeof(char*)). */
+        if (ok) SAY("[gtkspike] PNG auto-detect load OK (gdk-pixbuf gio-mime sniffing live)\n");
+        else    SAY("[gtkspike] PNG auto-detect load FAIL\n");
+        if (e) g_error_free(e);
+    }
+
     GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_default_size(GTK_WINDOW(win), 320, 240);
     /* Undecorated: skip GTK's client-side-decoration titlebar, whose symbolic

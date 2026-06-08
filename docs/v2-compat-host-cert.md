@@ -69,11 +69,21 @@ running real toolkits:
 
 ## Known limits / deferred (honest)
 
-- **GTK is undecorated** — the client-side-decoration titlebar needs a gdk-pixbuf
-  PNG loader that isn't registering (PNG is built into libgdk_pixbuf but the
-  built-in registration isn't taking effect). A bare drawing-area window renders
-  fully; CSD/icons (PNG loader → symbolic-SVG/librsvg → theme CSS) is the next
-  GTK-fidelity arc.
+- **GTK image loading (gdk-pixbuf) — FIXED in v2.5** (was misdiagnosed here as "the
+  builtin PNG loader isn't registering"). The real cause: gdk-pixbuf 2.42 is built
+  with GIO sniffing (`GDK_PIXBUF_USE_GIO_MIME`), so auto-detect routes through
+  `g_content_type_guess()`/xdgmime, which needs the **shared-mime-info DB** at
+  `/usr/share/mime/mime.cache` — the sysroot shipped none, so *every* gdk-pixbuf
+  auto-detect returned `UNKNOWN_TYPE` (png builtin AND bmp/svg external alike;
+  `new_with_type` worked because it resolves by name). Fix = ship the 352 KB mime
+  DB + the real `loaders.cache` + `libpixbufloader-svg.so` (no code/layout change).
+  png/bmp now auto-detect+decode; svg is *detected* (fails only at module-load
+  until librsvg ships). Regression-gated (`gtk-gate.sh` asserts `[gtkspike] PNG
+  auto-detect load OK`). See `src/test/sotOs-wayland-gtk/README.md` §v2.5.
+- **GTK still undecorated** — the CSD titlebar's symbolic icons are SVG (Adwaita),
+  needing `librsvg` (a 4-lib closure that overflows the current sysroot region → a
+  sotfs.img layout bump) + the icon theme + theme CSS. That is the remaining
+  GTK-fidelity arc, now unblocked by the image-loading fix above.
 - **EGL/Mesa still deferred** — the DRM/GBM/device-node path; everything here is
   software (cairo / SDL software / wl_shm).
 - **Single-client compositor object table** (latest-binding-wins) — per-connection
