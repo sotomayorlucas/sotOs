@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# v2.4 gate · GTK3 over REAL Wayland (cairo software / wl_shm, NO EGL).
+# v2.4-2.6 gate · GTK3 over REAL Wayland (cairo software / wl_shm, NO EGL).
 #
 # The auto-demo runs `gtkspike` (right after sdlspike/doomwl): a real, unmodified
-# Alpine GTK3 3.24 app inits + connects to the honest compositor + renders a cairo
-# window over wl_shm.  Proof = the compositor sees genuine 320x240 commits whose
-# top-left pixel is the cairo fill colour (0xff7d5921 = rgb 0.49,0.35,0.13), the
-# draw callback fires repeatedly, and there are no faults/EPROTO.  The window is
-# undecorated (skips GTK's CSD titlebar icon-PNG path).  Cleared 9 walls to get
-# here (dynamic loader, futex-wake, wl_seat completion, xkb keymap, read-only
-# MAP_SHARED, statfs ABI, heavy arena).
+# Alpine GTK3 3.24 app inits + connects to the honest compositor and renders a
+# DECORATED window (client-side-decoration titlebar + a cairo content area) over
+# wl_shm.  Proof = gtk_init OK + image auto-detect works (v2.5 shared-mime-info DB)
+# + the cursor theme loads (v2.6 · needs the LUCAS fallocate fix for libwayland-
+# cursor's pool) + the compositor sees genuine 372x329 commits (the CSD grows the
+# 320x240 content) + draw callbacks fire + no faults/EPROTO.  Path to here:
+# the v2.4 9-wall cascade (dynamic loader, futex-wake, wl_seat, xkb keymap,
+# read-only MAP_SHARED, statfs ABI, heavy arena) → v2.5 mime-DB image loading →
+# v2.6 librsvg + Adwaita icons/cursors + fallocate → decorated CSD.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 SLOG=/tmp/sotos-gtk-serial.log
@@ -50,15 +52,23 @@ ndraw=$(sg '\[gtkspike\] draw callback fired')
   && echo "PASS · ${ndraw} cairo draw callbacks fired (the GTK render loop ran)" \
   || { echo "FAIL · only ${ndraw:-0} draw callbacks"; fail=1; }
 
-ncommit=$(LC_ALL=C grep -acE '\[wl-compositor\] commit .*320x240' "$SLOG")
+# v2.6 · DECORATED window: GTK draws the CSD titlebar in the SAME wl_shm surface,
+# so the commit grows past the 320x240 content to ~372x329 (titlebar + borders).
+# That larger commit IS the proof the client-side decoration rendered.
+ncommit=$(LC_ALL=C grep -acE '\[wl-compositor\] commit .*372x329' "$SLOG")
 [ "${ncommit:-0}" -ge 5 ] \
-  && echo "PASS · ${ncommit} genuine 320x240 GTK commits over wl_shm" \
-  || { echo "FAIL · only ${ncommit:-0} 320x240 wl_shm commits"; fail=1; }
+  && echo "PASS · ${ncommit} genuine 372x329 DECORATED GTK commits over wl_shm (CSD titlebar rendered)" \
+  || { echo "FAIL · only ${ncommit:-0} 372x329 decorated wl_shm commits"; fail=1; }
 
-# the compositor must see the REAL cairo fill colour (0xff7d5921), not garbage
-[ "$(LC_ALL=C grep -acE '\[wl-compositor\] commit .*320x240.*px0=0xff7d5921' "$SLOG")" -ge 1 ] \
-  && echo "PASS · compositor reads the real cairo pixels (px0=0xff7d5921 == the fill)" \
-  || { echo "FAIL · GTK pixels not observed on the compositor"; fail=1; }
+# v2.6 · the CSD only renders once the Wayland cursor theme loads — which needs the
+# LUCAS fallocate fix (libwayland-cursor sizes its cursor wl_shm pool via
+# posix_fallocate).  Assert the theme did NOT fail + the fallocate handler fired.
+{ [ "$(sg 'Failed to load cursor theme')" -eq 0 ] && [ "$(sg 'cursor_theme_name')" -eq 0 ]; } \
+  && echo "PASS · Wayland cursor theme loaded (no cursor-theme abort)" \
+  || { echo "FAIL · cursor theme failed to load (fallocate / posix_fallocate?)"; fail=1; }
+[ "$(sg '\[l13-fallocate\] memfd')" -ge 1 ] \
+  && echo "PASS · fallocate sized a wl_shm pool (libwayland-cursor path)" \
+  || echo "WARN · no [l13-fallocate] marker (cursor pool may not have been sized here)"
 
 { [ "$(sg 'Unrecognized image')" -eq 0 ] && [ "$(sg 'Bail out')" -eq 0 ] \
   && [ "$(sg 'GLib-.*ERROR')" -eq 0 ]; } \

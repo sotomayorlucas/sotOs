@@ -507,6 +507,34 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
     return 0;
 }
 
+/* fallocate(fd, mode, offset, len).  posix_fallocate(fd, offset, len) lowers to
+ * this with mode=0.  libwayland's os_create_anonymous_file sizes a wl_shm pool fd
+ * with posix_fallocate (memfd_create THEN posix_fallocate · no ftruncate) — so for
+ * a memfd this must do exactly what ftruncate does: allocate the orch shm pool to
+ * offset+len.  Without it, libwayland-cursor's cursor-theme pool fails →
+ * wl_cursor_theme_load returns NULL → GTK CSD aborts (no cursor theme).  Mode bits
+ * (PUNCH_HOLE / KEEP_SIZE / ...) are ignored: a size-extend is the only real use
+ * here, and a non-memfd fd succeeds-silently (matches ftruncate's contract). */
+int64_t lucas_sys_fallocate(lucas_state_t *st,
+                              uint64_t fd, uint64_t mode, uint64_t offset,
+                              uint64_t len, uint64_t _4, uint64_t _5)
+{
+    (void)mode; (void)_4; (void)_5;
+    uint64_t size = offset + len;
+    if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd) {
+        if (st->fds[fd].shm_pool_id >= 0) return 0;   /* already sized */
+        extern int orch_shm_pool_alloc(size_t, uint32_t);
+        int pid = orch_shm_pool_alloc((size_t)size, (uint32_t)st->synthetic_pid);
+        if (pid < 0) return -12;                       /* -ENOMEM */
+        st->fds[fd].shm_pool_id   = pid;
+        st->fds[fd].shm_pool_size = size;
+        printf("[l13-fallocate] memfd fd=%lu size=%lu pool=%d\n",
+               (unsigned long)fd, (unsigned long)size, pid);
+        return 0;
+    }
+    return 0;   /* non-memfd · success-silently */
+}
+
 /* get_robust_list(pid, head_ptr, len_ptr) → write the stored head/len back
  * to the caller's pointers.  Matches the kernel contract; pid is ignored
  * because we are single-task per sotbox. */
