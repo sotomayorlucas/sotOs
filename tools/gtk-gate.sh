@@ -38,6 +38,13 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
   && echo "PASS · GtkWindow realized + shown" \
   || { echo "FAIL · window not shown"; fail=1; }
 
+# v2.5 GTK-fidelity · gdk-pixbuf image auto-detect (the GtkImage/GtkIconTheme path)
+# only works with the shared-mime-info DB shipped at /usr/share/mime (gdk-pixbuf
+# 2.42 sniffs via GIO/g_content_type_guess, not loader signatures).
+[ "$(sg '\[gtkspike\] PNG auto-detect load OK')" -ge 1 ] \
+  && echo "PASS · gdk-pixbuf image auto-detect works (shared-mime-info DB live)" \
+  || { echo "FAIL · PNG auto-detect failed (gio-mime sniffing / missing mime DB)"; fail=1; }
+
 ndraw=$(sg '\[gtkspike\] draw callback fired')
 [ "${ndraw:-0}" -ge 5 ] \
   && echo "PASS · ${ndraw} cairo draw callbacks fired (the GTK render loop ran)" \
