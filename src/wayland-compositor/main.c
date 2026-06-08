@@ -18,16 +18,24 @@ struct wl_global { uint32_t name; const char *iface; uint32_t ifacelen; uint32_t
 static const struct wl_global GLOBALS[] = {
     { 1, "wl_compositor", 14, 4 },
     { 2, "wl_shm",         7, 1 },
+    /* M2 · xdg_shell window-management. name=5 deliberately skips 3/4 (the
+     * shadow compositor's sotos_capture/wl_seat names that LUCAS bind-tracking
+     * special-cases) so a real toolkit binding xdg_wm_base isn't misread. */
+    { 5, "xdg_wm_base",   12, 1 },
 };
 #define N_GLOBALS (sizeof(GLOBALS) / sizeof(GLOBALS[0]))
 
 /* L13-C1 · server-side object table. Dispatch is by object TYPE, not by
  * (obj!=1): wl_shm.create_pool and wl_registry.bind are both (obj!=1, op0). */
-enum wl_otype { WL_NONE=0, WL_REGISTRY, WL_SHM, WL_COMPOSITOR_OBJ, WL_POOL, WL_BUFFER, WL_SURFACE };
+enum wl_otype { WL_NONE=0, WL_REGISTRY, WL_SHM, WL_COMPOSITOR_OBJ, WL_POOL, WL_BUFFER, WL_SURFACE,
+                WL_XDG_WM_BASE, WL_XDG_SURFACE, WL_XDG_TOPLEVEL };  /* M2 · xdg_shell */
 struct wl_obj { uint32_t id; enum wl_otype type;
                 uintptr_t vaddr; uint32_t size;                  /* pool */
                 uint32_t offset, w, h, stride, format;           /* buffer (vaddr=pool.vaddr+offset) */
-                uint32_t pending_buffer; };                      /* surface */
+                uint32_t pending_buffer;                         /* surface */
+                uint32_t role_xdg;                               /* surface → its xdg_surface id */
+                uint32_t xs_wl_surface, xs_toplevel;             /* xdg_surface → wl_surface / toplevel */
+                uint8_t  xs_needs_cfg; };                        /* xdg_surface → owes initial configure */
 static struct wl_obj g_objs[32]; static int g_nobjs = 0;
 static struct wl_obj *obj_add(uint32_t id, enum wl_otype t){
     if (g_nobjs >= 32) return 0;
@@ -155,7 +163,8 @@ int main(int argc, char *argv[])
                     seL4_Reply(seL4_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
                     continue;
                 }
-                obj_add(bound, name == 1 ? WL_COMPOSITOR_OBJ : WL_SHM);
+                obj_add(bound, name == 1 ? WL_COMPOSITOR_OBJ
+                            : name == 5 ? WL_XDG_WM_BASE : WL_SHM);
                 printf("[wl-compositor] bind name=%u interface=%s version=%u new_id=%u\n",
                        name, g->iface, version, bound);
                 if (name == 2) {                  /* wl_shm: advertise supported formats */
@@ -244,7 +253,65 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            /* M2 · xdg_shell ----------------------------------------------- */
+            if (o->type == WL_XDG_WM_BASE && opcode == 2) { /* get_xdg_surface(new_id, wl_surface) */
+                uint32_t xs_id = arg2;                       /* MR2 */
+                uint32_t surf  = (uint32_t)seL4_GetMR(3);    /* MR3 */
+                struct wl_obj *xs = obj_add(xs_id, WL_XDG_SURFACE);
+                if (xs) { xs->xs_wl_surface = surf; xs->xs_needs_cfg = 1; }
+                struct wl_obj *s = obj_find(surf);
+                if (s) s->role_xdg = xs_id;
+                printf("[wl-compositor] get_xdg_surface xdg=%u surf=%u\n", xs_id, surf);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+            if (o->type == WL_XDG_WM_BASE && opcode == 3) { /* pong */
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+            if (o->type == WL_XDG_SURFACE && opcode == 1) { /* get_toplevel(new_id) */
+                uint32_t tl_id = arg2;                       /* MR2 */
+                obj_add(tl_id, WL_XDG_TOPLEVEL);
+                o->xs_toplevel = tl_id;
+                printf("[wl-compositor] get_toplevel toplevel=%u xdg=%u\n", tl_id, obj);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+            if (o->type == WL_XDG_SURFACE) {                /* ack_configure / set_window_geometry / destroy */
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+            if (o->type == WL_XDG_TOPLEVEL) {               /* set_title/app_id/min/max/... · all no-op */
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+
             if (o->type == WL_SURFACE && opcode == 6) {    /* wl_surface.commit */
+                /* M2 · xdg_shell initial configure handshake.  The first commit of
+                 * a surface that has an xdg role (and no buffer yet) must elicit
+                 * xdg_toplevel.configure + xdg_surface.configure(serial).  In the
+                 * synchronous transport the events ride the commit reply; the
+                 * client's roundtrip batches commit+sync so they arrive in order. */
+                struct wl_obj *xs = o->role_xdg ? obj_find(o->role_xdg) : 0;
+                if (xs && xs->xs_needs_cfg) {
+                    uint32_t s = ++serial;
+                    size_t mr = 0;
+                    /* xdg_toplevel.configure(width=0, height=0, states=empty) · opcode 0 */
+                    seL4_SetMR(mr++, (seL4_Word)xs->xs_toplevel);
+                    seL4_SetMR(mr++, ((seL4_Word)(5 * 4) << 16) | 0);
+                    seL4_SetMR(mr++, 0);                 /* width  (0 = client picks) */
+                    seL4_SetMR(mr++, 0);                 /* height */
+                    seL4_SetMR(mr++, 0);                 /* states wl_array length = 0 */
+                    /* xdg_surface.configure(serial) · opcode 0 */
+                    seL4_SetMR(mr++, (seL4_Word)xs->id);
+                    seL4_SetMR(mr++, ((seL4_Word)(3 * 4) << 16) | 0);
+                    seL4_SetMR(mr++, (seL4_Word)s);
+                    xs->xs_needs_cfg = 0;
+                    printf("[wl-compositor] xdg configure surf=%u xdg=%u toplevel=%u serial=%u\n",
+                           obj, xs->id, xs->xs_toplevel, s);
+                    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, mr));
+                    continue;
+                }
                 struct wl_obj *buf = obj_find(o->pending_buffer);
                 if (buf && buf->vaddr) {
                     uint32_t sum = fnv1a((const uint8_t *)buf->vaddr,
