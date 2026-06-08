@@ -497,6 +497,54 @@ static void orch_handle_doomwl(void)
     g_validate_used[p] = false;
 }
 
+/* v2.4 · GTK3 over REAL Wayland (cairo software / wl_shm) spike.  Mirrors
+ * orch_handle_doomwl — spawns gtkspike.bin (a real GTK3 app; its 57-lib closure
+ * + runtime data live in the sysroot /usr/lib + /usr/share).  Tier-0 trusted,
+ * one fault loop until it exits.  This is exploratory (a spike): it surfaces the
+ * first wall GTK hits on a desktop-less seL4 host. */
+static void orch_handle_gtkspike(void)
+{
+    printf("[gtk-wl] handler START\n");
+    const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("gtkspike.bin", &elf, &sz, &src) != 0) {
+        printf("[gtk-wl] gtkspike.bin not found in binstore/sotfs/CPIO · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    printf("[gtk-wl] gtkspike.bin found via %s · %lu bytes\n", src, sz);
+
+    int p = 0;
+    if (g_validate_used[p]) {
+        printf("[gtk-wl] pool slot 0 busy · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+
+    const char *argv[] = { "gtkspike", NULL };
+    vfs_set_profile(LUCAS_PROFILE_ALPINE);
+    vfs_set_tier(0);
+
+    extern void sotbox_arena_trace(int on);
+    sotbox_arena_trace(0);
+    int rc = sotbox_spawn_into(&g_validate_st[p], elf, sz, argv,
+                               /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    if (rc != 0) {
+        printf("[gtk-wl] sotbox_spawn_into rc=%d · ABORT\n", rc);
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    g_validate_used[p] = true;
+    printf("[gtk-wl] spawned gtkspike.bin · slot=%d pid=%d\n",
+           g_validate_st[p].slot_index, g_validate_st[p].synthetic_pid);
+
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+
+    orch_fault_loop(orch_get_fault_ep());
+    printf("[gtk-wl] handler DONE alive=%d\n", sotbox_alive_count());
+
+    g_validate_used[p] = false;
+}
+
 /* SSH canary shell (Phase B) · spawn a real `busybox sh -i` at Tier-2 bound to
  * the SHELL_IN/SHELL_OUT rings + run a nested fault loop until busybox exits.
  *
@@ -1514,6 +1562,11 @@ int main(int argc, char *argv[]) {
             case ORCH_OP_DOOMWL: {
                 if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
                 orch_handle_doomwl(); /* v2.3-M5 · spawns doomwl.bin over real wayland/wl_shm */
+                break;
+            }
+            case ORCH_OP_GTKSPIKE: {
+                if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
+                orch_handle_gtkspike(); /* v2.4 · spawns gtkspike.bin (GTK3 over wayland) */
                 break;
             }
             case ORCH_OP_QUERY_STATUS: {
@@ -2610,6 +2663,9 @@ int main(int argc, char *argv[]) {
                              * spawn-reply-run-loop contract as doom; the demo's
                              * cmd_doomwl routes here (shell-window loop). */
                             orch_handle_doomwl();
+                        } else if (shell_op == ORCH_OP_GTKSPIKE) {
+                            /* v2.4 · GTK3 over REAL Wayland spike · same contract. */
+                            orch_handle_gtkspike();
                         } else if (shell_op == ORCH_OP_QUERY_INTERACTIVE) {
                             /* sotShell asks if this is an interactive boot (kbd
                              * present) → reply label = 1/0 so it can skip the demo

@@ -232,6 +232,7 @@ static int cmd_bbsh(seL4_CPtr orch_ep);
 static int cmd_bbsh_auto(seL4_CPtr orch_ep);
 static int cmd_doom(seL4_CPtr orch_ep);
 static int cmd_doomwl(seL4_CPtr orch_ep);
+static int cmd_gtkspike(seL4_CPtr orch_ep);
 static int cmd_systemctl(int argc, char **argv);
 static int cmd_cron(int argc, char **argv);
 static int run_command(seL4_CPtr orch_ep, const char *line);
@@ -3496,6 +3497,22 @@ static int cmd_doomwl(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_gtkspike · ORCH_OP_GTKSPIKE · v2.4 · GTK3 over REAL Wayland     */
+/* ------------------------------------------------------------------ */
+/* Spawn gtkspike.bin — a real GTK3 app (cairo software / wl_shm, no   */
+/* EGL) over the honest compositor.  Same orch contract as cmd_doomwl. */
+/* Exploratory spike: surfaces the first wall GTK hits on the host.    */
+/* ------------------------------------------------------------------ */
+static int cmd_gtkspike(seL4_CPtr orch_ep)
+{
+    printf("[sotshell] gtkspike · launching GTK3 over real wayland (cairo/wl_shm)\n");
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_GTKSPIKE, 0, 0, 0);
+    seL4_Call(orch_ep, info);
+    printf("[sotshell] gtkspike · handler returned\n");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_interactive · real serial-input console loop (L4-Phase-C v2) */
 /* ------------------------------------------------------------------ */
 static int cmd_interactive(seL4_CPtr orch_ep)
@@ -3741,6 +3758,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "bbsh-auto") == 0) return cmd_bbsh_auto(orch_ep);
     if (strcmp(cmd, "doom") == 0)     return cmd_doom(orch_ep);
     if (strcmp(cmd, "doomwl") == 0)   return cmd_doomwl(orch_ep);
+    if (strcmp(cmd, "gtkspike") == 0) return cmd_gtkspike(orch_ep);
     if (strcmp(cmd, "help") == 0) {
         printf("commands: sotinfo, list, sotnet, promote <pid> <tier>, silence <pid>, synth <pid>, clear <pid>, kill <pid>, ls <path>, cat <path>, install <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns install <domain> <ip>, dns lookup <domain>, synth-trigger <ip> <port>, synth-install <ip> <port> <response_profile>, synth-queue, anomaly-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
@@ -4284,6 +4302,11 @@ int main(int argc, char *argv[]) {
     static const char *demo_commands[] = {
         "sdlspike",  /* v2.3 · SDL2-over-real-Wayland smoke (sw/wl_shm) · before bbsh */
         "doomwl",    /* v2.3-M5 · Doom over REAL Wayland · doomgeneric → patched dynamic SDL2 (wayland/SOFTWARE) → wl_shm commits on the honest compositor (NO EGL). Grouped with sdlspike at the front so it lands within the headless boot window. */
+        /* v2.4 · `gtkspike` (GTK3 over real wayland) is an ON-DEMAND command, NOT
+         * in the auto-demo: GTK loads + connects to the compositor but currently
+         * faults in the multi-threaded futex/clone resume path (rsp=0), so it
+         * would fault 64× (contained) every boot.  Re-add "gtkspike" here once
+         * that wall is fixed. */
         "real-vfs",  /* v2-real-vfs · Gate E · runs BEFORE the (captive) bbsh so the dynamic .so-via-symlink + sysroot syscall probe markers land in a headless boot window */
         "bbsh",   /* GATE-TEMP · auto-reverted by tools/bbsh-gate.sh */
         /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no canary,

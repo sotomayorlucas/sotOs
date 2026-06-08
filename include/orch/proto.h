@@ -555,6 +555,13 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * wl_shm).  No payload. */
 #define ORCH_OP_DOOMWL 44
 
+/* v2.4 · GTK3 over REAL Wayland (cairo software / wl_shm, no EGL) spike · spawn
+ * gtkspike.bin (a real GTK3 app + its 57-lib closure in the sysroot).  Tier-0
+ * trusted, mirrors ORCH_OP_DOOMWL: orch replies after spawning then runs the
+ * fault loop until it exits.  Proof = the compositor logs the GTK window's
+ * wl_shm commits.  No payload. */
+#define ORCH_OP_GTKSPIKE 45
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* synthetic_pid (0 for system ring, e.g. DNS) */
