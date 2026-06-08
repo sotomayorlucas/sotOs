@@ -38,7 +38,7 @@ static const struct wl_global GLOBALS[] = {
 enum wl_otype { WL_NONE=0, WL_REGISTRY, WL_SHM, WL_COMPOSITOR_OBJ, WL_POOL, WL_BUFFER, WL_SURFACE,
                 WL_XDG_WM_BASE, WL_XDG_SURFACE, WL_XDG_TOPLEVEL,    /* M2 · xdg_shell */
                 WL_SEAT, WL_POINTER, WL_KEYBOARD, WL_TOUCH,         /* M3 · input seat */
-                WL_OUTPUT };                                       /* M3 · display */
+                WL_OUTPUT, WL_REGION };                            /* M3 · display + region */
 struct wl_obj { uint32_t id; enum wl_otype type;
                 uintptr_t vaddr; uint32_t size;                  /* pool */
                 uint32_t offset, w, h, stride, format;           /* buffer (vaddr=pool.vaddr+offset) */
@@ -317,6 +317,20 @@ int main(int argc, char *argv[])
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
+            if (o->type == WL_COMPOSITOR_OBJ && opcode == 1) {  /* wl_compositor.create_region */
+                /* M3 · SDL sets opaque/input regions on its window surface.  We
+                 * don't composite, so track the object and treat region edits as
+                 * no-ops (add/subtract/destroy). */
+                uint32_t region_id = arg2;        /* MR2 */
+                obj_add(region_id, WL_REGION);
+                printf("[wl-compositor] create_region id=%u\n", region_id);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+            if (o->type == WL_REGION) {           /* add(1)/subtract(2)/destroy(0) · no-op */
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
 
             if (o->type == WL_SURFACE && opcode == 1) {    /* wl_surface.attach(buffer,x,y) */
                 o->pending_buffer = arg2;         /* MR2 = buffer id */
@@ -425,12 +439,33 @@ int main(int argc, char *argv[])
                 continue;
             }
 
-            if (o->type == WL_SURFACE) {   /* damage(2)/frame(3)/set_*_region(4,5)/
+            if (o->type == WL_SURFACE && opcode == 3) {    /* wl_surface.frame(new_callback) */
+                /* M3 · real frame callback.  A toolkit (SDL2 sw-render) registers a
+                 * frame callback then BLOCKS the next present until its done event
+                 * arrives (vsync throttle) — a no-op frame would hang it.  In the
+                 * synchronous transport the done rides the frame request's reply:
+                 * wl_callback.done(time) on the new callback id + wl_display.delete_id
+                 * (the callback is one-shot; libwayland destroys it on done and
+                 * expects the id reclaimed).  Firing immediately = "ready to draw",
+                 * which paces the client without a real vblank clock. */
+                uint32_t cb = arg2;                 /* MR2 = new wl_callback id */
+                uint32_t t  = ++serial;             /* monotonic-ish ms stand-in */
+                seL4_SetMR(0, (seL4_Word)cb);
+                seL4_SetMR(1, ((seL4_Word)12 << 16) | 0);   /* wl_callback.done */
+                seL4_SetMR(2, (seL4_Word)t);
+                seL4_SetMR(3, (seL4_Word)1);                /* wl_display.delete_id */
+                seL4_SetMR(4, ((seL4_Word)12 << 16) | 1);
+                seL4_SetMR(5, (seL4_Word)cb);
+                printf("[wl-compositor] frame surf=%u callback=%u done t=%u + delete_id\n",
+                       obj, cb, t);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 6));
+                continue;
+            }
+
+            if (o->type == WL_SURFACE) {   /* damage(2)/set_*_region(4,5)/
                                             * set_buffer_transform(7)/scale(8)/offset(10):
                                             * state-setting requests · accept as no-op so a
-                                            * real libwayland client's commit sequence flows.
-                                            * (frame's callback.done is deferred — needs async
-                                            * events; wlspike doesn't wait on it.) */
+                                            * real libwayland client's commit sequence flows. */
                 printf("[wl-compositor] surface op=%u accepted (no-op)\n", opcode);
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
