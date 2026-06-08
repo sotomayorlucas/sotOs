@@ -3,6 +3,7 @@
 #include <sel4/sel4.h>
 #include <vka/vka.h>
 #include <vka/object.h>
+#include <vka/capops.h>          /* v2.6 · vka_cnode_copy (export scanout to the compositor) */
 #include <sel4utils/mapping.h>
 #include <sel4utils/process.h>
 #include <string.h>
@@ -111,6 +112,7 @@ static int gpu_cmd(uint32_t req_len, uint32_t resp_len)
 static uint8_t  *g_fb;
 static int       g_fb_w, g_fb_h, g_fb_stride;
 static uintptr_t g_fb_pa[GPU_MAX_FB_PAGES];
+static seL4_CPtr g_fb_caps[GPU_MAX_FB_PAGES];   /* v2.6 · frame caps, to map the scanout into the compositor */
 static int       g_fb_pages;
 
 int gpu_init(void)
@@ -176,7 +178,8 @@ int gpu_init(void)
                 printf("[gpu] fb map fail @%d\n", i);
                 return -1;
             }
-            g_fb_pa[i] = (uintptr_t)seL4_X86_Page_GetAddress(f.cptr).paddr;
+            g_fb_pa[i]   = (uintptr_t)seL4_X86_Page_GetAddress(f.cptr).paddr;
+            g_fb_caps[i] = f.cptr;   /* v2.6 · keep the cap so the compositor can map the scanout */
         }
         memset(g_fb, 0, fb_bytes);
     }
@@ -297,6 +300,35 @@ uint8_t *gpu_fb(int *w, int *h, int *stride)
     if (h)      *h      = g_fb_h;
     if (stride) *stride = g_fb_stride;
     return g_fb;
+}
+
+/* v2.6 · map the scanout framebuffer into ANOTHER process's PD (the honest Wayland
+ * compositor) at `va`, so the compositor can blit committed surfaces straight into
+ * the scanout (orch keeps owning the virtqueue flush → no compositor→orch IPC on
+ * the commit path, which would deadlock LUCAS while it awaits the commit reply).
+ * Each fb page's cap is COPIED (a cap maps once per slot; orch's mapping stays) and
+ * the copy is mapped RW.  Returns `va` and reports dims; 0 on failure. */
+uintptr_t gpu_export_to_pd(seL4_CPtr pd, uintptr_t va, int *w, int *h, int *stride)
+{
+    if (!g_fb || pd == 0) return 0;
+    vka_t *vka = orch_vka();
+    for (int i = 0; i < g_fb_pages; ++i) {
+        cspacepath_t src, dst;
+        vka_cspace_make_path(vka, g_fb_caps[i], &src);
+        if (vka_cspace_alloc_path(vka, &dst)) { printf("[gpu] export cspace_alloc fail @%d\n", i); return 0; }
+        if (vka_cnode_copy(&dst, &src, seL4_AllRights)) { printf("[gpu] export cnode_copy fail @%d\n", i); return 0; }
+        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int npaging = VSPACE_MAP_PAGING_OBJECTS;
+        if (sel4utils_map_page(vka, pd, dst.capPtr, (void *)(va + (uintptr_t)i * 0x1000),
+                               seL4_AllRights, 1, paging, &npaging)) {
+            printf("[gpu] export map fail @%d @0x%lx\n", i, (unsigned long)(va + (uintptr_t)i*0x1000)); return 0;
+        }
+    }
+    if (w)      *w      = g_fb_w;
+    if (h)      *h      = g_fb_h;
+    if (stride) *stride = g_fb_stride;
+    printf("[gpu] scanout exported to compositor %dx%d stride=%d @0x%lx (%d pages)\n",
+           g_fb_w, g_fb_h, g_fb_stride, (unsigned long)va, g_fb_pages);
+    return va;
 }
 
 void gpu_flush(int x, int y, int w, int h)

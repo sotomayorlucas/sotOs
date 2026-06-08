@@ -744,15 +744,38 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                            memfd_fd, pid);
                     return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, NULL, 0, -1);
                 }
-                uint32_t cp_extra[2] = { (uint32_t)(cva & 0xFFFFFFFFu),
-                                         (uint32_t)orch_shm_pool_size(pid) };
+                /* v2.6 present · export the virtio-gpu scanout into the compositor's
+                 * PD ONCE (at a fixed VA), so on commit the compositor can blit the
+                 * surface straight into the scanout.  orch keeps owning the virtqueue
+                 * flush (see the opcode-6 flush after the forward Call below), so the
+                 * commit path never does a compositor→orch IPC that would deadlock
+                 * LUCAS while it awaits the commit reply.  Headless (no virtio-gpu, as
+                 * in the gate boot) → va stays 0 and the compositor skips the blit. */
+                static uintptr_t s_scanout_va = 0;
+                static int s_scanout_w = 0, s_scanout_h = 0, s_scanout_stride = 0;
+                static int s_scanout_tried = 0;
+                if (!s_scanout_tried) {
+                    s_scanout_tried = 1;
+                    extern uintptr_t gpu_export_to_pd(seL4_CPtr, uintptr_t, int *, int *, int *);
+                    s_scanout_va = gpu_export_to_pd(orch_wayland_pd_cap(), 0x71000000UL,
+                                                    &s_scanout_w, &s_scanout_h, &s_scanout_stride);
+                }
+                uint32_t cp_extra[6] = {
+                    (uint32_t)(cva & 0xFFFFFFFFu),
+                    (uint32_t)orch_shm_pool_size(pid),
+                    (uint32_t)(s_scanout_va & 0xFFFFFFFFu),
+                    (uint32_t)s_scanout_w,
+                    (uint32_t)s_scanout_h,
+                    (uint32_t)s_scanout_stride,
+                };
                 /* M4 · the wl_shm_pool object (req[2]=pool_new_id) now references
                  * the backing (ref C); record its wire id for refcount events. */
                 extern void orch_shm_pool_attach(int, uint32_t, uint64_t, uint32_t);
                 orch_shm_pool_attach(pid, (uint32_t)st->synthetic_pid, fd, req[2]);
-                printf("[l13-create_pool] memfd=%u pool=%d -> compositor @0x%lx size=%u\n",
-                       memfd_fd, pid, (unsigned long)cva, cp_extra[1]);
-                return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, cp_extra, 2, -1);
+                printf("[l13-create_pool] memfd=%u pool=%d -> compositor @0x%lx size=%u scanout@0x%lx %dx%d\n",
+                       memfd_fd, pid, (unsigned long)cva, cp_extra[1],
+                       (unsigned long)s_scanout_va, s_scanout_w, s_scanout_h);
+                return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, cp_extra, 6, -1);
             }
         }
 
@@ -869,6 +892,16 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         printf("[wayland] pid=%d write fd=%lu · compositor status=%lu -> error\n",
                st->synthetic_pid, (unsigned long)fd, (unsigned long)status);
         return -(int64_t)status;   /* L12-delta · label carries the errno */
+    }
+    /* v2.6 present · on a wl_surface.commit (opcode 6) the compositor has just
+     * blitted the surface into the shared scanout (mapped via gpu_export_to_pd);
+     * flush it to the QEMU display NOW — orch is free (the compositor already
+     * replied), so this never deadlocks the commit Call above. */
+    if (n_extra == 0 && nwords >= 2 && (req[1] & 0xFFFFu) == 6) {
+        extern uint8_t *gpu_fb(int *, int *, int *);
+        extern void     gpu_flush(int, int, int, int);
+        int gw, gh, gs;
+        if (gpu_fb(&gw, &gh, &gs)) gpu_flush(0, 0, gw, gh);
     }
     size_t rwords = (size_t)seL4_MessageInfo_get_length(reply);
     if (rwords * 4 > sizeof(st->fds[fd].wl_rx))
