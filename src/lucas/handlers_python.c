@@ -320,8 +320,16 @@ int64_t lucas_sys_epoll_wait(lucas_state_t *st,
                              (int)maxevents, (int)(int64_t)timeout);
 }
 
-/* Linux statfs64 layout (x86_64).  We define it locally to avoid editing
- * linux_abi.h or adding new top-of-file includes (per worker constraints). */
+/* Linux statfs layout (x86_64).  We define it locally to avoid editing
+ * linux_abi.h or adding new top-of-file includes (per worker constraints).
+ *
+ * MUST be exactly 120 bytes to match the kernel/musl `struct statfs` the caller
+ * allocates (on its STACK for fstatfs).  f_fsid is a __kernel_fsid_t = two int32
+ * (8 bytes), NOT two uint64 — using uint64[2] made this struct 128 bytes, so
+ * lucas_copy_to_client wrote 8 bytes PAST the caller's 120-byte buffer, smashing
+ * whatever followed (the stack canary in fontconfig → __stack_chk_fail #GP; the
+ * 8-byte overrun was latent for callers without a canary right after, e.g.
+ * Python). */
 struct lx_statfs64 {
     uint64_t f_type;
     uint64_t f_bsize;
@@ -330,12 +338,14 @@ struct lx_statfs64 {
     uint64_t f_bavail;
     uint64_t f_files;
     uint64_t f_ffree;
-    uint64_t f_fsid[2];
+    uint32_t f_fsid[2];   /* __kernel_fsid_t · two int32 = 8 bytes (NOT 16) */
     uint64_t f_namelen;
     uint64_t f_frsize;
     uint64_t f_flags;
     uint64_t f_spare[4];
 };
+_Static_assert(sizeof(struct lx_statfs64) == 120,
+               "struct statfs must be 120 bytes to match kernel/musl x86_64 ABI");
 
 /* statfs(path, buf) → plausible TMPFS stats.  Python importlib (and many
  * Python module-load paths) call statfs("/") to compute cache sizing; we
