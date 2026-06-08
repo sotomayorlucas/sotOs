@@ -13,8 +13,10 @@ void console_fb_test_install(uint8_t*fb,int w,int h,int stride){ g_test_fb=fb; g
 #endif
 
 /* Font scale: each 8x8 glyph pixel becomes a CONSOLE_SCALE x CONSOLE_SCALE block.
- * 1x (8px) was unreadably tiny on 1280x800; 3x → 24px cells → ~53x33 chars. */
-#define CONSOLE_SCALE 3
+ * 1x (8px) was unreadably tiny on 1280x800; 3x (24px) → ~53x33 chars was chunky;
+ * 2x → 16px cells → ~80x50 chars (a standard terminal grid), more text on screen
+ * and a tidier backdrop under the composited Wayland window. */
+#define CONSOLE_SCALE 2
 #define CELL (8 * CONSOLE_SCALE)
 static uint8_t *g_fb; static int g_w, g_h, g_stride;
 static int g_cols, g_rows, g_cx, g_cy;

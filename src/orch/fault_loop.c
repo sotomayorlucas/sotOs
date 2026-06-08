@@ -28,6 +28,20 @@ extern int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info);
 /* L3b-T2: declared in sotbox.h · forward-declare here for clarity. */
 extern int sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
 
+/* Per-syscall trace prints (wait4-defer / execve-reply).  These fire on EVERY
+ * deferred wait4 and every execve — fine during bring-up, but in an interactive
+ * boot (`just run-interactive`) orch's printf tees to the framebuffer console, so
+ * they flood the honey-shell view an attacker sees (a deception leak) and bury the
+ * shell prompt.  Off by default; set to 1 to re-enable the bring-up trace. */
+#ifndef ORCH_FAULTLOOP_VERBOSE
+#define ORCH_FAULTLOOP_VERBOSE 0
+#endif
+#if ORCH_FAULTLOOP_VERBOSE
+#define FL_TRACE(...) printf(__VA_ARGS__)
+#else
+#define FL_TRACE(...) ((void)0)
+#endif
+
 extern int  sotnet_poll(void);     /* drains one inbound frame · -1 if RX empty */
 extern void tcp_timer_tick(void);  /* retransmit/timeout timers · self-gated */
 extern void lucas_console_resume_parked(void); /* wake a shell parked on read(fd0) */
@@ -121,15 +135,15 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * cap.  Do NOT reply (handler already skipped it), do NOT free
              * the slot.  Just loop back to seL4_Recv.
              * alive_count() still includes this sotBox so the loop continues. */
-            printf("[orch] sotbox pid=%d wait4 DEFERRED · loop continues\n",
-                   st->synthetic_pid);
+            FL_TRACE("[orch] sotbox pid=%d wait4 DEFERRED · loop continues\n",
+                     st->synthetic_pid);
             continue;
         }
         if (result == -3) {
             /* L3b-T3: execve REPLY_RAW · handler reset registers and already
              * called seL4_Reply.  sotBox is live with a new image; keep looping. */
-            printf("[orch] sotbox pid=%d execve REPLY_RAW · new image running\n",
-                   st->synthetic_pid);
+            FL_TRACE("[orch] sotbox pid=%d execve REPLY_RAW · new image running\n",
+                     st->synthetic_pid);
             continue;
         }
         if (result == 1) {

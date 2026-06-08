@@ -58,6 +58,13 @@ struct wl_obj { uint32_t id; enum wl_otype type;
                 uint8_t  xs_needs_cfg; };                        /* xdg_surface → owes initial configure */
 static struct wl_obj g_objs[64]; static int g_nobjs = 0;
 #define N_OBJS ((int)(sizeof(g_objs)/sizeof(g_objs[0])))
+/* v2.6 present · the virtio-gpu scanout, mapped into THIS PD by orch (via
+ * gpu_export_to_pd) and reported to us in the create_pool appended words.  On a
+ * surface commit we blit the committed buffer here; orch flushes it to the QEMU
+ * display after replying.  va==0 → headless (no virtio-gpu / the gate boot) →
+ * skip the blit (the protocol path still runs end to end). */
+static uintptr_t g_scanout_va = 0;
+static uint32_t  g_scanout_w = 0, g_scanout_h = 0, g_scanout_stride = 0;
 /* M4 · reuse a freed slot (type==WL_NONE) before appending, so a client that
  * creates+destroys objects across window cycles doesn't monotonically exhaust
  * the table (was the obj=N EPROTO under create/destroy churn). */
@@ -282,13 +289,36 @@ int main(int argc, char *argv[])
             }
 
             if (o->type == WL_SHM && opcode == 0) {        /* wl_shm.create_pool(new_id, fd, size) */
-                /* wire [wl_shm_id(obj), hdr, pool_new_id, memfd_fd, pool_size] + 2
-                 * appended sotOs words from LUCAS: [compositor_vaddr_lo32, pool_size].
-                 * obj is the wl_shm target; the new pool id is arg0 at MR2. The
-                 * delivered message length is 7; the appended words are the last 2. */
+                /* wire [wl_shm_id(obj), hdr, pool_new_id, (memfd_fd), pool_size] + 6
+                 * appended sotOs words from LUCAS:
+                 *   [compositor_vaddr_lo32, pool_size,
+                 *    scanout_va_lo32, scanout_w, scanout_h, scanout_stride].
+                 * obj is the wl_shm target; the new pool id is arg0 at MR2.  When the
+                 * pool's backing is a real LUCAS memfd, LUCAS appends the present
+                 * block (len-relative · last 6 words; the hand-rolled-5-word and
+                 * libwayland-4-word wire shapes both work).  When it is NOT (e.g.
+                 * libwayland-cursor's pool, whose fd never registered as a memfd) the
+                 * create_pool is forwarded RAW (no append) → vaddr unknown: track the
+                 * pool but mark it unmappable (vaddr=0).  Such a pool is never
+                 * committed as a window surface, so it is never blitted/read. */
                 uint32_t pool_id = (uint32_t)seL4_GetMR(2);
-                uintptr_t vaddr  = (uintptr_t)seL4_GetMR(len - 2);
-                uint32_t size    = (uint32_t)seL4_GetMR(len - 1);
+                uintptr_t vaddr; uint32_t size;
+                if (len >= 8) {                /* wire(>=2) + 6-word present block */
+                    vaddr = (uintptr_t)seL4_GetMR(len - 6);
+                    size  = (uint32_t)seL4_GetMR(len - 5);
+                    if (!g_scanout_va) {       /* learn the present-target once */
+                        g_scanout_va     = (uintptr_t)seL4_GetMR(len - 4);
+                        g_scanout_w      = (uint32_t)seL4_GetMR(len - 3);
+                        g_scanout_h      = (uint32_t)seL4_GetMR(len - 2);
+                        g_scanout_stride = (uint32_t)seL4_GetMR(len - 1);
+                        if (g_scanout_va)
+                            printf("[wl-compositor] scanout present-target @0x%lx %ux%u stride=%u\n",
+                                   (unsigned long)g_scanout_va, g_scanout_w, g_scanout_h, g_scanout_stride);
+                    }
+                } else {                       /* raw forward · unmappable pool */
+                    vaddr = 0;
+                    size  = (uint32_t)seL4_GetMR(len - 1);
+                }
                 struct wl_obj *o2 = obj_add(pool_id, WL_POOL);
                 if (!o2) {
                     printf("[wl-compositor] create_pool id=%u · object table full · status EINVAL\n", pool_id);
@@ -465,6 +495,25 @@ int main(int argc, char *argv[])
                            obj, buf->id, buf->w, buf->h, buf->stride, buf->format, sum, px0);
                     if (px0 == 0xDEADBEEFu)
                         printf("[wl-compositor] zero-copy anomaly observed\n");
+                    /* v2.6 present · blit the committed surface into the scanout orch
+                     * mapped here; orch flushes it to the QEMU display after this
+                     * reply (the opcode-6 flush in LUCAS).  Both surfaces are 4-byte
+                     * little-endian (wl_shm ARGB/XRGB8888 ↔ BGRX scanout), so a
+                     * per-row copy works directly (the A/X byte is ignored on scan
+                     * out).  Centered + clamped to the scanout.  Skipped when headless
+                     * (g_scanout_va==0 · the gate boot has no virtio-gpu). */
+                    if (g_scanout_va && buf->w && buf->h) {
+                        uint32_t cw = buf->w < g_scanout_w ? buf->w : g_scanout_w;
+                        uint32_t ch = buf->h < g_scanout_h ? buf->h : g_scanout_h;
+                        uint32_t ox = (g_scanout_w - cw) / 2, oy = (g_scanout_h - ch) / 2;
+                        uint32_t rowb = cw * 4;
+                        for (uint32_t row = 0; row < ch; ++row) {
+                            const uint8_t *s = (const uint8_t *)buf->vaddr + (size_t)row * buf->stride;
+                            uint8_t *d = (uint8_t *)g_scanout_va
+                                       + (size_t)(oy + row) * g_scanout_stride + (size_t)ox * 4;
+                            memcpy(d, s, rowb);
+                        }
+                    }
                     /* wl_buffer.release event on the buffer id */
                     seL4_SetMR(0, (seL4_Word)buf->id);
                     seL4_SetMR(1, ((seL4_Word)8 << 16) | 0);
