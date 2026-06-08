@@ -4,8 +4,9 @@ Welcome. This guide gets you from `git clone` to a green smoke run
 in about thirty minutes, and then points you at the right files to
 make your first real contribution.
 
-If you have read the project `README.md` and `docs/PITCH.md` you can
-skim section 1.
+If you have read the project `README.md` (now the unified project
+document — what sotOs is, the architecture, the milestone lines, build
+& validation) you can skim section 1.
 
 ---
 
@@ -31,6 +32,25 @@ OS, not bolted on top.
 This is BASE4 Security R&D · designed for red / blue / threat-intel
 teams that need a transparent-deception runtime they can audit line
 by line.
+
+### Current status
+
+The L1-L10 "killer-feature" roadmap below is long done. The project
+now ships along **two milestone lines on `main`** (full detail in
+`README.md` → *The milestone lines*):
+
+- **`v1.x` deception-host** — prove it *deceives / contains / endures*:
+  TLS 1.2/1.3 byte-exact JA3S/JA4S vs nginx + real SSH transport
+  (v1.0-v1.3), the **`v1.4` labyrinth** adversarial campaign, and the
+  **`v1.5` 24h-real-KVM endurance** harness (OPENED · smoke-validated).
+- **`v2.x` compatibility-host** — run real unmodified software with no
+  special-casing: DOOM / SDL2 / **GTK3 over a real Wayland compositor**
+  (`v2.4-compat-host`).
+
+So the L1-L10 smoke (§5) is the *bring-up* gate; the deeper proof lives
+in the gate battery + validation runners (also §5). Terminology was
+neutralized along the way (`ghost→silenced`, `phantom→synth`,
+`sentinel→anomaly`, … · see `docs/terminology.md`).
 
 ---
 
@@ -93,7 +113,7 @@ under `src/` and is exposed to the seL4 cmake-tool via the
 | `external/` | seL4 kernel + seL4_libs + util_libs + musllibc + seL4_tools + sel4runtime. **Not versioned.** Populated by `just bootstrap`. ~5 GB after clone. |
 | `formal/` | TLA+ specs (STO concurrency · `formal/tla/STO.tla`) and Isabelle proofs (refinement · `formal/isabelle/`). |
 | `docs/` | All architecture / spec / ADR / plan documents. See `docs/PITCH.md`, `docs/HORIZON.md`, `docs/superpowers/specs/`. |
-| `patches/` | Local patches to upstream code · currently the seL4 kernel user-RSP-save patch (ADR-005). |
+| `patches/` | Local patches to upstream code · `kernel/` (ADR-005 user-RSP-save + ADR-006 Linux-ABI syscall route), `bearssl/` (TLS server ext + EMS), `sdl2/` (dynapi-off + wl_shm framebuffer). Applied at bootstrap. |
 | `scripts/` | Build / smoke helpers · `smoke-l1-l8.sh` is the regression gate. |
 | `kernel`, `init-build.sh`, `tools/`, `projects/` | Symlinks into `external/`. Do not edit; do not delete. `bootstrap.sh` rebuilds them idempotently. |
 | `build/` | Build output. Disposable. `just clean` wipes it. |
@@ -203,6 +223,29 @@ smoke script because GitHub-hosted runners do not expose KVM. CI is
 **build-only** until we provision a self-hosted KVM-capable
 runner. **Run the smoke locally before opening a PR.**
 
+### Beyond the smoke · the gate battery + validation runners
+
+The L1-L10 smoke is the *bring-up* gate. The deeper, claim-by-claim
+proof (the v1.x/v2.x lines) lives in:
+
+- **Gates** (`tools/*-gate.sh`) — each asserts one property against an
+  independent ground truth: `tls13-gate` / `ja3s-ems-gate` (TLS +
+  JA3S/JA4S byte-exact vs real nginx), `abi-gate` (zero-`ENOSYS`),
+  `escape-deny-gate` (breakout battery contained), `ssh-*-gate` (real
+  SSH transport + shell), `doom-gate` / `doomwl-gate` / `gtk-gate`
+  (real graphical workloads over Wayland), `python-canary-gate`,
+  `f12-gate`, `real-vfs-gate`.
+- **Runners** (`scripts/*.sh` · `just <recipe>`) — `labyrinth-validate`
+  (v1.4 5-gate campaign), `pillar4-validate.sh` (3-malware + soak),
+  `soak.sh` (leak-drift), `v1.5-endurance-run.sh` / `just v15-endurance`
+  (the 24h relaunch loop + evidence bundle).
+
+Judging convention: deep-boot gates are timing-flaky in a resource-
+starved dev sandbox, so judge by **regression-delta vs the parent +
+composite-fault-scan == 0**, not a single exit code (see
+`docs/v1.0-known-limitations.md` and the cert `Limits` sections). The
+gates are **hard** on a real KVM box.
+
 ---
 
 ## 6 · First contribution path
@@ -282,8 +325,8 @@ already shipped) but the format is the template for new work.
   diffstat covers two unrelated subsystems, split the commit.
 - **`·` (U+00B7)** as the in-subject separator · matches the rest
   of the repo. (Not strictly required; consistency is.)
-- **Sign-off line** at the bottom of the message for AI-assisted
-  commits (e.g. `Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>`).
+- **No `Co-Authored-By` trailer.** Commits on this repo do not carry an
+  AI co-author trailer (maintainer convention · see the recent history).
 
 ### Patches
 
