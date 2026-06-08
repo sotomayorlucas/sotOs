@@ -220,6 +220,11 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * rules/keymap files MAP_SHARED|PROT_READ (GTK keymap compile).  The musl
      * dynamic linker uses MAP_PRIVATE for code+data. */
     if (!(flags & LX_MAP_PRIVATE)) {
+        /* Linux requires EXACTLY one of MAP_PRIVATE / MAP_SHARED (/SHARED_VALIDATE,
+         * which includes the MAP_SHARED bit) · neither → EINVAL.  Don't silently
+         * accept flags==0 as a read-only map (a deception tell + lenient input). */
+        if (!(flags & LX_MAP_SHARED))
+            return -(int64_t)22;   /* -EINVAL */
         if (prot & LX_PROT_WRITE) {
             printf("[mmap] file-backed · writable MAP_SHARED write-back not supported · -ENOSYS\n");
             return -(int64_t)LX_ENOSYS;

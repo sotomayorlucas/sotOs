@@ -162,8 +162,16 @@ void sotbox_destroy(int slot) {
      * mmaps (one per mapped shared library · skipped at guest close() so faults
      * could still read).  Without this the GLOBAL sysroot/binstore handle pools
      * leak a slot per library per launch — a 57-lib GTK3 app exhausts them.
-     * Pure bookkeeping (no cap/vspace ops), so it is order-independent here. */
-    {
+     * Pure bookkeeping (no cap/vspace ops), so it is order-independent here.
+     *
+     * ONLY the OWNER releases: a forked child's lazy_regions[] are a verbatim
+     * `*child = *parent` copy (fork.c) that ALIAS the parent's pinned global
+     * handle slots, so a child releasing them would double-free / UAF the
+     * parent's still-live handles.  The ordered teardown reaps forked sharers
+     * BEFORE the owner, so skipping the child here and letting the owner release
+     * once is correct.  (A child that pins its OWN post-fork handles would leak
+     * them — none do today; per-handle refcounting is the full fix.) */
+    if (!st->forked) {
         extern void lucas_release_lazy_regions(lucas_state_t *st);
         lucas_release_lazy_regions(st);
     }
