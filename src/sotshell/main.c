@@ -4302,14 +4302,12 @@ int main(int argc, char *argv[]) {
     static const char *demo_commands[] = {
         "sdlspike",  /* v2.3 · SDL2-over-real-Wayland smoke (sw/wl_shm) · before bbsh */
         "doomwl",    /* v2.3-M5 · Doom over REAL Wayland · doomgeneric → patched dynamic SDL2 (wayland/SOFTWARE) → wl_shm commits on the honest compositor (NO EGL). Grouped with sdlspike at the front so it lands within the headless boot window. */
-        /* v2.4 · `gtkspike` (GTK3 over real wayland) is an ON-DEMAND command, NOT
-         * in the auto-demo.  Progress: GTK reaches `gtk_init OK` + a valid
-         * GdkDisplay, and now runs PAST fontconfig (the statfs-ABI canary smash is
-         * fixed).  Next wall: gdk-pixbuf can't load GTK's built-in icon PNGs
-         * ("Unrecognized image file format" → g_error/abort) — PNG IS built into
-         * libgdk_pixbuf but isn't registering (loaders.cache / GDK_PIXBUF_MODULE_
-         * FILE shadows the built-ins).  A fixture/resource cascade (then symbolic
-         * SVG, theme CSS, render).  Re-add "gtkspike" once GTK renders. */
+        "gtkspike",  /* v2.4 · GTK3 over REAL Wayland · a real unmodified Alpine GTK3
+                      * app renders a cairo window over wl_shm on the honest compositor
+                      * (NO EGL) · undecorated (skips the CSD icon-PNG cascade) · the
+                      * compositor sees the real cairo pixels (px0==the fill color),
+                      * 0 faults.  Cleared 9 walls (loader/futex/seat/keymap/MAP_SHARED/
+                      * statfs/heavy-arena).  Grouped with sdlspike/doomwl. */
         "real-vfs",  /* v2-real-vfs · Gate E · runs BEFORE the (captive) bbsh so the dynamic .so-via-symlink + sysroot syscall probe markers land in a headless boot window */
         "bbsh",   /* GATE-TEMP · auto-reverted by tools/bbsh-gate.sh */
         /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no canary,

@@ -1,10 +1,24 @@
-# v2.4 · GTK3 over real Wayland spike (cairo software / wl_shm, NO EGL) — WIP
+# v2.4 · GTK3 over real Wayland (cairo software / wl_shm, NO EGL) — RENDERS ✅
 
 A real, unmodified **GTK3 3.24** app over the honest compositor — the second real
 toolkit after SDL2.  GTK3's wayland backend renders a plain window through a cairo
-image surface backed by a `wl_shm` pool/buffer (no `GtkGLArea` → no EGL/GL), so a
-working GTK proves the custom wayland protocol path handles a second, heavier
-toolkit.
+image surface backed by a `wl_shm` pool/buffer (no `GtkGLArea` → no EGL/GL).
+
+**MILESTONE (verified): GTK renders.** `gtk_init OK` → valid `GdkDisplay` →
+`window shown` → cairo `draw callback` fires repeatedly → the compositor reads
+genuine **320x240 wl_shm commits whose `px0` == the cairo fill colour
+(`0xff7d5921`)**, **0 faults**.  Gate: `tools/gtk-gate.sh`; boot: `just run-gtk`.
+
+It took **9 walls** to get here (see UPDATE notes below + the wayland memory):
+dynamic-loader caps (lazy regions / sysroot handles / anon-bss-overlay / binstore
+cap), the multi-thread **futex-wake** register-restore, **wl_seat completion**
+(wl_data_device_manager + v5 + name), baked **xkb keymap data**, **read-only
+MAP_SHARED** file mmap, the **statfs ABI** 8-byte overflow, and the **heavy
+arena** routing.  The window is **undecorated** (`gtk_window_set_decorated FALSE`)
+to skip GTK's client-side-decoration titlebar, whose symbolic button icons need a
+gdk-pixbuf PNG loader that isn't registering yet (built-in png in libgdk_pixbuf
+isn't taking effect; a bare drawing-area window needs no icons).  The pixbuf
+loaders.cache is emptied (gtkspike needs no image modules).
 
 `gtkspike.c`: `gtk_init` → `GtkWindow` + `GtkDrawingArea` → a cairo "draw" callback
 (`cairo_paint`) → a few GLib-main-loop ticks → quit.  Env makes GTK survive a

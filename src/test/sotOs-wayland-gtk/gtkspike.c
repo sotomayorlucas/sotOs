@@ -57,6 +57,11 @@ int main(int argc, char **argv) {
 
     GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_default_size(GTK_WINDOW(win), 320, 240);
+    /* Undecorated: skip GTK's client-side-decoration titlebar, whose symbolic
+     * button icons (window-minimize-symbolic …) need a gdk-pixbuf PNG loader we
+     * don't have registered yet → otherwise GTK aborts loading image-missing.png.
+     * A bare drawing-area window needs no icons. */
+    gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
     GtkWidget *da = gtk_drawing_area_new();
     g_signal_connect(da, "draw", G_CALLBACK(on_draw), NULL);
     gtk_container_add(GTK_CONTAINER(win), da);

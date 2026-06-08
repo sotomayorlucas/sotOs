@@ -370,6 +370,30 @@ run-doomwl timeout="160" log="/tmp/doomwl.log":
     @echo "640x400 wl_shm commits: $(LC_ALL=C grep -acE '\[wl-compositor\] commit .*640x400' {{log}})"
     @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
+# Usage: just run-gtk [timeout_s] [log_path]
+# v2.4 · GTK3 over REAL Wayland (cairo software / wl_shm, no EGL).  The auto-demo
+# runs `gtkspike` early: a real GTK3 app renders a cairo window over wl_shm.  Use
+# tools/gtk-gate.sh for pass/fail; this is the raw boot + a focused summary.
+run-gtk timeout="170" log="/tmp/gtk.log":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    @echo "Booting {{timeout}}s · GTK3 over real wayland/wl_shm · log → {{log}}"
+    timeout {{timeout}} qemu-system-x86_64 \
+        -m 2048 -display none -serial stdio \
+        -enable-kvm -cpu host \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        > {{log}} 2>&1 || true
+    @echo ""
+    @echo "=== Quick summary ==="
+    @LC_ALL=C grep -aE "\[gtkspike\] (gtk_init OK|display|window shown)|draw callback fired" {{log}} | head || echo "(no gtk markers)"
+    @echo "320x240 GTK wl_shm commits: $(LC_ALL=C grep -acE '\[wl-compositor\] commit .*320x240' {{log}})"
+    @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
+
 # Usage: just run-egress [timeout_s] [log_path]
 run-egress timeout="90" log="/tmp/n1a.log":
     @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
