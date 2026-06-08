@@ -583,9 +583,13 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         }
     }
     if (anon_lazy_hit) {
+        extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+        static const uint8_t zero_pg[4096];
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            if (vspace_get_cap(&st->client_vspace_abs, (void *)pv) == seL4_CapNull) {
+            int preexisting =
+                (vspace_get_cap(&st->client_vspace_abs, (void *)pv) != seL4_CapNull);
+            if (!preexisting) {
                 int e = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
                                                   (void *)pv, 1, 12, anon_lazy_hit->res);
                 if (e) {
@@ -597,6 +601,16 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
             seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
             (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
                                     seL4_X86_Default_VMAttributes);
+            /* N3 · anonymous MAP_FIXED ≡ zero-fill.  A FRESH vspace page is
+             * already zero, but a page that PRE-EXISTED at this vaddr was seeded
+             * by musl's whole-segment file-backed over-map (map_library maps
+             * this_max-this_min, which spans the .bss pages, from the file).
+             * The dynamic loader then anonymously MAP_FIXED-overlays exactly
+             * those pages so the .bss reads as ZERO — so we must wipe the stale
+             * file bytes here, else .bss globals (e.g. SDL_generic_TLS_mutex)
+             * hold garbage → a non-canonical pointer → #GP. */
+            if (preexisting)
+                (void)lucas_copy_to_client(st, pv, zero_pg, 4096);
         }
     } else {
     reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
