@@ -656,7 +656,8 @@ void lucas_socket_close_conn(lucas_state_t *st, uint64_t fd)
  * vaddr + pool size as the two extra words. */
 static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                                         uint64_t buf_vaddr, uint64_t len,
-                                        const uint32_t *extra, size_t n_extra)
+                                        const uint32_t *extra, size_t n_extra,
+                                        int scm_fd)
 {
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET
         || !st->fds[fd].wayland_connected)
@@ -722,11 +723,14 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
          *   word0=pool_new_id, word1=(size<<16)|0, word2=memfd_fd, word3=pool_sz */
         else if (st->fds[fd].wl_shm_obj_id != 0
                  && obj == st->fds[fd].wl_shm_obj_id
-                 && opcode == 0 && nwords >= 5) {
-            /* create_pool wire: [wl_shm_id, hdr, pool_new_id, memfd_fd, pool_size].
-             * word0 is the wl_shm object (request target); args start at req[2]. */
-            uint32_t memfd_fd = req[3];
-            uint32_t pool_sz  = req[4];
+                 && opcode == 0
+                 && (nwords >= 5 || (scm_fd >= 0 && nwords >= 4))) {
+            /* create_pool. Two wire shapes:
+             *  - hand-rolled (5 words): [wl_shm_id, hdr, pool_new_id, memfd_fd, pool_size]
+             *  - real libwayland (4 words): [wl_shm_id, hdr, pool_new_id, pool_size];
+             *    the pool fd arrives out-of-band via SCM_RIGHTS (scm_fd). */
+            uint32_t memfd_fd = (scm_fd >= 0) ? (uint32_t)scm_fd : req[3];
+            uint32_t pool_sz  = (scm_fd >= 0) ? req[3]           : req[4];
             (void)pool_sz;
             if (memfd_fd < LUCAS_MAX_FDS && st->fds[memfd_fd].is_memfd
                 && st->fds[memfd_fd].shm_pool_id >= 0) {
@@ -738,13 +742,13 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                 if (!cva) {
                     printf("[l13-create_pool] memfd=%u pool=%d · compositor map FAILED · forwarding unmodified\n",
                            memfd_fd, pid);
-                    return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, NULL, 0);
+                    return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, NULL, 0, -1);
                 }
                 uint32_t cp_extra[2] = { (uint32_t)(cva & 0xFFFFFFFFu),
                                          (uint32_t)orch_shm_pool_size(pid) };
                 printf("[l13-create_pool] memfd=%u pool=%d -> compositor @0x%lx size=%u\n",
                        memfd_fd, pid, (unsigned long)cva, cp_extra[1]);
-                return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, cp_extra, 2);
+                return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, cp_extra, 2, -1);
             }
         }
 
@@ -873,7 +877,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
 int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
                               uint64_t buf_vaddr, uint64_t len)
 {
-    return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, NULL, 0);
+    return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, NULL, 0, -1);
 }
 
 /* v2-wl-transport · real libwayland sends a sendmsg byte stream that may pack
@@ -887,7 +891,7 @@ int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
 static int64_t lucas_wayland_forward_stream(lucas_state_t *st, uint64_t fd,
                                             uint64_t base_vaddr, uint64_t len,
                                             uint8_t *acc, size_t acc_cap,
-                                            size_t *acc_len)
+                                            size_t *acc_len, int scm_fd)
 {
     if (len == 0 || (len % 4) != 0) return -(int64_t)22;   /* EINVAL */
     uint8_t local[LUCAS_WL_MAX_WORDS * 4 * 4];             /* up to 4 messages */
@@ -900,7 +904,8 @@ static int64_t lucas_wayland_forward_stream(lucas_state_t *st, uint64_t fd,
         uint64_t msg_size = (uint64_t)(hdr >> 16);          /* total bytes incl 8B header */
         if (msg_size < 8 || (msg_size % 4) != 0 || off + msg_size > len)
             return -(int64_t)22;                            /* EINVAL · malformed wire */
-        int64_t rc = lucas_wayland_forward_ex(st, fd, base_vaddr + off, msg_size, NULL, 0);
+        int64_t rc = lucas_wayland_forward_ex(st, fd, base_vaddr + off, msg_size,
+                                              NULL, 0, scm_fd);
         if (rc < 0) return rc;
         size_t rlen = st->fds[fd].wl_rx_len;                /* this message's reply */
         if (*acc_len + rlen > acc_cap) rlen = acc_cap - *acc_len;
@@ -917,7 +922,10 @@ struct wl_msghdr { uint64_t msg_name; uint32_t msg_namelen; uint32_t _p0;
                    uint64_t msg_iov;  uint64_t msg_iovlen;
                    uint64_t msg_control; uint64_t msg_controllen;
                    int32_t  msg_flags; uint32_t _p1; };
-#define WL_IOV_MAX 1024
+struct wl_cmsghdr { uint64_t cmsg_len; int32_t cmsg_level; int32_t cmsg_type; };  /* 16B */
+#define WL_IOV_MAX     1024
+#define WL_SOL_SOCKET  1
+#define WL_SCM_RIGHTS  1
 
 int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
                             uint64_t buf_vaddr, uint64_t count)
@@ -1578,11 +1586,24 @@ int64_t lucas_sys_sendmsg(lucas_state_t *st,
 
     /* Wayland: gather iovecs, split into wire messages, forward each, then
      * publish the accumulated compositor replies into wl_rx for the next
-     * recvmsg/read.  SCM_RIGHTS (msg_control) is DEFERRED — create_pool is the
-     * only user and happens after registry roundtrip; ignore, don't error. */
-    if (mh.msg_controllen != 0)
-        printf("[wayland] pid=%d sendmsg · %lu cmsg bytes ignored (SCM_RIGHTS deferred)\n",
-               st->synthetic_pid, (unsigned long)mh.msg_controllen);
+     * recvmsg/read.  SCM_RIGHTS (msg_control): wl_shm.create_pool passes the
+     * pool memfd here — extract the first SCM_RIGHTS fd and hand it to the
+     * forwarder, which maps the pool into the compositor (the real-libwayland
+     * analogue of the hand-rolled 5-word create_pool). */
+    int scm_fd = -1;
+    if (mh.msg_control != 0 && mh.msg_controllen >= sizeof(struct wl_cmsghdr) + 4) {
+        struct wl_cmsghdr ch;
+        if (lucas_copy_from_client(st, (uintptr_t)mh.msg_control, &ch, sizeof(ch)) == 0
+            && ch.cmsg_level == WL_SOL_SOCKET && ch.cmsg_type == WL_SCM_RIGHTS) {
+            uint32_t f;
+            if (lucas_copy_from_client(st, (uintptr_t)(mh.msg_control + sizeof(ch)),
+                                       &f, 4) == 0) {
+                scm_fd = (int)f;
+                printf("[wayland] pid=%d sendmsg · SCM_RIGHTS fd=%d (pool memfd)\n",
+                       st->synthetic_pid, scm_fd);
+            }
+        }
+    }
     uint8_t acc[256]; size_t acc_len = 0;
     int64_t total = 0;
     for (uint64_t i = 0; i < mh.msg_iovlen; ++i) {
@@ -1592,7 +1613,7 @@ int64_t lucas_sys_sendmsg(lucas_state_t *st,
             return (total > 0) ? total : -(int64_t)LX_EFAULT;
         if (iov.iov_len == 0) continue;
         int64_t rc = lucas_wayland_forward_stream(st, fd, iov.iov_base, iov.iov_len,
-                                                  acc, sizeof(acc), &acc_len);
+                                                  acc, sizeof(acc), &acc_len, scm_fd);
         if (rc < 0) return (total > 0) ? total : rc;
         total += rc;
     }

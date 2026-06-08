@@ -265,6 +265,17 @@ int main(int argc, char *argv[])
                 }
                 continue;
             }
+
+            if (o->type == WL_SURFACE) {   /* damage(2)/frame(3)/set_*_region(4,5)/
+                                            * set_buffer_transform(7)/scale(8)/offset(10):
+                                            * state-setting requests · accept as no-op so a
+                                            * real libwayland client's commit sequence flows.
+                                            * (frame's callback.done is deferred — needs async
+                                            * events; wlspike doesn't wait on it.) */
+                printf("[wl-compositor] surface op=%u accepted (no-op)\n", opcode);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
         }
 
         printf("[wl-compositor] unhandled obj=%u op=%u size=%u · status EPROTO\n",
