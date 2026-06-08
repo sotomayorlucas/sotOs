@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
-# sotOs · bake the musl sysroot tree into sotfs.img [60,76 MiB).
+# sotOs · bake the musl sysroot tree into sotfs.img [64,112 MiB).
 # Mirror of include/sotfs/layout.h + include/sotfs/sysroot.h · keep in sync.
-# USAGE: bash scripts/build-sysroot.sh <sotfs.img> <include-dir> <lib-dir>
-#   <include-dir> → /usr/include (recursive);  <lib-dir> files → /usr/lib (flat)
+# USAGE: bash scripts/build-sysroot.sh <sotfs.img> <include-dir> <lib-dir> [share-dir]
+#   <include-dir> → /usr/include;  <lib-dir> → /usr/lib;  [share-dir] → /usr/share
+#   (all recursive · subdirs + symlinks preserved as LNK entries)
 set -euo pipefail
-[ "$#" -eq 3 ] || { echo "usage: $0 <sotfs.img> <include-dir> <lib-dir>" >&2; exit 2; }
-IMG="$1"; INC="$2"; LIB="$3"
+{ [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; } || { echo "usage: $0 <sotfs.img> <include-dir> <lib-dir> [share-dir]" >&2; exit 2; }
+IMG="$1"; INC="$2"; LIB="$3"; SHARE="${4:-}"
 
-python3 - "$IMG" "$INC" "$LIB" <<'PY'
+python3 - "$IMG" "$INC" "$LIB" "$SHARE" <<'PY'
 import os, struct, sys
 img, inc_dir, lib_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+share_dir = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else ""
 
 SYSROOT_OFFSET = 64 * 1024 * 1024           # SOTFS_SYSROOT_OFFSET (60->64 MiB · round-11 binstore-overlap fix)
-DATA_OFFSET    = SYSROOT_OFFSET + 64 * 1024 # SOTFS_SYSROOT_DATA_OFFSET
-REGION_END     = SYSROOT_OFFSET + 16 * 1024 * 1024
+DATA_OFFSET    = SYSROOT_OFFSET + 512 * 1024 # SOTFS_SYSROOT_DATA_OFFSET (64K -> 512K header+table area)
+REGION_END     = SYSROOT_OFFSET + 48 * 1024 * 1024  # SOTFS_SYSROOT_REGION_BYTES (16 -> 48 MiB)
 MAGIC, VERSION = 0x52535953, 1
-MAX_ENTRIES, NAME = 384, 128
-DIR, FILE = 0, 1
+MAX_ENTRIES, NAME = 2048, 192               # SOTFS_SYSROOT_MAX_ENTRIES / SOTFS_SYSROOT_PATH_BYTES
+DIR, FILE, LNK = 0, 1, 2                    # mirrors SOTFS_SYSROOT_TYPE_{DIR,FILE,LNK}
 
 entries = []   # (path, type, offset, size)
 blobs   = []   # (offset, bytes)
@@ -25,46 +27,73 @@ cur = DATA_OFFSET
 def add_dir(relpath):
     entries.append((relpath, DIR, 0, 0))
 
-def add_file(relpath, data):
+def add_blob(relpath, typ, data):
     global cur
     off = cur
     blobs.append((off, data))
-    entries.append((relpath, FILE, off, len(data)))
+    entries.append((relpath, typ, off, len(data)))
     cur = (off + len(data) + 4095) // 4096 * 4096   # 4 KiB-align next
 
-# /usr/include tree (recursive)
-add_dir("include")
-for root, dirs, files in os.walk(inc_dir):
-    rel = os.path.relpath(root, inc_dir)
-    base = "include" if rel == "." else "include/" + rel.replace(os.sep, "/")
-    for d in sorted(dirs):
-        add_dir(base + "/" + d)
-    for f in sorted(files):
-        with open(os.path.join(root, f), "rb") as fh:
-            add_file(base + "/" + f, fh.read())
+def add_file(relpath, data):
+    add_blob(relpath, FILE, data)
 
-# /usr/lib flat (libc.a, crt1.o, crti.o, crtn.o, libtcc1.a)
-add_dir("lib")
-for f in sorted(os.listdir(lib_dir)):
-    p = os.path.join(lib_dir, f)
-    if os.path.isfile(p):
-        with open(p, "rb") as fh:
-            add_file("lib/" + f, fh.read())
+def add_link(relpath, target):
+    add_blob(relpath, LNK, target.encode())          # textual target, verbatim
 
-assert len(entries) <= MAX_ENTRIES, f"too many entries: {len(entries)} > {MAX_ENTRIES}"
-assert cur <= REGION_END, f"sysroot overflows region: {cur} > {REGION_END}"
+def pack_tree(src_dir, prefix):
+    """Recursive walk of src_dir under `prefix` (e.g. "include", "lib").
+    Subdirs → DIR entries; regular files → FILE; symlinks (to files or dirs,
+    dangling included) → LNK preserving the textual target.  dirs.sort()
+    in-place keeps the descent order — and so the image — deterministic."""
+    add_dir(prefix)
+    for root, dirs, files in os.walk(src_dir):
+        dirs.sort()
+        rel = os.path.relpath(root, src_dir)
+        base = prefix if rel == "." else prefix + "/" + rel.replace(os.sep, "/")
+        for d in dirs:                               # symlinked dirs land here · not descended
+            full = os.path.join(root, d)
+            if os.path.islink(full):
+                add_link(base + "/" + d, os.readlink(full))
+            else:
+                add_dir(base + "/" + d)
+        for f in sorted(files):
+            full = os.path.join(root, f)
+            if os.path.islink(full):
+                add_link(base + "/" + f, os.readlink(full))
+            else:
+                with open(full, "rb") as fh:
+                    add_file(base + "/" + f, fh.read())
+
+pack_tree(inc_dir, "include")   # /usr/include
+pack_tree(lib_dir, "lib")       # /usr/lib
+if share_dir:                   # /usr/share (optional · xkb data etc.)
+    pack_tree(share_dir, "share")
+
+# capacity guards · explicit (NOT assert: must survive PYTHONOPTIMIZE) and
+# BEFORE any image write — an over-long path would ljust-PAD past NAME and
+# byte-shift every later 216-byte entry under the C reader's fixed stride.
+def die(msg):
+    sys.exit(f"[sysroot-pack] FATAL: {msg}")
+
+if len(entries) > MAX_ENTRIES:
+    die(f"too many entries: {len(entries)} > {MAX_ENTRIES}")
+if cur > REGION_END:
+    die(f"sysroot overflows region: {cur} > {REGION_END}")
 for p, *_ in entries:
-    assert len(p.encode()) < NAME, f"path too long: {p}"
+    if len(p.encode()) >= NAME:
+        die(f"path too long ({len(p.encode())} >= {NAME}): {p}")
 
 # header + entry table at SYSROOT_OFFSET
 hdr = struct.pack('<IIII', MAGIC, VERSION, len(entries), 0)
 tbl = b''
 for path, typ, off, size in entries:
     tbl += path.encode().ljust(NAME, b'\x00') + struct.pack('<IIQQ', typ, 0, off, size)
+if len(hdr) + len(tbl) > DATA_OFFSET - SYSROOT_OFFSET:
+    die(f"header+table overruns the reserved area: {len(hdr)+len(tbl)} > {DATA_OFFSET-SYSROOT_OFFSET}")
 
 with open(img, 'r+b') as fh:
     fh.seek(SYSROOT_OFFSET); fh.write(hdr + tbl)
     for off, data in blobs:
         fh.seek(off); fh.write(data)
-print(f"[sysroot-pack] {len(entries)} entries · data ends @ {cur} ({(cur-SYSROOT_OFFSET)//1024} KiB used of 16384)")
+print(f"[sysroot-pack] {len(entries)} entries · data ends @ {cur} ({(cur-SYSROOT_OFFSET)//1024} KiB used of {(REGION_END-SYSROOT_OFFSET)//1024})")
 PY

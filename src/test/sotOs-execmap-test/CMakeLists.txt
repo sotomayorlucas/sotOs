@@ -1,6 +1,6 @@
 # Marker target for the SP1 PR 4 writable-executable-memory test fixture ·
 # the binary is pre-built and committed (same pattern as syscall_test /
-# sentinel_test / shellhook_test).  We expose its path as a variable for
+# anomaly_test / shellhook_test).  We expose its path as a variable for
 # the orch CPIO bundling step.
 #
 # Distinct basename ("execmap_test.bin") from the other fixture binaries

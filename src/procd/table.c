@@ -1,12 +1,12 @@
 /* sotOs · procd · proc/thread slot allocator backed by SHM.
  *
  * The table lives in the SHM region (see shm_init.c).  Slot 0 of the
- * proc table is reserved as the "no parent" sentinel (ppid for the
+ * proc table is reserved as the "no parent" anomaly (ppid for the
  * root of the process tree); slot 0 of the thread table is reserved
  * symmetrically.  PIDs / TIDs are minted monotonically starting at 1.
  *
- * Only procd writes to these tables; readers (orch / sentinel / lucas
- * / sotfs / sotnet / phantom) use the seqlock helpers in
+ * Only procd writes to these tables; readers (orch / anomaly / lucas
+ * / sotfs / sotnet / synth) use the seqlock helpers in
  * <procd/shm.h> to observe a coherent snapshot.
  *
  * Spec: docs/superpowers/specs/2026-05-26-procd-process-server-design.md §5.5.
@@ -61,7 +61,7 @@ int procd_slot_alloc(uint32_t *out_slot) {
         if (g_procs[i].state == PROC_STATE_FREE) {
             memset(&g_procs[i], 0, sizeof(proc_t));
             g_procs[i].slot     = i;
-            g_procs[i].fake_pid = g_next_pid++;
+            g_procs[i].synthetic_pid = g_next_pid++;
             g_procs[i].state    = PROC_STATE_NASCENT;
             *out_slot = i;
             return 0;
@@ -100,9 +100,9 @@ int procd_thread_free(uint32_t tslot) {
 /* PR 8 · thread_t accessors for OP_CLONE / OP_THREAD_EXIT handlers.
  *
  * procd_thread_at_index returns the thread_t at slot `i` (slot 0 is the
- * "no thread" sentinel · NULL is returned for it and any out-of-range
+ * "no thread" anomaly · NULL is returned for it and any out-of-range
  * index).  procd_thread_by_tid does a linear scan over the thread table
- * to translate a fake_tid (assigned by procd_thread_alloc's monotonic
+ * to translate a synthetic_tid (assigned by procd_thread_alloc's monotonic
  * counter) back to the owning slot · O(N) over PROCD_MAX_THREADS which
  * is acceptable for the smoke / demo budget today.  PR 13's robust-list
  * cleanup will revisit if the scan becomes hot. */
@@ -125,7 +125,7 @@ proc_t *procd_table_get(uint32_t slot) {
 }
 
 /* PR 6 · OP_WAIT support · find the first ZOMBIE child of the given parent
- * fake_pid.  Skip slot 0 (the "no parent" sentinel).  Returns NULL when
+ * synthetic_pid.  Skip slot 0 (the "no parent" anomaly).  Returns NULL when
  * the caller has no reapable children.
  *
  * O(N) over PROCD_MAX_PROCS is acceptable today · PR 7+ adds an explicit
@@ -140,23 +140,23 @@ proc_t *procd_table_first_zombie_child(uint32_t ppid) {
     return NULL;
 }
 
-/* PR 9 · OP_SETPGID / OP_GETPGID support · find the proc_t by fake_pid.
+/* PR 9 · OP_SETPGID / OP_GETPGID support · find the proc_t by synthetic_pid.
  *
  * setpgid/getpgid take a target_pid argument; the caller may pass 0 to
  * mean "the caller's own pid" (handled at the handler layer) or any
- * monotonic fake_pid that procd minted previously.  This helper performs
+ * monotonic synthetic_pid that procd minted previously.  This helper performs
  * the linear scan needed to translate that pid back to its slot · skips
- * slot 0 (the "no parent" sentinel) and any FREE slot.  Returns NULL if
- * no live process matches the fake_pid (caller treats as -ESRCH).
+ * slot 0 (the "no parent" anomaly) and any FREE slot.  Returns NULL if
+ * no live process matches the synthetic_pid (caller treats as -ESRCH).
  *
  * O(N) over PROCD_MAX_PROCS · acceptable for the smoke / demo budget;
  * setpgid is a cold-path syscall (typically called once at shell job-
  * control setup).  A children-list refactor lands when profiling shows
  * hotness · same rationale as procd_table_first_zombie_child. */
-proc_t *procd_table_lookup_by_fake_pid(uint32_t fake_pid) {
-    if (fake_pid == 0) return NULL;
+proc_t *procd_table_lookup_by_synthetic_pid(uint32_t synthetic_pid) {
+    if (synthetic_pid == 0) return NULL;
     for (uint32_t i = 1; i < PROCD_MAX_PROCS; i++) {
-        if (g_procs[i].fake_pid == fake_pid &&
+        if (g_procs[i].synthetic_pid == synthetic_pid &&
             g_procs[i].state    != PROC_STATE_FREE) {
             return &g_procs[i];
         }

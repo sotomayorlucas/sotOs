@@ -13,8 +13,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-#include <net-phantom/tls13.h>
-#include <net-phantom/tls13_aead.h>
+#include <net-synth/tls13.h>
+#include <net-synth/tls13_aead.h>
 #include <bearssl.h>
 
 /* ── keys / ivs (oracle_aead.py: KEY16=range(16), KEY32=range(32), IV12=range(12)) */

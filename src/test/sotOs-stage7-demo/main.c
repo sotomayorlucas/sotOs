@@ -63,7 +63,7 @@
  * ELF · committed binary).  This .c file is kept in tree for
  * documentation and a quick C-level reference.
  *
- * Why C-static and not Python (agent_deception.py)?
+ * Why C-static and not Python (simulated_attacker.py)?
  *   The python312 stdlib zip is not populated in the install image
  *   ("Could not find platform independent libraries"), so the Python
  *   path can't drive the demo today.  This fixture provides a

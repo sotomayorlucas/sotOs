@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sotOs · SSH honey-shell fidelity gate (v0.85.0-ssh-shell-fidelity)
+# sotOs · SSH canary-shell fidelity gate (v0.85.0-ssh-shell-fidelity)
 # A real ssh -tt logs in and exercises recon: ls/cd/cwd, recon applets
 # (id/uname/whoami), and a pipeline (cat | grep). Asserts believable output +
 # write containment + zero faults. Builds on the v0.84 round-trip gate.

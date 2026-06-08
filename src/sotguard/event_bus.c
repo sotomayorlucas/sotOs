@@ -11,7 +11,7 @@
  * gaps.
  *
  * α · PR 4 · every successful emit is mirrored to the sotfs WAL via
- * sotfs_wal_log_sentinel_ev (gated by g_wal_attached so the boot-time
+ * sotfs_wal_log_anomaly_ev (gated by g_wal_attached so the boot-time
  * pre-bootstrap events from lazy_init paths stay out of the WAL).
  */
 #include <sotguard/event.h>
@@ -52,10 +52,10 @@ sotguard_emit(const sotguard_event_t *ev)
      * stays unresolved and the call would fail at link time.  Today
      * sotguard only ships inside orch / sotOs-lucas via the orch
      * executable so direct linkage is safe.  Pack the most useful
-     * subset of the union into the sentinel_ev payload · the WAL
+     * subset of the union into the anomaly_ev payload · the WAL
      * record carries the kind already in its outer header. */
     if (g_wal_attached) {
-        sotfs_wal_payload_sentinel_ev_t rec = {
+        sotfs_wal_payload_anomaly_ev_t rec = {
             .timestamp = ev->timestamp,
             .pid       = ev->pid,
             .kind      = ev->type,
@@ -87,19 +87,19 @@ sotguard_emit(const sotguard_event_t *ev)
             rec.arg0 = ev->detail.fault.syscall_nr;
             rec.arg1 = (uint32_t)ev->detail.fault.rip;
             break;
-        case SG_EV_RICCI_RANSOM:
-        case SG_EV_RICCI_LATERAL:
-            rec.arg0 = ev->detail.ricci.rule_kind;
-            rec.arg1 = ev->detail.ricci.severity;
+        case SG_EV_GRAPH_CURVATURE_RANSOM:
+        case SG_EV_GRAPH_CURVATURE_LATERAL:
+            rec.arg0 = ev->detail.graph_curvature.rule_kind;
+            rec.arg1 = ev->detail.graph_curvature.severity;
             break;
         default:
-            /* SG_EV_PLEDGE_VIOL, SG_EV_HONEY_READ · no structured detail
+            /* SG_EV_PLEDGE_VIOL, SG_EV_CANARY_READ · no structured detail
              * beyond pid/type/timestamp · args stay 0. (The sottrace kinds
              * 13..15 never reach here — they are rejected at the validity
              * gate above, being ring-only / never routed through WAL.) */
             break;
         }
-        (void)sotfs_wal_log_sentinel_ev(&rec);
+        (void)sotfs_wal_log_anomaly_ev(&rec);
     }
     return 0;
 }

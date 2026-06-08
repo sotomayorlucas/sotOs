@@ -5,7 +5,7 @@
  * sotOs · sotfs.img binary blob region (binstore · SP2).
  *
  * A read-only, build-time-baked indexed archive of binaries, living in the
- * [28 MiB, 60 MiB) region of sotfs.img (see include/sotfs/layout.h).  Mirrors
+ * [28 MiB, 64 MiB) region of sotfs.img (see include/sotfs/layout.h).  Mirrors
  * the python-stdlib backend pattern (ADR-010): a header at the region base
  * plus binaries laid out sector-aligned after it.  Read at runtime via
  * virtio_blk_read_sector.  No DPO-graph involvement · large binaries never
@@ -21,7 +21,9 @@
 
 #define SOTFS_BINSTORE_MAGIC       0x4e494253u  /* "SBIN" on disk (bytes 53 42 49 4e) */
 #define SOTFS_BINSTORE_VERSION     1u
-#define SOTFS_BINSTORE_MAX_ENTRIES 16
+#define SOTFS_BINSTORE_MAX_ENTRIES 32  /* header = 16 + 32*80 = 2576 B ≤ 4 KiB region
+                                        * (backends_binstore.c static-asserts ≤ 4096).
+                                        * Bumped 16→32 for the v2.4 GTK fixture + headroom. */
 #define SOTFS_BINSTORE_NAME_BYTES  64
 
 typedef struct sotfs_binstore_entry {

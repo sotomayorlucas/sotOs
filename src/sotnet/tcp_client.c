@@ -45,7 +45,7 @@ struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be,
         return NULL;
     }
 
-    /* δ-2 · stash originating sotbox pid for sentinel TCP_OPEN attribution. */
+    /* δ-2 · stash originating sotbox pid for anomaly TCP_OPEN attribution. */
     conn->origin_pid = pid;
 
     /* Ephemeral local port · RFC 6056 dynamic/private range. */
@@ -141,7 +141,7 @@ void tcp_client_on_synack(struct tcp_conn *conn, const uint8_t *frame, size_t le
         return;
     }
 
-    /* T8 audit hook · weak no-op until sentinel worker installs override. */
+    /* T8 audit hook · weak no-op until anomaly worker installs override. */
     tcp_audit_open(conn);
 
     const uint8_t *rip = (const uint8_t *)&conn->remote_ip_be;

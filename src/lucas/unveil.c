@@ -122,13 +122,13 @@ int lucas_unveil_check(lucas_state_t *st, const char *path, uint32_t want_perms)
     int idx = unveil_find_match(uv, path);
     if (idx < 0) {
         printf("[unveil] pid=%d · deny path=\"%s\" want=0x%x · no match\n",
-               st->fake_pid, path, (unsigned)want_perms);
+               st->synthetic_pid, path, (unsigned)want_perms);
         return -LX_EACCES_LOCAL;
     }
     uint32_t have = uv->entries[idx].perms;
     if ((want_perms & have) != want_perms) {
         printf("[unveil] pid=%d · deny path=\"%s\" want=0x%x have=0x%x via \"%s\"\n",
-               st->fake_pid, path, (unsigned)want_perms,
+               st->synthetic_pid, path, (unsigned)want_perms,
                (unsigned)have, uv->entries[idx].path);
         return -LX_EACCES_LOCAL;
     }
@@ -179,13 +179,13 @@ int64_t lucas_sys_unveil(lucas_state_t *st,
         uv->initialized = 1;
         uv->locked      = 1;
         printf("[unveil] pid=%d · locked · count=%u\n",
-               st->fake_pid, (unsigned)uv->count);
+               st->synthetic_pid, (unsigned)uv->count);
         return 0;
     }
 
     if (uv->locked) {
         printf("[unveil] pid=%d · refused · table already locked\n",
-               st->fake_pid);
+               st->synthetic_pid);
         return -(int64_t)LX_EPERM_LOCAL;
     }
 
@@ -216,14 +216,14 @@ int64_t lucas_sys_unveil(lucas_state_t *st,
         uint32_t cur = uv->entries[idx].perms;
         if ((new_perms & ~cur) != 0) {
             printf("[unveil] pid=%d · refused widening · path=\"%s\" req=0x%x cur=0x%x\n",
-                   st->fake_pid, path_buf,
+                   st->synthetic_pid, path_buf,
                    (unsigned)new_perms, (unsigned)cur);
             return -(int64_t)LX_EPERM_LOCAL;
         }
         uv->entries[idx].perms = (cur & new_perms);
         uv->initialized = 1;
         printf("[unveil] pid=%d · narrow \"%s\" 0x%x -> 0x%x\n",
-               st->fake_pid, path_buf,
+               st->synthetic_pid, path_buf,
                (unsigned)cur, (unsigned)uv->entries[idx].perms);
         return 0;
     }
@@ -231,7 +231,7 @@ int64_t lucas_sys_unveil(lucas_state_t *st,
     /* New entry. */
     if (uv->count >= LUCAS_UNVEIL_MAX_ENTRIES) {
         printf("[unveil] pid=%d · refused · table full (%u entries)\n",
-               st->fake_pid, (unsigned)uv->count);
+               st->synthetic_pid, (unsigned)uv->count);
         return -(int64_t)LX_EPERM_LOCAL;
     }
     unveil_copy_path(uv->entries[uv->count].path, path_buf);
@@ -239,7 +239,7 @@ int64_t lucas_sys_unveil(lucas_state_t *st,
     uv->count++;
     uv->initialized = 1;
     printf("[unveil] pid=%d · add \"%s\" perms=0x%x (count=%u)\n",
-           st->fake_pid, path_buf,
+           st->synthetic_pid, path_buf,
            (unsigned)new_perms, (unsigned)uv->count);
     return 0;
 }

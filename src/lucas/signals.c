@@ -64,7 +64,7 @@ struct lucas_k_sigaction {
     uint64_t mask;       /* sa_mask · 64-bit sigset */
 };
 
-/* Linux SIG_DFL / SIG_IGN sentinels (pointer-sized). */
+/* Linux SIG_DFL / SIG_IGN anomalys (pointer-sized). */
 #define LUCAS_SIG_DFL  0UL
 #define LUCAS_SIG_IGN  1UL
 
@@ -120,7 +120,7 @@ int64_t lucas_signals_rt_sigaction(lucas_state_t *st, int sig,
         st->signal_restorers[sig - 1] = newact.restorer;
         st->signal_sa_mask[sig - 1]   = newact.mask;
         printf("[signals] rt_sigaction pid=%d sig=%d handler=0x%lx flags=0x%lx\n",
-               st->fake_pid, sig,
+               st->synthetic_pid, sig,
                (unsigned long)newact.handler,
                (unsigned long)newact.flags);
         /* OBSD-ε OMALLOC · junk on free · when the client resets a signal
@@ -165,7 +165,7 @@ int64_t lucas_signals_rt_sigprocmask(lucas_state_t *st, int how,
             default: return -(int64_t)LX_EINVAL;
         }
         printf("[signals] rt_sigprocmask pid=%d how=%d mask=0x%lx\n",
-               st->fake_pid, how, (unsigned long)st->signal_mask);
+               st->synthetic_pid, how, (unsigned long)st->signal_mask);
     }
     return 0;
 }
@@ -207,7 +207,7 @@ int64_t lucas_signals_sigaltstack(lucas_state_t *st,
             st->sigaltstack_size = (size_t)in.ss_size;
         }
         printf("[signals] sigaltstack pid=%d sp=0x%lx size=%lu\n",
-               st->fake_pid,
+               st->synthetic_pid,
                (unsigned long)st->sigaltstack_sp,
                (unsigned long)st->sigaltstack_size);
     }
@@ -224,7 +224,7 @@ int64_t lucas_signals_sigaltstack(lucas_state_t *st,
  *
  * Layout (16-byte aligned · grows toward lower addresses):
  *
- *   [SP_after_push - 8]:   "magic"   (sentinel for validation)
+ *   [SP_after_push - 8]:   "magic"   (anomaly for validation)
  *   ...
  *   [SP_after_push +  0]:  saved_rip   (caller IP at delivery time)
  *   [SP_after_push +  8]:  saved_rsp
@@ -395,13 +395,13 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
 
     if (lucas_copy_to_client(st, (uintptr_t)frame_addr, &frame, sizeof(frame)) != 0) {
         printf("[signals] deliver pid=%d sig=%d · frame copy_to_client FAILED · skip\n",
-               st->fake_pid, picked_sig);
+               st->synthetic_pid, picked_sig);
         return 0;
     }
     if (lucas_copy_to_client(st, (uintptr_t)restorer_slot_addr,
                               &restorer, sizeof(restorer)) != 0) {
         printf("[signals] deliver pid=%d sig=%d · restorer copy_to_client FAILED · skip\n",
-               st->fake_pid, picked_sig);
+               st->synthetic_pid, picked_sig);
         return 0;
     }
 
@@ -426,7 +426,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
     st->in_signal_handler = 1;
 
     printf("[signals] deliver pid=%d sig=%d handler=0x%lx rsp=0x%lx frame=0x%lx\n",
-           st->fake_pid, picked_sig,
+           st->synthetic_pid, picked_sig,
            (unsigned long)regs->rip,
            (unsigned long)regs->rsp,
            (unsigned long)frame_addr);
@@ -440,7 +440,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
  * from the syscall path: the user's RSP at handler entry was
  * `restorer_slot_addr`; after the handler ran and the trampoline pushed
  * us into rt_sigreturn, RSP is somewhere past that.  We locate the
- * frame by scanning forward looking for our magic sentinel.
+ * frame by scanning forward looking for our magic anomaly.
  *
  * Linux's rt_sigreturn is invoked with a precisely-known RSP layout.
  * Since we built the frame, the easiest robust approach is: search a
@@ -469,7 +469,7 @@ int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, seL4_UserContext *regs) {
     }
     if (!found) {
         printf("[signals] rt_sigreturn pid=%d · frame not found near rsp=0x%lx · keep regs\n",
-               st->fake_pid, (unsigned long)regs->rsp);
+               st->synthetic_pid, (unsigned long)regs->rsp);
         st->in_signal_handler = 0;
         return 0;
     }
@@ -496,7 +496,7 @@ int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, seL4_UserContext *regs) {
     st->in_signal_handler = 0;
 
     printf("[signals] rt_sigreturn pid=%d · restored rip=0x%lx rsp=0x%lx\n",
-           st->fake_pid,
+           st->synthetic_pid,
            (unsigned long)regs->rip,
            (unsigned long)regs->rsp);
     return 0;
@@ -512,10 +512,10 @@ void lucas_signals_queue_pending(lucas_state_t *st, int sig) {
     if (st->n_pending >= (int)(sizeof(st->pending_signals) /
                                 sizeof(st->pending_signals[0]))) {
         printf("[signals] queue pid=%d sig=%d · DROPPED (queue full)\n",
-               st->fake_pid, sig);
+               st->synthetic_pid, sig);
         return;
     }
     st->pending_signals[st->n_pending++] = (uint8_t)sig;
     printf("[signals] queue pid=%d sig=%d · n_pending=%d\n",
-           st->fake_pid, sig, st->n_pending);
+           st->synthetic_pid, sig, st->n_pending);
 }

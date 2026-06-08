@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Type shell commands into the bbsh honey shell over the virtio-keyboard (QMP)
+"""Type shell commands into the bbsh canary shell over the virtio-keyboard (QMP)
 to exercise/validate Linux-ABI syscalls.  Boot is launched separately.
 
 Usage: abi-shell-probe.py <qmp.sock> <serial.log> <cmd1> [cmd2] ...

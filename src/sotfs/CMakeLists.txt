@@ -1,17 +1,17 @@
-add_library(sotos-sotfs STATIC graph.c rewrite.c io.c ricci.c wal.c wal_replay.c
-    replay_sentinel.c replay_sotnet.c
+add_library(sotos-sotfs STATIC graph.c rewrite.c io.c graph_curvature.c wal.c wal_replay.c
+    replay_anomaly.c replay_sotnet.c
     crc64.c storage_ram.c)
 target_include_directories(sotos-sotfs PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(sotos-sotfs sel4 muslc sotos-string)
 # Use -Os ONLY on sotfs files · keeps the .a small.  Does NOT affect any
 # existing orch/lucas code (hard constraint from Phase 2 spec §12.6).
-# PR 6 · replay_sentinel.c + replay_sotnet.c are light (no autoconf
+# PR 6 · replay_anomaly.c + replay_sotnet.c are light (no autoconf
 # deps) so they live in sotos-sotfs alongside wal_replay.c.  replay_procd.c
 # needs procd/proc.h which pulls in <sel4/sel4.h>'s autoconf · it's
 # compiled as part of the orch executable directly in src/orch/CMakeLists.txt
 # (same pattern as storage_virtio_blk.c).
-set_source_files_properties(graph.c rewrite.c io.c ricci.c wal.c wal_replay.c
-    replay_sentinel.c replay_sotnet.c
+set_source_files_properties(graph.c rewrite.c io.c graph_curvature.c wal.c wal_replay.c
+    replay_anomaly.c replay_sotnet.c
     crc64.c storage_ram.c
     PROPERTIES COMPILE_FLAGS "-Os")
 

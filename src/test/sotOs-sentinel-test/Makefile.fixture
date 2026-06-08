@@ -1,3 +1,0 @@
-sentinel_test.bin: sentinel_test.S
-	gcc -no-pie -nostdlib -static -Wl,--build-id=none -o sentinel_test.bin sentinel_test.S
-	strip sentinel_test.bin

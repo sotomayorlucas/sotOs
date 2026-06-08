@@ -14,7 +14,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno);
 
 /* obsd-δ: pledge gate + handler dispatch.
  * Checks the sotBox pledge bitmask before calling the handler.
- * On violation: promotes tier to 1 (ghost), logs, returns 0 (synthetic success).
+ * On violation: promotes tier to 1 (silenced), logs, returns 0 (synthetic success).
  * Otherwise: calls the handler and returns its result. */
 int64_t lucas_dispatch_call(struct lucas_state *st, unsigned int sysno,
                              uint64_t a0, uint64_t a1, uint64_t a2,

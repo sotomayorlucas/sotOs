@@ -54,7 +54,7 @@ typedef enum {
 #define LUCAS_CONSOLE_WAIT_READ 0
 #define LUCAS_CONSOLE_WAIT_POLL 1
 
-/* SSH honey shell (Phase B) · console byte source (console_src field). */
+/* SSH canary shell (Phase B) · console byte source (console_src field). */
 #define LUCAS_CONSOLE_SRC_SERIAL   0   /* UART (bbsh / operator) */
 #define LUCAS_CONSOLE_SRC_SSH_RING 1   /* SHELL_IN/OUT bytepipe (decrypted SSH) */
 
@@ -94,16 +94,16 @@ typedef struct lucas_fd {
     /* Pipe fields (non-NULL only when kind == PIPE_READ or PIPE_WRITE): */
     struct lucas_pipe *pipe;
     /* TIER1-REVOKE-GATES · set to 1 by lucas_set_tier() at the moment the
-     * sotbox is promoted to Tier-1 (Ghost).  When set, all writable ops
+     * sotbox is promoted to Tier-1 (Silenced).  When set, all writable ops
      * (write / sendto / etc.) on this fd return -EACCES instead of the
-     * legacy synthetic-success ghost rollback.  Stdio is never locked. */
-    uint8_t            ghost_locked;
-    /* N-PHANTOM-SYNTH · one-shot guard for phantom-redirected recv reply.
+     * legacy synthetic-success silenced rollback.  Stdio is never locked. */
+    uint8_t            writes_denied;
+    /* N-SYNTH · one-shot guard for synth-redirected recv reply.
      * Set to 1 after the first synthesized HTTP 200 reply is delivered on
      * a Tier-2 socket; subsequent recvfrom/recv calls return 0 (EOF) so
      * Python's recv-loop terminates cleanly.  Cleared by close() via the
      * existing memset-on-free path. */
-    uint8_t            phantom_recv_consumed;
+    uint8_t            synth_recv_consumed;
     /* L12-beta · narrow AF_UNIX route state for /run/user/1000/wayland-0.
      * General AF_UNIX stays out of scope; this records only the compositor
      * path and route cap captured by orch bootstrap. */
@@ -122,7 +122,7 @@ typedef struct lucas_fd {
     uint32_t           connect_peer_ip_be;
     uint32_t           connect_peer_port_be;
     /* N1 · δ-2 · the real TCP connection bound to this fd by connect() once it
-     * reaches ESTABLISHED.  NULL unless a real (non-phantom) TCP connect
+     * reaches ESTABLISHED.  NULL unless a real (non-synth) TCP connect
      * succeeded; write()/read() then drive tcp_send_data / conn->rx_buf. */
     struct tcp_conn   *tcp_conn;
     /* N3/D3 · set when this fd backs a lazy file-backed mmap region.  The
@@ -143,7 +143,14 @@ typedef struct lucas_fd {
  * span WITHOUT frames; pages are backed on first-touch by the VMFault handler,
  * which reads file bytes via the pinned VFS mount+handle (the guest closes the
  * .so fd right after mmap, so we cannot use the fd at fault time). */
-#define LUCAS_MAX_LAZY_REGIONS 8
+/* One lazy region per file-backed mmap that stays live for on-demand faulting —
+ * i.e. one per shared library ld-musl maps.  A small static-musl app needs a
+ * handful; the SDL2 closure ~7.  But a real GTK3 app drags a 57-lib closure
+ * (glib/gobject/cairo/pango/harfbuzz/fontconfig/...) + runtime anon/font mmaps,
+ * so 8 overflowed ("region table full · -ENOMEM" → ld-musl "Out of memory"
+ * loading libharfbuzz).  256 covers GTK with headroom (and bigger toolkits to
+ * come).  Per-sotbox cost: 256 * sizeof(lucas_lazy_region_t) ≈ 18 KiB of BSS. */
+#define LUCAS_MAX_LAZY_REGIONS 256
 typedef struct lucas_lazy_region {
     bool             in_use;
     uintptr_t        vstart;     /* page-aligned span start */
@@ -215,7 +222,7 @@ typedef struct lucas_state {
     uintptr_t   mmap_high_water;
     lucas_fd_t  fds[LUCAS_MAX_FDS];
 
-    int         fake_pid;
+    int         synthetic_pid;
     uint32_t    display_pid;  /* OBSD-ζ · random uint32_t returned by getpid/gettid */
     int         exited;
     int         exit_code;
@@ -284,7 +291,7 @@ typedef struct lucas_state {
      * the one byte the UART RX wake delivers. */
     uint64_t                console_buf_vaddr;   /* valid when state==WAITING_FOR_CONSOLE: client dst for the byte */
     uint8_t                 console_interactive; /* 1 = stdout flushes per-write (no line buffer); set by bbsh spawn */
-    /* SSH honey shell (Phase B) · console byte source selector.  SERIAL = the
+    /* SSH canary shell (Phase B) · console byte source selector.  SERIAL = the
      * UART (the bbsh / operator path); SSH_RING = the SHELL_IN/SHELL_OUT
      * bytepipes (decrypted SSH stream · set by orch_ssh_shell_run). */
     uint8_t                 console_src;         /* LUCAS_CONSOLE_SRC_{SERIAL,SSH_RING} */
@@ -310,7 +317,7 @@ typedef struct lucas_state {
     uint8_t                 dsr_scan;
     uint8_t                 dsr_emit;
 
-    /* Fidelity · per-sotbox current working directory (honey-shell `cd`/`ls`).
+    /* Fidelity · per-sotbox current working directory (canary-shell `cd`/`ls`).
      * Empty string == "/" (the default · avoids touching every spawn path).
      * chdir/fchdir set it; relative + "."/".." client paths resolve against it
      * (lucas_resolve_path); inherited by fork via *child=*parent; execve keeps
@@ -318,7 +325,7 @@ typedef struct lucas_state {
      * unaffected. */
     char                    cwd[LUCAS_PATH_MAX];
 
-    /* L6: Tier (0 = pass-through, 1 = ghost mode).  Set at spawn time from
+    /* L6: Tier (0 = pass-through, 1 = silenced mode).  Set at spawn time from
      * orch_spawn_msg_t.initial_tier; never visible to the Linux client. */
     int                    tier;     /* legacy · still read by call sites */
     /* SP1 · operator-trusted sotbox (the in-OS C compiler).  When set,
@@ -327,25 +334,25 @@ typedef struct lucas_state {
      * spawn from orch_spawn_msg_t.trusted; never visible to the client. */
     bool        trusted;
     const lucas_functor_t *functor;  /* sotFS-ι · new · Phase 2 reads this */
-    int         ghost_rollback_count;  /* writes silenced in Tier 1 */
-    int         honey_read_count;      /* L8 · Tier 2 sotBox reads of honey files */
+    int         silenced_write_count;  /* writes silenced in Tier 1 */
+    int         canary_read_count;      /* L8 · Tier 2 sotBox reads of canary files */
     int         doom_frame;            /* Doom · presented-frame counter (/dev/fb0) */
 
     /* TIER1-REVOKE-GATES · operator-visible counter incremented every
      * time the Tier-1 gates actively deny an escape attempt: a write on
-     * a ghost_locked fd, an open(O_WRONLY|O_RDWR|O_CREAT|O_TRUNC), a
+     * a writes_denied fd, an open(O_WRONLY|O_RDWR|O_CREAT|O_TRUNC), a
      * new socket() / connect(), or a sendto() drop.  Separate from
-     * ghost_rollback_count which counts silent-success writes. */
+     * silenced_write_count which counts silent-success writes. */
     uint32_t    cap_revoke_count;
 
-    /* A3 · sentinel write-rate rule counters. */
+    /* A3 · anomaly write-rate rule counters. */
     uint32_t    write_count;         /* total successful writes on this sotbox */
-    uint32_t    sentinel_triggers;   /* count of rules that fired on this sotbox */
+    uint32_t    anomaly_triggers;   /* count of rules that fired on this sotbox */
 
-    /* RICCI-AUTOPROMOTE · per-sotbox curvature-alert counter.  Incremented
-     * by the strong override of sotfs_ricci_sentinel_notify() in
+    /* CURVATURE-AUTOPROMOTE · per-sotbox curvature-alert counter.  Incremented
+     * by the strong override of sotfs_graph_curvature_anomaly_notify() in
      * backends_sotfs.c each time a Forman-Ricci rule (RANSOMWARE / LATERAL)
-     * fires attributed to this sotbox's fake_pid. */
+     * fires attributed to this sotbox's synthetic_pid. */
     uint32_t    curvature_alerts;
 
     /* obsd-δ: pledge template bitmask + violation counter. */
@@ -362,8 +369,8 @@ typedef struct lucas_state {
 
     /* === LUCAS-surface batch · pre-scaffolded sentinels ===
      * Each U-numbered worker inserts its struct fields under its named sentinel.
-     * Do NOT insert outside your sentinel.  Do NOT reorder existing fields.
-     * Sentinels stay after merge as ownership markers for future readers. */
+     * Do NOT insert outside your anomaly.  Do NOT reorder existing fields.
+     * Anomalys stay after merge as ownership markers for future readers. */
 
     /* === U1 · signals · owned by signals-real worker === */
     uint64_t signal_handlers[64];  /* handler ptr per signal · 0 = SIG_DFL */
@@ -382,7 +389,7 @@ typedef struct lucas_state {
      * PR 13 promoted thread_list[] from a bare cap array to a struct array
      * so each cloned thread carries:
      *   - tcb           · the seL4 TCB cap (was the only field pre-PR-13)
-     *   - procd_tid     · procd-assigned fake_tid from the OP_CLONE reply ·
+     *   - procd_tid     · procd-assigned synthetic_tid from the OP_CLONE reply ·
      *                     needed by OP_THREAD_EXIT + OP_SET_ROBUST so the
      *                     announce addresses the same thread_t entry that
      *                     was minted at clone-announce time.
@@ -404,7 +411,7 @@ typedef struct lucas_state {
      * user space that the kernel zeroes on thread exit (futex wake target
      * for joiners).  Stored verbatim from set_tid_address(tidptr) so a
      * future on-exit path can honour the contract.  Currently unused on
-     * the exit side; set_tid_address still returns fake_pid unchanged. */
+     * the exit side; set_tid_address still returns synthetic_pid unchanged. */
     uint64_t  clear_child_tid;
     struct {
         uint64_t  addr;             /* userspace address being waited on */
@@ -412,8 +419,16 @@ typedef struct lucas_state {
         int       owner_slot;       /* sotbox slot of waiter */
         int       in_use;
         uint32_t  bitset;           /* PR 12 · WAIT_BITSET filter (default ~0u) */
+        seL4_CPtr parked_tcb;       /* the THREAD that called FUTEX_WAIT (NOT
+                                     * necessarily client_tcb in a multi-thread
+                                     * box) · the wake fixup restores ITS regs */
     } futex_waiters[32];
     int       n_futex_waiters;
+    /* The TCB that issued the syscall currently being dispatched.  Set by
+     * lucas_handle_one_fault (the SP-matched faulting thread) before
+     * lucas_dispatch_call so a parking syscall (FUTEX_WAIT) can record WHICH
+     * thread to restore at wake.  In a single-thread box this == client_tcb. */
+    seL4_CPtr cur_fault_tcb;
     int       next_tid;             /* monotonic per-state thread id allocator */
 
     /* === U3 · epoll · owned by io-mux worker === */
@@ -454,10 +469,10 @@ typedef struct lucas_state {
 
     /* OBSD-ε MSYSCALL · per-sotbox count of UnknownSyscall faults whose
      * syscall-site RIP fell outside the legitimate ELF .text range.
-     * Incremented in lucas_handle_one_fault and used by the sentinel to
+     * Incremented in lucas_handle_one_fault and used by the anomaly to
      * auto-promote the offending sotbox to Tier-2 (STAR deception · the
      * malware "feels like" its exploit worked but ends up in the
-     * phantom layer).  Placed at end of struct to avoid disturbing any
+     * synth layer).  Placed at end of struct to avoid disturbing any
      * implicit field offsets used elsewhere. */
     uint32_t    msyscall_violations;
 
@@ -483,7 +498,7 @@ typedef struct lucas_state {
 
     /* P2b · anti-DoS fork-bomb containment. */
     uint32_t fork_attempts;     /* cumulative fork+clone calls (success OR -EAGAIN) */
-    int      doomed;            /* 1 = flagged for teardown (frozen hostile cell/subtree) */
+    int      marked_for_teardown;            /* 1 = flagged for teardown (quarantined hostile cell/subtree) */
     int      parent_slot;       /* fork parent's slot_index; -1 for the primary / non-forked */
     int      child_storage_idx; /* fork.c child_storage[] index, or -1; freed on reap */
 
@@ -499,7 +514,7 @@ typedef struct lucas_state {
 } lucas_state_t;
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read
- * so that static_vfs op_read can attribute honey access to the right sotBox. */
+ * so that static_vfs op_read can attribute canary access to the right sotBox. */
 extern lucas_state_t *g_current_caller_st;
 void  lucas_set_current_caller(lucas_state_t *st);
 lucas_state_t *lucas_get_current_caller(void);

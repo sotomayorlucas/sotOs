@@ -2,7 +2,7 @@
 #define SOTFS_RWBINSTORE_H
 /*
  * sotOs · writable on-disk binary store (A2).
- * Region [80,92 MiB) of sotfs.img: a mutable indexed archive of binaries
+ * Region [112,124 MiB) of sotfs.img: a mutable indexed archive of binaries
  * written via virtio_blk_write_sector. Mirrors the read-only binstore format
  * but is writable + persisted on disk (the disk IS the persistence). A fresh
  * image has no 'RWBN' magic → treated as an EMPTY store (count=0).

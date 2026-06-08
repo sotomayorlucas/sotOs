@@ -10,7 +10,7 @@
  *
  * NOTE: the engine's per-pid context table treats repeated events from
  * the same pid idempotently for non-counter rules, but the burst-write
- * and honey-read rules ARE counter-based.  Because the pump re-reads the
+ * and canary-read rules ARE counter-based.  Because the pump re-reads the
  * tail of the ring on every tick, the same write event may be replayed
  * across consecutive ticks and inflate the burst counter, producing a
  * verdict when no actual burst occurred.  This is acceptable for Phase 3

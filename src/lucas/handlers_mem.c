@@ -106,6 +106,38 @@ static int lucas_lazy_register(lucas_state_t *st, uintptr_t vstart, uintptr_t ve
     return -1;  /* table full */
 }
 
+/* Release every lazy region's PINNED VFS backend handle at sotbox teardown.
+ * A lazy file-backed mmap (e.g. a shared library) keeps its backend handle open
+ * past the guest's close() (close() skips op_close when lazy_pinned, so on-demand
+ * faults can still read the .so bytes).  Nothing freed those handles when the
+ * sotbox exited → the GLOBAL backend handle pools (e.g. sysroot's g_handles[])
+ * leaked one slot per mapped library per launch.  Harmless when dynamic apps were
+ * small + few (the pins stayed under the old cap of 16); a 57-lib GTK3 app — or
+ * just many app launches over time — exhausts the pool.  sotbox_destroy calls
+ * this (frames are reclaimed by the arena revoke; these handles are NOT, so this
+ * is the only place they're freed).  op_close is pure bookkeeping (marks the
+ * slot free) — no vspace/cap ops — so ordering vs the arena revoke is irrelevant.
+ *
+ * NOTE (fork): a forked child inherits COPIES of the parent's lazy_regions that
+ * alias the SAME backend handles; if such a child were torn down independently it
+ * would free a handle the parent still faults through.  Today only dynamic apps
+ * have lazy regions and none of them fork (static fixtures have zero lazy
+ * regions, so this loop is a no-op for them), so the alias never arises.  A
+ * future forking dynamic guest would need per-handle refcounting here. */
+void lucas_release_lazy_regions(lucas_state_t *st) {
+    if (!st) return;
+    for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
+        lucas_lazy_region_t *r = &st->lazy_regions[i];
+        if (!r->in_use) continue;
+        const vfs_mount_t *m = (const vfs_mount_t *)r->mount;
+        if (m && m->ops && m->ops->close && r->handle)
+            m->ops->close(m->backend_state, r->handle);
+        r->in_use = false;
+        r->mount  = NULL;
+        r->handle = NULL;
+    }
+}
+
 /* N3/D3 · back one page of a lazy region on first-touch.  Returns 0 if the
  * fault address fell in a lazy region (we backed it, or consumed the fault),
  * -1 if it is not in any lazy region (caller falls through to normal fault). */
@@ -179,11 +211,25 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                fd, (int)fde->kind);
         return -(int64_t)LX_ENOSYS;
     }
-    /* MS-M5 partial: only MAP_PRIVATE.  MAP_SHARED needs write-back which is
-     * deferred (the musl dynamic linker uses MAP_PRIVATE for code+data). */
+    /* MAP_SHARED handling.  A WRITABLE shared file map needs real write-back
+     * (dirty pages propagated to the file) which is still deferred.  But a
+     * READ-ONLY (no PROT_WRITE) shared map needs NO write-back — it is
+     * semantically identical to a private read-only map (content seeded from the
+     * file, no dirty pages to flush), so we allow it via the same seed path.
+     * Many libraries mmap data files this way: e.g. libxkbcommon maps the xkb
+     * rules/keymap files MAP_SHARED|PROT_READ (GTK keymap compile).  The musl
+     * dynamic linker uses MAP_PRIVATE for code+data. */
     if (!(flags & LX_MAP_PRIVATE)) {
-        printf("[mmap] file-backed · MAP_SHARED write-back not supported · -ENOSYS\n");
-        return -(int64_t)LX_ENOSYS;
+        /* Linux requires EXACTLY one of MAP_PRIVATE / MAP_SHARED (/SHARED_VALIDATE,
+         * which includes the MAP_SHARED bit) · neither → EINVAL.  Don't silently
+         * accept flags==0 as a read-only map (a deception tell + lenient input). */
+        if (!(flags & LX_MAP_SHARED))
+            return -(int64_t)22;   /* -EINVAL */
+        if (prot & LX_PROT_WRITE) {
+            printf("[mmap] file-backed · writable MAP_SHARED write-back not supported · -ENOSYS\n");
+            return -(int64_t)LX_ENOSYS;
+        }
+        /* read-only MAP_SHARED → fall through, treated as a seeded private map */
     }
 
     size_t pages = (length + 4095) / 4096;
@@ -226,9 +272,9 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                 rights = seL4_ReadWrite;
             } else {
                 /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
-                 * with -EINVAL.  Sentinel logs this as an exploit indicator. */
+                 * with -EINVAL.  Anomaly logs this as an exploit indicator. */
                 printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting (file-backed)\n",
-                       st->fake_pid, (unsigned long)prot);
+                       st->synthetic_pid, (unsigned long)prot);
                 return -(int64_t)22;  /* -EINVAL */
             }
         } else if (prot & X) {
@@ -251,7 +297,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     }
 
     /* TIER1-MMAP-RO · disabled · forcing seL4_CanRead on every Tier-1
-     * mmap broke the L6·ghost smoke (busybox couldn't allocate writable
+     * mmap broke the L6·silenced smoke (busybox couldn't allocate writable
      * heap and crashed before reaching its silent-success write path).
      * Tier-1 hardening at the mmap level is too aggressive: the sotbox
      * still needs writable heap/stack/data to function · STAR's
@@ -287,7 +333,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         }
         fde->lazy_pinned = true;   /* close() must not free the handle */
         printf("[mmap] lazy ok · pid=%d fd=%d off=%lu len=%lu prot=0x%lx · vaddr=0x%lx pages=%zu (on-demand)\n",
-               st->fake_pid, fd, (unsigned long)offset, (unsigned long)length,
+               st->synthetic_pid, fd, (unsigned long)offset, (unsigned long)length,
                (unsigned long)prot, (unsigned long)chosen_vaddr, pages);
         return (int64_t)chosen_vaddr;
     }
@@ -442,7 +488,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * Python/busybox startup maps many files, so a single summary line per
      * call keeps the trace readable; error paths above keep their own lines. */
     printf("[mmap] file-backed ok · pid=%d fd=%d off=%lu len=%lu prot=0x%lx flags=0x%lx · vaddr=0x%lx pages=%zu seeded=%zu bytes\n",
-           st->fake_pid, fd, (unsigned long)offset, (unsigned long)length,
+           st->synthetic_pid, fd, (unsigned long)offset, (unsigned long)length,
            (unsigned long)prot, (unsigned long)flags,
            (unsigned long)chosen_vaddr, pages, total_filled);
     return (int64_t)chosen_vaddr;
@@ -528,9 +574,9 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
             rights = seL4_ReadWrite;
         } else {
             /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
-             * with -EINVAL.  Sentinel logs this as an exploit indicator. */
+             * with -EINVAL.  Anomaly logs this as an exploit indicator. */
             printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting\n",
-                   st->fake_pid, (unsigned long)prot);
+                   st->synthetic_pid, (unsigned long)prot);
             return -(int64_t)22;  /* -EINVAL */
         }
     } else if (prot & X) {
@@ -552,7 +598,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     }
 
     /* TIER1-MMAP-RO · disabled · forcing seL4_CanRead on every Tier-1
-     * mmap broke the L6·ghost smoke (busybox couldn't allocate writable
+     * mmap broke the L6·silenced smoke (busybox couldn't allocate writable
      * heap and crashed before reaching its silent-success write path).
      * Tier-1 hardening at the mmap level is too aggressive: the sotbox
      * still needs writable heap/stack/data to function · STAR's
@@ -575,17 +621,48 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * Alloc the pages into the lazy region's reservation (seL4 zero-fills) +
      * map with the rights · no seeding (anonymous = zero). */
     lucas_lazy_region_t *anon_lazy_hit = NULL;
+    bool anon_fixed_premapped = false;
     if (flags & LX_MAP_FIXED) {
         for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
             lucas_lazy_region_t *r = &st->lazy_regions[i];
             if (r->in_use && chosen_vaddr >= r->vstart &&
                 chosen_vaddr + pages * 4096 <= r->vend) { anon_lazy_hit = r; break; }
         }
+        /* No lazy region, but the target is ALREADY MAPPED → an anon MAP_FIXED
+         * overlay onto an EAGERLY-mapped (<64 KiB) lib span.  musl maps a small
+         * lib's whole span (incl .bss pages) from the file, then anon-overlays
+         * the .bss pages to zero them.  The lazy path registers a region so this
+         * is caught above; the eager path does NOT — so without this case the
+         * overlay fell through to the fresh-reserve below and failed "Range not
+         * available" (e.g. libeconf/libblkid/libz · the GTK closure's small libs).
+         * Mirror the file-backed `overlay` detection (cap-present, not lazy). */
+        if (!anon_lazy_hit &&
+            vspace_get_cap(&st->client_vspace_abs, (void *)chosen_vaddr) != seL4_CapNull)
+            anon_fixed_premapped = true;
     }
-    if (anon_lazy_hit) {
+    if (anon_fixed_premapped) {
+        extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+        static const uint8_t zero_pg2[4096];
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            if (vspace_get_cap(&st->client_vspace_abs, (void *)pv) == seL4_CapNull) {
+            seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            if (!fr) {   /* a gap inside the overlay (bss beyond the mapped span) */
+                printf("[lucas] sys_mmap: anon fixed-overlay gap at 0x%lx · -ENOMEM\n",
+                       (unsigned long)pv);
+                return -(int64_t)LX_ENOMEM;
+            }
+            (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
+                                    seL4_X86_Default_VMAttributes);
+            (void)lucas_copy_to_client(st, pv, zero_pg2, 4096);   /* anon ≡ zero */
+        }
+    } else if (anon_lazy_hit) {
+        extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+        static const uint8_t zero_pg[4096];
+        for (size_t i = 0; i < pages; ++i) {
+            uintptr_t pv = chosen_vaddr + i * 4096;
+            int preexisting =
+                (vspace_get_cap(&st->client_vspace_abs, (void *)pv) != seL4_CapNull);
+            if (!preexisting) {
                 int e = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
                                                   (void *)pv, 1, 12, anon_lazy_hit->res);
                 if (e) {
@@ -597,6 +674,16 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
             seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
             (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
                                     seL4_X86_Default_VMAttributes);
+            /* N3 · anonymous MAP_FIXED ≡ zero-fill.  A FRESH vspace page is
+             * already zero, but a page that PRE-EXISTED at this vaddr was seeded
+             * by musl's whole-segment file-backed over-map (map_library maps
+             * this_max-this_min, which spans the .bss pages, from the file).
+             * The dynamic loader then anonymously MAP_FIXED-overlays exactly
+             * those pages so the .bss reads as ZERO — so we must wipe the stale
+             * file bytes here, else .bss globals (e.g. SDL_generic_TLS_mutex)
+             * hold garbage → a non-canonical pointer → #GP. */
+            if (preexisting)
+                (void)lucas_copy_to_client(st, pv, zero_pg, 4096);
         }
     } else {
     reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
@@ -642,13 +729,13 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
 
     /* obsd-γ: log every successful anonymous mmap for visibility.
      * guard@ is the first byte of the unmapped guard page past the
-     * allocation's end.  Sentinel composition point: a VMFault on
+     * allocation's end.  Anomaly composition point: a VMFault on
      * the guard page is the signal sotFS-θ uses for the overrun-
      * detector rule (wired in L6-Phase-B, A3). */
     {
         uintptr_t end = (chosen_vaddr + length + 0xFFFUL) & ~0xFFFUL;
         printf("[mmap] pid=%d obsd-γ vaddr=0x%lx len=%lu guard@0x%lx (jitter=%u pages)\n",
-               st->fake_pid,
+               st->synthetic_pid,
                (unsigned long)chosen_vaddr,
                (unsigned long)length,
                (unsigned long)end,

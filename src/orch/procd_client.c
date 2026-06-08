@@ -8,7 +8,7 @@
  * src/procd/handlers_lifecycle.c for the scope-reduction rationale).
  *
  * PR 6 adds three more shadow-announce helpers · OP_FORK (parent slot →
- * child slot/fake_pid), OP_EXIT (caller exits with a status), and
+ * child slot/synthetic_pid), OP_EXIT (caller exits with a status), and
  * OP_WAIT (poll for a zombie child).  All three keep the same "orch
  * keeps the seL4 mechanics, procd keeps the accounting" split.
  *
@@ -38,7 +38,7 @@
  * Reply (all ops · result is op-specific):
  *   MR(0) = result (signed · slot/pid >= 0 or -errno)
  *   MR(1) = out_slot
- *   MR(2) = out_extra (fake_pid for SPAWN/FORK · status for WAIT)
+ *   MR(2) = out_extra (synthetic_pid for SPAWN/FORK · status for WAIT)
  *
  * SHM scratch passing is still deferred · the four ops above all fit in
  * MRs today (worst case 5 words used of the 120-word budget).
@@ -59,7 +59,7 @@
 seL4_CPtr g_procd_listen_ep = 0;
 
 /* procd PR 10 · BADGED procd listen EP in orch's CSpace (badge =
- * BADGE_SENTINEL_OP_SET_TIER, 0xA009).  Captured at BOOTSTRAP from
+ * BADGE_ANOMALY_OP_SET_TIER, 0xA009).  Captured at BOOTSTRAP from
  * bs.procd_set_tier_ep_slot.  Used by lucas_set_tier() to mirror every
  * legacy tier mutation into procd's authoritative proc_t state · 0 if
  * the badged mint failed (procd never came up / root error).  procd's
@@ -83,7 +83,7 @@ int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
                       int argc, const char *const argv[],
                       proc_tier_t initial_tier, uint64_t pledge,
                       uint32_t caller_slot,
-                      uint32_t *out_slot, uint32_t *out_fake_pid)
+                      uint32_t *out_slot, uint32_t *out_synthetic_pid)
 {
     /* PR 5 doesn't actually use the ELF / argv payload yet · procd owns
      * accounting only, not the seL4 mechanics.  We accept them in the
@@ -113,12 +113,12 @@ int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
 
     int32_t result = (int32_t)seL4_GetMR(0);
     if (out_slot)     *out_slot     = (uint32_t)seL4_GetMR(1);
-    if (out_fake_pid) *out_fake_pid = (uint32_t)seL4_GetMR(2);
+    if (out_synthetic_pid) *out_synthetic_pid = (uint32_t)seL4_GetMR(2);
 
     /* PR 10 · one-shot OP_SET_TIER smoke marker · fires exactly once per
      * boot, after the first successful OP_SPAWN, so the smoke gates
      * (PROCD·set_tier + PROCD·functor_rebound) have evidence to grep
-     * for without depending on the inject-script /agent_deception.py
+     * for without depending on the inject-script /simulated_attacker.py
      * demo being run as part of smoke.  We drive the new slot to
      * tier=0 → tier=0 (no-op transition that still publishes
      * EV_TIER_CHANGED + EV_FUNCTOR_REBOUND under the proc_t seqlock)
@@ -141,9 +141,9 @@ int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
 /* PR 6 · OP_FORK · announce a fork from parent_slot.  Procd allocates a
  * fresh slot and inherits ppid/pgid/sid/tier/functor/pledge from parent.
  * Returns the child's procd slot (>=0) or -errno; on success writes
- * out_slot / out_fake_pid. */
+ * out_slot / out_synthetic_pid. */
 int orch_procd_fork(uint32_t parent_slot,
-                     uint32_t *out_slot, uint32_t *out_fake_pid)
+                     uint32_t *out_slot, uint32_t *out_synthetic_pid)
 {
     if (g_procd_listen_ep == 0) return -1;
     seL4_SetMR(0, PROCD_OP_FORK);
@@ -153,7 +153,7 @@ int orch_procd_fork(uint32_t parent_slot,
     (void)r;
     int32_t result = (int32_t)seL4_GetMR(0);
     if (out_slot)     *out_slot     = (uint32_t)seL4_GetMR(1);
-    if (out_fake_pid) *out_fake_pid = (uint32_t)seL4_GetMR(2);
+    if (out_synthetic_pid) *out_synthetic_pid = (uint32_t)seL4_GetMR(2);
     return result;
 }
 
@@ -215,7 +215,7 @@ int orch_procd_exec(uint32_t caller_slot)
  * The lucas-side TCB allocation in src/lucas/threading.c calls this
  * helper after seL4_TCB_Configure + Resume succeed so procd can record
  * the thread_t (owner_slot, tls_base, clear_tid_ptr) and publish
- * PROCD_EV_THREAD_BORN.  procd assigns the fake_tid (its own monotonic
+ * PROCD_EV_THREAD_BORN.  procd assigns the synthetic_tid (its own monotonic
  * counter, distinct from lucas's state.next_tid); the lucas caller
  * stashes the returned tid in the per-thread bookkeeping so the future
  * OP_THREAD_EXIT addresses the same thread_t entry.
@@ -228,7 +228,7 @@ int orch_procd_exec(uint32_t caller_slot)
  *   MR(4) = child_tid_ptr     (clear_child_tid futex address)
  *
  * Reply:
- *   MR(0) = fake_tid (>0) or -errno
+ *   MR(0) = synthetic_tid (>0) or -errno
  *   MR(1) = owner_slot (echo of caller_slot on success)
  *   MR(2) = thread table index (procd-internal · for diagnostics) */
 int orch_procd_clone_thread(uint32_t caller_slot, uint64_t flags,
@@ -251,8 +251,8 @@ int orch_procd_clone_thread(uint32_t caller_slot, uint64_t flags,
 
 /* PR 9 · OP_SETSID · announce that caller_slot has detached from its
  * parent session and become a leader of a new session + process group
- * both named after its own fake_pid.  On success returns the new sid
- * (which equals the caller's fake_pid · POSIX) and writes it to
+ * both named after its own synthetic_pid.  On success returns the new sid
+ * (which equals the caller's synthetic_pid · POSIX) and writes it to
  * *out_sid.  On the Linux-defined EPERM path (caller is already a pgrp
  * leader) returns -1 · the caller surfaces it as -EPERM to the
  * userspace process.
@@ -263,7 +263,7 @@ int orch_procd_clone_thread(uint32_t caller_slot, uint64_t flags,
  * Reply:
  *   MR(0) = sid (>0) or -errno
  *   MR(1) = out_slot
- *   MR(2) = out_extra (caller's fake_pid on success) */
+ *   MR(2) = out_extra (caller's synthetic_pid on success) */
 int orch_procd_setsid(uint32_t caller_slot, uint32_t *out_sid) {
     if (g_procd_listen_ep == 0) return -1;
     seL4_SetMR(0, PROCD_OP_SETSID);
@@ -277,13 +277,13 @@ int orch_procd_setsid(uint32_t caller_slot, uint32_t *out_sid) {
 }
 
 /* PR 9 · OP_SETPGID · place target_pid (0 = caller) into process group
- * new_pgid (0 = target's own fake_pid).  Returns 0 on success or -errno.
+ * new_pgid (0 = target's own synthetic_pid).  Returns 0 on success or -errno.
  *
  * Payload encoding:
  *   MR(0) = PROCD_OP_SETPGID
  *   MR(1) = caller_slot
- *   MR(2) = target_pid     (0 = caller's own fake_pid)
- *   MR(3) = new_pgid       (0 = target's own fake_pid · become leader) */
+ *   MR(2) = target_pid     (0 = caller's own synthetic_pid)
+ *   MR(3) = new_pgid       (0 = target's own synthetic_pid · become leader) */
 int orch_procd_setpgid(uint32_t caller_slot, uint32_t target_pid,
                         uint32_t new_pgid) {
     if (g_procd_listen_ep == 0) return -1;
@@ -305,7 +305,7 @@ int orch_procd_setpgid(uint32_t caller_slot, uint32_t target_pid,
  * Payload encoding:
  *   MR(0) = PROCD_OP_GETPGID
  *   MR(1) = caller_slot
- *   MR(2) = target_pid     (0 = caller's own fake_pid) */
+ *   MR(2) = target_pid     (0 = caller's own synthetic_pid) */
 int orch_procd_getpgid(uint32_t caller_slot, uint32_t target_pid,
                         uint32_t *out_pgid) {
     if (g_procd_listen_ep == 0) return -1;
@@ -321,7 +321,7 @@ int orch_procd_getpgid(uint32_t caller_slot, uint32_t target_pid,
 }
 
 /* PR 8 · OP_THREAD_EXIT · announce that a CLONE_THREAD-spawned thread
- * has terminated.  The tid passed here is the procd-assigned fake_tid
+ * has terminated.  The tid passed here is the procd-assigned synthetic_tid
  * returned by the matching orch_procd_clone_thread() call · NOT lucas's
  * own state.next_tid counter (which is process-local and may collide
  * with procd's monotonic allocator across sotboxes).  Procd decrements
@@ -351,7 +351,7 @@ int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid)
  * thread_list[i].robust_list_head drives the actual walk on thread
  * exit (FUTEX_OWNER_DIED + futex wake).
  *
- * tid == 0 is the "main thread" sentinel · procd's handler falls back
+ * tid == 0 is the "main thread" anomaly · procd's handler falls back
  * to the first thread_t entry owned by caller_slot, or treats the call
  * as audit-only if no live thread is bound yet.  Best-effort · failure
  * is logged but does not break the lucas-side syscall return path.
@@ -359,7 +359,7 @@ int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid)
  * Payload encoding:
  *   MR(0) = PROCD_OP_SET_ROBUST
  *   MR(1) = caller_slot  (procd-side process slot)
- *   MR(2) = tid          (procd-assigned fake_tid · 0 = main thread)
+ *   MR(2) = tid          (procd-assigned synthetic_tid · 0 = main thread)
  *   MR(3) = robust_head  (userspace vaddr of struct robust_list_head)
  * Reply:
  *   MR(0) = 0 on success or -errno. */
@@ -391,8 +391,8 @@ int orch_procd_set_robust(uint32_t caller_slot, uint32_t tid,
  *   - target_slot is 0 · the lucas_state has no procd_slot bound yet
  *     (boot-time, announce-failure).
  *
- * Best-effort · failure is non-fatal because the legacy is_ghost /
- * is_shadow flip on lucas_state has already happened by the time this
+ * Best-effort · failure is non-fatal because the legacy writes_silenced /
+ * is_isolated flip on lucas_state has already happened by the time this
  * runs, and the demo invariant only requires the flag flip.
  *
  * Per the plan: this is the post-condition for the PR 10 invariant ·

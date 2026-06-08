@@ -463,7 +463,7 @@ int virtio_net_tx(const uint8_t *frame, size_t len)
  *   When QEMU fills the buffer it writes the Ethernet frame starting at
  *   byte 12 (after the virtio_net_hdr), so ethertype lands at byte 24.
  *   A zero ethertype is not a valid Ethernet frame so this is a reliable
- *   sentinel: if the 16-bit field at [24..25] is non-zero a frame arrived.
+ *   anomaly: if the 16-bit field at [24..25] is non-zero a frame arrived.
  *
  *   This approach has the following known limitations:
  *     (a) We don't know the actual frame length (QEMU writes it in the

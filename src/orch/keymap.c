@@ -1,5 +1,5 @@
 /* sotOs · orch · Wayland L14b xkb keymap pool — see keymap.h. A near-clone of
- * honey.c (same self-map + per-view RO-copy idiom), for the keymap blob. */
+ * canary_screenshot.c (same self-map + per-view RO-copy idiom), for the keymap blob. */
 #include "keymap.h"
 #include <stdio.h>
 #include <string.h>
@@ -13,7 +13,7 @@
 extern vka_t *orch_vka(void);
 #define PAGE_4K 4096u
 #define KEYMAP_MAX_FRAMES 32                  /* 128 KiB cap, ample for a us keymap */
-#define KEYMAP_ORCH_VIEW_BASE 0x3100000000UL  /* clear of honey's 0x3000000000 */
+#define KEYMAP_ORCH_VIEW_BASE 0x3100000000UL  /* clear of canary's 0x3000000000 */
 
 static struct { int used; size_t nframes; uint32_t size, csum; uintptr_t orch_va;
                 vka_object_t frames[KEYMAP_MAX_FRAMES]; } g_km;

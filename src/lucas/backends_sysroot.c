@@ -1,8 +1,11 @@
 /*
  * sotOs · LUCAS · musl sysroot VFS backend (tcc-libc).
  * Mounts the read-only musl tree at "/usr": /usr/include/* + /usr/lib/*.
- * Reads the entry table once (lazy-init) and serves open/read/stat/getdents
- * from the baked tree in sotfs.img [60,76 MiB) via virtio_blk_read_sector.
+ * Reads the entry table once (lazy-init) and serves open/read/stat/getdents/
+ * readlink from the baked tree in sotfs.img [64,112 MiB) via
+ * virtio_blk_read_sector.  LNK entries (symlinks) are followed on open/stat
+ * (bounded · SYSROOT_MAX_SYMLINK_FOLLOW · -ELOOP past the bound) and reported
+ * verbatim by readlink; open(O_NOFOLLOW) yields the link entry itself.
  */
 #include <lucas/backends_sysroot.h>
 #include <lucas/vfs.h>
@@ -15,9 +18,29 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#define SYSROOT_MAX_SYMLINK_FOLLOW 8   /* anti-loop bound for LNK resolution */
+
 static sotfs_sysroot_header_t g_hdr;
 static sotfs_sysroot_entry_t  g_entries[SOTFS_SYSROOT_MAX_ENTRIES];
 static int g_initialized = 0, g_ready = 0;
+
+/* Read `len` bytes at absolute image offset `off` into `dst`. 0 on success.
+ * (static sector buffer: lucas serves one syscall at a time, same as op_read) */
+static int read_blob(uint64_t off, void *dst, uint64_t len)
+{
+    static uint8_t sec[512];
+    uint64_t done = 0;
+    while (done < len) {
+        uint64_t disk = off + done;
+        if (virtio_blk_read_sector(disk / 512u, sec) != 0) return -1;
+        size_t inner = (size_t)(disk % 512u);
+        size_t chunk = 512 - inner;
+        if (chunk > len - done) chunk = (size_t)(len - done);
+        memcpy((uint8_t *)dst + done, sec + inner, chunk);
+        done += chunk;
+    }
+    return 0;
+}
 
 static int sysroot_lazy_init(void)
 {
@@ -64,17 +87,112 @@ static const sotfs_sysroot_entry_t *find(const char *relpath)
     return NULL;
 }
 
+/* Join a symlink target against the link's parent directory and normalize
+ * "." / ".." components into a sysroot-relative key (no leading slash).
+ * Absolute targets are accepted only within the mounted tree: "/usr/lib/x"
+ * -> "lib/x", "/lib/x" -> "lib/x" (the /lib alias maps here); other absolute
+ * targets resolve relative to the tree root.  A too-long join truncates and
+ * simply matches no entry (ENOENT).  Caller-owned `out`; out may alias
+ * link_relpath (it is fully consumed into `work` before `out` is written). */
+static void join_target(const char *link_relpath, const char *target,
+                        char *out, size_t outsz)
+{
+    char work[SOTFS_SYSROOT_PATH_BYTES * 2];
+    if (target[0] == '/') {
+        const char *t = target;
+        if (strncmp(t, "/usr/", 5) == 0) t += 5;       /* /usr/lib/x -> lib/x */
+        else if (strncmp(t, "/lib/", 5) == 0) t += 1;  /* /lib/x     -> lib/x */
+        else while (*t == '/') t++;                    /* tree-relative */
+        snprintf(work, sizeof(work), "%s", t);
+    } else {
+        /* relative to the link's parent dir */
+        const char *slash = strrchr(link_relpath, '/');
+        size_t dlen = slash ? (size_t)(slash - link_relpath) : 0;
+        if (dlen) snprintf(work, sizeof(work), "%.*s/%s", (int)dlen, link_relpath, target);
+        else      snprintf(work, sizeof(work), "%s", target);
+    }
+    /* normalize: drop "." segments, collapse "x/.." */
+    char *seg[64]; int n = 0;
+    for (char *p = strtok(work, "/"); p; p = strtok(NULL, "/")) {
+        if (strcmp(p, ".") == 0) continue;
+        if (strcmp(p, "..") == 0) { if (n) n--; continue; }
+        if (n < 64) seg[n++] = p;
+    }
+    size_t w = 0; out[0] = '\0';
+    for (int i = 0; i < n && w + 1 < outsz; i++) {
+        int k = snprintf(out + w, outsz - w, "%s%s", i ? "/" : "", seg[i]);
+        if (k < 0) break;
+        w += (size_t)k;
+        if (w >= outsz) break;   /* truncated · will ENOENT, never underflow */
+    }
+}
+
+/* find() that follows LNK entries · bound of SYSROOT_MAX_SYMLINK_FOLLOW loop
+ * iterations resolves chains of up to SYSROOT_MAX_SYMLINK_FOLLOW-1 symlinks
+ * (the terminal lookup spends one iteration).  Returns the final non-link
+ * entry, or NULL with *err set to the negative errno: -2 ENOENT (no entry /
+ * dangling or empty target), -5 EIO (blk read failed), -40 ELOOP (bound
+ * exhausted · loop or over-deep chain). */
+static const sotfs_sysroot_entry_t *find_follow(const char *relpath, int *err)
+{
+    char buf[SOTFS_SYSROOT_PATH_BYTES];
+    const char *cur = relpath;
+    for (int hop = 0; hop < SYSROOT_MAX_SYMLINK_FOLLOW; hop++) {
+        const sotfs_sysroot_entry_t *e = find(cur);
+        if (!e) { *err = -2; return NULL; }                      /* ENOENT */
+        if (e->type != SOTFS_SYSROOT_TYPE_LNK) { *err = 0; return e; }
+        char target[SOTFS_SYSROOT_PATH_BYTES];
+        uint64_t n = e->size < sizeof(target) - 1 ? e->size : sizeof(target) - 1;
+        if (n == 0) { *err = -2; return NULL; }   /* empty target · Linux: ENOENT */
+        if (read_blob(e->offset, target, n) != 0) { *err = -5; return NULL; }
+        target[n] = '\0';
+        join_target(cur, target, buf, sizeof(buf));   /* cur==buf alias is safe */
+        cur = buf;
+    }
+    *err = -40;   /* ELOOP */
+    return NULL;
+}
+
 struct sysroot_handle { bool in_use; int entry_idx; };
-#define SYSROOT_MAX_HANDLES 16
+/* GLOBAL pool (shared across sotboxes).  A lazy file-backed mmap PINS its handle
+ * past the guest's close() (handlers_fs.c · lazy_pinned) so on-demand faults can
+ * still read — so a dynamic guest holds one handle per mapped shared library for
+ * its whole life.  A static-musl app holds ~0; the SDL2 closure ~7; a real GTK3
+ * app drags 57.  Bumped 16→128 for GTK + a full boot's concurrent dynamic apps.
+ * sotbox teardown releases them (lucas_release_lazy_regions) so the pool returns
+ * to baseline per launch. */
+#define SYSROOT_MAX_HANDLES 128
 static struct sysroot_handle g_handles[SYSROOT_MAX_HANDLES];
 
 static int op_open(void *b, const char *path, int flags, uint32_t mode, void **out)
 {
-    (void)b; (void)flags; (void)mode;
+    (void)b; (void)mode;
     if (sysroot_lazy_init() != 0) return -2;
     const char *r = rel(path);
-    const sotfs_sysroot_entry_t *e = (*r == '\0') ? NULL : find(r);
-    if (!e && *r != '\0') return -2;        /* ENOENT */
+    const sotfs_sysroot_entry_t *e = NULL;
+    if (*r != '\0') {
+        if (flags & LX_O_NOFOLLOW) {
+            /* O_NOFOLLOW on the final component returns the link itself
+             * (lstat/readlink semantics per the v2-vfs spec) · fstat on the
+             * handle reports IFLNK.  Deliberately O_PATH|O_NOFOLLOW-like —
+             * bare Linux open(O_NOFOLLOW) on a link would ELOOP instead.
+             * Non-links are unaffected, as on Linux. */
+            e = find(r);
+            if (!e) return -2;              /* ENOENT */
+        } else {
+            /* follow symlinks: opening "lib/libfoo.so" (a LNK) yields the
+             * target's bytes */
+            int err;
+            e = find_follow(r, &err);
+            if (!e) return err;             /* ENOENT / EIO / ELOOP */
+        }
+    }
+    /* O_DIRECTORY: the resolved entry must be a directory (Linux: ENOTDIR ·
+     * musl opendir() relies on this).  With O_NOFOLLOW a link resolves to
+     * itself, so O_NOFOLLOW|O_DIRECTORY on a link → ENOTDIR, as on Linux.
+     * e == NULL is the /usr root dir (always a directory). */
+    if ((flags & LX_O_DIRECTORY) && e && e->type != SOTFS_SYSROOT_TYPE_DIR)
+        return -20;
     int idx = e ? (int)(e - g_entries) : -1; /* -1 = the /usr root dir */
     for (int i = 0; i < SYSROOT_MAX_HANDLES; ++i)
         if (!g_handles[i].in_use) {
@@ -120,11 +238,23 @@ static void fill_stat(const sotfs_sysroot_entry_t *e, struct lx_stat *out)
     memset(out, 0, sizeof(*out));
     if (!e || e->type == SOTFS_SYSROOT_TYPE_DIR) {
         out->st_mode = LX_S_IFDIR | 0555; out->st_nlink = 2;
+    } else if (e->type == SOTFS_SYSROOT_TYPE_LNK) {
+        out->st_mode = LX_S_IFLNK | 0777; out->st_size = (int64_t)e->size;
+        out->st_nlink = 1;
     } else {
         out->st_mode = LX_S_IFREG | 0444; out->st_size = (int64_t)e->size;
         out->st_blocks = ((int64_t)e->size + 511) / 512; out->st_nlink = 1;
     }
-    out->st_blksize = 4096; out->st_dev = 7; out->st_ino = 1;
+    out->st_blksize = 4096; out->st_dev = 7;
+    /* Unique inode per entry.  musl's ld.so dedups already-loaded shared
+     * libraries by (st_dev, st_ino); a constant ino made every 2nd+ dependency
+     * fstat identical to the first, so musl treated it as already-loaded and
+     * silently skipped mapping it (a real bin → libwayland → libffi chain:
+     * libffi opened but never mapped → "ffi_call: symbol not found" relocating
+     * libwayland).  The entry index is a stable per-file id; +2 stays clear of
+     * the /usr root dir (ino 1).  A symlink resolves to its target entry first,
+     * so it correctly reports the target's inode. */
+    out->st_ino = e ? (uint64_t)(e - g_entries) + 2 : 1;
 }
 
 static int op_stat(void *b, const char *path, struct lx_stat *out)
@@ -133,9 +263,22 @@ static int op_stat(void *b, const char *path, struct lx_stat *out)
     if (sysroot_lazy_init() != 0) return -2;
     const char *r = rel(path);
     if (*r == '\0') { fill_stat(NULL, out); return 0; }   /* /usr root */
-    const sotfs_sysroot_entry_t *e = find(r);
-    if (!e) return -2;
+    int err;
+    const sotfs_sysroot_entry_t *e = find_follow(r, &err); /* stat(2) follows links */
+    if (!e) return err;                                    /* ENOENT / EIO / ELOOP */
     fill_stat(e, out); return 0;
+}
+
+static int op_readlink(void *b, const char *path, char *buf, size_t size)
+{
+    (void)b;
+    if (sysroot_lazy_init() != 0) return -2;
+    const sotfs_sysroot_entry_t *e = find(rel(path));    /* NO follow · the link itself */
+    if (!e) return -2;                                   /* ENOENT */
+    if (e->type != SOTFS_SYSROOT_TYPE_LNK) return -22;   /* EINVAL · not a link */
+    uint64_t n = e->size < size ? e->size : size;        /* readlink(2): silent truncate */
+    if (read_blob(e->offset, buf, n) != 0) return -5;    /* EIO */
+    return (int)n;
 }
 
 static int op_fstat(void *b, void *h, struct lx_stat *out)
@@ -147,12 +290,20 @@ static int op_fstat(void *b, void *h, struct lx_stat *out)
     return 0;
 }
 
-/* getdents: list entries whose parent dir == the open dir's relpath. */
+/* getdents: list entries whose parent dir == the open dir's relpath.
+ * Symlink-to-dir handles were followed at open (op_open resolves LNK), so
+ * this lists the TARGET dir's children — Linux semantics.  No "." / ".."
+ * entries are synthesized (matches backends_static/sotfs; musl readdir and
+ * plain ls tolerate it · only `ls -a` could tell). */
 static int64_t op_getdents(void *b, void *h, void *dirp, size_t count, int64_t *cursor)
 {
     (void)b;
     struct sysroot_handle *hd = (struct sysroot_handle *)h;
     if (!hd || !hd->in_use || !cursor) return -22;
+    /* getdents64(2) on a non-directory fd → ENOTDIR (a LNK entry can only
+     * get here via an O_NOFOLLOW handle; entry_idx < 0 is the /usr root). */
+    if (hd->entry_idx >= 0 && g_entries[hd->entry_idx].type != SOTFS_SYSROOT_TYPE_DIR)
+        return -20;
     const char *dir = (hd->entry_idx < 0) ? "" : g_entries[hd->entry_idx].path;
     size_t dirlen = strlen(dir);
 
@@ -170,10 +321,16 @@ static int64_t op_getdents(void *b, void *h, void *dirp, size_t count, int64_t *
         if (*p == '\0' || strchr(p, '/')) continue;   /* skip self / grandchildren */
         size_t name_len = strlen(p) + 1;
         size_t reclen = (offsetof(struct lx_dirent64, d_name) + name_len + 7) & ~(size_t)7;
-        if (written + reclen > count) { if (written == 0) return -22; (*cursor)--; break; }
+        if (written + reclen > count) {
+            (*cursor)--;                  /* never consume the unsent entry — */
+            if (written == 0) return -22; /* EINVAL leaves the position unchanged
+                                           * (Linux) · a bigger retry resumes here */
+            break;
+        }
         struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
         de->d_ino = (uint64_t)(*cursor); de->d_off = *cursor; de->d_reclen = (uint16_t)reclen;
-        de->d_type = (e->type == SOTFS_SYSROOT_TYPE_DIR) ? LX_DT_DIR : LX_DT_REG;
+        de->d_type = (e->type == SOTFS_SYSROOT_TYPE_DIR) ? LX_DT_DIR
+                   : (e->type == SOTFS_SYSROOT_TYPE_LNK) ? LX_DT_LNK : LX_DT_REG;
         memcpy(de->d_name, p, name_len);
         written += reclen;
     }
@@ -182,7 +339,7 @@ static int64_t op_getdents(void *b, void *h, void *dirp, size_t count, int64_t *
 
 static const vfs_ops_t sysroot_ops = {
     .open = op_open, .close = op_close, .read = op_read, .write = NULL,
-    .stat = op_stat, .fstat = op_fstat, .getdents = op_getdents, .readlink = NULL,
+    .stat = op_stat, .fstat = op_fstat, .getdents = op_getdents, .readlink = op_readlink,
 };
 
 vfs_mount_t lucas_sysroot_mount(void)

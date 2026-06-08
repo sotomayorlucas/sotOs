@@ -14,9 +14,9 @@
 
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
-#include <orch/proto.h>        /* Spec B · SENTINEL_EV_EXEC */
+#include <orch/proto.h>        /* Spec B · ANOMALY_EV_EXEC */
 #include <lucas/syscalls.h>
-#include <lucas/sentinel.h>    /* Spec B · sentinel_forward_sync / apply_reply_tier */
+#include <lucas/anomaly.h>    /* Spec B · anomaly_forward_sync / apply_reply_tier */
 #include <lucas/shellhook.h>   /* PR 10 · execve argv shell-hook rewrite */
 #include <sotos/random.h>
 #include <string.h>
@@ -138,7 +138,7 @@ static bool path_is_busybox_applet(const char *path) {
      * the standard bin dirs resolves to it (it dispatches to the right applet
      * via argv[0]). A broad prefix match (vs the old hardcoded strcmp list)
      * means bare recon commands — `uname`/`id`/`whoami`/`ps`/`hostname`/… — work
-     * over the honey shell the moment a /bin/<applet> stub exists in the VFS.
+     * over the canary shell the moment a /bin/<applet> stub exists in the VFS.
      * If a path names a non-applet, busybox itself prints "applet not found"
      * (realistic), so the broad match is safe. The static-VFS PATH-search only
      * resolves stubs that actually exist, so non-stub names never reach here. */
@@ -227,7 +227,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             extern int g_doom_request;
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
-            printf("[execve] pid=%d · 'doom' → request orch Doom spawn + exit\n", st->fake_pid);
+            printf("[execve] pid=%d · 'doom' → request orch Doom spawn + exit\n", st->synthetic_pid);
             g_doom_request = 1;
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
         }
@@ -244,7 +244,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             extern void orch_record_python_argv(const char *const argv[]);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
-            printf("[execve] pid=%d · 'python' → request orch CPython spawn + exit\n", st->fake_pid);
+            printf("[execve] pid=%d · 'python' → request orch CPython spawn + exit\n", st->synthetic_pid);
             orch_record_python_argv(argv);
             g_python_request = 1;
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
@@ -269,14 +269,14 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     }
 
     printf("[execve] pid=%d replacing image with '%s' (%lu bytes)\n",
-           st->fake_pid, path, elf_size);
+           st->synthetic_pid, path, elf_size);
 
     /* L3b-T6 in-place restart: if the child has a valid vspace (post-fork),
      * reuse it.  Only reload the DATA segment (write-able pages) and
      * allocate a new stack.  TEXT is identical and can stay. */
     bool have_vspace = (st->client_vspace != 0);
     if (have_vspace) {
-        printf("[execve] pid=%d in-place restart (reusing vspace)\n", st->fake_pid);
+        printf("[execve] pid=%d in-place restart (reusing vspace)\n", st->synthetic_pid);
         /* Reload DATA segment to reinitialise global variables. */
         if (lucas_elf_reload_data(st, elf_bytes, (size_t)elf_size) != 0) {
             printf("[execve] elf_reload_data failed · falling back to full reload\n");
@@ -415,7 +415,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     }
 
     printf("[execve] pid=%d image replaced · entry=0x%lx stack=0x%lx\n",
-           st->fake_pid,
+           st->synthetic_pid,
            (unsigned long)st->entry_point,
            (unsigned long)st->stack_top);
 
@@ -496,15 +496,15 @@ int64_t lucas_sys_execve(lucas_state_t *st,
      *                     untouched argv (safer than blocking the
      *                     execve).
      */
-    /* SSH honey-shell (Phase B): SKIP the shellhook for the interactive SSH
+    /* SSH canary-shell (Phase B): SKIP the shellhook for the interactive SSH
      * subtree (console_src == SSH_RING, inherited through fork).  busybox is a
      * multi-call binary — every applet the attacker runs (`cat`, `id`, `ls`)
      * is an execve("/bin/busybox", [applet,...]), whose path matches the
      * shellhook whitelist.  Rewriting it to the `. /root/.bashrc; exec sh`
      * wrapper would discard the real applet and the attacker would never see
-     * `cat /etc/passwd` output.  The honey-.bashrc planting stays active for
+     * `cat /etc/passwd` output.  The canary-.bashrc installing stays active for
      * the serial demo shell (console_src == SERIAL); over SSH, a working shell
-     * that streams real honey content back is the higher-fidelity deception. */
+     * that streams real canary content back is the higher-fidelity deception. */
     if (st->console_src != LUCAS_CONSOLE_SRC_SSH_RING &&
         lucas_shellhook_should_apply(path)) {
         static char shellhook_scratch[512];
@@ -518,12 +518,12 @@ int64_t lucas_sys_execve(lucas_state_t *st,
         }
     }
 
-    /* Spec B · exec signal (weight 8).  Forward to the sentinel and
+    /* Spec B · exec signal (weight 8).  Forward to the anomaly and
      * apply the reply tier (reply-driven · no callback).  Fires before
      * the image swap so the attempt is scored even if exec later fails. */
     {
-        int target = sentinel_forward_sync(st, SENTINEL_EV_EXEC, 0);
-        if (target > 0) sentinel_apply_reply_tier(st, target);
+        int target = anomaly_forward_sync(st, ANOMALY_EV_EXEC, 0);
+        if (target > 0) anomaly_apply_reply_tier(st, target);
     }
 
     /* For L3b we pass an empty envp — busybox doesn't need it for ls/grep. */

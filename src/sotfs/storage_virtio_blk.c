@@ -400,7 +400,7 @@ int virtio_blk_read_sector(uint64_t sector, void *out_buf)
     req->reserved = 0;
     req->sector   = sector;
     memset(req->data, 0, 512);
-    req->status   = 0xFF;   /* sentinel · device writes 0 on success */
+    req->status   = 0xFF;   /* anomaly · device writes 0 on success */
 
     /* Build descriptor table in queue page 0.
      * desc[0]: request header (type=4B + reserved=4B + sector=8B = 16 bytes).
@@ -522,7 +522,7 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
     req->reserved = 0;
     req->sector   = sector;
     if (buf) memcpy(req->data, buf, 512);
-    req->status   = 0xFF;   /* sentinel · device writes 0 on success */
+    req->status   = 0xFF;   /* anomaly · device writes 0 on success */
 
     /* Build descriptor table in queue page 0.
      * desc[0]: request header (type=4B + reserved=4B + sector=8B = 16 bytes).
@@ -596,9 +596,9 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
 #include <sotfs/storage_virtio_blk.h>  /* A2 · vblk_write_block prototype */
 
 #define VBLK_SECTOR_SIZE 512u
-/* SP2 · capacity tracks the image size (layout.h) so the relocated WAL at
- * 60 MiB is addressable.  Was hardcoded 32 MiB (stdlib + WAL); now 64 MiB
- * (stdlib + binstore + WAL). */
+/* SP2 · capacity tracks the image size (layout.h · single source of truth)
+ * so the WAL at the image tail stays addressable as regions grow (now
+ * 128 MiB · stdlib + binstore + sysroot + rwbinstore + WAL). */
 #define VBLK_CAPACITY    (SOTFS_IMG_TOTAL_BYTES)
 
 static uint8_t g_sector_buf[VBLK_SECTOR_SIZE];   /* scratch for RMW */

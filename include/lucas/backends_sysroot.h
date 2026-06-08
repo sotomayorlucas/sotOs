@@ -3,7 +3,7 @@
  *
  * Mounts the read-only musl directory tree at "/usr": /usr/include/* and
  * /usr/lib/* are served from the sysroot region baked into sotfs.img
- * [60,76 MiB) (header at SOTFS_SYSROOT_HEADER_OFFSET, entry table, then
+ * [64,112 MiB) (header at SOTFS_SYSROOT_HEADER_OFFSET, entry table, then
  * 4-KiB-aligned file data).  Read-only · sector-by-sector virtio-blk reads.
  *
  * If the on-disk header magic doesn't match or the entry count is zero/

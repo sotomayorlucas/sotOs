@@ -7,7 +7,7 @@ handshake against the internal responder, every byte crossing the byte-pipe.
 The fixture drives a real `br_ssl_client`: handshake (γ-3-γ-2b) then an
 encrypted app-data round-trip (γ-3-γ-2c) — it sends the beacon
 `"BEACON sotos-probe v1"`, then decrypts + verifies the responder's encrypted
-persona reply. Proofs: `[tls-probe] handshake OK · suite=0x...` then
+response_profile reply. Proofs: `[tls-probe] handshake OK · suite=0x...` then
 `[tls-probe] app-data OK · got '...'`.
 
 The `.bin` is **pre-built on a Linux host and committed** (CMake does not compile

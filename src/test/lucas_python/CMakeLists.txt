@@ -20,7 +20,7 @@
 # δ-1 STATUS · scaffold only.  CPIO embed (in src/orch/CMakeLists.txt) is
 # DISABLED · 24 MB binary balloons sotOs-lucas-orch.elf to 26 MB which
 # exceeds root's spawn budget (allocman frame allocation fails during
-# sentinel + orch ELF segment load).  Confirmed empirically on 2026-05-23.
+# anomaly + orch ELF segment load).  Confirmed empirically on 2026-05-23.
 #
 # δ-2 path forward · load python lazily from virtio-blk (sotfs.img is
 # 4 MiB · too small for 24 MB binary · add second virtio-blk OR grow it).

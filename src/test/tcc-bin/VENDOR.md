@@ -2,7 +2,7 @@
 
 This directory holds a **prebuilt, committed** static x86_64 Linux ELF of
 TinyCC (TCC), embedded into the boot CPIO via the same pattern as
-`syscall_test.bin` / `sentinel_test.bin`.
+`syscall_test.bin` / `anomaly_test.bin`.
 
 **The build does NOT compile TCC.**  The prebuilt binary (`tcc.bin`) is
 committed and embedded as-is; this file is the provenance record and the
@@ -44,7 +44,7 @@ Notes:
 - `-no-pie` / `-fno-pie` force a plain `EXEC` (non-PIE) static ELF.  A
   default musl build yields `static-pie` (`DYN` type), which needs
   load-time self-relocation; the non-PIE `EXEC` form matches
-  `sentinel_test.bin` and is the safe form for the seL4 ELF loader.
+  `anomaly_test.bin` and is the safe form for the seL4 ELF loader.
 
 ## Verification (this committed binary, after strip)
 

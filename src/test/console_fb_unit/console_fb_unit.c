@@ -1,7 +1,7 @@
 /* Host test for the pure console_fb renderer (scale-tolerant).
  *   cc -DCONSOLE_FB_HOST_TEST -I include src/test/console_fb_unit/console_fb_unit.c \
  *      src/orch/console_fb.c -o /tmp/cfb && /tmp/cfb
- * seL4/gpu calls are #ifdef-guarded out; the test installs a fake fb. The font
+ * seL4/gpu calls are #ifdef-guarded out; the test installs a synthetic fb. The font
  * is scaled (CONSOLE_SCALE in console_fb.c), so checks scan whole cells rather
  * than fixed 1:1 pixels. A cell is at most 8*4=32 px; W/H are sized to hold 2 cells. */
 #include <orch/console_fb.h>

@@ -17,7 +17,7 @@
  *      TCB that shares the caller's vspace and cnode, set IP/SP/TLS,
  *      Resume.  Bookkeeping (cap stored in state.thread_list[]) lets the
  *      sotbox tear them down later.  Each thread also gets a unique
- *      fake_tid from state.next_tid.
+ *      synthetic_tid from state.next_tid.
  *
  * NOTE: per coordinator convention these helpers are top-of-file in this
  * NEW file · the handlers (handlers_python.c / handlers_proc.c) must
@@ -119,22 +119,35 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
     extern lucas_state_t *sotbox_get_slot(int idx);
     lucas_state_t *waiter = sotbox_get_slot(st->futex_waiters[i].owner_slot);
     if (waiter) {
-        if (waiter->n_threads == 0) {
-            seL4_UserContext regs;
-            int rerr = seL4_TCB_ReadRegisters(waiter->client_tcb, false, 0, 18, &regs);
-            if (rerr == 0) {
-                regs.rax = 0;
-                regs.rip += 2;
-                regs.rcx = regs.rip;
-                regs.r11 = regs.rflags;
+        /* Restore the WOKEN THREAD's registers so its FUTEX_WAIT returns 0
+         * (woken) and resumes on its OWN preserved stack.  Use the per-waiter
+         * parked TCB — in a multi-thread box the parked thread may be a worker,
+         * NOT client_tcb (the main thread).
+         *
+         * This MUST run in multi-thread mode too: the old code skipped it for
+         * n_threads>0 and relied on the bare seL4_Send below to resume the
+         * thread "unchanged" so it re-executes the syscall — but a bare fault
+         * reply does NOT restore the GP registers, so the woken thread came
+         * back with rsp=0 and faulted on its next `call` (the GTK3 pthread
+         * wall: a worker WAKEs the main thread → main resumed rsp=0 → VMFault).
+         * Writing the full register set here (as the single-thread path always
+         * did) is what makes the resume correct. */
+        seL4_CPtr ptcb = st->futex_waiters[i].parked_tcb;
+        if (!ptcb) ptcb = waiter->client_tcb;   /* legacy entries / single-thread */
+        seL4_UserContext regs;
+        int rerr = seL4_TCB_ReadRegisters(ptcb, false, 0, 18, &regs);
+        if (rerr == 0) {
+            regs.rax = 0;
+            regs.rip += 2;
+            regs.rcx = regs.rip;
+            regs.r11 = regs.rflags;
 #ifdef LUCAS_TRACE_L2_WR
-                printf("[l:wr-threading:91] tcb=%lu rax=0x%lx rip=0x%lx (futex_wake)\n",
-                       (unsigned long)waiter->client_tcb,
-                       (unsigned long)regs.rax,
-                       (unsigned long)regs.rip);
+            printf("[l:wr-threading:91] tcb=%lu rax=0x%lx rip=0x%lx (futex_wake)\n",
+                   (unsigned long)ptcb,
+                   (unsigned long)regs.rax,
+                   (unsigned long)regs.rip);
 #endif
-                seL4_TCB_WriteRegisters(waiter->client_tcb, false, 0, 18, &regs);
-            }
+            seL4_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
         }
         /* Restore state machine. */
         if (waiter->state == SOTBOX_STATE_WAITING_FOR_FUTEX) {
@@ -170,7 +183,7 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
  * uapi val3 verbatim. */
 int lucas_futex_enqueue(lucas_state_t *st, uint64_t uaddr,
                         seL4_CPtr reply_cap, int owner_slot,
-                        uint32_t bitset) {
+                        uint32_t bitset, seL4_CPtr parked_tcb) {
     if (bitset == 0) bitset = ~(uint32_t)0;
     for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX; ++i) {
         if (!st->futex_waiters[i].in_use) {
@@ -179,6 +192,7 @@ int lucas_futex_enqueue(lucas_state_t *st, uint64_t uaddr,
             st->futex_waiters[i].owner_slot = owner_slot;
             st->futex_waiters[i].in_use     = 1;
             st->futex_waiters[i].bitset     = bitset;
+            st->futex_waiters[i].parked_tcb = parked_tcb;  /* the waiting THREAD */
             if (st->n_futex_waiters < LUCAS_FUTEX_WAITERS_MAX)
                 ++st->n_futex_waiters;
             return 0;
@@ -504,7 +518,7 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
     }
     if (st->n_threads > 0) {
         printf("[lucas] threads_suspend_all · suspended %d child TCBs (slot=%d pid=%d)\n",
-               st->n_threads, st->slot_index, st->fake_pid);
+               st->n_threads, st->slot_index, st->synthetic_pid);
     }
     st->n_threads = 0;
     /* OBSD-ε OMALLOC · junk on free · zero the entire thread_list array
@@ -531,7 +545,7 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
  * syscall + 2 (post-syscall), but with rax = 0 and rsp = child_stack ·
  * exactly the fork semantics, only with vspace shared.
  *
- * Returns the new fake_tid on success, or -errno on failure. */
+ * Returns the new synthetic_tid on success, or -errno on failure. */
 int64_t lucas_thread_clone(lucas_state_t *st,
                            uint64_t newsp, uint64_t tls,
                            uint64_t flags, uint64_t ctid) {
@@ -679,7 +693,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         return -(int64_t)5;
     }
 
-    /* Bookkeeping: record cap + allocate fake_tid.
+    /* Bookkeeping: record cap + allocate synthetic_tid.
      *
      * PR 13 · thread_list[] is now a struct array; capture the slot
      * index so subsequent fields (procd_tid, robust_list_head,
@@ -704,7 +718,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * source of truth for the thread's actual execution · the announce
      * is informational for procd accounting + audit subscribers.
      *
-     * PR 13 · capture the procd-assigned fake_tid into thread_list[slot]
+     * PR 13 · capture the procd-assigned synthetic_tid into thread_list[slot]
      * so subsequent OP_SET_ROBUST / OP_THREAD_EXIT announces from this
      * same thread address the same thread_t entry.  PR 13 also threads
      * child_tid_ptr through this helper · the caller (lucas_sys_clone)

@@ -10,8 +10,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-#include <net-phantom/tls_cert.h>
-#include <net-phantom/tls13_sign.h>
+#include <net-synth/tls_cert.h>
+#include <net-synth/tls13_sign.h>
 
 /* deterministic salt for reproducibility */
 static void rng_fill_det(uint8_t *p, size_t n) { memset(p, 0x42, n); }

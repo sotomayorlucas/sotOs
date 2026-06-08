@@ -10,13 +10,13 @@
  * Deception principle: a real Linux almost never returns ENOSYS for a common
  * syscall.  Each handler returns what a real (root-on-a-box) kernel would —
  * success (0), or a believable EPERM/EEXIST — so `strace`/`mkdir`/`chmod`
- * behave normally while side effects stay contained in the honey layer.
+ * behave normally while side effects stay contained in the canary layer.
  */
 #include "handlers.h"
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
-#include <lucas/sentinel.h>
+#include <lucas/anomaly.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

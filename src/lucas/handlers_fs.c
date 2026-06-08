@@ -20,7 +20,7 @@
 #include <lucas/linux_abi.h>
 #include <lucas/vfs.h>
 #include <lucas/syscalls.h>
-#include <lucas/sentinel.h>
+#include <lucas/anomaly.h>
 #include <lucas/fs_trace.h>
 #include <lucas/unveil.h>
 #include <orch/pipe.h>
@@ -30,7 +30,7 @@
 #include <sotos/audit_ipc.h>
 #include <sotfs/wal_ipc.h>
 #include <sotguard/event.h>
-#include <sotnet/bytepipe.h>   /* SSH honey shell · SHELL_IN/OUT bytepipes */
+#include <sotnet/bytepipe.h>   /* SSH canary shell · SHELL_IN/OUT bytepipes */
 #include <orch/console_fb.h>
 #include <orch/virtio_input.h>
 #include <orch/virtio_mouse.h>
@@ -42,7 +42,7 @@
 
 #include <sel4utils/vspace.h>
 #include <sel4utils/mapping.h>
-#include <sel4utils/process.h>   /* SEL4UTILS_PD_SLOT · round-10 sentinel raw read */
+#include <sel4utils/process.h>   /* SEL4UTILS_PD_SLOT · round-10 anomaly raw read */
 #include <vspace/vspace.h>
 #include <sel4/sel4.h>
 #include <stdio.h>
@@ -61,7 +61,7 @@ _Static_assert((sizeof(((lucas_state_t *)0)->fds) /
 
 /* L8: global pointer to the sotBox currently executing a VFS read.
  * Set by lucas_sys_read before calling the backend op so static_vfs
- * can attribute honey access to the correct sotBox state. */
+ * can attribute canary access to the correct sotBox state. */
 lucas_state_t *g_current_caller_st = NULL;
 
 void lucas_set_current_caller(lucas_state_t *st) { g_current_caller_st = st; }
@@ -171,7 +171,7 @@ static void serial_puts(const char *s) { while (*s) { serial_putc(*s); ++s; } }
 void lucas_guest_line_flush(lucas_state_t *st) {
     if (st == NULL || st->guest_line_len == 0) return;
     serial_puts("\xe2\x94\x82guest:");          /* "│guest:" (UTF-8) */
-    int v = st->fake_pid;
+    int v = st->synthetic_pid;
     if (v <= 0) {
         serial_putc('0');
     } else {
@@ -189,14 +189,14 @@ void lucas_guest_line_flush(lucas_state_t *st) {
 /* Emit ONE stdout/stderr byte for a sotbox, honouring its console routing.
  * Factored out of write_serial so sendfile(2) (kernel-side file→stdout copy)
  * can stream bytes through the exact same path: interactive boxes emit raw
- * (SSH honey shell → SHELL_OUT ring; serial demo → UART) while non-interactive
+ * (SSH canary shell → SHELL_OUT ring; serial demo → UART) while non-interactive
  * boxes accumulate into the per-sotbox guest-line buffer. */
 static void lucas_stdio_emit_byte(lucas_state_t *st, char c) {
     if (st->console_interactive) {
         /* Interactive sotbox (bbsh): emit each byte raw + unbuffered so
          * busybox's prompt ("/ # ", no trailing \n) and per-keystroke echo
-         * appear immediately.  SSH honey shell (Phase B): when the console
-         * source is the SSH ring, push the byte to SHELL_OUT (net-phantom
+         * appear immediately.  SSH canary shell (Phase B): when the console
+         * source is the SSH ring, push the byte to SHELL_OUT (net-synth
          * encrypts it as CHANNEL_DATA) instead of the UART. */
         if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
             bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR,
@@ -262,7 +262,7 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
  *
  * busybox `cat FILE` (and other coreutils) copy a regular file to stdout with
  * sendfile(out_fd, in_fd, NULL, count) rather than a read()/write() loop — the
- * old stub returned 0 ("nothing sent"), so over the SSH honey shell the
+ * old stub returned 0 ("nothing sent"), so over the SSH canary shell the
  * attacker saw an empty `cat /etc/passwd`.  We now stream the bytes for real:
  * read from in_fd's VFS backend into a kernel bounce, then emit to out_fd via
  * the shared stdio path (STDIO → SHELL_OUT / UART) or the VFS backend write.
@@ -293,19 +293,19 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
      * Tier-1/Tier-2 fixtures), so the SINK must pass the SAME gates as
      * lucas_sys_write BEFORE any backend write fires — else sendfile is a
      * write-containment bypass.  These are copied verbatim from lucas_sys_write
-     * (the honey-shell case is fd_out==1/2 STDIO, for which both are no-ops). */
-    if (eout->ghost_locked) {
+     * (the canary-shell case is fd_out==1/2 STDIO, for which both are no-ops). */
+    if (eout->writes_denied) {
         st->cap_revoke_count++;
         printf("[tier1-revoke] pid=%d sendfile(fd_out=%lu) on locked fd · -EACCES (cap_revokes=%u)\n",
-               st->fake_pid, (unsigned long)fd_out,
+               st->synthetic_pid, (unsigned long)fd_out,
                (unsigned int)st->cap_revoke_count);
         return -(int64_t)LUCAS_EACCES_VAL;
     }
-    if (st->functor && st->functor->is_ghost && fd_out >= 3) {
-        st->ghost_rollback_count++;
-        printf("[ghost] pid=%d sendfile(fd_out=%lu, file-backed, %lu bytes) · SILENT (rollback #%d)\n",
-               st->fake_pid, (unsigned long)fd_out, (unsigned long)count,
-               st->ghost_rollback_count);
+    if (st->functor && st->functor->writes_silenced && fd_out >= 3) {
+        st->silenced_write_count++;
+        printf("[silenced] pid=%d sendfile(fd_out=%lu, file-backed, %lu bytes) · SILENT (rollback #%d)\n",
+               st->synthetic_pid, (unsigned long)fd_out, (unsigned long)count,
+               st->silenced_write_count);
         return (int64_t)count;   /* claim full success, write nothing */
     }
 
@@ -320,7 +320,7 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
         have_off = 1;
     }
 
-    /* Destination is stdio (honey-shell), a VFS file, or a pipe write end
+    /* Destination is stdio (canary-shell), a VFS file, or a pipe write end
      * (busybox `cat FILE | grep X` does sendfile(pipe_wr, file) after dup2). */
     int out_is_stdio = (eout->kind == LUCAS_FD_STDIO) ||
                        (eout->is_std && (fd_out == 1 || fd_out == 2));
@@ -330,8 +330,8 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
     if (!out_is_stdio && !out_is_vfs && !out_is_pipe)
         return 0;   /* unsupported sink · let the caller fall back */
 
-    /* Thread the caller so the backend read/write ops apply Tier-2 phantom
-     * containment + honey-read observability + unveil/persistence hints
+    /* Thread the caller so the backend read/write ops apply Tier-2 synth
+     * containment + canary-read observability + unveil/persistence hints
      * exactly as lucas_sys_read / lucas_sys_write do (g_current_caller_st).
      * Cleared on EVERY path that leaves the backend-op region below. */
     lucas_set_current_caller(st);
@@ -372,7 +372,7 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
         } else {
             ein->cursor = cursor;
         }
-        sentinel_on_write(st, fd_out, (uint64_t)total);
+        anomaly_on_write(st, fd_out, (uint64_t)total);
     }
     return total;
 }
@@ -397,17 +397,17 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     /* TIER1-REVOKE-GATES · if this fd was locked at the moment the sotbox
      * was promoted to Tier-1, return real -EACCES rather than the legacy
      * synthetic success.  This closes the existing-open-writable-fd
-     * escape hole.  Runs BEFORE the legacy is_ghost short-circuit so the
+     * escape hole.  Runs BEFORE the legacy writes_silenced short-circuit so the
      * locked path is observable. */
-    if (st->fds[fd].ghost_locked) {
+    if (st->fds[fd].writes_denied) {
         st->cap_revoke_count++;
         printf("[tier1-revoke] pid=%d write(fd=%lu) on locked fd · -EACCES (cap_revokes=%u)\n",
-               st->fake_pid, (unsigned long)fd,
+               st->synthetic_pid, (unsigned long)fd,
                (unsigned int)st->cap_revoke_count);
         return -(int64_t)LUCAS_EACCES_VAL;
     }
 
-    /* L6 Tier 1 Ghost Mode: claim success without writing for file-backed
+    /* L6 Tier 1 Silenced Mode: claim success without writing for file-backed
      * fds (fd >= 3).  The binary thinks its data went out; the operator
      * console (serial) sees nothing.  Spec §4 asymmetry property: tier
      * is invisible from inside the sotBox.
@@ -419,18 +419,18 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
      * (the operator needs to see the malware's "[+] SUCCESS" lines while
      * its file writes get dropped).  fd 0/1/2 are kernel-reserved
      * stdio in our ABI · sotBoxes never see real file content on those
-     * fds, so passing them through cannot leak ghost-mode state.
+     * fds, so passing them through cannot leak silenced-mode state.
      *
-     * NOTE: silenced ghost writes still do NOT increment write_count;
-     * the sotBox is already at tier 1 (sentinel Rule 1 only promotes
+     * NOTE: silenced silenced writes still do NOT increment write_count;
+     * the sotBox is already at tier 1 (anomaly Rule 1 only promotes
      * tier 0 → 1).  Stdio writes that pass through DO go through the
-     * normal sentinel_on_write hook below, which is fine because that
+     * normal anomaly_on_write hook below, which is fine because that
      * hook is a no-op for already-tier-1 sotboxes. */
-    if (st->functor && st->functor->is_ghost && fd >= 3) {
-        st->ghost_rollback_count++;
-        printf("[ghost] pid=%d write(fd=%lu, file-backed, %lu bytes) · SILENT (rollback #%d)\n",
-               st->fake_pid, (unsigned long)fd, (unsigned long)count,
-               st->ghost_rollback_count);
+    if (st->functor && st->functor->writes_silenced && fd >= 3) {
+        st->silenced_write_count++;
+        printf("[silenced] pid=%d write(fd=%lu, file-backed, %lu bytes) · SILENT (rollback #%d)\n",
+               st->synthetic_pid, (unsigned long)fd, (unsigned long)count,
+               st->silenced_write_count);
         return (int64_t)count;   /* claim full success */
     }
 
@@ -486,11 +486,11 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
             return -(int64_t)LX_EBADF;
     }
 
-    /* A3 sentinel: count successful writes and evaluate Rule 1.
-     * Called AFTER the tier-1 ghost short-circuit above, so silenced
-     * ghost writes never increment write_count. */
+    /* A3 anomaly: count successful writes and evaluate Rule 1.
+     * Called AFTER the tier-1 silenced short-circuit above, so silenced
+     * silenced writes never increment write_count. */
     if (ret > 0) {
-        sentinel_on_write(st, fd, (uint64_t)ret);
+        anomaly_on_write(st, fd, (uint64_t)ret);
     }
     return ret;
 }
@@ -502,7 +502,7 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
  * Returns: 1 (byte delivered) / 0 (count==0) / -EFAULT / -EAGAIN, OR
  * LUCAS_WAIT4_DEFERRED when the caller must propagate the park up to the fault
  * loop (do NOT fall through to a Reply). */
-/* SSH honey shell (Phase B) · fetch one console byte respecting console_src:
+/* SSH canary shell (Phase B) · fetch one console byte respecting console_src:
  * SSH_RING pulls from the SHELL_IN bytepipe (the consumer cursor lives on the
  * sotbox state), SERIAL reads the UART.  Returns the byte (0..255) or <0 if
  * none is available right now (caller parks). */
@@ -655,12 +655,12 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
             if (!e->mount || !e->mount->ops->read) { rc = -(int64_t)LX_EBADF; goto out; }
             {
                 /* VFS read bounce buffer (file-scope g_rd_bounce so the doom
-                 * sentinel probe can write a marker into the exact buffer mtio.h
+                 * anomaly probe can write a marker into the exact buffer mtio.h
                  * is read into · round-8 suspect for the arena↔orch alias). */
                 extern uint8_t g_rd_bounce[4096];
                 uint8_t *bounce = g_rd_bounce;
                 size_t want = (count < 4096) ? (size_t)count : 4096;
-                /* L8: thread caller state into op_read for honey tracking. */
+                /* L8: thread caller state into op_read for canary tracking. */
                 lucas_set_current_caller(st);
                 int64_t got = e->mount->ops->read(e->mount->backend_state,
                                                    e->handle, bounce, want,
@@ -726,7 +726,7 @@ void lucas_console_resume_parked(void)
         if (st->console_wait_kind == LUCAS_CONSOLE_WAIT_POLL) {
             /* poll(stdin,-1): only wake once a byte is ready (do NOT consume
              * it — the client's follow-up read(fd0) drains it). Re-run the scan
-             * so revents is written back; wake with the ready-count.  SSH honey
+             * so revents is written back; wake with the ready-count.  SSH canary
              * shell (Phase B): an SSH_RING box's readiness is the SHELL_IN ring,
              * not the UART. */
             if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
@@ -815,7 +815,7 @@ int64_t lucas_sys_memfd_create(lucas_state_t *st,
 
 /* Resolve a client pathname against the sotbox cwd into an absolute, normalized
  * path (collapses "//", ".", ".."). Relative inputs are prefixed with cwd
- * (empty cwd == "/"). Output always starts with '/'. Fidelity: lets the honey
+ * (empty cwd == "/"). Output always starts with '/'. Fidelity: lets the canary
  * shell's `cd`/`ls .`/relative paths behave like a real FS; absolute-path
  * callers are unaffected (an already-absolute, already-normal path round-trips). */
 void lucas_resolve_path(lucas_state_t *st, const char *in, char *out, size_t outsz) {
@@ -919,7 +919,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     }
 
     /* /dev/null · reads return EOF, writes are discarded. Busybox redirects to
-     * it constantly, so the honey shell needs it to run normally. */
+     * it constantly, so the canary shell needs it to run normally. */
     if (strcmp(path, "/dev/null") == 0) {
         int fd = alloc_fd(st);
         if (fd < 0) return -(int64_t)24;
@@ -932,11 +932,11 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
      * OR write intent) is a recon signal at ANY tier — a write-open of
      * /etc/shadow is at least as suspicious as a read.  Fires pre-unveil:
      * the attempt itself is the signal, even if a later gate denies it.
-     * Forward to the sentinel and apply the reply tier (reply-driven). */
+     * Forward to the anomaly and apply the reply tier (reply-driven). */
     if (sotos_path_is_cred_sensitive(path)) {
-        printf("[lucas] cred-access · pid=%d path=%s\n", st->fake_pid, path);
-        int target = sentinel_forward_sync(st, SENTINEL_EV_CRED_ACCESS, 0);
-        if (target > 0) sentinel_apply_reply_tier(st, target);
+        printf("[lucas] cred-access · pid=%d path=%s\n", st->synthetic_pid, path);
+        int target = anomaly_forward_sync(st, ANOMALY_EV_CRED_ACCESS, 0);
+        if (target > 0) anomaly_apply_reply_tier(st, target);
     }
 
     /* UNVEIL-CORE · gate by path before resolving the mount.  Map
@@ -950,18 +950,18 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
             return -(int64_t)LUCAS_EACCES_VAL;
     }
 
-    /* TIER1-REVOKE-GATES · in Tier-1 (Ghost), deny any open that asks
+    /* TIER1-REVOKE-GATES · in Tier-1 (Silenced), deny any open that asks
      * for write capability.  Closes the new-open(O_WRONLY) escape hole.
      * O_WRONLY=1, O_RDWR=2 (low bits of accmode); O_CREAT=0x40,
      * O_TRUNC=0x200 on Linux x86_64. */
-    if (st->functor && st->functor->is_ghost) {
+    if (st->functor && st->functor->writes_silenced) {
         uint64_t accmode = flags & LUCAS_O_ACCMODE;
         if (accmode == LX_O_WRONLY || accmode == LX_O_RDWR ||
             (flags & 0x40 /* O_CREAT */) ||
             (flags & 0x200 /* O_TRUNC */)) {
             st->cap_revoke_count++;
             printf("[tier1-revoke] pid=%d open('%s', 0x%lx) · -EACCES (cap_revokes=%u)\n",
-                   st->fake_pid, path, (unsigned long)flags,
+                   st->synthetic_pid, path, (unsigned long)flags,
                    (unsigned int)st->cap_revoke_count);
             return -(int64_t)LUCAS_EACCES_VAL;
         }
@@ -1040,6 +1040,14 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *e = &st->fds[fd];
     int rc = 0;
+
+    /* M4 · the memfd close is NOT a pool ref — close() is immediate and races
+     * ahead of libwayland's buffered wl_buffer.destroy.  The pool is freed by
+     * the wayland refcount (pool.destroy + buffer.destroy) or the teardown
+     * sweep; just clear the back-pointer so a re-close can't dangle. */
+    if (e->is_memfd && e->shm_pool_id >= 0) {
+        e->shm_pool_id = -1;
+    }
 
     switch (e->kind) {
         case LUCAS_FD_STDIO:
@@ -1121,7 +1129,7 @@ int      g_doom_wp_on     = 0;
  * moment its content flips to the foreign mtio.h header ("#ifndef "). */
 lucas_state_t *g_doom_st = NULL;
 static int     g_doom_probe_done = 0;
-/* file-scope VFS read bounce (used by sys_read) so the sentinel can mark it. */
+/* file-scope VFS read bounce (used by sys_read) so the anomaly can mark it. */
 uint8_t g_rd_bounce[4096];
 
 /* ROUND 11 · reliable client-frame read (no dup_and_map window): cnode_copy the
@@ -1153,7 +1161,7 @@ int lucas_reliable_read(lucas_state_t *st, uintptr_t vaddr, void *buf, size_t n)
     return rc;
 }
 
-/* ROUND 10 · SENTINEL TEST. Write a unique marker into the orch staging buffer
+/* ROUND 10 · ANOMALY TEST. Write a unique marker into the orch staging buffer
  * `g_rd_bounce`, then read chocodoom's text frame (0x54b000 → cap 376 → paddr
  * 0x3158000). If the marker appears in the box frame, that buffer is PHYSICALLY
  * the box text frame → arena↔orch double-use CONFIRMED (a freshly-written marker
@@ -1704,13 +1712,13 @@ int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
     int rc = lucas_sotfs_unlink(path);
     if (rc != 0) return (int64_t)rc;
     /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
-     * the deleted path is credential/honey (weighs higher · mass-delete
+     * the deleted path is credential/canary (weighs higher · mass-delete
      * of decoys is a strong ransomware tell).  Burst escalation is
-     * computed sentinel-side. */
+     * computed anomaly-side. */
     {
         uint64_t flag = sotos_path_is_cred_sensitive(path) ? 1u : 0u;
-        int target = sentinel_forward_sync(st, SENTINEL_EV_UNLINK, flag);
-        if (target > 0) sentinel_apply_reply_tier(st, target);
+        int target = anomaly_forward_sync(st, ANOMALY_EV_UNLINK, flag);
+        if (target > 0) anomaly_apply_reply_tier(st, target);
     }
     return 0;
 }
@@ -1747,13 +1755,13 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
     int rc = lucas_sotfs_unlink(path);
     if (rc != 0) return (int64_t)rc;
     /* Spec B · unlink suspicion.  Forward EV_UNLINK with bit0 set when
-     * the deleted path is credential/honey (weighs higher · mass-delete
+     * the deleted path is credential/canary (weighs higher · mass-delete
      * of decoys is a strong ransomware tell).  Burst escalation is
-     * computed sentinel-side. */
+     * computed anomaly-side. */
     {
         uint64_t flag = sotos_path_is_cred_sensitive(path) ? 1u : 0u;
-        int target = sentinel_forward_sync(st, SENTINEL_EV_UNLINK, flag);
-        if (target > 0) sentinel_apply_reply_tier(st, target);
+        int target = anomaly_forward_sync(st, ANOMALY_EV_UNLINK, flag);
+        if (target > 0) anomaly_apply_reply_tier(st, target);
     }
     return 0;
 }
@@ -1863,7 +1871,7 @@ struct lx_iovec { uint64_t iov_base; uint64_t iov_len; };
 /* Vectored write.  Iterate the iovec array, copying each 16-byte entry from
  * the client vspace and delegating the segment to the existing per-fd
  * lucas_sys_write (which validates the fd and the per-iov data pointer via
- * its own lucas_copy_*, and applies the console/FS sentinel boundary).
+ * its own lucas_copy_*, and applies the console/FS anomaly boundary).
  * Partial-return: stop at the first short/error and return bytes so far;
  * return the error only when nothing has been written yet.  iovcnt bounded
  * to [0, IOV_MAX] → -EINVAL. */

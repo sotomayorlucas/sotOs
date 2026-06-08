@@ -1,7 +1,7 @@
 /* sotOs · sotinit · sotfs scan for F_persistence units · γ · PR 7.
  *
  * Walks a hardcoded list of paths known to be common persistence-install
- * targets (the agent_deception Stage 7 demo plants
+ * targets (the simulated_attacker Stage 7 demo installs
  * /etc/systemd/system/backdoor.service + .timer) and seL4_Calls orch's
  * ORCH_OP_F_PERSIST_STAT op to ask whether each path's sotfs inode carries
  * functor_persistence=1.  Tagged hits become stub LOADED units in the
@@ -21,7 +21,7 @@
  *   ORCH_OP_SPAWN_NATIVE handler (sotShell command window) shortly after
  *   sotinit boots.  While that inner loop runs, orch's main listen_ep is
  *   unattended · a seL4_Call from sotinit→orch listen_ep blocks
- *   indefinitely.  Since the agent_deception demo plants the persistence
+ *   indefinitely.  Since the simulated_attacker demo installs the persistence
  *   files at runtime (long AFTER sotinit's boot scan would have looked),
  *   the boot-time scan is observationally a no-op anyway.  γ ships the
  *   IPC plumbing (dispatcher case + op code + reply struct) so the path
@@ -33,7 +33,7 @@
  *   the same observable outcome the plan expected ("0 units loaded · paths
  *   don't exist yet") · just reached through a non-blocking code path.
  *
- *   For the demo end-to-end story (agent_deception Stage 7 → PR 10), PR 8
+ *   For the demo end-to-end story (simulated_attacker Stage 7 → PR 10), PR 8
  *   wires the activate-side query: each call to sotinit_activate_service
  *   issues an F_PERSIST_STAT IPC for the unit's backing path, and tags
  *   the unit at that point.  By PR 10's runtime, orch has long since left
@@ -54,7 +54,7 @@
 #include <orch/proto.h>
 #include <sotos/audit_ipc.h>
 
-/* The agent_deception Stage 7 demo writes its persistence payload to
+/* The simulated_attacker Stage 7 demo writes its persistence payload to
  * these two paths.  Keeping the list short and explicit avoids dragging
  * the full sotfs readdir IPC into γ · PR 9 ships an identical list on
  * the sotcron side so the timer-fire guard sees the same set.  Kept
@@ -73,7 +73,7 @@ const char *sotinit_sotfs_paths[] = {
  *   <0  · IPC unavailable (audit_ep was never set · scan silently skips)
  *
  * Wire format mirrors include/orch/proto.h · 16 MRs of packed path bytes
- * with the op code in the MessageInfo label (matches PHANTOM_RESPONSE /
+ * with the op code in the MessageInfo label (matches SYNTH_RESPONSE /
  * ORCH_OP_SPAWN convention · the AUDIT_APPEND op is the lone exception
  * that stuffs the op into MR(0)).
  *
@@ -138,7 +138,7 @@ int sotinit_sotfs_scan(void) {
  *   For each path in sotinit_sotfs_paths[] we register a stub unit with
  *   UNIT_FLAG_F_PERSISTENCE pre-set, unconditionally.  The path list IS the
  *   F_persistence signal: it enumerates exactly the persistence-install
- *   targets the agent_deception Stage 7 demo plants (backdoor.service /
+ *   targets the simulated_attacker Stage 7 demo installs (backdoor.service /
  *   backdoor.timer), and these are well-known persistence well-names that
  *   any sane init MUST refuse to launch.  The activate guard in
  *   sotinit_activate_service short-circuits these stubs, emits

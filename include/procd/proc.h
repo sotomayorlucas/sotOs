@@ -1,6 +1,6 @@
 /* sotOs · procd · process and thread types · ABI v1.
  *
- * Consumed by procd (writer), orch/lucas/sentinel/sotfs/sotnet (readers).
+ * Consumed by procd (writer), orch/lucas/anomaly/sotfs/sotnet (readers).
  * No malloc; bounded arrays only. Sizes locked by ABI v1.
  *
  * Spec: docs/superpowers/specs/2026-05-26-procd-process-server-design.md §4.
@@ -34,7 +34,7 @@ typedef enum {
 typedef struct {
     /* identidad */
     uint32_t      slot;
-    uint32_t      fake_pid;
+    uint32_t      synthetic_pid;
     uint32_t      real_pid;
     uint32_t      ppid;
     uint32_t      pgid;

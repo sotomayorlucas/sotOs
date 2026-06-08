@@ -26,7 +26,7 @@ static seL4_CPtr    g_in_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
 static vka_object_t g_in_p2c_frames[BYTEPIPE_REGION_PAGES];
 static seL4_CPtr    g_in_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
 
-/* SSH honey shell (Phase B) · the decrypted-shell ring pair · same lifetime. */
+/* SSH canary shell (Phase B) · the decrypted-shell ring pair · same lifetime. */
 static vka_object_t g_shell_in_frames[BYTEPIPE_REGION_PAGES];
 static seL4_CPtr    g_shell_in_ro_caps[BYTEPIPE_REGION_PAGES];
 static vka_object_t g_shell_out_frames[BYTEPIPE_REGION_PAGES];
@@ -118,8 +118,8 @@ int root_map_bytepipe_shm(sotos_env_t *env,
 
 /* N2-T · inbound framed transport · a SECOND ring pair mapped exactly like the
  * outbound pair (reuses alloc_ring/map_ring verbatim · SAME RW/RO direction):
- *   in_c2p (orch -> phantom): RW originals -> orch, RO copies -> responder.
- *   in_p2c (phantom -> orch): RW originals -> responder, RO copies -> orch. */
+ *   in_c2p (orch -> synth): RW originals -> orch, RO copies -> responder.
+ *   in_p2c (synth -> orch): RW originals -> responder, RO copies -> orch. */
 int root_map_bytepipe_shm2(sotos_env_t *env,
                            sel4utils_process_t *orch,
                            sel4utils_process_t *responder)
@@ -144,10 +144,10 @@ int root_map_bytepipe_shm2(sotos_env_t *env,
     return 0;
 }
 
-/* SSH honey shell (Phase B) · a THIRD ring pair carrying the decrypted shell
+/* SSH canary shell (Phase B) · a THIRD ring pair carrying the decrypted shell
  * stream, mapped exactly like the inbound pair (reuses alloc_ring/map_ring).
- *   shell_in  (net-phantom -> orch/busybox): RW originals -> responder, RO -> orch.
- *   shell_out (orch/busybox -> net-phantom): RW originals -> orch,      RO -> responder. */
+ *   shell_in  (net-synth -> orch/busybox): RW originals -> responder, RO -> orch.
+ *   shell_out (orch/busybox -> net-synth): RW originals -> orch,      RO -> responder. */
 int root_map_bytepipe_shm3(sotos_env_t *env,
                            sel4utils_process_t *orch,
                            sel4utils_process_t *responder)
@@ -157,7 +157,7 @@ int root_map_bytepipe_shm3(sotos_env_t *env,
                    BYTEPIPE_REGION_PAGES, "shell_in") != 0) return -2;
     if (alloc_ring(env, g_shell_out_frames, g_shell_out_ro_caps,
                    BYTEPIPE_REGION_PAGES, "shell_out") != 0) return -3;
-    /* shell_in: RW -> responder (net-phantom is the producer), RO -> orch. */
+    /* shell_in: RW -> responder (net-synth is the producer), RO -> orch. */
     if (map_ring(env, responder, NULL, g_shell_in_frames, BYTEPIPE_SHELL_IN_VADDR,
                  seL4_ReadWrite, BYTEPIPE_REGION_PAGES, "shell_in->resp(rw)") != 0) return -4;
     if (map_ring(env, orch, g_shell_in_ro_caps, NULL, BYTEPIPE_SHELL_IN_VADDR,

@@ -1,4 +1,4 @@
-/* sotOs · orch · Wayland L14b xkb keymap pool. Mirrors orch_honey: orch owns a
+/* sotOs · orch · Wayland L14b xkb keymap pool. Mirrors orch_canary: orch owns a
  * baked xkb_v1 keymap blob and maps it READ-ONLY into a Tier-2 client so the
  * synthetic wl_keyboard can deliver a real keymap. */
 #ifndef ORCH_KEYMAP_H

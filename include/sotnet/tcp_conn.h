@@ -81,7 +81,7 @@ struct tcp_conn {
     /* For accept queue · -1 if not on queue, else the LISTEN slot index. */
     int          listen_slot;
 
-    /* δ-2 · originating sotbox fake_pid for sentinel TCP_OPEN attribution.
+    /* δ-2 · originating sotbox synthetic_pid for anomaly TCP_OPEN attribution.
      * 0 = system / passive-open / unattributed. */
     uint32_t     origin_pid;
 };
@@ -156,7 +156,7 @@ uint32_t tcp_now_ms(void);
  * comparisons remain meaningful. */
 void tcp_tick_advance(void);
 
-/* T8 · sentinel audit hook */
+/* T8 · anomaly audit hook */
 void tcp_audit_open(struct tcp_conn *conn);
 
 #endif /* SOTNET_TCP_CONN_H */

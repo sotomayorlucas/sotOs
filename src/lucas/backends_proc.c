@@ -19,7 +19,7 @@
 #include <stdint.h>
 #include <sotos/pidrand.h>   /* P3 · seed st->display_pid for /self/status Pid */
 
-/* Per-companion state pointer · so the backend can read st->fake_pid. */
+/* Per-companion state pointer · so the backend can read st->synthetic_pid. */
 typedef struct {
     struct lucas_state *st;
 } proc_state_t;
@@ -171,7 +171,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         uint32_t pid = 1;
         if (st) {
             if (st->display_pid == 0)
-                st->display_pid = sotos_pid_display((uint32_t)st->fake_pid);
+                st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
             pid = st->display_pid;
         }
 
@@ -194,9 +194,9 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         return 0;
     }
 
-    /* Tier-4 · static /proc files · consistent Ubuntu 20.04 / 5.15 persona.
+    /* Tier-4 · static /proc files · consistent Ubuntu 20.04 / 5.15 response_profile.
      * (cpuinfo/meminfo/version/uptime/loadavg/mounts/net/tcp are served by the
-     * static honey backend; we add only the paths recon tools also expect.) */
+     * static canary backend; we add only the paths recon tools also expect.) */
     {
         static const struct { const char *p; const char *c; } T[] = {
             { "/cmdline",
@@ -216,7 +216,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             { "/sys/kernel/random/uuid",      "7c2e9f10-3a4b-4d5e-9f80-1a2b3c4d5e6f\n" },
             { "/sys/kernel/pid_max",          "4194304\n" },
             /* recon-fidelity · the checks an intruder runs to spot a rootkit /
-             * tampered kernel / network posture (all persona-consistent: a clean
+             * tampered kernel / network posture (all response_profile-consistent: a clean
              * Ubuntu 20.04 / 5.15 database server). */
             { "/sys/kernel/tainted",          "0\n" },   /* clean kernel · no out-of-tree modules */
             { "/sys/kernel/yama/ptrace_scope","1\n" },   /* restricted ptrace · matches invisible=YES */
@@ -285,7 +285,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         uint32_t pid = 1;
         if (st) {
             if (st->display_pid == 0)
-                st->display_pid = sotos_pid_display((uint32_t)st->fake_pid);
+                st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
             pid = st->display_pid;
         }
         int rc = alloc_handle(1, &h);

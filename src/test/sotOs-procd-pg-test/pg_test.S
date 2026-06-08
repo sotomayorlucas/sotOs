@@ -7,14 +7,14 @@
  * getpgid(0).  The "ok" flag is 1 when the loop closes cleanly · sid
  * is positive (no EPERM) and getpgid(0) returns the same value.
  *
- * Why fork-first: a freshly procd-spawned slot has pgid == fake_pid
+ * Why fork-first: a freshly procd-spawned slot has pgid == synthetic_pid
  * (its own group leader · inherited from procd_handle_spawn's defaults).
  * Linux setsid() returns EPERM in that state, mirrored 1:1 by
  * procd_handle_setsid.  fork() copies pgid from parent so the child's
- * pgid still equals the *parent's* fake_pid (procd_handle_fork inherits
- * parent->pgid), which is distinct from the child's own fake_pid · the
+ * pgid still equals the *parent's* synthetic_pid (procd_handle_fork inherits
+ * parent->pgid), which is distinct from the child's own synthetic_pid · the
  * child is no longer a pgrp leader and setsid succeeds, returning the
- * child's fake_pid as the new sid + pgid.
+ * child's synthetic_pid as the new sid + pgid.
  *
  * Stdout shape (a single line, parsed by smoke-procd.sh):
  *   [pg-test] before_pgrp=<pgid> sid=<sid> pgid=<pgid_after> ok=<0|1>
@@ -67,7 +67,7 @@ _start:
 
     /* === step 2b: setpgid(0, 0) · sys 109 ·
      * "make me the leader of a group named after my own pid".  After
-     * setsid above we already are (procd sets pgid=fake_pid in
+     * setsid above we already are (procd sets pgid=synthetic_pid in
      * setsid), so this is a no-op invariant check · its purpose is to
      * exercise the OP_SETPGID announce path so smoke-procd.sh's
      * "[procd] setpgid slot=" pattern fires.  We don't inspect the
@@ -98,7 +98,7 @@ _start:
      *   "[pg-test] before_pgrp=<u32> sid=<i32> pgid=<u32> ok=<0|1>\n"
      *
      * We unroll a simple unsigned decimal printer · the values fit in
-     * 32 bits (procd assigns fake_pid from a monotonic counter <=256).
+     * 32 bits (procd assigns synthetic_pid from a monotonic counter <=256).
      * The "sid=" field can be negative when setsid returns -EPERM ·
      * we handle the sign by checking r13's high bit and emitting '-'.
      *

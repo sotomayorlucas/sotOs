@@ -22,16 +22,16 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # init-cron PR 10 · lucas shellhook execve argv-rewrite fixture.
     "${SHELLHOOK_TEST_BIN}"
     # γ · Stage 7 · F_persistence end-to-end fixture (C-static; the
-    # Python agent_deception.py path can't run today because the
+    # Python simulated_attacker.py path can't run today because the
     # python312 stdlib zip is not populated in the install image).
     "${STAGE7_DEMO_BIN}"
     # POSIX-surface PR 6 · syscall-test fixture (unlink/iov/madvise +
     # console/FS boundary · validates PRs 1-5 at runtime).
     "${SYSCALL_TEST_BIN}"
-    # SENTINEL PR 7 · weighted-score test fixture · drives a sotbox's
+    # ANOMALY PR 7 · weighted-score test fixture · drives a sotbox's
     # suspicion score across T1/T2 (cred + writes + unlink burst) ·
-    # always-on regression proof of the sentinel PR 1-5 scoring engine.
-    "${SENTINEL_TEST_BIN}"
+    # always-on regression proof of the anomaly PR 1-5 scoring engine.
+    "${ANOMALY_TEST_BIN}"
     # SP1 PR 4 · writable-executable-memory test fixture · proves a TRUSTED
     # sotbox can execute memory it mapped RWX (the gating capability for the
     # in-OS C compiler's code generation).  Always-on regression proof of the
@@ -48,24 +48,24 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # L13-D1 · hand-rolled wl_shm zero-copy pixel client fixture.
     "${WL_SHM_BIN}"
     # L14a-D1 · hostile screen-capture client fixture (Tier-2 infostealer sim).
-    "${WL_EVIL_BIN}"
-    # L14a · baked Honey Screenshot asset (GNOME+Files BGRA 256x192).
-    "${HONEY_GNOME_RGBA}"
+    "${WL_CAPTURE_CLIENT_BIN}"
+    # L14a · baked Canary Screenshot asset (GNOME+Files BGRA 256x192).
+    "${CANARY_DESKTOP_RGBA}"
     # L14b · baked xkb_v1 keymap asset (us layout).
     "${KEYMAP_US_XKB}"
     # N1a · real-egress probe fixture.
     "${EGRESS_PROBE_BIN}"
-    # sottrace-v1 · T10 · honey-service listen/accept/recv fixture.
-    "${HONEY_SERVICE_BIN}"
-    # sottrace-v1 · T11 · honey-read Tier-2 fixture (exercises trace_emit_honey).
-    "${HONEY_READ_BIN}"
+    # sottrace-v1 · T10 · canary-service listen/accept/recv fixture.
+    "${CANARY_SERVICE_BIN}"
+    # sottrace-v1 · T11 · canary-read Tier-2 fixture (exercises trace_emit_canary).
+    "${CANARY_READ_BIN}"
     # Pillar-2 P2a · churn-harness fixture (basename hello-linux.bin) · the
     # trivial L1 static-Linux ELF cmd_churn spawns in a tight loop to measure
     # the per-spawn capability leak (baseline before the teardown fix).
     "${LUCAS_HELLO_BIN}"
     # Pillar-2 P2b · fork-bomb gate fixture (basename fork_bomb.bin) · a static
     # ELF that raw-fork()s in a tight loop past SOTBOX_FORK_QUOTA to drive the
-    # anti-DoS freeze + arm-kill path.
+    # anti-DoS quarantine + terminate path.
     "${LUCAS_FORK_BOMB_BIN}"
     # Pillar-3 sottrace-Pro · anti-debug invisibility probe (basename
     # antidbg_probe.bin) · a static ELF that calls ptrace(TRACEME) + reads
@@ -100,19 +100,19 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${SHELLHOOK_TEST_BIN}"
             "${STAGE7_DEMO_BIN}"
             "${SYSCALL_TEST_BIN}"
-            "${SENTINEL_TEST_BIN}"
+            "${ANOMALY_TEST_BIN}"
             "${EXECMAP_TEST_BIN}"
             "${TLS_PROBE_BIN}"
             "${WAYLAND_CONNECT_BIN}"
             "${WAYLAND_SYNC_BIN}"
             "${WAYLAND_INFO_BIN}"
             "${WL_SHM_BIN}"
-            "${WL_EVIL_BIN}"
-            "${HONEY_GNOME_RGBA}"
+            "${WL_CAPTURE_CLIENT_BIN}"
+            "${CANARY_DESKTOP_RGBA}"
             "${KEYMAP_US_XKB}"
             "${EGRESS_PROBE_BIN}"
-            "${HONEY_SERVICE_BIN}"
-            "${HONEY_READ_BIN}"
+            "${CANARY_SERVICE_BIN}"
+            "${CANARY_READ_BIN}"
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_FORK_BOMB_BIN}"
             "${LUCAS_ANTIDBG_BIN}"
@@ -121,19 +121,19 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "$<TARGET_FILE:sotOs-bench_throughput>"
             "$<TARGET_FILE:sotOs-bench_sweep_cost>")
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c honey.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c orch_archive.o
+add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c canary_screenshot.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c orch_archive.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c
     # PR 6 · per-subsystem WAL replay-applies · procd path needs
     # procd/proc.h (which transitively pulls autoconf via sel4/sel4.h)
     # so it builds inside orch's autoconf-aware translation unit set.
-    # replay_sentinel.c + replay_sotnet.c live in sotos-sotfs (no
+    # replay_anomaly.c + replay_sotnet.c live in sotos-sotfs (no
     # autoconf deps); only replay_procd.c lives here.
     ${CMAKE_SOURCE_DIR}/src/sotfs/replay_procd.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/dhcp.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c
-    ${CMAKE_SOURCE_DIR}/src/sotnet/phantom.c
+    ${CMAKE_SOURCE_DIR}/src/sotnet/synth.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/dns.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/tcp_fp.c
@@ -167,10 +167,10 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c
 # sotNet · N1 · DHCP client.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/dhcp.c
     PROPERTIES COMPILE_FLAGS "-Os")
-# sotNet-γ Phase 2 · Phantom Internet stub.
-set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/phantom.c
+# sotNet-γ Phase 2 · Synth Internet stub.
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/synth.c
     PROPERTIES COMPILE_FLAGS "-Os")
-# sotNet-ε Phase 1 · DNS deception honey domain table.
+# sotNet-ε Phase 1 · DNS deception canary domain table.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/dns.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · N2 · TCP-RST visibility responder.
@@ -194,7 +194,7 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_close.c
 # sotNet · T5 · TCP retransmission timer (strong tcp_timer_tick override).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_timer.c
     PROPERTIES COMPILE_FLAGS "-Os")
-# sotNet · T8 · TCP_OPEN sentinel audit hook (strong override of tcp_audit_open).
+# sotNet · T8 · TCP_OPEN anomaly audit hook (strong override of tcp_audit_open).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_audit.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · N3 · IPv6 + ICMPv6 echo + Neighbor Solicitation.

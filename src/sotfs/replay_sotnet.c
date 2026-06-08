@@ -1,20 +1,20 @@
-/* sotOs · sotfs · WAL replay-applies for SOTNET_PHANTOM records (PR 6).
+/* sotOs · sotfs · WAL replay-applies for SOTNET_SYNTH records (PR 6).
  *
- * Walks the WAL region scanning for SOTFS_WAL_KIND_SOTNET_PHANTOM
- * frames and bumps the in-orch phantom counter table for each one
+ * Walks the WAL region scanning for SOTFS_WAL_KIND_SOTNET_SYNTH
+ * frames and bumps the in-orch synth counter table for each one
  * (total redirects, total bytes, per-pid redirects).  The per-pid
  * bump is only applied when src_slot falls inside the bounded
- * 1..ORCH_STATUS_MAX_ENTRIES range · the phantom_replay_bump helper
- * mirrors the same clamp phantom_redirect_emit uses for live calls.
+ * 1..ORCH_STATUS_MAX_ENTRIES range · the synth_replay_bump helper
+ * mirrors the same clamp synth_redirect_emit uses for live calls.
  *
- * We do NOT re-issue the orch ORCH_OP_PHANTOM_REDIRECT IPC to net-
- * phantom · those would queue scripted-persona responses in net-
- * phantom that have nothing to do with the current sotbox stream.
+ * We do NOT re-issue the orch ORCH_OP_SYNTH_REDIRECT IPC to net-
+ * synth · those would queue scripted-response_profile responses in net-
+ * synth that have nothing to do with the current sotbox stream.
  * Replay is silent counter restoration, no side effects on the
  * live deception loop.
  *
  * Runs inside orch's address space (Option B · all replays in-orch).
- * phantom.c is compiled into orch directly (see src/orch/CMakeLists.txt)
+ * synth.c is compiled into orch directly (see src/orch/CMakeLists.txt)
  * so the bump call is a direct local function reference.
  */
 #include <stdio.h>
@@ -23,7 +23,7 @@
 #include <sotfs/crc64.h>
 #include <sotfs/layout.h>
 #include <sotguard/event.h>
-#include <sotnet/phantom.h>
+#include <sotnet/synth.h>
 
 /* α · PR 9 · audit-event bridge · weak-stub override lives in
  * src/orch/main.c.  Declared as `extern` so the C front-end accepts
@@ -41,9 +41,9 @@ int sotnet_wal_replay(void) {
         if (sotfs_storage_read(off, &hdr, sizeof(hdr)) < 0) break;
         if (hdr.seq == 0 || hdr.len < sizeof(hdr)) break;
         if (off + hdr.len > cap) break;
-        if (hdr.kind != SOTFS_WAL_KIND_SOTNET_PHANTOM) { off += hdr.len; continue; }
+        if (hdr.kind != SOTFS_WAL_KIND_SOTNET_SYNTH) { off += hdr.len; continue; }
 
-        sotfs_wal_payload_sotnet_phantom_t p;
+        sotfs_wal_payload_sotnet_synth_t p;
         if (hdr.len - sizeof(hdr) != sizeof(p)) { off += hdr.len; continue; }
         if (sotfs_storage_read(off + sizeof(hdr), &p, sizeof(p)) < 0) {
             off += hdr.len; continue;
@@ -55,12 +55,12 @@ int sotnet_wal_replay(void) {
             continue;
         }
 
-        phantom_replay_bump(p.src_slot, p.bytes_redirected);
+        synth_replay_bump(p.src_slot, p.bytes_redirected);
         restored++;
         off += hdr.len;
     }
 
-    printf("[sotnet] WAL replay · %u phantom entries restored · %u torn\n",
+    printf("[sotnet] WAL replay · %u synth entries restored · %u torn\n",
            restored, skipped_torn);
     return (int)restored;
 }

@@ -21,7 +21,7 @@ typedef enum {
     /* Tier / functor mutation */
     PROCD_EV_TIER_CHANGED       = 0x20,
     PROCD_EV_FUNCTOR_REBOUND    = 0x21,
-    PROCD_EV_PHANTOM_FORK       = 0x22,
+    PROCD_EV_SYNTH_FORK       = 0x22,
     PROCD_EV_DENIED_TIER3       = 0x23,
 
     /* Recoverable errors */
@@ -48,7 +48,7 @@ _Static_assert(sizeof(procd_event_t) == 24, "procd_event_t size must be 24");
 
 /* PR 4 · event ring layout living inside the SHM region at offset
  * hdr->evring_ofs.  Single writer (procd) / multi reader (orch, lucas,
- * sentinel).  head_seq is monotonic; entry index = seq % N.
+ * anomaly).  head_seq is monotonic; entry index = seq % N.
  * Readers maintain their own tail cursor; if they lag more than N/2
  * behind, procd_event_drain reports OVERFLOW and the tail snaps
  * forward (dropping the oldest entries). */
@@ -67,7 +67,7 @@ uint32_t procd_event_drain   (const procd_event_ring_t *r, uint64_t *tail,
 
 /* PR 4 · accessor implemented by shm_init.c; returns NULL before
  * procd_shm_init() has been invoked.  Only meaningful inside procd
- * itself (orch/sentinel/lucas get the base via root delegation). */
+ * itself (orch/anomaly/lucas get the base via root delegation). */
 procd_event_ring_t *procd_shm_ring(void);
 
 #endif /* PROCD_EVENTS_H */

@@ -95,7 +95,7 @@ static sotguard_pid_ctx_t g_ctxs[SOTGUARD_MAX_TRACKED_PIDS];
 #define SG_BURST_WINDOW_NS    1000000ULL
 #define SG_BURST_THRESHOLD    10u
 #define SG_RECON_THRESHOLD    3u
-#define SG_HONEY_THRESHOLD    2u
+#define SG_CANARY_READ_THRESHOLD    2u
 #define SG_RECON_INCREMENT    5u
 
 void sotguard_engine_init(void)
@@ -105,7 +105,7 @@ void sotguard_engine_init(void)
         g_ctxs[i].recon_score   = 0;
         g_ctxs[i].burst_writes  = 0;
         g_ctxs[i].last_write_ts = 0;
-        g_ctxs[i].honey_reads   = 0;
+        g_ctxs[i].canary_reads   = 0;
         g_ctxs[i].in_use        = 0;
         g_ctxs[i].pad[0]        = 0;
         g_ctxs[i].pad[1]        = 0;
@@ -117,7 +117,7 @@ void sotguard_engine_init(void)
  * if the table is full and pid is not already tracked. */
 static sotguard_pid_ctx_t *get_or_alloc_ctx(uint32_t pid)
 {
-    /* Pid 0 is reserved as the "free" sentinel.  Refuse to track it. */
+    /* Pid 0 is reserved as the "free" anomaly.  Refuse to track it. */
     if (pid == 0) {
         return NULL;
     }
@@ -134,7 +134,7 @@ static sotguard_pid_ctx_t *get_or_alloc_ctx(uint32_t pid)
             g_ctxs[i].recon_score   = 0;
             g_ctxs[i].burst_writes  = 0;
             g_ctxs[i].last_write_ts = 0;
-            g_ctxs[i].honey_reads   = 0;
+            g_ctxs[i].canary_reads   = 0;
             g_ctxs[i].in_use        = 1;
             return &g_ctxs[i];
         }
@@ -153,7 +153,7 @@ void sotguard_engine_reset_pid(uint32_t pid)
             g_ctxs[i].recon_score   = 0;
             g_ctxs[i].burst_writes  = 0;
             g_ctxs[i].last_write_ts = 0;
-            g_ctxs[i].honey_reads   = 0;
+            g_ctxs[i].canary_reads   = 0;
             g_ctxs[i].in_use        = 0;
             return;
         }
@@ -211,13 +211,13 @@ int sotguard_engine_eval(const sotguard_event_t *ev,
         break;
     }
 
-    case SG_EV_HONEY_READ: {
-        if (ctx->honey_reads < UINT32_MAX) {
-            ctx->honey_reads += 1;
+    case SG_EV_CANARY_READ: {
+        if (ctx->canary_reads < UINT32_MAX) {
+            ctx->canary_reads += 1;
         }
-        if (ctx->honey_reads >= SG_HONEY_THRESHOLD) {
-            fill_verdict(out, SG_RULE_HONEY_BAITED, ctx->pid, 2,
-                         "honey-baited");
+        if (ctx->canary_reads >= SG_CANARY_READ_THRESHOLD) {
+            fill_verdict(out, SG_RULE_CANARY_TRIPPED, ctx->pid, 2,
+                         "canary-tripped");
             return 1;
         }
         break;

@@ -48,16 +48,16 @@ declare -a CHECKS=(
   "L4·tagline:you are NOT on Linux. you are on sotOs."
   # L5 profile switch
   "L5·profile:\\[vfs\\] profile = UBUNTU"
-  # L6 ghost mode silent rollback
-  "L6·ghost:\\[ghost\\] pid=1 write"
-  "L6·ghost:SILENT \\(rollback #1\\)"
-  # L7 Tier 2 mirror phantom honey content
-  "L7·tier2:\\[vfs\\] TIER 2 · honey content active"
-  "L7·honey:admin:x:1000:1000:Administrator"
-  "L7·honey:backer:x:1001:1001:Backup Service"
-  "L7·honey:ops:x:1002:1002:OpsEng"
-  # L8 honey-access tracking
-  "L8·honey-log:\\[honey\\] pid=1 read /etc/passwd"
+  # L6 silenced mode silent rollback
+  "L6·silenced:\\[silenced\\] pid=1 write"
+  "L6·silenced:SILENT \\(rollback #1\\)"
+  # L7 Tier 2 mirror synth canary content
+  "L7·tier2:\\[vfs\\] TIER 2 · canary content active"
+  "L7·canary:admin:x:1000:1000:Administrator"
+  "L7·canary:backer:x:1001:1001:Backup Service"
+  "L7·canary:ops:x:1002:1002:OpsEng"
+  # L8 canary-access tracking
+  "L8·canary-log:\\[canary\\] pid=1 read /etc/passwd"
   # obsd-β: arc4random CSPRNG seeded at orch bootstrap
   "obsd-β·arc4random:\\[orch\\] arc4random seeded"
   # obsd-γ: guard-page + ASLR jitter log line from lucas_sys_mmap
@@ -68,18 +68,18 @@ declare -a CHECKS=(
   "sotFS-α·demo:HOLA from sotFS-α DPO"
   # sotFS-β: STO transaction log lines wrap each DPO rewrite
   "sotFS-β·sto:\\[sto\\] tx=[0-9]* COMMIT"
-  # A3·sentinel: in-orch rule engine fires write_count > threshold
-  "A3·sentinel:\\[sentinel\\] pid=. · trigger=write_count"
-  # sotFS-η·ricci: Forman-Ricci curvature monitor emits [ricci] line after init
-  "sotFS-η·ricci:\\[ricci\\] op=sotfs:.* mean_k="
-  # sotFS-ζ·plant: honey-planting API plants bait credential file (canary value)
-  "sotFS-ζ·plant:AKIAFAKECANARY0SOTOS"
-  # sotFS-ε·mirror: Tier 2 write silenced by Mirror Phantom branching
-  "sotFS-ε·mirror:\\[mirror\\] pid=. tier=2 · sotfs"
-  # sotFS-ι·functor: deception functor transition log line (sentinel probe fires F_0→F_1)
+  # A3·anomaly: in-orch rule engine fires write_count > threshold
+  "A3·anomaly:\\[anomaly\\] pid=. · trigger=write_count"
+  # sotFS-η·graph_curvature: Forman-Ricci curvature monitor emits [graph-curvature] line after init
+  "sotFS-η·graph_curvature:\\[graph-curvature\\] op=sotfs:.* mean_k="
+  # sotFS-ζ·install: canary-installing API installs bait credential file (canary value)
+  "sotFS-ζ·install:AKIAFAKECANARY0SOTOS"
+  # sotFS-ε·mirror: Tier 2 write silenced by isolated-write path branching
+  "sotFS-ε·mirror:\\[isolated\\] pid=. tier=2 · sotfs"
+  # sotFS-ι·functor: deception functor transition log line (anomaly probe fires F_0→F_1)
   "sotFS-ι·functor:\\[functor\\] pid=. transition .* → F_"
-  # sotFS-γ·wal: WAL emitter fires for committed DPO rewrites (plant is the first at boot)
-  "sotFS-γ·wal:\\[wal\\] tx=. kind=plant"
+  # sotFS-γ·wal: WAL emitter fires for committed DPO rewrites (install is the first at boot)
+  "sotFS-γ·wal:\\[wal\\] tx=. kind=install"
   # virtio-blk Phase 2b: PCI discovery finds the virtio-blk device on bus 0
   "virtio-blk·discovery:\\[virtio-blk\\] FOUND at"
   # virtio-blk Phase 2c: virtqueue init + first block read succeeds
@@ -96,31 +96,31 @@ declare -a CHECKS=(
   "sotNet-β-4·sendto:\\[sotnet-β\\] UDP send"
   # L10 full: PTY VFS backend mounted at /dev/p alongside /proc + / + /tmp
   "L10·pty-mount:installed mount table \\(4 entries"
-  # C5-A: Path-D sentinel-ext spawned · receiving on IPC EP
-  "Path-D·sentinel-spawn:\\[sentinel-ext\\] spawned.*receiving on EP"
-  # C5-A: A3 Phase-B round-trip · orch processes sentinel-driven promotion
-  "A3·round-trip:\\[orch\\] sentinel-driven promotion.*pid="
+  # C5-A: Path-D anomaly-ext spawned · receiving on IPC EP
+  "Path-D·anomaly-spawn:\\[anomaly-ext\\] spawned.*receiving on EP"
+  # C5-A: A3 Phase-B round-trip · orch processes anomaly-driven promotion
+  "A3·round-trip:\\[orch\\] anomaly-driven promotion.*pid="
   # C5-A: sotFS-θ Forman-Ricci RANSOMWARE candidate trigger fires at init
   "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate"
   # C5-A: sotShell mkdir · STO IPC confirms real VFS op (real IPC path)
   "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir"
-  # C5-A: sotShell ls post-mkdir · 8 entries visible after operator-dir planted
+  # C5-A: sotShell ls post-mkdir · 8 entries visible after operator-dir installed
   "sotShell·ls:sotos> ls /tmp.*8 entries"
   # C5-A: sotShell grep command executed against honey-aws-creds
   "sotShell·grep:sotos> grep aws_access /tmp/honey-aws-creds"
   # C5-A: sotShell tail command executed against honey-readme
   "sotShell·tail:sotos> tail /tmp/honey-readme.txt"
-  # γ Phase 3-D-1: close-the-loop · phantom→orch callback fires after persona_dispatch
-  "γ-Phase-3-D·loop:\\[orch\\] phantom.*response · pid="
+  # γ Phase 3-D-1: close-the-loop · synth→orch callback fires after response_profile_dispatch
+  "γ-Phase-3-D·loop:\\[orch\\] synth.*response · pid="
   # C5-A: L4-Phase-C interactive-input polling · scripted demo completes cleanly
   "L4-Phase-C·prompt:\\[sotshell\\] scripted demo complete.*polling for interactive input"
-  # sotNet-ζ: sotShell dns lookup HIT against pre-seeded honey domain (tripwire armed)
+  # sotNet-ζ: sotShell dns lookup HIT against pre-seeded canary domain (tripwire armed)
   "sotShell·dns-lookup:\\[dns\\] HIT · ransomware-pay\\.example"
-  # sotNet-ε Phase 2: orch-side dns_lookup HIT fires sentinel-ext audit event
-  "sentinel·dns-hit:\\[sentinel-ext\\] DNS HIT · operator-lookup honey-domain=malicious-c2"
-  # γ Phase 3-D-2: sotShell phantom-trigger · operator-driven redirect demo acknowledged
-  "sotShell·phantom-trigger:\\[phantom-trigger\\] orch acknowledged"
-  # γ Phase 3-D-2: pending_recv queue · orch enqueues synthetic phantom response for later recvfrom
+  # sotNet-ε Phase 2: orch-side dns_lookup HIT fires anomaly-ext audit event
+  "anomaly·dns-hit:\\[anomaly-ext\\] DNS HIT · operator-lookup canary-domain=malicious-c2"
+  # γ Phase 3-D-2: sotShell synth-trigger · operator-driven redirect demo acknowledged
+  "sotShell·synth-trigger:\\[synth-trigger\\] orch acknowledged"
+  # γ Phase 3-D-2: pending_recv queue · orch enqueues synthetic synth response for later recvfrom
   "γ-Phase-3-D-2·queue:\\[sotnet-γ\\] queued recv · pid="
   # PR1: procd Path D scaffold · banner-and-sleep ELF spawned by root
   "PROCD·alive:\\[procd\\] alive · ep="

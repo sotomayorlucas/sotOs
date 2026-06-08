@@ -18,8 +18,8 @@ microkernel). The container is called a **sotBox**. Every sotBox
 gets a Linux-shaped ABI through a userland translator called
 **LUCAS**, and a three-tier deception state machine called **STAR**
 decides whether the binary sees real state (Tier 0), silenced
-writes (Tier 1 · Ghost Mode), or sentinel-planted honey content
-(Tier 2 · Mirror Phantom).
+writes (Tier 1 · Silenced Mode), or anomaly-installed canary content
+(Tier 2 · isolated-write path).
 
 The killer feature is the asymmetry · **the binary cannot tell
 which tier it is in; the privileged sotShell operator can.** This
@@ -61,15 +61,15 @@ When `just run` boots cleanly you should see, in order:
 | Signal | Source | Meaning |
 |---|---|---|
 | `[orch] BOOTSTRAP · 16 untypeds delegated · vka ready` | orch | root delegated untypeds to orch; the allocator is up |
-| `[orch] PROMOTE pid=N tier 0 → 1 (Ghost Mode · writes silenced)` | orch | STAR promoted a sotBox to Tier 1 |
-| `[ghost] pid=N write(fd=1, ..., M bytes) · SILENT (rollback #K)` | LUCAS | Tier-1 write silently dropped (L6) |
-| `[vfs] TIER 2 · honey content active` | LUCAS VFS | Tier-2 VFS switched to honey backend (L7) |
-| `[honey] pid=N read /etc/passwd · count=1` | LUCAS | Honey-read telemetry per sotBox (L8) |
-| `admin:x:1000:...` + `backer:x:1001:...` + `ops:x:1002:...` | honey | Sentinel-planted users · proof the deception is live |
+| `[orch] PROMOTE pid=N tier 0 → 1 (Silenced Mode · writes silenced)` | orch | STAR promoted a sotBox to Tier 1 |
+| `[silenced] pid=N write(fd=1, ..., M bytes) · SILENT (rollback #K)` | LUCAS | Tier-1 write silently dropped (L6) |
+| `[vfs] TIER 2 · canary content active` | LUCAS VFS | Tier-2 VFS switched to canary backend (L7) |
+| `[canary] pid=N read /etc/passwd · count=1` | LUCAS | Canary-read telemetry per sotBox (L8) |
+| `admin:x:1000:...` + `backer:x:1001:...` + `ops:x:1002:...` | canary | Anomaly-installed users · proof the deception is live |
 | `[vfs] profile = UBUNTU` | LUCAS VFS | L5 profile switch · Ubuntu identity active |
 | `[sotfs-θ] RANSOMWARE candidate · pid=N` | sotFS | Forman-Ricci curvature monitor fired on fixture (L9) |
 | `[vfs] /dev/p mounted · 4 entries` | LUCAS VFS | PTY VFS backend mounted (L10) |
-| `[sentinel-ext] operator promoted pid=N to tier=T` | sentinel-ext | Audit trail from operator-driven tier toggles |
+| `[anomaly-ext] operator promoted pid=N to tier=T` | anomaly-ext | Audit trail from operator-driven tier toggles |
 | `sotos>` | sotShell | Operator console prompt · type `help` for commands |
 
 If `just run` reaches the `sotos>` prompt and a few of the
@@ -102,14 +102,14 @@ under `src/` and is exposed to the seL4 cmake-tool via the
 
 | Subsystem | Role | Key files |
 |---|---|---|
-| `src/root/` | Root task · boots first, sets up the initial untyped pool, spawns the four sibling processes (orch, sentinel, sotnet-sto, net-phantom), delegates EPs between them. | `main.c` · the spawn-and-delegate orchestration |
+| `src/root/` | Root task · boots first, sets up the initial untyped pool, spawns the four sibling processes (orch, anomaly, sotnet-sto, net-synth), delegates EPs between them. | `main.c` · the spawn-and-delegate orchestration |
 | `src/orch/` | Lucas Orchestrator · the central LUCAS+STAR dispatcher. Owns the `sotbox_table`, runs the shared fault loop, dispatches by badge, handles fork/execve/wait4/pipe/dup2, owns the STAR tier promotion. | `main.c`, `fault_loop.c`, `sotbox_table.c`, `bootstrap.c`, `fork.c`, `execve.c`, `pipe.c`, `spawn.c`, `spawn_native.c`, `backends_sotnet.c` |
-| `src/lucas/` | LUCAS library (linked into orch) · Linux ABI translator. Implements the syscall handlers, the VFS, the ELF loader, the /proc backend, the PTY backend, the sentinel rule engine, the obsd-vendored primitives, pledge() templates, sotFS-integrated VFS, sotnet-integrated socket handlers, Python ABI surface. | `dispatch.c`, `handlers_{fs,proc,mem,sched,net,python}.c`, `vfs.c`, `backends_{static,proc,pty,sotfs}.c`, `functor.c`, `sentinel.c`, `pledge.c`, `sto_local.c` |
-| `src/sotshell/` | Operator-side native binary · 18+ commands (sotinfo, list, ls, cat, mkdir, rm, tail, grep, plant, ghost, phantom, promote, kill, sotnet, dns, interactive, …). Queries orch via IPC, drives tier promotion, prints audit trails. |
-| `src/sotnet/` | sotNet stack · UDP routing through sotnet, ghost sendto (Tier 1 silent drop), phantom redirect (Tier 2), STO-backed transactional sendto (δ Phase 1+2), DNS deception (ε Phase 1+2). (compiled into the orch process, not a standalone binary) |
-| `src/net-phantom/` | sotOs-net-phantom · sibling process spawned by root. Receives redirected Tier-2 traffic, dispatches by persona, returns shaped HTTP/DNS responses. Single-threaded server (γ Phase 3-A through D). |
-| `src/sotfs/` | sotFS · graph-rewriting filesystem on DPO foundations · α (graph + rewrites), β (STO transactions), γ (WAL + virtio-blk), ε (Mirror Phantom), ζ (honey planting), η (Ollivier-Ricci curvature), θ (Forman-Ricci rule pack), ι (deception functor). |
-| `src/sentinel/` | sotOs-sentinel · sibling process spawned by root (Path D · ADR-007). Forman-Ricci curvature anomaly detection, tier-promotion driver, pledge audit trail, DNS honey-hit event consumer. |
+| `src/lucas/` | LUCAS library (linked into orch) · Linux ABI translator. Implements the syscall handlers, the VFS, the ELF loader, the /proc backend, the PTY backend, the anomaly rule engine, the obsd-vendored primitives, pledge() templates, sotFS-integrated VFS, sotnet-integrated socket handlers, Python ABI surface. | `dispatch.c`, `handlers_{fs,proc,mem,sched,net,python}.c`, `vfs.c`, `backends_{static,proc,pty,sotfs}.c`, `functor.c`, `anomaly.c`, `pledge.c`, `sto_local.c` |
+| `src/sotshell/` | Operator-side native binary · 18+ commands (sotinfo, list, ls, cat, mkdir, rm, tail, grep, install, silenced, synth, promote, kill, sotnet, dns, interactive, …). Queries orch via IPC, drives tier promotion, prints audit trails. |
+| `src/sotnet/` | sotNet stack · UDP routing through sotnet, silenced sendto (Tier 1 silent drop), synth redirect (Tier 2), STO-backed transactional sendto (δ Phase 1+2), DNS deception (ε Phase 1+2). (compiled into the orch process, not a standalone binary) |
+| `src/net-synth/` | sotOs-net-synth · sibling process spawned by root. Receives redirected Tier-2 traffic, dispatches by response_profile, returns shaped HTTP/DNS responses. Single-threaded server (γ Phase 3-A through D). |
+| `src/sotfs/` | sotFS · graph-rewriting filesystem on DPO foundations · α (graph + rewrites), β (STO transactions), γ (WAL + virtio-blk), ε (isolated-write path), ζ (canary installing), η (Ollivier-Ricci curvature), θ (Forman-Ricci rule pack), ι (deception functor). |
+| `src/anomaly/` | sotOs-anomaly · sibling process spawned by root (Path D · ADR-007). Forman-Ricci curvature anomaly detection, tier-promotion driver, pledge audit trail, DNS canary-hit event consumer. |
 | `src/sto/` | sotOs-sto · transactional object server (OCC). Used by sotFS-β to wrap DPO rewrites and by sotNet-δ to wrap each sendto. Real OCC implementation with bounded registry. |
 | `src/sotos/` | OpenBSD-lineage vendored primitives · strlcpy / strlcat (obsd-α), arc4random + ChaCha20 PRNG (obsd-β), mmap guard pages + ASLR jitter (obsd-γ). |
 | `src/test/` | Test fixtures · `lucas_hello` (static Linux hello-world ELF), `lucas_fork_test` (static asm fork+wait4), `lucas_busybox` (Alpine static busybox), etc. |
@@ -187,7 +187,7 @@ The script:
    a temp log.
 3. Greps for **46 distinct signature lines** (today's count · grows
    with each milestone) spanning the L1-L10 minimal-viable
-   workstreams plus sotFS, sotNet, sotShell, sentinel demos.
+   workstreams plus sotFS, sotNet, sotShell, anomaly demos.
 4. Prints `Summary: 46 passed, 0 failed` on success, or names the
    missing signatures on failure.
 
@@ -273,7 +273,7 @@ already shipped) but the format is the template for new work.
 ### Commits
 
 - **Conventional commits.** Subject = `<type>(<scope>): <subject>`,
-  e.g. `feat(sotnet): γ Phase 3-A · sotOs-net-phantom sibling spawn (Path D)`.
+  e.g. `feat(sotnet): γ Phase 3-A · sotOs-net-synth sibling spawn (Path D)`.
 - Types in use today · `feat`, `fix`, `docs`, `test`, `refactor`,
   `chore`, `build`, `style`, `formal`, `milestone`, `bench`,
   `debug`, `checkpoint`, `scripts`. (See `git log --oneline` for

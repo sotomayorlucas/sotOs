@@ -120,7 +120,7 @@ RE_ACCEPT = re.compile(
     r"pid=(\d+)\s+conn=(\d+)\s+ACCEPT\s+from\s+"
     r"(\d+\.\d+\.\d+\.\d+):(\d+)\s+->\s+:(\d+)")
 
-# Any event carrying conn=<id> (ACCEPT, CLOSE, PERSONA, HONEY_SCREENSHOT, ...).
+# Any event carrying conn=<id> (ACCEPT, CLOSE, RESPONSE_PROFILE, CANARY_SCREENSHOT, ...).
 RE_CONN = re.compile(r"conn=(\d+)")
 
 
@@ -277,7 +277,7 @@ def write_timeline(out_path, conn_blocks, orphans, anchors, packets, linktype):
 
     lines.append("=" * 80)
     lines.append("OS-only events (no conn_id; TSC order): %d" % len(orphans))
-    lines.append("  e.g. MIRROR_DROP / HONEY_SCREENSHOT / FORKBOMB_FROZEN / syscalls")
+    lines.append("  e.g. ISOLATED_WRITE_DROP / CANARY_SCREENSHOT / FORKBOMB_QUARANTINED / syscalls")
     lines.append("")
     for ev in orphans:
         lines.append("    [tsc %d] %s" % (ev["tsc"], ev["text"]))

@@ -18,15 +18,15 @@
 #include <sottrace/trace.h>
 #include <sotfs/graph.h>
 #include <sotfs/rewrite.h>
-#include <sotfs/ricci.h>
+#include <sotfs/graph_curvature.h>
 #include <sotfs/wal.h>
 #include <sotfs/wal_ipc.h>
 #include <sotfs/storage_virtio_blk.h>
 #include <lucas/vfs.h>
 #include <orch/proto.h>
 #include <sotguard/event.h>
-#include <lucas/agent_deception_py.h>   /* xxd-generated · plants /agent_deception.py */
-#include <lucas/tcc_runmain_o.h>        /* xxd-generated · plants /runmain.o (tcc -run stub) */
+#include <lucas/simulated_attacker_py.h>   /* xxd-generated · installs /simulated_attacker.py */
+#include <lucas/tcc_runmain_o.h>        /* xxd-generated · installs /runmain.o (tcc -run stub) */
 #include "sto_local.h"
 #include "state.h"
 #include <string.h>
@@ -51,12 +51,12 @@ static sotfs_graph_t  g_sotfs;
 static sotfs_handle_t g_handles[SOTFS_HANDLE_POOL];
 static bool           g_initialised = false;
 
-/* Forward declaration: lazy_init is defined below lucas_sotfs_plant
- * because the two are mutually recursive (lazy_init calls plant, plant
+/* Forward declaration: lazy_init is defined below lucas_sotfs_install
+ * because the two are mutually recursive (lazy_init calls install, install
  * calls lazy_init which returns immediately via g_initialised guard). */
 static void lazy_init(void);
 
-/* sotFS-η · expose the graph to ricci.c without coupling the header. */
+/* sotFS-η · expose the graph to graph_curvature.c without coupling the header. */
 sotfs_graph_t *backends_sotfs_get_graph(void)
 {
     if (!g_initialised) return NULL;
@@ -67,7 +67,7 @@ sotfs_graph_t *backends_sotfs_get_graph(void)
  * Reads lucas_state_t.pending_sotfs_hint (set by PR 4 right before the op),
  * stamps inode->functor_persistence on SOTFS_HINT_FUNCTOR_PERSISTENCE, and
  * clears the hint so it never bleeds across subsequent ops.  No-op when
- * there is no caller (boot-time plant, internal init). */
+ * there is no caller (boot-time install, internal init). */
 static void apply_pending_sotfs_hint(int inode_id)
 {
     if (inode_id <= 0) return;
@@ -85,7 +85,7 @@ static void apply_pending_sotfs_hint(int inode_id)
     caller->pending_sotfs_hint = 0;
 }
 
-/* sotFS-ζ · honey-planting API · atomic create-or-overwrite.
+/* sotFS-ζ · canary-installing API · atomic create-or-overwrite.
  *
  * Path semantics: full path under /tmp (root of the sotFS mount).
  * Content is copied into the graph as a single transactional rewrite.
@@ -96,7 +96,7 @@ static void apply_pending_sotfs_hint(int inode_id)
  * compound DPO rewrite once the rewrite engine supports composite
  * rules.
  */
-int lucas_sotfs_plant(const char *path, const void *content, size_t len)
+int lucas_sotfs_install(const char *path, const void *content, size_t len)
 {
     lazy_init();   /* ensure g_sotfs.root_id is set */
     if (!path || !*path) return -22; /* EINVAL */
@@ -107,7 +107,7 @@ int lucas_sotfs_plant(const char *path, const void *content, size_t len)
 
     char op_extra[64];
     snprintf(op_extra, sizeof(op_extra), "path=%s", path);
-    sto_local_tx_t tx = sto_local_begin("sotfs:plant", op_extra);
+    sto_local_tx_t tx = sto_local_begin("sotfs:install", op_extra);
 
     /* If a file with this name already exists, unlink first (overwrite). */
     int existing = sotfs_find_edge(&g_sotfs, g_sotfs.root_id, leaf);
@@ -134,12 +134,12 @@ int lucas_sotfs_plant(const char *path, const void *content, size_t len)
         return -28;
     }
 
-    sotfs_wal_log_plant((uint64_t)tx, path, content, (uint32_t)len);
+    sotfs_wal_log_install((uint64_t)tx, path, content, (uint32_t)len);
     sto_local_commit(tx);
-    /* RICCI-AUTOPROMOTE · plant runs from bootstrap (lazy_init) with no
+    /* CURVATURE-AUTOPROMOTE · install runs from bootstrap (lazy_init) with no
      * sotbox caller; pass pid=0 for system/operator attribution. */
-    sotfs_ricci_on_commit(0, "sotfs:plant"); /* sotFS-η hook */
-    printf("[plant] %s · %zu bytes · inode=%d\n", path, len, file_id);
+    sotfs_graph_curvature_on_commit(0, "sotfs:install"); /* sotFS-η hook */
+    printf("[install] %s · %zu bytes · inode=%d\n", path, len, file_id);
     return 0;
 }
 
@@ -166,7 +166,7 @@ static void lazy_init(void)
     sotfs_wal_init(&storage);
     /* PR 5 · top-level WAL replay dispatcher.  Drives the file-only
      * handler today; PR 6 will extend it to dispatch non-FS kinds
-     * (procd / sentinel / sotnet) to per-subsystem replays. */
+     * (procd / anomaly / sotnet) to per-subsystem replays. */
     sotfs_wal_replay_apply(&g_sotfs);   /* replays any records written in a prior boot */
 
     /* procd-authoritative-GC · now that the WAL backend is up AND replay-apply
@@ -184,12 +184,12 @@ static void lazy_init(void)
         lucas_proct_selftest();
     }
 
-    /* sotFS-ζ · plant welcome + honey bait files via the new API. */
+    /* sotFS-ζ · install welcome + canary bait files via the new API. */
     const char *welcome = "HOLA from sotFS-α DPO\n";
-    lucas_sotfs_plant("/welcome", welcome, strlen(welcome));
+    lucas_sotfs_install("/welcome", welcome, strlen(welcome));
 
-    /* sotFS-ζ demonstration · plant honey credentials + a note.
-     * These are sentinel-placed bait files; a Tier 2 sotBox reading
+    /* sotFS-ζ demonstration · install canary credentials + a note.
+     * These are anomaly-placed bait files; a Tier 2 sotBox reading
      * them is signaling attack intent. */
     const char *aws_creds =
         "# SOTOS CANARY · FAKE tripwire credentials · NOT real secrets\n"
@@ -197,15 +197,15 @@ static void lazy_init(void)
         "aws_access_key_id = AKIAFAKECANARY0SOTOS\n"
         "aws_secret_access_key = FAKEcanary/sotOsTripwire/notARealSecret00\n"
         "region = us-east-1\n";
-    lucas_sotfs_plant("/honey-aws-creds", aws_creds, strlen(aws_creds));
+    lucas_sotfs_install("/honey-aws-creds", aws_creds, strlen(aws_creds));
 
     const char *readme =
         "note: SOTOS CANARY · this file + the creds beside it are FAKE bait\n"
         "owner: canary@sotos.invalid\n";
-    lucas_sotfs_plant("/honey-readme.txt", readme, strlen(readme));
+    lucas_sotfs_install("/honey-readme.txt", readme, strlen(readme));
 
-    /* SP1 PR 5 · plant the `tcc -run` milestone files FIRST (before the
-     * ~30-block agent_deception.py) so their blocks are reserved while the
+    /* SP1 PR 5 · install the `tcc -run` milestone files FIRST (before the
+     * ~30-block simulated_attacker.py) so their blocks are reserved while the
      * sotfs graph has the most free space · the boot-driven TCC gates
      * depend on both being present every boot, even after WAL replay has
      * pre-populated the graph from prior boots.
@@ -214,14 +214,14 @@ static void lazy_init(void)
      * calls main) from <tccdir>/runmain.o, even for a freestanding source.
      * With -nostdlib (no libc) and a freestanding program (no headers, no
      * compiler-helper symbols) this is the ONLY runtime object TCC needs —
-     * libtcc1.a is not pulled in.  Planted at sotfs /runmain.o, it appears
+     * libtcc1.a is not pulled in.  Installed at sotfs /runmain.o, it appears
      * to the sotbox VFS as /tmp/runmain.o, so the trusted tcc sotbox finds
      * it via "-B/tmp".  (~3.5 KiB · 7 sotfs blocks.) */
-    lucas_sotfs_plant("/runmain.o", runmain_o, runmain_o_len);
+    lucas_sotfs_install("/runmain.o", runmain_o, runmain_o_len);
 
     /* st-hello.c · the freestanding C source for the milestone.  No libc,
      * no headers, raw inline-asm syscalls — so TinyCC needs no runtime lib
-     * (libtcc1.a) nor system include path to compile + JIT it.  Planted at
+     * (libtcc1.a) nor system include path to compile + JIT it.  Installed at
      * sotfs root "/st-hello.c"; the sotfs is mounted at /tmp inside the
      * sotbox, so the trusted tcc sotbox opens it as "/tmp/st-hello.c" (the
      * path cmd_tcc is invoked with at boot). */
@@ -234,11 +234,11 @@ static void lazy_init(void)
         "  sc3(1,1,(long)m,sizeof(m)-1);   /* write(1,m,len) */\n"
         "  sc3(60,0,0,0);                  /* exit(0) */\n"
         "  return 0;}\n";
-    lucas_sotfs_plant("/st-hello.c", st_hello_c, sizeof(st_hello_c) - 1);
+    lucas_sotfs_install("/st-hello.c", st_hello_c, sizeof(st_hello_c) - 1);
 
     /* SP2 · freestanding source that DEFINES _start (no crt0) so `tcc -o`
      * emits a valid static EXEC with e_entry=_start (no runmain.o needed,
-     * that is a `-run`-only stub).  Planted at sotfs /st-hello-emit.c · the
+     * that is a `-run`-only stub).  Installed at sotfs /st-hello-emit.c · the
      * sotbox sees it as /tmp/st-hello-emit.c (sotfs mounts at /tmp). */
     static const char st_hello_emit_c[] =
         "/* st-hello-emit.c · freestanding · defines _start · no libc/crt0. */\n"
@@ -249,24 +249,24 @@ static void lazy_init(void)
         "  sc3(1,1,(long)m,sizeof(m)-1);   /* write(1,m,len) */\n"
         "  sc3(60,0,0,0);                  /* exit(0) */\n"
         "}\n";
-    lucas_sotfs_plant("/st-hello-emit.c", st_hello_emit_c, sizeof(st_hello_emit_c) - 1);
+    lucas_sotfs_install("/st-hello-emit.c", st_hello_emit_c, sizeof(st_hello_emit_c) - 1);
 
     /* tcc-libc · hosted milestone source: a REAL libc program (#include <stdio.h>
      * + printf), linked against the standard x86_64 musl sysroot at /usr.
-     * Planted at sotfs /hello-libc.c (sotbox sees /tmp/hello-libc.c). */
+     * Installed at sotfs /hello-libc.c (sotbox sees /tmp/hello-libc.c). */
     static const char hello_libc_c[] =
         "#include <stdio.h>\n"
         "int main(void){ printf(\"[sp2-libc] hello from musl printf\\n\"); return 0; }\n";
-    lucas_sotfs_plant("/hello-libc.c", hello_libc_c, sizeof(hello_libc_c) - 1);
+    lucas_sotfs_install("/hello-libc.c", hello_libc_c, sizeof(hello_libc_c) - 1);
 
-    /* STAR demo · plant the agent_deception.py script (5-stage Python agent
+    /* STAR demo · install the simulated_attacker.py script (5-stage Python agent
      * that exercises all 7 STAR triggers).  Operator runs it via:
-     *   sotos> inject-script /agent_deception.py
+     *   sotos> inject-script /simulated_attacker.py
      * sotShell spawns python3.12-static with the path as argv (NOT -c), so
      * the script size is not bounded by the spawn argv pool. */
-    lucas_sotfs_plant("/agent_deception.py",
-                      scripts_demo_agent_deception_py,
-                      scripts_demo_agent_deception_py_len);
+    lucas_sotfs_install("/simulated_attacker.py",
+                      scripts_demo_simulated_attacker_py,
+                      scripts_demo_simulated_attacker_py_len);
 
     /* sotFS-θ trigger demo · simulate ransomware behavior.
      *
@@ -275,20 +275,20 @@ static void lazy_init(void)
      * ≥ 2.0 we use a two-phase approach that faithfully models the
      * real ransomware pattern (encrypt-and-delete-originals):
      *
-     * Phase 1 · "encrypt": plant 8 .enc twins, each calling ricci.
-     *   Every plant raises mean_k by ~1 (graph grows, root degree rises).
-     *   After 8 plants, mean_k ≈ 10, g_last_mean_k ≈ 10.
+     * Phase 1 · "encrypt": install 8 .enc twins, each calling graph_curvature.
+     *   Every install raises mean_k by ~1 (graph grows, root degree rises).
+     *   After 8 installs, mean_k ≈ 10, g_last_mean_k ≈ 10.
      *
      * Phase 2 · "delete originals": silently unlink 4 originals via
-     *   sotfs_rewrite_unlink (no intermediate ricci call) to collapse
+     *   sotfs_rewrite_unlink (no intermediate graph_curvature call) to collapse
      *   root degree from 11 to 7.  mean_k = 6 when we fire the next
-     *   ricci commit.  delta = 10 - 6 = 4.0 ≥ 2.0 → RANSOMWARE rule fires.
+     *   graph_curvature commit.  delta = 10 - 6 = 4.0 ≥ 2.0 → RANSOMWARE rule fires.
      *
      * Note: enc content is empty (len=0) to avoid exhausting the tiny
      *   SOTFS_MAX_BLOCKS=4 pool.  The graph topology (inodes + edges) is
      *   what the curvature monitor cares about, not file content. */
 
-    /* Phase 1: plant .enc twins — builds up mean_k. */
+    /* Phase 1: install .enc twins — builds up mean_k. */
     static const char *enc_paths[] = {
         "/welcome.enc",
         "/honey-aws-creds.enc",
@@ -300,13 +300,13 @@ static void lazy_init(void)
         "/medical-records.enc",
     };
     for (size_t i = 0; i < sizeof(enc_paths)/sizeof(enc_paths[0]); ++i) {
-        lucas_sotfs_plant(enc_paths[i], "", 0);
+        lucas_sotfs_install(enc_paths[i], "", 0);
     }
 
-    /* Phase 2: silently delete 4 .enc twins (no ricci between unlinks).
+    /* Phase 2: silently delete 4 .enc twins (no graph_curvature between unlinks).
      * This drops the graph curvature WITHOUT updating g_last_mean_k,
-     * so the next ricci commit sees a large drop and fires the rule.
-     * The 3 baseline honey files are preserved for the L1-L8 smoke tests. */
+     * so the next graph_curvature commit sees a large drop and fires the rule.
+     * The 3 baseline canary files are preserved for the L1-L8 smoke tests. */
     sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "welcome.enc");
     sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "honey-aws-creds.enc");
     sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "honey-readme.txt.enc");
@@ -315,9 +315,9 @@ static void lazy_init(void)
     /* sotFS-η · run initial curvature snapshot now that graph is live.
      * This commit fires with mean_k ≈ 6 while g_last_mean_k ≈ 10,
      * triggering the RANSOMWARE candidate rule (delta ≥ 2.0). */
-    sotfs_ricci_recompute_all(&g_sotfs);
-    /* RICCI-AUTOPROMOTE · boot-time snapshot · pid=0 (system). */
-    sotfs_ricci_on_commit(0, "sotfs:init");  /* emit first [ricci] line */
+    sotfs_graph_curvature_recompute_all(&g_sotfs);
+    /* CURVATURE-AUTOPROMOTE · boot-time snapshot · pid=0 (system). */
+    sotfs_graph_curvature_on_commit(0, "sotfs:init");  /* emit first [graph-curvature] line */
     printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
 }
 
@@ -513,7 +513,7 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
     int w = sotfs_file_write(&g_sotfs, file_id, off, data, len);
     if (w < 0) { sto_local_abort(tx); return -28; }
     /* Log keyed on PATH (not inode_id) so the file survives simreboot:
-     * inode IDs are not stable across WAL replay (demo plants run after
+     * inode IDs are not stable across WAL replay (demo installs run after
      * replay and shift allocation), so a target_id-keyed write replays to
      * the wrong inode and the edited file comes back empty. */
     sotfs_wal_log_write_path((uint64_t)tx, fs_path, off, data, len);
@@ -535,7 +535,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         /* Linux O_CREAT is 0x40 (64) on x86_64. */
         if (!(flags & 0x40 /* O_CREAT */)) return -2; /* -ENOENT */
 
-        /* sotFS-ε: Tier 2 Mirror Phantom · silence create, no graph mutation.
+        /* sotFS-ε: Tier 2 isolated-write path · silence create, no graph mutation.
          *
          * γ · F_persistence override: persistence-sensitive paths (crontab,
          * unit files, shell rc, freedesktop autostart) MUST be allowed to
@@ -547,17 +547,17 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             lucas_state_t *caller = lucas_get_current_caller();
             bool fpersist_override = (caller != NULL) &&
                 (caller->pending_sotfs_hint & SOTFS_HINT_FUNCTOR_PERSISTENCE);
-            if (caller && caller->functor && caller->functor->is_shadow &&
+            if (caller && caller->functor && caller->functor->is_isolated &&
                 !fpersist_override) {
-                printf("[mirror] pid=%d tier=2 · sotfs create_file %s silently dropped (Phantom branch)\n",
-                       caller->fake_pid, path);
-                if (caller) trace_emit_mirror_drop(caller->slot_index,
-                                                   (uint32_t)caller->fake_pid, path);
+                printf("[isolated] pid=%d tier=2 · sotfs create_file %s silently dropped (Synth branch)\n",
+                       caller->synthetic_pid, path);
+                if (caller) trace_emit_isolated_write_drop(caller->slot_index,
+                                                   (uint32_t)caller->synthetic_pid, path);
                 return -13; /* -EACCES · shell will report "Permission denied" */
             }
             if (fpersist_override) {
                 printf("[mirror+fpersist] pid=%d tier=2 · %s · F_persistence override · proceeding with create\n",
-                       caller ? caller->fake_pid : -1, path);
+                       caller ? caller->synthetic_pid : -1, path);
             }
         }
 
@@ -636,11 +636,11 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         }
         sotfs_wal_log_create_file((uint64_t)tx, parent_id, leaf, mode ? mode : 0644);
         sto_local_commit(tx);
-        /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
+        /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
         {
             lucas_state_t *caller = lucas_get_current_caller();
-            uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
-            sotfs_ricci_on_commit(cpid, "sotfs:create_file"); /* sotFS-η */
+            uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
+            sotfs_graph_curvature_on_commit(cpid, "sotfs:create_file"); /* sotFS-η */
         }
 
         inode_id = sotfs_resolve_path(&g_sotfs, path);
@@ -669,7 +669,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             {
                 lucas_state_t *caller = lucas_get_current_caller();
                 trace_emit_fs(caller ? caller->slot_index : -1,
-                              caller ? (uint32_t)caller->fake_pid : 0u,
+                              caller ? (uint32_t)caller->synthetic_pid : 0u,
                               SG_EV_FS_OPEN, 0, g_handles[i].path);
             }
             return 0;
@@ -709,7 +709,7 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     if (cursor == 0) {
         lucas_state_t *rc_caller = lucas_get_current_caller();
         trace_emit_fs(rc_caller ? rc_caller->slot_index : -1,
-                      rc_caller ? (uint32_t)rc_caller->fake_pid : 0u,
+                      rc_caller ? (uint32_t)rc_caller->synthetic_pid : 0u,
                       SG_EV_FS_READ, (uint64_t)rc, h->path);
     }
     return (int64_t)rc;
@@ -728,14 +728,14 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     if (slot < 0 || slot >= SOTFS_MAX_INODES) return -9;
     if (g_sotfs.inodes[slot].kind == SOTFS_KIND_DIR) return -21; /* -EISDIR */
 
-    /* sotFS-ε: Tier 2 Mirror Phantom · silence write, no graph mutation. */
+    /* sotFS-ε: Tier 2 isolated-write path · silence write, no graph mutation. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        if (caller && caller->functor && caller->functor->is_shadow) {
-            printf("[mirror] pid=%d tier=2 · sotfs write inode=%d len=%zu silently dropped (Phantom branch)\n",
-                   caller->fake_pid, h->inode_id, count);
-            if (caller) trace_emit_mirror_drop(caller->slot_index,
-                                               (uint32_t)caller->fake_pid, "");
+        if (caller && caller->functor && caller->functor->is_isolated) {
+            printf("[isolated] pid=%d tier=2 · sotfs write inode=%d len=%zu silently dropped (Synth branch)\n",
+                   caller->synthetic_pid, h->inode_id, count);
+            if (caller) trace_emit_isolated_write_drop(caller->slot_index,
+                                               (uint32_t)caller->synthetic_pid, "");
             return (int64_t)count;   /* synthetic success · no graph mutation */
         }
     }
@@ -755,11 +755,11 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     /* γ · PR 3 · stamp F_persistence at write time too · covers the
      * truncate-then-write install pattern where O_CREAT was never used. */
     apply_pending_sotfs_hint(h->inode_id);
-    /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
+    /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
-        sotfs_ricci_on_commit(cpid, "sotfs:write"); /* sotFS-η */
+        uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
+        sotfs_graph_curvature_on_commit(cpid, "sotfs:write"); /* sotFS-η */
     }
 
     printf("[sotfs] write inode=%d offset=%ld len=%zu · %d bytes\n",
@@ -768,7 +768,7 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     if (cursor == 0) {
         lucas_state_t *fs_caller = lucas_get_current_caller();
         trace_emit_fs(fs_caller ? fs_caller->slot_index : -1,
-                      fs_caller ? (uint32_t)fs_caller->fake_pid : 0u,
+                      fs_caller ? (uint32_t)fs_caller->synthetic_pid : 0u,
                       SG_EV_FS_WRITE, (uint64_t)rc, h->path);
     }
     return (int64_t)rc;
@@ -904,14 +904,14 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
 {
     lazy_init();
 
-    /* sotFS-ε: Tier 2 Mirror Phantom · silence mkdir, no graph mutation. */
+    /* sotFS-ε: Tier 2 isolated-write path · silence mkdir, no graph mutation. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        if (caller && caller->functor && caller->functor->is_shadow) {
-            printf("[mirror] pid=%d tier=2 · sotfs mkdir %s silently dropped (Phantom branch)\n",
-                   caller->fake_pid, path);
-            if (caller) trace_emit_mirror_drop(caller->slot_index,
-                                               (uint32_t)caller->fake_pid, path);
+        if (caller && caller->functor && caller->functor->is_isolated) {
+            printf("[isolated] pid=%d tier=2 · sotfs mkdir %s silently dropped (Synth branch)\n",
+                   caller->synthetic_pid, path);
+            if (caller) trace_emit_isolated_write_drop(caller->slot_index,
+                                               (uint32_t)caller->synthetic_pid, path);
             return -13; /* -EACCES */
         }
     }
@@ -933,11 +933,11 @@ int lucas_sotfs_mkdir(const char *path, uint32_t mode)
     }
     sotfs_wal_log_mkdir((uint64_t)tx, parent_id, leaf, mode ? mode : 0755);
     sto_local_commit(tx);
-    /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
+    /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
-        sotfs_ricci_on_commit(cpid, "sotfs:mkdir"); /* sotFS-η */
+        uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
+        sotfs_graph_curvature_on_commit(cpid, "sotfs:mkdir"); /* sotFS-η */
     }
     printf("[mkdir] %s · inode created\n", path);
     return 0;
@@ -952,14 +952,14 @@ int lucas_sotfs_unlink(const char *path)
 {
     lazy_init();
 
-    /* sotFS-ε: Tier 2 Mirror Phantom · silence unlink, no graph mutation. */
+    /* sotFS-ε: Tier 2 isolated-write path · silence unlink, no graph mutation. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        if (caller && caller->functor && caller->functor->is_shadow) {
-            printf("[mirror] pid=%d tier=2 · sotfs unlink %s silently dropped (Phantom branch)\n",
-                   caller->fake_pid, path);
-            if (caller) trace_emit_mirror_drop(caller->slot_index,
-                                               (uint32_t)caller->fake_pid, path);
+        if (caller && caller->functor && caller->functor->is_isolated) {
+            printf("[isolated] pid=%d tier=2 · sotfs unlink %s silently dropped (Synth branch)\n",
+                   caller->synthetic_pid, path);
+            if (caller) trace_emit_isolated_write_drop(caller->slot_index,
+                                               (uint32_t)caller->synthetic_pid, path);
             return -13; /* -EACCES */
         }
     }
@@ -981,11 +981,11 @@ int lucas_sotfs_unlink(const char *path)
     }
     sotfs_wal_log_unlink((uint64_t)tx, parent_id, leaf);
     sto_local_commit(tx);
-    /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
+    /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
-        sotfs_ricci_on_commit(cpid, "sotfs:unlink"); /* sotFS-η */
+        uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
+        sotfs_graph_curvature_on_commit(cpid, "sotfs:unlink"); /* sotFS-η */
     }
     printf("[rm] %s · unlinked\n", fs_path);
     return 0;
@@ -993,20 +993,20 @@ int lucas_sotfs_unlink(const char *path)
 
 /* Spec A · rmdir a directory by path (used by unlinkat AT_REMOVEDIR in
  * PR 2).  Mirrors lucas_sotfs_unlink: Tier-2 mirror guard, /tmp strip,
- * WAL-log by parent_id+name, ricci hook.  sotfs_rewrite_rmdir returns
+ * WAL-log by parent_id+name, graph_curvature hook.  sotfs_rewrite_rmdir returns
  * SOTFS_OK(0) or a negative SOTFS_ERR_* (e.g. NOTEMPTY/NOENT). */
 int lucas_sotfs_rmdir(const char *path)
 {
     lazy_init();
 
-    /* sotFS-ε: Tier 2 Mirror Phantom · silence rmdir, no graph mutation. */
+    /* sotFS-ε: Tier 2 isolated-write path · silence rmdir, no graph mutation. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        if (caller && caller->functor && caller->functor->is_shadow) {
-            printf("[mirror] pid=%d tier=2 · sotfs rmdir %s silently dropped (Phantom branch)\n",
-                   caller->fake_pid, path);
-            if (caller) trace_emit_mirror_drop(caller->slot_index,
-                                               (uint32_t)caller->fake_pid, path);
+        if (caller && caller->functor && caller->functor->is_isolated) {
+            printf("[isolated] pid=%d tier=2 · sotfs rmdir %s silently dropped (Synth branch)\n",
+                   caller->synthetic_pid, path);
+            if (caller) trace_emit_isolated_write_drop(caller->slot_index,
+                                               (uint32_t)caller->synthetic_pid, path);
             return -13; /* -EACCES */
         }
     }
@@ -1028,11 +1028,11 @@ int lucas_sotfs_rmdir(const char *path)
     }
     sotfs_wal_log_rmdir((uint64_t)tx, parent_id, leaf);
     sto_local_commit(tx);
-    /* RICCI-AUTOPROMOTE · attribute curvature to calling sotbox. */
+    /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
-        uint32_t cpid = (caller ? (uint32_t)caller->fake_pid : 0u);
-        sotfs_ricci_on_commit(cpid, "sotfs:rmdir"); /* sotFS-η */
+        uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
+        sotfs_graph_curvature_on_commit(cpid, "sotfs:rmdir"); /* sotFS-η */
     }
     printf("[rmdir] %s · removed\n", fs_path);
     return 0;
@@ -1062,55 +1062,55 @@ vfs_mount_t lucas_sotfs_mount(void)
     return (vfs_mount_t) {
         .prefix        = "/tmp",
         .ops           = &sotfs_ops,
-        .backend_state = (void *)1, /* non-NULL: "backend present" sentinel */
+        .backend_state = (void *)1, /* non-NULL: "backend present" anomaly */
     };
 }
 
-/* ── sotFS-θ → sentinel-ext correlation ─────────────────────────────── */
+/* ── sotFS-θ → anomaly-ext correlation ─────────────────────────────── */
 
-/* Strong override of the weak stub in ricci.c.
+/* Strong override of the weak stub in graph_curvature.c.
  * Called when a RANSOMWARE (rule_kind=1) or LATERAL (rule_kind=2) rule fires.
- * Sends SENTINEL_EV_CURVATURE to sentinel-ext for audit + correlation.
- * This function lives here (not in ricci.c) so it can use seL4 IPC headers
+ * Sends ANOMALY_EV_CURVATURE to anomaly-ext for audit + correlation.
+ * This function lives here (not in graph_curvature.c) so it can use seL4 IPC headers
  * without polluting sotos-sotfs with autoconf/seL4 include requirements.
  *
- * RICCI-AUTOPROMOTE · pid attributes the alert to the calling sotbox so
- * sentinel-ext can auto-promote it to Tier-2.  pid=0 = "system" (operator
+ * CURVATURE-AUTOPROMOTE · pid attributes the alert to the calling sotbox so
+ * anomaly-ext can auto-promote it to Tier-2.  pid=0 = "system" (operator
  * / bootstrap commit · no per-sotbox context). */
-void sotfs_ricci_sentinel_notify(uint32_t pid, int rule_kind, int severity)
+void sotfs_graph_curvature_anomaly_notify(uint32_t pid, int rule_kind, int severity)
 {
-    extern seL4_CPtr orch_get_sentinel_ep(void);
-    seL4_CPtr ep = orch_get_sentinel_ep();
+    extern seL4_CPtr orch_get_anomaly_ep(void);
+    seL4_CPtr ep = orch_get_anomaly_ep();
     if (ep == 0) return;
 
-    /* RICCI-AUTOPROMOTE · bump the per-sotbox curvature-alert counter when
+    /* CURVATURE-AUTOPROMOTE · bump the per-sotbox curvature-alert counter when
      * the event is attributed.  Uses the current caller (set by the dispatch
      * layer before each VFS op) and matches the cap_revoke_count pattern. */
     if (pid != 0) {
         lucas_state_t *caller = lucas_get_current_caller();
-        if (caller && (uint32_t)caller->fake_pid == pid) {
+        if (caller && (uint32_t)caller->synthetic_pid == pid) {
             caller->curvature_alerts++;
         }
     }
 
-    seL4_SetMR(0, (seL4_Word)pid);          /* pid · 0 = system, >0 = sotbox fake_pid */
-    seL4_SetMR(1, SENTINEL_EV_CURVATURE);
+    seL4_SetMR(0, (seL4_Word)pid);          /* pid · 0 = system, >0 = sotbox synthetic_pid */
+    seL4_SetMR(1, ANOMALY_EV_CURVATURE);
     seL4_SetMR(2, (seL4_Word)rule_kind);
     seL4_SetMR(3, (seL4_Word)severity);
-    seL4_Call(ep, seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 4));
+    seL4_Call(ep, seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
 
-    /* SG-FS Phase 2 · additive sotGuard event emit (sentinel-ext IPC above
+    /* SG-FS Phase 2 · additive sotGuard event emit (anomaly-ext IPC above
      * stays as-is).  rule_kind==1 → RANSOMWARE, otherwise → LATERAL.
      * Best-effort: ignore the sotguard_emit return value. */
     {
-        static uint64_t sg_ricci_monotonic = 0;
+        static uint64_t sg_graph_curvature_monotonic = 0;
         sotguard_event_t ev;
         memset(&ev, 0, sizeof(ev));
         ev.pid = pid;
-        ev.type = (rule_kind == 1) ? SG_EV_RICCI_RANSOM : SG_EV_RICCI_LATERAL;
-        ev.timestamp = ++sg_ricci_monotonic;
-        ev.detail.ricci.rule_kind = (uint32_t)rule_kind;
-        ev.detail.ricci.severity = (uint32_t)severity;
+        ev.type = (rule_kind == 1) ? SG_EV_GRAPH_CURVATURE_RANSOM : SG_EV_GRAPH_CURVATURE_LATERAL;
+        ev.timestamp = ++sg_graph_curvature_monotonic;
+        ev.detail.graph_curvature.rule_kind = (uint32_t)rule_kind;
+        ev.detail.graph_curvature.severity = (uint32_t)severity;
         (void)sotguard_emit(&ev);
     }
 }

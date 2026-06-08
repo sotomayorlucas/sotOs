@@ -24,25 +24,25 @@
 
 /* N2-T · inbound framed transport · a SECOND SPSC ring pair (root-mapped,
  * same direction discipline as the outbound pair above).  in_c2p carries the
- * inbound REQUEST (orch -> phantom); in_p2c carries the REPLY (phantom -> orch). */
-#define BYTEPIPE_IN_C2P_VADDR  0xC00000000UL   /* orch writes (inbound request), phantom reads */
-#define BYTEPIPE_IN_P2C_VADDR  0xD00000000UL   /* phantom writes (reply), orch reads */
+ * inbound REQUEST (orch -> synth); in_p2c carries the REPLY (synth -> orch). */
+#define BYTEPIPE_IN_C2P_VADDR  0xC00000000UL   /* orch writes (inbound request), synth reads */
+#define BYTEPIPE_IN_P2C_VADDR  0xD00000000UL   /* synth writes (reply), orch reads */
 
-/* SSH interactive honey shell (Phase B) · a THIRD SPSC ring pair carrying the
- * DECRYPTED shell stream between net-phantom (SSH crypto) and orch (busybox).
- * SHELL_IN  (net-phantom -> orch/busybox stdin):  RW->net-phantom, RO->orch.
- * SHELL_OUT (orch/busybox stdout -> net-phantom):  RW->orch, RO->net-phantom. */
-#define BYTEPIPE_SHELL_IN_VADDR  0xE00000000UL   /* net-phantom writes decrypted keystrokes, orch/busybox reads */
-#define BYTEPIPE_SHELL_OUT_VADDR 0xF00000000UL   /* orch/busybox writes shell output, net-phantom reads */
+/* SSH interactive canary shell (Phase B) · a THIRD SPSC ring pair carrying the
+ * DECRYPTED shell stream between net-synth (SSH crypto) and orch (busybox).
+ * SHELL_IN  (net-synth -> orch/busybox stdin):  RW->net-synth, RO->orch.
+ * SHELL_OUT (orch/busybox stdout -> net-synth):  RW->orch, RO->net-synth. */
+#define BYTEPIPE_SHELL_IN_VADDR  0xE00000000UL   /* net-synth writes decrypted keystrokes, orch/busybox reads */
+#define BYTEPIPE_SHELL_OUT_VADDR 0xF00000000UL   /* orch/busybox writes shell output, net-synth reads */
 
 /* Control markers carried as the `local_port` of a 0-or-tiny frame.  Real
  * listen ports are 22/80/443 (< 0xFF00), so the 0xFF00-0xFFFF high range is
  * impossible as a wire port and is used as in-band control signals on the
  * existing inbound rings.  (See include/sotnet/bytepipe_frame.h for the
  * reserved-range note.) */
-#define BYTEPIPE_PORT_SHELL_START 0xFF01u  /* net-phantom->orch (in_p2c): spawn the SSH busybox */
-#define BYTEPIPE_PORT_SHELL_EOF   0xFF02u  /* orch->net-phantom (in_c2p): busybox exited → CHANNEL_CLOSE */
-#define BYTEPIPE_PORT_SHELL_KILL  0xFF03u  /* net-phantom->orch (in_p2c): attacker gone → reap busybox */
+#define BYTEPIPE_PORT_SHELL_START 0xFF01u  /* net-synth->orch (in_p2c): spawn the SSH busybox */
+#define BYTEPIPE_PORT_SHELL_EOF   0xFF02u  /* orch->net-synth (in_c2p): busybox exited → CHANNEL_CLOSE */
+#define BYTEPIPE_PORT_SHELL_KILL  0xFF03u  /* net-synth->orch (in_p2c): attacker gone → reap busybox */
 
 #define BYTEPIPE_REGION_PAGES 4u                                   /* 16 KiB each  */
 #define BYTEPIPE_REGION_BYTES (BYTEPIPE_REGION_PAGES * 4096u)      /* 16384        */

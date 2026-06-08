@@ -202,7 +202,7 @@ int64_t lucas_sys_reboot             (lucas_state_t *, uint64_t, uint64_t, uint6
 int64_t lucas_sys_settimeofday       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_clock_settime      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_adjtimex           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-/* N-MISC-SYS · misc syscalls Python may invoke during /agent_deception.py. */
+/* N-MISC-SYS · misc syscalls Python may invoke during /simulated_attacker.py. */
 int64_t lucas_sys_sendfile           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_epoll_pwait        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
@@ -224,7 +224,7 @@ static int64_t sys_enosys(lucas_state_t *st,
  * Checks the pledge bitmask BEFORE calling the handler.  If the syscall's
  * category is not in the sotBox's pledge:
  *   - increment pledge_violations counter
- *   - promote tier to 1 (ghost mode / F_1 functor)
+ *   - promote tier to 1 (silenced mode / F_1 functor)
  *   - log the violation
  *   - return 0 (synthetic success · caller sees rax=0)
  *
@@ -249,15 +249,15 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
         if (cat != 0 && !(st->pledge & cat)) {
             st->pledge_violations++;
             printf("[pledge] pid=%d violated · sysno=%u cat=0x%llx not in 0x%llx · promoting Tier 0->1 (rollback #%u)\n",
-                   st->fake_pid, sysno,
+                   st->synthetic_pid, sysno,
                    (unsigned long long)cat,
                    (unsigned long long)st->pledge,
                    (unsigned int)st->pledge_violations);
             lucas_set_tier(st, 1);
             /* TIER2-AUTO-ESCALATE · if this sotbox is ALREADY at Tier-1 and
              * still violating its pledge, the operator's deception strategy
-             * is being evaded.  Escalate to Tier-2 (Mirror Phantom) so the
-             * next sendto / recvfrom routes to the phantom server.  Phantom
+             * is being evaded.  Escalate to Tier-2 (isolated-write path) so the
+             * next sendto / recvfrom routes to the synth server.  Synth
              * data path is verified end-to-end at Phase 3-D.
              *
              * Note: pledge_violations was incremented above, so on the 3rd
@@ -268,17 +268,17 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                 lucas_set_tier(st, 2);
                 printf("[tier2-auto] pid=%d · escalated to Tier-2 after "
                        "%u pledge violations\n",
-                       st->fake_pid, (unsigned int)st->pledge_violations);
+                       st->synthetic_pid, (unsigned int)st->pledge_violations);
             }
             {
-                extern seL4_CPtr orch_get_sentinel_ep(void);
-                seL4_CPtr sentinel_ep = orch_get_sentinel_ep();
-                if (sentinel_ep != 0) {
-                    seL4_SetMR(0, (seL4_Word)st->fake_pid);
-                    seL4_SetMR(1, SENTINEL_EV_PLEDGE_VIOLATION);
+                extern seL4_CPtr orch_get_anomaly_ep(void);
+                seL4_CPtr anomaly_ep = orch_get_anomaly_ep();
+                if (anomaly_ep != 0) {
+                    seL4_SetMR(0, (seL4_Word)st->synthetic_pid);
+                    seL4_SetMR(1, ANOMALY_EV_PLEDGE_VIOLATION);
                     seL4_SetMR(2, (seL4_Word)sysno);
-                    seL4_Call(sentinel_ep,
-                              seL4_MessageInfo_new(ORCH_OP_SENTINEL_EVENT, 0, 0, 3));
+                    seL4_Call(anomaly_ep,
+                              seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 3));
                 }
             }
             /* SG-FAULT Phase 2 · also emit into the sotGuard event bus.
@@ -288,7 +288,7 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                 static uint64_t sg_pledge_seq;
                 sotguard_event_t ev;
                 memset(&ev, 0, sizeof(ev));
-                ev.pid = (uint32_t)st->fake_pid;
+                ev.pid = (uint32_t)st->synthetic_pid;
                 ev.type = SG_EV_PLEDGE_VIOL;
                 ev.timestamp = ++sg_pledge_seq;
                 ev.detail.fault.syscall_nr = (uint32_t)sysno;
@@ -307,7 +307,7 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
  * ignoring them affects only performance/advice, never correctness.  Each
  * entry is justified; the table is the single source of truth.  Everything
  * NOT here keeps returning ENOSYS (the honest default) — we never noop by
- * default, which would mask real gaps with fake success. */
+ * default, which would mask real gaps with synthetic success. */
 static const unsigned int safe_noop[] = {
     LX_SYS_madvise,     /* 28  · memory-use advice · hint only */
     LX_SYS_fadvise64,   /* 221 · file-access advice · hint only */

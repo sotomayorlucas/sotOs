@@ -26,9 +26,9 @@ int lucas_copy_from_client(struct lucas_state *st, uintptr_t client_vaddr,
                             void *dst_buf, size_t size);
 
 /* BG2 · wake-up hook for blocking recvfrom · called by sotnet_recv_enqueue
- * when a phantom response (or any future sotnet RX path) lands a payload
+ * when a synth response (or any future sotnet RX path) lands a payload
  * for `pid`.  If a sotbox is parked in SOTBOX_STATE_WAITING_FOR_RECV with
- * matching fake_pid, drains the queue into its vspace and Sends to the
+ * matching synthetic_pid, drains the queue into its vspace and Sends to the
  * saved reply cap.  Returns 1 if a waiter was woken, 0 otherwise. */
 int lucas_recv_wake_waiter(uint32_t pid);
 

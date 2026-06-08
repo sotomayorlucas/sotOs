@@ -27,7 +27,7 @@ struct glob_result {
 /*
  * glob_expand — expand a pattern containing * or ?
  *
- * pattern    : input (e.g. "/tmp/honey-*.txt" or "*.log")
+ * pattern    : input (e.g. "/tmp/canary-*.txt" or "*.log")
  * orch_ep    : orchestrator endpoint cap for VFS LS IPC
  * result     : output structure populated by callee
  * buf, bufsz : storage for matched paths (NUL-terminated, packed)

@@ -83,7 +83,7 @@ int main(void) {
     /* γ-3-γ-2c · encrypted app-data round-trip over the established session.
      * Send a beacon, flush, then pump records (same blocking send()/recv() as
      * the handshake · they cross the byte-pipe to the responder) until the
-     * responder's encrypted persona reply has been decrypted. */
+     * responder's encrypted response_profile reply has been decrypted. */
     static const char beacon[] = "BEACON sotos-probe v1";
     {
         size_t off = 0, blen = sizeof(beacon) - 1;

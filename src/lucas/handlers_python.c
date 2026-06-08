@@ -3,11 +3,11 @@
  *
  * Minimal implementations that return "harmless" values:
  *   - futex: per-op dispatch with value check (L11-α-2).
- *   - epoll_create1: fake fd 100
+ *   - epoll_create1: synthetic fd 100
  *   - epoll_ctl: 0 (success)
  *   - epoll_wait: 0 (timeout immediately · no events)
  *   - statfs / fstatfs: -ENOSYS (Python importlib degrades gracefully)
- *   - eventfd2: fake fd 101
+ *   - eventfd2: synthetic fd 101
  *   - getcpu: zeros out cpu+node ptrs, returns 0
  *   - madvise: 0 (PyMalloc arena trim · non-fatal)
  *   - ftruncate: 0 (tempfile module)
@@ -46,7 +46,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
      * PR 12 · enqueue gained a bitset parameter, and we now call into
      * three new helpers (wake_bitset / requeue / wake_op). */
     extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, seL4_CPtr, int,
-                                    uint32_t);
+                                    uint32_t, seL4_CPtr);
     extern int lucas_futex_wake_bitset(lucas_state_t *, uint64_t, int,
                                         uint32_t);
     extern int lucas_futex_requeue(lucas_state_t *, uint64_t, int,
@@ -67,7 +67,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                                     ? (uint32_t)val3 : ~(uint32_t)0;
             if (wait_bitset == 0) {
                 printf("[futex] WAIT_BITSET pid=%d addr=0x%lx bitset=0 · -EINVAL\n",
-                       st->fake_pid, (unsigned long)addr);
+                       st->synthetic_pid, (unsigned long)addr);
                 return -(int64_t)22;  /* -EINVAL */
             }
             /* Read the userspace value at addr.  If it doesn't equal val,
@@ -86,7 +86,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 if (wait_eagain_throttle <= 5 ||
                     (wait_eagain_throttle & 0xFFFUL) == 0) {
                     printf("[futex] WAIT pid=%d addr=0x%lx expected=%u got=%u · -EAGAIN (#%lu)\n",
-                           st->fake_pid, (unsigned long)addr,
+                           st->synthetic_pid, (unsigned long)addr,
                            (unsigned)val, (unsigned)current,
                            wait_eagain_throttle);
                 }
@@ -110,8 +110,13 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;
             }
+            /* Record the THREAD that's parking (cur_fault_tcb, set by the fault
+             * loop to the SP-matched faulting TCB) so the wake restores ITS
+             * registers — in a multi-thread box this is not always client_tcb. */
+            seL4_CPtr parking_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
+                                                      : st->client_tcb;
             if (lucas_futex_enqueue(st, addr, cslot, st->slot_index,
-                                     wait_bitset) != 0) {
+                                     wait_bitset, parking_tcb) != 0) {
                 printf("[futex] waiter queue full · -EAGAIN\n");
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;
@@ -119,7 +124,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             st->state             = SOTBOX_STATE_WAITING_FOR_FUTEX;
             st->waiting_reply_cap = cslot;
             printf("[futex] WAIT pid=%d addr=0x%lx val=%u bitset=0x%x · PARKED (cslot=%lu)\n",
-                   st->fake_pid, (unsigned long)addr, (unsigned)val,
+                   st->synthetic_pid, (unsigned long)addr, (unsigned)val,
                    (unsigned)wait_bitset,
                    (unsigned long)cslot);
             return LUCAS_WAIT4_DEFERRED;
@@ -148,7 +153,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
              * This keeps debug visibility while keeping serial quiet. */
             if (n > 0) {
                 printf("[futex] WAKE pid=%d addr=0x%lx n_req=%u woken=%d\n",
-                       st->fake_pid, (unsigned long)addr,
+                       st->synthetic_pid, (unsigned long)addr,
                        (unsigned)val, n);
             } else {
                 static unsigned long wake_vacant_throttle = 0;
@@ -156,7 +161,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 if (wake_vacant_throttle <= 5 ||
                     (wake_vacant_throttle & 0xFFFUL) == 0) {
                     printf("[futex] WAKE pid=%d addr=0x%lx n_req=%u woken=0 (vacant #%lu)\n",
-                           st->fake_pid, (unsigned long)addr,
+                           st->synthetic_pid, (unsigned long)addr,
                            (unsigned)val, wake_vacant_throttle);
                 }
 
@@ -190,11 +195,11 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 int slot = (st->slot_index >= 0 &&
                             st->slot_index < MUSL_VACANT_SLOTS)
                            ? st->slot_index : 0;
-                /* L7 · if the slot has been recycled (different fake_pid),
+                /* L7 · if the slot has been recycled (different synthetic_pid),
                  * reset the streak so we don't inherit pthread_test's
                  * residual count when Python lands on the same slot. */
-                if (vacant_streak[slot].owner_pid != st->fake_pid) {
-                    vacant_streak[slot].owner_pid = st->fake_pid;
+                if (vacant_streak[slot].owner_pid != st->synthetic_pid) {
+                    vacant_streak[slot].owner_pid = st->synthetic_pid;
                     vacant_streak[slot].addr      = 0;
                     vacant_streak[slot].streak    = 0;
                 }
@@ -244,7 +249,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                                           addr2, nr_requeue,
                                           check_cmp, (uint32_t)val3);
             printf("[futex] REQUEUE pid=%d addr=0x%lx addr2=0x%lx wake=%d requeue=%d cmp=%d rc=%d\n",
-                   st->fake_pid, (unsigned long)addr,
+                   st->synthetic_pid, (unsigned long)addr,
                    (unsigned long)addr2, nr_wake, nr_requeue,
                    check_cmp, rc);
             return (int64_t)rc;
@@ -261,7 +266,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                                           addr2, nr_wake2,
                                           (uint32_t)val3);
             printf("[futex] WAKE_OP pid=%d addr=0x%lx addr2=0x%lx wake=%d wake2=%d val3=0x%x rc=%d\n",
-                   st->fake_pid, (unsigned long)addr,
+                   st->synthetic_pid, (unsigned long)addr,
                    (unsigned long)addr2, nr_wake, nr_wake2,
                    (unsigned)val3, rc);
             return (int64_t)rc;
@@ -315,8 +320,16 @@ int64_t lucas_sys_epoll_wait(lucas_state_t *st,
                              (int)maxevents, (int)(int64_t)timeout);
 }
 
-/* Linux statfs64 layout (x86_64).  We define it locally to avoid editing
- * linux_abi.h or adding new top-of-file includes (per worker constraints). */
+/* Linux statfs layout (x86_64).  We define it locally to avoid editing
+ * linux_abi.h or adding new top-of-file includes (per worker constraints).
+ *
+ * MUST be exactly 120 bytes to match the kernel/musl `struct statfs` the caller
+ * allocates (on its STACK for fstatfs).  f_fsid is a __kernel_fsid_t = two int32
+ * (8 bytes), NOT two uint64 — using uint64[2] made this struct 128 bytes, so
+ * lucas_copy_to_client wrote 8 bytes PAST the caller's 120-byte buffer, smashing
+ * whatever followed (the stack canary in fontconfig → __stack_chk_fail #GP; the
+ * 8-byte overrun was latent for callers without a canary right after, e.g.
+ * Python). */
 struct lx_statfs64 {
     uint64_t f_type;
     uint64_t f_bsize;
@@ -325,12 +338,14 @@ struct lx_statfs64 {
     uint64_t f_bavail;
     uint64_t f_files;
     uint64_t f_ffree;
-    uint64_t f_fsid[2];
+    uint32_t f_fsid[2];   /* __kernel_fsid_t · two int32 = 8 bytes (NOT 16) */
     uint64_t f_namelen;
     uint64_t f_frsize;
     uint64_t f_flags;
     uint64_t f_spare[4];
 };
+_Static_assert(sizeof(struct lx_statfs64) == 120,
+               "struct statfs must be 120 bytes to match kernel/musl x86_64 ABI");
 
 /* statfs(path, buf) → plausible TMPFS stats.  Python importlib (and many
  * Python module-load paths) call statfs("/") to compute cache sizing; we
@@ -463,9 +478,12 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
     (void)length; (void)_2; (void)_3; (void)_4; (void)_5;
     /* L13 · a memfd_create'd fd: ftruncate sizes + allocates the wl_shm pool
      * via the orch shm-pool module (A2).  mmap (Task B2) maps it to the guest. */
-    extern int orch_shm_pool_alloc(size_t);
+    extern int orch_shm_pool_alloc(size_t, uint32_t);
     if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd) {
-        int pid = orch_shm_pool_alloc((size_t)length);
+        /* M4 · owner = this sotbox, for refcounted free + teardown sweep. The
+         * pool starts at refcount 1 (the pending wl_shm_pool object, released by
+         * wl_shm_pool.destroy); the memfd close is NOT a ref — see shm_pool.c. */
+        int pid = orch_shm_pool_alloc((size_t)length, (uint32_t)st->synthetic_pid);
         if (pid < 0) return -12;            /* -ENOMEM */
         st->fds[fd].shm_pool_id   = pid;
         st->fds[fd].shm_pool_size = (uint64_t)length;

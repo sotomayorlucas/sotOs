@@ -15,7 +15,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <net-phantom/tls13.h>
+#include <net-synth/tls13.h>
 
 /* Deterministic random fill so the SH random is reproducible (irrelevant to
  * the fingerprint, but keeps the output stable for debugging). */
@@ -158,7 +158,7 @@ static void pin_sh_group_order(uint16_t group, uint16_t klen)
 /* ── PIN: HelloRetryRequest ───────────────────────────────────────────────
  * The ext block MUST be EXACTLY: 00 2b 00 02 03 04 00 33 00 02 00 1d
  * (key_share names the selected group, NO key). cipher == suite, random ==
- * SHA-256("HelloRetryRequest") sentinel (first 8 bytes cf21ad74e59a6111). */
+ * SHA-256("HelloRetryRequest") anomaly (first 8 bytes cf21ad74e59a6111). */
 static void pin_hrr(uint16_t suite)
 {
     uint8_t sid[32]; memset(sid, 0x33, sizeof sid);
@@ -173,12 +173,12 @@ static void pin_hrr(uint16_t suite)
     CHECK_EQ("HRR cipher_suite == suite", cipher, suite);
     CHECK_EQ("HRR legacy_version == 0x0303", lver, 0x0303);
 
-    /* The HRR special random sentinel (RFC 8446 §4.1.3): check the first 8. */
+    /* The HRR special random anomaly (RFC 8446 §4.1.3): check the first 8. */
     const uint8_t *body = out + 4;
-    static const uint8_t hrr_sentinel8[8] = {
+    static const uint8_t hrr_anomaly8[8] = {
         0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11
     };
-    expect_bytes("HRR random sentinel (first 8)", body + 2, 8, hrr_sentinel8, 8);
+    expect_bytes("HRR random anomaly (first 8)", body + 2, 8, hrr_anomaly8, 8);
 
     /* The frozen HRR extension block: supported_versions + key_share(no key). */
     uint8_t exp[] = {
@@ -200,7 +200,7 @@ int main(void)
     pin_sh_group_order(TLS13_GROUP_SECP256R1, 65); puts("PASS pin SH ext order P-256 (klen 65)");
     pin_sh_group_order(TLS13_GROUP_SECP384R1, 97); puts("PASS pin SH ext order P-384 (klen 97)");
 
-    /* HelloRetryRequest — exact ext bytes per suite; random == HRR sentinel. */
+    /* HelloRetryRequest — exact ext bytes per suite; random == HRR anomaly. */
     pin_hrr(0x1301); puts("PASS pin HRR 0x1301");
     pin_hrr(0x1302); puts("PASS pin HRR 0x1302");
     pin_hrr(0x1303); puts("PASS pin HRR 0x1303");

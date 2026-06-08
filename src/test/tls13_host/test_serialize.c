@@ -8,8 +8,8 @@
 /* Pull CHAIN / CHAIN_LEN from tls_cert.h so the certificate test can
    compute expected lengths at runtime — not hardcoded magic numbers. */
 #include <bearssl.h>
-#include <net-phantom/tls_cert.h>
-#include <net-phantom/tls13.h>
+#include <net-synth/tls_cert.h>
+#include <net-synth/tls13.h>
 
 /* ── helpers ──────────────────────────────────────────────────────────── */
 

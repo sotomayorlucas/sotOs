@@ -3,7 +3,7 @@
  *
  * Foundation for centralized trigger decisions in sotOs v0.22+.  The
  * engine maintains a small table of per-pid contexts (recon score,
- * burst-write tally, honey-read tally) and runs correlation rules
+ * burst-write tally, canary-read tally) and runs correlation rules
  * over the incoming event stream produced by G1's event bus.
  *
  * Contract:
@@ -40,18 +40,18 @@ typedef struct {
     uint32_t recon_score;     /* read of /etc/passwd, /proc/self/maps, etc */
     uint32_t burst_writes;    /* consecutive writes within burst window */
     uint64_t last_write_ts;
-    uint32_t honey_reads;
+    uint32_t canary_reads;
     uint8_t  in_use;
     uint8_t  pad[3];
 } sotguard_pid_ctx_t;
 
 /* Rule identifier returned in sotguard_rule_result_t when a rule fires.
- * SG_RULE_NONE is the sentinel "no rule fired" value. */
+ * SG_RULE_NONE is the anomaly "no rule fired" value. */
 typedef enum {
     SG_RULE_NONE          = 0,
     SG_RULE_RECON_EXFIL   = 1,  /* read /etc/passwd then connect non-local */
     SG_RULE_BURST_WRITES  = 2,  /* >10 writes in <1ms */
-    SG_RULE_HONEY_BAITED  = 3,  /* read >=2 honey files */
+    SG_RULE_CANARY_TRIPPED  = 3,  /* read >=2 canary files */
 } sotguard_rule_id_t;
 
 /* Verdict structure returned when a rule fires.  `reason` is a short,

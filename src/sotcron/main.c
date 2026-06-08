@@ -212,7 +212,7 @@ int main(int argc, char *argv[]) {
     /* γ · F_persistence PR 5 · wire the audit-emit EP captured from argv[3]
      * into audit_ipc.c.  After this call, sotos_audit_emit seL4_Calls the
      * orch dispatcher (ORCH_OP_AUDIT_APPEND) so events land in the same
-     * sentinel-log ring sotShell queries.  When argv[3] is 0 (root could
+     * anomaly-log ring sotShell queries.  When argv[3] is 0 (root could
      * not mint), set_ep is still called · sotos_audit_emit detects the
      * zero EP and falls back to a "(NO_EP)"-tagged printf. */
     if (argc > 3) {

@@ -42,8 +42,8 @@ static int test_payload_sizes(void) {
      * (and the on-disk framing in PR 3-4 writers) assumes. */
     if (sizeof(sotfs_wal_v2_header_t) != 24) return 1;
     if (sizeof(sotfs_wal_payload_procd_mut_t) != 48) return 2;
-    if (sizeof(sotfs_wal_payload_sentinel_ev_t) != 24) return 3;
-    if (sizeof(sotfs_wal_payload_sotnet_phantom_t) != 16) return 4;
+    if (sizeof(sotfs_wal_payload_anomaly_ev_t) != 24) return 3;
+    if (sizeof(sotfs_wal_payload_sotnet_synth_t) != 16) return 4;
     if (sizeof(sotfs_wal_payload_checkpoint_t) != 24) return 5;
     return 0;
 }

@@ -35,12 +35,12 @@ typedef enum {
     SOTFS_WAL_KIND_RMDIR       = 4,
     SOTFS_WAL_KIND_RENAME      = 5,
     SOTFS_WAL_KIND_WRITE       = 6,
-    SOTFS_WAL_KIND_PLANT       = 7,    /* sotFS-ζ honey planting */
+    SOTFS_WAL_KIND_INSTALL       = 7,    /* sotFS-ζ canary installing */
 
     /* α · v2 non-FS kinds */
     SOTFS_WAL_KIND_PROCD_MUT      = 0x10,
-    SOTFS_WAL_KIND_SENTINEL_EV    = 0x20,
-    SOTFS_WAL_KIND_SOTNET_PHANTOM = 0x30,
+    SOTFS_WAL_KIND_ANOMALY_EV    = 0x20,
+    SOTFS_WAL_KIND_SOTNET_SYNTH = 0x30,
     SOTFS_WAL_KIND_CHECKPOINT     = 0xF0,
 } sotfs_wal_kind_t;
 
@@ -56,10 +56,10 @@ typedef struct sotfs_wal_record {
     int32_t  new_parent_id;  /* for rename · destination dir */
     uint32_t mode;           /* for create / mkdir */
     uint32_t offset;         /* for write */
-    uint32_t blob_len;       /* bytes in blob[] · NAME for create/mkdir/etc., DATA for write/plant */
+    uint32_t blob_len;       /* bytes in blob[] · NAME for create/mkdir/etc., DATA for write/install */
     char     name[SOTFS_WAL_NAME_BYTES];     /* primary name */
     char     name2[SOTFS_WAL_NAME_BYTES];    /* secondary · for rename */
-    uint8_t  blob[SOTFS_WAL_MAX_BLOB];       /* file content for write/plant */
+    uint8_t  blob[SOTFS_WAL_MAX_BLOB];       /* file content for write/install */
 } sotfs_wal_record_t;
 
 /* α · non-FS payloads.  Each goes inside a v2 record body following
@@ -68,7 +68,7 @@ typedef struct sotfs_wal_record {
 
 typedef struct {
     uint32_t slot;
-    uint32_t fake_pid;
+    uint32_t synthetic_pid;
     uint32_t ppid;
     uint32_t pgid;
     uint32_t sid;
@@ -88,7 +88,7 @@ typedef struct {
     uint16_t _pad;
     uint32_t arg0;
     uint32_t arg1;
-} sotfs_wal_payload_sentinel_ev_t;
+} sotfs_wal_payload_anomaly_ev_t;
 
 typedef struct {
     uint32_t src_slot;
@@ -96,7 +96,7 @@ typedef struct {
     uint16_t dst_port_be;
     uint16_t _pad;
     uint32_t bytes_redirected;
-} sotfs_wal_payload_sotnet_phantom_t;
+} sotfs_wal_payload_sotnet_synth_t;
 
 typedef struct {
     uint64_t epoch_seq;
@@ -107,12 +107,12 @@ typedef struct {
 
 /* Budget asserts · sizes reflect actual C alignment.
  * procd_mut has uint64_t pledge_mask at end · struct align = 8, fields = 44,
- * trailing pad → 48.  sentinel_ev leads with uint64_t timestamp · struct
+ * trailing pad → 48.  anomaly_ev leads with uint64_t timestamp · struct
  * align = 8, no trailing pad needed (24 already a multiple of 8) · 24.
  * Plan-written numbers (32 / 16) ignored alignment · actuals are 48 / 24. */
 _Static_assert(sizeof(sotfs_wal_payload_procd_mut_t)      == 48, "procd_mut");
-_Static_assert(sizeof(sotfs_wal_payload_sentinel_ev_t)    == 24, "sentinel_ev");
-_Static_assert(sizeof(sotfs_wal_payload_sotnet_phantom_t) == 16, "sotnet_phantom");
+_Static_assert(sizeof(sotfs_wal_payload_anomaly_ev_t)    == 24, "anomaly_ev");
+_Static_assert(sizeof(sotfs_wal_payload_sotnet_synth_t) == 16, "sotnet_synth");
 _Static_assert(sizeof(sotfs_wal_payload_checkpoint_t)     == 24, "checkpoint");
 
 /* Storage backend · phase-agnostic interface · Phase 2 swaps virtio-blk. */
@@ -155,11 +155,11 @@ uint64_t sotfs_wal_cursor(void);
 uint64_t sotfs_wal_find_last_checkpoint(void);
 
 /* PR 6 · raw storage read helper · per-subsystem replays (procd,
- * sentinel, sotnet) walk the WAL region using this thin wrapper around
+ * anomaly, sotnet) walk the WAL region using this thin wrapper around
  * the storage vtable's read_block.  Returns 0 on success, negative
  * errno on backend failure or pre-init.  Bytes copied are guaranteed
  * to be exactly `len` when the return is 0.  Used by replay_procd.c /
- * replay_sentinel.c / replay_sotnet.c in src/sotfs/. */
+ * replay_anomaly.c / replay_sotnet.c in src/sotfs/. */
 int sotfs_storage_read(uint64_t off, void *buf, uint32_t len);
 
 /* Convenience emitters · one per kind.  Each builds a record and
@@ -174,14 +174,14 @@ void  sotfs_wal_log_write      (uint64_t tx, int file_id, uint32_t offset,
                                   const void *buf, uint32_t len);
 void  sotfs_wal_log_write_path (uint64_t tx, const char *path, uint32_t offset,
                                   const void *buf, uint32_t len);
-void  sotfs_wal_log_plant      (uint64_t tx, const char *path,
+void  sotfs_wal_log_install      (uint64_t tx, const char *path,
                                   const void *content, uint32_t len);
 
 /* α · per-subsystem writers.  Each computes the v2 header + CRC, writes
  * to virtio-blk synchronously, returns 0 on commit, -1 on full / IO. */
 int sotfs_wal_log_procd_mut    (const sotfs_wal_payload_procd_mut_t    *p);
-int sotfs_wal_log_sentinel_ev  (const sotfs_wal_payload_sentinel_ev_t  *p);
-int sotfs_wal_log_sotnet_phantom(const sotfs_wal_payload_sotnet_phantom_t *p);
+int sotfs_wal_log_anomaly_ev  (const sotfs_wal_payload_anomaly_ev_t  *p);
+int sotfs_wal_log_sotnet_synth(const sotfs_wal_payload_sotnet_synth_t *p);
 int sotfs_wal_log_checkpoint   (const sotfs_wal_payload_checkpoint_t   *p);
 
 #endif /* SOTFS_WAL_H */

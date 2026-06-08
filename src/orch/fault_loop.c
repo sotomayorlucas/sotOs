@@ -32,12 +32,12 @@ extern int  sotnet_poll(void);     /* drains one inbound frame · -1 if RX empty
 extern void tcp_timer_tick(void);  /* retransmit/timeout timers · self-gated */
 extern void lucas_console_resume_parked(void); /* wake a shell parked on read(fd0) */
 extern void orch_bytepipe_drain_in_p2c_pub(void); /* SSH replies flow while busybox runs */
-extern void orch_ssh_shell_kick_out(void);        /* wake net-phantom to pump busybox stdout */
+extern void orch_ssh_shell_kick_out(void);        /* wake net-synth to pump busybox stdout */
 extern void kbd_poll(void);    /* virtio-keyboard · no-op if no device (headless) */
 extern void mouse_poll(void);  /* virtio-tablet  · no-op if no device · moves the cursor */
 extern int  g_doom_request;    /* M2 · operator typed 'doom' in the terminal */
 extern void orch_spawn_doom_pool(void);  /* spawn Doom into the current fault loop */
-extern int  g_python_request;  /* attacker execve('python') in the honey shell */
+extern int  g_python_request;  /* attacker execve('python') in the canary shell */
 extern void orch_spawn_python_pool(void);/* spawn CPython into the current fault loop */
 extern int  kbd_f12_take(void);/* F12 toggle · operator pressed F12 (clears) */
 extern int  g_bbsh_exit_f12;   /* set when this loop exits because of F12 (vs a guest exit) */
@@ -53,7 +53,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
 
         if (badge == 0) {
             /* v1 · no fault pending. Pump the inbound TCP stack + retransmit
-             * timers so an inbound SYN is drained and a parked honey-service
+             * timers so an inbound SYN is drained and a parked canary-service
              * accept/recv is woken even while no sotbox is faulting. The kernel
              * zeroes badge on an empty NBRecv → no sender to Reply to.
              * seL4_Yield keeps this a cooperative busy-poll (the sotcron pattern). */
@@ -81,7 +81,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
                 lucas_state_t *prim = sotbox_get_slot(0);   /* NULL when slot free */
                 if (prim) {
                     int slot = prim->slot_index;
-                    sotbox_record_exit(prim->fake_pid, 0);
+                    sotbox_record_exit(prim->synthetic_pid, 0);
                     if (prim->waiting_reply_cap != 0) {
                         cspacepath_t rp;
                         vka_cspace_make_path(prim->vka, prim->waiting_reply_cap, &rp);
@@ -97,7 +97,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             }
             lucas_console_resume_parked();   /* wake a shell parked on read(fd0) */
             orch_bytepipe_drain_in_p2c_pub();/* SSH replies flow while busybox runs */
-            orch_ssh_shell_kick_out();       /* wake net-phantom to pump busybox stdout */
+            orch_ssh_shell_kick_out();       /* wake net-synth to pump busybox stdout */
             seL4_Yield();
             continue;
         }
@@ -122,14 +122,14 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * the slot.  Just loop back to seL4_Recv.
              * alive_count() still includes this sotBox so the loop continues. */
             printf("[orch] sotbox pid=%d wait4 DEFERRED · loop continues\n",
-                   st->fake_pid);
+                   st->synthetic_pid);
             continue;
         }
         if (result == -3) {
             /* L3b-T3: execve REPLY_RAW · handler reset registers and already
              * called seL4_Reply.  sotBox is live with a new image; keep looping. */
             printf("[orch] sotbox pid=%d execve REPLY_RAW · new image running\n",
-                   st->fake_pid);
+                   st->synthetic_pid);
             continue;
         }
         if (result == 1) {
@@ -140,7 +140,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * parent via SaveCaller before returning); we call
              * sotbox_record_exit here for the normal exit path so the zombie
              * is visible to future wait4 calls (quick-path reap). */
-            int pid  = st->fake_pid;
+            int pid  = st->synthetic_pid;
             int code = st->exit_code;
             int slot = st->slot_index;
             printf("[orch] sotBox pid=%d (slot=%d) exited code=%d · reaping\n",
@@ -181,20 +181,20 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * important thing to clear so sotbox_alive_count() decrements. */
         }
 
-        /* P2b · reap any cell flagged doomed by lucas_antidos_freeze (a frozen
+        /* P2b · reap any cell flagged marked_for_teardown by lucas_antidos_quarantine (a quarantined
          * fork-bomb subtree). They are suspended (won't fault again) so they must be
          * reaped explicitly here rather than via their own fault. */
         for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
             lucas_state_t *d = sotbox_get_slot(s);
-            if (d && d->doomed) {
-                printf("[p2b] reaping doomed slot=%d pid=%d\n", s, d->fake_pid);
+            if (d && d->marked_for_teardown) {
+                printf("[p2b] reaping marked_for_teardown slot=%d pid=%d\n", s, d->synthetic_pid);
                 if (d->waiting_reply_cap != 0) {
                     cspacepath_t rp; vka_cspace_make_path(d->vka, d->waiting_reply_cap, &rp);
                     seL4_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
                     vka_cspace_free(d->vka, d->waiting_reply_cap);
                     d->waiting_reply_cap = 0;
                 }
-                d->doomed = 0;
+                d->marked_for_teardown = 0;
                 sotbox_destroy(s);
                 sotbox_free_slot(s);
                 sotbox_fork_release_storage(d);

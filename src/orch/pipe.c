@@ -200,7 +200,7 @@ void lucas_pipe_wake_readers(struct lucas_pipe *p) {
         }
 
         printf("[pipe] WAKE reader pid=%d · %lld bytes\n",
-               st->fake_pid, (long long)retval);
+               st->synthetic_pid, (long long)retval);
         pipe_resume_sotbox(st, retval);
         break;  /* L3b assumption: one blocked reader per pipe */
     }
@@ -223,7 +223,7 @@ void lucas_pipe_wake_writers(struct lucas_pipe *p) {
         }
 
         printf("[pipe] WAKE writer pid=%d · %lld bytes\n",
-               st->fake_pid, (long long)retval);
+               st->synthetic_pid, (long long)retval);
         pipe_resume_sotbox(st, retval);
 
         /* If we successfully filled space, wake any blocked reader too. */
@@ -264,7 +264,7 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
     st->waiting_pipe_count = count;
     st->state              = SOTBOX_STATE_WAITING_FOR_PIPE_READ;
     printf("[pipe] PARK reader pid=%d count=%zu cslot=%lu\n",
-           st->fake_pid, count, (unsigned long)cslot);
+           st->synthetic_pid, count, (unsigned long)cslot);
     return LUCAS_WAIT4_DEFERRED;
 }
 
@@ -272,7 +272,7 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
  * end of a pipe (busybox `cat FILE | grep X` does sendfile(pipe_wr, file)).
  * Copies from a kernel pointer (no client vspace) into the ring + wakes readers.
  * Returns bytes written (0 if the ring is full · the sendfile loop then stops;
- * honey pipe payloads are < the 4 KiB ring so this is non-truncating in
+ * canary pipe payloads are < the 4 KiB ring so this is non-truncating in
  * practice). Does NOT park — a single sendfile call drains what fits. */
 int64_t lucas_pipe_write_kbuf(struct lucas_pipe *p, const void *buf, size_t count) {
     if (count == 0) return 0;
@@ -321,7 +321,7 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
     st->waiting_pipe_buf   = client_vaddr;
     st->waiting_pipe_count = count;
     st->state              = SOTBOX_STATE_WAITING_FOR_PIPE_WRITE;
-    printf("[pipe] PARK writer pid=%d count=%zu\n", st->fake_pid, count);
+    printf("[pipe] PARK writer pid=%d count=%zu\n", st->synthetic_pid, count);
     return LUCAS_WAIT4_DEFERRED;
 }
 

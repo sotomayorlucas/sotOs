@@ -5,7 +5,7 @@
  * Single exposed file: "/doom1.wad"
  *
  * On-disk layout: the WAD is a binstore blob named "doom1.wad" packed into
- * sotfs.img[28 MiB .. 60 MiB).  binstore_lookup("doom1.wad", &base_off)
+ * sotfs.img[28 MiB .. 64 MiB).  binstore_lookup("doom1.wad", &base_off)
  * returns the blob size and sets base_off to its absolute byte offset in
  * the image.  Reads are sector-by-sector via virtio_blk_read_sector,
  * mirroring backends_python_stdlib.c.

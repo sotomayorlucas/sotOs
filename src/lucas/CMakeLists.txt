@@ -1,26 +1,26 @@
-# Embed scripts/demo/agent_deception.py into lucas as a C array so the root
-# task can plant it into sotfs at boot.  Generated header lives in the build
+# Embed scripts/demo/simulated_attacker.py into lucas as a C array so the root
+# task can install it into sotfs at boot.  Generated header lives in the build
 # tree; sotOs-lucas re-fires the conversion when the .py file changes.
 set(AGENT_DECEPTION_HEADER
-    "${CMAKE_BINARY_DIR}/include/lucas/agent_deception_py.h")
+    "${CMAKE_BINARY_DIR}/include/lucas/simulated_attacker_py.h")
 add_custom_command(
     OUTPUT "${AGENT_DECEPTION_HEADER}"
     COMMAND ${CMAKE_COMMAND} -E make_directory
             "${CMAKE_BINARY_DIR}/include/lucas"
     COMMAND bash -c
-            "cd ${CMAKE_SOURCE_DIR} && xxd -i scripts/demo/agent_deception.py \
+            "cd ${CMAKE_SOURCE_DIR} && xxd -i scripts/demo/simulated_attacker.py \
                 > ${AGENT_DECEPTION_HEADER}"
-    DEPENDS "${CMAKE_SOURCE_DIR}/scripts/demo/agent_deception.py"
-    COMMENT "Embedding agent_deception.py as a C array"
+    DEPENDS "${CMAKE_SOURCE_DIR}/scripts/demo/simulated_attacker.py"
+    COMMENT "Embedding simulated_attacker.py as a C array"
     VERBATIM
 )
 add_custom_target(agent-deception-header
     DEPENDS "${AGENT_DECEPTION_HEADER}")
 
 # SP1 PR 5 · embed the vendored TinyCC `runmain.o` (the `-run` startup
-# stub that calls main) as a C array so the root task can plant it into
+# stub that calls main) as a C array so the root task can install it into
 # sotfs at boot.  `tcc -run` of a freestanding source needs only this one
-# runtime object (with -nostdlib · no libc, no libtcc1.a); planting it at
+# runtime object (with -nostdlib · no libc, no libtcc1.a); installing it at
 # sotfs /runmain.o lets the trusted tcc sotbox find it via -B/tmp.
 set(TCC_RUNMAIN_HEADER
     "${CMAKE_BINARY_DIR}/include/lucas/tcc_runmain_o.h")
@@ -72,7 +72,7 @@ add_library(sotOs-lucas STATIC
     sto_local.c
     pledge.c
     unveil.c
-    sentinel.c
+    anomaly.c
     signals.c
     threading.c
     procd_view.c

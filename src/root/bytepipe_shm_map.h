@@ -22,8 +22,8 @@ int root_map_bytepipe_shm2(sotos_env_t *env,
                            sel4utils_process_t *orch,
                            sel4utils_process_t *responder);
 
-/* SSH honey shell (Phase B) · maps the THIRD ring pair carrying the decrypted
- * shell stream: SHELL_IN  (RW->responder/net-phantom, RO->orch) and SHELL_OUT
+/* SSH canary shell (Phase B) · maps the THIRD ring pair carrying the decrypted
+ * shell stream: SHELL_IN  (RW->responder/net-synth, RO->orch) and SHELL_OUT
  * (RW->orch, RO->responder) at BYTEPIPE_SHELL_IN/OUT_VADDR.  Same 0/negative
  * contract as root_map_bytepipe_shm2; same (env, orch, responder) signature. */
 int root_map_bytepipe_shm3(sotos_env_t *env,

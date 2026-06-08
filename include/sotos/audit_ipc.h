@@ -1,6 +1,6 @@
 /* sotOs · audit IPC · cross-process audit emission · γ.
  *
- * Lucas runs in orch's vspace → direct call to orch_sentinel_log_append.
+ * Lucas runs in orch's vspace → direct call to orch_anomaly_log_append.
  * sotinit/sotcron are separate ELFs → seL4_Call to orch's audit-receive EP.
  *
  * Common ABI: audit_emit(kind, slot, arg0).  Implementation dispatches by

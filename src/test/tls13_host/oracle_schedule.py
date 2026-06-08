@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent TLS 1.3 key-schedule oracle (RFC 8446 §7.1), pure stdlib.
 
-Cross-checks src/net-phantom/tls13_keysched.c against the SAME RFC 8448 §3 inputs.
+Cross-checks src/net-synth/tls13_keysched.c against the SAME RFC 8448 §3 inputs.
 Reproduces the RFC outputs => proves the ladder is implemented correctly (not a
 mirror of the C). Doubles as a regression oracle.
 """

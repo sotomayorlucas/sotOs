@@ -6,7 +6,7 @@
  *
  * sotfs is NOT a separate process · the storage backend + WAL writer
  * live as a static library (sotos-sotfs) linked into the orch ELF.
- * Path D siblings (procd, sentinel, net-phantom) run as separate
+ * Path D siblings (procd, anomaly, net-synth) run as separate
  * processes and CANNOT call sotfs_wal_log_* directly.  To let them
  * append to the same WAL we add an orch listen-EP op (SOTFS_OP_WAL_LOG)
  * that orch dispatches to the local sotfs_wal_log_* function based on
@@ -18,8 +18,8 @@
  *   MR(2..N) = payload bytes packed as uint64_t MRs · each payload
  *              type fits in <= 7 MRs (= 56 bytes):
  *                procd_mut     = 48 B = 6 MRs
- *                sentinel_ev   = 24 B = 3 MRs
- *                sotnet_phantom= 16 B = 2 MRs
+ *                anomaly_ev   = 24 B = 3 MRs
+ *                sotnet_synth= 16 B = 2 MRs
  *                checkpoint    = 24 B = 3 MRs
  *
  * Reply:
@@ -29,7 +29,7 @@
  *
  * Callers · each subsystem owns its own g_wal_attached gate:
  *   procd    · src/procd/main.c           · 0 until argv slot is verified
- *   sentinel · src/sentinel/main.c        · 0 until argv slot is verified
+ *   anomaly · src/anomaly/main.c        · 0 until argv slot is verified
  *   orch     · src/orch/main.c            · 0 until BOOTSTRAP returns;
  *                                            in-process WAL calls bypass IPC.
  */
@@ -50,9 +50,9 @@
 
 /* α · PR 4 · per-subsystem WAL writer gate.  Each process that mirrors
  * mutations to the WAL owns its own definition of this symbol (orch:
- * src/orch/main.c, procd: src/procd/main.c, sentinel: src/sentinel/main.c).
+ * src/orch/main.c, procd: src/procd/main.c, anomaly: src/anomaly/main.c).
  * Set to 1 after the subsystem confirms its WAL transport is wired
- * (BOOTSTRAP for orch, argv slot != 0 for procd / sentinel).  Producer
+ * (BOOTSTRAP for orch, argv slot != 0 for procd / anomaly).  Producer
  * call sites gate on `if (g_wal_attached)` so a missing transport
  * silently no-ops · no rebuild required to toggle. */
 extern int g_wal_attached;

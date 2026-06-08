@@ -18,7 +18,7 @@
  *      infinite loop.  This mimics `openssl s_client -curves x448:X25519`.
  *
  * Full HRR→CH2→finish interop is proven against openssl in the live gate. */
-#include <net-phantom/tls13.h>
+#include <net-synth/tls13.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>

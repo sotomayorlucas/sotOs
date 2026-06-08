@@ -32,7 +32,7 @@ int lucas_procd_view_load(uint32_t slot, lucas_proc_view_t *out) {
     for (;;) {
         uint64_t v1 = __atomic_load_n(&p->version, __ATOMIC_ACQUIRE);
         if (v1 & 1ull) { __builtin_ia32_pause(); continue; }
-        out->fake_pid     = p->fake_pid;
+        out->synthetic_pid     = p->synthetic_pid;
         out->ppid         = p->ppid;
         out->pgid         = p->pgid;
         out->sid          = p->sid;
@@ -45,15 +45,15 @@ int lucas_procd_view_load(uint32_t slot, lucas_proc_view_t *out) {
     }
 }
 
-int lucas_procd_view_by_fake_pid(uint32_t fake_pid, lucas_proc_view_t *out) {
-    if (out == NULL || fake_pid == 0 || g_procd_shm_base == NULL) {
+int lucas_procd_view_by_synthetic_pid(uint32_t synthetic_pid, lucas_proc_view_t *out) {
+    if (out == NULL || synthetic_pid == 0 || g_procd_shm_base == NULL) {
         view_clear(out);
         return -1;
     }
     procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_base;
     for (uint32_t i = 1; i < hdr->table_n; i++) {
         if (lucas_procd_view_load(i, out) == 0 &&
-            out->valid && out->fake_pid == fake_pid &&
+            out->valid && out->synthetic_pid == synthetic_pid &&
             out->state != PROC_STATE_FREE) {
             return 0;
         }
@@ -82,7 +82,7 @@ int lucas_proct_load(uint32_t slot, lucas_proc_view_t *out) {
     for (int tries = 0; tries < LUCAS_PROCT_MAX_SPINS; ++tries) {
         uint64_t v1 = __atomic_load_n(&p->version, __ATOMIC_ACQUIRE);
         if (v1 & 1ull) { __builtin_ia32_pause(); continue; }
-        out->fake_pid     = p->fake_pid;
+        out->synthetic_pid     = p->synthetic_pid;
         out->ppid         = p->ppid;
         out->pgid         = p->pgid;
         out->sid          = p->sid;
@@ -97,8 +97,8 @@ int lucas_proct_load(uint32_t slot, lucas_proc_view_t *out) {
     return -1;
 }
 
-int lucas_proct_find_fake_pid(uint32_t fake_pid, lucas_proc_view_t *out) {
-    if (out == NULL || fake_pid == 0 || g_procd_shm_ro == NULL) {
+int lucas_proct_find_synthetic_pid(uint32_t synthetic_pid, lucas_proc_view_t *out) {
+    if (out == NULL || synthetic_pid == 0 || g_procd_shm_ro == NULL) {
         if (out) view_clear(out);
         return -1;
     }
@@ -108,7 +108,7 @@ int lucas_proct_find_fake_pid(uint32_t fake_pid, lucas_proc_view_t *out) {
     if (n > PROCD_MAX_PROCS) n = PROCD_MAX_PROCS;
     for (uint32_t i = 1; i < n; i++) {
         if (lucas_proct_load(i, out) == 0 &&
-            out->valid && out->fake_pid == fake_pid &&
+            out->valid && out->synthetic_pid == synthetic_pid &&
             out->state != PROC_STATE_FREE) {
             return 0;
         }
@@ -126,9 +126,9 @@ void lucas_proct_selftest(void) {
     for (uint32_t slot = 1; slot < PROCD_MAX_PROCS; ++slot) {
         if (lucas_proct_load(slot, &v) == 0 && v.valid &&
             v.state != PROC_STATE_FREE) {
-            printf("[lucas] proct self-test · slot=%u fake_pid=%u ppid=%u "
+            printf("[lucas] proct self-test · slot=%u synthetic_pid=%u ppid=%u "
                    "tier=%u state=%u (read via g_procd_shm_ro)\n",
-                   slot, v.fake_pid, v.ppid, v.tier, (unsigned)v.state);
+                   slot, v.synthetic_pid, v.ppid, v.tier, (unsigned)v.state);
             return;
         }
     }

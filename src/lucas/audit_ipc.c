@@ -1,6 +1,6 @@
 /* sotOs · lucas audit_ipc · γ.
  *
- * Lucas runs in orch's vspace.  audit_emit calls orch_sentinel_log_append
+ * Lucas runs in orch's vspace.  audit_emit calls orch_anomaly_log_append
  * directly (no IPC, no marshalling).  set_ep is a no-op for parity.
  */
 #include <stdint.h>
@@ -8,11 +8,11 @@
 
 #include <sotos/audit_ipc.h>
 
-extern void orch_sentinel_log_append(uint32_t pid, uint16_t kind,
+extern void orch_anomaly_log_append(uint32_t pid, uint16_t kind,
                                       uint64_t arg0, uint64_t arg1);
 
 void sotos_audit_emit(uint16_t kind, uint32_t slot, uint64_t arg0) {
-    orch_sentinel_log_append(slot, kind, arg0, /*arg1=*/0);
+    orch_anomaly_log_append(slot, kind, arg0, /*arg1=*/0);
     printf("[lucas] AUDIT kind=0x%02x slot=%u arg0=0x%lx\n",
            kind, slot, (unsigned long)arg0);
 }

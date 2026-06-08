@@ -157,7 +157,7 @@ void tcp_server_on_ack(struct tcp_conn *conn, const uint8_t *frame, size_t len)
     conn->snd_nxt = expected;
     conn->state   = TCP_STATE_ESTABLISHED;
 
-    /* Notify sentinel (weak hook · T8 may override). */
+    /* Notify anomaly (weak hook · T8 may override). */
     tcp_audit_open(conn);
 
     /* sottrace v1 · wake any sotbox parked in blocking accept() · the conn is
@@ -165,7 +165,7 @@ void tcp_server_on_ack(struct tcp_conn *conn, const uint8_t *frame, size_t len)
     lucas_accept_wake_waiter();
 
     /* N2-R Phase B · SSH is server-speaks-first: the instant a :22 conn is
-     * ESTABLISHED, fire a len=0 greet so net-phantom emits the SSH banner
+     * ESTABLISHED, fire a len=0 greet so net-synth emits the SSH banner
      * without waiting for client bytes.  (Banner logic = Task B2.) */
     if (srv_ntohs_(conn->local_port_be) == 22)
         orch_inbound_push(conn->conn_id, 22, (const uint8_t *)0, 0);

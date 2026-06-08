@@ -15,7 +15,7 @@
  *
  *   1. main calls set_robust_list(&main_head, 24) · this hits the
  *      lucas handler which announces to procd with tid=0 (no thread
- *      yet, falls back to main-thread sentinel).
+ *      yet, falls back to main-thread anomaly).
  *   2. main writes the PASS line "[robust-test] set_robust announced".
  *   3. main calls exit_group(0) · the parent's exit_group sweep
  *      walks all thread_list entries (PR 13 path · this fixture has

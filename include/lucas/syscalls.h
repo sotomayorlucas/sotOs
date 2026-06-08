@@ -116,12 +116,12 @@
 #define LX_SYS_getsockopt   55
 #define LX_SYS_accept4      288
 
-/* L3b-T2: sentinel returned by lucas_sys_wait4 when it parks the caller.
+/* L3b-T2: anomaly returned by lucas_sys_wait4 when it parks the caller.
  * orch_fault_loop sees this and skips seL4_Reply (the wakeup path sends
  * to the saved reply cap when the child exits). */
 #define LUCAS_WAIT4_DEFERRED    ((int64_t)INT64_MIN)
 
-/* L3b-T3: sentinel returned by lucas_sys_execve when the handler has already
+/* L3b-T3: anomaly returned by lucas_sys_execve when the handler has already
  * set up fresh registers via TCB_WriteRegisters.  The fault loop must call
  * seL4_Reply (to unblock the client's syscall entry) but must NOT touch the
  * registers (rax/rip), because the new image starts at entry directly.
@@ -205,13 +205,13 @@
 #define LX_SYS_epoll_create1  291  /* epoll_create1 · asyncio event loop */
 #define LX_SYS_getcpu         309  /* getcpu · always cpu=0 node=0 */
 
-/* N-MISC-SYS · syscalls Python may invoke during /agent_deception.py demo.
+/* N-MISC-SYS · syscalls Python may invoke during /simulated_attacker.py demo.
  * Numbers from Linux x86_64 ABI (arch/x86/entry/syscalls/syscall_64.tbl). */
 #define LX_SYS_sendfile        40  /* sendfile · importlib zip loading · stub returns 0 (EOF) */
 #define LX_SYS_epoll_pwait    281  /* epoll_pwait · Python 3.12 selectors · alias of epoll_wait */
 
 /* L11-α-4 · close the 3 ENOSYS gaps for CPython hello-world. */
-#define LX_SYS_gettid             186  /* gettid · musl thread bookkeeping · returns fake_pid */
+#define LX_SYS_gettid             186  /* gettid · musl thread bookkeeping · returns synthetic_pid */
 #define LX_SYS_sched_getaffinity  204  /* sched_getaffinity · os.cpu_count() · single-CPU mask */
 #define LX_SYS_readlinkat         267  /* readlinkat · /proc/self/exe probe · synthetic resolve */
 

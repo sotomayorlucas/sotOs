@@ -7,8 +7,8 @@
  * Connects to the compositor route /run/user/1000/wayland-0, binds wl_shm +
  * wl_compositor, memfd_create()s a 64x64 XRGB8888 pool, draws a known pixel
  * pattern, and drives create_pool → create_buffer → create_surface → attach →
- * (sentinel) → commit through to the compositor.  Proves the zero-copy shared
- * memory path: the compositor reads LIVE pool bytes at commit, so a sentinel
+ * (anomaly) → commit through to the compositor.  Proves the zero-copy shared
+ * memory path: the compositor reads LIVE pool bytes at commit, so a anomaly
  * written AFTER attach but BEFORE commit is reflected in the checksum.
  *
  * Object ids are allocated sequentially as real Wayland clients do:
@@ -270,7 +270,7 @@ void _start(void)
                 DIE_LIT("[wl-shm-fixture] attach write FAIL\n");
         }
 
-        /* 10) sentinel: write AFTER attach, BEFORE commit, to prove the
+        /* 10) anomaly: write AFTER attach, BEFORE commit, to prove the
          * compositor reads LIVE shared memory at commit time. */
         pool[0] = 0xDEADBEEFu;
 
@@ -284,8 +284,8 @@ void _start(void)
                 DIE_LIT("[wl-shm-fixture] commit write FAIL\n");
         }
 
-        /* 12) log the expected checksum, recomputed AFTER the sentinel (the
-         * compositor reads post-sentinel).  Same fnv1a as the compositor. */
+        /* 12) log the expected checksum, recomputed AFTER the anomaly (the
+         * compositor reads post-anomaly).  Same fnv1a as the compositor. */
         {
             u32 h = 2166136261u;
             const u8 *p = (const u8 *)pool;

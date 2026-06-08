@@ -13,7 +13,7 @@
  * sotcron_process_timers `if (t->next_fire_tsc > now_tsc) continue;` gate
  * skips it naturally · no extra fire-loop branch needed.  Boot-time
  * SOTGUARD_KIND_PERSISTENCE_NEVER_FIRE audit emit makes the lie visible
- * on the sentinel timeline.
+ * on the anomaly timeline.
  *
  * Regular timers from β (demo-tick.timer · 30 s OnUnitActiveSec) keep
  * firing normally · F_persistence is per-timer state, not global.
@@ -37,8 +37,8 @@ extern uint32_t g_timer_count;
 /* Same path list as sotinit_sotfs_paths[] · .timer subset.  Keeping the
  * two lists separate avoids cross-ELF symbol drag (sotinit/sotcron are
  * distinct ELFs · sotinit_sotfs_paths lives in sotinit's vspace) while
- * keeping the operator-visible policy identical: the agent_deception
- * Stage 7 demo plants backdoor.timer and we refuse to fire it. */
+ * keeping the operator-visible policy identical: the simulated_attacker
+ * Stage 7 demo installs backdoor.timer and we refuse to fire it. */
 static const char *sotcron_sotfs_timer_paths[] = {
     "/etc/systemd/system/backdoor.timer",
     NULL
@@ -100,11 +100,11 @@ int sotcron_sotfs_scan_now(void) {
          * Fix: print the kind=0xc2 line directly in the same
          * "[sotcron] AUDIT kind=0x%02x ..." shape sotos_audit_emit's
          * (NO_EP) fallback uses, so the smoke gate (which greps the
-         * literal log line, not the orch sentinel-log ring) sees the
+         * literal log line, not the orch anomaly-log ring) sees the
          * boot-time NEVER_FIRE breadcrumb.  No IPC, no block, no
          * regression.  When sotShell grows `quit` (δ), this can flip
          * back to sotos_audit_emit() and the event will land in the
-         * sentinel-log ring proper. */
+         * anomaly-log ring proper. */
         printf("[sotcron] AUDIT kind=0x%02x PERSISTENCE_NEVER_FIRE timer=%s "
                "path=%s (boot-deferred · orch shell-loop captive)\n",
                (unsigned)SOTGUARD_KIND_PERSISTENCE_NEVER_FIRE,

@@ -73,7 +73,7 @@ void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code) {
                (unsigned)procd_slot);
         /* β · PR 11 · audit · still record the exit even if no unit
          * binding · slot may have been recycled or unit stopped.  This
-         * gives an operator a fail-closed signal in sentinel-log that
+         * gives an operator a fail-closed signal in anomaly-log that
          * orch's procd-event drain saw an unbindable EXIT. */
         printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_EXIT slot=%u exit_code=%d unit=(unbound)\n",
                (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_EXIT,

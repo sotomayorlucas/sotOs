@@ -34,11 +34,11 @@ static void ring_publish(int ring_idx, const sotguard_event_t *ev) {
     __atomic_store_n(&r->head_seq, head + 1, __ATOMIC_RELEASE);
 }
 
-void trace_emit_enter(int slot, uint32_t fake_pid, uint32_t sysno,
+void trace_emit_enter(int slot, uint32_t synthetic_pid, uint32_t sysno,
                       const uint64_t args[6], uint64_t rip) {
     sotguard_event_t ev;
     memset(&ev, 0, sizeof(ev));
-    ev.pid = fake_pid;
+    ev.pid = synthetic_pid;
     ev.type = SG_EV_SYSCALL_ENTER;
     ev.timestamp = sottrace_rdtsc();
     ev.detail.syscall.sysno = sysno;
@@ -48,11 +48,11 @@ void trace_emit_enter(int slot, uint32_t fake_pid, uint32_t sysno,
     ring_publish(ring_of(slot), &ev);
 }
 
-void trace_emit_exit(int slot, uint32_t fake_pid, uint32_t sysno,
+void trace_emit_exit(int slot, uint32_t synthetic_pid, uint32_t sysno,
                      int64_t ret, uint64_t rip) {
     sotguard_event_t ev;
     memset(&ev, 0, sizeof(ev));
-    ev.pid = fake_pid;
+    ev.pid = synthetic_pid;
     ev.type = SG_EV_SYSCALL_EXIT;
     ev.timestamp = sottrace_rdtsc();
     ev.detail.syscall.sysno = sysno;
@@ -61,11 +61,11 @@ void trace_emit_exit(int slot, uint32_t fake_pid, uint32_t sysno,
     ring_publish(ring_of(slot), &ev);
 }
 
-void trace_emit_tier(int slot, uint32_t fake_pid, uint32_t old_tier,
+void trace_emit_tier(int slot, uint32_t synthetic_pid, uint32_t old_tier,
                      uint32_t new_tier) {
     sotguard_event_t ev;
     memset(&ev, 0, sizeof(ev));
-    ev.pid = fake_pid;
+    ev.pid = synthetic_pid;
     ev.type = SG_EV_TIER_ASSIGN;
     ev.timestamp = sottrace_rdtsc();
     ev.detail.tier.old_tier = old_tier;
@@ -73,11 +73,11 @@ void trace_emit_tier(int slot, uint32_t fake_pid, uint32_t old_tier,
     ring_publish(ring_of(slot), &ev);
 }
 
-void trace_emit_honey(int slot, uint32_t fake_pid, const char *path) {
+void trace_emit_canary(int slot, uint32_t synthetic_pid, const char *path) {
     sotguard_event_t ev;
     memset(&ev, 0, sizeof(ev));
-    ev.pid = fake_pid;
-    ev.type = SG_EV_HONEY_READ;
+    ev.pid = synthetic_pid;
+    ev.type = SG_EV_CANARY_READ;
     ev.timestamp = sottrace_rdtsc();
     if (path) strncpy(ev.detail.fs.path, path, sizeof(ev.detail.fs.path) - 1);
     ring_publish(ring_of(slot), &ev);
@@ -94,39 +94,39 @@ void trace_emit_dns(uint32_t pid, const char *domain, uint32_t ip_be) {
     ring_publish(SOTTRACE_SYS_RING, &ev);   /* unattributed → system ring */
 }
 
-void trace_emit_accept(int slot, uint32_t fake_pid, uint16_t conn_id,
+void trace_emit_accept(int slot, uint32_t synthetic_pid, uint16_t conn_id,
                        uint32_t remote_ip_be, uint16_t remote_port_be,
                        uint16_t local_port_be) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
-    ev.pid = fake_pid; ev.type = SG_EV_INBOUND_ACCEPT;
+    ev.pid = synthetic_pid; ev.type = SG_EV_INBOUND_ACCEPT;
     ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
     ev.detail.net.ip_be = remote_ip_be;
     ev.detail.net.port_be = remote_port_be;
     ev.detail.net.pad = local_port_be;     /* reuse pad to carry the local port */
     ring_publish(ring_of(slot), &ev);
 }
-void trace_emit_close(int slot, uint32_t fake_pid, uint16_t conn_id,
+void trace_emit_close(int slot, uint32_t synthetic_pid, uint16_t conn_id,
                       uint64_t rx_bytes, uint64_t tx_bytes) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
-    ev.pid = fake_pid; ev.type = SG_EV_CONN_CLOSE;
+    ev.pid = synthetic_pid; ev.type = SG_EV_CONN_CLOSE;
     ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
     ev.detail.net.len = rx_bytes;              /* rx (full u64) in net.len */
-    ev.detail.net.ip_be = (uint32_t)tx_bytes;  /* tx low-32 in net.ip_be (>4GB truncated · fine for honey sessions) */
+    ev.detail.net.ip_be = (uint32_t)tx_bytes;  /* tx low-32 in net.ip_be (>4GB truncated · fine for canary sessions) */
     ring_publish(ring_of(slot), &ev);
 }
-void trace_emit_persona(int slot, uint16_t conn_id, uint16_t local_port, uint32_t reply_len) {
+void trace_emit_response_profile(int slot, uint16_t conn_id, uint16_t local_port, uint32_t reply_len) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
-    ev.type = SG_EV_PERSONA_SERVED;
+    ev.type = SG_EV_RESPONSE_PROFILE_SERVED;
     ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
     ev.detail.net.port_be = local_port;        /* host-order local port, stored as-is */
     ev.detail.net.len = reply_len;             /* bytes served back to the adversary */
     ring_publish(ring_of(slot), &ev);
 }
-void trace_emit_honey_screenshot(int slot, uint16_t conn_id, uint32_t reply_len) {
+void trace_emit_canary_screenshot(int slot, uint16_t conn_id, uint32_t reply_len) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
-    ev.type = SG_EV_HONEY_SCREENSHOT;
+    ev.type = SG_EV_CANARY_SCREENSHOT;
     ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
-    ev.detail.net.len = reply_len;             /* bytes of honey pixels exposed to the client */
+    ev.detail.net.len = reply_len;             /* bytes of canary pixels exposed to the client */
     ring_publish(ring_of(slot), &ev);
 }
 void trace_emit_input_inject(int slot, uint16_t conn_id, uint32_t n_events) {
@@ -136,16 +136,16 @@ void trace_emit_input_inject(int slot, uint16_t conn_id, uint32_t n_events) {
     ev.detail.net.len = n_events;              /* event count injected into the Tier-2 seat */
     ring_publish(ring_of(slot), &ev);
 }
-void trace_emit_forkbomb_frozen(int slot, uint32_t fake_pid, uint32_t attempts) {
+void trace_emit_forkbomb_quarantined(int slot, uint32_t synthetic_pid, uint32_t attempts) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
-    ev.pid = fake_pid; ev.type = SG_EV_FORKBOMB_FROZEN;
+    ev.pid = synthetic_pid; ev.type = SG_EV_FORKBOMB_QUARANTINED;
     ev.timestamp = sottrace_rdtsc();
-    ev.detail.net.len = attempts;              /* cumulative fork/clone attempts at freeze */
+    ev.detail.net.len = attempts;              /* cumulative fork/clone attempts at quarantine */
     ring_publish(ring_of(slot), &ev);
 }
-void trace_emit_mirror_drop(int slot, uint32_t fake_pid, const char *path) {
+void trace_emit_isolated_write_drop(int slot, uint32_t synthetic_pid, const char *path) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
-    ev.pid = fake_pid; ev.type = SG_EV_MIRROR_DROP;
+    ev.pid = synthetic_pid; ev.type = SG_EV_ISOLATED_WRITE_DROP;
     ev.timestamp = sottrace_rdtsc();
     if (path) strncpy(ev.detail.fs.path, path, sizeof(ev.detail.fs.path) - 1);
     ring_publish(ring_of(slot), &ev);
@@ -252,8 +252,8 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->pid,
                 e->detail.tier.old_tier, e->detail.tier.new_tier);
             break;
-        case SG_EV_HONEY_READ:
-            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u HONEY path=%s",
+        case SG_EV_CANARY_READ:
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u CANARY path=%s",
                 (unsigned long long)e->timestamp, e->pid, e->detail.fs.path);
             break;
         case SG_EV_DNS_LOOKUP:
@@ -286,8 +286,8 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->pid, e->conn_id,
                 (unsigned long long)e->detail.net.len, e->detail.net.ip_be);
             break;
-        case SG_EV_MIRROR_DROP:
-            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u MIRROR_DROP path=%s",
+        case SG_EV_ISOLATED_WRITE_DROP:
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u ISOLATED_WRITE_DROP path=%s",
                 (unsigned long long)e->timestamp, e->pid, e->detail.fs.path);
             break;
         case SG_EV_FS_OPEN:
@@ -299,16 +299,16 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->pid, fop,
                 (unsigned long long)e->detail.fs.bytes, e->detail.fs.path);
             break; }
-        case SG_EV_PERSONA_SERVED: {
+        case SG_EV_RESPONSE_PROFILE_SERVED: {
             const char *proto = e->detail.net.port_be == 80  ? "HTTP"  :
                                 e->detail.net.port_be == 22  ? "SSH"   :
                                 e->detail.net.port_be == 443 ? "HTTPS" : "?";
-            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u PERSONA %s :%u served %llu bytes",
+            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u RESPONSE_PROFILE %s :%u served %llu bytes",
                 (unsigned long long)e->timestamp, e->conn_id, proto,
                 e->detail.net.port_be, (unsigned long long)e->detail.net.len);
             break; }
-        case SG_EV_HONEY_SCREENSHOT:
-            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u HONEY_SCREENSHOT served %llu bytes",
+        case SG_EV_CANARY_SCREENSHOT:
+            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u CANARY_SCREENSHOT served %llu bytes",
                 (unsigned long long)e->timestamp, e->conn_id,
                 (unsigned long long)e->detail.net.len);
             break;
@@ -317,8 +317,8 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->conn_id,
                 (unsigned long long)e->detail.net.len);
             break;
-        case SG_EV_FORKBOMB_FROZEN:
-            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u FORKBOMB_FROZEN attempts=%llu",
+        case SG_EV_FORKBOMB_QUARANTINED:
+            snprintf(buf, n, "[sottrace] tsc=%llu pid=%u FORKBOMB_QUARANTINED attempts=%llu",
                 (unsigned long long)e->timestamp, e->pid,
                 (unsigned long long)e->detail.net.len);
             break;

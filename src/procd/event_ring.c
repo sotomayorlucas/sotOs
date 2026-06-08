@@ -1,6 +1,6 @@
 /* sotOs · procd · event ring publish/consume.
  *
- * Single-writer (procd) / multi-reader (orch, lucas, sentinel) ring
+ * Single-writer (procd) / multi-reader (orch, lucas, anomaly) ring
  * mapped inside the 1 MiB SHM region at offset hdr->evring_ofs.
  *
  *   - head_seq is a monotonic uint64 advanced atomically by the writer.

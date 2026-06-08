@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <assert.h>
-#include <net-phantom/tls13.h>
+#include <net-synth/tls13.h>
 
 #define CHECK(expr) do { \
     if (!(expr)) { fprintf(stderr, "FAIL: %s (line %d)\n", #expr, __LINE__); return 1; } \

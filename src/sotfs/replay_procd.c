@@ -96,7 +96,7 @@ int procd_wal_replay(void) {
         /* Last-write-wins seqlock mutation · mirrors PR 4's writer
          * which builds the payload from these same fields. */
         procd_seqlock_begin(slot);
-        slot->fake_pid     = p.fake_pid;
+        slot->synthetic_pid     = p.synthetic_pid;
         slot->ppid         = p.ppid;
         slot->pgid         = p.pgid;
         slot->sid          = p.sid;
@@ -162,7 +162,7 @@ int procd_wal_snapshot(void) {
         sotfs_wal_payload_procd_mut_t rec;
         memset(&rec, 0, sizeof(rec));
         rec.slot         = snap.slot;
-        rec.fake_pid     = snap.fake_pid;
+        rec.synthetic_pid     = snap.synthetic_pid;
         rec.ppid         = snap.ppid;
         rec.pgid         = snap.pgid;
         rec.sid          = snap.sid;

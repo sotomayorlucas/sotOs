@@ -6,11 +6,11 @@
  * the original command runs.  Operator visibility:
  *
  *   [lucas] shellhook · injected N rc files into execve of <path>
- *   [BASHRC-MARKER]              (printed by the planted rc content)
+ *   [BASHRC-MARKER]              (printed by the installed rc content)
  *
  * Scope:
  *   - Only triggers on a whitelist of shell binaries.  Python / native
- *     ELFs are untouched.  Demo-critical paths (agent_deception.py via
+ *     ELFs are untouched.  Demo-critical paths (simulated_attacker.py via
  *     inject-script · busybox-shell pipeline childs) keep working
  *     because the wrapper is a `sh -c '...'` form that busybox-static
  *     already supports.
@@ -23,7 +23,7 @@
  * no lucas_vfs_exists helper.  The cleanest place to do the rewrite is
  * BEFORE sotbox_execve (where argv is already in orch-local memory)
  * rather than after the image swap.  rc-file presence is determined by
- * a static rodata check (the planted /etc/bashrc + /root/.bashrc live
+ * a static rodata check (the installed /etc/bashrc + /root/.bashrc live
  * in backends_static.c as the canonical static-VFS entries · same
  * pattern as /etc/passwd).
  */
