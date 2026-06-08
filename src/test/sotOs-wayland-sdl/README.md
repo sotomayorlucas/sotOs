@@ -48,12 +48,34 @@ OS-side enablers (committed):
 [sdlspike] quit OK · exit clean · FULL PATH GREEN
 ```
 
+## v2.3-M4 · pool lifetime/refcount (the pool-leak follow-up — DONE)
+
+`sdlspike.c` is now the M4 gate: an unmodified SDL2 app does >4 create/destroy
+cycles, >4 resizes, 2 simultaneous windows, recreate-after-destroy, and exits
+with a live window+pool — all without exhausting the 4 global pools. The orch
+shm pool is now **refcounted and freed**: rc = the wl_shm_pool object (alloc→
+`wl_shm_pool.destroy`) + each wl_buffer (`create_buffer`→`wl_buffer.destroy`);
+at rc==0 the backing is freed (guest `vspace_unmap_pages`+reservation,
+compositor `seL4_X86_Page_Unmap`, `vka_free_object` frames + copy caps). A sotbox
+exit force-frees its still-referenced pools (`orch_shm_pool_free_owner`). The
+memfd close is **not** a ref (immediate, races libwayland's buffered
+`wl_buffer.destroy`); the SDL patch flushes in `DestroyWindowFramebuffer` so the
+free is prompt. The compositor object table recycles slots on destroy
+(`obj_del`) so create/destroy churn doesn't exhaust it. Verified green:
+`alloc==freed+force-free`, no exhaustion, zero EPROTO, zero faults; wire-events
+keyed on `(owner pid, connection fd)` so a hostile guest's 2nd wayland
+connection can't collide wire-ids; `create_buffer` only counts a ref it can
+later drop (>`SHM_BUF_WIRE_MAX` buffers stay untracked, reclaimed at teardown).
+
+Boot the gate the same way as M3 (re-instate the SPIKE-TEMP harness) — but note
+the gate uses SMALL windows so the per-4K-frame alloc/free stays fast within the
+boot window (window size is irrelevant to lifetime; the churn is the test).
+
 ## Known limits (follow-ups)
 
-- The orch shm pool is not freed on `DestroyWindowFramebuffer` (bounded by
-  `ORCH_SHM_MAX_POOLS=4`; the spike uses 2/boot). Same class as the documented
-  L13 "pool free/destroy" carry-over; proper fix needs pool↔buffer refcounting.
 - A committed gate needs the SDL libs + spike committed as fixtures (like
   `doomsdl.bin`) and a single in-tree `ld-musl` shared by all dynamic fixtures
   (the Alpine ld already loads them — verified by the green real-vfs gate in
   every spike boot — but making it the default is a separate decision).
+- Compositor `obj_del` is latest-binding-wins on a global table — a single-client
+  assumption (per-connection object tables are the L14 multi-client refinement).

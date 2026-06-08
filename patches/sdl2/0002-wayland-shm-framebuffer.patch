@@ -14,7 +14,7 @@
  /* vi: set ts=4 sw=4 expandtab: */
 --- a/src/video/wayland/SDL_waylandwindow.c
 +++ b/src/video/wayland/SDL_waylandwindow.c
-@@ -2300,6 +2300,156 @@
+@@ -2300,6 +2300,163 @@
      SDL_DelHintCallback(SDL_HINT_VIDEO_EGL_ALLOW_TRANSPARENCY, EGLTransparencyChangedCallback, data);
  }
  
@@ -151,6 +151,7 @@
 +    Wayland_SHMFramebuffer *fb =
 +        (Wayland_SHMFramebuffer *)SDL_GetWindowData(window, WAYLAND_SHM_FB_KEY);
 +
++    SDL_WindowData *wind = (SDL_WindowData *)window->driverdata;
 +    (void)_this;
 +    if (!fb) {
 +        return;
@@ -166,6 +167,12 @@
 +    }
 +    SDL_free(fb);
 +    SDL_SetWindowData(window, WAYLAND_SHM_FB_KEY, NULL);
++    /* Flush so wl_buffer.destroy reaches the compositor NOW.  libwayland would
++     * otherwise buffer it until the next op; on a host with a small fixed pool
++     * count that lag lets pools accumulate across rapid create/destroy/resize
++     * (the M4 gate).  Flushing here frees the backing promptly. */
++    if (wind && wind->waylandData)
++        WAYLAND_wl_display_flush(wind->waylandData->display);
 +}
 +
  #endif /* SDL_VIDEO_DRIVER_WAYLAND */

@@ -147,6 +147,17 @@ void sotbox_destroy(int slot) {
     if (!st->arena) {   /* no arena → nothing to revoke */
         return;
     }
+
+    /* M4 · force-free any wl_shm pools this sotbox still owns (exit-with-live-
+     * objects).  Run BEFORE arena revoke so the guest vspace is still valid for
+     * the per-pool unmap.  The pool frames are orch-root (not arena), so arena
+     * revoke would NOT reclaim them — this is the only place they're freed when
+     * the client exits without tearing its wl objects down. */
+    {
+        extern void orch_shm_pool_free_owner(uint32_t);
+        orch_shm_pool_free_owner((uint32_t)st->synthetic_pid);
+    }
+
     vka_t *vka = st->vka;
 
     /* The badged fault EP is a MINT/copy of orch's shared fault EP — it is NOT a

@@ -25,14 +25,39 @@
 
 extern vka_t *orch_vka(void);
 #define PAGE_4K 4096u
+#define SHM_BUF_WIRE_MAX 8   /* live wl_buffers tracked per pool (M4 refcount) */
 
+/* M4 · pool lifetime/refcount.  A pool's backing (frames + RO copies + the two
+ * mappings) must outlive every reference to it.  References, counted in
+ * `refcount`, are WAYLAND-PROTOCOL refs only: the wl_shm_pool object (alloc→
+ * pool.destroy) and each wl_buffer (create_buffer→buffer.destroy).  These arrive
+ * as forwarded wire requests, so libwayland's flush orders them correctly.  The
+ * memfd fd is NOT counted — close() is an immediate syscall that races ahead of
+ * the BUFFERED wl_buffer.destroy, so it can't gate the free.  refcount starts at
+ * 1 at alloc (the pending pool object, released by pool.destroy).  At 0 freed:
+ * guest unmap + reservation, compositor unmap, frames + copy caps.  A sotbox
+ * exit force-frees its still-referenced pools (orch_shm_pool_free_owner). */
 struct shm_pool {
     int          used;
+    int          refcount;
+    uint32_t     owner;            /* synthetic_pid of the client sotbox */
     size_t       size, nframes;
     vka_object_t frames[ORCH_SHM_MAX_FRAMES];   /* originals (RW → guest) */
     seL4_CPtr    copies[ORCH_SHM_MAX_FRAMES];    /* RO copies (→ compositor) */
+    /* mapping state for clean teardown */
+    vspace_t    *gvs; uintptr_t gbase; reservation_t gres; int gmapped;
+    seL4_CPtr    cpd; uintptr_t cbase; int cmapped;
+    /* wl wire-object ids for refcount events.  Wire ids are per-CONNECTION, so a
+     * sotbox with >1 wayland fd would collide on (owner) alone → events keyed on
+     * (owner, conn_fd) to disambiguate (a hostile guest could open 2 conns). */
+    uint32_t     owner_has_conn;                 /* 1 once attached (conn_fd valid) */
+    uint64_t     conn_fd;                        /* the wayland socket fd that owns it */
+    uint32_t     pool_wire_id;                   /* wl_shm_pool object id (0 = none) */
+    uint32_t     buf_wire_ids[SHM_BUF_WIRE_MAX]; /* live wl_buffer ids */
 };
 static struct shm_pool g_pools[ORCH_SHM_MAX_POOLS];
+
+static void orch_shm_pool_free(int id);   /* fwd */
 
 /* Delete + free the first `n` RO copy caps made so far (alloc error paths).
  * At alloc time the copies exist but are NOT yet mapped (map_compositor runs
@@ -49,7 +74,7 @@ static void shm_free_copies(vka_t *vka, struct shm_pool *p, size_t n)
     }
 }
 
-int orch_shm_pool_alloc(size_t size)
+int orch_shm_pool_alloc(size_t size, uint32_t owner)
 {
     if (size == 0) return -1;
     size_t nframes = (size + PAGE_4K - 1) / PAGE_4K;
@@ -89,7 +114,10 @@ int orch_shm_pool_alloc(size_t size)
         p->copies[i] = dst.capPtr;
     }
     p->used = 1; p->size = size; p->nframes = nframes;
-    printf("[orch-shm] pool id=%d size=%zu frames=%zu (orig+RO copy each)\n", id, size, nframes);
+    p->refcount = 1;          /* the pending pool object (released by pool.destroy) */
+    p->owner = owner;
+    printf("[orch-shm] pool id=%d size=%zu frames=%zu owner=%u (orig+RO copy each, rc=1)\n",
+           id, size, nframes, owner);
     return id;
 }
 
@@ -108,8 +136,8 @@ uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base)
     seL4_CPtr caps[ORCH_SHM_MAX_FRAMES];
     for (size_t i = 0; i < p->nframes; ++i) caps[i] = p->frames[i].cptr;
     int err = vspace_map_pages_at_vaddr(gv, caps, NULL, (void *)base, p->nframes, seL4_PageBits, r);
-    if (err) { printf("[orch-shm] guest map @0x%lx err=%d\n", base, err); return 0; }
-    printf("[orch-shm] pool id=%d -> guest @0x%lx (%zu frames, RW)\n", id, base, p->nframes);
+    if (err) { printf("[orch-shm] guest map @0x%lx err=%d\n", base, err); vspace_free_reservation(gv, r); return 0; }
+    p->gvs = gv; p->gbase = base; p->gres = r; p->gmapped = 1;   /* M4 · for clean free */
     return base;
 }
 
@@ -129,10 +157,115 @@ uintptr_t orch_shm_pool_map_compositor(int id, seL4_CPtr comp_pd, uintptr_t base
                                      seL4_CanRead, 1, paging, &npaging);
         if (err) { printf("[orch-shm] comp map frame=%zu @0x%lx err=%d\n", i, base+i*PAGE_4K, err); return 0; }
     }
-    printf("[orch-shm] pool id=%d -> compositor pd=%lu @0x%lx (%zu frames, RO)\n",
-           id, (unsigned long)comp_pd, base, p->nframes);
+    p->cpd = comp_pd; p->cbase = base; p->cmapped = 1;   /* M4 · for clean free */
     return base;
 }
 
 size_t orch_shm_pool_size(int id){ return (id>=0&&id<ORCH_SHM_MAX_POOLS&&g_pools[id].used)?g_pools[id].size:0; }
 size_t orch_shm_pool_nframes(int id){ return (id>=0&&id<ORCH_SHM_MAX_POOLS&&g_pools[id].used)?g_pools[id].nframes:0; }
+
+/* M4 · release ALL of a pool's backing: guest unmap + reservation, compositor
+ * unmap, original frames, RO copy caps.  Called only when refcount hits 0 (or
+ * forced at owner teardown).  Idempotent via the `used` guard. */
+static void orch_shm_pool_free(int id)
+{
+    if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used) return;
+    struct shm_pool *p = &g_pools[id];
+    vka_t *vka = orch_vka();
+    /* 1) guest: unmap the RW originals (NULL vka = unmap only, don't free the
+     *    frame objects — we free them below) + drop the reservation. */
+    if (p->gmapped && p->gvs) {
+        vspace_unmap_pages(p->gvs, (void *)p->gbase, p->nframes, seL4_PageBits, NULL);
+        vspace_free_reservation(p->gvs, p->gres);
+    }
+    /* 2) compositor: unmap the RO copies (raw sel4utils_map_page mappings), then
+     *    delete the copy caps + free their cslots. */
+    for (size_t i = 0; i < p->nframes; ++i) {
+        if (!p->copies[i]) continue;
+        if (p->cmapped) seL4_X86_Page_Unmap(p->copies[i]);
+        cspacepath_t cp;
+        vka_cspace_make_path(vka, p->copies[i], &cp);
+        vka_cnode_delete(&cp);
+        vka_cspace_free_path(vka, cp);
+        p->copies[i] = 0;
+    }
+    /* 3) free the original frame objects (already unmapped from the guest). */
+    for (size_t i = 0; i < p->nframes; ++i) vka_free_object(vka, &p->frames[i]);
+    printf("[orch-shm] pool id=%d freed (owner=%u nframes=%zu)\n",
+           id, p->owner, p->nframes);
+    memset(p, 0, sizeof(*p));   /* used = 0 */
+}
+
+static void shm_unref(int id, const char *why)
+{
+    if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used) return;
+    struct shm_pool *p = &g_pools[id];
+    if (p->refcount > 0) p->refcount--;
+    if (p->refcount <= 0) orch_shm_pool_free(id);
+}
+
+/* create_pool seen: bind the wl_shm_pool wire id to this pool.  No refcount
+ * change — alloc's rc=1 already represents the pool object (released by
+ * pool.destroy); this just records the wire id for the destroy/create_buffer
+ * events that follow. */
+void orch_shm_pool_attach(int id, uint32_t owner, uint64_t conn_fd, uint32_t pool_wire_id)
+{
+    if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used) return;
+    struct shm_pool *p = &g_pools[id];
+    p->owner = owner;
+    p->conn_fd = conn_fd;
+    p->owner_has_conn = 1;
+    p->pool_wire_id = pool_wire_id;
+}
+
+/* Force-free every pool owned by a sotbox that is being torn down (its objects
+ * may still be "live" — exit-with-live-objects).  Run while the guest vspace is
+ * still valid (early in sotbox_destroy). */
+void orch_shm_pool_free_owner(uint32_t owner)
+{
+    for (int i = 0; i < ORCH_SHM_MAX_POOLS; ++i)
+        if (g_pools[i].used && g_pools[i].owner == owner) {
+            printf("[orch-shm] pool id=%d force-free on owner=%u teardown (rc=%d)\n",
+                   i, owner, g_pools[i].refcount);
+            orch_shm_pool_free(i);
+        }
+}
+
+/* Observe a forwarded wl request and maintain the buffer/pool refcount.
+ * Matches ONLY tracked wire-ids keyed by (owner, conn_fd) — wire ids are
+ * per-connection, so a sotbox with >1 wayland fd can't cross-collide (and
+ * wl_surface/xdg ids never match a tracked pool/buffer id within a connection).
+ * obj=request target, opcode, new_id=arg0 (for create_buffer). */
+void orch_shm_pool_wire_event(uint32_t owner, uint64_t conn_fd, uint32_t obj, uint32_t opcode, uint32_t new_id)
+{
+    if (obj == 0) return;
+    for (int i = 0; i < ORCH_SHM_MAX_POOLS; ++i) {
+        struct shm_pool *p = &g_pools[i];
+        if (!p->used || !p->owner_has_conn || p->owner != owner || p->conn_fd != conn_fd) continue;
+        if (p->pool_wire_id && p->pool_wire_id == obj) {
+            if (opcode == 0) {            /* wl_shm_pool.create_buffer(new_id,...) */
+                int stored = 0;
+                for (int b = 0; b < SHM_BUF_WIRE_MAX; ++b)
+                    if (p->buf_wire_ids[b] == 0) { p->buf_wire_ids[b] = new_id; stored = 1; break; }
+                /* Only count a ref we can later DROP — if the tracking table is
+                 * full the buffer is untracked, so counting it would pin the pool
+                 * until teardown (its destroy can't find the id to decrement). */
+                if (stored) p->refcount++;   /* ref B */
+                else printf("[orch-shm] pool id=%d buf table full · buffer %u untracked\n", i, new_id);
+            } else if (opcode == 1) {     /* wl_shm_pool.destroy */
+                p->pool_wire_id = 0;
+                shm_unref(i, "pool.destroy");   /* drop ref C (may free) */
+            }
+            return;
+        }
+        for (int b = 0; b < SHM_BUF_WIRE_MAX; ++b) {
+            if (p->buf_wire_ids[b] && p->buf_wire_ids[b] == obj) {
+                if (opcode == 0) {        /* wl_buffer.destroy */
+                    p->buf_wire_ids[b] = 0;
+                    shm_unref(i, "buffer.destroy");   /* drop ref B (may free) */
+                }
+                return;
+            }
+        }
+    }
+}

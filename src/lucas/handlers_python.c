@@ -463,9 +463,12 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
     (void)length; (void)_2; (void)_3; (void)_4; (void)_5;
     /* L13 · a memfd_create'd fd: ftruncate sizes + allocates the wl_shm pool
      * via the orch shm-pool module (A2).  mmap (Task B2) maps it to the guest. */
-    extern int orch_shm_pool_alloc(size_t);
+    extern int orch_shm_pool_alloc(size_t, uint32_t);
     if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd) {
-        int pid = orch_shm_pool_alloc((size_t)length);
+        /* M4 · owner = this sotbox, for refcounted free + teardown sweep. The
+         * pool starts at refcount 1 (the pending wl_shm_pool object, released by
+         * wl_shm_pool.destroy); the memfd close is NOT a ref — see shm_pool.c. */
+        int pid = orch_shm_pool_alloc((size_t)length, (uint32_t)st->synthetic_pid);
         if (pid < 0) return -12;            /* -ENOMEM */
         st->fds[fd].shm_pool_id   = pid;
         st->fds[fd].shm_pool_size = (uint64_t)length;

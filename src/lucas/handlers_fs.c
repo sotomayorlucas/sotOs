@@ -1041,6 +1041,14 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     lucas_fd_t *e = &st->fds[fd];
     int rc = 0;
 
+    /* M4 · the memfd close is NOT a pool ref — close() is immediate and races
+     * ahead of libwayland's buffered wl_buffer.destroy.  The pool is freed by
+     * the wayland refcount (pool.destroy + buffer.destroy) or the teardown
+     * sweep; just clear the back-pointer so a re-close can't dangle. */
+    if (e->is_memfd && e->shm_pool_id >= 0) {
+        e->shm_pool_id = -1;
+    }
+
     switch (e->kind) {
         case LUCAS_FD_STDIO:
             e->kind   = LUCAS_FD_INVALID;

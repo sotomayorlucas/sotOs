@@ -746,6 +746,10 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                 }
                 uint32_t cp_extra[2] = { (uint32_t)(cva & 0xFFFFFFFFu),
                                          (uint32_t)orch_shm_pool_size(pid) };
+                /* M4 · the wl_shm_pool object (req[2]=pool_new_id) now references
+                 * the backing (ref C); record its wire id for refcount events. */
+                extern void orch_shm_pool_attach(int, uint32_t, uint64_t, uint32_t);
+                orch_shm_pool_attach(pid, (uint32_t)st->synthetic_pid, fd, req[2]);
                 printf("[l13-create_pool] memfd=%u pool=%d -> compositor @0x%lx size=%u\n",
                        memfd_fd, pid, (unsigned long)cva, cp_extra[1]);
                 return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, cp_extra, 2, -1);
@@ -844,6 +848,15 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         }
     }
 
+    /* M4 · observe wl_shm_pool.create_buffer/destroy + wl_buffer.destroy on the
+     * direct forward path to maintain the pool refcount.  Acts only on tracked
+     * pool/buffer wire-ids (keyed by owner), so wl_surface/xdg/etc never match. */
+    if (n_extra == 0 && nwords >= 2) {
+        extern void orch_shm_pool_wire_event(uint32_t, uint64_t, uint32_t, uint32_t, uint32_t);
+        orch_shm_pool_wire_event((uint32_t)st->synthetic_pid, fd, req[0],
+                                 req[1] & 0xFFFFu, nwords >= 3 ? req[2] : 0);
+    }
+
     for (size_t i = 0; i < nwords; ++i)
         seL4_SetMR(i, (seL4_Word)req[i]);
     for (size_t i = 0; i < n_extra; ++i)
@@ -867,9 +880,8 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
     }
     st->fds[fd].wl_rx_len    = (uint16_t)(rwords * 4);
     st->fds[fd].wl_rx_cursor = 0;
-    printf("[wayland] pid=%d write fd=%lu len=%lu · sent %zu words, reply %zu words\n",
-           st->synthetic_pid, (unsigned long)fd, (unsigned long)len,
-           nwords + n_extra, rwords);
+    /* (per-request forward trace silenced · M4 · it dominated the serial and
+     * slowed window create/destroy churn; the compositor still logs key ops.) */
     return (int64_t)len;
 }
 

@@ -12,9 +12,13 @@
  * static array space (~frames[1024]+copies[1024] per pool, 4 pools) but no
  * extra runtime frames. Was 16 (64 KiB), too small for a window surface. */
 #define ORCH_SHM_MAX_FRAMES  1024
-int  orch_shm_pool_alloc(size_t size);
+int  orch_shm_pool_alloc(size_t size, uint32_t owner);
 uintptr_t orch_shm_pool_map_guest(int id, vspace_t *guest_vspace, uintptr_t base);
 uintptr_t orch_shm_pool_map_compositor(int id, seL4_CPtr comp_pd, uintptr_t base);
 size_t orch_shm_pool_size(int id);
 size_t orch_shm_pool_nframes(int id);
+/* M4 · pool lifetime/refcount (see shm_pool.c). */
+void orch_shm_pool_attach(int id, uint32_t owner, uint64_t conn_fd, uint32_t pool_wire_id); /* create_pool */
+void orch_shm_pool_wire_event(uint32_t owner, uint64_t conn_fd, uint32_t obj, uint32_t opcode, uint32_t new_id);
+void orch_shm_pool_free_owner(uint32_t owner);  /* sotbox teardown sweep */
 #endif

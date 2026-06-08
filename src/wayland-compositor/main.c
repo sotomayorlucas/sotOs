@@ -46,17 +46,27 @@ struct wl_obj { uint32_t id; enum wl_otype type;
                 uint32_t role_xdg;                               /* surface → its xdg_surface id */
                 uint32_t xs_wl_surface, xs_toplevel;             /* xdg_surface → wl_surface / toplevel */
                 uint8_t  xs_needs_cfg; };                        /* xdg_surface → owes initial configure */
-static struct wl_obj g_objs[32]; static int g_nobjs = 0;
+static struct wl_obj g_objs[64]; static int g_nobjs = 0;
+#define N_OBJS ((int)(sizeof(g_objs)/sizeof(g_objs[0])))
+/* M4 · reuse a freed slot (type==WL_NONE) before appending, so a client that
+ * creates+destroys objects across window cycles doesn't monotonically exhaust
+ * the table (was the obj=N EPROTO under create/destroy churn). */
 static struct wl_obj *obj_add(uint32_t id, enum wl_otype t){
-    if (g_nobjs >= 32) return 0;
-    struct wl_obj *o = &g_objs[g_nobjs++]; memset(o,0,sizeof(*o)); o->id=id; o->type=t; return o; }
+    int slot = -1;
+    for (int i = 0; i < g_nobjs; ++i) if (g_objs[i].type == WL_NONE) { slot = i; break; }
+    if (slot < 0) { if (g_nobjs >= N_OBJS) return 0; slot = g_nobjs++; }
+    struct wl_obj *o = &g_objs[slot]; memset(o,0,sizeof(*o)); o->id=id; o->type=t; return o; }
+/* M4 · free an object's slot on destroy (latest-binding-wins, like obj_find). */
+static void obj_del(uint32_t id){
+    for (int i=g_nobjs-1;i>=0;--i) if (g_objs[i].id==id && g_objs[i].type!=WL_NONE){
+        g_objs[i].type=WL_NONE; g_objs[i].id=0; return; } }
 /* Return the MOST-RECENT object with this id. The L13 object table is global
  * across all wayland clients, but Wayland object ids are per-connection; when
  * sequential clients reuse an id, latest-binding-wins approximates per-client
  * semantics (the active client's objects were added last). Per-connection state
  * is a future (L14 multi-client) refinement. */
 static struct wl_obj *obj_find(uint32_t id){
-    for (int i=g_nobjs-1;i>=0;--i) if (g_objs[i].id==id) return &g_objs[i]; return 0; }
+    for (int i=g_nobjs-1;i>=0;--i) if (g_objs[i].id==id && g_objs[i].type!=WL_NONE) return &g_objs[i]; return 0; }
 static uint32_t fnv1a(const uint8_t *p, size_t n){ uint32_t h=2166136261u; for(size_t i=0;i<n;i++){h^=p[i];h*=16777619u;} return h; }
 
 /* Emit one wl_registry.global(name, interface, version) event into the reply
@@ -317,7 +327,7 @@ int main(int argc, char *argv[])
                                         * buffers stay valid), so just ack — an
                                         * EPROTO here errors the client's wl_display
                                         * and hangs every later request. */
-                printf("[wl-compositor] wl_shm_pool op=%u accepted (no-op)\n", opcode);
+                if (opcode == 1) obj_del(obj);   /* M4 · wl_shm_pool.destroy → free slot */
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
@@ -326,7 +336,7 @@ int main(int argc, char *argv[])
                                           * SHM frame is owned by orch; the toolkit
                                           * destroys/recreates buffers across frames
                                           * and on teardown). */
-                printf("[wl-compositor] wl_buffer op=%u accepted (no-op)\n", opcode);
+                if (opcode == 0) obj_del(obj);   /* M4 · wl_buffer.destroy → free slot */
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
@@ -349,13 +359,13 @@ int main(int argc, char *argv[])
                 continue;
             }
             if (o->type == WL_REGION) {           /* add(1)/subtract(2)/destroy(0) · no-op */
+                if (opcode == 0) obj_del(obj);   /* M4 · wl_region.destroy → free slot */
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
 
             if (o->type == WL_SURFACE && opcode == 1) {    /* wl_surface.attach(buffer,x,y) */
                 o->pending_buffer = arg2;         /* MR2 = buffer id */
-                printf("[wl-compositor] attach surf=%u buf=%u\n", obj, o->pending_buffer);
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
@@ -378,6 +388,7 @@ int main(int argc, char *argv[])
             }
             if (o->type == WL_XDG_WM_BASE) {  /* destroy(0)/create_positioner(1): no-op
                                                * ack (teardown must not EPROTO). */
+                if (opcode == 0) obj_del(obj);   /* M4 · xdg_wm_base.destroy → free slot */
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
@@ -390,10 +401,12 @@ int main(int argc, char *argv[])
                 continue;
             }
             if (o->type == WL_XDG_SURFACE) {                /* ack_configure / set_window_geometry / destroy */
+                if (opcode == 0) obj_del(obj);   /* M4 · xdg_surface.destroy → free slot */
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
             if (o->type == WL_XDG_TOPLEVEL) {               /* set_title/app_id/min/max/... · all no-op */
+                if (opcode == 0) obj_del(obj);   /* M4 · xdg_toplevel.destroy → free slot */
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
@@ -482,17 +495,15 @@ int main(int argc, char *argv[])
                 seL4_SetMR(3, (seL4_Word)1);                /* wl_display.delete_id */
                 seL4_SetMR(4, ((seL4_Word)12 << 16) | 1);
                 seL4_SetMR(5, (seL4_Word)cb);
-                printf("[wl-compositor] frame surf=%u callback=%u done t=%u + delete_id\n",
-                       obj, cb, t);
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 6));
                 continue;
             }
 
-            if (o->type == WL_SURFACE) {   /* damage(2)/set_*_region(4,5)/
+            if (o->type == WL_SURFACE) {   /* destroy(0)/damage(2)/set_*_region(4,5)/
                                             * set_buffer_transform(7)/scale(8)/offset(10):
                                             * state-setting requests · accept as no-op so a
                                             * real libwayland client's commit sequence flows. */
-                printf("[wl-compositor] surface op=%u accepted (no-op)\n", opcode);
+                if (opcode == 0) obj_del(obj);   /* M4 · wl_surface.destroy → free slot */
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }
