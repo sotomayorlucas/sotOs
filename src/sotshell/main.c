@@ -2465,6 +2465,28 @@ static int cmd_real_vfs(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_sdlspike · v2.3 · SDL2-over-real-Wayland smoke (software/wl_shm,    */
+/*               NO EGL).  Spawns the committed sdlspike.bin fixture; runs */
+/*               BEFORE the captive bbsh so its markers land headless.     */
+/* ------------------------------------------------------------------ */
+static int cmd_sdlspike(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t sp_msg; memset(&sp_msg, 0, sizeof(sp_msg));
+    const char *a[] = { "sdlspike" };
+    strlcpy(sp_msg.binname, "sdlspike.bin", ORCH_SPAWN_BINNAME_BYTES);
+    sp_msg.argc = 1; sp_msg.profile = 0; sp_msg.initial_tier = 0;
+    sp_msg.trusted = 0; sp_msg.pledge = (uint64_t)-1;
+    memcpy(sp_msg.argv_pool, a[0], strlen(a[0]) + 1);
+    size_t nw = sizeof(sp_msg) / sizeof(seL4_Word); seL4_Word *src = (seL4_Word *)&sp_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t r = seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw));
+    printf(seL4_MessageInfo_get_label(r)
+           ? "[sdlspike] spawn failed\n"
+           : "[sdlspike] spawn OK · SDL2 sw/wl_shm over wayland in flight\n");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_procd_robust_test · PR 13 · spawn the procd_robust_test.bin    */
 /*                         fixture · main thread + 1 worker each call */
 /*                         set_robust_list(2).  Exercises the         */
@@ -4096,6 +4118,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "hello-ssl") == 0) {
         return cmd_hello_ssl(orch_ep);
     }
+    if (strcmp(cmd, "sdlspike") == 0) {
+        return cmd_sdlspike(orch_ep);
+    }
     if (strcmp(cmd, "real-vfs") == 0) {
         return cmd_real_vfs(orch_ep);
     }
@@ -4237,6 +4262,7 @@ int main(int argc, char *argv[]) {
      * autonomous demo can run.  L4-Phase-C (real interactive console)
      * replaces this with polled serial reads. */
     static const char *demo_commands[] = {
+        "sdlspike",  /* v2.3 · SDL2-over-real-Wayland smoke (sw/wl_shm) · before bbsh */
         "real-vfs",  /* v2-real-vfs · Gate E · runs BEFORE the (captive) bbsh so the dynamic .so-via-symlink + sysroot syscall probe markers land in a headless boot window */
         "bbsh",   /* GATE-TEMP · auto-reverted by tools/bbsh-gate.sh */
         /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no canary,

@@ -22,19 +22,35 @@ OS-side enablers (committed):
   the pool right after creating its buffer; an EPROTO there errors the client's
   wl_display and hangs it).
 
-## Reproduce (spike harness — not committed; needs /tmp/wlspike artifacts)
+## Committed fixtures (repo-reproducible — no /tmp)
 
-1. Build SDL 2.30.9 in `alpine:3.20` with `patches/sdl2/0001` (dynapi off) +
-   `patches/sdl2/0002` (wl_shm fb), `-DSDL_WAYLAND=ON -DSDL_X11=OFF
-   -DSDL_VIDEO_VULKAN=OFF`, strip-debug; stage into `/tmp/wlspike/libs/` with the
-   wayland/xkb closure (libwayland-client/cursor/egl, libxkbcommon, libffi) +
-   Alpine `ld-musl-x86_64.so.1` + xkeyboard-config → `/tmp/wlspike/xkbshare`.
-2. Compile `sdlspike.c` against `sdl2-dev` → `/tmp/wlspike/sdlspike.bin`.
-3. Re-instate the SPIKE-TEMP harness (CMake: `LUCAS_LD_MUSL` → Alpine ld, add
-   `sdlspike.bin` to the binstore packer, stage the libs into the sysroot lib,
-   pass `/tmp/wlspike/xkbshare` as the sysroot packer's 4th arg; sotShell:
-   `cmd_sdlspike` + a `"sdlspike"` entry in `demo_commands[]` before `bbsh`).
-4. `rm build/images/sotfs.img && just build && just run-headless`.
+Everything is committed and wired into the build (`src/CMakeLists.txt`):
+- `lib/` — the patched SDL2 2.30.9 + its dlopen closure (libwayland-client/
+  cursor/egl, libxkbcommon, libffi), staged into the sysroot `/usr/lib`.
+- `sdlspike.bin` — the smoke binary, baked into the binstore.
+- `share/X11/xkb/` — an EMPTY dir (`xkb_context_new` only checks it exists; the
+  smoke does no keyboard input so no keymap files are needed → ~4 MB saved).
+- the interpreter is the in-tree `ld-musl` (`src/test/sotOs-hello-dyn/`), which
+  is byte-identical to Alpine's musl 1.2.5 (verified sha256) — no separate ld.
+
+`sdlspike` runs every headless boot (a `demo_commands[]` entry before `bbsh`):
+
+    just build && just run-headless          # grep the [sdlspike] ... GREEN markers
+
+## Rebuilding the SDL2 fixture (when bumping SDL or the patches)
+
+In `alpine:3.20`: download SDL2 2.30.9, apply `patches/sdl2/0001` (dynapi off)
++ `patches/sdl2/0002` (wl_shm fb), `cmake -DSDL_WAYLAND=ON -DSDL_X11=OFF
+-DSDL_VIDEO_VULKAN=OFF`, `strip --strip-debug`; copy `libSDL2-2.0.so.0.3000.9`
+→ `lib/libSDL2-2.0.so.0` + the wayland/xkb closure from the same image; compile
+`sdlspike.c` against `sdl2-dev` → `sdlspike.bin`; `git add -f`.
+
+## sdlspike-lifetime.c · the v2.3-M4 pool lifetime gate (on-demand)
+
+The heavier create/destroy/resize/2-window/exit-with-live stress.  Compile it in
+place of `sdlspike.c` (same `gcc … $(pkg-config --cflags --libs sdl2)`), drop it
+in as `sdlspike.bin`, boot, and check `alloc==freed+force-free`, no exhaustion,
+zero EPROTO/faults (see `[orch-shm] … freed / force-free` lines).
 
 ## Expected (verified green, zero faults)
 
