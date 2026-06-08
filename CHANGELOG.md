@@ -118,6 +118,53 @@ clean image by `scripts/labyrinth-validate.sh`.
 
 ---
 
+## [v2.4.0-compat-host] — 2026-06-08 · PR #279 (super-PR · `e82e574`)
+
+**The compatibility-host arc — run real, unmodified software with no special-casing.**
+Where v1 is the deception-host, v2 is "hosts real software without special cases" —
+and compatibility is deception's *multiplier* (the more real software runs, the more
+believable the maze). Shipped as a stacked arc squashed to one commit; the
+intermediate milestone tags **v2.1–v2.3 were folded into this super-PR** (M1–M5
+below), so the line jumps `v2.0 → v2.4` on `main`.
+
+- **The arc (M1→M5):** real-VFS sysroot → real `libwayland` (M1/M2) →
+  **SDL2 software-render over `wl_shm`** (M3) → `wl_shm` pool-lifetime correctness
+  (M4) → **Doom over the real Wayland compositor** (M5) → **GTK3 renders over real
+  Wayland** (an unmodified Alpine GTK3 app draws a Cairo window over `wl_shm`, no EGL,
+  after clearing 9 ABI/loader walls).
+- **Reusable LUCAS/kernel fixes** (benefit *all* guests, not just GTK): futex-wake
+  register-restore, the statfs-ABI 8-byte overflow, read-only `MAP_SHARED` accepted
+  as private, the heavy arena (>16 MB ELFs), and the dynamic-loader cap bumps.
+- **Adversarial review (3 lenses):** a HIGH fork-alias-handle-double-free was fixed
+  (owner-only release) and an mmap-`EINVAL` was fixed; verified-OK that `MAP_SHARED`-RO
+  stays private and `wl_data_device_manager` leaks nothing.
+- **Cert** `docs/v2-compat-host-cert.md`; gate `just run-gtk` / `tools/gtk-gate.sh`
+  **PASS 11/11**. Documented follow-ups: GTK fidelity (gdk-pixbuf PNG loader →
+  symbolic-SVG/librsvg → theme CSS), Wine (X11, the swamp), EGL/mesa (deferred).
+
+---
+
+## [v2.0.0-terminology-foundation] — 2026-06-07 · `983a42a`
+
+**Codebase-wide metaphor → neutral-runtime rename.** A **pure rename** — no logic,
+control flow, or behavior changed, and the **numeric ABI is identical** (IPC opcode
+values, endpoint badges, WAL on-disk kind tags keep their values; only C identifiers,
+file/dir names, log tags and CLI verbs changed). This is the foundation the v2
+compat-host line built on.
+
+- **Mapping:** `phantom → synth` · `honey → canary` · `sentinel → anomaly` ·
+  `ghost → silenced` (Tier 1) · `shadow → isolated` (Tier 2) ·
+  `ricci → graph_curvature` · `persona → response_profile` · `fake → synthetic` ·
+  `plant → install` · `doomed → marked_for_teardown` · `freeze → quarantine`.
+- **Deliberately preserved** (so they are not "fixed" as leftovers): the `lucas`
+  eponym; the `sotos-phantom` TLS cert CN (tied to the committed DER + JA3S/JA4S
+  fingerprint); attacker-visible tells (`/honey-*` paths, `$…$honeyroot$…` shadow
+  salts, `backdoor.service`); honeypot/deception product terms + threat classes; and
+  the C sentinel-*value* idiom. Full old→new reference in **`docs/terminology.md`**.
+- Build green from a clean image, host unit tests pass, fixture `.bin`s regenerated.
+
+---
+
 ## [v1.3.0-tls13-e4-fingerprint] — 2026-06-05 · PR #277
 
 **ε4 — TLS 1.3 JA3S/JA4S byte-exact fingerprint. Pozo ε COMPLETE.** A scanner
