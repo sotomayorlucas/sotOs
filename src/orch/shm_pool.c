@@ -34,6 +34,21 @@ struct shm_pool {
 };
 static struct shm_pool g_pools[ORCH_SHM_MAX_POOLS];
 
+/* Delete + free the first `n` RO copy caps made so far (alloc error paths).
+ * At alloc time the copies exist but are NOT yet mapped (map_compositor runs
+ * later), so a plain cnode_delete + cspace_free reclaims them — no unmap. */
+static void shm_free_copies(vka_t *vka, struct shm_pool *p, size_t n)
+{
+    for (size_t j = 0; j < n; ++j) {
+        if (!p->copies[j]) continue;
+        cspacepath_t cp;
+        vka_cspace_make_path(vka, p->copies[j], &cp);
+        vka_cnode_delete(&cp);
+        vka_cspace_free_path(vka, cp);
+        p->copies[j] = 0;
+    }
+}
+
 int orch_shm_pool_alloc(size_t size)
 {
     if (size == 0) return -1;
@@ -52,19 +67,22 @@ int orch_shm_pool_alloc(size_t size)
     for (size_t i = 0; i < nframes; ++i) {
         if (vka_alloc_frame(vka, seL4_PageBits, &p->frames[i])) {
             printf("[orch-shm] vka_alloc_frame %zu failed\n", i);
+            shm_free_copies(vka, p, i);   /* copies[0..i) made so far */
             for (size_t j = 0; j < i; ++j) vka_free_object(vka, &p->frames[j]);
-            return -1;   /* the j<i copy cnode-slots leak (minor) — bounded, L14 hardening */
+            return -1;
         }
         cspacepath_t src, dst;
         vka_cspace_make_path(vka, p->frames[i].cptr, &src);
         if (vka_cspace_alloc_path(vka, &dst)) {
             printf("[orch-shm] cspace_alloc %zu failed\n", i);
+            shm_free_copies(vka, p, i);   /* copies[0..i) */
             for (size_t j = 0; j <= i; ++j) vka_free_object(vka, &p->frames[j]);
             return -1;
         }
         if (vka_cnode_copy(&dst, &src, seL4_CanRead)) {
             printf("[orch-shm] cnode_copy %zu failed\n", i);
             vka_cspace_free_path(vka, dst);
+            shm_free_copies(vka, p, i);   /* copies[0..i) */
             for (size_t j = 0; j <= i; ++j) vka_free_object(vka, &p->frames[j]);
             return -1;
         }
