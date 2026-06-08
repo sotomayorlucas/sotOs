@@ -4308,8 +4308,13 @@ int main(int argc, char *argv[]) {
                       * compositor sees the real cairo pixels (px0==the fill color),
                       * 0 faults.  Cleared 9 walls (loader/futex/seat/keymap/MAP_SHARED/
                       * statfs/heavy-arena).  Grouped with sdlspike/doomwl. */
-        "real-vfs",  /* v2-real-vfs · Gate E · runs BEFORE the (captive) bbsh so the dynamic .so-via-symlink + sysroot syscall probe markers land in a headless boot window */
-        "bbsh",   /* GATE-TEMP · auto-reverted by tools/bbsh-gate.sh */
+        "real-vfs",  /* v2-real-vfs · Gate E · dynamic .so-via-symlink + sysroot syscall probe markers land in the headless boot window */
+        /* NOTE: a throwaway "bbsh" GATE-TEMP entry (tools/bbsh-gate.sh) was
+         * accidentally committed here in v1.0-rc1 (949330e) and left the HEADLESS
+         * demo captive at an interactive `busybox sh -i` — so every demo command
+         * after it (validate, soak, doom, tcc, ...) silently never ran headless.
+         * Removed in v1.5 (the soak the endurance run needs lives below). The
+         * bbsh-gate still inserts+reverts its own copy when run. */
         /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no canary,
          * no cred path · produces no anomaly promotion → the contrast for
          * the later deception phase). */

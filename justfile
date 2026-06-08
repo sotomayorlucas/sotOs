@@ -496,6 +496,15 @@ v1-rc1:
 labyrinth-validate:
     bash scripts/labyrinth-validate.sh
 
+# v1.5.0-24h-real-KVM · literal endurance run (default 24h) on real KVM.  Builds
+# fresh, then relaunches the soak boot across a wall-clock window, archiving the
+# evidence bundle (build-manifest · serial logs · memory/cslot timeseries · fault
+# scan · restart rate · final state) under evidence/.  Needs /dev/kvm.
+#   just v15-endurance                      # the real 24h run
+#   DURATION=400 SKIP_BUILD=1 just v15-endurance     # a fast 2-boot smoke
+v15-endurance:
+    bash scripts/v1.5-endurance-run.sh
+
 # Enable diagnostic traces (kernel + fs).  Rebuilds.
 # Output prefixes: [k:mrs-fault] [k:iretq] [k:sysrt] [fs] ...
 trace-on:
