@@ -1,13 +1,26 @@
-# v2.4 · GTK3 over real Wayland (cairo software / wl_shm, NO EGL) — RENDERS ✅
+# v2.4-2.6 · GTK3 over real Wayland (cairo software / wl_shm, NO EGL) — DECORATED ✅
 
 A real, unmodified **GTK3 3.24** app over the honest compositor — the second real
-toolkit after SDL2.  GTK3's wayland backend renders a plain window through a cairo
-image surface backed by a `wl_shm` pool/buffer (no `GtkGLArea` → no EGL/GL).
+toolkit after SDL2.  GTK3's wayland backend renders a **decorated** window (the
+client-side-decoration titlebar + a cairo content area) through a cairo image
+surface backed by a `wl_shm` pool/buffer (no `GtkGLArea` → no EGL/GL).
 
-**MILESTONE (verified): GTK renders.** `gtk_init OK` → valid `GdkDisplay` →
-`window shown` → cairo `draw callback` fires repeatedly → the compositor reads
-genuine **320x240 wl_shm commits whose `px0` == the cairo fill colour
-(`0xff7d5921`)**, **0 faults**.  Gate: `tools/gtk-gate.sh`; boot: `just run-gtk`.
+**MILESTONE (verified): GTK renders a DECORATED window.** `gtk_init OK` → image
+auto-detect works (v2.5 mime DB) → the Wayland cursor theme loads (v2.6 · needs the
+LUCAS `fallocate` fix) → `window shown` → cairo `draw callback` fires → the
+compositor reads genuine **372x329 wl_shm commits** (the CSD titlebar grows the
+320x240 content), **0 faults**.  Gate: `tools/gtk-gate.sh`; boot: `just run-gtk`.
+
+**v2.4** got an *undecorated* window rendering (9-wall cascade).  **v2.5** fixed
+gdk-pixbuf image loading (shared-mime-info DB · see below).  **v2.6** adds the full
+CSD: `librsvg` + the Adwaita symbolic icons + the cursor theme + a sotfs.img layout
+bump (sysroot 48→64 MiB, image 128→144 MiB), and **THE reusable fix — `fallocate`
+in LUCAS**: libwayland-cursor sizes its cursor `wl_shm` pool with `posix_fallocate`
+(memfd_create then posix_fallocate, no ftruncate); LUCAS returned `ENOSYS` for
+`fallocate` (syscall 285) → the pool failed → `wl_cursor_theme_load` returned NULL →
+the CSD aborted with a `cursor_theme_name` assertion.  Implementing `fallocate`
+(size-extend, mirrors ftruncate for a memfd) unblocks the cursor theme — and any
+guest using `posix_fallocate`.
 
 It took **9 walls** to get here (see UPDATE notes below + the wayland memory):
 dynamic-loader caps (lazy regions / sysroot handles / anon-bss-overlay / binstore

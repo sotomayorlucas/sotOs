@@ -80,10 +80,21 @@ running real toolkits:
   png/bmp now auto-detect+decode; svg is *detected* (fails only at module-load
   until librsvg ships). Regression-gated (`gtk-gate.sh` asserts `[gtkspike] PNG
   auto-detect load OK`). See `src/test/sotOs-wayland-gtk/README.md` §v2.5.
-- **GTK still undecorated** — the CSD titlebar's symbolic icons are SVG (Adwaita),
-  needing `librsvg` (a 4-lib closure that overflows the current sysroot region → a
-  sotfs.img layout bump) + the icon theme + theme CSS. That is the remaining
-  GTK-fidelity arc, now unblocked by the image-loading fix above.
+- **GTK DECORATED window — DONE in v2.6.** A real GTK3 app now renders a full
+  client-side-decoration window (titlebar + content, 372x329 wl_shm commits, 0
+  faults). Required: ship `librsvg` + the Adwaita symbolic icons + cursor theme, a
+  sotfs.img **layout bump** (sysroot 48→64 MiB, image 128→144 MiB — the `librsvg`
+  4-lib closure + cursors overflowed 48 MiB), and **THE reusable LUCAS fix —
+  `fallocate` (syscall 285)**: libwayland-cursor sizes its cursor `wl_shm` pool via
+  `posix_fallocate` (memfd_create then posix_fallocate, *not* ftruncate); LUCAS
+  returned `ENOSYS` → the pool failed → `wl_cursor_theme_load` returned NULL → the
+  CSD aborted on a `cursor_theme_name` assertion. `lucas_sys_fallocate` (size-extend
+  on a memfd, mirrors ftruncate) unblocks it — and any guest using `posix_fallocate`.
+  Localized empirically (raw `wl_cursor_theme_load` probe + `[lucas] ENOSYS
+  sysno=285` in the wire trace). Gate `tools/gtk-gate.sh` updated for the decorated
+  dims + the cursor-theme/fallocate assertions. *(Remaining fidelity: theme CSS /
+  widget styling polish; the pointer-cursor name resolution is a headless-irrelevant
+  follow-up.)*
 - **EGL/Mesa still deferred** — the DRM/GBM/device-node path; everything here is
   software (cairo / SDL software / wl_shm).
 - **Single-client compositor object table** (latest-binding-wins) — per-connection

@@ -194,6 +194,7 @@
  * Numbers from Linux x86_64 ABI (arch/x86/entry/syscalls/syscall_64.tbl). */
 #define LX_SYS_madvise         28  /* madvise · PyMalloc arena trim · stub returns 0 */
 #define LX_SYS_ftruncate       77  /* ftruncate · tempfile module */
+#define LX_SYS_fallocate      285  /* fallocate · posix_fallocate sizes wl_shm pools (libwayland-cursor) */
 #define LX_SYS_statfs         137  /* statfs · importlib filesystem type check */
 #define LX_SYS_fstatfs        138  /* fstatfs · importlib filesystem type check */
 #define LX_SYS_futex          202  /* futex · GIL + pthread mutex · CRITICAL */

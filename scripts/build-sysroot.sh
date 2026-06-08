@@ -15,7 +15,7 @@ share_dir = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else ""
 
 SYSROOT_OFFSET = 64 * 1024 * 1024           # SOTFS_SYSROOT_OFFSET (60->64 MiB · round-11 binstore-overlap fix)
 DATA_OFFSET    = SYSROOT_OFFSET + 512 * 1024 # SOTFS_SYSROOT_DATA_OFFSET (64K -> 512K header+table area)
-REGION_END     = SYSROOT_OFFSET + 48 * 1024 * 1024  # SOTFS_SYSROOT_REGION_BYTES (16 -> 48 MiB)
+REGION_END     = SYSROOT_OFFSET + 64 * 1024 * 1024  # SOTFS_SYSROOT_REGION_BYTES (16 -> 48 -> 64 MiB · v2.6 librsvg+Adwaita)
 MAGIC, VERSION = 0x52535953, 1
 MAX_ENTRIES, NAME = 2048, 192               # SOTFS_SYSROOT_MAX_ENTRIES / SOTFS_SYSROOT_PATH_BYTES
 DIR, FILE, LNK = 0, 1, 2                    # mirrors SOTFS_SYSROOT_TYPE_{DIR,FILE,LNK}
