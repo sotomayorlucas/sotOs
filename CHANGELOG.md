@@ -36,13 +36,85 @@ Phases referenced below:
   JA3S/JA4S ServerHello fingerprint.
 
 ### Validation / infra
-- **True 24h-on-KVM-CI** — the Pillar-4 validation run is currently a scaled proxy
-  (300-spawn soak + 3-malware concurrent). A literal 24h run requires a KVM-capable
-  CI runner (`/dev/kvm`; GitHub-hosted runners do not provide it).
+- **The literal 24h-on-KVM run** — the v1.5 endurance harness is now built and
+  smoke-validated (see `[v1.5.0-24h-real-KVM]` below); what remains is the operator
+  executing the literal 24h run on a KVM box and wiring it into a **self-hosted
+  KVM-capable CI runner** (`/dev/kvm`; GitHub-hosted runners do not provide it). The
+  v1.5 tag (`v1.5.0-24h-real-KVM`) is deliberately deferred until that run produces
+  its evidence bundle.
+- **Single-process 24h uptime** — the v1.5 run is a relaunch loop; a single
+  24h-uptime QEMU process would need an unbounded in-guest soak loop (a guest change).
 
 ### Deferred code minors
 - TLS 1.3 vestigial `rx_app` field cleanup; version-cache single-connection
   concurrency bound (documented). Carried through ε; to be addressed in a future cycle.
+
+---
+
+## [v1.5.0-24h-real-KVM] — 2026-06-08 · PR #281 · OPENED (harness · not yet tagged)
+
+**The literal-24h endurance milestone, OPENED.** What the v1.0/v1.4 certs deferred
+to here: a host-supervised run that sustains the deception host under continuous
+spawn/reap churn for a wall-clock day on real KVM and **archives an auditable
+evidence bundle**. **No new guest features** — pure host-side orchestration plus the
+build fixes it uncovered. The harness is built and **smoke-validated**; the literal
+24h run is the operator's next step (and fills the verdict / earns the tag).
+
+- **`scripts/v1.5-endurance-run.sh` (`just v15-endurance`)** — a **relaunch loop**
+  over a `DURATION` (default 86400 = 24h) wall-clock window; each boot = a full cold
+  boot + the 300-spawn soak. Builds the image **soak-first** (temp-edits
+  `demo_commands[]` then reverts — mirrors `tools/bbsh-gate.sh`) so the soak runs
+  deterministically every boot, and force-cleans the `DeclareRootserver` CPIO bundle
+  (which does not track the child binary's mtime) so the edit lands.
+- **Evidence bundle** under `evidence/` (gitignored): `build-manifest.json` (sha256 of
+  the exact booted kernel/rootserver/sotfs.img + git/toolchain provenance),
+  `serial/boot-*.log.gz`, `counters.csv` (the `[stats]` memory/cslot timeseries),
+  `restarts.csv`, `faults.txt`, `summary.json`, `REPORT.md`.
+- **Verdict logic** — PASS iff 0 abnormal faults (the v1.4 composite scan) + ≥90% of
+  completed boots pass the `soak.sh` zero-leak slope gate + the final boot completed.
+  Refuses without a writable `/dev/kvm`; only ever kills its **own** qemu PID.
+- **`fix(sotshell)`** — removed a stray `"bbsh"` GATE-TEMP from `demo_commands[]`
+  accidentally committed in v1.0-rc1 (`949330e`). Headless it launched an interactive
+  `busybox sh -i` and left the auto-demo **captive**, so soak/validate/doom/tcc
+  silently never ran headless since 2026-06-05 — the real cause of v1.4's "soak
+  env-flaky" WARN. (`tools/bbsh-gate.sh` still inserts+reverts its own copy.)
+- **Docs** — `docs/v1.5-endurance-cert.md` (methodology + harness cert),
+  `-exec-summary.md` (leadership 1-pager), `-smoke-report.md`. Honest framing
+  throughout (OPENED not run-to-24h; relaunch-loop not single-process-uptime;
+  build-hash = provenance, not reproducible-build) — hardened after a 3-lens
+  adversarial review (no shell bugs survived; 4 present-tense "we ran 24h" over-claims
+  found + fixed).
+- **Smoke (real KVM, 180 s):** 25 boots, 7 500 survivors, **faults = 0**, `root_pages`
+  **flat at 14** across 325 samples (zero-leak confirmed live), drift-gate **25/25**.
+  At ~7 s/boot → a 24h run is on the order of ~12 k boots / ~3.6 M spawn-reap cycles
+  (host-dependent). Confirms the historical "≈7.3 frames/spawn residual" is stale —
+  `v0.86.0-zero-leak` holds, measured drift = 0.
+
+---
+
+## [v1.4.0-labyrinth-validation] — 2026-06-08 · PR #280
+
+**The adversarial validation campaign — pivot from features to proving the deception
+host DECEIVES / CONTAINS / ENDURES under sustained attack.** PASS (scaled proxy).
+Five gates, each checked against an independent ground truth, orchestrated over one
+clean image by `scripts/labyrinth-validate.sh`.
+
+- **deception-recon** (DECEIVES) — attacker SSH recon with **zero `ENOSYS` tell**
+  (`abi`/`ssh-shell-fidelity`/`ssh-busybox`/`python` gates).
+- **escape-deny** (CONTAINS · the genuinely-new gate, `tools/escape-deny-gate.sh`) —
+  `..` traversal, symlink escape, `/proc/self/fd`, sensitive-zone write, persistence
+  write — all contained with *plausible* hardened-host errors (`EACCES`/`ELOOP`/…,
+  never an `ENOSYS` tell), no real secret leaks, no abnormal fault.
+- **tls-matrix** (DECEIVES) — TLS 1.2 + 1.3 across suites/groups/HRR/fragmentation +
+  **JA3S/JA4S == nginx** (consolidates the pozo-ε work).
+- **interactive-workload** (ENDURES) — DOOM / SDL2 / GTK3 render real frames.
+- **lifetime-soak** (ENDURES) — spawn/despawn/futex churn with the arena counters:
+  no drift, no abnormal fault.
+- **Composite invariant** — across every gate's serial log, the abnormal-fault scan
+  is 0 (excludes the normal-constant `VMFault` / `UnknownSyscall` classes).
+- **Docs** — `docs/labyrinth-validation-cert.md` + `-exec-summary.md`. Honest scope:
+  a single-session **scaled proxy** that measures + extrapolates; the literal
+  24h-on-KVM run is the separate `v1.5` milestone (above).
 
 ---
 
