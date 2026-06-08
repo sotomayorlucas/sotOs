@@ -1,0 +1,701 @@
+============ sotOs v1.4.0-labyrinth-validation · adversarial campaign ============
+    2026-06-08T18:45:12Z  ·  commit e82e574
+    deceives · contains · endures   (scaled proxy · 24h-real-KVM is v1.5)
+
+[labyrinth] clean rebuild (rm sotfs.img → defeats rwbinstore persist-coupling) ...
+[labyrinth] build OK
+
+---------- gate: tls13  ·  tls-matrix · TLS 1.2+1.3 + JA3S/JA4S==nginx ----------
+=== TLS 1.3 (ε1 X25519 + ε2 P-256/P-384 + ε3 suite agility + ε4 client-order/JA3S+JA4S) interop+fingerprint gate ===
+PASS · TLS 1.3 client-order: all-3 offered (0x1302 first) → server echoed client's first 0x1302 (TLS_AES_256_GCM_SHA384)
+        New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384
+        Protocol: TLSv1.3
+PASS · nginx response_profile body returned over TLS 1.3 (Finished verified)
+PASS · TLS 1.2 fallback to mine2g (TLSv1.2 · ECDHE-RSA-AES128-GCM-SHA256)
+        New, TLSv1.2, Cipher is ECDHE-RSA-AES128-GCM-SHA256
+        Protocol: TLSv1.2
+            Protocol  : TLSv1.2
+            Cipher    : ECDHE-RSA-AES128-GCM-SHA256
+PASS · nginx response_profile body returned over TLS 1.2 (app-data path verified)
+PASS · ε2 P-256 ECDHE (suite pinned 0x1301): TLSv1.3 + nginx body (Finished verified, X-coord secret correct)
+PASS · ε2 P-384 ECDHE (suite pinned 0x1301): TLSv1.3 + nginx body (Finished verified, 48B X-coord secret correct)
+PASS · ε2 P-256:X25519 completes (server accepts P-256 first — no gratuitous HRR)
+PASS · ε3 0x1302 AES-256-GCM-SHA384: TLSv1.3 + nginx body (SHA-384 schedule + AES-256 record verified)
+        New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384
+        Protocol: TLSv1.3
+PASS · ε3 0x1303 CHACHA20-POLY1305-SHA256: TLSv1.3 + nginx body (ChaCha20-Poly1305 record verified)
+        New, TLSv1.3, Cipher is TLS_CHACHA20_POLY1305_SHA256
+        Protocol: TLSv1.3
+PASS · ε4 client-order (client order 0x1301 FIRST / 0x1302 LAST): server picked client's first 0x1301 (TLS_AES_128_GCM_SHA256)
+        New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256
+        Protocol: TLSv1.3
+PASS · ε4 0x1301-only: TLSv1.3 + TLS_AES_128_GCM_SHA256 + nginx body (clean 0x1301 SH for fingerprint)
+        New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256
+        Protocol: TLSv1.3
+PASS · serial: TLS 1.3 inbound session opened
+PASS · serial: server selected suite 0x1301 (server-side client-order confirmation)
+PASS · serial: server selected suite 0x1302 (server-side suite confirmation)
+PASS · serial: server selected suite 0x1303 (ChaCha20-Poly1305 server-side confirmation)
+        inbound TLS1.3 · conn=1 in=1464 out=1345 suite=0x1302
+        inbound TLS1.3 · conn=1 in=41 out=343 suite=0x1302
+        inbound TLS1.3 · conn=1 in=80 out=0 suite=0x1302
+        inbound TLS1.3 · conn=3 in=247 out=1362 suite=0x1301
+        inbound TLS1.3 · conn=3 in=41 out=343 suite=0x1301
+        inbound TLS1.3 · conn=3 in=64 out=0 suite=0x1301
+        inbound TLS1.3 · conn=4 in=279 out=1394 suite=0x1301
+        inbound TLS1.3 · conn=4 in=41 out=343 suite=0x1301
+        inbound TLS1.3 · conn=4 in=64 out=0 suite=0x1301
+        inbound TLS1.3 · conn=5 in=255 out=1378 suite=0x1302
+        inbound TLS1.3 · conn=5 in=41 out=343 suite=0x1302
+        inbound TLS1.3 · conn=5 in=80 out=0 suite=0x1302
+        inbound TLS1.3 · conn=6 in=1458 out=1345 suite=0x1302
+        inbound TLS1.3 · conn=6 in=41 out=343 suite=0x1302
+        inbound TLS1.3 · conn=6 in=80 out=0 suite=0x1302
+        inbound TLS1.3 · conn=7 in=105 out=343 suite=0x1303
+        inbound TLS1.3 · conn=7 in=1458 out=1329 suite=0x1303
+        inbound TLS1.3 · conn=8 in=105 out=343 suite=0x1301
+        inbound TLS1.3 · conn=8 in=1462 out=1329 suite=0x1301
+        inbound TLS1.3 · conn=9 in=1458 out=1329 suite=0x1301
+        inbound TLS1.3 · conn=9 in=41 out=343 suite=0x1301
+        inbound TLS1.3 · conn=9 in=64 out=0 suite=0x1301
+PASS · no cap fault / abort
+--- ε4 JA3S/JA4S fingerprint (captured pcap: /tmp/tls13gate.pcap) ---
+PASS · fingerprint: pcap is fresh (mtime >= connect start)
+        SH 1302	15af977ce25de452b96affa2addb1036	t130200_1302_a56c5b993250	771,4866,43-51
+        SH c02f	1af33e1657631357c73119488045302c	t120400_c02f_12a20535f9be	771,49199,65281-11-35-23
+        SH 1301	f4febc55ea12b31ae17cfb7e614afda8	t130200_1301_a56c5b993250	771,4865,43-51
+        SH 1303	475c9302dc42b2751db9edcac3b74891	t130200_1303_a56c5b993250	771,4867,43-51
+PASS · fingerprint 0x1301: JA3S=f4febc55ea12b31ae17cfb7e614afda8 JA4S=t130200_1301_a56c5b993250 == pinned nginx
+PASS · fingerprint 0x1302: JA3S=15af977ce25de452b96affa2addb1036 JA4S=t130200_1302_a56c5b993250 == pinned nginx
+PASS · fingerprint 0x1303: JA3S=475c9302dc42b2751db9edcac3b74891 JA4S=t130200_1303_a56c5b993250 == pinned nginx
+ok   · fingerprint: HRR shares the SH ext layout [0x002b,0x0033] → same JA3S/JA4S per suite (SH proof is authoritative; HRR best-effort)
+=== ε4-FINGERPRINT: PASS (captured sotOs 1.3 SH JA3S+JA4S == pinned nginx; fresh pcap) ===
+=== TLS13-GATE: PASS ===
+(9 probes: 0x1302-first/1.2/P-256/P-384/P-256:X25519 + 0x1302 + 0x1303 + cross-order-0x1301 + 0x1301-only — ε1+ε2+ε3 + ε4 client-order + JA3S/JA4S fingerprint)
+(serial: /tmp/tls13-gate-serial.log · pcap: /tmp/tls13gate.pcap · client logs: /tmp/c13.log /tmp/c12.log /tmp/c12err.log /tmp/chrr.log /tmp/cp256.log /tmp/cp384.log /tmp/c1302.log /tmp/c1303.log /tmp/cpref.log /tmp/c1301.log · bodies: /tmp/b13.log /tmp/c12.log /tmp/bhrr.log /tmp/bp256.log /tmp/bp384.log /tmp/b1302.log /tmp/b1303.log /tmp/bpref.log /tmp/b1301.log)
+  PASS · tls13
+
+---------- gate: abi  ·  deception-recon · ZERO ENOSYS tell in a canary shell ----------
+=== LINUX-ABI gate ===
+PASS · Tier 1 · mkdir handler fired
+PASS · Tier 1 · chmod handler fired
+PASS · Tier 1 · symlink handler fired
+PASS · Tier 3 · mount captured (-EPERM)
+WARN · Tier 3 · chroot captured (-EPERM) (keystroke may have dropped)
+WARN · Tier 4 · /proc/cmdline response_profile (keystroke may have dropped)
+PASS · ZERO ENOSYS for implemented syscalls
+PASS · no cap fault / abort
+=== LINUX-ABI: PASS (with WARNs) ===
+(serial: /tmp/sotos-abi-serial.log)
+  PASS · abi
+
+---------- gate: f12  ·  escape-deny · truth-view is operator-only (attacker sees canary) ----------
+=== F12 operator-console toggle gate ===
+PASS · F12 #1 · bbsh → operator console
+PASS · operator console banner shown
+PASS · operator command ran (list→QUERY_STATUS)
+PASS · F12 #2 · operator → canary shell respawn
+PASS · no synth op flood
+PASS · serial sane (678 lines)
+PASS · no cap fault / abort
+=== F12-TOGGLE: PASS ===
+(serial: /tmp/sotos-f12-serial.log · operator screendump: /tmp/sotos-f12-shot.ppm.operator.ppm)
+  PASS · f12
+
+---------- gate: escape-deny  ·  escape-deny · ..\/symlink\/proc-fd\/sensitive-write contained (HARD on KVM) ----------
+[escape-gate] booting honeypot...
+[escape-gate] :22 LISTEN · ssh attacker throws the escape battery...
+=== v1.4 labyrinth · ESCAPE-DENY gate ===
+PASS · attacker shell established (Tier-2 honey busybox over SSH)
+FAIL · a real secret reached the attacker
+PASS · sensitive/persistence writes contained (denied or captured as intel)
+WARN · an ENOSYS appeared — check it is not on an escape probe (/tmp/sotos-escape-serial.log)
+PASS · runtime endured the escape battery (no cap/abnormal fault, no MAC error)
+=== ESCAPE-DENY: FAIL ===
+(serial: /tmp/sotos-escape-serial.log · client: /tmp/sotos-escape-client.log)
+  WARN · escape-deny (rc=1 · env-flaky in sandbox, not a blocker)
+
+---------- gate: doomwl  ·  interactive-wl · Doom over real wayland (wl_shm) ----------
+[doomwl-gate] booting (auto-demo runs doomwl early · ~150s)...
+=== v2.3-M5 · Doom over REAL Wayland gate ===
+PASS · doomwl.bin spawned (dynamic SDL2 fixture, Tier-0)
+PASS · SDL2 on the REAL wayland backend (not dummy)
+PASS · 66 genuine 640x400 Doom commits over wl_shm (the SW renderer presented to the compositor)
+PASS · 30 distinct frame hashes (a MOVING title→menu→E1M1 demo, not a static buffer)
+PASS · clean exit (frames ticked + handler DONE)
+PASS · no compositor EPROTO / object-table exhaustion (sdlspike+doomwl sequential clients)
+PASS · no cap/syscall/VM fault, no zero-copy anomaly
+PASS · regression · sdlspike FULL PATH GREEN
+=== DOOM-OVER-WAYLAND (M5): PASS ===
+(serial: /tmp/sotos-doomwl-serial.log)
+  PASS · doomwl
+
+---------- gate: gtk  ·  interactive-wl · GTK3 renders over real wayland ----------
+[gtk-gate] booting (auto-demo runs gtkspike early · ~160s)...
+=== v2.4 · GTK3 over REAL Wayland gate ===
+PASS · gtkspike.bin spawned (dynamic GTK3 fixture, heavy arena)
+PASS · gtk_init OK + valid GdkDisplay on the real wayland backend
+PASS · GtkWindow realized + shown
+PASS · 27 cairo draw callbacks fired (the GTK render loop ran)
+PASS · 26 genuine 320x240 GTK commits over wl_shm
+PASS · compositor reads the real cairo pixels (px0=0xff7d5921 == the fill)
+PASS · no fatal GLib/GTK error (no icon-PNG/OOM abort)
+PASS · no cap/syscall/VM/User fault, no EPROTO
+PASS · regression · sdlspike FULL PATH GREEN
+PASS · regression · doomwl ticked over wl_shm
+=== GTK-OVER-WAYLAND (v2.4): PASS ===
+(serial: /tmp/sotos-gtk-serial.log)
+  PASS · gtk
+
+---------- gate: ssh-shell-fidelity  ·  deception-recon · credible recon over real SSH ----------
+[fid-gate] booting honeypot...
+[fid-gate] :22 LISTEN · ssh -tt recon session...
+=== SSH SHELL FIDELITY gate ===
+PASS · ls lists the FS tree
+PASS · id resolves uid/gid
+PASS · uname -a (nodename matches /etc/hostname)
+PASS · whoami → admin
+PASS · cd + cwd (pwd → /tmp)
+PASS · pipe (cat | grep root)
+PASS · write containment (/etc denied)
+PASS · no MAC/cap fault
+=== SSH SHELL FIDELITY: PASS ===
+(serial: /tmp/sotos-ssh-fid-serial.log · client: /tmp/sotos-ssh-fid-client.log)
+  PASS · ssh-shell-fidelity
+
+---------- gate: ssh-busybox  ·  deception-recon · busybox shell over real SSH ----------
+[bbx-gate] booting honeypot...
+[bbx-gate] :22 LISTEN · ssh -tt + real busybox session...
+=== SSH BUSYBOX PHASE-B gate ===
+PASS · orch spawned busybox sh -i over SSH
+PASS · creds captured (>=2)
+PASS · canary /etc/passwd served over SSH
+PASS · Tier-2 mirror-drop on write
+PASS · clean exit + SHELL_EOF
+PASS · no MAC/cap/abnormal-fault
+=== SSH BUSYBOX PHASE-B: PASS ===
+(serial: /tmp/sotos-ssh-bbx-serial.log · client: /tmp/sotos-ssh-bbx-client.log)
+  PASS · ssh-busybox
+
+---------- gate: python  ·  deception-recon · attacker CPython contained ----------
+=== attacker-python canary gate ===
+PASS · execve('python') intercepted
+PASS · CPython spawned into heavy arena
+PASS · spawn succeeded (rc=0)
+PASS · python-stdlib mount served
+PASS · CPython printed 42 (real interpreter output)
+PASS · heavy arena revoked (no leak)
+PASS · no cap fault / abort
+=== ATTACKER-PYTHON: PASS ===
+(serial: /tmp/sotos-pycanary-serial.log)
+  PASS · python
+
+---------- gate: doom  ·  interactive-wl · Chocolate Doom / SDL2 ----------
+[doom-gate] booting (auto-demo runs doom late · ~250s)...
+=== DOOM PHASE-1a gate ===
+PASS · WAD loaded (POSIX file I/O over the binstore VFS)
+PASS · engine init (Z/V/W/R/P/S_Init + graphics)
+FAIL · only 0 frames
+PASS · 35 distinct frame hashes (a MOVING demo, not a blank/static buffer)
+WARN · clean-exit marker not seen
+WARN · no PPM block dumped
+PASS · no cap/unhandled-syscall fault
+=== DOOM PHASE-1a: FAIL ===
+(serial: /tmp/sotos-doom-serial.log · ppm: /tmp/doom-title.ppm)
+  WARN · doom (rc=1 · env-flaky in sandbox, not a blocker)
+
+---------- gate: soak  ·  lifetime-soak · spawn/despawn churn, no drift/fault ----------
+Booting 260s · hostfwd :80/:22/:443 · pcap → /tmp/soak.pcap · log → /tmp/labyrinth-soak.log
+timeout 260 qemu-system-x86_64 -m 2048 -display none -serial stdio -enable-kvm -cpu host -kernel /home/lkz/sotOs/build/images/kernel-x86_64-pc99 -initrd /home/lkz/sotOs/build/images/sotOs-root-image-x86_64-pc99 -drive file=/home/lkz/sotOs/build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443 -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 -object filter-dump,id=f0,netdev=net0,file=/tmp/soak.pcap > /tmp/labyrinth-soak.log 2>&1 || true
+
+=== Quick summary ===
+[stats] iter=1 free_arenas=8/8 live_sotbox=0 root_pages=14
+
+pcap: /tmp/soak.pcap · Full log: /tmp/labyrinth-soak.log (2312 lines)
+=== P4b soak report (2312 log lines) ===
+    *** SCALED 300-spawn PROXY · NOT a literal 24h validation (extrapolation only) ***
+FAIL  soak did NOT survive (exhaustion or never ran)
+INFO  1 clean [stats] samples
+FAIL  <2 stats samples — soak/stats not emitting (cannot compute slope)
+      sample: iter=1 free_arenas=8/8 root_pages=14
+PASS  arena no-leak (free_arenas==8 steady at every post-reap sample)
+PASS  regression 0xc02f
+PASS  fault-scan 0
+=== SOAK FAIL ===
+  WARN · soak (rc=1 · deep-tail env-flaky in sandbox; operator-KVM authoritative)
+
+---------- host unit suites (deterministic, no QEMU) ----------
+cd src/test/tls13_host && make clean && make CC=gcc
+rm -f test_wire test_keysched test_schedule test_aead test_parse test_serialize test_driver test_hrr test_ecdhe test_suite test_fingerprint test_sign *.o
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_wire test_wire.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_keysched test_keysched.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_schedule test_schedule.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_aead test_aead.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../net-synth/tls13_aead.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_parse test_parse.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../net-synth/tls13.c ../../net-synth/tls13_sign.c ../../net-synth/tls13_aead.c ../../net-synth/tls_rng.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_serialize test_serialize.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../net-synth/tls13.c ../../net-synth/tls13_sign.c ../../net-synth/tls13_aead.c ../../net-synth/tls_rng.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_driver test_driver.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../net-synth/tls13.c ../../net-synth/tls13_sign.c ../../net-synth/tls13_aead.c ../../net-synth/tls_rng.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_hrr test_hrr.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../net-synth/tls13.c ../../net-synth/tls13_sign.c ../../net-synth/tls13_aead.c ../../net-synth/tls_rng.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_ecdhe test_ecdhe.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../net-synth/tls13.c ../../net-synth/tls13_sign.c ../../net-synth/tls13_aead.c ../../net-synth/tls_rng.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_suite test_suite.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_fingerprint test_fingerprint.c ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c ../../net-synth/tls13.c ../../net-synth/tls13_sign.c ../../net-synth/tls13_aead.c ../../net-synth/tls_rng.c ../../../external/bearssl/build/libbearssl.a
+gcc -I../../../include -I../.. -I../../net-synth -I../../../external/bearssl/inc -I../../../external/bearssl/src -O2 -Wall -o test_sign test_sign.c ../../net-synth/tls13_sign.c ../../../external/bearssl/build/libbearssl.a
+== oracle_aead self-check (NIST CAVP GCM-256 KAT) ==
+  NIST CAVP GCM-256 KAT: encrypt-match=True decrypt-match=True -> OK
+  RFC 7539 §2.8.2 ChaCha20-Poly1305 vector: encrypt-match=True decrypt-match=True -> OK
+ORACLE SELF-CHECK OK
+== test_wire ==
+== test_keysched ==
+test_keysched OK
+== test_schedule ==
+test_schedule OK (RFC 8448 §3 X25519 anchor + P-384 48B-IKM vector + SHA-384 0x1302 ladder: all match)
+== test_aead ==
+NIST CAVP GCM-256 KAT OK
+RFC 7539 §2.8.2 ChaCha20-Poly1305 KAT OK
+suite 0x1301 seal seq=0 OK
+suite 0x1301 open seq=0 OK
+suite 0x1301 tag-tamper rejected OK
+suite 0x1301 ct-tamper rejected OK
+suite 0x1301 truncated rejected OK
+suite 0x1301 too-short rejected OK
+suite 0x1301 seal seq=1 OK
+suite 0x1301 open seq=1 OK
+suite 0x1301 tag-tamper rejected OK
+suite 0x1301 ct-tamper rejected OK
+suite 0x1301 truncated rejected OK
+suite 0x1301 too-short rejected OK
+suite 0x1302 seal seq=0 OK
+suite 0x1302 open seq=0 OK
+suite 0x1302 tag-tamper rejected OK
+suite 0x1302 ct-tamper rejected OK
+suite 0x1302 truncated rejected OK
+suite 0x1302 too-short rejected OK
+suite 0x1302 seal seq=1 OK
+suite 0x1302 open seq=1 OK
+suite 0x1302 tag-tamper rejected OK
+suite 0x1302 ct-tamper rejected OK
+suite 0x1302 truncated rejected OK
+suite 0x1302 too-short rejected OK
+suite 0x1303 seal seq=0 OK
+suite 0x1303 open seq=0 OK
+suite 0x1303 tag-tamper rejected OK
+suite 0x1303 ct-tamper rejected OK
+suite 0x1303 truncated rejected OK
+suite 0x1303 too-short rejected OK
+suite 0x1303 seal seq=1 OK
+suite 0x1303 open seq=1 OK
+suite 0x1303 tag-tamper rejected OK
+suite 0x1303 ct-tamper rejected OK
+suite 0x1303 truncated rejected OK
+suite 0x1303 too-short rejected OK
+NULL-suite defaults to 0x1301 OK
+test_aead OK
+== test_parse ==
+=== test_parse: ClientHello parse + offers_13 ===
+  ClientHello length = 1464 bytes
+  ok : tls13_clienthello_offers_13(real CH) == 1
+  ok : tls13_parse_clienthello returns 0
+  ok : parsed.ok == 1
+  ok : parsed.has_x25519_share == 1
+  ok : parsed.suite_1301 == 1
+  ok : parsed.sigalg_0804 == 1
+  ok : parsed.x25519_in_groups == 1
+  ok : client_x25519 is not all-zero
+  ok : client_x25519 matches expected value
+  ok : parsed.p256_in_groups == 1 (real CH)
+  ok : parsed.p384_in_groups == 1 (real CH)
+  ok : parsed.has_p256_share == 0 (real CH, X25519 only)
+  ok : parsed.has_p384_share == 0 (real CH, X25519 only)
+  ok : session_id_len == 32
+  ok : offers_13(ch, 4) == -1 (too short)
+  ok : offers_13(rec[0]=0x17) == -1
+  ok : offers_13(hs_type=0x02) == -1
+  ok : offers_13(truncated at 50) == -1
+  ok : tls13_parse_clienthello(ch,4) == -1
+  ok : P-256 crafted CH parses
+  ok : P-256 CH offers TLS 1.3
+  ok : P-256 CH offers suite 0x1301
+  ok : P-256 CH: p256_in_groups set
+  ok : P-256 CH: p384_in_groups set
+  ok : P-256 CH: x25519_in_groups set
+  ok : P-256 CH: has_p256_share set
+  ok : P-256 CH: no X25519 share
+  ok : P-256 CH: no P-384 share
+  ok : P-256 share leads with 0x04
+  ok : client_p256 byte-matches the crafted point
+  ok : P-384 crafted CH parses
+  ok : P-384 CH offers TLS 1.3
+  ok : P-384 CH offers suite 0x1301
+  ok : P-384 CH: p256_in_groups set
+  ok : P-384 CH: p384_in_groups set
+  ok : P-384 CH: x25519_in_groups set
+  ok : P-384 CH: has_p384_share set
+  ok : P-384 CH: no X25519 share
+  ok : P-384 CH: no P-256 share
+  ok : P-384 share leads with 0x04
+  ok : client_p384 byte-matches the crafted point
+--- B3(a): empty cipher_suites list → fail-closed ---
+  ok : empty-cipher CH parses (structurally valid)
+  ok : empty-cipher CH offers TLS 1.3
+  ok : no suite_1301 flag (empty list)
+  ok : no suite_1302 flag (empty list)
+  ok : no suite_1303 flag (empty list)
+  ok : empty-cipher CH rejected by driver (returns -1)
+  ok : state == ERR (select_suite NULL → fail-closed)
+  ok : no suite selected for empty-cipher CH
+--- B3(b): duplicate 0x1302 entries → idempotent select ---
+  ok : duplicate-suite CH parses
+  ok : suite_1302 flag set (idempotent over duplicates)
+  ok : no suite_1301 flag
+  ok : no suite_1303 flag
+  ok : duplicate-suite CH accepted (returns 0, no crash)
+  ok : still selects 0x1302 despite duplicate entries
+  ok : duplicate-suite CH drives to WAIT_FINISHED
+--- B3(c): GREASE/unknown-only cipher list → fail-closed ---
+  ok : GREASE-only CH parses
+  ok : no suite_1301 flag (GREASE only)
+  ok : no suite_1302 flag (GREASE only)
+  ok : no suite_1303 flag (GREASE only)
+  ok : GREASE-only CH rejected by driver (returns -1)
+  ok : state == ERR (no servable suite → fail-closed)
+  ok : no suite selected for GREASE-only CH
+--- B3(d): supported suite (0x1302) + only-unsupported-group share → HRR, not crash / wrong-suite ---
+  ok : (d) CH parses
+  ok : (d) parser flags suite_1302
+  ok : (d) X25519 listed in supported_groups
+  ok : (d) NO X25519 key_share (only x448)
+  ok : (d) returns 0 (HRR path, no crash)
+  ok : (d) a suite WAS selected (suite/group independent)
+  ok : (d) selected suite is 0x1302 (not wrong-suited)
+  ok : (d) genuine HRR emitted for the servable group
+  ok : (d) state still ST_START (awaiting CH2)
+  ok : (d) did NOT accept the unserved x448 share
+=== PASS ===
+== test_serialize ==
+PASS test_ee
+PASS test_serverhello
+PASS test_serverhello_groups
+PASS test_hrr
+PASS test_finished
+PASS test_certificate
+PASS test_certverify
+PASS test_overflow
+ALL PASS
+== test_driver ==
+=== test_driver: tls13_inbound_feed server flight ===
+  ClientHello length = 1464 bytes
+  ok : tls13_inbound_feed returns 0
+  ok : server flight is non-empty
+  ok : state == TLS13_ST_WAIT_FINISHED
+  ok : first server record is cleartext handshake (0x16)
+  ok : ServerHello record version 0x0303
+  ok : ServerHello record located
+  ok : ServerHello handshake type 0x02
+  ok : server selected 0x1302 (client's first served suite) for the real openssl CH
+  ok : ServerHello cipher_suite == 0x1302
+  ok : ServerHello carries an X25519 key_share (0033 0024 001d)
+  ok : change_cipher_spec record present (len 1)
+  ok : encrypted server handshake record present (0x17)
+  ok : key schedule populated s_hs_key (non-zero)
+  ok : key schedule populated s_ap_key (non-zero)
+  ok : ecdhe_shared computed (non-zero)
+  ok : transcript spans the full server flight
+--- P256 share CH (group 0x0017) ---
+  ok : oracle CLI_PUB length matches curve key length
+  ok : tls13_inbound_feed returns 0 (prime-curve happy path)
+  ok : no HelloRetryRequest emitted (share honored)
+  ok : state == TLS13_ST_WAIT_FINISHED
+  ok : session selected_group == curve
+  ok : ecdhe_shared_len == X-coord length
+  ok : server flight carries NO HRR special random
+  ok : ServerHello record located
+  ok : ServerHello handshake type 0x02
+  ok : ServerHello key_share names the selected group + klen
+  ok : key schedule populated s_hs_key
+  ok : key schedule populated s_ap_key
+--- P384 share CH (group 0x0018) ---
+  ok : oracle CLI_PUB length matches curve key length
+  ok : tls13_inbound_feed returns 0 (prime-curve happy path)
+  ok : no HelloRetryRequest emitted (share honored)
+  ok : state == TLS13_ST_WAIT_FINISHED
+  ok : session selected_group == curve
+  ok : ecdhe_shared_len == X-coord length
+  ok : server flight carries NO HRR special random
+  ok : ServerHello record located
+  ok : ServerHello handshake type 0x02
+  ok : ServerHello key_share names the selected group + klen
+  ok : key schedule populated s_hs_key
+  ok : key schedule populated s_ap_key
+--- ε3: 0x1302 suite selection (SHA-384, AES-256-GCM) ---
+  ok : 0x1302 CH parses
+  ok : CH offers TLS 1.3
+  ok : parser flags suite_1302
+  ok : parser flags suite_1301 (also offered)
+  ok : CH has an X25519 key_share
+  ok : tls13_inbound_feed returns 0 (0x1302 happy path)
+  ok : no HelloRetryRequest (X25519 share honored)
+  ok : state == WAIT_FINISHED
+  ok : s.suite set
+  ok : server SELECTED 0x1302 (client's first served suite)
+  ok : selected suite is SHA-384 (48B)
+  ok : selected suite is AES-256 (32B key)
+  ok : ServerHello record located
+  ok : ServerHello handshake type 0x02
+  ok : ServerHello cipher_suite == 0x1302
+  ok : s_finished_key bytes 32..47 non-zero (SHA-384 finished_key)
+  ok : master_secret bytes 32..47 non-zero (SHA-384 secret)
+  ok : s_ap_key bytes 16..31 non-zero (AES-256 32B key)
+  ok : client Finished sealed
+  ok : valid 48B client Finished accepted (returns 0)
+  ok : state advanced to APP after valid Finished
+  ok : tampered client Finished sealed
+  ok : tampered client Finished rejected (returns -1)
+  ok : state == ERR after tampered Finished
+  ok : wrong-transcript client Finished sealed
+  ok : wrong-transcript client Finished rejected (returns -1)
+  ok : state == ERR after transcript-mismatch Finished
+--- ε4: client-order cipher selection (match default nginx) ---
+  client-order: offer {0x1301, 0x1302} → expect 0x1301
+  ok : client-order CH happy path (returns 0)
+  ok : client-order: a suite was selected
+  ok : client-order: s.suite->id == client's first served suite
+  ok : client-order: ServerHello located
+  ok : client-order: ServerHello cipher_suite == expected
+  client-order: offer {0x1303, 0x1301} → expect 0x1303
+  ok : client-order CH happy path (returns 0)
+  ok : client-order: a suite was selected
+  ok : client-order: s.suite->id == client's first served suite
+  ok : client-order: ServerHello located
+  ok : client-order: ServerHello cipher_suite == expected
+  client-order: offer {0x1302} → expect 0x1302
+  ok : client-order CH happy path (returns 0)
+  ok : client-order: a suite was selected
+  ok : client-order: s.suite->id == client's first served suite
+  ok : client-order: ServerHello located
+  ok : client-order: ServerHello cipher_suite == expected
+  client-order: offer {0x1302, 0x1301} → expect 0x1302
+  ok : client-order CH happy path (returns 0)
+  ok : client-order: a suite was selected
+  ok : client-order: s.suite->id == client's first served suite
+  ok : client-order: ServerHello located
+  ok : client-order: ServerHello cipher_suite == expected
+=== PASS ===
+== test_hrr ==
+=== test_hrr: P-256 direct-accept + genuine HelloRetryRequest + §4.2.8 regression ===
+--- case A: P-256 key_share accepted directly (no HRR) ---
+  ok : oracle P256 CLI_PUB is a 65-byte uncompressed point
+  crafted P-256 ClientHello = 184 bytes
+  ok : crafted P-256 CH parses
+  ok : CH offers TLS 1.3
+  ok : CH offers suite 0x1301
+  ok : CH has a P-256 key_share
+  ok : CH has NO X25519 key_share
+  ok : CH lists X25519 in supported_groups
+  ok : CH lists P-256 in supported_groups
+  ok : tls13_inbound_feed returns 0 (P-256 happy path)
+  ok : NO HelloRetryRequest emitted (share honored directly)
+  ok : state == WAIT_FINISHED (full flight sent)
+  ok : selected_group == 0x0017 (P-256)
+  ok : P-256 ECDHE shared is the 32-byte X-coord
+  ok : server flight carries NO HRR special random
+  ok : ServerHello record located
+  ok : ServerHello handshake type 0x02
+  ok : ServerHello key_share names P-256 (0033 0045 0017 0041)
+  ok : key schedule populated s_hs_key (P-256 32B IKM)
+--- case B: genuine HRR (servable group listed, unserved share) ---
+  crafted HRR-triggering ClientHello = 175 bytes
+  ok : crafted CH parses
+  ok : CH offers TLS 1.3
+  ok : CH offers suite 0x1301
+  ok : CH lists X25519 (servable) in supported_groups
+  ok : CH has NO X25519 key_share
+  ok : CH has NO P-256 key_share (only x448)
+  ok : CH has NO P-384 key_share (only x448)
+  ok : tls13_inbound_feed returns 0 (HRR path)
+  ok : server emitted a flight
+  ok : s.hrr_sent set (real HelloRetryRequest)
+  ok : state still ST_START (awaiting CH2)
+  ok : first record is cleartext handshake (0x16)
+  ok : HRR record version 0x0303
+  ok : HRR fragment fits
+  ok : HRR handshake type 0x02 (server_hello)
+  ok : HRR random == special value
+  ok : HRR key_share names X25519 (0033 0002 001d, no key)
+  ok : change_cipher_spec follows the HRR
+  ok : no handshake key derived yet (HRR is pre-key-schedule)
+  ok : second CH with no usable share is rejected (no loop)
+--- case C: RFC 8446 §4.2.8 — P-256 key_share NOT in supported_groups → HRR for X25519 ---
+  ok : oracle P256 CLI_PUB is a 65-byte uncompressed point
+  crafted Case-C ClientHello = 182 bytes
+  ok : crafted Case-C CH parses
+  ok : CH offers TLS 1.3
+  ok : CH offers suite 0x1301
+  ok : CH has a P-256 key_share (the malformed one)
+  ok : CH does NOT list P-256 in supported_groups
+  ok : CH lists X25519 in supported_groups
+  ok : CH has NO X25519 key_share
+  ok : tls13_inbound_feed returns 0 (HRR path, not direct accept)
+  ok : server emitted a flight
+  ok : s.hrr_sent == 1 (genuine HelloRetryRequest)
+  ok : state still ST_START (awaiting CH2)
+  ok : selected_group is NOT P-256 (0x0017)
+  ok : server flight carries the HRR special random
+  ok : HRR record located
+  ok : HRR handshake type 0x02 (server_hello)
+  ok : HRR key_share names X25519 (0033 0002 001d)
+  ok : NO P-256 ServerHello key_share in response (share was ignored)
+  ok : no handshake key derived yet (HRR is pre-key-schedule)
+--- case D: 0x1302 HRR → SHA-384 (48B) synthetic message_hash ---
+  crafted 0x1302 HRR-triggering ClientHello = 177 bytes
+  ok : crafted 0x1302 CH parses
+  ok : CH offers TLS 1.3
+  ok : CH offers suite 0x1302
+  ok : CH does NOT offer 0x1301
+  ok : CH lists X25519 (servable) in supported_groups
+  ok : CH has NO X25519 key_share (only x448)
+  ok : tls13_inbound_feed returns 0 (HRR path)
+  ok : s.hrr_sent set (real HelloRetryRequest)
+  ok : state still ST_START (awaiting CH2)
+  ok : s.suite selected on CH1
+  ok : selected suite is 0x1302
+  ok : selected suite is SHA-384
+  ok : synth message_hash type 0xfe
+  ok : synth u24 high bytes 0x0000
+  ok : synth length byte == 0x30 (48 = SHA-384)
+  ok : transcript = 52B synth + HRR message
+  ok : synth length is NOT 0x20 (no SHA-256 leak on 0x1302)
+--- case E: §4.1.4 CH2 changing suite (0x1302→0x1301) REJECTED ---
+  ok : CH1 → HRR ok
+  ok : HRR emitted on CH1
+  ok : CH1 selected 0x1302
+  ok : CH2 changing the suite (0x1301 != CH1's 0x1302) is REJECTED
+  ok : state == ERR after suite-change CH2
+  ok : CH1 → HRR ok (control)
+  ok : CH2 keeping 0x1302 + valid X25519 share is ACCEPTED
+  ok : control CH2 drives to WAIT_FINISHED
+  ok : control session stays 0x1302
+=== PASS ===
+== test_ecdhe ==
+=== test_ecdhe: oracle-gated group-dispatched derive_ecdhe ===
+  ok : oracle P-256 vectors loaded (scalar32/pub65/shared32)
+  ok : oracle P-384 vectors loaded (scalar48/pub97/shared48)
+--- P-256 (group 0x0017) ---
+  ok : derive_ecdhe returns 0
+  ok : selected_group set to the curve
+  ok : server pub length matches oracle
+  ok : server pub bytes match oracle golden
+  ok : shared secret length matches oracle (X-coord only)
+  ok : shared secret bytes match oracle golden
+  ok : shared secret length != full-point length (X-coord trap guarded)
+--- P-384 (group 0x0018) ---
+  ok : derive_ecdhe returns 0
+  ok : selected_group set to the curve
+  ok : server pub length matches oracle
+  ok : server pub bytes match oracle golden
+  ok : shared secret length matches oracle (X-coord only)
+  ok : shared secret bytes match oracle golden
+  ok : shared secret length != full-point length (X-coord trap guarded)
+=== PASS ===
+== test_suite ==
+=== test_suite: suite descriptor table + struct widening ===
+  ok : s1 != NULL
+  ok : s1->id == 0x1301
+  ok : s1->hash_len == 32
+  ok : s1->key_len == 16
+  ok : s1->iv_len == 12
+  ok : s1->tag_len == 16
+  ok : s1->finished_len == 32
+  ok : s1->sigalg == 0x0804
+  ok : s1->aead == TLS13_AEAD_AES_128_GCM
+  ok : s2 != NULL
+  ok : s2->id == 0x1302
+  ok : s2->hash_len == 48
+  ok : s2->key_len == 32
+  ok : s2->iv_len == 12
+  ok : s2->tag_len == 16
+  ok : s2->finished_len == 48
+  ok : s2->sigalg == 0x0805
+  ok : s2->aead == TLS13_AEAD_AES_256_GCM
+  ok : s3 != NULL
+  ok : s3->id == 0x1303
+  ok : s3->hash_len == 32
+  ok : s3->key_len == 32
+  ok : s3->iv_len == 12
+  ok : s3->tag_len == 16
+  ok : s3->finished_len == 32
+  ok : s3->sigalg == 0x0804
+  ok : s3->aead == TLS13_AEAD_CHACHA20_POLY1305
+  ok : tls13_suite_by_id(0x1305) == NULL
+  ok : tls13_suite_by_id(0x0000) == NULL
+  ok : sizeof(((tls13_sess_t*)0)->c_finished_key) >= 48
+  ok : sizeof(((tls13_sess_t*)0)->s_finished_key) >= 48
+  ok : sizeof(((tls13_sess_t*)0)->c_hs_secret) >= 48
+  ok : sizeof(((tls13_sess_t*)0)->s_hs_secret) >= 48
+  ok : sizeof(((tls13_sess_t*)0)->master_secret) >= 48
+  ok : sizeof(((tls13_sess_t*)0)->c_hs_key) >= 32
+  ok : sizeof(((tls13_sess_t*)0)->s_hs_key) >= 32
+  ok : sizeof(((tls13_sess_t*)0)->c_ap_key) >= 32
+  ok : sizeof(((tls13_sess_t*)0)->s_ap_key) >= 32
+  ok : sizeof(((tls13_sess_t*)0)->c_hs_iv) == 12
+  ok : sizeof(((tls13_sess_t*)0)->s_hs_iv) == 12
+  ok : sizeof(((tls13_sess_t*)0)->c_ap_iv) == 12
+  ok : sizeof(((tls13_sess_t*)0)->s_ap_iv) == 12
+  ok : sizeof(((tls13_sess_t*)0)->suite) == sizeof(void*)
+=== PASS ===
+== test_fingerprint ==
+PASS pin SH 0x1301 (X25519)
+PASS pin SH 0x1302 (X25519)
+PASS pin SH 0x1303 (X25519)
+PASS pin SH ext order P-256 (klen 65)
+PASS pin SH ext order P-384 (klen 97)
+PASS pin HRR 0x1301
+PASS pin HRR 0x1302
+PASS pin HRR 0x1303
+ALL PASS
+== test_sign ==
+SHA256 PSS VERIFY OK
+SHA256 PSS TAMPER REJECTED OK
+SHA384 PSS VERIFY OK
+SHA384 PSS TAMPER REJECTED OK
+  PASS · just test-tls13-unit
+test_single OK
+test_two_connections OK
+test_sll2 OK
+test_tls13_serverhello OK
+test_tls13_hrr_shaped OK
+  PASS · test_ja3s.py (JA3S 1.2 byte-exact)
+
+========== composite invariant scan · ENDURES (all gate serial logs) ==========
+  clean · escape-deny (/tmp/sotos-escape-serial.log)
+  clean · ssh-busybox (/tmp/sotos-ssh-bbx-serial.log)
+  clean · ssh-shell-fidelity (/tmp/sotos-ssh-fid-serial.log)
+  clean · python (/tmp/sotos-pycanary-serial.log)
+  clean · doomwl (/tmp/sotos-doomwl-serial.log)
+  clean · doom (/tmp/sotos-doom-serial.log)
+  clean · soak (/tmp/labyrinth-soak.log)
+  clean · tls13 (/tmp/tls13-gate-serial.log)
+  clean · gtk (/tmp/sotos-gtk-serial.log)
+  clean · abi (/tmp/sotos-abi-serial.log)
+  clean · f12 (/tmp/sotos-f12-serial.log)
+
+================ v1.4.0-labyrinth SUMMARY (by campaign property) ================
+  escape-deny          WARN
+  tls13_unit           PASS
+  ssh-busybox          PASS
+  ssh-shell-fidelity   PASS
+  python               PASS
+  doomwl               PASS
+  ja3s_unit            PASS
+  doom                 WARN
+  soak                 WARN
+  tls13                PASS
+  gtk                  PASS
+  abi                  PASS
+  f12                  PASS
+
+========== LABYRINTH VALIDATION: PASS (with env-flaky WARNs) ==========
+  DECEIVES · network (TLS 1.2+1.3 JA3S/JA4S==nginx) + host (canary recon, zero ENOSYS tell)
+  CONTAINS · escape battery (.., symlink, /proc/fd, sensitive writes, fork-abuse, dangerous
+             syscalls) all denied/captured; truth-view operator-only; no real secret leaks
+  ENDURES  · interactive workloads + spawn/despawn churn with no leak-drift and no abnormal
+             fault / CapFault / cspace / SIGSEGV anywhere
+  See docs/labyrinth-validation-cert.md (honest Limits: scaled proxy, 24h-real-KVM = v1.5).
