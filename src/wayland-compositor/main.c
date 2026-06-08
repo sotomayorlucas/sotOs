@@ -310,6 +310,27 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->type == WL_POOL) {  /* wl_shm_pool.destroy(1)/resize(2): no-op.
+                                        * A real toolkit (SDL2 wl_shm framebuffer)
+                                        * destroys the pool right after creating its
+                                        * buffer; we keep the pool mapped (existing
+                                        * buffers stay valid), so just ack — an
+                                        * EPROTO here errors the client's wl_display
+                                        * and hangs every later request. */
+                printf("[wl-compositor] wl_shm_pool op=%u accepted (no-op)\n", opcode);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+
+            if (o->type == WL_BUFFER) {  /* wl_buffer.destroy(0): no-op ack (the
+                                          * SHM frame is owned by orch; the toolkit
+                                          * destroys/recreates buffers across frames
+                                          * and on teardown). */
+                printf("[wl-compositor] wl_buffer op=%u accepted (no-op)\n", opcode);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+
             if (o->type == WL_COMPOSITOR_OBJ && opcode == 0) {  /* wl_compositor.create_surface */
                 uint32_t surface_id = arg2;       /* MR2 */
                 obj_add(surface_id, WL_SURFACE);
@@ -352,6 +373,11 @@ int main(int argc, char *argv[])
                 continue;
             }
             if (o->type == WL_XDG_WM_BASE && opcode == 3) { /* pong */
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                continue;
+            }
+            if (o->type == WL_XDG_WM_BASE) {  /* destroy(0)/create_positioner(1): no-op
+                                               * ack (teardown must not EPROTO). */
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 continue;
             }

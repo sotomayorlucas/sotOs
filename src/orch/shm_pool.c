@@ -79,6 +79,11 @@ uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base)
 {
     if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used || !gv) return 0;
     struct shm_pool *p = &g_pools[id];
+    /* Stride each pool to its own guest window (mirrors map_compositor) so a
+     * client with >1 live pool (e.g. a toolkit with two windows, each a wl_shm
+     * framebuffer) never re-reserves an occupied guest vaddr. base is the
+     * caller's window start; pool id gets ORCH_SHM_MAX_FRAMES*4K. */
+    base += (uintptr_t)id * ORCH_SHM_MAX_FRAMES * PAGE_4K;
     reservation_t r = vspace_reserve_range_at(gv, (void *)base, p->nframes * PAGE_4K,
                                               seL4_AllRights, 1);
     if (!r.res) { printf("[orch-shm] guest reserve @0x%lx failed\n", base); return 0; }

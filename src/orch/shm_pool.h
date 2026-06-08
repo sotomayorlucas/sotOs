@@ -5,7 +5,13 @@
 #include <stdint.h>
 #include <stddef.h>
 #define ORCH_SHM_MAX_POOLS   4
-#define ORCH_SHM_MAX_FRAMES  16          /* 16 * 4 KiB = 64 KiB (L13 uses 4) */
+/* 1024 * 4 KiB = 4 MiB per pool — enough for a real toolkit's window
+ * framebuffer up to the advertised 1280x720 output (900 frames). The L13/L14
+ * deception pools (4 frames) and the SDL2 wl_shm software framebuffer
+ * (v2.3-M3) both allocate only their actual size, so the larger cap costs
+ * static array space (~frames[1024]+copies[1024] per pool, 4 pools) but no
+ * extra runtime frames. Was 16 (64 KiB), too small for a window surface. */
+#define ORCH_SHM_MAX_FRAMES  1024
 int  orch_shm_pool_alloc(size_t size);
 uintptr_t orch_shm_pool_map_guest(int id, vspace_t *guest_vspace, uintptr_t base);
 uintptr_t orch_shm_pool_map_compositor(int id, seL4_CPtr comp_pd, uintptr_t base);
