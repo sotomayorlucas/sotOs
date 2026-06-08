@@ -62,3 +62,6 @@ scripts/soak-report.txt
 external/
 /docs/v1.0-rc1-report.txt
 docs/v1.0-rc1-report.txt
+
+# v1.5 endurance run bundles (large: ~300MB/24h-run · evidence is archived, not committed)
+evidence/
