@@ -827,6 +827,7 @@ static void orch_bytepipe_drain_in_p2c(void)
          * Fires per in_p2c frame and ACCUMULATES (a multi-frame reply chunks). */
         sottrace_capture_append(fh.conn_id, SOTTRACE_DIR_OUT, rbuf, (uint32_t)sent);
         trace_emit_response_profile(-1, fh.conn_id, fh.local_port, sent);  /* sottrace · response_profile served (slot=-1 → system ring) */
+        if (!g_orch_quiet)
         printf("[orch] inbound reply · conn=%u %u/%u bytes → tcp_send_data (segmented)\n",
                fh.conn_id, sent, fh.len);
     }
@@ -2318,14 +2319,17 @@ int main(int argc, char *argv[]) {
                                    tr.count, tr.total);
                         } else if (shell_op == ORCH_OP_TRACE_LIVE) {
                             /* MR(0) bits: 1=live drain (serial), 2=render the clean
-                             * dashboard feed to the framebuffer (the operator `watch`). */
+                             * dashboard feed to the framebuffer, 4=quiet (suppress the
+                             * per-packet/syscall/mmap firehose) — the operator `watch`. */
                             seL4_Word m = seL4_GetMR(0);
                             g_trace_live  = (m & 1u) ? 1 : 0;
                             g_trace_to_fb = (m & 2u) ? 1 : 0;
+                            g_orch_quiet  = (m & 4u) ? 1 : 0;
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
-                            printf("[orch] sottrace live drain %s%s\n",
+                            printf("[orch] sottrace live drain %s%s%s\n",
                                    g_trace_live ? "ON" : "OFF",
-                                   g_trace_to_fb ? " +fb" : "");
+                                   g_trace_to_fb ? " +fb" : "",
+                                   g_orch_quiet ? " +quiet" : "");
                         } else if (shell_op == ORCH_OP_QUERY_TRACE_PAYLOAD) {
                             /* sottrace payload <conn_id> · paginated dump of the
                              * T8 forensic capture store. MR(0)=conn_id, MR(1)=offset

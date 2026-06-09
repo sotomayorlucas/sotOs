@@ -19,6 +19,7 @@
 #include <vka/object.h>
 #include <stdio.h>
 #include <string.h>
+extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-mmap spam) */
 
 /* DOOM-DBG · write-path paddr watch (defined in handlers_fs.c).  Flags any
  * client-frame WRITE whose dest physical frame == the chocodoom text frame. */
@@ -736,6 +737,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * detector rule (wired in L6-Phase-B, A3). */
     {
         uintptr_t end = (chosen_vaddr + length + 0xFFFUL) & ~0xFFFUL;
+        if (!g_orch_quiet)
         printf("[mmap] pid=%d obsd-γ vaddr=0x%lx len=%lu guard@0x%lx (jitter=%u pages)\n",
                st->synthetic_pid,
                (unsigned long)chosen_vaddr,

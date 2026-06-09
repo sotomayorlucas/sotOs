@@ -24,6 +24,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-syscall spam) */
+
 /* Forward declarations for copy helpers (defined in handlers_fs.c). */
 int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                           const void *src_buf, size_t size);
@@ -119,6 +121,7 @@ int64_t lucas_signals_rt_sigaction(lucas_state_t *st, int sig,
         st->signal_flags[sig - 1]     = newact.flags;
         st->signal_restorers[sig - 1] = newact.restorer;
         st->signal_sa_mask[sig - 1]   = newact.mask;
+        if (!g_orch_quiet)
         printf("[signals] rt_sigaction pid=%d sig=%d handler=0x%lx flags=0x%lx\n",
                st->synthetic_pid, sig,
                (unsigned long)newact.handler,
@@ -164,6 +167,7 @@ int64_t lucas_signals_rt_sigprocmask(lucas_state_t *st, int how,
             case LUCAS_SIG_SETMASK:  st->signal_mask  =  in; break;
             default: return -(int64_t)LX_EINVAL;
         }
+        if (!g_orch_quiet)
         printf("[signals] rt_sigprocmask pid=%d how=%d mask=0x%lx\n",
                st->synthetic_pid, how, (unsigned long)st->signal_mask);
     }

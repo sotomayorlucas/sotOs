@@ -39,6 +39,7 @@
 #include <vspace/vspace.h>
 #include <vka/object.h>
 #include <vka/capops.h>
+extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-fork region spam) */
 
 #include <procd/proc.h>
 #include <procd/shm.h>
@@ -128,6 +129,7 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
     for (uintptr_t p = start; p < end; p += 4096) {
         if (copy_page(parent, child, p) == 0) ++copied;
     }
+    if (!g_orch_quiet)
     printf("[fork]   region %s: 0x%lx..0x%lx · %d pages copied\n",
            what, (unsigned long)start, (unsigned long)end, copied);
     return 0;
@@ -189,6 +191,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
         ++shared;
     }
 
+    if (!g_orch_quiet)
     printf("[fork]   region %s: 0x%lx..0x%lx · %d pages shared (RO)\n",
            what, (unsigned long)start, (unsigned long)end, shared);
     return shared;
@@ -386,6 +389,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         child->text_owner_slot = (parent->text_owner_slot >= 0)
                                ? parent->text_owner_slot
                                : parent->slot_index;
+        if (!g_orch_quiet)
         printf("[fork]   TEXT lifetime · owner slot=%d pid=%d → sharer slot=%d pid=%d"
                " · vrange 0x%lx..0x%lx · %d pages (RO cap-copies of owner arena)\n",
                child->text_owner_slot,

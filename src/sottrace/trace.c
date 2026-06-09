@@ -6,6 +6,7 @@
 
 int g_trace_live = 0;
 int g_trace_to_fb = 0;   /* live drain also renders the clean dashboard to the framebuffer */
+int g_orch_quiet = 0;    /* v2.9 · suppress the per-packet/syscall/mmap debug firehose (operator `watch`) */
 
 /* Optional framebuffer sink for the dashboard feed.  trace.c stays seL4-/orch-free
  * (so the host unit test links): orch registers a sink that paints the line to the
@@ -378,13 +379,9 @@ void sottrace_format_dashboard_line(char *buf, size_t n, const sotguard_event_t 
                      ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, (ip >> 24) & 0xFF,
                      __builtin_bswap16(e->detail.net.port_be));
             break; }
-        case SG_EV_RESPONSE_PROFILE_SERVED: {
-            const char *proto = e->detail.net.port_be == 80  ? "HTTP"  :
-                                e->detail.net.port_be == 22  ? "SSH"   :
-                                e->detail.net.port_be == 443 ? "HTTPS" : "?";
-            snprintf(buf, n, "  PERSONA        conn=%-2u %s served %llu B", e->conn_id,
-                     proto, (unsigned long long)e->detail.net.len);
-            break; }
+        /* SG_EV_RESPONSE_PROFILE_SERVED + SG_EV_CONN_CLOSE are transport, not
+         * attacker actions (every SSH keystroke echo is a tiny response) — they'd
+         * flood the monitor, so they fall through to the default (not surfaced). */
         case SG_EV_CANARY_SCREENSHOT:
             snprintf(buf, n, "  HONEY SCREEN   conn=%-2u served %llu B", e->conn_id,
                      (unsigned long long)e->detail.net.len);
@@ -392,9 +389,6 @@ void sottrace_format_dashboard_line(char *buf, size_t n, const sotguard_event_t 
         case SG_EV_INPUT_INJECT:
             snprintf(buf, n, "  INPUT INJECT   conn=%-2u %llu events", e->conn_id,
                      (unsigned long long)e->detail.net.len);
-            break;
-        case SG_EV_CONN_CLOSE:
-            snprintf(buf, n, "  CLOSE          conn=%-2u", e->conn_id);
             break;
         default:
             if (n) buf[0] = '\0';   /* syscall flood / unknown → not surfaced */
@@ -427,8 +421,14 @@ void sottrace_drain_to_serial(void) {
                 (*tail)++;
                 continue;
             }
-            sottrace_format_line(line, sizeof(line), e);
-            printf("%s\n", line);     /* one complete printf, newline-terminated */
+            /* quiet (operator `watch`): the per-keystroke SSH response-profile +
+             * conn-close are transport noise — skip the raw serial line for them
+             * (they are already dropped from the dashboard). */
+            int noisy = (e->type == SG_EV_RESPONSE_PROFILE_SERVED || e->type == SG_EV_CONN_CLOSE);
+            if (!(g_orch_quiet && noisy)) {
+                sottrace_format_line(line, sizeof(line), e);
+                printf("%s\n", line); /* one complete printf, newline-terminated */
+            }
             /* v2.8 · the operator `watch` dashboard: render the clean tagged view
              * to the framebuffer (GTK window) via the registered sink, so the
              * operator sees the attacker's actions live without the raw tsc/hex. */

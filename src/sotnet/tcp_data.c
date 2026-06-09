@@ -84,6 +84,7 @@ int tcp_send_data(struct tcp_conn *conn, const uint8_t *buf, size_t len)
     conn->tx_bytes += (uint64_t)len;
 
     const uint8_t *rip = (const uint8_t *)&conn->remote_ip_be;
+    if (!g_orch_quiet)
     printf("[tcp-data] send pid=%u seq=%u len=%u to %u.%u.%u.%u:%u\n",
            (unsigned)t3_self_pid_(),
            (unsigned)seq_before,
@@ -133,6 +134,7 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
         /* Use signed delta so wrap-around comparisons are safe. */
         if ((int32_t)(their_ack - conn->snd_una) > 0) {
             conn->snd_una = their_ack;
+            if (!g_orch_quiet)
             printf("[tcp-data] our seq=%u ACK'd by peer\n",
                    (unsigned)their_ack);
         }
@@ -166,6 +168,7 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
             /* Send pure ACK. */
             (void)tcp_send_segment(conn, TCP_FLAG_ACK, NULL, 0);
 
+            if (!g_orch_quiet)
             printf("[tcp-data] recv pid=%u seq=%u len=%u · ACK sent\n",
                    (unsigned)t3_self_pid_(),
                    (unsigned)their_seq,

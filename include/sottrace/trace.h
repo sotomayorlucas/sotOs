@@ -60,6 +60,10 @@ extern int g_trace_live;
 /* v2.8 · when set (with g_trace_live), the live drain ALSO renders a clean,
  * severity-tagged dashboard line per event to the framebuffer (operator `watch`). */
 extern int g_trace_to_fb;
+/* v2.9 · operator `watch` quiet mode: gate the high-volume per-packet/per-syscall/
+ * per-mmap debug printfs so the deception feed (serial + fb) is readable.  Off by
+ * default → headless gates keep their full verbose markers. */
+extern int g_orch_quiet;
 
 /* --- producers (all called on the orch thread, mid-fault-safe) --- */
 void trace_emit_enter(int slot, uint32_t synthetic_pid, uint32_t sysno,

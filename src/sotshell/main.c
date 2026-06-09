@@ -488,7 +488,7 @@ static int cmd_sottrace_live(seL4_CPtr orch_ep, int on)
  * (and draining) between polls. */
 static int cmd_watch(seL4_CPtr orch_ep)
 {
-    seL4_SetMR(0, (seL4_Word)3);   /* bit0=live drain, bit1=render to framebuffer */
+    seL4_SetMR(0, (seL4_Word)7);   /* bit0=live drain · bit1=render to fb · bit2=quiet firehose */
     seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
     printf("\033[2J\033[H");
     printf("================================================================\n");

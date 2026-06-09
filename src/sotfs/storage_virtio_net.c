@@ -43,6 +43,7 @@
 #include <sel4utils/process.h>      /* SEL4UTILS_PD_SLOT */
 #include <vka/vka.h>
 #include <vka/object.h>
+extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-packet spam) */
 
 extern uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev,
                                          uint8_t func, uint8_t off);
@@ -442,8 +443,9 @@ int virtio_net_tx(const uint8_t *frame, size_t len)
     /* Kick device: write queue index (1 = TX) to notify register (offset 0x10). */
     vn_out16(0x10, 1);
 
-    printf("[virtio-net] tx %zu bytes (hdr+frame=%zu)\n",
-           len, sizeof(*nhdr) + len);
+    if (!g_orch_quiet)
+        printf("[virtio-net] tx %zu bytes (hdr+frame=%zu)\n",
+               len, sizeof(*nhdr) + len);
     return 0;
 }
 
@@ -553,8 +555,9 @@ int virtio_net_rx_poll(uint8_t *out_buf, size_t buf_max, size_t *out_len)
         /* Kick RX queue to let QEMU know the buffer is available again. */
         vn_out16(0x10, 0);
 
-        printf("[virtio-net] rx %zu bytes from buf[%d] · ethertype=0x%04x\n",
-               copy_len, i, (unsigned)ethertype);
+        if (!g_orch_quiet)
+            printf("[virtio-net] rx %zu bytes from buf[%d] · ethertype=0x%04x\n",
+                   copy_len, i, (unsigned)ethertype);
 
         g_next_rx_idx = (i + 1) % VNET_NUM_RX_BUFS;
         return 0;
