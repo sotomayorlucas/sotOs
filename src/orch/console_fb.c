@@ -23,6 +23,13 @@ static int g_cols, g_rows, g_cx, g_cy;
 static uint32_t g_fg = 0x00C0C0C0, g_bg = 0x00000000;  /* BGRX light grey on black */
 static int g_in;
 static int g_esc; static int g_params[8], g_nparam;
+/* v2.9 · batch flushing: console_fb_putc gpu_flushes per char (a virtio-gpu
+ * round-trip each) — fine for slow console output, but the deception-monitor
+ * feed renders whole lines and the per-char flush stalls orch (it starved the
+ * SSH attacker's network → `watch` made demos fail).  console_fb_puts() defers
+ * the per-char flushes and does ONE flush per line. */
+static int g_defer_flush;
+static void fbflush(int x, int y, int w, int h) { if (!g_defer_flush) gpu_flush(x, y, w, h); }
 
 static void put_px(int x, int y, uint32_t bgrx) {
     if ((unsigned)x >= (unsigned)g_w || (unsigned)y >= (unsigned)g_h) return;
@@ -44,7 +51,7 @@ static void clear_all(void){ for (int y=0;y<g_h;++y) for (int x=0;x<g_w;++x) put
 static void scroll_up(void) {
     memmove(g_fb, g_fb + (size_t)CELL*g_stride, (size_t)(g_h-CELL)*g_stride);
     for (int y=g_h-CELL; y<g_h; ++y) for (int x=0;x<g_w;++x) put_px(x,y,g_bg);
-    gpu_flush(0,0,g_w,g_h);
+    fbflush(0,0,g_w,g_h);
 }
 static void newline(void){ g_cx=0; g_cy++; if (g_cy>=g_rows){ scroll_up(); g_cy=g_rows-1; } }
 
@@ -80,24 +87,35 @@ void console_fb_putc(char ch) {
         if (c=='m'){ for(int i=0;i<=g_nparam;++i){int p=g_params[i];
                        if(p==0)g_fg=0x00C0C0C0; else if(p>=30&&p<=37)g_fg=ansi_fg(p-30);
                        else if(p>=90&&p<=97)g_fg=ansi_fg(p-90);} }
-        else if (c=='J'){ clear_all(); g_cx=0; g_cy=0; gpu_flush(0,0,g_w,g_h); }
+        else if (c=='J'){ clear_all(); g_cx=0; g_cy=0; fbflush(0,0,g_w,g_h); }
         else if (c=='H'){ g_cy=g_params[0]?g_params[0]-1:0; g_cx=(g_nparam>=1&&g_params[1])?g_params[1]-1:0;
                           if(g_cy>=g_rows)g_cy=g_rows-1; if(g_cx>=g_cols)g_cx=g_cols-1; }
         g_esc=0; g_in=0; return;
     }
     switch (c) {
         case 0x1b: g_esc=1; break;
-        case '\n': newline(); gpu_flush(0,(g_cy>0?g_cy-1:0)*CELL,g_w,2*CELL); break;
+        case '\n': newline(); fbflush(0,(g_cy>0?g_cy-1:0)*CELL,g_w,2*CELL); break;
         case '\r': g_cx=0; break;
         case '\b': if(g_cx>0)g_cx--; break;
         case '\t': g_cx=(g_cx+8)&~7; if(g_cx>=g_cols)newline(); break;
         default:
             if (c>=0x20 && c<0x7f) {
                 draw_glyph(g_cx,g_cy,c);
-                gpu_flush(g_cx*CELL,g_cy*CELL,CELL,CELL);
+                fbflush(g_cx*CELL,g_cy*CELL,CELL,CELL);
                 g_cx++; if(g_cx>=g_cols) newline();
             }
             break;
     }
     g_in = 0;
+}
+
+/* v2.9 · render a whole string with a SINGLE gpu_flush (one virtio-gpu round-trip
+ * for the line, not one per char) — used by the deception-monitor feed so heavy
+ * rendering doesn't stall orch's network servicing.  Pass the trailing '\n'. */
+void console_fb_puts(const char *s) {
+    if (!g_fb || !s) return;
+    g_defer_flush = 1;
+    for (; *s; ++s) console_fb_putc(*s);
+    g_defer_flush = 0;
+    gpu_flush(0, 0, g_w, g_h);   /* one flush for the whole line */
 }

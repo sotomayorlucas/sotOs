@@ -104,8 +104,12 @@ int g_bbsh_exit_f12 = 0;
  * with sottrace once the interactive console is online. */
 static void orch_trace_fb_sink(const char *line)
 {
-    for (const char *p = line; *p; ++p) console_fb_putc(*p);
-    console_fb_putc('\n');
+    /* one batched flush per line (console_fb_puts) · per-char gpu_flush stalled
+     * orch's network servicing during a live SSH attack (broke `watch` demos). */
+    char b[176]; int n = 0;
+    while (line[n] && n < (int)sizeof(b) - 2) { b[n] = line[n]; n++; }
+    b[n++] = '\n'; b[n] = '\0';
+    console_fb_puts(b);
 }
 
 /* From backends_sotfs.c · operator-side VFS accessors (L4-Phase-D). */
