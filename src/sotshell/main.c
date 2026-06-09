@@ -3426,16 +3426,18 @@ static int cmd_console_kbd(seL4_CPtr orch_ep)
     int ret = 0;
     for (;;) {
         printf("sotos# ");
+        fflush(stdout);          /* sotShell stdout is block-buffered · flush so the
+                                  * prompt shows before input (else: blind typing) */
         size_t pos = 0;
         for (;;) {
             if (g_operator_f12) { printf("\n"); goto done; }   /* F12 → back to canary shell */
             int c = serial_getchar();
             if (g_operator_f12) { printf("\n"); goto done; }
             if (c == 0) { seL4_Yield(); continue; }
-            if (c == '\r' || c == '\n') { printf("\n"); buf[pos] = '\0'; break; }
-            if (c == '\b' || c == 0x7F) { if (pos > 0) { pos--; printf("\b \b"); } continue; }
+            if (c == '\r' || c == '\n') { printf("\n"); fflush(stdout); buf[pos] = '\0'; break; }
+            if (c == '\b' || c == 0x7F) { if (pos > 0) { pos--; printf("\b \b"); fflush(stdout); } continue; }
             if (c >= 0x20 && c < 0x7F && pos < sizeof(buf) - 1) {
-                buf[pos++] = (char)c; printf("%c", c);   /* echo */
+                buf[pos++] = (char)c; printf("%c", c); fflush(stdout);   /* echo · flush each char */
             }
         }
         if (buf[0] == '\0') continue;
