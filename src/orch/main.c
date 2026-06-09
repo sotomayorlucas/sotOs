@@ -1774,6 +1774,12 @@ int main(int argc, char *argv[]) {
                             extern void tcp_timer_tick(void);
                             (void)sotnet_poll();
                             tcp_timer_tick();
+                            /* honeypot reply path: the SSH banner/KEX/auth replies
+                             * net-synth produces land in in_p2c — drain them here too,
+                             * else an SSH attacker can't be served while the operator
+                             * console (not orch_fault_loop) owns orch. */
+                            orch_bytepipe_drain_in_p2c_pub();
+                            orch_ssh_shell_kick_out();
                             /* P3 · second TSC anchor at first shell idle — the
                              * other per-clock host reference (one-shot). */
                             {
@@ -1811,6 +1817,14 @@ int main(int argc, char *argv[]) {
                             extern void tcp_timer_tick(void);
                             (void)sotnet_poll();
                             tcp_timer_tick();
+                            /* CRITICAL for the `watch`+SSH combo: drain net-synth's
+                             * replies (the SSH banner/KEX/userauth + shell-start
+                             * marker live in in_p2c).  The shell-window loop is where
+                             * orch sits while the operator console is active; without
+                             * this drain the banner is never tcp_send_data'd → the
+                             * attacker "times out during banner exchange". */
+                            orch_bytepipe_drain_in_p2c_pub();
+                            orch_ssh_shell_kick_out();
                         }
 
                         if (shell_op == ORCH_OP_QUERY_STATUS) {
