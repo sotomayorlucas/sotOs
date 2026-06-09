@@ -57,6 +57,9 @@ typedef struct {
 /* Live serial drain toggle. Default 0 (OFF) so a normal boot is
  * byte-identical to an untraced boot. Flipped by `sottrace on`/`off`. */
 extern int g_trace_live;
+/* v2.8 · when set (with g_trace_live), the live drain ALSO renders a clean,
+ * severity-tagged dashboard line per event to the framebuffer (operator `watch`). */
+extern int g_trace_to_fb;
 
 /* --- producers (all called on the orch thread, mid-fault-safe) --- */
 void trace_emit_enter(int slot, uint32_t synthetic_pid, uint32_t sysno,
@@ -113,6 +116,14 @@ void sottrace_drain_to_serial(void);
 /* Format ONE event into buf as a single line (no trailing newline).
  * Shared by the live drain; exposed for the host unit test. */
 void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e);
+
+/* v2.8 · clean, severity-tagged dashboard line for the operator `watch` monitor
+ * (no raw tsc/hex).  Sets buf[0]='\0' for events not worth surfacing. */
+void sottrace_format_dashboard_line(char *buf, size_t n, const sotguard_event_t *e);
+
+/* v2.8 · register a framebuffer sink for the dashboard feed (orch sets one that
+ * paints to the console framebuffer).  Keeps trace.c free of orch symbols. */
+void sottrace_set_fb_sink(void (*fn)(const char *line));
 
 /* Emit a "[sottrace] tsc-anchor tsc=<TSC>\n" serial line. The host stamps it
  * with its own wall-clock on read, giving a coarse per-boot TSC<->wall map. */

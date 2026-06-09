@@ -220,6 +220,7 @@ static int cmd_sottrace(seL4_CPtr orch_ep);
 static int cmd_sottrace_live(seL4_CPtr orch_ep, int on);
 static int cmd_sottrace_payload(seL4_CPtr orch_ep, uint16_t conn_id);
 static int cmd_sottrace_graph(seL4_CPtr orch_ep);
+static int cmd_watch(seL4_CPtr orch_ep);   /* v2.8 · live deception monitor (framebuffer) */
 static int cmd_banner(const char *text);
 static int cmd_incident(seL4_CPtr orch_ep);
 static int cmd_verify(seL4_CPtr orch_ep, const char *args);
@@ -474,6 +475,39 @@ static int cmd_sottrace_live(seL4_CPtr orch_ep, int on)
     seL4_SetMR(0, (seL4_Word)(on ? 1 : 0));
     seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
     printf("[sottrace] live drain %s\n", on ? "ON" : "OFF");
+    return 0;
+}
+
+/* v2.8 · DECEPTION MONITOR · the live operator dashboard.  Turns on the sottrace
+ * live drain WITH framebuffer rendering (MR0 bit1) so orch paints a clean,
+ * severity-tagged feed of the attacker's traced actions (canary reads, contained
+ * writes, recon, tier promotions, inbound conns) into this window AS THEY HAPPEN
+ * — while an attacker pokes over SSH or a spawned malware runs.  The operator
+ * just watches; any key (or F12) stops.  Reads keys via serial_getchar, which in
+ * the operator console polls the GTK keyboard, so orch's fault loop keeps running
+ * (and draining) between polls. */
+static int cmd_watch(seL4_CPtr orch_ep)
+{
+    seL4_SetMR(0, (seL4_Word)3);   /* bit0=live drain, bit1=render to framebuffer */
+    seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
+    printf("\033[2J\033[H");
+    printf("================================================================\n");
+    printf("  sotOs DECEPTION MONITOR · live attacker trace\n");
+    printf("  CANARY=honey read · CONTAINED=write blocked · TIER=isolated\n");
+    printf("  INBOUND=conn · RECON=fs open · (any key / F12 to stop)\n");
+    printf("================================================================\n");
+    fflush(stdout);
+    for (;;) {
+        if (g_operator_f12) break;          /* F12 → caller returns to canary shell */
+        int c = serial_getchar();
+        if (g_operator_f12) break;
+        if (c != 0) break;                  /* any key stops the monitor */
+        seL4_Yield();                       /* let orch drain the live feed to the fb */
+    }
+    seL4_SetMR(0, (seL4_Word)0);            /* live drain OFF */
+    seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
+    printf("\n[sottrace] deception monitor stopped\n");
+    fflush(stdout);
     return 0;
 }
 
@@ -3419,7 +3453,8 @@ static int cmd_console_kbd(seL4_CPtr orch_ep)
     printf("\n");
     printf("================================================================\n");
     printf("  sotOs OPERATOR CONSOLE - the TRUTH view (deception is off)\n");
-    printf("  commands: list sotinfo sotnet ls cat doom python ...\n");
+    printf("  commands: watch sottrace list sotinfo sotnet ls cat doom python ...\n");
+    printf("  'watch' = live DECEPTION MONITOR (see the attacker in real time)\n");
     printf("  press F12 to return to the attacker canary shell\n");
     printf("================================================================\n");
     char buf[128];
@@ -3826,6 +3861,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
             return cmd_sottrace_payload(orch_ep, (uint16_t)id);
         }
         return cmd_sottrace(orch_ep);
+    }
+    if (strcmp(cmd, "watch") == 0) {        /* v2.8 · live deception monitor */
+        return cmd_watch(orch_ep);
     }
     /* C2 · demo-mode commands · phase banner, incident rollup, integrity check. */
     if (strcmp(cmd, "banner") == 0) {

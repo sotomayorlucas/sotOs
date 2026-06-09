@@ -5,6 +5,13 @@
 #include <stdio.h>
 
 int g_trace_live = 0;
+int g_trace_to_fb = 0;   /* live drain also renders the clean dashboard to the framebuffer */
+
+/* Optional framebuffer sink for the dashboard feed.  trace.c stays seL4-/orch-free
+ * (so the host unit test links): orch registers a sink that paints the line to the
+ * framebuffer console.  NULL → no fb render (host test, or before registration). */
+static void (*g_trace_fb_sink)(const char *line) = 0;
+void sottrace_set_fb_sink(void (*fn)(const char *line)) { g_trace_fb_sink = fn; }
 
 /* TSC cycle clock. The =A form bootstrap.c uses is 32-bit (EAX:EDX); use the
  * explicit =a/=d 64-bit form so the full counter is captured on x86_64. */
@@ -329,6 +336,72 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
     }
 }
 
+/* v2.8 · the DECEPTION MONITOR view: a clean, severity-tagged one-liner per
+ * forensic event (no raw tsc/hex), for the operator `watch` dashboard rendered
+ * to the framebuffer.  Sets buf[0]='\0' for events not worth surfacing. */
+void sottrace_format_dashboard_line(char *buf, size_t n, const sotguard_event_t *e) {
+    switch (e->type) {
+        case SG_EV_CANARY_READ:
+            snprintf(buf, n, "  CANARY READ    pid=%-3u %s", e->pid, e->detail.fs.path);
+            break;
+        case SG_EV_ISOLATED_WRITE_DROP:
+            snprintf(buf, n, "  CONTAINED      pid=%-3u write denied: %s", e->pid, e->detail.fs.path);
+            break;
+        case SG_EV_TIER_ASSIGN:
+            snprintf(buf, n, "  TIER           pid=%-3u %u -> %u%s", e->pid,
+                     e->detail.tier.old_tier, e->detail.tier.new_tier,
+                     e->detail.tier.new_tier >= 2 ? "  (ISOLATED)" : "");
+            break;
+        case SG_EV_INBOUND_ACCEPT: {
+            uint32_t ip = e->detail.net.ip_be;
+            snprintf(buf, n, "  INBOUND        conn=%-2u %u.%u.%u.%u:%u -> :%u", e->conn_id,
+                     ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, (ip >> 24) & 0xFF,
+                     __builtin_bswap16(e->detail.net.port_be), __builtin_bswap16(e->detail.net.pad));
+            break; }
+        case SG_EV_FS_OPEN:
+            snprintf(buf, n, "  RECON open     pid=%-3u %s", e->pid, e->detail.fs.path);
+            break;
+        case SG_EV_FS_READ:
+            snprintf(buf, n, "  RECON read     pid=%-3u %s (%llu B)", e->pid,
+                     e->detail.fs.path, (unsigned long long)e->detail.fs.bytes);
+            break;
+        case SG_EV_FS_WRITE:
+            snprintf(buf, n, "  WRITE          pid=%-3u %s (%llu B)", e->pid,
+                     e->detail.fs.path, (unsigned long long)e->detail.fs.bytes);
+            break;
+        case SG_EV_DNS_LOOKUP:
+            snprintf(buf, n, "  DNS            pid=%-3u %s", e->pid, e->detail.dns.domain);
+            break;
+        case SG_EV_NET_CONNECT: {
+            uint32_t ip = e->detail.net.ip_be;
+            snprintf(buf, n, "  EGRESS (C2?)   pid=%-3u %u.%u.%u.%u:%u", e->pid,
+                     ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, (ip >> 24) & 0xFF,
+                     __builtin_bswap16(e->detail.net.port_be));
+            break; }
+        case SG_EV_RESPONSE_PROFILE_SERVED: {
+            const char *proto = e->detail.net.port_be == 80  ? "HTTP"  :
+                                e->detail.net.port_be == 22  ? "SSH"   :
+                                e->detail.net.port_be == 443 ? "HTTPS" : "?";
+            snprintf(buf, n, "  PERSONA        conn=%-2u %s served %llu B", e->conn_id,
+                     proto, (unsigned long long)e->detail.net.len);
+            break; }
+        case SG_EV_CANARY_SCREENSHOT:
+            snprintf(buf, n, "  HONEY SCREEN   conn=%-2u served %llu B", e->conn_id,
+                     (unsigned long long)e->detail.net.len);
+            break;
+        case SG_EV_INPUT_INJECT:
+            snprintf(buf, n, "  INPUT INJECT   conn=%-2u %llu events", e->conn_id,
+                     (unsigned long long)e->detail.net.len);
+            break;
+        case SG_EV_CONN_CLOSE:
+            snprintf(buf, n, "  CLOSE          conn=%-2u", e->conn_id);
+            break;
+        default:
+            if (n) buf[0] = '\0';   /* syscall flood / unknown → not surfaced */
+            break;
+    }
+}
+
 void sottrace_drain_to_serial(void) {
     if (!g_trace_live) return;
     char line[256];   /* ENTER worst-case ~201 chars + NUL; 256 gives headroom */
@@ -356,6 +429,14 @@ void sottrace_drain_to_serial(void) {
             }
             sottrace_format_line(line, sizeof(line), e);
             printf("%s\n", line);     /* one complete printf, newline-terminated */
+            /* v2.8 · the operator `watch` dashboard: render the clean tagged view
+             * to the framebuffer (GTK window) via the registered sink, so the
+             * operator sees the attacker's actions live without the raw tsc/hex. */
+            if (g_trace_to_fb && g_trace_fb_sink) {
+                char dl[160];
+                sottrace_format_dashboard_line(dl, sizeof(dl), e);
+                if (dl[0]) g_trace_fb_sink(dl);
+            }
             (*tail)++;
         }
     }

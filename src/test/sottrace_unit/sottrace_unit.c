@@ -49,9 +49,22 @@ int main(void) {
     fbuf[got] = 0;
     int loss_ok = (strstr(fbuf, "(lost ") != NULL);
 
+    /* v2.8 · dashboard formatter (the `watch` deception monitor view). */
+    sotguard_event_t cev; memset(&cev, 0, sizeof cev);
+    cev.type = SG_EV_CANARY_READ; cev.pid = 7;
+    strncpy(cev.detail.fs.path, "/etc/passwd", sizeof(cev.detail.fs.path) - 1);
+    char dl[160]; sottrace_format_dashboard_line(dl, sizeof dl, &cev);
+    int dash_ok = (strstr(dl, "CANARY READ") != NULL) && (strstr(dl, "/etc/passwd") != NULL)
+                  && (strstr(dl, "tsc=") == NULL);   /* clean view · no raw tsc */
+    sotguard_event_t sev; memset(&sev, 0, sizeof sev);
+    sev.type = SG_EV_SYSCALL_ENTER;                  /* syscall flood → not surfaced */
+    sottrace_format_dashboard_line(dl, sizeof dl, &sev);
+    dash_ok = dash_ok && (dl[0] == '\0');
+
+    int ok = loss_ok && dash_ok;
     /* final status to stderr (stdout was redirected to the capture file) */
     fprintf(stderr, "sottrace_unit %s\n",
-            loss_ok ? "OK (publish/peek/overflow/loss-report verified)"
-                    : "FAIL (drain did not report loss)");
-    return loss_ok ? 0 : 1;
+            ok ? "OK (publish/peek/overflow/loss-report/dashboard verified)"
+               : (loss_ok ? "FAIL (dashboard format)" : "FAIL (drain did not report loss)"));
+    return ok ? 0 : 1;
 }
