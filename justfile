@@ -205,6 +205,14 @@ run-churn timeout="400" log="/tmp/sotos-churn.log":
 # INBOUND to the guest canary-service (spawned by the `canary-service` demo step,
 # parked on accept).  NO `pkill` here — that would kill the operator's QEMU.
 # If the sotfs.img write-lock is held the boot just fails; report BLOCKED.
+# Turnkey SSH DECEPTION DEMO · boots the host, drives a real ssh recon session
+# against the :22 honeypot, and narrates both views (the lie the attacker saw +
+# the truth sotOs recorded: credential capture, canary reads, write containment).
+# One command, reproducible.  Pair with `just run-interactive` → F12 → `watch`
+# to see the same events stream live in the operator window.
+demo-ssh:
+    bash tools/demo-ssh.sh
+
 run-honeypot timeout="150" log="/tmp/sottrace-honeypot.log":
     @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
         (echo "Build first with 'just build'"; exit 1)
