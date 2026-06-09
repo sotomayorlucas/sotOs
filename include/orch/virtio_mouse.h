@@ -6,4 +6,5 @@ void mouse_poll(void);   /* drain events → update cursor x/y/buttons + redraw 
 int  mouse_abs_to_screen(uint32_t absval, int screen_dim);  /* pure */
 int  mouse_raw_get(int *dx, int *dy, int *buttons);  /* Doom mouse-look: relative delta + buttons; -1 if none */
 int  mouse_present(void);                              /* 1 if a virtio-tablet is live */
+int  mouse_state(int *x, int *y, int *btn);           /* v2.7 · absolute cursor screen px + L button; 0 if none */
 #endif

@@ -235,16 +235,19 @@ int main(int argc, char *argv[])
                     seL4_SetMR(4, ((seL4_Word)12 << 16) | 0);
                     seL4_SetMR(5, (seL4_Word)1);                /* XRGB8888 */
                     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 6));
-                } else if (name == 6) {           /* wl_seat.capabilities(0) + name */
-                    /* Capabilities=0: no pointer/keyboard/touch (render-only spike).
-                     * d->input is allocated at bind time regardless, which is all
-                     * Wayland_InitMouse needs · sidesteps wl_keyboard.keymap fd.
-                     * GDK (v>=2) also needs wl_seat.name to finalize a valid seat;
-                     * with caps=0 it keeps its built-in default xkb keymap (no
-                     * wl_keyboard, so no keymap fd needed). */
+                } else if (name == 6) {           /* wl_seat.capabilities(POINTER) + name */
+                    /* v2.7 · capabilities=POINTER(1): advertise a pointer so a real
+                     * toolkit calls wl_seat.get_pointer and accepts live
+                     * wl_pointer.enter/motion/button (LUCAS synthesizes those from the
+                     * virtio-tablet · see lucas_wl_try_stage_input).  KEYBOARD(2) is
+                     * deliberately NOT set: wl_keyboard.keymap must pass the xkb map as
+                     * an fd via SCM_RIGHTS, which the synchronous seL4_Call transport
+                     * cannot carry — every toolkit would hang waiting for the keymap.
+                     * With pointer-only, d->input is still allocated (Wayland_InitMouse
+                     * happy) and GDK (v>=2) keeps its built-in default xkb keymap. */
                     seL4_SetMR(0, (seL4_Word)bound);
                     seL4_SetMR(1, ((seL4_Word)12 << 16) | 0);   /* wl_seat.capabilities · 12 B */
-                    seL4_SetMR(2, (seL4_Word)0);                /* caps=0 */
+                    seL4_SetMR(2, (seL4_Word)1);                /* caps = WL_SEAT_CAPABILITY_POINTER */
                     seL4_SetMR(3, (seL4_Word)bound);            /* wl_seat.name (opcode 1) */
                     size_t nhdr = 4;                            /* header word placeholder */
                     size_t mr = emit_str(5, "seat0", 6);        /* name string from MR5 */
@@ -501,8 +504,11 @@ int main(int argc, char *argv[])
                      * little-endian (wl_shm ARGB/XRGB8888 ↔ BGRX scanout), so a
                      * per-row copy works directly (the A/X byte is ignored on scan
                      * out).  Centered + clamped to the scanout.  Skipped when headless
-                     * (g_scanout_va==0 · the gate boot has no virtio-gpu). */
-                    if (g_scanout_va && buf->w && buf->h) {
+                     * (g_scanout_va==0 · the gate boot has no virtio-gpu).
+                     * v2.7 · only blit the xdg toplevel WINDOW surface (role_xdg set);
+                     * a toolkit's cursor surface (wl_pointer.set_cursor) is also a
+                     * committed wl_surface but must NOT overwrite the window scanout. */
+                    if (g_scanout_va && buf->w && buf->h && o->role_xdg) {
                         uint32_t cw = buf->w < g_scanout_w ? buf->w : g_scanout_w;
                         uint32_t ch = buf->h < g_scanout_h ? buf->h : g_scanout_h;
                         uint32_t ox = (g_scanout_w - cw) / 2, oy = (g_scanout_h - ch) / 2;
