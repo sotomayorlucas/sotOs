@@ -479,7 +479,15 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
     /* L13 · a memfd_create'd fd: ftruncate sizes + allocates the wl_shm pool
      * via the orch shm-pool module (A2).  mmap (Task B2) maps it to the guest. */
     extern int orch_shm_pool_alloc(size_t, uint32_t);
+    extern int orch_shm_pool_grow(int, size_t);
     if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd) {
+        /* A second ftruncate on the same memfd RESIZES the pool — grow it in place
+         * (the old code re-alloc'd a fresh pool, orphaning the first + its mapping). */
+        if (st->fds[fd].shm_pool_id >= 0) {
+            if (orch_shm_pool_grow(st->fds[fd].shm_pool_id, (size_t)length) < 0) return -12;
+            if ((uint64_t)length > st->fds[fd].shm_pool_size) st->fds[fd].shm_pool_size = (uint64_t)length;
+            return 0;
+        }
         /* M4 · owner = this sotbox, for refcounted free + teardown sweep. The
          * pool starts at refcount 1 (the pending wl_shm_pool object, released by
          * wl_shm_pool.destroy); the memfd close is NOT a ref — see shm_pool.c. */
@@ -522,7 +530,12 @@ int64_t lucas_sys_fallocate(lucas_state_t *st,
     (void)mode; (void)_4; (void)_5;
     uint64_t size = offset + len;
     if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd) {
-        if (st->fds[fd].shm_pool_id >= 0) return 0;   /* already sized */
+        extern int orch_shm_pool_grow(int, size_t);
+        if (st->fds[fd].shm_pool_id >= 0) {           /* grow an already-sized pool */
+            if (orch_shm_pool_grow(st->fds[fd].shm_pool_id, (size_t)size) < 0) return -12;
+            if (size > st->fds[fd].shm_pool_size) st->fds[fd].shm_pool_size = size;
+            return 0;
+        }
         extern int orch_shm_pool_alloc(size_t, uint32_t);
         int pid = orch_shm_pool_alloc((size_t)size, (uint32_t)st->synthetic_pid);
         if (pid < 0) return -12;                       /* -ENOMEM */

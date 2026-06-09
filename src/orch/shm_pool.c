@@ -121,14 +121,113 @@ int orch_shm_pool_alloc(size_t size, uint32_t owner)
     return id;
 }
 
-uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base)
+/* Free frames + RO copies for indices [from,to) (a failed/partial grow range). */
+static void shm_free_range(vka_t *vka, struct shm_pool *p, size_t from, size_t to)
+{
+    for (size_t i = from; i < to; ++i) {
+        if (p->copies[i]) {
+            cspacepath_t cp; vka_cspace_make_path(vka, p->copies[i], &cp);
+            vka_cnode_delete(&cp); vka_cspace_free_path(vka, cp); p->copies[i] = 0;
+        }
+        vka_free_object(vka, &p->frames[i]);
+    }
+}
+
+/* Alloc frame + RO copy for each index in [from,to).  On any failure, frees the
+ * range it allocated and returns -1 (mirrors the orch_shm_pool_alloc loop). */
+static int shm_alloc_range(vka_t *vka, struct shm_pool *p, size_t from, size_t to)
+{
+    for (size_t i = from; i < to; ++i) {
+        if (vka_alloc_frame(vka, seL4_PageBits, &p->frames[i])) {
+            shm_free_range(vka, p, from, i); return -1;
+        }
+        cspacepath_t src, dst;
+        vka_cspace_make_path(vka, p->frames[i].cptr, &src);
+        if (vka_cspace_alloc_path(vka, &dst)) {
+            vka_free_object(vka, &p->frames[i]); shm_free_range(vka, p, from, i); return -1;
+        }
+        if (vka_cnode_copy(&dst, &src, seL4_CanRead)) {
+            vka_cspace_free_path(vka, dst); vka_free_object(vka, &p->frames[i]);
+            shm_free_range(vka, p, from, i); return -1;
+        }
+        p->copies[i] = dst.capPtr;
+    }
+    return 0;
+}
+
+/* Grow a pool to cover new_size bytes (alloc the extra frames + extend any live
+ * mappings).  No-op if it already fits.  A client re-sizes its memfd
+ * (libwayland-cursor grows the shared cursor pool per image; a toolkit may
+ * ftruncate its framebuffer larger) → the pool must follow or the guest faults
+ * past the mapping.  The guest reservation is sized to the actual frames (so
+ * teardown is clean + the slot is reusable); since sel4utils can't grow a
+ * reservation, an already-mapped pool is RE-reserved at the SAME base and
+ * remapped — the base is unchanged (guest pointers stay valid) and the frames'
+ * physical memory persists across unmap+remap (the guest is blocked in the
+ * syscall, so there is no concurrent access).  Returns 0 on success/no-op, -1 on
+ * failure (frames added in this call are rolled back). */
+int orch_shm_pool_grow(int id, size_t new_size)
+{
+    if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used) return -1;
+    struct shm_pool *p = &g_pools[id];
+    size_t need = (new_size + PAGE_4K - 1) / PAGE_4K;
+    if (need <= p->nframes) { if (new_size > p->size) p->size = new_size; return 0; }
+    if (need > ORCH_SHM_MAX_FRAMES) {
+        printf("[orch-shm] grow id=%d %zu B (%zu frames) > cap %u\n", id, new_size, need, ORCH_SHM_MAX_FRAMES);
+        return -1;
+    }
+    vka_t *vka = orch_vka();
+    size_t old = p->nframes;
+    if (shm_alloc_range(vka, p, old, need)) {
+        printf("[orch-shm] grow id=%d alloc %zu->%zu failed\n", id, old, need);
+        return -1;
+    }
+    /* extend the live GUEST mapping: re-reserve a bigger window at the SAME base. */
+    if (p->gmapped && p->gvs) {
+        vspace_unmap_pages(p->gvs, (void *)p->gbase, old, seL4_PageBits, NULL);
+        vspace_free_reservation(p->gvs, p->gres);
+        reservation_t r = vspace_reserve_range_at(p->gvs, (void *)p->gbase, need * PAGE_4K,
+                                                  seL4_AllRights, 1);
+        if (!r.res) { printf("[orch-shm] grow re-reserve @0x%lx failed\n", p->gbase);
+                      shm_free_range(vka, p, old, need); p->gmapped = 0; return -1; }
+        seL4_CPtr caps[ORCH_SHM_MAX_FRAMES];
+        for (size_t i = 0; i < need; ++i) caps[i] = p->frames[i].cptr;
+        int err = vspace_map_pages_at_vaddr(p->gvs, caps, NULL, (void *)p->gbase, need, seL4_PageBits, r);
+        if (err) { printf("[orch-shm] grow remap @0x%lx err=%d\n", p->gbase, err);
+                   vspace_free_reservation(p->gvs, r); shm_free_range(vka, p, old, need); p->gmapped = 0; return -1; }
+        p->gres = r;
+    }
+    /* extend the live COMPOSITOR mapping (raw per-page · no reservation): the old
+     * RO copies stay mapped, so just map the new ones after them. */
+    if (p->cmapped && p->cpd) {
+        for (size_t i = old; i < need; ++i) {
+            vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int npaging = VSPACE_MAP_PAGING_OBJECTS;
+            sel4utils_map_page(vka, p->cpd, p->copies[i], (void *)(p->cbase + i * PAGE_4K),
+                               seL4_CanRead, 1, paging, &npaging);
+        }
+    }
+    p->nframes = need; p->size = new_size;
+    printf("[orch-shm] pool id=%d grew %zu->%zu frames (%zu B)\n", id, old, need, new_size);
+    return 0;
+}
+
+uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base, size_t want_size)
 {
     if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used || !gv) return 0;
     struct shm_pool *p = &g_pools[id];
+    /* The guest's mmap length is the source of truth: grow the pool to cover it
+     * (libwayland-cursor mmaps the cursor pool larger than its first fallocate). */
+    size_t need = (want_size + PAGE_4K - 1) / PAGE_4K;
+    if (need > p->nframes && orch_shm_pool_grow(id, want_size)) return 0;
+    /* Idempotent re-map: a client may mmap the SAME pool more than once (munmap is
+     * a no-op so the mapping stays live).  grow() above already extended it, so
+     * return the existing window instead of re-reserving an occupied vaddr (which
+     * floods "guest reserve failed" and makes cursor images fail to load). */
+    if (p->gmapped && p->gvs == gv) return p->gbase;
     /* Stride each pool to its own guest window (mirrors map_compositor) so a
-     * client with >1 live pool (e.g. a toolkit with two windows, each a wl_shm
-     * framebuffer) never re-reserves an occupied guest vaddr. base is the
-     * caller's window start; pool id gets ORCH_SHM_MAX_FRAMES*4K. */
+     * client with >1 live pool never re-reserves an occupied guest vaddr.  The
+     * reservation is sized to the actual frames so teardown frees it cleanly and
+     * the strided slot is reusable by a later pool; a grow re-reserves bigger. */
     base += (uintptr_t)id * ORCH_SHM_MAX_FRAMES * PAGE_4K;
     reservation_t r = vspace_reserve_range_at(gv, (void *)base, p->nframes * PAGE_4K,
                                               seL4_AllRights, 1);
