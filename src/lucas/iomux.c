@@ -36,6 +36,9 @@ extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                  const void *host_buf, size_t len);
 extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                                     void *buf, size_t size);
+/* v2.7 · stage synthesized wl_pointer events into a wayland fd's wl_rx (defined
+ * in handlers_net.c); 1 if it staged bytes (fd now readable), 0 if nothing. */
+extern int lucas_wl_try_stage_input(lucas_state_t *st, lucas_fd_t *e);
 
 /* ---- Linux ABI constants (subset · only what U3 needs) ------------------- */
 
@@ -132,10 +135,18 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
         case LUCAS_FD_SOCKET:
             /* Wayland broker fd: requests are accepted synchronously (always
              * writable); readable iff a buffered compositor reply (wl_rx) is
-             * pending.  libwayland polls POLLIN before recvmsg in roundtrip. */
+             * pending.  libwayland polls POLLIN before recvmsg in roundtrip.
+             * v2.7 · also readable when there is fresh virtio-tablet pointer input
+             * to deliver — lucas_wl_try_stage_input synthesizes the wl_pointer wire
+             * events into wl_rx AT POLL TIME (so the subsequent read never sees an
+             * empty readable fd → no EOF/disconnect race); it is idempotent and a
+             * no-op when headless / no pointer object yet. */
             if (e->wayland_connected) {
                 int mask = IOMUX_WRITABLE;
-                if (e->wl_rx_cursor < e->wl_rx_len) mask |= IOMUX_READABLE;
+                if (e->wl_rx_cursor < e->wl_rx_len      /* compositor reply pending     */
+                    || e->wl_in_cursor < e->wl_in_len   /* staged pointer input pending */
+                    || lucas_wl_try_stage_input(st, e)) /* or stage fresh input now     */
+                    mask |= IOMUX_READABLE;
                 return mask;
             }
             /* sotNet-α stub · other sockets: not ready until sotNet-δ wires up

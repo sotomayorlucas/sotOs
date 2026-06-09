@@ -301,6 +301,20 @@ int mouse_raw_get(int *dx, int *dy, int *buttons)
 }
 int mouse_present(void) { return g_inited; }
 
+/* v2.7 live wayland pointer · absolute cursor in SCREEN pixels (0..scanout_w/h)
+ * + left-button state.  Unlike mouse_raw_get (relative deltas, Doom mouse-look),
+ * this exposes the current absolute position so LUCAS can map it to a surface and
+ * synthesize wl_pointer.enter/motion/button.  Returns 1 if a tablet is present
+ * (outs valid), 0 if headless. */
+int mouse_state(int *x, int *y, int *btn)
+{
+    if (!g_inited) return 0;
+    if (x)   *x   = g_mx;
+    if (y)   *y   = g_my;
+    if (btn) *btn = g_btn ? 1 : 0;
+    return 1;
+}
+
 /* ======================================================================== */
 #else   /* VIRTIO_MOUSE_HOST_TEST stubs */
 /* ======================================================================== */
@@ -309,5 +323,6 @@ int  mouse_init(void) { return -1; }
 void mouse_poll(void) {}
 int  mouse_raw_get(int *dx, int *dy, int *b) { (void)dx;(void)dy;(void)b; return -1; }
 int  mouse_present(void) { return 0; }
+int  mouse_state(int *x, int *y, int *btn) { (void)x;(void)y;(void)btn; return 0; }
 
 #endif  /* VIRTIO_MOUSE_HOST_TEST */

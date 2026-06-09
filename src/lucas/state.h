@@ -137,6 +137,25 @@ typedef struct lucas_fd {
     uint32_t  wl_shm_obj_id;   /* L13-B3 · bound wl_shm object id (0 = not yet bound) */
     uint32_t  wl_capture_obj_id; /* L14a-C1 · bound sotos_capture object id (0 = not yet bound) */
     uint32_t  wl_seat_obj_id;  /* L14b · bound wl_seat object id (0 = not yet bound) */
+    /* v2.7 live pointer input · ids sniffed off the HONEST client's forwarded
+     * requests so LUCAS can synthesize real wl_pointer events into wl_rx from the
+     * virtio-tablet cursor (the sync transport has no async push, so events ride
+     * the client's next poll/read of the wayland fd · see lucas_wl_try_stage_input). */
+    uint32_t  wl_xdg_obj_id;        /* bound xdg_wm_base (registry name=5) */
+    uint32_t  wl_pointer_obj_id;    /* wl_seat.get_pointer new_id (0 = none) */
+    uint32_t  wl_surface_obj_id;    /* the xdg toplevel's wl_surface (enter target · NOT the cursor surface) */
+    uint32_t  wl_pool_obj_id;       /* wl_shm.create_pool new_id (to sniff create_buffer dims) */
+    uint16_t  wl_win_w, wl_win_h;   /* committed buffer dims (for centered-scanout coord map) */
+    uint8_t   wl_ptr_entered;       /* 1 once wl_pointer.enter was delivered */
+    int16_t   wl_ptr_x, wl_ptr_y;   /* last-delivered surface-local cursor (px) */
+    uint8_t   wl_ptr_btn;           /* last-delivered left-button state (0/1) */
+    /* Synthesized wl_pointer events live in their OWN buffer (not wl_rx) so a
+     * compositor reply (which overwrites wl_rx on any client request) can never
+     * clobber staged-but-unread input → no lost-enter / state desync.  Drained
+     * only after wl_rx is fully consumed (never spliced mid-reply). 96B > the
+     * largest batch (enter+motion+frame = 52B). */
+    uint8_t   wl_in[96];
+    uint16_t  wl_in_len, wl_in_cursor;
 } lucas_fd_t;
 
 /* N3/D3 · lazy file-backed mmap region.  A large .so is mapped by reserving its

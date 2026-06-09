@@ -718,6 +718,19 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                    obj, bound);
         }
 
+        /* v2.7 live input · bind for the HONEST compositor's xdg_wm_base (name==5)
+         * and wl_seat (name==6).  Recorded so a later get_xdg_surface / get_pointer
+         * can be sniffed and synthesized wl_pointer events addressed at the WINDOW
+         * surface.  (The Tier-2 shadow compositor uses name==4 for its seat, above.) */
+        else if (st->tier < 2 && obj != 1 && opcode == 0 && nwords >= 4 && req[2] == 5) {
+            st->fds[fd].wl_xdg_obj_id = req[nwords - 1];
+        }
+        else if (st->tier < 2 && obj != 1 && opcode == 0 && nwords >= 4 && req[2] == 6) {
+            st->fds[fd].wl_seat_obj_id = req[nwords - 1];
+            printf("[l14c-bind] registry=%u name=6 (wl_seat) -> obj_id=%u\n",
+                   obj, st->fds[fd].wl_seat_obj_id);
+        }
+
         /* wl_shm.create_pool(pool_new_id, opcode 0): the request object id is the
          * bound wl_shm id, opcode 0.  sotOs wire (4 words):
          *   word0=pool_new_id, word1=(size<<16)|0, word2=memfd_fd, word3=pool_sz */
@@ -772,11 +785,37 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                  * the backing (ref C); record its wire id for refcount events. */
                 extern void orch_shm_pool_attach(int, uint32_t, uint64_t, uint32_t);
                 orch_shm_pool_attach(pid, (uint32_t)st->synthetic_pid, fd, req[2]);
+                st->fds[fd].wl_pool_obj_id = req[2];  /* v2.7 · sniff create_buffer dims */
                 printf("[l13-create_pool] memfd=%u pool=%d -> compositor @0x%lx size=%u scanout@0x%lx %dx%d\n",
                        memfd_fd, pid, (unsigned long)cva, cp_extra[1],
                        (unsigned long)s_scanout_va, s_scanout_w, s_scanout_h);
                 return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, cp_extra, 6, -1);
             }
+        }
+
+        /* v2.7 live input · sniff (record + fall through to forward) the honest
+         * client's xdg_wm_base.get_xdg_surface, wl_seat.get_pointer, and
+         * wl_shm_pool.create_buffer so LUCAS knows the WINDOW surface/pointer ids +
+         * window dims needed to address & coordinate-map synthesized wl_pointer
+         * events.  get_xdg_surface (not create_surface) pins the WINDOW surface —
+         * a toolkit also create_surfaces a separate cursor surface for set_cursor. */
+        else if (st->tier < 2 && st->fds[fd].wl_xdg_obj_id != 0
+                 && obj == st->fds[fd].wl_xdg_obj_id
+                 && opcode == 2 && nwords >= 4) {        /* xdg_wm_base.get_xdg_surface(new_id, wl_surface) */
+            st->fds[fd].wl_surface_obj_id = req[3];      /* req[3] = the window's wl_surface */
+        }
+        else if (st->tier < 2 && st->fds[fd].wl_seat_obj_id != 0
+                 && obj == st->fds[fd].wl_seat_obj_id
+                 && opcode == 0 && nwords >= 3) {        /* wl_seat.get_pointer(new_id) */
+            st->fds[fd].wl_pointer_obj_id = req[2];
+            printf("[l14c] pid=%u wl_pointer obj_id=%u (live input armed)\n",
+                   st->synthetic_pid, req[2]);
+        }
+        else if (st->tier < 2 && st->fds[fd].wl_pool_obj_id != 0
+                 && obj == st->fds[fd].wl_pool_obj_id
+                 && opcode == 0 && nwords >= 6) {        /* wl_shm_pool.create_buffer */
+            st->fds[fd].wl_win_w = (uint16_t)req[4];     /* wire: [pool,hdr,id,off,w,h,...] */
+            st->fds[fd].wl_win_h = (uint16_t)req[5];
         }
 
         /* L14a-C1 · sotos_capture request: a Tier-2 client issued a capture on
@@ -972,6 +1011,111 @@ struct wl_cmsghdr { uint64_t cmsg_len; int32_t cmsg_level; int32_t cmsg_type; };
 #define WL_SOL_SOCKET  1
 #define WL_SCM_RIGHTS  1
 
+/* ====================================================================== */
+/* v2.7 · live wl_pointer input  (virtio-tablet → honest GTK client)      */
+/* ====================================================================== */
+/* The sotOs wayland transport is synchronous (client request → compositor
+ * reply); there is no async push.  So input rides the client's next poll/read
+ * of the wayland fd: when the cursor changes we synthesize REAL wl_pointer wire
+ * events into wl_rx (iomux then reports the fd readable → libwayland reads +
+ * dispatches them).  Pointer-only — keyboard needs a keymap fd we cannot pass
+ * over seL4_Call.  Events are committed at POLL time (lucas_wl_try_stage_input
+ * is called from iomux_fd_ready), so a polled-readable fd always has bytes to
+ * read — no read()==0 EOF/disconnect race. */
+
+extern int      mouse_state(int *x, int *y, int *btn);     /* orch virtio-tablet  */
+extern uint8_t *gpu_fb(int *w, int *h, int *stride);       /* orch scanout dims   */
+
+static uint32_t g_wl_input_serial = 0x5000;   /* monotonic event serial          */
+static uint32_t g_wl_input_time   = 1;        /* monotonic ms-ish event timestamp */
+
+/* Map the absolute screen cursor to this client's surface-local px (the window is
+ * blitted CENTERED into the scanout).  Returns 1 + fills outs iff a pointer +
+ * surface + window-dims + a live tablet are all known; else 0 (e.g. headless). */
+static int wl_pointer_sample(lucas_fd_t *e, int *sx, int *sy, int *btn, int *inside)
+{
+    if (e->wl_pointer_obj_id == 0 || e->wl_surface_obj_id == 0
+        || e->wl_win_w == 0 || e->wl_win_h == 0)
+        return 0;
+    int mx, my, mb;
+    if (!mouse_state(&mx, &my, &mb)) return 0;     /* no virtio-tablet / headless */
+    int gw = 0, gh = 0, gs = 0;
+    if (!gpu_fb(&gw, &gh, &gs) || gw == 0 || gh == 0) return 0;
+    int ox = (gw - (int)e->wl_win_w) / 2; if (ox < 0) ox = 0;
+    int oy = (gh - (int)e->wl_win_h) / 2; if (oy < 0) oy = 0;
+    int x = mx - ox, y = my - oy;
+    *sx = x; *sy = y; *btn = mb;
+    *inside = (x >= 0 && y >= 0 && x < (int)e->wl_win_w && y < (int)e->wl_win_h);
+    return 1;
+}
+
+/* True iff a fresh pointer event is pending AND the input buffer is free to take
+ * it.  Side-effect-free (the readiness predicate).  Staged input goes to wl_in,
+ * but we only stage when wl_rx is ALSO empty so input is never spliced into the
+ * middle of a partially-read compositor reply.  Honest clients only (tier < 2):
+ * a Tier-2 canary client must never receive live host-pointer input. */
+int lucas_wl_input_pending(lucas_state_t *st, lucas_fd_t *e)
+{
+    if (st->tier >= 2) return 0;                       /* live input · honest clients only */
+    if (!e->wayland_connected) return 0;
+    if (e->wl_in_cursor < e->wl_in_len) return 0;      /* staged input not yet drained   */
+    if (e->wl_rx_cursor < e->wl_rx_len) return 0;      /* a compositor reply pending     */
+    int sx, sy, btn, inside;
+    if (!wl_pointer_sample(e, &sx, &sy, &btn, &inside)) return 0;
+    if (inside != e->wl_ptr_entered) return 1;                  /* enter / leave  */
+    if (inside && (sx != e->wl_ptr_x || sy != e->wl_ptr_y
+                   || btn != e->wl_ptr_btn)) return 1;          /* motion / button */
+    return 0;
+}
+
+/* Build the pending wl_pointer events into wl_in (real Wayland wire framing:
+ * [obj][size_bytes<<16|opcode][args…], coords in wl_fixed 24.8).  Idempotent:
+ * only fills when wl_in is empty + a change exists (so repeated poll-scan calls
+ * stage at most one batch).  Returns 1 if it staged. */
+int lucas_wl_try_stage_input(lucas_state_t *st, lucas_fd_t *e)
+{
+    if (!lucas_wl_input_pending(st, e)) return 0;
+    int sx, sy, btn, inside;
+    if (!wl_pointer_sample(e, &sx, &sy, &btn, &inside)) return 0;
+
+    uint32_t w[24]; size_t n = 0;
+    uint32_t ptr = e->wl_pointer_obj_id, surf = e->wl_surface_obj_id;
+    uint32_t fxx = (uint32_t)((sx < 0 ? 0 : sx) << 8);   /* wl_fixed 24.8 */
+    uint32_t fxy = (uint32_t)((sy < 0 ? 0 : sy) << 8);
+    uint32_t t   = (g_wl_input_time += 16);
+
+    if (inside && !e->wl_ptr_entered) {
+        uint32_t s = ++g_wl_input_serial;
+        w[n++]=ptr; w[n++]=(6u*4u<<16)|0; w[n++]=s; w[n++]=surf; w[n++]=fxx; w[n++]=fxy; /* enter  */
+        w[n++]=ptr; w[n++]=(5u*4u<<16)|2; w[n++]=t; w[n++]=fxx; w[n++]=fxy;              /* motion */
+        e->wl_ptr_entered = 1;
+    } else if (!inside && e->wl_ptr_entered) {
+        uint32_t s = ++g_wl_input_serial;
+        w[n++]=ptr; w[n++]=(4u*4u<<16)|1; w[n++]=s; w[n++]=surf;                          /* leave  */
+        e->wl_ptr_entered = 0;
+    } else if (inside) {
+        if (sx != e->wl_ptr_x || sy != e->wl_ptr_y) {
+            w[n++]=ptr; w[n++]=(5u*4u<<16)|2; w[n++]=t; w[n++]=fxx; w[n++]=fxy;           /* motion */
+        }
+        if (btn != e->wl_ptr_btn) {
+            uint32_t s = ++g_wl_input_serial;
+            w[n++]=ptr; w[n++]=(6u*4u<<16)|3; w[n++]=s; w[n++]=t;
+            w[n++]=0x110u /* BTN_LEFT */; w[n++]=(btn ? 1u : 0u);                          /* button */
+        }
+    }
+    if (n == 0) return 0;
+    w[n++]=ptr; w[n++]=(2u*4u<<16)|5;   /* wl_pointer.frame · ends the event group */
+
+    e->wl_ptr_x = (int16_t)sx; e->wl_ptr_y = (int16_t)sy; e->wl_ptr_btn = (uint8_t)btn;
+
+    size_t bytes = n * 4;
+    if (bytes > sizeof e->wl_in) bytes = sizeof e->wl_in;   /* guard · real max 52B */
+    memcpy(e->wl_in, w, bytes);
+    e->wl_in_len    = (uint16_t)bytes;
+    e->wl_in_cursor = 0;
+    return 1;
+}
+
 int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
                             uint64_t buf_vaddr, uint64_t count)
 {
@@ -980,14 +1124,26 @@ int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
         return -(int64_t)LX_EBADF;
 
     lucas_fd_t *e = &st->fds[fd];
-    if (e->wl_rx_cursor >= e->wl_rx_len)
-        return 0;   /* EOF · nothing pending · also guards the unsigned subtraction below */
-    size_t avail = (size_t)(e->wl_rx_len - e->wl_rx_cursor);
+    /* Compositor replies (wl_rx) take priority and are read to completion before
+     * any synthesized input (wl_in) — input is never spliced into a partial reply.
+     * When wl_rx is drained, deliver staged input (staging fresh if none pending). */
+    const uint8_t *src; size_t avail;
+    if (e->wl_rx_cursor < e->wl_rx_len) {
+        src = &e->wl_rx[e->wl_rx_cursor];
+        avail = (size_t)(e->wl_rx_len - e->wl_rx_cursor);
+    } else {
+        if (e->wl_in_cursor >= e->wl_in_len)
+            lucas_wl_try_stage_input(st, e);   /* v2.7 · pull pending pointer input */
+        if (e->wl_in_cursor >= e->wl_in_len)
+            return 0;   /* EOF · nothing pending */
+        src = &e->wl_in[e->wl_in_cursor];
+        avail = (size_t)(e->wl_in_len - e->wl_in_cursor);
+    }
     size_t n = (count < avail) ? (size_t)count : avail;
-    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr,
-                             &e->wl_rx[e->wl_rx_cursor], n) != 0)
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, src, n) != 0)
         return -(int64_t)LX_EFAULT;
-    e->wl_rx_cursor += (uint16_t)n;
+    if (e->wl_rx_cursor < e->wl_rx_len) e->wl_rx_cursor += (uint16_t)n;
+    else                                e->wl_in_cursor += (uint16_t)n;
     return (int64_t)n;
 }
 
