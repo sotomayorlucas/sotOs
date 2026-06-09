@@ -13,7 +13,8 @@
  * extra runtime frames. Was 16 (64 KiB), too small for a window surface. */
 #define ORCH_SHM_MAX_FRAMES  1024
 int  orch_shm_pool_alloc(size_t size, uint32_t owner);
-uintptr_t orch_shm_pool_map_guest(int id, vspace_t *guest_vspace, uintptr_t base);
+int  orch_shm_pool_grow(int id, size_t new_size);   /* extend frames + live mappings */
+uintptr_t orch_shm_pool_map_guest(int id, vspace_t *guest_vspace, uintptr_t base, size_t want_size);
 uintptr_t orch_shm_pool_map_compositor(int id, seL4_CPtr comp_pd, uintptr_t base);
 size_t orch_shm_pool_size(int id);
 size_t orch_shm_pool_nframes(int id);
