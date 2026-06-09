@@ -1798,6 +1798,21 @@ int main(int argc, char *argv[]) {
                         if (shell_op != ORCH_OP_GETKEY && shell_op != ORCH_OP_FB_PUTS)
                             printf("[orch] sotShell sent op=%lu\n", (unsigned long)shell_op);
 
+                        /* The operator console polls GETKEY / renders FB_PUTS in a
+                         * TIGHT loop (the `watch` dashboard especially).  Those ops
+                         * keep shell_badge != 0, so the idle branch's netstack pump
+                         * never runs → an inbound SSH attacker's banner/KEX packets
+                         * sit undrained and the connection times out (the reason
+                         * `watch` broke the demo but the canary shell didn't).  Pump
+                         * the netstack on these high-frequency ops too so the attacker
+                         * is serviced while the operator watches. */
+                        if (shell_op == ORCH_OP_GETKEY || shell_op == ORCH_OP_FB_PUTS) {
+                            extern int  sotnet_poll(void);
+                            extern void tcp_timer_tick(void);
+                            (void)sotnet_poll();
+                            tcp_timer_tick();
+                        }
+
                         if (shell_op == ORCH_OP_QUERY_STATUS) {
                             orch_status_reply_t reply;
                             memset(&reply, 0, sizeof(reply));

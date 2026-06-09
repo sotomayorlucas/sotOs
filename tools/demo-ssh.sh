@@ -78,7 +78,7 @@ sleep 2
 
 # ---- THE LIE (what the attacker saw · from the client transcript) -----------
 cg(){ LC_ALL=C grep -ac "$1" "$CLOG"; }
-sg(){ [ -f "$SLOG" ] && LC_ALL=C grep -ac "$1" "$SLOG" || echo 0; }
+sg(){ [ -f "$SLOG" ] || { echo 0; return; }; LC_ALL=C grep -ac "$1" "$SLOG"; }  # grep -c prints the count even on 0 (exit 1) — no `|| echo 0` (it double-prints)
 STEP=$([ "$MODE" = attack ] && echo "3/3" || echo "3/4")
 say "${C}[$STEP]${Z} ${B}THE LIE${Z} — what the attacker saw:"
 saw_passwd=0; saw_idun=0; saw_deny=0
