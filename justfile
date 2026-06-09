@@ -61,7 +61,7 @@ run-interactive mem="2048":
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
         -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
         -device virtio-blk-pci,drive=sd0 \
-        -netdev user,id=net0 \
+        -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443 \
         -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
         -device virtio-gpu-pci \
         -device virtio-keyboard-pci \
@@ -205,13 +205,15 @@ run-churn timeout="400" log="/tmp/sotos-churn.log":
 # INBOUND to the guest canary-service (spawned by the `canary-service` demo step,
 # parked on accept).  NO `pkill` here — that would kill the operator's QEMU.
 # If the sotfs.img write-lock is held the boot just fails; report BLOCKED.
-# Turnkey SSH DECEPTION DEMO · boots the host, drives a real ssh recon session
-# against the :22 honeypot, and narrates both views (the lie the attacker saw +
-# the truth sotOs recorded: credential capture, canary reads, write containment).
-# One command, reproducible.  Pair with `just run-interactive` → F12 → `watch`
-# to see the same events stream live in the operator window.
-demo-ssh:
-    bash tools/demo-ssh.sh
+# Turnkey SSH DECEPTION DEMO.
+#   just demo-ssh           · STANDALONE: boot a host, attack it, narrate BOTH views
+#                             (the lie the attacker saw + the truth sotOs recorded:
+#                              credential capture, canary reads, write containment).
+#   just demo-ssh attack    · COMBO: drive the attacker against your ALREADY-RUNNING
+#                             `just run-interactive` window (no boot, no kill) — watch
+#                             the operator window (F12 → `watch`) for the live TRUTH feed.
+demo-ssh mode="":
+    bash tools/demo-ssh.sh {{mode}}
 
 run-honeypot timeout="150" log="/tmp/sottrace-honeypot.log":
     @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
