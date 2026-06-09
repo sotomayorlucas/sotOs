@@ -438,6 +438,11 @@ test-ssh-kex-unit:
     cc -I include src/test/ssh_kex_unit/ssh_kex_unit.c src/net-synth/ssh_wire.c -o /tmp/ssh_kex_unit
     /tmp/ssh_kex_unit
 
+# Pillar 3 · host unit test for the sottrace ring + the v2.8 deception-monitor formatter.
+test-sottrace-unit:
+    cc -I include src/sottrace/trace.c src/test/sottrace_unit/sottrace_unit.c -o /tmp/sottrace_unit
+    /tmp/sottrace_unit
+
 # host unit test for the pure framebuffer text-console renderer.
 test-console-fb-unit:
     cc -DCONSOLE_FB_HOST_TEST -I include src/test/console_fb_unit/console_fb_unit.c src/orch/console_fb.c -o /tmp/cfb

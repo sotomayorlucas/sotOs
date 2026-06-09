@@ -99,6 +99,15 @@ int g_bbsh_exit_f12 = 0;
 #include <orch/virtio_input.h>
 #include <orch/virtio_mouse.h>
 
+/* v2.8 · framebuffer sink for the sottrace `watch` deception monitor: paint one
+ * dashboard line to the console framebuffer (no-op if no fb is up). Registered
+ * with sottrace once the interactive console is online. */
+static void orch_trace_fb_sink(const char *line)
+{
+    for (const char *p = line; *p; ++p) console_fb_putc(*p);
+    console_fb_putc('\n');
+}
+
 /* From backends_sotfs.c · operator-side VFS accessors (L4-Phase-D). */
 typedef struct sotfs_dirent {
     char     name[32];
@@ -1414,6 +1423,7 @@ int main(int argc, char *argv[]) {
                      * the long-running demo/shell loop.  Gracefully headless on miss. */
                     if (gpu_init() == 0) {
                         console_fb_init();
+                        sottrace_set_fb_sink(orch_trace_fb_sink);   /* v2.8 · `watch` monitor */
                         printf("[orch] interactive console ONLINE\n");
                         if (kbd_init() == 0) { g_kbd_present = 1; printf("[orch] keyboard ONLINE\n"); }
                         if (mouse_init() == 0) printf("[orch] mouse ONLINE\n");
@@ -2307,10 +2317,15 @@ int main(int argc, char *argv[]) {
                             printf("[orch] sotShell QUERY_TRACE_RING served (%u of %u)\n",
                                    tr.count, tr.total);
                         } else if (shell_op == ORCH_OP_TRACE_LIVE) {
-                            g_trace_live = (int)seL4_GetMR(0);
+                            /* MR(0) bits: 1=live drain (serial), 2=render the clean
+                             * dashboard feed to the framebuffer (the operator `watch`). */
+                            seL4_Word m = seL4_GetMR(0);
+                            g_trace_live  = (m & 1u) ? 1 : 0;
+                            g_trace_to_fb = (m & 2u) ? 1 : 0;
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
-                            printf("[orch] sottrace live drain %s\n",
-                                   g_trace_live ? "ON" : "OFF");
+                            printf("[orch] sottrace live drain %s%s\n",
+                                   g_trace_live ? "ON" : "OFF",
+                                   g_trace_to_fb ? " +fb" : "");
                         } else if (shell_op == ORCH_OP_QUERY_TRACE_PAYLOAD) {
                             /* sottrace payload <conn_id> · paginated dump of the
                              * T8 forensic capture store. MR(0)=conn_id, MR(1)=offset
