@@ -32,14 +32,11 @@ rule; say "${B}  sotOs · SSH DECEPTION DEMO${Z}  ${DIM}(${MODE})${Z}"; rule
 
 if [ "$MODE" = attack ]; then
   # COMBO · attack an already-running instance (operator's run-interactive).
+  # NB: do NOT pre-probe the port with a bare TCP connect — a half-open connect
+  # that never completes the SSH banner leaves a zombie the honeypot retransmits;
+  # just let ssh (below) connect for real.  ssh's ConnectTimeout handles down.
   say "${C}[1/3]${Z} Targeting the running deception host on :${PORT}…"
-  if ! timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/${PORT}" 2>/dev/null; then
-    say "${R}[demo] nothing on :${PORT}.${Z}  Start the host first:  ${B}just run-interactive${Z}"
-    say "       (run-interactive now forwards :${PORT}->:22 · then in another shell: just demo-ssh attack)"
-    exit 2
-  fi
-  say "      ${G}✓${Z} :${PORT} reachable — driving the attacker now"
-  say "      ${DIM}(watch the operator window: F12 → 'watch' for the live TRUTH feed)${Z}"
+  say "      ${DIM}(driving a real ssh attacker · watch the operator window: F12 → 'watch')${Z}"
 else
   # STANDALONE · boot our own host (refuse to fight an operator QEMU for the lock).
   if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
@@ -117,7 +114,12 @@ if [ "$MODE" = attack ]; then
     say "${G}${B}  DECEPTION DEMO: PASS${Z} — attacker ${G}deceived${Z} + ${G}contained${Z}.  Truth → operator's ${B}watch${Z}."
     rule; exit 0
   fi
-  say "${R}${B}  DECEPTION DEMO: INCOMPLETE${Z}  deceived=$deceived contained=$saw_deny  (see $CLOG)"; rule; exit 1
+  say "${R}${B}  DECEPTION DEMO: INCOMPLETE${Z}  deceived=$deceived contained=$saw_deny"
+  if grep -qaiE 'timed out|refused|closed by remote' "$CLOG"; then
+    say "  the ssh session didn't complete — is the host up with the :${PORT} forward?"
+    say "  restart it from this branch:  ${B}just run-interactive${Z}  (then retry)"
+  fi
+  say "  (client: $CLOG)"; rule; exit 1
 fi
 cred=$(LC_ALL=C grep -aoE 'SSH cred conn=[0-9]+ user=[^ ]+ pass=[^ ]+' "$SLOG" | head -1)
 ncanary=$(sg '\[canary\] pid=')

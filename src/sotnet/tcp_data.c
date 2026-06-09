@@ -134,6 +134,7 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
         /* Use signed delta so wrap-around comparisons are safe. */
         if ((int32_t)(their_ack - conn->snd_una) > 0) {
             conn->snd_una = their_ack;
+            conn->retx_count = 0;   /* progress · reset the retransmit-cap counter */
             if (!g_orch_quiet)
             printf("[tcp-data] our seq=%u ACK'd by peer\n",
                    (unsigned)their_ack);

@@ -33,6 +33,12 @@
 /* Tuning knobs · see header comment for "ticks vs ms" caveat. */
 #define TCP_RETX_TICKS       1000u
 #define TCP_TIME_WAIT_TICKS  60000u
+/* Cap consecutive unACKed retransmits.  Without it an abandoned/half-open peer
+ * (a port scan, a bare TCP probe, an ssh that drops mid-banner) leaves a segment
+ * retransmitting FOREVER — flooding the log and wedging the single-threaded
+ * honeypot so new connections can't be served.  After the cap we give up: RST the
+ * peer + free the slot. */
+#define TCP_RETX_MAX         8u
 
 void tcp_timer_tick(void)
 {
@@ -56,10 +62,20 @@ void tcp_timer_tick(void)
             /* Retransmit if we have unACKed data and the retx timer expired. */
             if (conn->snd_una < conn->snd_nxt &&
                 (now - conn->last_tx_ms) > TCP_RETX_TICKS) {
-                printf("[tcp-timer] retx conn=%d seq=%u len=%u\n",
+                if (conn->retx_count >= TCP_RETX_MAX) {
+                    /* Peer is gone · stop the storm: RST + free the slot. */
+                    printf("[tcp-timer] conn=%d retx cap (%u) · RST + free\n",
+                           iter_state, (unsigned)conn->retx_count);
+                    tcp_send_segment(conn, TCP_FLAG_RST, NULL, 0);
+                    tcp_conn_free(conn);
+                    break;
+                }
+                conn->retx_count++;
+                printf("[tcp-timer] retx conn=%d seq=%u len=%u (try %u/%u)\n",
                        iter_state,
                        (unsigned)conn->snd_una,
-                       (unsigned)conn->tx_len);
+                       (unsigned)conn->tx_len,
+                       (unsigned)conn->retx_count, (unsigned)TCP_RETX_MAX);
                 /* tcp_send_segment refreshes conn->last_tx_ms internally, so
                  * we won't busy-loop retransmitting on the next tick. */
                 tcp_send_segment(conn, conn->tx_flags,

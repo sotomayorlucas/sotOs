@@ -71,6 +71,7 @@ struct tcp_conn {
     uint8_t      tx_buf[TCP_TX_BUF_SIZE];
     size_t       tx_len;
     uint8_t      tx_flags;       /* flags used for last segment (for retx) */
+    uint16_t     retx_count;     /* consecutive retransmits w/o ACK · capped (see tcp_timer.c) */
 
     /* Inbound buffer (data received and waiting for app). */
     uint8_t      rx_buf[TCP_RX_BUF_SIZE];
