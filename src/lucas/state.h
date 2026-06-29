@@ -67,6 +67,33 @@ typedef enum {
  * ld-musl 0x140000000). */
 #define LUCAS_SHM_POOL_BASE   0x200000000UL
 
+/* vDSO arc · Task 4 · guest vaddr where the [vvar][vdso] pair is mapped.
+ *
+ * Layout (contiguous, fixed −4096 vvar→vdso offset so the in-guest vDSO code
+ * can find its data page at ehdr-0x1000):
+ *   SOTOS_VDSO_BASE          .. +0x1000   [vvar]  r--  (sotos_vvar page)
+ *   SOTOS_VDSO_BASE + 0x1000 .. +N*0x1000 [vdso]  r-x  (the vdso.so ELF blob)
+ * AT_SYSINFO_EHDR (auxv type 33) = SOTOS_VDSO_EHDR = the vdso ELF header addr.
+ *
+ * Collision argument — this base collides with NONE of the guest regions:
+ *   - static TEXT/DATA      [0x00400000, ~0x01300000)   (24 MiB window)
+ *   - initial stack         ~[0x0fff0000, 0x10000000)   (256 MiB region)
+ *   - MAP_ANONYMOUS         [0x40000000, …)             grows UP from 1 GiB
+ *   - wl_shm pool window     0x200000000  (8 GiB)
+ *   - dynamic PIE base       0x100000000  (4 GiB)
+ *   - ld-musl interp base    0x140000000  (5 GiB)
+ *   - dynamic brk/heap       0x180000000+ (6 GiB, grows UP)
+ *
+ * Address choice: must be in x86_64 PML4 entry 0-254 (below 0x7f8000000000).
+ * seL4Utils pre-marks top-level entry 255+ as RESERVED in every fresh client
+ * vspace (common_init_post_bootstrap, KERNEL_RESERVED_START = seL4_UserTop =
+ * 0x7ffffffff000 → PML4 entry 255), so any address ≥ 0x7f8000000000 causes
+ * vspace_reserve_range_at to fail.  0x7f5000000000 (PML4 entry 254) is far
+ * above all user regions and looks like a plausible shared-library address.
+ */
+#define SOTOS_VDSO_BASE       0x7f5000000000UL
+#define SOTOS_VDSO_EHDR       (SOTOS_VDSO_BASE + 0x1000UL)
+
 /* L3b-T4: fd kind discriminant. */
 typedef enum {
     LUCAS_FD_INVALID    = 0,
@@ -239,6 +266,13 @@ typedef struct lucas_state {
     uintptr_t   brk_base;
     uintptr_t   brk_top;
     uintptr_t   mmap_high_water;
+    /* vDSO arc · Task 4 · actual [vvar][vdso] mapping recorded by lucas_map_vdso
+     * so /proc/self/maps emits the REAL span.  vvar_base == SOTOS_VDSO_BASE,
+     * vdso_base == SOTOS_VDSO_EHDR, vdso_code_pages == ceil(blob/4096).
+     * Zero until mapped. */
+    uintptr_t   vvar_base;
+    uintptr_t   vdso_base;
+    uint32_t    vdso_code_pages;
     lucas_fd_t  fds[LUCAS_MAX_FDS];
 
     int         synthetic_pid;
@@ -537,6 +571,13 @@ typedef struct lucas_state {
 extern lucas_state_t *g_current_caller_st;
 void  lucas_set_current_caller(lucas_state_t *st);
 lucas_state_t *lucas_get_current_caller(void);
+
+/* vDSO arc · Task 4 · map [vvar][vdso] into st->client_vspace_abs at
+ * SOTOS_VDSO_BASE and fill the vvar page (lucas_vvar_fill).  Defined in
+ * src/orch/vdso_map.c — resolved at orch link time (the vdso.so blob is
+ * embedded in the orchestrator), like sotbox_alloc_slot.  Returns 0 on
+ * success, -1 on failure (non-fatal: guest libc falls back to syscalls). */
+int lucas_map_vdso(lucas_state_t *st);
 
 /* Fidelity · cwd-aware path resolution (defined in handlers_fs.c). */
 void    lucas_resolve_path(lucas_state_t *st, const char *in, char *out, size_t outsz);

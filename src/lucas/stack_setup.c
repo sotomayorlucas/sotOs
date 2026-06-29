@@ -45,6 +45,7 @@
 #define LX_AT_PLATFORM 15
 #define LX_AT_CLKTCK   17
 #define LX_AT_RANDOM   25
+#define LX_AT_SYSINFO_EHDR 33   /* vDSO arc · Task 4 · vDSO ELF header vaddr */
 
 /* Number of 4K pages for the client initial stack (must be >= 1).
  * L1 used 1 page (4 KiB) which sufficed for hello.S.
@@ -207,7 +208,7 @@ int lucas_stack_setup(struct lucas_state *st,
      *                                                                     *
      * We need final RSP to be 16-byte aligned.                            *
      * ------------------------------------------------------------------ */
-    size_t total_qwords = (size_t)(argc + envc) + 23;  /* +4 for AT_PHNUM/AT_PHENT pairs */
+    size_t total_qwords = (size_t)(argc + envc) + 25;  /* +4 AT_PHNUM/AT_PHENT, +2 AT_SYSINFO_EHDR */
     size_t total_bytes  = total_qwords * 8;
     uintptr_t final_sp  = sp - total_bytes;
     if (final_sp & 0xf) {
@@ -247,6 +248,25 @@ int lucas_stack_setup(struct lucas_state *st,
     err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
                                 st->vka, &val, 8, &sp);
     if (err) return err;
+
+    /* vDSO arc · Task 4 · auxv AT_SYSINFO_EHDR pair · the vDSO ELF header
+     * vaddr (SOTOS_VDSO_BASE + 0x1000).  lucas_map_vdso maps the [vvar][vdso]
+     * pair there at spawn; musl/glibc parse this ELF to resolve __vdso_*.
+     * Order within the auxv is irrelevant (libc scans by type), so it rides
+     * just under the AT_NULL terminator.
+     * Guard: only emit AT_SYSINFO_EHDR when lucas_map_vdso succeeded (st->vdso_base
+     * non-zero); if the mapping failed, the pages are unmapped and the guest
+     * dereferencing the address would fault. */
+    if (st->vdso_base != 0) {
+        val = (uint64_t)st->vdso_base;
+        err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                    st->vka, &val, 8, &sp);
+        if (err) return err;
+        val = LX_AT_SYSINFO_EHDR;
+        err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                    st->vka, &val, 8, &sp);
+        if (err) return err;
+    }
 
     /* MS-M3 prep · auxv AT_PHDR / AT_BASE / AT_ENTRY.  For static
      * binaries these are informational (ld-musl uses AT_BASE=0 as

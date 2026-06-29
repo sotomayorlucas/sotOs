@@ -366,6 +366,13 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         goto fail_child;
     }
 
+    /* vDSO arc · Task 4 · map [vvar][vdso] at SOTOS_VDSO_BASE into the child's
+     * fresh vspace (the eager-copy below only touches the low program ranges,
+     * not the 128-TiB vDSO window).  The child's stack — copied from the parent
+     * — already carries AT_SYSINFO_EHDR pointing here.  Non-fatal. */
+    if (lucas_map_vdso(child) != 0)
+        printf("[fork] vDSO map failed · child libc uses syscall fallback\n");
+
     /* --- Step 4: eager-copy memory regions ---
      * We use vspace_get_cap over conservative ranges.  For any page NOT
      * mapped in the parent, copy_page silently skips it (returns 0). */

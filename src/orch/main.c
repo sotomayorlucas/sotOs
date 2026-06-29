@@ -77,6 +77,7 @@ extern int orch_spawn_native(const char *binname, const void *elf_bytes,
 extern void orch_set_sto_ep(seL4_CPtr ep);
 /* L5: profile selector in the static VFS backend (typed per vfs.h). */
 #include <lucas/vfs.h>
+#include <lucas/clock.h>   /* vDSO arc · lucas_clock_init() · anchor rdtsc clock at boot */
 #include <sotnet/sotnet.h>
 #include <sotnet/synth.h>
 #include <sotnet/bytepipe.h>
@@ -1107,6 +1108,11 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     printf("[orch] alive · listening on EP slot=%lu\n", (unsigned long)listen_ep);
+
+    /* vDSO arc · anchor the live rdtsc clock once, before any guest can be
+     * spawned, so lucas_vvar_fill snapshots real boot_tsc/mult/shift params
+     * into each guest's [vvar] page (else clock_mode=0 → vDSO falls back). */
+    lucas_clock_init();
 
     /* P3 · enable the live trace drain for the gate path (so inbound OS events
      * stream before any operator `sottrace on`), and emit an early TSC anchor

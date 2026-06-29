@@ -79,6 +79,8 @@ add_library(sotOs-lucas STATIC
     shellhook.c
     path_matcher.c
     audit_ipc.c
+    clock.c        # vDSO arc · rdtsc wall-clock + tsc mult/shift (lucas_clock_*)
+    vvar_fill.c    # vDSO arc · orch-side fill of the guest [vvar] clock page
 )
 
 add_dependencies(sotOs-lucas agent-deception-header)
@@ -87,6 +89,7 @@ add_dependencies(sotOs-lucas tcc-runmain-header)
 target_include_directories(sotOs-lucas PUBLIC
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_BINARY_DIR}/include
+    ${CMAKE_SOURCE_DIR}/src   # vDSO arc · so "vdso/sotos_vvar.h" resolves (vvar_fill.c + orch/vdso_map.c)
     .
 )
 

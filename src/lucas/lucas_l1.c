@@ -194,6 +194,12 @@ int lucas_run_l1(simple_t *simple,
         return -1;
     }
 
+    /* vDSO arc · Task 4 · map [vvar][vdso] at SOTOS_VDSO_BASE into the fresh
+     * guest vspace.  Non-fatal: a miss only means guest libc uses the
+     * clock_gettime syscall fallback instead of the vDSO fast-path. */
+    if (lucas_map_vdso(&st) != 0)
+        printf("[lucas] vDSO map failed · guest libc uses syscall fallback\n");
+
     if (lucas_elf_load_program(&st, elf_bytes, elf_size) != 0) {
         printf("[lucas] program load failed · halting\n");
         return -1;

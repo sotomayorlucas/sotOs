@@ -651,6 +651,11 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
         goto fail;
     }
 
+    /* vDSO arc · Task 4 · map [vvar][vdso] at SOTOS_VDSO_BASE into the fresh
+     * guest vspace (non-fatal · libc falls back to the syscall path on miss). */
+    if (lucas_map_vdso(st) != 0)
+        printf("[orch] sotbox_spawn_into: vDSO map failed · syscall fallback\n");
+
     /* N3/D1 · dynamic-aware load (PT_INTERP → ld-musl at a PIE base).  For
      * dynamic binaries this overrides st->entry_point (→ ld-musl entry) and
      * brk_base (→ above the high load bases); static binaries are unchanged. */

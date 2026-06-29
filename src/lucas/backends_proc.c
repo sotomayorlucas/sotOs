@@ -144,11 +144,28 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             total += n;
         }
 
-        /* Synthetic VDSO entries (expected by many Linux-aware probers) */
-        n = snprintf(mbuf + total, sizeof(h->buf) - (size_t)total,
-                     "7ffff7ffd000-7ffff7ffe000 r--p 00000000 00:00 0           [vvar]\n"
-                     "7ffff7ffe000-7ffff7fff000 r-xp 00000000 00:00 0           [vdso]\n");
-        total += n;
+        /* vDSO arc · Task 4 · emit the REAL [vvar]/[vdso] span that
+         * lucas_map_vdso mapped into this guest at SOTOS_VDSO_BASE (was a
+         * hardcoded fake 7ffff7ffe000).  vvar is one page; vdso spans the
+         * embedded vdso.so (ceil(blob/4096) pages).  Falls back to the
+         * compile-time constants if a box hasn't recorded the mapping yet. */
+        {
+            unsigned long vvar_lo = (st && st->vvar_base)
+                                    ? (unsigned long)st->vvar_base
+                                    : (unsigned long)SOTOS_VDSO_BASE;
+            unsigned long vdso_lo = (st && st->vdso_base)
+                                    ? (unsigned long)st->vdso_base
+                                    : (unsigned long)SOTOS_VDSO_EHDR;
+            unsigned long code_pages = (st && st->vdso_code_pages)
+                                       ? (unsigned long)st->vdso_code_pages
+                                       : 2UL;
+            n = snprintf(mbuf + total, sizeof(h->buf) - (size_t)total,
+                         "%08lx-%08lx r--p 00000000 00:00 0           [vvar]\n"
+                         "%08lx-%08lx r-xp 00000000 00:00 0           [vdso]\n",
+                         vvar_lo, vvar_lo + 0x1000UL,
+                         vdso_lo, vdso_lo + code_pages * 0x1000UL);
+            total += n;
+        }
 
         h->buf_len = (size_t)total;
         *out_handle = h;

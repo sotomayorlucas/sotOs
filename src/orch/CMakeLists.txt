@@ -72,6 +72,19 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # /proc/self/status's TracerPid + getppid and prints an invisible=YES/NO
     # verdict · drives the black-box anti-ptrace invisibility cert.
     "${LUCAS_ANTIDBG_BIN}"
+    # vDSO arc · Task 5 · F1 · boot probe: parses the mapped vDSO ELF manually
+    # (Ehdr→PT_LOAD→load_bias→PT_DYNAMIC→DT_SYMTAB/HASH/GNU_HASH), resolves
+    # __vdso_clock_gettime by name, calls it for CLOCK_MONOTONIC + CLOCK_REALTIME,
+    # and emits "[vdso-probe] resolved=0x... mono=... real=..." as the gate marker.
+    # Use CMAKE_SOURCE_DIR (repo root) — avoids the symlink-overshoot issue of
+    # relative ../-paths from the build-side src/orch CMakeLists.txt.
+    "${CMAKE_SOURCE_DIR}/tools/eval/t5-syscall/vdso_probe.bin"
+    # vDSO arc · Task 8 · libc bench: normal musl-linked binary that calls
+    # clock_gettime() via the standard libc entry point.  musl resolves
+    # __vdso_clock_gettime from AT_SYSINFO_EHDR automatically.  Emits:
+    #   [ubench-libc] clock_gettime min=<cyc> mean=<cyc>
+    # Gate asserts min < 1000 (no trap — real vDSO fast-path).
+    "${CMAKE_SOURCE_DIR}/tools/eval/t5-syscall/ubench_libc.bin"
     # Performance benchmarks · spawned via ORCH_OP_SPAWN_BENCH.  micro_baseline
     # gets orch's badged 0xA003 STO EP (ping); the three STO-session harnesses
     # each get a distinct per-bench badge minted from the unbadged listen EP.
@@ -121,7 +134,34 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "$<TARGET_FILE:sotOs-bench_throughput>"
             "$<TARGET_FILE:sotOs-bench_sweep_cost>")
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c canary_screenshot.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c orch_archive.o
+# vDSO arc · Task 4 · embed the freestanding PIC vdso.so (built by src/vdso/,
+# add_subdirectory'd BEFORE orch) into the orchestrator image via .incbin —
+# mirroring the children_archive/orch_archive CPIO embed (MakeCPIO above).  The
+# generated vdso_blob.o exports _sotos_vdso_blob_start/_end; src/orch/vdso_map.c
+# memcpy's these bytes into each guest vspace at SOTOS_VDSO_BASE+0x1000.
+if(DEFINED SOTOS_VDSO_SO)
+    set(VDSO_SO "${SOTOS_VDSO_SO}")
+else()
+    set(VDSO_SO "${CMAKE_BINARY_DIR}/images/vdso.so")
+endif()
+separate_arguments(vdso_c_flags_sep NATIVE_COMMAND "${CMAKE_C_FLAGS}")
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    list(APPEND vdso_c_flags_sep "${CMAKE_C_COMPILE_OPTIONS_TARGET}${CMAKE_C_COMPILER_TARGET}")
+endif()
+add_custom_command(
+    OUTPUT vdso_blob.o
+    COMMAND
+        sh -c
+        "echo 'X.section ._vdso_blob,\"a\"X.globl _sotos_vdso_blob_start, _sotos_vdso_blob_endX_sotos_vdso_blob_start:X.incbin \"${VDSO_SO}\"X_sotos_vdso_blob_end:X' | tr X '\\n' > vdso_blob.S"
+    COMMAND
+        ${CMAKE_C_COMPILER} ${vdso_c_flags_sep} -c -o vdso_blob.o vdso_blob.S
+    DEPENDS "${VDSO_SO}" sotos-vdso
+    VERBATIM
+    BYPRODUCTS vdso_blob.S
+    COMMENT "Embed vdso.so into orch (vdso_blob.o · .incbin)"
+)
+
+add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c canary_screenshot.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c vdso_map.c orch_archive.o vdso_blob.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c

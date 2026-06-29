@@ -326,6 +326,11 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             return -(int64_t)12;  /* -ENOMEM */
         }
 
+        /* vDSO arc · Task 4 · re-map [vvar][vdso] at SOTOS_VDSO_BASE into the
+         * fresh post-execve vspace (non-fatal · libc syscall fallback on miss). */
+        if (lucas_map_vdso(st) != 0)
+            printf("[execve] vDSO map failed · syscall fallback\n");
+
         /* Load the new ELF into the fresh vspace. */
         if (lucas_elf_load_into_client(st, elf_bytes, (size_t)elf_size) != 0) {
             printf("[execve] ELF load failed\n");

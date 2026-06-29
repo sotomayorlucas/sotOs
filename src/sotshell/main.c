@@ -2001,6 +2001,68 @@ static int cmd_tls_probe(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* cmd_ubench_libc · vDSO arc · Task 8 · spawn ubench_libc.bin     */
+/*   A normal musl-linked binary that calls clock_gettime() via the  */
+/*   standard libc entry point.  musl resolves __vdso_clock_gettime  */
+/*   from AT_SYSINFO_EHDR automatically — no trap if vDSO is mapped. */
+/*   Emits: "[ubench-libc] clock_gettime min=<cyc> mean=<cyc>"      */
+/*   Gate: tools/vdso-gate.sh asserts min < 1000 (no trap).         */
+/* ------------------------------------------------------------------ */
+static int cmd_ubench_libc(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t ul_msg;
+    memset(&ul_msg, 0, sizeof(ul_msg));
+    const char *ul_argv[] = { "ubench_libc" };
+    strlcpy(ul_msg.binname, "ubench_libc.bin", ORCH_SPAWN_BINNAME_BYTES);
+    ul_msg.argc         = 1;
+    ul_msg.profile      = 0;
+    ul_msg.initial_tier = 0;
+    ul_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t l = strlen(ul_argv[0]) + 1;
+    memcpy(ul_msg.argv_pool, ul_argv[0], l);
+    size_t nw = sizeof(ul_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&ul_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    printf("[orch] ubench-libc spawn rc=%lu (Task8 · libc clock_gettime via vDSO)\n",
+           (unsigned long)rc);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cmd_vdso_probe · vDSO arc · Task 5 · F1 · spawn vdso_probe.bin  */
+/*   The probe manually parses the vDSO ELF mapped at               */
+/*   AT_SYSINFO_EHDR, resolves __vdso_clock_gettime by name, and    */
+/*   calls it for CLOCK_MONOTONIC + CLOCK_REALTIME, emitting:       */
+/*   "[vdso-probe] resolved=0x<addr> mono=<s>.<ns> real=<s>"        */
+/*   Gate: tools/vdso-gate.sh greps for that marker.                */
+/* ------------------------------------------------------------------ */
+static int cmd_vdso_probe(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t vp_msg;
+    memset(&vp_msg, 0, sizeof(vp_msg));
+    const char *vp_argv[] = { "vdso_probe" };
+    strlcpy(vp_msg.binname, "vdso_probe.bin", ORCH_SPAWN_BINNAME_BYTES);
+    vp_msg.argc         = 1;
+    vp_msg.profile      = 0;
+    vp_msg.initial_tier = 0;
+    vp_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t l = strlen(vp_argv[0]) + 1;
+    memcpy(vp_msg.argv_pool, vp_argv[0], l);
+    size_t nw = sizeof(vp_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&vp_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    printf("[orch] vdso-probe spawn rc=%lu (Task5·F1 · ELF parse + clock_gettime call)\n",
+           (unsigned long)rc);
+    return 0;
+}
+
 /* cmd_wayland_connect · L12-beta · spawn AF_UNIX wayland-0 route fixture. */
 static int cmd_wayland_connect(seL4_CPtr orch_ep)
 {
@@ -4163,6 +4225,12 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "tls-probe") == 0) {
         return cmd_tls_probe(orch_ep);
     }
+    if (strcmp(cmd, "ubench-libc") == 0) { /* vDSO arc · Task 8 · libc clock_gettime via vDSO */
+        return cmd_ubench_libc(orch_ep);
+    }
+    if (strcmp(cmd, "vdso-probe") == 0) {   /* vDSO arc · Task 5 · F1 · ELF parse + call */
+        return cmd_vdso_probe(orch_ep);
+    }
     if (strcmp(cmd, "wayland-connect") == 0) {
         return cmd_wayland_connect(orch_ep);
     }
@@ -4371,6 +4439,18 @@ int main(int argc, char *argv[]) {
         "bench sto_ops",
         "bench throughput",
         "bench sweep_cost",
+        /* vDSO arc · Task 5 · F1 · boot probe: manually parses the vDSO
+         * ELF mapped at AT_SYSINFO_EHDR, resolves __vdso_clock_gettime by
+         * name, calls it for CLOCK_MONOTONIC + CLOCK_REALTIME, emits the
+         * "[vdso-probe] resolved=0x... mono=... real=..." gate marker.
+         * Fast — exercises the vDSO mapping on every boot.  Gate: tools/vdso-gate.sh. */
+        "vdso-probe",
+        /* vDSO arc · Task 8 · libc bench: normal musl-linked binary calls
+         * clock_gettime() via the standard libc entry point — musl resolves
+         * __vdso_clock_gettime from AT_SYSINFO_EHDR automatically.  Emits
+         * "[ubench-libc] clock_gettime min=<cyc> mean=<cyc>".  Gate asserts
+         * min < 1000 (no trap — real in-guest vDSO fast-path). */
+        "ubench-libc",
         "sotinfo",
         "list",
         "promote 1 1",
