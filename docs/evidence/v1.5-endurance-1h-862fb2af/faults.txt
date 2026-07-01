@@ -1,0 +1,2 @@
+# 0 abnormal faults across all 241 boot serial logs (PASS ⇒ empty).
+# Scan regex in REPORT.md. The raw 7.1M serial/ dir is NOT retained (size); regenerate via the harness.

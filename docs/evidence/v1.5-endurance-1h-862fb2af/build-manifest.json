@@ -1,0 +1,21 @@
+{
+  "milestone": "v1.5.0-24h-real-KVM",
+  "started_utc": "20260630T141736Z",
+  "git_sha": "862fb2af63e605433a8aa573bbf91db7d48c0e18",
+  "git_describe": "862fb2af",
+  "git_dirty": false,
+  "duration_target_s": 3600,
+  "boot_timeout_s": 360,
+  "endurance_build": "soak-first (demo_commands[] promotes the 300-spawn soak to run first; source temp-edited then reverted, so the IMAGE hash below reflects the soak-first build while git_sha is the clean tree)",
+  "host": { "kernel": "7.0.8-200.fc44.x86_64", "kvm": true },
+  "toolchain": {
+    "gcc": "16",
+    "qemu": "QEMU emulator version 10.2.2 (qemu-10.2.2-1.fc44)",
+    "ninja": "1.13.2"
+  },
+  "artifacts": {
+    "kernel": { "path": "build/images/kernel-x86_64-pc99", "sha256": "71c76c70425c92e1ca4bdf4db1b44e622c2204e89429a6bea89b53cdace9b5d7", "bytes": 1235172 },
+    "rootserver": { "path": "build/images/sotOs-root-image-x86_64-pc99", "sha256": "d2117ba44b843f5ea92fd83986406e8a0fa7514ab482211e2b63fdec65c18c4f", "bytes": 10058192 },
+    "sotfs_img": { "path": "build/images/sotfs.img", "sha256": "36db90197f5eadd12e7d54cc0b506210c79a4b9e23a579999ded7d3474dd0e68", "bytes": 553648128 }
+  }
+}

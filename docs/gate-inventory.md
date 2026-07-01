@@ -1,0 +1,88 @@
+# sotOs Gate and Test Inventory
+
+This inventory classifies the repository's validation entry points so future work
+can pick the smallest relevant gate before escalating to boot-heavy regression.
+
+## Host-Only Deterministic Tests
+
+These do not boot QEMU and are the preferred first check for parser, pure C
+helper, and local ABI-library changes.
+
+| Area | Command | Covers |
+| --- | --- | --- |
+| sottrace | `just test-sottrace-unit` | trace ring and formatter behavior |
+| operability artifacts | `just test-reap-resource-artifact`, `just test-escape-deny-artifact`, `just test-ssh-busybox-artifact`, `just test-python-canary-artifact`, `just test-canary-shadow-classification`, `just test-tcpfp-concordance-artifact`, `just test-t3-recon-artifact`, `just test-ipc-dependency-audit`, `just test-egress-default-policy` | retained reclaim evidence, retained escape-deny evidence, retained SSH busybox evidence, retained CPython evidence, canary shadow classification, retained T2 same-path TCP/IP concordance, retained T3 shell-recon divergence map, IPC audit structure, and hostile egress default policy |
+| TCP fingerprint logic | `just test-sotnet-fp-unit` | pure TCP/IP fingerprint helpers |
+| TLS 1.3 helpers | `just test-tls13-unit` | host TLS helper KATs |
+| SSH wire helpers | `just test-ssh-kex-unit` | SSH mpint/string/framer helpers |
+| LucAs VFS/session units | `just test-sysroot-lnk-unit`, `just test-union-unit`, `just test-sotfs-session-unit`, `just test-sotfs-session-route-unit`, `just test-symlink-table-unit` | path, union, session, and symlink behavior |
+| LucAs clock/TTY | `just test-clock-unit`, `just test-tty-termios-unit`, `just test-tty-session-unit`, `just test-tty-fg-unit` | host-checkable ABI support |
+| parsers | `python3 tools/test_ja3s.py`, `python3 tools/test_tcpfp.py`, `python3 tools/test_ipfp.py`, `python3 tools/eval/t2-tcp-fp/test_analyze.py` | pcap/log parser goldens; T2 nmap parsing is scaffold evidence, not live parity |
+
+## Focused Boot Gates
+
+These boot sotOs and assert a subsystem marker or behavior. Use the most specific
+one for touched runtime code.
+
+| Area | Command | Notes |
+| --- | --- | --- |
+| Linux ABI shell | `bash tools/abi-gate.sh` | zero-ENOSYS and shell ABI regression path |
+| containment | `bash tools/escape-deny-gate.sh`, `bash tools/ls-churn-oom-gate.sh` | escape denial and arena churn/OOM regression |
+| filesystem/install | `just gate-fs`, `just gate-apk-install`, `just gate-install` | sotfs, apk, and dpkg extraction paths |
+| glibc/GNU/git | `just gate-glibc`, `just gate-glibcdyn`, `just gate-gnu`, `just gate-git` | compatibility workloads |
+| graphics | `just gate-gtk3-window`, `bash tools/gtk-gate.sh`, `bash tools/doomwl-gate.sh` | Wayland/compositor workloads |
+| SSH | `bash tools/ssh-kex-gate.sh`, `bash tools/ssh-auth-gate.sh`, `bash tools/ssh-shell-gate.sh`, `bash tools/ssh-busybox-gate.sh` | transport through interactive shell |
+| TLS | `just tls13-gate`, `bash tools/ja3s-ems-gate.sh` | live TLS interop and fingerprint checks |
+| Wine | `just gate-mapfixed`, `just wine-gate`, `bash tools/wine-crt-gate.sh` | Wine preloader and console bring-up |
+
+## Live Egress or Environment-Sensitive Gates
+
+Run these only when the operator intentionally permits the required environment.
+
+| Command | Requirement | Reason |
+| --- | --- | --- |
+| `EGRESS_LIVE=1 just gate-egress-dns` | internet DNS allowed | exercises Tier-0e real forwarding plus Tier-2 canary synthesis |
+| `bash tools/apt-update-gate.sh` | external Debian archive access | real apt update path |
+| `tools/eval/t1-tls-fp/run.sh` | live host tools and reference service | produces paper TLS fingerprint evidence |
+| `tools/eval/t2-tcp-fp/run.sh` | nmap/p0f and same-path Alpine reference | produces active/passive TCP/IP fingerprint evidence |
+| `tools/eval/run-all.sh --install` | explicit host package-install approval | optional dependency installation; default run records missing tools without using apt/pip |
+| `just v15-endurance` | long-running real KVM | produces endurance evidence bundle |
+
+## Claim-Oriented Gate Inventory
+
+Use this section when a paper or README claim changes. "Artifact status" records
+whether this repository currently retains evidence for the gate result, separate
+from whether a script exists.
+
+| Claim | Smallest gate/test | Affected regression group | Artifact status |
+| --- | --- | --- | --- |
+| JA3S/JA4S match | `just tls13-gate`; for the nginx reference cross-check, `bash tools/tls13-ja3s-compare.sh`; for TLS 1.2 parser coverage, `python3 tools/test_ja3s.py` | TLS wire/fingerprint gates | `docs/v1.0-rc1-report.txt` retains parsed PASS output; raw `/tmp/tls13gate.pcap` is not retained. |
+| TCP/IP coherence | `just test-tcpfp-concordance-artifact` (retained same-path captures, before/after fix) + `just test-sotnet-fp-unit` (option-mirroring KATs); parser unit `python3 tools/test_tcpfp.py`; live active/passive `tools/eval/t2-tcp-fp/run.sh` | TCP/IP fingerprint evaluation | `docs/evidence/t2-tcp-fp-concordance.md`: post-fix sotOs SYN-ACK is byte-identical to real Alpine 3.20 (6.6.134) under a bare SYN (8/8, `sig_os 4:*:mss`); pre-fix witness retained. nmap/p0f-over-tap + rich-SYN verdict still missing. |
+| Reconnaissance battery zero structural divergence | `just test-t3-recon-artifact` (retained battery result + SSH exit-status & ip-facade fixes) + `just test-ssh-kex-unit`; live re-run `tools/eval/t3-shell-recon/run.sh` with an Alpine sshd reference; point checks via `bash tools/abi-gate.sh` | SSH/recon/fidelity gates | `docs/evidence/t3-shell-recon-divergence.md` + `tools/eval/t3-shell-recon/results/`: two fixes landed (structural 23 → 9 → 7 — SSH exit-status + ip/AF_NETLINK facade; honey exits now real not 255); 7 tells remain (bash-not-ash, ldd, proc-cpuinfo, find). |
+| Containment escape denial | `just test-escape-deny-artifact` and `just test-canary-shadow-classification`; live refresh via `bash tools/escape-deny-gate.sh`; dangerous syscall leg via `bash tools/abi-gate.sh`; truth-view leg via `bash tools/f12-gate.sh` | Labyrinth/containment gates | Direct SSH attacker-path artifact retained in `docs/evidence/escape-deny.md`; design and broader coverage are documented in `docs/labyrinth-validation-cert.md`. |
+| Single-operation reclaim | `just test-reap-resource-artifact`; live refresh via `bash tools/ls-churn-oom-gate.sh`; broader soak via `scripts/soak.sh <log>` | Arena/reclaim/endurance gates | Direct focused artifact retained in `docs/evidence/reap-resource-single-operation.md`; repeated reclaim is also evidenced by `docs/v1.5-endurance-smoke-report.md`. |
+| Zero leak watermark | `scripts/soak.sh <serial-log>`; full proxy via `DURATION=3600 scripts/v1.5-endurance-run.sh` | Endurance/soak gates | A fresh 1h proxy bundle on `git 862fb2af` is retained at `docs/evidence/v1.5-endurance-1h-862fb2af/` (**241 boots, 70,500 survivors, root_pages delta 0, 0 faults, PASS**). 25-boot smoke in `docs/v1.5-endurance-smoke-report.md`. Literal-24h (`DURATION=86400`) = operator KVM-CI run. |
+| Real busybox execution | `just test-ssh-busybox-artifact`; live serial path via `bash tools/bbsh-gate.sh`; live SSH path via `bash tools/ssh-busybox-gate.sh` and `bash tools/ssh-shell-fidelity-gate.sh` | SSH shell and ABI gates | Serial PASS is retained in `docs/v1.0-rc1-report.txt`; direct SSH PASS artifact retained in `docs/evidence/ssh-busybox.md`. |
+| Real CPython execution | `just test-python-canary-artifact`; live focused path via `bash tools/python-canary-gate.sh`; broader Python path via `bash tools/py-e2e-gate.sh` | Python/LucAs heavy-arena gates | `docs/v1.0-rc1-report.txt` retains CPython PASS; direct current artifact retained in `docs/evidence/python-canary.md`. |
+| SDL2/GTK3/Doom execution | `bash tools/doomwl-gate.sh`, `bash tools/gtk-gate.sh`, `just gate-gtk3-window`; framebuffer Doom via `bash tools/doom-gate.sh` | Wayland/compositor graphical gates | Certificates retain results in `docs/v2-compat-host-cert.md` and `docs/v2.5-linux-gtk-production-cert.md`; raw KVM logs are not retained. |
+| Wine bring-up checkpoints | `just gate-mapfixed`, `just wine-gate`, `bash tools/wine-crt-gate.sh` | Wine loader/preloader/sysroot gates | `docs/wine-spike.md` restored — M0 live PASS 9/9 (`just gate-mapfixed`); M1 (`hello.exe`) + M2 (`hello_crt.exe`) gate-verified at 0 host faults (`f5344ef7`/`dfea2618`); GUI spike at the memory-budget wall. M1/M2 need `tools/wine-stage.sh` + rebuild to re-run live. |
+| Observation invisibility | `just test-sottrace-unit` plus a boot `antidbg` probe; future focused gate should assert `[antidbg] ... invisible=YES` | sottrace/anti-debug gates | `docs/sottrace-invisibility-cert.md` and checked-in serial logs retain the anti-ptrace verdict; broader side channels are out of scope. |
+
+## Missing Gate Backlog
+
+These are the smallest gates or artifacts needed to close the unsupported rows
+in `docs/evidence-map.md`.
+
+| Missing evidence | Proposed gate/action | Notes |
+| --- | --- | --- |
+| nmap/p0f active+passive verdict over a tap path | Install nmap/p0f and run `tools/eval/t2-tcp-fp/run.sh` over a non-proxied tap; the same-path captures + the bare-SYN fix are already retained (`just test-tcpfp-concordance-artifact`). | The retained captures settle the static fields and the bare-SYN SYN-ACK (now matching Alpine); SLIRP cannot exercise the rich-SYN / OS-verdict case. |
+| Recon divergences fixed (re-run) | SSH exec exit-status + `ip`/AF_NETLINK are fixed (`just test-t3-recon-artifact`, 23 → 9 → 7 structural). Next: `ldd` musl facade, `/proc/cpuinfo` session-bleed, `find` exit semantics (bash-vs-ash is a persona design choice), then re-run + re-retain. | Point SSH/ABI gates remain useful smoke checks. |
+| ~~Wine checkpoint report~~ DONE | `docs/wine-spike.md` written (M0 live PASS 9/9 + M1/M2 gate-verified outputs + GUI-spike frontier). Re-run M1/M2 live via `tools/wine-stage.sh` + the wine gates when revisiting. | Kept checkpointed (console done, GUI spike), not generalized compatibility. |
+
+## Local Escalation Rule
+
+For documentation, inventory, or parser-only changes, run the relevant parser
+unit and skip boot gates with that reason. For LucAs or containment runtime
+changes, run the smallest host unit first, then the focused boot gate that
+exercises the changed behavior. For TLS/TCP wire changes, do not stop at parser
+goldens; run the relevant live gate with pinned reference pcaps.

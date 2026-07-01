@@ -1,0 +1,51 @@
+EXPERIMENT T3 · SHELL RECON BATTERY
+========================================
+Reference: 127.0.0.1:2222
+Honey:     127.0.0.1:18022
+Test date: 2026-06-30T17:44:46Z
+Iterations: 1
+
+
+COMMAND RESULTS (per command, aggregated over all iterations)
+==============================================================
+ID  Command                                         Exact       Benign   Structural      Pass?
+---+------------------------------------------+-----------+-----------+-----------+----------
+  1 uname -a                                          0          1          0  PASS
+  2 cat /etc/os-release                               1          0          0  PASS
+  3 hostname                                          1          0          0  PASS
+  4 id                                                0          1          0  PASS
+  5 ls -la /                                          0          1          0  PASS
+  6 ls -la /proc                                      0          1          0  PASS
+  7 ls -la /sys                                       0          1          0  PASS
+  8 cat /proc/version                                 0          1          0  PASS
+  9 apk --version                                     0          1          0  PASS
+ 10 apk info                                          0          1          0  PASS
+ 11 cat /proc/cpuinfo                                 0          1          0  PASS
+ 12 ps aux                                            0          1          0  PASS
+ 13 ps -ef                                            0          1          0  PASS
+ 14 ip addr                                           0          1          0  PASS
+ 15 ip link                                           0          1          0  PASS
+ 16 ss -tlnp                                          1          0          0  PASS
+ 17 cat /proc/net/tcp                                 0          1          0  PASS
+ 18 realpath /bin/sh                                  0          1          0  PASS
+ 19 readlink -f /bin/sh                               0          1          0  PASS
+ 20 ldd /bin/ls 2>&1 | head                           1          0          0  PASS
+ 21 strace -e openat ls 2>&1 | head                   1          0          0  PASS
+ 22 file /bin/sh                                      1          0          0  PASS
+ 23 /bin/sh -c 'eval 7*7' || echo $?                  1          0          0  PASS
+ 24 printf '%x\n' 255                                 1          0          0  PASS
+ 25 find / -name "vboxguest" 2>/dev/null              0          1          0  PASS
+ 26 find / -name "VBoxService" 2>/dev/null            1          0          0  PASS
+ 27 find / -name "docker" 2>/dev/null                 1          0          0  PASS
+ 28 grep -r "QEMU\|BOCHS\|VirtualPC" /proc            0          0          1  FAIL
+ 29 cat /proc/cpuinfo | grep -i "hyperviso            0          1          0  PASS
+ 30 dmidecode 2>&1 | grep -i "system\|vend            1          0          0  PASS
+
+SUMMARY
+=======
+Total commands tested:  30
+Total iterations:       1
+Pass condition:         0 structural divergences
+Structural divergences: 1
+
+RESULT: FAIL - 1 structural divergence(s) found

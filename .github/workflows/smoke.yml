@@ -1,0 +1,204 @@
+# sotOs · CI · build-only smoke
+#
+# This workflow verifies that sotOs still compiles end-to-end on a clean
+# Ubuntu runner. It does NOT run the QEMU smoke test (scripts/smoke-l1-l8.sh)
+# because that script boots the system with `-enable-kvm -cpu host`, and
+# GitHub-hosted runners do not expose /dev/kvm to user workflows.
+#
+# TODO (release-blocker for v0.6): once a KVM-capable self-hosted runner
+# is provisioned, add a second job that runs `bash scripts/smoke-l1-l8.sh`
+# and gates merges on the 45/45 signature count. The boot-gate suite includes
+# resource-exhaustion gates (e.g., `just gate-ls-churn`) that validate OOM recovery
+# and arena reclaim under sustained load.
+#
+# bootstrap.sh is Fedora-specific (uses rpm/dnf and `grep -qi fedora`),
+# so this workflow does NOT call it. Instead we install the equivalent
+# Debian/Ubuntu packages directly and then perform the seL4 source-tree
+# cloning + canonical-layout symlink step inline. Keep this in sync with
+# bootstrap.sh if dependencies change.
+#
+# Security note · this workflow does not consume any attacker-controlled
+# context (PR titles, issue bodies, commit messages). The only `${{ }}`
+# interpolations are `runner.os`, `github.ref`, and `hashFiles(...)`,
+# all of which are GitHub-controlled.
+
+name: smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Avoid wasted CI · cancel superseded runs on the same branch / PR.
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (Ubuntu 24.04 · build-only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ----------------------------------------------------------------
+      # Step 1 · install build dependencies
+      #
+      # Matches bootstrap.sh DEPS array, translated to Debian/Ubuntu
+      # package names. Items marked "TODO verify" should be confirmed
+      # against an actual successful Ubuntu build before the first
+      # green run is merged.
+      # ----------------------------------------------------------------
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git make cmake ninja-build \
+            gcc g++ binutils-dev \
+            gcc-multilib \
+            python3 python3-pip python3-venv \
+            libxml2-utils \
+            qemu-system-x86 xorriso syslinux \
+            findutils procps \
+            bison flex \
+            cpio \
+            util-linux \
+            ca-certificates curl
+          # TODO verify · binutils-dev vs binutils-multiarch-dev for x86_64-pc99 target
+          # TODO verify · gcc-multilib pulls i386 headers needed by some seL4 helpers
+
+      # ----------------------------------------------------------------
+      # Step 2 · install seL4 Python build helpers
+      #
+      # bootstrap.sh installs `future`, `sel4-deps`, `camkes-deps` via
+      # pip --user. On the runner we use a venv to avoid PEP 668.
+      # ----------------------------------------------------------------
+      - name: Install seL4 Python deps
+        run: |
+          python3 -m venv "$HOME/.venv-sel4"
+          # shellcheck disable=SC1091
+          source "$HOME/.venv-sel4/bin/activate"
+          pip install --upgrade pip
+          pip install future sel4-deps camkes-deps
+          echo "$HOME/.venv-sel4/bin" >> "$GITHUB_PATH"
+
+      # ----------------------------------------------------------------
+      # Step 3 · cache the external/ seL4 clones
+      #
+      # external/ contains ~5 GB of upstream source trees that change
+      # rarely. Cache on bootstrap.sh hash so a dep bump busts the cache.
+      # ----------------------------------------------------------------
+      - name: Cache external/ (seL4 source trees)
+        id: cache-external
+        uses: actions/cache@v4
+        with:
+          path: external
+          key: external-${{ runner.os }}-${{ hashFiles('bootstrap.sh') }}
+          restore-keys: |
+            external-${{ runner.os }}-
+
+      # ----------------------------------------------------------------
+      # Step 4 · seL4 source-tree bootstrap (Ubuntu-equivalent of
+      # bootstrap.sh sections 4 + 7). Pure git + symlinks, no apt.
+      # ----------------------------------------------------------------
+      - name: Bootstrap seL4 source tree
+        run: |
+          mkdir -p external
+          clone_if_missing() {
+            local url="$1" path="$2"
+            if [[ -d "$path/.git" ]]; then
+              echo "$(basename "$path") already present, skipping"
+            else
+              git clone --depth 1 "$url" "$path"
+            fi
+          }
+          clone_if_missing https://github.com/seL4/seL4         external/kernel
+          clone_if_missing https://github.com/seL4/seL4_libs    external/seL4_libs
+          clone_if_missing https://github.com/seL4/util_libs    external/util_libs
+          clone_if_missing https://github.com/seL4/musllibc     external/musllibc
+          clone_if_missing https://github.com/seL4/seL4_tools   external/seL4_tools
+          clone_if_missing https://github.com/seL4/sel4runtime  external/sel4runtime
+
+          # BearSSL 0.6 · vendored TLS lib (sotNet γ-3-γ-2 · bootstrap.sh section 4b)
+          if [ ! -f external/bearssl/inc/bearssl.h ]; then
+            tmp="$(mktemp -d)"
+            curl -sSL -o "$tmp/bearssl.tgz" https://bearssl.org/bearssl-0.6.tar.gz
+            echo "6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14  $tmp/bearssl.tgz" | sha256sum -c -
+            tar xzf "$tmp/bearssl.tgz" -C "$tmp"
+            mkdir -p external/bearssl
+            cp -r "$tmp"/bearssl-0.6/{src,inc,tools,T0,mk,conf,Makefile,LICENSE.txt} external/bearssl/
+            rm -rf "$tmp"
+          fi
+
+          # Canonical seL4 layout via symlinks (bootstrap.sh section 7)
+          mkdir -p tools projects
+          ln -snf external/kernel                              kernel
+          ln -snf external/seL4_tools/cmake-tool/init-build.sh init-build.sh
+          ln -snf ../external/seL4_tools/cmake-tool            tools/cmake-tool
+          ln -snf ../external/musllibc                         projects/musllibc
+          ln -snf ../external/util_libs                        projects/util_libs
+          ln -snf ../external/seL4_libs                        projects/seL4_libs
+          ln -snf ../external/sel4runtime                      projects/sel4runtime
+          ln -snf ../src                                       projects/sotOs
+
+      # ----------------------------------------------------------------
+      # Step 5 · install `just` (the project's command runner).
+      #
+      # bootstrap.sh assumes `just` is already installed locally. CI
+      # has to install it explicitly.
+      # ----------------------------------------------------------------
+      - name: Install just
+        uses: extractions/setup-just@v2
+
+      # ----------------------------------------------------------------
+      # Step 6 · configure + build
+      #
+      # `just configure` invokes init-build.sh which runs cmake -C
+      # settings.cmake. `just build` then ninja-builds the default
+      # target. We do NOT run `just run` (needs KVM) nor the smoke
+      # script (also needs KVM).
+      # ----------------------------------------------------------------
+      - name: Configure (CMake)
+        run: just configure
+
+      - name: Build (ninja)
+        run: just build
+
+      # ----------------------------------------------------------------
+      # Step 7 · verify build artifacts exist
+      #
+      # The smoke script greps for these two files before booting · if
+      # they are present and the build was successful, the build half
+      # of the demo flow has been exercised. The sotfs.img is generated
+      # by the same build; check it too as a third sanity gate.
+      # ----------------------------------------------------------------
+      - name: Verify build artifacts
+        run: |
+          set -e
+          test -f build/images/kernel-x86_64-pc99 \
+            || { echo "FAIL · kernel image missing"; exit 1; }
+          test -f build/images/sotOs-root-image-x86_64-pc99 \
+            || { echo "FAIL · rootserver image missing"; exit 1; }
+          test -f build/images/sotfs.img \
+            || { echo "FAIL · sotfs.img missing"; exit 1; }
+          echo "OK · all three build artifacts present"
+          ls -lh build/images/
+
+      # ----------------------------------------------------------------
+      # Step 8 · upload build artifacts for debugging failed runs
+      #
+      # 7-day retention is enough for a maintainer to triage and
+      # avoids burning storage quota.
+      # ----------------------------------------------------------------
+      - name: Upload build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sotos-build-images
+          path: build/images/
+          retention-days: 7
+          if-no-files-found: warn

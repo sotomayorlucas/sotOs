@@ -1,0 +1,99 @@
+# sotOs · the one-page pitch
+
+**sotOs is a deception host: a server that looks and behaves exactly like a real,
+valuable production machine, but is in fact a controlled maze.** An attacker who breaks
+in believes they are on a real Ubuntu/nginx box with real credentials, files, and a
+normal network face. In reality, a privileged operator watches everything they do,
+contains everything they try, and they never reach anything real.
+
+What makes it different from every canary-file or honeypot tool: the deception is built
+**into the operating system itself**, on top of **seL4** — a microkernel with
+machine-checked mathematical correctness proofs. The "you can't actually break out"
+claim therefore rests on *isolation by construction*, not on hope.
+
+## The hook — an asymmetry the attacker cannot see
+
+Every program runs inside a **sotBox** (an isolated sandbox). sotOs can silently move a
+sotBox between three **tiers** without the program ever noticing:
+
+- **Tier 0 — pass-through:** real system calls, real files. The default.
+- **Tier 1 — silenced:** the program's writes are quietly discarded; it gets a success
+  code and believes they worked.
+- **Tier 2 — isolated:** the program's reads return convincing decoy (**canary**)
+  content — a fabricated `/etc/passwd`, planted cloud credentials — instead of real data.
+
+Run `cat /etc/passwd` and a Tier-0 sotBox sees the real file; a Tier-2 sotBox sees
+canary credentials designed to lure malware into revealing intent. **The program cannot
+tell which tier it is in. The operator can.** That asymmetry is the whole point —
+promotion between tiers is instantaneous and invisible (internally, a pointer swap), so
+there is no transition for an intruder to detect.
+
+## Why existing deception falls short
+
+Most deception engines (canary files, honeyfiles, classic Linux honeypots) run as
+*user-space tools above the very kernel the attacker controls*. A determined adversary
+can tell: one unimplemented system call returning "not implemented" is the single most
+common honeypot tell, and one path-traversal or symlink escape reaches the real host.
+sotOs answers both: deception lives in the substrate, and containment is enforced by a
+formally verified microkernel.
+
+## What we proved (`v1.4.0-labyrinth-validation`, PASS — scaled proxy)
+
+We stopped adding features and **attacked our own product** with a five-part adversarial
+battery — recon, eight break-out attempts, the full TLS protocol matrix, real graphical
+software, and sustained load. Every deterministic gate passes and the cross-cutting
+safety scan (no crash, no break-out fault, no resource exhaustion) is clean everywhere.
+
+- **It DECEIVES.** Zero "this is fake" tells; the TLS fingerprint (JA3S/JA4S) is
+  **byte-for-byte identical to a real `nginx:alpine`**, verified live and against
+  RFC/NIST vectors — even an automated scanner cannot distinguish it. A real `ssh`
+  client completes a real handshake and lands in a real busybox shell.
+- **It CONTAINS.** The full breakout playbook — directory traversal, symlink escape,
+  writes to protected areas, rootkit load, reaching the operator's real view, fork
+  bombs — **every attempt failed the way a hardened real server fails** (a plausible
+  "permission denied"), never with a crash or a tell. Containment is additionally proven
+  *structurally* by the verified seL4 capability model, not only by the live demo.
+- **It ENDURES.** Under sustained mixed workload the host stays up with no crashes, no
+  faults, and **zero-leak** capability accounting (measured drift 0.000 frames/spawn).
+
+Every claim maps to an automated gate checked against an independent ground truth (real
+nginx for the fingerprint, RFC/NIST vectors for crypto, the seL4 model for containment);
+the technical cert `docs/labyrinth-validation-cert.md` cites the exact gate and code line.
+
+## The honest line — and what's next
+
+`v1.4` is a **scaled proxy**: a thorough single-session battery that measures and
+extrapolates, not yet a literal 24-hour run on production hardware. **`v1.5` is exactly
+that bar** — the same battery sustained for 24 hours on real KVM, producing an
+auditable evidence bundle (build hash, serial logs, a flat memory timeseries, a
+zero-fault safety scan). The harness is built and self-tested (25 reboots, zero faults,
+zero leak); the literal 24-hour run is the operator's immediate next step. We state this
+plainly so the result is not over-read. *(`docs/v1.5-endurance-cert.md`)*
+
+In parallel, the **`v2.x` compatibility line** runs real, unmodified software inside a
+sotBox — busybox, CPython 3.12, OpenSSL, DOOM, and GTK3 rendering over a native in-OS
+Wayland compositor — because the more real software the maze can run convincingly, the
+better the deception.
+
+## Why it could matter
+
+- Deception built **into the OS at the capability level** is indistinguishable from
+  inside, where user-space tools are not.
+- The seL4 substrate is **formally verified** — the foundation of the deception is
+  itself proven correct.
+- A blue/red/threat-intel team can drop a suspicious binary onto sotOs, run it
+  unmodified, and watch it be detected, deceived, and contained — all on the operator
+  console, all observed by an instrumentation plane (`sottrace`) that is **invisible by
+  construction** (`ptrace` returns "not traced"; there is no in-guest tracer to find).
+
+## Read more
+
+- `README.md` — technical orientation, architecture, build & run.
+- `docs/labyrinth-validation-cert.md` / `-exec-summary.md` — the v1.4 adversarial result.
+- `docs/v1.5-endurance-cert.md` — the 24-hour endurance methodology and evidence bundle.
+- `docs/terminology.md` — the neutral runtime naming reference.
+
+## Contact
+
+BASE4 Security · R&D.
+‹preferred contact email — confirm before submitting›

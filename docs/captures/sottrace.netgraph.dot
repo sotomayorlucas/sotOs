@@ -1,0 +1,14 @@
+digraph sottrace_net {
+  rankdir=LR;
+  "honeypot" [label="honeypot", shape=doublecircle, fillcolor=lightgrey, style=filled];
+  "p1" [label="p1", shape=box];
+  "peer:10.0.2.2:8080" [label="peer:10.0.2.2:8080", shape=ellipse];
+  "peer:198.51.100.7" [label="peer:198.51.100.7 (C2?)", shape=ellipse, fillcolor=red, style=filled];
+  "peer:203.0.113.9" [label="peer:203.0.113.9 (C2?)", shape=ellipse, fillcolor=red, style=filled];
+  "peer:45.77.12.98:443" [label="peer:45.77.12.98:443 (C2?)", shape=ellipse, fillcolor=red, style=filled];
+  "peer:203.0.113.9" -> "honeypot" [label="TLS13 :443 rx=517B"];
+  "peer:203.0.113.9" -> "honeypot" [label="SSH :22 rx=88B"];
+  "peer:198.51.100.7" -> "honeypot" [label="TLS13 :443 rx=512B"];
+  "p1" -> "peer:45.77.12.98:443" [label="CONNECT"];
+  "p1" -> "peer:10.0.2.2:8080" [label="CONNECT"];
+}

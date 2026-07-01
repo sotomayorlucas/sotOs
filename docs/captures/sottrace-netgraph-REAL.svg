@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1420" height="338" viewBox="0 0 1420 338" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace">
+<rect width="1420" height="338" fill="#0b0e14"/>
+<defs><marker id="arr" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#8b949e"/></marker><marker id="arrR" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#f85149"/></marker></defs>
+<text x="40" y="38" font-size="17" fill="#e6edf3" font-weight="bold">sotOs · Operator forensic view — sottrace_netgraph</text>
+<text x="40" y="60" font-size="12" fill="#6b7689">rendered from sottrace.netgraph.dot (the real tool's output). RED = non-RFC1918 peer · the rightmost is the resident payload's C2 beacon.</text>
+<text x="250" y="166" font-size="11.5" fill="#6b7689" text-anchor="middle" font-style="italic">inbound attackers</text>
+<text x="600" y="166" font-size="11.5" fill="#6b7689" text-anchor="middle" font-style="italic">deception host</text>
+<text x="880" y="166" font-size="11.5" fill="#6b7689" text-anchor="middle" font-style="italic">resident process</text>
+<text x="1180" y="166" font-size="11.5" fill="#6b7689" text-anchor="middle" font-style="italic">egress / C2</text>
+<path d="M348,215 C425,215 425,215 502,215" fill="none" stroke="#39414f" stroke-width="1.6" marker-end="url(#arr)" opacity="0.9"/>
+<text x="400" y="166" font-size="10.5" fill="#6cb6ff" text-anchor="middle">HTTPS :443 rx=343B</text>
+<path d="M348,215 C425,215 425,215 502,215" fill="none" stroke="#39414f" stroke-width="1.6" marker-end="url(#arr)" opacity="0.9"/>
+<text x="400" y="181" font-size="10.5" fill="#6cb6ff" text-anchor="middle">? :80 rx=0B</text>
+<path d="M348,215 C425,215 425,215 502,215" fill="none" stroke="#39414f" stroke-width="1.6" marker-end="url(#arr)" opacity="0.9"/>
+<text x="400" y="196" font-size="10.5" fill="#6cb6ff" text-anchor="middle">? :443 rx=0B</text>
+<path d="M348,215 C425,215 425,215 502,215" fill="none" stroke="#39414f" stroke-width="1.6" marker-end="url(#arr)" opacity="0.9"/>
+<text x="400" y="211" font-size="10.5" fill="#6cb6ff" text-anchor="middle">SSH :22 rx=181B</text>
+<path d="M348,215 C425,215 425,215 502,215" fill="none" stroke="#39414f" stroke-width="1.6" marker-end="url(#arr)" opacity="0.9"/>
+<text x="400" y="226" font-size="10.5" fill="#6cb6ff" text-anchor="middle">SSH :22 rx=632B</text>
+<path d="M348,215 C425,215 425,215 502,215" fill="none" stroke="#39414f" stroke-width="1.6" marker-end="url(#arr)" opacity="0.9"/>
+<text x="400" y="241" font-size="10.5" fill="#6cb6ff" text-anchor="middle">SSH :22 rx=181B</text>
+<path d="M348,215 C425,215 425,215 502,215" fill="none" stroke="#39414f" stroke-width="1.6" marker-end="url(#arr)" opacity="0.9"/>
+<text x="400" y="256" font-size="10.5" fill="#6cb6ff" text-anchor="middle">SSH :22 rx=48B</text>
+<rect x="152" y="192" width="196" height="46" rx="23" fill="#11141c" stroke="#2f3a4a" stroke-width="1.6"/>
+<text x="250" y="219" font-size="11.5" fill="#c9d1d9" text-anchor="middle" font-weight="normal">peer:10.0.2.2</text>
+<rect x="502" y="192" width="196" height="46" rx="23" fill="#11141c" stroke="#8b949e" stroke-width="2.4"/>
+<rect x="506" y="196" width="188" height="38" rx="19" fill="none" stroke="#8b949e" stroke-width="1"/>
+<text x="600" y="219" font-size="11.5" fill="#e6edf3" text-anchor="middle" font-weight="bold">honeypot</text>
+</svg>

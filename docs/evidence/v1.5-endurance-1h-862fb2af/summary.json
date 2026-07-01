@@ -1,0 +1,19 @@
+{
+  "milestone": "v1.5.0-24h-real-KVM",
+  "verdict": "PASS",
+  "reasons": "",
+  "elapsed_s": 3614, "duration_target_s": 3600,
+  "boots_launched": 241,
+  "boots_completed_soak": 241,
+  "boots_missing_marker": 0,
+  "longest_single_boot_s": 143,
+  "cumulative_soak_survivors": 70500,
+  "cumulative_reaps": 73216,
+  "restart_rate_spawns_per_hour": 70226.9,
+  "reboot_rate_per_hour": 240.07,
+  "stats_samples": 3131,
+  "root_pages_first": 14, "root_pages_last": 14, "root_pages_delta": 0,
+  "abnormal_faults_total": 0,
+  "drift_gate_pass": 233, "drift_gate_fail": 8, "drift_gate_measured": 241,
+  "final_boot_completed_soak": 1
+}

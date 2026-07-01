@@ -1,0 +1,51 @@
+{
+  "experiment": "T2 · TCP/IP stack fingerprint · same-path SYN-ACK capture set (before/after fix)",
+  "captured_utc": "2026-06-29",
+  "method": "QEMU -netdev user (SLIRP) + -object filter-dump on net0; host triggers a TCP handshake on a hostfwd port; the guest SYN-ACK is recorded pre-NAT (the guest's genuine bytes).",
+  "same_path_control": "Both guests booted on the identical QEMU -netdev user/virtio path; the inbound client SYN is therefore identical (SLIRP, MSS-only).",
+  "captures": {
+    "sotos-synack.pcap": {
+      "sha256": "7f90bc6cc3bebab682c66d53efcc73081473792252ca2a009264149d29b112ea",
+      "subject": "sotOs canary TCP server — POST-FIX (SYN-ACK options mirror the client)",
+      "build": "post-fix working tree on 50a41dd3 (src/sotnet/tcp.c SYN-ACK option mirroring)",
+      "guest_ip": "10.0.2.15",
+      "ports_probed": [80, 443, 22],
+      "result": "SYN-ACK to the MSS-only SLIRP SYN is [mss] only — byte-identical to real Alpine (sig_os 4:*:mss)."
+    },
+    "sotos-synack-prefix.pcap": {
+      "sha256": "04c7056be0ab68265182a2ec7c981458aa8fe7871f53ba84e2e0517bc0ebc0dc",
+      "subject": "sotOs canary TCP server — PRE-FIX bug witness (over-advertises SACK+WS)",
+      "build_commit": "1f6fc1e5",
+      "guest_ip": "10.0.2.15",
+      "ports_probed": [80, 443, 22],
+      "result": "SYN-ACK to the same MSS-only SYN adds unsolicited SACK-permitted + Window-Scale (sig_os 12:10:mss-nop-nop-sackperm-nop-ws) — the documented divergence."
+    },
+    "alpine-3.20-synack.pcap": {
+      "sha256": "efdccbe653455768ac2b34dd5f1bc4b826be22bde82bb82031a733c76e8b9f7f",
+      "subject": "real Alpine Linux 3.20 (linux-lts) — reference kernel",
+      "distro": "Alpine Linux 3.20.10 (alpine-virt)",
+      "kernel": "6.6.134-0-virt",
+      "iso": "alpine-virt-3.20.10-x86_64.iso",
+      "iso_sha256": "d9714f52be6fd14d21cc6ec857bd4aca3875e15931513240d1279c175cfb4dd3",
+      "guest_ip": "10.0.2.15",
+      "ports_probed": [80],
+      "listener": "busybox nc -l -p 80"
+    },
+    "sotos-richsyn-tap.pcap": {
+      "sha256": "4852d363bcf41327f77758542c1040426f78dab1ab1d41def6e3b070454479a3",
+      "subject": "sotOs SYN-ACK to a RICH client SYN over a real tap NIC — POST-FIX (timestamps echoed)",
+      "method": "QEMU -netdev tap (sotos0, vhost=off) + filter-dump; host (Fedora kernel) curl/ssh to 10.7.0.50 sends a SYN offering MSS+SACK+TS+WS.",
+      "guest_ip": "10.7.0.50",
+      "ports_probed": [80, 443, 22],
+      "result": "sotOs SYN-ACK is now [mss,sackOK,TS,nop,ws] (RFC 7323 timestamp echoed, TSecr = the client's TSval) — byte-exact real-Linux TS-on layout. Data segments also carry the TS option (nop,nop,TS). The timestamp tell is closed."
+    },
+    "sotos-richsyn-tap-prefix.pcap": {
+      "sha256": "74dac3fda15ae4c5b1c8dfbb16219bf24fbedb0f6d764e07bbe7c0aca493a129",
+      "subject": "PRE-FIX witness — sotOs dropped the timestamp option on the rich-SYN SYN-ACK",
+      "guest_ip": "10.7.0.50",
+      "ports_probed": [80, 443, 22],
+      "result": "Host SYN offers [mss,sackOK,TS,nop,ws]; pre-fix sotOs SYN-ACK = [mss,nop,nop,sackOK,nop,ws] — DROPPED the timestamp option (the tell this fix closes)."
+    }
+  },
+  "note": "A container shares the host kernel, so it cannot serve as an Alpine-kernel reference; the Alpine capture is a real Alpine 3.20 kernel booted in QEMU. nmap -O / p0f over a non-proxied tap path remain a separate, tool-gated leg (nmap/p0f not installed; tap needs operator privilege), as does the rich-SYN case (timestamp presence / option order)."
+}

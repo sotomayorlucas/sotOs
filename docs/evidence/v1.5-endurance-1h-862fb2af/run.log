@@ -1,0 +1,492 @@
+[14:17:36Z] ============ sotOs v1.5.0-24h-real-KVM · endurance run ============
+[14:17:36Z]   evidence : evidence/v1.5-20260630T141736Z-862fb2af
+[14:17:36Z]   duration : 3600s  ·  per-boot budget : 360s  ·  net-churn : 0
+[14:17:36Z]   commit   : 862fb2af
+[14:17:36Z] build · soak-first temp-edit + force-clean CPIO bundle + just build (rm sotfs.img → defeat persist-coupling) ...
+[14:17:39Z] build OK (soak-first image built; source reverted clean)
+[14:17:40Z] build-manifest.json written (sha256 of the 3 booted artifacts + provenance)
+[14:17:40Z] ---- boot 1 · elapsed 0s / 3600s · faults-so-far 0 ----
+[14:17:49Z] boot 1 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:17:49Z] ---- boot 2 · elapsed 9s / 3600s · faults-so-far 0 ----
+[14:18:07Z] boot 2 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:18:07Z] ---- boot 3 · elapsed 27s / 3600s · faults-so-far 0 ----
+[14:18:24Z] boot 3 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:18:24Z] ---- boot 4 · elapsed 44s / 3600s · faults-so-far 0 ----
+[14:18:41Z] boot 4 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:18:41Z] ---- boot 5 · elapsed 61s / 3600s · faults-so-far 0 ----
+[14:18:50Z] boot 5 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:18:50Z] ---- boot 6 · elapsed 70s / 3600s · faults-so-far 0 ----
+[14:19:08Z] boot 6 done · dur=18s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:19:08Z] ---- boot 7 · elapsed 88s / 3600s · faults-so-far 0 ----
+[14:19:25Z] boot 7 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:19:25Z] ---- boot 8 · elapsed 105s / 3600s · faults-so-far 0 ----
+[14:19:42Z] boot 8 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:19:42Z] ---- boot 9 · elapsed 122s / 3600s · faults-so-far 0 ----
+[14:20:00Z] boot 9 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:20:00Z] ---- boot 10 · elapsed 140s / 3600s · faults-so-far 0 ----
+[14:20:09Z] boot 10 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:20:09Z] ---- boot 11 · elapsed 149s / 3600s · faults-so-far 0 ----
+[14:20:26Z] boot 11 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:20:26Z] ---- boot 12 · elapsed 166s / 3600s · faults-so-far 0 ----
+[14:20:43Z] boot 12 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:20:43Z] ---- boot 13 · elapsed 183s / 3600s · faults-so-far 0 ----
+[14:21:01Z] boot 13 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:21:01Z] ---- boot 14 · elapsed 201s / 3600s · faults-so-far 0 ----
+[14:21:18Z] boot 14 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:21:18Z] ---- boot 15 · elapsed 218s / 3600s · faults-so-far 0 ----
+[14:22:30Z] boot 15 done · dur=72s survivors=0 reaps=304 faults=0 gate=FAIL reached=1
+[14:22:30Z] ---- boot 16 · elapsed 290s / 3600s · faults-so-far 0 ----
+[14:22:48Z] boot 16 done · dur=18s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:22:48Z] ---- boot 17 · elapsed 308s / 3600s · faults-so-far 0 ----
+[14:23:05Z] boot 17 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:23:05Z] ---- boot 18 · elapsed 325s / 3600s · faults-so-far 0 ----
+[14:23:14Z] boot 18 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:23:14Z] ---- boot 19 · elapsed 334s / 3600s · faults-so-far 0 ----
+[14:23:24Z] boot 19 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:23:24Z] ---- boot 20 · elapsed 344s / 3600s · faults-so-far 0 ----
+[14:23:41Z] boot 20 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:23:41Z] ---- boot 21 · elapsed 361s / 3600s · faults-so-far 0 ----
+[14:23:50Z] boot 21 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:23:50Z] ---- boot 22 · elapsed 370s / 3600s · faults-so-far 0 ----
+[14:23:59Z] boot 22 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:23:59Z] ---- boot 23 · elapsed 379s / 3600s · faults-so-far 0 ----
+[14:24:09Z] boot 23 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:24:09Z] ---- boot 24 · elapsed 389s / 3600s · faults-so-far 0 ----
+[14:24:26Z] boot 24 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:24:26Z] ---- boot 25 · elapsed 406s / 3600s · faults-so-far 0 ----
+[14:24:37Z] boot 25 done · dur=11s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:24:37Z] ---- boot 26 · elapsed 417s / 3600s · faults-so-far 0 ----
+[14:24:46Z] boot 26 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:24:46Z] ---- boot 27 · elapsed 426s / 3600s · faults-so-far 0 ----
+[14:25:04Z] boot 27 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:25:04Z] ---- boot 28 · elapsed 444s / 3600s · faults-so-far 0 ----
+[14:25:21Z] boot 28 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:25:21Z] ---- boot 29 · elapsed 461s / 3600s · faults-so-far 0 ----
+[14:25:30Z] boot 29 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:25:30Z] ---- boot 30 · elapsed 470s / 3600s · faults-so-far 0 ----
+[14:25:48Z] boot 30 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:25:48Z] ---- boot 31 · elapsed 488s / 3600s · faults-so-far 0 ----
+[14:26:05Z] boot 31 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:26:05Z] ---- boot 32 · elapsed 505s / 3600s · faults-so-far 0 ----
+[14:26:14Z] boot 32 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:26:14Z] ---- boot 33 · elapsed 514s / 3600s · faults-so-far 0 ----
+[14:26:31Z] boot 33 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:26:31Z] ---- boot 34 · elapsed 531s / 3600s · faults-so-far 0 ----
+[14:26:41Z] boot 34 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:26:41Z] ---- boot 35 · elapsed 541s / 3600s · faults-so-far 0 ----
+[14:26:54Z] boot 35 done · dur=13s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:26:54Z] ---- boot 36 · elapsed 554s / 3600s · faults-so-far 0 ----
+[14:27:11Z] boot 36 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:27:11Z] ---- boot 37 · elapsed 571s / 3600s · faults-so-far 0 ----
+[14:27:28Z] boot 37 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:27:28Z] ---- boot 38 · elapsed 588s / 3600s · faults-so-far 0 ----
+[14:29:51Z] boot 38 done · dur=143s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:29:51Z] ---- boot 39 · elapsed 731s / 3600s · faults-so-far 0 ----
+[14:30:02Z] boot 39 done · dur=11s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:30:02Z] ---- boot 40 · elapsed 742s / 3600s · faults-so-far 0 ----
+[14:30:16Z] boot 40 done · dur=13s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:30:16Z] ---- boot 41 · elapsed 756s / 3600s · faults-so-far 0 ----
+[14:30:25Z] boot 41 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:30:25Z] ---- boot 42 · elapsed 765s / 3600s · faults-so-far 0 ----
+[14:30:34Z] boot 42 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:30:34Z] ---- boot 43 · elapsed 774s / 3600s · faults-so-far 0 ----
+[14:30:51Z] boot 43 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:30:51Z] ---- boot 44 · elapsed 791s / 3600s · faults-so-far 0 ----
+[14:31:01Z] boot 44 done · dur=10s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:31:01Z] ---- boot 45 · elapsed 801s / 3600s · faults-so-far 0 ----
+[14:31:10Z] boot 45 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:31:10Z] ---- boot 46 · elapsed 810s / 3600s · faults-so-far 0 ----
+[14:31:19Z] boot 46 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:31:19Z] ---- boot 47 · elapsed 819s / 3600s · faults-so-far 0 ----
+[14:31:29Z] boot 47 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:31:29Z] ---- boot 48 · elapsed 829s / 3600s · faults-so-far 0 ----
+[14:31:46Z] boot 48 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:31:46Z] ---- boot 49 · elapsed 846s / 3600s · faults-so-far 0 ----
+[14:32:03Z] boot 49 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:32:03Z] ---- boot 50 · elapsed 863s / 3600s · faults-so-far 0 ----
+[14:32:20Z] boot 50 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:32:20Z] ---- boot 51 · elapsed 880s / 3600s · faults-so-far 0 ----
+[14:32:30Z] boot 51 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:32:30Z] ---- boot 52 · elapsed 890s / 3600s · faults-so-far 0 ----
+[14:32:39Z] boot 52 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:32:39Z] ---- boot 53 · elapsed 899s / 3600s · faults-so-far 0 ----
+[14:32:56Z] boot 53 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:32:56Z] ---- boot 54 · elapsed 916s / 3600s · faults-so-far 0 ----
+[14:33:11Z] boot 54 done · dur=15s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:33:11Z] ---- boot 55 · elapsed 931s / 3600s · faults-so-far 0 ----
+[14:33:29Z] boot 55 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:33:29Z] ---- boot 56 · elapsed 949s / 3600s · faults-so-far 0 ----
+[14:33:38Z] boot 56 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:33:38Z] ---- boot 57 · elapsed 958s / 3600s · faults-so-far 0 ----
+[14:33:55Z] boot 57 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:33:55Z] ---- boot 58 · elapsed 975s / 3600s · faults-so-far 0 ----
+[14:34:13Z] boot 58 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:34:13Z] ---- boot 59 · elapsed 993s / 3600s · faults-so-far 0 ----
+[14:34:30Z] boot 59 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:34:30Z] ---- boot 60 · elapsed 1010s / 3600s · faults-so-far 0 ----
+[14:34:47Z] boot 60 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:34:47Z] ---- boot 61 · elapsed 1027s / 3600s · faults-so-far 0 ----
+[14:34:56Z] boot 61 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:34:56Z] ---- boot 62 · elapsed 1036s / 3600s · faults-so-far 0 ----
+[14:35:06Z] boot 62 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:35:06Z] ---- boot 63 · elapsed 1046s / 3600s · faults-so-far 0 ----
+[14:35:17Z] boot 63 done · dur=11s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:35:17Z] ---- boot 64 · elapsed 1057s / 3600s · faults-so-far 0 ----
+[14:35:26Z] boot 64 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:35:26Z] ---- boot 65 · elapsed 1066s / 3600s · faults-so-far 0 ----
+[14:35:35Z] boot 65 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:35:35Z] ---- boot 66 · elapsed 1075s / 3600s · faults-so-far 0 ----
+[14:35:47Z] boot 66 done · dur=11s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:35:47Z] ---- boot 67 · elapsed 1087s / 3600s · faults-so-far 0 ----
+[14:35:56Z] boot 67 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:35:56Z] ---- boot 68 · elapsed 1096s / 3600s · faults-so-far 0 ----
+[14:36:05Z] boot 68 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:36:05Z] ---- boot 69 · elapsed 1105s / 3600s · faults-so-far 0 ----
+[14:36:22Z] boot 69 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:36:22Z] ---- boot 70 · elapsed 1122s / 3600s · faults-so-far 0 ----
+[14:36:32Z] boot 70 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:36:32Z] ---- boot 71 · elapsed 1132s / 3600s · faults-so-far 0 ----
+[14:36:49Z] boot 71 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:36:49Z] ---- boot 72 · elapsed 1149s / 3600s · faults-so-far 0 ----
+[14:37:06Z] boot 72 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:37:06Z] ---- boot 73 · elapsed 1166s / 3600s · faults-so-far 0 ----
+[14:37:24Z] boot 73 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:37:24Z] ---- boot 74 · elapsed 1184s / 3600s · faults-so-far 0 ----
+[14:37:41Z] boot 74 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:37:41Z] ---- boot 75 · elapsed 1201s / 3600s · faults-so-far 0 ----
+[14:37:58Z] boot 75 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:37:58Z] ---- boot 76 · elapsed 1218s / 3600s · faults-so-far 0 ----
+[14:38:09Z] boot 76 done · dur=11s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:38:09Z] ---- boot 77 · elapsed 1229s / 3600s · faults-so-far 0 ----
+[14:38:27Z] boot 77 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:38:27Z] ---- boot 78 · elapsed 1247s / 3600s · faults-so-far 0 ----
+[14:38:36Z] boot 78 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:38:36Z] ---- boot 79 · elapsed 1256s / 3600s · faults-so-far 0 ----
+[14:38:45Z] boot 79 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:38:45Z] ---- boot 80 · elapsed 1265s / 3600s · faults-so-far 0 ----
+[14:39:48Z] boot 80 done · dur=62s survivors=0 reaps=304 faults=0 gate=FAIL reached=1
+[14:39:48Z] ---- boot 81 · elapsed 1328s / 3600s · faults-so-far 0 ----
+[14:40:05Z] boot 81 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:40:05Z] ---- boot 82 · elapsed 1345s / 3600s · faults-so-far 0 ----
+[14:40:14Z] boot 82 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:40:14Z] ---- boot 83 · elapsed 1354s / 3600s · faults-so-far 0 ----
+[14:40:23Z] boot 83 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:40:23Z] ---- boot 84 · elapsed 1363s / 3600s · faults-so-far 0 ----
+[14:40:41Z] boot 84 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:40:41Z] ---- boot 85 · elapsed 1381s / 3600s · faults-so-far 0 ----
+[14:40:50Z] boot 85 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:40:50Z] ---- boot 86 · elapsed 1390s / 3600s · faults-so-far 0 ----
+[14:40:59Z] boot 86 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:40:59Z] ---- boot 87 · elapsed 1399s / 3600s · faults-so-far 0 ----
+[14:41:16Z] boot 87 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:41:17Z] ---- boot 88 · elapsed 1417s / 3600s · faults-so-far 0 ----
+[14:41:34Z] boot 88 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:41:34Z] ---- boot 89 · elapsed 1434s / 3600s · faults-so-far 0 ----
+[14:41:51Z] boot 89 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:41:51Z] ---- boot 90 · elapsed 1451s / 3600s · faults-so-far 0 ----
+[14:42:00Z] boot 90 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:42:00Z] ---- boot 91 · elapsed 1460s / 3600s · faults-so-far 0 ----
+[14:42:10Z] boot 91 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:42:10Z] ---- boot 92 · elapsed 1470s / 3600s · faults-so-far 0 ----
+[14:42:19Z] boot 92 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:42:19Z] ---- boot 93 · elapsed 1479s / 3600s · faults-so-far 0 ----
+[14:42:28Z] boot 93 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:42:28Z] ---- boot 94 · elapsed 1488s / 3600s · faults-so-far 0 ----
+[14:42:37Z] boot 94 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:42:37Z] ---- boot 95 · elapsed 1497s / 3600s · faults-so-far 0 ----
+[14:42:55Z] boot 95 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:42:55Z] ---- boot 96 · elapsed 1515s / 3600s · faults-so-far 0 ----
+[14:43:04Z] boot 96 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:43:04Z] ---- boot 97 · elapsed 1524s / 3600s · faults-so-far 0 ----
+[14:43:21Z] boot 97 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:43:21Z] ---- boot 98 · elapsed 1541s / 3600s · faults-so-far 0 ----
+[14:43:38Z] boot 98 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:43:38Z] ---- boot 99 · elapsed 1558s / 3600s · faults-so-far 0 ----
+[14:43:56Z] boot 99 done · dur=18s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:43:56Z] ---- boot 100 · elapsed 1576s / 3600s · faults-so-far 0 ----
+[14:44:05Z] boot 100 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:44:05Z] ---- boot 101 · elapsed 1585s / 3600s · faults-so-far 0 ----
+[14:44:14Z] boot 101 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:44:14Z] ---- boot 102 · elapsed 1594s / 3600s · faults-so-far 0 ----
+[14:44:32Z] boot 102 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:44:32Z] ---- boot 103 · elapsed 1612s / 3600s · faults-so-far 0 ----
+[14:44:41Z] boot 103 done · dur=9s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:44:41Z] ---- boot 104 · elapsed 1621s / 3600s · faults-so-far 0 ----
+[14:44:50Z] boot 104 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:44:50Z] ---- boot 105 · elapsed 1630s / 3600s · faults-so-far 0 ----
+[14:44:59Z] boot 105 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:44:59Z] ---- boot 106 · elapsed 1639s / 3600s · faults-so-far 0 ----
+[14:45:17Z] boot 106 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:45:17Z] ---- boot 107 · elapsed 1657s / 3600s · faults-so-far 0 ----
+[14:45:26Z] boot 107 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:45:26Z] ---- boot 108 · elapsed 1666s / 3600s · faults-so-far 0 ----
+[14:45:43Z] boot 108 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:45:43Z] ---- boot 109 · elapsed 1683s / 3600s · faults-so-far 0 ----
+[14:46:00Z] boot 109 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:46:00Z] ---- boot 110 · elapsed 1700s / 3600s · faults-so-far 0 ----
+[14:46:10Z] boot 110 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:46:10Z] ---- boot 111 · elapsed 1710s / 3600s · faults-so-far 0 ----
+[14:46:19Z] boot 111 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:46:19Z] ---- boot 112 · elapsed 1719s / 3600s · faults-so-far 0 ----
+[14:46:36Z] boot 112 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:46:36Z] ---- boot 113 · elapsed 1736s / 3600s · faults-so-far 0 ----
+[14:46:53Z] boot 113 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:46:53Z] ---- boot 114 · elapsed 1753s / 3600s · faults-so-far 0 ----
+[14:47:03Z] boot 114 done · dur=10s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:47:03Z] ---- boot 115 · elapsed 1763s / 3600s · faults-so-far 0 ----
+[14:47:20Z] boot 115 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:47:20Z] ---- boot 116 · elapsed 1780s / 3600s · faults-so-far 0 ----
+[14:47:37Z] boot 116 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:47:37Z] ---- boot 117 · elapsed 1797s / 3600s · faults-so-far 0 ----
+[14:47:47Z] boot 117 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:47:47Z] ---- boot 118 · elapsed 1807s / 3600s · faults-so-far 0 ----
+[14:48:04Z] boot 118 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:48:04Z] ---- boot 119 · elapsed 1824s / 3600s · faults-so-far 0 ----
+[14:48:21Z] boot 119 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:48:21Z] ---- boot 120 · elapsed 1841s / 3600s · faults-so-far 0 ----
+[14:48:38Z] boot 120 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:48:38Z] ---- boot 121 · elapsed 1858s / 3600s · faults-so-far 0 ----
+[14:48:56Z] boot 121 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:48:56Z] ---- boot 122 · elapsed 1876s / 3600s · faults-so-far 0 ----
+[14:49:05Z] boot 122 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:49:05Z] ---- boot 123 · elapsed 1885s / 3600s · faults-so-far 0 ----
+[14:49:14Z] boot 123 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:49:14Z] ---- boot 124 · elapsed 1894s / 3600s · faults-so-far 0 ----
+[14:49:23Z] boot 124 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:49:23Z] ---- boot 125 · elapsed 1903s / 3600s · faults-so-far 0 ----
+[14:49:33Z] boot 125 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:49:33Z] ---- boot 126 · elapsed 1913s / 3600s · faults-so-far 0 ----
+[14:49:50Z] boot 126 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:49:50Z] ---- boot 127 · elapsed 1930s / 3600s · faults-so-far 0 ----
+[14:49:59Z] boot 127 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:49:59Z] ---- boot 128 · elapsed 1939s / 3600s · faults-so-far 0 ----
+[14:51:18Z] boot 128 done · dur=79s survivors=0 reaps=304 faults=0 gate=FAIL reached=1
+[14:51:18Z] ---- boot 129 · elapsed 2018s / 3600s · faults-so-far 0 ----
+[14:51:27Z] boot 129 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:51:27Z] ---- boot 130 · elapsed 2027s / 3600s · faults-so-far 0 ----
+[14:51:36Z] boot 130 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:51:36Z] ---- boot 131 · elapsed 2036s / 3600s · faults-so-far 0 ----
+[14:51:46Z] boot 131 done · dur=9s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:51:46Z] ---- boot 132 · elapsed 2046s / 3600s · faults-so-far 0 ----
+[14:52:03Z] boot 132 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:52:03Z] ---- boot 133 · elapsed 2063s / 3600s · faults-so-far 0 ----
+[14:52:20Z] boot 133 done · dur=17s survivors=300 reaps=302 faults=0 gate=PASS reached=1
+[14:52:20Z] ---- boot 134 · elapsed 2080s / 3600s · faults-so-far 0 ----
+[14:52:37Z] boot 134 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:52:37Z] ---- boot 135 · elapsed 2097s / 3600s · faults-so-far 0 ----
+[14:52:47Z] boot 135 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:52:47Z] ---- boot 136 · elapsed 2107s / 3600s · faults-so-far 0 ----
+[14:52:56Z] boot 136 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:52:56Z] ---- boot 137 · elapsed 2116s / 3600s · faults-so-far 0 ----
+[14:53:05Z] boot 137 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:53:05Z] ---- boot 138 · elapsed 2125s / 3600s · faults-so-far 0 ----
+[14:53:14Z] boot 138 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:53:14Z] ---- boot 139 · elapsed 2134s / 3600s · faults-so-far 0 ----
+[14:53:24Z] boot 139 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:53:24Z] ---- boot 140 · elapsed 2144s / 3600s · faults-so-far 0 ----
+[14:53:33Z] boot 140 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:53:33Z] ---- boot 141 · elapsed 2153s / 3600s · faults-so-far 0 ----
+[14:53:50Z] boot 141 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:53:50Z] ---- boot 142 · elapsed 2170s / 3600s · faults-so-far 0 ----
+[14:54:01Z] boot 142 done · dur=11s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:54:01Z] ---- boot 143 · elapsed 2181s / 3600s · faults-so-far 0 ----
+[14:54:15Z] boot 143 done · dur=14s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:54:15Z] ---- boot 144 · elapsed 2195s / 3600s · faults-so-far 0 ----
+[14:54:24Z] boot 144 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:54:24Z] ---- boot 145 · elapsed 2204s / 3600s · faults-so-far 0 ----
+[14:54:33Z] boot 145 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:54:33Z] ---- boot 146 · elapsed 2213s / 3600s · faults-so-far 0 ----
+[14:54:51Z] boot 146 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:54:51Z] ---- boot 147 · elapsed 2231s / 3600s · faults-so-far 0 ----
+[14:55:00Z] boot 147 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:55:00Z] ---- boot 148 · elapsed 2240s / 3600s · faults-so-far 0 ----
+[14:55:09Z] boot 148 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:55:09Z] ---- boot 149 · elapsed 2249s / 3600s · faults-so-far 0 ----
+[14:55:18Z] boot 149 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:55:18Z] ---- boot 150 · elapsed 2258s / 3600s · faults-so-far 0 ----
+[14:55:30Z] boot 150 done · dur=11s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:55:30Z] ---- boot 151 · elapsed 2270s / 3600s · faults-so-far 0 ----
+[14:55:39Z] boot 151 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:55:39Z] ---- boot 152 · elapsed 2279s / 3600s · faults-so-far 0 ----
+[14:55:50Z] boot 152 done · dur=11s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:55:50Z] ---- boot 153 · elapsed 2290s / 3600s · faults-so-far 0 ----
+[14:56:07Z] boot 153 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:56:07Z] ---- boot 154 · elapsed 2307s / 3600s · faults-so-far 0 ----
+[14:56:17Z] boot 154 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:56:17Z] ---- boot 155 · elapsed 2317s / 3600s · faults-so-far 0 ----
+[14:56:34Z] boot 155 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:56:34Z] ---- boot 156 · elapsed 2334s / 3600s · faults-so-far 0 ----
+[14:56:51Z] boot 156 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:56:51Z] ---- boot 157 · elapsed 2351s / 3600s · faults-so-far 0 ----
+[14:57:00Z] boot 157 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:57:00Z] ---- boot 158 · elapsed 2360s / 3600s · faults-so-far 0 ----
+[14:57:18Z] boot 158 done · dur=17s survivors=300 reaps=302 faults=0 gate=PASS reached=1
+[14:57:18Z] ---- boot 159 · elapsed 2378s / 3600s · faults-so-far 0 ----
+[14:57:27Z] boot 159 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:57:27Z] ---- boot 160 · elapsed 2387s / 3600s · faults-so-far 0 ----
+[14:57:44Z] boot 160 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:57:44Z] ---- boot 161 · elapsed 2404s / 3600s · faults-so-far 0 ----
+[14:58:01Z] boot 161 done · dur=17s survivors=300 reaps=302 faults=0 gate=FAIL reached=1
+[14:58:01Z] ---- boot 162 · elapsed 2421s / 3600s · faults-so-far 0 ----
+[14:58:11Z] boot 162 done · dur=10s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[14:58:11Z] ---- boot 163 · elapsed 2431s / 3600s · faults-so-far 0 ----
+[14:58:28Z] boot 163 done · dur=17s survivors=300 reaps=302 faults=0 gate=PASS reached=1
+[14:58:28Z] ---- boot 164 · elapsed 2448s / 3600s · faults-so-far 0 ----
+[14:58:45Z] boot 164 done · dur=17s survivors=300 reaps=301 faults=0 gate=FAIL reached=1
+[14:58:45Z] ---- boot 165 · elapsed 2465s / 3600s · faults-so-far 0 ----
+[14:59:03Z] boot 165 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:59:03Z] ---- boot 166 · elapsed 2483s / 3600s · faults-so-far 0 ----
+[14:59:20Z] boot 166 done · dur=17s survivors=300 reaps=302 faults=0 gate=PASS reached=1
+[14:59:20Z] ---- boot 167 · elapsed 2500s / 3600s · faults-so-far 0 ----
+[14:59:29Z] boot 167 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:59:29Z] ---- boot 168 · elapsed 2509s / 3600s · faults-so-far 0 ----
+[14:59:46Z] boot 168 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:59:46Z] ---- boot 169 · elapsed 2526s / 3600s · faults-so-far 0 ----
+[14:59:56Z] boot 169 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[14:59:56Z] ---- boot 170 · elapsed 2536s / 3600s · faults-so-far 0 ----
+[15:01:14Z] boot 170 done · dur=78s survivors=0 reaps=304 faults=0 gate=FAIL reached=1
+[15:01:14Z] ---- boot 171 · elapsed 2614s / 3600s · faults-so-far 0 ----
+[15:01:31Z] boot 171 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:01:31Z] ---- boot 172 · elapsed 2631s / 3600s · faults-so-far 0 ----
+[15:01:49Z] boot 172 done · dur=18s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:01:49Z] ---- boot 173 · elapsed 2649s / 3600s · faults-so-far 0 ----
+[15:01:58Z] boot 173 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:01:58Z] ---- boot 174 · elapsed 2658s / 3600s · faults-so-far 0 ----
+[15:02:07Z] boot 174 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:02:07Z] ---- boot 175 · elapsed 2667s / 3600s · faults-so-far 0 ----
+[15:02:56Z] boot 175 done · dur=48s survivors=0 reaps=304 faults=0 gate=FAIL reached=1
+[15:02:56Z] ---- boot 176 · elapsed 2716s / 3600s · faults-so-far 0 ----
+[15:03:13Z] boot 176 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:03:13Z] ---- boot 177 · elapsed 2733s / 3600s · faults-so-far 0 ----
+[15:03:22Z] boot 177 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:03:22Z] ---- boot 178 · elapsed 2742s / 3600s · faults-so-far 0 ----
+[15:03:31Z] boot 178 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:03:31Z] ---- boot 179 · elapsed 2751s / 3600s · faults-so-far 0 ----
+[15:03:41Z] boot 179 done · dur=10s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:03:41Z] ---- boot 180 · elapsed 2761s / 3600s · faults-so-far 0 ----
+[15:03:58Z] boot 180 done · dur=17s survivors=300 reaps=302 faults=0 gate=PASS reached=1
+[15:03:58Z] ---- boot 181 · elapsed 2778s / 3600s · faults-so-far 0 ----
+[15:04:07Z] boot 181 done · dur=9s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:04:07Z] ---- boot 182 · elapsed 2787s / 3600s · faults-so-far 0 ----
+[15:04:17Z] boot 182 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:04:17Z] ---- boot 183 · elapsed 2797s / 3600s · faults-so-far 0 ----
+[15:04:26Z] boot 183 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:04:26Z] ---- boot 184 · elapsed 2806s / 3600s · faults-so-far 0 ----
+[15:04:35Z] boot 184 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:04:35Z] ---- boot 185 · elapsed 2815s / 3600s · faults-so-far 0 ----
+[15:04:44Z] boot 185 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:04:44Z] ---- boot 186 · elapsed 2824s / 3600s · faults-so-far 0 ----
+[15:05:02Z] boot 186 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:05:02Z] ---- boot 187 · elapsed 2842s / 3600s · faults-so-far 0 ----
+[15:05:19Z] boot 187 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:05:19Z] ---- boot 188 · elapsed 2859s / 3600s · faults-so-far 0 ----
+[15:05:28Z] boot 188 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:05:28Z] ---- boot 189 · elapsed 2868s / 3600s · faults-so-far 0 ----
+[15:05:37Z] boot 189 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:05:37Z] ---- boot 190 · elapsed 2877s / 3600s · faults-so-far 0 ----
+[15:05:55Z] boot 190 done · dur=17s survivors=300 reaps=302 faults=0 gate=PASS reached=1
+[15:05:55Z] ---- boot 191 · elapsed 2895s / 3600s · faults-so-far 0 ----
+[15:06:12Z] boot 191 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:06:12Z] ---- boot 192 · elapsed 2912s / 3600s · faults-so-far 0 ----
+[15:06:29Z] boot 192 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:06:29Z] ---- boot 193 · elapsed 2929s / 3600s · faults-so-far 0 ----
+[15:06:38Z] boot 193 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:06:38Z] ---- boot 194 · elapsed 2938s / 3600s · faults-so-far 0 ----
+[15:06:48Z] boot 194 done · dur=10s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:06:48Z] ---- boot 195 · elapsed 2948s / 3600s · faults-so-far 0 ----
+[15:07:05Z] boot 195 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:07:05Z] ---- boot 196 · elapsed 2965s / 3600s · faults-so-far 0 ----
+[15:07:14Z] boot 196 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:07:14Z] ---- boot 197 · elapsed 2974s / 3600s · faults-so-far 0 ----
+[15:07:24Z] boot 197 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:07:24Z] ---- boot 198 · elapsed 2984s / 3600s · faults-so-far 0 ----
+[15:07:41Z] boot 198 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:07:41Z] ---- boot 199 · elapsed 3001s / 3600s · faults-so-far 0 ----
+[15:07:50Z] boot 199 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:07:50Z] ---- boot 200 · elapsed 3010s / 3600s · faults-so-far 0 ----
+[15:08:07Z] boot 200 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:08:07Z] ---- boot 201 · elapsed 3027s / 3600s · faults-so-far 0 ----
+[15:08:17Z] boot 201 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:08:17Z] ---- boot 202 · elapsed 3037s / 3600s · faults-so-far 0 ----
+[15:08:28Z] boot 202 done · dur=11s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:08:28Z] ---- boot 203 · elapsed 3048s / 3600s · faults-so-far 0 ----
+[15:08:37Z] boot 203 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:08:37Z] ---- boot 204 · elapsed 3057s / 3600s · faults-so-far 0 ----
+[15:08:46Z] boot 204 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:08:46Z] ---- boot 205 · elapsed 3066s / 3600s · faults-so-far 0 ----
+[15:08:56Z] boot 205 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:08:56Z] ---- boot 206 · elapsed 3076s / 3600s · faults-so-far 0 ----
+[15:09:13Z] boot 206 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:09:13Z] ---- boot 207 · elapsed 3093s / 3600s · faults-so-far 0 ----
+[15:09:22Z] boot 207 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:09:22Z] ---- boot 208 · elapsed 3102s / 3600s · faults-so-far 0 ----
+[15:09:39Z] boot 208 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:09:39Z] ---- boot 209 · elapsed 3119s / 3600s · faults-so-far 0 ----
+[15:09:49Z] boot 209 done · dur=10s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:09:49Z] ---- boot 210 · elapsed 3129s / 3600s · faults-so-far 0 ----
+[15:09:58Z] boot 210 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:09:58Z] ---- boot 211 · elapsed 3138s / 3600s · faults-so-far 0 ----
+[15:10:07Z] boot 211 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:10:07Z] ---- boot 212 · elapsed 3147s / 3600s · faults-so-far 0 ----
+[15:10:16Z] boot 212 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:10:17Z] ---- boot 213 · elapsed 3157s / 3600s · faults-so-far 0 ----
+[15:10:34Z] boot 213 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:10:34Z] ---- boot 214 · elapsed 3174s / 3600s · faults-so-far 0 ----
+[15:10:51Z] boot 214 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:10:51Z] ---- boot 215 · elapsed 3191s / 3600s · faults-so-far 0 ----
+[15:11:08Z] boot 215 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:11:08Z] ---- boot 216 · elapsed 3208s / 3600s · faults-so-far 0 ----
+[15:11:18Z] boot 216 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:11:18Z] ---- boot 217 · elapsed 3218s / 3600s · faults-so-far 0 ----
+[15:11:27Z] boot 217 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:11:27Z] ---- boot 218 · elapsed 3227s / 3600s · faults-so-far 0 ----
+[15:11:36Z] boot 218 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:11:36Z] ---- boot 219 · elapsed 3236s / 3600s · faults-so-far 0 ----
+[15:11:45Z] boot 219 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:11:45Z] ---- boot 220 · elapsed 3245s / 3600s · faults-so-far 0 ----
+[15:12:03Z] boot 220 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:12:03Z] ---- boot 221 · elapsed 3263s / 3600s · faults-so-far 0 ----
+[15:12:20Z] boot 221 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:12:20Z] ---- boot 222 · elapsed 3280s / 3600s · faults-so-far 0 ----
+[15:12:29Z] boot 222 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:12:29Z] ---- boot 223 · elapsed 3289s / 3600s · faults-so-far 0 ----
+[15:12:46Z] boot 223 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:12:46Z] ---- boot 224 · elapsed 3306s / 3600s · faults-so-far 0 ----
+[15:14:04Z] boot 224 done · dur=78s survivors=0 reaps=304 faults=0 gate=FAIL reached=1
+[15:14:04Z] ---- boot 225 · elapsed 3384s / 3600s · faults-so-far 0 ----
+[15:14:21Z] boot 225 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:14:21Z] ---- boot 226 · elapsed 3401s / 3600s · faults-so-far 0 ----
+[15:14:39Z] boot 226 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:14:39Z] ---- boot 227 · elapsed 3419s / 3600s · faults-so-far 0 ----
+[15:14:48Z] boot 227 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:14:48Z] ---- boot 228 · elapsed 3428s / 3600s · faults-so-far 0 ----
+[15:15:05Z] boot 228 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:15:05Z] ---- boot 229 · elapsed 3445s / 3600s · faults-so-far 0 ----
+[15:15:22Z] boot 229 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:15:22Z] ---- boot 230 · elapsed 3462s / 3600s · faults-so-far 0 ----
+[15:15:40Z] boot 230 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:15:40Z] ---- boot 231 · elapsed 3480s / 3600s · faults-so-far 0 ----
+[15:15:49Z] boot 231 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:15:49Z] ---- boot 232 · elapsed 3489s / 3600s · faults-so-far 0 ----
+[15:16:06Z] boot 232 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:16:06Z] ---- boot 233 · elapsed 3506s / 3600s · faults-so-far 0 ----
+[15:16:15Z] boot 233 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:16:16Z] ---- boot 234 · elapsed 3516s / 3600s · faults-so-far 0 ----
+[15:16:25Z] boot 234 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:16:25Z] ---- boot 235 · elapsed 3525s / 3600s · faults-so-far 0 ----
+[15:16:42Z] boot 235 done · dur=17s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:16:42Z] ---- boot 236 · elapsed 3542s / 3600s · faults-so-far 0 ----
+[15:16:51Z] boot 236 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:16:51Z] ---- boot 237 · elapsed 3551s / 3600s · faults-so-far 0 ----
+[15:17:01Z] boot 237 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:17:01Z] ---- boot 238 · elapsed 3561s / 3600s · faults-so-far 0 ----
+[15:17:10Z] boot 238 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:17:10Z] ---- boot 239 · elapsed 3570s / 3600s · faults-so-far 0 ----
+[15:17:27Z] boot 239 done · dur=17s survivors=300 reaps=302 faults=0 gate=PASS reached=1
+[15:17:27Z] ---- boot 240 · elapsed 3587s / 3600s · faults-so-far 0 ----
+[15:17:36Z] boot 240 done · dur=9s survivors=300 reaps=304 faults=0 gate=PASS reached=1
+[15:17:36Z] ---- boot 241 · elapsed 3596s / 3600s · faults-so-far 0 ----
+[15:17:54Z] boot 241 done · dur=17s survivors=300 reaps=303 faults=0 gate=PASS reached=1
+[15:17:54Z] ================ v1.5 ENDURANCE: PASS ================
+[15:17:54Z]   boots=241 completed=241 survivors=70500 reaps=73216 faults=0 drift-gate=233/241
+[15:17:54Z]   evidence bundle: evidence/v1.5-20260630T141736Z-862fb2af  (REPORT.md · summary.json · counters.csv · restarts.csv · build-manifest.json)
