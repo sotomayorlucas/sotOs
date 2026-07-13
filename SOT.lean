@@ -1,9 +1,10 @@
 import Mathlib
 
 /-!
-# Sufficient Observer Theory - V1 deterministic validation kernel
+# Sufficient Observer Theory — deterministic validation kernel
 
 This file formalizes the deterministic core of M1/M3:
+
 * contextual equivalence;
 * the universal quotient and induced context updates;
 * its universal property relative to every exact repair;
@@ -26,10 +27,10 @@ structure ContextSystem where
   assoc : ∀ {i j k l} (c : Hom i j) (d : Hom j k) (e : Hom k l),
     comp (comp c d) e = comp c (comp d e)
   State : Obj → Type w
-  map : {i j : Obj} → Hom i j → State i → State j
-  map_id : ∀ (i : Obj) (x : State i), map (id i) x = x
-  map_comp : ∀ {i j k} (c : Hom i j) (d : Hom j k) (x : State i),
-    map (comp c d) x = map d (map c x)
+  act : {i j : Obj} → Hom i j → State i → State j
+  act_id : ∀ (i : Obj) (x : State i), act (id i) x = x
+  act_comp : ∀ {i j k} (c : Hom i j) (d : Hom j k) (x : State i),
+    act (comp c d) x = act d (act c x)
 
 structure Problem (C : ContextSystem) where
   Base : C.Obj → Type uA
@@ -37,95 +38,96 @@ structure Problem (C : ContextSystem) where
   observe : (i : C.Obj) → C.State i → Base i
   behavior : (i : C.Obj) → C.State i → Beh i
 
-variable {C : ContextSystem} (P : Problem C)
+variable {C : ContextSystem}
 
-def ContextualEq {i : C.Obj} (x y : C.State i) : Prop :=
+def ContextualEq (P : Problem C) {i : C.Obj} (x y : C.State i) : Prop :=
   ∀ {j : C.Obj} (c : C.Hom i j),
-    P.observe j (C.map c x) = P.observe j (C.map c y) ∧
-    P.behavior j (C.map c x) = P.behavior j (C.map c y)
+    P.observe j (C.act c x) = P.observe j (C.act c y) ∧
+    P.behavior j (C.act c x) = P.behavior j (C.act c y)
 
-@[refl] theorem contextualEq_refl {i : C.Obj} (x : C.State i) :
-    P.ContextualEq x x := by
+@[refl] theorem contextualEq_refl (P : Problem C) {i : C.Obj} (x : C.State i) :
+    ContextualEq P x x := by
   intro j c
   exact ⟨rfl, rfl⟩
 
-@[symm] theorem contextualEq_symm {i : C.Obj} {x y : C.State i}
-    (h : P.ContextualEq x y) : P.ContextualEq y x := by
+@[symm] theorem contextualEq_symm (P : Problem C) {i : C.Obj} {x y : C.State i}
+    (h : ContextualEq P x y) : ContextualEq P y x := by
   intro j c
   exact ⟨(h c).1.symm, (h c).2.symm⟩
 
-@[trans] theorem contextualEq_trans {i : C.Obj} {x y z : C.State i}
-    (hxy : P.ContextualEq x y) (hyz : P.ContextualEq y z) :
-    P.ContextualEq x z := by
+@[trans] theorem contextualEq_trans (P : Problem C) {i : C.Obj} {x y z : C.State i}
+    (hxy : ContextualEq P x y) (hyz : ContextualEq P y z) :
+    ContextualEq P x z := by
   intro j c
   exact ⟨(hxy c).1.trans (hyz c).1, (hxy c).2.trans (hyz c).2⟩
 
-def contextualSetoid (i : C.Obj) : Setoid (C.State i) where
-  r := P.ContextualEq
-  iseqv := ⟨P.contextualEq_refl, P.contextualEq_symm, P.contextualEq_trans⟩
+def contextualSetoid (P : Problem C) (i : C.Obj) : Setoid (C.State i) where
+  r := ContextualEq P
+  iseqv := ⟨contextualEq_refl P, contextualEq_symm P, contextualEq_trans P⟩
 
-abbrev UniversalRepair (i : C.Obj) := Quotient (P.contextualSetoid i)
+abbrev UniversalRepair (P : Problem C) (i : C.Obj) := Quotient (contextualSetoid P i)
 
-def quotientMap (i : C.Obj) : C.State i → P.UniversalRepair i :=
-  Quotient.mk (P.contextualSetoid i)
+def quotientMap (P : Problem C) (i : C.Obj) : C.State i → UniversalRepair P i :=
+  Quotient.mk (contextualSetoid P i)
 
-theorem contextualEq_present {i : C.Obj} {x y : C.State i}
-    (h : P.ContextualEq x y) :
+theorem contextualEq_present (P : Problem C) {i : C.Obj} {x y : C.State i}
+    (h : ContextualEq P x y) :
     P.observe i x = P.observe i y ∧ P.behavior i x = P.behavior i y := by
   have hi := h (C.id i)
-  simpa only [C.map_id] using hi
+  simpa only [C.act_id] using hi
 
-theorem contextualEq_map {i j : C.Obj} (c : C.Hom i j) {x y : C.State i}
-    (h : P.ContextualEq x y) :
-    P.ContextualEq (C.map c x) (C.map c y) := by
+theorem contextualEq_act (P : Problem C) {i j : C.Obj} (c : C.Hom i j)
+    {x y : C.State i} (h : ContextualEq P x y) :
+    ContextualEq P (C.act c x) (C.act c y) := by
   intro k d
   have hcd := h (C.comp c d)
-  simpa only [C.map_comp] using hcd
+  simpa only [C.act_comp] using hcd
 
-def universalUpdate {i j : C.Obj} (c : C.Hom i j) :
-    P.UniversalRepair i → P.UniversalRepair j :=
-  Quotient.map (C.map c) (by
+def universalUpdate (P : Problem C) {i j : C.Obj} (c : C.Hom i j) :
+    UniversalRepair P i → UniversalRepair P j :=
+  Quotient.map (C.act c) (by
     intro x y h
-    exact P.contextualEq_map c h)
+    exact contextualEq_act P c h)
 
-@[simp] theorem universalUpdate_mk {i j : C.Obj} (c : C.Hom i j)
-    (x : C.State i) :
-    P.universalUpdate c (P.quotientMap i x) =
-      P.quotientMap j (C.map c x) := rfl
+@[simp] theorem universalUpdate_mk (P : Problem C) {i j : C.Obj}
+    (c : C.Hom i j) (x : C.State i) :
+    universalUpdate P c (quotientMap P i x) = quotientMap P j (C.act c x) := rfl
 
-@[simp] theorem universalUpdate_id (i : C.Obj) :
-    P.universalUpdate (C.id i) = id := by
-  funext z
-  refine Quotient.inductionOn z ?_
+@[simp] theorem universalUpdate_id (P : Problem C) (i : C.Obj) :
+    universalUpdate P (C.id i) = id := by
+  funext q
+  refine Quotient.inductionOn q ?_
   intro x
-  simp only [universalUpdate_mk, C.map_id, id_eq]
+  change quotientMap P i (C.act (C.id i) x) = quotientMap P i x
+  rw [C.act_id]
 
-@[simp] theorem universalUpdate_comp {i j k : C.Obj}
+@[simp] theorem universalUpdate_comp (P : Problem C) {i j k : C.Obj}
     (c : C.Hom i j) (d : C.Hom j k) :
-    P.universalUpdate (C.comp c d) =
-      P.universalUpdate d ∘ P.universalUpdate c := by
-  funext z
-  refine Quotient.inductionOn z ?_
+    universalUpdate P (C.comp c d) = universalUpdate P d ∘ universalUpdate P c := by
+  funext q
+  refine Quotient.inductionOn q ?_
   intro x
-  simp only [universalUpdate_mk, C.map_comp, Function.comp_apply]
+  change quotientMap P k (C.act (C.comp c d) x) =
+    quotientMap P k (C.act d (C.act c x))
+  rw [C.act_comp]
 
-def decodeBase (i : C.Obj) : P.UniversalRepair i → P.Base i :=
+def decodeBase (P : Problem C) (i : C.Obj) : UniversalRepair P i → P.Base i :=
   Quotient.lift (P.observe i) (by
     intro x y h
-    exact (P.contextualEq_present h).1)
+    exact (contextualEq_present P h).1)
 
-def decodeBehavior (i : C.Obj) : P.UniversalRepair i → P.Beh i :=
+def decodeBehavior (P : Problem C) (i : C.Obj) : UniversalRepair P i → P.Beh i :=
   Quotient.lift (P.behavior i) (by
     intro x y h
-    exact (P.contextualEq_present h).2)
+    exact (contextualEq_present P h).2)
 
-@[simp] theorem decodeBase_mk (i : C.Obj) (x : C.State i) :
-    P.decodeBase i (P.quotientMap i x) = P.observe i x := rfl
+@[simp] theorem decodeBase_mk (P : Problem C) (i : C.Obj) (x : C.State i) :
+    decodeBase P i (quotientMap P i x) = P.observe i x := rfl
 
-@[simp] theorem decodeBehavior_mk (i : C.Obj) (x : C.State i) :
-    P.decodeBehavior i (P.quotientMap i x) = P.behavior i x := rfl
+@[simp] theorem decodeBehavior_mk (P : Problem C) (i : C.Obj) (x : C.State i) :
+    decodeBehavior P i (quotientMap P i x) = P.behavior i x := rfl
 
-structure AdmissibleCongruence where
+structure AdmissibleCongruence (P : Problem C) where
   Rel : (i : C.Obj) → C.State i → C.State i → Prop
   refl : ∀ {i} (x : C.State i), Rel i x x
   symm : ∀ {i} {x y : C.State i}, Rel i x y → Rel i y x
@@ -133,221 +135,234 @@ structure AdmissibleCongruence where
   output : ∀ {i} {x y : C.State i}, Rel i x y →
     P.observe i x = P.observe i y ∧ P.behavior i x = P.behavior i y
   stable : ∀ {i j} (c : C.Hom i j) {x y : C.State i},
-    Rel i x y → Rel j (C.map c x) (C.map c y)
+    Rel i x y → Rel j (C.act c x) (C.act c y)
 
-theorem contextualEq_greatest (R : P.AdmissibleCongruence)
+theorem contextualEq_greatest (P : Problem C) (R : AdmissibleCongruence P)
     {i : C.Obj} {x y : C.State i} (h : R.Rel i x y) :
-    P.ContextualEq x y := by
+    ContextualEq P x y := by
   intro j c
   exact R.output (R.stable c h)
 
-structure ExactRepair where
+structure ExactRepair (P : Problem C) where
   Z : C.Obj → Type uZ
   encode : (i : C.Obj) → C.State i → Z i
   surjective : ∀ i, Function.Surjective (encode i)
   update : {i j : C.Obj} → C.Hom i j → Z i → Z j
   natural : ∀ {i j} (c : C.Hom i j) (x : C.State i),
-    update c (encode i x) = encode j (C.map c x)
+    update c (encode i x) = encode j (C.act c x)
   baseDecode : (i : C.Obj) → Z i → P.Base i
   behaviorDecode : (i : C.Obj) → Z i → P.Beh i
   base_correct : ∀ i (x : C.State i), baseDecode i (encode i x) = P.observe i x
   behavior_correct : ∀ i (x : C.State i),
     behaviorDecode i (encode i x) = P.behavior i x
 
-namespace ExactRepair
-
-variable (R : P.ExactRepair)
-
-theorem kernel_le_contextual {i : C.Obj} {x y : C.State i}
-    (h : R.encode i x = R.encode i y) : P.ContextualEq x y := by
+theorem exactRepair_kernel_contextual (P : Problem C) (R : ExactRepair P)
+    {i : C.Obj} {x y : C.State i} (h : R.encode i x = R.encode i y) :
+    ContextualEq P x y := by
   intro j c
-  have henc : R.encode j (C.map c x) = R.encode j (C.map c y) := by
+  have henc : R.encode j (C.act c x) = R.encode j (C.act c y) := by
     calc
-      R.encode j (C.map c x) = R.update c (R.encode i x) := (R.natural c x).symm
+      R.encode j (C.act c x) = R.update c (R.encode i x) := (R.natural c x).symm
       _ = R.update c (R.encode i y) := congrArg (R.update c) h
-      _ = R.encode j (C.map c y) := R.natural c y
+      _ = R.encode j (C.act c y) := R.natural c y
   constructor
   · calc
-      P.observe j (C.map c x) = R.baseDecode j (R.encode j (C.map c x)) :=
-        (R.base_correct j (C.map c x)).symm
-      _ = R.baseDecode j (R.encode j (C.map c y)) := congrArg (R.baseDecode j) henc
-      _ = P.observe j (C.map c y) := R.base_correct j (C.map c y)
+      P.observe j (C.act c x) = R.baseDecode j (R.encode j (C.act c x)) :=
+        (R.base_correct j (C.act c x)).symm
+      _ = R.baseDecode j (R.encode j (C.act c y)) := congrArg (R.baseDecode j) henc
+      _ = P.observe j (C.act c y) := R.base_correct j (C.act c y)
   · calc
-      P.behavior j (C.map c x) = R.behaviorDecode j (R.encode j (C.map c x)) :=
-        (R.behavior_correct j (C.map c x)).symm
-      _ = R.behaviorDecode j (R.encode j (C.map c y)) :=
+      P.behavior j (C.act c x) = R.behaviorDecode j (R.encode j (C.act c x)) :=
+        (R.behavior_correct j (C.act c x)).symm
+      _ = R.behaviorDecode j (R.encode j (C.act c y)) :=
         congrArg (R.behaviorDecode j) henc
-      _ = P.behavior j (C.map c y) := R.behavior_correct j (C.map c y)
+      _ = P.behavior j (C.act c y) := R.behavior_correct j (C.act c y)
 
-noncomputable def factor (i : C.Obj) : R.Z i → P.UniversalRepair i := fun z =>
-  P.quotientMap i (Classical.choose (R.surjective i z))
+noncomputable def repairFactor (P : Problem C) (R : ExactRepair P) (i : C.Obj) :
+    R.Z i → UniversalRepair P i := fun z =>
+  quotientMap P i (Classical.choose (R.surjective i z))
 
-@[simp] theorem factor_encode (i : C.Obj) (x : C.State i) :
-    R.factor i (R.encode i x) = P.quotientMap i x := by
+@[simp] theorem repairFactor_encode (P : Problem C) (R : ExactRepair P)
+    (i : C.Obj) (x : C.State i) :
+    repairFactor P R i (R.encode i x) = quotientMap P i x := by
   apply Quotient.sound
-  exact R.kernel_le_contextual (Classical.choose_spec (R.surjective i (R.encode i x)))
+  exact exactRepair_kernel_contextual P R
+    (Classical.choose_spec (R.surjective i (R.encode i x)))
 
-theorem factor_natural {i j : C.Obj} (c : C.Hom i j) (z : R.Z i) :
-    R.factor j (R.update c z) = P.universalUpdate c (R.factor i z) := by
-  obtain ⟨x, rfl⟩ := R.surjective i z
-  simp only [R.natural, factor_encode, universalUpdate_mk]
+theorem repairFactor_natural (P : Problem C) (R : ExactRepair P)
+    {i j : C.Obj} (c : C.Hom i j) (z : R.Z i) :
+    repairFactor P R j (R.update c z) =
+      universalUpdate P c (repairFactor P R i z) := by
+  rcases R.surjective i z with ⟨x, rfl⟩
+  calc
+    repairFactor P R j (R.update c (R.encode i x)) =
+        repairFactor P R j (R.encode j (C.act c x)) := by rw [R.natural]
+    _ = quotientMap P j (C.act c x) := repairFactor_encode P R j (C.act c x)
+    _ = universalUpdate P c (quotientMap P i x) := rfl
+    _ = universalUpdate P c (repairFactor P R i (R.encode i x)) := by
+      rw [repairFactor_encode]
 
-theorem factor_unique (i : C.Obj) (f : R.Z i → P.UniversalRepair i)
-    (hf : ∀ x, f (R.encode i x) = P.quotientMap i x) :
-    f = R.factor i := by
+theorem repairFactor_unique (P : Problem C) (R : ExactRepair P) (i : C.Obj)
+    (f : R.Z i → UniversalRepair P i)
+    (hf : ∀ x, f (R.encode i x) = quotientMap P i x) :
+    f = repairFactor P R i := by
   funext z
-  obtain ⟨x, rfl⟩ := R.surjective i z
-  rw [hf, factor_encode]
+  rcases R.surjective i z with ⟨x, rfl⟩
+  rw [hf, repairFactor_encode]
 
-theorem factor_surjective (i : C.Obj) : Function.Surjective (R.factor i) := by
+theorem repairFactor_surjective (P : Problem C) (R : ExactRepair P) (i : C.Obj) :
+    Function.Surjective (repairFactor P R i) := by
   intro q
   refine Quotient.inductionOn q ?_
   intro x
-  exact ⟨R.encode i x, R.factor_encode i x⟩
+  exact ⟨R.encode i x, repairFactor_encode P R i x⟩
 
-end ExactRepair
-
-def TaggedState (i : C.Obj) :=
+def TaggedState (P : Problem C) (i : C.Obj) :=
   Σ a : P.Base i, {x : C.State i // P.observe i x = a}
 
-def tagState {i : C.Obj} (x : C.State i) : P.TaggedState i :=
+def tagState (P : Problem C) {i : C.Obj} (x : C.State i) : TaggedState P i :=
   ⟨P.observe i x, ⟨x, rfl⟩⟩
 
-def untagState {i : C.Obj} (t : P.TaggedState i) : C.State i := t.2.1
+def untagState (P : Problem C) {i : C.Obj} (t : TaggedState P i) : C.State i := t.2.1
 
-@[simp] theorem untag_tag {i : C.Obj} (x : C.State i) :
-    P.untagState (P.tagState x) = x := rfl
+@[simp] theorem untag_tag (P : Problem C) {i : C.Obj} (x : C.State i) :
+    untagState P (tagState P x) = x := rfl
 
-def taggedSetoid (i : C.Obj) : Setoid (P.TaggedState i) where
-  r t u := P.ContextualEq (P.untagState t) (P.untagState u)
+def taggedSetoid (P : Problem C) (i : C.Obj) : Setoid (TaggedState P i) where
+  r t u := ContextualEq P (untagState P t) (untagState P u)
   iseqv := ⟨
-    fun t => P.contextualEq_refl _,
-    fun h => P.contextualEq_symm h,
-    fun h₁ h₂ => P.contextualEq_trans h₁ h₂⟩
+    fun t => contextualEq_refl P _,
+    fun h => contextualEq_symm P h,
+    fun h₁ h₂ => contextualEq_trans P h₁ h₂⟩
 
-abbrev BlindnessBundle (i : C.Obj) := Quotient (P.taggedSetoid i)
+abbrev BlindnessBundle (P : Problem C) (i : C.Obj) := Quotient (taggedSetoid P i)
 
-def toBlindnessBundle (i : C.Obj) : P.UniversalRepair i → P.BlindnessBundle i :=
-  Quotient.map P.tagState (by
+def toBlindnessBundle (P : Problem C) (i : C.Obj) :
+    UniversalRepair P i → BlindnessBundle P i :=
+  Quotient.map (tagState P) (by
     intro x y h
-    simpa only [untag_tag] using h)
+    exact h)
 
-def fromBlindnessBundle (i : C.Obj) : P.BlindnessBundle i → P.UniversalRepair i :=
-  Quotient.map P.untagState (by
+def fromBlindnessBundle (P : Problem C) (i : C.Obj) :
+    BlindnessBundle P i → UniversalRepair P i :=
+  Quotient.map (untagState P) (by
     intro t u h
     exact h)
 
-@[simp] theorem from_to_bundle (i : C.Obj) (q : P.UniversalRepair i) :
-    P.fromBlindnessBundle i (P.toBlindnessBundle i q) = q := by
+@[simp] theorem from_to_bundle (P : Problem C) (i : C.Obj)
+    (q : UniversalRepair P i) :
+    fromBlindnessBundle P i (toBlindnessBundle P i q) = q := by
   refine Quotient.inductionOn q ?_
   intro x
   rfl
 
-@[simp] theorem to_from_bundle (i : C.Obj) (q : P.BlindnessBundle i) :
-    P.toBlindnessBundle i (P.fromBlindnessBundle i q) = q := by
+@[simp] theorem to_from_bundle (P : Problem C) (i : C.Obj)
+    (q : BlindnessBundle P i) :
+    toBlindnessBundle P i (fromBlindnessBundle P i q) = q := by
   refine Quotient.inductionOn q ?_
   intro t
   apply Quotient.sound
-  exact P.contextualEq_refl _
+  exact contextualEq_refl P _
 
-def blindnessBundleEquiv (i : C.Obj) :
-    P.UniversalRepair i ≃ P.BlindnessBundle i where
-  toFun := P.toBlindnessBundle i
-  invFun := P.fromBlindnessBundle i
-  left_inv := P.from_to_bundle i
-  right_inv := P.to_from_bundle i
+def blindnessBundleEquiv (P : Problem C) (i : C.Obj) :
+    UniversalRepair P i ≃ BlindnessBundle P i where
+  toFun := toBlindnessBundle P i
+  invFun := fromBlindnessBundle P i
+  left_inv := from_to_bundle P i
+  right_inv := to_from_bundle P i
 
-theorem contextualEq_sameFiber {i : C.Obj} {x y : C.State i}
-    (h : P.ContextualEq x y) : P.observe i x = P.observe i y :=
-  (P.contextualEq_present h).1
+theorem contextualEq_sameFiber (P : Problem C) {i : C.Obj} {x y : C.State i}
+    (h : ContextualEq P x y) : P.observe i x = P.observe i y :=
+  (contextualEq_present P h).1
 
-structure FiberCode where
+structure FiberCode (P : Problem C) where
   Code : (i : C.Obj) → P.Base i → Type uZ
   code : (i : C.Obj) → (x : C.State i) → Code i (P.observe i x)
 
-namespace FiberCode
+def FiberTotal (P : Problem C) (F : FiberCode P) (i : C.Obj) :=
+  Σ a : P.Base i, F.Code i a
 
-variable (F : P.FiberCode)
-
-def Total (i : C.Obj) := Σ a : P.Base i, F.Code i a
-
-def encode (i : C.Obj) (x : C.State i) : F.Total i :=
+def fiberEncode (P : Problem C) (F : FiberCode P) (i : C.Obj)
+    (x : C.State i) : FiberTotal P F i :=
   ⟨P.observe i x, F.code i x⟩
 
-def Reachable (i : C.Obj) := Set.range (F.encode i)
+def FiberReachable (P : Problem C) (F : FiberCode P) (i : C.Obj) :=
+  {z : FiberTotal P F i // ∃ x : C.State i, fiberEncode P F i x = z}
 
-def reach (i : C.Obj) (x : C.State i) : F.Reachable i :=
-  ⟨F.encode i x, ⟨x, rfl⟩⟩
+def fiberReach (P : Problem C) (F : FiberCode P) (i : C.Obj)
+    (x : C.State i) : FiberReachable P F i :=
+  ⟨fiberEncode P F i x, ⟨x, rfl⟩⟩
 
-def LocallySufficient : Prop :=
+def LocallySufficient (P : Problem C) (F : FiberCode P) : Prop :=
   ∀ {i : C.Obj} {x y : C.State i},
-    F.encode i x = F.encode i y → P.behavior i x = P.behavior i y
+    fiberEncode P F i x = fiberEncode P F i y →
+      P.behavior i x = P.behavior i y
 
-def TransportCoherent : Prop :=
+def TransportCoherent (P : Problem C) (F : FiberCode P) : Prop :=
   ∀ {i j : C.Obj} (c : C.Hom i j) {x y : C.State i},
-    F.encode i x = F.encode i y →
-      F.encode j (C.map c x) = F.encode j (C.map c y)
+    fiberEncode P F i x = fiberEncode P F i y →
+      fiberEncode P F j (C.act c x) = fiberEncode P F j (C.act c y)
 
-structure Descended where
-  decode : (i : C.Obj) → F.Reachable i → P.Beh i
-  update : {i j : C.Obj} → C.Hom i j → F.Reachable i → F.Reachable j
-  decode_encode : ∀ i (x : C.State i), decode i (F.reach i x) = P.behavior i x
+structure Descended (P : Problem C) (F : FiberCode P) where
+  decode : (i : C.Obj) → FiberReachable P F i → P.Beh i
+  update : {i j : C.Obj} → C.Hom i j → FiberReachable P F i → FiberReachable P F j
+  decode_encode : ∀ i (x : C.State i),
+    decode i (fiberReach P F i x) = P.behavior i x
   update_encode : ∀ {i j} (c : C.Hom i j) (x : C.State i),
-    update c (F.reach i x) = F.reach j (C.map c x)
+    update c (fiberReach P F i x) = fiberReach P F j (C.act c x)
 
-noncomputable def representative (i : C.Obj) (z : F.Reachable i) : C.State i :=
-  Classical.choose z.property
+noncomputable def fiberRepresentative (P : Problem C) (F : FiberCode P)
+    (i : C.Obj) (z : FiberReachable P F i) : C.State i :=
+  Classical.choose z.2
 
-@[simp] theorem representative_spec (i : C.Obj) (z : F.Reachable i) :
-    F.encode i (F.representative i z) = z.1 :=
-  Classical.choose_spec z.property
+@[simp] theorem fiberRepresentative_spec (P : Problem C) (F : FiberCode P)
+    (i : C.Obj) (z : FiberReachable P F i) :
+    fiberEncode P F i (fiberRepresentative P F i z) = z.1 :=
+  Classical.choose_spec z.2
 
-noncomputable def descend (hs : F.LocallySufficient) (hc : F.TransportCoherent) :
-    F.Descended where
-  decode i z := P.behavior i (F.representative i z)
-  update c z :=
-    ⟨F.encode _ (C.map c (F.representative _ z)),
-      ⟨C.map c (F.representative _ z), rfl⟩⟩
+noncomputable def descendFiberCode (P : Problem C) (F : FiberCode P)
+    (hs : LocallySufficient P F) (hc : TransportCoherent P F) : Descended P F where
+  decode i z := P.behavior i (fiberRepresentative P F i z)
+  update c z := fiberReach P F _ (C.act c (fiberRepresentative P F _ z))
   decode_encode := by
     intro i x
     apply hs
-    exact F.representative_spec i (F.reach i x)
+    exact fiberRepresentative_spec P F i (fiberReach P F i x)
   update_encode := by
     intro i j c x
     apply Subtype.ext
     apply hc c
-    exact F.representative_spec i (F.reach i x)
+    exact fiberRepresentative_spec P F i (fiberReach P F i x)
 
-theorem locallySufficient_of_descended (D : F.Descended) : F.LocallySufficient := by
+theorem locallySufficient_of_descended (P : Problem C) (F : FiberCode P)
+    (D : Descended P F) : LocallySufficient P F := by
   intro i x y hxy
-  have hr : F.reach i x = F.reach i y := by
+  have hr : fiberReach P F i x = fiberReach P F i y := by
     apply Subtype.ext
     exact hxy
   calc
-    P.behavior i x = D.decode i (F.reach i x) := (D.decode_encode i x).symm
-    _ = D.decode i (F.reach i y) := congrArg (D.decode i) hr
+    P.behavior i x = D.decode i (fiberReach P F i x) := (D.decode_encode i x).symm
+    _ = D.decode i (fiberReach P F i y) := congrArg (D.decode i) hr
     _ = P.behavior i y := D.decode_encode i y
 
-theorem transportCoherent_of_descended (D : F.Descended) : F.TransportCoherent := by
+theorem transportCoherent_of_descended (P : Problem C) (F : FiberCode P)
+    (D : Descended P F) : TransportCoherent P F := by
   intro i j c x y hxy
-  have hr : F.reach i x = F.reach i y := by
+  have hr : fiberReach P F i x = fiberReach P F i y := by
     apply Subtype.ext
     exact hxy
   have hu := congrArg (D.update c) hr
-  have hout : F.reach j (C.map c x) = F.reach j (C.map c y) := by
-    simpa only [D.update_encode] using hu
-  exact congrArg Subtype.val hout
+  have hv := congrArg Subtype.val hu
+  simpa only [D.update_encode] using hv
 
-theorem fiberwiseDescent_iff :
-    Nonempty F.Descended ↔ F.LocallySufficient ∧ F.TransportCoherent := by
+theorem fiberwiseDescent_iff (P : Problem C) (F : FiberCode P) :
+    Nonempty (Descended P F) ↔ LocallySufficient P F ∧ TransportCoherent P F := by
   constructor
-  · intro h
-    rcases h with ⟨D⟩
-    exact ⟨F.locallySufficient_of_descended D, F.transportCoherent_of_descended D⟩
+  · rintro ⟨D⟩
+    exact ⟨locallySufficient_of_descended P F D,
+      transportCoherent_of_descended P F D⟩
   · rintro ⟨hs, hc⟩
-    exact ⟨F.descend hs hc⟩
-
-end FiberCode
+    exact ⟨descendFiberCode P F hs hc⟩
 
 namespace Examples
 
@@ -387,11 +402,11 @@ def coherenceSystem : ContextSystem where
   comp_id := Ctx.comp_id
   assoc := Ctx.assoc
   State _ := X
-  map c := match c with
+  act c := match c with
     | .id => id
     | .step => stepState
-  map_id := by intro i x; rfl
-  map_comp := by
+  act_id := by intro i x; rfl
+  act_comp := by
     intro i j k c d x
     cases c <;> cases d <;> simp [Ctx.comp, stepState_idem]
 
@@ -399,7 +414,7 @@ def coherenceProblem : Problem coherenceSystem where
   Base _ := Unit
   Beh _ := Bool
   observe _ _ := ()
-  behavior _ x := x = 3
+  behavior _ x := x.val == 3
 
 def coarseCode : X → Fin 3
   | ⟨0, _⟩ => 0
@@ -407,32 +422,36 @@ def coarseCode : X → Fin 3
   | ⟨2, _⟩ => 1
   | ⟨3, _⟩ => 2
 
-def coherenceFiberCode : coherenceProblem.FiberCode where
+def coherenceFiberCode : FiberCode coherenceProblem where
   Code _ _ := Fin 3
   code _ x := coarseCode x
 
 theorem coarse_locally_sufficient :
-    coherenceFiberCode.LocallySufficient := by
+    LocallySufficient coherenceProblem coherenceFiberCode := by
   intro i x y h
+  cases i
   fin_cases x <;> fin_cases y <;>
-    simp [FiberCode.encode, coherenceFiberCode, coarseCode, coherenceProblem] at h ⊢
+    simp [fiberEncode, coherenceFiberCode, coarseCode, coherenceProblem] at h ⊢
 
 theorem coarse_not_transport_coherent :
-    ¬ coherenceFiberCode.TransportCoherent := by
+    ¬ TransportCoherent coherenceProblem coherenceFiberCode := by
   intro h
-  have bad := h (i := ()) (j := ()) Ctx.step (x := (0 : X)) (y := (1 : X)) (by rfl)
-  simp [FiberCode.encode, coherenceFiberCode, coarseCode, coherenceSystem, stepState] at bad
+  have bad := h (i := ()) (j := ()) Ctx.step
+    (x := (0 : X)) (y := (1 : X)) (by rfl)
+  simpa [fiberEncode, coherenceFiberCode, coarseCode, coherenceProblem,
+    coherenceSystem, stepState] using bad
 
-theorem coherence_gap : ¬ Nonempty coherenceFiberCode.Descended := by
+theorem coherence_gap :
+    ¬ Nonempty (Descended coherenceProblem coherenceFiberCode) := by
   intro h
-  have hc := (coherenceFiberCode.fiberwiseDescent_iff.mp h).2
-  exact coarse_not_transport_coherent hc
+  have hc := (fiberwiseDescent_iff coherenceProblem coherenceFiberCode).mp h
+  exact coarse_not_transport_coherent hc.2
 
 theorem zero_not_contextualEq_one :
-    ¬ coherenceProblem.ContextualEq (0 : X) (1 : X) := by
+    ¬ ContextualEq coherenceProblem (i := ()) (0 : X) (1 : X) := by
   intro h
   have hs := h Ctx.step
-  simp [coherenceProblem, coherenceSystem, stepState] at hs
+  norm_num [coherenceProblem, coherenceSystem, stepState] at hs
 
 end Examples
 
