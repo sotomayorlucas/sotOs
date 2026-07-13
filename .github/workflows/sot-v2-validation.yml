@@ -51,10 +51,21 @@ jobs:
           fi
 
       - name: Print theorem axioms
-        run: lake env lean AxiomsV2.lean | tee v2-axioms.log
+        shell: bash
+        run: |
+          set -euo pipefail
+          { cat SOTV2.lean; tail -n +2 AxiomsV2.lean; } > SOTV2Audit.lean
+          lake env lean SOTV2Audit.lean | tee v2-axioms.log
+          if grep -qE '(^|[^[:alpha:]])sorryAx([^[:alpha:]]|$)' v2-axioms.log; then
+            echo 'unexpected sorryAx in theorem audit' >&2
+            exit 1
+          fi
 
       - name: Run independent rational checker
-        run: python3 validation/v2/check.py | tee v2-check.log
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 validation/v2/check.py | tee v2-check.log
 
       - name: Collect validation evidence
         if: always()
@@ -67,7 +78,7 @@ jobs:
           cp SOTV2.lean AxiomsV2.lean validation/v2/check.py validation/v2/prepare_source.py \
             lakefile.toml lean-toolchain v2-toolchain.txt v2-commit.txt v2-sources.sha256 \
             v2-validation-evidence/
-          for f in v2-build.log v2-axioms.log v2-check.log validation/v2/results.json; do
+          for f in SOTV2Audit.lean v2-build.log v2-axioms.log v2-check.log validation/v2/results.json; do
             if [ -f "$f" ]; then cp "$f" v2-validation-evidence/; fi
           done
 
