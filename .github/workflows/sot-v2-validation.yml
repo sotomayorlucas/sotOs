@@ -1,0 +1,74 @@
+name: SOT V2 stochastic validation
+
+on:
+  push:
+    branches: ["validation-v2"]
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan and pinned Lean toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --no-modify-path --default-toolchain leanprover/lean4:v4.31.0
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+          "$HOME/.elan/bin/lake" --version
+
+      - name: Resolve dependencies
+        run: lake update
+
+      - name: Fetch Mathlib build cache
+        run: lake exe cache get
+
+      - name: Compile stochastic kernel
+        run: |
+          set +e
+          lake env lean SOTV2.lean > v2-build.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            tail -n 240 v2-build.log
+            exit $status
+          fi
+          cat v2-build.log
+
+      - name: Reject proof placeholders
+        run: |
+          if grep -nE '\b(sorry|admit)\b' SOTV2.lean AxiomsV2.lean; then
+            exit 1
+          fi
+
+      - name: Print theorem axioms
+        run: lake env lean AxiomsV2.lean | tee v2-axioms.log
+
+      - name: Run independent rational checker
+        run: python3 validation/v2/check.py | tee v2-check.log
+
+      - name: Collect validation evidence
+        if: always()
+        run: |
+          mkdir -p v2-validation-evidence
+          lean --version > v2-toolchain.txt 2>&1 || true
+          lake --version >> v2-toolchain.txt 2>&1 || true
+          git rev-parse HEAD > v2-commit.txt
+          sha256sum SOTV2.lean AxiomsV2.lean validation/v2/check.py lakefile.toml lean-toolchain > v2-sources.sha256
+          cp SOTV2.lean AxiomsV2.lean validation/v2/check.py lakefile.toml lean-toolchain \
+            v2-toolchain.txt v2-commit.txt v2-sources.sha256 v2-validation-evidence/
+          for f in v2-build.log v2-axioms.log v2-check.log validation/v2/results.json; do
+            if [ -f "$f" ]; then cp "$f" v2-validation-evidence/; fi
+          done
+
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sot-v2-validation-evidence
+          path: v2-validation-evidence
+          if-no-files-found: error
