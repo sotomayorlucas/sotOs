@@ -13,6 +13,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare stochastic validation source
+        run: python3 validation/prepare_v2.py
       - name: Install elan and pinned Lean toolchain
         shell: bash
         run: |
@@ -39,7 +41,7 @@ jobs:
           lake build > lake-build.log 2>&1
           status=$?
           if [ $status -ne 0 ]; then
-            tail -n 240 lake-build.log
+            tail -n 260 lake-build.log
             exit $status
           fi
           cat lake-build.log
