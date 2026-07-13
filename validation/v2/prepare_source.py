@@ -36,10 +36,20 @@ replacements = [
         """theorem abs_sum_le_sum_abs_finset {α : Type*} [DecidableEq α]
     (s : Finset α) (f : α → ℚ) :
     |∑ a in s, f a| ≤ ∑ a in s, |f a| := by
+  induction s using Finset.induction_on with
+  | empty => simp
+  | @insert a s ha ih =>
+      simp [ha]
+      exact le_trans (abs_add _ _) (add_le_add le_rfl ih)
 """,
         """theorem abs_sum_le_sum_abs_finset {α : Type*} [DecidableEq α]
     (s : Finset α) (f : α → ℚ) :
     abs (s.sum f) ≤ s.sum (fun a => abs (f a)) := by
+  induction s using Finset.induction_on with
+  | empty => simp
+  | @insert a s ha ih =>
+      simp [ha]
+      exact (abs_add_le (f a) (s.sum f)).trans (add_le_add le_rfl ih)
 """,
     ),
     (
@@ -78,12 +88,18 @@ replacements = [
               rw [← mul_sub, abs_mul, abs_of_nonneg (R.nonneg x z)]
     _ = (1 / 2 : ℚ) *
           (R.prob x z * (∑ w, |Q.prob x w - U.prob z w|)) := by
-            apply congrArg (fun t : ℚ => (1 / 2 : ℚ) * t)
-            symm
-            exact Finset.mul_sum
+            rw [Finset.mul_sum]
     _ = R.prob x z *
           ((1 / 2 : ℚ) * (∑ w, |Q.prob x w - U.prob z w|)) := by
             ring
+""",
+    ),
+    (
+        """    exact abs_sum_le_sum_abs_finset Finset.univ
+""",
+        """    exact abs_sum_le_sum_abs_finset
+      (Finset.univ : Finset Z)
+      (fun z => R.prob x z * Q.prob x w - R.prob x z * U.prob z w)
 """,
     ),
     (
