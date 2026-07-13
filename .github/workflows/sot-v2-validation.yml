@@ -14,6 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Prepare stochastic validation source
+        run: python3 validation/v2/prepare_source.py
+
       - name: Install elan and pinned Lean toolchain
         shell: bash
         run: |
@@ -60,9 +63,10 @@ jobs:
           lean --version > v2-toolchain.txt 2>&1 || true
           lake --version >> v2-toolchain.txt 2>&1 || true
           git rev-parse HEAD > v2-commit.txt
-          sha256sum SOTV2.lean AxiomsV2.lean validation/v2/check.py lakefile.toml lean-toolchain > v2-sources.sha256
-          cp SOTV2.lean AxiomsV2.lean validation/v2/check.py lakefile.toml lean-toolchain \
-            v2-toolchain.txt v2-commit.txt v2-sources.sha256 v2-validation-evidence/
+          sha256sum SOTV2.lean AxiomsV2.lean validation/v2/check.py validation/v2/prepare_source.py lakefile.toml lean-toolchain > v2-sources.sha256
+          cp SOTV2.lean AxiomsV2.lean validation/v2/check.py validation/v2/prepare_source.py \
+            lakefile.toml lean-toolchain v2-toolchain.txt v2-commit.txt v2-sources.sha256 \
+            v2-validation-evidence/
           for f in v2-build.log v2-axioms.log v2-check.log validation/v2/results.json; do
             if [ -f "$f" ]; then cp "$f" v2-validation-evidence/; fi
           done
