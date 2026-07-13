@@ -27,7 +27,7 @@ replacements = [
     exact congrArg
       (fun z : FiberTotal coherenceProblem coherenceFiberCode () => z.2) h
   fin_cases x <;> fin_cases y <;>
-    norm_num [coarseCode, coherenceProblem] at hc ⊢
+    simp_all [coarseCode, coherenceProblem]
 """,
     ),
     (
