@@ -16,6 +16,20 @@ replacements = [
 """,
     ),
     (
+        """theorem supportRep_pos [Nonempty X] (R : Channel X Z) (z : Z)
+    (h : ∃ x, Supports R x z) : Supports R (supportRep R z) z := by
+  unfold supportRep
+  rw [dif_pos h]
+  exact Classical.choose_spec h
+""",
+        """theorem supportRep_pos [Nonempty X] (R : Channel X Z) (z : Z)
+    (h : ∃ x, Supports R x z) : Supports R (supportRep R z) z := by
+  classical
+  simp only [supportRep, dif_pos h]
+  exact Classical.choose_spec h
+""",
+    ),
+    (
         """  have hxw := hU x z w
   have hyw := hU y z w
   have ex : Q.prob x w = U.prob z w := by
@@ -25,11 +39,10 @@ replacements = [
 """,
         """  have hxw := hU x z w
   have hyw := hU y z w
-  unfold Supports at hx hy
   have ex : Q.prob x w = U.prob z w := by
-    nlinarith
+    exact mul_left_cancel₀ (ne_of_gt hx) hxw
   have ey : Q.prob y w = U.prob z w := by
-    nlinarith
+    exact mul_left_cancel₀ (ne_of_gt hy) hyw
 """,
     ),
     (
