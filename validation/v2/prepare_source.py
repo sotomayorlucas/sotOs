@@ -39,7 +39,7 @@ replacements = [
 """,
         """theorem abs_sum_le_sum_abs_finset {α : Type*} [DecidableEq α]
     (s : Finset α) (f : α → ℚ) :
-    abs (∑ a in s, f a) ≤ ∑ a in s, abs (f a) := by
+    abs (s.sum f) ≤ s.sum (fun a => abs (f a)) := by
 """,
     ),
     (
@@ -78,7 +78,9 @@ replacements = [
               rw [← mul_sub, abs_mul, abs_of_nonneg (R.nonneg x z)]
     _ = (1 / 2 : ℚ) *
           (R.prob x z * (∑ w, |Q.prob x w - U.prob z w|)) := by
-            rw [Finset.mul_sum]
+            apply congrArg (fun t : ℚ => (1 / 2 : ℚ) * t)
+            symm
+            exact Finset.mul_sum
     _ = R.prob x z *
           ((1 / 2 : ℚ) * (∑ w, |Q.prob x w - U.prob z w|)) := by
             ring
