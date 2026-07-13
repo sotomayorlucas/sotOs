@@ -48,15 +48,21 @@ jobs:
           fi
       - name: Print theorem axioms
         run: lake env lean Axioms.lean | tee axioms.log
-      - name: Record validation evidence
+      - name: Collect validation evidence
+        if: always()
         run: |
-          lean --version | tee toolchain.txt
-          lake --version >> toolchain.txt
+          mkdir -p validation-evidence
+          lean --version > toolchain.txt 2>&1 || true
+          lake --version >> toolchain.txt 2>&1 || true
           git rev-parse HEAD > commit.txt
           sha256sum SOT.lean Axioms.lean lakefile.toml lean-toolchain > sources.sha256
-          mkdir -p validation-evidence
-          cp SOT.lean Axioms.lean lakefile.toml lean-toolchain VALIDATION_V1_README.md axioms.log toolchain.txt commit.txt sources.sha256 lake-update.log lake-build.log validation-evidence/
-      - uses: actions/upload-artifact@v4
+          cp SOT.lean Axioms.lean lakefile.toml lean-toolchain VALIDATION_V1_README.md toolchain.txt commit.txt sources.sha256 validation-evidence/
+          for f in lake-update.log lake-build.log axioms.log; do
+            if [ -f "$f" ]; then cp "$f" validation-evidence/; fi
+          done
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: sot-v1-validation-evidence
           path: validation-evidence
