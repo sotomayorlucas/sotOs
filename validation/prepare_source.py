@@ -18,11 +18,16 @@ replacements = [
         """  intro i x y h
   cases i
   fin_cases x <;> fin_cases y <;>
+    simp [fiberEncode, coherenceFiberCode, coarseCode, coherenceProblem] at h ⊢
 """,
         """  intro i x y h
   cases i
   change X at x y
+  have hc : coarseCode x = coarseCode y := by
+    exact congrArg
+      (fun z : FiberTotal coherenceProblem coherenceFiberCode () => z.2) h
   fin_cases x <;> fin_cases y <;>
+    norm_num [coarseCode, coherenceProblem] at hc ⊢
 """,
     ),
     (
@@ -32,13 +37,18 @@ replacements = [
         """  have bad' : (1 : Fin 3) = 2 := by
     exact congrArg
       (fun z : FiberTotal coherenceProblem coherenceFiberCode () => z.2) bad
-  norm_num at bad'
+  have badVal : (1 : Nat) = 2 := congrArg Fin.val bad'
+  omega
 """,
     ),
     (
         """  have hs := h Ctx.step
+  norm_num [coherenceProblem, coherenceSystem, stepState] at hs
 """,
         """  have hs := h (j := ()) Ctx.step
+  have hb := hs.2
+  change false = true at hb
+  cases hb
 """,
     ),
 ]
