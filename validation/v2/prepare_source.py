@@ -42,9 +42,10 @@ replacements = [
       simp [ha]
       exact le_trans (abs_add _ _) (add_le_add le_rfl ih)
 """,
-        """theorem abs_sum_le_sum_abs_finset {α : Type*} [DecidableEq α]
+        """theorem abs_sum_le_sum_abs_finset {α : Type*}
     (s : Finset α) (f : α → ℚ) :
     abs (s.sum f) ≤ s.sum (fun a => abs (f a)) := by
+  classical
   induction s using Finset.induction_on with
   | empty => simp
   | @insert a s ha ih =>
@@ -77,21 +78,14 @@ replacements = [
   rw [Finset.mul_sum]
   apply Finset.sum_congr rfl
   intro z hz
-  calc
-    (1 / 2 : ℚ) *
-        (∑ w, |R.prob x z * Q.prob x w - R.prob x z * U.prob z w|)
-        = (1 / 2 : ℚ) *
-            (∑ w, R.prob x z * |Q.prob x w - U.prob z w|) := by
-              congr 1
-              apply Finset.sum_congr rfl
-              intro w hw
-              rw [← mul_sub, abs_mul, abs_of_nonneg (R.nonneg x z)]
-    _ = (1 / 2 : ℚ) *
-          (R.prob x z * (∑ w, |Q.prob x w - U.prob z w|)) := by
-            rw [Finset.mul_sum]
-    _ = R.prob x z *
-          ((1 / 2 : ℚ) * (∑ w, |Q.prob x w - U.prob z w|)) := by
-            ring
+  have habs :
+      (∑ w, |R.prob x z * Q.prob x w - R.prob x z * U.prob z w|)
+        = ∑ w, R.prob x z * |Q.prob x w - U.prob z w| := by
+    apply Finset.sum_congr rfl
+    intro w hw
+    rw [← mul_sub, abs_mul, abs_of_nonneg (R.nonneg x z)]
+  rw [habs, ← Finset.mul_sum]
+  ring
 """,
     ),
     (
