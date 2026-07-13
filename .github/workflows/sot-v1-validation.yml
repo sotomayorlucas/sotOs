@@ -33,6 +33,8 @@ jobs:
             tail -n 120 lake-update.log
             exit $status
           fi
+      - name: Fetch Mathlib build cache
+        run: lake exe cache get
       - name: Compile deterministic kernel
         run: |
           set +e
