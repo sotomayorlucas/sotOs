@@ -13,6 +13,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare deterministic validation source
+        run: python3 validation/prepare_source.py
       - name: Install elan and pinned Lean toolchain
         shell: bash
         run: |
