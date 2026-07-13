@@ -46,6 +46,7 @@ replacements = [
             calc
               (1 / 2 : ℚ) * ∑ w, R x z * |Q x w - U z w|
                   = (1 / 2 : ℚ) * (R x z * ∑ w, |Q x w - U z w|) := by
+                      apply congrArg (fun t : ℚ => (1 / 2 : ℚ) * t)
                       rw [Finset.mul_sum]
               _ = R x z * ((1 / 2 : ℚ) * ∑ w, |Q x w - U z w|) := by ring
 ''',
