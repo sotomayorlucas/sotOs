@@ -13,9 +13,29 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: leanprover/lean-action@v1
+      - name: Install pinned Lean toolchain
+        uses: leanprover/lean-action@v1
         with:
-          build: true
+          build: false
+      - name: Resolve dependencies
+        run: |
+          set +e
+          lake update > lake-update.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            tail -n 120 lake-update.log
+            exit $status
+          fi
+      - name: Compile deterministic kernel
+        run: |
+          set +e
+          lake build > lake-build.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            tail -n 160 lake-build.log
+            exit $status
+          fi
+          cat lake-build.log
       - name: Reject proof placeholders
         run: |
           if grep -RInE '\b(sorry|admit)\b' --include='*.lean' .; then
@@ -30,7 +50,7 @@ jobs:
           git rev-parse HEAD > commit.txt
           sha256sum SOT.lean Axioms.lean lakefile.toml lean-toolchain > sources.sha256
           mkdir -p validation-evidence
-          cp SOT.lean Axioms.lean lakefile.toml lean-toolchain VALIDATION_V1_README.md axioms.log toolchain.txt commit.txt sources.sha256 validation-evidence/
+          cp SOT.lean Axioms.lean lakefile.toml lean-toolchain VALIDATION_V1_README.md axioms.log toolchain.txt commit.txt sources.sha256 lake-update.log lake-build.log validation-evidence/
       - uses: actions/upload-artifact@v4
         with:
           name: sot-v1-validation-evidence
