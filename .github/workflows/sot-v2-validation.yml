@@ -1,6 +1,8 @@
 name: SOT V2 validation
 
 on:
+  pull_request:
+    branches: ["main"]
   push:
     branches: ["tmp-sot-v2-validation"]
   workflow_dispatch:
@@ -37,7 +39,7 @@ jobs:
           lake build > lake-build.log 2>&1
           status=$?
           if [ $status -ne 0 ]; then
-            tail -n 220 lake-build.log
+            tail -n 240 lake-build.log
             exit $status
           fi
           cat lake-build.log
