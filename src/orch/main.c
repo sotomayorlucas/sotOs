@@ -19,6 +19,7 @@
 #include <sel4/sel4.h>
 #include <orch/proto.h>
 #include <orch/sotbox.h>
+#include <orch/entropy.h>   /* orch_entropy_fill · ORCH_OP_ENTROPY_REQUEST */
 #include <sottrace/trace.h>
 #include <cpio/cpio.h>
 #include <lucas/functor.h>
@@ -5546,6 +5547,31 @@ int main(int argc, char *argv[]) {
                         }
                     }
                 }
+                break;
+            }
+            case ORCH_OP_ENTROPY_REQUEST: {
+                /* net-synth asks for seed material.  It has no device caps, so
+                 * orch (which owns the TPM TIS frame) is the only path to a
+                 * hardware RNG.  Fail closed: if our own pool is not
+                 * hardware-backed, reply label 1 and hand out nothing — the
+                 * responder then refuses to serve TLS/SSH instead of keying
+                 * sessions from a predictable stream. */
+                uint8_t eseed[ORCH_ENTROPY_WORDS * sizeof(seL4_Word)];
+                if (orch_entropy_fill(eseed, sizeof(eseed)) != 0) {
+                    printf("[orch] entropy request REFUSED · pool is not "
+                           "hardware-backed\n");
+                    seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+                    break;
+                }
+                for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
+                    seL4_Word w;
+                    memcpy(&w, eseed + (size_t)i * sizeof(w), sizeof(w));
+                    seL4_SetMR(i, w);
+                }
+                memset(eseed, 0, sizeof(eseed));
+                printf("[orch] entropy request granted · %zu bytes\n",
+                       sizeof(eseed));
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, ORCH_ENTROPY_WORDS));
                 break;
             }
             case ORCH_OP_SYNTH_RESPONSE: {

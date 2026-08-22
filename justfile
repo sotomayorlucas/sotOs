@@ -794,6 +794,16 @@ smoke:
     # report a failure.
     bash scripts/smoke-l1-l8.sh 2>&1 | tail -5; rc=${PIPESTATUS[0]}; just build-lean; exit $rc
 
+# Key-material gate · host suite for the orch entropy service's fail-closed
+# contract: orch_entropy_fill() must refuse rather than hand out bytes it
+# cannot vouch for, because a honeypot keyed from a predictable stream is
+# fingerprintable.  Stubs the TPM so the chip-absent / chip-failing branches
+# are reachable on the host.
+test-entropy-unit:
+    cc -std=c11 -Wall -Wextra -I include src/orch/entropy.c src/sotos/sha256.c \
+       src/test/entropy_host/test_entropy.c -o /tmp/test_entropy
+    /tmp/test_entropy
+
 # Attacker-input gate · host bounds battery for lucas_elf_validate(), the ONLY
 # place the file bound on program headers is established before the raw
 # memcpy loaders (lucas_elf_load_at_base / _reload_data / _walk_pt_load).

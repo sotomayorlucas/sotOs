@@ -784,6 +784,23 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * the scripted demo / console, so the native runtime is headlessly gateable. */
 #define ORCH_OP_SOTCTL 70
 
+/* net-synth → orch · request seed material from the orch entropy service.
+ *
+ * net-synth lives in its own ELF and vspace and has no device caps, so it
+ * cannot reach the TPM itself; orch owns the TIS MMIO frame.  The responder
+ * seL4_Calls this once at startup on its badged callback EP and seeds its own
+ * arc4random pool from the reply.
+ *
+ * Request:  no MRs.
+ * Reply:    label 0 = granted, ORCH_ENTROPY_WORDS words of seed in MR0..MR4.
+ *           label 1 = REFUSED · orch has no hardware-backed pool.  The caller
+ *           must then refuse to serve TLS/SSH rather than key a session from a
+ *           predictable stream (see orch/entropy.h · fail closed). */
+#define ORCH_OP_ENTROPY_REQUEST 71
+/* 5 * 8 = 40 bytes — exactly what sotos_arc4random_init() consumes
+ * (32-byte ChaCha20 key + 8-byte nonce), so no local expansion is needed. */
+#define ORCH_ENTROPY_WORDS      5
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* synthetic_pid (0 for system ring, e.g. DNS) */

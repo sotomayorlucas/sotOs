@@ -47,6 +47,7 @@
 #include <orch/sotbox.h>
 #include <orch/arena.h>
 #include <orch/tpm.h>
+#include <orch/entropy.h>
 #include <sotos/random.h>
 #include <sotos/sha256.h>
 #include <lucas/anomaly.h>
@@ -356,48 +357,18 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     }
     printf("[orch] P2a arena pool ready · %d arenas free\n", sotbox_arena_pool_count_free());
 
-    /* obsd-β: seed arc4random immediately after allocman is ready.
-     * Sources: rdtsc (always available on x86_64) + low bytes of
-     * delegated untyped physical addresses (layout-dependent entropy)
-     * + rdrand (if CPUID flags bit 30 of ECX for CPUID.1). */
-    {
-        uint8_t seed[40];
-        uint64_t ts;
-        /* Source 1: rdtsc timestamp (least significant bytes). */
-        asm volatile("rdtsc" : "=A"(ts));
-        __builtin_memcpy(seed, &ts, 8);
-        /* Source 2: physical addresses of delegated untypeds. */
-        size_t off = 8;
-        for (uint32_t i = 0; i < bs->untyped_count && off < 32; ++i) {
-            seed[off++] = (uint8_t)(bs->ut_paddr[i] >> 12);
-        }
-        /* Fill up to byte 32 with more rdtsc if fewer untypeds than needed. */
-        while (off < 32) {
-            asm volatile("rdtsc" : "=A"(ts));
-            seed[off++] = (uint8_t)ts;
-        }
-        /* Source 3: rdrand if CPUID supports it (bit 30 of ECX, CPUID.1). */
-        {
-            uint32_t eax, ebx, ecx, edx;
-            asm volatile("cpuid"
-                         : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
-                         : "a"(1));
-            if (ecx & (1u << 30)) {
-                uint64_t r = 0;
-                unsigned char ok = 0;
-                asm volatile("rdrand %0; setc %1" : "=r"(r), "=qm"(ok));
-                if (ok) __builtin_memcpy(seed + 32, &r, 8);
-            }
-        }
-        /* Fill remaining bytes (seed[32..39]) with rdtsc if rdrand unavailable. */
-        while (off < 40) {
-            asm volatile("rdtsc" : "=A"(ts));
-            seed[off++] = (uint8_t)ts;
-        }
-        sotos_arc4random_init(seed, sizeof(seed));
-        __builtin_memset(seed, 0, sizeof(seed));
-        printf("[orch] arc4random seeded (40 bytes from rdtsc + UT paddrs + rdrand)\n");
-    }
+    /* Seed the entropy pool immediately after allocman is ready — the TPM
+     * driver needs the vka to map its MMIO frame, and nothing between here and
+     * the measured-boot block consumes randomness.
+     *
+     * This replaces an in-line seeder that took rdtsc plus the low byte of each
+     * untyped's physical address as its 40 bytes.  Two things were wrong with
+     * it beyond the choice of sources: the rdrand contribution was written to
+     * seed[32..39] without advancing `off`, so the very next loop overwrote it
+     * with rdtsc bytes — the log line claimed rdrand had contributed when it
+     * never did — and every rdtsc read used the "=A" constraint, which on
+     * x86-64 yields only EAX and silently clobbers EDX.  See orch/entropy.c. */
+    (void)orch_entropy_init(bs->ut_paddr, bs->untyped_count);
 
     /* Sanity check: allocate one endpoint via the vka.  Proves we can
      * carve from the delegated untypeds. */

@@ -1,12 +1,39 @@
-/* sotOs · net-synth · entropy for the TLS engine (sotNet γ-3-γ-2).
- * HONEYPOT entropy: rdtsc jitter. NOT a security boundary — sufficient for a
- * contained-sample threat model. BearSSL's engine owns its own HMAC-DRBG; this
- * just fills the initial-entropy buffer fed to br_ssl_engine_inject_entropy().
- * TPM-RNG top-up (OBSD-η) is a future enhancement, not in 2a. */
+/* sotOs · net-synth · entropy for the TLS and SSH engines.
+ *
+ * This used to be an RDTSC fold, described in this header as "HONEYPOT
+ * entropy · NOT a security boundary".  That was too generous to itself: the
+ * function is the sole source of the TLS 1.3 and SSH ephemeral X25519
+ * scalars, the SSH KEXINIT cookie, SSH packet padding, and the sntrup761
+ * hybrid-KEM randombytes.  A timestamp counter has no min-entropy that can be
+ * argued for, and a low-entropy key stream is itself a fingerprint of sotOs —
+ * which defeats the deception the rest of this directory exists to build.
+ *
+ * The responder now draws from a ChaCha20 CSPRNG (sotos_arc4random) seeded
+ * over IPC from orch's entropy service, which owns the TPM.  net-synth is a
+ * separate ELF with no device caps, so it cannot reach the TPM itself.
+ *
+ * FAIL CLOSED: if orch cannot supply hardware-backed seed material, the
+ * responder does not serve :22/:443 at all.  No honeypot is better than a
+ * fingerprintable one.
+ */
 #ifndef NET_SYNTH_TLS_RNG_H
 #define NET_SYNTH_TLS_RNG_H
 #include <stddef.h>
 #include <stdint.h>
-/* Fill `buf[0..len)` with rdtsc-jitter entropy. */
+
+/* Seed the CSPRNG from orch's entropy service.  `orch_ep` is the badged orch
+ * callback endpoint (seL4_CPtr, taken as unsigned long so this header stays
+ * free of the seL4 headers — the two are the same width on x86_64).
+ *
+ * Returns 0 on success, -1 if orch refused (no hardware-backed pool), the
+ * endpoint is absent, or the reply was malformed.  Idempotent. */
+int  tls_rng_seed_from_orch(unsigned long orch_ep);
+
+/* 1 once tls_rng_seed_from_orch() has succeeded.  Entry points that key a
+ * session MUST consult this and refuse service when it returns 0. */
+int  tls_rng_ready(void);
+
+/* Fill `buf[0..len)` with CSPRNG output.  The signature is fixed: this is
+ * passed as a function pointer into the TLS 1.3 handshake code. */
 void tls_rng_fill(uint8_t *buf, size_t len);
 #endif /* NET_SYNTH_TLS_RNG_H */

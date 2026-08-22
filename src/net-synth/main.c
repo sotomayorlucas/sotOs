@@ -331,8 +331,24 @@ int main(int argc, char *argv[]) {
     printf("[synth-srv] spawned · recv_ep=%lu callback_ep=%lu · waiting for Tier 2 redirects\n",
            (unsigned long)recv_ep, (unsigned long)g_orch_callback_ep);
 
-    /* γ-3-γ-2a · prove BearSSL runs a full TLS 1.2 handshake on-target. */
-    tls_selftest_run();
+    /* Seed the CSPRNG before anything can key a session.  orch owns the TPM
+     * TIS frame; net-synth has no device caps, so seed material arrives over
+     * the badged callback EP (ORCH_OP_ENTROPY_REQUEST).  This must happen
+     * before tls_selftest_run(), which performs a real handshake. */
+    if (tls_rng_seed_from_orch((unsigned long)g_orch_callback_ep) != 0) {
+        printf("[synth-srv] *** TLS/SSH DISABLED · no hardware-backed entropy ***\n");
+        printf("[synth-srv] *** :22 and :443 will be refused; :80 stays up.  "
+               "Serving a handshake with predictable ephemeral keys would make "
+               "sotOs fingerprintable, which is worse than not answering. ***\n");
+    }
+
+    /* γ-3-γ-2a · prove BearSSL runs a full TLS 1.2 handshake on-target.
+     * Needs the CSPRNG: it injects entropy and completes a real handshake. */
+    if (tls_rng_ready()) {
+        tls_selftest_run();
+    } else {
+        printf("[synth-srv] TLS selftest SKIPPED · CSPRNG unseeded\n");
+    }
 
     while (1) {
         /* SSH canary shell active: do NOT block on the doorbell — busybox stdout
@@ -390,6 +406,13 @@ int main(int argc, char *argv[]) {
                     seL4_NBSend(g_orch_callback_ep,
                                 seL4_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
                                                      0, 0, 0));
+                } else if (g_bytepipe_ready && got > 0 && !tls_rng_ready()) {
+                    /* Fail closed · the outbound Tier-2 TLS diversion keys a
+                     * real session too.  Without hardware-backed entropy we
+                     * drop the flight rather than hand the guest a handshake
+                     * built on a predictable ephemeral key. */
+                    printf("[synth-srv] DROP outbound TLS · pid=%u · CSPRNG unseeded\n",
+                           pid);
                 } else if (g_bytepipe_ready && got > 0) {
                     /* γ-3-γ-2b · real TLS · feed the client's flight into the
                      * per-connection engine, pump, drain the response to p2c.
@@ -557,6 +580,17 @@ int main(int argc, char *argv[]) {
                         ssh_shell_set_busy(0);
                         printf("[synth-srv] ssh-shell EOF · conn=%u → CHANNEL_CLOSE %u bytes\n",
                                fh.conn_id, rlen);
+                        continue;
+                    }
+                    /* Fail closed · :22 and :443 key live sessions from the
+                     * CSPRNG.  When orch could not supply hardware-backed seed
+                     * material we drop those frames instead of completing a
+                     * handshake with predictable ephemeral keys.  :80 is
+                     * plaintext and keeps serving. */
+                    if ((fh.local_port == 22 || fh.local_port == 443)
+                        && !tls_rng_ready()) {
+                        printf("[synth-srv] DROP conn=%u port=%u · CSPRNG unseeded "
+                               "· refusing to serve\n", fh.conn_id, fh.local_port);
                         continue;
                     }
                     if (fh.local_port == 80) {
