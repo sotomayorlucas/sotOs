@@ -17,6 +17,43 @@ cmake_minimum_required(VERSION 3.16.0)
 # the proc_t accounting · see src/procd/handlers_lifecycle.c for the
 # scope-reduction rationale carried forward from PR 5/6.
 
+# ---------------------------------------------------------------------------
+# Warning + hardening flags for sotOs's OWN code.
+#
+# add_compile_options() here scopes to this directory and every
+# add_subdirectory() below it — i.e. exactly src/*, and never the seL4 kernel
+# or seL4_libs (those are added by all.cmake from the top-level CMakeLists).
+# Target-level options are emitted AFTER directory-level ones, so bearssl's
+# existing -Wno-unused-function/-Wno-sign-compare/-Wno-unused-parameter still
+# win for the vendored tree — its CMakeLists already says it silences those
+# "under the project flags", and these are the project flags it meant.
+#
+# Deliberately WARNINGS-ONLY. This tree has never been compiled with -Wall, so
+# -Werror would turn the first build red on pre-existing warnings rather than
+# on the change that introduced one. Flip SotOsWerror=ON once the existing
+# warnings are triaged; that is the point at which CI can gate on it.
+add_compile_options(-Wall -Wextra)
+
+# Opt-in, default OFF, because neither is safe to enable blind:
+#  * -fstack-protector-strong needs __stack_chk_fail/__stack_chk_guard at link
+#    time. muslc supplies them, but sotlibc/ is freestanding with NO muslc
+#    symbols and vdso/ already builds -fno-stack-protector, so this needs a
+#    real build to confirm before it becomes the default.
+#  * -D_FORTIFY_SOURCE is NOT offered at all: musl has no __*_chk symbols and
+#    this tree already hit that exact wall ("Error relocating /lib/libz.so.1:
+#    __snprintf_chk: symbol not found" — see the sysroot staging comment below).
+option(SotOsWerror         "Treat sotOs warnings as errors (after triage)" OFF)
+option(SotOsStackProtector "Build sotOs code with -fstack-protector-strong" OFF)
+if(SotOsWerror)
+    add_compile_options(-Werror)
+    message(STATUS "sotOs hardening: -Werror ON")
+endif()
+if(SotOsStackProtector)
+    add_compile_options(-fstack-protector-strong)
+    message(STATUS "sotOs hardening: -fstack-protector-strong ON")
+endif()
+# ---------------------------------------------------------------------------
+
 add_subdirectory(bearssl)
 add_subdirectory(sotos)
 add_subdirectory(sotguard)

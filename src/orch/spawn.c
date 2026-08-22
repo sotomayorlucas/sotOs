@@ -602,7 +602,12 @@ void orch_reclaim_client_vspace(vspace_t *client_abs)
 
 /* Forward declarations for the steps inside lucas_l1.c / client_setup.c. */
 extern int create_client_vspace(lucas_state_t *st);
-extern int lucas_elf_validate(const void *elf_bytes, unsigned long elf_size);
+/* MUST match the definition in src/lucas/elf_loader.c.  This was declared
+ * `int` while the definition returns `bool`: under the SysV x86-64 ABI a bool
+ * return only sets AL, so reading it as int is UB that happens to work only
+ * because GCC/Clang zero-extend.  This is the security gate on every spawned
+ * image — it does not get to depend on that. */
+extern bool lucas_elf_validate(const void *elf_bytes, size_t elf_size);
 extern uintptr_t lucas_elf_entry(const void *elf_bytes);
 extern uint64_t lucas_elf_load_end(const void *elf_bytes);
 extern int lucas_elf_load_into_client(lucas_state_t *st,
@@ -662,6 +667,24 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
     st->cwd[0] = '\0';   /* fidelity · fresh cwd ("/") per spawn · no cross-session bleed */
     /* obsd-δ: propagate pledge from spawn message; 0 means use default PLEDGE_ALL. */
     st->pledge = (pledge_mask == 0) ? PLEDGE_ALL : pledge_mask;
+    if (pledge_mask == 0) {
+        /* Make the wide-open default AUDIBLE.  Every attacker-facing spawn
+         * lands here — the SSH honey shell and the heavy-exec respawn of an
+         * attacker-supplied binary both pass 0 — so the pledge mitigation this
+         * project advertises is inert exactly where it would matter, and it was
+         * inert silently.
+         *
+         * Arming it is NOT a drop-in change and is deliberately left out of
+         * this commit: the existing PLEDGE_T_SHELL template omits PLEDGE_VMINFO
+         * (include/lucas/pledge.h), so a dynamically-linked busybox would trip
+         * on its first mmap, and a pledge violation does not fail the call — it
+         * promotes the sotbox a tier and returns synthetic success
+         * (lucas/dispatch.c).  A wrong mask therefore degrades the deception
+         * silently rather than erroring.  Building a correct mask needs a
+         * measured syscall trace of the honey shell first. */
+        printf("[pledge] sotbox spawn · UNPLEDGED (PLEDGE_ALL) · tier=%d trusted=%d\n",
+               initial_tier, (int)trusted);
+    }
     st->pledge_violations = 0;
 
     int slot = sotbox_alloc_slot(st);

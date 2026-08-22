@@ -180,6 +180,20 @@ int lucas_elf_reload_data(lucas_state_t *st,
                            const void *elf_bytes, size_t elf_size)
 {
     const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+    /* Defence in depth · same rationale as lucas_elf_load_at_base: elf_size was
+     * a declared-but-unreferenced parameter here, so the memcpy below trusted
+     * p_offset/p_filesz entirely. */
+    {
+        uint64_t phtab = (uint64_t)eh->e_phnum * eh->e_phentsize;
+        if (eh->e_phentsize != sizeof(lucas_elf64_phdr_t) ||
+            eh->e_phoff > (uint64_t)elf_size ||
+            phtab > (uint64_t)elf_size - eh->e_phoff) {
+            printf("[execve] reload_data: phdr table out of bounds "
+                   "(phoff=0x%lx phnum=%u elf_size=%zu)\n",
+                   (unsigned long)eh->e_phoff, eh->e_phnum, elf_size);
+            return -1;
+        }
+    }
     const lucas_elf64_phdr_t *ph =
         (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
 
@@ -194,6 +208,15 @@ int lucas_elf_reload_data(lucas_state_t *st,
         uint64_t  filesz    = ph[i].p_filesz;
         uint64_t  memsz     = ph[i].p_memsz;
         const uint8_t *src  = (const uint8_t *)elf_bytes + ph[i].p_offset;
+
+        if (ph[i].p_offset > (uint64_t)elf_size ||
+            filesz > (uint64_t)elf_size - ph[i].p_offset || memsz < filesz) {
+            printf("[execve] reload_data: PT_LOAD %u out of bounds "
+                   "(offset=0x%lx filesz=%lu memsz=%lu elf_size=%zu)\n",
+                   i, (unsigned long)ph[i].p_offset, (unsigned long)filesz,
+                   (unsigned long)memsz, elf_size);
+            return -1;
+        }
 
         printf("[execve] reload DATA seg vaddr=0x%lx filesz=%lu memsz=%lu\n",
                (unsigned long)seg_vaddr, (unsigned long)filesz, (unsigned long)memsz);
@@ -274,8 +297,23 @@ int lucas_elf_reload_data(lucas_state_t *st,
 int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
                            size_t elf_size, uint64_t base)
 {
-    (void)elf_size;
     const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+    /* Defence in depth · lucas_elf_validate() is the authoritative bound check
+     * and every current caller runs it first, but this function used to (void)
+     * its size argument outright, so a future caller that forgot would memcpy
+     * out of bounds with no diagnostic.  Re-checking costs one compare per
+     * segment. */
+    {
+        uint64_t phtab = (uint64_t)eh->e_phnum * eh->e_phentsize;
+        if (eh->e_phentsize != sizeof(lucas_elf64_phdr_t) ||
+            eh->e_phoff > (uint64_t)elf_size ||
+            phtab > (uint64_t)elf_size - eh->e_phoff) {
+            printf("[lucas] load_at_base: phdr table out of bounds "
+                   "(phoff=0x%lx phnum=%u elf_size=%zu)\n",
+                   (unsigned long)eh->e_phoff, eh->e_phnum, elf_size);
+            return -1;
+        }
+    }
     const lucas_elf64_phdr_t *ph =
         (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
 
@@ -286,6 +324,15 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
         uint64_t filesz    = ph[i].p_filesz;
         uint64_t memsz     = ph[i].p_memsz;
         const uint8_t *src = (const uint8_t *)elf_bytes + ph[i].p_offset;
+
+        if (ph[i].p_offset > (uint64_t)elf_size ||
+            filesz > (uint64_t)elf_size - ph[i].p_offset || memsz < filesz) {
+            printf("[lucas] load_at_base: PT_LOAD %u out of bounds "
+                   "(offset=0x%lx filesz=%lu memsz=%lu elf_size=%zu)\n",
+                   i, (unsigned long)ph[i].p_offset, (unsigned long)filesz,
+                   (unsigned long)memsz, elf_size);
+            return -1;
+        }
 
         uintptr_t page_base = (uintptr_t)(seg_vaddr & ~0xFFFUL);
         uintptr_t seg_end   = (uintptr_t)((seg_vaddr + memsz + 0xFFFUL) & ~0xFFFUL);

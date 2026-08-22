@@ -2307,7 +2307,16 @@ static int64_t lucas_wayland_forward_stream(lucas_state_t *st, uint64_t fd,
      *       forward only COMPLETE messages, and stash a new trailing partial. */
     static uint8_t local[64 * 1024];
     size_t plen = st->fds[fd].wl_txacc_len;                /* held partial, if any */
-    if (plen + len > sizeof(local)) return -(int64_t)22;   /* EINVAL · batch too large (defer) */
+    /* Non-wrapping capacity check.  The old `plen + len > sizeof(local)`
+     * overflowed: `len` is an unbounded uint64 taken straight from the guest's
+     * iovec (lucas_sys_sendmsg bounds msg_iovlen against WL_IOV_MAX but never
+     * iov_len itself), so a guest sending iov_len = 2^64-4 while a 4-byte
+     * partial was held summed to 0, passed the guard, and reached
+     * lucas_copy_from_client() — which loops `while (copied < size)` with no
+     * knowledge of the destination's capacity — against this 64 KiB static
+     * buffer in orch's BSS. */
+    if (plen >= sizeof(local) || len > sizeof(local) - plen)
+        return -(int64_t)22;                               /* EINVAL · batch too large (defer) */
     if (plen) memcpy(local, st->fds[fd].wl_txacc, plen);
     if (lucas_copy_from_client(st, (uintptr_t)base_vaddr, local + plen, (size_t)len) != 0)
         return -(int64_t)LX_EFAULT;

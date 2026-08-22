@@ -921,7 +921,12 @@ uint32_t ssh_respond(uint16_t conn_id, const uint8_t *req, uint32_t reqlen,
         off += emit_id_kexinit(c, out, outmax);       /* server-speaks-first: ID + KEXINIT */
 
     if (reqlen > 0 && !c->aborted) {
-        if (c->rxlen + reqlen > SSH_RX_MAX) { c->aborted = 1; return off; }
+        /* Non-wrapping form.  `c->rxlen + reqlen > SSH_RX_MAX` is uint32
+         * arithmetic and wraps for a large reqlen; today the bytepipe frame
+         * cap keeps reqlen small, so this was latent rather than live — but
+         * the guard should not depend on a bound enforced two layers away. */
+        if (c->rxlen > (uint32_t)SSH_RX_MAX ||
+            reqlen > (uint32_t)SSH_RX_MAX - c->rxlen) { c->aborted = 1; return off; }
         memcpy(c->rx + c->rxlen, req, reqlen); c->rxlen += reqlen;
         off += consume(c, out + off, outmax - off);
     }

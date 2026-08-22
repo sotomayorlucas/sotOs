@@ -35,9 +35,55 @@ bool lucas_elf_validate(const void *elf_bytes, size_t size) {
         printf("[lucas] elf: unexpected phentsize=%u\n", eh->e_phentsize);
         return false;
     }
-    if (eh->e_phoff + (uint64_t)eh->e_phnum * eh->e_phentsize > size) {
-        printf("[lucas] elf: phdr table out of bounds\n");
+    /* The phdr TABLE must lie inside the buffer.  Written in non-wrapping
+     * form: the old `e_phoff + phnum*phentsize > size` wraps for an e_phoff
+     * near 2^64 and lets a crafted header through, after which every
+     * accessor below re-forms `elf_bytes + e_phoff` out of bounds. */
+    uint64_t phtab_bytes = (uint64_t)eh->e_phnum * eh->e_phentsize;
+    if (eh->e_phoff > (uint64_t)size ||
+        phtab_bytes > (uint64_t)size - eh->e_phoff) {
+        printf("[lucas] elf: phdr table out of bounds "
+               "(phoff=0x%lx phnum=%u size=%zu)\n",
+               (unsigned long)eh->e_phoff, eh->e_phnum, size);
         return false;
+    }
+
+    /* Every program header must be self-consistent and lie inside the buffer.
+     * This is load-bearing and it is the ONLY place the bound is established:
+     * lucas_elf_load_at_base(), lucas_elf_reload_data() and
+     * lucas_elf_walk_pt_load() take no size and memcpy p_filesz bytes from
+     * elf_bytes + p_offset without re-checking.  Every path that reaches those
+     * loaders validates first (orch/spawn.c, orch/execve.c, lucas_l1.c) —
+     * keep it that way. */
+    const lucas_elf64_phdr_t *pht =
+        (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        /* File range: applies to every segment type (get_interp reads
+         * PT_INTERP's, walk_pt_load reads PT_LOAD's). */
+        if (pht[i].p_offset > (uint64_t)size ||
+            pht[i].p_filesz > (uint64_t)size - pht[i].p_offset) {
+            printf("[lucas] elf: phdr %u file range out of bounds "
+                   "(offset=0x%lx filesz=%lu size=%zu)\n",
+                   i, (unsigned long)pht[i].p_offset,
+                   (unsigned long)pht[i].p_filesz, size);
+            return false;
+        }
+        if (pht[i].p_type != LUCAS_PT_LOAD) continue;
+        /* Memory range: only PT_LOAD is mapped, and only its p_vaddr/p_memsz
+         * feed the page-reservation arithmetic in lucas_elf_load_at_base. */
+        if (pht[i].p_memsz < pht[i].p_filesz) {
+            printf("[lucas] elf: PT_LOAD %u memsz=%lu < filesz=%lu\n",
+                   i, (unsigned long)pht[i].p_memsz,
+                   (unsigned long)pht[i].p_filesz);
+            return false;
+        }
+        if (pht[i].p_memsz > UINT64_MAX - pht[i].p_vaddr) {
+            printf("[lucas] elf: PT_LOAD %u vaddr+memsz wraps "
+                   "(vaddr=0x%lx memsz=%lu)\n",
+                   i, (unsigned long)pht[i].p_vaddr,
+                   (unsigned long)pht[i].p_memsz);
+            return false;
+        }
     }
 
     /* PT_INTERP (dynamic ELF): D1 supports this via the base-relocating
@@ -67,6 +113,7 @@ bool lucas_elf_is_dynamic(const void *elf_bytes) {
 
 bool lucas_elf_get_interp(const void *elf_bytes, size_t size,
                           char *out, size_t out_sz) {
+    if (out_sz == 0) return false;   /* else `out_sz - 1` below underflows */
     const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
     const lucas_elf64_phdr_t *ph =
         (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);

@@ -789,7 +789,22 @@ smoke:
     just build-full
     pkill -9 -f '^qemu-system-x86_64 ' 2>/dev/null || true
     sleep 1
-    bash scripts/smoke-l1-l8.sh 2>&1 | tail -5; rc=$?; just build-lean; exit $rc
+    # ${PIPESTATUS[0]}, not $?: `$?` after a pipeline is `tail`'s status, which
+    # is 0 whether or not the smoke script failed — this recipe could not
+    # report a failure.
+    bash scripts/smoke-l1-l8.sh 2>&1 | tail -5; rc=${PIPESTATUS[0]}; just build-lean; exit $rc
+
+# Attacker-input gate · host bounds battery for lucas_elf_validate(), the ONLY
+# place the file bound on program headers is established before the raw
+# memcpy loaders (lucas_elf_load_at_base / _reload_data / _walk_pt_load).
+# Crafted images reach that path from an unauthenticated SSH session, so these
+# are attacker inputs.  Asserts the well-formed shapes still load AND that each
+# out-of-bounds shape is rejected — it fails 9 cases against the pre-hardening
+# loader, so it is not a vacuous gate.
+test-elf-validate-unit:
+    cc -std=c11 -Wall -Wextra -I src/lucas src/lucas/elf_loader.c \
+       src/test/elf_validate_host/test_elf_validate.c -o /tmp/test_elf_validate
+    /tmp/test_elf_validate
 
 # world-#3 native runtime · host unit test for sotlibc's freestanding C core
 # (mem/str/strtoul/printf engine).  The engine is platform-free, so this IS the
