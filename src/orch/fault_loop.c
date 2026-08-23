@@ -91,6 +91,21 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
         tcp_timer_tick();                 /* retransmit timers + idle/stuck-conn reaper    */
         orch_bytepipe_drain_in_p2c_pub(); /* net-synth replies → tcp_send_data (ALL conns) */
 
+        /* Concurrent honey sessions · hoist any SHELL_START that arrived while
+         * this dispatcher was already running.  The drain deliberately only
+         * STASHES it (re-entrancy), and before sessions were per-slot there was
+         * nowhere to put a second one, so it waited for the first to exit — and
+         * net-synth refused it outright long before that.  This loop already
+         * services every live sotbox by badge, so a session spawned here is
+         * serviced alongside the others rather than nested behind them. */
+        {
+            extern int  orch_ssh_pending_take(uint16_t *conn_out);
+            extern void orch_ssh_shell_spawn(uint16_t conn_id, int slot);
+            uint16_t pc = 0; int ps;
+            while ((ps = orch_ssh_pending_take(&pc)) >= 0)
+                orch_ssh_shell_spawn(pc, ps);
+        }
+
         seL4_Word badge = 0;
         sottrace_drain_to_serial();          /* gated: no-op unless g_trace_live */
         seL4_MessageInfo_t info = seL4_NBRecv(shared_ep, &badge);
@@ -268,6 +283,10 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * (an interactive `python` REPL), return input to the shell that
              * spawned it. */
             { extern void lucas_console_clear_focus(int slot); lucas_console_clear_focus(slot); }
+            /* Concurrent honey sessions · run THIS session's teardown at the moment
+             * its box exits.  With one session that was the same instant as the
+             * dispatcher returning; with several it is not. */
+            { extern void orch_ssh_shell_on_exit(lucas_state_t *st); orch_ssh_shell_on_exit(st); }
             sotbox_destroy(slot);
             sotbox_free_slot(slot);
             sotbox_fork_release_storage(st);   /* P2b · free the child_storage slot if forked */

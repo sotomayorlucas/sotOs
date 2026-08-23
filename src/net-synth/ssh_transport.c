@@ -35,8 +35,11 @@ void ssh_shell_rings_set_ready(int ready) { g_ssh_shell_rings_ready = ready ? 1 
 /* Phase B · R2 · 1 while a busybox shell is live (set by main.c when it pushes
  * SHELL_START, cleared on SHELL_EOF/CLOSE).  A 2nd concurrent shell-request is
  * refused with CHANNEL_FAILURE — one attacker shell at a time for v1. */
-static int g_ssh_shell_busy = 0;
-void ssh_shell_set_busy(int busy) { g_ssh_shell_busy = busy ? 1 : 0; }
+/* How many session slots net-synth can still hand out.  This was a boolean
+ * "a shell is live", which forced the refusal of every second concurrent
+ * session; the rings are per-session now, so what matters is capacity. */
+static int g_ssh_shell_free = (int)BYTEPIPE_SHELL_SLOTS;
+void ssh_shell_set_free(int n) { g_ssh_shell_free = n < 0 ? 0 : n; }
 
 static const char SSH_ID[]   = "SSH-2.0-OpenSSH_9.7\r\n";  /* sent on the wire (with CRLF) · Alpine 3.20 ships openssh 9.7p1 */
 static const char SSH_VS[]   = "SSH-2.0-OpenSSH_9.7";       /* V_S for H (CRLF stripped, 19B) */
@@ -835,9 +838,9 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                         c->exec_len = (uint16_t)n; c->is_exec = 1;
                     }
                 }
-                /* Phase B · R2 · refuse a 2nd concurrent shell while one is live
+                /* Refuse a shell only when every session slot is genuinely serving
                  * (rings up): reply CHANNEL_FAILURE, never signal SHELL_START. */
-                if (is_shell && g_ssh_shell_rings_ready && g_ssh_shell_busy) {
+                if (is_shell && g_ssh_shell_rings_ready && g_ssh_shell_free <= 0) {
                     if (want) {
                         uint8_t rep[8]; uint32_t r = 0;
                         r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_FAILURE);

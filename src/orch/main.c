@@ -2510,49 +2510,108 @@ static void orch_handle_wine(int baked)
  * state · g_ssh_shell_st.shell_in_rd · per critic-revision R0).  Defined here
  * (above the users) so orch_ssh_shell_run can gate on it (R7). */
 static int           g_bytepipe3_ready = 0;
-static lucas_state_t g_ssh_shell_st;
+/* ── per-session SSH shell state ────────────────────────────────────────
+ * One entry per concurrent honey session.  Every one of these used to be a
+ * single global, which is what made a second simultaneous shell impossible;
+ * see BYTEPIPE_SHELL_SLOTS in include/sotnet/bytepipe.h for why the ring pair
+ * (and therefore the session) has to be per-slot. */
+static lucas_state_t g_ssh_shell_st  [BYTEPIPE_SHELL_SLOTS];
+static uint16_t      g_ssh_shell_conn[BYTEPIPE_SHELL_SLOTS];   /* conn_id, 0 = slot free */
 bool                 g_ssh_shell_active = false;   /* non-static: orch_fault_loop gates its
-                                                    * operator shell_ep poll on a live session */
-static uint16_t      g_ssh_shell_conn   = 0;   /* conn_id of the live SSH shell (0 = none) */
-/* The conn_id of the live SSH shell session (== that box's cow_session), or 0 when
- * none is live.  LUCAS gates SHELL_OUT (the wire) on this so an async heavy-arena
- * spawn (apk/apt) whose exec session already closed cannot bleed its late output
- * into the next session's channel. */
-uint16_t orch_live_ssh_conn(void) { return g_ssh_shell_conn; }
-/* Override sotnet's weak tcp_conn_protected: the δ idle-reaper (tcp_timer.c) must NOT
- * free the live interactive SSH shell conn — it is legitimately long-lived and idle
- * between keystrokes (no TX), unlike a stuck/abandoned deception conn. */
-int tcp_conn_protected(uint16_t conn_id) { return conn_id != 0 && conn_id == g_ssh_shell_conn; }
-/* R1 · SHELL_START stashes the conn_id here; the op/shell-window loops hoist
- * the actual spawn OUT of the drain to avoid re-entering orch_fault_loop. */
-static uint16_t      g_ssh_shell_pending = 0;
-/* exec-mode · the command carried in the SHELL_START payload (`ssh host 'cmd'`); empty
- * for an interactive shell.  orch_ssh_shell_run spawns `bash -c <cmd>` when set so the
- * output is clean (no prompt) and the channel closes when the command exits. */
-static char          g_ssh_exec_cmd[SSH_EXEC_CMD_MAX];   /* lock-step with ssh_conn_t.exec_cmd (see bytepipe.h) */
-static uint16_t      g_ssh_exec_len = 0;
-/* apk-fs T6 · SHELL_IN ring->w snapshotted at SHELL_START receipt time.
- * SSH guarantees that CHANNEL_DATA (attacker keystrokes) can only arrive AFTER
- * the shell request that triggers SHELL_START, so this snapshot is always ≤ the
- * ring position of the first real keystroke.  Used as shell_in_rd at spawn so
- * bash sees ALL the keystrokes the attacker typed — even those that arrived in
- * the time between SHELL_START and bash actually starting. */
-static uint32_t      g_ssh_shell_pending_ring_rd = 0;
-/* B5 · pty-req winsize stashed before busybox spawns: OpenSSH sends pty-req
- * (→ SHELL_WINCH) BEFORE the shell request (→ SHELL_START), so the WINCH
- * arrives while g_ssh_shell_active is still false.  Stash the latest size here
- * and apply it at spawn so the TUI opens at the client's real size, not 80x24
- * (an 80x24 box on a non-80x24 client is a honeypot tell). Reset on teardown. */
-static uint16_t      g_ssh_shell_pending_cols = 0;
-static uint16_t      g_ssh_shell_pending_rows = 0;
+                                                    * operator shell_ep poll on ANY live session */
+/* R1 · SHELL_START stashes the conn_id per slot; the op/shell-window loops and
+ * orch_fault_loop hoist the actual spawn OUT of the drain. */
+static uint16_t      g_ssh_shell_pending[BYTEPIPE_SHELL_SLOTS];
+/* exec-mode · the command carried in the SHELL_START payload (`ssh host 'cmd'`);
+ * empty for an interactive shell. */
+static char          g_ssh_exec_cmd[BYTEPIPE_SHELL_SLOTS][SSH_EXEC_CMD_MAX];
+static uint16_t      g_ssh_exec_len[BYTEPIPE_SHELL_SLOTS];
+/* apk-fs T6 · SHELL_IN ring->w snapshotted at SHELL_START receipt time, so the
+ * shell sees keystrokes that arrived between SHELL_START and its own spawn. */
+static uint32_t      g_ssh_shell_pending_ring_rd[BYTEPIPE_SHELL_SLOTS];
+/* B5 · pty-req winsize stashed before the shell spawns (OpenSSH sends pty-req
+ * before the shell request), applied at spawn so the TUI opens at the client's
+ * real size — an 80x24 box on a non-80x24 client is a tell. */
+static uint16_t      g_ssh_shell_pending_cols[BYTEPIPE_SHELL_SLOTS];
+static uint16_t      g_ssh_shell_pending_rows[BYTEPIPE_SHELL_SLOTS];
 
-void orch_ssh_shell_run(uint16_t conn_id)
+/* Lowest free session slot, or -1 when every slot is serving. */
+int orch_ssh_slot_alloc(void)
 {
-    if (!g_bytepipe3_ready) return;            /* R7 · no-op if the shell rings didn't map */
-    if (g_ssh_shell_active) {                  /* R2 · single concurrent shell */
-        printf("[orch] ssh-shell: already active · refusing conn=%u\n", conn_id);
-        return;
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)
+        if (g_ssh_shell_conn[i] == 0 && g_ssh_shell_pending[i] == 0) return (int)i;
+    return -1;
+}
+/* How many sessions could still be accepted · net-synth mirrors this so it can
+ * stop granting shell requests instead of over-committing. */
+int orch_ssh_slots_free(void)
+{
+    int n = 0;
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)
+        if (g_ssh_shell_conn[i] == 0 && g_ssh_shell_pending[i] == 0) n++;
+    return n;
+}
+/* Take the next stashed SHELL_START, if any.  Returns its slot and writes the
+ * conn_id, or -1 when nothing is pending.  The stash exists because the in_p2c
+ * drain must not re-enter the dispatcher, so SHELL_START is recorded and the
+ * spawn hoisted out — see orch_fault_loop. */
+int orch_ssh_pending_take(uint16_t *conn_out)
+{
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i) {
+        if (g_ssh_shell_pending[i] != 0) {
+            if (conn_out) *conn_out = g_ssh_shell_pending[i];
+            g_ssh_shell_pending[i] = 0;
+            return (int)i;
+        }
     }
+    return -1;
+}
+static int orch_ssh_slot_of_conn(uint16_t conn_id)
+{
+    if (conn_id == 0) return -1;
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)
+        if (g_ssh_shell_conn[i] == conn_id) return (int)i;
+    return -1;
+}
+/* Slot for a conn that is EITHER already serving or still stashed.  The pty-req
+ * WINCH arrives before the shell request, so at that moment the conn only exists
+ * in the pending stash — a lookup that checked the live table alone would drop
+ * the client's real terminal size and open the TUI at 80x24, which is a tell. */
+static int orch_ssh_slot_for(uint16_t conn_id)
+{
+    int s = orch_ssh_slot_of_conn(conn_id);
+    if (s >= 0) return s;
+    if (conn_id == 0) return -1;
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)
+        if (g_ssh_shell_pending[i] == conn_id) return (int)i;
+    return -1;
+}
+/* The conn_id of a live SSH shell (0 when none).  LUCAS gates SHELL_OUT on this
+ * so a late async spawn whose session already closed cannot bleed into another
+ * channel.  With several sessions live any of them is "live", so this answers
+ * for the first one found; the per-box gate is st->ssh_ring_slot, which is what
+ * actually routes the bytes. */
+uint16_t orch_live_ssh_conn(void)
+{
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)
+        if (g_ssh_shell_conn[i] != 0) return g_ssh_shell_conn[i];
+    return 0;
+}
+/* Override sotnet's weak tcp_conn_protected: the δ idle-reaper must NOT free a
+ * live interactive SSH conn — it is legitimately long-lived and idle between
+ * keystrokes, unlike a stuck/abandoned deception conn. */
+int tcp_conn_protected(uint16_t conn_id) { return orch_ssh_slot_of_conn(conn_id) >= 0; }
+
+/* Spawn one SSH honey session into `slot` and return WITHOUT entering the fault
+ * loop.  Split out of orch_ssh_shell_run so a second session can be started
+ * from inside the loop that is already servicing the first: orch_fault_loop is
+ * a multiplexing dispatcher (while alive_count > 0, NBRecv by badge), so it
+ * services every live sotbox — it just had no way to be handed another one. */
+void orch_ssh_shell_spawn(uint16_t conn_id, int slot)
+{
+    if (slot < 0 || (unsigned)slot >= BYTEPIPE_SHELL_SLOTS) return;
+    lucas_state_t *S = &g_ssh_shell_st[slot];
+    if (!g_bytepipe3_ready) return;            /* R7 · no-op if the shell rings didn't map */
     /* 2nd-persona arc · round-robin persona selection: alternate Alpine / Debian
      * per SSH session so consecutive sessions wear DIFFERENT coherent personas —
      * proving the M3 per-session seam serves distinct stories, not a global skin.
@@ -2596,10 +2655,10 @@ void orch_ssh_shell_run(uint16_t conn_id)
     /* exec-mode (`ssh host 'cmd'`): run the command non-interactively and let it exit
      * (→ SHELL_EOF → CHANNEL_CLOSE) instead of an interactive bash -i.  The output is
      * then clean (no prompt/MOTD) and matches a real sshd — what the recon eval compares. */
-    const char *bash_exec[] = { "bash", "-c", g_ssh_exec_cmd, NULL };
-    const char *bb_exec[]   = { "busybox", "sh", "-c", g_ssh_exec_cmd, NULL };
+    const char *bash_exec[] = { "bash", "-c", g_ssh_exec_cmd[slot], NULL };
+    const char *bb_exec[]   = { "busybox", "sh", "-c", g_ssh_exec_cmd[slot], NULL };
     const char *const *argv;
-    if (g_ssh_exec_len > 0) argv = use_bash ? bash_exec : bb_exec;
+    if (g_ssh_exec_len[slot] > 0) argv = use_bash ? bash_exec : bb_exec;
     else                    argv = use_bash ? bash_argv : bb_argv;
     /* Interactive env so bash finds commands (PATH), $HOME/$USER, and a real TERM
      * (readline + colors).  Applied to the next spawn only. */
@@ -2623,7 +2682,7 @@ void orch_ssh_shell_run(uint16_t conn_id)
     /* PLEDGE · this is the attacker-facing spawn, and the only one that is
      * pledged.  See PLEDGE_T_HONEY_SESSION in include/lucas/pledge.h for why
      * the deny-list is one bit and what evidence widening it needs. */
-    if (sotbox_spawn_into(&g_ssh_shell_st, elf, sz, argv, 2,
+    if (sotbox_spawn_into(S, elf, sz, argv, 2,
                           PLEDGE_T_HONEY_SESSION, false) != 0) {
         printf("[orch] ssh-shell: spawn failed\n");
         return;
@@ -2642,21 +2701,21 @@ void orch_ssh_shell_run(uint16_t conn_id)
         int sp_rc = orch_procd_spawn(0, 0, (use_bash ? 2 : 3), argv,
                                      PROC_TIER_2,
                                      /* the mask the gate is enforcing, not the request */
-                                     g_ssh_shell_st.pledge, 0, sh_comm,
+                                     S->pledge, 0, sh_comm,
                                      &sh_slot, &sh_pid);
-        if (sp_rc >= 0) g_ssh_shell_st.procd_slot = sh_slot;
+        if (sp_rc >= 0) S->procd_slot = sh_slot;
         printf("[orch] ssh-shell: procd announce slot=%u pid=%u comm=%s rc=%d\n",
                sh_slot, sh_pid, sh_comm, sp_rc);
     }
     /* R9 · re-source busybox stdin/stdout to the SSH rings BEFORE the box runs
      * (so its first read(fd0) already sees SSH_RING · no UART race). */
-    g_ssh_shell_st.console_interactive = 1;
-    g_ssh_shell_st.console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
+    S->console_interactive = 1;
+    S->console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
     /* exec-mode (`ssh host 'cmd'`) has no PTY → its stdout is a pipe: emit raw LF, not
      * CRLF, exactly like a real sshd (set per spawn, so an interactive shell keeps ONLCR). */
-    g_ssh_shell_st.no_onlcr            = (g_ssh_exec_len > 0) ? 1 : 0;
+    S->no_onlcr            = (g_ssh_exec_len[slot] > 0) ? 1 : 0;
     /* apk-fs T6 · set the SHELL_IN read cursor to the ring position snapshotted
-     * at SHELL_START receipt time (g_ssh_shell_pending_ring_rd), NOT ring->w now.
+     * at SHELL_START receipt time (g_ssh_shell_pending_ring_rd[slot]), NOT ring->w now.
      *
      * Why not ring->w now?  SSH guarantees that CHANNEL_DATA (attacker keystrokes)
      * only arrives AFTER the shell request that triggers SHELL_START, so the
@@ -2669,13 +2728,13 @@ void orch_ssh_shell_run(uint16_t conn_id)
      * to re-read the previous session's stale bytes from the beginning of the ring.
      * The SHELL_START snapshot is always ≥ the end of the previous session's bytes,
      * so it cleanly separates session N's data from session N+1's data. */
-    g_ssh_shell_st.shell_in_rd = g_ssh_shell_pending_ring_rd;
+    S->shell_in_rd = g_ssh_shell_pending_ring_rd[slot];
     /* Phase C · key the per-session COW-lite overlay to this SSH connection.
      * conn_id is non-zero for a live SSH shell, so a Tier-2 `:w` of a canary
      * file reads back the attacker's own edit within the session while the base
      * stays pristine; reaped on disconnect (C4).  Inherited by the vim child via
      * sotbox_fork's `*child = *parent`. */
-    g_ssh_shell_st.cow_session         = conn_id;
+    S->cow_session         = conn_id;
     /* M3 · per-session persona context · stamp this SSH session's persona identity
      * (the canonical Alpine today) into the per-session table keyed by conn_id.
      * truth-core renders the operator view (sotctl sessions) from this record, and
@@ -2695,28 +2754,46 @@ void orch_ssh_shell_run(uint16_t conn_id)
     {
         extern int orch_procd_set_session(uint32_t, uint32_t, const char *);
         const char *shell_comm = use_bash ? "bash" : "busybox";
-        int ss_rc = orch_procd_set_session(g_ssh_shell_st.procd_slot,
+        int ss_rc = orch_procd_set_session(S->procd_slot,
                                            conn_id, shell_comm);
         printf("[orch] ssh-shell: procd set_session slot=%u sess=%u comm=%s rc=%d\n",
-               g_ssh_shell_st.procd_slot, conn_id, shell_comm, ss_rc);
+               S->procd_slot, conn_id, shell_comm, ss_rc);
     }
     /* B5 · open the TUI at the client's real terminal size: the pty-req WINCH
      * arrived before this spawn and stashed cols/rows. Fall back to 80x24 if
      * the client sent no pty size (so a non-80x24 client sees vim full-size,
      * not a honeypot-tell 80x24 box). */
-    g_ssh_shell_st.ws.ws_col = g_ssh_shell_pending_cols ? g_ssh_shell_pending_cols : 80;
-    g_ssh_shell_st.ws.ws_row = g_ssh_shell_pending_rows ? g_ssh_shell_pending_rows : 24;
+    S->ws.ws_col = g_ssh_shell_pending_cols[slot] ? g_ssh_shell_pending_cols[slot] : 80;
+    S->ws.ws_row = g_ssh_shell_pending_rows[slot] ? g_ssh_shell_pending_rows[slot] : 24;
     printf("[tty] initial winsize cols=%u rows=%u\n",
-           g_ssh_shell_st.ws.ws_col, g_ssh_shell_st.ws.ws_row);
+           S->ws.ws_col, S->ws.ws_row);
     g_ssh_shell_active = true;
-    g_ssh_shell_conn   = conn_id;
+    g_ssh_shell_conn[slot]   = conn_id;
     printf("[orch] ssh-shell: %s Tier-2 over SSH conn=%u · entering fault loop\n",
            use_bash ? "Alpine musl bash -i (alpine-bash)" : "busybox sh -i", conn_id);
 
-    orch_fault_loop(orch_get_fault_ep());      /* idle branch keeps draining in_p2c (Task 2) */
+    S->ssh_ring_slot = (uint8_t)slot;
+    printf("[orch] ssh-shell: slot=%d conn=%u spawned (%d slot(s) free)\n",
+           slot, conn_id, orch_ssh_slots_free());
+}
 
-    sotbox_reset_primary();
-    g_ssh_shell_active = false;
+/* Per-session teardown · called from orch_fault_loop the moment THIS box exits,
+ * not after the loop returns.  With one session those were the same instant;
+ * with several they are not, and everything below is keyed to one conn_id. */
+void orch_ssh_shell_on_exit(lucas_state_t *st)
+{
+    if (!st || st->console_src != LUCAS_CONSOLE_SRC_SSH_RING) return;
+    int slot = (int)st->ssh_ring_slot;
+    if (slot < 0 || (unsigned)slot >= BYTEPIPE_SHELL_SLOTS) return;
+    if (st != &g_ssh_shell_st[slot]) return;   /* a forked child, not the session box */
+    uint16_t conn_id = g_ssh_shell_conn[slot];
+    if (conn_id == 0) return;
+    lucas_state_t *S = st;
+
+    /* NOT sotbox_reset_primary() and NOT g_ssh_shell_active=false here: with
+     * several sessions live this runs while the others are still serving.  The
+     * primary reset moved to orch_ssh_shell_run (after the dispatcher drains),
+     * and the active flag clears below only once every slot is free. */
     /* C4 · the per-session COW overlay is session-lifetime: free this
      * attacker's file edits so the next session (and the operator) sees the
      * pristine base, not a prior attacker's writes. */
@@ -2738,18 +2815,34 @@ void orch_ssh_shell_run(uint16_t conn_id)
     lucas_symlink_reap(conn_id);
     /* B5 · reset the stashed pty-req size so a stale size from this session does
      * not leak into the next attacker's shell (they re-send their own pty-req). */
-    g_ssh_shell_pending_cols = g_ssh_shell_pending_rows = 0;
+    g_ssh_shell_pending_cols[slot] = g_ssh_shell_pending_rows[slot] = 0;
     /* R4 · busybox exited → tell net-synth to CHANNEL_EOF+CLOSE this conn. The
      * shell's real exit code rides the frame so net-synth sends a CHANNEL_REQUEST
      * exit-status (`bash -c cmd` exits with the command's status) — without it
      * `ssh host cmd` reports 255 (a recon tell · t3-shell-recon-divergence.md). */
     bytepipe_ring_t *in_c2p = (bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR;
-    int32_t shell_exit = (int32_t)g_ssh_shell_st.exit_code;
+    int32_t shell_exit = (int32_t)S->exit_code;
     bytepipe_push_frame(in_c2p, conn_id, BYTEPIPE_PORT_SHELL_EOF,
                         (const uint8_t *)&shell_exit, sizeof shell_exit);
-    g_ssh_shell_conn = 0;
+    g_ssh_shell_conn[slot] = 0;
     printf("[orch] ssh-shell: busybox exited · SHELL_EOF → conn=%u exit=%d\n",
            conn_id, shell_exit);
+    if (orch_ssh_slots_free() == (int)BYTEPIPE_SHELL_SLOTS) g_ssh_shell_active = false;
+}
+
+/* The first session of a batch: spawn it, then run the dispatcher until every
+ * live sotbox has exited.  Sessions that arrive while this is running are
+ * spawned INTO this loop by the hoist in orch_fault_loop. */
+void orch_ssh_shell_run(uint16_t conn_id)
+{
+    int slot = orch_ssh_slot_alloc();
+    if (slot < 0) {
+        printf("[orch] ssh-shell: no free session slot for conn=%u · dropped\n", conn_id);
+        return;
+    }
+    orch_ssh_shell_spawn(conn_id, slot);
+    orch_fault_loop(orch_get_fault_ep());   /* services ALL live boxes, incl. later sessions */
+    sotbox_reset_primary();
 }
 
 /* SSH canary shell (Phase B) · R4 · attacker disconnected (net-synth pushed
@@ -2758,24 +2851,25 @@ void orch_ssh_shell_run(uint16_t conn_id)
  * antidos doom-reap teardown. */
 static void orch_ssh_shell_kill(uint16_t conn_id)
 {
-    if (!g_ssh_shell_active) return;
-    if (conn_id != 0 && conn_id != g_ssh_shell_conn) return;  /* not our shell */
-    lucas_state_t *st = &g_ssh_shell_st;
-    printf("[orch] ssh-shell: SHELL_KILL · reaping busybox (conn=%u slot=%d)\n",
-           conn_id, st->slot_index);
+    /* Reap only the session that owns this conn.  With several sessions live,
+     * "the shell" is no longer unambiguous, so the slot lookup replaces the old
+     * single-conn compare. */
+    int sl = orch_ssh_slot_of_conn(conn_id);
+    if (sl < 0) return;                                  /* not one of ours */
+    lucas_state_t *st = &g_ssh_shell_st[sl];
+    printf("[orch] ssh-shell: SHELL_KILL · reaping (conn=%u session-slot=%d box-slot=%d)\n",
+           conn_id, sl, st->slot_index);
     if (st->client_tcb != 0) seL4_TCB_Suspend(st->client_tcb);
     sotbox_drop_waiting_reply_cap(st);
     int slot = st->slot_index;
+    /* Same teardown the clean-exit path takes, so abrupt kill and normal exit
+     * stay on ONE path: the dispatcher's hook calls orch_ssh_shell_on_exit when
+     * it destroys a box, and that is where every session-lifetime reap lives
+     * (COW overlay, sotfs upper, persona, /tmp symlinks).  Add new ones there. */
+    orch_ssh_shell_on_exit(st);
     sotbox_destroy(slot);
     sotbox_free_slot(slot);
     sotbox_fork_release_storage(st);
-    /* alive_count now 0 → the nested fault loop in orch_ssh_shell_run returns,
-     * which pushes SHELL_EOF and clears g_ssh_shell_conn/active. */
-    /* Session-lifetime resources (COW overlay, sotfs upper, /tmp symlinks) are
-     * NOT reaped here: tearing the slot down makes orch_ssh_shell_run's nested
-     * fault loop return into its post-loop teardown block, which runs all three
-     * reaps with this conn's session id.  Add new session-lifetime reaps THERE,
-     * not here, to keep clean-exit and abrupt-kill on one path. */
 }
 
 /* P4b · periodic stability heartbeat. free_arenas (wholesale-reclaim metric — must
@@ -2961,41 +3055,44 @@ static void orch_bytepipe_drain_in_p2c(void)
          * are NOT wire data — never tcp_send them. */
         if (fh.local_port == BYTEPIPE_PORT_SHELL_START) {
             if (!g_bytepipe3_ready) continue;
-            if (g_ssh_shell_active && fh.conn_id != g_ssh_shell_conn) {
-                /* R2 · single concurrent interactive shell.  A 2nd session is
-                 * authenticated (its cred was already captured in net-synth) but
-                 * the nested busybox fault loop serves ONE shell at a time.  Close
-                 * the new channel cleanly (SHELL_EOF) rather than silently drop the
-                 * START → the attacker gets a believable disconnect, not a hang. */
+            /* Concurrent honey sessions · net-synth OWNS the slot assignment and
+             * sends it as the first payload byte; orch obeys.  One allocator, not
+             * two: both sides need the same answer to agree on which ring pair
+             * carries this session, and "each picks the lowest free slot" would
+             * be two allocators that only happen to agree. */
+            if (fh.len < 1) continue;                 /* malformed START */
+            int slot = (int)rbuf[0];
+            if (slot < 0 || (unsigned)slot >= BYTEPIPE_SHELL_SLOTS) continue;
+            if (g_ssh_shell_conn[slot] != 0 || g_ssh_shell_pending[slot] != 0) {
                 bytepipe_ring_t *in_c2p = (bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR;
-                int32_t busy_exit = 0;   /* refused before any command ran → clean 0 */
+                int32_t busy_exit = 0;
                 bytepipe_push_frame(in_c2p, fh.conn_id, BYTEPIPE_PORT_SHELL_EOF,
                                     (const uint8_t *)&busy_exit, sizeof busy_exit);
-                printf("[orch] ssh-shell: conn=%u refused · shell busy (conn=%u) · SHELL_EOF\n",
-                       fh.conn_id, g_ssh_shell_conn);
+                printf("[orch] ssh-shell: conn=%u refused · slot=%d already in use · SHELL_EOF\n",
+                       fh.conn_id, slot);
                 continue;
             }
-            /* R1 · stash + continue · the op/shell-window loop hoists the spawn
-             * OUT of this drain (re-entering orch_fault_loop here would corrupt
-             * g_in_p2c_rd via the nested idle drain). */
-            g_ssh_shell_pending = fh.conn_id;
-            /* exec-mode · a non-empty SHELL_START payload IS the command line; stash it
-             * for orch_ssh_shell_run (empty payload → interactive bash -i). */
-            if (fh.len > 0 && fh.len < sizeof g_ssh_exec_cmd) {
-                memcpy(g_ssh_exec_cmd, rbuf, fh.len);
-                g_ssh_exec_cmd[fh.len] = '\0';
-                g_ssh_exec_len = (uint16_t)fh.len;
-            } else {
-                g_ssh_exec_len = 0;
-            }
-            /* apk-fs T6 · snapshot the SHELL_IN ring write-position NOW,
-             * before any CHANNEL_DATA for the new session is pushed.  bash
-             * will use this as its initial shell_in_rd so it sees all the
-             * attacker's keystrokes that arrive between now and bash's first
-             * read(fd0) — even ones that arrive before bash actually spawns. */
+            /* R1 · stash + continue · the dispatcher hoists the spawn OUT of this
+             * drain (re-entering orch_fault_loop here would corrupt g_in_p2c_rd). */
+            g_ssh_shell_pending[slot] = fh.conn_id;
+            /* exec-mode · payload AFTER the slot byte is the command line; empty
+             * → interactive shell. */
             {
-                bytepipe_ring_t *in_shell = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR;
-                g_ssh_shell_pending_ring_rd =
+                uint32_t cl = fh.len - 1;
+                if (cl > 0 && cl < sizeof g_ssh_exec_cmd[slot]) {
+                    memcpy(g_ssh_exec_cmd[slot], rbuf + 1, cl);
+                    g_ssh_exec_cmd[slot][cl] = '\0';
+                    g_ssh_exec_len[slot] = (uint16_t)cl;
+                } else {
+                    g_ssh_exec_len[slot] = 0;
+                }
+            }
+            /* apk-fs T6 · snapshot THIS slot's SHELL_IN write position now, before
+             * any CHANNEL_DATA for the new session is pushed. */
+            {
+                bytepipe_ring_t *in_shell =
+                    (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(slot);
+                g_ssh_shell_pending_ring_rd[slot] =
                     __atomic_load_n(&in_shell->w, __ATOMIC_ACQUIRE);
             }
             continue;
@@ -3005,27 +3102,29 @@ static void orch_bytepipe_drain_in_p2c(void)
             continue;
         }
         if (fh.local_port == BYTEPIPE_PORT_SHELL_WINCH) {
-            /* TUI · pty resize · payload = 4 bytes big-endian: u16 cols, u16 rows
-             * (bytepipe_pull_frame already copied fh.len payload bytes into rbuf,
-             * exactly like the wire-data path below). Update the session winsize
-             * and raise SIGWINCH on the busybox (and its TUI child) so a parked
-             * read(fd0) returns -EINTR → the handler runs → the editor redraws. */
+            /* TUI · pty resize · payload = 4 bytes big-endian: u16 cols, u16 rows.
+             * Update the session winsize and raise SIGWINCH so a parked read(fd0)
+             * returns -EINTR and the editor redraws.  Resolved per session: the
+             * pty-req WINCH lands BEFORE the shell request, so this conn may still
+             * be in the pending stash rather than serving. */
             if (fh.len >= 4) {
                 uint16_t cols = (uint16_t)(((uint16_t)rbuf[0] << 8) | rbuf[1]);
                 uint16_t rows = (uint16_t)(((uint16_t)rbuf[2] << 8) | rbuf[3]);
-                if (cols && rows) {
-                    /* B5 · always stash the latest size (the pty-req WINCH lands
-                     * BEFORE busybox spawns) so spawn can open at the client size. */
-                    g_ssh_shell_pending_cols = cols;
-                    g_ssh_shell_pending_rows = rows;
-                    if (g_ssh_shell_active) {       /* live resize while the TUI runs */
-                        printf("[tty] winch cols=%u rows=%u\n", cols, rows);
+                int ws = orch_ssh_slot_for(fh.conn_id);
+                if (cols && rows && ws >= 0) {
+                    /* B5 · always stash the latest size so the spawn can open at
+                     * the client's real size — 80x24 on a non-80x24 client is a tell. */
+                    g_ssh_shell_pending_cols[ws] = cols;
+                    g_ssh_shell_pending_rows[ws] = rows;
+                    if (g_ssh_shell_conn[ws] != 0) {   /* live resize while the TUI runs */
+                        printf("[tty] winch conn=%u slot=%d cols=%u rows=%u\n",
+                               fh.conn_id, ws, cols, rows);
                         extern int lucas_console_winch_foreground(uint32_t session,
                                                                   uint16_t cols, uint16_t rows);
                         /* F1 · deliver to the session's FOREGROUND reader (the forked
-                         * vim/nano child if any, else busybox) — keyed on the conn_id
-                         * that all session boxes carry as cow_session. */
-                        lucas_console_winch_foreground(g_ssh_shell_conn, cols, rows);
+                         * vim/nano child if any, else busybox), keyed on the conn_id
+                         * that all that session's boxes carry as cow_session. */
+                        lucas_console_winch_foreground(g_ssh_shell_conn[ws], cols, rows);
                     }
                 }
             }
@@ -3392,9 +3491,10 @@ int main(int argc, char *argv[]) {
         orch_bytepipe_drain_in_p2c();
         /* SSH canary shell (Phase B) · R1 · hoist the busybox spawn OUT of the
          * drain (the SHELL_START handler only stashed the conn_id). */
-        if (g_ssh_shell_pending) {
-            uint16_t cid = g_ssh_shell_pending; g_ssh_shell_pending = 0;
-            orch_ssh_shell_run(cid);
+        {
+            uint16_t cid = 0;
+            if (orch_ssh_pending_take(&cid) >= 0)
+                orch_ssh_shell_run(cid);   /* enters the dispatcher */
         }
 
         seL4_Word badge;
@@ -4290,9 +4390,10 @@ int main(int argc, char *argv[]) {
                         orch_bytepipe_drain_in_p2c();
                         /* SSH canary shell (Phase B) · R1 · hoist the busybox spawn
                          * OUT of the drain (SHELL_START only stashed the conn_id). */
-                        if (g_ssh_shell_pending) {
-                            uint16_t cid = g_ssh_shell_pending; g_ssh_shell_pending = 0;
-                            orch_ssh_shell_run(cid);
+                        {
+                            uint16_t cid = 0;
+                            if (orch_ssh_pending_take(&cid) >= 0)
+                                orch_ssh_shell_run(cid);   /* enters the dispatcher */
                         }
 
                         seL4_Word shell_badge = 0;

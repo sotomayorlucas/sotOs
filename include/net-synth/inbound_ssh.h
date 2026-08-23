@@ -18,7 +18,9 @@ void ssh_shell_rings_set_ready(int ready);
 
 /* R2 · main.c marks a busybox shell live/dead so a 2nd concurrent shell-request
  * is refused with CHANNEL_FAILURE (one attacker shell at a time for v1). */
-void ssh_shell_set_busy(int busy);
+/* How many concurrent honey sessions net-synth may still grant.  Was a boolean
+ * "busy", which forced a CHANNEL_FAILURE on every second simultaneous shell. */
+void ssh_shell_set_free(int n);
 
 /* Returns 1 (and clears the flag) if conn_id has a pending shell-start signal
  * that main.c should turn into a SHELL_START frame on in_p2c; 0 otherwise. */

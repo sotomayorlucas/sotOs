@@ -470,6 +470,11 @@ typedef struct lucas_state {
      * UART (the bbsh / operator path); SSH_RING = the SHELL_IN/SHELL_OUT
      * bytepipes (decrypted SSH stream · set by orch_ssh_shell_run). */
     uint8_t                 console_src;         /* LUCAS_CONSOLE_SRC_{SERIAL,SSH_RING} */
+    /* Which SSH shell ring PAIR this box's stdio rides · see
+     * BYTEPIPE_SHELL_SLOTS in include/sotnet/bytepipe.h.  0 for everything that
+     * is not an SSH honey session, and also the only slot that existed before
+     * concurrent sessions, so the default is the old behaviour. */
+    uint8_t                 ssh_ring_slot;
     uint32_t                shell_in_rd;         /* private read cursor into SHELL_IN (console_src==SSH_RING) */
     /* TUI · per-sotbox terminal state for the ring-backed stdio (console_src==SSH_RING).
      * tty_init=0 → lazily seeded to the cooked default on first tty ioctl. */

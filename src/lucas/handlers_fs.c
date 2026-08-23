@@ -245,9 +245,9 @@ static void lucas_stdio_emit_byte(lucas_state_t *st, char c) {
             if (lucas_ssh_out_to_wire(st)) {   /* drop orphaned heavy-arena output */
                 if (c == '\n' && lucas_onlcr_on(st)) {
                     uint8_t cr = '\r';
-                    bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR, &cr, 1);
+                    bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(st->ssh_ring_slot), &cr, 1);
                 }
-                bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR,
+                bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(st->ssh_ring_slot),
                               (const uint8_t *)&c, 1);
             }
         } else {
@@ -322,7 +322,7 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
         }
         const char *src = (const char *)mapped + page_off;
         if (st->console_interactive && st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
-            bytepipe_ring_t *out = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR;
+            bytepipe_ring_t *out = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(st->ssh_ring_slot);
             /* Orphaned heavy-arena output (cow_session != the live SSH conn) is
              * dropped from the wire so it cannot bleed into the next session. */
             if (lucas_ssh_out_to_wire(st)) {
@@ -684,7 +684,7 @@ static int lucas_console_src_getbyte(lucas_state_t *st)
             return -1;
     }
     if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
-        bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR;
+        bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
         uint8_t ch;
         if (bytepipe_pull(in, &st->shell_in_rd, &ch, 1) == 1) {
             /* Block B · forensic capture · record the attacker keystroke (the IN
@@ -989,7 +989,7 @@ void lucas_console_resume_parked(void)
              * shell (Phase B): an SSH_RING box's readiness is the SHELL_IN ring,
              * not the UART. */
             if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
-                bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR;
+                bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
                 if (__atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == st->shell_in_rd)
                     continue;   /* no SSH byte yet · stay parked */
             } else if (!lucas_console_data_ready()) {
@@ -1004,7 +1004,7 @@ void lucas_console_resume_parked(void)
              * sets EMPTY; the wait is on fd0, so report fd0 readable directly
              * (set bit 0 of rfds; wfds/efds stay empty) + return 1. */
             if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
-                bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR;
+                bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
                 if (st->dsr_emit == 0 &&
                     __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == st->shell_in_rd)
                     continue;   /* no SSH byte yet · stay parked */

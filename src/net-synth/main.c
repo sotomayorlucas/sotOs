@@ -54,8 +54,38 @@ static uint32_t g_in_c2p_rd       = 0;   /* synth is the in_c2p consumer */
  * g_shell_out_rd is synth's private read cursor into SHELL_OUT.  At most one
  * concurrent SSH shell (R2): g_ssh_shell_conn is the live shell's conn_id (0 = none). */
 static int      g_bytepipe3_ready = 0;
-static uint32_t g_shell_out_rd    = 0;
-static uint16_t g_ssh_shell_conn  = 0;
+/* One entry per concurrent honey session · see BYTEPIPE_SHELL_SLOTS.  These were
+ * single globals, which is why a second simultaneous shell was refused: the
+ * shell stream is untagged bytes, so one ring pair serves one session and there
+ * was exactly one pair.  net-synth OWNS the slot assignment and sends it to orch
+ * as the first SHELL_START payload byte — one allocator, not two. */
+static uint32_t g_shell_out_rd  [BYTEPIPE_SHELL_SLOTS];
+static uint16_t g_ssh_shell_conn[BYTEPIPE_SHELL_SLOTS];   /* conn_id, 0 = slot free */
+
+static int synth_shell_slot_alloc(void)
+{
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)
+        if (g_ssh_shell_conn[i] == 0) return (int)i;
+    return -1;
+}
+static int synth_shell_slot_of(uint16_t conn_id)
+{
+    if (conn_id == 0) return -1;
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)
+        if (g_ssh_shell_conn[i] == conn_id) return (int)i;
+    return -1;
+}
+static int synth_shell_slots_free(void)
+{
+    int n = 0;
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i) if (g_ssh_shell_conn[i] == 0) n++;
+    return n;
+}
+static int synth_shell_any_live(void)
+{
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i) if (g_ssh_shell_conn[i] != 0) return 1;
+    return 0;
+}
 
 /* sotNet γ-3-γ-2b · per-connection TLS server sessions, keyed by (pid,dst).
  * A real redirected client's handshake spans several redirect doorbells; the
@@ -373,7 +403,7 @@ int main(int argc, char *argv[]) {
          * nested fault loop. Busy-poll (NBRecv + Yield) so the in_c2p drain +
          * SHELL_OUT pump run every iteration. Revert to blocking Recv when no
          * shell is live (the normal idle path). */
-        int shell_live = (g_bytepipe3_ready && g_ssh_shell_conn != 0);
+        int shell_live = (g_bytepipe3_ready && synth_shell_any_live());
         seL4_MessageInfo_t info;
         if (shell_live) { seL4_Word b = 0; info = seL4_NBRecv(recv_ep, &b); }
         else            { info = seL4_Recv(recv_ep, NULL); }
@@ -624,8 +654,9 @@ int main(int argc, char *argv[]) {
                         if (fh.len >= sizeof(int32_t)) memcpy(&exit_code, fbuf, sizeof(int32_t));
                         uint32_t rlen = ssh_emit_channel_close(fh.conn_id, exit_code, respbuf, sizeof respbuf);
                         if (rlen) bytepipe_push_frame(in_p2c, fh.conn_id, 22, respbuf, rlen);
-                        if (g_ssh_shell_conn == fh.conn_id) g_ssh_shell_conn = 0;
-                        ssh_shell_set_busy(0);
+                        { int es = synth_shell_slot_of(fh.conn_id);
+                          if (es >= 0) g_ssh_shell_conn[es] = 0; }
+                        ssh_shell_set_free(synth_shell_slots_free());
                         printf("[synth-srv] ssh-shell EOF · conn=%u → CHANNEL_CLOSE %u bytes\n",
                                fh.conn_id, rlen);
                         continue;
@@ -659,17 +690,29 @@ int main(int argc, char *argv[]) {
                          * signal orch to spawn busybox (once) on in_p2c, and mark the
                          * shell live (R2 · refuse a 2nd; track the conn for SHELL_OUT). */
                         if (g_bytepipe3_ready && ssh_take_shell_start(fh.conn_id)) {
-                            /* exec-mode carries the command in the SHELL_START payload so
-                             * orch runs `bash -c <cmd>` then closes; an interactive shell
-                             * pushes an empty SHELL_START (→ bash -i). */
+                            /* Assign the ring pair HERE and tell orch which one:
+                             * the stream is untagged, so both sides must agree on
+                             * the pair, and one allocator is the only way to be
+                             * sure they do.  Slot byte first, then the exec-mode
+                             * command (empty for an interactive shell → bash -i). */
+                            int slot = synth_shell_slot_alloc();
+                            if (slot < 0) {
+                                printf("[synth-srv] ssh-shell START · conn=%u REFUSED · all %u slots busy\n",
+                                       fh.conn_id, BYTEPIPE_SHELL_SLOTS);
+                            } else {
                             extern uint32_t ssh_take_exec_cmd(uint16_t, uint8_t *, uint32_t);
-                            uint8_t excmd[SSH_EXEC_CMD_MAX];   /* lock-step with ssh_conn_t.exec_cmd / g_ssh_exec_cmd */
-                            uint32_t exlen = ssh_take_exec_cmd(fh.conn_id, excmd, sizeof excmd);
+                            uint8_t excmd[SSH_EXEC_CMD_MAX + 1];
+                            excmd[0] = (uint8_t)slot;
+                            uint32_t exlen = ssh_take_exec_cmd(fh.conn_id, excmd + 1,
+                                                               sizeof excmd - 1);
                             bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SHELL_START,
-                                                exlen ? excmd : NULL, exlen);
-                            g_ssh_shell_conn = fh.conn_id;
-                            ssh_shell_set_busy(1);
-                            printf("[synth-srv] ssh-shell START · conn=%u → orch\n", fh.conn_id);
+                                                excmd, exlen + 1);
+                            g_ssh_shell_conn[slot] = fh.conn_id;
+                            g_shell_out_rd[slot]   = 0;   /* fresh cursor for this session */
+                            ssh_shell_set_free(synth_shell_slots_free());
+                            printf("[synth-srv] ssh-shell START · conn=%u slot=%d → orch (%d free)\n",
+                                   fh.conn_id, slot, synth_shell_slots_free());
+                            }
                         }
                         /* Phase B · R4 · attacker disconnected (CHANNEL_EOF/CLOSE) →
                          * tell orch to reap busybox (SHELL_KILL on in_p2c). */
@@ -790,16 +833,24 @@ int main(int argc, char *argv[]) {
                  * cc_out stay coherent · R6), drain busybox stdout FULLY each pass
                  * (R5 · cap 1 KB per pull, one encrypted CHANNEL_DATA per chunk →
                  * a >1 KB burst like canary /etc/passwd is never truncated/stranded). */
-                if (g_bytepipe3_ready && g_ssh_shell_conn != 0) {
-                    bytepipe_ring_t *so = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR;
+                if (g_bytepipe3_ready) {
+                    /* Drain every live session's own ring into its own channel.
+                     * One pair per session is what makes this a loop instead of a
+                     * single global cursor pointed at a single global conn. */
                     static uint8_t sbuf[1024];
                     static uint8_t resp[1024 + 64];
-                    uint32_t n;
-                    while ((n = bytepipe_pull(so, &g_shell_out_rd, sbuf, sizeof sbuf)) > 0) {
-                        uint32_t rl = ssh_emit_channel_data(g_ssh_shell_conn, sbuf, n,
-                                                            resp, sizeof resp);
-                        if (rl) bytepipe_push_frame(in_p2c, g_ssh_shell_conn, 22, resp, rl);
-                        if (n < sizeof sbuf) break;   /* ring drained */
+                    for (unsigned si = 0; si < BYTEPIPE_SHELL_SLOTS; ++si) {
+                        if (g_ssh_shell_conn[si] == 0) continue;
+                        bytepipe_ring_t *so =
+                            (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(si);
+                        uint32_t n;
+                        while ((n = bytepipe_pull(so, &g_shell_out_rd[si],
+                                                  sbuf, sizeof sbuf)) > 0) {
+                            uint32_t rl = ssh_emit_channel_data(g_ssh_shell_conn[si], sbuf, n,
+                                                                resp, sizeof resp);
+                            if (rl) bytepipe_push_frame(in_p2c, g_ssh_shell_conn[si], 22, resp, rl);
+                            if (n < sizeof sbuf) break;   /* ring drained */
+                        }
                     }
                 }
             }
