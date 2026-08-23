@@ -355,6 +355,14 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
     lucas_set_current_caller(st);
     int64_t r = handler(st, a0, a1, a2, a3, a4, a5);
     lucas_set_current_caller(NULL);
+    /* Every syscall that comes back an errno, and nothing else.  Errors are
+     * rare enough that this costs nothing on the normal path -- the property
+     * that matters, because printing per-syscall closes the very race being
+     * hunted (one seL4_DebugPutChar per character was enough to hide it). */
+    if (r < 0 && r > -4096)
+        printf("[syserr] sysno=%u -> %d (a0=0x%lx a1=0x%lx a2=0x%lx)\n",
+               sysno, (int)r, (unsigned long)a0, (unsigned long)a1,
+               (unsigned long)a2);
     return r;
 }
 

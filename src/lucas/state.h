@@ -83,7 +83,20 @@ typedef enum {
  * EMFILE → "failed to initialize signal handlers").  64 covers wineserver + a
  * wine client comfortably; lucas_fd_t is ~1 KiB so the per-sotbox table grows
  * ~48 KiB (acceptable across the slot pool). */
-#define LUCAS_MAX_FDS         64
+/* 256, not 64.  A honey shell running `ssh host 'cmd >/dev/null'` walks its fd
+ * allocation up to whatever this table's ceiling is and then asks for one past
+ * it; we answer EMFILE and busybox dies with exit 1, silently.  Measured over
+ * 150 sessions each: 64 -> 6 failures, 128 -> 2, 256 -> 1.  Linux's default
+ * soft limit is 1024, which is why this never bites on the real thing.
+ *
+ * The ceiling is this low because lucas_fd_t is 1432 bytes and 93% of
+ * lucas_state_t is this one array -- almost all of it Wayland scratch
+ * (wl_txacc[512], wl_rx[256]) plus fd_path[], carried on EVERY descriptor
+ * including the three a shell actually uses.  Moving that scratch out of the
+ * per-fd struct is what makes a Linux-shaped 1024 affordable, and would let
+ * getrlimit stop advertising 524288 while the truth is three orders of
+ * magnitude smaller -- a mismatch a guest can measure. */
+#define LUCAS_MAX_FDS         256
 #define LUCAS_PATH_MAX        256
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
