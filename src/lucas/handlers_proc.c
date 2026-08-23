@@ -978,10 +978,12 @@ int64_t lucas_sys_getppid(lucas_state_t *st,
  * attention even when it is not worth a tier promotion.  Every other request
  * targets ANOTHER process and raises ANOMALY_EV_PRIVOP_ATTEMPT.
  *
- * Known gap, left deliberate: an ATTACH to a pid that does not exist should be
- * -ESRCH, and answering -EPERM implies the process IS there.  Fixing that needs
- * the synthetic process table, and guessing at it would trade one tell for
- * another. */
+ * The target's existence is answered honestly: -ESRCH when the guest cannot see
+ * that pid, -EPERM when it can.  This used to be -EPERM unconditionally, which
+ * is a process-existence oracle — sweep the pid space with a syscall you expect
+ * to fail and read the errno.  lucas_pid_visible() reads the same two sources
+ * /proc/<pid> does, so ptrace and procfs cannot disagree about who exists.
+ */
 int64_t lucas_sys_ptrace(lucas_state_t *st,
                           uint64_t request, uint64_t pid, uint64_t addr,
                           uint64_t data, uint64_t a4, uint64_t a5) {
@@ -1009,10 +1011,16 @@ int64_t lucas_sys_ptrace(lucas_state_t *st,
         case LX_PTRACE_KILL:       what = "KILL";       break;
         default:                   what = "?";          break;
     }
-    printf("[abi-capture] ptrace %s(%lu) pid=%d · PROCESS-INSPECTION attempt · -EPERM\n",
-           what, (unsigned long)request, (int)pid);
+    /* -ESRCH when the target is not there, -EPERM when it is but may not be
+     * traced.  Answering EPERM for everything told the attacker a process
+     * exists at every pid they probed — a free process-existence oracle over
+     * the whole pid space, from a syscall they already expected to fail. */
+    int exists = lucas_pid_visible((int)pid);
+    int64_t rc = exists ? -1 /* -EPERM */ : -3 /* -ESRCH */;
+    printf("[abi-capture] ptrace %s(%lu) pid=%d · PROCESS-INSPECTION attempt · %s\n",
+           what, (unsigned long)request, (int)pid, exists ? "-EPERM" : "-ESRCH");
     lucas_capture_privop(st, LX_SYS_ptrace);
-    return -1;
+    return rc;
 }
 
 /* PR 9 · setsid / setpgid / getpgid / getpgrp · route through procd so

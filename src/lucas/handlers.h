@@ -54,4 +54,10 @@ void lucas_capture_cred(struct lucas_state *st, unsigned int sysno);
  * ptrace lives in handlers_proc.c and reports through the same path. */
 void lucas_capture_privop(struct lucas_state *st, unsigned int sysno);
 
+
+/* Is this pid one the guest can see (synthetic table or a live session box)?
+ * Defined in backends_proc.c, next to the table it reads.  ptrace uses it to
+ * answer -ESRCH for a pid that is not there instead of -EPERM, which would be
+ * a process-existence oracle. */
+int lucas_pid_visible(int pid);
 #endif

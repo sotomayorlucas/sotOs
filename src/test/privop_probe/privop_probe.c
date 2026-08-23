@@ -162,6 +162,9 @@ void _start(void)
     emit("ptrace(TRACEME)", sc5(SYS_ptrace, 0, 0, 0, 0, 0));
     emit("ptrace(ATTACH)",  sc5(SYS_ptrace, 16, 1, 0, 0, 0));
     emit("ptrace(PEEKDATA)",sc5(SYS_ptrace, 2, 1, 0x1000, 0, 0));
+    /* A pid the guest cannot see: must be -ESRCH (-3), not -EPERM (-1).
+     * Answering EPERM for an absent pid is a process-existence oracle. */
+    emit("ptrace(ATTACH,absent)", sc5(SYS_ptrace, 16, 31337, 0, 0, 0));
 
     sc1(SYS_exit_group, 0);
     for (;;) { }

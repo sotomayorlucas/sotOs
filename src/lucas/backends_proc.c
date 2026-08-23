@@ -118,6 +118,28 @@ static const synth_proc_t *synth_proc_by_pid(int pid) {
     return NULL;
 }
 
+/* Is `pid` a process the GUEST can see — synthetic table or a live session box?
+ *
+ * ptrace needs this to answer honestly.  Attaching to a pid that does not exist
+ * is -ESRCH on Linux; answering -EPERM instead says "it is there, you may not
+ * touch it", which hands the attacker a process-existence oracle they can sweep
+ * the pid space with.  Same question /proc/<pid> already answers, so it reads
+ * from the same two sources rather than inventing a third view. */
+int lucas_pid_visible(int pid)
+{
+    if (pid <= 0) return 0;
+    if (synth_proc_by_pid(pid)) return 1;
+    struct lucas_state *cst = lucas_get_current_caller();
+    if (cst && cst->cow_session != 0) {
+        struct truth_proc_entry live[64];
+        int n = truth_list_session_processes(cst->cow_session, live, 64);
+        for (int i = 0; i < n && i < 64; ++i)
+            if (live[i].pid == pid) return 1;
+        if (truth_display_pid(cst) == pid) return 1;
+    }
+    return 0;
+}
+
 /* procfs-live (Task 5) · the THIRD /proc/<pid> case, between proc_route_own_pid
  * (the caller's OWN pid → /self) and the synth table.  Looks up `pid` among the
  * CALLER's-session live procs (cow_session match), so /proc/<other-session-pid>/

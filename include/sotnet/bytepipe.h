@@ -45,7 +45,7 @@
  * between slots against a 64 KiB region leaves the layout obviously
  * non-overlapping; slot 0 keeps the original addresses so nothing that only
  * knows about one shell has to change. */
-#define BYTEPIPE_SHELL_SLOTS  2u
+#define BYTEPIPE_SHELL_SLOTS  4u
 #define BYTEPIPE_SHELL_IN_VADDR_N(i)  (0xE00000000UL + (unsigned long)(i) * 0x1000000UL)
 #define BYTEPIPE_SHELL_OUT_VADDR_N(i) (0xF00000000UL + (unsigned long)(i) * 0x1000000UL)
 #define BYTEPIPE_SHELL_IN_VADDR   BYTEPIPE_SHELL_IN_VADDR_N(0)
