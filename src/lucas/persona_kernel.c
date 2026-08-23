@@ -10,6 +10,7 @@
  * the suite instead of shipping a tell.
  */
 
+#include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
 #include <lucas/persona_kernel.h>
 
 /* ---- Alpine 3.20 · linux-lts 6.6.30 ----------------------------------- */
@@ -37,7 +38,7 @@ static const char debian_proc_version[] =
  * /etc/hostname serves (backends_static.c) — `uname -n` against
  * `cat /etc/hostname` is a one-line check. */
 static const char alpine_host_default[] = "alpine-host";
-static const char alpine_host_canary[]  = "prod-db-01";
+static const char alpine_host_canary[]  = SOTOS_PERSONA_HOSTNAME;
 static const char debian_host_default[] = "debian-app-01";
 
 void lucas_kernel_identity(int have_ctx, int profile, const char *host,

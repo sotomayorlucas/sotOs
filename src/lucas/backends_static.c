@@ -10,6 +10,7 @@
  * the profile pointer through every backend op (deferred to L5-T2+).
  */
 
+#include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
 #include <lucas/vfs.h>
 #include <lucas/clock.h>
 #include "state.h"
@@ -951,7 +952,7 @@ static const char canary_shadow[] =
     "backer:$6$honeybacker$VNyNyp950z35IAJzqp5yUjbLvfffVfy8NlFNtAcanSQkNVe4kPbB.4xhBp4zDzD2FEmW6dcgzYjc6xoe1HH0N.:19620:0:99999:7:::\n"
     "ops:$6$honeyops$4UYRK3YmyHCftSIw26jp0pTl6FHze.YaLNYlgvGVsd5ypAj/HyLMCDvvrbnjzbPmzlNDWA5LHJeF5oi4W8ei7/:19833:0:99999:7:::\n";
 
-static const char canary_hostname[] = "prod-db-01\n";
+static const char canary_hostname[] = SOTOS_PERSONA_HOSTNAME "\n";
 
 /* Persona COHERENCE · the uname syscall + /sys/kernel/osrelease + the served
  * /proc/version are all Alpine 3.20 / linux-lts 6.6.30 / alpine-host.  A Ubuntu
@@ -991,9 +992,9 @@ static const char canary_bash_history[] =
     "rc-service postgresql restart\n"
     "history -c\n";
 static const char canary_authlog[] =
-    "May 28 02:14:07 prod-db-01 sshd[2291]: Accepted password for admin from 10.0.4.12 port 51234 ssh2\n"
-    "May 28 02:31:55 prod-db-01 sudo:    admin : TTY=pts/0 ; PWD=/home/admin ; USER=root ; COMMAND=/bin/ash\n"
-    "May 28 03:02:11 prod-db-01 sshd[2410]: Failed password for root from 185.142.236.34 port 40221 ssh2\n";
+    "May 28 02:14:07 " SOTOS_PERSONA_HOSTNAME " sshd[2291]: Accepted password for admin from 10.0.4.12 port 51234 ssh2\n"
+    "May 28 02:31:55 " SOTOS_PERSONA_HOSTNAME " sudo:    admin : TTY=pts/0 ; PWD=/home/admin ; USER=root ; COMMAND=/bin/ash\n"
+    "May 28 03:02:11 " SOTOS_PERSONA_HOSTNAME " sshd[2410]: Failed password for root from 185.142.236.34 port 40221 ssh2\n";
 /* Believable OpenSSH server config · what recon reads to learn the auth posture
  * (root login allowed via password → consistent with the honeypot accepting). */
 static const char canary_sshd_config[] =
@@ -1290,8 +1291,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/sys",                "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/kernel",         "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/kernel/osrelease", "6.6.30-0-lts\n",   LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/kernel/ostype",    "Linux\n",          LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/kernel/hostname",  "prod-db-01\n",     LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/kernel/hostname",  SOTOS_PERSONA_HOSTNAME "\n", LX_S_IFREG | 0444, LX_DT_REG),
     /* DMI · a real host exposes the /sys/class/dmi/id nodes; their absence is a sandbox
      * tell.  QEMU/KVM cloud-host strings (coherent with the dmesg DMI line above). */
     ENTRY("/sys/class",          "",                   LX_S_IFDIR | 0555, LX_DT_DIR),

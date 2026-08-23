@@ -43,7 +43,21 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/external/tls_identity.h"
 BRSSL="$ROOT/external/bearssl/build/brssl"
 
-CN="${SOTOS_TLS_CN:-prod-db-01}"
+# Default the CN to the persona hostname this installation actually serves.
+#
+# The cert's CN and the decoy's hostname are the SAME fact seen from two sides:
+# a recon shell reads /etc/hostname, and `openssl s_client` reads the CN, and a
+# host whose two answers disagree has told the attacker it is not what it says.
+# They used to default independently to the same hardcoded string, which was
+# coherent only for as long as neither moved — and the moment
+# gen-persona-identity.sh changed one, this still emitted the old one.
+#
+# Explicit SOTOS_TLS_CN still wins, and the fallback stays prod-db-01 so a tree
+# with no persona identity generated behaves as it always did.
+if [ -z "${SOTOS_TLS_CN:-}" ] && [ -f external/sotos_persona.h ]; then
+    PERSONA_CN=$(sed -n 's/^#define SOTOS_PERSONA_HOSTNAME "\(.*\)"$/\1/p' external/sotos_persona.h)
+fi
+CN="${SOTOS_TLS_CN:-${PERSONA_CN:-prod-db-01}}"
 DAYS="${SOTOS_TLS_DAYS:-3650}"
 FORCE=0
 for a in "${@:-}"; do case "$a" in --force) FORCE=1 ;; esac; done

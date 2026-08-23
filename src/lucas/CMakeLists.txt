@@ -221,6 +221,25 @@ add_custom_command(
     VERBATIM)
 add_custom_target(apk-basedb-header DEPENDS "${APK_BASEDB_HEADER}")
 
+# Per-installation persona identity (scripts/gen-persona-identity.sh).  Mirrors
+# the TLS identity wiring in src/net-synth: when the generated header exists it
+# overrides the committed hostname, and when it does not we say so loudly —
+# every installation that ships the fallback answers the same name from
+# /etc/hostname, uname -n and its own fabricated syslog.
+# Re-run CMake when the generated identity appears, changes or is removed.
+# Without this the file can be created and `just build` will not notice: nothing
+# in the dependency graph mentions it, so ninja skips the reconfigure and keeps
+# compiling with the fallback while the operator believes the new identity took.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${CMAKE_SOURCE_DIR}/external/sotos_persona.h")
+if(EXISTS "${CMAKE_SOURCE_DIR}/external/sotos_persona.h")
+    add_compile_definitions(SOTOS_PERSONA_IDENTITY_GENERATED)
+    include_directories("${CMAKE_SOURCE_DIR}/external")
+    message(STATUS "lucas: using per-installation persona identity")
+else()
+    message(WARNING "lucas: no external/sotos_persona.h · falling back to the COMMITTED hostname (prod-db-01), which every other installation also serves. Run scripts/gen-persona-identity.sh <hostname>")
+endif()
+
 add_library(sotOs-lucas STATIC
     functor.c
     truth_core.c

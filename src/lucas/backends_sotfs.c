@@ -15,6 +15,7 @@
  *     sotBoxes (orch is single-threaded).
  */
 
+#include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
 #include <sottrace/trace.h>
 #include <sotfs/graph.h>
 #include "lucas/clock.h"
@@ -423,7 +424,7 @@ static void lazy_init(void)
 
     const char *readme =
         "S3 backup rotation: prod-db snapshots → s3 nightly via cron (see runbook).\n"
-        "keys rotated quarterly; last rotation 2026-03-01 by deploy@prod-db-01\n";
+        "keys rotated quarterly; last rotation 2026-03-01 by deploy@" SOTOS_PERSONA_HOSTNAME "\n";
     lucas_sotfs_install("/honey-readme.txt", readme, strlen(readme));
 
     /* SP1 PR 5 · install the `tcc -run` milestone files FIRST (before the
