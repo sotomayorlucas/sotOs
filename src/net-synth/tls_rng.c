@@ -11,7 +11,6 @@
 #include <string.h>
 
 static int           g_ready;
-static unsigned long g_orch_ep;      /* remembered for the lazy retry below */
 static int           g_refusals;
 
 int tls_rng_seed_from_orch(unsigned long orch_ep)
@@ -22,7 +21,6 @@ int tls_rng_seed_from_orch(unsigned long orch_ep)
         printf("[tls-rng] no orch callback EP · cannot seed\n");
         return -1;
     }
-    g_orch_ep = orch_ep;
 
     seL4_MessageInfo_t info =
         seL4_Call((seL4_CPtr)orch_ep,
@@ -75,11 +73,16 @@ int tls_rng_ready(void)
     return g_ready;
 }
 
-int tls_rng_try_seed(void)
+int tls_rng_seed_from_bytes(const uint8_t *seed, size_t len)
 {
     if (g_ready) return 0;
-    if (g_orch_ep == 0) return -1;
-    return tls_rng_seed_from_orch(g_orch_ep);
+    if (!seed || len < 40) return -1;   /* arc4random wants 32 key + 8 nonce */
+
+    sotos_arc4random_init(seed, len);
+    g_ready = 1;
+    printf("[tls-rng] seeded from orch PUSH · %zu bytes (TPM/RDRAND-backed) "
+           "· ChaCha20 CSPRNG live\n", len);
+    return 0;
 }
 
 void tls_rng_fill(uint8_t *buf, size_t len)

@@ -378,6 +378,32 @@ int main(int argc, char *argv[]) {
         if (shell_live) { seL4_Word b = 0; info = seL4_NBRecv(recv_ep, &b); }
         else            { info = seL4_Recv(recv_ep, NULL); }
         seL4_Word op = seL4_MessageInfo_get_label(info);
+
+        /* orch pushed seed material.  Reading the words out of a message we
+         * just received is safe — no IPC of our own, so no message-register
+         * clobber and nothing to block on.  This is the path that actually
+         * seeds the CSPRNG on a cold boot; the startup pull is refused because
+         * root spawns us before orch's bootstrap has a pool. */
+        if (op == ORCH_OP_ENTROPY_PUSH) {
+            if (seL4_MessageInfo_get_length(info) >= ORCH_ENTROPY_WORDS) {
+                uint8_t seed[ORCH_ENTROPY_WORDS * sizeof(seL4_Word)];
+                for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
+                    seL4_Word w = seL4_GetMR(i);
+                    memcpy(seed + (size_t)i * sizeof(w), &w, sizeof(w));
+                }
+                int was_ready = tls_rng_ready();
+                if (tls_rng_seed_from_bytes(seed, sizeof(seed)) == 0 && !was_ready) {
+                    printf("[synth-srv] CSPRNG seeded · running TLS selftest\n");
+                    tls_selftest_run();
+                }
+                memset(seed, 0, sizeof(seed));
+            } else {
+                printf("[synth-srv] entropy push too short (%lu words) · ignored\n",
+                       (unsigned long)seL4_MessageInfo_get_length(info));
+            }
+            continue;   /* no reply expected (NBSend) */
+        }
+
         if (op == ORCH_OP_SYNTH_REDIRECT) {
             uint32_t pid        = (uint32_t)seL4_GetMR(0);
             uint32_t dst_ip_be  = (uint32_t)seL4_GetMR(1);

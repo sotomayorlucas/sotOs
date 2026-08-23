@@ -35,14 +35,12 @@ int  tls_rng_seed_from_orch(unsigned long orch_ep);
  * MUST consult this and refuse service when it returns 0. */
 int  tls_rng_ready(void);
 
-/* Retry seeding against the endpoint remembered by the first
- * tls_rng_seed_from_orch() call.  Returns 0 if the pool is (now) seeded.
- *
- * PERFORMS IPC (seL4_Call), so it MUST NOT be called while a received message
- * is still being decoded: the Call overwrites the message registers and
- * consumes the reply capability.  Call it at the top of the event loop,
- * before the Recv. */
-int  tls_rng_try_seed(void);
+/* Seed directly from bytes orch PUSHED to us (ORCH_OP_ENTROPY_PUSH).  PURE —
+ * no IPC — so it is safe to call while handling the message that carried them.
+ * This is the path that actually works on a cold boot; the startup pull above
+ * is a best-effort optimisation that is normally refused.
+ * Returns 0 on success, -1 on bad arguments.  Idempotent. */
+int  tls_rng_seed_from_bytes(const uint8_t *seed, size_t len);
 
 /* Fill `buf[0..len)` with CSPRNG output.  The signature is fixed: this is
  * passed as a function pointer into the TLS 1.3 handshake code. */

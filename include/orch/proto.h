@@ -797,6 +797,24 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  *           must then refuse to serve TLS/SSH rather than key a session from a
  *           predictable stream (see orch/entropy.h · fail closed). */
 #define ORCH_OP_ENTROPY_REQUEST 71
+
+/* orch → net-synth · PUSH seed material (the inverse of the request above).
+ *
+ * The pull direction alone cannot work on a cold boot: root spawns net-synth
+ * before orch's bootstrap seeds its pool, so net-synth's one startup request
+ * is always refused.  Retrying from net-synth's event loop is not an option
+ * either — it would be a BLOCKING seL4_Call to an orch that is frequently
+ * inside a nested fault loop, which wedges the responder (measured: the
+ * responder stopped for the rest of the boot and a :443 ClientHello was ACKed
+ * and never processed).
+ *
+ * So orch pushes instead, with seL4_NBSend, immediately after it has both a
+ * hardware-backed pool AND net-synth's event endpoint.  Non-blocking in the
+ * direction that must never block, and net-synth reads the words out of a
+ * message it received rather than issuing IPC mid-loop.
+ *
+ * Payload: ORCH_ENTROPY_WORDS words of seed in MR0..MR4.  No reply. */
+#define ORCH_OP_ENTROPY_PUSH    72
 /* 5 * 8 = 40 bytes — exactly what sotos_arc4random_init() consumes
  * (32-byte ChaCha20 key + 8-byte nonce), so no local expansion is needed. */
 #define ORCH_ENTROPY_WORDS      5

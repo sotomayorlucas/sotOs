@@ -421,6 +421,37 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         orch_set_synth_event_ep((seL4_CPtr)bs->synth_event_ep_slot);
         printf("[orch] synth event EP received from root · slot=%lu (Phase 3-A active)\n",
                (unsigned long)bs->synth_event_ep_slot);
+
+        /* Push seed material to net-synth now that we have BOTH a pool and its
+         * endpoint.  orch_entropy_init() ran further up in this function, so
+         * the pool is ready by the time we get here.
+         *
+         * This is the only workable direction.  net-synth's own startup request
+         * is always refused on a cold boot (root spawns it before we seed), and
+         * it cannot retry from its event loop without making a blocking call
+         * into an orch that is often inside a nested fault loop — which wedged
+         * the responder for the rest of the boot when it was tried.  NBSend
+         * cannot block us, and a dropped push simply leaves TLS/SSH refused,
+         * which is the same fail-closed state as no push at all. */
+        {
+            uint8_t eseed[ORCH_ENTROPY_WORDS * sizeof(seL4_Word)];
+            seL4_CPtr sep = (seL4_CPtr)bs->synth_event_ep_slot;
+            if (orch_entropy_fill(eseed, sizeof(eseed)) == 0) {
+                for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
+                    seL4_Word w;
+                    __builtin_memcpy(&w, eseed + (size_t)i * sizeof(w), sizeof(w));
+                    seL4_SetMR(i, w);
+                }
+                seL4_NBSend(sep, seL4_MessageInfo_new(ORCH_OP_ENTROPY_PUSH,
+                                                      0, 0, ORCH_ENTROPY_WORDS));
+                printf("[orch] entropy pushed to net-synth · %zu bytes\n",
+                       sizeof(eseed));
+            } else {
+                printf("[orch] entropy NOT pushed · pool is not hardware-backed "
+                       "· net-synth will refuse :22/:443\n");
+            }
+            __builtin_memset(eseed, 0, sizeof(eseed));
+        }
     }
 
     /* Path D · capture the anomaly event EP delegated by root.
