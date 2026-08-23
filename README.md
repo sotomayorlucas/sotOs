@@ -228,7 +228,7 @@ an adversary who has already arrived, without them knowing they're in a maze.
  LucAs           STAR              sotShell        daemons            sotBox(es)
  Linux-ABI     deception        operator console   anomaly · procd    unmodified
  supervisor    functors          (truth view)      sotfs · sotnet     Linux ELF
- (~40 sys-     F_0/F_1/F_2                          net-synth          (busybox,
+ (205 sys-     F_0/F_1/F_2                          net-synth          (busybox,
   calls,        (tier =                             sottrace           python, doom,
   per-box)      pointer swap)                       sotcron · sotinit  gtk, …)
                                                     wayland-compositor
