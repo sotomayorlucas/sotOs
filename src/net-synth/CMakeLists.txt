@@ -18,8 +18,8 @@ endif()
 target_include_directories(sotOs-net-synth PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/external/bearssl/inc)
-    ${CMAKE_SOURCE_DIR}/external
+    ${CMAKE_SOURCE_DIR}/external/bearssl/inc
+    ${CMAKE_SOURCE_DIR}/external)   # per-installation tls_identity.h lives here
 
 target_link_libraries(sotOs-net-synth
     sotos-string
