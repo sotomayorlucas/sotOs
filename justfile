@@ -1128,6 +1128,20 @@ test-canary-shadow-classification:
 # verified, where, and what was NOT", a verdict a reader cannot reproduce
 # undermines the rows that ARE sound.  CHANGELOG.md is excluded by design (see
 # docs/terminology.md: historical docs keep the names things shipped under).
+# How much of a serial log actually arrived.
+#
+# The gate suite reads verdicts out of the serial console, and 193 of its
+# assertions are of the form "the bad string is absent" -- which a lost line
+# satisfies just as well as a clean run does.  Found while chasing an
+# [anomaly-ext] event that appeared in seven boots and not an eighth: one boot
+# had the capture without the event, another had the event without the capture,
+# from the same unconditional code path.  Only a lossy transport does that.
+# Measured: ~0.5% damaged lines on a short boot, 1.44% over a two-hour run.
+#
+# Usage: just serial-integrity /path/to/serial.log [...]
+serial-integrity +LOGS:
+    bash tools/serial-log-integrity.sh {{LOGS}}
+
 test-doc-gate-refs:
     python3 tools/test_doc_gate_refs.py
 
