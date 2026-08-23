@@ -370,14 +370,18 @@ int64_t lucas_sys_statfs(lucas_state_t *st,
     /* Zero everything (including f_fsid / f_spare) to keep semantics stable. */
     for (size_t i = 0; i < sizeof(out); ++i) ((uint8_t *)&out)[i] = 0;
 
-    /* Count live blocks/inodes from the graph (id != 0 == slot in use; a free
-     * slot is id == 0 per sotfs_graph_init / sotfs_free_*).  Defensive on NULL
-     * (graph is a BSS global so this is belt-and-suspenders). */
+    /* Count live inodes from the graph (id != 0 == slot in use; a free slot is
+     * id == 0 per sotfs_graph_init / sotfs_free_*).  Defensive on NULL (graph is
+     * a BSS global so this is belt-and-suspenders).
+     *
+     * Blocks are NOT counted here: f_blocks/f_bfree below come from the
+     * sotfs_blk_* API, which reports 4-KiB block-device blocks over the 256 MiB
+     * region (~65533).  The graph's block SLOTS are a different quantity, so
+     * mixing the two would make f_bfree incoherent with f_blocks — a `df` that
+     * does not add up is exactly the kind of arithmetic an attacker checks. */
     const sotfs_graph_t *g = backends_sotfs_get_graph();
-    uint64_t used_blk = 0, used_ino = 0;
+    uint64_t used_ino = 0;
     if (g) {
-        for (int i = 0; i < SOTFS_MAX_BLOCKS; ++i)
-            if (g->blocks[i].id != 0) used_blk++;
         for (int i = 0; i < SOTFS_MAX_INODES; ++i)
             if (g->inodes[i].id != 0) used_ino++;
     }

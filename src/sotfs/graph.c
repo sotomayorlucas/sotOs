@@ -23,6 +23,7 @@
 static inline int
 _inode_slot(const sotfs_graph_t *g, int id)
 {
+    (void)g;
     /* id == slot index + 1 (0 is reserved for "free") */
     if (id <= 0 || id > SOTFS_MAX_INODES)
         return -1;
@@ -32,6 +33,7 @@ _inode_slot(const sotfs_graph_t *g, int id)
 static inline int
 _edge_slot(const sotfs_graph_t *g, int id)
 {
+    (void)g;
     if (id <= 0 || id > SOTFS_MAX_EDGES)
         return -1;
     return id - 1;
@@ -40,6 +42,7 @@ _edge_slot(const sotfs_graph_t *g, int id)
 static inline int
 _block_slot(const sotfs_graph_t *g, int id)
 {
+    (void)g;   /* bound is a compile-time constant; g is for API symmetry */
     if (id <= 0 || id > SOTFS_MAX_BLOCKS)
         return -1;
     return id - 1;

@@ -297,6 +297,7 @@ static void orch_shm_pool_free(int id)
 
 static void shm_unref(int id, const char *why)
 {
+    (void)why;   /* call-site reason; the free path logs its own line */
     if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used) return;
     struct shm_pool *p = &g_pools[id];
     if (p->refcount > 0) p->refcount--;

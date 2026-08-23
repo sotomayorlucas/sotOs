@@ -3020,6 +3020,7 @@ int64_t lucas_sys_pipe2(lucas_state_t *st, uint64_t fds_vaddr,
                          uint64_t _4, uint64_t _5) {
     /* L3b: O_NONBLOCK / O_CLOEXEC flags are ignored for now. */
     (void)flags;
+    (void)_2; (void)_3; (void)_4; (void)_5;
     return lucas_sys_pipe(st, fds_vaddr, 0, 0, 0, 0, 0);
 }
 

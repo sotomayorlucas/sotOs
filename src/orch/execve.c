@@ -61,7 +61,7 @@ extern int  lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
 extern bool lucas_elf_is_dynamic(const void *elf_bytes);
 
 #define LUCAS_EXEC_ARGV_MAX  16
-#define LUCAS_EXEC_ENVP_MAX  16
+#define LUCAS_EXEC_ENVP_MAX  64   /* env is bigger than argv · see the envp read below */
 #define LUCAS_EXEC_PATH_MAX  256
 
 /* Read one 64-bit pointer value from the client's vspace at client_vaddr.
@@ -1509,7 +1509,6 @@ int64_t lucas_sys_execve(lucas_state_t *st,
      * WINEDLLPATH / WINEPREFIX) MUST survive each hop, else the preloader can't
      * find the loader.  A larger pool (env is bigger than argv); on any failure or
      * a NULL envp, fall back to an empty env (matches the old behavior). */
-    #define LUCAS_EXEC_ENVP_MAX 64     /* env is bigger than argv (Wine sets many) */
     static char        envp_pool[8192];
     static const char *envp_local[LUCAS_EXEC_ENVP_MAX + 1];
     const char *const *envp_use = (const char *const *)envp_local;

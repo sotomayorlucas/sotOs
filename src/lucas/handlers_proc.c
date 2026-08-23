@@ -593,6 +593,7 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
 
 int64_t lucas_sys_getrlimit(lucas_state_t *st, uint64_t resource, uint64_t rlim,
                              uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a2; (void)_a3;
     return lucas_sys_prlimit64(st, 0, resource, 0, rlim, _a4, _a5);
 }
 
@@ -1435,12 +1436,14 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
 int64_t lucas_sys_tkill(lucas_state_t *st, uint64_t tid, uint64_t signo,
                         uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
     /* In L3c we have no thread vs process distinction · alias to kill. */
+    (void)_2; (void)_3; (void)_4; (void)_5;
     return lucas_sys_kill(st, tid, signo, 0, 0, 0, 0);
 }
 
 int64_t lucas_sys_tgkill(lucas_state_t *st, uint64_t tgid, uint64_t tid, uint64_t signo,
                          uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)tgid;
+    (void)_3; (void)_4; (void)_5;
     return lucas_sys_kill(st, tid, signo, 0, 0, 0, 0);
 }
 

@@ -747,7 +747,7 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
             /* WAL-log the unlink inside a tx · without this the shrink is
              * not replayed on simreboot and the old (longer) file
              * resurrects, leaving a stale tail past the new content. */
-            char ux[80];
+            char ux[sizeof("path=") + 256];   /* full path: this line is operator audit */
             snprintf(ux, sizeof(ux), "path=%s", fs_path);
             sto_local_tx_t utx = sto_local_begin("sotfs:unlink", ux);
             sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
@@ -891,7 +891,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 int existing = sotfs_resolve_path_from(&g_sotfs, root, cur);
                 if (existing == 0) {
                     /* auto-mkdir this component */
-                    char mk_extra[80];
+                    char mk_extra[sizeof("path=") + sizeof(cur)];
                     snprintf(mk_extra, sizeof(mk_extra), "path=%s", cur);
                     sto_local_tx_t mtx = sto_local_begin("sotfs:mkdir", mk_extra);
                     int mrc = sotfs_rewrite_mkdir(&g_sotfs, cur_parent, seg, 0755);

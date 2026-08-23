@@ -30,10 +30,9 @@ cmake_minimum_required(VERSION 3.16.0)
 #
 add_compile_options(-Wall -Wextra)
 
-# A full rebuild reports 104 warnings across 35 files. Blanket -Werror is
-# therefore not yet on (see SotOsWerror below), but the classes that can hide
-# an actual defect ARE fatal, so they cannot creep back in while the cosmetic
-# backlog is worked down:
+# The warning backlog is now zero in sotOs's own sources: a full rebuild that
+# reported 104 warnings across 35 files reports none from src/. The classes
+# that can hide an actual defect are fatal so they cannot creep back in:
 #
 #   sign-compare          a signed/unsigned comparison on attacker-supplied
 #                         framing is a bounds check that may not hold
@@ -44,21 +43,39 @@ add_compile_options(-Wall -Wextra)
 #   return-type           missing return in a non-void function
 #   uninitialized         self-explanatory
 #
-# All of the above were driven to zero in sotOs's own sources before this was
-# turned on. Deliberately NOT fatal yet, and tracked as cleanup:
-#   -Wcomment (34) · -Wunused-parameter (27) · -Wmisleading-indentation (23).
-# The unused-parameter count is structural: the syscall dispatch table forces
-# a fixed 7-argument signature on all 194 handlers, so most are unavoidable
-# and want (void) casts or a scoped -Wno-, not 194 rewrites.
+# The three cosmetic classes that used to be excluded are gone too:
+#   -Wcomment (34) · -Wmisleading-indentation (23) · -Wunused-parameter (27).
+# The unused-parameter count was structural — the syscall dispatch table forces
+# a fixed 7-argument signature on all 194 handlers — but only 17 sites actually
+# warned, so they took (void) casts (the idiom already used across handlers_*)
+# rather than a scoped -Wno- or 194 rewrites.
 #
-# CAVEAT, verified rather than assumed: seL4_libs is on the include path with
-# plain -I (not -isystem), so warnings from
-# seL4_libs/libsel4utils/include/sel4utils/vspace_internal.h are reported
-# against sotOs translation units and -Werror= WOULD make upstream's 2
-# sign-compare warnings fatal. -Werror=sign-compare is therefore held back
-# until that header is reached via -isystem; it stays a plain warning, and
-# sotOs's own sign-compare sites were fixed regardless.
+# seL4_libs reached sotOs translation units through plain -I, so the 9
+# warnings upstream's headers emit under -Wall -Wextra — 2 sign-compare and 4
+# unused-parameter in libsel4utils/include/sel4utils/vspace_internal.h, 3
+# unused-parameter in libsel4allocman/include/allocman/utspace/twinkle.h —
+# were attributed to whichever sotOs file included them. They are not sotOs's
+# to fix, and while they counted as sotOs warnings neither -Werror=sign-compare
+# nor SotOsWerror could be turned on at all.
+#
+# Promoting those targets' INTERFACE include dirs to SYSTEM gives consumers
+# -isystem, which is what upstream would have used. It does not modify the
+# seL4_libs tree and does not change how seL4_libs compiles ITSELF — only how
+# its headers are seen from here. Verified: the 9 warnings go to zero and the
+# build is unchanged otherwise.
+foreach(_sel4lib sel4utils sel4allocman sel4vka sel4platsupport sel4simple
+                 sel4simple-default sel4muslcsys sel4debug utils)
+    if(TARGET ${_sel4lib})
+        get_target_property(_sel4inc ${_sel4lib} INTERFACE_INCLUDE_DIRECTORIES)
+        if(_sel4inc)
+            set_target_properties(${_sel4lib} PROPERTIES
+                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_sel4inc}")
+        endif()
+    endif()
+endforeach()
+
 add_compile_options(
+    -Werror=sign-compare
     -Werror=address
     -Werror=discarded-qualifiers
     -Werror=unused-function
