@@ -24,7 +24,7 @@
 
 ## Overview
 
-sotOS is a deception operating system built on the seL4 formally-verified microkernel. It runs unmodified Linux binaries inside transactional sandboxes that can silently rollback all attacker writes or fabricate all attacker reads — instantly, invisibly, and with a byte-exact TLS/SSH network identity indistinguishable from production Linux. The operator sees truth; the adversary sees a maze. This talk demonstrates a full kill-chain scenario — recon, lateral movement, credential harvest — entirely inside sotOS, with the operator console showing real-time tier transitions and syscall telemetry the attacker cannot observe.
+sotOS is a deception operating system built on the seL4 formally-verified microkernel. It runs unmodified Linux binaries inside transactional sandboxes that can silently rollback all attacker writes or fabricate all attacker reads — instantly, invisibly, and with a TLS/SSH network identity that matches production Linux on every fingerprint probe it has been measured against (JA3S/JA4S byte-exact; TCP/IP concordance under the evaluated probes). The operator sees truth; the adversary sees a maze. This talk demonstrates a full kill-chain scenario — recon, lateral movement, credential harvest — entirely inside sotOS, with the operator console showing real-time tier transitions and syscall telemetry the attacker cannot observe.
 
 > *"You SSH in, run* `id`*,* `cat /etc/passwd`*, download your tools. Everything looks real. Meanwhile the operator is watching every syscall, your* `/etc/passwd` *is a fabricated plant, and your writes evaporated silently. You never knew."*
 
@@ -95,7 +95,7 @@ no matter how the intruder probes:
 Forman-Ricci **graph-curvature** detector — plain: it scores the *shape* of the
 file-access graph and flags the abrupt changes that signal ransomware or lateral
 movement — runs continuously over that graph.
-- **Syscall / ABI** (`LucAs`) — ~40 Linux syscalls implemented; the cardinal rule is
+- **Syscall / ABI** (`LucAs`) — 205 Linux syscall dispatch cases implemented (194 distinct handlers); the cardinal rule is
 **zero `ENOSYS` for anything an attacker would touch** (an unimplemented syscall is
 the single most common honeypot tell). Dangerous calls (`mount`, `ptrace`,
 `init_module`, …) are *captured as intel* and return a believable hardened-host
@@ -241,7 +241,7 @@ an adversary who has already arrived, without them knowing they're in a maze.
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `patches/kernel/`                      | the only kernel changes: ADR-005 (save user RSP on syscall), ADR-006 (per-TCB flag routes Linux syscalls to LucAs as faults). Everything else is unmodified seL4.                               |
 | `orch/`                                | root server — owns the sotBox table, the per-sotBox **arena** (one untyped per sandbox → `seL4_CNode_Revoke` reclaim, O(1), zero-leak), and the fault loop that dispatches every guest syscall. |
-| `lucas/`                               | per-sandbox **Linux-ABI supervisor** — ~40 syscall handlers, VFS with 7 backends, dynamic ELF loader, threading/futex, pledge/unveil.                                                           |
+| `lucas/`                               | per-sandbox **Linux-ABI supervisor** — **205** dispatch cases → 194 distinct syscall handlers, VFS with 7 backends, dynamic ELF loader, threading/futex, pledge/unveil.                                                           |
 | `lucas/functor.c`                      | **STAR** — tier transitions as pointer swaps between `F_0`/`F_1`/`F_2`; instantaneous, invisible.                                                                                               |
 | `sotfs/` + `sotnet/` + `net-synth/`    | virtual filesystem (WAL, canary isolation, graph-curvature ransomware detector) and network stack + honeypot responder (real SSH, real TLS, response profiles).                                 |
 | `anomaly/` + `sottrace/` + `sotshell/` | suspicion monitor (auto-promotes on anomaly), observability plane (invisible SPSC rings), operator console (18+ commands including `promote`, `silence`, `sotinfo`).                            |
@@ -273,18 +273,28 @@ musl-hosted programs.
 
 ## Network identity
 
-The first thing a scanner fingerprints is the wire. sotOs is **byte-for-byte
-indistinguishable from a real `nginx:alpine`** there — the deception holds against
-automated tooling, not just humans:
+The first thing a scanner fingerprints is the wire. sotOs matches a real
+`nginx:alpine` **on the probes it has been measured against** — stated that way
+deliberately: `docs/evidence/status.md` retired the previous "byte-for-byte
+indistinguishable" phrasing as too broad, and this section now uses the
+narrower language it specified.
 
-- **TLS 1.2 + TLS 1.3**, hand-rolled on BearSSL primitives — every cipher suite,
-group, and extension byte-matched to real nginx. The **JA3S / JA4S fingerprint is
-byte-exact vs real nginx**, verified live and against RFC/NIST test vectors.
+- **TLS 1.2 + TLS 1.3**, hand-rolled on BearSSL primitives. The **JA3S / JA4S
+ServerHello fingerprint is byte-exact vs real nginx** — that one *is* an exact
+claim, pinned to a recomputed MD5 in `tools/ja3s-ems-gate.sh` and checked
+against a fresh `:443` pcap on every run.
 - **Real SSH-2.0 transport** — a real `ssh -v` completes a full handshake and lands
 in a real busybox shell. Validated against a from-scratch verifying client and real
 `github.com:22` / `gitlab.com:22`.
-- **TCP/IP stack fingerprint** — IP-ID/DF coherence, window/MSS options, and
-nmap-probe quirks all match a real Linux host.
+- **TCP/IP stack fingerprint** — same-path option reflection and `sig_os`
+concordance against Alpine 3.20.10 **under the evaluated probes**. Archived
+pcaps in `tools/eval/t2-tcp-fp/captures/` show sotOs and Alpine agreeing on
+`ttl=64 win=64240 opts=[mss=1460]`. This is not a claim of general fingerprint
+indistinguishability.
+- **Per-installation TLS identity** — the server key and cert are generated at
+bootstrap (`scripts/gen-tls-identity.sh`), so no two deployments share a public
+key. Until recently every clone served one committed key with `CN=sotos-phantom`,
+which an `openssl s_client` printed in the clear.
 
 ---
 
@@ -440,14 +450,31 @@ measures and extrapolates, not (yet) a continuous-day run.
 need an unbounded in-guest loop). It directly measures the restart rate and proves
 cold-reboot resilience; the longest single-boot uptime is reported so the claim is
 not over-read.
-- **CI is build-only.** GitHub-hosted runners have no `/dev/kvm`; running the gate
-battery needs a self-hosted KVM runner.
+- **CI runs the build and the host suite, not the boot gates.** GitHub-hosted
+runners have no `/dev/kvm`; the gate battery needs a self-hosted KVM runner.
 - **Build provenance ≠ reproducible build.** The evidence build manifest pins the
 exact bytes that ran (sha256); it does not claim bit-for-bit reproducibility (the
 kernel/GCC embed a build-id).
+- **Syscalls cost 13-20× a native trap.** Measured bare-metal in
+`tools/eval/t5-syscall/RESULTS.md`: getpid 662 cycles native vs 21,222 in-guest,
+`clock_gettime` 848 vs 38,568 (the machine was loaded; the quiet-baseline ratio is
+~13-20×). The vDSO covers only time calls and leaves a ~8,900-cycle floor; anything
+doing `open`/`read`/`write`/`stat` pays the full trap. A guest that times its own
+syscalls can see this.
+- **The "LIVE CAPTURE" figures above are hand-typed SVG**, not screenshots —
+`docs/captures/README.md` says so, and this section should too. The underlying runs
+were real; the images are reconstructions of their output.
+- **Recon fidelity has a residual.** `docs/evidence/status.md` tracks the remaining
+non-categorical divergences; the count in `docs/evidence-map.md` and
+`docs/gate-inventory.md` ("7 tells remain") is stale against it.
+- **Wine and GTK hit a memory wall** before a full desktop workload; `docs/wine-spike.md`
+documents the precise chain.
 - The dev-sandbox flakiness of deep gates, and a short list of deferred hardening
 items (CPU-spin DoS, 10k-scale pools, full ptrace semantics), are tracked in
-`docs/v1.0-known-limitations.md`.
+`docs/v1.0-known-limitations.md`. Note that `docs/paper/sotos-paper-draft.md`
+currently states CPU-spin and network-flood are "bounded analogously" to the
+fork bomb, which contradicts that file — the limitations document is the accurate
+one.
 
 ---
 
