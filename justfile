@@ -842,6 +842,7 @@ test:
     for t in test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
+             test-doc-gate-refs \
              test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
@@ -1118,6 +1119,18 @@ test-canary-shadow-classification:
     python3 tools/test_canary_shadow_classification.py
 
 # host gate · retained SSH attacker-path escape-deny evidence is present
+# Doc gate · every gate a CURRENT document cites must exist.
+#
+# docs/v1.0-release-cert.md carried a PASS row whose evidence was
+# `python-honey-gate.sh`, and no such file existed: the gate had been renamed to
+# python-canary-gate.sh by the honey→canary rename and the pointer was never
+# updated.  In a cert whose own framing is that it states "exactly what was
+# verified, where, and what was NOT", a verdict a reader cannot reproduce
+# undermines the rows that ARE sound.  CHANGELOG.md is excluded by design (see
+# docs/terminology.md: historical docs keep the names things shipped under).
+test-doc-gate-refs:
+    python3 tools/test_doc_gate_refs.py
+
 test-escape-deny-artifact:
     python3 tools/test_escape_deny_artifact.py
 
