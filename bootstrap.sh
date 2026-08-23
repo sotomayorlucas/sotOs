@@ -369,6 +369,14 @@ fi
 # embebido en sotfs.img. Sin este fetch el build omite python silenciosamente y
 # la shell responde "[python] (canary) python3.12-static not found". Idempotente
 # (~24 MB; se salta si ya está presente). Necesita red — igual que los clones.
+# --- 8b. Identidad TLS por instalacion ---
+# Sin esto el build cae al fixture commiteado: misma clave publica y mismo
+# CN=sotos-phantom en cada clon, o sea un identificador global unico servido
+# por un sistema cuyo valor entero es no llamar la atencion.
+log "Generando identidad TLS por instalacion..."
+bash "$SCRIPT_DIR/scripts/gen-tls-identity.sh" \
+    || warn "gen-tls-identity fallo; el build usara el fixture commiteado (clave compartida)."
+
 log "Fetcheando static CPython 3.12 para el binstore..."
 # rc 3 = tarball digest mismatch → fatal (supply chain).  Any other non-zero is
 # tolerated so a developer without network can still bootstrap the rest; the

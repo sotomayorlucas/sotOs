@@ -776,6 +776,12 @@ run-egress timeout="90" log="/tmp/n1a.log":
 # L11-β-2 / δ-2 · fetch the static CPython 3.12 (~24 MB) + seed the stdlib
 # cache — one download serves the binstore python demo AND the stdlib zip
 # packer. Idempotent. Run BEFORE `just build` so sotfs.img embeds python.
+# Generate this installation's own TLS server identity (key + self-signed cert).
+# Without it the build falls back to the committed fixture, whose key and CN are
+# shared by every clone of the repo.
+gen-tls-identity *ARGS:
+    bash scripts/gen-tls-identity.sh {{ARGS}}
+
 fetch-python:
     bash scripts/fetch-python.sh
 

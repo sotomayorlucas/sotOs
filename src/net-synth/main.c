@@ -497,7 +497,13 @@ int main(int argc, char *argv[]) {
                                                         body,   sizeof body) != 0) {
                                     /* response_profile miss → short fixed body so the
                                      * round-trip still completes (spec error path) */
-                                    strcpy(body, "sotos-phantom: ack\n");
+                                    /* Was "sotos-phantom: ack" — a string that
+                                     * names this project, emitted on a
+                                     * NON-TLS path where any peer hitting the
+                                     * response_profile miss would read it in
+                                     * plaintext.  The cert CN was at least
+                                     * behind a handshake; this was not. */
+                                    strcpy(body, "OK\n");
                                 }
                                 size_t blen = strlen(body), off = 0;
                                 while (off < blen) {

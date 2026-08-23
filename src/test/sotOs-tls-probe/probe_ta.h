@@ -1,5 +1,5 @@
 /* sotOs · sotOs-tls-probe · pinned trust anchor for the responder's self-signed
- * cert (CN=sotos-phantom · sotNet γ-3-γ-2b). MUST match include/net-synth/
+ * cert (CN from the generated identity · sotNet γ-3-γ-2b). MUST match the CN in
  * tls_cert.h (same crt.pem). Regenerate: brssl ta crt.pem (strip the banner).
  * The client pins this as a CA trust anchor; the responder serves the matching
  * self-signed cert, so the handshake validates. */
