@@ -135,6 +135,11 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
         if ((int32_t)(their_ack - conn->snd_una) > 0) {
             conn->snd_una = their_ack;
             conn->retx_count = 0;   /* progress · reset the retransmit-cap counter */
+            /* The cached segment is ACKed once snd_una passes its end; drop it so
+             * the next send caches the new head of the unACKed window. */
+            if (conn->tx_len &&
+                (int32_t)(conn->snd_una - (conn->tx_seq + (uint32_t)conn->tx_len)) >= 0)
+                conn->tx_len = 0;
             if (!g_orch_quiet)
             printf("[tcp-data] our seq=%u ACK'd by peer\n",
                    (unsigned)their_ack);

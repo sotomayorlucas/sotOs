@@ -83,6 +83,13 @@ struct tcp_conn {
     uint32_t     time_wait_tick;
 
     /* Outbound retx buffer (data we sent but haven't yet ACKed). */
+    /* Retransmit cache · the FIRST unACKed segment and the sequence it
+     * belongs at.  Not the newest segment: the retransmit timer resends from
+     * snd_una, so caching the newest put the tail's bytes at the head's
+     * sequence. */
+    uint32_t     tx_seq;
+    /* Non-zero ONLY for the duration of a retransmit call · see tcp.c. */
+    uint32_t     tx_retx_seq;
     uint8_t      tx_buf[TCP_TX_BUF_SIZE];
     size_t       tx_len;
     uint8_t      tx_flags;       /* flags used for last segment (for retx) */

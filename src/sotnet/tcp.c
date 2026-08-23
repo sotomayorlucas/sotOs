@@ -275,7 +275,12 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     /* TCP */
     tcp->src_port  = conn->local_port_be;
     tcp->dst_port  = conn->remote_port_be;
-    tcp->seq       = tcp_htonl_(conn->snd_nxt);
+    /* A retransmit must go out at snd_una, not snd_nxt: sending it at snd_nxt
+     * places the bytes AFTER the hole instead of filling it, so the peer holds
+     * them out-of-order, never ACKs, and the connection dies at the retx cap.
+     * conn->tx_retx_seq is set only by the retransmit path. */
+    tcp->seq       = tcp_htonl_(conn->tx_retx_seq ? conn->tx_retx_seq
+                                                  : conn->snd_nxt);
     tcp->ack       = tcp_htonl_(conn->rcv_nxt);
     tcp->data_off  = (uint8_t)(((20 + opt_len) / 4) << 4);
     tcp->flags     = flags;
@@ -317,10 +322,16 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     tcp->csum = tcp_csum(pseudo, sizeof(pseudo),
                          (const uint8_t *)tcp, 20 + opt_len + data_len);
 
-    /* Cache the segment for retx (T5). */
-    if (data && data_len > 0) {
-        memcpy(conn->tx_buf, data, data_len);
-        conn->tx_len   = data_len;
+    /* Cache the segment for retx (T5) · the FIRST still-unACKed one.  This
+     * used to overwrite on every send, so a connection with several segments in
+     * flight retransmitted the LAST segment's bytes at the FIRST segment's
+     * sequence.  Seen on the wire as `retx seq=<first> len=<last>`, eight times,
+     * then RST -- an SSH session lost for no reason the peer could see. */
+    if (data && data_len > 0 && conn->tx_len == 0 && !conn->tx_retx_seq) {
+        size_t n = data_len > sizeof conn->tx_buf ? sizeof conn->tx_buf : data_len;
+        memcpy(conn->tx_buf, data, n);
+        conn->tx_len = n;
+        conn->tx_seq = conn->snd_nxt;
     }
     conn->tx_flags = flags;
     /* Only DATA / SYN / FIN advance last_tx_ms — those are what the retx timer tracks.

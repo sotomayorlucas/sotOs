@@ -117,7 +117,10 @@ void tcp_timer_tick(void)
         case TCP_STATE_SYN_RCVD:
         case TCP_STATE_ESTABLISHED:
             /* Retransmit if we have unACKed data and the retx timer expired. */
-            if (conn->snd_una < conn->snd_nxt &&
+            /* tx_len == 0 means the cached head was ACKed and nothing new has
+             * been sent since · there is nothing to resend, and resending an
+             * empty segment at tx_seq would only churn. */
+            if (conn->snd_una < conn->snd_nxt && conn->tx_len > 0 &&
                 (now - conn->last_tx_ms) > TCP_RETX_TICKS) {
                 if (conn->retx_count >= TCP_RETX_MAX) {
                     /* Peer is gone · stop the storm: RST + free the slot. */
@@ -130,13 +133,15 @@ void tcp_timer_tick(void)
                 conn->retx_count++;
                 printf("[tcp-timer] retx conn=%d seq=%u len=%u (try %u/%u)\n",
                        iter_state,
-                       (unsigned)conn->snd_una,
+                       (unsigned)conn->tx_seq,
                        (unsigned)conn->tx_len,
                        (unsigned)conn->retx_count, (unsigned)TCP_RETX_MAX);
                 /* tcp_send_segment refreshes conn->last_tx_ms internally, so
                  * we won't busy-loop retransmitting on the next tick. */
+                conn->tx_retx_seq = conn->tx_seq;   /* fill the hole, do not extend it */
                 tcp_send_segment(conn, conn->tx_flags,
                                  conn->tx_buf, conn->tx_len);
+                conn->tx_retx_seq = 0;
             }
             /* IDLE REAP · ESTABLISHED with no unACKed data, silent for too long, and
              * not the protected live shell → a stuck/abandoned conn leaking a slot. */
