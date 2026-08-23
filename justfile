@@ -75,6 +75,27 @@ build-lean:
     cd {{BUILD_DIR}} && cmake -DSOTOS_DEMO_FULL=OFF .. >/dev/null
     ninja -C {{BUILD_DIR}}
 
+# Verification build with blanket -Werror over sotOs's own sources.
+#
+# The backlog this was waiting on is gone: a full rebuild reports zero warnings
+# from src/, so this stays green, and running it is what keeps it that way. The
+# default is still OFF because a different gcc can always invent a new cosmetic
+# warning, and breaking someone's build over one is worse than the warning —
+# the classes that can hide a real defect are already fatal unconditionally
+# (see the -Werror= list in src/CMakeLists.txt).
+#
+# Toggling the option changes compile flags, so this is a FULL rebuild each way.
+# The build dir is left with -Werror ON; `just build-werror-off` restores it.
+build-werror:
+    @test -d {{BUILD_DIR}} || just configure
+    cd {{BUILD_DIR}} && cmake -DSotOsWerror=ON .. >/dev/null
+    ninja -C {{BUILD_DIR}}
+    @echo "-Werror build green · build dir keeps SotOsWerror=ON (just build-werror-off to restore)"
+
+build-werror-off:
+    cd {{BUILD_DIR}} && cmake -DSotOsWerror=OFF .. >/dev/null
+    ninja -C {{BUILD_DIR}}
+
 # Boot interactively in QEMU · drops to sotshell after demo phase.
 # Ctrl-A then C → QEMU monitor; type 'quit' there to exit.
 # Or type 'quit' at the sotos> prompt for clean shutdown.

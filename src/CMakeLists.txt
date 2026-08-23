@@ -83,11 +83,19 @@ add_compile_options(
     -Werror=return-type
     -Werror=uninitialized)
 
-# Opt-in, default OFF, because neither is safe to enable blind:
-#  * -fstack-protector-strong needs __stack_chk_fail/__stack_chk_guard at link
-#    time. muslc supplies them, but sotlibc/ is freestanding with NO muslc
-#    symbols and vdso/ already builds -fno-stack-protector, so this needs a
-#    real build to confirm before it becomes the default.
+# Both opt-in, default OFF, for different reasons.
+#
+#  * SotOsWerror is now VERIFIED to build clean — `just build-werror` was run
+#    against this tree and ninja returned 0 with 0 errors. It stays OFF by
+#    default anyway: a different gcc can always invent a new cosmetic warning,
+#    and breaking someone's build over one is worse than the warning. The
+#    classes that CAN hide a real defect are already fatal unconditionally (the
+#    -Werror= list above), which is the protection that actually matters.
+#  * SotOsStackProtector is unverified: -fstack-protector-strong needs
+#    __stack_chk_fail/__stack_chk_guard at link time. muslc supplies them, but
+#    sotlibc/ is freestanding with NO muslc symbols and vdso/ already builds
+#    -fno-stack-protector, so this needs a real build to confirm before it
+#    becomes the default.
 #  * -D_FORTIFY_SOURCE is NOT offered at all: musl has no __*_chk symbols and
 #    this tree already hit that exact wall ("Error relocating /lib/libz.so.1:
 #    __snprintf_chk: symbol not found" — see the sysroot staging comment below).
