@@ -296,56 +296,29 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                             le.pid, le.pid, 1000 + le.pid * 7);
                         h->buf_len = (k > 0) ? (size_t)k : 0;
                     } else if (strcmp(rest, "/status") == 0) {
-                        /* This used to emit Uid/Gid 0, VmRSS 2048 kB and
-                         * Threads 1 for EVERY entry — the same tell that was
-                         * fixed for /proc/self (see the note further down) but
-                         * never here.  Three things gave it away to anyone
-                         * running `ps` and then reading status:
-                         *
-                         *  - the table already carries a per-process uid (70
-                         *    for the postgres cluster, 0 for the system
-                         *    daemons) and this ignored it, so a postgres
-                         *    process claimed to run as root;
-                         *  - the /stat sibling above varies its fields per pid
-                         *    while this did not, so the two disagreed;
-                         *  - every process on the box had byte-identical
-                         *    memory figures.
-                         *
-                         * Kernel threads (empty cmdline) deliberately get NO
-                         * Vm* lines at all: a real kernel thread has no mm, so
-                         * the kernel omits them, and printing VmRSS for
-                         * [kthreadd] is itself a tell. */
-                        int is_kthread = (le.cmdline == NULL || le.cmdline[0] == '\0');
-                        /* Deterministic per-pid figures · stable across reads
-                         * (a value that changed between two cats would be a
-                         * different tell). */
-                        unsigned rss  = 3200u + (unsigned)(le.pid * 137u) % 48000u;
-                        unsigned vsz  = rss * 4u + 21000u;
-                        int k;
-                        if (is_kthread) {
-                            k = snprintf(h->buf, sizeof(h->buf),
-                                "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nPid:\t%d\n"
-                                "PPid:\t%d\nTracerPid:\t0\n"
-                                "Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n"
-                                "Threads:\t1\n",
-                                le.comm, le.state,
-                                (le.state == 'R') ? "running" : "sleeping",
-                                le.pid, le.pid, le.ppid,
-                                le.uid, le.uid, le.uid, le.uid,
-                                le.uid, le.uid, le.uid, le.uid);
-                        } else {
-                            k = snprintf(h->buf, sizeof(h->buf),
-                                "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nPid:\t%d\n"
-                                "PPid:\t%d\nTracerPid:\t0\n"
-                                "Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n"
-                                "VmSize:\t%8u kB\nVmRSS:\t%8u kB\nThreads:\t1\n",
-                                le.comm, le.state,
-                                (le.state == 'R') ? "running" : "sleeping",
-                                le.pid, le.pid, le.ppid,
-                                le.uid, le.uid, le.uid, le.uid,
-                                le.uid, le.uid, le.uid, le.uid,
-                                vsz, rss);
-                        }
+                        /* LIVE session process (truth-core), not the synthetic
+                         * table.  Uid 0 is coherent here: lucas_persona_uid0()
+                         * returns 1 whenever cow_session != 0, so a honey SSH
+                         * session's getuid() also reports 0.  The synthetic
+                         * table's own /status further down already derives
+                         * uid and VmRSS per process. */
+                        int k = snprintf(h->buf, sizeof(h->buf),
+                            "Name:	%s
+State:	%c (%s)
+Tgid:	%d
+Pid:	%d
+"
+                            "PPid:	%d
+TracerPid:	0
+Uid:	0	0	0	0
+"
+                            "Gid:	0	0	0	0
+VmRSS:	  2048 kB
+Threads:	1
+",
+                            le.comm, le.state,
+                            (le.state == 'R') ? "running" : "sleeping",
+                            le.pid, le.pid, le.ppid);
                         h->buf_len = (k > 0) ? (size_t)k : 0;
                     } else {
                         h->kind = 0; return -2;

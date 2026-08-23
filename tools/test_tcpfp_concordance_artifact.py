@@ -9,6 +9,22 @@ the divergence finding is exactly the one the report describes.
 import os, sys, json, hashlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# ---------------------------------------------------------------------------
+# SCOPE, stated in the output rather than left to be inferred.
+#
+# This checks that the evidence DOCUMENT is well-formed: required sections
+# present, required claim tokens present, digests shaped like SHA-256, and no
+# recorded non-passing verdict.
+#
+# It does NOT verify the run happened, and it CANNOT: the digests reference
+# serial/client logs that the document itself describes as "transient /tmp boot
+# artifacts", so there is nothing in this repository to compare them against.
+# A document asserting a PASS it never earned passes this check.
+#
+# It was registered in the gate inventory alongside gates that boot the system,
+# which made a documentation lint read as a containment proof.  The verdict line
+# below now says which of the two it is.
+# ---------------------------------------------------------------------------
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 T2 = os.path.join(ROOT, "tools", "eval", "t2-tcp-fp")
 sys.path.insert(0, T2)

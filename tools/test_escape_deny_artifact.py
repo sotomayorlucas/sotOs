@@ -5,6 +5,22 @@ from pathlib import Path
 import re
 import sys
 
+# ---------------------------------------------------------------------------
+# SCOPE, stated in the output rather than left to be inferred.
+#
+# This checks that the evidence DOCUMENT is well-formed: required sections
+# present, required claim tokens present, digests shaped like SHA-256, and no
+# recorded non-passing verdict.
+#
+# It does NOT verify the run happened, and it CANNOT: the digests reference
+# serial/client logs that the document itself describes as "transient /tmp boot
+# artifacts", so there is nothing in this repository to compare them against.
+# A document asserting a PASS it never earned passes this check.
+#
+# It was registered in the gate inventory alongside gates that boot the system,
+# which made a documentation lint read as a containment proof.  The verdict line
+# below now says which of the two it is.
+# ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "docs/evidence/escape-deny.md"
 
@@ -64,4 +80,7 @@ if not re.search(r"client_sha256=[0-9a-f]{64}", text):
 if "ESCAPE-DENY: WARN" in text or "ESCAPE-DENY: FAIL" in text:
     fail("report records a non-passing escape-deny verdict")
 
-print("[escape-deny-artifact] PASS: retained escape-deny evidence is present")
+print("[escape-deny-artifact] DOC-OK: the evidence document is well-formed")
+print("[escape-deny-artifact] NOT VERIFIED: the sha256 fields reference /tmp logs "
+      "that are not retained here, so this says nothing about whether the run "
+      "happened or is reproducible")
