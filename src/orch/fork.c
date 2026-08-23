@@ -402,6 +402,17 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * *parent` above already copies it; this explicit line documents the
      * invariant and survives a future switch to a field-by-field copy. */
     child->cow_session       = parent->cow_session;
+    /* `*child = *parent` copied the wayland scratch pool BY VALUE but left every
+     * descriptor's wl pointer aimed at the PARENT's pool.  Re-base onto the
+     * child's own copy -- same slot index, contents already there.  Anything
+     * pointing outside the parent's pool is not ours to alias. */
+    for (int _i = 0; _i < LUCAS_MAX_FDS; ++_i) {
+        lucas_fd_t *_e = &child->fds[_i];
+        if (!_e->wl) continue;
+        long _k = _e->wl - parent->wl_scratch_pool;
+        _e->wl = (_k >= 0 && _k < LUCAS_WL_SCRATCH_SLOTS)
+                 ? &child->wl_scratch_pool[_k] : NULL;
+    }
     /* P2b · arena-backed fork child (closes P2a's B2 leak); acquired after slot alloc. */
     child->arena             = NULL;   /* set below, after sotbox_alloc_slot */
     child->fork_attempts     = 0;      /* do NOT inherit the parent's count (*child=*parent) */

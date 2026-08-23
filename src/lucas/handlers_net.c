@@ -109,7 +109,32 @@ static const char SYNTH_HTTP_REPLY[] =
 #define LUCAS_SOCK_TYPEMASK 0xF
 #define LUCAS_UNIX_PATH_MAX 108
 #define WAYLAND_SOCKET_PATH "/run/user/1000/wayland-0"
-#define LUCAS_WL_MAX_WORDS  64   /* L12-delta · per-frame MR word cap (== wl_rx/4 = 256/4) */
+/* The wayland scratch pool.  These 872 bytes used to sit in every lucas_fd_t,
+ * which made the fd table the bulk of lucas_state_t and held LUCAS_MAX_FDS at
+ * 64 -- the ceiling that killed ~4% of honey SSH sessions.  One connection per
+ * box in practice; four slots is headroom, not a guess about demand. */
+lucas_wl_scratch_t *lucas_wl_scratch_attach(lucas_state_t *st, lucas_fd_t *e)
+{
+    if (e->wl) return e->wl;
+    for (int i = 0; i < LUCAS_WL_SCRATCH_SLOTS; ++i) {
+        if (st->wl_scratch_used[i]) continue;
+        st->wl_scratch_used[i] = 1;
+        memset(&st->wl_scratch_pool[i], 0, sizeof st->wl_scratch_pool[i]);
+        e->wl = &st->wl_scratch_pool[i];
+        return e->wl;
+    }
+    return NULL;
+}
+
+void lucas_wl_scratch_detach(lucas_state_t *st, lucas_fd_t *e)
+{
+    if (!e->wl) return;
+    for (int i = 0; i < LUCAS_WL_SCRATCH_SLOTS; ++i)
+        if (e->wl == &st->wl_scratch_pool[i]) { st->wl_scratch_used[i] = 0; break; }
+    e->wl = NULL;
+}
+
+#define LUCAS_WL_MAX_WORDS  64   /* L12-delta · per-frame MR word cap (== wl->rx/4 = 256/4) */
 /* L13-B3 · compositor read base for wl_shm pools.  MUST equal the compositor's
  * read base in C1 (built to 0x60000000); A3 smoke mapped a frame here OK. */
 #define COMPOSITOR_SHM_POOL_BASE 0x60000000UL
@@ -255,9 +280,9 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
             st->fds[i].wayland_connected     = 0;
             st->fds[i].wayland_route_ep      = 0;
             memset(st->fds[i].unix_path, 0, sizeof(st->fds[i].unix_path));
-            memset(st->fds[i].wl_rx, 0, sizeof(st->fds[i].wl_rx));
-            st->fds[i].wl_rx_len    = 0;
-            st->fds[i].wl_rx_cursor = 0;
+            /* A fresh socket has no wayland scratch; releasing here also
+             * covers a descriptor number being recycled by socket(). */
+            lucas_wl_scratch_detach(st, &st->fds[i]);
             st->fds[i].connect_peer_ip_be    = 0;  /* γ-3-γ-2b */
             st->fds[i].connect_peer_port_be  = 0;
             if (st->fds[i].lwip_sess) {             /* SOCKET DEMUX · free lwIP egress session */
@@ -1506,6 +1531,11 @@ int64_t lucas_sys_connect(lucas_state_t *st,
             return 0;   /* SOCK_STREAM connect completes once queued (Linux) */
         }
 
+        if (!lucas_wl_scratch_attach(st, &st->fds[fd])) {
+            printf("[wayland] no free scratch slot (%d in use) · refusing connect\n",
+                   LUCAS_WL_SCRATCH_SLOTS);
+            return -(int64_t)LX_ENOMEM;
+        }
         st->fds[fd].wayland_connected = 1;
         st->fds[fd].wayland_route_ep  = (st->tier >= 2 && orch_wayland_canary_ep() != 0)
             ? orch_wayland_canary_ep()      /* hostile → isolated shadow compositor */
@@ -2145,8 +2175,8 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
             if (va) {
                 /* va is >32-bit (0x210000000) → send BOTH halves. 5 words = 20 bytes. */
                 uint32_t reply[5] = { (uint32_t)va, (uint32_t)(va >> 32), cw, ch, cstride };
-                memcpy(st->fds[fd].wl_rx, reply, sizeof reply);
-                st->fds[fd].wl_rx_len = sizeof reply; st->fds[fd].wl_rx_cursor = 0;
+                memcpy(st->fds[fd].wl->rx, reply, sizeof reply);
+                st->fds[fd].wl->rx_len = sizeof reply; st->fds[fd].wl->rx_cursor = 0;
                 trace_emit_canary_screenshot(-1, 0 /* no conn_id · canary capture is fd-local */, cw*ch*4);
                 printf("[l14a-capture] pid=%u -> canary view @0x%lx %ux%u\n",
                        st->synthetic_pid, (unsigned long)va, cw, ch);
@@ -2189,13 +2219,13 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
             uint32_t batch[1 + 15*4];
             /* S2 buffer guard — use sizeof on the actual member (no type-name guess; sizeof is
              * compile-time even on a runtime ptr). 244 <= 256. */
-            _Static_assert(sizeof(uint32_t) * (1 + 15*4) <= sizeof st->fds[fd].wl_rx,
-                           "wl_rx too small for the 15-event input batch");
+            _Static_assert(sizeof(uint32_t) * (1 + 15*4) <= sizeof st->fds[fd].wl->rx,
+                           "wl->rx too small for the 15-event input batch");
             batch[0] = 15;
             for (int e = 0; e < 15; ++e)
                 for (int w = 0; w < 4; ++w) batch[1 + e*4 + w] = EV[e][w];
-            memcpy(st->fds[fd].wl_rx, batch, sizeof batch);   /* 244 bytes <= wl_rx[256] */
-            st->fds[fd].wl_rx_len = sizeof batch; st->fds[fd].wl_rx_cursor = 0;
+            memcpy(st->fds[fd].wl->rx, batch, sizeof batch);   /* 244 bytes <= wl->rx[256] */
+            st->fds[fd].wl->rx_len = sizeof batch; st->fds[fd].wl->rx_cursor = 0;
             uint32_t hh = 2166136261u; const uint8_t *bp = (const uint8_t*)batch;
             for (size_t i = 0; i < sizeof batch; ++i) { hh ^= bp[i]; hh *= 16777619u; }
             trace_emit_input_inject(-1, 0, 15);
@@ -2214,8 +2244,8 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
             uintptr_t kva = orch_keymap_map_view(&st->client_vspace_abs, LUCAS_KEYMAP_VIEW_BASE, &ksize);
             if (kva) {
                 uint32_t reply[4] = { (uint32_t)kva, (uint32_t)(kva >> 32), ksize, 1 /* XKB_V1 */ };
-                memcpy(st->fds[fd].wl_rx, reply, sizeof reply);
-                st->fds[fd].wl_rx_len = sizeof reply; st->fds[fd].wl_rx_cursor = 0;
+                memcpy(st->fds[fd].wl->rx, reply, sizeof reply);
+                st->fds[fd].wl->rx_len = sizeof reply; st->fds[fd].wl->rx_cursor = 0;
                 printf("[l14b-keymap] pid=%u -> keymap @0x%lx %u B\n",
                        st->synthetic_pid, (unsigned long)kva, ksize);
                 return (int64_t)len;
@@ -2258,15 +2288,15 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         gpu_mark_dirty();
     }
     size_t rwords = (size_t)seL4_MessageInfo_get_length(reply);
-    if (rwords * 4 > sizeof(st->fds[fd].wl_rx))
-        rwords = sizeof(st->fds[fd].wl_rx) / 4;   /* clamp · never overflow wl_rx */
+    if (rwords * 4 > sizeof(st->fds[fd].wl->rx))
+        rwords = sizeof(st->fds[fd].wl->rx) / 4;   /* clamp · never overflow wl->rx */
 
     for (size_t i = 0; i < rwords; ++i) {
         uint32_t w = (uint32_t)seL4_GetMR(i);
-        memcpy(&st->fds[fd].wl_rx[i * 4], &w, 4);
+        memcpy(&st->fds[fd].wl->rx[i * 4], &w, 4);
     }
-    st->fds[fd].wl_rx_len    = (uint16_t)(rwords * 4);
-    st->fds[fd].wl_rx_cursor = 0;
+    st->fds[fd].wl->rx_len    = (uint16_t)(rwords * 4);
+    st->fds[fd].wl->rx_cursor = 0;
     /* (per-request forward trace silenced · M4 · it dominated the serial and
      * slowed window create/destroy churn; the compositor still logs key ops.) */
     return (int64_t)len;
@@ -2284,7 +2314,7 @@ int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
  * roundtrip sync); the compositor parses exactly one message per seL4_Call.
  * Split the stream on wire-header boundaries (size = hdr>>16) and forward each
  * message via forward_ex, ACCUMULATING the per-message replies into `acc` (the
- * caller publishes acc into wl_rx once — forward_ex writes wl_rx[0..] per call,
+ * caller publishes acc into wl->rx once — forward_ex writes wl->rx[0..] per call,
  * which we'd otherwise clobber on the 2nd message).  base_vaddr is the client
  * address of the stream; each message is re-copied by forward_ex. */
 static int64_t lucas_wayland_forward_stream(lucas_state_t *st, uint64_t fd,
@@ -2303,10 +2333,10 @@ static int64_t lucas_wayland_forward_stream(lucas_state_t *st, uint64_t fd,
      *   (b) a message SPLIT across the sendmsg/iov boundary (libwayland's ring
      *       buffer wraps) — the old code saw the trailing partial as malformed
      *       wire → `wl_display_flush: Invalid argument` → the app exited.  Fix:
-     *       reassemble — prepend any partial held from a prior call (wl_txacc),
+     *       reassemble — prepend any partial held from a prior call (wl->txacc),
      *       forward only COMPLETE messages, and stash a new trailing partial. */
     static uint8_t local[64 * 1024];
-    size_t plen = st->fds[fd].wl_txacc_len;                /* held partial, if any */
+    size_t plen = st->fds[fd].wl->txacc_len;                /* held partial, if any */
     /* Non-wrapping capacity check.  The old `plen + len > sizeof(local)`
      * overflowed: `len` is an unbounded uint64 taken straight from the guest's
      * iovec (lucas_sys_sendmsg bounds msg_iovlen against WL_IOV_MAX but never
@@ -2317,10 +2347,10 @@ static int64_t lucas_wayland_forward_stream(lucas_state_t *st, uint64_t fd,
      * buffer in orch's BSS. */
     if (plen >= sizeof(local) || len > sizeof(local) - plen)
         return -(int64_t)22;                               /* EINVAL · batch too large (defer) */
-    if (plen) memcpy(local, st->fds[fd].wl_txacc, plen);
+    if (plen) memcpy(local, st->fds[fd].wl->txacc, plen);
     if (lucas_copy_from_client(st, (uintptr_t)base_vaddr, local + plen, (size_t)len) != 0)
         return -(int64_t)LX_EFAULT;
-    st->fds[fd].wl_txacc_len = 0;                          /* consumed into local */
+    st->fds[fd].wl->txacc_len = 0;                          /* consumed into local */
     uint64_t total = (uint64_t)plen + len;
     uint64_t off = 0;
     while (off < total) {
@@ -2337,18 +2367,18 @@ static int64_t lucas_wayland_forward_stream(lucas_state_t *st, uint64_t fd,
         int64_t rc = lucas_wayland_forward_ex(st, fd, 0, msg_size,
                                               NULL, 0, scm_fd, (const uint32_t *)(local + off));
         if (rc < 0) return rc;
-        size_t rlen = st->fds[fd].wl_rx_len;                /* this message's reply */
+        size_t rlen = st->fds[fd].wl->rx_len;                /* this message's reply */
         if (*acc_len + rlen > acc_cap) rlen = acc_cap - *acc_len;
-        memcpy(acc + *acc_len, st->fds[fd].wl_rx, rlen);
+        memcpy(acc + *acc_len, st->fds[fd].wl->rx, rlen);
         *acc_len += rlen;
         off += msg_size;
     }
     /* Hold any trailing partial message for the next sendmsg (reassembly). */
     if (off < total) {
         size_t rem = (size_t)(total - off);
-        if (rem > sizeof(st->fds[fd].wl_txacc)) return -(int64_t)22;  /* >1 msg · cannot hold */
-        memcpy(st->fds[fd].wl_txacc, local + off, rem);
-        st->fds[fd].wl_txacc_len = (uint16_t)rem;
+        if (rem > sizeof(st->fds[fd].wl->txacc)) return -(int64_t)22;  /* >1 msg · cannot hold */
+        memcpy(st->fds[fd].wl->txacc, local + off, rem);
+        st->fds[fd].wl->txacc_len = (uint16_t)rem;
     }
     return (int64_t)len;   /* all bytes from this iov accepted (partial held) */
 }
@@ -2370,7 +2400,7 @@ struct wl_cmsghdr { uint64_t cmsg_len; int32_t cmsg_level; int32_t cmsg_type; };
 /* The sotOs wayland transport is synchronous (client request → compositor
  * reply); there is no async push.  So input rides the client's next poll/read
  * of the wayland fd: when the cursor changes we synthesize REAL wl_pointer wire
- * events into wl_rx (iomux then reports the fd readable → libwayland reads +
+ * events into wl->rx (iomux then reports the fd readable → libwayland reads +
  * dispatches them).  Pointer-only — keyboard needs a keymap fd we cannot pass
  * over seL4_Call.  Events are committed at POLL time (lucas_wl_try_stage_input
  * is called from iomux_fd_ready), so a polled-readable fd always has bytes to
@@ -2403,16 +2433,16 @@ static int wl_pointer_sample(lucas_fd_t *e, int *sx, int *sy, int *btn, int *ins
 }
 
 /* True iff a fresh pointer event is pending AND the input buffer is free to take
- * it.  Side-effect-free (the readiness predicate).  Staged input goes to wl_in,
- * but we only stage when wl_rx is ALSO empty so input is never spliced into the
+ * it.  Side-effect-free (the readiness predicate).  Staged input goes to wl->in,
+ * but we only stage when wl->rx is ALSO empty so input is never spliced into the
  * middle of a partially-read compositor reply.  Honest clients only (tier < 2):
  * a Tier-2 canary client must never receive live host-pointer input. */
 int lucas_wl_input_pending(lucas_state_t *st, lucas_fd_t *e)
 {
     if (st->tier >= 2) return 0;                       /* live input · honest clients only */
     if (!e->wayland_connected) return 0;
-    if (e->wl_in_cursor < e->wl_in_len) return 0;      /* staged input not yet drained   */
-    if (e->wl_rx_cursor < e->wl_rx_len) return 0;      /* a compositor reply pending     */
+    if (e->wl->in_cursor < e->wl->in_len) return 0;      /* staged input not yet drained   */
+    if (e->wl->rx_cursor < e->wl->rx_len) return 0;      /* a compositor reply pending     */
     int sx, sy, btn, inside;
     if (!wl_pointer_sample(e, &sx, &sy, &btn, &inside)) return 0;
     if (inside != e->wl_ptr_entered) return 1;                  /* enter / leave  */
@@ -2421,9 +2451,9 @@ int lucas_wl_input_pending(lucas_state_t *st, lucas_fd_t *e)
     return 0;
 }
 
-/* Build the pending wl_pointer events into wl_in (real Wayland wire framing:
+/* Build the pending wl_pointer events into wl->in (real Wayland wire framing:
  * [obj][size_bytes<<16|opcode][args…], coords in wl_fixed 24.8).  Idempotent:
- * only fills when wl_in is empty + a change exists (so repeated poll-scan calls
+ * only fills when wl->in is empty + a change exists (so repeated poll-scan calls
  * stage at most one batch).  Returns 1 if it staged. */
 int lucas_wl_try_stage_input(lucas_state_t *st, lucas_fd_t *e)
 {
@@ -2470,10 +2500,10 @@ int lucas_wl_try_stage_input(lucas_state_t *st, lucas_fd_t *e)
     if (staged_btn) e->wl_ptr_btn = (uint8_t)btn;   /* advance btn only when its edge was delivered */
 
     size_t bytes = n * 4;
-    if (bytes > sizeof e->wl_in) bytes = sizeof e->wl_in;   /* guard · real max 52B */
-    memcpy(e->wl_in, w, bytes);
-    e->wl_in_len    = (uint16_t)bytes;
-    e->wl_in_cursor = 0;
+    if (bytes > sizeof e->wl->in) bytes = sizeof e->wl->in;   /* guard · real max 52B */
+    memcpy(e->wl->in, w, bytes);
+    e->wl->in_len    = (uint16_t)bytes;
+    e->wl->in_cursor = 0;
     return 1;
 }
 
@@ -2485,26 +2515,26 @@ int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
         return -(int64_t)LX_EBADF;
 
     lucas_fd_t *e = &st->fds[fd];
-    /* Compositor replies (wl_rx) take priority and are read to completion before
-     * any synthesized input (wl_in) — input is never spliced into a partial reply.
-     * When wl_rx is drained, deliver staged input (staging fresh if none pending). */
+    /* Compositor replies (wl->rx) take priority and are read to completion before
+     * any synthesized input (wl->in) — input is never spliced into a partial reply.
+     * When wl->rx is drained, deliver staged input (staging fresh if none pending). */
     const uint8_t *src; size_t avail;
-    if (e->wl_rx_cursor < e->wl_rx_len) {
-        src = &e->wl_rx[e->wl_rx_cursor];
-        avail = (size_t)(e->wl_rx_len - e->wl_rx_cursor);
+    if (e->wl->rx_cursor < e->wl->rx_len) {
+        src = &e->wl->rx[e->wl->rx_cursor];
+        avail = (size_t)(e->wl->rx_len - e->wl->rx_cursor);
     } else {
-        if (e->wl_in_cursor >= e->wl_in_len)
+        if (e->wl->in_cursor >= e->wl->in_len)
             lucas_wl_try_stage_input(st, e);   /* v2.7 · pull pending pointer input */
-        if (e->wl_in_cursor >= e->wl_in_len)
+        if (e->wl->in_cursor >= e->wl->in_len)
             return 0;   /* EOF · nothing pending */
-        src = &e->wl_in[e->wl_in_cursor];
-        avail = (size_t)(e->wl_in_len - e->wl_in_cursor);
+        src = &e->wl->in[e->wl->in_cursor];
+        avail = (size_t)(e->wl->in_len - e->wl->in_cursor);
     }
     size_t n = (count < avail) ? (size_t)count : avail;
     if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, src, n) != 0)
         return -(int64_t)LX_EFAULT;
-    if (e->wl_rx_cursor < e->wl_rx_len) e->wl_rx_cursor += (uint16_t)n;
-    else                                e->wl_in_cursor += (uint16_t)n;
+    if (e->wl->rx_cursor < e->wl->rx_len) e->wl->rx_cursor += (uint16_t)n;
+    else                                e->wl->in_cursor += (uint16_t)n;
     return (int64_t)n;
 }
 
@@ -3415,7 +3445,7 @@ int64_t lucas_sys_sendmsg(lucas_state_t *st,
     }
 
     /* Wayland: gather iovecs, split into wire messages, forward each, then
-     * publish the accumulated compositor replies into wl_rx for the next
+     * publish the accumulated compositor replies into wl->rx for the next
      * recvmsg/read.  SCM_RIGHTS (msg_control): wl_shm.create_pool passes the
      * pool memfd here — extract the first SCM_RIGHTS fd and hand it to the
      * forwarder, which maps the pool into the compositor (the real-libwayland
@@ -3447,10 +3477,10 @@ int64_t lucas_sys_sendmsg(lucas_state_t *st,
         if (rc < 0) return (total > 0) ? total : rc;
         total += rc;
     }
-    if (acc_len > sizeof(st->fds[fd].wl_rx)) acc_len = sizeof(st->fds[fd].wl_rx);
-    memcpy(st->fds[fd].wl_rx, acc, acc_len);
-    st->fds[fd].wl_rx_len    = (uint16_t)acc_len;
-    st->fds[fd].wl_rx_cursor = 0;
+    if (acc_len > sizeof(st->fds[fd].wl->rx)) acc_len = sizeof(st->fds[fd].wl->rx);
+    memcpy(st->fds[fd].wl->rx, acc, acc_len);
+    st->fds[fd].wl->rx_len    = (uint16_t)acc_len;
+    st->fds[fd].wl->rx_cursor = 0;
     printf("[wayland] pid=%d sendmsg fd=%lu · %lld bytes forwarded · reply %zu bytes buffered\n",
            st->synthetic_pid, (unsigned long)fd, (long long)total, acc_len);
     return total;
@@ -3495,7 +3525,7 @@ int64_t lucas_sys_sendmmsg(lucas_state_t *st, uint64_t fd, uint64_t msgvec_vaddr
 }
 
 /* ------------------------------------------------------------------ */
-/* recvmsg() · Wayland: drain buffered compositor reply (wl_rx) into the  */
+/* recvmsg() · Wayland: drain buffered compositor reply (wl->rx) into the  */
 /* iovecs; -EAGAIN when empty (libwayland sets the fd non-blocking).      */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_recvmsg(lucas_state_t *st,
@@ -3692,7 +3722,7 @@ int64_t lucas_sys_recvmsg(lucas_state_t *st,
         int64_t n = lucas_wayland_drain(st, fd, iov.iov_base, iov.iov_len);
         if (n < 0) return (total > 0) ? total : n;
         total += n;
-        if ((uint64_t)n < iov.iov_len) break;   /* wl_rx exhausted */
+        if ((uint64_t)n < iov.iov_len) break;   /* wl->rx exhausted */
     }
     /* Clear msg_controllen (offset 40) + msg_flags (offset 48) so libwayland
      * does not see a stale MSG_CTRUNC. */

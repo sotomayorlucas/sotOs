@@ -1149,9 +1149,22 @@ int lucas_console_winch_foreground(uint32_t session, uint16_t cols, uint16_t row
  * linear scan (mostly-full table).  stdio slots 0/1/2 are reserved
  * and never touched here. */
 #define LUCAS_FD_RAND_TRIES 16
+/* Keep a band clear at the top of the table.  A program handed descriptor N
+ * routinely asks for one ABOVE it -- busybox ash does exactly that saving
+ * stdout across a redirect, fcntl(fd, F_DUPFD_CLOEXEC, N+1) -- and if the
+ * random pick landed near the ceiling there is nowhere to go: EMFILE, and ash
+ * exits 1 with no message, no fork, nothing in the log.
+ *
+ * That was ~2% of every honey SSH session, and it did NOT shrink when the table
+ * grew (64 -> 6 failures in 150, 128 -> 2, 256 -> 1, 512 -> 3) because the odds
+ * of drawing near the edge are the same whatever the edge is.  Real Linux hands
+ * out the LOWEST free descriptor and never sits near its own ceiling; the
+ * randomisation here is the deviation, so the headroom is its cost. */
+#define LUCAS_FD_RAND_HEADROOM 64
 static int alloc_fd(lucas_state_t *st) {
     for (int try = 0; try < LUCAS_FD_RAND_TRIES; ++try) {
-        uint32_t pick = 3 + sotos_arc4random_uniform(LUCAS_MAX_FDS - 3);
+        uint32_t span = LUCAS_MAX_FDS - 3 - LUCAS_FD_RAND_HEADROOM;
+        uint32_t pick = 3 + sotos_arc4random_uniform(span);
         if (st->fds[pick].kind == LUCAS_FD_INVALID) {
             return (int)pick;
         }
@@ -1620,6 +1633,9 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
         e->shm_pool_id = -1;
     }
 
+    /* Every branch below memsets the descriptor, which would drop the wl
+     * pointer without freeing its pool slot.  Release first, once. */
+    lucas_wl_scratch_detach(st, e);
     switch (e->kind) {
         case LUCAS_FD_STDIO:
             e->kind   = LUCAS_FD_INVALID;

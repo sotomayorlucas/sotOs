@@ -600,7 +600,13 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
         case 0: r.rlim_cur = 0; break;                                  /* RLIMIT_CPU */
         case 3: r.rlim_cur = 8 * 1024 * 1024; break;                    /* RLIMIT_STACK */
         case 4: r.rlim_cur = 0; break;                                   /* RLIMIT_CORE */
-        case 7: r.rlim_cur = 524288; r.rlim_max = 524288; break;        /* RLIMIT_NOFILE · match Alpine 3.20 default */
+        /* RLIMIT_NOFILE · soft 1024 / hard 524288, which is both what Alpine
+         * 3.20 actually reports AND the truth about this box: the soft limit is
+         * LUCAS_MAX_FDS, so a guest that trusts it cannot walk past our table
+         * and collect an EMFILE we would have to explain.  Claiming 524288 soft
+         * while the table held 64 was a gap a guest could measure -- and one
+         * did: busybox walked straight into it. */
+        case 7: r.rlim_cur = LUCAS_MAX_FDS; r.rlim_max = 524288; break;
         default: break;
     }
     return lucas_copy_to_client(st, old_lim, &r, sizeof(r))

@@ -83,20 +83,20 @@ typedef enum {
  * EMFILE → "failed to initialize signal handlers").  64 covers wineserver + a
  * wine client comfortably; lucas_fd_t is ~1 KiB so the per-sotbox table grows
  * ~48 KiB (acceptable across the slot pool). */
-/* 256, not 64.  A honey shell running `ssh host 'cmd >/dev/null'` walks its fd
- * allocation up to whatever this table's ceiling is and then asks for one past
- * it; we answer EMFILE and busybox dies with exit 1, silently.  Measured over
- * 150 sessions each: 64 -> 6 failures, 128 -> 2, 256 -> 1.  Linux's default
- * soft limit is 1024, which is why this never bites on the real thing.
+/* 512 · what fits, and what getrlimit now reports. 1024 (the Linux default)
  *
- * The ceiling is this low because lucas_fd_t is 1432 bytes and 93% of
- * lucas_state_t is this one array -- almost all of it Wayland scratch
- * (wl_txacc[512], wl_rx[256]) plus fd_path[], carried on EVERY descriptor
- * including the three a shell actually uses.  Moving that scratch out of the
- * per-fd struct is what makes a Linux-shaped 1024 affordable, and would let
- * getrlimit stop advertising 524288 while the truth is three orders of
- * magnitude smaller -- a mismatch a guest can measure. */
-#define LUCAS_MAX_FDS         256
+ * This was 64, and 64 is what killed ~4% of honey SSH sessions: busybox ash
+ * walks its saved-descriptor allocation up to whatever ceiling this table has,
+ * asks for one past it, gets EMFILE and dies with exit 1 -- silently, no fork,
+ * no message.  Measured over 150 sessions each: 64 -> 6 failures, 128 -> 2,
+ * 256 -> 1.  The guest always asked for exactly the table size, because it was
+ * discovering our real limit rather than the one we advertised.
+ *
+ * The ceiling was low because lucas_fd_t carried 872 bytes of Wayland scratch
+ * on EVERY descriptor, making this array the bulk of lucas_state_t.  That
+ * scratch now lives in a four-slot pool (lucas_wl_scratch_t), so a descriptor
+ * costs 560 bytes instead of 1432 and a Linux-shaped table is affordable. */
+#define LUCAS_MAX_FDS         512
 #define LUCAS_PATH_MAX        256
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
@@ -149,6 +149,34 @@ typedef enum {
 } lucas_fd_kind_t;
 
 /* Per-open-fd entry for the companion's fd table. */
+/* Wayland protocol scratch, kept OUT of lucas_fd_t.
+ *
+ * These three buffers are 872 of the 1432 bytes a descriptor used to cost, and
+ * lucas_fd_t[LUCAS_MAX_FDS] is the bulk of lucas_state_t -- so every shell that
+ * only ever touches fds 0,1,2 was still paying for a compositor's reassembly
+ * buffers on all of them.  That is what held the fd table at 64, and the table
+ * being 64 is what killed ~4% of honey SSH sessions (see LUCAS_MAX_FDS).
+ *
+ * A box holds one Wayland connection in practice; the pool is sized for four.
+ * Attached at the single point a wayland fd is born and released when it dies,
+ * so `e->wl` is non-NULL exactly while `e->wayland_connected` is. */
+typedef struct lucas_wl_scratch {
+    uint8_t   rx[256];       /* compositor reply staged for the next read()      */
+    uint16_t  rx_len;
+    uint16_t  rx_cursor;
+    uint8_t   txacc[512];    /* partial client request held across write() calls */
+    uint16_t  txacc_len;
+    /* Synthesized wl_pointer events live in their OWN buffer (not rx) so a
+     * compositor reply (which overwrites rx on any client request) can never
+     * clobber staged input; the reader drains this only after rx is fully
+     * consumed, never spliced mid-reply. */
+    uint8_t   in[96];
+    uint16_t  in_len, in_cursor;
+} lucas_wl_scratch_t;
+
+#define LUCAS_WL_SCRATCH_SLOTS 4
+
+
 typedef struct lucas_fd {
     lucas_fd_kind_t    kind;     /* discriminant · replaces ad-hoc is_std test */
     /* VFS fields: */
@@ -202,17 +230,15 @@ typedef struct lucas_fd {
     /* L12-gamma · compositor reply bytes buffered by a wayland write(),
      * drained by the following read(s).  Tiny control frames only; the
      * whole fd struct is memset on close, so this clears automatically. */
-    uint8_t            wl_rx[256];   /* L12-delta · holds the multi-event get_registry reply */
-    uint16_t           wl_rx_len;
-    uint16_t           wl_rx_cursor;
+    /* Wayland scratch · attached from st->wl_pool while wayland_connected. */
+    struct lucas_wl_scratch *wl;
     /* v2.x · TX reassembly · libwayland can split a wl request across sendmsg/
      * iov boundaries (real apps like gtk3-demo do; gtkspike never did).  The
      * forwarder buffers a trailing PARTIAL message here and prepends it to the
      * next sendmsg so messages are reassembled before forwarding (a single wl
      * message is <= LUCAS_WL_MAX_WORDS*4 = 256B, so 512 is ample).  Cleared on
      * close via the whole-fd memset. */
-    uint8_t            wl_txacc[512];
-    uint16_t           wl_txacc_len;
+
     /* sotNet γ-3-γ-2b · connected-socket peer cached at connect() time, so a
      * connected send()/recv() (no per-call address) routes over the byte-pipe.
      * Network byte order · 0 = not connected. */
@@ -240,7 +266,7 @@ typedef struct lucas_fd {
     uint32_t  wl_capture_obj_id; /* L14a-C1 · bound sotos_capture object id (0 = not yet bound) */
     uint32_t  wl_seat_obj_id;  /* L14b · bound wl_seat object id (0 = not yet bound) */
     /* v2.7 live pointer input · ids sniffed off the HONEST client's forwarded
-     * requests so LUCAS can synthesize real wl_pointer events into wl_rx from the
+     * requests so LUCAS can synthesize real wl_pointer events into wl->rx from the
      * virtio-tablet cursor (the sync transport has no async push, so events ride
      * the client's next poll/read of the wayland fd · see lucas_wl_try_stage_input). */
     uint32_t  wl_xdg_obj_id;        /* bound xdg_wm_base (registry name=5) */
@@ -251,13 +277,7 @@ typedef struct lucas_fd {
     uint8_t   wl_ptr_entered;       /* 1 once wl_pointer.enter was delivered */
     int16_t   wl_ptr_x, wl_ptr_y;   /* last-delivered surface-local cursor (px) */
     uint8_t   wl_ptr_btn;           /* last-delivered left-button state (0/1) */
-    /* Synthesized wl_pointer events live in their OWN buffer (not wl_rx) so a
-     * compositor reply (which overwrites wl_rx on any client request) can never
-     * clobber staged-but-unread input → no lost-enter / state desync.  Drained
-     * only after wl_rx is fully consumed (never spliced mid-reply). 96B > the
-     * largest batch (enter+motion+frame = 52B). */
-    uint8_t   wl_in[96];
-    uint16_t  wl_in_len, wl_in_cursor;
+
     /* dir-fd support · the absolute, normalized path this fd was opened with.
      * Lets the *at family (openat/newfstatat/statx/unlinkat/getdents-by-fd …)
      * resolve a RELATIVE pathname against a real directory fd — what os.scandir
@@ -380,6 +400,11 @@ typedef struct lucas_state {
     uintptr_t   vdso_base;
     uint32_t    vdso_code_pages;
     lucas_fd_t  fds[LUCAS_MAX_FDS];
+    /* Wayland scratch pool · see lucas_wl_scratch_t.  Attached to a descriptor
+     * for as long as it is a live wayland connection, so the 872 bytes are paid
+     * once per connection instead of once per descriptor. */
+    lucas_wl_scratch_t wl_scratch_pool[LUCAS_WL_SCRATCH_SLOTS];
+    uint8_t            wl_scratch_used[LUCAS_WL_SCRATCH_SLOTS];
 
     int         synthetic_pid;
     uint32_t    display_pid;  /* OBSD-ζ · random uint32_t returned by getpid/gettid */
@@ -775,6 +800,15 @@ typedef struct lucas_state {
     int       vfork_child_pid;
     seL4_CPtr vfork_parent_tcb;
 } lucas_state_t;
+
+/* Attach scratch to a descriptor becoming a wayland connection · NULL if the
+ * pool is full (a box holds one connection in practice).  Detach is idempotent
+ * and MUST run before a descriptor is recycled, or the slot leaks.
+ * Declared after the structs are complete: a prototype naming `struct
+ * lucas_state` ahead of its definition mints a NEW incomplete type and every
+ * call site then "conflicts" with the definition. */
+lucas_wl_scratch_t *lucas_wl_scratch_attach(lucas_state_t *st, lucas_fd_t *e);
+void                lucas_wl_scratch_detach(lucas_state_t *st, lucas_fd_t *e);
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read
  * so that static_vfs op_read can attribute canary access to the right sotBox. */
