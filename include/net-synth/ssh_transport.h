@@ -87,7 +87,7 @@ typedef struct {
     uint32_t pllen;
     uint8_t  pl[SSH_PL_MAX];      /* decrypted-payload scratch for dispatch */
     /* Phase A connection/channel protocol */
-    uint8_t  auth_fails;     /* password attempts rejected so far (accept on the 3rd) */
+    uint8_t  auth_fails;     /* password attempts rejected so far; SOTOS_SSH_MAX_AUTH_TRIES disconnects */
     uint8_t  shell_active;   /* a "shell"/"exec" CHANNEL_REQUEST succeeded */
     uint8_t  shell_start_pending; /* Phase B · signal main.c to push SHELL_START (once) */
     uint8_t  client_eof;     /* Phase B · client sent CHANNEL_EOF/CLOSE → reap busybox */

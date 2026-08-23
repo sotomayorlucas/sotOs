@@ -13,6 +13,7 @@
 #include <net-synth/inbound_ssh.h>
 #include <net-synth/ssh_transport.h>
 #include <net-synth/ssh_wire.h>
+#include <net-synth/ssh_weakcreds.h>
 #include <net-synth/tls_cert.h>   /* SERVER_KEY (RSA), TA0_RSA_N, TA0_RSA_E */
 #include "tls_rng.h"                /* tls_rng_fill (local header in src/net-synth/) */
 #include "sntrup761/crypto_api.h"   /* SSH HASSH arc · sntrup761x25519-sha512 hybrid KEX */
@@ -666,6 +667,40 @@ static uint32_t emit_userauth_failure(ssh_conn_t *c, uint8_t *out, uint32_t outm
     return ssh_emit(c, out, outmax, pl, p);
 }
 
+/* Does this credential open the box?  The persona is a host with a weak root
+ * password, so its own dictionary entry works and everything else does not --
+ * see ssh_weakcreds.h for why rejecting matters more than accepting.  Both
+ * fields come off the wire, so compare by explicit length and never walk them
+ * as C strings. */
+static uint32_t cstr_len(const char *t) { uint32_t n = 0; while (t[n]) n++; return n; }
+
+static int creds_accept(const uint8_t *user, uint32_t ulen,
+                        const uint8_t *pw, uint32_t pwlen) {
+    static const struct { const char *u, *p; } tbl[] = { SOTOS_SSH_WEAK_CREDS };
+    if (!user || !pw) return 0;
+    for (unsigned i = 0; i < sizeof tbl / sizeof tbl[0]; ++i) {
+        uint32_t ul = cstr_len(tbl[i].u), pl = cstr_len(tbl[i].p);
+        if (ul == ulen && pl == pwlen &&
+            memcmp(user, tbl[i].u, ul) == 0 && memcmp(pw, tbl[i].p, pl) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* DISCONNECT = byte 1 || uint32 reason || string description || string language.
+ * Reason 14 is NO_MORE_AUTH_METHODS_AVAILABLE, what OpenSSH sends when
+ * MaxAuthTries runs out; a box that lets you guess forever is its own tell. */
+static uint32_t emit_disconnect(ssh_conn_t *c, uint8_t *out, uint32_t outmax,
+                                uint32_t reason, const char *desc) {
+    uint8_t pl[128]; uint32_t p = 0;
+    p = ssh_put_byte(pl, p, sizeof pl, SSH_MSG_DISCONNECT);
+    p = ssh_put_u32 (pl, p, sizeof pl, reason);
+    p = ssh_put_cstr(pl, p, sizeof pl, desc);
+    p = ssh_put_cstr(pl, p, sizeof pl, "");
+    if (p == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    return ssh_emit(c, out, outmax, pl, p);
+}
+
 /* USERAUTH_SUCCESS = byte 52 (no fields). */
 static uint32_t emit_userauth_success(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     uint8_t pl[4]; uint32_t p = 0;
@@ -760,11 +795,23 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                            (unsigned)c->conn_id, ul, user, pl_, pw);
                 }
             }
-            if (is_password && c->auth_fails >= 2) {
-                off += emit_userauth_success(c, out + off, outmax - off);  /* 3rd attempt → in */
+            /* The CREDENTIAL decides, not the attempt count.  Accepting the
+             * third password whatever it was answered "is this a honeypot?"
+             * for the attacker -- three wrong guesses then welcome, always on
+             * the third.  Accepting the first would answer it faster.  A weak
+             * box takes the dictionary hit and refuses the rest. */
+            if (is_password && creds_accept(user, ulen, pw, pwlen)) {
+                printf("[synth-srv] SSH auth ACCEPT conn=%u (weak-credential hit)\n",
+                       (unsigned)c->conn_id);
+                off += emit_userauth_success(c, out + off, outmax - off);
+            } else if (is_password && ++c->auth_fails >= SOTOS_SSH_MAX_AUTH_TRIES) {
+                printf("[synth-srv] SSH auth EXHAUSTED conn=%u after %u tries\n",
+                       (unsigned)c->conn_id, (unsigned)c->auth_fails);
+                off += emit_disconnect(c, out + off, outmax - off, 14,
+                                       "Too many authentication failures");
+                c->aborted = 1;
             } else {
-                if (is_password) c->auth_fails++;
-                off += emit_userauth_failure(c, out + off, outmax - off);   /* none/early → fail */
+                off += emit_userauth_failure(c, out + off, outmax - off);
             }
         } else if (msg == SSH_MSG_GLOBAL_REQUEST && c->recv_enc) {
             /* byte 80 || string request-name || bool want_reply [|| ...] · we want no globals. */

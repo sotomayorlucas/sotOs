@@ -29,3 +29,17 @@ target_link_libraries(sotOs-net-synth
     sel4debug
     utils
     bearssl)
+
+# Per-installation SSH credentials (scripts/gen-ssh-creds.sh).  CONFIGURE_DEPENDS
+# for the same reason the persona identity has it: without a mention in the
+# dependency graph the file can be created and ninja will skip the reconfigure,
+# so the operator believes the new credentials took while net-synth keeps
+# compiling the committed fallback.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${CMAKE_SOURCE_DIR}/external/sotos_creds.h")
+if(EXISTS "${CMAKE_SOURCE_DIR}/external/sotos_creds.h")
+    target_compile_definitions(sotOs-net-synth PRIVATE SOTOS_SSH_CREDS_GENERATED)
+    message(STATUS "net-synth: using per-installation SSH credentials")
+else()
+    message(WARNING "net-synth: no external/sotos_creds.h · falling back to the COMMITTED weak-credential list, which opens every other installation too. Run scripts/gen-ssh-creds.sh user:pass [...]")
+endif()
