@@ -104,6 +104,23 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
         p->functor_net  = procd_default_functor_for_tier[p->tier].net;
         p->functor_proc = procd_default_functor_for_tier[p->tier].proc;
     }
+    /* ACCOUNTING copy of the mask.  The ENFORCING copy is lucas_state_t.pledge,
+     * read by the dispatch gate; this one is what reaches the operator log and
+     * the WAL, and nothing reads it to make a decision.
+     *
+     * A 0 here means exactly one thing: an announce-only entry with no sotbox
+     * behind it, so nothing is enforcing anything for it — sotinit's unit
+     * activation passes 0ull explicitly for that reason (src/sotinit/launcher.c).
+     * It used to ALSO arrive from orch's spawn paths, which passed the caller's
+     * raw request; but src/orch/spawn.c reads a requested 0 as "unrestricted"
+     * and stores PLEDGE_ALL, so those spawns were recorded as pledge=0x0 while
+     * the gate enforced PLEDGE_ALL — one fact, two records, and the one a human
+     * reads was the wrong one.  Those sites now pass the effective mask
+     * (pledge_effective(), or st->pledge where the state is in hand).
+     *
+     * Do not "fix" sotinit's 0 into PLEDGE_ALL: that would assert unrestricted
+     * execution about an entry that is not executing, and put the ambiguity
+     * back. */
     p->pledge_mask   = req->spawn.initial_pledge;
     /* ABI v2 · comm (short program name) from the spawn IPC + cow_session=0
      * (filled later by OP_SET_SESSION at SSH login).  Bounded copy · the

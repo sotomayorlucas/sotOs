@@ -51,6 +51,23 @@
  * blind to exactly the calls an attacker escalates with. */
 #define PLEDGE_PRIVOP  (1ULL << 13)  /* ptrace, mount, chroot, pivot_root, module load, bpf, keyctl, reboot, clock and hostname set */
 #define PLEDGE_ALL     0xFFFFFFFFFFFFFFFFULL  /* unrestricted · default for all sotBoxes */
+
+/* The mask a spawn REALLY runs with, given what the caller requested.
+ *
+ * src/orch/spawn.c treats a requested 0 as "unrestricted": it stores
+ * PLEDGE_ALL in the enforcing copy (lucas_state_t.pledge).  procd's accounting
+ * copy (proc_t.pledge_mask, which is what reaches the WAL) stored the literal
+ * request, so the same spawn was recorded as pledge=0x0 — indistinguishable
+ * from "no mask known" — while the gate was enforcing PLEDGE_ALL.  Two copies
+ * of one fact, disagreeing, and the one an operator reads was the wrong one.
+ *
+ * Callers that hold the spawned lucas_state_t should pass st->pledge instead,
+ * which is authoritative by construction.  This exists for the announce sites
+ * that only have the request. */
+static inline uint64_t pledge_effective(uint64_t requested)
+{
+    return requested ? requested : PLEDGE_ALL;
+}
 /* Common templates · legacy (kept for backward compat). */
 #define PLEDGE_TEMPLATE_COMPUTE_ONLY   (PLEDGE_STDIO | PLEDGE_RPATH)
 #define PLEDGE_TEMPLATE_FILE_RW        (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_FATTR)

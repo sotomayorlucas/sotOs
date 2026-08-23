@@ -407,7 +407,8 @@ static void orch_handle_validate(void)
         g_validate_used[p] = true;
         lucas_state_t *st = &g_validate_st[p];
         uint32_t pslot = 0, pfpid = 0;
-        orch_procd_spawn(0, 0, 1, argv, (proc_tier_t)TRIPLE[i].tier, 0, 0,
+        orch_procd_spawn(0, 0, 1, argv, (proc_tier_t)TRIPLE[i].tier,
+                         st->pledge,   /* the mask actually enforced, not the request */ 0,
                          orch_basename(TRIPLE[i].name), &pslot, &pfpid);  /* per-sotbox, NOT slot 0 */
         st->procd_slot = pslot;
         printf("[validate] spawn '%s' slot=%d pid=%d\n", TRIPLE[i].name, st->slot_index, st->synthetic_pid);
@@ -2639,7 +2640,9 @@ void orch_ssh_shell_run(uint16_t conn_id)
         uint32_t sh_slot = 0, sh_pid = 0;
         const char *sh_comm = use_bash ? "bash" : "busybox";
         int sp_rc = orch_procd_spawn(0, 0, (use_bash ? 2 : 3), argv,
-                                     PROC_TIER_2, 0, 0, sh_comm,
+                                     PROC_TIER_2,
+                                     /* the mask the gate is enforcing, not the request */
+                                     g_ssh_shell_st.pledge, 0, sh_comm,
                                      &sh_slot, &sh_pid);
         if (sp_rc >= 0) g_ssh_shell_st.procd_slot = sh_slot;
         printf("[orch] ssh-shell: procd announce slot=%u pid=%u comm=%s rc=%d\n",
@@ -3998,7 +4001,7 @@ int main(int argc, char *argv[]) {
                         (int)msg.argc,
                         spawn_argv,
                         (proc_tier_t)msg.initial_tier,
-                        msg.pledge,
+                        pledge_effective(msg.pledge),   /* 0 on the wire means PLEDGE_ALL */
                         /* caller_slot · 0 = init */ 0,
                         spawn_comm,
                         &procd_slot, &procd_synthetic_pid);
@@ -5168,7 +5171,7 @@ int main(int argc, char *argv[]) {
                                         0, 0,
                                         (int)s_msg.argc, s_argv,
                                         (proc_tier_t)s_msg.initial_tier,
-                                        s_msg.pledge,
+                                        pledge_effective(s_msg.pledge),  /* 0 means PLEDGE_ALL */
                                         /* caller_slot · 0 = init (TODO PR 8) */ 0,
                                         s_spawn_comm,
                                         &procd_slot, &procd_synthetic_pid);

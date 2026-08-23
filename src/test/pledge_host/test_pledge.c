@@ -343,6 +343,19 @@ int main(int argc, char **argv)
     ck(PLEDGE_T_HONEY_SESSION & PLEDGE_LUCAS,
        "honey grants LUCAS · shm_open returns an fd, so denial hands out fd 0");
     ck(PLEDGE_ALL == ~0ULL, "PLEDGE_ALL grants every bit including PRIVOP");
+
+    /* ---- the two copies of the mask agree -------------------------------
+     * spawn.c stores PLEDGE_ALL when a caller requests 0, but procd's
+     * accounting copy — the one that reaches the WAL and the operator log —
+     * stored the literal 0, which reads as "no mask known". Same spawn, two
+     * records, and the one a human reads was the wrong one. */
+    ck(pledge_effective(0) == PLEDGE_ALL,
+       "a requested 0 means PLEDGE_ALL, the way spawn.c reads it");
+    ck(pledge_effective(PLEDGE_T_HONEY_SESSION) == PLEDGE_T_HONEY_SESSION,
+       "a real mask passes through unchanged");
+    ck(pledge_effective(PLEDGE_ALL) == PLEDGE_ALL, "PLEDGE_ALL passes through");
+    ck(pledge_effective(PLEDGE_STDIO) == PLEDGE_STDIO, "a single bit passes through");
+    ck(pledge_effective(0) != 0, "the accounting copy is never recorded as 0");
     ck((PLEDGE_ALL & PLEDGE_PRIVOP) != 0, "an unpledged sotBox keeps PRIVOP");
 
     printf("%d checks · %d failed\n", checks, fails);
