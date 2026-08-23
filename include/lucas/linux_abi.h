@@ -60,6 +60,29 @@ struct lx_utsname {
 #define LX_EOPNOTSUPP    95
 
 /* ioctl request numbers (subset · termios + size) */
+/* ptrace(2) requests.  Split by what they mean for a honeypot, not by number:
+ * TRACEME is a process asking to be traced by its own parent — the classic
+ * anti-debug self-check, which sotOs answers with 0 so the guest concludes it
+ * is NOT being watched (docs/evidence · the invisibility cert).  Everything
+ * else reaches for ANOTHER process's memory, registers or control, which no
+ * workload in a honey session has a reason to do. */
+#define LX_PTRACE_TRACEME     0
+#define LX_PTRACE_PEEKTEXT    1
+#define LX_PTRACE_PEEKDATA    2
+#define LX_PTRACE_PEEKUSER    3
+#define LX_PTRACE_POKETEXT    4
+#define LX_PTRACE_POKEDATA    5
+#define LX_PTRACE_POKEUSER    6
+#define LX_PTRACE_CONT        7
+#define LX_PTRACE_KILL        8
+#define LX_PTRACE_SINGLESTEP  9
+#define LX_PTRACE_GETREGS    12
+#define LX_PTRACE_SETREGS    13
+#define LX_PTRACE_ATTACH     16
+#define LX_PTRACE_DETACH     17
+#define LX_PTRACE_SYSCALL    24
+#define LX_PTRACE_SEIZE      0x4206
+
 #define LX_TCGETS        0x5401
 #define LX_TCSETS        0x5402
 #define LX_TCSETSW       0x5403

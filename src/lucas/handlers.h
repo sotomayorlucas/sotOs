@@ -49,4 +49,9 @@ int lucas_accept_wake_waiter(void);
  * sotbox, which is all of them except the SSH honey session. */
 void lucas_capture_cred(struct lucas_state *st, unsigned int sysno);
 
+/* Raise ANOMALY_EV_PRIVOP_ATTEMPT for a kernel-surface syscall.  Defined in
+ * handlers_abi.c alongside the [abi-capture] handlers; declared here because
+ * ptrace lives in handlers_proc.c and reports through the same path. */
+void lucas_capture_privop(struct lucas_state *st, unsigned int sysno);
+
 #endif

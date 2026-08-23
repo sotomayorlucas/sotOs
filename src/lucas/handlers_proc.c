@@ -958,15 +958,61 @@ int64_t lucas_sys_getppid(lucas_state_t *st,
     return 1;
 }
 
-/* P3 · ptrace stub for anti-debug fidelity.  Pre-state was -ENOSYS, itself an
- * anomaly a debugger-detection probe can flag.  A clean, untraced Linux
- * process calling ptrace(PTRACE_TRACEME=0) gets 0; any other request we do
- * not implement returns -1.  No real tracing occurs. */
+/* ptrace · anti-debug fidelity AND the escalation tripwire.
+ *
+ * Pre-state was -ENOSYS, itself the anomaly a debugger-detection probe flags.
+ * A clean, untraced Linux process calling ptrace(PTRACE_TRACEME) gets 0, which
+ * is what makes src/test/antidbg_probe report invisible=YES; anything else
+ * returns -1 (-EPERM), what you get attaching to a process you do not own.
+ * Those return values are unchanged.
+ *
+ * What is new is that anyone hears about it.  ptrace is classified PLEDGE_PRIVOP
+ * and it was the ONE syscall in that class with no capture handler and no event:
+ * the guest could reach for another process's memory or registers and nothing
+ * outside this function ever knew.
+ *
+ * TRACEME is deliberately NOT escalated.  It is a process asking about ITSELF,
+ * the project's own antidbg_probe issues one on every boot, and treating it as
+ * an attack would fire the tripwire on sotOs's own fixture.  It is logged,
+ * because a guest checking whether it is being traced is worth an operator's
+ * attention even when it is not worth a tier promotion.  Every other request
+ * targets ANOTHER process and raises ANOMALY_EV_PRIVOP_ATTEMPT.
+ *
+ * Known gap, left deliberate: an ATTACH to a pid that does not exist should be
+ * -ESRCH, and answering -EPERM implies the process IS there.  Fixing that needs
+ * the synthetic process table, and guessing at it would trade one tell for
+ * another. */
 int64_t lucas_sys_ptrace(lucas_state_t *st,
                           uint64_t request, uint64_t pid, uint64_t addr,
                           uint64_t data, uint64_t a4, uint64_t a5) {
-    (void)st; (void)pid; (void)addr; (void)data; (void)a4; (void)a5;
-    return request == 0 /*PTRACE_TRACEME*/ ? 0 : -1;
+    (void)addr; (void)data; (void)a4; (void)a5;
+    if (request == LX_PTRACE_TRACEME) {
+        printf("[abi] ptrace(TRACEME) · anti-debug self-check · 0 (untraced)\n");
+        return 0;
+    }
+    const char *what;
+    switch (request) {
+        case LX_PTRACE_ATTACH:     what = "ATTACH";     break;
+        case LX_PTRACE_SEIZE:      what = "SEIZE";      break;
+        case LX_PTRACE_DETACH:     what = "DETACH";     break;
+        case LX_PTRACE_PEEKTEXT:   what = "PEEKTEXT";   break;
+        case LX_PTRACE_PEEKDATA:   what = "PEEKDATA";   break;
+        case LX_PTRACE_PEEKUSER:   what = "PEEKUSER";   break;
+        case LX_PTRACE_POKETEXT:   what = "POKETEXT";   break;
+        case LX_PTRACE_POKEDATA:   what = "POKEDATA";   break;
+        case LX_PTRACE_POKEUSER:   what = "POKEUSER";   break;
+        case LX_PTRACE_GETREGS:    what = "GETREGS";    break;
+        case LX_PTRACE_SETREGS:    what = "SETREGS";    break;
+        case LX_PTRACE_SINGLESTEP: what = "SINGLESTEP"; break;
+        case LX_PTRACE_SYSCALL:    what = "SYSCALL";    break;
+        case LX_PTRACE_CONT:       what = "CONT";       break;
+        case LX_PTRACE_KILL:       what = "KILL";       break;
+        default:                   what = "?";          break;
+    }
+    printf("[abi-capture] ptrace %s(%lu) pid=%d · PROCESS-INSPECTION attempt · -EPERM\n",
+           what, (unsigned long)request, (int)pid);
+    lucas_capture_privop(st, LX_SYS_ptrace);
+    return -1;
 }
 
 /* PR 9 · setsid / setpgid / getpgid / getpgrp · route through procd so

@@ -76,6 +76,7 @@ static inline s64 sc5(s64 n, s64 a1, s64 a2, s64 a3, s64 a4, s64 a5)
 #define SYS_setgroups   116
 #define SYS_setresuid   117
 #define SYS_setfsuid    122
+#define SYS_ptrace      101
 #define SYS_exit_group  231
 
 /* ---- minimal formatting (no libc) --------------------------------------- */
@@ -153,6 +154,14 @@ void _start(void)
     emit("setreuid",  sc3(SYS_setreuid, 0, 0, 0));
     emit("setresuid", sc3(SYS_setresuid, 0, 0, 0));
     emit("setfsuid",  sc1(SYS_setfsuid, 0));
+
+    /* ---- ptrace ---------------------------------------------------------
+     * TRACEME (0) is the anti-debug self-check and is answered 0 — antidbg_probe
+     * already covers it and it must NOT trip the wire.  ATTACH and PEEKDATA
+     * reach for ANOTHER process and must. */
+    emit("ptrace(TRACEME)", sc5(SYS_ptrace, 0, 0, 0, 0, 0));
+    emit("ptrace(ATTACH)",  sc5(SYS_ptrace, 16, 1, 0, 0, 0));
+    emit("ptrace(PEEKDATA)",sc5(SYS_ptrace, 2, 1, 0x1000, 0, 0));
 
     sc1(SYS_exit_group, 0);
     for (;;) { }
