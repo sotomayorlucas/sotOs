@@ -344,23 +344,28 @@ int main(int argc, char *argv[]) {
     (void)tls_rng_seed_from_orch((unsigned long)g_orch_callback_ep);
 
     while (1) {
-        /* Entropy retry + the one-shot TLS selftest, BEFORE the Recv.
+        /* NO entropy retry here.  Two earlier attempts put one in this loop and
+         * both were wrong, in different ways:
          *
-         * Placement is load-bearing, not stylistic.  tls_rng_try_seed()
-         * performs a seL4_Call; running it AFTER the Recv overwrites the
-         * message registers holding the message just received and consumes the
-         * reply capability, which silently breaks every inbound operation.
-         * Measured against the pre-change tree on the honeypot face: :80 served
-         * 321 bytes before, 0 after.  Nothing that does IPC belongs between the
-         * Recv and the seL4_GetMR() decoding below.
+         *  1. Inside tls_rng_ready(), called AFTER the Recv — the seL4_Call
+         *     overwrote the message registers of the message just received and
+         *     consumed the reply cap, breaking every inbound op (:80 served 321
+         *     bytes before, 0 after).
+         *  2. Moved here, before the Recv — correct as to the MRs, but a
+         *     BLOCKING seL4_Call to orch, and orch is frequently not in its IPC
+         *     loop (see the comment just below: it sits inside busybox's nested
+         *     fault loop).  net-synth wedged permanently on the first iteration
+         *     after serving :80: no further output for the rest of the boot,
+         *     and the :443 ClientHello was ACKed by the TCP stack and then
+         *     never processed.
          *
-         * The guard makes this run only while unseeded, so the steady state
-         * costs nothing, and the selftest fires exactly once — on the first
-         * iteration after orch's entropy pool becomes available. */
-        if (!tls_rng_ready() && tls_rng_try_seed() == 0) {
-            printf("[synth-srv] CSPRNG seeded · running TLS selftest\n");
-            tls_selftest_run();
-        }
+         * net-synth must not make a blocking call to orch from here at all.
+         * Seeding is attempted once at startup, where orch IS in its IPC loop;
+         * when that is refused (root spawns us before orch's bootstrap seeds
+         * its pool) TLS/SSH stay refused, :80 keeps serving, and nothing
+         * wedges.  The real fix is for orch to PUSH the seed once it has one —
+         * it already NBSends to this endpoint — which is a protocol addition,
+         * not a patch to this loop. */
 
         /* SSH canary shell active: do NOT block on the doorbell — busybox stdout
          * (SHELL_OUT) and the attacker's typed commands (in_c2p) flow WITHOUT a
