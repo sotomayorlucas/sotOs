@@ -2591,6 +2591,10 @@ static int orch_ssh_slot_for(uint16_t conn_id)
  * channel.  With several sessions live any of them is "live", so this answers
  * for the first one found; the per-box gate is st->ssh_ring_slot, which is what
  * actually routes the bytes. */
+/* Is THIS conn one of the live sessions?  The wire gate in LUCAS asks this, and
+ * it used to ask "are you THE live conn" against a single global — which with
+ * more than one session live silently dropped every other session's stdout. */
+int orch_ssh_conn_live(uint16_t conn_id) { return orch_ssh_slot_of_conn(conn_id) >= 0; }
 uint16_t orch_live_ssh_conn(void)
 {
     for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)
@@ -3629,8 +3633,15 @@ int main(int argc, char *argv[]) {
                  * stdout) and consumes SHELL_IN (decrypted keystrokes). */
                 g_bytepipe3_ready = (int)bs.bytepipe3_ready;
                 if (g_bytepipe3_ready) {
-                    bytepipe_producer_init((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR);
-                    printf("[orch] shell bytepipe ready · shell_in@0x%lx (consumer) shell_out@0x%lx (producer)\n",
+                    /* EVERY slot's ring, not just slot 0.  Missing this is why a
+                     * second session's output vanished: its ring header was never
+                     * stamped, so the producer wrote into a ring the consumer did
+                     * not recognise. */
+                    for (unsigned si = 0; si < BYTEPIPE_SHELL_SLOTS; ++si)
+                        bytepipe_producer_init(
+                            (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(si));
+                    printf("[orch] shell bytepipe ready · %u session slot(s) · shell_in@0x%lx (consumer) shell_out@0x%lx (producer)\n",
+                           BYTEPIPE_SHELL_SLOTS,
                            (unsigned long)BYTEPIPE_SHELL_IN_VADDR,
                            (unsigned long)BYTEPIPE_SHELL_OUT_VADDR);
                 }

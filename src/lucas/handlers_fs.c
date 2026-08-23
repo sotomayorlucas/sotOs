@@ -215,15 +215,17 @@ static int lucas_onlcr_on(const lucas_state_t *st) {
     return (st->cur_termios.c_oflag & 0x1u) /*OPOST*/ &&
            (st->cur_termios.c_oflag & 0x4u) /*ONLCR*/;
 }
-
-/* A box's SSH-shell stdout reaches the WIRE (SHELL_OUT → CHANNEL_DATA) only while
- * its session is the LIVE SSH conn.  An async heavy-arena spawn (apk/apt) whose
- * exec session already closed (SHELL_EOF) is ORPHANED: its late output must NOT
- * bleed into the next session's channel (the /proc/cpuinfo leak in t3-shell-recon).
+/* A box's SSH-shell stdout reaches the WIRE (SHELL_OUT → CHANNEL_DATA) only
+ * while its OWN session is still live.  It used to ask whether the box was THE
+ * live conn, against a single global — correct while only one session could
+ * exist, and silently dropping every other session's stdout once they could.
+ * An async heavy-arena spawn (apk/apt) whose exec session already closed
+ * (SHELL_EOF) is still ORPHANED and still gated: its late output must not bleed
+ * into another channel (the /proc/cpuinfo leak in t3-shell-recon).
  * Forensic capture (keyed by cow_session) still records it for the debrief. */
 static int lucas_ssh_out_to_wire(lucas_state_t *st) {
-    extern uint16_t orch_live_ssh_conn(void);
-    return (uint16_t)st->cow_session == orch_live_ssh_conn();
+    extern int orch_ssh_conn_live(uint16_t conn_id);
+    return orch_ssh_conn_live((uint16_t)st->cow_session);
 }
 
 static void lucas_stdio_emit_byte(lucas_state_t *st, char c) {

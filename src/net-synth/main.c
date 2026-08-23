@@ -350,11 +350,14 @@ int main(int argc, char *argv[]) {
      * consumes SHELL_OUT (orch ran the SHELL_OUT producer_init at BOOTSTRAP). */
     if (argc > 5 && argv[5]) g_bytepipe3_ready = (atol(argv[5]) != 0) ? 1 : 0;
     if (g_bytepipe3_ready) {
-        bytepipe_producer_init((bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR);
-        bytepipe_ring_t *so = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR;
-        uint32_t m = __atomic_load_n(&so->magic, __ATOMIC_ACQUIRE);
-        printf("[synth-srv] shell bytepipe ready · shell_out magic=0x%08x %s\n",
-               m, (m == BYTEPIPE_MAGIC) ? "(live)" : "(NOT live!)");
+        for (unsigned si = 0; si < BYTEPIPE_SHELL_SLOTS; ++si)
+            bytepipe_producer_init((bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(si));
+        for (unsigned si = 0; si < BYTEPIPE_SHELL_SLOTS; ++si) {
+            bytepipe_ring_t *so = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(si);
+            uint32_t m = __atomic_load_n(&so->magic, __ATOMIC_ACQUIRE);
+            printf("[synth-srv] shell bytepipe ready · slot=%u shell_out magic=0x%08x %s\n",
+                   si, m, (m == BYTEPIPE_MAGIC) ? "(live)" : "(NOT live!)");
+        }
     }
     ssh_shell_rings_set_ready(g_bytepipe3_ready);   /* R7 · transport gates on this */
 
@@ -708,7 +711,14 @@ int main(int argc, char *argv[]) {
                             bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SHELL_START,
                                                 excmd, exlen + 1);
                             g_ssh_shell_conn[slot] = fh.conn_id;
-                            g_shell_out_rd[slot]   = 0;   /* fresh cursor for this session */
+                            /* Start reading at the ring's CURRENT write position, NOT 0:
+                             * a recycled slot still holds the previous session's bytes, and
+                             * rewinding to 0 replays them into the new attacker's channel
+                             * — a cross-session leak, and the loudest possible tell. */
+                            {   bytepipe_ring_t *sr =
+                                    (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(slot);
+                                g_shell_out_rd[slot] =
+                                    __atomic_load_n(&sr->w, __ATOMIC_ACQUIRE); }
                             ssh_shell_set_free(synth_shell_slots_free());
                             printf("[synth-srv] ssh-shell START · conn=%u slot=%d → orch (%d free)\n",
                                    fh.conn_id, slot, synth_shell_slots_free());
