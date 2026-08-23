@@ -335,20 +335,13 @@ int main(int argc, char *argv[]) {
      * TIS frame; net-synth has no device caps, so seed material arrives over
      * the badged callback EP (ORCH_OP_ENTROPY_REQUEST).  This must happen
      * before tls_selftest_run(), which performs a real handshake. */
-    if (tls_rng_seed_from_orch((unsigned long)g_orch_callback_ep) != 0) {
-        printf("[synth-srv] *** TLS/SSH DISABLED · no hardware-backed entropy ***\n");
-        printf("[synth-srv] *** :22 and :443 will be refused; :80 stays up.  "
-               "Serving a handshake with predictable ephemeral keys would make "
-               "sotOs fingerprintable, which is worse than not answering. ***\n");
-    }
-
-    /* γ-3-γ-2a · prove BearSSL runs a full TLS 1.2 handshake on-target.
-     * Needs the CSPRNG: it injects entropy and completes a real handshake. */
-    if (tls_rng_ready()) {
-        tls_selftest_run();
-    } else {
-        printf("[synth-srv] TLS selftest SKIPPED · CSPRNG unseeded\n");
-    }
+    /* First seeding attempt.  This is an optimisation, not the gate: root
+     * spawns net-synth before orch's bootstrap runs orch_entropy_init(), so on
+     * a cold boot this request is refused and tls_rng_ready() retries later.
+     * Until it succeeds, :22 and :443 are refused and :80 stays up — serving a
+     * handshake with predictable ephemeral keys would make sotOs
+     * fingerprintable, which is worse than not answering. */
+    (void)tls_rng_seed_from_orch((unsigned long)g_orch_callback_ep);
 
     while (1) {
         /* SSH canary shell active: do NOT block on the doorbell — busybox stdout
@@ -362,6 +355,21 @@ int main(int argc, char *argv[]) {
         if (shell_live) { seL4_Word b = 0; info = seL4_NBRecv(recv_ep, &b); }
         else            { info = seL4_Recv(recv_ep, NULL); }
         seL4_Word op = seL4_MessageInfo_get_label(info);
+
+        /* γ-3-γ-2a · prove BearSSL runs a full TLS 1.2 handshake on-target.
+         * Deferred to the loop rather than run at startup: it needs the
+         * CSPRNG, and on a cold boot orch has not seeded its entropy pool yet
+         * when we spawn.  Runs exactly once, on the first iteration where
+         * tls_rng_ready() reports seeded. */
+        {
+            static int selftest_done;
+            if (!selftest_done && tls_rng_ready()) {
+                selftest_done = 1;
+                printf("[synth-srv] CSPRNG seeded · running TLS selftest\n");
+                tls_selftest_run();
+            }
+        }
+
         if (op == ORCH_OP_SYNTH_REDIRECT) {
             uint32_t pid        = (uint32_t)seL4_GetMR(0);
             uint32_t dst_ip_be  = (uint32_t)seL4_GetMR(1);
