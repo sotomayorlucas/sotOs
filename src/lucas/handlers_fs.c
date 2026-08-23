@@ -2806,7 +2806,21 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
         case 1030: /* F_DUPFD_CLOEXEC  · arg = min fd, set CLOEXEC */
         {
             int min_fd = (int)arg;
-            if (min_fd < 0 || min_fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EINVAL;
+            /* EINVAL only for an argument that is genuinely invalid against the
+             * limit this box ADVERTISES (getrlimit reports RLIMIT_NOFILE =
+             * 524288, matching Alpine).  Running out of room in our own smaller
+             * table is EMFILE -- "no free descriptor at or above arg" -- which
+             * is both what POSIX says and what a real box would answer.
+             *
+             * The distinction is not pedantry, it is the bug: musl's
+             * F_DUPFD_CLOEXEC treats EINVAL as "this kernel is too old to know
+             * the command" and silently RETRIES with arg 0.  We would then hand
+             * back fd 3.  busybox ash asks for a high descriptor precisely to
+             * stay clear of the script's own, gets a low one, and dies with
+             * exit 1 -- no message, no fork, nothing in the log to explain it.
+             * That was ~2-3% of every `ssh host cmd` session into the honey. */
+            if (min_fd < 0 || min_fd >= 524288) return -(int64_t)LX_EINVAL;
+            if (min_fd >= LUCAS_MAX_FDS) return -(int64_t)24;   /* -EMFILE */
             int newfd = -1;
             for (int i = min_fd; i < LUCAS_MAX_FDS; ++i) {
                 if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
