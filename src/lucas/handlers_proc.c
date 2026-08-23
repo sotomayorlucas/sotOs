@@ -15,6 +15,7 @@
 #include <lucas/fs_trace.h>
 #include <lucas/procd_view.h>
 #include <lucas/persona_session.h>   /* M3 · per-session persona context (uname nodename) */
+#include <lucas/persona_kernel.h>    /* single source of truth for release/version/nodename */
 #include <orch/sotbox.h>
 #include <procd/functor.h>
 #include <sotos/random.h>
@@ -271,20 +272,17 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
         lucas_persona_t pc;
         int have_ctx = (st->cow_session != 0 &&
                         lucas_persona_session_get(st->cow_session, &pc));
-        if (have_ctx && pc.host[0])
-            strcpy(utsname.nodename, pc.host);
-        else
-            strcpy(utsname.nodename, (st->tier == 2) ? "prod-db-01" : "alpine-host");
-        /* release/version are persona-aware too — a session's `uname -a` MUST
-         * match its own /proc/version.  Debian → the trixie 6.12 kernel; everyone
-         * else → the Alpine linux-lts kernel. */
-        if (have_ctx && pc.profile == LUCAS_PERSONA_DEBIAN) {
-            strcpy(utsname.release, "6.12.43+deb13-amd64");
-            strcpy(utsname.version, "#1 SMP PREEMPT_DYNAMIC Debian 6.12.43-1 (2025-08-21)");
-        } else {
-            strcpy(utsname.release, "6.6.30-0-lts");
-            strcpy(utsname.version, "#1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00");
-        }
+        /* release/version/nodename all come from lucas_kernel_identity() so
+         * that uname and the /proc surface cannot disagree.  They used to be
+         * literals here AND literals in backends_proc.c, and they had already
+         * drifted: a Debian session answered `uname -r` with 6.12 while
+         * `cat /proc/version` reported the Alpine banner. */
+        lucas_kernel_identity_t ki;
+        lucas_kernel_identity(have_ctx, have_ctx ? pc.profile : 0,
+                              have_ctx ? pc.host : NULL, st->tier, &ki);
+        strcpy(utsname.nodename, ki.nodename);
+        strcpy(utsname.release,  ki.release);
+        strcpy(utsname.version,  ki.version);
     }
     strcpy(utsname.machine,  "x86_64");
     /* domainname stays empty (memset above) */

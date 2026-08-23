@@ -21,6 +21,8 @@
 #include <sotos/pidrand.h>   /* P3 · seed st->display_pid for /self/status Pid */
 #include <lucas/truth.h>     /* truth-core · single source of truth (exe/cmdline/cwd) */
 #include <libsot/sot_session.h>  /* libsot · operator session view (sotctl sessions) */
+#include <lucas/persona_session.h>
+#include <lucas/persona_kernel.h>   /* kernel identity · same source as uname */
 
 /* Per-companion state pointer · so the backend can read st->synthetic_pid. */
 typedef struct {
@@ -529,8 +531,6 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
              * /proc surface is complete (these were previously unreachable —
              * the /proc mount shadowed the static-backend copies).  Coherent
              * Alpine 3.20 + linux-lts 6.6.30 identity throughout. */
-            { "/version",
-              "Linux version 6.6.30-0-lts (buildozer@build-3-20-x86_64) (gcc (Alpine 13.2.1_git20240309) 13.2.1 20240309, GNU ld (GNU Binutils) 2.42) #1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00\n" },
             { "/cpuinfo",
               "processor\t: 0\n"
               "vendor_id\t: GenuineIntel\n"
@@ -594,10 +594,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "cpu0 294821 4123 88210 19384726 5821 0 1942 0 0 0\n"
               "intr 38271654\nctxt 91827364\nbtime 1781329727\nprocesses 28471\n"
               "procs_running 2\nprocs_blocked 0\n" },
-            { "/sys/kernel/osrelease",        "6.6.30-0-lts\n" },
             { "/sys/kernel/ostype",           "Linux\n" },
-            { "/sys/kernel/hostname",         "alpine-host\n" },
-            { "/sys/kernel/version",          "#1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00\n" },
             { "/sys/kernel/random/boot_id",   "4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f\n" },
             { "/sys/kernel/random/uuid",      "7c2e9f10-3a4b-4d5e-9f80-1a2b3c4d5e6f\n" },
             { "/sys/kernel/pid_max",          "4194304\n" },
@@ -649,17 +646,46 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "   0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 14502 1 0000000000000000 100 0 0 10 0\n" },
             { "/key-users", "    0:    12 11/11 8/1000000 142/25000000\n" },
         };
-        /* /sys/kernel/hostname · coherent with uname nodename + /etc/hostname
-         * per tier (Tier-2 canary = prod-db-01, compat guests = alpine-host)
-         * so `uname -n` vs /sys/kernel/hostname never diverges. */
-        if (strcmp(path, "/sys/kernel/hostname") == 0) {
+        /* Kernel identity · resolved per CALLING SESSION through the same
+         * lucas_kernel_identity() that lucas_sys_uname() uses.
+         *
+         * These four paths used to be Alpine literals in the T[] table below,
+         * with no persona branch, and the table SHADOWED the Debian copies
+         * backends_static.c already served (that shadowing was introduced
+         * deliberately — see the comment on T[] — to make the paths reachable
+         * at all).  The result was a Debian session reporting
+         * `uname -r` = 6.12.43+deb13-amd64 and
+         * `cat /proc/version` = "…6.6.30-0-lts … #1-Alpine…": one command
+         * apart, and exactly the invariant backends_static.c documents. */
+        if (strcmp(path, "/sys/kernel/hostname") == 0 ||
+            strcmp(path, "/sys/kernel/osrelease") == 0 ||
+            strcmp(path, "/sys/kernel/version") == 0 ||
+            strcmp(path, "/version") == 0) {
             proc_state_t *psh = (proc_state_t *)backend;
             struct lucas_state *sth = psh ? psh->st : NULL;
+
+            extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+            lucas_persona_t pc;
+            int have_ctx = (sth && sth->cow_session != 0 &&
+                            lucas_persona_session_get(sth->cow_session, &pc));
+            lucas_kernel_identity_t ki;
+            lucas_kernel_identity(have_ctx, have_ctx ? pc.profile : 0,
+                                  have_ctx ? pc.host : NULL,
+                                  sth ? sth->tier : 0, &ki);
+
+            const char *val = NULL;
+            int needs_nl = 1;
+            if      (strcmp(path, "/version") == 0)              { val = ki.proc_version; needs_nl = 0; }
+            else if (strcmp(path, "/sys/kernel/osrelease") == 0)   val = ki.release;
+            else if (strcmp(path, "/sys/kernel/version") == 0)     val = ki.version;
+            else                                                   val = ki.nodename;
+
             int rc = alloc_handle(1, &h);
             if (rc) return rc;
-            const char *hn = (sth && sth->tier == 2) ? "prod-db-01\n" : "alpine-host\n";
-            size_t l = strlen(hn);
-            memcpy(h->buf, hn, l);
+            size_t l = strlen(val);
+            if (l > sizeof(h->buf) - 2) l = sizeof(h->buf) - 2;
+            memcpy(h->buf, val, l);
+            if (needs_nl) h->buf[l++] = '\n';   /* procfs scalars are newline-terminated */
             h->buf_len = l;
             *out_handle = h;
             return 0;

@@ -814,6 +814,7 @@ test:
     set +e; failed=""; pass=0; total=0; \
     for t in test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-inbound-http-unit \
+             test-persona-kernel-unit \
              test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
@@ -834,6 +835,15 @@ test:
         printf '\033[1;31mFAILED:\033[0m%s\n' "$failed"; exit 1; \
     fi; \
     printf '\033[1;32mALL HOST TESTS PASS\033[0m\n'
+
+# Deception gate · kernel identity coherence per persona.  Asserts that
+# /proc/version CONTAINS the release and version uname reports — the check that
+# would have caught a Debian session answering `uname -r` with 6.12 and
+# `cat /proc/version` with the Alpine banner.
+test-persona-kernel-unit:
+    cc -std=c11 -Wall -Wextra -I include src/lucas/persona_kernel.c \
+       src/test/persona_kernel_host/test_persona_kernel.c -o /tmp/test_persona_kernel
+    /tmp/test_persona_kernel
 
 # Deception gate · the :80 honeypot face.  Asserts nginx fidelity (byte-exact
 # index, HEAD without a body, 404 on unknown paths) rather than merely valid

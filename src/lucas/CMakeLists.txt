@@ -230,6 +230,7 @@ add_library(sotOs-lucas STATIC
     cow_overlay.c
     sotfs_session.c
     persona_session.c
+    persona_kernel.c
     apk_ioc.c
     sotfs_session_route.c
     symlink_table.c
