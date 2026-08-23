@@ -813,6 +813,7 @@ smoke:
 test:
     set +e; failed=""; pass=0; total=0; \
     for t in test-entropy-unit test-elf-validate-unit test-curvature-unit \
+             test-inbound-http-unit \
              test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
@@ -833,6 +834,14 @@ test:
         printf '\033[1;31mFAILED:\033[0m%s\n' "$failed"; exit 1; \
     fi; \
     printf '\033[1;32mALL HOST TESTS PASS\033[0m\n'
+
+# Deception gate · the :80 honeypot face.  Asserts nginx fidelity (byte-exact
+# index, HEAD without a body, 404 on unknown paths) rather than merely valid
+# HTTP, and pins the deliberate /admin bait so it stays deliberate.
+test-inbound-http-unit:
+    cc -std=c11 -Wall -Wextra -I include src/net-synth/inbound_http.c \
+       src/test/inbound_http_unit/inbound_http_unit.c -o /tmp/test_inbound_http
+    /tmp/test_inbound_http
 
 # Detector gate · Forman-Ricci curvature.  Pins the values against an
 # INDEPENDENT naive reference implemented inside the test, which is what makes
