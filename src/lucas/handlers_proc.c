@@ -68,6 +68,22 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
     printf("[lucas] lucas_sys_exit_group(%lu) · client terminating\n",
            (unsigned long)code);
 
+    /* Pledge census · the OR of every category this sotBox exercised.  Arming
+     * a mask on an attacker-facing spawn needs evidence, not a guess: a denied
+     * syscall does NOT fail, dispatch.c returns synthetic success, so a mask
+     * that is one bit too narrow makes mmap return NULL or open return fd 0
+     * rather than producing an error anyone would notice.  This line is the
+     * measurement — run a real session, read what it used, and a candidate
+     * mask is safe exactly when it covers this. */
+    {
+        char pbuf[128];
+        printf("[pledge-census] pid=%d observed=0x%llx (%s)%s\n",
+               st->synthetic_pid,
+               (unsigned long long)st->pledge_observed,
+               pledge_mask_str(st->pledge_observed, pbuf, sizeof pbuf),
+               (st->pledge == PLEDGE_ALL) ? " · unpledged" : " · pledged");
+    }
+
     /* Close all file descriptors: releases pipe refcounts and unblocks
      * any process waiting for EOF on the read end of a pipe we hold. */
     lucas_close_all_fds(st);

@@ -560,6 +560,11 @@ typedef struct lucas_state {
     /* obsd-δ: pledge template bitmask + violation counter. */
     uint64_t    pledge;              /* PLEDGE_ALL = unrestricted (default) */
     uint32_t    pledge_violations;   /* counter for sotinfo / diagnostics */
+    /* Census · the OR of every pledge category this sotBox has actually
+     * exercised, accumulated whether or not a mask is armed.  Arming needs
+     * measurement, not guesswork: this is what proves a candidate mask would
+     * not have tripped on ordinary session traffic.  Reported at exit. */
+    uint64_t    pledge_observed;
 
     /* UNVEIL-CORE · OpenBSD-style per-path access table.  Default-permit
      * until first lucas_sys_unveil() call flips initialized=1. */

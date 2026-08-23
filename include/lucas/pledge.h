@@ -2,6 +2,7 @@
 #define LUCAS_PLEDGE_H
 
 #include <stdint.h>
+#include <stddef.h>   /* size_t · pledge_mask_str */
 
 /*
  * sotOs · pledge bits.
@@ -97,6 +98,10 @@ pledge_mask_t pledge_parse(const char *promise_str);
  * unknown or not a single-bit mask. The returned pointer is static and
  * does not need to be freed. */
 const char *pledge_class_name(pledge_mask_t single_bit);
+
+/* Render a mask as space-separated promise names into buf, e.g.
+ * "stdio rpath vminfo".  An empty mask renders as "(none)".  Returns buf. */
+const char *pledge_mask_str(pledge_mask_t m, char *buf, size_t bufsz);
 
 /* OBSD-δ-2 · argument-aware category lookup. For most syscalls this just
  * returns pledge_category(sysno). For open/openat (and creat, when added)

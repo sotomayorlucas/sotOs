@@ -526,3 +526,28 @@ const char *pledge_class_name(pledge_mask_t single_bit) {
     }
     return "?";
 }
+
+/* Render a mask as space-separated promise names ("stdio rpath vminfo").
+ * Unnamed bits are skipped; an empty mask renders as "(none)".  Used by the
+ * census report, which has to be readable by whoever decides what to arm. */
+const char *pledge_mask_str(pledge_mask_t m, char *buf, size_t bufsz)
+{
+    if (!buf || bufsz == 0) return "";
+    buf[0] = '\0';
+    size_t used = 0;
+    for (size_t i = 0; i < PLEDGE_CLASS_TABLE_LEN; i++) {
+        if (!(m & pledge_class_table[i].bit)) continue;
+        const char *n = pledge_class_table[i].name;
+        size_t need = strlen(n) + (used ? 1 : 0);
+        if (used + need + 1 >= bufsz) break;
+        if (used) buf[used++] = ' ';
+        memcpy(buf + used, n, strlen(n));
+        used += strlen(n);
+        buf[used] = '\0';
+    }
+    if (used == 0) {
+        const char *none = "(none)";
+        if (bufsz > strlen(none)) memcpy(buf, none, strlen(none) + 1);
+    }
+    return buf;
+}
