@@ -3419,6 +3419,7 @@ static const struct shell_pledge_class shell_pledge_classes[] = {
     { "tty",     PLEDGE_TTY    },
     { "lucas",   PLEDGE_LUCAS  },
     { "sotfs",   PLEDGE_SOTFS  },
+    { "privop",  PLEDGE_PRIVOP },
 };
 
 static uint64_t shell_resolve_pledge(const char *arg, int *ok)

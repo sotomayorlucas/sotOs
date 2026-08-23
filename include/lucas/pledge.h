@@ -3,27 +3,53 @@
 
 #include <stdint.h>
 
-#define PLEDGE_STDIO   (1ULL << 0)   /* read/write/close/etc */
-#define PLEDGE_RPATH   (1ULL << 1)   /* open(O_RDONLY), stat, readlink, getdents */
-#define PLEDGE_WPATH   (1ULL << 2)   /* open(O_WRONLY|O_RDWR), unlink, mkdir, rmdir */
-#define PLEDGE_INET    (1ULL << 3)   /* socket(AF_INET), connect, bind, sendto */
-#define PLEDGE_UNIX    (1ULL << 4)   /* socket(AF_UNIX) */
-#define PLEDGE_PROC    (1ULL << 5)   /* fork, wait4, kill (NO execve · see EXEC) */
+/*
+ * sotOs · pledge bits.
+ *
+ * WHAT THIS IS, AND IS NOT.  This is a TRIPWIRE, not a sandbox.  seL4 plus the
+ * tier machinery provide the containment; a pledge violation deliberately does
+ * NOT fail the syscall — src/lucas/dispatch.c logs it, raises an anomaly event,
+ * promotes the sotBox a tier, and returns synthetic success so the attacker
+ * never learns they hit a wall.  That design choice is why the category table
+ * below must be COMPLETE: a syscall pledge_category() does not know about is
+ * not "allowed", it is INVISIBLE — it can never trip the wire.
+ *
+ * Each comment states what the bit ACTUALLY gates.  It used to state what the
+ * bit was intended to gate, which was not the same thing: FATTR was documented
+ * as "chmod, chown, fchmod, fchown" while pledge_category() never returned it
+ * at all, so every one of those syscalls passed under every mask.  TTY, UNIX
+ * and SOTFS were unreachable the same way, and WPATH only ever covered
+ * open/openat-for-write, not the unlink/mkdir/rmdir its comment claimed.
+ */
+
+#define PLEDGE_STDIO   (1ULL << 0)   /* fd I/O, poll/select, signals, sleep, self-info */
+#define PLEDGE_RPATH   (1ULL << 1)   /* read a path: open(O_RDONLY), stat, readlink, getdents, chdir, getxattr */
+#define PLEDGE_WPATH   (1ULL << 2)   /* modify a path: open for write, unlink, mkdir, rmdir, rename, truncate, link, setxattr */
+#define PLEDGE_INET    (1ULL << 3)   /* socket(AF_INET/AF_INET6) and the socket call surface */
+#define PLEDGE_UNIX    (1ULL << 4)   /* socket(AF_UNIX) and socketpair · routed by family in pledge_check_args */
+#define PLEDGE_PROC    (1ULL << 5)   /* fork, vfork, clone, wait, kill, setsid, setpgid (NO execve · see EXEC) */
 /* OBSD-δ-3 · PLEDGE_EXEC now a distinct bit (was alias of PROC in δ-1). Spec §3
  * "daemons can fork but not exec" requires this separation. */
 #define PLEDGE_EXEC    (1ULL << 6)   /* execve only · separate from PROC per spec §3 */
-#define PLEDGE_FATTR   (1ULL << 7)   /* chmod, chown, fchmod, fchown */
-#define PLEDGE_VMINFO  (1ULL << 8)   /* mmap, mprotect, munmap */
+#define PLEDGE_FATTR   (1ULL << 7)   /* the chmod / chown / utimes family, all forms including *at */
+#define PLEDGE_VMINFO  (1ULL << 8)   /* mmap, mprotect, munmap, mremap, brk, mlock */
 /* OBSD-δ-1 · bits 9..11 from docs/obsd-delta-pledge-templates.md §3. */
-#define PLEDGE_TTY     (1ULL << 9)   /* ioctl(TIOCGWINSZ/TCSETS), pty pair ops */
-#define PLEDGE_LUCAS   (1ULL << 10)  /* LUCAS-private syscalls (sotinfo, tier query, pledge) */
-#define PLEDGE_SOTFS   (1ULL << 11)  /* sotFS-θ curvature/install/silenced-mount ops */
+#define PLEDGE_TTY     (1ULL << 9)   /* terminal ioctls · routed by request code in pledge_check_args */
+#define PLEDGE_LUCAS   (1ULL << 10)  /* the LUCAS-private syscall range: pledge, unveil, shm_open, shm_unlink */
+/* RESERVED · no syscall maps here.  The sotFS-θ curvature / install /
+ * silenced-mount operations are orch IPC opcodes, not Linux syscalls, so
+ * nothing reaches the dispatch gate under this bit.  Kept so existing mask
+ * values stay stable; do NOT read its presence in a template as protection. */
+#define PLEDGE_SOTFS   (1ULL << 11)
 /* OBSD-δ-3 · SETID moved off bit 6 (which is now EXEC). Lives above the spec
  * class range; not listed in spec §3 table, so this bit position is an
  * implementation extension and can occupy any free slot. */
-#define PLEDGE_SETID   (1ULL << 12)  /* setuid/setgid */
+#define PLEDGE_SETID   (1ULL << 12)  /* setuid, setgid, and the setresuid / setreuid / setfsuid / setgroups family */
+/* Kernel-surface operations no honeypot guest has a legitimate reason to make.
+ * Every one of these was dispatched and UNcategorised, so the tripwire was
+ * blind to exactly the calls an attacker escalates with. */
+#define PLEDGE_PRIVOP  (1ULL << 13)  /* ptrace, mount, chroot, pivot_root, module load, bpf, keyctl, reboot, clock and hostname set */
 #define PLEDGE_ALL     0xFFFFFFFFFFFFFFFFULL  /* unrestricted · default for all sotBoxes */
-
 /* Common templates · legacy (kept for backward compat). */
 #define PLEDGE_TEMPLATE_COMPUTE_ONLY   (PLEDGE_STDIO | PLEDGE_RPATH)
 #define PLEDGE_TEMPLATE_FILE_RW        (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_FATTR)
@@ -49,10 +75,14 @@
 #define PLEDGE_T_NET_CLIENT      (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_INET | PLEDGE_VMINFO)
 
 typedef uint64_t pledge_mask_t;
-
-/* Return the pledge category bitmask for the given Linux syscall number.
- * Returns 0 if the syscall is uncategorised (treated as always allowed
- * to avoid false positives during Phase 1 rollout). */
+/* Return the pledge category bit for a Linux syscall number.
+ *
+ * Returns 0 only for a syscall this table does not know.  That is NOT a
+ * permissive default in disguise: an uncategorised syscall is invisible to the
+ * gate and can never trip the wire, so src/test/pledge_host asserts the set is
+ * empty for everything src/lucas/dispatch.c actually handles.  It used to hold
+ * 155 of the 210 dispatched syscalls, including ptrace, mount, chroot, module
+ * loading and the whole setresuid family. */
 uint64_t pledge_category(uint64_t sysno);
 
 /* OBSD-δ-1 · parse an OpenBSD-style promise string (e.g. "stdio rpath inet"

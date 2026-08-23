@@ -841,7 +841,7 @@ test:
     set +e; failed=""; pass=0; total=0; \
     for t in test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-inbound-http-unit \
-             test-persona-kernel-unit test-dpkg-pkgdb-unit \
+             test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
              test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
@@ -882,6 +882,22 @@ test-dpkg-pkgdb-unit:
     cc -std=c11 -Wall -Wextra -I include src/orch/dpkg_pkgdb.c \
        src/test/dpkg_pkgdb_host/test_dpkg_pkgdb.c -o /tmp/test_dpkg_pkgdb
     /tmp/test_dpkg_pkgdb
+
+# Security gate · the pledge classification map.
+#
+# pledge_category() had no test and had rotted into near-uselessness: it
+# categorised 55 of the 210 syscalls dispatch.c handles, and the gate treats an
+# uncategorised syscall as none of its business, so ptrace / mount / chroot /
+# init_module / bpf / keyctl / the whole setresuid family passed under ANY mask.
+# Four of the thirteen documented bits were never returned at all.
+#
+# The totality check reads include/lucas/syscalls.h and src/lucas/dispatch.c
+# rather than carrying its own list, so adding a syscall to the dispatch table
+# without categorising it fails here instead of silently widening the hole.
+test-pledge-unit:
+    cc -std=c11 -Wall -Wextra -I include src/lucas/pledge_classify.c \
+       src/test/pledge_host/test_pledge.c -o /tmp/test_pledge
+    /tmp/test_pledge .
 
 # Deception gate · the :80 honeypot face.  Asserts nginx fidelity (byte-exact
 # index, HEAD without a body, 404 on unknown paths) rather than merely valid

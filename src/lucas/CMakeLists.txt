@@ -269,6 +269,7 @@ add_library(sotOs-lucas STATIC
     handlers_shm.c
     sto_local.c
     pledge.c
+    pledge_classify.c
     unveil.c
     anomaly.c
     signals.c
