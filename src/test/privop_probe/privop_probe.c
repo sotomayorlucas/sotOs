@@ -70,6 +70,12 @@ static inline s64 sc5(s64 n, s64 a1, s64 a2, s64 a3, s64 a4, s64 a5)
 #define SYS_chroot      161
 #define SYS_keyctl      250
 #define SYS_bpf         321
+#define SYS_setuid      105
+#define SYS_setgid      106
+#define SYS_setreuid    113
+#define SYS_setgroups   116
+#define SYS_setresuid   117
+#define SYS_setfsuid    122
 #define SYS_exit_group  231
 
 /* ---- minimal formatting (no libc) --------------------------------------- */
@@ -135,6 +141,18 @@ void _start(void)
     /* Last, for the reason in the header comment. LINUX_REBOOT_CMD_RESTART. */
     emit("reboot", sc5(SYS_reboot, (s64)0xfee1deadU, (s64)0x28121969U,
                        (s64)0x1234567U, 0, 0));
+
+    /* ---- credential family --------------------------------------------
+     * The other capture tier.  All nine of these accept and return 0, which
+     * is what busybox expects, but until now eight did not even print and
+     * none raised an event — so the most common step of a privilege
+     * escalation left no trace.  A real `su` makes the first three. */
+    emit("setgroups", sc3(SYS_setgroups, 0, 0, 0));
+    emit("setgid",    sc1(SYS_setgid, 0));
+    emit("setuid",    sc1(SYS_setuid, 0));
+    emit("setreuid",  sc3(SYS_setreuid, 0, 0, 0));
+    emit("setresuid", sc3(SYS_setresuid, 0, 0, 0));
+    emit("setfsuid",  sc1(SYS_setfsuid, 0));
 
     sc1(SYS_exit_group, 0);
     for (;;) { }

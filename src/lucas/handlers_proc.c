@@ -1315,13 +1315,17 @@ int64_t lucas_sys_getegid(lucas_state_t *st,
 int64_t lucas_sys_setuid(lucas_state_t *st, uint64_t uid,
                           uint64_t _a1, uint64_t _a2, uint64_t _a3,
                           uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)uid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    printf("[abi] setuid uid=%d (accepted)\n", (int)uid);
+    lucas_capture_cred(st, LX_SYS_setuid);
     return 0;  /* claim success no-op · matches busybox expectation */
 }
 int64_t lucas_sys_setgid(lucas_state_t *st, uint64_t gid,
                           uint64_t _a1, uint64_t _a2, uint64_t _a3,
                           uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)gid; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    printf("[abi] setgid gid=%d (accepted)\n", (int)gid);
+    lucas_capture_cred(st, LX_SYS_setgid);
     return 0;
 }
 

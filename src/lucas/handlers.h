@@ -39,4 +39,14 @@ int lucas_recv_wake_waiter(uint32_t pid);
  * waiter was woken, 0 otherwise (no box parked / queue race). */
 int lucas_accept_wake_waiter(void);
 
+/* Raise ANOMALY_EV_CRED_CHANGE (+ the sotGuard ring) for a credential-changing
+ * syscall.  Defined in handlers_abi.c; declared here because setuid and setgid
+ * live in handlers_proc.c and must report through the same path.
+ *
+ * Call it from the HANDLER, not the pledge gate: a session pledged without
+ * SETID trips the gate first and reports ANOMALY_EV_PLEDGE_VIOLATION instead,
+ * so the two never both fire for one call — and this covers every unpledged
+ * sotbox, which is all of them except the SSH honey session. */
+void lucas_capture_cred(struct lucas_state *st, unsigned int sysno);
+
 #endif

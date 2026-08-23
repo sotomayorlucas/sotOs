@@ -82,6 +82,7 @@ static const char *anomaly_kind_name(int kind) {
         case ANOMALY_EV_UNLINK:           return "unlink";
         case ANOMALY_EV_EXEC:             return "exec";
         case ANOMALY_EV_PRIVOP_ATTEMPT:   return "privop-attempt";
+        case ANOMALY_EV_CRED_CHANGE:      return "cred-change";
         default:                          return "?";
     }
 }
@@ -94,6 +95,14 @@ static uint32_t anomaly_weight(int kind) {
         case ANOMALY_EV_WRITE:        return 1;
         case ANOMALY_EV_UNLINK:       return 2;   /* base · escalates by burst */
         case ANOMALY_EV_EXEC:         return 8;
+        /* Credential manipulation.  Not an instant escalator: a single `su`
+         * makes three of these (setgroups, setgid, setuid), and at this weight
+         * that reaches 24 — over the Tier-1 threshold of 20, under the Tier-2
+         * threshold of 40.  So one credential switch makes the box suspect and
+         * sustained manipulation escalates, which is the behaviour a honeypot
+         * wants: the guest is already root, so a setuid is interesting rather
+         * than alarming on its own. */
+        case ANOMALY_EV_CRED_CHANGE:  return 8;
         case ANOMALY_EV_CRED_ACCESS:  return 15;
         case ANOMALY_EV_NET_PRECOMMIT:
         case ANOMALY_EV_CURVATURE:
@@ -226,6 +235,7 @@ static int anomaly_handle_sync(int pid, int kind, seL4_Word mr2,
         case ANOMALY_EV_CRED_ACCESS:
         case ANOMALY_EV_EXEC:
         case ANOMALY_EV_PRIVOP_ATTEMPT:
+        case ANOMALY_EV_CRED_CHANGE:
             /* Non-unlink scored event ages the unlink-burst window so
              * spaced cleanup deletes decay instead of escalating. */
             anomaly_events_since_unlink[pid]++;

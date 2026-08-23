@@ -83,6 +83,16 @@
  * operator console while the correlation engine, the suspicion score and the
  * tier machinery never heard about it. */
 #define ANOMALY_EV_PRIVOP_ATTEMPT  19  /* MR(2) = the attempted syscall number */
+/* The guest changed, or tried to change, its credentials: the setuid / setgid /
+ * setres* / setre* / setfs* / setgroups family.  MR(2) = the syscall number.
+ *
+ * All nine handlers accept unconditionally and return 0, which is what busybox
+ * expects; eight of the nine did not even print, and none raised anything.  So
+ * the single most common step of a privilege-escalation attempt was invisible
+ * to the correlation engine.  Note this fires from the HANDLER, so it covers
+ * unpledged sotboxes; a session pledged without SETID trips the dispatch gate
+ * first and reports ANOMALY_EV_PLEDGE_VIOLATION instead, never both. */
+#define ANOMALY_EV_CRED_CHANGE     20  /* MR(2) = the attempted syscall number */
 
 /* procd PR 15 · audit-trail bridge.  procd publishes events through its
  * SHM ring; orch drains them and re-emits the load-bearing ones into the

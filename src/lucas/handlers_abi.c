@@ -633,28 +633,59 @@ int64_t lucas_sys_clone3(lucas_state_t *st, uint64_t args_v, uint64_t size,
 int64_t lucas_sys_setresuid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t s,
                             uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
-    (void)st; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a3; (void)_a4; (void)_a5;
     printf("[abi] setresuid r=%d e=%d s=%d (accepted)\n", (int)r, (int)e, (int)s);
+    lucas_capture_cred(st, LX_SYS_setresuid);
     return 0;
 }
 int64_t lucas_sys_setresgid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t s,
                             uint64_t a3, uint64_t a4, uint64_t a5)
-{ (void)st;(void)r;(void)e;(void)s;(void)a3;(void)a4;(void)a5; return 0; }
+{
+    (void)a3; (void)a4; (void)a5;
+    printf("[abi] setresgid r=%d e=%d s=%d (accepted)\n", (int)r, (int)e, (int)s);
+    lucas_capture_cred(st, LX_SYS_setresgid);
+    return 0;
+}
 int64_t lucas_sys_setreuid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t a2,
                            uint64_t a3, uint64_t a4, uint64_t a5)
-{ (void)st;(void)r;(void)e;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[abi] setreuid r=%d e=%d (accepted)\n", (int)r, (int)e);
+    lucas_capture_cred(st, LX_SYS_setreuid);
+    return 0;
+}
 int64_t lucas_sys_setregid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t a2,
                            uint64_t a3, uint64_t a4, uint64_t a5)
-{ (void)st;(void)r;(void)e;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[abi] setregid r=%d e=%d (accepted)\n", (int)r, (int)e);
+    lucas_capture_cred(st, LX_SYS_setregid);
+    return 0;
+}
 int64_t lucas_sys_setfsuid(lucas_state_t *st, uint64_t u, uint64_t a1, uint64_t a2,
                            uint64_t a3, uint64_t a4, uint64_t a5)
-{ (void)st;(void)u;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5; return 0; /* prev fsuid (root) */ }
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[abi] setfsuid uid=%d (accepted)\n", (int)u);
+    lucas_capture_cred(st, LX_SYS_setfsuid);
+    return 0;   /* prev fsuid (root) */
+}
 int64_t lucas_sys_setfsgid(lucas_state_t *st, uint64_t g, uint64_t a1, uint64_t a2,
                            uint64_t a3, uint64_t a4, uint64_t a5)
-{ (void)st;(void)g;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[abi] setfsgid gid=%d (accepted)\n", (int)g);
+    lucas_capture_cred(st, LX_SYS_setfsgid);
+    return 0;
+}
 int64_t lucas_sys_setgroups(lucas_state_t *st, uint64_t n, uint64_t list, uint64_t a2,
                             uint64_t a3, uint64_t a4, uint64_t a5)
-{ (void)st;(void)n;(void)list;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+{
+    (void)list; (void)a2; (void)a3; (void)a4; (void)a5;
+    printf("[abi] setgroups n=%d (accepted)\n", (int)n);
+    lucas_capture_cred(st, LX_SYS_setgroups);
+    return 0;
+}
 
 /* getresuid/getresgid · write {root,root,root} into the three out pointers. */
 int64_t lucas_sys_getresuid(lucas_state_t *st, uint64_t r, uint64_t e, uint64_t s,
@@ -732,6 +763,33 @@ static void abi_capture_privop(lucas_state_t *st, unsigned int sysno)
         ev.pid       = (uint32_t)st->synthetic_pid;
         ev.type      = SG_EV_PRIVOP_ATTEMPT;
         ev.timestamp = ++sg_privop_seq;
+        ev.detail.fault.syscall_nr = sysno;
+        (void)sotguard_emit(&ev);
+    }
+}
+
+/* Credential-change capture · same shape as abi_capture_privop above, a
+ * different event kind and a much lower weight.
+ *
+ * The nine handlers below accept every credential change and return 0, which is
+ * what busybox expects and what keeps the deception intact.  What they did not
+ * do was record it: eight of the nine did not even print, none raised anything,
+ * and every one of them threw away the uid or gid that was requested.  So the
+ * most common step of a privilege-escalation attempt left no trace at all.
+ *
+ * Non-static because setuid and setgid live in handlers_proc.c. */
+void lucas_capture_cred(lucas_state_t *st, unsigned int sysno)
+{
+    if (!st) return;
+    int target = anomaly_forward_sync(st, ANOMALY_EV_CRED_CHANGE, (uint64_t)sysno);
+    if (target > 0) anomaly_apply_reply_tier(st, target);
+    {
+        static uint64_t sg_cred_seq;
+        sotguard_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.pid       = (uint32_t)st->synthetic_pid;
+        ev.type      = SG_EV_CRED_CHANGE;
+        ev.timestamp = ++sg_cred_seq;
         ev.detail.fault.syscall_nr = sysno;
         (void)sotguard_emit(&ev);
     }
