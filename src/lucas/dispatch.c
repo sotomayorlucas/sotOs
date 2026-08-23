@@ -355,6 +355,19 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
     lucas_set_current_caller(st);
     int64_t r = handler(st, a0, a1, a2, a3, a4, a5);
     lucas_set_current_caller(NULL);
+    /* FNV-1a over the call · a few instructions, no branch, no output. */
+    {
+        const uint64_t P = 1099511628211ULL;
+        uint64_t h = st->dtrace_seq ? st->dtrace_seq : 14695981039346656037ULL;
+        h = (h ^ (uint64_t)sysno) * P;
+        st->dtrace_seq = h;
+        uint64_t f = st->dtrace_full ? st->dtrace_full : 14695981039346656037ULL;
+        f = (f ^ (uint64_t)sysno) * P;
+        f = (f ^ a0) * P; f = (f ^ a1) * P; f = (f ^ a2) * P;
+        f = (f ^ (uint64_t)r) * P;
+        st->dtrace_full = f;
+        st->dtrace_n++;
+    }
     /* Every syscall that comes back an errno, and nothing else.  Errors are
      * rare enough that this costs nothing on the normal path -- the property
      * that matters, because printing per-syscall closes the very race being

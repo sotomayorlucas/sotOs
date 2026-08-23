@@ -100,6 +100,22 @@ add_compile_options(
 #    this tree already hit that exact wall ("Error relocating /lib/libz.so.1:
 #    __snprintf_chk: symbol not found" — see the sysroot staging comment below).
 option(SotOsWerror         "Treat sotOs warnings as errors (after triage)" OFF)
+
+# DETERMINISM MODE · replaces the entropy pool key with a fixed derivation of
+# this string, making a whole boot reproducible: the fd allocator's picks, mmap
+# ASLR jitter, and the guest's own getrandom/AT_RANDOM all descend from it.
+# That is what a fault-injection harness needs -- replaying the run you found
+# something in, including the randomness the program under test consumed.
+#
+# It ends every entropy guarantee the box has.  Empty by default, announced on
+# the serial console when set, and it must never ship in a deployed honeypot.
+#   cmake -DSotOsDeterminismSeed=run-42 ..
+set(SotOsDeterminismSeed "" CACHE STRING
+    "Fixed entropy seed · reproducible boots for fault injection · NEVER deploy")
+if(SotOsDeterminismSeed)
+    add_compile_definitions(SOTOS_DETERMINISM_SEED="${SotOsDeterminismSeed}")
+    message(WARNING "sotOs: DETERMINISM MODE · seed='${SotOsDeterminismSeed}' · this build has NO entropy guarantee and must not be deployed")
+endif()
 option(SotOsStackProtector "Build sotOs code with -fstack-protector-strong" OFF)
 if(SotOsWerror)
     add_compile_options(-Werror)

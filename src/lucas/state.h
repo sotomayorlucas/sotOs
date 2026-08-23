@@ -399,6 +399,16 @@ typedef struct lucas_state {
     uintptr_t   vvar_base;
     uintptr_t   vdso_base;
     uint32_t    vdso_code_pages;
+    /* Determinism fingerprint · folded on every dispatched syscall and printed
+     * at exit_group.  Two digests on purpose:
+     *   seq  — syscall NUMBERS only · the control flow the program took
+     *   full — numbers + args + returns · the data it saw as well
+     * Matching seq with differing full means the divergence is in values (a
+     * timestamp, an address) and not in the path, which is the difference
+     * between "not reproducible" and "not yet reproducible". */
+    uint64_t    dtrace_seq;
+    uint64_t    dtrace_full;
+    uint64_t    dtrace_n;
     lucas_fd_t  fds[LUCAS_MAX_FDS];
     /* Wayland scratch pool · see lucas_wl_scratch_t.  Attached to a descriptor
      * for as long as it is a live wayland connection, so the 872 bytes are paid

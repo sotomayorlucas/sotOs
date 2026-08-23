@@ -1212,6 +1212,26 @@ tls13-gate:
 deception-probe:
     bash tools/deception-probe-gate.sh
 
+# Determinism gate · the same seed must produce the same run, twice.  Needs a
+# build with the seed compiled in; a stock build has none and will report drift.
+#   just build-deterministic run-42   ·   just determinism
+# SEED_EXPECTED=0 measures a stock build's drift on purpose.
+determinism:
+    bash tools/determinism-gate.sh
+
+# Rebuild with a fixed entropy seed · reproducible boots for fault injection.
+# NEVER deploy a build made this way: it has no entropy guarantee and says so
+# on the serial console at every boot.
+build-deterministic SEED:
+    cd {{BUILD_DIR}} && cmake -DSotOsDeterminismSeed={{SEED}} .. >/dev/null
+    @just build
+    @echo "built with a FIXED SEED ({{SEED}}) · not deployable · 'just build-nondeterministic' to restore"
+
+build-nondeterministic:
+    cd {{BUILD_DIR}} && cmake -DSotOsDeterminismSeed= .. >/dev/null
+    @just build
+    @echo "entropy restored"
+
 # v1.0.0-rc1 · validate the whole deception host (v0.84→v0.99 composes, no regress).
 v1-rc1:
     bash scripts/v1.0-rc1-validate.sh

@@ -116,8 +116,31 @@ int orch_entropy_init(const uint64_t *ut_paddr, uint32_t ut_count)
         sotos_sha256_update(&g_pool, &t1, sizeof(t1));
     }
 
+#ifdef SOTOS_DETERMINISM_SEED
+    /* DETERMINISM MODE · every draw in the system descends from this key, so a
+     * fixed key makes a whole boot reproducible: the fd allocator's picks, mmap
+     * ASLR jitter, AND the guest's own getrandom/AT_RANDOM.  That is the point
+     * -- a fault-injection harness has to be able to replay the run it found
+     * something in, including the randomness the program under test consumed.
+     *
+     * It is also, obviously, the end of every entropy guarantee this service
+     * exists to provide.  It is a build option, it announces itself on the
+     * serial console at boot, and it must never ship in a deployed honeypot. */
+    {
+        sotos_sha256_t dh;
+        sotos_sha256_init(&dh);
+        sotos_sha256_update(&dh, "sotos/determinism/v1", 20);
+        sotos_sha256_update(&dh, SOTOS_DETERMINISM_SEED,
+                            sizeof(SOTOS_DETERMINISM_SEED) - 1);
+        sotos_sha256_final(&dh, g_pool_key);
+        printf("[entropy] *** DETERMINISM MODE · seed=%s · NO entropy guarantee ***\n",
+               SOTOS_DETERMINISM_SEED);
+        hw_sources = 0;
+    }
+#else
     /* Freeze the pool into a key the per-draw derivations chain from. */
     sotos_sha256_final(&g_pool, g_pool_key);
+#endif
 
     g_hw_backed = (hw_sources > 0);
     g_inited    = 1;

@@ -65,6 +65,10 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
      * exits without a trailing newline) before the system trace below. */
     extern void lucas_guest_line_flush(lucas_state_t *st);
     lucas_guest_line_flush(st);
+    printf("[dtrace] pid=%d n=%llu seq=%016llx full=%016llx\n",
+           (int)st->synthetic_pid, (unsigned long long)st->dtrace_n,
+           (unsigned long long)st->dtrace_seq,
+           (unsigned long long)st->dtrace_full);
     printf("[lucas] lucas_sys_exit_group(%lu) · client terminating\n",
            (unsigned long)code);
 
