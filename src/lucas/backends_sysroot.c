@@ -1,6 +1,6 @@
 /*
  * sotOs · LUCAS · musl sysroot VFS backend (tcc-libc).
- * Mounts the read-only musl tree at "/usr": /usr/include/* + /usr/lib/*.
+ * Mounts the read-only musl tree at "/usr": the /usr/include and /usr/lib subtrees.
  * Reads the entry table once (lazy-init) and serves open/read/stat/getdents/
  * readlink from the baked tree in sotfs.img [64,112 MiB) via
  * virtio_blk_read_sector.  LNK entries (symlinks) are followed on open/stat

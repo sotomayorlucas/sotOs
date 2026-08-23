@@ -296,7 +296,7 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
 
 /* True if a send buffer carries a route-netlink DUMP request we answer
  * (RTM_GETADDR or RTM_GETLINK · glibc getifaddrs does both for source selection).
- * *type_out/*seq_out get the request's nlmsg_type + nlmsg_seq (echoed in reply). */
+ * *type_out and *seq_out get the request's nlmsg_type + nlmsg_seq (echoed in reply). */
 static bool netlink_is_dump(const void *buf, size_t len,
                             uint16_t *type_out, uint32_t *seq_out)
 {

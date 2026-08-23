@@ -83,7 +83,8 @@ static void obj_del(uint32_t id){
  * semantics (the active client's objects were added last). Per-connection state
  * is a future (L14 multi-client) refinement. */
 static struct wl_obj *obj_find(uint32_t id){
-    for (int i=g_nobjs-1;i>=0;--i) if (g_objs[i].id==id && g_objs[i].type!=WL_NONE) return &g_objs[i]; return 0; }
+    for (int i=g_nobjs-1;i>=0;--i) if (g_objs[i].id==id && g_objs[i].type!=WL_NONE) return &g_objs[i];
+    return 0; }
 static uint32_t fnv1a(const uint8_t *p, size_t n){ uint32_t h=2166136261u; for(size_t i=0;i<n;i++){h^=p[i];h*=16777619u;} return h; }
 
 /* Emit one wl_registry.global(name, interface, version) event into the reply

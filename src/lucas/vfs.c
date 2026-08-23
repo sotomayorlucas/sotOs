@@ -177,7 +177,7 @@ void vfs_install_defaults(struct lucas_state *st) {
      * tree (passwd/group/shadow/os-release/…) stays the read-only BASE; a real
      * postinst's `cp foo /etc/foo` lands in the writable sotfs upper and reads
      * back, while `cat /etc/passwd` still returns the persona honey (deception
-     * intact).  Longer prefix "/etc" shadows the static "/" mount for /etc/*. */
+     * intact).  Longer prefix "/etc" shadows the static "/" mount for /etc entries. */
     st->mount_table[10] = lucas_etc_union_mount();
     printf("[vfs] /etc mount installed (writable overlay · honey base + sotfs upper)\n");
 

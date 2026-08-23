@@ -46,7 +46,8 @@ int orch_canary_screenshot_init(const uint8_t *bgra, uint32_t len, uint32_t w, u
     for (size_t i = 0; i < nframes; ++i)
         if (vka_alloc_frame(vka, seL4_PageBits, &g_canary_screenshot.frames[i])) {
             printf("[canary] alloc_frame %zu failed\n", i);
-            for (size_t j=0;j<i;++j) vka_free_object(vka,&g_canary_screenshot.frames[j]); return -1;
+            for (size_t j=0;j<i;++j) vka_free_object(vka,&g_canary_screenshot.frames[j]);
+            return -1;
         }
     /* Map ORIGINALS RW into orch's OWN PML4 (SEL4UTILS_PD_SLOT) at a fixed bump
      * vaddr, then memcpy the asset. (orch_parent_new_pages idiom — g_parent_vspace
@@ -57,7 +58,8 @@ int orch_canary_screenshot_init(const uint8_t *bgra, uint32_t len, uint32_t w, u
         if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, g_canary_screenshot.frames[i].cptr,
                                (void *)(base + i*PAGE_4K), seL4_AllRights, 1, paging, &npaging)) {
             printf("[canary] orch self-map frame %zu @0x%lx failed\n", i, base+i*PAGE_4K);
-            for (size_t j=0;j<nframes;++j) vka_free_object(vka,&g_canary_screenshot.frames[j]); return -1;
+            for (size_t j=0;j<nframes;++j) vka_free_object(vka,&g_canary_screenshot.frames[j]);
+            return -1;
         }
     }
     memcpy((void *)base, bgra, len);
@@ -94,7 +96,9 @@ uintptr_t orch_canary_screenshot_map_view(vspace_t *cv, uintptr_t base, uint32_t
         vspace_unmap_pages(cv, (void*)base, g_canary_screenshot.nframes, seL4_PageBits, NULL);
         vspace_free_reservation(cv, r);
         for (size_t j=0;j<made;++j){ vka_cnode_delete(&rop[j]); vka_cspace_free_path(vka,rop[j]); } return 0; }
-    if (w)*w=g_canary_screenshot.w; if (h)*h=g_canary_screenshot.h; if (stride)*stride=g_canary_screenshot.stride;
+    if (w)*w=g_canary_screenshot.w;
+    if (h)*h=g_canary_screenshot.h;
+    if (stride)*stride=g_canary_screenshot.stride;
     printf("[canary] view mapped @0x%lx (%zu frames RO)\n", base, g_canary_screenshot.nframes);
     return base;
 }

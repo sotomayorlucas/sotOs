@@ -2,7 +2,7 @@
  * sotOs · sotNet-ε Phase 2 · orch-side backends for sotnet weak hooks.
  *
  * This file provides STRONG overrides for the weak symbols declared in
- * src/sotnet/*.c · same pattern as src/lucas/backends_sotfs.c overrides
+ * the src/sotnet .c files · same pattern as src/lucas/backends_sotfs.c overrides
  * src/sotfs/graph_curvature.c's sotfs_graph_curvature_anomaly_notify.
  *
  * Lives in src/orch/ so it can directly use seL4 IPC headers without

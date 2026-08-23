@@ -854,8 +854,10 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
             extern int mouse_raw_get(int*, int*, int*);
             int dx = 0, dy = 0, btn = 0;
             if (mouse_raw_get(&dx, &dy, &btn) != 0) { rc = 0; goto out; }
-            if (dx > 32767) dx = 32767; if (dx < -32768) dx = -32768;
-            if (dy > 32767) dy = 32767; if (dy < -32768) dy = -32768;
+            if (dx > 32767) dx = 32767;
+            if (dx < -32768) dx = -32768;
+            if (dy > 32767) dy = 32767;
+            if (dy < -32768) dy = -32768;
             uint8_t mb[5] = { (uint8_t)(dx & 0xff), (uint8_t)((dx >> 8) & 0xff),
                               (uint8_t)(dy & 0xff), (uint8_t)((dy >> 8) & 0xff),
                               (uint8_t)btn };

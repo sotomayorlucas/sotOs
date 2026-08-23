@@ -165,7 +165,7 @@ static bool path_is_busybox_applet(const char *path) {
 /* apk-fs Phase 3 · read an ELF at an absolute path through the VFS mount table.
  * resolve_path's final fallback (after binstore + busybox-applet miss) so a
  * binary WRITTEN into the per-session sotfs upper this session — apk's
- * /usr/bin/<pkg> — becomes executable.  vfs_resolve longest-prefix-routes /usr/*
+ * /usr/bin/<pkg> — becomes executable.  vfs_resolve longest-prefix-routes all of /usr
  * to the session-gated /usr union (upper→sysroot→static); we stat the size,
  * stage it, and read it whole.  lucas_set_current_caller(st) is REQUIRED so the
  * union's upper layer is visible to st->cow_session (Phase-2 visibility gate) —
@@ -1497,7 +1497,8 @@ int64_t lucas_sys_execve(lucas_state_t *st,
         char ab[256]; size_t ap = 0;
         for (int i = 0; i < n_argv && ap < sizeof(ab) - 1; i++) {
             int w = snprintf(ab + ap, sizeof(ab) - ap, "%s ", argv_local[i] ? argv_local[i] : "(null)");
-            if (w < 0) break; ap += (size_t)w;
+            if (w < 0) break;
+            ap += (size_t)w;
         }
         printf("[execve] pid=%d argv(%d): %s\n", st->synthetic_pid, n_argv, ab);
     }

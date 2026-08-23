@@ -37,7 +37,8 @@ static struct wl_obj *obj_add(uint32_t id, enum wl_otype t){
     if (g_nobjs >= 32) return 0;
     struct wl_obj *o = &g_objs[g_nobjs++]; memset(o,0,sizeof(*o)); o->id=id; o->type=t; return o; }
 static struct wl_obj *obj_find(uint32_t id){
-    for (int i=g_nobjs-1;i>=0;--i) if (g_objs[i].id==id) return &g_objs[i]; return 0; }
+    for (int i=g_nobjs-1;i>=0;--i) if (g_objs[i].id==id) return &g_objs[i];
+    return 0; }
 
 /* Emit one wl_registry.global(name, interface, version) event into the reply
  * message registers starting at word index `mr`; return the next free index. */

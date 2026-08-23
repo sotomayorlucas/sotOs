@@ -90,7 +90,7 @@ static int ssh_rd_byte(const uint8_t *pl, uint32_t pllen, uint32_t *off, uint8_t
     if (o >= pllen) return -1;
     *v = pl[o]; *off = o + 1; return 0;
 }
-/* string = u32 len + len bytes. Sets *ptr/*len, advances *off past the body. */
+/* string = u32 len + len bytes. Sets *ptr and *len, advances *off past the body. */
 static int ssh_rd_str(const uint8_t *pl, uint32_t pllen, uint32_t *off,
                       const uint8_t **ptr, uint32_t *len) {
     uint32_t o = *off, n;
@@ -130,7 +130,7 @@ static uint32_t cc20_seal(const uint8_t *K, uint32_t seqnr, uint8_t *out, uint32
     return 4u + pktlen + 16u;
 }
 /* Open one packet from `in`(avail).  Returns consumed bytes (>0, payload in
- * `pl`/*pllen), 0 if more bytes are needed, or -1 on a bad length / auth fail. */
+ * `pl` and `*pllen`), 0 if more bytes are needed, or -1 on a bad length / auth fail. */
 static int64_t cc20_open(const uint8_t *K, uint32_t seqnr, const uint8_t *in, uint32_t avail,
                          uint8_t *pl, uint32_t plmax, uint32_t *pllen) {
     if (avail < 4) return 0;
@@ -185,7 +185,7 @@ static uint32_t gcm_seal(br_gcm_context *g, uint8_t iv[12], uint8_t *out, uint32
     gcm_iv_incr(iv);
     return 4u + pktlen + 16u;
 }
-/* Open one packet from in(avail).  >0 = consumed (payload in pl/*pllen), 0 = need
+/* Open one packet from in(avail).  >0 = consumed (payload in pl and *pllen), 0 = need
  * more bytes, -1 = bad length / GCM tag mismatch. */
 static int64_t gcm_open(br_gcm_context *g, uint8_t iv[12], const uint8_t *in, uint32_t avail,
                         uint8_t *pl, uint32_t plmax, uint32_t *pllen) {
@@ -987,18 +987,21 @@ uint32_t ssh_emit_channel_close(uint16_t conn_id, int32_t exit_code,
     { uint8_t rep[32]; uint32_t r = ssh_put_exit_status(rep, 0, sizeof rep,
                                                         c->peer_chan, (uint32_t)exit_code);
       if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-          if (!n) return off; off += n; } }
+          if (!n) return off;
+          off += n; } }
     /* CHANNEL_EOF then CHANNEL_CLOSE on the attacker's channel. */
     { uint8_t rep[8]; uint32_t r = 0;
       r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_EOF);
       r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
       if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-          if (!n) return off; off += n; } }
+          if (!n) return off;
+          off += n; } }
     { uint8_t rep[8]; uint32_t r = 0;
       r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_CLOSE);
       r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
       if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-          if (!n) return off; off += n; } }
+          if (!n) return off;
+          off += n; } }
     c->shell_active = 0;
     return off;
 }

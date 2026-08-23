@@ -177,7 +177,7 @@ static int alloc_handle(int kind, proc_handle_t **out) {
     return -24;
 }
 
-/* procfs-live · /proc/<own-display-pid>/* aliases /proc/self/* so the attacker's
+/* procfs-live · /proc/<own-display-pid>/… aliases /proc/self/… so the attacker's
  * OWN process is introspectable by its real pid (from getpid/$$/ps) with FULL
  * real data — the synth process table only covers the persona's fake procs, so a
  * live sotbox's own pid would otherwise ENOENT (a tell).  Rewrites into `buf`
@@ -934,7 +934,7 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
         out->st_nlink   = 2;
         return 0;
     }
-    /* Tier-4 · static /proc files + /self/* extras (REG · /proc lies about size). */
+    /* Tier-4 · static /proc files + /self/… extras (REG · /proc lies about size). */
     if (strcmp(path, "/cmdline") == 0 || strcmp(path, "/filesystems") == 0 ||
         strcmp(path, "/stat") == 0 || strcmp(path, "/self/environ") == 0 ||
         strcmp(path, "/self/stat") == 0 || strcmp(path, "/self/statm") == 0 ||

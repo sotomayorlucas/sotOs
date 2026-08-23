@@ -2085,7 +2085,7 @@ static void dpkg_db_seed(void)
  * every other /etc honey file (passwd, sources.list, sshd_config) is served as a
  * static debian_entries[] entry in backends_static.c — so the apt config lives
  * there too (debian_sources_list / debian_apt_conf_99sotos), readable at boot by
- * any process at /etc/apt/*.  apt_tree_seed.h keeps those bytes in sync with the
+ * any process under /etc/apt.  apt_tree_seed.h keeps those bytes in sync with the
  * src/test/sotOs-apt fixture.  Idempotent one-shot (g_apt_tree_seeded);
  * mkdir tolerates -EEXIST. */
 static bool g_apt_tree_seeded = false;

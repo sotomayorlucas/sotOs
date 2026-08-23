@@ -79,11 +79,14 @@ static int oeg_io_in(void *cookie, uint32_t port, int io_size, uint32_t *result)
     seL4_CPtr cap = orch_get_io_port_cap();
     switch (io_size) {
     case 1: { seL4_X86_IOPort_In8_t  r = seL4_X86_IOPort_In8(cap, (uint16_t)port);
-              if (r.error) return -1; *result = r.result; return 0; }
+              if (r.error) return -1;
+              *result = r.result; return 0; }
     case 2: { seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(cap, (uint16_t)port);
-              if (r.error) return -1; *result = r.result; return 0; }
+              if (r.error) return -1;
+              *result = r.result; return 0; }
     case 4: { seL4_X86_IOPort_In32_t r = seL4_X86_IOPort_In32(cap, (uint16_t)port);
-              if (r.error) return -1; *result = r.result; return 0; }
+              if (r.error) return -1;
+              *result = r.result; return 0; }
     default: return -1;
     }
 }

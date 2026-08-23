@@ -293,7 +293,7 @@ static int64_t u_write(void *backend, void *handle, const void *buf, size_t coun
 }
 
 /* The /usr union shadows the static `/` backend (longest-prefix match routes all
- * /usr/* to this mount), so the static-table /usr/bin/* TOOL stubs (dpkg-deb,
+ * of /usr to this mount), so the static-table /usr/bin TOOL stubs (dpkg-deb,
  * rm, diff, ldconfig, start-stop-daemon, …) become invisible — yet dpkg's startup
  * access(X_OK) check needs them.  When neither the upper nor the sysroot base has
  * the path, fall through to the static `/` backend (which keys on FULL paths, so

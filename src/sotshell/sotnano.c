@@ -350,7 +350,8 @@ void sotnano_probe_size(int (*getch)(void), int *rows, int *cols) {
             case 0: if (ch == 0x1B) state = 1; break;          /* ESC */
             case 1: state = (ch == '[') ? 2 : 0; break;
             case 2: if (ch >= '0' && ch <= '9') { r = r*10 + (ch-'0'); }
-                    else if (ch == ';') state = 3; else state = 0; break;
+                    else if (ch == ';') state = 3; else state = 0;
+                    break;
             case 3: if (ch >= '0' && ch <= '9') { c = c*10 + (ch-'0'); }
                     else if (ch == 'R') {
                         if (r >= 4 && r <= 200 && c >= 20 && c <= 400) {

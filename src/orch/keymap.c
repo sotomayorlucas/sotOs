@@ -29,7 +29,8 @@ int orch_keymap_init(const uint8_t *blob, uint32_t len)
     for (size_t i = 0; i < nframes; ++i)
         if (vka_alloc_frame(vka, seL4_PageBits, &g_km.frames[i])) {
             printf("[keymap] alloc_frame %zu failed\n", i);
-            for (size_t j=0;j<i;++j) vka_free_object(vka,&g_km.frames[j]); return -1;
+            for (size_t j=0;j<i;++j) vka_free_object(vka,&g_km.frames[j]);
+            return -1;
         }
     uintptr_t base = KEYMAP_ORCH_VIEW_BASE;
     for (size_t i = 0; i < nframes; ++i) {
@@ -37,7 +38,8 @@ int orch_keymap_init(const uint8_t *blob, uint32_t len)
         if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, g_km.frames[i].cptr,
                                (void *)(base + i*PAGE_4K), seL4_AllRights, 1, paging, &npaging)) {
             printf("[keymap] orch self-map frame %zu failed\n", i);
-            for (size_t j=0;j<nframes;++j) vka_free_object(vka,&g_km.frames[j]); return -1;
+            for (size_t j=0;j<nframes;++j) vka_free_object(vka,&g_km.frames[j]);
+            return -1;
         }
     }
     memcpy((void *)base, blob, len);

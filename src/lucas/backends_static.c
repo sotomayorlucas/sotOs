@@ -262,7 +262,7 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/usr/bin",            "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home",               "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/lucas",         "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
-    /* MS-M5 scaffold · /lib for dynamic loader. The /lib/* file lookups are
+    /* MS-M5 scaffold · /lib for dynamic loader. The /lib file lookups are
      * served by the real /usr sysroot via the /lib->/usr/lib alias in
      * vfs_resolve(); only the directory entry remains here so stat("/lib") works. */
     ENTRY("/lib",                              "",                    LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -1292,7 +1292,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/sys/kernel/osrelease", "6.6.30-0-lts\n",   LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/sys/kernel/ostype",    "Linux\n",          LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/sys/kernel/hostname",  "prod-db-01\n",     LX_S_IFREG | 0444, LX_DT_REG),
-    /* DMI · a real host exposes /sys/class/dmi/id/*; their absence is a sandbox
+    /* DMI · a real host exposes the /sys/class/dmi/id nodes; their absence is a sandbox
      * tell.  QEMU/KVM cloud-host strings (coherent with the dmesg DMI line above). */
     ENTRY("/sys/class",          "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/class/dmi",      "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
@@ -1844,7 +1844,7 @@ static int64_t op_read(void *backend, void *handle, void *buf,
 
 /* Credible binary sizes for the size-0 /bin·/usr/bin applet STUBS (content is the
  * shared empty sentinel; the real binary loads from the binstore at execve).  ls
- * -la / stat showing "0" on every /bin/* is a glaring tell — report a believable
+ * -la / stat showing "0" on every /bin entry is a glaring tell — report a believable
  * busybox-applet size (and bash's own size for /bin/bash). */
 static size_t facade_size(const static_entry_t *e) {
     if (e->size > 0 || e->content != bin_busybox_stub) return e->size;
@@ -1866,7 +1866,7 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
     size_t sz = facade_size(e);
     memset(out, 0, sizeof(*out));
     out->st_mode    = e->mode;
-    /* device nodes · synthesize st_rdev (major:minor) so `stat /dev/*` is coherent
+    /* device nodes · synthesize st_rdev (major:minor) so `stat` on a /dev node is coherent
      * (a node that opens but reports rdev 0 is a tell).  Legacy maj<<8|min encoding. */
     if ((e->mode & LX_S_IFMT) == LX_S_IFCHR || (e->mode & LX_S_IFMT) == LX_S_IFBLK) {
         const char *p = e->path; unsigned maj = 0, mn = 0;

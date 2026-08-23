@@ -97,8 +97,8 @@ unit_t  *sotinit_unit_by_procd_slot(uint32_t slot);
 uint32_t sotinit_unit_count(void);
 unit_t  *sotinit_unit_table(void);
 
-/* Scan + parse the bundled `/etc/systemd/system/*.{service,timer,target}`
- * candidates · returns the number of units successfully loaded, or a
+/* Scan + parse the bundled `/etc/systemd/system` unit files (.service, .timer,
+ * .target) · returns the number of units successfully loaded, or a
  * negative value if the source directory is unreachable.  Prints the
  * "[sotinit] N unit files found" + "[sotinit] loaded N units" banners
  * that the smoke gates assert against.
