@@ -164,6 +164,24 @@ real production infrastructure. The typical workflow:
 
 1. **Host** — Run sotOS on a KVM-capable Linux machine (bare metal or a cloud instance
    with nested virt). Production systems stay behind the firewall.
+
+   Install it as a service rather than a shell you leave open:
+
+   ```
+   scripts/gen-persona-identity.sh <your-hostname>   # per-installation decoy name
+   scripts/gen-tls-identity.sh                       # per-installation key, CN follows
+   just build
+   cp deploy/sotos.service /etc/systemd/system/
+   cp deploy/sotos.env /etc/sotos/sotos.env          # ports, bind address, memory
+   systemctl enable --now sotos
+   ```
+
+   `scripts/sotos-run.sh` execs QEMU so systemd supervises the guest itself and
+   `Restart=always` applies to the thing that actually fails. `SOTOS_BIND`
+   defaults to loopback: exposing a honeypot should be something you typed.
+   `scripts/sotos-health.sh` answers the question process-liveness cannot — it
+   reads the SSH identification string off the guest, so "up" means the face is
+   answering rather than that QEMU has not exited.
 2. **Expose** — Publish one or more sotBoxes as internet-facing services: SSH on `:22`,
    HTTPS on `:443`, or other faces as needed.
 3. **Baseline (Tier 0)** — When a scanner or adversary connects, they land in a real

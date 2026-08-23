@@ -1,0 +1,63 @@
+# sotOs · deception host · systemd unit.
+#
+#   install:  cp deploy/sotos.service /etc/systemd/system/
+#             cp deploy/sotos.env     /etc/sotos/sotos.env   # edit it first
+#             systemctl daemon-reload && systemctl enable --now sotos
+#
+# The unit supervises QEMU directly: scripts/sotos-run.sh execs it, so the PID
+# systemd watches is the guest's, and Restart= applies to the thing that
+# actually fails rather than to a wrapper that outlived it.
+[Unit]
+Description=sotOs deception host
+Documentation=https://github.com/Base4Security/sotOs-private
+After=network-online.target
+Wants=network-online.target
+# Crash-loop guard.  These live in [Unit]: systemd ignores them under [Service]
+# and says so, which is how I learned mine were not applying at all.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=exec
+EnvironmentFile=-/etc/sotos/sotos.env
+ExecStart=/opt/sotos/scripts/sotos-run.sh
+
+# A honeypot that stays down after one bad night is not a honeypot.  Restart on
+# ANY exit -- clean or not -- because a clean exit here still means it stopped
+# answering.  The 30s delay keeps a crash-loop from eating the box, and the
+# burst limit (in [Unit] above) lets it give up rather than thrash on a broken image.
+Restart=always
+RestartSec=30
+
+# The serial console IS the operator log.  Send it to the journal so it is
+# rotated, timestamped and greppable instead of living in whatever terminal
+# started it.  This is the same stream the forensic ring is drained to.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sotos
+
+# QEMU needs /dev/kvm and its own images; it needs nothing else on this host.
+# The point of running a deception host is that the interesting failure is
+# someone getting OUT of the guest, so give the process on the outside as little
+# to reach as possible.
+User=sotos
+Group=sotos
+SupplementaryGroups=kvm
+DeviceAllow=/dev/kvm rw
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=no
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=no
+ReadWritePaths=/opt/sotos/build/images
+# sotfs.img is written at runtime (the per-session upper, the WAL); everything
+# else the guest touches lives inside it.
+
+[Install]
+WantedBy=multi-user.target
