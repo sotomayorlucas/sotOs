@@ -164,6 +164,7 @@ say "build-manifest.json written (sha256 of the 3 booted artifacts + provenance)
 COUNTERS="$EVID/counters.csv"; echo "boot,iter,free_arenas_used,free_arenas_max,live_sotbox,root_pages,wall_unix" > "$COUNTERS"
 RESTARTS="$EVID/restarts.csv"; echo "boot,start_unix,end_unix,dur_s,soak_survivors,reaps,faults,soak_gate,reached_marker" > "$RESTARTS"
 FAULTS="$EVID/faults.txt"; : > "$FAULTS"
+torn_boots=0     # boots whose serial log is too torn to prove absence
 
 # ---- best-effort network churn against a live boot (SOFT) --------------------
 # Drives a few SSH logins + TLS handshakes while the boot's ports are up.  Pure
@@ -251,6 +252,16 @@ while [ "$(date +%s)" -lt "$END" ]; do
     [ "$flood" -ge 20 ] && bf=$((bf+flood))
     if [ "$bf" -gt 0 ]; then
         { echo "=== boot $boot ($slog) — $bf abnormal hit(s) ==="; LC_ALL=C grep -aEn "$FAULT_RE" "$slog" 2>/dev/null | head -40; } >> "$FAULTS"
+    else
+        # bf=0 is not yet an absence.  Components write the UART one char at a
+        # time, so a fault line can be torn in half by another writer and this
+        # scan would read the boot as clean.  Prove it; record the boots where
+        # the log cannot settle the question.
+        IFS='|' read -r -a _nd <<< "$FAULT_RE"
+        if ! python3 tools/serial-absent.py "$slog" "${_nd[@]}" >/dev/null 2>&1; then
+            echo "=== boot $boot ($slog) — INCONCLUSIVE: torn where a fault could hide ===" >> "$FAULTS"
+            torn_boots=$((torn_boots+1))
+        fi
     fi
 
     # per-boot drift gate (reuse the trusted soak.sh slope logic).  Only boots
@@ -340,6 +351,11 @@ verdict="PASS"; reasons=""
   echo "- Abnormal faults across ALL boot serial logs: **$total_faults**  (PASS ⇒ 0)"
   echo "  - scanned: \`$FAULT_RE\`  (excludes normal-constant VMFault / UnknownSyscall)"
   echo "  - any hits are listed in \`faults.txt\`"
+  echo "- Boots whose log is too torn to prove absence: **$torn_boots**  (PASS => 0)"
+  echo "  - a zero from \`grep\` is not an absence: components write the UART one char"
+  echo "    at a time, so a fault line can be torn in half and read as clean. Checked"
+  echo "    with \`tools/serial-absent.py\` -- absent only if no line holds it AND no"
+  echo "    tear could carry it."
   echo "- Final boot completed its soak (orch alive at run end): **$last_reached**"
   echo "- Boots that did not reach a completion marker (env hiccup, non-fatal unless final): **$marker_miss**"
   echo ""

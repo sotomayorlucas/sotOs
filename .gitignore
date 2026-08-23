@@ -86,3 +86,7 @@ build/wine-sysroot/
 !.cursor/rules/
 tools/eval/t3-shell-recon/t3-results-*/
 evidence/endurance-recon-*/
+
+# python bytecode from host gates that import tools/*.py
+__pycache__/
+*.pyc

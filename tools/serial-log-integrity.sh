@@ -6,19 +6,25 @@
 #   `[anomaly-ext] kind=19 arg=175`, I compared eight boots.  Six had both.  One
 #   had the capture without the event -- and one had the EVENT WITHOUT THE
 #   CAPTURE.  Both lines come from the same unconditional code path, so a defect
-#   could produce the first case but never the second.  The transport is losing
-#   lines: the guest writes faster than the host drains the UART.
+#   could produce the first case but never the second.
 #
-#   That is not a curiosity.  193 assertions across the gate suite are of the
-#   form `[ "$(grep -c BAD "$LOG")" -eq 0 ]` -- "the bad string is absent".  A
-#   lost line makes those assertions PASS when they should fail, silently, in
-#   the safe-looking direction.  The v1.0 cert's composite invariant ("no
-#   CapFault / cspace exhausted / SIGSEGV across every gate's serial log") is
-#   exactly that shape.  A clean scan of a log that dropped the line proves
-#   nothing, and nothing in the suite could tell the difference.
+#   Nothing is lost, though.  Every component formats straight to the UART one
+#   seL4_DebugPutChar at a time (src/sotcrt/sotcrt.c), so a 60-char line is 60
+#   preemption points; another writer's line lands INSIDE it and the first
+#   writer's tail resumes a few lines down.  The missing event was there all
+#   along as `ttempt) arg=175`, three lines under a line holding
+#   `kind=19(privop-a`.  Torn, not dropped.
 #
-#   This does not fix the transport.  It measures it, so a run can say how much
-#   confidence its absence-assertions deserve instead of assuming total.
+#   That is not a curiosity.  Twelve checks in the suite read absence out of a
+#   serial log -- the four FAULT_RE scans plus eight per-gate `grep ... -eq 0`
+#   checks -- and a torn line makes them PASS when they should fail, silently,
+#   in the safe-looking direction.  The v1.0 cert's composite invariant ("no
+#   CapFault / cspace exhausted / SIGSEGV across every gate's serial log") has
+#   exactly that shape.
+#
+#   This tool measures the damage.  tools/serial-absent.py is what those checks
+#   now use to PROVE an absence: a string is absent only if no line holds it and
+#   no tear could have carried it.
 #
 #   The reliable channel already exists and is not the serial console: the
 #   sotGuard / sottrace ring carries structured events outside this path.

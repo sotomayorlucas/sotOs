@@ -293,10 +293,15 @@ else
 fi
 LC_ALL=C grep -aoE "inbound TLS1.3 · conn=[0-9]+ in=[0-9]+ out=[0-9]+ suite=0x[0-9a-fA-F]+" "$SLOG" \
     | sort -u | sed 's/^/        /'
-if [ "$(LC_ALL=C grep -ac 'Invocation of invalid cap\|root server abort' "$SLOG")" -eq 0 ]; then
-    echo "PASS · no cap fault / abort"
-else
+# A zero from grep is not an absence -- the UART tears lines mid-write, so the
+# string could be present and unfindable.  Prove it, and keep "cannot prove"
+# apart from "found it".
+if python3 tools/serial-absent.py "$SLOG" 'Invocation of invalid cap' 'root server abort' >/dev/null 2>&1; then
+    echo "PASS · no cap fault / abort [proven]"
+elif LC_ALL=C grep -qa 'Invocation of invalid cap\|root server abort' "$SLOG"; then
     echo "FAIL · fault/abort in serial"; fail=1
+else
+    echo "FAIL · INCONCLUSIVE — log torn where a fault string could hide"; fail=1
 fi
 
 # === ε4 FINGERPRINT LEG ====================================================

@@ -116,16 +116,36 @@ say ""
 # = the LucAs Linux-syscall dispatch path); the rest are abnormal (0 in a clean run).
 say "========== composite invariant scan · ENDURES (all gate serial logs) =========="
 FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|exited code=139'
+torn_logs=0
 for key in "${!LOGS[@]}"; do
     f="${LOGS[$key]}"; [ -f "$f" ] || continue
     n=$(LC_ALL=C grep -aEc "$FAULT_RE" "$f" 2>/dev/null)
     flood=$(LC_ALL=C grep -ac 'DNS_INSTALL domain= rc' "$f" 2>/dev/null)
-    if [ "${n:-0}" -eq 0 ] && [ "${flood:-0}" -lt 20 ]; then say "  clean · $key ($f)";
+    if [ "${n:-0}" -eq 0 ] && [ "${flood:-0}" -lt 20 ]; then
+        # A zero from grep is not yet an absence.  Every component formats to the
+        # UART one seL4_DebugPutChar at a time, so another writer can land inside
+        # a line and tear it -- a fault string would then be PRESENT yet
+        # unfindable, and this scan would call that clean.  Prove it instead: the
+        # string is absent only if no line holds it AND no tear could carry it.
+        IFS="|" read -r -a _nd <<< "$FAULT_RE"
+        if python3 tools/serial-absent.py "$f" "${_nd[@]}" >/dev/null 2>&1; then
+            say "  clean · $key ($f)  [absence proven]"
+        else
+            say "  INCONCLUSIVE · $key: torn where a fault string could hide ($f)"
+            torn_logs=$((torn_logs+1))
+        fi
     else
         [ "${n:-0}"     -gt 0  ] && { say "  FAULT · $key: $n abnormal-fault hit(s) in $f"; hard_fail=1; }
         [ "${flood:-0}" -ge 20 ] && { say "  FLOOD · $key: $flood empty-domain DNS_INSTALL in $f"; hard_fail=1; }
     fi
 done
+# The composite invariant is only as good as the logs it was read from.  Say how
+# many were proven rather than merely un-matched, so a torn log cannot pass for
+# a clean one in the certification this scan feeds.
+if [ "${torn_logs:-0}" -gt 0 ]; then
+    say "  NOTE: $torn_logs log(s) INCONCLUSIVE -- a tear could hide a fault string there."
+    say "        Absence is unproven for those; see tools/serial-absent.py."
+fi
 say ""
 
 say "================ v1.4.0-labyrinth SUMMARY (by campaign property) ================"

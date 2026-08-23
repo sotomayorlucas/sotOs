@@ -843,6 +843,7 @@ test:
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
              test-doc-gate-refs \
+             test-serial-absent \
              test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
@@ -1141,6 +1142,20 @@ test-canary-shadow-classification:
 # Usage: just serial-integrity /path/to/serial.log [...]
 serial-integrity +LOGS:
     bash tools/serial-log-integrity.sh {{LOGS}}
+
+# Prove a string is ABSENT from a serial log rather than merely un-matched.
+# Components write the UART one char at a time, so another writer can tear a
+# line in half: the string is present, `grep -c` returns 0, and an absence
+# check passes when it should not.  This answers the question grep cannot:
+#   rc=0 ABSENT (proven) · rc=1 PRESENT · rc=2 INCONCLUSIVE (a tear could hide it)
+#
+# Usage: just serial-absent /path/to/serial.log 'SIGSEGV' 'cspace exhausted'
+serial-absent LOG +NEEDLES:
+    python3 tools/serial-absent.py {{LOG}} {{NEEDLES}}
+
+# host gate · the absence checks must stay sound against a torn serial log
+test-serial-absent:
+    python3 tools/test_serial_absent.py
 
 test-doc-gate-refs:
     python3 tools/test_doc_gate_refs.py
