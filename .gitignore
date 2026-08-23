@@ -11,6 +11,7 @@ external/doomgeneric/
 /init-build.sh
 /tools/cmake-tool
 /projects/musllibc
+/projects/.musllibc.rev
 /projects/util_libs
 /projects/seL4_libs
 /projects/sel4runtime

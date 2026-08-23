@@ -1130,7 +1130,12 @@ clean-deps:
     rm -rf external/kernel external/seL4_libs external/util_libs \
         external/musllibc external/seL4_tools external/sel4runtime \
         external/lwip external/bearssl external/python
-    @echo "external/ wiped (9 trees). Run 'just bootstrap' to repopulate."
+    # projects/musllibc is a real directory (see bootstrap.sh), not a symlink
+    # like its siblings, so it survives an external/ wipe and would otherwise
+    # be reused stale.  .sel4_cache short-circuits the musllibc build entirely,
+    # which is what let a broken from-clean path go unnoticed — drop it too.
+    rm -rf projects/musllibc projects/.musllibc.rev .sel4_cache
+    @echo "external/ wiped (9 trees) + projects/musllibc + .sel4_cache. Run 'just bootstrap' to repopulate."
 
 # Check host prerequisites. On Windows this runs inside WSL — if it fails to
 # even start, the default WSL distro is wrong (see the header of this file).

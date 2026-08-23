@@ -241,30 +241,39 @@ fi
 #
 # --forward keeps it idempotent (an already-applied patch is skipped, and
 # `patch` exits non-zero for that case, which --dry-run below distinguishes).
+# Idempotency is decided by a MARKER SYMBOL, not by `patch -R --dry-run`.
+# Reverse-dry-run looks like the obvious "is it already applied?" test and it is
+# wrong: `patch` applies hunks with an offset when upstream context has shifted,
+# and afterwards the pristine patch no longer reverses cleanly either — so a
+# fully-applied patch reports "neither applies nor is applied" and a fail-closed
+# script kills a perfectly good tree on its second run.  Observed exactly that
+# with 0002 on seL4 @1326364b.  The marker is also what the post-condition needs
+# anyway, so this collapses two checks into one.
 apply_kernel_patch() {
-    local p="$1" base; base="$(basename "$p")"
-    if ( cd "$EXT_DIR/kernel" && patch -p1 --forward --silent --dry-run < "$p" ) >/dev/null 2>&1; then
-        ( cd "$EXT_DIR/kernel" && patch -p1 --forward --silent < "$p" ) \
-            || die "kernel patch $base falló al aplicar."
-        log "kernel patch $base aplicado."
-    elif ( cd "$EXT_DIR/kernel" && patch -p1 -R --forward --silent --dry-run < "$p" ) >/dev/null 2>&1; then
-        log "kernel patch $base ya aplicado, omitiendo."
-    else
-        die "kernel patch $base NO aplica y NO está aplicado · el pin de kernel en deps.lock quedó desalineado con patches/kernel/."
+    local p="$1" file="$2" sym="$3" base; base="$(basename "$p")"
+    if grep -q "$sym" "$EXT_DIR/kernel/$file" 2>/dev/null; then
+        log "kernel patch $base ya aplicado ($sym presente), omitiendo."
+        return 0
     fi
+    ( cd "$EXT_DIR/kernel" && patch -p1 --forward --silent < "$p" ) \
+        || die "kernel patch $base falló al aplicar · el pin de kernel en deps.lock quedó desalineado con patches/kernel/."
+    grep -q "$sym" "$EXT_DIR/kernel/$file" \
+        || die "kernel patch $base aplicó pero $sym no quedó en $file."
+    log "kernel patch $base aplicado ($sym verificado en $file)."
 }
 for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
     [ -e "$p" ] || continue
-    apply_kernel_patch "$p"
+    case "$(basename "$p")" in
+        0001-*) apply_kernel_patch "$p" "src/arch/x86/64/traps.S" \
+                                   "x64KS_user_rsp_save" ;;      # ADR-005
+        0002-*) apply_kernel_patch "$p" "libsel4/include/sel4/constants.h" \
+                                   "seL4_TCBFlag_linuxABI" ;;    # ADR-006
+        # A new kernel patch with no marker registered here is a hard error,
+        # not a silent skip: ADR-005 taught us that a kernel patch with no
+        # build-time consumer can vanish without anything noticing.
+        *) die "patches/kernel/$(basename "$p") no tiene marcador registrado en bootstrap.sh · agregá uno antes de shipearlo." ;;
+    esac
 done
-
-# Post-condition · assert the patches actually changed the tree.  `patch`
-# succeeding is not the same as the kernel carrying the symbols the design
-# assumes, and ADR-005 has no build-time consumer to catch its absence.
-grep -rq 'x64KS_user_rsp_save' "$EXT_DIR/kernel/src/arch/x86/64/traps.S" \
-    || die "ADR-005 ausente: x64KS_user_rsp_save no está en traps.S tras parchear."
-grep -rq 'seL4_TCBFlag_linuxABI' "$EXT_DIR/kernel/libsel4/include/sel4/constants.h" \
-    || die "ADR-006 ausente: seL4_TCBFlag_linuxABI no está en constants.h tras parchear."
 log "ADR-005 + ADR-006 verificados en el árbol del kernel."
 
 # sotOs seL4_libs customization · make the top of the userspace vspace
@@ -274,18 +283,20 @@ log "ADR-005 + ADR-006 verificados en el árbol del kernel."
 # a/external/seL4_libs/... so it needs -p1 from the REPO ROOT, not from inside
 # external/seL4_libs like the kernel patches.  Grepping the tree for
 # "userspace-top-available" returned hits only in the patch file itself.
+# Marker-driven for the same reason as the kernel patches above.
+SEL4LIBS_VSPACE="$EXT_DIR/seL4_libs/libsel4utils/src/vspace/bootstrap.c"
 for p in "$SCRIPT_DIR"/patches/seL4_libs/*.patch; do
     [ -e "$p" ] || continue
     base="$(basename "$p")"
-    if ( cd "$SCRIPT_DIR" && patch -p1 --forward --silent --dry-run < "$p" ) >/dev/null 2>&1; then
-        ( cd "$SCRIPT_DIR" && patch -p1 --forward --silent < "$p" ) \
-            || die "seL4_libs patch $base falló al aplicar."
-        log "seL4_libs patch $base aplicado."
-    elif ( cd "$SCRIPT_DIR" && patch -p1 -R --forward --silent --dry-run < "$p" ) >/dev/null 2>&1; then
+    if grep -q 'Wine M1 (Phase 5j)' "$SEL4LIBS_VSPACE" 2>/dev/null; then
         log "seL4_libs patch $base ya aplicado, omitiendo."
-    else
-        die "seL4_libs patch $base NO aplica y NO está aplicado · revisá el pin de seL4_libs en deps.lock."
+        continue
     fi
+    ( cd "$SCRIPT_DIR" && patch -p1 --forward --silent < "$p" ) \
+        || die "seL4_libs patch $base falló al aplicar · revisá el pin de seL4_libs en deps.lock."
+    grep -q 'Wine M1 (Phase 5j)' "$SEL4LIBS_VSPACE" \
+        || die "seL4_libs patch $base aplicó pero el marcador no quedó en $SEL4LIBS_VSPACE."
+    log "seL4_libs patch $base aplicado."
 done
 
 # --- 5. Python dependencies para el build de seL4 ---
@@ -315,11 +326,43 @@ mkdir -p tools projects
 ln -snf external/kernel                           kernel
 ln -snf external/seL4_tools/cmake-tool/init-build.sh init-build.sh
 ln -snf ../external/seL4_tools/cmake-tool         tools/cmake-tool
-ln -snf ../external/musllibc                      projects/musllibc
 ln -snf ../external/util_libs                     projects/util_libs
 ln -snf ../external/seL4_libs                     projects/seL4_libs
 ln -snf ../external/sel4runtime                   projects/sel4runtime
 ln -snf ../src                                    projects/sotOs
+
+# projects/musllibc must be a REAL directory, not a symlink like its siblings.
+#
+# seL4's musllibc build glue runs `cp -a ${MUSLLIBC_PATH} src/`, and `cp -a`
+# implies -d (preserve links).  With MUSLLIBC_PATH pointing at a symlink, cp
+# tries to RECREATE the symlink under the name `src/` and dies with
+#
+#     cp: cannot create symbolic link 'src/': No such file or directory
+#
+# so `just build` cannot get past target 4 of 791 on any tree where musllibc is
+# not already populated in .sel4_cache/ — i.e. on every clean checkout.  A tree
+# that has built before hides this completely, because the cache short-circuits
+# the musllibc build entirely.  Every other projects/* entry is consumed as a
+# CMake subdirectory and is fine as a symlink; only this one is copied.
+#
+# 15 MB, re-copied only when the pin moves.
+musl_rev="$(git -C "$EXT_DIR/musllibc" rev-parse HEAD)"
+if [[ -L projects/musllibc || ! -f projects/.musllibc.rev ]] ||
+   [[ "$(cat projects/.musllibc.rev 2>/dev/null)" != "$musl_rev" ]]; then
+    rm -rf projects/musllibc
+    cp -a "$EXT_DIR/musllibc" projects/musllibc \
+        || die "no se pudo materializar projects/musllibc"
+    # Drop .git as well.  The same glue then runs `rm -f src/.git`, which
+    # assumes .git is a FILE — true under Google's `repo` tool (where it is a
+    # pointer into .repo/) and false for an ordinary clone, where it is a
+    # directory and `rm -f` fails with "Is a directory".  The musllibc build
+    # needs the source, not the history.
+    rm -rf projects/musllibc/.git
+    printf '%s' "$musl_rev" > projects/.musllibc.rev
+    log "projects/musllibc materializado como directorio real (${musl_rev:0:12})"
+else
+    log "projects/musllibc ya materializado en ${musl_rev:0:12}, omitiendo."
+fi
 
 # --- 8. Static CPython 3.12 para el binstore ---
 # El runtime intercepta `python` y spawnea python3.12-static desde el binstore
