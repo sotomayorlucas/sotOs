@@ -820,7 +820,7 @@ test:
     set +e; failed=""; pass=0; total=0; \
     for t in test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-inbound-http-unit \
-             test-persona-kernel-unit \
+             test-persona-kernel-unit test-dpkg-pkgdb-unit \
              test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
@@ -850,6 +850,17 @@ test-persona-kernel-unit:
     cc -std=c11 -Wall -Wextra -I include src/lucas/persona_kernel.c \
        src/test/persona_kernel_host/test_persona_kernel.c -o /tmp/test_persona_kernel
     /tmp/test_persona_kernel
+
+# Deception gate · the Debian-persona dpkg facade's package set.  `dpkg -l <pkg>`
+# used to parse the package argument and then print the whole ten-row table, so a
+# recon `dpkg -l nginx` answered like no real Debian box does.  gcc had flagged it
+# for as long as it existed ("variable 'qpkg' set but not used") and nothing was
+# reading that warning; this pins the matching so it cannot silently go back to
+# listing everything.
+test-dpkg-pkgdb-unit:
+    cc -std=c11 -Wall -Wextra -I include src/orch/dpkg_pkgdb.c \
+       src/test/dpkg_pkgdb_host/test_dpkg_pkgdb.c -o /tmp/test_dpkg_pkgdb
+    /tmp/test_dpkg_pkgdb
 
 # Deception gate · the :80 honeypot face.  Asserts nginx fidelity (byte-exact
 # index, HEAD without a body, 404 on unknown paths) rather than merely valid

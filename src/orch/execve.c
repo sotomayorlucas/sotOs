@@ -16,6 +16,7 @@
 #include <orch/pipe.h>
 #include <orch/proto.h>        /* Spec B · ANOMALY_EV_EXEC */
 #include <sotabi/proto.h>      /* sotctl-native arc · SOTABI_OP_* (the native CLI launcher) */
+#include <orch/dpkg_pkgdb.h>  /* Debian-persona package set + `dpkg -l` matching */
 #include <lucas/persona_session.h> /* 2nd-persona · persona-aware apt/apk facades */
 #include <lucas/syscalls.h>
 #include <lucas/anomaly.h>    /* Spec B · anomaly_forward_sync / apply_reply_tier */
@@ -585,8 +586,13 @@ static int execve_caller_is_debian(lucas_state_t *st) {
  * installed) and `dpkg --version`.  Synthetic + coherent with the prod-app-server
  * persona (nginx/postgresql/openssh).  Only fires for a Debian-persona session;
  * the operator/compat dpkg -i path (cow_session 0) still runs the REAL dpkg.
+ *
+ * Returns the process exit code, which the caller passes to exit_group.  It used
+ * to be void and the caller hardcoded 0, so every recon path "succeeded" — real
+ * dpkg exits 1 when a -l pattern matches nothing and 2 on a usage error, and an
+ * attacker scripting `dpkg -l foo && …` reads that.
  */
-static void execve_dpkg_facade(lucas_state_t *st, const char *const argv[]) {
+static int execve_dpkg_facade(lucas_state_t *st, const char *const argv[]) {
     /* find the first non-flag-ish action.  dpkg's actions are -l/-L/-s/-i/-r and
      * the long --list/--status/--install/--version/--print-architecture. */
     int want_version = 0, want_list = 0, want_arch = 0, want_foreign_arch = 0;
@@ -599,7 +605,7 @@ static void execve_dpkg_facade(lucas_state_t *st, const char *const argv[]) {
          * facade fell through to the "need an action option" usage line + exit 0;
          * apt's AssertFeature only checks the exit code so that was 'supported',
          * but the spurious stderr is a tell.  Recognise + succeed silently. */
-        if (!strncmp(a, "--assert-", 9)) return;
+        if (!strncmp(a, "--assert-", 9)) return 0;
         if (!strcmp(a, "--version")) { want_version = 1; }
         else if (!strcmp(a, "-l") || !strcmp(a, "--list")) { want_list = 1; if (argv[i+1] && argv[i+1][0] != '-') qpkg = argv[++i]; }
         else if (!strcmp(a, "--print-architecture")) { want_arch = 1; }
@@ -612,45 +618,75 @@ static void execve_dpkg_facade(lucas_state_t *st, const char *const argv[]) {
      * and exits 0.  Without this, the facade fell through to the "need an action
      * option" usage line, which apt treated as a fatal dpkg error and aborted
      * the whole update.  Print an empty list (success). */
-    if (want_foreign_arch) { return; }
+    if (want_foreign_arch) { return 0; }
     if (want_version) {
         lucas_console_emit_kstr(st,
             "Debian 'dpkg' package management program version 1.22.21 (amd64).\n"
             "This is free software; see the GNU General Public License version 2 or\n"
             "later for copying conditions. There is NO warranty.\n");
-        return;
+        return 0;
     }
-    if (want_arch) { lucas_console_emit_kstr(st, "amd64\n"); return; }
+    if (want_arch) { lucas_console_emit_kstr(st, "amd64\n"); return 0; }
     if (status_pkg) {
+        /* -s used to answer "Status: install ok installed · Version: 1.0" for
+         * ANY name.  Two problems: it claimed every package on earth was
+         * installed, and its version contradicted the one `dpkg -l` reports for
+         * the same package (nginx 1.26.0-2 vs 1.0).  A host that disagrees with
+         * itself across two commands is a louder tell than either answer being
+         * wrong on its own, so both read the same table now. */
+        const dpkg_pkg_t *pk = dpkg_pkg_find(status_pkg);
+        if (!pk) {
+            snprintf(line, sizeof(line),
+                "dpkg-query: package '%s' is not installed and no information is available\n"
+                "Use dpkg --info (= dpkg-deb --info) to examine archive files.\n",
+                status_pkg);
+            lucas_console_emit_kstr(st, line);
+            return 1;
+        }
+        /* dpkg reports the bare name in Package: and the qualifier in Architecture:. */
+        char pname[64];
+        const char *colon = strchr(pk->name, ':');
+        if (colon && (size_t)(colon - pk->name) < sizeof(pname)) {
+            size_t bl = (size_t)(colon - pk->name);
+            memcpy(pname, pk->name, bl); pname[bl] = '\0';
+        } else {
+            snprintf(pname, sizeof(pname), "%s", pk->name);
+        }
         snprintf(line, sizeof(line),
             "Package: %s\nStatus: install ok installed\nPriority: optional\n"
-            "Architecture: amd64\nVersion: 1.0\n", status_pkg);
+            "Architecture: amd64\nVersion: %s\nDescription: %s\n",
+            pname, pk->version, pk->desc);
         lucas_console_emit_kstr(st, line);
-        return;
+        return 0;
     }
     if (want_list) {
-        lucas_console_emit_kstr(st,
-            "Desired=Unknown/Install/Remove/Purge/Hold\n"
-            "| Status=Not/Inst/Conf-files/Unpacked/halF-conf/Half-inst/trig-aWait/Trig-pend\n"
-            "|/ Err?=(none)/Reinst-required (Status,Err: uppercase=bad)\n"
-            "||/ Name                     Version            Architecture Description\n"
-            "+++-========================-==================-============-=========================================\n"
-            "ii  apt                      2.9.18             amd64        commandline package manager\n"
-            "ii  bash                     5.2.21-2.1         amd64        GNU Bourne Again SHell\n"
-            "ii  coreutils                9.7-3              amd64        GNU core utilities\n"
-            "ii  dpkg                     1.22.21            amd64        Debian package management system\n"
-            "ii  libc6:amd64              2.41-12            amd64        GNU C Library: Shared libraries\n"
-            "ii  nginx                    1.26.0-2           amd64        small, powerful, scalable web/proxy server\n"
-            "ii  openssh-server           1:9.9p1-3          amd64        secure shell (SSH) server\n"
-            "ii  postgresql-16            16.4-1             amd64        object-relational SQL database\n"
-            "ii  python3                  3.12.6-1           amd64        interactive high-level object-oriented language\n"
-            "ii  sudo                     1.9.15p5-3         amd64        Provide limited super user privileges\n");
-        return;
+        /* Real dpkg-query filters by the pattern.  This facade parsed the
+         * package argument into qpkg and then printed the whole table anyway,
+         * so `dpkg -l nginx` answered with ten packages — a tell, and one the
+         * compiler had been reporting all along as "qpkg set but not used".
+         * On no match dpkg prints the error alone, without the table header. */
+        size_t npkg = 0;
+        const dpkg_pkg_t *pkgs = dpkg_pkgdb(&npkg);
+        int hits = 0;
+        for (size_t k = 0; k < npkg; ++k)
+            if (dpkg_name_matches(qpkg, pkgs[k].name)) hits++;
+        if (hits == 0) {
+            snprintf(line, sizeof(line),
+                     "dpkg-query: no packages found matching %s\n", qpkg ? qpkg : "");
+            lucas_console_emit_kstr(st, line);
+            return 1;   /* real dpkg-query exits 1 when nothing matched */
+        }
+        lucas_console_emit_kstr(st, dpkg_list_header());
+        for (size_t k = 0; k < npkg; ++k)
+            if (dpkg_name_matches(qpkg, pkgs[k].name))
+                lucas_console_emit_kstr(st, pkgs[k].row);
+        return 0;
     }
     /* -i / -r / bare → dpkg's terse usage line (a recon `dpkg` with no args). */
     lucas_console_emit_kstr(st,
         "dpkg: error: need an action option\n"
         "\nType dpkg --help for help about installing and deinstalling packages [*];\n");
+    return 2;   /* dpkg exits 2 on a usage error, not 0 */
 }
 
 /* `ip` (busybox iproute2) opens a real AF_NETLINK socket, which LUCAS rejects →
@@ -1043,8 +1079,8 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                     uint64_t, uint64_t, uint64_t, uint64_t);
                 printf("[execve] pid=%d · '%s' → Debian dpkg facade (recon)\n", st->synthetic_pid, base);
-                execve_dpkg_facade(st, argv);
-                return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
+                int dprc = execve_dpkg_facade(st, argv);
+                return lucas_sys_exit_group(st, (uint64_t)dprc, 0, 0, 0, 0, 0);
             }
             printf("[execve] pid=%d · '%s' install-action → REAL dpkg (contained)\n",
                    st->synthetic_pid, base);
