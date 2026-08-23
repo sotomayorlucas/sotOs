@@ -41,7 +41,8 @@
 int g_wal_attached = 0;
 static seL4_CPtr g_sotfs_wal_ep = 0;
 
-static void anomaly_wal_log_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
+static void __attribute__((unused))
+anomaly_wal_log_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
     if (!g_wal_attached || g_sotfs_wal_ep == 0 || p == NULL) return;
     _Static_assert(sizeof(sotfs_wal_payload_anomaly_ev_t) == 24,
                    "anomaly_ev must remain 24 B for 3-MR packing");

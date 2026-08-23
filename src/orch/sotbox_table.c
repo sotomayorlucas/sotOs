@@ -63,7 +63,10 @@ int sotbox_pid_has_real_tcb(int synthetic_pid) {
     if (synthetic_pid <= 0) return 0;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = g_slots[i];
-        if (st && st->synthetic_pid == (uint32_t)synthetic_pid && st->client_tcb)
+        /* No cast: lucas_state_t::synthetic_pid is `int` (lucas/state.h), so the
+         * (uint32_t) that used to sit on the right was what CREATED the
+         * signedness mismatch rather than silencing one. */
+        if (st && st->synthetic_pid == synthetic_pid && st->client_tcb)
             return 1;
     }
     return 0;

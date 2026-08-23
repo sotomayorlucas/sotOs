@@ -258,10 +258,13 @@ static void handle_icmp(const uint8_t *frame, size_t len)
 {
     if (len < 14 + 20 + 8) return;   /* eth + ip_hdr_min + icmp_hdr */
 
-    const struct eth_hdr  *eth  = (const struct eth_hdr *)frame;
     const struct ipv4_hdr *ip   = (const struct ipv4_hdr *)(frame + 14);
     uint8_t ihl = (ip->ihl_ver & 0x0Fu) * 4u;
-    if (ihl < 20 || len < 14 + ihl + 8) return;
+    /* (size_t) on the bound: `len` is size_t and `14 + ihl + 8` promotes to
+     * int, so the comparison was signed-vs-unsigned.  The value cannot go
+     * negative (ihl is 0..60), but this is attacker-supplied framing and the
+     * guard should not rely on that reasoning holding after an edit. */
+    if (ihl < 20 || len < (size_t)(14 + ihl + 8)) return;
 
     /* Only handle ICMP (proto 1). */
     if (ip->proto != 1) return;

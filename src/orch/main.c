@@ -3976,8 +3976,13 @@ int main(int argc, char *argv[]) {
                     uint32_t procd_slot = 0, procd_synthetic_pid = 0;
                     /* comm · basename of argv0 (the program the sotbox runs),
                      * falling back to the requested binname. */
+                    /* `spawn_argv &&` dropped: it is a stack array
+                     * (const char *spawn_argv[16]), so the address is never
+                     * NULL and the term was always true — -Waddress flags it.
+                     * The load-bearing guards are argc > 0 and the element
+                     * check, both of which stay. */
                     const char *spawn_comm = orch_basename(
-                        (msg.argc > 0 && spawn_argv && spawn_argv[0])
+                        (msg.argc > 0 && spawn_argv[0])
                             ? spawn_argv[0] : msg.binname);
                     /* PR 6 carry-over · root-driven SPAWN has no parent
                      * sotbox; pass 0 to mean "init".  Procd interprets
@@ -5142,8 +5147,10 @@ int main(int argc, char *argv[]) {
                                                                   uint32_t *,
                                                                   uint32_t *);
                                     uint32_t procd_slot = 0, procd_synthetic_pid = 0;
+                                    /* `s_argv &&` dropped · same always-true
+                                     * array-address term as above. */
                                     const char *s_spawn_comm = orch_basename(
-                                        (s_msg.argc > 0 && s_argv && s_argv[0])
+                                        (s_msg.argc > 0 && s_argv[0])
                                             ? s_argv[0] : s_msg.binname);
                                     /* PR 6 carry-over · sotShell-nested
                                      * SPAWN should pass sotShell's procd slot

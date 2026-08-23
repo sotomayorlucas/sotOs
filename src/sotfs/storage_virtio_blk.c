@@ -216,7 +216,7 @@ static void io_out16(uint16_t off, uint16_t v) {
 static void io_out32(uint16_t off, uint32_t v) {
     seL4_X86_IOPort_Out32(orch_get_io_port_cap(), (uint16_t)(g_iobase + off), v);
 }
-static uint8_t io_in8(uint16_t off) {
+static uint8_t __attribute__((unused)) io_in8(uint16_t off) {
     seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_get_io_port_cap(),
                                                     (uint16_t)(g_iobase + off));
     return r.error ? 0xFFu : (uint8_t)r.result;

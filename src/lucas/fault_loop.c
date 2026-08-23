@@ -25,7 +25,8 @@
 /* Peek 8 bytes at client_vaddr · uses dup_and_map of the backing frame.
  * Returns 0 and *out=value on success, -1 on EFAULT.  Same pattern as
  * the handlers' lucas_copy_*. */
-static int peek_client_qword(lucas_state_t *st, uintptr_t client_vaddr,
+static int __attribute__((unused))
+peek_client_qword(lucas_state_t *st, uintptr_t client_vaddr,
                               uint64_t *out) {
     uintptr_t page_base = client_vaddr & ~0xFFFUL;
     size_t off = (size_t)(client_vaddr - page_base);

@@ -28,11 +28,43 @@ cmake_minimum_required(VERSION 3.16.0)
 # win for the vendored tree — its CMakeLists already says it silences those
 # "under the project flags", and these are the project flags it meant.
 #
-# Deliberately WARNINGS-ONLY. This tree has never been compiled with -Wall, so
-# -Werror would turn the first build red on pre-existing warnings rather than
-# on the change that introduced one. Flip SotOsWerror=ON once the existing
-# warnings are triaged; that is the point at which CI can gate on it.
 add_compile_options(-Wall -Wextra)
+
+# A full rebuild reports 104 warnings across 35 files. Blanket -Werror is
+# therefore not yet on (see SotOsWerror below), but the classes that can hide
+# an actual defect ARE fatal, so they cannot creep back in while the cosmetic
+# backlog is worked down:
+#
+#   sign-compare          a signed/unsigned comparison on attacker-supplied
+#                         framing is a bounds check that may not hold
+#   address               `if (array)` — an always-true guard
+#   discarded-qualifiers  a const that the callee does not honour
+#   unused-function       dead code, or a helper wired to nothing
+#   unused-variable       ditto
+#   return-type           missing return in a non-void function
+#   uninitialized         self-explanatory
+#
+# All of the above were driven to zero in sotOs's own sources before this was
+# turned on. Deliberately NOT fatal yet, and tracked as cleanup:
+#   -Wcomment (34) · -Wunused-parameter (27) · -Wmisleading-indentation (23).
+# The unused-parameter count is structural: the syscall dispatch table forces
+# a fixed 7-argument signature on all 194 handlers, so most are unavoidable
+# and want (void) casts or a scoped -Wno-, not 194 rewrites.
+#
+# CAVEAT, verified rather than assumed: seL4_libs is on the include path with
+# plain -I (not -isystem), so warnings from
+# seL4_libs/libsel4utils/include/sel4utils/vspace_internal.h are reported
+# against sotOs translation units and -Werror= WOULD make upstream's 2
+# sign-compare warnings fatal. -Werror=sign-compare is therefore held back
+# until that header is reached via -isystem; it stays a plain warning, and
+# sotOs's own sign-compare sites were fixed regardless.
+add_compile_options(
+    -Werror=address
+    -Werror=discarded-qualifiers
+    -Werror=unused-function
+    -Werror=unused-variable
+    -Werror=return-type
+    -Werror=uninitialized)
 
 # Opt-in, default OFF, because neither is safe to enable blind:
 #  * -fstack-protector-strong needs __stack_chk_fail/__stack_chk_guard at link

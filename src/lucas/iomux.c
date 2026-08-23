@@ -87,7 +87,11 @@ struct lx_pollfd {
  * STDIO is always writable; never readable (no real input source yet). */
 static int iomux_fd_ready(lucas_state_t *st, int fd) {
     if (fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
-    const lucas_fd_t *e = &st->fds[fd];
+    /* NOT const: the wayland branch calls lucas_wl_try_stage_input(), which
+     * legitimately MUTATES this fd — it synthesizes wl_pointer wire events into
+     * e->wl_rx at poll time (see the comment on that call).  The const was a
+     * lie the compiler had to be told to ignore. */
+    lucas_fd_t *e = &st->fds[fd];
     switch (e->kind) {
         case LUCAS_FD_STDIO: {
             /* stdout/stderr always writable. stdin (fd 0) is readable when the

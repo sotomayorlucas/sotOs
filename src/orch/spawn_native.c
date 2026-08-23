@@ -144,7 +144,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
         sel4utils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
         /* Neutralise PT_PHDR so muslc does not relocate the phdr block (the
          * exact fixup the auto-load path applies · process.c:578-590). */
-        for (uint32_t i = 0; i < child.num_elf_phdrs; i++) {
+        for (int i = 0; i < child.num_elf_phdrs; i++) {
             if (child.elf_phdrs[i].p_type == PT_PHDR) {
                 child.elf_phdrs[i].p_type = PT_NULL;
             }
@@ -343,7 +343,7 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
             return -1;
         }
         sel4utils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
-        for (uint32_t i = 0; i < child.num_elf_phdrs; i++)
+        for (int i = 0; i < child.num_elf_phdrs; i++)
             if (child.elf_phdrs[i].p_type == PT_PHDR)
                 child.elf_phdrs[i].p_type = PT_NULL;
     } else {

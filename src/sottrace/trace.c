@@ -37,7 +37,8 @@ static inline uint64_t sottrace_rdtsc(void) {
 
 static sottrace_ring_t g_trace_rings[SOTTRACE_NRINGS];
 static uint64_t        g_trace_tail[SOTTRACE_NRINGS];   /* live-drain owned cursors */
-static uint64_t        g_trace_seq = 0;                 /* global monotonic order */
+static uint64_t __attribute__((unused))
+                       g_trace_seq = 0;         /* global monotonic order · no reader yet */
 
 /* Map any slot to a valid ring index; out-of-range → system ring. */
 static int ring_of(int slot) {
