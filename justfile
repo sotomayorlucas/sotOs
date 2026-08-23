@@ -1202,6 +1202,16 @@ test-union-unit:
 tls13-gate:
     bash tools/tls13-gate.sh
 
+# Adversarial deception probe · the gate that plays the attacker rather than
+# checking the honeypot's own logs.  Credential discipline, advertised-vs-real
+# limits, identity coherence across surfaces, no self-naming in guest-visible
+# output, EPERM-not-ENOSYS refusals.  Boots headless; NO pkill.
+#
+# GOOD_USER / GOOD_PASS override the credential for an installation that ran
+# scripts/gen-ssh-creds.sh:  just deception-probe   ·   GOOD_PASS=s3cret just deception-probe
+deception-probe:
+    bash tools/deception-probe-gate.sh
+
 # v1.0.0-rc1 · validate the whole deception host (v0.84→v0.99 composes, no regress).
 v1-rc1:
     bash scripts/v1.0-rc1-validate.sh
