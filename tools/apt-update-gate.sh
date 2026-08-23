@@ -4,10 +4,16 @@
 # update against http://deb.debian.org/debian trixie main; the index downloads +
 # decompresses + populates /var/lib/apt/lists CONTAINED in the per-session upper.
 # Session 1 (Alpine) + the operator stay pristine.
-# NETWORK-GATED: if the archive/egress is unreachable, SKIP (exit 0).
+# NETWORK-GATED, with a discriminator: an unreachable archive is a SKIP only
+# when the HOST also has no egress.  If the host can reach the internet and the
+# guest could not, that is a FAIL — see tools/lib/host-egress.sh.
 # Exit: 0=PASS/SKIP, 1=FAIL, 2=missing image, 3=BLOCKED (operator QEMU live).
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
+# shared host-egress discriminator: a guest that cannot reach the network is
+# only a SKIP when the HOST cannot either (see tools/lib/host-egress.sh).
+. "$(dirname "$0")/lib/host-egress.sh"
+
 PORT=18030
 SLOG=/tmp/sotos-apt-update-serial.log
 ALOG=/tmp/sotos-apt-update-sessA.log
@@ -54,7 +60,7 @@ run_ssh "$BLOG" \
 sleep 2; kill "$QPID" 2>/dev/null
 
 if LC_ALL=C grep -qaiE 'Temporary failure resolving|Could not resolve|Cannot initiate|Failed to fetch.*Connection|Network is unreachable' "$BLOG"; then
-  say "[apt-update] SKIP · Debian archive unreachable from the guest egress (network-gated)"; exit 0; fi
+  guest_net_verdict "apt-update" "$BLOG"; fi
 
 # RESOLVED BLOCKER (Task 4) · the original "DynamicMMap (Cannot allocate memory) /
 # cspace exhausted (8192/8192)" death is FIXED — apt/apt-get/apt-cache now route

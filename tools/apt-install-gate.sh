@@ -8,6 +8,10 @@
 # Exit: 0=PASS/SKIP, 1=FAIL, 2=missing image, 3=BLOCKED (operator QEMU live).
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
+# shared host-egress discriminator: a guest that cannot reach the network is
+# only a SKIP when the HOST cannot either (see tools/lib/host-egress.sh).
+. "$(dirname "$0")/lib/host-egress.sh"
+
 PORT=18031
 PKG="${1:-hello}"
 MEM="${SOTOS_MEM:-8192}"   # dpkg-unpack fork eager-copies the ~156MB apt cache → needs a 4th heavy arena
@@ -92,7 +96,7 @@ sleep 2; kill "$QPID" 2>/dev/null
 # ---- verdict ----
 bg(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$BLOG" 2>/dev/null | grep -acE "$1"; }
 if LC_ALL=C grep -qaiE 'Temporary failure resolving|Could not resolve|Network is unreachable' "$BLOG"; then
-  say "[apt-install] SKIP · archive unreachable (network-gated)"; exit 0; fi
+  guest_net_verdict "apt-install" "$BLOG"; fi
 
 say ""; say "==== apt-get install $PKG proof (real archive · contained) ===="
 LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$BLOG" | grep -aiE \
