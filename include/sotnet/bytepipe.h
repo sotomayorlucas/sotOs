@@ -32,8 +32,24 @@
  * DECRYPTED shell stream between net-synth (SSH crypto) and orch (busybox).
  * SHELL_IN  (net-synth -> orch/busybox stdin):  RW->net-synth, RO->orch.
  * SHELL_OUT (orch/busybox stdout -> net-synth):  RW->orch, RO->net-synth. */
-#define BYTEPIPE_SHELL_IN_VADDR  0xE00000000UL   /* net-synth writes decrypted keystrokes, orch/busybox reads */
-#define BYTEPIPE_SHELL_OUT_VADDR 0xF00000000UL   /* orch/busybox writes shell output, net-synth reads */
+/* SSH canary shell rings · one PAIR PER CONCURRENT SESSION.
+ *
+ * These carry raw bytes with no connection tag, so one pair can serve exactly
+ * one live shell: net-synth routes whatever it pulls from shell_out to the
+ * single connection that owns the ring.  That is why a second concurrent shell
+ * used to be refused outright with CHANNEL_FAILURE — a real sshd grants it, so
+ * the refusal is a tell, and it shows up under exactly the condition an exposed
+ * honeypot meets: two visitors at once.
+ *
+ * Rather than tag the stream, give each session its own pair.  16 MiB of stride
+ * between slots against a 64 KiB region leaves the layout obviously
+ * non-overlapping; slot 0 keeps the original addresses so nothing that only
+ * knows about one shell has to change. */
+#define BYTEPIPE_SHELL_SLOTS  2u
+#define BYTEPIPE_SHELL_IN_VADDR_N(i)  (0xE00000000UL + (unsigned long)(i) * 0x1000000UL)
+#define BYTEPIPE_SHELL_OUT_VADDR_N(i) (0xF00000000UL + (unsigned long)(i) * 0x1000000UL)
+#define BYTEPIPE_SHELL_IN_VADDR   BYTEPIPE_SHELL_IN_VADDR_N(0)
+#define BYTEPIPE_SHELL_OUT_VADDR  BYTEPIPE_SHELL_OUT_VADDR_N(0)
 
 /* Control markers carried as the `local_port` of a 0-or-tiny frame.  Real
  * listen ports are 22/80/443 (< 0xFF00), so the 0xFF00-0xFFFF high range is
