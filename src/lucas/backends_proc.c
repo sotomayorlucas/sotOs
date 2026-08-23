@@ -296,26 +296,19 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                             le.pid, le.pid, 1000 + le.pid * 7);
                         h->buf_len = (k > 0) ? (size_t)k : 0;
                     } else if (strcmp(rest, "/status") == 0) {
-                        /* LIVE session process (truth-core), not the synthetic
-                         * table.  Uid 0 is coherent here: lucas_persona_uid0()
-                         * returns 1 whenever cow_session != 0, so a honey SSH
-                         * session's getuid() also reports 0.  The synthetic
-                         * table's own /status further down already derives
-                         * uid and VmRSS per process. */
+                        /* LIVE session process (truth_proc_entry), NOT the
+                         * synthetic table.  Uid 0 is coherent here:
+                         * lucas_persona_uid0() returns 1 whenever
+                         * cow_session != 0, so a honey SSH session's own
+                         * getuid() reports 0 as well.  The synthetic table's
+                         * /status further down already derives uid per process
+                         * (sp->uid — 70 for the postgres cluster) and a per-pid
+                         * VmRSS, so the two are not the same code path and an
+                         * audit note about one does not apply to the other. */
                         int k = snprintf(h->buf, sizeof(h->buf),
-                            "Name:	%s
-State:	%c (%s)
-Tgid:	%d
-Pid:	%d
-"
-                            "PPid:	%d
-TracerPid:	0
-Uid:	0	0	0	0
-"
-                            "Gid:	0	0	0	0
-VmRSS:	  2048 kB
-Threads:	1
-",
+                            "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nPid:\t%d\n"
+                            "PPid:\t%d\nTracerPid:\t0\nUid:\t0\t0\t0\t0\n"
+                            "Gid:\t0\t0\t0\t0\nVmRSS:\t  2048 kB\nThreads:\t1\n",
                             le.comm, le.state,
                             (le.state == 'R') ? "running" : "sleeping",
                             le.pid, le.pid, le.ppid);
@@ -722,15 +715,19 @@ Threads:	1
 
     /* /self/environ · NUL-separated · attackers read it for secrets. */
     if (strcmp(path, "/self/environ") == 0) {
-        /* SHELL used to be a hardcoded /bin/bash for every persona.  Under the
-         * Alpine persona that contradicts /etc/passwd, which serves
-         * "root:x:0:0:root:/root:/bin/ash" — backends_static.c even comments
-         * the line "stock Alpine · busybox ash, not bash".  `cat /etc/passwd`
-         * followed by `cat /proc/self/environ` is a two-command check, and the
-         * environment block is one of the first things an attacker reads
-         * looking for secrets.
-         *
-         * Resolved from the caller's persona, same source as everything else. */
+        /* SHELL was a hardcoded /bin/bash for every persona.  Under Alpine that
+         * contradicts the /etc/passwd this same system serves —
+         * "root:x:0:0:root:/root:/bin/ash", a line backends_static.c itself
+         * annotates "stock Alpine · busybox ash, not bash".  `cat /etc/passwd`
+         * then `cat /proc/self/environ` is a two-command check, and the
+         * environment block is among the first things an attacker reads. */
+        static const char env_ash[] =
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
+            "TERM=xterm\0HOME=/root\0USER=root\0LOGNAME=root\0SHELL=/bin/ash\0PWD=/root\0";
+        static const char env_bash[] =
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
+            "TERM=xterm\0HOME=/root\0USER=root\0LOGNAME=root\0SHELL=/bin/bash\0PWD=/root\0";
+
         proc_state_t *pse = (proc_state_t *)backend;
         struct lucas_state *ste = pse ? pse->st : NULL;
         extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
@@ -738,23 +735,14 @@ Threads:	1
         int deb = (ste && ste->cow_session != 0 &&
                    lucas_persona_session_get(ste->cow_session, &pce) &&
                    pce.profile == LUCAS_PERSONA_DEBIAN);
-        const char *sh = deb ? "/bin/bash" : "/bin/ash";
+        const char *env = deb ? env_bash : env_ash;
+        size_t env_sz  = deb ? sizeof(env_bash) : sizeof(env_ash);
 
         int rc = alloc_handle(1, &h);
         if (rc) return rc;
-        /* NUL-separated, exactly as the kernel stores it. */
-        size_t eo = 0;
-        #define ENV_PUT(s) do { size_t _l = strlen(s) + 1; \
-            if (eo + _l <= sizeof(h->buf)) { memcpy(h->buf + eo, (s), _l); eo += _l; } } while (0)
-        ENV_PUT("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
-        ENV_PUT("TERM=xterm");
-        ENV_PUT("HOME=/root");
-        ENV_PUT("USER=root");
-        ENV_PUT("LOGNAME=root");
-        { char shbuf[32]; snprintf(shbuf, sizeof shbuf, "SHELL=%s", sh); ENV_PUT(shbuf); }
-        ENV_PUT("PWD=/root");
-        #undef ENV_PUT
-        h->buf_len = eo;
+        if (env_sz > sizeof(h->buf)) env_sz = sizeof(h->buf);
+        memcpy(h->buf, env, env_sz);
+        h->buf_len = env_sz;   /* NOT sizeof(env): env is a pointer now */
         *out_handle = h;
         return 0;
     }
