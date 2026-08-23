@@ -812,7 +812,8 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-entropy-unit test-elf-validate-unit test-sotlibc-unit \
+    for t in test-entropy-unit test-elf-validate-unit test-curvature-unit \
+             test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit \
@@ -832,6 +833,17 @@ test:
         printf '\033[1;31mFAILED:\033[0m%s\n' "$failed"; exit 1; \
     fi; \
     printf '\033[1;32mALL HOST TESTS PASS\033[0m\n'
+
+# Detector gate · Forman-Ricci curvature.  Pins the values against an
+# INDEPENDENT naive reference implemented inside the test, which is what makes
+# the algorithm safe to tune: the oracle does not move when production does.
+# There was no test for this at all, and the curvature score is what the
+# ransomware / lateral-movement detector fires on.
+test-curvature-unit:
+    cc -std=c11 -Wall -Wextra -I include src/sotfs/graph.c src/sotfs/graph_curvature.c \
+       src/sotfs/blkdev.c src/sotos/string.c \
+       src/test/curvature_host/test_curvature.c -o /tmp/test_curvature
+    /tmp/test_curvature
 
 # Key-material gate · host suite for the orch entropy service's fail-closed
 # contract: orch_entropy_fill() must refuse rather than hand out bytes it

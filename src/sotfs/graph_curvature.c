@@ -16,6 +16,7 @@
  *   - Exfil staging → positive-κ spike in /tmp.
  */
 #include <sotfs/graph_curvature.h>
+#include <string.h>   /* memset · the neighbour-mark scratch below */
 #include <stdio.h>
 #include <stdint.h>
 
@@ -38,9 +39,23 @@ int sotfs_curvature_exempt(uint32_t pid) { (void)pid; return 0; }
 
 extern sotfs_graph_t *backends_sotfs_get_graph(void);  /* exposed by backends_sotfs */
 
-/* Degree of node n (count of edges where parent_id == n OR child_id == n). */
+/* Scratch shared by the routines below.  This module is only ever entered from
+ * orch's single thread (the fault loop), so one set of buffers is safe and
+ * keeps ~6 KiB off the stack.  Values are always rebuilt before use. */
+static uint8_t s_nx[SOTFS_MAX_INODES + 1];
+static uint8_t s_ny[SOTFS_MAX_INODES + 1];
+static int     s_deg[SOTFS_MAX_INODES + 1];
+static int     s_deg_valid;   /* 1 only while recompute_all owns s_deg */
+
+/* Degree of node n (count of edges where parent_id == n OR child_id == n).
+ *
+ * Uses the table recompute_all builds when it is valid, so a full pass costs
+ * one O(E) degree sweep instead of two O(E) scans per edge.  Outside that
+ * window it falls back to the direct scan, so sotfs_graph_curvature_forman()
+ * remains correct when called on its own. */
 static int degree(const sotfs_graph_t *g, int n)
 {
+    if (s_deg_valid && n >= 1 && n <= SOTFS_MAX_INODES) return s_deg[n];
     int d = 0;
     for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
         if (g->edges[i].id == 0) continue;
@@ -57,21 +72,34 @@ static int triangles_through(const sotfs_graph_t *g, int edge_id)
     const sotfs_edge_t *e = &g->edges[edge_id - 1];
     if (e->id == 0) return 0;
     int x = e->parent_id, y = e->child_id;
+
+    /* Mark the neighbours of x and of y in ONE pass over the edge table, then
+     * intersect.  The previous shape was a nested scan — for each of the N
+     * candidate nodes it re-walked all E edges — making this O(N*E) per edge
+     * and recompute_all() O(E*N*E): with the current caps (N=1024, E=2048)
+     * that is ~4.3e9 inner steps per filesystem mutation, on a path an
+     * attacker drives simply by writing files.  Marking is O(E), the
+     * intersection is O(N), and the result is identical (verified edge by edge
+     * against an independent reference in src/test/curvature_host). */
+    memset(s_nx, 0, sizeof(s_nx));
+    memset(s_ny, 0, sizeof(s_ny));
+    for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
+        const sotfs_edge_t *e2 = &g->edges[i];
+        if (e2->id == 0) continue;
+        int p = e2->parent_id, c = e2->child_id;
+        int p_ok = (p >= 1 && p <= SOTFS_MAX_INODES);
+        int c_ok = (c >= 1 && c <= SOTFS_MAX_INODES);
+        if (p == x && c_ok) s_nx[c] = 1;
+        if (c == x && p_ok) s_nx[p] = 1;
+        if (p == y && c_ok) s_ny[c] = 1;
+        if (c == y && p_ok) s_ny[p] = 1;
+    }
+
     int count = 0;
-    /* For each potential common neighbor z, check if both xz and yz are edges. */
     for (int z = 1; z <= SOTFS_MAX_INODES; ++z) {
         if (z == x || z == y) continue;
         if (g->inodes[z - 1].id == 0) continue;
-        int xz_found = 0, yz_found = 0;
-        for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
-            const sotfs_edge_t *e2 = &g->edges[i];
-            if (e2->id == 0) continue;
-            if ((e2->parent_id == x && e2->child_id == z) ||
-                (e2->parent_id == z && e2->child_id == x)) xz_found = 1;
-            if ((e2->parent_id == y && e2->child_id == z) ||
-                (e2->parent_id == z && e2->child_id == y)) yz_found = 1;
-        }
-        if (xz_found && yz_found) ++count;
+        if (s_nx[z] && s_ny[z]) ++count;
     }
     return count;
 }
@@ -92,6 +120,18 @@ double sotfs_graph_curvature_forman(const sotfs_graph_t *g, int edge_id)
 
 void sotfs_graph_curvature_recompute_all(sotfs_graph_t *g)
 {
+    /* Build the degree table once for the whole pass.  Topology does not change
+     * inside this loop, so every degree() below is a lookup rather than a scan
+     * of the edge table — two of which used to run per edge. */
+    memset(s_deg, 0, sizeof(s_deg));
+    for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
+        const sotfs_edge_t *e = &g->edges[i];
+        if (e->id == 0) continue;
+        if (e->parent_id >= 1 && e->parent_id <= SOTFS_MAX_INODES) ++s_deg[e->parent_id];
+        if (e->child_id  >= 1 && e->child_id  <= SOTFS_MAX_INODES) ++s_deg[e->child_id];
+    }
+    s_deg_valid = 1;
+
     for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
         if (g->edges[i].id == 0) {
             g->edges[i].curvature = 0.0;
@@ -99,6 +139,10 @@ void sotfs_graph_curvature_recompute_all(sotfs_graph_t *g)
         }
         g->edges[i].curvature = sotfs_graph_curvature_forman(g, g->edges[i].id);
     }
+
+    /* Drop the table so a later standalone forman() call recomputes degrees
+     * from the live graph instead of trusting a snapshot. */
+    s_deg_valid = 0;
 }
 
 void sotfs_graph_curvature_recompute_local(sotfs_graph_t *g, int node_id)
