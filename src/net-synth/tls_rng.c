@@ -60,21 +60,26 @@ int tls_rng_seed_from_orch(unsigned long orch_ep)
     return 0;
 }
 
+/* PURE predicate.  This deliberately does NOT retry seeding.
+ *
+ * An earlier revision made tls_rng_ready() perform the retry itself, and the
+ * caller in main()'s event loop sat between seL4_Recv() and the seL4_GetMR()
+ * reads that decode the message.  The seL4_Call inside the retry overwrote
+ * those message registers and consumed the reply capability, so EVERY inbound
+ * operation broke — not just the TLS ones.  Measured against the pre-change
+ * tree on the honeypot face: :80 served 321 bytes before, 0 bytes after, with
+ * "inbound HTTP" never reached.  The retry now lives in tls_rng_try_seed(),
+ * which the loop calls before the Recv. */
 int tls_rng_ready(void)
 {
-    if (g_ready) return 1;
-    /* Lazy retry.  net-synth is spawned by root and reaches its first entropy
-     * request BEFORE orch's bootstrap runs orch_entropy_init() — measured on a
-     * real boot: the request was refused at serial line 225 and orch seeded its
-     * pool at line 322.  A one-shot seed at startup therefore left TLS/SSH
-     * disabled for the whole uptime even though RDRAND was available, which is
-     * fail-closed behaving correctly on a false negative.
-     *
-     * Retrying here costs one IPC per call while unseeded and exactly zero
-     * afterwards, and it keeps the refusal meaningful: the ports stay closed
-     * until real entropy actually arrives. */
-    if (g_orch_ep != 0 && tls_rng_seed_from_orch(g_orch_ep) == 0) return 1;
-    return 0;
+    return g_ready;
+}
+
+int tls_rng_try_seed(void)
+{
+    if (g_ready) return 0;
+    if (g_orch_ep == 0) return -1;
+    return tls_rng_seed_from_orch(g_orch_ep);
 }
 
 void tls_rng_fill(uint8_t *buf, size_t len)

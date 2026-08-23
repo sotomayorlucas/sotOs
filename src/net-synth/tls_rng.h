@@ -29,9 +29,20 @@
  * endpoint is absent, or the reply was malformed.  Idempotent. */
 int  tls_rng_seed_from_orch(unsigned long orch_ep);
 
-/* 1 once tls_rng_seed_from_orch() has succeeded.  Entry points that key a
- * session MUST consult this and refuse service when it returns 0. */
+/* 1 once seeding has succeeded.  PURE — never performs IPC, so it is safe to
+ * call from anywhere, including between a seL4_Recv() and the seL4_GetMR()
+ * reads that decode the received message.  Entry points that key a session
+ * MUST consult this and refuse service when it returns 0. */
 int  tls_rng_ready(void);
+
+/* Retry seeding against the endpoint remembered by the first
+ * tls_rng_seed_from_orch() call.  Returns 0 if the pool is (now) seeded.
+ *
+ * PERFORMS IPC (seL4_Call), so it MUST NOT be called while a received message
+ * is still being decoded: the Call overwrites the message registers and
+ * consumes the reply capability.  Call it at the top of the event loop,
+ * before the Recv. */
+int  tls_rng_try_seed(void);
 
 /* Fill `buf[0..len)` with CSPRNG output.  The signature is fixed: this is
  * passed as a function pointer into the TLS 1.3 handshake code. */
