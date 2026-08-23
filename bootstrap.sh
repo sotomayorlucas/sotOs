@@ -11,6 +11,37 @@ log()  { printf '\033[1;34m[sotOs]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[warn]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[err]\033[0m %s\n' "$*" >&2; exit 1; }
 
+# Non-interactive mode · set SOTOS_ASSUME_YES=1 (or pass --yes) to install
+# missing packages without prompting.  CI needs this: the package prompt below
+# reads from stdin, which is why the workflow used to re-implement this script
+# by hand instead of calling it.
+ASSUME_YES="${SOTOS_ASSUME_YES:-0}"
+for arg in "$@"; do
+    case "$arg" in
+        --yes|-y) ASSUME_YES=1 ;;
+        *) die "argumento desconocido: $arg (uso: bootstrap.sh [--yes])" ;;
+    esac
+done
+
+# --- 0. deps.lock · single source of truth for external revisions ----------
+# bootstrap.sh and .github/workflows/smoke.yml both read this file, so the two
+# cannot drift apart.  See deps.lock for the provenance note.
+LOCKFILE="$SCRIPT_DIR/deps.lock"
+[[ -f "$LOCKFILE" ]] || die "falta deps.lock · no se puede fijar ninguna dependencia."
+
+# dep_field <kind> <name> <column>  → prints the field, dies if the record is absent.
+dep_field() {
+    local kind="$1" name="$2" col="$3" out
+    out="$(awk -v k="$kind" -v n="$name" -v c="$col" \
+        '$1 == k && $2 == n { print $c; found = 1; exit } END { exit !found }' \
+        "$LOCKFILE")" \
+        || die "deps.lock: no hay registro '$kind $name'"
+    [[ -n "$out" ]] || die "deps.lock: registro '$kind $name' incompleto"
+    printf '%s' "$out"
+}
+dep_url() { dep_field "$1" "$2" 3; }
+dep_rev() { dep_field "$1" "$2" 4; }
+
 # --- 1. Detectar distro / package manager ---
 . /etc/os-release
 case "${ID:-} ${ID_LIKE:-}" in
@@ -36,7 +67,8 @@ if [[ "$PKG" == dnf ]]; then
         # Para extraer ISOs y firmar
         cpio
         # Packers de sotfs.img (stdlib zip + tarball python-build-standalone)
-        zip zstd
+        # unzip: build-python-stdlib-zip.sh unpacks the stdlib wheel cache with it.
+        zip unzip zstd
         # Útiles
         util-linux
     )
@@ -57,7 +89,8 @@ else
         util-linux
         curl patch
         # Packers de sotfs.img (stdlib zip + tarball python-build-standalone)
-        zip zstd
+        # unzip: build-python-stdlib-zip.sh unpacks the stdlib wheel cache with it.
+        zip unzip zstd
     )
     pkg_installed() { dpkg -s "$1" >/dev/null 2>&1; }
     pkg_install()   { sudo apt-get update && sudo apt-get install -y "$@"; }
@@ -71,49 +104,93 @@ done
 
 if [[ ${#MISSING[@]} -gt 0 ]]; then
     warn "Faltan paquetes: ${MISSING[*]}"
-    read -rp "¿Instalar con sudo $PKG? [y/N] " ans
-    [[ "$ans" =~ ^[Yy]$ ]] || die "Instalá manualmente y volvé."
+    if [[ "$ASSUME_YES" == 1 ]]; then
+        log "--yes · instalando sin preguntar"
+    else
+        read -rp "¿Instalar con sudo $PKG? [y/N] " ans
+        [[ "$ans" =~ ^[Yy]$ ]] || die "Instalá manualmente y volvé."
+    fi
     pkg_install "${MISSING[@]}"
 fi
 
 # --- 3. Carpeta external/ ---
 mkdir -p "$EXT_DIR"
 
-# --- 4. Clonar los 5 repos seL4 ---
-clone_if_missing() {
-    local url="$1" path="$2"
+# --- 4. Clonar los repos seL4, FIJADOS a los SHAs de deps.lock ---
+#
+# The old clone_if_missing() took only (url, path) and ran `git clone --depth 1`
+# with no ref, so it tracked whatever the default branch pointed at that day and
+# left no record of what it got.  clone_pinned() checks out an exact commit and
+# MOVES an existing clone that sits on the wrong one, so a lock bump propagates
+# to developers who already have external/ populated.
+clone_pinned() {
+    local name="$1" path="$EXT_DIR/$1" url rev have
+    url="$(dep_url git "$name")"
+    rev="$(dep_rev git "$name")"
+
     if [[ -d "$path/.git" ]]; then
-        log "$(basename "$path") ya clonado, omitiendo."
-    else
-        log "Clonando $(basename "$path")..."
-        git clone --depth 1 "$url" "$path"
+        have="$(git -C "$path" rev-parse HEAD 2>/dev/null || echo unknown)"
+        if [[ "$have" == "$rev" ]]; then
+            log "$name ya en ${rev:0:12}, omitiendo."
+            return 0
+        fi
+        warn "$name está en ${have:0:12}, deps.lock pide ${rev:0:12} · moviendo"
+        git -C "$path" fetch -q --depth 1 origin "$rev" 2>/dev/null \
+            || git -C "$path" fetch -q origin \
+            || die "$name: no se pudo traer $rev"
+        git -C "$path" checkout -q --detach "$rev" \
+            || die "$name: no se pudo checkoutear $rev"
+        log "$name → ${rev:0:12}"
+        return 0
     fi
+
+    log "Clonando $name @ ${rev:0:12}..."
+    mkdir -p "$path"
+    git -C "$path" init -q
+    git -C "$path" remote add origin "$url"
+    # Fetch the exact object.  GitHub allows fetch-by-SHA; if a mirror does not,
+    # fall back to a full fetch rather than silently taking the branch tip.
+    if ! git -C "$path" fetch -q --depth 1 origin "$rev" 2>/dev/null; then
+        warn "$name: fetch por SHA no soportado por el remoto · fetch completo"
+        git -C "$path" fetch -q origin || die "$name: fetch falló"
+    fi
+    git -C "$path" checkout -q --detach "$rev" \
+        || die "$name: no se pudo checkoutear $rev"
 }
 
-clone_if_missing "https://github.com/seL4/seL4"         "$EXT_DIR/kernel"
-clone_if_missing "https://github.com/seL4/seL4_libs"    "$EXT_DIR/seL4_libs"
-clone_if_missing "https://github.com/seL4/util_libs"    "$EXT_DIR/util_libs"
-clone_if_missing "https://github.com/seL4/musllibc"     "$EXT_DIR/musllibc"
-clone_if_missing "https://github.com/seL4/seL4_tools"   "$EXT_DIR/seL4_tools"
-clone_if_missing "https://github.com/seL4/sel4runtime"  "$EXT_DIR/sel4runtime"
-# lwIP upstream source · util_libs/liblwip is only the seL4 CMake glue; the real
-# stack (src/core/tcp.c, src/api sockets) lives here.  Enables the mature
-# TCP/IP egress path (liblwip + libethdrivers virtio_pci + libplatsupport timers)
-# that replaces the hand-rolled δ busy-poll stack for outbound connectivity.
-clone_if_missing "https://github.com/seL4/lwip"         "$EXT_DIR/lwip"
+for dep in kernel seL4_libs util_libs musllibc seL4_tools sel4runtime lwip; do
+    clone_pinned "$dep"
+done
 
 # sotOs lwIP config · external/ is gitignored (cloned above), so drop our
 # tracked lwipopts.h into the cloned liblwip include dir (liblwip's CMake puts
 # that dir on the lwip target's include path).  Source of truth: src/sotnet/lwip.
-if [[ -d "$EXT_DIR/util_libs/liblwip/include" ]]; then
-    cp "$SCRIPT_DIR/src/sotnet/lwip/lwipopts.h" \
-       "$EXT_DIR/util_libs/liblwip/include/lwipopts.h"
-    log "lwIP egress config installed (lwipopts.h → liblwip/include)"
-    # liblwip glue references a config target `liblwip_config`, but seL4's
-    # add_config_library(lwip) creates `lwip_Config` → fix the name so a
-    # direct link of the `lwip` target resolves (else ld: -lliblwip_config).
+[[ -d "$EXT_DIR/util_libs/liblwip/include" ]] \
+    || die "liblwip/include ausente tras clonar util_libs · layout inesperado."
+cp "$SCRIPT_DIR/src/sotnet/lwip/lwipopts.h" \
+   "$EXT_DIR/util_libs/liblwip/include/lwipopts.h" \
+    || die "no se pudo instalar lwipopts.h"
+log "lwIP egress config installed (lwipopts.h → liblwip/include)"
+# liblwip glue references a config target `liblwip_config`, but seL4's
+# add_config_library(lwip) creates `lwip_Config` → fix the name so a
+# direct link of the `lwip` target resolves (else ld: -lliblwip_config).
+#
+# Fail-closed.  This used to be `2>/dev/null || true` behind an `if -d` guard,
+# so an upstream rename, a moved file or a changed line silently produced a
+# tree that configures and then fails at link with an error naming a library
+# nobody searches for.
+LWIP_CM="$EXT_DIR/util_libs/liblwip/CMakeLists.txt"
+[[ -f "$LWIP_CM" ]] || die "falta $LWIP_CM"
+if grep -q 'target_link_libraries(lwip muslc lwip_Config)' "$LWIP_CM"; then
+    log "liblwip config-target ya corregido, omitiendo."
+elif grep -q 'target_link_libraries(lwip muslc liblwip_config)' "$LWIP_CM"; then
     sed -i 's/target_link_libraries(lwip muslc liblwip_config)/target_link_libraries(lwip muslc lwip_Config)/' \
-        "$EXT_DIR/util_libs/liblwip/CMakeLists.txt" 2>/dev/null || true
+        "$LWIP_CM" || die "sed sobre liblwip/CMakeLists.txt falló"
+    grep -q 'target_link_libraries(lwip muslc lwip_Config)' "$LWIP_CM" \
+        || die "el fix de liblwip_config no quedó aplicado"
+    log "liblwip config-target corregido (liblwip_config → lwip_Config)"
+else
+    die "liblwip/CMakeLists.txt no matchea ninguna forma conocida de target_link_libraries(lwip …) · upstream cambió, revisá el pin de util_libs en deps.lock"
 fi
 
 # --- 4b. BearSSL 0.6 · vendored TLS lib (sotNet γ-3-γ-2) ---
@@ -121,13 +198,14 @@ fi
 # The seL4/musl build glue is tracked at src/bearssl/CMakeLists.txt, which
 # globs external/bearssl/src — so only the upstream source is fetched here.
 BEARSSL_VER="0.6"
-BEARSSL_SHA="6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14"
+BEARSSL_URL="$(dep_url sha256 bearssl)"
+BEARSSL_SHA="$(dep_rev sha256 bearssl)"
 if [[ -f "$EXT_DIR/bearssl/inc/bearssl.h" ]]; then
     log "BearSSL ya presente, omitiendo."
 else
     log "Fetching BearSSL $BEARSSL_VER..."
     tmp="$(mktemp -d)"
-    curl -sSL -o "$tmp/bearssl.tgz" "https://bearssl.org/bearssl-$BEARSSL_VER.tar.gz"
+    curl -sSL -o "$tmp/bearssl.tgz" "$BEARSSL_URL"
     echo "$BEARSSL_SHA  $tmp/bearssl.tgz" | sha256sum -c - \
         || die "BearSSL tarball sha256 mismatch (supply-chain)."
     tar xzf "$tmp/bearssl.tgz" -C "$tmp"
@@ -151,12 +229,63 @@ else
 fi
 
 # sotOs kernel customizations (ADR-005 RSP-save, ADR-006 Linux-ABI syscall route).
-# Tracked under patches/kernel/ (external/kernel is gitignored). --forward = idempotent
-# (a patch already baked into the clone is skipped, not fatal).
+# Tracked under patches/kernel/ (external/kernel is gitignored).
+#
+# FAIL-CLOSED.  This loop used to end in `|| true`.  ADR-006 fails loudly if it
+# does not land (seL4_TCBFlag_linuxABI is referenced from three sotOs sources,
+# so the build breaks), but ADR-005 defines only x64KS_user_rsp_save, a symbol
+# no sotOs source names — with `|| true` a rejected 0001 produced a build that
+# SUCCEEDED and booted a kernel that never restores the user RSP on a syscall
+# trap.  That is the single worst failure mode in this script: a silently
+# wrong kernel under a green build.
+#
+# --forward keeps it idempotent (an already-applied patch is skipped, and
+# `patch` exits non-zero for that case, which --dry-run below distinguishes).
+apply_kernel_patch() {
+    local p="$1" base; base="$(basename "$p")"
+    if ( cd "$EXT_DIR/kernel" && patch -p1 --forward --silent --dry-run < "$p" ) >/dev/null 2>&1; then
+        ( cd "$EXT_DIR/kernel" && patch -p1 --forward --silent < "$p" ) \
+            || die "kernel patch $base falló al aplicar."
+        log "kernel patch $base aplicado."
+    elif ( cd "$EXT_DIR/kernel" && patch -p1 -R --forward --silent --dry-run < "$p" ) >/dev/null 2>&1; then
+        log "kernel patch $base ya aplicado, omitiendo."
+    else
+        die "kernel patch $base NO aplica y NO está aplicado · el pin de kernel en deps.lock quedó desalineado con patches/kernel/."
+    fi
+}
 for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
     [ -e "$p" ] || continue
-    log "Applying kernel patch $(basename "$p")..."
-    ( cd "$EXT_DIR/kernel" && patch -p1 --forward --silent < "$p" ) || true
+    apply_kernel_patch "$p"
+done
+
+# Post-condition · assert the patches actually changed the tree.  `patch`
+# succeeding is not the same as the kernel carrying the symbols the design
+# assumes, and ADR-005 has no build-time consumer to catch its absence.
+grep -rq 'x64KS_user_rsp_save' "$EXT_DIR/kernel/src/arch/x86/64/traps.S" \
+    || die "ADR-005 ausente: x64KS_user_rsp_save no está en traps.S tras parchear."
+grep -rq 'seL4_TCBFlag_linuxABI' "$EXT_DIR/kernel/libsel4/include/sel4/constants.h" \
+    || die "ADR-006 ausente: seL4_TCBFlag_linuxABI no está en constants.h tras parchear."
+log "ADR-005 + ADR-006 verificados en el árbol del kernel."
+
+# sotOs seL4_libs customization · make the top of the userspace vspace
+# available to guests (prerequisite for the Wine preloader's low reservations).
+#
+# This patch was tracked but NEVER applied by anything: its paths are
+# a/external/seL4_libs/... so it needs -p1 from the REPO ROOT, not from inside
+# external/seL4_libs like the kernel patches.  Grepping the tree for
+# "userspace-top-available" returned hits only in the patch file itself.
+for p in "$SCRIPT_DIR"/patches/seL4_libs/*.patch; do
+    [ -e "$p" ] || continue
+    base="$(basename "$p")"
+    if ( cd "$SCRIPT_DIR" && patch -p1 --forward --silent --dry-run < "$p" ) >/dev/null 2>&1; then
+        ( cd "$SCRIPT_DIR" && patch -p1 --forward --silent < "$p" ) \
+            || die "seL4_libs patch $base falló al aplicar."
+        log "seL4_libs patch $base aplicado."
+    elif ( cd "$SCRIPT_DIR" && patch -p1 -R --forward --silent --dry-run < "$p" ) >/dev/null 2>&1; then
+        log "seL4_libs patch $base ya aplicado, omitiendo."
+    else
+        die "seL4_libs patch $base NO aplica y NO está aplicado · revisá el pin de seL4_libs en deps.lock."
+    fi
 done
 
 # --- 5. Python dependencies para el build de seL4 ---
@@ -198,8 +327,18 @@ ln -snf ../src                                    projects/sotOs
 # la shell responde "[python] (canary) python3.12-static not found". Idempotente
 # (~24 MB; se salta si ya está presente). Necesita red — igual que los clones.
 log "Fetcheando static CPython 3.12 para el binstore..."
-bash "$SCRIPT_DIR/scripts/fetch-python.sh" \
-    || warn "fetch-python falló (¿sin red?); corré 'just fetch-python' antes de 'just build' o python no andará."
+# rc 3 = tarball digest mismatch → fatal (supply chain).  Any other non-zero is
+# tolerated so a developer without network can still bootstrap the rest; the
+# build then simply ships without python.
+set +e
+bash "$SCRIPT_DIR/scripts/fetch-python.sh"
+fetch_rc=$?
+set -e
+if [[ $fetch_rc -eq 3 ]]; then
+    die "fetch-python: el tarball no matchea deps.lock · abortando (supply-chain)."
+elif [[ $fetch_rc -ne 0 ]]; then
+    warn "fetch-python falló (rc=$fetch_rc · ¿sin red?); corré 'just fetch-python' antes de 'just build' o python no andará."
+fi
 
 log "Bootstrap completo."
 log "Próximo paso: 'just configure && just build'  (python ya quedó fetcheado)."

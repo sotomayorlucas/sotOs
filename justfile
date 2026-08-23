@@ -794,6 +794,45 @@ smoke:
     # report a failure.
     bash scripts/smoke-l1-l8.sh 2>&1 | tail -5; rc=${PIPESTATUS[0]}; just build-lean; exit $rc
 
+# Aggregate host suite · every deterministic test that needs neither QEMU nor
+# KVM, so CI can gate on it.  Before this recipe existed there was no way to
+# run "the tests": ~46 `test-*` recipes had to be invoked by hand one at a
+# time, and CI ran none of them — it built three artifacts, checked they
+# existed, and stopped.
+#
+# Runs the whole list even when one fails, then reports.  A pre-existing
+# failure surfacing here is the POINT: these suites have been failing
+# unobserved, and the fix is to look, not to trim the list.
+#
+# Scope, stated so it is not over-read: this is the self-contained C and
+# stdlib-Python set.  It deliberately omits suites with external
+# prerequisites — test-tls13-unit (needs a built libbearssl.a plus the Python
+# `cryptography` package), test-sntrup761-unit (-lcrypto), the KVM preflight,
+# and the tools/test_*_artifact.py doc-linters, which the gate inventory
+# should reconsider on their own merits.  Grow the list as those are wired.
+test:
+    set +e; failed=""; pass=0; total=0; \
+    for t in test-entropy-unit test-elf-validate-unit test-sotlibc-unit \
+             test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
+             test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
+             test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit \
+             test-tty-session-unit test-tty-fg-unit test-clock-unit \
+             test-cow-overlay-unit test-sotfs-session-unit test-persona-session-unit \
+             test-sotabi-wire-unit test-symlink-table-unit test-blkdev-unit \
+             test-union-unit test-execve-resolve-unit test-apk-ioc-unit \
+             test-sysroot-lnk-unit test-sotfs-session-route-unit \
+             test-sysroot-pack; do \
+        total=$((total+1)); \
+        printf '\n\033[1;34m=== %s ===\033[0m\n' "$t"; \
+        if just "$t"; then pass=$((pass+1)); else failed="$failed $t"; fi; \
+    done; \
+    printf '\n────────── host suite ──────────\n'; \
+    printf '%d/%d passed\n' "$pass" "$total"; \
+    if [ -n "$failed" ]; then \
+        printf '\033[1;31mFAILED:\033[0m%s\n' "$failed"; exit 1; \
+    fi; \
+    printf '\033[1;32mALL HOST TESTS PASS\033[0m\n'
+
 # Key-material gate · host suite for the orch entropy service's fail-closed
 # contract: orch_entropy_fill() must refuse rather than hand out bytes it
 # cannot vouch for, because a honeypot keyed from a predictable stream is
@@ -890,7 +929,11 @@ test-sysroot-pack:
 # handle, readlink semantics.  Compiles the REAL backends_sysroot.c against a
 # synthetic in-memory image (virtio-blk stubbed) — no boot, no QEMU.
 test-sysroot-lnk-unit:
-    cc -I include src/test/sysroot_lnk_unit/sysroot_lnk_unit.c src/lucas/backends_sysroot.c -o /tmp/srlnk
+    # + clock.c: backends_sysroot.c's fill_stat() calls lucas_now_realtime(),
+    # which lives there.  Without it this recipe has never linked — it failed
+    # with "undefined reference to lucas_now_realtime" every time it was run,
+    # which was approximately never, because nothing aggregated the host suites.
+    cc -I include src/test/sysroot_lnk_unit/sysroot_lnk_unit.c src/lucas/backends_sysroot.c src/lucas/clock.c -o /tmp/srlnk
     /tmp/srlnk
 
 # host unit · lucas_clock TSC->walltime conversion (no seL4)
@@ -1080,9 +1123,14 @@ clean:
 
 # Wipe external/ too. Use with care.
 clean-deps:
+    # Wipe EVERYTHING bootstrap.sh creates.  This used to remove 5 of the 9
+    # trees, leaving an already-patched bearssl, plus lwip, sel4runtime and
+    # python behind — so a "clean" rebuild silently reused them, and re-running
+    # bootstrap skipped them because clone_if_missing only checked for .git.
     rm -rf external/kernel external/seL4_libs external/util_libs \
-        external/musllibc external/seL4_tools
-    @echo "external/ wiped. Run 'just bootstrap' to repopulate."
+        external/musllibc external/seL4_tools external/sel4runtime \
+        external/lwip external/bearssl external/python
+    @echo "external/ wiped (9 trees). Run 'just bootstrap' to repopulate."
 
 # Check host prerequisites. On Windows this runs inside WSL — if it fails to
 # even start, the default WSL distro is wrong (see the header of this file).

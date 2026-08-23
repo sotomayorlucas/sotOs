@@ -7,21 +7,56 @@ packs produce byte-identical sysroot regions).  Also asserts the packer FAILS
 loudly on an over-long path.  No boot required.
 All checks go through check() (NOT bare assert: must survive PYTHONOPTIMIZE).
 Run: python3 tools/sysroot-pack-test.py"""
-import hashlib, os, struct, subprocess, sys, tempfile
-
-MAGIC = 0x52535953                       # SOTFS_SYSROOT_MAGIC
-NAME = 192                               # SOTFS_SYSROOT_PATH_BYTES
-ENTRY = NAME + 24                        # path + type(4)+pad(4)+offset(8)+size(8)
-SYSROOT_OFFSET = 64 * 1024 * 1024        # SOTFS_SYSROOT_OFFSET
-DATA_OFFSET = SYSROOT_OFFSET + 512 * 1024  # SOTFS_SYSROOT_DATA_OFFSET
-REGION_END = SYSROOT_OFFSET + 48 * 1024 * 1024
-IMG_BYTES = 128 * 1024 * 1024            # SOTFS_IMG_TOTAL_BYTES
-DIR, FILE, LNK = 0, 1, 2
-FIXTURE_NODES = 8   # include, include/stub.h, lib, lib/sub, libvfsprobe.so.1,
-                    # libvfsprobe.so, lib/sub/nested.so, lib/sub/nested-link.so
+import hashlib, os, re, struct, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PACKER = os.path.join(ROOT, "scripts", "build-sysroot.sh")
+
+
+def _packer_consts():
+    """Read the layout constants out of the packer instead of duplicating them.
+
+    They used to be copied here by hand, and they rotted: the packer's
+    SYSROOT_OFFSET moved 60->64->72->76->84->88->96 MiB across seven revisions
+    while this file stayed at 64, and REGION_END stayed at +48 MiB against the
+    packer's +160.  The test therefore read the header from an offset nothing
+    had written and failed with 'bad magic 0x0' on every run -- which nobody
+    saw, because no recipe aggregated the host suites.  Deriving them means
+    the next layout bump cannot silently re-break this test.
+    """
+    src = open(PACKER, encoding="utf-8").read()
+    ns = {}
+    for name in ("SYSROOT_OFFSET", "DATA_OFFSET", "REGION_END"):
+        m = re.search(r"^%s\s*=\s*([^#\n]+)" % name, src, re.M)
+        if not m:
+            raise SystemExit(
+                "[sysroot-pack-test] FAIL · cannot read %s from %s" % (name, PACKER))
+        ns[name] = eval(m.group(1).strip(), {"__builtins__": {}}, dict(ns))
+    m = re.search(r"^MAGIC,\s*VERSION\s*=\s*([^#\n]+)", src, re.M)
+    if not m:
+        raise SystemExit("[sysroot-pack-test] FAIL · cannot read MAGIC from " + PACKER)
+    ns["MAGIC"], ns["VERSION"] = eval(m.group(1).strip(), {"__builtins__": {}}, {})
+    m = re.search(r"^MAX_ENTRIES,\s*NAME\s*=\s*([^#\n]+)", src, re.M)
+    if not m:
+        raise SystemExit("[sysroot-pack-test] FAIL · cannot read NAME from " + PACKER)
+    _max_entries, ns["NAME"] = eval(m.group(1).strip(), {"__builtins__": {}}, {})
+    return ns
+
+
+_C = _packer_consts()
+MAGIC = _C["MAGIC"]                      # SOTFS_SYSROOT_MAGIC
+NAME = _C["NAME"]                        # SOTFS_SYSROOT_PATH_BYTES
+ENTRY = NAME + 24                        # path + type(4)+pad(4)+offset(8)+size(8)
+SYSROOT_OFFSET = _C["SYSROOT_OFFSET"]    # SOTFS_SYSROOT_OFFSET
+DATA_OFFSET = _C["DATA_OFFSET"]          # SOTFS_SYSROOT_DATA_OFFSET
+REGION_END = _C["REGION_END"]
+# The scratch image only has to cover the sysroot region; it is sparse, so
+# sizing it from REGION_END costs nothing and cannot drift.
+IMG_BYTES = REGION_END
+DIR, FILE, LNK = 0, 1, 2
+FIXTURE_NODES = 8   # include, include/stub.h, lib, lib/sub, libvfsprobe.so.1,
+                    # libvfsprobe.so, lib/sub/nested.so, lib/sub/nested-link.so
+# ROOT / PACKER are defined above, next to _packer_consts().
 
 
 def check(cond, msg):
