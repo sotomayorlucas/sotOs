@@ -2283,6 +2283,41 @@ static int cmd_antidbg(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_privop · spawn the kernel-surface capture probe ONCE.  Same shape as
+ * cmd_antidbg: untrusted, tier 0, PLEDGE_ALL so every call reaches the REAL
+ * handler rather than being short-circuited by the pledge gate — which matters
+ * here more than usual, because the gate answers a denied syscall with
+ * synthetic success (0) and would therefore report "your rootkit loaded"
+ * instead of the -EPERM handlers_abi.c actually returns.
+ *
+ * The probe drives init_module / mount / chroot / bpf / keyctl / sethostname /
+ * reboot.  Expected evidence in a headless boot: one [abi-capture] line per
+ * call, one [privop-probe] line per call showing a believable negative errno
+ * (never -38/ENOSYS), and one [anomaly-ext] event kind=19(privop-attempt) per
+ * call now that those handlers raise one. */
+static int cmd_privop(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t pv_msg;
+    memset(&pv_msg, 0, sizeof(pv_msg));
+    const char *pv_argv[] = { "privop_probe" };
+    strlcpy(pv_msg.binname, "privop_probe.bin", ORCH_SPAWN_BINNAME_BYTES);
+    pv_msg.argc         = 1;
+    pv_msg.profile      = 0;
+    pv_msg.initial_tier = 0;            /* untrusted · real syscall surface */
+    pv_msg.trusted      = 0;
+    pv_msg.pledge       = (uint64_t)-1; /* PLEDGE_ALL · reach the capture handlers */
+    size_t l = strlen(pv_argv[0]) + 1;
+    memcpy(pv_msg.argv_pool, pv_argv[0], l);
+    size_t nw = sizeof(pv_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&pv_msg;
+    for (size_t k = 0; k < nw; ++k) seL4_SetMR(k, src[k]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    printf("[privop] spawn privop_probe.bin rc=%ld\n", (long)rc);
+    return 0;
+}
+
 /* cmd_wl_shm · L13-D1 · spawn the hand-rolled wl_shm zero-copy pixel client. */
 static int cmd_wl_shm(seL4_CPtr orch_ep)
 {
@@ -4488,6 +4523,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "fork-bomb") == 0) return cmd_fork_bomb(orch_ep);
     if (strcmp(cmd, "antidbg") == 0)  return cmd_antidbg(orch_ep);
+    if (strcmp(cmd, "privop") == 0)   return cmd_privop(orch_ep);
     if (strcmp(cmd, "churn") == 0)    return cmd_churn(orch_ep);
     if (strcmp(cmd, "soak") == 0)     return cmd_soak(orch_ep);
     if (strcmp(cmd, "clear") == 0) {  /* ANSI clear screen + home cursor */
@@ -5242,6 +5278,7 @@ int main(int argc, char *argv[]) {
          * tcc block) so the invisibility cert + FS graph always emit even when
          * the later heavy demo overruns the boot budget. */
         "antidbg",                          /* Pillar-3 · spawn the anti-debug probe (trusted=0/tier=0) · ptrace(TRACEME)→0 + /proc/self/status TracerPid:0 → [antidbg] ... invisible=YES (the black-box invisibility cert's live evidence) */
+        "privop",                           /* kernel-surface capture · init_module/mount/chroot/bpf/keyctl/sethostname/reboot → one [abi-capture] + one [anomaly-ext] kind=19 each · the first thing in the tree to exercise handlers_abi.c tier 3 */
         "sottrace graph",                   /* Pillar-3 · emit the FS provenance graph ([graph] BEGIN ... G pid=... [graph] END) from the cat/ls/install/rm FS ops already in the ring */
         "banner PHASE 2 · FILESYSTEM + DECEPTION (canary bait · graded trust)",
         "tail /tmp/honey-readme.txt",       /* C1-A · last 5 lines */

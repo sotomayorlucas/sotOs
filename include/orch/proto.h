@@ -71,6 +71,18 @@
 #define ANOMALY_EV_CRED_ACCESS     16  /* MR(2) = cred path category (0 = generic) */
 #define ANOMALY_EV_UNLINK          17  /* MR(2) = bit0: unlinked path was cred/canary */
 #define ANOMALY_EV_EXEC            18  /* MR(2) = 0 (reserved) */
+/* The guest reached for the kernel surface: module load, mount, chroot,
+ * pivot_root, ptrace, bpf, keyctl, reboot, clock/hostname set.  MR(2) = the
+ * Linux syscall number, so the operator sees WHICH one.
+ *
+ * src/lucas/handlers_abi.c has had a purpose-built capture handler for each of
+ * these since long before this event existed — it logs "[abi-capture] ... ·
+ * -EPERM" and denies the call.  What it did NOT do was tell anyone: a grep for
+ * ANOMALY_EV / sotguard_emit across that file returned zero.  So a guest could
+ * attempt to load a rootkit or reboot the host, and the line landed on the
+ * operator console while the correlation engine, the suspicion score and the
+ * tier machinery never heard about it. */
+#define ANOMALY_EV_PRIVOP_ATTEMPT  19  /* MR(2) = the attempted syscall number */
 
 /* procd PR 15 · audit-trail bridge.  procd publishes events through its
  * SHM ring; orch drains them and re-emits the load-bearing ones into the

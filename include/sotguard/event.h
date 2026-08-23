@@ -59,6 +59,7 @@ typedef enum {
     SG_EV_PERSISTENCE_INSTALL   = 23, /* sottrace · Tier-2 persistence-path install (crontab/etc) contained */
     SG_EV_PACKAGE_INSTALL       = 24, /* sottrace · Tier-2 apk/pkg install into the contained per-session upper */
     SG_EV_LIFECYCLE_STATE       = 25, /* sottrace · sotbox lifecycle state old->new */
+    SG_EV_PRIVOP_ATTEMPT        = 26, /* lucas · guest reached for the kernel surface (module load, mount, ptrace, bpf, reboot) */
 } sotguard_event_type_t;
 
 /* sotguard_emit accepts ONLY kinds 1..SG_EV_CANARY_READ (the security/

@@ -65,6 +65,27 @@ anomaly_wal_log_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
 #define ANOMALY_T1_THRESHOLD 20u
 #define ANOMALY_T2_THRESHOLD 40u
 
+/* Kind → name, for the operator log.  The event line printed "kind=19" and
+ * left whoever was reading it to go look the number up in orch/proto.h; the
+ * whole point of an operator timeline is that it reads without a decoder. */
+static const char *anomaly_kind_name(int kind) {
+    switch (kind) {
+        case ANOMALY_EV_WRITE:            return "write";
+        case ANOMALY_EV_OPERATOR_PROMOTE: return "operator-promote";
+        case ANOMALY_EV_PLEDGE_VIOLATION: return "pledge-violation";
+        case ANOMALY_EV_NET_PRECOMMIT:    return "net-precommit";
+        case ANOMALY_EV_CURVATURE:        return "curvature";
+        case ANOMALY_EV_DNS_HIT:          return "dns-hit";
+        case ANOMALY_EV_TCP_OPEN:         return "tcp-open";
+        case ANOMALY_EV_MSYSCALL:         return "msyscall";
+        case ANOMALY_EV_CRED_ACCESS:      return "cred-access";
+        case ANOMALY_EV_UNLINK:           return "unlink";
+        case ANOMALY_EV_EXEC:             return "exec";
+        case ANOMALY_EV_PRIVOP_ATTEMPT:   return "privop-attempt";
+        default:                          return "?";
+    }
+}
+
 /* Per-kind base weights.  Contributions are EVENT COUNTS (1 per event),
  * never byte counts.  unlink burst escalation is computed in
  * anomaly_handle_sync from the per-pid run counter, not here. */
@@ -78,7 +99,19 @@ static uint32_t anomaly_weight(int kind) {
         case ANOMALY_EV_CURVATURE:
         case ANOMALY_EV_DNS_HIT:
         case ANOMALY_EV_TCP_OPEN:
-        case ANOMALY_EV_MSYSCALL:     return ANOMALY_T2_THRESHOLD; /* instant T2 */
+        case ANOMALY_EV_MSYSCALL:
+        /* A guest reaching for the kernel surface is the least ambiguous
+         * signal this system receives: no legitimate workload in a honeypot
+         * loads a module, mounts a filesystem or reboots the host.  It carries
+         * the same weight as the other single-event escalators.
+         *
+         * That weight is what this event contributes, NOT the tier that
+         * results — the score is cumulative per synthetic_pid and the demo
+         * battery reuses pid 1 for every sotbox in slot 0, so the tier a given
+         * event produces depends on what that pid has already accumulated.
+         * Observed on a headless boot: the probe's first init_module promoted
+         * pid 1 from Tier 0 to Tier 1. */
+        case ANOMALY_EV_PRIVOP_ATTEMPT: return ANOMALY_T2_THRESHOLD;
         default:                       return 0;
     }
 }
@@ -192,6 +225,7 @@ static int anomaly_handle_sync(int pid, int kind, seL4_Word mr2,
         case ANOMALY_EV_WRITE:
         case ANOMALY_EV_CRED_ACCESS:
         case ANOMALY_EV_EXEC:
+        case ANOMALY_EV_PRIVOP_ATTEMPT:
             /* Non-unlink scored event ages the unlink-burst window so
              * spaced cleanup deletes decay instead of escalating. */
             anomaly_events_since_unlink[pid]++;
@@ -265,8 +299,8 @@ int main(int argc, char *argv[]) {
         int kind = (int)seL4_GetMR(1);
         seL4_Word arg = seL4_GetMR(2);
 
-        printf("[anomaly-ext] event pid=%d kind=%d arg=%lu\n",
-               pid, kind, (unsigned long)arg);
+        printf("[anomaly-ext] event pid=%d kind=%d(%s) arg=%lu\n",
+               pid, kind, anomaly_kind_name(kind), (unsigned long)arg);
 
         /* α · PR 4 · WAL mirror is INTENTIONALLY NOT performed here.
          * Calling seL4_Call(g_sotfs_wal_ep) inside this loop would
