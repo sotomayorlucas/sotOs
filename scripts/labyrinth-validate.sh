@@ -70,7 +70,21 @@ wait_qemu_clear(){ for _ in $(seq 1 30); do ps -C qemu-system-x86_64 --no-header
 for entry in "${GATES[@]}"; do
     IFS='|' read -r key crit script log hard <<< "$entry"
     say "---------- gate: $key  ·  $crit ----------"
-    if [ ! -f "$script" ]; then say "  SKIP · $script not found"; RESULT[$key]="SKIP"; continue; fi
+    # A missing script is a MISSING RESULT, not a pass.  This used to SKIP and
+    # continue without touching hard_fail, so deleting or renaming a hard gate's
+    # script — tools/abi-gate.sh, say — turned the whole campaign green while
+    # silently dropping the property it was supposed to prove.  A soft gate may
+    # still be absent (it is advisory); a hard one may not.
+    if [ ! -f "$script" ]; then
+        if [ "$hard" = "1" ]; then
+            say "  FAIL · $script not found (hard gate · cannot certify '$crit')"
+            RESULT[$key]="MISSING"; hard_fail=1
+        else
+            say "  SKIP · $script not found (soft gate)"
+            RESULT[$key]="SKIP"; soft_warn=1
+        fi
+        continue
+    fi
     wait_qemu_clear
     timeout 340 bash "$script" >>"$REPORT" 2>&1; rc=$?
     [ -n "$log" ] && LOGS[$key]="$log"

@@ -30,7 +30,15 @@ while IFS= read -r line; do
 done < <(LC_ALL=C grep -aE '\[stats\] iter=[0-9]+ free_arenas=[0-9]+/[0-9]+ live_sotbox=[0-9]+ root_pages=[0-9]+' "$LOG")
 nsamp=${#rootp[@]}
 say "INFO  $nsamp clean [stats] samples"
-if [ "$nsamp" -lt 2 ]; then say "FAIL  <2 stats samples — soak/stats not emitting (cannot compute slope)"; fail=1; fi
+# A "slope" fitted through 2 points is not a drift measurement.  The bar was
+# nsamp >= 2, which a run that emitted almost nothing still cleared — and the
+# verdict line downstream says ZERO-LEAK either way.  Require enough samples
+# that the number means something; the reference 300-spawn soak emits dozens.
+SOAK_MIN_SAMPLES="${SOAK_MIN_SAMPLES:-10}"
+if [ "$nsamp" -lt "$SOAK_MIN_SAMPLES" ]; then
+    say "FAIL  only $nsamp clean [stats] samples (need >= $SOAK_MIN_SAMPLES) — soak/stats not emitting, or the run died early"
+    fail=1
+fi
 
 # print every sample (transparency) + measure the root_pages BAND (max-min). Net
 # gauge (post-fix): a tight band == bookkeeping reclaimed; the old monotone-growth
@@ -52,7 +60,22 @@ if [ "$nsamp" -ge 1 ]; then
                             || say "WARN  free_arenas varied (a [stats] caught a sibling in-flight — inspect)"
 fi
 
-# leak SLOPE (B2/S8): first vs last; dr==0 with di>0 is SUSPECT (flag), not auto-PASS.
+# leak SLOPE (B2/S8): first vs last.
+#
+# This comment used to read "dr==0 with di>0 is SUSPECT (flag), not auto-PASS",
+# which contradicted the rationale ten lines below and the code between them.
+# The rationale below is the current one and the code follows it: since the
+# v0.86 fix root_pages is a NET gauge sampled at post-reap quiescent points, a
+# flat line is the healthy state, not a suspicious one.  Two policies were
+# written down and only one was implemented; the stale one is removed rather
+# than left to be cited as the intended behaviour.
+#
+# WHAT THIS GAUGE CANNOT SEE, stated so the PASS is not over-read: root_pages
+# is a hand-maintained counter incremented in exactly one place (orch/spawn.c)
+# and sampled only when no sotbox is live.  Any allocation that does not flow
+# through per-spawn client-vspace bookkeeping is invisible to it, and so is any
+# transient growth between samples.  "ZERO-LEAK" below means "the bookkeeping
+# this counter tracks is reclaimed", not "the system leaks nothing".
 if [ "$nsamp" -ge 2 ]; then
     rp0=${rootp[0]}; rpN=${rootp[$((nsamp-1))]}; it0=${iters[0]}; itN=${iters[$((nsamp-1))]}
     di=$((itN - it0)); dr=$((rpN - rp0))
