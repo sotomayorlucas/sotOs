@@ -296,13 +296,56 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                             le.pid, le.pid, 1000 + le.pid * 7);
                         h->buf_len = (k > 0) ? (size_t)k : 0;
                     } else if (strcmp(rest, "/status") == 0) {
-                        int k = snprintf(h->buf, sizeof(h->buf),
-                            "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nPid:\t%d\n"
-                            "PPid:\t%d\nTracerPid:\t0\nUid:\t0\t0\t0\t0\n"
-                            "Gid:\t0\t0\t0\t0\nVmRSS:\t  2048 kB\nThreads:\t1\n",
-                            le.comm, le.state,
-                            (le.state == 'R') ? "running" : "sleeping",
-                            le.pid, le.pid, le.ppid);
+                        /* This used to emit Uid/Gid 0, VmRSS 2048 kB and
+                         * Threads 1 for EVERY entry — the same tell that was
+                         * fixed for /proc/self (see the note further down) but
+                         * never here.  Three things gave it away to anyone
+                         * running `ps` and then reading status:
+                         *
+                         *  - the table already carries a per-process uid (70
+                         *    for the postgres cluster, 0 for the system
+                         *    daemons) and this ignored it, so a postgres
+                         *    process claimed to run as root;
+                         *  - the /stat sibling above varies its fields per pid
+                         *    while this did not, so the two disagreed;
+                         *  - every process on the box had byte-identical
+                         *    memory figures.
+                         *
+                         * Kernel threads (empty cmdline) deliberately get NO
+                         * Vm* lines at all: a real kernel thread has no mm, so
+                         * the kernel omits them, and printing VmRSS for
+                         * [kthreadd] is itself a tell. */
+                        int is_kthread = (le.cmdline == NULL || le.cmdline[0] == '\0');
+                        /* Deterministic per-pid figures · stable across reads
+                         * (a value that changed between two cats would be a
+                         * different tell). */
+                        unsigned rss  = 3200u + (unsigned)(le.pid * 137u) % 48000u;
+                        unsigned vsz  = rss * 4u + 21000u;
+                        int k;
+                        if (is_kthread) {
+                            k = snprintf(h->buf, sizeof(h->buf),
+                                "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nPid:\t%d\n"
+                                "PPid:\t%d\nTracerPid:\t0\n"
+                                "Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n"
+                                "Threads:\t1\n",
+                                le.comm, le.state,
+                                (le.state == 'R') ? "running" : "sleeping",
+                                le.pid, le.pid, le.ppid,
+                                le.uid, le.uid, le.uid, le.uid,
+                                le.uid, le.uid, le.uid, le.uid);
+                        } else {
+                            k = snprintf(h->buf, sizeof(h->buf),
+                                "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nPid:\t%d\n"
+                                "PPid:\t%d\nTracerPid:\t0\n"
+                                "Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n"
+                                "VmSize:\t%8u kB\nVmRSS:\t%8u kB\nThreads:\t1\n",
+                                le.comm, le.state,
+                                (le.state == 'R') ? "running" : "sleeping",
+                                le.pid, le.pid, le.ppid,
+                                le.uid, le.uid, le.uid, le.uid,
+                                le.uid, le.uid, le.uid, le.uid,
+                                vsz, rss);
+                        }
                         h->buf_len = (k > 0) ? (size_t)k : 0;
                     } else {
                         h->kind = 0; return -2;
@@ -706,13 +749,39 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
 
     /* /self/environ · NUL-separated · attackers read it for secrets. */
     if (strcmp(path, "/self/environ") == 0) {
-        static const char env[] =
-            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
-            "TERM=xterm\0HOME=/root\0USER=root\0LOGNAME=root\0SHELL=/bin/bash\0PWD=/root\0";
+        /* SHELL used to be a hardcoded /bin/bash for every persona.  Under the
+         * Alpine persona that contradicts /etc/passwd, which serves
+         * "root:x:0:0:root:/root:/bin/ash" — backends_static.c even comments
+         * the line "stock Alpine · busybox ash, not bash".  `cat /etc/passwd`
+         * followed by `cat /proc/self/environ` is a two-command check, and the
+         * environment block is one of the first things an attacker reads
+         * looking for secrets.
+         *
+         * Resolved from the caller's persona, same source as everything else. */
+        proc_state_t *pse = (proc_state_t *)backend;
+        struct lucas_state *ste = pse ? pse->st : NULL;
+        extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+        lucas_persona_t pce;
+        int deb = (ste && ste->cow_session != 0 &&
+                   lucas_persona_session_get(ste->cow_session, &pce) &&
+                   pce.profile == LUCAS_PERSONA_DEBIAN);
+        const char *sh = deb ? "/bin/bash" : "/bin/ash";
+
         int rc = alloc_handle(1, &h);
         if (rc) return rc;
-        memcpy(h->buf, env, sizeof(env));
-        h->buf_len = sizeof(env);
+        /* NUL-separated, exactly as the kernel stores it. */
+        size_t eo = 0;
+        #define ENV_PUT(s) do { size_t _l = strlen(s) + 1; \
+            if (eo + _l <= sizeof(h->buf)) { memcpy(h->buf + eo, (s), _l); eo += _l; } } while (0)
+        ENV_PUT("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        ENV_PUT("TERM=xterm");
+        ENV_PUT("HOME=/root");
+        ENV_PUT("USER=root");
+        ENV_PUT("LOGNAME=root");
+        { char shbuf[32]; snprintf(shbuf, sizeof shbuf, "SHELL=%s", sh); ENV_PUT(shbuf); }
+        ENV_PUT("PWD=/root");
+        #undef ENV_PUT
+        h->buf_len = eo;
         *out_handle = h;
         return 0;
     }
