@@ -879,7 +879,12 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                  * eval drives the honey this way.  q already points past want_reply. */
                 if (rtlen == 4 && memcmp(rtype, "exec", 4) == 0) {
                     uint32_t qe = q; const uint8_t *xc = NULL; uint32_t xl = 0;
-                    if (ssh_rd_str(c->pl, c->pllen, &qe, &xc, &xl) == 0 && xl > 0) {
+                    int xrc = ssh_rd_str(c->pl, c->pllen, &qe, &xc, &xl);
+                    if (xrc != 0 || xl == 0)
+                        printf("[synth-srv] EXEC-PARSE-MISS conn=%u rc=%d xl=%u q=%u pllen=%u want=%u\n",
+                               (unsigned)c->conn_id, xrc, (unsigned)xl,
+                               (unsigned)q, (unsigned)c->pllen, (unsigned)want);
+                    if (xrc == 0 && xl > 0) {
                         uint32_t n = xl < (sizeof c->exec_cmd - 1) ? xl : (sizeof c->exec_cmd - 1);
                         memcpy(c->exec_cmd, xc, n); c->exec_cmd[n] = '\0';
                         c->exec_len = (uint16_t)n; c->is_exec = 1;
@@ -1000,7 +1005,13 @@ int ssh_take_shell_start(uint16_t conn_id) {
  * (0 for an interactive shell).  Consumes the flag so a re-drain won't re-fire. */
 uint32_t ssh_take_exec_cmd(uint16_t conn_id, uint8_t *buf, uint32_t buflen) {
     ssh_conn_t *c = ssh_find(conn_id);
-    if (!c || !c->is_exec || c->exec_len == 0 || buflen == 0) return 0;
+    if (!c || !c->is_exec || c->exec_len == 0 || buflen == 0) {
+        printf("[synth-srv] TAKE-EXEC-MISS conn=%u found=%d is_exec=%u len=%u buflen=%u\n",
+               (unsigned)conn_id, c ? 1 : 0,
+               (unsigned)(c ? c->is_exec : 0), (unsigned)(c ? c->exec_len : 0),
+               (unsigned)buflen);
+        return 0;
+    }
     uint32_t n = c->exec_len < buflen ? c->exec_len : buflen;
     memcpy(buf, c->exec_cmd, n);
     c->is_exec = 0; c->exec_len = 0;   /* consume */

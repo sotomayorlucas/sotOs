@@ -2662,6 +2662,8 @@ void orch_ssh_shell_spawn(uint16_t conn_id, int slot)
     const char *bash_exec[] = { "bash", "-c", g_ssh_exec_cmd[slot], NULL };
     const char *bb_exec[]   = { "busybox", "sh", "-c", g_ssh_exec_cmd[slot], NULL };
     const char *const *argv;
+    if (g_ssh_exec_len[slot] == 0)
+        printf("[orch] SPAWN-INTERACTIVE slot=%d (no exec cmd stashed)\n", slot);
     if (g_ssh_exec_len[slot] > 0) argv = use_bash ? bash_exec : bb_exec;
     else                    argv = use_bash ? bash_argv : bb_argv;
     /* Interactive env so bash finds commands (PATH), $HOME/$USER, and a real TERM
@@ -2773,8 +2775,14 @@ void orch_ssh_shell_spawn(uint16_t conn_id, int slot)
            S->ws.ws_col, S->ws.ws_row);
     g_ssh_shell_active = true;
     g_ssh_shell_conn[slot]   = conn_id;
-    printf("[orch] ssh-shell: %s Tier-2 over SSH conn=%u · entering fault loop\n",
-           use_bash ? "Alpine musl bash -i (alpine-bash)" : "busybox sh -i", conn_id);
+    /* Say what was ACTUALLY spawned.  This line used to read "busybox sh -i"
+     * unconditionally, including for `ssh host cmd` sessions that were spawned
+     * with sh -c -- so a log of an exec session claimed an interactive shell,
+     * and an investigation into why exec sessions failed spent a long time
+     * chasing a delivery bug that the label had invented. */
+    printf("[orch] ssh-shell: %s %s Tier-2 over SSH conn=%u · entering fault loop\n",
+           use_bash ? "bash" : "busybox sh",
+           (g_ssh_exec_len[slot] > 0) ? "-c <exec>" : "-i", conn_id);
 
     S->ssh_ring_slot = (uint8_t)slot;
     printf("[orch] ssh-shell: slot=%d conn=%u spawned (%d slot(s) free)\n",
@@ -3083,6 +3091,11 @@ static void orch_bytepipe_drain_in_p2c(void)
              * → interactive shell. */
             {
                 uint32_t cl = fh.len - 1;
+                /* Only on the anomaly: a printf here costs one syscall per
+                 * character and closes the very race being hunted. */
+                if (cl == 0)
+                    printf("[orch] STASH-EMPTY slot=%d conn=%u fh.len=%u\n",
+                           slot, (unsigned)fh.conn_id, (unsigned)fh.len);
                 if (cl > 0 && cl < sizeof g_ssh_exec_cmd[slot]) {
                     memcpy(g_ssh_exec_cmd[slot], rbuf + 1, cl);
                     g_ssh_exec_cmd[slot][cl] = '\0';
