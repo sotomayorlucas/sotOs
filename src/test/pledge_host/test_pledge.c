@@ -310,6 +310,38 @@ int main(int argc, char **argv)
     ck(!(PLEDGE_T_SHELL & PLEDGE_VMINFO),
        "T_SHELL still omits VMINFO · NOT safe to arm on a real shell yet");
 
+
+    /* ---- the mask the SSH honey shell is actually armed with -------------
+     * PLEDGE_T_HONEY_SESSION is a deny-list of exactly one bit.  These pin the
+     * two properties that make it safe, so widening it stays an evidence
+     * question rather than a taste question. */
+    ck(PLEDGE_T_HONEY_SESSION != PLEDGE_ALL,
+       "the honey session IS pledged (the gate short-circuits on PLEDGE_ALL)");
+    ck(!(PLEDGE_T_HONEY_SESSION & PLEDGE_SETID),
+       "honey session denies SETID · every credential handler returns 0, so the "
+       "guest sees the same value and the denial is invisible");
+    /* Everything a measured session used stays granted.  Union over four live
+     * SSH sessions: stdio rpath wpath proc exec vminfo tty. */
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_STDIO,  "honey grants STDIO (measured)");
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_RPATH,  "honey grants RPATH (measured)");
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_WPATH,  "honey grants WPATH (measured)");
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_PROC,   "honey grants PROC (measured)");
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_EXEC,   "honey grants EXEC (measured)");
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_TTY,    "honey grants TTY (measured)");
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_VMINFO,
+       "honey grants VMINFO · a denied brk/mmap returns 0, and the Debian "
+       "persona's bash is a glibc PIE whose ld-linux mmaps before main()");
+    /* Granted for reasons that are NOT 'a session used it'. */
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_PRIVOP,
+       "honey grants PRIVOP · handlers_abi.c captures those with argument "
+       "detail and -EPERM; the gate would answer 0 instead. Denying is a downgrade");
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_FATTR,
+       "honey grants FATTR · chmod/chown return a real errno, so denial would "
+       "change what the guest sees");
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_INET,
+       "honey grants INET · a denied socket() returns 0, which is fd 0");
+    ck(PLEDGE_T_HONEY_SESSION & PLEDGE_LUCAS,
+       "honey grants LUCAS · shm_open returns an fd, so denial hands out fd 0");
     ck(PLEDGE_ALL == ~0ULL, "PLEDGE_ALL grants every bit including PRIVOP");
     ck((PLEDGE_ALL & PLEDGE_PRIVOP) != 0, "an unpledged sotBox keeps PRIVOP");
 

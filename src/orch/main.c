@@ -51,6 +51,7 @@
 #include <sotabi/wire.h>       /* sotabi · the render-stream chunk codec (M4) */
 #include <lucas/truth.h>       /* truth_list_processes (sotabi OP_STATS reply) */
 #include <lucas/persona_session.h> /* M3 · per-session persona context (lucas_persona_t) */
+#include <lucas/pledge.h>          /* PLEDGE_T_HONEY_SESSION · the attacker-facing spawn mask */
 #include <libsot/sot_session.h>/* sot_session_list  (sotabi OP_STATS reply) */
 /* β · init-cron PR 6 · orch forwards each PROCD_EV_PROC_EXITED into
  * sotinit's listen EP as a one-way SOTINIT_OP_PROC_EXITED notification.
@@ -2618,7 +2619,11 @@ void orch_ssh_shell_run(uint16_t conn_id)
     vfs_set_profile(want_debian ? LUCAS_PROFILE_DEBIAN : LUCAS_PROFILE_ALPINE);
     vfs_set_tier(2);
     sotbox_spawn_set_envp_next(use_bash ? SSH_BASH_ENVP : SSH_ASH_ENVP);
-    if (sotbox_spawn_into(&g_ssh_shell_st, elf, sz, argv, 2, 0, false) != 0) {
+    /* PLEDGE · this is the attacker-facing spawn, and the only one that is
+     * pledged.  See PLEDGE_T_HONEY_SESSION in include/lucas/pledge.h for why
+     * the deny-list is one bit and what evidence widening it needs. */
+    if (sotbox_spawn_into(&g_ssh_shell_st, elf, sz, argv, 2,
+                          PLEDGE_T_HONEY_SESSION, false) != 0) {
         printf("[orch] ssh-shell: spawn failed\n");
         return;
     }

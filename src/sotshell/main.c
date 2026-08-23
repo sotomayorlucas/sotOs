@@ -3430,6 +3430,7 @@ static const struct shell_pledge_template shell_pledge_templates[] = {
     { "T_COMPUTE_ONLY",    PLEDGE_T_COMPUTE_ONLY   },
     { "T_PIPELINE_STAGE",  PLEDGE_T_PIPELINE_STAGE },
     { "T_NET_CLIENT",      PLEDGE_T_NET_CLIENT     },
+    { "T_HONEY_SESSION",   PLEDGE_T_HONEY_SESSION  },
 };
 
 /* OpenBSD-style promise classes (lowercase tokens) · mirrors the table

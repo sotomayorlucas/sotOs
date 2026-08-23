@@ -75,6 +75,47 @@
 #define PLEDGE_T_PIPELINE_STAGE  (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_PROC | PLEDGE_VMINFO)
 #define PLEDGE_T_NET_CLIENT      (PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_INET | PLEDGE_VMINFO)
 
+/* What an attacker-facing SSH honey session is actually pledged with.
+ *
+ * A DENY-LIST, and a deliberately small one, because of HOW the gate answers a
+ * denial: src/lucas/dispatch.c returns synthetic success (0) instead of an
+ * error, so a class denied by mistake does not fail cleanly — it makes open()
+ * hand back fd 0, mmap() hand back NULL, exit_group() not exit, and the session
+ * misbehaves in a way that looks nothing like a pledge problem.  A class is
+ * denied here only when BOTH hold:
+ *
+ *   1. a real session measurably does not use it, and
+ *   2. every handler in that class already returns 0 unconditionally, so the
+ *      guest sees the identical value whether the call is denied or dispatched.
+ *
+ * Only SETID satisfies both today.  Measured over four live SSH sessions
+ * (the [pledge-census] line at exit_group): the union was
+ *   stdio rpath wpath proc exec vminfo tty
+ * with no setid, and all nine credential handlers — setuid, setgid, setresuid,
+ * setresgid, setreuid, setregid, setfsuid, setfsgid, setgroups — return 0
+ * unconditionally.  So the denial is invisible to the attacker and buys a
+ * logged, correlated, tier-escalating event on every credential change, which
+ * today is entirely silent (eight of the nine do not even print).
+ *
+ * NOT denied, and why each stays granted:
+ *
+ *   PRIVOP  handlers_abi.c already captures these with the argument detail and
+ *           a believable -EPERM, and raises ANOMALY_EV_PRIVOP_ATTEMPT.  The
+ *           gate intercepts BEFORE the handler, so denying here would discard
+ *           that and tell the attacker their rootkit loaded.  A downgrade.
+ *   FATTR   chmod/chown return a real errno, not 0.  Denial WOULD change what
+ *           the guest sees: a chmod on a missing file would "succeed".
+ *   VMINFO  every measured session used it, and the Debian persona's bash is a
+ *           glibc PIE whose ld-linux mmaps before main() even runs.
+ *   INET    an attacker running curl or apk needs it, and a denied socket()
+ *           returns 0, which is fd 0 — stdin.
+ *   LUCAS   shm_open returns an fd, so denial hands out fd 0.  Also unmeasured
+ *           on the Debian persona; it stays granted until it is measured.
+ *
+ * Widening the deny-list is an evidence question, not a taste question: run a
+ * session, read the census, and check the two conditions above. */
+#define PLEDGE_T_HONEY_SESSION   (PLEDGE_ALL & ~PLEDGE_SETID)
+
 typedef uint64_t pledge_mask_t;
 /* Return the pledge category bit for a Linux syscall number.
  *
