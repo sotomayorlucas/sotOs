@@ -90,7 +90,13 @@ chk "Tier 1 · chmod handler fired"       "\[abi\] chmod"              hard
 chk "Tier 1 · symlink handler fired"     "\[abi\] symlink"            hard
 chk "Tier 3 · mount captured (-EPERM)"   "\[abi-capture\] mount"      hard
 chk "Tier 3 · chroot captured (-EPERM)"  "\[abi-capture\] chroot"     hard
-chk "Tier 4 · /proc/cmdline response_profile" "BOOT_IMAGE=/boot/vmlinuz" hard
+# BOOT_IMAGE=vmlinuz-lts, not /boot/vmlinuz.  The persona is Alpine, and Alpine
+# names its kernel vmlinuz-lts with no /boot prefix in the command line; the
+# Debian-shaped /boot/vmlinuz this used to assert would be a tell on an Alpine
+# box.  src/lucas/backends_proc.c and backends_static.c have said vmlinuz-lts
+# since v1.5.0 and agree with each other; only this assertion lagged, and it
+# failed the gate against a product that had got MORE accurate.
+chk "Tier 4 · /proc/cmdline response_profile" "BOOT_IMAGE=vmlinuz-lts" hard
 
 # ---------------------------------------------------------------------------
 # ZERO ENOSYS · inverted so it can actually fire.

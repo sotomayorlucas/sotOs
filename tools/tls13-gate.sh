@@ -87,7 +87,16 @@ QPID=$!
 # Wait for the inbound bridge to come up.
 ready=0
 for i in $(seq 1 60); do
-    if LC_ALL=C grep -qa "orch] inbound bytepipe ready" "$SLOG" 2>/dev/null; then ready=1; break; fi
+    # TEAR-TOLERANT.  Components write the UART one char at a time, so another
+    # writer lands inside this line and splits it -- observed as line 288 holding
+    # "orch] inbound bytepipe " with "ready" arriving three lines later.  A grep
+    # for the whole string then finds nothing, the wait times out, and the gate
+    # reports "inbound bridge never came up" about a bridge that came up fine.
+    # That was 2 of 3 runs, and it is the same defect that hid an [anomaly-ext]
+    # event and weakened the composite invariant (tools/serial-absent.py).
+    if LC_ALL=C grep -qa "inbound bytepipe ready" "$SLOG" 2>/dev/null ||
+       LC_ALL=C grep -a -A3 "inbound bytepipe" "$SLOG" 2>/dev/null | grep -qa "ready"
+    then ready=1; break; fi
     if ! kill -0 $QPID 2>/dev/null; then break; fi
     sleep 1
 done
