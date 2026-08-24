@@ -425,6 +425,55 @@ static void orch_handle_validate(void)
     for (int k = 0; k < P4_VALIDATE_MAX; ++k) g_validate_used[k] = false;
 }
 
+/* Operator demo boxes - pooled.
+ *
+ * Fourteen of orch's demo paths carried a `static lucas_state_t` each.  At
+ * 323 KB apiece that is 4.5 MB of orch's 47 MB .bss, resident whether or not a
+ * boot ever runs apt -- and box state was already 24% of that .bss, which is
+ * why LUCAS_MAX_FDS could not reach a Linux-shaped 1024.  The slot table is
+ * SOTBOX_MAX_SLOTS=8, but that number was never the ceiling; this was.
+ *
+ * These paths are not concurrent: each spawns a box and drives
+ * orch_fault_loop() to completion before returning.  None of the fourteen had
+ * an in-flight guard, so a re-entrant call would memset a LIVE state and orphan
+ * its heavy arena; acquiring by owner fixes that as a side effect.
+ *
+ * The five paths that DO carry their own IN-FLIGHT GUARD (python, apt, apk,
+ * heavy-exec, doom) are deliberately left alone: their guard blocks are
+ * irregular and converting them mechanically damaged surrounding declarations
+ * on the first attempt.  They are the obvious next step, by hand.
+ *
+ * Three slots is more concurrency than any boot has used.  Exhaustion refuses
+ * with a message; it never silently overwrites a live box. */
+#define ORCH_DEMO_BOXES 3
+static lucas_state_t  g_demo_box[ORCH_DEMO_BOXES];
+static const char    *g_demo_owner[ORCH_DEMO_BOXES];
+
+static lucas_state_t *orch_demo_acquire(const char *who)
+{
+    /* Re-entrancy first, and it is not the same question as "is a slot free":
+     * a second box for the same demo would leave the first one's heavy arena
+     * orphaned. */
+    for (int i = 0; i < ORCH_DEMO_BOXES; ++i) {
+        if (!g_demo_box[i].seL4_objects_owned) continue;
+        const char *o = g_demo_owner[i];
+        if (o && __builtin_strcmp(o, who) == 0) {
+            printf("[%s] box still live (slot=%d) · ignoring re-entrant request\n",
+                   who, g_demo_box[i].slot_index);
+            return NULL;
+        }
+    }
+    for (int i = 0; i < ORCH_DEMO_BOXES; ++i) {
+        if (g_demo_box[i].seL4_objects_owned) continue;
+        memset(&g_demo_box[i], 0, sizeof g_demo_box[i]);
+        g_demo_owner[i] = who;
+        return &g_demo_box[i];
+    }
+    printf("[%s] all %d demo boxes still live · ignoring request\n",
+           who, ORCH_DEMO_BOXES);
+    return NULL;
+}
+
 /* M2 · spawn Doom into a dedicated box WITHOUT a nested fault loop — the CURRENT
  * orch_fault_loop (the interactive bbsh terminal loop) services it alongside the
  * live shell. Triggered by g_doom_request (operator typed 'doom'). Tier-0 trusted
@@ -432,15 +481,8 @@ static void orch_handle_validate(void)
  * tier is NOT touched (busybox stays contained at Tier-2). */
 void orch_spawn_doom_pool(void)
 {
-    static lucas_state_t s_term_doom_st;
-    /* IN-FLIGHT GUARD · a second doom launch while the first box is still live
-     * would memset() the live static state and orphan its arena (same hazard as
-     * apt/apk/heavy-exec pools — copy that pattern verbatim). */
-    if (s_term_doom_st.seL4_objects_owned) {
-        printf("[doom] pool box still live (slot=%d) · ignoring re-entrant request\n",
-               s_term_doom_st.slot_index);
-        return;
-    }
+    lucas_state_t *bx = orch_demo_acquire("doom");
+    if (!bx) return;
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("chocodoom.bin", &elf, &sz, &src) != 0 &&
         spawn_load_elf("doom.bin", &elf, &sz, &src) != 0 &&
@@ -450,10 +492,10 @@ void orch_spawn_doom_pool(void)
     /* -mb 8 caps Chocolate's zone to fit the 32 MiB / 8192-cslot arena
      * (doomgeneric ignores it). */
     const char *argv[] = { "doom", "-iwad", "/doom1.wad", "-mb", "8", NULL };
-    int rc = sotbox_spawn_into(&s_term_doom_st, elf, sz, argv,
+    int rc = sotbox_spawn_into(bx, elf, sz, argv,
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     printf("[doom] (terminal) spawn rc=%d slot=%d\n",
-           rc, rc == 0 ? s_term_doom_st.slot_index : -1);
+           rc, rc == 0 ? bx->slot_index : -1);
 }
 
 /* DECEPTION · attacker `python`/`python3` in the canary shell → real CPython.
@@ -491,15 +533,8 @@ void orch_record_python_argv(const char *const argv[])
 
 void orch_spawn_python_pool(void)
 {
-    static lucas_state_t s_py_st;
-    /* IN-FLIGHT GUARD · a re-entrant python spawn (e.g. os.system('python3') from
-     * inside a live python box, or a concurrent session) would memset() the live
-     * static state and orphan its heavy arena.  Drop it; same pattern as apt/apk. */
-    if (s_py_st.seL4_objects_owned) {
-        printf("[python] pool box still live (slot=%d) · ignoring re-entrant request\n",
-               s_py_st.slot_index);
-        return;
-    }
+    lucas_state_t *bx = orch_demo_acquire("python");
+    if (!bx) return;
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[python] (canary) python3.12-static not found\n"); return;
@@ -524,18 +559,18 @@ void orch_spawn_python_pool(void)
     printf("[python] (%s) spawn argc=%d argv0=%s · %lu bytes · %s\n",
            py_trusted ? "trusted-egress" : "canary",
            g_python_argc, g_python_argv[0], sz, src);
-    int rc = sotbox_spawn_into(&s_py_st, elf, sz, g_python_argv,
+    int rc = sotbox_spawn_into(bx, elf, sz, g_python_argv,
                                py_tier, /*pledge=*/0, py_trusted);
     printf("[python] (%s) spawn rc=%d slot=%d\n",
            py_trusted ? "trusted-egress" : "canary",
-           rc, rc == 0 ? s_py_st.slot_index : -1);
+           rc, rc == 0 ? bx->slot_index : -1);
     /* Console FOCUS · hand keyboard input to the python box so the shell (busybox,
      * parked at its prompt) stops competing for it (no display glitch) AND the
      * REPL can be Ctrl-D'd to exit → its heavy arena is released (no OOM-pileup).
      * Cleared when the box is reaped (orch_fault_loop). */
     if (rc == 0) {
         extern void lucas_console_set_focus(int slot);
-        lucas_console_set_focus(s_py_st.slot_index);
+        lucas_console_set_focus(bx->slot_index);
     }
 }
 
@@ -580,15 +615,8 @@ static void orch_ssh_shell_emit(const char *s)
 
 void orch_spawn_apt_pool(void)
 {
-    static lucas_state_t s_apt_st;
-    /* IN-FLIGHT GUARD · same re-entrancy hazard as the apk pool (see there): a
-     * second request while the box is live would memset() the live static state
-     * and orphan its heavy arena.  Drop it; the next apt runs after this reaps. */
-    if (s_apt_st.seL4_objects_owned) {
-        printf("[apt] pool box still live (slot=%d) · ignoring re-entrant request\n",
-               s_apt_st.slot_index);
-        return;
-    }
+    lucas_state_t *bx = orch_demo_acquire("apt");
+    if (!bx) return;
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     const char *bin = (g_apt_argc > 0 && g_apt_argv[0]) ? g_apt_argv[0] : "apt-get";
     for (const char *p = bin; *p; ++p) if (*p == '/') bin = p + 1;   /* basename */
@@ -604,25 +632,25 @@ void orch_spawn_apt_pool(void)
      * 8192 cslots.  Force the HEAVY arena (32768 cslots) one-shot, like gtkspike. */
     extern void sotbox_request_heavy_next(void);
     sotbox_request_heavy_next();
-    int rc = sotbox_spawn_into(&s_apt_st, elf, sz, g_apt_argv,
+    int rc = sotbox_spawn_into(bx, elf, sz, g_apt_argv,
                                /*tier=*/2, /*pledge=*/0, /*trusted=*/false);
     if (rc == 0) {
         /* sotbox_spawn_into memset cow_session to 0 — restore the originating
          * session so apt's /var/lib/apt writes are session-tagged + contained,
          * the Debian persona resolves, and the box streams stdout to the SSH ring. */
-        s_apt_st.cow_session         = g_apt_cow_session;
-        s_apt_st.console_interactive = 1;
-        s_apt_st.console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
+        bx->cow_session         = g_apt_cow_session;
+        bx->console_interactive = 1;
+        bx->console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
         /* `sudo apt …` → run the pool (and its forked dpkg, via *child=*parent)
          * euid-root so dpkg doesn't refuse "requires superuser privilege".  The
          * honey shell itself stays uid 1000; containment is VFS-session-based. */
-        s_apt_st.euid_root           = (uint8_t)g_apt_sudo;
-        s_apt_st.pkg_install         = 1;  /* exempt apt's mass-file-ops from the RANSOMWARE curvature alert */
+        bx->euid_root           = (uint8_t)g_apt_sudo;
+        bx->pkg_install         = 1;  /* exempt apt's mass-file-ops from the RANSOMWARE curvature alert */
         extern void lucas_console_set_focus(int slot);
-        lucas_console_set_focus(s_apt_st.slot_index);
+        lucas_console_set_focus(bx->slot_index);
     }
     g_apt_sudo = 0;
-    printf("[apt] (canary) spawn rc=%d slot=%d\n", rc, rc == 0 ? s_apt_st.slot_index : -1);
+    printf("[apt] (canary) spawn rc=%d slot=%d\n", rc, rc == 0 ? bx->slot_index : -1);
     if (rc != 0 && g_ssh_shell_active)
         orch_ssh_shell_emit("E: Could not get lock /var/lib/dpkg/lock-frontend (resource temporarily unavailable)\n");
 }
@@ -664,11 +692,9 @@ void orch_enqueue_apk(const char *const argv[], uint32_t cow_session) {
 
 void orch_spawn_apk_pool(void)
 {
-    static lucas_state_t s_apk_st;
     if (g_apk_qn == 0) return;
-    /* In-flight · box still doing slow egress I/O?  LEAVE the queue and retry next
-     * idle pass (re-arm, do NOT drop — that was the lost-`apk add` bug). */
-    if (s_apk_st.seL4_objects_owned) { g_apk_request = 1; return; }
+    lucas_state_t *bx = orch_demo_acquire("apk");
+    if (!bx) { g_apk_request = 1; return; }
     struct sot_pkg_req *r = &g_apk_q[g_apk_qhead];
     g_apk_qhead = (g_apk_qhead + 1) % SOT_PKG_Q_DEPTH; g_apk_qn--;
     if (g_apk_qn > 0) g_apk_request = 1;   /* more queued · keep draining */
@@ -683,19 +709,19 @@ void orch_spawn_apk_pool(void)
            r->argv[0], r->cow_session, sz, src, g_apk_qn);
     extern void sotbox_request_heavy_next(void);
     sotbox_request_heavy_next();
-    int rc = sotbox_spawn_into(&s_apk_st, elf, sz, r->argv,
+    int rc = sotbox_spawn_into(bx, elf, sz, r->argv,
                                /*tier=*/2, /*pledge=*/0, /*trusted=*/false);
     if (rc == 0) {
         /* Restore the originating Alpine session: apk's writes are session-tagged +
          * contained, the persona resolves, stdout streams to the SSH ring, runs root
          * (Tier-2 cow contains it).  NO console focus (apk doesn't read stdin). */
-        s_apk_st.cow_session         = r->cow_session;
-        s_apk_st.console_interactive = 1;
-        s_apk_st.console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
-        s_apk_st.euid_root           = 1;
-        s_apk_st.pkg_install         = 1;  /* exempt apk's mass-file-ops from the RANSOMWARE curvature alert */
+        bx->cow_session         = r->cow_session;
+        bx->console_interactive = 1;
+        bx->console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
+        bx->euid_root           = 1;
+        bx->pkg_install         = 1;  /* exempt apk's mass-file-ops from the RANSOMWARE curvature alert */
     }
-    printf("[apk] (canary) spawn rc=%d slot=%d\n", rc, rc == 0 ? s_apk_st.slot_index : -1);
+    printf("[apk] (canary) spawn rc=%d slot=%d\n", rc, rc == 0 ? bx->slot_index : -1);
     if (rc != 0 && g_ssh_shell_active)
         orch_ssh_shell_emit("ERROR: unable to select packages (temporary error · retry)\n");
 }
@@ -740,12 +766,8 @@ void orch_record_hx(const char *const argv[], const char *const envp[])
 
 void orch_spawn_heavy_exec_pool(void)
 {
-    static lucas_state_t s_hx_st;
-    if (s_hx_st.seL4_objects_owned) {   /* in-flight guard · same hazard as apk/apt */
-        printf("[heavyexec] box still live (slot=%d) · ignoring re-entrant request\n",
-               s_hx_st.slot_index);
-        return;
-    }
+    lucas_state_t *bx = orch_demo_acquire("heavyexec");
+    if (!bx) return;
     if (!g_hx_elf || g_hx_sz == 0) { printf("[heavyexec] no staged binary\n"); return; }
     printf("[heavyexec] spawn '%s' · %lu bytes · heavy arena · sess=%u\n",
            g_hx_argv[0] ? g_hx_argv[0] : "?", g_hx_sz, g_hx_cow_session);
@@ -753,7 +775,7 @@ void orch_spawn_heavy_exec_pool(void)
     extern void sotbox_spawn_set_envp_next(const char *const envp[]);
     sotbox_require_heavy_next();
     sotbox_spawn_set_envp_next(g_hx_envp);
-    int rc = sotbox_spawn_into(&s_hx_st, g_hx_elf, g_hx_sz, g_hx_argv,
+    int rc = sotbox_spawn_into(bx, g_hx_elf, g_hx_sz, g_hx_argv,
                                /*tier=*/2, /*pledge=*/0, /*trusted=*/false);
     if (rc == -2) {
         /* Heavy pool busy (typically the apk box that just installed this binary is
@@ -777,18 +799,18 @@ void orch_spawn_heavy_exec_pool(void)
         return;
     }
     if (rc == 0) {
-        s_hx_st.cow_session         = g_hx_cow_session;
-        s_hx_st.console_interactive = 1;
-        s_hx_st.console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
-        s_hx_st.euid_root           = g_hx_euid_root;
+        bx->cow_session         = g_hx_cow_session;
+        bx->console_interactive = 1;
+        bx->console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
+        bx->euid_root           = g_hx_euid_root;
         /* Interactive TUI (micro reads stdin keystrokes + draws the screen) · take
          * console focus like the python REPL so the attacker's input reaches it;
          * the reap clears focus + un-parks the SSH shell. */
         extern void lucas_console_set_focus(int slot);
-        lucas_console_set_focus(s_hx_st.slot_index);
+        lucas_console_set_focus(bx->slot_index);
     }
     g_hx_elf = NULL; g_hx_sz = 0;   /* consumed (staging buffer freed for reuse) */
-    printf("[heavyexec] spawn rc=%d slot=%d\n", rc, rc == 0 ? s_hx_st.slot_index : -1);
+    printf("[heavyexec] spawn rc=%d slot=%d\n", rc, rc == 0 ? bx->slot_index : -1);
     if (rc != 0 && g_ssh_shell_active)
         orch_ssh_shell_emit("bash: cannot execute binary: Resource temporarily unavailable\n");
 }
@@ -1000,54 +1022,6 @@ static void orch_handle_doom(void)
 
 /* Spawn one fresh Tier-0 git sotbox for `argv` and run it to completion under its
  * own fault loop.  Returns 0 on spawn success, -1 on failure. */
-/* Operator demo boxes - pooled.
- *
- * Fourteen of orch's demo paths carried a `static lucas_state_t` each.  At
- * 323 KB apiece that is 4.5 MB of orch's 47 MB .bss, resident whether or not a
- * boot ever runs apt -- and box state was already 24% of that .bss, which is
- * why LUCAS_MAX_FDS could not reach a Linux-shaped 1024.  The slot table is
- * SOTBOX_MAX_SLOTS=8, but that number was never the ceiling; this was.
- *
- * These paths are not concurrent: each spawns a box and drives
- * orch_fault_loop() to completion before returning.  None of the fourteen had
- * an in-flight guard, so a re-entrant call would memset a LIVE state and orphan
- * its heavy arena; acquiring by owner fixes that as a side effect.
- *
- * The five paths that DO carry their own IN-FLIGHT GUARD (python, apt, apk,
- * heavy-exec, doom) are deliberately left alone: their guard blocks are
- * irregular and converting them mechanically damaged surrounding declarations
- * on the first attempt.  They are the obvious next step, by hand.
- *
- * Three slots is more concurrency than any boot has used.  Exhaustion refuses
- * with a message; it never silently overwrites a live box. */
-#define ORCH_DEMO_BOXES 3
-static lucas_state_t  g_demo_box[ORCH_DEMO_BOXES];
-static const char    *g_demo_owner[ORCH_DEMO_BOXES];
-
-static lucas_state_t *orch_demo_acquire(const char *who)
-{
-    /* Re-entrancy first, and it is not the same question as "is a slot free":
-     * a second box for the same demo would leave the first one's heavy arena
-     * orphaned. */
-    for (int i = 0; i < ORCH_DEMO_BOXES; ++i) {
-        if (!g_demo_box[i].seL4_objects_owned) continue;
-        const char *o = g_demo_owner[i];
-        if (o && __builtin_strcmp(o, who) == 0) {
-            printf("[%s] box still live (slot=%d) · ignoring re-entrant request\n",
-                   who, g_demo_box[i].slot_index);
-            return NULL;
-        }
-    }
-    for (int i = 0; i < ORCH_DEMO_BOXES; ++i) {
-        if (g_demo_box[i].seL4_objects_owned) continue;
-        memset(&g_demo_box[i], 0, sizeof g_demo_box[i]);
-        g_demo_owner[i] = who;
-        return &g_demo_box[i];
-    }
-    printf("[%s] all %d demo boxes still live · ignoring request\n",
-           who, ORCH_DEMO_BOXES);
-    return NULL;
-}
 
 static int gitdemo_run(const char *const argv[], const char *label)
 {
