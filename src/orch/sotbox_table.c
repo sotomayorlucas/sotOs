@@ -439,6 +439,26 @@ void sotbox_destroy(int slot) {
                (unsigned)post_resources.arena_attached);
     }
     sotbox_set_state(st, SOTBOX_STATE_REAPED);
+    /* Forensic footer, one line per session, emitted where the record ends.
+     *
+     * emitted is every event this slot's ring ever published; retained is how
+     * many survived the 128-entry window; chain is the rolling fold over ALL of
+     * them, including the overwritten ones.  A reader that has the drained
+     * events can recompute the fold and compare -- that is the difference
+     * between a log nobody can pause (which seL4 already gives) and one that
+     * can be shown not to have been edited.
+     *
+     * emitted > retained is the ring being a ring.  It is printed rather than
+     * implied because a forensic report has to state what it does not have. */
+    {
+        extern void sottrace_ring_integrity(int, uint64_t *, uint64_t *, uint64_t *);
+        uint64_t em = 0, re = 0, ch = 0;
+        sottrace_ring_integrity(slot, &em, &re, &ch);
+        printf("[forensic] slot=%d pid=%d · events=%llu retained=%llu lost=%llu chain=%016llx\n",
+               slot, st->synthetic_pid, (unsigned long long)em,
+               (unsigned long long)re, (unsigned long long)(em > re ? em - re : 0),
+               (unsigned long long)ch);
+    }
     printf("[p2a] destroy slot=%d pid=%d · arena revoked\n", slot, st->synthetic_pid);
 
     /* recon-churn leak telemetry · the [stats] heartbeat is otherwise gated on the

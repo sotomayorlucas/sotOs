@@ -135,9 +135,35 @@ static void sottrace_snapshot_insert(sotguard_event_t *out, uint32_t max,
 /* SPSC publish (procd_event_publish pattern): RELAXED-load head, write the
  * entry, RELEASE-store head+1 so a reader sees the payload before the bump.
  * NO printf/malloc/lock/seL4_Call/WAL — this is the mid-fault-safe invariant. */
+/* Fold one event into the chain.  Twelve 64-bit words, not 96 bytes: this runs
+ * on every trace event including the per-syscall flood, and ring_publish is the
+ * mid-fault-safe path -- no printf, no allocation, no lock, and no loop long
+ * enough to matter.  FNV-1a constants over word-sized reads. */
+uint64_t sottrace_chain_fold(uint64_t prev, const sotguard_event_t *ev)
+{
+    const uint64_t P = 1099511628211ULL;
+    uint64_t h = prev ? prev : 14695981039346656037ULL;
+    const uint64_t *w = (const uint64_t *)(const void *)ev;
+    for (unsigned i = 0; i < sizeof(sotguard_event_t) / sizeof(uint64_t); ++i)
+        h = (h ^ w[i]) * P;
+    return h;
+}
+
+void sottrace_ring_integrity(int ring_idx, uint64_t *emitted,
+                             uint64_t *retained, uint64_t *chain)
+{
+    if (ring_idx < 0 || ring_idx >= SOTTRACE_NRINGS) return;
+    const sottrace_ring_t *r = &g_trace_rings[ring_idx];
+    uint64_t h = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
+    if (emitted)  *emitted  = h;
+    if (retained) *retained = h < SOTTRACE_RING_N ? h : SOTTRACE_RING_N;
+    if (chain)    *chain    = r->chain;
+}
+
 static void ring_publish(int ring_idx, const sotguard_event_t *ev) {
     sottrace_ring_t *r = &g_trace_rings[ring_idx];
     uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_RELAXED);
+    r->chain = sottrace_chain_fold(r->chain, ev);   /* before the release-store */
     r->entries[head & (SOTTRACE_RING_N - 1)] = *ev;   /* POD struct copy */
     if (sottrace_event_is_critical(ev->type)) {
         r->critical_latest = *ev;

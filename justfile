@@ -844,6 +844,7 @@ test:
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
              test-doc-gate-refs \
              test-serial-absent \
+             test-sottrace-chain \
              test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
@@ -1156,6 +1157,11 @@ serial-absent LOG +NEEDLES:
 # host gate · the absence checks must stay sound against a torn serial log
 test-serial-absent:
     python3 tools/test_serial_absent.py
+
+# host gate · the forensic ring's integrity chain must detect alteration,
+# reordering and loss -- not merely be a checksum of the bytes it saw
+test-sottrace-chain:
+    python3 tools/test_sottrace_chain.py
 
 test-doc-gate-refs:
     python3 tools/test_doc_gate_refs.py

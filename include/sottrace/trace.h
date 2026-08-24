@@ -41,8 +41,24 @@ void     sottrace_capture_append(uint16_t conn_id, int dir, const uint8_t *data,
 void     sottrace_capture_release(uint16_t conn_id);   /* explicit free (NOT wired to conn_free) */
 const sottrace_capture_t *sottrace_capture_get(uint16_t conn_id);  /* NULL if none */
 
-/* Must stay a power of two (index = seq & (N-1)). */
-#define SOTTRACE_RING_N      128
+/* Must stay a power of two (index = seq & (N-1)).
+ *
+ * 1024, not 128.  The forensic footer printed at slot teardown made the cost of
+ * 128 visible for the first time and it was not small: a busy session emitted
+ * 24 006 events and retained 128 of them -- 0.5%.  Ordinary sessions emitted
+ * 32, 69, 117, 237, 476, so 128 was losing real forensic material on anything
+ * past a trivial visit, silently, while the ring's whole claim was that the
+ * record survives the guest.
+ *
+ * 1024 entries x 96 B x 9 rings = 885 KB, paid out of the 9.6 MB the demo-box
+ * pooling returned.  It covers every session shape observed here except the
+ * per-syscall ENTER/EXIT flood, which is observability volume rather than
+ * forensic material and is what the critical_latest mirror exists for.
+ *
+ * Losing the tail of a very long session is inherent to a bounded ring.  What
+ * is NOT acceptable is losing it without saying so, which is what the footer
+ * and the integrity chain now prevent. */
+#define SOTTRACE_RING_N      1024
 /* One ring per sotbox slot + one "system" ring for unattributed events
  * (DNS resolved in the poll loop, future system lifecycle). Keep
  * SOTTRACE_MAX_SLOTS == SOTBOX_MAX_SLOTS (include/orch/sotbox.h); a
@@ -55,7 +71,23 @@ _Static_assert((uint64_t)SOTTRACE_NRINGS * SOTTRACE_RING_N <= 0xFFFFFFFFull,
 
 typedef struct {
     volatile uint64_t head_seq;          /* writer cursor; monotonic */
-    uint64_t          _pad[7];           /* cacheline separation */
+    /* Rolling integrity chain over EVERY event ever published to this ring,
+     * including the ones since overwritten.  Folded at publish time, so a
+     * consumer that recomputes it over the events it received and compares
+     * against this value learns whether that run was altered.
+     *
+     * This is what the ring was missing to support the claim made for it.  The
+     * capability boundary already means a compromised guest cannot pause or
+     * erase its own record -- that part comes from seL4.  What it could not do
+     * was DETECT alteration, or state how much it had lost: a 128-entry ring
+     * silently drops the 129th-oldest event and nothing said so unless the live
+     * drain happened to be on, which in a normal boot it is not.
+     *
+     * head_seq answers "how many existed", entries[] holds "the most recent
+     * SOTTRACE_RING_N", and chain answers "was any of it changed".  The three
+     * together are what a forensic reader needs; one of them alone is not. */
+    uint64_t          chain;
+    uint64_t          _pad[6];           /* cacheline separation */
     uint8_t           critical_valid;    /* latest critical event mirror is populated */
     uint8_t           _critical_pad[7];
     sotguard_event_t  critical_latest;   /* preserved across noisy ring overwrite */
@@ -72,6 +104,18 @@ extern int g_trace_to_fb;
  * per-mmap debug printfs so the deception feed (serial + fb) is readable.  Off by
  * default → headless gates keep their full verbose markers. */
 extern int g_orch_quiet;
+
+/* Integrity snapshot for one ring.  `emitted` is every event ever published,
+ * `retained` is how many are still readable (min(emitted, SOTTRACE_RING_N)), and
+ * `chain` is the rolling fold.  emitted > retained is not an error -- it is the
+ * ring being a ring -- but it is the number a report has to carry rather than
+ * imply. */
+void sottrace_ring_integrity(int ring_idx, uint64_t *emitted,
+                             uint64_t *retained, uint64_t *chain);
+
+/* The same fold the writer applies, exposed so a consumer can recompute it over
+ * events it received and compare.  Pure. */
+uint64_t sottrace_chain_fold(uint64_t prev, const sotguard_event_t *ev);
 
 /* --- producers (all called on the orch thread, mid-fault-safe) --- */
 void trace_emit_enter(int slot, uint32_t synthetic_pid, uint32_t sysno,
