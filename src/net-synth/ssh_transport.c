@@ -99,11 +99,34 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
             return &g_ssh[i];
         }
 
-    /* Pool full.  Prefer a terminal slot (aborted or a completed KEX that never
-     * went on to authenticate) -- cheapest possible victim, no live state. */
+    /* Pool full.  Prefer a genuinely TERMINAL slot: aborted, and nothing else.
+     *
+     * This tier used to also take SSH_PHASE_KEXED, inherited from the older
+     * ladder, on the reading that a completed key exchange that never
+     * authenticated is finished. It is not: KEXED is what a perfectly healthy
+     * connection is DURING its handshake, on its way to AUTH. So the tier below
+     * -- least-recently-used, which would have picked a long-dead session --
+     * was never reached, because there was always a live handshake to eat
+     * instead.
+     *
+     * A four-hour endurance run found it in forty-one seconds:
+     *
+     *   SSH slot pool full · reusing slot 0 (was conn=16, phase=2) for conn=18
+     *   SSH slot pool full · reusing slot 7 (was conn=17, phase=2) for conn=16
+     *   SSH slot pool full · reusing slot 0 (was conn=18, phase=2) for conn=17
+     *
+     * Three concurrent sessions eating each other's slots in a round. The
+     * evicted connection's crypto state is reset, so the server re-greets on a
+     * live encrypted session and the client reads the literal bytes "SSH-" as a
+     * packet length:
+     *
+     *   Bad packet length 1397966893      (0x5353482D == "SSH-")
+     *   ssh_dispatch_run_fatal: Connection corrupted
+     *
+     * about one round in eight. */
     int victim = -1;
     for (int i = 0; i < SSH_SESS_MAX; ++i)
-        if (g_ssh[i].aborted || g_ssh[i].phase == SSH_PHASE_KEXED) { victim = i; break; }
+        if (g_ssh[i].aborted) { victim = i; break; }
 
     /* Otherwise the least recently used slot that is not backing a live shell. */
     if (victim < 0)
@@ -119,10 +142,23 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
             if (victim < 0 || g_ssh[i].last_use < g_ssh[victim].last_use) victim = i;
         printf("[synth-srv] SSH slot pool fully protected · evicting live conn=%u for conn=%u\n",
                (unsigned)g_ssh[victim].conn_id, (unsigned)conn_id);
+    } else if (g_ssh[victim].phase != SSH_PHASE_FRESH &&
+               (now - g_ssh[victim].last_use) <= (uint32_t)SSH_SESS_MAX) {
+        /* The least-recently-used slot is still RECENT -- every slot in the
+         * pool has been touched within the last few lookups, so this is a real
+         * capacity breach and the victim is probably a live connection.  It
+         * will be corrupted: its crypto state resets, the server re-greets
+         * mid-session, and the peer reads "SSH-" as a packet length.  There is
+         * no refusal path from here (ssh_slot must return a slot), so the least
+         * this can do is say so instead of corrupting quietly. */
+        printf("[synth-srv] SSH slot pool SATURATED · evicting a RECENT conn=%u (phase=%u, idle=%u) for conn=%u · that session will break\n",
+               (unsigned)g_ssh[victim].conn_id, (unsigned)g_ssh[victim].phase,
+               (unsigned)(now - g_ssh[victim].last_use), (unsigned)conn_id);
     } else {
-        printf("[synth-srv] SSH slot pool full · reusing slot %d (was conn=%u, phase=%u) for conn=%u\n",
+        printf("[synth-srv] SSH slot pool full · reusing slot %d (was conn=%u, phase=%u, idle=%u) for conn=%u\n",
                victim, (unsigned)g_ssh[victim].conn_id,
-               (unsigned)g_ssh[victim].phase, (unsigned)conn_id);
+               (unsigned)g_ssh[victim].phase,
+               (unsigned)(now - g_ssh[victim].last_use), (unsigned)conn_id);
     }
     ssh_slot_init(&g_ssh[victim], conn_id);
     g_ssh[victim].last_use = now;
