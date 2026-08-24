@@ -709,7 +709,7 @@ which is a free-list push with no delete
 can be handed a slot that still holds a live cap, and a heavy fork child's RO
 view of another sotbox's TEXT outlives the box it belonged to.
 
-### 5j · OPEN · `mmap.mmap()` does not work in the guest
+### 5j · FIXED · `mmap.mmap()` was refused with EINVAL in the guest
 
 Found while building a probe for §5d, not by looking for it. A compatibility
 gap, and the kind the fidelity matrix is supposed to enumerate.
@@ -724,21 +724,67 @@ Measured in one boot, four commands down one SSH session, unbuffered
 | padded but trivial | 486 | **ok** |
 | the §5d probe | 571 | prints nothing at all |
 
-So: the module **is present and imports fine**, command length is not the
-problem up to 486 at least, and the very first `mmap.mmap(-1, 4096)` — one
-page, anonymous — does not come back. CPython's `mmap` module is a normal
-Linux facility that any real workload may use; a honeypot that hangs or dies on
-it is distinguishable from Linux by a two-line script.
+So: the module **is present and imports fine**, and command length is not the
+problem up to 486 at least.
 
-The 571-char probe printing *nothing* is a separate, softer question: its
-`print` precedes its `mmap.mmap`, and with `-u` that line should have appeared.
-The likeliest reading is that a 64 MiB anonymous mapping — **eagerly** backed
-per §5d.1, so 16384 real frames out of the box's arena — tears the sotbox down
-hard enough that bytes still in its `shell_out` ring are lost. Not established;
-recorded so it is not confused with the `mmap.mmap` finding above, which is.
+**Correction to the line above, and it matters.** I first wrote that the call
+"does not come back". It comes back immediately, with `EINVAL`. CPython raises
+`OSError`, and the traceback goes to **stderr**, which does not reach the
+console — so "no success marker" looked like "no return". The evidence was
+already on disk in the run that produced this table; I had not grepped for
+`syserr`:
 
-Reproduce: `tools/vfork-uaf-gate.sh` with `LAZY_MIB` set, or the four-command
-diagnostic pattern in this section — the pattern is the point, not the script.
+    [syserr] sysno=9 -> -22 (a0=0x0 a1=0x1000 a2=0x3)
+
+`sysno=9` is mmap, `-22` is `EINVAL`, and the arguments are exactly
+`addr=NULL, len=4096, prot=PROT_READ|PROT_WRITE`. Error return, not a hang —
+which is a different class of defect and needs a different fix.
+
+**Root cause · one predicate.** `src/lucas/handlers_mem.c` asked *"is
+`MAP_PRIVATE` set?"* on the anonymous path, when Linux's rule is *"is exactly
+one of `MAP_PRIVATE` / `MAP_SHARED` set?"*. So every `MAP_SHARED|MAP_ANONYMOUS`
+mapping was refused — and that is the **default** for CPython's mmap module.
+`strace` of the guest's own `python3.12-static`, run host-side, gives:
+
+| call | flags | |
+|---|---|---|
+| `mmap.mmap(-1, n)` | `0x21` = `MAP_SHARED\|MAP_ANONYMOUS` | **was refused** |
+| any `malloc`-origin mapping | `0x22` = `MAP_PRIVATE\|MAP_ANONYMOUS` | always worked |
+
+Nothing had hit it because **the one bit that differs is the one bit nothing
+else sets**. The mmap module also uses `MAP_SHARED` for file-backed
+`ACCESS_READ` and `ACCESS_WRITE`; `ACCESS_COPY` is its only `MAP_PRIVATE` mode.
+
+**Fixed** by widening the predicate to `!(flags & (LX_MAP_PRIVATE |
+LX_MAP_SHARED))`, deliberately keeping the *neither-bit → EINVAL* half: a fix
+that deletes the check instead of widening it accepts `flags==0`, and that
+leniency is itself a deception tell.
+
+`just mmap-anon` is **differential**. The guest's interpreter also runs on the
+host (`PYTHONHOME=external/python/install`), so the gate measures Linux's answer
+on every run and asserts sotOs agrees, instead of hardcoding what Linux is
+supposed to say. It asserts the positive (a write round-trips through the buffer
+protocol — buffer access issues zero syscalls, so the round-trip proves real
+writable frames) and the negative (`mmap.mmap(-1,4096,flags=0)` still `EINVAL`;
+CPython ORs in `MAP_ANONYMOUS` for `fileno == -1`, so that *is* the neither-bit
+case). The negative is the half this fix could have broken.
+
+**Still open, deliberately not bundled:**
+
+- `msync` is absent entirely — no dispatch case, not in the safe-noop table — so
+  `m.flush()` raises `ENOSYS`. For an *anonymous* mapping `msync` is a genuine
+  no-op and allowlisting it is honest; for file-backed `MAP_SHARED` it would be
+  a lie, and that is separately unsupported.
+- The anonymous path has **no length cap** while the file path caps at 16 MiB,
+  and `pages = (length + 4095) / 4096` is unchecked. Widening the flag gate
+  slightly widens what reaches it.
+- The 571-char probe printing *nothing* is a separate, softer question, and is
+  **not established**. Its `print` precedes its `mmap.mmap`, and with `-u` that
+  line should have appeared. The likeliest reading is that a 64 MiB anonymous
+  mapping — eagerly backed per §5d.1, so 16384 real frames out of the box's
+  arena — tears the sotbox down hard enough that bytes still in its `shell_out`
+  ring are lost. Recorded so it is not confused with the finding above, which is
+  measured.
 
 ### 5i · cosmetic · duplicated block in the fault loop
 
