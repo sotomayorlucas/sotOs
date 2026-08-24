@@ -469,6 +469,15 @@ typedef struct lucas_state {
     int                     waiting_for_pid;      /* -1 = any; >0 = specific */
     /* Monotonic milliseconds at which a WAITING_FOR_TIMER box becomes runnable. */
     uint64_t                timer_deadline_ms;
+    /* The timer park's OWN reusable reply cslot.  It borrowed
+     * console_reply_cslot at first, which was wrong in a way that only a
+     * multi-threaded box shows: that slot belongs to the three console parks,
+     * the park sequence CNode_Deletes it before SaveCaller, and so a sleep
+     * issued while another thread sat blocked on read(fd0) destroyed the
+     * console waiter's saved reply cap -- that thread could then never be
+     * woken, and the cap was gone rather than leaked. One slot per waiting
+     * PRIMITIVE, not one per sotbox. */
+    seL4_CPtr               timer_reply_cslot;
     /* The TCB that called nanosleep.  NOT client_tcb: a multi-threaded box parks
      * DIFFERENT threads on DIFFERENT primitives at once, and resuming
      * client_tcb would write the sleeper's return value and stepped rip into

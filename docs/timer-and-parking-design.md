@@ -78,9 +78,17 @@ dispatcher: it is the guest write, the bytepipe, net-synth, TCP and SSH.
 
 Four things, none of them liveness.
 
-**1 · Four parking implementations, no abstraction.** Console blocking-read,
-`poll`/`select` on the console, `wait4`, and now `nanosleep` each open-code the
-same sequence: `SaveCaller` into a reusable cslot, set `waiting_reply_cap`, set
+**1 · Sixteen parking implementations, no abstraction.** This said "four" when
+it was written, from memory. A systematic sweep of the tree counted **425
+park/wake-related sites and sixteen distinct parks**, across thirteen live
+`SOTBOX_STATE_WAITING_*` values: console read, console poll, console select,
+`wait4`, `nanosleep`, `futex`, `epoll_wait`, pipe read, pipe write, `poll` on a
+pipe, `select` on a pipe, `recvfrom`, `accept` (TCP), `accept` (AF_UNIX),
+AF_UNIX read/recvmsg, and the `vfork` parent park. Getting the count wrong by 4x
+from memory is itself the argument: nobody can hold this in their head, which is
+why the lesson learned in one park does not reach the other fifteen.
+
+Each open-codes the same sequence: `SaveCaller` into a reusable cslot, set `waiting_reply_cap`, set
 a `SOTBOX_STATE_WAITING_*`, return `LUCAS_WAIT4_DEFERRED`; then a matching
 `*_resume_parked()` re-reads registers, sets `rax`, steps `rip` by 2, copies
 `rip`→`rcx` and `rflags`→`r11`, and Sends on the saved cap. The `nanosleep` one
@@ -90,8 +98,27 @@ but it made the duplication worse. The failure modes here are the expensive
 kind: a reply cap saved twice without an intervening Send, the wrong TCB
 resumed, a thread resumed with another thread's registers, a park nothing can
 wake. One `park_current(reason, deadline, wake_source)` / `wake(task, result)`
-is worth building **because** the paths are individually correct today — this is
-consolidation before a fifth caller, not a rescue.
+is worth building, and the sweep found that the paths are NOT all individually
+correct — see below. This is a rescue as well as a consolidation.
+
+Two structural facts from the sweep worth keeping:
+
+- **Only two of the sixteen parks record which thread parked** (futex and
+  vfork). The other fourteen resume `st->client_tcb`, which is the right thread
+  only in a single-threaded box.
+- **Reply-cap storage is already forked**: most parks use the shared
+  `st->waiting_reply_cap`, the pipe parks use a dedicated `st->pipe_reply_cap`,
+  and the futex path keeps its own copy inside a 32-entry `futex_waiters[]`
+  queue. The pipe path grew its own field precisely because the shared one was
+  being clobbered — the divergence is scar tissue from the dpkg-deb bug, not
+  arbitrary.
+
+Dead or unreachable states the sweep also turned up, recorded so they are not
+mistaken for working machinery: `SOTBOX_STATE_WAITING_FOR_SIGNAL` (value 7) is
+never set and never tested anywhere — `rt_sigtimedwait` and `rt_sigsuspend` have
+no dispatch entry at all; `SOTBOX_STATE_EXITED` is never passed to
+`sotbox_set_state`; and `REAPING`, `REAPED` and `FAILED` are set but never
+tested.
 
 **2 · Wakes are O(slots) per pass, at 65 kHz.** Every `*_resume_parked()`
 rescans all eight slots on every pass — about half a million scans a second to
@@ -152,6 +179,30 @@ first. Whether this is currently harmless depends on whether the kernel has
 already invalidated the reply cap at `seL4_Send`, which is not something to
 leave to inference: the two paths should simply agree, and the one that deletes
 is the one that documents why.
+
+## Two more bugs the sweep found in the nanosleep park
+
+Both mine, both from 2026-08-24, both fixed in the commit that added this
+section. They are recorded rather than quietly patched because they are the
+clearest possible evidence for the item above.
+
+**The park aliased the console's reply cslot.** `nanosleep_park` reused
+`st->console_reply_cslot`, which `state.h` describes as *"ONE reusable reply
+cslot for console read-park"* and which all three console parks share. The park
+sequence `CNode_Delete`s that slot before `SaveCaller`, so a sleep issued while
+another thread sat blocked on `read(fd0)` **destroyed** the console waiter's
+saved reply capability. That thread could then never be woken, and the cap was
+gone rather than leaked. Fixed with a dedicated `timer_reply_cslot`: one slot
+per waiting primitive, not one per sotbox.
+
+**The operator view showed `UNKNOWN`.** `orch_sotbox_state_name()` in
+`include/orch/proto.h` enumerates states 0..17. `WAITING_FOR_TIMER` is 18, so
+every sleeping box rendered as `UNKNOWN` in `sotctl`. Adding a state to one
+header and not the table that names it is a two-file change that looks like a
+one-file change.
+
+Both needed a multi-threaded guest to bite, which is why every gate stayed
+green: the gates drive busybox, and busybox is single-threaded.
 
 ## What this does not resolve
 

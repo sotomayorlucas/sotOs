@@ -167,6 +167,10 @@ static inline const char *orch_sotbox_state_name(int state)
     case 15: return "REAPING";
     case 16: return "REAPED";
     case 17: return "FAILED";
+    case 18: return "WAIT_TIMER";   /* nanosleep/clock_nanosleep · added with the
+                                     * state itself; the table had stopped at 17,
+                                     * so a sleeping box rendered as UNKNOWN in
+                                     * the operator view. */
     default: return "UNKNOWN";
     }
 }

@@ -1255,18 +1255,21 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
         deadline_ms = now_ms + want_ms;
     }
 
-    if (st->console_reply_cslot == 0) {
+    /* A cslot of our OWN.  This used to reuse console_reply_cslot, which the
+     * three console parks share; the Delete below would then have thrown away a
+     * console waiter's saved reply cap. */
+    if (st->timer_reply_cslot == 0) {
         seL4_CPtr cslot;
         if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_EAGAIN;
-        st->console_reply_cslot = cslot;
+        st->timer_reply_cslot = cslot;
     }
     cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, st->console_reply_cslot, &cpath);
+    vka_cspace_make_path(st->vka, st->timer_reply_cslot, &cpath);
     seL4_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
     if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError)
         return -(int64_t)LX_EAGAIN;
 
-    st->waiting_reply_cap = st->console_reply_cslot;
+    st->waiting_reply_cap = st->timer_reply_cslot;
     st->timer_deadline_ms = deadline_ms;
     /* Record the thread that is actually going to sleep.  cur_fault_tcb is set
      * by lucas_handle_one_fault to the SP-matched faulting TCB and equals
@@ -1326,8 +1329,8 @@ void lucas_timer_resume_parked(void)
             seL4_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
         }
         seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-        /* Same as the console park: do NOT free console_reply_cslot, it is
-         * reused for the next park and reclaimed wholesale at teardown. */
+        /* Same as the console park: do NOT free timer_reply_cslot, it is
+         * reused for the next sleep and reclaimed wholesale at arena teardown. */
         st->waiting_reply_cap = 0;
         st->timer_deadline_ms = 0;
         st->timer_parked_tcb  = 0;
