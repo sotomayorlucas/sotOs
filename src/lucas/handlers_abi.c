@@ -891,15 +891,26 @@ int64_t lucas_sys_fsetxattr(lucas_state_t *st, uint64_t fd, uint64_t name_v, uin
            (int)fd, name, (unsigned long)size);
     return 0;
 }
+/* The xattr trio answered for any path at all, including ones that do not
+ * exist -- getxattr said "no such attribute" where Linux says "no such file".
+ * sotFS still stores no xattrs; only the errno for an absent path changes. */
+extern int64_t lucas_path_exists(lucas_state_t *st, uint64_t path_vaddr);
+
 int64_t lucas_sys_getxattr(lucas_state_t *st, uint64_t p, uint64_t n, uint64_t v,
                            uint64_t s, uint64_t a4, uint64_t a5)
-{ (void)st;(void)p;(void)n;(void)v;(void)s;(void)a4;(void)a5; return -(int64_t)LX_ENODATA; }
+{ (void)n;(void)v;(void)s;(void)a4;(void)a5;
+  int64_t ex = lucas_path_exists(st, p); if (ex < 0) return ex;
+  return -(int64_t)LX_ENODATA; }
 int64_t lucas_sys_listxattr(lucas_state_t *st, uint64_t p, uint64_t l, uint64_t s,
                             uint64_t a3, uint64_t a4, uint64_t a5)
-{ (void)st;(void)p;(void)l;(void)s;(void)a3;(void)a4;(void)a5; return 0; /* no xattrs */ }
+{ (void)l;(void)s;(void)a3;(void)a4;(void)a5;
+  int64_t ex = lucas_path_exists(st, p); if (ex < 0) return ex;
+  return 0; /* no xattrs */ }
 int64_t lucas_sys_removexattr(lucas_state_t *st, uint64_t p, uint64_t n, uint64_t a2,
                               uint64_t a3, uint64_t a4, uint64_t a5)
-{ (void)st;(void)p;(void)n;(void)a2;(void)a3;(void)a4;(void)a5; return 0; }
+{ (void)n;(void)a2;(void)a3;(void)a4;(void)a5;
+  int64_t ex = lucas_path_exists(st, p); if (ex < 0) return ex;
+  return 0; }
 
 /* Advanced recon / privileged subsystems · capture + EPERM. */
 int64_t lucas_sys_bpf(lucas_state_t *st, uint64_t cmd, uint64_t a1, uint64_t a2,

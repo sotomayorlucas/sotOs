@@ -2217,6 +2217,54 @@ static int64_t u7_validate_dirfd(lucas_state_t *st, int64_t dirfd,
  * (and the in-process wheel build) work: a real directory fd + a relative name
  * resolves against the fd's stored path, NOT against "/".  Returns 0 on success,
  * a negative -errno for a bad / non-directory dirfd. */
+/* Defined just below · forward-declared so the existence helpers can use it. */
+int64_t u7_resolve_at(lucas_state_t *st, int64_t dirfd,
+                      const char *pathname, char *out, size_t outsz);
+
+/* Does this client path exist?  0 if it does, -ENOENT/-EFAULT if not.
+ *
+ * Written for the handlers that answer a question ABOUT a path without ever
+ * looking at it.  statfs, utimensat and the xattr trio each returned a fixed
+ * answer for any string at all, so `stat("/does/not/exist")` said -ENOENT and
+ * the next syscall on the same string behaved as though the file were there.
+ * Two syscalls disagreeing about whether a path exists is a discrepancy a
+ * visitor reaches with two lines of C and no tooling.
+ *
+ * Deliberately the same shape as lucas_sys_access: resolve, find the mount, ask
+ * it to stat.  A backend with no stat op is treated as absent, which is what
+ * access does. */
+int64_t lucas_path_exists_at(lucas_state_t *st, int64_t dirfd, uint64_t path_vaddr)
+{
+    char raw[LUCAS_PATH_MAX], path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, raw, sizeof(raw)) < 0)
+        return -(int64_t)LX_EFAULT;
+    if (raw[0] == '\0') return -(int64_t)LX_ENOENT;
+    int64_t rc = u7_resolve_at(st, dirfd, raw, path, sizeof(path));
+    if (rc < 0) return rc;
+    const char *suffix;
+    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+    if (!m || !m->ops || !m->ops->stat) return -(int64_t)LX_ENOENT;
+    struct lx_stat sb;
+    int r = lucas_vfs_read_stat(st, path, suffix, m, &sb);
+    return (r < 0) ? (int64_t)r : 0;
+}
+
+/* Same, for the handlers that take a plain path (resolved against the cwd). */
+int64_t lucas_path_exists(lucas_state_t *st, uint64_t path_vaddr)
+{
+    char raw[LUCAS_PATH_MAX], path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, raw, sizeof(raw)) < 0)
+        return -(int64_t)LX_EFAULT;
+    if (raw[0] == '\0') return -(int64_t)LX_ENOENT;
+    lucas_resolve_path(st, raw, path, sizeof(path));
+    const char *suffix;
+    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+    if (!m || !m->ops || !m->ops->stat) return -(int64_t)LX_ENOENT;
+    struct lx_stat sb;
+    int r = lucas_vfs_read_stat(st, path, suffix, m, &sb);
+    return (r < 0) ? (int64_t)r : 0;
+}
+
 int64_t u7_resolve_at(lucas_state_t *st, int64_t dirfd,
                       const char *pathname, char *out, size_t outsz) {
     if (pathname && pathname[0] == '/') {            /* absolute · dirfd ignored */
@@ -3187,12 +3235,20 @@ int64_t lucas_sys_fchown(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a
 int64_t lucas_sys_utimensat(lucas_state_t *st, uint64_t a0, uint64_t a1,
                              uint64_t a2, uint64_t a3,
                              uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)a2; (void)_a4; (void)_a5;
+    (void)a2; (void)_a4; (void)_a5;
     int dirfd = (int)a0;
-    /* path may be NULL (then dirfd refers to a fd) · don't deref · just log. */
+    /* A NULL path means dirfd itself is the target -- nothing to resolve.  A
+     * non-NULL one has to exist: this returned 0 for every string including
+     * ones that were never there, so stat said -ENOENT and utimensat said fine
+     * about the same path.  sotFS still does not track timestamps and the call
+     * is still a no-op; it is the ERRNO that was wrong. */
+    if (a1) {
+        int64_t ex = lucas_path_exists_at(st, (int64_t)dirfd, a1);
+        if (ex < 0) return ex;
+    }
     printf("[lucas] utimensat dirfd=%d path_vaddr=0x%lx flags=0x%lx (no-op · sotFS doesn't track timestamps)\n",
            dirfd, (unsigned long)a1, (unsigned long)a3);
-    return 0;  /* accept silently · let tar proceed */
+    return 0;  /* accept · let tar proceed */
 }
 
 int64_t lucas_sys_mknod(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,

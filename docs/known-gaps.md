@@ -186,13 +186,51 @@ same ring while net-synth is busy with the others.
 `ac42371` because it "could not say what it lost". This ring cannot either --
 and here a lost record is not missing evidence, it is a broken session.
 
-**The fix, in two parts, neither done here (an endurance run holds the build).**
-First make it detectable: count laps at the reader and oversized pushes at the
-producer, and report them, exactly as the trace ring now does. Second make it
-stop: the producer must refuse to overwrite unread bytes, and `orch_inbound_push`
-must then decline the TCP data rather than dropping it, so the peer
-retransmits -- TCP promised delivery and the ring is quietly breaking that
-promise.
+**The obvious fix does not work, and the reason is the interesting part.**
+
+The plan was: the consumer publishes its read cursor in the ring header
+(`r_pub`, a field that has existed since F4 with a comment promising
+"SHELL_OUT backpressure" and no code anywhere touching it), and the producer
+declines rather than overwrites. That was built, and it broke SSH completely --
+`ESTABLISHED` followed by `CLOSE rx=22 tx=0`, the guest never emitting its
+banner. Bisected to `include/sotnet/bytepipe_frame.h` alone: `bytepipe.h` with
+the same struct change and refusal logic passed 7/7.
+
+`src/root/bytepipe_shm_map.c` says why, in its own words:
+
+    in_c2p (orch -> synth): RW originals -> orch, RO copies -> responder.
+    in_p2c (synth -> orch): RW originals -> responder, RO copies -> orch.
+
+**Every ring is read-write for its producer and READ-ONLY for its consumer.**
+Making the reader record a lap or publish a cursor is a write to a read-only
+mapping, which faults the consumer -- net-synth wedged, and with it every
+inbound frame. So `r_pub` is not merely unused: it is **unusable as specified**.
+No consumer on any ring can publish into the ring it reads.
+
+That is not an oversight to route around. It is the confinement doing its job:
+net-synth is the less trusted side and must not be able to write into orch's
+ring. A backpressure scheme that needs the consumer to write the producer's
+memory is asking to undo that.
+
+**So the back-channel has to be somewhere the consumer is already allowed to
+write.** net-synth owns `in_p2c` read-write (it is the producer there) and orch
+maps it read-only. Publishing "how far I have read in_c2p" into the `in_p2c`
+header costs nothing, needs no new capability, and both sides already map both
+rings. Lap counts can ride the same way. `orch_inbound_push` then consults the
+peer ring's cursor instead of the one it is writing into.
+
+Not built yet. What IS built and verified is the half that never needed the
+consumer to write anything: `orch_inbound_push` returning whether it accepted,
+and the TCP receiver declining to consume a segment it could not hand over --
+that lives entirely on orch's side of the boundary.
+
+**One more trap found while building it,** worth recording because it cost a
+gate run: `orch_inbound_push` returns 0 when the bytepipe is not yet
+initialised, and the first version of the caller read that as "the consumer is
+full, retransmit". Every connection arriving during boot then stalled forever
+against a ring that did not exist. NOT READY and REFUSED are different answers
+and only one of them should make a peer resend.
+
 
 ### The original symptom report, kept
 

@@ -433,8 +433,19 @@ int64_t lucas_sys_statfs(lucas_state_t *st,
                           uint64_t path_vaddr, uint64_t buf_vaddr,
                           uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)path_vaddr; (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)_2; (void)_3; (void)_4; (void)_5;
     if (!buf_vaddr) return -(int64_t)LX_EFAULT;
+
+    /* LOOK AT THE PATH.  This opened `(void)path_vaddr;` and reported the sotfs
+     * graph for whatever was asked, so statfs("/does/not/exist") returned 0
+     * while stat on the same string returned -ENOENT.  The numbers below stay
+     * as they are -- one filesystem is the honest shape here -- but a path that
+     * is not there has to say so. */
+    {
+        extern int64_t lucas_path_exists(lucas_state_t *st, uint64_t path_vaddr);
+        int64_t ex = lucas_path_exists(st, path_vaddr);
+        if (ex < 0) return ex;
+    }
     struct lx_statfs64 out;
     /* Zero everything (including f_fsid / f_spare) to keep semantics stable. */
     for (size_t i = 0; i < sizeof(out); ++i) ((uint8_t *)&out)[i] = 0;
