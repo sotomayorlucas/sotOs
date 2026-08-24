@@ -117,7 +117,86 @@ regression surface and is not filed as cleanup.
 floor does not move. If a `lucas_state_t` is ever made smaller it should be for
 a reason that is not "the .bss list looked large".
 
-## 3b · OPEN · ~2% of SSH sessions stall after the key exchange
+## 3b · DIAGNOSED · the inbound bytepipe ring drops frames silently
+
+**Root cause found 2026-08-24.** The ~2% of SSH sessions that fail under
+concurrency are losing inbound frames on the orch -> net-synth request ring.
+The ring is lossy by construction and says nothing when it loses.
+
+    /* include/sotnet/bytepipe.h */
+    static inline uint32_t bytepipe_push(bytepipe_ring_t *r,
+                                         const uint8_t *src, uint32_t n)
+    {
+        if (n > BYTEPIPE_DATA_BYTES) n = BYTEPIPE_DATA_BYTES;
+        uint32_t w = r->w;
+        for (uint32_t i = 0; i < n; ++i)
+            r->data[(w + i) % BYTEPIPE_DATA_BYTES] = src[i];
+        __atomic_store_n(&r->w, w + n, __ATOMIC_RELEASE);
+        return n;                       /* never fails · never checks fullness */
+    }
+
+There is no fullness check. The producer writes modulo the buffer and advances
+`w` unconditionally, so once it gets more than 64 KiB ahead of the consumer it
+overwrites unread bytes. `bytepipe_push` cannot return 0 for a full ring, which
+means the one guard on the caller side --
+
+    /* src/orch/main.c · orch_inbound_push */
+    if (bytepipe_push_frame(in_c2p, conn_id, local_port, data, len) == 0) return;
+
+-- only ever catches an oversized frame. A silent `return` that does not cover
+the case that happens.
+
+The reader detects the lap and resynchronises without counting it:
+
+    /* bytepipe_pull_frame */
+    uint32_t avail = w - *rd;
+    if (avail > BYTEPIPE_DATA_BYTES) {          /* producer lapped us */
+        *rd = w - BYTEPIPE_DATA_BYTES; avail = BYTEPIPE_DATA_BYTES;
+    }
+
+Everything between the old cursor and the new one is gone, and after the jump
+the cursor is almost certainly mid-frame. From there two things can happen, and
+both were observed:
+
+**Frame lost -- the connection never advances.** `conn=16` in the four-hour run:
+
+    conn=16 ACCEPT from 10.0.2.2:43014
+    SSH slot pool full · reusing slot 0 (was conn=9, phase=3, idle=68) for conn=16
+    inbound SSH · conn=16 req=0 resp=1109 bytes        the banner went out
+    ...
+    conn=16 CLOSE rx=1478 tx=1109
+
+`rx=1478` is the client's banner and KEXINIT, counted by TCP. There is no
+`inbound SSH · conn=16 req=1438` line anywhere: the bytes arrived and were never
+handed to the SSH handler. The connection stayed in `SSH_PHASE_IDSENT` until it
+was evicted long afterwards.
+
+**Frame misattributed -- the connection gets bytes it cannot use.** If the
+garbage header at the resync point happens to carry a plausible `len`, the
+reader delivers it as a frame with whatever `conn_id` those bytes contained.
+That is the post-KEX stall recorded below: a client that received something,
+could not use it, sent nothing further, and waited.
+
+**Why concurrency is required, which the earlier discriminator showed.** One
+session at a time never gets the producer far enough ahead of the consumer.
+Three concurrent handshakes push ~1.4 KB KEXINITs plus their replies into the
+same ring while net-synth is busy with the others.
+
+**This is the sottrace lesson on a data path.** The forensic ring was fixed in
+`ac42371` because it "could not say what it lost". This ring cannot either --
+and here a lost record is not missing evidence, it is a broken session.
+
+**The fix, in two parts, neither done here (an endurance run holds the build).**
+First make it detectable: count laps at the reader and oversized pushes at the
+producer, and report them, exactly as the trace ring now does. Second make it
+stop: the producer must refuse to overwrite unread bytes, and `orch_inbound_push`
+must then decline the TCP data rather than dropping it, so the peer
+retransmits -- TCP promised delivery and the ring is quietly breaking that
+promise.
+
+### The original symptom report, kept
+
+
 
 Found by `tools/endurance-singleboot.sh`, not fixed, and characterised here so
 the next person does not start from zero.
