@@ -39,19 +39,43 @@ PASSWD=${PASSWD:-hunter2}
 SLOG=$OUT/serial.log
 CSV=$OUT/rounds.csv
 
-if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
-  echo "[endur] BLOCKED: a QEMU is already running"; exit 3; fi
+if ss -ltn 2>/dev/null | grep -q ":${PORT} " ; then
+  echo "[endur] BLOCKED: something is already listening on :${PORT}"; exit 3; fi
 for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img; do
   [ -f "$t" ] || { echo "[endur] missing $t"; exit 2; }; done
-rm -rf "$OUT"; mkdir -p "$OUT/clients"
+rm -rf "$OUT"; mkdir -p "$OUT/clients" "$OUT/img"
+
+# SNAPSHOT the images into the run's own directory and boot from THERE.
+#
+# Two problems, one cause. This run used to boot straight out of build/images/:
+#
+#  1. it held the build tree hostage for the whole window. A rebuild under a
+#     live QEMU corrupts the run, so hours of "just build" were unavailable --
+#     which is backwards, because a long run is exactly when there is time to
+#     work on something else.
+#  2. worse and quieter: the drive is read-WRITE (no -snapshot, no readonly),
+#     so the guest's writes landed in build/images/sotfs.img. Every long run
+#     mutated the build artefact, and the image under test drifted away from
+#     the image the build produced. The run was not reproducible from its own
+#     commit, and nothing said so.
+#
+# ~565 MiB per run against a disk with three figures of gigabytes free. The copy
+# is the cheapest thing in the whole script.
+echo "[endur] snapshotting images into $OUT/img (build tree stays free)"
+cp build/images/kernel-x86_64-pc99          "$OUT/img/" || exit 2
+cp build/images/sotOs-root-image-x86_64-pc99 "$OUT/img/" || exit 2
+cp build/images/sotfs.img                    "$OUT/img/" || exit 2
+git rev-parse HEAD > "$OUT/img/COMMIT"
+git status --short > "$OUT/img/DIRTY"
 
 echo "[endur] git $(git rev-parse --short HEAD) · duration ${DURATION}s · ${ROUND_SESSIONS} sessions/round"
+[ -s "$OUT/img/DIRTY" ] && echo "[endur] WARNING · tree is dirty · the images are not this commit alone"
 echo "[endur] booting..."
 # No `timeout` wrapper: the boot must outlive the whole window, and a timeout
 # that fires mid-run would look exactly like the guest dying.
 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
-  -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
-  -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
+  -kernel "$OUT/img/kernel-x86_64-pc99" -initrd "$OUT/img/sotOs-root-image-x86_64-pc99" \
+  -drive file="$OUT/img/sotfs.img",format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
   -netdev user,id=net0,hostfwd=tcp::${PORT}-:22 \
   -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 < /dev/null > "$SLOG" 2>&1 &
 QPID=$!
