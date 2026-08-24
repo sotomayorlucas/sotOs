@@ -47,6 +47,11 @@ enum { SSH_PHASE_FRESH = 0, SSH_PHASE_IDSENT, SSH_PHASE_KEXED, SSH_PHASE_AUTH };
 typedef struct {
     uint16_t conn_id;
     uint8_t  used;
+    /* Monotonic stamp of the last time this slot was looked up.  Slots are never
+     * released (there is no connection-close notification from orch), so when
+     * the pool fills the allocator has to choose a victim; without this it had
+     * no way to prefer a finished session over a live one. */
+    uint32_t last_use;
     uint8_t  phase;
     uint8_t  id_done;     /* client ID line parsed */
     uint8_t  aborted;     /* fatal protocol/overflow error → stop replying */

@@ -2861,8 +2861,12 @@ void orch_ssh_shell_on_exit(lucas_state_t *st)
     bytepipe_push_frame(in_c2p, conn_id, BYTEPIPE_PORT_SHELL_EOF,
                         (const uint8_t *)&shell_exit, sizeof shell_exit);
     g_ssh_shell_conn[slot] = 0;
-    printf("[orch] ssh-shell: busybox exited · SHELL_EOF → conn=%u exit=%d\n",
-           conn_id, shell_exit);
+    /* Report the slot count on RELEASE as well as on spawn.  Only the spawn side
+     * printed it, so a log could show four sessions starting and say nothing
+     * about whether the capacity ever came back -- which is exactly the
+     * question when asking what a fifth visitor meets. */
+    printf("[orch] ssh-shell: busybox exited · SHELL_EOF → conn=%u exit=%d (%d slot(s) free)\n",
+           conn_id, shell_exit, orch_ssh_slots_free());
     if (orch_ssh_slots_free() == (int)BYTEPIPE_SHELL_SLOTS) g_ssh_shell_active = false;
 }
 

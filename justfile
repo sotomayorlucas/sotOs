@@ -1218,6 +1218,16 @@ tls13-gate:
 deception-probe:
     bash tools/deception-probe-gate.sh
 
+# Concurrency gate · how many simultaneous sessions are actually served, and
+# what happens to the one that does not fit.  Every client gets its own
+# stdout, stderr and exit status, so "my launcher failed" and "the product
+# refused" can never look the same -- which they did in the measurement this
+# replaces.  Evidence lands in ~/sotOs-gate-logs/concurrency (NOT /tmp, which
+# this host clears between shell invocations).
+#   just concurrency   ·   ROUNDS="4 4 4 4" just concurrency
+concurrency:
+    bash tools/concurrency-gate.sh
+
 # TCP retransmit gate · does the retransmit path execute when an ACK is lost,
 # and does it pace at the 1 s the code documents?  A loopback QEMU link never
 # loses a packet, so this needs the ACK-drop instrument compiled in.  The gate

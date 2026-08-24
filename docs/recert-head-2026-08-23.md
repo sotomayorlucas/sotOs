@@ -102,6 +102,28 @@ about the product that had nothing to do with the product.
   843/817/816/814/837/814/814/817 ms, a 4% range with the last equal to the
   first. Zero sessions carried a `Permission denied` in the client's stderr,
   which is the credential fix visible across the whole run.
+- **Concurrency: measured, and it found a lifetime limit.** `tools/concurrency-gate.sh`
+  gives every client its own stdout, stderr and exit status, so a client that
+  died on the host and a client the guest refused can no longer produce the same
+  evidence. Against HEAD, on one boot:
+
+  | simultaneous | served | refused | stuck |
+  |---|---|---|---|
+  | 2 | 2 | 0 | 0 |
+  | 4 | 4 | 0 | 0 |
+  | 6 | 4 | 2 | 0 |
+  | 8 | 4 | 4 | 0 |
+
+  Four served at once — the documented `BYTEPIPE_SHELL_SLOTS` — and the overflow
+  refused with CHANNEL_FAILURE rather than hung. Getting there exposed a real
+  defect the earlier sweep had misread as a concurrency ceiling: net-synth's
+  8-slot SSH session pool was never freed, so it was a limit on sessions **per
+  boot**, not concurrent ones. Three sequential rounds of four read 4 / 4 / 0,
+  with the ninth connection onward dying at KEX_ECDH_REPLY. The allocator now
+  evicts by least-recent use and protects connections owning a live shell;
+  four rounds of four now read 4 / 4 / 4 / 4. The root fix — a connection-close
+  notification from orch — is still open.
+
 - ~~**The TCP retransmit repair is still unobserved executing**~~ — **observed,
   2026-08-24.** The diagnosis printed here was wrong and is corrected in place
   rather than deleted, because the way it was wrong is the useful part.
@@ -135,4 +157,5 @@ just deception-probe               # the adversarial layer (separate, PASS)
 just determinism                   # needs just build-deterministic <seed> first
 just clock-rate                    # is a second in the box a second?
 just tcp-retx                      # needs an instrumented build · see the recipe
+just concurrency                   # how many sessions, and what the overflow meets
 ```

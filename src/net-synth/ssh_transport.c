@@ -50,32 +50,83 @@ static void ssh_slot_init(ssh_conn_t *c, uint16_t conn_id) {
     c->used = 1; c->conn_id = conn_id; c->phase = SSH_PHASE_FRESH;
 }
 
-/* Find-or-allocate the slot for conn_id. `fresh_connect` (the len==0 ESTABLISHED
- * greet) means a NEW TCP connection — reset any stale slot for this conn_id so a
- * reused conn_id (the 16-bit counter wraps) starts clean and re-greets. With no
- * CONN_CLOSE hook in ζ1, slot reclamation relies on (a) fresh-reset on reuse and
- * (b) evicting a TERMINAL slot (aborted or completed KEX) before any in-flight
- * one when the pool is full — so a flood of malformed handshakes cannot wedge an
- * active session (a CONN_CLOSE-driven free is a ζ2 follow-up). */
+/* Find-or-allocate the slot for conn_id.
+ *
+ * THE PROBLEM THIS FUNCTION HAS.  Nothing ever frees a slot.  orch owns the TCP
+ * connection table and never tells net-synth that a connection closed, so a
+ * finished session keeps its slot for the life of the boot.  With SSH_SESS_MAX
+ * of 8 that used to mean a hard lifetime limit, not a concurrency limit:
+ *
+ *     measured -- three sequential rounds of four sessions on one boot
+ *     round 1: 4 served · round 2: 4 served · round 3: 0 served
+ *
+ * The ninth connection onward died at KEX_ECDH_REPLY. Every slot was occupied
+ * by a completed session in phase AUTH, which the old eviction ladder could not
+ * touch: it evicted `aborted` or `KEXED` slots, then slots still in IDSENT --
+ * which are OTHER PEERS MID-HANDSHAKE, so a burst of arrivals cannibalised each
+ * other -- and finally clobbered slot 0 unconditionally, so every later
+ * connection collided on one slot and none of them could finish.
+ *
+ * The honest fix is a connection-close notification from orch, which needs a new
+ * bytepipe port and an emit on tcp_conn_free; it is still the right thing and it
+ * is still not done here. What IS done: choose the victim by least-recent use
+ * instead of by phase, and never evict a connection that owns a live honey
+ * shell. That makes a finished session the natural victim and a running one
+ * safe, which is the property the phase ladder was reaching for and missing.
+ * The count of live shells is capped at BYTEPIPE_SHELL_SLOTS (4) and the pool is
+ * 8, so a non-protected victim always exists.
+ *
+ * `fresh_connect` (the len==0 ESTABLISHED greet) means a NEW TCP connection --
+ * reset any stale slot for this conn_id so a reused conn_id (the 16-bit counter
+ * wraps) starts clean and re-greets. */
+extern int synth_conn_has_live_shell(uint16_t conn_id);
+
+static uint32_t g_ssh_use_clock;
+
 static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
+    uint32_t now = ++g_ssh_use_clock;
+
     for (int i = 0; i < SSH_SESS_MAX; ++i)
         if (g_ssh[i].used && g_ssh[i].conn_id == conn_id) {
             if (fresh_connect) ssh_slot_init(&g_ssh[i], conn_id);
+            g_ssh[i].last_use = now;
             return &g_ssh[i];
         }
     for (int i = 0; i < SSH_SESS_MAX; ++i)
-        if (!g_ssh[i].used) { ssh_slot_init(&g_ssh[i], conn_id); return &g_ssh[i]; }
-    /* pool full → evict a terminal slot (aborted/KEXED) before an in-flight one */
-    for (int i = 0; i < SSH_SESS_MAX; ++i)
-        if (g_ssh[i].aborted || g_ssh[i].phase == SSH_PHASE_KEXED) {
-            ssh_slot_init(&g_ssh[i], conn_id); return &g_ssh[i];
+        if (!g_ssh[i].used) {
+            ssh_slot_init(&g_ssh[i], conn_id);
+            g_ssh[i].last_use = now;
+            return &g_ssh[i];
         }
-    /* all 8 in-flight (rare) → sacrifice a pre-KEX (IDSENT) slot before an
-     * active authenticated one; only clobber slot 0 as an absolute last resort. */
+
+    /* Pool full.  Prefer a terminal slot (aborted or a completed KEX that never
+     * went on to authenticate) -- cheapest possible victim, no live state. */
+    int victim = -1;
     for (int i = 0; i < SSH_SESS_MAX; ++i)
-        if (g_ssh[i].phase == SSH_PHASE_IDSENT) { ssh_slot_init(&g_ssh[i], conn_id); return &g_ssh[i]; }
-    ssh_slot_init(&g_ssh[0], conn_id);
-    return &g_ssh[0];
+        if (g_ssh[i].aborted || g_ssh[i].phase == SSH_PHASE_KEXED) { victim = i; break; }
+
+    /* Otherwise the least recently used slot that is not backing a live shell. */
+    if (victim < 0)
+        for (int i = 0; i < SSH_SESS_MAX; ++i) {
+            if (synth_conn_has_live_shell(g_ssh[i].conn_id)) continue;
+            if (victim < 0 || g_ssh[i].last_use < g_ssh[victim].last_use) victim = i;
+        }
+
+    /* Cannot happen while SSH_SESS_MAX > BYTEPIPE_SHELL_SLOTS, but the function
+     * must still return a slot rather than dereference -1. */
+    if (victim < 0) {
+        for (int i = 0; i < SSH_SESS_MAX; ++i)
+            if (victim < 0 || g_ssh[i].last_use < g_ssh[victim].last_use) victim = i;
+        printf("[synth-srv] SSH slot pool fully protected · evicting live conn=%u for conn=%u\n",
+               (unsigned)g_ssh[victim].conn_id, (unsigned)conn_id);
+    } else {
+        printf("[synth-srv] SSH slot pool full · reusing slot %d (was conn=%u, phase=%u) for conn=%u\n",
+               victim, (unsigned)g_ssh[victim].conn_id,
+               (unsigned)g_ssh[victim].phase, (unsigned)conn_id);
+    }
+    ssh_slot_init(&g_ssh[victim], conn_id);
+    g_ssh[victim].last_use = now;
+    return &g_ssh[victim];
 }
 
 static uint32_t be32(const uint8_t *p) {
@@ -893,6 +944,13 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 /* Refuse a shell only when every session slot is genuinely serving
                  * (rings up): reply CHANNEL_FAILURE, never signal SHELL_START. */
                 if (is_shell && g_ssh_shell_rings_ready && g_ssh_shell_free <= 0) {
+                    /* Say it.  The refusal was silent on the console, so the one
+                     * question worth asking about the four-slot limit -- what
+                     * happens to the fifth visitor -- could not be answered from
+                     * a serial log at all.  A capacity limit that leaves no trace
+                     * is indistinguishable from a hang. */
+                    printf("[synth-srv] SSH shell REFUSED conn=%u · all %u session slots busy\n",
+                           (unsigned)c->conn_id, (unsigned)BYTEPIPE_SHELL_SLOTS);
                     if (want) {
                         uint8_t rep[8]; uint32_t r = 0;
                         r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_FAILURE);

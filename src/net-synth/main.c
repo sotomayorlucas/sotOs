@@ -62,6 +62,19 @@ static int      g_bytepipe3_ready = 0;
 static uint32_t g_shell_out_rd  [BYTEPIPE_SHELL_SLOTS];
 static uint16_t g_ssh_shell_conn[BYTEPIPE_SHELL_SLOTS];   /* conn_id, 0 = slot free */
 
+/* Does this connection own a live honey shell?  ssh_transport's slot allocator
+ * asks before it evicts: a session with a running busybox behind it is the one
+ * thing that must never lose its crypto state to make room for a newcomer.
+ * Non-static on purpose -- it is the only thing ssh_transport needs from here,
+ * and a whole header for one predicate is worse than this comment. */
+int synth_conn_has_live_shell(uint16_t conn_id)
+{
+    if (conn_id == 0) return 0;
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)
+        if (g_ssh_shell_conn[i] == conn_id) return 1;
+    return 0;
+}
+
 static int synth_shell_slot_alloc(void)
 {
     for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)
