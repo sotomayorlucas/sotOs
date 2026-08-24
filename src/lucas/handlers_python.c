@@ -181,6 +181,18 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             if (lucas_futex_enqueue(st, addr, cslot, st->slot_index,
                                      wait_bitset, parking_tcb, deadline_ms) != 0) {
                 printf("[futex] waiter queue full · -EAGAIN\n");
+                /* DELETE before free.  Every other vka_cspace_free on this
+                 * path is reached either because SaveCaller FAILED (the slot is
+                 * empty, so a bare free is right) or after seL4_Send consumed
+                 * the reply cap (same).  This one is neither: SaveCaller
+                 * succeeded just above, nothing was ever sent, so the slot
+                 * still holds a live reply capability and returning it to the
+                 * allocator hands the next caller a dirty slot -- on which
+                 * SaveCaller then fails, turning one full queue into a
+                 * permanent inability to park. */
+                cspacepath_t dead;
+                vka_cspace_make_path(st->vka, cslot, &dead);
+                seL4_CNode_Delete(dead.root, dead.capPtr, dead.capDepth);
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;
             }
