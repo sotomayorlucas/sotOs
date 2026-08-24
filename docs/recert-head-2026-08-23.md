@@ -102,12 +102,30 @@ about the product that had nothing to do with the product.
   843/817/816/814/837/814/814/817 ms, a 4% range with the last equal to the
   first. Zero sessions carried a `Permission denied` in the client's stderr,
   which is the credential fix visible across the whole run.
-- **The TCP retransmit repair is still unobserved executing**, and now for a
-  known reason: `tcp_timer_tick()` runs from orch's loop, which is parked
-  exactly while a session is idle — one millisecond of timer clock elapsed
-  across a guest sleep of ten seconds. The path is unreachable in the case a
-  lost ACK produces. Correct by inspection; not the thing standing between a
-  lost ACK and a stalled connection.
+- ~~**The TCP retransmit repair is still unobserved executing**~~ — **observed,
+  2026-08-24.** The diagnosis printed here was wrong and is corrected in place
+  rather than deleted, because the way it was wrong is the useful part.
+
+  It claimed `tcp_timer_tick()` was starved because orch's loop "is parked
+  exactly while a session is idle". `orch_fault_loop` uses `seL4_NBRecv` and
+  ticks on every pass, idle included; it is never parked. The observation
+  behind the claim — one millisecond of timer clock across a ten-second guest
+  sleep — was real, and had two causes, neither of them parking.
+
+  `nanosleep` was a stub returning 0, so the ten-second sleep took no time and
+  there was no idle window to observe. And the timer's "milliseconds" were a
+  count of gated calls, so they tracked how busy the loop was rather than how
+  much time had passed. Both are fixed; the timer clock is now real elapsed
+  time, so its rate no longer depends on the caller.
+
+  `tools/tcp-retx-gate.sh` now drives it: with `-DSotOsTcpDropAckNth=3000` the
+  path executes, retransmits pace at **1.000 s** measured from the host against
+  a documented 1 s, and the connection recovers when the deaf window ends. Note
+  what this does and does not show — the instrument suppresses the inbound ACK,
+  so the peer did receive the data. It proves the timer fires, resends, honours
+  its 8-try cap and does not wedge the session. It does not prove recovery from
+  real data loss: only the most recent segment is cached (`tx_len=256` against
+  `unacked=2057` in the run), so an older lost segment would not be resent.
 
 ## Reproducing
 
@@ -115,4 +133,6 @@ about the product that had nothing to do with the product.
 just build && just v1-rc1          # the seven gates + units, ~30 min
 just deception-probe               # the adversarial layer (separate, PASS)
 just determinism                   # needs just build-deterministic <seed> first
+just clock-rate                    # is a second in the box a second?
+just tcp-retx                      # needs an instrumented build · see the recipe
 ```

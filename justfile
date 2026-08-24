@@ -1218,6 +1218,17 @@ tls13-gate:
 deception-probe:
     bash tools/deception-probe-gate.sh
 
+# TCP retransmit gate · does the retransmit path execute when an ACK is lost,
+# and does it pace at the 1 s the code documents?  A loopback QEMU link never
+# loses a packet, so this needs the ACK-drop instrument compiled in.  The gate
+# timestamps the serial stream on the HOST -- the guest clock is what is under
+# test, so it cannot also be the reference.
+#   cd build && cmake -DSotOsTcpDropAckNth=3000 .. && cd .. && just build
+#   just tcp-retx
+#   cd build && cmake -USotOsTcpDropAckNth .. && cd .. && just build   # restore
+tcp-retx:
+    bash tools/tcp-retx-gate.sh
+
 # Clock-rate gate · does a second inside the box last a second?  Boots, times
 # four `sleep N` intervals over SSH from the host, and separates a proportional
 # rate error (the TSC is miscalibrated · every duration in the box is wrong by

@@ -196,6 +196,9 @@ uint32_t tcp_now_ms(void);
  * tcp_timer_tick() MUST call this once per tick so other code's last_tx_ms
  * comparisons remain meaningful. */
 void tcp_tick_advance(void);
+/* Set the TCP clock directly, in elapsed milliseconds.  For the strong timer
+ * only; everything else reads tcp_now_ms(). */
+void tcp_tick_set(uint32_t ms);
 
 /* T8 · anomaly audit hook */
 void tcp_audit_open(struct tcp_conn *conn);

@@ -626,6 +626,12 @@ static uint32_t g_tcp_now_ms = 0;
 
 uint32_t tcp_now_ms(void) { return g_tcp_now_ms; }
 void     tcp_tick_advance(void) { g_tcp_now_ms++; }
+/* Set the clock to a measured elapsed-milliseconds value rather than counting
+ * calls.  Only the strong tcp_timer_tick (src/sotnet/tcp_timer.c) uses this,
+ * and only ever forward -- see the guard there.  It exists because +1 per call
+ * makes the TCP clock a function of how often the caller looks at it, which is
+ * how "1000 ticks" came to mean anywhere between 1 and 8 seconds. */
+void     tcp_tick_set(uint32_t ms) { g_tcp_now_ms = ms; }
 
 __attribute__((weak)) void tcp_timer_tick(void)
 {
