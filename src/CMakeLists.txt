@@ -110,6 +110,18 @@ option(SotOsWerror         "Treat sotOs warnings as errors (after triage)" OFF)
 # It ends every entropy guarantee the box has.  Empty by default, announced on
 # the serial console when set, and it must never ship in a deployed honeypot.
 #   cmake -DSotOsDeterminismSeed=run-42 ..
+# TEST INSTRUMENT · drop the Nth inbound TCP ACK so the retransmit path has to
+# run.  A loopback QEMU link never loses a packet, so that path can sit broken
+# for a long time while every run passes -- which is how a retransmit that sent
+# the wrong bytes at the wrong sequence survived until someone read the wire log.
+#   cmake -DSotOsTcpDropAckNth=5 ..
+set(SotOsTcpDropAckNth "" CACHE STRING
+    "Drop the Nth inbound TCP ACK · forces a retransmit · TEST ONLY")
+if(SotOsTcpDropAckNth)
+    add_compile_definitions(SOTOS_TCP_DROP_ACK_NTH=${SotOsTcpDropAckNth})
+    message(WARNING "sotOs: TCP ACK-DROP test instrument active (N=${SotOsTcpDropAckNth}) · not deployable")
+endif()
+
 set(SotOsDeterminismSeed "" CACHE STRING
     "Fixed entropy seed · reproducible boots for fault injection · NEVER deploy")
 if(SotOsDeterminismSeed)

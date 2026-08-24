@@ -129,6 +129,44 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
 
     size_t data_len = (size_t)(ip_total - ihl - data_off);
 
+#ifdef SOTOS_TCP_DROP_ACK_NTH
+    /* TEST INSTRUMENT · pretend the Nth inbound ACK never arrived, so the
+     * retransmit timer has to fire.  The repaired retransmit path (tcp_timer.c
+     * + the tx_seq cache in tcp.c) is otherwise unobservable: a loopback QEMU
+     * link does not lose packets, so a run can pass with the path never once
+     * executed, which is exactly the state the fix was committed in.
+     *
+     * Compile-time and loud.  Never in a deployed build. */
+    /* A WINDOW, not one packet: TCP acknowledgements are cumulative, so losing a
+     * single ACK is invisible -- the next one covers the same ground.  The
+     * silence has to outlast the retransmit timer for the path to run, and then
+     * end, so the connection also gets to recover. */
+#ifndef SOTOS_TCP_DROP_ACK_RUN
+#  define SOTOS_TCP_DROP_ACK_RUN 40
+#endif
+    /* Count and drop only the ACKs that MATTER: ones arriving on a connection
+     * that has a cached unACKed segment and would advance its window.  A global
+     * counter spends the drop window on whichever connection happens to be
+     * chattiest -- port 80 pokes, a second session -- and the connection with
+     * data outstanding never goes unacknowledged, so the retransmit timer has
+     * nothing to fire about.  That is why the first two attempts at this test
+     * saw the instrument trigger and no retransmit follow. */
+    if ((flags & TCP_FLAG_ACK) && conn->tx_len > 0 &&
+        (int32_t)(their_ack - conn->snd_una) > 0) {
+        static unsigned s_acks;
+        unsigned n = ++s_acks;
+        if (n >= (SOTOS_TCP_DROP_ACK_NTH) &&
+            n <  (SOTOS_TCP_DROP_ACK_NTH) + (SOTOS_TCP_DROP_ACK_RUN)) {
+            if (n == (SOTOS_TCP_DROP_ACK_NTH))
+                printf("[tcp-test] deaf to advancing ACKs from #%u for %u · conn has %u unACKed\n",
+                       n, (unsigned)(SOTOS_TCP_DROP_ACK_RUN),
+                       (unsigned)(conn->snd_nxt - conn->snd_una));
+            flags &= (uint8_t)~TCP_FLAG_ACK;
+        } else if (n == (SOTOS_TCP_DROP_ACK_NTH) + (SOTOS_TCP_DROP_ACK_RUN)) {
+            printf("[tcp-test] hearing ACKs again at #%u\n", n);
+        }
+    }
+#endif
     /* ---- ACK handling: advance snd_una if peer ACK'd new ground. ---- */
     if (flags & TCP_FLAG_ACK) {
         /* Use signed delta so wrap-around comparisons are safe. */
