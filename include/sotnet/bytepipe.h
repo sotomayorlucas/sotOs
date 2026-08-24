@@ -90,6 +90,7 @@
 #define BYTEPIPE_HDR_BYTES    64u
 #define BYTEPIPE_DATA_BYTES   (BYTEPIPE_REGION_BYTES - BYTEPIPE_HDR_BYTES) /* 65472 */
 #define BYTEPIPE_MAGIC        0x50495045u     /* "PIPE" · set by the producer once */
+#define BYTEPIPE_CONSUMER_LIVE 0x434F4E53u    /* "CONS" · the peer cursor is real */
 
 typedef struct {
     volatile uint32_t magic;        /* BYTEPIPE_MAGIC after the producer inits     */
@@ -100,8 +101,29 @@ typedef struct {
     volatile uint32_t meta_pid;     /* sotbox the reply is for                     */
     volatile uint32_t meta_src_ip;  /* peer IP   (network byte order)              */
     volatile uint32_t meta_src_port;/* peer port (network byte order)              */
-    volatile uint32_t r_pub;        /* F4 · consumer-published read cursor (SHELL_OUT backpressure; 0 elsewhere) */
-    uint32_t          _rsvd[10];    /* pad header to BYTEPIPE_HDR_BYTES (was 11)    */
+    /* THE BACK-CHANNEL.  These describe how far the consumer of the OPPOSITE
+     * ring has read, and they live here because of a capability fact:
+     *
+     *   in_c2p (orch -> synth): RW -> orch,      RO -> responder
+     *   in_p2c (synth -> orch): RW -> responder, RO -> orch
+     *
+     * Every ring is read-write for its PRODUCER and read-only for its CONSUMER.
+     * A consumer therefore cannot publish anything into the ring it reads --
+     * the field below carried a comment promising exactly that since F4, and
+     * building it faulted net-synth on its first drain and took SSH down with
+     * it.  That read-only mapping is the confinement working: net-synth is the
+     * less trusted side and must not write orch's memory.
+     *
+     * So the cursor travels the other way round.  net-synth OWNS in_p2c, so it
+     * writes "how far I have read in_c2p" into in_p2c's header, and orch --
+     * which maps in_p2c read-only -- reads it there.  No new capability, no
+     * weakening of an existing one. */
+    volatile uint32_t r_pub;        /* peer-ring read cursor, published by its consumer */
+    volatile uint32_t r_pub_live;   /* BYTEPIPE_CONSUMER_LIVE once r_pub is real        */
+    volatile uint32_t lost_bytes;   /* bytes the peer consumer was lapped past          */
+    volatile uint32_t lost_events;  /* how many times that happened                     */
+    volatile uint32_t refused;      /* producer-side: pushes declined for want of room  */
+    uint32_t          _rsvd[6];     /* pad header to BYTEPIPE_HDR_BYTES                 */
     uint8_t           data[BYTEPIPE_DATA_BYTES];
 } bytepipe_ring_t;
 
@@ -117,10 +139,44 @@ static inline void bytepipe_set_meta(bytepipe_ring_t *r, uint32_t pid,
     r->meta_src_port = src_port_be;
 }
 
+/* Consumer -> producer, via the ring this consumer OWNS.
+ *
+ * `own` is the ring the caller produces into (and may write); `rd` is how far
+ * it has read on the ring it consumes.  Call after each drain: two stores. */
+static inline void bytepipe_publish_peer_rd(bytepipe_ring_t *own, uint32_t rd)
+{
+    __atomic_store_n(&own->r_pub, rd, __ATOMIC_RELEASE);
+    __atomic_store_n(&own->r_pub_live, BYTEPIPE_CONSUMER_LIVE, __ATOMIC_RELEASE);
+}
+
+/* Consumer -> producer: record that we were lapped and lost `n` bytes. */
+static inline void bytepipe_note_peer_loss(bytepipe_ring_t *own, uint32_t n)
+{
+    __atomic_fetch_add(&own->lost_bytes, n, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&own->lost_events, 1u, __ATOMIC_RELAXED);
+}
+
+/* Producer side: how many bytes may still be appended to `ring` without
+ * destroying data its consumer has not read, according to the cursor that
+ * consumer published in `peer`.  Returns the whole buffer when the consumer
+ * has not published -- the pre-existing lossy behaviour, so a ring nobody has
+ * wired stays exactly as it was. */
+static inline uint32_t bytepipe_room_via(const bytepipe_ring_t *ring,
+                                         const bytepipe_ring_t *peer)
+{
+    if (!peer ||
+        __atomic_load_n(&peer->r_pub_live, __ATOMIC_ACQUIRE) != BYTEPIPE_CONSUMER_LIVE)
+        return BYTEPIPE_DATA_BYTES;
+    uint32_t w      = __atomic_load_n(&ring->w, __ATOMIC_ACQUIRE);
+    uint32_t unread = w - __atomic_load_n(&peer->r_pub, __ATOMIC_ACQUIRE);
+    return (unread >= BYTEPIPE_DATA_BYTES) ? 0u : (BYTEPIPE_DATA_BYTES - unread);
+}
+
 /* Producer init: call once, on the producer side, after the region is mapped. */
 static inline void bytepipe_producer_init(bytepipe_ring_t *r)
 {
     r->w = 0u;
+    r->refused = 0u;
     __atomic_store_n(&r->magic, BYTEPIPE_MAGIC, __ATOMIC_RELEASE);
 }
 

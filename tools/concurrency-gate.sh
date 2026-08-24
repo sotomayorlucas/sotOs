@@ -114,11 +114,17 @@ for n in $ROUNDS; do
   # and "I did not wait long enough" the same observation -- the class of
   # mistake this whole gate replaces.  If they never come back, that IS the
   # result and it gets reported as one.
+  # Wait on the number the guest PUBLISHES, not on a count of log lines.
+  # Comparing "ssh-shell: slot=" against "busybox exited" needs both long
+  # strings to survive intact, and another writer splits lines on this console:
+  # one run logged "busybox ex|ited", the counts came out 8 and 7, and the gate
+  # reported that slots never returned while the very next line read
+  # "(4 slot(s) free)".  The short anchor cannot be miscounted the same way.
   freed=0
   for _ in $(seq 1 40); do
-    sp=$(LC_ALL=C grep -ac 'ssh-shell: slot=' "$SLOG")
-    ex=$(LC_ALL=C grep -ac 'busybox exited' "$SLOG")
-    if [ "$sp" -eq "$ex" ]; then freed=1; break; fi
+    f=$(LC_ALL=C grep -a 'slot(s) free)' "$SLOG" | tail -1 \
+        | sed -n 's/.*(\([0-9]*\) slot(s) free).*/\1/p' | tr -cd '0-9')
+    if [ -n "$f" ] && [ "$f" -ge "$SLOTS" ]; then freed=1; break; fi
     sleep 1
   done
   s_after=$(LC_ALL=C grep -ac 'ssh-shell: slot=' "$SLOG")

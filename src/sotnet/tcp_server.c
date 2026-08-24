@@ -43,7 +43,7 @@ uint32_t tcp_inbound_total(void) { return g_inbound_total; }
 extern int lucas_accept_wake_waiter(void);
 /* N2-R Phase B · orch's inbound-push doorbell (defined in src/orch/main.c).
  * A len=0 push is the SSH server-speaks-first greet trigger. */
-extern void orch_inbound_push(uint16_t conn_id, uint16_t local_port,
+extern int orch_inbound_push(uint16_t conn_id, uint16_t local_port,
                               const uint8_t *data, uint32_t len);
 
 /* ------------------------------------------------------------------ */
@@ -193,7 +193,7 @@ void tcp_server_on_ack(struct tcp_conn *conn, const uint8_t *frame, size_t len)
      * ESTABLISHED, fire a len=0 greet so net-synth emits the SSH banner
      * without waiting for client bytes.  (Banner logic = Task B2.) */
     if (srv_ntohs_(conn->local_port_be) == 22)
-        orch_inbound_push(conn->conn_id, 22, (const uint8_t *)0, 0);
+        (void)orch_inbound_push(conn->conn_id, 22, (const uint8_t *)0, 0);
 
     const uint8_t *rip = (const uint8_t *)&conn->remote_ip_be;
     printf("[tcp-server] ESTABLISHED %u.%u.%u.%u:%u \xe2\x86\x94 :%u (conn ready for accept)\n",

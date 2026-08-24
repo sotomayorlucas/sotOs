@@ -450,7 +450,8 @@ typedef struct orch_bench_req {
  * an external request and read the synth's reply (in_p2c).  Opcodes 1-34 are
  * all taken; 35 is the next free value. */
 #define ORCH_OP_SYNTH_INBOUND 35
-void orch_inbound_push(uint16_t conn_id, uint16_t local_port, const uint8_t *data, uint32_t len);
+/* 1 = handed to net-synth · 0 = responder behind, the caller must NOT consume it. */
+int orch_inbound_push(uint16_t conn_id, uint16_t local_port, const uint8_t *data, uint32_t len);
 
 #define ORCH_SOTFS_WRITE_AT_CHUNK 256
 typedef struct {

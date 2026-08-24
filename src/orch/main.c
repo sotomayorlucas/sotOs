@@ -3033,16 +3033,59 @@ seL4_CPtr orch_wayland_canary_ep(void) { return g_wayland_canary_ep; }
  * buffer via the recv-wake path · same ordering rule as orch_procd_drain). */
 /* N2-T · push one inbound request frame to in_c2p + ring the inbound doorbell.
  * Called from sotnet (tcp_data_on_segment) on the orch thread. No-op until ready. */
-void orch_inbound_push(uint16_t conn_id, uint16_t local_port,
-                       const uint8_t *data, uint32_t len)
+/* Returns 1 if the frame was handed over, 0 if the responder is behind.
+ *
+ * The return value is load-bearing: a caller that consumes a segment this
+ * declined has acknowledged bytes it then threw away.  It used to be void. */
+int orch_inbound_push(uint16_t conn_id, uint16_t local_port,
+                      const uint8_t *data, uint32_t len)
 {
-    if (!g_bytepipe2_ready) return;
+    /* NOT READY is not REFUSED.  There is no consumer yet and never will be one
+     * for this byte, so report it consumed -- the behaviour before any of this.
+     * Conflating the two wedged every connection that arrived during boot: the
+     * caller read 0 as "retransmit" and the peer resent forever into a ring
+     * that did not exist. */
+    if (!g_bytepipe2_ready) return 1;
+
     bytepipe_ring_t *in_c2p = (bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR;
-    if (bytepipe_push_frame(in_c2p, conn_id, local_port, data, len) == 0) return;
+    bytepipe_ring_t *in_p2c = (bytepipe_ring_t *)BYTEPIPE_IN_P2C_VADDR;
+
+    /* Room, measured from the cursor net-synth publishes in the ring IT owns.
+     * It cannot publish into in_c2p -- that is mapped read-only on its side,
+     * deliberately -- so the answer travels back through in_p2c, which orch
+     * maps read-only and can read. */
+    if (BYTEPIPE_FRAME_HDR_SZ + len > bytepipe_room_via(in_c2p, in_p2c)) {
+        __atomic_fetch_add(&in_c2p->refused, 1u, __ATOMIC_RELAXED);
+        static unsigned long s_drops;
+        if (++s_drops <= 5 || (s_drops & 0x3FFUL) == 0)
+            printf("[orch] inbound BACKPRESSURE conn=%u port=%u len=%u · responder "
+                   "behind (#%lu · peer lost_events=%u)\n",
+                   conn_id, local_port, len, s_drops,
+                   (unsigned)in_p2c->lost_events);
+        return 0;
+    }
+    if (bytepipe_push_frame(in_c2p, conn_id, local_port, data, len) == 0) return 0;
+    /* Say what the ring is doing, positively and periodically.  The
+     * backpressure line above only fires when something is declined, so a
+     * healthy run would print nothing -- and "nothing" cannot be told apart
+     * from "the counters are not wired", which is the exact confusion this
+     * whole change exists to end.  backpressure=OFF means net-synth has not
+     * published a cursor and the ring is still lossy. */
+    {
+        static unsigned long s_pushes;
+        if ((++s_pushes & 0x1FFUL) == 0)
+            printf("[orch] in_c2p health: %lu frames · refused=%u · peer lost=%u/%uB "
+                   "· backpressure=%s\n",
+                   s_pushes, (unsigned)in_c2p->refused,
+                   (unsigned)in_p2c->lost_events, (unsigned)in_p2c->lost_bytes,
+                   in_p2c->r_pub_live == BYTEPIPE_CONSUMER_LIVE ? "on" : "OFF");
+    }
+
     extern seL4_CPtr orch_get_synth_event_ep(void);
     seL4_CPtr ep = orch_get_synth_event_ep();
     if (ep != 0)
         seL4_NBSend(ep, seL4_MessageInfo_new(ORCH_OP_SYNTH_INBOUND, 0, 0, 0));
+    return 1;
 }
 
 static void orch_bytepipe_drain_p2c(void)

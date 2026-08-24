@@ -41,7 +41,13 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }; cg(){ LC_ALL=C grep -aic "$1" "$CLOG"; 
 # Assert what the policy actually claims: the credential was captured, and the
 # accept was a credential hit rather than an attempt-count timeout.
 [ "$(sg '\[synth-srv\] SSH cred conn=')" -ge 1 ] && echo "PASS · credential captured" || { echo "FAIL · cred capture"; fail=1; }
-[ "$(sg 'SSH auth ACCEPT.*weak-credential hit')" -ge 1 ] && echo "PASS · accepted on the credential, not the attempt count" || { echo "FAIL · auth not credential-decided"; fail=1; }
+# Anchor SHORT.  The full string 'SSH auth ACCEPT ... (weak-credential hit)'
+# is long enough to be split by another writer mid-line -- one run logged
+# '(w64)' where '(weak-credential hit)' belonged, and the gate reported a
+# failure for a session that had worked end to end.  'SSH auth ACCEPT' only
+# ever prints on the credential path (the other prints 'SSH auth EXHAUSTED'),
+# so the short form asserts the same thing and survives a tear.
+[ "$(sg 'SSH auth ACCEPT')" -ge 1 ] && echo "PASS · accepted on the credential, not the attempt count" || { echo "FAIL · auth not credential-decided"; fail=1; }
 { [ "$(sg 'CANARY path=/etc/passwd')" -ge 1 ] || [ "$(cg 'root:')" -ge 1 ]; } && echo "PASS · canary /etc/passwd served over SSH" || { echo "FAIL · no canary passwd"; fail=1; }
 { [ "$(sg 'silently dropped')" -ge 1 ] || [ "$(cg 'Permission denied')" -ge 1 ]; } && echo "PASS · Tier-2 mirror-drop on write" || echo "WARN · mirror-drop not confirmed"
 [ "$(sg 'ssh-shell: busybox exited')" -ge 1 ] && echo "PASS · clean exit + SHELL_EOF" || echo "WARN · clean-exit marker not seen"

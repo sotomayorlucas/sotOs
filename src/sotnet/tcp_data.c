@@ -210,12 +210,22 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
              * to the net-synth responder via in_c2p. */
             uint16_t lport = __builtin_bswap16(conn->local_port_be);
             int bridged = (lport == 80 || lport == 22 || lport == 443);
+            int handed  = 0;
             if (bridged) {
-                extern void orch_inbound_push(uint16_t, uint16_t, const uint8_t *, uint32_t);
-                orch_inbound_push(conn->conn_id, lport, payload, (uint32_t)data_len);
+                extern int orch_inbound_push(uint16_t, uint16_t, const uint8_t *, uint32_t);
+                handed = orch_inbound_push(conn->conn_id, lport, payload, (uint32_t)data_len);
             }
 
-            if (bridged && !conn->app_owned) {
+            if (bridged && !handed) {
+                /* The responder is behind.  Consume NOTHING: acknowledging a
+                 * segment we then discard is how a client's KEXINIT stopped
+                 * existing between here and net-synth.  And do not fall into the
+                 * buffering branch either -- rx_buf is drained by a guest
+                 * read(), a bridged connection has no guest reader, so
+                 * buffering would collapse the advertised window while the bytes
+                 * still never arrive.  Leaving rcv_nxt alone makes our next ACK
+                 * a duplicate and the peer, a real TCP, retransmits. */
+            } else if (bridged && !conn->app_owned) {
                 /* δ-2 · SYNTH-BRIDGED inbound with no guest reader: net-synth has
                  * consumed the payload off in_c2p, and nothing drains rx_buf — so
                  * accumulating here only collapses the advertised window (rx_free

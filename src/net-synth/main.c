@@ -660,6 +660,22 @@ int main(int argc, char *argv[]) {
                 bytepipe_frame_hdr_t fh;
                 static uint8_t fbuf[BYTEPIPE_DATA_BYTES];
                 static uint8_t respbuf[BYTEPIPE_DATA_BYTES];
+                /* Were we lapped since the last pass?  bytepipe_pull_frame
+                 * resyncs silently, and it CANNOT record the loss: in_c2p is
+                 * mapped read-only here (see bytepipe_shm_map.c), so a reader
+                 * that writes the ring header faults.  Detect it on this side
+                 * -- g_in_c2p_rd is our own memory -- and report it through
+                 * in_p2c, which we own. */
+                {
+                    uint32_t w_now = __atomic_load_n(&in_c2p->w, __ATOMIC_ACQUIRE);
+                    uint32_t behind = w_now - g_in_c2p_rd;
+                    if (behind > BYTEPIPE_DATA_BYTES) {
+                        uint32_t lost = behind - BYTEPIPE_DATA_BYTES;
+                        bytepipe_note_peer_loss(in_p2c, lost);
+                        printf("[synth-srv] in_c2p LAPPED · lost %u bytes\n",
+                               (unsigned)lost);
+                    }
+                }
                 while (bytepipe_pull_frame(in_c2p, &g_in_c2p_rd, &fh, fbuf, sizeof fbuf)) {
                     if (fh.local_port == BYTEPIPE_PORT_SHELL_EOF) {
                         /* Phase B · R4 · busybox exited (orch pushed SHELL_EOF on
@@ -850,6 +866,10 @@ int main(int argc, char *argv[]) {
                                fh.conn_id, fh.local_port, fh.len);
                     }
                 }
+                /* Tell orch how far we have read, so it can decline rather than
+                 * overwrite.  Two stores into a ring we own; orch maps in_p2c
+                 * read-only and reads them there. */
+                bytepipe_publish_peer_rd(in_p2c, g_in_c2p_rd);
 
                 /* Phase B · R5/R6 · SHELL_OUT pump.  In the SAME single-threaded
                  * main-loop body as the inbound dispatch (sequential, so seq_out/
