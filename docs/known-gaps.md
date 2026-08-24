@@ -856,6 +856,63 @@ turns on — the first version of the probe had exactly that flaw and could not
 have diagnosed itself. The gate opens with a deliberate `ZeroDivisionError` so
 a run where stderr is not visible reports INCONCLUSIVE rather than lying.
 
+### 5l · FIXED · every SSH session's keystrokes landed in shell ring slot 0
+
+The most serious defect found today, and it turned up as a margin note while
+chasing something else.
+
+net-synth allocates a shell ring slot per connection (`synth_shell_slot_alloc` /
+`synth_shell_slot_of`) and `main.c` initialises all four with
+`BYTEPIPE_SHELL_IN_VADDR_N(si)`. But the `CHANNEL_DATA` handler pushed to the
+**unindexed** `BYTEPIPE_SHELL_IN_VADDR`, which `include/sotnet/bytepipe.h:64`
+defines as `_N(0)`. Every session's keystrokes therefore went into slot 0's
+ring regardless of who typed them, while orch reads slot N per sotbox
+(`st->ssh_ring_slot`).
+
+Found by reading. **Measured before being claimed** — two sessions opened at
+once, each writing a marker named after itself and then looking for it:
+
+| | |
+|---|---|
+| `client-A.log` | empty |
+| `client-B.log` | **both** sessions' commands, prompt echo included |
+| cross-traffic | 4 lines of A's traffic on B's channel, 0 the other way |
+
+```
+db-prod-07:/# echo ROUTE-A-alive
+ROUTE-A-alive
+db-prod-07:/# echo ROUTE-B-alive
+ROUTE-B-alive
+```
+
+One attacker's commands executed in another attacker's shell, and the forensic
+transcript attributed them to the wrong session. For a honeypot that is worse
+than a correctness bug: an attacker watching their own typing appear in someone
+else's terminal — or vanish — is about as loud a tell as it gets. It also means
+**the capture rings record the wrong attribution**, so any evidence taken from a
+period with concurrent sessions is suspect.
+
+**Nothing in the tree could have caught it.** The concurrency gate measures that
+sessions are *served* — shell spawned, banner delivered — not that typed input
+reaches the shell that typed it. **1461 endurance sessions passed over this.**
+It is the clearest example yet of a gate that measures the thing next to the
+thing that matters.
+
+**Fix:** `synth_shell_slot_of` is no longer `static`, and `CHANNEL_DATA` routes
+to `_N(si)`. A conn with no slot now drops its bytes **with a log** rather than
+defaulting to slot 0 — defaulting to slot 0 is the bug.
+
+`just ssh-input-routing` opens two sessions at once and checks **cross-session
+leakage first**, because a session receiving another's output can still look
+alive by every other measure.
+
+> The gate needed correcting before it could be trusted, and in the same way
+> five other instruments did today: it read the serial console, where busybox's
+> stdout never goes — only CPython writes there, being its own box attached to
+> it. It reported *"0/2 sessions reached a live shell"* in the same breath as
+> *"shells spawned: 2"*, a contradiction entirely its own. See
+> `sotos-serial-log-extraction` in the memory notes.
+
 ### 5i · cosmetic · duplicated block in the fault loop
 
 `src/orch/fault_loop.c:287-301` contains the same WINE-M1 comment and

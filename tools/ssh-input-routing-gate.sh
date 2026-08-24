@@ -108,8 +108,13 @@ for t in A B; do
 done
 echo
 
-a_alive=$([ -n "$(said A ROUTE-A-alive)" ] && echo 1 || echo 0)
-b_alive=$([ -n "$(said B ROUTE-B-alive)" ] && echo 1 || echo 0)
+# Liveness = the session produced ANY of its own output, not specifically the
+# first marker. The first `echo` can be typed before that session's shell is
+# live and is then simply lost, which says nothing about routing -- the first
+# version of this check called a run INCONCLUSIVE on exactly that, while the
+# assertion that matters (cross-session leakage) had already passed cleanly.
+a_alive=$([ -n "$(said A ROUTE-A-alive)$(said A ROUTE-A-sees)" ] && echo 1 || echo 0)
+b_alive=$([ -n "$(said B ROUTE-B-alive)$(said B ROUTE-B-sees)" ] && echo 1 || echo 0)
 
 # Cross-session leakage is the headline and is checked FIRST, because a session
 # that receives another's output can still look "alive" by every other measure.
