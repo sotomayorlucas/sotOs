@@ -501,7 +501,14 @@ blocks on); `0x60/0x64`, `0x70/0x71`, `0x92`.
 Contrast `orch_spawn_bench`, whose header states "No IO/sotinit/sotcron caps"
 (`spawn_native.c:288`) — so the narrow form already exists.
 
-### 5b · OPEN · net-synth holds an untested badge on orch's main dispatcher
+### 5b · PATCHED, NOT YET COMPILED · net-synth holds an untested badge on orch's main dispatcher
+
+> Status `8910451`: the badge moved to `include/orch/proto.h` and orch's
+> dispatcher now gates it to `{ORCH_OP_SYNTH_RESPONSE, ORCH_OP_ENTROPY_REQUEST}`.
+> `just badge` passes and fails on all three counts against the parent commit.
+> The build tree is held by a live endurance run; this stays PATCHED rather than
+> FIXED until it compiles and a full workload shows zero `BADGE-DENY` lines.
+
 
 The component an attacker reaches first, and the least trusted long-lived
 process in the system, holds a `seL4_AllRights` cap to orch's main listen
@@ -549,7 +556,15 @@ A SetFlags failure therefore resumes a thread that can genuinely invoke an
 AllRights cap on the shared fault EP. Two independent one-line fixes: mint
 `seL4_CanWrite`, and make all three sites fail closed.
 
-### 5d · OPEN · a vfork child, on _exit, frees its PARENT's live reservation list
+### 5d · PATCHED, NOT YET COMPILED · a vfork child, on _exit, frees its PARENT's live reservation list
+
+> Status `8910451`: `sotbox_destroy` now frees the reservation list only when it
+> owns it (`client_vspace_abs.data == &client_vspace_data`), and logs when it
+> declines. `tools/vfork-uaf-gate.sh` drives the case through `os.posix_spawn`
+> to a path that cannot exist. Not FIXED until that gate runs — and note it
+> checks REACHED first, because **vfork occurs 0 times in 886 sessions** of real
+> workload, so a run that never takes the path would otherwise look like a pass.
+
 
 Reachable from an unmodified guest binary. Chain, verified end to end:
 
