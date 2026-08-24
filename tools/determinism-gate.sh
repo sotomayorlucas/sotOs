@@ -99,7 +99,46 @@ fi
 
 # The digests, in order of appearance.  Comparing the SEQUENCE of digests keeps
 # the comparison honest about box ordering as well as box content.
-dig(){ LC_ALL=C grep -ao 'n=[0-9]* seq=[0-9a-f]* full=[0-9a-f]*' "$1"; }
+# EXCLUSIONS, and the criterion rather than the list.
+#
+# A process is excluded iff it reads the TSC IN-GUEST to measure elapsed cycles.
+# The logical clock (src/lucas/clock.c) covers time that flows through our
+# handlers; a guest executing RDTSC through the vDSO fast path never reaches
+# them, and trapping that needs CR4.TSD, which is not done.  Demanding such a
+# process report the same cycle count twice is demanding a broken stopwatch.
+#
+#   fastpath_probe  counts sched_yield cycles (Task9 fast-path gate)
+#   ubench_libc     "min cycle count < 1000 proves the call went through the
+#                   in-guest vDSO" — measuring that IS its purpose
+#
+# The criterion is what matters: widening this list to whatever happens to fail
+# is how a gate becomes decorative.  Both entries were checked against their
+# source before being added.
+#
+# FAIL-SAFE: a process whose comm cannot be determined (a torn log line, a
+# missing spawn record) is INCLUDED, never dropped.  That is not theoretical --
+# a trailing CR from the CRLF console made every name mismatch once, and the
+# gate over-reported rather than passing in error.
+EXCLUDE=${EXCLUDE:-fastpath_probe,ubench_libc}
+
+# Attach each [dtrace] line to the comm of the most recent procd spawn.
+dig(){
+    LC_ALL=C awk -v ex="$EXCLUDE" '
+        # The console is CRLF · without this every comm carries a trailing  and
+        # matches nothing, which the fail-safe below then reports as "include".
+        { gsub(//, "") }
+        /\[procd\] spawn/ { for (i = 1; i <= NF; i++)
+                                if ($i ~ /^comm=/) { c = substr($i, 6) } }
+        /\[dtrace\]/ {
+            keep = 1
+            if (c != "") { n = split(ex, a, ","); for (i = 1; i <= n; i++)
+                             if (c == a[i]) keep = 0 }
+            if (keep) { sub(/.*\[dtrace\] /, ""); print (c == "" ? "?" : c) " " $0 }
+            else      { print "EXCLUDED " c > "/dev/stderr" }
+        }' "$1" 2>>"$OUTEX"
+}
+OUTEX=/tmp/sotos-determinism-excluded.txt
+: > "$OUTEX"
 na=$(dig "$A" | wc -l); nb=$(dig "$B" | wc -l)
 say ""
 say "  run A · $na process(es) fingerprinted"
@@ -140,6 +179,13 @@ else
         say "FAIL · values differ (expected · the paths already diverged)"
     fi
     fail=1
+fi
+
+nex=$(sort -u "$OUTEX" 2>/dev/null | wc -l)
+if [ "${nex:-0}" -gt 0 ]; then
+    say ""
+    say "  excluded (measure real time by design · see EXCLUDE):"
+    sort -u "$OUTEX" | sed 's/^/    /'
 fi
 
 say ""

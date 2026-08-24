@@ -29,11 +29,22 @@ static void sottrace_emit_line(const char *line) {
 
 /* TSC cycle clock. The =A form bootstrap.c uses is 32-bit (EAX:EDX); use the
  * explicit =a/=d 64-bit form so the full counter is captured on x86_64. */
+#ifdef SOTOS_DETERMINISM_SEED
+/* The trace timestamp is logical too under a fixed seed · see src/lucas/clock.c.
+ * Without this the events are reproducible but their timestamps are not, and a
+ * diff of two runs drowns in tsc= noise that says nothing. */
+static uint64_t g_trace_logical_tsc;
+static inline uint64_t sottrace_rdtsc(void) {
+    g_trace_logical_tsc += 2500000ULL;
+    return g_trace_logical_tsc;
+}
+#else
 static inline uint64_t sottrace_rdtsc(void) {
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return ((uint64_t)hi << 32) | lo;
 }
+#endif
 
 static sottrace_ring_t g_trace_rings[SOTTRACE_NRINGS];
 static uint64_t        g_trace_tail[SOTTRACE_NRINGS];   /* live-drain owned cursors */

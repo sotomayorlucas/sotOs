@@ -23,11 +23,34 @@ static uint64_t g_boot_tsc = 0;
  * being a few % off real-time is not an anti-honeypot tell on its own. */
 static uint64_t g_tsc_per_second = 2500000000ULL;
 
+#ifdef SOTOS_DETERMINISM_SEED
+/* LOGICAL TIME · every wall/monotonic value in the box derives from this one
+ * function, so replacing the host TSC with a counter makes the whole clock
+ * reproducible: two runs of the same seed read identical timestamps.
+ *
+ * It ADVANCES rather than freezing, by a step chosen so a read looks like a
+ * millisecond passed.  A frozen clock is not a cheaper approximation of a
+ * deterministic one -- code that polls for a deadline would spin forever, and
+ * the run being replayed would not be the run that was recorded.
+ *
+ * Determinism holds because the number of reads is itself deterministic once
+ * control flow is (see tools/determinism-gate.sh, which measures exactly that).
+ * Anything reading the TSC *without* coming through here -- a guest executing
+ * RDTSC directly through the vDSO fast path -- is outside this and stays
+ * non-deterministic; trapping that needs CR4.TSD and is not done here. */
+static uint64_t g_logical_tsc;
+#define LUCAS_LOGICAL_TSC_STEP 2500000ULL   /* 1 ms at the assumed 2.5 GHz */
+static inline uint64_t clock_rdtsc(void) {
+    g_logical_tsc += LUCAS_LOGICAL_TSC_STEP;
+    return g_logical_tsc;
+}
+#else
 static inline uint64_t clock_rdtsc(void) {
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return ((uint64_t)hi << 32) | lo;
 }
+#endif
 
 void lucas_clock_tsc_mult_shift(uint64_t tsc_per_second,
                                 uint32_t *mult, uint32_t *shift) {
