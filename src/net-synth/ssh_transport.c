@@ -1072,16 +1072,30 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
             uint32_t q = 1, recip = 0; const uint8_t *data = NULL; uint32_t dlen = 0;
             if (ssh_rd_u32(c->pl, c->pllen, &q, &recip) == 0 &&
                 ssh_rd_str(c->pl, c->pllen, &q, &data, &dlen) == 0 &&
-                dlen > 0 && dlen <= 1024) {
+                dlen > 0) {
+                /* known-gaps §5k · the `dlen <= 1024` that used to guard BOTH
+                 * branches was a property of the ECHO buffer below (rep[1024+16]),
+                 * not of the ring.  bytepipe_push takes up to BYTEPIPE_DATA_BYTES
+                 * (65472) and `data` points into c->pl, so the ring path is
+                 * already bounded by SSH_PL_MAX.  Letting an echo-buffer size
+                 * silently cap the attacker's keystrokes meant a command over
+                 * ~1000 bytes was DROPPED with nothing said — the same
+                 * runs-a-different-command failure as the argv pool, one layer
+                 * down.  Measured: 600 bytes ran, 1200 vanished without even
+                 * spawning python. */
                 if (g_ssh_shell_rings_ready && c->shell_active) {
                     bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR, data, dlen);
-                } else {
+                } else if (dlen <= 1024) {
                     uint8_t rep[1024 + 16]; uint32_t r = 0;
                     r = ssh_put_byte  (rep, r, sizeof rep, SSH_MSG_CHANNEL_DATA);
                     r = ssh_put_u32   (rep, r, sizeof rep, c->peer_chan);
                     r = ssh_put_string(rep, r, sizeof rep, data, dlen);
                     if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
                         if (!n) { c->aborted = 1; return off; } off += n; }
+                } else {
+                    /* Pre-shell echo fallback only · say so instead of vanishing. */
+                    printf("[ssh] conn=%u pre-shell echo cannot hold %u bytes (max 1024) · dropped\n",
+                           (unsigned)c->conn_id, (unsigned)dlen);
                 }
             }
         } else if (msg == SSH_MSG_CHANNEL_EOF && c->recv_enc) {

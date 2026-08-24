@@ -1477,3 +1477,12 @@ status:
 # so a run where stderr is invisible reports INCONCLUSIVE instead of lying.
 argv-length:
     bash tools/argv-length-gate.sh
+
+# SSH input-routing gate.  net-synth allocates a shell ring slot per connection
+# but the CHANNEL_DATA handler pushes to the UNINDEXED BYTEPIPE_SHELL_IN_VADDR,
+# which bytepipe.h defines as _N(0).  If every session lands in slot 0, one
+# attackers commands run in anothers shell and the transcript attributes them to
+# the wrong session.  The concurrency gate cannot catch it: it measures that
+# sessions are SERVED, not that typed input reaches the shell that typed it.
+ssh-input-routing:
+    bash tools/ssh-input-routing-gate.sh
