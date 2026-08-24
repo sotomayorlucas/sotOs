@@ -364,6 +364,60 @@ existence, return `-ENOENT`, then carry on with the same fixed answer.
 
 Not done here -- an endurance run holds the build.
 
+## 3d · OPEN · sotGuard's burst rule measures a counter and calls it time
+
+Found reading the policy engine, not from a failure -- it cannot fail today,
+which is the point.
+
+`include/sotguard/event.h` is explicit about what a timestamp is:
+
+    * `timestamp` is a monotonic counter (per-emit), NOT wall-clock.
+    *   The orch can mix in a real clock later by stamping events from
+    *   the producer side.
+
+Producers honour it. Every emit site stamps a sequence number:
+
+    ev.timestamp = ++sg_pledge_seq;      /* src/lucas/dispatch.c    */
+    ev.timestamp = ++sg_dyn_seq;         /* src/lucas/fault_loop.c  */
+    ev.timestamp = ++sg_privop_seq;      /* src/lucas/handlers_abi.c */
+
+`src/sotguard/policy_engine.c` then reads it as nanoseconds:
+
+    case SG_EV_FS_WRITE: {
+        uint64_t now = ev->timestamp;
+        if (ctx->last_write_ts != 0 &&
+            (now - ctx->last_write_ts) < SG_BURST_WINDOW_NS) {   /* 1_000_000 */
+
+Between two consecutive writes the difference is 1, or a handful. Always under
+a million. **The time window never excludes anything**, so SG_RULE_BURST_WRITES
+degenerates from "more than ten writes inside a millisecond" into "more than ten
+writes by this pid, at any spacing". A process writing ten files over an hour
+trips the same rule as a ransomware loop.
+
+Same family as two bugs already fixed today: `tcp_now_ms()` counting gated calls
+and calling them milliseconds, and a TSC rate hardcoded at 2.5 GHz on a 2.995
+GHz host. The shape is always a number named after time that was never measured
+against a clock.
+
+**Why nothing has broken.** `src/orch/sotguard_pump.c` is Phase 3 and says so:
+verdicts are logged and never acted on; tier promotion still happens inline at
+the old trigger sites. A rule that fires wrongly currently produces a log line.
+
+**A second defect in the same place, this one already documented in the pump's
+own header:** it re-reads the tail of the ring every tick with no cursor, so the
+same write event is replayed across ticks and inflates the very same burst
+counter. The header calls this acceptable for Phase 3 -- correctly, for the same
+reason.
+
+**Both are Phase 4 blockers, not Phase 4 cleanups.** The moment a verdict drives
+promotion, "a rule that fires wrongly" becomes a sotbox pushed to Tier-2 for a
+burst that did not happen. Whoever wires that will be thinking about promotion,
+not about cursors and units, which is exactly why this is written down here.
+
+Fix, when the build is free: stamp `timestamp` from `lucas_now_monotonic` at the
+producer side (the header already anticipates this: "the orch can mix in a real
+clock later"), and give the pump a cursor over the bus's monotonic `g_total`.
+
 ## 4 · What actually sets the memory floor
 
 `src/root/bootstrap.c` blames the 4 MiB CNode for needing `-m 4096`; the `.bss`
