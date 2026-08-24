@@ -117,6 +117,75 @@ regression surface and is not filed as cleanup.
 floor does not move. If a `lucas_state_t` is ever made smaller it should be for
 a reason that is not "the .bss list looked large".
 
+## 3b · OPEN · ~2% of SSH sessions stall after the key exchange
+
+Found by `tools/endurance-singleboot.sh`, not fixed, and characterised here so
+the next person does not start from zero.
+
+**Symptom.** A session's TCP connects, the handshake proceeds normally, and then
+the client sits until its own timeout. `ssh` reported *"Connection timed out
+during banner exchange"* on one of the three, and produced no diagnostic at all
+on the other two. Rate: 3 of 150 sessions over a ten-minute window, one at a
+time rather than a whole round.
+
+**Where exactly it stops.** The stalled and healthy traces are identical up to
+the server's second reply and then diverge in one line:
+
+    stalled conn=55                        healthy conn=151
+    inbound SSH conn=55 req=0  resp=1109   inbound SSH conn=151 req=0  resp=1109
+    inbound SSH KEX complete               inbound SSH KEX complete
+    inbound SSH conn=55 req=66 resp=632    inbound SSH conn=151 req=66 resp=632
+    (89.9 s of silence)                    inbound SSH conn=151 req=136 resp=52
+    CLOSE rx=1526 tx=1741                  ...reaches a shell
+
+The 89.9 s is measured from the sottrace TSC deltas
+(730709512873 − 461508007734 at 2.995 GHz) and equals the harness's own 90 s
+client timeout, so the connection stalled rather than the guest dying.
+
+**What the counters say.** `tx=1741` is exactly 1109 + 632: the guest handed
+every byte it owed to `tcp_send_data`. `rx=1526` is the client's banner +
+KEXINIT + ECDH_INIT and nothing after, so the client never sent its NEWKEYS or
+service request — it was waiting, not talking.
+
+**One fact that narrows it.** `[tcp-timer] retx` appears **zero** times in the
+whole 49,295-line run. If the server's 632 bytes had been lost on the wire, the
+guest would have had unacknowledged data and the retransmit timer — which is
+now real-time paced and verified by `tools/tcp-retx-gate.sh` — would have fired.
+It never did, which is consistent with a loopback link that does not drop
+packets. So the bytes most likely arrived and the client rejected or ignored
+them, pointing at **content** rather than delivery.
+
+**The obvious suspect, not yet confirmed.** The session-slot pool is under
+constant eviction pressure — 141 evictions across 150 sessions, because slots
+are still never freed on connection close (see §2's ζ2 follow-up). A slot reused
+underneath a handshake would produce exactly this: a reply computed against
+reset state. The `SSH_PHASE_KEXED` misclassification that did this to whole
+rounds is fixed; whether a subtler variant survives is the open question.
+
+**The discriminator, run.** One session per round, same harness, same window:
+**70 rounds, 70 sessions, zero failures.** Eviction pressure was unchanged --
+seventy sessions against an eight-slot pool, so the pool filled and evicted
+throughout -- and concurrency was the only variable removed.
+
+    3 sessions/round   150 sessions   3 stalls   (2.0%)
+    1 session/round     70 sessions   0 stalls
+
+So it is **not** eviction pressure on its own, and not a per-session bug. It
+needs simultaneous handshakes. That rules out the simplest explanations and
+points at something shared between connections that are being serviced in the
+same window, rather than at the per-connection `ssh_conn_t` state.
+
+**Where to look next.** `ssh_conn_t` is per-slot and so is its `rx`/`pl`
+scratch, so the shared surface is narrower than it looks: the inbound framing
+path that decides WHICH connection a chunk of bytes belongs to, and the outbound
+`out`/`outmax` buffer the emit helpers write into. A frame attributed to the
+wrong connection would produce exactly this -- a client that received bytes it
+could not use, sent nothing further, and waited.
+
+**Not reproduced in isolation yet.** Three failures in 150 sessions is thin
+evidence to bisect against; a probe that drives many simultaneous handshakes and
+dumps per-connection framing would make it cheap to hit.
+
 ## 4 · What actually sets the memory floor
 
 `src/root/bootstrap.c` blames the 4 MiB CNode for needing `-m 4096`; the `.bss`
