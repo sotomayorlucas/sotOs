@@ -572,14 +572,49 @@ A SetFlags failure therefore resumes a thread that can genuinely invoke an
 AllRights cap on the shared fault EP. Two independent one-line fixes: mint
 `seL4_CanWrite`, and make all three sites fail closed.
 
-### 5d · PATCHED, NOT YET COMPILED · a vfork child, on _exit, frees its PARENT's live reservation list
+### 5d · FIXED · a vfork child, on _exit, frees its PARENT's live reservation list
 
-> Status `8910451`: `sotbox_destroy` now frees the reservation list only when it
-> owns it (`client_vspace_abs.data == &client_vspace_data`), and logs when it
-> declines. `tools/vfork-uaf-gate.sh` drives the case through `os.posix_spawn`
-> to a path that cannot exist. Not FIXED until that gate runs — and note it
-> checks REACHED first, because **vfork occurs 0 times in 886 sessions** of real
-> workload, so a run that never takes the path would otherwise look like a pass.
+> **Guard in place and firing.** `sotbox_destroy` frees the reservation list
+> only when it owns it (`client_vspace_abs.data == &client_vspace_data`), and
+> logs when it declines. Measured over one boot driving 8 `os.posix_spawn`
+> calls to a path that cannot exist: **8 `VFORK-RESUME`, 8 teardowns declined**;
+> the unpatched image, same probe, 0 declines. The path is exercised 8/8 and the
+> guard sees it 8/8.
+>
+> **What the fix prevents — the mechanism, which the original write-up
+> understated.** This is a real use-after-free of orch's heap, not merely lost
+> bookkeeping. `reservation_t` is `{ void *res; }` — a pointer to a *malloced*
+> `sel4utils_res_t` — and `lucas_lazy_region_t` stores one
+> (`src/lucas/state.h:327`, `.res` "the span reservation (for new_pages)").
+> `orch_free_client_reservations` `free()`s exactly those nodes. The lazy
+> fault-in path then hands the stored copy straight to
+> `vspace_new_pages_at_vaddr` — `handlers_mem.c:199`, `:574`, `:955` — which
+> dereferences it. Freed orch heap, dereferenced on a guest page fault.
+>
+> **The pre-fix harm was NOT reproduced live, and here is exactly why.** Three
+> findings, each verified, that together make it unreachable from CPython:
+>
+> 1. **Anonymous `mmap` in sotOs is eager.** `sys_mmap` does
+>    `vspace_reserve_range_at` immediately followed by `vspace_new_pages_at_vaddr`
+>    for every page (`handlers_mem.c:977-990`). It registers no lazy region, so
+>    no `lucas_lazy_region_t.res` is ever stored. **Lazy regions are file-backed
+>    only** (`lucas_lazy_register`, `handlers_mem.c:103`, and the `<64 KiB` eager
+>    threshold noted at `:920`).
+> 2. **`mmap.mmap()` does not work in the guest at all** — see §5j.
+> 3. The guest CPython is a **static** musl build, so it has no lazily mapped
+>    `.so` spans of its own to fault into.
+>
+> Reaching the pre-fix crash therefore needs a *dynamically linked* guest binary
+> that vforks — not a python one-liner. The guard is correct and firing either
+> way, and it cannot regress anything: it only ever declines to free a list it
+> does not own.
+>
+> **One thing worth more than the fix.** The guard's diagnostic prints
+> `vfork_parent_slot1` and it reads **0**, because
+> `sotbox_vfork_resume_parent` zeroes it for idempotency *before* teardown runs.
+> The ownership test is unaffected — it compares the pointer, not the flag — but
+> the obvious way to write this guard, `if (st->vfork_parent_slot1 != 0)`, would
+> have been a silent no-op. **That flag is not usable at teardown time.**
 
 
 Reachable from an unmodified guest binary. Chain, verified end to end:
@@ -673,6 +708,37 @@ which is a free-list push with no delete
 (`external/seL4_libs/libsel4allocman/src/allocman.c:109-112`). A later allocation
 can be handed a slot that still holds a live cap, and a heavy fork child's RO
 view of another sotbox's TEXT outlives the box it belonged to.
+
+### 5j · OPEN · `mmap.mmap()` does not work in the guest
+
+Found while building a probe for §5d, not by looking for it. A compatibility
+gap, and the kind the fidelity matrix is supposed to enumerate.
+
+Measured in one boot, four commands down one SSH session, unbuffered
+(`python3 -u -c`) so that *where it stops* is the diagnosis:
+
+| command | length | result |
+|---|---|---|
+| `print(...)` | 26 | **ok** |
+| `import mmap; print(A); mmap.mmap(-1,4096); print(B)` | 85 | prints **A**, never **B** |
+| padded but trivial | 486 | **ok** |
+| the §5d probe | 571 | prints nothing at all |
+
+So: the module **is present and imports fine**, command length is not the
+problem up to 486 at least, and the very first `mmap.mmap(-1, 4096)` — one
+page, anonymous — does not come back. CPython's `mmap` module is a normal
+Linux facility that any real workload may use; a honeypot that hangs or dies on
+it is distinguishable from Linux by a two-line script.
+
+The 571-char probe printing *nothing* is a separate, softer question: its
+`print` precedes its `mmap.mmap`, and with `-u` that line should have appeared.
+The likeliest reading is that a 64 MiB anonymous mapping — **eagerly** backed
+per §5d.1, so 16384 real frames out of the box's arena — tears the sotbox down
+hard enough that bytes still in its `shell_out` ring are lost. Not established;
+recorded so it is not confused with the `mmap.mmap` finding above, which is.
+
+Reproduce: `tools/vfork-uaf-gate.sh` with `LAZY_MIB` set, or the four-command
+diagnostic pattern in this section — the pattern is the point, not the script.
 
 ### 5i · cosmetic · duplicated block in the fault loop
 
