@@ -1218,6 +1218,15 @@ tls13-gate:
 deception-probe:
     bash tools/deception-probe-gate.sh
 
+# Clock-rate gate · does a second inside the box last a second?  Boots, times
+# four `sleep N` intervals over SSH from the host, and separates a proportional
+# rate error (the TSC is miscalibrated · every duration in the box is wrong by
+# the same percentage) from a fixed wake latency (nanosleep parks and the wake
+# lands one fault-loop pass late · bounded, and shrinks against the interval).
+#   just clock-rate   ·   MAX_RATE_ERR=0.005 just clock-rate
+clock-rate:
+    bash tools/clock-rate-gate.sh
+
 # Determinism gate · the same seed must produce the same run, twice.  Needs a
 # build with the seed compiled in; a stock build has none and will report drift.
 #   just build-deterministic run-42   ·   just determinism

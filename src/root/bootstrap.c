@@ -122,6 +122,36 @@ seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
     return listen_ep;
 }
 
+/* The kernel's own TSC calibration, in MHz, or 0 if the chunk is absent.
+ *
+ * seL4 measures the TSC against a PIT wraparound at boot (see
+ * src/plat/pc99/machine/hardware.c) and publishes the answer in the extra
+ * bootinfo region, which is mapped immediately after the bootinfo frame.  This
+ * matters because the alternatives do not work here: CPUID leaves 0x15 and 0x16
+ * both return zeros under Hyper-V, which is what QEMU runs inside on the
+ * development host, and QEMU does not extend the KVM leaf range as far as
+ * 0x40000010.  Every CPUID path came back empty; the kernel had the number the
+ * whole time.
+ *
+ * Passed to orch as argv[2] because orch is a spawned process, not the root
+ * task -- it has no bootinfo of its own to read. */
+static uint32_t sotos_tsc_mhz_from_bootinfo(seL4_BootInfo *bi)
+{
+    if (!bi || bi->extraLen == 0) return 0;
+    uintptr_t base = (uintptr_t)bi + (1u << seL4_PageBits);
+    uintptr_t off  = 0;
+    while (off + sizeof(seL4_BootInfoHeader) <= bi->extraLen) {
+        seL4_BootInfoHeader *hdr = (seL4_BootInfoHeader *)(base + off);
+        if (hdr->len < sizeof(seL4_BootInfoHeader)) break;   /* malformed · stop */
+        if (hdr->id == SEL4_BOOTINFO_HEADER_X86_TSC_FREQ &&
+            hdr->len >= sizeof(seL4_BootInfoHeader) + 4 &&
+            off + hdr->len <= bi->extraLen)
+            return *(uint32_t *)(base + off + sizeof(seL4_BootInfoHeader));
+        off += hdr->len;
+    }
+    return 0;
+}
+
 int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
                       const char *child_name,
                       sel4utils_process_t *out_proc,
@@ -176,10 +206,15 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
 
     char slot_str[32];
     snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)child_slot);
-    char *argv[] = { (char *)elf_name, slot_str };
+    char tsc_str[32];
+    uint32_t tsc_mhz = sotos_tsc_mhz_from_bootinfo(env->boot_info);
+    snprintf(tsc_str, sizeof(tsc_str), "%u", (unsigned)tsc_mhz);
+    char *argv[] = { (char *)elf_name, slot_str, tsc_str };
+    printf("[root] kernel TSC calibration: %u MHz%s\n", (unsigned)tsc_mhz,
+           tsc_mhz ? "" : " (absent · orch will fall back to CPUID)");
 
     err = sel4utils_spawn_process_v(&process, &env->vka, &env->vspace,
-                                     2, argv, 1 /* resume */);
+                                     3, argv, 1 /* resume */);
     if (err) {
         printf("[root] spawn_orch(%s): spawn_process_v failed (err=%d)\n",
                elf_name, err);

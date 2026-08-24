@@ -64,6 +64,13 @@ typedef enum {
     SOTBOX_STATE_REAPING                = 15, /* teardown entered; resources are being reclaimed. */
     SOTBOX_STATE_REAPED                 = 16, /* teardown completed; slot will be freed. */
     SOTBOX_STATE_FAILED                 = 17, /* spawn/teardown failed before normal lifecycle completion. */
+    /* nanosleep/clock_nanosleep · parked until timer_deadline_ms.  Same park
+     * machinery as WAITING_FOR_CONSOLE: SaveCaller into the reusable reply
+     * cslot, return LUCAS_WAIT4_DEFERRED, and let the fault loop's idle branch
+     * wake it.  Before this the handler returned 0 immediately -- `sleep 10`
+     * came back instantly, which is a first-order tell: `time sleep 5` reads it
+     * without any tooling at all. */
+    SOTBOX_STATE_WAITING_FOR_TIMER      = 18,
 } sotbox_state_t;
 
 /* console_wait_kind discriminator (Task 5) · a box parked in
@@ -460,6 +467,8 @@ typedef struct lucas_state {
     volatile sotbox_state_t state;          /* RUNNING by default */
     seL4_CPtr               waiting_reply_cap;    /* 0 when not waiting (shared by wait4 + pipe) */
     int                     waiting_for_pid;      /* -1 = any; >0 = specific */
+    /* Monotonic milliseconds at which a WAITING_FOR_TIMER box becomes runnable. */
+    uint64_t                timer_deadline_ms;
     uint64_t                waiting_status_vaddr; /* client vaddr for wstatus, or 0 */
 
     /* L3b-T4: pipe-blocking fields. */

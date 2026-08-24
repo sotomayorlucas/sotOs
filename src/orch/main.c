@@ -3501,7 +3501,24 @@ int main(int argc, char *argv[]) {
 
     /* Anchor the live rdtsc clock once, before any guest can call a clock
      * syscall (kills the 1970 epoch tell · clock+fs-fidelity Phase 1a). */
+    if (argc >= 3) {
+        /* argv[2] · the seL4 kernel's PIT-measured TSC rate in MHz, read from
+         * extra bootinfo by root (orch has no bootinfo of its own).  Zero means
+         * the chunk was absent; lucas_clock_init then tries CPUID. */
+        unsigned long tsc_mhz = strtoul(argv[2], 0, 10);
+        if (tsc_mhz)
+            lucas_clock_set_tsc_hz((uint64_t)tsc_mhz * 1000000ULL,
+                                   "seL4 kernel PIT calibration");
+    }
     lucas_clock_init();
+    {   /* Say the rate out loud.  It was hardcoded and 16% low for a long
+         * time precisely because nothing ever printed it. */
+        uint64_t tsc_hz = 0; const char *tsc_src = "?";
+        lucas_clock_report(&tsc_hz, &tsc_src);
+        printf("[orch] clock: TSC %lu.%03lu GHz via %s\n",
+               (unsigned long)(tsc_hz / 1000000000ULL),
+               (unsigned long)((tsc_hz / 1000000ULL) % 1000ULL), tsc_src);
+    }
 
     /* P3 · enable the live trace drain for the gate path (so inbound OS events
      * stream before any operator `sottrace on`), and emit an early TSC anchor

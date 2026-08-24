@@ -27,6 +27,15 @@ void lucas_now_monotonic(int64_t *sec, int64_t *nsec);
 void lucas_clock_tsc_mult_shift(uint64_t tsc_per_second,
                                 uint32_t *mult, uint32_t *shift);
 
+/* Install an externally measured TSC rate (the seL4 kernel PIT calibration,
+ * read from extra bootinfo by the root task).  Call BEFORE lucas_clock_init.
+ * Ignored under a determinism seed, and rejected outside [0.5, 10] GHz. */
+void lucas_clock_set_tsc_hz(uint64_t hz, const char *source);
+
+/* Report the calibrated TSC rate and where it came from (for the boot line).
+ * `source` points at a string literal with static lifetime. */
+void lucas_clock_report(uint64_t *hz, const char **source);
+
 /* Return the current clock globals used by lucas_now_realtime/monotonic.
  * Orch-side only; used by lucas_vvar_fill to snapshot params at boot. */
 void lucas_clock_params(uint64_t *boot_tsc, uint64_t *tsc_per_second);

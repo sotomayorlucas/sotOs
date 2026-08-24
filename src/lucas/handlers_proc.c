@@ -1195,12 +1195,136 @@ int64_t lucas_sys_getcwd(lucas_state_t *st,
     return (int64_t)len;
 }
 
-/* nanosleep stub: return 0 immediately (no real sleep). */
+/* clockid / flag values from the Linux uapi, used by clock_gettime and
+ * clock_nanosleep alike. */
+#define LX_CLOCK_REALTIME  0
+#define LX_CLOCK_MONOTONIC 1
+#define LX_TIMER_ABSTIME   1
+
+/* nanosleep / clock_nanosleep · a REAL wait.
+ *
+ * This returned 0 immediately for a long time, and that is a first-order tell:
+ * `time sleep 5` reads it with no tooling at all, and any script with a retry
+ * delay spins instead of pacing.  It also quietly invalidated a test of mine --
+ * an idle window built on `sleep 10` was never idle and never ten seconds, so
+ * the TCP retransmit timer had nothing to fire into.
+ *
+ * The box parks with the same machinery a blocking read(fd0) uses (SaveCaller
+ * into the reusable reply cslot, LUCAS_WAIT4_DEFERRED, woken from the fault
+ * loop's idle branch), so orch keeps servicing every other box and the network
+ * while this one waits.  Busy-waiting inside the handler would have been three
+ * lines and would have frozen the whole dispatcher for the duration.
+ *
+ * Deliberately NOT interruptible by a signal: Linux returns -EINTR with the
+ * remainder written to `rem`.  Nothing in the honey path signals a sleeping box
+ * today, and inventing that path without a caller is how unexercised code gets
+ * written.  `rem` is therefore never written -- correct for every completed
+ * sleep, and a completed sleep is the only case we produce.
+ */
+static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
+                              int clockid, int flags)
+{
+    struct { int64_t sec; int64_t nsec; } ts = { 0, 0 };
+    if (!req_vaddr || lucas_copy_from_client(st, (uintptr_t)req_vaddr, &ts, sizeof ts) != 0)
+        return -(int64_t)LX_EFAULT;
+    if (ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1000000000LL)
+        return -(int64_t)LX_EINVAL;
+
+    int64_t mono_s = 0, mono_ns = 0;
+    lucas_now_monotonic(&mono_s, &mono_ns);
+    uint64_t now_ms  = (uint64_t)mono_s * 1000ULL + (uint64_t)(mono_ns / 1000000LL);
+    uint64_t want_ms = (uint64_t)ts.sec * 1000ULL + (uint64_t)(ts.nsec / 1000000LL);
+    uint64_t deadline_ms;
+
+    if (flags & LX_TIMER_ABSTIME) {
+        /* An absolute deadline is stated against the CALLER's clock, so it has
+         * to be rebased onto the monotonic one the wake loop compares against.
+         * CLOCK_REALTIME here is the synthetic wall clock (epoch + TSC delta),
+         * which advances at the same rate -- so the rebase is a subtraction,
+         * not a conversion. */
+        uint64_t base_ms = now_ms;
+        if (clockid != LX_CLOCK_MONOTONIC) {
+            int64_t rt_s = 0, rt_ns = 0;
+            lucas_now_realtime(&rt_s, &rt_ns);
+            base_ms = (uint64_t)rt_s * 1000ULL + (uint64_t)(rt_ns / 1000000LL);
+        }
+        if (want_ms <= base_ms) return 0;            /* deadline already past */
+        deadline_ms = now_ms + (want_ms - base_ms);
+    } else {
+        if (want_ms == 0) return 0;                  /* sub-millisecond, already done */
+        deadline_ms = now_ms + want_ms;
+    }
+
+    if (st->console_reply_cslot == 0) {
+        seL4_CPtr cslot;
+        if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_EAGAIN;
+        st->console_reply_cslot = cslot;
+    }
+    cspacepath_t cpath;
+    vka_cspace_make_path(st->vka, st->console_reply_cslot, &cpath);
+    seL4_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
+    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError)
+        return -(int64_t)LX_EAGAIN;
+
+    st->waiting_reply_cap = st->console_reply_cslot;
+    st->timer_deadline_ms = deadline_ms;
+    sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_TIMER);
+    return LUCAS_WAIT4_DEFERRED;      /* fault loop leaves us parked */
+}
+
 int64_t lucas_sys_nanosleep(lucas_state_t *st,
                               uint64_t req, uint64_t rem,
                               uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)req; (void)rem; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    return 0;
+    (void)rem; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return nanosleep_park(st, req, LX_CLOCK_MONOTONIC, 0);
+}
+
+/* clock_nanosleep(clockid, flags, req, rem) · a DIFFERENT argument order, which
+ * is why it no longer shares a dispatch entry with nanosleep.  It could while
+ * both were stubs that ignored every argument; the moment the handler started
+ * dereferencing arg0 that aliasing would have turned Python's time.sleep() --
+ * which routes here, not through nanosleep -- into EFAULT. */
+int64_t lucas_sys_clock_nanosleep(lucas_state_t *st,
+                              uint64_t clockid, uint64_t flags,
+                              uint64_t req, uint64_t rem,
+                              uint64_t _a4, uint64_t _a5) {
+    (void)rem; (void)_a4; (void)_a5;
+    return nanosleep_park(st, req, (int)clockid, (int)flags);
+}
+
+/* Wake every box whose sleep deadline has passed.  Called from the fault loop's
+ * idle branch next to lucas_console_resume_parked, and shaped exactly like it:
+ * inject the return value into rax, step rip past the syscall instruction, and
+ * send on the saved reply cap. */
+void lucas_timer_resume_parked(void)
+{
+    int64_t sec = 0, nsec = 0;
+    lucas_now_monotonic(&sec, &nsec);
+    uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
+
+    for (int slot = 0; slot < SOTBOX_MAX_SLOTS; ++slot) {
+        lucas_state_t *st = sotbox_get_slot(slot);
+        if (!st || st->state != SOTBOX_STATE_WAITING_FOR_TIMER) continue;
+        /* Signed difference, so a deadline that has not arrived yet stays
+         * negative instead of wrapping to a huge unsigned value and waking the
+         * box immediately. */
+        if ((int64_t)(now_ms - st->timer_deadline_ms) < 0) continue;
+
+        seL4_UserContext regs;
+        if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
+            regs.rax  = 0;                /* slept the whole interval */
+            regs.rip += 2;                /* advance past the syscall instruction */
+            regs.rcx  = regs.rip;
+            regs.r11  = regs.rflags;
+            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+        }
+        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        /* Same as the console park: do NOT free console_reply_cslot, it is
+         * reused for the next park and reclaimed wholesale at teardown. */
+        st->waiting_reply_cap = 0;
+        st->timer_deadline_ms = 0;
+        sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    }
 }
 
 /* set_robust_list: pthread thread init publishes its robust-futex list head.
@@ -1414,7 +1538,6 @@ int64_t lucas_sys_gettimeofday(lucas_state_t *st, uint64_t tv_vaddr,
     return 0;
 }
 
-#define LX_CLOCK_MONOTONIC 1
 int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
                                  uint64_t tp_vaddr, uint64_t _a2, uint64_t _a3,
                                  uint64_t _a4, uint64_t _a5) {
