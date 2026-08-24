@@ -15,6 +15,7 @@
  * [buf_vaddr, buf_vaddr + count).
  */
 
+#include <lucas/park.h>
 #include "handlers.h"
 #include "state.h"
 #include <lucas/linux_abi.h>
@@ -737,6 +738,7 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
         return -(int64_t)11;   /* keep the cslot for the next attempt */
     }
     st->waiting_reply_cap  = st->console_reply_cslot;
+    st->waiting_parked_tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->console_buf_vaddr  = (uint64_t)buf_vaddr;
     st->console_wait_kind  = LUCAS_CONSOLE_WAIT_READ;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_CONSOLE);
@@ -764,6 +766,7 @@ int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
         return 0;   /* fall back to immediate scan */
     }
     st->waiting_reply_cap       = st->console_reply_cslot;
+    st->waiting_parked_tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->console_poll_fds_vaddr  = fds_vaddr;
     st->console_poll_nfds       = nfds;
     st->console_wait_kind       = LUCAS_CONSOLE_WAIT_POLL;
@@ -788,6 +791,7 @@ int64_t lucas_console_select_park(lucas_state_t *st, uint32_t nfds,
     if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError)
         return 0;
     st->waiting_reply_cap       = st->console_reply_cslot;
+    st->waiting_parked_tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->console_poll_fds_vaddr  = rfds;      /* reuse for rfds */
     st->console_poll_nfds       = nfds;
     st->console_sel_wfds_vaddr  = wfds;
@@ -1035,20 +1039,14 @@ void lucas_console_resume_parked(void)
             }
         }
 
-        seL4_UserContext regs;
-        if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
-            regs.rax = (uint64_t)r;
-            regs.rip += 2;          /* advance past the syscall instruction */
-            regs.rcx  = regs.rip;
-            regs.r11  = regs.rflags;
-            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
-        }
-        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        lucas_park_resume(st->waiting_parked_tcb ? st->waiting_parked_tcb : st->client_tcb,
+                          st->waiting_reply_cap, r);
         /* Do NOT free console_reply_cslot — it is REUSED for the next park
          * (the arena cspace_free is a no-op anyway; the slot is reclaimed
          * wholesale at sotbox teardown via arena revoke). Just drop the
          * waiting marker so the exit-teardown chokepoint won't re-handle it. */
         st->waiting_reply_cap      = 0;
+        st->waiting_parked_tcb     = 0;
         st->console_buf_vaddr      = 0;
         st->console_poll_fds_vaddr = 0;
         st->console_poll_nfds      = 0;
@@ -1086,8 +1084,13 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
     if (st->console_wait_kind != LUCAS_CONSOLE_WAIT_READ) return false;
     if (st->waiting_reply_cap == 0) return false;
 
+    /* The thread that parked on the read, not the box's main thread.  This
+     * path cannot use lucas_park_resume because lucas_signals_try_deliver
+     * rewrites `regs` in place between the fixup and the write. */
+    seL4_CPtr etcb = st->waiting_parked_tcb ? st->waiting_parked_tcb
+                                            : st->client_tcb;
     seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
+    if (seL4_TCB_ReadRegisters(etcb, false, 0, 18, &regs) == 0) {
         regs.rax = (uint64_t)(int64_t)(-4);  /* -EINTR · the interrupted read */
         regs.rip += 2;                       /* advance past the syscall instruction */
         regs.rcx  = regs.rip;
@@ -1099,7 +1102,7 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
         if (st->n_pending > 0) {
             (void)lucas_signals_try_deliver(st, &regs);
         }
-        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+        seL4_TCB_WriteRegisters(etcb, false, 0, 18, &regs);
     }
     seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
     /* Do NOT free console_reply_cslot — it is REUSED for the next park (same as

@@ -466,6 +466,12 @@ typedef struct lucas_state {
     /* L3b-T2: blocking wait4 state machine. */
     volatile sotbox_state_t state;          /* RUNNING by default */
     seL4_CPtr               waiting_reply_cap;    /* 0 when not waiting (shared by wait4 + pipe) */
+    /* The THREAD parked on waiting_reply_cap.  Paired with it, because the
+     * pair is what a wake needs and keeping them apart is how a worker's
+     * return value ends up in the main thread's registers.  0 falls back to
+     * client_tcb, which is correct in a single-threaded box and was the only
+     * thing fourteen of the sixteen waking paths ever used. */
+    seL4_CPtr               waiting_parked_tcb;
     int                     waiting_for_pid;      /* -1 = any; >0 = specific */
     /* Monotonic milliseconds at which a WAITING_FOR_TIMER box becomes runnable. */
     uint64_t                timer_deadline_ms;
@@ -504,7 +510,8 @@ typedef struct lucas_state {
      * could no longer match the parked writer and tar deadlocked.  These fields
      * are touched ONLY by pipe.c, so a sibling thread's futex/wait4 can't lose
      * the pipe wait.  pipe_wait_kind: 0=none, 1=read, 2=write. */
-    seL4_CPtr               pipe_reply_cap;     /* SaveCaller cap for the pipe-parked thread */
+    seL4_CPtr               pipe_reply_cap;    /* SaveCaller cap for the pipe-parked thread */
+    seL4_CPtr               pipe_parked_tcb;   /* the thread parked on pipe_reply_cap */
     uint8_t                 pipe_wait_kind;     /* 0 none · 1 read · 2 write */
 
     /* BG2 · recvfrom-blocking fields (valid when state == WAITING_FOR_RECV).

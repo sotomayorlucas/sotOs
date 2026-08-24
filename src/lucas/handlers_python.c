@@ -197,7 +197,8 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 return -(int64_t)11;
             }
             sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_FUTEX);
-            st->waiting_reply_cap = cslot;
+            st->waiting_reply_cap  = cslot;
+            st->waiting_parked_tcb = parking_tcb;
             printf("[futex] WAIT pid=%d addr=0x%lx val=%u bitset=0x%x · PARKED (cslot=%lu, deadline=%lu)\n",
                    st->synthetic_pid, (unsigned long)addr, (unsigned)val,
                    (unsigned)wait_bitset,

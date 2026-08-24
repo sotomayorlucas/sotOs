@@ -103,9 +103,14 @@ correct — see below. This is a rescue as well as a consolidation.
 
 Two structural facts from the sweep worth keeping:
 
-- **Only two of the sixteen parks record which thread parked** (futex and
-  vfork). The other fourteen resume `st->client_tcb`, which is the right thread
-  only in a single-threaded box.
+- ~~**Only two of the sixteen parks record which thread parked**~~ — **all of
+  them do now.** `waiting_parked_tcb` is paired with `waiting_reply_cap` and
+  `pipe_parked_tcb` with `pipe_reply_cap`, set at all thirteen park sites that
+  use them, and read by every wake. Futex and vfork already had their own; the
+  timer got one earlier. The register ABI itself moved to
+  `lucas_park_resume()` in `src/lucas/park.c` -- it was written out at seven
+  waking sites, and it is four lines of sysret contract where every line is
+  load-bearing.
 - **Reply-cap storage is already forked**: most parks use the shared
   `st->waiting_reply_cap`, the pipe parks use a dedicated `st->pipe_reply_cap`,
   and the futex path keeps its own copy inside a 32-entry `futex_waiters[]`
@@ -217,6 +222,19 @@ one-file change.
 
 Both needed a multi-threaded guest to bite, which is why every gate stayed
 green: the gates drive busybox, and busybox is single-threaded.
+
+## Two more of the same family, outside the parking paths
+
+`arch_prctl(GET_FS/GET_GS)` and `rt_sigreturn` both read the CALLING thread's
+register context and both used `client_tcb`. Neither is a park, so neither
+appeared in the parking sweep, but the root is identical: code written when a
+sotbox meant a thread. A worker calling `arch_prctl(GET_FS)` was handed the main
+thread's base; `rt_sigreturn` would have restored the main thread from a
+worker's signal frame. Both now use `cur_fault_tcb`.
+
+Worth stating because it suggests the sweep was scoped too narrowly. The
+question "which parks resume the wrong thread" has a smaller answer than "where
+does this code assume one thread per sotbox", and only the first was asked.
 
 ## What this does not resolve
 

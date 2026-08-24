@@ -714,9 +714,13 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
                                         &wstatus, sizeof(wstatus));
         }
 
-        /* Write parent's RAX = exited_pid, RIP += 2 (skip syscall instr). */
+        /* Write parent's RAX = exited_pid, RIP += 2 (skip syscall instr).
+         * The PARKED thread, not client_tcb: a multi-threaded parent can have
+         * a worker in wait4 while the main thread runs on. */
+        seL4_CPtr wtcb = st->waiting_parked_tcb ? st->waiting_parked_tcb
+                                                : st->client_tcb;
         seL4_UserContext regs;
-        int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs);
+        int err = seL4_TCB_ReadRegisters(wtcb, false, 0, 18, &regs);
         if (err == 0) {
             regs.rax = (uint64_t)exited_pid;
             regs.rip += 2;
@@ -728,7 +732,7 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
                    (unsigned long)regs.rax,
                    (unsigned long)regs.rip);
 #endif
-            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+            seL4_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
         }
 
         /* Unblock via Send to saved reply cap. */

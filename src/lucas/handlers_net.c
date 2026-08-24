@@ -18,6 +18,7 @@
  *   LUCAS routes socket ops via badged IPC to net-stack.
  */
 
+#include <lucas/park.h>
 #include "handlers.h"
 #include "state.h"
 #include <lucas/linux_abi.h>
@@ -925,6 +926,7 @@ int64_t lucas_unix_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
         vka_cspace_free(st->vka, cslot); return -(int64_t)11;
     }
     st->waiting_reply_cap        = cslot;
+    st->waiting_parked_tcb       = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->waiting_unix_chan1       = ci + 1;
     st->waiting_unix_server_end  = server_end;
     st->waiting_unix_buf_vaddr   = (uintptr_t)buf_vaddr;
@@ -1379,6 +1381,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
             vka_cspace_free(st->vka, ucslot); return -(int64_t)11;
         }
         st->waiting_reply_cap            = ucslot;
+        st->waiting_parked_tcb           = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
         st->waiting_accept_fd            = (int)fd;
         st->waiting_accept_addr_vaddr    = (uintptr_t)addr_vaddr;
         st->waiting_accept_addrlen_vaddr = (uintptr_t)addrlen_vaddr;
@@ -1415,6 +1418,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
     }
 
     st->waiting_reply_cap            = cslot;
+    st->waiting_parked_tcb           = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->waiting_accept_fd            = (int)fd;
     st->waiting_accept_addr_vaddr    = (uintptr_t)addr_vaddr;
     st->waiting_accept_addrlen_vaddr = (uintptr_t)addrlen_vaddr;
@@ -3166,6 +3170,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     }
 
     st->waiting_reply_cap         = cslot;
+    st->waiting_parked_tcb        = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->waiting_recv_fd           = (int)fd;
     st->waiting_recv_buf_vaddr    = (uintptr_t)buf_vaddr;
     st->waiting_recv_buf_size     = (size_t)buf_size;
@@ -3242,22 +3247,10 @@ int lucas_recv_wake_waiter(uint32_t pid)
 
         /* Unblock: rewrite RAX/RIP and Send to the saved reply cap.
          * Same epilogue as pipe_resume_sotbox / epoll_resume_sotbox. */
-        seL4_UserContext regs;
-        if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
-            regs.rax = (uint64_t)r;
-            regs.rip += 2;          /* advance past syscall instruction */
-            regs.rcx  = regs.rip;
-            regs.r11  = regs.rflags;
-#ifdef LUCAS_TRACE_L2_WR
-            printf("[l:wr-handlers_net:553] tcb=%lu rax=0x%lx rip=0x%lx (recvfrom_wake)\n",
-                   (unsigned long)st->client_tcb,
-                   (unsigned long)regs.rax,
-                   (unsigned long)regs.rip);
-#endif
-            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
-        }
-        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        lucas_park_resume(st->waiting_parked_tcb ? st->waiting_parked_tcb : st->client_tcb,
+                          st->waiting_reply_cap, r);
         sotbox_drop_waiting_reply_cap(st);
+        st->waiting_parked_tcb = 0;
         st->waiting_recv_fd            = 0;
         st->waiting_recv_buf_vaddr     = 0;
         st->waiting_recv_buf_size      = 0;
@@ -3316,22 +3309,10 @@ int lucas_accept_wake_waiter(void)
 
         /* Unblock: rewrite RAX/RIP and Send to the saved reply cap.
          * Same epilogue as recvfrom_wake (rip+=2, rcx, r11, WriteRegisters). */
-        seL4_UserContext regs;
-        if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
-            regs.rax = (uint64_t)r;
-            regs.rip += 2;          /* advance past syscall instruction */
-            regs.rcx  = regs.rip;
-            regs.r11  = regs.rflags;
-#ifdef LUCAS_TRACE_L2_WR
-            printf("[l:wr-handlers_net] tcb=%lu rax=0x%lx rip=0x%lx (accept_wake)\n",
-                   (unsigned long)st->client_tcb,
-                   (unsigned long)regs.rax,
-                   (unsigned long)regs.rip);
-#endif
-            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
-        }
-        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        lucas_park_resume(st->waiting_parked_tcb ? st->waiting_parked_tcb : st->client_tcb,
+                          st->waiting_reply_cap, r);
         sotbox_drop_waiting_reply_cap(st);
+        st->waiting_parked_tcb = 0;
         st->waiting_accept_fd            = 0;
         st->waiting_accept_addr_vaddr    = 0;
         st->waiting_accept_addrlen_vaddr = 0;

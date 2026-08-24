@@ -256,9 +256,14 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
         case LX_ARCH_GET_GS: {
             /* Read the current FS/GS base from the TCB context and store it at
              * the user pointer `addr` (arch_prctl GET_* semantics). */
+            /* The CALLING thread's FS/GS base.  client_tcb is the box's main
+              * thread, so a worker asking arch_prctl(GET_FS) was handed the
+              * main thread's base -- a different bug from the park ones, same
+              * root: assuming one thread per sotbox. */
             seL4_UserContext ctx;
-            int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
-                                              sizeof(ctx)/sizeof(seL4_Word), &ctx);
+            int err = seL4_TCB_ReadRegisters(
+                st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                false, 0, sizeof(ctx)/sizeof(seL4_Word), &ctx);
             if (err) return -(int64_t)LX_EINVAL;
             uint64_t base = (code == LX_ARCH_GET_FS) ? (uint64_t)ctx.fs_base
                                                      : (uint64_t)ctx.gs_base;
@@ -940,6 +945,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     }
 
     st->waiting_reply_cap    = cslot;
+    st->waiting_parked_tcb   = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->waiting_for_pid      = (int)(int64_t)pid;
     st->waiting_status_vaddr = status_vaddr;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_CHILD);
@@ -1776,8 +1782,12 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     extern int64_t lucas_signals_rt_sigreturn(lucas_state_t *st,
                                                seL4_UserContext *regs);
+    /* rt_sigreturn restores the CALLING thread's context from its own signal
+     * frame; on client_tcb it would restore the main thread from a worker's
+     * frame. */
+    seL4_CPtr rtcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     seL4_UserContext regs;
-    int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
+    int err = seL4_TCB_ReadRegisters(rtcb, false, 0,
                                       sizeof(regs)/sizeof(seL4_Word), &regs);
     if (err) {
         printf("[signals] rt_sigreturn pid=%d · ReadRegisters err=%d\n",
@@ -1794,7 +1804,7 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
            (unsigned long)regs.rax,
            (unsigned long)regs.rip);
 #endif
-    err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+    err = seL4_TCB_WriteRegisters(rtcb, false, 0, 18, &regs);
     if (err) {
         printf("[signals] rt_sigreturn pid=%d · WriteRegisters err=%d\n",
                st->synthetic_pid, err);

@@ -16,6 +16,7 @@
  * and are reported as "never ready" per the U3 spec.
  */
 
+#include <lucas/park.h>
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
@@ -305,6 +306,7 @@ static int64_t epoll_park(lucas_state_t *st, int slot,
         return -(int64_t)LX_ENOMEM;
     }
     st->waiting_reply_cap        = cslot;
+    st->waiting_parked_tcb   = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->epoll_wait_slot          = slot;
     st->epoll_wait_events_vaddr  = events_vaddr;
     st->epoll_wait_maxevents     = maxevents;
@@ -317,22 +319,10 @@ static int64_t epoll_park(lucas_state_t *st, int slot,
 /* Unblock a sotBox that was parked in epoll_wait, returning `retval` as the
  * syscall result.  Mirrors pipe_resume_sotbox in src/orch/pipe.c. */
 static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval) {
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
-        regs.rax = (uint64_t)retval;
-        regs.rip += 2;          /* advance past the syscall instruction */
-        regs.rcx  = regs.rip;
-        regs.r11  = regs.rflags;
-#ifdef LUCAS_TRACE_L2_WR
-        printf("[l:wr-iomux:243] tcb=%lu rax=0x%lx rip=0x%lx\n",
-               (unsigned long)st->client_tcb,
-               (unsigned long)regs.rax,
-               (unsigned long)regs.rip);
-#endif
-        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
-    }
-    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    lucas_park_resume(st->waiting_parked_tcb ? st->waiting_parked_tcb : st->client_tcb,
+                      st->waiting_reply_cap, retval);
     sotbox_drop_waiting_reply_cap(st);
+    st->waiting_parked_tcb = 0;
     st->epoll_wait_slot         = -1;
     st->epoll_wait_events_vaddr = 0;
     st->epoll_wait_maxevents    = 0;
@@ -399,6 +389,7 @@ static int64_t poll_park(lucas_state_t *st, uintptr_t fds_vaddr,
         return -(int64_t)LX_ENOMEM;
     }
     st->waiting_reply_cap    = cslot;
+    st->waiting_parked_tcb   = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->poll_wait_fds_vaddr  = fds_vaddr;
     st->poll_wait_nfds       = nfds;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_POLL);
@@ -439,6 +430,7 @@ static int64_t select_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr,
         return -(int64_t)LX_ENOMEM;
     }
     st->waiting_reply_cap    = cslot;
+    st->waiting_parked_tcb   = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->sel_wait_nfds        = nfds;
     st->sel_wait_rfds_vaddr  = rfds_vaddr;
     st->sel_wait_wfds_vaddr  = wfds_vaddr;
@@ -457,16 +449,10 @@ int64_t lucas_select_pipe_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr
 }
 
 static void select_resume_sotbox(lucas_state_t *st, int64_t retval) {
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
-        regs.rax = (uint64_t)retval;
-        regs.rip += 2;
-        regs.rcx  = regs.rip;
-        regs.r11  = regs.rflags;
-        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
-    }
-    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    lucas_park_resume(st->waiting_parked_tcb ? st->waiting_parked_tcb : st->client_tcb,
+                      st->waiting_reply_cap, retval);
     sotbox_drop_waiting_reply_cap(st);
+    st->waiting_parked_tcb = 0;
     st->sel_wait_nfds       = 0;
     st->sel_wait_rfds_vaddr = 0;
     st->sel_wait_wfds_vaddr = 0;
@@ -549,16 +535,10 @@ int iomux_select_has_pipe_read_block(lucas_state_t *st, int nfds,
 /* Unblock a sotBox parked in poll(), returning `retval` (the ready count) as
  * the syscall result.  Mirrors epoll_resume_sotbox · clears poll_wait_* fields. */
 static void poll_resume_sotbox(lucas_state_t *st, int64_t retval) {
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
-        regs.rax = (uint64_t)retval;
-        regs.rip += 2;          /* advance past the syscall instruction */
-        regs.rcx  = regs.rip;
-        regs.r11  = regs.rflags;
-        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
-    }
-    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    lucas_park_resume(st->waiting_parked_tcb ? st->waiting_parked_tcb : st->client_tcb,
+                      st->waiting_reply_cap, retval);
     sotbox_drop_waiting_reply_cap(st);
+    st->waiting_parked_tcb = 0;
     st->poll_wait_fds_vaddr = 0;
     st->poll_wait_nfds      = 0;
     sotbox_set_state(st, SOTBOX_STATE_RUNNING);

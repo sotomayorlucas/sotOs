@@ -253,6 +253,7 @@ else()
 endif()
 
 add_library(sotOs-lucas STATIC
+    park.c
     functor.c
     truth_core.c
     ${CMAKE_SOURCE_DIR}/src/libsot/sot_session.c   # libsot · native operator API (sotctl) over truth-core
