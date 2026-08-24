@@ -132,8 +132,17 @@ if ! LC_ALL=C grep -qa 'guest:.*MMAPANON' "$SLOG"; then
   exit 2
 fi
 
-got_pos=$(LC_ALL=C grep -ao 'MMAPANON pos=[a-z]*' "$SLOG" | grep -v 'python3' | sed 's/.*=//' | head -1)
-got_neg=$(LC_ALL=C grep -ao 'MMAPANON neg=[0-9]*' "$SLOG" | grep -v 'python3' | sed 's/.*=//' | head -1)
+# Anchor on the guest tag FIRST, then extract. Getting this backwards cost a
+# false FAIL on a run that had worked: the execve echo of the command contains
+# the literal `MMAPANON pos=` (it is in the probe's source), `grep -o` reduces
+# that line to the match so a later `grep -v python3` has nothing left to see,
+# and the echo appears EARLIER in the log than the guest's output -- so `head -1`
+# took the echo's zero-letter match and reported <none>. Require at least one
+# character too, so an empty match can never win.
+got_pos=$(LC_ALL=C grep -a 'guest:.*MMAPANON pos=' "$SLOG" \
+          | grep -ao 'pos=[a-z][a-z]*' | sed 's/.*=//' | head -1)
+got_neg=$(LC_ALL=C grep -a 'guest:.*MMAPANON neg=' "$SLOG" \
+          | grep -ao 'neg=[0-9][0-9]*' | sed 's/.*=//' | head -1)
 einval=$(LC_ALL=C grep -ac 'syserr.*sysno=9 -> -22' "$SLOG")
 
 fail=0

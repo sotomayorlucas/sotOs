@@ -62,14 +62,23 @@ build target="all":
     @# commits without rebuilding -- then a run gets labelled with a commit that
     @# did not build it. Same family as the endurance run that was writing into
     @# build/images/sotfs.img: an artefact whose provenance nothing recorded.
+    @# Compute dirty ONCE into a variable. The first version inlined
+    @# `test -n \"$(git status --porcelain)\"` in the echo; the escaped quotes
+    @# survived into sh as literal characters, so `test -n` always saw a
+    @# non-empty argument and every build announced "(DIRTY)" -- including ones
+    @# where the stamp file itself correctly recorded dirty=0. A status line that
+    @# contradicts the file beside it is worse than no status line.
     @if [ -d {{BUILD_DIR}}/images ]; then \
+        n=$(git status --porcelain | wc -l); \
+        s=$(git rev-parse --short HEAD); \
         { echo "commit=$(git rev-parse HEAD)"; \
-          echo "short=$(git rev-parse --short HEAD)"; \
+          echo "short=$s"; \
           echo "branch=$(git rev-parse --abbrev-ref HEAD)"; \
-          echo "dirty=$(git status --porcelain | wc -l)"; \
+          echo "dirty=$n"; \
           echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
         } > {{BUILD_DIR}}/images/PROVENANCE; \
-        echo "[build] images stamped $(git rev-parse --short HEAD)$(test -n \"$(git status --porcelain)\" && echo ' (DIRTY)')"; \
+        if [ "$n" -eq 0 ]; then echo "[build] images stamped $s"; \
+        else echo "[build] images stamped $s ($n file(s) dirty)"; fi; \
       fi
 
 # Build with the FULL completed-arc demo battery at headless boot.
