@@ -1268,6 +1268,11 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
 
     st->waiting_reply_cap = st->console_reply_cslot;
     st->timer_deadline_ms = deadline_ms;
+    /* Record the thread that is actually going to sleep.  cur_fault_tcb is set
+     * by lucas_handle_one_fault to the SP-matched faulting TCB and equals
+     * client_tcb in a single-threaded box; in a multi-threaded one it does not,
+     * and the difference is a corrupted thread. */
+    st->timer_parked_tcb  = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_TIMER);
     return LUCAS_WAIT4_DEFERRED;      /* fault loop leaves us parked */
 }
@@ -1310,19 +1315,22 @@ void lucas_timer_resume_parked(void)
          * box immediately. */
         if ((int64_t)(now_ms - st->timer_deadline_ms) < 0) continue;
 
+        /* Resume the thread that slept, not the box's main thread. */
+        seL4_CPtr tcb = st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb;
         seL4_UserContext regs;
-        if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
+        if (seL4_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
             regs.rax  = 0;                /* slept the whole interval */
             regs.rip += 2;                /* advance past the syscall instruction */
             regs.rcx  = regs.rip;
             regs.r11  = regs.rflags;
-            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+            seL4_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
         }
         seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
         /* Same as the console park: do NOT free console_reply_cslot, it is
          * reused for the next park and reclaimed wholesale at teardown. */
         st->waiting_reply_cap = 0;
         st->timer_deadline_ms = 0;
+        st->timer_parked_tcb  = 0;
         sotbox_set_state(st, SOTBOX_STATE_RUNNING);
     }
 }

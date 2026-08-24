@@ -112,6 +112,47 @@ be programmed into the i8254 if the trade is worth making at a higher rate.
 comment at `main.c:3575` explains the busy-poll with *"no HW timer exists"*,
 which has been untrue since the PIT was wired for lwIP in another file.
 
+## What the park/wake map turned up
+
+Six readers were pointed at the parking machinery. Three findings were confirmed
+by reading the code directly; they are listed because they change what the
+unification is for.
+
+**`FUTEX_WAIT` ignores its timeout entirely.** `src/lucas/handlers_python.c:47`
+is `(void)timeout;` and that is the whole implementation. A timed futex wait
+parks indefinitely. This is worse than the `nanosleep` stub it resembles: that
+one returned too early, this one never returns. `pthread_cond_timedwait` and
+most timed locks route here. Wiring it to the deadline field that now exists
+(`timer_deadline_ms` + `lucas_timer_resume_parked`) is the smallest version of
+"TCP, nanosleep, futex con timeout, poll y cron using one semantics", and it is
+the next thing to do.
+
+**`nanosleep` resumed the wrong thread, and that was mine.** The park recorded
+nothing about which thread called it, and the resume wrote registers to
+`st->client_tcb`. In a multi-threaded box that is not the sleeping thread: the
+main thread would get the sleeper's return value and stepped `rip`, and the
+sleeper would never wake. The futex path already knew this -- it records
+`cur_fault_tcb` with the comment *"in a multi-thread box this is not always
+client_tcb"*, and `state.h` documents the dpkg-deb case where a worker parked on
+a futex while the main thread parked on a pipe. I copied the console park, which
+has the same shape, without carrying the lesson the futex park had already
+learned. Fixed by recording `timer_parked_tcb` at park and resuming it.
+
+Reachability is not theoretical: Python's `time.sleep()` arrives through
+`clock_nanosleep`, and running Python is a supported attacker workload. It is
+also the exact argument for the unification -- four implementations means a
+lesson learned in one of them does not reach the other three.
+
+**Two different reply-cap teardowns.** `src/orch/sotbox_table.c:191` does
+`make_path` → `seL4_CNode_Delete` → `vka_cspace_free`. `src/lucas/threading.c:164`
+does `vka_cspace_free` with no Delete, returning the slot to the allocator
+without emptying it. The futex park then allocates a slot and calls
+`SaveCaller` on it with no Delete first, unlike the console park which deletes
+first. Whether this is currently harmless depends on whether the kernel has
+already invalidated the reply cap at `seL4_Send`, which is not something to
+leave to inference: the two paths should simply agree, and the one that deletes
+is the one that documents why.
+
 ## What this does not resolve
 
 Per-sotbox virtual time — freezable, accelerable, separating operator time from
@@ -124,6 +165,8 @@ about the box.
 
 ## Order
 
+0. Wire the futex timeout to the deadline mechanism, and make the two reply-cap
+   teardowns agree. Both are small and neither needs the abstraction.
 1. Unify parking behind one abstraction; convert the four existing callers.
    Regression check: the existing gates (`ssh-busybox`, `clock-rate`, `tcp-retx`,
    `concurrency`) all exercise at least one park path each.

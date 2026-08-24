@@ -469,6 +469,15 @@ typedef struct lucas_state {
     int                     waiting_for_pid;      /* -1 = any; >0 = specific */
     /* Monotonic milliseconds at which a WAITING_FOR_TIMER box becomes runnable. */
     uint64_t                timer_deadline_ms;
+    /* The TCB that called nanosleep.  NOT client_tcb: a multi-threaded box parks
+     * DIFFERENT threads on DIFFERENT primitives at once, and resuming
+     * client_tcb would write the sleeper's return value and stepped rip into
+     * whichever thread happens to be the main one -- corrupting that thread and
+     * leaving the sleeper parked forever.  Python's time.sleep() reaches here
+     * through clock_nanosleep, so a threaded script is enough to hit it.  The
+     * futex path learned this first (see cur_fault_tcb below and the dpkg-deb
+     * note further down); this mirrors it. */
+    seL4_CPtr               timer_parked_tcb;
     uint64_t                waiting_status_vaddr; /* client vaddr for wstatus, or 0 */
 
     /* L3b-T4: pipe-blocking fields. */
