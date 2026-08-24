@@ -94,13 +94,20 @@ about the product that had nothing to do with the product.
   commit, on one host, on one day.
 - **Seven gates, not the whole suite.** The tree carries 64 `tools/*-gate.sh`;
   `v1.0-rc1-validate.sh` runs seven of them plus four unit recipes.
-- **Nothing about sustained exposure.** The 4-hour endurance evidence in this
-  tree was collected on `70d3254`, before today's fixes; see the endurance
-  section of the v1.0 certificate and re-run before citing it for HEAD.
-- **Nothing about the fixes made today.** The fd-allocation headroom, the TCP
-  retransmit repair and the demo-box pooling were verified individually and are
-  described in their own commits. The TCP repair in particular is **correct by
-  inspection and still unobserved executing**.
+- **Sustained exposure: re-run, and it holds.** Four hours on `d516edb`,
+  2026-08-24: **906 sessions, 906 ok, 0 failures** — against 15 failures in 900
+  on the pre-fix build. All ten fault literals ABSENT-proven over 396,134 lines.
+  `root_pages` bimodal (14/32, no slope), `free_arenas` returns to 8 each reap.
+  Session latency flat and slightly faster than the baseline: medians by eighth
+  843/817/816/814/837/814/814/817 ms, a 4% range with the last equal to the
+  first. Zero sessions carried a `Permission denied` in the client's stderr,
+  which is the credential fix visible across the whole run.
+- **The TCP retransmit repair is still unobserved executing**, and now for a
+  known reason: `tcp_timer_tick()` runs from orch's loop, which is parked
+  exactly while a session is idle — one millisecond of timer clock elapsed
+  across a guest sleep of ten seconds. The path is unreachable in the case a
+  lost ACK produces. Correct by inspection; not the thing standing between a
+  lost ACK and a stalled connection.
 
 ## Reproducing
 
