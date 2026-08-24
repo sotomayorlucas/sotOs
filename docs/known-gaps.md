@@ -501,13 +501,29 @@ blocks on); `0x60/0x64`, `0x70/0x71`, `0x92`.
 Contrast `orch_spawn_bench`, whose header states "No IO/sotinit/sotcron caps"
 (`spawn_native.c:288`) — so the narrow form already exists.
 
-### 5b · PATCHED, NOT YET COMPILED · net-synth holds an untested badge on orch's main dispatcher
+### 5b · FIXED · net-synth held an untested badge on orch's main dispatcher
 
-> Status `8910451`: the badge moved to `include/orch/proto.h` and orch's
-> dispatcher now gates it to `{ORCH_OP_SYNTH_RESPONSE, ORCH_OP_ENTROPY_REQUEST}`.
-> `just badge` passes and fails on all three counts against the parent commit.
-> The build tree is held by a live endurance run; this stays PATCHED rather than
-> FIXED until it compiles and a full workload shows zero `BADGE-DENY` lines.
+> **Fixed and measured.** The badge moved from a private `#define` in root's
+> `main.c` to `include/orch/proto.h` — the reason nothing compared it is that
+> nothing else could *name* it — and orch's dispatcher now gates it to
+> `{ORCH_OP_SYNTH_RESPONSE, ORCH_OP_ENTROPY_REQUEST}`.
+>
+> | check | result |
+> |---|---|
+> | builds | `build exit=0` |
+> | `just badge` (static) | PASS · and fails on all three counts against the parent commit |
+> | whitelist vs. what synth sends | derived independently from net-synth's five call sites — the sets match exactly |
+> | `BADGE-DENY` over a live boot with SSH + CPython | **0** — no false positive |
+>
+> The whitelist was derived from net-synth's call sites, not from root's
+> comment. That mattered: net-synth *names* six `ORCH_OP_*`, and gating on two
+> without checking would have broken SSH on the first boot. The other four it
+> receives.
+>
+> **Not proven:** that the deny branch refuses at run time. Exercising it needs
+> a net-synth built to send a forbidden op, i.e. a throwaway image. What is
+> proven is the half that could break the product — zero false positives — and
+> that the whitelist is complete by construction.
 
 
 The component an attacker reaches first, and the least trusted long-lived
