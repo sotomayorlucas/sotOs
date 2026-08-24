@@ -1218,6 +1218,20 @@ tls13-gate:
 deception-probe:
     bash tools/deception-probe-gate.sh
 
+# Tidy gate · keeps docs/known-gaps.md honest in BOTH directions: a new
+# dangling docs/*.md reference fails it, and so does an entry for a document
+# that now exists.  A gap list that only grows is a to-do list; one that must
+# also shrink is a statement about the tree that stays true.  Pure host, no
+# build, no QEMU -- seconds, not minutes.
+#   just tidy   ·   just tidy-selftest   (provokes each failure on purpose)
+tidy:
+    bash tools/tidy-gate.sh
+
+# Does the tidy gate actually fail when it should?  Provokes every failure
+# direction and restores the tree.  Needs a clean working tree.
+tidy-selftest:
+    bash tools/test_tidy_gate.sh
+
 # Concurrency gate · how many simultaneous sessions are actually served, and
 # what happens to the one that does not fit.  Every client gets its own
 # stdout, stderr and exit status, so "my launcher failed" and "the product
