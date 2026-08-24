@@ -786,6 +786,76 @@ case). The negative is the half this fix could have broken.
   ring are lost. Recorded so it is not confused with the finding above, which is
   measured.
 
+### 5k · FIXED · a spawn argv that did not fit ran a *different* command, silently
+
+The most valuable thing found today, and it was found by refusing to stop at
+four plausible explanations that were all wrong.
+
+orch held the spawn argv in a **512-byte pool** and `break`-ed on overflow —
+silently dropping the entries that did not fit, then spawning the binary with
+whatever survived. Four call sites shared the loop: python argv, apt argv,
+heavyexec argv, and heavyexec **envp**.
+
+For `python3 -u -c "<prog>"` that meant any program over ~497 bytes was spawned
+as a bare `python3 -u -c`, and CPython answered *"Argument expected for the -c
+option"* — on **stderr**, which does not reach the console. From outside, the
+command simply vanished.
+
+The arithmetic is exact: `"python3"` + `"-u"` + `"-c"` is 14 bytes of pool, so
+497 is the last program that fits in 512.
+
+| program bytes | result | spawn log |
+|---|---|---|
+| 440 / 470 / 490 | ran | `argc=4` |
+| 500 / 520 / 560 / 640 | vanished | `argc=3` |
+
+**This is not a size limit. It is a wrong command.** The attacker asks for one
+thing and the honeypot runs another, with no error anywhere they can see —
+simultaneously a compatibility break, a deception tell, and a forensic lie
+(the transcript records what was typed; the box ran something else).
+
+**Four hypotheses were refuted by measurement before this one was found**, and
+every one of them was plausible with the evidence available at the time:
+
+| hypothesis | how it died |
+|---|---|
+| the `mmap` module is missing | `import mmap` works; so does `mmap.mmap(-1,4096)` on the host |
+| shell quoting is lost | the execve log says `argv(4)` — the program is one argument |
+| a 64 MiB anonymous mapping kills the sotbox | the size ladder ran 1/8/24/32/48/64 MiB clean and finished |
+| a line-length cap in the transport | `SSH_PL_MAX` is 2560, `CHANNEL_DATA` caps at 1024, and the segment **arrived and was ACKed** at `len=564` |
+
+The cause was above all of them, in orch's own spawn path.
+
+**The one thing that made it visible was redirecting stderr.** Being blind to
+fd 2 is what made three unrelated failures — a missing module, an `EINVAL`, and
+this — look identical from the console. §5j's first write-up ("the call does
+not come back") was the same blindness.
+
+**Fix:** one helper, `orch_pack_strv`, at all four sites.
+
+- Pools sized for real commands: python **64 KiB** (an attacker pasting a
+  base64 payload is ordinary, and Linux allows 128 KiB for a single argument),
+  apt and heavyexec 16 KiB. Against orch's 48 MB of `.bss` (§3) this is noise.
+- Overflow **refuses, loudly**, and empties the output vector so no caller can
+  spawn a truncated command. Silently running a different command is the worst
+  of the three options; refusing loudly is an acceptable fallback.
+- `g_python_argv_refused` separates *"`argc==0` because bare `python`"* (run the
+  REPL) from *"`argc==0` because we refused"* (run nothing). Conflating them
+  would turn a rejected one-liner into an interactive REPL — the same
+  runs-a-different-command failure in a new costume.
+
+**Not separately measured:** apt and heavyexec. Identical by construction. A
+truncated `apt install` list installs a different set than the one asked for,
+and the **envp** case is the quietest and the nastiest — losing `TERM` does not
+fail, it makes the TUI render wrong, which reads as the program being broken.
+
+`just argv-length` walks a ladder to 4 KiB with a marker at **both** ends and
+stderr redirected. Both markers matter: a start-only marker cannot tell
+"arrived truncated and ran" from "never ran", which is the distinction the bug
+turns on — the first version of the probe had exactly that flaw and could not
+have diagnosed itself. The gate opens with a deliberate `ZeroDivisionError` so
+a run where stderr is not visible reports INCONCLUSIVE rather than lying.
+
 ### 5i · cosmetic · duplicated block in the fault loop
 
 `src/orch/fault_loop.c:287-301` contains the same WINE-M1 comment and
