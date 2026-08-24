@@ -81,7 +81,7 @@ static int synth_shell_slot_alloc(void)
         if (g_ssh_shell_conn[i] == 0) return (int)i;
     return -1;
 }
-static int synth_shell_slot_of(uint16_t conn_id)
+int synth_shell_slot_of(uint16_t conn_id)   /* not static: ssh_transport.c must route CHANNEL_DATA per session */
 {
     if (conn_id == 0) return -1;
     for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i)

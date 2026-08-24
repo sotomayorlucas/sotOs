@@ -84,15 +84,45 @@ sess B 3 &
 PB=$!
 wait $PA $PB 2>/dev/null
 
+# READ THE SSH CHANNEL, NOT THE CONSOLE. busybox's stdout returns down the
+# session that asked for it; only CPython writes to the serial console, because
+# the python pool is its own box attached to it. The first version of this gate
+# looked at $SLOG and reported "0/2 sessions reached a live shell" in the same
+# breath as "shells spawned: 2" -- a contradiction that was entirely its own.
+#
+# The client log also carries the PROMPT ECHO of each command, so a bare grep
+# for the marker matches the request as well as the answer. Drop any line
+# carrying the prompt or the literal `echo `, and what is left is output.
+said() {            # $1 = client tag, $2 = marker
+  LC_ALL=C grep -a "$2" "$OUT/client-$1.log" 2>/dev/null \
+    | tr -d '\r' | grep -v 'echo ' | grep -v '#' | head -1
+}
+
 echo
 echo "=== both sessions alive at once? ==="
-LC_ALL=C grep -ac 'ssh-shell.*spawned' "$SLOG" | sed 's/^/  shells spawned: /'
-echo "=== routing markers on the console ==="
-LC_ALL=C grep -a 'guest:.*ROUTE-' "$SLOG" | head -10
+LC_ALL=C grep -ac 'ssh-shell.*spawned' "$SLOG" | sed 's/^/  shells spawned (console): /'
+echo "=== what each SSH session received ==="
+for t in A B; do
+  echo "  --- client-$t ---"
+  LC_ALL=C grep -a 'ROUTE-' "$OUT/client-$t.log" 2>/dev/null | tr -d '\r' | head -6 | sed 's/^/    /'
+done
 echo
 
-a_alive=$(LC_ALL=C grep -ac 'guest:.*ROUTE-A-alive' "$SLOG")
-b_alive=$(LC_ALL=C grep -ac 'guest:.*ROUTE-B-alive' "$SLOG")
+a_alive=$([ -n "$(said A ROUTE-A-alive)" ] && echo 1 || echo 0)
+b_alive=$([ -n "$(said B ROUTE-B-alive)" ] && echo 1 || echo 0)
+
+# Cross-session leakage is the headline and is checked FIRST, because a session
+# that receives another's output can still look "alive" by every other measure.
+cross=0
+if [ -n "$(LC_ALL=C grep -a 'ROUTE-B' "$OUT/client-A.log" 2>/dev/null | head -1)" ]; then
+  echo "FAIL · session A's channel carried session B's traffic"; cross=1; fi
+if [ -n "$(LC_ALL=C grep -a 'ROUTE-A' "$OUT/client-B.log" 2>/dev/null | head -1)" ]; then
+  echo "FAIL · session B's channel carried session A's traffic"; cross=1; fi
+[ "$cross" -eq 1 ] && {
+  echo "       Keystrokes are not routed per session: one attacker's commands run"
+  echo "       in another's shell, and the transcript attributes them to the wrong"
+  echo "       session."
+  exit 1; }
 if [ "$a_alive" -lt 1 ] || [ "$b_alive" -lt 1 ]; then
   echo "INCONCLUSIVE · only $((a_alive + b_alive))/2 sessions reached a live shell,"
   echo "               so there was never a moment with two of them to confuse."
@@ -101,8 +131,8 @@ fi
 echo "  both sessions reached a live shell"
 
 fail=0
-a_sees=$(LC_ALL=C grep -a 'guest:.*ROUTE-A-sees' "$SLOG" | head -1 | sed 's/.*ROUTE-A-sees //')
-b_sees=$(LC_ALL=C grep -a 'guest:.*ROUTE-B-sees' "$SLOG" | head -1 | sed 's/.*ROUTE-B-sees //')
+a_sees=$(said A ROUTE-A-sees | sed 's/.*ROUTE-A-sees //')
+b_sees=$(said B ROUTE-B-sees | sed 's/.*ROUTE-B-sees //')
 echo "  A sees: ${a_sees:-<nothing>}"
 echo "  B sees: ${b_sees:-<nothing>}"
 

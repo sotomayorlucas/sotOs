@@ -1084,7 +1084,32 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                  * down.  Measured: 600 bytes ran, 1200 vanished without even
                  * spawning python. */
                 if (g_ssh_shell_rings_ready && c->shell_active) {
-                    bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR, data, dlen);
+                    /* known-gaps §5l · ROUTE PER SESSION.  This used to push to
+                     * BYTEPIPE_SHELL_IN_VADDR, which bytepipe.h:64 defines as
+                     * _N(0) — so every session's keystrokes landed in slot 0's
+                     * ring no matter who typed them, while orch reads slot N per
+                     * sotbox (st->ssh_ring_slot) and main.c initialises all four
+                     * with _N(si).
+                     *
+                     * Measured with two sessions open at once: session A's
+                     * client log was EMPTY and session B's carried both sessions'
+                     * commands, prompt echo included. One attacker's commands
+                     * executed in another's shell and the transcript attributed
+                     * them to the wrong session. The concurrency gate could not
+                     * see it: it measures that sessions are SERVED, not that
+                     * typed input reaches the shell that typed it. */
+                    extern int synth_shell_slot_of(uint16_t conn_id);
+                    int si = synth_shell_slot_of(c->conn_id);
+                    if (si >= 0) {
+                        bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(si),
+                                      data, dlen);
+                    } else {
+                        /* No slot for this conn: the shell is active but the
+                         * session is not in the table. Say so rather than
+                         * defaulting to slot 0, which is the bug. */
+                        printf("[ssh] conn=%u shell active but no ring slot · %u bytes dropped\n",
+                               (unsigned)c->conn_id, (unsigned)dlen);
+                    }
                 } else if (dlen <= 1024) {
                     uint8_t rep[1024 + 16]; uint32_t r = 0;
                     r = ssh_put_byte  (rep, r, sizeof rep, SSH_MSG_CHANNEL_DATA);
