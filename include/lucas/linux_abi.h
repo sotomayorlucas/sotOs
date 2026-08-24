@@ -47,6 +47,12 @@ struct lx_utsname {
 #define LX_EPERM         1
 #define LX_ENOENT        2
 #define LX_ECHILD        10
+/* Not returned by any handler today · here so a fault matrix can ask for them.
+ * EINTR in particular is the one worth injecting: whether a caller restarts the
+ * syscall or silently loses what it had is a bug class that never shows up on a
+ * machine that does not interrupt. */
+#define LX_EINTR          4
+#define LX_EIO            5
 #define LX_EAGAIN        11
 #define LX_EACCES        13
 #define LX_EEXIST        17

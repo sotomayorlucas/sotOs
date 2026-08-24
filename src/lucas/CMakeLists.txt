@@ -232,6 +232,18 @@ add_custom_target(apk-basedb-header DEPENDS "${APK_BASEDB_HEADER}")
 # compiling with the fallback while the operator believes the new identity took.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_SOURCE_DIR}/external/sotos_persona.h")
+# Fault matrix (scripts/gen-fault-matrix.sh).  CONFIGURE_DEPENDS for the same
+# reason the persona identity has it: without a mention in the dependency graph
+# the file can be created and ninja skips the reconfigure, so the operator
+# believes the matrix took while the build carries none.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${CMAKE_SOURCE_DIR}/external/sotos_faults.h")
+if(EXISTS "${CMAKE_SOURCE_DIR}/external/sotos_faults.h")
+    add_compile_definitions(SOTOS_FAULT_MATRIX_GENERATED)
+    include_directories("${CMAKE_SOURCE_DIR}/external")
+    message(WARNING "sotOs: FAULT MATRIX active · this build INJECTS syscall failures into every guest and must not be deployed")
+endif()
+
 if(EXISTS "${CMAKE_SOURCE_DIR}/external/sotos_persona.h")
     add_compile_definitions(SOTOS_PERSONA_IDENTITY_GENERATED)
     include_directories("${CMAKE_SOURCE_DIR}/external")
@@ -261,6 +273,7 @@ add_library(sotOs-lucas STATIC
     client_setup.c
     fault_loop.c
     dispatch.c
+    fault_inject.c
     handlers_fs.c
     handlers_abi.c
     handlers_fb.c

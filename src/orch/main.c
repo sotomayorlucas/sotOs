@@ -268,6 +268,7 @@ extern char _cpio_archive_end[];
 #include <sotnet/bytepipe_frame.h>
 #include <sotnet/tcp_conn.h>
 
+#include "lucas/fault_inject.h"
 _Static_assert(SOTTRACE_MAX_SLOTS == SOTBOX_MAX_SLOTS,
     "sottrace ring count must track the sotbox slot count");
 
@@ -3468,6 +3469,11 @@ int main(int argc, char *argv[]) {
         printf("[orch] FATAL · invalid listen EP slot '%s'\n", argv[1]);
         return 1;
     }
+    /* A build that injects failures announces it, every boot.  The CMake
+     * WARNING is seen once by whoever configured; this is seen by whoever is
+     * reading the log six weeks later wondering why the guest keeps failing. */
+    if (lucas_fault_matrix_active())
+        printf("[fault-inject] *** FAULT MATRIX ACTIVE · this build injects syscall failures · NOT deployable ***\n");
     printf("[orch] alive · listening on EP slot=%lu\n", (unsigned long)listen_ep);
 
     /* Anchor the live rdtsc clock once, before any guest can call a clock

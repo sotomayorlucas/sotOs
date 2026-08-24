@@ -1227,6 +1227,22 @@ build-deterministic SEED:
     @just build
     @echo "built with a FIXED SEED ({{SEED}}) · not deployable · 'just build-nondeterministic' to restore"
 
+# Compile a fault matrix into the image · see tools/faults.example.txt for the
+# format and scripts/gen-fault-matrix.sh for what each field means.  A build
+# carrying one INJECTS syscall failures into every guest, says so at boot, and
+# must not be deployed.
+#   just fault-matrix tools/faults.example.txt
+fault-matrix FILE:
+    bash scripts/gen-fault-matrix.sh {{FILE}}
+    @just build
+    @echo "matrix active · 'just fault-matrix-off' to remove"
+
+fault-matrix-off:
+    rm -f external/sotos_faults.h
+    cd {{BUILD_DIR}} && cmake .. >/dev/null
+    @just build
+    @echo "matrix removed"
+
 build-nondeterministic:
     cd {{BUILD_DIR}} && cmake -DSotOsDeterminismSeed= .. >/dev/null
     @just build

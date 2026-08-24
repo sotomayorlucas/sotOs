@@ -1,5 +1,6 @@
 #include "dispatch.h"
 #include "state.h"
+#include "lucas/fault_inject.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
 #include <lucas/pledge.h>
@@ -351,6 +352,13 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
     /* Pledge passed (or PLEDGE_ALL) · dispatch normally.  Bracket the handler so
      * the VFS session-visibility gate sees this caller for EVERY syscall (incl.
      * stat/getdents/access, which never set it themselves). */
+    /* Declarative fault injection · the matrix decides before the handler runs,
+     * so the guest sees the failure exactly as it would see a real one.  Nothing
+     * fires in a build without external/sotos_faults.h. */
+    {
+        int64_t injected;
+        if (lucas_fault_inject(st, sysno, &injected)) return injected;
+    }
     lucas_handler_fn handler = lucas_dispatch(sysno);
     lucas_set_current_caller(st);
     int64_t r = handler(st, a0, a1, a2, a3, a4, a5);

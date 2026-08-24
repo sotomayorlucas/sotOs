@@ -98,6 +98,7 @@ typedef enum {
  * costs 560 bytes instead of 1432 and a Linux-shaped table is affordable. */
 #define LUCAS_MAX_FDS         512
 #define LUCAS_PATH_MAX        256
+#include "lucas/fault_inject.h"
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
 /* L13 · wl_shm pool guest vaddr window. Chosen clear of LUCAS_MMAP_BASE (0x40000000
@@ -406,6 +407,10 @@ typedef struct lucas_state {
      * Matching seq with differing full means the divergence is in values (a
      * timestamp, an address) and not in the path, which is the difference
      * between "not reproducible" and "not yet reproducible". */
+    /* Fault-injection hit counters · one pair per rule (fault_inject.h).
+     * Per PROCESS: "the third open" means the third THIS process made. */
+    uint16_t    fault_seen[LUCAS_FAULT_RULES_MAX];
+    uint16_t    fault_fired[LUCAS_FAULT_RULES_MAX];
     uint64_t    dtrace_seq;
     uint64_t    dtrace_full;
     uint64_t    dtrace_n;
