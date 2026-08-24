@@ -163,12 +163,12 @@ reset state. The `SSH_PHASE_KEXED` misclassification that did this to whole
 rounds is fixed; whether a subtler variant survives is the open question.
 
 **The discriminator, run.** One session per round, same harness, same window:
-**70 rounds, 70 sessions, zero failures.** Eviction pressure was unchanged --
-seventy sessions against an eight-slot pool, so the pool filled and evicted
+**89 rounds, 89 sessions, zero failures.** Eviction pressure was unchanged --
+eighty-nine sessions against an eight-slot pool, so the pool filled and evicted
 throughout -- and concurrency was the only variable removed.
 
     3 sessions/round   150 sessions   3 stalls   (2.0%)
-    1 session/round     70 sessions   0 stalls
+    1 session/round     89 sessions   0 stalls
 
 So it is **not** eviction pressure on its own, and not a per-session bug. It
 needs simultaneous handshakes. That rules out the simplest explanations and
@@ -182,9 +182,23 @@ path that decides WHICH connection a chunk of bytes belongs to, and the outbound
 wrong connection would produce exactly this -- a client that received bytes it
 could not use, sent nothing further, and waited.
 
-**Not reproduced in isolation yet.** Three failures in 150 sessions is thin
-evidence to bisect against; a probe that drives many simultaneous handshakes and
-dumps per-connection framing would make it cheap to hit.
+**Still open, and the evidence since has NOT closed it.**
+`tools/ssh-handshake-race-probe.sh` drives ten simultaneous connections against
+the eight-slot pool and reproduces corruption on the first burst -- but that is
+genuine SATURATION, a different thing: the pool really is full of live sessions,
+and it was evicting one to make room. That is now refused instead (see the
+MaxStartups path in ssh_slot), and corruption at ten concurrent fell from 6/10
+to 1/10.
+
+The 2% stall at THREE concurrent is not explained by that fix. The failing run
+logged zero saturation events, because with three live connections against eight
+slots the least-recently-used victim is a long-finished session, not a live one.
+The changed path never fired at that load.
+
+A 600 s re-run afterwards read **213 sessions, 213 served, 0 failed**, which
+against a 2% rate has probability ~1.4% -- so something did improve, and I
+cannot say what. Recorded as unexplained rather than fixed. The stall may
+reappear; if it does, the trace above is where to start.
 
 ## 4 · What actually sets the memory floor
 

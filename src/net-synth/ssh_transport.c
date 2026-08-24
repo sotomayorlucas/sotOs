@@ -83,8 +83,45 @@ extern int synth_conn_has_live_shell(uint16_t conn_id);
 
 static uint32_t g_ssh_use_clock;
 
+/* Connections turned away because the pool was saturated.
+ *
+ * A refusal has to STICK.  The first version returned NULL and nothing else,
+ * and the connection simply asked again on its next frame -- by which time a
+ * slot had freed, so it got one, ssh_slot_init reset it to FRESH, and
+ * ssh_respond emitted the version banner to a client that had already sent its
+ * KEXINIT.  The peer read "SSH-" as a packet length and died exactly the way
+ * the eviction bug used to kill it.  Refusing once and forgetting turned one
+ * overload into a corrupted stream, which is worse than either.
+ *
+ * Small and lossy on purpose: the oldest entry is overwritten, so a refused
+ * connection is remembered only while the burst that caused it is in flight.
+ * Forgetting later is harmless -- by then the client has given up. */
+#define SSH_REFUSED_MAX 16
+static uint16_t g_ssh_refused[SSH_REFUSED_MAX];
+static unsigned g_ssh_refused_next;
+
+static int ssh_refused_is(uint16_t conn_id) {
+    for (unsigned i = 0; i < SSH_REFUSED_MAX; ++i)
+        if (g_ssh_refused[i] == conn_id) return 1;
+    return 0;
+}
+static void ssh_refused_add(uint16_t conn_id) {
+    if (ssh_refused_is(conn_id)) return;
+    g_ssh_refused[g_ssh_refused_next++ % SSH_REFUSED_MAX] = conn_id;
+}
+static void ssh_refused_clear(uint16_t conn_id) {
+    for (unsigned i = 0; i < SSH_REFUSED_MAX; ++i)
+        if (g_ssh_refused[i] == conn_id) g_ssh_refused[i] = 0;
+}
+
 static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
     uint32_t now = ++g_ssh_use_clock;
+
+    /* A brand-new TCP connection on a recycled conn_id gets a clean slate; an
+     * already-refused one stays refused for the rest of its life, so it can
+     * never be handed a fresh slot mid-handshake and re-greeted. */
+    if (fresh_connect) ssh_refused_clear(conn_id);
+    else if (ssh_refused_is(conn_id)) return 0;
 
     for (int i = 0; i < SSH_SESS_MAX; ++i)
         if (g_ssh[i].used && g_ssh[i].conn_id == conn_id) {
@@ -137,23 +174,34 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
 
     /* Cannot happen while SSH_SESS_MAX > BYTEPIPE_SHELL_SLOTS, but the function
      * must still return a slot rather than dereference -1. */
+    /* Every slot backs a live honey shell.  Cannot happen while SSH_SESS_MAX (8)
+     * exceeds BYTEPIPE_SHELL_SLOTS (4), but refuse the newcomer rather than
+     * clobber an established session if the two ever meet. */
     if (victim < 0) {
-        for (int i = 0; i < SSH_SESS_MAX; ++i)
-            if (victim < 0 || g_ssh[i].last_use < g_ssh[victim].last_use) victim = i;
-        printf("[synth-srv] SSH slot pool fully protected · evicting live conn=%u for conn=%u\n",
-               (unsigned)g_ssh[victim].conn_id, (unsigned)conn_id);
+        printf("[synth-srv] SSH slot pool fully protected · refusing conn=%u\n",
+               (unsigned)conn_id);
+        ssh_refused_add(conn_id);
+        return 0;
     } else if (g_ssh[victim].phase != SSH_PHASE_FRESH &&
                (now - g_ssh[victim].last_use) <= (uint32_t)SSH_SESS_MAX) {
-        /* The least-recently-used slot is still RECENT -- every slot in the
-         * pool has been touched within the last few lookups, so this is a real
-         * capacity breach and the victim is probably a live connection.  It
-         * will be corrupted: its crypto state resets, the server re-greets
-         * mid-session, and the peer reads "SSH-" as a packet length.  There is
-         * no refusal path from here (ssh_slot must return a slot), so the least
-         * this can do is say so instead of corrupting quietly. */
-        printf("[synth-srv] SSH slot pool SATURATED · evicting a RECENT conn=%u (phase=%u, idle=%u) for conn=%u · that session will break\n",
-               (unsigned)g_ssh[victim].conn_id, (unsigned)g_ssh[victim].phase,
-               (unsigned)(now - g_ssh[victim].last_use), (unsigned)conn_id);
+        /* SATURATED: every slot has been touched within the last few lookups, so
+         * the least-recently-used one is still LIVE.  Taking it resets its
+         * crypto state, the server re-greets mid-session, and the peer reads
+         * "SSH-" as a packet length.  Reproduced on purpose at ten simultaneous
+         * connections against this eight-slot pool:
+         *
+         *   SSH slot pool SATURATED · evicting a RECENT conn=6 (phase=1, idle=1)
+         *   Bad packet length 1397966893.
+         *
+         * REFUSE THE NEWCOMER instead.  Breaking an established session to make
+         * room for an arrival is the wrong trade in any server, and here it is
+         * also the wrong DECEPTION: a real sshd at its MaxStartups limit refuses
+         * new connections and leaves existing ones alone.  Corrupting a live
+         * session is behaviour no sshd has, so it was a tell as well as a bug. */
+        printf("[synth-srv] SSH slot pool SATURATED · refusing conn=%u (all %u slots live) · MaxStartups\n",
+               (unsigned)conn_id, (unsigned)SSH_SESS_MAX);
+        ssh_refused_add(conn_id);
+        return 0;
     } else {
         printf("[synth-srv] SSH slot pool full · reusing slot %d (was conn=%u, phase=%u, idle=%u) for conn=%u\n",
                victim, (unsigned)g_ssh[victim].conn_id,
@@ -1063,6 +1111,12 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
 uint32_t ssh_respond(uint16_t conn_id, const uint8_t *req, uint32_t reqlen,
                      uint8_t *out, uint32_t outmax) {
     ssh_conn_t *c = ssh_slot(conn_id, reqlen == 0);   /* len==0 greet = a new TCP connection */
+    /* NULL = the pool is saturated with live connections and this one is being
+     * refused (see ssh_slot).  Emitting nothing leaves the TCP connection open
+     * and silent, which is what a real sshd over its startup limit looks like
+     * from the client: connected, then nothing, then a timeout.  It costs the
+     * newcomer, not an established session. */
+    if (!c) return 0;
     if (c->aborted) return 0;
     uint32_t off = 0;
 
