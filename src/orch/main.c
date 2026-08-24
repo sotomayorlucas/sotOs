@@ -997,10 +997,58 @@ static void orch_handle_doom(void)
  * commit would say "nothing to commit" — --allow-empty still records a commit
  * while ls-files keeps proving README is tracked.  PASS = ls-files shows README
  * + log prints a commit. */
-static lucas_state_t s_git_st;
 
 /* Spawn one fresh Tier-0 git sotbox for `argv` and run it to completion under its
  * own fault loop.  Returns 0 on spawn success, -1 on failure. */
+/* Operator demo boxes - pooled.
+ *
+ * Fourteen of orch's demo paths carried a `static lucas_state_t` each.  At
+ * 323 KB apiece that is 4.5 MB of orch's 47 MB .bss, resident whether or not a
+ * boot ever runs apt -- and box state was already 24% of that .bss, which is
+ * why LUCAS_MAX_FDS could not reach a Linux-shaped 1024.  The slot table is
+ * SOTBOX_MAX_SLOTS=8, but that number was never the ceiling; this was.
+ *
+ * These paths are not concurrent: each spawns a box and drives
+ * orch_fault_loop() to completion before returning.  None of the fourteen had
+ * an in-flight guard, so a re-entrant call would memset a LIVE state and orphan
+ * its heavy arena; acquiring by owner fixes that as a side effect.
+ *
+ * The five paths that DO carry their own IN-FLIGHT GUARD (python, apt, apk,
+ * heavy-exec, doom) are deliberately left alone: their guard blocks are
+ * irregular and converting them mechanically damaged surrounding declarations
+ * on the first attempt.  They are the obvious next step, by hand.
+ *
+ * Three slots is more concurrency than any boot has used.  Exhaustion refuses
+ * with a message; it never silently overwrites a live box. */
+#define ORCH_DEMO_BOXES 3
+static lucas_state_t  g_demo_box[ORCH_DEMO_BOXES];
+static const char    *g_demo_owner[ORCH_DEMO_BOXES];
+
+static lucas_state_t *orch_demo_acquire(const char *who)
+{
+    /* Re-entrancy first, and it is not the same question as "is a slot free":
+     * a second box for the same demo would leave the first one's heavy arena
+     * orphaned. */
+    for (int i = 0; i < ORCH_DEMO_BOXES; ++i) {
+        if (!g_demo_box[i].seL4_objects_owned) continue;
+        const char *o = g_demo_owner[i];
+        if (o && __builtin_strcmp(o, who) == 0) {
+            printf("[%s] box still live (slot=%d) · ignoring re-entrant request\n",
+                   who, g_demo_box[i].slot_index);
+            return NULL;
+        }
+    }
+    for (int i = 0; i < ORCH_DEMO_BOXES; ++i) {
+        if (g_demo_box[i].seL4_objects_owned) continue;
+        memset(&g_demo_box[i], 0, sizeof g_demo_box[i]);
+        g_demo_owner[i] = who;
+        return &g_demo_box[i];
+    }
+    printf("[%s] all %d demo boxes still live · ignoring request\n",
+           who, ORCH_DEMO_BOXES);
+    return NULL;
+}
+
 static int gitdemo_run(const char *const argv[], const char *label)
 {
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
@@ -1009,8 +1057,9 @@ static int gitdemo_run(const char *const argv[], const char *label)
     }
     if (g_validate_used[0]) { printf("[gitdemo] pool slot 0 busy · ABORT\n"); return -1; }
     printf("[gitdemo] === git %s ===\n", label);
-    memset(&s_git_st, 0, sizeof(s_git_st));
-    int rc = sotbox_spawn_into(&s_git_st, e, s, argv,
+    lucas_state_t *bx = orch_demo_acquire("git");
+    if (!bx) return -1;
+    int rc = sotbox_spawn_into(bx, e, s, argv,
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[gitdemo] spawn (%s) rc=%d · ABORT\n", label, rc); return -1; }
     g_validate_used[0] = true;
@@ -1074,7 +1123,6 @@ done:
  *      (= 10.0.2.15) WITHOUT touching the real wire.
  * Same orch contract as gitdemo: spawn one fresh sotbox per step under its own
  * fault loop, reply to sotShell first.  Each spawn reuses pool slot 0. */
-static lucas_state_t s_dnsprobe_st;
 
 /* Spawn one fresh dnsprobe sotbox for `argv` at the given tier/trust and run it
  * to completion under its own fault loop.  Returns 0 on spawn success. */
@@ -1087,8 +1135,9 @@ static int egress_dns_run(const char *const argv[], int tier, bool trusted,
         printf("[egress-dns] reload 'dnsprobe' failed (%s) · ABORT\n", label); return -1;
     }
     if (g_validate_used[0]) { printf("[egress-dns] pool slot 0 busy · ABORT\n"); return -1; }
-    memset(&s_dnsprobe_st, 0, sizeof(s_dnsprobe_st));
-    int rc = sotbox_spawn_into(&s_dnsprobe_st, e, s, argv,
+    lucas_state_t *bx = orch_demo_acquire("dnsprobe");
+    if (!bx) return -1;
+    int rc = sotbox_spawn_into(bx, e, s, argv,
                                /*initial_tier=*/tier, /*pledge=*/0, /*trusted=*/trusted);
     if (rc != 0) { printf("[egress-dns] spawn (%s) rc=%d · ABORT\n", label, rc); return -1; }
     g_validate_used[0] = true;
@@ -1143,7 +1192,6 @@ static void orch_handle_egress_dns(void)
  * connect(:80, the RESOLVED IP) → tcp_active_open (real SYN) → HTTP GET +
  * response.  Needs live internet egress (triggered in isolation by
  * tools/egress-http-gate.sh via sendkey, NOT auto-run). */
-static lucas_state_t s_egress_http_st;
 static void orch_handle_egress_http(void)
 {
     printf("[egress-http] handler START\n");
@@ -1164,8 +1212,9 @@ static void orch_handle_egress_http(void)
     static const char *const WGET[] = {
         "wget", "-q", "-O", "-", "https://example.com", NULL };
     printf("[egress-http] === Tier-0e busybox wget https://example.com (REAL egress · TLS) ===\n");
-    memset(&s_egress_http_st, 0, sizeof(s_egress_http_st));
-    int rc = sotbox_spawn_into(&s_egress_http_st, e, s, WGET,
+    lucas_state_t *bx = orch_demo_acquire("egress_http");
+    if (!bx) return;
+    int rc = sotbox_spawn_into(bx, e, s, WGET,
                                /*initial_tier=*/FUNCTOR_TIER_EGRESS, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[egress-http] spawn rc=%d · ABORT\n", rc); return; }
     g_validate_used[0] = true;
@@ -1180,7 +1229,6 @@ static void orch_handle_egress_http(void)
  * (no ld-linux loader · that's the glibc-dynamic arc); its whole syscall surface
  * is already supported, so this is a staging-only win, like git.  Mirrors
  * orch_handle_doom: spawn, reply, run ONE fault loop until it exits. */
-static lucas_state_t s_glibc_st;
 static void orch_handle_glibc(void)
 {
     printf("[glibc] handler START\n");
@@ -1198,8 +1246,9 @@ static void orch_handle_glibc(void)
     if (g_validate_used[0]) { printf("[glibc] pool slot 0 busy · ABORT\n"); goto done; }
     {
         const char *argv[] = { "glibc-probe", NULL };
-        memset(&s_glibc_st, 0, sizeof(s_glibc_st));
-        int rc = sotbox_spawn_into(&s_glibc_st, elf, sz, argv,
+        lucas_state_t *bx = orch_demo_acquire("glibc");
+    if (!bx) return;
+        int rc = sotbox_spawn_into(bx, elf, sz, argv,
                                    /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
         if (rc != 0) { printf("[glibc] sotbox_spawn_into rc=%d · ABORT\n", rc); goto done; }
         g_validate_used[0] = true;
@@ -1214,7 +1263,6 @@ done:
  * GNU coreutils 9.5 (multi-call ls/cat/wc), grep, sed, gawk — on the honey
  * /etc/passwd.  Each tool is a fresh Tier-0 sotbox; libs resolve from the
  * sysroot.  Proves the GNU userland (not busybox) runs on sotOs. */
-static lucas_state_t s_gnu_st;
 static int gnu_run(const char *binname, const char *const argv[], const char *label)
 {
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
@@ -1223,8 +1271,9 @@ static int gnu_run(const char *binname, const char *const argv[], const char *la
     }
     if (g_validate_used[0]) { printf("[gnu] pool slot 0 busy · ABORT\n"); return -1; }
     printf("[gnu] === %s ===\n", label);
-    memset(&s_gnu_st, 0, sizeof(s_gnu_st));
-    int rc = sotbox_spawn_into(&s_gnu_st, e, s, argv, /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    lucas_state_t *bx = orch_demo_acquire("gnu");
+    if (!bx) return -1;
+    int rc = sotbox_spawn_into(bx, e, s, argv, /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[gnu] spawn (%s) rc=%d · ABORT\n", label, rc); return -1; }
     g_validate_used[0] = true;
     orch_fault_loop(orch_get_fault_ep());
@@ -1266,7 +1315,6 @@ static void orch_handle_gnu(void)
  * bring-up: ld-linux self-relocates, opens libc.so.6 (sysroot /usr/lib/x86_64-
  * linux-gnu via the /lib alias), relocates it, runs its init, jumps to the PIE.
  * Exploratory — finds the gaps between the proven ld-musl path and glibc's loader. */
-static lucas_state_t s_glibcdyn_st;
 static int glibcdyn_run(const char *binname, const char *const argv[], const char *label)
 {
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
@@ -1275,8 +1323,9 @@ static int glibcdyn_run(const char *binname, const char *const argv[], const cha
     }
     if (g_validate_used[0]) { printf("[glibcdyn] pool slot 0 busy · ABORT\n"); return -1; }
     printf("[glibcdyn] === %s ===\n", label);
-    memset(&s_glibcdyn_st, 0, sizeof(s_glibcdyn_st));
-    int rc = sotbox_spawn_into(&s_glibcdyn_st, e, s, argv, /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    lucas_state_t *bx = orch_demo_acquire("glibcdyn");
+    if (!bx) return -1;
+    int rc = sotbox_spawn_into(bx, e, s, argv, /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[glibcdyn] spawn (%s) rc=%d · ABORT\n", label, rc); return -1; }
     g_validate_used[0] = true;
     orch_fault_loop(orch_get_fault_ep());
@@ -1406,7 +1455,6 @@ static void orch_handle_glibcdyn(void)
 /* sotfs.  dpkg-deb execve's the real `tar` + `xz` (both staged in P0.1)*/
 /* internally; the dest tree is mkdir'd through the A1/A2 /tmp routing. */
 /* Mirrors glibcdyn_run's spawn-then-fault-loop contract.              */
-static lucas_state_t s_install_st;
 /* dpkg searches PATH for its helper programs (dpkg-deb/rm/diff/ldconfig/
  * start-stop-daemon) and aborts if any is missing; give the install tools a
  * believable root PATH + HOME so those lookups resolve to the /usr/bin (and
@@ -1427,10 +1475,11 @@ static int install_run(const char *binname, const char *const argv[], const char
     }
     if (g_validate_used[0]) { printf("[install] pool slot 0 busy · ABORT\n"); return -1; }
     printf("[install] === %s ===\n", label);
-    memset(&s_install_st, 0, sizeof(s_install_st));
+    lucas_state_t *bx = orch_demo_acquire("install");
+    if (!bx) return -1;
     extern void sotbox_spawn_set_envp_next(const char *const envp[]);
     sotbox_spawn_set_envp_next(install_envp);
-    int rc = sotbox_spawn_into(&s_install_st, e, s, argv, /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    int rc = sotbox_spawn_into(bx, e, s, argv, /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[install] spawn (%s) rc=%d · ABORT\n", label, rc); return -1; }
     g_validate_used[0] = true;
     orch_fault_loop(orch_get_fault_ep());
@@ -1593,7 +1642,6 @@ int orch_tier_control(uint32_t display_pid, int quarantine)
 /* `ls` proves the package tree landed.  pypi sdists are .tar.gz, which is why  */
 /* this is the clean complete-install target (modern Debian .deb is all xz).    */
 /* Network-dependent · sendkey-triggered (tools/egress-install-gate.sh).        */
-static lucas_state_t s_egress_dl_st;
 extern void sotbox_spawn_set_envp_next(const char *const envp[]);
 extern const char *const EGRESS_PY_ENVP[];   /* defined just below (SSL_CERT_FILE etc.) */
 static void orch_handle_egress_install(void)
@@ -1644,9 +1692,10 @@ static void orch_handle_egress_install(void)
         "print('PYINSTALL_OK',sorted(os.listdir('/tmp/six-1.16.0'))[:5])\n",
         NULL };
     printf("[egress-install] === Tier-0e python in-process: download+extract six-1.16.0.tar.gz ===\n");
-    memset(&s_egress_dl_st, 0, sizeof(s_egress_dl_st));
+    lucas_state_t *bx = orch_demo_acquire("egress_dl");
+    if (!bx) return;
     sotbox_spawn_set_envp_next(EGRESS_PY_ENVP);
-    int rc = sotbox_spawn_into(&s_egress_dl_st, elf, sz, PYARGV,
+    int rc = sotbox_spawn_into(bx, elf, sz, PYARGV,
                                /*tier=*/FUNCTOR_TIER_EGRESS, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[egress-install] python spawn rc=%d · ABORT\n", rc); return; }
     g_validate_used[0] = true;
@@ -1666,7 +1715,6 @@ static void orch_handle_egress_install(void)
 /* (the real CA bundle).  No subprocess relay: python's _ssl drives the egress     */
 /* wire (lucas_tcp_send/recv) directly.  Heavy arena auto-routed by the ELF size.  */
 /* Network-dependent · sendkey-triggered (tools/egress-python-gate.sh).            */
-static lucas_state_t s_egress_py_st;
 const char *const EGRESS_PY_ENVP[] = {
     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     "HOME=/root",
@@ -1727,10 +1775,11 @@ static void orch_handle_egress_python(void)
         "print('PYHTTPS_OK',len(d),b'Example Domain' in d,d[:15])",
         NULL };
     printf("[egress-python] === Tier-0e python3 HTTPS GET https://example.com (in-process _ssl) ===\n");
-    memset(&s_egress_py_st, 0, sizeof(s_egress_py_st));
+    lucas_state_t *bx = orch_demo_acquire("egress_py");
+    if (!bx) return;
     extern void sotbox_spawn_set_envp_next(const char *const envp[]);
     sotbox_spawn_set_envp_next(EGRESS_PY_ENVP);
-    int rc = sotbox_spawn_into(&s_egress_py_st, elf, sz, PYARGV,
+    int rc = sotbox_spawn_into(bx, elf, sz, PYARGV,
                                /*tier=*/FUNCTOR_TIER_EGRESS, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[egress-python] spawn rc=%d · ABORT\n", rc); return; }
     g_validate_used[0] = true;
@@ -1748,7 +1797,6 @@ static void orch_handle_egress_python(void)
  * frames (munmap was a no-op) → the arena exhausts at ~120 MiB → MemoryError.
  * WITH reclaim the freed frames are recycled+reused → it completes (ARENA_CHURN_OK).
  * Tier-0 (no egress) · heavy arena auto-routed · sendkey (tools/arena-churn-gate). */
-static lucas_state_t s_churn_st;
 static void orch_handle_arena_churn(void)
 {
     printf("[arena-churn] handler START\n");
@@ -1771,10 +1819,11 @@ static void orch_handle_arena_churn(void)
         "print('ARENA_CHURN_OK',N,'MiB cycled through the 128 MiB arena')\n",
         NULL };
     printf("[arena-churn] === python: mmap+free 1 MiB ×300 (300 MiB through 128 MiB arena) ===\n");
-    memset(&s_churn_st, 0, sizeof(s_churn_st));
+    lucas_state_t *bx = orch_demo_acquire("churn");
+    if (!bx) return;
     extern void sotbox_spawn_set_envp_next(const char *const envp[]);
     sotbox_spawn_set_envp_next(EGRESS_PY_ENVP);
-    int rc = sotbox_spawn_into(&s_churn_st, elf, sz, PYARGV,
+    int rc = sotbox_spawn_into(bx, elf, sz, PYARGV,
                                /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[arena-churn] spawn rc=%d · ABORT\n", rc); return; }
     g_validate_used[0] = true;
@@ -1800,7 +1849,6 @@ static void orch_handle_arena_churn(void)
  *      into the WRITABLE /tmp/sp (sotfs upper) — a real site-packages.
  * Then `import six` from /tmp/sp proves the installed package is usable.
  * Tier-0e (is_egress) · heavy arena auto-routed · sendkey (tools/egress-pip-gate). */
-static lucas_state_t s_egress_pip_st;
 static void orch_handle_egress_pip(void)
 {
     printf("[egress-pip] handler START\n");
@@ -1832,10 +1880,11 @@ static void orch_handle_egress_pip(void)
         "print('PIP_FULL_OK six', six.__version__, six.__file__)\n",
         NULL };
     printf("[egress-pip] === Tier-0e python -m pip: --version + install six from PyPI ===\n");
-    memset(&s_egress_pip_st, 0, sizeof(s_egress_pip_st));
+    lucas_state_t *bx = orch_demo_acquire("egress_pip");
+    if (!bx) return;
     extern void sotbox_spawn_set_envp_next(const char *const envp[]);
     sotbox_spawn_set_envp_next(EGRESS_PY_ENVP);
-    int rc = sotbox_spawn_into(&s_egress_pip_st, elf, sz, PYARGV,
+    int rc = sotbox_spawn_into(bx, elf, sz, PYARGV,
                                /*tier=*/FUNCTOR_TIER_EGRESS, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[egress-pip] python spawn rc=%d · ABORT\n", rc); return; }
     g_validate_used[0] = true;
@@ -1852,7 +1901,6 @@ static void orch_handle_egress_pip(void)
  * HTTPS GET of example.com → extract the <title> → write the HTML + a JSON
  * sidecar (title/bytes/sha256) to /tmp/e2e → read both back → verify the sha256
  * round-trips byte-for-byte.  socket/ssl/json/hashlib/os, all stdlib. */
-static lucas_state_t s_py_e2e_st;
 static void orch_handle_py_e2e(void)
 {
     printf("[py-e2e] handler START\n");
@@ -1890,10 +1938,11 @@ static void orch_handle_py_e2e(void)
         "print('PY_E2E_OK title=%r bytes=%d sha=%s roundtrip=%s'%(m2['title'],m2['bytes'],m2['sha256'][:12],ok))\n",
         NULL };
     printf("[py-e2e] === Tier-0e python: HTTPS GET → parse → write fs → read back → verify sha256 ===\n");
-    memset(&s_py_e2e_st, 0, sizeof(s_py_e2e_st));
+    lucas_state_t *bx = orch_demo_acquire("py_e2e");
+    if (!bx) return;
     extern void sotbox_spawn_set_envp_next(const char *const envp[]);
     sotbox_spawn_set_envp_next(EGRESS_PY_ENVP);
-    int rc = sotbox_spawn_into(&s_py_e2e_st, elf, sz, PYARGV,
+    int rc = sotbox_spawn_into(bx, elf, sz, PYARGV,
                                /*tier=*/FUNCTOR_TIER_EGRESS, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[py-e2e] python spawn rc=%d · ABORT\n", rc); return; }
     g_validate_used[0] = true;
@@ -1913,7 +1962,6 @@ static void orch_handle_py_e2e(void)
  * tree.  Many sequential HTTPS connections (5 metadata + 5 wheels) over the
  * spin-pump egress → a generous gate window.  Heavy arena auto-routed · reclaim
  * carries the resolver churn · dir-fd VFS enables the multi-wheel extract. */
-static lucas_state_t s_egress_pipdeps_st;
 static void orch_handle_egress_pipdeps(void)
 {
     printf("[egress-pipdeps] handler START\n");
@@ -1943,10 +1991,11 @@ static void orch_handle_egress_pipdeps(void)
         "'idna', idna.__version__, 'cn', charset_normalizer.__version__)\n",
         NULL };
     printf("[egress-pipdeps] === Tier-0e python -m pip install requests (5-package dep tree) ===\n");
-    memset(&s_egress_pipdeps_st, 0, sizeof(s_egress_pipdeps_st));
+    lucas_state_t *bx = orch_demo_acquire("egress_pipdeps");
+    if (!bx) return;
     extern void sotbox_spawn_set_envp_next(const char *const envp[]);
     sotbox_spawn_set_envp_next(EGRESS_PY_ENVP);
-    int rc = sotbox_spawn_into(&s_egress_pipdeps_st, elf, sz, PYARGV,
+    int rc = sotbox_spawn_into(bx, elf, sz, PYARGV,
                                /*tier=*/FUNCTOR_TIER_EGRESS, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[egress-pipdeps] python spawn rc=%d · ABORT\n", rc); return; }
     g_validate_used[0] = true;
@@ -1970,7 +2019,6 @@ static void orch_handle_egress_pipdeps(void)
  * built wheel into the writable /tmp/sp, and import it.  setuptools+wheel (the
  * build deps) ride in the stdlib zip.  Mirrors how the in-process download+extract
  * sidestepped the dpkg→xz→tar pipe chain. */
-static lucas_state_t s_egress_pipbuild_st;
 static void orch_handle_egress_pip_build(void)
 {
     printf("[egress-pipbuild] handler START\n");
@@ -2061,10 +2109,11 @@ static void orch_handle_egress_pip_build(void)
         "print('PIPBUILD_OK',six.__version__,six.__file__)\n",
         NULL };
     printf("[egress-pipbuild] === Tier-0e python: download sdist + setuptools build_wheel IN-PROCESS ===\n");
-    memset(&s_egress_pipbuild_st, 0, sizeof(s_egress_pipbuild_st));
+    lucas_state_t *bx = orch_demo_acquire("egress_pipbuild");
+    if (!bx) return;
     extern void sotbox_spawn_set_envp_next(const char *const envp[]);
     sotbox_spawn_set_envp_next(EGRESS_PY_ENVP);
-    int rc = sotbox_spawn_into(&s_egress_pipbuild_st, elf, sz, PYARGV,
+    int rc = sotbox_spawn_into(bx, elf, sz, PYARGV,
                                /*tier=*/FUNCTOR_TIER_EGRESS, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) { printf("[egress-pipbuild] python spawn rc=%d · ABORT\n", rc); return; }
     g_validate_used[0] = true;

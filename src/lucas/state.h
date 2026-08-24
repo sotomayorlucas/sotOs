@@ -83,7 +83,7 @@ typedef enum {
  * EMFILE → "failed to initialize signal handlers").  64 covers wineserver + a
  * wine client comfortably; lucas_fd_t is ~1 KiB so the per-sotbox table grows
  * ~48 KiB (acceptable across the slot pool). */
-/* 512 · what fits, and what getrlimit now reports. 1024 (the Linux default)
+/* 1024 · the Linux default soft RLIMIT_NOFILE, and what getrlimit reports.
  *
  * This was 64, and 64 is what killed ~4% of honey SSH sessions: busybox ash
  * walks its saved-descriptor allocation up to whatever ceiling this table has,
@@ -96,7 +96,7 @@ typedef enum {
  * on EVERY descriptor, making this array the bulk of lucas_state_t.  That
  * scratch now lives in a four-slot pool (lucas_wl_scratch_t), so a descriptor
  * costs 560 bytes instead of 1432 and a Linux-shaped table is affordable. */
-#define LUCAS_MAX_FDS         512
+#define LUCAS_MAX_FDS         1024
 #define LUCAS_PATH_MAX        256
 #include "lucas/fault_inject.h"
 #define LUCAS_INITIAL_STACK   (64 * 1024)
