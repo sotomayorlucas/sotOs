@@ -714,6 +714,14 @@ typedef struct lucas_state {
         seL4_CPtr parked_tcb;       /* the THREAD that called FUTEX_WAIT (NOT
                                      * necessarily client_tcb in a multi-thread
                                      * box) · the wake fixup restores ITS regs */
+        uint64_t  deadline_ms;      /* monotonic ms at which this wait expires ·
+                                     * 0 = no timeout (wait forever).  Before
+                                     * this existed the handler did
+                                     * `(void)timeout;` and every timed wait
+                                     * parked permanently: pthread_cond_timedwait
+                                     * never returned, which is worse than the
+                                     * nanosleep stub it resembled -- that one at
+                                     * least came back early. */
     } futex_waiters[32];
     int       n_futex_waiters;
     /* The TCB that issued the syscall currently being dispatched.  Set by

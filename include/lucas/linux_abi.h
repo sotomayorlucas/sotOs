@@ -64,6 +64,7 @@ struct lx_utsname {
 #define LX_ENOTEMPTY     39
 #define LX_ENODATA       61
 #define LX_EOPNOTSUPP    95
+#define LX_ETIMEDOUT    110   /* futex(FUTEX_WAIT) whose timeout expired */
 
 /* ioctl request numbers (subset · termios + size) */
 /* ptrace(2) requests.  Split by what they mean for a honeypot, not by number:

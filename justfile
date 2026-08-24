@@ -1232,6 +1232,16 @@ tidy:
 tidy-selftest:
     bash tools/test_tidy_gate.sh
 
+# Futex-timeout gate · does a timed futex wait actually time out?  The handler
+# opened with `(void)timeout;` for a long time, so pthread_cond_timedwait,
+# sem_timedwait and threading.Event().wait(t) all waited forever.  Asserts the
+# BEHAVIOUR (wait returns False at the requested interval) AND the MECHANISM
+# (a [futex] TIMED OUT line), because either alone can be satisfied by
+# something other than the code under test.
+#   just futex-timeout   ·   WAIT_S=5.0 just futex-timeout
+futex-timeout:
+    bash tools/futex-timeout-gate.sh
+
 # Concurrency gate · how many simultaneous sessions are actually served, and
 # what happens to the one that does not fit.  Every client gets its own
 # stdout, stderr and exit status, so "my launcher failed" and "the product

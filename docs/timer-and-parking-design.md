@@ -145,14 +145,28 @@ Six readers were pointed at the parking machinery. Three findings were confirmed
 by reading the code directly; they are listed because they change what the
 unification is for.
 
-**`FUTEX_WAIT` ignores its timeout entirely.** `src/lucas/handlers_python.c:47`
-is `(void)timeout;` and that is the whole implementation. A timed futex wait
-parks indefinitely. This is worse than the `nanosleep` stub it resembles: that
-one returned too early, this one never returns. `pthread_cond_timedwait` and
-most timed locks route here. Wiring it to the deadline field that now exists
-(`timer_deadline_ms` + `lucas_timer_resume_parked`) is the smallest version of
-"TCP, nanosleep, futex con timeout, poll y cron using one semantics", and it is
-the next thing to do.
+**~~`FUTEX_WAIT` ignores its timeout entirely.~~ Fixed.**
+`src/lucas/handlers_python.c` opened with `(void)timeout;` and that was the
+whole implementation. A timed futex wait parked indefinitely — worse than the
+`nanosleep` stub it resembled, which at least returned too early.
+`pthread_cond_timedwait`, `sem_timedwait`, `threading.Event().wait(t)` and
+`queue.get(timeout=)` all route here.
+
+Each waiter now carries a `deadline_ms`, and `lucas_futex_timeout_scan()` runs
+from the fault loop's idle branch beside `lucas_timer_resume_parked()`,
+returning `-ETIMEDOUT`. The two ops disagree about what the timespec means and
+getting it backwards is silent: `FUTEX_WAIT` takes a **relative** interval
+against CLOCK_MONOTONIC, `FUTEX_WAIT_BITSET` an **absolute** deadline, against
+CLOCK_REALTIME when `FUTEX_CLOCK_REALTIME` is set. musl's
+`pthread_cond_timedwait` uses the absolute form, which is exactly the case a
+relative reading would break.
+
+`tools/futex-timeout-gate.sh` (`just futex-timeout`) proves it, and asserts
+both halves — that `Event().wait(2.0)` returns `False` at the interval asked
+for, and that a `[futex] ... TIMED OUT` line appears, because a timed wait
+returning on time proves nothing about *which* path returned it. Measured:
+2.00 s by the guest's own clock and 2.00 s from sottrace TSC deltas at
+2.994 GHz, two measurements that do not share a code path.
 
 **`nanosleep` resumed the wrong thread, and that was mine.** The park recorded
 nothing about which thread called it, and the resume wrote registers to
@@ -216,8 +230,8 @@ about the box.
 
 ## Order
 
-0. Wire the futex timeout to the deadline mechanism, and make the two reply-cap
-   teardowns agree. Both are small and neither needs the abstraction.
+0. ~~Wire the futex timeout to the deadline mechanism~~ — done. Make the two
+   reply-cap teardowns agree; small, and it does not need the abstraction.
 1. Unify parking behind one abstraction; convert the four existing callers.
    Regression check: the existing gates (`ssh-busybox`, `clock-rate`, `tcp-retx`,
    `concurrency`) all exercise at least one park path each.

@@ -17,6 +17,7 @@
  * L11-β will replace these with real implementations.  Phase L11-δ needs
  * real futex for threading; epoll/eventfd for asyncio.
  */
+#include <lucas/clock.h>
 #include "state.h"
 #include <lucas/syscalls.h>
 #include <lucas/linux_abi.h>
@@ -44,7 +45,6 @@ extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
 int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                          uint64_t val, uint64_t timeout, uint64_t addr2,
                          uint64_t val3) {
-    (void)timeout;
 
     /* threading.c helpers (file-scope forward-decls would normally live at
      * the top of this TU, but U2 may only modify the body of this function ·
@@ -53,7 +53,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
      * PR 12 · enqueue gained a bitset parameter, and we now call into
      * three new helpers (wake_bitset / requeue / wake_op). */
     extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, seL4_CPtr, int,
-                                    uint32_t, seL4_CPtr);
+                                    uint32_t, seL4_CPtr, uint64_t);
     extern int lucas_futex_wake_bitset(lucas_state_t *, uint64_t, int,
                                         uint32_t);
     extern int lucas_futex_requeue(lucas_state_t *, uint64_t, int,
@@ -99,6 +99,62 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 }
                 return -(int64_t)11;  /* -EAGAIN/-EWOULDBLOCK */
             }
+            /* THE TIMEOUT.  `(void)timeout;` used to be the entire handling of
+             * this argument, so every timed wait parked permanently --
+             * pthread_cond_timedwait never came back.
+             *
+             * The two ops disagree about what the timespec MEANS, and getting
+             * it backwards turns a 10 ms wait into a wait until 1970 (expires
+             * instantly) or the reverse:
+             *
+             *   FUTEX_WAIT         · RELATIVE interval, against CLOCK_MONOTONIC
+             *   FUTEX_WAIT_BITSET  · ABSOLUTE deadline; CLOCK_MONOTONIC unless
+             *                        FUTEX_CLOCK_REALTIME is set in `op`
+             *
+             * musl's pthread_cond_timedwait uses WAIT_BITSET with an absolute
+             * time, which is exactly the case a relative reading would break.
+             *
+             * A NULL pointer means no timeout: park forever, as before.  A
+             * deadline already in the past returns -ETIMEDOUT without parking,
+             * which is what Linux does and what keeps a zero-timeout poll from
+             * costing a park and a wake. */
+            uint64_t deadline_ms = 0;
+            if (timeout) {
+                struct { int64_t sec; int64_t nsec; } ts = { 0, 0 };
+                if (lucas_copy_from_client(st, (uintptr_t)timeout,
+                                             &ts, sizeof ts) != 0)
+                    return -(int64_t)LX_EFAULT;
+                if (ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1000000000LL)
+                    return -(int64_t)LX_EINVAL;
+
+                int64_t m_s = 0, m_ns = 0;
+                lucas_now_monotonic(&m_s, &m_ns);
+                uint64_t now_ms  = (uint64_t)m_s * 1000ull + (uint64_t)(m_ns / 1000000ll);
+                uint64_t want_ms = (uint64_t)ts.sec * 1000ull + (uint64_t)(ts.nsec / 1000000ll);
+
+                if (bare_op == LX_FUTEX_WAIT_BITSET) {
+                    /* Absolute.  Rebase onto the monotonic clock the scan
+                     * compares against; CLOCK_REALTIME here is the synthetic
+                     * wall clock, which advances at the same rate, so the
+                     * rebase is a subtraction rather than a conversion. */
+                    uint64_t base_ms = now_ms;
+                    if (op & (uint64_t)LX_FUTEX_CLOCK_REALTIME) {
+                        int64_t r_s = 0, r_ns = 0;
+                        lucas_now_realtime(&r_s, &r_ns);
+                        base_ms = (uint64_t)r_s * 1000ull + (uint64_t)(r_ns / 1000000ll);
+                    }
+                    if (want_ms <= base_ms) return -(int64_t)LX_ETIMEDOUT;
+                    deadline_ms = now_ms + (want_ms - base_ms);
+                } else {
+                    if (want_ms == 0) return -(int64_t)LX_ETIMEDOUT;
+                    deadline_ms = now_ms + want_ms;
+                }
+                /* 0 is the sentinel for "no timeout", so a deadline that lands
+                 * exactly on 0 has to become 1 -- a millisecond of error, at
+                 * boot, versus an infinite wait. */
+                if (deadline_ms == 0) deadline_ms = 1;
+            }
+
             /* Block · SaveCaller + enqueue on the futex waiter queue.
              * A later FUTEX_WAKE on this addr will seL4_Send to the saved
              * cap; the orch fault loop honours LUCAS_WAIT4_DEFERRED to
@@ -123,17 +179,17 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             seL4_CPtr parking_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
                                                       : st->client_tcb;
             if (lucas_futex_enqueue(st, addr, cslot, st->slot_index,
-                                     wait_bitset, parking_tcb) != 0) {
+                                     wait_bitset, parking_tcb, deadline_ms) != 0) {
                 printf("[futex] waiter queue full · -EAGAIN\n");
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;
             }
             sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_FUTEX);
             st->waiting_reply_cap = cslot;
-            printf("[futex] WAIT pid=%d addr=0x%lx val=%u bitset=0x%x · PARKED (cslot=%lu)\n",
+            printf("[futex] WAIT pid=%d addr=0x%lx val=%u bitset=0x%x · PARKED (cslot=%lu, deadline=%lu)\n",
                    st->synthetic_pid, (unsigned long)addr, (unsigned)val,
                    (unsigned)wait_bitset,
-                   (unsigned long)cslot);
+                   (unsigned long)cslot, (unsigned long)deadline_ms);
             return LUCAS_WAIT4_DEFERRED;
         }
 
