@@ -200,6 +200,53 @@ against a 2% rate has probability ~1.4% -- so something did improve, and I
 cannot say what. Recorded as unexplained rather than fixed. The stall may
 reappear; if it does, the trace above is where to start.
 
+## 3c · Path resolution is already unified · the gap is elsewhere
+
+A planned campaign called for "un resolvedor de caminos único, usado por todas
+las operaciones". Audited before building it, by walking the call graph of
+`src/lucas/` and asking which path-taking syscalls reach
+`lucas_resolve_path` / `u7_resolve_at` / `lucas_chdir_resolve`, directly or
+through a wrapper:
+
+| | count |
+|---|---|
+| routed through the resolver | **35** |
+| take an fd, not a path | 8 |
+| take a path and do not resolve it | 9 |
+
+Thirty-five of thirty-five real path syscalls already share it -- `open`,
+`openat`, `stat`, `statx`, `newfstatat`, `access`, `readlink(at)`, `unlink(at)`,
+`chdir`, and the whole `handlers_abi.c` set (`mkdir`, `rename`, `chmod`,
+`chown`, `symlink`, `link`, `truncate`, `utime`, `mount`, xattr setters …) via
+its `abi_path()` / `abi_path_at()` wrappers. The first pass of this audit
+reported 41 bypassers because it matched helper names by pattern and missed
+those two wrappers; the number above is from a transitive call-graph walk.
+
+**None of the remaining nine is a resolution bug.** `shm_open` / `shm_unlink`
+normalise through `build_shm_path`, which is correct -- a POSIX shm name is not
+a filesystem path. The other seven do not resolve their path because they never
+LOOK at it:
+
+    int64_t lucas_sys_statfs(..., uint64_t path_vaddr, ...) {
+        (void)path_vaddr;      /* reports the sotfs graph, whatever was asked */
+
+`statfs`, `utimensat`, `getxattr`, `listxattr`, `removexattr`, `mknod` and
+`mknodat` all discard the path and return a fixed answer.
+
+**So the roadmap item is largely done, and what is left is a fidelity gap, not a
+semantic one.** The observable consequence is an errno disagreement a visitor
+can reach without tooling:
+
+    stat("/does/not/exist")      -> -ENOENT      (correct)
+    statfs("/does/not/exist")    -> 0            (should be -ENOENT)
+    utimensat(".../nonexistent") -> 0            (should be -ENOENT)
+
+One syscall says a path is absent and the next says it is fine. That belongs in
+the fidelity matrix as a measured distance, and the fix is small: resolve, check
+existence, return `-ENOENT`, then carry on with the same fixed answer.
+
+Not done here -- an endurance run holds the build.
+
 ## 4 · What actually sets the memory floor
 
 `src/root/bootstrap.c` blames the 4 MiB CNode for needing `-m 4096`; the `.bss`
