@@ -144,6 +144,22 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
 #ifndef SOTOS_TCP_DROP_ACK_RUN
 #  define SOTOS_TCP_DROP_ACK_RUN 40
 #endif
+    /* Deafness by DEADLINE, armed once per connection the first time it has a
+     * cached unACKed segment.  Holding it for longer than TCP_RETX_TICKS is the
+     * whole point: the retransmit timer fires on silence, not on loss, so an
+     * instrument that drops a few packets and stops never reaches it. */
+    {
+        extern uint32_t tcp_now_ms(void);
+        uint32_t now_ms = tcp_now_ms();
+        if (conn->tx_len > 0 && conn->test_deaf_until == 0) {
+            conn->test_deaf_until = now_ms + (SOTOS_TCP_DROP_ACK_NTH);
+            printf("[tcp-test] conn deaf for %u ms · %u bytes unACKed\n",
+                   (unsigned)(SOTOS_TCP_DROP_ACK_NTH),
+                   (unsigned)(conn->snd_nxt - conn->snd_una));
+        }
+        if (conn->test_deaf_until && (int32_t)(conn->test_deaf_until - now_ms) > 0)
+            flags &= (uint8_t)~TCP_FLAG_ACK;
+    }
     /* Count and drop only the ACKs that MATTER: ones arriving on a connection
      * that has a cached unACKed segment and would advance its window.  A global
      * counter spends the drop window on whichever connection happens to be

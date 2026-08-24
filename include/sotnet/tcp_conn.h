@@ -87,6 +87,15 @@ struct tcp_conn {
      * belongs at.  Not the newest segment: the retransmit timer resends from
      * snd_una, so caching the newest put the tail's bytes at the head's
      * sequence. */
+#ifdef SOTOS_TCP_DROP_ACK_NTH
+    /* TEST ONLY · tcp_now_ms deadline until which this connection's advancing
+     * ACKs are dropped.  Per CONNECTION and by DURATION: a global packet count
+     * spends the window on whichever conn is chattiest, and a count gated on
+     * "has a cached segment" switches itself off the moment one ACK slips
+     * through.  Both were tried; neither reached the retransmit timer, which
+     * measures a full second of silence. */
+    uint32_t     test_deaf_until;
+#endif
     uint32_t     tx_seq;
     /* Non-zero ONLY for the duration of a retransmit call · see tcp.c. */
     uint32_t     tx_retx_seq;

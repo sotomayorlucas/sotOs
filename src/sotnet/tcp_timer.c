@@ -120,6 +120,23 @@ void tcp_timer_tick(void)
             /* tx_len == 0 means the cached head was ACKed and nothing new has
              * been sent since · there is nothing to resend, and resending an
              * empty segment at tx_seq would only churn. */
+#ifdef SOTOS_TCP_DROP_ACK_NTH
+            /* TEST · why did the retransmit not fire?  Print the three terms of
+             * the condition once a second so "it did not run" becomes "this
+             * term was false and here is its value". */
+            if (conn->snd_una < conn->snd_nxt) {
+                static uint32_t s_last;
+                if (now - s_last > 1000u) {
+                    s_last = now;
+                    printf("[tcp-test] retx-cond: unacked=%u tx_len=%u now=%u last_tx=%u delta=%u need>%u\n",
+                           (unsigned)(conn->snd_nxt - conn->snd_una),
+                           (unsigned)conn->tx_len, (unsigned)now,
+                           (unsigned)conn->last_tx_ms,
+                           (unsigned)(now - conn->last_tx_ms),
+                           (unsigned)TCP_RETX_TICKS);
+                }
+            }
+#endif
             if (conn->snd_una < conn->snd_nxt && conn->tx_len > 0 &&
                 (now - conn->last_tx_ms) > TCP_RETX_TICKS) {
                 if (conn->retx_count >= TCP_RETX_MAX) {
