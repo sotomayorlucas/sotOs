@@ -144,7 +144,12 @@ c=bytearray(8*1024*1024)
 print('VFORKUAF stage=done second=%d' % len(c))"
 
 ( sleep 3
-  printf 'python3 -c "%s"\n' "$(printf '%s' "$PY" | tr '\n' ';')"
+  # -u is load-bearing, not tidiness. Without it CPython block-buffers stdout,
+  # so a probe that dies part-way loses every line it had already "printed" --
+  # including stage=start. The first refined run reported NOTHING and looked
+  # like the command never arrived, when it may equally have been the probe
+  # dying after printing. Unbuffered, where it stops IS the diagnosis.
+  printf 'python3 -u -c "%s"\n' "$(printf '%s' "$PY" | tr '\n' ';')"
   sleep 90
   printf 'exit\n'; sleep 3 ) | \
   timeout 160 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
@@ -172,6 +177,18 @@ spawned=$(LC_ALL=C grep -ac 'python\] .*spawn argc' "$SLOG")
 
 if [ "$spawned" -lt 1 ]; then
   echo "INCONCLUSIVE · CPython never spawned, so nothing called posix_spawn."
+  exit 2
+fi
+# Order these from "did anything happen at all" outward. The first version
+# checked VFORK-RESUME first and reported "posix_spawn did not take the vfork
+# path" for a run where the probe had never printed its FIRST line -- pointing
+# at the product when the probe was the thing that failed.
+if ! LC_ALL=C grep -qa 'guest:.*VFORKUAF stage=start' "$SLOG"; then
+  echo "INCONCLUSIVE · the probe never printed stage=start, its first statement."
+  echo "               Nothing below is about sotOs: either the command did not"
+  echo "               arrive intact, or CPython died before executing it."
+  echo "               Command as echoed (log truncates at 256 chars):"
+  LC_ALL=C grep -ao 'python3 -u -c .*' "$SLOG" | head -1
   exit 2
 fi
 if [ "$resumes" -lt 1 ]; then
