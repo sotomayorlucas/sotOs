@@ -15,6 +15,7 @@
  * called exit/exit_group and been freed from the slot table).
  */
 
+#include <lucas/clock.h>
 #include <orch/sotbox.h>
 #include <orch/proto.h>          /* ORCH_OP_SOTCTL · operator shell op labels */
 #include <sotabi/proto.h>        /* SOTABI_OP_SESSIONS · sotctl default view */
@@ -76,6 +77,10 @@ extern int       g_sotctl_op;
 extern uint32_t  g_sotctl_arg;
 extern bool      g_ssh_shell_active;   /* gate: poll shell_ep only during a live SSH session */
 
+/* Dispatcher-rate counters · reported once, then left alone (see the loop). */
+static uint64_t g_loop_pass, g_loop_idle, g_loop_fault, g_loop_first_ms;
+static int      g_loop_reported;
+
 void orch_fault_loop(seL4_CPtr shared_ep) {
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
            (unsigned long)shared_ep, sotbox_alive_count());
@@ -107,9 +112,37 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
                 orch_ssh_shell_spawn(pc, ps);
         }
 
+        /* Dispatcher rate, reported ONCE per boot after the first full second
+         * of dispatching.  It is here because the number was assumed and the
+         * assumption was wrong in an expensive direction: every parked thread
+         * is woken from the idle branch below, so the loop period is the wake
+         * latency floor, and a design was being drawn up on the belief that the
+         * floor was hundreds of milliseconds.  Measured, it is ~65000 passes/s
+         * -- about 15 microseconds.  The 286 ms a nanosleep wake actually takes
+         * end-to-end is downstream of here (guest write, bytepipe, net-synth,
+         * TCP, SSH), not the dispatcher.
+         *
+         * One line, once, so it can never become log noise: a rate that is
+         * orders of magnitude off is visible immediately, and a healthy one
+         * costs a single line per boot. */
+        if (!g_loop_reported) {
+            int64_t _s = 0, _n = 0;
+            lucas_now_monotonic(&_s, &_n);
+            uint64_t now_ms = (uint64_t)_s * 1000ull + (uint64_t)(_n / 1000000ll);
+            g_loop_pass++;
+            if (g_loop_first_ms == 0) g_loop_first_ms = now_ms;
+            else if (now_ms - g_loop_first_ms >= 1000ull) {
+                printf("[orch] dispatch: %lu passes/s (%lu idle, %lu faults)\n",
+                       (unsigned long)g_loop_pass, (unsigned long)g_loop_idle,
+                       (unsigned long)g_loop_fault);
+                g_loop_reported = 1;
+            }
+        }
+
         seL4_Word badge = 0;
         sottrace_drain_to_serial();          /* gated: no-op unless g_trace_live */
         seL4_MessageInfo_t info = seL4_NBRecv(shared_ep, &badge);
+        if (!g_loop_reported) { if (badge == 0) g_loop_idle++; else g_loop_fault++; }
 
         if (badge == 0) {
             /* v1 · no fault pending · operator/input housekeeping only (the inbound TCP
