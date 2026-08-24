@@ -189,8 +189,21 @@ else
 fi
 
 # (2) TLS 1.2 fallback (banner + body on stdout = /tmp/c12.log) -------------
-if has /tmp/c12.log "TLSv1.2" && has /tmp/c12.log "ECDHE-RSA-AES128-GCM-SHA256"; then
-    echo "PASS · TLS 1.2 fallback to mine2g (TLSv1.2 · ECDHE-RSA-AES128-GCM-SHA256)"
+# Pin the SHAPE, not one suite.  This used to require exactly
+# ECDHE-RSA-AES128-GCM-SHA256 and failed as "TLS 1.2 fallback broken" against a
+# server that negotiates ECDHE-RSA-AES256-GCM-SHA384 -- a STRONGER suite, and a
+# correct one: which of the two is chosen depends on the CLIENT's preference
+# order, so the pin was really asserting the host's OpenSSL version. It broke on
+# OpenSSL 3.5.7 while TLS 1.2 worked the whole time (HTTP/1.1 200 OK, nginx body,
+# `inbound TLS handshake complete` in the serial log).
+#
+# What actually has to hold: the fallback lands on 1.2, with an ECDHE-RSA AEAD
+# suite a real nginx would offer, and serves the response_profile body. Exact
+# JA3S/JA4S byte-pinning is the ε4 leg's job and stays exact there.
+if has /tmp/c12.log "TLSv1.2" &&
+   LC_ALL=C grep -qaE "Cipher +is +ECDHE-RSA-AES(128|256)-GCM-SHA(256|384)" /tmp/c12.log &&
+   has /tmp/c12.log "nginx"; then
+    echo "PASS · TLS 1.2 fallback to mine2g ($(LC_ALL=C grep -aoE 'ECDHE-RSA-AES[0-9]+-GCM-SHA[0-9]+' /tmp/c12.log | head -1) · nginx body)"
     LC_ALL=C grep -aE "Protocol *:|Cipher *:|New, TLSv" /tmp/c12.log | sed 's/^/        /'
 else
     echo "FAIL · TLS 1.2 fallback broken"; fail=1

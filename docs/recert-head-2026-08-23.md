@@ -1,10 +1,10 @@
 # sotOs — re-certification against HEAD
 
-**Date:** 2026-08-23 · **HEAD:** `7d5cbe0` · **Runner:** `scripts/v1.0-rc1-validate.sh` (`just v1-rc1`)
+**Date:** 2026-08-23 · **HEAD:** `3164cad` (verdict re-run after the two gate fixes) · **Runner:** `scripts/v1.0-rc1-validate.sh` (`just v1-rc1`)
 
-**Verdict: FAIL** — one gate fails for a reason not yet attributed, and one host
-unit test does not build. Nothing here indicates a fault in the deception host
-itself; read *What failed* before treating that as reassurance.
+**Verdict: PASS** — after closing both failures, neither of which was in the
+deception host. Read *What failed, and what it turned out to be*: the value of
+this re-certification was almost entirely in what the gates had wrong.
 
 ---
 
@@ -26,8 +26,8 @@ This is what the same runner reports against HEAD.
 | `bbsh` | **PASS** | busybox canary shell over serial |
 | `python` | **PASS** | attacker CPython runs contained |
 | `ja3s_unit` | **PASS** | deterministic JA3S fingerprint unit |
-| `tls13` | **FAIL** | TLS 1.2 fallback · **not attributed** |
-| `test-tls13-unit` | **FAIL** | pre-existing host build issue, not a product claim |
+| `tls13` | **PASS** | was FAIL on a stale cipher pin, see below |
+| `test-tls13-unit` | **PASS** | 23 checks · was failing to compile at all |
 | `doom` | WARN | soft · environment |
 | `ssh-busybox` | WARN | soft · environment (operator-KVM) |
 
@@ -36,24 +36,32 @@ every log now reads `[absence proven]` rather than an unexamined zero from
 `grep -c`. See the `[^serial]` footnote in the v1.0 certificate for why that
 distinction is load-bearing, and `tools/serial-absent.py` for the mechanism.
 
-## What failed
+## What failed, and what it turned out to be
 
-**`tls13` · TLS 1.2 fallback.** Consistent across two runs. The client log is
-empty and the host runs OpenSSL 3.5.7. Whether the host client refuses the
-negotiation or the server's `mine2g` path is broken is **open**: the gate's own
-stderr capture was not present to read, and this certificate will not guess.
-Everything else in that gate passes, including the ε4 fingerprint leg —
-captured JA3S and JA4S for 0x1301/0x1302/0x1303 are byte-identical to the
-pinned nginx values.
+Both failures were in the tests. Neither was in the product, and one of them was
+hiding a component that had never run.
 
-This failure was invisible until today. The gate had been failing earlier, at
-`inbound bridge never came up`, in 2 of 3 runs — flakiness that masked it.
+**`tls13` · "TLS 1.2 fallback broken".** TLS 1.2 was never broken. The gate
+required exactly `ECDHE-RSA-AES128-GCM-SHA256`; the server negotiates
+`ECDHE-RSA-AES256-GCM-SHA384` and serves the nginx body over it —
+`HTTP/1.1 200 OK`, `Server: nginx/1.26.3`, and `inbound TLS handshake complete`
+in the serial log. Which of the two suites is chosen depends on the **client's**
+preference order, so the pin was really asserting the host's OpenSSL version,
+and it broke on 3.5.7. The assertion now pins the shape — TLSv1.2, an ECDHE-RSA
+AEAD suite a real nginx would offer, and the response_profile body. Exact
+JA3S/JA4S byte-pinning stays exact, in the ε4 leg, where it belongs.
 
-**`test-tls13-unit`.** Compiles `src/net-synth/tls_rng.c` on the host, which
-includes `<sel4/sel4.h>`. It cannot build outside the seL4 toolchain and this is
-not new. It is a build-environment defect in the test, not a statement about the
-product, and it should either be split the way `pledge_classify.c` was or
-dropped from the certification set.
+That failure was itself only visible because the gate stopped being flaky
+first — see below.
+
+**`test-tls13-unit` · did not compile.** The driver under test takes randomness
+through `tls_rng_fill`, so the host tests linked `net-synth/tls_rng.c`, which
+reaches orch's entropy service over IPC and includes `<sel4/sel4.h>`. On the
+host those headers do not exist. Both the v1.0 certification and the first pass
+of this one simply recorded it as a FAIL, which meant **eleven TLS 1.3 unit
+tests had not run at all** — including the eight ServerHello and HRR byte-layout
+pins. `src/test/tls13_host/tls_rng_hoststub.c` gives the tests a deterministic
+counter instead; 23 checks now pass.
 
 ## Two gates were wrong, not the product
 
