@@ -1467,3 +1467,13 @@ status:
     @test -d external/musllibc && echo "✓ musllibc present"   || echo "✗ musllibc missing"
     @test -d {{BUILD_DIR}}     && echo "✓ Build dir present"  || echo "✗ Build dir absent"
     @git status --short
+
+# argv-length gate · known-gaps 5k.  orch held spawn argv in a 512-byte pool
+# and dropped silently on overflow, so any `python3 -c` program over ~497 bytes
+# was spawned as a bare `python3 -u -c` and CPython errored on stderr, which
+# does not reach the console.  The attacker asked for one command and the
+# honeypot ran another, with no error anywhere visible.  Ladder of lengths with
+# a marker at BOTH ends, stderr redirected, and a deliberate ZeroDivision first
+# so a run where stderr is invisible reports INCONCLUSIVE instead of lying.
+argv-length:
+    bash tools/argv-length-gate.sh

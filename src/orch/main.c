@@ -513,22 +513,70 @@ int  g_apt_sudo       = 0;   /* apt arc · the apt was invoked via `sudo` → ru
  * foreground.  Read by orch_spawn_python_pool (python/pip inherit Tier-0e) and
  * by execve.c (the `pip` intercept runs REAL pip vs the synthetic facade). */
 int  g_shell_trusted_egress = 0;
-static char        g_python_argv_pool[512];
+/* known-gaps §5k · pack an argv/envp vector into a fixed pool.
+ *
+ * The four call sites that used to inline this loop `break`-ed on overflow,
+ * which silently DROPPED the entries that did not fit and then spawned the
+ * binary with whatever survived. With a 512-byte pool that meant any
+ * `python3 -c` whose program exceeded ~497 bytes was spawned as a bare
+ * `python3 -u -c`, and CPython answered "Argument expected for the -c option"
+ * on stderr — which does not reach the console, so from outside it read as the
+ * command simply vanishing.
+ *
+ * Measured before the fix: a 490-byte program ran, a 500-byte one did not, and
+ * the spawn log said `argc=4` for the first and `argc=3` for the second. The
+ * arithmetic is exact — "python3" + "-u" + "-c" is 14 bytes of pool, so 497
+ * bytes of program is the last that fits in 512.
+ *
+ * Silently running a DIFFERENT command is the worst of the three options.
+ * Running the command asked for is right — Linux allows 128 KiB per argument —
+ * and refusing loudly is an acceptable fallback. So: pools sized for real
+ * commands, and an explicit, logged refusal if even those are exceeded.
+ *
+ * Returns the number of entries packed, or -1 if the input did not fit. On -1
+ * the output vector is left empty so no caller can spawn a truncated command.
+ */
+static int orch_pack_strv(const char *const in[], char *pool, size_t poolsz,
+                          const char **out, int outmax, const char *what)
+{
+    size_t off = 0; int i = 0;
+    for (; in && in[i] && i < outmax - 1; i++) {
+        size_t l = strlen(in[i]) + 1;
+        if (off + l > poolsz) {
+            printf("[%s] arg pool full at entry %d (%lu bytes, pool %lu used %lu)"
+                   " · REFUSING · dropping entries would run a different command\n",
+                   what, i, (unsigned long)l, (unsigned long)poolsz,
+                   (unsigned long)off);
+            out[0] = NULL;
+            return -1;
+        }
+        memcpy(pool + off, in[i], l);
+        out[i] = pool + off;
+        off += l;
+    }
+    if (in && in[i]) {                       /* ran out of slots, not of pool */
+        printf("[%s] more than %d entries · REFUSING\n", what, outmax - 1);
+        out[0] = NULL;
+        return -1;
+    }
+    out[i] = NULL;
+    return i;
+}
+
+/* 64 KiB: an attacker pasting a base64 payload into `python3 -c` is ordinary,
+ * and Linux would accept 128 KiB for that single argument. Against orch's 48 MB
+ * of .bss (see known-gaps §3) this is noise. */
+static char        g_python_argv_pool[65536];
 static const char *g_python_argv[16];
 static int         g_python_argc;
+static int         g_python_argv_refused;   /* distinguish "empty" from "too big" */
 
 void orch_record_python_argv(const char *const argv[])
 {
-    size_t off = 0; int i = 0;
-    for (; argv && argv[i] && i < 15; i++) {
-        size_t l = strlen(argv[i]) + 1;
-        if (off + l > sizeof(g_python_argv_pool)) break;
-        memcpy(g_python_argv_pool + off, argv[i], l);
-        g_python_argv[i] = g_python_argv_pool + off;
-        off += l;
-    }
-    g_python_argv[i] = NULL;
-    g_python_argc = i;
+    int n = orch_pack_strv(argv, g_python_argv_pool, sizeof(g_python_argv_pool),
+                           g_python_argv, 16, "python");
+    g_python_argv_refused = (n < 0);
+    g_python_argc = (n < 0) ? 0 : n;
 }
 
 void orch_spawn_python_pool(void)
@@ -538,6 +586,16 @@ void orch_spawn_python_pool(void)
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[python] (canary) python3.12-static not found\n"); return;
+    }
+    if (g_python_argv_refused) {
+        /* §5k · argc==0 means two different things and they must not be
+         * conflated: a bare `python` (run the REPL) and an argv we refused
+         * because it did not fit (run NOTHING).  Silently turning a rejected
+         * 64 KiB one-liner into an interactive REPL is exactly the
+         * "runs a different command" failure this whole fix is about. */
+        printf("[python] (canary) argv was refused · not spawning\n");
+        g_python_argv_refused = 0;
+        return;
     }
     if (g_python_argc == 0) {            /* bare `python` → interactive-style banner */
         g_python_argv[0] = "python3"; g_python_argv[1] = NULL; g_python_argc = 1;
@@ -576,23 +634,19 @@ void orch_spawn_python_pool(void)
 
 /* apt arc P1 T4 · the attacker's apt argv + originating session, captured at the
  * execve interception, consumed by orch_spawn_apt_pool (heavy-arena launcher). */
-static char        g_apt_argv_pool[512];
+static char        g_apt_argv_pool[16384];   /* §5k · was 512 · `apt install` with many packages */
 static const char *g_apt_argv[16];
 static int         g_apt_argc;
 uint32_t           g_apt_cow_session = 0;   /* the Debian Tier-2 session apt runs for (containment) */
 
 void orch_record_apt_argv(const char *const argv[])
 {
-    size_t off = 0; int i = 0;
-    for (; argv && argv[i] && i < 15; i++) {
-        size_t l = strlen(argv[i]) + 1;
-        if (off + l > sizeof(g_apt_argv_pool)) break;
-        memcpy(g_apt_argv_pool + off, argv[i], l);
-        g_apt_argv[i] = g_apt_argv_pool + off;
-        off += l;
-    }
-    g_apt_argv[i] = NULL;
-    g_apt_argc = i;
+    /* §5k · same silent-drop loop as python's had.  Not separately measured,
+     * but identical by construction, and a truncated `apt install` list is the
+     * same class of defect: it installs a DIFFERENT set than the one asked for. */
+    int n = orch_pack_strv(argv, g_apt_argv_pool, sizeof(g_apt_argv_pool),
+                           g_apt_argv, 16, "apt");
+    g_apt_argc = (n < 0) ? 0 : n;
 }
 
 extern bool g_ssh_shell_active;   /* defined below (~2461) · gate launcher error emit */
@@ -737,31 +791,20 @@ const void        *g_hx_elf         = NULL;   /* staged bytes (orch_spawn_stage 
 unsigned long      g_hx_sz          = 0;
 uint32_t           g_hx_cow_session = 0;
 uint8_t            g_hx_euid_root   = 0;
-static char        g_hx_argv_pool[512];
+static char        g_hx_argv_pool[16384];    /* §5k · was 512 */
 static const char *g_hx_argv[16];
-static char        g_hx_envp_pool[1024];
+static char        g_hx_envp_pool[16384];    /* §5k · was 1024 */
 static const char *g_hx_envp[32];
 
 void orch_record_hx(const char *const argv[], const char *const envp[])
 {
-    size_t off = 0; int i = 0;
-    for (; argv && argv[i] && i < 15; i++) {
-        size_t l = strlen(argv[i]) + 1;
-        if (off + l > sizeof(g_hx_argv_pool)) break;
-        memcpy(g_hx_argv_pool + off, argv[i], l);
-        g_hx_argv[i] = g_hx_argv_pool + off;
-        off += l;
-    }
-    g_hx_argv[i] = NULL;
-    off = 0; i = 0;
-    for (; envp && envp[i] && i < 31; i++) {          /* forward env (TERM/HOME/… · micro's TUI needs TERM) */
-        size_t l = strlen(envp[i]) + 1;
-        if (off + l > sizeof(g_hx_envp_pool)) break;
-        memcpy(g_hx_envp_pool + off, envp[i], l);
-        g_hx_envp[i] = g_hx_envp_pool + off;
-        off += l;
-    }
-    g_hx_envp[i] = NULL;
+    /* §5k · both loops here dropped silently too.  A truncated ENVP is the
+     * quieter of the two and the nastier: losing TERM does not fail, it makes
+     * the TUI render wrong, which reads as the program being broken. */
+    (void)orch_pack_strv(argv, g_hx_argv_pool, sizeof(g_hx_argv_pool),
+                         g_hx_argv, 16, "heavyexec-argv");
+    (void)orch_pack_strv(envp, g_hx_envp_pool, sizeof(g_hx_envp_pool),
+                         g_hx_envp, 32, "heavyexec-envp");
 }
 
 void orch_spawn_heavy_exec_pool(void)
