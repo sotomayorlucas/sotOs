@@ -542,7 +542,11 @@ static int64_t netlink_handle_recv(lucas_state_t *st, int fd,
 #define LUCAS_UNIX_BACKLOG       8
 #define LUCAS_UNIX_EAGAIN        ((int64_t)-100000) /* internal "would block" sentinel */
 #ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8  /* fall-back · matches include/orch/sotbox.h */
+#define SOTBOX_MAX_SLOTS 8  /* fall-back · MUST equal include/orch/sotbox.h.
+                              * Only reached in a TU that does not include that
+                              * header, so a stale copy here is silent: the loops
+                              * below would walk 8 of 12 slots and simply not see
+                              * the rest. */
 #endif
 
 typedef struct {
@@ -3184,7 +3188,11 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
 /* ------------------------------------------------------------------ */
 extern lucas_state_t *sotbox_get_slot(int i);
 #ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8  /* fall-back · matches include/orch/sotbox.h */
+#define SOTBOX_MAX_SLOTS 8  /* fall-back · MUST equal include/orch/sotbox.h.
+                              * Only reached in a TU that does not include that
+                              * header, so a stale copy here is silent: the loops
+                              * below would walk 8 of 12 slots and simply not see
+                              * the rest. */
 #endif
 
 /* host-CPU-yield gate · TRUE iff some sotbox is parked in WAITING_FOR_RECV (a

@@ -45,6 +45,19 @@
  * between slots against a 64 KiB region leaves the layout obviously
  * non-overlapping; slot 0 keeps the original addresses so nothing that only
  * knows about one shell has to change. */
+/* MEASURED, not assumed.  Raising this to 8 was tried on 2026-08-23 and made
+ * concurrency WORSE, which is the opposite of what the number suggests:
+ *
+ *     4 slots · 5 of 6 simultaneous sessions complete · slots 0,1,2,3 all used
+ *     8 slots · 2 of 6 complete · slot 0 reused, sessions serialised
+ *
+ * Whatever limits simultaneous sessions today, it is not this count -- all four
+ * slots are already in play.  (Raising SOTBOX_MAX_SLOTS to 12 alongside it went
+ * further wrong: 12/12 arenas reserve fine and the box boots, but net-synth
+ * stops answering the SSH banner entirely -- rx=22 tx=0 -- so that is a real
+ * ceiling somewhere else, not headroom waiting to be claimed.)
+ *
+ * Measure before moving it. */
 #define BYTEPIPE_SHELL_SLOTS  4u
 #define BYTEPIPE_SHELL_IN_VADDR_N(i)  (0xE00000000UL + (unsigned long)(i) * 0x1000000UL)
 #define BYTEPIPE_SHELL_OUT_VADDR_N(i) (0xF00000000UL + (unsigned long)(i) * 0x1000000UL)

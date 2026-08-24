@@ -344,7 +344,11 @@ static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval) {
  * wakes any whose parked epoll slot now has at least one ready fd. */
 extern lucas_state_t *sotbox_get_slot(int i);
 #ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8   /* fall-back · matches include/orch/sotbox.h */
+#define SOTBOX_MAX_SLOTS 8  /* fall-back · MUST equal include/orch/sotbox.h.
+                              * Only reached in a TU that does not include that
+                              * header, so a stale copy here is silent: the loops
+                              * below would walk 8 of 12 slots and simply not see
+                              * the rest. */
 #endif
 
 void iomux_check_epoll_waiters(struct lucas_pipe *p) {
