@@ -451,6 +451,222 @@ because its first version reported four boot failures that were one leftover
 QEMU holding the disk-image lock. An infrastructure failure wearing a product
 failure's clothes is the recurring theme of this whole document.
 
+## 5 · OPEN · the capability graph, and the eight places it does not say what we say it says
+
+Produced by a systematic inventory of every cross-process capability delegation
+in the tree (four passes: shared memory, endpoints/badges, device authority, and
+what a sotbox actually holds — 116 grant sites). Every item below was then
+re-verified by hand against the source; none is a machine's unchecked claim.
+
+The motivation is §3b. That bug was found by *breaking* a rule that existed only
+as a comment in one file: **every shared ring is RW for its producer and RO for
+its consumer**. That rule is structural load for the confinement argument, and
+until now the only way to know it was to have read `bytepipe_shm_map.c`.
+
+### 5.0 · The good news first — the rule holds
+
+All 448 shared frames (256 procd + 192 bytepipe) follow producer-RW /
+consumer-RO, and no shared frame in `src/root/` is mapped `seL4_AllRights`.
+Stronger than that, and worth writing down because a refactor could silently
+lose it: **no child holds a frame cap at all.** Both mappings are installed by
+root, from root's own CSpace, against the child's PD cap
+(`bytepipe_shm_map.c:75`, `procd_shm_map.c:70` and `:86`). The RO side cannot
+re-map, cannot unmap, cannot upgrade rights, cannot pass the region on. The
+read-only-ness is enforced twice: by the PTE *and* by the absence of any cap to
+re-derive from.
+
+Cross-process delegation happens in exactly three files — `src/root/main.c`,
+`src/root/bootstrap.c`, `src/orch/spawn_native.c` — plus two direct foreign-CNode
+writes (`src/lucas/client_setup.c:92`, `src/orch/fork.c:1017`). Any new file in
+either set is a new authority edge.
+
+### 5a · OPEN · the full-range IOPort cap is re-delegated one hop past orch
+
+Root issues ports `0x0000-0xFFFF` (`src/root/main.c:660-662`) and copies it —
+a copy, not a mint: no narrowing, no badge — into orch at `:668`. The over-grant
+is acknowledged in the TODO at `root/main.c:640-642`.
+
+`src/orch/spawn_native.c:182-195` then copies that cap into **every** natively
+spawned child, with no per-binary gate. The comment says it is so sotShell can
+poll the UART; sotShell's actual need is two ports, `0x3F8` and `0x3FD`
+(`src/sotshell/main.c:133,:135`). `sotOs-sto` gets it too and never reads
+`argv[2]` — a silent, unintended holder.
+
+What 65536 ports reaches: `0xCF8/0xCFC` (all PCI config space — every BAR, every
+bus-master bit, so DMA reprogramming of both virtio-net devices and the
+virtio-gpu); `0x604`/`0xB004` (ACPI PM1a_CNT — S5 poweroff of the machine);
+`0x40-0x43` (the i8254 root programmed to ~100 Hz, which orch's lwIP egress pump
+blocks on); `0x60/0x64`, `0x70/0x71`, `0x92`.
+
+Contrast `orch_spawn_bench`, whose header states "No IO/sotinit/sotcron caps"
+(`spawn_native.c:288`) — so the narrow form already exists.
+
+### 5b · OPEN · net-synth holds an untested badge on orch's main dispatcher
+
+The component an attacker reaches first, and the least trusted long-lived
+process in the system, holds a `seL4_AllRights` cap to orch's main listen
+endpoint, badged `BADGE_SYNTH_RESPONSE_TO_ORCH` `0xA007`
+(`src/root/main.c:824-826`).
+
+**Nothing compares that badge.** `grep -rn '0xA007|BADGE_SYNTH_RESPONSE_TO_ORCH'
+src/ include/` returns four hits, all in `root/main.c` — definition, two
+comments, and the mint. There is no receiver. The single badge test in orch's
+whole dispatcher is `if (badge == 0xA005)` at `src/orch/main.c:4401`, inside
+`ORCH_OP_PROMOTE_TIER` only.
+
+The cap was intended for two operations (`ORCH_OP_SYNTH_RESPONSE`,
+`ORCH_OP_ENTROPY_REQUEST`). In fact it reaches all 37 op labels between
+`main.c:3676` and `:5927`, including `ORCH_OP_SPAWN_NATIVE` (`:4436-4485`),
+`ORCH_OP_SHUTDOWN` (`:5858`), `ORCH_OP_AUDIT_APPEND` and `SOTFS_OP_WAL_LOG`
+(`:5927` — forge or flood the rings sotShell and anomaly read).
+
+**5a and 5b compose.** `ORCH_OP_SPAWN_NATIVE` runs an arbitrary binstore binary
+*and hands it the full-range IOPort cap*. One untested badge on the
+attacker-facing side is therefore two hops from PCI config space. Neither half
+is dangerous alone; together they are the shortest path in the graph.
+
+### 5c · OPEN · the sotbox's one cap is AllRights, and the flag that makes it inert is fail-open
+
+A sotbox's CSpace is 16 slots wide, guarded so nothing above CPtr 15 resolves,
+and holds exactly one cap: the fault endpoint in slot 1
+(`src/lucas/client_setup.c:19-20`, `:92-100`, `:140-141`). That much is tight.
+
+But the mint at `client_setup.c:50-52` narrows *nothing* — it applies a badge
+and keeps `seL4_AllRights`, and the copy into the guest CNode passes
+`seL4_AllRights` again. On an endpoint that is Write|Read|Grant|GrantReply.
+Read rights on an EP that services **every** sotbox means a holder could dequeue
+another sotbox's fault IPC; Grant means it could transfer caps across it.
+`seL4_CanWrite` alone is sufficient for the fault protocol.
+
+The cap is inert only because `seL4_TCBFlag_linuxABI` routes every syscall of
+that thread to `handleUnknownSyscall` before any cap invocation can happen
+(kernel gate: `external/kernel/src/arch/x86/c_traps.c:174-178`). All three sites
+that set the flag **print a warning and continue to the Resume**:
+
+    client_setup.c:180-181    threading.c:715-716    fork.c:1057-1058
+
+A SetFlags failure therefore resumes a thread that can genuinely invoke an
+AllRights cap on the shared fault EP. Two independent one-line fixes: mint
+`seL4_CanWrite`, and make all three sites fail closed.
+
+### 5d · OPEN · a vfork child, on _exit, frees its PARENT's live reservation list
+
+Reachable from an unmodified guest binary. Chain, verified end to end:
+
+1. `vfork` shallow-copies the parent state (`src/orch/fork.c:881`) and
+   deliberately keeps the vspace shared (`:890-900`, the comment says so). The
+   pointer `child->client_vspace_abs.data` still aims at
+   `&parent->client_vspace_data` — the binding is made once, on the parent, at
+   `src/lucas/lucas_l1.c:64`. Only the *regular* fork path memsets it
+   (`fork.c:434`).
+2. The child nonetheless acquires its own arena (`fork.c:960-982`) and inherits
+   `seL4_objects_owned == 1`, so **neither** early-out in `sotbox_destroy`
+   fires (`sotbox_table.c:274`, `:280`).
+3. `_exit` without execve → `handlers_proc.c:152-153` resumes the parent →
+   `fault_loop.c:327` calls `sotbox_destroy(slot)` →
+   `sotbox_table.c:405-408` calls `orch_free_client_reservations`
+   (`fork.c:275-288`), which `free()`s every malloced node and NULLs
+   `reservation_head` — **on the parent, which is now RUNNING again.**
+
+The execve path is safe and shows the fix: `execve.c:1239` correctly guards the
+reclaim with `vfork_parent_slot1 == 0`, then memsets `client_vspace_abs` /
+`_data` at `:1248-1249`, so the child stops aliasing before it can ever be torn
+down. The `_exit` path needs the same memset — arguably inside
+`sotbox_vfork_resume_parent`, which is the one chokepoint both paths cross.
+
+That this is reachable is not hypothetical: `fault_loop.c`'s own comment names
+the case — "exec failed → glibc spawn helper _exit()s". That is `posix_spawn`
+with a bad path, from any shell.
+
+### 5e · OPEN · badges are not principals
+
+`BADGE_ANOMALY_OP_SET_TIER` `0xA009` is minted into **both** anomaly
+(`root/main.c:724`) and orch (`:928`) — deliberately, per the comment at
+`:925-927`. procd's tier check (`src/procd/handlers_lifecycle.c:901`, `:1067` —
+the only badge-based authorisation decisions in the system) therefore cannot
+tell which process is asking. It degrades to "someone who was given the badge".
+
+Worse, two holders own both a badged and an unbadged cap to the same endpoint:
+anomaly → orch's EP at `:707` (badged `0xA005`) and again at `:743` (unbadged);
+orch → procd's EP at `:906` (unbadged) and again at `:928` (badged `0xA009`).
+**A holder of both chooses which badge the receiver sees**, so any badge test on
+those endpoints is bypassable by picking the other cap. And anomaly's unbadged
+cap is indistinguishable from root's own original (`bootstrap.c:164`), so orch
+can never tell a root command from an anomaly one.
+
+Of seven `BADGE_*` macros, one is applied and tested. Two are never applied at
+all (`BADGE_ORCH_ANOMALY_EVENT` `0xA004`, `BADGE_ORCH_SYNTH_EVENT` `0xA006`) —
+and `include/orch/proto.h:203` documents a field as badged that is not.
+Three are applied and never compared (`0xA007`, `0xC0FFEE`, and
+`BADGE_PROCD_EVENT` `0xA008`, which orch only tests for `!= 0`).
+
+### 5f · OPEN · the scanout framebuffer is the one frame set that is RW on both sides
+
+orch holds the Wayland compositor's PML4 with `seL4_AllRights`, unbadged
+(`root/main.c:1014`). This is the one place root delegates the *power to map*
+rather than a mapping: orch can install any frame at any vaddr in the compositor
+with any rights, permanently, and the compositor holds no cap that constrains it.
+
+For wl_shm pools orch follows the producer-RW/consumer-RO discipline anyway
+(`src/orch/shm_pool.c:107`, `:255-256`) — but that is orch's own convention, not
+a capability constraint, and it is **already broken** for the scanout:
+`gpu_export_to_pd` cap-copies the framebuffer `seL4_AllRights`
+(`src/orch/virtio_gpu.c:319`) and maps it `seL4_AllRights` (`:321-322`). The
+compositor can write the exact frames orch then DMA-flushes to the virtio-gpu,
+and can corrupt orch's own `g_fb` view of them.
+
+### 5g · OPEN · the two ELF loaders disagree about W^X
+
+The dynamic path reserves every guest `PT_LOAD` `seL4_AllRights`
+(`src/lucas/elf_segments.c:346-348`, acknowledged at `:294-295`), so a dynamic
+PIE's text is writable at load time and W^X is delegated to the attacker's own
+`ld-musl`. A guest that simply declines to `mprotect` keeps RWX text. The static
+path derives rights from `p_flags` and does not have the hole.
+
+It compounds with fork: a forked child maps RO cap-copies of the **parent's**
+TEXT frames at the same vaddrs (`src/orch/fork.c:212-237`), and on the dynamic
+path the parent's own mapping of those frames is writable — a live write channel
+from one sotbox into the instructions another is executing.
+
+### 5h · OPEN · heavy-arena teardown returns before the foreign-cap sweep
+
+`seL4_CNode_Revoke` on the arena untyped deletes only objects retyped *from* it.
+Caps that are not its children — the badged fault-EP mint, parked kernel reply
+caps, a fork child's RO copies of the parent's TEXT — survive. That is precisely
+why the light path sweeps its whole cslot range with `seL4_CNode_Delete`
+(`src/orch/arena.c:360-370`, using `cslot_bump` as a high-water mark).
+
+The `if (a->is_heavy)` branch at `:346-358` returns at `:358`, before that sweep,
+and hands its borrowed slots back with a bare `vka_cspace_free` at `:349` —
+which is a free-list push with no delete
+(`external/seL4_libs/libsel4allocman/src/allocman.c:109-112`). A later allocation
+can be handed a slot that still holds a live cap, and a heavy fork child's RO
+view of another sotbox's TEXT outlives the box it belonged to.
+
+### 5i · cosmetic · duplicated block in the fault loop
+
+`src/orch/fault_loop.c:287-301` contains the same WINE-M1 comment and
+`sotbox_vfork_resume_parent(st)` call twice, back to back. Harmless — the
+function is idempotent by construction (`fork.c:1147`) — and the same shape as
+the scripted-edit self-rematch that duplicated lines in `handlers_fs.c` and
+`iomux.c`. Delete one copy.
+
+### What to turn into a gate
+
+Six of these are pure syntax over literal call sites, so `just tidy` can hold
+them once fixed:
+
+1. every cross-domain `vka_cnode_copy` uses `seL4_CanRead` and its
+   `sel4utils_map_page` matches (falsified today only by `virtio_gpu.c:319`);
+2. the delegation file set is exactly `{root/main.c, root/bootstrap.c,
+   orch/spawn_native.c}` and the foreign-CNode-write set exactly
+   `{client_setup.c:92, fork.c:1017}`;
+3. every `BADGE_*` macro is both applied by a mint and compared by its receiver;
+4. each badge value has exactly one destination process, and each
+   (process, endpoint) pair appears exactly once;
+5. all three `SetFlags(linuxABI)` sites terminate setup on error;
+6. no early return between the arena `Revoke` and the cslot sweep.
+
 ## Reproducing
 
 ```
