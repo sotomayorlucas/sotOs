@@ -57,6 +57,20 @@ configure:
 build target="all":
     @test -d {{BUILD_DIR}} || just configure
     ninja -C {{BUILD_DIR}} {{target}}
+    @# Stamp what produced these images. Without it a gate can only report the
+    @# tree's HEAD, and HEAD drifts from the artefact the moment anyone syncs or
+    @# commits without rebuilding -- then a run gets labelled with a commit that
+    @# did not build it. Same family as the endurance run that was writing into
+    @# build/images/sotfs.img: an artefact whose provenance nothing recorded.
+    @if [ -d {{BUILD_DIR}}/images ]; then \
+        { echo "commit=$(git rev-parse HEAD)"; \
+          echo "short=$(git rev-parse --short HEAD)"; \
+          echo "branch=$(git rev-parse --abbrev-ref HEAD)"; \
+          echo "dirty=$(git status --porcelain | wc -l)"; \
+          echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+        } > {{BUILD_DIR}}/images/PROVENANCE; \
+        echo "[build] images stamped $(git rev-parse --short HEAD)$(test -n \"$(git status --porcelain)\" && echo ' (DIRTY)')"; \
+      fi
 
 # Build with the FULL completed-arc demo battery at headless boot.
 # Default builds are LEAN (the scripted demo_commands[] runs only the cheap

@@ -69,7 +69,7 @@ rc=$?
 # The markers the gate greps for must actually be printed by the probe, or the
 # gate reads a log that can never contain them.
 fail=0
-for m in 'stage=start' 'stage=spawned' 'stage=alloc' 'stage=done'; do
+for m in 'stage=start' 'stage=pre' 'stage=spawned' 'stage=retouch' 'stage=alloc' 'stage=done'; do
   printf '%s' "$PY" | grep -q "$m" || { echo "FAIL · probe never prints $m"; fail=1; }
   grep -q "$m" "$G" || { echo "FAIL · gate never greps $m"; fail=1; }
 done

@@ -55,6 +55,10 @@ SLOG=$OUT/serial.log
 CLOG=$OUT/client.log
 SPAWNS=${SPAWNS:-8}
 MIB=${MIB:-48}
+# The PRE-vfork anonymous region. Big enough that sotOs reserves it lazily
+# rather than mapping it up front -- a lazy reservation is the thing whose loss
+# is observable at all.
+LAZY_MIB=${LAZY_MIB:-64}
 PASSWD=${PASSWD:-hunter2}
 
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
@@ -63,7 +67,20 @@ for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img; do
   [ -f "$t" ] || { echo "[vfork-uaf] missing $t · run 'just build'"; exit 2; }; done
 rm -rf "$OUT"; mkdir -p "$OUT"
 
-echo "[vfork-uaf] image under test: $(git log --oneline -1)"
+# Report what built the IMAGES, not what the tree happens to be at. Those two
+# part company the moment anyone syncs or commits without rebuilding, and then
+# a result gets filed under a commit that did not produce it. `just build`
+# stamps build/images/PROVENANCE; if it is absent the images predate the stamp
+# and the only honest thing to say is that we do not know.
+if [ -f build/images/PROVENANCE ]; then
+  . build/images/PROVENANCE 2>/dev/null
+  echo "[vfork-uaf] images built from: ${short:-?} on ${branch:-?} (dirty=${dirty:-?}, built ${built:-?})"
+  [ "${commit:-x}" = "$(git rev-parse HEAD)" ] \
+    || echo "[vfork-uaf] NOTE · tree is at $(git rev-parse --short HEAD), images are NOT from it"
+else
+  echo "[vfork-uaf] images built from: UNKNOWN (no build/images/PROVENANCE)"
+  echo "[vfork-uaf] tree is at $(git rev-parse --short HEAD) · do NOT assume the images match it"
+fi
 echo "[vfork-uaf] booting..."
 timeout 420 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
   -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
@@ -81,7 +98,24 @@ ASK=/tmp/sotos-askpass.sh; printf '#!/bin/sh\necho %s\n' "$PASSWD" > "$ASK"; chm
 # fails the execve, and _exit()s without ever getting its own vspace -- the one
 # shape that leaves client_vspace_abs still aimed at the parent at teardown.
 # Then make the parent do the thing that walks the list the child may have
-# freed. bytearray forces a real mmap; touching both ends forces the pages.
+# freed.
+#
+# WHICH THING, exactly -- the first version of this probe got it wrong and said
+# PASS on an unpatched image. orch_free_client_reservations NULLs
+# reservation_head; it leaves no dangling pointer for anyone to dereference. So
+# nothing crashes on the spot. What breaks is that the parent's vspace now
+# believes it holds NO reservations, and the reservations that matter are the
+# ones RESERVED BUT NOT YET MAPPED -- touching those is what needs a live
+# reservation to turn the fault into a mapping.
+#
+# The first probe allocated AFTER the spawns, so it built a fresh reservation
+# against an empty list and worked perfectly, and it used bytearray(n), which
+# zero-fills and therefore touches every page up front, leaving nothing lazy.
+# It missed the bug twice over.
+#
+# So: mmap.mmap(-1, n) (anonymous, pages untouched), touch ONE page before the
+# spawns, touch the LAST page after. That exercises a pre-existing lazy
+# reservation. The post-spawn bytearray stays as a second, weaker check.
 #
 # The probe ships as `python3 -c "<one line>"`, folded with `tr '\n' ';'` below,
 # and that fold is only valid for SIMPLE statements. The loop and the try/except
@@ -90,13 +124,18 @@ ASK=/tmp/sotos-askpass.sh; printf '#!/bin/sh\necho %s\n' "$PASSWD" > "$ASK"; chm
 # layers. tools/test_vfork_gate.sh compiles the folded result and asserts every
 # top-level statement is simple -- the first version of this probe was a plain
 # syntax error, which no amount of booting would have diagnosed clearly.
-PY="import os
+PY="import os, mmap
 print('VFORKUAF stage=start')
+M=mmap.mmap(-1, ${LAZY_MIB}*1024*1024)
+M[0:1]=b'x'
+print('VFORKUAF stage=pre ok mib=${LAZY_MIB}')
 P='/nonexistent-sotos-probe'
 n=0
 B=['for i in range(${SPAWNS}):','    try:','        os.posix_spawn(P, [P], {})','    except Exception:','        n=n+1']
 exec(chr(10).join(B))
 print('VFORKUAF stage=spawned failed=%d' % n)
+M[-1:]=b'y'
+print('VFORKUAF stage=retouch ok')
 b=bytearray(${MIB}*1024*1024)
 b[0]=1; b[-1]=2
 print('VFORKUAF stage=alloc ok mib=%d' % (len(b)//(1024*1024)))
@@ -144,14 +183,35 @@ fi
 echo "  vfork path taken : $resumes VFORK-RESUME line(s)"
 
 fail=0
+if ! LC_ALL=C grep -qa 'guest:.*VFORKUAF stage=pre' "$SLOG"; then
+  echo "INCONCLUSIVE · the probe never reported stage=pre, so the pre-vfork lazy"
+  echo "               region was never created (mmap module missing?). The"
+  echo "               load-bearing check below would be vacuous."
+  exit 2
+fi
+
+# THE load-bearing check. stage=retouch touches the last page of a region that
+# was reserved BEFORE the vfork and never mapped -- the only thing whose loss is
+# observable. A parent that dies here, or never prints it, is a parent whose
+# reservations went away underneath it. The first version of this gate had no
+# such stage and reported the parent "survived" on an image with the bug.
+if LC_ALL=C grep -qa 'guest:.*VFORKUAF stage=retouch' "$SLOG"; then
+  echo "  lazy region      : survived · touched an unmapped page of a ${LAZY_MIB} MiB"
+  echo "                     region reserved BEFORE the vfork children were reaped"
+else
+  echo "FAIL · parent never printed stage=retouch · touching a page of its own"
+  echo "       pre-vfork lazy region did not come back. That is the reservation"
+  echo "       list going away underneath a running parent."
+  fail=1
+fi
+
 if LC_ALL=C grep -qa 'guest:.*VFORKUAF stage=done' "$SLOG"; then
-  echo "  parent survived  : reached stage=done after $((MIB)) MiB + 8 MiB of fresh mmap"
+  echo "  fresh mmap       : reached stage=done after $((MIB)) MiB + 8 MiB more"
 else
   if LC_ALL=C grep -qa 'guest:.*VFORKUAF stage=alloc' "$SLOG"; then
     echo "FAIL · parent reached stage=alloc but never stage=done"
   elif LC_ALL=C grep -qa 'guest:.*VFORKUAF stage=spawned' "$SLOG"; then
-    echo "FAIL · parent survived the spawns but died on the allocation that walks"
-    echo "       the reservation list -- the signature of the freed list"
+    echo "FAIL · parent survived the spawns but died on the fresh allocation"
   else
     echo "FAIL · parent never got past the posix_spawn loop"
   fi
