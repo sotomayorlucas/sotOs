@@ -504,6 +504,17 @@ _Static_assert(sizeof(orch_sotfs_read_at_reply_t)  <= 120 * sizeof(long),
  */
 #define ORCH_OP_SYNTH_RESPONSE 18
 
+/* known-gaps §5b · the badge root applies when it mints orch's main listen
+ * endpoint into net-synth's CSpace (root/main.c).  It lives HERE, not privately
+ * in root, because a badge only means something if the RECEIVING dispatcher can
+ * compare it — and this one could not be compared for as long as its only
+ * definition was a #define inside root's main.c.  net-synth is the first process
+ * an attacker reaches; through this cap it sends exactly two op labels,
+ * ORCH_OP_SYNTH_RESPONSE and ORCH_OP_ENTROPY_REQUEST (five call sites, all in
+ * src/net-synth: main.c:494, :589, :622, :640 and tls_rng.c:26).  Orch's
+ * dispatcher enforces exactly that whitelist. */
+#define BADGE_SYNTH_RESPONSE_TO_ORCH 0xA007
+
 /* sotNet-γ Phase 3-D-2 · operator-driven synth redirect trigger.
  * sotShell command `synth-trigger <dst_ip> <dst_port>` synthesizes a Tier 2
  * sendto-style redirect on demand, exercising the close-the-loop path for

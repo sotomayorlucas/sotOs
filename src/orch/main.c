@@ -3665,6 +3665,29 @@ int main(int argc, char *argv[]) {
         }
         seL4_Word len = seL4_MessageInfo_get_length(info);
 
+        /* known-gaps §5b · BADGE GATE.  net-synth — the first process an
+         * attacker reaches, and the least trusted long-lived one — holds a cap
+         * to THIS endpoint, badged BADGE_SYNTH_RESPONSE_TO_ORCH.  Root minted it
+         * for two operations; until this gate existed nothing anywhere compared
+         * the badge, so it in fact reached every op label in the switch below,
+         * including ORCH_OP_SPAWN_NATIVE (which hands the spawned binary the
+         * full-range IOPort cap · §5a), ORCH_OP_SHUTDOWN and SOTFS_OP_WAL_LOG.
+         *
+         * The whitelist is scoped to this badge alone, so no other sender is
+         * affected: an op is refused only when it arrives on synth's cap.
+         * Refuse with label != 0 rather than dropping — three of synth's five
+         * send sites are NBSend (no reply expected, so the reply is discarded)
+         * and the other two are seL4_Call, which would otherwise hang. */
+        if (badge == BADGE_SYNTH_RESPONSE_TO_ORCH &&
+            op != ORCH_OP_SYNTH_RESPONSE &&
+            op != ORCH_OP_ENTROPY_REQUEST) {
+            printf("[orch] BADGE-DENY · synth (badge=0x%lx) op=%lu not in "
+                   "{SYNTH_RESPONSE,ENTROPY_REQUEST} · refused\n",
+                   (unsigned long)badge, (unsigned long)op);
+            seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+            continue;
+        }
+
         /* N2-T note: below the op==0 idle branch, so the sotguard pump now ticks
          * only on real-message iterations (observation-only · fires on every
          * operator/spawn IPC · benign). */

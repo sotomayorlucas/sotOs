@@ -34,7 +34,9 @@
 #define BADGE_ORCH_ANOMALY_EVENT    0xA004  /* Path D · badged anomaly event EP in orch's CSpace */
 #define BADGE_ANOMALY_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in anomaly's CSpace */
 #define BADGE_ORCH_SYNTH_EVENT     0xA006  /* sotNet-γ Phase 3-A · synth event EP in orch's CSpace */
-#define BADGE_SYNTH_RESPONSE_TO_ORCH 0xA007 /* sotNet-γ Phase 3-D · badged orch main EP in synth's CSpace */
+/* BADGE_SYNTH_RESPONSE_TO_ORCH (0xA007) now lives in <orch/proto.h>, included
+ * above: orch has to see it to compare it (known-gaps §5b).  A badge defined
+ * only on the minting side can never be an authorisation decision. */
 #define BADGE_PROCD_EVENT            0xA008  /* procd PR 4 · badged NTF cap in procd's CSpace (signals OR'd) */
 #define BADGE_ANOMALY_OP_SET_TIER   0xA009  /* procd PR 10 · anomaly's badged procd EP (OP_SET_TIER + OP_REBIND_FUNCTOR) */
 

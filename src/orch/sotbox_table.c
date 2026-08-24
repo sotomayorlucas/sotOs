@@ -401,10 +401,29 @@ void sotbox_destroy(int slot) {
      * reclaims their frames but never the reservation list itself — each reaped
      * sotbox leaked ~1 node, the slow residual that survived the fork-side
      * reservation fixes.  Do it BEFORE the revoke while the vspace is still valid;
-     * it frees metadata only (unmaps nothing). */
-    {
+     * it frees metadata only (unmaps nothing).
+     *
+     * known-gaps §5d · but only free the list we actually OWN.  A vfork child
+     * borrows its parent's address space and fork.c deliberately leaves
+     * client_vspace_abs pointing at the parent (fork.c:890-900); the binding is
+     * made once, on the parent, at lucas_l1.c:64.  Freeing through that alias
+     * here frees the LIVE parent's reservation nodes and NULLs its
+     * reservation_head — and by this point vfork has already resumed the parent,
+     * so it is running against a freed list.  Reachable from an unmodified
+     * guest: posix_spawn with a bad path is vfork + _exit, no execve (the
+     * fault-loop comment names the case).  The execve path is already safe
+     * because it memsets client_vspace_abs at execve.c:1248 before any teardown;
+     * the _exit path has no such reset, so the ownership test lives here. */
+    if (st->client_vspace_abs.data == (void *)&st->client_vspace_data) {
         extern void orch_free_client_reservations(vspace_t *vspace);
         orch_free_client_reservations(&st->client_vspace_abs);
+    } else if (st->client_vspace_abs.data != NULL) {
+        /* Expected exactly for a vfork child reaped without execve.  Logged
+         * rather than silent: if this ever fires for a box that is NOT a vfork
+         * borrower, the reservation nodes leak and we want to see it. */
+        printf("[sotbox] destroy slot=%d pid=%d · reservation list is borrowed"
+               " (vfork, parent_slot1=%d) · not freeing\n",
+               slot, st->synthetic_pid, st->vfork_parent_slot1);
     }
 
     /* Revoke the arena untyped → TCB, client CNode (+ its EP copy), vspace/PML4,

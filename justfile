@@ -1254,6 +1254,29 @@ endurance:
 futex-timeout:
     bash tools/futex-timeout-gate.sh
 
+# vfork use-after-free gate · known-gaps §5d.  A vfork child borrows its
+# parent's address space; on _exit (no execve) its teardown used to free the
+# PARENT's reservation list, which vfork has by then already resumed.  Driven
+# through os.posix_spawn to a path that cannot exist -- both musl and glibc
+# implement posix_spawn as clone(CLONE_VM|CLONE_VFORK), and a failed exec
+# _exit()s, which is the exact shape.  vfork appears 0 times in a full endurance
+# run, so this needed a probe built to reach it.  Asserts REACHED (a
+# VFORK-RESUME line, else the run is vacuous), BEHAVIOUR (the parent survives a
+# 48 MiB mmap afterwards) and MECHANISM (the ownership test declined to free).
+#   just vfork-uaf   ·   SPAWNS=32 MIB=96 just vfork-uaf
+vfork-uaf:
+    bash tools/vfork-uaf-gate.sh
+
+# Badge gate · known-gaps §5b.  net-synth is the first process an attacker
+# reaches and it holds a badged cap to orch's main dispatcher; nothing compared
+# the badge, because the badge's only definition lived inside root's main.c.
+# Static by nature: a badge is an authorisation mechanism only if both sides can
+# name it, which is a property of the source.  The load-bearing assertion is
+# that orch's whitelist matches, exactly, the ops net-synth actually sends --
+# too narrow does not fail safe, it breaks SSH on the next boot.
+badge:
+    bash tools/badge-gate.sh
+
 # Concurrency gate · how many simultaneous sessions are actually served, and
 # what happens to the one that does not fit.  Every client gets its own
 # stdout, stderr and exit status, so "my launcher failed" and "the product
