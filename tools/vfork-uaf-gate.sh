@@ -82,14 +82,20 @@ ASK=/tmp/sotos-askpass.sh; printf '#!/bin/sh\necho %s\n' "$PASSWD" > "$ASK"; chm
 # shape that leaves client_vspace_abs still aimed at the parent at teardown.
 # Then make the parent do the thing that walks the list the child may have
 # freed. bytearray forces a real mmap; touching both ends forces the pages.
+#
+# The probe ships as `python3 -c "<one line>"`, folded with `tr '\n' ';'` below,
+# and that fold is only valid for SIMPLE statements. The loop and the try/except
+# therefore live inside exec(chr(10).join([...])): chr(10) rather than a
+# backslash escape, because backslashes do not survive the trip through the
+# layers. tools/test_vfork_gate.sh compiles the folded result and asserts every
+# top-level statement is simple -- the first version of this probe was a plain
+# syntax error, which no amount of booting would have diagnosed clearly.
 PY="import os
 print('VFORKUAF stage=start')
+P='/nonexistent-sotos-probe'
 n=0
-for i in range(${SPAWNS}):
-    try:
-        os.posix_spawn('/nonexistent-sotos-probe', ['/nonexistent-sotos-probe'], {})
-    except Exception:
-        n+=1
+B=['for i in range(${SPAWNS}):','    try:','        os.posix_spawn(P, [P], {})','    except Exception:','        n=n+1']
+exec(chr(10).join(B))
 print('VFORKUAF stage=spawned failed=%d' % n)
 b=bytearray(${MIB}*1024*1024)
 b[0]=1; b[-1]=2

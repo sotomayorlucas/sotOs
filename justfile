@@ -1267,6 +1267,14 @@ futex-timeout:
 vfork-uaf:
     bash tools/vfork-uaf-gate.sh
 
+# Test the vfork gate's probe rather than the product: it ships as a single
+# `python3 -c` line folded with `tr '\n' ';'`, and that fold is valid only for
+# simple statements. Compiles the folded result and asserts no top-level
+# compound statement survived the fold -- a one-line `for x: stmt` compiles and
+# then silently swallows everything after it into the loop body.
+test-vfork-gate:
+    bash tools/test_vfork_gate.sh
+
 # Badge gate · known-gaps §5b.  net-synth is the first process an attacker
 # reaches and it holds a badged cap to orch's main dispatcher; nothing compared
 # the badge, because the badge's only definition lived inside root's main.c.
