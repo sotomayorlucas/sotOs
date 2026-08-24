@@ -16,8 +16,8 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 
 # Refuse to run against a dirty working tree: the restores below would discard
 # real edits.
-if ! git diff --quiet -- src/lucas/clock.c docs/ 2>/dev/null; then
-  echo "[tidy-test] BLOCKED: uncommitted changes in src/lucas/clock.c or docs/"
+if ! git diff --quiet -- src/lucas/clock.c src/lucas/iomux.c docs/ 2>/dev/null; then
+  echo "[tidy-test] BLOCKED: uncommitted changes in src/lucas/clock.c, iomux.c or docs/"
   exit 2
 fi
 
@@ -56,6 +56,15 @@ TMP=$(mktemp -d)
 mv docs/eval/results-template.md "$TMP/rt.md"
 bash tools/tidy-gate.sh >/dev/null 2>&1; chk "CLOSED entry with no file fails" $? 1
 mv "$TMP/rt.md" docs/eval/results-template.md; rmdir "$TMP"
+
+# 5 · a fallback SOTBOX_MAX_SLOTS that drifts from the real one.  This is the
+#     check whose first version silently passed: it excluded the real header by
+#     matching its PATH as text, and every fallback line names that path in its
+#     own comment, so the filter deleted exactly the lines under test.  A check
+#     that finds nothing looks identical to a check that finds nothing wrong.
+sed -i 's/^#define SOTBOX_MAX_SLOTS 8/#define SOTBOX_MAX_SLOTS 9/' src/lucas/iomux.c
+bash tools/tidy-gate.sh >/dev/null 2>&1; chk "drifted SOTBOX_MAX_SLOTS fails" $? 1
+git checkout -- src/lucas/iomux.c
 
 bash tools/tidy-gate.sh >/dev/null 2>&1; chk "tree restored, passes again" $? 0
 

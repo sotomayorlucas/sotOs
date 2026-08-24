@@ -848,10 +848,12 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
         int64_t r = do_unix_recv(w, chan_idx, reader_is_server_end,
                                  w->waiting_unix_buf_vaddr, w->waiting_unix_count);
         if (r == LUCAS_UNIX_EAGAIN) return;   /* spurious · stay parked */
+        seL4_CPtr wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
+                                               : w->client_tcb;
         seL4_UserContext regs;
-        if (seL4_TCB_ReadRegisters(w->client_tcb, false, 0, 18, &regs) == 0) {
+        if (seL4_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
             regs.rax = (uint64_t)r; regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
-            seL4_TCB_WriteRegisters(w->client_tcb, false, 0, 18, &regs);
+            seL4_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
         }
         /* WINE-M1 · if this was a recvmsg park, also deliver any SCM_RIGHTS fds
          * into the stashed msghdr before resuming the client. */
@@ -980,10 +982,16 @@ void lucas_unix_accept_wake(int listener_idx) {
     int64_t nf = do_unix_accept(w, lfd, w->waiting_accept_addr_vaddr,
                                 w->waiting_accept_addrlen_vaddr);
     if (nf == -(int64_t)11) return;  /* race · still empty */
+    /* The parked thread of the WAITER box, not its main thread.  These two
+     * wakes resume a DIFFERENT sotbox than the one that caused the wake, which
+     * is why they read w-> rather than st-> -- and why they were missed when
+     * the other waking paths were corrected. */
+    seL4_CPtr wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
+                                           : w->client_tcb;
     seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(w->client_tcb, false, 0, 18, &regs) == 0) {
+    if (seL4_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
         regs.rax = (uint64_t)nf; regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
-        seL4_TCB_WriteRegisters(w->client_tcb, false, 0, 18, &regs);
+        seL4_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
     }
     seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
     sotbox_drop_waiting_reply_cap(w);

@@ -84,6 +84,35 @@ while read -r d; do
   else printf '  FAIL     %s is marked CLOSED and does not exist\n' "$d"; fail=1; fi
 done <<< "$closed"
 
+# ---------------------------------------------------------------- constants
+# Four translation units carry `#ifndef SOTBOX_MAX_SLOTS / #define ... 8` as a
+# fallback for not including <orch/sotbox.h>, each with a comment saying it MUST
+# equal the real one.  The comment is the only thing enforcing it, and the
+# failure it guards against is silent: the header's own words are that a stale
+# copy makes the loops "walk 8 of 12 slots and simply not see" the rest.  A
+# comment cannot fail a build; this can.
+echo
+echo "=== SOTBOX_MAX_SLOTS · fallback copies vs the real definition ==="
+real=$(grep -oE '^#define SOTBOX_MAX_SLOTS +[0-9]+' include/orch/sotbox.h 2>/dev/null \
+       | grep -oE '[0-9]+$')
+if [ -z "$real" ]; then
+  echo "  FAIL · no SOTBOX_MAX_SLOTS in include/orch/sotbox.h"; fail=1
+else
+  echo "  real   include/orch/sotbox.h = $real"
+  bad=0
+  while IFS= read -r hit; do
+    [ -n "$hit" ] || continue
+    f=${hit%%:*}; rest=${hit#*:}; ln=${rest%%:*}
+    v=$(echo "$hit" | grep -oE 'SOTBOX_MAX_SLOTS +[0-9]+' | grep -oE '[0-9]+$')
+    if [ "$v" = "$real" ]; then printf '  ok     %s:%s = %s\n' "$f" "$ln" "$v"
+    else printf '  FAIL   %s:%s = %s · disagrees with %s\n' "$f" "$ln" "$v" "$real"; bad=1; fi
+  done <<EOF
+$(grep -rn '^#define SOTBOX_MAX_SLOTS  *[0-9]' --include=*.c --include=*.h src include \
+   | grep -v '^include/orch/sotbox\.h:')
+EOF
+  [ "$bad" -eq 0 ] || fail=1
+fi
+
 # ---------------------------------------------------------------- markers
 echo
 echo "=== TODO / FIXME / XXX / HACK (ours only) ==="
