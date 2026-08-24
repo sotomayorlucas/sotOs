@@ -1299,6 +1299,17 @@ test-vfork-gate:
 badge:
     bash tools/badge-gate.sh
 
+# mmap gate · known-gaps §5j.  The anonymous path tested for MAP_PRIVATE when
+# Linux's rule is "exactly one of MAP_PRIVATE/MAP_SHARED", so every
+# MAP_SHARED|MAP_ANONYMOUS mapping was EINVAL -- and that is the DEFAULT for
+# CPython's mmap module.  DIFFERENTIAL: the guest's own interpreter also runs on
+# the host, so the gate measures Linux's answer on every run and asserts sotOs
+# agrees, rather than hardcoding what Linux is supposed to say.  Asserts the
+# positive (a write round-trips) AND the negative (flags==0 still EINVAL), which
+# is the half a careless fix breaks by deleting the check instead of widening it.
+mmap-anon:
+    bash tools/mmap-anon-gate.sh
+
 # Concurrency gate · how many simultaneous sessions are actually served, and
 # what happens to the one that does not fit.  Every client gets its own
 # stdout, stderr and exit status, so "my launcher failed" and "the product

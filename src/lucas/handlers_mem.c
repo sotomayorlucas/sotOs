@@ -766,7 +766,31 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     }
 
     (void)offset;
-    if (!(flags & LX_MAP_PRIVATE)) {
+    /* known-gaps §5j · Linux's rule is "exactly one of MAP_PRIVATE / MAP_SHARED",
+     * not "MAP_PRIVATE is set".  Testing only for PRIVATE rejected every
+     * MAP_SHARED|MAP_ANONYMOUS mapping with EINVAL — and that is CPython's
+     * mmap module's DEFAULT: mmap.mmap(-1, n) issues
+     * mmap(NULL, n, PROT_READ|PROT_WRITE, 0x21, -1, 0).  Every mmap sotOs
+     * normally sees comes from malloc and is 0x22 (MAP_PRIVATE|MAP_ANONYMOUS),
+     * which is why nothing had hit this: the bit that differs is the one bit
+     * nobody else sets.  Measured by strace of the guest's own python3.12-static
+     * running host-side, and confirmed on the guest console as
+     * `[syserr] sysno=9 -> -22 (a0=0x0 a1=0x1000 a2=0x3)`.
+     *
+     * Keep the "neither bit → EINVAL" half.  Do NOT simplify this to accepting
+     * everything: flags==0 must still fail, exactly as the file-backed helper
+     * requires, or the leniency itself becomes a deception tell.
+     *
+     * MAP_SHARED|MAP_ANONYMOUS with fd == -1 has no second mapper — no file and
+     * no other process holds the frames — so for one process it is
+     * indistinguishable from the private case and takes the same zero-fill
+     * path.  CAVEAT: that equivalence ends the day fork gains real shared
+     * frames.  Today orch/fork.c eagerly COPIES the anonymous mmap range, so
+     * this patch cannot lose sharing that works; it would become a silent lie
+     * (two private copies where the guest expects one shared region) rather
+     * than a clean EINVAL, and whoever implements shared-frame fork has to
+     * revisit this line. */
+    if (!(flags & (LX_MAP_PRIVATE | LX_MAP_SHARED))) {
         return -(int64_t)LX_EINVAL;
     }
     if (fd != (uint64_t)-1 && !(flags & LX_MAP_ANONYMOUS)) {
