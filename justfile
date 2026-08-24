@@ -1232,6 +1232,18 @@ tidy:
 tidy-selftest:
     bash tools/test_tidy_gate.sh
 
+# Endurance on ONE boot · what a relaunch loop cannot see.
+# scripts/v1.5-endurance-run.sh sustains the host by RELAUNCHING, so anything
+# that accumulates WITHIN a boot is invisible to it -- net-synth's SSH session
+# pool stopped handing out slots after eight per boot, and a relaunch loop
+# would have scored that clean forever.  This holds one boot and drives it.
+# The verdict is not "it did not crash": no failed sessions, no faults, slots
+# returning, no latency trend, and the timer/futex paths still working at the
+# END of the window rather than only at the start.
+#   just endurance   ·   DURATION=3600 just endurance
+endurance:
+    bash tools/endurance-singleboot.sh
+
 # Futex-timeout gate · does a timed futex wait actually time out?  The handler
 # opened with `(void)timeout;` for a long time, so pthread_cond_timedwait,
 # sem_timedwait and threading.Event().wait(t) all waited forever.  Asserts the
