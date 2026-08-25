@@ -118,6 +118,12 @@ extern int synth_conn_has_live_shell(uint16_t conn_id);
 
 static uint32_t g_ssh_use_clock;
 
+/* Cuántas consultas al pool puede estar callada una conexión a mitad del
+ * handshake antes de dejar de estar protegida. Ver el razonamiento completo en
+ * el selector de víctima. Producción: las cinco víctimas fatales tenían
+ * idle=49..54; esto les da cuatro veces ese margen. */
+#define SSH_HANDSHAKE_GRACE 128u
+
 /* Connections turned away because the pool was saturated.
  *
  * A refusal has to STICK.  The first version returned NULL and nothing else,
@@ -230,8 +236,39 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
     if (victim < 0)
         for (int i = 0; i < SSH_SESS_MAX; ++i) {
             if (synth_conn_has_live_shell(g_ssh[i].conn_id)) continue;
-            if (g_ssh[i].phase == SSH_PHASE_IDSENT ||
-                g_ssh[i].phase == SSH_PHASE_KEXED) continue;
+            /* Mid-handshake, but only while it is still PROGRESSING.
+             *
+             * Protecting a mid-handshake connection unconditionally was the
+             * first version of this guard and it was worse than the bug it
+             * fixed. Measured with five sockets that send only the identification
+             * line and then go quiet:
+             *
+             *     sin guard : 5 desalojos en phase=1 · 24 de 24 sesiones servidas
+             *     con guard : 0 desalojos tempranos  · 12 de 24 sesiones servidas
+             *
+             * A protected handshake that never advances never ages out, so it
+             * holds its slot for the life of the boot. Eight of those and the
+             * responder stops serving SSH entirely -- a denial of service that
+             * costs the attacker eight lines of plaintext, no crypto and no
+             * authentication. That is a far worse trade than five stalls in
+             * 2400 sessions.
+             *
+             * So: recency and phase are the SAME proxy for "is this connection
+             * alive", and each fails at the opposite end. Recency calls a slow
+             * handshake dead (the original bug: five fatal victims at
+             * idle=49..54). Phase calls a stuck handshake alive (the DoS).
+             * Neither alone is the property; the conjunction is.
+             *
+             * The grace is in lookups, not seconds, because that is the clock
+             * this pool has. 128 is four times the worst legitimate silence
+             * observed in production so a real peer is never touched, and far
+             * below what a deliberate holder accumulates. It is a heuristic
+             * standing in for the honest fix the header already names -- a
+             * connection-close notification from orch -- and it should be
+             * revisited when that lands. */
+            if ((g_ssh[i].phase == SSH_PHASE_IDSENT ||
+                 g_ssh[i].phase == SSH_PHASE_KEXED) &&
+                (now - g_ssh[i].last_use) <= SSH_HANDSHAKE_GRACE) continue;
             if (victim < 0 || g_ssh[i].last_use < g_ssh[victim].last_use) victim = i;
         }
 

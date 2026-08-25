@@ -166,8 +166,26 @@ LC_ALL=C grep -ao "inbound SSH[^0-9]*conn=[0-9]*" "$SLOG" | grep -o '[0-9]*$' \
 LC_ALL=C grep -ao "conn=[0-9]* spawned" "$SLOG" | grep -o '[0-9]*' \
   | awk -v L="$LIM" '$1<L && $1>0' | sort -u > /tmp/ev_s.txt
 GR=$(wc -l < /tmp/ev_g.txt)
-ST=$(comm -23 /tmp/ev_g.txt /tmp/ev_s.txt | wc -l)
-echo "  EFFECT  · saludadas=$GR con-shell=$(wc -l < /tmp/ev_s.txt) estancadas=$ST"
+SH=$(wc -l < /tmp/ev_s.txt)
+# Las conexiones colgadas NUNCA llegan a un shell: es su función. Contarlas como
+# estancadas hacía que esta mitad no pudiera pasar nunca -- pasó exactamente eso
+# en las dos primeras corridas, con [1 2 3 4 5] reportadas como defecto en un
+# árbol sano y en uno roto por igual. Son los primeros HOLDERS ids.
+ST=$(comm -23 /tmp/ev_g.txt /tmp/ev_s.txt | awk -v H="$HOLDERS" '$1 > H' | wc -l)
+
+# SERVIDAS es la métrica que destapó que el primer arreglo era una DoS: con las
+# conexiones colgadas protegidas para siempre, sólo 12 de 24 sesiones reales
+# consiguieron shell. Ninguna de las otras dos aserciones lo veía.
+WANT=$(( ROUNDS * PER_ROUND ))
+echo "  EFFECT  · saludadas=$GR con-shell=$SH estancadas(sin sondas)=$ST"
+echo "  SERVED  · $SH de $WANT sesiones reales llegaron a un shell"
+if [ "$SH" -lt "$WANT" ]; then
+  echo "FAIL · SERVICIO · $(( WANT - SH )) sesión(es) real(es) no consiguieron shell."
+  echo "       Si el mecanismo pasó, la causa probable es que las conexiones"
+  echo "       colgadas estén reteniendo ranuras: proteger un handshake que no"
+  echo "       avanza lo vuelve inmortal, y ocho de ésos apagan el servicio."
+  fail=1
+fi
 if [ "$GR" -eq 0 ]; then
   # Cero saludadas no es cero estancadas: es una extracción que no encontró
   # nada. La primera versión de este gate reportó PASS con saludadas=0 y
