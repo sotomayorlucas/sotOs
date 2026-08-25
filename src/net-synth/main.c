@@ -450,6 +450,28 @@ int main(int argc, char *argv[]) {
             continue;   /* no reply expected (NBSend) */
         }
 
+        /* Time base for the HTTP `Date`.  Twin of the entropy push above: orch
+         * sends, we read the words out of the message, no IPC of our own. */
+        if (op == ORCH_OP_TIME_PUSH) {
+            if (seL4_MessageInfo_get_length(info) >= ORCH_TIME_WORDS) {
+                uint64_t wall = (uint64_t)seL4_GetMR(0);
+                uint64_t btsc = (uint64_t)seL4_GetMR(1);
+                uint64_t hz   = (uint64_t)seL4_GetMR(2);
+                http_clock_set_base(wall, btsc, hz);
+                /* Print the DATE, not the seconds.  A clock nobody reads back
+                 * in the units it will be shown in is how src/lucas/clock.c
+                 * carried a 16% rate error through two releases. */
+                char db[30];
+                http_date_format(wall, db);
+                printf("[synth-srv] time base installed · %s · tsc_hz=%llu\n",
+                       db, (unsigned long long)hz);
+            } else {
+                printf("[synth-srv] time push too short (%lu words) · ignored\n",
+                       (unsigned long)seL4_MessageInfo_get_length(info));
+            }
+            continue;   /* no reply expected (NBSend) */
+        }
+
         if (op == ORCH_OP_SYNTH_REDIRECT) {
             uint32_t pid        = (uint32_t)seL4_GetMR(0);
             uint32_t dst_ip_be  = (uint32_t)seL4_GetMR(1);

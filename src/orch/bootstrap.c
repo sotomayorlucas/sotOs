@@ -451,6 +451,38 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                        "· net-synth will refuse :22/:443\n");
             }
             __builtin_memset(eseed, 0, sizeof(eseed));
+
+            /* Time base for the HTTP `Date`.  OUTSIDE the entropy branch above:
+             * that one fails closed (no hardware-backed pool -> :22/:443
+             * refuse), but a clock has no business depending on the TPM, and a
+             * missing push only costs accuracy — net-synth falls back to the
+             * boot epoch, which is the same date the guest's own `date` reports.
+             *
+             * The rate is the seL4 kernel's PIT calibration, which is the whole
+             * point: net-synth CAN read rdtsc, it just cannot know what a tick
+             * is worth. Sending the counter without the rate would be the
+             * drifting clock the old fixed string was chosen over. */
+            {
+                int64_t  wsec = 0, wnsec = 0;
+                uint64_t hz = 0; const char *hsrc = 0;
+                lucas_now_realtime(&wsec, &wnsec);
+                lucas_clock_report(&hz, &hsrc);
+                uint64_t tsc = lucas_clock_now_tsc();
+                if (hz != 0 && wsec > 0) {
+                    seL4_SetMR(0, (seL4_Word)wsec);
+                    seL4_SetMR(1, (seL4_Word)tsc);
+                    seL4_SetMR(2, (seL4_Word)hz);
+                    seL4_NBSend(sep, seL4_MessageInfo_new(ORCH_OP_TIME_PUSH,
+                                                          0, 0, ORCH_TIME_WORDS));
+                    printf("[orch] time pushed to net-synth · wall=%lld tsc_hz=%llu (%s)\n",
+                           (long long)wsec, (unsigned long long)hz,
+                           hsrc ? hsrc : "?");
+                } else {
+                    printf("[orch] time NOT pushed · wall=%lld hz=%llu "
+                           "· net-synth Date falls back to the boot epoch\n",
+                           (long long)wsec, (unsigned long long)hz);
+                }
+            }
         }
     }
 

@@ -857,6 +857,21 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * (32-byte ChaCha20 key + 8-byte nonce), so no local expansion is needed. */
 #define ORCH_ENTROPY_WORDS      5
 
+/* Time base for net-synth's HTTP `Date`, pushed the same way and for the same
+ * reason as the entropy above: net-synth cannot make a blocking call into an
+ * orch that is often inside a nested fault loop, so orch pushes.
+ *
+ * MR0 = wall seconds, MR1 = the TSC read at that same instant, MR2 = the
+ * kernel-calibrated TSC rate in Hz. net-synth interpolates; it has no clock of
+ * its own, and an uncalibrated rdtsc would drift visibly against the client's.
+ *
+ * Pushed OUTSIDE the entropy branch on purpose. Entropy fails closed — no
+ * hardware-backed pool means :22/:443 refuse — but a clock has no business
+ * depending on the TPM, and a missing push only costs accuracy (net-synth falls
+ * back to the boot epoch, which is still the guest's own date). */
+#define ORCH_OP_TIME_PUSH       73
+#define ORCH_TIME_WORDS         3
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* synthetic_pid (0 for system ring, e.g. DNS) */

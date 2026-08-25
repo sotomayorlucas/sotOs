@@ -56,23 +56,31 @@ libc.mprotect.restype = ctypes.c_int
 libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
 NONE, READ, WRITE = 0, 1, 2
 PRIVATE, ANON = 0x02, 0x20
+# El marcador se ARMA en tiempo de ejecucion, y no es cosmetica.
+#
+# El codigo de la sonda viaja por el pty linea por linea y el pty lo ECHOA, asi
+# que un marcador literal en el fuente aparece en el transcripto aunque la sonda
+# no haya impreso nada. Eso ya paso: el chequeo de ctypes buscaba "CTYPES_OK",
+# el comando que lo buscaba contenia esa cadena, y el grep se satisfizo con su
+# propio eco -- entre CT_BEGIN y CT_END no habia una sola linea de salida.
+TAG = 'PROT' + 'NONE'
 PYEOF
 
 PROBE_A="$PROBE_COMMON
 p = libc.mmap(None, 4096, NONE, PRIVATE|ANON, -1, 0)
-if not p: print('PROTNONE_A_MMAPFAIL'); sys.exit(3)
-print('PROTNONE_A_MAPPED', flush=True)
+if not p: print(TAG + '_A_MMAPFAIL'); sys.exit(3)
+print(TAG + '_A_MAPPED', flush=True)
 v = ctypes.cast(p, ctypes.POINTER(ctypes.c_ubyte))[0]
-print('PROTNONE_A_READ_OK=%d' % v, flush=True)"
+print(TAG + '_A_READ_OK=%d' % v, flush=True)"
 
 PROBE_B="$PROBE_COMMON
 p = libc.mmap(None, 4096, READ|WRITE, PRIVATE|ANON, -1, 0)
-if not p: print('PROTNONE_B_MMAPFAIL'); sys.exit(3)
+if not p: print(TAG + '_B_MMAPFAIL'); sys.exit(3)
 if libc.mprotect(ctypes.c_void_p(p), 4096, NONE) != 0:
-    print('PROTNONE_B_MPROTECTFAIL'); sys.exit(3)
-print('PROTNONE_B_MAPPED', flush=True)
+    print(TAG + '_B_MPROTECTFAIL'); sys.exit(3)
+print(TAG + '_B_MAPPED', flush=True)
 v = ctypes.cast(p, ctypes.POINTER(ctypes.c_ubyte))[0]
-print('PROTNONE_B_READ_OK=%d' % v, flush=True)"
+print(TAG + '_B_READ_OK=%d' % v, flush=True)"
 
 # --- 0 · REFERENCIA EN EL ANFITRIÓN ----------------------------------------
 # Sin esto el gate afirmaría contra una expectativa escrita de memoria. Se mide.
@@ -123,19 +131,27 @@ ASK=/tmp/sotos-protnone-ask.sh
 printf '#!/bin/sh\necho %s\n' "$PASSWD" > "$ASK"; chmod +x "$ASK"
 send(){ printf '%s\n' "$1"; sleep "${2:-2}"; }
 
-# Las sondas viajan en base64 · el transcripto del pty rompe comillas y saltos.
-B64A=$(printf '%s' "$PROBE_A" | base64 -w0)
-B64B=$(printf '%s' "$PROBE_B" | base64 -w0)
-
 session(){
     sleep 3
     send 'true' 2                       # warm-up sacrificial · el primer comando se pierde
     send 'echo PN_START' 1
     # ¿Existe la herramienta con la que voy a medir? Si no, el gate no puede
-    # afirmar nada, y eso es distinto de "no hay defecto".
-    send 'echo CT_BEGIN; python3 -c "import ctypes; print(\"CTYPES_OK\")" 2>&1 | tail -2; echo CT_END' 8
-    send "echo A_BEGIN; echo $B64A | base64 -d > /tmp/pa.py; python3 /tmp/pa.py; echo \"A_RC=\$?\"; echo A_END" 12
-    send "echo B_BEGIN; echo $B64B | base64 -d > /tmp/pb.py; python3 /tmp/pb.py; echo \"B_RC=\$?\"; echo B_END" 12
+    # afirmar nada, y eso es distinto de "no hay defecto". El token se CONSTRUYE
+    # en el invitado por la razón explicada arriba.
+    send 'echo CT_BEGIN; python3 -c "import ctypes; print(\"CTY\"+\"PES_OK\")" 2>&1 | tail -3; echo CT_END' 10
+    send 'echo TOOLS_BEGIN; python3 -V 2>&1; echo TOOLS_END' 6
+    # Las sondas se escriben LÍNEA POR LÍNEA. La primera versión mandaba ~700
+    # caracteres de base64 en un solo comando y al invitado le llegaba un archivo
+    # VACÍO: python salía 0 sin imprimir nada, que es exactamente lo que hace con
+    # un script vacío, y el gate leyó A_RC=0 sin un solo marcador. Líneas cortas,
+    # sin codificar, sin depender de que el invitado tenga base64.
+    local ln
+    send 'echo A_BEGIN; rm -f /tmp/pa.py' 1
+    while IFS= read -r ln; do send "printf '%s\\n' ${ln@Q} >> /tmp/pa.py" 1; done <<< "$PROBE_A"
+    send 'python3 /tmp/pa.py; echo "A_RC=$?"; echo A_END' 12
+    send 'echo B_BEGIN; rm -f /tmp/pb.py' 1
+    while IFS= read -r ln; do send "printf '%s\\n' ${ln@Q} >> /tmp/pb.py" 1; done <<< "$PROBE_B"
+    send 'python3 /tmp/pb.py; echo "B_RC=$?"; echo B_END' 12
     send 'echo PN_END' 1
     send 'exit' 3
 }
@@ -152,18 +168,20 @@ clean(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ALOG"; }
   echo "INCONCLUSIVE · la sonda no llegó al final"
   clean | tail -25 | sed 's/^/    /'; exit 2; }
 
-clean | grep -qa 'CTYPES_OK' || {
+clean | grep -qa '^CTYPES_OK$' || {
   echo "INCONCLUSIVE · el python3 del invitado no tiene ctypes · esta sonda no"
   echo "               puede pedir mmap(PROT_NONE) y por lo tanto no mide nada."
   echo "               Camino alternativo: fixture estático (necesita musl-cross)."
   clean | sed -n '/CT_BEGIN/,/CT_END/p' | sed 's/^/    /'; exit 2; }
 
+# Todo anclado a principio de línea: la salida de la sonda ocupa su propia
+# línea, el eco del comando que la produce nunca empieza con el marcador.
 AR=$(clean | sed -n 's/^A_RC=\([0-9]*\)$/\1/p' | head -1)
 BR=$(clean | sed -n 's/^B_RC=\([0-9]*\)$/\1/p' | head -1)
-AOK=$(clean | grep -ac 'PROTNONE_A_READ_OK=')
-BOK=$(clean | grep -ac 'PROTNONE_B_READ_OK=')
-AMAP=$(clean | grep -ac 'PROTNONE_A_MAPPED')
-BMAP=$(clean | grep -ac 'PROTNONE_B_MAPPED')
+AOK=$(clean | grep -ac '^PROTNONE_A_READ_OK=')
+BOK=$(clean | grep -ac '^PROTNONE_B_READ_OK=')
+AMAP=$(clean | grep -ac '^PROTNONE_A_MAPPED$')
+BMAP=$(clean | grep -ac '^PROTNONE_B_MAPPED$')
 echo "  observado · A_RC=${AR:-<none>} B_RC=${BR:-<none>} · leyó-A=$AOK leyó-B=$BOK · mapeó-A=$AMAP mapeó-B=$BMAP"
 
 # Si una sonda no llegó siquiera a mapear, murió antes del punto medido y no

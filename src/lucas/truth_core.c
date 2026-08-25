@@ -144,20 +144,63 @@ int truth_display_pid(struct lucas_state *st)
     return (int)st->display_pid;
 }
 
+/* PIDUNI · the pid to SHOW for a procd slot.
+ *
+ * procd mints its own synthetic_pid from a monotonic counter (src/procd/table.c
+ * · g_next_pid++), which is a different space from orch's slot+1. Rendering
+ * sotos_pid_display() of it produced a THIRD number for a process whose
+ * getpid() answered something else, so a guest could fork a child, be handed a
+ * pid, and find no such entry under /proc.
+ *
+ * When a live sotbox owns the slot, its display_pid is the answer -- the same
+ * value getpid() and fork() give. When none does (a synth-fork persona, a
+ * sotinit unit), fall back to the old rendering: those have no sotbox to agree
+ * with, and they are exactly the entries the guest never created and cannot
+ * hold a pid for. */
+static int truth_pid_for_slot(uint32_t procd_slot, uint32_t procd_pid)
+{
+    extern uint32_t sotbox_display_pid_for_procd_slot(uint32_t procd_slot);
+    uint32_t d = sotbox_display_pid_for_procd_slot(procd_slot);
+    return d ? (int)d : (int)sotos_pid_display(procd_pid);
+}
+
+/* Same translation for a PARENT, which is named by procd pid rather than by
+ * slot. Renumbering children without renumbering the ppid that points at them
+ * would leave `ps` showing processes whose parent does not exist -- a different
+ * incoherence, not a smaller one. Scans procd's table; `ps` is a cold path and
+ * the guest's own processes are the only ones that can be found this way. */
+static int truth_pid_for_procd_pid(uint32_t procd_pid)
+{
+    if (procd_pid == 0) return 1;                 /* no parent -> init */
+    for (uint32_t s = 1; s < 256; ++s) {
+        lucas_proc_view_t pv;
+        if (lucas_proct_load(s, &pv) != 0 || !pv.valid) continue;
+        if (pv.synthetic_pid != procd_pid) continue;
+        return truth_pid_for_slot(s, procd_pid);
+    }
+    return (int)sotos_pid_display(procd_pid);     /* not in the table · as before */
+}
+
 int truth_list_processes(struct truth_proc_entry *out, int max)
 {
     if (!out || max <= 0) return 0;
     int count = 0;
     /* Walk the procd table (bounded scan · sparse slots tolerated).  Each valid
-     * slot is a live sotbox; the guest-visible pid is the deterministic
-     * sotos_pid_display() of its synthetic_pid (same map getpid uses). */
+     * slot is a live sotbox.
+     *
+     * PIDUNI · this comment used to say the guest-visible pid was
+     * "sotos_pid_display() of its synthetic_pid (same map getpid uses)". Same
+     * map, yes -- but applied to a DIFFERENT input. procd's synthetic_pid is its
+     * own monotonic counter, not orch's slot+1, so `ps` and getpid() disagreed
+     * about the same process. truth_pid_for_slot resolves through the sotbox
+     * that owns the slot. */
     for (uint32_t slot = 1; slot < 256 && count < max; ++slot) {
         lucas_proc_view_t v;
         if (lucas_proct_load(slot, &v) != 0 || !v.valid || v.synthetic_pid == 0)
             continue;
         struct truth_proc_entry *e = &out[count++];
-        e->pid   = (int)sotos_pid_display(v.synthetic_pid);
-        e->ppid  = v.ppid ? (int)sotos_pid_display(v.ppid) : 1;
+        e->pid   = truth_pid_for_slot(slot, v.synthetic_pid);
+        e->ppid  = truth_pid_for_procd_pid(v.ppid);
         /* proc_state_t → R/S/D/Z (default S like a parked sotbox). */
         e->state = (v.state == 0) ? 'R' : 'S';
         e->tier  = v.tier;
@@ -182,8 +225,8 @@ int truth_list_session_processes(unsigned cow_session,
         if (v.cow_session != cow_session)
             continue;
         struct truth_proc_entry *e = &out[count++];
-        e->pid   = (int)sotos_pid_display(v.synthetic_pid);
-        e->ppid  = v.ppid ? (int)sotos_pid_display(v.ppid) : 1;
+        e->pid   = truth_pid_for_slot(slot, v.synthetic_pid);
+        e->ppid  = truth_pid_for_procd_pid(v.ppid);
         e->state = (v.state == 0) ? 'R' : 'S';
         e->tier  = v.tier;
         memcpy(e->comm, v.comm, sizeof(e->comm));

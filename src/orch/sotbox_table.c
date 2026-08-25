@@ -133,6 +133,29 @@ uint32_t sotbox_display_to_synthetic_pid(uint32_t display_pid) {
  * (pidrand.h), and synthetic pids never exceed SOTBOX_MAX_SLOTS. Negative and
  * zero values (wait4's -1 = any child, kill's 0 = process group) pass through
  * untouched -- they are not pids. */
+/* PIDUNI · the display pid of whichever sotbox owns this procd slot, or 0 if
+ * no live sotbox does.
+ *
+ * procd mints its OWN pid from a monotonic counter that has nothing to do with
+ * slot+1, so /proc and `ps` -- which render from procd -- were showing a third
+ * number for a process whose getpid() said something else entirely. A guest
+ * could create a child, be handed one pid by fork(), and find no such entry in
+ * /proc.
+ *
+ * Resolved here rather than by teaching procd about display pids: orch already
+ * holds both halves (every sotbox records its procd_slot), so this needs no
+ * protocol change, no ABI field, and no second writer of a value that must
+ * agree with getpid(). Eight iterations, cold path. */
+uint32_t sotbox_display_pid_for_procd_slot(uint32_t procd_slot) {
+    if (procd_slot == 0) return 0;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (st && st->procd_slot == procd_slot)
+            return (uint32_t)st->display_pid;
+    }
+    return 0;
+}
+
 int64_t sotbox_pid_arg_to_synthetic(int64_t pid) {
     if (pid <= 0) return pid;
     if (pid <= (int64_t)SOTBOX_MAX_SLOTS) return pid;      /* already synthetic */

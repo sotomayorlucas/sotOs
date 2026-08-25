@@ -16,18 +16,103 @@
  *   - Static content carried no Last-Modified, ETag or Accept-Ranges, which
  *     nginx always sends for a file it served off disk.
  *
- * Remaining known tell, deliberately not papered over: `Date` is a fixed
- * string.  net-synth has no time source — no RTC, no calibrated TSC, and
- * inventing one from an uncalibrated rdtsc would trade a certain tell for a
- * clock that drifts visibly against the client's own.  Fixing it properly
- * needs a real time source plumbed into this process.
+ * `Date` used to be a fixed string, and the reason given was sound as far as it
+ * went: net-synth has no RTC, and inventing a clock from an UNCALIBRATED rdtsc
+ * trades a certain tell for one that drifts visibly against the client's own.
+ * The missing piece was never the counter, it was the rate. So orch — which has
+ * the seL4 kernel's PIT calibration — pushes a base (wall seconds, the TSC at
+ * that instant, and the calibrated rate) with the same fire-and-forget NBSend
+ * it already uses for entropy, and this file interpolates from it. The rdtsc
+ * objection stands; that is exactly why the rate comes from orch rather than
+ * from a constant here.
+ *
+ * If the push never lands, the fallback is LUCAS_CLOCK_EPOCH_SEC — the same
+ * boot epoch the guest's own `date` reports. That matters: the old fixed string
+ * said 01 Jun 2026 while the box's epoch is 15 Jun 2026, so an attacker with a
+ * shell could hold `date` next to the HTTP header and read two different clocks
+ * off one machine. Even a stopped clock has to be the SAME stopped clock.
  */
 
 #include <net-synth/inbound_http.h>
+#include <lucas/clock.h>          /* LUCAS_CLOCK_EPOCH_SEC (a constant, no seL4) */
 #include <string.h>
 #include <stdio.h>
+#include <stdint.h>
 
 #define NGINX_VER "nginx/1.26.3"
+
+/* ---- clock ---------------------------------------------------------------
+ *
+ * Deliberately self-contained arithmetic rather than a call into
+ * src/lucas/clock.c: that file is not linked into net-synth, and this one is
+ * compiled standalone by the unit-test recipe in the justfile (`cc -std=c11
+ * -Wall -Wextra -I include`). Pulling in a new translation unit to save eight
+ * lines of division would cost both. */
+static uint64_t g_base_wall_sec;   /* wall seconds at the instant of the push */
+static uint64_t g_base_tsc;        /* TSC read at that same instant           */
+static uint64_t g_tsc_hz;          /* kernel-calibrated rate; 0 = no push yet */
+
+void http_clock_set_base(uint64_t wall_sec, uint64_t base_tsc, uint64_t tsc_hz)
+{
+    /* Same band check src/lucas/clock.c applies to an externally supplied rate,
+     * and for the same reason: a rate of 0 does not make the clock inaccurate,
+     * it makes it stopped, and this is the one entry point that could install
+     * one. A wall_sec before the boot epoch is likewise refused — it would put
+     * the HTTP face BEHIND the guest's own date, which is the incoherence this
+     * whole change exists to remove. */
+    if (tsc_hz < 500000000ULL || tsc_hz > 10000000000ULL) return;
+    if (wall_sec < LUCAS_CLOCK_EPOCH_SEC) return;
+    g_base_wall_sec = wall_sec;
+    g_base_tsc      = base_tsc;
+    g_tsc_hz        = tsc_hz;
+}
+
+static uint64_t http_now_sec(void)
+{
+    if (g_tsc_hz == 0) return LUCAS_CLOCK_EPOCH_SEC;   /* push never landed */
+#if defined(__x86_64__) || defined(__i386__)
+    uint64_t now = __builtin_ia32_rdtsc();
+#else
+    uint64_t now = g_base_tsc;
+#endif
+    if (now < g_base_tsc) return g_base_wall_sec;      /* migrated/reset TSC */
+    return g_base_wall_sec + (now - g_base_tsc) / g_tsc_hz;
+}
+
+/* days -> y/m/d, civil calendar, valid for the whole range we can reach.
+ * The shift-to-March form: it puts the leap day at the END of the year, so the
+ * month-length irregularity stops interacting with the leap rule. */
+static void http_civil_from_days(int64_t z, int *y, unsigned *m, unsigned *d)
+{
+    z += 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned doe = (unsigned)(z - era * 146097);              /* [0,146096] */
+    const unsigned yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365;
+    const int64_t  yy  = (int64_t)yoe + era * 400;
+    const unsigned doy = doe - (365*yoe + yoe/4 - yoe/100);         /* [0,365]    */
+    const unsigned mp  = (5*doy + 2)/153;                           /* [0,11]     */
+    *d = doy - (153*mp+2)/5 + 1;
+    *m = mp < 10 ? mp+3 : mp-9;
+    *y = (int)(yy + (*m <= 2));
+}
+
+/* RFC 9110 §5.6.7 IMF-fixdate: "Wed, 11 Feb 2026 15:03:12 GMT". Exactly 29
+ * characters plus the terminator, which is why the buffer is 30. Exposed so a
+ * gate can check it against an independent oracle instead of against itself. */
+void http_date_format(uint64_t epoch_sec, char out[30])
+{
+    static const char *const wd[] = {"Thu","Fri","Sat","Sun","Mon","Tue","Wed"};
+    static const char *const mo[] = {"Jan","Feb","Mar","Apr","May","Jun",
+                                     "Jul","Aug","Sep","Oct","Nov","Dec"};
+    const int64_t  days = (int64_t)(epoch_sec / 86400ULL);
+    const unsigned sod  = (unsigned)(epoch_sec % 86400ULL);
+    int y; unsigned m, d;
+    http_civil_from_days(days, &y, &m, &d);
+    /* 1970-01-01 was a Thursday, hence the table's origin. */
+    snprintf(out, 30, "%s, %02u %s %04d %02u:%02u:%02u GMT",
+             wd[(size_t)(((days % 7) + 7) % 7)], d, mo[m-1], y,
+             sod/3600, (sod/60)%60, sod%60);
+}
 
 /* Stock nginx index.html, byte-faithful (1.24+ ships the color-scheme block). */
 static const char k_index_html[] =
@@ -89,17 +174,21 @@ static uint32_t build_resp(uint8_t *out, uint32_t outmax, int head_only,
                            const char *extra, const char *body)
 {
     size_t blen = strlen(body);
+    char datebuf[30];
+    http_date_format(http_now_sec(), datebuf);
+    /* The header ORDER is fingerprint surface (nginx emits Server before Date),
+     * so Date stays exactly where it was; only its value moved. */
     int n = snprintf((char *)out, outmax,
         "HTTP/1.1 %s\r\n"
         "Server: " NGINX_VER "\r\n"
-        "Date: Mon, 01 Jun 2026 00:00:00 GMT\r\n"
+        "Date: %s\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %zu\r\n"
         "%s"
         "Connection: keep-alive\r\n"
         "\r\n"
         "%s",
-        status, ctype, blen, extra, head_only ? "" : body);
+        status, datebuf, ctype, blen, extra, head_only ? "" : body);
     if (n < 0) return 0;
     return (uint32_t)((size_t)n < outmax ? (size_t)n : outmax - 1);
 }
@@ -157,7 +246,14 @@ uint32_t http_route(const uint8_t *req, uint32_t reqlen, uint8_t *out, uint32_t 
      * Last-Modified and Content-Length gets a match. */
     if (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0)
         return build_resp(out, outmax, is_head, "200 OK", "text/html",
-            "Last-Modified: Tue, 11 Feb 2026 15:03:12 GMT\r\n"
+            /* Wed, not Tue.  0x698c9a30 = 1770822192, and that epoch is a
+             * WEDNESDAY.  The comment above promises the ETag is derived from
+             * this Last-Modified, so a fingerprinter that recomputes the weekday
+             * from the ETag's own hex mtime catches the contradiction in a
+             * single request -- the tree was refuting itself.  The date, time
+             * and ETag are all correct and unchanged; only the weekday name was
+             * wrong. */
+            "Last-Modified: Wed, 11 Feb 2026 15:03:12 GMT\r\n"
             "ETag: \"698c9a30-267\"\r\n"
             "Accept-Ranges: bytes\r\n",
             k_index_html);

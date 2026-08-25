@@ -111,7 +111,12 @@ clean(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ALOG"; }
 # una línea que contiene BGPID= y un literal $BG. Se filtra a dígitos puros.
 val(){ clean | sed -n "s/^$1=\([0-9][0-9]*\)$/\1/p" | head -1; }
 BG=$(val BGPID); SELF=$(val SELFPID)
-COMM=$(clean | sed -n 's/^BGCOMM=\([A-Za-z0-9_./-]*\)$/\1/p' | head -1)
+# `.*`, no una clase de caracteres. La primera versión sólo capturaba algo que
+# YA pareciera un comm, así que la respuesta equivocada más interesante --
+# "cat: can't open '/proc/43465/comm'" -- no matcheaba nada y el gate salía
+# INCONCLUSIVE en vez de FAIL. Un extractor que sólo reconoce las respuestas
+# aceptables no puede reportar una inaceptable.
+COMM=$(clean | sed -n 's/^BGCOMM=\(.*\)$/\1/p' | head -1)
 K0=$(clean | sed -n 's/^KILL0RC=\([0-9]*\)$/\1/p' | head -1)
 
 echo "  observado · BGPID=${BG:-<none>} SELFPID=${SELF:-<none>} BGCOMM=${COMM:-<none>} KILL0RC=${K0:-<none>}"
