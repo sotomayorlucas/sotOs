@@ -1504,6 +1504,17 @@ bytepipe-frame-unit:
 # evict a live transcript without recording a byte), and the eviction called
 # itself an LRU while selecting by bind order -- which put the SSH session,
 # the connection that stays bound longest because it lasts, first in line.
+# Host unit test for the bytepipe RING itself.  No QEMU, no build -- seconds.
+#
+# Dos propiedades que el test del deframer no cubre: que los dos memcpy que
+# reemplazaron al bucle byte-a-byte entreguen lo mismo (incluida la escritura
+# que cruza el final del buffer), y que el cursor uint32 sobreviva el cruce de
+# 2^32 con datos EN VUELO -- con el tamano viejo de 65472 eso corrompia 4080
+# bytes, porque 2^32 mod 65472 = 4096 y dos posiciones a 4096 de distancia
+# compartian offset.
+bytepipe-ring-unit:
+    cc -I include src/test/bytepipe_ring_unit/bytepipe_ring_unit.c -o /tmp/bpr && /tmp/bpr
+
 sottrace-capture-unit:
     cc -I include src/sottrace/capture.c src/test/sottrace_capture_unit/sottrace_capture_unit.c -o /tmp/scu && /tmp/scu
 

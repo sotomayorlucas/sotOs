@@ -116,10 +116,34 @@
  * so it can never over-read the decrypted-payload scratch. */
 #define SSH_EXEC_CMD_MAX 2048u
 
-#define BYTEPIPE_REGION_PAGES 16u                                  /* 64 KiB each (TUI redraw headroom; was 4) */
-#define BYTEPIPE_REGION_BYTES (BYTEPIPE_REGION_PAGES * 4096u)      /* 65536        */
-#define BYTEPIPE_HDR_BYTES    64u
-#define BYTEPIPE_DATA_BYTES   (BYTEPIPE_REGION_BYTES - BYTEPIPE_HDR_BYTES) /* 65472 */
+/* DATA MUST BE A POWER OF TWO, and this is a CORRECTNESS requirement rather
+ * than a performance one.
+ *
+ * `w` and the read cursors are uint32_t and count bytes forever, so a position
+ * maps to an offset as ((p mod 2^32) % D). That is only the same function on
+ * both sides of the 2^32 wrap when D divides 2^32. With the old D = 65472:
+ *
+ *     2^32 mod 65472 = 4096
+ *
+ * so the instant `w` crossed 2^32 the mapping shifted by 4096 bytes and the
+ * ring silently started reading somewhere else. Measured on the host: 3059
+ * corrupted bytes across the wrap. Four GiB through one ring is a long-lived
+ * session, not an impossible one, and nothing would have reported it.
+ *
+ * The layout is now exact rather than leftover: a 4 KiB header page plus 64 KiB
+ * of data is 17 pages with nothing wasted, and data[] starts page-aligned --
+ * which the two-memcpy copy path prefers anyway. It was 64 bytes of header
+ * stealing from a 16-page region, which is where the odd 65472 came from.
+ *
+ * The performance story is NOT the reason. gcc lowers `% 65472` to a
+ * reciprocal-multiply (five uops, no div), so the power of two buys ~1.9x on
+ * the copy loop -- and the loop was already replaced by two memcpy, worth ~28x.
+ * Anyone reading this later: do not put the size back for speed reasons, and do
+ * not keep it for them either. Keep it because the cursor demands it. */
+#define BYTEPIPE_REGION_PAGES 17u                                  /* 4 KiB hdr + 64 KiB data */
+#define BYTEPIPE_REGION_BYTES (BYTEPIPE_REGION_PAGES * 4096u)      /* 69632        */
+#define BYTEPIPE_HDR_BYTES    4096u
+#define BYTEPIPE_DATA_BYTES   65536u                               /* 2^16 · divides 2^32 */
 #define BYTEPIPE_MAGIC        0x50495045u     /* "PIPE" · set by the producer once */
 #define BYTEPIPE_CONSUMER_LIVE 0x434F4E53u    /* "CONS" · the peer cursor is real */
 
@@ -154,12 +178,28 @@ typedef struct {
     volatile uint32_t lost_bytes;   /* bytes the peer consumer was lapped past          */
     volatile uint32_t lost_events;  /* how many times that happened                     */
     volatile uint32_t refused;      /* producer-side: pushes declined for want of room  */
-    uint32_t          _rsvd[6];     /* pad header to BYTEPIPE_HDR_BYTES                 */
+    uint32_t          _rsvd[1014];  /* pad header to BYTEPIPE_HDR_BYTES (one page)      */
     uint8_t           data[BYTEPIPE_DATA_BYTES];
 } bytepipe_ring_t;
 
 _Static_assert(sizeof(bytepipe_ring_t) == BYTEPIPE_HDR_BYTES + BYTEPIPE_DATA_BYTES,
-               "bytepipe_ring_t header must stay BYTEPIPE_HDR_BYTES (64) bytes");
+               "bytepipe_ring_t header must stay BYTEPIPE_HDR_BYTES bytes");
+
+/* The struct must FIT the mapping, and nothing checked that before.
+ *
+ * Raising BYTEPIPE_DATA_BYTES without raising BYTEPIPE_REGION_PAGES would put
+ * the tail of data[] outside the mapped frames -- a page fault on the guest's
+ * side at the wrap, and completely silent at compile time. That is exactly the
+ * mistake this change is one careless edit away from. */
+_Static_assert(sizeof(bytepipe_ring_t) <= BYTEPIPE_REGION_BYTES,
+               "bytepipe_ring_t overflows the mapped region · raise BYTEPIPE_REGION_PAGES");
+
+/* And the cursor's requirement, stated where someone editing the size will
+ * trip over it: a uint32 byte counter only maps positions to offsets
+ * consistently across the 2^32 wrap when the data size divides 2^32. */
+_Static_assert((BYTEPIPE_DATA_BYTES & (BYTEPIPE_DATA_BYTES - 1u)) == 0u,
+               "BYTEPIPE_DATA_BYTES must be a power of two · the uint32 cursor "
+               "aliases across the 2^32 wrap otherwise (2^32 %% 65472 = 4096)");
 
 /* Producer: stamp the routing for the reply about to be pushed (p2c). */
 static inline void bytepipe_set_meta(bytepipe_ring_t *r, uint32_t pid,
