@@ -123,10 +123,30 @@ void sotfs_wal_init(sotfs_storage_t *storage) {
  *
  * Compiled out entirely unless the flag is set, and the flag makes the build
  * announce itself as not deployable. */
+#ifdef SOTOS_WAL_TEAR_NTH
+/* SINGLE-SHOT PER IMAGE · armed only when the WAL was EMPTY at mount.
+ *
+ * Without this the instrument cannot measure the thing it exists to measure.
+ * The gate cuts, then reboots the SAME image, and the reboot re-runs the same
+ * workload -- so it reaches seq=N again and halts again. Measured: with the
+ * current frame order the reboot's replay stops clean at seq=5 and leaves the
+ * cursor ON frame 6's slot, so the re-appended frame 6 re-triggers the tear and
+ * the box never finishes booting. With the OLD order the header survived, the
+ * cursor moved PAST it and g_wal_seq advanced to 7, so the tear did NOT re-fire
+ * and that boot ran to completion.
+ *
+ * That asymmetry is an artifact of the instrument, not of the defect, and it
+ * pointed the wrong way: the DEFECTIVE order looked like the healthy one.
+ * Arming only on an empty WAL makes the first boot the only boot that can cut,
+ * so both orders reboot to completion and the ONLY surviving difference is
+ * whether the replay reports a torn record -- which is the actual assertion. */
+static int g_tear_armed = 0;
+#endif
+
 static void wal_tear_point(uint64_t seq)
 {
 #ifdef SOTOS_WAL_TEAR_NTH
-    if (seq == (uint64_t)(SOTOS_WAL_TEAR_NTH)) {
+    if (g_tear_armed && seq == (uint64_t)(SOTOS_WAL_TEAR_NTH)) {
         printf("[wal] TEST TEAR · halting between the two writes of frame seq=%lu\n",
                (unsigned long)seq);
         /* Spin rather than exit, and rather than `cli; hlt`.
@@ -324,6 +344,16 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
      * appends overwrite the partial / zeroed tail. */
     g_wal_cursor = off;
     if (last_seq >= g_wal_seq) g_wal_seq = last_seq + 1;
+
+#ifdef SOTOS_WAL_TEAR_NTH
+    /* Arm the tear only on a virgin WAL · see wal_tear_point() for why. This
+     * runs at mount, before any append, so the decision is made once per boot
+     * off the on-disk state and cannot be re-armed by this boot's own writes. */
+    g_tear_armed = (applied == 0 && torn == 0 && last_seq == 0);
+    printf("[wal] TEST TEAR %s · WAL was %s at mount\n",
+           g_tear_armed ? "armed" : "disarmed",
+           g_tear_armed ? "empty" : "non-empty");
+#endif
 
     printf("[wal] replay applied %u records · torn %u · last_seq=%lu cursor=%lu\n",
            applied, torn, (unsigned long)last_seq, (unsigned long)g_wal_cursor);

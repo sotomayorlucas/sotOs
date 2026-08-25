@@ -18,7 +18,14 @@
 # QUÉ AFIRMA
 #   CORTÓ     · el marcador del inyector aparece. Sin esto el gate mata un boot
 #               normal y no prueba nada. Si el seq nunca se alcanza lo dice.
-#   MONTA     · tras el corte el sistema vuelve a arrancar.
+#   UN-TIRO   · el inyector NO volvió a disparar en el rearranque. La primera
+#               versión de este gate no lo comprobaba y por eso MONTA no medía
+#               nada: el rearranque volvía a frenar en el mismo seq, y encima
+#               sólo con el orden NUEVO -- ver el bloque de UN-TIRO más abajo.
+#   MONTA     · tras el corte el sistema vuelve a arrancar. Requiere que el
+#               boot() levante red: la primera versión no pasaba -netdev, así
+#               que 'N2 inbound LISTEN' no podía aparecer NUNCA y esta línea
+#               daba FAIL en las dos direcciones sin mirar nada.
 #   SIN-TORN  · el replay no reporta un frame roto. Es la aserción:
 #                 orden nuevo  · payload sin cabecera -> el frame no existe,
 #                                el escaneo corta limpio
@@ -30,6 +37,7 @@ set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
 OUT="${OUT:-$HOME/sotOs-gate-logs/wal-tear}"
+PORT="${PORT:-18193}"
 IMG=build/images/sotfs.img
 
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
@@ -75,6 +83,8 @@ boot() {   # boot <log> <matar-al-ver-el-marcador: 1|0>
       -initrd build/images/sotOs-root-image-x86_64-pc99 \
       -drive file="$OUT/sotfs.img",format=raw,if=none,id=sd0 \
       -device virtio-blk-pci,drive=sd0 \
+      -netdev user,id=net0,hostfwd=tcp::${PORT}-:22 \
+      -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
       < /dev/null > "$slog" 2>&1 &
     local qpid=$!
     if [ "$cut" = "1" ]; then
@@ -116,6 +126,28 @@ echo "[wal-tear] rearrancando sobre la misma imagen..."
 boot "$OUT/reboot.log" 0
 
 fail=0
+
+# UN SOLO DISPARO · sin esto MONTA no mide nada.
+#
+# El rearranque re-corre la misma carga, así que vuelve a alcanzar el seq del
+# inyector y vuelve a frenar -- pero SÓLO con el orden nuevo, porque con el
+# viejo la cabecera sobrevivió, el cursor pasó de largo y el seq ya iba en 7.
+# Medido: esa asimetría es del INSTRUMENTO y apuntaba al revés (el orden
+# defectuoso parecía el sano). El inyector se arma sólo si el WAL estaba vacío
+# al montar, así que el rearranque tiene que reportarse DESARMADO.
+if LC_ALL=C grep -qa 'TEST TEAR disarmed' "$OUT/reboot.log"; then
+  echo "  UN-TIRO  · el rearranque encontró el WAL no vacío y NO volvió a cortar"
+elif LC_ALL=C grep -qa 'halting between the two writes' "$OUT/reboot.log"; then
+  echo "INCONCLUSIVE · el inyector volvió a disparar en el rearranque."
+  echo "               El build no lleva el armado por WAL-vacío, así que este"
+  echo "               gate no puede distinguir 'no montó por el inyector' de"
+  echo "               'no montó porque el WAL quedó inconsistente'."
+  exit 2
+else
+  echo "INCONCLUSIVE · el rearranque no reportó el estado del inyector."
+  exit 2
+fi
+
 if LC_ALL=C grep -qa 'N2 inbound LISTEN' "$OUT/reboot.log"; then
   echo "  MONTA    · arrancó y llegó a LISTEN"
 else
