@@ -350,7 +350,12 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
      * runs at mount, before any append, so the decision is made once per boot
      * off the on-disk state and cannot be re-armed by this boot's own writes. */
     g_tear_armed = (applied == 0 && torn == 0 && last_seq == 0);
-    printf("[wal] TEST TEAR %s · WAL was %s at mount\n",
+    /* Marcador PROPIO, y no un prefijo del marcador de corte. El gate espera el
+     * corte con un grep de 'TEST TEAR', así que compartir ese prefijo hacía que
+     * matcheara ESTA línea --emitida al montar, mucho antes del frame-- y matara
+     * QEMU en un instante cualquiera: justo el kill al azar que el inyector
+     * existe para reemplazar. */
+    printf("[wal] TEAR-ARM %s · WAL was %s at mount\n",
            g_tear_armed ? "armed" : "disarmed",
            g_tear_armed ? "empty" : "non-empty");
 #endif

@@ -18,6 +18,10 @@
 # QUÉ AFIRMA
 #   CORTÓ     · el marcador del inyector aparece. Sin esto el gate mata un boot
 #               normal y no prueba nada. Si el seq nunca se alcanza lo dice.
+#               Se ancla en 'halting between the two writes' y NO en "TEST TEAR":
+#               el mensaje de armado empezaba con ese mismo prefijo y se emite AL
+#               MONTAR, así que el bucle de espera cortaba ahí -- un kill en un
+#               instante cualquiera, justo lo que el inyector viene a reemplazar.
 #   UN-TIRO   · el inyector NO volvió a disparar en el rearranque. La primera
 #               versión de este gate no lo comprobaba y por eso MONTA no medía
 #               nada: el rearranque volvía a frenar en el mismo seq, y encima
@@ -89,7 +93,7 @@ boot() {   # boot <log> <matar-al-ver-el-marcador: 1|0>
     local qpid=$!
     if [ "$cut" = "1" ]; then
         for i in $(seq 1 180); do
-            LC_ALL=C grep -qa 'TEST TEAR' "$slog" && break
+            LC_ALL=C grep -qa 'halting between the two writes' "$slog" && break
             kill -0 $qpid 2>/dev/null || break
             sleep 1
         done
@@ -104,7 +108,7 @@ boot() {   # boot <log> <matar-al-ver-el-marcador: 1|0>
 echo "[wal-tear] arrancando hasta el punto de corte..."
 boot "$OUT/cut.log" 1
 
-LC_ALL=C grep -qa 'TEST TEAR' "$OUT/cut.log" || {
+LC_ALL=C grep -qa 'halting between the two writes' "$OUT/cut.log" || {
   echo "INCONCLUSIVE · el inyector nunca disparó."
   # Las tres causas se distinguen, en vez de dar un mensaje que las mezcle.
   if LC_ALL=C grep -qa "capacity exhausted" "$OUT/cut.log"; then
@@ -135,7 +139,7 @@ fail=0
 # Medido: esa asimetría es del INSTRUMENTO y apuntaba al revés (el orden
 # defectuoso parecía el sano). El inyector se arma sólo si el WAL estaba vacío
 # al montar, así que el rearranque tiene que reportarse DESARMADO.
-if LC_ALL=C grep -qa 'TEST TEAR disarmed' "$OUT/reboot.log"; then
+if LC_ALL=C grep -qa 'TEAR-ARM disarmed' "$OUT/reboot.log"; then
   echo "  UN-TIRO  · el rearranque encontró el WAL no vacío y NO volvió a cortar"
 elif LC_ALL=C grep -qa 'halting between the two writes' "$OUT/reboot.log"; then
   echo "INCONCLUSIVE · el inyector volvió a disparar en el rearranque."

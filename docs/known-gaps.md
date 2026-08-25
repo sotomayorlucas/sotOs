@@ -1551,6 +1551,118 @@ lockstep, so nothing was ever in flight across the boundary, and it reported zer
 corruption against the OLD size. A green that meant nothing. The defect needs
 data held across the wrap, which is the whole point of the property.
 
+## 9 · FIXED · sotfs persistence
+
+Four fixes across the WAL and the block allocator. Two of the roadmap's premises
+named the wrong thing again — and one of the four cost **three measurement
+attempts, two of which measured nothing and a third whose instrument pointed
+backwards**. That last part is the most useful thing in this section.
+
+### 9a · a WAL frame's header was written BEFORE its payload
+
+A frame is a 24-byte outer header plus a payload. The header is what makes the
+slot visible to the replay iterator — it decides "there is a record here" from
+`seq != 0` — and the CRC covers **only the payload**, so those 24 bytes are
+unprotected. Written header-first, a cut between the two writes left a header
+with plausible `seq`/`kind`/`len` over a payload that was never written: a record
+asserting something that never happened. Payload first, header last: now a cut
+leaves a payload nobody can see, the scan stops clean, and the next append
+overwrites it.
+
+**Two of the three attempts to measure this measured nothing.**
+
+- `kill -9` at a random instant. The window is one virtio round-trip, microseconds
+  wide. Three cuts across ~180 files each hit it zero times, so the crash gate
+  passed **identically against both frame orders** and demonstrated nothing.
+- The second attempt zeroed nothing. `truncate -s 528M` on a file already that
+  size is a no-op, so the WAL region kept its contents across builds and was
+  FULL — `capacity exhausted` on every append, no frames to tear, and a gate that
+  passed trivially in both directions again.
+- The third used a deterministic injector (`-DSotOsWalTearNth=N`, which halts
+  between the two writes) plus a `dd` zeroing of the region. That produced the
+  difference, on the same image, cut at the same `seq`:
+
+```
+DESPUÉS (header last)   replay applied 2 records · torn 0 · last_seq=5 cursor=281020280
+ANTES   (header first)  CRC mismatch · skip torn record · off=281020280 seq=6 kind=0x7
+                        replay applied 2 records · torn 1 · last_seq=6 cursor=281021128
+```
+
+**And two of that gate's own assertions were broken, both toward a false
+reading.** `MONTA` could never pass: `boot()` did not pass `-netdev`, so the
+marker it required (`N2 inbound LISTEN`) is never emitted — it reported FAIL
+against both orders while looking at nothing. Worse, the injector re-fired on the
+reboot **asymmetrically**: the reboot re-runs the same workload and reaches the
+same `seq`, but only under the NEW order, because under the old one the header
+survived, the cursor moved past it and `g_wal_seq` was already at 7. So the
+*defective* order was the one that booted to completion. Read off the summary
+line alone, the instrument pointed backwards.
+
+`wal_tear_point()` now arms only when the WAL was empty at mount — a decision the
+replay makes before any append can change it — so the first boot is the only boot
+that can cut, both orders reboot to completion, and the only surviving difference
+is whether the replay reports a torn record. That is the assertion.
+
+### 9b · deleting a file never returned its blocks to the bitmap
+
+The roadmap said "the bitmap is not reset when it should be". The opposite: the
+bitmap resets correctly on format, reads back correctly on mount, and
+`sotfs_blk_free` is correct and already unit-tested. What never happened was the
+free. `sotfs_free_file_storage` cleared the in-memory mapping and threw
+`disk_blk` away, so the allocation bit stayed set forever.
+
+A leak, not corruption — no in-use block is ever marked free — but a permanent
+one: the data heap only ever shrinks, and a guest that writes and deletes in a
+loop eventually cannot write at all. A real Linux does not run out of disk
+because you deleted things, so this is a tell as well as a bug.
+
+And it was the common path, not an edge case. `sotfs_blk_free` had exactly ONE
+caller in the tree (`sotfs_free_block`), which had exactly ONE caller (the SSH
+session reap on disconnect). `rm` at tier 0, `rm` inside a session, every
+`O_TRUNC`, every delete-on-last-close — all of them arrive at
+`sotfs_free_file_storage` and leaked. The path that did work already carried the
+comment explaining what the other was missing.
+
+### 9c · the WAL's append cap was the end of the DEVICE, not of its region
+
+Also not where the roadmap pointed: the partition guards exist and are good in 5
+of 6 regions — a per-binary check in the binstore, four guards in the sysroot,
+seven `_Static_assert`s forcing the image to tile with no gap and no overlap. The
+packer's comment even records that this class of defect happened once and was
+closed ("chocodoom ran 60 MiB into the sysroot and its tail came back as
+`mtio.h`").
+
+The one missing guard was `sotfs_wal_append`, which took its cap from the
+*backend's* capacity — 528 MiB, the whole image — while the WAL region is 4 MiB
+ending at 272 MiB. The cursor could walk out of the WAL and into the data heap
+behind it. The twin route (`sotfs_wal_log_payload`) had always used the region
+end: the two append paths disagreed and only one was right.
+
+Both terms now, in both routes — `min(region end, device capacity)`. The device
+term is load-bearing on the 64 KiB RAM fallback: drop it and an append there
+passes this check and fails inside the backend instead, losing the
+`WAL_FULL_DROP` audit event and its triage line.
+
+### 9d · `sotfs_wal_flush()` did not flush the thing that holds the data
+
+It invoked the storage backend's `flush`, which on virtio-blk is a stub — feature
+negotiation is skipped, so `VIRTIO_BLK_T_FLUSH` is never sent — while
+`sotfs_blk_flush`, which writes back the block cache, was never called. The
+function named after the durability boundary did not reach the data. It now calls
+both.
+
+### Still open
+
+- **The WAL never wraps and never compacts.** It is append-only with a monotonic
+  cursor, `CHECKPOINT` only appends another record, and the region is 4 MiB. Once
+  full, every append is rejected (`capacity exhausted`) and journalling stops
+  **permanently** — no metadata survives a reboot from then on, silently. This is
+  what made the second measurement attempt above pass against a WAL that was
+  accepting no writes at all.
+- **`VIRTIO_BLK_T_FLUSH` is still not negotiated** (`storage_virtio_blk.c`:
+  "skipped for Phase 2d minimal"). So 9d makes the WAL survive a guest crash and a
+  QEMU kill, which is what the gate measures — but not the host losing power.
+
 ## Reproducing
 
 ```
