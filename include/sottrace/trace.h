@@ -31,7 +31,11 @@ typedef struct {
     uint16_t _pad;
     uint32_t len;         /* IN bytes stored (<= CAP) */
     uint32_t dropped;     /* IN bytes seen past CAP */
-    uint32_t bound;       /* monotonic bind-order, for LRU eviction (0 = free) */
+    uint32_t bound;       /* monotonic LAST-USE stamp, for LRU eviction (0 = free).
+                           * Was bind-order only, which made the eviction a FIFO
+                           * and put the longest-lived session first in line —
+                           * see the comment in sottrace/capture.c. Refreshed on
+                           * every append; read nowhere but that file. */
     uint8_t  buf[SOTTRACE_CAPTURE_CAP];        /* IN stream */
     uint32_t len_out;     /* OUT bytes stored (<= CAP) */
     uint32_t dropped_out; /* OUT bytes seen past CAP */

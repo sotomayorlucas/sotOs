@@ -3692,6 +3692,22 @@ int main(int argc, char *argv[]) {
             extern bool lucas_egress_inflight(void);
             (void)sotnet_poll();
             tcp_timer_tick();
+            /* HTTP `Date` time base · retry the push to net-synth.
+             *
+             * Here as well as in the fault loop because the two idle branches
+             * cover different halves of a boot: orch_fault_loop only runs while
+             * a sotbox is alive, and a scanner hitting :80 on a fresh boot --
+             * the exact case the Date matters for -- reaches THIS loop and not
+             * that one.
+             *
+             * NOTE, against the comment above: this one DOES touch the IPC
+             * buffer, unlike its neighbours. It is safe precisely here because
+             * op == 0 means the NBRecv found nothing, so there is no message in
+             * flight to clobber, and the next iteration's NBRecv overwrites the
+             * MRs before anything reads them. It is bounded and self-disarming
+             * (see orch_synth_time_push_retry). */
+            extern void orch_synth_time_push_retry(void);
+            orch_synth_time_push_retry();
             /* IRQ-driven virtio-net RX · POC (step 2): non-blocking poll of the
              * virtio-net IRQ Notification.  When it fired, the device has RX/TX
              * progress — read the ISR (deasserts the level INTx), log, and Ack to

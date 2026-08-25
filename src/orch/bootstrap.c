@@ -83,6 +83,78 @@ static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)
 static allocman_t *g_allocman = NULL;
 static vka_t       g_vka;
 
+/* ---- HTTP `Date` time base · pushed to net-synth, with a bounded retry -----
+ *
+ * seL4_NBSend DISCARDS the message when the receiver is not blocked in Recv,
+ * and that is exactly what happened to the first version of this: orch sent the
+ * entropy push and the time push back to back, net-synth was still handling the
+ * entropy, and the serial log recorded the whole story in three lines --
+ *
+ *   [orch] entropy pushed to net-synth · 40 bytes
+ *   [orch] time pushed to net-synth · wall=... tsc_hz=...
+ *   [synth-srv] CSPRNG seeded · running TLS selftest
+ *
+ * -- orch reporting a send that nobody was there to receive, and net-synth
+ * never logging the time base at all. The HTTP Date silently kept its fallback.
+ *
+ * So retry from the fault loop's idle branch. The push is idempotent (net-synth
+ * just re-installs the base) and the values are re-read on each attempt, so a
+ * later one is not a stale copy of an earlier one -- it is a better one.
+ * Bounded, because an unbounded retry would be an NBSend in a hot loop for the
+ * life of the boot, and because if fifty attempts spread across the early loop
+ * all miss, something is wrong that a fifty-first will not fix. */
+static seL4_CPtr g_time_push_ep    = 0;
+static int       g_time_push_left  = 0;
+
+static void orch_synth_time_push_once(const char *why)
+{
+    int64_t  wsec = 0, wnsec = 0;
+    uint64_t hz = 0; const char *hsrc = 0;
+    lucas_now_realtime(&wsec, &wnsec);
+    lucas_clock_report(&hz, &hsrc);
+    uint64_t tsc = lucas_clock_now_tsc();
+    if (hz == 0 || wsec <= 0) {
+        printf("[orch] time NOT pushed (%s) · wall=%lld hz=%llu "
+               "· net-synth Date falls back to the boot epoch\n",
+               why, (long long)wsec, (unsigned long long)hz);
+        g_time_push_left = 0;                 /* no rate · retrying cannot help */
+        return;
+    }
+    seL4_SetMR(0, (seL4_Word)wsec);
+    seL4_SetMR(1, (seL4_Word)tsc);
+    seL4_SetMR(2, (seL4_Word)hz);
+    seL4_NBSend(g_time_push_ep,
+                seL4_MessageInfo_new(ORCH_OP_TIME_PUSH, 0, 0, ORCH_TIME_WORDS));
+    /* Deliberately NOT logged as "pushed": NBSend cannot tell us whether anyone
+     * received it, and claiming delivery it cannot observe is what made the
+     * first version look healthy while the Date stayed frozen. net-synth logs
+     * the arrival; that line is the evidence, and it is on the other side. */
+    printf("[orch] time push attempt (%s) · wall=%lld tsc_hz=%llu (%s)\n",
+           why, (long long)wsec, (unsigned long long)hz, hsrc ? hsrc : "?");
+}
+
+void orch_synth_time_push_arm(seL4_CPtr sep)
+{
+    if (sep == 0) return;
+    g_time_push_ep   = sep;
+    g_time_push_left = 8;
+    orch_synth_time_push_once("bootstrap");
+}
+
+void orch_synth_time_push_retry(void)
+{
+    if (g_time_push_left <= 0 || g_time_push_ep == 0) return;
+    /* SPACED.  Eight attempts back to back would all land inside the same
+     * window in which net-synth is busy — which is the entire reason the first
+     * one was dropped. The fault loop's idle branch spins fast, so counting
+     * passes is the cheapest clock available here and 4096 of them is long
+     * enough for the receiver to have gone back to Recv. */
+    static uint32_t pass;
+    if ((++pass & 0xFFFu) != 0) return;
+    --g_time_push_left;
+    orch_synth_time_push_once("retry");
+}
+
 int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 {
     if (bs->untyped_count == 0) {
@@ -459,31 +531,8 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
              * missing push only costs accuracy — net-synth falls back to the
              * boot epoch, which is the same date the guest's own `date` reports.
              *
-             * The rate is the seL4 kernel's PIT calibration, which is the whole
-             * point: net-synth CAN read rdtsc, it just cannot know what a tick
-             * is worth. Sending the counter without the rate would be the
-             * drifting clock the old fixed string was chosen over. */
-            {
-                int64_t  wsec = 0, wnsec = 0;
-                uint64_t hz = 0; const char *hsrc = 0;
-                lucas_now_realtime(&wsec, &wnsec);
-                lucas_clock_report(&hz, &hsrc);
-                uint64_t tsc = lucas_clock_now_tsc();
-                if (hz != 0 && wsec > 0) {
-                    seL4_SetMR(0, (seL4_Word)wsec);
-                    seL4_SetMR(1, (seL4_Word)tsc);
-                    seL4_SetMR(2, (seL4_Word)hz);
-                    seL4_NBSend(sep, seL4_MessageInfo_new(ORCH_OP_TIME_PUSH,
-                                                          0, 0, ORCH_TIME_WORDS));
-                    printf("[orch] time pushed to net-synth · wall=%lld tsc_hz=%llu (%s)\n",
-                           (long long)wsec, (unsigned long long)hz,
-                           hsrc ? hsrc : "?");
-                } else {
-                    printf("[orch] time NOT pushed · wall=%lld hz=%llu "
-                           "· net-synth Date falls back to the boot epoch\n",
-                           (long long)wsec, (unsigned long long)hz);
-                }
-            }
+             * Armed rather than sent once: see orch_synth_time_push_retry. */
+            orch_synth_time_push_arm(sep);
         }
     }
 

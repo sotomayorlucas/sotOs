@@ -458,13 +458,22 @@ int main(int argc, char *argv[]) {
                 uint64_t btsc = (uint64_t)seL4_GetMR(1);
                 uint64_t hz   = (uint64_t)seL4_GetMR(2);
                 http_clock_set_base(wall, btsc, hz);
-                /* Print the DATE, not the seconds.  A clock nobody reads back
-                 * in the units it will be shown in is how src/lucas/clock.c
+                /* Logged ONCE.  orch retries the push because NBSend drops it
+                 * when we are busy, so this handler runs several times per boot
+                 * and a line each would be noise -- and worse, would make "the
+                 * base arrived" hard to see among repeats.
+                 *
+                 * Print the DATE, not the seconds. A clock nobody reads back in
+                 * the units it will be shown in is how src/lucas/clock.c
                  * carried a 16% rate error through two releases. */
-                char db[30];
-                http_date_format(wall, db);
-                printf("[synth-srv] time base installed · %s · tsc_hz=%llu\n",
-                       db, (unsigned long long)hz);
+                static int announced;
+                if (!announced) {
+                    announced = 1;
+                    char db[30];
+                    http_date_format(wall, db);
+                    printf("[synth-srv] time base installed · %s · tsc_hz=%llu\n",
+                           db, (unsigned long long)hz);
+                }
             } else {
                 printf("[synth-srv] time push too short (%lu words) · ignored\n",
                        (unsigned long)seL4_MessageInfo_get_length(info));

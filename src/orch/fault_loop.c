@@ -52,6 +52,7 @@ extern void lucas_timer_resume_parked(void);   /* wake a box parked on nanosleep
 extern void lucas_futex_timeout_scan(void);    /* expire timed FUTEX_WAITs */
 extern void orch_bytepipe_drain_in_p2c_pub(void); /* SSH replies flow while busybox runs */
 extern void orch_ssh_shell_kick_out(void);        /* wake net-synth to pump busybox stdout */
+extern void orch_synth_time_push_retry(void);     /* HTTP Date time base · bounded retry   */
 extern void kbd_poll(void);    /* virtio-keyboard · no-op if no device (headless) */
 extern void mouse_poll(void);  /* virtio-tablet  · no-op if no device · moves the cursor */
 extern int  g_doom_request;    /* M2 · operator typed 'doom' in the terminal */
@@ -97,6 +98,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
         (void)sotnet_poll();              /* inbound request bytes → in_c2p (net-synth)   */
         tcp_timer_tick();                 /* retransmit timers + idle/stuck-conn reaper    */
         orch_bytepipe_drain_in_p2c_pub(); /* net-synth replies → tcp_send_data (ALL conns) */
+        orch_synth_time_push_retry();     /* HTTP Date base · NBSend drops when busy      */
 
         /* Concurrent honey sessions · hoist any SHELL_START that arrived while
          * this dispatcher was already running.  The drain deliberately only
