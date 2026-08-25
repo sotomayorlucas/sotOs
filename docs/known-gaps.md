@@ -1705,9 +1705,20 @@ only signal arrives after the fact.
 
 - **The WAL never wraps and never compacts, and nobody notices when it stops.**
   It is append-only with a monotonic cursor, `CHECKPOINT` only appends another
-  record, and the region is 4 MiB — 58254 records at the 72-byte record size.
-  Once full, every append is rejected with `capacity exhausted` + a
-  `WAL_FULL_DROP` audit event and journalling stops **permanently**.
+  record, and the region is 4 MiB. Once full, every append is rejected with
+  `capacity exhausted` + a `WAL_FULL_DROP` audit event and journalling stops
+  **permanently**.
+
+  How many records fit depends entirely on the kind, and the spread is 12×:
+  a `procd_mut` frame is 24 + 48 = 72 bytes (58254 of them fit), but a
+  **filesystem** frame is 24 + `sizeof(sotfs_wal_record_t)` = 24 + 824 = 848
+  bytes, so only **4946** fit. The 824 comes from the record carrying
+  `name[128]`, `name2[128]` and `blob[512]` inline — and `blob` is **file
+  content**: `apply_record`'s `WRITE` case calls
+  `sotfs_file_write(g, fid, off, rec->blob, rec->blob_len)`. The data heap is
+  therefore not durable state in its own right; it is a cache rebuilt from the
+  WAL at mount, and every byte a guest writes must fit in these 4 MiB. There is
+  no `_Static_assert` pinning that 824, even though it sets the capacity.
 
   The reason that is silent rather than loud: **all 14 filesystem mutation sites
   in `src/lucas/backends_sotfs.c` discard the WAL's return value** — `unlink`,
