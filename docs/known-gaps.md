@@ -1667,6 +1667,40 @@ negotiation is skipped, so `VIRTIO_BLK_T_FLUSH` is never sent — while
 function named after the durability boundary did not reach the data. It now calls
 both.
 
+### 9e · the log said the record was journalled when the append was rejected
+
+All 8 per-kind emitters append, discard the return value, and print their
+`[wal] tx=… kind=…` line unconditionally. Same family as 9a — a record asserting
+something that never happened — except here it is not the WAL but the operator's
+evidence, which is where every gate in `tools/` reads from. Combined with the
+open item below, this means that once the WAL fills, all 8 lines keep looking
+exactly like a healthy run's while nothing whatsoever is recorded.
+
+The success line is byte-for-byte unchanged (the tag is the empty string), so
+nothing that greps it moves; the failure is marked in place rather than asserted
+and then retracted on a following line.
+
+### 9f · the full-WAL announcement drowned the log that was supposed to report it
+
+Both append paths printed a line **and** emitted an audit event on every rejected
+append. Since the WAL never wraps, the first rejection is the last state it will
+ever be in — so both grow without bound against a condition that no longer
+changes.
+
+It destroyed the evidence, measured: **33 of the 112 lines** of a smoke run's
+serial log were that one line, and `just smoke` pipes the suite through
+`tail -5`, so the recipe's five surviving lines were five copies of it and none
+of the suite's results. That is worse than silence: the log was loudest exactly
+where it was least informative.
+
+Now announced once — with what "exhausted" does not tell an operator, namely that
+it does not recover and that the guest sees nothing wrong meanwhile — with the
+rest counted and the total reported at `sotfs_wal_flush()`, the one function that
+claims to be a durability boundary. The audit event fires once too: the anomaly
+ring is bounded, so thousands of identical events push the real ones out. And
+replay now prints region occupancy with a WARN from 90%, because otherwise the
+only signal arrives after the fact.
+
 ### Still open
 
 - **The WAL never wraps and never compacts, and nobody notices when it stops.**
@@ -1690,10 +1724,20 @@ both.
   full history that a RAM-resident graph can re-serialize) plus one loud
   once-per-boot "persistence is off" signal instead of a per-append printf.
 
-  This gap is also what made the second measurement attempt above pass against a
-  WAL that was accepting no writes at all — the dev image had reached
-  4226496 bytes past the region base, i.e. it had already filled and walked out
-  (see 9c).
+  **This is the tree's current state, not a future risk.** The dev image's WAL
+  sits at 285212640 of 285212672 bytes — 32 bytes short of the cap — so a plain
+  `just smoke` runs the whole suite against a box that journals nothing:
+  `[procd] WAL snapshot · 0 proc_t record(s) durably logged`, and
+  `[orch] POWEROFF · WAL checkpoint+flush · rc=-28`. It is also what made the
+  second measurement attempt above pass against a WAL accepting no writes.
+
+  The tree already works around it, which is how long it has been true: about
+  **15 gates start with `rm -f build/images/sotfs.img`**, and `fs-gate.sh` says
+  why in as many words — "fresh rebuild (rm sotfs.img → clean data region +
+  WAL)". So the current answer to a full WAL is to delete the entire filesystem
+  image. Note that zeroing *only* the WAL region is not a smaller version of that
+  fix: the graph is rebuilt entirely from the WAL, so dropping it without the
+  data region leaves every allocated block owned by nobody.
 - **`VIRTIO_BLK_T_FLUSH` is still not negotiated** (`storage_virtio_blk.c`:
   "skipped for Phase 2d minimal"). So 9d makes the WAL survive a guest crash and a
   QEMU kill, which is what the gate measures — but not the host losing power.
