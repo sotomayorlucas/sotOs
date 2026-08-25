@@ -66,7 +66,7 @@ cc -O2 -static -no-pie -nostdlib -fno-stack-protector \
    echo "[protnone] INCONCLUSIVE · el fixture no compila en el anfitrión"
    sed 's/^/    /' "$OUT/cc.log"; exit 2; }
 "$OUT/protnone-host.bin" > "$OUT/host.txt" 2>&1
-HREF=$(sed -n 's/^\[protnone\] A-status=\([0-9-]*\) B-status=\([0-9-]*\)$/\1 \2/p' "$OUT/host.txt" | head -1)
+HREF=$(sed -n 's/^\[protnone\] A-status=\([0-9-]*\) B-status=\([0-9-]*\) C-status=\([0-9-]*\)$/\1 \2 \3/p' "$OUT/host.txt" | head -1)
 echo "[protnone] referencia Linux · $(sed -n 's/^\[protnone\] //p' "$OUT/host.txt" | tr '\n' ' ')"
 [ -n "$HREF" ] || { echo "[protnone] INCONCLUSIVE · la referencia no reportó estados"; exit 2; }
 grep -q '^\[protnone\] SYMMETRIC$' "$OUT/host.txt" || {
@@ -75,7 +75,11 @@ grep -q '^\[protnone\] SYMMETRIC$' "$OUT/host.txt" || {
 grep -q 'CHILD-SURVIVED' "$OUT/host.txt" && {
   echo "[protnone] INCONCLUSIVE · en Linux una sonda SOBREVIVIÓ a su lectura de"
   echo "           PROT_NONE. El fixture no mide lo que dice medir."; exit 2; }
-echo "[protnone] referencia OK · en Linux ninguna sobrevive y las dos coinciden"
+grep -q '^\[protnone\] FORK-PRESERVES$' "$OUT/host.txt" || {
+  echo "[protnone] INCONCLUSIVE · en Linux fork NO preserva la protección · no hay"
+  echo "           preservación que exigirle a sotOs."; exit 2; }
+echo "[protnone] referencia OK · en Linux ninguna sobrevive, las dos vías"
+echo "           coinciden, y fork preserva la protección"
 
 if [ -f build/images/PROVENANCE ]; then
     . build/images/PROVENANCE 2>/dev/null
@@ -135,18 +139,19 @@ LC_ALL=C grep -ao '\[protnone\][^|]*' "$SLOG" | sed 's/^/    /' | head -20
   exit 2; }
 
 fail=0
-GST=$(LC_ALL=C grep -ao 'A-status=[0-9-]* B-status=[0-9-]*' "$SLOG" | head -1)
+GST=$(LC_ALL=C grep -ao 'A-status=[0-9-]* B-status=[0-9-]* C-status=[0-9-]*' "$SLOG" | head -1)
 [ -n "$GST" ] || {
-  echo "INCONCLUSIVE · el fixture no reportó los dos estados · quizá el PADRE"
+  echo "INCONCLUSIVE · el fixture no reportó los tres estados · quizá el PADRE"
   echo "               tampoco sobrevivió (fork o wait4 sin soporte)"; exit 2; }
-echo "  observado · $GST   (anfitrión: A=${HREF% *} B=${HREF#* })"
+echo "  observado · $GST"
+echo "  anfitrión · A-status=${HREF%% *} B-status=$(echo "$HREF" | cut -d' ' -f2) C-status=${HREF##* }"
 
 SURV=$(sg 'CHILD-SURVIVED')
 if [ "$SURV" -eq 0 ]; then
   echo "  MUERTE  · ninguna sonda sobrevivió a su lectura de PROT_NONE"
 else
-  echo "FAIL · MUERTE · $SURV sonda(s) leyeron su página PROT_NONE y siguieron vivas."
-  LC_ALL=C grep -ao 'CHILD-SURVIVED v=[0-9]*' "$SLOG" | sed 's/^/       /' | head -4
+  echo "FAIL · MUERTE · $SURV sonda(s) leyeron su página PROT_NONE y siguieron vivas:"
+  LC_ALL=C grep -ao 'CHILD-SURVIVED [ABC] v=[0-9]*' "$SLOG" | sed 's/^/       /' | head -4
   echo "       En el anfitrión ninguna lo hace. Una página PROT_NONE legible es"
   echo "       una página que no está protegida."
   fail=1
@@ -158,6 +163,22 @@ else
   echo "FAIL · SIMETRÍA · mmap(PROT_NONE) y mprotect(0) terminan distinto ($GST)."
   echo "       Es la misma petición por dos syscalls y el invitado obtiene dos"
   echo "       respuestas. Ningún Linux hace eso, y se mide en dos líneas."
+  fail=1
+fi
+
+# LOCALIZACIÓN.  A y B leen una página que fork COPIÓ; C la mapea dentro del
+# propio hijo. Sin esa distinción, "el hijo sobrevivió" era un veredicto sin
+# sujeto: podía ser que mmap no protegiera, o que sí protegiera y fork entregara
+# una copia escribible.
+if LC_ALL=C grep -qa '\[protnone\] FORK-PRESERVES' "$SLOG"; then
+  echo "  FORK    · la protección sobrevive al fork (C termina como A)"
+else
+  echo "FAIL · FORK · la protección NO sobrevive al fork: C termina distinto de A."
+  echo "       src/orch/fork.c reserva las regiones del hijo con seL4_ReadWrite"
+  echo "       incondicional (copy_region / copy_page_res) sin mirar los derechos"
+  echo "       por página del padre. Una página PROT_NONE queda legible en el"
+  echo "       hijo, y una de sólo lectura queda ESCRIBIBLE -- cualquier"
+  echo "       endurecimiento por mprotect se saltea forkeando."
   fail=1
 fi
 

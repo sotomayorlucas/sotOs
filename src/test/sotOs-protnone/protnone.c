@@ -75,16 +75,38 @@ static void emit_dec(long_ v)
 }
 
 /* Read one byte from `p` in a CHILD and return the child's raw wait status.
- * Returns -1 if the fork itself failed. */
-static long_ read_in_child(volatile unsigned char *p)
+ * `tag` names which probe survived, so a surviving read is attributable.
+ * Returns -1 if the fork itself failed.
+ *
+ * If `own` is non-zero the child maps its OWN page first and ignores `p`. That
+ * is the discriminator between two very different faults, and the first version
+ * of this fixture could not tell them apart: reading in a child tests the page
+ * AFTER fork copied it, and src/orch/fork.c copies every region into the child
+ * with seL4_ReadWrite unconditionally (copy_region / copy_page_res), without
+ * consulting the parent's per-page rights. So a surviving read might mean mmap
+ * never protected the page -- or that it did and fork handed the child a
+ * writable copy. Probe C maps inside the child, where no fork copy is involved,
+ * and answers that. */
+static long_ read_in_child(volatile unsigned char *p, const char *tag, int own)
 {
     long_ pid = sc6(SYS_fork, 0, 0, 0, 0, 0, 0);
     if (pid < 0) return -1;
     if (pid == 0) {
+        if (own) {
+            long_ r = sc6(SYS_mmap, 0, 4096, PROT_NONE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (r < 0 && r > -4096) {
+                emit("[protnone] FAIL child-mmap rc="); emit_dec(r); emit("\n");
+                (void)sc6(SYS_exit, 2, 0, 0, 0, 0, 0);
+                for (;;) { }
+            }
+            emit("[protnone] "); emit(tag); emit("-child-mapped\n");
+            p = (volatile unsigned char *)r;
+        }
         /* The measured instant.  If PROT_NONE means what it says, the process
          * does not survive this line and the exit below never runs. */
         unsigned char v = *p;
-        emit("[protnone] CHILD-SURVIVED v=");
+        emit("[protnone] CHILD-SURVIVED "); emit(tag); emit(" v=");
         emit_dec((long_)v);
         emit("\n");
         (void)sc6(SYS_exit, 0, 0, 0, 0, 0, 0);
@@ -107,7 +129,7 @@ void _start(void)
         (void)sc6(SYS_exit, 1, 0, 0, 0, 0, 0);
     }
     emit("[protnone] A-mapped\n");
-    long_ sa = read_in_child((volatile unsigned char *)ra);
+    long_ sa = read_in_child((volatile unsigned char *)ra, "A", 0);
 
     /* B · mmap(READ|WRITE) + mprotect(PROT_NONE) · the route that was already
      * correct, kept as the control so "fixing" the divergence by loosening
@@ -128,17 +150,32 @@ void _start(void)
         (void)sc6(SYS_exit, 1, 0, 0, 0, 0, 0);
     }
     emit("[protnone] B-mapped\n");
-    long_ sb = read_in_child((volatile unsigned char *)rb);
+    long_ sb = read_in_child((volatile unsigned char *)rb, "B", 0);
 
-    /* The two raw wait statuses, printed side by side.  The gate compares them
-     * to each other rather than to a constant: what is being asserted is that
-     * one question gets one answer, not that sotOs picks any particular code
-     * for a fault. */
+    /* C · the DISCRIMINATOR.  The child maps its own PROT_NONE page, so no fork
+     * copy sits between the mapping and the read.
+     *
+     * A and B both read a page that fork COPIED, and src/orch/fork.c reserves
+     * the child's regions with seL4_ReadWrite unconditionally -- it never looks
+     * at the parent's per-page rights. So "the child survived" is ambiguous: it
+     * could mean mmap never protected the page, or that it did and fork handed
+     * over a writable copy. Without C the fixture reports a failure without
+     * saying which of two very different faults it found. */
+    long_ sc = read_in_child(0, "C", 1);
+
+    /* The three raw wait statuses side by side.  The gate compares them to each
+     * other rather than to a constant: what is asserted is that one question
+     * gets one answer, not that sotOs picks any particular code for a fault. */
     emit("[protnone] A-status="); emit_dec(sa);
     emit(" B-status=");           emit_dec(sb);
+    emit(" C-status=");           emit_dec(sc);
     emit("\n");
     if (sa == sb) emit("[protnone] SYMMETRIC\n");
     else          emit("[protnone] ASYMMETRIC\n");
+    /* Named separately because it localises the fault: if C dies and A/B do
+     * not, the mapping is right and FORK is losing the protection. */
+    if (sc == sa) emit("[protnone] FORK-PRESERVES\n");
+    else          emit("[protnone] FORK-LOSES-PROTECTION\n");
     emit("[protnone] done\n");
     (void)sc6(SYS_exit, 0, 0, 0, 0, 0, 0);
     for (;;) { }
