@@ -117,6 +117,22 @@ _Static_assert(sizeof(sotfs_wal_payload_anomaly_ev_t)    == 24, "anomaly_ev");
 _Static_assert(sizeof(sotfs_wal_payload_sotnet_synth_t) == 16, "sotnet_synth");
 _Static_assert(sizeof(sotfs_wal_payload_checkpoint_t)     == 24, "checkpoint");
 
+/* THE FS RECORD SETS THE REGION'S CAPACITY, so pin it like the others.
+ *
+ * The four asserts above cover the small non-FS payloads and left the biggest
+ * record -- the one that actually fills the WAL -- unpinned. A filesystem frame
+ * is 24 + 824 = 848 B against a 4 MiB region, so 4946 of them fit; the 72-byte
+ * procd_mut frame fits 58254. A 12x spread, and only one of the two numbers is
+ * the one a guest can drive.
+ *
+ * 824 = 52 bytes of scalars + name[128] + name2[128] + blob[512], and `blob` is
+ * FILE CONTENT (apply_record's WRITE case feeds it straight to
+ * sotfs_file_write), which is why guest writes and not guest metadata are what
+ * exhausts the region. Changing SOTFS_WAL_MAX_BLOB or the name sizes changes how
+ * much a deployment can hold before journalling stops for good -- this assert is
+ * where that shows up. */
+_Static_assert(sizeof(sotfs_wal_record_t) == 824, "fs record · sets WAL capacity");
+
 /* Storage backend · phase-agnostic interface · Phase 2 swaps virtio-blk. */
 typedef struct sotfs_storage_ops {
     int  (*write_block)(void *backend, uint64_t offset, const void *buf, size_t len);
