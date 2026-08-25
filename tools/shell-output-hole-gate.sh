@@ -112,8 +112,36 @@ NGOT=$(printf '%s\n' "$GOT" | grep -c '^[0-9]' || true)
 BYTES=$(wc -c < "$ALOG")
 echo "  observado · rc=$SSHRC · $NGOT de $LINES líneas · $BYTES bytes"
 
+# UNA CONEXIÓN MUERTA POR MAC ES EL DEFECTO, NO UNA MEDICIÓN FALLIDA.
+#
+# Es el desenlace REAL del desborde y hay que nombrarlo antes que a nada: cuando
+# in_p2c lapea se pierden TRAMAS enteras, y cada trama es un paquete binario SSH
+# completo. Perder una desincroniza el contador de secuencia contra el del
+# cliente, así que el cliente falla el MAC en el paquete siguiente y corta.
+#
+# Es PEOR que el agujero de salida que este gate perseguía: un servidor que
+# corrompe su propio flujo cifrado es un delator mayor que uno que se come un
+# pedazo de un `ls`.
+#
+# La primera versión reportaba esto como INCONCLUSIVE ("la sonda no corrió"), lo
+# cual era falso -- HOLE_SIZE demuestra que corrió -- y dejaba pasar el defecto
+# como "no se pudo medir". La distinción es la que decide si el gate sirve.
+if grep -qaiE "message authentication code incorrect|Corrupted MAC|padding error|Bad packet length" "$ALOG"; then
+  echo "FAIL · FLUJO CORROMPIDO · el cliente cortó la conexión:"
+  grep -aiE "message authentication code|Corrupted MAC|padding error|Bad packet length" "$ALOG" \
+    | head -2 | sed 's/^/       /'
+  echo "       in_p2c lapeó y se perdieron TRAMAS enteras. Cada una es un paquete"
+  echo "       SSH completo, así que el contador de secuencia se desincronizó y"
+  echo "       el cliente falló el MAC del siguiente. El servidor corrompió su"
+  echo "       propio flujo cifrado."
+  [ -n "$(clean | sed -n 's/^HOLE_SIZE=\([0-9]*\)$/\1/p')" ] && \
+    echo "       (la sonda SÍ corrió: escribió $(clean | sed -n 's/^HOLE_SIZE=\([0-9]*\)$/\1/p') bytes antes de morir)"
+  exit 1
+fi
+
 [ "$NGOT" -ge 1 ] || {
-  echo "INCONCLUSIVE · no llegó ninguna línea numerada · la sonda no corrió"
+  echo "INCONCLUSIVE · no llegó ninguna línea numerada y tampoco hay un corte de"
+  echo "               flujo · la sonda no llegó a correr"
   clean | tail -12 | sed 's/^/    /'; exit 2; }
 
 fail=0
