@@ -115,15 +115,24 @@ for i in range(n):
         # 'respondio' -- indistinguible de una respuesta nueva. Las cinco sondas
         # de la corrida ANTES salieron así: el desalojo temprano ocurrió, el
         # re-saludo ocurrió, y el gate no vio ninguno de los dos.
+        # Drenar HASTA QUE SE CALLE, no hasta la primera lectura corta.
+        #
+        # orch segmenta a TCP_TX_BUF_SIZE = 256 bytes, así que el saludo de 1109
+        # llega en cinco pedazos y un corte por `len(chunk) < 4096` dispara en el
+        # primero, dejando ~850 bytes en el buffer. Esa fue la segunda versión de
+        # este bloque y falló idéntico a la primera: la lectura de después del
+        # poke devolvía la cola del saludo y la sonda reportaba 'respondio' con
+        # cero saludos nuevos, en un árbol donde el re-saludo sí ocurría.
+        s.settimeout(1.5)
         seen = b''
         while True:
             try:
                 chunk = s.recv(4096)
             except Exception:
-                break
-            if not chunk: break
+                break                          # timeout = el servidor se calló
+            if not chunk: break                # EOF
             seen += chunk
-            if len(chunk) < 4096: break
+        s.settimeout(2)
         s.sendall(b'SSH-2.0-sotOsHoldProbe\r\n')   # queda en IDSENT y no avanza
         socks.append([s, seen, 'abierto'])
     except Exception as e:
@@ -178,7 +187,12 @@ with open(out + '/holders.txt', 'w') as f:
         # Un "SSH-2.0" en una conexión YA INICIADA es la corrupción vista desde
         # afuera: el servidor volvió a saludar sobre una sesión en curso.
         saludos = h[1].count(b'SSH-2.0')
-        f.write('%d %d %s\n' % (i, saludos, h[2]))
+        # Los dos últimos campos son DIAGNÓSTICO, no aserción: cuántos bytes
+        # llegaron después del poke y con qué empiezan. Dos versiones de este
+        # bloque leyeron mal el buffer y las dos veces hubo que adivinar qué
+        # había recibido la sonda porque no lo anotaba. Ahora lo anota.
+        pref = h[1][:24].hex() if h[1] else '-'
+        f.write('%d %d %s %d %s\n' % (i, saludos, h[2], len(h[1]), pref))
         try: h[0].close()
         except Exception: pass
 print('holders evaluados: %d' % len(socks))
