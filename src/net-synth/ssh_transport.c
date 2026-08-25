@@ -161,32 +161,6 @@ int ssh_take_conn_close(uint16_t *out) {
     return 1;
 }
 
-/* Free the slot a dead connection was holding.
- *
- * This is what the pool was missing entirely. orch owns the TCP table and never
- * told us a connection had closed, so a finished session kept its slot for the
- * life of the boot: with eight slots that is a LIFETIME limit, not a
- * concurrency limit, and every arrival past the eighth was served by evicting
- * somebody. A 2400-session run logged 2359 evictions -- essentially all of
- * them avoidable.
- *
- * Matched on the EXACT conn_id. A late CONN_CLOSED for an id that has already
- * been recycled is a no-op BY CONSTRUCTION rather than by luck: the notification
- * rides the same in_c2p ring as the new connection's len=0 greet, and orch is a
- * single-threaded sole producer that pushes the close before it accepts the next
- * SYN, so FIFO order puts the close ahead of the greet. If a slot here holds
- * that id, it is the old tenant. */
-int ssh_slot_release(uint16_t conn_id) {
-    if (conn_id == 0) return 0;
-    ssh_refused_clear(conn_id);
-    for (int i = 0; i < SSH_SESS_MAX; ++i) {
-        if (!g_ssh[i].used || g_ssh[i].conn_id != conn_id) continue;
-        g_ssh[i].used = 0;
-        g_ssh[i].conn_id = 0;
-        return 1;
-    }
-    return 0;
-}
 
 /* Connections turned away because the pool was saturated.
  *
@@ -217,6 +191,32 @@ static void ssh_refused_add(uint16_t conn_id) {
 static void ssh_refused_clear(uint16_t conn_id) {
     for (unsigned i = 0; i < SSH_REFUSED_MAX; ++i)
         if (g_ssh_refused[i] == conn_id) g_ssh_refused[i] = 0;
+}
+/* Free the slot a dead connection was holding.
+ *
+ * This is what the pool was missing entirely. orch owns the TCP table and never
+ * told us a connection had closed, so a finished session kept its slot for the
+ * life of the boot: with eight slots that is a LIFETIME limit, not a
+ * concurrency limit, and every arrival past the eighth was served by evicting
+ * somebody. A 2400-session run logged 2359 evictions -- essentially all of
+ * them avoidable.
+ *
+ * Matched on the EXACT conn_id. A late CONN_CLOSED for an id that has already
+ * been recycled is a no-op BY CONSTRUCTION rather than by luck: the notification
+ * rides the same in_c2p ring as the new connection's len=0 greet, and orch is a
+ * single-threaded sole producer that pushes the close before it accepts the next
+ * SYN, so FIFO order puts the close ahead of the greet. If a slot here holds
+ * that id, it is the old tenant. */
+int ssh_slot_release(uint16_t conn_id) {
+    if (conn_id == 0) return 0;
+    ssh_refused_clear(conn_id);
+    for (int i = 0; i < SSH_SESS_MAX; ++i) {
+        if (!g_ssh[i].used || g_ssh[i].conn_id != conn_id) continue;
+        g_ssh[i].used = 0;
+        g_ssh[i].conn_id = 0;
+        return 1;
+    }
+    return 0;
 }
 
 static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
