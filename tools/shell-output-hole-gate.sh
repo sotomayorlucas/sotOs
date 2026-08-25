@@ -20,6 +20,24 @@
 # alcanza con contar bytes, porque un truncamiento y un agujero dan el mismo
 # total. Se afirma que la secuencia está COMPLETA y CONSECUTIVA.
 #
+# LA VENTANA ES ANGOSTA Y HAY QUE APUNTARLE. La primera versión de este gate
+# imprimía 4000 líneas con un bucle de `echo` y PASABA EN LAS DOS DIRECCIONES,
+# o sea no demostraba nada. La razón: cada `echo` es un write() chico y orch
+# despierta a net-synth entre ellos, así que shell_out nunca acumula.
+#
+# El desborde necesita que shell_out esté CASI LLENO cuando arranca el lazo de
+# la bomba, y esa banda tiene sólo ~3 KiB de ancho:
+#
+#   - menos de 62464 bytes pendientes -> caben las tramas, no desborda
+#   - más de 65472                    -> lapea shell_out DIRECTAMENTE, que es
+#                                        otro defecto (sin contrapresión hacia
+#                                        el invitado · queda diferido)
+#
+# Así que la sonda hace UNA escritura de 64000 bytes: entra en shell_out y
+# necesita 63 tramas en un in_p2c que sostiene 61. write_serial copia el write()
+# entero dentro de un solo manejo de fallo, sin volver al dispatcher, así que la
+# escritura llega completa al anillo antes de que la bomba corra.
+#
 # QUÉ AFIRMA
 #   VOLUMEN   · la salida supera holgadamente los 65472 bytes del anillo. Sin
 #               esto el gate pasa sin haber ejercido nada.
@@ -37,9 +55,11 @@ OUT="${OUT:-$HOME/sotOs-gate-logs/shell-output-hole}"
 SLOG="$OUT/serial.log"
 ALOG="$OUT/session.log"
 PASSWD="${PASSWD:-hunter2}"
-# 4000 líneas de ~40 bytes ≈ 160 KB · dos veces y media el anillo, así que el
-# lazo de la bomba tiene que dar varias vueltas contra un in_p2c que se llena.
-LINES="${LINES:-4000}"
+# 1600 líneas de 40 bytes = 64000 exactos · dentro de shell_out (65472) y por
+# encima de lo que in_p2c sostiene (61 tramas = 62464). Ver la explicación de la
+# ventana arriba: subirlo lapea shell_out y mide otra cosa.
+LINES="${LINES:-1600}"
+LINEW="${LINEW:-40}"
 
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
     echo "[hole] BLOCKED: operator QEMU live"; exit 3; fi
@@ -69,12 +89,20 @@ printf '#!/bin/sh\necho %s\n' "$PASSWD" > "$ASK"; chmod +x "$ASK"
 # Ejecución NO interactiva (`ssh host cmd`): sin pty de por medio, la salida sale
 # por el mismo camino SHELL_OUT -> CHANNEL_DATA que el defecto ataca, y no hay
 # eco de terminal que ensucie la numeración.
+#
+# DOS PASOS, y el primero NO produce salida de terminal: el bucle escribe a un
+# ARCHIVO, así que sus 1600 write() chicos van a sotfs y no a shell_out. Recién
+# el `dd` de un solo bloque mete los 64000 bytes en el anillo de una vez, que es
+# la única forma de llenarlo antes de que la bomba corra.
+PROBE="i=1; while [ \$i -le $LINES ]; do printf 'HOLE_LINE_%04d:aaaaaaaaaaaaaaaaaaaaaaaa\\n' \$i; i=\$((i+1)); done > /tmp/hole.txt; \
+echo \"HOLE_SIZE=\$(wc -c < /tmp/hole.txt)\"; \
+dd if=/tmp/hole.txt bs=$((LINES * LINEW)) count=1 2>/dev/null; \
+echo HOLE_DONE"
 timeout 180 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
   ssh -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
       -o PreferredAuthentications=password -o PubkeyAuthentication=no \
       -o NumberOfPasswordPrompts=3 -o ConnectTimeout=20 \
-      root@127.0.0.1 \
-      "i=1; while [ \$i -le $LINES ]; do echo \"HOLE_LINE_\$i:aaaaaaaaaaaaaaaaaaaaaaaa\"; i=\$((i+1)); done; echo HOLE_DONE" \
+      root@127.0.0.1 "$PROBE" \
       > "$ALOG" 2>&1
 SSHRC=$?
 
@@ -90,12 +118,22 @@ echo "  observado · rc=$SSHRC · $NGOT de $LINES líneas · $BYTES bytes"
 
 fail=0
 
-# VOLUMEN · sin esto el gate puede pasar sin haber llenado el anillo ni una vez.
-if [ "$BYTES" -gt 100000 ]; then
-  echo "  VOLUMEN · $BYTES bytes · más de una vez el anillo (65472)"
+# VOLUMEN · el archivo tiene que medir lo que la sonda cree, y ese número tiene
+# que caer DENTRO de la ventana. Fuera de ella el gate mide otra cosa: por
+# debajo no desborda, por encima lapea shell_out (otro defecto).
+WANT=$((LINES * LINEW))
+FSIZE=$(clean | sed -n 's/^HOLE_SIZE=\([0-9]*\)$/\1/p' | head -1)
+echo "  VOLUMEN · el invitado escribió ${FSIZE:-<none>} bytes de una vez (esperado $WANT)"
+[ "${FSIZE:-0}" = "$WANT" ] || {
+  echo "INCONCLUSIVE · el archivo no mide lo esperado · la sonda no construyó lo"
+  echo "               que dice construir, así que no se puede atribuir nada."
+  exit 2; }
+if [ "$WANT" -gt 62464 ] && [ "$WANT" -le 65472 ]; then
+  echo "            dentro de la ventana (62464 < $WANT <= 65472)"
 else
-  echo "INCONCLUSIVE · sólo $BYTES bytes · no se ejerció el desborde."
-  echo "               Subí LINES (hoy $LINES)."
+  echo "INCONCLUSIVE · $WANT está FUERA de la ventana del desborde:"
+  echo "               <=62464 no desborda in_p2c · >65472 lapea shell_out."
+  echo "               Ajustá LINES/LINEW (hoy $LINES x $LINEW)."
   exit 2
 fi
 
