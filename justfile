@@ -1509,3 +1509,12 @@ ssh-abort-log:
 # papers documentan.
 papers:
     bash docs/papers/build.sh
+
+# Gate de desalojo de ranuras SSH.  Nada libera una ranura, asi que tras las
+# primeras ocho sesiones de un boot CADA conexion nueva desaloja una viva. Que
+# la victima sea un handshake COMPLETO es inocuo; que este a mitad lo mata.
+# Afirma el MECANISMO (ningun desalojo en IDSENT/KEXED) y el EFECTO (ninguna
+# saluda sin llegar a shell), porque el efecto es raro y una corrida corta lo
+# puede perder por suerte.
+ssh-slot-eviction:
+    bash tools/ssh-slot-eviction-gate.sh

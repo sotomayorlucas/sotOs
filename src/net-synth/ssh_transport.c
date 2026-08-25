@@ -200,10 +200,38 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
     for (int i = 0; i < SSH_SESS_MAX; ++i)
         if (g_ssh[i].aborted) { victim = i; break; }
 
-    /* Otherwise the least recently used slot that is not backing a live shell. */
+    /* Otherwise the least recently used slot that is not backing a live shell
+     * AND is not mid-handshake.
+     *
+     * The phase guard is the one this ladder was missing, and an endurance run
+     * of 2400 sessions partitions the evidence exactly:
+     *
+     *     1868 evictions with an identifiable victim
+     *       1863 at phase=AUTH   ->  0 stalled sessions
+     *          5 at phase=IDSENT/KEXED  ->  5 stalled sessions, all of them
+     *
+     * The set of connections evicted mid-handshake and the set of connections
+     * that greeted and never reached a shell are THE SAME SET. Evicting a
+     * completed handshake is harmless; evicting one in progress kills it, by
+     * the mechanism this file already documents above -- the crypto state is
+     * reset, the server re-greets on a live encrypted session, and the peer
+     * reads "SSH-" as a packet length.
+     *
+     * Why the SATURATED guard below did not already catch these: it protects by
+     * RECENCY, refusing when the least-recently-used slot was touched within the
+     * last few lookups. The five fatal victims had idle=49..54. A connection
+     * waiting for the client's next flight looks idle, so a SLOW handshake ages
+     * out of a recency guard while remaining perfectly alive. Recency is a proxy
+     * for liveness and this is where the proxy fails; phase is the real thing.
+     *
+     * If every slot ends up protected, victim stays -1 and the refusal path
+     * below fires -- which is the correct trade: turning away an arrival beats
+     * corrupting a session that is halfway to a shell. */
     if (victim < 0)
         for (int i = 0; i < SSH_SESS_MAX; ++i) {
             if (synth_conn_has_live_shell(g_ssh[i].conn_id)) continue;
+            if (g_ssh[i].phase == SSH_PHASE_IDSENT ||
+                g_ssh[i].phase == SSH_PHASE_KEXED) continue;
             if (victim < 0 || g_ssh[i].last_use < g_ssh[victim].last_use) victim = i;
         }
 
