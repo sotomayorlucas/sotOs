@@ -1653,12 +1653,31 @@ both.
 
 ### Still open
 
-- **The WAL never wraps and never compacts.** It is append-only with a monotonic
-  cursor, `CHECKPOINT` only appends another record, and the region is 4 MiB. Once
-  full, every append is rejected (`capacity exhausted`) and journalling stops
-  **permanently** — no metadata survives a reboot from then on, silently. This is
-  what made the second measurement attempt above pass against a WAL that was
-  accepting no writes at all.
+- **The WAL never wraps and never compacts, and nobody notices when it stops.**
+  It is append-only with a monotonic cursor, `CHECKPOINT` only appends another
+  record, and the region is 4 MiB — 58254 records at the 72-byte record size.
+  Once full, every append is rejected with `capacity exhausted` + a
+  `WAL_FULL_DROP` audit event and journalling stops **permanently**.
+
+  The reason that is silent rather than loud: **all 14 filesystem mutation sites
+  in `src/lucas/backends_sotfs.c` discard the WAL's return value** — `unlink`,
+  `create_file`, `write`, `write_path`, `mkdir`, `rmdir`, `rename`, `install`.
+  So with a full WAL the mutation still succeeds in RAM and the guest sees a
+  perfectly normal filesystem; the divergence only appears at the next boot,
+  when the graph is rebuilt from a WAL that stopped recording. The graph is
+  RAM-only and reconstructed **entirely** from the WAL, so this is not a
+  degraded journal — it is the store going read-only without telling anyone.
+
+  Checking those 14 return values is *not* the fix on its own: a real Linux does
+  not refuse `rm` because its journal is full, so failing the syscall trades a
+  persistence bug for a bigger tell. The fix is compaction (the region holds a
+  full history that a RAM-resident graph can re-serialize) plus one loud
+  once-per-boot "persistence is off" signal instead of a per-append printf.
+
+  This gap is also what made the second measurement attempt above pass against a
+  WAL that was accepting no writes at all — the dev image had reached
+  4226496 bytes past the region base, i.e. it had already filled and walked out
+  (see 9c).
 - **`VIRTIO_BLK_T_FLUSH` is still not negotiated** (`storage_virtio_blk.c`:
   "skipped for Phase 2d minimal"). So 9d makes the WAL survive a guest crash and a
   QEMU kill, which is what the gate measures — but not the host losing power.
