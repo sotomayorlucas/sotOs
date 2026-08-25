@@ -99,10 +99,26 @@ echo "=== argc each python was spawned with ==="
 LC_ALL=C grep -ao 'python\] .*spawn argc=[0-9]*' "$SLOG" | head -10
 echo
 
+# Print the ladder BEFORE judging the stderr control. A run where the control
+# did not fire still measured a threshold, and that threshold is the whole
+# point — the first version exited on the control and threw away five clean
+# head+tail pairs that had already located the wall to within 100 bytes.
+echo "=== the ladder ==="
+for L in $LENS; do
+  h=no; t=no
+  LC_ALL=C grep -qa "guest:.*ARGVLEN head $L" "$SLOG" && h=yes
+  LC_ALL=C grep -qa "guest:.*ARGVLEN tail $L" "$SLOG" && t=yes
+  if   [ "$h" = yes ] && [ "$t" = yes ]; then echo "  $L bytes : ran in full"
+  elif [ "$h" = yes ];                   then echo "  $L bytes : TRUNCATED but ran"
+  else                                        echo "  $L bytes : never ran"; fi
+done
+echo
+
 if ! LC_ALL=C grep -qai 'guest:.*ZeroDivision' "$SLOG"; then
-  echo "INCONCLUSIVE · the deliberate ZeroDivisionError did not reach the console,"
-  echo "               so stderr is not visible in this run and a silent failure"
-  echo "               below could not be told from a clean one."
+  echo "INCONCLUSIVE · the deliberate ZeroDivisionError never ran, so stderr"
+  echo "               visibility is unproven for this run: a length that 'never"
+  echo "               ran' above cannot be told from one that failed with an"
+  echo "               error we could not see. The ladder itself still stands."
   exit 2
 fi
 echo "  stderr reaches the console (ZeroDivisionError seen) · the ladder is readable"
