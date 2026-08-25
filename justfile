@@ -1493,3 +1493,12 @@ ssh-input-routing:
 # stalled the ring for the rest of the boot in total silence.
 bytepipe-frame-unit:
     cc -I include src/test/bytepipe_frame_unit/bytepipe_frame_unit.c -o /tmp/bpf && /tmp/bpf
+
+# SSH abort-log gate · known-gaps 5n.  48 sites set c->aborted and none said
+# why, so a killed session was indistinguishable from a client disconnect.
+# Asserts BOTH halves: a malformed connection names a reason AND a source line,
+# and a healthy session logs nothing at all -- 48 new prints on the hot path is
+# a fine way to make every good session noisy, and serial output here is a real
+# VM-exit this project already treats as a timing tell.
+ssh-abort-log:
+    bash tools/ssh-abort-log-gate.sh
