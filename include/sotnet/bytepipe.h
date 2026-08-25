@@ -73,6 +73,15 @@
 #define BYTEPIPE_PORT_SHELL_EOF   0xFF02u  /* orch->net-synth (in_c2p): busybox exited → CHANNEL_CLOSE */
 #define BYTEPIPE_PORT_SHELL_KILL  0xFF03u  /* net-synth->orch (in_p2c): attacker gone → reap busybox */
 #define BYTEPIPE_PORT_SHELL_WINCH 0xFF04u  /* net-synth->orch (in_p2c): pty resize · payload = 4 bytes BE: u16 cols, u16 rows */
+/* net-synth->orch (in_p2c): the SSH slot pool has no room for this conn -- close
+ * its TCP connection.  net-synth owns the pool but not the sockets, so without
+ * this marker every "no" the pool says (a refusal, or an eviction that takes a
+ * slot away from a live handshake) leaves the peer holding an ACCEPTED socket
+ * that will never be answered again.  A real sshd never does that: at
+ * MaxStartups it closes the newcomer, and at LoginGraceTime it closes the
+ * handshake that stopped advancing.  Answering neither is both the bug and the
+ * tell. */
+#define BYTEPIPE_PORT_CONN_CLOSE  0xFF05u
 
 /* Max exec command line (`ssh host '<cmd>'`) carried end-to-end: SSH-layer
  * capture (ssh_conn_t.exec_cmd) → SHELL_START frame payload → orch g_ssh_exec_cmd

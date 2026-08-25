@@ -3261,6 +3261,29 @@ static void orch_bytepipe_drain_in_p2c(void)
             }
             continue;
         }
+        if (fh.local_port == BYTEPIPE_PORT_CONN_CLOSE) {
+            /* net-synth's SSH slot pool has no room for this conn.  It owns the
+             * pool; orch owns the sockets; so the decision arrives here as a
+             * request to close.
+             *
+             * Without this, every "no" the pool says ends in silence: the peer
+             * keeps an accepted socket that will never be written to again.
+             * That was the whole of the stall hunt — an eviction reset the
+             * victim's crypto state and the server then re-greeted inside what
+             * the peer believed was a cipher stream ("Bad packet length
+             * 1397966893" == "SSH-"), while a refusal simply never answered.
+             * Both are states no real sshd produces: it closes the newcomer at
+             * MaxStartups and closes the stalled handshake at LoginGraceTime.
+             *
+             * sotnet_tcp_close does an ORDERLY FIN, not a reset, which is what
+             * both of those look like on the wire. */
+            struct tcp_conn *dead = tcp_conn_by_id(fh.conn_id);
+            if (dead) {
+                printf("[orch] ssh pool CLOSE · conn=%u → FIN\n", (unsigned)fh.conn_id);
+                sotnet_tcp_close(dead);
+            }
+            continue;
+        }
         /* Reserved control-port range (0xFF00-0xFFFF) carries in-band orch<->net-synth
          * signals (SHELL_START/KILL handled above; SHELL_WINCH consumed in a later task),
          * NOT attacker wire data.  Never forward these to the TCP stream — doing so injects

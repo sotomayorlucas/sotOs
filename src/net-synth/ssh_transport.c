@@ -118,11 +118,48 @@ extern int synth_conn_has_live_shell(uint16_t conn_id);
 
 static uint32_t g_ssh_use_clock;
 
-/* Cuántas consultas al pool puede estar callada una conexión a mitad del
- * handshake antes de dejar de estar protegida. Ver el razonamiento completo en
- * el selector de víctima. Producción: las cinco víctimas fatales tenían
- * idle=49..54; esto les da cuatro veces ese margen. */
-#define SSH_HANDSHAKE_GRACE 128u
+/* Connections the pool could not serve, queued for a TCP close.
+ *
+ * net-synth owns the SSH slot pool; orch owns the sockets.  Every path in the
+ * ladder below that says "no" -- a refusal, or an eviction that takes a slot
+ * away from a connection still using it -- used to end in silence, leaving the
+ * peer with an accepted socket nobody would ever write to again.  That is the
+ * whole of the stall: not a lost frame, but an answer that was never going to
+ * come.
+ *
+ * The existing take_*() helpers cannot carry this.  They are keyed on the
+ * conn_id of an ARRIVING frame, and the connections that need closing are
+ * exactly the ones with no traffic left.  So: a queue, drained unconditionally
+ * by main.c on every pass.
+ *
+ * Bounded and lossy in the same spirit as g_ssh_refused.  If more closes are
+ * produced in one pass than fit, the oldest are dropped and those peers keep
+ * hanging -- the pre-existing behaviour, not a new failure.  It is counted so
+ * a gate can see it rather than infer it. */
+#define SSH_CLOSEQ_MAX 16
+static uint16_t g_ssh_closeq[SSH_CLOSEQ_MAX];
+static unsigned g_ssh_closeq_head, g_ssh_closeq_tail;
+static unsigned g_ssh_closeq_dropped;
+
+static void ssh_close_enqueue(uint16_t conn_id) {
+    if (conn_id == 0) return;
+    if (g_ssh_closeq_tail - g_ssh_closeq_head >= SSH_CLOSEQ_MAX) {
+        ++g_ssh_closeq_dropped;
+        printf("[synth-srv] close queue FULL · conn=%u seguirá colgada (descartadas=%u)\n",
+               (unsigned)conn_id, g_ssh_closeq_dropped);
+        return;
+    }
+    g_ssh_closeq[g_ssh_closeq_tail++ % SSH_CLOSEQ_MAX] = conn_id;
+}
+
+/* Pop one conn_id that must have its TCP connection closed.  Returns 1 and
+ * writes *out, or 0 when the queue is empty.  Called by main.c, which owns
+ * in_p2c and turns each into a BYTEPIPE_PORT_CONN_CLOSE frame. */
+int ssh_take_conn_close(uint16_t *out) {
+    if (g_ssh_closeq_head == g_ssh_closeq_tail) return 0;
+    *out = g_ssh_closeq[g_ssh_closeq_head++ % SSH_CLOSEQ_MAX];
+    return 1;
+}
 
 /* Connections turned away because the pool was saturated.
  *
@@ -236,39 +273,36 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
     if (victim < 0)
         for (int i = 0; i < SSH_SESS_MAX; ++i) {
             if (synth_conn_has_live_shell(g_ssh[i].conn_id)) continue;
-            /* Mid-handshake, but only while it is still PROGRESSING.
+            /* NO phase guard here, and that is the point of this whole ladder.
              *
-             * Protecting a mid-handshake connection unconditionally was the
-             * first version of this guard and it was worse than the bug it
-             * fixed. Measured with five sockets that send only the identification
-             * line and then go quiet:
+             * Two versions of one were built and measured, and both were worse
+             * than the bug. Five sockets that send only the identification line
+             * and then go quiet, against 24 real sessions:
              *
-             *     sin guard : 5 desalojos en phase=1 · 24 de 24 sesiones servidas
-             *     con guard : 0 desalojos tempranos  · 12 de 24 sesiones servidas
+             *   sin guard              : 5 desalojos en phase=1 · 24/24 servidas
+             *   fase, incondicional    : 0 desalojos tempranos  · 12/24 servidas
+             *   fase + cota de 128     : 4 desalojos en idle=129 · 13/24 servidas
              *
              * A protected handshake that never advances never ages out, so it
-             * holds its slot for the life of the boot. Eight of those and the
-             * responder stops serving SSH entirely -- a denial of service that
-             * costs the attacker eight lines of plaintext, no crypto and no
-             * authentication. That is a far worse trade than five stalls in
-             * 2400 sessions.
+             * holds its slot for the life of the boot; eight of those and the
+             * responder stops serving SSH at all, for the price of eight lines
+             * of plaintext. Adding an age bound did not rescue it: the holders
+             * simply aged past the bound and were evicted anyway, so the DoS
+             * was paid for and the eviction happened regardless.
              *
-             * So: recency and phase are the SAME proxy for "is this connection
-             * alive", and each fails at the opposite end. Recency calls a slow
-             * handshake dead (the original bug: five fatal victims at
-             * idle=49..54). Phase calls a stuck handshake alive (the DoS).
-             * Neither alone is the property; the conjunction is.
+             * The reason no guard here can work: with a fixed pool, choosing WHO
+             * gets a slot is a choice between corrupting the old connection and
+             * refusing the new one. Both are failures. The question was wrong.
              *
-             * The grace is in lookups, not seconds, because that is the clock
-             * this pool has. 128 is four times the worst legitimate silence
-             * observed in production so a real peer is never touched, and far
-             * below what a deliberate holder accumulates. It is a heuristic
-             * standing in for the honest fix the header already names -- a
-             * connection-close notification from orch -- and it should be
-             * revisited when that lands. */
-            if ((g_ssh[i].phase == SSH_PHASE_IDSENT ||
-                 g_ssh[i].phase == SSH_PHASE_KEXED) &&
-                (now - g_ssh[i].last_use) <= SSH_HANDSHAKE_GRACE) continue;
+             * What was actually broken is that an eviction was SILENT. The
+             * victim kept an accepted socket, the server re-greeted on what the
+             * peer believed was an encrypted session, and the peer read "SSH-"
+             * as a packet length. So the ladder keeps its plain least-recently-
+             * used order -- which serves everyone, as the first row above shows
+             * -- and every eviction now closes the victim's connection
+             * (ssh_close_enqueue below). The peer gets an EOF, which is an
+             * ordinary sshd outcome, instead of a stream it cannot parse, which
+             * is not. */
             if (victim < 0 || g_ssh[i].last_use < g_ssh[victim].last_use) victim = i;
         }
 
@@ -281,6 +315,7 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
         printf("[synth-srv] SSH slot pool fully protected · refusing conn=%u\n",
                (unsigned)conn_id);
         ssh_refused_add(conn_id);
+        ssh_close_enqueue(conn_id);      /* refuse == close, never accept-and-hang */
         return 0;
     } else if (g_ssh[victim].phase != SSH_PHASE_FRESH &&
                (now - g_ssh[victim].last_use) <= (uint32_t)SSH_SESS_MAX) {
@@ -301,12 +336,24 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
         printf("[synth-srv] SSH slot pool SATURATED · refusing conn=%u (all %u slots live) · MaxStartups\n",
                (unsigned)conn_id, (unsigned)SSH_SESS_MAX);
         ssh_refused_add(conn_id);
+        /* A real sshd over MaxStartups CLOSES the newcomer.  Remembering the
+         * refusal (above) stopped it from being re-greeted mid-handshake, but
+         * left it holding an accepted socket forever -- and a connection that
+         * is accepted and then never spoken to is a state no sshd produces. */
+        ssh_close_enqueue(conn_id);
         return 0;
     } else {
         printf("[synth-srv] SSH slot pool full · reusing slot %d (was conn=%u, phase=%u, idle=%u) for conn=%u\n",
                victim, (unsigned)g_ssh[victim].conn_id,
                (unsigned)g_ssh[victim].phase,
                (unsigned)(now - g_ssh[victim].last_use), (unsigned)conn_id);
+        /* The victim's slot is about to be reinitialised for someone else, so
+         * its crypto state dies here.  Close its connection in the same breath:
+         * that is the difference between the peer seeing an EOF (ordinary) and
+         * the peer seeing a fresh "SSH-" banner inside its cipher stream (the
+         * stall this ladder has been chasing).  Enqueue BEFORE ssh_slot_init,
+         * which overwrites conn_id. */
+        ssh_close_enqueue(g_ssh[victim].conn_id);
     }
     ssh_slot_init(&g_ssh[victim], conn_id);
     g_ssh[victim].last_use = now;

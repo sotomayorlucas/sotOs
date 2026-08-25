@@ -30,6 +30,14 @@ int ssh_take_shell_start(uint16_t conn_id);
  * CLOSE) and main.c should push SHELL_KILL on in_p2c to reap busybox. */
 int ssh_take_client_eof(uint16_t conn_id);
 
+/* Pop one conn_id the slot pool could not serve -- refused, or evicted to make
+ * room -- so main.c can push BYTEPIPE_PORT_CONN_CLOSE and orch can close the
+ * socket.  Returns 1 and writes *out, or 0 when there is nothing queued.
+ *
+ * NOT keyed on conn_id like the take_*() above: these connections have no
+ * traffic left, which is exactly why they need closing. */
+int ssh_take_conn_close(uint16_t *out);
+
 /* Wrap `data` as an encrypted CHANNEL_DATA on conn_id's channel (busybox stdout
  * → wire).  Returns bytes written to out, 0 on overflow / unknown conn. */
 uint32_t ssh_emit_channel_data(uint16_t conn_id, const uint8_t *data, uint32_t len,

@@ -22,17 +22,33 @@
 #
 # WHAT IT ASSERTS, in this order:
 #
-#   REACHED · evictions actually happened. Without this the gate passes
-#             vacuously on any run that never saturated the pool, which is most
-#             short runs -- the pool is eight and the default ladder here drives
-#             more than that on purpose.
-#   PHASE   · no eviction names a victim in IDSENT or KEXED. This is the
-#             mechanism, and it is the assertion that fails against the old code.
-#   EFFECT  · no connection greets and then never reaches a shell.
+#   REACHED   · evictions actually happened. Without this the gate passes
+#               vacuously on any run that never saturated the pool, which is
+#               most short runs -- the pool is eight and the default ladder here
+#               drives more than that on purpose.
+#   RE-SALUDO · no probe received a SECOND "SSH-2.0" banner on a connection it
+#               had already started. That is the production defect itself,
+#               observed from the client, and not a proxy for it.
+#   CIERRE    · a probe that lost its slot gets an EOF rather than silence.
+#   EFFECT    · no connection greets and then never reaches a shell.
+#   SERVED    · every real session the gate drove reached a shell.
 #
-# Asserting the mechanism AND the effect is deliberate. The effect alone is
-# rare (5 in 2400) so a short run can miss it by luck; the mechanism is
-# observable on every eviction.
+# It does NOT assert that mid-handshake evictions never happen. That was the
+# earlier assertion, and it is a proxy rather than the harm; two attempts to
+# satisfy it both came out worse than the defect:
+#
+#     sin guarda          : 5 desalojos en phase=1 · 24/24 servidas
+#     guarda de fase      : 0 desalojos tempranos  · 12/24 servidas
+#     fase + cota de edad : 4 desalojos en idle=129 · 13/24 servidas
+#
+# With a fixed pool, choosing WHO gets a slot is a choice between corrupting the
+# old connection and refusing the new one. What was actually broken is that an
+# eviction was SILENT.
+#
+# For the probes to observe any of this they must AGE AND THEN SPEAK: it is the
+# late flight that meets the reinitialised slot and draws the second banner. The
+# first version of this gate had them go quiet forever, so the defect could only
+# ever be inferred from the server's own log.
 #
 # Exit: 0 PASS · 1 FAIL · 2 INCONCLUSIVE · 3 BLOCKED
 set -uo pipefail
@@ -82,26 +98,70 @@ ASK=/tmp/sotos-askpass.sh; printf '#!/bin/sh\necho %s\n' "$PASSWD" > "$ASK"; chm
 # usada. Contra el código viejo el ladder los elige; contra el nuevo los saltea
 # y rechaza al recién llegado.
 HOLDERS=${HOLDERS:-5}
-python3 - "$PORT" "$HOLDERS" "$OUT" <<'PY' &
+AGE=${AGE:-100}
+python3 - "$PORT" "$HOLDERS" "$OUT" "$AGE" <<'PY' &
 import socket, sys, time
-port, n, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+port, n, out, age = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 socks = []
 for i in range(n):
     try:
         s = socket.create_connection(('127.0.0.1', port), timeout=10)
         s.settimeout(2)
-        try: s.recv(256)                      # banner del servidor
+        seen = b''
+        try: seen = s.recv(256)               # banner del servidor
         except Exception: pass
         s.sendall(b'SSH-2.0-sotOsHoldProbe\r\n')   # queda en IDSENT y no avanza
-        socks.append(s)
+        socks.append([s, seen, 'abierto'])
     except Exception as e:
         print('holder %d: %s' % (i, e))
     time.sleep(0.2)
 print('holders abiertos: %d' % len(socks))
-time.sleep(150)                                # envejecen mientras corre el gate
-for s in socks:
-    try: s.close()
-    except Exception: pass
+
+# Envejecen mientras las sesiones reales saturan el pool y los desalojan.
+time.sleep(age)
+
+# Y ENTONCES HABLAN. Esto es lo que faltaba: un handshake lento de verdad manda
+# su KEXINIT tarde, y ES ESE ENVÍO el que destapa el desalojo. Un sondeo que se
+# queda callado para siempre nunca lo dispara, así que el gate sólo podía medir
+# el proxy de fase en el log del servidor en vez del daño en el cliente.
+#
+# Contra el árbol viejo la ranura ya fue reinicializada, así que el servidor
+# trata esta conexión como nueva y RE-SALUDA: el cliente recibe un segundo
+# "SSH-2.0-..." dentro de lo que cree que es una sesión cifrada, y lee "SSH-"
+# como longitud de paquete. Es exactamente el defecto de producción.
+#
+# Contra el árbol arreglado el desalojo ya cerró la conexión, así que este envío
+# falla o la lectura devuelve EOF de inmediato.
+poke = b'\x00\x00\x00\x0c\x0a\x14' + b'\x00' * 10
+for h in socks:
+    s = h[0]
+    try:
+        s.sendall(poke)
+    except Exception:
+        h[2] = 'cerrado'                       # RST/EPIPE cuenta como cierre
+        continue
+    s.settimeout(20)
+    try:
+        chunk = s.recv(4096)
+        if chunk == b'':
+            h[2] = 'cerrado'                   # EOF limpio · lo correcto
+        else:
+            h[1] = h[1] + chunk
+            h[2] = 'respondio'
+    except socket.timeout:
+        h[2] = 'colgado'                       # ni respuesta ni cierre
+    except Exception:
+        h[2] = 'cerrado'
+
+with open(out + '/holders.txt', 'w') as f:
+    for i, h in enumerate(socks):
+        # Un segundo "SSH-2.0" en la MISMA conexión es la corrupción, vista
+        # desde afuera: el servidor volvió a saludar sobre una sesión en curso.
+        saludos = h[1].count(b'SSH-2.0')
+        f.write('%d %d %s\n' % (i, saludos, h[2]))
+        try: h[0].close()
+        except Exception: pass
+print('holders evaluados: %d' % len(socks))
 PY
 HOLD_PID=$!
 sleep 8
@@ -121,6 +181,10 @@ for r in $(seq 1 "$ROUNDS"); do
   done
   for p in "${pids[@]}"; do wait "$p"; done
 done
+# Las sondas todavía tienen que envejecer, hablar y ser evaluadas: sin esperarlas
+# el gate leería un holders.txt que no existe y no afirmaría nada.
+echo "[ssh-evict] esperando a que las sondas envejezcan y hablen..."
+wait "$HOLD_PID"
 sleep 4
 
 echo
@@ -142,14 +206,46 @@ echo "  REACHED · $EV desalojo(s) · el ladder se ejercitó"
 
 fail=0
 BAD=$(LC_ALL=C grep -ao 'was conn=[0-9]*, phase=[12]' "$SLOG" | wc -l)
-if [ "$BAD" -gt 0 ]; then
-  echo "FAIL · MECANISMO · $BAD desalojo(s) de una conexión a mitad del handshake:"
-  LC_ALL=C grep -ao 'reusing slot [0-9]* (was conn=[0-9]*, phase=[12], idle=[0-9]*)[^)]*' "$SLOG" | head -6 | sed 's/^/    /'
-  echo "       Resetea su estado de cripto: el servidor vuelve a saludar sobre una"
-  echo "       sesión cifrada y el par lee \"SSH-\" como longitud de paquete."
+echo "  CONTEXTO· $BAD desalojo(s) tocaron una conexión a mitad del handshake"
+
+# LO QUE SE AFIRMA ACÁ NO ES QUE NO HAYA DESALOJOS TEMPRANOS.
+#
+# Esa era la aserción anterior y era un proxy, no el daño. Se intentó cumplirla
+# dos veces y las dos salieron peor que el defecto:
+#
+#   sin guarda            : 5 desalojos en phase=1 · 24/24 servidas
+#   guarda de fase        : 0 desalojos tempranos  · 12/24 servidas
+#   fase + cota de edad   : 4 desalojos en idle=129 · 13/24 servidas
+#
+# Con un pool fijo, elegir A QUIÉN se le da la ranura es elegir entre corromper
+# al viejo y rechazar al nuevo. Lo que estaba mal no era la elección sino que el
+# desalojo fuera MUDO. Así que se afirma el daño, medido en el cliente:
+#
+#   RE-SALUDO · ninguna sonda recibió un segundo "SSH-2.0" en la misma conexión.
+#               Ése es el defecto de producción, no una señal de él.
+#   CIERRE    · una sonda que perdió su ranura recibe un EOF, no silencio.
+[ -s "$OUT/holders.txt" ] || {
+  echo "INCONCLUSIVE · las sondas no dejaron holders.txt · no se puede afirmar"
+  echo "               nada sobre lo que vio el cliente."; exit 2; }
+echo "=== lo que vieron las sondas ==="; sed 's/^/    holder /' "$OUT/holders.txt"
+REGREET=$(awk '$2 > 1' "$OUT/holders.txt" | wc -l)
+HUNG=$(awk '$3 == "colgado"' "$OUT/holders.txt" | wc -l)
+CLOSED=$(awk '$3 == "cerrado"' "$OUT/holders.txt" | wc -l)
+echo "  PROBES  · re-saludadas=$REGREET colgadas=$HUNG cerradas=$CLOSED"
+if [ "$REGREET" -gt 0 ]; then
+  echo "FAIL · RE-SALUDO · $REGREET sonda(s) recibieron un segundo \"SSH-2.0\" en"
+  echo "       una conexión ya iniciada. El desalojo reseteó su estado de cripto"
+  echo "       y el servidor volvió a saludar: el par lee \"SSH-\" como longitud"
+  echo "       de paquete (0x5353482D = 1397966893) y muere."
   fail=1
-else
-  echo "  PHASE   · ningún desalojo tocó una conexión en IDSENT/KEXED"
+fi
+if [ "$BAD" -gt 0 ] && [ "$CLOSED" -eq 0 ]; then
+  echo "FAIL · CIERRE · hubo $BAD desalojo(s) a mitad del handshake y NINGUNA"
+  echo "       sonda recibió un cierre. Una conexión aceptada a la que el"
+  echo "       servidor no le vuelve a hablar nunca es un estado que ningún sshd"
+  echo "       produce: en MaxStartups cierra al recién llegado y en"
+  echo "       LoginGraceTime cierra al handshake que dejó de avanzar."
+  fail=1
 fi
 
 # EFECTO · saludadas que nunca obtuvieron shell. Cota tomada del número de
@@ -201,5 +297,5 @@ elif [ "$ST" -gt 0 ]; then
 fi
 
 echo
-[ "$fail" -eq 0 ] && { echo "PASS · el pool desaloja, y nunca a mitad del handshake"; exit 0; }
+[ "$fail" -eq 0 ] && { echo "PASS · el pool desaloja, el desalojo cierra, y nadie es re-saludado"; exit 0; }
 exit 1

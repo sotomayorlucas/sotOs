@@ -896,6 +896,22 @@ int main(int argc, char *argv[]) {
                         }
                     }
                 }
+
+                /* The SSH slot pool said "no" to somebody · close their TCP
+                 * connection.  Drained here rather than through a take_*()
+                 * helper because those are keyed on an ARRIVING frame, and the
+                 * connections that need closing are precisely the ones with no
+                 * traffic left: a refused newcomer that will never be answered,
+                 * or a victim whose slot was just handed to someone else.
+                 * Leaving either accepted-and-silent is what turns an overloaded
+                 * pool into a hung client. */
+                {
+                    uint16_t dead;
+                    while (ssh_take_conn_close(&dead)) {
+                        bytepipe_push_frame(in_p2c, dead, BYTEPIPE_PORT_CONN_CLOSE, NULL, 0);
+                        printf("[synth-srv] ssh pool CLOSE · conn=%u → orch\n", (unsigned)dead);
+                    }
+                }
             }
         } else if (op == ORCH_OP_SYNTH_INSTALL) {
             uint32_t dst_ip_be   = (uint32_t)seL4_GetMR(0);
