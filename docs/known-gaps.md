@@ -117,11 +117,80 @@ regression surface and is not filed as cleanup.
 floor does not move. If a `lucas_state_t` is ever made smaller it should be for
 a reason that is not "the .bss list looked large".
 
-## 3b · DIAGNOSED · the inbound bytepipe ring drops frames silently
+## 3b · FIXED · sessions stalled because eviction was silent
 
-**Root cause found 2026-08-24.** The ~2% of SSH sessions that fail under
-concurrency are losing inbound frames on the orch -> net-synth request ring.
-The ring is lossy by construction and says nothing when it loses.
+> **CORRECTION, 2026-08-25.** The root cause recorded below -- silent frame loss
+> on the inbound ring -- **was wrong**, and the way it was wrong is worth more
+> than the fix.
+>
+> The ring analysis is correct as far as it goes: `bytepipe_push` has no
+> fullness check, the reader resynchronises without counting, and every ring is
+> read-only for its consumer so the obvious backpressure scheme is unbuildable.
+> All of that still holds and is still worth fixing. It simply was not what was
+> stalling sessions.
+>
+> Both conclusions came from the same four-hour run, and the difference between
+> them is that one was **argued** and the other was **counted**. The ring was
+> read as guilty because it *could* lose frames and a session *did* stall; no
+> instrumentation ever put a number on either side. So the ring was instrumented
+> (`bytepipe_note_peer_loss`, a refusal counter) and 2400 sessions were run:
+>
+>     refused=0 · peer lost=0/0B          the ring lost nothing at all
+>
+> with the stalls still happening. And the eviction log partitions perfectly:
+>
+>     1868 evictions with an identifiable victim
+>       1863 at phase=AUTH          ->  0 stalls
+>          5 at phase=IDSENT/KEXED  ->  5 stalls, ALL of them
+>
+> The set of connections evicted mid-handshake and the set of connections that
+> greeted and never reached a shell are the same set. Not a correlation with a
+> residue -- the same five.
+>
+> **What was actually broken.** An eviction reinitialised the victim's slot and
+> told nobody. The victim kept an accepted socket; when its next flight arrived
+> the server treated it as a new connection and re-greeted, so the peer read
+> "SSH-" as a packet length (0x5353482D = 1397966893) inside what it believed
+> was a cipher stream. The two refusal paths were the same shape: accepted, then
+> never spoken to again.
+>
+> **Three fixes were measured before the right one.** Choosing the victim more
+> carefully cannot work, and this is the part worth remembering:
+>
+>     sin guarda          : 5 desalojos en phase=1 · 24/24 servidas
+>     guarda de fase      : 0 desalojos tempranos  · 12/24 servidas
+>     fase + cota de edad : 4 desalojos en idle=129 · 13/24 servidas
+>
+> Protecting a mid-handshake connection makes a stuck one immortal, and eight
+> deliberately-stuck sockets then shut SSH off entirely -- a denial of service
+> costing the attacker eight lines of plaintext. Bounding the protection by age
+> does not rescue it: the holders age past the bound and are evicted anyway, so
+> the DoS is paid for and the eviction happens regardless. With a fixed pool,
+> choosing *who* gets a slot is a choice between corrupting the old connection
+> and refusing the new one. Both are failures; the question was wrong.
+>
+> **The fix** (`94827ff`) leaves the least-recently-used ladder alone -- it
+> serves everyone -- and makes every "no" the pool says end in a TCP close:
+> `BYTEPIPE_PORT_CONN_CLOSE` on `in_p2c`, which orch turns into an orderly FIN.
+> A real sshd closes the newcomer at MaxStartups and the stalled handshake at
+> LoginGraceTime; accept-and-never-speak-again is a state it never produces, so
+> this was a tell as well as a bug.
+>
+> **The gate changed with it.** It used to assert the proxy (no mid-handshake
+> evictions) and now asserts the harm, measured at the client: no probe receives
+> a second `SSH-2.0` on a connection it had already started, and a probe that
+> loses its slot receives an EOF. For the probes to see any of that they have to
+> age **and then speak** -- it is the late flight that meets the reinitialised
+> slot. Probes that stayed quiet forever could never draw the second banner,
+> which is why the earlier gate could only ever read the server's own log.
+>
+> The ring hazard below is not closed. It is relabelled: a latent fault that has
+> not yet been observed to fire, rather than a diagnosis.
+
+**Root cause found 2026-08-24** -- *superseded, see the correction above.* The
+~2% of SSH sessions that fail under concurrency were read as losing inbound
+frames on the orch -> net-synth request ring. The ring is lossy by construction
+and says nothing when it loses.
 
     /* include/sotnet/bytepipe.h */
     static inline uint32_t bytepipe_push(bytepipe_ring_t *r,
