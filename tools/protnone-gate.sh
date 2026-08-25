@@ -85,10 +85,22 @@ if test -w /dev/kvm 2>/dev/null; then QEMU_ACCEL=(-enable-kvm -cpu host)
 else QEMU_ACCEL=(-accel tcg -cpu max); fi
 
 echo "[protnone] booting + tipeando 'protnone' en la consola..."
-( sleep 40
-  printf 'protnone\n'; sleep 30
+# NEWLINE SACRIFICIAL PRIMERO.  El primer carácter que llega despierta la
+# consola ("interactive input detected · entering operator console") y se
+# CONSUME: la primera versión mandó 'protnone\n' y el serial registró
+#
+#     sotos:/> rotnone
+#
+# -- la p se perdió, el comando no existió, y el gate lo leyó como "el fixture
+# no llegó a lanzarse", que es indistinguible de un fixture roto.
+#
+# La espera es larga a propósito: la batería de demos LEAN todavía está
+# corriendo a los 40s y la consola no acepta nada hasta que termina.
+( sleep 55
+  printf '\n';         sleep 8       # sacrificial · despierta la consola
+  printf 'protnone\n'; sleep 45
   printf 'exit\n';     sleep 5
-) | timeout 180 qemu-system-x86_64 -m 4096 -display none -serial stdio "${QEMU_ACCEL[@]}" \
+) | timeout 240 qemu-system-x86_64 -m 4096 -display none -serial stdio "${QEMU_ACCEL[@]}" \
     -kernel build/images/kernel-x86_64-pc99 \
     -initrd build/images/sotOs-root-image-x86_64-pc99 \
     -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -101,6 +113,13 @@ LC_ALL=C grep -ao '\[protnone\][^|]*' "$SLOG" | sed 's/^/    /' | head -20
 
 [ "$(sg '\[protnone\] spawned protnone.bin')" -ge 1 ] || {
   echo "INCONCLUSIVE · el fixture no llegó a lanzarse"
+  # QUÉ recibió la consola, no sólo que no pasó nada. La primera versión perdió
+  # la 'p' inicial y el gate reportó lo mismo que reportaría si el fixture
+  # estuviera roto; el eco del prompt es lo que distingue las dos cosas.
+  echo "--- lo que recibió la consola de operador:"
+  LC_ALL=C grep -ao 'sotos:/>[^|]\{0,40\}' "$SLOG" | sed 's/^/    /' | head -6
+  echo "--- ¿está el binario en la imagen?"
+  LC_ALL=C grep -ao "protnone.bin' . off=[0-9]* size=[0-9]*" "$SLOG" | sed 's/^/    /' | head -2
   LC_ALL=C grep -ao '\[protnone\][^|]*' "$SLOG" | sed 's/^/    /' | head -6
   exit 2; }
 
