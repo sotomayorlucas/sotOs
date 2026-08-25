@@ -80,10 +80,16 @@ mkcmd() {                       # $1 = exact total length of the -c argument
 
 {
   sleep 3
-  printf 'python3 -u -c "print(1/0)" 2>&1\n'; sleep 8
+  # The stderr control goes AFTER the first rung, not before it. Sent first it
+  # lands before the shell is live and is simply lost, and the gate then called
+  # a perfectly clean ladder INCONCLUSIVE for want of it.
+  first=1
   for L in $LENS; do
     printf 'python3 -u -c "%s" 2>&1\n' "$(mkcmd "$L")"
     sleep 12
+    if [ "$first" = 1 ]; then
+      printf 'python3 -u -c "print(1/0)" 2>&1\n'; sleep 12; first=0
+    fi
   done
   # The LAST rung needs more than the inter-rung gap. Every earlier command has
   # the next one's 12 seconds behind it before anything closes; the last has
@@ -122,14 +128,27 @@ for L in $LENS; do
 done
 echo
 
-if ! LC_ALL=C grep -qai 'guest:.*ZeroDivision' "$SLOG"; then
-  echo "INCONCLUSIVE · the deliberate ZeroDivisionError never ran, so stderr"
-  echo "               visibility is unproven for this run: a length that 'never"
-  echo "               ran' above cannot be told from one that failed with an"
-  echo "               error we could not see. The ladder itself still stands."
+# The control only matters for INTERPRETING A FAILURE. Its job is to tell
+# "never ran" apart from "failed with an error we could not see" — so require
+# it only when some rung actually failed. Demanding it on a clean ladder threw
+# away a run where every length ran in full, which is the answer the gate
+# exists to produce.
+anyfail=0
+for L in $LENS; do
+  LC_ALL=C grep -qa "guest:.*ARGVLEN tail $L" "$SLOG" || anyfail=1
+done
+if [ "$anyfail" -eq 1 ] && ! LC_ALL=C grep -qai 'guest:.*ZeroDivision' "$SLOG"; then
+  echo "INCONCLUSIVE · a rung did not run AND the deliberate ZeroDivisionError"
+  echo "               never fired, so stderr visibility is unproven: 'never ran'"
+  echo "               cannot be told from 'failed with an error we could not"
+  echo "               see'. The ladder above still stands as a measurement."
   exit 2
 fi
-echo "  stderr reaches the console (ZeroDivisionError seen) · the ladder is readable"
+if LC_ALL=C grep -qai 'guest:.*ZeroDivision' "$SLOG"; then
+  echo "  stderr reaches the console (ZeroDivisionError seen) · failures are readable"
+else
+  echo "  stderr control did not fire — moot here, every rung ran"
+fi
 
 fail=0
 for L in $LENS; do
