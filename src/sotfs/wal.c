@@ -146,7 +146,22 @@ static void wal_tear_point(uint64_t seq)
 
 int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     if (!g_initialised) return -22;
-    uint64_t cap = g_storage.ops->capacity_bytes(g_storage.backend_state);
+    /* THE END OF THE WAL REGION, not the end of the DEVICE.
+     *
+     * This took its cap from the backend's capacity -- 528 MiB, the whole image
+     * -- while the WAL region is 4 MiB ending at 272 MiB. So the cap check below
+     * let the cursor walk straight out of the WAL and into the data heap that
+     * follows it. The twin route (sotfs_wal_log_payload) has always used the
+     * region end: the two append paths disagreed and only one was right.
+     *
+     * The min() rather than a plain replacement, because the device capacity
+     * term is load-bearing on the RAM fallback (storage_ram.c is 64 KiB): drop
+     * it and an append there would pass this check and fail inside the backend
+     * instead, losing the WAL_FULL_DROP audit event and the triage line below.
+     * Both terms, in both routes, so they cannot drift apart again. */
+    uint64_t cap = (uint64_t)SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    uint64_t devcap = g_storage.ops->capacity_bytes(g_storage.backend_state);
+    if (devcap < cap) cap = devcap;
 
     /* v2 framing · prepend a 24 B outer header carrying seq + kind + len + crc64.
      * Stamp seq with g_wal_seq but DO NOT bump until after the cap check + writes
@@ -571,7 +586,12 @@ void sotfs_wal_log_install(uint64_t tx, const char *path,
 static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
     if (!g_initialised) return -22;
     if (p == NULL || len == 0) return -22;
-    uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    /* Same two terms as sotfs_wal_append · this route already respected the
+     * region; the device term is what it was missing, and having both in both
+     * places is what stops them diverging again. */
+    uint64_t cap = (uint64_t)SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    uint64_t devcap = g_storage.ops->capacity_bytes(g_storage.backend_state);
+    if (devcap < cap) cap = devcap;
 
     sotfs_wal_v2_header_t hdr;
     hdr.seq   = g_wal_seq;

@@ -12,6 +12,7 @@
 
 #include <sotfs/graph.h>
 #include <sotfs/rewrite.h>
+#include <sotfs/blkdev.h>   /* sotfs_blk_free · el borrado tiene que soltar el bloque */
 #include <sotos/string.h>
 #include <stddef.h>
 #include <string.h>
@@ -221,8 +222,28 @@ void sotfs_free_file_storage(sotfs_graph_t *g, int file_id)
     int slot = _inode_slot(file_id);
     if (slot < 0 || g->inodes[slot].id == 0) return;
     for (int i = 0; i < SOTFS_MAX_BLOCKS; i++) {
-        if (g->blocks[i].id != 0 && g->blocks[i].file_id == file_id)
+        if (g->blocks[i].id != 0 && g->blocks[i].file_id == file_id) {
+            /* RELEASE THE DISK BLOCK, not just the mapping slot.
+             *
+             * This loop cleared the in-memory mapping and threw disk_blk away,
+             * so the allocation bit stayed set forever. A leak, not corruption
+             * -- no block in use is ever marked free -- but a permanent one:
+             * the data heap only ever shrinks, and a guest that writes and
+             * deletes in a loop eventually cannot write at all. A real Linux
+             * does not run out of disk because you deleted things.
+             *
+             * And it was the common path, not an edge case. sotfs_blk_free has
+             * exactly ONE caller in the tree (sotfs_free_block in graph.c), and
+             * that has exactly ONE caller (the SSH session reap on disconnect).
+             * Everything else -- rm at tier 0, rm inside a session, every
+             * O_TRUNC, every delete-on-last-close -- arrives HERE.
+             *
+             * sotfs_blk_free is a no-op on 0 or out-of-range, so an unbacked
+             * (store-down) block frees cleanly too. Same line and same reason as
+             * sotfs_free_block, which already carries this comment. */
+            sotfs_blk_free(g->blocks[i].disk_blk);
             memset(&g->blocks[i], 0, sizeof(sotfs_block_t));
+        }
     }
     sotfs_free_inode(g, file_id);
 }
