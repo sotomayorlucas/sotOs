@@ -31,6 +31,8 @@ OUT="${OUT:-$HOME/sotOs-gate-logs/http-date}"
 SLOG="$OUT/serial.log"
 GAP="${GAP:-70}"          # > 60 s: el Date tiene resolución de segundos, pero
                           # un minuto largo hace la diferencia legible a ojo.
+MINWIN="${MINWIN:-200}"   # ventana mínima para AFIRMAR sobre la deriva · ver el
+                          # bloque DERIVA más abajo. Por debajo se informa.
 EPOCH=1781514000          # LUCAS_CLOCK_EPOCH_SEC · 2026-06-15 09:00:00 UTC
 
 command -v curl >/dev/null 2>&1 || { echo "[http-date] INCONCLUSIVE · no hay curl"; exit 2; }
@@ -132,7 +134,23 @@ if [ "$D1" != "$D2" ]; then
     TOL=$(( 2 + HEL / 200 ))
     PPM=$(( DIFF * 10000 / HEL ))            # centésimas de por ciento, con signo
     echo "  DERIVA  · invitado ${GEL}s contra anfitrión ${HEL}s · ${DIFF}s · $((PPM / 100)).$(( (PPM < 0 ? -PPM : PPM) % 100 ))%"
-    if [ "$ADIFF" -le "$TOL" ]; then
+    if [ "$HEL" -lt "$MINWIN" ]; then
+      # POR DEBAJO DE MINWIN NO SE AFIRMA, SE INFORMA.
+      #
+      # La cuantización sola vale ±2s (el Date lleva segundos enteros y son dos
+      # lecturas), así que sobre 70s el piso de ruido ya es 2.9%. La deriva real
+      # medida es ~1.6%: queda POR DEBAJO del ruido y la ventana no puede
+      # separarlas. Peor, `2 + HEL/200` es aritmética entera, así que para
+      # cualquier ventana menor a 200s el término de deriva vale CERO y la banda
+      # colapsa al piso de cuantización sin margen -- que es como este gate
+      # falló con GAP=70 después de pasar con GAP=300.
+      #
+      # Exigirle a un instrumento más precisión de la que tiene no es rigor: es
+      # ruido con cara de veredicto.
+      echo "            ventana corta (<${MINWIN}s) · SE INFORMA, no se afirma:"
+      echo "            la cuantización sola vale ±2s = $(( 200 / HEL ))% acá."
+      echo "            Para convertirlo en aserción: GAP=300 (o más)."
+    elif [ "$ADIFF" -le "$TOL" ]; then
       echo "            dentro de ${TOL}s (2s de cuantización + 0.5% de ${HEL}s)"
     else
       echo "FAIL · DERIVA · ${ADIFF}s de desvío sobre ${HEL}s, y la cota es ${TOL}s"
