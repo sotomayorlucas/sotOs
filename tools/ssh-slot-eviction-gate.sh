@@ -123,18 +123,30 @@ for i in range(n):
         # este bloque y falló idéntico a la primera: la lectura de después del
         # poke devolvía la cola del saludo y la sonda reportaba 'respondio' con
         # cero saludos nuevos, en un árbol donde el re-saludo sí ocurría.
-        s.settimeout(1.5)
+        # Presupuesto GENEROSO y el resultado ANOTADO.
+        #
+        # 1.5s no alcanza: el saludo lo dispara el frame de ESTABLISHED y el box
+        # todavía está arrancando cuando las sondas conectan. Si el drenaje
+        # expira con CERO bytes, el saludo inicial llega después y se lee tras el
+        # poke -- 1109 bytes que empiezan en "SSH-2.0", indistinguible de un
+        # re-saludo si nadie anotó cuánto se drenó antes. Eso pasó: cuatro
+        # sondas reportadas como re-saludadas con exactamente 1109 bytes, que es
+        # el tamaño exacto del saludo inicial.
+        s.settimeout(3)
         seen = b''
-        while True:
+        t_end = time.time() + 12
+        while time.time() < t_end:
             try:
                 chunk = s.recv(4096)
             except Exception:
-                break                          # timeout = el servidor se calló
+                if seen: break                 # ya saludó y se calló · listo
+                continue                       # todavía no saludó · seguir esperando
             if not chunk: break                # EOF
             seen += chunk
         s.settimeout(2)
+        drained = len(seen)
         s.sendall(b'SSH-2.0-sotOsHoldProbe\r\n')   # queda en IDSENT y no avanza
-        socks.append([s, seen, 'abierto'])
+        socks.append([s, seen, 'abierto', drained])
     except Exception as e:
         print('holder %d: %s' % (i, e))
     time.sleep(0.2)
@@ -192,7 +204,11 @@ with open(out + '/holders.txt', 'w') as f:
         # bloque leyeron mal el buffer y las dos veces hubo que adivinar qué
         # había recibido la sonda porque no lo anotaba. Ahora lo anota.
         pref = h[1][:24].hex() if h[1] else '-'
-        f.write('%d %d %s %d %s\n' % (i, saludos, h[2], len(h[1]), pref))
+        # El campo `drenado` es el que faltaba. Una sonda que drenó CERO bytes
+        # no vio su saludo inicial, así que lo que reciba después del poke puede
+        # ser ese saludo llegando tarde y no un re-saludo. Sin este número los
+        # dos casos son idénticos en el transcripto.
+        f.write('%d %d %s %d %s %d\n' % (i, saludos, h[2], len(h[1]), pref, h[3]))
         try: h[0].close()
         except Exception: pass
 print('holders evaluados: %d' % len(socks))
@@ -261,17 +277,52 @@ echo "  CONTEXTO· $BAD desalojo(s) tocaron una conexión a mitad del handshake"
 [ -s "$OUT/holders.txt" ] || {
   echo "INCONCLUSIVE · las sondas no dejaron holders.txt · no se puede afirmar"
   echo "               nada sobre lo que vio el cliente."; exit 2; }
-echo "=== lo que vieron las sondas ==="; sed 's/^/    holder /' "$OUT/holders.txt"
-REGREET=$(awk '$2 > 0' "$OUT/holders.txt" | wc -l)
-HUNG=$(awk '$3 == "colgado"' "$OUT/holders.txt" | wc -l)
-CLOSED=$(awk '$3 == "cerrado"' "$OUT/holders.txt" | wc -l)
-echo "  PROBES  · re-saludadas=$REGREET colgadas=$HUNG cerradas=$CLOSED"
-if [ "$REGREET" -gt 0 ]; then
+echo "=== lo que vieron las sondas (id saludos estado bytes hex drenado) ==="
+sed 's/^/    holder /' "$OUT/holders.txt"
+# Una sonda que drenó CERO bytes no vio su saludo inicial: lo que reciba después
+# del poke puede ser ESE saludo llegando tarde. No se la puede contar ni como
+# re-saludada ni como sana, así que se la excluye y se dice cuántas fueron.
+NODRAIN=$(awk '$6 == 0' "$OUT/holders.txt" | wc -l)
+USABLE=$(awk '$6 > 0' "$OUT/holders.txt" | wc -l)
+REGREET=$(awk '$6 > 0 && $2 > 0' "$OUT/holders.txt" | wc -l)
+HUNG=$(awk '$6 > 0 && $3 == "colgado"' "$OUT/holders.txt" | wc -l)
+CLOSED=$(awk '$6 > 0 && $3 == "cerrado"' "$OUT/holders.txt" | wc -l)
+echo "  PROBES  · usables=$USABLE (sin-saludo-inicial=$NODRAIN) · re-saludadas=$REGREET colgadas=$HUNG cerradas=$CLOSED"
+[ "$USABLE" -ge 1 ] || {
+  echo "INCONCLUSIVE · ninguna sonda llegó a drenar su saludo inicial · lo que"
+  echo "               reciban después no se puede atribuir."; exit 2; }
+
+# CONTRA-VERIFICACIÓN DEL LADO DEL SERVIDOR.
+#
+# El conteo de arriba depende del buffer del socket del cliente, y esa
+# dependencia ya produjo dos lecturas equivocadas. El log del servidor no
+# depende de nada de eso: cada saludo emitido deja una línea
+# "inbound SSH conn=N req=0 resp=1109", y un conn que aparece DOS veces con
+# resp>=1000 fue saludado dos veces, sin importar qué haya visto el cliente.
+SRV_REGREET=$(LC_ALL=C grep -ao "inbound SSH[^0-9]*conn=[0-9]* req=[0-9]* resp=1[0-9][0-9][0-9]" "$SLOG" \
+  | grep -o 'conn=[0-9]*' | sort | uniq -c | awk '$1 > 1' | wc -l)
+echo "  SERVIDOR· $SRV_REGREET conn(s) recibieron más de un saludo según el log"
+if [ "$SRV_REGREET" -gt 0 ]; then
+  LC_ALL=C grep -ao "inbound SSH[^0-9]*conn=[0-9]* req=[0-9]* resp=1[0-9][0-9][0-9]" "$SLOG" \
+    | grep -o 'conn=[0-9]*' | sort | uniq -c | awk '$1 > 1 {print "       " $2 " saludado " $1 " veces"}' | head -6
+fi
+# Se exige que las DOS mediciones coincidan en que hubo re-saludo. Son
+# independientes -- una mira el socket del cliente, la otra el log del servidor
+# -- así que un desacuerdo significa que una de las dos está mal y no se puede
+# afirmar nada. Eso también es un resultado, y es mejor que elegir la que
+# confirma lo que uno espera.
+if [ "$REGREET" -gt 0 ] && [ "$SRV_REGREET" -gt 0 ]; then
   echo "FAIL · RE-SALUDO · $REGREET sonda(s) recibieron un segundo \"SSH-2.0\" en"
-  echo "       una conexión ya iniciada. El desalojo reseteó su estado de cripto"
-  echo "       y el servidor volvió a saludar: el par lee \"SSH-\" como longitud"
-  echo "       de paquete (0x5353482D = 1397966893) y muere."
+  echo "       una conexión ya iniciada, y el log del servidor lo confirma en"
+  echo "       $SRV_REGREET conn(s). El desalojo reseteó su estado de cripto y el"
+  echo "       servidor volvió a saludar: el par lee \"SSH-\" como longitud de"
+  echo "       paquete (0x5353482D = 1397966893) y muere."
   fail=1
+elif [ "$REGREET" -gt 0 ] || [ "$SRV_REGREET" -gt 0 ]; then
+  echo "INCONCLUSIVE · las dos mediciones NO coinciden (cliente=$REGREET"
+  echo "               servidor=$SRV_REGREET). Una de las dos está equivocada y"
+  echo "               no se puede afirmar nada sobre el re-saludo con este par."
+  exit 2
 fi
 if [ "$BAD" -gt 0 ] && [ "$CLOSED" -eq 0 ]; then
   echo "FAIL · CIERRE · hubo $BAD desalojo(s) a mitad del handshake y NINGUNA"
