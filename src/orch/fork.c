@@ -149,6 +149,41 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
      * post-load · the mapping persists). */
     if (!shared_res)
         vspace_free_reservation(&child->client_vspace_abs, local_res);
+
+    /* PROTPRES · give the child the protection the PARENT had on this page.
+     *
+     * Everything above maps the copy seL4_ReadWrite, and it has to: the copy
+     * itself goes through orch's own dup_and_map of the frame, but the child's
+     * reservation is created once for a whole region and cannot carry per-page
+     * rights. So the mapping is narrowed afterwards, which is exactly the idiom
+     * mprotect already uses (seL4_X86_Page_Map over an existing cap · see
+     * lucas_sys_mprotect) and needs no unmap: decodeX86FrameInvocation masks
+     * from the frame cap's own capFVMRights, which is still ReadWrite.
+     *
+     * Without this, fork was a protection laundry. A PROT_NONE page came back
+     * readable in the child and a read-only page came back WRITABLE, so any
+     * mprotect hardening was bypassable by forking -- measured with
+     * src/test/sotOs-protnone: a child mapping its OWN PROT_NONE page dies
+     * (C-status=35584 = 139<<8) while a child reading a page fork copied
+     * survives (A/B-status=0). On Linux all three die.
+     *
+     * A page with no recorded exception returns seL4_ReadWrite and skips the
+     * call, so the common case costs one table scan and no extra invocation. */
+    {
+        extern seL4_CapRights_t lucas_prot_lookup(const lucas_state_t *, uintptr_t);
+        seL4_CapRights_t want = lucas_prot_lookup(parent, page_vaddr);
+        if (want.words[0] != seL4_ReadWrite.words[0]) {
+            int perr = seL4_X86_Page_Map(c_frame, child->client_vspace,
+                                         (seL4_Word)page_vaddr, want,
+                                         seL4_X86_Default_VMAttributes);
+            if (perr) {
+                /* Loud: a child silently running with MORE access than its
+                 * parent is the defect this whole path exists to close. */
+                printf("[fork] PROTPRES remap(0x%lx) failed err=%d · child keeps RW\n",
+                       (unsigned long)page_vaddr, perr);
+            }
+        }
+    }
     return 0;
 }
 

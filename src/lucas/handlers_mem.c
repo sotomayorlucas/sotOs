@@ -100,6 +100,90 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
 #define LX_MAP_FIXED_NOREPLACE 0x100000
 #endif
 
+/* ---- PROTPRES · the protection-exception table ---------------------------
+ *
+ * See lucas_prot_range_t in state.h for why this exists. Two rules keep it
+ * honest:
+ *
+ *   - Recording a span first PUNCHES IT OUT of every existing entry. Without
+ *     that, an mprotect(RW) over a previously PROT_NONE span would leave the
+ *     old entry standing and fork would re-apply a protection the guest had
+ *     already lifted -- a lie that only shows up in the child.
+ *   - Only departures from seL4_ReadWrite are stored. A lookup that finds
+ *     nothing means "the default", which is what the overwhelming majority of
+ *     pages are.
+ */
+static inline int prot_is_rw(seL4_CapRights_t r) {
+    return r.words[0] == seL4_ReadWrite.words[0];
+}
+
+/* Remove [vs,ve) from every recorded span · trimming, splitting or freeing as
+ * the overlap requires. Returns 0, or -1 if a split needed a slot and none was
+ * free (the caller reports it; silently dropping a protection is exactly the
+ * failure mode this table exists to prevent). */
+static int lucas_prot_punch(lucas_state_t *st, uintptr_t vs, uintptr_t ve) {
+    int rc = 0;
+    for (int i = 0; i < LUCAS_MAX_PROT_RANGES; ++i) {
+        lucas_prot_range_t *p = &st->prot_ranges[i];
+        if (!p->in_use) continue;
+        if (ve <= p->vstart || vs >= p->vend) continue;        /* disjoint */
+        if (vs <= p->vstart && ve >= p->vend) { p->in_use = false; continue; }
+        if (vs > p->vstart && ve < p->vend) {                  /* split in two */
+            int f = -1;
+            for (int j = 0; j < LUCAS_MAX_PROT_RANGES; ++j)
+                if (!st->prot_ranges[j].in_use) { f = j; break; }
+            if (f < 0) { rc = -1; p->vend = vs; continue; }     /* keep the low half */
+            st->prot_ranges[f] = (lucas_prot_range_t){
+                .in_use = true, .vstart = ve, .vend = p->vend, .rights = p->rights };
+            p->vend = vs;
+            continue;
+        }
+        if (vs <= p->vstart) p->vstart = ve;                   /* trim the front */
+        else                 p->vend   = vs;                   /* trim the back  */
+    }
+    return rc;
+}
+
+void lucas_prot_note(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
+                     seL4_CapRights_t rights) {
+    if (!st || vend <= vstart) return;
+    vstart &= ~0xFFFUL;
+    vend    = (vend + 0xFFFUL) & ~0xFFFUL;
+    if (lucas_prot_punch(st, vstart, vend) != 0) {
+        ++st->prot_overflow;
+        printf("[protpres] pid=%d table full while splitting 0x%lx..0x%lx · a "
+               "forked child may inherit RW where the guest asked for less "
+               "(overflows=%u)\n",
+               st->synthetic_pid, (unsigned long)vstart, (unsigned long)vend,
+               st->prot_overflow);
+    }
+    if (prot_is_rw(rights)) return;      /* the default needs no entry */
+    for (int i = 0; i < LUCAS_MAX_PROT_RANGES; ++i) {
+        if (st->prot_ranges[i].in_use) continue;
+        st->prot_ranges[i] = (lucas_prot_range_t){
+            .in_use = true, .vstart = vstart, .vend = vend, .rights = rights };
+        return;
+    }
+    ++st->prot_overflow;
+    printf("[protpres] pid=%d protection table FULL · 0x%lx..0x%lx not recorded "
+           "· a forked child will inherit RW there (overflows=%u)\n",
+           st->synthetic_pid, (unsigned long)vstart, (unsigned long)vend,
+           st->prot_overflow);
+}
+
+/* The rights a page should be mapped with in a fresh copy of this vspace.
+ * Defaults to seL4_ReadWrite, which is what every unrecorded page is. */
+seL4_CapRights_t lucas_prot_lookup(const lucas_state_t *st, uintptr_t vaddr) {
+    if (st) {
+        for (int i = 0; i < LUCAS_MAX_PROT_RANGES; ++i) {
+            const lucas_prot_range_t *p = &st->prot_ranges[i];
+            if (p->in_use && vaddr >= p->vstart && vaddr < p->vend)
+                return p->rights;
+        }
+    }
+    return seL4_ReadWrite;
+}
+
 /* N3/D3 · register a lazy file-backed region (span reserved, no frames yet). */
 static int lucas_lazy_register(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
                                uint64_t file_off, uint64_t file_len,
@@ -1042,6 +1126,11 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         vspace_free_reservation(&st->client_vspace_abs, res);
         return -(int64_t)LX_ENOMEM;
     }
+    /* PROTPRES · remember a non-default protection so fork() can reproduce it.
+     * Placed after the mapping succeeded: a span that never got mapped has no
+     * protection to inherit, and recording it would make fork narrow pages the
+     * guest does not have. */
+    lucas_prot_note(st, chosen_vaddr, chosen_vaddr + pages * 4096, rights);
     }
 
 #ifdef CONFIG_X86_MPK
@@ -1179,6 +1268,15 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     if (addr == 0 || length == 0) return 0;
+
+    /* PROTPRES · forget any protection recorded for this span.
+     *
+     * Noting ReadWrite punches the range out without storing anything (the
+     * default needs no entry). Without it the record outlives the mapping, and
+     * a later mmap that lands on the same address would have its pages narrowed
+     * in a forked child to whatever the PREVIOUS tenant had asked for -- a
+     * protection the guest never requested, appearing only after a fork. */
+    lucas_prot_note(st, addr, addr + length, seL4_ReadWrite);
 
     /* ARENA IN-LIFE RECLAIM.  Historically munmap was a NO-OP that LEAKED the pages
      * (seL4's untyped watermark can't roll back, so a freed frame's memory is lost

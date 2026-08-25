@@ -329,6 +329,33 @@ typedef struct lucas_lazy_region {
     void            *handle;     /* pinned backend handle */
 } lucas_lazy_region_t;
 
+/* PROTPRES · ranges whose mapping rights are NOT the default seL4_ReadWrite.
+ *
+ * fork() copies the parent's pages into a fresh child vspace, and it had no way
+ * to know what the guest had asked for: src/orch/fork.c reserved every region
+ * with seL4_ReadWrite unconditionally, so a PROT_NONE page came back readable
+ * in the child and a read-only one came back WRITABLE. Any mprotect hardening
+ * was bypassable by forking, in two lines from the guest. Measured with
+ * src/test/sotOs-protnone: a child that maps its own PROT_NONE page dies
+ * (VMFault, exit 139), while a child reading a page fork copied survives.
+ *
+ * This is an EXCEPTION table, not a VMA tree. Almost every page is ReadWrite,
+ * so only the departures are recorded and a lookup that misses means "the
+ * default" -- which keeps it small enough to copy wholesale into the child on
+ * every fork. A real VMA tree is the right long-term answer (it would also give
+ * /proc/self/maps its permissions from truth rather than from a guess); this is
+ * the part of it that the fork defect actually needs.
+ *
+ * 64 entries · a guest that hardens more spans than that gets a loud line
+ * rather than a silently unprotected child. */
+#define LUCAS_MAX_PROT_RANGES 64
+typedef struct lucas_prot_range {
+    bool             in_use;
+    uintptr_t        vstart;     /* page-aligned span start */
+    uintptr_t        vend;       /* page-aligned span end (exclusive) */
+    seL4_CapRights_t rights;     /* what the guest asked for, as caprights */
+} lucas_prot_range_t;
+
 typedef struct lucas_state {
     /* Borrowed from root's environment · NOT freed by lucas. */
     simple_t   *simple;
@@ -381,6 +408,10 @@ typedef struct lucas_state {
     #define LUCAS_DYN_BRK_BASE     0x180000000UL   /* 6 GiB · dynamic brk */
     /* N3/D3 · lazy file-backed mmap regions (the .so spans · backed on-fault). */
     lucas_lazy_region_t lazy_regions[LUCAS_MAX_LAZY_REGIONS];
+    /* PROTPRES · spans whose rights differ from seL4_ReadWrite · consulted by
+     * fork so the child inherits the guest's protections instead of RW. */
+    lucas_prot_range_t  prot_ranges[LUCAS_MAX_PROT_RANGES];
+    unsigned            prot_overflow;   /* spans we could not record (honest) */
     /* Wine-prep · address-space RESERVATIONS (frame-less).  A large PROT_NONE
      * anonymous mmap (the wine-preloader reserves the Windows low ranges: the DOS
      * area + ~1.7 GiB low + a high top-down window, all PROT_NONE, BEFORE the PE

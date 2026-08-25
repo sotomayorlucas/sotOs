@@ -1773,6 +1773,16 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
      * against wrap (huge len from a buggy/hostile client). */
     if (len > (UINTPTR_MAX - addr)) return -(int64_t)LX_EINVAL;
     uintptr_t end = addr + len;
+
+    /* PROTPRES · record what the guest asked for, so a later fork() copies the
+     * protection instead of handing the child ReadWrite. Noted BEFORE the remap
+     * loop on purpose: the loop is best-effort on partial failure (Linux
+     * semantics · pages already remapped keep their new rights), so recording
+     * afterwards would skip the whole span on any mid-range error and lose the
+     * protection for the pages that DID change. */
+    extern void lucas_prot_note(lucas_state_t *, uintptr_t, uintptr_t,
+                                seL4_CapRights_t);
+    lucas_prot_note(st, addr, end, rights);
     for (uintptr_t va = addr; va < end; va += 0x1000UL) {
         seL4_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs,
                                               (void *)va);
