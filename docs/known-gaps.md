@@ -1171,13 +1171,24 @@ Last-Modified epoch, and 0x698c9a30 = 1770822192 is a **Wednesday**. A
 fingerprinter that recomputes the weekday from the ETag catches it in one
 request. Only the weekday name was wrong.
 
-**Open, and found by the gate rather than by design:** the clock ADVANCES but
-runs fast — the first green run gained 79 s over a 70 s window. It is coherent
-with the guest's own `date` (same rate), so nothing inside the box disagrees,
-but against the attacker's clock it gains minutes per hour, which is the very
-tell the fixed string was chosen to avoid. The host's nominal TSC is 2995.202
-MHz and the kernel's PIT calibration reports 2995000000, so the rate is not
-obviously wrong and the cause is not yet identified.
+**A drift scare that was the instrument, not the clock.** The first green run
+read 79 s of `Date` movement across a nominal 70 s sleep, which looks like a 13%
+fast clock — a tell worth minutes per hour against the attacker's own watch. It
+was not. The comparison was against the *nominal* gap; measuring the host's
+actual elapsed time around the two fetches gives 75 s of guest against 73 s of
+host. And even that 2 s is inside the measurement's own resolution: `Date`
+carries whole seconds, so two readings quantise to ±2 s all by themselves, which
+on a 73 s window is ±2.7%.
+
+The lesson is in the tolerance, not the number. The gate's first band was a
+picked ±2% — finer than the instrument can resolve, so it failed on rounding and
+would have sent someone hunting a calibration bug that is not there. The band is
+now derived: 2 s of quantisation plus 0.5% of the window. A longer window
+tightens it on its own (`GAP=600` → ~0.83%), which is the honest way to demand
+more — measure better rather than write a smaller number.
+
+The host's nominal TSC is 2995.202 MHz and the kernel's PIT calibration reports
+2995000000, consistent with a rate that is simply correct.
 
 Gate: `tools/http-date-gate.sh` — asserts the Date advances, that each weekday
 matches its own date (`date(1)` parses ignoring the weekday, so it must be
