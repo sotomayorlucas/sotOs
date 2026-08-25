@@ -107,9 +107,23 @@ for i in range(n):
     try:
         s = socket.create_connection(('127.0.0.1', port), timeout=10)
         s.settimeout(2)
+        # DRENAR EL SALUDO ENTERO, no los primeros 256 bytes.
+        #
+        # El saludo del servidor es ID + KEXINIT: 1109 bytes. La primera versión
+        # leía recv(256) y dejaba ~850 en el buffer del socket, así que la
+        # lectura de después del poke devolvía ESA COLA y la sonda reportaba
+        # 'respondio' -- indistinguible de una respuesta nueva. Las cinco sondas
+        # de la corrida ANTES salieron así: el desalojo temprano ocurrió, el
+        # re-saludo ocurrió, y el gate no vio ninguno de los dos.
         seen = b''
-        try: seen = s.recv(256)               # banner del servidor
-        except Exception: pass
+        while True:
+            try:
+                chunk = s.recv(4096)
+            except Exception:
+                break
+            if not chunk: break
+            seen += chunk
+            if len(chunk) < 4096: break
         s.sendall(b'SSH-2.0-sotOsHoldProbe\r\n')   # queda en IDSENT y no avanza
         socks.append([s, seen, 'abierto'])
     except Exception as e:
@@ -141,12 +155,18 @@ for h in socks:
         h[2] = 'cerrado'                       # RST/EPIPE cuenta como cierre
         continue
     s.settimeout(20)
+    # h[1] pasa a ser SÓLO lo recibido DESPUÉS del poke. Contar sobre el total
+    # acumulado obligaría a saber cuántos saludos hubo antes, y ese número no
+    # está garantizado: si el recv inicial expira, el basal es 0 y un re-saludo
+    # da 1, que un umbral de ">1" lee como sano. Acá cualquier "SSH-2.0" que
+    # llegue después de que la conexión ya arrancó es, por sí solo, la falla.
+    h[1] = b''
     try:
         chunk = s.recv(4096)
         if chunk == b'':
             h[2] = 'cerrado'                   # EOF limpio · lo correcto
         else:
-            h[1] = h[1] + chunk
+            h[1] = chunk
             h[2] = 'respondio'
     except socket.timeout:
         h[2] = 'colgado'                       # ni respuesta ni cierre
@@ -155,8 +175,8 @@ for h in socks:
 
 with open(out + '/holders.txt', 'w') as f:
     for i, h in enumerate(socks):
-        # Un segundo "SSH-2.0" en la MISMA conexión es la corrupción, vista
-        # desde afuera: el servidor volvió a saludar sobre una sesión en curso.
+        # Un "SSH-2.0" en una conexión YA INICIADA es la corrupción vista desde
+        # afuera: el servidor volvió a saludar sobre una sesión en curso.
         saludos = h[1].count(b'SSH-2.0')
         f.write('%d %d %s\n' % (i, saludos, h[2]))
         try: h[0].close()
@@ -228,7 +248,7 @@ echo "  CONTEXTO· $BAD desalojo(s) tocaron una conexión a mitad del handshake"
   echo "INCONCLUSIVE · las sondas no dejaron holders.txt · no se puede afirmar"
   echo "               nada sobre lo que vio el cliente."; exit 2; }
 echo "=== lo que vieron las sondas ==="; sed 's/^/    holder /' "$OUT/holders.txt"
-REGREET=$(awk '$2 > 1' "$OUT/holders.txt" | wc -l)
+REGREET=$(awk '$2 > 0' "$OUT/holders.txt" | wc -l)
 HUNG=$(awk '$3 == "colgado"' "$OUT/holders.txt" | wc -l)
 CLOSED=$(awk '$3 == "cerrado"' "$OUT/holders.txt" | wc -l)
 echo "  PROBES  · re-saludadas=$REGREET colgadas=$HUNG cerradas=$CLOSED"

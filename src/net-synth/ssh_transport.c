@@ -1298,10 +1298,15 @@ uint32_t ssh_respond(uint16_t conn_id, const uint8_t *req, uint32_t reqlen,
                      uint8_t *out, uint32_t outmax) {
     ssh_conn_t *c = ssh_slot(conn_id, reqlen == 0);   /* len==0 greet = a new TCP connection */
     /* NULL = the pool is saturated with live connections and this one is being
-     * refused (see ssh_slot).  Emitting nothing leaves the TCP connection open
-     * and silent, which is what a real sshd over its startup limit looks like
-     * from the client: connected, then nothing, then a timeout.  It costs the
-     * newcomer, not an established session. */
+     * refused (see ssh_slot), which has already queued a close for it.
+     *
+     * This used to justify emitting nothing on the grounds that "connected,
+     * then nothing, then a timeout" is what a real sshd over its startup limit
+     * looks like. It is not: sshd at MaxStartups CLOSES the newcomer. Accepting
+     * a connection and then never speaking to it again is a state no sshd
+     * produces, so the silence was a tell as well as a hung client. Emitting
+     * nothing is still right here -- there is no slot to build a reply from --
+     * but the close is what makes it honest, and it comes from ssh_slot. */
     if (!c) return 0;
     if (c->aborted) return 0;
     uint32_t off = 0;
