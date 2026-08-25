@@ -55,6 +55,25 @@ typedef struct {
     uint8_t  phase;
     uint8_t  id_done;     /* client ID line parsed */
     uint8_t  aborted;     /* fatal protocol/overflow error → stop replying */
+    /* A DISCONNECT this connection owes the peer, parked until the emitter can
+     * flush it. ssh_abort_at has no output buffer -- several of its 48 callers
+     * sit in functions that do not have one at all -- so the intent is recorded
+     * here and ssh_respond, the single entry point every one of those sites
+     * hangs off, does the emitting.
+     *
+     * disc_reason 0 means SAY NOTHING, and that is the default for a reason:
+     * silence is what the code did before, and in 39 of the 48 sites it is also
+     * what OpenSSH does. Only the handful that a real sshd would announce carry
+     * a non-zero reason.
+     *
+     * disc_desc goes ON THE WIRE and is NEVER the forensic `why` string. Those
+     * say things like "cleartext pktlen <2 or >SSH_RX_MAX-4" or "mpint(K) >
+     * k_enc (80B)" -- handing the attacker our buffer names and constants is a
+     * worse tell than saying nothing. Always a literal, so its lifetime outlives
+     * the connection. */
+    uint8_t  disc_pending;
+    uint32_t disc_reason;
+    const char *disc_desc;
     uint32_t rxlen;
     uint32_t vc_len, ic_len, is_len;
     uint8_t  rx[SSH_RX_MAX];

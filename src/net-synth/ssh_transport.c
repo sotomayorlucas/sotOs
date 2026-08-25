@@ -67,18 +67,37 @@ static const char SSH_VS[]   = "SSH-2.0-OpenSSH_9.7";       /* V_S for H (CRLF s
  * after it is a consequence. Serial output is not free here (a paced UART
  * write is a real VM-exit) so this must not become a loop.
  */
-static void ssh_abort_at(ssh_conn_t *c, const char *why, int line)
+static void ssh_abort_at(ssh_conn_t *c, const char *why, int line,
+                         uint32_t reason, const char *wire_desc)
 {
     if (!c) return;
     if (c->aborted) return;                 /* first reason wins · never spam */
     c->aborted = 1;
+    if (reason) {                           /* 0 = say nothing · the default */
+        c->disc_pending = 1;
+        c->disc_reason  = reason;
+        c->disc_desc    = wire_desc;
+    }
     printf("[ssh] conn=%u ABORT · %s · ssh_transport.c:%d "
-           "(phase=%u recv_enc=%u send_enc=%u rxlen=%u)\n",
+           "(phase=%u recv_enc=%u send_enc=%u rxlen=%u disc=%u)\n",
            (unsigned)c->conn_id, why ? why : "?", line,
            (unsigned)c->phase, (unsigned)c->recv_enc, (unsigned)c->send_enc,
-           (unsigned)c->rxlen);
+           (unsigned)c->rxlen, (unsigned)reason);
 }
-#define ssh_abort(c, why) ssh_abort_at((c), (why), __LINE__)
+/* The two-argument form is UNCHANGED, and every one of the 48 existing sites
+ * keeps using it: reason 0 means stay silent, which is both what the code did
+ * before and what OpenSSH does at 39 of them. Only a site that a real sshd would
+ * announce switches to ssh_abort_disc, and it writes its wire text by hand.
+ *
+ * That asymmetry is the point. §5n already argued against a 48-entry table
+ * maintained by hand -- it drifts from the code the first time anyone edits the
+ * file -- so the default costs nothing to maintain and only the exceptions carry
+ * hand-written data. */
+#define ssh_abort(c, why) ssh_abort_at((c), (why), __LINE__, 0, 0)
+/* `why` goes to the OPERATOR console; `wire` goes to the ATTACKER. They are
+ * different strings on purpose -- see disc_desc in ssh_transport.h. */
+#define ssh_abort_disc(c, why, reason, wire) \
+    ssh_abort_at((c), (why), __LINE__, (reason), (wire))
 
 static void ssh_slot_init(ssh_conn_t *c, uint16_t conn_id) {
     memset(c, 0, sizeof *c);
@@ -580,14 +599,40 @@ static void negotiate(ssh_conn_t *c) {
      * client's first — but only chacha20-poly1305 + aes{128,256}-gcm + aes128-ctr
      * are wired here (real clients prefer an AEAD cipher first; aes192/256-ctr +
      * the umac/etm MAC matrix are advertised-only · exotic-client residual). */
+    int mutual = 0;
     for (uint32_t i = 0; i < el; ) {
         uint32_t j = i; while (j < el && enc[j] != ',') j++; uint32_t t = j - i;
         const uint8_t *tk = enc + i;
-        if (t == 29 && memcmp(tk, "chacha20-poly1305@openssh.com", 29) == 0) { c->cipher_chacha = 1; break; }
-        if (t == 22 && memcmp(tk, "aes256-gcm@openssh.com", 22) == 0) { c->cipher_gcm = 1; c->gcm_keylen = 32; break; }
-        if (t == 22 && memcmp(tk, "aes128-gcm@openssh.com", 22) == 0) { c->cipher_gcm = 1; c->gcm_keylen = 16; break; }
-        if (t == 10 && memcmp(tk, "aes128-ctr", 10) == 0) { c->cipher_chacha = 0; break; }
+        if (t == 29 && memcmp(tk, "chacha20-poly1305@openssh.com", 29) == 0) { c->cipher_chacha = 1; mutual = 1; break; }
+        if (t == 22 && memcmp(tk, "aes256-gcm@openssh.com", 22) == 0) { c->cipher_gcm = 1; c->gcm_keylen = 32; mutual = 1; break; }
+        if (t == 22 && memcmp(tk, "aes128-gcm@openssh.com", 22) == 0) { c->cipher_gcm = 1; c->gcm_keylen = 16; mutual = 1; break; }
+        if (t == 10 && memcmp(tk, "aes128-ctr", 10) == 0) { c->cipher_chacha = 0; mutual = 1; break; }
         i = j + 1;
+    }
+    if (!mutual) {
+        /* NO MUTUAL CIPHER · say so now, in cleartext, before any keying.
+         *
+         * This loop used to fall through silently and leave the defaults
+         * standing, which mean aes128-ctr -- a cipher the client never offered.
+         * The KEXINIT above advertises the full OpenSSH 9.7 list for HASSH
+         * byte-match, including aes192-ctr and aes256-ctr, and those are NOT
+         * wired here (the comment above says so). So a client that offers only
+         * aes192-ctr was keyed as aes128-ctr and then aborted several hundred
+         * lines later with its crypto already wrong.
+         *
+         * That is exactly the case where a DISCONNECT cannot be sent: once the
+         * keys are wrong, an encrypted message is bytes the peer cannot
+         * authenticate, which is worse than silence. Catching it HERE is what
+         * makes it sayable -- we are still pre-NEWKEYS, so this goes out in
+         * cleartext, which is what a real sshd does for a negotiation failure.
+         *
+         * Reason 3 is SSH_DISCONNECT_KEY_EXCHANGE_FAILED (RFC 4253 §11.1), the
+         * standard code for a negotiation that found no common algorithm. The
+         * description is the conservative short form; it was NOT byte-verified
+         * against a live sshd, so if someone diffs this against a real one and
+         * it differs, the real one wins. */
+        ssh_abort_disc(c, "no mutual cipher we implement (advertised != wired)",
+                       3, "no matching cipher found");
     }
 }
 
@@ -1028,6 +1073,33 @@ static uint32_t emit_disconnect(ssh_conn_t *c, uint8_t *out, uint32_t outmax,
     return ssh_emit(c, out, outmax, pl, p);
 }
 
+/* Emit a DISCONNECT this connection parked, if it parked one.
+ *
+ * The 48 abort sites cannot emit: ssh_abort_at has no output buffer, and several
+ * of its callers sit in functions that never had one. But every one of them
+ * hangs off ssh_respond's call tree, so a single flush point downstream is both
+ * possible and sufficient.
+ *
+ * WHEN IT CAN SPEAK. After NEWKEYS the message must be encrypted, and ssh_emit
+ * does that -- which is right when our SEND crypto is intact and the failure is
+ * on the receive side (a MAC error on an inbound packet is exactly when a real
+ * sshd sends an encrypted DISCONNECT). It is wrong when the send direction
+ * itself is broken, because the peer would get bytes it cannot authenticate:
+ * worse than silence. Those sites keep reason 0 and stay quiet.
+ *
+ * The abort flag is deliberately NOT cleared. This connection is finished; the
+ * flag is what stops it from being spoken to again, and disc_pending is cleared
+ * on its own so a repeat call cannot emit twice. */
+static uint32_t ssh_flush_disconnect(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
+    if (!c || !c->disc_pending) return 0;
+    c->disc_pending = 0;
+    if (outmax < 64) return 0;              /* no room · the close still happens */
+    /* emit_disconnect can itself abort on a build error; aborted is already set,
+     * so that is a no-op beyond the console line. */
+    return emit_disconnect(c, out, outmax, c->disc_reason,
+                           c->disc_desc ? c->disc_desc : "");
+}
+
 /* USERAUTH_SUCCESS = byte 52 (no fields). */
 static uint32_t emit_userauth_success(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     uint8_t pl[4]; uint32_t p = 0;
@@ -1365,10 +1437,17 @@ uint32_t ssh_respond(uint16_t conn_id, const uint8_t *req, uint32_t reqlen,
          * cap keeps reqlen small, so this was latent rather than live — but
          * the guard should not depend on a bound enforced two layers away. */
         if (c->rxlen > (uint32_t)SSH_RX_MAX ||
-            reqlen > (uint32_t)SSH_RX_MAX - c->rxlen) { ssh_abort(c, "rx reassembly > SSH_RX_MAX (4096)"); return off; }
+            reqlen > (uint32_t)SSH_RX_MAX - c->rxlen) {
+            ssh_abort(c, "rx reassembly > SSH_RX_MAX (4096)");
+            return off + ssh_flush_disconnect(c, out + off, outmax - off);
+        }
         memcpy(c->rx + c->rxlen, req, reqlen); c->rxlen += reqlen;
         off += consume(c, out + off, outmax - off);
     }
+    /* The ONLY flush point, and it has to be in the same call that set
+     * aborted=1: the guard at the top of this function returns 0 for an aborted
+     * connection, so anything parked and not flushed here never leaves. */
+    off += ssh_flush_disconnect(c, out + off, outmax - off);
     return off;
 }
 
