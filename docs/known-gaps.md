@@ -1142,6 +1142,76 @@ that touches the page cannot report afterwards. It is freestanding
 `mapfixed.bin` needs a musl-cross toolchain this environment does not have, and
 a fixture that cannot be rebuilt stops tracking the code it measures.
 
+### 6b-bis · FIXED · `fork` was a protection laundry
+
+Found by accident, and worth more than the item that found it.
+
+Because the PROT_NONE fixture has to fork, its first two probes were reading a
+page that `fork` had COPIED — and `src/orch/fork.c` reserved every region of the
+child with `seL4_ReadWrite` unconditionally (`copy_region`, `copy_page_res`),
+never consulting the parent's per-page rights. A `PROT_NONE` page came back
+readable in the child, and by the same mechanism a read-only page came back
+WRITABLE: any `mprotect` hardening was bypassable by forking, in two lines from
+the guest.
+
+The first version of the fixture could not say which of two very different
+faults it had found — "the child survived" is equally consistent with *mmap
+never protected the page* and with *it did, and fork handed over a writable
+copy*. A third probe that maps its own page INSIDE the child settles it, and the
+numbers separate cleanly:
+
+    antes    A(fork+mmap)=0      B(fork+mprotect)=0      C(propia)=35584
+    después  A=35584             B=35584                 C=35584
+    Linux    A=11                B=11                    C=11
+
+(35584 = 139<<8 · the wait status of a fault-killed child.) A verdict without a
+subject is not a verdict.
+
+**The fix is an exception table, not a VMA tree.** Almost every page is
+ReadWrite, so only the departures are recorded and a lookup that misses means
+"the default" — which keeps it small enough (64 entries) to ride along on the
+`*child = *parent` copy that already existed. Four places where it could quietly
+lie, and what each does about it:
+
+- `mmap` records AFTER mapping: a span that never mapped has no protection to
+  inherit, and recording it would make fork narrow pages the guest does not have.
+- `mprotect` records BEFORE its remap loop, because that loop is best-effort on
+  partial failure (Linux semantics); recording afterwards would drop the
+  protection for the pages that *did* change.
+- `munmap` records ReadWrite, which punches the range out without storing
+  anything. Otherwise the record outlives the mapping and a later `mmap` at the
+  same address gets narrowed *in a forked child* to whatever the previous tenant
+  asked for — a protection the guest never requested, appearing only after a
+  fork.
+- recording punches out every existing overlap first, splitting entries where
+  needed. Without it an `mprotect(RW)` over a previously `PROT_NONE` span leaves
+  the old entry standing and fork re-applies a protection the guest had lifted.
+
+A full VMA tree remains the long answer — it would also let `/proc/self/maps`
+render permissions from truth rather than from a guess. This is the part the
+fork defect needs.
+
+### 6b-ter · FIXED · a child that segfaulted hung its parent in `wait()` forever
+
+Same fixture, same accident. It reported only two of its three probes, because
+the parent never woke from the `wait4` on the one that died: three `wait4 PARKED`
+lines in the serial log, two `WAKEUP`s.
+
+One flag carrying two meanings. `st->exited` is read at the reap site as "the
+guest called `exit_group`, and that path already woke the waiter", but
+`src/lucas/fault_loop.c` sets it for the other sense — on reaching the
+non-syscall fault cap it suspends the client and sets `st->exited = 1` with
+`exit_code = 139`. `exit_group` never ran, nobody woke the parent, and the
+`if (!st->exited)` guard at the reap site then skipped the one call that would
+have.
+
+Any guest program that reaps a crashing child deadlocks the same way, which in a
+honeypot is a session that dies with no explanation. The call is now
+unconditional, and that is safe by construction rather than by luck:
+`sotbox_try_wakeup_waiter_p` only matches a box in `WAITING_FOR_CHILD` and sets
+it to `RUNNING` when it wakes one, so a second call finds no candidate. The
+guard was never needed to prevent a double wake — only to skip work.
+
 ### 6c · the HTTP `Date` was a constant, and `Last-Modified` disagreed with its own ETag
 
 Two requests a minute apart carried the same `Date`. Worse, the fixed date (01
