@@ -15,6 +15,11 @@
 # Se compila con -DSotOsWalTearNth=N y el WAL frena entre las dos escrituras del
 # frame N. Ahí se mata QEMU y se rearranca sobre la MISMA imagen.
 #
+# NO ES UN GATE DE SUITE. Sobre un build normal el inyector está compilado
+# afuera y la respuesta CORRECTA es INCONCLUSIVE (rc=2), no PASS: este gate mide
+# un orden de escritura y necesita el flag para existir. Correrlo dentro de una
+# no-regresión y leer el rc=2 como regresión es leer mal el instrumento.
+#
 # QUÉ AFIRMA
 #   CORTÓ     · el marcador del inyector aparece. Sin esto el gate mata un boot
 #               normal y no prueba nada. Si el seq nunca se alcanza lo dice.

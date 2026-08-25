@@ -94,17 +94,31 @@ boot() {   # boot <serial-log> <segundos-hasta-matar · 0 = dejar terminar>
 
 fail=0
 for c in $(seq 1 "$CUTS"); do
-    # El instante varía: 3, 5, 7, 9 s dentro del bucle de escritura.
-    KILLAT=$((1 + c * 2))
+    # El instante varía: 5, 8, 11, 14 s dentro del bucle de escritura.
+    #
+    # Antes era 1+c*2 = 3,5,7,9. Medido: con 3 s el primer corte llegaba SIEMPRE
+    # con cero archivos escritos, porque en esa ventana el ssh todavía está
+    # conectando y autenticando. El gate abortaba en el corte 1 y los otros tres
+    # no se corrían nunca.
+    KILLAT=$((2 + c * 3))
     echo
     echo "[wal-torn] corte $c/$CUTS · matando a los ${KILLAT}s de empezar a escribir"
     boot "$OUT/cut$c.log" "$KILLAT"
 
-    WROTE=$(LC_ALL=C grep -ac "^WROTE_" "$OUT/cut$c.log.ssh" 2>/dev/null || echo 0)
+    # `grep -c` IMPRIME 0 y ADEMÁS sale con estado 1 cuando no hay coincidencias,
+    # así que el `|| echo 0` que había acá agregaba un SEGUNDO cero: WROTE quedaba
+    # con dos líneas, la línea de ESCRIBIÓ salía partida en dos y el `[ -ge 1 ]`
+    # moría con "integer expected". El contador se rompía exactamente en el caso
+    # que tenía que reportar.
+    WROTE=$(LC_ALL=C grep -ac "^WROTE_" "$OUT/cut$c.log.ssh" 2>/dev/null)
+    WROTE=${WROTE:-0}
     echo "  ESCRIBIÓ · $WROTE archivos antes del corte"
     [ "$WROTE" -ge 1 ] || {
       echo "INCONCLUSIVE · el invitado no llegó a escribir nada antes del corte $c."
       echo "               Matar un QEMU ocioso no prueba nada sobre el WAL."
+      echo "               Causa habitual: el ssh no alcanzó a autenticar dentro"
+      echo "               de los ${KILLAT}s. Últimas líneas del cliente:"
+      tail -3 "$OUT/cut$c.log.ssh" 2>/dev/null | sed 's/^/                 /'
       exit 2; }
 
     echo "[wal-torn] rearrancando sobre la misma imagen"
