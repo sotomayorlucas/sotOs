@@ -93,9 +93,34 @@ echo "round,t_elapsed,served,refused,failed,median_ms,free_slots,spawned_total" 
 
 START=$(date +%s)
 round=0
+# SESSIONS: stop after this many served, whichever comes first with DURATION.
+# 0 = wall-clock only (the old behaviour).
+#
+# Why this exists. A §3b run's statistic depends on the number of CONNECTIONS,
+# not on minutes — "0 stalls in N" needs N ≈ 2236 for the 95% bound to exclude
+# the 0.134% baseline — so asking for minutes was always asking for a proxy.
+#
+# And the proxy broke: a 3-hour run ended after 1h36 of actual work because the
+# HOST SUSPENDED for ~3h mid-run. Wall clock said 22:19 -> 02:54 (4h35) while
+# the rounds accumulated 1h36; on wake, `date +%s` was already past DURATION and
+# the loop exited at once. Any wall-clock window is truncated by a host sleep.
+# Counting what the statistic actually needs cannot be fooled that way.
+SESSIONS=${SESSIONS:-0}
+spawned=0        # cumulative, and only assigned at the END of a round,
+                 # so it must exist before the first target check (set -u)
 while :; do
   now=$(date +%s); elapsed=$((now-START))
-  [ "$elapsed" -ge "$DURATION" ] && break
+  if [ "$SESSIONS" -gt 0 ] && [ "$spawned" -ge "$SESSIONS" ]; then
+    echo "[endur] session target reached: $spawned >= $SESSIONS (t=${elapsed}s)"
+    break
+  fi
+  [ "$SESSIONS" -eq 0 ] && [ "$elapsed" -ge "$DURATION" ] && break
+  if [ "$SESSIONS" -gt 0 ] && [ "$elapsed" -ge "$DURATION" ]; then
+    echo "[endur] NOTE · wall-clock DURATION hit at t=${elapsed}s with only" \
+         "$spawned/$SESSIONS sessions · if the host slept, this window is" \
+         "shorter than it looks"
+    break
+  fi
   kill -0 $QPID 2>/dev/null || { echo "[endur] FAIL · QEMU died at t=${elapsed}s (round $round)"; break; }
   round=$((round+1))
 
