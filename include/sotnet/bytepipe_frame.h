@@ -51,9 +51,35 @@ static inline int bytepipe_pull_frame(bytepipe_ring_t *r, uint32_t *rd,
     bytepipe_frame_hdr_t h;
     for (uint32_t i = 0; i < BYTEPIPE_FRAME_HDR_SZ; ++i)
         ((uint8_t *)&h)[i] = r->data[(*rd + i) % BYTEPIPE_DATA_BYTES];
-    if (h.len > BYTEPIPE_DATA_BYTES) return 0;          /* corrupt · skip (don't advance) */
-    if (avail < BYTEPIPE_FRAME_HDR_SZ + h.len) return 0;/* payload incomplete · wait */
-    if (h.len > out_max) return 0;                      /* caller buf too small · do NOT truncate+advance */
+    /* known-gaps §5m · a header we cannot use must RESYNCHRONISE, not spin.
+     *
+     * These two used to `return 0` without touching *rd, and the comment said
+     * "skip" — but not advancing the cursor means the very same header is
+     * re-read on every future call. The ring wedges PERMANENTLY, in total
+     * silence: no frame ever comes out again, nothing is logged, and the
+     * producer keeps writing into a pipe nobody drains.
+     *
+     * It is reachable, and by the path directly above: on a lap, *rd is reset
+     * to an ARBITRARY byte offset (w - BYTEPIPE_DATA_BYTES), which will almost
+     * never land on a frame boundary — so the next header read is whatever
+     * bytes happen to be there. If that garbage length exceeds the ring, the
+     * old code wedged the inbound path for the rest of the boot. The lap
+     * handler was written to survive loss; it could instead cause a stall.
+     *
+     * Recovery: jump to the producer's cursor. That drops whatever was
+     * buffered, which is honest — after a lap the buffered bytes are already
+     * an unknown mixture — and the next frame written lands on a boundary we
+     * agree on. Lossy and recoverable beats intact and stuck.
+     *
+     * NOT LOGGED here on purpose: this is a header shared by both sides of
+     * every ring, and the consumer's mapping is READ-ONLY (see bytepipe.h),
+     * so it cannot record the event in the ring it reads. A caller that wants
+     * it counted can save *rd across the call — a cursor that jumped without a
+     * frame coming out is exactly this resynchronisation — and report it
+     * through the back-channel on the ring it owns (bytepipe_note_peer_loss). */
+    if (h.len > BYTEPIPE_DATA_BYTES) { *rd = w; return 0; }   /* corrupt · resync */
+    if (avail < BYTEPIPE_FRAME_HDR_SZ + h.len) return 0;/* payload incomplete · wait (correct) */
+    if (h.len > out_max) { *rd = w; return 0; }         /* unusable for this caller · resync */
     for (uint32_t i = 0; i < h.len; ++i)
         out_buf[i] = r->data[(*rd + BYTEPIPE_FRAME_HDR_SZ + i) % BYTEPIPE_DATA_BYTES];
     *rd += BYTEPIPE_FRAME_HDR_SZ + h.len;               /* commit only when complete */

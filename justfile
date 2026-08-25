@@ -1486,3 +1486,10 @@ argv-length:
 # sessions are SERVED, not that typed input reaches the shell that typed it.
 ssh-input-routing:
     bash tools/ssh-input-routing-gate.sh
+
+# Host unit test for the bytepipe frame codec.  No QEMU, no build -- seconds.
+# Covers the 5m wedge: a header we cannot use must RESYNCHRONISE the cursor,
+# not return 0 without moving it, which re-read the same header forever and
+# stalled the ring for the rest of the boot in total silence.
+bytepipe-frame-unit:
+    cc -I include src/test/bytepipe_frame_unit/bytepipe_frame_unit.c -o /tmp/bpf && /tmp/bpf
