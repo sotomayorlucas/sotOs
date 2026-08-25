@@ -80,9 +80,13 @@ mkcmd() {                       # $1 = exact total length of the -c argument
 
 {
   sleep 3
-  # The stderr control goes AFTER the first rung, not before it. Sent first it
-  # lands before the shell is live and is simply lost, and the gate then called
-  # a perfectly clean ladder INCONCLUSIVE for want of it.
+  # WARM-UP. Whatever is sent first is at risk: the session is up but the shell
+  # behind it may not be, and that command is simply swallowed. This has now
+  # cost two runs — first the stderr control (sent first, always lost, ladder
+  # called INCONCLUSIVE), then the 440 rung after I moved the control behind it
+  # and handed it the same risk. So send something NOBODY ASSERTS ON first and
+  # let it absorb the loss.
+  printf 'echo ARGVLEN-warmup\n'; sleep 15
   first=1
   for L in $LENS; do
     printf 'python3 -u -c "%s" 2>&1\n' "$(mkcmd "$L")"
@@ -100,7 +104,7 @@ mkcmd() {                       # $1 = exact total length of the -c argument
   # accepted the whole line). Nothing was wrong except the clock.
   sleep 25
   printf 'exit\n'; sleep 3
-} | timeout 300 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+} | timeout 360 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
   ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   -o PreferredAuthentications=password -o PubkeyAuthentication=no \
   -o NumberOfPasswordPrompts=3 -o ConnectTimeout=15 root@127.0.0.1 2>/dev/null > "$OUT/client.log"
