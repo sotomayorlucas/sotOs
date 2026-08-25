@@ -3340,29 +3340,6 @@ static void orch_bytepipe_drain_in_p2c(void)
         if (fh.local_port >= 0xFF00u) continue;
         struct tcp_conn *c = tcp_conn_by_id(fh.conn_id);
         if (!c) continue;                            /* conn closed · drop reply */
-        if (c->state != TCP_STATE_ESTABLISHED) {
-            /* We already sent FIN on this connection · do NOT put net-synth's
-             * reply on the wire.
-             *
-             * This is the half that actually mattered, and the measurement is
-             * unambiguous about it. When the SSH slot pool evicts a victim it
-             * asks orch to close it, and all five probes DID receive their FIN
-             * -- and four of them still read a fresh 1109-byte
-             * "SSH-2.0-OpenSSH_9.7..." afterwards. Blocking the victim's
-             * INBOUND bytes (tcp_data.c) was not enough, because the frame that
-             * triggers the re-greet can already be sitting in in_c2p when the
-             * close is issued: net-synth processes it, finds no slot, is handed
-             * a fresh one, and emits the banner into a connection that is
-             * already closing.
-             *
-             * Inbound and outbound are two different windows and closing only
-             * one leaves the tell intact. This is the last gate before the
-             * wire, so it is the one that cannot be raced. */
-            if (!g_orch_quiet)
-                printf("[orch] reply DROPPED · conn=%u is closing (state=%d) · %u bytes\n",
-                       fh.conn_id, (int)c->state, fh.len);
-            continue;
-        }
         /* N2-R · tcp_send_data caps one segment at TCP_TX_BUF_SIZE (256 B), so a
          * reply larger than that (e.g. a >1 KB TLS ServerHello+Cert flight, or a
          * full HTTP body) must go out as several back-to-back segments.  Loop over
