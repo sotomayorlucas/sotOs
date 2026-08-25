@@ -913,6 +913,66 @@ alive by every other measure.
 > *"shells spawned: 2"*, a contradiction entirely its own. See
 > `sotos-serial-log-extraction` in the memory notes.
 
+### 5n · FIXED · 48 places killed a session and none of them said why
+
+`ssh_transport.c` set `c->aborted` at **48** sites and not one printed. After
+that, `consume()` returns 0 for every frame, so the connection goes permanently
+mute — the session simply stops. An operator could not tell a client disconnect
+from a crypto mismatch from a malformed packet from a bug in sotOs.
+
+That is a hole in the record. A honeypot's product is the account of what an
+attacker did, and *"the session ended, cause unknown"* is a missing page. Three
+separate investigations were lost to this class of blindness in one day.
+
+**Fixed** by `ssh_abort(c, "reason")`, which prints once per connection with
+`conn_id`, `phase`, `recv_enc`/`send_enc` and `rxlen`. Two deliberate choices:
+
+- the **line number rides on `__LINE__`**, not in the messages. 48
+  hand-maintained location strings would drift from the code the first time
+  anyone edits this file, and a forensic log pointing at the wrong line is worse
+  than one pointing nowhere. The string says *what*, the line says *where*, and
+  they cannot disagree;
+- **once per connection**, first reason wins — the first is the true one and the
+  rest are consequences, and serial output here is a real VM-exit that this
+  project already treats as a timing tell.
+
+**Verified end to end.** `just ssh-abort-log` sends a plausible ID line followed
+by a `packet_length` of `0xFFFFFFFF`:
+
+```
+quiet   · no abort line during the healthy session
+speaks  · [ssh] conn=2 ABORT · cleartext pktlen <2 or >SSH_RX_MAX-4
+          · ssh_transport.c:767 (phase=1 recv_enc=0 send_enc=0 rxlen=68)
+PASS
+```
+
+The reason names the condition the probe actually violated, and
+`phase=1 recv_enc=0` places it pre-KEX in cleartext, which is where a bad length
+belongs. Both halves are asserted, and the healthy session runs **first** so
+"quiet" is a claim about a session that demonstrably worked: 48 new prints on
+the hot path are a fine way to make every good session noisy.
+
+**The reason strings were adversarially verified**, and that is what made them
+worth having — six classes of over-claim were caught before shipping:
+
+| what was wrong | why it mattered |
+|---|---|
+| `!ok \|\| z == 0` described as an all-zero-K guard only | "low-order point" sends the reader hunting an attacker when a `mul` failure fits equally |
+| the AEAD sites collapse **five** distinct rejects into one `-1` | leading with "tag mismatch" reads as tampering when it may be framing |
+| "RSA-amp" / "rekey flood" | motive lifted from a code comment; the condition is just `phase >= SSH_PHASE_KEXED` |
+| one site named `V_S` (19 B hash input) | the buffer checked holds `SSH_ID` (21 B wire line) |
+| MaxAuthTries described as an error | it is a **deliberate** teardown, and the message must not claim the DISCONNECT reached the wire — `ssh_emit` can return 0 without setting abort |
+
+Count settled at 48: `grep` returns 49 because line 74 is the assignment inside
+`ssh_abort_at` itself. Applied by a script that refuses to run unless the
+table's lines and the file's sites match exactly.
+
+**Still open, deliberately:** separating the AEAD failures for real means
+widening `gcm_open`/`cc20_open`'s return codes rather than guessing in a string;
+and several of these aborts sit where a real sshd would send
+`SSH_MSG_DISCONNECT` with a reason code before closing — dropping the TCP
+connection silently instead is itself a fingerprint.
+
 ### 5i · cosmetic · duplicated block in the fault loop
 
 `src/orch/fault_loop.c:287-301` contains the same WINE-M1 comment and
