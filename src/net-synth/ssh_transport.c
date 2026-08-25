@@ -352,7 +352,19 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
          * that is the difference between the peer seeing an EOF (ordinary) and
          * the peer seeing a fresh "SSH-" banner inside its cipher stream (the
          * stall this ladder has been chasing).  Enqueue BEFORE ssh_slot_init,
-         * which overwrites conn_id. */
+         * which overwrites conn_id.
+         *
+         * And mark it REFUSED, which is not belt-and-braces -- it closes a race
+         * the close alone cannot. Between the eviction here and orch's FIN there
+         * are two hops (our close queue -> in_p2c -> orch's drain), and if the
+         * victim's next flight arrives inside that window it finds no slot,
+         * allocates a fresh one, and gets re-greeted: the exact corruption, just
+         * harder to hit. Measured -- five aged probes, four cleanly closed and
+         * ONE re-greeted, on a run where the previous one had scored five out of
+         * five. The refusal list already exists for precisely this reason on the
+         * saturation path, and its comment says why a refusal has to stick.
+         * An eviction has to stick for the same reason. */
+        ssh_refused_add(g_ssh[victim].conn_id);
         ssh_close_enqueue(g_ssh[victim].conn_id);
     }
     ssh_slot_init(&g_ssh[victim], conn_id);

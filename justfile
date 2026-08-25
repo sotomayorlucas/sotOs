@@ -1494,6 +1494,19 @@ ssh-input-routing:
 bytepipe-frame-unit:
     cc -I include src/test/bytepipe_frame_unit/bytepipe_frame_unit.c -o /tmp/bpf && /tmp/bpf
 
+# Host unit test for the forensic capture table.  No QEMU, no build -- seconds.
+#
+# It existed and was wired to NOTHING: no justfile recipe, no CMake target, no
+# gate script referenced it, so it had never run against either defect it now
+# covers.  A test nobody invokes is documentation with a compiler.
+#
+# Covers two: a zero-length append used to claim a slot (memset 128 KiB and
+# evict a live transcript without recording a byte), and the eviction called
+# itself an LRU while selecting by bind order -- which put the SSH session,
+# the connection that stays bound longest because it lasts, first in line.
+sottrace-capture-unit:
+    cc -I include src/sottrace/capture.c src/test/sottrace_capture_unit/sottrace_capture_unit.c -o /tmp/scu && /tmp/scu
+
 # SSH abort-log gate · known-gaps 5n.  48 sites set c->aborted and none said
 # why, so a killed session was indistinguishable from a client disconnect.
 # Asserts BOTH halves: a malformed connection names a reason AND a source line,
