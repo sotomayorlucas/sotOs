@@ -1066,6 +1066,148 @@ them once fixed:
 5. all three `SetFlags(linuxABI)` sites terminate setup on error;
 6. no early return between the arena `Revoke` and the cslot sweep.
 
+## 6 · FIXED · four tells a guest could measure without privilege
+
+Grouped because they share a shape: in each one the system gave two different
+answers to the same question, and the contradiction was reachable from inside
+the box with no exploit, no timing, and usually two commands.
+
+### 6a · `fork()` returned a slot index, not a pid
+
+`sotbox_fork` returned `child->synthetic_pid`, which is `slot + 1`, so a shell's
+`$!` was a single digit. That range collides head-on with the synthetic `/proc`
+persona the same tree serves (`backends_proc.c`: 1 init, 2 kthreadd, 3 rcu_gp,
+9 ksoftirqd/0, ...):
+
+    $ sleep 300 & echo $!
+    3
+    $ cat /proc/3/comm
+    rcu_gp
+
+The guest asks about its own child and is told it is a kernel thread.
+
+There were four spaces in play, not three. `getpid()` answered
+`sotos_pid_display(slot+1)`; `ps` and `/proc` rendered
+`sotos_pid_display(procd's own monotonic counter)` — the same map applied to a
+*different* input; and `set_tid_address` returned the raw index, which musl
+caches as `td->tid`, so a threaded process reported `tid=3` to itself while
+`gettid()` said 43465.
+
+`synthetic_pid` keeps its meaning: it is an index that addresses the slot table,
+the anomaly ring, the zombie table and the fault-EP badge, and it never crosses
+to the guest. What crosses, crosses translated — five sites out (fork, vfork,
+both wait4 paths, set_tid_address) and two in (kill, wait4). The translation
+needs no table and does not care that the process has already died, which wait4
+requires: every assignment site in the tree computes
+`sotos_pid_display(synthetic_pid)`, and that generator is stateless by design,
+so the map *is* the function and the inverse is a scan of eight.
+
+`/proc` resolves through the sotbox that owns the procd slot rather than through
+procd's counter, and `ppid` is translated too — renumbering children without
+renumbering the ppid that points at them leaves `ps` showing processes whose
+parent does not exist, which is a different incoherence, not a smaller one.
+
+**Not closed by this:** `display_pid = f(slot+1)` and slots are recycled
+immediately, so two consecutive children in the same slot get the SAME visible
+pid. Linux does not reuse pids that fast. The tell moved from the range
+(obvious) to the sequence (subtle).
+
+Gate: `tools/pid-unify-gate.sh`. Before: `$!=1`, and reading `/proc/1/comm`
+killed the session. After: `$!=43465`, `comm=sleep`, `kill -0` succeeds.
+
+### 6b · `PROT_NONE` meant two different things
+
+`mmap(PROT_NONE)` installed the page with `seL4_CanRead` — readable — while
+`mprotect(prot=0)` used `seL4_NoRights`. The justification in the tree was "seL4
+forces at least CanRead", and it is false:
+`maskVMRights(VMReadWrite, NoRights)` tries its three guards and falls through
+to `VMKernelOnly` (`external/kernel/src/arch/x86/kernel/vspace.c:673-690`), and
+`SuperUserFromVMRights(VMKernelOnly)` is 0 — the PTE ends up present and
+writable but supervisor-only, so any guest access takes a #PF. That is
+PROT_NONE in hardware, with no guard-page handler needed.
+
+`mmap` also contradicted *itself*: a large PROT_NONE region takes the
+reservation early-return and is never backed, so it already faulted. Only the
+small case was readable. One literal closed both.
+
+Raising rights later needs no remap — `decodeX86FrameInvocation` masks from the
+frame cap's own `capFVMRights` and never narrows it — so musl's guard-page idiom
+(`mmap PROT_NONE` then `mprotect RW`) is unaffected. `just gate-mapfixed`, which
+reserves 1.25 GiB PROT_NONE and mprotect-commits inside it, passes.
+
+Gate: `tools/protnone-gate.sh` + `src/test/sotOs-protnone/`. The fixture forks
+because it must: sotOs does not deliver SIGSEGV to a guest handler, so a process
+that touches the page cannot report afterwards. It is freestanding
+(`-nostdlib`, raw syscalls) so the host `cc` builds it — its sibling
+`mapfixed.bin` needs a musl-cross toolchain this environment does not have, and
+a fixture that cannot be rebuilt stops tracking the code it measures.
+
+### 6c · the HTTP `Date` was a constant, and `Last-Modified` disagreed with its own ETag
+
+Two requests a minute apart carried the same `Date`. Worse, the fixed date (01
+Jun 2026) was fourteen days BEFORE the box's own epoch (15 Jun 2026), so an
+attacker with a shell could hold `date` next to the header and read two clocks
+off one machine.
+
+The original reasoning was sound as far as it went — net-synth has no RTC, and
+an *uncalibrated* rdtsc trades a certain tell for one that drifts visibly. What
+was missing was never the counter, it was the rate. orch has the seL4 kernel's
+PIT calibration, so it pushes (wall seconds, TSC at that instant, Hz) with the
+same fire-and-forget NBSend it already uses for entropy, and net-synth
+interpolates. Outside the entropy branch: that one fails closed, but a clock has
+no business depending on the TPM.
+
+`seL4_NBSend` DISCARDS the message when the receiver is not in Recv, and the
+first version lost it exactly that way — the serial log tells the whole story in
+three lines: `entropy pushed`, `time pushed`, then `CSPRNG seeded`. orch
+reported a send nobody received. It now retries, spaced, from both idle loops,
+and orch's log says "attempt" rather than "pushed": NBSend cannot observe
+delivery, so it does not claim it. net-synth logs the arrival, and that line —
+on the other side — is the evidence.
+
+Separately: `Last-Modified: Tue, 11 Feb 2026 15:03:12 GMT` beside
+`ETag: "698c9a30-267"`. The tree's own comment says the ETag's hex is the
+Last-Modified epoch, and 0x698c9a30 = 1770822192 is a **Wednesday**. A
+fingerprinter that recomputes the weekday from the ETag catches it in one
+request. Only the weekday name was wrong.
+
+**Open, and found by the gate rather than by design:** the clock ADVANCES but
+runs fast — the first green run gained 79 s over a 70 s window. It is coherent
+with the guest's own `date` (same rate), so nothing inside the box disagrees,
+but against the attacker's clock it gains minutes per hour, which is the very
+tell the fixed string was chosen to avoid. The host's nominal TSC is 2995.202
+MHz and the kernel's PIT calibration reports 2995000000, so the rate is not
+obviously wrong and the cause is not yet identified.
+
+Gate: `tools/http-date-gate.sh` — asserts the Date advances, that each weekday
+matches its own date (`date(1)` parses ignoring the weekday, so it must be
+compared separately), that the ETag's mtime is the Last-Modified epoch, that the
+Date is not behind the box epoch, and that the drift against the host stays
+within ±2%.
+
+### 6d · the forensic transcript evicted the session first
+
+`sottrace`'s capture table has 8 slots for ALL inbound connections, and two
+defects made the SSH session the one guaranteed to lose them.
+
+`find_or_bind` ran BEFORE the `len == 0` guard, so a zero-length append claimed
+a slot, memset 128 KiB and evicted a live transcript without recording a byte.
+The product reaches it: orch appends `sent`, which is 0 whenever the first
+`tcp_send_data` on a live-but-unsendable conn returns <= 0.
+
+And the eviction called itself an LRU while selecting by BIND ORDER: `bound` was
+written once and never refreshed. The consequence is exactly backwards — the SSH
+session stays bound longest *because it lasts*, so it was always first out.
+Eight scans or TLS handshakes after it, and the one transcript worth keeping was
+gone while eight records of somebody knocking on 443 survived.
+
+Gate: `just sottrace-capture-unit` (host, no QEMU, seconds). The test existed
+and was wired to NOTHING — no recipe, no CMake target, no gate referenced it —
+so it had never run against either defect. Both are demonstrated separately:
+against the old file it fails on the zero-length bind; against a tree with only
+the recency refresh removed it fails on the transcript's length, which is the
+real harm (the session keeps its slot and loses what it had typed).
+
 ## Reproducing
 
 ```
