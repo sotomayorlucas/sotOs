@@ -2431,6 +2431,55 @@ static void orch_handle_mapfixed(void)
     g_validate_used[p] = false;
 }
 
+/* PROT_NONE symmetry fixture · calqued on orch_handle_mapfixed above.
+ *
+ * Uses validate pool slot 1 rather than 0 so it cannot collide with mapfixed if
+ * both demos run in the same boot. Spawned TRUSTED/Tier-0 like its sibling: the
+ * fixture is ours, and the thing under test is the mapping rights the guest
+ * gets, not the tier it runs at. */
+static void orch_handle_protnone(void)
+{
+    printf("[protnone] handler START\n");
+    const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("protnone.bin", &elf, &sz, &src) != 0) {
+        printf("[protnone] protnone.bin not found in binstore/sotfs/CPIO · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    printf("[protnone] protnone.bin found via %s · %lu bytes\n", src, sz);
+
+    int p = 1;
+    if (g_validate_used[p]) {
+        printf("[protnone] pool slot 1 busy · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+
+    const char *argv[] = { "protnone", NULL };
+    vfs_set_profile(LUCAS_PROFILE_ALPINE);
+    vfs_set_tier(0);
+
+    extern void sotbox_arena_trace(int on);
+    sotbox_arena_trace(0);
+    int rc = sotbox_spawn_into(&g_validate_st[p], elf, sz, argv,
+                               /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    if (rc != 0) {
+        printf("[protnone] sotbox_spawn_into rc=%d · ABORT\n", rc);
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    g_validate_used[p] = true;
+    printf("[protnone] spawned protnone.bin · slot=%d pid=%d\n",
+           g_validate_st[p].slot_index, g_validate_st[p].synthetic_pid);
+
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+
+    orch_fault_loop(orch_get_fault_ep());
+    printf("[protnone] handler DONE alive=%d\n", sotbox_alive_count());
+
+    g_validate_used[p] = false;
+}
+
 /* Wine M1 SPIKE · spawn the `wine` loader on a trivial console PE.  `wine` is a
  * dynamic Alpine-musl ELF (interp ld-musl · NEEDED libc.musl) that dlopens
  * ntdll.so (the unix bootstrap) from WINEDLLPATH and calls __wine_main; the PE
@@ -4465,6 +4514,11 @@ int main(int argc, char *argv[]) {
             case ORCH_OP_MAPFIXED: {
                 if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
                 orch_handle_mapfixed(); /* Wine-prep · MAP_FIXED-low gate fixture */
+                break;
+            }
+            case ORCH_OP_PROTNONE: {
+                if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
+                orch_handle_protnone(); /* PROT_NONE symmetry fixture (mmap vs mprotect) */
                 break;
             }
             case ORCH_OP_WINE: {

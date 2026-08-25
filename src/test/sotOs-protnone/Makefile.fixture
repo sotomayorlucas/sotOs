@@ -1,0 +1,31 @@
+# Host build recipe for the PROT_NONE symmetry fixture.
+#   make -f Makefile.fixture
+#
+# Plain host gcc, no cross toolchain.  -nostdlib means no libc is linked at all,
+# so there is nothing to be static ABOUT: the binary issues raw syscalls and the
+# sotOs ELF loader sees an ordinary static executable.
+#
+# That is deliberate.  The sibling fixture (src/test/sotOs-linux-mmap) needs a
+# musl-cross toolchain fetched from musl.cc, which this build environment does
+# not have -- so its .bin is checked in and cannot be rebuilt here. A fixture
+# that cannot be rebuilt stops tracking the code it is supposed to measure.
+CC ?= gcc
+
+all: protnone.bin
+
+protnone.bin: protnone.c
+	$(CC) -O2 -static -no-pie -nostdlib -fno-stack-protector \
+	      -fno-asynchronous-unwind-tables -ffreestanding \
+	      -Wall -Wextra -o $@ $<
+	strip $@
+	@echo "built $@ ($$(stat -c%s $@) bytes) · $$(readelf -h $@ | grep -o 'EXEC\|DYN') · NEEDED=$$(readelf -d $@ 2>/dev/null | grep -c NEEDED || echo 0)"
+
+.PHONY: all clean run-host
+clean:
+	rm -f protnone.bin
+
+# Reference measurement on the host kernel.  Both reads must be fatal and the
+# two wait statuses must match -- if they do not, the fixture is not measuring
+# what it claims and no sotOs result from it means anything.
+run-host: protnone.bin
+	./protnone.bin

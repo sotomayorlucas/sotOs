@@ -256,6 +256,7 @@ static int cmd_gtkspike(seL4_CPtr orch_ep);
 static int cmd_gtk3demo(seL4_CPtr orch_ep);
 static int cmd_widgetfactory(seL4_CPtr orch_ep);
 static int cmd_mapfixed(seL4_CPtr orch_ep);
+static int cmd_protnone(seL4_CPtr orch_ep);
 static int cmd_wine(seL4_CPtr orch_ep);
 static int cmd_wine_crt(seL4_CPtr orch_ep);
 static int cmd_wine_gui(seL4_CPtr orch_ep);
@@ -4142,6 +4143,21 @@ static int cmd_mapfixed(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_protnone · ORCH_OP_PROTNONE · asks for PROT_NONE by BOTH routes
+ * (mmap(PROT_NONE) and mmap(RW)+mprotect(0)) and reads the page each time from a
+ * forked child, so the parent survives to report both wait statuses.  The two
+ * routes used to disagree: mmap installed the page with seL4_CanRead — readable
+ * — while mprotect used NoRights, which the kernel maps to VMKernelOnly and is
+ * genuinely inaccessible.  Same orch contract. */
+static int cmd_protnone(seL4_CPtr orch_ep)
+{
+    printf("[sotshell] protnone · launching the PROT_NONE symmetry fixture\n");
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_PROTNONE, 0, 0, 0);
+    seL4_Call(orch_ep, info);
+    printf("[sotshell] protnone · handler returned\n");
+    return 0;
+}
+
 /* cmd_wine · ORCH_OP_WINE · Wine M1 SPIKE · run `wine hello.exe` (a trivial
  * console PE) to find the next wall after MAP_FIXED-low.  Same orch contract. */
 static int cmd_wine(seL4_CPtr orch_ep)
@@ -4565,6 +4581,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "gtk3-demo") == 0) return cmd_gtk3demo(orch_ep);
     if (strcmp(cmd, "gtk3-widget-factory") == 0) return cmd_widgetfactory(orch_ep);
     if (strcmp(cmd, "mapfixed") == 0) return cmd_mapfixed(orch_ep);
+    if (strcmp(cmd, "protnone") == 0) return cmd_protnone(orch_ep);
     if (strcmp(cmd, "wine-baked") == 0) return cmd_wine_baked(orch_ep);
     if (strcmp(cmd, "wine-crt") == 0) return cmd_wine_crt(orch_ep);
     if (strcmp(cmd, "wine-gui") == 0) return cmd_wine_gui(orch_ep);
@@ -5173,6 +5190,12 @@ int main(int argc, char *argv[]) {
          * wine progresses far (preloader reserves + maps the loader chain) but the
          * re-launched ld-musl #GPs — the spike frontier — so it would stall the
          * headless boot.  Invoke `wine` from the operator console to resume. */
+        /* `protnone` (cmd_protnone · ORCH_OP_PROTNONE) is deliberately NOT in
+         * the auto-demo battery.  Its two deliberate faults ARE its measurement,
+         * and tools/mapfixed-gate.sh asserts ZERO faults across the whole boot
+         * log — so sharing a boot would make this fixture's success that gate's
+         * failure. tools/protnone-gate.sh types it at the operator console
+         * instead, the way tools/bbsh-gate.sh drives a session. */
         FULL("mapfixed"),  /* Wine-prep · MAP_FIXED-low gate · runs mapfixed.bin (the wine-
                       * preloader mmap PATTERN: reserve large PROT_NONE Windows ranges,
                       * commit sub-ranges via MAP_FIXED + mprotect).  FIRST so its fast

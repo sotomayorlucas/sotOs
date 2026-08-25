@@ -692,6 +692,19 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * LUCAS honors fixed low-address reservations before the Wine swamp.  No payload. */
 #define ORCH_OP_MAPFIXED 48
 
+/* PROT_NONE symmetry fixture · spawn protnone.bin, which asks for PROT_NONE by
+ * BOTH routes (mmap(PROT_NONE) and mmap(RW)+mprotect(0)) and reads the page each
+ * time from a forked child, so it survives to report both wait statuses.
+ *
+ * Separate from ORCH_OP_MAPFIXED on purpose even though both exercise
+ * PROT_NONE: mapfixed-gate asserts ZERO VM faults across its whole run, and
+ * this fixture's entire point is to cause two. Folding them together would make
+ * one gate's success the other's failure.
+ *
+ * Same orch contract as MAPFIXED: reply after spawning, then run the fault loop
+ * until it exits. No payload. */
+#define ORCH_OP_PROTNONE 74
+
 /* Wine M1 SPIKE · spawn the `wine` loader on a trivial console PE (hello.exe).
  * Heavy arena + full Wine env (WINEDLLPATH/WINEPREFIX).  Same orch contract as
  * gtk3-demo (reply after spawn, run the fault loop until exit).  Exploratory:

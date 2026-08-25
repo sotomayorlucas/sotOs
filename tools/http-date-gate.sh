@@ -63,10 +63,15 @@ LC_ALL=C grep -qa 'N2 inbound LISTEN' "$SLOG" || { echo "[http-date] FAIL · :80
 sleep 3
 
 fetch(){ curl -s -m 15 -D "$1" -o /dev/null "http://127.0.0.1:${HPORT}/" ; }
+# El transcurrido del ANFITRIÓN se mide alrededor de las dos peticiones, no se
+# asume igual a $GAP: entre una y otra hay dos round-trips de curl. Sin este
+# número la deriva sólo se puede estimar, y una estimación no es una aserción.
+H0=$(date -u +%s)
 fetch "$OUT/h1.txt" || { echo "[http-date] INCONCLUSIVE · la primera petición falló"; exit 2; }
 echo "[http-date] esperando ${GAP}s entre peticiones..."
 sleep "$GAP"
 fetch "$OUT/h2.txt" || { echo "[http-date] INCONCLUSIVE · la segunda petición falló"; exit 2; }
+H1=$(date -u +%s)
 
 hdr(){ LC_ALL=C sed 's/\r//' "$1" | sed -n "s/^$2: //Ip" | head -1; }
 D1=$(hdr "$OUT/h1.txt" Date)
@@ -96,6 +101,34 @@ fail=0
 
 if [ "$D1" != "$D2" ]; then
   echo "  AVANZA  · el Date cambió entre las dos peticiones ($((E2 - E1))s)"
+  # DERIVA · cuánto avanzó el reloj del honeypot contra el del anfitrión.
+  #
+  # Que avance no alcanza: un reloj que corre 13% rápido avanza, es coherente
+  # consigo mismo, y le gana siete minutos por hora al reloj del atacante. Eso
+  # es exactamente el delator que la cadena fija se eligió para evitar, así que
+  # medirlo es parte del mismo trabajo y no un extra.
+  #
+  # La cota es 2%. Un servidor real está muy por debajo de eso; 2% deja lugar a
+  # la resolución de un segundo de la cabecera sobre un hueco de ~70s (±1.4%)
+  # sin tapar una deriva de verdad.
+  HEL=$((H1 - H0)); GEL=$((E2 - E1))
+  if [ "$HEL" -gt 0 ]; then
+    PPM=$(( (GEL - HEL) * 10000 / HEL ))     # centésimas de por ciento, con signo
+    echo "  DERIVA  · invitado ${GEL}s contra anfitrión ${HEL}s · $((PPM / 100)).$(( (PPM < 0 ? -PPM : PPM) % 100 ))%"
+    if [ "$PPM" -le 200 ] && [ "$PPM" -ge -200 ]; then
+      echo "            dentro de ±2%"
+    else
+      echo "FAIL · DERIVA · el reloj de la cara HTTP corre a otra velocidad que el"
+      echo "       del anfitrión. Avanza, sí, y es coherente consigo mismo -- pero"
+      echo "       una sesión larga lo delata igual, que es precisamente lo que la"
+      echo "       cadena fija se eligió para evitar. La tasa viene de"
+      echo "       lucas_clock_report (calibración PIT del kernel seL4): si esto"
+      echo "       falla, el sospechoso es esa calibración, no el formateo."
+      fail=1
+    fi
+  else
+    echo "  DERIVA  · no medible (el anfitrión reportó 0s) · no se afirma nada"
+  fi
 else
   echo "FAIL · AVANZA · las dos peticiones traen el MISMO Date ($D1)."
   echo "       Separadas por ${GAP}s. Es una constante, no un reloj, y dos"
