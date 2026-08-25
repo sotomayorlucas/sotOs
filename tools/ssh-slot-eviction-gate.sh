@@ -68,6 +68,45 @@ LC_ALL=C grep -qa 'N2 inbound LISTEN' "$SLOG" || { echo "[ssh-evict] FAIL · :22
 sleep 3
 ASK=/tmp/sotos-askpass.sh; printf '#!/bin/sh\necho %s\n' "$PASSWD" > "$ASK"; chmod +x "$ASK"
 
+# CONEXIONES COLGADAS A MITAD DEL HANDSHAKE.
+#
+# Sin esto el gate no reproduce el defecto: la primera versión corrió 24
+# sesiones rápidas contra la imagen SIN el arreglo y pasó -- 16 desalojos, todos
+# en phase=AUTH. Los cinco desalojos fatales de la corrida de 2400 tenían
+# idle=49..54, o sea handshakes LENTOS que envejecieron fuera de la guarda de
+# recencia. Sesiones seguidas y rápidas nunca producen eso.
+#
+# Así que se fabrican: sockets crudos que mandan sólo la línea de identificación
+# y se quedan quietos. Quedan en IDSENT, envejecen mientras las sesiones reales
+# corren, y se vuelven la víctima natural del criterio de menos-recientemente-
+# usada. Contra el código viejo el ladder los elige; contra el nuevo los saltea
+# y rechaza al recién llegado.
+HOLDERS=${HOLDERS:-5}
+python3 - "$PORT" "$HOLDERS" "$OUT" <<'PY' &
+import socket, sys, time
+port, n, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+socks = []
+for i in range(n):
+    try:
+        s = socket.create_connection(('127.0.0.1', port), timeout=10)
+        s.settimeout(2)
+        try: s.recv(256)                      # banner del servidor
+        except Exception: pass
+        s.sendall(b'SSH-2.0-sotOsHoldProbe\r\n')   # queda en IDSENT y no avanza
+        socks.append(s)
+    except Exception as e:
+        print('holder %d: %s' % (i, e))
+    time.sleep(0.2)
+print('holders abiertos: %d' % len(socks))
+time.sleep(150)                                # envejecen mientras corre el gate
+for s in socks:
+    try: s.close()
+    except Exception: pass
+PY
+HOLD_PID=$!
+sleep 8
+echo "[ssh-evict] $HOLDERS conexiones colgadas en IDSENT · envejeciendo"
+
 echo "[ssh-evict] $ROUNDS rondas de $PER_ROUND sesiones (pool = 8)"
 for r in $(seq 1 "$ROUNDS"); do
   pids=()
@@ -116,14 +155,28 @@ fi
 # EFECTO · saludadas que nunca obtuvieron shell. Cota tomada del número de
 # sesiones que este gate condujo, NO del máximo id visto en el log: las líneas
 # partidas del serial ya inventaron conexiones en cuentas anteriores.
-LIM=$(( ROUNDS * PER_ROUND + 40 ))
-LC_ALL=C grep -ao "inbound SSH . conn=[0-9]*" "$SLOG" | grep -o '[0-9]*$' \
+LIM=$(( ROUNDS * PER_ROUND + HOLDERS + 40 ))
+# El separador del log es «·», DOS bytes en UTF-8. Con LC_ALL=C un `.` matchea
+# UN byte, así que "inbound SSH . conn=" no coincide nunca y la extracción
+# devuelve cero -- que esta misma comprobación leyó como "cero estancadas".
+# LC_ALL=C está puesto a propósito para tratar el log como binario; lo que
+# cambió en silencio fue el significado del patrón. Se evita el separador.
+LC_ALL=C grep -ao "inbound SSH[^0-9]*conn=[0-9]*" "$SLOG" | grep -o '[0-9]*$' \
   | awk -v L="$LIM" '$1<L && $1>0' | sort -u > /tmp/ev_g.txt
 LC_ALL=C grep -ao "conn=[0-9]* spawned" "$SLOG" | grep -o '[0-9]*' \
   | awk -v L="$LIM" '$1<L && $1>0' | sort -u > /tmp/ev_s.txt
+GR=$(wc -l < /tmp/ev_g.txt)
 ST=$(comm -23 /tmp/ev_g.txt /tmp/ev_s.txt | wc -l)
-echo "  EFFECT  · saludadas=$(wc -l < /tmp/ev_g.txt) con-shell=$(wc -l < /tmp/ev_s.txt) estancadas=$ST"
-if [ "$ST" -gt 0 ]; then
+echo "  EFFECT  · saludadas=$GR con-shell=$(wc -l < /tmp/ev_s.txt) estancadas=$ST"
+if [ "$GR" -eq 0 ]; then
+  # Cero saludadas no es cero estancadas: es una extracción que no encontró
+  # nada. La primera versión de este gate reportó PASS con saludadas=0 y
+  # con-shell=24, que es aritméticamente imposible y aun así se leyó como éxito.
+  echo "FAIL · la extracción de saludos devolvió CERO con $(wc -l < /tmp/ev_s.txt)"
+  echo "       shells lanzados. Eso es imposible: el patrón dejó de coincidir."
+  echo "       No se puede afirmar nada sobre estancamientos con esta lectura."
+  fail=1
+elif [ "$ST" -gt 0 ]; then
   echo "FAIL · $ST conexión(es) saludaron y nunca llegaron a un shell:"
   echo "       [$(comm -23 /tmp/ev_g.txt /tmp/ev_s.txt | tr '\n' ' ')]"
   fail=1
