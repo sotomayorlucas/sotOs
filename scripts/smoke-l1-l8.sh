@@ -24,9 +24,27 @@ if [[ ! -f "$KERNEL" || ! -f "$INITRD" ]]; then
   exit 2
 fi
 
-echo "Booting sotOs in QEMU (120s budget · PR 8 bumped from 90s for 10x simreboot stress · virtio-blk per-read log throttled)..."
-timeout 120 qemu-system-x86_64 \
-  -m 2048 -display none -serial stdio -enable-kvm -cpu host \
+# BUDGETS THE TREE OUTGREW.  Both were raised against a measurement, not a
+# hunch, and the suite had been failing WHOLESALE because of them:
+#
+#     -m 2048 · timeout 120  ->   6 of 53 passed
+#     -m 4096 · timeout 120  ->  22 of 53
+#     -m 4096 · timeout 420  ->  29 of 53   (331 s wall, no timeout kill)
+#
+# At 2 GiB `orch_bootstrap_init` failed outright (rc=1), and everything after it
+# was one cascade: no virtio-blk, so no binstore, so no sotshell and no sysroot.
+# Forty-seven red lines, one cause. At 120 s the boot was killed mid-dpkg before
+# sotshell finished its scripted demo.
+#
+# 420 is measured-with-margin, not bisected: 120 is definitely too short and 420
+# definitely finishes. If someone needs the tight number, bisect it rather than
+# trusting this comment.
+#
+# The remaining 24 failures are NOT explained by these two numbers and are a
+# separate question — do not read a green-er summary as a fixed suite.
+echo "Booting sotOs in QEMU (420s budget · raised from 120 · the FULL demo battery no longer fits in two minutes)..."
+timeout 420 qemu-system-x86_64 \
+  -m 4096 -display none -serial stdio -enable-kvm -cpu host \
   -kernel "$KERNEL" -initrd "$INITRD" \
   -drive file="$ROOT/build/images/sotfs.img",format=raw,if=none,id=sd0 \
   -device virtio-blk-pci,drive=sd0 \

@@ -3180,6 +3180,30 @@ int orch_inbound_push(uint16_t conn_id, uint16_t local_port,
     return 1;
 }
 
+/* Strong override of the sotnet weak hook · a TCP connection died, tell the
+ * responder so it can free everything it keys on that conn_id.
+ *
+ * Here rather than next to tcp_conn_protected for two reasons: g_bytepipe2_ready
+ * is declared just above, and reusing orch_inbound_push gets the readiness
+ * check, the room measurement against net-synth's published cursor, the
+ * backpressure counter and the doorbell for free.
+ *
+ * The failure branch is not decorative. If in_c2p has no room the notification
+ * is LOST and that slot goes back to being freed only by the eviction ladder --
+ * the behaviour this whole change exists to remove. Counted and printed, so a
+ * pool that starts evicting again has a number to look at instead of a mystery. */
+void tcp_conn_closed_notify(uint16_t conn_id)
+{
+    if (conn_id == 0) return;
+    if (!orch_inbound_push(conn_id, BYTEPIPE_PORT_CONN_CLOSED, (const uint8_t *)0, 0)) {
+        static unsigned long s_lost;
+        ++s_lost;
+        printf("[orch] conn=%u CLOSED not delivered · in_c2p full (#%lu) · its SSH "
+               "slot stays held until the ladder evicts it\n",
+               (unsigned)conn_id, s_lost);
+    }
+}
+
 static void orch_bytepipe_drain_p2c(void)
 {
     if (!g_bytepipe_ready) return;

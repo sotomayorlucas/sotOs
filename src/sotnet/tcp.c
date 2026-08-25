@@ -139,6 +139,18 @@ struct tcp_conn *tcp_conn_alloc(void)
 void tcp_conn_free(struct tcp_conn *conn)
 {
     if (!conn) return;
+    /* Tell the responder BEFORE the memset, which is what erases conn_id.
+     *
+     * This is the single choke point for every way a connection dies -- 16 call
+     * sites across four files funnel through here -- which is exactly why the
+     * notification belongs here and not at each of them: one that got forgotten
+     * would leak a slot forever and look like nothing.
+     *
+     * The conn_id != 0 guard is not cosmetic. LISTEN slots carry conn_id 0
+     * (tcp_server.c) and active opens from tcp_client.c never assign one, so
+     * without it every egress teardown and every listener would push a frame
+     * naming a connection the responder never heard of. */
+    if (conn->conn_id) tcp_conn_closed_notify(conn->conn_id);
     memset(conn, 0, sizeof(*conn));
     conn->listen_slot = -1;
 }
@@ -572,6 +584,15 @@ __attribute__((weak)) int tcp_conn_protected(uint16_t conn_id)
 {
     (void)conn_id;
     return 0;
+}
+
+/* Weak default · nobody is listening for the close.  orch overrides this to
+ * push BYTEPIPE_PORT_CONN_CLOSED on in_c2p so net-synth frees the SSH slot and
+ * the TLS state keyed on this conn_id.  Weak rather than strong for the same
+ * reason as tcp_conn_protected above: it keeps sotnet linkable without orch. */
+__attribute__((weak)) void tcp_conn_closed_notify(uint16_t conn_id)
+{
+    (void)conn_id;
 }
 
 __attribute__((weak)) struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be,

@@ -134,6 +134,19 @@ struct tcp_conn {
 void              tcp_conn_init_table(void);
 struct tcp_conn *tcp_conn_alloc(void);
 void              tcp_conn_free(struct tcp_conn *conn);
+/* Called by tcp_conn_free with the conn_id still valid, exactly once per
+ * connection that ever had one, whatever killed it: our FIN completing, an
+ * inbound RST, the idle reaper, the retransmit cap, a stuck-close, TIME_WAIT
+ * expiry, or guest teardown. Weak no-op here; orch implements it strongly and
+ * turns it into BYTEPIPE_PORT_CONN_CLOSED on in_c2p so net-synth can free
+ * everything it keys on that id.
+ *
+ * NOT total, and the exception is worth naming: tcp_conn_alloc evicts the
+ * oldest SYN_RCVD slot with a direct memset and never reaches tcp_conn_free.
+ * Harmless today — a conn in SYN_RCVD has not been greeted (that fires at
+ * ESTABLISHED) so it owns no responder state — but anyone who starts claiming
+ * this hook sees every death has to close that one first. */
+void              tcp_conn_closed_notify(uint16_t conn_id);
 /* Look up an EXACT 4-tuple match (excludes LISTEN slots). */
 struct tcp_conn *tcp_conn_lookup(uint32_t remote_ip_be, uint16_t remote_port_be,
                                   uint16_t local_port_be);

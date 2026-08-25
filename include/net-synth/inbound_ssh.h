@@ -38,6 +38,15 @@ int ssh_take_client_eof(uint16_t conn_id);
  * traffic left, which is exactly why they need closing. */
 int ssh_take_conn_close(uint16_t *out);
 
+/* Release the slot held by a connection orch has told us is gone
+ * (BYTEPIPE_PORT_CONN_CLOSED on in_c2p). Returns 1 if a slot was freed, 0 if no
+ * slot held that conn_id.
+ *
+ * Matched on the EXACT conn_id, and a late notification for a recycled id is a
+ * no-op by construction: the close rides the same ring as the new connection's
+ * greet, so FIFO order puts it first. See the comment on the definition. */
+int ssh_slot_release(uint16_t conn_id);
+
 /* Wrap `data` as an encrypted CHANNEL_DATA on conn_id's channel (busybox stdout
  * → wire).  Returns bytes written to out, 0 on overflow / unknown conn. */
 uint32_t ssh_emit_channel_data(uint16_t conn_id, const uint8_t *data, uint32_t len,

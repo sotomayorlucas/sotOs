@@ -82,6 +82,28 @@
  * handshake that stopped advancing.  Answering neither is both the bug and the
  * tell. */
 #define BYTEPIPE_PORT_CONN_CLOSE  0xFF05u
+/* orch->net-synth (in_c2p): this conn is gone · free everything keyed on it.
+ *
+ * The twin of CONN_CLOSE above, and the reason the SSH slot pool stops being a
+ * lifetime limit: nothing used to free a slot, so after eight sessions of a boot
+ * every arrival was served by evicting a live one (2359 evictions in a
+ * 2400-session run).
+ *
+ * IN BAND, not an NBSend like ENTROPY_PUSH/TIME_PUSH, and the second reason is
+ * the load-bearing one:
+ *
+ *   - loss · NBSend DISCARDS the message when the receiver is not in Recv, and
+ *     net-synth busy-polls with NBRecv while a shell is live. That already bit
+ *     the time push. A dropped close cannot be retried either -- the connection
+ *     is already gone.
+ *   - ORDER · a new connection's len=0 greet travels on THIS ring. Sending the
+ *     close on the same ring makes the FIFO guarantee that the old conn_id's
+ *     close is processed BEFORE the recycled conn_id's greet. An NBSend has no
+ *     ordering relation with the ring at all, so a late close could free the
+ *     slot of a LIVE session that had just been handed the recycled id -- the
+ *     very mid-handshake corruption this pool's whole ladder exists to avoid.
+ *     Out of band is not merely fragile here; it is wrong. */
+#define BYTEPIPE_PORT_CONN_CLOSED 0xFF06u
 
 /* Max exec command line (`ssh host '<cmd>'`) carried end-to-end: SSH-layer
  * capture (ssh_conn_t.exec_cmd) → SHELL_START frame payload → orch g_ssh_exec_cmd
