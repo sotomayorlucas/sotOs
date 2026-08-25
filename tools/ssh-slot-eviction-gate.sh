@@ -365,13 +365,34 @@ SH=$(wc -l < /tmp/ev_s.txt)
 # estancadas hacía que esta mitad no pudiera pasar nunca -- pasó exactamente eso
 # en las dos primeras corridas, con [1 2 3 4 5] reportadas como defecto en un
 # árbol sano y en uno roto por igual. Son los primeros HOLDERS ids.
-ST=$(comm -23 /tmp/ev_g.txt /tmp/ev_s.txt | awk -v H="$HOLDERS" '$1 > H' | wc -l)
+comm -23 /tmp/ev_g.txt /tmp/ev_s.txt | awk -v H="$HOLDERS" '$1 > H' | sort -u > /tmp/ev_nosh.txt
+
+# COLGADA no es lo mismo que CERRADA, y este conteo las mezclaba.
+#
+# Lo que este gate persigue es una conexión que saluda y después NO RECIBE NADA
+# NUNCA -- el par espera hasta que se aburre. Una conexión que el pool desaloja y
+# CIERRA también se queda sin shell, pero fracasa rápido y con un EOF, que es
+# exactamente lo que hace un sshd saturado. Meter las dos en el mismo número
+# convierte el arreglo en su propio defecto.
+#
+# Se midió: con cinco handshakes lentos VIVOS ocupando 5 de 8 ranuras, el pool
+# desaloja sesiones reales; los FIN emitidos por orch fueron [1 6 11 12 17] y las
+# "estancadas" reportadas [6 12 17] -- el mismo conjunto. No eran cuelgues, eran
+# los cierres.
+LC_ALL=C grep -ao "orch[^0-9]*ssh pool CLOSE[^0-9]*conn=[0-9]*" "$SLOG" \
+  | grep -o '[0-9]*$' | sort -u > /tmp/ev_closed.txt
+CLOSED_N=$(comm -12 /tmp/ev_nosh.txt /tmp/ev_closed.txt | wc -l)
+ST=$(comm -23 /tmp/ev_nosh.txt /tmp/ev_closed.txt | wc -l)
 
 # SERVIDAS es la métrica que destapó que el primer arreglo era una DoS: con las
 # conexiones colgadas protegidas para siempre, sólo 12 de 24 sesiones reales
 # consiguieron shell. Ninguna de las otras dos aserciones lo veía.
 WANT=$(( ROUNDS * PER_ROUND ))
-echo "  EFFECT  · saludadas=$GR con-shell=$SH estancadas(sin sondas)=$ST"
+echo "  EFFECT  · saludadas=$GR con-shell=$SH · sin-shell: colgadas=$ST cerradas=$CLOSED_N"
+[ "$CLOSED_N" -gt 0 ] && \
+  echo "            (las cerradas fracasaron rápido y con EOF · es lo que hace un"
+[ "$CLOSED_N" -gt 0 ] && \
+  echo "             sshd saturado, y NO es lo que este gate persigue)"
 echo "  SERVED  · $SH de $WANT sesiones reales llegaron a un shell"
 if [ "$SH" -lt "$WANT" ]; then
   echo "FAIL · SERVICIO · $(( WANT - SH )) sesión(es) real(es) no consiguieron shell."
