@@ -1304,6 +1304,134 @@ against the old file it fails on the zero-length bind; against a tree with only
 the recency refresh removed it fails on the transcript's length, which is the
 real harm (the session keeps its slot and loses what it had typed).
 
+## 7 · FIXED · the network surface
+
+### 7a · nothing ever freed an SSH slot
+
+The one that mattered, and the one every earlier fix was working around.
+
+orch owns the TCP table and never told net-synth a connection had closed, so a
+finished session kept its slot for the life of the boot. With eight slots that
+is a LIFETIME limit, not a concurrency limit: every arrival past the eighth was
+served by evicting somebody, and a 2400-session run logged 2359 evictions.
+
+Everything §3b went through — the close-on-eviction, the sticky refusal, the two
+phase guards that turned out to be denials of service — was an attempt to share
+a resource more fairly. The resource was leaking. Measured, 24 real sessions
+against a pool of 8:
+
+    antes                       ~20 desalojos · 0 ranuras liberadas
+    después, sin presión          1 desalojo  · 20 liberadas
+    después, 5 handshakes lentos  7 desalojos · 19 liberadas · 24/24 servidas
+
+Seven under artificial pressure is correct, not residual: five genuinely-alive
+stuck handshakes holding five of eight slots is real pressure, and evicting
+there is what a real sshd does.
+
+**The hook is `tcp_conn_free`** — the single choke point all sixteen
+connection-death sites funnel through (our FIN completing, an inbound RST, the
+idle reaper, the retransmit cap, a stuck close, TIME_WAIT expiry, guest
+teardown). There and not at each site: the one that got forgotten would leak a
+slot forever and look like nothing.
+
+**In band on `in_c2p`, and out of band would be WRONG, not merely fragile.** A
+new connection's len=0 greet travels on that ring, so FIFO order guarantees the
+old conn_id's close is processed before the recycled id's greet. `seL4_NBSend`
+has no ordering relation with the ring at all — a late close could free the slot
+of a LIVE session that had just been handed the recycled id, which is the
+mid-handshake corruption the whole ladder exists to prevent. (It also drops the
+message when the receiver is not in Recv, which already bit the time push, and a
+close cannot be retried: the connection is gone.)
+
+All five conn_id-keyed tables are freed, not just the SSH one — the four TLS
+tables leaked identically and their own LRUs were evicting live sessions to make
+room.
+
+Two limits stated rather than papered over: `tcp_conn_alloc` evicts the oldest
+SYN_RCVD slot with a direct memset and never reaches the hook (harmless today —
+that connection has not been greeted, so it owns no responder state), and if
+`in_c2p` has no room the notification is LOST and that slot goes back to
+ladder-only release. Counted and printed, so a pool that starts evicting again
+has a number instead of a mystery.
+
+### 7b · FIXED · 48 aborts that never said why, and one that could not
+
+The abort sites stopped replying and told the peer nothing. A real sshd sends
+SSH_MSG_DISCONNECT with a reason code.
+
+`ssh_abort_at` cannot emit — it has no output buffer, and several of its callers
+sit in functions that never had one — but all 48 hang off `ssh_respond`'s call
+tree, so the intent is parked on the connection and flushed at a single point
+downstream. It must flush in the SAME call that set `aborted`, because
+`ssh_respond` returns 0 for an aborted connection: anything parked and not
+flushed there never leaves.
+
+**The two-argument macro is unchanged and all 48 sites still use it.** Reason 0
+means stay silent, which is both what the code did before and what OpenSSH does
+at 39 of them; only the exceptions switch to `ssh_abort_disc`. That preserves
+§5n's argument against a 48-entry hand-maintained table — it drifts from the code
+the first time anyone edits the file — by making the default free and only the
+exceptions carry written data.
+
+**The wire description is never the forensic string.** Those say things like
+`"mpint(K) > k_enc (80B)"`; handing the attacker our buffer names and constants
+is a worse tell than silence.
+
+**And the defect that made the rest dangerous.** The KEXINIT advertises the full
+OpenSSH 9.7 cipher list for HASSH byte-match, including `aes192-ctr` and
+`aes256-ctr`, which are not wired. The negotiation loop broke on the first
+implemented cipher and, finding none, fell through to the defaults — meaning
+`aes128-ctr`, a cipher the client never offered. That client was keyed wrong and
+aborted hundreds of lines later.
+
+That is exactly the case where a DISCONNECT *cannot* be sent: with the keys
+wrong, an encrypted message is bytes the peer cannot authenticate. Catching it in
+`negotiate()` is what makes it sayable — still pre-NEWKEYS, so it goes out in
+cleartext, which is what a real sshd does for a negotiation failure. Reason 3
+(KEY_EXCHANGE_FAILED); the description is the conservative short form and was NOT
+byte-verified against a live sshd.
+
+Gate: `tools/ssh-disconnect-gate.sh` — `ssh -c aes192-ctr` must fail FAST (a hang
+is the defect), must name the cipher negotiation ("Connection closed" is the old
+silence, "Bad packet length" is the wrong keying), must be corroborated by the
+server log, and a normal session must still reach a shell.
+
+### 7c · the port-stagger hypothesis was false; two real windows were not
+
+The roadmap supposed :22/:80/:443 open staggered, so a scan during boot sees a
+half-built machine. **They do not.** The three `tcp_passive_open` calls are
+consecutive statements in one basic block with no `sotnet_poll` between them, so
+the RX ring is never drained mid-sequence and no SYN can be examined between one
+open and the next: from the network the three ports appear in the same observable
+instant. Ten boot logs agree — three consecutive LISTEN lines, zero interleaved.
+**Staggering them would have created the tell the hypothesis thought it found.**
+
+What is real is two cold-boot windows, both affecting all three ports equally:
+
+**(A) IP alive, all ports closed.** `sotnet_init` brings the address up inside
+the DHCP path, so the host answers ARP and ICMP echo while the listeners do not
+yet exist. A SYN there correctly gets a RST — but a real Linux has no such
+window: sshd and nginx are bound before the interface gets its address. "Answers
+ping, RSTs all three, then opens all three in the same millisecond" is not a
+shape systemd or openrc produces. The binds moved ahead of DHCP; the readiness
+printf did NOT move with them, because every gate waits on that exact string and
+advancing it would have them dial an addressless interface — a change to the test
+harness disguised as a change to the product.
+
+**(B) SYN eaten, not RST'd** — the genuine defect. `sotnet_resolve_gateway` runs
+its own RX loop with a 200000-iteration budget and discarded every non-ARP frame,
+*after* `sotnet_init`. A SYN arriving there got neither SYN-ACK nor RST: to a
+scanner that is "filtered", not "closed", which is the exact fingerprint
+degradation `tcp.c` goes out of its way to avoid ("a real Linux keeps answering
+under a scan"). The frame dispatcher was factored out of `sotnet_poll` so the ARP
+loop can hand frames to it rather than growing its own half of the dispatcher.
+
+**NOT MEASURED.** Under SLIRP the gateway answers ARP instantly — zero of ten
+logs printed "ARP unresolved" — so the window is one or two iterations and does
+not manifest. Over a tap device with a slow or silent gateway it opens wide.
+Fixed and stated, not demonstrated; a gate for it needs a link where the gateway
+can be made to stall.
+
 ## Reproducing
 
 ```
