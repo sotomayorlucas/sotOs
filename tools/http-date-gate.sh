@@ -108,22 +108,36 @@ if [ "$D1" != "$D2" ]; then
   # es exactamente el delator que la cadena fija se eligió para evitar, así que
   # medirlo es parte del mismo trabajo y no un extra.
   #
-  # La cota es 2%. Un servidor real está muy por debajo de eso; 2% deja lugar a
-  # la resolución de un segundo de la cabecera sobre un hueco de ~70s (±1.4%)
-  # sin tapar una deriva de verdad.
+  # LA COTA SE DERIVA, NO SE ELIGE.
+  #
+  # La primera versión pedía ±2% y falló con 2.73% -- 75s contra 73s. Pero el
+  # `Date` tiene resolución de UN SEGUNDO, así que cada lectura cuantiza ±1s y
+  # la diferencia de dos lecturas cuantiza ±2s. Sobre una ventana de 73s eso ya
+  # son ±2.7% por sí solo: la cota era más fina que lo que el instrumento puede
+  # resolver, y lo que falló fue el redondeo, no el reloj.
+  #
+  # Entonces: 2 segundos de cuantización, más 0.5% de la ventana como margen de
+  # deriva real. Una ventana más larga aprieta la cota sola (GAP=600 la deja
+  # en 0.5%+2s ≈ 0.83%), que es la forma correcta de exigir más: medir mejor,
+  # no escribir un número más chico.
   HEL=$((H1 - H0)); GEL=$((E2 - E1))
   if [ "$HEL" -gt 0 ]; then
-    PPM=$(( (GEL - HEL) * 10000 / HEL ))     # centésimas de por ciento, con signo
-    echo "  DERIVA  · invitado ${GEL}s contra anfitrión ${HEL}s · $((PPM / 100)).$(( (PPM < 0 ? -PPM : PPM) % 100 ))%"
-    if [ "$PPM" -le 200 ] && [ "$PPM" -ge -200 ]; then
-      echo "            dentro de ±2%"
+    DIFF=$((GEL - HEL)); ADIFF=$(( DIFF < 0 ? -DIFF : DIFF ))
+    TOL=$(( 2 + HEL / 200 ))
+    PPM=$(( DIFF * 10000 / HEL ))            # centésimas de por ciento, con signo
+    echo "  DERIVA  · invitado ${GEL}s contra anfitrión ${HEL}s · ${DIFF}s · $((PPM / 100)).$(( (PPM < 0 ? -PPM : PPM) % 100 ))%"
+    if [ "$ADIFF" -le "$TOL" ]; then
+      echo "            dentro de ${TOL}s (2s de cuantización + 0.5% de ${HEL}s)"
     else
-      echo "FAIL · DERIVA · el reloj de la cara HTTP corre a otra velocidad que el"
-      echo "       del anfitrión. Avanza, sí, y es coherente consigo mismo -- pero"
-      echo "       una sesión larga lo delata igual, que es precisamente lo que la"
-      echo "       cadena fija se eligió para evitar. La tasa viene de"
-      echo "       lucas_clock_report (calibración PIT del kernel seL4): si esto"
-      echo "       falla, el sospechoso es esa calibración, no el formateo."
+      echo "FAIL · DERIVA · ${ADIFF}s de desvío sobre ${HEL}s, y la cota es ${TOL}s"
+      echo "       (2s de cuantización + 0.5%). El reloj de la cara HTTP corre a"
+      echo "       otra velocidad que el del anfitrión: avanza, es coherente"
+      echo "       consigo mismo, y una sesión larga lo delata igual -- que es"
+      echo "       precisamente lo que la cadena fija se eligió para evitar."
+      echo "       La tasa viene de lucas_clock_report (calibración PIT del kernel"
+      echo "       seL4), así que el sospechoso es esa calibración, no el formateo."
+      echo "       Repetir con GAP=600 antes de creerlo: sobre una ventana corta"
+      echo "       la cuantización domina y este número es ruidoso."
       fail=1
     fi
   else
