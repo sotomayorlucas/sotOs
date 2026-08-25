@@ -45,6 +45,41 @@ void ssh_shell_set_free(int n) { g_ssh_shell_free = n < 0 ? 0 : n; }
 static const char SSH_ID[]   = "SSH-2.0-OpenSSH_9.7\r\n";  /* sent on the wire (with CRLF) · Alpine 3.20 ships openssh 9.7p1 */
 static const char SSH_VS[]   = "SSH-2.0-OpenSSH_9.7";       /* V_S for H (CRLF stripped, 19B) */
 
+/* known-gaps §5n · abort a session OUT LOUD.
+ *
+ * There are 48 places in this file that set c->aborted, and none of them used
+ * to say anything. Once it is set, consume() returns 0 for every subsequent
+ * frame, so the connection goes permanently mute — an attacker's session just
+ * stops, and the operator cannot tell a client disconnect from a crypto
+ * mismatch from a malformed packet from a bug in sotOs.
+ *
+ * That is a forensic hole, not an aesthetic one. A honeypot's whole product is
+ * the record of what an attacker did; "the session ended and we do not know
+ * why" is a hole in the record. Three separate investigations were lost to
+ * exactly this class of blindness in one day.
+ *
+ * The line number is carried automatically rather than written into each
+ * message. 48 hand-maintained location strings would drift from the code the
+ * first time anyone edits this file; __LINE__ cannot. The reason string says
+ * WHAT went wrong, the line says WHERE, and the two can never disagree.
+ *
+ * Prints ONCE per connection: the first reason is the true one, and everything
+ * after it is a consequence. Serial output is not free here (a paced UART
+ * write is a real VM-exit) so this must not become a loop.
+ */
+static void ssh_abort_at(ssh_conn_t *c, const char *why, int line)
+{
+    if (!c) return;
+    if (c->aborted) return;                 /* first reason wins · never spam */
+    c->aborted = 1;
+    printf("[ssh] conn=%u ABORT · %s · ssh_transport.c:%d "
+           "(phase=%u recv_enc=%u send_enc=%u rxlen=%u)\n",
+           (unsigned)c->conn_id, why ? why : "?", line,
+           (unsigned)c->phase, (unsigned)c->recv_enc, (unsigned)c->send_enc,
+           (unsigned)c->rxlen);
+}
+#define ssh_abort(c, why) ssh_abort_at((c), (why), __LINE__)
+
 static void ssh_slot_init(ssh_conn_t *c, uint16_t conn_id) {
     memset(c, 0, sizeof *c);
     c->used = 1; c->conn_id = conn_id; c->phase = SSH_PHASE_FRESH;
@@ -409,12 +444,12 @@ static uint32_t sign_exchange_hash(ssh_conn_t *c, const uint8_t *H, uint32_t Hle
     if (c->sig_sha512) {
         uint8_t HH[64];
         br_sha512_context s; br_sha512_init(&s); br_sha512_update(&s, H, Hlen); br_sha512_out(&s, HH);
-        if (!br_rsa_i31_pkcs1_sign(BR_HASH_OID_SHA512, HH, 64, &SERVER_KEY, sig)) { c->aborted = 1; return 0; }
+        if (!br_rsa_i31_pkcs1_sign(BR_HASH_OID_SHA512, HH, 64, &SERVER_KEY, sig)) { ssh_abort(c, "rsa-sha2-512 host-key sign failed"); return 0; }
         sbo = ssh_put_cstr(sb, sbo, sbcap, "rsa-sha2-512");
     } else {
         uint8_t HH[32];
         br_sha256_context s; br_sha256_init(&s); br_sha256_update(&s, H, Hlen); br_sha256_out(&s, HH);
-        if (!br_rsa_i31_pkcs1_sign(BR_HASH_OID_SHA256, HH, 32, &SERVER_KEY, sig)) { c->aborted = 1; return 0; }
+        if (!br_rsa_i31_pkcs1_sign(BR_HASH_OID_SHA256, HH, 32, &SERVER_KEY, sig)) { ssh_abort(c, "rsa-sha2-256 host-key sign failed"); return 0; }
         sbo = ssh_put_cstr(sb, sbo, sbcap, "rsa-sha2-256");
     }
     sbo = ssh_put_string(sb, sbo, sbcap, sig, 256);
@@ -533,7 +568,7 @@ static void ssh_kdf(ssh_conn_t *c) {
 static uint32_t emit_id_kexinit(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     uint32_t off = 0;
     uint32_t idl = (uint32_t)(sizeof SSH_ID - 1);   /* 21, includes CRLF */
-    if (idl > outmax) { c->aborted = 1; return 0; }
+    if (idl > outmax) { ssh_abort(c, "server ID line (21B) will not fit out"); return 0; }
     memcpy(out, SSH_ID, idl); off = idl;
 
     /* Build the KEXINIT payload (msg 20 .. reserved) into c->is = I_S. */
@@ -556,11 +591,11 @@ static uint32_t emit_id_kexinit(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     p = ssh_put_cstr (c->is, p, cap, "");                    /* languages_s2c         */
     p = ssh_put_byte (c->is, p, cap, 0);                     /* first_kex_packet_follows */
     p = ssh_put_u32  (c->is, p, cap, 0);                     /* reserved              */
-    if (p == SSH_WIRE_ERR) { c->aborted = 1; return off; }
+    if (p == SSH_WIRE_ERR) { ssh_abort(c, "server KEXINIT > I_S cap (1280B)"); return off; }
     c->is_len = p;
 
     uint32_t n = ssh_emit(c, out + off, outmax - off, c->is, p);  /* seq_out = 0 (cleartext) */
-    if (!n) { c->aborted = 1; return off; }
+    if (!n) { ssh_abort(c, "emit server KEXINIT: out buf full"); return off; }
     off += n;
     c->phase = SSH_PHASE_IDSENT;
     return off;
@@ -574,7 +609,7 @@ static uint32_t do_kex(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, uint32_t 
     uint8_t k[32]; memcpy(k, qc, 32);
     uint32_t ok = br_ec_c25519_m31.mul(k, 32, c->scalar, 32, BR_EC_curve25519);
     uint8_t z = 0; for (int i = 0; i < 32; ++i) z |= k[i];
-    if (!ok || z == 0) { c->aborted = 1; return 0; }   /* all-zero K is the mandatory guard */
+    if (!ok || z == 0) { ssh_abort(c, "x25519 mul failed or K all-zero"); return 0; }   /* all-zero K is the mandatory guard */
     memcpy(c->k_raw, k, 32);                            /* shared secret for the §7.2 KDF (post-guard) */
 
     /* 2. host-key blob K_S = string"ssh-rsa" || mpint e || mpint n (one buffer, hashed AND sent). */
@@ -582,7 +617,7 @@ static uint32_t do_kex(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, uint32_t 
     kso = ssh_put_cstr (ks, kso, sizeof ks, "ssh-rsa");
     kso = ssh_put_mpint(ks, kso, sizeof ks, TA0_RSA_E, (uint32_t)sizeof TA0_RSA_E);
     kso = ssh_put_mpint(ks, kso, sizeof ks, TA0_RSA_N, (uint32_t)sizeof TA0_RSA_N);
-    if (kso == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (kso == SSH_WIRE_ERR) { ssh_abort(c, "K_S host-key blob > ks (320B)"); return 0; }
 
     /* 3. exchange hash H = SHA256(str V_C, str V_S, str I_C, str I_S, str K_S, str Q_C, str Q_S, mpint K). */
     static uint8_t hb[8192];   /* static: avoid a large stack frame */
@@ -595,19 +630,19 @@ static uint32_t do_kex(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, uint32_t 
     ho = ssh_put_string(hb, ho, sizeof hb, qc, 32);
     ho = ssh_put_string(hb, ho, sizeof hb, c->qs, 32);
     ho = ssh_put_mpint (hb, ho, sizeof hb, k, 32);
-    if (ho == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (ho == SSH_WIRE_ERR) { ssh_abort(c, "exchange hash H > hb (8192B)"); return 0; }
     uint8_t H[32];
     br_sha256_context sh; br_sha256_init(&sh); br_sha256_update(&sh, hb, ho); br_sha256_out(&sh, H);
     memcpy(c->session_id, H, 32);   /* session_id = the exchange hash H (KDF input) */
     /* KDF generalisation · curve25519-sha256: SHA-256, K = mpint(shared). */
     c->kex_sha512 = 0; c->sid_len = 32;
     c->k_enc_len = ssh_put_mpint(c->k_enc, 0, sizeof c->k_enc, c->k_raw, 32);
-    if (c->k_enc_len == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (c->k_enc_len == SSH_WIRE_ERR) { ssh_abort(c, "mpint(K) > k_enc (80B)"); return 0; }
 
     /* 4. host-key signature over H with the negotiated rsa-sha2-512/256. */
     uint8_t sb[320];
     uint32_t sbo = sign_exchange_hash(c, H, 32, sb, sizeof sb);
-    if (c->aborted || sbo == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (c->aborted || sbo == SSH_WIRE_ERR) { ssh_abort(c, "host-key sig blob > sb (320B)"); return 0; }
 
     /* 5. KEX_ECDH_REPLY = byte 31 || string K_S || string Q_S || string sig_blob. */
     uint8_t rep[800]; uint32_t ro = 0;
@@ -615,14 +650,14 @@ static uint32_t do_kex(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, uint32_t 
     ro = ssh_put_string(rep, ro, sizeof rep, ks, kso);
     ro = ssh_put_string(rep, ro, sizeof rep, c->qs, 32);
     ro = ssh_put_string(rep, ro, sizeof rep, sb, sbo);
-    if (ro == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (ro == SSH_WIRE_ERR) { ssh_abort(c, "KEX_ECDH_REPLY > rep (800B)"); return 0; }
 
     uint32_t off = 0, n;
     n = ssh_emit(c, out + off, outmax - off, rep, ro);     /* seq_out = 1 (cleartext) */
-    if (!n) { c->aborted = 1; return off; } off += n;
+    if (!n) { ssh_abort(c, "emit KEX_ECDH_REPLY: out buf full"); return off; } off += n;
     uint8_t nk = SSH_MSG_NEWKEYS;
     n = ssh_emit(c, out + off, outmax - off, &nk, 1);      /* seq_out = 2 (cleartext) */
-    if (!n) { c->aborted = 1; return off; } off += n;
+    if (!n) { ssh_abort(c, "emit NEWKEYS: out buf full"); return off; } off += n;
 
     /* Our NEWKEYS is sent in clear; everything we send AFTER it is encrypted. */
     ssh_kdf(c);
@@ -653,21 +688,21 @@ static uint32_t do_kex_hybrid(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, ui
     uint8_t ecdh[32]; memcpy(ecdh, client_c25519, 32);
     uint32_t ok = br_ec_c25519_m31.mul(ecdh, 32, c->scalar, 32, BR_EC_curve25519);
     uint8_t z = 0; for (int i = 0; i < 32; ++i) z |= ecdh[i];
-    if (!ok || z == 0) { c->aborted = 1; return 0; }                          /* all-zero ecdh guard */
+    if (!ok || z == 0) { ssh_abort(c, "hybrid: x25519 fail or shared all-0"); return 0; }                          /* all-zero ecdh guard */
 
     /* 2. shared secret K = string( SHA512(kem_key || ecdh_shared) ). */
     uint8_t cat[64]; memcpy(cat, kem_key, 32); memcpy(cat + 32, ecdh, 32);
     uint8_t hk[64];
     { br_sha512_context s; br_sha512_init(&s); br_sha512_update(&s, cat, 64); br_sha512_out(&s, hk); }
     c->k_enc_len = ssh_put_string(c->k_enc, 0, sizeof c->k_enc, hk, 64);      /* uint32(64)||hash = 68B */
-    if (c->k_enc_len == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (c->k_enc_len == SSH_WIRE_ERR) { ssh_abort(c, "hybrid: string(K) > k_enc (80B)"); return 0; }
 
     /* 3. host-key blob K_S (same RSA-2048 key as curve25519 path). */
     uint8_t ks[320]; uint32_t kso = 0;
     kso = ssh_put_cstr (ks, kso, sizeof ks, "ssh-rsa");
     kso = ssh_put_mpint(ks, kso, sizeof ks, TA0_RSA_E, (uint32_t)sizeof TA0_RSA_E);
     kso = ssh_put_mpint(ks, kso, sizeof ks, TA0_RSA_N, (uint32_t)sizeof TA0_RSA_N);
-    if (kso == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (kso == SSH_WIRE_ERR) { ssh_abort(c, "hybrid: K_S blob > ks (320B)"); return 0; }
 
     /* 4. Q_S = ciphertext(1039) || server X25519 pub(32) = 1071. */
     static uint8_t qs_blob[crypto_kem_sntrup761_CIPHERTEXTBYTES + 32];
@@ -687,7 +722,7 @@ static uint32_t do_kex_hybrid(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, ui
     ho = ssh_put_string(hb, ho, sizeof hb, qc, qc_len);
     ho = ssh_put_string(hb, ho, sizeof hb, qs_blob, qs_len);
     ho = ssh_put_bytes (hb, ho, sizeof hb, c->k_enc, c->k_enc_len);   /* K is already string(hash) */
-    if (ho == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (ho == SSH_WIRE_ERR) { ssh_abort(c, "hybrid: exchange hash H > hb (8192B)"); return 0; }
     uint8_t H[64];
     { br_sha512_context s; br_sha512_init(&s); br_sha512_update(&s, hb, ho); br_sha512_out(&s, H); }
     memcpy(c->session_id, H, 64);
@@ -696,7 +731,7 @@ static uint32_t do_kex_hybrid(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, ui
     /* 6. host-key signature over the 64B H with the negotiated rsa-sha2-512/256. */
     uint8_t sb[320];
     uint32_t sbo = sign_exchange_hash(c, H, 64, sb, sizeof sb);
-    if (c->aborted || sbo == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (c->aborted || sbo == SSH_WIRE_ERR) { ssh_abort(c, "hybrid: host-key sig blob > sb (320B)"); return 0; }
 
     /* 7. KEX_ECDH_REPLY = 31 || string K_S(~283) || string Q_S(1075) || string sig(~283). */
     static uint8_t rep[2048];
@@ -705,14 +740,14 @@ static uint32_t do_kex_hybrid(ssh_conn_t *c, const uint8_t *qc, uint8_t *out, ui
     ro = ssh_put_string(rep, ro, sizeof rep, ks, kso);
     ro = ssh_put_string(rep, ro, sizeof rep, qs_blob, qs_len);
     ro = ssh_put_string(rep, ro, sizeof rep, sb, sbo);
-    if (ro == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (ro == SSH_WIRE_ERR) { ssh_abort(c, "hybrid: KEX_ECDH_REPLY > rep (2048B)"); return 0; }
 
     uint32_t off = 0, n;
     n = ssh_emit(c, out + off, outmax - off, rep, ro);
-    if (!n) { c->aborted = 1; return off; } off += n;
+    if (!n) { ssh_abort(c, "hybrid: emit REPLY: out buf full"); return off; } off += n;
     uint8_t nk = SSH_MSG_NEWKEYS;
     n = ssh_emit(c, out + off, outmax - off, &nk, 1);
-    if (!n) { c->aborted = 1; return off; } off += n;
+    if (!n) { ssh_abort(c, "hybrid: emit NEWKEYS: out buf full"); return off; } off += n;
 
     ssh_kdf(c);
     c->send_enc = 1;
@@ -729,13 +764,13 @@ static int ssh_next_packet(ssh_conn_t *c) {
     if (!c->recv_enc) {
         if (c->rxlen < 4) return 0;
         uint32_t pktlen = be32(c->rx);
-        if (pktlen < 2 || pktlen > (uint32_t)(SSH_RX_MAX - 4)) { c->aborted = 1; return 0; }
+        if (pktlen < 2 || pktlen > (uint32_t)(SSH_RX_MAX - 4)) { ssh_abort(c, "cleartext pktlen <2 or >SSH_RX_MAX-4"); return 0; }
         uint32_t total = 4 + pktlen;
         if (c->rxlen < total) return 0;
         uint8_t padlen = c->rx[4];
-        if ((uint32_t)padlen + 1 > pktlen) { c->aborted = 1; return 0; }
+        if ((uint32_t)padlen + 1 > pktlen) { ssh_abort(c, "cleartext padlen+1 > pktlen"); return 0; }
         uint32_t pl = pktlen - padlen - 1;
-        if (pl > SSH_PL_MAX) { c->aborted = 1; return 0; }
+        if (pl > SSH_PL_MAX) { ssh_abort(c, "cleartext payload > SSH_PL_MAX (2560)"); return 0; }
         memcpy(c->pl, c->rx + 5, pl); c->pllen = pl;
         memmove(c->rx, c->rx + total, c->rxlen - total); c->rxlen -= total;
         c->seq_in++;
@@ -745,7 +780,7 @@ static int ssh_next_packet(ssh_conn_t *c) {
         uint32_t pl = 0;
         int64_t consumed = gcm_open(&c->gcm_in, c->giv_in, c->rx, c->rxlen, c->pl, SSH_PL_MAX, &pl);
         if (consumed == 0) return 0;                       /* need more bytes */
-        if (consumed < 0) { c->aborted = 1; return 0; }    /* bad length / GCM tag mismatch */
+        if (consumed < 0) { ssh_abort(c, "aes-gcm open failed (len/tag/pad)"); return 0; }    /* bad length / GCM tag mismatch */
         c->pllen = pl;
         memmove(c->rx, c->rx + consumed, c->rxlen - (uint32_t)consumed); c->rxlen -= (uint32_t)consumed;
         c->seq_in++;
@@ -755,7 +790,7 @@ static int ssh_next_packet(ssh_conn_t *c) {
         uint32_t pl = 0;
         int64_t consumed = cc20_open(c->cc20_c2s, c->seq_in, c->rx, c->rxlen, c->pl, SSH_PL_MAX, &pl);
         if (consumed == 0) return 0;                       /* need more bytes */
-        if (consumed < 0) { c->aborted = 1; return 0; }    /* bad length / Poly1305 auth fail */
+        if (consumed < 0) { ssh_abort(c, "poly1305 open failed (len/tag/pad)"); return 0; }    /* bad length / Poly1305 auth fail */
         c->pllen = pl;
         memmove(c->rx, c->rx + consumed, c->rxlen - (uint32_t)consumed); c->rxlen -= (uint32_t)consumed;
         c->seq_in++;
@@ -769,7 +804,7 @@ static int ssh_next_packet(ssh_conn_t *c) {
     (void)br_aes_ct64_ctr_run(&c->cin, c->iv_in, cc_clone, blk, 16);
     uint32_t pktlen = be32(blk);
     if (pktlen < 12 || pktlen > (uint32_t)(SSH_RX_MAX - 4 - 32) || ((4 + pktlen) & 15)) {
-        c->aborted = 1; return 0;
+        ssh_abort(c, "aes-ctr pktlen bad or not 16B-aligned"); return 0;
     }
     uint32_t total = 4 + pktlen;
     if (c->rxlen < total + 32) return 0;             /* full packet + MAC not buffered yet */
@@ -781,11 +816,11 @@ static int ssh_next_packet(ssh_conn_t *c) {
     br_hmac_context hc;     br_hmac_init(&hc, &kc, 0);
     br_hmac_update(&hc, seqb, 4); br_hmac_update(&hc, c->rx, total);
     uint8_t mac[32]; br_hmac_out(&hc, mac);
-    if (memcmp(mac, c->rx + total, 32) != 0) { c->cc_in = cc_saved; c->aborted = 1; return 0; }  /* Corrupted MAC → keep cipher state clean */
+    if (memcmp(mac, c->rx + total, 32) != 0) { c->cc_in = cc_saved; ssh_abort(c, "hmac-sha2-256 mismatch on input"); return 0; }  /* Corrupted MAC → keep cipher state clean */
     uint8_t padlen = c->rx[4];
-    if ((uint32_t)padlen + 1 > pktlen) { c->aborted = 1; return 0; }
+    if ((uint32_t)padlen + 1 > pktlen) { ssh_abort(c, "aes-ctr padlen+1 > pktlen"); return 0; }
     uint32_t pl = pktlen - padlen - 1;
-    if (pl > SSH_PL_MAX) { c->aborted = 1; return 0; }
+    if (pl > SSH_PL_MAX) { ssh_abort(c, "aes-ctr payload > SSH_PL_MAX (2560)"); return 0; }
     memcpy(c->pl, c->rx + 5, pl); c->pllen = pl;
     memmove(c->rx, c->rx + total + 32, c->rxlen - (total + 32)); c->rxlen -= (total + 32);
     c->seq_in++;
@@ -798,7 +833,7 @@ static uint32_t emit_userauth_failure(ssh_conn_t *c, uint8_t *out, uint32_t outm
     p = ssh_put_byte(pl, p, sizeof pl, SSH_MSG_USERAUTH_FAILURE);
     p = ssh_put_cstr(pl, p, sizeof pl, "password");
     p = ssh_put_byte(pl, p, sizeof pl, 0);
-    if (p == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (p == SSH_WIRE_ERR) { ssh_abort(c, "USERAUTH_FAILURE build > pl (32B)"); return 0; }
     return ssh_emit(c, out, outmax, pl, p);
 }
 
@@ -832,7 +867,7 @@ static uint32_t emit_disconnect(ssh_conn_t *c, uint8_t *out, uint32_t outmax,
     p = ssh_put_u32 (pl, p, sizeof pl, reason);
     p = ssh_put_cstr(pl, p, sizeof pl, desc);
     p = ssh_put_cstr(pl, p, sizeof pl, "");
-    if (p == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (p == SSH_WIRE_ERR) { ssh_abort(c, "DISCONNECT build > pl (128B)"); return 0; }
     return ssh_emit(c, out, outmax, pl, p);
 }
 
@@ -840,7 +875,7 @@ static uint32_t emit_disconnect(ssh_conn_t *c, uint8_t *out, uint32_t outmax,
 static uint32_t emit_userauth_success(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     uint8_t pl[4]; uint32_t p = 0;
     p = ssh_put_byte(pl, p, sizeof pl, SSH_MSG_USERAUTH_SUCCESS);
-    if (p == SSH_WIRE_ERR) { c->aborted = 1; return 0; }
+    if (p == SSH_WIRE_ERR) { ssh_abort(c, "USERAUTH_SUCCESS build > pl (4B)"); return 0; }
     return ssh_emit(c, out, outmax, pl, p);
 }
 
@@ -853,11 +888,11 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
     while (!c->id_done && c->rxlen > 0) {
         uint32_t nl = 0; int found = 0;
         for (; nl < c->rxlen; ++nl) if (c->rx[nl] == '\n') { found = 1; break; }
-        if (!found) { if (c->rxlen >= SSH_VC_MAX) { c->aborted = 1; } return off; }  /* wait / overflow */
+        if (!found) { if (c->rxlen >= SSH_VC_MAX) { ssh_abort(c, "no LF in 256B while awaiting ID line"); } return off; }  /* wait / overflow */
         uint32_t linelen = nl;                       /* bytes before '\n' */
         if (linelen > 0 && c->rx[linelen - 1] == '\r') linelen--;  /* strip CR */
         if (linelen >= 4 && memcmp(c->rx, "SSH-", 4) == 0) {
-            if (linelen >= SSH_VC_MAX) { c->aborted = 1; return off; }  /* over-long ID → never hash a truncated V_C */
+            if (linelen >= SSH_VC_MAX) { ssh_abort(c, "client ID line >= SSH_VC_MAX (256)"); return off; }  /* over-long ID → never hash a truncated V_C */
             memcpy(c->vc, c->rx, linelen); c->vc_len = linelen; c->id_done = 1;
         }
         /* shift the line (incl '\n') out of rx; non-SSH preamble lines are skipped */
@@ -873,12 +908,12 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
         if (msg == SSH_MSG_KEXINIT) {
             /* Only the client's initial KEXINIT (during our IDSENT phase) is valid;
              * a later one is an unsupported rekey / a flood that would overwrite I_C. */
-            if (c->phase > SSH_PHASE_IDSENT) { c->aborted = 1; return off; }
-            if (c->pllen > SSH_IC_MAX) { c->aborted = 1; return off; }  /* never hash a truncated I_C */
+            if (c->phase > SSH_PHASE_IDSENT) { ssh_abort(c, "KEXINIT after KEX started (no rekey)"); return off; }
+            if (c->pllen > SSH_IC_MAX) { ssh_abort(c, "client KEXINIT > SSH_IC_MAX (2560)"); return off; }  /* never hash a truncated I_C */
             memcpy(c->ic, c->pl, c->pllen); c->ic_len = c->pllen;
             negotiate(c);   /* cipher + host-key sig + strict-KEX, before the KDF */
         } else if (msg == SSH_MSG_KEX_ECDH_INIT) {
-            if (c->phase >= SSH_PHASE_KEXED) { c->aborted = 1; return off; }  /* no rekey / RSA-amp flood */
+            if (c->phase >= SSH_PHASE_KEXED) { ssh_abort(c, "KEX_ECDH_INIT after KEX (no rekey)"); return off; }  /* no rekey / RSA-amp flood */
             /* The Q_C string length disambiguates the negotiated KEX (the client
              * sends Q_C for whatever it negotiated): 32 = curve25519-sha256,
              * 1190 = sntrup761x25519-sha512 (sntrup_pub 1158 || x25519 32). */
@@ -888,7 +923,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 off += do_kex(c, c->pl + 5, out + off, outmax - off);
             } else if (qcl == hyb && c->pllen >= 1 + 4 + hyb) {
                 off += do_kex_hybrid(c, c->pl + 5, out + off, outmax - off);
-            } else { c->aborted = 1; }
+            } else { ssh_abort(c, "ECDH_INIT Q_C bad len or truncated"); }
         } else if (msg == SSH_MSG_NEWKEYS) {
             c->recv_enc = 1;                          /* the NEXT packet from the client is encrypted */
             if (c->strict_kex) c->seq_in = 0;         /* strict-KEX · reset recv seqnum after NEWKEYS */
@@ -902,7 +937,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
             r = ssh_put_string(rep, r, sizeof rep, c->pl + 5, snlen);
             if (r != SSH_WIRE_ERR) {
                 uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-                if (!n) { c->aborted = 1; return off; } off += n;
+                if (!n) { ssh_abort(c, "emit SERVICE_ACCEPT: out buf full"); return off; } off += n;
             }
         } else if (msg == SSH_MSG_USERAUTH_REQUEST && c->recv_enc) {
             if (c->phase != SSH_PHASE_AUTH) {
@@ -944,7 +979,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                        (unsigned)c->conn_id, (unsigned)c->auth_fails);
                 off += emit_disconnect(c, out + off, outmax - off, 14,
                                        "Too many authentication failures");
-                c->aborted = 1;
+                ssh_abort(c, "MaxAuthTries exhausted, not a fault");
             } else {
                 off += emit_userauth_failure(c, out + off, outmax - off);
             }
@@ -956,7 +991,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
             if (want) {
                 uint8_t rep[4]; uint32_t r = ssh_put_byte(rep, 0, sizeof rep, SSH_MSG_REQUEST_FAILURE);
                 if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-                    if (!n) { c->aborted = 1; return off; } off += n; }
+                    if (!n) { ssh_abort(c, "emit REQUEST_FAILURE: out buf full"); return off; } off += n; }
             }
         } else if (msg == SSH_MSG_CHANNEL_OPEN && c->recv_enc) {
             /* byte 90 || string chan-type || u32 sender-chan || u32 init-window || u32 max-pkt */
@@ -973,7 +1008,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 r = ssh_put_u32 (rep, r, sizeof rep, 0x00100000);
                 r = ssh_put_u32 (rep, r, sizeof rep, 0x00008000);
                 if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-                    if (!n) { c->aborted = 1; return off; } off += n; }
+                    if (!n) { ssh_abort(c, "emit CHANNEL_OPEN_CONFIRM: out buf full"); return off; } off += n; }
             }
         } else if (msg == SSH_MSG_CHANNEL_REQUEST && c->recv_enc) {
             /* byte 98 || u32 recipient || string req-type || bool want_reply [|| type-specific] */
@@ -1040,7 +1075,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                         r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_FAILURE);
                         r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
                         if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-                            if (!n) { c->aborted = 1; return off; } off += n; }
+                            if (!n) { ssh_abort(c, "emit CHANNEL_FAILURE: out buf full"); return off; } off += n; }
                     }
                     if (c->aborted) return off;
                     continue;
@@ -1055,7 +1090,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                     r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_SUCCESS);
                     r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
                     if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-                        if (!n) { c->aborted = 1; return off; } off += n; }
+                        if (!n) { ssh_abort(c, "emit CHANNEL_SUCCESS: out buf full"); return off; } off += n; }
                 }
             }
         } else if (msg == SSH_MSG_CHANNEL_WINDOW_ADJUST && c->recv_enc) {
@@ -1116,7 +1151,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                     r = ssh_put_u32   (rep, r, sizeof rep, c->peer_chan);
                     r = ssh_put_string(rep, r, sizeof rep, data, dlen);
                     if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-                        if (!n) { c->aborted = 1; return off; } off += n; }
+                        if (!n) { ssh_abort(c, "emit echo CHANNEL_DATA: out buf full"); return off; } off += n; }
                 } else {
                     /* Pre-shell echo fallback only · say so instead of vanishing. */
                     printf("[ssh] conn=%u pre-shell echo cannot hold %u bytes (max 1024) · dropped\n",
@@ -1135,7 +1170,7 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
             r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
             if (r != SSH_WIRE_ERR) {
                 uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
-                if (!n) { c->aborted = 1; return off; } off += n;
+                if (!n) { ssh_abort(c, "emit CHANNEL_CLOSE: out buf full"); return off; } off += n;
             }
             /* Phase B · R4 · attacker closed the channel → reap busybox. */
             if (g_ssh_shell_rings_ready && c->shell_active) c->client_eof = 1;
@@ -1168,7 +1203,7 @@ uint32_t ssh_respond(uint16_t conn_id, const uint8_t *req, uint32_t reqlen,
          * cap keeps reqlen small, so this was latent rather than live — but
          * the guard should not depend on a bound enforced two layers away. */
         if (c->rxlen > (uint32_t)SSH_RX_MAX ||
-            reqlen > (uint32_t)SSH_RX_MAX - c->rxlen) { c->aborted = 1; return off; }
+            reqlen > (uint32_t)SSH_RX_MAX - c->rxlen) { ssh_abort(c, "rx reassembly > SSH_RX_MAX (4096)"); return off; }
         memcpy(c->rx + c->rxlen, req, reqlen); c->rxlen += reqlen;
         off += consume(c, out + off, outmax - off);
     }
