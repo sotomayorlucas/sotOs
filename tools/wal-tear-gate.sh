@@ -42,6 +42,27 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 # que la del build quede intacta para los demás gates.
 cp "$IMG" "$OUT/sotfs.img" || { echo "[wal-tear] no pude copiar la imagen"; exit 2; }
 
+# WAL EN CERO · si no, el gate no mide nada y no se entera.
+#
+# `truncate -s 528M` sobre un archivo que ya mide 528M es un NO-OP, así que la
+# región del WAL conserva su contenido entre builds. El WAL es append-only con
+# cursor monótono y sin wrap ni compactación, así que en una máquina de
+# desarrollo se llena y a partir de ahí TODO append se rechaza:
+#
+#     [wal] capacity exhausted · offset=285244864 len=72 cap=285212672
+#
+# Con el WAL lleno no hay frames que romper, así que un gate de corte pasa
+# trivialmente -- que es exactamente lo que le pasó a la primera versión de
+# tools/wal-torn-gate.sh: pasó en las dos direcciones sobre un WAL que no
+# aceptaba escrituras.
+#
+# Ponerlo en cero deja la caja en el estado en que arranca un despliegue real.
+# 268 MiB de offset, 4 MiB de región (include/sotfs/layout.h).
+dd if=/dev/zero of="$OUT/sotfs.img" bs=1M seek=268 count=4 conv=notrunc \
+   status=none 2>/dev/null || {
+   echo "[wal-tear] INCONCLUSIVE · no pude poner el WAL en cero"; exit 2; }
+echo "[wal-tear] región WAL en cero · el cursor arranca de 0"
+
 if [ -f build/images/PROVENANCE ]; then
     . build/images/PROVENANCE 2>/dev/null
     echo "[wal-tear] images built from ${short:-?} (dirty=${dirty:-?})"
@@ -75,10 +96,19 @@ boot "$OUT/cut.log" 1
 
 LC_ALL=C grep -qa 'TEST TEAR' "$OUT/cut.log" || {
   echo "INCONCLUSIVE · el inyector nunca disparó."
-  echo "               O el build no lleva -DSotOsWalTearNth, o ese seq no se"
-  echo "               alcanza en un arranque. Frames del WAL vistos:"
-  LC_ALL=C grep -ac "wal" "$OUT/cut.log" | sed 's/^/                 lineas [wal]: /'
-  LC_ALL=C grep -ao "\[wal\][^|]\{0,60\}" "$OUT/cut.log" | tail -4 | sed 's/^/                 /'
+  # Las tres causas se distinguen, en vez de dar un mensaje que las mezcle.
+  if LC_ALL=C grep -qa "capacity exhausted" "$OUT/cut.log"; then
+    echo "               CAUSA: el WAL está LLENO · ningún append se aceptó, así"
+    echo "               que no hay frame que romper. El cero de arriba debería"
+    echo "               haberlo evitado; revisá el offset de la región."
+    LC_ALL=C grep -ao "capacity exhausted[^|]\{0,50\}" "$OUT/cut.log" | head -2 | sed 's/^/                 /'
+  elif [ "$(LC_ALL=C grep -ac '\[wal\]' "$OUT/cut.log")" -eq 0 ]; then
+    echo "               CAUSA: no hubo NINGUNA actividad de WAL en el arranque."
+  else
+    echo "               CAUSA: el build no lleva -DSotOsWalTearNth, o ese seq no"
+    echo "               se alcanza. Últimos frames vistos:"
+    LC_ALL=C grep -ao "\[wal\][^|]\{0,60\}" "$OUT/cut.log" | tail -4 | sed 's/^/                 /'
+  fi
   exit 2; }
 echo "  CORTÓ    · $(LC_ALL=C grep -ao 'TEST TEAR[^|]\{0,50\}' "$OUT/cut.log" | head -1)"
 
