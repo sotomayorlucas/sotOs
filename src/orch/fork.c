@@ -807,8 +807,20 @@ int64_t sotbox_fork(lucas_state_t *parent) {
 
     /* Return child_pid to parent's fault handler.
      * orch_fault_loop writes this into parent's rax and replies normally.
-     * Child and parent are now both live TCBs in the shared-EP table. */
-    return (int64_t)child->synthetic_pid;
+     * Child and parent are now both live TCBs in the shared-EP table.
+     *
+     * PIDUNI · display_pid, not synthetic_pid. This value lands in the guest's
+     * rax and becomes `$!`, so it is a pid and not an index. Returning slot+1
+     * put it in 1..8, which collides with the synthetic /proc persona this same
+     * tree serves (backends_proc.c: 1 init, 2 kthreadd, 3 rcu_gp): the guest
+     * could run `sleep 300 & cat /proc/$!/comm` and be told its own child was
+     * a kernel thread. Two lines, no privilege, no timing.
+     *
+     * display_pid is already computed above and is >= 1000, so it stays well
+     * clear of this function's negative error returns and of the small-integer
+     * space the caller treats as slot arithmetic. kill() and wait4() translate
+     * back at their own boundary (sotbox_pid_arg_to_synthetic). */
+    return (int64_t)child->display_pid;
 
 fail_child:
     /* P2b · every post-acquire failure lands here: revoke the child's arena
@@ -1099,7 +1111,10 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         }
         parent->waiting_reply_cap = cslot;
         sotbox_set_state(parent, SOTBOX_STATE_WAITING_FOR_VFORK);
-        parent->vfork_child_pid   = child->synthetic_pid;
+        /* PIDUNI · this is written straight into the parent's rax by
+         * sotbox_vfork_resume_parent, so it is the guest-visible pid for the
+         * same reason fork's return is. The resume site needs no change. */
+        parent->vfork_child_pid   = (int)child->display_pid;
         parent->vfork_parent_tcb  = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                           : parent->client_tcb;
     }

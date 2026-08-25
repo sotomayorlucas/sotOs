@@ -86,6 +86,59 @@ uint32_t sotbox_synthetic_to_display_pid(uint32_t synthetic_pid) {
     return (uint32_t)st->display_pid;
 }
 
+/* PIDUNI · the same translation, but INDEPENDENT of whether the slot is still
+ * occupied.
+ *
+ * The function above deliberately returns 0 for a freed slot, and a caller
+ * relies on it: sotshell/main.c:494 reads display_pid==0 in an anomaly-log
+ * entry as "the slot has been freed since the event was recorded". That is a
+ * useful signal and it is not being taken away. But a pid that CROSSES TO THE
+ * GUEST cannot go blank just because the process it names has exited -- wait4
+ * returns the pid of a child that is, by definition, already dead.
+ *
+ * There is no table to consult and no lifetime to worry about, because the map
+ * is a pure function: every one of the eight assignment sites in the tree
+ * computes display_pid as sotos_pid_display(synthetic_pid), and pidrand.h
+ * declares that generator stateless and keyed only on synthetic_pid. So the
+ * translation is the generator itself, and the inverse is a scan of the eight
+ * possible inputs. */
+uint32_t sotbox_pid_display_of(uint32_t synthetic_pid) {
+    if (synthetic_pid == 0 || synthetic_pid > SOTBOX_MAX_SLOTS) return 0;
+    return sotos_pid_display(synthetic_pid);
+}
+
+/* PIDUNI · inverse. Returns the synthetic_pid whose display value is
+ * display_pid, or 0 if none of the eight maps to it.
+ *
+ * sotos_pid_display is injective over 1..SOTBOX_MAX_SLOTS by construction (its
+ * own selftest asserts it), so the answer is unique when it exists. */
+uint32_t sotbox_display_to_synthetic_pid(uint32_t display_pid) {
+    if (display_pid == 0) return 0;
+    for (uint32_t s = 1; s <= (uint32_t)SOTBOX_MAX_SLOTS; ++s)
+        if (sotos_pid_display(s) == display_pid) return s;
+    return 0;
+}
+
+/* PIDUNI · accept a pid argument from the guest in EITHER space.
+ *
+ * The guest should only ever hold display pids once fork() returns them. This
+ * still accepts a raw synthetic pid, and that is not politeness: a sotbox that
+ * was forked BEFORE this change, a fixture that hardcodes a small pid, and the
+ * `kill 1`-style commands in the demo scripts all pass 1..8. Rejecting them
+ * would turn a cosmetic unification into a behaviour change in kill() and
+ * wait4(), which is a much larger blast radius than the tell being closed.
+ *
+ * The two spaces cannot collide: sotos_pid_display never returns below 1000
+ * (pidrand.h), and synthetic pids never exceed SOTBOX_MAX_SLOTS. Negative and
+ * zero values (wait4's -1 = any child, kill's 0 = process group) pass through
+ * untouched -- they are not pids. */
+int64_t sotbox_pid_arg_to_synthetic(int64_t pid) {
+    if (pid <= 0) return pid;
+    if (pid <= (int64_t)SOTBOX_MAX_SLOTS) return pid;      /* already synthetic */
+    uint32_t s = sotbox_display_to_synthetic_pid((uint32_t)pid);
+    return s ? (int64_t)s : pid;                           /* unknown · unchanged */
+}
+
 /* L3b-T1: shared fault EP for all sotBoxes. */
 static seL4_CPtr g_orch_fault_ep = 0;
 
@@ -741,7 +794,14 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
         seL4_UserContext regs;
         int err = seL4_TCB_ReadRegisters(wtcb, false, 0, 18, &regs);
         if (err == 0) {
-            regs.rax = (uint64_t)exited_pid;
+            /* PIDUNI · rax crosses to the guest, so it carries the DISPLAY pid.
+             * This is the parked twin of lucas_sys_wait4's immediate-reap return
+             * and must agree with it: a shell that waits on one child and gets a
+             * different number back than fork() gave it is a worse tell than the
+             * one being closed. Falls back to the raw value outside the slot
+             * range (synth-fork pids, selftest pids). */
+            uint32_t disp = sotbox_pid_display_of((uint32_t)exited_pid);
+            regs.rax = (uint64_t)(disp ? (int)disp : exited_pid);
             regs.rip += 2;
             regs.rcx = regs.rip;    /* mirror for sysret path */
             regs.r11 = regs.rflags;

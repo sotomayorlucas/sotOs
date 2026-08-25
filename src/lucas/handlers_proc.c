@@ -577,10 +577,19 @@ int64_t lucas_sys_set_tid_address(lucas_state_t *st, uint64_t tidptr,
      * and return the calling thread's TID.  The handler has no other
      * side effects · Python's musl __init_tp uses the return value to
      * populate `td->tid` and continues the init path on a positive int.
-     * Returning synthetic_pid (always >= 1) keeps that invariant intact. */
+     *
+     * PIDUNI · display_pid, not synthetic_pid. musl caches this return in
+     * td->tid and gettid() answers from that cache, so returning the internal
+     * index here made a threaded process report tid=3 to itself while
+     * gettid()'s own handler said 43465 -- two answers to the same question,
+     * from the same process, in the same breath. display_pid is >= 1000, so the
+     * "positive int" invariant musl's __init_tp needs holds with room to
+     * spare. */
     if (st->synthetic_pid == 0) st->synthetic_pid = 1;
+    if (st->display_pid == 0)
+        st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
     st->clear_child_tid = tidptr;
-    int64_t ret = (int64_t)st->synthetic_pid;
+    int64_t ret = (int64_t)st->display_pid;
     LUCAS_FS_TRACE("set_tid n=%u tidptr=0x%lx -> %ld",
                    set_tid_calls, (unsigned long)tidptr, (long)ret);
     return ret;
@@ -831,6 +840,17 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                         uint64_t _4, uint64_t _5) {
     (void)rusage; (void)_4; (void)_5;
 
+    /* PIDUNI · the guest holds DISPLAY pids (fork returns one); everything below
+     * this line -- the zombie table, sotbox_reap_p, waiting_for_pid, the procd
+     * announce -- is indexed by synthetic_pid. Translate once, here, so the body
+     * is untouched and the boundary is a single visible line.
+     *
+     * -1 (any child) and 0 (own process group) are not pids and pass through;
+     * a value already in the synthetic range passes through too, so a fixture
+     * or a pre-existing child that still speaks 1..8 keeps working. */
+    extern int64_t sotbox_pid_arg_to_synthetic(int64_t pid);
+    pid = (uint64_t)sotbox_pid_arg_to_synthetic((int64_t)pid);
+
     /* F_proc · if pid > 0 names a synth child, return 0 immediately even
      * without WNOHANG (no real zombie will ever materialize).  BUT a canary-shell
      * real-fork child (e.g. dpkg-deb's decompressor/tar over SSH) is announced to
@@ -902,7 +922,14 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                        pd_rc);
             }
         }
-        return (int64_t)reaped;
+        /* PIDUNI · back out to the guest's space. The child is already dead, so
+         * this cannot be a table lookup -- it is the pure sotos_pid_display map
+         * (see sotbox_pid_display_of). Falls back to the raw value if the pid is
+         * outside the slot range, which is what the REAP_TEST selftest pids and
+         * any synth-fork pid are. */
+        extern uint32_t sotbox_pid_display_of(uint32_t synthetic_pid);
+        uint32_t rd = sotbox_pid_display_of((uint32_t)reaped);
+        return rd ? (int64_t)rd : (int64_t)reaped;
     }
 
     /* If there are no living children and no zombies, return -ECHILD immediately.
@@ -1582,6 +1609,14 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
                        uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)_2; (void)_3; (void)_4; (void)_5;
 
+    /* PIDUNI · translate once at the top, so the whole function works in the
+     * internal space. fork() now hands the guest a display pid, and the
+     * slot-arithmetic path below (`pid > 8 → -ESRCH`) would otherwise reject
+     * every child a shell ever created. A raw 1..8 passes through unchanged, so
+     * `kill 1` in the demo scripts keeps working. */
+    extern int64_t sotbox_pid_arg_to_synthetic(int64_t pid_in);
+    pid = (uint64_t)sotbox_pid_arg_to_synthetic((int64_t)pid);
+
     /* F_proc · load caller's view to know if we're in SYNTH_FORK mode. */
     lucas_proc_view_t caller, target_view;
     int have_caller = (lucas_proct_load(st->procd_slot, &caller) == 0);
@@ -1607,7 +1642,8 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
     }
 
     /* Fallback: existing slot-arithmetic path (preserve PR-baseline behavior).
-     * Find the target sotBox by pid (= slot_index + 1). */
+     * Find the target sotBox by pid (= slot_index + 1).  PIDUNI · `pid` was
+     * translated to the internal space at the top of this function. */
     if (pid == 0 || pid > 8) return -(int64_t)3;  /* -ESRCH */
     int slot = (int)pid - 1;
     lucas_state_t *target = sotbox_get_slot(slot);

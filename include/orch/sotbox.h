@@ -78,6 +78,26 @@ void            sotbox_fork_release_storage(lucas_state_t *st);
  * by anomaly-log reply build · DOES NOT change synthetic_pid semantics. */
 uint32_t        sotbox_synthetic_to_display_pid(uint32_t synthetic_pid);
 
+/* PIDUNI · the guest-visible pid space.
+ *
+ * synthetic_pid stays exactly what it has always been: an INDEX (slot+1) that
+ * addresses the slot table, the anomaly ring, the zombie table and the fault-EP
+ * badge. It is not a pid and must never reach the guest, because 1..8 collides
+ * head-on with the synthetic /proc persona (1 init, 2 kthreadd, 3 rcu_gp, ...):
+ * `sleep 300 & cat /proc/$!/comm` used to answer `rcu_gp`.
+ *
+ * display_pid is what the guest sees, and it is a pure function of the index --
+ * every assignment site in the tree computes sotos_pid_display(synthetic_pid),
+ * and that generator is stateless by design (see include/sotos/pidrand.h). So
+ * these translate rather than look up, and work for a process that has already
+ * exited, which wait4 requires.
+ *
+ * The rule: translate at the boundary and nowhere else. Operator output on the
+ * serial console keeps speaking synthetic_pid. */
+uint32_t        sotbox_pid_display_of(uint32_t synthetic_pid);
+uint32_t        sotbox_display_to_synthetic_pid(uint32_t display_pid);
+int64_t         sotbox_pid_arg_to_synthetic(int64_t pid);
+
 /* L3b-T6: returns true if the process at caller_slot has any living children
  * or uncollected zombies.  Used by wait4 to return -ECHILD instead of parking
  * when there are no children left. */
