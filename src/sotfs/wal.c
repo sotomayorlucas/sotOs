@@ -129,12 +129,40 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
         return -28;
     }
 
+    /* PAYLOAD FIRST, HEADER LAST · the header IS the frame's commit marker.
+     *
+     * These two were the other way round, and that is the literal write-ahead
+     * violation: the header is exactly what makes a slot visible to the replay
+     * iterator -- it decides "there is a record here" on `hdr.seq != 0` -- and
+     * the CRC covers ONLY the payload, so the 24 header bytes are unprotected.
+     * A crash in the window between the two writes therefore left a header with
+     * a plausible seq/kind/len standing over a payload that was never written,
+     * and the window is a full virtio round-trip wide (824 payload bytes is 2-3
+     * sectors), not a narrow race.
+     *
+     * Inverting them turns "valid header over nothing" into "frame absent",
+     * which is the failure mode the replay already handles correctly: the scan
+     * simply stops at the first zero seq.
+     *
+     * Safe because the write really is ordered underneath. virtio_blk_write_sector
+     * polls req->status until the device acknowledges, and there is a single
+     * request in flight (fixed descriptors, one request vaddr), so guest issue
+     * order equals device completion order. If the header landed, the payload
+     * is already down.
+     *
+     * NOT the change the roadmap asked for, and deliberately so. It asked to log
+     * BEFORE the mutation. That would reintroduce a loss this tree documents
+     * having fixed (backends_sotfs.c: logging the clobber-unlink before a rename
+     * that then fails deletes the destination on replay) -- and it is not needed,
+     * because the graph is RAM-only and rebuilt from the WAL each boot, so the
+     * record IS the only durable form of the mutation. A crash before the record
+     * loses the whole mutation rather than leaving a torn state. */
     int rc = g_storage.ops->write_block(g_storage.backend_state,
-                                         g_wal_cursor, &hdr, sizeof(hdr));
+                                        g_wal_cursor + sizeof(hdr),
+                                        rec, sizeof(*rec));
     if (rc < 0) return rc;
     rc = g_storage.ops->write_block(g_storage.backend_state,
-                                     g_wal_cursor + sizeof(hdr),
-                                     rec, sizeof(*rec));
+                                    g_wal_cursor, &hdr, sizeof(hdr));
     if (rc < 0) return rc;
     g_wal_cursor += hdr.len;
     g_wal_seq++;
@@ -249,7 +277,29 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
 }
 
 void sotfs_wal_flush(void) {
-    if (g_initialised) g_storage.ops->flush(g_storage.backend_state);
+    if (!g_initialised) return;
+    /* WRITE BACK THE DIRTY CACHE FIRST · this call is named the durability
+     * boundary in two places and did not reach the data.
+     *
+     * It only invoked the storage backend's flush, and on virtio-blk that is a
+     * stub (feature negotiation is skipped, so VIRTIO_BLK_T_FLUSH is never
+     * sent). Meanwhile sotfs_blk_flush -- which writes back the block cache and
+     * the dirty allocation bitmap -- was called from exactly ONE place in the
+     * tree, and that place is compile-gated test code. So a clean poweroff threw
+     * away up to 1 MiB of dirty data pages and the whole bitmap, and the two
+     * sites whose comments call this the "fsync boundary the persistence
+     * narrative depends on" were no-ops.
+     *
+     * WHAT THIS DOES AND DOES NOT BUY, because the distinction matters: the
+     * data now reaches the device, which for QEMU over a raw file means the
+     * HOST page cache. That survives the guest dying -- a kill, a panic, a
+     * simreboot -- which is the case this box actually faces. It does NOT
+     * survive the host losing power; that needs VIRTIO_BLK_T_FLUSH, which needs
+     * the feature bit negotiated at init (storage_virtio_blk.c writes 0 to
+     * Guest Features today). Separate change, stated rather than half-done. */
+    extern void sotfs_blk_flush(void);
+    sotfs_blk_flush();
+    g_storage.ops->flush(g_storage.backend_state);
 }
 
 /* sotfs_wal_kind_t → short name (for the replay export). */
@@ -499,11 +549,15 @@ static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
         return -28; /* ENOSPC */
     }
 
+    /* PAYLOAD FIRST, HEADER LAST · same reason as the FS-record path above:
+     * the header is the frame's commit marker, and it is the only part the
+     * CRC does not cover. Both append routes have to agree or the replay sees
+     * two different failure modes depending on which writer torn. */
     int rc = g_storage.ops->write_block(g_storage.backend_state,
-                                          g_wal_cursor, &hdr, sizeof(hdr));
+                                        g_wal_cursor + sizeof(hdr), p, len);
     if (rc < 0) return rc;
     rc = g_storage.ops->write_block(g_storage.backend_state,
-                                      g_wal_cursor + sizeof(hdr), p, len);
+                                    g_wal_cursor, &hdr, sizeof(hdr));
     if (rc < 0) return rc;
     g_wal_cursor += hdr.len;
     g_wal_seq++;
