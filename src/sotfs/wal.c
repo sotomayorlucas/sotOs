@@ -488,6 +488,22 @@ uint64_t sotfs_wal_find_last_checkpoint(void) {
 
 /* --- per-kind emitters --- */
 
+/* EL LOG DECÍA QUE EL RECORD SE JOURNALEÓ AUNQUE EL APPEND LO HUBIERA
+ * RECHAZADO.
+ *
+ * Los 8 emisores appendean, descartan el retorno e imprimen su línea
+ * incondicionalmente. Es la misma familia que el defecto que arregla el orden
+ * del frame -- un registro que afirma algo que no pasó -- sólo que acá no es el
+ * WAL sino la evidencia del operador. Y con el WAL lleno el rechazo es
+ * PERMANENTE (ver sotfs_wal_append: sin wrap ni compactación), así que a partir
+ * de ese punto las 8 líneas salen idénticas a las de una corrida sana mientras
+ * no se graba absolutamente nada.
+ *
+ * El tag vacío deja la línea de éxito BYTE POR BYTE como estaba, así que nada
+ * que la grepee se mueve. El fallo se marca en el mismo lugar en vez de
+ * imprimir la afirmación y desmentirla en la línea siguiente. */
+static const char *wal_drop_tag(int rc) { return rc < 0 ? "NOT-LOGGED " : ""; }
+
 static void prep_header(sotfs_wal_record_t *rec, uint16_t kind, uint64_t tx) {
     memset(rec, 0, sizeof(*rec));
     rec->magic     = SOTFS_WAL_MAGIC;
@@ -504,9 +520,9 @@ void sotfs_wal_log_create_file(uint64_t tx, int parent, const char *name, uint32
     r.mode      = mode;
     sotos_strlcpy(r.name, name, SOTFS_WAL_NAME_BYTES);
     r.blob_len  = (uint32_t)strnlen(r.name, SOTFS_WAL_NAME_BYTES);
-    sotfs_wal_append(&r);
-    printf("[wal] tx=%lu kind=create_file parent=%d name=%s mode=%o\n",
-           (unsigned long)tx, parent, r.name, mode);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=create_file parent=%d name=%s mode=%o\n",
+           wal_drop_tag(wrc), (unsigned long)tx, parent, r.name, mode);
 }
 
 void sotfs_wal_log_mkdir(uint64_t tx, int parent, const char *name, uint32_t mode) {
@@ -515,9 +531,9 @@ void sotfs_wal_log_mkdir(uint64_t tx, int parent, const char *name, uint32_t mod
     r.parent_id = parent;
     r.mode      = mode;
     sotos_strlcpy(r.name, name, SOTFS_WAL_NAME_BYTES);
-    sotfs_wal_append(&r);
-    printf("[wal] tx=%lu kind=mkdir parent=%d name=%s mode=%o\n",
-           (unsigned long)tx, parent, r.name, mode);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=mkdir parent=%d name=%s mode=%o\n",
+           wal_drop_tag(wrc), (unsigned long)tx, parent, r.name, mode);
 }
 
 void sotfs_wal_log_unlink(uint64_t tx, int parent, const char *name) {
@@ -525,9 +541,9 @@ void sotfs_wal_log_unlink(uint64_t tx, int parent, const char *name) {
     prep_header(&r, SOTFS_WAL_KIND_UNLINK, tx);
     r.parent_id = parent;
     sotos_strlcpy(r.name, name, SOTFS_WAL_NAME_BYTES);
-    sotfs_wal_append(&r);
-    printf("[wal] tx=%lu kind=unlink parent=%d name=%s\n",
-           (unsigned long)tx, parent, r.name);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=unlink parent=%d name=%s\n",
+           wal_drop_tag(wrc), (unsigned long)tx, parent, r.name);
 }
 
 void sotfs_wal_log_rmdir(uint64_t tx, int parent, const char *name) {
@@ -535,9 +551,9 @@ void sotfs_wal_log_rmdir(uint64_t tx, int parent, const char *name) {
     prep_header(&r, SOTFS_WAL_KIND_RMDIR, tx);
     r.parent_id = parent;
     sotos_strlcpy(r.name, name, SOTFS_WAL_NAME_BYTES);
-    sotfs_wal_append(&r);
-    printf("[wal] tx=%lu kind=rmdir parent=%d name=%s\n",
-           (unsigned long)tx, parent, r.name);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=rmdir parent=%d name=%s\n",
+           wal_drop_tag(wrc), (unsigned long)tx, parent, r.name);
 }
 
 void sotfs_wal_log_rename(uint64_t tx, int p_src, const char *old_name,
@@ -548,9 +564,9 @@ void sotfs_wal_log_rename(uint64_t tx, int p_src, const char *old_name,
     r.new_parent_id = p_dst;
     sotos_strlcpy(r.name,  old_name, SOTFS_WAL_NAME_BYTES);
     sotos_strlcpy(r.name2, new_name, SOTFS_WAL_NAME_BYTES);
-    sotfs_wal_append(&r);
-    printf("[wal] tx=%lu kind=rename %d:%s -> %d:%s\n",
-           (unsigned long)tx, p_src, r.name, p_dst, r.name2);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=rename %d:%s -> %d:%s\n",
+           wal_drop_tag(wrc), (unsigned long)tx, p_src, r.name, p_dst, r.name2);
 }
 
 void sotfs_wal_log_write(uint64_t tx, int file_id, uint32_t offset,
@@ -562,9 +578,9 @@ void sotfs_wal_log_write(uint64_t tx, int file_id, uint32_t offset,
     uint32_t n = len > SOTFS_WAL_MAX_BLOB ? SOTFS_WAL_MAX_BLOB : len;
     r.blob_len  = n;
     memcpy(r.blob, buf, n);
-    sotfs_wal_append(&r);
-    printf("[wal] tx=%lu kind=write inode=%d off=%u len=%u\n",
-           (unsigned long)tx, file_id, offset, len);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=write inode=%d off=%u len=%u\n",
+           wal_drop_tag(wrc), (unsigned long)tx, file_id, offset, len);
 }
 
 /* Path-keyed write · replay resolves the inode by path (stable across
@@ -585,9 +601,9 @@ void sotfs_wal_log_write_path(uint64_t tx, const char *path, uint32_t offset,
     uint32_t n = len > SOTFS_WAL_MAX_BLOB ? SOTFS_WAL_MAX_BLOB : len;
     r.blob_len  = n;
     memcpy(r.blob, buf, n);
-    sotfs_wal_append(&r);
-    printf("[wal] tx=%lu kind=write path=%s off=%u len=%u\n",
-           (unsigned long)tx, path ? path : "?", offset, len);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=write path=%s off=%u len=%u\n",
+           wal_drop_tag(wrc), (unsigned long)tx, path ? path : "?", offset, len);
 }
 
 void sotfs_wal_log_install(uint64_t tx, const char *path,
@@ -598,9 +614,9 @@ void sotfs_wal_log_install(uint64_t tx, const char *path,
     uint32_t n = len > SOTFS_WAL_MAX_BLOB ? SOTFS_WAL_MAX_BLOB : len;
     r.blob_len = n;
     memcpy(r.blob, content, n);
-    sotfs_wal_append(&r);
-    printf("[wal] tx=%lu kind=install path=%s len=%u\n",
-           (unsigned long)tx, path, len);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=install path=%s len=%u\n",
+           wal_drop_tag(wrc), (unsigned long)tx, path, len);
 }
 
 /* α · per-subsystem WAL writers (PR 1 declared prototypes · PR 3 lands
