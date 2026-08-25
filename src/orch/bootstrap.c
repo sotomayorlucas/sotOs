@@ -641,16 +641,48 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                 extern int  sotnet_poll(void);
                 extern int  sotnet_dhcp_acquire_or_fallback(void);
                 extern void tcp_timer_tick(void);
+                /* LISTEN FIRST, THEN DHCP.
+                 *
+                 * These three used to run AFTER the address was acquired, which
+                 * left a window where the IP answered ARP and ICMP echo (from
+                 * sotnet_init, called inside the DHCP path) while all three
+                 * ports were closed. A SYN in that window correctly got a RST --
+                 * but a real Linux has no such window at all: sshd and nginx are
+                 * already bound when the interface gets its address. "Host that
+                 * answers ping, RSTs 22/80/443, and then opens all three in the
+                 * same millisecond" is not a shape systemd or openrc produces.
+                 *
+                 * Moving them costs nothing: tcp_passive_open touches neither
+                 * the IP nor the driver, only the static g_tcp_conns table with
+                 * its own lazy_init.
+                 *
+                 * The three calls stay CONSECUTIVE with nothing between them,
+                 * and that is load-bearing. No sotnet_poll runs in between, so
+                 * the RX ring is not drained and no SYN can be examined between
+                 * one open and the next: from the network the three ports appear
+                 * in the same observable instant. Do not stagger them and do not
+                 * put a poll or a delay in the middle -- that would CREATE the
+                 * tell this change exists to remove. (The printf order is fixed
+                 * and reproducible, but a serial printf is not observable from
+                 * the network.) */
+                extern struct tcp_conn *tcp_passive_open(uint16_t local_port_be);
+                (void)tcp_passive_open(__builtin_bswap16(80));   /* N2 canary HTTP  */
+                (void)tcp_passive_open(__builtin_bswap16(22));   /* N2 canary SSH   */
+                (void)tcp_passive_open(__builtin_bswap16(443));  /* N2 canary HTTPS */
                 sotnet_dhcp_acquire_or_fallback();
                 for (int _i = 0; _i < 200; ++_i) {
                     sotnet_poll();
                     tcp_timer_tick();
                 }
-                extern struct tcp_conn *tcp_passive_open(uint16_t local_port_be);
-                (void)tcp_passive_open(__builtin_bswap16(80));   /* N2 canary HTTP  */
-                (void)tcp_passive_open(__builtin_bswap16(22));   /* N2 canary SSH   */
-                (void)tcp_passive_open(__builtin_bswap16(443));  /* N2 canary HTTPS */
-                printf("[orch] N2 inbound LISTEN · :80 :22 :443\n");
+                /* The readiness line stays HERE, after the address is up.
+                 *
+                 * The bind moved earlier; this marker did not, and that is
+                 * deliberate: every gate in tools/ waits for this exact string
+                 * before it starts connecting. Printing it before DHCP would
+                 * have them dial an interface with no address yet and fail as a
+                 * group -- a change to the test harness disguised as a change to
+                 * the product. */
+                printf("[orch] N2 inbound LISTEN · :80 :22 :443 · address up\n");
             }
         }
     }
