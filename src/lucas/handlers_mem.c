@@ -903,10 +903,37 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         /* Pure read-only */
         rights = seL4_CanRead;
     } else {
-        /* PROT_NONE · map but make unreadable.  seL4 forces at least
-         * CanRead; fault-on-access is the userland-visible effect via
-         * a guard-page handler.  Use seL4_CanRead and document. */
-        rights = seL4_CanRead;
+        /* PROT_NONE · genuinely inaccessible.
+         *
+         * This used to be seL4_CanRead, justified by "seL4 forces at least
+         * CanRead". That is not true, and the tree refutes it twice over.
+         *
+         * The kernel, first. maskVMRights(VMReadWrite, seL4_NoRights) --
+         * external/kernel/src/arch/x86/kernel/vspace.c:673 -- tries three
+         * guards: VMReadOnly (no), VMReadWrite && capAllowRead (no, NoRights
+         * has none), !read && write (no). It falls through to VMKernelOnly at
+         * :690. Then SuperUserFromVMRights(VMKernelOnly) is 0 (:604-616), so
+         * makeUserPTE builds a page that is present and writable but SUPERVISOR
+         * ONLY. Any access from the guest takes a #PF. That is PROT_NONE, in
+         * hardware, with no guard-page handler needed.
+         *
+         * And mprotect, second: lucas_sys_mprotect has computed rights the
+         * honest way all along (can_read = prot & (READ|EXEC)), so prot==0
+         * there already yields NoRights. The two syscalls disagreed about what
+         * PROT_NONE means, and a guest measures that disagreement in two lines:
+         * mmap(PROT_NONE) then read -> succeeds; mmap(RW) + mprotect(PROT_NONE)
+         * then read -> dies. No Linux does that.
+         *
+         * mmap also contradicted ITSELF: a large PROT_NONE region takes the
+         * reservation early-return (this file, the wine-reserve path) and is
+         * never backed at all, so it faults today. Only the small case was
+         * readable. One literal closes both divergences.
+         *
+         * Raising the rights later needs no remap: decodeX86FrameInvocation
+         * masks from the frame cap's own capFVMRights (still VMReadWrite) and
+         * never narrows it, so musl's mmap(PROT_NONE) + mprotect(RW) guard-page
+         * idiom keeps working exactly as before. */
+        rights = seL4_NoRights;
     }
 
     /* TIER1-MMAP-RO · disabled · forcing seL4_CanRead on every Tier-1
