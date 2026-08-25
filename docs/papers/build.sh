@@ -17,7 +17,7 @@ PDFLATEX=${PDFLATEX:-/c/Users/Lucas/AppData/Local/Programs/MiKTeX/miktex/bin/x64
 # La distinción está declarada en el método de cada paper y no debe difuminarse:
 # la fuerza de las afirmaciones no es la misma.
 PAPERS="p1-grafo-capabilities p2-defectos-silenciosos p3-cuando-el-instrumento-miente
-        s1-arquitectura-confinamiento s2-host-abi-linux s3-superficie-engano"
+        s1-arquitectura-confinamiento s2-host-abi-linux s3-superficie-engano s4-plano-de-datos"
 fail=0
 
 for p in $PAPERS; do
