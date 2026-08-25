@@ -3246,6 +3246,25 @@ static void orch_bytepipe_drain_in_p2c(void)
 {
     if (!g_bytepipe2_ready) return;
     bytepipe_ring_t *in_p2c = (bytepipe_ring_t *)BYTEPIPE_IN_P2C_VADDR;
+    bytepipe_ring_t *in_c2p = (bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR;
+    /* Publish how far we have READ in_p2c, into the ring we OWN.
+     *
+     * net-synth cannot see this cursor any other way: in_p2c is its own ring and
+     * it maps in_c2p read-only, so the answer has to travel on the ring orch
+     * writes. That is exactly what bytepipe_room_via was built for -- it has had
+     * one caller since it was written, and this is the second.
+     *
+     * Published BEFORE the drain and again after, so a producer that samples
+     * mid-loop sees a cursor that is behind rather than ahead. Behind is safe:
+     * it under-reports room and costs a retry. Ahead would let it overwrite
+     * bytes we have not read.
+     *
+     * A REVERTED ATTEMPT GOT THIS WRONG BY ONE RING (36f94de, undoing 1acdedd):
+     * it stored the cursor into SHELL_OUT, which the other side maps read-only,
+     * and starved net-synth on the first byte of bash output. The rule that
+     * avoids repeating it: publish into the ring YOU produce into, never the one
+     * you read. */
+    bytepipe_publish_peer_rd(in_c2p, g_in_p2c_rd);
     if (__atomic_load_n(&in_p2c->w, __ATOMIC_ACQUIRE) == g_in_p2c_rd) return;
     bytepipe_frame_hdr_t fh;
     static uint8_t rbuf[BYTEPIPE_DATA_BYTES];
@@ -3382,6 +3401,10 @@ static void orch_bytepipe_drain_in_p2c(void)
         printf("[orch] inbound reply · conn=%u %u/%u bytes → tcp_send_data (segmented)\n",
                fh.conn_id, sent, fh.len);
     }
+    /* Republish after draining · this is the edge that actually frees room, and
+     * without it net-synth's SHELL_OUT pump would stall for a whole poll pass
+     * on a cursor that is a full drain out of date. */
+    bytepipe_publish_peer_rd(in_c2p, g_in_p2c_rd);
 }
 
 /* SSH canary shell (Phase B) · non-static wrapper so orch_fault_loop's idle

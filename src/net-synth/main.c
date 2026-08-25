@@ -963,8 +963,42 @@ int main(int argc, char *argv[]) {
                         bytepipe_ring_t *so =
                             (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(si);
                         uint32_t n;
-                        while ((n = bytepipe_pull(so, &g_shell_out_rd[si],
-                                                  sbuf, sizeof sbuf)) > 0) {
+                        for (;;) {
+                            /* ROOM FIRST, THEN PULL · this loop could overflow
+                             * in_p2c on its own, and the arithmetic says so
+                             * without needing a race to argue about.
+                             *
+                             * Each 1024-byte plaintext chunk becomes an
+                             * encrypted CHANNEL_DATA: payload 1+4+4+1024 = 1033,
+                             * sealed to 4+1040+16 = 1060, plus the 8-byte frame
+                             * header = 1068 on the wire ring (1084 via the
+                             * HMAC-SHA256 path). 65472/1068 = 61.3, so in_p2c
+                             * holds at most 61 chunks = 62464 bytes of
+                             * plaintext -- while shell_out holds 65472. Draining
+                             * a FULL shell_out overflows in_p2c even when in_p2c
+                             * starts empty: the cipher's expansion factor is
+                             * greater than one and the two rings are the same
+                             * size.
+                             *
+                             * What that cost is a hole in the MIDDLE of the
+                             * output, because a lapped ring keeps the NEWEST
+                             * bytes: `ls -laR /` with a clean gap, the SSH
+                             * stream intact, the client seeing no error at all.
+                             * No sshd does that.
+                             *
+                             * Checking room BEFORE the pull is what makes this
+                             * free. g_shell_out_rd[si] is net-synth's own
+                             * memory, so leaving the bytes in shell_out costs
+                             * nothing: the cursor does not advance and the next
+                             * pass of the busy-poll takes them. Zero loss, no
+                             * new capacity, no protocol change -- unlike a bare
+                             * refusal at the push, which would only move the
+                             * silent hole to a silent truncation (every push
+                             * site discards the return value, so nobody
+                             * retries). */
+                            if (bytepipe_room_via(in_p2c, in_c2p) < 1100u) break;
+                            n = bytepipe_pull(so, &g_shell_out_rd[si], sbuf, sizeof sbuf);
+                            if (n == 0) break;
                             uint32_t rl = ssh_emit_channel_data(g_ssh_shell_conn[si], sbuf, n,
                                                                 resp, sizeof resp);
                             if (rl) bytepipe_push_frame(in_p2c, g_ssh_shell_conn[si], 22, resp, rl);
