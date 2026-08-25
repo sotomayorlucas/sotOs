@@ -1,0 +1,290 @@
+\documentclass[11pt,a4paper]{article}
+\newcommand{\seriename}{sotOs · Paper III · Cuando el instrumento miente}
+\input{sotos-common}
+
+\title{\Large Cuando el instrumento miente:\\
+once fallas de verificación contra siete del producto,\\
+y por qué todas se leían igual}
+\author{Lucas Sotomayor}
+\date{Agosto de 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{resumenes}
+\noindent\textbf{Abstract.} Over one working period on sotOs, a deception host
+on seL4, we corrected eleven defects in the verification apparatus and seven in
+the product. That ratio is not an accident of a bad day: verification code is
+new code that nobody reviews, and --- crucially --- \emph{every one of its
+failure modes reads exactly like a result about the product}. A gate that
+reports the exit status of the last stage of a pipe rather than the gate's own
+turned ``did not run'' into ``passed'' for two gates in a single sweep. A
+statistics script that grepped a log the harness had gzipped computed its
+verdict over $n=0$ and printed a confident $p = 1.0000$. An anchor that bounded
+connection identifiers by the largest identifier seen was circular, because torn
+console lines are exactly what inflates the largest. We give the eleven, group
+them into four failure families, and derive the design rules each one implies.
+The central asymmetry: an instrument that wrongly says FAIL costs an
+investigation, while one that wrongly says PASS costs the defect it was built to
+catch --- and the second is the cheaper one to write.
+
+\smallskip
+\noindent\textbf{Keywords:} software verification, test oracles, false pass,
+instrumentation, empirical software engineering, honeypot.
+
+\smallskip
+\noindent\textbf{Resumen.} Durante un mismo período de trabajo sobre sotOs, un
+host de engaño sobre seL4, corregimos once defectos en el aparato de
+verificación y siete en el producto. Esa proporción no es el accidente de un mal
+día: el código de verificación es código nuevo que nadie revisa y ---sobre
+todo--- \emph{todos sus modos de falla se leen exactamente como un resultado
+sobre el producto}. Un gate que reporta el estado de salida de la última etapa
+de una tubería en vez del suyo convirtió «no se ejecutó» en «pasó» para dos
+gates en un mismo barrido. Un script de estadística que grepeó un log que el
+arnés había comprimido calculó su veredicto sobre $n=0$ e imprimió un confiado
+$p = 1{,}0000$. Una cota que acotaba identificadores de conexión por el mayor
+identificador visto era circular, porque las líneas de consola partidas son
+justamente lo que infla el mayor. Damos los once, los agrupamos en cuatro
+familias y derivamos la regla de diseño que cada uno implica. La asimetría
+central: un instrumento que dice FALLA equivocadamente cuesta una
+investigación, mientras que uno que dice PASA equivocadamente cuesta el defecto
+que fue construido para atrapar ---y el segundo es el más barato de escribir.
+
+\smallskip
+\noindent\textbf{Palabras clave:} verificación de software, oráculos de prueba,
+falso positivo de aprobación, instrumentación, ingeniería de software empírica,
+honeypot.
+\end{resumenes}
+
+\section{El resultado incómodo}
+
+Durante un período de trabajo continuo sobre sotOs se corrigieron
+\medido{siete defectos del producto} y \medido{once del aparato que los buscaba}.
+
+Es tentador leer eso como torpeza. Creemos que es estructural, y que la
+proporción es un dato sobre la verificación en general y no sobre un mal día:
+
+\begin{enumerate}[label=(\arabic*)]
+  \item El código de verificación es \textbf{código nuevo}, escrito rápido,
+        bajo la presión de responder una pregunta que ya está abierta.
+  \item \textbf{Nadie lo revisa.} El producto tiene gates; los gates no tienen
+        gates.
+  \item Y lo decisivo: \textbf{sus modos de falla son indistinguibles de un
+        resultado}. Un gate roto no dice «estoy roto». Dice FALLA, o peor, dice
+        PASA.
+\end{enumerate}
+
+El punto (3) es lo que vuelve la proporción peligrosa en vez de meramente
+molesta. Un defecto del producto se descubre porque algo se comporta mal. Un
+defecto del instrumento se descubre porque a alguien le pareció raro un número,
+y sólo si a alguien le parece raro.
+
+\section{La asimetría que ordena todo lo demás}
+
+Los errores de instrumento no son simétricos.
+
+\begin{table}[h]
+\centering\small
+\caption{Los dos errores de un verificador, y lo que cuesta cada uno.}
+\begin{tabular}{p{3.6cm}p{5.4cm}p{4.6cm}}
+\toprule
+Modo & Qué se pierde & Cómo se descubre \\
+\midrule
+Dice FALLA y está bien &
+Una investigación. Caro, ruidoso, acotado. &
+Solo: alguien va a mirar por qué falló. \\[4pt]
+Dice PASA y está mal &
+El defecto que el gate existía para atrapar, más la confianza en toda la
+familia de gates. &
+Nunca, salvo por accidente. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+El falso FALLA se autodenuncia. El falso PASA es silencioso, y ---por la misma
+razón que en el Paper~II--- eso lo vuelve el modo caro. De los once defectos que
+reportamos, \medido{tres producían falsos PASA}, y los tres se encontraron
+mirando un log crudo por otra razón.
+
+\section{Los once, en cuatro familias}
+
+\subsection{Familia A: el instrumento reporta algo que no es su resultado}
+
+\paragraph{A1 · El estado de salida de la tubería.} Un barrido de cierre corría
+cada gate como \texttt{gate 2>\&1 | tail -10; echo "exit=\$?"}. En una tubería,
+\texttt{\$?} es el estado del \emph{último} comando: el de \texttt{tail}, que es
+cero pase lo que pase.
+
+\paragraph{A2 · Gates encadenados sin esperar.} El mismo barrido lanzaba un gate
+detrás de otro. El emulador del gate anterior seguía terminando, el siguiente se
+negaba correctamente con BLOCKED\ldots{} y A1 convertía esa negativa en un cero.
+
+\medido{Juntos, A1 y A2 reportaron como aprobados dos gates que nunca se
+ejecutaron.} Hizo falta leer el log crudo con \texttt{sed} para notarlo. Es el
+peor modo de falla posible en un verificador: no convierte un resultado en otro,
+convierte \emph{la ausencia de resultado} en el mejor resultado posible.
+
+\paragraph{A3 · El rótulo de procedencia.} Los gates anunciaban «imagen bajo
+prueba» con el commit del árbol de fuentes. Árbol e imágenes se separan en cuanto
+alguien sincroniza sin reconstruir; una corrida quedó etiquetada con un commit
+que no la había construido. Se corrigió haciendo que la construcción \emph{selle}
+la procedencia junto a las imágenes, y que el gate lea ese sello o diga que no
+sabe.
+
+\medskip\noindent\textbf{Regla.} \emph{Un verificador no debe reportar nada que
+no haya observado.} Si no puede observar su propio estado de salida, no debe
+imprimir uno.
+
+\subsection{Familia B: el instrumento mira donde no está la respuesta}
+
+\paragraph{B1 · La consola en vez del canal.} Una prueba de dos sesiones SSH leía
+la consola serial buscando la salida del shell. La salida del shell vuelve por la
+sesión que la pidió; sólo el intérprete pesado escribe en la consola. La prueba
+llegó a reportar «0 de 2 sesiones vivas» en la misma línea que «2 shells
+lanzados»: una contradicción enteramente suya.
+
+\paragraph{B2 · Extraer antes de anclar.} Se buscaba una marca con \texttt{grep
+-o} y \emph{después} se filtraban las líneas de eco. Pero \texttt{grep -o} ya
+había recortado la línea a la coincidencia, así que el filtro no tenía qué
+reconocer; y como el eco del comando aparece \emph{antes} en el log, la primera
+coincidencia era la de cero caracteres. El gate reportó \texttt{<none>} sobre una
+corrida en la que el sistema había impreso el valor correcto.
+
+\paragraph{B3 · Ceguera al error estándar.} Tres fallas sin relación entre sí se
+veían idénticas ---«no imprime nada»--- porque las tres escribían su explicación a
+un descriptor que nadie leía. Fue el cambio de una línea que más rindió en todo
+el período.
+
+\medskip\noindent\textbf{Regla.} \emph{Anclar primero, extraer después}, y
+declarar explícitamente por qué canal se espera cada respuesta.
+
+\subsection{Familia C: el instrumento no distingue casos que debe distinguir}
+
+\paragraph{C1 · Marca sólo al principio.} Una sonda ponía su marcador al inicio
+del programa y el relleno después. Cualquier truncamiento posterior dejaba el
+programa igual de válido, así que su silencio no podía distinguir «llegó
+truncado y corrió» de «nunca corrió» ---que era exactamente la distinción sobre
+la que giraba el defecto. Marca en \emph{los dos extremos} lo resuelve.
+
+\paragraph{C2 · El ancla contra el retorno de carro.} Un chequeo usaba
+\texttt{\$} al final del patrón. Las líneas venían con retorno de carro, así que
+el ancla no cerraba: se reportó como ausente una respuesta que estaba presente,
+para ocho largos distintos a la vez, produciendo un «umbral» completamente
+inventado.
+
+\paragraph{C3 · El comando que se pierde.} Lo primero que se envía a una sesión
+llega antes de que el shell exista y se descarta. Al mover el control de
+diagnóstico detrás del primer peldaño, el riesgo simplemente pasó al peldaño. La
+forma correcta para un peligro que no se puede eliminar no es reordenar: es
+\textbf{sacrificar} algo ---un comando que nadie afirma, cuyo único trabajo es
+absorber la pérdida.
+
+\medskip\noindent\textbf{Regla.} \emph{Enumerar los desenlaces que el instrumento
+debe separar, y comprobar que puede.} Un instrumento que no puede distinguir dos
+causas va a atribuir una a la otra.
+
+\subsection{Familia D: el instrumento razona sobre datos que no tiene}
+
+\paragraph{D1 · El log comprimido.} El arnés de resistencia comprime su log
+serial al terminar. El script de veredicto grepeaba el nombre sin comprimir.
+Todos los conteos volvieron vacíos, la estadística se calculó sobre $n=0$, y el
+resultado impreso fue $p = 1{,}0000$: \medido{un cero que significaba «no
+encontré nada» leído como un cero que significaba «no pasó nada»}.
+
+\paragraph{D2 · La cota circular.} Para descartar identificadores de conexión
+inventados por líneas de consola partidas, el script acotaba por «el mayor
+identificador visto». Es circular: las líneas partidas son precisamente lo que
+infla el mayor. Produjo una cota de 8700 a partir de un identificador que no
+existía. La cota correcta viene del contador del arnés, que nunca pasa por la
+consola.
+
+\paragraph{D3 · La ventana medida con reloj de pared.} Una corrida pidió tres
+horas y entregó una hora y treinta y seis minutos de trabajo real: la máquina
+anfitriona se suspendió. El error de fondo es anterior a la suspensión: el
+estadístico depende de la cantidad de \emph{conexiones}, no de minutos, así que
+pedir minutos siempre fue pedir un sustituto ---y el sustituto es justo lo que
+una máquina dormida rompe.
+
+\paragraph{D4 · El guardia que no podía coincidir.} Un indicador de estado usaba
+\texttt{pgrep -x} contra un nombre de proceso de 18 caracteres. El kernel trunca
+ese nombre a 15, así que el patrón no podía coincidir nunca y el indicador leía
+«caído» en todas las corridas, vivas o no.
+
+\medskip\noindent\textbf{Regla.} \emph{Si $n=0$, abortar en vez de calcular.} Y
+medir la cosa de la que depende la conclusión, no un sustituto conveniente.
+
+\subsection{Un dato sobre el propio proceso de corrección}
+
+D4 merece una nota. Al descubrirlo, la primera conclusión fue que el guardia
+equivalente de los 73 gates del árbol estaba roto igual. \medido{Se midió con un
+proceso real de nombre largo y la conclusión era falsa}: la herramienta que usan
+los gates compara el nombre completo, no el truncado. Era un sitio, no setenta y
+tres.
+
+Lo registramos porque es el mismo error en el nivel de arriba: una inferencia
+plausible sobre un mecanismo verificado, publicada sin medir. La corrección de
+instrumentos es también trabajo de verificación y tiene los mismos modos de
+falla.
+
+\section{Reglas de diseño}
+
+\begin{enumerate}[label=\textbf{R\arabic*.}]
+  \item \textbf{No pipear un gate.} \texttt{\$?} debe ser el del gate. Si hace
+        falta filtrar la salida, usar el arreglo de estados de la tubería o
+        escribir a un archivo y filtrar después.
+  \item \textbf{Anclar antes de extraer}, y nombrar el canal esperado.
+  \item \textbf{Marcar los dos extremos} de todo lo que pueda truncarse.
+  \item \textbf{Sacrificar el primer envío}, en vez de reordenar el riesgo.
+  \item \textbf{Abortar con $n=0$}, nunca calcular sobre el vacío.
+  \item \textbf{Acotar con datos que no pasen por el canal que se sospecha.}
+  \item \textbf{Sellar la procedencia en el artefacto}, no inferirla del árbol.
+  \item \textbf{Distinguir INCONCLUSO de FALLA}, y usarlo. Un control de
+        diagnóstico que no disparó invalida la \emph{interpretación de una
+        falla}, no una escalera limpia: exigirlo cuando nada falló descarta la
+        respuesta que el gate existe para producir.
+  \item \textbf{El gate debe poder fallar.} Todo gate de este trabajo se
+        contrastó contra la versión anterior del código; el que no falla contra
+        el defecto que dice cubrir no cubre nada.
+\end{enumerate}
+
+\section{Amenazas a la validez}
+
+\textbf{Un proyecto, un período, un autor.} La proporción once a siete no es una
+estimación de nada más amplio. Lo que sostenemos que generaliza no es el número
+sino el mecanismo: los modos de falla del instrumento se presentan como
+resultados del producto, y esa propiedad no depende de este proyecto.
+
+\textbf{Sesgo de supervivencia.} Contamos los defectos de instrumento que
+encontramos. Por construcción, los que produjeron un falso PASA y nadie miró no
+están en la lista. La cifra de once es un piso.
+
+\textbf{Los gates son jóvenes.} Buena parte se escribió durante el mismo período
+que el código que verifican. Un aparato maduro tendría otra distribución ---pero
+también tendría más superficie donde una regla obsoleta se lee como un resultado
+vigente, que es un modo de falla que este trabajo no midió.
+
+\section{Conclusión}
+
+Ninguna de estas once correcciones fue tiempo perdido, y no por prolijidad: sin
+ellas, los siete defectos reales del Paper~II habrían quedado enterrados bajo
+ruido que se leía como señal. Dos gates reportados como aprobados sin haberse
+ejecutado, un veredicto estadístico calculado sobre cero muestras y un umbral
+inventado por un ancla mal puesta son, los tres, indistinguibles de resultados
+sobre el producto.
+
+La conclusión práctica es incómoda y simple: \emph{el código de verificación
+merece la misma desconfianza que el código verificado}, y en un aspecto merece
+más, porque es el único que puede convertir la ausencia de una medición en la
+mejor medición posible.
+
+\begin{thebibliography}{9}\small
+\bibitem{hanley} Hanley, J.A. y Lippman-Hand, A. \emph{If Nothing Goes Wrong, Is
+  Everything All Right? Interpreting Zero Numerators}. JAMA, 1983.
+\bibitem{sel4} Klein, G. et al. \emph{seL4: Formal Verification of an OS
+  Kernel}. SOSP, 2009.
+\bibitem{spitzner} Spitzner, L. \emph{Honeypots: Tracking Hackers}.
+  Addison-Wesley, 2002.
+\end{thebibliography}
+
+\end{document}

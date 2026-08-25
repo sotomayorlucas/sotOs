@@ -1502,3 +1502,10 @@ bytepipe-frame-unit:
 # VM-exit this project already treats as a timing tell.
 ssh-abort-log:
     bash tools/ssh-abort-log-gate.sh
+
+# Compila la serie de tres papers a PDF (MiKTeX en Windows; dos pasadas).
+# Falla si quedan referencias sin resolver: un ef roto deja "??" en el PDF y
+# NO hace fallar la compilacion, que es la clase de defecto silencioso que los
+# papers documentan.
+papers:
+    bash docs/papers/build.sh
