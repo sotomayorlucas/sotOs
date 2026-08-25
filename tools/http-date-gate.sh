@@ -47,8 +47,14 @@ fi
 if test -w /dev/kvm 2>/dev/null; then QEMU_ACCEL=(-enable-kvm -cpu host)
 else QEMU_ACCEL=(-accel tcg -cpu max); fi
 
-echo "[http-date] booting..."
-timeout 300 qemu-system-x86_64 -m 4096 -display none -serial stdio "${QEMU_ACCEL[@]}" \
+# El timeout DERIVA de GAP.  Estaba fijo en 300s y GAP=300 lo rompio: el arranque
+# se come ~60s, la espera otros 300, y QEMU moria antes de la segunda peticion --
+# reportado como "la segunda peticion fallo", que suena a la red y era el reloj
+# del propio gate. Un parametro configurable con un limite fijo es un instrumento
+# que se rompe cuando lo usan como esta documentado.
+QTMO=$(( GAP + 240 ))
+echo "[http-date] booting... (ventana=${GAP}s · timeout de QEMU=${QTMO}s)"
+timeout "$QTMO" qemu-system-x86_64 -m 4096 -display none -serial stdio "${QEMU_ACCEL[@]}" \
     -kernel build/images/kernel-x86_64-pc99 \
     -initrd build/images/sotOs-root-image-x86_64-pc99 \
     -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
