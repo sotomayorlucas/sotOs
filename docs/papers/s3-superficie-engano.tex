@@ -304,14 +304,71 @@ anillo de orch.»
 
 La salida es publicar el cursor en el anillo del que el respondedor \emph{sí} es
 productor, que el orquestador mapea de sólo lectura. La mitad que detecta la
-pérdida está construida; la mitad que la consulta y declina, no. Y el residuo
-medido ---alrededor de un 2\,\% de sesiones estancadas con tres conexiones
-concurrentes--- sigue sin explicación.
+pérdida está construida; la mitad que la consulta y declina, no.
+
+\subsection{Y el residuo no era la pérdida del anillo}
+
+Ese trabajo dejó un residuo conocido: una fracción pequeña de sesiones que
+saludan y nunca llegan a un shell, atribuida a la misma pérdida silenciosa. Una
+corrida de resistencia posterior, con la muestra que la estadística pedía,
+muestra que \medido{la atribución era incorrecta}.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lr}
+\toprule
+Sesiones servidas & 2400 \\
+Conexiones saludadas & 2407 \\
+Estancadas (saludan, nunca obtienen shell) & \textbf{6} · 0,249\,\% \\
+\midrule
+Estado final del anillo & \texttt{refused=0 · peer lost=0/0B} \\
+Abortos de SSH en toda la corrida & \textbf{0} \\
+Desalojos de ranura de sesión & \textbf{2359} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Tres lecturas, en orden de utilidad.
+
+\paragraph{La pérdida del anillo no es la causa.} El anillo terminó la corrida
+sin un solo cuadro perdido ni rechazado, y las sesiones se siguen estancando. El
+control de flujo funciona y el residuo persiste: son problemas distintos.
+
+\paragraph{La causa está en el log, y esta sección ya la nombró.} El registro
+dice \texttt{SSH slot pool full · reusing slot N (was conn=\ldots, phase=3)}
+\medido{2359 veces en 2400 sesiones}: a partir de la novena, cada conexión nueva
+se atiende desalojando una viva, y las seis estancadas aparecen a un lado o al
+otro de un desalojo. Es exactamente el defecto que describimos más arriba ---nada
+libera una ranura porque nada notifica el cierre--- confirmado por medición. El
+límite de concurrencia se convirtió en un límite de vida, y el arreglo honesto
+sigue siendo el que el propio proyecto declaró y no hizo.
+
+\paragraph{Y una clase entera de hipótesis queda descartada.} La instrumentación
+que hace que un aborto de SSH diga por qué murió no disparó \emph{ni una vez} en
+2400 sesiones. Los estancamientos no son un error de protocolo ni de
+criptografía. Es el valor de un registro que habla: excluir es más barato que
+confirmar.
+
+\medskip
+Sobre la magnitud conviene ser cuidadoso: 6 de 2407 es 0,249\,\% contra una
+línea base previa de 0,134\,\%, pero la probabilidad de observar seis o más a la
+tasa base es 0,109 y la base cae dentro del intervalo de la nueva.
+\medido{No sostenemos que la tasa haya empeorado}; sostenemos que persiste y que
+ahora tiene nombre.
 
 \section{Amenazas a la validez}
 
-\textbf{Descripción, no experimento.} Salvo el HASSH y la aritmética del ETag,
-que recomputamos, ninguna cifra se obtuvo ejecutando el sistema.
+\textbf{Descripción, no experimento, con una excepción.} Salvo el HASSH y la
+aritmética del ETag, que recomputamos, ninguna cifra de la descripción se
+obtuvo ejecutando el sistema. La excepción es la corrida de resistencia de la
+sección anterior, que \emph{sí} es una medición: 2400 sesiones sobre una imagen
+identificada, con la cuenta de estancamientos acotada por el contador del arnés
+y no por el registro de consola ---precaución necesaria, porque las líneas
+partidas del serial ya inventaron conexiones inexistentes en cuentas
+anteriores. La atribución de los seis estancamientos al desalojo de ranuras es
+una correlación fuerte (los seis aparecen junto a un desalojo, y hay 2359
+desalojos en 2400 sesiones), no una demostración causal: no se instrumentó el
+camino para observar el estancamiento ocurrir.
 
 \textbf{Paridad afirmada, no auditada por nosotros.} Que el \emph{ServerHello}
 coincida con el de un nginx real lo sostiene un test del proyecto. No lo
