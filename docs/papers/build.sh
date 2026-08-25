@@ -11,7 +11,13 @@ cd "$(dirname "$0")" || exit 2
 PDFLATEX=${PDFLATEX:-/c/Users/Lucas/AppData/Local/Programs/MiKTeX/miktex/bin/x64/pdflatex.exe}
 [ -x "$PDFLATEX" ] || { echo "no encuentro pdflatex en $PDFLATEX"; exit 2; }
 
-PAPERS="p1-grafo-capabilities p2-defectos-silenciosos p3-cuando-el-instrumento-miente"
+# Dos series en el mismo directorio, con registros distintos:
+#   p* · VERIFICACIÓN — sobre trabajo medido. Cada cifra es una medición.
+#   s* · SISTEMA      — descripción de diseño respaldada por archivo:línea.
+# La distinción está declarada en el método de cada paper y no debe difuminarse:
+# la fuerza de las afirmaciones no es la misma.
+PAPERS="p1-grafo-capabilities p2-defectos-silenciosos p3-cuando-el-instrumento-miente
+        s1-arquitectura-confinamiento"
 fail=0
 
 for p in $PAPERS; do
@@ -41,5 +47,5 @@ done
 
 rm -f ./*.aux ./*.out ./*.toc ./*.pass1.log 2>/dev/null
 echo
-[ "$fail" -eq 0 ] && { echo "los tres PDF están en $(pwd)"; exit 0; }
+[ "$fail" -eq 0 ] && { echo "los PDF están en $(pwd)"; exit 0; }
 exit 1
