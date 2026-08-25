@@ -281,11 +281,30 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             extern void sotbox_record_exit_p(int pid, int exit_code, int parent_pid);
             extern int  sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid);
             sotbox_record_exit_p(pid, code, ppid);
-            /* For forced exits (where lucas_sys_exit_group did NOT run),
-             * also try to wake a waiter now. */
-            if (!st->exited) {
-                sotbox_try_wakeup_waiter_p(pid, code, ppid);
-            }
+            /* Wake a waiting parent · UNCONDITIONALLY.
+             *
+             * This used to be guarded by `if (!st->exited)`, on the reading that
+             * st->exited means "lucas_sys_exit_group ran, and it already woke
+             * the waiter". But that flag carries a second meaning, and the fault
+             * path sets it for THAT one: src/lucas/fault_loop.c, on reaching the
+             * non-syscall fault cap, suspends the client and sets
+             * `st->exited = 1; st->exit_code = 139`. exit_group never ran, so
+             * nobody woke the parent -- and the guard here then skipped the one
+             * call that would have.
+             *
+             * A guest whose child segfaults hangs in wait() forever. Measured
+             * with the PROT_NONE fixture: three wait4 PARKED lines, two WAKEUPs.
+             * The missing one is the child that died reading a protected page,
+             * and any real program that reaps a crashing child deadlocks the
+             * same way.
+             *
+             * Calling unconditionally is safe rather than merely acceptable:
+             * sotbox_try_wakeup_waiter_p only matches a box in
+             * WAITING_FOR_CHILD and sets it to RUNNING when it wakes it, so a
+             * second call finds no candidate and returns 0. Idempotent by
+             * construction, which is why the guard was never needed to prevent
+             * a double wake -- only to skip work. */
+            sotbox_try_wakeup_waiter_p(pid, code, ppid);
             /* WINE-M1 · safety net · a vfork child force-reaped by a fault
              * (never reached execve/exit) would otherwise leave its parent
              * wedged forever in WAITING_FOR_VFORK.  Resume it (no-op unless
