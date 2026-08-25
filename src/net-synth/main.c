@@ -252,6 +252,41 @@ static struct {
 } g_tls443_reasm[TLS443_REASM_MAX];
 static uint32_t g_tls443_reasm_clock;
 
+/* Free EVERYTHING keyed on a conn_id orch has told us is gone.
+ *
+ * Five tables index by conn_id and all five leaked the same way, for the same
+ * reason: nothing ever told the responder a connection had ended. The SSH pool
+ * is the one that hurt (eight slots became a per-boot LIFETIME limit, so every
+ * arrival past the eighth evicted a live session), but the four TLS tables
+ * carried finished handshakes for the life of the boot too, and their own LRUs
+ * were quietly evicting live sessions to make room.
+ *
+ * Freeing them all here rather than one at a time is deliberate: the next
+ * conn_id-keyed table somebody adds is supposed to be freed in this function,
+ * and a single place makes that visible. */
+static void synth_conn_closed(uint16_t conn_id)
+{
+    if (conn_id == 0) return;
+    int freed_ssh = ssh_slot_release(conn_id);
+    int freed_tls = 0;
+    for (int i = 0; i < TLS_SESS_MAX; ++i)
+        if (g_tls_in_sess[i].used && g_tls_in_sess[i].conn_id == conn_id) {
+            g_tls_in_sess[i].used = 0; g_tls_in_sess[i].conn_id = 0; ++freed_tls; }
+    for (int i = 0; i < TLS13_IN_MAX; ++i)
+        if (g_tls13_in[i].used && g_tls13_in[i].conn_id == conn_id) {
+            g_tls13_in[i].used = 0; g_tls13_in[i].conn_id = 0; ++freed_tls; }
+    for (int i = 0; i < 8; ++i)
+        if (g_tls_ver[i].conn_id == conn_id) {
+            g_tls_ver[i].conn_id = 0; g_tls_ver[i].decided = 0; ++freed_tls; }
+    for (int i = 0; i < TLS443_REASM_MAX; ++i)
+        if (g_tls443_reasm[i].used && g_tls443_reasm[i].conn_id == conn_id) {
+            g_tls443_reasm[i].used = 0; g_tls443_reasm[i].conn_id = 0;
+            g_tls443_reasm[i].len = 0; ++freed_tls; }
+    if (freed_ssh || freed_tls)
+        printf("[synth-srv] conn=%u CLOSED · ssh=%d tls=%d liberado\n",
+               (unsigned)conn_id, freed_ssh, freed_tls);
+}
+
 static int tls443_reassemble_leading_record(uint16_t conn_id,
                                             const uint8_t *frame, uint32_t len,
                                             const uint8_t **out_ptr, uint32_t *out_len) {
@@ -708,6 +743,16 @@ int main(int argc, char *argv[]) {
                     }
                 }
                 while (bytepipe_pull_frame(in_c2p, &g_in_c2p_rd, &fh, fbuf, sizeof fbuf)) {
+                    if (fh.local_port == BYTEPIPE_PORT_CONN_CLOSED) {
+                        /* orch says this connection is gone.  Handled FIRST in
+                         * the drain because it is ordering, not priority: the
+                         * close and the next connection's len=0 greet share this
+                         * ring, and the close is guaranteed to be the earlier
+                         * frame, so a recycled conn_id can never have its live
+                         * slot freed by a stale close. */
+                        synth_conn_closed(fh.conn_id);
+                        continue;
+                    }
                     if (fh.local_port == BYTEPIPE_PORT_SHELL_EOF) {
                         /* Phase B · R4 · busybox exited (orch pushed SHELL_EOF on
                          * in_c2p) → exit-status + CHANNEL_EOF + CHANNEL_CLOSE on the
