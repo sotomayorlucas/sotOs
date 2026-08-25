@@ -119,7 +119,12 @@ LC_ALL=C grep -ao '\[protnone\][^|]*' "$SLOG" | sed 's/^/    /' | head -20
   echo "--- lo que recibió la consola de operador:"
   LC_ALL=C grep -ao 'sotos:/>[^|]\{0,40\}' "$SLOG" | sed 's/^/    /' | head -6
   echo "--- ¿está el binario en la imagen?"
-  LC_ALL=C grep -ao "protnone.bin' . off=[0-9]* size=[0-9]*" "$SLOG" | sed 's/^/    /' | head -2
+  # Sin tocar el separador «·»: son DOS bytes en UTF-8 y bajo LC_ALL=C un `.`
+  # matchea UNO, así que el patrón nunca coincidía y la línea salía vacía --
+  # que se lee igual que "el binario no está", justo lo contrario de la verdad.
+  LC_ALL=C grep -ao "protnone.bin'[^0-9]*off=[0-9]* size=[0-9]*" "$SLOG" | sed 's/^/    /' | head -2
+  echo "--- ¿orch reconoció el op?"
+  LC_ALL=C grep -ao "sotShell sent[^0-9]*op=[0-9]*[^|]\{0,20\}" "$SLOG" | tail -3 | sed 's/^/    /'
   LC_ALL=C grep -ao '\[protnone\][^|]*' "$SLOG" | sed 's/^/    /' | head -6
   exit 2; }
 

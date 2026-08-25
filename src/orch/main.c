@@ -5702,6 +5702,18 @@ int main(int argc, char *argv[]) {
                         } else if (shell_op == ORCH_OP_MAPFIXED) {
                             /* Wine-prep · MAP_FIXED-low gate fixture · same contract. */
                             orch_handle_mapfixed();
+                        } else if (shell_op == ORCH_OP_PROTNONE) {
+                            /* PROT_NONE symmetry fixture · same contract.
+                             *
+                             * There are TWO dispatchers for these ops and adding
+                             * the op to only one is silent until you drive it:
+                             * the switch further up serves the listen endpoint,
+                             * this chain serves sotShell's command endpoint, and
+                             * every fixture command reaches orch through THIS
+                             * one. The first version had only the switch, and
+                             * the serial said so exactly -- "[orch] sotShell
+                             * sent unexpected op=74 · NAK". */
+                            orch_handle_protnone();
                         } else if (shell_op == ORCH_OP_WINE) {
                             /* Wine M1 · wine hello.exe (real wineboot path) · same contract. */
                             orch_handle_wine(0);
