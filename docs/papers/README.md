@@ -1,26 +1,65 @@
-# Serie de papers sotOs
+# Papers sotOs
 
-Tres papers sobre el período de verificación y endurecimiento de agosto de 2026.
-Cuerpo en español, resumen bilingüe (patrón JAIIO), igual que
-`docs/paper/sotos-paper-draft.md`, del que son complemento y no reemplazo.
+Nueve papers en dos series. Cuerpo en español, resumen bilingüe (patrón JAIIO),
+igual que `docs/paper/sotos-paper-draft.md`, del que son complemento y no
+reemplazo: aquél describe sotOs como propuesta; éstos, sus componentes y el
+trabajo de verificación.
 
-| | Paper | Qué sostiene |
+## Serie SISTEMA (`s*`) — los componentes
+
+| | Paper | Tesis |
 |---|---|---|
-| I | `p1-grafo-capabilities` | El inventario de 116 delegaciones, la invariante productor-RW/consumidor-RO (que se cumple con más fuerza de la documentada), y ocho lugares donde el grafo no dice lo que el sistema afirma. |
-| II | `p2-defectos-silenciosos` | Siete defectos corregidos. Ninguno hizo caer nada; todos eran silenciosos, y en un sistema de engaño el silencio es el peor modo de falla. Incluye un control: un caso idéntico que resultó ser fidelidad. |
-| III | `p3-cuando-el-instrumento-miente` | Once fallas del aparato de verificación contra siete del producto, y por qué todas se leían como resultados sobre el producto. |
+| I | `s1-arquitectura-confinamiento` | Confinar **autoridad** es estructural y casi gratis en seL4; confinar **recursos** no es ninguna de las dos cosas, y ahí ocurre toda la ingeniería. |
+| II | `s2-host-abi-linux` | La syscall como fallo. El costo está dominado por el microkernel (~99,7 %), así que la instrumentación de engaño es una **política**, no un gasto. |
+| III | `s3-superficie-engano` | Diseñar hacia atrás desde el fingerprint: **imitar donde se mide, decir la verdad donde no**. |
+| IV | `s4-plano-de-datos` | La disciplina productor-RW/consumidor-RO prohibió el control de flujo canónico. La solución —publicar en lo que uno produce— es un patrón reutilizable. |
+| V | `s5-ilusion-de-sistema` | Dejar escribir sin dejar cambiar nada. Y la narrativa de persistencia que el código no implementa. |
+| VI | `s6-registro-y-politica` | El producto es el registro. La diferencia entre **observación** y **evidencia** es la forma en que los datos salen. |
+
+## Serie VERIFICACIÓN (`p*`) — el trabajo medido
+
+| | Paper | Tesis |
+|---|---|---|
+| I | `p1-grafo-capabilities` | 116 delegaciones inventariadas. La invariante se cumple, y con más fuerza de la documentada. Ocho divergencias. |
+| II | `p2-defectos-silenciosos` | Siete defectos. Ninguno hizo caer nada: todos eran silenciosos, y en un sistema de engaño el silencio es **mudo hacia adentro y ruidoso hacia afuera**. |
+| III | `p3-cuando-el-instrumento-miente` | Once fallas del aparato contra siete del producto. Un falso FALLA cuesta una investigación; un falso PASA cuesta el defecto. |
+
+## Los dos registros, y por qué no se mezclan
+
+Las dos series hacen afirmaciones de fuerza distinta, y eso está declarado en el
+método de cada paper:
+
+- **`p*`** reporta trabajo **medido**. Cada cifra en negrita es una medición.
+- **`s*`** describe **diseño**, respaldado por `archivo:línea`. Donde hay
+  mediciones son del banco del propio proyecto y se citan como tales; donde una
+  magnitud sólo vive en un comentario, se cita como reporte del equipo y no como
+  resultado derivable del fuente.
+
+Cada paper de sistema tiene su sección de *Amenazas a la validez* diciendo qué
+no se ejecutó.
+
+## Un hallazgo transversal
+
+Las seis lecturas de sistema encontraron, cada una por su lado, **afirmaciones
+del árbol que su propio código no sostiene**: un reclamo documentado como *O(1)*
+que hace hasta 8192 syscalls, un W^X que es política de ABI y no propiedad del
+hardware, una «frontera de fsync» que resuelve a `return 0`, un comentario que
+describe una implementación que ya no existe, una cadena de integridad que no se
+puede verificar sobre nada que el sistema exporte, y tres reglas de política que
+no pueden dispararse.
+
+No es prolijidad. En un sistema cuya propiedad de seguridad **no es local**, la
+descripción es lo que alguien va a leer para juzgar si un cambio la rompe.
 
 ## Compilar
 
 ```
-just papers          # los tres, dos pasadas, y falla si quedan \ref sin resolver
+just papers        # los nueve, dos pasadas
 ```
 
-Requiere `pdflatex` (MiKTeX en Windows — el árbol de Fedora no tiene LaTeX).
+Falla si quedan referencias sin resolver: un `\ref` roto deja `??` en el PDF y
+**no** hace fallar la compilación — la misma clase de defecto silencioso que
+documenta el Paper III de verificación.
+
+Requiere `pdflatex` (MiKTeX en Windows; el árbol Fedora no tiene LaTeX).
 Sobreescribible con `PDFLATEX=/ruta/a/pdflatex`.
-
-## Nota sobre las cifras
-
-Todo número marcado en negrita en los papers es una medición, no un argumento.
-Las afirmaciones obtenidas leyendo el código y no ejecutándolo están declaradas
-como tales en la sección de método o de amenazas a la validez de cada paper.
