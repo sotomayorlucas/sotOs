@@ -122,6 +122,23 @@ if(SotOsTcpDropAckNth)
     message(WARNING "sotOs: TCP ACK-DROP test instrument active (N=${SotOsTcpDropAckNth}) · not deployable")
 endif()
 
+# TEST INSTRUMENT · tear the Nth WAL frame: write the payload, then HALT before
+# the header (or, with the old order, write the header and halt before the
+# payload).  Same reasoning as the ACK-drop above, and the same evidence that it
+# is needed: killing QEMU at a random instant cannot hit this window.
+#
+# The window between a WAL frame's two writes is one virtio round-trip -- microseconds.
+# Measured: three kill -9 cuts across ~180 files each hit it zero times, so the
+# gate passed identically against BOTH frame orders and demonstrated nothing.
+# The vulnerable fraction is ~0.1% per cut; finding it by luck needs thousands.
+#   cmake -DSotOsWalTearNth=20 ..
+set(SotOsWalTearNth "" CACHE STRING
+    "Halt between a WAL frame's two writes at append N · TEST ONLY")
+if(SotOsWalTearNth)
+    add_compile_definitions(SOTOS_WAL_TEAR_NTH=${SotOsWalTearNth})
+    message(WARNING "sotOs: WAL TEAR test instrument active (N=${SotOsWalTearNth}) · not deployable")
+endif()
+
 set(SotOsDeterminismSeed "" CACHE STRING
     "Fixed entropy seed · reproducible boots for fault injection · NEVER deploy")
 if(SotOsDeterminismSeed)

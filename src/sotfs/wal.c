@@ -106,6 +106,44 @@ void sotfs_wal_init(sotfs_storage_t *storage) {
            SOTFS_WAL_OFFSET, SOTFS_WAL_OFFSET);
 }
 
+/* TEST INSTRUMENT · halt between a WAL frame's two writes.
+ *
+ * Needed for the same reason the ACK-drop instrument is (see src/CMakeLists.txt,
+ * "a loopback QEMU link never loses a packet"): the window between the payload
+ * write and the header write is ONE virtio round-trip, microseconds wide, and a
+ * kill -9 at a random instant cannot find it. Measured -- three cuts across ~180
+ * files each hit it zero times, so the crash gate passed identically against
+ * BOTH frame orders and demonstrated nothing about either.
+ *
+ * Halting here leaves exactly the state a real tear leaves: with the current
+ * order, a payload with no header (the frame is absent, replay stops clean);
+ * with the old order, a header with no payload (a record claiming something
+ * that never happened). That difference IS the fix, and this is what makes it
+ * observable.
+ *
+ * Compiled out entirely unless the flag is set, and the flag makes the build
+ * announce itself as not deployable. */
+static void wal_tear_point(uint64_t seq)
+{
+#ifdef SOTOS_WAL_TEAR_NTH
+    if (seq == (uint64_t)(SOTOS_WAL_TEAR_NTH)) {
+        printf("[wal] TEST TEAR · halting between the two writes of frame seq=%lu\n",
+               (unsigned long)seq);
+        /* Spin rather than exit, and rather than `cli; hlt`.
+         *
+         * An orderly exit would flush, and the torn state would never reach the
+         * disk -- which is the whole point. `cli; hlt` is privileged and would
+         * fault out of a seL4 userspace task, killing the box for a different
+         * reason than the one under test. Spinning stops all further writes and
+         * lets the gate kill QEMU on the marker above, which is the state a real
+         * power cut leaves. */
+        for (;;) { __asm__ volatile("pause" ::: "memory"); }
+    }
+#else
+    (void)seq;
+#endif
+}
+
 int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     if (!g_initialised) return -22;
     uint64_t cap = g_storage.ops->capacity_bytes(g_storage.backend_state);
@@ -161,6 +199,7 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
                                         g_wal_cursor + sizeof(hdr),
                                         rec, sizeof(*rec));
     if (rc < 0) return rc;
+    wal_tear_point(hdr.seq);            /* TEST ONLY · no-op unless built with it */
     rc = g_storage.ops->write_block(g_storage.backend_state,
                                     g_wal_cursor, &hdr, sizeof(hdr));
     if (rc < 0) return rc;
@@ -556,6 +595,7 @@ static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
     int rc = g_storage.ops->write_block(g_storage.backend_state,
                                         g_wal_cursor + sizeof(hdr), p, len);
     if (rc < 0) return rc;
+    wal_tear_point(hdr.seq);            /* TEST ONLY · no-op unless built with it */
     rc = g_storage.ops->write_block(g_storage.backend_state,
                                     g_wal_cursor, &hdr, sizeof(hdr));
     if (rc < 0) return rc;
