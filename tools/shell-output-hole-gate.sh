@@ -156,11 +156,19 @@ echo "  VOLUMEN · el invitado escribió ${FSIZE:-<none>} bytes de una vez (espe
   echo "INCONCLUSIVE · el archivo no mide lo esperado · la sonda no construyó lo"
   echo "               que dice construir, así que no se puede atribuir nada."
   exit 2; }
-if [ "$WANT" -gt 62464 ] && [ "$WANT" -le 65472 ]; then
-  echo "            dentro de la ventana (62464 < $WANT <= 65472)"
+# La cota baja se DERIVA de la trama, no se escribe a mano: cuando la cabecera
+# de frame crecio de 8 a 16 bytes (magic + CRC16) la trama paso de 1068 a 1076 y
+# la capacidad de in_p2c bajo de 61 a 60 trozos, o sea de 62464 a 61440 bytes de
+# texto plano. Un numero escrito a mano habria quedado viejo en silencio y el
+# gate seguiria diciendo "dentro de la ventana" sobre una ventana distinta.
+#   trama = HDR(16) + sello(4 + [1+1033+6] + 16) = 1076
+FRAME=$(( 16 + 4 + 1 + 1033 + 6 + 16 ))
+LOW=$(( 65472 / FRAME * 1024 ))
+if [ "$WANT" -gt "$LOW" ] && [ "$WANT" -le 65472 ]; then
+  echo "            dentro de la ventana ($LOW < $WANT <= 65472 · trama=$FRAME B)"
 else
   echo "INCONCLUSIVE · $WANT está FUERA de la ventana del desborde:"
-  echo "               <=62464 no desborda in_p2c · >65472 lapea shell_out."
+  echo "               <=$LOW no desborda in_p2c · >65472 lapea shell_out."
   echo "               Ajustá LINES/LINEW (hoy $LINES x $LINEW)."
   exit 2
 fi
