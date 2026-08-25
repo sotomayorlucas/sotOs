@@ -66,6 +66,43 @@ static void wal_maybe_checkpoint(void) {
     g_in_checkpoint = 0;
 }
 
+/* EXHAUSTION IS PERMANENT, SO ANNOUNCING IT PER-APPEND DROWNS THE LOG.
+ *
+ * Both append paths printed a line and emitted an audit event on EVERY rejected
+ * append. Since the WAL never wraps and never compacts, the first rejection is
+ * the last state it will ever be in, so those two grow without bound against a
+ * condition that does not change.
+ *
+ * Measured, and it destroyed the evidence: 33 of the 112 lines in a smoke run's
+ * serial log were this one line, and `just smoke` pipes the suite through
+ * `tail -5` -- so the recipe's five surviving lines were five copies of it and
+ * none of the suite's results. A log that drowns its own failure report is worse
+ * than one that says nothing.
+ *
+ * Announce once, count the rest, report the total where a total belongs (the
+ * flush). The audit event fires once too: the anomaly ring is bounded, so
+ * thousands of identical events push the real ones out. */
+static uint32_t g_full_drops     = 0;
+static int      g_full_announced = 0;
+
+static void wal_note_full(uint64_t cursor, uint32_t len, uint64_t cap, uint32_t kind) {
+    g_full_drops++;
+    if (g_full_announced) return;
+    g_full_announced = 1;
+    printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu kind=0x%x\n",
+           (unsigned long)cursor, len, (unsigned long)cap, kind);
+    /* Spell out what the operator cannot infer from "exhausted": that it does
+     * not recover, and that the guest is unaffected so nothing else will look
+     * wrong until the next boot. See docs/known-gaps.md §9. */
+    printf("[wal] PERSISTENCE OFF · no wrap and no compaction, so this does not "
+           "recover on its own. Nothing from here on survives a reboot, and the "
+           "guest sees a perfectly normal filesystem meanwhile. Further drops "
+           "are silent; the total is reported at flush.\n");
+    /* α · PR 9 · audit event · operator triages WAL exhaustion from
+     * anomaly-log.  arg0 = the cursor, so the operator sees the wrap point. */
+    sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, cursor);
+}
+
 /* Public getter · PR 3-4 writer hooks use this rather than the file-static. */
 uint64_t sotfs_wal_cursor(void) { return g_wal_cursor; }
 /* libsot · the WAL record sequence counter (== total records appended + 1) ·
@@ -193,12 +230,7 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     hdr.crc64 = sotfs_crc64(rec, sizeof(*rec));
 
     if (g_wal_cursor + hdr.len > cap) {
-        printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu\n",
-               (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap);
-        /* α · PR 9 · audit event · operator triages WAL exhaustion
-         * from anomaly-log.  arg0 = current cursor so the operator
-         * sees the wrap point. */
-        sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, g_wal_cursor);
+        wal_note_full(g_wal_cursor, hdr.len, cap, hdr.kind);
         return -28;
     }
 
@@ -362,6 +394,23 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
 
     printf("[wal] replay applied %u records · torn %u · last_seq=%lu cursor=%lu\n",
            applied, torn, (unsigned long)last_seq, (unsigned long)g_wal_cursor);
+
+    /* OCCUPANCY, at the one moment an operator is looking.
+     *
+     * Without this the only signal that the WAL is about to stop journalling
+     * forever is the first `capacity exhausted` -- which arrives AFTER the fact,
+     * and after which nothing recovers. The dev image in this tree reached
+     * 285212640 of 285212672 bytes and every boot since had journalled nothing,
+     * silently, because a full WAL changes nothing the guest can see. */
+    {
+        const uint64_t used   = g_wal_cursor - SOTFS_WAL_OFFSET;
+        const uint64_t region = SOTFS_WAL_REGION_BYTES;
+        const unsigned pct    = (unsigned)((used * 100u) / region);
+        printf("[wal] region %lu/%lu bytes used (%u%%)%s\n",
+               (unsigned long)used, (unsigned long)region, pct,
+               pct >= 90u ? " · WARN · near full, and there is no wrap or "
+                            "compaction · see docs/known-gaps.md §9" : "");
+    }
     return (int)applied;
 }
 
@@ -389,6 +438,13 @@ void sotfs_wal_flush(void) {
     extern void sotfs_blk_flush(void);
     sotfs_blk_flush();
     g_storage.ops->flush(g_storage.backend_state);
+
+    /* The total the per-append announcement stopped printing. Here rather than
+     * at each drop, because this is the one place that claims to be a durability
+     * boundary -- and if records were dropped, it is not one. */
+    if (g_full_drops)
+        printf("[wal] PERSISTENCE OFF · %u record(s) dropped since the WAL "
+               "filled · this flush guarantees nothing for them\n", g_full_drops);
 }
 
 /* sotfs_wal_kind_t → short name (for the replay export). */
@@ -488,20 +544,19 @@ uint64_t sotfs_wal_find_last_checkpoint(void) {
 
 /* --- per-kind emitters --- */
 
-/* EL LOG DECÍA QUE EL RECORD SE JOURNALEÓ AUNQUE EL APPEND LO HUBIERA
- * RECHAZADO.
+/* THE LOG SAID THE RECORD WAS JOURNALLED EVEN WHEN THE APPEND WAS REJECTED.
  *
- * Los 8 emisores appendean, descartan el retorno e imprimen su línea
- * incondicionalmente. Es la misma familia que el defecto que arregla el orden
- * del frame -- un registro que afirma algo que no pasó -- sólo que acá no es el
- * WAL sino la evidencia del operador. Y con el WAL lleno el rechazo es
- * PERMANENTE (ver sotfs_wal_append: sin wrap ni compactación), así que a partir
- * de ese punto las 8 líneas salen idénticas a las de una corrida sana mientras
- * no se graba absolutamente nada.
+ * All 8 per-kind emitters append, discard the return value, and print their line
+ * unconditionally. Same family as the defect the frame-order fix addresses -- a
+ * record asserting something that never happened -- except here it is not the
+ * WAL but the operator's evidence, which is where every gate reads from. And a
+ * full WAL rejects PERMANENTLY (see sotfs_wal_append: no wrap, no compaction),
+ * so from that point all 8 lines look exactly like a healthy run's while nothing
+ * whatsoever is being recorded.
  *
- * El tag vacío deja la línea de éxito BYTE POR BYTE como estaba, así que nada
- * que la grepee se mueve. El fallo se marca en el mismo lugar en vez de
- * imprimir la afirmación y desmentirla en la línea siguiente. */
+ * The empty tag leaves the success line BYTE FOR BYTE as it was, so nothing that
+ * greps it moves. The failure is marked in place rather than asserting it and
+ * retracting it on the next line. */
 static const char *wal_drop_tag(int rc) { return rc < 0 ? "NOT-LOGGED " : ""; }
 
 static void prep_header(sotfs_wal_record_t *rec, uint16_t kind, uint64_t tx) {
@@ -651,11 +706,9 @@ static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
     hdr.crc64 = sotfs_crc64(p, len);
 
     if (g_wal_cursor + hdr.len > cap) {
-        printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu kind=0x%x\n",
-               (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap, kind);
-        /* α · PR 9 · same audit event as the FS-record path · operator
-         * sees the wrap regardless of which writer hit the cap first. */
-        sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, g_wal_cursor);
+        /* Same helper as the FS-record path · the operator sees the wrap
+         * regardless of which writer hit the cap first, and sees it once. */
+        wal_note_full(g_wal_cursor, hdr.len, cap, kind);
         return -28; /* ENOSPC */
     }
 
