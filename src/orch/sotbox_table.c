@@ -16,6 +16,7 @@
 
 #include <orch/sotbox.h>
 #include <orch/proto.h>
+#include <sotos/pidrand.h>   /* PIDUNI · synthetic_pid -> display_pid is this map */
 #include <orch/arena.h>
 #include <vka/capops.h>
 #include <vka/object.h>      /* P2a · vka_free_object */
