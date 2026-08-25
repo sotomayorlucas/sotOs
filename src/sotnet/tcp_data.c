@@ -211,7 +211,29 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
             uint16_t lport = __builtin_bswap16(conn->local_port_be);
             int bridged = (lport == 80 || lport == 22 || lport == 443);
             int handed  = 0;
-            if (bridged) {
+            if (bridged && conn->state != TCP_STATE_ESTABLISHED) {
+                /* We have already sent FIN on this connection · do NOT hand its
+                 * bytes to the responder.
+                 *
+                 * This is the authoritative half of the SSH eviction fix. When
+                 * net-synth evicts a slot it asks orch to close the victim, but
+                 * the peer's next flight can already be in the air, and if it
+                 * reaches the responder it finds no slot, is given a fresh one,
+                 * and gets re-greeted -- a second "SSH-2.0" inside what the peer
+                 * believes is a cipher stream. Marking the victim refused in
+                 * net-synth narrowed the window but could not close it: that
+                 * list is a 16-entry ring and a busy boot evicts 21 times, so
+                 * the marks were overwritten before the slow peers spoke.
+                 * Measured -- one re-greet in one run of three, on a tree that
+                 * had the refusal.
+                 *
+                 * orch owns the socket, so orch is where the answer is not a
+                 * heuristic: after our FIN this connection has no application
+                 * left to deliver to. Counting it as `handed` consumes and ACKs
+                 * the segment rather than falling into the buffering branch
+                 * below, which has no reader and would collapse the window. */
+                handed = 1;
+            } else if (bridged) {
                 extern int orch_inbound_push(uint16_t, uint16_t, const uint8_t *, uint32_t);
                 handed = orch_inbound_push(conn->conn_id, lport, payload, (uint32_t)data_len);
             }

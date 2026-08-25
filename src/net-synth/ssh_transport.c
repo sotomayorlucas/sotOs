@@ -354,16 +354,22 @@ static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
          * stall this ladder has been chasing).  Enqueue BEFORE ssh_slot_init,
          * which overwrites conn_id.
          *
-         * And mark it REFUSED, which is not belt-and-braces -- it closes a race
-         * the close alone cannot. Between the eviction here and orch's FIN there
-         * are two hops (our close queue -> in_p2c -> orch's drain), and if the
-         * victim's next flight arrives inside that window it finds no slot,
-         * allocates a fresh one, and gets re-greeted: the exact corruption, just
-         * harder to hit. Measured -- five aged probes, four cleanly closed and
-         * ONE re-greeted, on a run where the previous one had scored five out of
-         * five. The refusal list already exists for precisely this reason on the
-         * saturation path, and its comment says why a refusal has to stick.
-         * An eviction has to stick for the same reason. */
+         * And mark it REFUSED, which NARROWS a race but does not close it.
+         * Between the eviction here and orch's FIN there are two hops (our close
+         * queue -> in_p2c -> orch's drain), and if the victim's next flight
+         * arrives inside that window it finds no slot, is given a fresh one, and
+         * gets re-greeted: the exact corruption, just harder to hit.
+         *
+         * This mark alone is NOT enough, and the measurement says so plainly.
+         * The list is a 16-entry ring and a busy boot evicts 21 times, so a
+         * slow peer's mark is overwritten before it speaks -- one re-greet in
+         * one run of three, on a tree that already had this line. Enlarging the
+         * ring would be an arbitrary constant hiding in the wrong file.
+         *
+         * The authoritative half lives in orch, which owns the socket: once it
+         * has sent FIN it stops handing that connection's bytes to us at all
+         * (src/sotnet/tcp_data.c). This stays as the cheap first line of
+         * defence for the frames already in the ring when the eviction happens. */
         ssh_refused_add(g_ssh[victim].conn_id);
         ssh_close_enqueue(g_ssh[victim].conn_id);
     }
