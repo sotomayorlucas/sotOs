@@ -1603,6 +1603,22 @@ replay makes before any append can change it — so the first boot is the only b
 that can cut, both orders reboot to completion, and the only surviving difference
 is whether the replay reports a torn record. That is the assertion.
 
+A fourth run was still needed: the arming message started with the same `TEST
+TEAR` prefix the gate greps to detect the cut, so the wait loop matched the
+*mount-time* line and killed QEMU a second after mount — a kill at an arbitrary
+instant, which is precisely what the injector exists to replace. The marker is
+now `TEAR-ARM` and the gate anchors on the full phrase `halting between the two
+writes`. With that, every assertion but the one under test passes identically in
+both legs:
+
+| leg | CORTÓ | UN-TIRO | MONTA | SIN-TORN | rc |
+|---|---|---|---|---|---|
+| DESPUÉS · header last | at frame seq=6 | ✓ | ✓ LISTEN | **0 torn** | **0 PASS** |
+| ANTES · header first | at frame seq=6 | ✓ | ✓ LISTEN | **1 torn** | **1 FAIL** |
+
+Four attempts, and three of them were measuring the instrument rather than the
+defect. Each failed green looked exactly like a real one.
+
 ### 9b · deleting a file never returned its blocks to the bitmap
 
 The roadmap said "the bitmap is not reset when it should be". The opposite: the
