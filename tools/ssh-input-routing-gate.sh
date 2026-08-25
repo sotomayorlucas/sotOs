@@ -67,11 +67,11 @@ ASK=/tmp/sotos-askpass.sh; printf '#!/bin/sh\necho %s\n' "$PASSWD" > "$ASK"; chm
 sess() {                 # $1 = tag, $2 = stagger seconds
   local tag=$1 wait=$2
   ( sleep "$wait"
-    printf 'echo ROUTE-%s-alive\n' "$tag";        sleep 6
-    printf 'echo %s > /tmp/mark-%s\n' "$tag" "$tag"; sleep 6
-    printf 'echo ROUTE-%s-sees $(cat /tmp/mark-* 2>/dev/null | tr "\\n" ",")\n' "$tag"; sleep 8
+    printf 'echo ROUTE-%s-alive\n' "$tag";        sleep 10
+    printf 'echo %s > /tmp/mark-%s\n' "$tag" "$tag"; sleep 10
+    printf 'echo ROUTE-%s-sees $(cat /tmp/mark-* 2>/dev/null | tr "\\n" ",")\n' "$tag"; sleep 18
     printf 'exit\n'; sleep 2 ) | \
-    timeout 90 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+    timeout 160 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
     ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
     -o PreferredAuthentications=password -o PubkeyAuthentication=no \
     -o NumberOfPasswordPrompts=3 -o ConnectTimeout=15 root@127.0.0.1 \

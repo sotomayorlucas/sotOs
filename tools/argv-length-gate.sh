@@ -83,10 +83,18 @@ mkcmd() {                       # $1 = exact total length of the -c argument
   printf 'python3 -u -c "print(1/0)" 2>&1\n'; sleep 8
   for L in $LENS; do
     printf 'python3 -u -c "%s" 2>&1\n' "$(mkcmd "$L")"
-    sleep 10
+    sleep 12
   done
+  # The LAST rung needs more than the inter-rung gap. Every earlier command has
+  # the next one's 12 seconds behind it before anything closes; the last has
+  # only its own, and CPython here is a heavy 128 MiB box that takes a while to
+  # get to its first print. A 1000-byte rung that ran fine mid-ladder was
+  # reported as "never ran" purely for being last -- the spawn log said
+  # argc=4 (so the program was there) and .ash_history said 1022 (so busybox
+  # accepted the whole line). Nothing was wrong except the clock.
+  sleep 25
   printf 'exit\n'; sleep 3
-} | timeout 220 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+} | timeout 300 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
   ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   -o PreferredAuthentications=password -o PubkeyAuthentication=no \
   -o NumberOfPasswordPrompts=3 -o ConnectTimeout=15 root@127.0.0.1 2>/dev/null > "$OUT/client.log"
