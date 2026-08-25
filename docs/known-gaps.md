@@ -1432,6 +1432,125 @@ not manifest. Over a tap device with a slow or silent gateway it opens wide.
 Fixed and stated, not demonstrated; a gate for it needs a link where the gateway
 can be made to stall.
 
+## 8 · FIXED · the data plane
+
+Four fixes, and two of the three premises the roadmap started from turned out to
+be wrong. That is worth stating up front, because in both cases fixing what was
+asked would have bought less than fixing what the measurement showed.
+
+### 8a · the SHELL_OUT pump could overflow in_p2c on its own
+
+Arithmetic, not a race. Each 1024-byte plaintext chunk leaves as an encrypted
+CHANNEL_DATA: payload 1+4+4+1024 = 1033, sealed to 4+1040+16 = 1060, plus the
+frame header. At 65472/1068 = 61.3, in_p2c held at most 61 chunks = 62464 bytes
+of plaintext — while shell_out holds 65472. **Draining a full shell_out
+overflowed in_p2c even when in_p2c started empty**: the cipher's expansion factor
+is greater than one and the two rings are the same size.
+
+The symptom is worse than the hole it was hunted for. A lapped in_p2c loses
+whole FRAMES, and each frame is a complete SSH binary packet, so `seq_out`
+desynchronises and the client fails the MAC on the next one. Measured:
+
+    ANTES    HOLE_SIZE=64000 · ssh_dispatch_run_fatal: message authentication
+             code incorrect            (the session dies)
+    DESPUÉS  1600 of 1600 lines, consecutive
+
+A server that corrupts its own encrypted stream is a bigger tell than one that
+swallows part of an `ls`.
+
+Checking room BEFORE the pull is what makes the fix free: `g_shell_out_rd[si]` is
+net-synth's own memory, so leaving the bytes in shell_out costs nothing — the
+cursor does not advance and the next poll pass takes them. What was NOT done, on
+purpose: refusing at the push. All ten push sites discard the return value, so a
+bare refusal would only move a silent hole to a silent truncation.
+
+**Getting the gate to reproduce it took a second attempt, and the first one is
+the lesson.** 4000 `echo` lines passed in BOTH directions — each echo is a small
+write() and orch wakes net-synth between them, so shell_out never accumulates.
+The window is ~3 KiB wide: below 61440 nothing overflows, above 65472 shell_out
+laps directly (a different defect, deferred). The probe now builds its output
+into a FILE — those writes go to sotfs, not the ring — and emits it with a single
+64000-byte `dd`.
+
+### 8b · garbage could look like a frame
+
+The roadmap asked for magic + version + CRC16 of the payload. Mis-apportioned:
+the expensive part buys least, and the one-line part that buys most was missing.
+
+**The one line.** The lap handler resynchronised to `w - BYTEPIPE_DATA_BYTES`, an
+arbitrary byte offset that almost never lands on a frame boundary — so the next
+header read was whatever bytes sat there, and a plausible length delivered a
+fabricated frame carrying whatever conn_id those bytes held. But `w` IS a frame
+boundary on these rings, demonstrably: in_c2p and in_p2c are the only framed
+rings, both producers write exclusively through `bytepipe_push_frame`, and that
+does ONE push whose release-store publishes `w` only after the bytes are down.
+Verified: no raw `bytepipe_push` against either ring exists in src/.
+
+It costs nothing, either. The garbage header already failed the length check
+99.9985% of the time, so the effective behaviour ALREADY was "jump to w" — with a
+1.5e-5 chance of fabricating a frame first. The line makes deterministic what was
+already the common case.
+
+**The magic** is not for the lap (the line closes that) but to make the
+"incomplete payload" branch decidable: without it, `avail < HDR + len` cannot
+distinguish a legitimately partial frame from a garbage length, so a
+plausible-but-large len PARKS the ring until enough bytes arrive to fabricate a
+frame from them.
+
+**The CRC covers the HEADER only.** The header is what gets misread; the payload
+is not. That is ~150 constant cycles per frame instead of a pass over every byte
+on the path each keystroke already takes, to protect bytes no misparse reaches.
+
+Measured on the host test: 4096 of 4096 planted garbage headers were delivered
+as frames against the old tree, none against this one. (The 100% is because the
+test plants a plausible length on purpose; for truly random bytes the rate is
+~1 in 65500 per lap.)
+
+### 8c · the `%` was never a division
+
+Premise false, and the measurement found something better. `BYTEPIPE_DATA_BYTES`
+is a compile-time constant, so gcc -O2 lowers the modulo to a reciprocal-multiply
+— five uops, no `div` anywhere. And making the size a power of two does NOT turn
+the loop into a memcpy; at -O2 and -O3 it stays scalar.
+
+    chunk   65472 loop   65536 loop   65472 two-memcpy
+        1        11.2         11.4         26.2   <- memcpy LOSES here
+     1024         3.5          1.9          0.114
+     4096         3.7          1.7          0.100
+
+The power of two is worth ~1.9x; the two-memcpy rewrite is worth ~28x and needs
+no layout change at all. The cost was the SHAPE of the loop. The small-n fast
+path is not a micro-optimisation: at n=1 memcpy is twice as slow, and n=1 is
+real — the guest console writes a byte at a time.
+
+### 8d · the ring size was a CORRECTNESS bug, not a performance one
+
+`offset(p) = (p mod 2^32) mod D`. The ring needs two positions IN FLIGHT (less
+than D apart) to never share an offset. With D = 65472 that broke exactly at the
+wrap:
+
+    offset(2^32 - 4096) = (2^32 - 4096) mod 65472 = 0
+    offset(2^32)        = 0            mod 65472 = 0
+
+4096 bytes apart instead of 65472 — so a byte written and not yet read was
+overwritten 4096 bytes later. Four GiB through one ring is a long session, not an
+impossible one, and nothing would have reported it. Measured with 60000 bytes in
+flight across the boundary: **4080 corrupted bytes at D=65472, zero at D=65536**,
+matching the predicted shift.
+
+The layout is now exact rather than leftover — a 4 KiB header page plus 64 KiB of
+data is 17 pages with nothing wasted and `data[]` page-aligned. The odd 65472
+came from stealing 64 header bytes out of a 16-page region. Two `_Static_assert`s
+now guard it: that the struct FITS the mapped region (raising the size without
+raising the page count would put the tail of `data[]` outside the mapped frames —
+a guest-side page fault, silent at compile time), and that the size is a power of
+two, with the reason in the message.
+
+**My probe failed to reproduce this at first too**: it pushed and pulled in
+lockstep, so nothing was ever in flight across the boundary, and it reported zero
+corruption against the OLD size. A green that meant nothing. The defect needs
+data held across the wrap, which is the whole point of the property.
+
 ## Reproducing
 
 ```
