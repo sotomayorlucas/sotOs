@@ -1171,24 +1171,39 @@ Last-Modified epoch, and 0x698c9a30 = 1770822192 is a **Wednesday**. A
 fingerprinter that recomputes the weekday from the ETag catches it in one
 request. Only the weekday name was wrong.
 
-**A drift scare that was the instrument, not the clock.** The first green run
-read 79 s of `Date` movement across a nominal 70 s sleep, which looks like a 13%
-fast clock — a tell worth minutes per hour against the attacker's own watch. It
-was not. The comparison was against the *nominal* gap; measuring the host's
-actual elapsed time around the two fetches gives 75 s of guest against 73 s of
-host. And even that 2 s is inside the measurement's own resolution: `Date`
-carries whole seconds, so two readings quantise to ±2 s all by themselves, which
-on a 73 s window is ±2.7%.
+**OPEN · the clock runs ~1.6% fast**, and how that number was arrived at is the
+part worth keeping.
 
-The lesson is in the tolerance, not the number. The gate's first band was a
-picked ±2% — finer than the instrument can resolve, so it failed on rounding and
-would have sent someone hunting a calibration bug that is not there. The band is
-now derived: 2 s of quantisation plus 0.5% of the window. A longer window
-tightens it on its own (`GAP=600` → ~0.83%), which is the honest way to demand
-more — measure better rather than write a smaller number.
+The first reading was 79 s of `Date` movement across a *nominal* 70 s sleep —
+about 13%, which would be minutes per hour against the attacker's own watch.
+That was wrong: the comparison was against the nominal gap rather than the
+host's actual elapsed time. Measuring the host around the two fetches gave 75 s
+guest / 73 s host, and the obvious next conclusion — "2 s, that's nothing" — was
+wrong too. `Date` carries whole seconds, so two readings quantise to ±2 s by
+themselves; on a 73 s window the measurement simply could not resolve the
+question either way.
 
-The host's nominal TSC is 2995.202 MHz and the kernel's PIT calibration reports
-2995000000, consistent with a rate that is simply correct.
+The gate's first tolerance band was a picked ±2%, finer than the instrument
+could resolve, so it failed on rounding. Replacing it with a DERIVED band — 2 s
+of quantisation plus 0.5% of the window — and then lengthening the window is
+what settled it:
+
+    ventana  73 s : invitado 75 s  · +2 s · dentro de ±2.4 s → no resuelve
+    ventana 310 s : invitado 315 s · +5 s · cota 3 s        → RESUELVE
+
+Both readings are consistent with the same ~1.6% fast clock (73 × 0.016 ≈ 1 s,
+310 × 0.016 ≈ 5 s). That is ~58 seconds per hour: far from the 13% first
+feared, and far from harmless — a long-lived session is a long-lived
+measurement, which is exactly the tell the fixed string was chosen to avoid.
+
+Cause not yet identified. The host's nominal TSC is 2995.202 MHz and the
+kernel's PIT calibration reports 2995000000, so a 1.6% error does not come from
+those two disagreeing. Whether it is a WSL2/KVM TSC-scaling artefact or a real
+error in `lucas_now_realtime` — which drives the guest's own `date` as well —
+needs a measurement on the target hardware.
+
+The method is the transferable part: demand more by measuring better, not by
+writing a smaller number. `GAP=600` tightens the band to ~0.83% on its own.
 
 Gate: `tools/http-date-gate.sh` — asserts the Date advances, that each weekday
 matches its own date (`date(1)` parses ignoring the weekday, so it must be

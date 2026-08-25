@@ -45,10 +45,31 @@
 # old connection and refusing the new one. What was actually broken is that an
 # eviction was SILENT.
 #
-# For the probes to observe any of this they must AGE AND THEN SPEAK: it is the
-# late flight that meets the reinitialised slot and draws the second banner. The
-# first version of this gate had them go quiet forever, so the defect could only
-# ever be inferred from the server's own log.
+# THE PROBES MUST BE SLOW, NOT SILENT -- and getting that wrong cost four
+# "fixes" to a defect this gate was never reproducing.
+#
+# Three versions had the probes send their identification line and then go quiet
+# for ~100 s. None of them ever drew a second banner, and the serial says why:
+#
+#     [tcp-timer] conn=3 idle 30001 ticks (no progress) · stuck/abandoned · RST + free
+#
+# There is a no-progress reaper. The probes were dead before their turn to
+# speak, and a dead connection cannot be re-greeted. What they read afterwards
+# was their OWN initial greeting arriving late -- exactly 1109 bytes starting at
+# the first byte of the banner, which is not what a re-greet looks like.
+#
+# The server's own log settles it independently: it prints one line per greeting
+# emitted, and counting connections greeted more than once across six runs --
+# including two with the eviction defect deliberately restored -- gives ZERO
+# every time, at 21 evictions per run.
+#
+# So the probes now DRIBBLE their identification line one byte at a time. That
+# is progress for TCP (no reaper) and still IDSENT for SSH (still a victim), and
+# it is what a genuinely slow handshake looks like -- which is what production
+# had. The client-side count is cross-checked against the server log, and the
+# two must agree or the gate reports INCONCLUSIVE: a disagreement between two
+# independent instruments is a result too, and better than picking the one that
+# confirms what you expected.
 #
 # Exit: 0 PASS · 1 FAIL · 2 INCONCLUSIVE · 3 BLOCKED
 set -uo pipefail
@@ -102,36 +123,36 @@ AGE=${AGE:-100}
 python3 - "$PORT" "$HOLDERS" "$OUT" "$AGE" <<'PY' &
 import socket, sys, time
 port, n, out, age = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+
+# UN HANDSHAKE LENTO DE VERDAD, no un socket callado.
+#
+# Las tres versiones anteriores mandaban la linea de identificacion entera y se
+# quedaban quietas ~100s. Nunca reprodujeron el defecto, y el serial dice por que:
+#
+#     [tcp-timer] conn=3 idle 30001 ticks (no progress) . stuck/abandoned . RST + free
+#
+# Hay un reaper de conexiones sin progreso. Las sondas quedaban muertas ANTES de
+# hablar, asi que lo que leian despues no era un re-saludo sino su propio saludo
+# inicial llegando tarde -- exactamente 1109 bytes empezando en el primer byte
+# del banner. Contado en seis corridas, incluidas dos con el defecto restaurado
+# a proposito, el log del servidor reporta CERO conexiones saludadas dos veces.
+#
+# Un handshake lento REAL manda bytes: por eso envejece sin ser reapeado y sigue
+# sin completar el saludo. Se gotea la linea de identificacion de a un byte, que
+# es progreso para TCP y sigue siendo IDSENT para SSH. Y se lee despues de cada
+# goteo: si la ranura fue desalojada, el SIGUIENTE byte dispara el re-saludo en
+# ese mismo instante, sin esperar al final.
+ID   = b'SSH-2.0-sotOsHoldProbe\r\n'
+STEP = 10                       # segundos entre bytes . por debajo del reaper
+
 socks = []
 for i in range(n):
     try:
         s = socket.create_connection(('127.0.0.1', port), timeout=10)
-        s.settimeout(2)
-        # DRENAR EL SALUDO ENTERO, no los primeros 256 bytes.
-        #
-        # El saludo del servidor es ID + KEXINIT: 1109 bytes. La primera versión
-        # leía recv(256) y dejaba ~850 en el buffer del socket, así que la
-        # lectura de después del poke devolvía ESA COLA y la sonda reportaba
-        # 'respondio' -- indistinguible de una respuesta nueva. Las cinco sondas
-        # de la corrida ANTES salieron así: el desalojo temprano ocurrió, el
-        # re-saludo ocurrió, y el gate no vio ninguno de los dos.
-        # Drenar HASTA QUE SE CALLE, no hasta la primera lectura corta.
-        #
-        # orch segmenta a TCP_TX_BUF_SIZE = 256 bytes, así que el saludo de 1109
-        # llega en cinco pedazos y un corte por `len(chunk) < 4096` dispara en el
-        # primero, dejando ~850 bytes en el buffer. Esa fue la segunda versión de
-        # este bloque y falló idéntico a la primera: la lectura de después del
-        # poke devolvía la cola del saludo y la sonda reportaba 'respondio' con
-        # cero saludos nuevos, en un árbol donde el re-saludo sí ocurría.
-        # Presupuesto GENEROSO y el resultado ANOTADO.
-        #
-        # 1.5s no alcanza: el saludo lo dispara el frame de ESTABLISHED y el box
-        # todavía está arrancando cuando las sondas conectan. Si el drenaje
-        # expira con CERO bytes, el saludo inicial llega después y se lee tras el
-        # poke -- 1109 bytes que empiezan en "SSH-2.0", indistinguible de un
-        # re-saludo si nadie anotó cuánto se drenó antes. Eso pasó: cuatro
-        # sondas reportadas como re-saludadas con exactamente 1109 bytes, que es
-        # el tamaño exacto del saludo inicial.
+        # Drenar el saludo entero con presupuesto generoso, y ANOTAR cuanto.
+        # El saludo lo dispara el frame de ESTABLISHED y el box todavia esta
+        # arrancando cuando las sondas conectan; un drenaje corto expira con
+        # cero bytes y todo lo que llegue despues queda sin atribucion.
         s.settimeout(3)
         seen = b''
         t_end = time.time() + 12
@@ -139,77 +160,69 @@ for i in range(n):
             try:
                 chunk = s.recv(4096)
             except Exception:
-                if seen: break                 # ya saludó y se calló · listo
-                continue                       # todavía no saludó · seguir esperando
-            if not chunk: break                # EOF
+                if seen: break
+                continue
+            if not chunk: break
             seen += chunk
-        s.settimeout(2)
         drained = len(seen)
-        s.sendall(b'SSH-2.0-sotOsHoldProbe\r\n')   # queda en IDSENT y no avanza
-        socks.append([s, seen, 'abierto', drained])
+        s.setblocking(False)
+        s.sendall(ID[:1])                      # primer byte . entra en IDSENT
+        socks.append({'s': s, 'sent': 1, 'rx': b'', 'estado': 'abierto',
+                      'drenado': drained})
     except Exception as e:
         print('holder %d: %s' % (i, e))
     time.sleep(0.2)
 print('holders abiertos: %d' % len(socks))
 
-# Envejecen mientras las sesiones reales saturan el pool y los desalojan.
-time.sleep(age)
+def sip(h):
+    """Lectura no bloqueante . acumula lo que haya sin frenar el goteo."""
+    try:
+        while True:
+            c = h['s'].recv(4096)
+            if not c:
+                h['estado'] = 'cerrado'        # EOF limpio
+                return
+            h['rx'] += c
+    except BlockingIOError:
+        return
+    except Exception:
+        h['estado'] = 'cerrado'                # RST
 
-# Y ENTONCES HABLAN. Esto es lo que faltaba: un handshake lento de verdad manda
-# su KEXINIT tarde, y ES ESE ENVÍO el que destapa el desalojo. Un sondeo que se
-# queda callado para siempre nunca lo dispara, así que el gate sólo podía medir
-# el proxy de fase en el log del servidor en vez del daño en el cliente.
-#
-# Contra el árbol viejo la ranura ya fue reinicializada, así que el servidor
-# trata esta conexión como nueva y RE-SALUDA: el cliente recibe un segundo
-# "SSH-2.0-..." dentro de lo que cree que es una sesión cifrada, y lee "SSH-"
-# como longitud de paquete. Es exactamente el defecto de producción.
-#
-# Contra el árbol arreglado el desalojo ya cerró la conexión, así que este envío
-# falla o la lectura devuelve EOF de inmediato.
-poke = b'\x00\x00\x00\x0c\x0a\x14' + b'\x00' * 10
+# Goteo + escucha mientras las sesiones reales saturan el pool y desalojan.
+t_stop = time.time() + age
+while time.time() < t_stop:
+    time.sleep(STEP)
+    for h in socks:
+        if h['estado'] == 'cerrado':
+            continue
+        sip(h)
+        if h['estado'] == 'cerrado':
+            continue
+        if h['sent'] < len(ID) - 2:            # nunca completar el CRLF
+            try:
+                h['s'].sendall(ID[h['sent']:h['sent'] + 1])
+                h['sent'] += 1
+            except Exception:
+                h['estado'] = 'cerrado'
+
 for h in socks:
-    s = h[0]
-    try:
-        s.sendall(poke)
-    except Exception:
-        h[2] = 'cerrado'                       # RST/EPIPE cuenta como cierre
-        continue
-    s.settimeout(20)
-    # h[1] pasa a ser SÓLO lo recibido DESPUÉS del poke. Contar sobre el total
-    # acumulado obligaría a saber cuántos saludos hubo antes, y ese número no
-    # está garantizado: si el recv inicial expira, el basal es 0 y un re-saludo
-    # da 1, que un umbral de ">1" lee como sano. Acá cualquier "SSH-2.0" que
-    # llegue después de que la conexión ya arrancó es, por sí solo, la falla.
-    h[1] = b''
-    try:
-        chunk = s.recv(4096)
-        if chunk == b'':
-            h[2] = 'cerrado'                   # EOF limpio · lo correcto
-        else:
-            h[1] = chunk
-            h[2] = 'respondio'
-    except socket.timeout:
-        h[2] = 'colgado'                       # ni respuesta ni cierre
-    except Exception:
-        h[2] = 'cerrado'
+    if h['estado'] != 'cerrado':
+        sip(h)
+    if h['estado'] == 'abierto':
+        h['estado'] = 'respondio' if h['rx'] else 'colgado'
 
 with open(out + '/holders.txt', 'w') as f:
     for i, h in enumerate(socks):
-        # Un "SSH-2.0" en una conexión YA INICIADA es la corrupción vista desde
-        # afuera: el servidor volvió a saludar sobre una sesión en curso.
-        saludos = h[1].count(b'SSH-2.0')
-        # Los dos últimos campos son DIAGNÓSTICO, no aserción: cuántos bytes
-        # llegaron después del poke y con qué empiezan. Dos versiones de este
-        # bloque leyeron mal el buffer y las dos veces hubo que adivinar qué
-        # había recibido la sonda porque no lo anotaba. Ahora lo anota.
-        pref = h[1][:24].hex() if h[1] else '-'
-        # El campo `drenado` es el que faltaba. Una sonda que drenó CERO bytes
-        # no vio su saludo inicial, así que lo que reciba después del poke puede
-        # ser ese saludo llegando tarde y no un re-saludo. Sin este número los
-        # dos casos son idénticos en el transcripto.
-        f.write('%d %d %s %d %s %d\n' % (i, saludos, h[2], len(h[1]), pref, h[3]))
-        try: h[0].close()
+        # Un "SSH-2.0" recibido DESPUES del saludo inicial ya drenado es la
+        # corrupcion vista desde afuera. El campo `drenado` es lo que hace la
+        # afirmacion atribuible: una sonda que drenó cero no vio su saludo, asi
+        # que lo que reciba despues puede ser ese saludo llegando tarde.
+        saludos = h['rx'].count(b'SSH-2.0')
+        pref = h['rx'][:24].hex() if h['rx'] else '-'
+        f.write('%d %d %s %d %s %d %d\n' % (i, saludos, h['estado'],
+                                            len(h['rx']), pref, h['drenado'],
+                                            h['sent']))
+        try: h['s'].close()
         except Exception: pass
 print('holders evaluados: %d' % len(socks))
 PY
