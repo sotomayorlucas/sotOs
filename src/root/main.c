@@ -1605,12 +1605,14 @@ int main(void)
          * 120 words. See the note over ORCH_OP_BOOTSTRAP_TAIL in proto.h for
          * what the three lost fields cost. Tail first, head second: orch's
          * existing BOOTSTRAP handler then completes the struct in place. */
+        size_t tail_sent = 0;
         if (ORCH_BS_TAIL_WORDS > 0 && !SOTOS_BOOTSTRAP_TAIL_SUPPRESSED) {
             seL4_SetMR(0, (seL4_Word)ORCH_BS_HEAD_WORDS);      /* word offset */
             for (size_t i = 0; i < ORCH_BS_TAIL_WORDS; ++i)
                 seL4_SetMR(1 + i, src[ORCH_BS_HEAD_WORDS + i]);
             seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP_TAIL, 0, 0,
                                                     ORCH_BS_TAIL_WORDS + 1));
+            tail_sent = ORCH_BS_TAIL_WORDS;
         }
         size_t head = nwords > ORCH_BS_HEAD_WORDS ? ORCH_BS_HEAD_WORDS : nwords;
         for (size_t i = 0; i < head; ++i) {
@@ -1621,8 +1623,12 @@ int main(void)
         seL4_Call(orch_ep, bs_info);
         printf("[root] BOOTSTRAP delivered (%u untypeds, %zu words)\n",
                bs.untyped_count, nwords);
+        /* tail_sent, NOT the constant. The constant says what the struct NEEDS;
+         * only the counter says what left. A gate that reads the constant here
+         * passes against a build that sends no tail at all -- which is exactly
+         * the mutant it is supposed to catch. */
         printf("[root] BOOTWIRE head=%zu tail=%zu total=%zu msgmax=%d\n",
-               head, (size_t)ORCH_BS_TAIL_WORDS, nwords, (int)seL4_MsgMaxLength);
+               head, tail_sent, nwords, (int)seL4_MsgMaxLength);
     }
 
     /* L3b-T6: Demo #1 · busybox sh -c "ls /etc | grep passwd"
