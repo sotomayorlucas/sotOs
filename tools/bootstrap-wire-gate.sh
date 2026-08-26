@@ -82,8 +82,13 @@ if [ ! -s "$L" ]; then echo "[bs-wire] INCONCLUSIVE · el arranque no dejó log"
 # como cola perdida con la cola perfectamente entregada. El dato lo publican
 # TRES lineas independientes (root, la confirmacion de orch al aparcarla, y el
 # resumen de orch), y se toma el MAXIMO sobre todas las apariciones de cada
-# campo: un desgarro puede achicar un numero, nunca agrandarlo.
-mx() { LC_ALL=C grep -ao "$1" "$L" 2>/dev/null | grep -o '[0-9]\+' | sort -n | tail -1; }
+# campo, ACOTADO al rango plausible. Los dos sentidos importan: un desgarro
+# puede partir un numero (lo achica) y tambien pegar los digitos de la linea
+# siguiente (lo agranda) -- medido, "orch_slot=47" salio como
+# "orch_slot=4700000" y el gate reporto una frontera rota que no existia. El
+# CSpace de orch son 14 bits, asi que cualquier valor >= 16384 no es un slot.
+ORCH_CSPACE_SLOTS=16384
+mx() { LC_ALL=C grep -ao "$1" "$L" 2>/dev/null | grep -o '[0-9]\+' | awk -v c=$ORCH_CSPACE_SLOTS '$1<c' | sort -n | tail -1; }
 
 TOTAL=$(mx 'total=[0-9]*')
 [ -n "${TOTAL:-}" ] || TOTAL=$(LC_ALL=C grep -ao "of [0-9]* words" "$L" | grep -o '[0-9]\+' | sort -n | tail -1)
@@ -118,6 +123,7 @@ for pat in 'orch_slot=[0-9]*' 'ntf_orch=[0-9]*' 'irqh_orch=[0-9]*' 'pith_orch=[0
     while read -r v; do
         n=$(echo "$v" | grep -o '[0-9]\+')
         [ -n "$n" ] || continue
+        [ "$n" -lt "$ORCH_CSPACE_SLOTS" ] || continue   # digitos pegados por un desgarro
         if [ "$n" -gt "$MAX" ]; then MAX=$n; WHO=$(echo "$v" | cut -d= -f1); fi
     done < <(LC_ALL=C grep -ao "$pat" "$L" 2>/dev/null)
 done

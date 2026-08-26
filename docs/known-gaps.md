@@ -973,7 +973,7 @@ That this is reachable is not hypothetical: `fault_loop.c`'s own comment names
 the case — "exec failed → glibc spawn helper _exit()s". That is `posix_spawn`
 with a bad path, from any shell.
 
-### 5e · PARTLY FIXED · badges were not principals
+### 5e · FIXED · badges were not principals, and three holders were root
 
 `BADGE_ANOMALY_OP_SET_TIER` `0xA009` is minted into **both** anomaly
 (`root/main.c:724`) and orch (`:928`) — deliberately, per the comment at
