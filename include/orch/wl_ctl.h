@@ -40,19 +40,36 @@
 #define WL_SCANOUT_VA       0x71000000UL
 #define WL_POOL_VA(id)      (WL_POOL_VA_BASE + (uintptr_t)(id) * WL_POOL_VA_STRIDE)
 
-/* Compositor CSpace. 13 bits = 8192 slots, set by root when it configures the
- * process. Sized so a pool window is the FULL ORCH_SHM_MAX_FRAMES: at 12 bits
- * the windows would have to be 512 and a pool above 2 MiB would arrive half
- * mapped, which is the kind of partial state that reads as working. */
-#define WL_CNODE_BITS       13
+/* Compositor CSpace. The DEFAULT 12 bits = 4096 slots, and that is a measured
+ * constraint rather than a preference: raising it to 13 aborted root during the
+ * NEXT process spawn with sel4utils' "VSPACE RECURSION ON MALLOC" guard. Root's
+ * allocator sits on a cliff here -- the same one that starved sotOs-shell when
+ * untypeds were taken from it for this process -- and 128 KiB more of CNode is
+ * enough to go over it. Living inside 4096 slots is cheaper than moving root's
+ * cliff, and the cost is bounded and stated below.
+ *
+ * The map is static and disjoint, so a hostile client cannot drive it: pool id N
+ * always lands in pool N's slots. Nothing to leak, nothing to exhaust.
+ *
+ *   12 ..  255   bump      · paging structures the compositor retypes (~12 used)
+ *  256 .. 1279   scanout   · 1024 pages = 4 MiB · 1280x800x4 is 1000 pages
+ * 1280 .. 4095   pools     · 4 windows of 704 pages = 2.75 MiB each
+ *
+ * THE COST, stated because a partial mapping reads as working: orch allows a
+ * pool of up to ORCH_SHM_MAX_FRAMES (4 MiB) and a window here holds 704 pages.
+ * A pool above 2.75 MiB is REFUSED WHOLE, not mapped half -- the caller then
+ * forwards create_pool raw and the compositor tracks it as unmappable, which is
+ * a path that already existed. Measured, the largest pool a real client asked
+ * for is 250 pages (gtk3-demo, 1000 KiB), so the headroom is ~2.8x. */
+#define WL_CNODE_BITS       12
 #define WL_MAX_POOLS        4                     /* = ORCH_SHM_MAX_POOLS */
-#define WL_POOL_SLOTS       1024                  /* = ORCH_SHM_MAX_FRAMES */
 #define WL_RECV_SLOT        11                    /* landing slot · last of root's */
-#define WL_BUMP_SLOT_FIRST  12                    /* paging structures the compositor retypes */
-#define WL_BUMP_SLOT_END    1024
-#define WL_POOL_SLOT_BASE   1024
+#define WL_BUMP_SLOT_FIRST  12
+#define WL_BUMP_SLOT_END    256
+#define WL_SCANOUT_SLOT_BASE 256
+#define WL_SCANOUT_SLOTS    1024
+#define WL_POOL_SLOT_BASE   (WL_SCANOUT_SLOT_BASE + WL_SCANOUT_SLOTS)   /* 1280 */
+#define WL_POOL_SLOTS       704
 #define WL_POOL_SLOT(id, i) (WL_POOL_SLOT_BASE + (id) * WL_POOL_SLOTS + (i))
-#define WL_SCANOUT_SLOT_BASE (WL_POOL_SLOT_BASE + WL_MAX_POOLS * WL_POOL_SLOTS)  /* 5120 */
-#define WL_SCANOUT_SLOTS    1024                  /* 4 MiB · 1280x800x4 is 1000 pages */
 
 #endif /* SOTOS_ORCH_WL_CTL_H */
