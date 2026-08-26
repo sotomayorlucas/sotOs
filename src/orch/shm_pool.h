@@ -16,7 +16,6 @@ int  orch_shm_pool_alloc(size_t size, uint32_t owner);
 int  orch_shm_pool_grow(int id, size_t new_size);   /* extend frames + live mappings */
 uintptr_t orch_shm_pool_map_guest(int id, vspace_t *guest_vspace, uintptr_t base, size_t want_size);
 uintptr_t orch_shm_pool_send_to_compositor(int id, seL4_CPtr wl_ep);
-uintptr_t orch_shm_pool_map_compositor(int id, seL4_CPtr comp_pd, uintptr_t base);
 size_t orch_shm_pool_size(int id);
 size_t orch_shm_pool_nframes(int id);
 /* M4 · pool lifetime/refcount (see shm_pool.c). */

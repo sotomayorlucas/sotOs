@@ -3115,8 +3115,7 @@ seL4_CPtr orch_wayland_ctl_ep(void) { return g_wayland_ctl_ep; }
 /* L13-A1 · compositor page-directory (PML4) cap minted by root into orch's
  * CSpace.  Used by L13-A2 orch_shm_pool to call sel4utils_map_page and
  * install shared SHM frames into the compositor vspace.  0 = absent. */
-static seL4_CPtr g_wayland_pd_cap = 0;
-seL4_CPtr orch_wayland_pd_cap(void) { return g_wayland_pd_cap; }
+
 
 /* L14a-A1 · shadow compositor listen EP minted by root into orch's CSpace.
  * Used by L14a routing logic to forward flagged-hostile clients to the shadow
@@ -4042,10 +4041,13 @@ int main(int argc, char *argv[]) {
                        (unsigned long)g_wayland_ctl_ep,
                        g_wayland_ctl_ep ? "cap transfer armed" : "absent · §5f disabled");
 
-                g_wayland_pd_cap = (seL4_CPtr)bs.wayland_pd_slot;
+                /* §5f · root no longer mints the compositor's PML4 here. Reported
+                 * as a number rather than dropped: "orch does not hold it" is
+                 * the claim the section makes, and a claim needs a witness. */
                 printf("[orch] wayland PD cap slot=%lu (%s)\n",
-                       (unsigned long)g_wayland_pd_cap,
-                       g_wayland_pd_cap ? "active" : "absent · L13 shm disabled");
+                       (unsigned long)bs.wayland_pd_slot,
+                       bs.wayland_pd_slot ? "HELD · §5f REGRESSED"
+                                          : "not held · compositor maps its own");
 
                 g_wayland_canary_ep = (seL4_CPtr)bs.wayland_canary_ep_slot;
                 printf("[orch] wayland shadow EP slot=%lu (%s)\n",

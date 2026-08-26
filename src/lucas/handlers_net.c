@@ -40,7 +40,6 @@ extern int orch_wayland_ready(void);
 extern seL4_CPtr orch_wayland_listen_ep(void);
 extern seL4_CPtr orch_wayland_ctl_ep(void);
 /* L13-A1 · compositor PD cap (PML4) minted by root, defined in orch/main.c. */
-extern seL4_CPtr orch_wayland_pd_cap(void);
 /* L14a-A1 · shadow compositor listen EP minted by root, defined in orch/main.c. */
 extern seL4_CPtr orch_wayland_canary_ep(void);
 /* α · PR 4 · WAL writer for synth redirects.  sotos-sotfs is linked

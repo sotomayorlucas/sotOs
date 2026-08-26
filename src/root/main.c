@@ -1075,23 +1075,20 @@ int main(void)
         printf("[root] wayland CTL EP minted into orch · orch_slot=%lu badge=0x%x\n",
                (unsigned long)wayland_ctl_in_orch, BADGE_WL_ORCH_CTL);
 
-        /* L13-A1 · mint the compositor page-directory (PML4) cap into orch so
-         * L13-A2 can call sel4utils_map_page to install shared SHM frames into
-         * the compositor vspace.  Same condition as the listen-EP mint above:
-         * wayland_proc.pd is valid whenever wayland_configured is set. */
-        cspacepath_t wayland_pd_path_for_orch;
-        vka_cspace_make_path(&env.vka, wayland_proc.pd.cptr,
-                             &wayland_pd_path_for_orch);
-        seL4_CPtr wayland_pd_slot_in_orch = sel4utils_mint_cap_to_process(
-            &orch_proc, wayland_pd_path_for_orch, seL4_AllRights, 0 /* unbadged */);
-        if (wayland_pd_slot_in_orch != 0) {
-            bs.wayland_pd_slot = (uint64_t)wayland_pd_slot_in_orch;
-            printf("[root] wayland PD minted to orch · slot=%lu\n",
-                   (unsigned long)wayland_pd_slot_in_orch);
-        } else {
-            bs.wayland_pd_slot = 0;
-            printf("[root] wayland PD mint into orch failed · L13 shm disabled\n");
-        }
+        /* §5f · THE PML4 MINT IS GONE, and that is the whole point of the item.
+         *
+         * root used to hand orch the compositor's vspace ROOT with AllRights so
+         * orch could sel4utils_map_page shared frames into it. That cap is the
+         * power to map anything, anywhere, in that address space, permanently,
+         * with nothing the compositor holds to constrain it -- and seL4 x86
+         * offers no narrower form, because X86PageMap takes the root. No amount
+         * of rights-tightening changes it; only changing WHO maps does.
+         *
+         * orch now sends frame capabilities over the badged control endpoint
+         * above and the compositor maps them itself (include/orch/wl_ctl.h).
+         * What orch holds is the authority to hand over specific frames, not a
+         * key to the address space. bs.wayland_pd_slot stays zero. */
+        bs.wayland_pd_slot = 0;
     }
 
     /* L14a-A1 · mint the shadow compositor listen EP into orch so a later

@@ -47,7 +47,7 @@ struct shm_pool {
     seL4_CPtr    copies[ORCH_SHM_MAX_FRAMES];    /* RO copies (→ compositor) */
     /* mapping state for clean teardown */
     vspace_t    *gvs; uintptr_t gbase; reservation_t gres; int gmapped;
-    seL4_CPtr    cpd; uintptr_t cbase; int cmapped;
+    uintptr_t    cbase; int cmapped;   /* §5f · the compositor's own mapping */
     /* wl wire-object ids for refcount events.  Wire ids are per-CONNECTION, so a
      * sotbox with >1 wayland fd would collide on (owner) alone → events keyed on
      * (owner, conn_fd) to disambiguate (a hostile guest could open 2 conns). */
@@ -296,30 +296,10 @@ uintptr_t orch_shm_pool_send_to_compositor(int id, seL4_CPtr wl_ep)
             return 0;
         }
     }
-    p->cpd = 0; p->cbase = WL_POOL_VA(id); p->cmapped = 1;
+    p->cbase = WL_POOL_VA(id); p->cmapped = 1;
     printf("[orch-shm] pool id=%d · %zu frame cap(s) sent · compositor maps @0x%lx\n",
            id, p->nframes, (unsigned long)p->cbase);
     return p->cbase;
-}
-
-uintptr_t orch_shm_pool_map_compositor(int id, seL4_CPtr comp_pd, uintptr_t base)
-{
-    if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used || comp_pd == 0) return 0;
-    struct shm_pool *p = &g_pools[id];
-    vka_t *vka = orch_vka();
-    /* Stride each pool to its own window so a 2nd create_pool (multi-pool client)
-     * never re-maps an occupied compositor vaddr. base is the caller's window
-     * start; each pool id gets ORCH_SHM_MAX_FRAMES*4K. Returns the strided vaddr. */
-    uintptr_t eff_base = base + (uintptr_t)id * ORCH_SHM_MAX_FRAMES * PAGE_4K;
-    base = eff_base;
-    for (size_t i = 0; i < p->nframes; ++i) {
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        int err = sel4utils_map_page(vka, comp_pd, p->copies[i], (void *)(base + i*PAGE_4K),
-                                     seL4_CanRead, 1, paging, &npaging);
-        if (err) { printf("[orch-shm] comp map frame=%zu @0x%lx err=%d\n", i, base+i*PAGE_4K, err); return 0; }
-    }
-    p->cpd = comp_pd; p->cbase = base; p->cmapped = 1;   /* M4 · for clean free */
-    return base;
 }
 
 size_t orch_shm_pool_size(int id){ return (id>=0&&id<ORCH_SHM_MAX_POOLS&&g_pools[id].used)?g_pools[id].size:0; }
@@ -354,7 +334,7 @@ static void orch_shm_pool_free(int id)
      *     this endpoint on every wire message, so no new liveness dependency. */
     extern seL4_CPtr orch_wayland_ctl_ep(void);
     seL4_CPtr ctl = orch_wayland_ctl_ep();
-    if (p->cmapped && p->cpd == 0 && ctl != 0) {
+    if (p->cmapped && ctl != 0) {
         seL4_SetMR(0, WL_CTL_POOL_DROP);
         seL4_SetMR(1, (seL4_Word)id);
         seL4_SetMR(2, (seL4_Word)p->nframes);
@@ -379,7 +359,6 @@ static void orch_shm_pool_free(int id)
          * asking a component holding a client's buffer to cooperate. cpd != 0
          * marks a pool that went out the OLD way (the send failed and the PD
          * path ran), which still needs its own unmap. */
-        if (p->cmapped && p->cpd != 0) seL4_X86_Page_Unmap(p->copies[i]);
         vka_cnode_delete(&cp);
         vka_cspace_free_path(vka, cp);
         p->copies[i] = 0;
