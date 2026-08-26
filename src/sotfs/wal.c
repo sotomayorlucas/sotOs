@@ -335,6 +335,74 @@ static int wal_raw_frame(uint32_t kind, const void *pl, uint32_t len)
     return 0;
 }
 
+/* CARRY THE NON-FS HISTORY FORWARD.
+ *
+ * Compaction re-serialises the FILE GRAPH, and for filesystem records that is
+ * exactly right: the graph is what the history means. The other kinds are not
+ * derivable from anything -- anomaly events, synth-net events, procd mutations
+ * are HISTORY, and `sotctl replay-export` walks these very frames to produce the
+ * attacker timeline. Measured, one full battery writes 242 anomaly_ev records.
+ * Dropping them at every compaction would silently destroy the forensic record
+ * of a deception OS, which is a worse defect than the one compaction fixes.
+ *
+ * They are carried verbatim, newest-first-fit: the tail that fits in HALF the
+ * new half's remaining space, so history can never crowd out the writes the
+ * region exists for. What did not fit is reported as a number, not dropped in
+ * silence.
+ *
+ * `safe_limit` exists for the legacy normalisation only. A legacy log spans the
+ * whole region including the half being written INTO, and reading frames out of
+ * an area that is being overwritten reads garbage. So the scan stops where the
+ * target half begins, and says how many frames that put out of reach. */
+static void wal_carry_nonfs(uint64_t old_base, uint64_t safe_limit,
+                            uint32_t *out_carried, uint32_t *out_dropped)
+{
+    uint8_t buf[sizeof(sotfs_wal_record_t)];
+    uint32_t carried = 0, dropped = 0;
+    uint64_t budget = (g_wal_limit - g_wal_cursor) / 2u;
+
+    /* Pass 1 · total bytes of carryable frames, so pass 2 can start late enough
+     * that what survives is the NEWEST tail rather than the oldest head. */
+    uint64_t total = 0, off;
+    for (off = old_base; off + sizeof(sotfs_wal_v2_header_t) <= safe_limit; ) {
+        sotfs_wal_v2_header_t h;
+        if (g_storage.ops->read_block(g_storage.backend_state, off, &h, sizeof(h)) < 0) break;
+        if (h.seq == 0 || h.len < sizeof(h) || off + h.len > safe_limit) break;
+        if (h.kind >= (uint32_t)SOTFS_WAL_KIND_PROCD_MUT &&
+            h.kind != (uint32_t)SOTFS_WAL_KIND_EPOCH &&
+            h.kind != (uint32_t)SOTFS_WAL_KIND_CHECKPOINT)
+            total += h.len;
+        off += h.len;
+    }
+
+    uint64_t skip = (total > budget) ? (total - budget) : 0;
+    uint64_t seen = 0;
+    for (off = old_base; off + sizeof(sotfs_wal_v2_header_t) <= safe_limit; ) {
+        sotfs_wal_v2_header_t h;
+        if (g_storage.ops->read_block(g_storage.backend_state, off, &h, sizeof(h)) < 0) break;
+        if (h.seq == 0 || h.len < sizeof(h) || off + h.len > safe_limit) break;
+        const uint32_t plen = h.len - (uint32_t)sizeof(h);
+        if (h.kind >= (uint32_t)SOTFS_WAL_KIND_PROCD_MUT &&
+            h.kind != (uint32_t)SOTFS_WAL_KIND_EPOCH &&
+            h.kind != (uint32_t)SOTFS_WAL_KIND_CHECKPOINT &&
+            plen <= sizeof(buf)) {
+            seen += h.len;
+            if (seen <= skip) {
+                dropped++;
+            } else if (g_storage.ops->read_block(g_storage.backend_state,
+                                                 off + sizeof(h), buf, plen) >= 0) {
+                if (wal_raw_frame(h.kind, buf, plen) == 0) carried++;
+                else dropped++;
+            } else {
+                dropped++;
+            }
+        }
+        off += h.len;
+    }
+    *out_carried = carried;
+    *out_dropped = dropped;
+}
+
 int sotfs_wal_compact(void)
 {
     if (!g_initialised || g_wal_graph == NULL) return -22;
@@ -428,12 +496,19 @@ int sotfs_wal_compact(void)
         return rc;
     }
 
+    /* The non-FS history rides along · see wal_carry_nonfs for why it must. */
+    uint32_t carried = 0, cdropped = 0;
+    {
+        const uint64_t safe = (o_base < nbase && o_limit > nbase) ? nbase : o_limit;
+        wal_carry_nonfs(o_base, safe, &carried, &cdropped);
+    }
+
     /* THE EPOCH FRAME, LAST. Until it lands this half is not current. */
     {
         const uint64_t save = g_wal_cursor;
         sotfs_wal_payload_epoch_t ep;
         ep.generation   = g_wal_gen + 1;
-        ep.records      = recs;
+        ep.records      = recs + carried;
         ep.graph_inodes = inodes;
         g_wal_cursor = nbase;
         int erc = wal_raw_frame(SOTFS_WAL_KIND_EPOCH, &ep, sizeof(ep));
@@ -451,8 +526,8 @@ int sotfs_wal_compact(void)
 
     g_wal_half = other; g_wal_legacy = 0;
     printf("[wal] COMPACTED · gen=%lu half=%u · %u record(s) for %u inode(s) · "
-           "%lu -> %lu bytes used\n",
-           (unsigned long)g_wal_gen, other, recs, inodes,
+           "%u non-FS carried, %u aged out · %lu -> %lu bytes used\n",
+           (unsigned long)g_wal_gen, other, recs, inodes, carried, cdropped,
            (unsigned long)(o_cur - o_base),
            (unsigned long)(g_wal_cursor - g_wal_base));
     g_compacting = 0;
