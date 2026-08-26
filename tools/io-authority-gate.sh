@@ -135,6 +135,16 @@ if [ -z "${DEN:-}" ]; then
     echo "INCONCLUSIVE · el shell no corrió su autotest de autoridad."
     echo "               Sin él no hay prueba de que el grant sean dos puertos"
     echo "               y no el intervalo que los contiene."
+    # La causa casi siempre es el presupuesto, no el producto. Este gate está
+    # dimensionado para la batería LEAN; con `just build-full` el arranque
+    # tarda mucho más y QEMU se corta antes de que el shell llegue a su
+    # autotest. Costó una corrida entera diagnosticarlo, así que lo dice.
+    if LC_ALL=C grep -qa "operator console" "$L" 2>/dev/null; then
+        echo "               La consola SÍ arrancó, así que el arranque iba bien y se"
+        echo "               quedó sin tiempo: si el árbol está en 'just build-full',"
+        echo "               volvé a 'just build-lean' y repetí."
+        LC_ALL=C grep -a "terminating on signal" "$L" | tail -1 | sed 's/^/               /'
+    fi
     exit 2; fi
 if [ "${ALW:-1}" -eq 0 ] && [ "$DEN" -ge 6 ]; then
     echo "  DENIEGA  · $DEN/$DEN sondas negativas rechazadas (0x3F9 0x3FB 0x3FD 0x3F8-cruzado 0x2F8 0xCF8)"
