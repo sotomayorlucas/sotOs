@@ -283,29 +283,6 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
     }
 
     if (g_have_baseline) {
-            int d = (int)((g_last_mean_k - mean_k) * 1000.0);
-            if (d > max_any) max_any = d;
-            if (!curv_exempt && d > max_elig) { max_elig = d; pid_of_max = pid; }
-            if (d >= 1000) {           /* medio umbral: los casi-aciertos */
-                n_near++;
-                if (n_announced < 8) {
-                    n_announced++;
-                    printf("[curv-probe] casi · delta=%d.%03d pid=%u exempt=%d op=%s\n",
-                           d / 1000, (d < 0 ? -d : d) % 1000,
-                           (unsigned)pid, curv_exempt, op_name);
-                }
-            }
-        }
-        if ((n_all % 256u) == 0u)
-            printf("[curv-probe] %u commits · pid0=%u exentos=%u casis=%u · "
-                   "max_delta=%d.%03d max_elegible=%d.%03d (pid=%u)\n",
-                   n_all, n_pid0, n_exempt, n_near,
-                   max_any / 1000, (max_any < 0 ? -max_any : max_any) % 1000,
-                   max_elig / 1000, (max_elig < 0 ? -max_elig : max_elig) % 1000,
-                   pid_of_max);
-    }
-
-    if (g_have_baseline) {
         double delta = g_last_mean_k - mean_k;
         if (delta >= 2.0 && !curv_exempt) {
             int delta_raw = (int)(delta * 1000.0);

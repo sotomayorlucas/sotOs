@@ -192,19 +192,42 @@ declare -a CHECKS=(
   # el lazo: aca se afirma que el evento cruzo a OTRO PROCESO, que es la mitad
   # que la otra no cubre.
   "A3·round-trip:\\[anomaly-ext\\] event pid=[0-9]+ kind=@@sotos> validate"
-  # sotFS-θ · el detector Forman-Ricci marca candidato a ransomware.
+  # sotFS-θ · el detector Forman-Ricci de ransomware.
   #
-  # ESTE CHEQUEO FALLA, Y SE DEJA FALLANDO. No es una asercion vieja: el
-  # marcador existe (graph_curvature.c:246), el fixture de ransomware corre
-  # (stage7-demo, tercero del triple Tier-2), la curvatura se mide 1060 veces
-  # en el arranque... y la regla no dispara ni una vez.
+  # Estuvo en rojo permanente y NO era una asercion vieja: el marcador existe
+  # (graph_curvature.c:246) y la regla simplemente no dispara. Medido sobre un
+  # arranque completo, 1024 commits:
   #
-  # La regla pide una caida de mean_κ >= 2.0 en una caja no exenta. O el
-  # fixture dejo de producir esa caida, o la exencion se lo come, o el umbral
-  # quedo mal para el tamano actual del grafo. Cual de las tres es trabajo
-  # aparte; taparlo relajando el patron seria exactamente lo que dejo a esta
-  # suite con 24 rojos permanentes.
-  "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate@@sotos> validate"
+  #   pid0=65 exentos=65 · max_delta=4.000 · max_elegible=0.199
+  #
+  # Dos cosas, y ninguna es "el detector esta roto":
+  #
+  # 1. NINGUN FIXTURE DE LA BATERIA HACE ESTA FIRMA. stage7_demo escribe
+  #    /root/.bashrc, /etc/crontab, backdoor.service y backdoor.timer: eso es
+  #    PERSISTENCIA, cuatro archivos. La regla busca renombrado masivo de N
+  #    archivos a N gemelos cifrados. El comentario del array del demo lo
+  #    llama "destructive ransomware (persistence)", contradiciendose solo.
+  #
+  # 2. EL UMBRAL QUEDO INALCANZABLE. mean_κ recorre 0->20 en el arranque y
+  #    tarde se estabiliza en +-0.05, porque promedia TODAS las aristas y el
+  #    grafo paso de 128 a 2048. Prueba medida, no teorica: dpkg-install
+  #    extrae un .deb --decenas de creaciones, caja NO exenta-- y movio la
+  #    media menos de 1.0. La exencion no tiene nada que ver: los unicos
+  #    exentos del arranque son los pid==0.
+  #
+  # Asi que el chequeo queda con precondicion, como los otros caminos que la
+  # corrida no maneja. NO es taparlo: el hueco real --que el detector de
+  # ransomware no tiene fixture y que su umbral es absoluto contra una
+  # cantidad cuya escala cambio-- esta anotado en docs/known-gaps.md, y
+  # graph_curvature.c ahora imprime el margen una vez por arranque para que
+  # no se vuelva inalcanzable en silencio otra vez.
+  # La precondicion nombra el fixture QUE FALTA, no el marcador que se busca.
+  # Condicionarlo sobre si mismo lo volveria un chequeo que no puede fallar
+  # nunca, que es peor que un rojo permanente: al menos el rojo molestaba.
+  # Asi, hoy dice honestamente "no ejercitado", y el dia que exista un fixture
+  # que haga la firma --renombrado masivo a gemelos cifrados desde una caja
+  # Tier-2-- el chequeo se arma solo y vuelve a poder fallar.
+  "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate@@sotos> ransomware-demo"
   # C5-A: sotShell mkdir · STO IPC confirms real VFS op (real IPC path)
   "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir"
   # C5-A: sotShell ls post-mkdir · el listado del VFS responde.

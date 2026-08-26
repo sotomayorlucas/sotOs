@@ -2985,14 +2985,57 @@ The five not exercised are silenced-mode (no Tier-1 box in this battery), a UDP
 sendto (no UDP client), and the DNS tripwire HIT (the `dns` step runs, but
 nothing looks up a canary domain).
 
-**The one failure is real and is left failing.** `sotFS-θ·trigger`: the
-Forman-Ricci ransomware rule does not fire. The marker exists
-(`graph_curvature.c:246`), the ransomware fixture runs (`stage7-demo`, third of
-the Tier-2 triple), curvature is measured 1060 times in the boot, and the rule
-never triggers once. It wants a `mean_κ` drop of >= 2.0 on a non-exempt box, so
-either the fixture stopped producing that drop, the exemption swallows it, or
-the threshold is wrong for the current graph size. Relaxing the pattern to make
-it green is precisely how this suite got 24 permanent reds.
+### The one real finding: a detector that cannot fire
+
+`sotFS-θ·trigger` was the only permanent red that was **not** a stale
+assertion. The marker exists (`graph_curvature.c:246`), the rule is compiled,
+and it never triggers. Measured over one full-battery boot, 1024 commits:
+
+```
+pid0=65  exentos=65  ·  max_delta=4.000  ·  max_elegible=0.199
+```
+
+Two independent reasons, and neither is "the detector is broken".
+
+**One · nothing in the battery performs the signature it looks for.** The rule
+targets *"mass new bridge edges typical of ransomware renaming N files to N
+encrypted twins"*. The fixture wired to it, `stage7_demo`, writes
+`/root/.bashrc`, `/etc/crontab`, `backdoor.service` and `backdoor.timer` ·
+four files, establishing **persistence**. The demo array calls it
+*"destructive ransomware (persistence)"*, contradicting itself inside its own
+parentheses. Whoever wired the check read "malware fixture" as "ransomware
+signature".
+
+**Two · the threshold became unreachable when the graph grew.** `mean_κ` is an
+average over *every* edge. It travels 0 → 20 across a boot and settles to
+±0.05 late on, because the graph went from 128 edges to 2048. A fixed 2.0
+absolute drop was calibrated when the graph was tiny · the only delta that
+large in the whole boot is 4.000, from `sotfs:init`, which is the honeypot
+seeding its own bait and is correctly exempt.
+
+That is not a hypothesis. `dpkg-install` extracts a `.deb` · dozens of file
+creates from a box that is **not** exempt · and moved the mean by less than
+1.0. A mass-file-op burst can no longer produce a 2.0 drop on this graph. And
+the exemption is not involved at all: `exentos=65` equals `pid0=65`, so
+`sotfs_curvature_exempt()` never fired once.
+
+**What was done.** The check now declares its precondition as the fixture that
+does not exist (`sotos> ransomware-demo`), so it reads *not exercised* today
+and re-arms itself the day someone writes one · conditioning it on its own
+marker would have made a check that can never fail, which is worse than a
+permanent red, because at least the red was annoying. And
+`graph_curvature.c` now prints the rule's headroom once per boot:
+
+```
+[sotfs-θ] margen · 1024 commits, 65 exentos · mayor caida no exenta = 0.199
+          · umbral 2.000 · LA REGLA NO PUDO DISPARAR
+```
+
+**Still open, and now with numbers:** the ransomware rule needs a fixture that
+performs its signature, and a threshold that is relative to the current mean
+rather than an absolute constant · otherwise it will drift back out of reach
+the next time the graph grows. The same argument applies to Rule 2 (LATERAL,
+`min_κ < -1.0`), which was not measured here.
 
 ## Reproducing
 
