@@ -6,12 +6,21 @@
  * The record format is stable across phases · once Phase 2 lands,
  * existing logs replay correctly on reboot.
  *
- * Log layout (v2): linear, append-only inside the WAL region
- * [SOTFS_WAL_OFFSET, SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES).  Each
- * frame is a 24 B outer header (sotfs_wal_v2_header_t · seq + kind +
+ * Log layout (v2): linear and append-only, inside ONE HALF of the WAL region.
+ * Each frame is a 24 B outer header (sotfs_wal_v2_header_t · seq + kind +
  * len + crc64) followed by a payload of `len - sizeof(header)` bytes.
  * The iterator walks forward by hdr.len; EOF is the first slot where
  * hdr.seq == 0 (the zeroed/unwritten anomaly) or hdr.len underflows.
+ *
+ * ONE HALF, not the whole region, since §10g. The log used to run to the end
+ * of the region and then stop accepting records FOREVER, silently, for the
+ * life of the image. Compaction re-serialises the RAM graph into the other
+ * half and makes it current with an epoch frame written last; g_wal_base and
+ * g_wal_limit are the active half, and every scanner in this file has to use
+ * them rather than the region constants, or it reads two generations at once.
+ * A legacy image (no epoch frame in either half) is treated as one log over
+ * the whole region -- which is what it is -- and normalised by the compaction
+ * that runs the instant its replay finishes.
  */
 #include <sotfs/wal.h>
 #include <sotfs/graph.h>
