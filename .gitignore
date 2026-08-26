@@ -74,6 +74,11 @@ build/wine-sysroot/
 !src/test/sotOs-linux-gtk/gtk3-demo.bin
 !src/test/sotOs-linux-gtk/widget-factory.bin
 !src/test/sotOs-linux-mmap/mapfixed.bin
+# Fixture de ransomware destructivo: binario pre-armado y commiteado, igual
+# que anomaly_test.bin / stage7_demo.bin (que estan trackeados desde antes de
+# la regla *.bin y por eso no necesitan excepcion). Sin esta linea, rearmarlo
+# segun Makefile.fixture y commitearlo no funciona.
+!src/test/sotOs-ransom-demo/ransom_demo.bin
 
 # Local agent/editor state (session caches, personal overrides — never commit)
 .superpowers/
