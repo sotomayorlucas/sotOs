@@ -396,6 +396,16 @@ static void lazy_init(void)
      * (procd / anomaly / sotnet) to per-subsystem replays. */
     sotfs_wal_replay_apply(&g_sotfs);   /* replays any records written in a prior boot */
 
+    /* SPLIT THE HEAP ACCOUNTING AT THE REPLAY BOUNDARY.
+     *
+     * The `inherited` count above and this one bracket exactly the replay, so
+     * the difference is what REPLAY allocated -- separately from what the
+     * fixture re-install below allocates. Without the split the per-boot leak is
+     * one number with two causes mixed in, and the first blkmap landing moved it
+     * from 63 to 62, which says nothing about which half moved. */
+    printf("[sotfs] blkdev · post-replay · used=%lu\n",
+           (unsigned long)sotfs_blk_used());
+
     /* procd-authoritative-GC · now that the WAL backend is up AND replay-apply
      * has finalized the append cursor, durably snapshot procd's authoritative
      * proc table to the WAL (orch-side, in-process · the non-blocking
@@ -584,6 +594,12 @@ static void lazy_init(void)
     sotfs_graph_curvature_recompute_all(&g_sotfs);
     /* CURVATURE-AUTOPROMOTE · boot-time snapshot · pid=0 (system). */
     sotfs_graph_curvature_on_commit(0, "sotfs:init");  /* emit first [graph-curvature] line */
+    /* The third bracket · replay is [inherited → post-replay] and the fixture
+     * re-install is [post-replay → here]. Two numbers instead of one is the
+     * difference between "the heap leaks 62 blocks a boot" and knowing which
+     * half to fix. */
+    printf("[sotfs] blkdev · post-init · used=%lu\n",
+           (unsigned long)sotfs_blk_used());
     printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
 }
 
