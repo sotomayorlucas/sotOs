@@ -758,16 +758,23 @@ int main(void)
             }
         }
 
-        /* PR 4 · WAL IPC · mint an UNBADGED copy of orch's listen EP into
-         * anomaly's CSpace.  anomaly uses this to seL4_Call
-         * SOTFS_OP_WAL_LOG and mirror anomaly events into the sotfs
-         * WAL.  Distinct from anomaly_callback_slot (badged 0xA005 for
-         * ORCH_OP_PROMOTE_TIER) · the WAL op routes purely on the message
-         * label so an unbadged cap is sufficient.  0 if mint fails ·
-         * anomaly's g_wal_attached stays 0 and the writer hook is a no-op. */
-        seL4_CPtr anomaly_wal_ep_slot = sel4utils_mint_cap_to_process(
-            &anomaly_proc, orch_ep_path, seL4_AllRights,
-            0 /* unbadged · op label routes the call */);
+        /* PR 4 · WAL IPC · anomaly seL4_Calls SOTFS_OP_WAL_LOG on orch's listen
+         * EP to mirror anomaly events into the sotfs WAL.
+         *
+         * §5e · THE SAME CAP AS THE CALLBACK, not a second unbadged one.
+         *
+         * This used to be a separate UNBADGED mint, on the argument that the WAL
+         * op routes on the message label so a badge was unnecessary. True about
+         * routing, and beside the point about identity: with both caps in hand
+         * anomaly CHOOSES which badge orch sees, so orch's `badge == 0xA005`
+         * test was not a check on who was calling -- anomaly could always
+         * present the unbadged one instead. A test the caller can opt out of is
+         * not an authorisation decision.
+         *
+         * Reusing anomaly_callback_slot costs the WAL path nothing (it never
+         * looked at the badge) and leaves anomaly with exactly one cap to this
+         * endpoint, carrying its own identity. */
+        seL4_CPtr anomaly_wal_ep_slot = anomaly_callback_slot;
         if (anomaly_wal_ep_slot != 0) {
             printf("[root] anomaly WAL EP (orch listen) minted · anomaly_slot=%lu\n",
                    (unsigned long)anomaly_wal_ep_slot);
