@@ -50,6 +50,7 @@ static sotfs_graph_t  *g_wal_graph;     /* what compaction re-serialises       *
 static int             g_compacting;    /* re-entry guard for the append path  */
 
 static uint64_t wal_half_generation(uint64_t base);   /* defined with compaction */
+static void     prep_header(sotfs_wal_record_t *r, uint16_t kind, uint64_t tx);
 static int      wal_try_compact(const char *why);
 static uint64_t        g_wal_seq = 1;  /* v2 outer header seq counter · 0 reserved as end-of-log anomaly */
 static int             g_initialised;
