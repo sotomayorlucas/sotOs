@@ -37,6 +37,20 @@ void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0)
 
 static sotfs_storage_t g_storage;
 static uint64_t        g_wal_cursor;   /* write cursor · next record goes here (absolute backend offset) */
+/* §10 · the active half, and the generation that made it active. A legacy image
+ * (no epoch frame anywhere) is treated as ONE log over the whole region, which
+ * is exactly what it is, and is normalised into the half scheme by the
+ * compaction that runs right after its first replay. */
+static uint64_t        g_wal_base;      /* first byte of the active log        */
+static uint64_t        g_wal_limit;     /* one past its last usable byte       */
+static uint64_t        g_wal_gen;       /* generation of the active half · 1 = legacy */
+static unsigned        g_wal_half;      /* 0 or 1 · meaningless while legacy   */
+static int             g_wal_legacy;    /* 1 = whole region, no epoch frame    */
+static sotfs_graph_t  *g_wal_graph;     /* what compaction re-serialises       */
+static int             g_compacting;    /* re-entry guard for the append path  */
+
+static uint64_t wal_half_generation(uint64_t base);   /* defined with compaction */
+static int      wal_try_compact(const char *why);
 static uint64_t        g_wal_seq = 1;  /* v2 outer header seq counter · 0 reserved as end-of-log anomaly */
 static int             g_initialised;
 
@@ -135,12 +149,37 @@ static uint64_t rdtsc_now(void) {
 
 void sotfs_wal_init(sotfs_storage_t *storage) {
     g_storage    = *storage;
-    g_wal_cursor = SOTFS_WAL_OFFSET;   /* L11-γ · WAL lives at [SOTFS_WAL_OFFSET, +SOTFS_WAL_REGION_BYTES); see include/sotfs/layout.h */
     g_wal_seq    = 1;
     g_initialised = 1;
-    printf("[wal] init · backend capacity=%lu bytes · WAL offset=%u (stdlib region in [0..%u))\n",
+
+    /* WHICH HALF IS CURRENT.
+     *
+     * Each half either starts with an epoch frame -- written last by compaction,
+     * so its presence means "this half is complete" -- or it does not. A legacy
+     * image has neither, and is treated as ONE log over the whole region, which
+     * is exactly what it is; the compaction that runs right after its first
+     * replay normalises it. A half whose epoch frame is torn reads as generation
+     * 0 and loses, which is the point of writing that frame last. */
+    const uint64_t g0 = wal_half_generation(SOTFS_WAL_HALF_OFFSET(0));
+    const uint64_t g1 = wal_half_generation(SOTFS_WAL_HALF_OFFSET(1));
+    if (g0 <= 1 && g1 <= 1) {
+        g_wal_legacy = 1; g_wal_half = 0; g_wal_gen = 1;
+        g_wal_base   = SOTFS_WAL_OFFSET;
+        g_wal_limit  = (uint64_t)SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    } else {
+        g_wal_legacy = 0;
+        g_wal_half   = (g1 > g0) ? 1u : 0u;
+        g_wal_gen    = (g1 > g0) ? g1 : g0;
+        g_wal_base   = SOTFS_WAL_HALF_OFFSET(g_wal_half);
+        g_wal_limit  = g_wal_base + SOTFS_WAL_HALF_BYTES;
+    }
+    g_wal_cursor = g_wal_base;
+    printf("[wal] init · backend capacity=%lu bytes · active=%s half=%u gen=%lu "
+           "base=%lu limit=%lu\n",
            (unsigned long)g_storage.ops->capacity_bytes(g_storage.backend_state),
-           SOTFS_WAL_OFFSET, SOTFS_WAL_OFFSET);
+           g_wal_legacy ? "legacy" : "compacted", g_wal_half,
+           (unsigned long)g_wal_gen,
+           (unsigned long)g_wal_base, (unsigned long)g_wal_limit);
 }
 
 /* TEST INSTRUMENT · halt between a WAL frame's two writes.
@@ -201,6 +240,224 @@ static void wal_tear_point(uint64_t seq)
 #endif
 }
 
+/* --------------------------------------------------------------------------
+ * §10 · COMPACTION.
+ *
+ * The WAL is a history and the graph is what that history means. Once the graph
+ * is in RAM the history is redundant: a few dozen records re-create it exactly.
+ * That is the idea -- compaction is not garbage collection, it is re-serialising
+ * the meaning and throwing the derivation away.
+ *
+ * Crash safety comes from writing into the INACTIVE half and making it current
+ * with a single frame at its start, written LAST. The epoch slot is ZEROED
+ * first, so a crash anywhere in between leaves that half headerless (generation
+ * 0), the previous half stays current, and the outcome is a consistent older
+ * graph rather than a mixture of two.
+ * -------------------------------------------------------------------------- */
+#define WAL_EPOCH_FRAME_BYTES (sizeof(sotfs_wal_v2_header_t) + sizeof(sotfs_wal_payload_epoch_t))
+
+/* 0 = no usable log here · 1 = legacy records (no epoch frame) · >=2 = compacted. */
+static uint64_t wal_half_generation(uint64_t base)
+{
+    sotfs_wal_v2_header_t hdr;
+    if (g_storage.ops->read_block(g_storage.backend_state, base, &hdr, sizeof(hdr)) < 0)
+        return 0;
+    if (hdr.seq == 0 || hdr.len < sizeof(hdr)) return 0;
+    if (hdr.kind != (uint32_t)SOTFS_WAL_KIND_EPOCH) return 1;   /* legacy content */
+    if (hdr.len - sizeof(hdr) != sizeof(sotfs_wal_payload_epoch_t)) return 1;
+    sotfs_wal_payload_epoch_t ep;
+    if (g_storage.ops->read_block(g_storage.backend_state, base + sizeof(hdr),
+                                  &ep, sizeof(ep)) < 0) return 0;
+    if (sotfs_crc64(&ep, sizeof(ep)) != hdr.crc64) return 0;   /* torn epoch */
+    return ep.generation >= 2 ? ep.generation : 2;
+}
+
+/* Absolute path of an inode, by walking edges up to the root. 0 on failure
+ * (unreachable inode, or a path longer than a record name field). */
+static int wal_path_of(const sotfs_graph_t *g, int id, char *out, size_t n)
+{
+    const char *parts[32];
+    int nparts = 0, cur = id;
+    while (cur != g->root_id && nparts < 32) {
+        int e, found = 0;
+        for (e = 0; e < SOTFS_MAX_EDGES; ++e) {
+            if (g->edges[e].id == 0) continue;
+            if (g->edges[e].child_id != cur) continue;
+            parts[nparts++] = g->edges[e].name;
+            cur = g->edges[e].parent_id;
+            found = 1;
+            break;
+        }
+        if (!found) return 0;      /* orphan · nothing to serialise */
+    }
+    if (cur != g->root_id) return 0;
+    size_t o = 0;
+    int i;
+    for (i = nparts - 1; i >= 0; --i) {
+        size_t l = strnlen(parts[i], SOTFS_MAX_NAME);
+        if (o + 1 + l + 1 > n) return 0;
+        out[o++] = 0x2F;                       /* '/' */
+        memcpy(out + o, parts[i], l);
+        o += l;
+    }
+    if (o == 0) { if (n < 2) return 0; out[o++] = 0x2F; }
+    out[o] = 0;
+    return 1;
+}
+
+/* One frame at the cursor, payload first and header last · the same discipline
+ * as the two public append routes, kept local so compaction does not go back
+ * through their cap checks (it manages its own). */
+static int wal_raw_frame(uint32_t kind, const void *pl, uint32_t len)
+{
+    if (g_wal_cursor + sizeof(sotfs_wal_v2_header_t) + len > g_wal_limit) return -28;
+    sotfs_wal_v2_header_t hdr;
+    hdr.seq   = g_wal_seq;
+    hdr.kind  = kind;
+    hdr.len   = (uint32_t)(sizeof(hdr) + len);
+    hdr.crc64 = sotfs_crc64(pl, len);
+    if (g_storage.ops->write_block(g_storage.backend_state,
+                                   g_wal_cursor + sizeof(hdr), pl, len) < 0) return -5;
+    if (g_storage.ops->write_block(g_storage.backend_state,
+                                   g_wal_cursor, &hdr, sizeof(hdr)) < 0) return -5;
+    g_wal_cursor += hdr.len;
+    g_wal_seq++;
+    return 0;
+}
+
+int sotfs_wal_compact(void)
+{
+    if (!g_initialised || g_wal_graph == NULL) return -22;
+    if (g_compacting) return -11;
+    g_compacting = 1;
+
+    const sotfs_graph_t *g = g_wal_graph;
+    const unsigned other   = g_wal_legacy ? 1u : (g_wal_half ^ 1u);
+    const uint64_t  nbase  = SOTFS_WAL_HALF_OFFSET(other);
+    const uint64_t  nlimit = nbase + SOTFS_WAL_HALF_BYTES;
+
+    const uint64_t o_base = g_wal_base, o_limit = g_wal_limit, o_cur = g_wal_cursor;
+    const unsigned o_half = g_wal_half; const int o_legacy = g_wal_legacy;
+
+    /* ZERO THE EPOCH SLOT FIRST. A crash from here to the epoch write leaves
+     * this half headerless, so the OTHER half stays current and the result is a
+     * consistent older graph -- never a mixture. Without this the stale frame
+     * sitting at nbase would still read as a valid log. */
+    {
+        sotfs_wal_v2_header_t z;
+        memset(&z, 0, sizeof(z));
+        if (g_storage.ops->write_block(g_storage.backend_state, nbase, &z, sizeof(z)) < 0) {
+            g_compacting = 0; return -5;
+        }
+    }
+
+    g_wal_base = nbase; g_wal_limit = nlimit;
+    g_wal_cursor = nbase + WAL_EPOCH_FRAME_BYTES;   /* epoch frame goes at nbase, last */
+
+    uint32_t recs = 0, inodes = 0;
+    char path[SOTFS_WAL_NAME_BYTES];
+    int rc = 0, i, b;
+
+    /* Directories first, so an empty one survives on a record of its own. */
+    for (i = 0; i < SOTFS_MAX_INODES && rc == 0; ++i) {
+        const sotfs_inode_t *in = &g->inodes[i];
+        if (in->id == 0 || in->kind != SOTFS_KIND_DIR || in->id == g->root_id) continue;
+        if (!wal_path_of(g, in->id, path, sizeof(path))) continue;
+        sotfs_wal_record_t r;
+        prep_header(&r, SOTFS_WAL_KIND_MKDIRP, 0);
+        sotos_strlcpy(r.name, path, SOTFS_WAL_NAME_BYTES);
+        r.mode = in->mode;
+        r.blob_len = 0;
+        rc = wal_raw_frame(SOTFS_WAL_KIND_MKDIRP, &r, sizeof(r));
+        if (rc == 0) { recs++; inodes++; }
+    }
+
+    /* Files, as BLKMAPs. That kind is self-sufficient -- it creates its own path
+     * -- so a file with no blocks still comes back, from a record with zero
+     * entries. Which is why compaction needs no create_file record at all. */
+    for (i = 0; i < SOTFS_MAX_INODES && rc == 0; ++i) {
+        const sotfs_inode_t *in = &g->inodes[i];
+        if (in->id == 0 || in->kind != SOTFS_KIND_FILE) continue;
+        if (!wal_path_of(g, in->id, path, sizeof(path))) continue;
+        sotfs_wal_blkmap_ent_t ents[SOTFS_WAL_BLKMAP_PER_REC];
+        uint32_t n = 0;
+        inodes++;
+        for (b = 0; b < SOTFS_MAX_BLOCKS && rc == 0; ++b) {
+            const sotfs_block_t *bl = &g->blocks[b];
+            if (bl->id == 0 || bl->file_id != in->id || bl->disk_blk == 0) continue;
+            ents[n].offset = bl->offset; ents[n].length = bl->length;
+            ents[n].disk_blk = bl->disk_blk;
+            if (++n == SOTFS_WAL_BLKMAP_PER_REC) {
+                sotfs_wal_record_t r;
+                prep_header(&r, SOTFS_WAL_KIND_BLKMAP, 0);
+                sotos_strlcpy(r.name, path, SOTFS_WAL_NAME_BYTES);
+                r.blob_len = n * (uint32_t)sizeof(ents[0]);
+                memcpy(r.blob, ents, r.blob_len);
+                rc = wal_raw_frame(SOTFS_WAL_KIND_BLKMAP, &r, sizeof(r));
+                if (rc == 0) recs++;
+                n = 0;
+            }
+        }
+        if (rc == 0) {   /* always emit the tail, even empty · it creates the file */
+            sotfs_wal_record_t r;
+            prep_header(&r, SOTFS_WAL_KIND_BLKMAP, 0);
+            sotos_strlcpy(r.name, path, SOTFS_WAL_NAME_BYTES);
+            r.blob_len = n * (uint32_t)sizeof(ents[0]);
+            if (n) memcpy(r.blob, ents, r.blob_len);
+            rc = wal_raw_frame(SOTFS_WAL_KIND_BLKMAP, &r, sizeof(r));
+            if (rc == 0) recs++;
+        }
+    }
+
+    if (rc != 0) {
+        printf("[wal] COMPACTION ABORTED rc=%d after %u record(s) · the previous "
+               "half is untouched and still current\n", rc, recs);
+        g_wal_base = o_base; g_wal_limit = o_limit; g_wal_cursor = o_cur;
+        g_wal_half = o_half; g_wal_legacy = o_legacy;
+        g_compacting = 0;
+        return rc;
+    }
+
+    /* THE EPOCH FRAME, LAST. Until it lands this half is not current. */
+    {
+        const uint64_t save = g_wal_cursor;
+        sotfs_wal_payload_epoch_t ep;
+        ep.generation   = g_wal_gen + 1;
+        ep.records      = recs;
+        ep.graph_inodes = inodes;
+        g_wal_cursor = nbase;
+        int erc = wal_raw_frame(SOTFS_WAL_KIND_EPOCH, &ep, sizeof(ep));
+        g_wal_cursor = save;
+        if (erc != 0) {
+            printf("[wal] COMPACTION epoch write failed rc=%d · previous half still "
+                   "current\n", erc);
+            g_wal_base = o_base; g_wal_limit = o_limit; g_wal_cursor = o_cur;
+            g_wal_half = o_half; g_wal_legacy = o_legacy;
+            g_compacting = 0;
+            return erc;
+        }
+        g_wal_gen = ep.generation;
+    }
+
+    g_wal_half = other; g_wal_legacy = 0;
+    printf("[wal] COMPACTED · gen=%lu half=%u · %u record(s) for %u inode(s) · "
+           "%lu -> %lu bytes used\n",
+           (unsigned long)g_wal_gen, other, recs, inodes,
+           (unsigned long)(o_cur - o_base),
+           (unsigned long)(g_wal_cursor - g_wal_base));
+    g_compacting = 0;
+    return 0;
+}
+
+static int wal_try_compact(const char *why)
+{
+    if (g_compacting || g_wal_graph == NULL) return -1;
+    printf("[wal] region full on %s · compacting\n", why);
+    return sotfs_wal_compact();
+}
+
+void sotfs_wal_set_graph(sotfs_graph_t *g) { g_wal_graph = g; }
+
 int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     if (!g_initialised) return -22;
     /* THE END OF THE WAL REGION, not the end of the DEVICE.
@@ -216,7 +473,7 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
      * it and an append there would pass this check and fail inside the backend
      * instead, losing the WAL_FULL_DROP audit event and the triage line below.
      * Both terms, in both routes, so they cannot drift apart again. */
-    uint64_t cap = (uint64_t)SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    uint64_t cap = g_wal_limit;
     uint64_t devcap = g_storage.ops->capacity_bytes(g_storage.backend_state);
     if (devcap < cap) cap = devcap;
 
@@ -230,8 +487,20 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     hdr.crc64 = sotfs_crc64(rec, sizeof(*rec));
 
     if (g_wal_cursor + hdr.len > cap) {
-        wal_note_full(g_wal_cursor, hdr.len, cap, hdr.kind);
-        return -28;
+        /* §10 · out of room is not the end any more: the region holds a full
+         * history and the graph that history describes is in RAM, so it can be
+         * re-serialised into the other half in a few dozen frames. Tried ONCE
+         * (the guard also stops compaction's own appends from recursing); if it
+         * does not free space the old behaviour stands and says so. */
+        if (wal_try_compact("append") == 0) {
+            cap = g_wal_limit;
+            if (devcap < cap) cap = devcap;
+            hdr.seq = g_wal_seq;
+        }
+        if (g_wal_cursor + hdr.len > cap) {
+            wal_note_full(g_wal_cursor, hdr.len, cap, hdr.kind);
+            return -28;
+        }
     }
 
     /* PAYLOAD FIRST, HEADER LAST · the header IS the frame's commit marker.
@@ -416,8 +685,8 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
  * records, advance g_wal_cursor + g_wal_seq past the last good slot. */
 int sotfs_wal_replay_files(sotfs_graph_t *g) {
     if (!g_initialised) return -22;
-    uint64_t off = SOTFS_WAL_OFFSET;   /* L11-γ · WAL region starts at SOTFS_WAL_OFFSET (see include/sotfs/layout.h) */
-    const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    uint64_t off = g_wal_base;         /* the active half · see sotfs_wal_init */
+    const uint64_t cap = g_wal_limit;
     uint32_t applied = 0;
     uint32_t torn = 0;
     /* Records that PARSED and then failed to apply. They were dropped silently:
@@ -506,13 +775,27 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
      * 285212640 of 285212672 bytes and every boot since had journalled nothing,
      * silently, because a full WAL changes nothing the guest can see. */
     {
-        const uint64_t used   = g_wal_cursor - SOTFS_WAL_OFFSET;
-        const uint64_t region = SOTFS_WAL_REGION_BYTES;
+        const uint64_t used   = g_wal_cursor - g_wal_base;
+        const uint64_t region = g_wal_limit - g_wal_base;
         const unsigned pct    = (unsigned)((used * 100u) / region);
         printf("[wal] region %lu/%lu bytes used (%u%%)%s\n",
                (unsigned long)used, (unsigned long)region, pct,
-               pct >= 90u ? " · WARN · near full, and there is no wrap or "
-                            "compaction · see docs/known-gaps.md §9" : "");
+               pct >= 90u ? " · WARN · near full; the next append compacts "
+                            "into the other half · see docs/known-gaps.md §10" : "");
+    }
+    /* §10 · NORMALISE A LEGACY IMAGE, once, here.
+     *
+     * The graph is fully in RAM at exactly this point, which is the only moment
+     * a legacy log can be converted without risking a mixture: compaction writes
+     * the whole graph into half 1 and the epoch frame makes it current. If the
+     * legacy log physically extended into half 1 it is overwritten -- deliberate,
+     * and safe because the epoch slot is zeroed first, so a crash midway leaves
+     * half 0 current and the log truncated at the halfway point. That is an
+     * older graph, not a corrupted one, and it only ever happens to an image
+     * whose WAL was already full and therefore already journalling nothing. */
+    if (g_wal_legacy && g_wal_graph != NULL) {
+        printf("[wal] legacy log · normalising into the half scheme\n");
+        (void)sotfs_wal_compact();
     }
     return (int)applied;
 }
@@ -853,7 +1136,7 @@ static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
     /* Same two terms as sotfs_wal_append · this route already respected the
      * region; the device term is what it was missing, and having both in both
      * places is what stops them diverging again. */
-    uint64_t cap = (uint64_t)SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    uint64_t cap = g_wal_limit;
     uint64_t devcap = g_storage.ops->capacity_bytes(g_storage.backend_state);
     if (devcap < cap) cap = devcap;
 
@@ -864,10 +1147,17 @@ static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
     hdr.crc64 = sotfs_crc64(p, len);
 
     if (g_wal_cursor + hdr.len > cap) {
-        /* Same helper as the FS-record path · the operator sees the wrap
-         * regardless of which writer hit the cap first, and sees it once. */
-        wal_note_full(g_wal_cursor, hdr.len, cap, kind);
-        return -28; /* ENOSPC */
+        if (wal_try_compact("payload") == 0) {
+            cap = g_wal_limit;
+            if (devcap < cap) cap = devcap;
+            hdr.seq = g_wal_seq;
+        }
+        if (g_wal_cursor + hdr.len > cap) {
+            /* Same helper as the FS-record path · the operator sees the wrap
+             * regardless of which writer hit the cap first, and sees it once. */
+            wal_note_full(g_wal_cursor, hdr.len, cap, kind);
+            return -28; /* ENOSPC */
+        }
     }
 
     /* PAYLOAD FIRST, HEADER LAST · same reason as the FS-record path above:

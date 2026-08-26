@@ -535,6 +535,14 @@ static void lazy_init(void)
     /* PR 5 · top-level WAL replay dispatcher.  Drives the file-only
      * handler today; PR 6 will extend it to dispatch non-FS kinds
      * (procd / anomaly / sotnet) to per-subsystem replays. */
+    /* §10 · hand the WAL the graph BEFORE replay, not after.
+     *
+     * Compaction re-serialises this graph, and the one moment a legacy image can
+     * be normalised safely is the instant replay finishes -- the history is
+     * fully understood and nothing has been appended on top of it yet. Setting
+     * it afterwards would leave the first boot of every legacy image running on
+     * a WAL that still cannot compact, which is the state this fixes. */
+    sotfs_wal_set_graph(&g_sotfs);
     sotfs_wal_replay_apply(&g_sotfs);   /* replays any records written in a prior boot */
 
     /* SPLIT THE HEAP ACCOUNTING AT THE REPLAY BOUNDARY.

@@ -61,6 +61,10 @@ typedef enum {
     SOTFS_WAL_KIND_ANOMALY_EV    = 0x20,
     SOTFS_WAL_KIND_SOTNET_SYNTH = 0x30,
     SOTFS_WAL_KIND_CHECKPOINT     = 0xF0,
+    /* §10 · FIRST frame of a compacted half · written LAST, so its presence is
+     * what makes that half current. Skipped by the FS replay like every other
+     * kind >= PROCD_MUT. */
+    SOTFS_WAL_KIND_EPOCH          = 0xF1,
 } sotfs_wal_kind_t;
 
 typedef struct sotfs_wal_record {
@@ -133,6 +137,14 @@ _Static_assert(sizeof(sotfs_wal_payload_procd_mut_t)      == 48, "procd_mut");
 _Static_assert(sizeof(sotfs_wal_payload_anomaly_ev_t)    == 24, "anomaly_ev");
 _Static_assert(sizeof(sotfs_wal_payload_sotnet_synth_t) == 16, "sotnet_synth");
 _Static_assert(sizeof(sotfs_wal_payload_checkpoint_t)     == 24, "checkpoint");
+
+/* §10 · the epoch marker that decides which half is current. */
+typedef struct {
+    uint64_t generation;   /* strictly increasing · the higher half wins */
+    uint64_t records;      /* how many frames follow it in this half */
+    uint64_t graph_inodes; /* diagnostics · what was serialised */
+} sotfs_wal_payload_epoch_t;
+_Static_assert(sizeof(sotfs_wal_payload_epoch_t) == 24, "epoch");
 
 /* THE FS RECORD SETS THE REGION'S CAPACITY, so pin it like the others.
  *
@@ -221,6 +233,14 @@ int sotfs_wal_export(char *buf, int cap, int max_records);
  * their full-scan behaviour for correctness (CHECKPOINT-bounded
  * replay is a future optimisation pending the durability invariant). */
 uint64_t sotfs_wal_find_last_checkpoint(void);
+
+/* §10 · compaction. sotfs_wal_set_graph hands the WAL the graph it should
+ * re-serialise; without it compaction cannot run and the region behaves exactly
+ * as it did before (fills, then stops). Called once at mount by the owner of the
+ * graph. sotfs_wal_compact is also callable directly, e.g. at checkpoint. */
+struct sotfs_graph;
+void sotfs_wal_set_graph(struct sotfs_graph *g);
+int  sotfs_wal_compact(void);
 
 /* PR 6 · raw storage read helper · per-subsystem replays (procd,
  * anomaly, sotnet) walk the WAL region using this thin wrapper around
