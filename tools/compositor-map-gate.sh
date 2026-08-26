@@ -42,8 +42,15 @@ MIN_SURFACES="${MIN_SURFACES:-5}"
 
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
     echo "[comp-map] BLOCKED: operator QEMU live"; exit 3; fi
+# LA BATERÍA COMPLETA, no la lean. Las superficies las crean los clientes
+# gráficos, que sólo corren con SOTOS_DEMO_FULL=ON. Con la lean el compositor
+# arranca, dice "alive", y nadie dibuja: medido, 0 superficies. El gate se niega
+# a dar veredicto en ese caso -- correcto, pero inútil como instrumento.
+echo "[comp-map] batería completa (los clientes gráficos son los que dibujan)…"
+just build-full >/dev/null 2>&1 || {
+    echo "[comp-map] INCONCLUSIVE · el build falló"; exit 2; }
 for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img; do
-    [ -f "$t" ] || { echo "[comp-map] missing $t · run 'just build'"; exit 2; }; done
+    [ -f "$t" ] || { echo "[comp-map] missing $t tras el build"; exit 2; }; done
 
 rm -rf "$OUT"; mkdir -p "$OUT"
 L="$OUT/boot.log"
