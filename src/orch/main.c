@@ -3878,6 +3878,9 @@ int main(int argc, char *argv[]) {
                 orch_bootstrap_info_t bs;
                 memset(&bs, 0, sizeof(bs));
                 size_t nwords = sizeof(bs) / sizeof(seL4_Word);
+                printf("[orch] BOOTWIRE recv_len=%zu struct_words=%zu msgmax=%d
+",
+                       (size_t)len, nwords, (int)seL4_MsgMaxLength);
                 if (len > nwords) len = nwords;
                 seL4_Word *dst = (seL4_Word *)&bs;
                 for (size_t i = 0; i < len; ++i) {
@@ -3908,6 +3911,10 @@ int main(int argc, char *argv[]) {
                 g_lwip_irq_ntf     = (seL4_CPtr)bs.lwip_net_irq_ntf_slot;
                 g_lwip_irq_handler = (seL4_CPtr)bs.lwip_net_irq_handler_slot;
                 g_lwip_pit_handler = (seL4_CPtr)bs.lwip_pit_irq_handler_slot;
+                printf("[orch] BOOTWIRE tail lwip_ntf=%lu lwip_h=%lu pit_h=%lu
+",
+                       (unsigned long)g_lwip_irq_ntf, (unsigned long)g_lwip_irq_handler,
+                       (unsigned long)g_lwip_pit_handler);
                 printf("[orch] virtio-net IRQ channel · ntf=%lu handler=%lu (%s)\n",
                        (unsigned long)g_vnet_irq_ntf, (unsigned long)g_vnet_irq_handler,
                        g_vnet_irq_ntf ? "IRQ-driven RX armed" : "busy-poll fallback");

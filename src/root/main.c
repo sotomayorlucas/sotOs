@@ -1582,6 +1582,11 @@ int main(void)
         seL4_Call(orch_ep, bs_info);
         printf("[root] BOOTSTRAP delivered (%u untypeds, %zu words)\n",
                bs.untyped_count, nwords);
+        printf("[root] BOOTWIRE sent=%zu msgmax=%d lwip_ntf=%lu lwip_h=%lu pit_h=%lu\n",
+               nwords, (int)seL4_MsgMaxLength,
+               (unsigned long)bs.lwip_net_irq_ntf_slot,
+               (unsigned long)bs.lwip_net_irq_handler_slot,
+               (unsigned long)bs.lwip_pit_irq_handler_slot);
     }
 
     /* L3b-T6: Demo #1 · busybox sh -c "ls /etc | grep passwd"
