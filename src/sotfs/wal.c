@@ -108,7 +108,7 @@ static void wal_note_full(uint64_t cursor, uint32_t len, uint64_t cap, uint32_t 
            (unsigned long)cursor, len, (unsigned long)cap, kind);
     /* Spell out what the operator cannot infer from "exhausted": that it does
      * not recover, and that the guest is unaffected so nothing else will look
-     * wrong until the next boot. See docs/known-gaps.md §9. */
+     * wrong until the next boot. See docs/known-gaps.md §10g. */
     /* This used to say "no wrap and no compaction, so this does not recover on
      * its own". Since §10g there IS compaction, and the append path tries it
      * before giving up -- so reaching here means compaction ran and did not
