@@ -108,6 +108,54 @@ static void lazy_init(void);
  * backend (or root_id<=0) falls back to the real graph root — keeping every
  * legacy/direct caller (orch honey-install, the public lucas_sotfs_*) working
  * exactly as before. */
+/* A PATH KEY IS ONLY STABLE IF IT IS ABSOLUTE IN THE SAME NAMESPACE.
+ *
+ * There is more than one root. sotfs_mount_make_root("var") creates a /var node
+ * under the global root, and every op under that mount resolves its path with
+ * sotfs_resolve_path_from(&g_sotfs, mount_root, path) -- so "/lib/dpkg/status"
+ * under the var mount means "/var/lib/dpkg/status" in the graph.
+ *
+ * The WAL stored the mount-relative form, and replay resolves from the GLOBAL
+ * root, so those records named a path that does not exist. Measured every boot:
+ *   apply FAILED kind=0x2 rc=-3  name=apk
+ *   apply FAILED kind=0x1 rc=-2  name=dpkg.list
+ *   apply FAILED kind=0x8 rc=-28 name=/lib/apk/db/installed
+ * and the blocks those records would have reattached stayed owned by nobody.
+ *
+ * Qualifying costs no new machinery: the mount node itself is a child of the
+ * global root, and its own mkdir is journalled with the ROOT as parent -- the
+ * one numeric parent id that does mean the same thing on replay.
+ *
+ * Reusing g_hidden_roots rather than keeping a second id->name table: two
+ * registries of "which mounts exist" is two things to keep in step. Bounded at
+ * 8 and only walked for a non-global root, so the cost lands on /var-family
+ * mutations and nothing else. */
+static const char *mount_name_of(int root_id)
+{
+    char p[72];
+    for (int i = 0; i < g_hidden_root_count; ++i) {
+        snprintf(p, sizeof(p), "/%s", g_hidden_roots[i]);
+        if (sotfs_resolve_path_from(&g_sotfs, g_sotfs.root_id, p) == root_id)
+            return g_hidden_roots[i];
+    }
+    return NULL;
+}
+
+/* Returns `path` itself when it is already global-root relative, so callers can
+ * pass the result straight to a WAL emitter without a branch. `buf` must
+ * outlive that call. An unknown mount falls through unchanged -- wrong, but no
+ * more wrong than before, and it does not invent a path that resolves to
+ * something else. */
+static const char *wal_qualify(int root, const char *path, char *buf, size_t n)
+{
+    if (path == NULL || path[0] != '/') return path;
+    if (root <= 0 || root == g_sotfs.root_id) return path;
+    const char *mn = mount_name_of(root);
+    if (mn == NULL) return path;
+    snprintf(buf, n, "/%s%s", mn, path);
+    return buf;
+}
+
 static inline int backend_root(void *backend)
 {
     if (backend) {
@@ -1038,8 +1086,14 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                      * base dir the operator sees immediately).  A sessionless
                      * fpersist caller (cow_session==0 · captured-malware
                      * persistence) keeps the durable, observable behavior. */
-                    if (!caller_for_mkdir || caller_for_mkdir->cow_session == 0)
-                        sotfs_wal_log_mkdir((uint64_t)mtx, cur_parent, seg, 0755);
+                    if (!caller_for_mkdir || caller_for_mkdir->cow_session == 0) {
+                        /* Qualified mkdirp · same reason as op_mkdir. `cur` is
+                         * the path so far, mount-relative, which is exactly what
+                         * mkdirp wants once it names the right namespace. */
+                        char qbuf[SOTFS_MAX_NAME * 2];
+                        sotfs_wal_log_mkdirp((uint64_t)mtx,
+                                             wal_qualify(root, cur, qbuf, sizeof(qbuf)));
+                    }
                     sto_local_commit(mtx);
                     existing = sotfs_resolve_path_from(&g_sotfs, root, cur);
                     if (existing == 0) return -5;
@@ -1262,7 +1316,9 @@ static int64_t op_read(void *backend, void *handle, void *buf,
 static int64_t op_write(void *backend, void *handle, const void *buf,
                          size_t count, int64_t cursor)
 {
-    (void)backend;
+    /* `backend` used to be discarded here. It is the mount, and without it the
+     * journalled path was mount-relative while the replay resolved it from the
+     * global root -- see wal_qualify. */
     sotfs_handle_t *h = handle;
     if (!h || !h->in_use) return -9; /* -EBADF */
 
@@ -1385,10 +1441,20 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
      * the /tmp mount already stripped -- the same key write_path uses. If it is
      * empty there is nothing to key on, so keep the legacy inode-keyed content
      * record: worse, but not worse than today. */
-    if (h->path[0] != '\0')
-        sotfs_journal_write((uint64_t)tx, h->path, (uint32_t)cursor,
+    if (h->path[0] != '\0') {
+        /* QUALIFIED · h->path is relative to the mount this handle was opened
+         * on, and the replay resolves from the global root. Unqualified, a
+         * /var-mount write journalled "/lib/dpkg/status" and replayed as
+         * `apply FAILED kind=0x8 rc=-28`, leaving its blocks orphaned. The
+         * backend was already being passed in and discarded. */
+        char qbuf[SOTFS_MAX_NAME * 2];
+        sotfs_journal_write((uint64_t)tx,
+                            wal_qualify(backend_root(backend), h->path,
+                                        qbuf, sizeof(qbuf)),
+                            (uint32_t)cursor,
                             (const uint8_t *)buf, (uint32_t)rc,
                             g_blkmap_stage, nmap);
+    }
     else
         sotfs_wal_log_write((uint64_t)tx, h->inode_id, (uint32_t)cursor,
                             buf, (uint32_t)rc);
@@ -1660,8 +1726,18 @@ static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
     {
         lucas_state_t *wc = lucas_get_current_caller();
         bool sess = wc && wc->cow_session != 0;
-        if (!sess)
-            sotfs_wal_log_mkdir((uint64_t)tx, parent_id, leaf, mode ? mode : 0755);
+        if (!sess) {
+            /* KIND_MKDIRP, qualified · not KIND_MKDIR with a numeric parent_id.
+             * That record replayed as `apply FAILED kind=0x2 rc=-3 name=apk`
+             * every boot: the id was reassigned once the graph had holes, and
+             * even a correct id named a path in the wrong namespace when the
+             * mount was not the global root. A qualified absolute path has
+             * neither problem, and mkdirp is idempotent so replaying it over a
+             * chain that already exists descends instead of duplicating. */
+            char qbuf[SOTFS_MAX_NAME * 2];
+            sotfs_wal_log_mkdirp((uint64_t)tx,
+                                 wal_qualify(root, path, qbuf, sizeof(qbuf)));
+        }
     }
     sto_local_commit(tx);
     sotfs_stamp_create(rc);   /* clock-fidelity · rc == created inode_id */
