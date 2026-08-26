@@ -27,6 +27,11 @@
 #include <vka/capops.h>
 #include <orch/proto.h>
 #include <orch/bootstrap_wire.h>
+#ifdef SOTOS_BOOTSTRAP_NO_TAIL
+#define SOTOS_BOOTSTRAP_TAIL_SUPPRESSED 1   /* TEST ONLY · see src/CMakeLists.txt */
+#else
+#define SOTOS_BOOTSTRAP_TAIL_SUPPRESSED 0
+#endif
 
 #define BADGE_STO_SERVER             0x1000  /* the server's listen endpoint badge */
 #define BADGE_HELLO                  0xA001  /* sto_hello session badge */
@@ -1581,7 +1586,7 @@ int main(void)
          * 120 words. See the note over ORCH_OP_BOOTSTRAP_TAIL in proto.h for
          * what the three lost fields cost. Tail first, head second: orch's
          * existing BOOTSTRAP handler then completes the struct in place. */
-        if (ORCH_BS_TAIL_WORDS > 0) {
+        if (ORCH_BS_TAIL_WORDS > 0 && !SOTOS_BOOTSTRAP_TAIL_SUPPRESSED) {
             seL4_SetMR(0, (seL4_Word)ORCH_BS_HEAD_WORDS);      /* word offset */
             for (size_t i = 0; i < ORCH_BS_TAIL_WORDS; ++i)
                 seL4_SetMR(1 + i, src[ORCH_BS_HEAD_WORDS + i]);

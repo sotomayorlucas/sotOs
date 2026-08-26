@@ -177,6 +177,19 @@ if(SotOsSetFlagsFailNth)
     message(WARNING "sotOs: SETFLAGS-FAIL instrument active (N=${SotOsSetFlagsFailNth}) · not deployable")
 endif()
 
+#   cmake -DSotOsBootstrapNoTail=ON ..
+# Suppresses the BOOTSTRAP tail message, restoring the truncation exactly: orch
+# gets 120 of 123 words and the last three delegated caps arrive as zero. This
+# failed silently for months -- the boot stays healthy, the demo completes, and
+# the only honest witness is one kernel line naming a cslot. A gate that stays
+# green against THIS build is reading presence, not the word count.
+set(SotOsBootstrapNoTail OFF CACHE BOOL
+    "Drop the BOOTSTRAP tail message · reinstates the 123-vs-120 truncation · TEST ONLY")
+if(SotOsBootstrapNoTail)
+    add_compile_definitions(SOTOS_BOOTSTRAP_NO_TAIL=1)
+    message(WARNING "sotOs: BOOTSTRAP-NO-TAIL mutant active · not deployable")
+endif()
+
 set(SotOsDeterminismSeed "" CACHE STRING
     "Fixed entropy seed · reproducible boots for fault injection · NEVER deploy")
 if(SotOsDeterminismSeed)
