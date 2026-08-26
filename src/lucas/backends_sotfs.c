@@ -373,8 +373,20 @@ static void lazy_init(void)
      * just RAM-backed and non-persistent that boot.  A freshly-zeroed region
      * (first boot of a new image) self-formats; an existing one re-attaches. */
     if (sotfs_blkdev_init(&storage, SOTFS_DATA_OFFSET, SOTFS_DATA_REGION_BYTES, /*fresh=*/0) == 0) {
-        printf("[sotfs] blkdev · data heap up · %lu blocks total\n",
-               (unsigned long)sotfs_blk_total());
+        /* `used` is the INHERITED count, printed before replay runs · that is
+         * what makes the per-boot heap leak measurable.
+         *
+         * The bitmap persists (blkdev.c re-attaches it and recomputes g_used
+         * with a popcount) but the graph that named those blocks does NOT: it is
+         * RAM-only and rebuilt from the WAL, and replay's writes take fresh
+         * blocks from sotfs_blk_alloc's lowest-clear-bit scan. So the previous
+         * boot's blocks stay marked used with nothing referencing them. Boot the
+         * same image twice with identical activity and this number should not
+         * move; if it climbs, that is the leak, and it only ever climbs. */
+        const unsigned long tot = (unsigned long)sotfs_blk_total();
+        const unsigned long usd = (unsigned long)sotfs_blk_used();
+        printf("[sotfs] blkdev · data heap up · %lu blocks total · used=%lu (%lu%%) inherited\n",
+               tot, usd, tot ? (usd * 100UL) / tot : 0UL);
     } else {
         printf("[sotfs] blkdev · init FAILED · writable fs degraded\n");
     }
