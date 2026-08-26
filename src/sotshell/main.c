@@ -50,61 +50,8 @@ extern seL4_CPtr g_parser_orch_ep;
 /* Serial input · Path B · x86 IO_Port cap (0x3F8 UART)              */
 /* ------------------------------------------------------------------ */
 
-/* §5a · TWO caps, one port each, filled in from argv[2] and argv[5].
- *
- * This was one cap covering 0x0000-0xFFFF, copied from orch's own. sotShell
- * reads exactly two registers -- LSR to see whether a byte is ready, then DATA
- * to take it -- so it now holds exactly those two ports and cannot address
- * anything else, including the four UART registers BETWEEN them (IER, IIR/FCR,
- * LCR, MCR): a write to LCR would flip DLAB and turn 0x3F8 into the baud
- * divisor, which is why the containing interval was not an acceptable
- * "narrowing". */
-static seL4_CPtr g_io_port_cap  = 0;   /* argv[2] · 0x3F8 only · RX data     */
-static seL4_CPtr g_uart_lsr_cap = 0;   /* argv[5] · 0x3FD only · line status */
-
-/* §5a · prove the grant is two ports and not an interval containing them.
- *
- * Every probe below is a NEGATIVE one, and they are safe because the kernel
- * checks the range before it touches the bus: ensurePortOperationAllowed
- * (external/kernel/src/arch/x86/object/ioport.c) returns seL4_IllegalOperation
- * before invokeX86PortIn ever calls in8(). A rejected probe performs no I/O at
- * all, so this cannot disturb a device the way reading a live register might.
- *
- * The load-bearing one is 0x3FD through the DATA cap: if the two ports had been
- * granted as the 0x3F8-0x3FD interval "because it is small", that probe would
- * succeed and everything else here would still look right. It is the difference
- * between two ports and six.
- *
- * The positive side is not probed here. Reading 0x3F8 would consume a pending
- * byte, and the console session that follows exercises both registers anyway --
- * a shell that reads operator input has demonstrated them better than a probe
- * could. */
-static void io_authority_selftest(void)
-{
-    if (g_io_port_cap == 0 || g_uart_lsr_cap == 0) {
-        printf("[sotshell] io-authority selftest · SKIPPED · no UART caps\n");
-        return;
-    }
-    const struct { seL4_CPtr cap; uint16_t port; const char *label; } probes[] = {
-        { g_io_port_cap,  0x3F9, "data-cap:0x3F9(IER)"  },
-        { g_io_port_cap,  0x3FB, "data-cap:0x3FB(LCR)"  },
-        { g_io_port_cap,  0x3FD, "data-cap:0x3FD(LSR)"  },
-        { g_uart_lsr_cap, 0x3F8, "lsr-cap:0x3F8(DATA)"  },
-        { g_io_port_cap,  0x2F8, "data-cap:0x2F8(COM2)" },
-        { g_io_port_cap,  0xCF8, "data-cap:0xCF8(PCI)"  },
-    };
-    unsigned denied = 0, allowed = 0;
-    for (unsigned i = 0; i < sizeof(probes)/sizeof(probes[0]); ++i) {
-        seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(probes[i].cap, probes[i].port);
-        if (r.error) { denied++; }
-        else {
-            allowed++;
-            printf("[sotshell] io-authority LEAK · %s was ALLOWED\n", probes[i].label);
-        }
-    }
-    printf("[sotshell] io-authority selftest · denied=%u allowed=%u of %u probes\n",
-           denied, allowed, (unsigned)(sizeof(probes)/sizeof(probes[0])));
-}
+/* Filled in from argv[2] at startup. */
+static seL4_CPtr g_io_port_cap = 0;
 
 /* F12 toggle · the operator console (cmd_console_kbd) is keyboard-driven over
  * the GTK window, whose keystrokes reach orch's virtio-keyboard ring — NOT the
@@ -181,11 +128,9 @@ static char g_cwd[ORCH_SOTFS_PATH_MAX] = "/";
 static int serial_getchar(void)
 {
     /* UART path · always tried first so the headless serial console is unchanged. */
-    if (g_io_port_cap != 0 && g_uart_lsr_cap != 0) {
-        /* Line Status Register: bit 0 = data ready.  Each register is now read
-         * through the cap that covers ONLY that register -- an In8 on the wrong
-         * cap fails with a kernel error rather than reaching the port. */
-        seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(g_uart_lsr_cap, 0x3FD);
+    if (g_io_port_cap != 0) {
+        /* Line Status Register: bit 0 = data ready. */
+        seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(g_io_port_cap, 0x3FD);
         if (!lsr.error && (lsr.result & 0x01)) {
             seL4_X86_IOPort_In8_t data = seL4_X86_IOPort_In8(g_io_port_cap, 0x3F8);
             if (!data.error) return (int)data.result;
@@ -5191,8 +5136,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    /* L4-Phase-C v2: argv[2] = IO_Port cap slot (0 if not delegated).
-     * §5a · it now covers ONLY 0x3F8; argv[5] carries the 0x3FD companion. */
+    /* L4-Phase-C v2: argv[2] = IO_Port cap slot (0 if not delegated). */
     if (argc > 2) {
         g_io_port_cap = (seL4_CPtr)atol(argv[2]);
     }
@@ -5210,17 +5154,6 @@ int main(int argc, char *argv[]) {
     if (argc > 4) {
         g_sotcron_ep_slot = (seL4_CPtr)atol(argv[4]);
     }
-    /* §5a · argv[5] = the 0x3FD line-status cap. Both UART caps or neither:
-     * orch drops both if either copy fails, because half a UART is not a
-     * smaller grant, it is a shell spinning on a status register it cannot
-     * read. An older orch that passes no argv[5] leaves this 0 and
-     * serial_getchar takes the no-serial path. */
-    if (argc > 5) {
-        g_uart_lsr_cap = (seL4_CPtr)atol(argv[5]);
-    }
-    /* Runs once, right after both caps are known · see the function for why
-     * every probe is a negative one and why that is safe. */
-    io_authority_selftest();
 
     /* v0.7 · S1 · install readline backend (serial poll + orch EP). */
     sotshell_readline_init(serial_getchar, orch_ep);

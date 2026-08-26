@@ -5976,18 +5976,15 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                             printf("[orch] POWEROFF · powering off VM (ACPI S5 · port 0x604)\n");
                             {
-                                /* §5a · both ACPI ports are above the cut, so
-                                 * both resolve to the hi fragment · looked up
-                                 * per port anyway, because that is now the only
-                                 * way to name authority over a port. */
-                                extern seL4_CPtr orch_io_cap_for_port(uint16_t);
-                                seL4_CPtr c604  = orch_io_cap_for_port(0x604);
-                                seL4_CPtr cB004 = orch_io_cap_for_port(0xB004);
-                                /* Modern QEMU (PIIX4/Q35, PMBA=0x600):
-                                 * PM1a_CNT=0x604 · 0x2000 = SLP_EN|S5 → exit.
-                                 * Try the older 0xB004 base as a fallback. */
-                                if (c604  != 0) seL4_X86_IOPort_Out16(c604,  0x604,  0x2000);
-                                if (cB004 != 0) seL4_X86_IOPort_Out16(cB004, 0xB004, 0x2000);
+                                extern seL4_CPtr orch_get_io_port_cap(void);
+                                seL4_CPtr iocap = orch_get_io_port_cap();
+                                if (iocap != 0) {
+                                    /* Modern QEMU (PIIX4/Q35, PMBA=0x600):
+                                     * PM1a_CNT=0x604 · 0x2000 = SLP_EN|S5 → exit.
+                                     * Try the older 0xB004 base as a fallback. */
+                                    seL4_X86_IOPort_Out16(iocap, 0x604, 0x2000);
+                                    seL4_X86_IOPort_Out16(iocap, 0xB004, 0x2000);
+                                }
                             }
                             /* If still alive (port unavailable) halt the CPU so
                              * we don't busy-spin · QEMU's timeout then reaps it. */

@@ -64,7 +64,7 @@
 #include <vka/vka.h>
 #include <vka/object.h>
 
-extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
+extern seL4_CPtr orch_get_io_port_cap(void);
 extern vka_t    *orch_vka(void);
 
 /* Wall-clock reference for the request-completion timeout (see the poll loops).
@@ -96,8 +96,7 @@ uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t
       | ((uint32_t)func <<  8)
       | ((uint32_t)off  & 0xFCu)
     );
-    /* 0xCF8 and 0xCFC both live in the hi fragment · one cap covers the pair. */
-    seL4_CPtr cap = orch_io_cap_for_port(PCI_CONFIG_ADDRESS);
+    seL4_CPtr cap = orch_get_io_port_cap();
     if (cap == 0) return 0xFFFFFFFFu;
     seL4_X86_IOPort_Out32(cap, PCI_CONFIG_ADDRESS, addr);
     seL4_X86_IOPort_In32_t r = seL4_X86_IOPort_In32(cap, PCI_CONFIG_DATA);
@@ -209,21 +208,21 @@ static int g_virtio_inited = 0;
 static uint16_t g_iobase = 0;   /* BAR0 & ~3 */
 
 static void io_out8(uint16_t off, uint8_t v) {
-    seL4_X86_IOPort_Out8(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
+    seL4_X86_IOPort_Out8(orch_get_io_port_cap(), (uint16_t)(g_iobase + off), v);
 }
 static void io_out16(uint16_t off, uint16_t v) {
-    seL4_X86_IOPort_Out16(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
+    seL4_X86_IOPort_Out16(orch_get_io_port_cap(), (uint16_t)(g_iobase + off), v);
 }
 static void io_out32(uint16_t off, uint32_t v) {
-    seL4_X86_IOPort_Out32(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
+    seL4_X86_IOPort_Out32(orch_get_io_port_cap(), (uint16_t)(g_iobase + off), v);
 }
 static uint8_t __attribute__((unused)) io_in8(uint16_t off) {
-    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
+    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_get_io_port_cap(),
                                                     (uint16_t)(g_iobase + off));
     return r.error ? 0xFFu : (uint8_t)r.result;
 }
 static uint16_t io_in16(uint16_t off) {
-    seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
+    seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(orch_get_io_port_cap(),
                                                       (uint16_t)(g_iobase + off));
     return r.error ? 0xFFFFu : (uint16_t)r.result;
 }
@@ -269,7 +268,7 @@ int virtio_blk_init_queue(void)
         printf("[virtio-blk] init_queue: device not found · skipping\n");
         return -1;
     }
-    if (orch_io_cap_for_port(PCI_CONFIG_ADDRESS) == 0) {
+    if (orch_get_io_port_cap() == 0) {
         printf("[virtio-blk] init_queue: no IOPort cap · skipping\n");
         return -1;
     }

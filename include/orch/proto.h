@@ -197,37 +197,9 @@ typedef struct orch_bootstrap_info {
     uint64_t  ut_is_device[ORCH_MAX_DELEGATED_UNTYPEDS];
     /* sotFS-β-Phase-B · STO server endpoint in orch's CSpace, 0 if not delegated */
     uint64_t  sto_ep_slot;
-    /* §5a · THE I/O PORT SPACE, CUT INTO FIVE DISJOINT CAPS.
-     *
-     * This was one cap for 0x0000-0xFFFF, copied wholesale into orch and from
-     * orch into every natively spawned child. Two facts forced the shape below.
-     *
-     * An IOPort cap cannot be narrowed. seL4 has no derivation that shrinks its
-     * [first,last]; mint keeps the range. The only source of a narrower cap is
-     * seL4_X86_IOPortControl_Issue, and IOPortControl lives in root alone -- so
-     * orch could not have handed a child anything smaller even in principle.
-     *
-     * And the ranges must be DISJOINT: decodeX86PortControlInvocation refuses
-     * with seL4_RevokeFirst when isIOPortRangeFree() says any port in the
-     * request is already issued. Measured: issuing 0x3F8 while the full range
-     * was live failed with err=9. So the two ports a child may hold have to be
-     * carved OUT of orch's range, not duplicated from inside it.
-     *
-     * Hence: two single-port caps, and orch's own authority as the three
-     * fragments around them. orch is copied all five (it drives the UART itself
-     * in serial_aux.c and handlers_fs.c); a child is copied exactly two.
-     *
-     * Two caps rather than one 0x3F8-0x3FD interval, deliberately: the four
-     * addresses between them are IER, IIR/FCR, LCR and MCR -- writing LCR sets
-     * DLAB and reinterprets 0x3F8 as the baud divisor, writing IER turns on
-     * interrupts. The minimal interval containing two ports is not the minimal
-     * authority over two ports. Any of these may be 0 if its issue failed; the
-     * effect is always less authority, never more. */
-    uint64_t  io_port_lo_slot;       /* 0x0000-0x03F7 */
-    uint64_t  uart_data_port_slot;   /* 0x03F8 only · RX/TX data   · child-visible */
-    uint64_t  io_port_mid_slot;      /* 0x03F9-0x03FC · IER/IIR/LCR/MCR */
-    uint64_t  uart_lsr_port_slot;    /* 0x03FD only · line status  · child-visible */
-    uint64_t  io_port_hi_slot;       /* 0x03FE-0xFFFF */
+    /* virtio-blk Phase 2b · x86 IO_Port cap in orch's CSpace, 0 if not delegated.
+     * TODO: tighten to sub-range 0xCF8-0xCFF + virtio device ports once BAR0 is known. */
+    uint64_t  io_port_slot;
     /* Path D · EP that orch sends anomaly events on (badged BADGE_ORCH_ANOMALY_EVENT=0xA004).
      * 0 if anomaly was not pre-spawned by root (A3-Phase-B disabled). */
     uint64_t  anomaly_event_ep_slot;

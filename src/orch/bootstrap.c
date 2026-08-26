@@ -176,20 +176,8 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     /* virtio-blk Phase 2b: root may have placed extra caps (IOPort) into
      * orch's CSpace immediately after the untyped caps.  Advance free_start
      * past any such cap so allocman does not hand out an occupied slot. */
-    /* §5a · FIVE IOPort caps now, not one. Every slot root fills has to be
-     * stepped over or allocman hands it out again -- and the symptom of missing
-     * one is a cap silently overwritten, not an error. Kept as a table so
-     * adding a sixth cannot quietly forget this loop. */
-    {
-        const uint64_t io_slots[] = {
-            bs->io_port_lo_slot, bs->uart_data_port_slot, bs->io_port_mid_slot,
-            bs->uart_lsr_port_slot, bs->io_port_hi_slot,
-        };
-        for (unsigned i = 0; i < sizeof(io_slots)/sizeof(io_slots[0]); ++i) {
-            if (io_slots[i] != 0 && (seL4_CPtr)io_slots[i] >= free_start) {
-                free_start = (seL4_CPtr)io_slots[i] + 1;
-            }
-        }
+    if (bs->io_port_slot != 0 && (seL4_CPtr)bs->io_port_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->io_port_slot + 1;
     }
     /* Path D: root may have placed the anomaly event EP into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
@@ -491,42 +479,11 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 
     /* virtio-blk Phase 2b · capture the delegated x86 IOPort cap, then
      * probe PCI bus 0 to discover and identify the virtio-blk device. */
-    {
-        /* §5a · orch holds all five fragments and routes each access to the one
-         * that covers the port. It does NOT hold a cap that covers everything
-         * any more, so a port it was never given is a lookup that returns 0 --
-         * an error at the call site rather than a successful access. */
-        extern void orch_set_io_port_caps(seL4_CPtr lo, seL4_CPtr uart_data,
-                                          seL4_CPtr mid, seL4_CPtr uart_lsr,
-                                          seL4_CPtr hi);
-        orch_set_io_port_caps((seL4_CPtr)bs->io_port_lo_slot,
-                              (seL4_CPtr)bs->uart_data_port_slot,
-                              (seL4_CPtr)bs->io_port_mid_slot,
-                              (seL4_CPtr)bs->uart_lsr_port_slot,
-                              (seL4_CPtr)bs->io_port_hi_slot);
-        printf("[orch] IOPort caps from root · lo=%lu data=%lu mid=%lu lsr=%lu hi=%lu\n",
-               (unsigned long)bs->io_port_lo_slot,
-               (unsigned long)bs->uart_data_port_slot,
-               (unsigned long)bs->io_port_mid_slot,
-               (unsigned long)bs->uart_lsr_port_slot,
-               (unsigned long)bs->io_port_hi_slot);
-
-        /* §5a · the PIT moved here from root. It was programmed there off the
-         * full-range cap, which no longer exists; 0x40-0x43 now lives in the lo
-         * fragment, which orch holds. And this is where it belongs anyway: the
-         * ~100 Hz tick exists for orch's lwIP egress pump, which blocks on it.
-         * Channel 0, mode 2 rate generator, divisor 11932 = 1193182/100. */
-        extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
-        seL4_CPtr pit = orch_io_cap_for_port(0x43);
-        if (pit != 0) {
-            seL4_X86_IOPort_Out8(pit, 0x43, 0x34);
-            seL4_X86_IOPort_Out8(pit, 0x40, 0x9C);   /* divisor lo */
-            seL4_X86_IOPort_Out8(pit, 0x40, 0x2E);   /* divisor hi */
-            printf("[orch] PIT ch0 -> ~100 Hz periodic (egress pump tick)\n");
-        } else {
-            printf("[orch] PIT NOT programmed · no cap covers 0x43 · the egress "
-                   "pump loses its periodic wake\n");
-        }
+    if (bs->io_port_slot != 0) {
+        extern void orch_set_io_port_cap(seL4_CPtr cap);
+        orch_set_io_port_cap((seL4_CPtr)bs->io_port_slot);
+        printf("[orch] IOPort cap received from root · slot=%lu\n",
+               (unsigned long)bs->io_port_slot);
     }
 
     /* sotNet-γ Phase 3-A · capture the synth event EP delegated by root.

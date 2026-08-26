@@ -16,19 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-extern seL4_CPtr orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.c */
-
-/* §5a · the cap covering an aux UART's whole 8-register window.
- *
- * The port space is cut at 0x3F8 and 0x3FD now, so a base of 0x3F8 would
- * straddle FOUR fragments and one lookup would silently address the wrong cap
- * for five of the eight registers. COM2 (0x2F8) and COM3 (0x3E8) sit entirely
- * below the cut; a base that does not is refused rather than half-served. */
-static seL4_CPtr aux_uart_cap(uint16_t base) {
-    seL4_CPtr c = orch_io_cap_for_port(base);
-    if (c == 0 || orch_io_cap_for_port((uint16_t)(base + 7)) != c) return 0;
-    return c;
-}
+extern seL4_CPtr orch_get_io_port_cap(void);   /* src/orch/sotbox_table.c */
 
 #define UART_DLL 0u   /* data / divisor-latch low */
 #define UART_IER 1u   /* interrupt enable / divisor-latch high */
@@ -42,7 +30,7 @@ static seL4_CPtr aux_uart_cap(uint16_t base) {
 /* 16550 scratch-register probe: write/read-back two patterns.  A real,
  * QEMU-backed UART round-trips them; an absent ISA port reads back 0xFF. */
 static int uart_present(uint16_t base) {
-    seL4_CPtr io = aux_uart_cap(base);
+    seL4_CPtr io = orch_get_io_port_cap();
     if (io == 0) return 0;
     seL4_X86_IOPort_Out8(io, base + UART_SCR, 0xAE);
     seL4_X86_IOPort_In8_t a = seL4_X86_IOPort_In8(io, base + UART_SCR);
@@ -53,7 +41,7 @@ static int uart_present(uint16_t base) {
 }
 
 static void uart_init(uint16_t base) {
-    seL4_CPtr io = aux_uart_cap(base);
+    seL4_CPtr io = orch_get_io_port_cap();
     if (io == 0) return;
     seL4_X86_IOPort_Out8(io, base + UART_IER, 0x00);   /* poll-only · no interrupts */
     seL4_X86_IOPort_Out8(io, base + UART_LCR, 0x80);   /* DLAB on */
@@ -65,7 +53,7 @@ static void uart_init(uint16_t base) {
 }
 
 static void uart_putc(uint16_t base, char c) {
-    seL4_CPtr io = aux_uart_cap(base);
+    seL4_CPtr io = orch_get_io_port_cap();
     if (io == 0) return;
     /* Poll THR-empty, bounded so an absent/wedged backend can never hang orch. */
     for (int i = 0; i < 100000; ++i) {
