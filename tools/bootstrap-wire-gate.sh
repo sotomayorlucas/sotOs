@@ -127,9 +127,15 @@ else
     echo "  KERNEL   · ningún retype contra un slot ocupado"
 fi
 
-NTF=$(LC_ALL=C grep -ao "lwIP IRQ channel[^|]\{0,20\}ntf=[0-9]*" "$L" | head -1 | sed 's/.*ntf=//')
+# Anclado en el TRIPLE, no en el prefijo de la linea: el serial entrelaza y
+# parte lineas, y una linea sana partida al medio se lee como ausencia --
+# medido, "lwIP IRQ channel" desaparecio mientras "ntf=52 handler=53 pit=54"
+# seguia entero. `pit=` solo lo imprime esta linea, asi que el triple
+# identifica sin necesitar el prefijo.
+NTF=$(LC_ALL=C grep -ao "ntf=[0-9]* handler=[0-9]* pit=[0-9]*" "$L" | head -1 | sed 's/ntf=//; s/ .*//')
 if [ -z "${NTF:-}" ]; then
     echo "INCONCLUSIVE · orch no reportó el canal de IRQ de lwIP."
+    echo "               (buscado como 'ntf=N handler=N pit=N' · líneas=$(wc -l < "$L"))"
     exit 2
 elif [ "$NTF" -eq 0 ]; then
     echo "FAIL · ARMADO · ntf=0 · la cola del BOOTSTRAP no llegó (o root no la delegó)."
