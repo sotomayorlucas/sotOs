@@ -24,6 +24,17 @@ int sotfs_rewrite_rmdir(sotfs_graph_t *g, int parent_id, const char *name);
 int sotfs_rewrite_rename(sotfs_graph_t *g, int p_src, const char *old_name,
                            int p_dst, const char *new_name);
 
+/* Create every missing directory along an absolute path, and return the id of
+ * the last one (0 on failure).  Idempotent: components that already exist are
+ * descended into, not recreated.
+ *
+ * At graph level, not in the lucas layer, because the WAL replay needs it: a
+ * KIND_MKDIRP record is keyed by PATH and this is what applies it. The lucas
+ * layer had its own copy that created directories WITHOUT journalling them,
+ * which is why a replayed block map for /lib/dpkg/status could not resolve its
+ * parent and was dropped -- with its blocks left owned by nobody. */
+int sotfs_rewrite_mkdir_p(sotfs_graph_t *g, const char *abspath);
+
 int sotfs_file_write(sotfs_graph_t *g, int file_id, uint32_t offset,
                        const uint8_t *buf, uint32_t len);
 

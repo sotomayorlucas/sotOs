@@ -234,28 +234,32 @@ int lucas_sotfs_install(const char *path, const void *content, size_t len)
  * (symlink ../drive_c -> dosdevices/c:) would create on a real FS — but LUCAS's
  * symlink is a no-op, so the literal path dosdevices/c:/... must exist as real
  * dirs or wineboot fails "Cannot set the dir to C:\\windows" (ENOENT). */
+/* IT CREATED DIRECTORIES AND JOURNALLED NOTHING.
+ *
+ * The old body recursed with sotfs_rewrite_mkdir and never touched the WAL, so
+ * every directory it made existed only in RAM. After a reboot the chain was
+ * gone, and a path-keyed record underneath it -- a block map for
+ * /lib/dpkg/status, say -- could not resolve its parent and was dropped:
+ * `apply FAILED kind=0x8 rc=-2`, with the file's blocks left owned by nobody.
+ * Seven such drops in the second boot, twenty-seven in the third.
+ *
+ * The walk itself now lives at graph level (sotfs_rewrite_mkdir_p) because the
+ * replay needs the same walk to apply a KIND_MKDIRP record, and two copies of
+ * "create the missing components of this path" would be two chances to
+ * disagree. */
 static int sotfs_mkdir_p(const char *abspath)
 {
     if (sotfs_resolve_path(&g_sotfs, abspath) > 0) return 0;     /* already exists */
-    char buf[256];
-    size_t n = 0;
-    while (abspath[n] && n < sizeof(buf) - 1) { buf[n] = abspath[n]; ++n; }
-    buf[n] = '\0';
-    char *slash = NULL;
-    for (char *p = buf; *p; ++p) if (*p == '/') slash = p;       /* last '/' */
-    if (!slash) return -1;
-    *slash = '\0';
-    const char *leaf   = slash + 1;
-    const char *parent = buf[0] ? buf : "/";
-    int pid = sotfs_resolve_path(&g_sotfs, parent);
-    if (pid <= 0) {                                              /* create parents first */
-        if (sotfs_mkdir_p(parent) != 0) return -1;
-        pid = sotfs_resolve_path(&g_sotfs, parent);
-    }
-    if (pid <= 0) return -1;
-    int id = sotfs_rewrite_mkdir(&g_sotfs, pid, leaf, 0755);
-    if (id > 0) sotfs_stamp_create(id);   /* clock-fidelity */
-    return id > 0 ? 0 : -1;
+
+    sto_local_tx_t tx = sto_local_begin("sotfs:mkdirp", abspath);
+    int id = sotfs_rewrite_mkdir_p(&g_sotfs, abspath);
+    if (id <= 0) { sto_local_abort(tx); return -1; }
+    sotfs_stamp_create(id);   /* clock-fidelity */
+    /* One record for the whole chain, keyed by path · replaying it rebuilds
+     * every missing component and descends the ones that are already there. */
+    sotfs_wal_log_mkdirp((uint64_t)tx, abspath);
+    sto_local_commit(tx);
+    return 0;
 }
 
 /* WINE-M1 · Track M1 (PE execution) · seed a PRE-BAKED, version-matched wine
@@ -1981,19 +1985,16 @@ int lucas_sotfs_install_at(const char *path, const void *content, size_t len)
      * live=34 constant while used climbed 34 → 96 → 157, i.e. each boot
      * orphaned the whole previous set (tools/heap-leak-gate.sh).
      *
-     * create_file + blkmap replays as create + REATTACH, so the bytes stay put.
-     * Restricted to root-level installs on purpose: create_file carries a
-     * numeric parent_id, and only the root's id (1, from sotfs_graph_init) is
-     * the same at replay as it was at runtime. Nested installs also need their
-     * parent chain, and sotfs_mkdir_p above creates those dirs WITHOUT
-     * journalling them at all -- so for those the legacy record stays, which is
-     * no worse than today and does not quietly restore a file under a directory
-     * the replay never made. */
-    if (parent_id == g_sotfs.root_id && nmap > 0)
-        {
-            sotfs_wal_log_create_file((uint64_t)tx, parent_id, leaf, 0644);
-            sotfs_wal_log_blkmap((uint64_t)tx, fs, g_blkmap_stage, nmap);
-        }
+     * A block map replays as create-by-path + REATTACH, so the bytes stay put.
+     * No create_file record alongside it and no root-only restriction: the
+     * KIND_BLKMAP case makes its own path, parent chain included. Pairing it
+     * with create_file would cost a frame per install AND reintroduce the
+     * numeric parent_id that made nested paths unreplayable in the first place.
+     *
+     * len == 0 has no blocks to name, so an empty file still goes out as the
+     * legacy install record -- which for an empty file is exactly a create. */
+    if (nmap > 0)
+        sotfs_wal_log_blkmap((uint64_t)tx, fs, g_blkmap_stage, nmap);
     else
         sotfs_wal_log_install((uint64_t)tx, fs, content, (uint32_t)len);
     sto_local_commit(tx);

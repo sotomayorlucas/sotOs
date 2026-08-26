@@ -214,6 +214,61 @@ sotfs_rewrite_unlink(sotfs_graph_t *g, int parent_id, const char *name)
     return SOTFS_OK;
 }
 
+/* ── sotfs_rewrite_mkdir_p ───────────────────────────────────────────── */
+
+int
+sotfs_rewrite_mkdir_p(sotfs_graph_t *g, const char *abspath)
+{
+    char prefix[SOTFS_MAX_NAME * 4];
+    size_t plen;
+    int cur;
+
+    if (g == NULL || abspath == NULL || abspath[0] != '/') return 0;
+
+    cur      = g->root_id;
+    prefix[0] = '/';
+    prefix[1] = '\0';
+    plen      = 1;
+
+    for (const char *p = abspath; *p; ) {
+        const char *start;
+        size_t n;
+
+        while (*p == '/') p++;
+        if (!*p) break;
+        start = p;
+        while (*p && *p != '/') p++;
+        n = (size_t)(p - start);
+        if (n == 0)                 continue;
+        if (n >= SOTFS_MAX_NAME)    return 0;   /* component too long */
+
+        /* Grow the prefix and resolve it, rather than reading the edge's child
+         * id directly.  Depths here are 2-4, so the repeated walk costs nothing,
+         * and resolve_path is the same function every other caller trusts to say
+         * what a path means -- reimplementing that lookup is how two answers to
+         * "does this path exist" start to disagree. */
+        {
+            size_t need = plen + (plen > 1 ? 1 : 0) + n;
+            if (need >= sizeof(prefix)) return 0;
+            if (plen > 1) prefix[plen++] = '/';
+            for (size_t i = 0; i < n; i++) prefix[plen + i] = start[i];
+            plen += n;
+            prefix[plen] = '\0';
+        }
+
+        int id = sotfs_resolve_path(g, prefix);
+        if (id == 0) {
+            char comp[SOTFS_MAX_NAME];
+            for (size_t i = 0; i < n; i++) comp[i] = start[i];
+            comp[n] = '\0';
+            id = sotfs_rewrite_mkdir(g, cur, comp, 0755);
+            if (id <= 0) return 0;
+        }
+        cur = id;
+    }
+    return cur;
+}
+
 /* Free a file inode + all its blocks.  Shared by unlink (nlink==0, no open fd)
  * and sotfs_inode_close (last close of an orphan).  Idempotent on an already-
  * free inode. */

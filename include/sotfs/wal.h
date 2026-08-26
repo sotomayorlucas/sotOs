@@ -41,6 +41,13 @@ typedef enum {
     /* BLOCK MAP · the record that carries where the bytes ARE instead of the
      * bytes themselves.  See sotfs_wal_blkmap_ent_t below for why. */
     SOTFS_WAL_KIND_BLKMAP        = 8,
+    /* mkdir -p KEYED BY PATH.  KIND_MKDIR above carries a numeric parent_id,
+     * which sotfs_alloc_inode hands out by scanning for a free slot -- so a
+     * graph with holes (any boot that unlinked something) renumbers, and the
+     * record points at the wrong parent on replay.  A path has no such
+     * ambiguity, which is why KIND_WRITE and KIND_BLKMAP are keyed that way
+     * too. */
+    SOTFS_WAL_KIND_MKDIRP        = 9,
 
     /* α · v2 non-FS kinds */
     SOTFS_WAL_KIND_PROCD_MUT      = 0x10,
@@ -236,6 +243,8 @@ void  sotfs_wal_log_install      (uint64_t tx, const char *path,
  * for the same reason KIND_WRITE is: inode ids are not stable across replay. */
 void  sotfs_wal_log_blkmap       (uint64_t tx, const char *path,
                                   const sotfs_wal_blkmap_ent_t *ents, uint32_t n);
+/* Journal a directory chain by PATH · the parent side of a path-keyed write. */
+void  sotfs_wal_log_mkdirp       (uint64_t tx, const char *path);
 
 /* α · per-subsystem writers.  Each computes the v2 header + CRC, writes
  * to virtio-blk synchronously, returns 0 on commit, -1 on full / IO. */

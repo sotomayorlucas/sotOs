@@ -306,6 +306,13 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
         }
         return sotfs_file_write(g, rec->target_id, rec->offset,
                                    rec->blob, rec->blob_len);
+    case SOTFS_WAL_KIND_MKDIRP:
+        /* Idempotent by construction · rebuilding a chain that already exists
+         * descends it instead of creating duplicates, so replaying the same
+         * record twice (or replaying it over a graph a fixture already built)
+         * is a no-op rather than a second set of edges. */
+        if (rec->name[0] == '\0') return -22;
+        return sotfs_rewrite_mkdir_p(g, rec->name) > 0 ? 0 : -28;
     case SOTFS_WAL_KIND_BLKMAP: {
         /* REATTACH · the bytes are already on the device; only the mapping was
          * ever missing.  Contrast the WRITE case above, which re-writes
@@ -313,7 +320,37 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
          * allocates fresh blocks over the ones that already held the data. */
         if (rec->name[0] == '\0') return -22;
         int fid = sotfs_resolve_path(g, rec->name);
-        if (fid == 0) return -2;   /* ENOENT · the create_file record precedes it */
+        if (fid == 0) {
+            /* SELF-SUFFICIENT · make the path rather than depending on a
+             * create_file record having landed first.
+             *
+             * Depending on one was measured to fail: /lib/dpkg/status and
+             * /lib/apk/db/installed replayed as `apply FAILED kind=0x8 rc=-2`
+             * every boot, and their blocks were left owned by nobody. Two
+             * reasons, and the record kinds could fix neither. The parent dirs
+             * came from a mkdir -p that journalled NOTHING, and create_file
+             * carries a numeric parent_id that sotfs_alloc_inode reassigns once
+             * the graph has holes -- so even a journalled create could name a
+             * parent that means something else on replay.
+             *
+             * A path means the same thing in both boots. This case now needs
+             * nothing but itself. */
+            char parent[SOTFS_WAL_NAME_BYTES];
+            const char *leaf = rec->name;
+            size_t cut = 0, i;
+            for (i = 0; rec->name[i] && i < SOTFS_WAL_NAME_BYTES; i++)
+                if (rec->name[i] == '/') cut = i;
+            for (i = 0; i < cut && i < sizeof(parent) - 1; i++) parent[i] = rec->name[i];
+            parent[i] = '\0';
+            leaf = rec->name + cut + 1;
+            if (leaf[0] == '\0') return -22;
+
+            int pid = (cut == 0) ? g->root_id : sotfs_rewrite_mkdir_p(g, parent);
+            if (pid <= 0) return -2;
+            if (sotfs_rewrite_create_file(g, pid, leaf, 0644) <= 0) return -28;
+            fid = sotfs_resolve_path(g, rec->name);
+            if (fid == 0) return -2;
+        }
         const uint32_t esz = (uint32_t)sizeof(sotfs_wal_blkmap_ent_t);
         uint32_t n = rec->blob_len / esz;
         if (n > SOTFS_WAL_BLKMAP_PER_REC) n = SOTFS_WAL_BLKMAP_PER_REC;
@@ -504,6 +541,7 @@ static const char *wal_kind_name(uint32_t kind) {
     case SOTFS_WAL_KIND_WRITE:       return "WRITE";
     case SOTFS_WAL_KIND_INSTALL:     return "INSTALL";
     case SOTFS_WAL_KIND_BLKMAP:      return "BLKMAP";
+    case SOTFS_WAL_KIND_MKDIRP:      return "MKDIRP";
     case SOTFS_WAL_KIND_PROCD_MUT:   return "PROCD_MUT";
     case SOTFS_WAL_KIND_ANOMALY_EV:  return "ANOMALY";
     case SOTFS_WAL_KIND_SOTNET_SYNTH:return "SYNTH_NET";
@@ -706,6 +744,17 @@ void sotfs_wal_log_write_path(uint64_t tx, const char *path, uint32_t offset,
     const int wrc = sotfs_wal_append(&r);
     printf("[wal] %stx=%lu kind=write path=%s off=%u len=%u\n",
            wal_drop_tag(wrc), (unsigned long)tx, path ? path : "?", offset, len);
+}
+
+void sotfs_wal_log_mkdirp(uint64_t tx, const char *path) {
+    if (path == NULL || path[0] == '\0') return;
+    sotfs_wal_record_t r;
+    prep_header(&r, SOTFS_WAL_KIND_MKDIRP, tx);
+    sotos_strlcpy(r.name, path, SOTFS_WAL_NAME_BYTES);
+    r.blob_len = (uint32_t)strnlen(r.name, SOTFS_WAL_NAME_BYTES);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=mkdirp path=%s\n",
+           wal_drop_tag(wrc), (unsigned long)tx, r.name);
 }
 
 void sotfs_wal_log_blkmap(uint64_t tx, const char *path,
