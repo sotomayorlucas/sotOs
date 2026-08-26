@@ -12,6 +12,14 @@
 #include <sel4/sel4.h>
 
 #define SEL4UTILS_INITIAL_EP_SLOT 1
+/* §5f · the rest of the sel4utils child-CSpace layout this process sits in.
+ * Declared here rather than pulled in, because this binary deliberately does not
+ * link sel4utils -- it is a Recv loop, and the existing EP-slot define above set
+ * that precedent. Values from libsel4utils/include/sel4utils/process.h; the
+ * PD slot is the one that matters, it is this process's OWN vspace root. */
+#define SEL4UTILS_CNODE_SLOT      1
+#define SEL4UTILS_PD_SLOT         3
+#define SEL4UTILS_FIRST_FREE      8
 
 /* L12-delta · advertised registry globals (name / interface / len-incl-NUL / version). */
 struct wl_global { uint32_t name; const char *iface; uint32_t ifacelen; uint32_t version; };
