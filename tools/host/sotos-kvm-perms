@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# sotOs · restaura los permisos de /dev/kvm si se desviaron.
+#
+# POR QUÉ NO ES UNA REGLA DE UDEV. La regla de udev ya es correcta y se aplica
+# bien: /usr/lib/udev/rules.d/50-udev-default.rules:116 dice
+# KERNEL=="kvm", GROUP="kvm", MODE="0666", y `udevadm test` confirma que decide
+# "Set group ID: 36" y "Set mode: 0666". Duplicarla en /etc/udev/rules.d no
+# arreglaría nada: agregaría una segunda copia de algo que ya funciona.
+#
+# LO QUE SÍ PASA, medido: cada tanto el nodo aparece como root:pcscd(991) 0660,
+# o sea con el GID de OTRO grupo y un modo que udev no pide en ninguna regla del
+# sistema (no hay ni una que mencione pcscd, y pcscd ni corre). Quien lo pisa no
+# se pudo identificar --no se reproduce a pedido y no dejó rastro en el journal--
+# así que esto no intenta adivinarlo: comprueba y corrige.
+#
+# Es un no-op salvo que haya desviación, y sólo entonces escribe en el journal,
+# lo que además convierte al arreglo en el instrumento: si aparecen líneas acá,
+# el problema sigue y ahora tiene marca de tiempo.
+set -u
+DEV=/dev/kvm
+[ -e "$DEV" ] || exit 0
+
+want_gid=$(getent group kvm | cut -d: -f3)
+[ -n "${want_gid:-}" ] || exit 0
+
+cur=$(stat -c '%g:%a' "$DEV" 2>/dev/null) || exit 0
+[ "$cur" = "${want_gid}:666" ] && exit 0
+
+chgrp kvm "$DEV" 2>/dev/null
+chmod 0666 "$DEV" 2>/dev/null
+new=$(stat -c '%g:%a' "$DEV" 2>/dev/null)
+logger -t sotos-kvm-perms "/dev/kvm estaba en ${cur}, restaurado a ${new} (esperado ${want_gid}:666)"

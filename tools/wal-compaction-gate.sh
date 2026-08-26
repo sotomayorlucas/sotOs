@@ -56,11 +56,18 @@ fi
 
 boot() {   # boot <n>
     local n="$1" L="$OUT/boot$1.log" i
-    # JUSTO ANTES del lanzamiento, no en el reintento. Medido en este host:
-    # /dev/kvm se recrea cada pocos minutos con grupo pcscd y modo 0660, y el
-    # usuario no está en ese grupo. Un arranque dura ~4 min, así que una corrida
-    # de 8 lo cruza casi seguro. Repararlo en el reintento llegaba tarde: el
-    # chequeo pasaba y el dispositivo se recreaba entre el chequeo y el QEMU.
+    # JUSTO ANTES del lanzamiento. Medido en el host de desarrollo: cada tanto
+    # /dev/kvm aparece como root:pcscd(991) 0660 en vez de root:kvm(36) 0666, y
+    # QEMU pierde KVM en medio de una corrida de 8 arranques. NO es la regla de
+    # udev: 50-udev-default.rules:116 pide GROUP="kvm" MODE="0666" y `udevadm
+    # test` confirma que decide eso; quien lo pisa no se pudo identificar.
+    #
+    # El arreglo durable es del host, no de este gate: el timer
+    # sotos-kvm-perms.timer lo restaura y lo anota en el journal. Esto queda
+    # igual por dos razones -- cierra la ventana de hasta un minuto entre
+    # chequeos del timer, y sirve en una máquina donde ese timer no esté puesto
+    # (CI, un clon nuevo). Si no hay sudo sin contraseña, es un no-op y el
+    # mensaje del reintento nombra la causa igual.
     [ ! -e /dev/kvm ] || [ -w /dev/kvm ] || sudo -n chmod 0666 /dev/kvm 2>/dev/null
     timeout "$BOOT_TIMEOUT" qemu-system-x86_64 -m 4096 -display none -vga none \
       -serial stdio -enable-kvm -cpu host \

@@ -1,0 +1,9 @@
+[Unit]
+Description=Restaura los permisos de /dev/kvm si se desviaron (sotOs)
+Documentation=file:/usr/local/sbin/sotos-kvm-perms
+ConditionPathExists=/dev/kvm
+After=systemd-udev-settle.service systemd-tmpfiles-setup-dev.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sotos-kvm-perms

@@ -2810,12 +2810,33 @@ The old region filled at six or seven. Every gate re-run after: bootstrap-wire,
 io-authority, sotbox-cap and compositor-map all PASS, smoke at the documented
 baseline modulo one of the three known flakes.
 
-**One environment note, because it cost two runs.** On this host `/dev/kvm` is
-recreated every few minutes with group `pcscd` and mode 0660, and the user is
-not in that group, so QEMU loses KVM part-way through a multi-boot gate. The
-gate repairs it (`sudo -n chmod 0666`) immediately before each launch rather
-than on retry · the device was recreated between the check and the launch, so
-checking once was not enough · and names the cause when it cannot.
+**One environment note, because it cost two runs.** On the development host
+`/dev/kvm` intermittently appears as `root:pcscd(991) 0660` instead of
+`root:kvm(36) 0666`, and QEMU then fails with *Could not access KVM kernel
+module: Permission denied* part-way through a multi-boot gate.
+
+It looks like a udev problem and is not one. `50-udev-default.rules:116` says
+`KERNEL=="kvm", GROUP="kvm", MODE="0666"`, and `udevadm test
+/devices/virtual/misc/kvm` confirms it decides *Set group ID: 36* / *Set mode:
+0666*; triggering udev by hand leaves the node correct. Nothing in
+`/usr/lib/udev/rules.d`, `/etc/udev/rules.d` or `tmpfiles.d` mentions `pcscd`,
+and `pcscd.service` is not even running. Both mechanisms that should set it ask
+for the right thing and something overwrites it anyway. It did not reproduce on
+demand (a seven-minute watcher under QEMU load never saw it) and left nothing in
+the journal, so the culprit is still unidentified.
+
+The fix therefore does not guess at a cause, it checks and corrects:
+`tools/host/install-kvm-perms.sh` puts the user in the `kvm` group (which covers
+the ordinary `0660`-with-group-`kvm` state) and installs a one-minute timer that
+restores `kvm:0666` when it has drifted. It is a no-op unless something moved,
+and it logs when it did · so the repair doubles as the instrument: lines from
+`journalctl -t sotos-kvm-perms` mean the underlying problem is still live and
+now carries a timestamp. Verified by breaking the node to the exact observed
+state and watching the timer heal it unattended in 54 s.
+
+The multi-boot gates additionally chmod immediately before each launch, which
+closes the up-to-one-minute window between timer checks and keeps them working
+on a machine where the timer is not installed.
 
 **Still open here:** the mutation sites still discard the WAL's return value. That
 is now a much smaller hole — journalling does not stop — but a single failed
