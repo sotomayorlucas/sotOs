@@ -935,7 +935,7 @@ That this is reachable is not hypothetical: `fault_loop.c`'s own comment names
 the case — "exec failed → glibc spawn helper _exit()s". That is `posix_spawn`
 with a bad path, from any shell.
 
-### 5e · OPEN · badges are not principals
+### 5e · PARTLY FIXED · badges were not principals
 
 `BADGE_ANOMALY_OP_SET_TIER` `0xA009` is minted into **both** anomaly
 (`root/main.c:724`) and orch (`:928`) — deliberately, per the comment at
@@ -956,6 +956,46 @@ all (`BADGE_ORCH_ANOMALY_EVENT` `0xA004`, `BADGE_ORCH_SYNTH_EVENT` `0xA006`) —
 and `include/orch/proto.h:203` documents a field as badged that is not.
 Three are applied and never compared (`0xA007`, `0xC0FFEE`, and
 `BADGE_PROCD_EVENT` `0xA008`, which orch only tests for `!= 0`).
+
+**Fixed: the badge now names a principal, and one principal holds one cap.**
+
+The name was the tell. `BADGE_ANOMALY_OP_SET_TIER` named an *operation*, and an
+operation-named badge invites being minted wherever that operation is needed —
+which is exactly what happened. It is now two values that name *callers*,
+`BADGE_PRINCIPAL_ANOMALY` (0xA009, unchanged so anomaly's wire is untouched) and
+`BADGE_PRINCIPAL_ORCH` (0xA00A).
+
+Three concrete changes:
+
+- **orch's two caps to procd's listen EP collapse into one**, badged as ORCH. It
+  can no longer choose which identity to present, because it holds nothing else
+  to present.
+- **anomaly's two caps to orch's listen EP collapse into one**, the badged
+  callback cap. The separate unbadged WAL cap existed on the argument that the
+  WAL op routes on the message label so a badge was unnecessary — true about
+  routing, beside the point about identity. As a side effect anomaly's calls are
+  no longer indistinguishable from root's own unbadged original.
+- **procd authorises against an explicit list**, `principal_may_set_tier()`,
+  and names the caller in the rejection line.
+
+The gate also stops asserting something false. Its comment said "anomaly calls
+this… any other badge is rejected"; orch has been calling `OP_SET_TIER` all along
+through `lucas_set_tier → orch_procd_set_tier`, and passed only because it held
+anomaly's badge. The check was not identifying anyone — it was checking that the
+caller had been given *a* badge. Now both callers are named, and a third cannot
+appear by acquiring one.
+
+Measured: `badge=0xa00a` on the wire from orch, `OP_SET_TIER rc=0` ×5 with 6 tier
+transitions, zero rejections, anomaly's WAL path still working, suite unchanged
+at 29/53 with the same failing set.
+
+**Still open — hygiene, not bypasses.** Of the remaining `BADGE_*` macros, two
+are never applied (`BADGE_ORCH_ANOMALY_EVENT` 0xA004, `BADGE_ORCH_SYNTH_EVENT`
+0xA006) and `include/orch/proto.h` still documents a field as badged that is not;
+three are applied and never compared (0xA007, 0xC0FFEE, and `BADGE_PROCD_EVENT`
+0xA008, which orch only tests for `!= 0`). None of these is an authorisation
+decision today, so none is bypassable — but each is a badge that reads as a
+control and is not one, which is how this section started.
 
 ### 5f · OPEN · orch holds the power to map into the compositor, and seL4 has no narrower form
 
