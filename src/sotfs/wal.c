@@ -69,6 +69,7 @@ static void     prep_header(sotfs_wal_record_t *r, uint16_t kind, uint64_t tx);
  * Dos de las cinco son el guard nunca-alias, que es reciente (§10g), asi que
  * saber cual domina decide si el problema es el guard o el log. */
 static uint32_t g_attach_why[6];
+static uint32_t g_alias_named;
 static int      wal_try_compact(const char *why);
 static uint64_t        g_wal_seq = 1;  /* v2 outer header seq counter · 0 reserved as end-of-log anomaly */
 static int             g_initialised;
@@ -783,6 +784,28 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
             sotfs_attach_why_t why = SOTFS_ATTACH_OK;
             if (sotfs_attach_block(g, fid, e.offset, e.length, e.disk_blk, &why) == 0) {
                 if ((unsigned)why < 6) g_attach_why[why]++;
+                /* NOMBRAR A LOS DOS QUE SE PELEAN EL BLOQUE.
+                 *
+                 * alias-new es el 97% de las fallas: un mapeo nuevo quiere un
+                 * bloque que otro ya nombra. Saber CUALES son los dos archivos
+                 * dice si el log tiene un borrado sin journalear (y de que
+                 * ruta) o si es otra cosa. Un contador no lo dice; nombrar el
+                 * par si, que es lo que destrabo el aliasing en §10g.
+                 *
+                 * Primeros seis por arranque: son ~150 por replay y once
+                 * replays, o sea que imprimirlos todos ahogaria el log · que es
+                 * el error que este archivo ya cometio una vez. */
+                if (why == SOTFS_ATTACH_ALIAS_NEW && g_alias_named < 6) {
+                    int owner = 0, k;
+                    for (k = 0; k < SOTFS_MAX_BLOCKS; k++)
+                        if (g->blocks[k].id != 0 && g->blocks[k].disk_blk == e.disk_blk) {
+                            owner = g->blocks[k].file_id; break;
+                        }
+                    g_alias_named++;
+                    printf("[wal] alias-new · blk=%d lo pide %s (fid=%d off=%u) "
+                           "y ya es de fid=%d\n",
+                           e.disk_blk, rec->name, fid, e.offset, owner);
+                }
                 return -28;
             }
             uint32_t fin = e.offset + e.length;
