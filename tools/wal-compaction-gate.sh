@@ -56,6 +56,12 @@ fi
 
 boot() {   # boot <n>
     local n="$1" L="$OUT/boot$1.log" i
+    # JUSTO ANTES del lanzamiento, no en el reintento. Medido en este host:
+    # /dev/kvm se recrea cada pocos minutos con grupo pcscd y modo 0660, y el
+    # usuario no está en ese grupo. Un arranque dura ~4 min, así que una corrida
+    # de 8 lo cruza casi seguro. Repararlo en el reintento llegaba tarde: el
+    # chequeo pasaba y el dispositivo se recreaba entre el chequeo y el QEMU.
+    [ ! -e /dev/kvm ] || [ -w /dev/kvm ] || sudo -n chmod 0666 /dev/kvm 2>/dev/null
     timeout "$BOOT_TIMEOUT" qemu-system-x86_64 -m 4096 -display none -vga none \
       -serial stdio -enable-kvm -cpu host \
       -kernel build/images/kernel-x86_64-pc99 \
