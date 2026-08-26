@@ -139,6 +139,44 @@ if(SotOsWalTearNth)
     message(WARNING "sotOs: WAL TEAR test instrument active (N=${SotOsWalTearNth}) · not deployable")
 endif()
 
+# CAPABILITY INJECTORS · §5 of docs/known-gaps.md.
+#
+# Why these have to exist. A gate that boots the box and sees sotboxes running
+# proves the system works; it does NOT prove the security property is the reason.
+# The only way to know a gate actually traverses fault delivery is to build a
+# MUTANT that should die, and watch it die. Same argument the tree already wrote
+# for SotOsTcpDropAckNth and SotOsWalTearNth.
+#
+#   cmake -DSotOsFaultEpRights=write ..
+# Mints the sotbox's fault endpoint Write-only. This build is non-MCS, so
+# faulthandler.c's #else branch demands CanSend && (CanGrant || CanGrantReply)
+# and otherwise reaches handleDoubleFault -- so every sotbox must die on its
+# first syscall. If a gate stays green against THIS, it is not looking at the
+# fault path at all.
+set(SotOsFaultEpRights "" CACHE STRING
+    "Fault-EP rights mutant: 'write' = Write-only (must brick every sotbox) · TEST ONLY")
+if(SotOsFaultEpRights)
+    if(SotOsFaultEpRights STREQUAL "write")
+        add_compile_definitions(SOTOS_FAULT_EP_WRITE_ONLY=1)
+    else()
+        message(FATAL_ERROR "SotOsFaultEpRights: only write is defined")
+    endif()
+    message(WARNING "sotOs: FAULT-EP RIGHTS mutant active (${SotOsFaultEpRights}) · not deployable")
+endif()
+
+#   cmake -DSotOsSetFlagsFailNth=1 ..
+# Makes the Nth seL4_TCB_SetFlags(linuxABI) report failure without touching the
+# kernel. The three call sites used to print and continue to the Resume, i.e.
+# start a thread the kernel would NOT route through handleUnknownSyscall. They
+# now fail closed, and this is what proves it: without an injector the branch is
+# unreachable, because SetFlags does not fail on a healthy kernel.
+set(SotOsSetFlagsFailNth "" CACHE STRING
+    "Force the Nth SetFlags(linuxABI) to fail · exercises the fail-closed paths · TEST ONLY")
+if(SotOsSetFlagsFailNth)
+    add_compile_definitions(SOTOS_SETFLAGS_FAIL_NTH=${SotOsSetFlagsFailNth})
+    message(WARNING "sotOs: SETFLAGS-FAIL instrument active (N=${SotOsSetFlagsFailNth}) · not deployable")
+endif()
+
 set(SotOsDeterminismSeed "" CACHE STRING
     "Fixed entropy seed · reproducible boots for fault injection · NEVER deploy")
 if(SotOsDeterminismSeed)

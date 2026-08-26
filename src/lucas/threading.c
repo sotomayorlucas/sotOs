@@ -24,6 +24,7 @@
  * stay free of file-scope additions, so we expose entry points here.
  */
 
+#include <lucas/linuxabi_flag.h>
 #include "state.h"
 #include <lucas/syscalls.h>
 #include <lucas/linux_abi.h>
@@ -718,10 +719,9 @@ int64_t lucas_thread_clone(lucas_state_t *st,
          * dispatch and can invoke caps. The cleanup mirrors the Resume failure
          * path immediately below, which is the same situation: a TCB that was
          * built and must not run. */
-        int ferr = seL4_TCB_SetFlags(new_tcb, 0, seL4_TCBFlag_linuxABI).error;
+        int ferr = lucas_set_linuxabi(new_tcb, "clone child tcb");
         if (ferr) {
-            printf("[clone] SetFlags(linuxABI) failed err=%d on child tcb · "
-                   "REFUSING to resume it uncontained\n", ferr);
+            printf("[clone] REFUSING to resume the child uncontained\n");
             vka_free_object(st->vka, &ipc_frame_obj);
             vka_free_object(st->vka, &tcb_obj);
             return -(int64_t)5;

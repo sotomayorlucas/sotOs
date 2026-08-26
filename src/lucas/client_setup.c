@@ -1,3 +1,4 @@
+#include <lucas/linuxabi_flag.h>
 #include "client_setup.h"
 #include "state.h"
 
@@ -44,7 +45,14 @@
  * capCanGrant(handlerCap) straight through to sendIPC).
  *
  * Argument order is seL4_CapRights_new(grantReply, grant, read, write). */
+#ifdef SOTOS_FAULT_EP_WRITE_ONLY
+/* TEST MUTANT · Write-only. Every sotbox MUST die on its first syscall; a gate
+ * that stays green against this build is not looking at fault delivery at all.
+ * Built with: cmake -DSotOsFaultEpRights=write .. */
+#define LUCAS_FAULT_EP_RIGHTS seL4_CapRights_new(0, 0, 0, 1)
+#else
 #define LUCAS_FAULT_EP_RIGHTS seL4_CapRights_new(1, 0, 0, 1)
+#endif
 
 int lucas_client_setup(lucas_state_t *st) {
     int err;
@@ -215,10 +223,9 @@ int lucas_client_setup(lucas_state_t *st) {
      * a live cap on the endpoint that serves every other sotbox. The narrowed
      * rights above make that far less useful to an attacker, but "less useful"
      * is not the property being claimed here -- so this returns instead. */
-    err = seL4_TCB_SetFlags(st->client_tcb, 0, seL4_TCBFlag_linuxABI).error;
+    err = lucas_set_linuxabi(st->client_tcb, "sotbox main tcb");
     if (err) {
-        printf("[lucas] SetFlags(linuxABI) failed (err=%d) on main tcb · "
-               "REFUSING to start the sotbox uncontained\n", err);
+        printf("[lucas] REFUSING to start the sotbox uncontained\n");
         return err;
     }
 

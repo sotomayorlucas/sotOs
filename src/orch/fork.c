@@ -25,6 +25,7 @@
  * next (parent or child).
  */
 
+#include <lucas/linuxabi_flag.h>
 #include <orch/sotbox.h>
 #include <orch/arena.h>
 #include <orch/pipe.h>
@@ -1106,10 +1107,10 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
          * can invoke caps while sitting in the parent's address space. This used
          * to print and continue. fail_child clears the vspace owner first, so
          * jumping from inside this block is safe. */
-        int ferr = seL4_TCB_SetFlags(child->client_tcb, 0, seL4_TCBFlag_linuxABI).error;
+        int ferr = lucas_set_linuxabi(child->client_tcb, "vfork child tcb");
         if (ferr) {
-            printf("[vfork] SetFlags(linuxABI) failed err=%d · REFUSING to start "
-                   "an uncontained child in the parent's vspace\n", ferr);
+            printf("[vfork] REFUSING to start an uncontained child in the "
+                   "parent's vspace\n");
             goto fail_child;
         }
     }
