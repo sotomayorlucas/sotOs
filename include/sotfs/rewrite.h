@@ -33,7 +33,12 @@ int sotfs_rewrite_rename(sotfs_graph_t *g, int p_src, const char *old_name,
  * layer had its own copy that created directories WITHOUT journalling them,
  * which is why a replayed block map for /lib/dpkg/status could not resolve its
  * parent and was dropped -- with its blocks left owned by nobody. */
-int sotfs_rewrite_mkdir_p(sotfs_graph_t *g, const char *abspath);
+/* `mode` applies to the FINAL component only; intermediates get 0755, which is
+ * `mkdir -p -m` semantics. 0 means 0755 throughout. It is a parameter because
+ * hardcoding 0755 quietly changed /.wine from the 0700 its creator asked for --
+ * a directory coming back from a reboot with different permissions than the
+ * thing that made it is a tell, not just an inaccuracy. */
+int sotfs_rewrite_mkdir_p(sotfs_graph_t *g, const char *abspath, uint32_t mode);
 
 int sotfs_file_write(sotfs_graph_t *g, int file_id, uint32_t offset,
                        const uint8_t *buf, uint32_t len);

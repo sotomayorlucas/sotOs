@@ -312,7 +312,27 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
          * record twice (or replaying it over a graph a fixture already built)
          * is a no-op rather than a second set of edges. */
         if (rec->name[0] == '\0') return -22;
-        return sotfs_rewrite_mkdir_p(g, rec->name) > 0 ? 0 : -28;
+        return sotfs_rewrite_mkdir_p(g, rec->name, rec->mode) > 0 ? 0 : -28;
+    case SOTFS_WAL_KIND_UNLINKP: {
+        /* IDEMPOTENT, and deliberately so. Replaying a deletion of something
+         * that is not there is the log agreeing with reality, not a failure --
+         * counting it as one would put "failed N" lines in every boot's summary
+         * and train the reader to ignore them. */
+        if (rec->name[0] == '\0') return -22;
+        char parent[SOTFS_WAL_NAME_BYTES];
+        size_t cut = 0, i;
+        for (i = 0; rec->name[i] && i < SOTFS_WAL_NAME_BYTES; i++)
+            if (rec->name[i] == '/') cut = i;
+        for (i = 0; i < cut && i < sizeof(parent) - 1; i++) parent[i] = rec->name[i];
+        parent[i] = '\0';
+        const char *leaf = rec->name + cut + 1;
+        if (leaf[0] == '\0') return -22;
+        int pid = (cut == 0) ? g->root_id : sotfs_resolve_path(g, parent);
+        if (pid <= 0) return 0;                  /* parent gone · already absent */
+        if (sotfs_find_edge(g, pid, leaf) == 0) return 0;   /* already absent */
+        sotfs_rewrite_unlink(g, pid, leaf);
+        return 0;
+    }
     case SOTFS_WAL_KIND_BLKMAP: {
         /* REATTACH · the bytes are already on the device; only the mapping was
          * ever missing.  Contrast the WRITE case above, which re-writes
@@ -345,7 +365,7 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
             leaf = rec->name + cut + 1;
             if (leaf[0] == '\0') return -22;
 
-            int pid = (cut == 0) ? g->root_id : sotfs_rewrite_mkdir_p(g, parent);
+            int pid = (cut == 0) ? g->root_id : sotfs_rewrite_mkdir_p(g, parent, 0);
             if (pid <= 0) return -2;
             if (sotfs_rewrite_create_file(g, pid, leaf, 0644) <= 0) return -28;
             fid = sotfs_resolve_path(g, rec->name);
@@ -542,6 +562,7 @@ static const char *wal_kind_name(uint32_t kind) {
     case SOTFS_WAL_KIND_INSTALL:     return "INSTALL";
     case SOTFS_WAL_KIND_BLKMAP:      return "BLKMAP";
     case SOTFS_WAL_KIND_MKDIRP:      return "MKDIRP";
+    case SOTFS_WAL_KIND_UNLINKP:     return "UNLINKP";
     case SOTFS_WAL_KIND_PROCD_MUT:   return "PROCD_MUT";
     case SOTFS_WAL_KIND_ANOMALY_EV:  return "ANOMALY";
     case SOTFS_WAL_KIND_SOTNET_SYNTH:return "SYNTH_NET";
@@ -746,14 +767,26 @@ void sotfs_wal_log_write_path(uint64_t tx, const char *path, uint32_t offset,
            wal_drop_tag(wrc), (unsigned long)tx, path ? path : "?", offset, len);
 }
 
-void sotfs_wal_log_mkdirp(uint64_t tx, const char *path) {
+void sotfs_wal_log_mkdirp(uint64_t tx, const char *path, uint32_t mode) {
     if (path == NULL || path[0] == '\0') return;
     sotfs_wal_record_t r;
     prep_header(&r, SOTFS_WAL_KIND_MKDIRP, tx);
     sotos_strlcpy(r.name, path, SOTFS_WAL_NAME_BYTES);
+    r.mode     = mode;
     r.blob_len = (uint32_t)strnlen(r.name, SOTFS_WAL_NAME_BYTES);
     const int wrc = sotfs_wal_append(&r);
-    printf("[wal] %stx=%lu kind=mkdirp path=%s\n",
+    printf("[wal] %stx=%lu kind=mkdirp path=%s mode=%o\n",
+           wal_drop_tag(wrc), (unsigned long)tx, r.name, mode);
+}
+
+void sotfs_wal_log_unlinkp(uint64_t tx, const char *path) {
+    if (path == NULL || path[0] == '\0') return;
+    sotfs_wal_record_t r;
+    prep_header(&r, SOTFS_WAL_KIND_UNLINKP, tx);
+    sotos_strlcpy(r.name, path, SOTFS_WAL_NAME_BYTES);
+    r.blob_len = (uint32_t)strnlen(r.name, SOTFS_WAL_NAME_BYTES);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=unlinkp path=%s\n",
            wal_drop_tag(wrc), (unsigned long)tx, r.name);
 }
 

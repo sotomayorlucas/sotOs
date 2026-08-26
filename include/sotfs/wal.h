@@ -48,6 +48,13 @@ typedef enum {
      * ambiguity, which is why KIND_WRITE and KIND_BLKMAP are keyed that way
      * too. */
     SOTFS_WAL_KIND_MKDIRP        = 9,
+    /* unlink KEYED BY PATH · KIND_UNLINK carries a numeric parent_id, so it is
+     * only replay-safe where that parent is the root. A deletion under any other
+     * directory had no safe record at all, which is why some of them were simply
+     * not journalled -- and an unjournalled deletion replays as a resurrection,
+     * which is dangerous now that replay REATTACHES blocks rather than rewriting
+     * content (see docs/known-gaps.md §10d). */
+    SOTFS_WAL_KIND_UNLINKP       = 10,
 
     /* α · v2 non-FS kinds */
     SOTFS_WAL_KIND_PROCD_MUT      = 0x10,
@@ -243,8 +250,11 @@ void  sotfs_wal_log_install      (uint64_t tx, const char *path,
  * for the same reason KIND_WRITE is: inode ids are not stable across replay. */
 void  sotfs_wal_log_blkmap       (uint64_t tx, const char *path,
                                   const sotfs_wal_blkmap_ent_t *ents, uint32_t n);
-/* Journal a directory chain by PATH · the parent side of a path-keyed write. */
-void  sotfs_wal_log_mkdirp       (uint64_t tx, const char *path);
+/* Journal a directory chain by PATH · the parent side of a path-keyed write.
+ * `mode` applies to the final component (0 → 0755), like mkdir -p -m. */
+void  sotfs_wal_log_mkdirp       (uint64_t tx, const char *path, uint32_t mode);
+/* Journal a deletion by PATH · safe under any parent, unlike KIND_UNLINK. */
+void  sotfs_wal_log_unlinkp      (uint64_t tx, const char *path);
 
 /* α · per-subsystem writers.  Each computes the v2 header + CRC, writes
  * to virtio-blk synchronously, returns 0 on commit, -1 on full / IO. */

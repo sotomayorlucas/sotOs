@@ -295,17 +295,61 @@ int lucas_sotfs_install(const char *path, const void *content, size_t len)
  * replay needs the same walk to apply a KIND_MKDIRP record, and two copies of
  * "create the missing components of this path" would be two chances to
  * disagree. */
-static int sotfs_mkdir_p(const char *abspath)
+/* JOURNAL WHERE THE BYTES ARE, not the bytes · the one place both journalled
+ * write paths go through.
+ *
+ * sotfs_wal_log_write_path stores at most SOTFS_WAL_MAX_BLOB = 512 bytes of
+ * content and reports the untruncated length, so anything larger came back from
+ * a reboot as a 512-byte stub; and replay rebuilding the file from that content
+ * ALLOCATED FRESH BLOCKS over the ones already holding the data -- 63 blocks
+ * leaked per boot with the guest idle (tools/heap-leak-gate.sh). A block map
+ * fixes both: the bytes never move, and 42 mappings per record covers 172 KiB
+ * of file where a content record covered 512 bytes.
+ *
+ * The fallback to the old content record is deliberate and is NOT dead code: a
+ * write to a sparse/unbacked file (blkdev down, RAM-WAL boot) has no disk block
+ * to point at, and there the journalled content is the only durable copy there
+ * has ever been. Falling back keeps that boot exactly as good as before rather
+ * than trading a truncation bug for a total-loss bug. */
+#define LUCAS_BLKMAP_STAGE 1024u   /* 12 KiB · covers a 4 MiB single write */
+
+/* ONE staging buffer for both journalled write paths. Not per-call-site: orch
+ * is single-threaded and neither path can be inside the other, so a second
+ * 12 KiB array would only cost .bss -- which this tree already watches (see
+ * docs/known-gaps.md §3/§4 on the .bss floor). */
+static sotfs_blkmap_t g_blkmap_stage[LUCAS_BLKMAP_STAGE];
+
+static void sotfs_journal_write(uint64_t tx, const char *fs_path, uint32_t off,
+                                const uint8_t *data, uint32_t len,
+                                const sotfs_blkmap_t *map, uint32_t n)
+{
+    if (n > 0 && n <= LUCAS_BLKMAP_STAGE) {
+        sotfs_wal_log_blkmap(tx, fs_path, map, n);
+        return;
+    }
+    /* n == 0  · nothing on the device to name (sparse / store down)
+     * n > cap · the write spans more blocks than the staging buffer holds, and
+     *           journalling only the ones that fit would restore a file with
+     *           HOLES -- worse than the truncation, because a short file is at
+     *           least obviously short. Take the old path and say so. */
+    if (n > LUCAS_BLKMAP_STAGE)
+        printf("[wal] blkmap SKIPPED · %s spans %u blocks > %u staged · "
+               "falling back to the 512-byte content record\n",
+               fs_path, n, LUCAS_BLKMAP_STAGE);
+    sotfs_wal_log_write_path(tx, fs_path, off, data, len);
+}
+
+static int sotfs_mkdir_p(const char *abspath, uint32_t mode)
 {
     if (sotfs_resolve_path(&g_sotfs, abspath) > 0) return 0;     /* already exists */
 
     sto_local_tx_t tx = sto_local_begin("sotfs:mkdirp", abspath);
-    int id = sotfs_rewrite_mkdir_p(&g_sotfs, abspath);
+    int id = sotfs_rewrite_mkdir_p(&g_sotfs, abspath, mode);
     if (id <= 0) { sto_local_abort(tx); return -1; }
     sotfs_stamp_create(id);   /* clock-fidelity */
     /* One record for the whole chain, keyed by path · replaying it rebuilds
      * every missing component and descends the ones that are already there. */
-    sotfs_wal_log_mkdirp((uint64_t)tx, abspath);
+    sotfs_wal_log_mkdirp((uint64_t)tx, abspath, mode);
     sto_local_commit(tx);
     return 0;
 }
@@ -324,9 +368,16 @@ int lucas_seed_baked_wineprefix(void)
     lazy_init();
     extern int64_t lucas_sysroot_pread(const char *relpath, void *buf, size_t count, int64_t off);
 
+    /* THROUGH sotfs_mkdir_p, so it is JOURNALLED · this whole function used to
+     * emit zero WAL records against five kinds of mutation. Every 4 KiB it wrote
+     * claimed a bit in the persistent bitmap that nothing would ever name again,
+     * so a reboot lost the hives and kept their blocks. Mode 0700 rather than the
+     * 0755 mkdir -p would default to: a prefix directory that comes back from a
+     * reboot with different permissions than the thing that made it is a tell. */
+    if (sotfs_mkdir_p("/.wine", 0700) != 0) {
+        printf("[wine-baked] FAILED to create /.wine\n"); return -1; }
     int dir_id = sotfs_resolve_path(&g_sotfs, "/.wine");
-    if (dir_id == 0) { dir_id = sotfs_rewrite_mkdir(&g_sotfs, g_sotfs.root_id, ".wine", 0700); sotfs_stamp_create(dir_id); }
-    if (dir_id <= 0) { printf("[wine-baked] FAILED to create /.wine (rc=%d)\n", dir_id); return -1; }
+    if (dir_id <= 0) { printf("[wine-baked] FAILED to resolve /.wine\n"); return -1; }
 
     /* WINE-M1 (M2a) · materialize the Windows prefix directory skeleton at the
      * literal path wine resolves C: to (dosdevices/c:/...), since LUCAS's symlink
@@ -352,7 +403,7 @@ int lucas_seed_baked_wineprefix(void)
     };
     int skel_ok = 0;
     for (size_t s = 0; s < sizeof(SKEL) / sizeof(SKEL[0]); ++s)
-        if (sotfs_mkdir_p(SKEL[s]) == 0) ++skel_ok;
+        if (sotfs_mkdir_p(SKEL[s], 0755) == 0) ++skel_ok;
     printf("[wine-baked] prefix dir skeleton · %d/%zu dirs created (C:\\windows navigable)\n",
            skel_ok, sizeof(SKEL) / sizeof(SKEL[0]));
 
@@ -366,19 +417,41 @@ int lucas_seed_baked_wineprefix(void)
     int seeded = 0;
     sto_local_tx_t tx = sto_local_begin("sotfs:baked-prefix", "path=/.wine");
     for (size_t k = 0; k < sizeof(F) / sizeof(F[0]); ++k) {
-        if (sotfs_find_edge(&g_sotfs, dir_id, F[k].name) != 0)
+        char hpath[SOTFS_MAX_NAME];
+        snprintf(hpath, sizeof(hpath), "/.wine/%s", F[k].name);
+
+        /* JOURNALLED overwrite. The unlink used to be invisible to the log, and
+         * an invisible deletion replays as a resurrection -- which since replay
+         * started REATTACHING blocks means the resurrected file can be handed a
+         * block that now belongs to someone else (docs/known-gaps.md §10d).
+         * Path-keyed, because /.wine's inode id is not the root's and so is
+         * reassigned across replays. */
+        if (sotfs_find_edge(&g_sotfs, dir_id, F[k].name) != 0) {
             sotfs_rewrite_unlink(&g_sotfs, dir_id, F[k].name);
+            sotfs_wal_log_unlinkp((uint64_t)tx, hpath);
+        }
         int fid = sotfs_rewrite_create_file(&g_sotfs, dir_id, F[k].name, 0644);
         if (fid <= 0) { printf("[wine-baked] create /.wine/%s failed (rc=%d)\n", F[k].name, fid); continue; }
         sotfs_stamp_create(fid);   /* clock-fidelity */
+        /* No create record: the block map below resolves by path and creates
+         * what it does not find, parent chain included. A create_file record
+         * here would cost a frame per hive AND carry /.wine's unstable id. */
         int64_t off = 0, total = 0; int bad = 0;
         for (;;) {
             int64_t got = lucas_sysroot_pread(F[k].rel, chunk, sizeof(chunk), off);
             if (got < 0) { printf("[wine-baked] read %s @%ld → %ld\n", F[k].rel, (long)off, (long)got); bad = 1; break; }
             if (got == 0) break;
-            if (sotfs_file_write(&g_sotfs, fid, (uint32_t)off, chunk, (uint32_t)got) < 0) {
+            /* _mapped, not the plain write · the plain one cannot report which
+             * disk blocks it used, so there was nothing to journal even in
+             * principle. A 64 KiB chunk is 16 blocks, one frame's worth. */
+            uint32_t nmap = 0;
+            if (sotfs_file_write_mapped(&g_sotfs, fid, (uint32_t)off, chunk,
+                                        (uint32_t)got, g_blkmap_stage,
+                                        LUCAS_BLKMAP_STAGE, &nmap) < 0) {
                 printf("[wine-baked] write /.wine/%s @%ld failed\n", F[k].name, (long)off); bad = 1; break;
             }
+            sotfs_journal_write((uint64_t)tx, hpath, (uint32_t)off,
+                                chunk, (uint32_t)got, g_blkmap_stage, nmap);
             off += got; total += got;
             if (got < (int64_t)sizeof(chunk)) break;
         }
@@ -828,49 +901,6 @@ int lucas_sotfs_list_dir(const char *path, sotfs_dirent_t *out, int max)
  *
  * This is a read-only accessor; it does not mutate the graph.
  */
-/* JOURNAL WHERE THE BYTES ARE, not the bytes · the one place both journalled
- * write paths go through.
- *
- * sotfs_wal_log_write_path stores at most SOTFS_WAL_MAX_BLOB = 512 bytes of
- * content and reports the untruncated length, so anything larger came back from
- * a reboot as a 512-byte stub; and replay rebuilding the file from that content
- * ALLOCATED FRESH BLOCKS over the ones already holding the data -- 63 blocks
- * leaked per boot with the guest idle (tools/heap-leak-gate.sh). A block map
- * fixes both: the bytes never move, and 42 mappings per record covers 172 KiB
- * of file where a content record covered 512 bytes.
- *
- * The fallback to the old content record is deliberate and is NOT dead code: a
- * write to a sparse/unbacked file (blkdev down, RAM-WAL boot) has no disk block
- * to point at, and there the journalled content is the only durable copy there
- * has ever been. Falling back keeps that boot exactly as good as before rather
- * than trading a truncation bug for a total-loss bug. */
-#define LUCAS_BLKMAP_STAGE 1024u   /* 12 KiB · covers a 4 MiB single write */
-
-/* ONE staging buffer for both journalled write paths. Not per-call-site: orch
- * is single-threaded and neither path can be inside the other, so a second
- * 12 KiB array would only cost .bss -- which this tree already watches (see
- * docs/known-gaps.md §3/§4 on the .bss floor). */
-static sotfs_blkmap_t g_blkmap_stage[LUCAS_BLKMAP_STAGE];
-
-static void sotfs_journal_write(uint64_t tx, const char *fs_path, uint32_t off,
-                                const uint8_t *data, uint32_t len,
-                                const sotfs_blkmap_t *map, uint32_t n)
-{
-    if (n > 0 && n <= LUCAS_BLKMAP_STAGE) {
-        sotfs_wal_log_blkmap(tx, fs_path, map, n);
-        return;
-    }
-    /* n == 0  · nothing on the device to name (sparse / store down)
-     * n > cap · the write spans more blocks than the staging buffer holds, and
-     *           journalling only the ones that fit would restore a file with
-     *           HOLES -- worse than the truncation, because a short file is at
-     *           least obviously short. Take the old path and say so. */
-    if (n > LUCAS_BLKMAP_STAGE)
-        printf("[wal] blkmap SKIPPED · %s spans %u blocks > %u staged · "
-               "falling back to the 512-byte content record\n",
-               fs_path, n, LUCAS_BLKMAP_STAGE);
-    sotfs_wal_log_write_path(tx, fs_path, off, data, len);
-}
 
 int lucas_sotfs_read_file(const char *path, void *buf, size_t max)
 {
@@ -1092,7 +1122,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                          * mkdirp wants once it names the right namespace. */
                         char qbuf[SOTFS_MAX_NAME * 2];
                         sotfs_wal_log_mkdirp((uint64_t)mtx,
-                                             wal_qualify(root, cur, qbuf, sizeof(qbuf)));
+                                             wal_qualify(root, cur, qbuf, sizeof(qbuf)), 0755);
                     }
                     sto_local_commit(mtx);
                     existing = sotfs_resolve_path_from(&g_sotfs, root, cur);
@@ -1736,7 +1766,7 @@ static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
              * chain that already exists descends instead of duplicating. */
             char qbuf[SOTFS_MAX_NAME * 2];
             sotfs_wal_log_mkdirp((uint64_t)tx,
-                                 wal_qualify(root, path, qbuf, sizeof(qbuf)));
+                                 wal_qualify(root, path, qbuf, sizeof(qbuf)), mode ? mode : 0755);
         }
     }
     sto_local_commit(tx);
@@ -2069,7 +2099,7 @@ int lucas_sotfs_install_at(const char *path, const void *content, size_t len)
     if (parent_id == 0 && strcmp(parent_path, "/") != 0) {
         /* auto-create the parent chain (mkdir -p) so a NESTED install lands the
          * leaf UNDER its dir, not as a malformed slash-name edge. */
-        sotfs_mkdir_p(parent_path);
+        sotfs_mkdir_p(parent_path, 0755);
         parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
     }
     if (parent_id == 0) return -2; /* -ENOENT (parent dir missing) */

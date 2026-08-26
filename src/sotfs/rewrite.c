@@ -217,11 +217,12 @@ sotfs_rewrite_unlink(sotfs_graph_t *g, int parent_id, const char *name)
 /* ── sotfs_rewrite_mkdir_p ───────────────────────────────────────────── */
 
 int
-sotfs_rewrite_mkdir_p(sotfs_graph_t *g, const char *abspath)
+sotfs_rewrite_mkdir_p(sotfs_graph_t *g, const char *abspath, uint32_t mode)
 {
     char prefix[SOTFS_MAX_NAME * 4];
     size_t plen;
     int cur;
+    const char *tail = NULL;   /* start of the LAST component · gets `mode` */
 
     if (g == NULL || abspath == NULL || abspath[0] != '/') return 0;
 
@@ -261,7 +262,17 @@ sotfs_rewrite_mkdir_p(sotfs_graph_t *g, const char *abspath)
             char comp[SOTFS_MAX_NAME];
             for (size_t i = 0; i < n; i++) comp[i] = start[i];
             comp[n] = '\0';
-            id = sotfs_rewrite_mkdir(g, cur, comp, 0755);
+            /* The last component is the one the caller named, so it gets the
+             * requested mode; everything above it is scaffolding at 0755. `p`
+             * has already been advanced past this component, so *p == '\0'
+             * (possibly after trailing slashes) identifies the tail. */
+            {
+                const char *q = p;
+                while (*q == '/') q++;
+                tail = (*q == '\0') ? start : NULL;
+            }
+            id = sotfs_rewrite_mkdir(g, cur, comp,
+                                     (tail && mode) ? mode : 0755u);
             if (id <= 0) return 0;
         }
         cur = id;
