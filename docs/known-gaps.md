@@ -1753,6 +1753,148 @@ only signal arrives after the fact.
   "skipped for Phase 2d minimal"). So 9d makes the WAL survive a guest crash and a
   QEMU kill, which is what the gate measures — but not the host losing power.
 
+## 10 · FIXED · the WAL journalled content instead of a history
+
+The block started as "add compaction". Measuring first showed compaction was the
+wrong target: the WAL was not filling because it lacked a way to reclaim space,
+it was filling because **it stored the wrong thing**, and the same root cause was
+also leaking the data heap and silently truncating every file over 512 bytes.
+
+Nothing here is asserted from reading alone. Every number below came off a boot.
+
+### 10a · the record carried file CONTENT, and capped it at 512 bytes
+
+`sotfs_wal_record_t` ends in `blob[SOTFS_WAL_MAX_BLOB]` with `SOTFS_WAL_MAX_BLOB
+= 512`, and all three emitters clamp to it:
+
+```c
+uint32_t n = len > SOTFS_WAL_MAX_BLOB ? SOTFS_WAL_MAX_BLOB : len;
+memcpy(r.blob, content, n);
+printf("... kind=install path=%s len=%u\n", path, len);   /* len, not n */
+```
+
+The log reports the length it was *given*, not the length it *stored*. A normal
+boot already emitted `len=72410` and `len=62214` records holding 512 bytes each.
+
+**The bytes were never the WAL's to carry.** `sotfs_file_write` puts every 4 KiB
+page on the block device (`sotfs_blk_write`, `src/sotfs/io.c`) — the comment
+there says so outright: *"The 4 KiB data lives on sotfs_blkdev now, not in
+blocks[].data"*. What was never durable is the 20-byte `sotfs_block_t` mapping
+that says which disk block belongs to which file at which offset. That lives only
+in the RAM-resident graph, which is rebuilt from the WAL each boot.
+
+So the WAL was journalling a redundant copy of the data — badly, capped — instead
+of the one small thing that was actually lost.
+
+`SOTFS_WAL_KIND_BLKMAP` inverts it. A 12-byte entry covers a 4 KiB block, so one
+frame carries 42 of them: **172 KiB of file per frame against 512 bytes**. The
+emitter *splits* across frames rather than clamping — a map that lost its tail
+would restore a file with holes, which is worse than a short file, because a
+short file at least looks short.
+
+### 10b · replay allocated fresh blocks, orphaning the ones that held the data
+
+`sotfs_blk_alloc` takes the lowest clear bit. The bitmap **persists**; the graph
+that named those blocks does **not**. So replay rebuilt every file into new
+blocks and left the previous boot's marked-used with nothing referencing them —
+nothing could even unlink them, because the only thing that could name them was
+gone. The orphaning happened at replay, not at delete.
+
+`sotfs_attach_block` reattaches instead, and `sotfs_blk_mark` claims a specific
+block idempotently (on a normal reboot the bit is *already* set; re-counting it
+would have lied to `statfs`).
+
+### 10c · four more holes, each of which made the record above unreplayable
+
+Fixing the record exposed the rest, one measurement at a time:
+
+- **`sotfs_mkdir_p` journalled nothing.** It created directories with
+  `sotfs_rewrite_mkdir` and never touched the WAL, so a path-keyed record beneath
+  one of them could not resolve its parent. Now `sotfs_rewrite_mkdir_p` at graph
+  level (the replay needs the *same* walk to apply a `KIND_MKDIRP`, and two
+  copies of "create the missing components" are two chances to disagree).
+- **Numeric `parent_id` keys.** `sotfs_alloc_inode` hands out `slot+1` scanning
+  from a hint, so any boot that unlinked something renumbers and the record names
+  the wrong parent: `apply FAILED kind=0x2 rc=-3 name=apk`. The root's id is the
+  one exception and stays fine.
+- **Deletions were not journalled at all.** `lazy_init` removed four `.enc` twins
+  with a direct `sotfs_rewrite_unlink`. A log with creations and no deletions is
+  not a history, it is a list of things that were once true.
+- **Paths were mount-relative in a global-root namespace.** This was the big one.
+  `sotfs_mount_make_root("var")` makes a `/var` node under the global root, and
+  ops under that mount resolve with `sotfs_resolve_path_from(g, mount_root, p)` —
+  so `/lib/dpkg/status` *means* `/var/lib/dpkg/status`. The WAL stored the
+  relative form and replay resolved from the global root. **A path key is only
+  stable if it is absolute in the same namespace.**
+
+### 10d · reattaching made an unfaithful log dangerous, not just wasteful
+
+Worth stating on its own, because it was a regression introduced by the fix and
+caught only by instrumentation added alongside it.
+
+Once replay reattaches, a deletion missing from the log replays as a
+*resurrection*, and the resurrected file is handed a block that now belongs to
+someone else. Two files, one 4 KiB page, writing either corrupts the other.
+Before block maps this was impossible — replay rebuilt into fresh blocks, so a
+resurrection wasted space instead of colliding.
+
+It showed up as `live=64` against `used=63`: the graph naming more mappings than
+there were bits set, which is arithmetically impossible without aliasing.
+`sotfs_attach_block` now **refuses** a block another mapping already names,
+whatever the log says, so the case fails loudly instead of corrupting quietly —
+and the four deletions are journalled, which is the actual fix.
+
+### 10e · the measurements, and the instruments that made them possible
+
+None of this was visible at the start. Each number needed a counter that did not
+exist:
+
+| instrument | what it exposed |
+|---|---|
+| `used=… inherited` on the boot line | the leak at all (before: no boot printed a block count) |
+| `post-replay` / `post-init` brackets | that the leak had **two** causes, not one |
+| `orphaned=` | a leak measured **inside one boot**, no reboot arithmetic |
+| `aliased=` | the corruption regression, from `live > used` |
+| `failed N` in the replay summary | records that parsed and then failed — dropped silently before |
+
+The result, on three boots of one image with the guest idle:
+
+```
+                          orphaned/boot   aliased   replay failed
+before                          62            0          —
++ blkmap on writes              62            0          —
++ blkmap on installs            28            0          7 → 27
++ mkdirp, self-sufficient map    0            1         10 → 29
++ alias guard, journalled rm     3            0         31
++ mount-qualified paths          0            0          0
+```
+
+`tools/heap-leak-gate.sh` boots the same image three times with a clean shutdown
+each and asserts the inherited block count does not move. It FAILED at 62 and
+PASSES at 0 — it discriminates in both directions, which is the only kind of
+green worth having here.
+
+**Its first version did not.** It read `used=0` three times and reported PASS:
+`poweroff` never reached the guest, because sotshell's idle loop consumes the
+first serial byte to enter its console, so `poweroff` arrived as `oweroff` — and
+with no clean shutdown the block cache never flushed. The gate did not assert its
+own shutdown. It does now.
+
+### Still open
+
+- **Compaction still does not exist**, and the WAL still never wraps. What
+  changed is the pressure: writes no longer carry content, and 42 block mappings
+  ride in the frame that used to hold 512 bytes. The design surveyed for it
+  (stage a compacted epoch in a region at the image tail, commit with one control
+  write, then copy down — so the live log never moves and none of the six
+  readers learn a new base offset) is unimplemented.
+- **The remaining unstable-key records.** `KIND_MKDIR`, `KIND_CREATE_FILE`,
+  `KIND_UNLINK`, `KIND_RMDIR` and `KIND_RENAME` still carry numeric parent ids.
+  They replay correctly *today* because their live call sites are root-parented
+  or the block map now creates the path itself, but that is a property of the
+  call sites, not of the format.
+- **`VIRTIO_BLK_T_FLUSH` is still not negotiated** (see §9).
+
 ## Reproducing
 
 ```
