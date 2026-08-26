@@ -238,17 +238,51 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
      *     package — many creates/renames, same curvature shape as ransomware. */
     int curv_exempt = (pid == 0) || sotfs_curvature_exempt(pid);
 
-    /* MEDICION TEMPORAL (sotFS-θ no dispara nunca) · tres preguntas de una:
-     * llega algun commit con pid>0, cuanto vale el delta mas grande, y la
-     * exencion se lo come. Acotada a proposito: 1060 commits por arranque, y
-     * este archivo ya sabe lo que pasa cuando un log se ahoga a si mismo. */
+    /* EL MARGEN DE LA REGLA, visible en cada arranque.
+     *
+     * sotFS-θ Rule 1 no disparo NUNCA, y la suite de humo lo leyo como ruido
+     * durante meses. Medido sobre un arranque completo (1024 commits):
+     *
+     *   pid0=65 exentos=65 · max_delta=4.000 · max_elegible=0.199
+     *
+     * Tres cosas de ahi. La exencion NO es la culpable: los unicos exentos son
+     * los pid==0, o sea sotfs_curvature_exempt() no se activo ni una vez. El
+     * unico delta grande (4.000) es la siembra de carnada del propio
+     * honeypot en sotfs:init, correctamente exenta. Y el mayor salto de una
+     * caja atacante en todo el arranque es 0.199, un orden de magnitud por
+     * debajo del umbral de 2.0.
+     *
+     * EL UMBRAL ES ABSOLUTO CONTRA UNA CANTIDAD CUYA ESCALA CAMBIO. mean_κ
+     * recorre 0 -> 20 a lo largo del arranque y tarde se estabiliza en +-0.05,
+     * porque es un promedio sobre TODAS las aristas y el grafo paso de 128 a
+     * 2048. La prueba no es teorica: dpkg-install extrae un .deb --decenas de
+     * creaciones, caja NO exenta-- y movio la media menos de 1.0. Una rafaga
+     * masiva de operaciones de archivo ya no puede producir una caida de 2.0.
+     *
+     * (Aparte: ningun fixture de la bateria hace la firma que esta regla busca.
+     * stage7_demo escribe .bashrc/crontab/backdoor.service · eso es
+     * PERSISTENCIA, no el renombrado masivo a gemelos cifrados. Ver
+     * docs/known-gaps.md.)
+     *
+     * Esta linea deja el margen a la vista una vez por arranque en vez de
+     * dejar que el detector se vuelva inalcanzable en silencio otra vez. */
     {
-        static unsigned n_all, n_pid0, n_exempt, n_near, n_announced;
-        static int max_any, max_elig; static unsigned pid_of_max;
+        static unsigned n_all, n_exempt; static int max_elig;
         n_all++;
-        if (pid == 0) n_pid0++;
         if (curv_exempt) n_exempt++;
-        if (g_have_baseline) {
+        if (g_have_baseline && !curv_exempt) {
+            int d = (int)((g_last_mean_k - mean_k) * 1000.0);
+            if (d > max_elig) max_elig = d;
+        }
+        if ((n_all % 1024u) == 0u)
+            printf("[sotfs-θ] margen · %u commits, %u exentos · mayor caida no "
+                   "exenta = %d.%03d · umbral 2.000%s\n",
+                   n_all, n_exempt,
+                   max_elig / 1000, (max_elig < 0 ? -max_elig : max_elig) % 1000,
+                   max_elig < 2000 ? " · LA REGLA NO PUDO DISPARAR" : "");
+    }
+
+    if (g_have_baseline) {
             int d = (int)((g_last_mean_k - mean_k) * 1000.0);
             if (d > max_any) max_any = d;
             if (!curv_exempt && d > max_elig) { max_elig = d; pid_of_max = pid; }
