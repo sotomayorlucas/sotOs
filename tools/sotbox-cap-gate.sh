@@ -83,17 +83,21 @@ boot "$OUT/sano.log"
 
 S_LISTEN=$(g 'N2 inbound LISTEN' "$OUT/sano.log")
 S_DBL=$(g 'while trying to handle' "$OUT/sano.log")
-S_RUN=$(g '\[sottrace\] tsc=' "$OUT/sano.log")
+# [lucas] es el despachador de syscalls: una syscall de sotbox llega como FALLO,
+# la levanta el bucle de fallos de orch y la despacha lucas. O sea que contar
+# estas líneas es contar syscalls que efectivamente atravesaron la ruta que el
+# mutante rompe -- no un proxy. Un arranque sano medido: 52.
+S_RUN=$(g '\[lucas\]' "$OUT/sano.log")
 
 if [ "$S_LISTEN" -eq 0 ]; then
     echo "INCONCLUSIVE · el build sano no llegó a LISTEN · el resto no se puede leer"
     LC_ALL=C grep -ao "\[orch\][^|]\{0,55\}" "$OUT/sano.log" | tail -3 | sed 's/^/               /'
     exit 2; fi
-if [ "$S_RUN" -lt 50 ]; then
-    echo "INCONCLUSIVE · sólo $S_RUN trazas de hilo en el build sano · las cajas"
+if [ "$S_RUN" -lt 20 ]; then
+    echo "INCONCLUSIVE · sólo $S_RUN syscalls despachadas en el build sano · las cajas"
     echo "               casi no ejecutaron, así que el mutante no probaría nada"
     exit 2; fi
-echo "  SANO     · LISTEN ok · $S_RUN trazas de hilo · $S_DBL double-faults"
+echo "  SANO     · LISTEN ok · $S_RUN syscalls despachadas · $S_DBL double-faults"
 [ "$S_DBL" -eq 0 ] || { echo "FAIL · el build SANO ya tiene double-faults"; fail=1; }
 
 ############################  2 · MUTANTE  ############################
@@ -111,7 +115,7 @@ else
     echo "FAIL · MUTANTE · un fault EP solo-Write NO mató a las cajas."
     echo "       Eso no dice que el sistema esté bien: dice que este gate no"
     echo "       atraviesa la entrega de fallos, así que su verde no vale."
-    echo "       (LISTEN=$M_LISTEN · trazas=$(g '\[sottrace\] tsc=' "$OUT/mutante.log"))"
+    echo "       (LISTEN=$M_LISTEN · syscalls=$(g '\[lucas\]' "$OUT/mutante.log") contra $S_RUN en el sano)"
     fail=1
 fi
 
