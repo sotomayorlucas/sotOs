@@ -644,10 +644,28 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
 /* δ-1: replay is not idempotent · dup tx_ids may produce -EEXIST · ignored */
 static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
     switch (rec->kind) {
-    case SOTFS_WAL_KIND_CREATE_FILE:
-        return sotfs_rewrite_create_file(g, rec->parent_id, rec->name, rec->mode);
-    case SOTFS_WAL_KIND_MKDIR:
-        return sotfs_rewrite_mkdir(g, rec->parent_id, rec->name, rec->mode);
+    /* YA EXISTE NO ES UNA FALLA, es el log coincidiendo con la realidad.
+     *
+     * Mismo argumento que KIND_UNLINKP escribe mas abajo para el caso
+     * simetrico: replayar la creacion de algo que ya esta es idempotencia, no
+     * error. Contarlo como falla pone "failed N" en el resumen de cada
+     * arranque y entrena al lector a ignorarlo, que es exactamente lo que ese
+     * contador existe para evitar.
+     *
+     * Medido, un arranque con 10 simreboots: 44 lineas "apply FAILED", de las
+     * cuales 33 eran SOTFS_ERR_EXISTS (-1) sobre usr, var e installed --tres
+     * registros re-aplicados once veces cada uno. La unica falla real del
+     * conjunto era el blkmap de /usr/.uprobe con rc=-28, que se sigue
+     * contando. Esto se veia recien ahora porque hasta la compactacion (§10g)
+     * el WAL estaba lleno, no se journaleaba nada y no habia replay que medir. */
+    case SOTFS_WAL_KIND_CREATE_FILE: {
+        int rc = sotfs_rewrite_create_file(g, rec->parent_id, rec->name, rec->mode);
+        return (rc == SOTFS_ERR_EXISTS) ? 0 : rc;
+    }
+    case SOTFS_WAL_KIND_MKDIR: {
+        int rc = sotfs_rewrite_mkdir(g, rec->parent_id, rec->name, rec->mode);
+        return (rc == SOTFS_ERR_EXISTS) ? 0 : rc;
+    }
     case SOTFS_WAL_KIND_UNLINK:
         return sotfs_rewrite_unlink(g, rec->parent_id, rec->name);
     case SOTFS_WAL_KIND_RMDIR:
