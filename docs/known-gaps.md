@@ -972,7 +972,7 @@ a capability constraint, and it is **already broken** for the scanout:
 compositor can write the exact frames orch then DMA-flushes to the virtio-gpu,
 and can corrupt orch's own `g_fb` view of them.
 
-### 5g · OPEN · the two ELF loaders disagree about W^X
+### 5g · FIXED · the two ELF loaders disagreed about W^X
 
 The dynamic path reserves every guest `PT_LOAD` `seL4_AllRights`
 (`src/lucas/elf_segments.c:346-348`, acknowledged at `:294-295`), so a dynamic
@@ -985,7 +985,33 @@ TEXT frames at the same vaddrs (`src/orch/fork.c:212-237`), and on the dynamic
 path the parent's own mapping of those frames is writable — a live write channel
 from one sotbox into the instructions another is executing.
 
-### 5h · OPEN · heavy-arena teardown returns before the foreign-cap sweep
+**Fixed by deriving rights from `p_flags`** — `PF_W` → `seL4_ReadWrite`, else
+`seL4_CanRead`. Safe to narrow because the child's mapping is not how the bytes
+get in: the load loop copies through `sel4utils_dup_and_map`, a separate
+loader-side mapping of the same frame in orch's vspace, so nothing writes through
+the child's view during load.
+
+`PF_X` is deliberately **not** handled. Execute-never on x86 is a page
+VMAttribute, not a cap right, so the no-execute half of W^X is a separate change
+and is not claimed here.
+
+**Verified against a real dynamic loader, because the suite could not see it.**
+None of the 53 smoke checks assert anything about the dynamic path, and the lean
+boot never enters it — a first measurement showed "no regression" while the code
+under change had not executed once. With the FULL demo battery:
+
+```
+dyn load complete · base=0x100000000      (the PIE)
+dyn load complete · base=0x140000000      (ld-musl / ld-linux)
+GNU bash, version 5.2.37(1)-release (x86_64-pc-linux-gnu)
+root:x:0:0  ×6      total  ×15      VMFault: 0
+```
+
+A Debian glibc-dynamic `bash`, loaded by the real `ld-linux-x86-64.so.2`,
+relocates and runs with its text mapped read-only. Had the loader needed to write
+its own text, it would have faulted on the first relocation.
+
+### 5h · FIXED · heavy-arena teardown returned before the foreign-cap sweep
 
 `seL4_CNode_Revoke` on the arena untyped deletes only objects retyped *from* it.
 Caps that are not its children — the badged fault-EP mint, parked kernel reply
@@ -999,6 +1025,29 @@ which is a free-list push with no delete
 (`external/seL4_libs/libsel4allocman/src/allocman.c:109-112`). A later allocation
 can be handed a slot that still holds a live cap, and a heavy fork child's RO
 view of another sotbox's TEXT outlives the box it belonged to.
+
+**Fixed by deleting each borrowed slot before returning it.** The heavy branch
+now iterates `g_heavy_alloc[]` — the slots are borrowed allocman slots, not a
+contiguous range, so it cannot reuse the light path's `base + cslot_bump` window
+— and issues `seL4_CNode_Delete` on each before `vka_cspace_free`. Delete on an
+already-revoked slot is a harmless no-op, exactly as on the light path.
+
+Worth noting how the hole survived: `arena_cspace_free` already deletes before
+reclaiming, so the arena's *own* vka is safe. The heavy branch called
+`vka_cspace_free(orch_vka(), …)` — the **global** allocman vka — and so went
+round that protection.
+
+Verified on a FULL boot, where the heavy path runs twice:
+
+```
+heavy revoke · pool slot 0 · ut=93300  · swept+freed 11038 borrowed cslots
+heavy revoke · pool slot 0 · ut=107315 · swept+freed 10676 borrowed cslots
+abort=0 · VMFault=0 · glibcdyn still runs (GNU bash ×2, /etc/passwd ×6)
+```
+
+The cost is ~22k extra `CNode_Delete` calls per boot at teardown, all of them
+no-ops on already-revoked slots. That is the price of not handing a live cap to
+the next allocation.
 
 ### 5j · FIXED · `mmap.mmap()` was refused with EINVAL in the guest
 
