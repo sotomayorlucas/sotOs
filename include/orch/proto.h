@@ -610,6 +610,22 @@ _Static_assert(sizeof(orch_sotfs_read_at_reply_t)  <= 120 * sizeof(long),
 #define BADGE_PRINCIPAL_SOTINIT 0xA00D
 #define BADGE_PRINCIPAL_SOTCRON 0xA00E
 
+/* §5e · ROOT IS A PRINCIPAL TOO, and it has to be, for a reason that is not
+ * symmetry. orch's dispatcher told "no message" from "a message" by reading the
+ * LABEL, and seL4 does not clear the label on an empty seL4_NBRecv: the kernel's
+ * doNBRecvFailedTransfer sets ONLY the badge register to 0 and leaves the
+ * message-info register stale (kernel/src/kernel/thread.c:300). The loop
+ * survived on an accident -- seL4_Reply overwrites that register, and most
+ * replies carry label 0. A handler that replies with a non-zero label (the
+ * refusal below does, and so does every `if (!bootstrapped)` guard) leaves a
+ * stale non-zero label behind, and the next empty NBRecv re-dispatches that op
+ * with stale message registers.
+ *
+ * The badge IS cleared by the kernel, so it is the sound half -- but only once
+ * no legitimate sender uses badge 0. Root minting itself a badged copy is what
+ * makes badge 0 mean "nothing arrived" and nothing else. */
+#define BADGE_PRINCIPAL_ROOT    0xA00F
+
 /* sotNet-γ Phase 3-D-2 · operator-driven synth redirect trigger.
  * sotShell command `synth-trigger <dst_ip> <dst_port>` synthesizes a Tier 2
  * sendto-style redirect on demand, exercising the close-the-loop path for

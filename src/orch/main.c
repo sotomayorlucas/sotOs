@@ -3126,7 +3126,7 @@ seL4_CPtr orch_wayland_ctl_ep(void) { return g_wayland_ctl_ep; }
 static int orch_principal_may(seL4_Word badge, seL4_Word op)
 {
     switch (badge) {
-    case 0:                              /* root · the unbadged original */
+    case BADGE_PRINCIPAL_ROOT:           /* root · hands out every other cap here */
         return 1;
     case BADGE_ANOMALY_ORCH_CALLBACK:    /* anomaly.c:55 · its only send site */
         return op == SOTFS_OP_WAL_LOG;
@@ -3145,7 +3145,8 @@ static int orch_principal_may(seL4_Word badge, seL4_Word op)
 static const char *orch_principal_name(seL4_Word badge)
 {
     switch (badge) {
-    case 0:                            return "root";
+    case BADGE_PRINCIPAL_ROOT:         return "root";
+    case 0:                            return "UNBADGED";
     case BADGE_ANOMALY_ORCH_CALLBACK:  return "anomaly";
     case BADGE_SYNTH_RESPONSE_TO_ORCH: return "net-synth";
     case BADGE_PRINCIPAL_PROCD:        return "procd";
@@ -3830,27 +3831,35 @@ int main(int argc, char *argv[]) {
          * busy-poll pattern; no HW timer exists).  sotnet_poll/tcp_timer_tick
          * never touch the IPC buffer, so they cannot clobber a real message's
          * MRs (they only run before the `continue`). */
+        /* §5e · TELLING "NOTHING ARRIVED" FROM "A MESSAGE ARRIVED".
+         *
+         * This read the LABEL and called 0 idle. seL4 does not clear the label
+         * on an empty NBRecv -- doNBRecvFailedTransfer sets ONLY the badge
+         * register (kernel/src/kernel/thread.c:300) -- so the label is whatever
+         * the last seL4_Reply left there. The loop worked by accident: most
+         * replies carry label 0. A refusal replies label 1, and after one of
+         * those an empty NBRecv would re-dispatch op 1 (ORCH_OP_BOOTSTRAP) with
+         * stale message registers.
+         *
+         * Two things the kernel does guarantee, together, settle it: the badge
+         * IS zeroed, and an empty NBRecv does not touch the IPC buffer at all.
+         * So a sentinel written into MR0 beforehand survives exactly when
+         * nothing was received. Badge alone would be enough now that root is
+         * badged, but the sentinel also covers a sender nobody anticipated: an
+         * unbadged message with a payload is DISPATCHED (and then refused by
+         * name, with a reply) instead of being dropped while its Call hangs. */
+        #define ORCH_NBRECV_SENTINEL 0x5E5E5E5E5E5E5E5EUL
+        seL4_SetMR(0, (seL4_Word)ORCH_NBRECV_SENTINEL);
         seL4_MessageInfo_t info = seL4_NBRecv(listen_ep, &badge);
+        int nb_empty = (badge == 0 &&
+                        (unsigned long)seL4_GetMR(0) == ORCH_NBRECV_SENTINEL);
         seL4_Word op  = seL4_MessageInfo_get_label(info);
         /* §5e · "op == 0 means the NBRecv found nothing" is an ASSUMPTION, and
          * sotinit/sotcron send their audit events with label 0 and the op in
          * MR0. If that reaches here, a real message is being eaten as idle and
          * its sender is left in seL4_Call. An empty NBRecv has length 0 and
          * badge 0; a real one does not. Announced once per (badge, len). */
-        if (op == 0) {
-            static struct { seL4_Word b, l; } eaten[8];
-            static unsigned neaten;
-            seL4_Word l0 = seL4_MessageInfo_get_length(info);
-            if (l0 != 0 || badge != 0) {
-                unsigned k = 0;
-                for (; k < neaten; ++k) if (eaten[k].b == badge && eaten[k].l == l0) break;
-                if (k == neaten && neaten < 8) {
-                    eaten[neaten].b = badge; eaten[neaten].l = l0; neaten++;
-                    printf("[orch] LABEL0-EATEN badge=0x%lx len=%lu mr0=%lu\n",
-                           (unsigned long)badge, (unsigned long)l0,
-                           (unsigned long)(l0 >= 1 ? seL4_GetMR(0) : 0));
-                }
-            }
+        if (nb_empty) {
             extern int  sotnet_poll(void);
             extern void tcp_timer_tick(void);
             extern bool lucas_egress_inflight(void);

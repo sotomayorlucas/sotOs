@@ -519,6 +519,35 @@ int main(void)
         printf("[root] orchestrator EP=%lu\n", (unsigned long)orch_ep);
     }
 
+    /* §5e · root calls orch on a BADGED copy, and mints from the original.
+     *
+     * Two reasons, and the second is the load-bearing one. Root was the last
+     * holder whose messages arrived with badge 0, which made badge 0 mean two
+     * different things at the receiver -- "root is asking" and "nothing arrived"
+     * -- so orch's idle detector had to fall back on the message LABEL, which
+     * seL4 does not clear on an empty NBRecv. With root badged, badge 0 means
+     * exactly one thing.
+     *
+     * The mint goes this way round because seL4 refuses to re-badge an endpoint
+     * cap that already carries one: orch_ep must stay the unbadged ORIGINAL for
+     * the mints into anomaly/synth/procd/sotinit/sotcron below, and root's own
+     * calls go through the copy. */
+    seL4_CPtr orch_ep_root = orch_ep;
+    if (orch_ep != 0) {
+        cspacepath_t obr_src, obr_dst;
+        vka_cspace_make_path(&env.vka, orch_ep, &obr_src);
+        if (vka_cspace_alloc_path(&env.vka, &obr_dst) == 0 &&
+            vka_cnode_mint(&obr_dst, &obr_src, seL4_AllRights,
+                           BADGE_PRINCIPAL_ROOT) == 0) {
+            orch_ep_root = obr_dst.capPtr;
+            printf("[root] orch EP badged for root's own calls · slot=%lu badge=0x%x\n",
+                   (unsigned long)orch_ep_root, BADGE_PRINCIPAL_ROOT);
+        } else {
+            printf("[root] orch EP badge mint FAILED · orch cannot tell root's "
+                   "calls from an empty NBRecv\n");
+        }
+    }
+
     /* procd-authoritative-GC · cross-vspace SHM mapping (replaces the PR4
      * NTF-only deferral).  Allocate the 1 MiB SHM as explicit frames NOW,
      * while the allocman pool is fresh and before untyped delegation, then
@@ -1612,7 +1641,7 @@ int main(void)
             seL4_SetMR(0, (seL4_Word)ORCH_BS_HEAD_WORDS);      /* word offset */
             for (size_t i = 0; i < ORCH_BS_TAIL_WORDS; ++i)
                 seL4_SetMR(1 + i, src[ORCH_BS_HEAD_WORDS + i]);
-            seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP_TAIL, 0, 0,
+            seL4_Call(orch_ep_root, seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP_TAIL, 0, 0,
                                                     ORCH_BS_TAIL_WORDS + 1));
             tail_sent = ORCH_BS_TAIL_WORDS;
         }
@@ -1622,7 +1651,7 @@ int main(void)
         }
         seL4_MessageInfo_t bs_info = seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP,
                                                             0, 0, head);
-        seL4_Call(orch_ep, bs_info);
+        seL4_Call(orch_ep_root, bs_info);
         printf("[root] BOOTSTRAP delivered (%u untypeds, %zu words)\n",
                bs.untyped_count, nwords);
         /* tail_sent, NOT the constant. The constant says what the struct NEEDS;
@@ -1664,7 +1693,7 @@ int main(void)
 
             seL4_MessageInfo_t info_n = seL4_MessageInfo_new(ORCH_OP_SPAWN_NATIVE,
                                                                0, 0, nwords_n);
-            seL4_MessageInfo_t reply_n = seL4_Call(orch_ep, info_n);
+            seL4_MessageInfo_t reply_n = seL4_Call(orch_ep_root, info_n);
             seL4_Word rc_n = seL4_MessageInfo_get_label(reply_n);
             if (rc_n != 0) {
                 printf("[root] SPAWN_NATIVE sotOs-shell failed (rc=%lu) · demo skipped\n",
@@ -1702,7 +1731,7 @@ int main(void)
             seL4_Word *src = (seL4_Word *)&fs_msg;
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] sotFS-ε demo (sh -c cat 3 canary files + mirror write) completed\n");
         }
 
@@ -1728,7 +1757,7 @@ int main(void)
             seL4_Word *src = (seL4_Word *)&silenced_msg;
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] L6 silenced demo (echo · Tier 1) completed\n");
         }
 
@@ -1755,7 +1784,7 @@ int main(void)
             seL4_Word *src = (seL4_Word *)&t2_msg;
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] L7 demo (cat /etc/passwd · Tier 2 canary) completed\n");
         }
 
@@ -1785,7 +1814,7 @@ int main(void)
             seL4_Word *src_udp = (seL4_Word *)&udp_msg;
             for (size_t i = 0; i < nwords_udp; ++i) seL4_SetMR(i, src_udp[i]);
             seL4_MessageInfo_t info_udp = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_udp);
-            seL4_MessageInfo_t reply_udp = seL4_Call(orch_ep, info_udp);
+            seL4_MessageInfo_t reply_udp = seL4_Call(orch_ep_root, info_udp);
             seL4_Word rc_udp = seL4_MessageInfo_get_label(reply_udp);
             if (rc_udp != 0) {
                 printf("[root] sotNet-β-4 udp_send demo · SPAWN failed (rc=%lu)\n",
@@ -1822,7 +1851,7 @@ int main(void)
             seL4_Word *src_udp_t2 = (seL4_Word *)&udp_t2_msg;
             for (size_t i = 0; i < nwords_udp_t2; ++i) seL4_SetMR(i, src_udp_t2[i]);
             seL4_MessageInfo_t info_udp_t2 = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_udp_t2);
-            seL4_MessageInfo_t reply_udp_t2 = seL4_Call(orch_ep, info_udp_t2);
+            seL4_MessageInfo_t reply_udp_t2 = seL4_Call(orch_ep_root, info_udp_t2);
             seL4_Word rc_udp_t2 = seL4_MessageInfo_get_label(reply_udp_t2);
             if (rc_udp_t2 != 0) {
                 printf("[root] γ Phase 3-D-1 Tier 2 udp_send · SPAWN failed (rc=%lu)\n",
@@ -1850,7 +1879,7 @@ int main(void)
             seL4_Word *src = (seL4_Word *)&pt_msg;
             for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
-            seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+            seL4_MessageInfo_t reply = seL4_Call(orch_ep_root, info);
             seL4_Word rc = seL4_MessageInfo_get_label(reply);
             printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
         }
@@ -1886,7 +1915,7 @@ int main(void)
             seL4_MessageInfo_t info_pft = seL4_MessageInfo_new(
                 ORCH_OP_SPAWN, 0, 0, nwords_pft);
             printf("[root] procd PR 6 · spawning procd_fork_test.bin (fork+wait4 smoke)\n");
-            seL4_MessageInfo_t reply_pft = seL4_Call(orch_ep, info_pft);
+            seL4_MessageInfo_t reply_pft = seL4_Call(orch_ep_root, info_pft);
             seL4_Word rc_pft = seL4_MessageInfo_get_label(reply_pft);
             printf("[root] procd PR 6 · procd_fork_test.bin spawn rc=%lu\n",
                    (unsigned long)rc_pft);
@@ -1923,7 +1952,7 @@ int main(void)
             for (size_t i = 0; i < nwords_ap; ++i) seL4_SetMR(i, src_ap[i]);
             seL4_MessageInfo_t info_ap = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_ap);
             printf("[root] PY4 · spawning arch_prctl_test.bin (syscall+ret isolator · expect 'AP-PASS')\n");
-            seL4_MessageInfo_t reply_ap = seL4_Call(orch_ep, info_ap);
+            seL4_MessageInfo_t reply_ap = seL4_Call(orch_ep_root, info_ap);
             seL4_Word rc_ap = seL4_MessageInfo_get_label(reply_ap);
             printf("[root] PY4 · arch_prctl_test.bin spawn rc=%lu\n", (unsigned long)rc_ap);
         }
@@ -1954,7 +1983,7 @@ int main(void)
             for (size_t i = 0; i < nwords_py; ++i) seL4_SetMR(i, src_py[i]);
             seL4_MessageInfo_t info_py = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_py);
             printf("[root] L11-γ attempt · spawning python3.12-static (24 MiB ELF · expect 'stdlib loaded' banner with γ infra)\n");
-            seL4_MessageInfo_t reply_py = seL4_Call(orch_ep, info_py);
+            seL4_MessageInfo_t reply_py = seL4_Call(orch_ep_root, info_py);
             seL4_Word rc_py = seL4_MessageInfo_get_label(reply_py);
             if (rc_py != 0) {
                 printf("[root] L11-γ · SPAWN failed (rc=%lu) · γ infra incomplete · diagnostic captured\n",
@@ -1991,7 +2020,7 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] L5 demo (cat /etc/os-release · Ubuntu) completed\n");
         }
 
@@ -2021,7 +2050,7 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] L3c demo (cat /proc/self/maps · Alpine) completed\n");
         }
 
@@ -2071,7 +2100,7 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] A3-Z anomaly stress (60 echo writes · Tier 0) completed\n");
         }
 
