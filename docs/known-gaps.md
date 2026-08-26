@@ -2897,20 +2897,102 @@ build/images/sotfs.img && just build` and re-running gives `29 passed, 24 failed
 with **no** new failing name. The suite was reporting a state of the disk, not a
 change in the code.
 
-## The smoke suite's total has ±3 of noise
+## The smoke suite was reporting a state of the tree, not the tree
 
-Measured over four runs of `scripts/smoke-l1-l8.sh` (53 checks): **21 fail in all
-four**, and three are nondeterministic — `PROCD·alive` (missing in 2 of 4),
-`virtio-blk·read` (1 of 4), `Path-D·anomaly-spawn` (1 of 4). The totals came out
-29, 28, 28, 27 passing, and every bit of that spread is those three.
+It ran 53 checks and **24 failed on every run**. The advice recorded here was
+to compare the *set* of failing names rather than the count, because three of
+them were nondeterministic. That advice was right about the flakes and wrong
+about everything else: nobody had ever audited the 24, and with that many
+permanent reds a real regression has nowhere to show.
 
-Worth stating because the total reads like a score and is used like one. A single
-run's number cannot be compared against another run's: a one-point drop is inside
-the noise. **Compare the SET of failing check names, not the count.** That is how
-a real change was told apart from a flake here — a `virtio-blk·read` that looked
-like a wine-staging regression reproduced 0 of 2 times, while a genuine break (a
-check asserting `tx=.`, the *width* of a transaction id) showed up as a name that
-appeared on one side of the diff and not the other.
+Audited against a full-battery boot, one check at a time. **None of the 24 was
+a product defect at the time it started failing.**
+
+### What they actually were
+
+**Eight were assertions the product had outgrown.** `L5·profile` demanded
+`UBUNTU` while the battery runs `ALPINE` · it asserted a *choice*, not a
+capability. `sotShell·ls` wanted `8 entries`; there are 16. `LIBC·graph-cap`
+pinned `inodes=64 edges=128 blocks=1024` against a graph now at
+`1024/2048/49152` · and its own comments record it being re-pinned **twice**
+before, each time leaving a "SUPERSEDED by ... below" note. `RWBIN·wal-offset`
+pinned a WAL address that has moved four times. A smoke check that pins a
+capacity rots at every bump by construction, so those now assert the *shape*
+and a dedicated gate can own the number.
+
+One of the eight is worth its own line: `sotFS-ζ·install` demanded the literal
+`AKIAFAKECANARY0SOTOS`. The bait is `AKIA5XK7QJ3NVB8TPLM2` now · **the product
+got better and the check stayed**. A honeypot credential whose value reads
+"FAKE CANARY" is a tell. It asserts the *shape* of an AWS key now, which is
+what makes the bait credible.
+
+**Two were not flakes in the product, they were flaky patterns.**
+`Path-D·anomaly-spawn` and `PROCD·alive` are on the "nondeterministic" list
+here. Neither process is unreliable. `[procd] alive · ep=` and `[procd] abi vN`
+are two consecutive `printf`s (`procd/main.c:156` and `:159`) and, measured, the
+second arrives while the first is lost · the serial tears wherever it likes in
+early boot. Both now anchor on a short distinctive token instead of a long
+phrase or two anchors separated by `.*`.
+
+### And then the reason half of them could never pass
+
+Fourteen asserted paths the run does not drive · the Tier-2 malware triple, the
+synth redirect, the DNS tripwire. Which raised the obvious question, since
+`FULL("validate")` **is** in the scripted battery.
+
+It was in the array and it never ran. The battery executed entries 1-29 of
+~60 and then stopped, and the boot printed `scripted demo complete` anyway.
+
+The loop ends with `if (ret < 0) break;`, commented *"quit returned -1"*. Quit
+does not return -1; it returns `SOTSHELL_QUIT_SIGNAL` (-255). So **any**
+command returning negative truncated the battery. Entry 30 was
+`dns install operator-c2.example. 192.168.99.7`, and it was rejected with *bad
+IP format* against a perfectly valid address, because:
+
+```c
+if (strncmp(args, "install ", 6) == 0) {   /* "install " is EIGHT chars */
+    const char *domain = args + 6;        /* lands on the last two l's */
+```
+
+The domain parsed as `"ll"` and the IP argument received
+`"operator-c2.example."`. **One off-by-two silently killed the second half of
+the demo battery** · `dns lookup`, `synth-trigger`, `stage7-demo`, `tls-probe`,
+`validate`, `soak`, `fork-bomb`, `churn`, `hello-dyn`, `doom` · and with it the
+coverage of 14 checks, for long enough that they were written down as suite
+noise.
+
+Both halves are fixed: the offsets derive from `sizeof(...) - 1` so they cannot
+drift again, and only `SOTSHELL_QUIT_SIGNAL` breaks the loop · any other
+failing step is **counted and named**, and the battery keeps going. Measured:
+the boot log went from **31,547 lines to 92,747**.
+
+### Not exercised is not failed
+
+A check may declare a precondition with `@@`. If its marker is absent the run
+never drove that path, and the check reports **not exercised** instead of
+MISSING · the same discipline as `tools/compositor-map-gate.sh`, which refuses
+a verdict when no client drew anything. It is not an excuse: if the path *is*
+exercised and the marker is absent, that is still a failure.
+
+### Where it stands
+
+```
+antes:    29 passed, 24 failed
+despues:  45 passed,  1 failed, 5 not exercised
+```
+
+The five not exercised are silenced-mode (no Tier-1 box in this battery), a UDP
+sendto (no UDP client), and the DNS tripwire HIT (the `dns` step runs, but
+nothing looks up a canary domain).
+
+**The one failure is real and is left failing.** `sotFS-θ·trigger`: the
+Forman-Ricci ransomware rule does not fire. The marker exists
+(`graph_curvature.c:246`), the ransomware fixture runs (`stage7-demo`, third of
+the Tier-2 triple), curvature is measured 1060 times in the boot, and the rule
+never triggers once. It wants a `mean_κ` drop of >= 2.0 on a non-exempt box, so
+either the fixture stopped producing that drop, the exemption swallows it, or
+the threshold is wrong for the current graph size. Relaxing the pattern to make
+it green is precisely how this suite got 24 permanent reds.
 
 ## Reproducing
 
