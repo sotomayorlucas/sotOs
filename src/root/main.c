@@ -540,6 +540,16 @@ int main(void)
             printf("[root] shell bytepipe SHM map failed · SSH shell disabled\n");
     }
 
+
+    /* T3: iterate untypeds, delegate non-device ones >= 2^18 (256 KiB) into
+     * the orchestrator's CSpace, then send the BOOTSTRAP message with the
+     * populated orch_bootstrap_info_t payload. */
+    orch_bootstrap_info_t bs;
+    memset(&bs, 0, sizeof(bs));
+    bs.bytepipe_ready = (uint64_t)bytepipe_ready;
+    bs.bytepipe2_ready = (uint64_t)bytepipe2_ready;
+    bs.bytepipe3_ready = (uint64_t)bytepipe3_ready;
+
     /* §5a · CUT THE I/O PORT SPACE INTO FIVE DISJOINT CAPS instead of issuing
      * one 0x0000-0xFFFF and copying it everywhere.
      *
@@ -624,15 +634,6 @@ int main(void)
             }
         }
     }
-
-    /* T3: iterate untypeds, delegate non-device ones >= 2^18 (256 KiB) into
-     * the orchestrator's CSpace, then send the BOOTSTRAP message with the
-     * populated orch_bootstrap_info_t payload. */
-    orch_bootstrap_info_t bs;
-    memset(&bs, 0, sizeof(bs));
-    bs.bytepipe_ready = (uint64_t)bytepipe_ready;
-    bs.bytepipe2_ready = (uint64_t)bytepipe2_ready;
-    bs.bytepipe3_ready = (uint64_t)bytepipe3_ready;
 
     if (orch_ep != 0) {
         int ut_total = simple_get_untyped_count(&env.simple);
