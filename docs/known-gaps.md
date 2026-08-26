@@ -957,20 +957,71 @@ and `include/orch/proto.h:203` documents a field as badged that is not.
 Three are applied and never compared (`0xA007`, `0xC0FFEE`, and
 `BADGE_PROCD_EVENT` `0xA008`, which orch only tests for `!= 0`).
 
-### 5f · OPEN · the scanout framebuffer is the one frame set that is RW on both sides
+### 5f · OPEN · orch holds the power to map into the compositor, and seL4 has no narrower form
 
-orch holds the Wayland compositor's PML4 with `seL4_AllRights`, unbadged
-(`root/main.c:1014`). This is the one place root delegates the *power to map*
-rather than a mapping: orch can install any frame at any vaddr in the compositor
-with any rights, permanently, and the compositor holds no cap that constrains it.
+**Re-examined. One half of the original finding was overstated and the other half
+was understated; both are corrected below.**
 
-For wl_shm pools orch follows the producer-RW/consumer-RO discipline anyway
-(`src/orch/shm_pool.c:107`, `:255-256`) — but that is orch's own convention, not
-a capability constraint, and it is **already broken** for the scanout:
-`gpu_export_to_pd` cap-copies the framebuffer `seL4_AllRights`
-(`src/orch/virtio_gpu.c:319`) and maps it `seL4_AllRights` (`:321-322`). The
-compositor can write the exact frames orch then DMA-flushes to the virtio-gpu,
-and can corrupt orch's own `g_fb` view of them.
+The root of it is real and is the whole item: root mints the compositor's PML4
+into orch with `seL4_AllRights`, unbadged (`root/main.c:1029`). This is the one
+place root delegates the *power to map* rather than a mapping — orch can install
+any frame at any vaddr in the compositor with any rights, permanently, and the
+compositor holds no cap that constrains it.
+
+**There is no capability-level narrowing available, and that is a kernel fact,
+not an oversight.** `X86PageMap` takes `vspace` — the VSpace root
+(`external/kernel/libsel4/arch_include/x86/interfaces/sel4arch.xml:270-281`).
+seL4 x86 has no sub-vspace delegation: you cannot hand out "may map only in this
+window". Holding the PML4 is all-or-nothing over that address space. So no amount
+of rights-tightening on that cap changes anything, and any fix has to change
+*who maps*.
+
+The surface is small — exactly two consumers, both in `handlers_net.c`:
+`orch_shm_pool_map_compositor()` and `gpu_export_to_pd()`.
+
+#### What the framebuffer half actually is
+
+The original text called the scanout "the one frame set that is RW on both
+sides", against the producer-RW/consumer-RO discipline. **That reading is wrong.**
+The compositor *composites into* the scanout and orch DMA-flushes it to the
+virtio-gpu, so the compositor is the producer and orch the consumer — RW on the
+compositor side is the correct direction, not a violation. And `seL4_AllRights`
+on a frame cap-copy is cosmetically alarming but not a hole: only the R/W bits
+affect a page mapping.
+
+What *is* wrong there is something the original missed: **orch keeps writing the
+buffer after exporting it.** `virtio_mouse.c:166` draws the cursor into it and
+`console_fb.c:70` renders into it. So the scanout is a shared buffer with **two
+writers and no arbitration**, one of which is the untrusted side. That is a real
+defect, it is not fixed by rights, and it is independent of the PML4 question.
+
+#### The design, and why the obvious alternative is rejected
+
+Two shapes are possible.
+
+**A · invert it — the compositor maps its own memory.** orch sends a *frame cap*
+over the wayland endpoint it already holds (its copy is `seL4_AllRights`, so it
+can Grant), and the compositor maps it into its own vspace. Authority then flows
+down as a specific object instead of a key to the whole address space. The cost
+is that the compositor needs its own untyped budget and an allocman to build page
+tables — root delegates it none today.
+
+**B · root interposes a mapping service.** Root already holds both PDs, and its
+final `while (1) seL4_Yield()` (`root/main.c:1951`) is a busy spin that could be
+a `seL4_Recv` loop enforcing an allowed vaddr window.
+
+**B is rejected.** It turns the most privileged component in the system into a
+runtime IPC service with a liveness dependency, and re-creates a monitor that
+arbitrates on everyone's behalf — which is the opposite of what a capability
+system is for. Cheaper to write, worse to argue about.
+
+So: **A**, and it is a real project rather than an edit — untyped delegation to
+the compositor, an allocman bootstrap inside it, a cap-receiving IPC path, and
+both mapping sites rewritten as "send frame + vaddr" with the compositor doing
+the `vspace_map_pages_at_vaddr`. It lands in the least gate-covered path in the
+tree (the graphical one), which is exactly where a half-finished change would be
+hardest to notice.
+
 
 ### 5g · FIXED · the two ELF loaders disagreed about W^X
 
