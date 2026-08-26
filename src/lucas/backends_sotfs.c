@@ -587,10 +587,31 @@ static void lazy_init(void)
      * This drops the graph curvature WITHOUT updating g_last_mean_k,
      * so the next graph_curvature commit sees a large drop and fires the rule.
      * The 3 baseline canary files are preserved for the L1-L8 smoke tests. */
-    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "welcome.enc");
-    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "honey-aws-creds.enc");
-    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "honey-readme.txt.enc");
-    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "passwords.txt.enc");
+    /* JOURNALLED · these four deletions used to bypass the WAL entirely.
+     *
+     * A log that records creations but not deletions is not a history, it is a
+     * list of things that were once true. Replay then resurrects these four,
+     * and once replay REATTACHES blocks instead of rewriting content that stops
+     * being merely wasteful: the resurrected file gets a block that now belongs
+     * to somebody else. Measured at aliased=1 before this line existed.
+     *
+     * Root-level, so the parent_id in the record (the root's id) means the same
+     * thing on replay as it did here -- the instability that forced block maps
+     * to be path-keyed does not reach this one. */
+    {
+        static const char *const enc_twins[] = {
+            "welcome.enc", "honey-aws-creds.enc",
+            "honey-readme.txt.enc", "passwords.txt.enc",
+        };
+        for (size_t i = 0; i < sizeof(enc_twins)/sizeof(enc_twins[0]); ++i) {
+            if (sotfs_find_edge(&g_sotfs, g_sotfs.root_id, enc_twins[i]) == 0)
+                continue;
+            sto_local_tx_t utx = sto_local_begin("sotfs:unlink", enc_twins[i]);
+            sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, enc_twins[i]);
+            sotfs_wal_log_unlink((uint64_t)utx, g_sotfs.root_id, enc_twins[i]);
+            sto_local_commit(utx);
+        }
+    }
 
     /* sotFS-η · run initial curvature snapshot now that graph is live.
      * This commit fires with mean_k ≈ 6 while g_last_mean_k ≈ 10,

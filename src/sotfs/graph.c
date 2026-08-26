@@ -187,6 +187,24 @@ sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
             free_slot = i;
         }
     }
+    /* NEVER ALIAS · refuse a disk block another mapping already names.
+     *
+     * Measured after this function landed: aliased=1 from the second boot on.
+     * Reattaching makes the WAL's history authoritative, and that history has
+     * HOLES -- lazy_init deletes four .enc twins by calling sotfs_rewrite_unlink
+     * directly, which journals nothing. So replay resurrects a deleted file and
+     * hands it a block that now legitimately belongs to somebody else, and two
+     * files end up sharing a 4 KiB page where writing one corrupts the other.
+     *
+     * Before block maps this could not happen: replay rebuilt files from
+     * journalled content into FRESH blocks, so a resurrected file wasted space
+     * instead of colliding. Reattaching is right, but it makes an unfaithful log
+     * dangerous rather than merely wasteful -- so the aliasing case fails loudly
+     * here instead of corrupting quietly, whatever the log says. */
+    for (i = 0; i < SOTFS_MAX_BLOCKS; i++)
+        if (g->blocks[i].id != 0 && g->blocks[i].disk_blk == disk_blk)
+            return 0;                         /* caller reports it as a failed apply */
+
     if (free_slot < 0) return 0;              /* no mapping slots left */
     slot = free_slot;
 
