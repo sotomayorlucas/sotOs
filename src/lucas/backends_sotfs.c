@@ -597,9 +597,23 @@ static void lazy_init(void)
     /* The third bracket · replay is [inherited → post-replay] and the fixture
      * re-install is [post-replay → here]. Two numbers instead of one is the
      * difference between "the heap leaks 62 blocks a boot" and knowing which
-     * half to fix. */
-    printf("[sotfs] blkdev · post-init · used=%lu\n",
-           (unsigned long)sotfs_blk_used());
+     * half to fix.
+     *
+     * And `live` is the one that settles it without rebooting at all: it counts
+     * the blocks the GRAPH still references, against the blocks the BITMAP says
+     * are taken. Anything in the gap is owned by nobody -- unreachable, and
+     * unfreeable, because the only thing that could name it is gone. Comparing
+     * two boots told us the total moved by 62; this says how much of the heap is
+     * already dead at any single instant, which is what a leak actually is. */
+    {
+        unsigned long live = 0;
+        for (int i = 0; i < SOTFS_MAX_BLOCKS; i++)
+            if (g_sotfs.blocks[i].id != 0 && g_sotfs.blocks[i].disk_blk != 0)
+                live++;
+        const unsigned long usd = (unsigned long)sotfs_blk_used();
+        printf("[sotfs] blkdev · post-init · used=%lu live=%lu orphaned=%lu\n",
+               usd, live, usd > live ? usd - live : 0UL);
+    }
     printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
 }
 
