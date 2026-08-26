@@ -239,6 +239,23 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
         }
     }
 
+    /* THE QUANTITATIVE INVARIANT · total I/O ports this child may address.
+     *
+     * Printed as a number, on purpose. "sotShell still works" is compatible with
+     * handing it 65536 ports, which is exactly how the old grant survived so
+     * long; a count is not. A regression from 2 back to the full range shows up
+     * here as ports=65536 and a gate can assert on it arithmetically, without
+     * knowing anything about UARTs.
+     *
+     * Derived from the caps actually copied, not from what we intended to copy:
+     * if a copy failed above, both slots are 0 and this prints 0. */
+    {
+        unsigned io_ports = 0;
+        if (io_port_child_slot  != 0) io_ports += 1;   /* 0x3F8 */
+        if (uart_lsr_child_slot != 0) io_ports += 1;   /* 0x3FD */
+        printf("[orch] spawn_native(%s): io-authority ports=%u\n", binname, io_ports);
+    }
+
     /* β · PR 5 · mint the optional extra cap (sotinit listen EP) into the
      * child's CSpace unbadged.  Skips silently when extra_cap_in_orch is 0
      * (sotinit not pre-spawned by root) · the child sees "0" in argv[3]

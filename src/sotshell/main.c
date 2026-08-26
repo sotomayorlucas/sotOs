@@ -62,6 +62,50 @@ extern seL4_CPtr g_parser_orch_ep;
 static seL4_CPtr g_io_port_cap  = 0;   /* argv[2] · 0x3F8 only · RX data     */
 static seL4_CPtr g_uart_lsr_cap = 0;   /* argv[5] · 0x3FD only · line status */
 
+/* §5a · prove the grant is two ports and not an interval containing them.
+ *
+ * Every probe below is a NEGATIVE one, and they are safe because the kernel
+ * checks the range before it touches the bus: ensurePortOperationAllowed
+ * (external/kernel/src/arch/x86/object/ioport.c) returns seL4_IllegalOperation
+ * before invokeX86PortIn ever calls in8(). A rejected probe performs no I/O at
+ * all, so this cannot disturb a device the way reading a live register might.
+ *
+ * The load-bearing one is 0x3FD through the DATA cap: if the two ports had been
+ * granted as the 0x3F8-0x3FD interval "because it is small", that probe would
+ * succeed and everything else here would still look right. It is the difference
+ * between two ports and six.
+ *
+ * The positive side is not probed here. Reading 0x3F8 would consume a pending
+ * byte, and the console session that follows exercises both registers anyway --
+ * a shell that reads operator input has demonstrated them better than a probe
+ * could. */
+static void io_authority_selftest(void)
+{
+    if (g_io_port_cap == 0 || g_uart_lsr_cap == 0) {
+        printf("[sotshell] io-authority selftest · SKIPPED · no UART caps\n");
+        return;
+    }
+    const struct { seL4_CPtr cap; uint16_t port; const char *label; } probes[] = {
+        { g_io_port_cap,  0x3F9, "data-cap:0x3F9(IER)"  },
+        { g_io_port_cap,  0x3FB, "data-cap:0x3FB(LCR)"  },
+        { g_io_port_cap,  0x3FD, "data-cap:0x3FD(LSR)"  },
+        { g_uart_lsr_cap, 0x3F8, "lsr-cap:0x3F8(DATA)"  },
+        { g_io_port_cap,  0x2F8, "data-cap:0x2F8(COM2)" },
+        { g_io_port_cap,  0xCF8, "data-cap:0xCF8(PCI)"  },
+    };
+    unsigned denied = 0, allowed = 0;
+    for (unsigned i = 0; i < sizeof(probes)/sizeof(probes[0]); ++i) {
+        seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(probes[i].cap, probes[i].port);
+        if (r.error) { denied++; }
+        else {
+            allowed++;
+            printf("[sotshell] io-authority LEAK · %s was ALLOWED\n", probes[i].label);
+        }
+    }
+    printf("[sotshell] io-authority selftest · denied=%u allowed=%u of %u probes\n",
+           denied, allowed, (unsigned)(sizeof(probes)/sizeof(probes[0])));
+}
+
 /* F12 toggle · the operator console (cmd_console_kbd) is keyboard-driven over
  * the GTK window, whose keystrokes reach orch's virtio-keyboard ring — NOT the
  * UART this shell reads.  When g_use_getkey is set, serial_getchar additionally
@@ -5174,6 +5218,9 @@ int main(int argc, char *argv[]) {
     if (argc > 5) {
         g_uart_lsr_cap = (seL4_CPtr)atol(argv[5]);
     }
+    /* Runs once, right after both caps are known · see the function for why
+     * every probe is a negative one and why that is safe. */
+    io_authority_selftest();
 
     /* v0.7 · S1 · install readline backend (serial poll + orch EP). */
     sotshell_readline_init(serial_getchar, orch_ep);
