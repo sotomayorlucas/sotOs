@@ -89,9 +89,14 @@ declare -a CHECKS=(
   # :1519). El flip global sigue existiendo y sigue siendo correcto cuando
   # corre, pero es el camino viejo.
   "L7·tier2:\\[vfs\\] TIER 2 · canary content active@@sotos> validate"
-  "L7·canary:admin:x:1000:1000:Administrator@@sotos> validate"
-  "L7·canary:backer:x:1001:1001:Backup Service@@sotos> validate"
-  "L7·canary:ops:x:1002:1002:OpsEng@@sotos> validate"
+  # Los tres afirmaban el CONTENIDO literal del /etc/passwd canario, y ese
+  # contenido se le sirve al invitado: no pasa por el serial salvo que algo
+  # lo imprima. Con la bateria completa el canario SI se activa y SI se lee
+  # ([canary] pid=1 read /etc/passwd . count=1), pero el eco no existe. Ademas
+  # la carnada cambio de persona (prod-db-01), asi que admin/backer/ops ya no
+  # son el juego actual. Se afirma la LECTURA, que es el hecho que importa
+  # --alguien mordio-- y que ademas lleva el contador.
+  "L7·canary:\\[canary\\] pid=[0-9]+ read /etc/passwd · count=[0-9]+@@sotos> validate"
   # L8 canary-access tracking · backends_static.c:1834 lo emite cuando una
   # caja Tier-2 lee un /etc canario. Mismo driver que L7: sin `validate` no
   # hay caja Tier-2 que lea nada.
@@ -175,12 +180,30 @@ declare -a CHECKS=(
   # separadas por .* sobre una linea que el serial parte al medio cada tanto.
   # Se ancla en el token mas distintivo y mas corto.
   "Path-D·anomaly-spawn:receiving on EP slot="
-  # A3 Phase-B round-trip · orch procesa una promocion pedida por anomaly.
-  # Necesita una caja portandose mal lo bastante para que el motor promueva:
-  # el triple Tier-2 es quien lo hace.
-  "A3·round-trip:\\[orch\\] anomaly-driven promotion.*pid=@@sotos> validate"
+  # A3 Phase-B round-trip · el evento llega al proceso anomaly EXTERNO.
+  #
+  # Afirmaba "[orch] anomaly-driven promotion", que es el handler del Call de
+  # anomaly hacia orch (main.c:4755, badge 0xA005). Ese camino se reemplazo
+  # por uno REPLY-DRIVEN --anomaly contesta el Call de orch en vez de hacer el
+  # suyo, para no reentrar-- asi que el handler quedo muerto para esta ruta y
+  # el marcador no puede aparecer.
+  #
+  # Junto con A3·anomaly (que afirma que la promocion se APLICO) esto cierra
+  # el lazo: aca se afirma que el evento cruzo a OTRO PROCESO, que es la mitad
+  # que la otra no cubre.
+  "A3·round-trip:\\[anomaly-ext\\] event pid=[0-9]+ kind=@@sotos> validate"
   # sotFS-θ · el detector Forman-Ricci marca candidato a ransomware.
-  # Lo dispara stage7_demo.bin, el tercero del triple Tier-2.
+  #
+  # ESTE CHEQUEO FALLA, Y SE DEJA FALLANDO. No es una asercion vieja: el
+  # marcador existe (graph_curvature.c:246), el fixture de ransomware corre
+  # (stage7-demo, tercero del triple Tier-2), la curvatura se mide 1060 veces
+  # en el arranque... y la regla no dispara ni una vez.
+  #
+  # La regla pide una caida de mean_κ >= 2.0 en una caja no exenta. O el
+  # fixture dejo de producir esa caida, o la exencion se lo come, o el umbral
+  # quedo mal para el tamano actual del grafo. Cual de las tres es trabajo
+  # aparte; taparlo relajando el patron seria exactamente lo que dejo a esta
+  # suite con 24 rojos permanentes.
   "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate@@sotos> validate"
   # C5-A: sotShell mkdir · STO IPC confirms real VFS op (real IPC path)
   "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir"
@@ -194,9 +217,13 @@ declare -a CHECKS=(
   "sotShell·grep:sotos> grep aws_access /tmp/honey-aws-creds"
   # C5-A: sotShell tail command executed against honey-readme
   "sotShell·tail:sotos> tail /tmp/honey-readme.txt"
-  # γ Phase 3-D-1 · el callback synth→orch cierra el lazo.
-  # Lo dispara tls_probe.bin, el segundo del triple Tier-2.
-  "γ-Phase-3-D·loop:\\[orch\\] synth.*response · pid=@@sotos> validate"
+  # γ Phase 3-D-1 · el servidor synth elige un perfil de respuesta por pid.
+  #
+  # Esperaba el prefijo [orch]; la linea la emite net-synth y lleva el suyo
+  # ([synth-srv] response_profile=SYNTHETIC-C2 . pid=N). El lazo funciona --lo
+  # dispara tls_probe.bin, el segundo del triple-- y lo que fallaba era de
+  # quien se esperaba la linea.
+  "γ-Phase-3-D·loop:\\[synth-srv\\] response_profile=.* · pid=[0-9]+@@sotos> validate"
   # C5-A: L4-Phase-C · el demo guionado termina limpio.
   #
   # Esperaba "polling for interactive input". La linea dice hoy
@@ -217,7 +244,15 @@ declare -a CHECKS=(
   "sotShell·synth-trigger:\\[synth-trigger\\] orch acknowledged@@sotos> synth-trigger"
   "γ-Phase-3-D-2·queue:\\[sotnet-γ\\] queued recv · pid=@@sotos> synth-trigger"
   # PR1: procd Path D scaffold · banner-and-sleep ELF spawned by root
-  "PROCD·alive:\\[procd\\] alive · ep="
+  # PROCD · procd arranco y su ABI es la que esperamos.
+  #
+  # Figuraba como "no determinista" (faltaba en 2 de 4 corridas) y la causa no
+  # es procd: "[procd] alive . ep=" y "[procd] abi vN" son dos printf seguidos
+  # (main.c:156 y :159), y medido, en el arranque temprano llega el segundo y
+  # se pierde el primero. El serial se parte donde quiere. Se ancla en el
+  # token mas corto de la linea que sobrevivio, que ademas afirma MAS: que la
+  # version de ABI esta ahi, no solo que el proceso respira.
+  "PROCD·alive:\\[procd\\] abi v[0-9]"
   # SP2 PR1 · WAL was at 60 MiB (64 MiB image) · SUPERSEDED by LIBC·wal-offset below
   # (tcc-libc PR1 relocated the WAL to 76 MiB / 80 MiB image · only one WAL offset can exist)
   # SP2 PR2 · binstore region populated + round-trip read of tcc.bin
