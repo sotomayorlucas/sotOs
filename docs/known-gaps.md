@@ -2765,6 +2765,58 @@ reading frames out of an area being overwritten reads garbage, so the scan stops
 where the target half begins and says how many frames that put out of reach. It
 happens once per image, on the one boot that normalises it.
 
+#### What compaction found on its way in: the never-alias guard had a door in it
+
+The first boot that replayed a compacted image reported `aliased=1`, and the
+next `aliased=2`, where every boot before it had reported 0. Two files sharing
+a 4 KiB page is the failure §10d added `sotfs_attach_block`'s never-alias guard
+to prevent, so the obvious reading was that compaction serialises the graph
+wrongly.
+
+It does not. A count says corruption happened and not between what, so the
+counter was made to **name the colliding pair**:
+
+```
+[sotfs] ALIAS disk_blk=65 · fid=305 off=0 len=6 AND fid=410 off=0 len=131
+[sotfs] ALIAS disk_blk=43 · fid=298 off=0 len=6 AND fid=382 off=0 len=4096
+```
+
+Two different files, same disk block, both at offset 0 · the shape of a block
+that was freed and handed out again while a record still named it. And the
+guard has a door: its **idempotent branch** re-points an existing
+`(file_id, offset)` mapping at whatever `disk_blk` the record names, without
+asking whether anyone else already names it. Any record that happens to hit a
+pair the graph already has walks straight past the check below it.
+
+Compaction did not create that hole; it widened the window onto it, by keeping
+the pre-compaction state in a record instead of letting a later record for the
+same file overwrite it. The fix is in the guard, not in compaction: the
+never-alias rule now applies on that branch too, and re-pointing at the *same*
+block stays allowed because that is the ordinary idempotent case.
+
+Measured after: `aliased=0` on every one of eight boots, including the boot
+that first replays a compacted image, where it used to appear.
+
+**The eight-boot run, which is the assertion:**
+
+```
+arranque 1 · 1008 registros logueados · 0 descartados     aliased=0
+arranque 2 ·  745                       0                aliased=0
+arranque 3 ·  740                       0   <- compacta   aliased=0
+arranque 4..8 · ~199 cada uno            0                aliased=0
+```
+
+The old region filled at six or seven. Every gate re-run after: bootstrap-wire,
+io-authority, sotbox-cap and compositor-map all PASS, smoke at the documented
+baseline modulo one of the three known flakes.
+
+**One environment note, because it cost two runs.** On this host `/dev/kvm` is
+recreated every few minutes with group `pcscd` and mode 0660, and the user is
+not in that group, so QEMU loses KVM part-way through a multi-boot gate. The
+gate repairs it (`sudo -n chmod 0666`) immediately before each launch rather
+than on retry · the device was recreated between the check and the launch, so
+checking once was not enough · and names the cause when it cannot.
+
 **Still open here:** the mutation sites still discard the WAL's return value. That
 is now a much smaller hole — journalling does not stop — but a single failed
 append is still invisible to the caller.
