@@ -2741,6 +2741,30 @@ Its assertion is content, not a log line: a file written in boot N must be
 readable in boot N+1. "PERSISTENCE OFF did not appear" would be an assertion
 about a printf, and a printf can stop being emitted.
 
+**The non-FS history rides along, and that was nearly a worse defect than the
+one being fixed.** Compaction re-serialises the file graph, which is right for
+filesystem records: the graph is what that history *means*. The other kinds are
+not derivable from anything. Anomaly events, synth-net events and procd
+mutations are history, and `sotctl replay-export` walks those very frames to
+produce the attacker timeline. Measured, one full battery writes **242
+`anomaly_ev` records**; a compaction that only rebuilt the graph would have
+silently destroyed the forensic record of a deception OS at every wrap.
+
+They are carried verbatim, newest-first-fit, bounded to **half** the new half's
+free space so history can never crowd out the writes the region exists for, and
+what aged out is reported as a number:
+
+```
+COMPACTED · gen=3 half=0 · 387 record(s) for 387 inode(s)
+            673 non-FS carried, 0 aged out · 2096784 -> 360816 bytes used
+```
+
+The carry costs 32 KB on a 328 KB image. One case is deliberately partial: a
+LEGACY log spans the whole region including the half being written into, and
+reading frames out of an area being overwritten reads garbage, so the scan stops
+where the target half begins and says how many frames that put out of reach. It
+happens once per image, on the one boot that normalises it.
+
 **Still open here:** the mutation sites still discard the WAL's return value. That
 is now a much smaller hole — journalling does not stop — but a single failed
 append is still invisible to the caller.
