@@ -878,9 +878,10 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
 
 /* PR 10 · OP_SET_TIER · badge-gated tier mutation.
  *
- * Badge contract · anomaly calls this on the procd EP that root minted
- * into anomaly's CSpace with BADGE_ANOMALY_OP_SET_TIER (0xA009).  Any
- * other badge (or an unbadged caller) is rejected with -EPERM and a
+ * Badge contract · the caller is identified by the badge on the procd EP
+ * root minted into ITS CSpace, and authorised against an explicit list of
+ * principals (see below). Any other badge, or an unbadged caller, is
+ * rejected with -EPERM and a
  * PROCD_EV_BADGE_REJECT audit event so the operator sees the denied
  * attempt.  This is the authoritative tier-write path; the legacy
  * ORCH_OP_PROMOTE_TIER lucas-flag flip stays in place for PR 10 as the
@@ -894,11 +895,46 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
  *     path once lucas is wired to map procd's region RO.
  *
  * Spec: procd-process-server-design §6.2. */
-#define BADGE_ANOMALY_OP_SET_TIER 0xA009u
+/* §5e · THE BADGE NAMES THE CALLER, AND THE LIST NAMES WHO MAY.
+ *
+ * This was one value called BADGE_ANOMALY_OP_SET_TIER, and root minted it into
+ * BOTH anomaly and orch. Two things followed, and the comment above described
+ * neither correctly.
+ *
+ * The gate read "anomaly only". It never was: orch calls OP_SET_TIER too, via
+ * lucas_set_tier -> orch_procd_set_tier. It passed because it held the same
+ * badge, so the check was not identifying anyone -- it was checking that the
+ * caller had been given *a* badge.
+ *
+ * And orch held a SECOND, unbadged cap to this same endpoint, so it could
+ * choose which identity to present. A badge test that the caller can opt out of
+ * by picking another cap is not an authorisation decision.
+ *
+ * Now each principal holds exactly one cap to this endpoint carrying its own
+ * badge, and authorisation is this list. Adding a caller means adding a line
+ * here, which is the point: the decision is visible instead of being implied by
+ * who happens to have been minted what. */
+#define BADGE_PRINCIPAL_ANOMALY 0xA009u
+#define BADGE_PRINCIPAL_ORCH    0xA00Au
+
+/* Who may mutate tier / rebind functors. Both are trusted system components;
+ * the value of naming them is that a THIRD caller cannot appear by acquiring a
+ * badge, and that the log says which one acted. */
+static int principal_may_set_tier(seL4_Word badge)
+{
+    return badge == BADGE_PRINCIPAL_ANOMALY || badge == BADGE_PRINCIPAL_ORCH;
+}
+
+static const char *principal_name(seL4_Word badge)
+{
+    if (badge == BADGE_PRINCIPAL_ANOMALY) return "anomaly";
+    if (badge == BADGE_PRINCIPAL_ORCH)    return "orch";
+    return "unknown";
+}
 
 procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
                                       uint32_t new_tier_arg) {
-    if (badge != BADGE_ANOMALY_OP_SET_TIER) {
+    if (!principal_may_set_tier(badge)) {
         procd_event_ring_t *ring = procd_shm_ring();
         if (ring) {
             procd_event_publish(ring, PROCD_EV_BADGE_REJECT,
@@ -907,7 +943,7 @@ procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
         printf("[procd] OP_SET_TIER REJECT · badge=0x%lx caller_slot=%u "
                "(expected 0x%x)\n",
                (unsigned long)badge, req->caller_slot,
-               (unsigned)BADGE_ANOMALY_OP_SET_TIER);
+               principal_name(badge));
         return (procd_reply_t){ .result = -1 /* -EPERM */ };
     }
     proc_t *p = procd_table_get(req->caller_slot);
@@ -1064,7 +1100,7 @@ procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
                                             uint32_t new_fs,
                                             uint32_t new_net,
                                             uint32_t new_proc) {
-    if (badge != BADGE_ANOMALY_OP_SET_TIER) {
+    if (!principal_may_set_tier(badge)) {
         procd_event_ring_t *ring = procd_shm_ring();
         if (ring) {
             procd_event_publish(ring, PROCD_EV_BADGE_REJECT,
@@ -1073,7 +1109,7 @@ procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
         printf("[procd] OP_REBIND_FUNCTOR REJECT · badge=0x%lx caller_slot=%u "
                "(expected 0x%x)\n",
                (unsigned long)badge, req->caller_slot,
-               (unsigned)BADGE_ANOMALY_OP_SET_TIER);
+               principal_name(badge));
         return (procd_reply_t){ .result = -1 /* -EPERM */ };
     }
     proc_t *p = procd_table_get(req->caller_slot);

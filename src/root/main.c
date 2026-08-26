@@ -38,7 +38,17 @@
  * above: orch has to see it to compare it (known-gaps §5b).  A badge defined
  * only on the minting side can never be an authorisation decision. */
 #define BADGE_PROCD_EVENT            0xA008  /* procd PR 4 · badged NTF cap in procd's CSpace (signals OR'd) */
-#define BADGE_ANOMALY_OP_SET_TIER   0xA009  /* procd PR 10 · anomaly's badged procd EP (OP_SET_TIER + OP_REBIND_FUNCTOR) */
+/* §5e · A BADGE NAMES A PRINCIPAL, NOT AN OPERATION.
+ *
+ * This was BADGE_ANOMALY_OP_SET_TIER and was minted into BOTH anomaly and orch,
+ * which is what an operation-named badge invites: procd could not tell which
+ * process was asking, and its "anomaly-only" gate was not true -- orch calls
+ * OP_SET_TIER too, through lucas_set_tier -> orch_procd_set_tier.
+ *
+ * One badge per principal, one cap per (principal, endpoint). The value 0xA009
+ * is kept for anomaly so nothing on its wire changes. */
+#define BADGE_PRINCIPAL_ANOMALY     0xA009  /* anomaly, on procd's listen EP */
+#define BADGE_PRINCIPAL_ORCH        0xA00A  /* orch, on procd's listen EP    */
 
 static sotos_env_t env;
 
@@ -724,7 +734,7 @@ int main(void)
             BADGE_ANOMALY_ORCH_CALLBACK);
 
         /* (b') procd PR 10 · mint procd's listen EP into anomaly's CSpace
-         * badged with BADGE_ANOMALY_OP_SET_TIER (0xA009).  Anomaly
+         * badged with BADGE_PRINCIPAL_ANOMALY (0xA009).  Anomaly
          * seL4_Calls this for OP_SET_TIER + OP_REBIND_FUNCTOR; procd's
          * dispatcher reads the badge off seL4_Recv and only honours the
          * mutation when badge == 0xA009.  Non-fatal if procd never came
@@ -738,10 +748,10 @@ int main(void)
                                  &procd_listen_path);
             anomaly_procd_ep_slot = sel4utils_mint_cap_to_process(
                 &anomaly_proc, procd_listen_path, seL4_AllRights,
-                BADGE_ANOMALY_OP_SET_TIER);
+                BADGE_PRINCIPAL_ANOMALY);
             if (anomaly_procd_ep_slot != 0) {
                 printf("[root] procd EP minted into anomaly (badged 0x%x) · slot=%lu\n",
-                       (unsigned)BADGE_ANOMALY_OP_SET_TIER,
+                       (unsigned)BADGE_PRINCIPAL_ANOMALY,
                        (unsigned long)anomaly_procd_ep_slot);
             } else {
                 printf("[root] procd EP mint into anomaly failed · OP_SET_TIER disabled (legacy path remains)\n");
@@ -912,45 +922,44 @@ int main(void)
 
         /* procd PR 5 · CROSSING-OF-RUBICON · also mint the procd LISTEN
          * EP into orch's CSpace so orch_procd_spawn can seL4_Call procd
-         * with OP_SPAWN payloads.  Unbadged because procd only has one
-         * caller in PR 5 (orch); badging arrives when anomaly and
-         * lucas start calling too (PR 10+). */
+         * with OP_SPAWN payloads. Badged as ORCH · see below. */
         cspacepath_t pd_listen_path_for_orch;
         vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
                              &pd_listen_path_for_orch);
-        seL4_CPtr procd_listen_slot_in_orch = sel4utils_mint_cap_to_process(
-            &orch_proc, pd_listen_path_for_orch, seL4_AllRights, 0 /* unbadged */);
-        if (procd_listen_slot_in_orch != 0) {
-            bs.procd_listen_ep_slot = (uint64_t)procd_listen_slot_in_orch;
-            printf("[root] procd listen EP minted into orch · orch_slot=%lu\n",
-                   (unsigned long)procd_listen_slot_in_orch);
-        } else {
-            bs.procd_listen_ep_slot = 0;
-            printf("[root] procd listen EP mint into orch failed · OP_SPAWN announce disabled\n");
-        }
-
-        /* procd PR 10 · BADGED procd listen EP for orch's CSpace.  Distinct
-         * from the unbadged copy above · this one carries
-         * BADGE_ANOMALY_OP_SET_TIER (0xA009) so the OP_SET_TIER /
-         * OP_REBIND_FUNCTOR ops accept the call.  Used by
-         * lucas_set_tier() (which runs inside orch's vspace) to mirror
-         * every legacy tier flip into procd's authoritative proc_t state.
-         * Without this orch's lucas_set_tier sites would have only the
-         * unbadged cap and procd would reject the mutation with -EPERM.
-         * The badge is shared with anomaly-ext's copy because procd
-         * only checks the badge identity (not who minted what cap from
-         * where) when deciding whether to honour OP_SET_TIER. */
-        seL4_CPtr procd_set_tier_slot_in_orch = sel4utils_mint_cap_to_process(
+        /* §5e · ONE CAP, ONE BADGE, ONE PRINCIPAL.
+         *
+         * orch used to hold TWO caps to this endpoint: an unbadged one
+         * and a second badged BADGE_ANOMALY_OP_SET_TIER -- the same badge root
+         * mints into anomaly. Two separate defects came out of that.
+         *
+         * A holder of both CHOOSES which badge the receiver sees, so any badge
+         * test on this endpoint was bypassable by picking the other cap. And
+         * because the badge was shared with anomaly, procd could not tell the
+         * two apart: its gate read "anomaly only" while orch was calling
+         * OP_SET_TIER through lucas_set_tier the whole time. The old comment
+         * here recorded that as intended -- "procd only checks the badge
+         * identity, not who minted what cap from where" -- which is exactly the
+         * property that makes a badge useless as an identity.
+         *
+         * Now orch gets exactly one cap, badged as ORCH. It cannot present any
+         * other identity because it holds no other cap to this endpoint, and
+         * procd authorises by principal against an explicit list. Both bootstrap
+         * fields point at that one cap: the normal procd ops never inspected the
+         * badge (see the "No badge gate" note in handlers_lifecycle.c), so
+         * carrying one costs them nothing. */
+        seL4_CPtr procd_slot_in_orch = sel4utils_mint_cap_to_process(
             &orch_proc, pd_listen_path_for_orch, seL4_AllRights,
-            BADGE_ANOMALY_OP_SET_TIER);
-        if (procd_set_tier_slot_in_orch != 0) {
-            bs.procd_set_tier_ep_slot = (uint64_t)procd_set_tier_slot_in_orch;
-            printf("[root] procd badged EP minted into orch (0x%x) · orch_slot=%lu\n",
-                   (unsigned)BADGE_ANOMALY_OP_SET_TIER,
-                   (unsigned long)procd_set_tier_slot_in_orch);
+            BADGE_PRINCIPAL_ORCH);
+        if (procd_slot_in_orch != 0) {
+            bs.procd_listen_ep_slot   = (uint64_t)procd_slot_in_orch;
+            bs.procd_set_tier_ep_slot = (uint64_t)procd_slot_in_orch;
+            printf("[root] procd EP minted into orch · badge=0x%x (ORCH) · slot=%lu\n",
+                   (unsigned)BADGE_PRINCIPAL_ORCH,
+                   (unsigned long)procd_slot_in_orch);
         } else {
+            bs.procd_listen_ep_slot   = 0;
             bs.procd_set_tier_ep_slot = 0;
-            printf("[root] procd badged EP mint into orch failed · OP_SET_TIER from lucas_set_tier disabled\n");
+            printf("[root] procd EP mint into orch failed · announce + set_tier disabled\n");
         }
     }
 
