@@ -1035,7 +1035,7 @@ three are applied and never compared (0xA007, 0xC0FFEE, and `BADGE_PROCD_EVENT`
 decision today, so none is bypassable — but each is a badge that reads as a
 control and is not one, which is how this section started.
 
-### 5f · OPEN · orch holds the power to map into the compositor, and seL4 has no narrower form
+### 5f · FIXED · orch held the power to map into the compositor, and seL4 has no narrower form
 
 **Re-examined. One half of the original finding was overstated and the other half
 was understated; both are corrected below.**
@@ -1162,13 +1162,92 @@ lineas=29340  abort=0  demo=1  spawn_native=8
 `tools/compositor-map-gate.sh` re-run after: 10 superficies, 256 commits, 75
 hashes distintos, scanout exportado — identical to before the change.
 
-**Still to do:** the cap-transfer IPC itself (sotOs has never sent a capability
-over IPC — `grep` for `seL4_SetCapReceivePath` returns nothing), rewriting both
-mapping sites as *send frame + vaddr*, and removing the PML4 mint at
-`root/main.c:1029`. The one open design question is cslot accounting: a 250-frame
-pool is 250 caps to receive, the compositor's CNode is 2^12 slots, and pools are
-created and destroyed repeatedly — a bump cursor that never frees would be a
-slot-exhaustion vector reachable by a hostile client.
+#### Step 2 · LANDED · the first capability transfer in sotOs, and what it cost to get right
+
+`grep seL4_SetCapReceivePath` returned nothing before this: no component had ever
+sent or received a capability over IPC. Both mapping sites are now *send frame,
+receiver maps* (`include/orch/wl_ctl.h` is the contract), and **the PML4 mint is
+gone** — `bs.wayland_pd_slot` is written 0 and orch reports what it reads, so a
+regression that starts minting it again says so on the console:
+
+```
+[orch] wayland PD cap slot=0 (not held · compositor maps its own)
+```
+
+Four things had to be understood, and three of them only became visible because
+something contradicted a comfortable reading of a log line.
+
+**One · a 13-bit CSpace aborts root.** The static slot map wants one cslot per
+shared frame, which does not fit in the default 4096. Raising the compositor's
+CNode to 13 bits killed root during the *next* process spawn, in sel4utils'
+`VSPACE RECURSION ON MALLOC` guard — 128 KiB more of CNode is enough to go over a
+cliff root's allocator already sits on (the same one that starved sotOs-shell
+when untypeds were taken from it in step 1). So the map lives inside 4096 slots,
+and the cost is stated rather than hidden: a pool above 2.75 MiB is refused
+*whole*, never mapped half. Measured, the largest a real client asks for is 250
+pages.
+
+**Two · a receive path aimed at an occupied slot drops the cap silently, and the
+drop reported success.** The landing slot was a constant, 11 — and 11 held a
+delegated untyped, because root places those right after its other caps. The
+kernel cannot deliver into an occupied slot, so it delivered nothing:
+`extraCaps` came back 0, the control message fell through to the Wayland
+dispatcher, and `MR0 = WL_CTL_POOL_FRAME = 1` reads there as `wl_display.sync` —
+**which replies label 0.** orch was told every frame was accepted while nothing
+had been transferred at all. The landing slot is taken from the compositor's own
+free range at run time now, and the deeper repair is that a control reply carries
+the vaddr actually mapped, which the sender knows independently. A misroute
+cannot look like a mapping any more.
+
+**Three · an IPC cap transfer creates a SIBLING, not a child.** The teardown was
+designed to need no protocol: orch keeps its copy, so `seL4_CNode_Revoke` on it
+would delete the compositor's derived cap and unmap it, with no cooperation
+required from a component holding a client's buffer. That is wrong, and the
+kernel says why — `isCapRevocable` is false for a frame cap, so `isMDBParentOf`
+never holds and the transferred cap is a sibling nothing orch owns can reach.
+
+The revoke returned `seL4_NoError` every time. It was a successful no-op.
+
+What it cost, measured: the compositor's caps stayed live, so the kernel kept
+counting those frames as allocated, the untyped's watermark never rewound, and
+**the second pool of the boot failed** — `Untyped Retype: Insufficient memory`,
+nine commits into a run that normally does 256. The worse half of the same
+mistake is that orch handed the frames back to its allocator while another
+process still had them mapped: a use-after-free of physical memory.
+
+So teardown is explicit (`WL_CTL_POOL_DROP`) and synchronous — the frames do not
+go back to the allocator until the compositor says its mappings are gone. DROP
+carries no capability, which is what forced the badge: *"this message carries a
+cap"* cannot discriminate a message that carries none. root mints orch a second,
+`BADGE_WL_ORCH_CTL` cap to the same endpoint, and the two guards cover different
+failures — the badge keeps a guest's wire words from reaching the control path,
+`extraCaps` tells a transfer that delivered a cap from one whose receive path was
+bad. The field that carries the new slot is word 123 of the bootstrap, which only
+fits because §5m fixed the truncation.
+
+**Four · a pool that GROWS is the same object.** `orch_shm_pool_grow` mapped the
+new frames through the PML4 too. Left alone it would have kept exactly the cap
+this section removes alive for every client that resizes a pool — which
+libwayland-cursor does on the first pointer motion.
+
+**Measured, gate and baseline identical:**
+
+```
+SUPERFICIES · 10          CONTENIDO · 256 commits · 75 hashes distintos
+SCANOUT     · exported to compositor 1280x800 stride=5120 @0x71000000 (1000 pages)
+[orch-shm] pool id=0 · 250 frame cap(s) sent · compositor maps @0x60000000
+[wl-compositor] ctl drop pool=0 · 250 frame(s) unmapped + deleted
+[orch] wayland PD cap slot=0 (not held · compositor maps its own)
+```
+
+The compositor spends one of its three untyped blocks over a full battery, with
+no map failure and no cslot exhaustion.
+
+**What this does NOT fix**, and rights cannot: the scanout still has **two
+writers and no arbitration** — the compositor composites into it while
+`virtio_mouse.c` draws the cursor and `console_fb.c` renders into the same
+buffer, one of those being the untrusted side. That was identified above as
+independent of the PML4 question and it remains open.
 
 ### 5g · FIXED · the two ELF loaders disagreed about W^X
 
@@ -2493,6 +2572,35 @@ INCONCLUSIVE rather than passing vacuously when it is absent.
   or the block map now creates the path itself, but that is a property of the
   call sites, not of the format.
 
+
+#### Measured · a filled WAL stops journalling forever, and hides it behind a prefix
+
+The open item above is compaction. What it costs is now a number rather than a
+prediction. `sotfs.img` persists across boots and the WAL neither wraps nor
+compacts, so after enough runs it is simply full — and from then on **every**
+record is dropped, including the first transaction of the boot:
+
+```
+[wal] init · backend capacity=553648128 bytes · WAL offset=2810
+[wal] capacity exhausted · offset=285212640 len=72 cap=285212672
+[wal] NOT-LOGGED tx=1 kind=blkmap path=/welcome entries=1 records=1
+[wal] PERSISTENCE OFF · 986 record(s) dropped since the WAL filled
+```
+
+`tx=1` is the *first* transaction. Nothing after it is durable either.
+
+The second half is a gate hazard already recorded once in this document: the
+dropped-record line is the logged line with a marker inserted, `[wal] tx=N` →
+`[wal] NOT-LOGGED tx=N`. The smoke check for the WAL emitter greps
+`\[wal\] tx=[0-9]+ kind=(install|blkmap)`, which requires `[wal] ` immediately
+followed by `tx=`. So the one check that would have reported "this machine has
+stopped journalling" reports MISSING instead, and reads as an ordinary flake.
+
+Confirmed by A/B rather than inference: with the accumulated image the suite is
+`28 passed, 25 failed` with `sotFS-γ·wal` newly missing; `rm -f
+build/images/sotfs.img && just build` and re-running gives `29 passed, 24 failed`
+with **no** new failing name. The suite was reporting a state of the disk, not a
+change in the code.
 
 ## The smoke suite's total has ±3 of noise
 
