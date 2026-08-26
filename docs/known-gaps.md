@@ -1027,13 +1027,86 @@ Measured: `badge=0xa00a` on the wire from orch, `OP_SET_TIER rc=0` ×5 with 6 ti
 transitions, zero rejections, anomaly's WAL path still working, suite unchanged
 at 29/53 with the same failing set.
 
-**Still open — hygiene, not bypasses.** Of the remaining `BADGE_*` macros, two
-are never applied (`BADGE_ORCH_ANOMALY_EVENT` 0xA004, `BADGE_ORCH_SYNTH_EVENT`
-0xA006) and `include/orch/proto.h` still documents a field as badged that is not;
-three are applied and never compared (0xA007, 0xC0FFEE, and `BADGE_PROCD_EVENT`
-0xA008, which orch only tests for `!= 0`). None of these is an authorisation
-decision today, so none is bypassable — but each is a badge that reads as a
-control and is not one, which is how this section started.
+**The "still open" list was wrong, and the way it was wrong is the lesson.**
+
+It read: *"Still open — hygiene, not bypasses… none of these is an authorisation
+decision today, so none is bypassable."* That was written by auditing the
+`BADGE_*` **macros**. Auditing every **mint of the endpoint** instead finds three
+more holders the macro list never mentions:
+
+```
+root/main.c:1123  procd    ← orch listen EP, seL4_AllRights, 0 /* unbadged */
+root/main.c:1259  sotinit  ← orch listen EP, seL4_AllRights, 0 /* unbadged */
+root/main.c:1341  sotcron  ← orch listen EP, seL4_AllRights, 0 /* unbadged */
+```
+
+All three carried the same justification the section had already rejected once —
+*"unbadged · op label routes the call"*, true about routing and beside the point
+about identity. Unbadged made each **indistinguishable from root's own
+original**, the most privileged cap in the system, so each could reach every op
+in orch's dispatcher including `ORCH_OP_SHUTDOWN` and `ORCH_OP_SPAWN_NATIVE`
+(which hands the spawned binary IOPort caps, §5a). Those are bypasses, not
+hygiene. And two of the three hold that authority for a path that never runs:
+sotinit's audit emit has one rare caller, and sotcron's own scan path documents
+that it *cannot* use the cap (`sotfs_scan.c:90`) and prints locally instead.
+
+**The rule is positive now.** `orch_principal_may(badge, op)` — one line per
+principal, the same shape as procd's `principal_may_set_tier()`. A caller not
+named is refused, by name. The old single negative rule for net-synth is
+preserved inside it.
+
+| principal | badge | may ask |
+|---|---|---|
+| root | `0xA00F` | everything — it hands out every other cap here |
+| anomaly | `0xA005` | `SOTFS_OP_WAL_LOG` |
+| net-synth | `0xA007` | `SYNTH_RESPONSE`, `ENTROPY_REQUEST` |
+| procd | `0xA00C` | `SOTFS_OP_WAL_LOG` |
+| sotinit | `0xA00D` | `AUDIT_APPEND` |
+| sotcron | `0xA00E` | `AUDIT_APPEND` |
+
+The table was not written from the call sites alone. A `PRINCIPAL-OBS` line
+announces each distinct `(badge, op)` the first time it is seen, so the set is
+*measured*; a table built from what the code looks like it does is how the
+original finding got here. Measured after: every message carries a named
+principal, **zero refusals**, boot healthy.
+
+#### Two more things fell out, and neither was about badges
+
+**sotinit and sotcron would have HUNG on their first audit event.** Both sent
+`seL4_MessageInfo_new(0, …)` — label 0, op in MR0 — and orch's dispatcher reads
+the label, where 0 meant "the NBRecv found nothing". The Call would have been
+consumed by the idle branch and never answered. Not a lost event: a permanent
+hang, invisible only because the callers are rare. The op is in the label now,
+and the effect is visible in the measurement — `badge=0xa00d op=145` appears on
+the wire where nothing did before.
+
+**The idle detector itself was resting on a register seL4 does not clear.**
+`doNBRecvFailedTransfer` sets **only** the badge register
+(`kernel/src/kernel/thread.c:300`); the message-info register keeps whatever the
+last `seL4_Reply` left. The loop survived on an accident — most replies carry
+label 0 — but a refusal replies label 1, and after one of those an empty NBRecv
+would re-dispatch op 1 (`ORCH_OP_BOOTSTRAP`) with stale message registers. The
+new refusal path replies label 1, so fixing the authorisation without fixing this
+would have armed it.
+
+A sentinel written into MR0 before each receive was tried and **does not work on
+this platform**: x86_64's `seL4_NBRecv` stub writes MR0..MR3 from the CPU
+registers unconditionally, whatever they hold
+(`libsel4/sel4_arch_include/x86_64/sel4/sel4_arch/syscalls.h:158`) — measured,
+the sentinel came back clobbered. The badge is the one thing the kernel
+guarantees, and it became usable only once **root itself was badged**
+(`BADGE_PRINCIPAL_ROOT`), because until then 0 meant both "root is asking" and
+"nothing arrived". Root mints itself the badged copy and keeps the unbadged
+original for the mints into everyone else — seL4 refuses to re-badge an endpoint
+cap that already carries a badge, so it cannot be done the other way round.
+
+**Genuinely still open, and now genuinely hygiene:** `BADGE_ORCH_ANOMALY_EVENT`
+(0xA004) and `BADGE_ORCH_SYNTH_EVENT` (0xA006) are still never applied, and
+`include/orch/proto.h:231` still documents the anomaly event field as badged when
+the cap is copied unbadged. `BADGE_PROCD_EVENT` (0xA008) is a notification badge
+that orch tests for `!= 0`, which is what one does with an OR'd notification
+word. (The earlier claim that `0xA007` was applied and never compared is stale —
+§5b compares it, and the positive table above compares it again.)
 
 ### 5f · FIXED · orch held the power to map into the compositor, and seL4 has no narrower form
 
