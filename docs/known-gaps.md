@@ -537,6 +537,26 @@ failure's clothes is the recurring theme of this whole document.
 > documentation there is: it is written in the implementation language, it sits
 > in the right file, and it says exactly what you were hoping to read.
 >
+> **A second failure mode of the same shape, added after §5e's second pass.** The
+> "still open" list there was assembled by auditing the `BADGE_*` **macros**, and
+> it concluded the remainder was hygiene rather than bypasses. Auditing every
+> **mint of the endpoint** instead found three more holders the macro list never
+> mentioned, each with full authority over orch's dispatcher. A macro list is
+> documentation too. Enumerate the operations that create authority, not the
+> names that describe it.
+>
+> **What "the compiled branch" means for the claims below.** All of §5 is
+> measured on the non-MCS x86_64 build (`CONFIG_KERNEL_MCS` disabled,
+> `CONFIG_SEL4UTILS_CSPACE_SIZE_BITS=12`) on the working branch, booted under
+> KVM. Three of the section's conclusions depend on kernel behaviour that is
+> configuration- and architecture-specific, and each names its source: an IPC cap
+> transfer creates a sibling because `isCapRevocable` is false for a frame cap
+> (§5f); `doNBRecvFailedTransfer` clears only the badge register
+> (`kernel/src/kernel/thread.c:300`, §5e); and `seL4_NBRecv` writes MR0..MR3
+> unconditionally on x86_64
+> (`libsel4/sel4_arch_include/x86_64/sel4/sel4_arch/syscalls.h:158`, §5e). On a
+> different architecture the third is a different fact.
+>
 > A second lesson from the same item, worth stating because it is easy to invert:
 > **least privilege is not minimising bits, it is keeping exactly the rights the
 > protocol needs to exist.** `GrantReply` on that endpoint is not surplus
