@@ -2671,6 +2671,80 @@ INCONCLUSIVE rather than passing vacuously when it is absent.
   call sites, not of the format.
 
 
+### 10g · FIXED · the WAL never wrapped and never compacted
+
+**What it was.** Append-only, monotonic cursor, 4 MiB, and `CHECKPOINT` only
+appended another record. A filesystem frame is 24 + 824 = 848 bytes, so 4946
+fit, and a full battery writes about 740. Six or seven boots on one image filled
+it, and from then on **every** append was rejected — for the life of that image.
+
+Silently, because all 14 mutation sites in `backends_sotfs.c` discard the WAL's
+return value: the mutation still happens in RAM and the guest sees a perfectly
+normal filesystem. The graph is RAM-only and rebuilt **entirely** from the WAL,
+so this is not a degraded journal, it is the store going read-only without
+telling anyone — and the divergence only appears one boot later.
+
+**The idea.** The WAL is a history; the graph is what that history means. Once
+the graph is in RAM the history is redundant — a few dozen records re-create it
+exactly. Compaction is not garbage collection; it is re-serialising the meaning
+and throwing the derivation away.
+
+**Why it cannot be done in place.** A crash midway through rewriting leaves a
+new prefix followed by old records that still parse, and that replays as a graph
+which never existed. So the region is two halves. The compacted image goes into
+the **inactive** half and becomes current only when a single epoch frame lands at
+its start, written **last**. The epoch slot is **zeroed first**, so a crash
+anywhere in between leaves that half headerless (generation 0), the previous half
+stays current, and the outcome is a consistent *older* graph rather than a
+mixture of two. There is no in-between state.
+
+Selection at mount reads the first frame of each half. No epoch frame anywhere
+means a legacy image, which is treated as one log over the whole region — exactly
+what it is — and normalised by a compaction that runs the instant its replay
+finishes, which is the one moment the history is fully understood and nothing has
+been appended on top of it.
+
+**What gets written.** Directories as `MKDIRP`, files as `BLKMAP`. Nothing else
+is needed, and that falls out of §10a-d: `BLKMAP` carries *where the bytes are*
+rather than the bytes, and it is self-sufficient — it creates its own path — so a
+file with no blocks comes back from a record with zero entries, and no
+`create_file` record is required at all. Both kinds are keyed by **path**, which
+means the same thing in both boots; the numeric-parent kinds could not be used
+here for the reason §10c documents.
+
+**Measured, four full-battery boots on one image:**
+
+```
+boot 1  legacy log · normalising into the half scheme
+        COMPACTED · gen=2 half=1 · 0 record(s) for 0 inode(s)
+boot 2  region 867408/2097152 bytes used (41%)          replay applied 1002
+boot 3  region full on append
+        COMPACTED · gen=3 half=0 · 387 record(s) for 387 inode(s)
+                    2096784 -> 328224 bytes used
+boot 4  region 380016/2097152 bytes used (18%)          replay applied 402
+```
+
+2 MiB of history collapses to 328 KB of meaning — 6.4x — and `NOT-LOGGED` is
+**0 on every boot**, where before it was 740 and rising. The compacted image is
+16% of a half and a battery adds ~41%, so compaction runs about every other boot
+with no thrashing. Halving the per-generation capacity is the price, and it is
+repaid several times over by not storing the derivation.
+
+**The gate, and why it had to be written this way.** `tools/wal-compaction-gate.sh`
+(`BOOTS=8`). About **15 gates in this tree start with `rm -f
+build/images/sotfs.img`** — correct for what each of them measures, and also the
+reason this survived so long: the whole suite runs against freshly-born images,
+which is the only state in which the defect does not exist. This gate deletes the
+image **once** and then reuses it, which is what a real machine does.
+
+Its assertion is content, not a log line: a file written in boot N must be
+readable in boot N+1. "PERSISTENCE OFF did not appear" would be an assertion
+about a printf, and a printf can stop being emitted.
+
+**Still open here:** the mutation sites still discard the WAL's return value. That
+is now a much smaller hole — journalling does not stop — but a single failed
+append is still invisible to the caller.
+
 #### Measured · a filled WAL stops journalling forever, and hides it behind a prefix
 
 The open item above is compaction. What it costs is now a number rather than a
