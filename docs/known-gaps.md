@@ -573,6 +573,72 @@ either set is a new authority edge.
 
 ### 5a · OPEN · the full-range IOPort cap is re-delegated one hop past orch
 
+> **Attempted and reverted, with the design validated and the blocker located.**
+> The narrowing was implemented, measured working, and then backed out because it
+> broke the boot in a way that is *not* about I/O ports. What follows is what a
+> second attempt needs to know, so it does not rediscover any of it.
+>
+> **Two kernel facts fix the shape of any solution.** An IOPort cap cannot be
+> narrowed: seL4 has no derivation that shrinks its `[first,last]`, and mint
+> keeps the range — so every narrow cap must be born from
+> `seL4_X86_IOPortControl_Issue`, and `IOPortControl` lives only in root. Orch
+> could not have handed a child anything smaller even in principle. And the
+> ranges must be **disjoint**: `decodeX86PortControlInvocation` calls
+> `isIOPortRangeFree()` and returns `seL4_RevokeFirst` if any port in the request
+> is already issued. Measured: issuing `0x3F8` while a full-range cap was live
+> failed with `err=9`. So the child's two ports have to be cut *out* of orch's
+> authority, not duplicated from inside it.
+>
+> That gives five fragments: `0x0000-0x03F7`, `0x03F8`, `0x03F9-0x03FC`,
+> `0x03FD`, `0x03FE-0xFFFF`. Orch gets all five (it drives the UART itself in
+> `serial_aux.c` and `handlers_fs.c`, as well as PCI config, the virtio BARs and
+> ACPI); a child gets exactly two. Two rather than the `0x3F8-0x3FD` interval
+> containing them, because the four addresses between are IER/IIR/LCR/MCR and an
+> LCR write flips DLAB and turns `0x3F8` into the baud divisor — the minimal
+> interval containing two ports is not the minimal authority over two ports.
+>
+> **It worked, on its own terms.** On a booting image:
+>
+> ```
+> io-authority ports=2                             (sotOs-shell)
+> io-authority ports=0                             (sotOs-sto)
+> io-authority selftest · denied=6 allowed=0 of 6
+> ```
+>
+> All six negative probes rejected, including `0x3FD` through the *data* cap —
+> the one that distinguishes two ports from the six-port interval. The probes are
+> safe because `ensurePortOperationAllowed` rejects before `invokeX86PortIn`, so
+> an out-of-range access never touches the bus.
+>
+> **What blocked it is root's untyped accounting, not the ports.** On a full boot,
+> orch's arena dies on its *first* retype with `err=8` (`DeleteFirst`) against a
+> 32 MiB untyped it believes pristine, and the abort surfaces inside a sotbox
+> spawn — ten screens from the cause. Bisected: `a5a061c` boots clean (1475 lines,
+> demo complete); everything after it aborts. Three placements were tried:
+>
+> - **After the untyped delegation** — root's allocman grows its CSpace out of an
+>   untyped it has *already* copied to orch. Nothing complains, because
+>   `seL4_CNode_Copy` checks `ensureNoChildren` at copy time and the child appears
+>   afterwards.
+> - **Before the delegation** — root dies earlier still, with
+>   `VSPACE RECURSION ON MALLOC`.
+> - **Issuing straight into orch's CSpace** (zero root slots, zero root
+>   allocation, building the destination path from `orch_proc.cspace.cptr` /
+>   `cspace_next_free` / `cspace_size`) — still aborts, which says the trigger is
+>   *not* perturbation of root's allocator and that a piece is still missing.
+>
+> Root is genuinely tight, and the tree already says so: the procd SHM block in
+> `root/main.c` has to run "while the allocman pool is fresh and before untyped
+> delegation". A second attempt should probably start by making that fragility
+> observable — a delegated untyped that later acquires a child in root is
+> detectable at delegation time and currently is not — rather than by moving the
+> I/O code around again.
+>
+> `tools/io-authority-gate.sh` is kept and is not speculative: it asserts the
+> quantitative invariant (`ports=2`, not "the shell still works") and the negative
+> probes, and both were validated against an implementation that existed and ran.
+
+
 Root issues ports `0x0000-0xFFFF` (`src/root/main.c:660-662`) and copies it —
 a copy, not a mint: no narrowing, no badge — into orch at `:668`. The over-grant
 is acknowledged in the TODO at `root/main.c:640-642`.
