@@ -27,6 +27,7 @@
 #include <vka/capops.h>
 #include <orch/proto.h>
 #include <orch/bootstrap_wire.h>
+#include <orch/wl_ctl.h>
 #ifdef SOTOS_BOOTSTRAP_NO_TAIL
 #define SOTOS_BOOTSTRAP_TAIL_SUPPRESSED 1   /* TEST ONLY · see src/CMakeLists.txt */
 #else
@@ -437,6 +438,13 @@ int main(void)
             sel4utils_process_config_t cfg = process_config_default_simple(
                 &env.simple, "sotOs-wl-compositor", seL4_MaxPrio);
             cfg = process_config_mcp(cfg, seL4_MaxPrio);
+            /* §5f · a bigger CSpace than the 12-bit default, because since the
+             * inversion this process RECEIVES a cap per shared frame: four pool
+             * windows of ORCH_SHM_MAX_FRAMES plus the scanout do not fit in
+             * 4096 slots. The map is static (include/orch/wl_ctl.h) precisely so
+             * that a client cannot drive it -- pool id N always lands in pool
+             * N's slots, so there is nothing to leak and nothing to exhaust. */
+            cfg = process_config_create_cnode(cfg, WL_CNODE_BITS);
             int cfg_rc = sel4utils_configure_process_custom(
                 &wayland_proc, &env.vka, &env.vspace, cfg);
             if (cfg_rc != 0) {

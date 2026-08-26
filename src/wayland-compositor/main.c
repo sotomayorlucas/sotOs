@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sel4/sel4.h>
+#include <orch/wl_ctl.h>
 
 #define SEL4UTILS_INITIAL_EP_SLOT 1
 /* §5f · the rest of the sel4utils child-CSpace layout this process sits in.
@@ -174,6 +175,14 @@ static seL4_CPtr g_slot_next;      /* bump cursor into our own CNode          */
 
 static seL4_CPtr wl_slot_alloc(void)
 {
+    /* The bump region is for paging structures only and ends where the pool
+     * windows begin (wl_ctl.h). Running past it would start overwriting the
+     * frames of pool 0, which is a corruption, not an allocation failure. */
+    if (g_slot_next >= WL_BUMP_SLOT_END) {
+        printf("[wl-compositor] cslot bump exhausted at %lu\n",
+               (unsigned long)g_slot_next);
+        return 0;
+    }
     return g_slot_next++;
 }
 
@@ -183,6 +192,7 @@ static seL4_CPtr wl_retype(seL4_Word type, seL4_Word size_bits)
 {
     while (g_ut_cur < g_ut_n) {
         seL4_CPtr slot = wl_slot_alloc();
+        if (slot == 0) return 0;
         int e = seL4_Untyped_Retype(g_ut[g_ut_cur], type, size_bits,
                                     WL_CNODE, 0, 0, slot, 1);
         if (e == seL4_NoError) return slot;
@@ -239,7 +249,9 @@ static int wl_map_frame(seL4_CPtr frame, uintptr_t vaddr, seL4_CapRights_t right
  * write a pattern, read it back through the mapping. A log line that says
  * "mapped" without touching the page would pass with a mapping that resolves to
  * the wrong frame. */
-#define WL_SELFTEST_VA 0x60000000UL
+/* Below WL_POOL_VA_BASE on purpose: pool 0's window starts there and this
+ * page would silently occupy the first frame's slot in the page table. */
+#define WL_SELFTEST_VA 0x5F000000UL
 static void wl_selfmap_selftest(void)
 {
     if (g_ut_n == 0) {
@@ -257,6 +269,80 @@ static void wl_selfmap_selftest(void)
     int ok = (p[0] == 0x5F5F0001u && p[1] == 0xA5A5A5A5u);
     printf("[wl-compositor] self-map · frame mapped @0x%lx · readback %s\n",
            WL_SELFTEST_VA, ok ? "OK" : "MISMATCH");
+}
+
+/* ---------------------------------------------------------------------------
+ * §5f step 2 · RECEIVING A CAPABILITY.
+ *
+ * The first cap transfer in sotOs: nothing in the tree called
+ * seL4_SetCapReceivePath before this. orch sends one frame per message and this
+ * maps it into our own vspace, so the authority that arrives is a specific
+ * frame rather than the key to this address space that orch holds today.
+ *
+ * Every cap lands in ONE slot (WL_RECV_SLOT) and is then moved to its home in
+ * the static map. Landing slot first, rather than pointing the receive path
+ * straight at the destination: the destination depends on the message body,
+ * which is not known until after the Recv that delivers it.
+ *
+ * The Delete before the Move is not defensive noise. orch revokes its own copy
+ * when a pool is freed, which deletes ours and unmaps it -- but a pool id can be
+ * reused and the two events are ordered by a different component. Move into an
+ * occupied slot fails, and the failure would look like a bad cap rather than a
+ * stale one. Deleting an empty slot is a no-op.
+ * ------------------------------------------------------------------------- */
+static unsigned g_ctl_pool_frames, g_ctl_scanout_frames;
+
+static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps)
+{
+    if (ncaps != 1) {
+        printf("[wl-compositor] ctl op=%lu with %u caps · refused\n",
+               (unsigned long)op, ncaps);
+        return 22;   /* EINVAL */
+    }
+    seL4_CPtr dst; uintptr_t va; seL4_CapRights_t rights;
+
+    if (op == WL_CTL_POOL_FRAME && len >= 4) {
+        seL4_Word id = seL4_GetMR(1), idx = seL4_GetMR(2);
+        if (id >= WL_MAX_POOLS || idx >= WL_POOL_SLOTS) {
+            printf("[wl-compositor] ctl pool frame out of range · id=%lu idx=%lu\n",
+                   (unsigned long)id, (unsigned long)idx);
+            return 22;
+        }
+        dst    = (seL4_CPtr)WL_POOL_SLOT(id, idx);
+        va     = WL_POOL_VA(id) + (uintptr_t)idx * 4096;
+        rights = seL4_CanRead;          /* the client draws · we only read */
+        g_ctl_pool_frames++;
+    } else if (op == WL_CTL_SCANOUT && len >= 3) {
+        seL4_Word idx = seL4_GetMR(1);
+        if (idx >= WL_SCANOUT_SLOTS) {
+            printf("[wl-compositor] ctl scanout idx=%lu out of range\n", (unsigned long)idx);
+            return 22;
+        }
+        dst    = (seL4_CPtr)(WL_SCANOUT_SLOT_BASE + idx);
+        va     = WL_SCANOUT_VA + (uintptr_t)idx * 4096;
+        rights = seL4_ReadWrite;        /* we composite INTO the scanout */
+        g_ctl_scanout_frames++;
+    } else {
+        printf("[wl-compositor] ctl unknown op=%lu len=%lu\n",
+               (unsigned long)op, (unsigned long)len);
+        return 22;
+    }
+
+    seL4_CNode_Delete(WL_CNODE, dst, WL_CNODE_D);
+    int e = seL4_CNode_Move(WL_CNODE, dst, WL_CNODE_D,
+                            WL_CNODE, WL_RECV_SLOT, WL_CNODE_D);
+    if (e != seL4_NoError) {
+        printf("[wl-compositor] ctl move -> slot %lu err=%d\n", (unsigned long)dst, e);
+        seL4_CNode_Delete(WL_CNODE, WL_RECV_SLOT, WL_CNODE_D);
+        return 5;    /* EIO */
+    }
+    e = wl_map_frame(dst, va, rights);
+    if (e != 0) {
+        printf("[wl-compositor] ctl map @0x%lx err=%d\n", (unsigned long)va, e);
+        seL4_CNode_Delete(WL_CNODE, dst, WL_CNODE_D);
+        return 5;
+    }
+    return 0;
 }
 
 int main(int argc, char *argv[])
@@ -289,8 +375,23 @@ int main(int argc, char *argv[])
     uint32_t serial = 0;   /* monotonic · wl_callback.done serial source */
 
     while (1) {
+        /* Armed before every Recv: the path is consumed by a transfer, and a
+         * message carrying a cap with no path set has the cap DROPPED silently
+         * -- the mapping would then fail far from here, on a frame that never
+         * arrived. */
+        seL4_SetCapReceivePath(WL_CNODE, WL_RECV_SLOT, WL_CNODE_D);
         seL4_MessageInfo_t info = seL4_Recv(listen_ep, NULL);
         seL4_Word len = seL4_MessageInfo_get_length(info);
+
+        /* extraCaps is set by the KERNEL from the sender's MessageInfo, not by
+         * the payload, so a guest's wire frame cannot reach this branch: orch's
+         * forward path always builds extraCaps=0. See include/orch/wl_ctl.h. */
+        unsigned ncaps = (unsigned)seL4_MessageInfo_get_extraCaps(info);
+        if (ncaps > 0) {
+            seL4_Word st = wl_ctl(len >= 1 ? seL4_GetMR(0) : 0, len, ncaps);
+            seL4_Reply(seL4_MessageInfo_new(st, 0, 0, 0));
+            continue;
+        }
 
         if (len < 2) {   /* min valid request = object id + header word (e.g. wl_surface.commit) */
             printf("[wl-compositor] short frame len=%lu · status EPROTO\n",

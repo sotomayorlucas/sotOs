@@ -2106,13 +2106,24 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
             (void)pool_sz;
             if (memfd_fd < LUCAS_MAX_FDS && st->fds[memfd_fd].is_memfd
                 && st->fds[memfd_fd].shm_pool_id >= 0) {
-                extern uintptr_t orch_shm_pool_map_compositor(int, seL4_CPtr, uintptr_t);
+                extern uintptr_t orch_shm_pool_send_to_compositor(int, seL4_CPtr);
                 extern size_t    orch_shm_pool_size(int);
                 int pid = st->fds[memfd_fd].shm_pool_id;
-                uintptr_t cva = orch_shm_pool_map_compositor(pid, orch_wayland_pd_cap(),
-                                                             COMPOSITOR_SHM_POOL_BASE);
+                /* §5f · the compositor maps its own memory now: orch sends the
+                 * frame caps instead of holding the PML4 and mapping into
+                 * someone else's address space.
+                 *
+                 * The HONEST compositor's EP, not st->fds[fd].wayland_route_ep,
+                 * and that is not an oversight: a Tier-2 client's WIRE traffic
+                 * is routed to the shadow compositor, but its pool has always
+                 * been mapped into the honest one (the old call passed
+                 * orch_wayland_pd_cap() unconditionally). Sending frames where
+                 * the wire goes would change which process holds a client's
+                 * buffer -- a routing change wearing a mapping change's clothes. */
+                uintptr_t cva = orch_shm_pool_send_to_compositor(pid,
+                                                                 orch_wayland_listen_ep());
                 if (!cva) {
-                    printf("[l13-create_pool] memfd=%u pool=%d · compositor map FAILED · forwarding unmodified\n",
+                    printf("[l13-create_pool] memfd=%u pool=%d · compositor cap-send FAILED · forwarding unmodified\n",
                            memfd_fd, pid);
                     return lucas_wayland_forward_ex(st, fd, buf_vaddr, len, NULL, 0, -1, inline_words);
                 }
@@ -2128,8 +2139,8 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                 static int s_scanout_tried = 0;
                 if (!s_scanout_tried) {
                     s_scanout_tried = 1;
-                    extern uintptr_t gpu_export_to_pd(seL4_CPtr, uintptr_t, int *, int *, int *);
-                    s_scanout_va = gpu_export_to_pd(orch_wayland_pd_cap(), 0x71000000UL,
+                    extern uintptr_t gpu_send_to_compositor(seL4_CPtr, int *, int *, int *);
+                    s_scanout_va = gpu_send_to_compositor(orch_wayland_listen_ep(),
                                                     &s_scanout_w, &s_scanout_h, &s_scanout_stride);
                 }
                 uint32_t cp_extra[6] = {
