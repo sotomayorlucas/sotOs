@@ -3074,11 +3074,43 @@ the same argument `KIND_UNLINKP` already makes for the symmetric case. That
 removed `usr`, `var` and `installed` from the printed list and left the bulk
 untouched.
 
-**The remaining 325 are a real open thread.** `rc=-28` out of
-`sotfs_attach_block` is ambiguous between three causes · no free mapping slot,
-`sotfs_blk_mark` refusing, and the never-alias guard refusing · and the guard is
-itself recent (§10g). Distinguishing them is the first step, and it is the
-same move that worked on the aliasing itself: make the failure say which.
+**The cause, measured.** `rc=-28` had **five** paths out of `sotfs_attach_block`,
+not three, and the single caller collapsed them all with the comment
+*"ENOSPC · out of mapping slots"*. Each path now reports its reason, and the
+replay summary breaks them down when any fire:
+
+```
+[wal] attach fallidos por razon · badarg=0 alias-repoint=4 alias-new=161
+                                 sin-ranura=0 blk_mark=0
+```
+
+**`sin-ranura` is zero.** The comment was not merely imprecise, it was wrong
+about every single failure. 97% are `alias-new`: a *new* mapping wanting a disk
+block another mapping already names, i.e. the never-alias guard refusing.
+
+So the next question was which two files fight, and naming the pair · the move
+that cracked the aliasing in §10g · answers it:
+
+```
+alias-new · blk=35 lo pide /usr/.uprobe             (fid=450) y ya es de fid=28
+alias-new · blk=39 lo pide /var/probe               (fid=451) y ya es de fid=414
+alias-new · blk=64 lo pide /gitrepo/.git/config.lock (fid=453) y ya es de fid=63
+```
+
+**The requester is always a freshly allocated inode (450-453, consecutive); the
+owner is always an established low one (28, 58, 63, 241, 414).** That is not a
+deletion the log failed to record · it is `BLKMAP`'s *self-sufficient* branch
+firing: `sotfs_resolve_path(rec->name)` does not find the file, so the case
+creates one (§10c added that deliberately, so a block map would not depend on a
+`create_file` record having landed first), and the brand-new inode then fights
+the real owner for the block.
+
+**Open from here:** why the path fails to resolve for a file whose blocks are
+already attached to another inode. The sample splits into two shapes worth
+separating: paths under a MOUNT POINT (`/usr/.uprobe` · `/usr` is the sysroot
+backend, not sotfs graph) and paths that are created and destroyed repeatedly
+(`config.lock` is git's lock file, renamed over `config`). They may not have the
+same cause, and assuming they do is how the last three of these went wrong.
 
 **Still open, and now with numbers:** the ransomware rule needs a fixture that
 performs its signature, and a threshold that is relative to the current mean
