@@ -58,7 +58,9 @@
  * (see the arena-poisoning note in §5a). */
 #define WL_UT_COUNT     3
 #define WL_UT_MIN_BITS  16
-#define WL_UT_MAX_BITS  20
+/* No upper bound: measured, the smallest non-device untyped on this platform is
+ * 25 bits, so a window would match nothing. WL_UT_MIN_BITS only excludes blocks
+ * too small to hold a page table. */
 
 static sotos_env_t env;
 
@@ -470,25 +472,44 @@ int main(void)
                  * allocman needs and is the failure mode root already has (see
                  * the arena-poisoning note in §5a). */
                 {
+                    /* SMALLEST FIRST, by selection, not by a size window.
+                     *
+                     * A fixed 16-20 bit window found nothing: measured, every
+                     * non-device untyped this platform offers is 25 bits or
+                     * more. A filter that silently matches nothing reads
+                     * exactly like a filter that found nothing to give, so it
+                     * takes the smallest blocks that exist instead -- the same
+                     * rule the arena pool uses, and for the same reason: never
+                     * strand a large block the allocman still needs. */
                     int ut_total = simple_get_untyped_count(&env.simple);
+                    bool taken_i[64] = { false };
                     unsigned taken = 0;
-                    for (int i = 0; i < ut_total && taken < WL_UT_COUNT; ++i) {
+                    size_t   got_sb = 0;
+                    for (unsigned pick = 0; pick < WL_UT_COUNT; ++pick) {
+                        int best = -1; size_t best_sb = (size_t)-1;
+                        for (int i = 0; i < ut_total && i < 64; ++i) {
+                            if (taken_i[i]) continue;
+                            size_t sb = 0; uintptr_t pa = 0; bool dev = false;
+                            seL4_CPtr ut = simple_get_nth_untyped(&env.simple, i,
+                                                                  &sb, &pa, &dev);
+                            if (dev || ut == 0 || sb < WL_UT_MIN_BITS) continue;
+                            if (sb < best_sb) { best_sb = sb; best = i; }
+                        }
+                        if (best < 0) break;
+                        taken_i[best] = true;
                         size_t sb = 0; uintptr_t pa = 0; bool dev = false;
-                        seL4_CPtr ut = simple_get_nth_untyped(&env.simple, i,
+                        seL4_CPtr ut = simple_get_nth_untyped(&env.simple, best,
                                                               &sb, &pa, &dev);
-                        if (dev || ut == 0) continue;
-                        if (sb < WL_UT_MIN_BITS || sb > WL_UT_MAX_BITS) continue;
                         cspacepath_t up;
                         vka_cspace_make_path(&env.vka, ut, &up);
                         seL4_CPtr dst = sel4utils_copy_path_to_process(&wayland_proc, up);
                         if (dst == 0) continue;
-                        if (taken == 0) wayland_ut_first = dst;
+                        if (taken == 0) { wayland_ut_first = dst; got_sb = best_sb; }
                         taken++;
                     }
                     wayland_ut_count = taken;
-                    printf("[root] wayland untypeds delegated · %u (first slot=%lu, szbits %d-%d)\n",
-                           taken, (unsigned long)wayland_ut_first,
-                           WL_UT_MIN_BITS, WL_UT_MAX_BITS);
+                    printf("[root] wayland untypeds delegated · %u (first slot=%lu, smallest szbits=%zu)\n",
+                           taken, (unsigned long)wayland_ut_first, got_sb);
                 }
             }
         }
