@@ -424,10 +424,56 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 
     allocman_make_vka(&g_vka, g_allocman);
 
+    /* PROBE EACH ARENA UNTYPED BEFORE TRUSTING IT.
+     *
+     * A delegated untyped can arrive with CHILDREN, and nothing on either side
+     * notices. Root copies it while it is pristine -- seL4_CNode_Copy checks
+     * ensureNoChildren at COPY time -- and root's allocman may retype out of it
+     * afterwards, growing its own CSpace. Orch's copy is then a cap over memory
+     * that is no longer free, and the arena discovers this on its FIRST retype,
+     * with err=8 (DeleteFirst), inside whatever sotbox spawn happens to be
+     * running: an abort ten screens from the cause, naming neither root nor the
+     * untyped.
+     *
+     * That is what blocked §5a. Five extra IOPort caps in root shifted its
+     * allocator enough to poison one delegated untyped, and the failure looked
+     * like a memory bug in a spawn. It is worth catching here whether or not §5a
+     * is ever retried, because the hazard is structural: any change to root's
+     * allocation pattern can trigger it, and today the only symptom is a crash
+     * far away.
+     *
+     * The probe is the cheapest possible: retype ONE 4 KiB frame at the start of
+     * the untyped and delete it again. That is exactly the operation that fails,
+     * so it cannot pass here and fail later for the same reason. The target slot
+     * is the arena's own first cslot -- reserved for it, unused until it is
+     * acquired -- so the probe needs no allocation of its own.
+     *
+     * A poisoned untyped is EXCLUDED rather than fatal: the pool simply comes up
+     * one arena smaller, which is degraded but honest, and the line below says
+     * which one and why. */
+    int poisoned = 0;
     for (int a = 0; a < arena_n; ++a) {
-        sotbox_arena_pool_add(arena_uts[a], arena_sb[a],
-                              arena_cslot_base + (seL4_CPtr)a * SOTBOX_ARENA_CSLOTS);
+        seL4_CPtr cbase = arena_cslot_base + (seL4_CPtr)a * SOTBOX_ARENA_CSLOTS;
+        cspacepath_t probe;
+        vka_cspace_make_path(&g_vka, cbase, &probe);
+        int pe = seL4_Untyped_Retype(arena_uts[a], seL4_X86_4K, 12,
+                                     probe.root, probe.dest, probe.destDepth,
+                                     probe.offset, 1);
+        if (pe != seL4_NoError) {
+            poisoned++;
+            printf("[orch] ARENA UNTYPED POISONED · ut=%lu szbits=%zu err=%d · "
+                   "it already has children · EXCLUDED from the pool\n",
+                   (unsigned long)arena_uts[a], arena_sb[a], pe);
+            printf("[orch]   root delegated this untyped and then retyped from it "
+                   "· see docs/known-gaps.md §5a\n");
+            continue;
+        }
+        seL4_CNode_Delete(probe.root, probe.capPtr, probe.capDepth);
+        sotbox_arena_pool_add(arena_uts[a], arena_sb[a], cbase);
     }
+    if (poisoned)
+        printf("[orch] %d of %d arena untyped(s) arrived poisoned · "
+               "sotbox teardown capacity reduced\n", poisoned, arena_n);
     printf("[orch] P2a arena pool ready · %d arenas free\n", sotbox_arena_pool_count_free());
 
     /* Seed the entropy pool immediately after allocman is ready — the TPM
