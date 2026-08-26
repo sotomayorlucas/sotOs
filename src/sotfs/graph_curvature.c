@@ -112,9 +112,25 @@ double sotfs_graph_curvature_forman(const sotfs_graph_t *g, int edge_id)
     int dx  = degree(g, e->parent_id);
     int dy  = degree(g, e->child_id);
     int tri = triangles_through(g, edge_id);
-    /* κ_F = dx + dy - triangles - 2.  Subtract 2 so that a pure
-     * tree edge (dx=1, dy=1, tri=0) yields κ = 0, and a bridge
-     * between clusters yields κ < 0. */
+    /* κ_F = dx + dy - triangles - 2.  Restar 2 hace que una arista de
+     * arbol pura (dx=1, dy=1, tri=0) de κ = 0.
+     *
+     * LO QUE DECIA ESTE COMENTARIO Y NO ES CIERTO: "un puente entre clusters
+     * da κ < 0". Esta formula NUNCA devuelve un valor negativo, y se
+     * demuestra en tres lineas: degree() cuenta la propia arista xy, y cada
+     * vecino comun z aporta la arista xz a dx y la yz a dy, asi que
+     * dx >= 1+tri y dy >= 1+tri, de donde
+     *     κ >= (1+tri) + (1+tri) - tri - 2 = tri >= 0.
+     * La igualdad solo se da con tri=0 y ambos extremos de grado 1.
+     *
+     * No es una imprecision de redaccion: sotFS-θ Rule 2 dispara con
+     * min_κ < -1.0, o sea que es codigo muerto demostrable, y el comentario
+     * era la razon por la que nadie lo noto. Queda fijado como test en
+     * src/test/curvature_host/test_curvature.c (caso 8, corre en host con cc):
+     * medido, min κ = 1.0 sobre 259 aristas de 12 grafos con cuerdas.
+     *
+     * Si alguien cambia la formula para que Rule 2 pueda disparar, ese test
+     * falla y avisa. */
     return (double)(dx + dy - tri) - 2.0;
 }
 

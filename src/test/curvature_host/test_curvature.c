@@ -228,6 +228,58 @@ int main(void)
            agree && seen == 16);
     }
 
+    /* --- 8. kappa NUNCA es negativa, y eso mata a la Regla 2 --------------- */
+    {
+        /* sotFS-θ Rule 2 dispara con min_κ < -1.0 y NUNCA disparo. La
+         * documentacion decia "nunca se midio". No es eso: es imposible.
+         *
+         * Con kappa = dx + dy - tri - 2, donde degree() cuenta la propia arista
+         * xy y cada vecino comun z aporta la arista xz a dx y la yz a dy:
+         *   dx >= 1 + tri   y   dy >= 1 + tri
+         *   => kappa >= (1+tri) + (1+tri) - tri - 2 = tri >= 0
+         * Igualdad solo cuando tri = 0 y ambos extremos tienen grado 1.
+         *
+         * O sea que el comentario de graph_curvature.c que decia "a bridge
+         * between clusters yields kappa < 0" describia una propiedad que la
+         * formula no tiene. Esta asercion lo fija: si alguien cambia la
+         * formula para que Rule 2 pueda disparar, este test falla y avisa que
+         * la regla dejo de ser codigo muerto. Y si nadie la cambia, deja
+         * constancia de que sigue muerta.
+         *
+         * Corre en host con cc, sin seL4 y sin QEMU: `just test-curvature-unit`. */
+        sotfs_graph_t *g = &g_graph;
+        int worst_seen = 1, edges_seen = 0;
+        double min_all = 1e9;
+        unsigned seed = 20260826u;
+        for (int round = 0; round < 12; ++round) {
+            sotfs_graph_init(g);
+            int nodes[14];
+            for (int i = 0; i < 14; ++i) nodes[i] = mknode(g);
+            for (int i = 1; i < 14; ++i) (void)mkedge(g, nodes[i - 1], nodes[i], "e");
+            /* cuerdas pseudo-aleatorias: es lo que crea triangulos y hubs,
+             * o sea las dos formas que podrian empujar kappa hacia abajo */
+            for (int k = 0; k < 9; ++k) {
+                seed = seed * 1103515245u + 12345u;
+                int a = (int)((seed >> 16) % 14u);
+                seed = seed * 1103515245u + 12345u;
+                int b = (int)((seed >> 16) % 14u);
+                if (a != b) (void)mkedge(g, nodes[a], nodes[b], "c");
+            }
+            for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
+                if (g->edges[i].id == 0) continue;
+                double k = sotfs_graph_curvature_forman(g, g->edges[i].id);
+                ++edges_seen;
+                if (k < min_all) min_all = k;
+                if (k < 0.0) worst_seen = 0;
+            }
+        }
+        printf("  (min kappa = %.1f sobre %d aristas · Rule 2 pide < -1.0)\n",
+               min_all, edges_seen);
+        ok("kappa nunca es negativa · Rule 2 (min_kappa < -1.0) es inalcanzable",
+           worst_seen && edges_seen > 100);
+        ok("la muestra no fue vacua", edges_seen > 100);
+    }
+
     /* --- 7. mean over an empty graph must not divide by zero ------------ */
     {
         sotfs_graph_t *g = &g_graph;
