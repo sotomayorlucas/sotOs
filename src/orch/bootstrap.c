@@ -457,24 +457,52 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      *
      * Poisoned untypeds are EXCLUDED, not fatal: the pool comes up smaller,
      * which is degraded but honest, and the line says which one and why. */
-    int poisoned = 0;
+    int poisoned = 0, dirty = 0;
     for (int a = 0; a < arena_n; ++a) {
         seL4_CPtr cbase = arena_cslot_base + (seL4_CPtr)a * SOTBOX_ARENA_CSLOTS;
+        /* seL4_DeleteFirst has TWO causes here and this probe used to assert one
+         * of them. Measured: the kernel said "Slot #52 in destination window
+         * non-empty" and the line under it read "it already has children" -- a
+         * healthy 32 MiB block excluded on a diagnosis nothing established. The
+         * cause was orch's own free_start, three slots short because the
+         * BOOTSTRAP message was truncated (see proto.h).
+         *
+         * So retry into the next few slots of the arena's OWN reserved range. If
+         * one of them takes the retype, the untyped is fine and the cslot window
+         * is dirty -- a different fault, with a different owner, that must not be
+         * reported as a poisoned untyped. */
+        int pe = seL4_NoError; unsigned tries = 0;
         cspacepath_t probe;
-        vka_cspace_make_path(&g_vka, cbase, &probe);
-        int pe = seL4_Untyped_Retype(arena_uts[a], seL4_X86_4K, 12,
+        for (; tries < 4; ++tries) {
+            vka_cspace_make_path(&g_vka, cbase + tries, &probe);
+            pe = seL4_Untyped_Retype(arena_uts[a], seL4_X86_4K, 12,
                                      probe.root, probe.dest, probe.destDepth,
                                      probe.offset, 1);
+            if (pe == seL4_NoError) break;
+        }
         if (pe != seL4_NoError) {
             poisoned++;
             printf("[orch] ARENA UNTYPED POISONED · ut=%lu szbits=%zu err=%d · "
-                   "it already has children · EXCLUDED from the pool\n",
+                   "4 distinct cslots all refused · it already has children · "
+                   "EXCLUDED from the pool\n",
                    (unsigned long)arena_uts[a], arena_sb[a], pe);
             continue;
         }
         seL4_CNode_Delete(probe.root, probe.capPtr, probe.capDepth);
+        if (tries > 0) {
+            dirty++;
+            printf("[orch] ARENA CSLOT WINDOW DIRTY · ut=%lu is HEALTHY but slot(s) "
+                   "%lu..%lu already hold a cap · someone filled orch's CSpace above "
+                   "free_start · EXCLUDED from the pool\n",
+                   (unsigned long)arena_uts[a], (unsigned long)cbase,
+                   (unsigned long)(cbase + tries - 1));
+            continue;
+        }
         sotbox_arena_pool_add(arena_uts[a], arena_sb[a], cbase);
     }
+    if (dirty)
+        printf("[orch] %d arena cslot window(s) arrived occupied · free_start is "
+               "WRONG, not the untypeds · see known-gaps §5a\n", dirty);
     if (poisoned)
         printf("[orch] %d of %d arena untyped(s) arrived poisoned · root retyped "
                "from memory it had already delegated · see known-gaps §5a\n",
