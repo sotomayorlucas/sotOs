@@ -96,6 +96,18 @@ for n in $(seq "$FIRST" $((FIRST + BOOTS - 1))); do
     if [ "$LINES" -lt 5000 ]; then
         echo "  arranque $n · $LINES líneas · reintentando una vez"
         LC_ALL=C grep -a "qemu-system-x86_64:" "$L" | head -2 | sed 's/^/       /'
+        # Medido en este host: /dev/kvm se recrea cada tanto con grupo pcscd y
+        # modo 0660, y el usuario no está en ese grupo, así que QEMU pierde KVM
+        # en medio de una corrida de 8 arranques. Se repara si se puede (sudo
+        # -n, o sea sin pedir contraseña) y se dice; si no se puede, el mensaje
+        # de abajo nombra la causa igual.
+        if [ -e /dev/kvm ] && [ ! -w /dev/kvm ]; then
+            if sudo -n chmod 0666 /dev/kvm 2>/dev/null; then
+                echo "       /dev/kvm no era escribible · restaurado a 0666"
+            else
+                echo "       /dev/kvm no es escribible y no se pudo reparar"
+            fi
+        fi
         sleep 5
         boot "$n"
         LINES=$(wc -l < "$L")
