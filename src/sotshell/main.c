@@ -3050,6 +3050,46 @@ static int cmd_anomaly_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_ransom_demo · sotFS-θ · spawnea ransom_demo.bin, el fixture  */
+/*                   que hace la firma de ransomware DESTRUCTIVO: arma  */
+/*                   /tmp/docs con 8 documentos + 8 gemelos .enc y      */
+/*                   despues drena los originales.                      */
+/*                                                                      */
+/*                   Spawnea en Tier 0: el punto es que el motor lo     */
+/*                   promueva 0→1→2 solo, con los eventos del guion, y      */
+/*                   que el detector de curvatura lo cace ANTES de que  */
+/*                   el aislamiento de Tier 2 le corte el borrado.      */
+/*                   Marcadores: [ransom] staged ... · [sotfs-θ]      */
+/*                   RANSOMWARE candidate · [ransom] originals deleted. */
+/* ------------------------------------------------------------------ */
+static int cmd_ransom_demo(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t rd_msg;
+    memset(&rd_msg, 0, sizeof(rd_msg));
+    const char *rd_argv[] = { "ransom_demo" };
+    strlcpy(rd_msg.binname, "ransom_demo.bin", ORCH_SPAWN_BINNAME_BYTES);
+    rd_msg.argc         = 1;
+    rd_msg.profile      = 0;
+    rd_msg.initial_tier = 0;  /* el motor tiene que promoverlo 0→1→2 */
+    rd_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
+    size_t off = 0;
+    size_t l = strlen(rd_argv[0]) + 1;
+    memcpy(rd_msg.argv_pool + off, rd_argv[0], l);
+    size_t nw = sizeof(rd_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&rd_msg;
+    for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    if (rc != 0) {
+        printf("[ransom] spawn failed · rc=%lu\n", (unsigned long)rc);
+    } else {
+        printf("[ransom] spawn OK · staging documents + encrypted twins, then draining\n");
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_execmap_test · SP1 PR 4 · spawn execmap_test.bin TRUSTED ·     */
 /*                    raw-syscall C-static fixture that mmaps a page  */
 /*                    PROT_READ|PROT_WRITE|PROT_EXEC, copies x86_64   */
@@ -5051,6 +5091,14 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "anomaly-test") == 0) {
         return cmd_anomaly_test(orch_ep);
     }
+
+    /* sotFS-θ · fixture de ransomware destructivo. El gate de humo
+     * sotFS-θ·trigger nombraba este comando desde antes de que existiera,
+     * o sea que su precondicion no se cumplia nunca y el chequeo no podia
+     * fallar. Ahora existe, y el gate vuelve a ser un gate. */
+    if (strcmp(cmd, "ransomware-demo") == 0) {
+        return cmd_ransom_demo(orch_ep);
+    }
     /* SP1 PR 4 · spawn the execmap-test fixture TRUSTED · proves a trusted
      * sotbox can execute memory it mapped writable (mmap RWX + jump in).
      * Operator sees [execmap-test] exec OK · gates the in-OS compiler. */
@@ -5417,6 +5465,7 @@ int main(int argc, char *argv[]) {
         FULL("stage7-demo"),                          /* γ · Stage 7 · F_persistence end-to-end via C-static fixture */
         FULL("syscall-test"),                         /* POSIX-surface PR 6 · unlink/iov/madvise + console/FS boundary (ALL PASS) */
         FULL("anomaly-test"),                        /* ANOMALY PR 7 · cred+writes+unlink-burst drives score across T1/T2 (ALL PASS) */
+        FULL("ransomware-demo"),                      /* sotFS-θ · firma de ransomware destructivo · 8 documentos + 8 gemelos .enc en /tmp/docs y despues el drenaje · dispara [sotfs-θ] RANSOMWARE candidate al 3er borrado y queda contenido al 7mo */
         FULL("sottrace"),                             /* sottrace · snapshot the trace plane (syscalls + tier + dns) */
         FULL("execmap-test"),                         /* SP1 PR 4 · trusted mmap RWX + execute writable page (exec OK) */
         FULL("tls-probe"),                            /* sotNet γ-3-γ-2b · guest BearSSL fixture (T1 sha256 smoke · T4 TLS handshake) */

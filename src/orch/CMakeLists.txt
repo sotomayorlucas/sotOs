@@ -37,6 +37,11 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # suspicion score across T1/T2 (cred + writes + unlink burst) ·
     # always-on regression proof of the anomaly PR 1-5 scoring engine.
     "${ANOMALY_TEST_BIN}"
+    # sotFS-θ · fixture de ransomware destructivo · arma un directorio de
+    # documentos con gemelos .enc y despues drena los originales, que es la
+    # firma que busca la Regla 1 (drenaje). No escribe un solo byte: un write
+    # le da score al motor de anomalia y CERO al detector de curvatura.
+    "${RANSOM_DEMO_BIN}"
     # SP1 PR 4 · writable-executable-memory test fixture · proves a TRUSTED
     # sotbox can execute memory it mapped RWX (the gating capability for the
     # in-OS C compiler's code generation).  Always-on regression proof of the
@@ -148,6 +153,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${STAGE7_DEMO_BIN}"
             "${SYSCALL_TEST_BIN}"
             "${ANOMALY_TEST_BIN}"
+            "${RANSOM_DEMO_BIN}"
             "${EXECMAP_TEST_BIN}"
             "${TLS_PROBE_BIN}"
             "${WAYLAND_CONNECT_BIN}"

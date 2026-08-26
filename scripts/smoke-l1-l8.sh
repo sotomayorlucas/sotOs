@@ -202,47 +202,55 @@ declare -a CHECKS=(
   "A3·round-trip:\\[anomaly-ext\\] event pid=[0-9]+ kind=@@sotos> validate"
   # sotFS-θ · el detector Forman-Ricci de ransomware.
   #
-  # HISTORIA, porque explica por que el chequeo cambio dos veces. Estuvo en
-  # rojo permanente y NO era una asercion vieja: el marcador existia y la
-  # regla simplemente no disparaba. Medido sobre un arranque completo, 1024
-  # commits, la mayor caida de la media producida por una caja NO exenta fue
-  # 0.199 contra un umbral de 2.000. El umbral no estaba mal calibrado: la
-  # cantidad se diluye con 1/E y el grafo llego a 2048 aristas, asi que para
-  # tocarlo hacia falta un directorio de ~1024 entradas. Codigo muerto.
+  # HISTORIA, porque explica por que este chequeo cambio tres veces.
   #
-  # Se paso a precondicion nombrando un fixture que no existia
-  # (`ransomware-demo`, un comando de sotshell inexistente), o sea que el
-  # gate paso de rojo permanente a "no ejercitado" permanente. Honesto, pero
-  # tampoco podia fallar.
+  # 1) Rojo permanente, y NO era una asercion vieja: el marcador existia, la
+  #    regla estaba compilada y no disparaba. Medido sobre un arranque
+  #    completo (1024 commits) la mayor caida de la media producida por una
+  #    caja NO exenta fue 0.199 contra un umbral de 2.000. El umbral no
+  #    estaba mal calibrado: la cantidad se diluye con 1/E y el grafo llego a
+  #    2048 aristas, asi que para tocarlo hacia falta un directorio de ~1024
+  #    entradas. Codigo muerto.
   #
-  # AHORA: la Regla 1 se reescribio como una regla LOCAL --la κ de la arista
-  # que se fue, recuperada exacta de los agregados de grado-- y la firma que
-  # busca es una CADENA de borrados en un mismo directorio. Eso ya lo hace un
-  # fixture del arbol: anomaly-test borra seis archivos seguidos de /tmp
-  # (st_b0..b5). Los primeros cuatro llegan al grafo; en el cuarto el motor
-  # de anomalia cruza T2=40 y backends_sotfs empieza a dropear los unlinks
-  # antes del commit, asi que el detector tiene cinco borrados de presupuesto
-  # y le alcanza con tres (SOTFS_DRAIN_RUN_MIN).
+  # 2) Se le puso una precondicion que nombraba un fixture inexistente
+  #    (`sotos> ransomware-demo`, un comando de sotshell que no existia), o
+  #    sea que paso de rojo permanente a "no ejercitado" permanente. Honesto,
+  #    pero tampoco podia fallar.
+  #
+  # 3) HOY: la Regla 1 se reescribio como una regla LOCAL --la κ de la
+  #    arista que se fue, recuperada exacta de los agregados de grado-- y la
+  #    firma que busca es una CADENA de borrados en un mismo directorio. Y el
+  #    comando que la precondicion nombraba ahora existe: `ransomware-demo`
+  #    arma /tmp/docs con 8 documentos y 8 gemelos .enc y drena los
+  #    originales.
+  #
+  # El fixture no escribe un solo byte, y no es un descuido: un write le da
+  # score al motor de anomalia y CERO al detector (escribir en un archivo que
+  # ya existe no mueve ni una arista del grafo), asi que escribir solo
+  # serviria para que el guard de Tier 1 le rechace los open(O_CREAT) a mitad
+  # de la puesta en escena. Con todo creado gratis, el drenaje arranca con
+  # score 0 y seis borrados llegan al grafo antes de que Tier 2 dropee el
+  # resto: al detector le alcanza con tres (SOTFS_DRAIN_RUN_MIN).
   #
   # La regla entera se ejercita ademas en host, sin arrancar la maquina:
-  # `just test-curvature-unit` (casos 9 a 12) fija la identidad de la que
-  # sale la κ local y las cuatro formas benignas que NO tienen que disparar.
-  # La regla se reescribio y AHORA TIENE UN FIXTURE, asi que el chequeo deja
-  # de estar "no ejercitado" y vuelve a poder fallar.
-  #
-  # La precondicion nombraba `ransomware-demo`, un comando de sotshell que no
-  # existe --el gate no se armaba nunca. El fixture que SI hace la firma ya
-  # estaba en el arbol con otro nombre: anomaly-test borra seis archivos
-  # seguidos del mismo directorio (/tmp/st_b0..b5), que es exactamente el
-  # drenaje que la Regla 1 reescrita busca. Los primeros cuatro llegan al
-  # grafo; en el cuarto el motor de anomalia cruza T2=40 y backends_sotfs
-  # empieza a dropear los unlinks antes del commit, asi que el detector tiene
-  # cinco borrados de presupuesto y le alcanza con tres.
-  "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate@@\\[anomaly-test\\] alive"
-  # sotFS-θ·margen: el instrumento que imprime, una vez por arranque, la corrida
-  # de drenaje mas larga que produjo trafico NO exento contra el umbral que
-  # hace falta. Es lo que impide que la regla se vuelva inalcanzable en
-  # silencio otra vez: si el numero se queda corto, el arranque lo dice.
+  # `just test-curvature-unit` (casos 9 a 13) fija la identidad de la que
+  # sale la κ local, las cuatro formas benignas que NO tienen que disparar,
+  # y el teorema de que el ransomware que RENOMBRA es invisible.
+  "sotFS-θ·fixture:\\[ransom\\] staged 8 documents@@sotos> ransomware-demo"
+  "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate@@\\[ransom\\] staged 8 documents"
+  # sotFS-θ·contenido: la otra mitad de la demostracion. El fixture NO termina
+  # su guion: pide ocho borrados y el aislamiento de Tier 2 le corta los
+  # ultimos. Se afirma la FORMA de la linea, no los numeros: el reparto exacto
+  # depende de los pesos del motor de anomalia, que son de otro modulo y van a
+  # cambiar. Un `contained=0` se lee a ojo en el log y quiere decir que la
+  # contencion no actuo.
+  "sotFS-θ·contenido:\\[ransom\\] originals deleted ok=[0-9]+ contained=[0-9]+@@\\[ransom\\] alive"
+  # sotFS-θ·margen: el instrumento que imprime la corrida de drenaje mas larga
+  # que produjo trafico NO exento, contra el umbral que hace falta. Es lo que
+  # impide que la regla se vuelva inalcanzable en silencio otra vez: si el
+  # numero se queda corto, el arranque lo dice. Sin precondicion a proposito:
+  # imprime a los 128 commits y despues cada 512, o sea que cualquier arranque
+  # que llegue a montar el FS lo tiene.
   "sotFS-θ·margen:\\[sotfs-θ\\] margen · [0-9]+ commits"
   # C5-A: sotShell mkdir · STO IPC confirms real VFS op (real IPC path)
   "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir"

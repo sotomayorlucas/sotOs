@@ -420,7 +420,12 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
             max_run_ex    = obs.run;
             max_run_ex_k0 = (int)obs.kappa_first;
         }
-        if ((n_all % 1024u) == 0u) {
+        /* 128 y despues cada 512, no "cada 1024": un arranque que se corta
+         * por presupuesto de tiempo llega a ~730 commits y con el periodo de
+         * 1024 el instrumento no imprimia NUNCA · justo en la corrida donde
+         * mas falta hace saber si la regla estaba viva. El numero de commits
+         * va en la linea, asi que el lector sabe sobre que muestra habla. */
+        if (n_all == 128u || (n_all % 512u) == 0u) {
             int alcanza = (max_run >= SOTFS_DRAIN_RUN_MIN &&
                            max_run_k0 >= SOTFS_DRAIN_HUB_MIN);
             printf("[sotfs-θ] margen · %u commits, %u exentos · corrida de drenaje "
