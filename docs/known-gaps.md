@@ -2429,7 +2429,11 @@ only signal arrives after the fact.
 
 ### Still open
 
-- **The WAL never wraps and never compacts, and nobody notices when it stops.**
+- ~~**The WAL never wraps and never compacts**~~ · **DONE in §10g**, which
+  also made it loud. The description below is kept because it is what the defect
+  looked like from the inside, and because the reasoning about frame sizes still
+  sets the capacity of one half.
+- **The original entry, for the record:** nobody noticed when it stopped.
   It is append-only with a monotonic cursor, `CHECKPOINT` only appends another
   record, and the region is 4 MiB. Once full, every append is rejected with
   `capacity exhausted` + a `WAL_FULL_DROP` audit event and journalling stops
@@ -2658,12 +2662,10 @@ INCONCLUSIVE rather than passing vacuously when it is absent.
 
 ### Still open
 
-- **Compaction still does not exist**, and the WAL still never wraps. What
-  changed is the pressure: writes no longer carry content, and 42 block mappings
-  ride in the frame that used to hold 512 bytes. The design surveyed for it
-  (stage a compacted epoch in a region at the image tail, commit with one control
-  write, then copy down — so the live log never moves and none of the six
-  readers learn a new base offset) is unimplemented.
+- ~~**Compaction still does not exist**~~ · **DONE in §10g.** The shape that
+  landed is not the one surveyed here (stage at the image tail, commit, copy
+  down): it is two halves inside the existing region with an epoch frame written
+  last, which needs no third region and no reader to learn a new base offset.
 - **The remaining unstable-key records.** `KIND_MKDIR`, `KIND_CREATE_FILE`,
   `KIND_UNLINK`, `KIND_RMDIR` and `KIND_RENAME` still carry numeric parent ids.
   They replay correctly *today* because their live call sites are root-parented
