@@ -3850,6 +3850,29 @@ int main(int argc, char *argv[]) {
         }
         seL4_Word len = seL4_MessageInfo_get_length(info);
 
+        /* §5e · OBSERVE WHO SENDS WHAT, before deciding who may.
+         *
+         * orch's main dispatcher authorises with ONE negative rule (synth's badge
+         * is refused everything outside two ops). Every other holder of a cap to
+         * this endpoint reaches every op label in the switch below, and the
+         * badges that would name them are minted and never compared. Turning
+         * that into a positive per-principal rule needs the real (badge, op) set,
+         * not a reading of the call sites -- a table built from what the code
+         * looks like it does is how §5e's original finding got there.
+         *
+         * Each pair is announced once. Cheap, and it self-limits. */
+        {
+            static struct { seL4_Word b, o; } seen[48];
+            static unsigned nseen;
+            unsigned k = 0;
+            for (; k < nseen; ++k) if (seen[k].b == badge && seen[k].o == op) break;
+            if (k == nseen && nseen < 48) {
+                seen[nseen].b = badge; seen[nseen].o = op; nseen++;
+                printf("[orch] PRINCIPAL-OBS badge=0x%lx op=%lu (pair %u)\n",
+                       (unsigned long)badge, (unsigned long)op, nseen);
+            }
+        }
+
         /* known-gaps §5b · BADGE GATE.  net-synth — the first process an
          * attacker reaches, and the least trusted long-lived one — holds a cap
          * to THIS endpoint, badged BADGE_SYNTH_RESPONSE_TO_ORCH.  Root minted it
