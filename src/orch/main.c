@@ -3112,6 +3112,49 @@ seL4_CPtr orch_wayland_listen_ep(void) { return g_wayland_listen_ep; }
 static seL4_CPtr g_wayland_ctl_ep = 0;
 seL4_CPtr orch_wayland_ctl_ep(void) { return g_wayland_ctl_ep; }
 
+#define BADGE_ANOMALY_ORCH_CALLBACK 0xA005   /* mirrors root/main.c:42 */
+
+/* §5e · the principals that hold a cap to orch's main listen endpoint, and the
+ * ops each may ask for. Derived from every mint of the endpoint in root/main.c
+ * plus the send sites in each process -- and cross-checked against a measured
+ * boot, which is what the PRINCIPAL-OBS line in the dispatcher exists for.
+ *
+ * root keeps everything: it is the process that hands out every other cap here,
+ * so constraining it at this endpoint would constrain nothing real. Its badge is
+ * 0 because it holds the unbadged ORIGINAL -- and that is now unambiguous, which
+ * it was not while three other processes also held unbadged copies. */
+static int orch_principal_may(seL4_Word badge, seL4_Word op)
+{
+    switch (badge) {
+    case 0:                              /* root · the unbadged original */
+        return 1;
+    case BADGE_ANOMALY_ORCH_CALLBACK:    /* anomaly.c:55 · its only send site */
+        return op == SOTFS_OP_WAL_LOG;
+    case BADGE_SYNTH_RESPONSE_TO_ORCH:   /* five send sites in src/net-synth */
+        return op == ORCH_OP_SYNTH_RESPONSE || op == ORCH_OP_ENTROPY_REQUEST;
+    case BADGE_PRINCIPAL_PROCD:          /* procd/main.c:80 */
+        return op == SOTFS_OP_WAL_LOG;
+    case BADGE_PRINCIPAL_SOTINIT:        /* sotinit/audit_ipc.c */
+    case BADGE_PRINCIPAL_SOTCRON:        /* sotcron/audit_ipc.c */
+        return op == ORCH_OP_AUDIT_APPEND;
+    default:
+        return 0;
+    }
+}
+
+static const char *orch_principal_name(seL4_Word badge)
+{
+    switch (badge) {
+    case 0:                            return "root";
+    case BADGE_ANOMALY_ORCH_CALLBACK:  return "anomaly";
+    case BADGE_SYNTH_RESPONSE_TO_ORCH: return "net-synth";
+    case BADGE_PRINCIPAL_PROCD:        return "procd";
+    case BADGE_PRINCIPAL_SOTINIT:      return "sotinit";
+    case BADGE_PRINCIPAL_SOTCRON:      return "sotcron";
+    default:                           return "UNKNOWN";
+    }
+}
+
 /* L13-A1 · compositor page-directory (PML4) cap minted by root into orch's
  * CSpace.  Used by L13-A2 orch_shm_pool to call sel4utils_map_page and
  * install shared SHM frames into the compositor vspace.  0 = absent. */
@@ -3891,25 +3934,34 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        /* known-gaps §5b · BADGE GATE.  net-synth — the first process an
-         * attacker reaches, and the least trusted long-lived one — holds a cap
-         * to THIS endpoint, badged BADGE_SYNTH_RESPONSE_TO_ORCH.  Root minted it
-         * for two operations; until this gate existed nothing anywhere compared
-         * the badge, so it in fact reached every op label in the switch below,
-         * including ORCH_OP_SPAWN_NATIVE (which hands the spawned binary the
-         * full-range IOPort cap · §5a), ORCH_OP_SHUTDOWN and SOTFS_OP_WAL_LOG.
+        /* §5b + §5e · WHO MAY ASK WHAT.
          *
-         * The whitelist is scoped to this badge alone, so no other sender is
-         * affected: an op is refused only when it arrives on synth's cap.
-         * Refuse with label != 0 rather than dropping — three of synth's five
-         * send sites are NBSend (no reply expected, so the reply is discarded)
-         * and the other two are seL4_Call, which would otherwise hang. */
-        if (badge == BADGE_SYNTH_RESPONSE_TO_ORCH &&
-            op != ORCH_OP_SYNTH_RESPONSE &&
-            op != ORCH_OP_ENTROPY_REQUEST) {
-            printf("[orch] BADGE-DENY · synth (badge=0x%lx) op=%lu not in "
-                   "{SYNTH_RESPONSE,ENTROPY_REQUEST} · refused\n",
-                   (unsigned long)badge, (unsigned long)op);
+         * This began as one NEGATIVE rule: net-synth's badge was refused
+         * everything outside two ops. That rule was right and is preserved
+         * below, but its shape hid the rest of the problem -- every OTHER holder
+         * of a cap to this endpoint reached every op label in the switch,
+         * including ORCH_OP_SHUTDOWN and ORCH_OP_SPAWN_NATIVE (which hands the
+         * spawned binary IOPort caps · §5a).
+         *
+         * There were five other holders, not one. root's unbadged original, and
+         * -- found by grepping every mint of the endpoint rather than the badge
+         * macros -- procd, sotinit and sotcron, all three ALSO unbadged and so
+         * indistinguishable from root. Plus anomaly, badged 0xA005 and never
+         * compared. Two of the three unbadged ones hold full dispatcher
+         * authority for a path that in practice never runs.
+         *
+         * So the rule is POSITIVE now, one line per principal, the same shape as
+         * procd's principal_may_set_tier(). A caller not named here is refused,
+         * and the refusal says who and what. The observation print above stays:
+         * it is what a sender nobody anticipated looks like.
+         *
+         * Refuse with label != 0 rather than dropping -- some send sites are
+         * NBSend (the reply is discarded) and the rest are seL4_Call, which
+         * would otherwise hang forever. */
+        if (!orch_principal_may(badge, op)) {
+            printf("[orch] BADGE-DENY · %s (badge=0x%lx) may not ask op=%lu · refused\n",
+                   orch_principal_name(badge), (unsigned long)badge,
+                   (unsigned long)op);
             seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
             continue;
         }
@@ -6173,7 +6225,6 @@ int main(int argc, char *argv[]) {
              * the out-of-vspace callers.  Wire format documented in
              * include/orch/proto.h alongside the op define. */
             case ORCH_OP_AUDIT_APPEND: {
-                printf("[orch] AUDITPROBE reached the case\n");
                 uint64_t packed = seL4_GetMR(1);
                 uint16_t kind = (uint16_t)(packed & 0xFFFF);
                 uint32_t slot = (uint32_t)((packed >> 16) & 0xFFFFFFFF);

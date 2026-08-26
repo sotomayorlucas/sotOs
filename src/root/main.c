@@ -1122,7 +1122,7 @@ int main(void)
         vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path_for_procd);
         procd_wal_ep_slot = sel4utils_mint_cap_to_process(
             &procd_proc, orch_ep_path_for_procd, seL4_AllRights,
-            0 /* unbadged · op label routes the call */);
+            BADGE_PRINCIPAL_PROCD);   /* §5e · was unbadged = indistinguishable from root */
         if (procd_wal_ep_slot != 0) {
             printf("[root] procd WAL EP (orch listen) minted · procd_slot=%lu\n",
                    (unsigned long)procd_wal_ep_slot);
@@ -1257,7 +1257,8 @@ int main(void)
             cspacepath_t orch_path;
             vka_cspace_make_path(&env.vka, orch_ep, &orch_path);
             orch_audit_ep_in_sotinit = sel4utils_mint_cap_to_process(
-                &sotinit_proc, orch_path, seL4_AllRights, 0 /* unbadged */);
+                &sotinit_proc, orch_path, seL4_AllRights,
+                BADGE_PRINCIPAL_SOTINIT);   /* §5e · was unbadged = root */
             if (orch_audit_ep_in_sotinit != 0) {
                 printf("[root] orch audit EP minted into sotinit · slot=%lu\n",
                        (unsigned long)orch_audit_ep_in_sotinit);
@@ -1338,7 +1339,8 @@ int main(void)
             cspacepath_t orch_path_c;
             vka_cspace_make_path(&env.vka, orch_ep, &orch_path_c);
             orch_audit_ep_in_sotcron = sel4utils_mint_cap_to_process(
-                &sotcron_proc, orch_path_c, seL4_AllRights, 0 /* unbadged */);
+                &sotcron_proc, orch_path_c, seL4_AllRights,
+                BADGE_PRINCIPAL_SOTCRON);   /* §5e · was unbadged = root */
             if (orch_audit_ep_in_sotcron != 0) {
                 printf("[root] orch audit EP minted into sotcron · slot=%lu\n",
                        (unsigned long)orch_audit_ep_in_sotcron);

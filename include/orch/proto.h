@@ -585,6 +585,31 @@ _Static_assert(sizeof(orch_sotfs_read_at_reply_t)  <= 120 * sizeof(long),
  * dispatcher enforces exactly that whitelist. */
 #define BADGE_SYNTH_RESPONSE_TO_ORCH 0xA007
 
+/* §5e · THE OTHER THREE HOLDERS, which were unbadged and therefore ROOT.
+ *
+ * root mints this same endpoint into procd, sotinit and sotcron. All three
+ * arrived unbadged, on the argument that "the op label routes the call" — true
+ * about routing, and the second time this document has had to say it is beside
+ * the point about identity. Unbadged makes them indistinguishable from root's
+ * own original, which is the most privileged cap in the system: through it each
+ * could reach every op label in orch's dispatcher, including ORCH_OP_SHUTDOWN
+ * and ORCH_OP_SPAWN_NATIVE (which hands the spawned binary IOPort caps).
+ *
+ * The §5e text called what remained "hygiene, not bypasses". These three are
+ * bypasses; they were simply not found, because the earlier pass read the badge
+ * MACROS rather than every mint of the endpoint.
+ *
+ * What each actually sends, measured over a full battery plus the call sites:
+ *   procd   → SOTFS_OP_WAL_LOG (main.c:80), and nothing else.
+ *   sotinit → ORCH_OP_AUDIT_APPEND, from one rare branch (launcher.c:139).
+ *   sotcron → ORCH_OP_AUDIT_APPEND. Its own scan path documents that it CANNOT
+ *             use the cap (sotfs_scan.c:90) and prints locally instead.
+ * So two of the three hold full dispatcher authority for a path that in
+ * practice never runs. */
+#define BADGE_PRINCIPAL_PROCD   0xA00C
+#define BADGE_PRINCIPAL_SOTINIT 0xA00D
+#define BADGE_PRINCIPAL_SOTCRON 0xA00E
+
 /* sotNet-γ Phase 3-D-2 · operator-driven synth redirect trigger.
  * sotShell command `synth-trigger <dst_ip> <dst_port>` synthesizes a Tier 2
  * sendto-style redirect on demand, exercising the close-the-loop path for
