@@ -1443,6 +1443,7 @@ int main(void)
             wayland_ut_count = taken;
             printf("[root] wayland untypeds delegated · %u (first slot=%lu, smallest szbits=%zu)\n",
                    taken, (unsigned long)wayland_ut_first, got_sb);
+        }
     }
 
     /* L12-alpha · resume the native Wayland compositor scaffold.  The process
