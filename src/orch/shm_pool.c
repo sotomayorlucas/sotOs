@@ -198,13 +198,38 @@ int orch_shm_pool_grow(int id, size_t new_size)
                    vspace_free_reservation(p->gvs, r); shm_free_range(vka, p, old, need); p->gmapped = 0; return -1; }
         p->gres = r;
     }
-    /* extend the live COMPOSITOR mapping (raw per-page · no reservation): the old
-     * RO copies stay mapped, so just map the new ones after them. */
-    if (p->cmapped && p->cpd) {
+    /* §5f · extend the COMPOSITOR's mapping by SENDING the new frames. The old
+     * ones stay mapped, so only [old, need) travels. This path is easy to
+     * overlook -- a pool that grows is the same object, and leaving it here
+     * mapping through a PML4 would have kept exactly the cap §5f removes alive
+     * for every client that resizes its pool (libwayland-cursor does, on the
+     * first pointer motion). A grown pool that the compositor cannot see is
+     * refused whole rather than left half mapped. */
+    if (p->cmapped) {
+        extern seL4_CPtr orch_wayland_ctl_ep(void);
+        seL4_CPtr ctl = orch_wayland_ctl_ep();
         for (size_t i = old; i < need; ++i) {
-            vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int npaging = VSPACE_MAP_PAGING_OBJECTS;
-            sel4utils_map_page(vka, p->cpd, p->copies[i], (void *)(p->cbase + i * PAGE_4K),
-                               seL4_CanRead, 1, paging, &npaging);
+            uintptr_t want = p->cbase + i * PAGE_4K;
+            seL4_Word st = 1, rw = 0; uintptr_t got = 0;
+            if (ctl != 0 && i < WL_POOL_SLOTS) {
+                seL4_SetMR(0, WL_CTL_POOL_FRAME);
+                seL4_SetMR(1, (seL4_Word)id);
+                seL4_SetMR(2, (seL4_Word)i);
+                seL4_SetMR(3, (seL4_Word)need);
+                seL4_SetCap(0, p->copies[i]);
+                seL4_MessageInfo_t r = seL4_Call(ctl, seL4_MessageInfo_new(0, 0, 1, 4));
+                st = seL4_MessageInfo_get_label(r);
+                rw = seL4_MessageInfo_get_length(r);
+                got = rw >= 1 ? (uintptr_t)seL4_GetMR(0) : 0;
+            }
+            if (st != 0 || rw != WL_CTL_REPLY_WORDS || got != want) {
+                printf("[orch-shm] grow id=%d frame %zu REFUSED st=%lu va=0x%lx "
+                       "want=0x%lx · pool no longer visible to the compositor\n",
+                       id, i, (unsigned long)st, (unsigned long)got,
+                       (unsigned long)want);
+                p->cmapped = 0;
+                break;
+            }
         }
     }
     p->nframes = need; p->size = new_size;
