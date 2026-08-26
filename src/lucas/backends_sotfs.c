@@ -610,13 +610,33 @@ static void lazy_init(void)
      * two boots told us the total moved by 62; this says how much of the heap is
      * already dead at any single instant, which is what a leak actually is. */
     {
-        unsigned long live = 0;
-        for (int i = 0; i < SOTFS_MAX_BLOCKS; i++)
-            if (g_sotfs.blocks[i].id != 0 && g_sotfs.blocks[i].disk_blk != 0)
-                live++;
+        unsigned long live = 0, aliased = 0;
+        for (int i = 0; i < SOTFS_MAX_BLOCKS; i++) {
+            if (g_sotfs.blocks[i].id == 0 || g_sotfs.blocks[i].disk_blk == 0)
+                continue;
+            live++;
+            /* ALIASED · a disk block named by more than one mapping.
+             *
+             * live > used is the tell that found this, and it is a worse
+             * failure than the leak: two files sharing a 4 KiB page means
+             * writing one silently corrupts the other. The suspected cause is
+             * that the WAL is a HISTORY with holes in it -- lazy_init unlinks
+             * four .enc twins by calling sotfs_rewrite_unlink directly, which
+             * journals nothing, so replay resurrects deleted files and can hand
+             * their old blocks to a file that legitimately owns them now.
+             *
+             * O(n²) over live mappings only, and only at boot: this is a
+             * diagnostic, not a hot path. */
+            for (int j = 0; j < i; j++)
+                if (g_sotfs.blocks[j].id != 0 &&
+                    g_sotfs.blocks[j].disk_blk == g_sotfs.blocks[i].disk_blk) {
+                    aliased++;
+                    break;
+                }
+        }
         const unsigned long usd = (unsigned long)sotfs_blk_used();
-        printf("[sotfs] blkdev · post-init · used=%lu live=%lu orphaned=%lu\n",
-               usd, live, usd > live ? usd - live : 0UL);
+        printf("[sotfs] blkdev · post-init · used=%lu live=%lu orphaned=%lu aliased=%lu\n",
+               usd, live, usd > live ? usd - live : 0UL, aliased);
     }
     printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
 }
