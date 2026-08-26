@@ -87,8 +87,27 @@ for n in $(seq "$FIRST" $((FIRST + BOOTS - 1))); do
     LOGGED=$(LC_ALL=C grep -aoE "\[wal\] tx=[0-9]+ kind=" "$L" | wc -l)
     printf "  arranque %d · líneas=%s · registros logueados=%s · descartados=%s\n" \
            "$n" "$LINES" "$LOGGED" "$DROP"
+    # Un arranque que no produjo nada casi nunca es el producto. Medido: QEMU
+    # devolvió "Could not access KVM kernel module: Permission denied" en el
+    # arranque 7 de 8 porque WSL había reabierto /dev/kvm entre medio. Un gate
+    # de 8 arranques que tira INCONCLUSIVE por eso desperdicia media hora, así
+    # que se reintenta UNA vez y, si vuelve a pasar, se nombra la causa en vez
+    # de decir sólo "no llegó a ningún lado".
+    if [ "$LINES" -lt 5000 ]; then
+        echo "  arranque $n · $LINES líneas · reintentando una vez"
+        LC_ALL=C grep -a "qemu-system-x86_64:" "$L" | head -2 | sed 's/^/       /'
+        sleep 5
+        boot "$n"
+        LINES=$(wc -l < "$L")
+        DROP=$(LC_ALL=C grep -ac "NOT-LOGGED" "$L")
+        OFFV=$(LC_ALL=C grep -ac "PERSISTENCE OFF" "$L")
+        LOGGED=$(LC_ALL=C grep -aoE "\[wal\] tx=[0-9]+ kind=" "$L" | wc -l)
+        printf "  arranque %d (2do intento) · líneas=%s · registros logueados=%s · descartados=%s\n" \
+               "$n" "$LINES" "$LOGGED" "$DROP"
+    fi
     if [ "$LINES" -lt 5000 ]; then
         echo "INCONCLUSIVE · el arranque $n no llegó a ningún lado (líneas=$LINES)"
+        LC_ALL=C grep -a "qemu-system-x86_64:" "$L" | head -2 | sed 's/^/               /'
         exit 2; fi
     if [ "${OFFV:-0}" -gt 0 ] || [ "${DROP:-0}" -gt 0 ]; then
         echo "FAIL · DURABLE · en el arranque $n el WAL dejó de aceptar registros"
