@@ -802,9 +802,23 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
                             owner = g->blocks[k].file_id; break;
                         }
                     g_alias_named++;
+                    /* EL PATH DEL DUENO ES EL DISCRIMINADOR.
+                     *
+                     * Tres respuestas posibles y cada una manda a un lado
+                     * distinto, asi que no hay que elegir de antemano:
+                     *
+                     *   mismo path  -> la ruta EXISTE y sotfs_resolve_path no
+                     *                  la encontro. Bug de resolucion (p.ej.
+                     *                  /usr es un punto de montaje, no grafo).
+                     *   otro path   -> el bloque se mudo por un rename y el
+                     *                  registro es historia vieja legitima.
+                     *   sin path    -> el dueno es un huerfano no alcanzable. */
+                    char opath[SOTFS_WAL_NAME_BYTES];
+                    const char *od = wal_path_of(g, owner, opath, sizeof(opath))
+                                     ? opath : "(sin ruta · huerfano)";
                     printf("[wal] alias-new · blk=%d lo pide %s (fid=%d off=%u) "
-                           "y ya es de fid=%d\n",
-                           e.disk_blk, rec->name, fid, e.offset, owner);
+                           "y ya es de fid=%d en %s\n",
+                           e.disk_blk, rec->name, fid, e.offset, owner, od);
                 }
                 return -28;
             }
