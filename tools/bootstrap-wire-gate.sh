@@ -75,14 +75,30 @@ f() { LC_ALL=C grep -ao "$1" "$L" 2>/dev/null | head -1 | grep -o '[0-9]\+' | he
 
 if [ ! -s "$L" ]; then echo "[bs-wire] INCONCLUSIVE · el arranque no dejó log"; exit 2; fi
 
-HEAD=$(f 'head=[0-9]* ')
-TAILN=$(LC_ALL=C grep -ao "tail=[0-9]*@[0-9]*" "$L" | head -1 | cut -d= -f2 | cut -d@ -f1)
-TOTAL=$(LC_ALL=C grep -ao "of [0-9]* words" "$L" | head -1 | grep -o '[0-9]\+')
+# NUNCA dejar que `head -1` de una linea decida. El serial entrelaza y parte
+# lineas, asi que la PRIMERA aparicion de un campo puede estar cortada al medio
+# mientras otra copia del mismo dato esta entera unas lineas mas abajo. Medido
+# dos veces en este mismo gate: "head=120 + tail=[sotinit] demo-noop..." se leyo
+# como cola perdida con la cola perfectamente entregada. El dato lo publican
+# TRES lineas independientes (root, la confirmacion de orch al aparcarla, y el
+# resumen de orch), y se toma el MAXIMO sobre todas las apariciones de cada
+# campo: un desgarro puede achicar un numero, nunca agrandarlo.
+mx() { LC_ALL=C grep -ao "$1" "$L" 2>/dev/null | grep -o '[0-9]\+' | sort -n | tail -1; }
+
+TOTAL=$(mx 'total=[0-9]*')
+[ -n "${TOTAL:-}" ] || TOTAL=$(LC_ALL=C grep -ao "of [0-9]* words" "$L" | grep -o '[0-9]\+' | sort -n | tail -1)
+HEAD=$(mx 'head=[0-9]*')
+# la cola, por las tres vias
+T1=$(LC_ALL=C grep -ao "tail parked @word [0-9]* ([0-9]* words)" "$L" | grep -o "([0-9]* words)" | grep -o "[0-9]\+" | sort -n | tail -1)
+T2=$(LC_ALL=C grep -ao "tail=[0-9]*@" "$L" | grep -o '[0-9]\+' | sort -n | tail -1)
+T3=$(LC_ALL=C grep -ao "tail=[0-9]* total=" "$L" | grep -o "[0-9]\+" | head -1 | sort -n | tail -1)
+TAILN=0
+for v in "${T1:-0}" "${T2:-0}" "${T3:-0}"; do [ "$v" -gt "$TAILN" ] && TAILN=$v; done
+
 if [ -z "${HEAD:-}" ] || [ -z "${TOTAL:-}" ]; then
-    echo "[bs-wire] INCONCLUSIVE · orch nunca reportó la cuenta del BOOTSTRAP."
+    echo "[bs-wire] INCONCLUSIVE · nadie reportó la cuenta del BOOTSTRAP."
     echo "                        (¿arrancó? líneas=$(wc -l < "$L"))"
     exit 2; fi
-: "${TAILN:=0}"
 
 fail=0
 if [ "$((HEAD + TAILN))" -lt "$TOTAL" ]; then
