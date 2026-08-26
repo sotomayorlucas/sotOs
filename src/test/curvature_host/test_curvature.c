@@ -131,6 +131,15 @@ static int mkdir_with(sotfs_graph_t *g, int parent, int n, int *kids)
     return d;
 }
 /* Borra la arista (a,b) del grafo, que es lo que hace un unlink de hoja. */
+/* insercion simple · la muestra es de decenas de aristas */
+static void cmp_sort(double *v, int n)
+{
+    for (int i = 1; i < n; ++i) {
+        double x = v[i]; int j = i - 1;
+        while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; --j; }
+        v[j + 1] = x;
+    }
+}
 static void cut(sotfs_graph_t *g, int a, int b)
 {
     int id = edge_between(g, a, b);
@@ -462,6 +471,69 @@ int main(void)
         }
         ok("la cadena del pid 5 sobrevive a commits de otro pid",
            disparos == 1 && paso == SOTFS_DRAIN_RUN_MIN);
+    }
+
+    /* --- 13. el ransomware que RENOMBRA es invisible, y es un teorema ------ */
+    {
+        /* Este caso no prueba que el detector ande: prueba que hay una variante
+         * que NINGUN detector topologico puede ver, para que nadie la busque
+         * mejorando esta regla.
+         *
+         * El ransomware clasico renombra doc -> doc.enc en el mismo directorio.
+         * En el grafo eso es: sacar la arista (padre, "doc"), poner la arista
+         * (padre, "doc.enc"). Mismo padre, mismo inodo hijo. Ningun grado
+         * cambia, E no cambia, ΔΣdeg² es cero y TODA κ del grafo queda
+         * identica. No es que la regla sea gruesa: no hay nada que medir.
+         *
+         * Lo que SI tiene forma es la variante destructiva --borrar, o renombrar
+         * sobre un nombre que ya existe, que da la misma aritmetica de grados que
+         * un borrado. */
+        sotfs_graph_t *g = &g_graph;
+        sotfs_graph_init(g);
+        int root = mknode(g);
+        int kids[9], otros[4];
+        int dir = mkdir_with(g, root, 9, kids);
+        (void)mkdir_with(g, root, 4, otros);
+        long E0, S0, E1, S1;
+        sotfs_graph_curvature_aggregates(g, &E0, &S0);
+        sotfs_graph_curvature_recompute_all(g);
+        /* Por MULTICONJUNTO, no por ranura: los renames reciclan slots de arista
+         * distintos, asi que comparar edges[i] contra edges[i] compara aristas
+         * que no son la misma. Lo que el teorema afirma es que el conjunto de
+         * curvaturas del grafo no cambia. */
+        double antes[SOTFS_MAX_EDGES]; int n_antes = 0;
+        for (int i = 0; i < SOTFS_MAX_EDGES; ++i)
+            if (g->edges[i].id) antes[n_antes++] = g->edges[i].curvature;
+        cmp_sort(antes, n_antes);
+        /* renombrar los 9 en el lugar: misma arista, otro nombre */
+        for (int i = 0; i < 9; ++i) {
+            int eid = edge_between(g, dir, kids[i]);
+            int nuevo = mkedge(g, dir, kids[i], "doc.enc");
+            g->edges[eid - 1].id = 0;
+            (void)nuevo;
+        }
+        sotfs_graph_curvature_aggregates(g, &E1, &S1);
+        sotfs_graph_curvature_recompute_all(g);
+        double desp[SOTFS_MAX_EDGES]; int n_desp = 0;
+        for (int i = 0; i < SOTFS_MAX_EDGES; ++i)
+            if (g->edges[i].id) desp[n_desp++] = g->edges[i].curvature;
+        cmp_sort(desp, n_desp);
+        int igual = (n_antes == n_desp);
+        double peor = 0.0;
+        for (int i = 0; i < n_antes && i < n_desp; ++i) {
+            double d = desp[i] - antes[i];
+            if (d < 0) d = -d;
+            if (d > peor) peor = d;
+        }
+        if (E1 != E0 || S1 != S0) igual = 0;
+        sotfs_drain_state_t st; memset(&st, 0, sizeof(st));
+        sotfs_drain_obs_t o;
+        sotfs_drain_observe(&st, 5, 0, E0, S0, &o);
+        sotfs_drain_observe(&st, 5, 0, E1, S1, &o);
+        printf("  (9 renames en el lugar · ΔE=%ld ΔΣdeg²=%ld · mayor cambio de κ = %.3f)\n",
+               E1 - E0, S1 - S0, peor);
+        ok("renombrar en el lugar no mueve NI UNA κ", igual && peor == 0.0);
+        ok("...y por lo tanto la regla no lo ve, ni puede", o.fired == 0 && o.run == 0);
     }
 
     /* --- 7. mean over an empty graph must not divide by zero ------------ */

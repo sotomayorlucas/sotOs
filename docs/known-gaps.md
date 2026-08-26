@@ -3085,6 +3085,62 @@ already in the tree under another name: `anomaly-test` deletes six files in a
 row from `/tmp` (`st_b0..b5`). Four reach the graph before the score engine
 promotes it to Tier 2, which is one more than the rule needs.
 
+### What it actually fired on, first boot
+
+Four alerts in one full-battery boot. One was the fixture. **Three were
+`dpkg`:**
+
+| κ0 | what | verdict |
+|---|---|---|
+| 32 | `/tmp/st_b0..b2` · `anomaly-test` | true positive |
+| 8 | `/usr/share/doc/hello/*.dpkg-tmp` · temp cleanup | false |
+| 7 | `/var/lib/dpkg/updates/0001,0002,...` · journal cleanup | false |
+| 12 | a run of renames over existing files | false |
+
+Three false out of four is how a detector dies: the operator learns to skip
+the marker. And the threshold cannot fix it · the benign runs went to **7**,
+longer than the attack's 3, and their κ0 spanned the attack's range. There is
+no cut on `(run, κ0)` that separates these.
+
+That is the finding, and it is more useful than the alert was: **a package
+manager emptying a directory of temporaries leaves exactly the same shape as
+ransomware emptying a directory of documents.** Topology does not know the
+difference and no refinement of the topology will teach it. What separates
+them is *provenance*, which a honeypot knows for free.
+
+So `sotfs_curvature_exempt` now also exempts `trusted` boxes. That is a
+property, not a name-match: `dpkg` arrives via `install_run`, which spawns
+with `trusted=true` · the honeypot running its own tooling, the same category
+as `pid == 0`. `lucas_set_tier` already refuses to promote a trusted box, so
+the alert there contained nothing to begin with; it was pure noise.
+
+**What that blinds, said out loud:** anyone executing inside a trusted box
+drains without an alert. If an attacker is there they have already defeated
+the tier machinery entirely, and this rule is not the control that matters.
+The drain still reaches the log, tagged `(exento)` · the exemption suppresses
+the *alert*, not the *measurement*, and the per-boot instrument now prints the
+longest exempt run too. Without that number, "the threshold separates well"
+is a belief.
+
+### The bound on the whole approach
+
+Worth stating because it is a theorem, not a limitation of this
+implementation. The classic encrypting ransomware renames `doc` → `doc.enc`
+in place. On the graph that is: remove edge `(parent, "doc")`, add edge
+`(parent, "doc.enc")` · same parent, same child inode. Every degree is
+unchanged, `E` is unchanged, ΔΣ`deg²` is zero, and **every** κ in the
+graph is identical before and after.
+
+So the encrypting variant is invisible to *any* detector built on FS topology,
+by construction · not because this rule is coarse. What has a shape is the
+**destructive** variant: deletes, and renames that land on an existing name
+(which reduce to the same degree arithmetic as a delete, which is why the
+third false positive above was a rename run).
+
+A cross-directory mass-move · exfil staging · is also ΔE = 0 and equally
+invisible to this rule, though not to topology in principle: it moves degree
+from one hub to another. Nothing measures that today.
+
 ### What this still does not catch, stated plainly
 
 `simulated_attacker.py` · the script the README's Scenario A figure is built

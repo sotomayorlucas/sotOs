@@ -62,7 +62,21 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name);
  * que otro pid toque el MISMO directorio · falso negativo, no falso positivo.
  *
  * Los dos umbrales estan puestos contra medicion, no a ojo: el instrumento
- * [sotfs-θ] margen imprime la corrida maxima no exenta de cada arranque. */
+ * [sotfs-θ] margen imprime la corrida maxima no exenta de cada arranque.
+ *
+ * LO QUE ESTA REGLA NO PUEDE VER, Y NO ES CULPA DE LA REGLA. El ransomware
+ * que cifra renombrando doc → doc.enc EN EL MISMO DIRECTORIO es invisible a
+ * cualquier detector topologico: saca la arista (padre,"doc") y pone la
+ * arista (padre,"doc.enc"), mismo padre y mismo inodo hijo, asi que ningun
+ * grado cambia, E no cambia, ΔΣdeg² es cero y TODA κ del grafo queda
+ * identica. No hay nada que medir. Fijado como test (caso 13).
+ *
+ * Lo que SI tiene forma es la variante DESTRUCTIVA: borrar, o renombrar
+ * sobre un nombre que ya existe --que da la misma aritmetica de grados que
+ * un borrado, y por eso entra por el mismo camino--. Un movimiento masivo
+ * entre directorios (staging de exfiltracion) tambien es ΔE = 0 y esta
+ * regla no lo ve; la topologia en principio si podria (mueve grado de un hub
+ * a otro), pero hoy nada lo mide. */
 #define SOTFS_DRAIN_MAX_PID 16   /* synthetic_pid · 1..15 */
 #define SOTFS_DRAIN_RUN_MIN 3    /* borrados encadenados que hacen falta */
 #define SOTFS_DRAIN_HUB_MIN 4    /* κ del PRIMER borrado de la corrida */
