@@ -109,10 +109,19 @@ static void wal_note_full(uint64_t cursor, uint32_t len, uint64_t cap, uint32_t 
     /* Spell out what the operator cannot infer from "exhausted": that it does
      * not recover, and that the guest is unaffected so nothing else will look
      * wrong until the next boot. See docs/known-gaps.md §9. */
-    printf("[wal] PERSISTENCE OFF · no wrap and no compaction, so this does not "
-           "recover on its own. Nothing from here on survives a reboot, and the "
-           "guest sees a perfectly normal filesystem meanwhile. Further drops "
-           "are silent; the total is reported at flush.\n");
+    /* This used to say "no wrap and no compaction, so this does not recover on
+     * its own". Since §10g there IS compaction, and the append path tries it
+     * before giving up -- so reaching here means compaction ran and did not
+     * free space, or could not run at all. Naming which is the difference
+     * between a message that helps and one that describes a version of the
+     * system that no longer exists. */
+    printf("[wal] PERSISTENCE OFF · compaction was tried and did not free space "
+           "(%s). Nothing from here on survives a reboot, and the guest sees a "
+           "perfectly normal filesystem meanwhile. Further drops are silent; "
+           "the total is reported at flush.\n",
+           g_wal_graph == NULL ? "no graph registered · sotfs_wal_set_graph was "
+                                 "never called"
+                               : "the compacted graph does not fit in one half");
     /* α · PR 9 · audit event · operator triages WAL exhaustion from
      * anomaly-log.  arg0 = the cursor, so the operator sees the wrap point. */
     sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, cursor);
