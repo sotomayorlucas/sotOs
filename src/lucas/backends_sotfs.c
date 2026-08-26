@@ -841,7 +841,7 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
      * inode IDs are not stable across WAL replay (demo installs run after
      * replay and shift allocation), so a target_id-keyed write replays to
      * the wrong inode and the edited file comes back empty. */
-    sotfs_journal_write((uint64_t)tx, fs_path, off, data, len, s_map, nmap);
+    sotfs_journal_write((uint64_t)tx, fs_path, off, data, len, g_blkmap_stage, nmap);
     sto_local_commit(tx);
     return w;
 }
