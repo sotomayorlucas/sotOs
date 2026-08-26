@@ -363,6 +363,11 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
     const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
     uint32_t applied = 0;
     uint32_t torn = 0;
+    /* Records that PARSED and then failed to apply. They were dropped silently:
+     * not counted, not printed. A blkmap whose file the replay could not resolve
+     * leaves its blocks owned by nobody, which is exactly the leak being chased,
+     * and the summary line said "applied N" as if nothing had happened. */
+    uint32_t failed = 0;
     uint64_t last_seq = 0;
 
     while (off + sizeof(sotfs_wal_v2_header_t) <= cap) {
@@ -388,7 +393,18 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
                                             &rec, sizeof(rec));
             if (rc >= 0 && sotfs_crc64(&rec, sizeof(rec)) == hdr.crc64) {
                 int ar = apply_record(g, &rec);
-                if (ar >= 0) applied++;
+                if (ar >= 0) {
+                    applied++;
+                } else {
+                    /* First few only · a replay that fails on one record
+                     * usually fails on many, and this file already learned what
+                     * a per-record printf does to a serial log (see
+                     * wal_note_full). The count in the summary carries the rest. */
+                    failed++;
+                    if (failed <= 4)
+                        printf("[wal] apply FAILED · seq=%lu kind=0x%x rc=%d name=%s\n",
+                               (unsigned long)hdr.seq, hdr.kind, ar, rec.name);
+                }
             } else {
                 printf("[wal] CRC mismatch · skip torn record · off=%lu seq=%lu kind=0x%x\n",
                        (unsigned long)off, (unsigned long)hdr.seq, hdr.kind);
@@ -422,8 +438,8 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
            g_tear_armed ? "empty" : "non-empty");
 #endif
 
-    printf("[wal] replay applied %u records · torn %u · last_seq=%lu cursor=%lu\n",
-           applied, torn, (unsigned long)last_seq, (unsigned long)g_wal_cursor);
+    printf("[wal] replay applied %u records · torn %u · failed %u · last_seq=%lu cursor=%lu\n",
+           applied, torn, failed, (unsigned long)last_seq, (unsigned long)g_wal_cursor);
 
     /* OCCUPANCY, at the one moment an operator is looking.
      *
