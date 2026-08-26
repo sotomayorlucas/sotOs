@@ -50,6 +50,16 @@
 #define BADGE_PRINCIPAL_ANOMALY     0xA009  /* anomaly, on procd's listen EP */
 #define BADGE_PRINCIPAL_ORCH        0xA00A  /* orch, on procd's listen EP    */
 
+/* §5f · the compositor's untyped budget.
+ *
+ * Three small blocks: enough for the page tables of a few mapping windows, not
+ * a heap. Deliberately NOT large ones -- taking those would strand blocks root's
+ * own allocman needs, which is the failure mode root already demonstrated once
+ * (see the arena-poisoning note in §5a). */
+#define WL_UT_COUNT     3
+#define WL_UT_MIN_BITS  16
+#define WL_UT_MAX_BITS  20
+
 static sotos_env_t env;
 
 extern char _cpio_archive[];
@@ -409,6 +419,9 @@ int main(void)
     sel4utils_process_t wayland_proc;
     memset(&wayland_proc, 0, sizeof(wayland_proc));
     int wayland_configured = 0;
+    /* §5f · untypeds delegated to the compositor · argv[2]=first slot, argv[3]=count */
+    seL4_CPtr wayland_ut_first = 0;
+    unsigned  wayland_ut_count = 0;
     seL4_CPtr wayland_listen_slot = 0;
 
     {
@@ -435,6 +448,47 @@ int main(void)
                            (unsigned long)wayland_listen_slot);
                 } else {
                     printf("[root] wayland listen EP mint failed\n");
+                }
+
+                /* §5f · GIVE THE COMPOSITOR MEMORY OF ITS OWN.
+                 *
+                 * The end state is that orch stops holding the compositor's
+                 * PML4 -- the power to map anywhere in its address space, which
+                 * seL4 x86 offers no narrower form of, because X86PageMap takes
+                 * the vspace root. The only fix is to invert: orch hands over a
+                 * FRAME, and the compositor maps it itself.
+                 *
+                 * For that the compositor needs to be able to build page tables,
+                 * which needs untyped. It has none today: it is a 627-line Recv
+                 * loop with no vka and no memory of its own. This is step one,
+                 * and it is deliberately verifiable on its own -- before any cap
+                 * ever travels over IPC, the compositor must be able to allocate
+                 * and map a page into itself at all.
+                 *
+                 * Small untypeds on purpose: page tables and a handful of
+                 * frames, not a heap. Taking big ones would strand blocks the
+                 * allocman needs and is the failure mode root already has (see
+                 * the arena-poisoning note in §5a). */
+                {
+                    int ut_total = simple_get_untyped_count(&env.simple);
+                    unsigned taken = 0;
+                    for (int i = 0; i < ut_total && taken < WL_UT_COUNT; ++i) {
+                        size_t sb = 0; uintptr_t pa = 0; bool dev = false;
+                        seL4_CPtr ut = simple_get_nth_untyped(&env.simple, i,
+                                                              &sb, &pa, &dev);
+                        if (dev || ut == 0) continue;
+                        if (sb < WL_UT_MIN_BITS || sb > WL_UT_MAX_BITS) continue;
+                        cspacepath_t up;
+                        vka_cspace_make_path(&env.vka, ut, &up);
+                        seL4_CPtr dst = sel4utils_copy_path_to_process(&wayland_proc, up);
+                        if (dst == 0) continue;
+                        if (taken == 0) wayland_ut_first = dst;
+                        taken++;
+                    }
+                    wayland_ut_count = taken;
+                    printf("[root] wayland untypeds delegated · %u (first slot=%lu, szbits %d-%d)\n",
+                           taken, (unsigned long)wayland_ut_first,
+                           WL_UT_MIN_BITS, WL_UT_MAX_BITS);
                 }
             }
         }
@@ -1344,9 +1398,18 @@ int main(void)
         snprintf(wayland_argv0, sizeof(wayland_argv0), "sotOs-wl-compositor");
         snprintf(wayland_argv1, sizeof(wayland_argv1), "%lu",
                  (unsigned long)wayland_listen_slot);
-        char *wayland_argv_ptrs[2] = { wayland_argv0, wayland_argv1 };
+        /* §5f · argv[2] = first delegated untyped slot, argv[3] = how many.
+         * Both 0 when the delegation failed; the compositor then reports that it
+         * has no memory of its own instead of faulting on a retype. */
+        char wayland_argv2[32];
+        char wayland_argv3[32];
+        snprintf(wayland_argv2, sizeof(wayland_argv2), "%lu",
+                 (unsigned long)wayland_ut_first);
+        snprintf(wayland_argv3, sizeof(wayland_argv3), "%u", wayland_ut_count);
+        char *wayland_argv_ptrs[4] = { wayland_argv0, wayland_argv1,
+                                        wayland_argv2, wayland_argv3 };
         int rc = sel4utils_spawn_process_v(&wayland_proc, &env.vka,
-                                           &env.vspace, 2,
+                                           &env.vspace, 4,
                                            wayland_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] wayland spawned · pid=%lu\n",
