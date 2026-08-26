@@ -353,14 +353,22 @@ static void orch_shm_pool_free(int id)
          * asking a component holding a client's buffer to cooperate. cpd != 0
          * marks a pool that went out the OLD way (the send failed and the PD
          * path ran), which still needs its own unmap. */
+        int rrc = 0, drc = 0;
         if (p->cmapped && p->cpd != 0) seL4_X86_Page_Unmap(p->copies[i]);
-        else if (p->cmapped)           vka_cnode_revoke(&cp);
-        vka_cnode_delete(&cp);
+        else if (p->cmapped)           rrc = vka_cnode_revoke(&cp);
+        drc = vka_cnode_delete(&cp);
+        if (rrc || drc)
+            printf("[orch-shm] FREEPROBE copy %zu revoke=%d delete=%d\n", i, rrc, drc);
         vka_cspace_free_path(vka, cp);
         p->copies[i] = 0;
     }
     /* 3) free the original frame objects (already unmapped from the guest). */
-    for (size_t i = 0; i < p->nframes; ++i) vka_free_object(vka, &p->frames[i]);
+    for (size_t i = 0; i < p->nframes; ++i) {
+        cspacepath_t op; vka_cspace_make_path(vka, p->frames[i].cptr, &op);
+        int orc = vka_cnode_delete(&op);
+        if (orc) printf("[orch-shm] FREEPROBE original %zu delete=%d\n", i, orc);
+        vka_free_object(vka, &p->frames[i]);
+    }
     printf("[orch-shm] pool id=%d freed (owner=%u nframes=%zu)\n",
            id, p->owner, p->nframes);
     memset(p, 0, sizeof(*p));   /* used = 0 */
