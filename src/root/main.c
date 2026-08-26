@@ -56,6 +56,76 @@ int main(void)
         return -1;
     }
 
+    /* §5a · RESERVE THE I/O AUTHORITY FIRST · deliver it further down.
+     *
+     * Split in two on purpose, and the reason cost a bricked boot to find. The
+     * issuing needs five vka_cspace_alloc_path calls, and those make root's
+     * allocman grow its CSpace, which retypes a CNode out of some untyped. Done
+     * later -- after root has delegated its untypeds to orch -- allocman picked
+     * an untyped that had ALREADY been copied into orch. Nothing complained:
+     * seL4_CNode_Copy checks ensureNoChildren at COPY time, and the child
+     * appeared afterwards. Orch's arena then failed its very first retype with
+     * err=8 (DeleteFirst) on a 32 MiB untyped it believed pristine, and the
+     * abort surfaced inside a sotbox spawn, ten screens from the cause.
+     *
+     * So: take what root needs while the pool is fresh -- the same rule the
+     * procd SHM block below already states -- and hand the caps over once orch
+     * exists. Copying is pure CSpace work and perturbs no untyped.
+     *
+     * The ranges are DISJOINT because seL4 refuses to issue one that overlaps a
+     * live cap (isIOPortRangeFree -> seL4_RevokeFirst; measured: issuing 0x3F8
+     * while a full-range cap existed failed with err=9). And an IOPort cap
+     * cannot be narrowed by derivation at all -- mint keeps [first,last] -- so
+     * every narrow cap in the system has to be born here, from IOPortControl,
+     * which only root holds.
+     *
+     * Two single ports rather than the 0x3F8-0x3FD interval containing them:
+     * the four addresses between are IER/IIR/LCR/MCR, and an LCR write flips
+     * DLAB and reinterprets 0x3F8 as the baud divisor. The minimal interval
+     * containing two ports is not the minimal authority over two ports. */
+    struct io_cap_reservation {
+        uint16_t     first, last;
+        const char  *what;
+        cspacepath_t path;
+        int          issued;
+    } io_caps[] = {
+        { 0x0000, 0x03F7, "lo",        {0}, 0 },
+        { 0x03F8, 0x03F8, "uart-data", {0}, 0 },
+        { 0x03F9, 0x03FC, "mid",       {0}, 0 },
+        { 0x03FD, 0x03FD, "uart-lsr",  {0}, 0 },
+        { 0x03FE, 0xFFFF, "hi",        {0}, 0 },
+    };
+    const unsigned io_caps_n = sizeof(io_caps)/sizeof(io_caps[0]);
+    for (unsigned u = 0; u < io_caps_n; ++u) {
+        if (vka_cspace_alloc_path(&env.vka, &io_caps[u].path) != 0) {
+            printf("[root] IOPort %s · cspace alloc failed · not issued\n",
+                   io_caps[u].what);
+            continue;
+        }
+        seL4_Error e = (seL4_Error)simple_get_IOPort_cap(
+            &env.simple, io_caps[u].first, io_caps[u].last,
+            io_caps[u].path.root, io_caps[u].path.capPtr,
+            (seL4_Word)io_caps[u].path.capDepth);
+        if (e != seL4_NoError) {
+            printf("[root] IOPort %s · Issue(0x%04X-0x%04X) failed (err=%d)\n",
+                   io_caps[u].what, io_caps[u].first, io_caps[u].last, (int)e);
+            vka_cspace_free(&env.vka, io_caps[u].path.capPtr);
+            continue;
+        }
+        io_caps[u].issued = 1;
+        printf("[root] IOPort %s · 0x%04X-0x%04X issued\n",
+               io_caps[u].what, io_caps[u].first, io_caps[u].last);
+        /* The PIT (0x40-0x43) lives inside the lo fragment · program channel 0
+         * for the ~100 Hz periodic tick orch's lwIP egress pump blocks on.
+         * Mode 2 rate generator, divisor 11932 = 1193182/100. */
+        if (io_caps[u].first == 0x0000) {
+            (void)seL4_X86_IOPort_Out8(io_caps[u].path.capPtr, 0x43, 0x34);
+            (void)seL4_X86_IOPort_Out8(io_caps[u].path.capPtr, 0x40, 0x9C);
+            (void)seL4_X86_IOPort_Out8(io_caps[u].path.capPtr, 0x40, 0x2E);
+            printf("[root] PIT ch0 -> ~100 Hz periodic (egress pump tick)\n");
+        }
+    }
+
     /* Path D · Phase 1: allocate anomaly event EP + configure anomaly process
      * BEFORE spawning orch, while root's allocman pool is fresh.
      * Orch's 14-bit CNode consumes significant untyped budget; anomaly must
@@ -550,88 +620,35 @@ int main(void)
     bs.bytepipe2_ready = (uint64_t)bytepipe2_ready;
     bs.bytepipe3_ready = (uint64_t)bytepipe3_ready;
 
-    /* §5a · CUT THE I/O PORT SPACE INTO FIVE DISJOINT CAPS instead of issuing
-     * one 0x0000-0xFFFF and copying it everywhere.
+    /* §5a · DELIVER the reserved I/O caps to orch, now that it exists.
      *
-     * Why the cutting has to happen HERE. An IOPort cap has a fixed
-     * [first,last] and seL4 offers no derivation that shrinks it -- mint keeps
-     * the range. The only source of a narrower cap is
-     * seL4_X86_IOPortControl_Issue against the IOPortControl cap, which lives in
-     * root alone. Orch could not have handed a child anything smaller even if it
-     * had wanted to.
+     * Copying only touches CSpace, so unlike the issuing above it cannot make
+     * root's allocman retype anything -- which is precisely why the two halves
+     * are separated. orch is copied ALL five: it drives the UART itself
+     * (serial_aux.c, handlers_fs.c) as well as PCI config, the virtio BARs and
+     * ACPI poweroff. A child gets exactly two, and that decision lives in
+     * orch_spawn_native.
      *
-     * And why they must be DISJOINT rather than a wide one plus two carve-outs:
-     * decodeX86PortControlInvocation calls isIOPortRangeFree() and returns
-     * seL4_RevokeFirst if any port in the request is already issued. Measured --
-     * issuing 0x3F8 while the full range was live failed with err=9. So the two
-     * ports a child may hold have to be cut OUT of orch's authority, leaving
-     * orch the three fragments around them.
-     *
-     * orch is copied all five: it drives the UART itself (serial_aux.c,
-     * handlers_fs.c) as well as PCI config, the virtio BARs and ACPI. A child is
-     * copied exactly two. Two, not the 0x3F8-0x3FD interval containing them: the
-     * four addresses in between are IER/IIR/LCR/MCR, and an LCR write flips DLAB
-     * and reinterprets 0x3F8 as the baud divisor. The minimal interval
-     * containing two ports is not the minimal authority over two ports.
-     *
-     * ORDER MATTERS, and getting it wrong bricked the boot once. This block used
-     * to sit AFTER the untyped delegation below. Its five vka_cspace_alloc_path
-     * calls make root's allocman retype a CNode, and it picked an untyped that
-     * had ALREADY been copied to orch -- the copy checks ensureNoChildren at copy
-     * time, so nothing complained, and orch's arena later failed its first retype
-     * with seL4 err=8 (DeleteFirst) on a 32 MiB untyped it thought was pristine.
-     * The abort landed in a sotbox spawn, ten screens from the cause. Root takes
-     * what it needs while the pool is fresh, THEN delegates what is left -- the
-     * same ordering the procd SHM block above already relies on.
-     *
-     * A failure on any one of them is not fatal and never widens anything: that
-     * bs field stays 0, whoever needed it degrades, and no other cap grows. */
+     * Root's slots are deliberately not freed: freeing one returns it to the
+     * allocator while the cap is still there, and the next allocation would
+     * collide with it. */
     if (orch_ep != 0) {
-        const struct { uint16_t first, last; const char *what; uint64_t *dst; }
-        io_caps[] = {
-            { 0x0000, 0x03F7, "lo",        &bs.io_port_lo_slot     },
-            { 0x03F8, 0x03F8, "uart-data", &bs.uart_data_port_slot },
-            { 0x03F9, 0x03FC, "mid",       &bs.io_port_mid_slot    },
-            { 0x03FD, 0x03FD, "uart-lsr",  &bs.uart_lsr_port_slot  },
-            { 0x03FE, 0xFFFF, "hi",        &bs.io_port_hi_slot     },
+        uint64_t *dst[] = {
+            &bs.io_port_lo_slot, &bs.uart_data_port_slot, &bs.io_port_mid_slot,
+            &bs.uart_lsr_port_slot, &bs.io_port_hi_slot,
         };
-        for (unsigned u = 0; u < sizeof(io_caps)/sizeof(io_caps[0]); ++u) {
-            cspacepath_t p;
-            if (vka_cspace_alloc_path(&env.vka, &p) != 0) {
-                printf("[root] IOPort %s · cspace alloc failed · not delegated\n",
-                       io_caps[u].what);
-                continue;
-            }
-            seL4_Error e = (seL4_Error)simple_get_IOPort_cap(
-                &env.simple, io_caps[u].first, io_caps[u].last,
-                p.root, p.capPtr, (seL4_Word)p.capDepth);
-            if (e != seL4_NoError) {
-                printf("[root] IOPort %s · Issue(0x%04X-0x%04X) failed (err=%d)\n",
-                       io_caps[u].what, io_caps[u].first, io_caps[u].last, (int)e);
-                vka_cspace_free(&env.vka, p.capPtr);
-                continue;
-            }
-            /* Same reason the old full-range temp slot was not freed: freeing
-             * root's slot would revoke the copy that just landed in orch. */
-            seL4_CPtr ds = sel4utils_copy_cap_to_process(&orch_proc, &env.vka, p.capPtr);
+        for (unsigned u = 0; u < io_caps_n; ++u) {
+            if (!io_caps[u].issued) continue;
+            seL4_CPtr ds = sel4utils_copy_cap_to_process(&orch_proc, &env.vka,
+                                                         io_caps[u].path.capPtr);
             if (ds == 0) {
                 printf("[root] IOPort %s · copy to orch failed\n", io_caps[u].what);
                 continue;
             }
-            *io_caps[u].dst = (uint64_t)ds;
+            *dst[u] = (uint64_t)ds;
             printf("[root] IOPort %s · 0x%04X-0x%04X · orch slot=%lu\n",
                    io_caps[u].what, io_caps[u].first, io_caps[u].last,
                    (unsigned long)ds);
-            /* The PIT lives at 0x40-0x43, inside the "lo" fragment · program it
-             * from that cap now that the full-range one is gone. Channel 0,
-             * mode 2 rate generator, divisor 11932 = 1193182/100 Hz: the
-             * periodic wake orch's lwIP egress pump blocks on. */
-            if (io_caps[u].first == 0x0000) {
-                (void)seL4_X86_IOPort_Out8(p.capPtr, 0x43, 0x34);
-                (void)seL4_X86_IOPort_Out8(p.capPtr, 0x40, 0x9C);
-                (void)seL4_X86_IOPort_Out8(p.capPtr, 0x40, 0x2E);
-                printf("[root] PIT ch0 -> ~100 Hz periodic (egress pump tick)\n");
-            }
         }
     }
 
