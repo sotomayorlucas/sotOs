@@ -652,12 +652,21 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
      * arranque y entrena al lector a ignorarlo, que es exactamente lo que ese
      * contador existe para evitar.
      *
-     * Medido, un arranque con 10 simreboots: 44 lineas "apply FAILED", de las
-     * cuales 33 eran SOTFS_ERR_EXISTS (-1) sobre usr, var e installed --tres
-     * registros re-aplicados once veces cada uno. La unica falla real del
-     * conjunto era el blkmap de /usr/.uprobe con rc=-28, que se sigue
-     * contando. Esto se veia recien ahora porque hasta la compactacion (§10g)
-     * el WAL estaba lleno, no se journaleaba nada y no habia replay que medir. */
+     * Medido, un arranque con 10 simreboots: las lineas impresas eran 44 --el
+     * print se corta en las primeras 4 por replay, once replays-- y los cuatro
+     * nombres que salian eran usr, var, installed y /usr/.uprobe. Los tres
+     * primeros son EXISTS (-1) sobre registros re-aplicados: idempotencia.
+     *
+     * OJO CON ESE 44: son LINEAS, no fallas. El total vive en el resumen, y
+     * dice "applied 754 · failed 325" por replay. Confundir una cosa con la
+     * otra es el mismo error que este comentario viene a arreglar, asi que se
+     * deja dicho: arreglar EXISTS saca los tres nombres de la lista impresa y
+     * deja el grueso intacto · 325 registros que no aplican, casi todos
+     * kind=0x8 (blkmap) con rc=-28. Eso es un hilo aparte, medido y anotado en
+     * docs/known-gaps.md, no algo que este cambio resuelva.
+     *
+     * Nada de esto se veia hasta la compactacion (§10g): con el WAL lleno no se
+     * journaleaba nada y no habia replay que medir. */
     case SOTFS_WAL_KIND_CREATE_FILE: {
         int rc = sotfs_rewrite_create_file(g, rec->parent_id, rec->name, rec->mode);
         return (rc == SOTFS_ERR_EXISTS) ? 0 : rc;

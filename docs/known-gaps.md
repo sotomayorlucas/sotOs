@@ -3031,6 +3031,40 @@ permanent red, because at least the red was annoying. And
           · umbral 2.000 · LA REGLA NO PUDO DISPARAR
 ```
 
+### Newly visible: replay drops a third of its records
+
+Compaction (§10g) had a second-order effect nobody was looking for. With the
+WAL permanently full, `simreboot` failed at phase 1 with `rc=-28` and there
+was nothing to replay. It succeeds now · ten cascades per boot, all `rc=0` ·
+and that means WAL replay is genuinely exercised for the first time in a
+long while. It reports:
+
+```
+[wal] replay applied 754 records · torn 0 · failed 325
+```
+
+**Thirty per cent of the records do not apply**, on every replay, consistently.
+Sampled, they are `kind=0x8` (BLKMAP) with `rc=-28`, on paths that are written
+repeatedly: `/usr/.uprobe`, `/var/probe`, `/probe`, `/var/lib/dpkg/status`.
+
+A caution about the numbers, because the first reading was wrong: the log
+shows **44** `apply FAILED` lines, and that is 4 per replay times eleven
+replays · the per-record print is deliberately capped. 44 is a count of
+*lines*; 325 is the count of *failures*, and only the summary carries it.
+
+One contributor is already fixed and was mine: `SOTFS_ERR_EXISTS` from a
+re-applied `MKDIR`/`CREATE_FILE` was being counted as a failure. Replaying the
+creation of something that is already there is the log agreeing with reality ·
+the same argument `KIND_UNLINKP` already makes for the symmetric case. That
+removed `usr`, `var` and `installed` from the printed list and left the bulk
+untouched.
+
+**The remaining 325 are a real open thread.** `rc=-28` out of
+`sotfs_attach_block` is ambiguous between three causes · no free mapping slot,
+`sotfs_blk_mark` refusing, and the never-alias guard refusing · and the guard is
+itself recent (§10g). Distinguishing them is the first step, and it is the
+same move that worked on the aliasing itself: make the failure say which.
+
 **Still open, and now with numbers:** the ransomware rule needs a fixture that
 performs its signature, and a threshold that is relative to the current mean
 rather than an absolute constant · otherwise it will drift back out of reach
