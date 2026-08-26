@@ -482,7 +482,12 @@ int main(void)
                      * rule the arena pool uses, and for the same reason: never
                      * strand a large block the allocman still needs. */
                     int ut_total = simple_get_untyped_count(&env.simple);
-                    bool taken_i[64] = { false };
+                    /* 128, not 64: ut_total is 115 on this platform and the RAM
+                     * blocks sit PAST index 64 -- a 64-entry cap found no
+                     * candidate at all and reported it as "none available".
+                     * The orch delegation loop below has no such cap, which is
+                     * why it never hit this. */
+                    bool taken_i[128] = { false };
                     unsigned taken = 0;
                     size_t   got_sb = 0;
                     /* KEEP TRYING CANDIDATES, not just WL_UT_COUNT of them.
@@ -503,7 +508,7 @@ int main(void)
                     while (taken < WL_UT_COUNT && tried < 32) {
                         tried++;
                         int best = -1; size_t best_sb = (size_t)-1;
-                        for (int i = 0; i < ut_total && i < 64; ++i) {
+                        for (int i = 0; i < ut_total && i < 128; ++i) {
                             if (taken_i[i]) continue;
                             size_t sb = 0; uintptr_t pa = 0; bool dev = false;
                             seL4_CPtr ut = simple_get_nth_untyped(&env.simple, i,
