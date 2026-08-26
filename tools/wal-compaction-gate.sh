@@ -37,11 +37,22 @@ BOOT_TIMEOUT="${BOOT_TIMEOUT:-400}"
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
     echo "[wal-comp] BLOCKED: operator QEMU live"; exit 3; fi
 
-echo "[wal-comp] batería completa · $BOOTS arranques sobre la MISMA imagen…"
-just build-full >/dev/null 2>&1 || { echo "[wal-comp] INCONCLUSIVE · el build falló"; exit 2; }
-rm -rf "$OUT"; mkdir -p "$OUT"
-rm -f build/images/sotfs.img          # el ÚNICO borrado · a partir de acá se reusa
-just build-full >/dev/null 2>&1 || { echo "[wal-comp] INCONCLUSIVE · el rebuild falló"; exit 2; }
+# FRESH=0 continúa sobre la imagen que dejó una corrida anterior, para partir
+# los 8 arranques en tandas. La imagen es el estado bajo prueba, así que
+# arrancar de nuevo desde cero mediría otra cosa: 4+4 sobre la misma imagen
+# es 8, 4 y 4 sobre dos imágenes frescas es 4.
+FRESH="${FRESH:-1}"
+FIRST="${FIRST:-1}"
+echo "[wal-comp] batería completa · $BOOTS arranques (desde el $FIRST) sobre la MISMA imagen…"
+if [ "$FRESH" = "1" ]; then
+    just build-full >/dev/null 2>&1 || { echo "[wal-comp] INCONCLUSIVE · el build falló"; exit 2; }
+    rm -rf "$OUT"; mkdir -p "$OUT"
+    rm -f build/images/sotfs.img      # el ÚNICO borrado · a partir de acá se reusa
+    just build-full >/dev/null 2>&1 || { echo "[wal-comp] INCONCLUSIVE · el rebuild falló"; exit 2; }
+else
+    mkdir -p "$OUT"
+    [ -f build/images/sotfs.img ] || { echo "[wal-comp] INCONCLUSIVE · FRESH=0 sin imagen previa"; exit 2; }
+fi
 
 boot() {   # boot <n>
     local n="$1" L="$OUT/boot$1.log" i
@@ -65,7 +76,7 @@ boot() {   # boot <n>
 }
 
 fail=0
-for n in $(seq 1 "$BOOTS"); do
+for n in $(seq "$FIRST" $((FIRST + BOOTS - 1))); do
     boot "$n"
     L="$OUT/boot$n.log"
     LINES=$(wc -l < "$L")
@@ -91,7 +102,7 @@ done
 
 echo
 if [ "$fail" -eq 0 ]; then
-    echo "PASS · $BOOTS arranques sobre la misma imagen y el journal sigue vivo"
+    echo "PASS · arranques $FIRST..$((FIRST + BOOTS - 1)) sobre la misma imagen y el journal sigue vivo"
     exit 0
 fi
 exit 1
