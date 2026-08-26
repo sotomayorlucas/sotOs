@@ -522,6 +522,28 @@ failure's clothes is the recurring theme of this whole document.
 
 ## 5 · OPEN · the capability graph, and the eight places it does not say what we say it says
 
+> **Audit rule for everything in this section.** Every claim about capabilities
+> must name the kernel configuration and the compiled branch that implements it.
+>
+> This is not pedantry; it is the failure that already happened here. §5c
+> prescribed minting the sotbox's fault endpoint `seL4_CanWrite`, and
+> `validFaultHandler()` in `external/kernel/src/object/tcb.c` appears to confirm
+> it. That function lives inside `#ifdef CONFIG_KERNEL_MCS` and **this build is
+> non-MCS**, so it is not compiled at all — the branch that runs is the `#else`
+> in `faulthandler.c`, and it rejects a Write-only endpoint. Following the
+> prescription would have killed every sotbox on its first syscall.
+>
+> Uncompiled code is documentation, and it is the most convincing kind of false
+> documentation there is: it is written in the implementation language, it sits
+> in the right file, and it says exactly what you were hoping to read.
+>
+> A second lesson from the same item, worth stating because it is easy to invert:
+> **least privilege is not minimising bits, it is keeping exactly the rights the
+> protocol needs to exist.** `GrantReply` on that endpoint is not surplus
+> authority; it is the half of the contract by which the kernel can establish the
+> reply path. `Write` alone is not a stricter fault endpoint — it is an
+> operationally invalid one.
+
 Produced by a systematic inventory of every cross-process capability delegation
 in the tree (four passes: shared memory, endpoints/badges, device authority, and
 what a sotbox actually holds — 116 grant sites). Every item below was then
@@ -655,6 +677,39 @@ can invoke caps inside the parent's address space.
 Measured: the smoke suite is unchanged at 28/53, and the only name that moved
 between runs is inside the documented flake set. Boxes boot and run with Read and
 Grant gone.
+
+**But the suite only shows the absence of a broad regression, not the security
+property.** `tools/sotbox-cap-gate.sh` shows the property, and it does it with a
+mutant, because a gate that boots the box and sees sotboxes running proves the
+system works — not that the narrowing is what makes it work:
+
+```
+SANO     · LISTEN ok · 53 syscalls despachadas · 0 double-faults
+MUTANTE  · 1 double-fault · Caught cap fault in send phase at address 0x1
+CIERRA   · REFUSING to start the sotbox uncontained
+```
+
+`0x1` is `CLIENT_FAULT_EP_SLOT`: the kernel tried to deliver the fault to that
+slot and the cap did not qualify as a fault handler. The mechanism is confirmed
+at kernel level, not inferred.
+
+**The mutant still reached `N2 inbound LISTEN`.** orch is not a sotbox, so the
+box "boots" while every sotbox inside it dies. Any gate asserting only LISTEN
+would have stayed green with containment broken — which is the whole reason the
+mutant leg exists.
+
+The three fail-closed branches needed an injector too (`-DSotOsSetFlagsFailNth`):
+`SetFlags` does not fail on a healthy kernel, so without one they are code nobody
+has ever run. And the flag is now installed in exactly one place —
+`include/lucas/linuxabi_flag.h` — because a property that must hold at three
+sites and is stated at none is a property that will hold at two after the next
+refactor.
+
+Checked, because moving a fail-open one layer up is the same defect relocated:
+all three callers of `lucas_client_setup` abort (`return -1`, `goto fail_child`,
+`goto fail`), and the two `goto` paths revoke the arena, whose `seL4_CNode_Revoke`
+deletes the retyped children — the CNode, TCB and IPC frame that `client_setup`
+had allocated.
 
 One stale reference in the original text: the third `SetFlags` site is
 `src/lucas/threading.c`, not `src/orch/threading.c` — that file does not exist.
