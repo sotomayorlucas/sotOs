@@ -65,7 +65,19 @@ boot() {   # boot <log> · arranca y corta al llegar a LISTEN o al morir
         kill -0 "$q" 2>/dev/null || break
         sleep 1
     done
-    sleep 3
+    # Esperar la CONDICION que se va a medir, no un reloj. Antes era `sleep 3`
+    # despues de LISTEN, y eso es una asercion de wall-clock disfrazada de
+    # conductual: medido, el mismo build sano dio 52 syscalls una vez y 8 otra,
+    # sin que cambiara nada del producto. Cuando el conteo se queda corto el gate
+    # se declara INCONCLUSIVE, o sea que la variacion del reloj apagaba el
+    # instrumento en silencio. Ahora espera a que las cajas hayan ejecutado de
+    # verdad, con un techo para no colgarse si nunca pasa.
+    for i in $(seq 1 60); do
+        [ "$(LC_ALL=C grep -ac '\[lucas\]' "$slog" 2>/dev/null)" -ge 40 ] && break
+        kill -0 "$q" 2>/dev/null || break
+        sleep 1
+    done
+    sleep 1
     kill "$q" 2>/dev/null; wait "$q" 2>/dev/null
 }
 
