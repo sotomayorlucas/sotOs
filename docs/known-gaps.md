@@ -520,7 +520,12 @@ because its first version reported four boot failures that were one leftover
 QEMU holding the disk-image lock. An infrastructure failure wearing a product
 failure's clothes is the recurring theme of this whole document.
 
-## 5 · OPEN · the capability graph, and the eight places it does not say what we say it says
+## 5 · the capability graph, and the places it did not say what we said it said
+
+**Status: 5a-5n all FIXED** (5i is cosmetic). The count in the old title was
+eight; it is fourteen now, and the four that were not in the original list --
+5e's three unbadged holders, and 5m -- were found by the audit rule below
+rather than by re-reading the same list.
 
 > **Audit rule for everything in this section.** Every claim about capabilities
 > must name the kernel configuration and the compiled branch that implements it.
