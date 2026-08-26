@@ -1880,6 +1880,56 @@ first serial byte to enter its console, so `poweroff` arrived as `oweroff` — a
 with no clean shutdown the block cache never flushed. The gate did not assert its
 own shutdown. It does now.
 
+### 10f · FIXED · the wine prefix seeded 3 MiB and journalled none of it
+
+`lucas_seed_baked_wineprefix` emitted **zero** `sotfs_wal_log_*` calls against
+five kinds of mutation: the `mkdir` of `/.wine` (mode 0700), an unlink and a
+create per hive, and the `sotfs_file_write` of the hive bytes. It used the plain
+`sotfs_file_write`, not `_mapped`, so it could not even report which blocks it
+had used — there was nothing to journal *in principle*.
+
+**This is the case that separates the two ways of journalling less ambiguously
+than anything else in the tree.** `system.reg` is 3045115 bytes. Under the old
+scheme, storing it would have needed `3045115/512 = 5948` records at 848 B =
+**4.8 MiB — larger than the entire 4 MiB WAL region**. It was unjournallable by
+construction. As block maps it is 744 mappings at 42 per frame: 18 records.
+
+Fixed by routing it through the path-keyed machinery — `mkdir -p` (carrying the
+0700 it asked for, not the 0755 the helper used to force), a new `KIND_UNLINKP`
+for the overwrite, and `_mapped` + block maps for the bytes. No create record:
+the block map makes its own path.
+
+Two things fell out of measuring it that were not about wine at all:
+
+- **The seeding now flushes.** `orch_handle_wine` goes from seeding straight into
+  `orch_fault_loop`, a captive loop that does not return until the whole wine
+  process tree dies — per the notes around it, an OOM or never. Until something
+  else powers the box off, those 3 MiB are not durable. A bulk seed followed by
+  an unbounded handover is where a durability boundary belongs; its absence is
+  also why the gate could not get a clean shutdown out of this path.
+- **A byte written to the serial FIFO before the guest's serial is up is lost.**
+  The first gate attempt saw `operator console = 0` with a `POWEROFF` present
+  anyway — the idle timer had fired, not the command. Gates must wait for a late
+  boot marker before writing.
+
+`tools/wine-prefix-persist-gate.sh` seeds on one boot and reboots on the same
+image:
+
+```
+SEMBRÓ     · system.reg 3045115 bytes + los otros 3 hives
+MAPEÓ      · 50 records kind=blkmap para /.wine
+REENGANCHA · live=815 orphaned=0 aliased=0 · replay failed=0
+```
+
+`live` goes from 34 without wine to 815 — the ~752 hive blocks came back
+**reattached**, and `failed=0` means the two records no normal boot exercises,
+`KIND_UNLINKP` and `mkdirp`-with-mode, replay correctly.
+
+Note the gate needs the subset staged (`tools/wine-stage.sh` +
+`tools/wine-bake-prefix.sh`, both needing podman and network) and reports
+INCONCLUSIVE rather than passing vacuously when it is absent.
+- **`VIRTIO_BLK_T_FLUSH` is still not negotiated** (see §9).
+
 ### Still open
 
 - **Compaction still does not exist**, and the WAL still never wraps. What
@@ -1894,24 +1944,6 @@ own shutdown. It does now.
   or the block map now creates the path itself, but that is a property of the
   call sites, not of the format.
 
-- **The wine-prefix seeding is fixed but NOT verified end to end.** It journalled
-  nothing — zero `sotfs_wal_log_*` calls against five kinds of mutation — and now
-  goes through `mkdir -p` (path-keyed, and carrying the 0700 it actually asked
-  for rather than mkdir -p's 0755 default), a new path-keyed `KIND_UNLINKP` for
-  the overwrite, and `sotfs_file_write_mapped` + block maps for the hive bytes.
-
-  What IS verified is the shared machinery it now uses: `heap-leak-gate.sh`
-  passes with `orphaned=0 aliased=0` and `failed 0`, and the smoke suite is
-  unchanged at 29/53. What is NOT verified is the wine path itself, because it is
-  gated on `if (baked)` (`src/orch/main.c`) and exercising it needs the wine
-  subset staged — `tools/wine-stage.sh` runs `apk add` and
-  `tools/wine-bake-prefix.sh` wants an alpine container, i.e. network and a
-  container runtime. Neither was run here.
-
-  Two specific things therefore rest on code reading alone: that the hives come
-  back whole after a reboot in baked mode, and **the `KIND_UNLINKP` replay case**,
-  which no normal boot exercises because only this path emits that record.
-- **`VIRTIO_BLK_T_FLUSH` is still not negotiated** (see §9).
 
 ## Reproducing
 
