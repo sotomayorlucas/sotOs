@@ -38,10 +38,9 @@
 #define BADGE_HELLO                  0xA001  /* sto_hello session badge */
 #define BADGE_CAP_REVOKE             0xA002  /* sto_cap_revoke session badge */
 #define BADGE_ORCH_STO               0xA003  /* sotFS-β-Phase-B · orch's STO session badge */
-#define BADGE_ORCH_ANOMALY_EVENT    0xA004  /* Path D · badged anomaly event EP in orch's CSpace */
 #define BADGE_ANOMALY_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in anomaly's CSpace */
-#define BADGE_ORCH_SYNTH_EVENT     0xA006  /* sotNet-γ Phase 3-A · synth event EP in orch's CSpace */
-/* BADGE_SYNTH_RESPONSE_TO_ORCH (0xA007) now lives in <orch/proto.h>, included
+/* BADGE_ORCH_ANOMALY_EVENT (0xA004), BADGE_ORCH_SYNTH_EVENT (0xA006) and
+ * BADGE_SYNTH_RESPONSE_TO_ORCH (0xA007) now live in <orch/proto.h>, included
  * above: orch has to see it to compare it (known-gaps §5b).  A badge defined
  * only on the minting side can never be an authorisation decision. */
 #define BADGE_PROCD_EVENT            0xA008  /* procd PR 4 · badged NTF cap in procd's CSpace (signals OR'd) */
@@ -777,8 +776,15 @@ int main(void)
     if (orch_ep != 0 && anomaly_configured) {
         /* (a) Copy event EP into orch's CSpace.
          * sel4utils_copy_cap_to_process uses CNode_Copy (unbadged). */
-        seL4_CPtr orch_event_slot = sel4utils_copy_cap_to_process(
-            &orch_proc, &env.vka, anomaly_event_ep_obj.cptr);
+        /* MINT, not Copy. A Copy is unbadged, and proto.h documented this field
+         * as carrying BADGE_ORCH_ANOMALY_EVENT. anomaly reads the badge out of
+         * its seL4_Recv and had nothing to compare it against, so an event from
+         * orch and one from any other holder of that endpoint looked identical
+         * to the process that decides tier promotions. §5e. */
+        cspacepath_t anomaly_ev_path;
+        vka_cspace_make_path(&env.vka, anomaly_event_ep_obj.cptr, &anomaly_ev_path);
+        seL4_CPtr orch_event_slot = sel4utils_mint_cap_to_process(
+            &orch_proc, anomaly_ev_path, seL4_AllRights, BADGE_ORCH_ANOMALY_EVENT);
 
         /* (b) Mint orch's listen EP into anomaly's CSpace with badge 0xA005.
          * Anomaly seL4_Calls this for ORCH_OP_PROMOTE_TIER callbacks. */
@@ -900,8 +906,11 @@ int main(void)
      * synth_configured == 1 means Phase 1 succeeded. */
     if (orch_ep != 0 && synth_configured) {
         /* (a) Copy event EP into orch's CSpace (unbadged). */
-        seL4_CPtr orch_synth_slot = sel4utils_copy_cap_to_process(
-            &orch_proc, &env.vka, synth_event_ep_obj.cptr);
+        /* MINT, not Copy · same reason as the anomaly event EP above. */
+        cspacepath_t synth_ev_path;
+        vka_cspace_make_path(&env.vka, synth_event_ep_obj.cptr, &synth_ev_path);
+        seL4_CPtr orch_synth_slot = sel4utils_mint_cap_to_process(
+            &orch_proc, synth_ev_path, seL4_AllRights, BADGE_ORCH_SYNTH_EVENT);
 
         /* (b) Mint orch's listen EP into synth's CSpace with badge 0xA007.
          * Synth seL4_Calls this for ORCH_OP_SYNTH_RESPONSE callbacks

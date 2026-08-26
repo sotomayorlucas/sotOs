@@ -962,8 +962,13 @@ int sotfs_wal_export(char *buf, int cap, int max_records) {
     }
     pos += snprintf(buf + pos, (size_t)(cap - pos),
                     "[sotctl] REPLAY · deception timeline (WAL · oldest→newest)\n");
-    uint64_t off = SOTFS_WAL_OFFSET;
-    const uint64_t end = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+    /* THE ACTIVE HALF, not the whole region. Since §10g the region holds two
+     * generations and only one of them is current; scanning both would print a
+     * timeline that mixes the live history with a superseded copy of it. This
+     * is the tool the carry-forward in compaction exists to protect, so it had
+     * better read what compaction actually wrote. */
+    uint64_t off = g_wal_base;
+    const uint64_t end = g_wal_limit;
     int n = 0;
     while (off + sizeof(sotfs_wal_v2_header_t) <= end &&
            n < max_records && pos < cap - 96) {
@@ -1010,10 +1015,14 @@ int sotfs_wal_export(char *buf, int cap, int max_records) {
  * can wire the narrowing once the durability invariant is enforced.
  */
 uint64_t sotfs_wal_find_last_checkpoint(void) {
-    if (!g_initialised) return SOTFS_WAL_OFFSET;
-    uint64_t off = SOTFS_WAL_OFFSET;
-    const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
-    uint64_t last_ck = SOTFS_WAL_OFFSET;
+    /* Active half only · see the note in the replay exporter above. Note also
+     * that compaction does NOT carry CHECKPOINT records forward: they mark
+     * positions in a history that no longer exists after a compaction, so the
+     * honest answer on a compacted half is 'the start of it'. */
+    if (!g_initialised) return g_wal_base;
+    uint64_t off = g_wal_base;
+    const uint64_t cap = g_wal_limit;
+    uint64_t last_ck = g_wal_base;
     while (off + sizeof(sotfs_wal_v2_header_t) <= cap) {
         sotfs_wal_v2_header_t hdr;
         if (sotfs_storage_read(off, &hdr, sizeof(hdr)) < 0) break;

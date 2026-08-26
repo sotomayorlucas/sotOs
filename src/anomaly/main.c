@@ -298,6 +298,17 @@ int main(int argc, char *argv[]) {
         seL4_MessageInfo_t info = seL4_Recv(recv_ep, &badge);
         seL4_Word op = seL4_MessageInfo_get_label(info);
 
+        /* §5e · the badge came out of seL4_Recv and was thrown away. root
+         * mints this endpoint into orch carrying BADGE_ORCH_ANOMALY_EVENT, so
+         * anything arriving without it is not orch · and this process decides
+         * tier promotions, so who is telling it is not a detail. */
+        if (badge != BADGE_ORCH_ANOMALY_EVENT) {
+            printf("[anomaly-ext] event badge=0x%lx (expected 0x%x) · refused\n",
+                   (unsigned long)badge, BADGE_ORCH_ANOMALY_EVENT);
+            seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+            continue;
+        }
+
         if (op != ORCH_OP_ANOMALY_EVENT) {
             printf("[anomaly-ext] unknown op=%lu · ignoring\n", (unsigned long)op);
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));

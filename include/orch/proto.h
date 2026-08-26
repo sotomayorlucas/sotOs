@@ -228,10 +228,17 @@ typedef struct orch_bootstrap_info {
     uint64_t  io_port_mid_slot;      /* 0x03F9-0x03FC · IER/IIR/LCR/MCR */
     uint64_t  uart_lsr_port_slot;    /* 0x03FD only · line status  · child-visible */
     uint64_t  io_port_hi_slot;       /* 0x03FE-0xFFFF */
-    /* Path D · EP that orch sends anomaly events on (badged BADGE_ORCH_ANOMALY_EVENT=0xA004).
+    /* Path D · EP that orch sends anomaly events on, badged
+     * BADGE_ORCH_ANOMALY_EVENT so anomaly can tell an event from orch apart
+     * from one sent by anyone else holding a cap to its event endpoint. This
+     * comment CLAIMED that badge for a long time while root copied the cap
+     * unbadged: documentation that was not code, which is what §5's audit
+     * rule is about.
      * 0 if anomaly was not pre-spawned by root (A3-Phase-B disabled). */
     uint64_t  anomaly_event_ep_slot;
-    /* sotNet-γ Phase 3-A · Path D · EP that orch/synth.c sends SYNTH_REDIRECT events on.
+    /* sotNet-γ Phase 3-A · Path D · EP that orch/synth.c sends
+     * SYNTH_REDIRECT events on, badged BADGE_ORCH_SYNTH_EVENT for the same
+     * reason as the anomaly one above.
      * 0 if sotOs-net-synth was not pre-spawned by root (Phase 3-A disabled). */
     uint64_t  synth_event_ep_slot;
     /* procd PR 4 · notification cap that procd Signals after publishing
@@ -625,6 +632,13 @@ _Static_assert(sizeof(orch_sotfs_read_at_reply_t)  <= 120 * sizeof(long),
  * no legitimate sender uses badge 0. Root minting itself a badged copy is what
  * makes badge 0 mean "nothing arrived" and nothing else. */
 #define BADGE_PRINCIPAL_ROOT    0xA00F
+
+/* §5e · the two badges that were declared in root/main.c and never applied.
+ * They live here now for the reason §5b's does: a badge only means something
+ * if the RECEIVING dispatcher can compare it, and neither receiver could while
+ * the only definition was a #define inside root's main.c. */
+#define BADGE_ORCH_ANOMALY_EVENT 0xA004
+#define BADGE_ORCH_SYNTH_EVENT   0xA006
 
 /* sotNet-γ Phase 3-D-2 · operator-driven synth redirect trigger.
  * sotShell command `synth-trigger <dst_ip> <dst_port>` synthesizes a Tier 2
