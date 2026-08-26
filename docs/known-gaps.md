@@ -571,9 +571,66 @@ Cross-process delegation happens in exactly three files — `src/root/main.c`,
 writes (`src/lucas/client_setup.c:92`, `src/orch/fork.c:1017`). Any new file in
 either set is a new authority edge.
 
-### 5a · OPEN · the full-range IOPort cap is re-delegated one hop past orch
+### 5a · FIXED · the full-range IOPort cap was re-delegated one hop past orch
 
-> **Attempted and reverted, with the design validated and the blocker located.**
+**Landed on the second attempt, after the thing that blocked the first turned out
+not to be about I/O ports at all.**
+
+The port space is now cut into five disjoint caps — `0x0000-0x03F7`, `0x03F8`,
+`0x03F9-0x03FC`, `0x03FD`, `0x03FE-0xFFFF`. Orch receives all five and routes
+each access through `orch_io_cap_for_port(port)`; there is deliberately no "the
+IOPort cap" any more, so a port orch was never given resolves to 0 and the access
+fails at the call site instead of succeeding quietly. The old shape could not
+express "not allowed" at all. A child receives exactly two.
+
+```
+EMITE    · los 5 rangos disjuntos
+DOS      · sotOs-shell recibe exactamente 2 puertos
+CERO     · ningún otro binario nativo recibe puertos
+DENIEGA  · 6/6 sondas negativas rechazadas
+FUNCIONA · la consola respondió · leer 0x3FD y 0x3F8 sigue andando
+```
+
+The quantitative invariant is printed as a number on purpose: *"the shell still
+works"* is compatible with handing it 65536 ports, which is how the old grant
+survived so long. A regression shows up as `ports=65536`.
+
+**What actually blocked it, and what fixed it.** The first attempt bricked the
+boot: orch's arena died on its *first* retype with `err=8` (`DeleteFirst`)
+against a 32 MiB untyped it believed pristine, and the abort surfaced inside a
+sotbox spawn, ten screens from the cause. Three placements of the issuing code
+were tried and all failed — after the delegation, before it, and issuing straight
+into orch's CSpace at zero cost to root.
+
+The cause is structural and has nothing to do with ports: **a delegated untyped
+can arrive with children.** Root copies it while it is pristine —
+`seL4_CNode_Copy` checks `ensureNoChildren` at *copy* time — and root's allocman
+may retype out of it afterwards to grow its own CSpace. Five extra IOPort caps
+shifted root's allocation pattern just enough to make that happen.
+
+So the fix was to make it observable. `orch_bootstrap_init` now probes each arena
+untyped before trusting it: retype one 4 KiB frame at offset 0, delete it again.
+That is exactly the operation that fails, so it cannot pass at boot and fail
+later for the same reason. A poisoned untyped is named and excluded rather than
+being fatal:
+
+```
+[orch] ARENA UNTYPED POISONED · ut=23 szbits=25 err=8 · it already has children · EXCLUDED
+[orch] arena pool ready · 7 arenas free
+```
+
+With that, the boot survives and 5a lands. **The cost is real and is not hidden:
+the pool comes up with 7 arenas instead of 8**, so sotbox teardown capacity is
+reduced by one. The probe contains the hazard; it does not remove it. Root
+retyping from memory it has already delegated is still a live defect, now with a
+name and a boot-time line instead of a crash somewhere else.
+
+Measured after: smoke `PASS=29 MISSING=24`, unchanged modulo the documented flake
+set, and both capability gates pass.
+
+The original finding follows.
+
+> **First attempt, kept for the reasoning.**
 > The narrowing was implemented, measured working, and then backed out because it
 > broke the boot in a way that is *not* about I/O ports. What follows is what a
 > second attempt needs to know, so it does not rediscover any of it.
