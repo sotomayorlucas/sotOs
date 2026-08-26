@@ -170,8 +170,15 @@ if [ -z "$WBIG" ]; then
 echo "  JOURNALÓ  · $WBIG"
 
 echo "[blob-trunc] apagado limpio (checkpoint+flush)…"
+# EL PRIMER CARÁCTER SE CONSUME · sotshell cierra su demo horneado en un bucle
+# de idle-poweroff que llama serial_getchar(); el primer byte pone got_input y
+# se descarta al entrar a la consola de operador (src/sotshell/main.c). Mandar
+# 'poweroff\n' directo deja 'oweroff' como comando -- medido en el gate de
+# heap-leak: 'interactive input detected'=1, 'oweroff'=3, y ningún apagado.
+printf '\n' >&3
+waitfor 'operator console' "$OUT/boot1.log" 240 || true
 printf 'poweroff\n' >&3
-if waitfor 'POWEROFF · WAL checkpoint' "$OUT/boot1.log" 60; then
+if waitfor 'POWEROFF · WAL checkpoint' "$OUT/boot1.log" 90; then
     echo "  APAGÓ     · $(LC_ALL=C grep -ao 'POWEROFF[^|]\{0,45\}' "$OUT/boot1.log" | tail -1)"
 else
     echo "INCONCLUSIVE · no hubo apagado limpio · sin checkpoint+flush esto"

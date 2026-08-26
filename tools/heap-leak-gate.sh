@@ -82,20 +82,39 @@ boot() {   # boot <n> · arranca, espera LISTEN, apaga LIMPIO
     if [ "$ok" -ne 0 ]; then
         exec 3>&- 2>/dev/null; kill "$qpid" 2>/dev/null; wait "$qpid" 2>/dev/null
         return 1; fi
-    sleep 2
-    # Apagado LIMPIO · un kill dejaría la caché de bloques sin volcar y el
-    # bitmap del disco atrasado, que es una fuente de variación DISTINTA de la
-    # que se está midiendo.
+
+    # APAGADO LIMPIO · un kill deja la caché de bloques sin volcar y el bitmap
+    # del disco atrasado, que es una fuente de variación DISTINTA de la que se
+    # mide -- y de hecho la primera versión de este gate midió eso: los tres
+    # arranques leyeron used=0 y el gate dio PASS sin haber medido nada.
+    #
+    # EL PRIMER CARÁCTER SE CONSUME. sotshell termina su demo horneado en un
+    # bucle de idle-poweroff que llama serial_getchar(); el primer byte que
+    # llega pone got_input y lo tira para entrar a la consola de operador
+    # (src/sotshell/main.c). Mandar 'poweroff\n' de una deja 'oweroff' como
+    # comando -- medido: 'interactive input detected'=1, 'oweroff'=3.
+    #
+    # Va un '\n' de despertar primero. Se manda YA, sin esperar: queda en el
+    # buffer del serial y lo consume el getchar cuando corresponde, en vez de
+    # depender de acertarle a la ventana de ~5 s del countdown.
+    printf '\n' >&3
+    local j
+    for j in $(seq 1 240); do
+        LC_ALL=C grep -qa 'operator console' "$slog" 2>/dev/null && break
+        kill -0 "$qpid" 2>/dev/null || break
+        sleep 1
+    done
     printf 'poweroff\n' >&3
-    for i in $(seq 1 60); do
-        LC_ALL=C grep -qa 'POWEROFF · WAL checkpoint' "$slog" 2>/dev/null && break
+    local off=1
+    for j in $(seq 1 90); do
+        LC_ALL=C grep -qa 'POWEROFF · WAL checkpoint' "$slog" 2>/dev/null && { off=0; break; }
         kill -0 "$qpid" 2>/dev/null || break
         sleep 1
     done
     sleep 2
     exec 3>&- 2>/dev/null
     kill "$qpid" 2>/dev/null; wait "$qpid" 2>/dev/null
-    return 0
+    [ "$off" -eq 0 ] && return 0 || return 2   # 2 = arrancó pero NO apagó limpio
 }
 
 # El patrón se arma con dos mitades para que la cadena que se grepea no aparezca
@@ -110,11 +129,23 @@ used_of() {  # used_of <n> · el used heredado que imprimió ese arranque
 declare -a U
 for n in $(seq 1 "$BOOTS"); do
     echo "[heap-leak] arranque $n/$BOOTS…"
-    boot "$n" || {
+    boot "$n"; brc=$?
+    if [ "$brc" -eq 1 ]; then
         echo "INCONCLUSIVE · el arranque $n nunca llegó a LISTEN."
         LC_ALL=C grep -ao "\[sotfs\][^|]\{0,60\}" "$OUT/boot$n.log" 2>/dev/null \
           | tail -3 | sed 's/^/               /'
-        exit 2; }
+        exit 2
+    elif [ "$brc" -eq 2 ]; then
+        echo "INCONCLUSIVE · el arranque $n no apagó limpio (sin checkpoint+flush)."
+        echo "               Sin volcar la caché de bloques el bitmap del disco"
+        echo "               queda atrasado y el used heredado del arranque"
+        echo "               siguiente mide ESO, no la fuga. La primera versión"
+        echo "               de este gate no lo comprobaba y leyó used=0 tres"
+        echo "               veces, dando PASS sin medir nada."
+        LC_ALL=C grep -ao "\(scripted demo complete\|interactive input detected\|operator console\)" \
+          "$OUT/boot$n.log" 2>/dev/null | sort | uniq -c | sed 's/^/                 /'
+        exit 2
+    fi
     u=$(used_of "$n")
     if [ -z "${u:-}" ]; then
         echo "INCONCLUSIVE · el arranque $n no imprimió el used heredado."
