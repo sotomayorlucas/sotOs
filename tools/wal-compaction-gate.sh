@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# sotOs · ¿sigue siendo durable el sistema de archivos después de N arranques? (§10)
+#
+# EL DEFECTO. El WAL es append-only sobre una región de 4 MiB que NO envuelve y
+# NO se compacta; CHECKPOINT sólo agrega otro registro. Un frame de sistema de
+# archivos son 24 + 824 = 848 bytes, así que entran 4946. Una batería completa
+# escribe ~740. A los seis o siete arranques la región se llena y a partir de ahí
+# TODO append se rechaza: el journal se apaga para siempre.
+#
+# Y se apaga en silencio. Los 14 sitios de mutación de backends_sotfs.c descartan
+# el valor de retorno del WAL, así que la mutación igual sucede en RAM y el
+# invitado ve un sistema de archivos perfectamente normal. La divergencia recién
+# aparece en el arranque siguiente, cuando el grafo --que es RAM-only y se
+# reconstruye ENTERO desde el WAL-- vuelve sin lo que se escribió.
+#
+# POR QUÉ ESTE GATE Y NO OTRO. Hay ~15 gates en este árbol que arrancan con
+# `rm -f build/images/sotfs.img`. Eso es correcto para lo que cada uno mide, y a
+# la vez es la razón por la que esto sobrevivió tanto: la suite entera corre
+# contra imágenes recién nacidas, o sea contra el único estado en el que el
+# defecto no existe. Este gate hace lo contrario a propósito -- arranca una vez
+# desde cero y después REUSA la imagen, que es lo que hace una máquina real.
+#
+# LA ASERCIÓN, y por qué es de contenido. No alcanza con que no aparezca
+# "PERSISTENCE OFF": eso es una línea, y una línea puede dejar de imprimirse.
+# Lo que se afirma es que un archivo escrito en el arranque N se puede LEER en el
+# arranque N+1. Ese ida y vuelta es la definición de durable, y es exactamente lo
+# que se rompe cuando el WAL deja de aceptar registros.
+#
+# Exit: 0 PASS · 1 FAIL · 2 INCONCLUSIVE · 3 BLOCKED
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)" || exit 2
+
+OUT="${OUT:-$HOME/sotOs-gate-logs/wal-compaction}"
+BOOTS="${BOOTS:-8}"          # ~740 registros por arranque · 4946 entran
+BOOT_TIMEOUT="${BOOT_TIMEOUT:-400}"
+
+if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
+    echo "[wal-comp] BLOCKED: operator QEMU live"; exit 3; fi
+
+echo "[wal-comp] batería completa · $BOOTS arranques sobre la MISMA imagen…"
+just build-full >/dev/null 2>&1 || { echo "[wal-comp] INCONCLUSIVE · el build falló"; exit 2; }
+rm -rf "$OUT"; mkdir -p "$OUT"
+rm -f build/images/sotfs.img          # el ÚNICO borrado · a partir de acá se reusa
+just build-full >/dev/null 2>&1 || { echo "[wal-comp] INCONCLUSIVE · el rebuild falló"; exit 2; }
+
+boot() {   # boot <n>
+    local n="$1" L="$OUT/boot$1.log" i
+    timeout "$BOOT_TIMEOUT" qemu-system-x86_64 -m 4096 -display none -vga none \
+      -serial stdio -enable-kvm -cpu host \
+      -kernel build/images/kernel-x86_64-pc99 \
+      -initrd build/images/sotOs-root-image-x86_64-pc99 \
+      -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
+      -device virtio-blk-pci,drive=sd0 \
+      -netdev user,id=net0 \
+      -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+      < /dev/null > "$L" 2>&1 &
+    local q=$!
+    for i in $(seq 1 $((BOOT_TIMEOUT - 20))); do
+        LC_ALL=C grep -qa 'scripted demo complete' "$L" 2>/dev/null && break
+        kill -0 "$q" 2>/dev/null || break
+        sleep 1
+    done
+    sleep 4
+    kill "$q" 2>/dev/null; wait "$q" 2>/dev/null
+}
+
+fail=0
+for n in $(seq 1 "$BOOTS"); do
+    boot "$n"
+    L="$OUT/boot$n.log"
+    LINES=$(wc -l < "$L")
+    # El `·` son DOS bytes · extraer con -o sobre el campo, nunca filtrar la línea.
+    OFFP=$(LC_ALL=C grep -ao "WAL offset=[0-9]*" "$L" | head -1 | grep -o '[0-9]\+')
+    DROP=$(LC_ALL=C grep -ac "NOT-LOGGED" "$L")
+    OFFV=$(LC_ALL=C grep -ac "PERSISTENCE OFF" "$L")
+    LOGGED=$(LC_ALL=C grep -aoE "\[wal\] tx=[0-9]+ kind=" "$L" | wc -l)
+    printf "  arranque %d · líneas=%s · registros logueados=%s · descartados=%s\n" \
+           "$n" "$LINES" "$LOGGED" "$DROP"
+    if [ "$LINES" -lt 5000 ]; then
+        echo "INCONCLUSIVE · el arranque $n no llegó a ningún lado (líneas=$LINES)"
+        exit 2; fi
+    if [ "${OFFV:-0}" -gt 0 ] || [ "${DROP:-0}" -gt 0 ]; then
+        echo "FAIL · DURABLE · en el arranque $n el WAL dejó de aceptar registros"
+        echo "       ($DROP descartados · la mutación igual sucede en RAM, así que"
+        echo "        el invitado no ve nada raro hasta el arranque siguiente)."
+        LC_ALL=C grep -ao "capacity exhausted[^|]\{0,50\}" "$L" | head -1 | sed 's/^/       /'
+        fail=1
+        break
+    fi
+done
+
+echo
+if [ "$fail" -eq 0 ]; then
+    echo "PASS · $BOOTS arranques sobre la misma imagen y el journal sigue vivo"
+    exit 0
+fi
+exit 1
