@@ -4876,8 +4876,24 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         if (strncmp(args, "list", 4) == 0 && (args[4] == '\0' || args[4] == ' ')) {
             return cmd_dns_list(orch_ep);
         }
-        if (strncmp(args, "install ", 6) == 0) {
-            const char *domain = args + 6;
+        /* sizeof-1, NO una constante a mano. Esto decia 6, y "install " son 8.
+         *
+         * El strncmp de 6 comparaba "instal" --que igual matchea-- y el +6
+         * dejaba el puntero sobre las dos ultimas eles: el dominio salia "ll"
+         * y el IP recibia "operator-c2.example.", que no es un IP. De ahi el
+         * "bad IP format" contra 192.168.99.7, que es perfectamente valido.
+         *
+         * Lo caro no fue el rechazo. cmd_dns_install devuelve -1, y el bucle
+         * del demo guionado corta con `if (ret < 0) break` --puesto ahi para
+         * que `quit` termine la corrida-- asi que UN argumento mal parseado
+         * truncaba la bateria en la entrada 30 de 60 y el arranque seguia
+         * imprimiendo "scripted demo complete". Todo lo de abajo dejo de
+         * correr: dns lookup, synth-trigger, stage7-demo, tls-probe, validate
+         * (el triple Tier-2), soak, fork-bomb, churn, hello-dyn, doom. Y 16
+         * chequeos del smoke pasaron a rojo permanente por eso, durante
+         * meses, leidos como "ruido de fondo de la suite". */
+        if (strncmp(args, "install ", sizeof("install ") - 1) == 0) {
+            const char *domain = args + sizeof("install ") - 1;
             const char *space = strchr(domain, ' ');
             if (!space) {
                 printf("usage: dns install <domain> <ip>\n");
@@ -4891,8 +4907,10 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
             const char *ip_str = space + 1;
             return cmd_dns_install(orch_ep, domain_buf, ip_str);
         }
-        if (strncmp(args, "lookup ", 7) == 0) {
-            const char *domain = args + 7;
+        /* Este estaba bien (7 == strlen("lookup ")), pero se escribe igual que
+         * el de arriba para que no haya que contar a mano para saberlo. */
+        if (strncmp(args, "lookup ", sizeof("lookup ") - 1) == 0) {
+            const char *domain = args + sizeof("lookup ") - 1;
             while (*domain == ' ') domain++;
             if (*domain == '\0') {
                 printf("usage: dns lookup <domain>\n");
@@ -5596,6 +5614,7 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
+    int demo_failed = 0;
     for (size_t i = 0; i < sizeof(demo_commands)/sizeof(demo_commands[0]); ++i) {
         /* cmd_sotinfo, cmd_list, cmd_sotnet, cmd_ls print their own sotos> prefix.
          * All other commands (promote, kill, quit, unknown) get it here. */
@@ -5618,8 +5637,33 @@ int main(int argc, char *argv[]) {
             printf("sotos> %s\n", dcmd);
         }
         int ret = run_command(orch_ep, dcmd);
-        if (ret < 0) break;   /* quit returned -1 */
+        /* SOLO `quit` corta la bateria, y `quit` tiene centinela propio.
+         *
+         * Esto era `if (ret < 0) break;` con el comentario "quit returned -1".
+         * quit no devuelve -1: devuelve SOTSHELL_QUIT_SIGNAL (-255). Asi que
+         * el corte lo disparaba CUALQUIER comando que devolviera negativo, y
+         * un argumento mal parseado en la entrada 30 se llevaba puestas las 30
+         * siguientes sin decir una palabra -- el arranque terminaba imprimiendo
+         * "scripted demo complete" igual. Medido: `dns install` rechazaba un IP
+         * valido por un off-by-two, y con eso dejaban de correr dns lookup,
+         * synth-trigger, stage7-demo, tls-probe, validate (el triple Tier-2),
+         * soak, fork-bomb, churn, hello-dyn y doom. Dieciseis chequeos del smoke
+         * quedaron en rojo permanente por eso.
+         *
+         * Un paso del demo que falla no es motivo para callar los otros treinta:
+         * se cuenta, se nombra, y la corrida sigue. El total al final es lo que
+         * convierte "un paso fallo" en algo que se puede ver de un vistazo. */
+        if (ret == SOTSHELL_QUIT_SIGNAL) break;
+        if (ret < 0) {
+            demo_failed++;
+            printf("[demo] paso %zu/%zu FALLO (rc=%d) · %s · la bateria sigue\n",
+                   i + 1, sizeof(demo_commands)/sizeof(demo_commands[0]),
+                   ret, dcmd);
+        }
     }
+    if (demo_failed)
+        printf("[demo] %d paso(s) del guion fallaron · el resto corrio igual\n",
+               demo_failed);
 
     /* PR 8 · STRESS · drive cmd_simreboot 10x to force multiple
      * CHECKPOINT epochs into the WAL and verify the userspace-only
