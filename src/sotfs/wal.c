@@ -60,6 +60,15 @@ static int             g_compacting;    /* re-entry guard for the append path  *
 
 static uint64_t wal_half_generation(uint64_t base);   /* defined with compaction */
 static void     prep_header(sotfs_wal_record_t *r, uint16_t kind, uint64_t tx);
+
+/* POR QUE FALLA UN ATTACH, contado por razon.
+ *
+ * El replay reporta "failed N" y ese N va de ~5% a ~55% de los registros
+ * segun el arranque. Todos salian como -28 con el comentario "out of mapping
+ * slots", que es UNA de las cinco causas posibles dicha como si fueran todas.
+ * Dos de las cinco son el guard nunca-alias, que es reciente (§10g), asi que
+ * saber cual domina decide si el problema es el guard o el log. */
+static uint32_t g_attach_why[6];
 static int      wal_try_compact(const char *why);
 static uint64_t        g_wal_seq = 1;  /* v2 outer header seq counter · 0 reserved as end-of-log anomaly */
 static int             g_initialised;
@@ -771,8 +780,11 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
              * on every target the record format is meant to outlive. */
             sotfs_wal_blkmap_ent_t e;
             memcpy(&e, rec->blob + (size_t)i * esz, esz);
-            if (sotfs_attach_block(g, fid, e.offset, e.length, e.disk_blk) == 0)
-                return -28;        /* ENOSPC · out of mapping slots */
+            sotfs_attach_why_t why = SOTFS_ATTACH_OK;
+            if (sotfs_attach_block(g, fid, e.offset, e.length, e.disk_blk, &why) == 0) {
+                if ((unsigned)why < 6) g_attach_why[why]++;
+                return -28;
+            }
             uint32_t fin = e.offset + e.length;
             if (fin > end) end = fin;
         }
@@ -885,8 +897,23 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
            g_tear_armed ? "empty" : "non-empty");
 #endif
 
-    printf("[wal] replay applied %u records · torn %u · failed %u · last_seq=%lu cursor=%lu\n",
+    printf("[wal] replay applied %u records · torn %u · failed %u · last_seq=%lu cursor=%lu@N",
            applied, torn, failed, (unsigned long)last_seq, (unsigned long)g_wal_cursor);
+    /* El desglose sale SOLO si hubo fallas, asi que un arranque sano no gana
+     * una linea mas. Cuando salga, dice cual de las cinco causas domina en vez
+     * de dejar que "failed N" se lea como "sin espacio". */
+    if (g_attach_why[SOTFS_ATTACH_BADARG] | g_attach_why[SOTFS_ATTACH_ALIAS_REPOINT] |
+        g_attach_why[SOTFS_ATTACH_ALIAS_NEW] | g_attach_why[SOTFS_ATTACH_NOSLOT] |
+        g_attach_why[SOTFS_ATTACH_MARK_FAILED]) {
+        printf("[wal] attach fallidos por razon · badarg=%u alias-repoint=%u "
+               "alias-new=%u sin-ranura=%u blk_mark=%u\n",
+               g_attach_why[SOTFS_ATTACH_BADARG],
+               g_attach_why[SOTFS_ATTACH_ALIAS_REPOINT],
+               g_attach_why[SOTFS_ATTACH_ALIAS_NEW],
+               g_attach_why[SOTFS_ATTACH_NOSLOT],
+               g_attach_why[SOTFS_ATTACH_MARK_FAILED]);
+        memset(g_attach_why, 0, sizeof(g_attach_why));
+    }
 
     /* OCCUPANCY, at the one moment an operator is looking.
      *

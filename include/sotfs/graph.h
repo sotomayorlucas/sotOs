@@ -104,8 +104,30 @@ int  sotfs_alloc_block(sotfs_graph_t *g, int file_id, uint32_t offset);
  *
  * Idempotent on (file_id, offset): re-attaching an existing mapping updates it
  * rather than claiming a second slot for the same byte range. */
+/* POR QUE FALLO UN ATTACH.
+ *
+ * sotfs_attach_block tiene CINCO caminos que devuelven 0 y el llamador no
+ * podia distinguirlos: el unico que hay traducia todos a -28 con el comentario
+ * "ENOSPC · out of mapping slots", que afirma una de las cinco causas sin
+ * haberla establecido. Medido, el replay del WAL falla entre el 5% y el 55% de
+ * sus registros con ese -28, asi que saber CUAL es el primer paso · y dos de
+ * las cinco causas son el guard nunca-alias, que es reciente (§10g). */
+typedef enum {
+    SOTFS_ATTACH_OK = 0,
+    SOTFS_ATTACH_BADARG,        /* g nulo, file_id <= 0 o disk_blk <= 0     */
+    SOTFS_ATTACH_ALIAS_REPOINT, /* (file_id,offset) ya mapeado · re-apuntarlo
+                                 * a este bloque lo robaria de otro mapeo   */
+    SOTFS_ATTACH_ALIAS_NEW,     /* mapeo nuevo · el bloque ya tiene dueno   */
+    SOTFS_ATTACH_NOSLOT,        /* sin ranuras de mapeo libres              */
+    SOTFS_ATTACH_MARK_FAILED,   /* sotfs_blk_mark se nego                   */
+} sotfs_attach_why_t;
+
+const char *sotfs_attach_why_name(sotfs_attach_why_t why);
+
+/* `why` puede ser NULL si al llamador no le importa. */
 int  sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
-                        uint32_t length, int disk_blk);
+                        uint32_t length, int disk_blk,
+                        sotfs_attach_why_t *why);
 void sotfs_free_inode(sotfs_graph_t *g, int id);
 /* POSIX delete-on-last-close support (defined in rewrite.c). */
 void sotfs_free_file_storage(sotfs_graph_t *g, int file_id);  /* free inode + blocks */

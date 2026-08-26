@@ -161,13 +161,31 @@ sotfs_alloc_block(sotfs_graph_t *g, int file_id, uint32_t offset)
 
 /* ── sotfs_attach_block ──────────────────────────────────────────────── */
 
+const char *sotfs_attach_why_name(sotfs_attach_why_t why)
+{
+    switch (why) {
+    case SOTFS_ATTACH_OK:            return "ok";
+    case SOTFS_ATTACH_BADARG:        return "badarg";
+    case SOTFS_ATTACH_ALIAS_REPOINT: return "alias-repoint";
+    case SOTFS_ATTACH_ALIAS_NEW:     return "alias-new";
+    case SOTFS_ATTACH_NOSLOT:        return "sin-ranura";
+    case SOTFS_ATTACH_MARK_FAILED:   return "blk_mark";
+    default:                         return "?";
+    }
+}
+
 int
 sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
-                   uint32_t length, int disk_blk)
+                   uint32_t length, int disk_blk, sotfs_attach_why_t *why)
 {
     int i, slot, free_slot = -1;
+    /* Cada salida por 0 pone su razon. El llamador traducia las cinco a -28
+     * con el comentario "out of mapping slots", que era una de ellas dicha
+     * como si fueran todas. */
+    sotfs_attach_why_t w = SOTFS_ATTACH_OK;
+    #define ATTACH_FAIL(reason) do { w = (reason); goto fail; } while (0)
 
-    if (g == NULL || file_id <= 0 || disk_blk <= 0) return 0;
+    if (g == NULL || file_id <= 0 || disk_blk <= 0) ATTACH_FAIL(SOTFS_ATTACH_BADARG);
     if (length > SOTFS_BLOCK_SIZE) length = SOTFS_BLOCK_SIZE;
 
     /* Idempotent on (file_id, offset).  A replayed block-map may name a range
@@ -199,11 +217,12 @@ sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
                     for (k = 0; k < SOTFS_MAX_BLOCKS; k++)
                         if (k != i && g->blocks[k].id != 0 &&
                             g->blocks[k].disk_blk == disk_blk)
-                            return 0;   /* caller reports it as a failed apply */
+                            ATTACH_FAIL(SOTFS_ATTACH_ALIAS_REPOINT);
                 }
                 g->blocks[i].length   = length;
                 g->blocks[i].disk_blk = disk_blk;
                 sotfs_blk_mark(disk_blk);
+                if (why) *why = SOTFS_ATTACH_OK;
                 return g->blocks[i].id;
             }
         } else if (free_slot < 0) {
@@ -226,9 +245,9 @@ sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
      * here instead of corrupting quietly, whatever the log says. */
     for (i = 0; i < SOTFS_MAX_BLOCKS; i++)
         if (g->blocks[i].id != 0 && g->blocks[i].disk_blk == disk_blk)
-            return 0;                         /* caller reports it as a failed apply */
+            ATTACH_FAIL(SOTFS_ATTACH_ALIAS_NEW);
 
-    if (free_slot < 0) return 0;              /* no mapping slots left */
+    if (free_slot < 0) ATTACH_FAIL(SOTFS_ATTACH_NOSLOT);
     slot = free_slot;
 
     /* CLAIM the bit rather than allocate one.  Normally it is already set (the
@@ -236,7 +255,7 @@ sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
      * for statfs.  On a bitmap that was zeroed -- a self-formatted region -- it
      * re-establishes ownership so a later alloc cannot hand the same block to
      * somebody else. */
-    if (sotfs_blk_mark(disk_blk) != 0) return 0;
+    if (sotfs_blk_mark(disk_blk) != 0) ATTACH_FAIL(SOTFS_ATTACH_MARK_FAILED);
 
     g->blocks[slot].id       = slot + 1;      /* 1-based id */
     g->blocks[slot].file_id  = file_id;
@@ -245,7 +264,13 @@ sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
     g->blocks[slot].disk_blk = disk_blk;
     if (slot + 1 > g->next_block_hint)
         g->next_block_hint = (slot + 1) % SOTFS_MAX_BLOCKS;
+    if (why) *why = SOTFS_ATTACH_OK;
     return g->blocks[slot].id;
+
+fail:
+    if (why) *why = w;
+    return 0;
+    #undef ATTACH_FAIL
 }
 
 /* ── free helpers ────────────────────────────────────────────────────── */
