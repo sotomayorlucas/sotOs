@@ -797,6 +797,19 @@ static void lazy_init(void)
                 if (g_sotfs.blocks[j].id != 0 &&
                     g_sotfs.blocks[j].disk_blk == g_sotfs.blocks[i].disk_blk) {
                     aliased++;
+                    /* NAME THE COLLIDING PAIR. A count says corruption
+                     * happened; it does not say between what, and the two
+                     * candidate causes (a history with holes, and a
+                     * compaction that mis-attributes a block) are told apart
+                     * only by which files are involved. First four only. */
+                    if (aliased <= 4)
+                        printf("[sotfs] ALIAS disk_blk=%d · fid=%d off=%u len=%u "
+                               "AND fid=%d off=%u len=%u\n",
+                               g_sotfs.blocks[i].disk_blk,
+                               g_sotfs.blocks[j].file_id, g_sotfs.blocks[j].offset,
+                               g_sotfs.blocks[j].length,
+                               g_sotfs.blocks[i].file_id, g_sotfs.blocks[i].offset,
+                               g_sotfs.blocks[i].length);
                     break;
                 }
         }
