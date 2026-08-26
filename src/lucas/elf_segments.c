@@ -291,8 +291,10 @@ int lucas_elf_reload_data(lucas_state_t *st,
  * a temporary loader-side mapping (sel4utils_dup_and_map).  seL4 hands out
  * zero'd frames, so BSS (memsz>filesz) needs no explicit zeroing.
  *
- * Rights: pages are mapped seL4_AllRights for D1 simplicity; ld-musl mprotects
- * text to R-X at runtime.  (Tightening load-time rights is a D2/D3 item.)
+ * Rights: derived from p_flags (PF_W -> ReadWrite, else CanRead). They used to
+ * be seL4_AllRights for every segment, which left a dynamic PIE's text
+ * writable and delegated W^X to the guest's own ld-musl. See the comment at the
+ * reservation below for why narrowing is safe here and what it does NOT cover.
  */
 int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
                            size_t elf_size, uint64_t base)
@@ -342,10 +344,33 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
                i, (unsigned long)seg_vaddr, (unsigned long)filesz,
                (unsigned long)memsz, res_size / 4096);
 
-        /* Reserve the page range at the fixed base. */
+        /* RIGHTS FROM p_flags, not seL4_AllRights · §5g of docs/known-gaps.md.
+         *
+         * Every PT_LOAD used to be reserved seL4_AllRights, so a dynamic PIE's
+         * TEXT was writable and W^X was delegated to the guest's own ld-musl --
+         * a guest that simply declines to mprotect keeps RWX text. The static
+         * loader never had the hole, so the policy depended on which path the
+         * same executable came in through, and a property that holds on one
+         * loader is not a property.
+         *
+         * It compounds with fork: a forked child maps RO cap-copies of the
+         * PARENT's text frames at the same vaddrs (orch/fork.c), and while the
+         * parent's own mapping stayed writable that was a live write channel
+         * from one sotbox into the instructions another is executing.
+         *
+         * Safe to narrow because the child's mapping is NOT how the bytes get
+         * in: the loop below copies through sel4utils_dup_and_map, a separate
+         * loader-side mapping of the same frame in orch's vspace. Nothing writes
+         * through the child's view during load.
+         *
+         * PF_X is deliberately not handled here. Execute-never on x86 is a page
+         * VMAttribute, not a cap right, so the no-execute half of W^X is a
+         * separate change and is NOT claimed by this one. */
+        const int seg_w = (ph[i].p_flags & 0x2 /* PF_W */) != 0;
+        seL4_CapRights_t seg_rights = seg_w ? seL4_ReadWrite : seL4_CanRead;
         reservation_t res = vspace_reserve_range_at(
             &st->client_vspace_abs, (void *)page_base, res_size,
-            seL4_AllRights, 1 /* cacheable */);
+            seg_rights, 1 /* cacheable */);
         if (res.res == NULL) {
             printf("[lucas] dyn seg %u · reserve_range_at(0x%lx,%zu) failed\n",
                    i, (unsigned long)page_base, res_size);
