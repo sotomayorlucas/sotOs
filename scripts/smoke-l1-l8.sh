@@ -96,8 +96,19 @@ declare -a CHECKS=(
   "sotFS-ε·mirror:\\[isolated\\] pid=. tier=2 · sotfs"
   # sotFS-ι·functor: deception functor transition log line (anomaly probe fires F_0→F_1)
   "sotFS-ι·functor:\\[functor\\] pid=. transition .* → F_"
-  # sotFS-γ·wal: WAL emitter fires for committed DPO rewrites (install is the first at boot)
-  "sotFS-γ·wal:\\[wal\\] tx=. kind=install"
+  # sotFS-γ·wal: WAL emitter fires for committed DPO rewrites.
+  #
+  # `tx=.` matched exactly ONE character and only ever passed by luck: it needed
+  # an install to land while the transaction counter was still single-digit.
+  # Block maps shifted the record order and the first install now runs at tx=14,
+  # so the check went MISSING while the emitter was working fine. It asserted the
+  # transaction id's WIDTH, which is nothing anyone meant to depend on.
+  #
+  # `blkmap` is accepted alongside `install` because a write's bytes are no
+  # longer journalled as content: a non-empty install emits a block map, and only
+  # a zero-length one still emits KIND_INSTALL. Either proves the same thing this
+  # check exists for -- that a committed DPO rewrite reached the WAL.
+  "sotFS-γ·wal:\\[wal\\] tx=[0-9]+ kind=(install|blkmap)"
   # virtio-blk Phase 2b: PCI discovery finds the virtio-blk device on bus 0
   "virtio-blk·discovery:\\[virtio-blk\\] FOUND at"
   # virtio-blk Phase 2c: virtqueue init + first block read succeeds
