@@ -121,10 +121,21 @@ Two scenarios captured live from a single QEMU/TCG boot — not mockups.
 ### Scenario A — in-host payload
 
 A 7-stage simulated attacker (`simulated_attacker.py`, unmodified) runs inside a sotBox.
-The attacker reports 7/7 stages as successful. The operator sees the truth: curvature alert
-fires at Stage 3 (ransomware-pattern writes), the functor flips F₀→F₁→F₂ silently,
-writes evaporate, and canary files serve fabricated content — the attacker's toolchain
-never notices.
+The attacker reports 7/7 stages as successful. The operator sees the truth: the functor
+flips F₀→F₁→F₂ silently, writes evaporate, and canary files serve fabricated content
+— the attacker's toolchain never notices.
+
+> **Correction, and it is about our own claim.** This paragraph used to say the
+> curvature alert fires at Stage 3. It cannot: Stage 3 is *writes*, and a write
+> does not move a single edge of the FS graph, so it moves curvature by exactly
+> zero. The stage whose shape the detector can see is Stage 4 (mass-delete).
+> On today's build it does not fire there either, and the reason is worth more
+> than the claim was: by Stage 4 the score engine has already put the box in
+> Tier 2 on its *second* delete, and a Tier-2 delete is dropped before it
+> reaches the graph · so the drain the detector needs to see never happens.
+> Two detectors race and the cheaper one wins by cutting off the other's input.
+> The rule and its budget are in `src/sotfs/graph_curvature.c`; what it does
+> catch is in `docs/known-gaps.md`.
 
 ![Scenario A — in-host payload LIVE CAPTURE](docs/captures/scenario-A-inhost-REAL.png)
 

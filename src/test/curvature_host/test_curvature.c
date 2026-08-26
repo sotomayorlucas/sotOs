@@ -423,9 +423,17 @@ int main(void)
         int de = mkdir_with(g, root, 12, ke);
         memset(&st, 0, sizeof(st));
         observe(g, &st, 5, 1, &o);
-        int exentos = 0;
-        for (int i = 0; i < 5; ++i) { cut(g, de, ke[i]); observe(g, &st, 5, 1, &o); exentos += o.fired; }
+        int exentos = 0, corrida_exenta = 0;
+        for (int i = 0; i < 5; ++i) {
+            cut(g, de, ke[i]); observe(g, &st, 5, 1, &o);
+            exentos += o.fired; corrida_exenta = o.run;
+        }
         ok("un pid exento drena sin levantar alerta", exentos == 0);
+        /* La exencion suprime el DISPARO, no la medicion: el drenaje de un
+         * package manager tiene que seguir en el log, etiquetado. Sin esto,
+         * la distribucion benigna --lo unico contra lo que se puede defender
+         * un umbral-- desaparece de la evidencia. */
+        ok("...pero la corrida se sigue midiendo igual", corrida_exenta == 5);
     }
 
     /* --- 12. Regla 1 · otro sotbox committeando en el medio no corta la cadena -- */

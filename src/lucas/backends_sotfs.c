@@ -758,9 +758,16 @@ static void lazy_init(void)
         }
     }
 
-    /* sotFS-η · run initial curvature snapshot now that graph is live.
-     * This commit fires with mean_k ≈ 6 while g_last_mean_k ≈ 10,
-     * triggering the RANSOMWARE candidate rule (delta ≥ 2.0). */
+    /* sotFS-η · primer snapshot de curvatura, ahora que el grafo esta vivo.
+     *
+     * LO QUE DECIA ESTE COMENTARIO Y ERA IMPOSIBLE: "este commit dispara con
+     * mean_k ~ 6 contra g_last_mean_k ~ 10, o sea la regla RANSOMWARE". Es el
+     * PRIMER on_commit del arranque: g_have_baseline vale 0 y no hay contra que
+     * comparar, asi que ninguna regla podia entrar. Y es pid=0, que ademas
+     * esta exento por ser el propio honeypot sembrando la carnada.
+     *
+     * Lo que hace de verdad es fijar la linea de base y emitir el primer
+     * [graph-curvature]. */
     sotfs_graph_curvature_recompute_all(&g_sotfs);
     /* CURVATURE-AUTOPROMOTE · boot-time snapshot · pid=0 (system). */
     sotfs_graph_curvature_on_commit(0, "sotfs:init");  /* emit first [graph-curvature] line */

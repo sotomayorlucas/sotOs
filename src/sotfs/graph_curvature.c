@@ -264,10 +264,12 @@ void sotfs_drain_observe(sotfs_drain_state_t *st, uint32_t pid, int exempt,
     }
     st->prev_edges = edges; st->prev_sumdeg2 = sumdeg2; st->have_prev = 1;
 
-    /* pid 0 es el propio honeypot sembrando la carnada, y `exempt` es una caja
-     * de package manager: ninguno de los dos es un atacante. */
-    if (o.kappa_gone < 0 || exempt ||
-        pid < 1 || pid >= (uint32_t)SOTFS_DRAIN_MAX_PID) {
+    /* La cadena se sigue SIEMPRE, tambien para los pid exentos y para el pid 0.
+     * Suprimir la medicion junto con la alerta seria perder justo la
+     * distribucion benigna, que es lo unico que permite defender un umbral:
+     * el drenaje de un package manager tiene que quedar en el log, etiquetado,
+     * no borrado. Lo que la exencion suprime es el DISPARO, mas abajo. */
+    if (o.kappa_gone < 0 || pid >= (uint32_t)SOTFS_DRAIN_MAX_PID) {
         if (out) *out = o;
         return;
     }
@@ -288,7 +290,7 @@ void sotfs_drain_observe(sotfs_drain_state_t *st, uint32_t pid, int exempt,
     /* first_k, no kappa_gone: el umbral pregunta por el tamano del directorio
      * AL EMPEZAR el drenaje, y κ baja mientras se vacia. Una sola vez por
      * corrida · el drenaje sigue y no queremos una alerta por borrado. */
-    if (!st->announced[pid] && o.run >= SOTFS_DRAIN_RUN_MIN &&
+    if (!exempt && !st->announced[pid] && o.run >= SOTFS_DRAIN_RUN_MIN &&
         st->first_k[pid] >= SOTFS_DRAIN_HUB_MIN) {
         st->announced[pid] = 1;
         o.fired = 1;
@@ -373,9 +375,10 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
     /* Toda corrida de 2 o mas queda en el log aunque no dispare: es la unica forma
      * de conocer la distribucion benigna en vez de suponerla. */
     if (obs.run >= 2)
-        printf("[sotfs-θ] drenaje · pid=%u corrida=%d κ0=%d κ=%d op=%s\n",
+        printf("[sotfs-θ] drenaje · pid=%u corrida=%d κ0=%d κ=%d op=%s%s\n",
                (unsigned int)pid, obs.run, (int)obs.kappa_first,
-               (int)obs.kappa_gone, op_name);
+               (int)obs.kappa_gone, op_name,
+               curv_exempt ? " (exento)" : "");
 
     if (obs.fired) {
         printf("[sotfs-θ] RANSOMWARE candidate · %d borrados encadenados en un mismo "
@@ -401,16 +404,21 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
         static unsigned n_all, n_exempt;
         static int max_elig;
         static int max_run, max_run_k0; static unsigned max_run_pid;
+        static int max_run_ex, max_run_ex_k0;
         n_all++;
         if (curv_exempt) n_exempt++;
         if (g_have_baseline && !curv_exempt) {
             int d = (int)((g_last_mean_k - mean_k) * 1000.0);
             if (d > max_elig) max_elig = d;
         }
-        if (obs.run > max_run) {
+        if (!curv_exempt && obs.run > max_run) {
             max_run     = obs.run;
             max_run_k0  = (int)obs.kappa_first;
             max_run_pid = (unsigned int)pid;
+        }
+        if (curv_exempt && obs.run > max_run_ex) {
+            max_run_ex    = obs.run;
+            max_run_ex_k0 = (int)obs.kappa_first;
         }
         if ((n_all % 1024u) == 0u) {
             int alcanza = (max_run >= SOTFS_DRAIN_RUN_MIN &&
@@ -421,6 +429,12 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
                    n_all, n_exempt, max_run, max_run_k0, max_run_pid,
                    SOTFS_DRAIN_RUN_MIN, SOTFS_DRAIN_HUB_MIN,
                    alcanza ? "" : " · LA REGLA NO PUDO DISPARAR");
+            /* La corrida exenta mas larga es la que dice cuanto trabajo
+             * benigno tiene exactamente la misma forma que un ataque. Sin
+             * este numero, "el umbral separa bien" es una creencia. */
+            printf("[sotfs-θ] margen · la corrida exenta mas larga fue %d (κ0=%d) · "
+                   "trabajo benigno con la MISMA forma que la firma\n",
+                   max_run_ex, max_run_ex_k0);
             printf("[sotfs-θ] margen · regla retirada (caida de la MEDIA): mayor caida "
                    "no exenta = %d.%03d contra umbral 2.000 · por eso se retiro\n",
                    max_elig / 1000, (max_elig < 0 ? -max_elig : max_elig) % 1000);

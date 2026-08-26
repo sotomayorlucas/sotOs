@@ -2988,7 +2988,7 @@ nothing looks up a canary domain).
 ### The one real finding: a detector that cannot fire
 
 `sotFS-θ·trigger` was the only permanent red that was **not** a stale
-assertion. The marker exists (`graph_curvature.c:246`), the rule is compiled,
+assertion. The marker existed, the rule was compiled,
 and it never triggers. Measured over one full-battery boot, 1024 commits:
 
 ```
@@ -3019,17 +3019,106 @@ creates from a box that is **not** exempt · and moved the mean by less than
 the exemption is not involved at all: `exentos=65` equals `pid0=65`, so
 `sotfs_curvature_exempt()` never fired once.
 
-**What was done.** The check now declares its precondition as the fixture that
-does not exist (`sotos> ransomware-demo`), so it reads *not exercised* today
-and re-arms itself the day someone writes one · conditioning it on its own
+**First attempt, and it was not enough.** The check declared its precondition as
+a fixture that did not exist (`sotos> ransomware-demo`), so it read *not
+exercised* instead of *failed*. That was honest · conditioning it on its own
 marker would have made a check that can never fail, which is worse than a
-permanent red, because at least the red was annoying. And
-`graph_curvature.c` now prints the rule's headroom once per boot:
+permanent red · but it traded a red that could not fire for a grey that could
+not either. What actually fixed it is below.
+
+### The fix: stop averaging
+
+The diagnosis above stops one step short. "The threshold became unreachable
+when the graph grew" invites the wrong repair · lower the threshold · and that
+repair does not work, because the quantity keeps shrinking as the graph keeps
+growing. Write the algebra out and the real problem is visible. Deleting a leaf
+from a directory of degree `a`, on a tree (no triangles, which is what a
+filesystem is), moves the mean by
 
 ```
-[sotfs-θ] margen · 1024 commits, 65 exentos · mayor caida no exenta = 0.199
-          · umbral 2.000 · LA REGLA NO PUDO DISPARAR
+caida = (2a - m - 2) / (E - 1)          m = media previa, E = aristas
 ```
+
+That is **O(1/E)**. It is not miscalibrated, it is *diluted*: the affected edge's
+contribution is averaged over 2047 unaffected ones. To reach 2.0 at E=2048 you
+need a directory of roughly a thousand entries. Any threshold you pick dies the
+next time the graph grows.
+
+So the rule stopped averaging. The curvature of the edge that was **removed**
+comes back exactly from two aggregates the hook can already compute, without
+changing its signature and without knowing which inode was touched. If the
+removed edge joined vertices of degree `a` and `b`:
+
+```
+ΔΣdeg² = (a-1)² - a² + (b-1)² - b² = -2(a + b - 1)
+  =>  κ = a + b - tri - 2 = (-ΔΣdeg² / 2) - 1 - tri
+```
+
+On a tree the equality is exact; with triangles the recovered value is κ+tri, an
+upper bound. And that is where the actual signature appears: **emptying one
+directory lowers its degree by one at a time**, so the curvatures of the edges
+that leave form a chain `k, k-1, k-2, ...`. Scattered deletes across the tree do
+not form that chain. That distinction is precisely what an average over every
+edge cannot see, and it is scale-free · it does not care how big the graph got.
+
+**The thresholds are set against a budget, not by eye.** The anomaly engine
+scores consecutive unlinks 2, 4, 6, 8, 10, 12, so a box starting from a clean
+score crosses T2=40 on its **sixth** delete · and at Tier 2 `backends_sotfs.c`
+drops the unlink *before* `sto_local_begin`, so there is no commit and the
+curvature hook never runs. The detector has five deletes to decide in. Hence
+`SOTFS_DRAIN_RUN_MIN = 3`, with `SOTFS_DRAIN_HUB_MIN = 4` on the first κ of the
+run so that `rm` of three files from a three-file directory is not an alert.
+
+**Rule 2 (LATERAL) was retired**, not retuned: κ = dx + dy - tri - 2 with
+dx ≥ 1+tri and dy ≥ 1+tri gives κ ≥ tri ≥ 0, so a rule that fires on
+κ < -1.0 is demonstrably dead code. Fixed as a host test (`test_curvature.c`
+case 8: min κ = 1.0 over 259 edges of 12 graphs built with chords).
+
+**What is verified, and where.** The whole rule runs on the host with plain
+`cc`, no seL4 and no QEMU · `just test-curvature-unit`, cases 9 to 12: the
+identity the local κ comes from, the drain that fires, and four benign shapes
+that must not (deletes scattered across four directories, a small directory
+emptied, an exempt pid, and another sotbox committing in between). 25 asserts.
+
+**And the gate can fail again.** The fixture that performs the signature was
+already in the tree under another name: `anomaly-test` deletes six files in a
+row from `/tmp` (`st_b0..b5`). Four reach the graph before the score engine
+promotes it to Tier 2, which is one more than the rule needs.
+
+### What this still does not catch, stated plainly
+
+`simulated_attacker.py` · the script the README's Scenario A figure is built
+from · does **not** fire the new rule either, and the reason is more
+interesting than the old bug. Its Stage 4 mass-delete is exactly the right
+shape, but by then it has read credentials twice and written six files, so its
+score is ~35 before the first delete. Two deletes take it to 41: Tier 2, and
+the third delete is dropped before it can reach the graph. The run stops at 2.
+
+**Two detectors race, and the cheaper one wins by cutting off the other's
+input.** That is not a defect to paper over · where the score engine is already
+confident, a second alert adds nothing. The curvature rule earns its place in
+the opposite case: a box that goes straight for the documents without first
+tripping anything the counter weighs. Whether real attacker traffic looks like
+that is an open question this tree cannot answer by itself.
+
+The corollary is a constraint on any future rule here: **no rule that needs
+more than five graph-touching destructive ops can ever fire**, because the
+containment engine will have silenced its own subject first. Any proposal in
+this area has to state its budget before its threshold.
+
+**Instrument, kept and rewritten.** `graph_curvature.c` still prints the rule's
+headroom once per boot, now measuring the rule that exists:
+
+```
+[sotfs-θ] margen · 1024 commits, 65 exentos · corrida de drenaje mas larga
+          no exenta = N (κ0=K pid=P) · umbral corrida>=3 κ0>=4
+[sotfs-θ] margen · regla retirada (caida de la MEDIA): mayor caida no exenta
+          = 0.199 contra umbral 2.000 · por eso se retiro
+```
+
+The second line is the retired rule's epitaph: it keeps measuring what it would
+have needed, so the claim "it could not fire" stays checkable rather than
+becoming folklore.
 
 ### Newly visible: replay drops a third of its records
 
@@ -3145,11 +3234,13 @@ free path is not yet identified and is the next measurement.
 and B or whether there are more sources. The refusal line names the pair now, so
 the way to find out is to widen the sample rather than to reason about it.
 
-**Still open, and now with numbers:** the ransomware rule needs a fixture that
-performs its signature, and a threshold that is relative to the current mean
-rather than an absolute constant · otherwise it will drift back out of reach
-the next time the graph grows. The same argument applies to Rule 2 (LATERAL,
-`min_κ < -1.0`), which was not measured here.
+**Cerrado, y no como decia aca.** Este parrafo pedia "un umbral relativo a la
+media actual" y eso tampoco hubiera funcionado: la caida es O(1/E) sea cual sea
+la escala contra la que se la mida, asi que ningun umbral sobre la MEDIA
+sobrevive al crecimiento del grafo. El arreglo fue dejar de promediar · ver
+*The fix: stop averaging* mas arriba. Y sobre Rule 2, "no se midio aca" era
+generoso: κ ≥ tri ≥ 0 la hacia inalcanzable por construccion, o sea codigo
+muerto demostrable, no una regla sin medir. Se retiro.
 
 ## Reproducing
 

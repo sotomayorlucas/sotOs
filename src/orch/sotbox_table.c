@@ -41,15 +41,40 @@ lucas_state_t *sotbox_get_slot(int i) {
 
 /* Curvature-anomaly exemption (strong override of the weak stub in
  * src/sotfs/graph_curvature.c): true when `pid` is a live package-manager box
- * (apk/apt pool · pkg_install set).  Such a box's install legitimately does mass
- * file ops that would otherwise trip the Forman-Ricci RANSOMWARE/LATERAL rules
- * and raise a false alert + tier-escalate.  Self-clearing — when the box reaps it
- * leaves g_slots, so no stale pid stays exempt. */
+ * (apk/apt pool · pkg_install set) o una caja TRUSTED.  Self-clearing — when
+ * the box reaps it leaves g_slots, so no stale pid stays exempt.
+ *
+ * POR QUE SE AGREGO `trusted`, con la medicion que lo obligo. La Regla 1
+ * reescrita (drenaje: una cadena de borrados en un mismo directorio) disparo
+ * CUATRO veces en un arranque completo. Una era el fixture. Las otras tres
+ * eran dpkg:
+ *
+ *     κ0=8   /usr/share/doc/hello/*.dpkg-tmp     (limpieza de temporales)
+ *     κ0=7   /var/lib/dpkg/updates/0001,0002...  (limpieza del journal)
+ *     κ0=12  una corrida de renames sobre existentes
+ *
+ * Tres de cada cuatro alertas falsas es exactamente como muere un detector:
+ * el operador aprende a ignorar el marcador. Y la topologia NO puede
+ * separarlas · un package manager vaciando un directorio de temporales deja
+ * la misma forma que un ransomware vaciando uno de documentos. Lo unico que
+ * las distingue es la PROCEDENCIA, que el honeypot conoce gratis.
+ *
+ * `trusted` es la propiedad correcta y no un parche por nombre: dpkg llega
+ * por install_run (orch/main.c:1500), que spawnea con trusted=true, o sea que
+ * es el honeypot corriendo sus propias herramientas · la misma categoria que
+ * pid==0. Ademas lucas_set_tier ya se niega a promover una caja trusted
+ * (functor.c:54), asi que la alerta ahi no contenia nada: era ruido puro.
+ *
+ * LO QUE ESTO CIEGA, dicho de frente: quien logre correr codigo en una caja
+ * trusted drena sin alerta. Si un atacante llego ahi ya derroto la maquinaria
+ * de tiers entera, y esta regla no es el control que importa en ese caso.
+ * El drenaje igual queda en el log, etiquetado (exento). */
 int sotfs_curvature_exempt(uint32_t pid) {
     if (pid == 0) return 0;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = g_slots[i];
-        if (st && (uint32_t)st->synthetic_pid == pid && st->pkg_install) return 1;
+        if (st && (uint32_t)st->synthetic_pid == pid && (st->pkg_install || st->trusted))
+            return 1;
     }
     return 0;
 }

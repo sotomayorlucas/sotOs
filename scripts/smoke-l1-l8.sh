@@ -13,8 +13,16 @@
 
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LOG="$(mktemp -t sotos-smoke-XXXXXX.log)"
-trap 'rm -f "$LOG"' EXIT
+LOG="${SMOKE_LOG:-$(mktemp -t sotos-smoke-XXXXXX.log)}"
+# El log del arranque es la unica evidencia de por que un gate fallo, y esta
+# receta lo borraba siempre: diagnosticar un rojo obligaba a re-arrancar la
+# maquina para volver a mirarlo. SMOKE_KEEP_LOG=1 lo conserva y avisa donde,
+# y SMOKE_LOG=<ruta> lo pone en un lugar fijo.
+if [[ -z "${SMOKE_KEEP_LOG:-}" ]]; then
+  trap 'rm -f "$LOG"' EXIT
+else
+  trap 'echo "log del arranque conservado en $LOG" >&2' EXIT
+fi
 
 KERNEL="$ROOT/build/images/kernel-x86_64-pc99"
 INITRD="$ROOT/build/images/sotOs-root-image-x86_64-pc99"

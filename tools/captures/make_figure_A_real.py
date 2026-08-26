@@ -8,6 +8,17 @@ Honest scope: on this branch the honey-cred / phantom-C2 / DNS-phantom net paths
 were NOT wired, so the malware visibly saw ENOENT / timeout for those — shown as-is.
 The deception that DID fire: anomaly-ext score→tier promotion, functor F_0→F_1→F_2,
 synthetic fork (no real TCB), and the Forman-Ricci RANSOMWARE curvature alert.
+
+RESERVA SOBRE LA LINEA DE CURVATURA (2026-08-26). El log de esa captura no esta
+en el arbol (era build/capture-inhost-serial.log en feat/wine-m1-loader), asi
+que no se puede reproducir ni desmentir desde aca. Lo que SI se puede afirmar
+del arbol de hoy: la regla que producia esa alerta --caida de la MEDIA de kappa
+>= 2.0-- se retiro por inalcanzable, y el Stage 3 que la figura conecta con
+ella son WRITES, que no mueven ni una arista del grafo. O sea que, con este
+codigo, esa linea no sale de ese stage. Si se rehace la captura, hay que
+rehacer tambien este panel: el marcador nuevo es
+  [sotfs-theta] RANSOMWARE candidate - N borrados encadenados ...
+y lo dispara el borrado masivo del Stage 4, no la escritura del Stage 3.
 """
 import os
 import make_figures as mf
