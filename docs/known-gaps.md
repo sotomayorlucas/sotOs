@@ -1893,6 +1893,27 @@ own shutdown. It does now.
   They replay correctly *today* because their live call sites are root-parented
   or the block map now creates the path itself, but that is a property of the
   call sites, not of the format.
+
+- **`lucas_seed_baked_wineprefix` journals nothing, and the gate cannot see it.**
+  Verified: **zero** `sotfs_wal_log_*` calls in the function, against five kinds
+  of mutation — `sotfs_rewrite_mkdir` of `/.wine` (mode 0700), an unlink and a
+  create_file per hive, and a `sotfs_file_write` of the hive bytes. It uses the
+  plain `sotfs_file_write`, not `_mapped`, so it cannot even collect a map to
+  journal. Every 4 KiB it writes claims a bit in the persistent bitmap that no
+  record will ever name.
+
+  `heap-leak-gate.sh` reports `orphaned=0` anyway, and that is not the gate being
+  wrong — the seeding is gated on `if (baked)` in `src/orch/main.c`, an explicit
+  `ORCH_OP_WINE_BAKED` mode a normal boot never enters. So this is latent, not
+  live: **stage the wine subset and turn baked mode on, and the per-boot leak
+  comes back**, plus the hives themselves vanish on reboot (the `/.wine`
+  directory survives only by accident, rebuilt at mode 0755 by the `mkdir -p`
+  record its children emit, not the 0700 this asked for).
+
+  It is the one region of the sweep whose sites are all still `missing-journal`,
+  and its fix needs path-keyed records rather than the numeric-parent kinds: the
+  parent here is `/.wine`'s inode, not the root, so the naive record would carry
+  exactly the unstable key §10c is about.
 - **`VIRTIO_BLK_T_FLUSH` is still not negotiated** (see §9).
 
 ## Reproducing
