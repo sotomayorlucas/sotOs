@@ -178,6 +178,29 @@ sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
     for (i = 0; i < SOTFS_MAX_BLOCKS; i++) {
         if (g->blocks[i].id != 0) {
             if (g->blocks[i].file_id == file_id && g->blocks[i].offset == offset) {
+                /* THE NEVER-ALIAS RULE APPLIES HERE TOO, and it did not.
+                 *
+                 * This branch re-pointed an existing mapping at whatever
+                 * disk_blk the record named, without asking whether anyone
+                 * else already named it -- so the guard below could be
+                 * walked straight past by any record that happened to hit
+                 * an (file_id, offset) pair the graph already had.
+                 *
+                 * Measured when §10g's compaction landed: aliased went 0 -> 1
+                 * on the first boot that replayed a compacted image and
+                 * settled at 2, with the colliding pairs both of the shape
+                 * `off=0 len=6` against a full-length mapping. A count alone
+                 * would not have found this; naming the pair did.
+                 *
+                 * Re-pointing at the SAME block is the ordinary idempotent
+                 * case and stays allowed. */
+                if (g->blocks[i].disk_blk != disk_blk) {
+                    int k;
+                    for (k = 0; k < SOTFS_MAX_BLOCKS; k++)
+                        if (k != i && g->blocks[k].id != 0 &&
+                            g->blocks[k].disk_blk == disk_blk)
+                            return 0;   /* caller reports it as a failed apply */
+                }
                 g->blocks[i].length   = length;
                 g->blocks[i].disk_blk = disk_blk;
                 sotfs_blk_mark(disk_blk);
