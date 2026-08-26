@@ -295,6 +295,25 @@ static unsigned g_ctl_pool_frames, g_ctl_scanout_frames;
 
 static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps, uintptr_t *out_va)
 {
+    /* DROP is the teardown half and carries no capability. It exists because an
+     * IPC cap transfer makes a SIBLING, not a child: orch cannot revoke away
+     * what it handed us, so the frames stay live for the kernel until WE delete
+     * them, and orch's allocator runs dry (see include/orch/wl_ctl.h). */
+    if (op == WL_CTL_POOL_DROP && len >= 3) {
+        seL4_Word id = seL4_GetMR(1), n = seL4_GetMR(2);
+        if (ncaps != 0 || id >= WL_MAX_POOLS || n > WL_POOL_SLOTS) return 22;
+        for (seL4_Word i = 0; i < n; ++i) {
+            seL4_CPtr slot = (seL4_CPtr)WL_POOL_SLOT(id, i);
+            seL4_X86_Page_Unmap(slot);
+            seL4_CNode_Delete(WL_CNODE, slot, WL_CNODE_D);
+        }
+        g_ctl_pool_frames -= (g_ctl_pool_frames < n) ? g_ctl_pool_frames : (unsigned)n;
+        printf("[wl-compositor] ctl drop pool=%lu · %lu frame(s) unmapped + deleted\n",
+               (unsigned long)id, (unsigned long)n);
+        *out_va = WL_POOL_VA(id);
+        return 0;
+    }
+
     if (ncaps != 1) {
         printf("[wl-compositor] ctl op=%lu with %u caps · refused\n",
                (unsigned long)op, ncaps);
@@ -387,14 +406,19 @@ int main(int argc, char *argv[])
          * -- the mapping would then fail far from here, on a frame that never
          * arrived. */
         seL4_SetCapReceivePath(WL_CNODE, g_recv_slot, WL_CNODE_D);
-        seL4_MessageInfo_t info = seL4_Recv(listen_ep, NULL);
+        seL4_Word badge = 0;
+        seL4_MessageInfo_t info = seL4_Recv(listen_ep, &badge);
         seL4_Word len = seL4_MessageInfo_get_length(info);
 
-        /* extraCaps is set by the KERNEL from the sender's MessageInfo, not by
-         * the payload, so a guest's wire frame cannot reach this branch: orch's
-         * forward path always builds extraCaps=0. See include/orch/wl_ctl.h. */
+        /* Two things guard this branch and they guard different failures. The
+         * BADGE says the sender used orch's control cap, which root minted and
+         * which a client's wire words can never select -- that is what keeps a
+         * guest from reaching this code. extraCaps is set by the KERNEL from the
+         * sender's MessageInfo, and it is what tells a transfer that DELIVERED a
+         * cap apart from one whose receive path was bad; that distinction was
+         * missing once and a dropped transfer read as success. */
         unsigned ncaps = (unsigned)seL4_MessageInfo_get_extraCaps(info);
-        if (ncaps > 0) {
+        if (badge == BADGE_WL_ORCH_CTL) {
             uintptr_t mapped = 0;
             seL4_Word st = wl_ctl(len >= 1 ? seL4_GetMR(0) : 0, len, ncaps, &mapped);
             seL4_SetMR(0, (seL4_Word)mapped);

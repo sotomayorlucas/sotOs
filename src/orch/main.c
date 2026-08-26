@@ -3109,6 +3109,8 @@ int orch_bytepipe_ready(void) { return g_bytepipe_ready; }
 static seL4_CPtr g_wayland_listen_ep = 0;
 int orch_wayland_ready(void) { return g_wayland_listen_ep != 0; }
 seL4_CPtr orch_wayland_listen_ep(void) { return g_wayland_listen_ep; }
+static seL4_CPtr g_wayland_ctl_ep = 0;
+seL4_CPtr orch_wayland_ctl_ep(void) { return g_wayland_ctl_ep; }
 
 /* L13-A1 · compositor page-directory (PML4) cap minted by root into orch's
  * CSpace.  Used by L13-A2 orch_shm_pool to call sel4utils_map_page and
@@ -4034,6 +4036,11 @@ int main(int argc, char *argv[]) {
                 printf("[orch] wayland route slot=%lu (%s)\n",
                        (unsigned long)g_wayland_listen_ep,
                        g_wayland_listen_ep ? "active" : "absent · wayland-0 disabled");
+
+                g_wayland_ctl_ep = (seL4_CPtr)bs.wayland_ctl_ep_slot;
+                printf("[orch] wayland CTL slot=%lu (%s)\n",
+                       (unsigned long)g_wayland_ctl_ep,
+                       g_wayland_ctl_ep ? "cap transfer armed" : "absent · §5f disabled");
 
                 g_wayland_pd_cap = (seL4_CPtr)bs.wayland_pd_slot;
                 printf("[orch] wayland PD cap slot=%lu (%s)\n",

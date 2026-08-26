@@ -28,9 +28,28 @@
 #ifndef SOTOS_ORCH_WL_CTL_H
 #define SOTOS_ORCH_WL_CTL_H
 
-/* One cap per message · MR0 is the op. */
+/* MR0 is the op. FRAME and SCANOUT carry exactly one cap; DROP carries none. */
 #define WL_CTL_POOL_FRAME   1   /* MR1=pool_id MR2=index MR3=nframes · cap: RO frame */
 #define WL_CTL_SCANOUT      2   /* MR1=index MR2=npages · cap: RW framebuffer page  */
+#define WL_CTL_POOL_DROP    3   /* MR1=pool_id MR2=nframes · no cap                 */
+
+/* THE BADGE, and why the extra-cap count was not enough on its own.
+ *
+ * Discriminating on "this message carries a capability" works for the two ops
+ * that carry one, and it cannot be forged by a guest's wire words. It cannot
+ * cover DROP, which carries none -- and DROP is not optional: an IPC cap
+ * transfer creates a SIBLING, not a child (isCapRevocable is false for a frame
+ * cap), so orch cannot revoke away what it handed the compositor. Tearing a pool
+ * down needs the compositor to delete its own caps, which needs a message with
+ * no cap in it. Measured before this existed: one pool freed with the
+ * compositor's caps still live left the kernel counting those frames as
+ * allocated, the untyped's watermark never rewound, and orch's allocator was dry
+ * by the second pool -- "Untyped Retype: Insufficient memory" nine commits in.
+ *
+ * So root mints orch a SECOND cap to this endpoint carrying this badge. It is a
+ * principal statement in §5e's sense -- root is asserting "this cap is orch's
+ * control channel" -- and a client can never cause orch to send on it. */
+#define BADGE_WL_ORCH_CTL   0xA00B
 
 /* THE REPLY IS CHECKED, and that is not ceremony. A control message that loses
  * its cap becomes an ordinary-looking wire frame, and the Wayland dispatcher

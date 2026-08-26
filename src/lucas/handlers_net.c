@@ -38,6 +38,7 @@ extern int orch_bytepipe_ready(void);
 /* L12-beta · Wayland route readiness, defined in orch/main.c. */
 extern int orch_wayland_ready(void);
 extern seL4_CPtr orch_wayland_listen_ep(void);
+extern seL4_CPtr orch_wayland_ctl_ep(void);
 /* L13-A1 · compositor PD cap (PML4) minted by root, defined in orch/main.c. */
 extern seL4_CPtr orch_wayland_pd_cap(void);
 /* L14a-A1 · shadow compositor listen EP minted by root, defined in orch/main.c. */
@@ -2121,7 +2122,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                  * the wire goes would change which process holds a client's
                  * buffer -- a routing change wearing a mapping change's clothes. */
                 uintptr_t cva = orch_shm_pool_send_to_compositor(pid,
-                                                                 orch_wayland_listen_ep());
+                                                                 orch_wayland_ctl_ep());
                 if (!cva) {
                     printf("[l13-create_pool] memfd=%u pool=%d · compositor cap-send FAILED · forwarding unmodified\n",
                            memfd_fd, pid);
@@ -2140,7 +2141,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                 if (!s_scanout_tried) {
                     s_scanout_tried = 1;
                     extern uintptr_t gpu_send_to_compositor(seL4_CPtr, int *, int *, int *);
-                    s_scanout_va = gpu_send_to_compositor(orch_wayland_listen_ep(),
+                    s_scanout_va = gpu_send_to_compositor(orch_wayland_ctl_ep(),
                                                     &s_scanout_w, &s_scanout_h, &s_scanout_stride);
                 }
                 uint32_t cp_extra[6] = {

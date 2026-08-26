@@ -340,6 +340,12 @@ typedef struct orch_bootstrap_info {
      * completion deadlock that stalls a pure blocking-Wait at one TX-ring fill.
      * 0 = not delegated (pump stays busy-poll). */
     uint64_t  lwip_pit_irq_handler_slot;
+    /* §5f · a SECOND cap to the compositor's listen EP, badged
+     * BADGE_WL_ORCH_CTL, so orch's frame-transfer and pool-teardown messages are
+     * told apart from the client wire traffic that shares the endpoint. Appended
+     * last, like every field before it. Note this field only fits because §5m
+     * fixed the truncation: it is word 123, three past what one message carries. */
+    uint64_t  wayland_ctl_ep_slot;
 } orch_bootstrap_info_t;
 
 /* ---------------------------------------------------------------------------

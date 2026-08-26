@@ -284,6 +284,13 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->lwip_pit_irq_handler_slot >= free_start) {
         free_start = (seL4_CPtr)bs->lwip_pit_irq_handler_slot + 1;
     }
+    /* §5f · the badged compositor control EP. Same free_start dance: a slot root
+     * filled that orch does not step over is a cap the allocman hands out again
+     * (§5m is what that costs when it is forgotten). */
+    if (bs->wayland_ctl_ep_slot != 0
+        && (seL4_CPtr)bs->wayland_ctl_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->wayland_ctl_ep_slot + 1;
+    }
 
     printf("[orch] BOOTWIRE free_start=%lu (cnode_first=%lu +%u untypeds)\n",
            (unsigned long)free_start, (unsigned long)bs->cnode_slot_first,

@@ -339,6 +339,32 @@ static void orch_shm_pool_free(int id)
         vspace_unmap_pages(p->gvs, (void *)p->gbase, p->nframes, seL4_PageBits, NULL);
         vspace_free_reservation(p->gvs, p->gres);
     }
+    /* 2a) §5f · THE COMPOSITOR HAS TO DELETE ITS OWN CAPS, and this is not a
+     *     nicety. An IPC cap transfer creates a sibling, not a child, so nothing
+     *     orch can revoke reaches the caps it handed over. Measured with this
+     *     call missing: the frames stayed live for the kernel, the untyped's
+     *     watermark never rewound, and the SECOND pool of the boot failed with
+     *     "Untyped Retype: Insufficient memory" -- nine commits into a run that
+     *     normally does 256. Freeing the originals while the compositor still
+     *     maps them would also be a use-after-free of physical memory, which is
+     *     the worse half of the same mistake.
+     *
+     *     Synchronous on purpose: the frames must not go back to the allocator
+     *     until the compositor says its mappings are gone. orch already Calls
+     *     this endpoint on every wire message, so no new liveness dependency. */
+    extern seL4_CPtr orch_wayland_ctl_ep(void);
+    seL4_CPtr ctl = orch_wayland_ctl_ep();
+    if (p->cmapped && p->cpd == 0 && ctl != 0) {
+        seL4_SetMR(0, WL_CTL_POOL_DROP);
+        seL4_SetMR(1, (seL4_Word)id);
+        seL4_SetMR(2, (seL4_Word)p->nframes);
+        seL4_MessageInfo_t r = seL4_Call(ctl, seL4_MessageInfo_new(0, 0, 0, 3));
+        seL4_Word st = seL4_MessageInfo_get_label(r);
+        if (st != 0 || seL4_MessageInfo_get_length(r) != WL_CTL_REPLY_WORDS)
+            printf("[orch-shm] pool id=%d · compositor DROP refused st=%lu · "
+                   "its mappings outlive the frames\n", id, (unsigned long)st);
+    }
+
     /* 2) compositor: unmap the RO copies (raw sel4utils_map_page mappings), then
      *    delete the copy caps + free their cslots. */
     for (size_t i = 0; i < p->nframes; ++i) {
@@ -353,22 +379,13 @@ static void orch_shm_pool_free(int id)
          * asking a component holding a client's buffer to cooperate. cpd != 0
          * marks a pool that went out the OLD way (the send failed and the PD
          * path ran), which still needs its own unmap. */
-        int rrc = 0, drc = 0;
         if (p->cmapped && p->cpd != 0) seL4_X86_Page_Unmap(p->copies[i]);
-        else if (p->cmapped)           rrc = vka_cnode_revoke(&cp);
-        drc = vka_cnode_delete(&cp);
-        if (rrc || drc)
-            printf("[orch-shm] FREEPROBE copy %zu revoke=%d delete=%d\n", i, rrc, drc);
+        vka_cnode_delete(&cp);
         vka_cspace_free_path(vka, cp);
         p->copies[i] = 0;
     }
     /* 3) free the original frame objects (already unmapped from the guest). */
-    for (size_t i = 0; i < p->nframes; ++i) {
-        cspacepath_t op; vka_cspace_make_path(vka, p->frames[i].cptr, &op);
-        int orc = vka_cnode_delete(&op);
-        if (orc) printf("[orch-shm] FREEPROBE original %zu delete=%d\n", i, orc);
-        vka_free_object(vka, &p->frames[i]);
-    }
+    for (size_t i = 0; i < p->nframes; ++i) vka_free_object(vka, &p->frames[i]);
     printf("[orch-shm] pool id=%d freed (owner=%u nframes=%zu)\n",
            id, p->owner, p->nframes);
     memset(p, 0, sizeof(*p));   /* used = 0 */

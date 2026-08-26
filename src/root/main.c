@@ -1061,6 +1061,20 @@ int main(void)
             printf("[root] wayland listen EP mint into orch failed · wayland-0 disabled\n");
         }
 
+        /* §5f · a SECOND cap to the SAME endpoint, badged. The compositor's
+         * listen EP carries two kinds of traffic now: forwarded Wayland wire
+         * frames whose words come from an untrusted guest, and orch's control
+         * messages that hand over frame capabilities and tear pools down. The
+         * badge is what separates them, and root minting it is what makes it a
+         * principal statement rather than orch labelling its own mail. */
+        cspacepath_t wayland_ctl_path;
+        vka_cspace_make_path(&env.vka, wayland_listen_ep_obj.cptr, &wayland_ctl_path);
+        seL4_CPtr wayland_ctl_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, wayland_ctl_path, seL4_AllRights, BADGE_WL_ORCH_CTL);
+        bs.wayland_ctl_ep_slot = (uint64_t)wayland_ctl_in_orch;
+        printf("[root] wayland CTL EP minted into orch · orch_slot=%lu badge=0x%x\n",
+               (unsigned long)wayland_ctl_in_orch, BADGE_WL_ORCH_CTL);
+
         /* L13-A1 · mint the compositor page-directory (PML4) cap into orch so
          * L13-A2 can call sel4utils_map_page to install shared SHM frames into
          * the compositor vspace.  Same condition as the listen-EP mint above:
