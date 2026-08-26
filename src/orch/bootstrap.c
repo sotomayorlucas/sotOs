@@ -285,6 +285,10 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         free_start = (seL4_CPtr)bs->lwip_pit_irq_handler_slot + 1;
     }
 
+    printf("[orch] BOOTWIRE free_start=%lu (cnode_first=%lu +%u untypeds)\n",
+           (unsigned long)free_start, (unsigned long)bs->cnode_slot_first,
+           bs->untyped_count);
+
     /* ---- P2a · select arena untypeds + reserve their cslot ranges BEFORE the
      * allocman bootstrap consumes free_start, and BEFORE the add-loop excludes
      * them.  Declared at function scope so the add-loop (line ~252) and the
