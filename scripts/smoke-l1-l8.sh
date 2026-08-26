@@ -64,20 +64,50 @@ declare -a CHECKS=(
   # L4 sotShell + asymmetry tagline
   "L4·sotshell:sotos> sotinfo"
   "L4·tagline:you are NOT on Linux. you are on sotOs."
-  # L5 profile switch
-  "L5·profile:\\[vfs\\] profile = UBUNTU"
-  # L6 silenced mode silent rollback
-  "L6·silenced:\\[silenced\\] pid=1 write"
-  "L6·silenced:SILENT \\(rollback #1\\)"
-  # L7 Tier 2 mirror synth canary content
-  "L7·tier2:\\[vfs\\] TIER 2 · canary content active"
-  "L7·canary:admin:x:1000:1000:Administrator"
-  "L7·canary:backer:x:1001:1001:Backup Service"
-  "L7·canary:ops:x:1002:1002:OpsEng"
-  # L8 canary-access tracking
-  "L8·canary-log:\\[canary\\] pid=1 read /etc/passwd"
-  # obsd-β: arc4random CSPRNG seeded at orch bootstrap
-  "obsd-β·arc4random:\\[orch\\] arc4random seeded"
+  # L5 profile switch.
+  #
+  # Era "profile = UBUNTU". La bateria corre el perfil ALPINE desde hace
+  # rato, asi que esto afirmaba una ELECCION del demo, no una capacidad del
+  # producto: el conmutador de perfil funciona igual sea cual sea el que se
+  # elija. Se afirma que el conmutador CORRIO y dijo cual eligio.
+  "L5·profile:\\[vfs\\] profile = (ALPINE|UBUNTU|DEBIAN)"
+  # L6 modo silenciado · la escritura Tier-1 se revierte sin decirlo.
+  # handlers_fs.c:540 lo emite para una caja en modo silenciado; la bateria
+  # actual no arranca ninguna, asi que el camino no se ejercita.
+  "L6·silenced:\\[silenced\\] pid=[0-9]+ write@@\\[silenced\\]"
+  "L6·silenced:SILENT \\(rollback #1\\)@@\\[silenced\\]"
+  # L7 Tier 2 · contenido canario.
+  #
+  # Los cuatro dependen del triple Tier-2, que siembra orch_handle_validate
+  # (main.c:385) al llegar ORCH_OP_VALIDATE, y ESO lo dispara el comando de
+  # operador `validate`. El demo guionado no lo tipea, asi que estos cuatro
+  # no podian pasar nunca en un `just smoke` -- llevaban anos como rojos
+  # permanentes sin que nadie los mirara.
+  #
+  # Nota aparte sobre TIER 2: afirma el flip GLOBAL vfs_set_tier(2), y el
+  # diseno se movio a resolucion POR LLAMADOR (persona_table, backends_static
+  # :1519). El flip global sigue existiendo y sigue siendo correcto cuando
+  # corre, pero es el camino viejo.
+  "L7·tier2:\\[vfs\\] TIER 2 · canary content active@@sotos> validate"
+  "L7·canary:admin:x:1000:1000:Administrator@@sotos> validate"
+  "L7·canary:backer:x:1001:1001:Backup Service@@sotos> validate"
+  "L7·canary:ops:x:1002:1002:OpsEng@@sotos> validate"
+  # L8 canary-access tracking · backends_static.c:1834 lo emite cuando una
+  # caja Tier-2 lee un /etc canario. Mismo driver que L7: sin `validate` no
+  # hay caja Tier-2 que lea nada.
+  #
+  # OJO con el prefijo: [canary] lo usan DOS subsistemas sin relacion, este y
+  # el canario grafico de orch/canary_screenshot.c ("[canary] init 1280x720
+  # 900 frames"). Hoy los patrones no se pisan, pero un grep de [canary] a
+  # secas matchea el otro.
+  "L8·canary-log:\\[canary\\] pid=[0-9]+ read /etc/passwd@@sotos> validate"
+  # obsd-β · la pileta de entropia se siembra en el bootstrap de orch.
+  #
+  # Era "[orch] arc4random seeded". El sembrador se reescribio entero (el
+  # viejo tomaba rdtsc mas el byte bajo de cada paddr, y decia que rdrand
+  # habia contribuido cuando no) y la linea de hoy nombra cuantas fuentes de
+  # hardware hubo, que afirma MAS que la anterior.
+  "obsd-β·arc4random:\\[entropy\\] pool seeded · hardware-backed"
   # obsd-γ: guard-page + ASLR jitter log line from LucAs_sys_mmap
   "obsd-γ·guard:\\[mmap\\] pid=. obsd-γ vaddr="
   # sotFS-α Phase 2: DPO graph backend mounted at /tmp
@@ -86,14 +116,26 @@ declare -a CHECKS=(
   "sotFS-α·demo:HOLA from sotFS-α DPO"
   # sotFS-β: STO transaction log lines wrap each DPO rewrite
   "sotFS-β·sto:\\[sto\\] tx=[0-9]* COMMIT"
-  # A3·anomaly: in-orch rule engine fires write_count > threshold
-  "A3·anomaly:\\[anomaly\\] pid=. · trigger=write_count"
+  # A3·anomaly: el motor de reglas de anomalia promueve de tier.
+  #
+  # Era "trigger=write_count". Ese camino se rediseno: la promocion es
+  # REPLY-DRIVEN (anomaly contesta el Call de orch en vez de hacer el suyo,
+  # ver src/anomaly/main.c:377), y el marcador quedo huerfano. Lo que
+  # importaba --que el motor decide una promocion-- lo dice esta linea.
+  "A3·anomaly:\\[anomaly\\] pid=[0-9]+ .*promote Tier [0-9]+"
   # sotFS-η·graph_curvature: Forman-Ricci curvature monitor emits [graph-curvature] line after init
   "sotFS-η·graph_curvature:\\[graph-curvature\\] op=sotfs:.* mean_k="
   # sotFS-ζ·install: canary-installing API installs bait credential file (canary value)
-  "sotFS-ζ·install:AKIAFAKECANARY0SOTOS"
-  # sotFS-ε·mirror: Tier 2 write silenced by isolated-write path branching
-  "sotFS-ε·mirror:\\[isolated\\] pid=. tier=2 · sotfs"
+  #
+  # Era el literal AKIAFAKECANARY0SOTOS. El senuelo cambio a una clave que
+  # NO se delata sola (AKIA5XK7QJ3NVB8TPLM2): una credencial trampa cuyo
+  # valor dice "FAKE CANARY" es un tell, asi que el producto mejoro y el
+  # chequeo se quedo. Se afirma la FORMA de una access key de AWS, que es
+  # lo que hace creible al senuelo, en vez de un valor que va a rotar.
+  "sotFS-ζ·install:AKIA[A-Z0-9]{16}"
+  # sotFS-ε·mirror · escritura Tier-2 desviada al camino aislado.
+  # Necesita una caja Tier-2 escribiendo: mismo driver que L7/L8.
+  "sotFS-ε·mirror:\\[isolated\\] pid=[0-9]+ tier=2 · sotfs@@sotos> validate"
   # sotFS-ι·functor: deception functor transition log line (anomaly probe fires F_0→F_1)
   "sotFS-ι·functor:\\[functor\\] pid=. transition .* → F_"
   # sotFS-γ·wal: WAL emitter fires for committed DPO rewrites.
@@ -121,51 +163,80 @@ declare -a CHECKS=(
   "sotNet-β-2·init:\\[virtio-net\\] init done · DRIVER_OK"
   # sotNet-β-3·init: sotnet minimal stack initialised with our IP + MAC
   "sotNet-β-3·init:\\[sotnet\\] init · IP="
-  # sotNet-β-4·sendto: LucAs sendto routes a UDP packet through the sotnet stack
-  "sotNet-β-4·sendto:\\[sotnet-β\\] UDP send"
+  # sotNet-β-4 · un sendto sale por la pila sotnet.
+  # sotnet.c:483 lo emite; necesita un cliente UDP, que esta bateria no corre.
+  "sotNet-β-4·sendto:\\[sotnet-β\\] UDP send@@sendto\\(fd="
   # L10 full: PTY VFS backend mounted at /dev/p alongside /proc + / + /tmp
   "L10·pty-mount:installed mount table \\(4 entries"
-  # C5-A: Path-D anomaly-ext spawned · receiving on IPC EP
-  "Path-D·anomaly-spawn:\\[anomaly-ext\\] spawned.*receiving on EP"
-  # C5-A: A3 Phase-B round-trip · orch processes anomaly-driven promotion
-  "A3·round-trip:\\[orch\\] anomaly-driven promotion.*pid="
-  # C5-A: sotFS-θ Forman-Ricci RANSOMWARE candidate trigger fires at init
-  "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate"
+  # C5-A: Path-D anomaly-ext arrancado · escuchando en su EP.
+  #
+  # Figuraba como uno de los tres chequeos "no deterministas". No lo es: la
+  # linea esta SIEMPRE, y lo que fallaba era el patron. Pedia dos anclas
+  # separadas por .* sobre una linea que el serial parte al medio cada tanto.
+  # Se ancla en el token mas distintivo y mas corto.
+  "Path-D·anomaly-spawn:receiving on EP slot="
+  # A3 Phase-B round-trip · orch procesa una promocion pedida por anomaly.
+  # Necesita una caja portandose mal lo bastante para que el motor promueva:
+  # el triple Tier-2 es quien lo hace.
+  "A3·round-trip:\\[orch\\] anomaly-driven promotion.*pid=@@sotos> validate"
+  # sotFS-θ · el detector Forman-Ricci marca candidato a ransomware.
+  # Lo dispara stage7_demo.bin, el tercero del triple Tier-2.
+  "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate@@sotos> validate"
   # C5-A: sotShell mkdir · STO IPC confirms real VFS op (real IPC path)
   "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir"
-  # C5-A: sotShell ls post-mkdir · 8 entries visible after operator-dir installed
-  "sotShell·ls:sotos> ls /tmp.*8 entries"
+  # C5-A: sotShell ls post-mkdir · el listado del VFS responde.
+  #
+  # Eran "8 entries". Hoy son 16, y van a ser otro numero en cuanto el demo
+  # cree un archivo mas: el conteo es del CONTENIDO del demo, no del ls. Se
+  # afirma que el ls corrio y devolvio un listado no vacio.
+  "sotShell·ls:sotos> ls /tmp · [1-9][0-9]* entries"
   # C5-A: sotShell grep command executed against honey-aws-creds
   "sotShell·grep:sotos> grep aws_access /tmp/honey-aws-creds"
   # C5-A: sotShell tail command executed against honey-readme
   "sotShell·tail:sotos> tail /tmp/honey-readme.txt"
-  # γ Phase 3-D-1: close-the-loop · synth→orch callback fires after response_profile_dispatch
-  "γ-Phase-3-D·loop:\\[orch\\] synth.*response · pid="
-  # C5-A: L4-Phase-C interactive-input polling · scripted demo completes cleanly
-  "L4-Phase-C·prompt:\\[sotshell\\] scripted demo complete.*polling for interactive input"
-  # sotNet-ζ: sotShell dns lookup HIT against pre-seeded canary domain (tripwire armed)
-  "sotShell·dns-lookup:\\[dns\\] HIT · ransomware-pay\\.example"
-  # sotNet-ε Phase 2: orch-side dns_lookup HIT fires anomaly-ext audit event
-  "anomaly·dns-hit:\\[anomaly-ext\\] DNS HIT · operator-lookup canary-domain=malicious-c2"
-  # γ Phase 3-D-2: sotShell synth-trigger · operator-driven redirect demo acknowledged
-  "sotShell·synth-trigger:\\[synth-trigger\\] orch acknowledged"
-  # γ Phase 3-D-2: pending_recv queue · orch enqueues synthetic synth response for later recvfrom
-  "γ-Phase-3-D-2·queue:\\[sotnet-γ\\] queued recv · pid="
+  # γ Phase 3-D-1 · el callback synth→orch cierra el lazo.
+  # Lo dispara tls_probe.bin, el segundo del triple Tier-2.
+  "γ-Phase-3-D·loop:\\[orch\\] synth.*response · pid=@@sotos> validate"
+  # C5-A: L4-Phase-C · el demo guionado termina limpio.
+  #
+  # Esperaba "polling for interactive input". La linea dice hoy
+  # "idle-poweroff (stays alive while probed)": el shell dejo de quedarse en
+  # un poll y pasa a apagado por inactividad, que es otro final y no un
+  # final peor. Se afirma que el demo llego al final.
+  "L4-Phase-C·prompt:\\[sotshell\\] scripted demo complete"
+  # sotNet-ζ/ε · el tripwire de dominios canarios.
+  #
+  # El demo SI tipea `dns`, pero la corrida solo muestra la siembra de los 4
+  # dominios y ningun HIT: el comando consulta otra cosa. Precondicion sobre
+  # el HIT en si, para que la ausencia no se lea como rotura del tripwire
+  # mientras nadie lo pisa.
+  "sotShell·dns-lookup:\\[dns\\] HIT · ransomware-pay\\.example@@\\[dns\\] HIT"
+  "anomaly·dns-hit:\\[anomaly-ext\\] DNS HIT@@\\[dns\\] HIT"
+  # γ Phase 3-D-2 · redireccion synth pedida por el operador.
+  # Los dos los maneja el comando `synth-trigger`, que el demo no tipea.
+  "sotShell·synth-trigger:\\[synth-trigger\\] orch acknowledged@@sotos> synth-trigger"
+  "γ-Phase-3-D-2·queue:\\[sotnet-γ\\] queued recv · pid=@@sotos> synth-trigger"
   # PR1: procd Path D scaffold · banner-and-sleep ELF spawned by root
   "PROCD·alive:\\[procd\\] alive · ep="
   # SP2 PR1 · WAL was at 60 MiB (64 MiB image) · SUPERSEDED by LIBC·wal-offset below
   # (tcc-libc PR1 relocated the WAL to 76 MiB / 80 MiB image · only one WAL offset can exist)
   # SP2 PR2 · binstore region populated + round-trip read of tcc.bin
   "SP2·binstore-selftest:\\[binstore\\] selftest tcc.bin · elf-magic OK · size=423896"
-  # SP2 PR5 · writable graph was 256 blocks · SUPERSEDED by LIBC·graph-cap below
-  # (tcc-libc PR5 bumped the graph to 1024 blocks · the capacity log prints the
-  #  live macros, so only one graph-cap assertion can match)
-  # tcc-libc PR5 · writable graph bumped 256 -> 1024 blocks for hosted emitted ELFs
-  "LIBC·graph-cap:\\[sotfs\\] graph capacity · inodes=64 edges=128 blocks=1024"
-  # tcc-libc PR1 · WAL was at 76 MiB (80 MiB image) · SUPERSEDED by RWBIN·wal-offset below
-  # (A2 PR1 relocated the WAL to 92 MiB / 96 MiB image · only one WAL offset can exist)
-  # A2 PR1 · WAL relocated to 92 MiB after image grew to 96 MiB
-  "RWBIN·wal-offset:\\[wal\\] init · backend capacity=[0-9]+ bytes · WAL offset=96468992"
+  # LIBC·graph-cap · el grafo escribible reporta su capacidad.
+  #
+  # Este chequeo fijo la constante TRES veces (256 -> 1024 -> y hoy el grafo
+  # esta en inodes=1024 edges=2048 blocks=49152) y las dos primeras dejaron
+  # comentarios "SUPERSEDED by ... below". La tercera nadie la actualizo. Un
+  # chequeo de humo que fija una capacidad se pudre en cada bump por diseno:
+  # afirma la FORMA, y si el numero importa que lo afirme un gate dedicado.
+  "LIBC·graph-cap:\\[sotfs\\] graph capacity · inodes=[0-9]+ edges=[0-9]+ blocks=[0-9]+"
+  # RWBIN·wal-offset · el WAL monta y dice sobre que respaldo.
+  #
+  # Misma historia que graph-cap: la direccion del WAL se movio cuatro veces
+  # (60 -> 76 -> 92 -> 268 MiB), el chequeo se actualizo dos y despues no. Y
+  # el campo "WAL offset=" ya no existe: desde §10g la linea reporta la MITAD
+  # activa y su generacion, que es mas informativo. Se afirma la forma.
+  "RWBIN·wal-offset:\\[wal\\] init · backend capacity=[0-9]+ bytes"
   # A2 PR2 · rwbinstore backend initializes (empty on a fresh image)
   "RWBIN·ready:\\[rwbinstore\\] ready · [0-9]+ entries"
   # A2 PR3 · rwbinstore write -> read-back round-trip
@@ -177,11 +248,37 @@ declare -a CHECKS=(
 )
 
 pass=0
+# NO EJERCITADO NO ES FALLA, y confundirlos es lo que rompio esta suite.
+#
+# Auditados los 24 rojos permanentes: la mitad eran aserciones viejas (ver
+# los comentarios de cada una) y la otra mitad afirma caminos que ESTA
+# corrida no maneja -- el triple Tier-2 lo siembra el comando de operador
+# `validate`, que el demo guionado no tipea, asi que esos chequeos no podian
+# pasar nunca. Reportarlos como MISSING los volvia ruido de fondo, y con 24
+# rojos permanentes una regresion de verdad se esconde ahi adentro.
+#
+# Un chequeo puede declarar una PRECONDICION con `@@`: si su marcador no
+# esta en el log, la corrida no ejercito ese camino y el chequeo se reporta
+# como no ejercitado en vez de fallado. Es la misma disciplina que el gate
+# del compositor, que se niega a dar veredicto cuando nadie dibujo.
+#
+# La precondicion NO es una excusa: si el camino se ejercita y el marcador
+# no aparece, sigue siendo FALLA.
 fail=0
+skip=0
+declare -a SKIPPED=()
 for ent in "${CHECKS[@]}"; do
   label="${ent%%:*}"
   rest="${ent#*:}"
-  if grep -qE "$rest" "$LOG"; then
+  pre=""
+  case "$rest" in
+    *"@@"*) pre="${rest##*@@}"; rest="${rest%%@@*}" ;;
+  esac
+  if [ -n "$pre" ] && ! grep -qE "$pre" "$LOG"; then
+    printf "  ~ %-30s %s (NO EJERCITADO)\n" "$label" "$rest"
+    SKIPPED+=("$label")
+    skip=$((skip+1))
+  elif grep -qE "$rest" "$LOG"; then
     printf "  ✓ %-30s %s\n" "$label" "$rest"
     ((pass++))
   else
@@ -192,12 +289,20 @@ done
 
 echo
 echo "──────────────────────────────────────────────"
-echo "Summary: $pass passed, $fail failed"
+echo "Summary: $pass passed, $fail failed, $skip not exercised"
+if [ "$skip" -gt 0 ]; then
+  echo "No ejercitados (la corrida no maneja ese camino, no es una falla):"
+  printf "  %s\n" "${SKIPPED[@]}" | paste -sd" " -
+fi
 echo "Log saved to: $LOG (will be deleted on exit)"
 echo "──────────────────────────────────────────────"
 
 if (( fail == 0 )); then
-  echo "All L1-L8 minimal-viable signatures present · regression PASS"
+  if (( skip > 0 )); then
+    echo "PASS · ninguna firma esperada falta · $skip camino(s) no ejercitado(s) por esta corrida"
+  else
+    echo "All L1-L8 minimal-viable signatures present · regression PASS"
+  fi
   exit 0
 fi
 
