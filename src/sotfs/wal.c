@@ -934,7 +934,7 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
            g_tear_armed ? "empty" : "non-empty");
 #endif
 
-    printf("[wal] replay applied %u records · torn %u · failed %u · last_seq=%lu cursor=%lu@N",
+    printf("[wal] replay applied %u records · torn %u · failed %u · last_seq=%lu cursor=%lu\n",
            applied, torn, failed, (unsigned long)last_seq, (unsigned long)g_wal_cursor);
     /* El desglose sale SOLO si hubo fallas, asi que un arranque sano no gana
      * una linea mas. Cuando salga, dice cual de las cinco causas domina en vez
