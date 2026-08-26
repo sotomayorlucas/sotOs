@@ -113,12 +113,23 @@ boot() {   # boot <n> <comando-o-vacio> · devuelve 0 ok · 1 sin LISTEN · 2 si
 
     if [ -n "$extra" ]; then
         printf '%s\n' "$extra" >&3
-        for i in $(seq 1 300); do
-            grep -qa 'PRE-BAKED PREFIX seeded' "$slog" 2>/dev/null && break
+        local seen=1
+        for i in $(seq 1 420); do
+            grep -qa 'PRE-BAKED PREFIX seeded' "$slog" 2>/dev/null && { seen=0; break; }
             kill -0 "$q" 2>/dev/null || break
             sleep 1
         done
-        sleep 3
+        # NO SE PIDE poweroff EN ESTA PATA, y no es una concesión: el handler de
+        # wine entra en orch_fault_loop apenas termina de sembrar --un bucle
+        # CAUTIVO que no vuelve hasta que muera todo el árbol de procesos de
+        # wine, que según las notas del propio código puede ser un OOM o nunca.
+        # La consola no va a leer un comando más. Por eso la siembra hace su
+        # propio sotfs_wal_flush(): al llegar acá lo escrito ya es durable, y
+        # matar QEMU es equivalente a un corte de luz después del flush.
+        sleep 4
+        exec 3>&- 2>/dev/null
+        kill "$q" 2>/dev/null; wait "$q" 2>/dev/null
+        [ "$seen" -eq 0 ] && return 0 || return 3
     fi
 
     printf 'poweroff\n' >&3
@@ -139,6 +150,10 @@ step() {   # step <n> <comando> · arranca y reporta la causa si no sirvió
     [ "$rc" -eq 0 ] && return 0
     if [ "$rc" -eq 1 ]; then
         echo "INCONCLUSIVE · el arranque $1 nunca llegó a LISTEN."
+    elif [ "$rc" -eq 3 ]; then
+        echo "INCONCLUSIVE · el arranque $1 nunca reportó la siembra del prefijo."
+        LC_ALL=C grep -ao "\[wine[^|]\{0,55\}" "$OUT/boot${1}.log" 2>/dev/null \
+          | tail -4 | sed 's/^/                 /'
     else
         echo "INCONCLUSIVE · el arranque $1 no apagó limpio · sin checkpoint+flush"
         echo "               el bitmap del disco queda atrasado y el arranque"

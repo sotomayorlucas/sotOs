@@ -458,6 +458,22 @@ int lucas_seed_baked_wineprefix(void)
         if (!bad) { printf("[wine-baked] seeded /.wine/%s · %ld bytes (inode=%d)\n", F[k].name, (long)total, fid); seeded++; }
     }
     sto_local_commit(tx);
+
+    /* FLUSH HERE, because this is the last moment that can.
+     *
+     * ~3 MiB of prefix has just been written, and the caller (orch_handle_wine)
+     * goes straight from here into orch_fault_loop -- a CAPTIVE loop that does
+     * not return until the whole wine process tree dies, which per the notes
+     * around it can mean an OOM or not at all. Until something else happens to
+     * power the box off, none of this is durable: the block cache holds dirty
+     * pages and the allocation bitmap on disk is stale.
+     *
+     * That is not a testing convenience. A bulk seed followed by an unbounded
+     * handover is exactly where a durability boundary belongs, and its absence
+     * is why the persistence gate could not get a clean shutdown out of this
+     * path at all. */
+    sotfs_wal_flush();
+
     printf("[wine-baked] PRE-BAKED PREFIX seeded · %d/%zu hives into /.wine · "
            "wine should SKIP wineboot (prefix is pre-baked, NOT in-guest booted)\n",
            seeded, sizeof(F) / sizeof(F[0]));
