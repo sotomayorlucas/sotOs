@@ -1125,12 +1125,18 @@ guarantees, and it became usable only once **root itself was badged**
 original for the mints into everyone else — seL4 refuses to re-badge an endpoint
 cap that already carries a badge, so it cannot be done the other way round.
 
-**Genuinely still open, and now genuinely hygiene:** `BADGE_ORCH_ANOMALY_EVENT`
-(0xA004) and `BADGE_ORCH_SYNTH_EVENT` (0xA006) are still never applied, and
-`include/orch/proto.h:231` still documents the anomaly event field as badged when
-the cap is copied unbadged. `BADGE_PROCD_EVENT` (0xA008) is a notification badge
-that orch tests for `!= 0`, which is what one does with an OR'd notification
-word. (The earlier claim that `0xA007` was applied and never compared is stale —
+**The last two unapplied badges are applied now.** `BADGE_ORCH_ANOMALY_EVENT`
+(0xA004) and `BADGE_ORCH_SYNTH_EVENT` (0xA006) were declared in `root/main.c`
+and never used, while `proto.h` documented the anomaly event field as badged and
+root copied the cap unbadged · the same false claim this section is about, one
+level down. Root mints both badged now, and anomaly compares: a message on its
+event endpoint without `0xA004` is refused by name. Measured: 105 anomaly events
+received in a full battery, zero refusals.
+
+**Genuinely still open, and genuinely hygiene:** `BADGE_PROCD_EVENT` (0xA008) is
+a notification badge that orch tests for `!= 0`, which is what one does with an
+OR'd notification word · there is nothing to compare it against. (The earlier
+claim that `0xA007` was applied and never compared was stale even when written:
 §5b compares it, and the positive table above compares it again.)
 
 ### 5f · FIXED · orch held the power to map into the compositor, and seL4 has no narrower form
