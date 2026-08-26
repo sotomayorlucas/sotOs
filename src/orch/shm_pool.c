@@ -251,25 +251,24 @@ uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base, size_t w
  *
  * orch KEEPS its copy, because an IPC cap transfer derives rather than moves.
  * That is what makes teardown work without a second protocol: the compositor's
- * cap is a child of ours, so orch_shm_pool_free's seL4_CNode_Revoke on our copy
- * deletes theirs and unmaps it, with no cooperation required from a component
- * that is holding a client's buffer.
+ * cap is a child of ours, so orch_shm_pool_free's revoke on our copy deletes
+ * theirs and unmaps it, with no cooperation required from a component that is
+ * holding a client's buffer.
  *
  * One frame per message because a receiver has ONE capability receive slot; a
  * 250-frame pool is 250 calls, which is microseconds and happens once per pool.
  *
  * The returned vaddr is computed, not reported back: it is a pure function of
- * the pool id (wl_ctl.h), the compositor derives the same value, and the whole
- * point is that orch no longer knows anything about that address space beyond
- * the contract. Returns 0 on any failure -- the caller then forwards create_pool
+ * the pool id (wl_ctl.h), the compositor derives the same value, and the point
+ * is that orch no longer knows anything about that address space beyond the
+ * contract. Returns 0 on any failure -- the caller then forwards create_pool
  * raw, which the compositor already handles as an unmappable pool. */
 uintptr_t orch_shm_pool_send_to_compositor(int id, seL4_CPtr wl_ep)
 {
     if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used || wl_ep == 0) return 0;
     struct shm_pool *p = &g_pools[id];
     if (id >= WL_MAX_POOLS || p->nframes > WL_POOL_SLOTS) {
-        printf("[orch-shm] pool id=%d nframes=%zu exceeds the compositor's window
-",
+        printf("[orch-shm] pool id=%d nframes=%zu exceeds the compositor window\n",
                id, p->nframes);
         return 0;
     }
@@ -282,13 +281,14 @@ uintptr_t orch_shm_pool_send_to_compositor(int id, seL4_CPtr wl_ep)
         seL4_MessageInfo_t r = seL4_Call(wl_ep, seL4_MessageInfo_new(0, 0, 1, 4));
         seL4_Word st = seL4_MessageInfo_get_label(r);
         if (st != 0) {
-            printf("[orch-shm] pool id=%d frame %zu/%zu refused by compositor (st=%lu)
-",
+            printf("[orch-shm] pool id=%d frame %zu/%zu refused (st=%lu)\n",
                    id, i, p->nframes, (unsigned long)st);
             return 0;
         }
     }
     p->cpd = 0; p->cbase = WL_POOL_VA(id); p->cmapped = 1;
+    printf("[orch-shm] pool id=%d · %zu frame cap(s) sent · compositor maps @0x%lx\n",
+           id, p->nframes, (unsigned long)p->cbase);
     return p->cbase;
 }
 
@@ -340,9 +340,9 @@ static void orch_shm_pool_free(int id)
          * that cap -- not p->copies[i] -- that carries the compositor's mapping.
          * Revoke deletes the children, and deleting a mapped frame cap unmaps
          * it, so the compositor's window is torn down by the kernel without
-         * asking a component that is holding a client's buffer to cooperate.
-         * p->cpd == 0 marks the sent-not-mapped pools; the old PD path (still
-         * reachable if the send failed) still needs its own unmap. */
+         * asking a component holding a client's buffer to cooperate. cpd != 0
+         * marks a pool that went out the OLD way (the send failed and the PD
+         * path ran), which still needs its own unmap. */
         if (p->cmapped && p->cpd != 0) seL4_X86_Page_Unmap(p->copies[i]);
         else if (p->cmapped)           vka_cnode_revoke(&cp);
         vka_cnode_delete(&cp);
