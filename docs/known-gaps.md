@@ -617,7 +617,51 @@ The cap was intended for two operations (`ORCH_OP_SYNTH_RESPONSE`,
 attacker-facing side is therefore two hops from PCI config space. Neither half
 is dangerous alone; together they are the shortest path in the graph.
 
-### 5c · OPEN · the sotbox's one cap is AllRights, and the flag that makes it inert is fail-open
+### 5c · FIXED · the sotbox's one cap was AllRights, and the flag that made it inert was fail-open
+
+**The fix this section prescribed would have bricked every sotbox.** It read
+"two independent one-line fixes: mint `seL4_CanWrite`, and make all three sites
+fail closed." The second half was right. The first would have killed each box on
+its first syscall, and it is worth reading why before the original text below.
+
+This build is **non-MCS** (`CONFIG_KERNEL_MCS` disabled in
+`build/kernel/gen_config/`), so fault delivery goes through the `#else` branch of
+`external/kernel/src/kernel/faulthandler.c`, which requires:
+
+```c
+capCanSend(cap) && (capCanGrant(cap) || capCanGrantReply(cap))
+```
+
+and on the else falls to `EXCEPTION_FAULT` → `handleDoubleFault` — the thread
+dies. A sotbox runs *entirely* through faults, since `seL4_TCBFlag_linuxABI`
+routes every syscall to `handleUnknownSyscall`. A Write-only fault EP is not a
+narrower capability, it is a dead one.
+
+(The `validFaultHandler` helper that states the same rule lives inside
+`#ifdef CONFIG_KERNEL_MCS` and is not even compiled here — which is presumably
+how the wrong prescription got written: the MCS-side reading looks the same until
+you check which branch this build takes.)
+
+The landed narrowing is **`seL4_CapRights_new(1, 0, 0, 1)`** — Write +
+GrantReply. It removes **Read** (so a holder cannot dequeue another sotbox's
+fault IPC) and **Grant** (so it cannot transfer caps, and the `canGrant` the
+kernel forwards *into* the fault IPC is cleared too), which are precisely the two
+dangers named below. All three `SetFlags` sites now fail closed: `client_setup.c`
+returns the error, `lucas/threading.c` frees the TCB and IPC frame exactly as its
+neighbouring Resume-failure path does, and `orch/fork.c` jumps to `fail_child` —
+a vfork child shares the parent's PML4, so an uncontained one is a thread that
+can invoke caps inside the parent's address space.
+
+Measured: the smoke suite is unchanged at 28/53, and the only name that moved
+between runs is inside the documented flake set. Boxes boot and run with Read and
+Grant gone.
+
+One stale reference in the original text: the third `SetFlags` site is
+`src/lucas/threading.c`, not `src/orch/threading.c` — that file does not exist.
+
+The original finding follows.
+
+
 
 A sotbox's CSpace is 16 slots wide, guarded so nothing above CPtr 15 resolves,
 and holds exactly one cap: the fault endpoint in slot 1
