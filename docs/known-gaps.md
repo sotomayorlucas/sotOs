@@ -3105,12 +3105,45 @@ creates one (§10c added that deliberately, so a block map would not depend on a
 `create_file` record having landed first), and the brand-new inode then fights
 the real owner for the block.
 
-**Open from here:** why the path fails to resolve for a file whose blocks are
-already attached to another inode. The sample splits into two shapes worth
-separating: paths under a MOUNT POINT (`/usr/.uprobe` · `/usr` is the sysroot
-backend, not sotfs graph) and paths that are created and destroyed repeatedly
-(`config.lock` is git's lock file, renamed over `config`). They may not have the
-same cause, and assuming they do is how the last three of these went wrong.
+**Naming the owner's path settles it, and it is neither shape I predicted.**
+
+```
+pide /usr/.uprobe               ya es de fid=28  en /usr/lib/apk/db/installed
+pide /var/probe                 ya es de fid=414 en /fontconfig/CACHEDIR.TAG
+pide /probe                     ya es de fid=241 en /var/lib/dpkg/info/hello.md5sums
+pide /gitrepo/.git/config.lock  ya es de fid=63  en /gitrepo/.git/HEAD
+```
+
+The owners are **unrelated files, all reachable at valid paths**. So it is not a
+resolution bug, not a rename of the same file, and not an orphan. The disk block
+was freed by one file and legitimately reallocated to another · and the stale
+`BLKMAP` record then resurrects its old owner (via the self-sufficient branch,
+hence the fresh inode) and loses the fight for the block.
+
+Which means the guard is doing exactly its job: **the log has holes where a
+block was freed without a record.** Confirmed by counting: `/usr/.uprobe` is
+journalled once, `/var/probe` once, `/probe` five times, `config.lock` eight ·
+and **not one of them has an unlink record**.
+
+Two distinct sources found so far, which is why they were worth separating:
+
+**A · the rename IS journalled, with a numeric parent.**
+`kind=rename 54:config.lock -> 54:config`. That is `KIND_RENAME`, one of the
+five kinds this section already lists as replay-unsafe because *"they replay
+correctly today because their live call sites are root-parented"* · and here
+the parent is **54, not the root**. Inode ids are not stable across replay
+(§10c), so the record removes the lock from whatever inode 54 means on the
+replayed graph. The documented hazard, caught firing.
+
+**B · the probe files.** `/probe` and `/var/probe` come from a mount-namespace
+selftest that deliberately writes `"/probe"` through two different mount roots
+to prove they land on distinct inodes. Their blocks end up owned by dpkg and
+fontconfig files, so the blocks *were* freed · with no unlink record. The exact
+free path is not yet identified and is the next measurement.
+
+**What this does not settle:** whether the remaining ~150 per replay are all A
+and B or whether there are more sources. The refusal line names the pair now, so
+the way to find out is to widen the sample rather than to reason about it.
 
 **Still open, and now with numbers:** the ransomware rule needs a fixture that
 performs its signature, and a threshold that is relative to the current mean
