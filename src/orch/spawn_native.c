@@ -330,7 +330,11 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
     argv[6] = NULL;
 
     err = sel4utils_spawn_process_v(&child, vka, vs,
-                                     5, argv, 1 /* resume */);
+                                     /* argc=6 · argv[5] is the 0x3FD cap added
+                                      * by §5a. This was 5 and the shell never
+                                      * saw it: its selftest reported SKIPPED,
+                                      * which is exactly what that probe is for. */
+                                     6, argv, 1 /* resume */);
     if (err) {
         printf("[orch] spawn_native(%s): spawn_process_v failed (err=%d)\n",
                binname, err);
