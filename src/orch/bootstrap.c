@@ -510,6 +510,23 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                (unsigned long)bs->io_port_mid_slot,
                (unsigned long)bs->uart_lsr_port_slot,
                (unsigned long)bs->io_port_hi_slot);
+
+        /* §5a · the PIT moved here from root. It was programmed there off the
+         * full-range cap, which no longer exists; 0x40-0x43 now lives in the lo
+         * fragment, which orch holds. And this is where it belongs anyway: the
+         * ~100 Hz tick exists for orch's lwIP egress pump, which blocks on it.
+         * Channel 0, mode 2 rate generator, divisor 11932 = 1193182/100. */
+        extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
+        seL4_CPtr pit = orch_io_cap_for_port(0x43);
+        if (pit != 0) {
+            seL4_X86_IOPort_Out8(pit, 0x43, 0x34);
+            seL4_X86_IOPort_Out8(pit, 0x40, 0x9C);   /* divisor lo */
+            seL4_X86_IOPort_Out8(pit, 0x40, 0x2E);   /* divisor hi */
+            printf("[orch] PIT ch0 -> ~100 Hz periodic (egress pump tick)\n");
+        } else {
+            printf("[orch] PIT NOT programmed · no cap covers 0x43 · the egress "
+                   "pump loses its periodic wake\n");
+        }
     }
 
     /* sotNet-γ Phase 3-A · capture the synth event EP delegated by root.
