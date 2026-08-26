@@ -2810,33 +2810,51 @@ The old region filled at six or seven. Every gate re-run after: bootstrap-wire,
 io-authority, sotbox-cap and compositor-map all PASS, smoke at the documented
 baseline modulo one of the three known flakes.
 
-**One environment note, because it cost two runs.** On the development host
-`/dev/kvm` intermittently appears as `root:pcscd(991) 0660` instead of
-`root:kvm(36) 0666`, and QEMU then fails with *Could not access KVM kernel
-module: Permission denied* part-way through a multi-boot gate.
+**One environment note, because it cost two runs, and the cause was not where
+it looked.** On the development host `/dev/kvm` intermittently appeared as
+`root:pcscd(991) 0660` instead of `root:kvm(36) 0666`, and QEMU then failed
+with *Could not access KVM kernel module: Permission denied* part-way through a
+multi-boot gate.
 
-It looks like a udev problem and is not one. `50-udev-default.rules:116` says
-`KERNEL=="kvm", GROUP="kvm", MODE="0666"`, and `udevadm test
-/devices/virtual/misc/kvm` confirms it decides *Set group ID: 36* / *Set mode:
-0666*; triggering udev by hand leaves the node correct. Nothing in
-`/usr/lib/udev/rules.d`, `/etc/udev/rules.d` or `tmpfiles.d` mentions `pcscd`,
-and `pcscd.service` is not even running. Both mechanisms that should set it ask
-for the right thing and something overwrites it anyway. It did not reproduce on
-demand (a seven-minute watcher under QEMU load never saw it) and left nothing in
-the journal, so the culprit is still unidentified.
+Everything about it pointed at udev, and udev was innocent.
+`50-udev-default.rules:116` says `KERNEL=="kvm", GROUP="kvm", MODE="0666"`;
+`udevadm test` confirms it decides *Set group ID: 36* / *Set mode: 0666*; and 30
+consecutive `udevadm trigger` runs left the node correct 30 times out of 30.
+Nothing in `udev/rules.d` or `tmpfiles.d` mentions `pcscd`, and `pcscd.service`
+is not running.
 
-The fix therefore does not guess at a cause, it checks and corrects:
-`tools/host/install-kvm-perms.sh` puts the user in the `kvm` group (which covers
-the ordinary `0660`-with-group-`kvm` state) and installs a one-minute timer that
-restores `kvm:0666` when it has drifted. It is a no-op unless something moved,
-and it logs when it did · so the repair doubles as the instrument: lines from
-`journalctl -t sotos-kvm-perms` mean the underlying problem is still live and
-now carries a timestamp. Verified by breaking the node to the exact observed
-state and watching the timer heal it unattended in 54 s.
+**WSL2 runs every installed distro in ONE lightweight VM, with one kernel and
+one devtmpfs.** `/dev/kvm` is a single shared node -- there is no per-distro
+copy -- so the last distro to start stamps its permissions on all the others.
+This host has Ubuntu (the default), Fedora, arch and kali, and the two disagree
+on two things at once:
 
-The multi-boot gates additionally chmod immediately before each launch, which
-closes the up-to-one-minute window between timer checks and keeps them working
-on a machine where the timer is not installed.
+| | rule | `kvm` GID |
+|---|---|---|
+| Fedora | `GROUP="kvm" MODE="0666"` | 36 |
+| Ubuntu | `GROUP="kvm" MODE="0660"` | 991 |
+
+GID 991 in Fedora is the `pcscd` group -- the same number, a different name.
+That is the whole mystery: Fedora was rendering *Ubuntu's* kvm GID through
+*Fedora's* group database, and 0660 without membership is what took KVM away.
+Confirmed by starting Ubuntu deliberately (`getent group kvm` there returns
+991) and watching three repairs land in Fedora's journal as it happened.
+
+Fixed in two layers, both verified, both in `tools/host/`:
+
+- **at the source** · a `MODE="0666"` override in Ubuntu, after which its GID
+  stops mattering. With Fedora's daemon *off*, restarting Ubuntu now leaves
+  `991:666` and QEMU opens KVM fine.
+- **as a belt** · a one-second daemon in Fedora that restores `kvm:0666`,
+  covering arch and kali (which would do the same if started) and any distro
+  added later. Measured repair latency 450-940 ms. A one-*minute* timer was
+  tried first and its hole was measured live: the check passed at 13:17:54 and
+  QEMU was failing by 13:18:5x.
+
+The daemon is silent unless it acts, so it doubles as the instrument: lines
+from `journalctl -t sotos-kvm-perms` say when another distro last touched the
+node. The multi-boot gates also chmod immediately before each launch, which
+keeps them working on a machine where none of this is installed.
 
 **Still open here:** the mutation sites still discard the WAL's return value. That
 is now a much smaller hole — journalling does not stop — but a single failed
