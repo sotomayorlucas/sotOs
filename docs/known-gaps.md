@@ -1063,6 +1063,31 @@ tree (the graphical one), which is exactly where a half-finished change would be
 hardest to notice.
 
 
+#### The instrument exists now, and it did not before
+
+`tools/compositor-map-gate.sh`. Built first, deliberately: the smoke suite has
+**zero** wayland or GPU checks and there was no dedicated gate, so the inversion
+would have landed with nothing able to notice it breaking.
+
+The assertion is on content, not presence. The compositor logs an FNV-1a of each
+committed buffer; counting commits would only prove the Wayland protocol answers,
+while counting **distinct hashes** proves varied bytes actually crossed the shared
+mapping. A broken mapping still answers — it just returns the same hash forever.
+
+It also boots with `-device virtio-gpu-pci`, because without it
+`gpu_export_to_pd` never runs and the boot says `[gpu] no virtio-gpu · headless`,
+which an unwary gate would read as success. Both halves of the mapping surface
+are covered:
+
+```
+SUPERFICIES · 10
+CONTENIDO   · 255 commits · 77 hashes distintos
+SCANOUT     · exported to compositor 1280x800 stride=5120 @0x71000000 (1000 pages)
+PASS
+```
+
+The inversion itself is still to do. It now has something to fail against.
+
 ### 5g · FIXED · the two ELF loaders disagreed about W^X
 
 The dynamic path reserves every guest `PT_LOAD` `seL4_AllRights`
