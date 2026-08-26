@@ -695,6 +695,27 @@ run-gtk-tcg mem="4096":
 gate-gtk3-window:
     @bash tools/gtk3-demo-window-gate.sh
 
+# §5 capability-graph gate · ¿llega entero el BOOTSTRAP de root a orch?
+# La struct son 123 palabras y seL4_MsgMaxLength es 120: el desborde no falla,
+# entrega 120 y el receptor lee ceros. Ver la nota sobre ORCH_OP_BOOTSTRAP_TAIL
+# en include/orch/proto.h por lo que costaron esos tres ceros.
+#   cd build && cmake -DSotOsBootstrapNoTail=ON .. && cd .. && just build
+# reinstala la truncacion: contra ese build el gate falla en sus cuatro
+# aserciones. Un gate verde contra el mutante no esta midiendo el ancho.
+gate-bootstrap-wire:
+    @bash tools/bootstrap-wire-gate.sh
+
+# §5 completo · las cuatro compuertas del grafo de capacidades, en el orden en
+# que se rompen las cosas: el transporte primero (si el BOOTSTRAP llega cortado
+# todo lo de abajo mide otra cosa), despues la autoridad de I/O, despues lo que
+# recibe un sotbox, y al final el compositor. Cada una arranca su propia QEMU,
+# asi que esto es lento a proposito · corren en serie porque comparten la maquina.
+gate-cap-graph:
+    @bash tools/bootstrap-wire-gate.sh
+    @bash tools/io-authority-gate.sh
+    @bash tools/sotbox-cap-gate.sh
+    @bash tools/compositor-map-gate.sh
+
 # Wine-prep gate · MAP_FIXED low-address reservation + commit semantics.
 # Runs mapfixed.bin (the wine-preloader mmap PATTERN: reserve large PROT_NONE
 # Windows ranges, commit sub-ranges via MAP_FIXED + mprotect, non-fixed mmaps
@@ -1528,7 +1549,8 @@ ssh-abort-log:
     bash tools/ssh-abort-log-gate.sh
 
 # Compila la serie de tres papers a PDF (MiKTeX en Windows; dos pasadas).
-# Falla si quedan referencias sin resolver: un ef roto deja "??" en el PDF y
+# Falla si quedan referencias sin resolver: un 
+ef roto deja "??" en el PDF y
 # NO hace fallar la compilacion, que es la clase de defecto silencioso que los
 # papers documentan.
 papers:
