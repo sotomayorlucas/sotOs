@@ -200,6 +200,22 @@ typedef struct orch_bootstrap_info {
     /* virtio-blk Phase 2b · x86 IO_Port cap in orch's CSpace, 0 if not delegated.
      * TODO: tighten to sub-range 0xCF8-0xCFF + virtio device ports once BAR0 is known. */
     uint64_t  io_port_slot;
+    /* §5a · TWO SINGLE-PORT UART caps, for handing to a child.
+     *
+     * An IOPort cap cannot be narrowed by mint -- seL4 has no derivation that
+     * shrinks its [first,last] range. Narrowing needs
+     * seL4_X86_IOPortControl_Issue, and the IOPortControl cap lives only in
+     * root. So orch physically cannot hand a child anything narrower than what
+     * it was given, and until now it handed over its own 0x0000-0xFFFF.
+     *
+     * TWO caps and not one 0x3F8-0x3FD range, deliberately: the ports sotShell
+     * reads are the data register and the line-status register, and the four
+     * addresses between them are IER, IIR/FCR, LCR and MCR -- writing LCR sets
+     * DLAB and reinterprets 0x3F8/0x3F9 as the baud divisor, writing IER turns
+     * on interrupts. A "small" interval is not small if what it spans has other
+     * semantics. 0 when root did not issue them. */
+    uint64_t  uart_data_port_slot;   /* 0x3F8 only · RX/TX data */
+    uint64_t  uart_lsr_port_slot;    /* 0x3FD only · line status */
     /* Path D · EP that orch sends anomaly events on (badged BADGE_ORCH_ANOMALY_EVENT=0xA004).
      * 0 if anomaly was not pre-spawned by root (A3-Phase-B disabled). */
     uint64_t  anomaly_event_ep_slot;

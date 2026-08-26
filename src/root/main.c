@@ -690,6 +690,58 @@ int main(void)
         }
     }
 
+    /* §5a · issue the two SINGLE-PORT UART caps a child may legitimately need.
+     *
+     * Why here and not in orch: an IOPort cap has a fixed [first,last] and seL4
+     * offers no derivation that shrinks it -- mint keeps the range. The only way
+     * to obtain a narrower one is seL4_X86_IOPortControl_Issue against the
+     * IOPortControl cap, and that lives in root alone. Orch therefore cannot
+     * hand a child anything narrower than what it holds, which is why it was
+     * handing over the whole 0x0000-0xFFFF.
+     *
+     * Two caps rather than the 0x3F8-0x3FD interval that contains both: the six
+     * addresses in that span are DATA/IER/IIR/LCR/MCR/LSR, and LCR alone
+     * reinterprets 0x3F8 as the baud divisor. The minimal interval containing
+     * two ports is not the minimal authority over two ports.
+     *
+     * A failure here is not fatal: bs fields stay 0, orch forwards nothing, and
+     * sotShell falls back to no interactive serial -- strictly less authority
+     * than before, never more. */
+    if (orch_ep != 0) {
+        static const struct { uint16_t port; const char *what; uint64_t *dst; }
+        uart_caps[] = {
+            { 0x3F8, "data", &bs.uart_data_port_slot },
+            { 0x3FD, "lsr",  &bs.uart_lsr_port_slot  },
+        };
+        for (unsigned u = 0; u < sizeof(uart_caps)/sizeof(uart_caps[0]); ++u) {
+            cspacepath_t p;
+            if (vka_cspace_alloc_path(&env.vka, &p) != 0) {
+                printf("[root] UART %s cap · cspace alloc failed · not delegated\n",
+                       uart_caps[u].what);
+                continue;
+            }
+            seL4_Error e = (seL4_Error)simple_get_IOPort_cap(
+                &env.simple, uart_caps[u].port, uart_caps[u].port,
+                p.root, p.capPtr, (seL4_Word)p.capDepth);
+            if (e != seL4_NoError) {
+                printf("[root] UART %s cap · IOPortControl_Issue(0x%X) failed (err=%d)\n",
+                       uart_caps[u].what, uart_caps[u].port, (int)e);
+                vka_cspace_free(&env.vka, p.capPtr);
+                continue;
+            }
+            /* Same reason the full-range temp slot is not freed: freeing root's
+             * slot would revoke the copy that just landed in orch. */
+            seL4_CPtr ds = sel4utils_copy_cap_to_process(&orch_proc, &env.vka, p.capPtr);
+            if (ds == 0) {
+                printf("[root] UART %s cap · copy to orch failed\n", uart_caps[u].what);
+                continue;
+            }
+            *uart_caps[u].dst = (uint64_t)ds;
+            printf("[root] UART %s cap · port 0x%X only · orch slot=%lu\n",
+                   uart_caps[u].what, uart_caps[u].port, (unsigned long)ds);
+        }
+    }
+
     /* Path D · Phase 2: now that orch is spawned (orch_proc + orch_ep are live),
      * complete anomaly wiring:
      *   (a) Mint event EP copy into orch's CSpace → bs.anomaly_event_ep_slot

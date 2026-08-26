@@ -179,6 +179,18 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     if (bs->io_port_slot != 0 && (seL4_CPtr)bs->io_port_slot >= free_start) {
         free_start = (seL4_CPtr)bs->io_port_slot + 1;
     }
+    /* §5a · the two single-port UART caps land right after it. Missing one of
+     * these here would hand allocman an occupied slot, and the symptom would be
+     * a cap silently overwritten rather than an error -- so they are advanced
+     * past exactly like every other cap root places. */
+    if (bs->uart_data_port_slot != 0
+        && (seL4_CPtr)bs->uart_data_port_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->uart_data_port_slot + 1;
+    }
+    if (bs->uart_lsr_port_slot != 0
+        && (seL4_CPtr)bs->uart_lsr_port_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->uart_lsr_port_slot + 1;
+    }
     /* Path D: root may have placed the anomaly event EP into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
     if (bs->anomaly_event_ep_slot != 0
@@ -484,6 +496,18 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         orch_set_io_port_cap((seL4_CPtr)bs->io_port_slot);
         printf("[orch] IOPort cap received from root · slot=%lu\n",
                (unsigned long)bs->io_port_slot);
+    }
+
+    /* §5a · the two single-port UART caps orch forwards to sotShell. orch does
+     * NOT use these itself -- it has its own wide cap for its own device work.
+     * They exist only so a child can be given two ports instead of 65536. */
+    {
+        extern void orch_set_uart_child_caps(seL4_CPtr data, seL4_CPtr lsr);
+        orch_set_uart_child_caps((seL4_CPtr)bs->uart_data_port_slot,
+                                 (seL4_CPtr)bs->uart_lsr_port_slot);
+        printf("[orch] UART child caps · data slot=%lu (0x3F8) · lsr slot=%lu (0x3FD)\n",
+               (unsigned long)bs->uart_data_port_slot,
+               (unsigned long)bs->uart_lsr_port_slot);
     }
 
     /* sotNet-γ Phase 3-A · capture the synth event EP delegated by root.

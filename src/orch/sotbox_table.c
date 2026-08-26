@@ -192,6 +192,23 @@ static seL4_CPtr g_io_port_cap = 0;
 void orch_set_io_port_cap(seL4_CPtr cap) { g_io_port_cap = cap; }
 seL4_CPtr orch_get_io_port_cap(void) { return g_io_port_cap; }
 
+/* §5a · the two single-port UART caps root issues FOR A CHILD.
+ *
+ * Kept separate from g_io_port_cap on purpose. orch's own cap is wide because
+ * orch drives real devices (PCI config, virtio BARs discovered at runtime, ACPI
+ * poweroff); a child needs two ports. Handing the child orch's cap was not a
+ * shortcut, it was the only thing orch COULD do -- an IOPort cap cannot be
+ * narrowed by mint, so the narrow form has to come from root's IOPortControl.
+ * Two variables, so no code path can accidentally reach for the wide one when
+ * it means the child's. */
+static seL4_CPtr g_uart_data_cap = 0;   /* 0x3F8 only */
+static seL4_CPtr g_uart_lsr_cap  = 0;   /* 0x3FD only */
+void orch_set_uart_child_caps(seL4_CPtr data, seL4_CPtr lsr) {
+    g_uart_data_cap = data; g_uart_lsr_cap = lsr;
+}
+seL4_CPtr orch_get_uart_data_cap(void) { return g_uart_data_cap; }
+seL4_CPtr orch_get_uart_lsr_cap(void)  { return g_uart_lsr_cap;  }
+
 /* A3-Phase-B · external anomaly process event EP.
  * orch sends ORCH_OP_ANOMALY_EVENT to this EP when anomaly_on_write fires.
  * 0 = anomaly process not yet spawned (in-orch fallback rule still runs). */

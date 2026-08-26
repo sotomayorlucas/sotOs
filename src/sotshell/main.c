@@ -50,8 +50,17 @@ extern seL4_CPtr g_parser_orch_ep;
 /* Serial input · Path B · x86 IO_Port cap (0x3F8 UART)              */
 /* ------------------------------------------------------------------ */
 
-/* Filled in from argv[2] at startup. */
-static seL4_CPtr g_io_port_cap = 0;
+/* §5a · TWO caps, one port each, filled in from argv[2] and argv[5].
+ *
+ * This was one cap covering 0x0000-0xFFFF, copied from orch's own. sotShell
+ * reads exactly two registers -- LSR to see whether a byte is ready, then DATA
+ * to take it -- so it now holds exactly those two ports and cannot address
+ * anything else, including the four UART registers BETWEEN them (IER, IIR/FCR,
+ * LCR, MCR): a write to LCR would flip DLAB and turn 0x3F8 into the baud
+ * divisor, which is why the containing interval was not an acceptable
+ * "narrowing". */
+static seL4_CPtr g_io_port_cap  = 0;   /* argv[2] · 0x3F8 only · RX data     */
+static seL4_CPtr g_uart_lsr_cap = 0;   /* argv[5] · 0x3FD only · line status */
 
 /* F12 toggle · the operator console (cmd_console_kbd) is keyboard-driven over
  * the GTK window, whose keystrokes reach orch's virtio-keyboard ring — NOT the
@@ -128,9 +137,11 @@ static char g_cwd[ORCH_SOTFS_PATH_MAX] = "/";
 static int serial_getchar(void)
 {
     /* UART path · always tried first so the headless serial console is unchanged. */
-    if (g_io_port_cap != 0) {
-        /* Line Status Register: bit 0 = data ready. */
-        seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(g_io_port_cap, 0x3FD);
+    if (g_io_port_cap != 0 && g_uart_lsr_cap != 0) {
+        /* Line Status Register: bit 0 = data ready.  Each register is now read
+         * through the cap that covers ONLY that register -- an In8 on the wrong
+         * cap fails with a kernel error rather than reaching the port. */
+        seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(g_uart_lsr_cap, 0x3FD);
         if (!lsr.error && (lsr.result & 0x01)) {
             seL4_X86_IOPort_In8_t data = seL4_X86_IOPort_In8(g_io_port_cap, 0x3F8);
             if (!data.error) return (int)data.result;
@@ -5136,7 +5147,8 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    /* L4-Phase-C v2: argv[2] = IO_Port cap slot (0 if not delegated). */
+    /* L4-Phase-C v2: argv[2] = IO_Port cap slot (0 if not delegated).
+     * §5a · it now covers ONLY 0x3F8; argv[5] carries the 0x3FD companion. */
     if (argc > 2) {
         g_io_port_cap = (seL4_CPtr)atol(argv[2]);
     }
@@ -5153,6 +5165,14 @@ int main(int argc, char *argv[]) {
      * sees a non-zero badge on operator queries. */
     if (argc > 4) {
         g_sotcron_ep_slot = (seL4_CPtr)atol(argv[4]);
+    }
+    /* §5a · argv[5] = the 0x3FD line-status cap. Both UART caps or neither:
+     * orch drops both if either copy fails, because half a UART is not a
+     * smaller grant, it is a shell spinning on a status register it cannot
+     * read. An older orch that passes no argv[5] leaves this 0 and
+     * serial_getchar takes the no-serial path. */
+    if (argc > 5) {
+        g_uart_lsr_cap = (seL4_CPtr)atol(argv[5]);
     }
 
     /* v0.7 · S1 · install readline backend (serial poll + orch EP). */
