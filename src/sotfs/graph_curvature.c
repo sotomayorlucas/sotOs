@@ -380,7 +380,9 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
                (int)obs.kappa_gone, op_name,
                curv_exempt ? " (exento)" : "");
 
+    static unsigned g_alerts;
     if (obs.fired) {
+        g_alerts++;
         printf("[sotfs-θ] RANSOMWARE candidate · %d borrados encadenados en un mismo "
                "directorio · κ0=%d κ=%d · op=%s pid=%u\n",
                obs.run, (int)obs.kappa_first, (int)obs.kappa_gone,
@@ -426,14 +428,27 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
          * mas falta hace saber si la regla estaba viva. El numero de commits
          * va en la linea, asi que el lector sabe sobre que muestra habla. */
         if (n_all == 128u || (n_all % 512u) == 0u) {
-            int alcanza = (max_run >= SOTFS_DRAIN_RUN_MIN &&
-                           max_run_k0 >= SOTFS_DRAIN_HUB_MIN);
+            /* EL VEREDICTO TIENE TRES ESTADOS, NO DOS, y con dos mentia.
+             * Esta linea se imprime a los 128 commits, cuando todavia todo el
+             * trafico es el arranque sembrando su propia carnada (exento). Con
+             * solo "alcanza / no alcanza" decia LA REGLA NO PUDO DISPARAR, y
+             * despues la regla disparaba dos veces en el mismo arranque: la
+             * ultima linea que el operador leia contradecia lo que habia
+             * pasado. Si no hubo NI UN commit elegible, lo honesto es decir que
+             * todavia no se midio nada, no dar un veredicto. Y el conteo de
+             * alertas va en la linea para que el instrumento no pueda volver a
+             * afirmar que la regla esta muerta mientras esta disparando. */
+            int elegibles = (int)(n_all - n_exempt);
+            const char *veredicto =
+                (elegibles == 0) ? " · sin trafico no exento todavia"
+              : (max_run >= SOTFS_DRAIN_RUN_MIN &&
+                 max_run_k0 >= SOTFS_DRAIN_HUB_MIN) ? ""
+              : " · LA REGLA NO PUDO DISPARAR";
             printf("[sotfs-θ] margen · %u commits, %u exentos · corrida de drenaje "
                    "mas larga no exenta = %d (κ0=%d pid=%u) · umbral corrida>=%d "
-                   "κ0>=%d%s\n",
+                   "κ0>=%d · %u alerta(s)%s\n",
                    n_all, n_exempt, max_run, max_run_k0, max_run_pid,
-                   SOTFS_DRAIN_RUN_MIN, SOTFS_DRAIN_HUB_MIN,
-                   alcanza ? "" : " · LA REGLA NO PUDO DISPARAR");
+                   SOTFS_DRAIN_RUN_MIN, SOTFS_DRAIN_HUB_MIN, g_alerts, veredicto);
             /* La corrida exenta mas larga es la que dice cuanto trabajo
              * benigno tiene exactamente la misma forma que un ataque. Sin
              * este numero, "el umbral separa bien" es una creencia. */

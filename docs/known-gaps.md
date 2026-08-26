@@ -3122,6 +3122,73 @@ the *alert*, not the *measurement*, and the per-boot instrument now prints the
 longest exempt run too. Without that number, "the threshold separates well"
 is a belief.
 
+### The fixture, and what it caught on its way in
+
+`ransomware-demo` (`src/test/sotOs-ransom-demo/`) stages `/tmp/docs` with 8
+documents and 8 `.enc` twins and then drains the originals. It writes **zero
+bytes**, which looks like a strange ransomware fixture and is the load-bearing
+decision: a `write()` costs 1 point in the anomaly engine and moves curvature
+by exactly zero (writing to a file that already exists moves no edge), and at
+score 20 the Tier-1 gate refuses every `open(O_CREAT)` · so a fixture that
+wrote its 16 files would die halfway through its own staging while its markers
+claimed it finished. Staging is free, so the drain starts at score 0 with the
+whole budget.
+
+**First run, measured: `[ransom] originals deleted ok=8 contained=0`.** All
+eight deletes landed. Containment never acted, and finding out why was worth
+more than the fixture was.
+
+The anomaly engine resets a pid slot's score when a new sotbox takes it. It had
+exactly one signal for that: lucas's monotonic `write_count` going *backwards*.
+A box that never writes sends `lucas_count = 0` on every event, the `!= 0`
+guard skips it, and **the box inherits the previous tenant's score and
+`applied_tier`**. The fixture took pid 1 right after `anomaly-test`, which had
+left `applied_tier = 2`, so `target > applied_tier` was false on all eight
+deletes: no promotion line, no `procd_set_tier`, nothing.
+
+The dangerous direction is the one that was live. Not "a fresh box starts under
+suspicion" but **"a fresh box starts marked as already contained, and runs
+free."** The engine had it on the books as handled.
+
+The fix needed no new plumbing: `procd_slot` already travels in `MR(4)` and was
+already being stored. It is unique per spawn (230 spawns in the measured boot,
+slots 1..N with no reuse) · it is the tenant identity the write counter was
+trying to approximate. Either signal now resets; the old one stays because it
+covers the case where the procd announce failed and the slot is 0.
+
+### What the boot says now
+
+```
+[ransom] staged 8 documents + 8 encrypted twins in /tmp/docs
+[sotfs-θ] drenaje · pid=1 corrida=2 κ0=16 κ=15 op=sotfs:unlink
+[sotfs-θ] drenaje · pid=1 corrida=3 κ0=16 κ=14 op=sotfs:unlink
+[sotfs-θ] RANSOMWARE candidate · 3 borrados encadenados · κ0=16 κ=14 pid=1
+[anomaly-ext] curvature alert · pid=1 rule=RANSOMWARE severity=16000
+[anomaly-ext] OP_SET_TIER slot=46 new_tier=2 rc=0
+[tier2-auto] pid=1 escalated via CURVATURE (rule=RANSOMWARE)
+[functor]    pid=1 transition F_0 → F_2
+[isolated]   pid=1 tier=2 · sotfs unlink /docs/doc_3 silently dropped
+[isolated]   pid=1 tier=2 · sotfs unlink /docs/doc_4 silently dropped
+[isolated]   pid=1 tier=2 · sotfs unlink /docs/doc_5 silently dropped
+[isolated]   pid=1 tier=2 · sotfs unlink /docs/doc_6 silently dropped
+[isolated]   pid=1 tier=2 · sotfs unlink /docs/doc_7 silently dropped
+[ransom] originals deleted ok=3 contained=5
+```
+
+**The curvature rule contained the box three deletes before the counter would
+have.** From deletes alone the score after three is 2+4+6 = 12; the counter
+needs six deletes to reach T2=40. The topological detector got there at three,
+and the `severity=16000` it reported is what pushed the score over. Five of the
+eight documents survive that would not have.
+
+That is the case the rule exists for, and it is the mirror image of the one it
+cannot serve (`simulated_attacker.py`, below): the counter wins when the box
+has already spent score on other things, the curvature rule wins when the box
+goes straight for the documents.
+
+Two alerts in the boot, both true, no false ones. Suite: **49 passed, 0 failed,
+5 not exercised** (it had been 45 / 1 / 5, with `sotFS-θ·trigger` the failure).
+
 ### The bound on the whole approach
 
 Worth stating because it is a theorem, not a limitation of this
