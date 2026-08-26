@@ -705,6 +705,16 @@ gate-gtk3-window:
 gate-bootstrap-wire:
     @bash tools/bootstrap-wire-gate.sh
 
+# §10 · durabilidad tras N arranques sobre la MISMA imagen.
+# Hay ~15 gates en este arbol que arrancan con `rm -f build/images/sotfs.img`.
+# Eso es correcto para lo que cada uno mide, y es tambien la razon por la que el
+# WAL lleno sobrevivio tanto: la suite entera corre contra imagenes recien
+# nacidas, o sea contra el unico estado en el que el defecto no existe. Este
+# borra la imagen UNA vez y despues la reusa, que es lo que hace una maquina
+# real. Lento a proposito: son 8 arranques de bateria completa.
+gate-wal-compaction:
+    @bash tools/wal-compaction-gate.sh
+
 # §5 completo · las cuatro compuertas del grafo de capacidades, en el orden en
 # que se rompen las cosas: el transporte primero (si el BOOTSTRAP llega cortado
 # todo lo de abajo mide otra cosa), despues la autoridad de I/O, despues lo que
