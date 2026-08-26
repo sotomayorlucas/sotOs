@@ -339,10 +339,15 @@ uintptr_t gpu_send_to_compositor(seL4_CPtr wl_ep, int *w, int *h, int *stride)
         seL4_SetMR(2, (seL4_Word)g_fb_pages);
         seL4_SetCap(0, dst.capPtr);
         seL4_MessageInfo_t r = seL4_Call(wl_ep, seL4_MessageInfo_new(0, 0, 1, 3));
-        seL4_Word st = seL4_MessageInfo_get_label(r);
-        if (st != 0) {
-            printf("[gpu] scanout page %d/%d refused by compositor (st=%lu)\n",
-                   i, g_fb_pages, (unsigned long)st);
+        seL4_Word st  = seL4_MessageInfo_get_label(r);
+        seL4_Word rw  = seL4_MessageInfo_get_length(r);
+        uintptr_t got = rw >= 1 ? (uintptr_t)seL4_GetMR(0) : 0;
+        uintptr_t want = WL_SCANOUT_VA + (uintptr_t)i * 0x1000;
+        /* Checked, not trusted · see the same guard in orch/shm_pool.c. */
+        if (st != 0 || rw != WL_CTL_REPLY_WORDS || got != want) {
+            printf("[gpu] scanout page %d/%d REFUSED st=%lu words=%lu va=0x%lx want=0x%lx\n",
+                   i, g_fb_pages, (unsigned long)st, (unsigned long)rw,
+                   (unsigned long)got, (unsigned long)want);
             return 0;
         }
     }

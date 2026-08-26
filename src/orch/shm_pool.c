@@ -279,10 +279,20 @@ uintptr_t orch_shm_pool_send_to_compositor(int id, seL4_CPtr wl_ep)
         seL4_SetMR(3, (seL4_Word)p->nframes);
         seL4_SetCap(0, p->copies[i]);
         seL4_MessageInfo_t r = seL4_Call(wl_ep, seL4_MessageInfo_new(0, 0, 1, 4));
-        seL4_Word st = seL4_MessageInfo_get_label(r);
-        if (st != 0) {
-            printf("[orch-shm] pool id=%d frame %zu/%zu refused (st=%lu)\n",
-                   id, i, p->nframes, (unsigned long)st);
+        seL4_Word st  = seL4_MessageInfo_get_label(r);
+        seL4_Word rw  = seL4_MessageInfo_get_length(r);
+        uintptr_t got = rw >= 1 ? (uintptr_t)seL4_GetMR(0) : 0;
+        uintptr_t want = WL_POOL_VA(id) + (uintptr_t)i * PAGE_4K;
+        /* The label alone is not enough. If the cap fails to transfer the
+         * message becomes an ordinary wire frame to the compositor, and MR0=1
+         * reads there as wl_display.sync -- which replies label 0. That is how
+         * a transfer that delivered nothing reported every frame accepted.
+         * The echoed vaddr is what makes the difference visible. */
+        if (st != 0 || rw != WL_CTL_REPLY_WORDS || got != want) {
+            printf("[orch-shm] pool id=%d frame %zu/%zu REFUSED st=%lu words=%lu "
+                   "va=0x%lx want=0x%lx\n",
+                   id, i, p->nframes, (unsigned long)st, (unsigned long)rw,
+                   (unsigned long)got, (unsigned long)want);
             return 0;
         }
     }

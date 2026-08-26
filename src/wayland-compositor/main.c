@@ -167,6 +167,7 @@ static seL4_CPtr g_ut[8];          /* delegated untyped caps                  */
 static unsigned  g_ut_n;           /* how many arrived                        */
 static unsigned  g_ut_cur;         /* which one we are carving from           */
 static seL4_CPtr g_slot_next;      /* bump cursor into our own CNode          */
+static seL4_CPtr g_recv_slot;      /* where an arriving cap lands             */
 
 /* Our CNode is one level and cptrs address it directly, so a slot is named at
  * full word depth from SEL4UTILS_CNODE_SLOT. */
@@ -292,7 +293,7 @@ static void wl_selfmap_selftest(void)
  * ------------------------------------------------------------------------- */
 static unsigned g_ctl_pool_frames, g_ctl_scanout_frames;
 
-static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps)
+static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps, uintptr_t *out_va)
 {
     if (ncaps != 1) {
         printf("[wl-compositor] ctl op=%lu with %u caps · refused\n",
@@ -330,10 +331,10 @@ static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps)
 
     seL4_CNode_Delete(WL_CNODE, dst, WL_CNODE_D);
     int e = seL4_CNode_Move(WL_CNODE, dst, WL_CNODE_D,
-                            WL_CNODE, WL_RECV_SLOT, WL_CNODE_D);
+                            WL_CNODE, g_recv_slot, WL_CNODE_D);
     if (e != seL4_NoError) {
         printf("[wl-compositor] ctl move -> slot %lu err=%d\n", (unsigned long)dst, e);
-        seL4_CNode_Delete(WL_CNODE, WL_RECV_SLOT, WL_CNODE_D);
+        seL4_CNode_Delete(WL_CNODE, g_recv_slot, WL_CNODE_D);
         return 5;    /* EIO */
     }
     e = wl_map_frame(dst, va, rights);
@@ -342,6 +343,7 @@ static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps)
         seL4_CNode_Delete(WL_CNODE, dst, WL_CNODE_D);
         return 5;
     }
+    *out_va = va;
     return 0;
 }
 
@@ -367,6 +369,11 @@ int main(int argc, char *argv[])
     } else {
         g_slot_next = SEL4UTILS_FIRST_FREE;
     }
+    /* The landing slot comes from OUR OWN free range, never a fixed number:
+     * root's caps end wherever its layout says, and a receive path aimed at an
+     * occupied slot makes the kernel drop the transfer silently. */
+    g_recv_slot = wl_slot_alloc();
+    printf("[wl-compositor] cap landing slot=%lu\n", (unsigned long)g_recv_slot);
     wl_selfmap_selftest();
 
     printf("[wl-compositor] alive · listen_ep=%lu path=/run/user/1000/wayland-0\n",
@@ -379,7 +386,7 @@ int main(int argc, char *argv[])
          * message carrying a cap with no path set has the cap DROPPED silently
          * -- the mapping would then fail far from here, on a frame that never
          * arrived. */
-        seL4_SetCapReceivePath(WL_CNODE, WL_RECV_SLOT, WL_CNODE_D);
+        seL4_SetCapReceivePath(WL_CNODE, g_recv_slot, WL_CNODE_D);
         seL4_MessageInfo_t info = seL4_Recv(listen_ep, NULL);
         seL4_Word len = seL4_MessageInfo_get_length(info);
 
@@ -388,8 +395,10 @@ int main(int argc, char *argv[])
          * forward path always builds extraCaps=0. See include/orch/wl_ctl.h. */
         unsigned ncaps = (unsigned)seL4_MessageInfo_get_extraCaps(info);
         if (ncaps > 0) {
-            seL4_Word st = wl_ctl(len >= 1 ? seL4_GetMR(0) : 0, len, ncaps);
-            seL4_Reply(seL4_MessageInfo_new(st, 0, 0, 0));
+            uintptr_t mapped = 0;
+            seL4_Word st = wl_ctl(len >= 1 ? seL4_GetMR(0) : 0, len, ncaps, &mapped);
+            seL4_SetMR(0, (seL4_Word)mapped);
+            seL4_Reply(seL4_MessageInfo_new(st, 0, 0, WL_CTL_REPLY_WORDS));
             continue;
         }
 

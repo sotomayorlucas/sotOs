@@ -32,6 +32,15 @@
 #define WL_CTL_POOL_FRAME   1   /* MR1=pool_id MR2=index MR3=nframes · cap: RO frame */
 #define WL_CTL_SCANOUT      2   /* MR1=index MR2=npages · cap: RW framebuffer page  */
 
+/* THE REPLY IS CHECKED, and that is not ceremony. A control message that loses
+ * its cap becomes an ordinary-looking wire frame, and the Wayland dispatcher
+ * answers some of those with label 0 -- which is how a completely dropped
+ * transfer reported success. So a control reply carries one word: the vaddr the
+ * compositor actually mapped. The sender knows what that must be (it is a pure
+ * function of the pool id), so a wrong length or a wrong value is a misroute,
+ * not a mapping. */
+#define WL_CTL_REPLY_WORDS  1
+
 /* Compositor address space. The pool base and 4 MiB stride are the ones orch
  * already used when IT did the mapping, so nothing downstream of the mapping
  * changes -- the compositor blits from the same vaddrs as before. */
@@ -63,7 +72,13 @@
  * for is 250 pages (gtk3-demo, 1000 KiB), so the headroom is ~2.8x. */
 #define WL_CNODE_BITS       12
 #define WL_MAX_POOLS        4                     /* = ORCH_SHM_MAX_POOLS */
-#define WL_RECV_SLOT        11                    /* landing slot · last of root's */
+/* NO fixed landing slot. It was 11, and 11 held a delegated untyped: root places
+ * the compositor's untypeds right after its other caps, so the "last of root's
+ * slots" is a moving target. The kernel cannot deliver a cap into an occupied
+ * slot, so it delivered NONE -- extraCaps came back 0, the control message fell
+ * through to the Wayland dispatcher, and MR0=1 read as wl_display.sync, which
+ * replies label 0. orch was told every frame was accepted. The landing slot is
+ * taken from the bump region at run time now, after argv is parsed. */
 #define WL_BUMP_SLOT_FIRST  12
 #define WL_BUMP_SLOT_END    256
 #define WL_SCANOUT_SLOT_BASE 256
