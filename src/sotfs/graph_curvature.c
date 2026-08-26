@@ -238,6 +238,39 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
      *     package — many creates/renames, same curvature shape as ransomware. */
     int curv_exempt = (pid == 0) || sotfs_curvature_exempt(pid);
 
+    /* MEDICION TEMPORAL (sotFS-θ no dispara nunca) · tres preguntas de una:
+     * llega algun commit con pid>0, cuanto vale el delta mas grande, y la
+     * exencion se lo come. Acotada a proposito: 1060 commits por arranque, y
+     * este archivo ya sabe lo que pasa cuando un log se ahoga a si mismo. */
+    {
+        static unsigned n_all, n_pid0, n_exempt, n_near, n_announced;
+        static int max_any, max_elig; static unsigned pid_of_max;
+        n_all++;
+        if (pid == 0) n_pid0++;
+        if (curv_exempt) n_exempt++;
+        if (g_have_baseline) {
+            int d = (int)((g_last_mean_k - mean_k) * 1000.0);
+            if (d > max_any) max_any = d;
+            if (!curv_exempt && d > max_elig) { max_elig = d; pid_of_max = pid; }
+            if (d >= 1000) {           /* medio umbral: los casi-aciertos */
+                n_near++;
+                if (n_announced < 8) {
+                    n_announced++;
+                    printf("[curv-probe] casi · delta=%d.%03d pid=%u exempt=%d op=%s\n",
+                           d / 1000, (d < 0 ? -d : d) % 1000,
+                           (unsigned)pid, curv_exempt, op_name);
+                }
+            }
+        }
+        if ((n_all % 256u) == 0u)
+            printf("[curv-probe] %u commits · pid0=%u exentos=%u casis=%u · "
+                   "max_delta=%d.%03d max_elegible=%d.%03d (pid=%u)\n",
+                   n_all, n_pid0, n_exempt, n_near,
+                   max_any / 1000, (max_any < 0 ? -max_any : max_any) % 1000,
+                   max_elig / 1000, (max_elig < 0 ? -max_elig : max_elig) % 1000,
+                   pid_of_max);
+    }
+
     if (g_have_baseline) {
         double delta = g_last_mean_k - mean_k;
         if (delta >= 2.0 && !curv_exempt) {
