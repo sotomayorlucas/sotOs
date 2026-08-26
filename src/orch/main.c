@@ -3822,10 +3822,10 @@ int main(int argc, char *argv[]) {
 
         seL4_Word badge;
         /* N2-T · honeypot idle-pump: NON-blocking receive so the inbound TCP
-         * stack stays live even when no sotbox is running.  listen_ep is
-         * UNBADGED and every real ORCH op label is >= 1 (BOOTSTRAP=1), so the
-         * kernel's label-0 zero-length MessageInfo on an empty NBRecv is an
-         * unambiguous "nothing pending".  On idle, pump sotnet_poll +
+         * stack stays live even when no sotbox is running.  (This used to claim
+         * the kernel leaves a "label-0 zero-length MessageInfo" on an empty
+         * NBRecv and that this was unambiguous. It leaves neither -- see the
+         * note below.)  On idle, pump sotnet_poll +
          * tcp_timer_tick (answer inbound SYNs, flush tcp_send_data segments,
          * process the peer's ACKs) and seL4_Yield cooperatively (the sotcron
          * busy-poll pattern; no HW timer exists).  sotnet_poll/tcp_timer_tick
@@ -3841,25 +3841,23 @@ int main(int argc, char *argv[]) {
          * those an empty NBRecv would re-dispatch op 1 (ORCH_OP_BOOTSTRAP) with
          * stale message registers.
          *
-         * Two things the kernel does guarantee, together, settle it: the badge
-         * IS zeroed, and an empty NBRecv does not touch the IPC buffer at all.
-         * So a sentinel written into MR0 beforehand survives exactly when
-         * nothing was received. Badge alone would be enough now that root is
-         * badged, but the sentinel also covers a sender nobody anticipated: an
-         * unbadged message with a payload is DISPATCHED (and then refused by
-         * name, with a reply) instead of being dropped while its Call hangs. */
-        #define ORCH_NBRECV_SENTINEL 0x5E5E5E5E5E5E5E5EUL
-        seL4_SetMR(0, (seL4_Word)ORCH_NBRECV_SENTINEL);
+         * A sentinel in MR0 was tried and does NOT work on this platform:
+         * x86_64's seL4_NBRecv stub writes MR0..MR3 from the CPU registers
+         * unconditionally, whatever they hold (libsel4 sel4_arch/syscalls.h:158)
+         * -- measured, the sentinel came back clobbered on empty receives.
+         *
+         * The badge is the one thing the kernel guarantees, and it is sound only
+         * because root now holds a BADGED copy: while root's own calls arrived
+         * with badge 0, that value meant both "root is asking" and "nothing
+         * arrived". No legitimate sender uses 0 any more, so 0 means empty.
+         *
+         * The cost, stated: a sender that somehow held an UNBADGED cap would be
+         * dropped here rather than refused by name, and its seL4_Call would
+         * hang. Every mint of this endpoint in root/main.c carries a badge, and
+         * that is what keeps the case unreachable. */
         seL4_MessageInfo_t info = seL4_NBRecv(listen_ep, &badge);
-        int nb_empty = (badge == 0 &&
-                        (unsigned long)seL4_GetMR(0) == ORCH_NBRECV_SENTINEL);
         seL4_Word op  = seL4_MessageInfo_get_label(info);
-        /* §5e · "op == 0 means the NBRecv found nothing" is an ASSUMPTION, and
-         * sotinit/sotcron send their audit events with label 0 and the op in
-         * MR0. If that reaches here, a real message is being eaten as idle and
-         * its sender is left in seL4_Call. An empty NBRecv has length 0 and
-         * badge 0; a real one does not. Announced once per (badge, len). */
-        if (nb_empty) {
+        if (badge == 0) {
             extern int  sotnet_poll(void);
             extern void tcp_timer_tick(void);
             extern bool lucas_egress_inflight(void);
