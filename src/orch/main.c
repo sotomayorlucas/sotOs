@@ -6173,6 +6173,7 @@ int main(int argc, char *argv[]) {
              * the out-of-vspace callers.  Wire format documented in
              * include/orch/proto.h alongside the op define. */
             case ORCH_OP_AUDIT_APPEND: {
+                printf("[orch] AUDITPROBE reached the case\n");
                 uint64_t packed = seL4_GetMR(1);
                 uint16_t kind = (uint16_t)(packed & 0xFFFF);
                 uint32_t slot = (uint32_t)((packed >> 16) & 0xFFFFFFFF);

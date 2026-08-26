@@ -27,7 +27,10 @@ void sotos_audit_emit(uint16_t kind, uint32_t slot, uint64_t arg0) {
     seL4_SetMR(1, ((uint64_t)kind) | (((uint64_t)slot) << 16));
     seL4_SetMR(2, arg0);
     seL4_SetMR(3, 0);
-    seL4_Call(g_audit_ep, seL4_MessageInfo_new(0, 0, 0, 4));
+    seL4_MessageInfo_t r = seL4_Call(g_audit_ep, seL4_MessageInfo_new(0, 0, 0, 4));
+    printf("[sotinit] AUDITPROBE ep=%lu rlabel=%lu rlen=%lu\n",
+           (unsigned long)g_audit_ep, (unsigned long)seL4_MessageInfo_get_label(r),
+           (unsigned long)seL4_MessageInfo_get_length(r));
     printf("[sotinit] AUDIT kind=0x%02x slot=%u arg0=0x%lx\n",
            kind, slot, (unsigned long)arg0);
 }
