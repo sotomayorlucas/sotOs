@@ -3789,7 +3789,25 @@ int main(int argc, char *argv[]) {
          * MRs (they only run before the `continue`). */
         seL4_MessageInfo_t info = seL4_NBRecv(listen_ep, &badge);
         seL4_Word op  = seL4_MessageInfo_get_label(info);
+        /* §5e · "op == 0 means the NBRecv found nothing" is an ASSUMPTION, and
+         * sotinit/sotcron send their audit events with label 0 and the op in
+         * MR0. If that reaches here, a real message is being eaten as idle and
+         * its sender is left in seL4_Call. An empty NBRecv has length 0 and
+         * badge 0; a real one does not. Announced once per (badge, len). */
         if (op == 0) {
+            static struct { seL4_Word b, l; } eaten[8];
+            static unsigned neaten;
+            seL4_Word l0 = seL4_MessageInfo_get_length(info);
+            if (l0 != 0 || badge != 0) {
+                unsigned k = 0;
+                for (; k < neaten; ++k) if (eaten[k].b == badge && eaten[k].l == l0) break;
+                if (k == neaten && neaten < 8) {
+                    eaten[neaten].b = badge; eaten[neaten].l = l0; neaten++;
+                    printf("[orch] LABEL0-EATEN badge=0x%lx len=%lu mr0=%lu\n",
+                           (unsigned long)badge, (unsigned long)l0,
+                           (unsigned long)(l0 >= 1 ? seL4_GetMR(0) : 0));
+                }
+            }
             extern int  sotnet_poll(void);
             extern void tcp_timer_tick(void);
             extern bool lucas_egress_inflight(void);
