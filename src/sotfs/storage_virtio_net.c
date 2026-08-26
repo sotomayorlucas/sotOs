@@ -47,7 +47,7 @@ extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-
 
 extern uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev,
                                          uint8_t func, uint8_t off);
-extern seL4_CPtr orch_get_io_port_cap(void);
+extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
 extern vka_t    *orch_vka(void);
 
 #define VIRTIO_VENDOR_ID    0x1AF4
@@ -157,21 +157,21 @@ static uint16_t g_vn_iobase = 0;
 static uint8_t  g_vn_mac[6] = {0};
 
 static void vn_out8(uint16_t off, uint8_t v) {
-    seL4_X86_IOPort_Out8(orch_get_io_port_cap(), (uint16_t)(g_vn_iobase + off), v);
+    seL4_X86_IOPort_Out8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static void vn_out16(uint16_t off, uint16_t v) {
-    seL4_X86_IOPort_Out16(orch_get_io_port_cap(), (uint16_t)(g_vn_iobase + off), v);
+    seL4_X86_IOPort_Out16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static void vn_out32(uint16_t off, uint32_t v) {
-    seL4_X86_IOPort_Out32(orch_get_io_port_cap(), (uint16_t)(g_vn_iobase + off), v);
+    seL4_X86_IOPort_Out32(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static uint8_t vn_in8(uint16_t off) {
-    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_get_io_port_cap(),
+    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
                                                     (uint16_t)(g_vn_iobase + off));
     return r.error ? 0xFFu : (uint8_t)r.result;
 }
 static uint16_t vn_in16(uint16_t off) {
-    seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(orch_get_io_port_cap(),
+    seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
                                                       (uint16_t)(g_vn_iobase + off));
     return r.error ? 0xFFFFu : (uint16_t)r.result;
 }
@@ -213,7 +213,7 @@ int virtio_net_init_queues(void)
         printf("[virtio-net] init_queues: device not found · skipping\n");
         return -1;
     }
-    if (orch_get_io_port_cap() == 0) {
+    if (orch_io_cap_for_port(0xCF8) == 0) {
         printf("[virtio-net] init_queues: no IOPort cap · skipping\n");
         return -1;
     }

@@ -185,29 +185,44 @@ static seL4_CPtr g_sto_listen_ep = 0;
 void orch_set_sto_listen_ep(seL4_CPtr ep) { g_sto_listen_ep = ep; }
 seL4_CPtr orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
 
-/* virtio-blk Phase 2b · x86 IOPort cap delegated from root at BOOTSTRAP.
- * 0 = not delegated (PCI probe will be skipped). */
-static seL4_CPtr g_io_port_cap = 0;
 
-void orch_set_io_port_cap(seL4_CPtr cap) { g_io_port_cap = cap; }
-seL4_CPtr orch_get_io_port_cap(void) { return g_io_port_cap; }
-
-/* §5a · the two single-port UART caps root issues FOR A CHILD.
+/* §5a · FIVE DISJOINT FRAGMENTS, and a lookup by port.
  *
- * Kept separate from g_io_port_cap on purpose. orch's own cap is wide because
- * orch drives real devices (PCI config, virtio BARs discovered at runtime, ACPI
- * poweroff); a child needs two ports. Handing the child orch's cap was not a
- * shortcut, it was the only thing orch COULD do -- an IOPort cap cannot be
- * narrowed by mint, so the narrow form has to come from root's IOPortControl.
- * Two variables, so no code path can accidentally reach for the wide one when
- * it means the child's. */
-static seL4_CPtr g_uart_data_cap = 0;   /* 0x3F8 only */
-static seL4_CPtr g_uart_lsr_cap  = 0;   /* 0x3FD only */
-void orch_set_uart_child_caps(seL4_CPtr data, seL4_CPtr lsr) {
-    g_uart_data_cap = data; g_uart_lsr_cap = lsr;
+ * There is deliberately no "the IOPort cap" any more. orch used to hold one cap
+ * for 0x0000-0xFFFF and hand copies of it to every natively spawned child; the
+ * two ports a child actually reads had to be cut OUT of orch's range, because
+ * seL4 refuses to issue a range overlapping a live one (isIOPortRangeFree ->
+ * seL4_RevokeFirst) and offers no way to narrow a cap by derivation.
+ *
+ * The consequence worth keeping: a port orch was never given now resolves to 0,
+ * so the access fails at the call site instead of succeeding quietly. The old
+ * shape could not express "not allowed" at all. */
+static seL4_CPtr g_io_lo   = 0;   /* 0x0000-0x03F7 */
+static seL4_CPtr g_io_data = 0;   /* 0x03F8        · also handed to sotShell */
+static seL4_CPtr g_io_mid  = 0;   /* 0x03F9-0x03FC */
+static seL4_CPtr g_io_lsr  = 0;   /* 0x03FD        · also handed to sotShell */
+static seL4_CPtr g_io_hi   = 0;   /* 0x03FE-0xFFFF */
+
+void orch_set_io_port_caps(seL4_CPtr lo, seL4_CPtr uart_data,
+                           seL4_CPtr mid, seL4_CPtr uart_lsr, seL4_CPtr hi) {
+    g_io_lo = lo; g_io_data = uart_data; g_io_mid = mid;
+    g_io_lsr = uart_lsr; g_io_hi = hi;
 }
-seL4_CPtr orch_get_uart_data_cap(void) { return g_uart_data_cap; }
-seL4_CPtr orch_get_uart_lsr_cap(void)  { return g_uart_lsr_cap;  }
+
+/* The one entry point for an I/O port access in orch. Returns 0 when no cap
+ * covers `port`, which callers must treat as "not permitted" -- every seL4
+ * IOPort invocation on cap 0 fails, so a missed check is loud, not silent. */
+seL4_CPtr orch_io_cap_for_port(uint16_t port) {
+    if (port <  0x03F8) return g_io_lo;
+    if (port == 0x03F8) return g_io_data;
+    if (port <= 0x03FC) return g_io_mid;
+    if (port == 0x03FD) return g_io_lsr;
+    return g_io_hi;
+}
+
+/* The two the child may be given · spawn_native copies exactly these. */
+seL4_CPtr orch_get_uart_data_cap(void) { return g_io_data; }
+seL4_CPtr orch_get_uart_lsr_cap(void)  { return g_io_lsr;  }
 
 /* A3-Phase-B · external anomaly process event EP.
  * orch sends ORCH_OP_ANOMALY_EVENT to this EP when anomaly_on_write fires.

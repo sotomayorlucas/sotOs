@@ -38,7 +38,6 @@ extern simple_t    *orch_simple(void);
 extern vspace_t    *orch_parent_vspace_ptr(void);
 extern int          orch_env_init(void);
 /* From sotbox_table.c · the x86 IOPort cap delegated from root */
-extern seL4_CPtr    orch_get_io_port_cap(void);
 /* §5a · the two single-port UART caps root issues FOR A CHILD · sotbox_table.c */
 extern seL4_CPtr    orch_get_uart_data_cap(void);
 extern seL4_CPtr    orch_get_uart_lsr_cap(void);

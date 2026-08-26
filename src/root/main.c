@@ -637,108 +637,78 @@ int main(void)
                taken, (unsigned long)bs.cnode_slot_first);
     }
 
-    /* virtio-blk Phase 2b · delegate the x86 IOPort cap to orch so it
-     * can enumerate PCI + drive virtio-blk via ports 0xCF8/0xCFC.
-     * TODO: tighten to sub-range 0xCF8-0xCFF + virtio device own ports once
-     *       BAR0 is known (Phase 2c).  For now we issue the full 0x0000-0xFFFF
-     *       range so orch can probe all PCI config space without further minting.
+    /* §5a · CUT THE I/O PORT SPACE INTO FIVE DISJOINT CAPS instead of issuing
+     * one 0x0000-0xFFFF and copying it everywhere.
      *
-     * Implementation: simple_get_IOPort_cap calls seL4_X86_IOPortControl_Issue,
-     * which mints a new IOPort cap into a CNode slot we specify.  We use
-     * vka_cspace_alloc_path to get a correctly-formed cspacepath_t (with the
-     * right root CNode address), issue the cap there, then copy it into orch's
-     * CSpace via sel4utils_copy_cap_to_process.  The temp slot in root's CSpace
-     * is intentionally not freed after the copy (freeing it would revoke the
-     * derived copy in orch's CSpace). */
+     * Why the cutting has to happen HERE. An IOPort cap has a fixed
+     * [first,last] and seL4 offers no derivation that shrinks it -- mint keeps
+     * the range. The only source of a narrower cap is
+     * seL4_X86_IOPortControl_Issue against the IOPortControl cap, which lives in
+     * root alone. Orch could not have handed a child anything smaller even if it
+     * had wanted to.
+     *
+     * And why they must be DISJOINT rather than a wide one plus two carve-outs:
+     * decodeX86PortControlInvocation calls isIOPortRangeFree() and returns
+     * seL4_RevokeFirst if any port in the request is already issued. Measured --
+     * issuing 0x3F8 while the full range was live failed with err=9. So the two
+     * ports a child may hold have to be cut OUT of orch's authority, leaving
+     * orch the three fragments around them.
+     *
+     * orch is copied all five: it drives the UART itself (serial_aux.c,
+     * handlers_fs.c) as well as PCI config, the virtio BARs and ACPI. A child is
+     * copied exactly two. Two, not the 0x3F8-0x3FD interval containing them: the
+     * four addresses in between are IER/IIR/LCR/MCR, and an LCR write flips DLAB
+     * and reinterprets 0x3F8 as the baud divisor. The minimal interval
+     * containing two ports is not the minimal authority over two ports.
+     *
+     * A failure on any one of them is not fatal and never widens anything: that
+     * bs field stays 0, whoever needed it degrades, and no other cap grows. */
     if (orch_ep != 0) {
-        cspacepath_t io_path;
-        int io_alloc_err = vka_cspace_alloc_path(&env.vka, &io_path);
-        if (io_alloc_err != 0) {
-            printf("[root] vka_cspace_alloc_path for IOPort failed (err=%d) · skipping delegation\n",
-                   io_alloc_err);
-        } else {
-            /* Issue a full-range IOPort cap (0x0000-0xFFFF) into the allocated slot.
-             * simple_get_IOPort_cap(simple, start, end, cnode_root, slot, depth) */
-            seL4_Error io_issue = (seL4_Error)simple_get_IOPort_cap(
-                &env.simple, 0, 0xFFFF,
-                io_path.root, io_path.capPtr, (seL4_Word)io_path.capDepth);
-            if (io_issue != seL4_NoError) {
-                printf("[root] simple_get_IOPort_cap failed (err=%d) · skipping delegation\n",
-                       (int)io_issue);
-                vka_cspace_free(&env.vka, io_path.capPtr);
-            } else {
-                seL4_CPtr dst_slot = sel4utils_copy_cap_to_process(&orch_proc,
-                                                                     &env.vka,
-                                                                     io_path.capPtr);
-                if (dst_slot != 0) {
-                    bs.io_port_slot = (uint64_t)dst_slot;
-                    printf("[root] IOPort cap delegated to orch · slot=%lu\n",
-                           (unsigned long)dst_slot);
-                } else {
-                    printf("[root] sel4utils_copy_cap_to_process IOPort failed · skipping delegation\n");
-                }
-                /* Program PIT (i8254) channel 0 for a periodic ~100 Hz tick (mode 2,
-                 * rate generator).  Its IRQ (claimed below as GSI 2) gives the lwIP
-                 * egress pump a periodic wake so raw_poll/complete_tx runs even with
-                 * no RX IRQ.  cmd 0x34 = ch0, lo/hi access, mode 2, binary; divisor
-                 * 11932 = 1193182/100 Hz.  Uses root's full-range IOPort cap. */
-                (void)seL4_X86_IOPort_Out8(io_path.capPtr, 0x43, 0x34);
-                (void)seL4_X86_IOPort_Out8(io_path.capPtr, 0x40, 0x9C); /* divisor lo */
-                (void)seL4_X86_IOPort_Out8(io_path.capPtr, 0x40, 0x2E); /* divisor hi */
-                printf("[root] PIT ch0 → ~100 Hz periodic (egress pump tick)\n");
-            }
-        }
-    }
-
-    /* §5a · issue the two SINGLE-PORT UART caps a child may legitimately need.
-     *
-     * Why here and not in orch: an IOPort cap has a fixed [first,last] and seL4
-     * offers no derivation that shrinks it -- mint keeps the range. The only way
-     * to obtain a narrower one is seL4_X86_IOPortControl_Issue against the
-     * IOPortControl cap, and that lives in root alone. Orch therefore cannot
-     * hand a child anything narrower than what it holds, which is why it was
-     * handing over the whole 0x0000-0xFFFF.
-     *
-     * Two caps rather than the 0x3F8-0x3FD interval that contains both: the six
-     * addresses in that span are DATA/IER/IIR/LCR/MCR/LSR, and LCR alone
-     * reinterprets 0x3F8 as the baud divisor. The minimal interval containing
-     * two ports is not the minimal authority over two ports.
-     *
-     * A failure here is not fatal: bs fields stay 0, orch forwards nothing, and
-     * sotShell falls back to no interactive serial -- strictly less authority
-     * than before, never more. */
-    if (orch_ep != 0) {
-        const struct { uint16_t port; const char *what; uint64_t *dst; }
-        uart_caps[] = {
-            { 0x3F8, "data", &bs.uart_data_port_slot },
-            { 0x3FD, "lsr",  &bs.uart_lsr_port_slot  },
+        const struct { uint16_t first, last; const char *what; uint64_t *dst; }
+        io_caps[] = {
+            { 0x0000, 0x03F7, "lo",        &bs.io_port_lo_slot     },
+            { 0x03F8, 0x03F8, "uart-data", &bs.uart_data_port_slot },
+            { 0x03F9, 0x03FC, "mid",       &bs.io_port_mid_slot    },
+            { 0x03FD, 0x03FD, "uart-lsr",  &bs.uart_lsr_port_slot  },
+            { 0x03FE, 0xFFFF, "hi",        &bs.io_port_hi_slot     },
         };
-        for (unsigned u = 0; u < sizeof(uart_caps)/sizeof(uart_caps[0]); ++u) {
+        for (unsigned u = 0; u < sizeof(io_caps)/sizeof(io_caps[0]); ++u) {
             cspacepath_t p;
             if (vka_cspace_alloc_path(&env.vka, &p) != 0) {
-                printf("[root] UART %s cap · cspace alloc failed · not delegated\n",
-                       uart_caps[u].what);
+                printf("[root] IOPort %s · cspace alloc failed · not delegated\n",
+                       io_caps[u].what);
                 continue;
             }
             seL4_Error e = (seL4_Error)simple_get_IOPort_cap(
-                &env.simple, uart_caps[u].port, uart_caps[u].port,
+                &env.simple, io_caps[u].first, io_caps[u].last,
                 p.root, p.capPtr, (seL4_Word)p.capDepth);
             if (e != seL4_NoError) {
-                printf("[root] UART %s cap · IOPortControl_Issue(0x%X) failed (err=%d)\n",
-                       uart_caps[u].what, uart_caps[u].port, (int)e);
+                printf("[root] IOPort %s · Issue(0x%04X-0x%04X) failed (err=%d)\n",
+                       io_caps[u].what, io_caps[u].first, io_caps[u].last, (int)e);
                 vka_cspace_free(&env.vka, p.capPtr);
                 continue;
             }
-            /* Same reason the full-range temp slot is not freed: freeing root's
-             * slot would revoke the copy that just landed in orch. */
+            /* Same reason the old full-range temp slot was not freed: freeing
+             * root's slot would revoke the copy that just landed in orch. */
             seL4_CPtr ds = sel4utils_copy_cap_to_process(&orch_proc, &env.vka, p.capPtr);
             if (ds == 0) {
-                printf("[root] UART %s cap · copy to orch failed\n", uart_caps[u].what);
+                printf("[root] IOPort %s · copy to orch failed\n", io_caps[u].what);
                 continue;
             }
-            *uart_caps[u].dst = (uint64_t)ds;
-            printf("[root] UART %s cap · port 0x%X only · orch slot=%lu\n",
-                   uart_caps[u].what, uart_caps[u].port, (unsigned long)ds);
+            *io_caps[u].dst = (uint64_t)ds;
+            printf("[root] IOPort %s · 0x%04X-0x%04X · orch slot=%lu\n",
+                   io_caps[u].what, io_caps[u].first, io_caps[u].last,
+                   (unsigned long)ds);
+            /* The PIT lives at 0x40-0x43, inside the "lo" fragment · program it
+             * from that cap now that the full-range one is gone. Channel 0,
+             * mode 2 rate generator, divisor 11932 = 1193182/100 Hz: the
+             * periodic wake orch's lwIP egress pump blocks on. */
+            if (io_caps[u].first == 0x0000) {
+                (void)seL4_X86_IOPort_Out8(p.capPtr, 0x43, 0x34);
+                (void)seL4_X86_IOPort_Out8(p.capPtr, 0x40, 0x9C);
+                (void)seL4_X86_IOPort_Out8(p.capPtr, 0x40, 0x2E);
+                printf("[root] PIT ch0 -> ~100 Hz periodic (egress pump tick)\n");
+            }
         }
     }
 
