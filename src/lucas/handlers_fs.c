@@ -101,16 +101,19 @@ static void serial_putc(char c)
  * IO_Port cap.  Returns 0..255, or -1 if none. Mirrors sotshell serial_getchar
  * (LSR 0x3FD bit0 → data 0x3F8). LUCAS handlers run in orch's CSpace, so the
  * cap is directly usable. */
-extern seL4_CPtr orch_get_io_port_cap(void);   /* src/orch/sotbox_table.c */
+extern seL4_CPtr orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.c */
 static int lucas_console_getbyte(void)
 {
     int kb = kbd_getbyte();
     if (kb >= 0) return kb;
-    seL4_CPtr io = orch_get_io_port_cap();
-    if (io == 0) return -1;
-    seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(io, 0x3FD);
+    /* §5a · one cap per register. They are separate caps now precisely so that
+     * holding the status register does not imply holding the data register. */
+    seL4_CPtr lsr_cap  = orch_io_cap_for_port(0x3FD);
+    seL4_CPtr data_cap = orch_io_cap_for_port(0x3F8);
+    if (lsr_cap == 0 || data_cap == 0) return -1;
+    seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(lsr_cap, 0x3FD);
     if (lsr.error || !(lsr.result & 0x01)) return -1;
-    seL4_X86_IOPort_In8_t data = seL4_X86_IOPort_In8(io, 0x3F8);
+    seL4_X86_IOPort_In8_t data = seL4_X86_IOPort_In8(data_cap, 0x3F8);
     return data.error ? -1 : (int)data.result;
 }
 
@@ -122,9 +125,9 @@ int lucas_console_data_ready(void)
 {
     if (kbd_ready()) return 1;
     mouse_poll();   /* drain tablet events + redraw cursor; does not affect stdin */
-    seL4_CPtr io = orch_get_io_port_cap();
-    if (io == 0) return 0;
-    seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(io, 0x3FD);
+    seL4_CPtr lsr_cap = orch_io_cap_for_port(0x3FD);
+    if (lsr_cap == 0) return 0;
+    seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(lsr_cap, 0x3FD);
     return (!lsr.error && (lsr.result & 0x01)) ? 1 : 0;
 }
 

@@ -176,8 +176,20 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     /* virtio-blk Phase 2b: root may have placed extra caps (IOPort) into
      * orch's CSpace immediately after the untyped caps.  Advance free_start
      * past any such cap so allocman does not hand out an occupied slot. */
-    if (bs->io_port_slot != 0 && (seL4_CPtr)bs->io_port_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->io_port_slot + 1;
+    /* §5a · FIVE IOPort caps now, not one. Every slot root fills has to be
+     * stepped over or allocman hands it out again -- and the symptom of missing
+     * one is a cap silently overwritten, not an error. Kept as a table so
+     * adding a sixth cannot quietly forget this loop. */
+    {
+        const uint64_t io_slots[] = {
+            bs->io_port_lo_slot, bs->uart_data_port_slot, bs->io_port_mid_slot,
+            bs->uart_lsr_port_slot, bs->io_port_hi_slot,
+        };
+        for (unsigned i = 0; i < sizeof(io_slots)/sizeof(io_slots[0]); ++i) {
+            if (io_slots[i] != 0 && (seL4_CPtr)io_slots[i] >= free_start) {
+                free_start = (seL4_CPtr)io_slots[i] + 1;
+            }
+        }
     }
     /* Path D: root may have placed the anomaly event EP into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
@@ -424,33 +436,23 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 
     allocman_make_vka(&g_vka, g_allocman);
 
-    /* PROBE EACH ARENA UNTYPED BEFORE TRUSTING IT.
+    /* PROBE EACH ARENA UNTYPED BEFORE TRUSTING IT · see docs/known-gaps.md §5a.
      *
-     * A delegated untyped can arrive with CHILDREN, and nothing on either side
-     * notices. Root copies it while it is pristine -- seL4_CNode_Copy checks
-     * ensureNoChildren at COPY time -- and root's allocman may retype out of it
-     * afterwards, growing its own CSpace. Orch's copy is then a cap over memory
-     * that is no longer free, and the arena discovers this on its FIRST retype,
-     * with err=8 (DeleteFirst), inside whatever sotbox spawn happens to be
-     * running: an abort ten screens from the cause, naming neither root nor the
-     * untyped.
+     * A delegated untyped can arrive with CHILDREN and nothing on either side
+     * notices: root copies it while pristine (seL4_CNode_Copy checks
+     * ensureNoChildren at COPY time) and may retype out of it afterwards to grow
+     * its own CSpace. Orch's copy is then a cap over memory that is no longer
+     * free, and the arena discovers it on its FIRST retype with err=8
+     * (DeleteFirst), inside whatever sotbox spawn happens to be running -- an
+     * abort ten screens from the cause, naming neither root nor the untyped.
      *
-     * That is what blocked §5a. Five extra IOPort caps in root shifted its
-     * allocator enough to poison one delegated untyped, and the failure looked
-     * like a memory bug in a spawn. It is worth catching here whether or not §5a
-     * is ever retried, because the hazard is structural: any change to root's
-     * allocation pattern can trigger it, and today the only symptom is a crash
-     * far away.
+     * The probe is the cheapest possible and is exactly the operation that
+     * fails: retype ONE 4 KiB frame at the start and delete it. It cannot pass
+     * here and fail later for the same reason. The target is the arena's own
+     * first cslot -- reserved for it, unused until acquired -- so no allocation.
      *
-     * The probe is the cheapest possible: retype ONE 4 KiB frame at the start of
-     * the untyped and delete it again. That is exactly the operation that fails,
-     * so it cannot pass here and fail later for the same reason. The target slot
-     * is the arena's own first cslot -- reserved for it, unused until it is
-     * acquired -- so the probe needs no allocation of its own.
-     *
-     * A poisoned untyped is EXCLUDED rather than fatal: the pool simply comes up
-     * one arena smaller, which is degraded but honest, and the line below says
-     * which one and why. */
+     * Poisoned untypeds are EXCLUDED, not fatal: the pool comes up smaller,
+     * which is degraded but honest, and the line says which one and why. */
     int poisoned = 0;
     for (int a = 0; a < arena_n; ++a) {
         seL4_CPtr cbase = arena_cslot_base + (seL4_CPtr)a * SOTBOX_ARENA_CSLOTS;
@@ -464,16 +466,15 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
             printf("[orch] ARENA UNTYPED POISONED · ut=%lu szbits=%zu err=%d · "
                    "it already has children · EXCLUDED from the pool\n",
                    (unsigned long)arena_uts[a], arena_sb[a], pe);
-            printf("[orch]   root delegated this untyped and then retyped from it "
-                   "· see docs/known-gaps.md §5a\n");
             continue;
         }
         seL4_CNode_Delete(probe.root, probe.capPtr, probe.capDepth);
         sotbox_arena_pool_add(arena_uts[a], arena_sb[a], cbase);
     }
     if (poisoned)
-        printf("[orch] %d of %d arena untyped(s) arrived poisoned · "
-               "sotbox teardown capacity reduced\n", poisoned, arena_n);
+        printf("[orch] %d of %d arena untyped(s) arrived poisoned · root retyped "
+               "from memory it had already delegated · see known-gaps §5a\n",
+               poisoned, arena_n);
     printf("[orch] P2a arena pool ready · %d arenas free\n", sotbox_arena_pool_count_free());
 
     /* Seed the entropy pool immediately after allocman is ready — the TPM
@@ -525,11 +526,42 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 
     /* virtio-blk Phase 2b · capture the delegated x86 IOPort cap, then
      * probe PCI bus 0 to discover and identify the virtio-blk device. */
-    if (bs->io_port_slot != 0) {
-        extern void orch_set_io_port_cap(seL4_CPtr cap);
-        orch_set_io_port_cap((seL4_CPtr)bs->io_port_slot);
-        printf("[orch] IOPort cap received from root · slot=%lu\n",
-               (unsigned long)bs->io_port_slot);
+    {
+        /* §5a · orch holds all five fragments and routes each access to the one
+         * that covers the port. It does NOT hold a cap that covers everything
+         * any more, so a port it was never given is a lookup that returns 0 --
+         * an error at the call site rather than a successful access. */
+        extern void orch_set_io_port_caps(seL4_CPtr lo, seL4_CPtr uart_data,
+                                          seL4_CPtr mid, seL4_CPtr uart_lsr,
+                                          seL4_CPtr hi);
+        orch_set_io_port_caps((seL4_CPtr)bs->io_port_lo_slot,
+                              (seL4_CPtr)bs->uart_data_port_slot,
+                              (seL4_CPtr)bs->io_port_mid_slot,
+                              (seL4_CPtr)bs->uart_lsr_port_slot,
+                              (seL4_CPtr)bs->io_port_hi_slot);
+        printf("[orch] IOPort caps from root · lo=%lu data=%lu mid=%lu lsr=%lu hi=%lu\n",
+               (unsigned long)bs->io_port_lo_slot,
+               (unsigned long)bs->uart_data_port_slot,
+               (unsigned long)bs->io_port_mid_slot,
+               (unsigned long)bs->uart_lsr_port_slot,
+               (unsigned long)bs->io_port_hi_slot);
+
+        /* §5a · the PIT moved here from root. It was programmed there off the
+         * full-range cap, which no longer exists; 0x40-0x43 now lives in the lo
+         * fragment, which orch holds. And this is where it belongs anyway: the
+         * ~100 Hz tick exists for orch's lwIP egress pump, which blocks on it.
+         * Channel 0, mode 2 rate generator, divisor 11932 = 1193182/100. */
+        extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
+        seL4_CPtr pit = orch_io_cap_for_port(0x43);
+        if (pit != 0) {
+            seL4_X86_IOPort_Out8(pit, 0x43, 0x34);
+            seL4_X86_IOPort_Out8(pit, 0x40, 0x9C);   /* divisor lo */
+            seL4_X86_IOPort_Out8(pit, 0x40, 0x2E);   /* divisor hi */
+            printf("[orch] PIT ch0 -> ~100 Hz periodic (egress pump tick)\n");
+        } else {
+            printf("[orch] PIT NOT programmed · no cap covers 0x43 · the egress "
+                   "pump loses its periodic wake\n");
+        }
     }
 
     /* sotNet-γ Phase 3-A · capture the synth event EP delegated by root.
