@@ -369,13 +369,11 @@ typedef struct orch_bootstrap_info {
  * bootstrap, and a lost tail leaves the same zeros as before rather than a new
  * failure mode. The asserts below are the real repair -- they make the next field
  * that overflows a build error instead of three silent zeros. */
-#define ORCH_BS_WORDS      (sizeof(orch_bootstrap_info_t) / sizeof(seL4_Word))
-#define ORCH_BS_HEAD_WORDS ((size_t)seL4_MsgMaxLength)
-#define ORCH_BS_TAIL_WORDS (ORCH_BS_WORDS > ORCH_BS_HEAD_WORDS ? ORCH_BS_WORDS - ORCH_BS_HEAD_WORDS : 0)
 /* MR0 = word offset into orch_bootstrap_info_t, MR1.. = the words from there. */
 #define ORCH_OP_BOOTSTRAP_TAIL 75
-_Static_assert(ORCH_BS_TAIL_WORDS + 1 <= (size_t)seL4_MsgMaxLength,
-               "orch_bootstrap_info_t overflows TWO messages · add a third chunk");
+/* The chunk sizes and the guard need seL4_MsgMaxLength, and this header is also
+ * included by translation units that never see <sel4/sel4.h> (libsot, the guest
+ * shims). They live in <orch/bootstrap_wire.h>, which the two ends include. */
 
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.

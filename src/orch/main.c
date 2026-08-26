@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <sel4/sel4.h>
 #include <orch/proto.h>
+#include <orch/bootstrap_wire.h>
 #include <orch/sotbox.h>
 #include <orch/entropy.h>   /* orch_entropy_fill · ORCH_OP_ENTROPY_REQUEST */
 #include <sottrace/trace.h>

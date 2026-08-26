@@ -26,6 +26,7 @@
 #include <vka/vka.h>
 #include <vka/capops.h>
 #include <orch/proto.h>
+#include <orch/bootstrap_wire.h>
 
 #define BADGE_STO_SERVER             0x1000  /* the server's listen endpoint badge */
 #define BADGE_HELLO                  0xA001  /* sto_hello session badge */
