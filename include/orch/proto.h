@@ -342,6 +342,42 @@ typedef struct orch_bootstrap_info {
     uint64_t  lwip_pit_irq_handler_slot;
 } orch_bootstrap_info_t;
 
+/* ---------------------------------------------------------------------------
+ * BOOTSTRAP DOES NOT FIT IN ONE MESSAGE, and for a long time nothing said so.
+ *
+ * The struct is 123 words; seL4_MsgMaxLength is 120. Root filled 123 MRs and the
+ * kernel delivered 120, so the last three fields -- the lwIP egress NIC IRQ pair
+ * and the PIT tick handler -- arrived as zero. Nothing failed. orch read three
+ * zeros as "root did not delegate these" and fell back to busy-poll, which is
+ * exactly what a real absence looks like, so the IRQ-driven egress path and the
+ * PIT tick that the comments above describe had never once run.
+ *
+ * The second consequence was worse and even quieter. orch derives free_start --
+ * where its allocman may start handing out cslots -- as the maximum over every
+ * slot root reports filling. Three of those reports were the lost ones, so
+ * free_start stopped at 52 while root had really filled 52, 53 and 54. Measured,
+ * orch's first arena retype then targeted slot #52 and the kernel answered
+ *   "Untyped Retype: Slot #52 in destination window non-empty."
+ * which surfaces as seL4_DeleteFirst -- the same code an untyped with children
+ * returns. The arena probe blamed the untyped and permanently excluded a healthy
+ * 32 MiB block from the sotbox pool. One truncated message, three symptoms, and
+ * the only honest report of it was a kernel line naming the slot.
+ *
+ * The fix keeps the head message byte-identical and sends the overflow as its own
+ * message BEFORE it, so orch's existing handler completes the struct in place.
+ * Tail first, deliberately: it means the receiver never holds a half-initialised
+ * bootstrap, and a lost tail leaves the same zeros as before rather than a new
+ * failure mode. The asserts below are the real repair -- they make the next field
+ * that overflows a build error instead of three silent zeros. */
+#define ORCH_BS_WORDS      (sizeof(orch_bootstrap_info_t) / sizeof(seL4_Word))
+#define ORCH_BS_HEAD_WORDS ((size_t)seL4_MsgMaxLength)
+#define ORCH_BS_TAIL_WORDS (ORCH_BS_WORDS > ORCH_BS_HEAD_WORDS ? ORCH_BS_WORDS - ORCH_BS_HEAD_WORDS : 0)
+/* MR0 = word offset into orch_bootstrap_info_t, MR1.. = the words from there. */
+#define ORCH_OP_BOOTSTRAP_TAIL 75
+_Static_assert(ORCH_BS_TAIL_WORDS + 1 <= (size_t)seL4_MsgMaxLength,
+               "orch_bootstrap_info_t overflows TWO messages · add a third chunk");
+
+
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.
  *
  * Layout:

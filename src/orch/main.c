@@ -3054,6 +3054,11 @@ static uint64_t            g_vnet_irq_count   = 0;   /* diagnostics · IRQs obse
 static seL4_CPtr           g_lwip_irq_ntf     = 0;   /* 2nd NIC (lwIP egress) RX Notification */
 static seL4_CPtr           g_lwip_irq_handler = 0;   /* 2nd NIC IRQHandler · Ack to re-arm */
 static seL4_CPtr           g_lwip_pit_handler = 0;   /* PIT tick IRQHandler · same ntf, periodic wake */
+/* BOOTSTRAP arrives in two messages because the struct is larger than one · the
+ * tail lands here first and the head's handler overlays it (proto.h explains
+ * what the silent truncation cost before this existed). */
+static seL4_Word g_bs_tail[ORCH_BS_TAIL_WORDS + 1];
+static size_t    g_bs_tail_off, g_bs_tail_n;
 static uint64_t            g_procd_signals  = 0;
 
 /* IRQ-driven virtio-net RX · expose the IRQ caps to the lucas net handlers
@@ -3874,17 +3879,38 @@ int main(int argc, char *argv[]) {
         }
 
         switch (op) {
+            case ORCH_OP_BOOTSTRAP_TAIL: {
+                /* MR0 = word offset into orch_bootstrap_info_t · MR1.. the words.
+                 * Parked, not applied: the head message that follows is what
+                 * builds the struct, and it overlays this. */
+                size_t off = (size_t)seL4_GetMR(0);
+                size_t n   = (len > 0) ? len - 1 : 0;
+                if (n > ORCH_BS_TAIL_WORDS) n = ORCH_BS_TAIL_WORDS;
+                if (off + n > ORCH_BS_WORDS) n = (off < ORCH_BS_WORDS) ? ORCH_BS_WORDS - off : 0;
+                for (size_t i = 0; i < n; ++i) g_bs_tail[i] = seL4_GetMR(1 + i);
+                g_bs_tail_off = off; g_bs_tail_n = n;
+                printf("[orch] BOOTSTRAP tail parked @word %zu (%zu words)\n", off, n);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                break;
+            }
             case ORCH_OP_BOOTSTRAP: {
                 orch_bootstrap_info_t bs;
                 memset(&bs, 0, sizeof(bs));
                 size_t nwords = sizeof(bs) / sizeof(seL4_Word);
-                printf("[orch] BOOTWIRE recv_len=%zu struct_words=%zu msgmax=%d\n",
-                       (size_t)len, nwords, (int)seL4_MsgMaxLength);
                 if (len > nwords) len = nwords;
                 seL4_Word *dst = (seL4_Word *)&bs;
                 for (size_t i = 0; i < len; ++i) {
                     dst[i] = seL4_GetMR(i);
                 }
+                /* Complete the struct from the tail message that preceded this
+                 * one. Reported unconditionally: "the head fit and no tail was
+                 * needed" and "the tail never arrived" look identical in the
+                 * struct (zeros) and cost three delegated caps last time. */
+                for (size_t i = 0; i < g_bs_tail_n; ++i)
+                    dst[g_bs_tail_off + i] = g_bs_tail[i];
+                printf("[orch] BOOTWIRE head=%zu + tail=%zu@%zu of %zu words%s\n",
+                       (size_t)len, g_bs_tail_n, g_bs_tail_off, nwords,
+                       (len + g_bs_tail_n >= nwords) ? "" : " · INCOMPLETE");
                 printf("[orch] BOOTSTRAP · %u untypeds (first slot=%lu)\n",
                        bs.untyped_count, (unsigned long)bs.cnode_slot_first);
                 /* Dump the first few for sanity. */
@@ -3910,9 +3936,10 @@ int main(int argc, char *argv[]) {
                 g_lwip_irq_ntf     = (seL4_CPtr)bs.lwip_net_irq_ntf_slot;
                 g_lwip_irq_handler = (seL4_CPtr)bs.lwip_net_irq_handler_slot;
                 g_lwip_pit_handler = (seL4_CPtr)bs.lwip_pit_irq_handler_slot;
-                printf("[orch] BOOTWIRE tail lwip_ntf=%lu lwip_h=%lu pit_h=%lu\n",
+                printf("[orch] lwIP IRQ channel · ntf=%lu handler=%lu pit=%lu (%s)\n",
                        (unsigned long)g_lwip_irq_ntf, (unsigned long)g_lwip_irq_handler,
-                       (unsigned long)g_lwip_pit_handler);
+                       (unsigned long)g_lwip_pit_handler,
+                       g_lwip_irq_ntf ? "IRQ-driven egress armed" : "busy-poll fallback");
                 printf("[orch] virtio-net IRQ channel · ntf=%lu handler=%lu (%s)\n",
                        (unsigned long)g_vnet_irq_ntf, (unsigned long)g_vnet_irq_handler,
                        g_vnet_irq_ntf ? "IRQ-driven RX armed" : "busy-poll fallback");

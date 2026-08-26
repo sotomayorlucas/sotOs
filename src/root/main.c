@@ -1574,19 +1574,30 @@ int main(void)
     if (orch_ep != 0) {
         size_t nwords = sizeof(orch_bootstrap_info_t) / sizeof(seL4_Word);
         seL4_Word *src = (seL4_Word *)&bs;
-        for (size_t i = 0; i < nwords; ++i) {
+        /* The struct outgrew one message years ago and the overflow was silent:
+         * seL4_SetMR past seL4_MsgMaxLength writes into the IPC buffer's own
+         * tail (userData, then caps_or_badges) and the kernel simply delivers
+         * 120 words. See the note over ORCH_OP_BOOTSTRAP_TAIL in proto.h for
+         * what the three lost fields cost. Tail first, head second: orch's
+         * existing BOOTSTRAP handler then completes the struct in place. */
+        if (ORCH_BS_TAIL_WORDS > 0) {
+            seL4_SetMR(0, (seL4_Word)ORCH_BS_HEAD_WORDS);      /* word offset */
+            for (size_t i = 0; i < ORCH_BS_TAIL_WORDS; ++i)
+                seL4_SetMR(1 + i, src[ORCH_BS_HEAD_WORDS + i]);
+            seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP_TAIL, 0, 0,
+                                                    ORCH_BS_TAIL_WORDS + 1));
+        }
+        size_t head = nwords > ORCH_BS_HEAD_WORDS ? ORCH_BS_HEAD_WORDS : nwords;
+        for (size_t i = 0; i < head; ++i) {
             seL4_SetMR(i, src[i]);
         }
         seL4_MessageInfo_t bs_info = seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP,
-                                                            0, 0, nwords);
+                                                            0, 0, head);
         seL4_Call(orch_ep, bs_info);
         printf("[root] BOOTSTRAP delivered (%u untypeds, %zu words)\n",
                bs.untyped_count, nwords);
-        printf("[root] BOOTWIRE sent=%zu msgmax=%d lwip_ntf=%lu lwip_h=%lu pit_h=%lu\n",
-               nwords, (int)seL4_MsgMaxLength,
-               (unsigned long)bs.lwip_net_irq_ntf_slot,
-               (unsigned long)bs.lwip_net_irq_handler_slot,
-               (unsigned long)bs.lwip_pit_irq_handler_slot);
+        printf("[root] BOOTWIRE head=%zu tail=%zu total=%zu msgmax=%d\n",
+               head, (size_t)ORCH_BS_TAIL_WORDS, nwords, (int)seL4_MsgMaxLength);
     }
 
     /* L3b-T6: Demo #1 · busybox sh -c "ls /etc | grep passwd"
