@@ -60,9 +60,19 @@ int
 sotfs_file_write(sotfs_graph_t *g, int file_id, uint32_t offset,
                    const uint8_t *buf, uint32_t len)
 {
+    return sotfs_file_write_mapped(g, file_id, offset, buf, len, NULL, 0, NULL);
+}
+
+int
+sotfs_file_write_mapped(sotfs_graph_t *g, int file_id, uint32_t offset,
+                   const uint8_t *buf, uint32_t len,
+                   sotfs_blkmap_t *out, uint32_t out_max, uint32_t *out_n)
+{
     int inode_slot;
     uint32_t written = 0;
+    uint32_t mapped  = 0;   /* blocks this write touched · may exceed out_max */
 
+    if (out_n) *out_n = 0;
     if (!buf || len == 0)
         return 0;
 
@@ -131,8 +141,23 @@ sotfs_file_write(sotfs_graph_t *g, int file_id, uint32_t offset,
                 g->blocks[blk_slot].length = end_intra;
         }
 
+        /* Report the mapping · AFTER the length update, so what the caller
+         * journals is the block as it now stands and not as it was mid-write.
+         * A disk_blk of 0 is a sparse hole (store down): there is nothing on
+         * the device to point at, so it is not reported and the caller falls
+         * back to journalling content for this file. */
+        if (g->blocks[blk_slot].disk_blk != 0) {
+            if (out && mapped < out_max) {
+                out[mapped].offset   = g->blocks[blk_slot].offset;
+                out[mapped].length   = g->blocks[blk_slot].length;
+                out[mapped].disk_blk = g->blocks[blk_slot].disk_blk;
+            }
+            mapped++;
+        }
+
         written += chunk;
     }
+    if (out_n) *out_n = mapped;
 
     /* Update inode size */
     {

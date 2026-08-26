@@ -38,6 +38,9 @@ typedef enum {
     SOTFS_WAL_KIND_RENAME      = 5,
     SOTFS_WAL_KIND_WRITE       = 6,
     SOTFS_WAL_KIND_INSTALL       = 7,    /* sotFS-ζ canary installing */
+    /* BLOCK MAP · the record that carries where the bytes ARE instead of the
+     * bytes themselves.  See sotfs_wal_blkmap_ent_t below for why. */
+    SOTFS_WAL_KIND_BLKMAP        = 8,
 
     /* α · v2 non-FS kinds */
     SOTFS_WAL_KIND_PROCD_MUT      = 0x10,
@@ -133,6 +136,35 @@ _Static_assert(sizeof(sotfs_wal_payload_checkpoint_t)     == 24, "checkpoint");
  * where that shows up. */
 _Static_assert(sizeof(sotfs_wal_record_t) == 824, "fs record · sets WAL capacity");
 
+/* BLOCK-MAP ENTRY · what a WRITE record should have carried all along.
+ *
+ * The WAL journals file CONTENT: blob[] holds the bytes and every emitter
+ * truncates at SOTFS_WAL_MAX_BLOB = 512 while reporting the untruncated length.
+ * The bytes, meanwhile, are ALREADY durable -- sotfs_file_write puts each 4 KiB
+ * page on the block device with sotfs_blk_write. What is not durable is the
+ * 20-byte mapping in sotfs_block_t saying which disk block belongs to which
+ * file at which offset; that lives only in the RAM-resident graph.
+ *
+ * So replay had to rebuild files from journalled content, which (a) cannot
+ * restore anything past 512 bytes and (b) allocates FRESH blocks, orphaning the
+ * ones that already held the data -- 63 blocks leaked per boot with the guest
+ * idle, and the WAL itself exhausted in ~159 boots from re-logging the same
+ * fixtures. Both measured; see tools/heap-leak-gate.sh and docs/known-gaps.md.
+ *
+ * This entry inverts that: journal the mapping, leave the bytes where they are.
+ * 12 bytes covers a 4 KiB block, so one record's blob carries 42 of them --
+ * 172 KiB of file per frame instead of 512 bytes. */
+/* The layout lives in sotfs/graph.h so io.c can fill it without depending on
+ * the WAL · the assert below is what makes it on-disk format. */
+typedef sotfs_blkmap_t sotfs_wal_blkmap_ent_t;
+_Static_assert(sizeof(sotfs_wal_blkmap_ent_t) == 12, "blkmap entry");
+
+/* How many entries fit in one record's blob. Not a budget to tune blindly: the
+ * emitter splits across records at this boundary, and replay reads blob_len, so
+ * the two only agree because both derive from here. */
+#define SOTFS_WAL_BLKMAP_PER_REC \
+    ((uint32_t)(SOTFS_WAL_MAX_BLOB / sizeof(sotfs_wal_blkmap_ent_t)))
+
 /* Storage backend · phase-agnostic interface · Phase 2 swaps virtio-blk. */
 typedef struct sotfs_storage_ops {
     int  (*write_block)(void *backend, uint64_t offset, const void *buf, size_t len);
@@ -198,6 +230,12 @@ void  sotfs_wal_log_write_path (uint64_t tx, const char *path, uint32_t offset,
                                   const void *buf, uint32_t len);
 void  sotfs_wal_log_install      (uint64_t tx, const char *path,
                                   const void *content, uint32_t len);
+
+/* Journal WHERE a file's bytes are, not the bytes.  Splits across records at
+ * SOTFS_WAL_BLKMAP_PER_REC, so `n` is not capped by the caller.  Keyed by PATH
+ * for the same reason KIND_WRITE is: inode ids are not stable across replay. */
+void  sotfs_wal_log_blkmap       (uint64_t tx, const char *path,
+                                  const sotfs_wal_blkmap_ent_t *ents, uint32_t n);
 
 /* α · per-subsystem writers.  Each computes the v2 header + CRC, writes
  * to virtio-blk synchronously, returns 0 on commit, -1 on full / IO. */

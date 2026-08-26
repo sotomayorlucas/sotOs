@@ -705,6 +705,50 @@ int lucas_sotfs_list_dir(const char *path, sotfs_dirent_t *out, int max)
  *
  * This is a read-only accessor; it does not mutate the graph.
  */
+/* JOURNAL WHERE THE BYTES ARE, not the bytes · the one place both journalled
+ * write paths go through.
+ *
+ * sotfs_wal_log_write_path stores at most SOTFS_WAL_MAX_BLOB = 512 bytes of
+ * content and reports the untruncated length, so anything larger came back from
+ * a reboot as a 512-byte stub; and replay rebuilding the file from that content
+ * ALLOCATED FRESH BLOCKS over the ones already holding the data -- 63 blocks
+ * leaked per boot with the guest idle (tools/heap-leak-gate.sh). A block map
+ * fixes both: the bytes never move, and 42 mappings per record covers 172 KiB
+ * of file where a content record covered 512 bytes.
+ *
+ * The fallback to the old content record is deliberate and is NOT dead code: a
+ * write to a sparse/unbacked file (blkdev down, RAM-WAL boot) has no disk block
+ * to point at, and there the journalled content is the only durable copy there
+ * has ever been. Falling back keeps that boot exactly as good as before rather
+ * than trading a truncation bug for a total-loss bug. */
+#define LUCAS_BLKMAP_STAGE 1024u   /* 12 KiB · covers a 4 MiB single write */
+
+/* ONE staging buffer for both journalled write paths. Not per-call-site: orch
+ * is single-threaded and neither path can be inside the other, so a second
+ * 12 KiB array would only cost .bss -- which this tree already watches (see
+ * docs/known-gaps.md §3/§4 on the .bss floor). */
+static sotfs_blkmap_t g_blkmap_stage[LUCAS_BLKMAP_STAGE];
+
+static void sotfs_journal_write(uint64_t tx, const char *fs_path, uint32_t off,
+                                const uint8_t *data, uint32_t len,
+                                const sotfs_blkmap_t *map, uint32_t n)
+{
+    if (n > 0 && n <= LUCAS_BLKMAP_STAGE) {
+        sotfs_wal_log_blkmap(tx, fs_path, map, n);
+        return;
+    }
+    /* n == 0  · nothing on the device to name (sparse / store down)
+     * n > cap · the write spans more blocks than the staging buffer holds, and
+     *           journalling only the ones that fit would restore a file with
+     *           HOLES -- worse than the truncation, because a short file is at
+     *           least obviously short. Take the old path and say so. */
+    if (n > LUCAS_BLKMAP_STAGE)
+        printf("[wal] blkmap SKIPPED · %s spans %u blocks > %u staged · "
+               "falling back to the 512-byte content record\n",
+               fs_path, n, LUCAS_BLKMAP_STAGE);
+    sotfs_wal_log_write_path(tx, fs_path, off, data, len);
+}
+
 int lucas_sotfs_read_file(const char *path, void *buf, size_t max)
 {
     lazy_init();
@@ -788,14 +832,16 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
     char ex2[80];
     snprintf(ex2, sizeof(ex2), "off=%u len=%u", off, len);
     sto_local_tx_t tx = sto_local_begin("sotfs:write", ex2);
-    int w = sotfs_file_write(&g_sotfs, file_id, off, data, len);
+    uint32_t nmap = 0;
+    int w = sotfs_file_write_mapped(&g_sotfs, file_id, off, data, len,
+                                    g_blkmap_stage, LUCAS_BLKMAP_STAGE, &nmap);
     if (w < 0) { sto_local_abort(tx); return -28; }
     sotfs_stamp_write(file_id);   /* clock-fidelity · bump mtime on write */
     /* Log keyed on PATH (not inode_id) so the file survives simreboot:
      * inode IDs are not stable across WAL replay (demo installs run after
      * replay and shift allocation), so a target_id-keyed write replays to
      * the wrong inode and the edited file comes back empty. */
-    sotfs_wal_log_write_path((uint64_t)tx, fs_path, off, data, len);
+    sotfs_journal_write((uint64_t)tx, fs_path, off, data, len, s_map, nmap);
     sto_local_commit(tx);
     return w;
 }
@@ -1251,13 +1297,26 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     snprintf(op_extra, sizeof(op_extra), "inode=%d offset=%ld len=%zu",
              h->inode_id, (long)cursor, count);
     sto_local_tx_t tx = sto_local_begin("sotfs:write", op_extra);
-    int rc = sotfs_file_write(&g_sotfs, h->inode_id, (uint32_t)cursor,
-                               (const uint8_t *)buf, (uint32_t)count);
+    uint32_t nmap = 0;
+    int rc = sotfs_file_write_mapped(&g_sotfs, h->inode_id, (uint32_t)cursor,
+                               (const uint8_t *)buf, (uint32_t)count,
+                               g_blkmap_stage, LUCAS_BLKMAP_STAGE, &nmap);
     if (rc < 0) {
         sto_local_abort(tx);
         return (int64_t)rc;
     }
-    sotfs_wal_log_write((uint64_t)tx, h->inode_id, (uint32_t)cursor, buf, (uint32_t)rc);
+    /* A block map is keyed by PATH, like write_path and for the same reason
+     * (inode ids move across replay). h->path is the open-time VFS path with
+     * the /tmp mount already stripped -- the same key write_path uses. If it is
+     * empty there is nothing to key on, so keep the legacy inode-keyed content
+     * record: worse, but not worse than today. */
+    if (h->path[0] != '\0')
+        sotfs_journal_write((uint64_t)tx, h->path, (uint32_t)cursor,
+                            (const uint8_t *)buf, (uint32_t)rc,
+                            g_blkmap_stage, nmap);
+    else
+        sotfs_wal_log_write((uint64_t)tx, h->inode_id, (uint32_t)cursor,
+                            buf, (uint32_t)rc);
     sto_local_commit(tx);
     sotfs_stamp_write(h->inode_id);   /* clock-fidelity · bump mtime/ctime on write */
     /* γ · PR 3 · stamp F_persistence at write time too · covers the

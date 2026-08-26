@@ -26,6 +26,24 @@ int sotfs_rewrite_rename(sotfs_graph_t *g, int p_src, const char *old_name,
 
 int sotfs_file_write(sotfs_graph_t *g, int file_id, uint32_t offset,
                        const uint8_t *buf, uint32_t len);
+
+/* Same write, and it also reports WHICH disk blocks now hold the bytes, so the
+ * caller can journal the map instead of the content.
+ *
+ * The report is an out-parameter rather than a separate lookup because the
+ * alternative is scanning all SOTFS_MAX_BLOCKS (49152) mapping entries per
+ * write to find the ones in range -- fine for the ~31 journalled writes a boot
+ * does, quadratic for anything hot. The write loop already has each block in
+ * hand; this just hands it back.
+ *
+ * `out` may be NULL (then out_max/out_n are ignored and this is exactly
+ * sotfs_file_write). If the write touches more than out_max blocks, *out_n is
+ * set to the number that WOULD have been reported -- so the caller can tell a
+ * clipped map from a complete one instead of silently journalling a file with
+ * holes. */
+int sotfs_file_write_mapped(sotfs_graph_t *g, int file_id, uint32_t offset,
+                       const uint8_t *buf, uint32_t len,
+                       sotfs_blkmap_t *out, uint32_t out_max, uint32_t *out_n);
 int sotfs_file_read(const sotfs_graph_t *g, int file_id, uint32_t offset,
                       uint8_t *buf, uint32_t len);
 

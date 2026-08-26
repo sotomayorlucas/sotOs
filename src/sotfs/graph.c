@@ -159,6 +159,54 @@ sotfs_alloc_block(sotfs_graph_t *g, int file_id, uint32_t offset)
     return 0;
 }
 
+/* ── sotfs_attach_block ──────────────────────────────────────────────── */
+
+int
+sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
+                   uint32_t length, int disk_blk)
+{
+    int i, slot, free_slot = -1;
+
+    if (g == NULL || file_id <= 0 || disk_blk <= 0) return 0;
+    if (length > SOTFS_BLOCK_SIZE) length = SOTFS_BLOCK_SIZE;
+
+    /* Idempotent on (file_id, offset).  A replayed block-map may name a range
+     * this graph already maps -- from an earlier record in the same replay, or
+     * from a re-installed fixture -- and claiming a SECOND slot for it would
+     * leak a mapping entry per boot in exactly the way this record exists to
+     * stop, only in the graph instead of the bitmap. */
+    for (i = 0; i < SOTFS_MAX_BLOCKS; i++) {
+        if (g->blocks[i].id != 0) {
+            if (g->blocks[i].file_id == file_id && g->blocks[i].offset == offset) {
+                g->blocks[i].length   = length;
+                g->blocks[i].disk_blk = disk_blk;
+                sotfs_blk_mark(disk_blk);
+                return g->blocks[i].id;
+            }
+        } else if (free_slot < 0) {
+            free_slot = i;
+        }
+    }
+    if (free_slot < 0) return 0;              /* no mapping slots left */
+    slot = free_slot;
+
+    /* CLAIM the bit rather than allocate one.  Normally it is already set (the
+     * bitmap outlived the boot); marking is idempotent so g_used stays honest
+     * for statfs.  On a bitmap that was zeroed -- a self-formatted region -- it
+     * re-establishes ownership so a later alloc cannot hand the same block to
+     * somebody else. */
+    if (sotfs_blk_mark(disk_blk) != 0) return 0;
+
+    g->blocks[slot].id       = slot + 1;      /* 1-based id */
+    g->blocks[slot].file_id  = file_id;
+    g->blocks[slot].offset   = offset;
+    g->blocks[slot].length   = length;
+    g->blocks[slot].disk_blk = disk_blk;
+    if (slot + 1 > g->next_block_hint)
+        g->next_block_hint = (slot + 1) % SOTFS_MAX_BLOCKS;
+    return g->blocks[slot].id;
+}
+
 /* ── free helpers ────────────────────────────────────────────────────── */
 
 void

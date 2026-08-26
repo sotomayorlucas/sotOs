@@ -80,7 +80,32 @@ typedef struct sotfs_graph {
 void sotfs_graph_init(sotfs_graph_t *g);
 int  sotfs_alloc_inode(sotfs_graph_t *g, sotfs_inode_kind_t kind, uint32_t mode);
 int  sotfs_alloc_edge(sotfs_graph_t *g, int parent_id, int child_id, const char *name);
+/* One block's worth of "where the bytes are".
+ *
+ * Defined here rather than in wal.h because both sides need it: io.c reports
+ * the blocks a write touched, and the WAL journals them verbatim (wal.h aliases
+ * this as sotfs_wal_blkmap_ent_t and pins its size, since it is on-disk format).
+ * Deliberately NOT sotfs_block_t: that carries `id` and `file_id`, which are
+ * graph-slot identities and are not stable across a replay. */
+typedef struct {
+    uint32_t offset;    /* file byte offset this block covers (4 KiB aligned) */
+    uint32_t length;    /* valid bytes within the block */
+    int32_t  disk_blk;  /* sotfs_blkdev id that already holds those bytes */
+} sotfs_blkmap_t;
+
 int  sotfs_alloc_block(sotfs_graph_t *g, int file_id, uint32_t offset);
+/* REATTACH a mapping to a disk block that ALREADY holds its bytes.
+ *
+ * The replay counterpart of sotfs_alloc_block. Replay used to rebuild files by
+ * re-writing journalled CONTENT, which allocated fresh blocks and orphaned the
+ * ones the previous boot had written -- 63 blocks per boot, guest idle. With a
+ * block-map record the bytes never move: the mapping points at the disk block
+ * that already has them.
+ *
+ * Idempotent on (file_id, offset): re-attaching an existing mapping updates it
+ * rather than claiming a second slot for the same byte range. */
+int  sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
+                        uint32_t length, int disk_blk);
 void sotfs_free_inode(sotfs_graph_t *g, int id);
 /* POSIX delete-on-last-close support (defined in rewrite.c). */
 void sotfs_free_file_storage(sotfs_graph_t *g, int file_id);  /* free inode + blocks */

@@ -306,6 +306,36 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
         }
         return sotfs_file_write(g, rec->target_id, rec->offset,
                                    rec->blob, rec->blob_len);
+    case SOTFS_WAL_KIND_BLKMAP: {
+        /* REATTACH · the bytes are already on the device; only the mapping was
+         * ever missing.  Contrast the WRITE case above, which re-writes
+         * journalled content and so both loses everything past 512 bytes and
+         * allocates fresh blocks over the ones that already held the data. */
+        if (rec->name[0] == '\0') return -22;
+        int fid = sotfs_resolve_path(g, rec->name);
+        if (fid == 0) return -2;   /* ENOENT · the create_file record precedes it */
+        const uint32_t esz = (uint32_t)sizeof(sotfs_wal_blkmap_ent_t);
+        uint32_t n = rec->blob_len / esz;
+        if (n > SOTFS_WAL_BLKMAP_PER_REC) n = SOTFS_WAL_BLKMAP_PER_REC;
+        uint32_t end = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            /* memcpy rather than a cast · blob[] is a byte array inside the
+             * record and nothing guarantees it is aligned for the entry type
+             * on every target the record format is meant to outlive. */
+            sotfs_wal_blkmap_ent_t e;
+            memcpy(&e, rec->blob + (size_t)i * esz, esz);
+            if (sotfs_attach_block(g, fid, e.offset, e.length, e.disk_blk) == 0)
+                return -28;        /* ENOSPC · out of mapping slots */
+            uint32_t fin = e.offset + e.length;
+            if (fin > end) end = fin;
+        }
+        /* Grow the inode to cover what was attached · sotfs_file_write does the
+         * same at the end of a write, and replay has to reach the same size or
+         * every read stops short of the bytes that are actually there. */
+        if (fid > 0 && fid <= SOTFS_MAX_INODES && end > g->inodes[fid - 1].size)
+            g->inodes[fid - 1].size = end;
+        return 0;
+    }
     case SOTFS_WAL_KIND_INSTALL: {
         /* Install = create + write atomically.  Path stored in rec->name is
          * a full path under root (Phase 1 · /<leaf>).  Strip leading '/'. */
@@ -457,6 +487,7 @@ static const char *wal_kind_name(uint32_t kind) {
     case SOTFS_WAL_KIND_RENAME:      return "RENAME";
     case SOTFS_WAL_KIND_WRITE:       return "WRITE";
     case SOTFS_WAL_KIND_INSTALL:     return "INSTALL";
+    case SOTFS_WAL_KIND_BLKMAP:      return "BLKMAP";
     case SOTFS_WAL_KIND_PROCD_MUT:   return "PROCD_MUT";
     case SOTFS_WAL_KIND_ANOMALY_EV:  return "ANOMALY";
     case SOTFS_WAL_KIND_SOTNET_SYNTH:return "SYNTH_NET";
@@ -659,6 +690,35 @@ void sotfs_wal_log_write_path(uint64_t tx, const char *path, uint32_t offset,
     const int wrc = sotfs_wal_append(&r);
     printf("[wal] %stx=%lu kind=write path=%s off=%u len=%u\n",
            wal_drop_tag(wrc), (unsigned long)tx, path ? path : "?", offset, len);
+}
+
+void sotfs_wal_log_blkmap(uint64_t tx, const char *path,
+                          const sotfs_wal_blkmap_ent_t *ents, uint32_t n) {
+    if (path == NULL || ents == NULL || n == 0) return;
+    const uint32_t esz = (uint32_t)sizeof(*ents);
+    uint32_t done = 0, recs = 0, dropped = 0;
+
+    /* SPLIT, do not truncate.  Every other emitter in this file clamps at
+     * SOTFS_WAL_MAX_BLOB and then reports the UNCLAMPED length, so the log says
+     * it stored 72410 bytes when it stored 512. A map that silently lost its
+     * tail would be worse than the content it replaces: the file would come
+     * back with holes and no line saying so. */
+    while (done < n) {
+        uint32_t chunk = n - done;
+        if (chunk > SOTFS_WAL_BLKMAP_PER_REC) chunk = SOTFS_WAL_BLKMAP_PER_REC;
+        sotfs_wal_record_t r;
+        prep_header(&r, SOTFS_WAL_KIND_BLKMAP, tx);
+        sotos_strlcpy(r.name, path, SOTFS_WAL_NAME_BYTES);
+        r.blob_len = chunk * esz;
+        memcpy(r.blob, &ents[done], (size_t)r.blob_len);
+        if (sotfs_wal_append(&r) < 0) dropped++;
+        done += chunk;
+        recs++;
+    }
+    /* entries= is the count actually journalled, across all the records this
+     * call emitted · there is no second, larger number being hidden here. */
+    printf("[wal] %stx=%lu kind=blkmap path=%s entries=%u records=%u\n",
+           wal_drop_tag(dropped ? -1 : 0), (unsigned long)tx, path, n, recs);
 }
 
 void sotfs_wal_log_install(uint64_t tx, const char *path,
