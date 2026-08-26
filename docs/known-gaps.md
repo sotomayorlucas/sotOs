@@ -628,6 +628,44 @@ name and a boot-time line instead of a crash somewhere else.
 Measured after: smoke `PASS=29 MISSING=24`, unchanged modulo the documented flake
 set, and both capability gates pass.
 
+#### CORRECTION · the untyped was never poisoned; orch's own free_start was wrong
+
+Everything above about `err=8` is a **plausible hypothesis that the measurement
+later refuted**, and it is left in place because the shape of the mistake matters
+more than the conclusion. `seL4_DeleteFirst` has two causes at a retype, and the
+text above asserts one of them without having established it.
+
+The kernel had been naming the other one, in the same boot, one line above the
+probe's verdict:
+
+```
+<<seL4(CPU 0) [decodeUntypedInvocation/165 ... "sotOs-lucas-orch"]:
+    Untyped Retype: Slot #52 in destination window non-empty.>>
+[orch] ARENA UNTYPED POISONED · ut=23 szbits=25 err=8 · it already has children · EXCLUDED
+```
+
+The *untyped* was fine. The *destination cslot* was occupied, because orch's
+`free_start` was three slots short — and that traces to §5m: the BOOTSTRAP
+message was truncated, so three of the slots root reports filling arrived as
+zero and never entered the maximum that `free_start` is computed from.
+
+Two things changed. The transport is fixed in §5m, and the probe no longer
+asserts a cause it has not established: it retries into the next few slots of the
+arena's own reserved range, which discriminates the two cases directly. If a
+later slot takes the retype, the untyped is healthy and the cslot window is
+dirty — a different fault with a different owner:
+
+```
+[orch] ARENA CSLOT WINDOW DIRTY · ut=23 is HEALTHY but slot(s) 52..54 already
+       hold a cap · someone filled orch's CSpace above free_start · EXCLUDED
+```
+
+Measured on the repaired boot: `[arena] pool+ ut=23` reappears and the pool comes
+up with **8 arenas, not 7**. The "cost is real and is not hidden" paragraph above
+was describing a cost that did not exist — a healthy 32 MiB block excluded on a
+diagnosis nothing supported. Both lines are reachable now, and the mutant in §5m
+is what proves the second one.
+
 The original finding follows.
 
 > **First attempt, kept for the reasoning.**
@@ -1086,7 +1124,51 @@ SCANOUT     · exported to compositor 1280x800 stride=5120 @0x71000000 (1000 pag
 PASS
 ```
 
-The inversion itself is still to do. It now has something to fail against.
+#### Step 1 · LANDED · the compositor can now build a mapping of its own
+
+The inversion is blocked on something more basic than IPC: before any cap can
+travel, the receiver has to be able to *map* it, which means retyping page
+tables, which means owning untyped. The compositor had none — a `seL4_Recv` loop
+with no memory of its own.
+
+It has three 64 KiB blocks now, and the machinery is deliberately minimal: a bump
+allocator over them and a retype-on-demand map that recovers from
+`seL4_FailedLookup` by building PDPT → PD → PT outermost-first (seL4 reports a
+missing level without saying which). No allocman, no `vspace_t`. The compositor
+faces hostile clients; a general allocator in there would be a larger thing to
+defend than the problem being solved.
+
+**RETYPED, NOT DELEGATED**, and that distinction cost two boots. Handing over
+whole existing untypeds puts the compositor in direct competition with root's
+allocator and with orch's delegation, and the competition has no good side:
+taken early, root starved and sotOs-shell never spawned (`spawn_native=0`, no
+demo); taken late, every suitable block was gone. The blocks small enough that
+orch does not want them are exactly the ones root's allocman has already carved
+up — measured, the first four candidates all failed to copy with *"Error deriving
+cap"*, which is `ensureNoChildren` saying so. `vka_alloc_untyped` asks the
+allocman for a small untyped the normal way, so it competes with nothing.
+
+The self-test writes a pattern through the new mapping and reads it back, because
+a line that says *"mapped"* without touching the page would pass with a mapping
+that resolves to the wrong frame:
+
+```
+[root] wayland untypeds · 3 x 16 bits · first compositor slot=9
+[wl-compositor] untypeds: 3 (first=9) · free slots from 12
+[wl-compositor] self-map · frame mapped @0x60000000 · readback OK
+lineas=29340  abort=0  demo=1  spawn_native=8
+```
+
+`tools/compositor-map-gate.sh` re-run after: 10 superficies, 256 commits, 75
+hashes distintos, scanout exportado — identical to before the change.
+
+**Still to do:** the cap-transfer IPC itself (sotOs has never sent a capability
+over IPC — `grep` for `seL4_SetCapReceivePath` returns nothing), rewriting both
+mapping sites as *send frame + vaddr*, and removing the PML4 mint at
+`root/main.c:1029`. The one open design question is cslot accounting: a 250-frame
+pool is 250 caps to receive, the compositor's CNode is 2^12 slots, and pools are
+created and destroyed repeatedly — a bump cursor that never frees would be a
+slot-exhaustion vector reachable by a hostile client.
 
 ### 5g · FIXED · the two ELF loaders disagreed about W^X
 
@@ -1368,6 +1450,86 @@ alive by every other measure.
 > it. It reported *"0/2 sessions reached a live shell"* in the same breath as
 > *"shells spawned: 2"*, a contradiction entirely its own. See
 > `sotos-serial-log-extraction` in the memory notes.
+
+### 5m · FIXED · the BOOTSTRAP message was three words too long, and nothing failed
+
+`orch_bootstrap_info_t` is the one message that establishes orch's entire view of
+what root delegated: every EP slot, every IOPort cap, the untyped table, the IRQ
+caps. It had grown to **123 words**. `seL4_MsgMaxLength` is **120**.
+
+Nothing failed. `seL4_SetMR` past the limit writes into the IPC buffer's own tail
+(`userData`, then `caps_or_badges`) and the kernel simply delivers the first 120
+words. The receiver reads zero in the last three fields — and zero is exactly
+what "root did not delegate this" looks like, which is how orch read it.
+
+Measured, both ends of the same boot:
+
+```
+[root] ... ntf_orch=52  irqh_orch=53  pith_orch=54     ← root really filled these
+[orch] BOOTWIRE recv_len=120 struct_words=123 msgmax=120
+[orch] BOOTWIRE tail lwip_ntf=0 lwip_h=0 pit_h=0       ← orch saw none of them
+```
+
+**Two consequences, both real, neither of which announced itself.**
+
+*One.* The lost fields are the second NIC's IRQ Notification + IRQHandler and the
+PIT tick handler. So the IRQ-driven egress path fell back to busy-poll on every
+boot, and the PIT tick that `proto.h` describes as *"breaks the TX-completion
+deadlock that stalls a pure blocking-Wait at one TX-ring fill"* had never once
+run. The comment was documenting dead code.
+
+*Two, and worse.* orch derives `free_start` — where its allocman may begin
+handing out cslots — as the maximum over every slot root reports filling. Three
+of those reports were the lost ones, so `free_start` stopped at **52** while root
+had filled **52, 53 and 54**. orch's first arena retype then targeted an occupied
+slot, the kernel answered `Slot #52 in destination window non-empty`, and that
+surfaces as `seL4_DeleteFirst` — the same code an untyped with children returns.
+§5a read it as the latter and permanently excluded a healthy 32 MiB block.
+
+One truncated message, three symptoms, and the only honest witness for months was
+a single kernel line naming a cslot.
+
+**The fix, and why it is shaped this way.** The overflow goes in its own message,
+sent *before* the head, and orch's existing handler overlays it in place
+(`ORCH_OP_BOOTSTRAP_TAIL`). Tail first is deliberate: the receiver never holds a
+half-initialised bootstrap, and a lost tail degrades to the zeros it already
+produced rather than to a new failure mode.
+
+But the message split is not the repair. **The repair is the guard**, in
+`include/orch/bootstrap_wire.h`:
+
+```c
+_Static_assert(ORCH_BS_TAIL_WORDS + 1 <= (size_t)seL4_MsgMaxLength,
+               "orch_bootstrap_info_t overflows TWO messages · add a third chunk");
+```
+
+The next field appended past the limit is now a build error instead of three
+silent zeros. It lives in its own header because `proto.h` is included by
+translation units that never see `<sel4/sel4.h>`.
+
+**Measured after**, same boot shape:
+
+| | antes | después |
+|---|---|---|
+| BOOTSTRAP | 123 enviadas, 120 entregadas | `head=120 + tail=3 = 123` |
+| `free_start` | 52, con 52/53/54 ocupados | 55 |
+| canal IRQ lwIP | `ntf=0` → busy-poll | `ntf=52` → IRQ-driven egress armed |
+| `destination window non-empty` | 1 | 0 |
+| pool de arenas | 7 (ut=23 excluido) | 8 |
+
+Boot healthy throughout: 29064 líneas, `abort=0`, `demo=1`, `spawn_native=8`.
+
+**The gate, and the mutant that proves it.** `tools/bootstrap-wire-gate.sh`
+(`just gate-bootstrap-wire`). Its load-bearing assertion is FRONTERA: every slot
+root announces filling in orch's CSpace must be **below** orch's `free_start` —
+two numbers produced by two different processes, which is the only way this class
+of corruption is visible at all, and which neither end can check alone.
+
+A gate that has never been seen to fail asserts nothing, so the truncation is
+reinstatable: `cmake -DSotOsBootstrapNoTail=ON`. Against that build all four
+assertions fail, and the arena probe correctly reports `ARENA CSLOT WINDOW DIRTY
+· ut=23 is HEALTHY but slot(s) 52..54 already hold a cap` — which is also the
+proof that §5a's corrected diagnosis works.
 
 ### 5n · FIXED · 48 places killed a session and none of them said why
 
