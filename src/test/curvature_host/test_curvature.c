@@ -102,6 +102,40 @@ static int mkedge(sotfs_graph_t *g, int p, int c, const char *nm)
 {
     return sotfs_alloc_edge(g, p, c, nm);
 }
+static int edge_between(const sotfs_graph_t *g, int a, int b)
+{
+    for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
+        const sotfs_edge_t *e = &g->edges[i];
+        if (e->id == 0) continue;
+        if ((e->parent_id == a && e->child_id == b) ||
+            (e->parent_id == b && e->child_id == a)) return e->id;
+    }
+    return 0;
+}
+/* Un commit del detector de drenaje: recalcula los agregados del grafo tal
+ * como esta y se lo pasa a la regla, igual que hace on_commit. */
+static void observe(sotfs_graph_t *g, sotfs_drain_state_t *st,
+                    unsigned pid, int exempt, sotfs_drain_obs_t *obs)
+{
+    long E = 0, S = 0;
+    sotfs_graph_curvature_aggregates(g, &E, &S);
+    sotfs_drain_observe(st, (uint32_t)pid, exempt, E, S, obs);
+}
+/* Directorio con `n` hijos hoja colgado de `parent`.  Devuelve su inodo;
+ * los hijos quedan en kids[0..n-1]. */
+static int mkdir_with(sotfs_graph_t *g, int parent, int n, int *kids)
+{
+    int d = mknode(g);
+    (void)mkedge(g, parent, d, "d");
+    for (int i = 0; i < n; ++i) { kids[i] = mknode(g); (void)mkedge(g, d, kids[i], "f"); }
+    return d;
+}
+/* Borra la arista (a,b) del grafo, que es lo que hace un unlink de hoja. */
+static void cut(sotfs_graph_t *g, int a, int b)
+{
+    int id = edge_between(g, a, b);
+    if (id) g->edges[id - 1].id = 0;
+}
 
 /* Deterministic PRNG so a failure is reproducible without a seed argument. */
 static uint32_t rng_state = 0x1234567u;
@@ -278,6 +312,148 @@ int main(void)
         ok("kappa nunca es negativa · Rule 2 (min_kappa < -1.0) es inalcanzable",
            worst_seen && edges_seen > 100);
         ok("la muestra no fue vacua", edges_seen > 100);
+    }
+
+    /* --- 9. la κ de la arista que se fue sale EXACTA de ΔΣdeg² --------- */
+    {
+        /* Es la identidad sobre la que se apoya la Regla 1 reescrita, asi que
+         * conviene que este fijada y no argumentada. Si la arista removida unia
+         * vertices de grado a y b:
+         *     ΔΣdeg² = (a-1)² - a² + (b-1)² - b² = -2(a + b - 1)
+         *     => κ = a + b - tri - 2 = (-ΔΣdeg² / 2) - 1 - tri
+         * Sobre un arbol (tri = 0) la igualdad es exacta. Eso es lo que le permite
+         * a on_commit recuperar la curvatura LOCAL sin saber que inodo se toco y
+         * sin cambiarle la firma al hook. */
+        sotfs_graph_t *g = &g_graph;
+        sotfs_graph_init(g);
+        int root = mknode(g);
+        int kids[8], other[3];
+        int dir = mkdir_with(g, root, 8, kids);
+        (void)mkdir_with(g, root, 3, other);   /* algo mas de grafo alrededor */
+        int exacto = 1, arista_unica = 1, muestras = 0;
+        for (int i = 0; i < 8; ++i) {
+            long E0, S0, E1, S1;
+            sotfs_graph_curvature_aggregates(g, &E0, &S0);
+            int eid = edge_between(g, dir, kids[i]);
+            double antes = sotfs_graph_curvature_forman(g, eid);
+            cut(g, dir, kids[i]);
+            sotfs_graph_curvature_aggregates(g, &E1, &S1);
+            if (E1 - E0 != -1) arista_unica = 0;
+            if ((double)(((S0 - S1) / 2) - 1) != antes) exacto = 0;
+            ++muestras;
+        }
+        printf("  (κ recuperada de ΔΣdeg² en %d borrados de hoja)\n", muestras);
+        ok("un unlink de hoja mueve exactamente una arista", arista_unica);
+        ok("κ removida == (-ΔΣdeg²/2) - 1 sobre un arbol", exacto && muestras == 8);
+    }
+
+    /* --- 10. Regla 1 · dispara en el drenaje de UN directorio ------------- */
+    {
+        /* La firma no es "muchos borrados": es muchos borrados EN EL MISMO
+         * directorio. Vaciarlo baja su grado de a uno, asi que las κ de las
+         * aristas que se van forman la cadena k, k-1, k-2, ... Eso es lo que la
+         * media sobre todas las aristas no podia ver, y lo que este caso fija. */
+        sotfs_graph_t *g = &g_graph;
+        sotfs_graph_init(g);
+        int root = mknode(g);
+        int kids[12], ruido[6];
+        int dir = mkdir_with(g, root, 12, kids);
+        (void)mkdir_with(g, root, 6, ruido);
+        sotfs_drain_state_t st; memset(&st, 0, sizeof(st));
+        sotfs_drain_obs_t o;
+        observe(g, &st, 5, 0, &o);            /* commit de cebado (sin previo) */
+        int disparos = 0, paso_del_disparo = 0, k0 = -1, corrida_final = 0;
+        for (int i = 0; i < 5; ++i) {         /* cinco: el presupuesto real */
+            cut(g, dir, kids[i]);
+            observe(g, &st, 5, 0, &o);
+            corrida_final = o.run;
+            if (o.fired) { ++disparos; paso_del_disparo = i + 1; k0 = (int)o.kappa_first; }
+        }
+        printf("  (dispara en el borrado %d · κ0=%d · corrida final %d · %d alerta(s))\n",
+               paso_del_disparo, k0, corrida_final, disparos);
+        ok("drenaje de un directorio de 12 entradas dispara RANSOMWARE", disparos == 1);
+        ok("dispara al alcanzar RUN_MIN, no antes ni despues",
+           paso_del_disparo == SOTFS_DRAIN_RUN_MIN);
+        ok("κ0 informa el tamano del directorio al empezar el drenaje", k0 == 12);
+        ok("una sola alerta por corrida, aunque el drenaje siga", corrida_final == 5);
+    }
+
+    /* --- 11. Regla 1 · lo que NO tiene que disparar ---------------------- */
+    {
+        sotfs_graph_t *g = &g_graph;
+        sotfs_drain_obs_t o;
+
+        /* (a) borrados sueltos repartidos: mismo numero de unlinks, sin cadena. */
+        sotfs_graph_init(g);
+        int root = mknode(g);
+        int ka[12], kb[8], kc[5], kd[10];
+        int da = mkdir_with(g, root, 12, ka);
+        int db = mkdir_with(g, root,  8, kb);
+        int dc = mkdir_with(g, root,  5, kc);
+        int dd = mkdir_with(g, root, 10, kd);
+        sotfs_drain_state_t st; memset(&st, 0, sizeof(st));
+        observe(g, &st, 5, 0, &o);
+        int sueltos = 0;
+        cut(g, da, ka[0]); observe(g, &st, 5, 0, &o); sueltos += o.fired;
+        cut(g, db, kb[0]); observe(g, &st, 5, 0, &o); sueltos += o.fired;
+        cut(g, dc, kc[0]); observe(g, &st, 5, 0, &o); sueltos += o.fired;
+        cut(g, dd, kd[0]); observe(g, &st, 5, 0, &o); sueltos += o.fired;
+        ok("cuatro borrados en cuatro directorios distintos NO disparan", sueltos == 0);
+
+        /* (b) vaciar un directorio CHICO: hay cadena, pero κ0 no llega al piso.
+         *     `rm` de tres archivos de un directorio de tres no es ransomware. */
+        sotfs_graph_init(g);
+        root = mknode(g);
+        int chico[3];
+        int dch = mkdir_with(g, root, 3, chico);
+        memset(&st, 0, sizeof(st));
+        observe(g, &st, 5, 0, &o);
+        int chicos = 0, corrida_chica = 0;
+        for (int i = 0; i < 3; ++i) {
+            cut(g, dch, chico[i]); observe(g, &st, 5, 0, &o);
+            chicos += o.fired; corrida_chica = o.run;
+        }
+        ok("vaciar un directorio de 3 entradas NO dispara (" "κ0 bajo el piso)", chicos == 0);
+        ok("...y no es porque no se haya visto la cadena", corrida_chica == 3);
+
+        /* (c) la misma corrida, con pid exento (package manager / pid 0). */
+        sotfs_graph_init(g);
+        root = mknode(g);
+        int ke[12];
+        int de = mkdir_with(g, root, 12, ke);
+        memset(&st, 0, sizeof(st));
+        observe(g, &st, 5, 1, &o);
+        int exentos = 0;
+        for (int i = 0; i < 5; ++i) { cut(g, de, ke[i]); observe(g, &st, 5, 1, &o); exentos += o.fired; }
+        ok("un pid exento drena sin levantar alerta", exentos == 0);
+    }
+
+    /* --- 12. Regla 1 · otro sotbox committeando en el medio no corta la cadena -- */
+    {
+        /* En el sistema real hay varios sotboxes committeando contra el mismo
+         * grafo. Los agregados son por commit (globales), pero la cadena se lleva
+         * por pid: si eso estuviera mal, el detector se apagaria solo apenas la
+         * maquina tiene mas de un inquilino. */
+        sotfs_graph_t *g = &g_graph;
+        sotfs_graph_init(g);
+        int root = mknode(g);
+        int kids[12], ajeno[4];
+        int dir = mkdir_with(g, root, 12, kids);
+        int dj  = mkdir_with(g, root, 4, ajeno);
+        sotfs_drain_state_t st; memset(&st, 0, sizeof(st));
+        sotfs_drain_obs_t o;
+        observe(g, &st, 5, 0, &o);
+        int disparos = 0, paso = 0;
+        for (int i = 0; i < 5; ++i) {
+            /* pid 9 crea un archivo en otro directorio, entre medio */
+            int nuevo = mknode(g); (void)mkedge(g, dj, nuevo, "x");
+            observe(g, &st, 9, 0, &o);
+            cut(g, dir, kids[i]);
+            observe(g, &st, 5, 0, &o);
+            if (o.fired) { ++disparos; paso = i + 1; }
+        }
+        ok("la cadena del pid 5 sobrevive a commits de otro pid",
+           disparos == 1 && paso == SOTFS_DRAIN_RUN_MIN);
     }
 
     /* --- 7. mean over an empty graph must not divide by zero ------------ */

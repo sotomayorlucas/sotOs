@@ -5,15 +5,23 @@
  *
  *   κ_F(xy) = deg(x) + deg(y) - |triangles through xy| - 2
  *
- * Interpretation:
- *   κ > 0 · tight cluster (project dir).
- *   κ ≈ 0 · tree-like backbone.
- *   κ < 0 · bridge edge between weakly-connected subgraphs.
+ * QUE MIDE ESTO, Y QUE NO. Sobre un ARBOL (que es lo que es un FS: sin
+ * triangulos) la formula colapsa a κ(xy) = deg(x) + deg(y) - 2, asi que la
+ * curvatura NO agrega informacion sobre los grados · es un monitor de
+ * distribucion de grados con otro nombre. Conviene decirlo de entrada porque
+ * las tres lecturas que este comentario daba antes eran falsas:
  *
- * Malware signatures (per spec §12.6.1):
- *   - Ransomware → mean κ plunges.
- *   - Lateral movement → single new edge with strongly-negative κ.
- *   - Exfil staging → positive-κ spike in /tmp.
+ *   "κ < 0 · puente entre subgrafos"  →  κ nunca es negativa. Demostrado
+ *       en sotfs_graph_curvature_forman() abajo y fijado como test de host
+ *       (test_curvature.c caso 8). De ahi que la Regla 2 (LATERAL, κ < -1.0)
+ *       fuera codigo muerto demostrable: se retiro.
+ *   "Ransomware → la media de κ se desploma"  →  la media se diluye con
+ *       1/E y con E ~ 2048 no se desploma nunca. Medido: la mayor caida no
+ *       exenta de un arranque entero fue 0.199 contra un umbral de 2.000.
+ *       La Regla 1 se reescribio como una regla LOCAL (ver
+ *       sotfs_drain_observe en el header).
+ *   "Exfil staging → pico de κ positiva en /tmp"  →  no hay ninguna regla
+ *       implementada para esto. Era una linea de spec, no de codigo.
  */
 #include <sotfs/graph_curvature.h>
 #include <string.h>   /* memset · the neighbour-mark scratch below */
@@ -201,11 +209,99 @@ int sotfs_graph_curvature_min_edge(const sotfs_graph_t *g, double *out_kappa)
     return found;
 }
 
-/* sotFS-θ · per-orch baseline for ransomware delta rule. */
+/* sotFS-θ · baseline de la media. La regla que la usaba se retiro; el numero
+ * se sigue calculando SOLO para que el instrumento de margen pueda seguir
+ * imprimiendo cuanto le faltaba para disparar. */
 static double g_last_mean_k   = 0.0;
 static int    g_have_baseline = 0;
 
-/* Called from sto_local::sto_commit after every successful rewrite.
+/* ---- sotFS-θ · agregados de grado ---------------------------------------- */
+static int s_agg_deg[SOTFS_MAX_INODES + 1];
+
+void sotfs_graph_curvature_aggregates(const sotfs_graph_t *g,
+                                      long *out_edges, long *out_sumdeg2)
+{
+    long E = 0, S = 0;
+    if (g) {
+        memset(s_agg_deg, 0, sizeof(s_agg_deg));
+        for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
+            const sotfs_edge_t *e = &g->edges[i];
+            if (e->id == 0) continue;
+            ++E;
+            if (e->parent_id >= 1 && e->parent_id <= SOTFS_MAX_INODES)
+                ++s_agg_deg[e->parent_id];
+            if (e->child_id >= 1 && e->child_id <= SOTFS_MAX_INODES)
+                ++s_agg_deg[e->child_id];
+        }
+        for (int v = 1; v <= SOTFS_MAX_INODES; ++v)
+            S += (long)s_agg_deg[v] * (long)s_agg_deg[v];
+    }
+    if (out_edges)   *out_edges = E;
+    if (out_sumdeg2) *out_sumdeg2 = S;
+}
+
+/* sotFS-θ · Regla 1 · ver el comentario largo en graph_curvature.h. Pura a
+ * proposito: el estado entra por puntero y el grafo no entra · asi la regla se
+ * ejercita entera en host sin seL4 y sin arrancar la maquina. */
+void sotfs_drain_observe(sotfs_drain_state_t *st, uint32_t pid, int exempt,
+                         long edges, long sumdeg2, sotfs_drain_obs_t *out)
+{
+    sotfs_drain_obs_t o;
+    o.delta_edges = 0; o.kappa_gone = -1; o.kappa_first = -1;
+    o.run = 0; o.fired = 0;
+    if (!st) { if (out) *out = o; return; }
+
+    if (st->have_prev) {
+        long dE = edges   - st->prev_edges;
+        long dS = sumdeg2 - st->prev_sumdeg2;
+        o.delta_edges = dE;
+        /* Exactamente UNA arista removida · ΔΣdeg² = -2(a+b-1), de donde
+         * κ = a+b-tri-2 = (-ΔΣdeg²/2) - 1 - tri. El guard dE == -1 es lo que
+         * hace segura la inversion: cualquier commit que mueva mas de una
+         * arista (o ninguna, como un write) no la intenta. */
+        if (dE == -1 && dS < 0 && ((-dS) % 2) == 0)
+            o.kappa_gone = ((-dS) / 2) - 1;
+    }
+    st->prev_edges = edges; st->prev_sumdeg2 = sumdeg2; st->have_prev = 1;
+
+    /* pid 0 es el propio honeypot sembrando la carnada, y `exempt` es una caja
+     * de package manager: ninguno de los dos es un atacante. */
+    if (o.kappa_gone < 0 || exempt ||
+        pid < 1 || pid >= (uint32_t)SOTFS_DRAIN_MAX_PID) {
+        if (out) *out = o;
+        return;
+    }
+
+    /* La cadena: vaciar un mismo directorio baja su grado de a uno, asi que la
+     * κ del proximo borrado es exactamente la anterior menos uno. */
+    if (st->run[pid] > 0 && o.kappa_gone == st->last_k[pid] - 1) {
+        st->run[pid]++;
+    } else {
+        st->run[pid]      = 1;
+        st->first_k[pid]  = o.kappa_gone;
+        st->announced[pid] = 0;
+    }
+    st->last_k[pid] = o.kappa_gone;
+    o.run         = st->run[pid];
+    o.kappa_first = st->first_k[pid];
+
+    /* first_k, no kappa_gone: el umbral pregunta por el tamano del directorio
+     * AL EMPEZAR el drenaje, y κ baja mientras se vacia. Una sola vez por
+     * corrida · el drenaje sigue y no queremos una alerta por borrado. */
+    if (!st->announced[pid] && o.run >= SOTFS_DRAIN_RUN_MIN &&
+        st->first_k[pid] >= SOTFS_DRAIN_HUB_MIN) {
+        st->announced[pid] = 1;
+        o.fired = 1;
+    }
+    if (out) *out = o;
+}
+
+static sotfs_drain_state_t g_drain;
+
+/* Called from the eight explicit commit sites in lucas/backends_sotfs.c, NOT
+ * from sto_local::sto_commit · ese comentario estaba stale y sobrevivio a la
+ * revision porque nadie corrio el grep: `grep -rn curvature_on_commit src/
+ * include/` da los 8 sitios, la definicion y el header, y sto_commit no esta.
  * CURVATURE-AUTOPROMOTE · pid attributes the commit to the calling sotbox
  * (0 = operator/bootstrap; >0 = sotbox synthetic_pid). */
 void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
@@ -242,86 +338,102 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
            min_sign, min_abs / 1000, min_abs % 1000,
            interp);
 
-    /* sotFS-θ · Rule 1 · ransomware signature.
-     * Mean κ drops ≥ 2.0 in a single op (mass new bridge edges typical
-     * of ransomware renaming N files to N encrypted twins). */
-    /* The RANSOMWARE/LATERAL rules target a Tier-2 ATTACKER box (pid > 0).  Two
-     * benign sources of mass-file-ops must NOT raise a false alert:
-     *   • pid == 0 — the honeypot's OWN system/boot/operator activity, e.g. the
-     *     boot-time canary seeding that creates the bait files (medical-records.enc
-     *     …) at sotfs:init.  That is the deception SETTING ITSELF UP, not an attack.
-     *   • a live package-manager box (apk/apt pool · pkg_install) extracting a
-     *     package — many creates/renames, same curvature shape as ransomware. */
+    /* Las dos reglas de sotFS-θ miran una caja ATACANTE (pid > 0). Dos fuentes
+     * benignas de operaciones masivas NO tienen que levantar alerta:
+     *   · pid == 0 · la actividad del propio honeypot (el sembrado de carnada en
+     *     sotfs:init crea medical-records.enc y companhia). Es la decepcion
+     *     armandose, no un ataque.
+     *   · una caja de package manager viva (apk/apt · pkg_install) desempaquetando:
+     *     muchas creaciones y renombres, la misma forma que el ransomware. */
     int curv_exempt = (pid == 0) || sotfs_curvature_exempt(pid);
 
-    /* EL MARGEN DE LA REGLA, visible en cada arranque.
+    /* sotFS-θ · Regla 1 · RANSOMWARE, reescrita como regla LOCAL.
      *
-     * sotFS-θ Rule 1 no disparo NUNCA, y la suite de humo lo leyo como ruido
-     * durante meses. Medido sobre un arranque completo (1024 commits):
+     * La version anterior pedia que la MEDIA de κ sobre todas las aristas cayera
+     * 2.0 en un commit. No disparo nunca, y el instrumento de abajo dice por que:
+     * sobre un arranque completo (1024 commits) la mayor caida no exenta fue
+     * 0.199. No era calibracion: borrar una hoja de un directorio de grado a mueve
+     * la media (2a - m - 2)/(E - 1), o sea O(1/E), y E llega a 2048. Para tocar el
+     * umbral hacia falta un directorio de ~1024 entradas.
      *
-     *   pid0=65 exentos=65 · max_delta=4.000 · max_elegible=0.199
+     * Ahora la regla mira la arista que se fue, no el promedio. Su κ sale exacta
+     * de los agregados (ver graph_curvature.h), y vaciar un mismo directorio deja
+     * una cadena k, k-1, k-2, ... que los borrados sueltos no dejan.
      *
-     * Tres cosas de ahi. La exencion NO es la culpable: los unicos exentos son
-     * los pid==0, o sea sotfs_curvature_exempt() no se activo ni una vez. El
-     * unico delta grande (4.000) es la siembra de carnada del propio
-     * honeypot en sotfs:init, correctamente exenta. Y el mayor salto de una
-     * caja atacante en todo el arranque es 0.199, un orden de magnitud por
-     * debajo del umbral de 2.0.
+     * PRESUPUESTO, porque acota el umbral y no es negociable: el motor de anomalia
+     * puntua cada unlink con 2,4,6,8,10,12 (burst), asi que una caja que arranca en
+     * score 0 cruza T2=40 en el SEXTO borrado, y en Tier 2 backends_sotfs.c dropea
+     * el unlink ANTES de sto_local_begin · no hay commit y este hook no corre. O
+     * sea: el detector tiene cinco borrados para decidir. Por eso RUN_MIN es 3. */
+    long E_now = 0, S_now = 0;
+    sotfs_graph_curvature_aggregates(g, &E_now, &S_now);
+    sotfs_drain_obs_t obs;
+    sotfs_drain_observe(&g_drain, pid, curv_exempt, E_now, S_now, &obs);
+
+    /* Toda corrida de 2 o mas queda en el log aunque no dispare: es la unica forma
+     * de conocer la distribucion benigna en vez de suponerla. */
+    if (obs.run >= 2)
+        printf("[sotfs-θ] drenaje · pid=%u corrida=%d κ0=%d κ=%d op=%s\n",
+               (unsigned int)pid, obs.run, (int)obs.kappa_first,
+               (int)obs.kappa_gone, op_name);
+
+    if (obs.fired) {
+        printf("[sotfs-θ] RANSOMWARE candidate · %d borrados encadenados en un mismo "
+               "directorio · κ0=%d κ=%d · op=%s pid=%u\n",
+               obs.run, (int)obs.kappa_first, (int)obs.kappa_gone,
+               op_name, (unsigned int)pid);
+        /* severidad en mili-unidades, igual que la regla vieja, para que
+         * anomaly-ext no tenga que distinguir de donde viene. */
+        sotfs_graph_curvature_anomaly_notify(pid, 1, (int)(obs.kappa_first * 1000));
+    }
+
+    /* EL MARGEN DE LA REGLA, VISIBLE EN CADA ARRANQUE.
      *
-     * EL UMBRAL ES ABSOLUTO CONTRA UNA CANTIDAD CUYA ESCALA CAMBIO. mean_κ
-     * recorre 0 -> 20 a lo largo del arranque y tarde se estabiliza en +-0.05,
-     * porque es un promedio sobre TODAS las aristas y el grafo paso de 128 a
-     * 2048. La prueba no es teorica: dpkg-install extrae un .deb --decenas de
-     * creaciones, caja NO exenta-- y movio la media menos de 1.0. Una rafaga
-     * masiva de operaciones de archivo ya no puede producir una caida de 2.0.
+     * La regla vieja se volvio inalcanzable en silencio y la suite de humo lo leyo
+     * como ruido durante meses. Esta linea existe para que no vuelva a pasar: dice
+     * en cada arranque cual fue la corrida de drenaje mas larga que produjo trafico
+     * NO exento, contra el umbral que hace falta. Si el numero se queda corto, el
+     * detector esta muerto otra vez y el arranque lo dice.
      *
-     * (Aparte: ningun fixture de la bateria hace la firma que esta regla busca.
-     * stage7_demo escribe .bashrc/crontab/backdoor.service · eso es
-     * PERSISTENCIA, no el renombrado masivo a gemelos cifrados. Ver
-     * docs/known-gaps.md.)
-     *
-     * Esta linea deja el margen a la vista una vez por arranque en vez de
-     * dejar que el detector se vuelva inalcanzable en silencio otra vez. */
+     * La segunda linea es la epitafio de la regla vieja: sigue midiendo su caida
+     * de la media para que quede constancia de cuanto le faltaba. */
     {
-        static unsigned n_all, n_exempt; static int max_elig;
+        static unsigned n_all, n_exempt;
+        static int max_elig;
+        static int max_run, max_run_k0; static unsigned max_run_pid;
         n_all++;
         if (curv_exempt) n_exempt++;
         if (g_have_baseline && !curv_exempt) {
             int d = (int)((g_last_mean_k - mean_k) * 1000.0);
             if (d > max_elig) max_elig = d;
         }
-        if ((n_all % 1024u) == 0u)
-            printf("[sotfs-θ] margen · %u commits, %u exentos · mayor caida no "
-                   "exenta = %d.%03d · umbral 2.000%s\n",
-                   n_all, n_exempt,
-                   max_elig / 1000, (max_elig < 0 ? -max_elig : max_elig) % 1000,
-                   max_elig < 2000 ? " · LA REGLA NO PUDO DISPARAR" : "");
-    }
-
-    if (g_have_baseline) {
-        double delta = g_last_mean_k - mean_k;
-        if (delta >= 2.0 && !curv_exempt) {
-            int delta_raw = (int)(delta * 1000.0);
-            int delta_abs = delta_raw < 0 ? -delta_raw : delta_raw;
-            printf("[sotfs-θ] RANSOMWARE candidate · mean_κ dropped %d.%03d · op=%s pid=%u\n",
-                   delta_abs / 1000, delta_abs % 1000,
-                   op_name, (unsigned int)pid);
-            /* Notify anomaly-ext via hook (implemented in lucas with seL4 IPC). */
-            sotfs_graph_curvature_anomaly_notify(pid, 1, delta_abs);
+        if (obs.run > max_run) {
+            max_run     = obs.run;
+            max_run_k0  = (int)obs.kappa_first;
+            max_run_pid = (unsigned int)pid;
+        }
+        if ((n_all % 1024u) == 0u) {
+            int alcanza = (max_run >= SOTFS_DRAIN_RUN_MIN &&
+                           max_run_k0 >= SOTFS_DRAIN_HUB_MIN);
+            printf("[sotfs-θ] margen · %u commits, %u exentos · corrida de drenaje "
+                   "mas larga no exenta = %d (κ0=%d pid=%u) · umbral corrida>=%d "
+                   "κ0>=%d%s\n",
+                   n_all, n_exempt, max_run, max_run_k0, max_run_pid,
+                   SOTFS_DRAIN_RUN_MIN, SOTFS_DRAIN_HUB_MIN,
+                   alcanza ? "" : " · LA REGLA NO PUDO DISPARAR");
+            printf("[sotfs-θ] margen · regla retirada (caida de la MEDIA): mayor caida "
+                   "no exenta = %d.%03d contra umbral 2.000 · por eso se retiro\n",
+                   max_elig / 1000, (max_elig < 0 ? -max_elig : max_elig) % 1000);
         }
     }
 
-    /* sotFS-θ · Rule 2 · lateral movement signature.
-     * A single new edge with κ < -1.0 signals a bridge between
-     * previously-disconnected subgraphs (e.g. /tmp/payload → /etc/cron.d). */
-    if (min_raw < -1000 && !curv_exempt) {
-        printf("[sotfs-θ] LATERAL candidate · edge=%d κ=%s%d.%03d · op=%s pid=%u\n",
-               min_edge_id,
-               min_sign, min_abs / 1000, min_abs % 1000,
-               op_name, (unsigned int)pid);
-        /* Notify anomaly-ext via hook (implemented in lucas with seL4 IPC). */
-        sotfs_graph_curvature_anomaly_notify(pid, 2, min_abs);
-    }
+    /* sotFS-θ · Regla 2 (LATERAL, una arista nueva con κ < -1.0) · RETIRADA.
+     * No estaba mal calibrada: era inalcanzable. κ = dx + dy - tri - 2 con
+     * dx >= 1+tri y dy >= 1+tri da κ >= tri >= 0, asi que ningun grafo la puede
+     * disparar. La demostracion esta en sotfs_graph_curvature_forman() y queda
+     * fijada como test de host (test_curvature.c caso 8: min κ = 1.0 sobre 259
+     * aristas de 12 grafos con cuerdas). Si alguien cambia la formula, ese test
+     * falla y avisa que la regla dejo de ser codigo muerto. */
 
     g_last_mean_k   = mean_k;
     g_have_baseline = 1;

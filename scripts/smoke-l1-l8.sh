@@ -194,40 +194,48 @@ declare -a CHECKS=(
   "A3·round-trip:\\[anomaly-ext\\] event pid=[0-9]+ kind=@@sotos> validate"
   # sotFS-θ · el detector Forman-Ricci de ransomware.
   #
-  # Estuvo en rojo permanente y NO era una asercion vieja: el marcador existe
-  # (graph_curvature.c:246) y la regla simplemente no dispara. Medido sobre un
-  # arranque completo, 1024 commits:
+  # HISTORIA, porque explica por que el chequeo cambio dos veces. Estuvo en
+  # rojo permanente y NO era una asercion vieja: el marcador existia y la
+  # regla simplemente no disparaba. Medido sobre un arranque completo, 1024
+  # commits, la mayor caida de la media producida por una caja NO exenta fue
+  # 0.199 contra un umbral de 2.000. El umbral no estaba mal calibrado: la
+  # cantidad se diluye con 1/E y el grafo llego a 2048 aristas, asi que para
+  # tocarlo hacia falta un directorio de ~1024 entradas. Codigo muerto.
   #
-  #   pid0=65 exentos=65 · max_delta=4.000 · max_elegible=0.199
+  # Se paso a precondicion nombrando un fixture que no existia
+  # (`ransomware-demo`, un comando de sotshell inexistente), o sea que el
+  # gate paso de rojo permanente a "no ejercitado" permanente. Honesto, pero
+  # tampoco podia fallar.
   #
-  # Dos cosas, y ninguna es "el detector esta roto":
+  # AHORA: la Regla 1 se reescribio como una regla LOCAL --la κ de la arista
+  # que se fue, recuperada exacta de los agregados de grado-- y la firma que
+  # busca es una CADENA de borrados en un mismo directorio. Eso ya lo hace un
+  # fixture del arbol: anomaly-test borra seis archivos seguidos de /tmp
+  # (st_b0..b5). Los primeros cuatro llegan al grafo; en el cuarto el motor
+  # de anomalia cruza T2=40 y backends_sotfs empieza a dropear los unlinks
+  # antes del commit, asi que el detector tiene cinco borrados de presupuesto
+  # y le alcanza con tres (SOTFS_DRAIN_RUN_MIN).
   #
-  # 1. NINGUN FIXTURE DE LA BATERIA HACE ESTA FIRMA. stage7_demo escribe
-  #    /root/.bashrc, /etc/crontab, backdoor.service y backdoor.timer: eso es
-  #    PERSISTENCIA, cuatro archivos. La regla busca renombrado masivo de N
-  #    archivos a N gemelos cifrados. El comentario del array del demo lo
-  #    llama "destructive ransomware (persistence)", contradiciendose solo.
+  # La regla entera se ejercita ademas en host, sin arrancar la maquina:
+  # `just test-curvature-unit` (casos 9 a 12) fija la identidad de la que
+  # sale la κ local y las cuatro formas benignas que NO tienen que disparar.
+  # La regla se reescribio y AHORA TIENE UN FIXTURE, asi que el chequeo deja
+  # de estar "no ejercitado" y vuelve a poder fallar.
   #
-  # 2. EL UMBRAL QUEDO INALCANZABLE. mean_κ recorre 0->20 en el arranque y
-  #    tarde se estabiliza en +-0.05, porque promedia TODAS las aristas y el
-  #    grafo paso de 128 a 2048. Prueba medida, no teorica: dpkg-install
-  #    extrae un .deb --decenas de creaciones, caja NO exenta-- y movio la
-  #    media menos de 1.0. La exencion no tiene nada que ver: los unicos
-  #    exentos del arranque son los pid==0.
-  #
-  # Asi que el chequeo queda con precondicion, como los otros caminos que la
-  # corrida no maneja. NO es taparlo: el hueco real --que el detector de
-  # ransomware no tiene fixture y que su umbral es absoluto contra una
-  # cantidad cuya escala cambio-- esta anotado en docs/known-gaps.md, y
-  # graph_curvature.c ahora imprime el margen una vez por arranque para que
-  # no se vuelva inalcanzable en silencio otra vez.
-  # La precondicion nombra el fixture QUE FALTA, no el marcador que se busca.
-  # Condicionarlo sobre si mismo lo volveria un chequeo que no puede fallar
-  # nunca, que es peor que un rojo permanente: al menos el rojo molestaba.
-  # Asi, hoy dice honestamente "no ejercitado", y el dia que exista un fixture
-  # que haga la firma --renombrado masivo a gemelos cifrados desde una caja
-  # Tier-2-- el chequeo se arma solo y vuelve a poder fallar.
-  "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate@@sotos> ransomware-demo"
+  # La precondicion nombraba `ransomware-demo`, un comando de sotshell que no
+  # existe --el gate no se armaba nunca. El fixture que SI hace la firma ya
+  # estaba en el arbol con otro nombre: anomaly-test borra seis archivos
+  # seguidos del mismo directorio (/tmp/st_b0..b5), que es exactamente el
+  # drenaje que la Regla 1 reescrita busca. Los primeros cuatro llegan al
+  # grafo; en el cuarto el motor de anomalia cruza T2=40 y backends_sotfs
+  # empieza a dropear los unlinks antes del commit, asi que el detector tiene
+  # cinco borrados de presupuesto y le alcanza con tres.
+  "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate@@\\[anomaly-test\\] alive"
+  # sotFS-θ·margen: el instrumento que imprime, una vez por arranque, la corrida
+  # de drenaje mas larga que produjo trafico NO exento contra el umbral que
+  # hace falta. Es lo que impide que la regla se vuelva inalcanzable en
+  # silencio otra vez: si el numero se queda corto, el arranque lo dice.
+  "sotFS-θ·margen:\\[sotfs-θ\\] margen · [0-9]+ commits"
   # C5-A: sotShell mkdir · STO IPC confirms real VFS op (real IPC path)
   "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir"
   # C5-A: sotShell ls post-mkdir · el listado del VFS responde.
