@@ -202,13 +202,41 @@ static void anomaly_procd_set_tier(seL4_CPtr procd_ep,
 static int anomaly_handle_sync(int pid, int kind, seL4_Word mr2,
                                 uint32_t lucas_count, uint32_t pd_slot) {
     if (pid < 1 || pid >= 16) return 0;
+    /* FRESH-TENANT RESET · dos senales, y hasta 2026-08-26 habia UNA sola.
+     *
+     * La unica era: el contador monotonico de lucas (st->write_count) retrocede
+     * respecto del guardado. Funciona, y se le escapa una clase entera de caja:
+     * LA QUE NO ESCRIBE. write_count solo sube con writes a un fd >= 3, asi que
+     * una caja que crea archivos y los borra manda lucas_count = 0 en cada
+     * evento, el `!= 0` la saca, y la caja HEREDA el score y el applied_tier del
+     * inquilino anterior de esa ranura de pid.
+     *
+     * Medido, y en la direccion peligrosa. El fixture de ransomware (que a
+     * proposito no escribe un byte) tomo el pid 1 despues de anomaly-test, que
+     * habia dejado applied_tier=2. Entonces `target > applied_tier` fue falso en
+     * los ocho borrados: ni una linea de promocion, ni una llamada a
+     * procd_set_tier, y la caja borro los ocho archivos sin que nada la tocara.
+     * El motor tenia anotado que ya la habia contenido. No la habia contenido.
+     * `[ransom] originals deleted ok=8 contained=0`.
+     *
+     * La segunda senal no necesita plumbing nuevo: procd_slot ya viaja en MR(4)
+     * y ya se guarda. Es unico por spawn (230 spawns en un arranque, ranuras
+     * 1..N sin repetir), o sea que es la identidad de inquilino que el contador
+     * de writes intentaba aproximar. Se resetea si CUALQUIERA de las dos
+     * dispara; la vieja se queda porque cubre el caso en que el announce a
+     * procd fallo y procd_slot es 0. */
+    int fresh_tenant = 0;
+    if (pd_slot != 0 && anomaly_procd_slots[pid] != 0 &&
+        pd_slot != anomaly_procd_slots[pid])
+        fresh_tenant = 1;   /* otro sotbox tomo esta ranura de pid */
+    if (lucas_count != 0 && lucas_count < anomaly_write_counts[pid])
+        fresh_tenant = 1;   /* el contador monotonico retrocedio */
     if (pd_slot != 0) anomaly_procd_slots[pid] = pd_slot;
-    /* fresh-tenant reset · lucas's per-state monotonic counter dropping
-     * below the stored value means a new sotbox took this slot. */
-    if (lucas_count != 0 && lucas_count < anomaly_write_counts[pid]) {
+    if (fresh_tenant) {
         anomaly_score[pid] = 0; anomaly_applied_tier[pid] = 0;
         anomaly_unlink_run[pid] = 0; anomaly_events_since_unlink[pid] = 0;
         anomaly_promoted[pid] = false;
+        anomaly_write_counts[pid] = 0;
     }
     anomaly_write_counts[pid] = (lucas_count != 0) ? lucas_count
                                                     : anomaly_write_counts[pid] + 1;
