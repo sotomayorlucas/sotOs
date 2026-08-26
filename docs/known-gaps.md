@@ -1894,26 +1894,23 @@ own shutdown. It does now.
   or the block map now creates the path itself, but that is a property of the
   call sites, not of the format.
 
-- **`lucas_seed_baked_wineprefix` journals nothing, and the gate cannot see it.**
-  Verified: **zero** `sotfs_wal_log_*` calls in the function, against five kinds
-  of mutation — `sotfs_rewrite_mkdir` of `/.wine` (mode 0700), an unlink and a
-  create_file per hive, and a `sotfs_file_write` of the hive bytes. It uses the
-  plain `sotfs_file_write`, not `_mapped`, so it cannot even collect a map to
-  journal. Every 4 KiB it writes claims a bit in the persistent bitmap that no
-  record will ever name.
+- **The wine-prefix seeding is fixed but NOT verified end to end.** It journalled
+  nothing — zero `sotfs_wal_log_*` calls against five kinds of mutation — and now
+  goes through `mkdir -p` (path-keyed, and carrying the 0700 it actually asked
+  for rather than mkdir -p's 0755 default), a new path-keyed `KIND_UNLINKP` for
+  the overwrite, and `sotfs_file_write_mapped` + block maps for the hive bytes.
 
-  `heap-leak-gate.sh` reports `orphaned=0` anyway, and that is not the gate being
-  wrong — the seeding is gated on `if (baked)` in `src/orch/main.c`, an explicit
-  `ORCH_OP_WINE_BAKED` mode a normal boot never enters. So this is latent, not
-  live: **stage the wine subset and turn baked mode on, and the per-boot leak
-  comes back**, plus the hives themselves vanish on reboot (the `/.wine`
-  directory survives only by accident, rebuilt at mode 0755 by the `mkdir -p`
-  record its children emit, not the 0700 this asked for).
+  What IS verified is the shared machinery it now uses: `heap-leak-gate.sh`
+  passes with `orphaned=0 aliased=0` and `failed 0`, and the smoke suite is
+  unchanged at 29/53. What is NOT verified is the wine path itself, because it is
+  gated on `if (baked)` (`src/orch/main.c`) and exercising it needs the wine
+  subset staged — `tools/wine-stage.sh` runs `apk add` and
+  `tools/wine-bake-prefix.sh` wants an alpine container, i.e. network and a
+  container runtime. Neither was run here.
 
-  It is the one region of the sweep whose sites are all still `missing-journal`,
-  and its fix needs path-keyed records rather than the numeric-parent kinds: the
-  parent here is `/.wine`'s inode, not the root, so the naive record would carry
-  exactly the unstable key §10c is about.
+  Two specific things therefore rest on code reading alone: that the hives come
+  back whole after a reboot in baked mode, and **the `KIND_UNLINKP` replay case**,
+  which no normal boot exercises because only this path emits that record.
 - **`VIRTIO_BLK_T_FLUSH` is still not negotiated** (see §9).
 
 ## Reproducing
