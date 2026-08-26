@@ -712,8 +712,20 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * child can issue a colliding syscall, e.g. poll(timeout=-1), independently)
      * so the kernel routes ALL its syscalls to UnknownSyscall. */
     {
+        /* FAIL CLOSED · this used to print and fall through to the Resume just
+         * below, which starts a thread the kernel will NOT route through
+         * handleUnknownSyscall -- i.e. one whose syscalls reach the seL4 syscall
+         * dispatch and can invoke caps. The cleanup mirrors the Resume failure
+         * path immediately below, which is the same situation: a TCB that was
+         * built and must not run. */
         int ferr = seL4_TCB_SetFlags(new_tcb, 0, seL4_TCBFlag_linuxABI).error;
-        if (ferr) printf("[clone] SetFlags(linuxABI) failed err=%d on child tcb\n", ferr);
+        if (ferr) {
+            printf("[clone] SetFlags(linuxABI) failed err=%d on child tcb · "
+                   "REFUSING to resume it uncontained\n", ferr);
+            vka_free_object(st->vka, &ipc_frame_obj);
+            vka_free_object(st->vka, &tcb_obj);
+            return -(int64_t)5;
+        }
     }
 
     /* Resume the new TCB. */

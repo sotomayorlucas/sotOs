@@ -1101,8 +1101,17 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         seL4_TCB_SetPriority(child->client_tcb,
                              simple_get_init_cap(child->simple, seL4_CapInitThreadTCB),
                              seL4_MaxPrio);
+        /* FAIL CLOSED · a vfork child SHARES the parent's PML4, so a child the
+         * kernel does not route through handleUnknownSyscall is a thread that
+         * can invoke caps while sitting in the parent's address space. This used
+         * to print and continue. fail_child clears the vspace owner first, so
+         * jumping from inside this block is safe. */
         int ferr = seL4_TCB_SetFlags(child->client_tcb, 0, seL4_TCBFlag_linuxABI).error;
-        if (ferr) printf("[vfork] SetFlags(linuxABI) failed err=%d\n", ferr);
+        if (ferr) {
+            printf("[vfork] SetFlags(linuxABI) failed err=%d · REFUSING to start "
+                   "an uncontained child in the parent's vspace\n", ferr);
+            goto fail_child;
+        }
     }
     orch_set_vspace_owner(NULL);
 
