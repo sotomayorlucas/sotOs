@@ -708,7 +708,7 @@ int main(void)
      * sotShell falls back to no interactive serial -- strictly less authority
      * than before, never more. */
     if (orch_ep != 0) {
-        static const struct { uint16_t port; const char *what; uint64_t *dst; }
+        const struct { uint16_t port; const char *what; uint64_t *dst; }
         uart_caps[] = {
             { 0x3F8, "data", &bs.uart_data_port_slot },
             { 0x3FD, "lsr",  &bs.uart_lsr_port_slot  },
