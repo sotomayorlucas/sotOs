@@ -43,9 +43,9 @@ OUT="${OUT:-$HOME/sotOs-gate-logs/wal-blob-truncate}"
 PASSWD="${PASSWD:-hunter2}"
 FILE=/tmp/sotos-bigfile
 
-# 2568 bytes · 5x el cap de 512, así que la truncación es inconfundible, y
+# 2567 bytes (2560 + los 7 de ENDMARK) · 5x el cap de 512, así que la truncación es inconfundible, y
 # chico como para no depender de cuántos bloques de 4 KiB haya libres.
-WANT=2568
+WANT=2567
 
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
     echo "[blob-trunc] BLOCKED: operator QEMU live"; exit 3; fi
