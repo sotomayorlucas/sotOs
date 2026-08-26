@@ -941,7 +941,7 @@ procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
                                  req->caller_slot, PROCD_OP_SET_TIER);
         }
         printf("[procd] OP_SET_TIER REJECT · badge=0x%lx caller_slot=%u "
-               "(expected 0x%x)\n",
+               "principal=%s · NOT authorised\n",
                (unsigned long)badge, req->caller_slot,
                principal_name(badge));
         return (procd_reply_t){ .result = -1 /* -EPERM */ };
@@ -1107,7 +1107,7 @@ procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
                                  req->caller_slot, PROCD_OP_REBIND_FUNCTOR);
         }
         printf("[procd] OP_REBIND_FUNCTOR REJECT · badge=0x%lx caller_slot=%u "
-               "(expected 0x%x)\n",
+               "principal=%s · NOT authorised\n",
                (unsigned long)badge, req->caller_slot,
                principal_name(badge));
         return (procd_reply_t){ .result = -1 /* -EPERM */ };
