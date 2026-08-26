@@ -1962,14 +1962,40 @@ int lucas_sotfs_install_at(const char *path, const void *content, size_t len)
     if (rc <= 0) { sto_local_abort(tx); return -28; }
     int file_id = sotfs_resolve_path(&g_sotfs, fs);
     if (file_id == 0) { sto_local_abort(tx); return -5; }
-    if (len && sotfs_file_write(&g_sotfs, file_id, 0,
-                                (const uint8_t *)content, (uint32_t)len) < 0) {
+    uint32_t nmap = 0;
+    if (len && sotfs_file_write_mapped(&g_sotfs, file_id, 0,
+                                (const uint8_t *)content, (uint32_t)len,
+                                g_blkmap_stage, LUCAS_BLKMAP_STAGE, &nmap) < 0) {
         sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
         sto_local_abort(tx);
         return -28;
     }
     sotfs_stamp_create(file_id);   /* clock-fidelity */
-    sotfs_wal_log_install((uint64_t)tx, fs, content, (uint32_t)len);
+
+    /* JOURNAL THE MAP, and only where replay can reproduce the parent.
+     *
+     * A KIND_INSTALL record replays as create-under-root + write-from-content,
+     * which is what orphans the heap: replay rebuilds every fixture out of
+     * journalled bytes into FRESH blocks, so the previous boot's blocks end up
+     * marked used with no graph entry naming them. Measured at post-init:
+     * live=34 constant while used climbed 34 → 96 → 157, i.e. each boot
+     * orphaned the whole previous set (tools/heap-leak-gate.sh).
+     *
+     * create_file + blkmap replays as create + REATTACH, so the bytes stay put.
+     * Restricted to root-level installs on purpose: create_file carries a
+     * numeric parent_id, and only the root's id (1, from sotfs_graph_init) is
+     * the same at replay as it was at runtime. Nested installs also need their
+     * parent chain, and sotfs_mkdir_p above creates those dirs WITHOUT
+     * journalling them at all -- so for those the legacy record stays, which is
+     * no worse than today and does not quietly restore a file under a directory
+     * the replay never made. */
+    if (parent_id == g_sotfs.root_id && nmap > 0)
+        {
+            sotfs_wal_log_create_file((uint64_t)tx, parent_id, leaf, 0644);
+            sotfs_wal_log_blkmap((uint64_t)tx, fs, g_blkmap_stage, nmap);
+        }
+    else
+        sotfs_wal_log_install((uint64_t)tx, fs, content, (uint32_t)len);
     sto_local_commit(tx);
     sotfs_graph_curvature_on_commit(0, "sotfs:install");
     printf("[install] %s · %zu bytes · inode=%d (nested)\n", fs, len, file_id);
