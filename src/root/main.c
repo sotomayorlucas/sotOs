@@ -485,7 +485,23 @@ int main(void)
                     bool taken_i[64] = { false };
                     unsigned taken = 0;
                     size_t   got_sb = 0;
-                    for (unsigned pick = 0; pick < WL_UT_COUNT; ++pick) {
+                    /* KEEP TRYING CANDIDATES, not just WL_UT_COUNT of them.
+                     *
+                     * The copy is what fails, not the search:
+                     * sel4utils_copy_path_to_process derives the untyped, which
+                     * runs ensureNoChildren, and by this point in root the
+                     * allocman has already retyped out of the smallest blocks to
+                     * build its own structures. Measured: three picks in a row
+                     * all found a candidate and all failed to copy, and the
+                     * result read as "0 untypeds available" when the truth was
+                     * "the first three are already in use".
+                     *
+                     * Same hazard as §5a, seen from the other side: root's own
+                     * allocation and its delegation to others are not
+                     * independent, and nothing in the API says so. */
+                    unsigned tried = 0;
+                    while (taken < WL_UT_COUNT && tried < 32) {
+                        tried++;
                         int best = -1; size_t best_sb = (size_t)-1;
                         for (int i = 0; i < ut_total && i < 64; ++i) {
                             if (taken_i[i]) continue;
