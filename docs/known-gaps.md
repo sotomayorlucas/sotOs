@@ -1945,6 +1945,21 @@ INCONCLUSIVE rather than passing vacuously when it is absent.
   call sites, not of the format.
 
 
+## The smoke suite's total has ±3 of noise
+
+Measured over four runs of `scripts/smoke-l1-l8.sh` (53 checks): **21 fail in all
+four**, and three are nondeterministic — `PROCD·alive` (missing in 2 of 4),
+`virtio-blk·read` (1 of 4), `Path-D·anomaly-spawn` (1 of 4). The totals came out
+29, 28, 28, 27 passing, and every bit of that spread is those three.
+
+Worth stating because the total reads like a score and is used like one. A single
+run's number cannot be compared against another run's: a one-point drop is inside
+the noise. **Compare the SET of failing check names, not the count.** That is how
+a real change was told apart from a flake here — a `virtio-blk·read` that looked
+like a wine-staging regression reproduced 0 of 2 times, while a genuine break (a
+check asserting `tx=.`, the *width* of a transaction id) showed up as a name that
+appeared on one side of the diff and not the other.
+
 ## Reproducing
 
 ```
