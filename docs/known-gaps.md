@@ -3043,9 +3043,24 @@ long while. It reports:
 [wal] replay applied 754 records · torn 0 · failed 325
 ```
 
-**Thirty per cent of the records do not apply**, on every replay, consistently.
-Sampled, they are `kind=0x8` (BLKMAP) with `rc=-28`, on paths that are written
-repeatedly: `/usr/.uprobe`, `/var/probe`, `/probe`, `/var/lib/dpkg/status`.
+**A large fraction of the records does not apply.** The first reading of this
+said *"thirty per cent, on every replay, consistently"* · that was one sample
+stated as a rate. Across four boots of the gate the count is nowhere near
+steady:
+
+| boot | applied | failed |
+|---|---|---|
+| 1 | ~750 | 325 / 319 |
+| 2 | ~750 | 446 / 387 |
+| 3 | ~750 | 50 / 44 |
+| 4 | 830 | 236 / 217 |
+
+(Two figures per boot because there are eleven replays and the last two are
+quoted.) So it ranges from ~5% to ~55% and tracks what the battery happened to
+write, which is itself a clue: the failures land on files the demo rewrites
+repeatedly · `/gitrepo/.git/config`, `/hello-libc.elf`, `hello.mo`,
+`hello.mo.dpkg-new`, `/var/lib/dpkg/status`, `/usr/.uprobe`. Sampled, they are
+`kind=0x8` (BLKMAP) with `rc=-28`.
 
 A caution about the numbers, because the first reading was wrong: the log
 shows **44** `apply FAILED` lines, and that is 4 per replay times eleven
