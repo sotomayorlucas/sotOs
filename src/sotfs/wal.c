@@ -117,6 +117,12 @@ static void wal_maybe_checkpoint(void) {
  * flush). The audit event fires once too: the anomaly ring is bounded, so
  * thousands of identical events push the real ones out. */
 static uint32_t g_full_drops     = 0;
+/* Hueco de ordenamiento BLKMAP-vs-bytes. Declarados ACA y no al lado de
+ * sotfs_wal_log_blkmap, que es donde se cuentan, porque sotfs_wal_flush --que
+ * es quien los reporta-- esta ANTES en el archivo. El comentario largo que
+ * explica que miden esta en el emisor. */
+static uint32_t g_blkmap_named   = 0;   /* bloques nombrados por un BLKMAP */
+static uint32_t g_blkmap_pending = 0;   /* ...que al journalar seguian sucios */
 static int      g_full_announced = 0;
 
 static void wal_note_full(uint64_t cursor, uint32_t len, uint64_t cap, uint32_t kind) {
@@ -1302,9 +1308,6 @@ void sotfs_wal_log_unlinkp(uint64_t tx, const char *path) {
  *
  * Estos contadores dicen cuan real es. Se reportan en sotfs_wal_flush, que es
  * el unico lugar del archivo que afirma ser una frontera de durabilidad. */
-static uint32_t g_blkmap_named;    /* bloques nombrados por un BLKMAP */
-static uint32_t g_blkmap_pending;  /* ...que al journalar seguian sucios */
-
 void sotfs_wal_log_blkmap(uint64_t tx, const char *path,
                           const sotfs_wal_blkmap_ent_t *ents, uint32_t n) {
     if (path == NULL || ents == NULL || n == 0) return;
