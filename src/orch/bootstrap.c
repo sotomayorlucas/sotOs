@@ -868,6 +868,20 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         } else {
             for (int i = 0; i < nseed; ++i) {
                 uint32_t test_ip;
+                /* CEDER ENTRE UNO Y OTRO, y no es cosmetico.
+                 *
+                 * Medido: con los dos lookups pegados, el SEGUNDO aviso se
+                 * pierde casi siempre --5 de 6 corridas-- porque el NBSend
+                 * entrega solo si hay alguien BLOQUEADO en el endpoint, y
+                 * cuando sale el segundo anomaly-ext todavia esta procesando
+                 * el primero. O sea que dos avisos consecutivos NO son dos
+                 * chances independientes: son una chance y una perdida.
+                 *
+                 * Ceder le da a anomaly-ext la oportunidad de terminar y
+                 * volver a su Recv. Es tambien la caracterizacion mas util
+                 * que tenemos del transporte: no pierde al azar, pierde
+                 * cuando lo apuran. */
+                if (i > 0) seL4_Yield();
                 /* DNS-PID-PREWORK · pid=0 (operador / bootstrap · sin sotbox). */
                 if (dns_lookup(0, seeds[i].domain, &test_ip) != 0)
                     printf("[dns] BUG · %s esta en la tabla y dns_lookup lo "
