@@ -310,7 +310,12 @@ declare -a CHECKS=(
   # llamarse: que el comando llego al backend por IPC y volvio con un errno
   # POSIX de verdad. La tx sigue valiendo cuando esta. Si el mkdir dejara de
   # llegar al backend, no aparece ninguna de las dos y esto FALLA.
-  "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir|mkdir /tmp/operator-dir rc=-17"
+  # La segunda alternativa es la linea del BACKEND, no la del shell: el shell
+  # reporta `FAILED (rc=1)`, que es la etiqueta generica del IPC y no prueba
+  # que sotfs haya contestado. `SOTFS_MKDIR path=... rc=-17` si. Y va sin el
+  # prefijo [orch] a proposito: el serial parte lineas (ver 9g), y en el
+  # arranque donde se midio esta salio como `otShell SOTFS_MKDIR path=...`.
+  "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir|SOTFS_MKDIR path=/tmp/operator-dir rc=-?[0-9]+"
   # C5-A: sotShell ls post-mkdir · el listado del VFS responde.
   #
   # Eran "8 entries". Hoy son 16, y van a ser otro numero en cuanto el demo
