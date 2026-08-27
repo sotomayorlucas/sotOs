@@ -3834,9 +3834,77 @@ ejecutaron**. Se clasificaron por precondicion, no por resultado:
   tools-fs).
 - **2 necesitan staging de Wine** (`wine-crt`, `wine-prefix-persist`).
 
-No se les agrego receta. Una receta a un gate que nunca se corrio afirma que es
-corrible, y eso todavia no se midio — que es exactamente el error que este
-documento existe para no repetir.
+### Los 16 que solo necesitaban un arranque: corridos
+
+Se corrieron los 16. Ahora tienen receta porque se ejecutaron, no antes.
+
+| gate | veredicto |
+| --- | --- |
+| `protnone` | PASS |
+| `pid-unify` | PASS |
+| `vdso` | PASS |
+| `vdso-deception` | PASS |
+| `hassh` | PASS · HASSHServer `e42184b06d45385a906f0803d04c83da` == OpenSSH 9.7 |
+| `tools-fs` | PASS |
+| `ssh-disconnect` | PASS |
+| `python-repl` | PASS |
+| `shell-output-hole` | PASS |
+| `procfs-live` | FAIL — **bug del gate** — arreglado — PASS |
+| `fastpath` | **FAIL** · el unico rojo de producto |
+| `sotctl-native` | FAIL — un assert grepea un marcador inexistente |
+| `wal-tear` | INCONCLUSIVE · necesita build instrumentado |
+| `heap-leak` | INCONCLUSIVE · arranque 1 sin apagado limpio |
+| `wal-blob-truncate` | INCONCLUSIVE · ningun record `len=2567` |
+| `wal-torn` | 2 de 4 cortes verdes · necesita mas de 560 s |
+
+**El unico rojo de producto: `fastpath`.** `sched_yield` mide **15898 / 15824 /
+16230** ciclos en tres corridas — dispersion de 1.3%, o sea senal, no ruido —
+contra un umbral de 12000. El umbral esta bien fundado: el piso *con* fast-path
+es ~9000 y *sin* el ~17000 (`tools/eval/t5-syscall/RESULTS.md`), y lo medido cae
+pegado al segundo. El atajo depende de `st->n_threads == 0` en
+`lucas_sys_sched_yield` (`handlers_proc.c:381`); **no se determino** si el probe
+tiene hilos o si lo que no se toma es el atajo de registros de
+`lucas_handle_one_fault`. Queda ahi, localizado y sin diagnosticar.
+
+**`procfs-live` premiaba ser detectable.** Fallaba en
+`readlink /proc/self/fd/999`, exigiendo ver `No such file`. Pero `readlink` es
+**silencioso por diseno**: imprime el target o nada, y los diagnosticos salen
+solo con `-v`. Medido en los dos lados:
+
+```
+GNU coreutils          readlink /proc/self/fd/999      salida=[]  rc=1
+busybox del invitado   readlink /proc/self/fd/999      salida=[]  rc=1
+busybox del invitado   readlink -v /proc/self/fd/999   "cannot read link: No
+                                                        such file or directory"  rc=1
+```
+
+(el busybox se midio corriendo `src/test/lucas_busybox/busybox-static.bin`, el
+binario exacto del invitado, sobre el Linux del host). O sea que el assert era
+inalcanzable para cualquier implementacion correcta, y si sotOs hubiera impreso
+ese texto sin `-v` habria sido un **tell**. Se agrego el `-v` a la sonda; el
+gate pasa.
+
+**`sotctl-native` no puede pasar completo.** Uno de sus cuatro asserts grepea
+`[sotctl] native spawn rc=0`, y esa frase no aparece en ningun `printf` de
+`src/`. Los otros tres marcadores si existen (`src/sotctl/main.c`) y el binario
+se compila (`build/projects/sotOs/sotctl/sotctl`), pero no salieron en el
+arranque medido. El linter de marcadores no lo agarro porque chequea tags
+`[foo]` y `[sotctl]` si existe — la frase es lo que no. Limitacion conocida
+de `tools/test_gate_markers.py`.
+
+**Los tres INCONCLUSIVE estan bien hechos** y vale decirlo: ninguno se llama
+FAIL. Cada uno nombra la precondicion que falto, y `heap-leak` documenta ademas
+que su *primera* version leia `used=0` tres veces y daba PASS sin medir nada.
+
+**Una advertencia de metodo.** Las primeras corridas de `protnone` y `wal-torn`
+dieron INCONCLUSIVE, y era **artefacto de mis propios kills**: la tanda de fondo
+se corto por limite de tiempo y mato el QEMU de los gates a mitad de camino.
+Corridos limpios, `protnone` da PASS y `wal-torn` verde en los cortes que
+alcanza. Un INCONCLUSIVE hay que reproducirlo antes de anotarlo, igual que un
+FAIL.
+
+Quedan **19 huerfanos**: 17 que necesitan red del invitado y 2 de staging de
+Wine. No se ejecutaron.
 
 ## Reproducing
 

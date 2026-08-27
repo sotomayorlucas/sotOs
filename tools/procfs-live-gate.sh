@@ -82,7 +82,26 @@ session_a(){
     # /proc/self/fd · the OPENER's real fd table (truth-core)
     send 'echo FDLS_BEGIN; ls /proc/self/fd; echo FDLS_END' 1
     send 'echo FD0_BEGIN; readlink /proc/self/fd/0; echo FD0_END' 1
-    send 'echo FD999_BEGIN; readlink /proc/self/fd/999 2>&1; echo FD999_RC=$?; echo FD999_END' 1
+    # EL -v NO ES COSMETICO: sin el, esta sonda no puede pasar nunca.
+    #
+    # `readlink` es SILENCIOSO por diseno -- imprime el target o nada, y los
+    # diagnosticos solo salen con -v.  Verificado en los dos lados:
+    #
+    #   GNU coreutils        readlink /proc/self/fd/999  -> salida=[]  rc=1
+    #   busybox del invitado readlink /proc/self/fd/999  -> salida=[]  rc=1
+    #   busybox del invitado readlink -v ...             -> "cannot read link:
+    #                                                       No such file or
+    #                                                       directory"  rc=1
+    #
+    # (el segundo se midio corriendo src/test/lucas_busybox/busybox-static.bin,
+    # el binario exacto que corre el invitado, sobre el Linux del host)
+    #
+    # El assert de abajo exige ver "No such file|ENOENT" en la salida.  Sin -v
+    # eso es inalcanzable para CUALQUIER implementacion correcta, asi que el
+    # gate reportaba FAIL contra un sotOs que se estaba portando exactamente
+    # como Linux.  Y si sotOs imprimiera ese texto sin -v seria un TELL: ni GNU
+    # ni busybox lo hacen.  O sea que el gate premiaba ser detectable.
+    send 'echo FD999_BEGIN; readlink -v /proc/self/fd/999 2>&1; echo FD999_RC=$?; echo FD999_END' 1
     send 'echo FDFOREIGN_BEGIN; echo SELF="$(readlink /proc/self/fd/0 2>/dev/null)"; echo FOREIGN="$(readlink /proc/1/fd/0 2>/dev/null)"; echo FDFOREIGN_END' 1
     # /proc/self/status · the OPENER's real identity/accounting (truth-core)
     send 'echo ST_BEGIN; cat /proc/self/status; echo ST_END' 2

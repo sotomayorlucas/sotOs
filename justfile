@@ -1450,6 +1450,104 @@ concurrency:
 tcp-retx:
     bash tools/tcp-retx-gate.sh
 
+# WAL tear gate · se corta la escritura de un record a la mitad y se mira si el
+# replay descarta el frame roto en vez de creerle.  Igual que tcp-retx, esto
+# necesita un instrumento compilado adentro: un QEMU sano nunca parte un
+# record al medio.  SotOsWalTearNth existe en src/CMakeLists.txt:135 desde
+# hace tiempo y NINGUNA receta lo activaba, asi que el gate no se podia
+# correr: contra un build normal reporta INCONCLUSIVE y dice por que
+# ("el build no lleva -DSotOsWalTearNth").  Eso esta bien hecho -- no miente
+# llamandolo FAIL -- pero dejaba un gate y un instrumento que no se podian
+# juntar.
+#   cd build && cmake -DSotOsWalTearNth=20 .. && cd .. && just build
+#   just gate-wal-tear
+#   cd build && cmake -USotOsWalTearNth .. && cd .. && just build   # restaurar
+# El build instrumentado NO es deployable: CMake lo avisa con un WARNING.
+gate-wal-tear:
+    bash tools/wal-tear-gate.sh
+
+# Corta la energia a mitad de escritura en cuatro puntos y rearranca sobre la
+# misma imagen.  Trabaja sobre una COPIA, no toca build/images/sotfs.img.
+# Tarda ~6 min (cuatro cortes con rearranque cada uno).
+gate-wal-torn:
+    bash tools/wal-torn-gate.sh
+
+# ======================================================================
+# Gates que estaban huerfanos y se CORRIERON el 2026-08-27 (known-gaps 9k).
+# El estado de cada uno es lo que se midio, no lo que se supone.
+# ======================================================================
+
+# --- Verdes, verificados corriendo ---
+# PASS · PROT_NONE significa lo mismo por las dos vias, y sobrevive al fork.
+gate-protnone:
+    bash tools/protnone-gate.sh
+
+# PASS · fork le da al invitado un pid, no un indice de slot.
+gate-pid-unify:
+    bash tools/pid-unify-gate.sh
+
+# PASS · libc ruteado por el vDSO · clock_gettime min=116 ciclos.
+gate-vdso:
+    bash tools/vdso-gate.sh
+
+# PASS · el maps del invitado ubica el vDSO dentro de su region.
+gate-vdso-deception:
+    bash tools/vdso-deception-gate.sh
+
+# PASS · HASSHServer e42184b06d45385a906f0803d04c83da == OpenSSH 9.7, exacto.
+gate-hassh:
+    bash tools/hassh-gate.sh
+
+# PASS · 0 faults.
+gate-tools-fs:
+    bash tools/tools-fs-gate.sh
+
+# PASS · el servidor dice por que corta y las sesiones sanas siguen.
+gate-ssh-disconnect:
+    bash tools/ssh-disconnect-gate.sh
+
+# PASS · 0 faults.
+gate-python-repl:
+    bash tools/python-repl-gate.sh
+
+# PASS · la salida larga llega entera y sin huecos.
+gate-shell-output-hole:
+    bash tools/shell-output-hole-gate.sh
+
+# PASS · /proc/self/maps derivado del estado real del sotbox.
+gate-procfs-live:
+    bash tools/procfs-live-gate.sh
+
+# --- Rojo de producto: el unico de los 16 ---
+# FAIL reproducible. sched_yield mide 15898 / 15824 / 16230 ciclos en tres
+# corridas (dispersion 1.3%) contra un umbral de 12000. El umbral esta bien
+# fundado: el piso CON fast-path es ~9000 y SIN el ~17000, y lo medido cae
+# pegado al segundo. El fast-path depende de st->n_threads == 0 en
+# lucas_sys_sched_yield (handlers_proc.c:381); no se determino si el probe
+# tiene hilos o si no se toma el atajo de registros. Sin diagnosticar.
+gate-fastpath:
+    bash tools/fastpath-gate.sh
+
+# --- Rojo del arnes ---
+# FAIL, pero uno de sus cuatro asserts grepea "[sotctl] native spawn rc=0",
+# un marcador que NO EXISTE en ningun printf de src/ · o sea que este gate no
+# puede pasar completo aunque el producto haga todo bien. Los otros tres
+# marcadores si existen (src/sotctl/main.c) y el binario se compila, pero no
+# aparecieron en el arranque medido. Arreglar el assert antes de creerle.
+gate-sotctl-native:
+    bash tools/sotctl-native-gate.sh
+
+# --- Inconclusos, y los tres lo dicen bien ---
+# Ninguno miente llamandose FAIL: cada uno explica que precondicion falto.
+# heap-leak incluso documenta que su PRIMERA version daba PASS sin medir nada.
+# INCONCLUSIVE · el arranque 1 no apago limpio (sin checkpoint+flush).
+gate-heap-leak:
+    bash tools/heap-leak-gate.sh
+
+# INCONCLUSIVE · ningun record de WAL con len=2567 en el serial.
+gate-wal-blob-truncate:
+    bash tools/wal-blob-truncate-gate.sh
+
 # Clock-rate gate · does a second inside the box last a second?  Boots, times
 # four `sleep N` intervals over SSH from the host, and separates a proportional
 # rate error (the TSC is miscalibrated · every duration in the box is wrong by
