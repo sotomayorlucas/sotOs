@@ -1529,11 +1529,11 @@ gate-fastpath:
     bash tools/fastpath-gate.sh
 
 # --- Rojo del arnes ---
-# FAIL, pero uno de sus cuatro asserts grepea "[sotctl] native spawn rc=0",
-# un marcador que NO EXISTE en ningun printf de src/ · o sea que este gate no
-# puede pasar completo aunque el producto haga todo bien. Los otros tres
-# marcadores si existen (src/sotctl/main.c) y el binario se compila, pero no
-# aparecieron en el arranque medido. Arreglar el assert antes de creerle.
+# SKIP (2). Sus cuatro asserts eran inalcanzables por construccion: el gate
+# creia que el demo execve-lanzaba el binario nativo y no es asi, y el spawn
+# nativo de arranque se removio a proposito (orch/main.c:4226). Ahora prueba
+# la via formal y saltea las patas del binario, que necesitan la ruta execve
+# o una sesion SSH viva. Ver docs/known-gaps.md 9k.
 gate-sotctl-native:
     bash tools/sotctl-native-gate.sh
 

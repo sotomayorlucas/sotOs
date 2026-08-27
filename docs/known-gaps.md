@@ -3851,7 +3851,7 @@ Se corrieron los 16. Ahora tienen receta porque se ejecutaron, no antes.
 | `shell-output-hole` | PASS |
 | `procfs-live` | FAIL — **bug del gate** — arreglado — PASS |
 | `fastpath` | **FAIL** · el unico rojo de producto |
-| `sotctl-native` | FAIL — un assert grepea un marcador inexistente |
+| `sotctl-native` | FAIL — premisa del gate falsa — arreglado — SKIP (2) |
 | `wal-tear` | INCONCLUSIVE · necesita build instrumentado |
 | `heap-leak` | INCONCLUSIVE · arranque 1 sin apagado limpio |
 | `wal-blob-truncate` | INCONCLUSIVE · ningun record `len=2567` |
@@ -3884,13 +3884,44 @@ inalcanzable para cualquier implementacion correcta, y si sotOs hubiera impreso
 ese texto sin `-v` habria sido un **tell**. Se agrego el `-v` a la sonda; el
 gate pasa.
 
-**`sotctl-native` no puede pasar completo.** Uno de sus cuatro asserts grepea
-`[sotctl] native spawn rc=0`, y esa frase no aparece en ningun `printf` de
-`src/`. Los otros tres marcadores si existen (`src/sotctl/main.c`) y el binario
-se compila (`build/projects/sotOs/sotctl/sotctl`), pero no salieron en el
-arranque medido. El linter de marcadores no lo agarro porque chequea tags
-`[foo]` y `[sotctl]` si existe — la frase es lo que no. Limitacion conocida
-de `tools/test_gate_markers.py`.
+**`sotctl-native`: la premisa del gate era falsa. Arreglado.**
+
+Su cabecera decia *"the sotShell scripted demo runs `sotctl sessions`, which
+execve-launches the native sotctl seL4 binary"*. No lo hace. `sotctl sessions`
+en el prompt `sotos>` es un builtin de sotshell que manda
+`seL4_Call(orch_ep, ORCH_OP_SOTCTL)` (`sotshell/main.c:3999`); la ruta execve es
+otra, se dispara cuando un invitado **ejecuta** `/usr/bin/sotctl`
+(`orch/execve.c:870`).
+
+El binario nativo solo lo lanza `orch_spawn_sotctl_pool()`, y a esa funcion se
+llega por exactamente dos caminos (`orch/fault_loop.c:180` y `:198`):
+
+- `g_sotctl_request`, que pone la ruta execve, o
+- el poll de `shell_ep`, que exige `g_orch_shell_ep != 0 && g_ssh_shell_active`
+  (o sea, con un atacante SSH vivo).
+
+El demo headless no toma ninguno. Y `orch/main.c:4226` documenta que el spawn
+nativo **de arranque se removio a proposito** — rompia la coreografia de IPC del
+boot y el demo headless quedaba mudo — cerrando con *"Do NOT re-add a boot-time
+native spawn before the sotShell window"*. El gate seguia asertando justo eso.
+Encima bootea con `</dev/null`: no puede tipear, asi que no puede manejar
+ninguno de los dos caminos que si lanzan el binario. **Sus cuatro asserts eran
+inalcanzables por construccion**, no solo el del marcador inexistente.
+
+Ahora assertea lo que ese arranque SI prueba (sotshell pide el CLI nativo por la
+via formal; libsot renderiza la tabla sobre truth-core; ningun fault atribuido a
+sotctl) y **saltea** las patas del binario nativo con salida 2, nombrando los dos
+caminos que las ejercerian. Verificado: `RC=2`.
+
+*Y una leccion de anclaje.* La linea `spawning the NATIVE sotctl` **estaba** en
+el serial, pero mi primera extraccion — anclada en `[sotshell] ` — no la
+encontraba: el empalme del serial le habia pegado el prefijo a otra linea. Casi
+concluyo que la via formal tampoco corria. Los greps del gate ahora anclan en la
+parte del medio, sin el `[tag]`, que es la que sobrevive al empalme.
+
+*Sobre el linter.* `tools/test_gate_markers.py` no agarro esto porque chequea
+tags `[foo]` y `[sotctl]` si existe — la **frase** `native spawn rc=0` es lo que
+no. Limitacion conocida: el linter valida marcadores, no frases.
 
 **Los tres INCONCLUSIVE estan bien hechos** y vale decirlo: ninguno se llama
 FAIL. Cada uno nombra la precondicion que falto, y `heap-leak` documenta ademas
