@@ -2823,12 +2823,20 @@ strongest thing we have to show anyone — actually passes. It does, and this is
 what was making it look like it did not.
 
 ```
-FULL  deceived=1 contained=1 recorded=1 faults=1  · INCOMPLETE   (64 VMFault)
-LEAN  deceived=1 contained=1 recorded=1 faults=0  · PASS         ( 0 VMFault)
+FULL  run 1     deceived=1 contained=1 recorded=1 faults=1 · INCOMPLETE (64 VMFault)
+FULL  runs 2-6  deceived=1 contained=1 recorded=1 faults=0 · PASS       ( 0 VMFault)
+LEAN  run 1     deceived=1 contained=1 recorded=1 faults=0 · PASS       ( 0 VMFault)
 ```
 
-The three narrative legs are identical in both. The only difference is noise from
-the arc battery running alongside the SSH session.
+> **The first version of this section showed only rows 1 and 3 and read them as
+> "FULL fails, LEAN passes". That was one run of each presented as a rule.**
+> Five more FULL runs all passed. The fault is **intermittent — once in six**
+> — not a property of the FULL battery. Same mistake shape as the tls13
+> conclusion earlier the same day, where the control run at least got done
+> before concluding.
+
+The three narrative legs are identical in every run. The only thing that ever
+differs is whether the fault below shows up.
 
 **One · a dynamic binary faults in the musl loader.** `faultIP=0x1400636c8` is
 `interp_base + 0x636c8` — inside `/lib/ld-musl-x86_64.so.1`, mapped at
@@ -2870,11 +2878,15 @@ something that mattered.
 
 ### What was done
 
-`tools/demo-ssh.sh` refuses to run against FULL images and says why, with
-`DEMO_SSH_ANY_BUILD=1` to override. It does not rebuild by itself — a surprise
-rebuild is expensive — and it does not hide the faults: it explains they are not
-its own. A demo that reports INCOMPLETE for something it does not demonstrate is
-worse than useless in front of an audience.
+`tools/demo-ssh.sh` **warns** when the images are FULL and names the risk. It
+used to *refuse*, which was written when the evidence was one failing run; at
+one-in-six, refusing outright is heavier than the evidence supports and would
+just annoy someone who happens to have built FULL. It does not rebuild by
+itself either — a surprise rebuild is expensive.
+
+**The no-progress detector below has never executed.** It compiles, the suite is
+green with it (56/0/0), and the path it adds has not run once — the fault has
+not reproduced since it was written. That is the whole of what can be claimed.
 
 The loader fault itself is not fixed, and its attribution is still open.
 

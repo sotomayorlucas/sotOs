@@ -51,8 +51,14 @@ else
   # demo: medido, 64 VMFault identicos en el loader dinamico de musl
   # (slot=0) mientras la sesion SSH vivia sana en slot=1. Resultado:
   #
-  #   FULL  deceived=1 contained=1 recorded=1 faults=1 · INCOMPLETE
-  #   LEAN  deceived=1 contained=1 recorded=1 faults=0 · PASS
+  #   FULL  1 de 6 corridas: faults=1 · INCOMPLETE (64 VMFault ajenos)
+  #   FULL  5 de 6 corridas: faults=0 · PASS
+  #   LEAN  1 de 1 corrida:  faults=0 · PASS
+  #
+  # O sea que el fault es INTERMITENTE, no una propiedad de FULL. Por eso esto
+  # AVISA y sigue: antes se negaba a correr, y eso estaba escrito cuando la
+  # evidencia era una sola corrida fallando. Una de cada seis no alcanza para
+  # negarle el demo a alguien que justo tiene un build FULL.
   #
   # Las tres patas de la narrativa dan igual en los dos casos: lo unico que
   # cambia es ruido ajeno. Un demo que reporta INCOMPLETE por algo que no
@@ -66,9 +72,8 @@ else
       say "  La bateria de arcos va a correr al lado de la sesion SSH y sus"
       say "  faults se cuentan contra este demo (medido: 64 VMFault ajenos)."
       say ""
-      say "  ${B}just build-lean${Z}   y volve a correrlo, o"
-      say "  ${B}DEMO_SSH_ANY_BUILD=1${Z} para correrlo igual sabiendo eso."
-      exit 2
+      say "  Con ${B}just build-lean${Z} no puede pasar. Sigo igual."
+      say ""
     fi
   fi
   for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img build/images/sotOs-root-image-x86_64-pc99; do
