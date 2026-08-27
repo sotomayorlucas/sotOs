@@ -55,6 +55,28 @@ typedef enum {
      * which is dangerous now that replay REATTACHES blocks rather than rewriting
      * content (see docs/known-gaps.md §10d). */
     SOTFS_WAL_KIND_UNLINKP       = 10,
+    /* rename KEYED BY PATH, y el clobber POSIX ADENTRO del mismo record.
+     *
+     * Dos problemas de KIND_RENAME arriba, y el primero esta medido.
+     *
+     * UNO · lleva parent_id numerico, y los ids de inodo no son estables
+     * entre replays (sotfs_alloc_inode reparte escaneando ranuras libres, asi
+     * que cualquier arranque que haya borrado algo renumera). Medido sobre un
+     * arranque: los records que se journalan son
+     *     kind=rename 224:<x>.NEW -> 224:<x>
+     * o sea parent 224, NO la raiz, y los cuatro BLKMAP que fallan el replay
+     * con -28 son exactamente esos cuatro `.NEW`. El rename no aterriza donde
+     * debe, quedan el `.NEW` y la base en el grafo, y se pelean el bloque.
+     *
+     * DOS · el clobber va en un record aparte (log_unlink del destino). El
+     * comentario del sitio de llamada explica con cuidado que por eso se
+     * emiten DESPUES de que las dos mutaciones en RAM salieron bien -- pero
+     * eso ordena la escritura, no la hace atomica: si el WAL se llena entre
+     * los dos appends, el replay borra el destino y no hace el rename. Un
+     * solo record con el clobber adentro del apply cierra ese hueco.
+     *
+     * Sin cambio de layout: name y name2 ya estan en el record. */
+    SOTFS_WAL_KIND_RENAMEP       = 11,
 
     /* α · v2 non-FS kinds */
     SOTFS_WAL_KIND_PROCD_MUT      = 0x10,
@@ -275,6 +297,10 @@ void  sotfs_wal_log_blkmap       (uint64_t tx, const char *path,
 void  sotfs_wal_log_mkdirp       (uint64_t tx, const char *path, uint32_t mode);
 /* Journal a deletion by PATH · safe under any parent, unlike KIND_UNLINK. */
 void  sotfs_wal_log_unlinkp      (uint64_t tx, const char *path);
+/* Journal a rename by PATH · safe under any parent, unlike KIND_RENAME, y con
+ * el clobber del destino adentro del mismo record. */
+void  sotfs_wal_log_renamep      (uint64_t tx, const char *oldpath,
+                                  const char *newpath);
 
 /* α · per-subsystem writers.  Each computes the v2 header + CRC, writes
  * to virtio-blk synchronously, returns 0 on commit, -1 on full / IO. */

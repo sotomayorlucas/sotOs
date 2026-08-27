@@ -2109,12 +2109,32 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
         sto_local_abort(tx);
         return sotfs_err_to_errno(rc);   /* SOTFS_ERR_* → -errno */
     }
-    /* WAL-log only AFTER both in-memory mutations succeed: on replay either
-     * unlink-then-rename both apply, or neither does.  Logging the clobber-unlink
-     * before a rename that then failed would, on replay, delete the dest without
-     * the rename — a destination-loss on simreboot. */
-    if (had_dst) sotfs_wal_log_unlink((uint64_t)tx, p_dst, dleaf);
-    sotfs_wal_log_rename((uint64_t)tx, p_src, sleaf, p_dst, dleaf);
+    /* UN SOLO RECORD, POR PATH, con el clobber adentro.
+     *
+     * Antes eran dos (log_unlink del destino + log_rename) y el comentario
+     * explicaba con cuidado que por eso se emitian DESPUES de que las dos
+     * mutaciones en RAM salieran bien. Eso ordena la escritura pero no la hace
+     * atomica: si el WAL se llena entre los dos appends, el replay borra el
+     * destino y no hace el rename. KIND_RENAMEP hace el clobber adentro de su
+     * propio apply, asi que o pasan las dos cosas o ninguna.
+     *
+     * Y por path, no por parent_id: los ids de inodo no son estables entre
+     * replays. Medido, los records que se emitian eran
+     * `kind=rename 224:<x>.NEW -> 224:<x>` --parent 224, no la raiz-- y los
+     * cuatro BLKMAP que fallaban el replay con -28 eran exactamente esos
+     * cuatro `.NEW`: el rename no aterrizaba, quedaban el .NEW y la base en el
+     * grafo, y se peleaban el bloque. (fontconfig escribe X.NEW y renombra a
+     * X, que es el patron de escritura atomica de medio mundo.)
+     *
+     * wal_qualify NO es opcional: esto entra por op_rename con backend_root(),
+     * que puede ser un mount, y el path que ve el replay tiene que ser el
+     * absoluto del grafo. */
+    {
+        char qsrc[SOTFS_WAL_NAME_BYTES], qdst[SOTFS_WAL_NAME_BYTES];
+        sotfs_wal_log_renamep((uint64_t)tx,
+                              wal_qualify(root, src, qsrc, sizeof(qsrc)),
+                              wal_qualify(root, dst, qdst, sizeof(qdst)));
+    }
     sto_local_commit(tx);
     if (rn_credit_session != 0 && rn_credit_bytes != 0)
         lucas_sotfs_session_uncharge(rn_credit_session, rn_credit_bytes);

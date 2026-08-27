@@ -658,6 +658,21 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
 }
 
 /* δ-1: replay is not idempotent · dup tx_ids may produce -EEXIST · ignored */
+/* Partir "/a/b/c" en padre "/a/b" y hoja "c", con la convencion que ya usaba
+ * el apply de UNLINKP: cut==0 quiere decir que la hoja cuelga de la raiz.
+ * Extraido para que RENAMEP no lleve una segunda copia de esta logica · dos
+ * copias de un split sutil es exactamente como se separan con el tiempo. */
+static size_t wal_split(const char *full, char *parent, size_t pn,
+                        const char **leaf) {
+    size_t cut = 0, i;
+    for (i = 0; full[i] && i < SOTFS_WAL_NAME_BYTES; i++)
+        if (full[i] == '/') cut = i;
+    for (i = 0; i < cut && i < pn - 1; i++) parent[i] = full[i];
+    parent[i] = '\0';
+    *leaf = full + cut + 1;
+    return cut;
+}
+
 static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
     switch (rec->kind) {
     /* YA EXISTE NO ES UNA FALLA, es el log coincidiendo con la realidad.
@@ -726,18 +741,37 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
          * and train the reader to ignore them. */
         if (rec->name[0] == '\0') return -22;
         char parent[SOTFS_WAL_NAME_BYTES];
-        size_t cut = 0, i;
-        for (i = 0; rec->name[i] && i < SOTFS_WAL_NAME_BYTES; i++)
-            if (rec->name[i] == '/') cut = i;
-        for (i = 0; i < cut && i < sizeof(parent) - 1; i++) parent[i] = rec->name[i];
-        parent[i] = '\0';
-        const char *leaf = rec->name + cut + 1;
+        const char *leaf;
+        size_t cut = wal_split(rec->name, parent, sizeof(parent), &leaf);
         if (leaf[0] == '\0') return -22;
         int pid = (cut == 0) ? g->root_id : sotfs_resolve_path(g, parent);
         if (pid <= 0) return 0;                  /* parent gone · already absent */
         if (sotfs_find_edge(g, pid, leaf) == 0) return 0;   /* already absent */
         sotfs_rewrite_unlink(g, pid, leaf);
         return 0;
+    }
+    case SOTFS_WAL_KIND_RENAMEP: {
+        /* IDEMPOTENTE, como UNLINKP: si la fuente ya no esta, el rename ya se
+         * aplico (o nunca hubo que hacerlo) y el log esta de acuerdo con la
+         * realidad. Contarlo como falla llenaria de "failed N" el resumen de
+         * cada arranque y entrenaria al lector para ignorarlos. */
+        if (rec->name[0] == '\0' || rec->name2[0] == '\0') return -22;
+        char sparent[SOTFS_WAL_NAME_BYTES], dparent[SOTFS_WAL_NAME_BYTES];
+        const char *sleaf, *dleaf;
+        size_t scut = wal_split(rec->name,  sparent, sizeof(sparent), &sleaf);
+        size_t dcut = wal_split(rec->name2, dparent, sizeof(dparent), &dleaf);
+        if (sleaf[0] == '\0' || dleaf[0] == '\0') return -22;
+        int p_src = (scut == 0) ? g->root_id : sotfs_resolve_path(g, sparent);
+        int p_dst = (dcut == 0) ? g->root_id : sotfs_resolve_path(g, dparent);
+        if (p_dst <= 0) return 0;   /* el destino no tiene padre · nada que hacer */
+        if (p_src <= 0 || sotfs_find_edge(g, p_src, sleaf) == 0)
+            return 0;               /* la fuente ya no esta · ya aplicado */
+        /* EL CLOBBER VA ACA, no en un record aparte: asi el replay hace las dos
+         * cosas o ninguna. Con dos records, un WAL que se llena en el medio
+         * replaya como "borra el destino y no hagas el rename". */
+        if (sotfs_find_edge(g, p_dst, dleaf) != 0)
+            sotfs_rewrite_unlink(g, p_dst, dleaf);
+        return sotfs_rewrite_rename(g, p_src, sleaf, p_dst, dleaf);
     }
     case SOTFS_WAL_KIND_BLKMAP: {
         /* REATTACH · the bytes are already on the device; only the mapping was
@@ -1056,6 +1090,7 @@ static const char *wal_kind_name(uint32_t kind) {
     case SOTFS_WAL_KIND_BLKMAP:      return "BLKMAP";
     case SOTFS_WAL_KIND_MKDIRP:      return "MKDIRP";
     case SOTFS_WAL_KIND_UNLINKP:     return "UNLINKP";
+    case SOTFS_WAL_KIND_RENAMEP:     return "RENAMEP";
     case SOTFS_WAL_KIND_PROCD_MUT:   return "PROCD_MUT";
     case SOTFS_WAL_KIND_ANOMALY_EV:  return "ANOMALY";
     case SOTFS_WAL_KIND_SOTNET_SYNTH:return "SYNTH_NET";
@@ -1308,6 +1343,20 @@ void sotfs_wal_log_unlinkp(uint64_t tx, const char *path) {
  *
  * Estos contadores dicen cuan real es. Se reportan en sotfs_wal_flush, que es
  * el unico lugar del archivo que afirma ser una frontera de durabilidad. */
+void sotfs_wal_log_renamep(uint64_t tx, const char *oldpath,
+                           const char *newpath) {
+    if (oldpath == NULL || oldpath[0] == '\0') return;
+    if (newpath == NULL || newpath[0] == '\0') return;
+    sotfs_wal_record_t r;
+    prep_header(&r, SOTFS_WAL_KIND_RENAMEP, tx);
+    sotos_strlcpy(r.name,  oldpath, SOTFS_WAL_NAME_BYTES);
+    sotos_strlcpy(r.name2, newpath, SOTFS_WAL_NAME_BYTES);
+    r.blob_len = (uint32_t)strnlen(r.name, SOTFS_WAL_NAME_BYTES);
+    const int wrc = sotfs_wal_append(&r);
+    printf("[wal] %stx=%lu kind=renamep %s -> %s\n",
+           wal_drop_tag(wrc), (unsigned long)tx, r.name, r.name2);
+}
+
 void sotfs_wal_log_blkmap(uint64_t tx, const char *path,
                           const sotfs_wal_blkmap_ent_t *ents, uint32_t n) {
     if (path == NULL || ents == NULL || n == 0) return;
