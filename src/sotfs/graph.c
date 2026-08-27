@@ -161,6 +161,15 @@ sotfs_alloc_block(sotfs_graph_t *g, int file_id, uint32_t offset)
 
 /* ── sotfs_attach_block ──────────────────────────────────────────────── */
 
+int sotfs_block_owner(const sotfs_graph_t *g, int disk_blk)
+{
+    if (g == NULL || disk_blk <= 0) return 0;
+    for (int i = 0; i < SOTFS_MAX_BLOCKS; i++)
+        if (g->blocks[i].id != 0 && g->blocks[i].disk_blk == disk_blk)
+            return g->blocks[i].file_id;
+    return 0;
+}
+
 const char *sotfs_attach_why_name(sotfs_attach_why_t why)
 {
     switch (why) {

@@ -124,6 +124,15 @@ typedef enum {
 
 const char *sotfs_attach_why_name(sotfs_attach_why_t why);
 
+/* ¿Quien es el dueno de este bloque de disco?  Devuelve el file_id que lo
+ * mapea, o 0 si no lo mapea nadie.
+ *
+ * Existe porque el guard nunca-alias necesita la MISMA pregunta que el replay:
+ * el guard falla cuando el bloque ya tiene dueno, y el replay necesita saberlo
+ * ANTES de crear un inodo fantasma que despues va a perder esa pelea.  Era el
+ * tercer lugar del arbol con el mismo bucle escrito a mano. */
+int  sotfs_block_owner(const sotfs_graph_t *g, int disk_blk);
+
 /* `why` puede ser NULL si al llamador no le importa. */
 int  sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
                         uint32_t length, int disk_blk,

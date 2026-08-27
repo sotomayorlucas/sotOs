@@ -122,6 +122,10 @@ static uint32_t g_full_drops     = 0;
  * es quien los reporta-- esta ANTES en el archivo. El comentario largo que
  * explica que miden esta en el emisor. */
 static uint32_t g_blkmap_named   = 0;   /* bloques nombrados por un BLKMAP */
+/* BLKMAPs que el replay salteo porque su nombre ya no existe y sus bloques ya
+ * tienen dueno · o sea que un rename posterior los dejo obsoletos. Contarlos
+ * como fallas era lo que inflaba "failed N". */
+static uint32_t g_blkmap_superseded = 0;
 static uint32_t g_blkmap_pending = 0;   /* ...que al journalar seguian sucios */
 static int      g_full_announced = 0;
 
@@ -781,6 +785,46 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
         if (rec->name[0] == '\0') return -22;
         int fid = sotfs_resolve_path(g, rec->name);
         if (fid == 0) {
+            /* SUPERSEDIDO · el nombre ya no existe Y sus bloques ya tienen dueno.
+             *
+             * Este chequeo va ANTES de la rama autosuficiente porque esa rama
+             * crea un inodo, y crearlo aca es fabricar un fantasma que despues
+             * pierde una pelea que no tenia por que existir.
+             *
+             * El caso, medido: fontconfig escribe X.NEW y lo renombra a X (la
+             * escritura atomica de medio mundo). El log queda
+             *     BLKMAP(X.NEW → bloque B) ... RENAMEP(X.NEW → X)
+             * y en el replay el BLKMAP corre PRIMERO, cuando X.NEW ya no existe
+             * porque el ciclo anterior aplico el rename. La rama autosuficiente
+             * resucitaba X.NEW con un inodo fresco, y ese inodo le reclamaba a
+             * X el bloque B → nunca-alias → rc=-28, ocho por replay.
+             *
+             * Journalar el rename por path (KIND_RENAMEP) era necesario pero no
+             * alcanzaba: el BLKMAP del nombre temporal se replaya solo, sin
+             * saber que un record posterior lo dejo obsoleto.
+             *
+             * La distincion importa y por eso NO se saltea siempre: si los
+             * bloques NO tienen dueno, la rama autosuficiente sigue siendo lo
+             * correcto --es el caso para el que se escribio, /lib/dpkg/status y
+             * /lib/apk/db/installed, cuyos padres venian de un mkdir -p que no
+             * journalaba nada--. Con dueno, en cambio, el record describe un
+             * mapeo que la historia ya reemplazo.
+             *
+             * Se cuenta aparte: superseded NO es failed. Meterlo en `failed`
+             * fue lo que hizo que este numero se leyera como "sin espacio"
+             * durante meses. */
+            {
+                const sotfs_wal_blkmap_ent_t *se =
+                    (const sotfs_wal_blkmap_ent_t *)rec->blob;
+                uint32_t sn = rec->blob_len / (uint32_t)sizeof(*se);
+                for (uint32_t k = 0; k < sn; k++) {
+                    if (se[k].disk_blk > 0 &&
+                        sotfs_block_owner(g, se[k].disk_blk) != 0) {
+                        g_blkmap_superseded++;
+                        return 0;
+                    }
+                }
+            }
             /* SELF-SUFFICIENT · make the path rather than depending on a
              * create_file record having landed first.
              *
@@ -976,6 +1020,13 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
 
     printf("[wal] replay applied %u records · torn %u · failed %u · last_seq=%lu cursor=%lu\n",
            applied, torn, failed, (unsigned long)last_seq, (unsigned long)g_wal_cursor);
+    /* Aparte del resumen, y solo si hubo: un BLKMAP supersedido no es una
+     * falla, es el log contando una historia que sigue. Pero tampoco es nada,
+     * asi que se dice cuantos en vez de esconderlos. */
+    if (g_blkmap_superseded)
+        printf("[wal] replay · %u blkmap supersedido(s) por un rename posterior "
+               "(salteados, no fallados)\n", g_blkmap_superseded);
+    g_blkmap_superseded = 0;
     /* El desglose sale SOLO si hubo fallas, asi que un arranque sano no gana
      * una linea mas. Cuando salga, dice cual de las cinco causas domina en vez
      * de dejar que "failed N" se lea como "sin espacio". */
