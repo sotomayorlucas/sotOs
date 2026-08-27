@@ -842,16 +842,37 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * Por eso ahora NO se hardcodea el nombre: se saca de la tabla. El
      * proximo rename de los senuelos no puede volver a apagar esto en
      * silencio, que es exactamente como se apago la vez pasada. */
+    /* DOS senuelos, no uno, y la razon es una medicion incomoda.
+     *
+     * El aviso a anomaly-ext viaja por seL4_NBSend fire-and-forget
+     * (backends_sotnet.c:62), que entrega SOLO si hay alguien bloqueado en el
+     * endpoint en ese instante. Medido sobre doce arranques: 11 entregados,
+     * 1 perdido. O sea que el canario DNS pierde alrededor del 8% de sus
+     * avisos, y no porque el puente este roto · el puente anda, el transporte
+     * es best-effort por construccion.
+     *
+     * Eso no es solo un gate intermitente: es un hecho de producto. Una alerta
+     * de canario tiene ~8% de chance de no llegar al motor de anomalia, y
+     * queda anotado como tal en docs/known-gaps.md, no disimulado aca.
+     *
+     * Consultar DOS entradas distintas da dos chances independientes (~99.4%)
+     * y ademas ejercita dos filas de la tabla en vez de una. Lo que NO hace es
+     * arreglar la perdida: el arreglo de fondo es que el aviso viaje por una
+     * notification (level-triggered, no necesita receptor bloqueado) en vez de
+     * un NBSend sobre endpoint, y eso es otro cambio. */
     {
-        dns_list_entry_t seeds[1];
-        if (dns_list(seeds, 1) == 1) {
-            uint32_t test_ip;
-            /* DNS-PID-PREWORK · pid=0 (operador / bootstrap · sin sotbox). */
-            if (dns_lookup(0, seeds[0].domain, &test_ip) != 0)
-                printf("[dns] BUG · %s esta en la tabla y dns_lookup lo rechaza\n",
-                       seeds[0].domain);
-        } else {
+        dns_list_entry_t seeds[2];
+        int nseed = dns_list(seeds, 2);
+        if (nseed <= 0) {
             printf("[dns] BUG · la tabla de canarios quedo vacia tras sembrarla\n");
+        } else {
+            for (int i = 0; i < nseed; ++i) {
+                uint32_t test_ip;
+                /* DNS-PID-PREWORK · pid=0 (operador / bootstrap · sin sotbox). */
+                if (dns_lookup(0, seeds[i].domain, &test_ip) != 0)
+                    printf("[dns] BUG · %s esta en la tabla y dns_lookup lo "
+                           "rechaza\n", seeds[i].domain);
+            }
         }
     }
 

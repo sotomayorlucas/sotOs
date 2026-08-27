@@ -2757,6 +2757,43 @@ uncompacted window stays short. Today compaction fires when the WAL fills; a
 snapshot at every durability boundary would make replay-of-history rare rather
 than making it correct.
 
+## 9i · MEASURED · the DNS canary loses about 8% of its alerts
+
+Found because a gate went red once in twelve runs. It is not a flaky gate: it is
+a lossy transport, and the loss is a product fact.
+
+`sotnet_dns_anomaly_notify` reaches anomaly-ext through `seL4_NBSend`
+(`backends_sotnet.c`). The choice is deliberate and its reasoning is sound — a
+blocking `Call` deadlocks when the DNS query is driven by a captive orch. What
+was never written down is the consequence: **`NBSend` delivers only if someone
+is blocked on the endpoint at that instant.** If the receiver is busy, the
+message is dropped and nobody learns of it.
+
+Measured over twelve boots of the bootstrap canary probe:
+
+```
+[dns] synth A record        12 / 12
+[anomaly-ext] DNS HIT       11 / 12
+```
+
+So a canary-domain hit has roughly a **1-in-12 chance of never reaching the
+anomaly engine**. In a honeypot that is not cosmetic: the canary exists to
+produce the alert, and the alert is the product.
+
+**What was done, and what it is not.** The bootstrap probe now queries two
+seeded decoys instead of one, which gives two independent delivery chances
+(~99.4%) and exercises two rows of the table. That makes the *gate*
+deterministic. It does **not** fix the loss — a real attacker's single lookup
+still gets one chance.
+
+**The actual fix**, not done here: carry the alert on a **notification** rather
+than an `NBSend` over an endpoint. A notification is level-triggered and needs
+no blocked receiver, so it keeps the deadlock-avoidance property that motivated
+`NBSend` in the first place while removing the drop. That is a change to the
+anomaly event transport, and every other `NBSend` on that path deserves the
+same question — this one was found by accident, and nothing was counting the
+others.
+
 ## 10 · FIXED · the WAL journalled content instead of a history
 
 The block started as "add compaction". Measuring first showed compaction was the

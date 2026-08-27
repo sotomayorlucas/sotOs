@@ -59,5 +59,18 @@ void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
      * server's downstream PROMOTE_TIER Call to orch can't be serviced, so it
      * never replies and the data path stalls before the probe's recvfrom.
      * Fire-and-forget keeps the synth DNS reply (already enqueued) flowing. */
+    /* CUANTO PIERDE ESTO, medido: 11 de 12 arranques entregaron el aviso del
+     * canario de bootstrap, uno lo perdio. ~8%.
+     *
+     * NBSend entrega solo si hay alguien BLOQUEADO en el endpoint en ese
+     * instante; si el receptor esta atendiendo otra cosa, el mensaje se cae y
+     * nadie se entera. El razonamiento de arriba (no usar Call) sigue siendo
+     * correcto, pero la conclusion que faltaba es que "best-effort" aca
+     * significa que una alerta de canario DNS tiene ~8% de chance de no llegar
+     * al motor de anomalia.
+     *
+     * El arreglo de fondo no es volver a Call: es que el aviso viaje por una
+     * NOTIFICATION, que es level-triggered y no necesita receptor bloqueado.
+     * Ver docs/known-gaps.md. */
     seL4_NBSend(ep, seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 10));
 }
