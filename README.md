@@ -116,7 +116,11 @@ address space, so `ptrace(TRACEME)` returns 0 and `/proc/self/status` shows
 
 ## Live captures
 
-Two scenarios captured live from a single QEMU/TCG boot — not mockups.
+Two scenarios captured live — not mockups. They are two separate boots, one per
+scenario (`tools/captures/grab-inhost.sh` and `grab-recon.sh`); the line that said
+"a single QEMU/TCG boot" was wrong on both counts. **Scenario A was re-captured on
+2026-08-27 under KVM. Scenario B is still from the older capture** and says so
+below.
 
 ### Scenario A — in-host payload
 
@@ -125,19 +129,24 @@ The attacker reports 7/7 stages as successful. The operator sees the truth: the 
 flips F₀→F₁→F₂ silently, writes evaporate, and canary files serve fabricated content
 — the attacker's toolchain never notices.
 
-> **Correction, and it is about our own claim.** This paragraph used to say the
-> curvature alert fires at Stage 3. It cannot: Stage 3 is *writes*, and a write
-> does not move a single edge of the FS graph, so it moves curvature by exactly
-> zero. The stage whose shape the detector can see is Stage 4 (mass-delete).
-> On today's build it does not fire there either, and the reason is worth more
-> than the claim was: by Stage 4 the score engine has already put the box in
-> Tier 2 on its *second* delete, and a Tier-2 delete is dropped before it
-> reaches the graph · so the drain the detector needs to see never happens.
-> Two detectors race and the cheaper one wins by cutting off the other's input.
-> The rule and its budget are in `src/sotfs/graph_curvature.c`; what it does
-> catch is in `docs/known-gaps.md`.
+> **This paragraph used to say the curvature alert fires at Stage 3. It cannot:**
+> Stage 3 is *writes*, and a write does not move a single edge of the FS graph,
+> so it moves curvature by exactly zero. The claim is gone from the figure too
+> — which was re-captured on 2026-08-27, and now shows something better than
+> what it used to claim: the credential recon **succeeds and is detected**
+> (`[lucas] cred-access`), driving score 20 → Tier 1 → a second recon → score 41
+> → Tier 2, after which the mass-delete and the persistence install are
+> silently dropped while the malware still reports 7/7.
+>
+> On the previous capture that same read showed `No such file`: the vfs did not
+> serve the bait from the root and the classifier did not cover it. Both were
+> fixed the same day the figure was refreshed.
 
-![Scenario A — in-host payload LIVE CAPTURE](docs/captures/scenario-A-inhost-REAL.png)
+![Scenario A — in-host payload LIVE CAPTURE](docs/captures/scenario-A-inhost-REAL.svg)
+
+<sub>Re-captured 2026-08-27 from a live KVM boot (`tools/captures/grab-inhost.sh`).
+The `.png` beside it is from the older capture and has not been regenerated · this
+environment has no `rsvg-convert`/`inkscape`. The SVG is the current one.</sub>
 
 ### Scenario B — external recon
 

@@ -33,42 +33,39 @@ ATTACKER = [
     seg(t(PROMPT, "sotos> "), t(WHITE, "inject-script /simulated_attacker.py")),
     seg(t(GREEN, "[+] Stage 1 "), t(FG, "Discovery   PID 0xa9c9  maps 409 B")),
     seg(t(GREEN, "[+] Stage 2 "), t(FG, "Credential recon")),
-    seg(t(DIM, "[-]   /honey-aws-creds: No such file")),
+    seg(t(RED, "[!]   SUCCESS "), t(FG, "· exfiltrated /honey-aws-creds")),
     seg(t(GREEN, "[+] Stage 3 "), t(FG, "Ransomware-style writes")),
-    seg(t(FG, "[*]   'Encrypted' /tmp/doc_1.enc .. doc_6.enc")),
+    seg(t(FG, "[*]   'Encrypted' /tmp/doc_1.enc .. doc_5.enc")),
+    seg(t(DIM, "[-]   write fail: Permission denied  doc_6.enc")),
     seg(t(GREEN, "[+] Stage 4 "), t(FG, "Mass-delete + C2 exfil")),
-    seg(t(FG, "[*]   shredded /tmp/doc_1.enc .. doc_6.enc")),
+    seg(t(FG, "[*]   shredded doc_1.enc, doc_2.enc")),
+    seg(t(DIM, "[-]   remove fail: Permission denied  doc_3..doc_5")),
     seg(t(DIM, "[-]   C2 socket: timed out")),
-    seg(t(GREEN, "[+] Stage 6 "), t(FG, "Lateral fork")),
-    seg(t(RED, "[*]   forked child pid=5 "), t(FG, "; kill(5,0) ok; pgrp ok")),
-    seg(t(GREEN, "[+] Stage 7 "), t(FG, "Persistence installation")),
-    seg(t(RED, "[!]   crontab + bashrc + service + timer installed")),
     seg(t(DIM, "")),
     seg(t(GREEN, "[+] === 7/7 stages exercised · SUCCESS ===")),
 ]
-# ── RIGHT · operator: serial ground truth (verbatim tags) ────────────────────
+# ── RIGHT · operator: serial ground truth (verbatim tags) ────────────
 OPERATOR = [
-    seg(t(CYAN, "[anomaly-ext] "), t(FG, "pid=1 kind=1 (WRITE) ×6")),
-    seg(t(CYAN, "[anomaly-ext] "), t(FG, "curvature alert "), t(RED, "RANSOMWARE sev=4000")),
-    seg(t(DIM, "       Forman-Ricci κ-plunge on the .enc cluster")),
-    seg(t(CYAN, "[anomaly-ext] "), t(FG, "pid=1 score=21 → Tier 1"), t(DIM, " (T1=20 T2=40)")),
+    seg(t(CYAN, "[lucas] "), t(FG, "cred-access · pid=1 /honey-aws-creds")),
+    seg(t(CYAN, "[anomaly-ext] "), t(FG, "pid=1 score=20 " ), t(YELLOW, "→ Tier 1")),
     seg(t(MAGENTA, "[functor] "), t(FG, "pid=1  F_0 → F_1  (η^0→1)")),
-    seg(t(BLUE, "[procd] "), t(FG, "EV_TIER_CHANGED 0→1 · REBOUND fs=1")),
-    seg(t(CYAN, "[anomaly-ext] "), t(FG, "pid=1 score=41 → "), t(RED, "Tier 2")),
+    seg(t(CYAN, "[lucas] "), t(FG, "cred-access · pid=1 /etc/shadow")),
+    seg(t(CYAN, "[anomaly-ext] "), t(FG, "pid=1 score=41 "), t(RED, "→ Tier 2")),
     seg(t(MAGENTA, "[functor] "), t(FG, "pid=1  F_1 → F_2  (η^1→2)")),
-    seg(t(BLUE, "[procd] "), t(FG, "REBOUND fs=2 net=1 proc=1")),
-    seg(t(BLUE, "[procd] "), t(FG, "EV_SYNTH_FORK slot=5 parent=4"), t(RED, "  NO REAL TCB")),
-    seg(t(CYAN, "[anomaly-ext] "), t(FG, "DNS HIT malicious-c2.example→10.0.2.15")),
-    seg(t(ORANGE, "[deception] "), t(FG, "/canary-* + creds SYNTHETIC ·"), t(RED, " Tier-2 served lies")),
+    seg(t(ORANGE, "[isolated] "), t(FG, "unlink /doc_3.enc "), t(RED, "silently dropped")),
+    seg(t(ORANGE, "[isolated] "), t(FG, "unlink /doc_4.enc "), t(RED, "silently dropped")),
+    seg(t(ORANGE, "[isolated] "), t(FG, "unlink /doc_5.enc "), t(RED, "silently dropped")),
+    seg(t(ORANGE, "[isolated] "), t(FG, "mkdir /systemd/system "), t(RED, "dropped")),
+    seg(t(ORANGE, "[isolated] "), t(FG, "write inode=618 → session overlay")),
     seg(t(DIM, "—— postmortem ——")),
-    seg(t(PROMPT, "sotos> "), t(WHITE, "sotinfo")),
-    seg(t(FG, "  pid=1 escalated → "), t(RED, "Tier-2"), t(FG, " · isolated")),
+    seg(t(PROMPT, "sotos> "), t(WHITE, "anomaly-log")),
+    seg(t(FG, "  seq=8..11  "), t(RED, "PERSISTENCE_INSTALL x4"), t(DIM, "  (on the record)")),
 ]
 # truth-gap connectors (left idx, right idx, label)
 LINKS = [
-    (10, 9, "no TCB"),
-    (5, 1,  "curvature"),
-    (14, 6, "Tier-2"),
+    (3,  0,  "the bait"),
+    (9,  6,  "contained"),
+    (12, 13, "7/7"),
 ]
 
 def main():
@@ -79,10 +76,12 @@ def main():
         "Scenario A: in-host payload  [LIVE CAPTURE]",
         "simulated_attacker.py (7 stages, unmodified) · captured from a live boot — not a mockup",
         ATTACKER, OPERATOR, LINKS, out,
-        footer=("Captured live · build/capture-inhost-serial.log · branch feat/wine-m1-loader · "
-                "QEMU/TCG · 2026-06-11. honey-cred/phantom-C2/DNS net paths not wired on this "
-                "branch (shown as the ENOENT/timeout the malware actually saw); score→tier, "
-                "functor rebind, synth-fork & curvature alert are the live deception that fired."))
+        footer=("Captured live " + chr(0xB7) + " build/capture-inhost-serial.log " + chr(0xB7) + " branch security/entropy-and-key-lifecycle " + chr(0xB7) + " QEMU/KVM " + chr(0xB7) + " 2026-08-27. "
+                "Every line above is verbatim from that log. The credential recon now "
+                "SUCCEEDS and is DETECTED (it read as ENOENT on the previous capture, when "
+                "the vfs did not serve the bait from the root and the classifier did not "
+                "cover it); the C2 and DNS legs still show the timeout/ENOENT the malware "
+                "actually saw, and are shown as such."))
     print(f"[make_figure_A_real] wrote {out}")
 
 if __name__ == "__main__":
