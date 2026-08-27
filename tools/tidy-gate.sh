@@ -28,7 +28,7 @@ GAPS=docs/known-gaps.md
 # Baseline: our own TODO/FIXME/XXX/HACK markers.  Vendored third-party sources
 # are excluded -- upstream's TODOs are not our backlog and we must not "fix"
 # them.  Raise this only together with a reason in the commit message.
-TODO_BASELINE=${TODO_BASELINE:-22}
+TODO_BASELINE=${TODO_BASELINE:-21}
 VENDORED='src/test/musl-x86_64/'
 
 fail=0

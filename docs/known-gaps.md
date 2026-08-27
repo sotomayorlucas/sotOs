@@ -2399,6 +2399,12 @@ negotiation is skipped, so `VIRTIO_BLK_T_FLUSH` is never sent — while
 function named after the durability boundary did not reach the data. It now calls
 both.
 
+> **The half of this sentence about the stub was read backwards for months.**
+> "`VIRTIO_BLK_T_FLUSH` is never sent" is true and was taken to mean the data
+> might be sitting in the host's cache. Measured, it means the opposite · see
+> *Durability is an accident here* below. The block-cache half of the fix
+> (`sotfs_blk_flush`) was real and stands.
+
 ### 9e · the log said the record was journalled when the append was rejected
 
 All 8 per-kind emitters append, discard the return value, and print their
@@ -2485,9 +2491,103 @@ only signal arrives after the fact.
   image. Note that zeroing *only* the WAL region is not a smaller version of that
   fix: the graph is rebuilt entirely from the WAL, so dropping it without the
   data region leaves every allocated block owned by nobody.
-- **`VIRTIO_BLK_T_FLUSH` is still not negotiated** (`storage_virtio_blk.c`:
-  "skipped for Phase 2d minimal"). So 9d makes the WAL survive a guest crash and a
-  QEMU kill, which is what the gate measures — but not the host losing power.
+- ~~**`VIRTIO_BLK_T_FLUSH` is still not negotiated**, so the WAL does not
+  survive the host losing power.~~ **The first half is true, the conclusion is
+  backwards.** Measured: `features = 0` makes QEMU turn the host write cache
+  *off*, so every write already reaches the platter. Durability today comes
+  from not having negotiated anything. See *Durability is an accident here*.
+
+## 9f · MEASURED · durability is an accident here, and nothing was watching it
+
+The tree carried a TODO (`VIRTIO_BLK_T_FLUSH` not negotiated) and three notes
+that all drew the same conclusion from it: the WAL survives a guest crash and a
+QEMU kill, *but not the host losing power*. Nobody measured that conclusion. It
+is backwards.
+
+`storage_virtio_blk.c:287` writes `io_out32(0x04, 0)` · features = 0 · and offset
+`0x00` (Device Features) is never read. With no features negotiated QEMU gets
+neither `FLUSH` nor `CONFIG_WCE`, and at `DRIVER_OK` it **turns the host write
+cache off**. With the cache off, every write goes to the platter.
+
+### The measurement, in two parts, because one would not have settled it
+
+`tools/blk-cache-probe.py` asks QEMU over QMP. Part one, `query-block`:
+
+```
+muestra TEMPRANA (invitado todavia no llego a DRIVER_OK):
+  device=sd0 writeback=True  direct=False no-flush=False
+el invitado llego a DRIVER_OK a los 7.43s:
+  writeback=False direct=False no-flush=False
+transiciones de writeback observadas: 3
+```
+
+The two samples are not redundancy, they are the control. The obvious objection
+to a single sample is that `cache.writeback` might report the *configured*
+`-drive` mode rather than the live `blk_enable_write_cache` · in which case the
+number answers nothing. It changes during the boot, so it is the live one. (And
+no gate in the tree passes `cache=` on the command line, so the backend is born
+at QEMU's default, which is writeback. Something turned it off, and the only
+thing that could is the guest's negotiation.)
+
+Part two is the link that `query-block` cannot answer: *cache off* implying a
+host `fsync` per write is QEMU block-layer internals, and this tree has no QEMU
+source to read (`external/` has bearssl, kernel, lwip, musllibc, python,
+seL4_libs, seL4_tools, sel4runtime, util_libs · no qemu). So measure the
+consequence instead. Same boot, same workload (157 writes, 80,384 bytes), against
+`cache=unsafe`, which tells QEMU to ignore flushes and FUA:
+
+| | real | `cache=unsafe` |
+|---|---|---|
+| `writeback` after negotiation | False | False |
+| `no-flush` | False | True |
+| `flush_operations` | 0 | 0 |
+| **cost per write** | **1945 µs** | **173 µs** |
+
+**11x.** That is the host fsync, being paid, on every write. Two runs on
+different days gave 10.6x and 11.3x.
+
+### What this changes
+
+**The stub is not a durability hole. It is what makes durability possible.**
+Emitting `T_FLUSH` as-is would change nothing (everything is already on the
+platter); negotiating the bit so it *could* be emitted turns writeback **on**, and
+that dismantles three things at once:
+
+- `wal.c:610-645` orders payload-before-header and justifies it with *"if the
+  header landed, the payload already went down"*. That holds at device-completion
+  level, and only *stays* true while the device is write-through. With writeback
+  the host can flush them in either order and the torn frame is back.
+- `backends_rwbinstore.c:122,131` writes through `vblk_write_block` bypassing both
+  the WAL and the block cache, with no flush anywhere. It is protected today by
+  this and by nothing else.
+- Durability of any mid-session cut, which is currently free.
+
+So the TODO is not a bug to fix. It is a **product decision**: ~10x faster writes
+in exchange for boundary durability instead of per-sector durability. Taking it
+means first adding a flush *between* the two writes of `wal_append` and another
+between bytes and index in rwbinstore. The three durability boundaries that would
+call it already exist (`main.c:6113` POWEROFF, `simreboot.c:87`,
+`backends_sotfs.c:475`) · no new call site is needed.
+
+### Why it needed a gate more than it needed code
+
+Durability by accident is durability nobody is watching. **Nothing in the tree
+would have noticed** if someone added an innocuous-looking feature bit and turned
+the whole WAL into an empty promise. `wal-tear-gate.sh:108` and
+`wal-torn-gate.sh:88` cannot see it: they kill QEMU with `kill -9`, and a dirty
+host page survives a `kill -9` · it does not survive the power going out.
+
+`just gate-blk-durability` pins all three legs, none of them deduced:
+
+```
+PASS · el invitado APAGA el write cache del host al negociar (True->False)
+PASS · el invitado no manda ni un T_FLUSH (flush_operations=0)
+   costo por escritura · real=1945.2us  cache=unsafe=172.7us  ratio=11.3x
+PASS · cada escritura paga un fsync del host (11.3x contra el piso)
+```
+
+The third leg is the one that matters most: without it, `writeback=false` is a
+field in a JSON blob. With it, it is a cost you can watch being paid.
 
 ## 10 · FIXED · the WAL journalled content instead of a history
 
@@ -2664,7 +2764,9 @@ REENGANCHA · live=815 orphaned=0 aliased=0 · replay failed=0
 Note the gate needs the subset staged (`tools/wine-stage.sh` +
 `tools/wine-bake-prefix.sh`, both needing podman and network) and reports
 INCONCLUSIVE rather than passing vacuously when it is absent.
-- **`VIRTIO_BLK_T_FLUSH` is still not negotiated** (see §9).
+- ~~**`VIRTIO_BLK_T_FLUSH` is still not negotiated**~~ · it is not, and that is
+  what *gives* durability rather than costing it. Measured in *Durability is an
+  accident here*; pinned by `just gate-blk-durability`.
 
 ### Still open
 

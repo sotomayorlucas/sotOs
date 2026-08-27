@@ -11,12 +11,17 @@
  * full driver stack.
  *
  * Phase 2d: adds virtio_blk_write_sector + sotfs_storage_virtio_blk vtable
- * so the WAL can write to the persistent 4 MiB sotfs.img block device.
+ * so the WAL can write to sotfs.img.  (Deciamos "the persistent 4 MiB
+ * sotfs.img": la imagen son 528 MiB, layout.h:25.  Los 4 MiB son la REGION
+ * del WAL, layout.h:50.)
  *
- * Security note: the IOPort cap used here covers the FULL port range
- * (0x0000-0xFFFF).  TODO Phase 2d: tighten to sub-range 0xCF8-0xCFF
- * (PCI config space) + the virtio device's own I/O ports once BAR0
- * is known.  Documented as a future improvement.
+ * Security note, RESUELTA y el comentario se quedo: decia que el cap de
+ * IOPort cubre el rango COMPLETO (0x0000-0xFFFF), con una nota pendiente de
+ * angostarlo.
+ * §5a lo corto en CINCO fragmentos disjuntos y la razon esta escrita en
+ * orch/sotbox_table.c:214-224: un cap de IOPort no se puede angostar por
+ * derivacion --mint conserva [first,last]-- asi que cada rango angosto tiene
+ * que nacer de IOPortControl, que solo tiene root (root/main.c:649).
  *
  * -------------------------------------------------------------------------
  * Legacy virtio-blk I/O port layout (relative to iobase = BAR0 & ~3):
@@ -639,8 +644,11 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
 
 #define VBLK_SECTOR_SIZE 512u
 /* SP2 · capacity tracks the image size (layout.h · single source of truth)
- * so the WAL at the image tail stays addressable as regions grow (now
- * 128 MiB · stdlib + binstore + sysroot + rwbinstore + WAL). */
+ * so the WAL at the image tail stays addressable as regions grow.
+ * Deciamos "now 128 MiB": son 528 (layout.h:25, y ese numero se movio nueve
+ * veces desde los 96 originales).  Justamente por eso la constante se toma
+ * del header y no se escribe aca · el comentario, que si estaba escrito a
+ * mano, es el que se pudrio. */
 #define VBLK_CAPACITY    (SOTFS_IMG_TOTAL_BYTES)
 
 static uint8_t g_sector_buf[VBLK_SECTOR_SIZE];   /* scratch for RMW */
@@ -726,7 +734,36 @@ static int vblk_read_block(void *backend, uint64_t offset, void *buf, size_t len
 static int vblk_flush(void *backend)
 {
     (void)backend;
-    /* VIRTIO_BLK_T_FLUSH (4) skipped for Phase 2d minimal. */
+    /* VIRTIO_BLK_T_FLUSH (4) no se emite. El comentario que habia --"skipped
+     * for Phase 2d minimal"-- describia la decision pero no su consecuencia,
+     * y la consecuencia es al reves de lo que todo el arbol asumia.
+     *
+     * MEDIDO (tools/blk-cache-probe.py, por QMP, arranque real):
+     *   antes de DRIVER_OK   writeback=True
+     *   despues              writeback=False
+     *   flush_operations     0
+     *   costo por escritura  1945 us   contra 173 us con cache=unsafe (11x)
+     *
+     * O sea: como init() manda features=0 (l.287), QEMU no negocia FLUSH ni
+     * CONFIG_WCE y en DRIVER_OK APAGA el write cache del BlockBackend. Con el
+     * cache apagado cada escritura baja al plato, y los 11x contra el piso
+     * sin durabilidad son ese fsync haciendose sentir.
+     *
+     * Este stub NO es un agujero de durabilidad: es lo que la hace posible.
+     * Emitir T_FLUSH sin mas no cambiaria nada (ya esta todo en el plato), y
+     * negociar el bit para poder emitirlo PRENDE el writeback y desarma tres
+     * cosas de un saque: el orden payload-antes-que-header de wal.c:610-645
+     * (que vale a nivel de completion, no de plato), rwbinstore --que escribe
+     * por aca salteandose WAL y blkdev, sin ningun flush-- y la durabilidad
+     * gratis de cualquier corte a mitad de sesion.
+     *
+     * Cambiarlo es una decision de PRODUCTO, no un bug que arreglar: daria
+     * ~10x de velocidad con durabilidad en el boundary en vez de por sector,
+     * y para tomarla hay que meter primero un flush entre las dos escrituras
+     * de wal_append y otro entre bytes e indice en rwbinstore.
+     *
+     * El regimen esta fijado por `just gate-blk-durability`. Si ese gate se
+     * pone en rojo, esta funcion es lo primero que hay que mirar. */
     return 0;
 }
 

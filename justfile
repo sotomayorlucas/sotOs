@@ -715,6 +715,26 @@ gate-bootstrap-wire:
 gate-wal-compaction:
     @bash tools/wal-compaction-gate.sh
 
+# De que depende, HOY, que el WAL sobreviva un corte de luz del host.
+#
+# Medido y no deducido, porque el arbol venia afirmando lo contrario: el
+# invitado manda features=0, QEMU no negocia ni FLUSH ni CONFIG_WCE y en
+# DRIVER_OK APAGA el write cache del BlockBackend. Cada escritura baja al
+# plato. La durabilidad de hoy no viene de que alguien la haya pedido, viene
+# de NO haber negociado nada · durabilidad por accidente, y por eso hace
+# falta un gate: nada se enteraria si alguien agregara un feature bit
+# "inofensivo" y convirtiera el WAL entero en una promesa vacia.
+#
+# wal-tear y wal-torn NO cubren esto: matan QEMU con kill -9, y una pagina
+# sucia del host sobrevive un kill -9 y no sobrevive un corte de luz.
+#
+# Dos arranques a proposito: el segundo con cache=unsafe es el piso sin
+# durabilidad, y el diferencial de tiempo por escritura (medido 10-11x) es lo
+# unico que separa "el JSON dice writeback=false" de "se esta pagando un
+# fsync por escritura".
+gate-blk-durability:
+    @bash tools/blk-durability-gate.sh
+
 # §5 completo · las cuatro compuertas del grafo de capacidades, en el orden en
 # que se rompen las cosas: el transporte primero (si el BOOTSTRAP llega cortado
 # todo lo de abajo mide otra cosa), despues la autoridad de I/O, despues lo que
