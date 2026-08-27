@@ -136,6 +136,22 @@ declare -a CHECKS=(
   # ver src/anomaly/main.c:377), y el marcador quedo huerfano. Lo que
   # importaba --que el motor decide una promocion-- lo dice esta linea.
   "A3·anomaly:\\[anomaly\\] pid=[0-9]+ .*promote Tier [0-9]+"
+  # ANOMALY·test · el veredicto del fixture, que NADIE leia.
+  #
+  # Su encabezado promete "[anomaly-test] ALL PASS" como marcador del gate, y
+  # el gate no existia. Consecuencia: venia imprimiendo FAIL en los cinco
+  # arranques de los que hay log, por dos causas distintas, sin que nadie lo
+  # notara --el recon de credenciales no puntuaba (el clasificador no cubria
+  # la carnada) y contaba como falla propia los borrados que el aislamiento le
+  # dropeaba--. Un fixture cuyo veredicto nadie lee no es un fixture.
+  "ANOMALY·test·verdict:\\[anomaly-test\\] ALL PASS@@\\[anomaly-test\\] alive"
+  # ...y la otra mitad: que el aislamiento efectivamente le corte la rafaga.
+  # Se afirma la FORMA, no el numero: cuantos borrados llegan al grafo antes
+  # de que la caja cruce T2 depende de los pesos del motor de anomalia y de si
+  # la regla de curvatura lo caza antes, que son de otros modulos. Un
+  # `contained=0` se lee a ojo y quiere decir que la rafaga entera paso sin
+  # que nada la tocara.
+  "ANOMALY·test·contenido:\\[anomaly-test\\] unlink burst · 6 requested · [0-9]+ contained@@\\[anomaly-test\\] alive"
   # sotFS-η·graph_curvature: Forman-Ricci curvature monitor emits [graph-curvature] line after init
   "sotFS-η·graph_curvature:\\[graph-curvature\\] op=sotfs:.* mean_k="
   # sotFS-ζ·install: canary-installing API installs bait credential file (canary value)
@@ -176,9 +192,19 @@ declare -a CHECKS=(
   "sotNet-β-2·init:\\[virtio-net\\] init done · DRIVER_OK"
   # sotNet-β-3·init: sotnet minimal stack initialised with our IP + MAC
   "sotNet-β-3·init:\\[sotnet\\] init · IP="
-  # sotNet-β-4 · un sendto sale por la pila sotnet.
-  # sotnet.c:483 lo emite; necesita un cliente UDP, que esta bateria no corre.
-  "sotNet-β-4·sendto:\\[sotnet-β\\] UDP send@@sendto\\(fd="
+  # sotNet-β-4 · un sendto sale por la pila sotnet (sotnet.c:483).
+  #
+  # Dos cosas estaban mal. El binario udp_send.bin existia y estaba empaquetado
+  # en el CPIO de orch desde hacia rato; lo que no existia era un comando que
+  # lo lanzara, asi que nadie mandaba un datagrama nunca. Ahora la bateria
+  # corre `udp-send`.
+  #
+  # Y la precondicion era incorrecta: `sendto(fd=` solo lo imprimen los
+  # caminos de DESCARTE de handlers_net.c. El camino normal --el que SI emite
+  # el marcador que este chequeo busca-- no imprime esa cadena, o sea que una
+  # corrida exitosa se reportaba "no ejercitado". La precondicion correcta es
+  # que el fixture haya arrancado.
+  "sotNet-β-4·sendto:\\[sotnet-β\\] UDP send@@\\[udp-send\\] spawned"
   # L10 full: PTY VFS backend mounted at /dev/p alongside /proc + / + /tmp
   "L10·pty-mount:installed mount table \\(4 entries"
   # C5-A: Path-D anomaly-ext arrancado · escuchando en su EP.

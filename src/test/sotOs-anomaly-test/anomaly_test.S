@@ -203,25 +203,54 @@ _start:
     /*   escalating 2+4+6+8+10+12 = 42 · score 20+42 = 62 → T2.    */
     /*   r13 = index 0..5 · r14 = path table cursor.               */
     /* ============================================================ */
+/* CONTENER NO ES FALLAR, y contarlo como falla es lo que tuvo a este fixture
+ * imprimiendo FAIL en todos los arranques de los que hay log, sin que nadie
+ * lo leyera: la suite de humo no tenia NI UN chequeo sobre su veredicto, con
+ * el encabezado de este mismo archivo prometiendo "[anomaly-test] ALL PASS"
+ * como marcador del gate.
+ *
+ * El guion pide seis borrados a proposito para cruzar T2 a mitad de la
+ * rafaga. Cuando cruza, backends_sotfs dropea los que quedan y devuelve
+ * -EACCES. Eso es el producto funcionando: el fixture no termina su trabajo
+ * porque el aislamiento se lo impide, que es exactamente lo que hay que
+ * demostrar. Se cuentan aparte y se reportan.
+ *
+ * `contained=0` seria la noticia mala --querria decir que la rafaga entera
+ * paso sin que nada la tocara-- y por eso el numero va al log en vez de
+ * quedarse adentro de un flag. */
 .Lburst_unlink_start:
     xor %r13, %r13                 /* i = 0 */
+    xor %r15, %r15                 /* contenidos por el aislamiento */
     lea burst_paths(%rip), %r14
 .Lburst_unlink:
     cmp $6, %r13
-    jge .Lverdict
+    jge .Lburst_report
     mov $87, %rax                  /* unlink · sys 87 */
     mov (%r14), %rdi               /* burst_paths[i] */
     syscall
     test %rax, %rax
-    jns  .Lburst_unlink_next       /* rc>=0 · unlink ok */
-    mov $1, %r12                   /* unlink failed */
+    jns  .Lburst_unlink_next       /* rc>=0 · el borrado llego al grafo */
+    inc %r15                       /* rc<0 · contenido, NO roto */
 .Lburst_unlink_next:
     add $8, %r14
     inc %r13
     jmp .Lburst_unlink
 
     /* ============================================================ */
-    /* stage 4 · verdict · ALL PASS (r12==0) or FAIL              */
+    /* stage 3b · cuantos borrados contuvo el aislamiento             */
+    /* ============================================================ */
+.Lburst_report:
+    mov %r15, %rax
+    add $48, %al                   /* <= 6, un solo digito */
+    mov %al, cont_digit(%rip)
+    mov $1, %rax
+    mov $1, %rdi
+    lea msg_burst(%rip), %rsi
+    mov $msg_burst_len, %rdx
+    syscall
+
+    /* ============================================================ */
+    /* stage 4 · veredicto · ALL PASS (r12==0) o FAIL             */
     /* ============================================================ */
 .Lverdict:
     test %r12, %r12
@@ -288,6 +317,14 @@ msg_fail_len = . - msg_fail
 
 .section .data
 .align 8
+/* En .data porque el digito se parchea en runtime. */
+msg_burst:
+    .ascii "[anomaly-test] unlink burst · 6 requested · "
+cont_digit:
+    .ascii "0"
+    .ascii " contained by Tier-2 isolation (contained=0 would be the bad news)\n"
+msg_burst_len = . - msg_burst
+
 /* Table of pointers to the six burst paths · 8 bytes each (x86_64). */
 burst_paths:
     .quad p_b0

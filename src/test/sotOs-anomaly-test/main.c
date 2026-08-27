@@ -59,9 +59,13 @@
  *           close(doc);
  *       }
  *
- *       // stage 3 · six-unlink burst → crosses T2=40
+ *       // stage 3 · rafaga de seis borrados · cruza T2 a mitad, y a
+ *       //           partir de ahi el aislamiento dropea el resto. Contener
+ *       //           NO es fallar: es lo que hay que demostrar.
+ *       int contained = 0;
  *       for (int i = 0; i < 6; i++)
- *           if (unlink(bp[i]) < 0) fail = 1;
+ *           if (unlink(bp[i]) < 0) contained++;
+ *       printf("[anomaly-test] unlink burst · 6 requested · %d contained", contained);
  *
  *       if (!fail) write(1, "[anomaly-test] ALL PASS\n", 25);
  *       else       write(2, "[anomaly-test] FAIL\n", 21);

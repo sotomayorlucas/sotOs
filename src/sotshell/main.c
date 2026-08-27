@@ -3090,6 +3090,23 @@ static int cmd_ransom_demo(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_udp_send · sotNet-β-4 · spawnea udp_send.bin, que manda UN     */
+/*                datagrama por la pila sotnet.                        */
+/*                                                                     */
+/*                El binario y su empaquetado en el CPIO existian desde */
+/*                hace rato; lo que faltaba era un comando que lo       */
+/*                lanzara, asi que el marcador [sotnet-β] UDP send no     */
+/*                salia nunca y su chequeo de humo figuraba como "no    */
+/*                ejercitado" de forma permanente.                     */
+/* ------------------------------------------------------------------ */
+static int cmd_udp_send(seL4_CPtr orch_ep)
+{
+    printf("[udp-send] spawned · un datagrama por la pila sotnet\n");
+    return cmd_spawn_named(orch_ep, "udp_send.bin", "udp_send",
+                           "udp-send (sotNet-β-4 · un datagrama)");
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_execmap_test · SP1 PR 4 · spawn execmap_test.bin TRUSTED ·     */
 /*                    raw-syscall C-static fixture that mmaps a page  */
 /*                    PROT_READ|PROT_WRITE|PROT_EXEC, copies x86_64   */
@@ -5099,6 +5116,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "ransomware-demo") == 0) {
         return cmd_ransom_demo(orch_ep);
     }
+
+    /* sotNet-β-4 · un cliente UDP. Ver cmd_udp_send. */
+    if (strcmp(cmd, "udp-send") == 0) {
+        return cmd_udp_send(orch_ep);
+    }
     /* SP1 PR 4 · spawn the execmap-test fixture TRUSTED · proves a trusted
      * sotbox can execute memory it mapped writable (mmap RWX + jump in).
      * Operator sees [execmap-test] exec OK · gates the in-OS compiler. */
@@ -5473,6 +5495,7 @@ int main(int argc, char *argv[]) {
         FULL("syscall-test"),                         /* POSIX-surface PR 6 · unlink/iov/madvise + console/FS boundary (ALL PASS) */
         FULL("anomaly-test"),                        /* ANOMALY PR 7 · cred+writes+unlink-burst drives score across T1/T2 (ALL PASS) */
         FULL("ransomware-demo"),                      /* sotFS-θ · firma de ransomware destructivo · 8 documentos + 8 gemelos .enc en /tmp/docs y despues el drenaje · dispara [sotfs-θ] RANSOMWARE candidate al 3er borrado y queda contenido al 7mo */
+        FULL("udp-send"),                             /* sotNet-β-4 · un datagrama por la pila sotnet · el binario estaba bundleado desde hacia rato y no habia comando que lo lanzara */
         FULL("sottrace"),                             /* sottrace · snapshot the trace plane (syscalls + tier + dns) */
         FULL("execmap-test"),                         /* SP1 PR 4 · trusted mmap RWX + execute writable page (exec OK) */
         FULL("tls-probe"),                            /* sotNet γ-3-γ-2b · guest BearSSL fixture (T1 sha256 smoke · T4 TLS handshake) */
