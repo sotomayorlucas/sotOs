@@ -118,9 +118,10 @@ address space, so `ptrace(TRACEME)` returns 0 and `/proc/self/status` shows
 
 Two scenarios captured live — not mockups. They are two separate boots, one per
 scenario (`tools/captures/grab-inhost.sh` and `grab-recon.sh`); the line that said
-"a single QEMU/TCG boot" was wrong on both counts. **Scenario A was re-captured on
-2026-08-27 under KVM. Scenario B is still from the older capture** and says so
-below.
+"a single QEMU/TCG boot" was wrong on both counts. **Both were re-captured on
+2026-08-27 under KVM**, after fixing the two defects that had made the capture
+scripts unrunnable · they booted below the measured memory floor and drove a
+command that had been renamed away.
 
 ### Scenario A — in-host payload
 
@@ -149,11 +150,20 @@ then `rsvg-convert -z 2` on the SVG it emits. Both files are current.</sub>
 
 ### Scenario B — external recon
 
-A real SSH session (`ssh root@honeypot`, TLS 1.3 via OpenSSL) from an attacker at
-`10.0.2.2`. The attacker cycles passwords until one "works", runs `cat /etc/passwd`,
-and attempts to install a backdoor in `/etc/cron.d`. The operator sees: credentials
-harvested and logged, canary tripped on `/etc/passwd` read, the backdoor write
-returned `EBADF` silently. No real host touched.
+A real SSH session and a real TLS 1.3 handshake from an attacker at `10.0.2.2`.
+The attacker scans the three ports, completes `openssl s_client -tls1_3` against a
+certificate for `CN=db-prod-07`, reads the banner (`SSH-2.0-OpenSSH_9.7`), logs in
+as root, and installs a backdoor in `/etc/cron.d`. The operator sees the password
+harvested, the canary tripped on `/etc/passwd`, and the backdoor redirected into a
+per-session overlay — the base filesystem is untouched and the attacker's own
+shell history lands in the overlay with it.
+
+> **The previous version of this figure was wrong in six specifics**, and they are
+> the kind anyone can check by running it: it served `CN=sotos-phantom` (an identity
+> the tree retired), `OpenSSH_9.6`, `whoami → admin` on `Linux prod-db-01 6.1.0`,
+> and containment via `EBADF` under a `[contain]` tag that does not exist in the
+> source. Re-captured 2026-08-27; every line in the figure is verbatim from that
+> run's serial and client logs.
 
 ![Scenario B — external recon LIVE CAPTURE](docs/captures/scenario-B-recon-REAL.png)
 
