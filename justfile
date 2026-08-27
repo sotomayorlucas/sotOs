@@ -918,6 +918,7 @@ test:
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
              test-doc-gate-refs \
+             test-doc-syscall-count \
              test-serial-absent \
              test-sottrace-chain \
              test-sotlibc-unit \
@@ -1257,6 +1258,9 @@ test-sottrace-chain:
 
 test-doc-gate-refs:
     python3 tools/test_doc_gate_refs.py
+
+test-doc-syscall-count:
+    python3 tools/test_doc_syscall_count.py
 
 test-escape-deny-artifact:
     python3 tools/test_escape_deny_artifact.py

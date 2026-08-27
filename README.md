@@ -30,10 +30,16 @@ sotOS is a deception operating system built on the seL4 formally-verified microk
 
 ### Status
 
-- **Latest stable:** `v1.4.0-labyrinth-validation` — proven to *deceive, contain, and endure* under a five-part adversarial battery.
-- **In progress on `main`:**
-  - `v1.5` — 24h-on-real-KVM endurance harness (built + self-tested; the literal 24h run is the operator's next step)
-  - `v2.x` — compatibility line (real unmodified software over a native Wayland compositor)
+- **Latest tag in this repository:** `v1.5.0-24h-real-KVM` — the 24h-on-real-KVM
+  endurance harness (built + self-tested; the literal 24h run is the operator's
+  next step). `main` is exactly this one commit.
+- **Active development:** branch `security/entropy-and-key-lifecycle` (371 commits
+  ahead of `main` as of 2026-08-27). That is where the work described below actually lives — if you
+  cloned this repo and `main` looked empty of history, this is why.
+- **Earlier tags live in the public mirror**, not here. `git clone` of this
+  repository gives you one tag. The `v0.x`—`v1.4`/`v2.x` release tags are in
+  [sotomayorlucas/sotOs](https://github.com/sotomayorlucas/sotOs) and share no
+  common history with this `main`, which begins at the v1.5.0 squash.
 - **Stack:** Pure C on `libsel4`; built with `just` + CMake + Ninja (not cargo).
 
 
@@ -95,7 +101,7 @@ no matter how the intruder probes:
 Forman-Ricci **graph-curvature** detector — plain: it scores the *shape* of the
 file-access graph and flags the abrupt changes that signal ransomware or lateral
 movement — runs continuously over that graph.
-- **Syscall / ABI** (`LucAs`) — 205 Linux syscall dispatch cases implemented (194 distinct handlers); the cardinal rule is
+- **Syscall / ABI** (`LucAs`) — 205 Linux syscall dispatch cases implemented (195 distinct handlers); the cardinal rule is
 **zero `ENOSYS` for anything an attacker would touch** (an unimplemented syscall is
 the single most common honeypot tell). Dangerous calls (`mount`, `ptrace`,
 `init_module`, …) are *captured as intel* and return a believable hardened-host
@@ -288,7 +294,7 @@ an adversary who has already arrived, without them knowing they're in a maze.
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `patches/kernel/`                      | the only kernel changes: ADR-005 (save user RSP on syscall), ADR-006 (per-TCB flag routes Linux syscalls to LucAs as faults). Everything else is unmodified seL4.                               |
 | `orch/`                                | root server — owns the sotBox table, the per-sotBox **arena** (one untyped per sandbox → `seL4_CNode_Revoke` reclaim, O(1), zero-leak), and the fault loop that dispatches every guest syscall. |
-| `lucas/`                               | per-sandbox **Linux-ABI supervisor** — **205** dispatch cases → 194 distinct syscall handlers, VFS with 7 backends, dynamic ELF loader, threading/futex, pledge/unveil.                                                           |
+| `lucas/`                               | per-sandbox **Linux-ABI supervisor** — **205** dispatch cases → 195 distinct syscall handlers, VFS with 7 backends, dynamic ELF loader, threading/futex, pledge/unveil.                                                           |
 | `lucas/functor.c`                      | **STAR** — tier transitions as pointer swaps between `F_0`/`F_1`/`F_2`; instantaneous, invisible.                                                                                               |
 | `sotfs/` + `sotnet/` + `net-synth/`    | virtual filesystem (WAL, canary isolation, graph-curvature ransomware detector) and network stack + honeypot responder (real SSH, real TLS, response profiles).                                 |
 | `anomaly/` + `sottrace/` + `sotshell/` | suspicion monitor (auto-promotes on anomaly), observability plane (invisible SPSC rings), operator console (18+ commands including `promote`, `silence`, `sotinfo`).                            |
@@ -347,7 +353,10 @@ which an `openssl s_client` printed in the clear.
 
 ## The milestone lines
 
-sotOs has shipped along two complementary lines, both on `main`:
+sotOs has shipped along two complementary lines. **The tags below are in the
+public mirror, not in this repository** — none of them is an ancestor of this
+`main`, which is a single squashed commit at `v1.5.0`. They are listed as the
+record of what shipped, not as things you can check out from here:
 
 `**v1.x` — the deception-host line** (prove it *deceives / contains / endures*):
 
@@ -368,8 +377,9 @@ boots, 0 faults, zero-leak); the literal 24h run is the operator's next step.
 `**v2.x` — the compatibility-host line** (run real software with no special-casing —
 compatibility is deception's multiplier):
 
-- `v2.0.0-terminology-foundation` — the metaphor→neutral rename (see
-[Terminology](#terminology)).
+- the metaphor→neutral rename (see [Terminology](#terminology)). *This was listed
+  here as a tag `v2.0.0-terminology-foundation`; no such tag exists in either
+  remote · the rename shipped, the tag never did.*
 - `**v2.4.0-compat-host`** — real-VFS sysroot → real `libwayland` → SDL2 software
 render over `wl_shm` → Doom over Wayland → **GTK3 renders over the real Wayland
 compositor**. Reusable lucas/kernel fixes benefiting all guests (futex-wake,
@@ -401,7 +411,7 @@ just doctor        # check host prerequisites (toolchain · /dev/kvm · filesyst
 just bootstrap     # install deps + clone the seL4 stack into external/ + vendor & patch BearSSL  (~5 GB, once)
 just fetch-python  # static CPython 3.12 (~24 MB) for the runtime python demo (one download, idempotent)
 just configure     # CMake (idempotent · uses settings.cmake)
-just build         # kernel + orch + LucAs + daemons + sotShell + busybox + the 128 MiB sotfs.img
+just build         # kernel + orch + LucAs + daemons + sotShell + busybox + the 528 MiB sotfs.img
 just run           # boot in QEMU (serial stdio) → the deception demo → the sotos> prompt
 ```
 
@@ -416,7 +426,7 @@ builds under `/mnt/c` are slow (9p filesystem) — clone the repo inside the WSL
 filesystem (`~/`) for serious work; and without nested virtualization there is no
 `/dev/kvm`, so QEMU runs under TCG (see above).
 
-**Key recipes** (`just <name>`; see the `justfile` for all ~40):
+**Key recipes** (`just <name>`; see the `justfile` for all 148):
 
 
 | Recipe                                     | What it does                                                   |
@@ -508,9 +518,12 @@ kernel/GCC embed a build-id).
 ~13-20×). The vDSO covers only time calls and leaves a ~8,900-cycle floor; anything
 doing `open`/`read`/`write`/`stat` pays the full trap. A guest that times its own
 syscalls can see this.
-- **The "LIVE CAPTURE" figures above are hand-typed SVG**, not screenshots —
-`docs/captures/README.md` says so, and this section should too. The underlying runs
-were real; the images are reconstructions of their output.
+- **The "LIVE CAPTURE" figures above are hand-typed SVG**, not screenshots.
+Since 2026-08-27 every line in both is *verbatim* from a named archived log
+(`build/capture-inhost-serial.log` for A; `capture-recon-serial.log` +
+`capture-recon-client.log` for B), and the figure footers name the log, branch
+and accelerator · so a reader can regenerate them. They are still typeset
+reconstructions of that output rather than framebuffer grabs.
 - **Recon fidelity has a residual.** `docs/evidence/status.md` tracks the remaining
 non-categorical divergences; the count in `docs/evidence-map.md` and
 `docs/gate-inventory.md` ("7 tells remain") is stale against it.
@@ -547,7 +560,10 @@ ENDURES), `docs/v1.5-endurance-cert.md` (24h endurance), `docs/v2-compat-host-ce
 - **Executive summaries** (leadership-facing 1-pagers) —
 `docs/labyrinth-validation-exec-summary.md`, `docs/v1.5-endurance-exec-summary.md`.
 - **Paper** — `docs/paper/sotos-paper-draft.md` (working paper: the thesis,
-architecture, deception + compatibility, containment, evaluation).
+architecture, deception + compatibility, containment, evaluation). **There is a
+second, divergent draft at `docs/paper-sotos-draft.md`** (newer, bilingual, and
+not referenced anywhere); the two have drifted apart and only one can be the
+submission. Resolving that is open.
 - **ADRs** — `docs/decisions/` (architecture decision records).
 - `**ONBOARDING.md`** — environment setup + 5-minute quickstart.
 - `**CHANGELOG.md**` — full version history.
