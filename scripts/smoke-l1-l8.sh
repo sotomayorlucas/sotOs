@@ -183,7 +183,7 @@ declare -a CHECKS=(
   # virtio-blk Phase 2b: PCI discovery finds the virtio-blk device on bus 0
   "virtio-blk·discovery:\\[virtio-blk\\] FOUND at"
   # virtio-blk Phase 2c: virtqueue init + first block read succeeds
-  "virtio-blk·read:\\[virtio-blk\\] read sector 0 OK"
+  "virtio-blk·read:read sector 0 OK · first 16 bytes:"
   # sotFS-γ·persist: Phase 2d · WAL backend swapped to virtio-blk persistent storage
   "sotFS-γ·persist:\\[sotfs\\] WAL backend = virtio-blk"
   # sotNet-β-1·discovery: virtio-net PCI device found on bus 0
@@ -285,7 +285,7 @@ declare -a CHECKS=(
   # depende de los pesos del motor de anomalia, que son de otro modulo y van a
   # cambiar. Un `contained=0` se lee a ojo en el log y quiere decir que la
   # contencion no actuo.
-  "sotFS-θ·contenido:\\[ransom\\] originals deleted ok=[0-9]+ contained=[0-9]+@@\\[ransom\\] alive"
+  "sotFS-θ·contenido:\\[ransom\\] originals deleted ok=[0-9]+ contained=[0-9]+@@staged 8 documents|\\[ransom\\] alive"
   # sotFS-θ·margen: el instrumento que imprime la corrida de drenaje mas larga
   # que produjo trafico NO exento, contra el umbral que hace falta. Es lo que
   # impide que la regla se vuelva inalcanzable en silencio otra vez: si el
@@ -419,6 +419,41 @@ declare -a CHECKS=(
   "LIBC·sysroot-ready:\\[sysroot\\] ready · [0-9]+ entries · mounted /usr"
 )
 
+# COMO SE ELIGE UN ANCLA EN ESTE ARCHIVO, y por que no es una preferencia.
+#
+# El serial tiene dos escritores y nada que los arbitre (docs/known-gaps.md
+# §9g): seL4_DebugPutChar es una syscall POR CARACTER, sin buffer ni lock, y
+# cada PD la llama por su cuenta. Medido: ~230 lineas empalmadas por arranque
+# sobre ~85000, estable en cuatro arranques. Una linea puede salir como la
+# cabeza de una y la cola de otra.
+#
+# Consecuencia directa para esta suite: cada chequeo se juega a que SU linea
+# no sea una de las 230. Con 56 chequeos eso no es raro, es rutina, y el modo
+# de falla es el peor posible --una precondicion empalmada convierte
+# resultados REALES en "no ejercitado", que esta suite trata como benigno--.
+# Observado: en un arranque `[ransom] alive` salio como `[ransom][ransom]
+# spawn OK` (la palabra `alive` desaparecida) y seis chequeos se apagaron
+# porque `sotos> validate` se perdio igual, con `validate` corriendo entero.
+#
+# Las dos reglas que siguen de eso:
+#
+#   1. NO incluir el prefijo `[tag] ` en el ancla si el interior ya es
+#      inconfundible. `read sector 0 OK · first 16 bytes:` no lo emite nadie
+#      mas; pedir `\[virtio-blk\] ` adelante solo agrega superficie que se
+#      puede comer un empalme. (Ese chequeo se cayo asi, con la linea
+#      presente en el log.)
+#
+#   2. Para una precondicion, DOS anclas alternativas de la misma evidencia.
+#      Un empalme se come una o la otra, no las dos. No baja la exigencia: si
+#      el camino no se ejercito no aparece ninguna.
+#
+# Anclarse mas corto NO es la respuesta: cualquier tramo es partible. Lo que
+# baja el riesgo es no pedir mas superficie de la necesaria, y tener dos
+# testigos donde la ausencia se lee como "benigno".
+#
+# El arreglo de fondo es serializar los escritores del serial, y es de otro
+# tamano: hoy imprimen orch, lucas por cada byte de stdout del invitado, y
+# cada PD que tenga algo que decir.
 pass=0
 # NO EJERCITADO NO ES FALLA, y confundirlos es lo que rompio esta suite.
 #
