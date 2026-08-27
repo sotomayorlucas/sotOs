@@ -293,8 +293,24 @@ declare -a CHECKS=(
   # imprime a los 128 commits y despues cada 512, o sea que cualquier arranque
   # que llegue a montar el FS lo tiene.
   "sotFS-θ·margen:\\[sotfs-θ\\] margen · [0-9]+ commits"
-  # C5-A: sotShell mkdir · STO IPC confirms real VFS op (real IPC path)
-  "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir"
+  # C5-A: el mkdir del operador es una op REAL del VFS por el camino de IPC.
+  #
+  # Pedia la transaccion STO, y esa solo existe cuando el directorio NO estaba.
+  # El script de humo no borra build/images/sotfs.img, asi que a partir del
+  # primer arranque /tmp/operator-dir queda creado y el mkdir del demo devuelve
+  # rc=-17 (EEXIST) sin abrir tx. Medido: CERO transacciones sotfs:mkdir en un
+  # arranque completo, sobre 226 tx en total. O sea que este chequeo estaba
+  # midiendo "esta imagen es nueva", no "el mkdir es real".
+  #
+  # Es la misma trampa que §10: la suite corre contra imagenes recien nacidas,
+  # que es el unico estado en el que ciertos defectos no existen. Y hay mas
+  # pasos del demo que son de un solo uso por imagen; este es el que se noto.
+  #
+  # Lo que se puede probar con una imagen reusada, y es lo que el chequeo dice
+  # llamarse: que el comando llego al backend por IPC y volvio con un errno
+  # POSIX de verdad. La tx sigue valiendo cuando esta. Si el mkdir dejara de
+  # llegar al backend, no aparece ninguna de las dos y esto FALLA.
+  "sotShell·mkdir:\\[sto\\] tx=[0-9]* BEGIN op=sotfs:mkdir|mkdir /tmp/operator-dir rc=-17"
   # C5-A: sotShell ls post-mkdir · el listado del VFS responde.
   #
   # Eran "8 entries". Hoy son 16, y van a ser otro numero en cuanto el demo
