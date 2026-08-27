@@ -2669,6 +2669,94 @@ Not fixed: that means finding both writers and serialising them, and it deserves
 its own measurement — starting with how many lines per boot are spliced, which
 nothing counts today.
 
+## 9h · replay failures: three fixes, none of which moved the number
+
+Written up as a dead end on purpose. Three changes landed, each defensible on
+its own, and the failure rate is where it started. The next person should begin
+from the measurement below rather than re-deriving these.
+
+### First, a method error that cost two wrong conclusions
+
+Measured on the **reused** `build/images/sotfs.img` of a working tree, replay
+looks nearly clean: eleven of twelve replays at `failed 0`. That reading is what
+produced two false statements in this session — *"item 1 is much smaller than
+recorded"* and *"the unlinks are all root-parented and replay fine"*. Both were
+artefacts of a working image that had drifted into a favourable state.
+
+On a **fresh** image (`rm -f build/images/sotfs.img`) the documented picture is
+back, unchanged:
+
+```
+replay applied 833 records · torn 0 · failed 252     (30%)
+replay applied 917 records · torn 0 · failed 168     (18%)
+attach fallidos por razon · alias-repoint=5 alias-new=147
+```
+
+**Measure this on a fresh image or do not measure it.** The image you have been
+carrying gives the most favourable state, not the representative one.
+
+### The three changes, and what each was actually worth
+
+`KIND_RENAMEP` · renames were journalled as `224:X.NEW → 224:X`, a numeric
+parent that is not stable across replay. Real hazard, and it also closed an
+atomicity hole the code documented without fixing: the POSIX clobber of the
+destination went in a *separate* record, so a WAL that fills between the two
+appends replays as "delete the destination, skip the rename". Worth keeping.
+Failure count after: unchanged.
+
+`BLKMAP` superseded guard · the self-sufficient branch resurrected a temp name
+(`X.NEW`) with a fresh inode, which then lost a fight for a block it should
+never have claimed. Now skipped when the path is gone *and* its blocks already
+have an owner, and counted separately, because **superseded is not failed**.
+Worth keeping. Failure count after: unchanged.
+
+`KIND_UNLINKP` at the two live call sites · the record kind existed with a
+comment in `wal.h` explaining exactly why, and of the three sites that delete,
+only one used it (the Wine seeding, which this battery never runs: **zero**
+`unlinkp` records in a whole boot). The other two used the numeric-parent form.
+Worth keeping. Failure count after: **246/839 and 154/931 against 252/833 and
+168/917 — noise.**
+
+### What the failures actually are, unchanged from the original table
+
+```
+pide /probe                     ya es de fid=N en /var/lib/dpkg/info/hello.md5sums
+pide /usr/.uprobe               ya es de fid=N en /usr/lib/apk/db/installed
+pide /var/probe                 ya es de fid=N en /fontconfig/CACHEDIR.TAG
+pide /gitrepo/.git/config.lock  ya es de fid=N en /gitrepo/.git/HEAD
+```
+
+### Why none of it helped, and the one measurement that decides the fix
+
+Compaction does **not** replay history — `sotfs_wal_compact` writes a snapshot of
+the live graph (dirs first, then files and their maps). So a *compacted* log
+replays clean, and every one of these failures comes from the history that
+accumulates **between** compactions. Fixing individual record kinds cannot help:
+the records are each faithful, and replaying a faithful history block-by-block
+is what conflicts, because only the *final* state is required to be consistent.
+
+The open question is one bit, and it decides which of two fixes is right:
+
+> **Is the failing record earlier or later in the log than the record that took
+> the block?**
+
+- If **earlier**: it is stale and should be skipped, which generalises the
+  superseded guard to "blocks already owned → skip" regardless of whether the
+  path resolves.
+- If **later**: it is the more recent truth and should *win*, which means the
+  attach has to evict the previous holder rather than refuse — a change to the
+  never-alias guard, not to replay.
+
+Nothing prints the winner's sequence number today, so this needs one instrument:
+record, per disk block, the seq of the record that claimed it, and print both
+seqs on an `alias-new` refusal. That is small, and it is the honest next step
+— everything before it was guessing at which of the two situations we are in.
+
+The third option, and possibly the cheapest: **compact more eagerly**, so the
+uncompacted window stays short. Today compaction fires when the WAL fills; a
+snapshot at every durability boundary would make replay-of-history rare rather
+than making it correct.
+
 ## 10 · FIXED · the WAL journalled content instead of a history
 
 The block started as "add compaction". Measuring first showed compaction was the
