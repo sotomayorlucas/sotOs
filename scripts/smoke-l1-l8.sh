@@ -295,12 +295,40 @@ declare -a CHECKS=(
   "L4-Phase-C·prompt:\\[sotshell\\] scripted demo complete"
   # sotNet-ζ/ε · el tripwire de dominios canarios.
   #
-  # El demo SI tipea `dns`, pero la corrida solo muestra la siembra de los 4
-  # dominios y ningun HIT: el comando consulta otra cosa. Precondicion sobre
-  # el HIT en si, para que la ausencia no se lea como rotura del tripwire
-  # mientras nadie lo pisa.
-  "sotShell·dns-lookup:\\[dns\\] HIT · ransomware-pay\\.example@@\\[dns\\] HIT"
-  "anomaly·dns-hit:\\[anomaly-ext\\] DNS HIT@@\\[dns\\] HIT"
+  # "el comando consulta otra cosa" era la lectura correcta a medias. El demo
+  # consultaba un FANTASMA: `ransomware-pay.example.` no esta en la tabla
+  # desde que dns.c:136-139 cambio los senuelos por nombres que no se delatan
+  # solos. Daba MISS, la precondicion @@HIT no se cumplia, y el chequeo se
+  # reportaba "no ejercitado" -- o sea que el mecanismo pensado para no
+  # confundir un camino no pisado con una rotura estaba tapando una rotura.
+  #
+  # Ahora el demo consulta un senuelo VIVO y la precondicion es que el comando
+  # haya CORRIDO (HIT o MISS), no que haya acertado. Si vuelve a consultar un
+  # fantasma, esto FALLA en vez de saltearse. Y se afirma la forma + el sufijo
+  # "(CANARY · tripwire armed)" en vez de un literal que ya se pudrio una vez.
+  "sotShell·dns-lookup:\\[dns\\] HIT · .*\\(CANARY · tripwire armed\\)@@\\[dns\\] (HIT|MISS) ·"
+  # anomaly·dns-hit · la precondicion anterior era directamente incorrecta.
+  #
+  # `[dns] HIT` lo emite cmd_dns_lookup, que es 100% del lado CLIENTE: pide la
+  # tabla por ORCH_OP_DNS_LIST y compara con strcmp. Nunca notifica a anomaly.
+  # Son subsistemas sin relacion, asi que el chequeo se condicionaba sobre un
+  # marcador que no prueba nada sobre lo que mide.
+  #
+  # El productor real es dns_lookup() del lado servidor, que imprime
+  # `[dns] synth A record` JUSTO ANTES de notificar (sotnet/dns.c:198). Esa es
+  # la precondicion correcta: si esa linea esta y el [anomaly-ext] no aparece,
+  # eso SI es el puente roto, que es lo que este chequeo tiene que medir.
+  #
+  # Aviso para el dia que se ponga intermitente: el aviso viaja por un
+  # seL4_NBSend fire-and-forget (backends_sotnet.c:62). Si el receptor no esta
+  # parado en su Recv, el mensaje se pierde en silencio. El probe corre en el
+  # bootstrap de orch, despues de que root resume el proceso anomaly
+  # (root/main.c:876) y le entrega BOOTSTRAP (root/main.c:1663), asi que el
+  # orden es PROBABLE pero seL4 no promete que el TCB de anomaly ya haya
+  # corrido hasta su Recv. Si esto empieza a parpadear, la respuesta NO es
+  # bajarle la exigencia: es mover el probe a despues de
+  # `[anomaly-ext] spawned`, no adivinar.
+  "anomaly·dns-hit:\\[anomaly-ext\\] DNS HIT@@\\[dns\\] synth A record"
   # γ Phase 3-D-2 · redireccion synth pedida por el operador.
   # Los dos los maneja el comando `synth-trigger`, que el demo no tipea.
   "sotShell·synth-trigger:\\[synth-trigger\\] orch acknowledged@@sotos> synth-trigger"

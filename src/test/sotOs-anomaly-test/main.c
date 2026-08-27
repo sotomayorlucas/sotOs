@@ -7,7 +7,8 @@
  * (T1=20, T2=40) with a fixed raw-syscall sequence:
  *
  *   cred recon  open("/honey-aws-creds")  +15  → score 15 (under T1)
- *   5 writes    write(doc_fd, "x", 1) x5  +5   → score 20 (crosses T1)
+ *   6 writes    write(doc_fd, "x", 1) x6  +5   → score 20 (crosses T1)
+ *                                             la 6ta ya sale silenciada
  *   6 unlinks   /tmp/st_b0..b5 burst       +42 → score 62 (crosses T2)
  *
  * The unlink burst escalates super-linearly: the i-th unlink in a
@@ -47,9 +48,13 @@
  *       int c = open("/honey-aws-creds", O_RDONLY);
  *       if (c < 0) fail = 1; else close(c);
  *
- *       // stage 2 · five writes · +1 each → score 20 (crosses T1)
+ *       // stage 2 · SEIS escrituras · la 5ta cruza T1=20, la 6ta ya cae
+ *       //           en el modo Silenciado y es la unica evidencia
+ *       //           observable de que ese modo existe (los dos chequeos
+ *       //           L6 del humo greppean su linea). No puntua: la rama
+ *       //           silenciada retorna antes de anomaly_on_write.
  *       if (doc >= 0) {
- *           for (int i = 0; i < 5; i++)
+ *           for (int i = 0; i < 6; i++)
  *               if (write(doc, "x", 1) != 1) fail = 1;
  *           close(doc);
  *       }

@@ -820,15 +820,39 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         }
     }
 
-    /* sotNet-ε Phase 1 · seed the DNS canary domain table and confirm
-     * the synth A record lookup path is wired.  The first call to
-     * dns_lookup initialises the table and prints the seeded-count line;
-     * the lookup itself prints '[dns] synth A record · ...' to prove
-     * the deception path is live at bootstrap. */
+    /* sotNet-ε Phase 1 · sembrar la tabla de dominios canario y probar que
+     * el camino del A record sintetico esta cableado.
+     *
+     * ESTE PROBE ESTUVO MUERTO Y NO SE NOTABA. Consultaba el literal
+     * "malicious-c2.example.", y dns.c:136-139 explica que esos nombres se
+     * cambiaron a proposito --un canario que se llama "malicious-c2" deletrea
+     * la trampa, y .example esta reservado por IANA--. La tabla quedo con
+     * otros cuatro nombres y este llamador se quedo con el viejo: devolvia
+     * -1, no imprimia nada y no notificaba a nadie.
+     *
+     * La consecuencia es mas grande que un probe roto: dns_lookup() es el
+     * UNICO productor de [dns] synth A record, del evento de traza y del
+     * aviso a anomaly-ext, y su UNICO llamador del lado servidor es esta
+     * linea (cmd_dns_lookup de sotshell es 100% del lado cliente: pide la
+     * tabla por ORCH_OP_DNS_LIST y compara con strcmp, no resuelve nada).
+     * O sea que con el nombre viejo el camino entero del canario DNS no se
+     * ejecutaba NI UNA VEZ por arranque. Medido: cero ocurrencias de
+     * '[dns] synth A record' en cuatro arranques completos.
+     *
+     * Por eso ahora NO se hardcodea el nombre: se saca de la tabla. El
+     * proximo rename de los senuelos no puede volver a apagar esto en
+     * silencio, que es exactamente como se apago la vez pasada. */
     {
-        uint32_t test_ip;
-        /* DNS-PID-PREWORK · pid=0 (operator / bootstrap path · no sotbox context). */
-        dns_lookup(0, "malicious-c2.example.", &test_ip);
+        dns_list_entry_t seeds[1];
+        if (dns_list(seeds, 1) == 1) {
+            uint32_t test_ip;
+            /* DNS-PID-PREWORK · pid=0 (operador / bootstrap · sin sotbox). */
+            if (dns_lookup(0, seeds[0].domain, &test_ip) != 0)
+                printf("[dns] BUG · %s esta en la tabla y dns_lookup lo rechaza\n",
+                       seeds[0].domain);
+        } else {
+            printf("[dns] BUG · la tabla de canarios quedo vacia tras sembrarla\n");
+        }
     }
 
     /* C1 · state the deception policy once at boot so the serial output is

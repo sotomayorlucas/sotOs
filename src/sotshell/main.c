@@ -5443,7 +5443,14 @@ int main(int argc, char *argv[]) {
         "dns list",                             /* sotNet-ζ · show seeded canary domains */
         "dns install operator-c2.example. 192.168.99.7", /* sotNet-ζ · operator installs entry */
         "dns list",                             /* sotNet-ζ · show 5 entries after install */
-        "dns lookup ransomware-pay.example.",   /* sotNet-ζ · canary tripwire HIT demo */
+        /* sotNet-ζ · demo del tripwire. El dominio TIENE que ser uno de los
+         * que siembra sotnet/dns.c:140-145; el que habia aca
+         * ("ransomware-pay.example.") no existe desde que esos nombres se
+         * cambiaron por otros que no se delatan solos, asi que el demo venia
+         * consultando un fantasma y el chequeo de humo se reportaba "no
+         * ejercitado" en vez de fallar. El gate ahora exige HIT y falla con
+         * MISS, que es lo que hace que esto no se pueda volver a pudrir. */
+        "dns lookup cdn-edge-telemetry.net.",
         /* γ-3-ε · install a response_profile for a destination with NO static entry,
          * FIRST (the synth responder is idle → the install is reliably
          * delivered + inserted · the deterministic '[synth-srv] install ·

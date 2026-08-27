@@ -19,12 +19,38 @@
  *     aliases /canary-* to the canary install, so the open resolves and
  *     forwards EV_CRED_ACCESS (weight 15).
  *
- *   stage 2 · five real-file writes (+1 each → score 20 · crosses T1)
- *     write(doc_fd, "x", 1) x5.  Each fd>=3 write forwards EV_WRITE
- *     (weight 1).  The 5th brings score 15+5=20 → reply-driven Tier 1.
- *     The fd was opened at Tier 0 so it is not write-revoked; once at
- *     Tier 1 further writes would be silenced-silenced, but five is all
- *     we need.
+ *   stage 2 · SEIS escrituras a un archivo real (score 20 · cruza T1)
+ *     write(doc_fd, "x", 1) x6.  Cada write con fd>=3 reenvia EV_WRITE
+ *     (peso 1).  La 5ta lleva el score a 15+5=20 → Tier 1 por reply, y
+ *     anomaly.c aplica el tier de forma SINCRONA, o sea que ya rige
+ *     cuando entra la 6ta.
+ *
+ *     ERAN CINCO, y ese "cinco es todo lo que hace falta" dejaba el
+ *     fixture a UNA escritura de un marcador que dos chequeos de humo
+ *     buscan (L6·silenced x2). El modo Silenciado no se puede observar
+ *     desde adentro --ese es el punto del Tier 1-- asi que la unica
+ *     evidencia de que existe es la linea que lucas imprime cuando lo
+ *     ejerce, y nadie lo ejercia. El fixture de root que supuestamente lo
+ *     cubria esta muerto por dos razones independientes: arranca la caja
+ *     con initial_tier=1 (asi que el open de escritura ya le da -EACCES)
+ *     y `busybox echo` escribe a fd 1, que handlers_fs.c:511-528 deja
+ *     pasar a proposito.
+ *
+ *     La 6ta cae en handlers_fs.c:530 y emite
+ *       [silenced] pid=N write(fd=3, file-backed, 1 bytes) · SILENT (rollback #1)
+ *
+ *     Por que no rompe nada, verificado y no supuesto:
+ *       · la rama silenciada devuelve `count`, asi que el cmp $1,%rax de
+ *         abajo sigue dando ALL PASS;
+ *       · retorna ANTES de anomaly_on_write, asi que la 6ta NO puntua: el
+ *         score se queda en 20 y el cruce de T2 en el 4to unlink no se
+ *         mueve (y con el, el drenaje que dispara sotFS-θ tampoco);
+ *       · el guard de arriba (handlers_fs.c:503, fd con writes_denied)
+ *         cortaria antes y daria [tier1-revoke] en vez de [silenced], pero
+ *         `writes_denied` NO SE ASIGNA EN NINGUN LADO del arbol: solo se
+ *         declara (state.h:211) y se lee (398, 503), y functor.c:88-101
+ *         declina explicitamente el auto-lock al promover a Tier 1. Si eso
+ *         cambia, este fixture se cae por ahi y hay que saberlo.
  *
  *   stage 3 · six-unlink burst (escalating → crosses T2)
  *     unlink(/tmp/st_b0..b5) consecutively.  The i-th unlink in a run
@@ -145,7 +171,9 @@ _start:
     je  .Lunlink_burst            /* no fd · skip writes (fail flagged) */
     xor %r13, %r13                 /* i = 0 */
 .Lwrite_loop:
-    cmp $5, %r13
+    cmp $6, %r13                   /* SEIS, no cinco · ver el comentario de */
+                                   /* la etapa 2 arriba: la 6ta es la unica */
+                                   /* que se ve silenciada.                */
     jge .Lunlink_burst
     mov $1, %rax                   /* write · sys 1 */
     mov %r15, %rdi                 /* doc fd */
