@@ -34,6 +34,20 @@ QUE HACE, Y QUE NO.
   2. UNIR: pega el prefijo de la victima con su continuacion, que es la linea
      siguiente si esa linea no arranca un registro nuevo.
 
+LO QUE NO CUBRE, medido y no supuesto.
+
+Detecta el empalme por el marcador del INTRUSO, asi que solo ve los casos en
+que el intruso arranca con `[tag] `. Es la forma dominante --185 partidos y 181
+unidos en un arranque de 95640 lineas-- pero no la unica: un intruso sin
+marcador pasa de largo. Caso real, con `=0x1` metido adentro de otra linea:
+
+    [virtio-blk] read sector 57345 OK - first 16 bytes=0x1
+    : 6f 2e 31 00 00 00 ...
+
+Y queda el 4.5% cuya continuacion no aparece en ninguna linea cercana. Para
+esos dos residuos la respuesta no es el normalizador sino la regla de anclaje
+de scripts/smoke-l1-l8.sh: no pedir mas superficie de la necesaria.
+
 NUNCA INVENTA TEXTO. Solo reordena bytes que ya estaban, asi que no puede hacer
 pasar un chequeo cuyo marcador no se emitio: si la linea no esta, no aparece por
 mucho que se reordene. Esa es la unica propiedad que lo hace seguro de usar como

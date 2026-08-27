@@ -183,7 +183,12 @@ declare -a CHECKS=(
   # virtio-blk Phase 2b: PCI discovery finds the virtio-blk device on bus 0
   "virtio-blk·discovery:\\[virtio-blk\\] FOUND at"
   # virtio-blk Phase 2c: virtqueue init + first block read succeeds
-  "virtio-blk·read:read sector 0 OK · first 16 bytes:"
+  # `read sector 0 OK` y nada mas: el sector 0 lo lee una sola vez y ningun
+  # otro emisor dice eso. Pedir tambien "· first 16 bytes:" era violar la
+  # regla #1 de arriba --mas superficie de la necesaria-- y el empalme se comio
+  # exactamente ese tramo en la corrida siguiente: la linea salio como
+  # `[virtio-blk] read sector 0 OK · first[bearssl] self-handshake FAILED`.
+  "virtio-blk·read:read sector 0 OK"
   # sotFS-γ·persist: Phase 2d · WAL backend swapped to virtio-blk persistent storage
   "sotFS-γ·persist:\\[sotfs\\] WAL backend = virtio-blk"
   # sotNet-β-1·discovery: virtio-net PCI device found on bus 0
