@@ -1011,7 +1011,11 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
             snprintf(ux, sizeof(ux), "path=%s", fs_path);
             sto_local_tx_t utx = sto_local_begin("sotfs:unlink", ux);
             sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
-            sotfs_wal_log_unlink((uint64_t)utx, parent_id, leaf);
+            /* POR PATH · ver la nota larga del otro sitio de unlink. Aca no
+             * hace falta wal_qualify: lucas_sotfs_write_at resuelve contra la
+             * raiz global del grafo, asi que fs_path YA es el path absoluto que
+             * el replay va a resolver. */
+            sotfs_wal_log_unlinkp((uint64_t)utx, fs_path);
             sto_local_commit(utx);
         }
     }
@@ -1939,8 +1943,38 @@ static int lucas_sotfs_unlink_root(int root, const char *path)
      * base pristine) · do NOT WAL-log it, mirroring the session mkdir/create gate
      * (a WAL-logged session op would replay on reboot as an untagged base mutation
      * = containment leak).  Tier-0/boot unlinks stay WAL-logged (durable). */
-    if (!ul_session)
-        sotfs_wal_log_unlink((uint64_t)tx, parent_id, leaf);
+    /* POR PATH, NO POR parent_id, y esto es lo que arregla el grueso del
+     * replay.
+     *
+     * KIND_UNLINK lleva un parent_id numerico, y sotfs_alloc_inode los reparte
+     * escaneando ranuras libres: cualquier arranque que haya borrado algo
+     * renumera, asi que el record apunta a otro directorio en el replay. El
+     * propio wal.h lo dice desde que se agrego KIND_UNLINKP... que hasta hoy
+     * NO LO EMITIA NADIE. El kind existia y ningun sitio lo usaba.
+     *
+     * Medido sobre una imagen NUEVA (que es donde se ve, ver abajo):
+     *     kind=unlink parent=35  x14
+     *     kind=unlink parent=411 x10
+     *     kind=unlink parent=54  x4
+     *     kind=unlinkp           x0
+     * y los cuatro archivos que dominan las fallas del replay --
+     * /var/lib/dpkg/status, /usr/.uprobe, /probe, /var/probe-- SI tienen
+     * record de unlink, con parent numerico. O sea que la cadena era: el
+     * unlink no aterriza en el replay → el archivo viejo no se saca del grafo
+     * → sus bloques quedan enganchados → el BLKMAP del que HOY es dueno de
+     * esos bloques choca con el guard nunca-alias y da -28.
+     *
+     * POR QUE HAY QUE MEDIRLO SOBRE IMAGEN NUEVA: sobre la imagen reusada del
+     * arbol de trabajo esto casi no se ve (7 fallas por replay, y los unlinks
+     * que quedan son todos parent=1). Sobre imagen nueva son 168-252 sobre
+     * ~900 records, 18-30%, que es el rango que docs/known-gaps.md siempre
+     * dijo. Medir sobre la imagen que uno viene arrastrando da el estado mas
+     * favorable, no el representativo. */
+    if (!ul_session) {
+        char qu[SOTFS_WAL_NAME_BYTES];
+        sotfs_wal_log_unlinkp((uint64_t)tx,
+                              wal_qualify(root, fs_path, qu, sizeof(qu)));
+    }
     sto_local_commit(tx);
     /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
     {
