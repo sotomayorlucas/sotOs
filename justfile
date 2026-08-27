@@ -1262,6 +1262,20 @@ test-doc-gate-refs:
 test-doc-syscall-count:
     python3 tools/test_doc_syscall_count.py
 
+# Los dos gates de SSH estaban citados como evidencia en
+# docs/v1.0-compatibility-matrix.md ("Supported") y en docs/gate-inventory.md,
+# pero NINGUN runner los invocaba: ni receta de just, ni script, ni suite. Un
+# gate que nadie corre envejece contra el producto sin que nada lo note, que es
+# justo lo que les paso a estos dos.
+gate-ssh-shell:
+    bash tools/ssh-shell-gate.sh
+
+# Corre CONTRA un sotOs ya booteado (no arranca uno) y necesita sshpass.
+# Sale con 2 si falta cualquiera de las dos cosas, para no confundir "no pude
+# evaluar" con "el producto fallo".
+gate-ssh-auth:
+    bash tools/ssh-auth-gate.sh
+
 test-escape-deny-artifact:
     python3 tools/test_escape_deny_artifact.py
 

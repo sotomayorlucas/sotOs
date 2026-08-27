@@ -69,6 +69,12 @@ if [[ "$PKG" == dnf ]]; then
         # Packers de sotfs.img (stdlib zip + tarball python-build-standalone)
         # unzip: build-python-stdlib-zip.sh unpacks the stdlib wheel cache with it.
         zip unzip zstd
+        # sshpass: tools/ssh-auth-gate.sh lo usa para la auth por password.
+        # Sin el, ese gate terminaba en `|| true` y reportaba "curve25519-sha256
+        # not negotiated" -- acusando al KEX del producto por una herramienta
+        # ausente en el host. Ahora el gate hace preflight, pero la cura de fondo
+        # es que este.
+        sshpass
         # Útiles
         util-linux
     )
@@ -91,6 +97,12 @@ else
         # Packers de sotfs.img (stdlib zip + tarball python-build-standalone)
         # unzip: build-python-stdlib-zip.sh unpacks the stdlib wheel cache with it.
         zip unzip zstd
+        # sshpass: tools/ssh-auth-gate.sh lo usa para la auth por password.
+        # Sin el, ese gate terminaba en `|| true` y reportaba "curve25519-sha256
+        # not negotiated" -- acusando al KEX del producto por una herramienta
+        # ausente en el host. Ahora el gate hace preflight, pero la cura de fondo
+        # es que este.
+        sshpass
     )
     pkg_installed() { dpkg -s "$1" >/dev/null 2>&1; }
     pkg_install()   { sudo apt-get update && sudo apt-get install -y "$@"; }

@@ -31,7 +31,7 @@ one for touched runtime code.
 | filesystem/install | `just gate-fs`, `just gate-apk-install`, `just gate-install` | sotfs, apk, and dpkg extraction paths |
 | glibc/GNU/git | `just gate-glibc`, `just gate-glibcdyn`, `just gate-gnu`, `just gate-git` | compatibility workloads |
 | graphics | `just gate-gtk3-window`, `bash tools/gtk-gate.sh`, `bash tools/doomwl-gate.sh` | Wayland/compositor workloads |
-| SSH | `bash tools/ssh-kex-gate.sh`, `bash tools/ssh-auth-gate.sh`, `bash tools/ssh-shell-gate.sh`, `bash tools/ssh-busybox-gate.sh` | transport through interactive shell |
+| SSH | `bash tools/ssh-kex-gate.sh`, `just gate-ssh-auth`, `just gate-ssh-shell`, `bash tools/ssh-busybox-gate.sh` | transport through interactive shell |
 | TLS | `just tls13-gate`, `bash tools/ja3s-ems-gate.sh` | live TLS interop and fingerprint checks |
 | Wine | `just gate-mapfixed`, `just wine-gate`, `bash tools/wine-crt-gate.sh` | Wine preloader and console bring-up |
 
