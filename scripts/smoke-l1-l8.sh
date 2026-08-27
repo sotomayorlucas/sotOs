@@ -138,20 +138,25 @@ declare -a CHECKS=(
   "A3·anomaly:\\[anomaly\\] pid=[0-9]+ .*promote Tier [0-9]+"
   # ANOMALY·test · el veredicto del fixture, que NADIE leia.
   #
+  # La precondicion lleva DOS anclas (regla 2 de arriba) porque ya se perdio
+  # una vez: en una corrida `[anomaly-test] alive` salio empalmada y estos dos
+  # chequeos figuraron "no ejercitados" con `ALL PASS` y `unlink burst`
+  # PRESENTES en el log. El eco del demo es el segundo testigo.
+  #
   # Su encabezado promete "[anomaly-test] ALL PASS" como marcador del gate, y
   # el gate no existia. Consecuencia: venia imprimiendo FAIL en los cinco
   # arranques de los que hay log, por dos causas distintas, sin que nadie lo
   # notara --el recon de credenciales no puntuaba (el clasificador no cubria
   # la carnada) y contaba como falla propia los borrados que el aislamiento le
   # dropeaba--. Un fixture cuyo veredicto nadie lee no es un fixture.
-  "ANOMALY·test·verdict:\\[anomaly-test\\] ALL PASS@@\\[anomaly-test\\] alive"
+  "ANOMALY·test·verdict:\\[anomaly-test\\] ALL PASS@@sotos> anomaly-test|\\[anomaly-test\\] alive"
   # ...y la otra mitad: que el aislamiento efectivamente le corte la rafaga.
   # Se afirma la FORMA, no el numero: cuantos borrados llegan al grafo antes
   # de que la caja cruce T2 depende de los pesos del motor de anomalia y de si
   # la regla de curvatura lo caza antes, que son de otros modulos. Un
   # `contained=0` se lee a ojo y quiere decir que la rafaga entera paso sin
   # que nada la tocara.
-  "ANOMALY·test·contenido:\\[anomaly-test\\] unlink burst · 6 requested · [0-9]+ contained@@\\[anomaly-test\\] alive"
+  "ANOMALY·test·contenido:\\[anomaly-test\\] unlink burst · 6 requested · [0-9]+ contained@@sotos> anomaly-test|\\[anomaly-test\\] alive"
   # sotFS-η·graph_curvature: Forman-Ricci curvature monitor emits [graph-curvature] line after init
   "sotFS-η·graph_curvature:\\[graph-curvature\\] op=sotfs:.* mean_k="
   # sotFS-ζ·install: canary-installing API installs bait credential file (canary value)

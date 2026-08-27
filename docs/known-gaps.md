@@ -2816,6 +2816,49 @@ Counted on normalised logs, the same runs give 18/18.
 normalised log.** The smoke suite does this now; ad-hoc scripts must too, and
 this is the reason.
 
+## 9j · MEASURED · the musl dynamic loader faults, and nothing stops it
+
+Found while checking whether `just demo-ssh` — the SSH deception demo, and the
+strongest thing we have to show anyone — actually passes. It does, and this is
+what was making it look like it did not.
+
+```
+FULL  deceived=1 contained=1 recorded=1 faults=1  · INCOMPLETE   (64 VMFault)
+LEAN  deceived=1 contained=1 recorded=1 faults=0  · PASS         ( 0 VMFault)
+```
+
+The three narrative legs are identical in both. The only difference is noise from
+the arc battery running alongside the SSH session.
+
+**One · a dynamic binary faults in the musl loader.** `faultIP=0x1400636c8` is
+`interp_base + 0x636c8` — inside `/lib/ld-musl-x86_64.so.1`, mapped at
+`0x140000000`, loading a PIE at `0x100000000`. The faulting instruction is
+`mov r8d,[rcx]` with `rcx = 0xfffffff9730c0778`, a garbage pointer: the loader is
+walking something with a bad address. FULL builds only, in `slot=0`, while the
+SSH session lives untouched in `slot=1`.
+
+Which demo step owns it is **not** established. The obvious reading of the log is
+not to be trusted: `[gnu]` and `[glibc]` lines interleave (two PDs, §9g), so
+attributing by reading is exactly what cannot be done here. That attribution is
+the next measurement, not a conclusion.
+
+**Two · there is no fault-loop cap.** The same fault repeats **64 times** with
+identical registers: orch resumes the thread at the instruction that just
+faulted, forever. Grepping for a fault counter in `fault_loop.c` / `dispatch.c`
+returns nothing. A sotbox that cannot make progress burns the boot's time budget
+and floods the log instead of being terminated and named. This is the more
+generic of the two, and the one an audience would experience as "it hung".
+
+### What was done
+
+`tools/demo-ssh.sh` refuses to run against FULL images and says why, with
+`DEMO_SSH_ANY_BUILD=1` to override. It does not rebuild by itself — a surprise
+rebuild is expensive — and it does not hide the faults: it explains they are not
+its own. A demo that reports INCOMPLETE for something it does not demonstrate is
+worse than useless in front of an audience.
+
+Neither defect above is fixed.
+
 ## 10 · FIXED · the WAL journalled content instead of a history
 
 The block started as "add compaction". Measuring first showed compaction was the

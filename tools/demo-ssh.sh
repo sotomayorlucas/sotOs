@@ -44,6 +44,33 @@ else
     say "       (that drives the attacker against your running run-interactive window instead of booting)"
     exit 3
   fi
+  # QUE BUILD NECESITA ESTE DEMO, y por que se chequea en vez de heredarlo.
+  #
+  # El demo arranca las imagenes que haya. Con un build FULL, la bateria de
+  # arcos corre EN PARALELO a la sesion SSH, y su ruido se cuenta contra este
+  # demo: medido, 64 VMFault identicos en el loader dinamico de musl
+  # (slot=0) mientras la sesion SSH vivia sana en slot=1. Resultado:
+  #
+  #   FULL  deceived=1 contained=1 recorded=1 faults=1 · INCOMPLETE
+  #   LEAN  deceived=1 contained=1 recorded=1 faults=0 · PASS
+  #
+  # Las tres patas de la narrativa dan igual en los dos casos: lo unico que
+  # cambia es ruido ajeno. Un demo que reporta INCOMPLETE por algo que no
+  # demuestra es peor que inutil · sobre todo en una mesa, con alguien mirando.
+  #
+  # No se rebuildea solo (seria una sorpresa cara). Se avisa y se para, con
+  # salida explicita para quien quiera correrlo igual.
+  if [ -f build/CMakeCache.txt ] && [ -z "${DEMO_SSH_ANY_BUILD:-}" ]; then
+    if grep -q '^SOTOS_DEMO_FULL:BOOL=ON' build/CMakeCache.txt; then
+      say "${R}[demo-ssh] las imagenes son de un build FULL.${Z}"
+      say "  La bateria de arcos va a correr al lado de la sesion SSH y sus"
+      say "  faults se cuentan contra este demo (medido: 64 VMFault ajenos)."
+      say ""
+      say "  ${B}just build-lean${Z}   y volve a correrlo, o"
+      say "  ${B}DEMO_SSH_ANY_BUILD=1${Z} para correrlo igual sabiendo eso."
+      exit 2
+    fi
+  fi
   for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img build/images/sotOs-root-image-x86_64-pc99; do
     [ -f "$t" ] || { say "${R}[demo] missing $t · run 'just build'${Z}"; exit 2; }; done
   rm -f "$SLOG"
