@@ -2757,42 +2757,64 @@ uncompacted window stays short. Today compaction fires when the WAL fills; a
 snapshot at every durability boundary would make replay-of-history rare rather
 than making it correct.
 
-## 9i · MEASURED · the DNS canary loses about 8% of its alerts
+## 9i · MEASURED · `NBSend` does not drop at random, it drops when rushed
 
-Found because a gate went red once in twelve runs. It is not a flaky gate: it is
-a lossy transport, and the loss is a product fact.
+> **This section replaces an earlier version of itself that claimed "the DNS
+> canary loses about 8% of its alerts". That number was wrong, and the way it
+> was wrong is the most useful part of this entry — see *How the instrument
+> lied* below.**
 
-`sotnet_dns_anomaly_notify` reaches anomaly-ext through `seL4_NBSend`
-(`backends_sotnet.c`). The choice is deliberate and its reasoning is sound — a
-blocking `Call` deadlocks when the DNS query is driven by a captive orch. What
-was never written down is the consequence: **`NBSend` delivers only if someone
-is blocked on the endpoint at that instant.** If the receiver is busy, the
-message is dropped and nobody learns of it.
+`sotnet_dns_anomaly_notify` reaches anomaly-ext through `seL4_NBSend`. The
+choice is deliberate and sound (a blocking `Call` deadlocks when the DNS query
+is driven by a captive orch), but `NBSend` delivers **only if someone is blocked
+on the endpoint at that instant**, and that consequence was never written down.
 
-Measured over twelve boots of the bootstrap canary probe:
+### What is actually true, counted on normalised logs
 
-```
-[dns] synth A record        12 / 12
-[anomaly-ext] DNS HIT       11 / 12
-```
+| | delivered |
+|---|---|
+| spaced sends | 22 / 23 |
+| second of a back-to-back pair | 0 / 2 |
+| **the data path** (UDP:53 interceptor) | **6 / 6** |
 
-So a canary-domain hit has roughly a **1-in-12 chance of never reaching the
-anomaly engine**. In a honeypot that is not cosmetic: the canary exists to
-produce the alert, and the alert is the product.
+So the transport is not lossy in the way "8%" suggested. It loses when it is
+**rushed**: two notifications sent one after another are one delivery and one
+drop, near-deterministically, because the receiver is still processing the first
+and is not back in `Recv`. A `seL4_Yield()` between them is enough — with it,
+18 of 18.
 
-**What was done, and what it is not.** The bootstrap probe now queries two
-seeded decoys instead of one, which gives two independent delivery chances
-(~99.4%) and exercises two rows of the table. That makes the *gate*
-deterministic. It does **not** fix the loss — a real attacker's single lookup
-still gets one chance.
+That is a sharper and more actionable property than a loss percentage, and it
+generalises: **any site in this tree that emits two `NBSend` notifications in a
+row is losing the second one.** Nothing counts them today.
 
-**The actual fix**, not done here: carry the alert on a **notification** rather
-than an `NBSend` over an endpoint. A notification is level-triggered and needs
-no blocked receiver, so it keeps the deadlock-avoidance property that motivated
-`NBSend` in the first place while removing the drop. That is a change to the
-anomaly event transport, and every other `NBSend` on that path deserves the
-same question — this one was found by accident, and nothing was counting the
-others.
+The one spaced send that did drop (1 of 23) has no explanation here. It is real
+— it is absent from the normalised log, not just the raw one — and it is the
+residual worth watching.
+
+### No, this does not justify replacing the transport
+
+The obvious fix — carry the alert on a **notification** plus a shared ring, so
+delivery needs no blocked receiver — was the plan until the numbers came in. It
+would add a notification object and a shared frame to the capability graph, for
+a path measured at 6/6 on the leg that matters. **Not justified by anything
+measured.** What would justify it: a spaced-send loss rate that stays above
+noise across a larger sample, or a data-path drop, neither of which was seen.
+
+### How the instrument lied, which is the part worth keeping
+
+The first three numbers in this investigation — 8%, then 38.9%, then 16.7% —
+were all produced by counting markers with `grep` on the **raw** serial log.
+The serial splices ~200 lines per boot (§9g), and a spliced
+`[anomaly-ext] DNS HIT` does not match a pattern that asks for its prefix. So
+the measuring script was defeated by exactly the defect documented one section
+earlier, by the same person, on the same day, who had just built
+`tools/serial-normalize.py` for it and then did not use it.
+
+Counted on normalised logs, the same runs give 18/18.
+
+**Rule that follows: any measurement that counts serial markers runs on the
+normalised log.** The smoke suite does this now; ad-hoc scripts must too, and
+this is the reason.
 
 ## 10 · FIXED · the WAL journalled content instead of a history
 

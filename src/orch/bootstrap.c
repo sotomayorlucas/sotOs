@@ -855,11 +855,11 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * de canario tiene ~8% de chance de no llegar al motor de anomalia, y
      * queda anotado como tal en docs/known-gaps.md, no disimulado aca.
      *
-     * Consultar DOS entradas distintas da dos chances independientes (~99.4%)
-     * y ademas ejercita dos filas de la tabla en vez de una. Lo que NO hace es
-     * arreglar la perdida: el arreglo de fondo es que el aviso viaje por una
-     * notification (level-triggered, no necesita receptor bloqueado) en vez de
-     * un NBSend sobre endpoint, y eso es otro cambio. */
+     * "Dos chances independientes" era FALSO y lo medi despues: yendo pegados,
+     * el segundo se pierde casi siempre, porque el receptor sigue procesando
+     * el primero. Por eso hay un seL4_Yield() en el medio (ver el loop). Con
+     * el, 18 de 18. Las dos entradas se consultan para ejercitar dos filas de
+     * la tabla, no para ganar redundancia. */
     {
         dns_list_entry_t seeds[2];
         int nseed = dns_list(seeds, 2);

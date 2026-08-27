@@ -59,8 +59,21 @@ void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
      * server's downstream PROMOTE_TIER Call to orch can't be serviced, so it
      * never replies and the data path stalls before the probe's recvfrom.
      * Fire-and-forget keeps the synth DNS reply (already enqueued) flowing. */
-    /* CUANTO PIERDE ESTO, medido: 11 de 12 arranques entregaron el aviso del
-     * canario de bootstrap, uno lo perdio. ~8%.
+    /* CUANTO PIERDE ESTO, medido sobre logs NORMALIZADOS (contar marcadores
+     * sobre el serial crudo da numeros falsos · ver docs/known-gaps.md §9i,
+     * donde eso me dio 8%, 38.9% y 16.7% antes de contar bien):
+     *
+     *   envios espaciados                 22 / 23
+     *   segundo de un par pegado           0 / 2
+     *   el camino de DATOS (interceptor)   6 / 6
+     *
+     * O sea que NO pierde al azar: pierde cuando lo apuran. Dos avisos
+     * seguidos son una entrega y una perdida, porque el receptor sigue
+     * procesando el primero y no volvio a su Recv. Un seL4_Yield() entre los
+     * dos alcanza (18 de 18 con el).
+     *
+     * Eso generaliza: cualquier sitio del arbol que mande DOS NBSend seguidos
+     * esta perdiendo el segundo, y nadie los cuenta.
      *
      * NBSend entrega solo si hay alguien BLOQUEADO en el endpoint en ese
      * instante; si el receptor esta atendiendo otra cosa, el mensaje se cae y
@@ -69,8 +82,12 @@ void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
      * significa que una alerta de canario DNS tiene ~8% de chance de no llegar
      * al motor de anomalia.
      *
-     * El arreglo de fondo no es volver a Call: es que el aviso viaje por una
-     * NOTIFICATION, que es level-triggered y no necesita receptor bloqueado.
-     * Ver docs/known-gaps.md. */
+     * El arreglo de fondo --que el aviso viaje por una NOTIFICATION, que es
+     * level-triggered y no necesita receptor bloqueado-- NO esta justificado
+     * por nada medido: agregaria un objeto de notificacion y un frame
+     * compartido al grafo de capacidades para un camino que da 6/6 en la pata
+     * que importa. Lo que lo justificaria: que la perdida de envios
+     * espaciados se sostenga sobre una muestra mas grande, o una caida en el
+     * camino de datos. Ninguna de las dos se vio. */
     seL4_NBSend(ep, seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 10));
 }
