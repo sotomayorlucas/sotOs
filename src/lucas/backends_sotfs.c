@@ -16,6 +16,9 @@
  */
 
 #include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
+#include <sotos/path_matcher.h>       /* SOTOS_BAIT_AWS_CREDS · el mismo literal
+                                       * que el clasificador de credenciales
+                                       * tiene que reconocer */
 #include <sottrace/trace.h>
 #include <sotfs/graph.h>
 #include "lucas/clock.h"
