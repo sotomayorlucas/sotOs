@@ -3965,12 +3965,51 @@ cadena + copia de 96 bytes + store atomico, sin IPC -- asi que el comentario de
 `fault_loop.c:219` que habla de *"FS IPC that clobbers the IPC MRs"* describe
 algo que `ring_publish` hoy no hace.
 
-**Y una duda honesta sobre el baseline.** El piso de ~8900 ciclos contra el que
-se compara sale de `tools/eval/t5-syscall/RESULTS.md`, medido en otra maquina y
-en otro momento; nada lo recalcula. `docs/v1.0-known-limitations.md` ya avisa que
-"la maquina estaba cargada" para esas cifras. **No esta determinado si ~18000 es
-una regresion o simplemente otro anfitrion.** El paso siguiente que decide eso es
-re-medir el piso aca, no razonar sobre el numero viejo.
+**El piso re-medido aca, y por que el umbral no aplica.** Se re-midio. Cuatro
+arranques, maquina quieta (`load < 0.30` al arrancar cada uno, verificado), sin
+pinneo:
+
+```
+sched_yield   13470   16834   19890   14808
+getpid        14478   16792   19994   14086
+```
+
+Minimo de minimos: **13470**. La referencia es `RESULTS.md:100`, *"official
+baremetal run 20260628T132259Z reported baseline min=**8706** (more
+isolation)"*. O sea ~1.55× el piso documentado.
+
+**La causa es estructural, no una regresion.** Este anfitrion corre KVM
+*adentro* de WSL2/Hyper-V: `systemd-detect-virt` devuelve `wsl` y el flag
+`hypervisor` esta puesto en `/proc/cpuinfo`. Es **virtualizacion anidada**. Y
+`RESULTS.md:113` dice que *"the seL4 fault round-trip is the irreducible ~99%
+floor"* — ese round-trip es exactamente lo que un VM exit anidado encarece.
+El 8706 salio de un *"official bare-metal run, full isolation protocol"*
+(`RESULTS.md:29`) sobre otra CPU; el de aca es un Core Ultra 7 155H bajo WSL2.
+El umbral de 12000 codifica un piso de bare metal y **no se puede alcanzar en un
+anfitrion anidado por construccion**.
+
+La dispersion lo confirma: aun con la maquina quieta el numero va de 13470 a
+19890, 47% de rango. Un bare metal con protocolo de aislamiento no se mueve asi.
+
+Se probo tambien pinneando a los cores 2,3 como hizo `RESULTS.md`: **empeora**
+(22102, 18738, y 29526 con carga). Con 16 cores y un QEMU que necesita mas de
+dos, el pinneo genera contencion en vez de aislamiento. La receta del doc no se
+traslada a esta maquina tal cual.
+
+**Que hace el gate ahora.** Si el anfitrion esta virtualizado, sale **2** (no
+evaluable) en vez de **1** (el producto fallo), imprime el numero igual como
+referencia relativa entre corridas en la misma maquina, y dice que para juzgarlo
+hace falta bare metal con el protocolo de aislamiento. El 12000 sigue siendo el
+umbral correcto — para el anfitrion para el que se escribio.
+
+**Una correccion que me corresponde.** La biseccion con `T5_ELIDE_DISPATCH` que
+hice mas arriba **ya estaba medida en el arbol**: `RESULTS.md:107` registra
+`lucas_dispatch_call | baseline - elide_dispatch | -38 | ~0% (within noise)`
+desde el 2026-06-28, y `RESULTS.md:113` ya concluia que el round-trip del fault
+es el ~99%. Re-derive con dos arranques algo que estaba escrito, por no haber
+leido el documento del baseline antes de empezar a medir. La parte que si era
+nueva es que las dos causas del mensaje del gate son falsas, y el control de
+`getpid`.
 
 **Herramientas que quedan.** El control `getpid_cycles` es permanente en el
 probe. `KEEP_SERIAL=1` conserva el serial del gate: antes lo borraba tambien
