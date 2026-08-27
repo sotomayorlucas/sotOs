@@ -2,8 +2,8 @@
 # grab-inhost.sh — fully-automated REAL capture of Scenario A (in-host payload).
 # Boots sotOs headless (TCG), drives the operator console via QEMU HMP sendkey to
 # run `inject-script /simulated_attacker.py`, captures the live serial (both the
-# malware's stdout AND the operator's [sentinel]/[functor]/[ghost]/[phantom]/[dns]
-# lines), then dumps the postmortem (sotinfo / sentinel-log).  Output → arg1.
+# malware's stdout AND the operator's [anomaly-ext]/[functor]/[silenced]/[synth]/
+# [dns] lines), then dumps the postmortem (sotinfo / anomaly-log).  Output → arg1.
 #
 # This replaces the *representative* scenario-A figure text with REAL captured lines.
 set -uo pipefail
@@ -64,10 +64,21 @@ fi
 sleep 4
 echo "[grab] postmortem: sotinfo"
 typestr "sotinfo"; mon "sendkey ret"; sleep 6
-echo "[grab] postmortem: sentinel-log"
-typestr "sentinel-log"; mon "sendkey ret"; sleep 6
+# EL NOMBRE VIEJO ERA `sentinel-log` Y NO EXISTE MAS. docs/terminology.md:19
+# registra el rename sentinel -> anomaly, incluido el CLI. Este script seguia
+# tipeandolo en la consola del operador, o sea que el postmortem no salia y
+# nadie lo noto porque la captura igual "terminaba".
+echo "[grab] postmortem: anomaly-log"
+typestr "anomaly-log"; mon "sendkey ret"; sleep 6
 
 echo "======== captured deception lines ========"
-LC_ALL=C grep -anE '\[\+\]|\[\!\]|\[\*\] |sentinel-ext|functor|ghost\]|phantom|sotnet|dns\]|tier2|procd\].*PHANTOM|HONEY_READ|inject-script|sotinfo|sentinel-log|stages exercised|TIER2' "$OUT" | tail -120
+# LOS NOMBRES DE ACA SE RENOMBRARON Y ESTE GREP SE QUEDO CON LOS VIEJOS.
+# Cuatro de ellos no existen en el arbol (docs/terminology.md:17,19,20):
+#   sentinel-ext -> anomaly-ext      ghost]  -> silenced]
+#   phantom      -> synth            HONEY_READ -> (no existe)
+# Un grep que busca marcadores retirados no falla: devuelve menos lineas y la
+# captura parece haber salido bien. Por eso la figura de Scenario A quedo
+# mostrando cosas que el producto ya no hace.
+LC_ALL=C grep -anE '\[\+\]|\[\!\]|\[\*\] |anomaly-ext|functor|silenced\]|synth|sotnet|dns\]|tier2|inject-script|sotinfo|anomaly-log|stages exercised|TIER2|canary|cred-access' "$OUT" | tail -120
 echo "======== end · serial: $OUT ($(wc -l < "$OUT") lines) ========"
 kill $QP 2>/dev/null; rm -f "$MON"
