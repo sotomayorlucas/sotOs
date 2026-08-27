@@ -454,6 +454,26 @@ declare -a CHECKS=(
 # El arreglo de fondo es serializar los escritores del serial, y es de otro
 # tamano: hoy imprimen orch, lucas por cada byte de stdout del invitado, y
 # cada PD que tenga algo que decir.
+# EL LOG QUE SE EVALUA ES EL NORMALIZADO; EL CRUDO SIGUE SIENDO LA EVIDENCIA.
+#
+# El serial no tiene arbitraje (§9g): ~230 lineas empalmadas por arranque sobre
+# ~85000, porque seL4_DebugPutChar es una syscall por caracter y tres PDs la
+# llaman por su cuenta. tools/serial-normalize.py reconstruye esas lineas
+# --medido, el 95.5% de los empalmes es texto DESPLAZADO, no perdido-- partiendo
+# donde un marcador aparece a mitad de linea y pegando la continuacion.
+#
+# NO INVENTA TEXTO: solo reordena bytes que ya estaban, asi que no puede hacer
+# pasar un chequeo cuyo marcador no se emitio. Esa es la unica propiedad que lo
+# hace admisible aca, y el bloque de monotonia de mas abajo la verifica EN CADA
+# CORRIDA en vez de confiar en ella.
+NORM="$LOG.norm"
+if python3 "$ROOT/tools/serial-normalize.py" "$LOG" "$NORM" 2>&1; then
+  :
+else
+  echo "[smoke] serial-normalize fallo · se evalua el log crudo" >&2
+  NORM="$LOG"
+fi
+
 pass=0
 # NO EJERCITADO NO ES FALLA, y confundirlos es lo que rompio esta suite.
 #
@@ -481,11 +501,11 @@ for ent in "${CHECKS[@]}"; do
   case "$rest" in
     *"@@"*) pre="${rest##*@@}"; rest="${rest%%@@*}" ;;
   esac
-  if [ -n "$pre" ] && ! grep -qE "$pre" "$LOG"; then
+  if [ -n "$pre" ] && ! grep -qE "$pre" "$NORM"; then
     printf "  ~ %-30s %s (NO EJERCITADO)\n" "$label" "$rest"
     SKIPPED+=("$label")
     skip=$((skip+1))
-  elif grep -qE "$rest" "$LOG"; then
+  elif grep -qE "$rest" "$NORM"; then
     printf "  ✓ %-30s %s\n" "$label" "$rest"
     ((pass++))
   else
@@ -494,6 +514,26 @@ for ent in "${CHECKS[@]}"; do
   fi
 done
 
+# MONOTONIA · el normalizador no puede PERDER un match que el crudo tenia.
+# Si lo pierde, la transformacion es la sospechosa y no el producto, y hay que
+# saberlo en el acto: un arnes que come evidencia es peor que uno que la deja
+# empalmada. Cuesta un grep por patron sobre un archivo que ya esta en cache.
+if [ "$NORM" != "$LOG" ]; then
+  monolost=0
+  for ent in "${CHECKS[@]}"; do
+    r="${ent#*:}"
+    case "$r" in *"@@"*) r="${r%%@@*}" ;; esac
+    if grep -qE "$r" "$LOG" && ! grep -qE "$r" "$NORM"; then
+      echo "  ✗ NORMALIZADOR PERDIO UN MATCH: ${ent%%:*}"
+      monolost=$((monolost+1))
+    fi
+  done
+  if [ "$monolost" -gt 0 ]; then
+    echo "[smoke] tools/serial-normalize.py dejo de ser monotono · NO usarlo"
+    fail=$((fail+monolost))
+  fi
+fi
+
 echo
 echo "──────────────────────────────────────────────"
 echo "Summary: $pass passed, $fail failed, $skip not exercised"
@@ -501,7 +541,7 @@ if [ "$skip" -gt 0 ]; then
   echo "No ejercitados (la corrida no maneja ese camino, no es una falla):"
   printf "  %s\n" "${SKIPPED[@]}" | paste -sd" " -
 fi
-echo "Log saved to: $LOG (will be deleted on exit)"
+echo "Log crudo: $LOG · normalizado: $NORM"
 echo "──────────────────────────────────────────────"
 
 if (( fail == 0 )); then
