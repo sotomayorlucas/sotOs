@@ -34,8 +34,29 @@ PY
 }
 waitfor(){ for i in $(seq 1 "${2:-60}"); do LC_ALL=C grep -qa "$1" "$OUT" 2>/dev/null && return 0; sleep 1; done; return 1; }
 
-echo "[grab] booting headless TCG…"
-timeout 900 qemu-system-x86_64 -m 2048 -display none -accel tcg -cpu max \
+echo "[grab] booting headless KVM…"
+# POR QUE 4096 Y KVM, y no lo que decia antes.
+#
+# Este script booteaba con `-m 2048 -accel tcg`. Las dos cosas estaban mal, y
+# juntas son la razon por la que las figuras "REAL" del README quedaron viejas:
+# nadie podia regenerarlas.
+#
+# LA MEMORIA. docs/known-gaps.md §4 midio el piso: por encima de 2816 MB y en o
+# por debajo de 3072. Con 2048 el arranque no llega, y no falla ruidosamente ·
+# se queda sin el shell y sigue vivo:
+#
+#     [orch] SPAWN_NATIVE 'sotOs-shell' not found (binstore/CPIO)
+#     [root] SPAWN_NATIVE sotOs-shell failed (rc=2) · demo skipped
+#
+# Despues el script espera 600s un shell que nunca va a existir y reporta
+# NO_SHELL, que se lee como "tarda mucho" en vez de "le falta memoria". El resto
+# del arbol usa 4096 en todos lados.
+#
+# EL ACELERADOR. TCG es ~10x mas lento y no aporta nada aca: la captura no mide
+# tiempos, transcribe lineas. Era de antes de que /dev/kvm fuera confiable en
+# esta maquina (ver tools/host/install-kvm-perms.sh). Con KVM la captura entra
+# comoda en el presupuesto en vez de rozarlo.
+timeout 900 qemu-system-x86_64 -m 4096 -display none -enable-kvm -cpu host \
   -serial "file:$OUT" \
   -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
   -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
