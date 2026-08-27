@@ -9,36 +9,12 @@ set -uo pipefail
 PORT="${1:-18022}"; LOG="${2:-/tmp/hp-ssh.log}"
 cd "$(dirname "$0")/.." || exit 2
 
-# PREFLIGHT.  Sin esto el gate acusaba al producto de algo que no hizo.
-#
-# `sshpass` no esta instalado en el entorno de build (bootstrap.sh no lo
-# instala y ONBOARDING.md no lo nombra), y la invocacion de abajo termina en
-# `|| true`.  O sea que el comando fallaba con "command not found", $OUT se
-# quedaba con ese texto, y los cinco greps no matcheaban nada.  Lo que
-# imprimia el gate era:
-#
-#     FAIL  curve25519-sha256 not negotiated
-#     FAIL  did not reach the password prompt
-#
-# Dos acusaciones contra el KEX y el userauth del producto, que estan sanos.
-# Un gate que culpa a un subsistema ajeno cuando lo que falta es una
-# herramienta del host es peor que un gate que no corre: manda a alguien a
-# depurar criptografia que anda.
-#
-# Salida 2 = no se pudo evaluar.  Salida 1 = el producto fallo.  No son lo
-# mismo y este gate no los distinguia.
-command -v sshpass >/dev/null 2>&1 || {
-    echo "[zeta2-gate] SKIP - sshpass no esta instalado."
-    echo "  Fedora: sudo dnf install -y sshpass   Debian/Ubuntu: sudo apt install -y sshpass"
-    echo "  Este gate NO evaluo el producto; no leas su ausencia como un PASS ni como un FAIL."
-    exit 2
-}
-if ! timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$PORT" 2>/dev/null; then
-    echo "[zeta2-gate] SKIP - nada escuchando en 127.0.0.1:$PORT."
-    echo "  Este gate corre CONTRA un sotOs ya booteado; no arranca uno."
-    echo "  Levantalo con 'just run-honeypot' y volve a correrlo."
-    exit 2
-fi
+# Preflight compartido: ver tools/gate-preflight.sh para por que un gate
+# tiene que distinguir 'no pude evaluar' (2) de 'el producto fallo' (1).
+# Este gate acusaba al KEX cuando lo que faltaba era sshpass.
+. "$(dirname "$0")/gate-preflight.sh"
+gate_need_tool sshpass "Fedora: sudo dnf install -y sshpass   Debian: sudo apt install -y sshpass"
+gate_need_port "$PORT" "levantalo con 'just run-honeypot' y volve a correrlo."
 
 echo "[zeta2-gate] sshpass + ssh -v -p $PORT (password auth, single connection) ..."
 OUT="$(sshpass -p deception ssh -v -p "$PORT" \

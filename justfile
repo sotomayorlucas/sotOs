@@ -919,6 +919,7 @@ test:
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
              test-doc-gate-refs \
              test-doc-syscall-count \
+             test-gate-markers \
              test-serial-absent \
              test-sottrace-chain \
              test-sotlibc-unit \
@@ -1262,6 +1263,9 @@ test-doc-gate-refs:
 test-doc-syscall-count:
     python3 tools/test_doc_syscall_count.py
 
+test-gate-markers:
+    python3 tools/test_gate_markers.py
+
 # Los dos gates de SSH estaban citados como evidencia en
 # docs/v1.0-compatibility-matrix.md ("Supported") y en docs/gate-inventory.md,
 # pero NINGUN runner los invocaba: ni receta de just, ni script, ni suite. Un
@@ -1275,6 +1279,25 @@ gate-ssh-shell:
 # evaluar" con "el producto fallo".
 gate-ssh-auth:
     bash tools/ssh-auth-gate.sh
+
+# Verificados contra un arranque vivo el 2026-08-27: los dos en PASS. Fallaban
+# antes por falta de preflight, no por el producto -- ver tools/gate-preflight.sh.
+gate-ssh-kex:
+    bash tools/ssh-kex-gate.sh
+
+# Host-only, sin QEMU. Verificado: PASS 10/0.
+gate-vdso-elf:
+    bash tools/vdso-elf-gate.sh
+
+# Necesita el log de un arranque que haya corrido `real-vfs`; se le pasa por
+# argumento. Sin el sale 2 (no evaluable), no 1.
+gate-real-vfs LOG="/tmp/real-vfs.log":
+    bash tools/real-vfs-gate.sh "{{LOG}}"
+
+# Cuantos gates puede correr alguien y por que camino. Recalcula en vez de
+# confiar en el conteo a mano que quedo escrito en docs/known-gaps.md.
+gate-reachability:
+    python3 tools/gate-reachability.py
 
 test-escape-deny-artifact:
     python3 tools/test_escape_deny_artifact.py

@@ -3768,6 +3768,76 @@ sobrevive al crecimiento del grafo. El arreglo fue dejar de promediar · ver
 generoso: κ ≥ tri ≥ 0 la hacia inalcanzable por construccion, o sea codigo
 muerto demostrable, no una regla sin medir. Se retiro.
 
+## 9k — Los gates sin receta: el numero estaba mal y la podredumbre no estaba donde se esperaba
+
+**Barrido del 2026-08-27.** La deuda estaba anotada como "53 de 96 gates no
+tienen receta en el justfile". Recontado con `just gate-reachability`, que
+calcula alcanzabilidad **transitiva** en vez de buscar el nombre en el justfile:
+
+```
+94 gates · 43 directos, 16 indirectos, 35 huerfanos
+```
+
+Los 16 indirectos no son deuda: un runner que si tiene receta los invoca
+(`scripts/labyrinth-validate.sh` corre cinco, `scripts/v1.0-rc1-validate.sh`
+otros seis). Contarlos como huerfanos inflaba la deuda; contar "sale el nombre
+en el justfile" tambien la subestima al revez, porque un gate nombrado en un
+comentario no se ejecuta nunca. Por eso el conteo ahora es una receta y no un
+numero escrito a mano.
+
+**Lo que se busco y NO estaba.** La hipotesis era que los gates huerfanos
+habrian envejecido contra el producto, como paso con `tools/captures/`, donde
+cuatro marcadores retirados (`sentinel-ext`, `ghost]`, `phantom`, `HONEY_READ`)
+hacian que la captura saliera vacia y pareciera terminada. Se escribieron dos
+chequeos para eso:
+
+| chequeo | alcance | resultado |
+| --- | --- | --- |
+| `just test-gate-markers` | todo `[tag]` que un gate grepea existe en `src/` | **0 de 94** |
+| referencias a archivos | toda ruta que un gate invoca existe | **0 de 94** |
+
+Los cuatro marcadores que el linter marco al principio los emiten sondas bajo
+`tools/` (`blk-cache-probe.py`, `leak_probe.c`, `mcap_probe.c`, `vdso_probe.c`),
+no `src/`; estan en su ALLOW con la razon. **La higiene de renames en los gates
+esta limpia.** Es un resultado negativo y vale escribirlo: la podredumbre de
+nombres era especifica de los scripts de captura, no general del arnes.
+
+**Lo que si estaba: gates que acusan al producto por una precondicion ausente.**
+Tres, todos con la misma forma y todos verdes cuando la precondicion se cumple:
+
+| gate | falta | lo que imprimia |
+| --- | --- | --- |
+| `ssh-auth-gate.sh` | `sshpass` en el host | `FAIL curve25519-sha256 not negotiated` |
+| `ssh-kex-gate.sh` | nada booteado en `:18022` | `FAIL no host key — KEX did not complete (incorrect signature / H mismatch?)` |
+| `real-vfs-gate.sh` | el log que grepea | cinco `FAIL`, uno por marcador |
+
+`real-vfs-gate.sh` ademas decia en su cabecera *"boots, runs `real-vfs`"* y no
+bootea nada: solo grepea. Con el log ausente, `grep` mandaba el error a stderr
+"que nadie mira" y los cinco asserts daban FAIL con forma de defecto de VFS.
+
+La causa comun es que un gate mezclaba dos preguntas en un solo codigo de
+salida. `tools/gate-preflight.sh` las separa: **1 = el producto se porto mal**,
+**2 = no pude evaluar el producto**. Sin esa distincion un rojo no significa
+nada hasta que alguien lea el script; con ella, un 2 nunca miente.
+
+Verificados contra un arranque vivo: `ssh-kex` PASS, `ssh-auth` PASS (los dos en
+el mismo boot), `vdso-elf` PASS 10/0 host-only.
+
+**Lo que queda, dicho como esta.** Los 35 huerfanos restantes **no se
+ejecutaron**. Se clasificaron por precondicion, no por resultado:
+
+- **17 necesitan red del invitado** (apk/apt/egress/pip) — son los mas caros y
+  los que mas probablemente hayan envejecido.
+- **16 necesitan solo un arranque** (wal-tear, wal-torn, wal-blob-truncate,
+  protnone, procfs-live, pid-unify, vdso, vdso-deception, hassh, heap-leak,
+  fastpath, python-repl, shell-output-hole, sotctl-native, ssh-disconnect,
+  tools-fs).
+- **2 necesitan staging de Wine** (`wine-crt`, `wine-prefix-persist`).
+
+No se les agrego receta. Una receta a un gate que nunca se corrio afirma que es
+corrible, y eso todavia no se midio — que es exactamente el error que este
+documento existe para no repetir.
+
 ## Reproducing
 
 ```

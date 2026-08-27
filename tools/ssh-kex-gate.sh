@@ -11,6 +11,15 @@ set -uo pipefail
 PORT="${1:-18022}"; LOG="${2:-/tmp/hp-ssh.log}"
 cd "$(dirname "$0")/.." || exit 2
 
+# Sin esto, con nada booteado, ssh-keyscan no imprime clave y el gate
+# reportaba "no host key - KEX did not complete (incorrect signature / H
+# mismatch?)": una acusacion concreta contra X25519, el encoding del hash
+# de intercambio y la firma RSA, los tres sanos. Contra un boot vivo este
+# gate pasa. Ver tools/gate-preflight.sh.
+. "$(dirname "$0")/gate-preflight.sh"
+gate_need_tool ssh-keyscan "viene con el paquete openssh-clients"
+gate_need_port "$PORT" "levantalo con 'just run-honeypot' y volve a correrlo."
+
 echo "[zeta1-gate] ssh-keyscan -4 -t rsa -p $PORT 127.0.0.1 (single connection) ..."
 KS="$(ssh-keyscan -4 -t rsa -p "$PORT" -T 15 127.0.0.1 2>/tmp/ssh-keyscan.err || true)"
 printf '%s\n' "$KS"
