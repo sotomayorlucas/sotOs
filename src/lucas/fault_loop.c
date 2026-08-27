@@ -100,6 +100,30 @@ static int lucas_exe_is_wine(const lucas_state_t *st) {
 static int g_vm_fault_cap[MAX_VM_FAULT_SLOTS];
 static int g_vm_fault_cap_inited = 0;
 
+/* SIN PROGRESO · el mismo fault, en el mismo lugar, por la misma direccion.
+ *
+ * El cap de 64 de arriba existe y funciona, pero cuenta CUALQUIER fault. Eso
+ * esta bien para los que si progresan --demand paging, mapeo perezoso: cada
+ * uno resuelve algo y el siguiente cae en otro lado-- y es carisimo para los
+ * que no. Medido sobre un crash del loader dinamico de musl: 64 faults con
+ * rip, rsp, rbp, rax, rdi, rsi, rdx y rcx IDENTICOS, o sea 64 reintentos de
+ * una instruccion que ya se sabe que no puede avanzar, con su volcado de
+ * registros cada vez.
+ *
+ * Dos costos, y el segundo importa mas de lo que parece: se come el
+ * presupuesto de tiempo del arranque, y ensucia el log --que es la base de
+ * evidencia de los 56 chequeos de la suite-- con 64 repeticiones de la misma
+ * nada.
+ *
+ * Repetir (rip, addr) exactamente es prueba de que no hubo progreso: si el
+ * handler hubiera resuelto algo, la proxima falla seria en otro lado. Cuatro
+ * seguidas alcanzan para afirmarlo sin arriesgarse a matar a alguien que si
+ * estaba avanzando. */
+#define VM_FAULT_SAME_MAX 4
+static uintptr_t g_vm_fault_same_rip[MAX_VM_FAULT_SLOTS];
+static uintptr_t g_vm_fault_same_addr[MAX_VM_FAULT_SLOTS];
+static int       g_vm_fault_same[MAX_VM_FAULT_SLOTS];
+
 static void ensure_vm_fault_inited(void) {
     if (!g_vm_fault_cap_inited) {
         for (int i = 0; i < MAX_VM_FAULT_SLOTS; ++i)
@@ -125,6 +149,9 @@ static inline void c3_cache_clear(int slot) {
 void lucas_fault_loop_reset_slot(int slot) {
     if (slot >= 0 && slot < MAX_VM_FAULT_SLOTS) {
         g_vm_fault_cap[slot] = VM_FAULT_CAP_INITIAL;
+        g_vm_fault_same[slot]      = 0;
+        g_vm_fault_same_rip[slot]  = 0;
+        g_vm_fault_same_addr[slot] = 0;
     }
     c3_cache_clear(slot);   /* fresh image · drop stale post-syscall byte cache */
     sottrace_reset_slot(slot);
@@ -1052,6 +1079,34 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                 }
             }
             if (!hits) printf("[doom-dbg] no paddr alias found in scanned ranges\n");
+        }
+    }
+
+    /* Ver VM_FAULT_SAME_MAX arriba: (rip, addr) repetidos = no hay progreso. */
+    if (slot >= 0 && slot < MAX_VM_FAULT_SLOTS) {
+        if ((uintptr_t)mr0 == g_vm_fault_same_rip[slot] &&
+            (uintptr_t)mr1 == g_vm_fault_same_addr[slot]) {
+            g_vm_fault_same[slot]++;
+        } else {
+            g_vm_fault_same[slot]      = 1;
+            g_vm_fault_same_rip[slot]  = (uintptr_t)mr0;
+            g_vm_fault_same_addr[slot] = (uintptr_t)mr1;
+        }
+        if (g_vm_fault_same[slot] >= VM_FAULT_SAME_MAX) {
+            printf("[lucas] SIN PROGRESO · slot=%d pid=%d · %d faults seguidos en "
+                   "faultIP=0x%lx addr=0x%lx · reintentar no puede resolverlo, "
+                   "suspendiendo\n",
+                   st->slot_index, st->synthetic_pid, g_vm_fault_same[slot],
+                   (unsigned long)mr0, (unsigned long)mr1);
+            seL4_TCB_Suspend(st->client_tcb);
+            {
+                extern void lucas_threads_suspend_all(lucas_state_t *);
+                lucas_threads_suspend_all(st);
+            }
+            st->exited    = 1;
+            st->exit_code = 139;   /* SIGSEGV, igual que el cap generico */
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return 1;
         }
     }
 

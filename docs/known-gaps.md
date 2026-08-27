@@ -2842,12 +2842,31 @@ not to be trusted: `[gnu]` and `[glibc]` lines interleave (two PDs, §9g), so
 attributing by reading is exactly what cannot be done here. That attribution is
 the next measurement, not a conclusion.
 
-**Two · there is no fault-loop cap.** The same fault repeats **64 times** with
-identical registers: orch resumes the thread at the instruction that just
-faulted, forever. Grepping for a fault counter in `fault_loop.c` / `dispatch.c`
-returns nothing. A sotbox that cannot make progress burns the boot's time budget
-and floods the log instead of being terminated and named. This is the more
-generic of the two, and the one an audience would experience as "it hung".
+**Two · ~~there is no fault-loop cap~~ — WRONG, and the way it was wrong is
+worth more than the claim.** There is one: `VM_FAULT_CAP_INITIAL = 64`
+(`lucas/fault_loop.c:99`), and at zero it suspends the client with
+`exit_code = 139` and a clear line. The 64 faults plus one `code=139` were the
+cap **working**. The absence was asserted from `grep fault_count|faults++|
+MAX_FAULT` returning nothing — a search by NAME, which is exactly the mistake
+this tree already has a note about.
+
+What *is* true: the cap counts **any** fault. That is right for faults that
+make progress — demand paging, lazy mapping: each one resolves something and
+the next lands elsewhere — and expensive for faults that do not. Here all 64
+had identical `rip`, `rsp`, `rbp`, `rax`, `rdi`, `rsi`, `rdx` and `rcx`: 64
+retries of an instruction already known to be stuck, each with its register
+dump.
+
+Repeating `(rip, addr)` exactly is proof of no progress: had the handler
+resolved anything, the next fault would land elsewhere. `fault_loop.c` now
+declares no-progress after **4** identical faults and suspends with the same
+`139`, naming the address. Four, not one, so a box that genuinely was
+advancing does not get killed for a coincidence. The 64-cap stays for the
+progressing case.
+
+The saving is not cosmetic: the log is the evidence base for 56 smoke checks,
+and 60 lines of the same nothing is 60 more chances for a splice to land on
+something that mattered.
 
 ### What was done
 
@@ -2857,7 +2876,7 @@ rebuild is expensive — and it does not hide the faults: it explains they are n
 its own. A demo that reports INCOMPLETE for something it does not demonstrate is
 worse than useless in front of an audience.
 
-Neither defect above is fixed.
+The loader fault itself is not fixed, and its attribution is still open.
 
 ## 10 · FIXED · the WAL journalled content instead of a history
 
