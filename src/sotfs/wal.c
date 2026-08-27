@@ -1002,10 +1002,19 @@ void sotfs_wal_flush(void) {
      * WHAT THIS DOES AND DOES NOT BUY, because the distinction matters: the
      * data now reaches the device, which for QEMU over a raw file means the
      * HOST page cache. That survives the guest dying -- a kill, a panic, a
-     * simreboot -- which is the case this box actually faces. It does NOT
-     * survive the host losing power; that needs VIRTIO_BLK_T_FLUSH, which needs
-     * the feature bit negotiated at init (storage_virtio_blk.c writes 0 to
-     * Guest Features today). Separate change, stated rather than half-done. */
+     * simreboot -- which is the case this box actually faces.
+     *
+     * LO QUE DECIA ACA Y ESTA MEDIDO AL REVES: "no sobrevive un corte de luz
+     * del host; para eso hace falta VIRTIO_BLK_T_FLUSH". Justamente porque
+     * storage_virtio_blk.c manda features=0, QEMU apaga el write cache del
+     * host y cada escritura baja al plato -- medido, 11x el costo por
+     * escritura contra cache=unsafe (docs/known-gaps.md 9f, y fijado por
+     * `just gate-blk-durability`). El WAL SI sobrevive un corte de luz.
+     *
+     * Lo que no lo sobrevive es otra cosa, y esta un nivel mas arriba: los
+     * bytes que un BLKMAP nombra viven sucios en el cache de bloques hasta
+     * ESTE flush, mientras el record que los promete ya bajo. Ver los
+     * contadores de abajo. */
     extern void sotfs_blk_flush(void);
     sotfs_blk_flush();
     g_storage.ops->flush(g_storage.backend_state);
@@ -1016,6 +1025,16 @@ void sotfs_wal_flush(void) {
     if (g_full_drops)
         printf("[wal] PERSISTENCE OFF · %u record(s) dropped since the WAL "
                "filled · this flush guarantees nothing for them\n", g_full_drops);
+
+    /* El hueco de ordenamiento, en numeros. `pendientes` son los bloques que
+     * un BLKMAP prometio estando todavia sucios en RAM: durante esa ventana el
+     * WAL afirmaba durablemente bytes que el disco no tenia. Este flush la
+     * cierra para todos ellos; el numero dice cuan grande fue. */
+    if (g_blkmap_named)
+        printf("[wal] orden · %u bloque(s) nombrados por BLKMAP, %u seguian "
+               "sucios al journalar (%u%%) · este flush los baja\n",
+               g_blkmap_named, g_blkmap_pending,
+               (unsigned)((g_blkmap_pending * 100u) / g_blkmap_named));
 }
 
 /* sotfs_wal_kind_t → short name (for the replay export). */
@@ -1267,11 +1286,38 @@ void sotfs_wal_log_unlinkp(uint64_t tx, const char *path) {
            wal_drop_tag(wrc), (unsigned long)tx, r.name);
 }
 
+/* EL HUECO DE ORDENAMIENTO, contado en vez de razonado.
+ *
+ * Un BLKMAP dice "el archivo X, offset Y, vive en el bloque Z, y Z YA TIENE
+ * esos bytes" (ver el comentario de sotfs_attach_block en graph.h). El record
+ * baja al plato en el append: wal_append escribe por
+ * g_storage.ops->write_block, salteandose el cache de bloques. Los bytes, en
+ * cambio, los dejo sotfs_blk_write sucios en RAM (blkdev.c) y no bajan hasta
+ * el proximo sotfs_blk_flush, que corre en tres boundaries y nada mas.
+ *
+ * O sea que entre los dos hay una ventana en la que el WAL promete
+ * DURABLEMENTE bytes que no existen en el disco. Un corte de luz ahi no deja
+ * un frame torn --el record esta entero y valida-- deja un replay que
+ * reengancha un bloque con lo que hubiera antes. Silencioso.
+ *
+ * Estos contadores dicen cuan real es. Se reportan en sotfs_wal_flush, que es
+ * el unico lugar del archivo que afirma ser una frontera de durabilidad. */
+static uint32_t g_blkmap_named;    /* bloques nombrados por un BLKMAP */
+static uint32_t g_blkmap_pending;  /* ...que al journalar seguian sucios */
+
 void sotfs_wal_log_blkmap(uint64_t tx, const char *path,
                           const sotfs_wal_blkmap_ent_t *ents, uint32_t n) {
     if (path == NULL || ents == NULL || n == 0) return;
     const uint32_t esz = (uint32_t)sizeof(*ents);
     uint32_t done = 0, recs = 0, dropped = 0;
+
+    {
+        extern int sotfs_blk_dirty(int blk);
+        for (uint32_t i = 0; i < n; ++i) {
+            g_blkmap_named++;
+            if (sotfs_blk_dirty(ents[i].disk_blk)) g_blkmap_pending++;
+        }
+    }
 
     /* SPLIT, do not truncate.  Every other emitter in this file clamps at
      * SOTFS_WAL_MAX_BLOB and then reports the UNCLAMPED length, so the log says

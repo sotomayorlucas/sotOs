@@ -45,6 +45,21 @@ int  sotfs_blk_write(int blk, const void *buf);
 /* Flush all dirty cache slots + the bitmap to the backend. */
 void sotfs_blk_flush(void);
 
+/* ¿Los bytes de este bloque estan todavia SOLO en RAM?
+ *
+ * 1 = el bloque esta en el cache y sucio, o sea que el device no los vio.
+ * 0 = o esta limpio, o no esta en el cache (en los dos casos ya bajaron).
+ *
+ * Existe por una razon concreta y no por completitud de la API: el WAL
+ * journala un BLKMAP que dice "el archivo X, offset Y, vive en el bloque Z, y
+ * Z YA TIENE esos bytes". Ese record baja al plato en el mismo append
+ * (wal_append escribe por g_storage.ops->write_block, salteandose este
+ * cache). Los bytes, en cambio, se quedan aca sucios hasta el proximo
+ * sotfs_blk_flush. Con este predicado se puede MEDIR cuantas veces el WAL
+ * promete durablemente bytes que todavia no existen en el disco, en vez de
+ * razonarlo. */
+int  sotfs_blk_dirty(int blk);
+
 /* Counts for statfs/df (no scan). */
 uint64_t sotfs_blk_total(void);
 uint64_t sotfs_blk_used(void);

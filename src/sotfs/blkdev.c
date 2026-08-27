@@ -276,6 +276,14 @@ int sotfs_blk_read(int blk, void *buf) {
     return 0;
 }
 
+/* Ver el comentario largo en blkdev.h: esto existe para poder medir el hueco
+ * de ordenamiento entre el record del WAL y los bytes que nombra. */
+int sotfs_blk_dirty(int blk) {
+    if (blk <= 0) return 0;
+    cache_slot_t *s = cache_find(blk);
+    return (s != NULL && s->dirty) ? 1 : 0;
+}
+
 int sotfs_blk_write(int blk, const void *buf) {
     if (blk <= 0 || (uint64_t)blk > g_total_blocks || !buf) return -22;
     int present;
