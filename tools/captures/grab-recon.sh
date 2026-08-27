@@ -17,7 +17,7 @@ rm -f "$SLOG" "$CLOG"; : > "$SLOG"; : > "$CLOG"
 
 waitfor(){ for i in $(seq 1 "${2:-60}"); do LC_ALL=C grep -qaE "$1" "$SLOG" 2>/dev/null && return 0; sleep 1; done; return 1; }
 
-echo "[recon] booting headless TCG · hostfwd :$P443→443 :$P22→22 :$P80→80 …"
+echo "[recon] booting headless KVM · hostfwd :$P443→443 :$P22→22 :$P80→80 …"
 # POR QUE 4096 Y KVM, y no lo que decia antes.
 #
 # Este script booteaba con `-m 2048 -accel tcg`. Las dos cosas estaban mal, y

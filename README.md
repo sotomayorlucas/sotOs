@@ -142,11 +142,10 @@ flips F₀→F₁→F₂ silently, writes evaporate, and canary files serve fabr
 > serve the bait from the root and the classifier did not cover it. Both were
 > fixed the same day the figure was refreshed.
 
-![Scenario A — in-host payload LIVE CAPTURE](docs/captures/scenario-A-inhost-REAL.svg)
+![Scenario A — in-host payload LIVE CAPTURE](docs/captures/scenario-A-inhost-REAL.png)
 
-<sub>Re-captured 2026-08-27 from a live KVM boot (`tools/captures/grab-inhost.sh`).
-The `.png` beside it is from the older capture and has not been regenerated · this
-environment has no `rsvg-convert`/`inkscape`. The SVG is the current one.</sub>
+<sub>Re-captured 2026-08-27 from a live KVM boot · `tools/captures/grab-inhost.sh`,
+then `rsvg-convert -z 2` on the SVG it emits. Both files are current.</sub>
 
 ### Scenario B — external recon
 
