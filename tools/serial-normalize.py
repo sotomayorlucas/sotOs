@@ -73,6 +73,27 @@ SPLICE = re.compile(r'(?<=[^\s])(\[[a-z][a-z0-9-]*\] )')
 NEW_RECORD = re.compile(r'^\s*(\[[a-z][a-z0-9-]*\]|sotos>|[|│])')
 
 
+# Un marcador DECAPITADO: la linea arranca con "tag] " y sin el "[". Solo puede
+# venir de "[tag] " con el corchete comido por un empalme · ningun emisor del
+# arbol imprime un "]" suelto al principio de una linea.
+BEHEADED = re.compile(r'^([a-z][a-z0-9-]*\] )')
+
+
+def repair_head(line):
+    """Devuelve (linea, 1) si le devolvio el corchete inicial.
+
+    ES EL UNICO LUGAR DONDE ESTE SCRIPT AGREGA UN BYTE, y por eso la condicion
+    es tan estrecha. No es invencion: un "tag] " al principio de una linea
+    determina univocamente el "[" que le falta, porque ningun emisor imprime un
+    "]" suelto ahi. Existe porque tres veces en dos dias un chequeo se cayo por
+    exactamente esto --el marcador entero presente, menos el corchete-- y
+    parchear el patron de a uno no cierra la clase.
+    """
+    if BEHEADED.match(line):
+        return "[" + line, 1
+    return line, 0
+
+
 def normalize(lines, lookahead=8):
     """Devuelve (lineas_normalizadas, n_partidas, n_unidas).
 
@@ -137,6 +158,17 @@ def main():
 
     data = io.open(src, encoding="utf-8", errors="replace").read()
     lines = data.split("\n")
+
+    # LA REPARACION VA PRIMERO, y el orden no es cosmetico: una linea
+    # decapitada (`tag] ...`) NO parece un registro nuevo, asi que el pase de
+    # abajo la tomaria por la continuacion de otra y se la comeria. Repararla
+    # antes la devuelve a ser lo que es. Costo de haberlo hecho al reves: el
+    # chequeo que motivo esto seguia sin matchear y el contador decia 0.
+    repaired = 0
+    for k in range(len(lines)):
+        lines[k], r = repair_head(lines[k])
+        repaired += r
+
     out, split_n, joined_n = normalize(lines)
 
     text = "\n".join(out)
@@ -147,7 +179,8 @@ def main():
 
     sys.stderr.write(
         "[serial-normalize] %d lineas -> %d · %d empalme(s) partido(s) · "
-        "%d continuacion(es) unida(s)\n" % (len(lines), len(out), split_n, joined_n))
+        "%d continuacion(es) unida(s) · %d marcador(es) decapitado(s)\n"
+        % (len(lines), len(out), split_n, joined_n, repaired))
 
 
 if __name__ == "__main__":
