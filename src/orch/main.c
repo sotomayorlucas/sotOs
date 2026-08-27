@@ -1137,8 +1137,9 @@ done:
  *   1. Tier-0e (FUNCTOR_TIER_EGRESS · is_egress=true) resolving example.com —
  *      the authorised real forward out the wire.
  *   2. a NORMAL (non-egress) sotbox resolving the canary domain
- *      malicious-c2.example — the hermetic DNS-intercept synth answers it
- *      (= 10.0.2.15) WITHOUT touching the real wire.
+ *      cdn-edge-telemetry.net — the hermetic DNS-intercept synth answers it
+ *      (= 10.0.2.15) WITHOUT touching the real wire.  El nombre TIENE que
+ *      estar en la tabla de sotnet/dns.c; ver la nota en A_CANARY abajo.
  * Same orch contract as gitdemo: spawn one fresh sotbox per step under its own
  * fault loop, reply to sotShell first.  Each spawn reuses pool slot 0. */
 
@@ -1183,10 +1184,25 @@ static void orch_handle_egress_dns(void)
      * internet needed).  Keeping it ahead of the real-forward leg guarantees
      * the canary assertions + `handler DONE` land in the headless boot window
      * even when there is no egress connectivity. */
-    static const char *const A_CANARY[] = { "dnsprobe", "malicious-c2.example", NULL };
-    printf("[egress-dns] === Tier-2 dnsprobe malicious-c2.example (canary synth) ===\n");
+    /* EL DOMINIO TIENE QUE ESTAR EN LA TABLA DE sotnet/dns.c:140-145.
+     *
+     * Estaba "malicious-c2.example", y ese nombre lo borro el rename de los
+     * senuelos --dns.c:136-139 explica por que: un canario que se llama
+     * "malicious-c2" deletrea la trampa--. Con un dominio que no esta en la
+     * tabla, dns_lookup_quiet falla, el interceptor se cae al camino de
+     * forward real, [dns-intercept] no se imprime y dns_lookup_audit no corre.
+     * O sea que la pata del canario de este gate no probaba NADA, y encima es
+     * el unico lugar del arbol que ejercita el camino de datos " + MID + " el que
+     * pisaria un atacante de verdad. Medido: cero [dns-intercept] en cinco
+     * arranques completos.
+     *
+     * Sin punto final a proposito: dnsprobe arma el paquete por etiquetas y
+     * dns_parse_qname reconstruye el nombre agregando el "." de cada una, asi
+     * que lo que llega a la tabla ya termina en punto. */
+    static const char *const A_CANARY[] = { "dnsprobe", "cdn-edge-telemetry.net", NULL };
+    printf("[egress-dns] === Tier-2 dnsprobe cdn-edge-telemetry.net (canary synth) ===\n");
     (void)egress_dns_run(A_CANARY, /*tier=*/2, /*trusted=*/false,
-                         "malicious-c2.example (Tier-2 canary synth)");
+                         "cdn-edge-telemetry.net (Tier-2 canary synth)");
 
     /* 2 · Tier-0e REAL forward (example.com → 1.1.1.1) is deliberately NOT run in
      * the unconditional boot demo.  It is a network-dependent operation: with no
