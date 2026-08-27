@@ -914,6 +914,7 @@ smoke:
 test:
     set +e; failed=""; pass=0; total=0; \
     for t in test-entropy-unit test-elf-validate-unit test-curvature-unit \
+             test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
              test-doc-gate-refs \
@@ -989,6 +990,23 @@ test-inbound-http-unit:
 # the algorithm safe to tune: the oracle does not move when production does.
 # There was no test for this at all, and the curvature score is what the
 # ransomware / lateral-movement detector fires on.
+# El clasificador de paths sensibles, en host. No tenia NINGUN test, y su
+# propio header dice "Helpers exposed for testing".
+#
+# Importa mas que un test cualquiera: este clasificador decide si leer un
+# archivo produce una senal, asi que un agujero no rompe nada visible · deja
+# de haber evidencia, que en un honeypot es la peor forma de fallar. Habia
+# uno: un comentario afirmaba que la regla /canary-* cubria /honey-aws-creds,
+# y no lo cubre. Cero eventos cred-access por arranque, con la credencial
+# trampa instalada y legible sin producir senal alguna.
+#
+# El caso de la carnada esta escrito para caer si alguien deshace el arreglo:
+# verificado contra el mutante (revertir el fix da 2 fallas, no 0).
+test-path-matcher-unit:
+    cc -std=c11 -Wall -Wextra -I include src/lucas/path_matcher.c \
+       src/test/path_matcher_host/test_path_matcher.c -o /tmp/test_path_matcher
+    /tmp/test_path_matcher
+
 test-curvature-unit:
     cc -std=c11 -Wall -Wextra -I include src/sotfs/graph.c src/sotfs/graph_curvature.c \
        src/sotfs/blkdev.c src/sotos/string.c \

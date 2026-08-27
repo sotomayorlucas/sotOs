@@ -18,6 +18,16 @@ bool sotos_path_is_persistence_sensitive(const char *path);
  * only counts at Tier 2. */
 bool sotos_path_is_cred_sensitive(const char *path);
 
+/* La credencial TRAMPA que instala la decepcion (backends_sotfs.c).
+ *
+ * Vive aca, y no como literal en dos archivos, porque la ultima vez que el
+ * nombre y el clasificador se separaron nadie se entero: el clasificador
+ * afirmaba en un comentario que la regla de prefijo /canary- cubria este
+ * archivo, y no lo cubre. Resultado medido: cero eventos cred-access en un
+ * arranque completo. Si el nombre cambia, que rompa la compilacion del otro
+ * lado en vez de apagar la senal en silencio. */
+#define SOTOS_BAIT_AWS_CREDS "/honey-aws-creds"
+
 /* Helpers exposed for testing. */
 bool sotos_path_has_suffix(const char *path, const char *suffix);
 bool sotos_path_starts_with(const char *path, const char *prefix);

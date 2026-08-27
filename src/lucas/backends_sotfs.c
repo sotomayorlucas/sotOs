@@ -591,7 +591,10 @@ static void lazy_init(void)
         "aws_access_key_id = AKIA5XK7QJ3NVB8TQ9RT\n"
         "aws_secret_access_key = aB3kPq7Xz1nMv5RsT9uWp2YdGf8HjKlN0QcErZxV\n"
         "region = us-east-1\n";
-    lucas_sotfs_install("/honey-aws-creds", aws_creds, strlen(aws_creds));
+    /* El nombre sale de path_matcher.h a proposito: es el mismo literal que
+     * el clasificador de credenciales tiene que reconocer, y la vez que se
+     * separaron la senal se apago sin que nadie lo notara. */
+    lucas_sotfs_install(SOTOS_BAIT_AWS_CREDS, aws_creds, strlen(aws_creds));
 
     const char *readme =
         "S3 backup rotation: prod-db snapshots → s3 nightly via cron (see runbook).\n"

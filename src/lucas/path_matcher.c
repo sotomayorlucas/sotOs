@@ -62,9 +62,29 @@ bool sotos_path_is_cred_sensitive(const char *path) {
     for (int i = 0; exact[i]; i++)
         if (strcmp(path, exact[i]) == 0) return true;
 
-    /* 2. Canary mount (vfs aliases /canary-* to the sotfs canary install ·
-     * includes /honey-aws-creds). */
+    /* 2. La carnada que instala la decepcion.
+     *
+     * EL COMENTARIO QUE HABIA ACA AFIRMABA UNA COBERTURA QUE NO EXISTE.
+     * Decia que la regla de prefijo /canary- "incluye /honey-aws-creds".
+     * No lo incluye: /honey-aws-creds no empieza con /canary-. El alias del
+     * vfs (vfs.c:53-68) redirige los paths /canary-* al mount de sotfs, y su
+     * PROPIO comentario aclara que /honey-aws-creds "resuelve directo sin
+     * reescribir" · o sea que conserva su nombre y nunca pasa por el
+     * prefijo. Dos comentarios correctos por separado que juntos afirmaban
+     * algo falso.
+     *
+     * Lo que costo, medido: CERO eventos cred-access en un arranque
+     * completo, incluido el paso del demo que hace
+     * `grep aws_access /tmp/honey-aws-creds`. El archivo de credenciales
+     * trampa del honeypot --el que backends_sotfs.c:585-594 llena con
+     * claves AKIA de aspecto real-- se podia leer sin producir ninguna
+     * senal. La carnada estaba puesta y el anzuelo no estaba atado.
+     *
+     * Se cubren las dos formas porque el arbol usa las dos: la caja lo abre
+     * en la raiz de sotfs y el demo del operador lo lee por /tmp. */
     if (sotos_path_starts_with(path, "/canary-")) return true;
+    if (strcmp(path, SOTOS_BAIT_AWS_CREDS) == 0) return true;
+    if (strcmp(path, "/tmp" SOTOS_BAIT_AWS_CREDS) == 0) return true;
 
     /* 3. SSH / cloud key material. */
     if (sotos_path_starts_with(path, "/root/.ssh/")) return true;
