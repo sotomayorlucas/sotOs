@@ -3906,6 +3906,77 @@ FAIL.
 Quedan **19 huerfanos**: 17 que necesitan red del invitado y 2 de staging de
 Wine. No se ejecutaron.
 
+## 9l — fastpath: las dos causas que el gate nombraba son falsas
+
+`just gate-fastpath` falla de verdad y de forma reproducible. Lo que decia sobre
+POR QUE fallaba no se sostiene.
+
+**El sintoma.** `sched_yield` cuesta muy por encima del presupuesto de 12000
+ciclos. Ocho corridas, minimo sobre 10000 iteraciones cada una:
+
+```
+15898  15824  16230  15522  14116  14370  17628  18186
+```
+
+El veredicto FAIL es estable en todas. El numero se mueve ~13% entre corridas
+(13.7k a 19.3k contando las de bisección), asi que las tres primeras "1.3% de
+dispersion" eran tres corridas seguidas, no la variacion real.
+
+**El mensaje del gate ofrecia dos causas y no podia elegir:** *"fast-path not
+active or seL4_Yield not skipped"*. Las dos estan medidas como falsas.
+
+*Primera: no es el `seL4_Yield()`.* Se agrego un CONTROL al probe. `getpid`
+(sysno 39) esta en el mismo conjunto `lucas_is_trivial_syscall()`, toma el mismo
+atajo con las mismas condiciones, y lo unico que NO hace es el `seL4_Yield()`
+que `lucas_sys_sched_yield` emite cuando `n_threads != 0`. Cronometrar los dos
+en el mismo arranque separa las dos explicaciones. Resultado:
+
+```
+sched_yield_cycles=15522  getpid_cycles=15826
+sched_yield_cycles=18186  getpid_cycles=19328
+```
+
+Van juntos. `getpid` no llama a `seL4_Yield` nunca y cuesta lo mismo.
+
+*Segunda: el atajo SI se toma.* Con `-DLUCAS_FASTPATH_DIAG` (apagado por
+defecto, `src/lucas/fault_loop.c`), en el `faultip` del probe:
+
+```
+[fastpath-diag] sysno=24 n_threads=0 n_pending=0 faultip=0x400275
+                is_dynamic=0 fp_in_text=1 TAKEN=1
+```
+
+`0x400275` es el probe: `fastpath_probe.bin` carga en `0x400000` con entry
+`0x400240`. Las cuatro condiciones se cumplen y el atajo se ejecuta.
+
+**Y no es el dispatch.** Bisecado con el toggle `T5_ELIDE_DISPATCH` que ya
+existia en el arbol, o sea con `lucas_dispatch_call` elidido por completo:
+
+```
+sched_yield_cycles=18910  getpid_cycles=18860
+```
+
+Sin mejora. El dispatch no aporta nada al costo.
+
+**Lo que queda, sin determinar.** Adentro del atajo sobreviven el round-trip del
+fault de seL4, `WriteRegisters`, el `Reply`, y el `trace_emit_enter` que corre
+antes que todo (`fault_loop.c`). Ese emit es memoria pura -- `memset` + fold de
+cadena + copia de 96 bytes + store atomico, sin IPC -- asi que el comentario de
+`fault_loop.c:219` que habla de *"FS IPC that clobbers the IPC MRs"* describe
+algo que `ring_publish` hoy no hace.
+
+**Y una duda honesta sobre el baseline.** El piso de ~8900 ciclos contra el que
+se compara sale de `tools/eval/t5-syscall/RESULTS.md`, medido en otra maquina y
+en otro momento; nada lo recalcula. `docs/v1.0-known-limitations.md` ya avisa que
+"la maquina estaba cargada" para esas cifras. **No esta determinado si ~18000 es
+una regresion o simplemente otro anfitrion.** El paso siguiente que decide eso es
+re-medir el piso aca, no razonar sobre el numero viejo.
+
+**Herramientas que quedan.** El control `getpid_cycles` es permanente en el
+probe. `KEEP_SERIAL=1` conserva el serial del gate: antes lo borraba tambien
+cuando fallaba, o sea que el rojo llegaba sin nada para mirar y la unica forma
+de diagnosticarlo era editar el gate -- que es exactamente lo que costo esto.
+
 ## Reproducing
 
 ```

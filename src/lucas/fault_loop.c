@@ -275,12 +275,49 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * path for the cheapest syscalls (T5 microbench).  Anything outside this exact shape
          * — multi-thread, wine, a pending signal, an out-of-text site — falls through to the
          * full path below (TCB-by-RSP identification, msyscall detector, signal delivery). */
+        /* Diagnostico de una sola vez por arranque.  El gate de fastpath sabe
+         * decir que sched_yield cuesta ~15900 ciclos contra un presupuesto de
+         * 12000, pero su mensaje ofrece DOS causas ("fast-path not active or
+         * seL4_Yield not skipped") y no puede elegir entre ellas.  Esto imprime
+         * los valores que deciden, una vez, en la primera syscall trivial: una
+         * linea por arranque no mueve el minimo sobre 10000 iteraciones. */
         if (st->n_threads == 0 && st->n_pending == 0 &&
             lucas_is_trivial_syscall(sysno) && !lucas_exe_is_wine(st)) {
             int fp_in_text = (mr_faultip >= 0x00400000UL && mr_faultip < 0x01300000UL);
             if (!fp_in_text && st->is_dynamic &&
                 mr_faultip >= LUCAS_DYN_BIN_BASE && mr_faultip < LUCAS_DYN_BRK_BASE)
                 fp_in_text = 1;
+#ifdef LUCAS_FASTPATH_DIAG
+            /* ── DIAGNOSTICO · APAGADO POR DEFECTO ───────────────────────────
+             * Compilar con -DLUCAS_FASTPATH_DIAG.  Imprime, para las primeras
+             * tres sched_yield, los valores que DECIDEN si se toma el atajo.
+             *
+             * Existe porque el mensaje de FAIL de tools/fastpath-gate.sh ofrece
+             * dos causas -- "fast-path not active or seL4_Yield not skipped" --
+             * y no puede elegir entre ellas.  Medido con esto, LAS DOS SON
+             * FALSAS: sale n_threads=0 n_pending=0 fp_in_text=1 TAKEN=1 con
+             * faultip=0x400275, que es el probe.  El atajo se toma y el Yield
+             * se saltea, y aun asi cuesta ~18000 ciclos.
+             *
+             * Va acotado a sched_yield (24) porque getpid lo llama medio
+             * sistema y el contador se consumia antes de que arrancara el
+             * probe.  Y va DESPUES de resolver fp_in_text, incluido el rescate
+             * por rango dinamico: una version anterior lo imprimia antes y
+             * mostraba solo el primer chequeo, que para un binario dinamico da
+             * in_text=0 aunque el fallback lo rescate.  Miraba un numero que no
+             * era el que decidia. */
+            if (sysno == 24) {
+                static int fp_diag_n = 0;
+                if (fp_diag_n < 3) {
+                    fp_diag_n++;
+                    printf("[fastpath-diag] sysno=24 n_threads=%d n_pending=%d "
+                           "faultip=0x%lx is_dynamic=%d fp_in_text=%d TAKEN=%d\n",
+                           (int)st->n_threads, (int)st->n_pending,
+                           (unsigned long)mr_faultip, st->is_dynamic ? 1 : 0,
+                           fp_in_text, fp_in_text);
+                }
+            }
+#endif
             if (fp_in_text) {
 #ifdef T5_ELIDE_DISPATCH
                 /* ── T5 MEASUREMENT TOGGLE · DEFAULT OFF ────────────────────────────────────

@@ -30,9 +30,17 @@ cd "$REPO"
 SERIAL_LOG="$(mktemp /tmp/sotos-fastpath-serial.XXXXXX)"
 QPID=0
 
+# KEEP_SERIAL=1 conserva el serial. Sin esto el gate BORRA su unica evidencia
+# tambien cuando FALLA, asi que el rojo llega sin nada que mirar y la unica
+# forma de diagnosticarlo es editar el gate. Diagnosticar el FAIL de ciclos
+# costo exactamente eso.
 cleanup() {
     [ "$QPID" -gt 0 ] && kill "$QPID" 2>/dev/null || true
-    rm -f "$SERIAL_LOG"
+    if [ "${KEEP_SERIAL:-0}" = "1" ]; then
+        echo "[fastpath-gate] serial conservado en $SERIAL_LOG"
+    else
+        rm -f "$SERIAL_LOG"
+    fi
 }
 trap cleanup EXIT
 
@@ -123,7 +131,21 @@ else
     elif [ "$CYC" -lt 12000 ]; then
         echo "PASS · sched_yield_cycles=${CYC} < 12000 (fast-path — seL4_Yield skipped for n_threads==0)"
     else
-        echo "FAIL · sched_yield_cycles=${CYC} >= 12000 (fast-path not active or seL4_Yield not skipped)"
+        # NO VUELVAS A ESCRIBIR LAS DOS CAUSAS VIEJAS. Este mensaje decia
+        # "fast-path not active or seL4_Yield not skipped" y las dos estan
+        # MEDIDAS COMO FALSAS (docs/known-gaps.md §9l):
+        #   · con -DLUCAS_FASTPATH_DIAG sale TAKEN=1 en el faultip del probe
+        #   · getpid, que nunca llama a seL4_Yield, cuesta lo mismo
+        #   · elidiendo lucas_dispatch_call entero no cambia nada (18910/18860)
+        # Lo que queda adentro es el round-trip del fault + WriteRegisters +
+        # Reply + el emit de sottrace, y NO esta determinado si ~18000 contra
+        # los ~8900 documentados es una regresion o simplemente otra maquina:
+        # ese 8900 vive en un doc, se midio en otro lado, y nada lo recalcula.
+        echo "FAIL · sched_yield_cycles=${CYC} >= 12000 · el atajo SI se toma (medido)"
+        echo "       causa NO determinada · ver docs/known-gaps.md §9l"
+        echo "       compara con getpid_cycles de la misma linea: si van juntos no es"
+        echo "       sched_yield, es el costo del camino entero"
+        echo "       para mirar: KEEP_SERIAL=1 y compilar con -DLUCAS_FASTPATH_DIAG"
         FAIL=1
     fi
 
