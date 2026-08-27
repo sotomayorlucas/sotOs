@@ -2589,6 +2589,86 @@ PASS · cada escritura paga un fsync del host (11.3x contra el piso)
 The third leg is the one that matters most: without it, `writeback=false` is a
 field in a JSON blob. With it, it is a cost you can watch being paid.
 
+### And the question the TODO was reaching for does have an answer · one level up
+
+The disk is durable. That does not make the *system* durable, and the gap is
+ours, not QEMU's.
+
+A `BLKMAP` record says *"file X, offset Y, lives at disk block Z, and Z already
+holds those bytes"* (`graph.h`, `sotfs_attach_block`). The record reaches the
+platter during the append: `wal_append` writes through
+`g_storage.ops->write_block`, **bypassing the block cache**. The bytes do not.
+`sotfs_blk_write` (`blkdev.c`) marks a cache slot dirty and returns; they stay in
+RAM until the next `sotfs_blk_flush`, which runs at three boundaries and nowhere
+else.
+
+So there is a window where the WAL **durably promises bytes the disk does not
+have**. A cut there does not leave a torn frame — the record is intact and
+validates — it leaves a replay that reattaches a block holding whatever was there
+before. Silently, with nothing to detect it.
+
+That is the reasoning. Here is the measurement, because the reasoning only says
+the window exists, not how often anything is in it. `sotfs_blk_dirty()` answers
+whether a block's bytes are still RAM-only; `sotfs_wal_log_blkmap` counts the
+blocks it names that were dirty at journal time; `sotfs_wal_flush` reports it at
+the one place in the file that claims to be a durability boundary:
+
+```
+[wal] orden · 225 bloque(s) nombrados por BLKMAP, 225 seguian sucios al
+      journalar (100%) · este flush los baja
+```
+
+**100%.** Not a corner case, not a race that needs bad luck: it is the normal
+path, every time. Every block the WAL names is RAM-only at the moment the record
+promising it becomes durable.
+
+What this does *not* say, so it is not over-read: the window closes at every
+flush boundary, and a boot that reaches POWEROFF or `simreboot` cleanly has
+nothing outstanding. The exposure is a host power cut **between** boundaries,
+which is exactly the failure the original TODO was worried about — it was
+pointing one layer too low.
+
+Fixing it is cheap in one direction and not in the other. Flushing the block
+cache before each `BLKMAP` append would close it and would also throw away the
+whole point of the cache (measured above: ~1.9 ms per write, so a flush per
+append is not free). The shape that fits what is already here is to flush **only
+the blocks that record names**, before appending it — `sotfs_blk_dirty` already
+identifies them. Not done here: this section exists so the next person is
+choosing, rather than discovering.
+
+## 9g · the serial has two writers and no arbitration
+
+Found while diagnosing a gate that failed on one boot and passed on the two
+before it. It was not a regression and it was not flakiness in the product: the
+same log line comes out differently every boot.
+
+```
+boot7   [anomaly-ext] spawned · receiving on EP slot=8 · orch callback EP=9 ...
+boot8                          receiving on EP slot=8 · orch callback EP=9 ...
+boot10  [anomaly-ext] spawned · receiving aly_event_slot=8 callback_slot=9 ...
+```
+
+boot8 lost the prefix. boot10 lost the middle **and had another line's tail
+spliced into it** — `anomaly_event_slot=8 callback_slot=9 procd_ep_slot=10`
+belongs to `[orch] anomaly ready`, a different printf entirely.
+
+So these are not dropped bytes. **Two writers are interleaving on the serial port
+with nothing arbitrating between them**, and a line can come out as the head of
+one and the tail of another. Structurally the same defect as the scanout's three
+unarbitrated writers, on a device where nobody was looking for it.
+
+It matters beyond cosmetics, because **the serial log is the evidence base for
+every gate in this tree**. A spliced line is not just unreadable, it can be read
+as a *different, valid* line. Any gate anchored on a single span of one line is a
+coin flip, and this is very likely a contributor to the "non-deterministic
+checks" this document has blamed on timing before.
+
+Mitigated where it bit (`Path-D·anomaly-spawn` now asserts two alternative
+anchors of the same line, since a splice eats one or the other but not both).
+Not fixed: that means finding both writers and serialising them, and it deserves
+its own measurement — starting with how many lines per boot are spliced, which
+nothing counts today.
+
 ## 10 · FIXED · the WAL journalled content instead of a history
 
 The block started as "add compaction". Measuring first showed compaction was the

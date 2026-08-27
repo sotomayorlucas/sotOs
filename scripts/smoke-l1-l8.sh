@@ -183,11 +183,26 @@ declare -a CHECKS=(
   "L10·pty-mount:installed mount table \\(4 entries"
   # C5-A: Path-D anomaly-ext arrancado · escuchando en su EP.
   #
-  # Figuraba como uno de los tres chequeos "no deterministas". No lo es: la
-  # linea esta SIEMPRE, y lo que fallaba era el patron. Pedia dos anclas
-  # separadas por .* sobre una linea que el serial parte al medio cada tanto.
-  # Se ancla en el token mas distintivo y mas corto.
-  "Path-D·anomaly-spawn:receiving on EP slot="
+  # Figuraba como uno de los tres chequeos "no deterministas". La linea esta
+  # SIEMPRE; lo que falla es que el serial la parte, y el ancla unica no
+  # alcanzaba. Medido sobre tres arranques, la MISMA linea sale distinta cada
+  # vez:
+  #
+  #  boot7  [anomaly-ext] spawned · receiving on EP slot=8 · orch callback EP=9 ...
+  #  boot8                          receiving on EP slot=8 · orch callback EP=9 ...
+  #  boot10 [anomaly-ext] spawned · receiving aly_event_slot=8 callback_slot=9 ...
+  #
+  # boot8 perdio el prefijo. boot10 perdio el medio Y le entro la cola de OTRA
+  # linea (`anomaly_event_slot=8 callback_slot=9 procd_ep_slot=10`, que es de
+  # `[orch] anomaly ready`). O sea que no son bytes que se caen: son dos
+  # escritores intercalandose en el puerto serie sin arbitrar. Ver
+  # docs/known-gaps.md.
+  #
+  # Por eso el chequeo pide DOS anclas alternativas de la misma linea en vez
+  # de una: un empalme se come una o la otra, no las dos. Sigue fallando si la
+  # linea no esta, que es lo que el chequeo tiene que medir. Anclarse mas
+  # corto no arregla nada, porque cualquier tramo es partible.
+  "Path-D·anomaly-spawn:receiving on EP slot=|\\[anomaly-ext\\] spawned"
   # A3 Phase-B round-trip · el evento llega al proceso anomaly EXTERNO.
   #
   # Afirmaba "[orch] anomaly-driven promotion", que es el handler del Call de
