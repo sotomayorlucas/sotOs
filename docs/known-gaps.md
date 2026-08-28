@@ -4382,6 +4382,80 @@ Para la mesa hay mitigacion: `tools/demo-ssh.sh` reconoce la forma exacta
 que es esto y que hay que correrlo de nuevo, en vez de un INCOMPLETE pelado que
 parece que el producto no engaño.
 
+## 9p — execve saltaba al entry de un binario sobre el texto de otro
+
+**El sintoma.** Despues de arreglar el fork (9n), `gate-shell-trusted` seguia en
+rojo con otra falla: 8 VMFault en `0x4038b1`, `addr=0x0 ifetch=0 fsr=0x6` — una
+**escritura a puntero nulo**.
+
+**`0x4038b1` es el entry point de busybox.** Y los bytes ahi no eran los suyos:
+
+```
+[doom-dbg] rip-bytes: 2e 00 00 00 e8 d6 09 e0 00 ...   <- deberia ser 48 31 ed
+```
+
+**La cadena, del serial:**
+
+```
+TEXT lifetime · owner slot=1 pid=2 -> sharer slot=2 pid=3 · 0x400000..0x600000
+[execve] pid=3 image replaced · entry=0x4038b1          <- lsb_release (busybox)
+[lucas] FAULT VMFault (slot=2) · faultIP=0x4038b1 addr=0x0
+```
+
+`pid=3` forkeo de `pid=2` (CPython corriendo pip) y comparte SU texto RO.
+Despues hace `execve` de `lsb_release`. El execve tiene un atajo de reinicio
+in-place que evita recargar el TEXT, y su condicion miraba tres cosas del
+DESTINO (hay vspace, no es vfork, no es dinamico) y **ninguna miraba que el
+texto ya mapeado fuera el del destino**. busybox es estatico, asi que las tres
+daban true: salteaba la recarga y saltaba al entry de busybox encima del texto
+de CPython.
+
+El comentario de `TUI-A6` justo arriba ya anticipa esta forma para el caso
+DINAMICO — *"else it would splat less's DATA over busybox's TEXT and jump to an
+unrelocated entry"* — y lo guarda. El caso **estatico -> otro estatico** quedo
+afuera.
+
+**El arreglo.** `lucas_elf_image_end()` como huella de que imagen esta mapeada:
+CPython `0x1b5d000`, busybox `0x714000`. Dos applets de busybox dan el mismo
+valor, asi que el atajo se conserva para el caso que lo motivo (~512 frames por
+exec). Si no coincide o no se conoce, cae al reload completo: mas lento y
+correcto. Equivocarse hacia ese lado no puede corromper nada.
+
+**Verificado.** La guarda disparo con los valores predichos:
+
+```
+[execve] reload COMPLETO · el texto mapeado no es el del destino
+         (image_end mapeado=0x1b5d000 destino=0x714000)
+```
+
+`gate-shell-trusted`: **PASS, 0 faults** — el rojo que abrio el barrido de gates
+queda cerrado. `just smoke` 56/0/0.
+
+### Un susto que resulto ser el arnes
+
+Una corrida de `just smoke` dio 53/3. Los tres eran `sotFS-a·demo`,
+`sotShell·grep` y `anomaly·dns-hit`, y la sospecha razonable era que forzar
+reloads completos — mi cambio dispara 3-4 veces por arranque FULL, medido —
+hiciera mas lenta la bateria y cortara los ultimos pasos.
+
+**No.** Los tres marcadores **estan** en el serial crudo de la corrida que
+fallo, en las mismas cantidades que en una que paso. Lo que los pierde es la
+NORMALIZACION: `serial-normalize.py` los borra en los dos logs, tambien en el
+que dio verde. O sea que es el empalme del serial mordiendo la evaluacion del
+smoke, no el producto y no este cambio.
+
+Queda como hilo aparte, y pertenece al item del serial sin arbitraje.
+
+### Y la receta del smoke tapaba el veredicto
+
+`just smoke` pasaba la salida del script por `tail -5`. Cuando el smoke falla,
+el script imprime su linea de fallo y **despues** 50 lineas del log de arranque
+para diagnostico: con `tail -5` lo unico que sobrevivia eran las ultimas cinco
+de ESE volcado, y el veredicto quedaba afuera. Diagnosticar un rojo obligaba a
+re-arrancar la maquina entera — que es justo lo que `SMOKE_KEEP_LOG` venia a
+evitar. Ahora la salida completa va a un archivo y se muestra el resumen
+siempre, mas las lineas de fallo cuando las hay.
+
 ## Reproducing
 
 ```

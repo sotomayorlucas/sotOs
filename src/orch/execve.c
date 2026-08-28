@@ -42,6 +42,7 @@ extern int  create_client_vspace(lucas_state_t *st);
 extern int  lucas_stack_setup(lucas_state_t *st, const char *const argv[],
                                const char *const envp[]);
 extern bool lucas_elf_validate(const void *elf_bytes, size_t size);
+extern uintptr_t lucas_elf_image_end(const void *elf_bytes, size_t elf_size);
 extern int  lucas_elf_load_into_client(lucas_state_t *st, const void *elf_bytes,
                                         size_t elf_size);
 extern uint64_t lucas_elf_entry(const void *elf_bytes);
@@ -1175,8 +1176,43 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * set st->is_dynamic.  Force the full-reload path for any dynamic image so a
      * busybox `sh` exec'ing the real editors loads them correctly (else it would
      * splat less's DATA over busybox's TEXT and jump to an unrelocated entry). */
+    /* Y LA PREMISA "TEXT is identical" HAY QUE VERIFICARLA, no suponerla.
+     *
+     * Las tres condiciones de abajo miraban el DESTINO (hay vspace, no es vfork,
+     * no es dinamico) y ninguna miraba que el texto YA MAPEADO fuera el del
+     * destino. Con un fork de por medio eso es falso:
+     *
+     *   TEXT lifetime · owner slot=1 pid=2 → sharer slot=2 pid=3 · 0x400000..0x600000
+     *   [execve] pid=3 image replaced · entry=0x4038b1        <- lsb_release (busybox)
+     *   [lucas] FAULT VMFault (slot=2) · faultIP=0x4038b1 addr=0x0 ifetch=0 fsr=0x6
+     *   [doom-dbg] rip-bytes: 2e 00 00 00 e8 d6 09 e0 00 ...  <- NO es `48 31 ed`
+     *
+     * pid=3 forkeo de pid=2 (CPython corriendo pip) y comparte SU texto RO.
+     * Despues execve `lsb_release`, que es busybox y es estatico, asi que las
+     * tres condiciones daban true: se saltea la recarga de TEXT y se salta al
+     * entry de busybox... encima del texto de CPython. Los bytes en el entry no
+     * son los de busybox y el invitado ejecuta basura hasta escribir en 0.
+     *
+     * El comentario de TUI-A6 arriba ya anticipa esta forma para el caso
+     * DINAMICO ("splat less's DATA over busybox's TEXT and jump to an
+     * unrelocated entry") y lo guardo. El caso estatico->OTRO estatico quedo
+     * afuera. Ver docs/known-gaps.md 9p.
+     *
+     * image_end es la huella: CPython 0x1b5d000, busybox 0x714000. Dos applets
+     * de busybox dan el mismo valor, asi que el atajo se conserva para el caso
+     * que lo motivo (ahorra ~512 frames por exec de applet). Si no coincide o
+     * no se conoce, se cae al reload completo: mas lento y correcto. Equivocarse
+     * hacia este lado no puede corromper nada. */
+    uintptr_t tgt_image_end = lucas_elf_image_end(elf_bytes, (size_t)elf_size);
+    bool same_image = (st->image_end != 0) && (tgt_image_end == st->image_end);
+    if (!same_image && st->client_vspace != 0 && st->vfork_parent_slot1 == 0
+        && !lucas_elf_is_dynamic(elf_bytes))
+        printf("[execve] pid=%d · reload COMPLETO · el texto mapeado no es el del destino"
+               " (image_end mapeado=0x%lx destino=0x%lx)\n",
+               st->synthetic_pid, (unsigned long)st->image_end,
+               (unsigned long)tgt_image_end);
     bool have_vspace = (st->client_vspace != 0) && (st->vfork_parent_slot1 == 0)
-                       && !lucas_elf_is_dynamic(elf_bytes);
+                       && !lucas_elf_is_dynamic(elf_bytes) && same_image;
     if (have_vspace) {
         printf("[execve] pid=%d in-place restart (reusing vspace)\n", st->synthetic_pid);
         /* Reload DATA segment to reinitialise global variables. */

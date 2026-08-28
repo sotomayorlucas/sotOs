@@ -893,7 +893,21 @@ smoke:
     # ${PIPESTATUS[0]}, not $?: `$?` after a pipeline is `tail`'s status, which
     # is 0 whether or not the smoke script failed — this recipe could not
     # report a failure.
-    bash scripts/smoke-l1-l8.sh 2>&1 | tail -5; rc=${PIPESTATUS[0]}; just build-lean; exit $rc
+    # EL `tail -5` TAPABA CUAL CHECK FALLO, dos veces.
+    #
+    # Cuando el smoke falla, el script imprime su linea FAIL y despues 50
+    # lineas del log de arranque para diagnostico. Con `tail -5` lo unico que
+    # sobrevivia eran las ultimas 5 de ESE volcado -- WAL checkpoint, POWEROFF
+    # -- y el veredicto quedaba afuera. Un rojo que no dice que fallo obliga a
+    # re-arrancar la maquina entera para volver a verlo, que es exactamente lo
+    # que SMOKE_KEEP_LOG venia a evitar.
+    #
+    # Ahora la salida completa va a un archivo, y de ahi se muestra lo que
+    # importa: el resumen siempre, y las lineas FAIL cuando las hay.
+    bash scripts/smoke-l1-l8.sh > /tmp/sotos-smoke-out.log 2>&1; rc=$?; \
+        grep -aE '^(FAIL|PASS|Summary|All L1-L8)' /tmp/sotos-smoke-out.log | tail -20; \
+        [ $rc -eq 0 ] || echo "(salida completa en /tmp/sotos-smoke-out.log)"; \
+        just build-lean; exit $rc
 
 # Aggregate host suite · every deterministic test that needs neither QEMU nor
 # KVM, so CI can gate on it.  Before this recipe existed there was no way to

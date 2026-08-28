@@ -21,6 +21,34 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Fin (alineado a pagina) del PT_LOAD mas alto. 0 si el ELF no se puede leer.
+ *
+ * Sirve para dos cosas distintas y las dos importan:
+ *   · fork.c la usa para propagar la imagen ENTERA al hijo (known-gaps 9n)
+ *   · execve la usa como HUELLA de que imagen esta mapeada, para no tomar el
+ *     atajo de reinicio in-place cuando el texto que hay no es el del destino
+ *     (known-gaps 9p). CPython da 0x1b5d000 y busybox 0x714000; dos applets de
+ *     busybox dan lo mismo, que es justo lo que el atajo quiere aprovechar. */
+uintptr_t lucas_elf_image_end(const void *elf_bytes, size_t elf_size)
+{
+    const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+    if (!elf_bytes || elf_size < sizeof(*eh)) return 0;
+    uint64_t phtab = (uint64_t)eh->e_phnum * eh->e_phentsize;
+    if (eh->e_phentsize != sizeof(lucas_elf64_phdr_t) ||
+        eh->e_phoff > (uint64_t)elf_size ||
+        phtab > (uint64_t)elf_size - eh->e_phoff)
+        return 0;
+    const lucas_elf64_phdr_t *ph =
+        (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
+    uintptr_t hi = 0;
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type != LUCAS_PT_LOAD) continue;
+        uintptr_t end = (uintptr_t)((ph[i].p_vaddr + ph[i].p_memsz + 0xFFFUL) & ~0xFFFUL);
+        if (end > hi) hi = end;
+    }
+    return hi;
+}
+
 int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
                                 size_t elf_size)
 {
@@ -65,28 +93,11 @@ int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
      * nunca se le mapeo.  Se registra aca porque es el unico lugar que ve los
      * PT_LOAD del estatico, y cubre los DOS caminos que lo cargan: el spawn
      * inicial (lucas_l1.c) y el execve (orch/execve.c).  Ver known-gaps 9n. */
-    st->image_end = 0;
-    {
-        const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
-        uint64_t phtab = (uint64_t)eh->e_phnum * eh->e_phentsize;
-        if (eh->e_phentsize == sizeof(lucas_elf64_phdr_t) &&
-            eh->e_phoff <= (uint64_t)elf_size &&
-            phtab <= (uint64_t)elf_size - eh->e_phoff) {
-            const lucas_elf64_phdr_t *ph =
-                (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
-            uintptr_t hi = 0;
-            for (uint16_t i = 0; i < eh->e_phnum; ++i) {
-                if (ph[i].p_type != LUCAS_PT_LOAD) continue;
-                uintptr_t end = (uintptr_t)((ph[i].p_vaddr + ph[i].p_memsz
-                                             + 0xFFFUL) & ~0xFFFUL);
-                if (end > hi) hi = end;
-            }
-            st->image_end = hi;
-            printf("[lucas]   image_end=0x%lx (%lu KiB de imagen · fork la propaga entera)\n",
-                   (unsigned long)hi, (unsigned long)((hi > 0x400000UL)
-                                                      ? (hi - 0x400000UL) / 1024 : 0));
-        }
-    }
+    st->image_end = lucas_elf_image_end(elf_bytes, elf_size);
+    printf("[lucas]   image_end=0x%lx (%lu KiB de imagen · fork la propaga entera)\n",
+           (unsigned long)st->image_end,
+           (unsigned long)((st->image_end > 0x400000UL)
+                           ? (st->image_end - 0x400000UL) / 1024 : 0));
     return 0;
 }
 
