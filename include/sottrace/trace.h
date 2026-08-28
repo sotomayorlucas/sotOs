@@ -91,6 +91,25 @@ typedef struct {
      * SOTTRACE_RING_N", and chain answers "was any of it changed".  The three
      * together are what a forensic reader needs; one of them alone is not. */
     uint64_t          chain;
+    /* Ancla de verificacion · el fold sobre los eventos YA DESALOJADOS.
+     *
+     * `chain` pliega TODOS los eventos, incluidos los que el ring sobrescribio.
+     * Con el ring lleno eso lo vuelve inverificable: un lector tiene las
+     * ultimas SOTTRACE_RING_N entradas y le faltan las entradas anteriores,
+     * asi que no puede recomputar el fold y comparar. Medido en una sesion de
+     * atacante real:
+     *
+     *     [forensic] slot=0 pid=1 · events=1364 retained=1024 lost=340
+     *
+     * El gap estaba declarado -- `lost=` se imprime a proposito -- pero la
+     * cadena quedaba como un ancla contra la que no se puede anclar nada,
+     * justamente en las sesiones largas, que son las que importan.
+     *
+     * Con chain_evicted el lector arranca de este valor, pliega las entradas
+     * retenidas en orden, y tiene que llegar a `chain`. Eso devuelve la
+     * propiedad que este comentario afirma, sin agrandar el ring: la ventana
+     * que SI se tiene vuelve a ser verificable. */
+    uint64_t          chain_evicted;
     uint64_t          _pad[6];           /* cacheline separation */
     uint8_t           critical_valid;    /* latest critical event mirror is populated */
     uint8_t           _critical_pad[7];
@@ -115,7 +134,8 @@ extern int g_orch_quiet;
  * ring being a ring -- but it is the number a report has to carry rather than
  * imply. */
 void sottrace_ring_integrity(int ring_idx, uint64_t *emitted,
-                             uint64_t *retained, uint64_t *chain);
+                             uint64_t *retained, uint64_t *chain,
+                             uint64_t *chain_evicted);
 
 /* The same fold the writer applies, exposed so a consumer can recompute it over
  * events it received and compare.  Pure. */

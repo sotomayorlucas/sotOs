@@ -602,15 +602,24 @@ void sotbox_destroy(int slot) {
      * can be shown not to have been edited.
      *
      * emitted > retained is the ring being a ring.  It is printed rather than
-     * implied because a forensic report has to state what it does not have. */
+     * implied because a forensic report has to state what it does not have.
+     *
+     * `desde` es el ancla que hace verificable lo que SI se tiene. chain pliega
+     * TODOS los eventos, incluidos los desalojados; con lost>0 un lector no
+     * puede recomputarlo, porque le faltan entradas. Arrancando de `desde` y
+     * plegando las retenidas en orden tiene que llegar a `chain`. Sin eso,
+     * chain era un ancla contra la que no se podia anclar nada justamente en
+     * las sesiones largas. Ver docs/known-gaps.md 9r. */
     {
-        extern void sottrace_ring_integrity(int, uint64_t *, uint64_t *, uint64_t *);
-        uint64_t em = 0, re = 0, ch = 0;
-        sottrace_ring_integrity(slot, &em, &re, &ch);
-        printf("[forensic] slot=%d pid=%d · events=%llu retained=%llu lost=%llu chain=%016llx\n",
+        extern void sottrace_ring_integrity(int, uint64_t *, uint64_t *,
+                                            uint64_t *, uint64_t *);
+        uint64_t em = 0, re = 0, ch = 0, ev = 0;
+        sottrace_ring_integrity(slot, &em, &re, &ch, &ev);
+        printf("[forensic] slot=%d pid=%d · events=%llu retained=%llu lost=%llu"
+               " · chain=%016llx desde=%016llx\n",
                slot, st->synthetic_pid, (unsigned long long)em,
                (unsigned long long)re, (unsigned long long)(em > re ? em - re : 0),
-               (unsigned long long)ch);
+               (unsigned long long)ch, (unsigned long long)ev);
     }
     printf("[p2a] destroy slot=%d pid=%d · arena revoked\n", slot, st->synthetic_pid);
 

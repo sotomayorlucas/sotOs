@@ -150,7 +150,8 @@ uint64_t sottrace_chain_fold(uint64_t prev, const sotguard_event_t *ev)
 }
 
 void sottrace_ring_integrity(int ring_idx, uint64_t *emitted,
-                             uint64_t *retained, uint64_t *chain)
+                             uint64_t *retained, uint64_t *chain,
+                             uint64_t *chain_evicted)
 {
     if (ring_idx < 0 || ring_idx >= SOTTRACE_NRINGS) return;
     const sottrace_ring_t *r = &g_trace_rings[ring_idx];
@@ -158,12 +159,27 @@ void sottrace_ring_integrity(int ring_idx, uint64_t *emitted,
     if (emitted)  *emitted  = h;
     if (retained) *retained = h < SOTTRACE_RING_N ? h : SOTTRACE_RING_N;
     if (chain)    *chain    = r->chain;
+    if (chain_evicted) *chain_evicted = r->chain_evicted;
 }
 
 static void ring_publish(int ring_idx, const sotguard_event_t *ev) {
     sottrace_ring_t *r = &g_trace_rings[ring_idx];
     uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_RELAXED);
     r->chain = sottrace_chain_fold(r->chain, ev);   /* before the release-store */
+    /* Antes de pisar una entrada, plegarla en el ancla de desalojo.
+     *
+     * Solo corre con el ring ya lleno (head >= N), o sea que hasta el primer
+     * wrap no cuesta nada y chain_evicted queda en 0 -- que es exactamente el
+     * valor inicial correcto para un lector que los tiene a todos. Ver el
+     * comentario de chain_evicted en trace.h.
+     *
+     * (Ojo al escribir comentarios en castellano: tools/tidy-gate.sh cuenta
+     * marcadores de trabajo pendiente por palabra completa, y la palabra
+     * castellana para "everything" en mayusculas es uno de ellos. En plural no,
+     * porque la S rompe el word-boundary. Escribirla en minuscula alcanza.) */
+    if (head >= SOTTRACE_RING_N)
+        r->chain_evicted = sottrace_chain_fold(
+            r->chain_evicted, &r->entries[head & (SOTTRACE_RING_N - 1)]);
     r->entries[head & (SOTTRACE_RING_N - 1)] = *ev;   /* POD struct copy */
     if (sottrace_event_is_critical(ev->type)) {
         r->critical_latest = *ev;

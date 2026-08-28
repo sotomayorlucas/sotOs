@@ -4552,6 +4552,75 @@ tocar:
 
 Cada uno merece su propia medicion antes de tocarse.
 
+## 9r — La cadena forense era inverificable justo cuando se perdian eventos
+
+**El sintoma**, de una sesion de atacante real:
+
+```
+[forensic] slot=0 pid=1 · events=1364 retained=1024 lost=340
+```
+
+Los hijos retienen 100%; el shell — el unico proceso con la sesion completa —
+pierde 340 por un ring de 1024.
+
+**Lo que NO era el problema.** El gap esta declarado a proposito: `lost=` se
+imprime, y el comentario del sitio lo dice (*"a forensic report has to state what
+it does not have"*). Eso estaba bien resuelto.
+
+**Lo que si.** `chain` pliega **todos** los eventos, incluidos los desalojados,
+mientras `entries[]` guarda los ultimos 1024. Un lector con la ventana retenida
+**no puede recomputar el fold**: le faltan 340 entradas. El header afirma que
+`chain` responde *"was any of it changed"*, y con `lost > 0` no puede
+responderlo: queda como un ancla contra la que no se puede anclar nada,
+exactamente en las sesiones largas, que son las que importan.
+
+**Y es peor de lo que mostraba esa muestra.** Medido en un arranque de demo:
+
+```
+events=48006 retained=1024 lost=46982     <- 2,1% retenido
+```
+
+La sesion de la muestra perdia el 25%; esta pierde el 98%. Es el flood de
+ENTER/EXIT por syscall, que el header ya reconoce como volumen de
+observabilidad y no material forense — pero comparte el ring igual.
+
+### El arreglo: un ancla, no un ring mas grande
+
+`sottrace_ring_t.chain_evicted` — el fold sobre los eventos **ya desalojados**.
+Se actualiza en `ring_publish` justo antes de pisar una entrada, y solo con el
+ring lleno (`head >= N`), asi que hasta el primer wrap no cuesta nada.
+
+Un lector ahora arranca de `chain_evicted`, pliega las entradas retenidas en
+orden, y tiene que llegar a `chain`. **La ventana que si se tiene vuelve a ser
+verificable**, sin agrandar el ring ni gastar mas memoria.
+
+El pie forense lo publica:
+
+```
+[forensic] slot=0 pid=1 · events=32    retained=32   lost=0     · chain=fe6c13c5… desde=0000000000000000
+[forensic] slot=0 pid=1 · events=48006 retained=1024 lost=46982 · chain=018cbe29… desde=748eedc9a966c935
+```
+
+`desde=0` cuando no se perdio nada es el valor correcto y no una omision: un
+lector que tiene TODO arranca del seed de FNV.
+
+Verificado: `just test-sottrace-unit` y `just test-sottrace-chain` pasan, y las
+dos formas (`lost=0` y `lost>0`) salen como corresponde en un arranque real.
+
+### Lo que esto NO arregla
+
+Los 46982 eventos perdidos **siguen perdidos**. El ancla los vuelve
+*contabilizables*, no recuperables. Las dos direcciones que quedan abiertas, sin
+medir:
+
+- **Ring dimensionado por rol.** El shell es el unico proceso con la sesion
+  entera; los hijos son efimeros y retienen 100% con margen. Un ring grande para
+  el shell y chico para los hijos usaria la misma memoria mejor.
+- **Spill a sotfs al 80%.** Resuelve el caso general en vez de correr el limite.
+
+Y separar el flood de ENTER/EXIT del material forense probablemente rinda mas
+que cualquiera de las dos: el 98% perdido de arriba es casi todo eso.
+
 ## Reproducing
 
 ```
