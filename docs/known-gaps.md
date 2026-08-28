@@ -4120,6 +4120,84 @@ probe. `KEEP_SERIAL=1` conserva el serial del gate: antes lo borraba tambien
 cuando fallaba, o sea que el rojo llegaba sin nada para mirar y la unica forma
 de diagnosticarlo era editar el gate -- que es exactamente lo que costo esto.
 
+## 9n — shell-trusted: el fork propaga 4 MiB de imagen y CPython no entra
+
+Diagnosticado. Es un defecto de producto, deterministico, y esta acotado a una
+linea de codigo.
+
+**El sintoma.** `just gate-shell-trusted` pasa sus siete patas funcionales
+— incluido un `pip install six` real por el cable — y falla el conteo de
+faults, identico en dos corridas:
+
+```
+5  VMFault (slot=2) · faultIP=0x11f3858 addr=0x11f3858 ifetch=1 fsr=0x14
+2  code=139 · reaping
+1  code=139 (immediate)
+```
+
+**Los registros dicen donde estaba.** En el fault: `rcx == rip == 0x11f3858` y
+`r11 = 0x202`. Esa es la convencion de retorno de `syscall` en x86-64: el
+procesador deja el RIP de retorno en `rcx` y RFLAGS en `r11`. O sea que el hijo
+**esta volviendo de una syscall** — la del fork — y falla al buscar la
+instruccion siguiente. No es un dato corrupto: es codigo que no esta.
+
+**La direccion no cae en ninguna region que el fork propaga.** El mapa que el
+propio fork imprime para esa llamada:
+
+```
+region TEXT+RODATA: 0x400000..0x600000     512 pages shared (RO)
+region DATA:        0x600000..0x800000     512 pages copied
+region BRK:         0xc05d000..0xc072000    21 pages copied
+region STACK:       0x100f0000..0x10101000  17 pages copied
+region LIVE-STACK:  0x1007f000..0x101ff000 384 pages copied
+region MMAP:        0x40000000..0x5399f000  80287 pages copied
+```
+
+`0x11f3858` (~17,9 MiB) cae en el hueco entre el fin de DATA (`0x800000`, 8 MiB)
+y el inicio de BRK (`0xc05d000`, ~201 MiB). **En el hijo esa pagina no existe.**
+En el padre si: `slot=1` nunca falla ahi — ejecuta esa direccion sin problema.
+El hijo falla 7 veces en ella hasta agotar el tope de faults y morir con 139.
+
+**La causa, en dos lineas.** `src/orch/fork.c:622` y `:645`:
+
+```c
+share_region_ro(parent, child, 0x400000, 0x200000, "TEXT+RODATA");
+copy_region   (parent, child, 0x600000, 0x200000, "DATA");
+```
+
+Dos ventanas **hardcodeadas de 2 MiB**. El comentario de arriba dice *"first
+PT_LOAD, **typically** 0x400000 .. ~0x600000"* — y ese "typically" es la
+suposicion que rompe. El fork propaga los primeros **4 MiB** de la imagen y
+nada mas. Cualquier binario estatico cuya imagen pase de `0x800000` deja al hijo
+sin su parte de arriba. El padre aca es CPython estatico corriendo
+`pip install requests scapy`; su imagen llega por lo menos a ~18 MiB, que es
+donde estaba ejecutando.
+
+**El arbol ya sabia que el hardcodeo era fragil, para otro caso.**
+`src/orch/fork.c:693` abre con *"WINE-M1 · dynamic-PIE image regions. The
+hardcoded 0x400000/0x600000 ..."* y para PIE dinamico usa `parent->bin_base` con
+una ventana de `0x800000`. El caso **estatico grande** no tiene equivalente.
+
+**No es el bug de fork-child ya arreglado.**
+`docs/v1.0-known-limitations.md:175` documenta uno de forma parecida (8 faults,
+`code=139`), pero con firma distinta: aquel fallaba en el **entry del ELF** con
+**todos los registros en cero**, por un arena-revoke del padre que le sacaba el
+texto compartido al hijo. Este falla **en medio de la ejecucion, con registros
+vivos**, y la pagina nunca estuvo. El numero 8 coincide por casualidad: el grep
+del gate cuenta una union de patrones.
+
+**Direccion de arreglo, no aplicada.** Propagar la imagen real en vez de dos
+ventanas fijas: el rango de los PT_LOAD del binario ya lo conoce el cargador, y
+`parent->bin_base` — que el camino PIE ya usa — existe. No se toco: `fork.c`
+tiene historia de bugs de lifetime sutiles (la seccion de v1.0 citada arriba es
+uno) y el radio de impacto de cambiar la propagacion de regiones es todo el
+arbol de forks. Queda para una tarea propia, con su gate.
+
+**Como aparecio.** `shell-trusted` era uno de los gates huerfanos: existia, no
+tenia receta, nadie lo corria. El defecto estaba ahi desde antes y el arnes lo
+veia — solo que nadie miraba. Es el argumento del barrido §9k en un caso
+concreto.
+
 ## Reproducing
 
 ```

@@ -113,6 +113,26 @@ else
 fi
 
 nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException|invalid cap' "$SLOG")
-[ "${nf:-0}" -eq 0 ] && echo "PASS · 0 faults" || { echo "FAIL · ${nf} fault(s)"; fail=1; }
+if [ "${nf:-0}" -eq 0 ]; then
+    echo "PASS · 0 faults"
+else
+    # No dejes esto en un numero pelado: "FAIL · 8 fault(s)" no le dice a nadie
+    # que mirar, y este rojo YA esta diagnosticado (docs/known-gaps.md §9n).
+    #
+    # El fork propaga solo dos ventanas HARDCODEADAS de 2 MiB (fork.c:622 y
+    # :645, 0x400000 y 0x600000), o sea los primeros 4 MiB de la imagen. Un
+    # binario estatico mas grande -- CPython lo es -- deja al hijo sin su parte
+    # de arriba, y el hijo falla en instruction-fetch apenas vuelve de la
+    # syscall del fork. Se reconoce porque en el fault rcx == rip (convencion de
+    # retorno de syscall) y la direccion no cae en ninguna region del mapa que
+    # el propio fork imprime unas lineas antes.
+    echo "FAIL · ${nf} fault(s) · desglose:"
+    LC_ALL=C grep -aoE '(CapFault|VMFault|code=139|FAULT UserException|invalid cap)[^\]{0,72}' \
+        "$SLOG" | sort | uniq -c | sort -rn | head -5 | sed 's/^/       /'
+    echo "       Si el faultIP no entra en ninguna region del mapa del fork, es"
+    echo "       la ventana de 4 MiB de fork.c:622/:645 · docs/known-gaps.md §9n."
+    echo "       El mapa de regiones esta unas lineas arriba en $SLOG."
+    fail=1
+fi
 echo "=== $( [ $fail -eq 0 ] && echo 'SHELL-TRUSTED: PASS' || echo 'SHELL-TRUSTED: FAIL' ) ==="
 echo "(serial: $SLOG)"; exit $fail
