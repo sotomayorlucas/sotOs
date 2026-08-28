@@ -661,10 +661,15 @@ extern bool g_ssh_shell_active;   /* defined below (~2461) · gate launcher erro
  * that touches exit_group/wait4, deferred; this at least kills the silent-vanish.) */
 static void orch_ssh_shell_emit(const char *s)
 {
-    bytepipe_ring_t *out = (bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR;
+    /* Por el coalescer de lucas, no con bytepipe_push directo: comparte el
+     * ring con la salida del shell y saltearlo la sacaria de orden (ademas
+     * de volver a mandar un paquete por caracter). Sigue apuntando a la
+     * ranura 0 como antes · esta linea no sabe de que sesion viene, que es
+     * una limitacion vieja y aparte. */
+    extern void lucas_shell_out_write(int, const uint8_t *, uint32_t);
     for (; *s; ++s) {
-        if (*s == '\n') { uint8_t cr = '\r'; bytepipe_push(out, &cr, 1); }
-        bytepipe_push(out, (const uint8_t *)s, 1);
+        if (*s == '\n') { uint8_t cr = '\r'; lucas_shell_out_write(0, &cr, 1); }
+        lucas_shell_out_write(0, (const uint8_t *)s, 1);
     }
 }
 
@@ -2965,6 +2970,17 @@ void orch_ssh_shell_on_exit(lucas_state_t *st)
      * shell's real exit code rides the frame so net-synth sends a CHANNEL_REQUEST
      * exit-status (`bash -c cmd` exits with the command's status) — without it
      * `ssh host cmd` reports 255 (a recon tell · t3-shell-recon-divergence.md). */
+    /* Lo que quedo acumulado en el coalescing de SHELL_OUT sale ANTES del
+     * SHELL_EOF: si no, la ultima linea del atacante se perderia detras del
+     * CHANNEL_CLOSE. */
+    { extern void lucas_shell_out_flush(int); extern int g_so_why;
+      extern uint32_t g_so_fl[][5], g_so_fl1[][5];
+      g_so_why = 4; lucas_shell_out_flush(slot);
+      printf("[orch] eco-flush slot=%d · full=%u/%u park=%u/%u focus=%u/%u"
+             " fin=%u/%u (n/de-1-byte)\n", slot,
+             g_so_fl[slot][0], g_so_fl1[slot][0], g_so_fl[slot][1], g_so_fl1[slot][1],
+             g_so_fl[slot][2], g_so_fl1[slot][2],
+             g_so_fl[slot][4], g_so_fl1[slot][4]); }
     bytepipe_ring_t *in_c2p = (bytepipe_ring_t *)BYTEPIPE_IN_C2P_VADDR;
     int32_t shell_exit = (int32_t)S->exit_code;
     bytepipe_push_frame(in_c2p, conn_id, BYTEPIPE_PORT_SHELL_EOF,

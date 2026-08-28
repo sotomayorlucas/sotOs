@@ -232,6 +232,91 @@ static int lucas_ssh_out_to_wire(lucas_state_t *st) {
     return orch_ssh_conn_live((uint16_t)st->cow_session);
 }
 
+/* Coalescing de SHELL_OUT · el eco dejaba de ser un paquete por caracter.
+ *
+ * busybox lineedit hace su propio eco en modo raw: un write(1,&c,1) por tecla.
+ * Cada write empujaba 1 byte al ring, y el pump de net-synth · que pide hasta
+ * 1024 · le ganaba la carrera y encontraba justo ese byte. Medido en una
+ * sesion del demo, con la sonda del pump:
+ *
+ *     pulls=118  de-1-byte=97  bytes=1604  max=1024
+ *
+ * 97 de 118 pulls devolvieron UN byte. En el cable eso eran 106 paquetes de
+ * exactamente 90 bytes (66 de cabeceras + 24 de un CHANNEL_DATA de 1 byte
+ * cifrado): un tamano identico repetido a cadencia fija, despues de que el
+ * cliente mando la linea entera de una sola vez. Ningun sshd hace eso.
+ *
+ * Un sshd real no tiene que coalescer porque el eco no lo hace el: lo hace la
+ * linea de disciplina del tty, DENTRO del write al pty maestro, y sshd lee
+ * despues todo lo que se acumulo de una. Nosotros no tenemos line discipline,
+ * asi que hay que reproducir su efecto: acumular y soltar cuando el que
+ * escribe se va a quedar esperando entrada.
+ *
+ * El disparador es SEMANTICO, no un timer: se suelta cuando el read de consola
+ * no encuentra nada (lucas_console_src_getbyte devolviendo -1). Un timer seria
+ * cambiar una cadencia fija por otra.
+ *
+ * El buffer va por RANURA DE RING, no por sotbox: el shell y los hijos que
+ * lanza comparten ring, y un buffer por sotbox les intercalaria la salida.
+ */
+#define LUCAS_SO_PEND_MAX 1024u
+static uint8_t  g_so_pend     [BYTEPIPE_SHELL_SLOTS][LUCAS_SO_PEND_MAX];
+static uint32_t g_so_pend_len [BYTEPIPE_SHELL_SLOTS];
+
+/* SONDA · por que se suelta el buffer. El arreglo no movio la aguja
+ * byte. Contesto en un arranque: idle=116/97. Se queda puesta porque es la
+ * chequera del arreglo · si 'park' deja de dominar, el eco volvio a
+ * partirse. 0=buffer-lleno 1=park 2=focus 4=fin-de-sesion */
+uint32_t g_so_fl[BYTEPIPE_SHELL_SLOTS][5];
+uint32_t g_so_fl1[BYTEPIPE_SHELL_SLOTS][5];   /* de esas, las de 1 byte */
+int g_so_why = 0;
+void lucas_shell_out_flush(int slot) {
+    if (slot >= 0 && slot < (int)BYTEPIPE_SHELL_SLOTS && g_so_pend_len[slot] > 0) {
+        g_so_fl[slot][g_so_why]++;
+        if (g_so_pend_len[slot] == 1) g_so_fl1[slot][g_so_why]++;
+    }
+    if (slot < 0 || slot >= (int)BYTEPIPE_SHELL_SLOTS) return;
+    if (g_so_pend_len[slot] == 0) return;
+    bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(slot),
+                  g_so_pend[slot], g_so_pend_len[slot]);
+    g_so_pend_len[slot]  = 0;
+}
+
+static void lucas_shell_out_push(int slot, const uint8_t *b, uint32_t n) {
+    if (slot < 0 || slot >= (int)BYTEPIPE_SHELL_SLOTS) return;
+    while (n > 0) {
+        uint32_t room = LUCAS_SO_PEND_MAX - g_so_pend_len[slot];
+        uint32_t take = n < room ? n : room;
+        memcpy(g_so_pend[slot] + g_so_pend_len[slot], b, take);
+        g_so_pend_len[slot] += take;
+        b += take; n -= take;
+        if (g_so_pend_len[slot] == LUCAS_SO_PEND_MAX) { g_so_why = 0; lucas_shell_out_flush(slot); }
+    }
+}
+
+/* Version publica del append · orch tambien escribe al SHELL_OUT del
+ * atacante (el error de herramienta cuando falla un spawn del pool pesado),
+ * y lo hacia con bytepipe_push directo, byte por byte. Con el coalescing
+ * puesto eso no solo repetia el fingerprint: podia ADELANTARSE a lo que
+ * estaba acumulado y salir fuera de orden. */
+void lucas_shell_out_write(int slot, const uint8_t *b, uint32_t n) {
+    lucas_shell_out_push(slot, b, n);
+}
+
+/* NO hay red de seguridad en la rama ociosa del fault loop.
+ *
+ * La hubo, con una regla de dos visitas que parecia bastante conservadora,
+ * y fue justamente la que arruino el arreglo: la rama ociosa se visita
+ * muchas veces entre dos syscalls del invitado, asi que el pendiente de 1
+ * byte llegaba a la segunda visita sin cambios y se soltaba. Medido con la
+ * sonda de motivos: idle=116/97 de 117 flushes · el 'seguro' hacia el 99%
+ * del trabajo y reproducia exactamente el fingerprint que veniamos a sacar.
+ *
+ * Lo que queda sin cubrir es angosto: un HIJO que escribe poco y despues
+ * tarda mientras el shell espera en wait4. Esos bytes salen cuando el hijo
+ * termina y el shell se estaciona. Cambiar eso pide un disparador atado a
+ * que el hijo se bloquee, no al reloj del fault loop. */
+
 static void lucas_stdio_emit_byte(lucas_state_t *st, char c) {
     if (st->console_interactive) {
         /* Interactive sotbox (bbsh): emit each byte raw + unbuffered so
@@ -251,10 +336,9 @@ static void lucas_stdio_emit_byte(lucas_state_t *st, char c) {
             if (lucas_ssh_out_to_wire(st)) {   /* drop orphaned heavy-arena output */
                 if (c == '\n' && lucas_onlcr_on(st)) {
                     uint8_t cr = '\r';
-                    bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(st->ssh_ring_slot), &cr, 1);
+                    lucas_shell_out_push(st->ssh_ring_slot, &cr, 1);
                 }
-                bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(st->ssh_ring_slot),
-                              (const uint8_t *)&c, 1);
+                lucas_shell_out_push(st->ssh_ring_slot, (const uint8_t *)&c, 1);
             }
         } else {
             if (c == '\n' && lucas_onlcr_on(st)) serial_putc('\r');
@@ -338,16 +422,19 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
                     for (size_t i = 0; i < this_chunk; ++i) {
                         if (src[i] == '\n') {
                             if (i > start)
-                                bytepipe_push(out, (const uint8_t *)(src + start), (uint32_t)(i - start));
-                            bytepipe_push(out, (const uint8_t *)"\r\n", 2);
+                                lucas_shell_out_push(st->ssh_ring_slot,
+                                                     (const uint8_t *)(src + start), (uint32_t)(i - start));
+                            lucas_shell_out_push(st->ssh_ring_slot, (const uint8_t *)"\r\n", 2);
                             start = i + 1;
                         }
                     }
                     if (this_chunk > start)
-                        bytepipe_push(out, (const uint8_t *)(src + start), (uint32_t)(this_chunk - start));
+                        lucas_shell_out_push(st->ssh_ring_slot,
+                                             (const uint8_t *)(src + start), (uint32_t)(this_chunk - start));
                 } else {
-                    bytepipe_push(out, (const uint8_t *)src, (uint32_t)this_chunk);   /* raw · one push */
+                    lucas_shell_out_push(st->ssh_ring_slot, (const uint8_t *)src, (uint32_t)this_chunk);
                 }
+                (void)out;   /* el ring lo toca ahora lucas_shell_out_flush */
             }
             for (size_t i = 0; i < this_chunk; ++i) lucas_stdio_emit_dsr_scan(st, src[i]); /* DSR detect only */
         } else {
@@ -686,8 +773,12 @@ static int lucas_console_src_getbyte(lucas_state_t *st)
     if (g_console_focus_slot >= 0 && st->slot_index != g_console_focus_slot) {
         extern lucas_state_t *sotbox_get_slot(int i);
         lucas_state_t *fg = sotbox_get_slot(g_console_focus_slot);
-        if (fg && fg->console_src == st->console_src)
+        if (fg && fg->console_src == st->console_src) {
+            /* Se va a esperar · soltar lo acumulado antes de dormir. */
+            if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING)
+                { g_so_why = 2; lucas_shell_out_flush(st->ssh_ring_slot); }
             return -1;
+        }
     }
     if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
         bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
@@ -699,6 +790,11 @@ static int lucas_console_src_getbyte(lucas_state_t *st)
             sottrace_capture_append((uint16_t)st->cow_session, SOTTRACE_DIR_IN, &ch, 1);
             return (int)ch;
         }
+        /* EL DISPARADOR · el ring de entrada esta vacio, o sea el invitado se
+         * va a quedar esperando. Un tty real drena su salida antes de que el
+         * lector se duerma; esto es lo mismo, y es lo que junta el eco de una
+         * linea entera (con su salida y su prompt) en un solo CHANNEL_DATA. */
+        g_so_why = 1; lucas_shell_out_flush(st->ssh_ring_slot);
         return -1;
     }
     return lucas_console_getbyte();   /* existing UART path */
@@ -744,6 +840,16 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
     st->waiting_parked_tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->console_buf_vaddr  = (uint64_t)buf_vaddr;
     st->console_wait_kind  = LUCAS_CONSOLE_WAIT_READ;
+    /* EL DISPARADOR · el box se va a dormir esperando entrada, asi que
+     * suelta lo acumulado primero. Un tty real drena su salida antes de que
+     * el lector se bloquee; esto es lo mismo, y es lo que junta el eco de una
+     * linea entera (con su salida y su prompt) en un solo CHANNEL_DATA.
+     *
+     * Estaba en el read que no encuentra nada, y ahi no pasa NUNCA: busybox
+     * hace poll(stdin) y recien despues read, o sea que se estaciona antes de
+     * llegar a un read vacio. Medido: read=0 flushes de 117. */
+    if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING)
+        { g_so_why = 1; lucas_shell_out_flush(st->ssh_ring_slot); }
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_CONSOLE);
     return LUCAS_WAIT4_DEFERRED;   /* fault loop leaves us parked (result==-2) */
 }
@@ -773,6 +879,16 @@ int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
     st->console_poll_fds_vaddr  = fds_vaddr;
     st->console_poll_nfds       = nfds;
     st->console_wait_kind       = LUCAS_CONSOLE_WAIT_POLL;
+    /* EL DISPARADOR · el box se va a dormir esperando entrada, asi que
+     * suelta lo acumulado primero. Un tty real drena su salida antes de que
+     * el lector se bloquee; esto es lo mismo, y es lo que junta el eco de una
+     * linea entera (con su salida y su prompt) en un solo CHANNEL_DATA.
+     *
+     * Estaba en el read que no encuentra nada, y ahi no pasa NUNCA: busybox
+     * hace poll(stdin) y recien despues read, o sea que se estaciona antes de
+     * llegar a un read vacio. Medido: read=0 flushes de 117. */
+    if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING)
+        { g_so_why = 1; lucas_shell_out_flush(st->ssh_ring_slot); }
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_CONSOLE);
     return LUCAS_WAIT4_DEFERRED;
 }
@@ -800,6 +916,16 @@ int64_t lucas_console_select_park(lucas_state_t *st, uint32_t nfds,
     st->console_sel_wfds_vaddr  = wfds;
     st->console_sel_efds_vaddr  = efds;
     st->console_wait_kind       = LUCAS_CONSOLE_WAIT_SELECT;
+    /* EL DISPARADOR · el box se va a dormir esperando entrada, asi que
+     * suelta lo acumulado primero. Un tty real drena su salida antes de que
+     * el lector se bloquee; esto es lo mismo, y es lo que junta el eco de una
+     * linea entera (con su salida y su prompt) en un solo CHANNEL_DATA.
+     *
+     * Estaba en el read que no encuentra nada, y ahi no pasa NUNCA: busybox
+     * hace poll(stdin) y recien despues read, o sea que se estaciona antes de
+     * llegar a un read vacio. Medido: read=0 flushes de 117. */
+    if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING)
+        { g_so_why = 1; lucas_shell_out_flush(st->ssh_ring_slot); }
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_CONSOLE);
     return LUCAS_WAIT4_DEFERRED;
 }

@@ -4737,6 +4737,139 @@ ya me hizo afirmar dos cosas falsas"*. Estaba anotado por haber pasado antes, y
 volvio a pasar — con el agravante de que casi cuesta tirar un arreglo correcto
 por evidencia que la propia nota declara poco confiable.
 
+## 9t — El eco iba a un paquete por caracter
+
+El segundo fingerprint de la misma lectura de serial que dio §9s. El cliente
+manda la linea entera de una y el servidor la devuelve **caracter por caracter,
+a cadencia fija**. Ningun sshd hace eso.
+
+### La sonda que separo las dos causas
+
+Del log solo no se distingue si el generador de eco emite por caracter o si el
+stack esta en stop-and-wait. La medicion que lo decide sale de una propiedad que
+ya estaba en el codigo: **el pump de net-synth pide hasta 1024 bytes por pull**,
+asi que un pull que devuelve 1 PRUEBA que el ring tenia 1 byte.
+
+```
+eco slot=0 · pulls=118  de-1-byte=97  bytes=1604  max=1024
+```
+
+**97 de 118 pulls devolvieron un byte.** Es el generador. Y `max=1024` descarta
+stop-and-wait en la misma linea: cuando hay material, el pump se lleva trozos
+grandes.
+
+En el cable eso eran **106 paquetes de exactamente 90 bytes** (66 de cabeceras +
+24 de un CHANNEL_DATA de 1 byte cifrado): un tamano identico repetido 106 veces
+a ritmo parejo.
+
+### Por que pasa, y por que un sshd real no lo tiene
+
+`busybox lineedit` hace su propio eco en modo raw: un `write(1,&c,1)` por tecla.
+Cada write empujaba 1 byte al ring y el pump le ganaba la carrera.
+
+Un sshd real no coalesce nada **porque el eco no lo hace el**: lo hace la linea
+de disciplina del tty, DENTRO del write al pty maestro, y sshd despues lee de
+una todo lo que se acumulo. No tenemos line discipline, asi que hay que
+reproducir su efecto.
+
+**El arreglo** acumula por ranura de ring y suelta cuando el box se estaciona
+esperando entrada (`SOTBOX_STATE_WAITING_FOR_CONSOLE`). El disparador es
+semantico, no un timer: un timer seria cambiar una cadencia fija por otra.
+
+Va **por ranura de ring y no por sotbox** porque el shell y los hijos que lanza
+comparten ring, y un buffer por sotbox les intercalaria la salida.
+
+```
+                    antes     despues
+pulls del pump        118           8
+de 1 byte              97           0
+paquetes de 90 B      106           2
+bytes                1604        1598
+```
+
+Motivos de flush medidos: `park=7 · buffer-lleno=1 · fin-de-sesion=1`.
+
+**Lo que NO cambia, a proposito:** el tecleo humano de verdad sigue dando un
+paquete por caracter, porque cada tecla llega sola y el box se estaciona
+enseguida. Eso es lo correcto: es lo que hace un sshd real. El arreglo reproduce
+la semantica del tty, no simula coalescing.
+
+### Tres errores en el camino, y el peor fue el "seguro"
+
+**1. El disparador estaba en un camino que no se recorre.** Lo puse en el read
+de consola que no encuentra nada. Medido: `read=0` de 117 flushes. busybox hace
+`poll(stdin)` y recien despues `read`, o sea que se estaciona ANTES de llegar a
+un read vacio. La primera version compilo, paso el demo y **no movio la aguja**:
+97 pulls de 1 byte antes y despues.
+
+**2. La red de seguridad era el bug.** Le habia agregado un flush en la rama
+ociosa del fault loop, con una regla de dos visitas que parecia conservadora:
+soltar solo si el pendiente no crecio desde la visita anterior. La rama ociosa
+se visita muchas veces entre dos syscalls del invitado, asi que un pendiente de
+1 byte llegaba siempre a la segunda visita sin cambios.
+
+```
+eco-flush slot=0 · full=1/0 read=0/0 focus=0/0 idle=116/97 eof=0/0
+```
+
+**El "seguro" hacia el 99% de los flushes y reproducia exactamente el
+fingerprint que venia a sacar.** Lo puse por un caso angosto que ni siquiera
+estaba medido; costo un arreglo entero que parecia andar.
+
+Los dos aparecieron solo por instrumentar el MOTIVO de cada flush. Mirando el
+resultado nomas, la conclusion disponible era "el arreglo no sirve".
+
+**3. Medi una imagen vieja.** Encadene `just build; just demo-ssh` con `;` en vez
+de `&&`. El build fallo al linkear y el demo corrio igual sobre la imagen
+anterior, imprimiendo numeros perfectamente plausibles. Misma familia que §9s:
+el arnes contesta con seguridad sobre algo que no midio. (El link fallo porque un
+borrado por rango de texto se llevo puesta `lucas_shell_out_write`, que habia
+quedado justo entre las dos anclas del slice.)
+
+### Lo que queda
+
+Un HIJO que escribe poco y despues tarda, mientras el shell espera en `wait4`:
+esos bytes salen cuando el hijo termina y el shell se estaciona. Cerrarlo pide un
+disparador atado a que el hijo se bloquee, no al reloj del fault loop — que es
+justo lo que acaba de salir mal.
+
+La sonda de motivos queda puesta: es la chequera del arreglo. Si `park` deja de
+dominar, el eco se volvio a partir.
+
+## 9u — virtio-blk: un TIMEOUT de escritura, intermitente
+
+Encontrado verificando §9t, no buscandolo.
+
+Una corrida de `just smoke` dio 55/1 con `RWBIN· selftest ... (MISSING)`. El log
+conservado dice otra cosa que "falta un marcador":
+
+```
+[rwbinstore] ready · 0 entries (empty · fresh region)
+[virtio-blk] write sector 524288 TIMEOUT · status still 0xFF
+[rwbinstore] selftest FAILED
+```
+
+**El dispositivo de bloque nunca escribio el byte de estado.** El selftest de
+rwbinstore (escribir 4 bytes y releerlos) es solo la primera victima; lo que
+fallo es la capa de I/O.
+
+Reproducibilidad medida: **1 de 2** corridas con la misma build e imagen fresca,
+y 0 de 8 en los logs guardados anteriores. Intermitente, no determinista, y NO
+lo introdujo el cambio de §9t (el selftest corre en el bootstrap, mucho antes de
+que exista una sesion SSH; y la segunda corrida de la misma build dio 56/0/0).
+
+Dos cosas quedan abiertas:
+
+- **La falla en si.** Un timeout de escritura al arranque que a veces pasa es
+  exactamente el tipo de cosa que en la demo se ve como un cuelgue sin causa.
+  Sin diagnosticar.
+- **El gate lo reporta mas debil de lo que es.** Busca el marcador de OK, asi que
+  un FAILED explicito se lee como "MISSING". Un rojo real disfrazado de hueco.
+
+El log del arranque que fallo se conservo por `SMOKE_KEEP_LOG` (§9o), que es
+para lo que se dejo puesto por defecto: sin eso esto era un numero en un resumen
+y nada mas.
+
 ## Reproducing
 
 ```

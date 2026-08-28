@@ -60,6 +60,17 @@ static int      g_bytepipe3_ready = 0;
  * was exactly one pair.  net-synth OWNS the slot assignment and sends it to orch
  * as the first SHELL_START payload byte — one allocator, not two. */
 static uint32_t g_shell_out_rd  [BYTEPIPE_SHELL_SLOTS];
+
+/* SONDA · reparto de tamanos de pull del SHELL_OUT.
+ * Mide que tan grande es el trozo que el pump encuentra listo en el ring.
+ * El pump pide hasta 1024 bytes por pull, asi que un pull que devuelve 1
+ * PRUEBA que el ring solo tenia 1 byte: el productor emite por caracter y
+ * nosotros le ganamos la carrera. Sirve para separar esa causa de un stack
+ * en stop-and-wait, que daria pulls grandes y paquetes chicos igual. */
+static uint32_t g_so_pulls  [BYTEPIPE_SHELL_SLOTS];
+static uint32_t g_so_pulls1 [BYTEPIPE_SHELL_SLOTS];   /* pulls que devolvieron 1 byte */
+static uint32_t g_so_bytes  [BYTEPIPE_SHELL_SLOTS];
+static uint32_t g_so_max    [BYTEPIPE_SHELL_SLOTS];
 static uint16_t g_ssh_shell_conn[BYTEPIPE_SHELL_SLOTS];   /* conn_id, 0 = slot free */
 
 /* Does this connection own a live honey shell?  ssh_transport's slot allocator
@@ -763,7 +774,15 @@ int main(int argc, char *argv[]) {
                         uint32_t rlen = ssh_emit_channel_close(fh.conn_id, exit_code, respbuf, sizeof respbuf);
                         if (rlen) bytepipe_push_frame(in_p2c, fh.conn_id, 22, respbuf, rlen);
                         { int es = synth_shell_slot_of(fh.conn_id);
-                          if (es >= 0) g_ssh_shell_conn[es] = 0; }
+                          if (es >= 0) {
+                              printf("[synth-srv] eco slot=%d · pulls=%u de-1-byte=%u"
+                                     " bytes=%u max=%u\n",
+                                     es, g_so_pulls[es], g_so_pulls1[es],
+                                     g_so_bytes[es], g_so_max[es]);
+                              g_so_pulls[es] = g_so_pulls1[es] = 0;
+                              g_so_bytes[es] = g_so_max[es] = 0;
+                              g_ssh_shell_conn[es] = 0;
+                          } }
                         ssh_shell_set_free(synth_shell_slots_free());
                         printf("[synth-srv] ssh-shell EOF · conn=%u → CHANNEL_CLOSE %u bytes\n",
                                fh.conn_id, rlen);
@@ -999,6 +1018,9 @@ int main(int argc, char *argv[]) {
                             if (bytepipe_room_via(in_p2c, in_c2p) < 1100u) break;
                             n = bytepipe_pull(so, &g_shell_out_rd[si], sbuf, sizeof sbuf);
                             if (n == 0) break;
+                            g_so_pulls[si]++; g_so_bytes[si] += n;
+                            if (n == 1) g_so_pulls1[si]++;
+                            if (n > g_so_max[si]) g_so_max[si] = n;
                             uint32_t rl = ssh_emit_channel_data(g_ssh_shell_conn[si], sbuf, n,
                                                                 resp, sizeof resp);
                             if (rl) bytepipe_push_frame(in_p2c, g_ssh_shell_conn[si], 22, resp, rl);
