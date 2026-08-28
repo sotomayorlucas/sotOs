@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="996" height="512" viewBox="0 0 996 512" font-family="ui-monospace,Menlo,Consolas,monospace">
+<rect width="996" height="512" fill="#1b1f27"/>
+<g visibility="hidden">
+<set attributeName="visibility" to="visible" begin="0.00s" dur="0.50s"/>
+<text x="18.0" y="35.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+</g>
+<g visibility="hidden">
+<set attributeName="visibility" to="visible" begin="0.50s" dur="7.00s"/>
+<text x="18.0" y="35.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+<text x="18.0" y="52.0" font-size="13" fill="#abb2bf" xml:space="preserve">  sotOs · SSH DECEPTION DEMO  (standalone)</text>
+<text x="18.0" y="69.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+<text x="18.0" y="86.0" font-size="13" fill="#56b6c2" xml:space="preserve">[1/4]</text>
+<text x="58.0" y="86.0" font-size="13" fill="#abb2bf" xml:space="preserve"> Booting the deception host (SSH honeypot on :18022)…</text>
+</g>
+<g visibility="hidden">
+<set attributeName="visibility" to="visible" begin="7.50s" dur="2.00s"/>
+<text x="18.0" y="35.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+<text x="18.0" y="52.0" font-size="13" fill="#abb2bf" xml:space="preserve">  sotOs · SSH DECEPTION DEMO  (standalone)</text>
+<text x="18.0" y="69.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+<text x="18.0" y="86.0" font-size="13" fill="#56b6c2" xml:space="preserve">[1/4]</text>
+<text x="58.0" y="86.0" font-size="13" fill="#abb2bf" xml:space="preserve"> Booting the deception host (SSH honeypot on :18022)…</text>
+<text x="66.0" y="103.0" font-size="13" fill="#98c379" xml:space="preserve">✓</text>
+<text x="74.0" y="103.0" font-size="13" fill="#abb2bf" xml:space="preserve"> :22 LISTEN — SSH persona online</text>
+</g>
+<g visibility="hidden">
+<set attributeName="visibility" to="visible" begin="9.50s" dur="24.00s"/>
+<text x="18.0" y="35.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+<text x="18.0" y="52.0" font-size="13" fill="#abb2bf" xml:space="preserve">  sotOs · SSH DECEPTION DEMO  (standalone)</text>
+<text x="18.0" y="69.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+<text x="18.0" y="86.0" font-size="13" fill="#56b6c2" xml:space="preserve">[1/4]</text>
+<text x="58.0" y="86.0" font-size="13" fill="#abb2bf" xml:space="preserve"> Booting the deception host (SSH honeypot on :18022)…</text>
+<text x="66.0" y="103.0" font-size="13" fill="#98c379" xml:space="preserve">✓</text>
+<text x="74.0" y="103.0" font-size="13" fill="#abb2bf" xml:space="preserve"> :22 LISTEN — SSH persona online</text>
+<text x="18.0" y="120.0" font-size="13" fill="#56b6c2" xml:space="preserve">[2/4]</text>
+<text x="58.0" y="120.0" font-size="13" fill="#abb2bf" xml:space="preserve"> Attacker connects over SSH and runs recon…</text>
+<text x="18.0" y="137.0" font-size="13" fill="#abb2bf" xml:space="preserve">      (real ssh -tt · password auth · la credencial debil entra al primer intento)</text>
+</g>
+<g visibility="visible">
+<set attributeName="visibility" to="hidden" begin="0s" dur="33.50s"/>
+<text x="18.0" y="35.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+<text x="18.0" y="52.0" font-size="13" fill="#abb2bf" xml:space="preserve">  sotOs · SSH DECEPTION DEMO  (standalone)</text>
+<text x="18.0" y="69.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+<text x="18.0" y="86.0" font-size="13" fill="#56b6c2" xml:space="preserve">[1/4]</text>
+<text x="58.0" y="86.0" font-size="13" fill="#abb2bf" xml:space="preserve"> Booting the deception host (SSH honeypot on :18022)…</text>
+<text x="66.0" y="103.0" font-size="13" fill="#98c379" xml:space="preserve">✓</text>
+<text x="74.0" y="103.0" font-size="13" fill="#abb2bf" xml:space="preserve"> :22 LISTEN — SSH persona online</text>
+<text x="18.0" y="120.0" font-size="13" fill="#56b6c2" xml:space="preserve">[2/4]</text>
+<text x="58.0" y="120.0" font-size="13" fill="#abb2bf" xml:space="preserve"> Attacker connects over SSH and runs recon…</text>
+<text x="18.0" y="137.0" font-size="13" fill="#abb2bf" xml:space="preserve">      (real ssh -tt · password auth · la credencial debil entra al primer intento)</text>
+<text x="18.0" y="154.0" font-size="13" fill="#56b6c2" xml:space="preserve">[3/4]</text>
+<text x="58.0" y="154.0" font-size="13" fill="#abb2bf" xml:space="preserve"> THE LIE — what the attacker saw:</text>
+<text x="66.0" y="171.0" font-size="13" fill="#e5c07b" xml:space="preserve">$ cat /etc/passwd</text>
+<text x="202.0" y="171.0" font-size="13" fill="#abb2bf" xml:space="preserve">   → honey accounts (26 users · root:x:0:0…)</text>
+<text x="66.0" y="188.0" font-size="13" fill="#e5c07b" xml:space="preserve">$ id</text>
+<text x="98.0" y="188.0" font-size="13" fill="#abb2bf" xml:space="preserve">                → uid=0(root) gid=0(root) groups=0(root),1(bin),2(daemon),3(sys),4(adm),6(disk),10(wheel),11(f</text>
+<text x="18.0" y="205.0" font-size="13" fill="#abb2bf" xml:space="preserve">loppy),20(dialout),26(tape),27(video)</text>
+<text x="66.0" y="222.0" font-size="13" fill="#e5c07b" xml:space="preserve">$ uname -a</text>
+<text x="146.0" y="222.0" font-size="13" fill="#abb2bf" xml:space="preserve">          → Linux db-prod-07 6.6.30-0-lts #1-Alpine SMP PREEMPT_…</text>
+<text x="66.0" y="239.0" font-size="13" fill="#e5c07b" xml:space="preserve">$ echo BACKDOOR &gt; /etc/cron.d/persist</text>
+<text x="362.0" y="239.0" font-size="13" fill="#abb2bf" xml:space="preserve"> → </text>
+<text x="386.0" y="239.0" font-size="13" fill="#98c379" xml:space="preserve">sin error</text>
+<text x="458.0" y="239.0" font-size="13" fill="#abb2bf" xml:space="preserve"> (el atacante cree que quedo)</text>
+<text x="18.0" y="256.0" font-size="13" fill="#56b6c2" xml:space="preserve">[4/4]</text>
+<text x="58.0" y="256.0" font-size="13" fill="#abb2bf" xml:space="preserve"> THE TRUTH — what sotOs did (the operator's view):</text>
+<text x="66.0" y="273.0" font-size="13" fill="#98c379" xml:space="preserve">⇄ INBOUND</text>
+<text x="138.0" y="273.0" font-size="13" fill="#abb2bf" xml:space="preserve">    SSH persona served the connection</text>
+<text x="66.0" y="290.0" font-size="13" fill="#98c379" xml:space="preserve">🔑 CRED CAPTURE</text>
+<text x="178.0" y="290.0" font-size="13" fill="#abb2bf" xml:space="preserve"> attacker creds logged: user=root pass=hunter2</text>
+<text x="66.0" y="307.0" font-size="13" fill="#98c379" xml:space="preserve">⚠ CANARY</text>
+<text x="130.0" y="307.0" font-size="13" fill="#abb2bf" xml:space="preserve">     attacker read the honey passwd — took the bait (24×)</text>
+<text x="66.0" y="324.0" font-size="13" fill="#98c379" xml:space="preserve">⛔ CONTAINED</text>
+<text x="154.0" y="324.0" font-size="13" fill="#abb2bf" xml:space="preserve">  the tamper write was blocked + recorded (Tier-2 isolated)</text>
+<text x="18.0" y="341.0" font-size="13" fill="#abb2bf" xml:space="preserve">      (serial: /tmp/sotos-demo-ssh-serial.log.norm · client: /tmp/sotos-demo-ssh-client.log)</text>
+<text x="18.0" y="358.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+<text x="18.0" y="375.0" font-size="13" fill="#98c379" xml:space="preserve">  DECEPTION DEMO: PASS</text>
+<text x="194.0" y="375.0" font-size="13" fill="#abb2bf" xml:space="preserve"> — attacker </text>
+<text x="290.0" y="375.0" font-size="13" fill="#98c379" xml:space="preserve">deceived</text>
+<text x="354.0" y="375.0" font-size="13" fill="#abb2bf" xml:space="preserve">, </text>
+<text x="370.0" y="375.0" font-size="13" fill="#98c379" xml:space="preserve">contained</text>
+<text x="442.0" y="375.0" font-size="13" fill="#abb2bf" xml:space="preserve">, and </text>
+<text x="490.0" y="375.0" font-size="13" fill="#98c379" xml:space="preserve">recorded</text>
+<text x="554.0" y="375.0" font-size="13" fill="#abb2bf" xml:space="preserve">.</text>
+<text x="18.0" y="392.0" font-size="13" fill="#abb2bf" xml:space="preserve">════════════════════════════════════════════════════════════════</text>
+</g>
+</svg>

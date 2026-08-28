@@ -4219,8 +4219,20 @@ antes:   region DATA: 0x600000..0x800000    ·   512 pages copied
 despues: region DATA: 0x600000..0x1b5d000   ·  5469 pages copied
 ```
 
-**El fault de `0x11f3858 ifetch=1` desaparecio.** Sin regresiones: `python-repl`,
-`tools-fs` y `apk-union` siguen en PASS con 0 faults.
+**El fault de `0x11f3858 ifetch=1` desaparecio.**
+
+**Sin regresiones**, y se verifico en serio porque `fork.c` es el archivo de mas
+radio del arbol:
+
+| verificacion | resultado |
+| --- | --- |
+| `just smoke` (suite completa) | **56 passed, 0 failed, 0 not exercised** |
+| `python-repl`, `tools-fs`, `apk-union` | PASS, 0 faults |
+
+El 56/0/0 es identico al baseline previo al cambio. Importa que los tres numeros
+coincidan y no solo el codigo de salida: un check que pasa a **no ejercitado** no
+mueve el RC, y esa categoria gris es la que ya habia llevado esta suite de
+45/1/5 a 56/0/0 en su momento.
 
 ### Y aparecio otro, distinto, que estaba tapado
 

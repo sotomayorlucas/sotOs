@@ -1,0 +1,215 @@
+# Arsenal · runbook de demo
+
+Black Hat Arsenal Europe, Londres 2026. Esto es para leer **parado en la mesa**,
+no para estudiar antes. Cada paso dice qué tipear, qué va a aparecer, y qué
+decir mientras aparece.
+
+Todo lo que está acá se midió en esta máquina. Lo que **no** se verificó todavía
+está marcado así: **[SIN VERIFICAR]**.
+
+---
+
+## 0 · Antes de que abran las puertas
+
+```bash
+just build-lean          # NO build-full · ver "Por qué LEAN" abajo
+just doctor              # toolchain · /dev/kvm · filesystem
+bash tools/demo-ssh.sh   # ensayo completo, se autoverifica
+```
+
+El último tiene que terminar en **DECEIVED + CONTAINED + RECORDED**. Si eso
+pasa, la demo anda. Si no, no abras sin leer "Cuando se rompe".
+
+**Por qué LEAN y no FULL.** Con un build FULL la batería de arcos corre *en
+paralelo* a la sesión SSH y su ruido se cuenta contra el demo: medido, 64
+VMFault ajenos en el loader dinámico de musl mientras la sesión SSH vivía sana
+al lado. Es intermitente —1 de 6 corridas— pero no es un dado que quieras tirar
+con alguien mirando. Con LEAN no puede pasar.
+
+**Tené abiertas dos ventanas.** Es toda la puesta en escena que necesita:
+
+| ventana | qué corre | qué es |
+| --- | --- | --- |
+| izquierda | `just run-interactive` | **el operador** · la verdad |
+| derecha | `bash tools/demo-ssh.sh attack` | **el atacante** · la mentira |
+
+---
+
+## 1 · La demo de 3 minutos
+
+### Lo que decís mientras arranca
+
+> "Esto es un host de decepción sobre seL4. La ventana de la izquierda es lo que
+> ve el operador. La de la derecha es lo que ve el atacante. Van a ser dos
+> historias distintas sobre la misma máquina, y la gracia es que el atacante no
+> puede saber cuál está viviendo."
+
+### Los pasos
+
+1. **Izquierda:** `just run-interactive` → esperá el prompt `sotos>`.
+2. **Izquierda:** apretá `F12` y tipeá `watch`. Ahí queda el feed de verdad.
+3. **Derecha:** `bash tools/demo-ssh.sh attack`.
+
+El script maneja un `ssh -tt` real con auth por password. **No es un shell
+scripteado**: es OpenSSH del lado del cliente contra el transporte SSH propio
+del host.
+
+### Lo que va a aparecer, y qué señalar
+
+| a la derecha (la mentira) | a la izquierda (la verdad) |
+| --- | --- |
+| `SSH-2.0-OpenSSH_9.7` | el banner es fabricado |
+| `db-prod-07:/# whoami → root` | `[synth-srv] SSH cred conn=N user=root pass=hunter2` |
+| `uid=0(root) gid=0(root)` | la credencial quedó capturada, no adivinada |
+| `cat /etc/passwd` → 20 cuentas | `[canary] pid=N read /etc/passwd` ← **la carnada** |
+| `echo BACKDOOR > /etc/cron.d/persist` | `[isolated] … → session upper` |
+| (sin error, "funcionó") | la escritura fue a un overlay por sesión |
+
+**El momento que hay que subrayar es el último.** Decilo así:
+
+> "Fijate que del lado del atacante no pasó nada raro: el backdoor se escribió,
+> sin error. Del lado del operador, esa escritura fue a un overlay de la sesión.
+> El sistema base no se tocó. Y no le devolvimos un error —devolverle un
+> `EBADF` sería *decirle* que está en un honeypot—; le devolvimos éxito."
+
+### Si te preguntan "¿la password la adivinó?"
+
+No. `root/hunter2` está en la lista de credenciales débiles y entra al **primer**
+intento. El código lo explica donde decide:
+
+> *The CREDENTIAL decides, not the attempt count. Accepting the third password
+> whatever it was answered "is this a honeypot?" for the attacker — three wrong
+> guesses then welcome, always on the third.*
+
+O sea: aceptar siempre al tercero **era** un tell, y se sacó a propósito. Es una
+buena anécdota, no una excusa.
+
+---
+
+## 2 · La versión de 60 segundos
+
+Para el que pasa caminando. Una sola ventana:
+
+```bash
+bash tools/demo-ssh.sh        # standalone: bootea, ataca y narra las dos vistas
+```
+
+Termina solo, se autoverifica, e imprime las dos transcripciones una al lado de
+la otra. Si el veredicto es verde, ya contaste la historia entera.
+
+---
+
+## 3 · Reset entre visitantes
+
+**[SIN VERIFICAR]** — pendiente de medir cuántas corridas seguidas aguanta una
+misma `sotfs.img`. Lo que sí se sabe:
+
+- La imagen es **escribible** y las sesiones dejan estado (los overlays por
+  sesión viven ahí).
+- Varios gates de este árbol se apoyan en `rm -f build/images/sotfs.img` antes
+  de medir, justamente porque la imagen reusada da el estado más favorable.
+- El *responder* de SSH shell es **de un solo uso por arranque**: cada demo
+  necesita su propio boot, no dos sesiones sobre el mismo.
+
+**Regla operativa mientras no esté medido:** un boot por visitante. `demo-ssh.sh`
+en modo standalone ya hace eso solo. Si vas a usar el modo combo con
+`run-interactive`, cerrá y volvé a levantar la ventana del operador entre
+demos.
+
+Si en algún momento algo se ve raro y no sabés por qué:
+
+```bash
+rm -f build/images/sotfs.img && just build-lean
+```
+
+Tarda, pero deja todo como recién salido.
+
+---
+
+## 4 · Cuando se rompe
+
+### El demo no arranca
+
+```
+[demo] missing build/images/… · run 'just build'
+```
+→ `just build-lean`.
+
+```
+[demo] a QEMU is already running.
+```
+→ Hay una ventana de operador viva. O usás `just demo-ssh attack` (que es lo que
+querés en la mesa), o cerrás la otra.
+
+### `:22 never came up`
+
+El arranque no llegó a `N2 inbound LISTEN` en 60 s. Casi siempre es memoria.
+Medido (`docs/known-gaps.md` §4): con 2816 MB **no** levanta, con 3072 **sí**.
+El demo pide 4096, así que en una máquina prestada verificá que QEMU los tenga
+de verdad.
+
+Se reconoce porque **falla en silencio**: el arranque queda vivo y la última
+línea del serial es
+
+```
+[sotcron] polling loop entering
+```
+
+con orch reportado como *"shell-loop captive"*. No hay mensaje de error y no
+hay prompt. Si ves eso, es RAM — no lo busques en otro lado.
+
+### Un gate da rojo y alguien lo ve
+
+Dos casos que **no** son defectos del producto, y conviene saberlos de memoria:
+
+- **`gate-fastpath`** sale 2 (SKIP) en cualquier laptop: su umbral de ciclos es
+  de *bare metal* con protocolo de aislamiento, y toda máquina virtualizada
+  —WSL2, cualquier VM— tiene otro piso. No es una regresión.
+- **`gate-shell-trusted`** está en rojo por un fault conocido y documentado
+  (`docs/known-gaps.md` §9n). Las siete patas funcionales pasan, incluido un
+  `pip install` real por el cable.
+
+Si te preguntan por deuda técnica, `docs/known-gaps.md` está escrito para que se
+lea. Eso es una fortaleza de la charla, no algo que esconder.
+
+---
+
+## 5 · El respaldo, si la máquina del venue no coopera
+
+Las dos figuras de `docs/captures/` son **verbatim** de logs archivados, y sus
+pies dicen de qué log, en qué rama y con qué acelerador salió cada una:
+
+- `docs/captures/scenario-A-inhost-REAL.png` — payload adentro del host
+- `docs/captures/scenario-B-recon-REAL.png` — recon externo
+
+Y la corrida completa está grabada:
+
+| archivo | qué es |
+| --- | --- |
+| `docs/captures/demo-ssh.svg` | **abrilo en el navegador** · reproduce la demo entera |
+| `docs/captures/demo-ssh.cast` | la grabación canónica (`asciinema play`) |
+
+**Por qué un SVG y no un `.mp4`.** El respaldo tiene que abrir en la máquina del
+venue sin pedir nada: sin códec, sin reproductor, sin red, sin JS. El SVG abre
+en cualquier navegador, pesa **10 KiB**, y el texto queda **seleccionable** —
+alguien puede copiar una línea del serial y buscarla en el repo ahí mismo. Un
+GIF de una terminal de 120 columnas pesa decenas de MB y sale pixelado.
+
+**Si el visor no anima**, no ves una imagen negra: el último frame es el estado
+base, así que un visor sin SMIL muestra el **veredicto final** — que es lo único
+que de verdad hay que mostrar si todo lo demás falla. Está probado con
+`rsvg-convert`.
+
+Regenerarlo después de cambiar la demo:
+
+```bash
+asciinema rec -q --overwrite /tmp/demo.cast -c 'bash tools/demo-ssh.sh'
+python3 tools/captures/cast2svg.py /tmp/demo.cast -o docs/captures/demo-ssh.svg --rows 28
+```
+
+---
+
+## Qué falta antes de viajar
+
+1. Medir cuántas corridas aguanta una imagen (sección 3).
+2. Ensayar el combo de dos ventanas en la máquina que realmente va a viajar.

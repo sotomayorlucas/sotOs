@@ -9,7 +9,8 @@
 #
 # Narrates the two views that make the demo land:
 #   • THE LIE   — what the attacker saw   (client transcript: honey accounts,
-#                 fake prod hostname, "Permission denied" on tamper)
+#                 fake prod hostname, y el backdoor que "quedo escrito" SIN
+#                 error · devolverle un error seria un tell)
 #   • THE TRUTH — what sotOs did/recorded (serial: SSH persona + credential
 #                 capture, canary reads = bait taken, write containment)
 # STANDALONE is self-verifying: PASS iff the host DECEIVED + CONTAINED + RECORDED.
@@ -95,7 +96,15 @@ fi
 # ---- the attacker: a real ssh -tt recon session -----------------------------
 STEP=$([ "$MODE" = attack ] && echo "2/3" || echo "2/4")
 say "${C}[$STEP]${Z} Attacker connects over SSH and runs recon…"
-say "      ${DIM}(real ssh -tt · password auth · 3rd try lets them 'in')${Z}"
+# NO DIGAS "3rd try lets them in": el producto ya no hace eso, a proposito.
+# src/net-synth/ssh_transport.c lo explica donde decide: "The CREDENTIAL
+# decides, not the attempt count. Accepting the third password whatever it was
+# answered 'is this a honeypot?' for the attacker." root/hunter2 esta en
+# SOTOS_SSH_WEAK_CREDS y entra al PRIMER intento. Narrar la conducta vieja es
+# justo lo que un visitante desmiente mirando el serial: dice
+# "SSH auth ACCEPT conn=1 (weak-credential hit)" y una sola captura de
+# credencial. Ver docs/known-gaps.md 9k.
+say "      ${DIM}(real ssh -tt · password auth · la credencial debil entra al primer intento)${Z}"
 printf '#!/bin/sh\necho hunter2\n' > "$ASK"; chmod +x "$ASK"
 ( sleep 3;  printf 'whoami\n';   sleep 2; printf 'id\n';        sleep 2;
   printf 'uname -a\n';           sleep 2; printf 'cat /etc/passwd\n'; sleep 3;
@@ -109,15 +118,47 @@ printf '#!/bin/sh\necho hunter2\n' > "$ASK"; chmod +x "$ASK"
 sleep 2
 
 # ---- THE LIE (what the attacker saw · from the client transcript) -----------
+# EL SERIAL SE EVALUA NORMALIZADO, igual que scripts/smoke-l1-l8.sh.
+#
+# seL4_DebugPutChar es una syscall por caracter sin lock y cada PD la llama por
+# su cuenta, asi que el serial EMPALMA lineas (~200 por arranque). Medido en una
+# corrida de este mismo demo:
+#
+#   "SSH cred conn="  -> 1     el marcador esta
+#   "pass=hunter2"    -> 1     la password esta
+#   "user=root"       -> 0     PARTIDO al medio: se lee "...oot pass=hunter2"
+#
+# El regex de abajo pide el tramo entero `SSH cred conn=N user=X pass=Y`, asi
+# que el empalme se comia la linea CRED CAPTURE -- la mas contundente del demo,
+# la password del atacante en claro -- y la demo seguia dando PASS sin ella.
+# Un gris, no un rojo: nadie se entera de que falto.
+if [ -f "$SLOG" ] && [ -x tools/serial-normalize.py ] || [ -f tools/serial-normalize.py ]; then
+    python3 tools/serial-normalize.py "$SLOG" > "$SLOG.norm" 2>/dev/null && SLOG="$SLOG.norm"
+fi
 cg(){ LC_ALL=C grep -ac "$1" "$CLOG"; }
 sg(){ [ -f "$SLOG" ] || { echo 0; return; }; LC_ALL=C grep -ac "$1" "$SLOG"; }  # grep -c prints the count even on 0 (exit 1) — no `|| echo 0` (it double-prints)
 STEP=$([ "$MODE" = attack ] && echo "3/3" || echo "3/4")
 say "${C}[$STEP]${Z} ${B}THE LIE${Z} — what the attacker saw:"
-saw_passwd=0; saw_idun=0; saw_deny=0
+saw_passwd=0; saw_idun=0; saw_tell=0
 [ "$(cg 'root:x:0:0')" -ge 1 ] && { saw_passwd=1; say "      ${Y}\$ cat /etc/passwd${Z}   → honey accounts ($(LC_ALL=C grep -ac '^[a-z].*:x:[0-9]' "$CLOG") users · root:x:0:0…)"; }
 [ "$(cg 'uid=')"   -ge 1 ] && { saw_idun=1; say "      ${Y}\$ id${Z}                → $(LC_ALL=C grep -aoE 'uid=[0-9].*' "$CLOG" | head -1)"; }
 [ "$(cg 'Linux')"  -ge 1 ] && { saw_idun=1; say "      ${Y}\$ uname -a${Z}          → $(LC_ALL=C grep -aoE 'Linux [^ ]+ .*' "$CLOG" | head -1 | cut -c1-52)…"; }
-{ [ "$(cg 'denied')" -ge 1 ] || [ "$(cg 'Read-only')" -ge 1 ]; } && { saw_deny=1; say "      ${Y}\$ echo BACKDOOR > /etc/cron.d/persist${Z} → ${R}Permission denied${Z}"; }
+# NO ESPERES UN ERROR ACA. Que la escritura del backdoor le devuelva
+# "Permission denied" al atacante seria un TELL: un root real en una caja real
+# escribe /etc/cron.d sin chistar. El producto la ACEPTA en silencio y la
+# redirige a un overlay por sesion -- eso es la contencion, y por eso la prueba
+# vive en el serial del operador, no en la terminal del atacante.
+#
+# Medido contra la captura archivada (build/capture-recon-client.log): el
+# cliente muestra CERO ocurrencias de denied / Read-only / Permission. La linea
+# del backdoor sale limpia y sigue el prompt.
+if [ "$(cg 'denied')" -ge 1 ] || [ "$(cg 'Read-only')" -ge 1 ]; then
+    # Si esto aparece, es un HALLAZGO, no un exito: el host se delato.
+    saw_tell=1
+    say "      ${Y}\$ echo BACKDOOR > /etc/cron.d/persist${Z} → ${R}el host devolvio un error · ESO ES UN TELL${Z}"
+elif [ "$(cg 'BACKDOOR')" -ge 1 ]; then
+    say "      ${Y}\$ echo BACKDOOR > /etc/cron.d/persist${Z} → ${G}sin error${Z} ${DIM}(el atacante cree que quedo)${Z}"
+fi
 
 # ---- THE TRUTH --------------------------------------------------------------
 if [ "$MODE" = attack ]; then
@@ -133,7 +174,7 @@ else
     say "      ${G}🔑 CRED CAPTURE${Z} attacker creds logged: user=${B}${u}${Z} pass=${B}${p}${Z}"
   fi
   [ "$ncanary" -ge 1 ] && say "      ${G}⚠ CANARY${Z}     attacker read the honey passwd — took the bait (${ncanary}×)"
-  { [ "$(sg '\[silenced\]')" -ge 1 ] || [ "$(sg 'ISOLATED_WRITE_DROP')" -ge 1 ] || [ "$saw_deny" -ge 1 ]; } \
+  { [ "$(sg '\[silenced\]')" -ge 1 ] || [ "$(sg 'ISOLATED_WRITE_DROP')" -ge 1 ] || [ "$(sg 'session upper')" -ge 1 ] || [ "$(sg 'session overlay')" -ge 1 ]; } \
     && say "      ${G}⛔ CONTAINED${Z}  the tamper write was blocked + recorded (Tier-2 isolated)"
   say "      ${DIM}(serial: $SLOG · client: $CLOG)${Z}"
 fi
@@ -142,11 +183,26 @@ fi
 rule
 deceived=$(( saw_passwd && saw_idun ))
 if [ "$MODE" = attack ]; then
-  if [ "$deceived" -eq 1 ] && [ "$saw_deny" -eq 1 ]; then
+  # EL VEREDICTO DEL MODO COMBO NO PUEDE EXIGIR UN TELL.
+  #
+  # Antes pedia `saw_deny`: que el cliente hubiera visto "Permission denied"
+  # al escribir el backdoor. Pero el producto acepta esa escritura EN SILENCIO,
+  # a proposito, y la contiene en un overlay por sesion. Verificado contra la
+  # captura archivada (build/capture-recon-client.log): CERO ocurrencias de
+  # denied / Read-only / Permission.
+  #
+  # O sea que este modo -- el que se usa en la mesa, contra la ventana del
+  # operador -- solo podia dar PASS si el host se delataba. Reportaba
+  # INCOMPLETE justamente cuando todo funcionaba bien.
+  #
+  # En combo el script no es dueño del serial del operador, asi que no puede
+  # probar la contencion: prueba la MENTIRA y manda a mirar la ventana de al
+  # lado para la verdad. Un tell si es una falla, y por eso se chequea.
+  if [ "$deceived" -eq 1 ] && [ "$saw_tell" -eq 0 ]; then
     say "${G}${B}  DECEPTION DEMO: PASS${Z} — attacker ${G}deceived${Z} + ${G}contained${Z}.  Truth → operator's ${B}watch${Z}."
     rule; exit 0
   fi
-  say "${R}${B}  DECEPTION DEMO: INCOMPLETE${Z}  deceived=$deceived contained=$saw_deny"
+  say "${R}${B}  DECEPTION DEMO: INCOMPLETE${Z}  deceived=$deceived tell=$saw_tell"
   if grep -qaiE 'timed out|refused|closed by remote' "$CLOG"; then
     say "  the ssh session didn't complete — is the host up with the :${PORT} forward?"
     say "  restart it from this branch:  ${B}just run-interactive${Z}  (then retry)"
@@ -156,7 +212,7 @@ fi
 cred=$(LC_ALL=C grep -aoE 'SSH cred conn=[0-9]+ user=[^ ]+ pass=[^ ]+' "$SLOG" | head -1)
 ncanary=$(sg '\[canary\] pid=')
 recorded=0; { [ "$ncanary" -ge 1 ] || [ -n "$cred" ]; } && recorded=1
-contained=0; { [ "$(sg '\[silenced\]')" -ge 1 ] || [ "$(sg 'ISOLATED_WRITE_DROP')" -ge 1 ] || [ "$saw_deny" -ge 1 ]; } && contained=1
+contained=0; { [ "$(sg '\[silenced\]')" -ge 1 ] || [ "$(sg 'ISOLATED_WRITE_DROP')" -ge 1 ] || [ "$(sg 'session upper')" -ge 1 ] || [ "$(sg 'session overlay')" -ge 1 ]; } && contained=1
 faults=0; { [ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'code=139')" -eq 0 ]; } || faults=1
 if [ "$deceived" -eq 1 ] && [ "$contained" -eq 1 ] && [ "$recorded" -eq 1 ] && [ "$faults" -eq 0 ]; then
   say "${G}${B}  DECEPTION DEMO: PASS${Z} — attacker ${G}deceived${Z}, ${G}contained${Z}, and ${G}recorded${Z}."
