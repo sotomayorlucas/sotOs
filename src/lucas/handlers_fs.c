@@ -1544,6 +1544,20 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
                    path, st->slot_index);
             sotos_audit_emit(SOTGUARD_KIND_PERSISTENCE_INSTALL,
                              (uint32_t)st->slot_index, /*arg0=*/0);
+            /* Y AL STREAM DE ANOMALIAS, que es donde no estaba.
+             *
+             * Este sitio emitia el printf, el AUDIT y el sottrace de abajo, y
+             * ninguno de los tres es el stream que consume el proceso de
+             * anomalias. Medido sobre una sesion de atacante real, el stream
+             * completo era 2x tcp-open, 7x write (todas de .ash_history) y 5x
+             * exec: el unico IOC de la sesion no figuraba, y la sesion se leia
+             * como ruido de shell.
+             *
+             * Va despues del AUDIT a proposito: si el forward falla (no hay EP
+             * de anomalias, o el pid no es de un sotbox) el registro forense ya
+             * quedo hecho. Ver docs/known-gaps.md 9q. */
+            (void)anomaly_forward_sync(st, ANOMALY_EV_PERSISTENCE_INSTALL,
+                                       (uint64_t)st->slot_index);
             /* Surface the persistence attempt as a distinct event so the
              * operator `watch` monitor flags it (⛔ PERSIST) instead of letting
              * it read as a generic CYAN "RECON open". */

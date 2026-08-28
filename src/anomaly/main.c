@@ -83,6 +83,7 @@ static const char *anomaly_kind_name(int kind) {
         case ANOMALY_EV_EXEC:             return "exec";
         case ANOMALY_EV_PRIVOP_ATTEMPT:   return "privop-attempt";
         case ANOMALY_EV_CRED_CHANGE:      return "cred-change";
+        case ANOMALY_EV_PERSISTENCE_INSTALL: return "persistence-install";
         default:                          return "?";
     }
 }
@@ -104,6 +105,11 @@ static uint32_t anomaly_weight(int kind) {
          * than alarming on its own. */
         case ANOMALY_EV_CRED_CHANGE:  return 8;
         case ANOMALY_EV_CRED_ACCESS:  return 15;
+        /* Instalacion de persistencia · el IOC menos ambiguo que ve este
+         * sistema. El sitio esta gateado a Tier 2, asi que esto NO promueve:
+         * cuando dispara la caja ya esta ahi. El peso es para el score y para
+         * que la sesion quede marcada, no para fingir una promocion. */
+        case ANOMALY_EV_PERSISTENCE_INSTALL: return ANOMALY_T1_THRESHOLD;
         case ANOMALY_EV_NET_PRECOMMIT:
         case ANOMALY_EV_CURVATURE:
         case ANOMALY_EV_DNS_HIT:

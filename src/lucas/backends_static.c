@@ -1827,12 +1827,27 @@ static int64_t op_read(void *backend, void *handle, void *buf,
         lucas_state_t *caller = lucas_get_current_caller();
         if (caller != NULL) {
             caller->canary_read_count++;
-            const char *fname = h->entry->path
-                ? (strrchr(h->entry->path, '/') ? strrchr(h->entry->path, '/') + 1
-                                                 : h->entry->path)
-                : "?";
-            printf("[canary] pid=%d read /etc/%s · count=%d\n",
-                   caller->synthetic_pid, fname, caller->canary_read_count);
+            /* LA RUTA REAL, no el basename con un /etc/ pegado adelante.
+             *
+             * Esto tomaba h->entry->path, lo reducia al nombre de archivo con
+             * strrchr, y lo imprimia detras de un "/etc/" hardcodeado. Para un
+             * canario fuera de /etc la linea MIENTE:
+             *
+             *   [sottrace] pid=1 FS OPEN  path=/root/.ash_history
+             *   [canary]   pid=1 read /etc/.ash_history        <- inventado
+             *   [sottrace] pid=1 CANARY   path=/root/.ash_history
+             *
+             * Tres lineas del mismo evento y una dice otra ruta. Es ademas la
+             * linea que el operador señala en la demo ("leyo la carnada"), asi
+             * que la contradiccion queda a la vista de quien mire la pantalla.
+             * Venia de cuando todos los canarios vivian en /etc.
+             *
+             * La ruta correcta ya estaba disponible: trace_emit_canary (abajo)
+             * usa h->entry->path entero. */
+            printf("[canary] pid=%d read %s · count=%d\n",
+                   caller->synthetic_pid,
+                   h->entry->path ? h->entry->path : "?",
+                   caller->canary_read_count);
             /* sottrace · first-ever SG_EV_CANARY_READ producer */
             trace_emit_canary(caller->slot_index, (uint32_t)caller->synthetic_pid,
                              h->entry->path);

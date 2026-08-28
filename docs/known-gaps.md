@@ -4473,6 +4473,85 @@ re-arrancar la maquina entera — que es justo lo que `SMOKE_KEEP_LOG` venia a
 evitar. Ahora la salida completa va a un archivo y se muestra el resumen
 siempre, mas las lineas de fallo cuando las hay.
 
+## 9q — El unico IOC de la sesion no llegaba al stream de anomalias
+
+Encontrado leyendo el serial de una sesion de atacante real, no por un gate.
+
+**El sitio que detecta la persistencia** (`handlers_fs.c`, un `openat` escribible
+sobre una ruta persistence-sensitive) emitia tres cosas: el `printf`, el
+`AUDIT kind=0xc0`, y el `sottrace PERSISTENCE_INSTALL`. **Ninguna de las tres es
+el stream de anomalias.**
+
+El stream completo de esa sesion era:
+
+```
+2x tcp-open · 7x write (todas de .ash_history, benignas) · 5x exec
+```
+
+El atacante escribio `/etc/cron.d/persist` y **eso no figura**. Un consumidor que
+se alimente del stream — que es el punto de integracion natural — veia la
+sesion entera como ruido de shell.
+
+**Arreglado** con `ANOMALY_EV_PERSISTENCE_INSTALL`. Verificado en una corrida:
+
+```
+3x 1(write) · 2x 7(tcp-open) · 2x 18(exec) · 1x 21(persistence-install)
+```
+
+**El peso es el umbral de Tier 1, no el de Tier 2, y hay una razon.** El sitio
+esta gateado a `st->tier == 2`: cuando dispara, la caja ya esta ahi. El evento no
+puede promover nada, asi que darle el peso de Tier 2 fingiria una escalada que
+no ocurre. Lo que aporta es el registro — que la sesion quede marcada en el
+stream y en el WAL — y el score acumulado.
+
+### Dos trampas que costaron una compilacion
+
+**Los `ANOMALY_EV_*` de `include/orch/proto.h` NO estan en orden.** Van 1..8,
+despues **16..20**, y recien despues 9..15. Elegir "el siguiente libre" leyendo
+el bloque final da 16, que ya es `CRED_ACCESS`. El compilador lo caza como
+`duplicate case value`, pero solo porque el switch de nombres los tiene todos;
+un enum nuevo que no aparezca en ese switch pasaria en silencio. El proximo
+libre real es 21.
+
+**Y `[canary] read` mentia la ruta.** Tomaba `h->entry->path`, lo reducia al
+basename con `strrchr`, y lo imprimia detras de un `/etc/` **hardcodeado**:
+
+```
+[sottrace] pid=1 FS OPEN  path=/root/.ash_history
+[canary]   pid=1 read /etc/.ash_history        <- inventado
+[sottrace] pid=1 CANARY   path=/root/.ash_history
+```
+
+Tres lineas del mismo evento y una dice otra ruta. Es ademas **la linea que el
+operador señala en la demo** ("leyo la carnada"), asi que la contradiccion queda
+a la vista de quien mire la pantalla. Venia de cuando todos los canarios vivian
+en `/etc`. Los gates que la grepean buscan `read /etc/passwd`, que es la ruta
+real, asi que el arreglo no los toca.
+
+### Lo que quedo anotado y NO se arreglo
+
+Del mismo analisis del serial salieron mas cosas, en orden de severidad y sin
+tocar:
+
+- **Fuga de eventos forenses en el proceso que importa.** `[forensic] slot=0
+  pid=1 events=1364 retained=1024 lost=340`: los hijos retienen 100%, el shell
+  — el unico con la sesion completa — pierde 340 por un ring de 1024. La cadena
+  hash se calcula igual, o sea chain integro sobre registro incompleto.
+- **El contador de canarios no es monotono**: el hijo hereda el contador por
+  fork y cada uno incrementa su copia. Y un solo `id` dispara 12 lecturas de
+  `/etc/group` (busybox reabre por gid), asi que como score esta dominado por
+  el comportamiento de libc.
+- **PIDs deterministas por slot**: `child_display_pid=5110` en las cinco forks
+  del slot 1. Cinco forks con el mismo PID no ocurre en Linux.
+- **El costo de fork crece con la sesion**: la region MMAP del padre va 64 -> 72
+  -> 82 -> 89 -> 100 paginas y el high-water no baja.
+- **Fingerprints de red**: MSS de 256 bytes en salida mientras acepta 1438 de
+  entrada, y un paquete por caracter en el eco a cadencia regular.
+- `wait4` devuelve reaps espurios del propio padre en el primer comando de la
+  sesion.
+
+Cada uno merece su propia medicion antes de tocarse.
+
 ## Reproducing
 
 ```

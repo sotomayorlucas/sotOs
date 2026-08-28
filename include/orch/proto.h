@@ -93,6 +93,28 @@
  * unpledged sotboxes; a session pledged without SETID trips the dispatch gate
  * first and reports ANOMALY_EV_PLEDGE_VIOLATION instead, never both. */
 #define ANOMALY_EV_CRED_CHANGE     20  /* MR(2) = the attempted syscall number */
+/* Instalacion de persistencia · MR(2) = slot.
+ *
+ * POR QUE EXISTE. El sitio que la detecta (handlers_fs.c, un openat
+ * escribible sobre una ruta persistence-sensitive) ya emitia tres cosas: el
+ * printf, el AUDIT kind=0xc0, y el sottrace PERSISTENCE_INSTALL. Ninguna de
+ * las tres es el stream de anomalias.
+ *
+ * Medido sobre una sesion de atacante real: el stream completo era 2x
+ * tcp-open, 7x write (todas de .ash_history, benignas) y 5x exec. El unico
+ * IOC de la sesion -- escribir /etc/cron.d/persist -- NO figuraba, y un
+ * consumidor que se alimente del stream veia la sesion como ruido de shell.
+ *
+ * OJO CON EL PESO: el sitio esta gateado a `st->tier == 2`, asi que este
+ * evento NO puede promover -- cuando dispara, la caja ya esta en Tier 2. Lo
+ * que aporta es el REGISTRO (que la sesion quede marcada en el stream y en el
+ * WAL) y el score acumulado.
+ *
+ * Y OJO CON EL NUMERO: los ANOMALY_EV_* de este archivo NO estan en orden.
+ * Van 1..8, despues 16..20 (aca), y recien despues 9..15. Elegir el siguiente
+ * libre leyendo solo el bloque final da 16, que ya es CRED_ACCESS, y el
+ * compilador lo caza como `duplicate case value`. El proximo libre es 21. */
+#define ANOMALY_EV_PERSISTENCE_INSTALL 21
 
 /* procd PR 15 · audit-trail bridge.  procd publishes events through its
  * SHM ring; orch drains them and re-emits the load-bearing ones into the
