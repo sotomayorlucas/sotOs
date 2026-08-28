@@ -54,6 +54,18 @@ El script maneja un `ssh -tt` real con auth por password. **No es un shell
 scripteado**: es OpenSSH del lado del cliente contra el transporte SSH propio
 del host.
 
+**Ejercitado el 2026-08-28** contra un host vivo, que es el unico camino que
+antes no tenia evidencia: veredicto `PASS`, y del lado del operador aparecen las
+cinco senales que sostienen el relato.
+
+```
+SSH cred conn=      1      la password del atacante, capturada
+auth ACCEPT         1      la credencial debil entro
+canary] pid=        8      leyo la carnada
+session upper       2      el backdoor fue al overlay
+session overlay     6      y la historia de shell con el
+```
+
 ### Lo que va a aparecer, y qué señalar
 
 | a la derecha (la mentira) | a la izquierda (la verdad) |
@@ -232,5 +244,7 @@ python3 tools/captures/cast2svg.py /tmp/demo.cast -o docs/captures/demo-ssh.svg 
 
 ## Qué falta antes de viajar
 
-1. Medir cuántas corridas aguanta una imagen (sección 3).
-2. Ensayar el combo de dos ventanas en la máquina que realmente va a viajar.
+1. Ensayar el combo **en la máquina que realmente va a viajar**. El modo en sí ya
+   está ejercitado (sección 1); lo que falta es el hardware del viaje: RAM
+   disponible para los 4096 MB, `/dev/kvm`, y las dos ventanas en la pantalla
+   que vas a tener.

@@ -18,11 +18,26 @@ LOG="${SMOKE_LOG:-$(mktemp -t sotos-smoke-XXXXXX.log)}"
 # receta lo borraba siempre: diagnosticar un rojo obligaba a re-arrancar la
 # maquina para volver a mirarlo. SMOKE_KEEP_LOG=1 lo conserva y avisa donde,
 # y SMOKE_LOG=<ruta> lo pone en un lugar fijo.
-if [[ -z "${SMOKE_KEEP_LOG:-}" ]]; then
-  trap 'rm -f "$LOG"' EXIT
-else
-  trap 'echo "log del arranque conservado en $LOG" >&2' EXIT
-fi
+# SE CONSERVA SOLO CUANDO FALLA, que es cuando hace falta.
+#
+# Antes era todo o nada: sin SMOKE_KEEP_LOG se borraba SIEMPRE, tambien en un
+# rojo, y diagnosticarlo obligaba a re-arrancar la maquina entera (~10 min con
+# el build-full). Con la variable puesta se conservaba siempre, y cada corrida
+# verde dejaba ~5 MB tirados en /tmp.
+#
+# Un log de una corrida verde no le sirve a nadie; el de una roja es la unica
+# evidencia que hay. Asi que el trap mira el codigo de salida: si fallo, lo
+# conserva y dice donde; si paso, lo borra. SMOKE_KEEP_LOG=1 sigue existiendo
+# para forzar que se conserve tambien en verde.
+#
+# Esto no es hipotetico: una corrida 53/3 se perdio por no tener el log, y sin
+# el no se pudo cerrar (docs/known-gaps.md 9p).
+trap 'rc=$?;
+      if [[ $rc -ne 0 || -n "${SMOKE_KEEP_LOG:-}" ]]; then
+        echo "log del arranque conservado en $LOG" >&2
+      else
+        rm -f "$LOG" "$LOG.norm"
+      fi' EXIT
 
 KERNEL="$ROOT/build/images/kernel-x86_64-pc99"
 INITRD="$ROOT/build/images/sotOs-root-image-x86_64-pc99"
