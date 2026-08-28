@@ -162,8 +162,45 @@ void sottrace_ring_integrity(int ring_idx, uint64_t *emitted,
     if (chain_evicted) *chain_evicted = r->chain_evicted;
 }
 
+static sottrace_forensic_ring_t g_forensic_rings[SOTTRACE_NRINGS];
+
+/* El caudal, separado del material.  ENTER/EXIT por syscall es volumen de
+ * observabilidad: util con el drain vivo, y lo que ahoga al ring general. */
+static int sottrace_event_is_flood(uint16_t type) {
+    return type == SG_EV_SYSCALL_ENTER || type == SG_EV_SYSCALL_EXIT;
+}
+
+static void forensic_publish(int ring_idx, const sotguard_event_t *ev) {
+    sottrace_forensic_ring_t *f = &g_forensic_rings[ring_idx];
+    uint64_t head = __atomic_load_n(&f->head_seq, __ATOMIC_RELAXED);
+    f->chain = sottrace_chain_fold(f->chain, ev);
+    if (head >= SOTTRACE_FORENSIC_N)
+        f->chain_evicted = sottrace_chain_fold(
+            f->chain_evicted, &f->entries[head & (SOTTRACE_FORENSIC_N - 1)]);
+    f->entries[head & (SOTTRACE_FORENSIC_N - 1)] = *ev;
+    __atomic_store_n(&f->head_seq, head + 1, __ATOMIC_RELEASE);
+}
+
+void sottrace_forensic_integrity(int ring_idx, uint64_t *emitted,
+                                 uint64_t *retained, uint64_t *chain,
+                                 uint64_t *chain_evicted)
+{
+    if (ring_idx < 0 || ring_idx >= SOTTRACE_NRINGS) return;
+    const sottrace_forensic_ring_t *f = &g_forensic_rings[ring_idx];
+    uint64_t h = __atomic_load_n(&f->head_seq, __ATOMIC_ACQUIRE);
+    if (emitted)  *emitted  = h;
+    if (retained) *retained = h < SOTTRACE_FORENSIC_N ? h : SOTTRACE_FORENSIC_N;
+    if (chain)    *chain    = f->chain;
+    if (chain_evicted) *chain_evicted = f->chain_evicted;
+}
+
 static void ring_publish(int ring_idx, const sotguard_event_t *ev) {
     sottrace_ring_t *r = &g_trace_rings[ring_idx];
+    /* Aditivo: el ring general sigue recibiendo todo, sin cambios. El forense
+     * recibe ademas lo que no es caudal, para que el material no dependa de
+     * cuantas syscalls hizo el invitado. */
+    if (!sottrace_event_is_flood(ev->type))
+        forensic_publish(ring_idx, ev);
     uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_RELAXED);
     r->chain = sottrace_chain_fold(r->chain, ev);   /* before the release-store */
     /* Antes de pisar una entrada, plegarla en el ancla de desalojo.

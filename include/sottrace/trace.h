@@ -117,6 +117,41 @@ typedef struct {
     sotguard_event_t  entries[SOTTRACE_RING_N];
 } sottrace_ring_t;
 
+/* ---- Ring FORENSE · el material, sin el caudal ------------------------------
+ *
+ * POR QUE EXISTE. El ring de arriba guarda todo, y por eso el material forense
+ * se pierde debajo del flood de ENTER/EXIT por syscall. Medido en un arranque:
+ *
+ *     [forensic] slot=0 pid=1 · events=48006 retained=1024 lost=46982
+ *
+ * y el material forense de esa misma sesion -- canary, isolated-write,
+ * persistence-install, cambios de estado y de tier -- eran 34 eventos. O sea
+ * 0,07%. El ring de 1024 es TREINTA VECES mas grande de lo que el material
+ * necesita y aun asi lo pierde, porque comparte espacio con volumen de
+ * observabilidad que el propio header ya distingue como otra cosa.
+ *
+ * Este ring recibe solo lo que NO es ENTER/EXIT. Con 256 entradas tiene 7x
+ * margen sobre el maximo observado, y en las sesiones medidas no desborda: el
+ * pie forense lo reporta igual, asi que si algun dia desborda se sabe.
+ *
+ * ES ADITIVO A PROPOSITO. El ring de arriba no cambia: mismos consumidores,
+ * misma cadena, mismo comportamiento. Un evento forense queda en los dos. Eso
+ * cuesta 256 x 96 B x 9 rings = 221 KB y no arriesga nada de lo que ya andaba,
+ * que es el mismo criterio con el que se arreglo el execve: equivocarse hacia
+ * este lado no puede romper un camino existente. */
+#define SOTTRACE_FORENSIC_N  256
+typedef struct {
+    volatile uint64_t head_seq;
+    uint64_t          chain;
+    uint64_t          chain_evicted;
+    sotguard_event_t  entries[SOTTRACE_FORENSIC_N];
+} sottrace_forensic_ring_t;
+
+/* Mismo contrato que sottrace_ring_integrity, sobre el ring forense. */
+void sottrace_forensic_integrity(int ring_idx, uint64_t *emitted,
+                                 uint64_t *retained, uint64_t *chain,
+                                 uint64_t *chain_evicted);
+
 /* Live serial drain toggle. Default 0 (OFF) so a normal boot is
  * byte-identical to an untraced boot. Flipped by `sottrace on`/`off`. */
 extern int g_trace_live;

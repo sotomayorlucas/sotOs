@@ -615,11 +615,26 @@ void sotbox_destroy(int slot) {
                                             uint64_t *, uint64_t *);
         uint64_t em = 0, re = 0, ch = 0, ev = 0;
         sottrace_ring_integrity(slot, &em, &re, &ch, &ev);
+        extern void sottrace_forensic_integrity(int, uint64_t *, uint64_t *,
+                                                uint64_t *, uint64_t *);
+        uint64_t fem = 0, fre = 0, fch = 0, fev = 0;
+        sottrace_forensic_integrity(slot, &fem, &fre, &fch, &fev);
         printf("[forensic] slot=%d pid=%d · events=%llu retained=%llu lost=%llu"
                " · chain=%016llx desde=%016llx\n",
                slot, st->synthetic_pid, (unsigned long long)em,
                (unsigned long long)re, (unsigned long long)(em > re ? em - re : 0),
                (unsigned long long)ch, (unsigned long long)ev);
+        /* Y el material solo, sin el caudal. Esta es la linea que un lector
+         * forense quiere: en las sesiones medidas el ring general perdia el
+         * 98% mientras el material eran 34 eventos, asi que este casi nunca
+         * deberia mostrar lost>0. Si lo muestra, el ring forense quedo chico
+         * y hay que agrandarlo -- por eso se imprime igual. */
+        printf("[forensic] slot=%d pid=%d · material=%llu retenido=%llu perdido=%llu"
+               " · chain=%016llx desde=%016llx\n",
+               slot, st->synthetic_pid, (unsigned long long)fem,
+               (unsigned long long)fre,
+               (unsigned long long)(fem > fre ? fem - fre : 0),
+               (unsigned long long)fch, (unsigned long long)fev);
     }
     printf("[p2a] destroy slot=%d pid=%d · arena revoked\n", slot, st->synthetic_pid);
 

@@ -4607,19 +4607,59 @@ lector que tiene TODO arranca del seed de FNV.
 Verificado: `just test-sottrace-unit` y `just test-sottrace-chain` pasan, y las
 dos formas (`lost=0` y `lost>0`) salen como corresponde en un arranque real.
 
-### Lo que esto NO arregla
+### Y despues, el caudal separado del material
 
-Los 46982 eventos perdidos **siguen perdidos**. El ancla los vuelve
-*contabilizables*, no recuperables. Las dos direcciones que quedan abiertas, sin
-medir:
+La medicion que decidio el diseno:
 
-- **Ring dimensionado por rol.** El shell es el unico proceso con la sesion
-  entera; los hijos son efimeros y retienen 100% con margen. Un ring grande para
-  el shell y chico para los hijos usaria la misma memoria mejor.
-- **Spill a sotfs al 80%.** Resuelve el caso general en vez de correr el limite.
+```
+eventos totales en el slot cargado:   48006
+material forense de esa sesion:           34
+```
 
-Y separar el flood de ENTER/EXIT del material forense probablemente rinda mas
-que cualquiera de las dos: el 98% perdido de arriba es casi todo eso.
+canary 5 + isolated-write 6 + persistence 1 + cambios de estado 18 + tier 4.
+**0,07%.** El ring de 1024 es TREINTA VECES mas grande de lo que el material
+necesita y aun asi lo perdia, porque comparte espacio con volumen de
+observabilidad que el propio header ya distingue como otra cosa.
+
+**`sottrace_forensic_ring_t`** recibe solo lo que NO es `SG_EV_SYSCALL_ENTER` /
+`SG_EV_SYSCALL_EXIT`, con su propia cadena y su propia ancla. 256 entradas
+— 7x el maximo observado — a 256 x 96 B x 9 rings = 221 KB.
+
+**Es aditivo a proposito.** El ring general no cambia: mismos consumidores,
+misma cadena, mismo comportamiento; un evento forense queda en los dos. Es el
+mismo criterio con el que se arreglo el execve (§9p): equivocarse hacia este
+lado no puede romper un camino que ya andaba.
+
+Medido en el mismo arranque que perdia el 98%:
+
+```
+slot=0 · events=48006 retained=1024 lost=46982 · desde=ec9d63f2a0fd4b7f
+slot=0 · material=6   retenido=6    perdido=0  · desde=0000000000000000
+slot=1 · events=812   retained=812  lost=0
+slot=1 · material=35  retenido=35   perdido=0
+```
+
+La sesion que perdia 46982 eventos **retiene el 100% de su material forense**, y
+`desde=0` en todos los rings forenses significa que nunca se desalojo nada: esa
+cadena es verificable entera, no solo desde un ancla.
+
+El `perdido=` se imprime igual aunque hoy sea siempre 0. Si algun dia deja de
+serlo, el ring forense quedo chico y hay que agrandarlo — y se va a saber, que
+es la misma razon por la que `lost=` se imprimia en el general.
+
+### Lo que sigue sin arreglar
+
+Los 46982 eventos del ring general **siguen perdidos**; el ancla los volvio
+contabilizables y el ring forense saco el material de esa loteria, pero el
+caudal en si no se recupera. Sin medir todavia:
+
+- **Ring dimensionado por rol** para el ring general. El shell es el unico
+  proceso con la sesion entera; los hijos retienen 100% con margen.
+- **Spill a sotfs al 80%**, que resuelve el caso general en vez de correr el
+  limite.
+
+Ninguno de los dos es urgente ahora: lo que se perdia y dolia era el material, y
+eso ya no comparte destino con el caudal.
 
 ## Reproducing
 
