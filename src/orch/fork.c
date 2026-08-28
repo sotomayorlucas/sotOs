@@ -640,9 +640,35 @@ int64_t sotbox_fork(lucas_state_t *parent) {
                child->slot_index, child->synthetic_pid,
                0x400000UL, 0x600000UL, text_shared);
     }
-    /* DATA: second PT_LOAD, typically 0x600000 .. ~0x800000.
-     * DATA is writable and must be copied (COW semantics). */
-    copy_region(parent, child, 0x600000, 0x200000, "DATA");
+    /* DATA + el resto de la imagen: desde 0x600000 hasta el fin real.
+     *
+     * ANTES ESTO ERA UNA VENTANA FIJA DE 2 MiB, y con la de TEXT de arriba el
+     * fork propagaba los primeros 4 MiB de la imagen y nada mas.  El comentario
+     * original decia "second PT_LOAD, TYPICALLY 0x600000 .. ~0x800000" -- y ese
+     * "typically" era la suposicion que rompia: para busybox alcanza, para
+     * CPython estatico (~18 MiB de imagen) no.  El hijo forkeado por `pip`
+     * volvia de la syscall del fork a una direccion que nunca se le mapeo y
+     * moria en instruction-fetch:
+     *
+     *     VMFault (slot=2) · faultIP=0x11f3858 ifetch=1 · rcx == rip
+     *
+     * (rcx == rip es la convencion de retorno de `syscall`: el hijo estaba
+     * volviendo del fork.)  0x11f3858 caia en el hueco entre el fin de DATA
+     * (0x800000) y el inicio de BRK.  Deterministico, 3 de 3.  known-gaps 9n.
+     *
+     * Se copia en vez de compartir RO: las copias mapean RW pero siguen siendo
+     * ejecutables (este build usa las VMAttributes sin NX · ver handlers_mem.c),
+     * que es exactamente lo que ya hace el camino DYN-BIN de abajo con su tramo
+     * de 8 MiB.  copy_region saltea las paginas no mapeadas, asi que pasarse de
+     * largo es barato y seguro.
+     *
+     * Si image_end es 0 (desconocido) o no supera el viejo tope, queda el
+     * comportamiento de antes: ningun binario que entraba en 4 MiB cambia. */
+    {
+        uintptr_t data_end = 0x800000UL;
+        if (parent->image_end > data_end) data_end = parent->image_end;
+        copy_region(parent, child, 0x600000, data_end - 0x600000, "DATA");
+    }
     /* BRK: heap grown by sbrk/brk */
     if (parent->brk_base != 0 && parent->brk_top > parent->brk_base) {
         copy_region(parent, child, parent->brk_base,

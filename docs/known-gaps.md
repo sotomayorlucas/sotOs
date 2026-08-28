@@ -3952,7 +3952,7 @@ son corribles ya**, y se corrieron.
 | `pool-reentry` | FAIL — **bug del gate** — reescrito — PASS |
 | `apt-install` | **PASS falso** — arreglado — SKIP (2) |
 | `vhost-speed` | SKIP (2) · falta el tap, ya lo decia bien |
-| `shell-trusted` | **FAIL real y reproducible** |
+| `shell-trusted` | FAIL — causa arreglada — sigue FAIL por otra, ver §9n |
 
 ### `pool-reentry` auditaba cinco nombres, no la operacion
 
@@ -4186,12 +4186,65 @@ texto compartido al hijo. Este falla **en medio de la ejecucion, con registros
 vivos**, y la pagina nunca estuvo. El numero 8 coincide por casualidad: el grep
 del gate cuenta una union de patrones.
 
-**Direccion de arreglo, no aplicada.** Propagar la imagen real en vez de dos
-ventanas fijas: el rango de los PT_LOAD del binario ya lo conoce el cargador, y
-`parent->bin_base` — que el camino PIE ya usa — existe. No se toco: `fork.c`
-tiene historia de bugs de lifetime sutiles (la seccion de v1.0 citada arriba es
-uno) y el radio de impacto de cambiar la propagacion de regiones es todo el
-arbol de forks. Queda para una tarea propia, con su gate.
+### Arreglado
+
+Tres cambios, con vuelta atras automatica para todo binario que ya entraba:
+
+1. **`lucas_state_t.image_end`** (`src/lucas/state.h`) — fin alineado a pagina
+   del PT_LOAD mas alto. `0` = desconocido.
+2. **`lucas_elf_load_into_client()`** (`src/lucas/elf_segments.c`) lo calcula
+   recorriendo los PT_LOAD. Es el unico lugar que los ve para el estatico, y
+   cubre los dos caminos que lo cargan: el spawn inicial (`lucas_l1.c`) y el
+   execve (`orch/execve.c`).
+3. **`fork.c`** copia `0x600000 .. image_end` en vez de `0x600000 + 0x200000`.
+   Si `image_end` es 0 o no supera `0x800000`, queda el tramo viejo: **ningun
+   binario que entraba en 4 MiB cambia de comportamiento**.
+
+Se copia (no se comparte RO) porque las copias mapean RW pero siguen siendo
+ejecutables — este build usa las VMAttributes sin NX — que es exactamente lo
+que ya hacia el camino `DYN-BIN` con su tramo de 8 MiB. Y `copy_region` saltea
+las paginas no mapeadas, asi que pasarse de largo es barato.
+
+**Medido.** El cargador ahora reporta la imagen real:
+
+```
+image_end=0x1b5d000 (23924 KiB)   <- CPython
+image_end=0x714000  (3152 KiB)    <- el chico
+```
+
+Y el fork la propaga entera:
+
+```
+antes:   region DATA: 0x600000..0x800000    ·   512 pages copied
+despues: region DATA: 0x600000..0x1b5d000   ·  5469 pages copied
+```
+
+**El fault de `0x11f3858 ifetch=1` desaparecio.** Sin regresiones: `python-repl`,
+`tools-fs` y `apk-union` siguen en PASS con 0 faults.
+
+### Y aparecio otro, distinto, que estaba tapado
+
+El gate **sigue en FAIL**, y hay que decirlo asi: no lo dejo verde. Con el hijo
+sobreviviendo al retorno del fork, llega mas lejos y choca con otra cosa:
+
+```
+4  VMFault (slot=3) · faultIP=0x4038b1 addr=0x0 ifetch=0 fsr=0x6
+4  VMFault (slot=2) · faultIP=0x4038b1 addr=0x0 ifetch=0 fsr=0x6
+2  code=139 · reaping
+1  code=139 (immediate)
+```
+
+Es **otra falla**: `addr=0x0` con `ifetch=0` y `fsr=0x6` es una **escritura a
+puntero nulo**, no una pagina faltante. `0x4038b1` cae dentro de la ventana de
+TEXT compartida (`0x400000..0x600000`), y los **dos** slots fallan en la misma
+direccion — o sea un binario comun. Slot 3 corre `lsb_release -a`; slot 2, pip.
+
+No estaba antes porque el hijo moria primero. Es la misma forma que el
+precedente que documenta `v1.0-known-limitations.md`: *"the v0.98 flood-fix is
+correct — it unmasked a latent bug, did not create it"*. **No diagnosticado.**
+El conteo de faults subio de 8 a 11 y eso es real; lo que cambio es que ahora
+son de una causa distinta y el trabajo funcional (incluido `pip install six`
+por el cable) llega mas lejos.
 
 **Como aparecio.** `shell-trusted` era uno de los gates huerfanos: existia, no
 tenia receta, nadie lo corria. El defecto estaba ahi desde antes y el arnes lo

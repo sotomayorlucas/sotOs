@@ -393,6 +393,15 @@ typedef struct lucas_state {
      * client RIP is the interpreter's entry, and the auxv carries the binary's
      * program-header / entry addresses so ld-musl can relocate + hand off. */
     bool        is_dynamic;         /* binary has PT_INTERP */
+    /* Fin (alineado a pagina) del PT_LOAD mas alto de la imagen ESTATICA.
+     *
+     * Existe porque fork.c propagaba la imagen con dos ventanas hardcodeadas de
+     * 2 MiB (0x400000 y 0x600000): 4 MiB en total.  Un estatico mas grande --
+     * CPython lo es -- dejaba al hijo sin su parte de arriba, y el hijo moria en
+     * instruction-fetch apenas volvia de la syscall del fork.  Ver
+     * docs/known-gaps.md 9n.  0 = desconocido (el fork cae al comportamiento
+     * viejo). */
+    uintptr_t   image_end;
     uintptr_t   bin_base;           /* load base of the main PIE */
     uintptr_t   interp_base;        /* load base of ld-musl */
     uintptr_t   bin_phdr_vaddr;     /* AT_PHDR: bin_base + e_phoff */
