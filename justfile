@@ -1548,6 +1548,46 @@ gate-heap-leak:
 gate-wal-blob-truncate:
     bash tools/wal-blob-truncate-gate.sh
 
+# ======================================================================
+# Gates de la tanda de red, corridos el 2026-08-27 (known-gaps 9m).
+# ======================================================================
+
+# PASS · la cara HTTP tiene un reloj y es coherente consigo misma
+gate-http-date:
+    bash tools/http-date-gate.sh
+
+# PASS · una sola historia Alpine, sin mezcla de Ubuntu
+gate-persona-coherence:
+    bash tools/persona-coherence-gate.sh
+
+# PASS · coherencia en sesion + aislamiento I2
+gate-apk-union:
+    bash tools/apk-union-gate.sh
+
+# PASS · un .so NEEDED resuelve desde el upper de la sesion
+gate-apk-upper-so:
+    bash tools/apk-upper-so-gate.sh
+
+# PASS · guarda de re-entrancia (assercion de codigo, sin arranque)
+gate-pool-reentry:
+    bash tools/pool-reentry-gate.sh
+
+# ROJO REAL DE PRODUCTO, reproducible en dos corridas identicas: 5 VMFault
+# ifetch=1 en 0x11f3858 justo despues de un fork grande, mas 3 code=139.
+# Las siete patas funcionales pasan, incluido un `pip install six` real por
+# el cable. Sin diagnosticar. Ver docs/known-gaps.md 9m.
+gate-shell-trusted:
+    bash tools/shell-trusted-gate.sh
+
+# SKIP (2) · necesita la persona Debian; sin apt-get en el invitado no hay
+# nada que evaluar. Antes imprimia un PASS incondicional por un bug de $? .
+gate-apt-install:
+    bash tools/apt-install-gate.sh
+
+# SKIP (2) · necesita el tap: sudo tools/net-tap-setup.sh
+gate-vhost-speed:
+    bash tools/vhost-speed-gate.sh
+
 # Clock-rate gate · does a second inside the box last a second?  Boots, times
 # four `sleep N` intervals over SSH from the host, and separates a proportional
 # rate error (the TSC is miscalibrated · every duration in the box is wrong by

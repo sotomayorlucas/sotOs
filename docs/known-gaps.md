@@ -3934,7 +3934,80 @@ Corridos limpios, `protnone` da PASS y `wal-torn` verde en los cortes que
 alcanza. Un INCONCLUSIVE hay que reproducirlo antes de anotarlo, igual que un
 FAIL.
 
-Quedan **19 huerfanos**: 17 que necesitan red del invitado y 2 de staging de
+## 9m — La tanda de red: 8 de los 17 no necesitaban red
+
+**Primera correccion: mi clasificacion estaba mal.** Los agrupe con un regex que
+matcheaba `apk `, `dns`, `curl`. Reclasificados por el host externo que contacta
+cada uno, de los 17 solo **9 necesitan internet** (`apk-net-install`,
+`apk-net-update`, `egress-http`, `egress-install`, `egress-pip`,
+`egress-pipbuild`, `egress-pipdeps`, `egress-python`, `py-e2e`). Los otros **8
+son corribles ya**, y se corrieron.
+
+| gate | veredicto |
+| --- | --- |
+| `http-date` | PASS |
+| `persona-coherence` | PASS |
+| `apk-union` | PASS |
+| `apk-upper-so` | PASS |
+| `pool-reentry` | FAIL — **bug del gate** — reescrito — PASS |
+| `apt-install` | **PASS falso** — arreglado — SKIP (2) |
+| `vhost-speed` | SKIP (2) · falta el tap, ya lo decia bien |
+| `shell-trusted` | **FAIL real y reproducible** |
+
+### `pool-reentry` auditaba cinco nombres, no la operacion
+
+Buscaba `s_term_doom_st`, `s_py_st`, `s_apt_st`, `s_apk_st`, `s_hx_st` — cinco
+estaticos con una copia de la guarda cada uno — y reportaba **nueve fallas**,
+tres etiquetadas *"(regression)"*. No hubo ninguna regresion: las cinco copias se
+reemplazaron por `orch_demo_acquire()` (`src/orch/main.c`), que implementa la
+guarda **una vez** sobre `g_demo_box[]` con dueño por slot. Las tres cosas que el
+gate queria — el test de `seL4_objects_owned`, el centinela con el tag del pool,
+la salida temprana — estan las tres.
+
+Y el gate viejo fallaba en la otra direccion tambien: reescrito para asertar la
+operacion, reporta que **19 pools** pasan por la guarda comun. Enumeraba cinco.
+Los catorce restantes nunca los habia mirado, y un sexto pool nuevo habria
+quedado cubierto de palabra.
+
+### `apt-install` imprimia un PASS incondicional
+
+```sh
+for i in 1 2; do apt-get update && break; echo UPDATE_RETRY_$i; sleep 5; done; echo UPDATE_RC=$?
+```
+
+`$?` despues de `done` es el estado del **ultimo comando del cuerpo**. Si
+`apt-get update` falla las dos veces, el ultimo es `sleep 5`, que sale 0, y se
+imprime `UPDATE_RC=0`. **`UPDATE_RC` no podia ser distinto de cero nunca.**
+Medido: con `apt-get: not found` en el invitado, el gate igual imprimia
+`PASS · apt-get update RC=0` y recien fallaba mas abajo en el dpkg. Un verde
+falso es peor que un rojo falso: el rojo se investiga, el verde se cita.
+Arreglado, y ademas ahora saltea con 2 cuando falta la persona Debian.
+
+### `shell-trusted`: el rojo real
+
+Siete patas funcionales pasan, incluido **`pip install six` real por el cable**
+(o sea que la salida del invitado a pypi anda). Lo que falla es el conteo de
+faults, y es **deterministico** — dos corridas, conteos y direccion identicos:
+
+```
+5  VMFault (slot=2) · faultIP=0x11f3858 addr=0x11f3858 ifetch=1 fsr=0x14
+2  code=139 · reaping
+1  code=139 (immediate)
+```
+
+El fault cae justo despues de `[fork] child resumed (slot=2 pid=3)`, con la
+region MMAP de 79608 paginas recien copiada (CPython corriendo pip).
+
+**No es el bug de fork-child ya arreglado.** `docs/v1.0-known-limitations.md:175`
+documenta uno de forma parecida (8 faults, `code=139`) pero con firma distinta:
+aquel fallaba en el **entry del ELF** con **todos los registros en cero**; este es
+en medio de la ejecucion con registros vivos (`rsp`, `rbp`, `rdi`, `rsi`, `rdx`
+poblados). El numero 8 coincide por casualidad: el grep cuenta una union.
+
+Sin diagnosticar. Nadie lo habia visto porque el gate no tenia runner — es el
+argumento entero de esta seccion, encontrado por accidente.
+
+Quedan **11 huerfanos**: 9 que necesitan internet del invitado y 2 de staging de
 Wine. No se ejecutaron.
 
 ## 9l — fastpath: las dos causas que el gate nombraba son falsas
