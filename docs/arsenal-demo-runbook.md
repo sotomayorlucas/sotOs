@@ -30,7 +30,7 @@ con alguien mirando. Con LEAN no puede pasar.
 
 | ventana | qué corre | qué es |
 | --- | --- | --- |
-| izquierda | `just run-interactive` | **el operador** · la verdad |
+| izquierda | `just run-demo` | **el operador** · la verdad |
 | derecha | `bash tools/demo-ssh.sh attack` | **el atacante** · la mentira |
 
 ---
@@ -46,9 +46,27 @@ con alguien mirando. Con LEAN no puede pasar.
 
 ### Los pasos
 
-1. **Izquierda:** `just run-interactive` → esperá el prompt `sotos>`.
-2. **Izquierda:** apretá `F12` y tipeá `watch`. Ahí queda el feed de verdad.
+1. **Izquierda:** `just run-demo` → esperá el prompt `sotos>`.
+2. **Izquierda:** tipeá `watch`. Ahí queda el feed de verdad corriendo.
 3. **Derecha:** `bash tools/demo-ssh.sh attack`.
+
+**Por qué `run-demo` y no `run-interactive`.** `run-interactive` abre una
+ventana GTK, y en WSL sin socket X **no abre**: QEMU arranca, el invitado
+inicializa el virtio-gpu y se queda ahí. El serial llega hasta
+
+```
+[gpu] DISPLAY_INFO resp=0x1101 scanout0 640x480 enabled=1
+```
+
+y nunca alcanza el prompt. Lo traicionero es que el puerto **igual responde**,
+porque SLIRP acepta la conexión aunque el invitado no escuche: parece arriba y
+no lo está. Se confirma con `ssh-keyscan -p 18022 127.0.0.1` — si no devuelve
+banner, no está.
+
+`run-demo` es la misma cosa sin la ventana: consola interactiva en la terminal,
+los tres puertos reenviados. **Para la demo la ventana gráfica no hace falta**:
+el operador vive en el serial. El `F12` sólo alterna el plano *gráfico*, que es
+otra demostración.
 
 El script maneja un `ssh -tt` real con auth por password. **No es un shell
 scripteado**: es OpenSSH del lado del cliente contra el transporte SSH propio
@@ -95,6 +113,13 @@ intento. El código lo explica donde decide:
 
 O sea: aceptar siempre al tercero **era** un tell, y se sacó a propósito. Es una
 buena anécdota, no una excusa.
+
+---
+
+### Para salir
+
+`Ctrl+A` y después `X` en la ventana del operador (es `-serial mon:stdio`, así
+que el monitor de QEMU está ahí mismo).
 
 ---
 
@@ -190,6 +215,24 @@ línea del serial es
 
 con orch reportado como *"shell-loop captive"*. No hay mensaje de error y no
 hay prompt. Si ves eso, es RAM — no lo busques en otro lado.
+
+### La ventana del operador se queda en el arranque
+
+Si la última línea es `[gpu] DISPLAY_INFO ... scanout0 640x480` y no llega el
+prompt, estás usando `run-interactive` sin display. Usá **`just run-demo`**.
+
+Para distinguir "arriba" de "parece arriba":
+
+```bash
+ssh-keyscan -p 18022 127.0.0.1     # sin banner = no está
+```
+
+El puerto abierto no alcanza como prueba: SLIRP lo acepta igual.
+
+### `demo-ssh.sh attack` dice que no hay nada en :18022
+
+La ventana del operador no está viva, o todavía no llegó al SSH. Esperá el
+`sotos>`. El aviso sale al instante, no después del timeout.
 
 ### Un gate da rojo y alguien lo ve
 
