@@ -23,7 +23,27 @@
 #include <stddef.h>
 
 #define TCP_CONN_MAX 32   /* headroom vs scans/concurrency; the idle reaper (tcp_timer.c) is the real anti-leak */
-#define TCP_TX_BUF_SIZE 256
+#define TCP_TX_BUF_SIZE 256   /* scratch de E/S del INVITADO · no es el segmento del cable */
+/* Tamaño maximo del segmento que ponemos EN EL CABLE.
+ *
+ * Antes el cable usaba TCP_TX_BUF_SIZE (256) y eso era un fingerprint
+ * pasivo de manual: en el SYN-ACK anunciamos MSS 1460 (0x02 0x04 0x05 0xb4,
+ * tcp.c:54 y tcp_fp.c:68) y despues jamas mandabamos mas de 256 bytes por
+ * segmento. Medido en una sesion real: `tx 310 bytes` (256 + cabeceras) de
+ * salida mientras aceptabamos 1438 de entrada. Un servidor SSH que fragmenta
+ * todo en bloques de 256 se ve sin tocar nada, y contradice lo que el propio
+ * handshake anuncia -- justo lo que el README reclama como concordancia
+ * TCP/IP con Alpine.
+ *
+ * 1448 y no 1460 porque emitimos la opcion de timestamps RFC 7323 (12 bytes):
+ * 1460 - 12 = 1448, que es exactamente el MSS efectivo de un Linux con TS
+ * activo. Asi el frame entra en el MTU con y sin opciones:
+ *     con TS:  14 + 20 + 20 + 12 + 1448 = 1514  (frame ethernet completo)
+ *     sin TS:  14 + 20 + 20 +  0 + 1448 = 1502
+ *
+ * Cuesta 1448 x 32 conns = 46 KB de tx_buf (era 8 KB) porque tx_buf es la
+ * copia para retransmision (tcp.c:343, tcp_timer.c:204). */
+#define TCP_SEG_MAX 1448
 /* δ-2 · the rx buffer ACCUMULATES in-order segments (append, not overwrite) so a
  * multi-segment response (HTTP body, TLS record flight) isn't truncated.  16 KiB
  * holds a typical HTTP response + a TLS handshake flight; the advertised receive
@@ -99,7 +119,7 @@ struct tcp_conn {
     uint32_t     tx_seq;
     /* Non-zero ONLY for the duration of a retransmit call · see tcp.c. */
     uint32_t     tx_retx_seq;
-    uint8_t      tx_buf[TCP_TX_BUF_SIZE];
+    uint8_t      tx_buf[TCP_SEG_MAX];
     size_t       tx_len;
     uint8_t      tx_flags;       /* flags used for last segment (for retx) */
     uint16_t     retx_count;     /* consecutive retransmits w/o ACK · capped (see tcp_timer.c) */

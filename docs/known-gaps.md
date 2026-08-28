@@ -4661,6 +4661,82 @@ caudal en si no se recupera. Sin medir todavia:
 Ninguno de los dos es urgente ahora: lo que se perdia y dolia era el material, y
 eso ya no comparte destino con el caudal.
 
+## 9s — Anunciabamos MSS 1460 y mandabamos 256
+
+Encontrado leyendo el serial de una sesion real, como §9q y §9r.
+
+**El SYN-ACK anuncia MSS 1460** (`0x02 0x04 0x05 0xb4` en `tcp.c:54` y
+`tcp_fp.c:68`). **El cable jamas mandaba mas de 256 bytes por segmento**, porque
+`tcp_send_data` topeaba en `TCP_TX_BUF_SIZE` — un constante que en realidad es
+el scratch de E/S del **invitado** (`handlers_net.c`, cinco usos), sin relacion
+con el cable.
+
+Medido en la sesion:
+
+```
+tx 310 bytes  (256 de payload + 54 de cabeceras)   <- lo que mandabamos
+rx 1492 bytes                                       <- lo que aceptabamos
+```
+
+Un servidor SSH que fragmenta todo en bloques de 256 mientras anuncia 1460 se ve
+**pasivamente, sin tocar nada**, y contradice lo que el propio handshake dice.
+El README reclama concordancia TCP/IP con Alpine bajo las sondas evaluadas; esto
+no estaba entre ellas.
+
+**El arreglo** separa los dos constantes. `TCP_SEG_MAX 1448` es el segmento del
+cable; `TCP_TX_BUF_SIZE` queda para el scratch del invitado, intacto.
+
+**1448 y no 1460** porque emitimos la opcion de timestamps RFC 7323 (12 bytes):
+1460 - 12 = 1448, que es el MSS efectivo de un Linux con TS activo. Entra en el
+MTU con y sin opciones (1514 y 1502 de frame). Cuesta 1448 x 32 conns = 46 KB de
+`tx_buf`, que es la copia para retransmision.
+
+**Y habia un bug latente al lado.** El chequeo del frame era
+
+```c
+if (pkt_len > 1500) return -1;
+```
+
+y `pkt_len` **incluye los 14 bytes de cabecera ethernet**, mientras 1500 es el
+limite del paquete IP: estaba corrido en 14 bytes. Invisible con segmentos de
+256, y un rechazo silencioso del segmento de tamaño completo apenas dejaran de
+serlo. Corregido a 1514.
+
+**Medido despues:**
+
+```
+segmentos de salida: 180, 632, 1060, 1109
+```
+
+El banner+KEXINIT de 1109 bytes que salia como 4x256 + 85 ahora sale en **un
+solo segmento**, que es lo que hace un servidor real. `just smoke` 56/0/0,
+`demo-ssh attack` PASS.
+
+### Lo que queda del mismo hallazgo
+
+**El eco sigue saliendo un paquete por caracter**, a cadencia regular, despues
+de que el cliente mando la linea entera de una. Eso tampoco se parece a OpenSSH
+manejando tipeo humano. No se toco: hay dos lecturas posibles — el generador de
+eco emite por caracter, o el stack esta en stop-and-wait — y distinguirlas pide
+instrumentar el punto donde se arma el paquete de eco. Contra la segunda juega
+que las respuestas grandes ya salian back-to-back sin esperar ACK, y ahora
+directamente salen en un segmento.
+
+### Una leccion de metodo, cara
+
+Al probar este cambio el banner desaparecio y **conclui que habia roto la red**.
+Lo revirti. Seguia roto. Biseccione tres commits hacia atras, cuatro ciclos de
+build+arranque.
+
+Era la **`sotfs.img` en mal estado**. Con una fresca anda todo, incluido el
+cambio que habia descartado.
+
+Esto ya esta escrito en §9h y en las notas de trabajo: *"medir siempre con
+`rm -f build/images/sotfs.img`: la imagen reusada da el estado mas favorable y
+ya me hizo afirmar dos cosas falsas"*. Estaba anotado por haber pasado antes, y
+volvio a pasar — con el agravante de que casi cuesta tirar un arreglo correcto
+por evidencia que la propia nota declara poco confiable.
+
 ## Reproducing
 
 ```

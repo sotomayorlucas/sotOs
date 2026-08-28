@@ -241,14 +241,19 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
         opt_src = opt_buf;
     }
     /* The frame buffer holds 20 bytes of option headroom beyond the TX payload,
-     * so a full TCP_TX_BUF_SIZE data segment plus the 12-byte RFC 7323 timestamp
+     * so a full TCP_SEG_MAX data segment plus the 12-byte RFC 7323 timestamp
      * option (or a 20-byte SYN-ACK option block) still fits. */
-    if (opt_len + data_len > TCP_TX_BUF_SIZE + 20) return -1;   /* frame buffer bound */
+    if (opt_len + data_len > TCP_SEG_MAX + 20) return -1;   /* frame buffer bound */
 
+    /* 1514, no 1500: pkt_len INCLUYE los 14 bytes de cabecera ethernet, y el MTU
+     * de 1500 es el limite del paquete IP. Comparar el frame contra 1500 estaba
+     * corrido en 14 bytes -- latente mientras los segmentos eran de 256, y un
+     * rechazo silencioso del segmento de tamaño completo apenas dejaron de
+     * serlo. */
     size_t pkt_len = 14 + 20 + 20 + opt_len + data_len;
-    if (pkt_len > 1500) return -1;
+    if (pkt_len > 1514) return -1;
 
-    static uint8_t frame[14 + 20 + 20 + 20 + TCP_TX_BUF_SIZE];   /* +20 = TCP option headroom */
+    static uint8_t frame[14 + 20 + 20 + 20 + TCP_SEG_MAX];   /* +20 = TCP option headroom */
     memset(frame, 0, pkt_len);
 
     struct eth_hdr  *eth = (struct eth_hdr *)frame;

@@ -68,8 +68,11 @@ int tcp_send_data(struct tcp_conn *conn, const uint8_t *buf, size_t len)
     }
     if (!buf || len == 0) return 0;
 
-    /* Bounded: cap to TX buffer size (T5 owns retx; one-segment-at-a-time). */
-    if (len > TCP_TX_BUF_SIZE) len = TCP_TX_BUF_SIZE;
+    /* Bounded: cap to one wire segment (T5 owns retx; one-segment-at-a-time).
+     * TCP_SEG_MAX, no TCP_TX_BUF_SIZE: ese es el scratch de E/S del invitado y
+     * usarlo aca ataba el tamaño del segmento en el cable a un buffer que no
+     * tiene nada que ver, con el resultado de anunciar MSS 1460 y mandar 256. */
+    if (len > TCP_SEG_MAX) len = TCP_SEG_MAX;
 
     uint32_t seq_before = conn->snd_nxt;
     int rc = tcp_send_segment(conn, (uint8_t)(TCP_FLAG_ACK | TCP_FLAG_PSH),
