@@ -141,6 +141,42 @@ run mem="4096":
         -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
         -netdev user,id=net1 -device virtio-net-pci,netdev=net1,mac=52:54:00:12:34:57
 
+# LA VENTANA DEL OPERADOR PARA LA DEMO · consola interactiva + los puertos
+# reenviados, SIN ventana grafica.
+#
+# Existe porque ninguna receta daba las tres cosas juntas y en la mesa hacen
+# falta las tres:
+#   just run              interactivo, pero NO reenvia puertos · el atacante no llega
+#   just run-honeypot     reenvia, pero manda el serial a un archivo · no se ve
+#   just run-interactive  reenvia y es interactivo, pero abre una ventana GTK
+#
+# Y la ventana GTK es justamente lo que falla en WSL sin un socket X: QEMU
+# arranca, el invitado inicializa el virtio-gpu y se queda ahi. El serial
+# muestra hasta `[gpu] DISPLAY_INFO ... scanout0 640x480` y no llega al
+# prompt. El puerto igual 'responde' porque SLIRP acepta la conexion aunque
+# el invitado no escuche, asi que parece arriba y no lo esta.
+#
+# Para la demo la ventana grafica no hace falta: el operador vive en el
+# serial. El F12 solo sirve para alternar el plano GRAFICO, que es otra
+# demostracion.
+#
+# Ctrl-A C -> monitor de QEMU · Ctrl-A X -> salir.
+run-demo mem="4096":
+    @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
+        (echo "Build first with 'just build'"; exit 1)
+    @test -f {{BUILD_DIR}}/images/sotfs.img || \
+        (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
+    @echo "consola del operador · :18022 -> :22 · Ctrl-A X para salir"
+    qemu-system-x86_64 \
+        -m {{mem}} -display none -serial mon:stdio \
+        {{KVM_FLAGS}} \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56
+
 # Boot with a real QEMU window + virtio-gpu (and virtio-keyboard for later input).
 # NO pkill — never kill the operator's QEMU.  Ctrl-A C → monitor, Ctrl-A X → exit.
 run-interactive mem="4096":

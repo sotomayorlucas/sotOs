@@ -216,9 +216,27 @@ if [ "$MODE" = attack ]; then
     rule; exit 0
   fi
   say "${R}${B}  DECEPTION DEMO: INCOMPLETE${Z}  deceived=$deceived tell=$saw_tell"
-  if grep -qaiE 'timed out|refused|closed by remote' "$CLOG"; then
-    say "  the ssh session didn't complete — is the host up with the :${PORT} forward?"
-    say "  restart it from this branch:  ${B}just run-interactive${Z}  (then retry)"
+  # EL MODO COMBO SE QUEDABA EN UN INCOMPLETE PELADO, y es el que se usa en la
+  # mesa. El standalone si explicaba la causa; este no, asi que un rojo delante
+  # de alguien no decia si fallo la decepcion o si la sesion se corto.
+  #
+  # Aca el script NO es dueño del serial del operador, asi que la unica
+  # evidencia es la transcripcion del cliente. Alcanza para separar las tres:
+  if grep -qaiE 'timed out|refused' "$CLOG"; then
+    say ""
+    say "  ${Y}El cliente no completo el saludo SSH.${Z}  El host no respondio a tiempo."
+    say "  Si la ventana del operador todavia esta arrancando, esperá el ${B}sotos>${Z}."
+    say "  Si ya estaba arriba, mira la carga: medido, con ${B}load < 0.30${Z} no aparece."
+  elif grep -qa 'db-prod-07' "$CLOG"; then
+    say ""
+    say "  ${Y}La sesion abrio pero volvieron solo algunos comandos.${Z}"
+    say "  Es la flakiness conocida del round-trip del shell, NO la decepcion:"
+    say "  mira la ventana del operador · la credencial y la contencion estan ahi."
+    say "  ${B}Corrunlo de nuevo.${Z}  Ver docs/arsenal-demo-runbook.md · seccion 4."
+  else
+    say ""
+    say "  ${Y}La sesion no paso del transporte.${Z}  ¿Esta viva la ventana del operador?"
+    say "  Levantala con  ${B}just run-demo${Z}  y esperá el ${B}sotos>${Z}."
   fi
   say "  (client: $CLOG)"; rule; exit 1
 fi
