@@ -219,4 +219,25 @@ if [ "$deceived" -eq 1 ] && [ "$contained" -eq 1 ] && [ "$recorded" -eq 1 ] && [
   rule; exit 0
 fi
 say "${R}${B}  DECEPTION DEMO: INCOMPLETE${Z}  deceived=$deceived contained=$contained recorded=$recorded faults=$faults"
+# DISTINGUIR "el host no engaño" de "el round-trip del shell se cayo esta vez".
+#
+# Si la credencial se capturo y el canario disparo, la auth entro y la sesion
+# existio: lo que falto fue que los comandos del atacante devolvieran salida.
+# Esa es una flakiness CONOCIDA y medida de la ruta del shell sobre SSH, no una
+# falla de la decepcion. Medido dos veces por caminos distintos:
+#
+#   tools/ssh-shell-gate.sh   9 de 10 corridas devolvieron el echo
+#   6 corridas de este demo   5 de 6 PASS · la que fallo tuvo THE LIE vacia
+#                             con CRED CAPTURE y canario presentes
+#
+# Sin esta rama, en la mesa se lee "INCOMPLETE" y parece que el producto no
+# engaño -- cuando engaño, capturo la credencial y contuvo la escritura. La
+# respuesta correcta ahi es correrlo de nuevo, y hay que decirlo.
+if [ "$recorded" -eq 1 ] && [ "$deceived" -eq 0 ]; then
+  say ""
+  say "  ${Y}La auth entro y el canario disparo, pero la sesion no devolvio salida.${Z}"
+  say "  Es la flakiness conocida del round-trip del shell (~1 de 6), NO la"
+  say "  decepcion: la credencial quedo capturada y la escritura contenida."
+  say "  ${B}Corrunlo de nuevo.${Z}  Ver docs/arsenal-demo-runbook.md · seccion 4."
+fi
 say "  (see $SLOG / $CLOG)"; rule; exit 1

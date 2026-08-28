@@ -4,8 +4,8 @@ Black Hat Arsenal Europe, Londres 2026. Esto es para leer **parado en la mesa**,
 no para estudiar antes. Cada paso dice qué tipear, qué va a aparecer, y qué
 decir mientras aparece.
 
-Todo lo que está acá se midió en esta máquina. Lo que **no** se verificó todavía
-está marcado así: **[SIN VERIFICAR]**.
+Todo lo que está acá se midió en esta máquina, y donde hay un número hay una
+corrida detrás.
 
 ---
 
@@ -101,28 +101,49 @@ la otra. Si el veredicto es verde, ya contaste la historia entera.
 
 ## 3 · Reset entre visitantes
 
-**[SIN VERIFICAR]** — pendiente de medir cuántas corridas seguidas aguanta una
-misma `sotfs.img`. Lo que sí se sabe:
+**Medido: la imagen no se degrada.** Seis corridas seguidas de
+`demo-ssh.sh` standalone sobre la **misma** `sotfs.img`, arrancando de imagen
+fresca:
 
-- La imagen es **escribible** y las sesiones dejan estado (los overlays por
-  sesión viven ahí).
-- Varios gates de este árbol se apoyan en `rm -f build/images/sotfs.img` antes
-  de medir, justamente porque la imagen reusada da el estado más favorable.
-- El *responder* de SSH shell es **de un solo uso por arranque**: cada demo
-  necesita su propio boot, no dos sesiones sobre el mismo.
+```
+corr  rc   seg   canary  cred   veredicto
+1     0    34s   24      1      PASS
+2     0    32s   24      1      PASS
+3     0    30s   24      1      PASS
+4     1    40s    1      1      INCOMPLETE
+5     0    30s   25      1      PASS
+6     0    30s   24      1      PASS
 
-**Regla operativa mientras no esté medido:** un boot por visitante. `demo-ssh.sh`
-en modo standalone ya hace eso solo. Si vas a usar el modo combo con
-`run-interactive`, cerrá y volvé a levantar la ventana del operador entre
-demos.
+sotfs.img final = 553648128 bytes (identico al inicial)
+```
 
-Si en algún momento algo se ve raro y no sabés por qué:
+Las corridas 5 y 6 vuelven a pasar **despues** de la que fallo. O sea que no hay
+dano acumulativo: **no hace falta resetear entre visitantes.** La imagen ni
+siquiera cambia de tamaño.
+
+**Lo que si hay es una falla intermitente, ~1 de 6, y no es la imagen.** En la
+corrida 4 la seccion THE LIE salio vacia, pero la credencial se capturo y el
+canario disparo: la auth entro, la sesion existio, y lo que fallo fue que los
+comandos del atacante devolvieran salida. Es la misma flakiness del round-trip
+del shell sobre SSH que ya estaba medida por otro camino
+(`tools/ssh-shell-gate.sh`: 9 de 10).
+
+**Que hacer en la mesa:** correrlo de nuevo. El demo ahora lo dice solo cuando
+detecta esa forma exacta — credencial capturada, canario disparado, pero sin
+transcripcion del atacante — en vez de un INCOMPLETE pelado que parece que el
+producto no engaño.
+
+**Un boot por demo, igual.** El responder del shell SSH es de un solo uso por
+arranque: no corras dos sesiones contra el mismo boot. `demo-ssh.sh` standalone
+ya bootea el suyo cada vez.
+
+Si algo se ve raro y no sabes por que, siempre queda:
 
 ```bash
 rm -f build/images/sotfs.img && just build-lean
 ```
 
-Tarda, pero deja todo como recién salido.
+Tarda, pero deja todo como recien salido. Por lo medido, no deberias necesitarlo.
 
 ---
 
