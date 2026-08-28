@@ -36,6 +36,19 @@ if [ "$MODE" = attack ]; then
   # NB: do NOT pre-probe the port with a bare TCP connect — a half-open connect
   # that never completes the SSH banner leaves a zombie the honeypot retransmits;
   # just let ssh (below) connect for real.  ssh's ConnectTimeout handles down.
+  # AVISAR ANTES, no despues. Este modo NO bootea: ataca una instancia ya viva.
+  # Sin nada en :PORT se iba igual a intentar el ssh, esperaba el ConnectTimeout
+  # y recien al final decia "is the host up?" -- despues de un minuto y con un
+  # INCOMPLETE que parece un fallo del producto. Un chequeo de un segundo lo
+  # convierte en una instruccion.
+  if ! timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/${PORT}" 2>/dev/null; then
+    say "${R}[demo] no hay nada escuchando en :${PORT}.${Z}"
+    say "  Este modo NO arranca un host: maneja un atacante contra uno YA VIVO."
+    say "  Abri otra ventana con  ${B}just run-interactive${Z}  y esperá el prompt"
+    say "  ${B}sotos>${Z}, o corré  ${B}bash tools/demo-ssh.sh${Z}  sin argumentos para que"
+    say "  este script boote el suyo."
+    exit 2
+  fi
   say "${C}[1/3]${Z} Targeting the running deception host on :${PORT}…"
   say "      ${DIM}(driving a real ssh attacker · watch the operator window: F12 → 'watch')${Z}"
 else
@@ -233,11 +246,33 @@ say "${R}${B}  DECEPTION DEMO: INCOMPLETE${Z}  deceived=$deceived contained=$con
 # Sin esta rama, en la mesa se lee "INCOMPLETE" y parece que el producto no
 # engaño -- cuando engaño, capturo la credencial y contuvo la escritura. La
 # respuesta correcta ahi es correrlo de nuevo, y hay que decirlo.
-if [ "$recorded" -eq 1 ] && [ "$deceived" -eq 0 ]; then
+# TRES CAUSAS DISTINTAS, y confundirlas hace que el mensaje MIENTA.
+#
+# La primera version de esto decia "la auth entro y el canario disparo" cada vez
+# que recorded=1 con deceived=0. Pero `recorded` se pone en 1 con CUALQUIER
+# lectura de canario, incluidas las del propio arranque -- no hace falta que el
+# atacante haya llegado. Medido en una corrida real: el cliente dijo
+# "Connection timed out during banner exchange" (ni siquiera empezo el
+# handshake) y el demo igual afirmo que la auth habia entrado.
+#
+# Un mensaje de diagnostico que afirma de mas es peor que no tenerlo: manda a
+# buscar el problema al lado equivocado. Ahora se mira QUE evidencia hay.
+if [ "$(cg 'timed out')" -ge 1 ] || [ "$(cg 'Connection refused')" -ge 1 ]; then
   say ""
-  say "  ${Y}La auth entro y el canario disparo, pero la sesion no devolvio salida.${Z}"
-  say "  Es la flakiness conocida del round-trip del shell (~1 de 6), NO la"
-  say "  decepcion: la credencial quedo capturada y la escritura contenida."
+  say "  ${Y}El cliente ni siquiera completo el saludo SSH.${Z}  No es la decepcion:"
+  say "  el host no llego a responder a tiempo."
+  say "  Causa habitual: la maquina esta cargada. Medido: con ${B}load < 0.30${Z} esto"
+  say "  no aparecio en 30 corridas; con load ~1.3 aparece enseguida."
+  say "  Revisa la carga (${B}uptime${Z}), esperá que baje, y correlo de nuevo."
+elif [ -n "$cred" ] && [ "$deceived" -eq 0 ]; then
+  say ""
+  say "  ${Y}La credencial se capturo, pero la sesion no devolvio salida.${Z}"
+  say "  Es la flakiness conocida del round-trip del shell, NO la decepcion:"
+  say "  el atacante entro y la escritura quedo contenida."
   say "  ${B}Corrunlo de nuevo.${Z}  Ver docs/arsenal-demo-runbook.md · seccion 4."
+elif [ "$deceived" -eq 0 ]; then
+  say ""
+  say "  ${Y}El atacante no llego a ver la mentira.${Z}  Sin captura de credencial en"
+  say "  el serial, asi que la sesion no paso del transporte. Mira $CLOG."
 fi
 say "  (see $SLOG / $CLOG)"; rule; exit 1
