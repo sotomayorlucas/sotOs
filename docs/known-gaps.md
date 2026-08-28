@@ -4336,12 +4336,46 @@ descarta **sin imprimir nada**, y no queda forma de distinguir "paso por aca" de
 dice cual de las dos cosas fue, que es lo que hoy falta para cerrar el
 diagnostico.
 
+### La tanda con la instrumentacion: no reprodujo
+
+| tanda | carga | corridas | fallas |
+| --- | --- | --- | --- |
+| 1 | sin controlar | 10 | **2** |
+| 2 | sin controlar | 12 | 0 |
+| 3 | controlada (`load` 0.17—0.29) | **30** | **0** |
+
+**52 corridas, 2 fallas** en total. Y **0 de 30 con la maquina quieta**, las 30
+identicas entre si: 38 lineas de cliente, 123 relays, cero descartes.
+
+La instrumentacion del descarte **nunca disparo** — pero tampoco tuvo ocasion,
+porque no hubo ninguna falla que observar. No aporta nada sobre la causa; lo
+unico que dice es que esta vez no paso.
+
+**Lo que 0 de 30 permite afirmar, y lo que no.** Por la regla de tres, con cero
+eventos en 30 intentos la cota superior al 95% es **10%**: con la maquina quieta
+la tasa esta por debajo de eso. No permite decir que sea cero, y **no permite
+decir que se arreglo**: entre la tanda 1 y la 3 el unico cambio de producto fue
+el `printf` del descarte, que no se ejecuto ni una vez.
+
+**Falta el brazo del experimento que decide.** Las dos fallas que si vi cayeron
+en la tanda sin carga controlada. Eso es *compatible* con que la carga del host
+sea el disparador — y en este mismo arbol la carga ya movio un numero (el piso
+de ciclos del fastpath, §9l) — pero no lo prueba: nunca se corrio el brazo
+complementario, una tanda con carga ALTA deliberada. Sin eso, "es la carga" es
+una hipotesis con evidencia circunstancial, no un resultado.
+
 ### Estado
 
-**Sin cerrar.** La causa por la que orch deja de relayar no esta determinada. Lo
-que si esta: no es lentitud, no es el FS, no es el orden de la bateria, no es el
-estado captive, y la respuesta se genera correctamente. El proximo paso es una
-tanda con la instrumentacion nueva puesta.
+**Sin cerrar, y ahora tambien sin reproducir.** No es lentitud, no es el FS, no
+es el orden de la bateria, no es el estado captive, la respuesta se genera
+correctamente, y con la maquina quieta no aparece en 30 intentos. El proximo
+paso que aporta informacion es el brazo de carga alta; una tanda mas de carga
+baja no agrega nada.
+
+**Para la mesa el riesgo es menor de lo que parecia.** La tasa relevante es la
+de una maquina dedicada y quieta, que es la condicion de un stand: por debajo
+del 10%, y no observada en 30 corridas. La mitigacion de `tools/demo-ssh.sh`
+— reconocer la forma y decir que hay que correrlo de nuevo — sigue puesta.
 
 Para la mesa hay mitigacion: `tools/demo-ssh.sh` reconoce la forma exacta
 — credencial capturada y canario disparado, pero sin transcripcion — y avisa
