@@ -177,10 +177,21 @@ def main():
     else:
         io.open(dst, "w", encoding="utf-8", errors="replace").write(text)
 
+    # DECIR ADONDE SE ESCRIBIO, y no es cosmetico.
+    #
+    # El destino por defecto es `<src>.norm`, NO stdout. Invocarla como
+    #     serial-normalize.py LOG > salida
+    # deja `salida` VACIA (stdout no lleva nada) mientras el resultado real
+    # queda en LOG.norm. Medir sobre esa `salida` da cero para todo, y cero se
+    # lee como "el normalizador borro los marcadores": me hizo publicar esa
+    # conclusion falsa en known-gaps 9p antes de corregirla. Nombrar el destino
+    # en la linea de stats lo habria evitado en el primer intento.
     sys.stderr.write(
         "[serial-normalize] %d lineas -> %d · %d empalme(s) partido(s) · "
-        "%d continuacion(es) unida(s) · %d marcador(es) decapitado(s)\n"
-        % (len(lines), len(out), split_n, joined_n, repaired))
+        "%d continuacion(es) unida(s) · %d marcador(es) decapitado(s) · "
+        "escrito en %s\n"
+        % (len(lines), len(out), split_n, joined_n, repaired,
+           "stdout" if dst == "-" else dst))
 
 
 if __name__ == "__main__":

@@ -4438,13 +4438,30 @@ Una corrida de `just smoke` dio 53/3. Los tres eran `sotFS-a·demo`,
 reloads completos — mi cambio dispara 3-4 veces por arranque FULL, medido —
 hiciera mas lenta la bateria y cortara los ultimos pasos.
 
-**No.** Los tres marcadores **estan** en el serial crudo de la corrida que
-fallo, en las mismas cantidades que en una que paso. Lo que los pierde es la
-NORMALIZACION: `serial-normalize.py` los borra en los dos logs, tambien en el
-que dio verde. O sea que es el empalme del serial mordiendo la evaluacion del
-smoke, no el producto y no este cambio.
+**No es este cambio**, pero la explicacion que se escribio primero aca tambien
+era falsa y se corrige.
 
-Queda como hilo aparte, y pertenece al item del serial sin arbitraje.
+Lo verificado: los tres marcadores **estan** en el serial crudo de una corrida
+que fallo, en las mismas cantidades que en una que paso. Y **tambien estan en el
+normalizado**, con el patron exacto que usa el smoke:
+
+```
+MeIGkE (corrida fallida)   norm=95570 lineas · HOLA=1 grep-aws=1 DNS-HIT=2
+WkxIbA (corrida sana)      norm=93199 lineas · HOLA=1 grep-aws=1 DNS-HIT=2
+```
+
+**La version anterior de este parrafo decia que `serial-normalize.py` los
+borraba. Era un error de medicion mio, no del normalizador.** La herramienta
+escribe a `<src>.norm` por defecto, NO a stdout; al invocarla como
+`serial-normalize.py LOG > salida` lo que quedaba en `salida` era el stdout
+vacio, y los ceros que medi eran de un archivo vacio. El normalizador preserva
+los tres.
+
+**Asi que el 53/3 sigue sin explicacion.** El log de esa corrida no se conservo
+— no llevaba `SMOKE_KEEP_LOG` — y sin el no hay con que cerrarlo. Lo que si
+esta acotado: los tres checks son pasos de la bateria de demos, la falla es
+intermitente, y el producto emite los marcadores. El proximo 53/3 hay que
+agarrarlo **con el log puesto**.
 
 ### Y la receta del smoke tapaba el veredicto
 
