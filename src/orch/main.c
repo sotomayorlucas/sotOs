@@ -3449,7 +3449,28 @@ static void orch_bytepipe_drain_in_p2c(void)
          * bytes into the encrypted SSH/TLS transport and corrupts it.  Skip any unhandled one. */
         if (fh.local_port >= 0xFF00u) continue;
         struct tcp_conn *c = tcp_conn_by_id(fh.conn_id);
-        if (!c) continue;                            /* conn closed · drop reply */
+        if (!c) {
+            /* ESTE DESCARTE ERA MUDO, y es el unico lugar donde una respuesta ya
+             * calculada se pierde sin dejar rastro.
+             *
+             * Aparecio diagnosticando la flakiness del shell sobre SSH (~1 de 6
+             * arranques, medido 8 de 10 en una tanda). En las corridas que
+             * fallan, net-synth CALCULA el USERAUTH_SUCCESS -- el serial dice
+             * "inbound SSH · conn=1 req=148 resp=36 bytes" -- y el cliente no
+             * recibe nada: cero `inbound reply` despues del auth, contra 123 en
+             * una corrida sana. La respuesta existe y no llega al cable.
+             *
+             * Con un `continue` pelado no hay forma de saber si paso por aca o
+             * si orch nunca llego a mirar la cola. Un contador y una linea la
+             * primera vez cuestan nada y convierten una hipotesis en un dato.
+             * NO arregla la flakiness: la hace visible. */
+            static unsigned drop_n = 0;
+            if (drop_n++ == 0)
+                printf("[orch] inbound reply DESCARTADA · conn=%u %u bytes · la conn ya no existe"
+                       " (primera vez · se cuentan las que sigan)\n",
+                       (unsigned)fh.conn_id, (unsigned)fh.len);
+            continue;
+        }
         /* N2-R · tcp_send_data caps one segment at TCP_TX_BUF_SIZE (256 B), so a
          * reply larger than that (e.g. a >1 KB TLS ServerHello+Cert flight, or a
          * full HTTP body) must go out as several back-to-back segments.  Loop over

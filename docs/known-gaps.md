@@ -4263,6 +4263,91 @@ tenia receta, nadie lo corria. El defecto estaba ahi desde antes y el arnes lo
 veia — solo que nadie miraba. Es el argumento del barrido §9k en un caso
 concreto.
 
+## 9o — La flakiness del shell sobre SSH: la respuesta se calcula y no llega al cable
+
+**El sintoma**, medido dos veces por caminos independientes y una tercera de
+frente: `tools/ssh-shell-gate.sh` 9 de 10; `tools/demo-ssh.sh` 5 de 6; y una
+tanda dedicada de 10 corridas, **8 PASS / 2 FAIL**.
+
+La firma es limpia y no admite confusion:
+
+| | PASS | FAIL |
+| --- | --- | --- |
+| lineas del cliente | 38 | **2** |
+| lo que ve el atacante | prompt + salida de 5 comandos | `Connection closed by 127.0.0.1` |
+| `ssh-shell START` en el serial | si | **nunca** |
+
+**Donde muere, exactamente.** Despues del auth, net-synth **calcula** la
+respuesta — el serial dice `inbound SSH · conn=1 req=148 resp=36 bytes` — y
+orch tiene que relayarla al TCP. Contando los relays:
+
+```
+                    inbound reply (total)   despues del auth
+   PASS                   127                    123
+   FAIL-2                   4                      0
+   FAIL-10                  2                      -
+```
+
+**Cero.** No es una degradacion, es una parada completa: el `USERAUTH_SUCCESS`
+existe y nunca llega al cable. El cliente espera, el servidor no vuelve a
+hablar, y la sesion muere sin prompt.
+
+**No es lentitud.** De `N2 inbound LISTEN` al `auth ACCEPT`: **7.0G ciclos** en
+la corrida sana contra **8.8G** en la que falla. Un 26%, no un orden de
+magnitud.
+
+### Tres hipotesis que parecian buenas y NO son
+
+Vale escribirlas: las tres explicaban el sintoma y las tres se caen con el dato
+al lado. Sin medirlas, cualquiera de las tres habria quedado como "la causa".
+
+| hipotesis | por que se cae |
+| --- | --- |
+| el trabajo de FS/WAL ahoga la red | los conteos son casi iguales: `wal` 55 vs 50, `graph-curvature` 39 vs 39. Parecian distintos solo porque la corrida sana tiene ~1800 lineas de red diluyendo el resto |
+| la bateria de demos del arranque compite | la corrida **sana** autentico *durante* la bateria y funciono; una que falla autentico *despues* de `demo done`. El orden no discrimina |
+| `orch shell-loop captive` | aparece **3 veces en las tres** corridas, en la misma linea temprana (~272-285) |
+
+### Lo que si correlaciona, con la muestra que hay
+
+Las **dos** corridas que fallan terminan con
+
+```
+[tcp-timer] conn=3 idle 30001 ticks (no progress) · stuck/abandoned · RST + free
+```
+
+y la sana no lo tiene: cierra limpio con la secuencia FIN/LAST_ACK sobre
+`cid=1`. Es 2 de 2 contra 0 de 1, o sea **una muestra chica**: alcanza para
+sospechar, no para afirmar. La sesion SSH es `conn=1` y el reaper toca `conn=3`,
+asi que si hay relacion es indirecta.
+
+### El unico lugar del codigo donde una respuesta se pierde sin rastro
+
+`src/orch/main.c:3451`:
+
+```c
+struct tcp_conn *c = tcp_conn_by_id(fh.conn_id);
+if (!c) continue;                            /* conn closed · drop reply */
+```
+
+Un `continue` pelado. Si la conn ya no existe, la respuesta — ya calculada — se
+descarta **sin imprimir nada**, y no queda forma de distinguir "paso por aca" de
+"orch nunca miro la cola". Se le agrego un contador y una linea la primera vez.
+**Eso no arregla la flakiness: la hace visible.** La proxima corrida que falle
+dice cual de las dos cosas fue, que es lo que hoy falta para cerrar el
+diagnostico.
+
+### Estado
+
+**Sin cerrar.** La causa por la que orch deja de relayar no esta determinada. Lo
+que si esta: no es lentitud, no es el FS, no es el orden de la bateria, no es el
+estado captive, y la respuesta se genera correctamente. El proximo paso es una
+tanda con la instrumentacion nueva puesta.
+
+Para la mesa hay mitigacion: `tools/demo-ssh.sh` reconoce la forma exacta
+— credencial capturada y canario disparado, pero sin transcripcion — y avisa
+que es esto y que hay que correrlo de nuevo, en vez de un INCOMPLETE pelado que
+parece que el producto no engaño.
+
 ## Reproducing
 
 ```
