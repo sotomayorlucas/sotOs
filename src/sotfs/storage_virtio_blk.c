@@ -471,7 +471,7 @@ static int blk_wait_status(volatile uint8_t *status_p, const char *op, uint64_t 
         }
     }
     if (warned) {
-        /* La linea que contesta la pregunta: cruzo el presupuesto y ASI Y TODO
+        /* La linea que contesta la pregunta: cruzo el presupuesto y aun asi
          * completo. Con el codigo viejo esto era una escritura perdida. */
         printf("[virtio-blk] %s sector %lu completo igual · %llu Mciclos\n",
                op, (unsigned long)sector,
