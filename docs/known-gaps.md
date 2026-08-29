@@ -4858,13 +4858,93 @@ y 0 de 8 en los logs guardados anteriores. Intermitente, no determinista, y NO
 lo introdujo el cambio de §9t (el selftest corre en el bootstrap, mucho antes de
 que exista una sesion SSH; y la segunda corrida de la misma build dio 56/0/0).
 
-Dos cosas quedan abiertas:
+**El gate ademas lo reporta mas debil de lo que es.** Busca el marcador de OK,
+asi que un FAILED explicito se lee como "MISSING": un rojo real disfrazado de
+hueco.
 
-- **La falla en si.** Un timeout de escritura al arranque que a veces pasa es
-  exactamente el tipo de cosa que en la demo se ve como un cuelgue sin causa.
-  Sin diagnosticar.
-- **El gate lo reporta mas debil de lo que es.** Busca el marcador de OK, asi que
-  un FAILED explicito se lee como "MISSING". Un rojo real disfrazado de hueco.
+### Dos hipotesis, las dos refutadas midiendo
+
+**1. La primera escritura a una zona sin asignar.** 524288 x 512 = 256 MiB
+exactos, el arranque de la region de rwbinstore: sonaba a que el host tenia que
+reservar bloques antes de escribir. Medido sobre la imagen recien hecha:
+
+```
+aparente=553648128  real=553648128
+```
+
+**La imagen no es sparse**, esta enteramente asignada. No hay bloques que
+reservar y la hipotesis no se sostiene.
+
+**2. Congestion de E/S del host.** La corrida que fallo venia justo despues de
+un build completo, con 528 MiB de imagen recien escrita todavia bajando a
+disco. Medido: 4 arranques con 12 GB de escritura concurrente con `fsync` al
+MISMO filesystem que la imagen. **Ninguno cruzo el presupuesto.**
+
+(El primer intento de esta prueba no midio nada: puso el lastre en `/tmp`, que
+aca es tmpfs, o sea RAM y cero E/S a disco, y encima pasaba el tamano del tmpfs
+asi que los `dd` fallaban en silencio.)
+
+En total **12 arranques con imagen fresca sin una sola reproduccion**, con los
+mismos flags de QEMU que usa `smoke` (verificado, no supuesto). La frecuencia
+observada es de 1 en ~20.
+
+### Lo que si se hizo
+
+El bucle de espera estaba **duplicado identico** en el camino de lectura y el de
+escritura, con un presupuesto de ~2 s y un `break` que declaraba TIMEOUT y
+devolvia -1. Para una escritura eso es perder el dato.
+
+Y el presupuesto es una apuesta sobre la velocidad del host. El comentario
+original del bucle ya contaba que se habia tenido que subir una vez, del lado de
+la lectura, por exactamente esta razon: **es la segunda vez que la constante
+queda corta**, en un anfitrion que ademas es virtualizacion anidada (§9n).
+
+Ahora hay un solo `blk_wait_status`, y el presupuesto de 2 s dejo de ser el
+final del camino: es un aviso. Al cruzarlo se sigue esperando hasta un limite
+duro de ~25 s y se reporta cuanto tardo de verdad.
+
+```
+[virtio-blk] write sector N lento · paso el presupuesto de 5000 Mciclos · sigo esperando
+[virtio-blk] write sector N completo igual · 7431 Mciclos
+```
+
+Esas dos lineas convierten la proxima aparicion en un diagnostico en vez de un
+misterio: si completa tarde, el umbral era el bug y estabamos tirando una
+escritura buena; si no completa nunca, el dispositivo se colgo posta y es otra
+cosa. Los tiempos van en Mciclos y no en ms a proposito: la frecuencia del TSC
+bajo virt anidada es justo lo que no sabemos, y convertir seria inventar
+precision.
+
+### Y a la primera corrida contesto
+
+No hizo falta esperar a que se repitiera la falla original. En el arranque
+siguiente, uno **sano**, que dio 56/0/0:
+
+```
+[virtio-blk] read sector 553008 lento · paso el presupuesto de 5000 Mciclos · sigo esperando
+[virtio-blk] read sector 553008 completo igual · 6315 Mciclos
+```
+
+**6315 Mciclos contra un presupuesto de 5000: 1,26x por encima, y completo
+perfecto.** Con el codigo viejo esa lectura devolvia -1 y TIMEOUT, en una
+corrida que por lo demas paso entera.
+
+Eso confirma la clase del problema sin necesidad de reproducir la escritura
+original: **el presupuesto de 2 s se cruza en operacion normal en este
+anfitrion**, y lo que estaba del otro lado del `break` no era un dispositivo
+colgado sino una operacion sana un poco lenta. La escritura del sector 524288
+que empezo todo esto era casi con seguridad lo mismo, del lado de write.
+
+Lo que sigue sin saberse es por que ESA operacion en particular paso de los
+~25 s — o si los hubiera pasado, porque el codigo viejo cortaba a los 2 y no
+habia con que saberlo. Si vuelve a aparecer, ahora el log distingue las dos
+cosas.
+
+Nota al margen medida en el camino: `sotNet-b-4` aparece como "no ejercitado"
+de forma intermitente porque su fixture (`udp-send`) a veces no llega a
+arrancar — 2 de 3 corridas sobre el mismo build. La suite hace bien en no
+llamarlo falla, pero un fixture que no arranca 2 de cada 3 veces tampoco esta
+sano. Sin diagnosticar, aparte de esto.
 
 El log del arranque que fallo se conservo por `SMOKE_KEEP_LOG` (§9o), que es
 para lo que se dejo puesto por defecto: sin eso esto era un numero en un resumen

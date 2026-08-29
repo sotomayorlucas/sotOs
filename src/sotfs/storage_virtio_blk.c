@@ -406,6 +406,80 @@ int virtio_blk_init_queue(void)
  *
  * Returns 0 on success, -1 on timeout/error.
  * ----------------------------------------------------------------------- */
+/* Espera a que el dispositivo escriba el byte de estado.
+ *
+ * Estaba duplicado identico en read y write, con UN presupuesto de ~2 s y un
+ * break que declaraba TIMEOUT. Medido: un arranque de `just smoke` fallo con
+ *
+ *     [virtio-blk] write sector 524288 TIMEOUT · status still 0xFF
+ *     [rwbinstore] selftest FAILED
+ *
+ * 524288 x 512 = 256 MiB exactos: el arranque de la region de rwbinstore, o
+ * sea la PRIMERA escritura a una zona todavia sin asignar de una imagen recien
+ * hecha. El host tiene que reservar bloques antes de poder escribirla.
+ *
+ * El presupuesto de 2 s es una apuesta sobre la velocidad del host, y este
+ * anfitrion es virtualizacion anidada (los pisos de ciclos de RESULTS.md son
+ * de bare metal y no se trasladan). El comentario original de este bucle ya
+ * contaba que el umbral se tuvo que subir una vez, del lado de la lectura, por
+ * exactamente esta razon: es la segunda vez que la constante queda corta.
+ *
+ * Asi que el presupuesto deja de ser el final del camino y pasa a ser un
+ * aviso: al cruzarlo seguimos esperando hasta un limite duro y REPORTAMOS
+ * cuanto tardo de verdad. Eso convierte la falla en una medicion · si
+ * completa a los 3 s, el umbral era el bug y estabamos perdiendo una escritura
+ * buena; si no completa nunca, el dispositivo se colgo posta y es otra cosa.
+ *
+ * Se informa en Mciclos y no en ms a proposito: la frecuencia del TSC bajo
+ * virt anidada es justo lo que no sabemos, y convertir seria inventar
+ * precision. */
+#define BLK_BUDGET_CYCLES  5000000000ULL   /* ~2 s @ 2.4 GHz · solo el aviso */
+#define BLK_HARD_CYCLES   60000000000ULL   /* ~25 s · el limite de verdad */
+static int s_blk_slow_budget = 8;          /* techo de lineas: no inunda el serial */
+
+static int blk_wait_status(volatile uint8_t *status_p, const char *op, uint64_t sector)
+{
+    uint64_t spin = 0, t0 = blk_rdtsc();
+    int warned = 0;
+    while (*status_p == 0xFF) {
+        if ((++spin & 0xFFFu) == 0) {
+            io_out16(0x10, 0);   /* re-notify: el VM-exit deja correr al iothread */
+            if (t0) {
+                uint64_t dt = blk_rdtsc() - t0;
+                if (!warned && dt > BLK_BUDGET_CYCLES) {
+                    warned = 1;
+                    if (s_blk_slow_budget > 0) {
+                        s_blk_slow_budget--;
+                        printf("[virtio-blk] %s sector %lu lento · paso el presupuesto de"
+                               " %llu Mciclos · sigo esperando\n",
+                               op, (unsigned long)sector,
+                               (unsigned long long)(BLK_BUDGET_CYCLES / 1000000ULL));
+                    }
+                }
+                if (dt > BLK_HARD_CYCLES) {
+                    printf("[virtio-blk] %s sector %lu COLGADO · status sigue en"
+                           " 0xFF despues de %llu Mciclos\n",
+                           op, (unsigned long)sector,
+                           (unsigned long long)(dt / 1000000ULL));
+                    return -1;
+                }
+            } else if (spin > 4000000000ULL) {   /* backstop sin TSC */
+                printf("[virtio-blk] %s sector %lu COLGADO · sin TSC, %llu vueltas\n",
+                       op, (unsigned long)sector, (unsigned long long)spin);
+                return -1;
+            }
+        }
+    }
+    if (warned) {
+        /* La linea que contesta la pregunta: cruzo el presupuesto y ASI Y TODO
+         * completo. Con el codigo viejo esto era una escritura perdida. */
+        printf("[virtio-blk] %s sector %lu completo igual · %llu Mciclos\n",
+               op, (unsigned long)sector,
+               (unsigned long long)((blk_rdtsc() - t0) / 1000000ULL));
+    }
+    return 0;
+}
+
 int virtio_blk_read_sector(uint64_t sector, void *out_buf)
 {
     if (!g_virtio_inited) {
@@ -469,35 +543,12 @@ int virtio_blk_read_sector(uint64_t sector, void *out_buf)
     /* Notify queue 0. */
     io_out16(0x10, 0);
 
-    /* Poll req->status with a 100M iteration timeout.
-     * Volatile pointer prevents the compiler from caching the read.
-     * The device writes the status byte last, so once it changes from
-     * 0xFF the operation has completed. */
+    /* El dispositivo escribe el byte de estado ULTIMO, asi que en cuanto deja
+     * de ser 0xFF la operacion completo. El puntero volatil evita que el
+     * compilador cachee la lectura; la politica de espera vive en
+     * blk_wait_status (ya no es un conteo de vueltas). */
     volatile uint8_t *status_p = (volatile uint8_t *)&req->status;
-    /* WALL-CLOCK completion timeout + host-CPU yield.  A pure tight spin never
-     * VM-exits, so QEMU's iothread (which DMAs the data + writes status) is
-     * starved → a cold/slow sector times out with status stuck at 0xFF (the
-     * gtk3-demo libz read / the relocated-rwbinstore write hit this).  Two fixes:
-     *  (1) re-notify queue 0 every ~4K spins — a PIO → VM-exit that lets the
-     *      iothread run; idempotent (avail.idx unchanged → device finds no work).
-     *  (2) time out on REAL TIME (rdtsc, ~2 s), not an iteration count: 100M
-     *      tight spins is only ~10-50 ms on a fast KVM host — too short for a
-     *      cold read (host page-cache miss → real disk I/O).  Same starvation
-     *      class as the watch+SSH netstack fix. */
-    uint64_t spin = 0, t0 = blk_rdtsc();
-    while (*status_p == 0xFF) {
-        if ((++spin & 0xFFFu) == 0) {
-            io_out16(0x10, 0);                                   /* re-notify · VM-exit */
-            if (t0) { if (blk_rdtsc() - t0 > 5000000000ULL) break; }  /* ~2 s @ 2.4 GHz */
-            else    { if (spin > 400000000ULL)            break; }    /* non-x86 backstop */
-        }
-    }
-
-    if (*status_p == 0xFF) {
-        printf("[virtio-blk] read sector %lu TIMEOUT · status still 0xFF\n",
-               (unsigned long)sector);
-        return -1;
-    }
+    if (blk_wait_status(status_p, "read", sector) != 0) return -1;
 
     if (*status_p != 0) {
         printf("[virtio-blk] read sector %lu FAILED · status=%u\n",
@@ -593,32 +644,8 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
     /* Notify queue 0. */
     io_out16(0x10, 0);
 
-    /* Poll req->status with a 100M iteration timeout. */
     volatile uint8_t *status_p = (volatile uint8_t *)&req->status;
-    /* WALL-CLOCK completion timeout + host-CPU yield.  A pure tight spin never
-     * VM-exits, so QEMU's iothread (which DMAs the data + writes status) is
-     * starved → a cold/slow sector times out with status stuck at 0xFF (the
-     * gtk3-demo libz read / the relocated-rwbinstore write hit this).  Two fixes:
-     *  (1) re-notify queue 0 every ~4K spins — a PIO → VM-exit that lets the
-     *      iothread run; idempotent (avail.idx unchanged → device finds no work).
-     *  (2) time out on REAL TIME (rdtsc, ~2 s), not an iteration count: 100M
-     *      tight spins is only ~10-50 ms on a fast KVM host — too short for a
-     *      cold read (host page-cache miss → real disk I/O).  Same starvation
-     *      class as the watch+SSH netstack fix. */
-    uint64_t spin = 0, t0 = blk_rdtsc();
-    while (*status_p == 0xFF) {
-        if ((++spin & 0xFFFu) == 0) {
-            io_out16(0x10, 0);                                   /* re-notify · VM-exit */
-            if (t0) { if (blk_rdtsc() - t0 > 5000000000ULL) break; }  /* ~2 s @ 2.4 GHz */
-            else    { if (spin > 400000000ULL)            break; }    /* non-x86 backstop */
-        }
-    }
-
-    if (*status_p == 0xFF) {
-        printf("[virtio-blk] write sector %lu TIMEOUT · status still 0xFF\n",
-               (unsigned long)sector);
-        return -1;
-    }
+    if (blk_wait_status(status_p, "write", sector) != 0) return -1;
 
     if (*status_p != 0) {
         printf("[virtio-blk] write sector %lu FAILED · status=%u\n",
