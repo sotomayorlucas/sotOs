@@ -203,12 +203,30 @@ declare -a CHECKS=(
   # virtio-blk Phase 2b: PCI discovery finds the virtio-blk device on bus 0
   "virtio-blk·discovery:\\[virtio-blk\\] FOUND at"
   # virtio-blk Phase 2c: virtqueue init + first block read succeeds
-  # `read sector 0 OK` y nada mas: el sector 0 lo lee una sola vez y ningun
-  # otro emisor dice eso. Pedir tambien "· first 16 bytes:" era violar la
-  # regla #1 de arriba --mas superficie de la necesaria-- y el empalme se comio
-  # exactamente ese tramo en la corrida siguiente: la linea salio como
-  # `[virtio-blk] read sector 0 OK · first[bearssl] self-handshake FAILED`.
-  "virtio-blk·read:read sector 0 OK"
+  # CUALQUIER sector, no el 0: el ancla tiene que REPETIRSE.
+  #
+  # Este chequeo pedia `read sector 0 OK`, y antes de eso
+  # `read sector 0 OK · first 16 bytes:`, acortado justamente porque un
+  # empalme se lo habia comido. Volvio a caerse igual, con la linea presente:
+  #
+  #     [virtio-blk] read sector[ 0 OK · first 16 bytes: 42 4c 54 53 ...
+  #
+  # un `[` suelto entre `sector` y `0`. serial-normalize no lo repara: detecta
+  # al intruso por su marcador `[tag] ` y este no tiene, que es el caso que el
+  # propio script documenta como no cubierto.
+  #
+  # De ahi la regla que faltaba, y que es la general: ACORTAR EL ANCLA NO
+  # DEFIENDE, porque el empalme puede caer en cualquier byte de lo que quede.
+  # Lo que defiende es que el ancla aparezca MUCHAS VECES: un arranque emite 15
+  # `read sector N OK`, asi que un empalme daña una y quedan 14. Medido sobre el
+  # log de la corrida que fallo (12 corridas, 1 rojo, known-gaps 9z):
+  #     `read sector 0 OK`       -> no matchea
+  #     `read sector [0-9]+ OK`  -> matchea
+  #
+  # No se pierde lo que el chequeo afirma: una lectura de bloque que completa
+  # prueba la virtqueue entera (request encolado, status escrito, datos leidos),
+  # y que sea el sector 0 no lo verificaba nadie -- un grep no mira el orden.
+  "virtio-blk·read:read sector [0-9]+ OK"
   # sotFS-γ·persist: Phase 2d · WAL backend swapped to virtio-blk persistent storage
   "sotFS-γ·persist:\\[sotfs\\] WAL backend = virtio-blk"
   # sotNet-β-1·discovery: virtio-net PCI device found on bus 0

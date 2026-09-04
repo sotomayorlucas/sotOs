@@ -5335,6 +5335,75 @@ inocente; no prueba que el defecto sea ajeno.
 Los dos contadores nuevos quedan en la linea del revoke. `empujados ~= reused` es
 la salud del reclaim: si se separan, la free-list dejo de drenarse.
 
+## 9z — Cuanta flakiness tiene `just smoke`, medido
+
+Durante esta tanda cada corrida de `smoke` parecia fallar un chequeo distinto
+— rwbinstore, udp-send, canary, dns-lookup — y eso me hizo perder tres
+rondas persiguiendo rojos que no eran regresiones. Pero "parecia" no es un
+numero, y esas corridas eran de builds distintas. Medicion: **12 corridas de la
+MISMA build, imagen fresca cada una.**
+
+```
+corridas=12   con-falla=1   con-no-ejercitado=1
+
+  1  virtio-blk · read      (la unica falla)
+  1  sotFS-theta · fixture  (no ejercitado, rc=0)
+```
+
+**10 de 12 limpias, y una sola falla real.** La impresion de "cada corrida falla
+otra cosa" era un artefacto de comparar corridas de builds distintas: bastante
+menos grave de lo que yo venia diciendo, y vale corregirlo.
+
+### La unica falla no era del producto
+
+El log del arranque quedo conservado (`SMOKE_KEEP_LOG`, §9o). Los 15 `read
+sector N OK` estan y el dispositivo anduvo perfecto. Lo que fallo es el ancla:
+
+```
+[virtio-blk] read sector[ 0 OK · first 16 bytes: 42 4c 54 53 ...
+```
+
+Un `[` suelto entre `sector` y `0`: el serial empalmando (§9g). Y
+`serial-normalize` **no puede repararlo**, porque detecta al intruso por su
+marcador `[tag] ` y este no tiene ninguno — el caso que el propio script
+documenta como no cubierto.
+
+### La regla que faltaba
+
+Ese chequeo ya se habia caido antes por un empalme, y la respuesta habia sido
+**acortar el ancla**: de `read sector 0 OK · first 16 bytes:` a `read sector 0
+OK`. Volvio a caerse igual.
+
+**Acortar no defiende.** El empalme puede caer en cualquier byte de lo que
+quede, y un ancla mas corta sigue siendo una sola aparicion que un solo empalme
+alcanza. Lo que defiende es que el ancla **se repita**: un arranque emite 15
+`read sector N OK`, asi que un empalme daña una y quedan 14.
+
+```
+                             sobre el log que fallo
+read sector 0 OK          -> no matchea
+read sector [0-9]+ OK     -> matchea
+```
+
+No se pierde lo que el chequeo afirma. Una lectura de bloque que completa prueba
+la virtqueue entera (request encolado, status escrito, datos leidos), y que
+fuera el sector 0 no lo verificaba nadie: un grep no mira el orden.
+
+Es la tercera regla de la lista que ya vive en `scripts/smoke-l1-l8.sh`, junto a
+"no incluir el prefijo `[tag] ` si el interior ya es inconfundible".
+
+### Lo que queda
+
+- **`sotFS-theta · fixture` no ejercitado, 1 de 12.** Como `sotNet-b-4` (§9v):
+  un fixture que a veces no arranca. La suite hace bien en no llamarlo falla,
+  pero un fixture que no corre 1 de cada 12 veces tampoco esta sano. Sin
+  diagnosticar.
+- **El 4.5% de empalmes que `serial-normalize` no cubre** sigue ahi. La defensa
+  de arriba es por ancla, no general: cualquier chequeo que dependa de UNA sola
+  linea es vulnerable. Vale revisarlos con ese criterio cuando haya tiempo.
+- **Una corrida sigue sin ser un veredicto**, aunque por un margen mas chico del
+  que yo venia diciendo: ~8% de rojo espurio por corrida en esta build.
+
 ## Reproducing
 
 ```
