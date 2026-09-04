@@ -218,7 +218,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
                 lucas_state_t *prim = sotbox_get_slot(0);   /* NULL when slot free */
                 if (prim) {
                     int slot = prim->slot_index;
-                    sotbox_record_exit(prim->synthetic_pid, 0);
+                    { extern void sotbox_record_exit_x(lucas_state_t *, int); sotbox_record_exit_x(prim, 0); }
                     sotbox_drop_waiting_reply_cap(prim);
                     sotbox_destroy(slot);
                     sotbox_free_slot(slot);
@@ -278,9 +278,10 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             int ppid = (st->parent_slot >= 0) ? (st->parent_slot + 1) : 0;
             printf("[orch] sotBox pid=%d (slot=%d) exited code=%d · reaping\n",
                    pid, slot, code);
-            extern void sotbox_record_exit_p(int pid, int exit_code, int parent_pid);
-            extern int  sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid);
-            sotbox_record_exit_p(pid, code, ppid);
+            extern void sotbox_record_exit_x(lucas_state_t *, int);
+            extern int  sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
+            extern uint32_t sotbox_pid_display_for(lucas_state_t *);
+            sotbox_record_exit_x(st, ppid);
             /* Wake a waiting parent · UNCONDITIONALLY.
              *
              * This used to be guarded by `if (!st->exited)`, on the reading that
@@ -304,7 +305,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * second call finds no candidate and returns 0. Idempotent by
              * construction, which is why the guard was never needed to prevent
              * a double wake -- only to skip work. */
-            sotbox_try_wakeup_waiter_p(pid, code, ppid);
+            sotbox_try_wakeup_waiter_x(pid, (int)st->proc_id, sotbox_pid_display_for(st), code, ppid);
             /* WINE-M1 · safety net · a vfork child force-reaped by a fault
              * (never reached execve/exit) would otherwise leave its parent
              * wedged forever in WAITING_FOR_VFORK.  Resume it (no-op unless

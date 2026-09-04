@@ -140,7 +140,7 @@ int truth_display_pid(struct lucas_state *st)
 {
     if (!st) return 1;
     if (st->display_pid == 0)
-        st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
+        st->display_pid = sotbox_pid_display_for(st);
     return (int)st->display_pid;
 }
 
@@ -198,11 +198,12 @@ int truth_list_processes(struct truth_proc_entry *out, int max)
         lucas_proc_view_t v;
         if (lucas_proct_load(slot, &v) != 0 || !v.valid || v.synthetic_pid == 0)
             continue;
+        if (v.state == 5 /* PROC_STATE_DEAD */) continue;   /* 9w · cosechado: no existe */
         struct truth_proc_entry *e = &out[count++];
         e->pid   = truth_pid_for_slot(slot, v.synthetic_pid);
         e->ppid  = truth_pid_for_procd_pid(v.ppid);
         /* proc_state_t → R/S/D/Z (default S like a parked sotbox). */
-        e->state = (v.state == 0) ? 'R' : 'S';
+        e->state = (v.state == 0) ? 'R' : (v.state == 4 /* ZOMBIE */) ? 'Z' : 'S';
         e->tier  = v.tier;
         /* ABI v2 · carry comm + owning SSH session (Task 5 does the filtering). */
         memcpy(e->comm, v.comm, sizeof(e->comm));
@@ -224,10 +225,16 @@ int truth_list_session_processes(unsigned cow_session,
             continue;
         if (v.cow_session != cow_session)
             continue;
+        /* 9w · un proceso COSECHADO no existe. Se renderizaba igual, como 'S':
+         * medido, tres `sh -c` ya terminados seguian en el `ps` del atacante,
+         * y encima con pids que no eran los que $$ les habia dicho (la ranura
+         * ya estaba libre y el pid caia al hash de procd). Un zombie de verdad
+         * (sin cosechar) si se lista, como Z, que es lo que hace Linux. */
+        if (v.state == 5 /* PROC_STATE_DEAD */) continue;
         struct truth_proc_entry *e = &out[count++];
         e->pid   = truth_pid_for_slot(slot, v.synthetic_pid);
         e->ppid  = truth_pid_for_procd_pid(v.ppid);
-        e->state = (v.state == 0) ? 'R' : 'S';
+        e->state = (v.state == 0) ? 'R' : (v.state == 4 /* ZOMBIE */) ? 'Z' : 'S';
         e->tier  = v.tier;
         memcpy(e->comm, v.comm, sizeof(e->comm));
         e->comm[sizeof(e->comm) - 1] = '\0';

@@ -1644,7 +1644,7 @@ int orch_canary_hits(struct sot_canary_hit *out, int max)
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st || st->canary_read_count <= 0) continue;
         if (st->display_pid == 0)
-            st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
+            st->display_pid = sotbox_pid_display_for(st);
         out[n].pid     = (uint32_t)st->display_pid;
         out[n].session = st->cow_session;
         out[n].reads   = st->canary_read_count;
@@ -1660,7 +1660,7 @@ int orch_tier_control(uint32_t display_pid, int quarantine)
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st) continue;
         if (st->display_pid == 0)
-            st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
+            st->display_pid = sotbox_pid_display_for(st);
         if ((uint32_t)st->display_pid == display_pid) {
             int target = quarantine ? 2 : (st->tier < 2 ? st->tier + 1 : 2);
             anomaly_apply_reply_tier(st, target);

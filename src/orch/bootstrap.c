@@ -721,7 +721,6 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
          * Y NO toca el stream de arc4random, que es la razon por la que
          * pidrand existe separado: las tiradas de ASLR quedan donde estaban. */
         extern void sotos_pid_seed_boot(uint64_t seed);
-        extern uint32_t sotos_pid_display(uint32_t synthetic_pid);
         uint64_t pid_seed = 0;
         int hw = (orch_entropy_fill((uint8_t *)&pid_seed, sizeof pid_seed) == 0);
         if (!hw || pid_seed == 0) {
@@ -734,23 +733,25 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 
         /* El selftest afirma las PROPIEDADES, no dos numeros.
          *
-         * Antes imprimia display(1)=43465 display(2)=5110 y el gate
-         * (smoke-procd) comparaba contra esos literales, o sea que el gate
-         * verificaba justamente el tell: que los pids son los mismos en toda
-         * instalacion. Lo que hay que sostener es que sean 8 distintos y esten
-         * en el rango, y eso es lo que se chequea y se imprime. */
+         * Antes imprimia display(1)=43465 display(2)=5110 y el gate (smoke-procd)
+         * comparaba contra esos literales: verificaba justamente el tell. Ahora
+         * (9w) el display es secuencial desde una base por arranque; lo que se
+         * afirma es que ocho identidades consecutivas den ocho valores distintos
+         * y dentro de [1000, 32768), y se imprime la base para que un lector
+         * pueda ver que cambia entre arranques. */
+        extern uint32_t sotbox_pid_display_probe(uint32_t proc_id);
         unsigned distintos = 0, fuera = 0;
         uint32_t vistos[SOTBOX_MAX_SLOTS];
         for (unsigned i = 0; i < (unsigned)SOTBOX_MAX_SLOTS; ++i) {
-            uint32_t v = sotos_pid_display(i + 1u);
-            if (v < 1000u || v >= 60000u) fuera++;
+            uint32_t v = sotbox_pid_display_probe(i + 1u);
+            if (v < 1000u || v >= 32768u) fuera++;
             unsigned dup = 0;
             for (unsigned j = 0; j < i; ++j) if (vistos[j] == v) dup = 1;
             vistos[i] = v;
             if (!dup) distintos++;
         }
-        printf("[pidrand] selftest · %u/%u distintos · %u fuera de rango · semilla de arranque (hw=%d)\n",
-               distintos, (unsigned)SOTBOX_MAX_SLOTS, fuera, hw);
+        printf("[pidrand] selftest · %u/%u distintos · %u fuera de rango · base=%u secuencial · semilla de arranque (hw=%d)\n",
+               distintos, (unsigned)SOTBOX_MAX_SLOTS, fuera, sotbox_pid_display_probe(0), hw);
     }
     /* A2 PR2 · rwbinstore lazy-init (a fresh image = empty store · count=0). */
     {

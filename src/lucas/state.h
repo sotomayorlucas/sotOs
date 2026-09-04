@@ -470,6 +470,7 @@ typedef struct lucas_state {
 
     int         synthetic_pid;
     uint32_t    display_pid;  /* OBSD-ζ · random uint32_t returned by getpid/gettid */
+    uint32_t    proc_id;      /* 9w · identidad de proceso · monotonica · la asigna sotbox_alloc_slot */
     int         exited;
     int         exit_code;
 

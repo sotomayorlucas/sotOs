@@ -510,7 +510,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
 
         /* Mirror getpid's lazy display_pid seeding so status-Pid == getpid(). */
         if (st && st->display_pid == 0)
-            st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
+            st->display_pid = sotbox_pid_display_for(st);
 
         /* procfs-live · render /proc/self/status from truth-core (the REAL caller).
          * Was hardcoded Name:sotsh / PPid:1 / Uid:0 / VmRSS:2048 for everyone — a
@@ -774,7 +774,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         proc_state_t *ps = (proc_state_t *)backend;
         struct lucas_state *st = proc_caller_st(ps);
         if (st && st->display_pid == 0)
-            st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
+            st->display_pid = sotbox_pid_display_for(st);
         /* procfs-live · render fields 2/3/4 (comm/state/ppid) from truth-core (the
          * REAL caller).  Was hardcoded '(sotsh) R 1' for everyone — `cat
          * /proc/self/stat` showing the literal honeypot name 'sotsh' was a glaring

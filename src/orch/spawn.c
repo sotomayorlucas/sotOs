@@ -701,7 +701,7 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
      * (deterministic in synthetic_pid · never 0) · drawn from a SEPARATE stateless
      * PRNG so the entropy-seeded arc4random/ASLR stream is untouched.
      * synthetic_pid stays sequential for internal LUCAS/anomaly state indexing. */
-    st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
+    st->display_pid = sotbox_pid_display_for(st);   /* 9w · desde proc_id */
     /* v0.10-fix: each fresh sotBox gets a clean non-syscall-fault budget. */
     lucas_fault_loop_reset_slot(slot);
     printf("[orch] sotbox_spawn_into: slot=%d pid=%d display_pid=%u\n",

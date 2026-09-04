@@ -160,9 +160,10 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
      * return (result==1 path); we do NOT call it here to avoid a double
      * entry in the zombie table for the normal exit path. */
     {
-        extern int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid);
+        extern int sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
         int ppid = (st->parent_slot >= 0) ? (st->parent_slot + 1) : 0;
-        sotbox_try_wakeup_waiter_p(st->synthetic_pid, st->exit_code, ppid);
+        sotbox_try_wakeup_waiter_x(st->synthetic_pid, (int)st->proc_id,
+                                   sotbox_pid_display_for(st), st->exit_code, ppid);
     }
 
     /* PR 6/7 · shadow-announce the exit to procd so procd's view of the
@@ -364,7 +365,7 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
 int64_t lucas_sys_getpid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
+    if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -374,7 +375,7 @@ int64_t lucas_sys_getpid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
 int64_t lucas_sys_gettid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
+    if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -587,7 +588,7 @@ int64_t lucas_sys_set_tid_address(lucas_state_t *st, uint64_t tidptr,
      * spare. */
     if (st->synthetic_pid == 0) st->synthetic_pid = 1;
     if (st->display_pid == 0)
-        st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
+        st->display_pid = sotbox_pid_display_for(st);
     st->clear_child_tid = tidptr;
     int64_t ret = (int64_t)st->display_pid;
     LUCAS_FS_TRACE("set_tid n=%u tidptr=0x%lx -> %ld",
@@ -848,8 +849,10 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
      * -1 (any child) and 0 (own process group) are not pids and pass through;
      * a value already in the synthetic range passes through too, so a fixture
      * or a pre-existing child that still speaks 1..8 keeps working. */
-    extern int64_t sotbox_pid_arg_to_synthetic(int64_t pid);
-    pid = (uint64_t)sotbox_pid_arg_to_synthetic((int64_t)pid);
+    /* 9w · a IDENTIDAD (proc_id), no a ranura: el hijo esperado puede estar muerto
+     * y su ranura reasignada. kill() sigue traduciendo a ranura (objetivo vivo). */
+    extern int64_t sotbox_pid_arg_to_key(int64_t pid);
+    pid = (uint64_t)sotbox_pid_arg_to_key((int64_t)pid);
 
     /* F_proc · if pid > 0 names a synth child, return 0 immediately even
      * without WNOHANG (no real zombie will ever materialize).  BUT a canary-shell
@@ -860,11 +863,11 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
      * Skip the shortcut when a live TCB backs the pid; fall through to the real
      * blocking wait/reap. */
     if ((int64_t)pid > 0) {
-        extern int sotbox_pid_has_real_tcb(int synthetic_pid);
+        extern int sotbox_key_has_real_tcb(int key);
         lucas_proc_view_t target_view;
         if (lucas_proct_find_synthetic_pid((uint32_t)pid, &target_view) == 0 &&
             target_view.functor_proc == FPROC_SYNTH_FORK &&
-            !sotbox_pid_has_real_tcb((int)pid)) {
+            !sotbox_key_has_real_tcb((int)pid)) {
             printf("[lucas] wait4(pid=%d) synth child · returning 0 (no real zombie)\n",
                    (int)pid);
             return 0;
@@ -874,9 +877,9 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     /* Quick path: zombie already reaped.  Pass our OWN synthetic_pid so we can
      * only reap our OWN direct children — a grandparent's wait4(-1) must not
      * steal a grandchild's zombie (Linux semantics; the apt-get update hang). */
-    extern int sotbox_reap_p(int pid_want, int caller_pid, int *out_exit);
-    int exit_code = 0;
-    int reaped = sotbox_reap_p((int)(int64_t)pid, st->synthetic_pid, &exit_code);
+    extern int sotbox_reap_x(int64_t want, int caller_pid, int *out_exit, int *out_display);
+    int exit_code = 0, reap_disp = 0;
+    int reaped = sotbox_reap_x((int64_t)pid, st->synthetic_pid, &exit_code, &reap_disp);
     if (reaped >= 0) {
         /* Fork-bomb accounting: reaping a child cancels one outstanding fork, so
          * fork_attempts tracks LIVE un-reaped children, not lifetime forks.  A
@@ -922,14 +925,11 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
                        pd_rc);
             }
         }
-        /* PIDUNI · back out to the guest's space. The child is already dead, so
-         * this cannot be a table lookup -- it is the pure sotos_pid_display map
-         * (see sotbox_pid_display_of). Falls back to the raw value if the pid is
-         * outside the slot range, which is what the REAP_TEST selftest pids and
-         * any synth-fork pid are. */
-        extern uint32_t sotbox_pid_display_of(uint32_t synthetic_pid);
-        uint32_t rd = sotbox_pid_display_of((uint32_t)reaped);
-        return rd ? (int64_t)rd : (int64_t)reaped;
+        /* PIDUNI/9w · de vuelta al espacio del invitado: el display que la entrada
+         * de zombie ANOTO al morir el hijo. Ya no se puede recalcular desde la
+         * ranura (puede estar reasignada). Sin display anotado (entrada legada,
+         * REAP_TEST) sale el valor crudo, como antes. */
+        return reap_disp ? (int64_t)reap_disp : (int64_t)reaped;
     }
 
     /* If there are no living children and no zombies, return -ECHILD immediately.
@@ -1092,7 +1092,7 @@ int64_t lucas_sys_getpgrp(lucas_state_t *st,
     }
     /* OBSD-ζ · process-group id mirrors the randomized display_pid so
      * anti-fingerprinting is consistent across all pid-returning calls. */
-    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
+    if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -1135,7 +1135,7 @@ int64_t lucas_sys_getpgid(lucas_state_t *st,
         return (int64_t)pgid;
     }
     /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
-    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
+    if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -1159,7 +1159,7 @@ int64_t lucas_sys_setsid(lucas_state_t *st,
         return (int64_t)sid;
     }
     /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
-    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
+    if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -1179,7 +1179,7 @@ int64_t lucas_sys_getsid(lucas_state_t *st,
     if (ok && view.valid && view.sid != 0) return (int64_t)view.sid;
 
     /* Fallback · OBSD-ζ anti-fingerprinting: return randomized display_pid. */
-    if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
+    if (st->display_pid == 0) st->display_pid = sotbox_pid_display_for(st); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
 
@@ -1671,12 +1671,13 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
              * arena per kill, exhausting the pool so the next method OOM'd. */
             target->marked_for_teardown = 1;
             {
-                extern void sotbox_record_exit_p(int pid, int exit_code, int parent_pid);
-                extern int  sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid);
+                extern void sotbox_record_exit_x(lucas_state_t *, int);
+                extern int  sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
                 int ppid = (target->parent_slot >= 0) ? (target->parent_slot + 1) : 0;
-                sotbox_record_exit_p(target->synthetic_pid, target->exit_code, ppid);
+                sotbox_record_exit_x(target, ppid);
                 /* If the genuine parent is waiting for this pid · wake it. */
-                sotbox_try_wakeup_waiter_p(target->synthetic_pid, target->exit_code, ppid);
+                sotbox_try_wakeup_waiter_x(target->synthetic_pid, (int)target->proc_id,
+                                           sotbox_pid_display_for(target), target->exit_code, ppid);
             }
             return 0;
         }

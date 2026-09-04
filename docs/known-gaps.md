@@ -4969,9 +4969,21 @@ Son **tres tells distintos**, no uno:
 2. **Los mismos numeros en toda instalacion de sotOs**, para siempre. La semilla
    era una constante de compilacion y el header la documentaba como virtud
    ("reproducible by design"). Quien vio un sotOs reconoce cualquier otro.
-3. **`$$` y `ps` son espacios distintos.** `ps` lista 1, 2, 3, 398, 455, 511... y
-   el shell del atacante es 5110: **su propio proceso no aparece en `ps`**. Un
-   `ps | grep $$` vacio.
+3. **`$$` y `ps` no coinciden para los hijos, y los muertos siguen listados.**
+
+   *Correccion:* esta entrada decia "el proceso del atacante no aparece en
+   `ps`". **Era falso.** La medicion que lo sostenia estaba cortada con
+   `head -12` y el shell quedo fuera del recorte. Con el `ps` entero:
+
+   ```
+   37207 root  busybox      ← el shell: $$=37207, coincide
+   41082 root  sh           ← los tres `sh -c`: $$ les dijo 38954 a los tres,
+   10865 root  sh              ps los muestra como 41082 / 10865 / 13397,
+   13397 root  sh              y siguen listados despues de haber salido
+   ```
+
+   Tres numeros para el mismo proceso segun a quien se le pregunte, y fantasmas
+   de procesos ya cosechados.
 
 La causa de fondo de 1 y 3 es `synthetic_pid = slot + 1` (`fork.c:1019`): **el
 "pid" es el numero de ranura**, no una identidad de proceso. Con 8 ranuras hay 8
@@ -4997,7 +5009,7 @@ separado: las tiradas de ASLR quedan donde estaban.
 El mapa sigue siendo **puro sobre synthetic_pid dentro de un arranque**, que
 resulta ser la propiedad que sostiene todo lo demas.
 
-### Lo que NO se cerro, y por que
+### Lo que NO se cerro en este commit (cerrado despues, §9w)
 
 **El 1 y el 3 siguen ahi.** Se intento cerrarlos con una generacion por ranura:
 el mapa pasaba a ser `(semilla, ranura, generacion)` y la generacion subia al
@@ -5045,6 +5057,89 @@ que si tiene que valer, que es de la que depende el mapa inverso:
 
 Un gate que fija valores donde el producto necesita variedad es la misma familia
 que el de §9u, que leia un FAILED explicito como marcador ausente.
+
+## 9w — Identidad de proceso: los tres tells de pid, cerrados
+
+Continuacion de §9v. Ahi quedaron abiertos el (1) tres hijos consecutivos con el
+mismo pid y el (3) `$$` contra `ps`, porque el intento de cerrarlos con una
+generacion por ranura rompia el arranque y no se sabia por que.
+
+### La causa que faltaba
+
+Estaba en `fork.c`, al lado de la asignacion del pid:
+
+```c
+child->synthetic_pid = slot + 1;
+sotbox_clear_zombie(child->synthetic_pid);
+```
+
+**Al reusar una ranura se borraba el zombie de su ocupante anterior.** Con el
+mapa puro eso era invisible: el padre esperaba al hijo A (ranura 1), A moria, el
+padre lanzaba B (ranura 1 otra vez, zombie de A borrado), `wait4(A)` se traducia
+a "ranura 1" = B vivo, el padre esperaba a B, y cuando B moria `wait4` devolvia
+**el mismo display que A**. El padre cobraba la salida de B como si fuera la de A
+y nadie se enteraba. Con generacion A y B eran distintos, la traduccion no
+encontraba a nadie y quedaba `waiting_for=27123` para siempre.
+
+O sea: la tabla de zombies y todo el matching de `wait4` estaban indexados por
+ranura, y **la ranura no es una identidad de proceso**. Ningun parche encima del
+mapa iba a arreglar eso; por eso fallaron los tres de §9v.
+
+### El diseno
+
+- **`st->proc_id`**, monotonico, lo asigna `sotbox_alloc_slot` — el unico punto
+  por el que pasa todo proceso (fork, vfork, spawn, l1). `synthetic_pid = slot+1`
+  sigue siendo el handle de ranura para badges, procd, WAL y el operador.
+- **El display sale de `proc_id`** (`sotbox_pid_display_for`), y es
+  **secuencial desde una base por arranque**: N, N+1, N+2, como `last_pid++` en
+  Linux. Un salto aleatorio por fork era otro tell. Base en [1000, 20000), por
+  encima de los demonios de la persona y por debajo de pid_max; envuelve en
+  32768 como el kernel.
+- **La tabla de zombies anota `proc_id` y `display_pid` al morir**, y
+  `sotbox_reap_x` matchea por identidad. `wait4` traduce su argumento a
+  identidad (`sotbox_pid_arg_to_key`: vivos primero, zombies despues); `kill`
+  sigue traduciendo a ranura porque su objetivo esta vivo por definicion.
+- **Fuera el `clear_zombie` del fork.** El zombie del ocupante anterior sigue
+  siendo cosechable por su padre. Para que la tabla no se llene con hijos que
+  nadie espera, al morir un proceso se van con el los zombies cuyo padre era —
+  lo que hace init al adoptarlos y cosecharlos.
+- **Los procesos cosechados no se listan.** `truth_list_*` renderizaba toda
+  entrada valida de procd sin mirar el estado: `DEAD` salia como `S`. Eran los
+  fantasmas del `ps`. Un `ZOMBIE` de verdad si se lista, como `Z`.
+
+### Medido
+
+```
+                         antes                     despues
+tres `sh -c 'echo $$'`   43465 43465 43465         2122 2123 2124
+otro arranque            43465 43465 43465         16259 16260 16261
+el shell en ps           37207 busybox (si)        2121 busybox (si)
+los hijos en ps          41082 10865 13397         (ya salieron: no estan)
+                         y $$ les habia dicho 38954
+procesos en ps           20 = 16 persona + shell   17 = 16 persona + shell
+                             + 3 fantasmas
+```
+
+`just smoke` **56/0/0** a la primera con el diseno completo; `just demo-ssh` **PASS**.
+
+### Lo que queda, con nombre
+
+- **Un zombie sin cosechar se lista con un pid del hash de procd**, no con el
+  display que `$$` le dio: procd no conoce el display y la ranura ya esta libre.
+  En uso normal del shell no aparece (busybox cosecha enseguida); un `nohup x &`
+  seguido de `exit` lo produce. Cerrarlo pide que procd reciba el display en el
+  anuncio de fork.
+- **La identidad del PADRE sigue siendo la ranura** (`parent_pid = parent_slot+1`
+  en los tres sitios que registran una salida). Si el padre muere y su ranura se
+  reusa antes de que el hijo salga, el zombie se atribuye al nuevo ocupante.
+  Preexistente, y mas angosto que antes: ahora el hijo huerfano se cosecha al
+  morir el padre.
+- **El atajo de synth-fork en `wait4`** (`lucas_proct_find_synthetic_pid`)
+  compara el argumento contra el pid de procd, que es otro espacio. Preexistente;
+  no se toco.
+- **El gate `smoke-procd` afirma `8/8 distintos · 0 fuera de rango`**, que con
+  display secuencial es trivialmente cierto. Verifica la envoltura, no la
+  variedad. Un gate mejor compararia la base entre dos arranques.
 
 ## Reproducing
 

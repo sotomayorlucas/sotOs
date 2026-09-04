@@ -528,12 +528,15 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     for (int i = 0; i < LUCAS_MAX_FDS; ++i)
         lucas_unix_inherit_fd(child, i);
     child->synthetic_pid   = slot + 1;   /* simple but collision-free for L3b */
-    { extern void sotbox_clear_zombie(int pid); sotbox_clear_zombie(child->synthetic_pid); }
+    /* 9w · ya NO se borra el zombie del ocupante anterior de la ranura. Eso era
+     * el bug: el padre que esperaba a ese hijo muerto se quedaba esperando un
+     * numero que nadie producia. La tabla va por proc_id y aquel zombie sigue
+     * siendo cosechable por su padre. */
     /* OBSD-ζ PID-DISPLAY · child gets a display_pid distinct from the parent
      * (keyed on the child's own synthetic_pid) so the Linux-visible getpid() differs
      * between parent and child · C2 #10 · reproducible-by-design (deterministic
      * · never 0) · SEPARATE PRNG so the ASLR/entropy stream is untouched. */
-    child->display_pid = sotos_pid_display((uint32_t)child->synthetic_pid);
+    child->display_pid = sotbox_pid_display_for(child);   /* 9w · desde proc_id */
     sotbox_set_state(child, SOTBOX_STATE_RUNNING);
     printf("[fork] parent pid=%d → child pid=%d (slot=%d) child_display_pid=%u\n",
            parent->synthetic_pid, child->synthetic_pid, slot,
@@ -1017,8 +1020,11 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     for (int i = 0; i < LUCAS_MAX_FDS; ++i)
         lucas_unix_inherit_fd(child, i);
     child->synthetic_pid = slot + 1;
-    { extern void sotbox_clear_zombie(int pid); sotbox_clear_zombie(child->synthetic_pid); }
-    child->display_pid   = sotos_pid_display((uint32_t)child->synthetic_pid);
+    /* 9w · ya NO se borra el zombie del ocupante anterior de la ranura. Eso era
+     * el bug: el padre que esperaba a ese hijo muerto se quedaba esperando un
+     * numero que nadie producia. La tabla va por proc_id y aquel zombie sigue
+     * siendo cosechable por su padre. */
+    child->display_pid   = sotbox_pid_display_for(child);   /* 9w · desde proc_id */
     sotbox_set_state(child, SOTBOX_STATE_RUNNING);
     child->vfork_parent_slot1 = parent->slot_index + 1;   /* 1-based; >0 marks a vfork child */
     printf("[vfork] parent pid=%d → child pid=%d (slot=%d) · SHARED vspace cap=%lu newsp=0x%lx\n",
