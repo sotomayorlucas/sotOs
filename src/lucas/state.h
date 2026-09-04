@@ -868,6 +868,7 @@ typedef struct lucas_state {
 
     /* P2b · anti-DoS fork-bomb containment. */
     uint32_t fork_attempts;     /* cumulative fork+clone calls (success OR -EAGAIN) */
+    uint32_t mmap_calls, munmap_calls;   /* 9x · sonda del costo de fork */
     int      marked_for_teardown;            /* 1 = flagged for teardown (quarantined hostile cell/subtree) */
     int      parent_slot;       /* fork parent's slot_index; -1 for the primary / non-forked */
     int      child_storage_idx; /* fork.c child_storage[] index, or -1; freed on reap */

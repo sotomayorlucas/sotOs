@@ -826,6 +826,7 @@ seed_fail:
 
 int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                        uint64_t prot, uint64_t flags, uint64_t fd, uint64_t offset) {
+    st->mmap_calls++;
     /* L13 · wl_shm pool: map the shared frames RW into the guest. Must precede the
      * file-backed early-return (MAP_SHARED would otherwise hit -ENOSYS). */
     if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd && (flags & LX_MAP_SHARED)) {
@@ -1266,6 +1267,7 @@ static void lucas_free_reclaimed_reservations(lucas_state_t *st,
 
 int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    st->munmap_calls++;
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     if (addr == 0 || length == 0) return 0;
 

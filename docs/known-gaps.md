@@ -4543,8 +4543,11 @@ tocar:
   el comportamiento de libc.
 - **PIDs deterministas por slot**: `child_display_pid=5110` en las cinco forks
   del slot 1. Cinco forks con el mismo PID no ocurre en Linux.
-- **El costo de fork crece con la sesion**: la region MMAP del padre va 64 -> 72
-  -> 82 -> 89 -> 100 paginas y el high-water no baja.
+- ~~**El costo de fork crece con la sesion**: la region MMAP del padre va 64 ->
+  72 -> 82 -> 89 -> 100 paginas y el high-water no baja.~~ **Falso, ver §9x.**
+  Esos numeros salen de un contador que sumaba las paginas SALTADAS junto con
+  las copiadas: median la ventana, no el trabajo. Las copiadas son 4 y no se
+  mueven. La ventana si crece, y eso quedo medido aparte.
 - **Fingerprints de red**: MSS de 256 bytes en salida mientras acepta 1438 de
   entrada, y un paquete por caracter en el eco a cadencia regular.
 - `wait4` devuelve reaps espurios del propio padre en el primer comando de la
@@ -5140,6 +5143,118 @@ procesos en ps           20 = 16 persona + shell   17 = 16 persona + shell
 - **El gate `smoke-procd` afirma `8/8 distintos · 0 fuera de rango`**, que con
   display secuencial es trivialmente cierto. Verifica la envoltura, no la
   variedad. Un gate mejor compararia la base entre dos arranques.
+
+## 9x — El fork no se encarece: el contador mentia
+
+Punto 7 del analisis de sesion (§9q). La afirmacion era que el costo de fork
+crece con la sesion, con la region MMAP del padre yendo 64 -> 72 -> 82 -> 89 ->
+100 paginas. **Es falsa, y el que la produjo fue el diagnostico mismo.**
+
+### El contador sumaba lo que no hacia
+
+```c
+static int copy_page_res(...) {
+    seL4_CPtr p_frame = vspace_get_cap(parent, page_vaddr);
+    if (!p_frame) return 0;  /* not mapped · skip silently */
+    ...
+}
+...
+if (copy_page_res(parent, child, p, res) == 0) ++copied;
+```
+
+Una pagina **saltada** devolvia 0, igual que una copiada, y `copy_region`
+contaba `== 0`. Asi que `N pages copied` era **el tamano de la ventana**, no el
+trabajo hecho. La ventana `[0x40000000, mmap_high_water)` si crece, el contador
+crecia con ella, y de ahi salio la conclusion.
+
+### Lo que pasa de verdad
+
+Sonda por fork (rdtsc, ventana, copiadas de verdad, mmaps/munmaps del padre),
+40 comandos `sh -c :` sobre una sesion SSH:
+
+```
+ 1  189 Mciclos · ventana=36 pag  · copiadas=4 · mmaps=6  munmaps=1
+ 2  152 Mciclos · ventana=53 pag  · copiadas=4 · mmaps=7  munmaps=2
+ 3  178 Mciclos · ventana=71 pag  · copiadas=4 · mmaps=8  munmaps=3
+...
+38  197 Mciclos · ventana=506 pag · copiadas=4 · mmaps=43 munmaps=38
+39  154 Mciclos · ventana=518 pag · copiadas=4 · mmaps=44 munmaps=39
+40  130 Mciclos · ventana=529 pag · copiadas=4 · mmaps=45 munmaps=40
+
+n=40   primera mitad 157.9 Mciclos   segunda mitad 148.3   global 153.1
+copiadas: 40 de 40 en 4
+```
+
+- **Las copiadas son 4, las 40 veces.** El trabajo real no crece.
+- **El tiempo no tiene tendencia**: la segunda mitad de la serie sale MAS RAPIDA
+  que la primera. En virtualizacion anidada (§9n) el ruido por fork es mayor que
+  cualquier diferencia que hubiera.
+- **La ventana si crece**: 36 -> 529 paginas, ~+12 por comando, y no baja nunca
+  aunque cada `mmap` tenga su `munmap` (la serie los muestra 1:1).
+
+O sea: `mmap_high_water` solo sube, y la ventana que `copy_region` recorre crece
+linealmente con la sesion. Pero recorrer una pagina no mapeada cuesta un
+`vspace_get_cap` y nada mas: **el costo es O(ventana) en busquedas y O(1) en
+copias**. A 529 paginas no se nota; se notaria en una sesion de miles de
+comandos.
+
+### El gate media el numero equivocado
+
+`tools/ls-churn-oom-gate.sh` afirma en su check (c) que ese conteo no crece mas
+de 64 entre la primera fork y la ultima: llevaba afirmando algo sobre la ventana
+creyendo que era sobre las copias. El mismo gate, la misma carga de 50 forks,
+antes y despues del arreglo:
+
+```
+HEAD      INFO · region MMAP pages copied: first=180 last=180 delta=0
+arreglado INFO · region MMAP pages copied: first=4   last=4   delta=0
+```
+
+180 era la ventana; 4 es el trabajo. Los dos dan PASS, pero solo uno mide lo que
+el gate dice medir.
+
+Es la tercera vez en esta tanda que un gate verifica algo distinto de su nombre
+(§9u leia un FAILED explicito como marcador ausente, §9v fijaba los pids que el
+producto necesitaba variar). El patron es el mismo: la asercion se escribio
+mirando la salida que habia, no la propiedad que importa.
+
+### Y de paso, un rojo que no es de este cambio
+
+El mismo gate falla su check (d):
+
+```
+FAIL (d) · regular arena reclaimed nothing (max reused=0, [munmap] reclaim x711)
+```
+
+`docs/evidence/reap-resource-single-operation.md` registra una corrida con
+`LS-CHURN OOM: PASS` y **`max reused=13`**, asi que el reclaim de la arena
+liviana dejo de reusar frames en algun momento. Verificado que NO lo introdujo
+este cambio: se corrio el gate sobre HEAD limpio (`ce76764`, arbol sin tocar) y
+da el mismo `reused=0` con los mismos 711 eventos de munmap. Sin diagnosticar,
+y anotado aca porque el artefacto de evidencia quedo desactualizado respecto del
+producto.
+
+### Lo que cambia en el codigo
+
+`copy_page_res` devuelve 0 = copiada, 1 = saltada, -1 = error, y `copy_region`
+cuenta las dos cosas. La linea de log conserva el texto `N pages copied` (hay
+greps colgados de el, incluido el del gate) y agrega lo que faltaba:
+
+```
+[fork]   region MMAP: 0x40000000..0x40211000 · 4 pages copied, 525 saltadas (ventana 529 pag)
+```
+
+### Lo que queda abierto
+
+- **`mmap_high_water` nunca baja.** Bajarla al desmapear el tope, o llevar una
+  lista de rangos vivos, saca el O(ventana). No se hizo: es un cambio en el
+  asignador y lo medido dice que hoy no cuesta nada. Queda con su tasa (~+12
+  paginas por comando) para que se pueda decidir con un numero y no con una
+  impresion.
+- **El check (d) del gate**, arriba.
+- **La sonda `[fork-costo]` queda puesta.** Es lo que convierte "parece mas
+  lento" en una serie. Si `mmap-copiadas` deja de ser constante, el fork empezo
+  a copiar de verdad, y ESE es el hallazgo que este punto buscaba.
 
 ## Reproducing
 

@@ -31,6 +31,14 @@
 #include <orch/pipe.h>
 #include <sotos/random.h>
 #include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
+
+/* 9x · sonda del costo de fork. Lo que el atacante puede medir es el tiempo;
+ * lo demas es para saber de que esta hecho. */
+static inline uint64_t fork_rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>   /* free() · reservation-node reclaim on teardown */
@@ -71,20 +79,25 @@ extern int orch_procd_fork(uint32_t parent_slot,
 /* Eager copy of a single page from parent vspace to child vspace.
  * Both vaddrs are the SAME (POSIX fork).  If `shared_res` is non-NULL the page
  * maps into that pre-placed region reservation (no per-page reserve); else it
- * reserves a fresh 4 KiB range for this page.  Returns 0 on success, -1 on
- * error. */
+ * reserves a fresh 4 KiB range for this page.
+ *
+ * 9x · devuelve 0 = copiada, 1 = SALTADA, -1 = error. Antes una pagina
+ * saltada devolvia 0 igual que una copiada, y copy_region contaba `== 0`, asi
+ * que `N pages copied` era el TAMANO DE LA VENTANA y no el trabajo hecho. De
+ * ese contador salio el 64->72->82->89->100 que se leyo como "el fork se
+ * encarece con la sesion" (known-gaps 9q). */
 static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
                          uintptr_t page_vaddr, reservation_t *shared_res) {
     seL4_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
                                        (void *)page_vaddr);
-    if (!p_frame) return 0;  /* not mapped · skip silently */
+    if (!p_frame) return 1;  /* not mapped · skip silently */
 
     /* Already present in the child?  An earlier overlapping region copied it
      * (e.g. STACK ⊂ LIVE-STACK for a static-ELF fork whose live rsp sits near
      * stack_top).  Skip silently — re-reserving would fail noisily via the
      * library's ZF_LOGE("Range not available") AND our own log. */
     if (vspace_get_cap(&child->client_vspace_abs, (void *)page_vaddr))
-        return 0;
+        return 1;   /* 9x · saltada, no copiada */
 
     /* Allocate + map a fresh frame in the child at the same vaddr.  Reuse the
      * caller's whole-region reservation when given (coalesced · the per-page
@@ -207,13 +220,18 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
                                                        (void *)start, end - start,
                                                        seL4_ReadWrite, 1);
     reservation_t *res = (region_res.res != NULL) ? &region_res : NULL;
-    int copied = 0;
+    int copied = 0, skipped = 0;
     for (uintptr_t p = start; p < end; p += 4096) {
-        if (copy_page_res(parent, child, p, res) == 0) ++copied;
+        int r = copy_page_res(parent, child, p, res);
+        if (r == 0) ++copied; else if (r == 1) ++skipped;
     }
     if (!g_orch_quiet)
-    printf("[fork]   region %s: 0x%lx..0x%lx · %d pages copied%s\n",
-           what, (unsigned long)start, (unsigned long)end, copied,
+    /* 9x · se conserva el texto "pages copied" (hay greps colgados de el) y se
+     * agrega lo que faltaba: cuantas se saltaron y de que ventana. */
+    printf("[fork]   region %s: 0x%lx..0x%lx · %d pages copied, %d saltadas"
+           " (ventana %d pag)%s\n",
+           what, (unsigned long)start, (unsigned long)end, copied, skipped,
+           (int)((end - start) / 4096),
            res ? " (coalesced)" : " (per-page)");
     /* LEAK FIX (THE primary one) · the coalesced whole-region reservation was never
      * freed — one leaked allocman node PER REGION PER FORK (DATA/BRK/STACK/LIVE-
@@ -223,7 +241,7 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
      * are mapped (the mappings persist · see copy_page_res / sel4utils elf.c). */
     if (region_res.res != NULL)
         vspace_free_reservation(&child->client_vspace_abs, region_res);
-    return 0;
+    return copied;   /* 9x · paginas vivas copiadas, para la sonda */
 }
 
 /* Share a read-only region from parent into child WITHOUT allocating new
@@ -354,6 +372,8 @@ static void lucas_dup_vfs_handles(lucas_state_t *child)
 }
 
 int64_t sotbox_fork(lucas_state_t *parent) {
+    uint64_t fork_t0 = fork_rdtsc();   /* 9x */
+    int      fork_mmap_live = 0;
     /* PR 11 · synth fork policy gate.
      *
      * If the parent is Tier 2 (shadow / synth), skip the seL4 mechanics
@@ -716,7 +736,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     }
     /* MMAP: anonymous mappings above LUCAS_MMAP_BASE */
     if (parent->mmap_high_water > 0x40000000UL) {
-        copy_region(parent, child, 0x40000000UL,
+        fork_mmap_live = copy_region(parent, child, 0x40000000UL,
                     parent->mmap_high_water - 0x40000000UL, "MMAP");
     }
     /* WINE-M1 · dynamic-PIE image regions.  The hardcoded 0x400000/0x600000
@@ -885,6 +905,14 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * clear of this function's negative error returns and of the small-integer
      * space the caller treats as slot arithmetic. kill() and wait4() translate
      * back at their own boundary (sotbox_pid_arg_to_synthetic). */
+    /* 9x · una linea por fork con lo que cuesta y de que esta hecho. */
+    printf("[fork-costo] pid=%d → %d · %llu Mciclos · mmap-ventana=%lu pag"
+           " · mmap-copiadas=%d · mmaps=%u munmaps=%u\n",
+           parent->synthetic_pid, child->synthetic_pid,
+           (unsigned long long)((fork_rdtsc() - fork_t0) / 1000000ULL),
+           (unsigned long)((parent->mmap_high_water > 0x40000000UL)
+                           ? (parent->mmap_high_water - 0x40000000UL) / 4096 : 0),
+           fork_mmap_live, parent->mmap_calls, parent->munmap_calls);
     return (int64_t)child->display_pid;
 
 fail_child:
