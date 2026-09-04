@@ -644,7 +644,7 @@ void sotbox_destroy(int slot) {
      * IPC frame, ELF/stack frames, page-table intermediates, client-vspace
      * bookkeeping all gone at once; untyped freeIndex resets; cslot bump resets;
      * arena returns to the free-list. */
-    sotbox_arena_revoke(st->arena);
+    sotbox_arena_revoke(st->arena, st->synthetic_pid);
     st->arena = NULL;
     /* zero-leak · the revoke just freed + unmapped this slot's arena-backed
      * client-vspace bookkeeping leaf frames; reset the slot's bookkeeping window

@@ -920,7 +920,7 @@ fail_child:
      * (else it permanently burns 1 of 8 arenas → pool drain under churn) and
      * release the slot + child_storage index. */
     sotbox_set_state(child, SOTBOX_STATE_FAILED);
-    if (child->arena) { sotbox_arena_revoke(child->arena); child->arena = NULL; }
+    if (child->arena) { sotbox_arena_revoke(child->arena, child->synthetic_pid); child->arena = NULL; }
     extern void orch_vspace_window_release(int slot);
     orch_vspace_window_release(slot);
     sotbox_free_slot(slot);
@@ -1249,7 +1249,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
 fail_child:
     orch_set_vspace_owner(NULL);
     sotbox_set_state(child, SOTBOX_STATE_FAILED);
-    if (child->arena) { sotbox_arena_revoke(child->arena); child->arena = NULL; }
+    if (child->arena) { sotbox_arena_revoke(child->arena, child->synthetic_pid); child->arena = NULL; }
     extern void orch_vspace_window_release(int slot);
     orch_vspace_window_release(slot);
     sotbox_free_slot(slot);

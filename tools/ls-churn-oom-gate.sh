@@ -155,13 +155,20 @@ else
 fi
 
 # (d) light-arena revoke reused>0 AND munmap reclaim fired — scoped to pid=1 (shell) + pid=2 (ls) ----
-# [arena] revoke carries no pid field; [p2a] destroy slot=N pid=M always follows on the very next
-# line.  Scope by selecting only revoke lines whose next line is a pid=1 or pid=2 destroy event
-# (grep -B1 on the destroy pattern).  A heavy-arena box (apk/python) at boot gets a different pid
-# and cannot satisfy this check even if its own arena reclaimed frames — it cannot mask a regression
-# on the light path.
-maxreused=$(LC_ALL=C grep -aB 1 '\[p2a\] destroy slot=[0-9]* pid=[12] · arena revoked' "$SLOG" \
-             | LC_ALL=C grep -a '\[arena\] revoke ut=' \
+# El pid VIENE EN LA LINEA del revoke (`[arena] revoke pid=N ut=...`), asi que este
+# check ya no depende de que otra linea caiga al lado.
+#
+# Antes lo hacia: tomaba la linea anterior (`grep -B1`) a un `[p2a] destroy ... pid=[12]`
+# y esperaba encontrar ahi el revoke. Pero el destroy se imprime ~70 lineas despues del
+# revoke, y lo que quedaba al lado dependia de que MAS estuviera logueando. Cuando el
+# pie forense (§9r) sumo su linea, esta quedo en el medio, la ventana -B1 dejo de ver el
+# revoke, y el check empezo a reportar `reused=0` sobre un log que decia `reused=13`
+# (known-gaps §9y). Un rojo falso en un gate que protege una propiedad real.
+#
+# `[arena] revoke pid=` (regular) y `[arena] heavy revoke pid=` (heavy) son prefijos
+# distintos, asi que filtrar por el primero ya excluye al heavy: un box pesado no puede
+# tapar una regresion del camino liviano.
+maxreused=$(LC_ALL=C grep -aoE '\[arena\] revoke pid=(1|2) [^%]{0,160}' "$SLOG" \
              | grep -oE 'reused=[0-9]+' | grep -oE '[0-9]+' | sort -rn | head -1)
 maxreused=${maxreused:-0}
 munmaprec=$(LC_ALL=C grep -acE '\[munmap\] pid=[12] · reclaimed [0-9]+ frame' "$SLOG")

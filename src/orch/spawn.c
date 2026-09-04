@@ -866,7 +866,7 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
 fail:
     orch_set_vspace_owner(NULL);
     sotbox_set_state(st, SOTBOX_STATE_FAILED);
-    if (st->arena) { sotbox_arena_revoke(st->arena); st->arena = NULL; }
+    if (st->arena) { sotbox_arena_revoke(st->arena, st->synthetic_pid); st->arena = NULL; }
     orch_vspace_window_release(slot);   /* reset window used-count for the freed slot */
     sotbox_free_slot(slot);
     return -1;

@@ -5218,7 +5218,7 @@ Es la tercera vez en esta tanda que un gate verifica algo distinto de su nombre
 producto necesitaba variar). El patron es el mismo: la asercion se escribio
 mirando la salida que habia, no la propiedad que importa.
 
-### Y de paso, un rojo que no es de este cambio
+### Y de paso, un rojo
 
 El mismo gate falla su check (d):
 
@@ -5226,13 +5226,10 @@ El mismo gate falla su check (d):
 FAIL (d) · regular arena reclaimed nothing (max reused=0, [munmap] reclaim x711)
 ```
 
-`docs/evidence/reap-resource-single-operation.md` registra una corrida con
-`LS-CHURN OOM: PASS` y **`max reused=13`**, asi que el reclaim de la arena
-liviana dejo de reusar frames en algun momento. Verificado que NO lo introdujo
-este cambio: se corrio el gate sobre HEAD limpio (`ce76764`, arbol sin tocar) y
-da el mismo `reused=0` con los mismos 711 eventos de munmap. Sin diagnosticar,
-y anotado aca porque el artefacto de evidencia quedo desactualizado respecto del
-producto.
+Se verifico que no lo introdujo ESTE cambio corriendo el gate sobre HEAD limpio
+(`ce76764`), que da el mismo `reused=0`. **Pero eso no lo volvia preexistente**:
+resulto ser una regresion introducida antes, en esta misma tanda, y ni siquiera
+en el producto. Ver §9y.
 
 ### Lo que cambia en el codigo
 
@@ -5255,6 +5252,88 @@ greps colgados de el, incluido el del gate) y agrega lo que faltaba:
 - **La sonda `[fork-costo]` queda puesta.** Es lo que convierte "parece mas
   lento" en una serie. Si `mmap-copiadas` deja de ser constante, el fork empezo
   a copiar de verdad, y ESE es el hallazgo que este punto buscaba.
+
+## 9y — El reclaim andaba: lo roto era como el gate lo leia
+
+`tools/ls-churn-oom-gate.sh` fallaba su check (d) con `max reused=0` mientras
+`docs/evidence/reap-resource-single-operation.md` registra `reused=13`. Parecia
+que el reclaim de la arena liviana habia dejado de reusar frames.
+
+### La sonda que lo desarmo
+
+`reused` sola no distingue **"nadie devolvio frames"** de **"se devolvieron y
+nadie los tomo"**. Dos contadores mas parten la pregunta: `pedidos4k` (pedidos
+de frame de 4 KiB a esa arena) y `empujados` (frames que el munmap le devolvio).
+
+```
+[arena] revoke ut=28 · reclaimed (+swept 462 cslots) · DIAG peak retyped=169
+        reused=13 pedidos4k=182 empujados=18
+```
+
+**`reused=13`.** El reclaim funcionaba perfecto, y el numero estaba en el log, en
+las 8 lineas de revoke del mismo arranque que el gate reportaba como 0.
+
+### Por que el gate no lo veia
+
+Tomaba **la linea anterior** al `destroy` (`grep -B 1`) y esperaba encontrar ahi
+el revoke. Lo que hay de verdad:
+
+```
+[forensic] slot=1 pid=2 · material=12 retenido=12 perdido=0 · chain=...
+[p2a] destroy slot=1 pid=2 · arena revoked
+```
+
+Esa linea `[forensic]` **la agregue yo** al separar el material forense del
+caudal (§9r). Quedo en el medio, la ventana `-B 1` dejo de alcanzar al revoke,
+y el check empezo a devolver vacio — que el gate lee como 0.
+
+Y la adyacencia nunca fue una propiedad: el `[p2a] destroy` se imprime ~70 lineas
+DESPUES del `[arena] revoke` (`sotbox_table.c`: el revoke al principio de la
+destruccion, el log al final). Que cayeran juntos dependia de que nada mas
+estuviera logueando en el medio, en un serial que ademas empalma (§9p). El gate
+no se rompio: siempre estuvo apoyado en una coincidencia.
+
+Es exactamente la trampa anotada como `gate-marker-prefix-collision`: **una linea
+de log nueva puede mover en silencio lo que un gate mira.** La escribi despues de
+que pasara, y volvio a pasar.
+
+### El arreglo
+
+`[arena] revoke` **lleva el pid en su propia linea**, asi que el check no depende
+de que haya al lado:
+
+```
+[arena] revoke pid=2 ut=28 · reclaimed (+swept 462 cslots) · DIAG peak
+        retyped=169 (=0MiB) reused=13 pedidos4k=182 empujados=18
+```
+
+`sotbox_arena_revoke()` toma el pid (4 sitios de llamada, todos lo tenian a
+mano). Sin eso, la linea del revoke no se podia atribuir a ningun sotbox — que
+es una carencia del diagnostico, no solo del gate.
+
+El scope por pid se mantiene sin la ventana: `[arena] revoke pid=` y
+`[arena] heavy revoke pid=` son prefijos distintos, asi que filtrar por el
+primero ya excluye al pesado — un box pesado no puede tapar una regresion del
+camino liviano, que era la razon del scope.
+
+Resultado:
+
+```
+INFO · light-arena revoke max reused=13 · [munmap] reclaim events=95
+PASS (d) · the regular arena recycled frames (reused=13) + [munmap] reclaim fired (x95)
+=== LS-CHURN OOM: PASS ===
+```
+
+### Lo que corrige de lo ya escrito
+
+§9x decia que el rojo del check (d) "no lo introdujo este cambio, verificado
+sobre HEAD limpio". Era cierto de los cambios de fork, y **enganoso igual**: la
+corrida limpia daba el mismo rojo porque la causa — la linea forense — ya
+estaba commiteada. Verificar contra HEAD prueba que el cambio en curso es
+inocente; no prueba que el defecto sea ajeno.
+
+Los dos contadores nuevos quedan en la linea del revoke. `empujados ~= reused` es
+la salud del reclaim: si se separan, la free-list dejo de drenarse.
 
 ## Reproducing
 
