@@ -5404,6 +5404,83 @@ Es la tercera regla de la lista que ya vive en `scripts/smoke-l1-l8.sh`, junto a
 - **Una corrida sigue sin ser un veredicto**, aunque por un margen mas chico del
   que yo venia diciendo: ~8% de rojo espurio por corrida en esta build.
 
+## 9aa — Cuantas anclas de la suite dependen de una sola linea
+
+§9z arreglo UN ancla que un empalme del serial habia partido, y dejo la
+pregunta general abierta: **cuantos de los 56 chequeos estan colgados de una
+sola linea.** `tools/smoke-anchor-sweep.py` lo cuenta sin arrancar nada, contra
+un log sano.
+
+```
+=== ANCLAS DE UNA SOLA APARICION (32 de 56) ===
+=== PRECONDICIONES DE UNA SOLA APARICION (12) ===
+```
+
+**32 de 56.** Y lo mas caro no son esas: son las 12 precondiciones. Un ancla
+perdida da FALLA, que se ve. Una precondicion perdida da **'no ejercitado'**,
+que la suite trata como benigno — un resultado real convertido en silencio.
+
+### La concentracion
+
+`sotos> validate` era la precondicion de **SEIS** chequeos a la vez
+(A3-round-trip, L7-canary, L7-tier2, L8-canary-log, sotFS-e-mirror,
+g-Phase-3-D-loop). Un empalme en esa linea apagaba los seis. Ya habia pasado:
+el propio script lo cuenta, "una corrida dio 42/1/11 contra 49/0/5 con el mismo
+codigo y las mismas imagenes".
+
+### El arreglo, y por que ademas es mas correcto
+
+Donde habia una alternativa repetida, se cambio:
+
+```
+`sotos> validate`        -> `[validate] `    1 -> 7 apariciones   (6 chequeos)
+`sotos> ransomware-demo` -> `[ransom] `      1 -> 5
+`[dns] (HIT|MISS) ·`      -> `[dns] `         1 -> 5
+```
+
+Precondiciones de una sola aparicion: **12 -> 4**.
+
+Y no es solo robustez. `sotos> X` es **el eco de lo que se tecleo**: prueba que
+el comando se escribio, no que haya corrido. El marcador que emite el comando
+prueba que corrio. La precondicion vieja era la peor de las dos en las dos
+dimensiones.
+
+Verificado ademas que ninguno de los tres marcadores aparece ANTES de su
+comando en el log (`[validate]`: 0 apariciones previas), asi que no puede dar
+por ejercitado un camino que no se recorrio.
+
+### Las que quedan, y por que no se tocan
+
+Cuatro precondiciones y 32 anclas siguen con una sola aparicion, y **no se
+arreglan eligiendo mejor**: nombran eventos que pasan una sola vez.
+`[root] bootstrap OK` sale una vez porque el arranque pasa una vez; hacerlo
+repetir seria cambiar el producto para complacer al arnes.
+
+Para esas la defensa no es el ancla sino **la cobertura de
+`serial-normalize`**, que hoy deja fuera el ~4.5% de los empalmes: los que no
+arrancan con un marcador `[tag] `, como el `[` suelto que causo §9z. Ese es el
+trabajo que de verdad cierra esta clase, y no se hizo.
+
+Las cuatro, con nombre:
+
+- `L6-silenced` (x2) — la precondicion `[silenced]` ES la misma linea que el
+  ancla. Degenerado: si se empalma, el chequeo se reporta no-ejercitado en vez
+  de fallado, que es el lado seguro, pero significa que nunca puede dar rojo.
+- `sotFS-theta-trigger` — `[ransom] staged 8 documents`, evento unico.
+- `sotNet-b-4-sendto` — `[udp-send] spawned`. Ese fixture emite UNA linea en
+  toda su vida, y es el que ya se sabia que no arranca a veces (§9v).
+
+### Como repetirlo
+
+```
+SMOKE_KEEP_LOG=1 just smoke              # conserva el log y dice donde
+python3 tools/smoke-anchor-sweep.py <log>.norm
+```
+
+Contra el NORMALIZADO, que es contra el que la suite evalua. La herramienta
+tiene piso: si lee menos de 20 chequeos se declara rota ella misma en vez de
+informar que la suite encogio.
+
 ## Reproducing
 
 ```

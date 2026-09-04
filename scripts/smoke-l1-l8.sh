@@ -111,7 +111,7 @@ declare -a CHECKS=(
   # diseno se movio a resolucion POR LLAMADOR (persona_table, backends_static
   # :1519). El flip global sigue existiendo y sigue siendo correcto cuando
   # corre, pero es el camino viejo.
-  "L7·tier2:\\[vfs\\] TIER 2 · canary content active@@sotos> validate"
+  "L7·tier2:\\[vfs\\] TIER 2 · canary content active@@\\[validate\\] "
   # Los tres afirmaban el CONTENIDO literal del /etc/passwd canario, y ese
   # contenido se le sirve al invitado: no pasa por el serial salvo que algo
   # lo imprima. Con la bateria completa el canario SI se activa y SI se lee
@@ -119,7 +119,7 @@ declare -a CHECKS=(
   # la carnada cambio de persona (prod-db-01), asi que admin/backer/ops ya no
   # son el juego actual. Se afirma la LECTURA, que es el hecho que importa
   # --alguien mordio-- y que ademas lleva el contador.
-  "L7·canary:\\[canary\\] pid=[0-9]+ read /etc/passwd · count=[0-9]+@@sotos> validate"
+  "L7·canary:\\[canary\\] pid=[0-9]+ read /etc/passwd · count=[0-9]+@@\\[validate\\] "
   # L8 canary-access tracking · backends_static.c:1834 lo emite cuando una
   # caja Tier-2 lee un /etc canario. Mismo driver que L7: sin `validate` no
   # hay caja Tier-2 que lea nada.
@@ -128,7 +128,7 @@ declare -a CHECKS=(
   # el canario grafico de orch/canary_screenshot.c ("[canary] init 1280x720
   # 900 frames"). Hoy los patrones no se pisan, pero un grep de [canary] a
   # secas matchea el otro.
-  "L8·canary-log:\\[canary\\] pid=[0-9]+ read /etc/passwd@@sotos> validate"
+  "L8·canary-log:\\[canary\\] pid=[0-9]+ read /etc/passwd@@\\[validate\\] "
   # obsd-β · la pileta de entropia se siembra en el bootstrap de orch.
   #
   # Era "[orch] arc4random seeded". El sembrador se reescribio entero (el
@@ -184,7 +184,7 @@ declare -a CHECKS=(
   "sotFS-ζ·install:AKIA[A-Z0-9]{16}"
   # sotFS-ε·mirror · escritura Tier-2 desviada al camino aislado.
   # Necesita una caja Tier-2 escribiendo: mismo driver que L7/L8.
-  "sotFS-ε·mirror:\\[isolated\\] pid=[0-9]+ tier=2 · sotfs@@sotos> validate"
+  "sotFS-ε·mirror:\\[isolated\\] pid=[0-9]+ tier=2 · sotfs@@\\[validate\\] "
   # sotFS-ι·functor: deception functor transition log line (anomaly probe fires F_0→F_1)
   "sotFS-ι·functor:\\[functor\\] pid=. transition .* → F_"
   # sotFS-γ·wal: WAL emitter fires for committed DPO rewrites.
@@ -283,7 +283,7 @@ declare -a CHECKS=(
   # Junto con A3·anomaly (que afirma que la promocion se APLICO) esto cierra
   # el lazo: aca se afirma que el evento cruzo a OTRO PROCESO, que es la mitad
   # que la otra no cubre.
-  "A3·round-trip:\\[anomaly-ext\\] event pid=[0-9]+ kind=@@sotos> validate"
+  "A3·round-trip:\\[anomaly-ext\\] event pid=[0-9]+ kind=@@\\[validate\\] "
   # sotFS-θ · el detector Forman-Ricci de ransomware.
   #
   # HISTORIA, porque explica por que este chequeo cambio tres veces.
@@ -320,7 +320,7 @@ declare -a CHECKS=(
   # `just test-curvature-unit` (casos 9 a 13) fija la identidad de la que
   # sale la κ local, las cuatro formas benignas que NO tienen que disparar,
   # y el teorema de que el ransomware que RENOMBRA es invisible.
-  "sotFS-θ·fixture:\\[ransom\\] staged 8 documents@@sotos> ransomware-demo"
+  "sotFS-θ·fixture:\\[ransom\\] staged 8 documents@@\\[ransom\\] "
   "sotFS-θ·trigger:\\[sotfs-θ\\] RANSOMWARE candidate@@\\[ransom\\] staged 8 documents"
   # sotFS-θ·contenido: la otra mitad de la demostracion. El fixture NO termina
   # su guion: pide ocho borrados y el aislamiento de Tier 2 le corta los
@@ -375,7 +375,7 @@ declare -a CHECKS=(
   # ([synth-srv] response_profile=SYNTHETIC-C2 . pid=N). El lazo funciona --lo
   # dispara tls_probe.bin, el segundo del triple-- y lo que fallaba era de
   # quien se esperaba la linea.
-  "γ-Phase-3-D·loop:\\[synth-srv\\] response_profile=.* · pid=[0-9]+@@sotos> validate"
+  "γ-Phase-3-D·loop:\\[synth-srv\\] response_profile=.* · pid=[0-9]+@@\\[validate\\] "
   # C5-A: L4-Phase-C · el demo guionado termina limpio.
   #
   # Esperaba "polling for interactive input". La linea dice hoy
@@ -396,7 +396,7 @@ declare -a CHECKS=(
   # haya CORRIDO (HIT o MISS), no que haya acertado. Si vuelve a consultar un
   # fantasma, esto FALLA en vez de saltearse. Y se afirma la forma + el sufijo
   # "(CANARY · tripwire armed)" en vez de un literal que ya se pudrio una vez.
-  "sotShell·dns-lookup:\\[dns\\] HIT · .*\\(CANARY · tripwire armed\\)@@\\[dns\\] (HIT|MISS) ·"
+  "sotShell·dns-lookup:\\[dns\\] HIT · .*\\(CANARY · tripwire armed\\)@@\\[dns\\] "
   # anomaly·dns-hit · la precondicion anterior era directamente incorrecta.
   #
   # `[dns] HIT` lo emite cmd_dns_lookup, que es 100% del lado CLIENTE: pide la
@@ -508,6 +508,30 @@ declare -a CHECKS=(
 # NO INVENTA TEXTO: solo reordena bytes que ya estaban, asi que no puede hacer
 # pasar un chequeo cuyo marcador no se emitio. Esa es la unica propiedad que lo
 # hace admisible aca, y el bloque de monotonia de mas abajo la verifica EN CADA
+#
+#   3. UNA SOLA APARICION ES UN ANCLA EXPUESTA. Acortar no defiende: el
+#      empalme cae en cualquier byte de lo que quede. Lo que defiende es que
+#      el ancla SE REPITA, para que un empalme dañe una y sobrevivan las
+#      otras.
+#
+#      Medido con tools/smoke-anchor-sweep.py sobre un arranque sano:
+#      32 de 56 anclas aparecen UNA sola vez, y 12 precondiciones tambien.
+#      La precondicion es el caso peor, porque su perdida no da rojo sino
+#      'no ejercitado', que la suite trata como benigno.
+#
+#      Donde habia alternativa repetida se cambio (known-gaps 9aa):
+#        `sotos> validate`        -> `[validate] `   1 -> 7   (6 chequeos)
+#        `sotos> ransomware-demo` -> `[ransom] `     1 -> 5
+#        `[dns] (HIT|MISS) ·`    -> `[dns] `       1 -> 5
+#      Y ademas son MEJORES precondiciones: `sotos> X` es el eco de lo
+#      tecleado y solo prueba que se escribio el comando; el marcador que
+#      emite el comando prueba que CORRIO.
+#
+#      Las 32 anclas de aparicion unica que quedan nombran eventos que pasan
+#      una sola vez (`[root] bootstrap OK`): no se pueden hacer repetir sin
+#      cambiar el producto. Para esas la defensa no es el ancla sino la
+#      cobertura de serial-normalize, que hoy deja fuera el 4.5% de los
+#      empalmes (los que no arrancan con `[tag] `).
 # CORRIDA en vez de confiar en ella.
 NORM="$LOG.norm"
 if python3 "$ROOT/tools/serial-normalize.py" "$LOG" "$NORM" 2>&1; then
