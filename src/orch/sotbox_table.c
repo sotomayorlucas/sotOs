@@ -128,6 +128,21 @@ uint32_t sotbox_synthetic_to_display_pid(uint32_t synthetic_pid) {
  * declares that generator stateless and keyed only on synthetic_pid. So the
  * translation is the generator itself, and the inverse is a scan of the eight
  * possible inputs. */
+/* PIDUNI · la semilla del arranque.
+ *
+ * Vive aca y no en pidrand.c porque sotos-string la linkean PDs que no
+ * tienen tabla de sotboxes: el nucleo se queda puro y la semilla se la pone
+ * quien la conoce. El mapa sigue siendo una funcion pura de synthetic_pid
+ * dentro de un arranque, que es la propiedad de la que dependen el barrido
+ * inverso de aca abajo y el wait4 de un hijo ya muerto. */
+static uint64_t g_pid_seed = SOTOS_PIDRAND_SEED;
+
+void sotos_pid_seed_boot(uint64_t seed) { if (seed) g_pid_seed = seed; }
+
+uint32_t sotos_pid_display(uint32_t synthetic_pid) {
+    return sotos_pid_display_keyed(g_pid_seed, synthetic_pid);
+}
+
 uint32_t sotbox_pid_display_of(uint32_t synthetic_pid) {
     if (synthetic_pid == 0 || synthetic_pid > SOTBOX_MAX_SLOTS) return 0;
     return sotos_pid_display(synthetic_pid);

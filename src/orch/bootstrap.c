@@ -709,9 +709,48 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * keyed on synthetic_pid) · the values below are stable across boots and the
      * ASLR/entropy stream is untouched.  Gate asserts the exact values. */
     {
+        /* Semilla del arranque para los display pids.
+         *
+         * Esto NO es material de clave: es cosmetica anti-fingerprint, del
+         * mismo lado que el jitter de ASLR. Por eso, si el pool esta
+         * degradado, se usa un fold de rdtsc en vez de rehusarse: la politica
+         * de fallar cerrado de orch_entropy_fill protege sesiones, y aca
+         * quedarse con la semilla de compilacion (la misma en toda
+         * instalacion de sotOs) es estrictamente peor que un rdtsc.
+         *
+         * Y NO toca el stream de arc4random, que es la razon por la que
+         * pidrand existe separado: las tiradas de ASLR quedan donde estaban. */
+        extern void sotos_pid_seed_boot(uint64_t seed);
         extern uint32_t sotos_pid_display(uint32_t synthetic_pid);
-        printf("[pidrand] selftest · display(1)=%u display(2)=%u (deterministic · ASLR untouched)\n",
-               sotos_pid_display(1), sotos_pid_display(2));
+        uint64_t pid_seed = 0;
+        int hw = (orch_entropy_fill((uint8_t *)&pid_seed, sizeof pid_seed) == 0);
+        if (!hw || pid_seed == 0) {
+            uint32_t lo, hi;
+            __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+            pid_seed = ((uint64_t)hi << 32) | lo;
+            pid_seed ^= 0xD1B54A32D192ED03ULL;
+        }
+        sotos_pid_seed_boot(pid_seed);
+
+        /* El selftest afirma las PROPIEDADES, no dos numeros.
+         *
+         * Antes imprimia display(1)=43465 display(2)=5110 y el gate
+         * (smoke-procd) comparaba contra esos literales, o sea que el gate
+         * verificaba justamente el tell: que los pids son los mismos en toda
+         * instalacion. Lo que hay que sostener es que sean 8 distintos y esten
+         * en el rango, y eso es lo que se chequea y se imprime. */
+        unsigned distintos = 0, fuera = 0;
+        uint32_t vistos[SOTBOX_MAX_SLOTS];
+        for (unsigned i = 0; i < (unsigned)SOTBOX_MAX_SLOTS; ++i) {
+            uint32_t v = sotos_pid_display(i + 1u);
+            if (v < 1000u || v >= 60000u) fuera++;
+            unsigned dup = 0;
+            for (unsigned j = 0; j < i; ++j) if (vistos[j] == v) dup = 1;
+            vistos[i] = v;
+            if (!dup) distintos++;
+        }
+        printf("[pidrand] selftest · %u/%u distintos · %u fuera de rango · semilla de arranque (hw=%d)\n",
+               distintos, (unsigned)SOTBOX_MAX_SLOTS, fuera, hw);
     }
     /* A2 PR2 · rwbinstore lazy-init (a fresh image = empty store · count=0). */
     {

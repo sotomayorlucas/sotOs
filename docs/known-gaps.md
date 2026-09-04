@@ -4950,6 +4950,102 @@ El log del arranque que fallo se conservo por `SMOKE_KEEP_LOG` (§9o), que es
 para lo que se dejo puesto por defecto: sin eso esto era un numero en un resumen
 y nada mas.
 
+## 9v — Los pids que ve el atacante: uno cerrado, dos abiertos
+
+Punto 4 del analisis de sesion que dio §9s y §9t. Medido contra un atacante
+real en la sesion, no leido del codigo:
+
+```
+echo $$             -> SHELL=5110
+sh -c 'echo $$'     -> HIJO=43465
+sh -c 'echo $$'     -> HIJO=43465
+sh -c 'echo $$'     -> HIJO=43465
+```
+
+Son **tres tells distintos**, no uno:
+
+1. **Tres hijos consecutivos con el mismo pid.** Ningun sistema real hace eso, y
+   se ve sin comparar contra nada.
+2. **Los mismos numeros en toda instalacion de sotOs**, para siempre. La semilla
+   era una constante de compilacion y el header la documentaba como virtud
+   ("reproducible by design"). Quien vio un sotOs reconoce cualquier otro.
+3. **`$$` y `ps` son espacios distintos.** `ps` lista 1, 2, 3, 398, 455, 511... y
+   el shell del atacante es 5110: **su propio proceso no aparece en `ps`**. Un
+   `ps | grep $$` vacio.
+
+La causa de fondo de 1 y 3 es `synthetic_pid = slot + 1` (`fork.c:1019`): **el
+"pid" es el numero de ranura**, no una identidad de proceso. Con 8 ranuras hay 8
+pids posibles, y dos procesos que pasan por la misma ranura son indistinguibles.
+
+### Lo que se cerro
+
+**El 2.** `sotos_pid_display` pasa a tomar la semilla por parametro
+(`sotos_pid_display_keyed`) y orch la siembra en el bootstrap desde el pool de
+entropia. Medido, dos arranques del mismo binario:
+
+```
+arranque 1:  SHELL=1841  HIJO=56445
+arranque 2:  SHELL=8048  HIJO=5452
+```
+
+Es cosmetica anti-fingerprint, no material de clave, asi que con el pool
+degradado usa un fold de rdtsc en vez de rehusarse: quedarse con la constante de
+compilacion (la misma en toda instalacion) es estrictamente peor que un rdtsc.
+Y **no toca el stream de arc4random**, que es la razon por la que pidrand existe
+separado: las tiradas de ASLR quedan donde estaban.
+
+El mapa sigue siendo **puro sobre synthetic_pid dentro de un arranque**, que
+resulta ser la propiedad que sostiene todo lo demas.
+
+### Lo que NO se cerro, y por que
+
+**El 1 y el 3 siguen ahi.** Se intento cerrarlos con una generacion por ranura:
+el mapa pasaba a ser `(semilla, ranura, generacion)` y la generacion subia al
+entregarle la ranura a un proceso nuevo. Contra el atacante **funcionaba** (tres
+hijos con pids distintos). Contra el arranque:
+
+```
+smoke 30 passed, 9 failed, 17 not exercised     (contra 56/0/0)
+```
+
+Se parchearon dos sintomas, sin exito las dos veces:
+
+- **wait4 devolvia un pid recomputado.** El pid de un hijo muerto se recalculaba
+  desde su ranura; si la ranura ya se habia reasignado, el padre recibia el pid
+  del proceso NUEVO. Se paso a anotar el display en la entrada de zombie.
+- **La traduccion display->synthetic fallaba.** El barrido inverso solo mira
+  ranuras vivas, asi que un objetivo de espera que era un hijo ya muerto no se
+  traducia: `wait4 PARKED · pid=2 (slot=1) waiting_for=27123` — un display pid
+  guardado como synthetic. Se le agrego la tabla de zombies.
+
+Despues del segundo parche seguia en 30/9/17. **Ahi se dejo de parchar y se
+aislo**: con el bump de generacion desactivado y todo lo demas puesto, `smoke`
+vuelve a 55/1. **La causa es el mecanismo, no los sintomas encontrados.**
+
+La pureza del mapa la usan mas lugares de los que se localizaron — al menos
+procd (que mintea su propio pid), `/proc`, el `display_pid == 0` que lee
+sotshell, y los pids fuera de rango de synth-fork y del selftest REAP_TEST, que
+`sotbox_pid_display_of` deja pasar crudos y `sotos_pid_display` hashea igual.
+
+**Cerrar 1 y 3 pide una identidad de proceso de verdad**, no una generacion
+pegada al mapa: un contador monotonico por proceso, con su ciclo de vida, del
+que `synthetic_pid`, el display y el pid de procd sean vistas. Eso es un cambio
+de diseno y no se deja a medio andar antes de Londres.
+
+### El gate verificaba el tell
+
+`smoke-procd.sh` afirmaba `display(1)=43465 display(2)=5110`: comparaba contra
+los valores literales, o sea que **el gate verificaba que los pids fueran los
+mismos en toda instalacion** — exactamente el tell. Ahora afirma la propiedad
+que si tiene que valer, que es de la que depende el mapa inverso:
+
+```
+[pidrand] selftest · 8/8 distintos · 0 fuera de rango · semilla de arranque (hw=1)
+```
+
+Un gate que fija valores donde el producto necesita variedad es la misma familia
+que el de §9u, que leia un FAILED explicito como marcador ausente.
+
 ## Reproducing
 
 ```
