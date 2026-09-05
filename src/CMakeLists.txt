@@ -587,7 +587,11 @@ add_custom_target(sotfs-img ALL
             "${SOTFS_SYSROOT_LIB}"
             "${SOTFS_SYSROOT_SHARE}"
             "${SOTFS_SYSROOT_BIN}"
-    BYPRODUCTS "${SOTFS_IMG_PATH}"
+    # Record the scenario packaged into this disk; later builds may select another.
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE_DIR:sotOs-shell>/demo-config.json"
+            "${CMAKE_BINARY_DIR}/images/DEMO.json"
+    BYPRODUCTS "${SOTFS_IMG_PATH}" "${CMAKE_BINARY_DIR}/images/DEMO.json"
     COMMENT "Verifying sotfs.img · 528 MiB layout · [0..28M)=stdlib, [28..96M)=binstore, [96..256M)=sysroot, [256..268M)=rwbinstore, [268..272M)=WAL, [272..528M)=data heap"
     VERBATIM
 )

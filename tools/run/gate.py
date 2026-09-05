@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Retain one gate execution and serialize access to its shared build tree.
+
+The existing Bash gate owns its workload and PASS/FAIL rules. This wrapper
+owns the output directory, cooperative lock, process group and exit record.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import selectors
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from process import OwnedProcess, shell_status, stop_signals
+
+ROOT = Path(__file__).resolve().parents[2]
+GATES = {'bbsh': 'tools/bbsh-gate.sh', 'ls-churn': 'tools/ls-churn-oom-gate.sh',
+         'mmap-leak': 'tools/mmap-leak-gate.sh', 'orch-vspace': 'tools/orch-vspace-leak-gate.sh',
+         'endurance': 'scripts/v1.5-endurance-run.sh', 'fidelity': 'tools/fidelity/fidelity-diff.sh',
+         'baremetal': 'tools/eval/baremetal-rerun.sh'}
+CLEANUP_GRACE = {'endurance': 25, 'baremetal': 30}
+
+
+def output_directory(root, name, selected):
+    if selected:
+        directory = Path(selected).resolve()
+        directory.mkdir(parents=True, exist_ok=False)
+        return directory
+    parent = (Path(os.environ.get('EVID_ROOT', root / 'evidence')) if name == 'endurance'
+              else root / 'evidence/gates')
+    parent = parent.resolve()
+    parent.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    prefix = 'v1.5' if name == 'endurance' else name
+    return Path(tempfile.mkdtemp(prefix=f'{prefix}-{stamp}-', dir=parent))
+
+
+def run_gate(root, name, arguments, selected=None):
+    directory = output_directory(root, name, selected)
+    print('[gate] evidence: ' + str(directory), flush=True)
+    command = ['bash', str(root / GATES[name]), *arguments]
+    record = {'version': 1, 'gate': name, 'argv': command, 'status': 'starting',
+              'started_utc': datetime.now(timezone.utc).isoformat()}
+    record_path = directory / 'run.json'
+    record_path.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+    owner = None
+    grace = CLEANUP_GRACE.get(name, 10)
+    result = 2
+    lock_path = root / 'tmp/integration-build.lock'
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # DrvFS evidence directories cannot hold FIFOs. Runtime IPC belongs on
+    # Linux's /tmp; only durable, regular files belong in the output bundle.
+    with stop_signals() as requested, lock_path.open('a') as lock, \
+            tempfile.TemporaryDirectory(prefix='sotos-gate-', dir='/tmp') as runtime:
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                record['status'] = 'blocked'
+                print('[gate] BLOCKED: another migrated gate owns this build tree.', flush=True)
+                result = 3
+                return result
+            if requested:
+                record['status'] = 'interrupted'
+                result = 128 + requested[0]
+                return result
+            env = dict(os.environ, SOTOS_GATE_ACTIVE=name, SOTOS_GATE_DIR=str(directory),
+                       SOTOS_GATE_RUNTIME=runtime)
+            with (directory / 'run.log').open('xb') as log, selectors.DefaultSelector() as selector:
+                owner = OwnedProcess(command, new_session=name != 'baremetal',
+                                     cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                record.update(status='running', pid=owner.process.pid, runtime_directory=runtime)
+                record_path.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+                selector.register(owner.process.stdout, selectors.EVENT_READ)
+                while owner.process.poll() is None and not requested:
+                    for key, _ in selector.select(timeout=0.1):
+                        data = key.fileobj.read1(65536)
+                        if data:
+                            log.write(data)
+                            log.flush()
+                            sys.stdout.buffer.write(data)
+                            sys.stdout.buffer.flush()
+                        else:
+                            selector.unregister(key.fileobj)
+                # Include the campaign's child cleanup (endurance allows 15 s).
+                owner.stop(grace=grace)
+                rest = owner.process.stdout.read()
+                log.write(rest)
+                sys.stdout.buffer.write(rest)
+                sys.stdout.buffer.flush()
+                owner.process.stdout.close()
+            result = 128 + requested[0] if requested else shell_status(owner.process.returncode)
+            record['status'] = 'interrupted' if requested else 'exited'
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            record.update(status='error', error=str(error))
+            print('[gate] ERROR: ' + str(error), file=sys.stderr)
+        finally:
+            if owner:
+                owner.stop(grace=grace)
+            record.update(exit_code=result, finished_utc=datetime.now(timezone.utc).isoformat())
+            # The gate's numeric status is retained, not converted into a PASS
+            # by this layer. The UART and the gate's own assertions are primary.
+            config = root / 'build/images/DEMO.json'
+            if owner and ((directory / 'qemu.json').is_file() or (directory / 'qemu').is_dir()) and config.is_file():
+                shutil.copyfile(config, directory / 'image-demo-config.json')
+            record['sha256'] = {}
+            # Campaigns retain per-boot serial and nested soak bundles. Do not
+            # follow symlinks into unrelated trees when recording their hashes.
+            for parent, dirs, files in os.walk(directory, followlinks=False):
+                dirs[:] = sorted(name for name in dirs if not (Path(parent) / name).is_symlink())
+                for filename in sorted(files):
+                    path = Path(parent) / filename
+                    if path.is_symlink() or not path.is_file() or path == record_path:
+                        continue
+                    with path.open('rb') as stream:
+                        record['sha256'][path.relative_to(directory).as_posix()] = hashlib.file_digest(stream, 'sha256').hexdigest()
+            record_path.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('gate', choices=GATES)
+    parser.add_argument('arguments', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    try:
+        return run_gate(ROOT, args.gate, args.arguments, os.environ.get('SOTOS_GATE_OUT'))
+    except (OSError, ValueError) as error:
+        print('[gate] ERROR: ' + str(error), file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

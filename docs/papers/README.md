@@ -1,9 +1,22 @@
 # Papers sotOs
 
-Nueve papers en dos series. Cuerpo en español, resumen bilingüe (patrón JAIIO),
-igual que `docs/paper/sotos-paper-draft.md`, del que son complemento y no
-reemplazo: aquél describe sotOs como propuesta; éstos, sus componentes y el
-trabajo de verificación.
+El [paper principal reconciliado](../paper/sotos-paper-reconciled.md) describe
+la propuesta general. Su [registro de reconciliación](../paper/RECONCILIATION.md)
+identifica los borradores archivados y los derivados históricos.
+
+Los nueve artículos de este directorio estudian componentes y verificación.
+Conservan su fuente LaTeX, cuerpo en español y resumen bilingüe. Son
+publicaciones distintas del principal, con sus propios alcances de evidencia.
+
+| Publicación | Fuente editable | Salida y reproducción |
+| --- | --- | --- |
+| Paper principal | [Markdown reconciliado](../paper/sotos-paper-reconciled.md) | La generación editorial se organiza en R11; los DOCX antiguos son archivo |
+| Serie sistema, seis artículos | `s1-*.tex` a `s6-*.tex` | PDF homónimos; `just papers` |
+| Serie verificación, tres artículos | `p1-*.tex` a `p3-*.tex` | PDF homónimos; `just papers` |
+| Informe de estado 2026-09-05 | `output/pdf/estado-sotos-2026-09-05.tex` | Entrega local fechada; resultado y fuentes en la [nota de mantenimiento](../evidence/maintenance-closure-2026-09-05.md) |
+
+Los PDF versionados de estas series son entregas conservadas. La limpieza de
+salidas no los elimina ni los convierte en nuevas mediciones.
 
 ## Serie SISTEMA (`s*`) — los componentes
 

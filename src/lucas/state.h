@@ -663,7 +663,7 @@ typedef struct lucas_state {
     uint8_t     pkg_install;
     const lucas_functor_t *functor;  /* sotFS-ι · new · Phase 2 reads this */
     int         silenced_write_count;  /* writes silenced in Tier 1 */
-    int         canary_read_count;      /* L8 · Tier 2 sotBox reads of canary files */
+    int         canary_read_count;      /* this process's reads; zero at fork/vfork */
     int         doom_frame;            /* Doom · presented-frame counter (/dev/fb0) */
 
     /* Phase C · per-session COW-lite overlay key.  Set to the SSH conn_id on the
@@ -693,10 +693,11 @@ typedef struct lucas_state {
     /* obsd-δ: pledge template bitmask + violation counter. */
     uint64_t    pledge;              /* PLEDGE_ALL = unrestricted (default) */
     uint32_t    pledge_violations;   /* counter for sotinfo / diagnostics */
-    /* Census · the OR of every pledge category this sotBox has actually
+    /* Census · the OR of every pledge category this process has actually
      * exercised, accumulated whether or not a mask is armed.  Arming needs
      * measurement, not guesswork: this is what proves a candidate mask would
-     * not have tripped on ordinary session traffic.  Reported at exit. */
+     * not have tripped on ordinary session traffic. Zero at fork/vfork,
+     * retained across exec, reported at exit; not a process-tree aggregate. */
     uint64_t    pledge_observed;
 
     /* UNVEIL-CORE · OpenBSD-style per-path access table.  Default-permit
@@ -871,6 +872,7 @@ typedef struct lucas_state {
     uint32_t mmap_calls, munmap_calls;   /* 9x · sonda del costo de fork */
     int      marked_for_teardown;            /* 1 = flagged for teardown (quarantined hostile cell/subtree) */
     int      parent_slot;       /* fork parent's slot_index; -1 for the primary / non-forked */
+    uint32_t parent_proc_id;    /* parent's stable identity; never inherit a reused slot */
     int      child_storage_idx; /* fork.c child_storage[] index, or -1; freed on reap */
 
     /* v1.0-rc1 lifetime fix · slot whose per-sotbox ARENA owns the TEXT+RODATA

@@ -3,7 +3,10 @@
 #
 # Boots the kernel + root + orchestrator in QEMU, captures serial
 # stdout for ~30 seconds, then greps for the headline lines from
-# each milestone.  Exit 0 if all PASS, 1 if anything's missing.
+# each milestone. Exit 0 only when all requested raw substrings exist, 1 for missing results,
+# 2 for inconclusive coverage/reconstruction. The normalized log is diagnostic.
+# This is a smoke signature check, not emitter authentication: guest output and
+# command echoes share the serial and can contain the same substrings.
 #
 # Usage:
 #   bash scripts/smoke-l1-l8.sh
@@ -13,7 +16,13 @@
 
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LOG="${SMOKE_LOG:-$(mktemp -t sotos-smoke-XXXXXX.log)}"
+# An explicitly requested replay must never fall back to a live boot if its
+# path was lost by a caller's shell expansion.
+if [[ ${SMOKE_REPLAY_LOG+x} && -z "${SMOKE_REPLAY_LOG:-}" ]]; then
+  echo "INCONCLUSIVE · SMOKE_REPLAY_LOG is set but empty; refusing live boot" >&2
+  exit 2
+fi
+LOG="${SMOKE_REPLAY_LOG:-${SMOKE_LOG:-$(mktemp -t sotos-smoke-XXXXXX.log)}}"
 # El log del arranque es la unica evidencia de por que un gate fallo, y esta
 # receta lo borraba siempre: diagnosticar un rojo obligaba a re-arrancar la
 # maquina para volver a mirarlo. SMOKE_KEEP_LOG=1 lo conserva y avisa donde,
@@ -33,12 +42,16 @@ LOG="${SMOKE_LOG:-$(mktemp -t sotos-smoke-XXXXXX.log)}"
 # Esto no es hipotetico: una corrida 53/3 se perdio por no tener el log, y sin
 # el no se pudo cerrar (docs/known-gaps.md 9p).
 trap 'rc=$?;
-      if [[ $rc -ne 0 || -n "${SMOKE_KEEP_LOG:-}" ]]; then
+      if [[ $rc -ne 0 || -n "${SMOKE_KEEP_LOG:-}" || -n "${SMOKE_REPLAY_LOG:-}" ]]; then
         echo "log del arranque conservado en $LOG" >&2
       else
         rm -f "$LOG" "$LOG.norm"
       fi' EXIT
 
+# Replay existing raw evidence without booting or requiring build artifacts.
+if [[ -n "${SMOKE_REPLAY_LOG:-}" ]]; then
+  [[ -f "$LOG" ]] || { echo "INCONCLUSIVE · replay log missing: $LOG" >&2; exit 2; }
+else
 KERNEL="$ROOT/build/images/kernel-x86_64-pc99"
 INITRD="$ROOT/build/images/sotOs-root-image-x86_64-pc99"
 
@@ -74,6 +87,7 @@ timeout 420 qemu-system-x86_64 \
   -netdev user,id=net0 \
   -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
   > "$LOG" 2>&1 || true
+fi
 
 # Expected signatures, one per milestone where reachable in a
 # single boot (subject to the known allocman-pool limit · see the
@@ -494,20 +508,15 @@ declare -a CHECKS=(
 # baja el riesgo es no pedir mas superficie de la necesaria, y tener dos
 # testigos donde la ausencia se lee como "benigno".
 #
-# El arreglo de fondo es serializar los escritores del serial, y es de otro
-# tamano: hoy imprimen orch, lucas por cada byte de stdout del invitado, y
-# cada PD que tenga algo que decir.
-# EL LOG QUE SE EVALUA ES EL NORMALIZADO; EL CRUDO SIGUE SIENDO LA EVIDENCIA.
+# EL CRUDO DECIDE; EL NORMALIZADO SOLO AYUDA A DIAGNOSTICAR.
 #
-# El serial no tiene arbitraje (§9g): ~230 lineas empalmadas por arranque sobre
-# ~85000, porque seL4_DebugPutChar es una syscall por caracter y tres PDs la
-# llaman por su cuenta. tools/serial-normalize.py reconstruye esas lineas
-# --medido, el 95.5% de los empalmes es texto DESPLAZADO, no perdido-- partiendo
-# donde un marcador aparece a mitad de linea y pegando la continuacion.
-#
-# NO INVENTA TEXTO: solo reordena bytes que ya estaban, asi que no puede hacer
-# pasar un chequeo cuyo marcador no se emitio. Esa es la unica propiedad que lo
-# hace admisible aca, y el bloque de monotonia de mas abajo la verifica EN CADA
+# Conservar bytes NO prueba atribucion: unir el "ALL P" de un escritor con
+# el "ASS" de otro puede fabricar un marcador que nadie emitio. El control
+# de monotonia solo detectaba matches perdidos, no estos positivos inventados.
+# tools/serial-positive.sh acepta un positivo solo si el marcador y su
+# precondicion ya estan en el crudo. Si solo aparece reconstruido devuelve
+# INCONCLUSIVE (rc=2). Una precondicion ausente tiene el mismo resultado:
+# el serial no puede distinguir "no ejercitado" de "ultima copia empalmada".
 #
 #   3. UNA SOLA APARICION ES UN ANCLA EXPUESTA. Acortar no defiende: el
 #      empalme cae en cualquier byte de lo que quede. Lo que defiende es que
@@ -530,9 +539,9 @@ declare -a CHECKS=(
 #      Las 32 anclas de aparicion unica que quedan nombran eventos que pasan
 #      una sola vez (`[root] bootstrap OK`): no se pueden hacer repetir sin
 #      cambiar el producto. Para esas la defensa no es el ancla sino la
-#      cobertura de serial-normalize, que hoy deja fuera el 4.5% de los
-#      empalmes (los que no arrancan con `[tag] `).
-# CORRIDA en vez de confiar en ella.
+#      recuperacion del canal. El 4.5% historico no se declara recuperado:
+#      un intruso sin framing o bytes ausentes pueden ser irreparables.
+#      El contrato de tres resultados impide convertir esa perdida en verde.
 NORM="$LOG.norm"
 if python3 "$ROOT/tools/serial-normalize.py" "$LOG" "$NORM" 2>&1; then
   :
@@ -541,26 +550,11 @@ else
   NORM="$LOG"
 fi
 
+source "$ROOT/tools/serial-positive.sh"
 pass=0
-# NO EJERCITADO NO ES FALLA, y confundirlos es lo que rompio esta suite.
-#
-# Auditados los 24 rojos permanentes: la mitad eran aserciones viejas (ver
-# los comentarios de cada una) y la otra mitad afirma caminos que ESTA
-# corrida no maneja -- el triple Tier-2 lo siembra el comando de operador
-# `validate`, que el demo guionado no tipea, asi que esos chequeos no podian
-# pasar nunca. Reportarlos como MISSING los volvia ruido de fondo, y con 24
-# rojos permanentes una regresion de verdad se esconde ahi adentro.
-#
-# Un chequeo puede declarar una PRECONDICION con `@@`: si su marcador no
-# esta en el log, la corrida no ejercito ese camino y el chequeo se reporta
-# como no ejercitado en vez de fallado. Es la misma disciplina que el gate
-# del compositor, que se niega a dar veredicto cuando nadie dibujo.
-#
-# La precondicion NO es una excusa: si el camino se ejercita y el marcador
-# no aparece, sigue siendo FALLA.
 fail=0
-skip=0
-declare -a SKIPPED=()
+unknown=0
+declare -a INCONCLUSIVE=()
 for ent in "${CHECKS[@]}"; do
   label="${ent%%:*}"
   rest="${ent#*:}"
@@ -568,16 +562,19 @@ for ent in "${CHECKS[@]}"; do
   case "$rest" in
     *"@@"*) pre="${rest##*@@}"; rest="${rest%%@@*}" ;;
   esac
-  if [ -n "$pre" ] && ! grep -qE "$pre" "$NORM"; then
-    printf "  ~ %-30s %s (NO EJERCITADO)\n" "$label" "$rest"
-    SKIPPED+=("$label")
-    skip=$((skip+1))
-  elif grep -qE "$rest" "$NORM"; then
+  if serial_positive "$LOG" "$NORM" "$rest" "$pre"; then
     printf "  ✓ %-30s %s\n" "$label" "$rest"
     ((pass++))
   else
-    printf "  ✗ %-30s %s (MISSING)\n" "$label" "$rest"
-    ((fail++))
+    verdict=$?
+    if (( verdict == 2 )); then
+      printf "  ? %-30s %s (INCONCLUSIVE: %s)\n" "$label" "$rest" "$SERIAL_POSITIVE_REASON"
+      INCONCLUSIVE+=("$label")
+      ((unknown++))
+    else
+      printf "  ✗ %-30s %s (MISSING)\n" "$label" "$rest"
+      ((fail++))
+    fi
   fi
 done
 
@@ -589,11 +586,17 @@ if [ "$NORM" != "$LOG" ]; then
   monolost=0
   for ent in "${CHECKS[@]}"; do
     r="${ent#*:}"
-    case "$r" in *"@@"*) r="${r%%@@*}" ;; esac
-    if grep -qE "$r" "$LOG" && ! grep -qE "$r" "$NORM"; then
-      echo "  ✗ NORMALIZADOR PERDIO UN MATCH: ${ent%%:*}"
-      monolost=$((monolost+1))
-    fi
+    pre=""
+    case "$r" in *"@@"*) pre="${r##*@@}"; r="${r%%@@*}" ;; esac
+    # Losing a precondition is worse than losing the outcome: it silently
+    # turns an exercised check into a skip. Guard both surfaces.
+    for pat in "$r" "$pre"; do
+      [ -n "$pat" ] || continue
+      if grep -qE "$pat" "$LOG" && ! grep -qE "$pat" "$NORM"; then
+        echo "  ✗ NORMALIZADOR PERDIO UN MATCH: ${ent%%:*} ($pat)"
+        monolost=$((monolost+1))
+      fi
+    done
   done
   if [ "$monolost" -gt 0 ]; then
     echo "[smoke] tools/serial-normalize.py dejo de ser monotono · NO usarlo"
@@ -603,20 +606,20 @@ fi
 
 echo
 echo "──────────────────────────────────────────────"
-echo "Summary: $pass passed, $fail failed, $skip not exercised"
-if [ "$skip" -gt 0 ]; then
-  echo "No ejercitados (la corrida no maneja ese camino, no es una falla):"
-  printf "  %s\n" "${SKIPPED[@]}" | paste -sd" " -
+echo "Summary: $pass passed, $fail failed, $unknown inconclusive"
+if [ "$unknown" -gt 0 ]; then
+  echo "Evidencia insuficiente (no demuestra que el camino no se ejercito):"
+  printf "  %s\n" "${INCONCLUSIVE[@]}" | paste -sd" " -
 fi
 echo "Log crudo: $LOG · normalizado: $NORM"
 echo "──────────────────────────────────────────────"
 
 if (( fail == 0 )); then
-  if (( skip > 0 )); then
-    echo "PASS · ninguna firma esperada falta · $skip camino(s) no ejercitado(s) por esta corrida"
-  else
-    echo "All L1-L8 minimal-viable signatures present · regression PASS"
+  if (( unknown > 0 )); then
+    echo "INCONCLUSIVE · $unknown chequeo(s) sin evidencia suficiente; no hay PASS global"
+    exit 2
   fi
+  echo "All L1-L8 minimal-viable signatures present in raw serial · regression PASS (emitter attribution unverified)"
   exit 0
 fi
 

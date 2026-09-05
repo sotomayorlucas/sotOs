@@ -111,7 +111,7 @@ int             sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint3
 /* L3b-T6: returns true if the process at caller_slot has any living children
  * or uncollected zombies.  Used by wait4 to return -ECHILD instead of parking
  * when there are no children left. */
-bool            sotbox_has_children(int caller_slot);
+bool            sotbox_has_children(int caller_slot, int64_t want);
 
 /* L4-T1: dump zombie table into entries[] at start_idx; returns count added. */
 typedef struct sotbox_resource_counts {

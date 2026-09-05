@@ -6,7 +6,7 @@
 # SLOPE (frames/iter) + a projection. Exit 0 = survived + drift quantified.
 set -u
 LOG="${1:-/tmp/p4b.log}"
-REPORT="scripts/soak-report.txt"; : > "$REPORT"
+REPORT="${SOAK_REPORT:-scripts/soak-report.txt}"; : > "$REPORT"
 say(){ echo "$*" | tee -a "$REPORT"; }
 say "=== P4b soak report ($(wc -l < "$LOG") log lines) ==="
 say "    *** SCALED 300-spawn PROXY · NOT a literal 24h validation (extrapolation only) ***"

@@ -694,6 +694,7 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
     }
     st->slot_index = slot;
     st->parent_slot = -1;
+    st->parent_proc_id = 0;
     st->child_storage_idx = -1;
     st->text_owner_slot = -1;   /* v1.0-rc1 · primary spawn owns its own TEXT */
     st->synthetic_pid   = slot + 1;

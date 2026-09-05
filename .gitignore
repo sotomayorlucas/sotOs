@@ -20,6 +20,12 @@ external/doomgeneric/
 # Build artifacts
 build/
 build-*/
+# Source tools live here; the generic build-directory rule must not hide them.
+!/tools/build/
+# Local temporary work and prepared deliverables. Retain evidence separately;
+# ignoring an output does not authorize deleting it.
+/tmp/
+/output/
 *.o
 *.a
 *.elf

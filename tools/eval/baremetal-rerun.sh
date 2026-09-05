@@ -20,8 +20,6 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$REPO"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-OUT="${REPO}/tools/eval/baremetal-${STAMP}"
-ENVF="$OUT/environment.txt"; SUM="$OUT/summary.txt"
 PIN_CORES="${PIN_CORES:-2,3}"           # isolated cores to dedicate to the bench/QEMU
 FIRST_CORE="${PIN_CORES%%,*}"
 DO_NATIVE=1 DO_GUEST=1 DO_SOAK=1 STRICT=1 SETUP_GRUB=0
@@ -49,14 +47,9 @@ if [ "$SETUP_GRUB" = 1 ]; then
   exit 0
 fi
 
-mkdir -p "$OUT"
-
 # ── Privilege model · build as the unprivileged invoker, NOT root ────────────────────────────
-# The whole script runs under sudo (the hardware knobs need root), but the BUILD must not:
-# a root `just build` litters build/ with root-owned objects, which then break every later
-# non-root `just build`.  So drop to $SUDO_USER for anything that writes the repo or the build
-# tree; keep root only for the hardware knobs — even the guest QEMU drops to $SUDO_USER now
-# (kvm is 0666, no mem-lock), which is also what makes its -serial stdio actually emit.
+# Measurements normally run as the invoker. A legacy sudo invocation drops
+# build/QEMU work to SUDO_USER using runuser so stdin/stdout keep their meaning.
 BUILD_USER="${SUDO_USER:-$(id -un)}"
 BUILD_HOME="$(getent passwd "$BUILD_USER" | cut -d: -f6)"
 as_user() {   # run "[VAR=val ...] cmd args" as $BUILD_USER (no-op if already them)
@@ -100,6 +93,18 @@ if [ "$preflight_ok" != 1 ] && [ "$STRICT" = 1 ]; then
   echo "REFUSING: core not isolated (see [FAIL] above). Fix it or pass --no-strict to measure anyway." >&2; exit 3; fi
 echo
 
+# Authenticate while the public caller still has its controlling terminal.
+# The supervised child keeps this terminal's session for sudo's timestamp,
+# repeats read-only preflight, then uses cached credentials.
+if [ "${SOTOS_GATE_ACTIVE:-}" != baremetal ]; then
+  [ "$(id -u)" = 0 ] || sudo -v 2>/dev/null || true
+  exec python3 tools/run/gate.py baremetal "$@"
+fi
+source tools/run/gate-runtime.sh
+OUT="$GATE_DIR"
+ENVF="$OUT/environment.txt"; SUM="$OUT/summary.txt"
+ensure_owned "$GATE_DIR"; ensure_owned "$GATE_RUNTIME"
+
 # ── 2. Record the platform (cite this in §Methodology) ──────────────────────────────────────
 {
   echo "# sotOs eval platform · $STAMP"
@@ -120,15 +125,17 @@ echo
 
 # ── 3. Apply runtime knobs (+ cleanup trap to restore) ──────────────────────────────────────
 RESTORE_SMT=0
-cleanup(){ [ "$RESTORE_SMT" = 1 ] && sudo sh -c 'echo on > /sys/devices/system/cpu/smt/control' 2>/dev/null || true
-           [ -f "$OUT/sh.bak" ] && as_user cp "$OUT/sh.bak" src/sotshell/main.c 2>/dev/null || true; }
+cleanup() {
+  gate_cleanup
+  [ "$RESTORE_SMT" = 1 ] && sudo sh -c 'echo on > /sys/devices/system/cpu/smt/control' 2>/dev/null || true
+}
 trap cleanup EXIT
 SUDO=""; [ "$(id -u)" = 0 ] || SUDO="sudo"
 # Run the harness AS THE INVOKING USER (do NOT wrap the whole thing in sudo).  The build + QEMU
 # then run as the plain user — no privilege-drop, which is exactly what broke the build (dropping
 # to the user via sudo -u / runuser mangled the CPIO step's stdin).  Only the sysfs knobs need
-# root, so cache creds once here (prompts for the password the first time, in a terminal).
-[ "$(id -u)" = 0 ] || sudo -v 2>/dev/null || true
+# root; the public entry has already prompted on its controlling terminal.
+[ "$(id -u)" = 0 ] || sudo -n -v 2>/dev/null || true
 if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then
   $SUDO sh -c 'for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > "$g" 2>/dev/null; done' && echo "[knobs] governor=performance"
   $SUDO sh -c 'echo 1 > /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null' && echo "[knobs] turbo OFF" || echo "[knobs] (no intel_pstate; AMD: disable boost via cpupower)"
@@ -162,9 +169,6 @@ if [ "$DO_GUEST" = 1 ]; then
     exit 4
   fi
   ensure_owned build                          # repair any root-owned artifacts a prior root run left
-  cp src/sotshell/main.c "$OUT/sh.bak"        # backup (root → $OUT, world-readable for the as_user restore)
-  as_user perl -0pi -e 's/(static const char \*demo_commands\[\] = \{\n)/$1        "ubench",  \/* BAREMETAL-T5 *\/\n/' src/sotshell/main.c
-  grep -q BAREMETAL-T5 src/sotshell/main.c || { echo "ERROR injecting ubench demo" >&2; exit 1; }
   # An interrupted CPIO step (the children_archive build) leaves a stray binary in this temp dir,
   # after which EVERY later build dies at `rmdir: temp_children_archive.o: Directory not empty`.
   # rm -rf it so a prior Ctrl-C can't poison the next build.
@@ -174,14 +178,16 @@ if [ "$DO_GUEST" = 1 ]; then
         build/images/kernel-x86_64-pc99 build/images/sotOs-root-image-x86_64-pc99
   # </dev/null: under a tmux pane the image-pack step (binstore/sysroot) blocks reading the tty
   # stdin and hangs at "[N/M] Generating images/…" forever — detach stdin so it can't.
-  as_user just build </dev/null > "$OUT/guest-build.log" 2>&1 || { echo "BUILD FAILED ($OUT/guest-build.log)" >&2; exit 1; }
-  as_user cp "$OUT/sh.bak" src/sotshell/main.c
+  as_user SOTOS_DEMO_SCENARIO=ubench just build </dev/null > "$OUT/guest-build.log" 2>&1 || { echo "BUILD FAILED ($OUT/guest-build.log)" >&2; exit 1; }
   # Run the guest QEMU as $SUDO_USER with stdin detached — exactly like the working soak QEMU.
   # As ROOT with an inherited (tmux) tty on `-serial stdio` it produced 0 bytes for the whole
   # 240s timeout; as the user + </dev/null it boots and emits [ubench] fine.  NO mem-lock: it
   # needs root (unlimited RLIMIT_MEMLOCK) which we no longer have here, and core isolation
   # (isolcpus + nohz_full + pin + SMT-off + governor=perf) already gives measurement stability.
-  as_user taskset -c "$PIN_CORES" timeout 240 qemu-system-x86_64 -m 4096 -display none -serial stdio \
+  as_user taskset -c "$PIN_CORES" python3 tools/run/qemu.py --timeout 240 \
+    --record "$OUT/qemu.json" --image build/images/kernel-x86_64-pc99 \
+    --image build/images/sotOs-root-image-x86_64-pc99 --image build/images/sotfs.img -- \
+    qemu-system-x86_64 -m 4096 -display none -serial stdio \
     -enable-kvm -cpu host \
     -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
     -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
@@ -199,7 +205,12 @@ if [ "$DO_SOAK" = 1 ]; then
   # Pin the soak (its per-boot QEMU) to the isolated cores too — like T5 — so host noise
   # on other cores can't perturb it (it ran UNPINNED before, which let stray host activity
   # SIGHUP/starve its QEMU mid-run).
-  as_user "DURATION=${SOAK_DURATION:-1800}" taskset -c "$PIN_CORES" scripts/v1.5-endurance-run.sh </dev/null > "$OUT/soak.log" 2>&1 || true
+  # This child is covered by the parent's build lock and process supervision.
+  # Give it a distinct bundle/runtime; do not reacquire the lock recursively.
+  as_user mkdir -- "$OUT/soak" "$GATE_RUNTIME/soak"
+  as_user "SOTOS_GATE_ACTIVE=endurance" "SOTOS_GATE_DIR=$OUT/soak" \
+    "SOTOS_GATE_RUNTIME=$GATE_RUNTIME/soak" "DURATION=${SOAK_DURATION:-1800}" \
+    taskset -c "$PIN_CORES" bash scripts/v1.5-endurance-run.sh </dev/null > "$OUT/soak.log" 2>&1 || true
   grep -aE 'boot [0-9]+ done|ENDURANCE|slope|survivors=' "$OUT/soak.log" | tail -6 | sed 's/^/  /' | tee -a "$SUM"
   echo | tee -a "$SUM"
 fi

@@ -1,0 +1,57 @@
+# Estado actual
+
+Último corte de ejecución: **2026-09-05**. Base
+`3422f6fbdb15f15cb26f55f1c10e341eaee61a4f` con las correcciones locales descritas
+en la [nota de mantenimiento](../evidence/maintenance-closure-2026-09-05.md).
+Este documento es la entrada de estado; las cifras detalladas viven en sus
+reportes y no se convierten en resultados de commits posteriores por copiarse.
+
+## Validado en este corte
+
+- Reclaim: 50 ciclos, entrega única de cada salida y ventana MMAP estable;
+  [reporte y hash](../evidence/reap-resource-single-operation.md).
+- Canary y pledge: contadores separados por arranque/proceso y observación
+  de hijos reiniciada; [alcance de las pruebas](../evidence/maintenance-closure-2026-09-05.md).
+- Fixtures: 24 comandos completados en un mismo arranque operador.
+- Combo: cliente SSH, sesión, escritura aislada y evento LIVE correlacionados,
+  con **PASS en la PC del viaje** y legibilidad confirmada por el usuario.
+- Correcciones de finalización virtio, memoria y PID de zombies, con regresiones
+  host específicas. El alcance de esos tests no equivale a toda la semántica Linux.
+
+El [paper reconciliado](../paper/sotos-paper-reconciled.md) distingue resultados
+actuales e históricos. El [catálogo](../papers/README.md) conserva los artículos
+de componentes y verificación como publicaciones diferentes.
+
+## Pendientes abiertos
+
+| ID | Pendiente | Condición de cierre |
+| --- | --- | --- |
+| M-SERIAL | Framing y atribución del serial; porcentaje histórico no recuperado de forma general | Canal/registro inequívoco con pruebas de intercalado, pérdida, truncado y escritores; conservar el crudo y no promover reconstrucciones a PASS |
+| M-BLK | Causa exacta del timeout de escritura histórico | Reproducción que discrimine la causa; los arreglos del contrato de completion no prueban retroactivamente ese incidente |
+| M-FULL | Fallo histórico de arranque de fixtures bajo FULL | Campaña de arranques independientes con configuración, intervalos y resultado de cada intento |
+| M-TAGS | Tags que se publicarán en origin | Selección del propietario; no se ha publicado ninguno en esta tarea |
+
+Wait por grupos, el límite de la cola de salidas, una medición vfork guest
+independiente y los demás límites de compatibilidad conservan su alcance en
+la nota de mantenimiento y [known-gaps](../known-gaps.md). Esta tabla identifica
+los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
+
+## Trabajo de organización
+
+El [plan](../plans/repository-cleanup.md) está aceptado para ejecución. Se
+implementaron inventario, recuperación y navegación documental. El piloto de
+sotShell separa el catálogo headless y fija estilo/pruebas para catálogo e
+historial. Siete gates seleccionan ahora escenarios de build sin editar
+fuentes; se comprobó su equivalencia en LEAN/FULL y un arranque real de bbsh
+sobre copia privada del disco. El ejecutable quedó restaurado a default LEAN.
+Siete gates comparten ahora supervisor y evidencia por ejecución, con **50/50
+suites host aprobadas** en el último lote. Endurance
+retiene cada arranque; fidelity conserva referencias; bare metal mantiene
+afinidad y comparte el bloqueo con su soak interno. El ensayo bbsh anterior
+pasó sobre imágenes preparadas en un árbol aislado; el nuevo ensayo corto
+comprobó tres arranques/cierres de QEMU y conservó el FAIL esperado de endurance
+al truncar el soak. El runtime temporal usa `/tmp` de Linux para que los FIFOs
+funcionen cuando la evidencia se guarda en el disco Windows de WSL.
+Estos lotes mantienen abiertos los pendientes funcionales bajo el tratamiento
+acotado de R0 registrado en el plan; no equivalen a una campaña FULL.
+El progreso se registra en [estado de la limpieza](repository-cleanup.md).

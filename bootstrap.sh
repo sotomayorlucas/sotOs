@@ -58,6 +58,8 @@ if [[ "$PKG" == dnf ]]; then
     DEPS=(
         git make cmake ninja-build
         gcc gcc-c++ binutils-devel
+        # Host C module tests use AddressSanitizer and UndefinedBehaviorSanitizer.
+        libasan libubsan
         python3 python3-pip
         libxml2-devel
         qemu-system-x86 xorriso syslinux
@@ -86,7 +88,7 @@ else
     DEPS=(
         git make cmake ninja-build
         gcc g++ binutils-dev
-        python3 python3-pip
+        python3 python3-pip python3-venv
         libxml2-dev libxml2-utils
         qemu-system-x86 xorriso syslinux
         findutils procps

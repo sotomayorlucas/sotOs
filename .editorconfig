@@ -19,3 +19,26 @@ indent_size = 2
 [*.{tla,cfg}]
 indent_style = space
 indent_size = 4
+
+[*.py]
+indent_style = space
+indent_size = 4
+
+[*.sh]
+indent_style = space
+indent_size = 4
+
+[justfile]
+indent_style = space
+indent_size = 4
+
+# C pilot; other modules keep their local convention until adopted.
+[src/sotshell/{demo,history}.{c,h}]
+indent_style = tab
+indent_size = 8
+tab_width = 8
+
+[tests/host/sotshell/*.c]
+indent_style = tab
+indent_size = 8
+tab_width = 8

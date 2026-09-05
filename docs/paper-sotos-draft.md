@@ -1,3 +1,5 @@
+> **Borrador histórico, conservado para comparación (2026-09-05).** La fuente canónica es [sotos-paper-reconciled.md](paper/sotos-paper-reconciled.md). Sus límites y evidencia prevalecen sobre las afirmaciones desactualizadas de este cuerpo. Véase [la nota de reconciliación](paper/RECONCILIATION.md).
+
 # sotOs: un Host de Engaño con Seguridad por Capacidades sobre seL4 — Fidelidad de ABI Linux y Hospedaje de Wine para Honeypots de Alta Interacción
 
 > **Borrador** — estructura y estilo según el template JAIIO/ES (`Graph_Hunter_JAIIO_ES`).

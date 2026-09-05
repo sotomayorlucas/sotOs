@@ -88,6 +88,12 @@ jobs:
       - name: Install just
         uses: extractions/setup-just@v2
 
+      - name: Check adopted C format (clang-format 18.1.8)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sotos-format"
+          "$RUNNER_TEMP/sotos-format/bin/python" -m pip install -r tools/repo/requirements-format.txt
+          CLANG_FORMAT="$RUNNER_TEMP/sotos-format/bin/clang-format" just format-check
+
       # ----------------------------------------------------------------
       # Host tests first: they need no build output, they take seconds, and a
       # failure here is far easier to read than one buried in a ninja log.

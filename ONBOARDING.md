@@ -4,9 +4,10 @@ Welcome. This guide gets you from `git clone` to a green smoke run
 in about thirty minutes, and then points you at the right files to
 make your first real contribution.
 
-If you have read the project `README.md` (now the unified project
-document — what sotOs is, the architecture, the milestone lines, build
-& validation) you can skim section 1.
+The [README](README.md) is the short project entry point. Start with
+[CONTRIBUTING](CONTRIBUTING.md) for the current workflow and the
+[documentation index](docs/README.md) for architecture, evidence and papers.
+This guide contains the longer environment and development walkthrough.
 
 ---
 
@@ -22,12 +23,11 @@ decides whether the binary sees real state (Tier 0), silenced
 writes (Tier 1 · Silenced Mode), or anomaly-installed canary content
 (Tier 2 · isolated-write path).
 
-The killer feature is the asymmetry · **the binary cannot tell
-which tier it is in; the privileged sotShell operator can.** This
-asymmetry holds at the capability layer, not at user-space, which
-is what distinguishes sotOs from canary-files / honeypot tools that
-a determined attacker can detect. The deception is built into the
-OS, not bolted on top.
+The operator and guest have different views. The operator can inspect policy
+and observations outside the guest's ABI view. Whether a particular probe can
+distinguish that guest view is an empirical question: consult the
+[current state and limits](docs/status/current.md), rather than assuming
+universal indistinguishability from capability isolation alone.
 
 This is BASE4 Security R&D · designed for red / blue / threat-intel
 teams that need a transparent-deception runtime they can audit line
@@ -35,22 +35,12 @@ by line.
 
 ### Current status
 
-The L1-L10 "killer-feature" roadmap below is long done. The project
-now ships along **two milestone lines on `main`** (full detail in
-`README.md` → *The milestone lines*):
-
-- **`v1.x` deception-host** — prove it *deceives / contains / endures*:
-  TLS 1.2/1.3 byte-exact JA3S/JA4S vs nginx + real SSH transport
-  (v1.0-v1.3), the **`v1.4` labyrinth** adversarial campaign, and the
-  **`v1.5` 24h-real-KVM endurance** harness (OPENED · smoke-validated).
-- **`v2.x` compatibility-host** — run real unmodified software with no
-  special-casing: DOOM / SDL2 / **GTK3 over a real Wayland compositor**
-  (`v2.4-compat-host`).
-
-So the L1-L10 smoke (§5) is the *bring-up* gate; the deeper proof lives
-in the gate battery + validation runners (also §5). Terminology was
-neutralized along the way (`ghost→silenced`, `phantom→synth`,
-`sentinel→anomaly`, … · see `docs/terminology.md`).
+The maintained entry point is [current status](docs/status/current.md), with
+links to dated executions and open issues. Older milestone lines in this guide
+describe the route by which features were added; they do not identify the
+current branch or validate a later image. The gate battery and validation
+runners in section 5 retain their individual scopes. Historical names are
+explained in [terminology](docs/terminology.md).
 
 ---
 

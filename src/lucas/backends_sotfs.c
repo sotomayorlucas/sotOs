@@ -1097,15 +1097,19 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 return -13; /* -EACCES · shell will report "Permission denied" */
             }
             if (session_create) {
+                /* The backend receives mount-relative paths. Keep the mount
+                 * prefix in operator evidence so /etc and /tmp cannot alias. */
+                char evidence_path[SOTFS_MAX_NAME * 2];
+                const char *display_path = wal_qualify(root, path, evidence_path, sizeof(evidence_path));
                 printf("[isolated] pid=%d tier=2 sess=%u · sotfs create %s → session upper (tagged, base intact)\n",
-                       caller->synthetic_pid, caller->cow_session, path);
+                       caller->synthetic_pid, caller->cow_session, display_path);
                 /* TODO(apk-fs P4/C5): trace_emit_isolated_write_drop renders as
                  * "write denied" on the operator dashboard, but this path is a
                  * SUCCESSFUL contained create, not a drop.  Re-emit as the proper
                  * PACKAGE_INSTALL/contained-create IOC when C5 lands; for now we
                  * keep this so the create stays observable in the trace. */
                 trace_emit_isolated_write_drop(caller->slot_index,
-                                               (uint32_t)caller->synthetic_pid, path);
+                                               (uint32_t)caller->synthetic_pid, display_path);
             }
             if (fpersist_override) {
                 printf("[mirror+fpersist] pid=%d tier=2 · %s · F_persistence override · proceeding with create\n",

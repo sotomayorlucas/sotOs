@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "description": "Captured from the seven pre-R4 Perl transforms; migration baseline, not generated from demo-scenarios.json.",
+  "catalog_sha256": {
+    "LEAN": "99f581e1cdcc55571811950334e6a0e1af76dbb327918564382d4ba2ceaed560",
+    "FULL": "6e32d9aec928a973693935e7ae0437f5e080825ac7e3047db122db61a1493138"
+  },
+  "tools": {
+    "tools/bbsh-gate.sh": {
+      "scenario": "bbsh",
+      "prefix": [
+        "bbsh"
+      ],
+      "legacy_script_sha256": "17eb9f3e49be83e200988fd9da9b57e4d7e4090a72c30d21a0dc14a5a5737036"
+    },
+    "tools/ls-churn-oom-gate.sh": {
+      "scenario": "bbsh",
+      "prefix": [
+        "bbsh"
+      ],
+      "legacy_script_sha256": "3652eb50d355c7950a07adc95fd70a259d10aa062b7855e2a2940a835e30040f"
+    },
+    "tools/mmap-leak-gate.sh": {
+      "scenario": "mmap-leak",
+      "prefix": [
+        "leak-probe",
+        "mcap-probe"
+      ],
+      "legacy_script_sha256": "842374815cbd55ac36aa7939fe905bdf2ac0a67cb84f147b9dd0659b804bd72b"
+    },
+    "tools/orch-vspace-leak-gate.sh": {
+      "scenario": "vspace-churn",
+      "prefix": [
+        "vspace-churn"
+      ],
+      "legacy_script_sha256": "1153dcea40550cd6c692d25533a66fd09adea97eb1634297a2e5c8d4730d0e7e"
+    },
+    "scripts/v1.5-endurance-run.sh": {
+      "scenario": "soak",
+      "prefix": [
+        "soak"
+      ],
+      "legacy_script_sha256": "7bd8feaabadefc76ff91b8d176ef7b216c7059aa703ff66a0035e77d77e40ffd"
+    },
+    "tools/eval/baremetal-rerun.sh": {
+      "scenario": "ubench",
+      "prefix": [
+        "ubench"
+      ],
+      "legacy_script_sha256": "93a11046f15bcc47146dc12363241c663b67ca08c829a9d039f335f0ed02e1c7"
+    },
+    "tools/fidelity/fidelity-diff.sh": {
+      "scenario": "fidelity",
+      "prefix": [
+        "echo @FP-uname; uname -a; echo @FP-osrel; cat /etc/os-release; echo @FP-alpinerel; cat /etc/alpine-release; echo @FP-nproc; nproc; echo @FP-cpu; cat /proc/cpuinfo; echo @FP-mem; cat /proc/meminfo; echo @FP-kver; cat /proc/version; echo @FP-sysrel; cat /sys/kernel/osrelease; echo @FP-id; id; echo @FP-END"
+      ],
+      "legacy_script_sha256": "726c2e2e0bbbd91636a17f6cbd0bd0a4eee219ac67a31c9186ef9139d92f00cc"
+    }
+  }
+}

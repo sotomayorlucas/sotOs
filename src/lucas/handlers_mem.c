@@ -1265,6 +1265,53 @@ static void lucas_free_reclaimed_reservations(lucas_state_t *st,
     }
 }
 
+/* Return the unused mmap tail to the address allocator.  A reservation may
+ * have no frames (lazy files / Wine / guards), and fork copies can have frames
+ * WITHOUT reservations, so neither bookkeeping source is sufficient alone.
+ * Keep the highest reservation end plus its guard, then inspect actual caps
+ * above it.  Bound the walk to 4096 pages per munmap: a malicious sparse window
+ * cannot turn this reclaim into an unbounded orch stall. */
+static void lucas_mmap_trim_tail(lucas_state_t *st)
+{
+    const uintptr_t page = 4096;
+    uintptr_t old = st->mmap_high_water, floor = LUCAS_MMAP_BASE;
+    if (old <= floor || old > LUCAS_SHM_POOL_BASE) return;
+    sel4utils_alloc_data_t *data =
+        (sel4utils_alloc_data_t *)st->client_vspace_abs.data;
+    if (!data) return;
+
+    for (sel4utils_res_t *r = data->reservation_head; r; r = r->next) {
+        if (r->start >= old || r->end <= LUCAS_MMAP_BASE) continue;
+        uintptr_t end = r->end >= old - page ? old : r->end + page;
+        if (end > floor) floor = end;
+    }
+    for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
+        const lucas_lazy_region_t *r = &st->lazy_regions[i];
+        if (!r->in_use || r->vstart >= old || r->vend <= LUCAS_MMAP_BASE) continue;
+        uintptr_t end = r->vend >= old - page ? old : r->vend + page;
+        if (end > floor) floor = end;
+    }
+    for (int i = 0; i < LUCAS_MAX_RESV_REGIONS; ++i) {
+        const struct lucas_resv_region *r = &st->resv_regions[i];
+        if (!r->in_use || r->vstart >= old || r->vend <= LUCAS_MMAP_BASE) continue;
+        uintptr_t end = r->vend >= old - page ? old : r->vend + page;
+        if (end > floor) floor = end;
+    }
+
+    uintptr_t va = old - page;
+    for (unsigned scanned = 0; va >= floor && scanned < 4096; ++scanned) {
+        /* Check the old guard too: MAP_FIXED can have populated it. */
+        if (vspace_get_cap(&st->client_vspace_abs, (void *)va) != seL4_CapNull)
+            break;
+        va -= page;
+    }
+    /* va is the last occupied/unexamined page; keep its guard. */
+    uintptr_t cursor = va < floor ? floor : va + 2 * page;
+    if (cursor > old) cursor = old;
+    if (cursor < floor) cursor = floor;
+    st->mmap_high_water = cursor;
+}
+
 int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     st->munmap_calls++;
@@ -1380,6 +1427,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * so the python/pip mmap→munmap→mmap churn doesn't grow the vspace book-keeping
      * unbounded even though the frame reclaim above works. */
     lucas_free_reclaimed_reservations(st, start, end);
+    lucas_mmap_trim_tail(st);
     if (recycled)
         printf("[munmap] pid=%d · reclaimed %d frame(s) [0x%lx..0x%lx)\n",
                st->synthetic_pid, recycled, (unsigned long)start, (unsigned long)end);

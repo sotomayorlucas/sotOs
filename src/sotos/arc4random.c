@@ -25,7 +25,6 @@
  *   - No rekey-on-fork via MAP_INHERIT_ZERO (orch controls fork).
  *   - No /dev/urandom fallback; seed is supplied explicitly via
  *     sotos_arc4random_init().  Caller MUST seed before consuming.
- *   - No automatic rekey after 1.6 MB output (TODO: sotFS-η-grade rekey).
  *   - Uses __builtin_memcpy / __builtin_memset to avoid libc dependency.
  */
 
@@ -35,9 +34,10 @@
 #define KEYSZ   32
 #define IVSZ     8
 #define BLOCKSZ 64
+#define RSREKEYBYTES 1600000
 /* sotOs L4: 4 * BLOCKSZ = 256 bytes.  Keeps BSS footprint minimal while
  * still amortising chacha_encrypt_bytes() calls.  Upstream OpenBSD uses
- * 16 * BLOCKSZ (1024 bytes); increase when sotFS-η rekey lands. */
+ * 16 * BLOCKSZ (1024 bytes). */
 #define RSBUFSZ (4 * BLOCKSZ)   /* 256 bytes per refill */
 
 /* Static state — single-threaded orch, no locks needed. */
@@ -86,11 +86,10 @@ _rs_stir(const uint8_t *buf, size_t n)
 }
 
 static void
-_rs_stir_if_needed(size_t len)
+_rs_stir_if_needed(void)
 {
-    /* TODO (sotFS-η): rekey every 1.6 MB to limit key exposure.
-     * For L4-grade single-boot orch, one-time seed is sufficient. */
-    (void)len;
+    if (rs_count >= RSREKEYBYTES)
+        _rs_rekey((void *)0, 0);
 }
 
 static void
@@ -99,24 +98,23 @@ _rs_random_buf(void *_buf, size_t n)
     uint8_t *buf = (uint8_t *)_buf;
     size_t m;
 
-    _rs_stir_if_needed(n);
-
     while (n > 0) {
-        if (rs_have > 0) {
-            m = n < rs_have ? n : rs_have;
-            __builtin_memcpy(buf, rs_buf + sizeof(rs_buf) - rs_have, m);
-            __builtin_memset(rs_buf + sizeof(rs_buf) - rs_have, 0, m);
-            buf     += m;
-            n       -= m;
-            rs_have -= m;
-            rs_count += m;
-        }
+        _rs_stir_if_needed();
         if (rs_have == 0) {
             uint8_t zero[RSBUFSZ];
             __builtin_memset(zero, 0, sizeof(zero));
             chacha_encrypt_bytes(&rs, zero, rs_buf, sizeof(rs_buf));
             rs_have  = sizeof(rs_buf);
         }
+        m = n < rs_have ? n : rs_have;
+        if (m > RSREKEYBYTES - rs_count)
+            m = RSREKEYBYTES - rs_count;
+        __builtin_memcpy(buf, rs_buf + sizeof(rs_buf) - rs_have, m);
+        __builtin_memset(rs_buf + sizeof(rs_buf) - rs_have, 0, m);
+        buf     += m;
+        n       -= m;
+        rs_have -= m;
+        rs_count += m;
     }
 }
 

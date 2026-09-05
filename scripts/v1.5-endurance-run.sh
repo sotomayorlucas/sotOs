@@ -36,8 +36,8 @@
 #   DURATION=86400 NET_CHURN=1 scripts/v1.5-endurance-run.sh
 # Env knobs:
 #   DURATION       wall-clock seconds to sustain        (default 86400 = 24h)
-#   BOOT_TIMEOUT   per-boot budget (soak ~264s + boot)  (default 340)
-#   NET_CHURN      1 = also drive SSH/TLS churn (SOFT)  (default 1)
+#   BOOT_TIMEOUT   per-boot budget (soak ~264s + boot)  (default 360)
+#   NET_CHURN      1 = also drive SSH/TLS churn (SOFT)  (default 0)
 #   SKIP_BUILD     1 = reuse existing build/images/*    (default 0 — fresh build)
 #   EVID_ROOT      evidence bundle parent dir           (default evidence)
 #
@@ -45,11 +45,14 @@
 # lock).  It owns ONLY the QEMU it launches, by PID.  If a QEMU is already
 # running when it starts, it reports BLOCKED and exits without touching it.
 #
-# DO NOT edit src/sotshell/main.c while this is running: with SKIP_BUILD unset the
-# harness temp-edits it (soak-first) and restores it from a snapshot — a concurrent
-# edit would be clobbered by the restore.
+# The soak-first prefix is build-local; this runner does not edit C sources.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" 2>/dev/null || { echo "[v1.5] not in a git repo"; exit 2; }
+
+if [ "${SOTOS_GATE_ACTIVE:-}" != endurance ]; then
+    exec python3 tools/run/gate.py endurance "$@"
+fi
+source tools/run/gate-runtime.sh
 
 DURATION="${DURATION:-86400}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-360}"   # soak-first → [soak] survived ~280s (boot +
@@ -84,10 +87,8 @@ fi
 
 STAMP="$(date -u '+%Y%m%dT%H%M%SZ')"
 GITSHA="$(git rev-parse --short HEAD)"
-EVID="$EVID_ROOT/v1.5-$STAMP-$GITSHA"
-mkdir -p "$EVID/serial" "$EVID/churn"
-RUNLOG="$EVID/run.log"
-exec > >(tee -a "$RUNLOG") 2>&1     # mirror everything to run.log
+EVID="$GATE_DIR"
+mkdir -p "$EVID/serial" "$EVID/churn" "$EVID/qemu" "$EVID/soak"
 
 say(){ echo "[$(date -u '+%H:%M:%SZ')] $*"; }
 num(){ local v="${1//[^0-9]/}"; printf '%s' "${v:-0}"; }   # force a clean integer
@@ -97,38 +98,30 @@ say "  evidence : $EVID"
 say "  duration : ${DURATION}s  ·  per-boot budget : ${BOOT_TIMEOUT}s  ·  net-churn : $NET_CHURN"
 say "  commit   : $GITSHA"
 
-# ---- soak-first source temp-edit + cleanup trap (mirrors tools/bbsh-gate.sh) ---
-# The headless auto-demo does NOT reach the soak on its own — slow graphical demos
-# and a captive interactive `bbsh` precede it (the latter a v1.0-rc1 stray, fixed
-# separately).  So promote "soak" to the FIRST demo command (a LOCAL edit reverted
-# right after the build) → every boot runs the 300-spawn soak immediately and
-# deterministically.  DeclareRootserver's CPIO does not track the child binary's
-# mtime, so the bundle objects are force-cleaned to make the edit actually land.
-SHELL_SRC=src/sotshell/main.c
-SHELL_BAK="$EVID/sotshell-main.c.v15bak"
-QPID=""
-restore_src(){ [ -f "$SHELL_BAK" ] && cp -f "$SHELL_BAK" "$SHELL_SRC" 2>/dev/null && rm -f "$SHELL_BAK"; }
-cleanup(){ [ -n "$QPID" ] && kill "$QPID" 2>/dev/null; restore_src; }   # only ever our own QEMU
-trap cleanup EXIT INT TERM
+# The soak scenario runs first without altering the source catalog. Keep the
+# existing bundle invalidation below; changing packaging is a separate task.
+CHPID=""
+stop_churn() {
+    if [ -n "$CHPID" ]; then
+        kill "$CHPID" 2>/dev/null || true
+        wait "$CHPID" 2>/dev/null || true
+        CHPID=""
+    fi
+}
+cleanup() { stop_churn; gate_cleanup; }
+trap cleanup EXIT
 
 # ---- preflight: soak-first endurance build + build provenance manifest --------
 if [ "$SKIP_BUILD" != "1" ]; then
-    if ! git diff --quiet -- "$SHELL_SRC" 2>/dev/null; then
-        say "REFUSING · $SHELL_SRC has uncommitted changes (the harness temp-edits it) — commit/stash first"; exit 2
-    fi
-    cp -f "$SHELL_SRC" "$SHELL_BAK"
-    grep -q 'V15-ENDURANCE-TEMP' "$SHELL_SRC" || \
-      perl -0pi -e 's/(static const char \*demo_commands\[\] = \{\n)/$1        "soak",  \/\* V15-ENDURANCE-TEMP · auto-reverted by scripts\/v1.5-endurance-run.sh *\/\n/' "$SHELL_SRC"
-    grep -q 'V15-ENDURANCE-TEMP' "$SHELL_SRC" || { say "failed to insert soak-first demo entry"; restore_src; exit 2; }
-    say "build · soak-first temp-edit + force-clean CPIO bundle + just build (rm sotfs.img → defeat persist-coupling) ..."
+    say "build · soak-first scenario + force-clean CPIO bundle + just build (fresh sotfs.img) ..."
+    gate_archive_disk || { say "cannot preserve the previous disk"; exit 2; }
     rm -f build/projects/sotOs/root/archive.children_archive.o.cpio \
           build/projects/sotOs/root/children_archive.o \
           build/projects/sotOs/root/children_archive.o.S \
           build/projects/sotOs/root/sotOs-root \
-          "$K" "$RD" "$IMG"
-    if ! just build >/dev/null 2>&1; then say "BUILD FAILED — abort"; restore_src; exit 2; fi
-    restore_src   # the soak-first edit is now baked into the image; revert the tree
-    say "build OK (soak-first image built; source reverted clean)"
+          "$K" "$RD"
+    if ! SOTOS_DEMO_SCENARIO=soak just build >"$BUILD_LOG" 2>&1; then say "BUILD FAILED — abort"; exit 2; fi
+    say "build OK (soak-first image built; sources unchanged)"
 else
     say "build · SKIP_BUILD=1 → reusing existing build/images/* (MUST already be a soak-first build)"
 fi
@@ -144,7 +137,7 @@ manifest="$EVID/build-manifest.json"
   echo "  \"git_dirty\": $(git diff --quiet 2>/dev/null && echo false || echo true),"
   echo "  \"duration_target_s\": $DURATION,"
   echo "  \"boot_timeout_s\": $BOOT_TIMEOUT,"
-  echo "  \"endurance_build\": \"soak-first (demo_commands[] promotes the 300-spawn soak to run first; source temp-edited then reverted, so the IMAGE hash below reflects the soak-first build while git_sha is the clean tree)\","
+  echo "  \"endurance_build\": \"soak-first requested via SOTOS_DEMO_SCENARIO; SKIP_BUILD reuses caller-provided images\","
   echo "  \"host\": { \"kernel\": \"$(uname -r)\", \"kvm\": true },"
   echo "  \"toolchain\": {"
   echo "    \"gcc\": \"$(gcc -dumpversion 2>/dev/null || echo unknown)\","
@@ -177,14 +170,15 @@ net_churn(){
         sleep 1
     done
     [ "$port_ok" = 1 ] || { echo "net-churn: ports never LISTENed (env-flaky) — skipped" >> "$clog"; return 0; }
-    local ask=/tmp/sotos-v15-askpass.sh
+    local ask="$GATE_RUNTIME/askpass.sh"
     printf '#!/bin/sh\necho hunter2\n' > "$ask"; chmod +x "$ask"
     local tls=0 ssh=0
     while [ -e "/proc/$QPID" ]; do
         # one TLS 1.3 handshake (cycle suites) + one TLS 1.2 fallback
-        printf 'GET / HTTP/1.0\r\n\r\n' | timeout 8 openssl s_client -tls1_3 -connect 127.0.0.1:$TLS_PORT -ign_eof >>"$clog" 2>&1 && tls=$((tls+1)) || true
+        # Keep timeout's clients in the supervisor's process group for cleanup.
+        printf 'GET / HTTP/1.0\r\n\r\n' | timeout --foreground 8 openssl s_client -tls1_3 -connect 127.0.0.1:$TLS_PORT -ign_eof >>"$clog" 2>&1 && tls=$((tls+1)) || true
         # one SSH login + tiny recon (SOFT — may bail in-sandbox)
-        printf 'id\nuname -a\nexit\n' | timeout 30 env SSH_ASKPASS="$ask" SSH_ASKPASS_REQUIRE=force \
+        printf 'id\nuname -a\nexit\n' | timeout --foreground 30 env SSH_ASKPASS="$ask" SSH_ASKPASS_REQUIRE=force \
             ssh -tt -p $SSH_PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o PreferredAuthentications=password -o PubkeyAuthentication=no \
             -o NumberOfPasswordPrompts=3 -o ConnectTimeout=10 root@127.0.0.1 >>"$clog" 2>&1 && ssh=$((ssh+1)) || true
@@ -204,20 +198,24 @@ while [ "$(date +%s)" -lt "$END" ]; do
     b_start=$(date +%s)
     say "---- boot $boot · elapsed $((b_start-START))s / ${DURATION}s · faults-so-far $total_faults ----"
 
-    # Launch OUR qemu directly (no `timeout` wrapper — killing the wrapper did not
-    # reliably reap the child).  We track the qemu PID and enforce the per-boot
-    # deadline + teardown ourselves.
-    qemu-system-x86_64 \
+    # The campaign owns its marker/deadline; the supervisor owns teardown.
+    GATE_QEMU_RECORD="$EVID/qemu/boot-$bn.json" GATE_QEMU_GRACE=15 \
+      gate_start_qemu caller \
         -m 4096 -display none -serial stdio -enable-kvm -cpu host \
         -kernel "$K" -initrd "$RD" \
         -drive file="$IMG",format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
         -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::${SSH_PORT}-:22,hostfwd=tcp::${TLS_PORT}-:443 \
         -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
-        < /dev/null > "$slog" 2>&1 &
-    QPID=$!
+        < /dev/null > "$slog" 2>&1
 
     CHPID=""
-    [ "$NET_CHURN" = 1 ] && { net_churn "$slog" "$clog" & CHPID=$!; }
+    if [ "$NET_CHURN" = 1 ]; then
+        export -f net_churn
+        export QPID SSH_PORT TLS_PORT GATE_RUNTIME
+        python3 tools/run/qemu.py --record "$EVID/qemu/boot-$bn-churn.json" -- \
+            bash -c 'net_churn "$@"' _ "$slog" "$clog" </dev/null &
+        CHPID=$!
+    fi
 
     # wait for the soak to finish ([soak] survived / POWEROFF) or the per-boot
     # deadline, then tear OUR qemu down by PID (SIGTERM → grace → SIGKILL) and
@@ -228,11 +226,8 @@ while [ "$(date +%s)" -lt "$END" ]; do
         [ "$(date +%s)" -ge "$b_deadline" ] && break
         sleep 2
     done
-    [ -n "$CHPID" ] && { kill "$CHPID" 2>/dev/null; wait "$CHPID" 2>/dev/null; }
-    kill "$QPID" 2>/dev/null
-    for _ in $(seq 1 15); do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done
-    kill -0 "$QPID" 2>/dev/null && kill -9 "$QPID" 2>/dev/null
-    wait "$QPID" 2>/dev/null; QPID=""
+    stop_churn
+    gate_stop_qemu
     b_end=$(date +%s); b_dur=$((b_end-b_start))
     [ "$b_dur" -gt "$longest_boot" ] && longest_boot=$b_dur
 
@@ -269,7 +264,7 @@ while [ "$(date +%s)" -lt "$END" ]; do
     # (a timing hiccup, not a leak) and does not count against the drift gate.
     sgate="n/a"
     if [ "$reached" = 1 ] && LC_ALL=C grep -qa '\[stats\]' "$slog"; then
-        if bash scripts/soak.sh "$slog" >/dev/null 2>&1; then sgate="PASS"; gate_pass=$((gate_pass+1)); else sgate="FAIL"; gate_fail=$((gate_fail+1)); fi
+        if SOAK_REPORT="$EVID/soak/boot-$bn.txt" bash scripts/soak.sh "$slog" >/dev/null 2>&1; then sgate="PASS"; gate_pass=$((gate_pass+1)); else sgate="FAIL"; gate_fail=$((gate_fail+1)); fi
     fi
 
     echo "$boot,$b_start,$b_end,$b_dur,$survivors,$reaps,$bf,$sgate,$reached" >> "$RESTARTS"

@@ -25,6 +25,7 @@ SCOPE
 import re
 import sys
 from pathlib import Path
+from repo.inventory import documentation_paths
 
 ROOT = Path(__file__).resolve().parent.parent
 # Historical by design -- see docs/terminology.md, "Historical docs and
@@ -50,9 +51,7 @@ def resolve(name: str) -> bool:
 
 
 def main() -> int:
-    docs = [p for p in ROOT.rglob("*.md")
-            if "build" not in p.parts and p.name not in EXCLUDE
-            and "external" not in p.parts]
+    docs = list(documentation_paths(ROOT, EXCLUDE))
     missing, checked = [], 0
     for doc in docs:
         text = doc.read_text(encoding="utf-8", errors="replace")

@@ -14,7 +14,7 @@
 #      This gate drives a raw-syscall fixture (tools/eval/leak-probe/
 #      vspace_probe.bin · >512 scattered MAP_FIXED regions) in a churn of
 #      VSPACE_CHURN_N spawn→reap boxes via the committed operator command
-#      `vspace-churn` (temporarily prepended to the demo · reverted on exit), and
+#      `vspace-churn` (selected as the build scenario), and
 #      asserts on the per-spawn `[stats] … root_pages=N` heartbeat:
 #        (#6a) the overflow path actually fires headless:
 #              `[orch] new_pages: … bookkeeping window full · orch_vka fallback`
@@ -31,9 +31,13 @@ set -uo pipefail
 export LC_ALL=C
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
-SLOG=/tmp/sotos-orch-vspace-serial.log
-SHELL_SRC=src/sotshell/main.c
-QPID=""
+# Keep the published command; the common runner owns evidence and processes.
+if [ "${SOTOS_GATE_ACTIVE:-}" != "orch-vspace" ]; then
+  exec python3 tools/run/gate.py orch-vspace "$@"
+fi
+source tools/run/gate-runtime.sh
+
+SLOG="$GATE_DIR/serial.log"
 THRESH="${THRESH:-256}"        # max tolerated root_pages spread across the churn
 
 # --- operator-QEMU guard (NO pkill · it holds the sotfs.img write lock) -------
@@ -48,25 +52,12 @@ if [ ! -w /dev/kvm ]; then
   exit 3
 fi
 
-cleanup() {
-  [ -n "${QPID:-}" ] && kill "$QPID" 2>/dev/null
-  [ -n "${QPID:-}" ] && wait "$QPID" 2>/dev/null
-  # SURGICAL revert · delete ONLY our inserted GATE-TEMP line.
-  perl -ni -e 'print unless /auto-reverted by tools\/orch-vspace-leak-gate\.sh/' "$SHELL_SRC" 2>/dev/null
-}
-trap cleanup EXIT
 
-# --- temporarily prepend `vspace-churn` to demo_commands[] (reverted on exit) --
-if ! grep -q 'auto-reverted by tools/orch-vspace-leak-gate.sh' "$SHELL_SRC"; then
-  perl -0pi -e 's/(static const char \*demo_commands\[\] = \{\n)/$1        "vspace-churn",   \/\* GATE-TEMP · auto-reverted by tools\/orch-vspace-leak-gate.sh *\/\n/' "$SHELL_SRC"
-fi
-grep -q 'auto-reverted by tools/orch-vspace-leak-gate.sh' "$SHELL_SRC" \
-  || { echo "[orch-vspace-gate] FAILED to insert vspace-churn demo entry"; exit 2; }
 
-echo "[orch-vspace-gate] rebuilding (fresh sotfs.img → defeat stale rwbinstore)…"
-rm -f build/images/sotfs.img
-just build </dev/null >/tmp/sotos-orch-vspace-build.log 2>&1 \
-  || { echo "[orch-vspace-gate] BLOCKED: build failed"; tail -20 /tmp/sotos-orch-vspace-build.log; exit 2; }
+echo "[orch-vspace-gate] rebuilding (previous disk retained; fresh binstore)…"
+gate_archive_disk || { echo "[gate] cannot preserve the previous disk"; exit 2; }
+SOTOS_DEMO_SCENARIO=vspace-churn just build </dev/null >"$BUILD_LOG" 2>&1 \
+  || { echo "[orch-vspace-gate] BLOCKED: build failed"; tail -20 "$BUILD_LOG"; exit 2; }
 
 for t in build/images/kernel-x86_64-pc99 build/images/sotOs-root-image-x86_64-pc99 build/images/sotfs.img; do
   [ -f "$t" ] || { echo "[orch-vspace-gate] missing $t after build"; exit 2; }
@@ -76,7 +67,7 @@ done
 TIMEOUT="${TIMEOUT:-600}"
 
 echo "[orch-vspace-gate] booting headless (serial → $SLOG, timeout=${TIMEOUT}s)…"
-timeout "$TIMEOUT" qemu-system-x86_64 \
+gate_start_qemu "$TIMEOUT" \
   -m 4096 -display none -vga none -serial "file:${SLOG}" -enable-kvm -cpu host \
   -kernel build/images/kernel-x86_64-pc99 \
   -initrd build/images/sotOs-root-image-x86_64-pc99 \
@@ -84,8 +75,7 @@ timeout "$TIMEOUT" qemu-system-x86_64 \
   -device virtio-blk-pci,drive=sd0 \
   -netdev user,id=net0 \
   -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
-  </dev/null &
-QPID=$!
+  </dev/null >"$GATE_DIR/qemu-stderr.log" 2>&1
 
 DEADLINE=$(( $(date +%s) + TIMEOUT - 10 ))
 while true; do
@@ -95,8 +85,7 @@ while true; do
   sleep 2
 done
 sleep 1
-kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null || true
-QPID=""
+gate_stop_qemu
 
 echo
 echo "=== orch window-overflow fallback-frame reclaim gate (#6) ==="
@@ -198,5 +187,5 @@ echo "       -nostdlib probe (needs the real loader + multiple dynamic targets,"
 echo "       no intervening fork) · left an HONEST stub · see this file's tail."
 echo "       Expected post-fix signal: '[execve] pid=N reclaiming old vspace …'."
 
-echo "(serial: $SLOG · throwaway vspace-churn demo entry auto-reverted)"
+echo "(serial: $SLOG · evidence: $GATE_DIR)"
 exit $fail

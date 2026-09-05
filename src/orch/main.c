@@ -5492,11 +5492,19 @@ int main(int argc, char *argv[]) {
                         } else if (shell_op == ORCH_OP_TRACE_LIVE) {
                             /* MR(0) bits: 1=live drain (serial), 2=render the clean
                              * dashboard feed to the framebuffer, 4=quiet (suppress the
-                             * per-packet/syscall/mmap firehose) — the operator `watch`. */
+                             * per-packet/syscall/mmap firehose), 8=force live text
+                             * to COM1 for a serial operator's `watch`. */
                             seL4_Word m = seL4_GetMR(0);
                             g_trace_live  = (m & 1u) ? 1 : 0;
                             g_trace_to_fb = (m & 2u) ? 1 : 0;
                             g_orch_quiet  = (m & 4u) ? 1 : 0;
+                            extern int com2_present(void);
+                            extern void com2_trace_sink(const char *line);
+                            /* Restore the configured multi-pane route on OFF
+                             * or ordinary `sottrace on`; serial watch overrides
+                             * it only for the duration of that command. */
+                            if (m & 8u) sottrace_set_text_sink(NULL);
+                            else sottrace_set_text_sink(com2_present() ? com2_trace_sink : NULL);
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                             printf("[orch] sottrace live drain %s%s%s\n",
                                    g_trace_live ? "ON" : "OFF",

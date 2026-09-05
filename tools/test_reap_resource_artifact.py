@@ -12,9 +12,9 @@ import sys
 # present, required claim tokens present, digests shaped like SHA-256, and no
 # recorded non-passing verdict.
 #
-# It does NOT verify the run happened, and it CANNOT: the digests reference
-# serial/client logs that the document itself describes as "transient /tmp boot
-# artifacts", so there is nothing in this repository to compare them against.
+# It does NOT verify the run happened: it does not open retained logs or
+# compare their digests. Logs may exist locally outside tracked source, but
+# this lint does not inspect them.
 # A document asserting a PASS it never earned passes this check.
 #
 # It was registered in the gate inventory alongside gates that boot the system,
@@ -73,6 +73,5 @@ if re.search(r"residual-critical=[1-9]", text):
     fail("report records non-zero critical residuals")
 
 print("[reap-resource-artifact] DOC-OK: the evidence document is well-formed")
-print("[reap-resource-artifact] NOT VERIFIED: the sha256 fields reference /tmp logs "
-      "that are not retained here, so this says nothing about whether the run "
-      "happened or is reproducible")
+print("[reap-resource-artifact] NOT VERIFIED: this lint does not inspect retained "
+      "logs or compare their hashes; it does not verify execution or reproducibility")

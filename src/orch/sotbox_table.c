@@ -17,6 +17,8 @@
 #include <orch/sotbox.h>
 #include <orch/proto.h>
 #include <sotos/pidrand.h>   /* PIDUNI · synthetic_pid -> display_pid is this map */
+#include <lucas/procd_view.h>
+#include <procd/proc.h>
 #include <orch/arena.h>
 #include <vka/capops.h>
 #include <vka/object.h>      /* P2a · vka_free_object */
@@ -214,6 +216,7 @@ uint32_t sotbox_display_to_synthetic_pid(uint32_t display_pid) {
  * holds both halves (every sotbox records its procd_slot), so this needs no
  * protocol change, no ABI field, and no second writer of a value that must
  * agree with getpid(). Eight iterations, cold path. */
+static uint32_t zombie_display_for_procd(uint32_t slot);
 uint32_t sotbox_display_pid_for_procd_slot(uint32_t procd_slot) {
     if (procd_slot == 0) return 0;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
@@ -221,7 +224,7 @@ uint32_t sotbox_display_pid_for_procd_slot(uint32_t procd_slot) {
         if (st && st->procd_slot == procd_slot)
             return (uint32_t)st->display_pid;
     }
-    return 0;
+    return zombie_display_for_procd(procd_slot);
 }
 
 int64_t sotbox_pid_arg_to_synthetic(int64_t pid) {
@@ -746,7 +749,7 @@ lucas_state_t *sotbox_lookup_by_badge(seL4_Word badge) {
  * eviction is a rare, logged event rather than routine. */
 #define MAX_ZOMBIES 32
 /* parent_pid · the synthetic_pid of the box that forked this child (0 = unknown,
- * matches any waiter).  Recorded so a wait4(-1)/waitpid only reaps a process's
+ * only accepted by the bootstrap selftest). wait4/waitpid only reaps a process's
  * OWN direct children, never a grandchild (Linux semantics).  Without it, a
  * busybox shell's wait4(-1) stole apt-get's `dpkg --print-foreign-architectures`
  * grandchild, hanging `apt-get update` (apt parked on a child reaped by the
@@ -755,9 +758,13 @@ lucas_state_t *sotbox_lookup_by_badge(seL4_Word badge) {
  * dejo de ser puro sobre la ranura. proc_id=0 marca una entrada legada (el
  * selftest REAP_TEST), que se sigue matcheando por pid. */
 static struct { int pid; uint32_t proc_id; int display_pid; int exit_code; int parent_pid;
+                uint32_t parent_proc_id, procd_slot, procd_pid;
                 bool waiting; uint64_t seq; } g_zombies[MAX_ZOMBIES];
 static uint64_t g_zombie_seq      = 0;   /* monotonic insertion order */
 static uint64_t g_zombies_evicted = 0;   /* total oldest-evictions (honest accounting) */
+/* procd can retain a zombie after the bounded wait queue evicts it or its
+ * parent exits. Preserve display identity for the lifetime of that procd slot. */
+static struct { uint32_t pid, display; } g_procd_displays[PROCD_MAX_PROCS];
 
 static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code, int parent_pid);
 
@@ -774,7 +781,7 @@ void sotbox_record_exit_x(lucas_state_t *ex, int parent_pid) {
     zombie_put(ex->synthetic_pid, ex->proc_id, (int)sotbox_pid_display_for(ex),
                ex->exit_code, parent_pid);
     for (int i = 0; i < MAX_ZOMBIES; ++i)
-        if (g_zombies[i].waiting && g_zombies[i].parent_pid == ex->synthetic_pid &&
+        if (g_zombies[i].waiting && g_zombies[i].parent_proc_id == ex->proc_id &&
             g_zombies[i].proc_id != ex->proc_id)
             g_zombies[i].waiting = false;
 }
@@ -801,6 +808,16 @@ static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code
             g_zombies[i].display_pid= display_pid;
             g_zombies[i].exit_code  = exit_code;
             g_zombies[i].parent_pid = parent_pid;
+            lucas_state_t *ex = pid > 0 && pid <= SOTBOX_MAX_SLOTS ? g_slots[pid - 1] : NULL;
+            lucas_proc_view_t pv;
+            g_zombies[i].parent_proc_id = ex && ex->proc_id == proc_id ? ex->parent_proc_id : 0;
+            g_zombies[i].procd_slot = ex && ex->proc_id == proc_id ? ex->procd_slot : 0;
+            g_zombies[i].procd_pid = g_zombies[i].procd_slot &&
+                lucas_proct_load(g_zombies[i].procd_slot, &pv) == 0 && pv.valid ? pv.synthetic_pid : 0;
+            if (g_zombies[i].procd_pid && g_zombies[i].procd_slot < PROCD_MAX_PROCS) {
+                g_procd_displays[g_zombies[i].procd_slot].pid = g_zombies[i].procd_pid;
+                g_procd_displays[g_zombies[i].procd_slot].display = (uint32_t)display_pid;
+            }
             g_zombies[i].waiting    = true;
             g_zombies[i].seq        = ++g_zombie_seq;
             return;
@@ -819,11 +836,40 @@ static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code
     g_zombies[oldest].display_pid= display_pid;
     g_zombies[oldest].exit_code  = exit_code;
     g_zombies[oldest].parent_pid = parent_pid;
+    lucas_state_t *ex = pid > 0 && pid <= SOTBOX_MAX_SLOTS ? g_slots[pid - 1] : NULL;
+    lucas_proc_view_t pv;
+    g_zombies[oldest].parent_proc_id = ex && ex->proc_id == proc_id ? ex->parent_proc_id : 0;
+    g_zombies[oldest].procd_slot = ex && ex->proc_id == proc_id ? ex->procd_slot : 0;
+    g_zombies[oldest].procd_pid = g_zombies[oldest].procd_slot &&
+        lucas_proct_load(g_zombies[oldest].procd_slot, &pv) == 0 && pv.valid ? pv.synthetic_pid : 0;
+    if (g_zombies[oldest].procd_pid && g_zombies[oldest].procd_slot < PROCD_MAX_PROCS) {
+        g_procd_displays[g_zombies[oldest].procd_slot].pid = g_zombies[oldest].procd_pid;
+        g_procd_displays[g_zombies[oldest].procd_slot].display = (uint32_t)display_pid;
+    }
     g_zombies[oldest].waiting    = true;
     g_zombies[oldest].seq        = ++g_zombie_seq;
 }
 
-/* Back-compat shim · unknown parent (matches any waiter). */
+/* Keep the guest PID while procd retains this incarnation, including zombies.
+ * A reused procd slot must never inherit the old display PID. */
+static uint32_t zombie_display_for_procd(uint32_t slot) {
+    lucas_proc_view_t pv;
+    if (!slot || slot >= PROCD_MAX_PROCS || lucas_proct_load(slot, &pv) != 0 || !pv.valid)
+        return 0;
+    return g_procd_displays[slot].pid == pv.synthetic_pid ? g_procd_displays[slot].display : 0;
+}
+
+static bool zombie_owned_by(int i, int caller_pid) {
+    if (caller_pid == 0) return true; /* bootstrap selftest only */
+    if (g_zombies[i].parent_pid != caller_pid) return false;
+    if (!g_zombies[i].proc_id) return true; /* explicit legacy parent */
+    lucas_state_t *caller = caller_pid > 0 && caller_pid <= SOTBOX_MAX_SLOTS
+                          ? g_slots[caller_pid - 1] : NULL;
+    return caller && g_zombies[i].parent_proc_id != 0 &&
+           g_zombies[i].parent_proc_id == caller->proc_id;
+}
+
+/* Back-compat shim: unknown parents are only reapable by the selftest. */
 void sotbox_record_exit(int pid, int exit_code) {
     sotbox_record_exit_p(pid, exit_code, 0);
 }
@@ -915,6 +961,7 @@ int sotbox_dump_zombies(orch_status_entry_t *entries, int max, int start_idx) {
             orch_status_entry_t *e = &entries[start_idx + added];
             e->slot_index = -2;   /* zombie marker */
             e->synthetic_pid   = g_zombies[i].pid;
+            e->display_pid = (uint32_t)g_zombies[i].display_pid;
             e->exit_code  = g_zombies[i].exit_code;
             e->state      = 4;    /* SOTBOX_STATE_EXITED */
             e->tier       = 0;
@@ -925,10 +972,8 @@ int sotbox_dump_zombies(orch_status_entry_t *entries, int max, int start_idx) {
     return added;
 }
 
-/* caller_pid · the synthetic_pid of the wait4 caller.  A zombie is only reapable
- * by its OWN parent (zombie.parent_pid == caller_pid) — or by anyone when the
- * parent is unknown (parent_pid==0, legacy/force-exit) or the caller is unknown
- * (caller_pid==0).  This stops a grandparent's wait4(-1) stealing a grandchild. */
+/* Real waiters must match both the parent's slot and stable process identity.
+ * caller_pid=0 is reserved for the bootstrap reaper selftest. */
 /* 9w · `want` es una IDENTIDAD (proc_id) o -1; una entrada legada (proc_id=0)
  * se matchea por pid. out_display devuelve el display ANOTADO al morir. */
 int sotbox_reap_x(int64_t want, int caller_pid, int *out_exit, int *out_display) {
@@ -939,8 +984,18 @@ int sotbox_reap_x(int64_t want, int caller_pid, int *out_exit, int *out_display)
                                            : ((int64_t)g_zombies[i].pid == want);
             if (!hit) continue;
         }
-        if (caller_pid != 0 && g_zombies[i].parent_pid != 0 &&
-            g_zombies[i].parent_pid != caller_pid) continue;   /* not your child */
+        if (!zombie_owned_by(i, caller_pid)) continue;
+        /* Both immediate and blocked waits announce the exact saved procd
+         * identity, even after the child's runtime slot has been reused. */
+        lucas_state_t *caller = caller_pid > 0 && caller_pid <= SOTBOX_MAX_SLOTS
+                              ? g_slots[caller_pid - 1] : NULL;
+        if (caller && caller->procd_slot && g_zombies[i].procd_pid) {
+            extern int orch_procd_wait(uint32_t, int32_t, int32_t, int32_t *, int32_t *);
+            int32_t pd_pid = 0, pd_status = 0;
+            int rc = orch_procd_wait(caller->procd_slot, (int32_t)g_zombies[i].procd_pid,
+                                    1 /* WNOHANG */, &pd_pid, &pd_status);
+            if (rc < 0) printf("[orch] procd reap announce failed rc=%d\n", rc);
+        }
         *out_exit = g_zombies[i].exit_code;
         if (out_display) *out_display = g_zombies[i].display_pid;
         int got = g_zombies[i].pid;
@@ -958,18 +1013,19 @@ int sotbox_reap(int pid_want, int *out_exit) {
     return sotbox_reap_p(pid_want, 0, out_exit);
 }
 
-/* Returns true if there are any zombies in the reap table that match pid_want
- * OR any living processes in the slot table other than the caller (by slot).
- * Used by wait4 to decide whether to park or return -ECHILD. */
-bool sotbox_has_children(int caller_slot) {
-    /* Check for zombies. */
-    for (int i = 0; i < MAX_ZOMBIES; ++i) {
-        if (g_zombies[i].waiting) return true;
-    }
-    /* Check for living children (any slot != caller_slot that is occupied). */
+/* wait4 only waits for this process's selected direct children. */
+bool sotbox_has_children(int caller_slot, int64_t want) {
+    lucas_state_t *caller = caller_slot >= 0 && caller_slot < SOTBOX_MAX_SLOTS
+                          ? g_slots[caller_slot] : NULL;
+    if (!caller) return false;
+    for (int i = 0; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].waiting && zombie_owned_by(i, caller->synthetic_pid) &&
+            (want == -1 || want == (int64_t)(g_zombies[i].proc_id ? g_zombies[i].proc_id : (uint32_t)g_zombies[i].pid)))
+            return true;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
-        if (i == caller_slot) continue;
-        if (g_slots[i] != NULL) return true;
+        lucas_state_t *child = g_slots[i];
+        if (child && child != caller && child->parent_proc_id == caller->proc_id &&
+            (want == -1 || want == (int64_t)child->proc_id)) return true;
     }
     return false;
 }
@@ -979,7 +1035,7 @@ extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                  const void *src_buf, size_t size);
 
 /*
- * sotbox_try_wakeup_waiter — called by lucas_sys_exit_group when a sotBox exits.
+ * sotbox_try_wakeup_waiter — called after recording a sotBox exit.
  *
  * Iterates the slot table for any sotBox in WAITING_FOR_CHILD state whose
  * waiting_for_pid matches exited_pid (or is -1 = any child).  If found:
@@ -1000,23 +1056,29 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
      * wait4(-1) on its apt-get child, AND apt-get blocked in waitpid(3) on its
      * own `dpkg --print-foreign-architectures` grandchild — must NOT let the
      * SHELL's wildcard wait STEAL apt-get's child (Linux: wait4(-1) reaps only
-     * DIRECT children).  Filter wildcard waiters by parent identity; an exact-pid
-     * waiter is the true parent by definition (only a parent waitpid's its child).
-     * Two passes: exact-pid first, then parent-matched wildcard. */
+     * DIRECT children). Filter wildcard waiters by parent identity; the queue
+     * reap below enforces ownership for exact-pid waits too. Two passes:
+     * exact-pid first, then parent-matched wildcard. */
     for (int pass = 0; pass < 2; ++pass) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = g_slots[i];
         if (!st) continue;
         if (st->state != SOTBOX_STATE_WAITING_FOR_CHILD) continue;
         if (pass == 0) {
-            /* Pass 0 · exact-pid waiters only (the real parent). */
+            /* Pass 0 · exact-pid waiters; queue ownership is checked below. */
             if (st->waiting_for_pid != exited_key) continue;
         } else {
-            /* Pass 1 · wildcard wait4(-1) waiters — but only the genuine parent.
-             * parent_pid==0 (unknown) falls back to legacy any-waiter behaviour. */
+            /* Pass 1 · wildcard wait4(-1); queue ownership remains authoritative. */
             if (st->waiting_for_pid != -1) continue;
             if (parent_pid != 0 && st->synthetic_pid != parent_pid) continue;
         }
+
+        /* A wake is a reap. Claim the queued status before touching the
+         * waiter: this also rejects an exact-pid wait by a non-parent, and a
+         * repeated exit notification after the parent has parked again. */
+        int consumed_exit = 0;
+        if (sotbox_reap_x(exited_key, st->synthetic_pid, &consumed_exit, NULL) < 0)
+            continue;
 
         /* Match · unblock this parent. */
         int wstatus = (exit_code & 0xff) << 8;
@@ -1070,8 +1132,9 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
          * (see lucas_sys_wait4) so a long interactive session isn't SIGKILL'd as
          * a fork bomb after 16 commands. */
         if (st->fork_attempts > 0) st->fork_attempts--;
-        printf("[orch] WAKEUP · sotbox pid=%d reaped child pid=%d code=%d\n",
-               st->synthetic_pid, exited_pid, exit_code);
+        printf("[orch] WAKEUP · sotbox pid=%d reaped child pid=%d code=%d"
+               " child_proc_id=%d child_display=%u\n",
+               st->synthetic_pid, exited_pid, exit_code, exited_key, exited_display);
         return 1;
     }
     }

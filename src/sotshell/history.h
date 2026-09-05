@@ -1,9 +1,6 @@
 /*
- * sotOs · sotShell · v0.7 S1 · command history (RAM-only ring buffer).
- *
- * 32-entry ring buffer.  Up/Down navigation copies entries into the caller's
- * line buffer.  History is not persisted to disk (operator-only · sotShell
- * runs as a native sel4 process with no FS of its own).
+ * Operator command history, held in process-local RAM. Storage is bounded by
+ * the constants below. The caller owns every navigation output buffer.
  */
 
 #ifndef SOTOS_SOTSHELL_HISTORY_H
@@ -22,14 +19,13 @@ void history_add(const char *line);
  * Returns the length on success, -1 if no older entry exists.
  * The cursor is sticky · history_reset() must be called when a new edit
  * begins (i.e. when the user types or hits Enter). */
-int  history_prev(char *out_buf, size_t out_buf_size);
+int history_prev(char *out_buf, size_t out_buf_size);
 
-/* Move the history cursor forward (newer).  Returns length, or -1 once we
- * walk past the most recent entry (in which case out_buf is set to ""). */
-int  history_next(char *out_buf, size_t out_buf_size);
+/* Move toward newer entries. Returns the copied length; moving past the
+ * newest entry returns 0 and writes an empty draft. Invalid buffers return -1. */
+int history_next(char *out_buf, size_t out_buf_size);
 
-/* Reset the navigation cursor to "no history walk in progress".  Called when
- * the user submits a line or starts a fresh edit. */
+/* Reset navigation without clearing stored entries, before a fresh edit. */
 void history_reset(void);
 
 #endif /* SOTOS_SOTSHELL_HISTORY_H */

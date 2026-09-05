@@ -34,6 +34,7 @@ WHAT COUNTS
 import re
 import sys
 from pathlib import Path
+from repo.inventory import documentation_paths
 
 ROOT = Path(__file__).resolve().parent.parent
 DISPATCH = ROOT / "src" / "lucas" / "dispatch.c"
@@ -79,9 +80,7 @@ def main():
     cases, distinct = measure()
     print(f"[syscall-count] dispatch.c - {cases} cases, {distinct} distinct handlers")
 
-    docs = [p for p in ROOT.rglob("*.md")
-            if "external" not in p.parts and "build" not in p.parts
-            and p.name not in EXCLUDE]
+    docs = list(documentation_paths(ROOT, EXCLUDE))
 
     bad, seen = [], 0
     for doc in sorted(docs):

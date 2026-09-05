@@ -453,6 +453,11 @@ int64_t sotbox_fork(lucas_state_t *parent) {
 
     /* --- Step 2: shallow-copy parent state, reset owned caps --- */
     *child = *parent;
+    /* Policy is inherited; observations belong to this new process. Keep
+     * them across exec (same process), but never credit a child with reads or
+     * syscall categories exercised only by its parent. */
+    child->pledge_observed   = 0;
+    child->canary_read_count = 0;
     /* Phase C · the COW-lite session id MUST follow the child so a fork+exec'd
      * vim reads back its own `:w` edits within the SSH session.  The `*child =
      * *parent` above already copies it; this explicit line documents the
@@ -474,6 +479,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->fork_attempts     = 0;      /* do NOT inherit the parent's count (*child=*parent) */
     child->marked_for_teardown            = 0;
     child->parent_slot       = parent->slot_index;
+    child->parent_proc_id    = parent->proc_id;
     child->child_storage_idx = local_idx;
     child->text_owner_slot   = -1;     /* set below iff share_region_ro shares TEXT */
     /* child->vka stays the inherited parent value for now; overwritten below
@@ -984,11 +990,15 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
 
     /* --- Step 2: shallow-copy, reset owned caps — but KEEP the vspace shared. */
     *child = *parent;
+    /* Match fork: inherit policy/session, start this process's census empty. */
+    child->pledge_observed   = 0;
+    child->canary_read_count = 0;
     child->cow_session       = parent->cow_session;   /* Phase C · inherit the SSH overlay session */
     child->arena             = NULL;
     child->fork_attempts     = 0;
     child->marked_for_teardown = 0;
     child->parent_slot       = parent->slot_index;
+    child->parent_proc_id    = parent->proc_id;
     child->child_storage_idx = local_idx;
     child->text_owner_slot   = -1;     /* shares the WHOLE vspace, not a TEXT cap-copy set */
     child->procd_slot        = 0;

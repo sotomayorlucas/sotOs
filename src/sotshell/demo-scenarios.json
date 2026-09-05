@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "scenarios": {
+    "default": {
+      "description": "Normal LEAN/FULL catalog, with no prefixed commands",
+      "prefix": []
+    },
+    "bbsh": {
+      "description": "Interactive canary shell before the unattended catalog",
+      "prefix": ["bbsh"]
+    },
+    "mmap-leak": {
+      "description": "File-backed mmap cleanup and bounded munmap probes",
+      "prefix": ["leak-probe", "mcap-probe"]
+    },
+    "vspace-churn": {
+      "description": "Orchestrator vspace overflow/reclaim probe first",
+      "prefix": ["vspace-churn"]
+    },
+    "soak": {
+      "description": "Bounded soak before the remaining demo workloads",
+      "prefix": ["soak"]
+    },
+    "ubench": {
+      "description": "Syscall microbenchmark first for the bare-metal harness",
+      "prefix": ["ubench"]
+    },
+    "fidelity": {
+      "description": "Shared fingerprint battery for Alpine and sotOs",
+      "prefix": ["echo @FP-uname; uname -a; echo @FP-osrel; cat /etc/os-release; echo @FP-alpinerel; cat /etc/alpine-release; echo @FP-nproc; nproc; echo @FP-cpu; cat /proc/cpuinfo; echo @FP-mem; cat /proc/meminfo; echo @FP-kver; cat /proc/version; echo @FP-sysrel; cat /sys/kernel/osrelease; echo @FP-id; id; echo @FP-END"]
+    }
+  }
+}

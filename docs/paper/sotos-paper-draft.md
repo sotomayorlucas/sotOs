@@ -1,3 +1,5 @@
+> **Historical draft retained for comparison (2026-09-05).** The canonical source is [sotos-paper-reconciled.md](sotos-paper-reconciled.md). Its evidence and claim boundaries supersede outdated statements in this body. See [the reconciliation note](RECONCILIATION.md).
+
 # sotOs: A Capability-Based Deception and Compatibility Host on seL4
 
 **Draft — working paper. BASE4 Security.**

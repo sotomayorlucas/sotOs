@@ -17,8 +17,9 @@ just doctor              # toolchain · /dev/kvm · filesystem
 bash tools/demo-ssh.sh   # ensayo completo, se autoverifica
 ```
 
-El último tiene que terminar en **DECEIVED + CONTAINED + RECORDED**. Si eso
-pasa, la demo anda. Si no, no abras sin leer "Cuando se rompe".
+El último tiene que terminar en **DECEPTION DEMO: PASS**. Comprueba ejecución
+del cliente y una cadena de credencial/sesión/escritura contenida en el serial
+crudo. Un `INCONCLUSIVE` requiere revisar evidencia antes de la demo.
 
 **Por qué LEAN y no FULL.** Con un build FULL la batería de arcos corre *en
 paralelo* a la sesión SSH y su ruido se cuenta contra el demo: medido, 64
@@ -46,9 +47,15 @@ con alguien mirando. Con LEAN no puede pasar.
 
 ### Los pasos
 
-1. **Izquierda:** `just run-demo` → esperá el prompt `sotos>`.
+1. **Izquierda:** `just run-demo` → esperá el prompt `sotos:/>`.
 2. **Izquierda:** tipeá `watch`. Ahí queda el feed de verdad corriendo.
 3. **Derecha:** `bash tools/demo-ssh.sh attack`.
+
+El modo `attack` imprime la transcripción y **CLIENT CHECK: PASS** sólo si
+observó escritura, lectura posterior y finalización. Ese veredicto por sí solo
+no afirma contención ni captura: se verifican en la consola del operador.
+Para ensayar ambos lados automáticamente, `python3 tools/demo-combo-gate.py`
+corre los mismos comandos y guarda sus crudos y hashes.
 
 **Por qué `run-demo` y no `run-interactive`.** `run-interactive` abre una
 ventana GTK, y en WSL sin socket X **no abre**: QEMU arranca, el invitado
@@ -63,8 +70,9 @@ porque SLIRP acepta la conexión aunque el invitado no escuche: parece arriba y
 no lo está. Se confirma con `ssh-keyscan -p 18022 127.0.0.1` — si no devuelve
 banner, no está.
 
-`run-demo` es la misma cosa sin la ventana: consola interactiva en la terminal,
-los tres puertos reenviados. **Para la demo la ventana gráfica no hace falta**:
+`run-demo` usa consola interactiva en la terminal y los tres puertos
+reenviados. Una UART auxiliar selecciona el arranque directo del operador;
+`watch` serial dirige explícitamente su feed a COM1. **Para la demo la ventana gráfica no hace falta**:
 el operador vive en el serial. El `F12` sólo alterna el plano *gráfico*, que es
 otra demostración.
 
@@ -232,7 +240,7 @@ El puerto abierto no alcanza como prueba: SLIRP lo acepta igual.
 ### `demo-ssh.sh attack` dice que no hay nada en :18022
 
 La ventana del operador no está viva, o todavía no llegó al SSH. Esperá el
-`sotos>`. El aviso sale al instante, no después del timeout.
+`sotos:/>`. El aviso sale al instante, no después del timeout.
 
 ### Un gate da rojo y alguien lo ve
 
@@ -285,9 +293,16 @@ python3 tools/captures/cast2svg.py /tmp/demo.cast -o docs/captures/demo-ssh.svg 
 
 ---
 
-## Qué falta antes de viajar
+## Ensayo verificado en la máquina del viaje
 
-1. Ensayar el combo **en la máquina que realmente va a viajar**. El modo en sí ya
-   está ejercitado (sección 1); lo que falta es el hardware del viaje: RAM
-   disponible para los 4096 MB, `/dev/kvm`, y las dos ventanas en la pantalla
-   que vas a tener.
+El 2026-09-05, `tools/demo-combo-gate.py` terminó **DEMO COMBO: PASS** en la
+Samsung 960QGK que el usuario confirmó que viajará: KVM anidado en WSL2,
+4096 MiB, arranque operador, `watch` y ataque SSH real. Cliente, credencial,
+sesión, creación aislada y evento LIVE quedaron correlacionados. El usuario
+también confirmó que ambas vistas de Windows Terminal son visibles y legibles.
+
+El reporte, hashes, límites y los intentos inconclusos previos están en la
+[nota de mantenimiento](evidence/maintenance-closure-2026-09-05.md#combo-en-la-máquina-del-viaje).
+El resultado verifica este combo en este equipo; el intercalado del serial
+sigue pudiendo dejar una captura futura inconclusa. Si el gate lo indica,
+conservá esa captura y repetí en un directorio nuevo, sin convertirla en PASS.

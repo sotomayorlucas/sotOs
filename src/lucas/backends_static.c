@@ -1768,6 +1768,12 @@ static void *op_dup_handle(void *backend, void *src) {
     return NULL;  /* pool full · caller keeps the shared pointer (degraded) */
 }
 
+/* Operator stream sequence, across processes for this boot. Backend reads
+ * run on orch's single fault loop; a fork must not copy this counter. Local
+ * per-process read counts still feed status/IOC consumers. Neither is a
+ * count of distinct files: libc may reopen the same canary repeatedly. */
+static uint64_t g_canary_read_total;
+
 static int64_t op_read(void *backend, void *handle, void *buf,
                         size_t count, int64_t cursor) {
     (void)backend;
@@ -1827,6 +1833,7 @@ static int64_t op_read(void *backend, void *handle, void *buf,
         lucas_state_t *caller = lucas_get_current_caller();
         if (caller != NULL) {
             caller->canary_read_count++;
+            ++g_canary_read_total;
             /* LA RUTA REAL, no el basename con un /etc/ pegado adelante.
              *
              * Esto tomaba h->entry->path, lo reducia al nombre de archivo con
@@ -1844,9 +1851,11 @@ static int64_t op_read(void *backend, void *handle, void *buf,
              *
              * La ruta correcta ya estaba disponible: trace_emit_canary (abajo)
              * usa h->entry->path entero. */
-            printf("[canary] pid=%d read %s · count=%d\n",
+            printf("[canary] pid=%d read %s · count=%llu proc_id=%u process_count=%d\n",
                    caller->synthetic_pid,
                    h->entry->path ? h->entry->path : "?",
+                   (unsigned long long)g_canary_read_total,
+                   (unsigned)caller->proc_id,
                    caller->canary_read_count);
             /* sottrace · first-ever SG_EV_CANARY_READ producer */
             trace_emit_canary(caller->slot_index, (uint32_t)caller->synthetic_pid,

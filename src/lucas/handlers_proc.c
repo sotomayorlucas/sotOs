@@ -81,11 +81,12 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
      * mask is safe exactly when it covers this. */
     {
         char pbuf[128];
-        printf("[pledge-census] pid=%d observed=0x%llx (%s)%s\n",
+        printf("[pledge-census] pid=%d observed=0x%llx (%s)%s proc_id=%u\n",
                st->synthetic_pid,
                (unsigned long long)st->pledge_observed,
                pledge_mask_str(st->pledge_observed, pbuf, sizeof pbuf),
-               (st->pledge == PLEDGE_ALL) ? " · unpledged" : " · pledged");
+               (st->pledge == PLEDGE_ALL) ? " · unpledged" : " · pledged",
+               (unsigned)st->proc_id);
     }
 
     /* Close all file descriptors: releases pipe refcounts and unblocks
@@ -153,18 +154,9 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
         sotbox_vfork_resume_parent(st);
     }
 
-    /* L3b-T2: wake any parent blocked in wait4 via SaveCaller.
-     * We call try_wakeup_waiter NOW (before returning to orch_fault_loop)
-     * so the parent is unblocked while this handler is still on the call
-     * stack.  sotbox_record_exit is called by orch_fault_loop after we
-     * return (result==1 path); we do NOT call it here to avoid a double
-     * entry in the zombie table for the normal exit path. */
-    {
-        extern int sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
-        int ppid = (st->parent_slot >= 0) ? (st->parent_slot + 1) : 0;
-        sotbox_try_wakeup_waiter_x(st->synthetic_pid, (int)st->proc_id,
-                                   sotbox_pid_display_for(st), st->exit_code, ppid);
-    }
+    /* orch_fault_loop records the exit before waking a wait4 caller. Waking
+     * here delivered the status before its zombie existed; the loop then
+     * inserted it and the next wait4 delivered the same child a second time. */
 
     /* PR 6/7 · shadow-announce the exit to procd so procd's view of the
      * proc_t flips to ZOMBIE and a PROC_EXITED + SIGCHLD event lands on
@@ -681,7 +673,7 @@ int64_t lucas_sys_sysinfo(lucas_state_t *st, uint64_t info_vaddr,
 
 extern int64_t sotbox_fork(lucas_state_t *parent);
 extern int     sotbox_reap(int pid_want, int *out_exit);
-extern bool    sotbox_has_children(int caller_slot);
+extern bool    sotbox_has_children(int caller_slot, int64_t want);
 
 int64_t lucas_sys_fork(lucas_state_t *st,
                        uint64_t _0, uint64_t _1, uint64_t _2,
@@ -893,38 +885,10 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
             if (lucas_copy_to_client(st, status_vaddr, &wstatus, sizeof(wstatus)) != 0)
                 return -(int64_t)LX_EFAULT;
         }
-        printf("[lucas] wait4(pid=%d): reaped pid=%d exit_code=%d (immediate)\n",
-               (int)(int64_t)pid, reaped, exit_code);
-        /* PR 6/7 · shadow-announce the wait to procd so procd flips the
-         * zombie slot to DEAD and publishes PROC_REAPED.  The legacy
-         * sotbox_reap above already produced the wait4 return value ·
-         * procd's reply is informational (procd may report -ECHILD
-         * because the zombie wasn't shadow-announced via OP_EXIT yet,
-         * which is fine · the announce path is best-effort).  PR 7
-         * dropped the PROCD_TAKEOVER_SPAWN gate · announce is now
-         * unconditional. */
-        if (st->procd_slot != 0) {
-            extern int orch_procd_wait(uint32_t caller_slot, int32_t which,
-                                        int32_t options_, int32_t *out_pid,
-                                        int32_t *out_status);
-            int32_t  out_pid = 0, out_status = 0;
-            int pd_rc = orch_procd_wait(st->procd_slot,
-                                         (int32_t)(int64_t)pid,
-                                         (int32_t)options,
-                                         &out_pid, &out_status);
-            if (pd_rc >= 0) {
-                printf("[lucas] procd OP_WAIT reaped slot=%u pd_pid=%d status=%d\n",
-                       st->procd_slot, out_pid, out_status);
-            } else {
-                /* PR 7 code-review carry-over · log the failure side for
-                 * symmetry with the success path above.  The local result
-                 * (`reaped` / `exit_code`) is already authoritative · this
-                 * trace makes the announce-failed case operator-visible
-                 * instead of silently hidden behind the >=0 branch. */
-                printf("[lucas] procd OP_WAIT announce failed rc=%d · using local result\n",
-                       pd_rc);
-            }
-        }
+        printf("[lucas] wait4(pid=%d): reaped pid=%d exit_code=%d (immediate)"
+               " caller_proc_id=%u caller_display=%u reaped_display=%d\n",
+               (int)(int64_t)pid, reaped, exit_code, (unsigned)st->proc_id,
+               (unsigned)sotbox_pid_display_for(st), reap_disp);
         /* PIDUNI/9w · de vuelta al espacio del invitado: el display que la entrada
          * de zombie ANOTO al morir el hijo. Ya no se puede recalcular desde la
          * ranura (puede estar reasignada). Sin display anotado (entrada legada,
@@ -936,7 +900,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
      * sotbox_has_children checks the slot table (skip caller's own slot) and
      * the zombie table.  Without this, sh would park forever after reaping all
      * children since there's no one left to wake it. */
-    if (!sotbox_has_children(st->slot_index)) {
+    if (!sotbox_has_children(st->slot_index, (int64_t)pid)) {
         printf("[lucas] wait4(pid=%d): no children · -ECHILD\n", (int)(int64_t)pid);
         return -(int64_t)10;  /* -ECHILD */
     }

@@ -1,0 +1,7 @@
+# Explicit adoption list. Add files only with a reviewed format-only diff.
+src/sotshell/demo.c
+src/sotshell/demo.h
+src/sotshell/history.c
+src/sotshell/history.h
+tests/host/sotshell/demo_test.c
+tests/host/sotshell/history_test.c

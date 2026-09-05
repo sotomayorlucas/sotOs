@@ -267,11 +267,9 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
         if (result == 1) {
             /* Client exited: record in zombie table, free slot.
              * This covers both the normal lucas_sys_exit_group path and
-             * forced exits (e.g. VM fault cap limit).  lucas_sys_exit_group
-             * already called sotbox_try_wakeup_waiter (to unblock a waiting
-             * parent via SaveCaller before returning); we call
-             * sotbox_record_exit here for the normal exit path so the zombie
-             * is visible to future wait4 calls (quick-path reap). */
+             * forced exits (e.g. VM fault cap limit). Record FIRST: the wakeup
+             * consumes this zombie when it delivers the status. If no parent
+             * is waiting, a later wait4 consumes it through the quick path. */
             int pid  = st->synthetic_pid;
             int code = st->exit_code;
             int slot = st->slot_index;
@@ -299,12 +297,8 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * and any real program that reaps a crashing child deadlocks the
              * same way.
              *
-             * Calling unconditionally is safe rather than merely acceptable:
-             * sotbox_try_wakeup_waiter_p only matches a box in
-             * WAITING_FOR_CHILD and sets it to RUNNING when it wakes it, so a
-             * second call finds no candidate and returns 0. Idempotent by
-             * construction, which is why the guard was never needed to prevent
-             * a double wake -- only to skip work. */
+             * Both normal and forced exits use this ordered record/consume
+             * path. No earlier wake runs inside lucas_sys_exit_group. */
             sotbox_try_wakeup_waiter_x(pid, (int)st->proc_id, sotbox_pid_display_for(st), code, ppid);
             /* WINE-M1 · safety net · a vfork child force-reaped by a fault
              * (never reached execve/exit) would otherwise leave its parent

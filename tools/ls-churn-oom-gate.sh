@@ -10,13 +10,12 @@
 # monotonic, unreclaimed mmap growth: each `ls` retyped fresh frames that were
 # never reused, climbing toward the arena's 8192-cslot ceiling
 # (`cspace exhausted`), after which the box was reaped code=1.  The persistent
-# canary shell is *also* a light arena, so its mmap_high_water grew monotonically
-# over uptime — every fork copied a bigger [0x40000000, high_water) MMAP region
-# (the `region MMAP ... N pages copied` count climbed), which is why the failure
-# appeared only after a while of use, not on a fresh boot.
+# canary shell is also a light arena. The MMAP diagnostic counts copied frames
+# separately from the virtual window; this gate now checks both frame reclaim
+# and bounded address allocation after mmap tail trimming.
 #
 # This gate boots to the interactive canary shell (bbsh), drives a tight `ls`
-# loop over populated sysroot dirs, and asserts the four regression signals from
+# loop over populated sysroot dirs, and asserts the regression signals from
 # the diagnosis:
 #   (a) ZERO `cspace exhausted` (the light arena never hit the cslot ceiling),
 #   (b) every `ls` exited code=0 (no `exited code=1`, no `non-syscall fault cap
@@ -25,6 +24,8 @@
 #       monotonically across iterations (first ~= last, small jitter ok),
 #   (d) the regular-arena revoke DIAG shows `reused>0` AND `[munmap] ... reclaimed
 #       ... frame(s)` fired (the LIGHT arena recycled frames — was reused=0).
+#   (e) each forked child is delivered to wait4 exactly once, by wake OR reap.
+#   (f) the virtual address window remains bounded across the 50 iterations.
 #
 # BEFORE the fix this gate FAILS (reproduces cspace-exhausted / code=1 / reused=0
 # / monotonic region-MMAP growth).  AFTER ungating the reclaim for regular arenas
@@ -35,10 +36,14 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
-SLOG=/tmp/sotos-ls-churn-serial.log
-IN=/tmp/sotos-ls-churn-in.fifo
-SHELL_SRC=src/sotshell/main.c
-QPID=""
+# Keep the published command; the common runner owns evidence and processes.
+if [ "${SOTOS_GATE_ACTIVE:-}" != "ls-churn" ]; then
+  exec python3 tools/run/gate.py ls-churn "$@"
+fi
+source tools/run/gate-runtime.sh
+
+SLOG="$GATE_DIR/serial.log"
+IN="$GATE_RUNTIME/input.fifo"
 
 # --- operator-QEMU guard (no pkill · it holds the sotfs.img write lock) ---
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
@@ -52,37 +57,25 @@ if [ ! -w /dev/kvm ]; then
   exit 3
 fi
 
-cleanup() {
-  [ -n "${QPID:-}" ] && kill "$QPID" 2>/dev/null
-  exec 3>&- 2>/dev/null
-  [ -n "${QPID:-}" ] && wait "$QPID" 2>/dev/null
-  rm -f "$IN"
-  git checkout -- "$SHELL_SRC" 2>/dev/null
-}
-trap cleanup EXIT
 
-# --- insert the throwaway bbsh-first demo entry (so the boot drops straight into
-#     the interactive canary shell; reverted on exit, like tools/bbsh-gate.sh) ---
-if ! grep -q 'auto-reverted by tools/ls-churn-oom-gate.sh' "$SHELL_SRC"; then
-  perl -0pi -e 's/(static const char \*demo_commands\[\] = \{\n)/$1        "bbsh",   \/\* GATE-TEMP · auto-reverted by tools\/ls-churn-oom-gate.sh *\/\n/' "$SHELL_SRC"
-fi
-grep -q 'auto-reverted by tools/ls-churn-oom-gate.sh' "$SHELL_SRC" || { echo "[ls-churn-gate] FAILED to insert bbsh-first"; exit 2; }
 
-echo "[ls-churn-gate] rebuilding (fresh sotfs.img → defeat stale rwbinstore)…"
-rm -f build/images/sotfs.img
-just build </dev/null >/tmp/sotos-ls-churn-build.log 2>&1 \
-  || { echo "[ls-churn-gate] BLOCKED: build failed"; tail -8 /tmp/sotos-ls-churn-build.log; exit 2; }
+echo "[ls-churn-gate] rebuilding (previous disk retained; fresh binstore)…"
+gate_archive_disk || { echo "[gate] cannot preserve the previous disk"; exit 2; }
+SOTOS_DEMO_SCENARIO=bbsh just build </dev/null >"$BUILD_LOG" 2>&1 \
+  || { echo "[ls-churn-gate] BLOCKED: build failed"; tail -8 "$BUILD_LOG"; exit 2; }
 
 for t in build/images/kernel-x86_64-pc99 build/images/sotOs-root-image-x86_64-pc99 build/images/sotfs.img; do
   [ -f "$t" ] || { echo "[ls-churn-gate] missing $t after build"; exit 2; }
 done
 
-rm -f "$IN" "$SLOG"; mkfifo "$IN"; : > "$SLOG"
+mkfifo "$IN" || exit 2
+: > "$SLOG"
+exec 3<>"$IN" || exit 2   # Keep the serial pipe open while the runner starts.
 
 waitfor(){ for _ in $(seq 1 "${2:-60}"); do LC_ALL=C grep -qa "$1" "$SLOG" 2>/dev/null && return 0; sleep 1; done; return 1; }
 
 echo "[ls-churn-gate] booting headless (serial console)…"
-timeout 480 qemu-system-x86_64 \
+gate_start_qemu 480 \
   -m 4096 -display none -vga none -serial stdio -enable-kvm -cpu host \
   -kernel build/images/kernel-x86_64-pc99 \
   -initrd build/images/sotOs-root-image-x86_64-pc99 \
@@ -90,9 +83,7 @@ timeout 480 qemu-system-x86_64 \
   -device virtio-blk-pci,drive=sd0 \
   -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443 \
   -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
-  < "$IN" > "$SLOG" 2>&1 &
-QPID=$!
-exec 3>"$IN"   # hold the FIFO write end open so QEMU's serial stdin stays open
+  <&3 > "$SLOG" 2>&1
 
 echo "[ls-churn-gate] waiting for the interactive canary shell (bbsh)…"
 waitfor 'bbsh: entering fault loop' 240 || { echo "[ls-churn-gate] FAIL · never reached the bbsh canary shell"; exit 1; }
@@ -105,12 +96,15 @@ waitfor 'BBSH_READY_MARKER' 30 || echo "[ls-churn-gate] WARN · bbsh prompt not 
 echo "[ls-churn-gate] driving the ls churn loop (50× ls -la of populated sysroot dirs)…"
 # busybox-ash one-liner (no `seq` dependency); ls only EXISTING sysroot dirs so a
 # clean run is code=0 (a missing dir would itself exit 1 and falsely trip (b)).
-printf 'n=0; while [ $n -lt 50 ]; do ls -la /usr/bin /usr/lib /usr/share /usr/include >/dev/null 2>&1; n=$((n+1)); done; echo LS_CHURN_DONE\n' >&3
+# Assemble the completion token only when the loop finishes. Sending the
+# literal token in an `echo` let waitfor match the shell's INPUT echo and stop
+# the VM after just a few iterations (the old retained run had 18, not 50).
+printf '%s\n' 'n=0; while [ $n -lt 50 ]; do ls -la /usr/bin /usr/lib /usr/share /usr/include >/dev/null 2>&1; n=$((n+1)); done; printf "LS_CHURN_%s\n" DONE' >&3
 
 waitfor 'LS_CHURN_DONE' 360 || echo "[ls-churn-gate] WARN · churn loop did not signal DONE (likely OOM-aborted on the unfixed tree) · analysing partial log"
 sleep 2
 exec 3>&- 2>/dev/null
-kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null || true
+gate_stop_qemu
 
 echo
 echo "=== ls-churn OOM regression gate ==="
@@ -123,6 +117,9 @@ churn_done=$(g 'LS_CHURN_DONE')
                         || echo "INFO · bbsh shell marker absent"
 [ "$churn_done" -ge 1 ] && echo "INFO · ls churn loop COMPLETED (LS_CHURN_DONE)" \
                         || echo "INFO · ls churn loop did NOT complete (consistent with OOM on the unfixed tree)"
+if [ "$bbsh_up" -lt 1 ] || [ "$churn_done" -lt 1 ]; then
+  echo "FAIL · the required shell/churn workload did not complete"; fail=1
+fi
 
 # (a) zero cspace exhausted ---------------------------------------------------
 ce=$(g 'cspace exhausted')
@@ -131,12 +128,12 @@ ce=$(g 'cspace exhausted')
   || { echo "FAIL (a) · 'cspace exhausted' x$ce — the light arena exhausted its cslot budget"; fail=1; }
 
 # (b) every ls exits code=0 ---------------------------------------------------
-c1=$(g 'exited code=1')
+c1=$(LC_ALL=C grep -acE 'exited code=[1-9][0-9]*' "$SLOG")
 nf=$(g 'non-syscall fault cap reached')
 if [ "$c1" -eq 0 ] && [ "$nf" -eq 0 ]; then
-  echo "PASS (b) · every ls exited code=0 (no 'exited code=1', no fault-cap)"
+  echo "PASS (b) · every ls exited code=0 (no nonzero exit, no fault-cap)"
 else
-  echo "FAIL (b) · ls reaped on OOM — 'exited code=1' x$c1, 'non-syscall fault cap reached' x$nf"; fail=1
+  echo "FAIL (b) · nonzero exits x$c1, 'non-syscall fault cap reached' x$nf"; fail=1
 fi
 
 # (c) region MMAP must NOT grow monotonically ---------------------------------
@@ -151,7 +148,23 @@ if [ "$nmm" -ge 2 ]; then
     echo "PASS (c) · region MMAP bounded ($first→$last, +$delta pages · jitter only)"
   fi
 else
-  echo "INFO (c) · <2 region MMAP samples (n=$nmm) · inconclusive (not counted as PASS or FAIL)"
+  echo "FAIL (c) · <2 region MMAP samples (n=$nmm) · workload not evidenced"; fail=1
+fi
+
+# (f) virtual address window must also remain bounded after tail trimming.
+# This catches the former +12 pages/command drift even when copied frames stay flat.
+mapfile -t WINDOWS < <(LC_ALL=C grep -a 'region MMAP' "$SLOG" | sed -nE 's/.*\(ventana ([0-9]+) pag\).*/\1/p')
+if [ "${#WINDOWS[@]}" -ge 2 ]; then
+  window_first=${WINDOWS[0]}; window_last=${WINDOWS[$((${#WINDOWS[@]}-1))]}
+  window_max=$(printf '%s\n' "${WINDOWS[@]}" | sort -rn | head -1)
+  echo "INFO · MMAP address window: first=$window_first last=$window_last max=$window_max pages"
+  if [ "$window_max" -le "$((window_first + 64))" ]; then
+    echo "PASS (f) · mmap address window bounded across the churn loop"
+  else
+    echo "FAIL (f) · mmap address window drifted beyond ASLR allowance"; fail=1
+  fi
+else
+  echo "FAIL (f) · fewer than two intact address-window samples"; fail=1
 fi
 
 # (d) light-arena revoke reused>0 AND munmap reclaim fired — scoped to pid=1 (shell) + pid=2 (ls) ----
@@ -179,6 +192,22 @@ else
   echo "FAIL (d) · regular arena reclaimed nothing (max reused=$maxreused, [munmap] reclaim x$munmaprec) — the LIGHT-path leak"; fail=1
 fi
 
+# (e) identity, not slot: a blocked wait must consume the queued exit status.
+# The first refresh exposed 50 WAKEUPs PLUS 50 immediate reaps for 50 children.
+created=$(LC_ALL=C grep -a '\[fork\] parent pid=1 ' "$SLOG" \
+          | sed -n 's/.*child_display_pid=\([0-9][0-9]*\).*/\1/p' | sort -n)
+delivered=$({ LC_ALL=C grep -a '\[orch\] WAKEUP ' "$SLOG" \
+              | sed -n 's/.*child_display=\([0-9][0-9]*\).*/\1/p'
+              LC_ALL=C grep -a '\[lucas\] wait4.*(immediate)' "$SLOG" \
+              | sed -n 's/.*reaped_display=\([0-9][0-9]*\).*/\1/p'; } | sort -n)
+delivery_rows=$(LC_ALL=C grep -acE '\[orch\] WAKEUP |\[lucas\] wait4.*\(immediate\)' "$SLOG")
+delivery_keys=$(printf '%s\n' "$delivered" | grep -cE '^[0-9]+$')
+if [ -n "$created" ] && [ "$created" = "$delivered" ] && [ "$delivery_rows" -eq "$delivery_keys" ]; then
+  echo "PASS (e) · every forked child delivered to wait4 exactly once"
+else
+  echo "FAIL (e) · fork identities differ from wait4 deliveries (missing or duplicate status)"; fail=1
+fi
+
 echo "=== $( [ $fail -eq 0 ] && echo 'LS-CHURN OOM: PASS' || echo 'LS-CHURN OOM: FAIL' ) ==="
-echo "(serial: $SLOG · throwaway bbsh-first demo edit auto-reverted)"
+echo "(serial: $SLOG · evidence: $GATE_DIR)"
 exit $fail

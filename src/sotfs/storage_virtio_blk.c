@@ -205,6 +205,7 @@ static uintptr_t g_req_paddr   = 0;
 
 /* Queue size as reported by the device. */
 static uint16_t g_queue_size = 0;
+static uint16_t g_last_used = 0;  /* one request in flight; wraps at 16 bits */
 
 static int g_virtio_inited = 0;
 
@@ -283,6 +284,7 @@ int virtio_blk_init_queue(void)
     printf("[virtio-blk] init_queue · iobase=0x%X\n", (unsigned)g_iobase);
 
     /* Step 1: Reset device. */
+    g_virtio_inited = 0;
     io_out8(0x12, 0);
 
     /* Step 2+3: ACKNOWLEDGE | DRIVER. */
@@ -295,8 +297,10 @@ int virtio_blk_init_queue(void)
     io_out16(0x0E, 0);
     g_queue_size = io_in16(0x0C);
     printf("[virtio-blk] queue 0 size = %u\n", (unsigned)g_queue_size);
-    if (g_queue_size == 0) {
-        printf("[virtio-blk] queue size 0 · device unavailable\n");
+    if (g_queue_size < 3 || g_queue_size > 256 ||
+        (g_queue_size & (g_queue_size - 1)) != 0) {
+        printf("[virtio-blk] unsupported queue size %u · DMA layout supports 4..256\n",
+               (unsigned)g_queue_size);
         return -1;
     }
 
@@ -382,6 +386,7 @@ int virtio_blk_init_queue(void)
 
     /* Step 6: DRIVER_OK. */
     io_out8(0x12, 1 | 2 | 4);
+    g_last_used = 0;
     printf("[virtio-blk] init done · DRIVER_OK set\n");
 
     g_virtio_inited = 1;
@@ -406,7 +411,7 @@ int virtio_blk_init_queue(void)
  *
  * Returns 0 on success, -1 on timeout/error.
  * ----------------------------------------------------------------------- */
-/* Espera a que el dispositivo escriba el byte de estado.
+/* Espera la devolucion del descriptor por el used ring.
  *
  * Estaba duplicado identico en read y write, con UN presupuesto de ~2 s y un
  * break que declaraba TIMEOUT. Medido: un arranque de `just smoke` fallo con
@@ -416,7 +421,8 @@ int virtio_blk_init_queue(void)
  *
  * 524288 x 512 = 256 MiB exactos: el arranque de la region de rwbinstore, o
  * sea la PRIMERA escritura a una zona todavia sin asignar de una imagen recien
- * hecha. El host tiene que reservar bloques antes de poder escribirla.
+ * hecha. La asignacion de bloques del host es una hipotesis para ese retraso,
+ * no una causa medida. El log historico no incluyo el used ring.
  *
  * El presupuesto de 2 s es una apuesta sobre la velocidad del host, y este
  * anfitrion es virtualizacion anidada (los pisos de ciclos de RESULTS.md son
@@ -437,11 +443,19 @@ int virtio_blk_init_queue(void)
 #define BLK_HARD_CYCLES   60000000000ULL   /* ~25 s · el limite de verdad */
 static int s_blk_slow_budget = 8;          /* techo de lineas: no inunda el serial */
 
-static int blk_wait_status(volatile uint8_t *status_p, const char *op, uint64_t sector)
+static int blk_wait_used(volatile uint8_t *status_p, const char *op, uint64_t sector)
 {
+    /* Split-ring ownership returns only when used->idx advances.  The device
+     * writes status BEFORE publishing that index; reusing desc[0..2]/req on
+     * status alone races the device's completion of the previous request.
+     * Virtio 1.0 §3.3.1 explicitly forbids reusing exposed descriptors before
+     * the device marks them consumed in the used ring. */
+    uintptr_t used_offset = ((uintptr_t)g_queue_size * sizeof(virtq_desc_t) +
+                             6 + (uintptr_t)g_queue_size * 2 + 4095) & ~(uintptr_t)4095;
+    volatile uint16_t *used = (volatile uint16_t *)((uintptr_t)g_queue_vbase + used_offset);
     uint64_t spin = 0, t0 = blk_rdtsc();
     int warned = 0;
-    while (*status_p == 0xFF) {
+    while (used[1] == g_last_used) {
         if ((++spin & 0xFFFu) == 0) {
             io_out16(0x10, 0);   /* re-notify: el VM-exit deja correr al iothread */
             if (t0) {
@@ -457,19 +471,37 @@ static int blk_wait_status(volatile uint8_t *status_p, const char *op, uint64_t 
                     }
                 }
                 if (dt > BLK_HARD_CYCLES) {
-                    printf("[virtio-blk] %s sector %lu COLGADO · status sigue en"
-                           " 0xFF despues de %llu Mciclos\n",
+                    printf("[virtio-blk] %s sector %lu COLGADO · status=%u used=%u"
+                           " expected=%u despues de %llu Mciclos · queue disabled\n",
                            op, (unsigned long)sector,
+                           (unsigned)*status_p, (unsigned)used[1],
+                           (unsigned)(uint16_t)(g_last_used + 1),
                            (unsigned long long)(dt / 1000000ULL));
+                    /* Keep outstanding DMA storage untouched.  A later caller
+                     * must not overwrite a request the device still owns. */
+                    g_virtio_inited = 0;
                     return -1;
                 }
             } else if (spin > 4000000000ULL) {   /* backstop sin TSC */
                 printf("[virtio-blk] %s sector %lu COLGADO · sin TSC, %llu vueltas\n",
                        op, (unsigned long)sector, (unsigned long long)spin);
+                g_virtio_inited = 0;
                 return -1;
             }
         }
     }
+    __sync_synchronize(); /* acquire device-written used entry, status and data */
+    volatile uint32_t *entry = (volatile uint32_t *)((uintptr_t)used + 4 +
+                                (uintptr_t)(g_last_used % g_queue_size) * 8);
+    uint16_t expected = (uint16_t)(g_last_used + 1);
+    if (used[1] != expected || entry[0] != 0 || *status_p == 0xFF) {
+        printf("[virtio-blk] %s sector %lu invalid completion · used=%u expected=%u"
+               " id=%u status=%u · queue disabled\n", op, (unsigned long)sector,
+               (unsigned)used[1], (unsigned)expected, (unsigned)entry[0], (unsigned)*status_p);
+        g_virtio_inited = 0;
+        return -1;
+    }
+    g_last_used = expected;
     if (warned) {
         /* La linea que contesta la pregunta: cruzo el presupuesto y aun asi
          * completo. Con el codigo viejo esto era una escritura perdida. */
@@ -543,12 +575,9 @@ int virtio_blk_read_sector(uint64_t sector, void *out_buf)
     /* Notify queue 0. */
     io_out16(0x10, 0);
 
-    /* El dispositivo escribe el byte de estado ULTIMO, asi que en cuanto deja
-     * de ser 0xFF la operacion completo. El puntero volatil evita que el
-     * compilador cachee la lectura; la politica de espera vive en
-     * blk_wait_status (ya no es un conteo de vueltas). */
+    /* Wait for descriptor ownership as well as the request status. */
     volatile uint8_t *status_p = (volatile uint8_t *)&req->status;
-    if (blk_wait_status(status_p, "read", sector) != 0) return -1;
+    if (blk_wait_used(status_p, "read", sector) != 0) return -1;
 
     if (*status_p != 0) {
         printf("[virtio-blk] read sector %lu FAILED · status=%u\n",
@@ -645,7 +674,7 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
     io_out16(0x10, 0);
 
     volatile uint8_t *status_p = (volatile uint8_t *)&req->status;
-    if (blk_wait_status(status_p, "write", sector) != 0) return -1;
+    if (blk_wait_used(status_p, "write", sector) != 0) return -1;
 
     if (*status_p != 0) {
         printf("[virtio-blk] write sector %lu FAILED · status=%u\n",
@@ -817,5 +846,5 @@ sotfs_storage_t sotfs_storage_virtio_blk(void)
 
 int sotfs_storage_virtio_blk_ready(void)
 {
-    return virtio_blk_present() && (g_queue_vbase != NULL);
+    return virtio_blk_present() && g_virtio_inited && (g_queue_vbase != NULL);
 }

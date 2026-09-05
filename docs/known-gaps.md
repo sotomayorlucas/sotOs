@@ -5481,6 +5481,129 @@ Contra el NORMALIZADO, que es contra el que la suite evalua. La herramienta
 tiene piso: si lee menos de 20 chequeos se declara rota ella misma en vez de
 informar que la suite encogio.
 
+## 9ab — Reclaim actualizado; wait4 entregaba cada salida dos veces
+
+Re-medido el 2026-09-05 en Fedora 44/WSL2 con KVM. La primera corrida de
+`tools/ls-churn-oom-gate.sh` termino 50 forks y mostro **50 WAKEUP + 50 reaps
+inmediatos** de esos mismos hijos. El `proc_id` correcto no evitaba duplicar
+la entrega: `lucas_sys_exit_group` despertaba al padre antes de que
+`orch_fault_loop` insertara el zombie, y la insercion posterior dejaba otra
+salida disponible para el siguiente `wait4`.
+
+Ahora el loop registra primero la salida. Despertar al padre consume esa
+entrada, igual que el camino inmediato; si nadie espera, queda disponible
+para una espera posterior. Una notificacion repetida sin estado pendiente
+no despierta otra vez al padre. El anuncio a procd del camino bloqueado usa
+el PID de procd del hijo, no su `proc_id` ni su display PID.
+
+La corrida final tiene **50 forks, 50 WAKEUP, 0 reaps inmediatos duplicados**.
+El check (e) del gate compara el multiconjunto de identidades creadas con las
+entregadas, y rechaza entregas sin identidad. `just test-wait4-reap` ejecuta
+las funciones C reales de cola/despertar con transporte seL4 simulado: espera
+bloqueada y exacta, espera tardia, salida forzada, reutilizacion de slot,
+notificacion repetida y rechazo de un waiter que no es el padre.
+
+Esto cierra la doble entrega reproducida. **La primera sonda posterior aún
+reprodujo el tell del primer comando SSH** (registro histórico; la corrección
+de ownership posterior se resume en §9ae). La sonda terminó correctamente: shell
+`15448`, hijos `15450`/`15451`, estados de salida `7`/`9`, con los anuncios
+de reap correspondientes en procd. Pero el primer wait4 inmediato tambien
+recogio `reaped_display=15447` con `caller_display=15448`: un zombie anterior
+al shell, no el mismo proceso. Los zombies con padre desconocido todavia
+tenían el fallback de ownership legado. Ese residuo motivó el siguiente fix.
+
+Crudo local: `evidence/maintenance-ssh/serial.log`,
+SHA-256 `54c563e8e2efeff910f33f5b803f7d2fd2e4c2492b69a813ce00662df4eac188`.
+Cliente: `evidence/maintenance-ssh/client.log` (ambos ignorados por Git).
+
+La primera actualizacion tambien descubrio que el gate podia terminar por
+el **eco del comando**: mandaba `echo LS_CHURN_DONE` y buscaba ese mismo texto
+en el serial. Ahora el invitado ensambla la marca al terminar las 50 vueltas;
+falta de finalizacion, muestras insuficientes y salidas no nulas fallan.
+`just test-ls-churn-workload` ejecuta el comando enviado para comprobar esas
+50 llamadas y prueba el check de identidades con entregas duplicadas o ausentes.
+
+El reporte actualizado, su cadena con `revoke pid=` y el hash del crudo estan
+en `docs/evidence/reap-resource-single-operation.md`: **4 paginas copiadas por
+fork, reused=13, 711 munmaps, 50 destroy/revoke y residual-critical=0**. No
+confundir las 4 páginas copiadas con la ventana virtual: ésta todavía crecía en
+esa primera corrida; la medición posterior de §9ae valida su recorte.
+
+## 9ac — Observaciones por proceso y contador del operador
+
+`fork` y `vfork` copiaban `pledge_observed` y `canary_read_count` con el estado
+del padre. Ahora ambos empiezan en cero en el hijo; la politica pledge y la
+sesion se heredan. El censo se conserva a traves de exec porque sigue siendo
+el mismo proceso, y publica `proc_id` al salir. No es un agregado del arbol
+de procesos, ni prueba por si solo una mascara segura para toda la sesion.
+
+En el log canary, `count` ahora es una secuencia del arranque mantenida por
+el operador; `process_count` conserva el conteo propio del proceso, que es
+lo que consumen status e IOC. `proc_id` distingue las sucesivas vidas del
+mismo slot. Medido en la corrida final: **103 lecturas, count=1..103 sin
+huecos; 51 procesos con process_count empezando en 1**. Los 50 censos de los
+hijos `ls` dieron `observed=0x1363`. Esto valida el camino fork; no se hizo
+una medicion independiente de vfork en vivo en esta tanda.
+
+Los contadores siguen contando lecturas, no archivos distintos: las
+reaperturas de libc no se convirtieron en un score de riesgo.
+
+## 9ad — Serial sin tag: cobertura ampliada, sin afirmar cierre del 4.5%
+
+El normalizador ahora reconoce intrusos con `sotos> ` y `|guest:N| `, y los
+tags reales con theta/beta que antes ni siquiera reconocia como registros.
+Puede reubicar un `[` en la forma observada `sector[ 0` si hay una unica
+cabeza `tag] ` cercana y una unica pareja posible. Preserva los bytes de
+contenido, incluso los que no son UTF-8. Una cabeza sin donante o con varias
+parejas posibles queda sin reparar; la version anterior inventaba su `[`.
+
+La conservacion de bytes **no prueba atribucion**: la union de prefijo y
+continuacion sigue siendo heuristica. Los intrusos arbitrarios como `=0x1`,
+las parejas ambiguas y las continuaciones ausentes no se pueden reconstruir
+de forma general sin informacion adicional del emisor. El 4.5% del estudio
+original incluia continuaciones no encontradas; no se debe reinterpretar
+como un porcentaje cuya recuperacion esta garantizada. Las 32 anclas y 4
+precondiciones siguen expuestas a esos residuos. No se repitio aqui la
+bateria de 12 arranques ni se midio un nuevo porcentaje de cobertura.
+
+`just test-serial-normalize` cubre 11 casos, incluidos negativos ambiguos y
+conservación de bytes. La versión posterior del smoke usa evidencia cruda para
+positivos; una precondición ausente o un resultado sólo reconstruido devuelve
+INCONCLUSIVE y ya no permite PASS global. `just test-serial-positive` tiene 13
+casos, incluida una unión que fabrica `ALL PASS`. Un emisor invitado todavía
+puede imprimir un marcador crudo: este cambio no autentica su origen.
+
+## 9ae — Cierre de mantenimiento y límites restantes, 2026-09-05
+
+El detalle reproducible y los hashes están en
+[maintenance-closure-2026-09-05.md](evidence/maintenance-closure-2026-09-05.md).
+
+- `wait4` exige identidad estable del padre, rechaza bootstrap/ajenos y sólo
+  espera los hijos seleccionados. El PID visible del zombie sobrevive al
+  descarte de su ranura de ejecución y de la cola de wait; la caché de procd
+  comprueba la encarnación antes de usarlo.
+- Reclaim renovado: 50 forks, 50 WAKEUP, cero extras, 4 páginas copiadas y
+  ventana de **32 páginas en las 50 muestras**, 711 munmaps, reused=13,
+  residual-critical=0. Canary 1..103, 51 contadores locales desde 1 y 50 censos
+  de hijo `0x1363`.
+- Virtio-blk consume used ring y bloquea la cola después de timeout. Corrige
+  una carrera y evita reutilizar DMA pendiente; no demuestra la causa exacta
+  del timeout histórico ni implementa recuperación de la cola deshabilitada.
+- Fixtures: 24/24 comandos en un arranque operador, doce por fixture; los
+  errores de spawn/socket/sendto ahora son explícitos. No equivale a repetir
+  doce arranques FULL ni a eliminar estadísticamente el fallo histórico 1/12.
+- Demo SSH: espera preparación real y comprueba tokens de escritura/lectura
+  posterior/finalización que no están completos en el comando enviado. La
+  evidencia del cliente y la correlación de sesión del operador tienen
+  veredictos separados. El combo de viaje se documenta en la nota enlazada.
+- Los dos borradores del paper ahora apuntan a una fuente reconciliada. Origin
+  se consultó: 118 tags locales y uno remoto; no se publicó ninguno.
+
+Permanecen abiertos framing/atribución y recuperación general del 4,5%, la
+causa histórica del timeout, la repetición bajo carga FULL y la selección de
+tags a publicar. Wait por grupos y una medición guest independiente de vfork
+no forman parte de las propiedades demostradas aquí.
+
 ## Reproducing
 
 ```

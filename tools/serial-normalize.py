@@ -34,24 +34,31 @@ QUE HACE, Y QUE NO.
   2. UNIR: pega el prefijo de la victima con su continuacion, que es la linea
      siguiente si esa linea no arranca un registro nuevo.
 
+TAMBIEN CUBRE intrusos con framing `sotos> ` y `|guest:N| `, aunque no
+lleven [tag], y un `[` desplazado cuando tiene UNA sola continuacion `tag] `
+cercana y esa continuacion tiene UN solo donante. Mueve el byte, no lo crea.
+
 LO QUE NO CUBRE, medido y no supuesto.
 
-Detecta el empalme por el marcador del INTRUSO, asi que solo ve los casos en
-que el intruso arranca con `[tag] `. Es la forma dominante --185 partidos y 181
-unidos en un arranque de 95640 lineas-- pero no la unica: un intruso sin
-marcador pasa de largo. Caso real, con `=0x1` metido adentro de otra linea:
+Un intruso arbitrario sin framing sigue siendo ambiguo. Caso real, con
+`=0x1` metido adentro de otra linea:
 
     [virtio-blk] read sector 57345 OK - first 16 bytes=0x1
     : 6f 2e 31 00 00 00 ...
 
-Y queda el 4.5% cuya continuacion no aparece en ninguna linea cercana. Para
-esos dos residuos la respuesta no es el normalizador sino la regla de anclaje
-de scripts/smoke-l1-l8.sh: no pedir mas superficie de la necesaria.
+Y queda el 4.5% medido cuya continuacion no aparece en ninguna linea cercana.
+No se afirma haber recuperado ese porcentaje: falta medir un corpus de esos
+casos. Si faltan bytes o la atribucion es ambigua, no hay reparacion general
+sin framing en el emisor. Quitar ruido porque asi matchea un gate no es prueba.
 
-NUNCA INVENTA TEXTO. Solo reordena bytes que ya estaban, asi que no puede hacer
-pasar un chequeo cuyo marcador no se emitio: si la linea no esta, no aparece por
-mucho que se reordene. Esa es la unica propiedad que lo hace seguro de usar como
-entrada de los gates.
+NUNCA AGREGA TEXTO salvo separadores de linea. Conserva los bytes de contenido,
+tambien los no UTF-8. Eso es necesario pero no suficiente para validar una
+reconstruccion: la atribucion de continuaciones sigue siendo una heuristica.
+El normalizado no reemplaza al crudo como evidencia.
+tools/serial-positive.sh no acepta matches que solo aparezcan despues de esta
+heuristica. Preservar bytes no impide fabricar "ALL PASS" uniendo el prefijo
+"ALL P" de un escritor con el "ASS" de otro. Tampoco una precondicion ausente
+prueba que el camino no corrio: el smoke ahora la reporta INCONCLUSIVE (rc=2).
 
 El log CRUDO se conserva siempre: la evidencia es el original, esto es una
 lectura de el.
@@ -67,31 +74,61 @@ import sys
 # lookbehind exige que lo preceda algo que NO es espacio ni principio de linea,
 # que es exactamente la firma de un empalme: en una linea sana el marcador esta
 # al principio, o despues del framing "|guest:N| ".
-SPLICE = re.compile(r'(?<=[^\s])(\[[a-z][a-z0-9-]*\] )')
+# θ/β are real emitters (graph_curvature.c / handlers_net.c), not noise.
+TAG_NAME = r'[a-z][a-z0-9θβ-]*'
+TAG = r'\[' + TAG_NAME + r'\] '
+FRAME = r'(?:sotos> |\|guest:[0-9]+\| )'
+SPLICE = re.compile(r'(?<=[^\s])(?:' + TAG + '|' + FRAME + ')')
 
 # Una linea que ARRANCA un registro nuevo no puede ser la continuacion de otra.
-NEW_RECORD = re.compile(r'^\s*(\[[a-z][a-z0-9-]*\]|sotos>|[|│])')
+NEW_RECORD = re.compile(r'^\s*(\[' + TAG_NAME + r'\]|sotos>|[|│])')
 
 
 # Un marcador DECAPITADO: la linea arranca con "tag] " y sin el "[". Solo puede
 # venir de "[tag] " con el corchete comido por un empalme · ningun emisor del
 # arbol imprime un "]" suelto al principio de una linea.
-BEHEADED = re.compile(r'^([a-z][a-z0-9-]*\] )')
+BEHEADED = re.compile(r'^(' + TAG_NAME + r'\] )')
 
 
-def repair_head(line):
-    """Devuelve (linea, 1) si le devolvio el corchete inicial.
+def repair_displaced_heads(lines, lookahead=8):
+    """Move a lone '[' to its unique nearby beheaded record, in either order.
 
-    ES EL UNICO LUGAR DONDE ESTE SCRIPT AGREGA UN BYTE, y por eso la condicion
-    es tan estrecha. No es invencion: un "tag] " al principio de una linea
-    determina univocamente el "[" que le falta, porque ningun emisor imprime un
-    "]" suelto ahi. Existe porque tres veces en dos dias un chequeo se cayo por
-    exactamente esto --el marcador entero presente, menos el corchete-- y
-    parchear el patron de a uno no cierra la clase.
+    An intact tag or an opening bracket with a closing ']' is never a donor.
+    Only tagged operator records can donate; guest output and plain text may
+    legitimately contain brackets. Multiple possible pairings stay untouched.
+    This is deliberately independent of gate patterns or expected verdicts.
     """
-    if BEHEADED.match(line):
-        return "[" + line, 1
-    return line, 0
+    donors = []
+    heads = [i for i, line in enumerate(lines) if BEHEADED.match(line)]
+    for i, line in enumerate(lines):
+        tag = re.match(TAG, line)
+        if not tag:
+            continue
+        # A nested complete tag is handled by normalize, not this pass.
+        body = line[tag.end():]
+        if body.count('[') == 1 and ']' not in body:
+            col = line.index('[', tag.end())
+            # Observed shape: `sector[ 0`. Do not steal array indices,
+            # quoted brackets, a bracket at EOL, or ordinary `[ text` literals.
+            if (line[col - 1].isalnum() and col + 1 < len(line)
+                    and line[col + 1].isspace()):
+                donors.append((i, col))
+
+    pairs = {h: [d for d in donors if 0 < abs(d[0] - h) <= lookahead]
+             for h in heads}
+    out = list(lines)
+    moved = 0
+    for h, candidates in pairs.items():
+        if len(candidates) != 1:
+            continue
+        donor = candidates[0]
+        if sum(donor in ds for ds in pairs.values()) != 1:
+            continue
+        i, col = donor
+        out[i] = out[i][:col] + out[i][col + 1:]
+        out[h] = '[' + out[h]
+        moved += 1
+    return out, moved
 
 
 def normalize(lines, lookahead=8):
@@ -136,7 +173,8 @@ def normalize(lines, lookahead=8):
         found = -1
         j = i + 1
         while j < min(i + 1 + lookahead, n):
-            if j not in consumed and lines[j] and not NEW_RECORD.match(lines[j]):
+            if (j not in consumed and lines[j] and
+                    not NEW_RECORD.match(lines[j]) and not BEHEADED.match(lines[j])):
                 found = j
                 break
             j += 1
@@ -156,26 +194,21 @@ def main():
     src = sys.argv[1]
     dst = sys.argv[2] if len(sys.argv) > 2 else src + ".norm"
 
-    data = io.open(src, encoding="utf-8", errors="replace").read()
+    data = io.open(src, encoding="utf-8", errors="surrogateescape").read()
     lines = data.split("\n")
 
-    # LA REPARACION VA PRIMERO, y el orden no es cosmetico: una linea
-    # decapitada (`tag] ...`) NO parece un registro nuevo, asi que el pase de
-    # abajo la tomaria por la continuacion de otra y se la comeria. Repararla
-    # antes la devuelve a ser lo que es. Costo de haberlo hecho al reves: el
-    # chequeo que motivo esto seguia sin matchear y el contador decia 0.
-    repaired = 0
-    for k in range(len(lines)):
-        lines[k], r = repair_head(lines[k])
-        repaired += r
+    # Repair before joining; a beheaded record must not become someone else's
+    # continuation. Unlike the old repair_head, no missing '[' is invented.
+    lines, repaired = repair_displaced_heads(lines)
+    unresolved = sum(bool(BEHEADED.match(line)) for line in lines)
 
     out, split_n, joined_n = normalize(lines)
 
     text = "\n".join(out)
     if dst == "-":
-        sys.stdout.write(text)
+        sys.stdout.buffer.write(text.encode("utf-8", "surrogateescape"))
     else:
-        io.open(dst, "w", encoding="utf-8", errors="replace").write(text)
+        io.open(dst, "w", encoding="utf-8", errors="surrogateescape", newline="").write(text)
 
     # DECIR ADONDE SE ESCRIBIO, y no es cosmetico.
     #
@@ -188,9 +221,10 @@ def main():
     # en la linea de stats lo habria evitado en el primer intento.
     sys.stderr.write(
         "[serial-normalize] %d lineas -> %d · %d empalme(s) partido(s) · "
-        "%d continuacion(es) unida(s) · %d marcador(es) decapitado(s) · "
+        "%d continuacion(es) unida(s) · %d corchete(s) reubicado(s) · "
+        "%d cabeza(s) sin resolver · "
         "escrito en %s\n"
-        % (len(lines), len(out), split_n, joined_n, repaired,
+        % (len(lines), len(out), split_n, joined_n, repaired, unresolved,
            "stdout" if dst == "-" else dst))
 
 

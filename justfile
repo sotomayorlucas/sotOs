@@ -41,6 +41,37 @@ KERNEL_ACCEL_OPTS := `if test -w /dev/kvm 2>/dev/null && ! grep -qiE 'microsoft|
 default:
     @just --list
 
+# Read-only repository classification; does not traverse dependency trees.
+repo-inventory:
+    python3 tools/repo/inventory.py
+
+repo-check:
+    python3 tools/repo/inventory.py --check
+
+test-repo-inventory:
+    python3 tools/repo/test_inventory.py
+
+# Only files adopted in tools/repo/format-scope.txt; exact tool version required.
+format-check:
+    python3 tools/repo/format.py --check
+
+format:
+    python3 tools/repo/format.py --write
+
+test-repo-format:
+    python3 tools/repo/test_format.py
+
+test-sotshell-unit:
+    python3 tests/host/sotshell/run_tests.py
+
+test-gate-runtime:
+    python3 tests/host/gate_runtime/run_tests.py
+    python3 tests/host/gate_runtime/campaign_tests.py
+
+# Named headless prefixes; select one with SOTOS_DEMO_SCENARIO=name just build.
+demo-scenarios:
+    python3 tools/build/demo_scenario.py list
+
 # Full bootstrap: install deps, clone seL4 stack, prepare external/
 bootstrap:
     ./bootstrap.sh
@@ -54,6 +85,7 @@ configure:
     cd {{BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}}
 
 # Build everything. Usage: just build [target]
+# Command-local SOTOS_DEMO_SCENARIO selects a headless prefix; see demo-scenarios.
 build target="all":
     @test -d {{BUILD_DIR}} || just configure
     ninja -C {{BUILD_DIR}} {{target}}
@@ -168,7 +200,7 @@ run-demo mem="4096":
         (echo "sotfs.img missing · run 'just build' to generate it"; exit 1)
     @echo "consola del operador · :18022 -> :22 · Ctrl-A X para salir"
     qemu-system-x86_64 \
-        -m {{mem}} -display none -serial mon:stdio \
+        -m {{mem}} -display none -serial mon:stdio -serial null \
         {{KVM_FLAGS}} \
         -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
         -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
@@ -963,14 +995,15 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-sotshell-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \
              test-doc-gate-refs \
              test-doc-syscall-count \
              test-gate-markers \
-             test-serial-absent \
+             test-serial-absent test-serial-normalize test-serial-positive test-demo-ssh-evidence test-ls-churn-workload test-wait4-reap \
+             test-mmap-watermark test-virtio-blk-completion test-udp-fixture \
              test-sottrace-chain \
              test-sotlibc-unit \
              test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
@@ -1297,6 +1330,31 @@ serial-integrity +LOGS:
 # Usage: just serial-absent /path/to/serial.log 'SIGSEGV' 'cspace exhausted'
 serial-absent LOG +NEEDLES:
     python3 tools/serial-absent.py {{LOG}} {{NEEDLES}}
+
+# Host regressions for serial reconstruction and process exit delivery.
+test-serial-normalize:
+    python3 tools/test_serial_normalize.py
+
+test-serial-positive:
+    python3 tools/test_serial_positive.py
+
+test-demo-ssh-evidence:
+    python3 tools/test_demo_ssh_evidence.py
+
+test-ls-churn-workload:
+    python3 tools/test_ls_churn_workload.py
+
+test-wait4-reap:
+    python3 tools/test_wait4_reap.py
+
+test-mmap-watermark:
+    python3 tools/test_mmap_watermark.py
+
+test-virtio-blk-completion:
+    python3 tools/test_virtio_blk_completion.py
+
+test-udp-fixture:
+    python3 tools/test_udp_fixture.py
 
 # host gate · the absence checks must stay sound against a torn serial log
 test-serial-absent:
@@ -1825,7 +1883,7 @@ sottrace-capture-unit:
 ssh-abort-log:
     bash tools/ssh-abort-log-gate.sh
 
-# Compila la serie de tres papers a PDF (MiKTeX en Windows; dos pasadas).
+# Compila los nueve artículos de componentes/verificación a PDF (dos pasadas).
 # Falla si quedan referencias sin resolver: un \ref roto deja "??" en el PDF y
 # NO hace fallar la compilacion, que es la clase de defecto silencioso que los
 # papers documentan.

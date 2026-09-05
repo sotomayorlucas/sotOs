@@ -1,25 +1,11 @@
 /*
- * sotOs · sotShell · operator-side native process.
+ * Native operator console. Root delegates the orchestrator/service endpoints
+ * and two separate UART register capabilities through argv.
  *
- * Spawned by root after Linux sotBox demos complete.  Queries the
- * lucas-orchestrator's sotBox table via ORCH_OP_QUERY_STATUS and
- * prints a formatted 'sotinfo' summary.
- *
- * Asymmetry: from inside a Linux sotBox (busybox / ls / cat /etc.)
- * the binary sees synthetic /etc, synthetic /proc/self/maps, synthetic getuid(),
- * synthetic uname.  sotShell sees the TRUTH: every sotBox that ever ran,
- * its exit state, its tier · the deception layer is invisible to the
- * Linux ABI but obvious to sotOs-native code.
- *
- * A2 / L4-Phase-B: refactored from auto-sotinfo-once to a command-
- * dispatch loop.  For autonomous mode the loop is driven from a
- * hardcoded demo_commands array.
- *
- * L4-Phase-C v2: interactive console via runtime detection.
- * serial_getchar polls the UART via IO_Port cap (Path B).
- * After the scripted demo_commands[] loop exits, sotShell polls
- * serial for ~100 ms.  If any byte arrives, interactive mode is
- * entered.  Otherwise sotShell exits cleanly (smoke compatible).
+ * main() initializes input, selects serial/keyboard interaction or the headless
+ * demo, and manages shutdown. Command handlers below use the operator IPC view;
+ * they do not run through the Linux guest ABI. The scripted catalog lives in
+ * demo.c. See README.md for module boundaries and validation.
  */
 
 #include <stdio.h>
@@ -45,6 +31,7 @@ extern seL4_CPtr g_parser_orch_ep;
 /* v0.7 · S1 · readline + history + tab completion */
 #include "readline.h"
 #include "history.h"
+#include "demo.h"
 
 /* ------------------------------------------------------------------ */
 /* Serial input · Path B · x86 IO_Port cap (0x3F8 UART)              */
@@ -593,7 +580,10 @@ static int cmd_watch(seL4_CPtr orch_ep)
      * the serial costs nothing and keeps inbound alive.  See tools/watch-combo-
      * gate.sh (the headless repro that nailed this) + the tcp_timer wall-clock
      * retx pacing that stops a fast loop RST'ing live peers prematurely. */
-    seL4_SetMR(0, (seL4_Word)3);
+    /* bit3 keeps a serial operator's live feed on COM1. COM2 presence also
+     * selects operator boot, including run-demo's null auxiliary UART; using
+     * its default trace sink here would discard the monitor's live events. */
+    seL4_SetMR(0, (seL4_Word)(3u | (g_use_getkey ? 0u : 8u)));
     seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
     printf("\033[2J\033[H");
     printf("================================================================\n");
@@ -2973,7 +2963,7 @@ static int cmd_spawn_named(seL4_CPtr orch_ep, const char *binname,
     seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
     seL4_Word rc = seL4_MessageInfo_get_label(reply);
     printf("[orch] %s spawn rc=%lu\n", tag, (unsigned long)rc);
-    return 0;
+    return rc == 0 ? 0 : -1;
 }
 static int cmd_leak_probe(seL4_CPtr orch_ep)
 {
@@ -3083,6 +3073,7 @@ static int cmd_ransom_demo(seL4_CPtr orch_ep)
     seL4_Word rc = seL4_MessageInfo_get_label(reply);
     if (rc != 0) {
         printf("[ransom] spawn failed · rc=%lu\n", (unsigned long)rc);
+        return -1;
     } else {
         printf("[ransom] spawn OK · staging documents + encrypted twins, then draining\n");
     }
@@ -3101,9 +3092,11 @@ static int cmd_ransom_demo(seL4_CPtr orch_ep)
 /* ------------------------------------------------------------------ */
 static int cmd_udp_send(seL4_CPtr orch_ep)
 {
-    printf("[udp-send] spawned · un datagrama por la pila sotnet\n");
-    return cmd_spawn_named(orch_ep, "udp_send.bin", "udp_send",
-                           "udp-send (sotNet-β-4 · un datagrama)");
+    int rc = cmd_spawn_named(orch_ep, "udp_send.bin", "udp_send",
+                             "udp-send (sotNet-β-4 · un datagrama)");
+    if (rc == 0)
+        printf("[udp-send] spawned · un datagrama por la pila sotnet\n");
+    return rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -4332,6 +4325,7 @@ static int cmd_interactive(seL4_CPtr orch_ep)
     char buf[128];
     while (1) {
         printf("sotos:%s> ", g_cwd);
+        fflush(stdout); /* readline polls raw UART, so libc will not flush for it */
         int len = read_line(buf, sizeof(buf));
         if (len < 0) return -1;
         if (buf[0] == '\0') continue;   /* empty line */
@@ -5324,332 +5318,6 @@ int main(int argc, char *argv[]) {
     printf("  sotShell · operator console · L4-Phase-C v2\n");
     printf("======================================================\n\n");
 
-    /* For now we drive sotShell from a synthetic input stream so the
-     * autonomous demo can run.  L4-Phase-C (real interactive console)
-     * replaces this with polled serial reads. */
-    /* FULL(...) marks a completed-arc demo (GUI/wayland/Doom, compat-host
-     * probes, subsystem self-tests, TCC/churn/persistence).  Default headless
-     * boots are LEAN — FULL() entries collapse to NULL and are skipped in the
-     * run loop, so the common gates (apt/ssh/smoke) boot fast.  The arc-specific
-     * gates that grep these markers reconfigure with -DSOTOS_DEMO_FULL=ON.  The
-     * bare (un-FULL) entries are the cheap core: the deception narrative, the
-     * observability markers, and bbsh-auto — they also keep enough UART activity
-     * to service inbound RX under KVM (the iothread-yield path). */
-#ifdef SOTOS_DEMO_FULL
-#  define FULL(s) (s)
-#else
-#  define FULL(s) ((const char *)0)
-#endif
-    static const char *demo_commands[] = {
-        /* Wine M1 SPIKE · `wine` (cmd_wine · ORCH_OP_WINE) is NOT in the auto-demo:
-         * wine progresses far (preloader reserves + maps the loader chain) but the
-         * re-launched ld-musl #GPs — the spike frontier — so it would stall the
-         * headless boot.  Invoke `wine` from the operator console to resume. */
-        /* `protnone` (cmd_protnone · ORCH_OP_PROTNONE) is deliberately NOT in
-         * the auto-demo battery.  Its two deliberate faults ARE its measurement,
-         * and tools/mapfixed-gate.sh asserts ZERO faults across the whole boot
-         * log — so sharing a boot would make this fixture's success that gate's
-         * failure. tools/protnone-gate.sh types it at the operator console
-         * instead, the way tools/bbsh-gate.sh drives a session. */
-        FULL("mapfixed"),  /* Wine-prep · MAP_FIXED-low gate · runs mapfixed.bin (the wine-
-                      * preloader mmap PATTERN: reserve large PROT_NONE Windows ranges,
-                      * commit sub-ranges via MAP_FIXED + mprotect).  FIRST so its fast
-                      * static run + [mapfixed] ALL PASS land well inside the headless
-                      * boot window (the GUI demos below are slow). */
-        FULL("gnu"),       /* compat-host · real GNU tools (musl-dynamic): GNU coreutils 9.5
-                      * (ls/cat/wc), grep, sed, gawk at Tier-0 on the honey /etc/passwd.
-                      * The GNU userland (not busybox) runs on sotOs. */
-        FULL("glibc"),     /* compat-host · a glibc-static binary (real GNU/glibc libc, NOT musl)
-                      * runs at Tier-0 · the probe exercises stdio/malloc/uname/fopen.  Proves
-                      * the glibc ABI works (static avoids the ld-linux loader · that arc next). */
-        FULL("glibcdyn"),  /* compat-host · glibc-DYNAMIC PIE loaded by the REAL ld-linux-x86-64.so.2
-                      * (not ld-musl) at Tier-0 · the glibc loader bring-up. */
-        FULL("gitdemo"),   /* compat-host · REAL Alpine git (musl-dynamic) at Tier-0 in /tmp/gitrepo:
-                      * init -> commit --allow-empty -> log.  Exercises the real rename()
-                      * (lucas_sotfs_rename), the /dev/urandom node, and the libz/libpcre2
-                      * dynamic closure from the sysroot.  `git log --oneline` printing the
-                      * commit is the PASS signal.  Placed EARLY (fast static-ish run) so it
-                      * lands well inside the headless boot window, before the slow GUI demos. */
-        FULL("sotctl sessions"), /* world-#3 native operator plane · spawns the NATIVE sotctl
-                      * binary (sotcrt+sotlibc+sel4runtime · NOT a Linux guest) which
-                      * pulls the live sessions view over sotabi and prints it.  Bounded
-                      * (the binary exits at render-stream EOF · NOT captive).  Proves the
-                      * world-#3 C runtime runs headlessly · tools/sotctl-native-gate.sh. */
-        FULL("dpkg-install"), /* install-arc P0.2 · `dpkg-deb -x /tmp/hello.deb /tmp/root` at Tier-0:
-                      * the real off-the-shelf Debian dpkg-deb extracts the .deb's
-                      * data.tar.xz (execve'ing the real tar + xz) into the writable
-                      * /tmp sotfs, writing /tmp/root/usr/bin/hello (a real ELF).
-                      * Placed EARLY with the other compat-host probes (fast, no GUI). */
-        FULL("sdlspike"),  /* v2.3 · SDL2-over-real-Wayland smoke (sw/wl_shm) · before bbsh */
-        FULL("doomwl"),    /* v2.3-M5 · Doom over REAL Wayland · doomgeneric → patched dynamic SDL2 (wayland/SOFTWARE) → wl_shm commits on the honest compositor (NO EGL). Grouped with sdlspike at the front so it lands within the headless boot window. */
-        FULL("gtkspike"),  /* v2.4 · GTK3 over REAL Wayland · a real unmodified Alpine GTK3
-                      * app renders a cairo window over wl_shm on the honest compositor
-                      * (NO EGL) · undecorated (skips the CSD icon-PNG cascade) · the
-                      * compositor sees the real cairo pixels (px0==the fill color),
-                      * 0 faults.  Cleared 9 walls (loader/futex/seat/keymap/MAP_SHARED/
-                      * statfs/heavy-arena).  Grouped with sdlspike/doomwl. */
-        FULL("gtk3-widget-factory"), /* #2 GTK fidelity (broader-apps) · the UNMODIFIED Alpine
-                      * gtk3-widget-factory — the canonical GTK widget showcase (every
-                      * widget: buttons/switches/sliders/GtkTreeView/GtkNotebook/dialogs/
-                      * spinners).  Same GTK env + lib closure (subset) as gtk3-demo, but a
-                      * RICHER proof.  This is the TERMINAL GUI app of the auto-demo (the
-                      * last wl client) → renders its window forever, exactly the proven
-                      * gtk3-demo-as-terminal pattern.  gtk3-demo itself is no longer in
-                      * the auto-demo (a force-reaped wl client breaks the next one); it
-                      * stays a console command + its dedicated tools/gtk3-demo-window-gate.sh
-                      * (F12 → type `gtk3-demo`), so its coverage is unchanged. */
-        FULL("real-vfs"),  /* v2-real-vfs · Gate E · dynamic .so-via-symlink + sysroot syscall probe markers land in the headless boot window */
-        /* NOTE: a throwaway "bbsh" GATE-TEMP entry (tools/bbsh-gate.sh) was
-         * accidentally committed here in v1.0-rc1 (949330e) and left the HEADLESS
-         * demo captive at an interactive `busybox sh -i` — so every demo command
-         * after it (validate, soak, doom, tcc, ...) silently never ran headless.
-         * Removed in v1.5 (the soak the endurance run needs lives below). The
-         * bbsh-gate still inserts+reverts its own copy when run. */
-        /* C2 #9/#7 · PHASE 1 · benign baseline (a normal read · no canary,
-         * no cred path · produces no anomaly promotion → the contrast for
-         * the later deception phase). */
-        "banner PHASE 1 · BASELINE (benign read · no promotion)",
-        "cat /tmp/welcome",
-        /* Performance benchmarks · spawned EARLY (allocman pool fresh).  Each
-         * `bench` is now ISOLATED (v0.46.0-bench-iso): orch blocks on the
-         * bench's done EP after spawning it, so the shell + demo pause and the
-         * bench runs ALONE — no preemption, no concurrent STO clients — until it
-         * Sends done.  Combined with the STO registry GC (v0.45.0), all four
-         * complete cleanly with low-jitter numbers.  Run consecutively (no
-         * command between) so each stays isolated. */
-        FULL("bench baseline"),
-        FULL("bench sto_ops"),
-        FULL("bench throughput"),
-        FULL("bench sweep_cost"),
-        /* vDSO arc · Task 5 · F1 · boot probe: manually parses the vDSO
-         * ELF mapped at AT_SYSINFO_EHDR, resolves __vdso_clock_gettime by
-         * name, calls it for CLOCK_MONOTONIC + CLOCK_REALTIME, emits the
-         * "[vdso-probe] resolved=0x... mono=... real=..." gate marker.
-         * Runs unconditionally (lean build too) — it is fast and exercises
-         * the vDSO mapping on every boot.  Gate: tools/vdso-gate.sh. */
-        "vdso-probe",
-        /* vDSO arc · Task 8 · libc bench: normal musl-linked binary calls
-         * clock_gettime() via the standard libc entry point — musl resolves
-         * __vdso_clock_gettime from AT_SYSINFO_EHDR automatically.  Emits
-         * "[ubench-libc] clock_gettime min=<cyc> mean=<cyc>".  Gate asserts
-         * min < 1000 (no trap — real in-guest vDSO fast-path).
-         * Runs lean (always-on) — same class as vdso-probe, fast. */
-        "ubench-libc",
-        /* fast-path arc · Task 9 · sched_yield fast-path gate: calls
-         * sched_yield (sysno 24) in a timed lfence;rdtsc loop.  Emits
-         * "[fastpath-probe] sched_yield_cycles=<min> ret=<ret>".  Gate
-         * asserts min < 2000 (in-LUCAS dispatch, no seL4_Yield IPC) and
-         * ret==0.  Runs lean (always-on) — fast, timing-only. */
-        "fastpath-probe",
-        "sotinfo",
-        "list",
-        "promote 1 1",
-        "sotinfo",
-        "anomaly-log",  /* ANOMALY-DASHBOARD · show recent anomaly events */
-        "sotnet",    /* sotNet-ζ · show active flows */
-        "ls /tmp",   /* L4-Phase-D · operator-side VFS · read-only · smoke-safe */
-        "mkdir /tmp/operator-dir",          /* C1-A · create directory */
-        "ls /tmp",                          /* should show 4 entries incl operator-dir */
-        "install /tmp/temp-file SCRATCH-DATA", /* install scratch file */
-        "rm /tmp/temp-file",                /* C1-A · remove file */
-        "ls /tmp",                          /* C1-A · post-rm listing */
-        /* Pillar-3 sottrace-Pro · run EARLY (before the slow wl/fork-bomb/churn/
-         * tcc block) so the invisibility cert + FS graph always emit even when
-         * the later heavy demo overruns the boot budget. */
-        "antidbg",                          /* Pillar-3 · spawn the anti-debug probe (trusted=0/tier=0) · ptrace(TRACEME)→0 + /proc/self/status TracerPid:0 → [antidbg] ... invisible=YES (the black-box invisibility cert's live evidence) */
-        "privop",                           /* kernel-surface capture · init_module/mount/chroot/bpf/keyctl/sethostname/reboot → one [abi-capture] + one [anomaly-ext] kind=19 each · the first thing in the tree to exercise handlers_abi.c tier 3 */
-        "sottrace graph",                   /* Pillar-3 · emit the FS provenance graph ([graph] BEGIN ... G pid=... [graph] END) from the cat/ls/install/rm FS ops already in the ring */
-        "banner PHASE 2 · FILESYSTEM + DECEPTION (canary bait · graded trust)",
-        "tail /tmp/honey-readme.txt",       /* C1-A · last 5 lines */
-        "grep aws_access /tmp/honey-aws-creds", /* C1-A · filter matching lines */
-        "dns list",                             /* sotNet-ζ · show seeded canary domains */
-        "dns install operator-c2.example. 192.168.99.7", /* sotNet-ζ · operator installs entry */
-        "dns list",                             /* sotNet-ζ · show 5 entries after install */
-        /* sotNet-ζ · demo del tripwire. El dominio TIENE que ser uno de los
-         * que siembra sotnet/dns.c:140-145; el que habia aca
-         * ("ransomware-pay.example.") no existe desde que esos nombres se
-         * cambiaron por otros que no se delatan solos, asi que el demo venia
-         * consultando un fantasma y el chequeo de humo se reportaba "no
-         * ejercitado" en vez de fallar. El gate ahora exige HIT y falla con
-         * MISS, que es lo que hace que esto no se pueda volver a pudrir. */
-        "dns lookup cdn-edge-telemetry.net.",
-        /* γ-3-ε · install a response_profile for a destination with NO static entry,
-         * FIRST (the synth responder is idle → the install is reliably
-         * delivered + inserted · the deterministic '[synth-srv] install ·
-         * dst=203.0.113.7' line is the boot proof).  The "served on redirect"
-         * narrative uses the pre-existing (fire-and-forget · lossy when the
-         * responder is busy) redirect path · eyeballed in operator runs. */
-        "synth-install 203.0.113.7 8080 c2-ack",
-        "synth-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven synth redirect demo */
-        "synth-trigger 203.0.113.7 8080",
-        "synth-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
-        FULL("banner PHASE 3 · SUBSYSTEM SELF-TESTS"),
-        FULL("procd-fork-test"),                      /* procd PR 6 · fork/exit/wait4 shadow-announce smoke */
-        FULL("procd-exec-test"),                      /* procd PR 7 · execve shadow-announce smoke */
-        FULL("procd-pthread-test"),                   /* procd PR 8 · clone(CLONE_VM|CLONE_THREAD) shadow-announce smoke */
-        FULL("procd-pg-test"),                        /* procd PR 9 · setsid/getpgid shadow-announce smoke */
-        FULL("procd-cond-test"),                      /* procd PR 12 · futex WAIT_BITSET/WAKE_BITSET broadcast smoke */
-        FULL("procd-robust-test"),                    /* procd PR 13 · set_robust_list announce + thread-exit walk smoke */
-        FULL("shellhook-test"),                       /* init-cron PR 10 · lucas execve argv-rewrite smoke (BASHRC-MARKER) */
-        FULL("stage7-demo"),                          /* γ · Stage 7 · F_persistence end-to-end via C-static fixture */
-        FULL("syscall-test"),                         /* POSIX-surface PR 6 · unlink/iov/madvise + console/FS boundary (ALL PASS) */
-        FULL("anomaly-test"),                        /* ANOMALY PR 7 · cred+writes+unlink-burst drives score across T1/T2 (ALL PASS) */
-        FULL("ransomware-demo"),                      /* sotFS-θ · firma de ransomware destructivo · 8 documentos + 8 gemelos .enc en /tmp/docs y despues el drenaje · dispara [sotfs-θ] RANSOMWARE candidate al 3er borrado y queda contenido al 7mo */
-        FULL("udp-send"),                             /* sotNet-β-4 · un datagrama por la pila sotnet · el binario estaba bundleado desde hacia rato y no habia comando que lo lanzara */
-        FULL("sottrace"),                             /* sottrace · snapshot the trace plane (syscalls + tier + dns) */
-        FULL("execmap-test"),                         /* SP1 PR 4 · trusted mmap RWX + execute writable page (exec OK) */
-        FULL("tls-probe"),                            /* sotNet γ-3-γ-2b · guest BearSSL fixture (T1 sha256 smoke · T4 TLS handshake) */
-        FULL("wayland-connect"),                      /* L12-beta · AF_UNIX /run/user/1000/wayland-0 route smoke */
-        FULL("wayland-sync"),                         /* L12-gamma · wl_display.sync round trip → callback done */
-        FULL("wayland-info"),                         /* L12-delta · wl_registry globals + bind */
-        FULL("wl-shm"),                               /* L13-D1 · hand-rolled wl_shm zero-copy pixel client → compositor commit checksum */
-        FULL("wl-capture"),                              /* L14a-D1 · Tier-2 (trusted=0) hostile capture client → reads installed Canary Screenshot from shadow compositor */
-        /* Pillar-4 P4a · CAPSTONE · concurrent 3-malware validation run.  Placed
-         * EARLY (right after the per-fixture deception demos) so it completes well
-         * within the headless boot window — the full demo's slow/live-drain tail
-         * (sottrace on, tcc, hello-*) would otherwise time out before reaching it.
-         * ORCH_OP_VALIDATE seeds wl_capture_client/tls_probe/stage7_demo concurrently into a
-         * validation pool, runs ONE fault loop until all 3 exit, frees the pool. */
-        FULL("validate"),
-        FULL("soak"),                                 /* Pillar-4 P4b · scaled 24h-proxy soak · SOAK_N spawn+reap iters of hello-linux.bin; orch emits [stats] every STATS_EVERY → scripts/soak.sh computes the root_pages leak-drift slope. EARLY so it finishes in the boot window; leaves the late "churn" 250 regression untouched */
-        FULL("fork-bomb"),                            /* Pillar-2 P2b · fork-bomb gate · spawn the fixture that raw-fork()s past the quota → detected + quarantined + terminated; the churn below proves the runtime survived */
-        FULL("churn"),                                /* Pillar-2 P2a · spawn+exit immortality gate · runs AFTER the L13/L14/TLS regression markers, BEFORE the slow tcc/hello-dyn steps */
-        FULL("hello-dyn"),                          /* N3/D1 · dynamic-musl loader · kernel loads PIE+ld-musl, ld-musl relocates → [hello-dyn] dynamic musl OK */
-        FULL("hello-dyn2"),                           /* N3/D2 · multi-lib dynamic · ld-musl runtime-mmaps libonefn.so → [hello-dyn2] libonefn OK */
-        FULL("hello-ssl"),                            /* N3/D3 · OpenSSL bait · lazy-mmap real libcrypto.so.3 (4.5MB) → [hello-ssl] libcrypto OK 7ba514f8 */
-        FULL("doom"),                                 /* Doom Phase 1a · spawn doom.bin (doomgeneric, static-musl) · opens /doom1.wad (binstore VFS) + renders the title demo → frames present to /dev/fb0 → [doom] frame=N markers */
-        /* internet-egress Phase 1 · `egress-dns` (cmd_egress_dns) is deliberately
-         * NOT in the shared auto-demo.  The orch is single-threaded: while it runs
-         * a demo's fault loop it cannot service inbound TLS, so the tls13/ssh gates
-         * burst their probes into the GAPS between demos — inserting another demo
-         * anywhere shifts those gaps out from under the probes and breaks them.
-         * `egress-dns` is instead triggered IN ISOLATION by tools/egress-dns-gate.sh
-         * (HMP `sendkey` at the sotos> prompt), so it validates the DNS canary
-         * intercept without perturbing any other gate's boot. */
-        /* M2 · default interactive shell · when a virtio-keyboard is present
-         * (just run-interactive) orch drops into a keyboard-driven `busybox
-         * sh -i` right here (after the deception+Doom highlights); headless
-         * (no keyboard) it is a no-op so all gates are unchanged. */
-        "bbsh-auto",
-        /* N1a · egress-probe stays a MANUAL command (`egress-probe`), NOT auto-run.
-         * The TCP FIN+data dispatch fix is in, but the guest read() still can't get
-         * the HTTP response because virtio-net RX delivery stalls after the initial
-         * buffers — the 5th+ frame (the 301) is never pulled by virtio_net_rx_poll.
-         * Re-enable once the virtio-net RX recycling is fixed (proper used-ring +
-         * likely a volatile/barrier on used->idx for DMA coherency). */
-        /* SP1 PR 5 · the milestone · trusted tcc compiles + JIT-executes a
-         * freestanding C source installed at sotfs /st-hello.c (seen by the
-         * sotbox VFS as /tmp/st-hello.c · sotfs is mounted at /tmp).  The
-         * JIT'd program prints "[st-hello] tcc-run OK"; its write/exit
-         * syscalls run from a writable JIT page so MSYSCALL detects them
-         * audit-only (trusted · not promoted).  Boot-driven so the always-on
-         * gates TCC·run-output + TCC·trusted-msyscall fire unattended.
-         * Runs AFTER execmap-test (sequential-spawn). */
-        /* tcc-libc · cmd_tcc is now a passthrough tokenizer (injects
-         * -I/usr/include -B/usr/lib -static, then forwards operator tokens),
-         * so the freestanding milestones must pass their own flags:
-         *   -run JIT  : -B/tmp finds /tmp/runmain.o · -nostdlib freestanding ·
-         *               injected -static is auto-dropped when -run present. */
-        FULL("banner PHASE 4 · IN-OS COMPILER (TCC · freestanding + musl-hosted)"),
-        FULL("tcc -B/tmp -nostdlib -run /tmp/st-hello.c"),
-        /* SP2 · emit a standalone ELF from the freestanding _start source
-         * (-nostdlib · no libc/crt0 · injected -static keeps it non-PIE EXEC). */
-        FULL("tcc -nostdlib -o /tmp/sp2-hello.elf /tmp/st-hello-emit.c"),
-        /* SP2 · run the just-emitted standalone ELF from sotfs (untrusted). */
-        FULL("run /tmp/sp2-hello.elf"),
-        /* A2 · updatable-TCC · copy the read-only binstore tcc.bin into the
-         * writable on-disk store (rwbinstore).  After this, spawn_load_elf
-         * resolves 'tcc.bin' from rwbinstore (it shadows the baked copy) —
-         * so the next `tcc` invocation runs the writable, replaceable binary.
-         * Proves write→persist→spawn from the writable store. */
-        FULL("bininstall tcc.bin tcc.bin"),
-        /* tcc-libc · hosted milestone · compile a REAL libc program (#include
-         * <stdio.h> + printf) against the /usr musl sysroot (cmd_tcc injects
-         * -I/usr/include -B/usr/lib -static · no -nostdlib → links musl), then
-         * run the emitted ELF from sotfs (untrusted).  Post-bininstall this
-         * tcc.bin is served from rwbinstore (gate RWBIN·write-spawn). */
-        FULL("tcc -o /tmp/hello-libc.elf /tmp/hello-libc.c"),
-        FULL("run /tmp/hello-libc.elf"),
-        /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
-         * the 5-phase teardown + respawn + replay-apply in orch's vspace.
-         * Placed AFTER mkdir + anomaly-log so the WAL has real records
-         * to checkpoint and replay (file ops feed sotfs WAL, anomaly
-         * events feed the ANOMALY_EV writer hook, etc.).
-         *
-         * The persistence proof for PR 7 is Phase 5's replay-apply
-         * banner showing a positive record count · this confirms the
-         * WAL → virtio-blk → replay chain stayed intact across the
-         * cascade.  (The narrative "write file → simreboot → file
-         * persists" would require a working `install` from sotShell ·
-         * the existing `install /tmp/<leaf>` path has a pre-existing
-         * resolver-vs-leaf-naming mismatch that returns -EIO; left
-         * to a follow-up so PR 7 keeps the scope-reduction discipline.) */
-        FULL("banner PHASE 5 · PERSISTENCE + REBOOT (WAL · simreboot cascade)"),
-        FULL("ls /tmp"),                              /* PR 7 · snapshot pre-simreboot inventory */
-        /* β · PR 5 · operator-driven sotinit listen-EP query · drives the
-         * systemctl `list` verb against sotinit's IPC loop.  Smoke gate
-         * "[sotshell] systemctl" greps the result-print line below so this
-         * doubles as the end-to-end proof that the orch → sotShell EP
-         * forward path landed correctly. */
-        FULL("systemctl list"),
-        FULL("simreboot"),                            /* PR 7 · trigger 5-phase cascade */
-        FULL("ls /tmp"),                              /* PR 7 · verify directory state survived */
-        FULL("python \"print('hello from python on sotOs · stdlib loaded')\""),  /* L11-γ · operator-driven Python spawn */
-        /* C2 #4/#11/#14/#9 · PHASE 6 · incident rollup + post-attack integrity
-         * proof (re-read the REAL /welcome file · the deception never touched
-         * real data).  Runs after all attack/deception activity above. */
-        "banner PHASE 6 · INCIDENT SUMMARY + INTEGRITY",
-        "incident",
-        "verify /tmp/welcome HOLA",
-        /* sottrace-v1 · T11 · canary-read · spawn a Tier-2 sotbox that reads
-         * /etc/passwd through the guest VFS canary backend, firing the v0
-         * trace_emit_canary (SG_EV_CANARY_READ) producer end-to-end.
-         * initial_tier=2 activates canary_entries immediately; trusted=0 so
-         * the [canary] pid= + [sottrace] CANARY event fire on the first read. */
-        "canary-read",
-        /* sottrace-v1 · T12 (FINAL) · turn the LIVE serial drain ON *before* the
-         * canary-service spawns so ACCEPT/CONN_CLOSE events stream to serial AS THEY
-         * HAPPEN — snapshot-timing-independent.  The scripted demo can't easily
-         * synchronize "snapshot AFTER the nc connects", so the live drain is the
-         * reliable observation path; the trailing `sottrace`/`sottrace payload 1`
-         * then add the snapshot + the captured forensic bytes. */
-        "sottrace on",
-        /* sottrace-v1 · T10 · canary-service · spawn the Tier-0e listen/accept/recv
-         * sotbox so the boot reaches it and the spawned thread PARKS on
-         * accept (woken by the T3 liveness poll when an inbound connection
-         * completes).  The spawn call itself returns immediately, so the shell's
-         * remaining demo (the trailing snapshot + payload dump) is NOT blocked —
-         * only the canary-service's own thread parks, which gives a host
-         * `nc 127.0.0.1 18080` time to connect.  Drive a real inbound connection
-         * with `just run-honeypot` (QEMU hostfwd tcp::18080-:80) + nc; the inbound
-         * connection drives [accept] + rx + live ACCEPT/CONN_CLOSE in the trace. */
-        /* N2-T · the v1 canary-service passive sink is SUPERSEDED by orch's boot
-         * LISTEN :80/:22 + the inbound bridge (the orchestra is now the responder,
-         * no guest).  Removed from the demo so it does not contend for the :80
-         * LISTEN slot.  The inbound path is exercised by an external client via
-         * `just run-honeypot` + ncat (and the conn-specific `sottrace payload <id>`
-         * dump is run there), not by a scripted demo step. */
-        "sottrace",
-        /* (P4a "validate" moved EARLY — see right after "wl-capture" above — so it
-         * runs within the headless boot window; the live-drain "sottrace on" tail
-         * here would otherwise push it past the QEMU timeout.) */
-        /* NOTE: "quit" intentionally removed · sending ORCH_OP_SHUTDOWN
-         * (op=3) closes orch's command window for sotShell.  After that
-         * orch returns to listen_ep and never re-Recvs on shell_ep, so
-         * any subsequent IPC from sotShell's interactive mode hangs.
-         * Without the quit, orch stays in the command window and the
-         * operator can type interactive commands after the scripted demo
-         * finishes.  The trade-off is that root's queued L4-L11 demo
-         * spawns (sent via listen_ep) block until sotShell exits · they
-         * won't run in this mode.  Smoke compatibility regression
-         * tracked separately. */
-        /* Pillar-2 P2a · churn-harness · LAST so the regression demos above run
-         * first.  Synchronous spawn loop of CHURN_M=1000 hello-linux.bin
-         * sotboxes · measures the per-spawn capability leak (baseline; STOP at
-         * exhaustion point K prints rc!=0).  NO teardown fix yet. */
-        FULL("churn"),
-    };
-#undef FULL
 
     /* Interactive boot (a virtio-keyboard is present · just run-interactive)?
      * Skip the scripted demo entirely and drop straight into a keyboard-driven
@@ -5693,11 +5361,12 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
+    const size_t demo_count = sotshell_demo_count();
     int demo_failed = 0;
-    for (size_t i = 0; i < sizeof(demo_commands)/sizeof(demo_commands[0]); ++i) {
+    for (size_t i = 0; i < demo_count; ++i) {
         /* cmd_sotinfo, cmd_list, cmd_sotnet, cmd_ls print their own sotos> prefix.
          * All other commands (promote, kill, quit, unknown) get it here. */
-        const char *dcmd = demo_commands[i];
+        const char *dcmd = sotshell_demo_command(i);
         if (!dcmd) continue;   /* lean boot · FULL() demo collapsed to NULL */
         if (strncmp(dcmd, "sotinfo",      7) != 0 &&
             strncmp(dcmd, "list",         4) != 0 &&
@@ -5736,7 +5405,7 @@ int main(int argc, char *argv[]) {
         if (ret < 0) {
             demo_failed++;
             printf("[demo] paso %zu/%zu FALLO (rc=%d) · %s · la bateria sigue\n",
-                   i + 1, sizeof(demo_commands)/sizeof(demo_commands[0]),
+                   i + 1, demo_count,
                    ret, dcmd);
         }
     }
