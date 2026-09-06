@@ -202,7 +202,7 @@ add_custom_command(
     COMMENT "Embed vdso.so into orch (vdso_blob.o · .incbin)"
 )
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c dpkg_pkgdb.c pipe.c backends_sotnet.c tpm.c entropy.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c canary_screenshot.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c fs_gate_selftest.c lwip_egress.c serial_aux.c vdso_map.c orch_archive.o vdso_blob.o
+add_executable(sotOs-lucas-orch main.c operator_fs.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c dpkg_pkgdb.c pipe.c backends_sotnet.c tpm.c entropy.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c canary_screenshot.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c fs_gate_selftest.c lwip_egress.c serial_aux.c vdso_map.c orch_archive.o vdso_blob.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c

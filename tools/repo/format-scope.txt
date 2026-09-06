@@ -59,3 +59,9 @@ src/sotshell/sotnano_buffer.c
 src/sotshell/sotnano_terminal.c
 src/sotshell/sotnano_internal.h
 tests/host/sotshell/editor_core_test.c
+
+include/lucas/operator_fs.h
+src/orch/operator_fs.c
+src/orch/operator_fs.h
+tests/host/orch/operator_fs_test.c
+tests/host/orch/stubs/sel4/sel4.h

@@ -12,6 +12,7 @@
 
 #include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
 #include <lucas/vfs.h>
+#include <lucas/operator_fs.h>
 #include <lucas/clock.h>
 #include "state.h"
 #include <string.h>
@@ -1951,7 +1952,7 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out) {
  * (/, /etc, /bin, /proc/version…) it serves, so `ls /` / `cat /etc/passwd`
  * reflect the SAME deception surface a guest sees.  Emit the compact operator
  * dirent (name/size/kind) the ORCH_OP_SOTFS_LS reply uses. */
-typedef struct { char name[32]; uint32_t size; uint8_t kind; uint8_t pad[3]; } op_dirent_t;
+typedef sotfs_dirent_t op_dirent_t;
 
 int lucas_static_list_dir(const char *path, void *out_v, int max) {
     op_dirent_t *out = (op_dirent_t *)out_v;

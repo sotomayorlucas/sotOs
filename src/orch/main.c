@@ -24,6 +24,8 @@
 #include <sottrace/trace.h>
 #include <cpio/cpio.h>
 #include <lucas/functor.h>
+#include <lucas/operator_fs.h>
+#include "operator_fs.h"
 #include "canary_screenshot.h"   /* L14a · orch Canary Screenshot pool */
 #include "keymap.h"  /* L14b · orch xkb keymap pool */
 /* PR 4 · WAL IPC dispatch · cross-process clients (procd / anomaly)
@@ -135,78 +137,6 @@ static void orch_trace_fb_sink(const char *line)
     console_fb_puts(b);
 }
 
-/* From backends_sotfs.c · operator-side VFS accessors (L4-Phase-D). */
-typedef struct sotfs_dirent {
-    char     name[32];
-    uint32_t size;
-    uint8_t  kind;
-    uint8_t  pad[3];
-} sotfs_dirent_t;
-extern int lucas_sotfs_list_dir(const char *path, sotfs_dirent_t *out, int max);
-extern int lucas_sotfs_read_file(const char *path, void *buf, size_t max);
-extern int lucas_sotfs_install(const char *path, const void *content, size_t len);
-extern int lucas_sotfs_install_at(const char *path, const void *content, size_t len);
-extern int lucas_sotfs_mkdir(const char *path, uint32_t mode);
-extern int lucas_sotfs_unlink(const char *path);
-extern int lucas_sotfs_read_at(const char *path, uint32_t off, uint8_t *out, uint32_t max);
-
-/* Operator merged-root accessors · the real Alpine sysroot (/usr,/lib) and the
- * synthetic static tree (/, /etc, /bin…).  See backends_sysroot.c / _static.c. */
-extern int lucas_sysroot_list_dir(const char *path, void *out, int max);
-extern int lucas_sysroot_read_abs(const char *path, void *buf, size_t max);
-extern int lucas_sysroot_read_abs_at(const char *path, void *buf, size_t max, int64_t off);
-extern int lucas_static_list_dir(const char *path, void *out, int max);
-extern int lucas_static_read_file(const char *path, void *buf, size_t max);
-
-/* Route an absolute operator path to the backend that serves it — mirroring the
- * guest vfs_resolve() prefix logic so the operator console sees the SAME merged
- * '/' a sotBox sees: writable sotfs store at /tmp, real Alpine sysroot at /usr
- * (+ the /lib alias), synthetic static tree for everything else. */
-static int oproot_is_sysroot(const char *p) {
-    return (strcmp(p, "/usr") == 0 || strncmp(p, "/usr/", 5) == 0 ||
-            strcmp(p, "/lib") == 0 || strncmp(p, "/lib/", 5) == 0);
-}
-static int oproot_is_sotfs(const char *p) {
-    return (strcmp(p, "/tmp") == 0 || strncmp(p, "/tmp/", 5) == 0);
-}
-static int oproot_list_dir(const char *path, sotfs_dirent_t *out, int max) {
-    if (!path || !*path) path = "/";
-    if (oproot_is_sotfs(path))   return lucas_sotfs_list_dir(path, out, max);
-    if (oproot_is_sysroot(path)) return lucas_sysroot_list_dir(path, out, max);
-    int n = lucas_static_list_dir(path, out, max);
-    /* At "/" surface the writable store + standard runtime dirs the synthetic
-     * table omits, so the operator sees a believable Linux root incl. tmp. */
-    if (strcmp(path, "/") == 0 && n >= 0) {
-        static const char *extra[] = { "tmp", "dev", "var", "run", "mnt", "opt" };
-        for (size_t k = 0; k < sizeof(extra) / sizeof(extra[0]) && n < max; ++k) {
-            int dup = 0;
-            for (int j = 0; j < n; ++j) if (strcmp(out[j].name, extra[k]) == 0) { dup = 1; break; }
-            if (dup) continue;
-            strncpy(out[n].name, extra[k], 31); out[n].name[31] = '\0';
-            out[n].size = 0; out[n].kind = 2;
-            out[n].pad[0] = out[n].pad[1] = out[n].pad[2] = 0;
-            n++;
-        }
-    }
-    return n;
-}
-static int oproot_read_file(const char *path, void *buf, size_t max) {
-    if (!path || !*path) return -2;
-    if (oproot_is_sotfs(path))   return lucas_sotfs_read_file(path, buf, max);
-    if (oproot_is_sysroot(path)) return lucas_sysroot_read_abs(path, buf, max);
-    int n = lucas_static_read_file(path, buf, max);
-    if (n == -2) {                       /* not synthetic · try the writable store
-                                          * (canary/persistence aliases live there) */
-        int s = lucas_sotfs_read_file(path, buf, max);
-        if (s >= 0) return s;
-    }
-    return n;
-}
-static int oproot_read_at(const char *path, uint32_t off, uint8_t *out, uint32_t max) {
-    if (!path || !*path) return -2;
-    if (oproot_is_sysroot(path)) return lucas_sysroot_read_abs_at(path, out, max, (int64_t)off);
-    return lucas_sotfs_read_at(path, off, out, max);
-}
 /* γ · F_persistence PR 7 · accessor returning the singleton sotfs graph
  * lucas/backends_sotfs.c lazily initialises.  Defined non-static in that
  * TU · the same symbol simreboot.c uses to drive replay-apply.  Returns
@@ -217,18 +147,6 @@ extern sotfs_graph_t *backends_sotfs_get_graph(void);
  * Defined in src/lucas/handlers_fs.c · linked via target sotOs-lucas. */
 extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                                     void *dst_buf, size_t size);
-
-/* Strip /tmp prefix from operator paths before calling sotfs accessors
- * that work on internal graph paths (mkdir/unlink expect /<leaf> not /tmp/<leaf>). */
-static const char *orch_strip_tmp(const char *path)
-{
-    if (!path) return "/";
-    if (strncmp(path, "/tmp", 4) == 0) {
-        const char *rest = path + 4;
-        return (*rest == '\0') ? "/" : rest;
-    }
-    return path;
-}
 
 /* From spawn.c / bootstrap.c */
 extern vka_t    *orch_vka(void);
@@ -5050,136 +4968,8 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nwords_n));
                             printf("[orch] sotShell QUERY_NET_FLOWS served (%u flows)\n",
                                    net_reply.flow_count);
-                        } else if (shell_op == ORCH_OP_SOTFS_LS) {
-                            /* Decode path from MRs. */
-                            orch_sotfs_path_req_t req;
-                            memset(&req, 0, sizeof(req));
-                            {
-                                size_t nw = sizeof(req) / sizeof(seL4_Word);
-                                if (shell_len < nw) nw = shell_len;
-                                seL4_Word *dst = (seL4_Word *)&req;
-                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
-                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
-                            }
-                            orch_sotfs_ls_reply_t ls_reply;
-                            memset(&ls_reply, 0, sizeof(ls_reply));
-                            sotfs_dirent_t dirents[ORCH_SOTFS_LS_MAX_ENTRIES];
-                            int n = oproot_list_dir(req.path, dirents, ORCH_SOTFS_LS_MAX_ENTRIES);
-                            if (n < 0) {
-                                ls_reply.entry_count = 0;
-                            } else {
-                                ls_reply.entry_count = (uint32_t)n;
-                                for (int ei = 0; ei < n && ei < ORCH_SOTFS_LS_MAX_ENTRIES; ++ei) {
-                                    memcpy(ls_reply.entries[ei].name, dirents[ei].name, 32);
-                                    ls_reply.entries[ei].size = dirents[ei].size;
-                                    ls_reply.entries[ei].kind = dirents[ei].kind;
-                                }
-                            }
-                            size_t nw_ls = sizeof(ls_reply) / sizeof(seL4_Word);
-                            seL4_Word *src_ls = (seL4_Word *)&ls_reply;
-                            for (size_t i = 0; i < nw_ls; ++i) seL4_SetMR(i, src_ls[i]);
-                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_ls));
-                            printf("[orch] sotShell SOTFS_LS path=%s · %d entries\n",
-                                   req.path, n);
-                        } else if (shell_op == ORCH_OP_SOTFS_CAT) {
-                            orch_sotfs_path_req_t req;
-                            memset(&req, 0, sizeof(req));
-                            {
-                                size_t nw = sizeof(req) / sizeof(seL4_Word);
-                                if (shell_len < nw) nw = shell_len;
-                                seL4_Word *dst = (seL4_Word *)&req;
-                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
-                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
-                            }
-                            orch_sotfs_cat_reply_t cat_reply;
-                            memset(&cat_reply, 0, sizeof(cat_reply));
-                            int nr = oproot_read_file(req.path, cat_reply.data,
-                                                      ORCH_SOTFS_CAT_MAX_BYTES);
-                            if (nr < 0) {
-                                cat_reply.rc       = nr;
-                                cat_reply.data_len = 0;
-                            } else {
-                                cat_reply.rc       = 0;
-                                cat_reply.data_len = (uint32_t)nr;
-                            }
-                            size_t nw_cat = sizeof(cat_reply) / sizeof(seL4_Word);
-                            seL4_Word *src_cat = (seL4_Word *)&cat_reply;
-                            for (size_t i = 0; i < nw_cat; ++i) seL4_SetMR(i, src_cat[i]);
-                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_cat));
-                            /* sottrace · P3 · operator/shell disk read → forensic graph
-                             * (slot=-1 → system ring · pid 0 → operator). cat is one-shot
-                             * (whole file in one reply), so emit once on success. */
-                            if (nr >= 0)
-                                trace_emit_fs(-1, 0, SG_EV_FS_READ, (uint64_t)nr, req.path);
-                            printf("[orch] sotShell SOTFS_CAT path=%s · %d bytes\n",
-                                   req.path, nr);
-                        } else if (shell_op == ORCH_OP_SOTFS_INSTALL) {
-                            orch_sotfs_install_req_t req;
-                            memset(&req, 0, sizeof(req));
-                            {
-                                size_t nw = sizeof(req) / sizeof(seL4_Word);
-                                if (shell_len < nw) nw = shell_len;
-                                seL4_Word *dst = (seL4_Word *)&req;
-                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
-                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
-                                if (req.content_len > ORCH_SOTFS_INSTALL_CONTENT_MAX)
-                                    req.content_len = ORCH_SOTFS_INSTALL_CONTENT_MAX;
-                            }
-                            int pr = lucas_sotfs_install(req.path, req.content, req.content_len);
-                            seL4_SetMR(0, (seL4_Word)pr);
-                            seL4_Reply(seL4_MessageInfo_new(pr != 0 ? 1 : 0, 0, 0, 1));
-                            /* sottrace · P3 · operator/shell disk write (install/overwrite)
-                             * → forensic graph. one-shot per command, emit on success. */
-                            if (pr == 0)
-                                trace_emit_fs(-1, 0, SG_EV_FS_WRITE,
-                                              (uint64_t)req.content_len, req.path);
-                            printf("[orch] sotShell SOTFS_INSTALL path=%s len=%u rc=%d\n",
-                                   req.path, req.content_len, pr);
-                        } else if (shell_op == ORCH_OP_SOTFS_WRITE_AT) {
-                            orch_sotfs_write_at_req_t req;
-                            memset(&req, 0, sizeof(req));
-                            {
-                                size_t nw = sizeof(req) / sizeof(seL4_Word);
-                                if (shell_len < nw) nw = shell_len;
-                                seL4_Word *dst = (seL4_Word *)&req;
-                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
-                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
-                            }
-                            extern int lucas_sotfs_write_at(const char *, uint32_t, const uint8_t *,
-                                                            uint32_t, int);
-                            int rc = lucas_sotfs_write_at(req.path, req.offset, req.data,
-                                                          req.len, req.truncate);
-                            seL4_Reply(seL4_MessageInfo_new((unsigned)(rc < 0 ? -rc : 0), 0, 0, 0));
-                            printf("[orch] sotShell SOTFS_WRITE_AT path=%s off=%u len=%u trunc=%u rc=%d\n",
-                                   req.path, req.offset, req.len, req.truncate, rc);
-                        } else if (shell_op == ORCH_OP_SOTFS_READ_AT) {
-                            orch_sotfs_read_at_req_t req;
-                            memset(&req, 0, sizeof(req));
-                            {
-                                size_t nw = sizeof(req) / sizeof(seL4_Word);
-                                if (shell_len < nw) nw = shell_len;
-                                seL4_Word *dst = (seL4_Word *)&req;
-                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
-                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
-                            }
-                            orch_sotfs_read_at_reply_t rep;
-                            memset(&rep, 0, sizeof(rep));
-                            uint32_t want = req.max > ORCH_SOTFS_READ_AT_CHUNK
-                                          ? ORCH_SOTFS_READ_AT_CHUNK : req.max;
-                            int nr = oproot_read_at(req.path, req.offset, rep.data, want);
-                            rep.rc  = nr;
-                            rep.len = (nr > 0) ? (uint32_t)nr : 0;
-                            size_t nw_r = sizeof(rep) / sizeof(seL4_Word);
-                            seL4_Word *src_r = (seL4_Word *)&rep;
-                            for (size_t i = 0; i < nw_r; ++i) seL4_SetMR(i, src_r[i]);
-                            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, nw_r));
-                            /* sottrace · P3 · paged read → forensic graph. READ_AT is
-                             * chunked, so emit once on the first page (offset==0) to
-                             * avoid flooding the ring on a multi-page cat. */
-                            if (nr > 0 && req.offset == 0)
-                                trace_emit_fs(-1, 0, SG_EV_FS_READ, (uint64_t)nr, req.path);
-                            printf("[orch] sotShell SOTFS_READ_AT path=%s off=%u rc=%d\n",
-                                   req.path, req.offset, nr);
+                        } else if (orch_operator_fs_dispatch(shell_op, shell_len)) {
+                            /* Filesystem handler has sent the console reply. */
                         } else if (shell_op == ORCH_OP_RWBIN_INSTALL) {
                             /* A2 · copy a binary (binstore name or sotfs path)
                              * into the writable on-disk store, then it shadows
@@ -5267,36 +5057,6 @@ int main(int argc, char *argv[]) {
                                 seL4_Recv(bench_done_ep, &done_badge);
                                 printf("[orch] bench '%s' · isolated run complete\n", binname);
                             }
-                        } else if (shell_op == ORCH_OP_SOTFS_MKDIR) {
-                            orch_sotfs_path_req_t req;
-                            memset(&req, 0, sizeof(req));
-                            {
-                                size_t nw = sizeof(req) / sizeof(seL4_Word);
-                                if (shell_len < nw) nw = shell_len;
-                                seL4_Word *dst = (seL4_Word *)&req;
-                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
-                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
-                            }
-                            int mr = lucas_sotfs_mkdir(orch_strip_tmp(req.path), 0755);
-                            seL4_SetMR(0, (seL4_Word)mr);
-                            seL4_Reply(seL4_MessageInfo_new(mr != 0 ? 1 : 0, 0, 0, 1));
-                            printf("[orch] sotShell SOTFS_MKDIR path=%s rc=%d\n",
-                                   req.path, mr);
-                        } else if (shell_op == ORCH_OP_SOTFS_RM) {
-                            orch_sotfs_path_req_t req;
-                            memset(&req, 0, sizeof(req));
-                            {
-                                size_t nw = sizeof(req) / sizeof(seL4_Word);
-                                if (shell_len < nw) nw = shell_len;
-                                seL4_Word *dst = (seL4_Word *)&req;
-                                for (size_t i = 0; i < nw; ++i) dst[i] = seL4_GetMR(i);
-                                req.path[ORCH_SOTFS_PATH_MAX - 1] = '\0';
-                            }
-                            int rr = lucas_sotfs_unlink(orch_strip_tmp(req.path));
-                            seL4_SetMR(0, (seL4_Word)rr);
-                            seL4_Reply(seL4_MessageInfo_new(rr != 0 ? 1 : 0, 0, 0, 1));
-                            printf("[orch] sotShell SOTFS_RM path=%s rc=%d\n",
-                                   req.path, rr);
                         } else if (shell_op == ORCH_OP_DNS_LIST) {
                             extern int dns_list(dns_list_entry_t *, int);
                             orch_dns_list_reply_t dns_reply;

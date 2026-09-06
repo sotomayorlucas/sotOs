@@ -4,13 +4,22 @@ Fecha de inicio: 2026-09-05. El propietario autorizó ejecutar el
 [plan](../plans/repository-cleanup.md); [ADR-0008](../decisions/0008-repository-structure-and-style.md)
 queda aceptado. Aceptación y finalización son estados diferentes.
 
-Última entrega: [organización de pruebas y temporales](../evidence/organize-tree-2026-09-06.md).
+Última entrega: [consolidación y archivos del operador en orch](../evidence/refactor-orch-fs-2026-09-06.md).
+Los cambios anteriores se consolidan en nueve commits. Un décimo repara el
+enlace del fixture guest de sotnano descubierto por el build completo.
+R7 empieza por siete operaciones de archivos en `operator_fs.c`, con contrato
+compartido entre backends y consola. Main baja de 6.406 a 6.166 líneas;
+295 referencias host exactas, 51/51 suites y 52 intercambios QEMU iguales por
+imagen. El combo nuevo sigue INCONCLUSIVE por cadena cruda y LIVE incompletos.
+La autorización explícita permite esta frontera independiente sin cerrar R6.
+
+Entrega anterior: [organización de pruebas y temporales](../evidence/organize-tree-2026-09-06.md).
 Se agrupan 37 pruebas Python bajo `tests/host/`, manteniendo sus recetas
 `just test-*`, y se registran las rutas anteriores. Los temporales de trabajos
 cerrados se archivan con hashes antes de retirarlos; fuentes, entregables y
-evidencia conservan su política. Este avance de R4 no inicia R7 ni cierra R0.
+evidencia conservan su política. Ese avance de R4 no cerró R0.
 
-Última entrega C: [núcleo de sotnano](../evidence/refactor-editor-2026-09-06.md).
+Entrega C anterior: [núcleo de sotnano](../evidence/refactor-editor-2026-09-06.md).
 Buffer, edición y terminal quedan separados de la sesión IPC. La búsqueda y
 el recorrido de líneas se comparten; los parámetros ANSI largos se saturan
 sin overflow. Build y 50/50 suites host aprobados, incluidas 17 pruebas de
@@ -33,7 +42,8 @@ y mantiene pendientes otras familias del repositorio.
 | R4 | Ocho consumidores del runner y 37 pruebas host organizadas | Recetas de tests conservadas; gates operativos y otros consumidores todavía pendientes de mudanza; dos tests adicionales con deuda previa registrada |
 | R5 | Pendiente | Clasificación completa de fixtures/ports y empaquetado |
 | R6 | Revisión C implementada; aceptación integral pendiente | Main en 316 líneas; comandos, entrada y editor separados, 43 archivos C/headers con estilo; combo del ELF vigente INCONCLUSIVE |
-| R7–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |
+| R7 | Primera frontera implementada y validada por separado | Archivos del operador extraídos; siguen carga ELF, sesiones, bombas y despacho restante; combo integral INCONCLUSIVE |
+| R8–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |
 
 La continuación solicitada permite el piloto independiente descrito en el
 plan. R0 sigue abierto: los resultados de formato y catálogo no cierran un

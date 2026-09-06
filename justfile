@@ -64,6 +64,9 @@ test-repo-format:
 test-sotshell-unit:
     python3 tests/host/sotshell/run_tests.py
 
+test-orch-unit:
+    python3 tests/host/orch/run_tests.py
+
 test-gate-runtime:
     python3 tests/host/gate_runtime/run_tests.py
     python3 tests/host/gate_runtime/campaign_tests.py
@@ -996,7 +999,7 @@ smoke:
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
-    for t in test-repo-inventory test-repo-format test-sotshell-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
+    for t in test-repo-inventory test-repo-format test-sotshell-unit test-orch-unit test-gate-runtime test-entropy-unit test-elf-validate-unit test-curvature-unit \
              test-path-matcher-unit \
              test-inbound-http-unit \
              test-persona-kernel-unit test-dpkg-pkgdb-unit test-pledge-unit \

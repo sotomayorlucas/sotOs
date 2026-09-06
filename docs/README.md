@@ -14,6 +14,7 @@ describen su propio corte de código y entorno.
 | Encontrar pruebas host | [Carpetas, comandos y alcance](../tests/host/README.md) |
 | Aplicar el estilo de código | [Convenciones y formateador](development/style.md) |
 | Entender sotShell | [Módulos de la consola](../src/sotshell/README.md) |
+| Entender el orquestador | [Módulos y frontera de archivos](../src/orch/README.md) |
 | Entender LucAs | [Lectura del subsistema](../src/lucas/README.md) |
 | Revisar una afirmación | [Mapa de evidencia](evidence-map.md), [gates](gate-inventory.md) y [reportes](evidence/status.md) |
 | Consultar problemas conocidos | [Estado de pendientes](status/current.md#pendientes-abiertos) y [detalle histórico](known-gaps.md) |

@@ -30,6 +30,7 @@
 #include <sotfs/blkdev.h>
 #include <sotfs/layout.h>
 #include <lucas/vfs.h>
+#include <lucas/operator_fs.h>
 #include <lucas/sotfs_mount.h>   /* Install-arc · per-mount root state */
 #include <orch/proto.h>
 #include "lucas/cow_overlay.h"   /* Phase C · per-session COW-lite read-merge */
@@ -267,7 +268,6 @@ static void apply_pending_sotfs_hint(int inode_id)
  * compound DPO rewrite once the rewrite engine supports composite
  * rules.
  */
-int lucas_sotfs_install_at(const char *path, const void *content, size_t len);
 
 int lucas_sotfs_install(const char *path, const void *content, size_t len)
 {
@@ -883,16 +883,10 @@ static int split_path(const char *path,
  * This is a read-only accessor; it does not mutate the graph.
  */
 /* NB: name[32] is the OPERATOR-display cap (the `ls` command's IPC reply budget,
- * mirrored by op_dirent_t / orch_sotfs_dirent_t), INTENTIONALLY narrower than the
+ * shared via lucas/operator_fs.h and copied to orch_sotfs_dirent_t), INTENTIONALLY narrower than the
  * 64-byte SOTFS_MAX_NAME graph edges.  A guest's own getdents64 (op_getdents)
  * uses the full edge name, so git's 38-char object names are intact for git;
  * only the operator `ls` of such a dir truncates the display to 31 chars. */
-typedef struct sotfs_dirent {
-    char     name[32];
-    uint32_t size;
-    uint8_t  kind;   /* 1=file, 2=dir */
-    uint8_t  pad[3];
-} sotfs_dirent_t;
 
 /* Strip the sotfs VFS mount prefix "/tmp" from an operator path.
  * e.g. "/tmp" -> "/", "/tmp/welcome" -> "/welcome". */

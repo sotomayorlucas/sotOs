@@ -3,6 +3,7 @@
 | Carpeta | Responsabilidad | Ejemplo desde la raíz |
 | --- | --- | --- |
 | `sotshell/` | Módulos C reales de la consola, corpus y fronteras IPC | `just test-sotshell-unit` |
+| `orch/` | Despacho de archivos del operador, backends y respuestas IPC | `just test-orch-unit` |
 | `gate_runtime/` | Supervisión, campañas, cancelación y combo con fixtures | `just test-gate-runtime` |
 | `serial/` | Framing, ausencia/presencia y verificación de evidencia SSH | `just test-serial-normalize`, `just test-demo-ssh-evidence` |
 | `fingerprints/` | Parsers IP/TCP/TLS con paquetes sintéticos | `python3 tests/host/fingerprints/test_tcpfp.py` |
@@ -16,7 +17,7 @@ trasladados calculan explícitamente la raíz del repositorio y la ubicación de
 la herramienta productiva. Sus imports no dependen de estar junto al ejecutable
 en `tools/`; se pueden invocar por ruta absoluta desde otro directorio.
 
-`just test` mantiene su selección de 50 suites. No ejecuta todas las carpetas
+`just test` selecciona 51 suites, incluida la frontera de archivos de orch. No ejecuta todas las carpetas
 de esta tabla: algunas comprobaciones de evidencia y preflight se invocan
 aparte. El inventario de gates declara esos alcances; las pruebas que extraen
 C textual siguen identificadas como tales y aún necesitan trabajo posterior.

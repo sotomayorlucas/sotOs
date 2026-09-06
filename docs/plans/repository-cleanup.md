@@ -7,6 +7,8 @@ catálogo, transporte, sesión del editor, ejecución, spawn y comandos por domi
 main conserva arranque y bucles; despacho, ayuda y Tab comparten el catálogo
 de comandos. Parser, glob, readline y núcleo del editor tienen helpers y
 contratos revisados; la aceptación integral de R6 mantiene pendiente el combo.
+R7 inicia, por autorización explícita del propietario, la frontera independiente
+de archivos del operador; conserva abierto el requisito de aceptación de R6.
 R3 incorpora 32 traslados
 documentales.
 **Fecha del inventario:** 2026-09-05.
@@ -308,6 +310,15 @@ red y procd, interfaz de consola y escenarios demo. Mantener `arena`,
 Los escenarios no añaden caminos especiales a la política privilegiada.
 Los adaptadores de drivers conservan su dueño y sus grants existentes.
 
+Primer tramo: `operator_fs.c` concentra selección de backend, decodificación
+de peticiones y respuestas de siete operaciones de archivos del operador.
+`main.c` mantiene recepción, comprobaciones y capacidades del endpoint actual.
+La continuación fue autorizada expresamente después de consolidar los lotes
+previos; no declara superada la aceptación integral de R6 ni el framing serial.
+La equivalencia de esta frontera se mide con corpus propio y con imágenes
+reconstruidas. Siguiente frontera: selección y carga de programas, identificando
+primero propiedad y préstamos del buffer ELF compartido.
+
 ### R8: LucAs
 
 Extraer de `handlers_fs.c` consola/TTY/salida SSH y servicios de FDs; organizar
@@ -464,6 +475,7 @@ R6 ya separa transporte, ejecución, spawn y comandos de todos los dominios.
 Despacho, ayuda y completion comparten los nombres y alias; parser, glob y
 readline tienen contratos y pruebas del conjunto real. El núcleo del editor
 separa buffer, edición y terminal y completa la revisión C del piloto. Su
-aceptación integral mantiene abierto el combo serial del ELF vigente; R7 no
-figura iniciado ni validado por este avance. El estado y la validación de cada
+aceptación integral mantiene abierto el combo serial del ELF vigente. R7 empieza
+con archivos del operador y baseline independiente, por autorización posterior
+del propietario. El estado y la validación de cada
 lote están en el registro de ejecución.
