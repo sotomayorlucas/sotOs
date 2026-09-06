@@ -3,6 +3,12 @@ add_executable(sotOs-shell
     execute.c
     commands_services.c
     commands_files.c
+    commands_process.c
+    commands_fixtures.c
+    spawn.c
+    commands_system.c
+    commands_observe.c
+    commands_network.c
     console.c
     sotnano_session.c
     demo.c

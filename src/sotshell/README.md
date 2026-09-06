@@ -6,10 +6,16 @@ Linux lo hacen dentro de un sotBox, con la política indicada por cada handler.
 
 | Archivo | Responsabilidad actual |
 | --- | --- |
-| `main.c` | Inicialización, selección de modo, despacho de otros dominios y shutdown; todavía requiere descomposición |
+| `main.c` | Inicialización, selección de modo, bucles de consola/demo, ayuda y despacho hacia los módulos |
 | `execute.c`, `execute.h` | Preparación de líneas, redirecciones soportadas, reconstrucción de argv y reentrada acotada al despacho |
 | `commands_services.c`, `commands_services.h` | Registro de `systemctl`/`cron`, argumentos y comunicación con sus endpoints prestados |
 | `commands_files.c`, `commands_files.h` | Comandos de archivos, resolución de rutas y propiedad del directorio actual del operador |
+| `commands_process.c`, `commands_process.h` | Estado de procesos, promociones, pledge, Python/TCC y ejecución por BusyBox |
+| `commands_fixtures.c`, `commands_fixtures.h` | Lanzamientos de fixtures: binario, argv, tier, confianza y límites de campañas |
+| `commands_network.c`, `commands_network.h` | Flujos, tabla DNS y perfiles de respuesta sintética |
+| `commands_observe.c`, `commands_observe.h` | Anomalías, trazas, monitor en vivo, incidentes, captura de heap y TPM |
+| `commands_system.c`, `commands_system.h` | Apagado, simreboot, verificación, benchmarks, sotctl y cargas delegadas al orquestador |
+| `spawn.c`, `spawn.h` | Transporte del request completo de spawn; cada llamador define la política y los argumentos |
 | `console.c`, `console.h` | Capabilities UART prestadas, entrada serial/teclado, latch F12, readline y salida al framebuffer |
 | `demo.c`, `demo.h` | Catálogo del guion headless y selección LEAN/FULL; sin IPC ni ejecución |
 | `demo-scenarios.json`, `demo-config.cmake` | Prefijos por escenario y generación dentro del build |
@@ -26,8 +32,11 @@ Linux lo hacen dentro de un sotBox, con la política indicada por cada handler.
 `main.c` entrega cada línea a `sotshell_execute()` con un callback de despacho.
 El ejecutor conserva el almacenamiento del parser hasta que retorna el callback;
 éste no puede retener la línea. La entrada del parser para glob se configura con
-`sotshell_parser_init()` y su endpoint queda privado. Los comandos ajenos al
-módulo de servicios o archivos siguen despachándose en `main.c`.
+`sotshell_parser_init()` y su endpoint queda privado. El router conserva el
+primer token de hasta 31 bytes y entrega el resto de la línea al módulo dueño.
+Los dispatchers separan reconocimiento y retorno: no reconocer un nombre no
+hace IPC ni modifica el resultado. La ayuda y completion todavía tienen
+catálogos propios; unificarlos es el próximo paso de R6.
 
 `sotshell_services_dispatch()` devuelve si reconoció el nombre y entrega el
 resultado del handler por separado. Así un contador positivo, un error negativo
@@ -80,6 +89,63 @@ Las pruebas host compilan el módulo completo con ASan/UBSan y verifican el
 payload IPC, padding, longitudes de respuesta, lecturas por chunks, rutas,
 truncación, errores y salida. El ensayo comparativo en la consola nativa queda
 registrado en el [reporte del lote](../../docs/evidence/refactor-files-2026-09-06.md).
+
+## Procesos, fixtures y transporte de spawn
+
+Las llamadas nativas son síncronas. El llamador conserva el endpoint y el
+request; no se crean ni amplían capabilities. Los módulos se ejecutan en el
+único hilo de la consola y reutilizan buffers privados: no son reentrantes.
+`sotshell_spawn()` transmite todas las palabras del request inicializado,
+incluido el padding, y devuelve el label de respuesta. Esa respuesta no es
+el código de salida del hijo ni demuestra que haya pasado una prueba.
+
+Cada lanzamiento declara binario, argv, tier, confianza y pledge. Los 35
+fixtures de un solo lanzamiento están en una tabla; churn (250), soak (300),
+vspace-churn (30) y udp-send conservan sus flujos propios. Churn/soak cortan
+al fallar un lanzamiento; vspace-churn continúa. Los 27 comandos sin payload
+de `commands_system.c` delegan la carga al orquestador; conservan su retorno
+0 incluso si el label recibido es positivo.
+
+El contrato actual conserva particularidades que requieren cambios funcionales:
+
+- `kill` informa que no está implementado. `clear`, incluso con argumentos,
+  limpia la pantalla; para volver a Tier-0 se usa `promote <pid> 0`.
+- `run` envía sólo argv[0] e ignora argumentos adicionales. TCC divide por
+  espacios, inyecta `/usr/include`, `/usr/lib` y `-static`, y retira ese último
+  flag al encontrar `-run`.
+- `inject-script` consulta CAT para comprobar existencia y lanza Python en modo
+  archivo. Una ruta raíz se traduce a `/tmp`; una ya prefijada con `/tmp/`
+  se conserva. No transmite el contenido leído como código `-c`.
+- El prefijo `python` también reconoce nombres como `python-extra`. Sólo la
+  variante inline entre comillas llega a `cmd_python`; el fallback usa la línea
+  original. `shell` busca `--trusted` como subcadena, no como flag exacto.
+- BusyBox recibe `cd '<cwd>' 2>/dev/null; <línea>`. La interpolación histórica
+  no escapa comillas simples dentro de cwd.
+- `sotctl persona set` selecciona por la primera letra: `a` envía 0, `d`
+  envía 1 y lo demás envía 2. Por eso `auto` todavía envía 0; el corpus
+  conserva esta diferencia entre el nombre esperado y el parser actual.
+
+## Red y observación
+
+Red conserva el empaquetado de IPv4/puerto y los límites del protocolo. El
+parser IPv4 exige cuatro números pero todavía no valida cada octeto contra
+255. DNS lookup observa la tabla canary recibida; no hace una consulta externa.
+
+Observación convierte los replies en texto y no decide la política del guest.
+`watch` conserva live+framebuffer y agrega el bit de salida COM1 en consola
+serial. Quiet permanece apagado por la regresión de SSH observada bajo KVM.
+F12 se consulta antes y después de leer; salir deshabilita el drenaje en vivo.
+Las páginas de payload/graph conservan la confianza histórica en la longitud
+del reply del orquestador; esta separación no agrega validación de peers.
+
+Los tests compilan los módulos completos con los headers IPC productivos y
+ASan/UBSan. Las fronteras IPC/input son deterministas. Los corpus
+`legacy-fixtures.json`, `legacy-domains.json` y `legacy-system.json` fijan 276
+trazas de requests, salida y retornos obtenidas antes de simplificar/formatear.
+No se regeneran al ejecutar tests: un cambio funcional debe justificar cada
+diferencia y conservar la referencia anterior. La evidencia de extracción y
+los ensayos guest se documentan en el
+[reporte de comandos](../../docs/evidence/refactor-shell-2026-09-06.md).
 
 ## Contrato del transporte y del editor
 
@@ -156,9 +222,10 @@ con los siete prefijos históricos, cambios incrementales Ninja/Make, navegació
 duplicados, wraparound y límites de buffers. No extraen
 funciones con regex ni simulan que una prueba host es un arranque FULL.
 
-El alcance de [estilo](../../docs/development/style.md) abarca catálogo, historial,
-transporte, sesión del editor, ejecución de líneas y comandos de servicios/archivos;
-el resto conserva su formato hasta su lote.
+El alcance de [estilo](../../docs/development/style.md) abarca `main`, catálogo,
+historial, transporte, sesión del editor, ejecución, spawn y todos los módulos
+`commands_*`. Parser, glob, readline, completion y núcleo del editor conservan
+su formato hasta su lote.
 El [plan](../../docs/plans/repository-cleanup.md)
-y su [estado](../../docs/status/repository-cleanup.md) registran las extracciones
-pendientes de IPC de otros dominios, comandos y ejecución.
+y su [estado](../../docs/status/repository-cleanup.md) registran lo que falta
+del piloto y la adopción posterior en otros componentes del sistema.

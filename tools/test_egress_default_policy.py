@@ -8,7 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 NET = ROOT / "src/lucas/handlers_net.c"
 MAIN = ROOT / "src/orch/main.c"
-SOTSHELL = ROOT / "src/sotshell/main.c"
+SOTSHELL = ROOT / "src/sotshell/commands_system.c"
 LIBSOT = ROOT / "src/libsot/sot_session.c"
 
 

@@ -4,12 +4,14 @@ Fecha de inicio: 2026-09-05. El propietario autorizó ejecutar el
 [plan](../plans/repository-cleanup.md); [ADR-0008](../decisions/0008-repository-structure-and-style.md)
 queda aceptado. Aceptación y finalización son estados diferentes.
 
-Última entrega: [archivos, rutas y propiedad de cwd en C](../evidence/refactor-files-2026-09-06.md).
-Build y 50/50 suites host aprobados en la corrida final; 30 comandos nativos
-probados antes/después con iguales observaciones. Se conserva el primer fallo
-intermitente de campañas. La [extracción de consola/editor](../evidence/refactor-console-tree-2026-09-06.md)
-conserva los 32 traslados y el combo inconcluso por empalmes serial. R6 continúa
-por procesos/lanzamiento y los demás dominios; R3 mantiene pendientes otras familias.
+Última entrega: [comandos y limpieza de sotShell en C](../evidence/refactor-shell-2026-09-06.md).
+Procesos, fixtures, red, observación y sistema tienen módulos propios;
+main pasa de 4.304 a 416 líneas. Build y 50/50 suites host aprobados; 44
+comandos QEMU por binario. Ambos combos quedan INCONCLUSIVE por la evidencia
+serial incompleta. El reporte conserva contratos, referencias y límites.
+R6 continúa con la fuente común de comandos/ayuda/completion
+y los módulos de entrada/editor restantes. R3 conserva los 32 traslados previos
+y mantiene pendientes otras familias del repositorio.
 
 ## Estado de las entregas
 
@@ -21,7 +23,7 @@ por procesos/lanzamiento y los demás dominios; R3 mantiene pendientes otras fam
 | R3 | Navegación y primera migración implementadas | Guías en development/operations, capturas en assets y paper principal/archivo en papers; 32 traslados con manifiesto |
 | R4 | Escenarios y ocho consumidores del runner validados | Combo, gates y campañas comparten supervisión y evidencia; otros consumidores y mudanzas pendientes |
 | R5 | Pendiente | Clasificación completa de fixtures/ports y empaquetado |
-| R6 | Catálogo, transporte, editor, ejecutor, servicios y archivos separados | C productivo probado; 30 comandos de archivos comparados en guest; procesos/lanzamiento y demás dominios pendientes |
+| R6 | Catálogo, transporte, sesión del editor, ejecutor, spawn y comandos por dominio separados | Main en 416 líneas; falta unificar ayuda/completion y revisar parser, glob, readline y núcleo del editor |
 | R7–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |
 
 La continuación solicitada permite el piloto independiente descrito en el

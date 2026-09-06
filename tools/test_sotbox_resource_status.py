@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROTO_H = ROOT / "include/orch/proto.h"
 SOTBOX_H = ROOT / "include/orch/sotbox.h"
 TABLE_C = ROOT / "src/orch/sotbox_table.c"
-SOTSHELL = ROOT / "src/sotshell/main.c"
+SOTSHELL = ROOT / "src/sotshell/commands_process.c"
 
 RESOURCE_FIELDS = (
     "resource_open_fds",

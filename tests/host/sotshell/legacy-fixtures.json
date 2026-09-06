@@ -1,0 +1,498 @@
+{
+  "source_sha256": "4c85645f4e9e4c4f32782a08158934149d7803dfcf3570d3cbfde8028753a74b",
+  "scope": "Historical IPC words, stdout, return status and yield count; no VM or fixture verdict.",
+  "cases": [
+    {
+      "command": "procd-fork-test",
+      "reply_label": 0,
+      "sha256": "91be2399d31e5f19e0c692c71887ce4a488762aaa238350098f1761d540d9141",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-fork-test",
+      "reply_label": 37,
+      "sha256": "bffa3b057fed65aee253ccc6a5f705d704c89a9a1abf5580b676548218fb192a",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-pg-test",
+      "reply_label": 0,
+      "sha256": "21e7c44b3c5fa2e99736b3a8dd183cc972c9af57ad83526cdd3bf7d1307ac8b8",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-pg-test",
+      "reply_label": 37,
+      "sha256": "8fb2a2502abd60aab3397d910bf3e90dee81e04273cc20c66899a930cba7f30e",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-pthread-test",
+      "reply_label": 0,
+      "sha256": "0a659eceaaa25cd4180a2a20291872e03b43fbeaa24eea943fa6482e631fcf98",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-pthread-test",
+      "reply_label": 37,
+      "sha256": "c0d2fa73d27018a454f05ccf36e7362dca631a1f8d26af693c9d818523d0e254",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-cond-test",
+      "reply_label": 0,
+      "sha256": "9c6b0e54e777e0e925abf214dfe5b4702365090cfbb343042ca13abb64ca188c",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-cond-test",
+      "reply_label": 37,
+      "sha256": "cd2ea97c5ff5a8ec02cb44a4ad31bf481c469ab05bb049051075dcb5059eaca9",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "tls-probe",
+      "reply_label": 0,
+      "sha256": "17952ac310077352719d8590d9b67d4e8faee4ec71a87015b159c970f2205f7b",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "tls-probe",
+      "reply_label": 37,
+      "sha256": "d2090bdd421ceafd141c29f0fb6e48c5ecfecd7622c0ac84708ca022419702f6",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "wayland-connect",
+      "reply_label": 0,
+      "sha256": "d868f79e0706dd8d06aac4eead9a89196a98dd12f0af8f96e3e84857357e5705",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "wayland-connect",
+      "reply_label": 37,
+      "sha256": "aa4c472afc3e03bccb93b479891f8579e3bfe1da5da7d6226c70d2f64bf5652f",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "wayland-sync",
+      "reply_label": 0,
+      "sha256": "9bdae6c647a225b972053548f8d6f7301d3d8d7c097204e028c08d25b47a7fe0",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "wayland-sync",
+      "reply_label": 37,
+      "sha256": "9f8aa542ab2508b911bc5743485befc06d506d8fd563d7fc9394a347a8174234",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "wayland-info",
+      "reply_label": 0,
+      "sha256": "28f2dcbd0dc645a482c5d3b6cc258f0ff2b969a9aaf748b26c21cc1f60eed636",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "wayland-info",
+      "reply_label": 37,
+      "sha256": "d8e6e4bc07cb9182c5bc4403ebfadd33893aeec2734641d13fd10866e7811f40",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "churn",
+      "reply_label": 0,
+      "sha256": "d086157c5a16c87f49acc1688c04fa99892696e27ca4aa6bacd27202c8fedc96",
+      "result": "@RESULT found=1 status=0 calls=250 yields=0"
+    },
+    {
+      "command": "churn",
+      "reply_label": 37,
+      "sha256": "30847e813f8eb11a137afd662c6e3a6b76611cbe923934b2f622f5c2678b8330",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "soak",
+      "reply_label": 0,
+      "sha256": "67c927fb17c2293bb7a099a08080bc484cf8db661e7bd6f7393bf3ccd365def9",
+      "result": "@RESULT found=1 status=0 calls=300 yields=0"
+    },
+    {
+      "command": "soak",
+      "reply_label": 37,
+      "sha256": "ff152a818a83aabcd89f3dee0ef8c780548b25afaa0c012d916905f21468fe87",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "fork-bomb",
+      "reply_label": 0,
+      "sha256": "31701e269e26146db39e44db4646313a160b75d7e423bd0f662f29b7d683d5f8",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "fork-bomb",
+      "reply_label": 37,
+      "sha256": "2ac838f4ffaa70f776ebb665a8ce768d9c2d68de4879fc78fa47253d7d573f4c",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "antidbg",
+      "reply_label": 0,
+      "sha256": "0998b614332018043dbe53ec507176aa20aba7f96d197e8f11cd66485c31c24b",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "antidbg",
+      "reply_label": 37,
+      "sha256": "0552e7b97bf23e993f639b6a51856220d0c8294e399dac9edb579aee1bf90898",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "privop",
+      "reply_label": 0,
+      "sha256": "b01eba696274de188e40bbd43afb4e7b2a78537636e150ab1f1f285873009f80",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "privop",
+      "reply_label": 37,
+      "sha256": "e7cbda5c3be075644f9d35c4f163fe02afca6c509fa034bef3d18c248f35b09a",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "wl-shm",
+      "reply_label": 0,
+      "sha256": "6ece1721bd3c2156e5158981b9e6667620d0de3fca599bd831e6510d0de12705",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "wl-shm",
+      "reply_label": 37,
+      "sha256": "95aba6990a352b0386db72eaf35b05ae6a0d214fb5bd728ead3bf34ad55bbd5f",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "wl-capture",
+      "reply_label": 0,
+      "sha256": "08cb17433a717dd916e751e111b58353877c02f544029511a3baf25066926482",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "wl-capture",
+      "reply_label": 37,
+      "sha256": "4973dcf2d563d52dbf6e45933a77bb9c0afcd388ea9dd439da7feaa8dd4fd168",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "egress-probe",
+      "reply_label": 0,
+      "sha256": "eca05523bc5923ec0aa3f68dd11975f0ebfcfd97be12cb054058cd5bf6c05623",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "egress-probe",
+      "reply_label": 37,
+      "sha256": "ac4f9958cd1dae34852c80f3d1c068c71af84a4ec0a6ea812b710f35924a8498",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "canary-service",
+      "reply_label": 0,
+      "sha256": "0b2c7f8d58294a0b32a33231ac1109acbd824f8138300a1701197edffd810bcd",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "canary-service",
+      "reply_label": 37,
+      "sha256": "952252906e0db1d36d080bd835cdc3fd900cc408a66350faca7652a2addd0267",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "canary-read",
+      "reply_label": 0,
+      "sha256": "29c97ad63068fa222b9104aa6461980a0f34d07ac738f19c54ad778a9bdb948e",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "canary-read",
+      "reply_label": 37,
+      "sha256": "6ac7db2bfa73f39436d47ef049d2fd1e99c5d611b98ea3d66186ef74bdd8c3ae",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "hello-dyn",
+      "reply_label": 0,
+      "sha256": "c30a28a0dcb55d4a19d1736496a49db615aaf405b44e3e1833f214311cbfec09",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "hello-dyn",
+      "reply_label": 37,
+      "sha256": "204734955287b4d5af92eb5cad10f9956dad659332e816a53319b020715991c7",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "hello-dyn2",
+      "reply_label": 0,
+      "sha256": "a2d53828969133e6ad3b27e9fa5577bfefe821a0e43899e3f22ac69f251d5ab5",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "hello-dyn2",
+      "reply_label": 37,
+      "sha256": "465bc8109b9bb68005a3818550eb8c8eb45c7704419fad817e721dce080ff188",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "hello-ssl",
+      "reply_label": 0,
+      "sha256": "751fa2c303beae4a66073798fdbb6dc975bab83b9726b356a0c6963a7377fd32",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "hello-ssl",
+      "reply_label": 37,
+      "sha256": "770bd46daaf5ec5dc83ba32bb247dbb672b6b35c4615f39ca9d4c7c40a29a288",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "real-vfs",
+      "reply_label": 0,
+      "sha256": "0f6c8604354471281d491b400faeacb86757db7ed6a0e91b37c26f2202830a3f",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "real-vfs",
+      "reply_label": 37,
+      "sha256": "2c45f77a0f953f88c35b0c2f7025edaa94372e64049d1a34416f35b4c80924e6",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "sdlspike",
+      "reply_label": 0,
+      "sha256": "c708587e348f43ce50e92dbb748a3b51fb106e1270ca2a8411c4e4f6b3c662e6",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "sdlspike",
+      "reply_label": 37,
+      "sha256": "1baa2fbd5e24b6abb0674d11a5449d73acacedcf41c5f7abaf62a00fdd00a7f8",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-robust-test",
+      "reply_label": 0,
+      "sha256": "f110f674c22e2c2cbec878f270666a6161000ed7a78c1732d1e515895dad85ed",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-robust-test",
+      "reply_label": 37,
+      "sha256": "b0774838dcc4727fbffc3cdea17754a4eafa9c163b580fd9184e37d62120d825",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "shellhook-test",
+      "reply_label": 0,
+      "sha256": "60c69bb69c8b0a3ef1bcb97f5d32080c095ec85604f271ff0341c22fc73ba21e",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "shellhook-test",
+      "reply_label": 37,
+      "sha256": "6c5d367610f1c6d02cb8c7f04ca12fce6513342c6e4d82483c888ce238319a4e",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "stage7-demo",
+      "reply_label": 0,
+      "sha256": "393bc2a7deebc36059a50f7dbe0fad36370fa98aea2c3d602fcedf8937c1902c",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "stage7-demo",
+      "reply_label": 37,
+      "sha256": "152000b7e4bf28ad55bc18d1f2a721723e4eaa004702f3528e7c2ce9d00aac6e",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "syscall-test",
+      "reply_label": 0,
+      "sha256": "3994810ae5087727b846c693f9b21ee9f1a91a416b80dfd635276f077238d74f",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "syscall-test",
+      "reply_label": 37,
+      "sha256": "4ce0cc9280484a2e5cd4fef15f0839021f78bbf3a48db0322458024ff9511729",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "ubench",
+      "reply_label": 0,
+      "sha256": "0a4ec820cb88e87166f3bbfd45185b3de651a2d4182f1ef020a7d1ca888439c7",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "ubench",
+      "reply_label": 37,
+      "sha256": "8d07b8c193ed4e929964f18309c75441881fd7b0ff6ee6865146cbf7543933a5",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "ubench-libc",
+      "reply_label": 0,
+      "sha256": "ca2e9895ae0eadc70e7df92305cddbee6443021490162228dbdd357d7f50e4cf",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "ubench-libc",
+      "reply_label": 37,
+      "sha256": "96669752d50ac4ec866a958ee9a39e2e921c0aab294763fcb65a5ba96307379c",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "vdso-probe",
+      "reply_label": 0,
+      "sha256": "21c2a7fff42f61308cd4bc9084be92550ec65138872eef3e9f995b3f72a7bcc8",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "vdso-probe",
+      "reply_label": 37,
+      "sha256": "3326e43bdf865f30861a4533931fa0d598bdd09bf0773e9db962e7abed555ab4",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "fastpath-probe",
+      "reply_label": 0,
+      "sha256": "4af2e54cad49648751431eab59daf8459f6c3f4dc967875d145721ed8a3605bd",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "fastpath-probe",
+      "reply_label": 37,
+      "sha256": "4da65acc6fe171568e66e3b27f9095cc57282b382c038681b46fdc5a389ed651",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "leak-probe",
+      "reply_label": 0,
+      "sha256": "4020767beb0509ea50f10d8a37aa527b0f0d8cdc0cc71d805ccfd7cb7cdcb983",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "leak-probe",
+      "reply_label": 37,
+      "sha256": "026f6f5001c598d9a244c0f0a1a6180fdc5a19d13e770f99b8a7fdba20f0333c",
+      "result": "@RESULT found=1 status=-1 calls=1 yields=0"
+    },
+    {
+      "command": "mcap-probe",
+      "reply_label": 0,
+      "sha256": "5d22618370fd4ac90f075cf4e20a4703537ac5908df9d00c3b3c1dc917ca907b",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "mcap-probe",
+      "reply_label": 37,
+      "sha256": "bdce170258e624695ded8cfa40093f9125fbf8211cc071c19aa4d840bbbda163",
+      "result": "@RESULT found=1 status=-1 calls=1 yields=0"
+    },
+    {
+      "command": "vspace-churn",
+      "reply_label": 0,
+      "sha256": "6a1685cc2d64efd56f4f1f43a6f0a4ec591b44d77ad6bcc1fbc2b6d4b4a36bf6",
+      "result": "@RESULT found=1 status=0 calls=30 yields=0"
+    },
+    {
+      "command": "vspace-churn",
+      "reply_label": 37,
+      "sha256": "d79401ffb8e74d2cd937623c88823d19e2c5d9bd6786053de9387758f2eb5bff",
+      "result": "@RESULT found=1 status=0 calls=30 yields=0"
+    },
+    {
+      "command": "anomaly-test",
+      "reply_label": 0,
+      "sha256": "558c54e79dbb6543b727d10b05243d7ee5df3e36a8be79183d8fc3f0354a126d",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "anomaly-test",
+      "reply_label": 37,
+      "sha256": "02c24a9f23b020be35f6dab97b7cbe6200578df1c1d531100efbcbea511fd8ec",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "ransomware-demo",
+      "reply_label": 0,
+      "sha256": "7cb00411a27617da7e028219aa9366a7093a01b7e9589790e9687bd2794a66a6",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "ransomware-demo",
+      "reply_label": 37,
+      "sha256": "7d83fc7fbc25b627ee1159a18ff6a0ced71c9f4184698fed58f3ef6b72070891",
+      "result": "@RESULT found=1 status=-1 calls=1 yields=0"
+    },
+    {
+      "command": "udp-send",
+      "reply_label": 0,
+      "sha256": "41069b5252313fcecf3749bdf8ac876724a5850d746aa8906d2acada489c7bd8",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "udp-send",
+      "reply_label": 37,
+      "sha256": "9df866b15327b2a192259941edc2ebca26b2da459e6c2c4dd3b014ef379fd5e0",
+      "result": "@RESULT found=1 status=-1 calls=1 yields=0"
+    },
+    {
+      "command": "execmap-test",
+      "reply_label": 0,
+      "sha256": "58ed8b5b3fe6cdff289b7cb8960b0ebc79de0ca7196381a6a80adfde612b22f9",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "execmap-test",
+      "reply_label": 37,
+      "sha256": "dfd6beda39af2677401c997f7e524a54734579c4601d9f99f801bc62cc1c1cf4",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-exec-test",
+      "reply_label": 0,
+      "sha256": "d56bb32c17c4a685c5f62b5c1919baa1494d59402ecfc33963fccaf76e060e08",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "procd-exec-test",
+      "reply_label": 37,
+      "sha256": "0f1801199039e8a3f3ae8e2d7423a27c43fb7aff2ff55571365fc364dc931eae",
+      "result": "@RESULT found=1 status=0 calls=1 yields=0"
+    },
+    {
+      "command": "unknown-fixture",
+      "reply_label": 0,
+      "sha256": "01fb5cb84d5689d804988df0249d6878f0dee80f9ef827d52d498bb44e57b2e5",
+      "result": "@RESULT found=0 status=1234 calls=0 yields=0"
+    },
+    {
+      "command": "unknown-fixture",
+      "reply_label": 37,
+      "sha256": "01fb5cb84d5689d804988df0249d6878f0dee80f9ef827d52d498bb44e57b2e5",
+      "result": "@RESULT found=0 status=1234 calls=0 yields=0"
+    },
+    {
+      "command": "hello-dyn-extra",
+      "reply_label": 0,
+      "sha256": "01fb5cb84d5689d804988df0249d6878f0dee80f9ef827d52d498bb44e57b2e5",
+      "result": "@RESULT found=0 status=1234 calls=0 yields=0"
+    },
+    {
+      "command": "hello-dyn-extra",
+      "reply_label": 37,
+      "sha256": "01fb5cb84d5689d804988df0249d6878f0dee80f9ef827d52d498bb44e57b2e5",
+      "result": "@RESULT found=0 status=1234 calls=0 yields=0"
+    }
+  ]
+}

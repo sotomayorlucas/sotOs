@@ -12,7 +12,7 @@ SOTBOX_C = ROOT / "src/orch/sotbox_table.c"
 PIPE_C = ROOT / "src/orch/pipe.c"
 FORK_C = ROOT / "src/orch/fork.c"
 ORCH_MAIN = ROOT / "src/orch/main.c"
-SOTSHELL = ROOT / "src/sotshell/main.c"
+SOTSHELL = ROOT / "src/sotshell/commands_observe.c"
 
 
 def fail(msg: str) -> None:

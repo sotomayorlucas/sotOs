@@ -9,7 +9,7 @@ PROTO_H = ROOT / "include/orch/proto.h"
 TABLE_C = ROOT / "src/orch/sotbox_table.c"
 SPAWN_C = ROOT / "src/orch/spawn.c"
 FORK_C = ROOT / "src/orch/fork.c"
-SOTSHELL = ROOT / "src/sotshell/main.c"
+SOTSHELL = ROOT / "src/sotshell/commands_process.c"
 
 EXPECTED_LABELS = {
     "SOTBOX_STATE_RUNNING": "RUNNING",
@@ -30,6 +30,7 @@ EXPECTED_LABELS = {
     "SOTBOX_STATE_REAPING": "REAPING",
     "SOTBOX_STATE_REAPED": "REAPED",
     "SOTBOX_STATE_FAILED": "FAILED",
+    "SOTBOX_STATE_WAITING_FOR_TIMER": "WAIT_TIMER",
 }
 
 

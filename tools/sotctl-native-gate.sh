@@ -7,7 +7,7 @@
 #   Decia: "the sotShell scripted demo runs `sotctl sessions`, which
 #   execve-launches the native sotctl seL4 binary".  No lo hace.  `sotctl
 #   sessions` en el prompt sotos> es un builtin de sotshell que manda
-#   seL4_Call(orch_ep, ORCH_OP_SOTCTL) (sotshell/main.c:3999).  La ruta execve
+#   seL4_Call(orch_ep, ORCH_OP_SOTCTL) (src/sotshell/commands_system.c). La ruta execve
 #   es otra: se dispara cuando un invitado EJECUTA /usr/bin/sotctl
 #   (orch/execve.c:870).
 #

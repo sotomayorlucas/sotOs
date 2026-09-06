@@ -2,8 +2,8 @@
 
 **Estado:** en ejecución; inventario, navegación y piloto R2 implementados;
 escenarios y ocho consumidores del runner común disponibles en R4. R6 separa
-catálogo, transporte, sesión del editor, ejecución de líneas y comandos de
-servicios/archivos y propiedad del directorio actual; R3 incorpora 32 traslados
+catálogo, transporte, sesión del editor, ejecución, spawn y comandos por dominio;
+main conserva arranque, bucles, ayuda y router. R3 incorpora 32 traslados
 documentales.
 **Fecha del inventario:** 2026-09-05.
 **Objetivo:** que sotOs sea fácil de leer, recorrer, modificar y revisar con la
@@ -447,5 +447,7 @@ historial de sotShell como piloto. R4 sustituye las inserciones temporales por
 escenarios de build con equivalencia comprobada; ocho gates comparten ahora
 supervisión, cierre de procesos y retención de evidencia. Su adopción restante
 y las mudanzas de herramientas siguen pendientes.
-R6 todavía debe separar transporte, IPC, despacho y grupos de comandos. El
-estado y la validación de cada lote están en el registro de ejecución.
+R6 ya separa transporte, ejecución, spawn y comandos de todos los dominios.
+Falta unificar la fuente de despacho/ayuda/completion y revisar parser, glob,
+readline y núcleo del editor antes de cerrar el piloto. El estado y la
+validación de cada lote están en el registro de ejecución.

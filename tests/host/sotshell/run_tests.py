@@ -64,6 +64,55 @@ def decode_catalog(data):
 
 
 class ShellModulesTest(unittest.TestCase):
+    def test_system_commands(self):
+        baseline = json.loads((HERE / "legacy-system.json").read_text())
+        with tempfile.TemporaryDirectory(prefix="sotos-system-") as temp:
+            binary = Path(temp) / "system"
+            compile_native([SOURCE / "commands_system.c", HERE / "system_test.c"], binary)
+            for case in baseline["cases"]:
+                with self.subTest(command=case["command"], args=case["args"], error=case["error"]):
+                    output = run([str(binary), str(case["error"]), case["command"], case["args"]])
+                    self.assertEqual(hashlib.sha256(output).hexdigest(), case["sha256"])
+                    self.assertEqual(output.decode().splitlines()[-1], case["result"])
+
+    def test_network_and_observation(self):
+        baseline = json.loads((HERE / "legacy-domains.json").read_text())
+        with tempfile.TemporaryDirectory(prefix="sotos-domains-") as temp:
+            binary = Path(temp) / "domains"
+            compile_native([SOURCE / "commands_network.c", SOURCE / "commands_observe.c",
+                            ROOT / "src/sotos/string.c", HERE / "domains_test.c"], binary)
+            for case in baseline["cases"]:
+                with self.subTest(command=case["command"], args=case["args"], mode=case["mode"]):
+                    output = run([str(binary), case["mode"], case["command"], case["args"]])
+                    self.assertEqual(hashlib.sha256(output).hexdigest(), case["sha256"])
+                    self.assertEqual(output.decode().splitlines()[-1], case["result"])
+
+    def test_fixture_launches(self):
+        baseline = json.loads((HERE / "legacy-fixtures.json").read_text())
+        with tempfile.TemporaryDirectory(prefix="sotos-fixtures-") as temp:
+            binary = Path(temp) / "fixtures"
+            compile_native([SOURCE / "commands_fixtures.c", SOURCE / "spawn.c",
+                            ROOT / "src/sotos/string.c", HERE / "fixtures_test.c"], binary)
+            for case in baseline["cases"]:
+                with self.subTest(command=case["command"], reply_label=case["reply_label"]):
+                    output = run([str(binary), case["command"], str(case["reply_label"])])
+                    self.assertEqual(hashlib.sha256(output).hexdigest(), case["sha256"])
+                    self.assertEqual(output.decode().splitlines()[-1], case["result"])
+
+    def test_process_commands(self):
+        with tempfile.TemporaryDirectory(prefix="sotos-process-") as temp:
+            binary = Path(temp) / "process"
+            compile_native([SOURCE / "commands_process.c", SOURCE / "commands_files.c", SOURCE / "spawn.c",
+                            ROOT / "src/sotos/string.c", HERE / "process_test.c"], binary)
+            output = run([str(binary)])
+            self.assertIn(b"process commands: PASS", output)
+            self.assertIn(b"-- unknown --\n-- controls --\n", output)
+            self.assertIn(b"pid=5678(slot=7) zombie", output)
+            self.assertIn(b"pid=8 tier=2 state=WAIT_TIMER", output)
+            self.assertIn(b"sotos> list \xc2\xb7 0 entries", output)
+            self.assertIn(b"[python] spawn failed", output)
+            self.assertIn(b"[sotshell] command line too long for exec", output)
+
     def test_file_commands(self):
         with tempfile.TemporaryDirectory(prefix="sotos-files-") as temp:
             binary = Path(temp) / "files"

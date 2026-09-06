@@ -38,8 +38,15 @@ los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
 
 ## Trabajo de organización
 
-El tramo más reciente separa comandos de archivos y la propiedad del directorio
-actual en C: `main.c` queda en 4.304 líneas. Build y **50/50 suites host**
+El tramo de comandos separa procesos, fixtures, red, observación y sistema,
+con transporte común de spawn y tablas de lanzamientos. `main.c` queda en
+416 líneas. El [reporte del lote](../evidence/refactor-shell-2026-09-06.md)
+registra 50/50 suites host, 276 casos de referencia y 44 comandos QEMU por
+binario. El combo nuevo y su contraste anterior siguen INCONCLUSIVE: cliente
+SSH rc=0, pero sin cadena cruda ni LIVE íntegros. No se extiende el PASS histórico.
+
+El tramo previo separó comandos de archivos y la propiedad del directorio
+actual en C: `main.c` quedó en 4.304 líneas. Build y **50/50 suites host**
 aprobados en la corrida final, con **30/30 comandos nativos** en cada binario
 y observaciones iguales antes/después. El reporte conserva el primer fallo
 intermitente de un test de campañas y las dos comprobaciones posteriores.

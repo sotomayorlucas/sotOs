@@ -48,6 +48,9 @@ ALLOW = {
     "leak-probe":      "lo imprime tools/eval/leak-probe/leak_probe.c (binario invitado)",
     "mcap-probe":      "lo imprime tools/eval/leak-probe/mcap_probe.c (binario invitado)",
     "vdso-deception":  "lo imprime tools/eval/t5-syscall/vdso_probe.c (binario invitado)",
+    "vdso-probe":      "lo imprime tools/eval/t5-syscall/vdso_probe.c (binario invitado)",
+    "ubench-libc":     "lo imprime tools/eval/t5-syscall/ubench_libc.c (binario invitado)",
+    "fastpath-probe":  "lo imprime tools/eval/t5-syscall/fastpath_probe.c (binario invitado)",
 }
 
 TAG = re.compile(r"\\?\[([a-z][a-z0-9-]{1,24})\\?\]")
