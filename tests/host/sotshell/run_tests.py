@@ -64,6 +64,32 @@ def decode_catalog(data):
 
 
 class ShellModulesTest(unittest.TestCase):
+    def test_file_commands(self):
+        with tempfile.TemporaryDirectory(prefix="sotos-files-") as temp:
+            binary = Path(temp) / "files"
+            compile_native([SOURCE / "commands_files.c", HERE / "files_test.c"], binary)
+            output = run([str(binary)])
+            self.assertIn(b"file commands: PASS", output)
+            self.assertIn(b"-- unknown --\n-- paths --\n", output)
+            listing = output.split(b"-- bounded listing --\n", 1)[1].split(b"-- end listing --", 1)[0]
+            self.assertEqual(listing.count(b"  entry"), 16)
+            self.assertIn(b"17 entries", listing)
+            self.assertIn(b"-- short reply --\nsotos> cat /short\n\n", output)
+            self.assertIn(b"-- short file --\nsotos> cat /short\n" + b"S" * 511 + b"\n", output)
+            self.assertIn(b"-- chunked --\nsotos> cat /large\n" + b"H" * 512
+                          + b"M" * 512 + b"ZZZ\n-- partial error --", output)
+            self.assertIn(b"-- partial error --\nsotos> cat /large\n" + b"H" * 512
+                          + b"\n-- full head eof --", output)
+            self.assertIn(b"-- full head eof --\nsotos> cat /large\n" + b"H" * 512
+                          + b"\n-- tail --", output)
+            self.assertIn(b"-- tail --\nsotos> tail /lines\nthree\nfour\nfive\nsix\nseven\n\n", output)
+            self.assertIn(b"-- bounded tail --\nsotos> tail /large\n" + b"H" * 511 + b"\n", output)
+            self.assertIn(b"sotos> grep yes relative\nyes first\nyes last\n", output)
+            self.assertIn(b"[grep] no matches\n", output)
+            self.assertIn(b"sotos> grep  relative\none\ntwo\n", output)
+            self.assertIn(b"[grep] error rc=-5\n", output)
+            self.assertIn(b"[tail] error rc=-2\n", output)
+
     def test_service_commands(self):
         with tempfile.TemporaryDirectory(prefix="sotos-services-") as temp:
             binary = Path(temp) / "services"

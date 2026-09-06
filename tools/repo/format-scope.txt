@@ -18,3 +18,6 @@ src/sotshell/commands_services.c
 src/sotshell/commands_services.h
 tests/host/sotshell/execute_test.c
 tests/host/sotshell/services_test.c
+src/sotshell/commands_files.c
+src/sotshell/commands_files.h
+tests/host/sotshell/files_test.c

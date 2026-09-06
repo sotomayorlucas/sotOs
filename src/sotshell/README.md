@@ -9,6 +9,7 @@ Linux lo hacen dentro de un sotBox, con la política indicada por cada handler.
 | `main.c` | Inicialización, selección de modo, despacho de otros dominios y shutdown; todavía requiere descomposición |
 | `execute.c`, `execute.h` | Preparación de líneas, redirecciones soportadas, reconstrucción de argv y reentrada acotada al despacho |
 | `commands_services.c`, `commands_services.h` | Registro de `systemctl`/`cron`, argumentos y comunicación con sus endpoints prestados |
+| `commands_files.c`, `commands_files.h` | Comandos de archivos, resolución de rutas y propiedad del directorio actual del operador |
 | `console.c`, `console.h` | Capabilities UART prestadas, entrada serial/teclado, latch F12, readline y salida al framebuffer |
 | `demo.c`, `demo.h` | Catálogo del guion headless y selección LEAN/FULL; sin IPC ni ejecución |
 | `demo-scenarios.json`, `demo-config.cmake` | Prefijos por escenario y generación dentro del build |
@@ -26,7 +27,7 @@ Linux lo hacen dentro de un sotBox, con la política indicada por cada handler.
 El ejecutor conserva el almacenamiento del parser hasta que retorna el callback;
 éste no puede retener la línea. La entrada del parser para glob se configura con
 `sotshell_parser_init()` y su endpoint queda privado. Los comandos ajenos al
-módulo de servicios siguen despachándose en `main.c`.
+módulo de servicios o archivos siguen despachándose en `main.c`.
 
 `sotshell_services_dispatch()` devuelve si reconoció el nombre y entrega el
 resultado del handler por separado. Así un contador positivo, un error negativo
@@ -47,6 +48,38 @@ comillas y puede reinterpretar operadores; una segunda reconstrucción se corta
 con resultado 1. Los errores de parseo conservan el fallback de línea original.
 Estos límites tienen pruebas de regresión y requieren cambios funcionales
 separados. El listado utilizado por glob sigue limitado por el reply de VFS.
+
+## Contrato de archivos y directorio actual
+
+`commands_files.c` reúne `ls`/`dir`, `cd`, `pwd`, `cat`, `install`, `mkdir`,
+`rm`, `tail`, `grep` y `bininstall`. Su dispatcher separa reconocimiento y
+resultado, como el de servicios. Recibe el endpoint para cada llamada; no lo
+retiene ni administra capabilities. Las llamadas son síncronas y serializadas.
+
+El directorio actual empieza en `/` y es privado. `sotshell_files_cwd()` presta
+una vista de sólo lectura para los dos prompts y para el lanzamiento de comandos
+reales; un `cd` posterior modifica su contenido. No se exporta un buffer mutable.
+`cd` conserva la resolución léxica de `.`, `..`, barras repetidas y espacios
+externos, y sigue aceptando rutas inexistentes sin consultar stat.
+
+Los comportamientos de rutas existentes siguen siendo distintos: `ls`/`dir`,
+`cat`, `mkdir`, `rm` y `tail` resuelven contra cwd; `install` y `grep` conservan
+el argumento crudo. `bininstall` recibe nombres del binstore o rutas absolutas
+de sotFS, y el destino instalado sombrea la entrada de sólo lectura al lanzar
+procesos. Redirecciones, glob y editor mantienen sus contratos propios.
+
+`cat` continúa un encabezado de 512 bytes con READ_AT; un error de continuación
+conserva la salida parcial y el retorno 0. `tail` y `grep` sólo procesan hasta
+511 bytes del primer CAT. `tail` selecciona las últimas cinco líneas de ese
+fragmento; `grep` sin coincidencias devuelve 0. El listado muestra como máximo
+16 entradas y `install` trunca contenido a 255 bytes. El parseo de `bininstall`
+todavía interpreta el sobrante de un origen mayor de 63 bytes como destino.
+Son límites funcionales conservados, no garantías de semántica POSIX.
+
+Las pruebas host compilan el módulo completo con ASan/UBSan y verifican el
+payload IPC, padding, longitudes de respuesta, lecturas por chunks, rutas,
+truncación, errores y salida. El ensayo comparativo en la consola nativa queda
+registrado en el [reporte del lote](../../docs/evidence/refactor-files-2026-09-06.md).
 
 ## Contrato del transporte y del editor
 
@@ -124,7 +157,7 @@ duplicados, wraparound y límites de buffers. No extraen
 funciones con regex ni simulan que una prueba host es un arranque FULL.
 
 El alcance de [estilo](../../docs/development/style.md) abarca catálogo, historial,
-transporte, sesión del editor, ejecución de líneas y comandos de servicios;
+transporte, sesión del editor, ejecución de líneas y comandos de servicios/archivos;
 el resto conserva su formato hasta su lote.
 El [plan](../../docs/plans/repository-cleanup.md)
 y su [estado](../../docs/status/repository-cleanup.md) registran las extracciones

@@ -2,7 +2,7 @@
 
 Convención adoptada por [ADR-0008](../decisions/0008-repository-structure-and-style.md).
 El alcance adoptado comprende catálogo, historial, transporte, sesión del
-editor, ejecución de líneas y comandos de servicios de sotShell, con sus
+editor, ejecución de líneas y comandos de servicios/archivos de sotShell, con sus
 pruebas C. El resto del árbol se incorpora por módulos revisados.
 
 ## C

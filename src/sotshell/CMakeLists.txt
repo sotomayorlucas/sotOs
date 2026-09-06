@@ -2,6 +2,7 @@ add_executable(sotOs-shell
     main.c
     execute.c
     commands_services.c
+    commands_files.c
     console.c
     sotnano_session.c
     demo.c

@@ -5,7 +5,8 @@
  * main() initializes input, selects serial/keyboard interaction or the headless
  * demo, and manages shutdown. console.c owns transport; sotnano_session.c
  * owns editor I/O. execute.c prepares lines; commands_services.c handles
- * sotinit/sotcron. Remaining handlers below use the operator IPC view;
+ * sotinit/sotcron. commands_files.c owns filesystem commands and cwd.
+ * Remaining handlers below use the operator IPC view;
  * they do not run through the Linux guest ABI. The scripted catalog lives in
  * demo.c. See README.md for module boundaries and validation.
  */
@@ -27,14 +28,9 @@
 #include "console.h"
 #include "execute.h"
 #include "commands_services.h"
+#include "commands_files.h"
 #include "history.h"
 #include "demo.h"
-
-/* Operator working directory.  Default "/" (the merged root the orch router now
- * serves: synthetic top-level + real Alpine /usr,/lib + writable /tmp).  All
- * VFS commands (ls/cat/cd/dir/mkdir/rm/tail) resolve relative paths against it,
- * so `ls dir` lists /dir and `cd /usr; ls` lists /usr — like a real shell. */
-static char g_cwd[ORCH_SOTFS_PATH_MAX] = "/";
 
 /* ------------------------------------------------------------------ */
 /* Forward declarations                                                */
@@ -45,13 +41,6 @@ static int cmd_list(seL4_CPtr orch_ep);
 static int cmd_kill(seL4_CPtr orch_ep, int pid);
 static int cmd_promote(seL4_CPtr orch_ep, int pid, int tier);
 static int cmd_sotnet(seL4_CPtr orch_ep);
-static int cmd_ls(seL4_CPtr orch_ep, const char *path);
-static int cmd_cat(seL4_CPtr orch_ep, const char *path);
-static int cmd_install(seL4_CPtr orch_ep, const char *path, const char *content);
-static int cmd_mkdir(seL4_CPtr orch_ep, const char *path);
-static int cmd_rm(seL4_CPtr orch_ep, const char *path);
-static int cmd_tail(seL4_CPtr orch_ep, const char *path);
-static int cmd_grep(seL4_CPtr orch_ep, const char *pattern, const char *path);
 static int cmd_dns_list(seL4_CPtr orch_ep);
 static int cmd_dns_install(seL4_CPtr orch_ep, const char *domain, const char *ip_str);
 static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain);
@@ -925,343 +914,6 @@ static int cmd_sotnet(seL4_CPtr orch_ep)
                    ((f->dst_port & 0xFF) << 8) | ((f->dst_port >> 8) & 0xFF),
                    f->bytes_out, f->bytes_in);
         }
-    }
-    return 0;
-}
-
-/* ------------------------------------------------------------------ */
-/* cmd_ls · ORCH_OP_SOTFS_LS · list sotFS directory                   */
-/* ------------------------------------------------------------------ */
-static int cmd_ls(seL4_CPtr orch_ep, const char *path)
-{
-    orch_sotfs_path_req_t req;
-    memset(&req, 0, sizeof(req));
-    strncpy(req.path, path ? path : "/tmp", ORCH_SOTFS_PATH_MAX - 1);
-
-    size_t nwords = sizeof(req) / sizeof(seL4_Word);
-    seL4_Word *src = (seL4_Word *)&req;
-    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_LS, 0, 0, nwords);
-    info = seL4_Call(orch_ep, info);
-
-    orch_sotfs_ls_reply_t reply;
-    memset(&reply, 0, sizeof(reply));
-    size_t rlen    = seL4_MessageInfo_get_length(info);
-    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
-    if (rlen > rnwords) rlen = rnwords;
-    seL4_Word *dst = (seL4_Word *)&reply;
-    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
-
-    printf("sotos> ls %s · %u entries\n", req.path, reply.entry_count);
-    for (uint32_t i = 0; i < reply.entry_count && i < ORCH_SOTFS_LS_MAX_ENTRIES; ++i) {
-        const orch_sotfs_dirent_t *e = &reply.entries[i];
-        const char *kind_str = (e->kind == 2) ? "dir" : "file";
-        printf("  %-24s %4u bytes  %s\n", e->name, e->size, kind_str);
-    }
-    return 0;
-}
-
-/* ------------------------------------------------------------------ */
-/* cmd_cat · ORCH_OP_SOTFS_CAT · print file contents                  */
-/* ------------------------------------------------------------------ */
-static int cmd_cat(seL4_CPtr orch_ep, const char *path)
-{
-    orch_sotfs_path_req_t req;
-    memset(&req, 0, sizeof(req));
-    strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
-
-    size_t nwords = sizeof(req) / sizeof(seL4_Word);
-    seL4_Word *src = (seL4_Word *)&req;
-    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-    info = seL4_Call(orch_ep, info);
-
-    orch_sotfs_cat_reply_t reply;
-    memset(&reply, 0, sizeof(reply));
-    size_t rlen    = seL4_MessageInfo_get_length(info);
-    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
-    if (rlen > rnwords) rlen = rnwords;
-    seL4_Word *dst = (seL4_Word *)&reply;
-    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
-
-    printf("sotos> cat %s\n", req.path);
-    if (reply.rc < 0) {
-        printf("[cat] error rc=%d\n", reply.rc);
-        return 1;
-    }
-
-    /* The single CAT op returns only the first 512 bytes.  Print them, then
-     * continue with chunked READ_AT so the WHOLE file is shown (not just the
-     * head · the previous version truncated every file at 512 bytes). */
-    uint32_t shown = reply.data_len;
-    if (shown > ORCH_SOTFS_CAT_MAX_BYTES) shown = ORCH_SOTFS_CAT_MAX_BYTES;
-    for (uint32_t k = 0; k < shown; ++k) putchar((char)reply.data[k]);
-
-    uint32_t off = shown;
-    while (shown == ORCH_SOTFS_CAT_MAX_BYTES) {   /* head was full · more may follow */
-        orch_sotfs_read_at_req_t rreq;
-        memset(&rreq, 0, sizeof(rreq));
-        strncpy(rreq.path, req.path, ORCH_SOTFS_PATH_MAX - 1);
-        rreq.offset = off;
-        rreq.max    = ORCH_SOTFS_READ_AT_CHUNK;
-        size_t nw = sizeof(rreq) / sizeof(seL4_Word);
-        seL4_Word *s2 = (seL4_Word *)&rreq;
-        for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, s2[i]);
-        seL4_MessageInfo_t ri =
-            seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_SOTFS_READ_AT, 0, 0, nw));
-        orch_sotfs_read_at_reply_t rrep;
-        memset(&rrep, 0, sizeof(rrep));
-        size_t rl = seL4_MessageInfo_get_length(ri);
-        size_t rn = sizeof(rrep) / sizeof(seL4_Word);
-        if (rl > rn) rl = rn;
-        seL4_Word *d2 = (seL4_Word *)&rrep;
-        for (size_t i = 0; i < rl; ++i) d2[i] = seL4_GetMR(i);
-        if (rrep.rc < 0 || rrep.len == 0) break;
-        uint32_t got = rrep.len > ORCH_SOTFS_READ_AT_CHUNK
-                     ? ORCH_SOTFS_READ_AT_CHUNK : rrep.len;
-        for (uint32_t k = 0; k < got; ++k) putchar((char)rrep.data[k]);
-        off += got;
-        if (got < ORCH_SOTFS_READ_AT_CHUNK) break;   /* short read = EOF */
-    }
-    putchar('\n');
-    return 0;
-}
-
-/* ------------------------------------------------------------------ */
-/* cmd_install · ORCH_OP_SOTFS_INSTALL · create / overwrite a file        */
-/* ------------------------------------------------------------------ */
-static int cmd_install(seL4_CPtr orch_ep, const char *path, const char *content)
-{
-    orch_sotfs_install_req_t req;
-    memset(&req, 0, sizeof(req));
-    strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
-    size_t clen = content ? strlen(content) : 0;
-    if (clen >= ORCH_SOTFS_INSTALL_CONTENT_MAX) clen = ORCH_SOTFS_INSTALL_CONTENT_MAX - 1;
-    memcpy(req.content, content ? content : "", clen);
-    req.content_len = (uint32_t)clen;
-
-    size_t nwords = sizeof(req) / sizeof(seL4_Word);
-    seL4_Word *src = (seL4_Word *)&req;
-    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_INSTALL, 0, 0, nwords);
-    info = seL4_Call(orch_ep, info);
-
-    seL4_Word rc = seL4_MessageInfo_get_label(info);
-    if (rc == 0) {
-        printf("sotos> install %s · %zu bytes · OK\n", req.path, clen);
-    } else {
-        printf("sotos> install %s · FAILED (rc=%lu)\n", req.path, (unsigned long)rc);
-    }
-    return (int)rc;
-}
-
-/* ------------------------------------------------------------------ */
-/* cmd_bininstall · ORCH_OP_RWBIN_INSTALL · A2 · copy a binary into    */
-/* the writable on-disk store (rwbinstore).  src = binstore name (bare)*/
-/* or sotfs path ('/'-prefixed); dest = rwbinstore entry name.  Once   */
-/* installed it shadows the read-only binstore at spawn time, so e.g.  */
-/* `bininstall tcc.bin tcc.bin` makes `tcc` run from the writable copy.*/
-/* ------------------------------------------------------------------ */
-static int cmd_bininstall(seL4_CPtr orch_ep, const char *args)
-{
-    /* args = "<src> <dest>" (dest optional → defaults to src). */
-    char src[64]  = {0};
-    char dest[64] = {0};
-    if (args) {
-        while (*args == ' ') ++args;
-        size_t si = 0;
-        while (args[si] && args[si] != ' ' && si < sizeof(src) - 1) { src[si] = args[si]; ++si; }
-        src[si] = '\0';
-        const char *d = args + si;
-        while (*d == ' ') ++d;
-        size_t di = 0;
-        while (d[di] && d[di] != ' ' && di < sizeof(dest) - 1) { dest[di] = d[di]; ++di; }
-        dest[di] = '\0';
-    }
-    if (src[0] == '\0') {
-        printf("sotos> usage: bininstall <src> [dest]\n");
-        return -1;
-    }
-    if (dest[0] == '\0') strncpy(dest, src, sizeof(dest) - 1);
-
-    orch_rwbin_install_req_t req;
-    memset(&req, 0, sizeof(req));
-    strncpy(req.src,  src,  sizeof(req.src)  - 1);
-    strncpy(req.dest, dest, sizeof(req.dest) - 1);
-
-    size_t nwords = sizeof(req) / sizeof(seL4_Word);
-    seL4_Word *mr = (seL4_Word *)&req;
-    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, mr[i]);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_RWBIN_INSTALL, 0, 0, nwords);
-    info = seL4_Call(orch_ep, info);
-
-    seL4_Word rc = seL4_MessageInfo_get_label(info);
-    if (rc == 0) {
-        printf("sotos> bininstall %s -> rwbinstore:%s · OK\n", req.src, req.dest);
-    } else {
-        printf("sotos> bininstall %s -> %s · FAILED (rc=%lu)\n",
-               req.src, req.dest, (unsigned long)rc);
-    }
-    return (int)rc;
-}
-
-/* ------------------------------------------------------------------ */
-/* cmd_mkdir · ORCH_OP_SOTFS_MKDIR · create a directory               */
-/* ------------------------------------------------------------------ */
-static int cmd_mkdir(seL4_CPtr orch_ep, const char *path)
-{
-    orch_sotfs_path_req_t req;
-    memset(&req, 0, sizeof(req));
-    strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
-
-    size_t nwords = sizeof(req) / sizeof(seL4_Word);
-    seL4_Word *src = (seL4_Word *)&req;
-    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_MKDIR, 0, 0, nwords);
-    info = seL4_Call(orch_ep, info);
-
-    seL4_Word rc = seL4_MessageInfo_get_label(info);
-    if (rc == 0) {
-        printf("sotos> mkdir %s · OK\n", req.path);
-    } else {
-        printf("sotos> mkdir %s · FAILED (rc=%lu)\n", req.path, (unsigned long)rc);
-    }
-    return (int)rc;
-}
-
-/* ------------------------------------------------------------------ */
-/* cmd_rm · ORCH_OP_SOTFS_RM · remove a file or directory             */
-/* ------------------------------------------------------------------ */
-static int cmd_rm(seL4_CPtr orch_ep, const char *path)
-{
-    orch_sotfs_path_req_t req;
-    memset(&req, 0, sizeof(req));
-    strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
-
-    size_t nwords = sizeof(req) / sizeof(seL4_Word);
-    seL4_Word *src = (seL4_Word *)&req;
-    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_RM, 0, 0, nwords);
-    info = seL4_Call(orch_ep, info);
-
-    seL4_Word rc = seL4_MessageInfo_get_label(info);
-    if (rc == 0) {
-        printf("sotos> rm %s · OK\n", req.path);
-    } else {
-        printf("sotos> rm %s · FAILED (rc=%lu)\n", req.path, (unsigned long)rc);
-    }
-    return (int)rc;
-}
-
-/* ------------------------------------------------------------------ */
-/* cmd_tail · reuse ORCH_OP_SOTFS_CAT · print last 5 lines / 256 B   */
-/* ------------------------------------------------------------------ */
-static int cmd_tail(seL4_CPtr orch_ep, const char *path)
-{
-    orch_sotfs_path_req_t req;
-    memset(&req, 0, sizeof(req));
-    strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
-
-    size_t nwords = sizeof(req) / sizeof(seL4_Word);
-    seL4_Word *src = (seL4_Word *)&req;
-    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-    info = seL4_Call(orch_ep, info);
-
-    orch_sotfs_cat_reply_t reply;
-    memset(&reply, 0, sizeof(reply));
-    size_t rlen    = seL4_MessageInfo_get_length(info);
-    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
-    if (rlen > rnwords) rlen = rnwords;
-    seL4_Word *dst = (seL4_Word *)&reply;
-    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
-
-    printf("sotos> tail %s\n", req.path);
-    if (reply.rc < 0) {
-        printf("[tail] error rc=%d\n", reply.rc);
-        return 1;
-    }
-
-    uint32_t data_len = reply.data_len;
-    if (data_len >= ORCH_SOTFS_CAT_MAX_BYTES)
-        data_len = ORCH_SOTFS_CAT_MAX_BYTES - 1;
-    reply.data[data_len] = '\0';
-
-    /* Find start of last 5 lines (scan backwards for 5 newlines). */
-    const char *text = (const char *)reply.data;
-    const char *start = text;
-    int newlines = 0;
-    const char *p = text + data_len;
-    /* Skip trailing newline if present. */
-    if (p > text && *(p-1) == '\n') p--;
-    while (p > text) {
-        p--;
-        if (*p == '\n') {
-            newlines++;
-            if (newlines >= 5) {
-                start = p + 1;
-                break;
-            }
-        }
-    }
-    printf("%s\n", start);
-    return 0;
-}
-
-/* ------------------------------------------------------------------ */
-/* cmd_grep · reuse ORCH_OP_SOTFS_CAT · filter lines by pattern       */
-/* ------------------------------------------------------------------ */
-static int cmd_grep(seL4_CPtr orch_ep, const char *pattern, const char *path)
-{
-    orch_sotfs_path_req_t req;
-    memset(&req, 0, sizeof(req));
-    strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
-
-    size_t nwords = sizeof(req) / sizeof(seL4_Word);
-    seL4_Word *src = (seL4_Word *)&req;
-    for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-    info = seL4_Call(orch_ep, info);
-
-    orch_sotfs_cat_reply_t reply;
-    memset(&reply, 0, sizeof(reply));
-    size_t rlen    = seL4_MessageInfo_get_length(info);
-    size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
-    if (rlen > rnwords) rlen = rnwords;
-    seL4_Word *dst = (seL4_Word *)&reply;
-    for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
-
-    printf("sotos> grep %s %s\n", pattern ? pattern : "", req.path);
-    if (reply.rc < 0) {
-        printf("[grep] error rc=%d\n", reply.rc);
-        return 1;
-    }
-
-    uint32_t data_len = reply.data_len;
-    if (data_len >= ORCH_SOTFS_CAT_MAX_BYTES)
-        data_len = ORCH_SOTFS_CAT_MAX_BYTES - 1;
-    reply.data[data_len] = '\0';
-
-    /* Scan line by line, print those containing pattern. */
-    char *text = (char *)reply.data;
-    char *line_start = text;
-    int matches = 0;
-    while (*line_start) {
-        char *nl = strchr(line_start, '\n');
-        if (nl) *nl = '\0';
-        if (!pattern || strstr(line_start, pattern)) {
-            printf("%s\n", line_start);
-            matches++;
-        }
-        if (nl) {
-            *nl = '\n';
-            line_start = nl + 1;
-        } else {
-            break;
-        }
-    }
-    if (matches == 0) {
-        printf("[grep] no matches\n");
     }
     return 0;
 }
@@ -3336,7 +2988,7 @@ cmd_console_kbd(seL4_CPtr orch_ep)
 	char buf[128];
 	int ret = 0;
 	for (;;) {
-		printf("sotos:%s# ", g_cwd);
+		printf("sotos:%s# ", sotshell_files_cwd());
 		fflush(
 		    stdout); /* sotShell stdout is block-buffered · flush so the
                                   * prompt shows before input (else: blind typing) */
@@ -3828,7 +3480,7 @@ cmd_interactive(seL4_CPtr orch_ep)
 	}
 	char buf[128];
 	while (1) {
-		printf("sotos:%s> ", g_cwd);
+		printf("sotos:%s> ", sotshell_files_cwd());
 		fflush(
 		    stdout); /* readline polls raw UART, so libc will not flush for it */
 		int len = sotshell_console_read_line(buf, sizeof(buf));
@@ -3846,53 +3498,6 @@ cmd_interactive(seL4_CPtr orch_ep)
          * the operator can retry · interactive mode only exits on `quit`. */
 	}
 	return 0;
-}
-
-/* ------------------------------------------------------------------ */
-/* resolve_op_path · join an operator arg against g_cwd and normalize.  */
-/* Absolute args pass through (normalized); a bare relative token like  */
-/* "dir" becomes "/dir" when cwd="/".  Collapses "." / "" and pops on    */
-/* "..".  Writes into caller-owned `out`; returns `out`.                 */
-/* ------------------------------------------------------------------ */
-static const char *resolve_op_path(const char *arg, char *out, size_t outsz)
-{
-    char joined[ORCH_SOTFS_PATH_MAX * 2];
-    if (!arg) arg = "";
-    while (*arg == ' ' || *arg == '\t') ++arg;
-    if (arg[0] == '/')                 snprintf(joined, sizeof(joined), "%s", arg);
-    else if (arg[0] == '\0')           snprintf(joined, sizeof(joined), "%s", g_cwd);
-    else if (strcmp(g_cwd, "/") == 0)  snprintf(joined, sizeof(joined), "/%s", arg);
-    else                               snprintf(joined, sizeof(joined), "%s/%s", g_cwd, arg);
-
-    /* trim trailing whitespace the line tail may carry */
-    size_t jl = strlen(joined);
-    while (jl > 0 && (joined[jl - 1] == ' ' || joined[jl - 1] == '\t')) joined[--jl] = '\0';
-
-    /* normalize path segments in place */
-    char *seg[64]; int n = 0;
-    for (char *p = strtok(joined, "/"); p; p = strtok(NULL, "/")) {
-        if (strcmp(p, ".") == 0) continue;
-        if (strcmp(p, "..") == 0) { if (n) n--; continue; }
-        if (n < 64) seg[n++] = p;
-    }
-    if (n == 0) { snprintf(out, outsz, "/"); return out; }
-    size_t w = 0; out[0] = '\0';
-    for (int k = 0; k < n && w + 1 < outsz; ++k)
-        w += snprintf(out + w, outsz - w, "/%s", seg[k]);
-    return out;
-}
-
-static int cmd_pwd(void) { printf("%s\n", g_cwd); return 0; }
-
-/* cd · set the operator cwd (optimistic · no operator stat op · a following
- * `ls` reveals an empty/absent dir).  No arg → "/" (operator home). */
-static int cmd_cd(const char *arg)
-{
-    char resolved[ORCH_SOTFS_PATH_MAX];
-    resolve_op_path((arg && *arg) ? arg : "/", resolved, sizeof(resolved));
-    strncpy(g_cwd, resolved, sizeof(g_cwd) - 1);
-    g_cwd[sizeof(g_cwd) - 1] = '\0';
-    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3922,7 +3527,7 @@ static int cmd_exec_real(seL4_CPtr orch_ep, const char *line)
 
     /* Run in the operator's cwd so relative paths match what `ls`/`cd` show. */
     char composed[ORCH_SPAWN_ARGV_BYTES];
-    snprintf(composed, sizeof(composed), "cd '%s' 2>/dev/null; %s", g_cwd, line);
+    snprintf(composed, sizeof(composed), "cd '%s' 2>/dev/null; %s", sotshell_files_cwd(), line);
 
     const char *a0 = "sh", *a1 = "-c";
     size_t l0 = strlen(a0) + 1, l1 = strlen(a1) + 1, l2 = strlen(composed) + 1;
@@ -4122,72 +3727,10 @@ static int dispatch_command(seL4_CPtr orch_ep, const char *line)
         while (*arg == ' ') arg++;
         return cmd_tpm_quote(orch_ep, arg);
     }
-    if (strcmp(cmd, "ls") == 0 || strcmp(cmd, "dir") == 0) {
-        static char rp[ORCH_SOTFS_PATH_MAX];
-        const char *arg = (line[i] == ' ') ? line + i + 1 : "";
-        return cmd_ls(orch_ep, resolve_op_path(arg, rp, sizeof(rp)));
-    }
-    if (strcmp(cmd, "cd") == 0) {
-        const char *arg = (line[i] == ' ') ? line + i + 1 : "";
-        return cmd_cd(arg);
-    }
-    if (strcmp(cmd, "pwd") == 0) {
-        return cmd_pwd();
-    }
-    if (strcmp(cmd, "cat") == 0) {
-        static char rp[ORCH_SOTFS_PATH_MAX];
-        const char *arg = (line[i] == ' ') ? line + i + 1 : "";
-        if (!*arg) { printf("usage: cat <path>\n"); return -1; }
-        return cmd_cat(orch_ep, resolve_op_path(arg, rp, sizeof(rp)));
-    }
-    if (strcmp(cmd, "install") == 0) {
-        /* install <path> <content> — split on first space after path */
-        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
-        /* find the space separating path from content */
-        const char *sp = strchr(rest, ' ');
-        if (!sp) {
-            printf("[sotshell] install: usage: install <path> <content>\n");
-            return 1;
-        }
-        char path_buf[128];
-        size_t plen = (size_t)(sp - rest);
-        if (plen >= sizeof(path_buf)) plen = sizeof(path_buf) - 1;
-        memcpy(path_buf, rest, plen);
-        path_buf[plen] = '\0';
-        const char *content = sp + 1;
-        return cmd_install(orch_ep, path_buf, content);
-    }
-    if (strcmp(cmd, "mkdir") == 0) {
-        static char rp[ORCH_SOTFS_PATH_MAX];
-        const char *arg = (line[i] == ' ') ? line + i + 1 : "";
-        return cmd_mkdir(orch_ep, resolve_op_path(arg, rp, sizeof(rp)));
-    }
-    if (strcmp(cmd, "rm") == 0) {
-        static char rp[ORCH_SOTFS_PATH_MAX];
-        const char *arg = (line[i] == ' ') ? line + i + 1 : "";
-        return cmd_rm(orch_ep, resolve_op_path(arg, rp, sizeof(rp)));
-    }
-    if (strcmp(cmd, "tail") == 0) {
-        static char rp[ORCH_SOTFS_PATH_MAX];
-        const char *arg = (line[i] == ' ') ? line + i + 1 : "";
-        return cmd_tail(orch_ep, resolve_op_path(arg, rp, sizeof(rp)));
-    }
-    if (strcmp(cmd, "grep") == 0) {
-        /* grep <pattern> <path> — split on first space */
-        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
-        const char *sp = strchr(rest, ' ');
-        if (!sp) {
-            printf("[sotshell] grep: usage: grep <pattern> <path>\n");
-            return 1;
-        }
-        char pat_buf[64];
-        size_t plen = (size_t)(sp - rest);
-        if (plen >= sizeof(pat_buf)) plen = sizeof(pat_buf) - 1;
-        memcpy(pat_buf, rest, plen);
-        pat_buf[plen] = '\0';
-        const char *gpath = sp + 1;
-        return cmd_grep(orch_ep, pat_buf, gpath);
-    }
+    int file_status;
+    const char *file_args = (line[i] == ' ') ? line + i + 1 : "";
+    if (sotshell_files_dispatch(orch_ep, cmd, file_args, &file_status))
+        return file_status;
     if (strcmp(cmd, "dns") == 0) {
         /* `dns list` or `dns install <domain> <ip>` or `dns lookup <domain>` */
         const char *args = (line[i] == ' ') ? line + i + 1 : "";
@@ -4294,11 +3837,6 @@ static int dispatch_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "run") == 0) {
         const char *rest = (line[i] == ' ') ? line + i + 1 : "";
         return cmd_run(orch_ep, rest);
-    }
-    /* A2 · install a binary into the writable on-disk store (rwbinstore). */
-    if (strcmp(cmd, "bininstall") == 0) {
-        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
-        return cmd_bininstall(orch_ep, rest);
     }
     /* PR 6 · spawn the procd fork/exit/wait4 smoke fixture. */
     if (strcmp(cmd, "procd-fork-test") == 0) {
