@@ -26,7 +26,7 @@ QUE ES Y QUE NO ES
 
 USO
     asciinema rec demo.cast -c 'bash tools/demo-ssh.sh'
-    python3 tools/captures/cast2svg.py demo.cast -o docs/captures/demo.svg
+    python3 tools/captures/cast2svg.py demo.cast -o docs/assets/captures/demo.svg
 """
 import argparse
 import json
@@ -34,7 +34,7 @@ import re
 import sys
 from pathlib import Path
 
-# SGR -> color.  La paleta sigue la de las figuras de docs/captures/ para que
+# SGR -> color.  La paleta sigue la de las figuras de docs/assets/captures/ para que
 # el respaldo y las figuras se vean como la misma cosa.
 SGR = {
     "0":  None,

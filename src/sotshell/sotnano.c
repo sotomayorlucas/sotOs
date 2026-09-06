@@ -129,7 +129,7 @@ void sotnano_render(sotnano_editor_t *e) {
 /* ------------------------------------------------------------------ */
 /* PR 5 · cursor movement helpers.  Cursor position is gap_start        */
 /* (logical).  Movement maps row/col intent back to a logical offset.   */
-/* Exposed via sotnano.h so the run loop in main.c can dispatch keys.    */
+/* Exposed via sotnano.h so the run loop in sotnano_session.c can dispatch keys.    */
 /* ------------------------------------------------------------------ */
 
 /* Move cursor up/down by one display row, preserving column where possible. */
@@ -168,7 +168,7 @@ void sotnano_move_end(sotnano_editor_t *e) {
 /* ------------------------------------------------------------------ */
 /* PR 8 · cut / uncut line (Ctrl+K / Ctrl+U).  These live here beside  */
 /* sotnano_row_start / sotnano_total_rows (static) which they need ·   */
-/* exposed to the run loop in main.c via sotnano.h prototypes.         */
+/* exposed to the run loop in sotnano_session.c via sotnano.h prototypes.         */
 /* ------------------------------------------------------------------ */
 
 static char g_sotnano_cut[SOTNANO_BUF_MAX]; static uint32_t g_sotnano_cut_len;
@@ -199,9 +199,7 @@ void sotnano_uncut_line(sotnano_editor_t *e) {
 
 /* ------------------------------------------------------------------ */
 /* PR 9 · search (Ctrl+W) + status-bar prompt.                          */
-/* serial_getchar is `static` in main.c → sotnano.c cannot link to it.  */
-/* Inject `getch` (just like sotnano_probe_size) so search is testable  */
-/* + decoupled · the dispatch in main.c passes serial_getchar.          */
+/* Input is injected by the session so the editing core is testable. */
 /* ------------------------------------------------------------------ */
 
 /* Read a line into `out` from the status bar · Enter ends, Esc cancels (ret 0). */
@@ -245,9 +243,9 @@ void sotnano_search_fwd(sotnano_editor_t *e, int (*getch)(void)) {
 /* ------------------------------------------------------------------ */
 /* PR 10 · undo snapshot ring + pure per-key handler.                  */
 /*                                                                      */
-/* The full sotnano_run loop in main.c mixes IPC/serial keys (Ctrl+O    */
+/* The full sotnano_run loop in sotnano_session.c mixes IPC/serial keys (Ctrl+O    */
 /* save, Ctrl+X dirty-prompt, Ctrl+W search, ESC arrows/paste · all     */
-/* need extra serial_getchar reads or an orch_ep) with pure edit keys.  */
+/* need extra input reads or an orch_ep) with pure edit keys.  */
 /* sotnano_handle_key handles ONLY the pure subset so the headless unit */
 /* fixture can drive synthetic keystrokes with no terminal / no orch.   */
 /*                                                                      */

@@ -265,18 +265,18 @@ lea. Eso es una fortaleza de la charla, no algo que esconder.
 
 ## 5 · El respaldo, si la máquina del venue no coopera
 
-Las dos figuras de `docs/captures/` son **verbatim** de logs archivados, y sus
+Las dos figuras de `docs/assets/captures/` son **verbatim** de logs archivados, y sus
 pies dicen de qué log, en qué rama y con qué acelerador salió cada una:
 
-- `docs/captures/scenario-A-inhost-REAL.png` — payload adentro del host
-- `docs/captures/scenario-B-recon-REAL.png` — recon externo
+- `docs/assets/captures/scenario-A-inhost-REAL.png` — payload adentro del host
+- `docs/assets/captures/scenario-B-recon-REAL.png` — recon externo
 
 Y la corrida completa está grabada:
 
 | archivo | qué es |
 | --- | --- |
-| `docs/captures/demo-ssh.svg` | **abrilo en el navegador** · reproduce la demo entera |
-| `docs/captures/demo-ssh.cast` | la grabación canónica (`asciinema play`) |
+| `docs/assets/captures/demo-ssh.svg` | **abrilo en el navegador** · reproduce la demo entera |
+| `docs/assets/captures/demo-ssh.cast` | la grabación canónica (`asciinema play`) |
 
 **Por qué un SVG y no un `.mp4`.** El respaldo tiene que abrir en la máquina del
 venue sin pedir nada: sin códec, sin reproductor, sin red, sin JS. El SVG abre
@@ -293,7 +293,7 @@ Regenerarlo después de cambiar la demo:
 
 ```bash
 asciinema rec -q --overwrite /tmp/demo.cast -c 'bash tools/demo-ssh.sh'
-python3 tools/captures/cast2svg.py /tmp/demo.cast -o docs/captures/demo-ssh.svg --rows 28
+python3 tools/captures/cast2svg.py /tmp/demo.cast -o docs/assets/captures/demo-ssh.svg --rows 28
 ```
 
 ---

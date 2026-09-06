@@ -199,7 +199,7 @@ def figure(scenario_id, subtitle, attacker, operator, links, outfile, footer=Non
     W = MARGIN + paneA_w + GUTTER + paneB_w + MARGIN
     # el footer se envuelve al ancho real y el alto crece con el
     foot_txt = footer or ("Representative of real serial/sottrace output "
-                          "(see docs/captures/README.md). "
+                          "(see docs/assets/captures/README.md). "
                           "Regenerate live: tools/captures/capture.sh")
     foot_cols = max(20, int((W - 2 * MARGIN) / FOOT_CW))
     foot_lines = textwrap.wrap(foot_txt, foot_cols) or [""]
@@ -254,7 +254,7 @@ def figure(scenario_id, subtitle, attacker, operator, links, outfile, footer=Non
     # linea, en que branch, con que acelerador. O sea que lo unico que hace
     # defendible a la figura era lo que se estaba tirando.
     fy = yP + pane_h + 22
-    foot = footer or ("Representative of real serial/sottrace output (see docs/captures/README.md). "
+    foot = footer or ("Representative of real serial/sottrace output (see docs/assets/captures/README.md). "
                       "Regenerate live: tools/captures/capture.sh")
     for k, ln in enumerate(foot_lines):
         s.append(f'<text x="{MARGIN}" y="{fy + k * FOOT_LH}" font-family="{FONT}" '
@@ -266,7 +266,7 @@ def figure(scenario_id, subtitle, attacker, operator, links, outfile, footer=Non
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    outdir = os.path.normpath(os.path.join(here, "..", "..", "docs", "captures"))
+    outdir = os.path.normpath(os.path.join(here, "..", "..", "docs", "assets", "captures"))
     os.makedirs(outdir, exist_ok=True)
     figure("Scenario A: in-host payload",
            "agent_deception.py runs UNMODIFIED · every '[+] SUCCESS' is a lie about the world below",

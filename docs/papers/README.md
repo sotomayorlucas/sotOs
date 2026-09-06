@@ -1,7 +1,7 @@
 # Papers sotOs
 
-El [paper principal reconciliado](../paper/sotos-paper-reconciled.md) describe
-la propuesta general. Su [registro de reconciliación](../paper/RECONCILIATION.md)
+El [paper principal reconciliado](overview/sotos-paper.md) describe
+la propuesta general. Su [registro de reconciliación](overview/RECONCILIATION.md)
 identifica los borradores archivados y los derivados históricos.
 
 Los nueve artículos de este directorio estudian componentes y verificación.
@@ -10,7 +10,7 @@ publicaciones distintas del principal, con sus propios alcances de evidencia.
 
 | Publicación | Fuente editable | Salida y reproducción |
 | --- | --- | --- |
-| Paper principal | [Markdown reconciliado](../paper/sotos-paper-reconciled.md) | La generación editorial se organiza en R11; los DOCX antiguos son archivo |
+| Paper principal | [Markdown reconciliado](overview/sotos-paper.md) | La generación editorial se organiza en R11; los DOCX antiguos son archivo |
 | Serie sistema, seis artículos | `s1-*.tex` a `s6-*.tex` | PDF homónimos; `just papers` |
 | Serie verificación, tres artículos | `p1-*.tex` a `p3-*.tex` | PDF homónimos; `just papers` |
 | Informe de estado 2026-09-05 | `output/pdf/estado-sotos-2026-09-05.tex` | Entrega local fechada; resultado y fuentes en la [nota de mantenimiento](../evidence/maintenance-closure-2026-09-05.md) |

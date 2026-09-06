@@ -28,7 +28,7 @@ evidencia histórica, no resultados revalidados en esta tanda.
 | 8. PID de zombie | La identidad publicada se conserva por ranura de procd y encarnación, separada de la cola limitada de wait. La reutilización de procd no hereda el PID anterior. |
 | 9. Fixtures | Spawn fallido devuelve error; UDP informa dos envíos completados o sale con error. Las pruebas repetidas se describen abajo; no equivalen a doce arranques FULL. |
 | 10. Combo | La presencia del UART auxiliar selecciona el arranque operador; consola y `watch` quedan en COM1 y el prompt se vacía explícitamente. Ensayo final **PASS en la PC del viaje**, con sesión, ruta y LIVE correlacionados. El usuario confirmó ambas vistas legibles. El resultado del cliente por sí solo no prueba contención. |
-| 11. Paper | [Fuente canónica reconciliada](../paper/sotos-paper-reconciled.md) y [registro de reconciliación](../paper/RECONCILIATION.md); cuerpos anteriores preservados con aviso de archivo. |
+| 11. Paper | [Fuente canónica reconciliada](../papers/overview/sotos-paper.md) y [registro de reconciliación](../papers/overview/RECONCILIATION.md); cuerpos anteriores preservados con aviso de archivo. |
 | 12. Tags | Consulta real a origin: 118 tags locales, un tag remoto (`v1.5.0-24h-real-KVM`). No se publicó ninguno durante esta tarea. Los tags a publicar requieren selección del propietario. |
 
 La semántica de wait por grupos (`pid=0`/`pid<-1`) no queda implementada por

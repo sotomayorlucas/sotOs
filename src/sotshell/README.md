@@ -6,7 +6,8 @@ Linux lo hacen dentro de un sotBox, con la política indicada por cada handler.
 
 | Archivo | Responsabilidad actual |
 | --- | --- |
-| `main.c` | Inicialización, transporte UART/framebuffer, selección de modo, despacho, handlers y shutdown; todavía requiere descomposición |
+| `main.c` | Inicialización, selección de modo, despacho, handlers y shutdown; todavía requiere descomposición |
+| `console.c`, `console.h` | Capabilities UART prestadas, entrada serial/teclado, latch F12, readline y salida al framebuffer |
 | `demo.c`, `demo.h` | Catálogo del guion headless y selección LEAN/FULL; sin IPC ni ejecución |
 | `demo-scenarios.json`, `demo-config.cmake` | Prefijos por escenario y generación dentro del build |
 | `readline.c`, `readline.h` | Edición de línea, secuencias ANSI e integración de historial/completion |
@@ -14,7 +15,32 @@ Linux lo hacen dentro de un sotBox, con la política indicada por cada handler.
 | `completion.c`, `completion.h` | Comandos sugeridos y consulta de rutas al VFS |
 | `parser.c`, `parser.h` | Tokenización y representación de comandos/redirecciones |
 | `glob.c`, `glob.h` | Expansión de patrones consultando el VFS |
-| `sotnano.c`, `sotnano.h` | Editor de texto de la consola |
+| `sotnano.c`, `sotnano.h` | Gap buffer, movimiento, render, búsqueda y edición/undo |
+| `sotnano_session.c` | Sesión del editor: carga/guardado por IPC, teclas y estado de guardado |
+
+## Contrato del transporte y del editor
+
+`sotshell_console_init()` se llama una vez al arrancar. El módulo guarda las
+capabilities recibidas; no las crea, revoca ni amplía. UART usa dos grants de
+un solo puerto: DATA y LSR. Los seis probes de autoridad son negativos; una
+lectura positiva de DATA consumiría entrada pendiente.
+
+UART tiene prioridad sobre el teclado. El teclado y el tee al framebuffer se
+habilitan juntos; los cambios de modo limpian el latch F12. Consultar el latch
+no lo consume. El tee mantiene el retorno del writer serial y transmite bloques
+de hasta 64 bytes, preservando los 16 primeros registros de mensaje durante
+cada llamada para no destruir argumentos que un comando haya preparado.
+
+La sesión del editor usa ese transporte y el protocolo productivo de archivos.
+Mantiene el orden de chunks, truncate en el primer write, escritura de archivos
+vacíos y permanencia en el editor tras un fallo al guardar durante la salida.
+Su único punto de entrada sigue siendo `sotnano_run()`.
+
+Las pruebas host compilan estos módulos completos con ASan/UBSan y los headers
+IPC de producción. Sustituyen las fronteras seL4, stdio e input para comprobar
+UART ausente/parcial, errores de lectura, prioridad, F12, chunks/padding y
+conservación de registros; también carga/guardado, fallo/reintento, archivos
+vacíos, ENOENT y undo de pegado. No prueban el render del servidor gráfico.
 
 ## Contrato del guion
 
@@ -60,13 +86,15 @@ just test-sotshell-unit
 just format-check
 ```
 
-Las pruebas compilan `demo.c` en ambos perfiles y `history.c` completos, con
+Además de transporte/editor, las pruebas compilan `demo.c` en ambos perfiles y
+`history.c` completos, con
 AddressSanitizer/UndefinedBehaviorSanitizer. Cubren orden, exclusiones, equivalencia
 con los siete prefijos históricos, cambios incrementales Ninja/Make, navegación,
 duplicados, wraparound y límites de buffers. No extraen
 funciones con regex ni simulan que una prueba host es un arranque FULL.
 
-El piloto de [estilo](../../docs/development/style.md) abarca catálogo e historial;
-el resto conserva su formato hasta su lote. El [plan](../../docs/plans/repository-cleanup.md)
+El alcance de [estilo](../../docs/development/style.md) abarca catálogo, historial,
+transporte y sesión del editor; el resto conserva su formato hasta su lote.
+El [plan](../../docs/plans/repository-cleanup.md)
 y su [estado](../../docs/status/repository-cleanup.md) registran las extracciones
-pendientes de transporte, IPC, comandos y ejecución.
+pendientes de IPC de otros dominios, comandos y ejecución.

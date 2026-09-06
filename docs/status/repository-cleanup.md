@@ -4,6 +4,11 @@ Fecha de inicio: 2026-09-05. El propietario autorizó ejecutar el
 [plan](../plans/repository-cleanup.md); [ADR-0008](../decisions/0008-repository-structure-and-style.md)
 queda aceptado. Aceptación y finalización son estados diferentes.
 
+Última entrega: [C de consola/editor y 32 traslados documentales](../evidence/refactor-console-tree-2026-09-06.md).
+Build y 50/50 suites host aprobados; combo real inconcluso tanto con el C nuevo
+como con el binario anterior por empalmes serial. R6 continúa por el despacho
+y los handlers; R3 conserva pendientes las demás familias documentales.
+
 ## Estado de las entregas
 
 | Lote | Estado | Resultado o siguiente condición |
@@ -11,10 +16,10 @@ queda aceptado. Aceptación y finalización son estados diferentes.
 | R0 | Abierto; tratamiento acotado para continuar | [Pendientes funcionales](current.md#pendientes-abiertos) conservados; piloto independiente con baseline propio |
 | R1 | Preparación implementada | Inventario repetible, categorías/destinos, comprobación de rutas y política de retención |
 | R2 | Piloto implementado y validado | Guía C, clang-format 18.1.8, alcance explícito, catálogo e historial con pruebas de módulos reales |
-| R3 | Navegación implementada; migración documental pendiente | README breve, índice, contribución, estado vigente, mapa y catálogo de publicaciones |
+| R3 | Navegación y primera migración implementadas | Guías en development/operations, capturas en assets y paper principal/archivo en papers; 32 traslados con manifiesto |
 | R4 | Escenarios y ocho consumidores del runner validados | Combo, gates y campañas comparten supervisión y evidencia; otros consumidores y mudanzas pendientes |
 | R5 | Pendiente | Clasificación completa de fixtures/ports y empaquetado |
-| R6 | Primera separación realizada | Catálogo fuera de `main.c`; transporte, IPC, despacho y handlers pendientes |
+| R6 | Catálogo, transporte y sesión del editor separados | UART/teclado/framebuffer y editor con pruebas de C productivo; despacho y handlers por dominio pendientes |
 | R7–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |
 
 La continuación solicitada permite el piloto independiente descrito en el

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # sotOs · cinematic capture · drive the 3-act demo headless (virtio-gpu) and
-# screendump the framebuffer at each beat → captures/cine/NN-*.png.  The same
+# screendump the framebuffer at each beat → docs/assets/cine/NN-*.png.  The same
 # FB carries console_fb text (attacker/operator/pip/wine) AND the wayland render
-# (GTK/Doom), so one screendump path captures every shot.  See CINE.md for the
+# (GTK/Doom), so one screendump path captures every shot.  See docs/operations/cinematic-storyboard.md for the
 # storyboard (caption + narration per shot).
 #
 # Network beats (pip) need live internet.  ~12 min total.  Produces 6 PNGs.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
-OUT=captures/cine; mkdir -p "$OUT"
+OUT=docs/assets/cine; mkdir -p "$OUT"
 SLOG=/tmp/sotos-cine-serial.log; MON=/tmp/sotos-cine-mon.sock
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then echo "[cine] BLOCKED: a QEMU is live"; exit 3; fi
 for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img build/images/sotOs-root-image-x86_64-pc99; do
@@ -77,11 +77,11 @@ sleep 3; shot 04-wine-crt
 # `doom` (the /dev/fb0 doomgeneric path) blits each frame into the scanout AND
 # gpu_flushes it, so screendump catches the real render.  (`doomwl`/`gtk3-demo`
 # use the wayland path, which does NOT flush headless — grab those from the live
-# window · see CINE.md.)  Wait for ~30 frames so it's past the title fade-in.
+# window · see docs/operations/cinematic-storyboard.md.)  Wait for ~30 frames so it's past the title fade-in.
 echo "[cine] ACT 3 graphical · doom (the iconic title screen)"
 type_str "doom"
 waitfor '\[doom\] frame=30' 90 || sleep 25
 sleep 2; shot 05-doom
 
 kill $QPID 2>/dev/null; wait $QPID 2>/dev/null || true
-echo "[cine] DONE · captures in $OUT/ (GTK window: capture live · see CINE.md)"; ls -l "$OUT/"
+echo "[cine] DONE · captures in $OUT/ (GTK window: capture live · see docs/operations/cinematic-storyboard.md)"; ls -l "$OUT/"

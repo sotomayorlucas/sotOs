@@ -39,6 +39,14 @@ def compile_test(source, test, binary, full=False, scenario="default"):
         + [str(source), str(test), "-o", str(binary)])
 
 
+def compile_native(sources, binary):
+    compiler = shlex.split(os.environ.get("CC", "cc"))
+    run(compiler + ["-std=c11", "-Wall", "-Wextra", "-Werror",
+                   "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                   "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+                   "-I" + str(SOURCE)] + list(map(str, sources)) + ["-o", str(binary)])
+
+
 def decode_catalog(data):
     """Decode the length-prefixed dump; command strings may contain newlines."""
     result = []
@@ -56,6 +64,26 @@ def decode_catalog(data):
 
 
 class ShellModulesTest(unittest.TestCase):
+    def test_console_transport(self):
+        with tempfile.TemporaryDirectory(prefix="sotos-console-") as temp:
+            binary = Path(temp) / "console"
+            compile_native([SOURCE / "console.c", HERE / "console_test.c"], binary)
+            for scenario in ("normal", "no-data", "no-lsr", "no-endpoint", "no-writer"):
+                with self.subTest(scenario=scenario):
+                    output = run([str(binary), scenario])
+                    self.assertIn(b"console transport: PASS", output)
+                    if scenario in ("no-data", "no-lsr"):
+                        self.assertIn(b"SKIPPED", output)
+                    else:
+                        self.assertIn(b"denied=6 allowed=0 of 6 probes", output)
+
+    def test_editor_session(self):
+        with tempfile.TemporaryDirectory(prefix="sotos-editor-") as temp:
+            binary = Path(temp) / "editor"
+            compile_native([SOURCE / "sotnano.c", SOURCE / "sotnano_session.c",
+                            HERE / "editor_session_test.c"], binary)
+            self.assertIn(b"editor session: PASS", run([str(binary)]))
+
     def test_history_ring(self):
         with tempfile.TemporaryDirectory(prefix="sotos-history-") as temp:
             binary = Path(temp) / "history"

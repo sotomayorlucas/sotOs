@@ -1,7 +1,7 @@
 /*
  * sotOs · sotShell · v0.7 S1 · readline-style input layer.
  *
- * Polls serial_getchar via the IO_Port cap (set up by main.c) and provides
+ * Polls the console callback (installed by console.c) and provides
  *   - arrow-key cursor movement (Left/Right/Home/End)
  *   - history navigation (Up/Down) via history.h
  *   - tab completion via completion.h
@@ -10,7 +10,7 @@
  * Returns the length of the assembled line on Enter, or -1 on fatal error
  * (in which case the caller should fall back to the simple poll loop).
  *
- * The implementation reuses the existing serial_getchar() in main.c via a
+ * The implementation reuses sotshell_console_getchar() in console.c via a
  * function pointer · readline.c does not poke the IO_Port cap directly so
  * the layering stays clean.
  */
@@ -22,10 +22,10 @@
 #include <sel4/sel4.h>
 
 /* Type of the serial-poll callback.  Returns 0 if no byte is available,
- * otherwise the byte (0x01-0xFF).  Matches main.c's serial_getchar(). */
+ * otherwise the byte (0x01-0xFF).  Matches sotshell_console_getchar(). */
 typedef int (*sotshell_getchar_fn)(void);
 
-/* One-time install of the serial backend + orch EP cap.  Called from main.c
+/* One-time install of the serial backend + orch EP cap.  Called from console.c
  * before the first readline() invocation. */
 void sotshell_readline_init(sotshell_getchar_fn getchar_fn,
                              seL4_CPtr orch_ep);

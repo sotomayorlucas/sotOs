@@ -1,8 +1,9 @@
 # Estilo del código propio
 
 Convención adoptada por [ADR-0008](../decisions/0008-repository-structure-and-style.md).
-El primer piloto comprende el catálogo de demos y el historial de sotShell, con
-sus pruebas C. El resto del árbol se incorpora por módulos revisados.
+El alcance adoptado comprende catálogo, historial, transporte y sesión del
+editor de sotShell, con sus pruebas C. El resto del árbol se incorpora por
+módulos revisados.
 
 ## C
 

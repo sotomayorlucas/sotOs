@@ -1,7 +1,8 @@
 # Plan de refactorización y orden del repositorio
 
 **Estado:** en ejecución; inventario, navegación y piloto R2 implementados;
-escenarios y ocho consumidores del runner común disponibles en R4.
+escenarios y ocho consumidores del runner común disponibles en R4. R6 separa
+catálogo, transporte y sesión del editor; R3 incorpora 32 traslados documentales.
 **Fecha del inventario:** 2026-09-05.
 **Objetivo:** que sotOs sea fácil de leer, recorrer, modificar y revisar con la
 disciplina de un árbol de sistema operativo mantenido durante años.

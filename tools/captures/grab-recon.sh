@@ -85,6 +85,6 @@ LC_ALL=C grep -anE '\[sottrace\]|ACCEPT from|RESPONSE_PROFILE|SSH cred|user=.*pa
 echo
 echo "######## OPERATOR · render the real sottrace netgraph ########"
 python3 tools/sottrace_netgraph.py "$SLOG" || echo "[recon] (no sottrace edges parsed)"
-[ -f sottrace.netgraph.dot ] && cp -f sottrace.netgraph.dot docs/captures/sottrace.netgraph.real.dot
+[ -f sottrace.netgraph.dot ] && cp -f sottrace.netgraph.dot docs/assets/captures/sottrace.netgraph.real.dot
 echo "[recon] serial=$SLOG ($(wc -l < "$SLOG") lines) · client=$CLOG"
 kill $QP 2>/dev/null

@@ -32,15 +32,15 @@ Usamos tres categorías: **resultado retenido** cuando existe una salida identif
 
 El adversario relevante puede ejecutar código dentro de una sotBox, invocar la ABI expuesta, explorar la persona visible y abusar de recursos. Se busca limitar su autoridad directa y controlar los efectos mediados por servicios. Los servicios privilegiados, la política de delegación, el arranque, los drivers y el supervisor deben figurar en el argumento de confianza según la propiedad evaluada. Una explotación del supervisor no está descartada por demostrar que el invitado carece de capacidades de memoria ajena.
 
-La resistencia a canales laterales, la seguridad ante cualquier vulnerabilidad del supervisor, la disponibilidad bajo carga adversaria ilimitada y la verificación formal de todo el sistema no están demostradas por los gates citados. El modelo transaccional específico de [architecture/01-threat-model.md](../architecture/01-threat-model.md) no sustituye un modelo completo del host.
+La resistencia a canales laterales, la seguridad ante cualquier vulnerabilidad del supervisor, la disponibilidad bajo carga adversaria ilimitada y la verificación formal de todo el sistema no están demostradas por los gates citados. El modelo transaccional específico de [architecture/01-threat-model.md](../../architecture/01-threat-model.md) no sustituye un modelo completo del host.
 
 ## 3. Arquitectura y capacidades
 
 La root task configura servicios y delega capacidades. El orquestador `orch` carga procesos y administra memoria, ciclo de vida, IPC y políticas. LucAs, el supervisor de ABI, comparte su espacio de direcciones y atiende las operaciones de los invitados. Cada sotBox tiene su CSpace/VSpace y un endpoint de fallos identificado por badge. Servicios como sotfs, sotnet/net-synth, procd y el compositor consumen IPC o memoria compartida según las delegaciones del arranque.
 
-Esta organización acota los objetos que el invitado puede nombrar directamente. La descripción de [Sistema I](../papers/s1-arquitectura-confinamiento.tex) detalla un CSpace de 16 ranuras con un endpoint y el papel de las arenas. El inventario de [Verificación I](../papers/p1-grafo-capabilities.tex) analiza las delegaciones. Son fuentes concretas para el argumento de autoridad; no certificaciones globales.
+Esta organización acota los objetos que el invitado puede nombrar directamente. La descripción de [Sistema I](../s1-arquitectura-confinamiento.tex) detalla un CSpace de 16 ranuras con un endpoint y el papel de las arenas. El inventario de [Verificación I](../p1-grafo-capabilities.tex) analiza las delegaciones. Son fuentes concretas para el argumento de autoridad; no certificaciones globales.
 
-La entrada Linux requiere modificaciones al kernel: una marca por hilo conduce las syscalls al camino de fallo correspondiente y otra adaptación preserva el stack de usuario. [Sistema II](../papers/s2-host-abi-linux.tex) las describe. Cualquier afirmación de heredar garantías formales exige fijar plataforma, configuración, versión y cobertura de estas modificaciones. No basta la frase «construido sobre seL4» para declarar verificada la configuración final.
+La entrada Linux requiere modificaciones al kernel: una marca por hilo conduce las syscalls al camino de fallo correspondiente y otra adaptación preserva el stack de usuario. [Sistema II](../s2-host-abi-linux.tex) las describe. Cualquier afirmación de heredar garantías formales exige fijar plataforma, configuración, versión y cobertura de estas modificaciones. No basta la frase «construido sobre seL4» para declarar verificada la configuración final.
 
 Los recursos también tienen una frontera: pools de arenas, ranuras, descriptores y colas son finitos y compartidos. El confinamiento de autoridad no demuestra equidad o resistencia a toda forma de agotamiento. Las políticas del supervisor y sus cotas son parte del comportamiento operativo que debe medirse.
 
@@ -48,7 +48,7 @@ Los recursos también tienen una frontera: pools de arenas, ranuras, descriptore
 
 LucAs proporciona carga ELF estática y dinámica con musl/glibc, memoria virtual, archivos, procesos, señales, futex, IPC y sockets según la cobertura implementada. El README declara 205 casos de despacho y 195 handlers distintos. Esa cardinalidad es una descripción del árbol, no un porcentaje de conformidad Linux; un handler puede atender sólo parte de la semántica de su syscall.
 
-La compatibilidad se evalúa mediante cargas. BusyBox por serial y SSH, un CPython real, GTK3/SDL2/Doom y los PEs de consola Wine ejercitan caminos distintos. Los gates y certificados están indexados en [evidence-map.md](../evidence-map.md). No todos conservan el mismo nivel de logs crudos o actualidad.
+La compatibilidad se evalúa mediante cargas. BusyBox por serial y SSH, un CPython real, GTK3/SDL2/Doom y los PEs de consola Wine ejercitan caminos distintos. Los gates y certificados están indexados en [evidence-map.md](../../evidence-map.md). No todos conservan el mismo nivel de logs crudos o actualidad.
 
 La superficie visible también contiene fachadas deliberadas. Por ejemplo, el reporte T3 documenta una respuesta `ip` coherente con la persona para evitar que AF_NETLINK no implementado la delate. Una fachada puede mejorar la respuesta de las sondas conocidas sin implementar la interfaz completa. Por eso distinguimos semejanza de salida y equivalencia de comportamiento.
 
@@ -56,17 +56,17 @@ La superficie visible también contiene fachadas deliberadas. Por ejemplo, el re
 
 STAR selecciona políticas por nivel: Tier 0 atiende operaciones permitidas sobre la vista real, Tier 1 silencia determinados efectos de escritura y Tier 2 ofrece contenido canario o una vista separada de sesión. El comportamiento concreto depende del backend y del camino de operación; no se afirma que todo syscall tenga una implementación idéntica de los tres niveles.
 
-La demostración SSH ilustra el contrato: el cliente obtiene una sesión real, puede leer el señuelo de `/etc/passwd` y escribir una intención de persistencia, mientras el operador registra credenciales, acceso canario y el destino de esa escritura. El artefacto [ssh-busybox.md](../evidence/ssh-busybox.md) respalda ese escenario y [escape-deny.md](../evidence/escape-deny.md) registra una batería focal de contención desde SSH.
+La demostración SSH ilustra el contrato: el cliente obtiene una sesión real, puede leer el señuelo de `/etc/passwd` y escribir una intención de persistencia, mientras el operador registra credenciales, acceso canario y el destino de esa escritura. El artefacto [ssh-busybox.md](../../evidence/ssh-busybox.md) respalda ese escenario y [escape-deny.md](../../evidence/escape-deny.md) registra una batería focal de contención desde SSH.
 
-sottrace y los logs del operador ofrecen observación fuera del espacio de direcciones del invitado. El certificado anti-ptrace documenta `ptrace_traceme=0` y `TracerPid: 0`. Este resultado se limita a esa superficie; no se denomina invisibilidad universal. La exportación verificable de telemetría y la disponibilidad de los bytes necesarios para comprobar una cadena de integridad requieren evaluación propia, como advierte [Sistema VI](../papers/s6-registro-y-politica.tex).
+sottrace y los logs del operador ofrecen observación fuera del espacio de direcciones del invitado. El certificado anti-ptrace documenta `ptrace_traceme=0` y `TracerPid: 0`. Este resultado se limita a esa superficie; no se denomina invisibilidad universal. La exportación verificable de telemetría y la disponibilidad de los bytes necesarios para comprobar una cadena de integridad requieren evaluación propia, como advierte [Sistema VI](../s6-registro-y-politica.tex).
 
 ## 6. Red y comparación diferencial
 
 Los resultados TLS indexados en evidence-map comparan JA3S/JA4S para suites y referencias determinadas. La igualdad del fingerprint observado no demuestra todos los comportamientos TLS, la misma implementación o resistencia a toda sonda activa. Los pcaps generados sólo en `/tmp` necesitan retención o una cadena de hashes y parser para respaldar publicaciones reproducibles.
 
-La comparación TCP conserva respuestas SYN-ACK contra Alpine y el arreglo de opciones y timestamps. El [veredicto nmap del 30 de junio](../evidence/t2-nmap-os-verdict.md), sobre tap real, clasifica todas sus hipótesis como Linux, con 96% en la primera. La salida también dice que no hay coincidencia exacta y que las condiciones no son ideales. Ese resultado respalda la familia visible para ese escaneo, no una identidad universal de kernel.
+La comparación TCP conserva respuestas SYN-ACK contra Alpine y el arreglo de opciones y timestamps. El [veredicto nmap del 30 de junio](../../evidence/t2-nmap-os-verdict.md), sobre tap real, clasifica todas sus hipótesis como Linux, con 96% en la primera. La salida también dice que no hay coincidencia exacta y que las condiciones no son ideales. Ese resultado respalda la familia visible para ese escaneo, no una identidad universal de kernel.
 
-La [batería T3 retenida](../evidence/t3-shell-recon-divergence.md) contiene 30 comandos:
+La [batería T3 retenida](../../evidence/t3-shell-recon-divergence.md) contiene 30 comandos:
 
 | Clasificación | Resultado retenido |
 | --- | ---: |
@@ -80,15 +80,15 @@ El camino de correcciones pasó de 23 a 9 y luego a 7 divergencias al arreglar e
 
 Las arenas agrupan objetos de cada carga y permiten recuperar sus recursos mediante revocación y limpieza complementaria. El costo total no es universalmente O(1): la ruta incluye barridos de ranuras y liberación de recursos externos a la arena. Se conserva la ventaja de administrar una unidad explícita de vida sin confundirla con complejidad temporal constante.
 
-El [reporte focal de reclaim](../evidence/reap-resource-single-operation.md), fechado el 5 de septiembre, registra 50 hijos, 50 ciclos destroy/revoke, 4 páginas copiadas por fork, ventana virtual estable en 32 páginas, 711 eventos munmap, `reused=13` máximo y `residual-critical=0`. Ese corte corresponde al árbol de mantenimiento y a la corrida identificada por su hash. La evidencia nueva de esta tanda se registra en ese reporte y en las secciones finales de [known-gaps.md](../known-gaps.md); no se reemplazan retrospectivamente las cifras de un experimento por las de otro.
+El [reporte focal de reclaim](../../evidence/reap-resource-single-operation.md), fechado el 5 de septiembre, registra 50 hijos, 50 ciclos destroy/revoke, 4 páginas copiadas por fork, ventana virtual estable en 32 páginas, 711 eventos munmap, `reused=13` máximo y `residual-critical=0`. Ese corte corresponde al árbol de mantenimiento y a la corrida identificada por su hash. La evidencia nueva de esta tanda se registra en ese reporte y en las secciones finales de [known-gaps.md](../../known-gaps.md); no se reemplazan retrospectivamente las cifras de un experimento por las de otro.
 
-Una prueba independiente, el [bundle de una hora](../evidence/v1.5-endurance-1h-862fb2af/REPORT.md) del 30 de junio (`862fb2af`), retiene 3.614 segundos de pared, 241 relanzamientos completados, 70.500 supervivientes acumulados, 3.131 muestras y delta de `root_pages` cero. El gate de pendiente pasa en 233 de 241 arranques; el escáner no encuentra faults anómalos según sus patrones. El mayor uptime individual es 143 segundos.
+Una prueba independiente, el [bundle de una hora](../../evidence/v1.5-endurance-1h-862fb2af/REPORT.md) del 30 de junio (`862fb2af`), retiene 3.614 segundos de pared, 241 relanzamientos completados, 70.500 supervivientes acumulados, 3.131 muestras y delta de `root_pages` cero. El gate de pendiente pasa en 233 de 241 arranques; el escáner no encuentra faults anómalos según sus patrones. El mayor uptime individual es 143 segundos.
 
 Por tanto, la campaña mide carga host sostenida con reinicios y estabilidad entre boots. No prueba una hora de uptime continuo, ni un día. El tag de 24 horas nombra un arnés y no transforma el proxy retenido en una ejecución de esa duración.
 
 ## 8. Wine: hitos de consola y frontera gráfica
 
-El [checkpoint Wine](../wine-spike.md) resuelve la contradicción entre los borradores:
+El [checkpoint Wine](../../wine-spike.md) resuelve la contradicción entre los borradores:
 
 - **M0:** reservas bajas `MAP_FIXED`, commit y loader/threading; gate aislado 9/9 documentado en vivo.
 - **M1:** PE de consola con cadena preloader, loader musl, DLLs, IPC wineserver y `WriteFile`; impresión y salida documentadas por commit. Una repetición posterior del gate llegó a la cadena sin fault del host, pero su ventana de 70 segundos terminó antes de capturar la impresión.
@@ -124,7 +124,7 @@ Los límites relevantes son observables y separables:
 6. Revisar los servicios privilegiados y la cobertura formal de las modificaciones del kernel.
 7. Congelar versión, imágenes, entorno y hashes de evidencia antes de publicar.
 
-El usuario identificó la PC de esta sesión como equipo del viaje. El resultado y los límites del ensayo se registran en la [nota de mantenimiento](../evidence/maintenance-closure-2026-09-05.md) y el reporte de estado; la identificación del equipo por sí sola no sustituye el ensayo.
+El usuario identificó la PC de esta sesión como equipo del viaje. El resultado y los límites del ensayo se registran en la [nota de mantenimiento](../../evidence/maintenance-closure-2026-09-05.md) y el reporte de estado; la identificación del equipo por sí sola no sustituye el ensayo.
 
 Los papers de componentes contienen además análisis estáticos sobre persistencia, permisos de memoria y exportación de evidencia. Son preguntas de revisión que deben contrastarse con el código vigente y gates concretos, no fallos de producción observados por esta edición.
 
@@ -142,13 +142,13 @@ sotOs ofrece un prototipo ejecutable de decepción sobre capacidades con ABI Lin
 
 | Afirmación | Fuente canónica de resultado | Alcance que se conserva |
 | --- | --- | --- |
-| SSH/BusyBox real | [ssh-busybox](../evidence/ssh-busybox.md) | Escenario retenido |
-| Escape-deny | [escape-deny](../evidence/escape-deny.md) | Batería desde SSH |
-| Reclaim focal | [reap-resource](../evidence/reap-resource-single-operation.md) | Gate, entorno y hash específicos |
-| Endurance | [REPORT](../evidence/v1.5-endurance-1h-862fb2af/REPORT.md) | Relanzamientos durante una hora |
-| TCP/IP | [concordancia](../evidence/t2-tcp-fp-concordance.md), [nmap](../evidence/t2-nmap-os-verdict.md) | Sondas y captura históricas |
-| Recon shell | [T3](../evidence/t3-shell-recon-divergence.md) | Última batería completa retenida |
-| Wine | [checkpoint](../wine-spike.md) | M0--M2, GUI pendiente |
-| Mantenimiento actual | [nota de mantenimiento](../evidence/maintenance-closure-2026-09-05.md), [known-gaps](../known-gaps.md) | Cierres y límites por tanda |
+| SSH/BusyBox real | [ssh-busybox](../../evidence/ssh-busybox.md) | Escenario retenido |
+| Escape-deny | [escape-deny](../../evidence/escape-deny.md) | Batería desde SSH |
+| Reclaim focal | [reap-resource](../../evidence/reap-resource-single-operation.md) | Gate, entorno y hash específicos |
+| Endurance | [REPORT](../../evidence/v1.5-endurance-1h-862fb2af/REPORT.md) | Relanzamientos durante una hora |
+| TCP/IP | [concordancia](../../evidence/t2-tcp-fp-concordance.md), [nmap](../../evidence/t2-nmap-os-verdict.md) | Sondas y captura históricas |
+| Recon shell | [T3](../../evidence/t3-shell-recon-divergence.md) | Última batería completa retenida |
+| Wine | [checkpoint](../../wine-spike.md) | M0--M2, GUI pendiente |
+| Mantenimiento actual | [nota de mantenimiento](../../evidence/maintenance-closure-2026-09-05.md), [known-gaps](../../known-gaps.md) | Cierres y límites por tanda |
 
 La tabla no convierte un reporte en prueba de cualquier revisión futura. Si se modifica un camino, se actualiza su gate y artefacto antes de ampliar el claim.

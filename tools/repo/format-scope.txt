@@ -5,3 +5,10 @@ src/sotshell/history.c
 src/sotshell/history.h
 tests/host/sotshell/demo_test.c
 tests/host/sotshell/history_test.c
+src/sotshell/console.c
+src/sotshell/console.h
+src/sotshell/sotnano_session.c
+tests/host/sotshell/console_test.c
+tests/host/sotshell/editor_session_test.c
+tests/host/sotshell/stubs/arch_stdio.h
+tests/host/sotshell/stubs/sel4/sel4.h

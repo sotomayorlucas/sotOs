@@ -23,6 +23,14 @@ módulos ya trasladados.
 | `patches/`, `deploy/`, `formal/` | Upstream, despliegue y modelos | Cada uno conserva su fuente, alcance y validación |
 | `docs/` | Guías, decisiones, papers y reportes | [Índice](../README.md) |
 
+Desde el 2026-09-06, las guías de demo viven en `docs/operations/` y el
+onboarding en `docs/development/`. Sus entradas publicadas en la raíz son
+enlaces breves. Las capturas están reunidas en `docs/assets/`; el paper
+principal, en `docs/papers/overview/`, y sus borradores previos en
+`docs/papers/archive/`. El [manifiesto de 32 traslados](relocations-2026-09-06.json)
+registra rutas y hashes previos; las imágenes, grabaciones y borradores
+archivados mantienen esos mismos bytes.
+
 ## Inventario y mapa de destinos
 
 ```sh

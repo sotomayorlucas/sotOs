@@ -55,7 +55,7 @@ LINKS = [
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    out = os.path.normpath(os.path.join(here, "..", "..", "docs", "captures",
+    out = os.path.normpath(os.path.join(here, "..", "..", "docs", "assets", "captures",
                                         "scenario-B-recon-REAL.svg"))
     mf.figure(
         "Scenario B: external recon  [LIVE CAPTURE]",

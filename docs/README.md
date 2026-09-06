@@ -6,7 +6,7 @@ describen su propio corte de código y entorno.
 
 | Necesito… | Punto de entrada |
 | --- | --- |
-| Compilar, ejecutar y contribuir | [Contribuir](../CONTRIBUTING.md) y [onboarding](../ONBOARDING.md) |
+| Compilar, ejecutar y contribuir | [Contribuir](../CONTRIBUTING.md) y [onboarding](development/onboarding.md) |
 | Preparar la demostración | [Runbook de la demo](arsenal-demo-runbook.md) |
 | Ver qué está validado ahora | [Estado actual](status/current.md) |
 | Entender componentes y fronteras | [Arquitectura](architecture/00-overview.md), [amenazas](architecture/01-threat-model.md), [dependencias IPC](ipc-dependency-audit.md) |
@@ -26,7 +26,7 @@ describen su propio corte de código y entorno.
 - [Diseño STO](architecture/02-sto-design.md) y [extensiones de capabilities](architecture/03-cap-extensions.md).
 - [Timers y parking](timer-and-parking-design.md).
 - [Wine](wine-spike.md): alcance y evidencia histórica de compatibilidad.
-- [Capturas](captures/README.md): fuentes y reproducción de las figuras existentes.
+- [Capturas](assets/captures/README.md): fuentes y reproducción de las figuras existentes.
 - [Terminología](terminology.md): nombres actuales y relación con nombres históricos.
 
 Una guía explica cómo operar el árbol actual. Un ADR registra una decisión.

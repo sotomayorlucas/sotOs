@@ -15,7 +15,7 @@ just build
 
 Ejecutar en Linux o dentro de una distribución WSL2 con la toolchain instalada.
 Bootstrap puede instalar paquetes del host; su salida describe lo que falta.
-El [onboarding](ONBOARDING.md) amplía la preparación. Para la consola y el
+El [onboarding](docs/development/onboarding.md) amplía la preparación. Para la consola y el
 escenario SSH, usar el [runbook](docs/arsenal-demo-runbook.md).
 
 ## Elegir dónde trabajar

@@ -49,8 +49,7 @@ void sotnano_move_end(sotnano_editor_t *e);              /* line end            
 void sotnano_cut_line(sotnano_editor_t *e);              /* cut current logical line */
 void sotnano_uncut_line(sotnano_editor_t *e);            /* paste cut buffer + \n    */
 
-/* Search (PR 9) · Ctrl+W.  getch injected (serial_getchar is static in
- * main.c) · status-bar prompt then forward substring scan with wrap. */
+/* Search (PR 9) · Ctrl+W.  getch is injected by the session · status-bar prompt then forward substring scan with wrap. */
 void sotnano_search_fwd(sotnano_editor_t *e, int (*getch)(void));
 
 /* Pure (IPC-free) per-key handler (PR 10).  Handles ONLY the edit keys
@@ -61,7 +60,7 @@ void sotnano_search_fwd(sotnano_editor_t *e, int (*getch)(void));
  * exits).  Drivable from the unit fixture with no orch (orch_ep==0). */
 int  sotnano_handle_key(sotnano_editor_t *e, int c);
 
-/* End the current undo batch (PR 10).  main.c calls this after any
+/* End the current undo batch (PR 10).  sotnano_session.c calls this after any
  * non-edit key (cursor move / save / search) so the next edit starts a
  * fresh snapshot · Ctrl+Z then undoes a burst, not a single char. */
 void sotnano_undo_end_batch(void);
@@ -70,7 +69,7 @@ void sotnano_undo_end_batch(void);
  * does not inherit the previous session's snapshots. */
 void sotnano_undo_reset(void);
 
-/* Editor entry point (wired in later PRs). */
+/* Native editor entry point; implemented by sotnano_session.c. */
 int sotnano_run(seL4_CPtr orch_ep, const char *path);
 
 #endif /* SOTNANO_H */

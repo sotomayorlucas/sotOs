@@ -70,7 +70,7 @@ LINKS = [
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    out = os.path.normpath(os.path.join(here, "..", "..", "docs", "captures",
+    out = os.path.normpath(os.path.join(here, "..", "..", "docs", "assets", "captures",
                                         "scenario-A-inhost-REAL.svg"))
     mf.figure(
         "Scenario A: in-host payload  [LIVE CAPTURE]",

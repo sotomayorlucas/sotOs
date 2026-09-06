@@ -88,7 +88,7 @@ def classify(name, policy):
                     "retained-delivery" if rendered else "project", "docs/papers")
         if under(name, "docs/evidence"):
             return "evidence-report", "retained", "docs/evidence"
-        if under(name, "docs/captures"):
+        if under(name, "docs/captures") or under(name, "docs/assets"):
             return "document-asset", "retained", "docs/assets"
         return "documentation", "project", "docs"
     if parts[0] == "captures":

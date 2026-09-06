@@ -18,7 +18,7 @@ reportes y no se convierten en resultados de commits posteriores por copiarse.
 - Correcciones de finalización virtio, memoria y PID de zombies, con regresiones
   host específicas. El alcance de esos tests no equivale a toda la semántica Linux.
 
-El [paper reconciliado](../paper/sotos-paper-reconciled.md) distingue resultados
+El [paper reconciliado](../papers/overview/sotos-paper.md) distingue resultados
 actuales e históricos. El [catálogo](../papers/README.md) conserva los artículos
 de componentes y verificación como publicaciones diferentes.
 
@@ -37,6 +37,14 @@ la nota de mantenimiento y [known-gaps](../known-gaps.md). Esta tabla identifica
 los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
 
 ## Trabajo de organización
+
+El tramo más reciente separó el transporte y la sesión del editor en C, y
+trasladó 32 archivos de guías, capturas y paper a sus carpetas por función.
+Compila y pasa **50/50 suites host**. Las dos corridas del combo con el C nuevo
+y el contraste con el binario anterior quedaron INCONCLUSIVE por empalmes
+serial; prompt, watch y cliente SSH funcionaron, con scan de faults en cero.
+El PASS histórico de la entrega anterior conserva su fecha y alcance.
+[Detalle, hashes y evidencia de este tramo](../evidence/refactor-console-tree-2026-09-06.md).
 
 El [plan](../plans/repository-cleanup.md) está aceptado para ejecución. Se
 implementaron inventario, recuperación y navegación documental. El piloto de

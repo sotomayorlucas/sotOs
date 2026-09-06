@@ -31,7 +31,7 @@ just run-demo
 `run-demo` abre la consola del operador. El [runbook](docs/arsenal-demo-runbook.md)
 explica `watch`, el cliente SSH y la correlación de ambos lados de la demo.
 El escenario validado en la PC del viaje usa KVM anidado y 4096 MiB. Consultar
-el [onboarding](ONBOARDING.md) para preparar la toolchain y resolver problemas
+el [onboarding](docs/development/onboarding.md) para preparar la toolchain y resolver problemas
 del entorno.
 
 ## Componentes
@@ -70,7 +70,7 @@ El [estado actual](docs/status/current.md) reúne los pendientes y los últimos
 resultados. Los reportes históricos de compatibilidad, rendimiento y endurance
 conservan su fecha, configuración y alcance. Los modelos de
 [TLA+ e Isabelle](formal/README.md) tampoco equivalen a una prueba integral del
-sistema. Las [capturas disponibles](docs/captures/README.md) incluyen su
+sistema. Las [capturas disponibles](docs/assets/captures/README.md) incluyen su
 procedencia.
 
 ## Documentación y publicaciones

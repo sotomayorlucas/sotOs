@@ -3,7 +3,8 @@
  * and two separate UART register capabilities through argv.
  *
  * main() initializes input, selects serial/keyboard interaction or the headless
- * demo, and manages shutdown. Command handlers below use the operator IPC view;
+ * demo, and manages shutdown. console.c owns transport; sotnano_session.c
+ * owns editor I/O. Command handlers below use the operator IPC view;
  * they do not run through the Linux guest ABI. The scripted catalog lives in
  * demo.c. See README.md for module boundaries and validation.
  */
@@ -29,116 +30,9 @@
 extern seL4_CPtr g_parser_orch_ep;
 
 /* v0.7 · S1 · readline + history + tab completion */
-#include "readline.h"
+#include "console.h"
 #include "history.h"
 #include "demo.h"
-
-/* ------------------------------------------------------------------ */
-/* Serial input · Path B · x86 IO_Port cap (0x3F8 UART)              */
-/* ------------------------------------------------------------------ */
-
-/* §5a · TWO caps, one port each, filled in from argv[2] and argv[5].
- *
- * This was one cap covering 0x0000-0xFFFF, copied from orch's own. sotShell
- * reads exactly two registers -- LSR to see whether a byte is ready, then DATA
- * to take it -- so it now holds exactly those two ports and cannot address
- * anything else, including the four UART registers BETWEEN them (IER, IIR/FCR,
- * LCR, MCR): a write to LCR would flip DLAB and turn 0x3F8 into the baud
- * divisor, which is why the containing interval was not an acceptable
- * "narrowing". */
-static seL4_CPtr g_io_port_cap  = 0;   /* argv[2] · 0x3F8 only · RX data     */
-static seL4_CPtr g_uart_lsr_cap = 0;   /* argv[5] · 0x3FD only · line status */
-
-/* §5a · prove the grant is two ports and not an interval containing them.
- *
- * Every probe below is a NEGATIVE one, and they are safe because the kernel
- * checks the range before it touches the bus: ensurePortOperationAllowed
- * (external/kernel/src/arch/x86/object/ioport.c) returns seL4_IllegalOperation
- * before invokeX86PortIn ever calls in8(). A rejected probe performs no I/O at
- * all, so this cannot disturb a device the way reading a live register might.
- *
- * The load-bearing one is 0x3FD through the DATA cap: if the two ports had been
- * granted as the 0x3F8-0x3FD interval "because it is small", that probe would
- * succeed and everything else here would still look right. It is the difference
- * between two ports and six.
- *
- * The positive side is not probed here. Reading 0x3F8 would consume a pending
- * byte, and the console session that follows exercises both registers anyway --
- * a shell that reads operator input has demonstrated them better than a probe
- * could. */
-static void io_authority_selftest(void)
-{
-    if (g_io_port_cap == 0 || g_uart_lsr_cap == 0) {
-        printf("[sotshell] io-authority selftest · SKIPPED · no UART caps\n");
-        return;
-    }
-    const struct { seL4_CPtr cap; uint16_t port; const char *label; } probes[] = {
-        { g_io_port_cap,  0x3F9, "data-cap:0x3F9(IER)"  },
-        { g_io_port_cap,  0x3FB, "data-cap:0x3FB(LCR)"  },
-        { g_io_port_cap,  0x3FD, "data-cap:0x3FD(LSR)"  },
-        { g_uart_lsr_cap, 0x3F8, "lsr-cap:0x3F8(DATA)"  },
-        { g_io_port_cap,  0x2F8, "data-cap:0x2F8(COM2)" },
-        { g_io_port_cap,  0xCF8, "data-cap:0xCF8(PCI)"  },
-    };
-    unsigned denied = 0, allowed = 0;
-    for (unsigned i = 0; i < sizeof(probes)/sizeof(probes[0]); ++i) {
-        seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(probes[i].cap, probes[i].port);
-        if (r.error) { denied++; }
-        else {
-            allowed++;
-            printf("[sotshell] io-authority LEAK · %s was ALLOWED\n", probes[i].label);
-        }
-    }
-    printf("[sotshell] io-authority selftest · denied=%u allowed=%u of %u probes\n",
-           denied, allowed, (unsigned)(sizeof(probes)/sizeof(probes[0])));
-}
-
-/* F12 toggle · the operator console (cmd_console_kbd) is keyboard-driven over
- * the GTK window, whose keystrokes reach orch's virtio-keyboard ring — NOT the
- * UART this shell reads.  When g_use_getkey is set, serial_getchar additionally
- * polls orch (ORCH_OP_GETKEY) for a keyboard byte.  Gated so the headless demo /
- * smoke serial path is byte-identical (g_use_getkey stays 0 there).  g_operator_f12
- * latches an F12 press so the console loop can switch back to the canary shell. */
-static seL4_CPtr     g_getkey_orch_ep = 0;
-static volatile int  g_use_getkey     = 0;
-static volatile int  g_operator_f12   = 0;
-
-/* F12 toggle · framebuffer tee · while the operator console is active, sotShell's
- * stdout is forwarded to orch (ORCH_OP_FB_PUTS) so it renders in the GTK window
- * (its native printf only reaches the serial debug console otherwise). */
-#include <arch_stdio.h>                 /* sel4muslcsys_register_stdio_write_fn */
-static write_buf_fn g_orig_stdio_write = NULL;
-
-static void orch_fb_puts(const char *p, size_t n)
-{
-    if (g_getkey_orch_ep == 0) return;
-    while (n > 0) {
-        size_t chunk = n > 64 ? 64 : n;
-        /* Preserve any IPC-buffer args a command staged before printing. */
-        seL4_Word save[16];
-        for (int i = 0; i < 16; ++i) save[i] = seL4_GetMR(i);
-        char buf[64];
-        memset(buf, 0, sizeof(buf));
-        memcpy(buf, p, chunk);
-        seL4_SetMR(0, (seL4_Word)chunk);
-        for (int i = 0; i < 8; ++i) {
-            seL4_Word w;
-            memcpy(&w, buf + i * 8, 8);
-            seL4_SetMR(1 + i, w);
-        }
-        seL4_Call(g_getkey_orch_ep, seL4_MessageInfo_new(ORCH_OP_FB_PUTS, 0, 0, 9));
-        for (int i = 0; i < 16; ++i) seL4_SetMR(i, save[i]);
-        p += chunk; n -= chunk;
-    }
-}
-
-static size_t sotshell_fb_tee_write(void *data, size_t count)
-{
-    size_t r = g_orig_stdio_write ? g_orig_stdio_write(data, count) : count;
-    if (g_use_getkey && g_getkey_orch_ep != 0)
-        orch_fb_puts((const char *)data, count);
-    return r;
-}
 
 /* β · PR 5 · sotinit listen EP cap in sotShell's CSpace · filled from argv[3]
  * by orch_spawn_native.  0 when sotinit wasn't pre-spawned by root or the
@@ -158,84 +52,6 @@ static seL4_CPtr g_sotcron_ep_slot = 0;
  * VFS commands (ls/cat/cd/dir/mkdir/rm/tail) resolve relative paths against it,
  * so `ls dir` lists /dir and `cd /usr; ls` lists /usr — like a real shell. */
 static char g_cwd[ORCH_SOTFS_PATH_MAX] = "/";
-
-/*
- * serial_getchar — poll UART for one byte.
- * Returns 0 if no character is available (non-blocking).
- * Uses IO_Port cap delegated from orch: read LSR (0x3FD) bit 0, then
- * data register (0x3F8).
- */
-static int serial_getchar(void)
-{
-    /* UART path · always tried first so the headless serial console is unchanged. */
-    if (g_io_port_cap != 0 && g_uart_lsr_cap != 0) {
-        /* Line Status Register: bit 0 = data ready.  Each register is now read
-         * through the cap that covers ONLY that register -- an In8 on the wrong
-         * cap fails with a kernel error rather than reaching the port. */
-        seL4_X86_IOPort_In8_t lsr = seL4_X86_IOPort_In8(g_uart_lsr_cap, 0x3FD);
-        if (!lsr.error && (lsr.result & 0x01)) {
-            seL4_X86_IOPort_In8_t data = seL4_X86_IOPort_In8(g_io_port_cap, 0x3F8);
-            if (!data.error) return (int)data.result;
-        }
-    }
-    /* F12 toggle · keyboard path · only while the operator console is active.
-     * Poll orch for a virtio-keyboard byte (or an F12 press → switch shells). */
-    if (g_use_getkey && g_getkey_orch_ep != 0) {
-        seL4_MessageInfo_t r = seL4_Call(g_getkey_orch_ep,
-            seL4_MessageInfo_new(ORCH_OP_GETKEY, 0, 0, 0));
-        seL4_Word lbl = seL4_MessageInfo_get_label(r);
-        if (lbl == 2) { g_operator_f12 = 1; return 0; }   /* F12 → caller returns to canary shell */
-        if (lbl == 1) return (int)seL4_GetMR(0);
-    }
-    return 0;
-}
-
-/*
- * read_line — block until \n, accumulate chars, handle backspace + echo.
- * Returns number of chars in buf (not counting NUL), or -1 on error.
- */
-static int read_line(char *buf, size_t buf_size)
-{
-    /* === v0.7 · S1 · input-layer hook (landed) ===
-     * Delegate to sotshell_readline: ANSI escape arrows + 32-entry history
-     * + tab completion.  On -1 (backend not installed) fall back to the
-     * simple poll loop below; on 0 (empty line) also fall through so an
-     * accidental empty return doesn't strand the user. */
-    int rc = sotshell_readline(buf, buf_size);
-    if (rc > 0) return rc;
-    if (rc == 0) {           /* empty line · pass through as empty input */
-        buf[0] = '\0';
-        return 0;
-    }
-    /* rc < 0 · backend unavailable · simple polling fallback retained. */
-    size_t pos = 0;
-    while (pos < buf_size - 1) {
-        int c = serial_getchar();
-        if (c == 0) {
-            /* No input yet · yield so other threads can run. */
-            seL4_Yield();
-            continue;
-        }
-        if (c == '\r' || c == '\n') {
-            printf("\n");
-            buf[pos] = '\0';
-            return (int)pos;
-        }
-        if (c == '\b' || c == 0x7F) {
-            if (pos > 0) {
-                pos--;
-                printf("\b \b");
-            }
-            continue;
-        }
-        if (c >= 0x20 && c < 0x7F) {
-            buf[pos++] = (char)c;
-            printf("%c", c);   /* echo */
-        }
-    }
-    buf[pos] = '\0';
-    return (int)pos;
-}
 
 /* ------------------------------------------------------------------ */
 /* Forward declarations                                                */
@@ -560,12 +376,13 @@ static int cmd_sottrace_live(seL4_CPtr orch_ep, int on)
  * severity-tagged feed of the attacker's traced actions (canary reads, contained
  * writes, recon, tier promotions, inbound conns) into this window AS THEY HAPPEN
  * — while an attacker pokes over SSH or a spawned malware runs.  The operator
- * just watches; any key (or F12) stops.  Reads keys via serial_getchar, which in
+ * just watches; any key (or F12) stops. The console polls input, which in
  * the operator console polls the GTK keyboard, so orch's fault loop keeps running
  * (and draining) between polls. */
-static int cmd_watch(seL4_CPtr orch_ep)
+static int
+cmd_watch(seL4_CPtr orch_ep)
 {
-    /* bit0=live drain · bit1=render to fb · (bit2=quiet DELIBERATELY OFF).
+	/* bit0=live drain · bit1=render to fb · (bit2=quiet DELIBERATELY OFF).
      *
      * WHY quiet is off: the firehose printfs are load-bearing under -enable-kvm.
      * orch services the inbound honeypot network by polling on the orch thread.
@@ -580,30 +397,37 @@ static int cmd_watch(seL4_CPtr orch_ep)
      * the serial costs nothing and keeps inbound alive.  See tools/watch-combo-
      * gate.sh (the headless repro that nailed this) + the tcp_timer wall-clock
      * retx pacing that stops a fast loop RST'ing live peers prematurely. */
-    /* bit3 keeps a serial operator's live feed on COM1. COM2 presence also
+	/* bit3 keeps a serial operator's live feed on COM1. COM2 presence also
      * selects operator boot, including run-demo's null auxiliary UART; using
      * its default trace sink here would discard the monitor's live events. */
-    seL4_SetMR(0, (seL4_Word)(3u | (g_use_getkey ? 0u : 8u)));
-    seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
-    printf("\033[2J\033[H");
-    printf("================================================================\n");
-    printf("  sotOs DECEPTION MONITOR · live attacker trace\n");
-    printf("  CANARY=honey read · CONTAINED=write blocked · TIER=isolated\n");
-    printf("  INBOUND=conn · RECON=fs open · (any key / F12 to stop)\n");
-    printf("================================================================\n");
-    fflush(stdout);
-    for (;;) {
-        if (g_operator_f12) break;          /* F12 → caller returns to canary shell */
-        int c = serial_getchar();
-        if (g_operator_f12) break;
-        if (c != 0) break;                  /* any key stops the monitor */
-        seL4_Yield();                       /* let orch drain the live feed to the fb */
-    }
-    seL4_SetMR(0, (seL4_Word)0);            /* live drain OFF */
-    seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
-    printf("\n[sottrace] deception monitor stopped\n");
-    fflush(stdout);
-    return 0;
+	seL4_SetMR(0,
+	    (seL4_Word)(3u | (sotshell_console_keyboard_active() ? 0u : 8u)));
+	seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
+	printf("\033[2J\033[H");
+	printf(
+	    "================================================================\n");
+	printf("  sotOs DECEPTION MONITOR · live attacker trace\n");
+	printf(
+	    "  CANARY=honey read · CONTAINED=write blocked · TIER=isolated\n");
+	printf("  INBOUND=conn · RECON=fs open · (any key / F12 to stop)\n");
+	printf(
+	    "================================================================\n");
+	fflush(stdout);
+	for (;;) {
+		if (sotshell_console_f12_pending())
+			break; /* F12 → caller returns to canary shell */
+		int c = sotshell_console_getchar();
+		if (sotshell_console_f12_pending())
+			break;
+		if (c != 0)
+			break; /* any key stops the monitor */
+		seL4_Yield(); /* let orch drain the live feed to the fb */
+	}
+	seL4_SetMR(0, (seL4_Word)0); /* live drain OFF */
+	seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
+	printf("\n[sottrace] deception monitor stopped\n");
+	fflush(stdout);
+	return 0;
 }
 
 /* sottrace · dump ONE direction of a connection's captured forensic payload.
@@ -1298,207 +1122,6 @@ static int cmd_bininstall(seL4_CPtr orch_ep, const char *args)
                req.src, req.dest, (unsigned long)rc);
     }
     return (int)rc;
-}
-
-/* ------------------------------------------------------------------ */
-/* sotnano load/save · PR 6 · chunked sotfs I/O over orch_ep.          */
-/* Live here (not sotnano.c) because they need orch_ep + the ORCH_OP_* */
-/* SOTFS constants from <orch/proto.h> (already included above) and    */
-/* sit right beside sotnano_run, which owns the orch_ep handle.        */
-/* ------------------------------------------------------------------ */
-static void sotnano_load(sotnano_editor_t *e) {
-    sotnano_gap_init(&e->gap);
-    uint32_t off = 0;
-    while (off < SOTNANO_BUF_MAX) {
-        orch_sotfs_read_at_req_t req; memset(&req, 0, sizeof(req));
-        strncpy(req.path, e->path, ORCH_SOTFS_PATH_MAX - 1);
-        req.offset = off; req.max = ORCH_SOTFS_READ_AT_CHUNK;
-        size_t nw = sizeof(req)/sizeof(seL4_Word);
-        seL4_Word *src = (seL4_Word *)&req;
-        for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
-        seL4_MessageInfo_t info =
-            seL4_Call(e->orch_ep, seL4_MessageInfo_new(ORCH_OP_SOTFS_READ_AT, 0, 0, nw));
-        orch_sotfs_read_at_reply_t rep; memset(&rep, 0, sizeof(rep));
-        size_t rl = seL4_MessageInfo_get_length(info);
-        size_t rn = sizeof(rep)/sizeof(seL4_Word);
-        if (rl > rn) rl = rn;
-        seL4_Word *dst = (seL4_Word *)&rep;
-        for (size_t i = 0; i < rl; ++i) dst[i] = seL4_GetMR(i);
-        if (rep.rc < 0 || rep.len == 0) break;     /* ENOENT or EOF */
-        for (uint32_t i = 0; i < rep.len; ++i)
-            if (sotnano_gap_insert(&e->gap, (char)rep.data[i]) < 0) break;
-        off += rep.len;
-        if (rep.len < ORCH_SOTFS_READ_AT_CHUNK) break; /* short read = EOF */
-    }
-    sotnano_gap_move_to(&e->gap, 0);               /* cursor to top */
-    e->dirty = 0;
-}
-
-static int sotnano_save(sotnano_editor_t *e) {
-    static char linear[SOTNANO_BUF_MAX];
-    uint32_t total = sotnano_gap_serialize(&e->gap, linear, SOTNANO_BUF_MAX);
-    uint32_t off = 0; int truncate = 1;
-    do {
-        uint32_t n = total - off;
-        if (n > ORCH_SOTFS_WRITE_AT_CHUNK) n = ORCH_SOTFS_WRITE_AT_CHUNK;
-        orch_sotfs_write_at_req_t req; memset(&req, 0, sizeof(req));
-        strncpy(req.path, e->path, ORCH_SOTFS_PATH_MAX - 1);
-        req.offset = off; req.len = n; req.truncate = (uint8_t)truncate;
-        if (n) memcpy(req.data, linear + off, n);
-        size_t nw = sizeof(req)/sizeof(seL4_Word);
-        seL4_Word *src = (seL4_Word *)&req;
-        for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
-        seL4_MessageInfo_t info =
-            seL4_Call(e->orch_ep, seL4_MessageInfo_new(ORCH_OP_SOTFS_WRITE_AT, 0, 0, nw));
-        unsigned rc = seL4_MessageInfo_get_label(info);
-        if (rc != 0) return -(int)rc;
-        truncate = 0; off += n;
-    } while (off < total);
-    e->dirty = 0;
-    return (int)total;
-}
-
-/* Surface the save result on the bottom status row · nano-style transient
- * message overwritten by the next sotnano_render.  Without this a failed
- * save is invisible and looks like success: -28 when the 32-inode sotfs
- * table is full, -22 on a relative path (no leading '/'), -2 when the
- * parent dir is missing, -13 on a Tier-2 mirror-dropped create. */
-static void sotnano_save_status(const sotnano_editor_t *e, int rc) {
-    const char *hint = "";
-    if      (rc == -28) hint = " · sotfs table full";
-    else if (rc == -22) hint = " · bad path (need leading '/')";
-    else if (rc == -2)  hint = " · parent dir missing";
-    else if (rc == -13) hint = " · permission denied";
-    if (rc < 0)
-        printf("\033[%d;1H\033[7m\033[K [ SAVE FAILED · rc=%d%s ] \033[0m",
-               e->rows, rc, hint);
-    else
-        printf("\033[%d;1H\033[7m\033[K [ Wrote %d bytes to %s ] \033[0m",
-               e->rows, rc, e->path);
-    fflush(stdout);
-}
-
-/* ------------------------------------------------------------------ */
-/* sotnano_run · PR 5 · full key dispatch (cursor movement + edit).    */
-/* Movement helpers live static-free in sotnano.c (sotnano.h protos).  */
-/* ------------------------------------------------------------------ */
-int sotnano_run(seL4_CPtr orch_ep, const char *path) {
-    static sotnano_editor_t e;
-    memset(&e, 0, sizeof(e));
-    e.orch_ep = orch_ep;
-    strncpy(e.path, path && *path ? path : "/tmp/untitled", sizeof(e.path) - 1);
-    sotnano_undo_reset();                     /* PR 10 fix · clear ring from any prior session */
-    sotnano_load(&e);
-    extern int serial_getchar(void);
-    sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
-    printf("\033[?2004h");                    /* PR 7 · enable bracketed paste */
-    printf("\033[2J");
-    sotnano_render(&e);
-
-    int running = 1;
-    while (running) {
-        int c = serial_getchar();
-        if (c == 0) { seL4_Yield(); continue; }
-
-        if (c == 0x1B) {                      /* ESC · arrows/Home/End/Pg/paste */
-            int b1 = 0; while ((b1 = serial_getchar()) == 0) seL4_Yield();
-            if (b1 != '[') continue;
-            int b2 = 0; while ((b2 = serial_getchar()) == 0) seL4_Yield();
-            /* Unified CSI parser · PR 7.  If b2 is a digit, accumulate the
-             * full number and read the final byte; numeric-CSI ends in '~'
-             * (5~/6~ PgUp/PgDn · 200~/201~ bracketed-paste markers).  A
-             * non-digit b2 is a letter-CSI final byte (A/B/C/D/H/F) handled
-             * by the movement switch below.  Plain arrows therefore still
-             * dispatch correctly on terminals without bracketed paste. */
-            int num = 0, fb = b2, got_num = 0;
-            if (fb >= '0' && fb <= '9') {
-                num = fb - '0'; got_num = 1;
-                int d; while ((d = serial_getchar()) == 0) seL4_Yield();
-                while (d >= '0' && d <= '9') {
-                    num = num * 10 + (d - '0');
-                    while ((d = serial_getchar()) == 0) seL4_Yield();
-                }
-                fb = d;                          /* final byte after the digits */
-            }
-            if (got_num && fb == '~') {
-                if (num == 200) {                /* paste begin · no redraw */
-                    /* PR 10 · a paste is its own undo batch · end any open
-                     * batch so the first pasted char snapshots the pre-paste
-                     * state · Ctrl+Z then removes the whole block. */
-                    sotnano_undo_end_batch();
-                    e.paste_mode = 1;
-                } else if (num == 201) {         /* paste end · single redraw */
-                    e.paste_mode = 0;
-                    sotnano_undo_end_batch();     /* close the paste batch */
-                    sotnano_render(&e);
-                } else if (num == 5) {           /* PgUp · preserve redraw */
-                    sotnano_move_vert(&e, -(e.rows - 3));
-                    sotnano_undo_end_batch();     /* cursor move ends any edit batch */
-                    sotnano_render(&e);
-                } else if (num == 6) {           /* PgDn · preserve redraw */
-                    sotnano_move_vert(&e, +(e.rows - 3));
-                    sotnano_undo_end_batch();
-                    sotnano_render(&e);
-                }
-                continue;                        /* numeric-CSI fully consumed */
-            }
-            /* letter-CSI · fb is a final byte (A/B/C/D/H/F) */
-            switch (fb) {
-                case 'A': sotnano_move_vert(&e, -1); break;
-                case 'B': sotnano_move_vert(&e, +1); break;
-                case 'C': sotnano_move_horiz(&e, +1); break;
-                case 'D': sotnano_move_horiz(&e, -1); break;
-                case 'H': sotnano_move_home(&e); break;
-                case 'F': sotnano_move_end(&e); break;
-                default: break;
-            }
-            sotnano_undo_end_batch();             /* PR 10 · cursor move ends edit batch */
-        } else if (e.paste_mode) {            /* PR 7 · inside bracketed paste */
-            /* Defensive: only printable + newline.  Ignore other control
-             * bytes (the 201~ marker exits paste via the ESC path above).
-             * PR 10 · route through handle_key · the open paste batch
-             * (begun by sotnano_undo_begin_batch on the first char) means
-             * the whole paste shares one snapshot. */
-            if (c == 0x0D || c == 0x0A || (c >= 0x20 && c < 0x7F))
-                sotnano_handle_key(&e, c);
-            /* no per-char render · single redraw on 201~ */
-            continue;
-        } else if (c == 0x0F) {               /* Ctrl+O · save */
-            int rc = sotnano_save(&e);
-            sotnano_save_status(&e, rc);       /* surface result · was silently dropped */
-            sotnano_undo_end_batch();          /* PR 10 · save ends edit batch */
-        } else if (c == 0x18) {               /* Ctrl+X */
-            if (e.dirty) {
-                printf("\033[%d;1H\033[7m\033[K Save modified buffer? (y/n/Esc) \033[0m", e.rows);
-                fflush(stdout);
-                int k = 0; while ((k = serial_getchar()) == 0) seL4_Yield();
-                if (k == 'y' || k == 'Y') {
-                    int rc = sotnano_save(&e);
-                    /* On failure stay open so the buffer isn't lost silently. */
-                    if (rc < 0) sotnano_save_status(&e, rc);
-                    else running = 0;
-                }
-                else if (k == 'n' || k == 'N') running = 0;
-                /* else cancel */
-            } else running = 0;
-        } else if (c == 0x0C) {               /* Ctrl+L · re-probe + redraw */
-            sotnano_probe_size(serial_getchar, &e.rows, &e.cols);
-            printf("\033[2J");
-        } else if (c == 0x17) {               /* Ctrl+W · search forward */
-            sotnano_search_fwd(&e, serial_getchar);
-            sotnano_undo_end_batch();          /* PR 10 · search ends edit batch */
-        } else {
-            /* PR 10 · pure edit keys (printable / Backspace / Enter /
-             * Ctrl+K cut / Ctrl+U uncut / Ctrl+Z undo) · routed through the
-             * IPC-free handler · undo batching lives inside it. */
-            sotnano_handle_key(&e, c);
-        }
-        if (!e.paste_mode) sotnano_render(&e);   /* PR 7 · suppress per-char render mid-paste */
-    }
-    printf("\033[?2004l");                    /* PR 7 · disable bracketed paste */
-    printf("\033[2J\033[H\033[?25h");         /* clear · home · ensure cursor visible */
-    fflush(stdout);                           /* flush so the shell prompt starts clean */
-    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3837,53 +3460,80 @@ static int cmd_shell(seL4_CPtr orch_ep, int trusted)
 /* ------------------------------------------------------------------ */
 /* cmd_console_kbd · F12 toggle · keyboard-driven OPERATOR console      */
 /* ------------------------------------------------------------------ */
-/* Reached when the operator presses F12 in the canary shell.  Unlike    */
-/* cmd_interactive (serial/UART), this reads the GTK keyboard via orch   */
-/* (ORCH_OP_GETKEY, enabled by g_use_getkey).  The operator runs the     */
-/* full command set (list/sotinfo/python/doom/...); pressing F12 again   */
-/* latches g_operator_f12 → this returns so the caller respawns the      */
-/* canary shell.  A deliberately simple read loop (no fancy readline) so  */
-/* the F12 latch is checked on every poll.                              */
-static int cmd_console_kbd(seL4_CPtr orch_ep)
+/* Entered on F12 from the canary shell. Check the console's F12 latch on
+ * every input poll so another F12 can return control to the caller. */
+static int
+cmd_console_kbd(seL4_CPtr orch_ep)
 {
-    g_use_getkey   = 1;   /* enable the GTK-keyboard input + framebuffer tee NOW */
-    g_operator_f12 = 0;
-    /* Wipe the stale canary-shell frame from the window (console_fb parses ANSI). */
-    printf("\033[2J\033[H");
-    fflush(stdout);
-    printf("\n");
-    printf("================================================================\n");
-    printf("  sotOs OPERATOR CONSOLE - the TRUTH view (deception is off)\n");
-    printf("  commands: watch sottrace list sotinfo sotnet ls cat doom python ...\n");
-    printf("  'watch' = live DECEPTION MONITOR (see the attacker in real time)\n");
-    printf("  press F12 to return to the attacker canary shell\n");
-    printf("================================================================\n");
-    char buf[128];
-    int ret = 0;
-    for (;;) {
-        printf("sotos:%s# ", g_cwd);
-        fflush(stdout);          /* sotShell stdout is block-buffered · flush so the
+	sotshell_console_set_keyboard(true);
+	/* Wipe the stale canary-shell frame from the window (console_fb parses ANSI). */
+	printf("\033[2J\033[H");
+	fflush(stdout);
+	printf("\n");
+	printf(
+	    "================================================================\n");
+	printf(
+	    "  sotOs OPERATOR CONSOLE - the TRUTH view (deception is off)\n");
+	printf(
+	    "  commands: watch sottrace list sotinfo sotnet ls cat doom python ...\n");
+	printf(
+	    "  'watch' = live DECEPTION MONITOR (see the attacker in real time)\n");
+	printf("  press F12 to return to the attacker canary shell\n");
+	printf(
+	    "================================================================\n");
+	char buf[128];
+	int ret = 0;
+	for (;;) {
+		printf("sotos:%s# ", g_cwd);
+		fflush(
+		    stdout); /* sotShell stdout is block-buffered · flush so the
                                   * prompt shows before input (else: blind typing) */
-        size_t pos = 0;
-        for (;;) {
-            if (g_operator_f12) { printf("\n"); goto done; }   /* F12 → back to canary shell */
-            int c = serial_getchar();
-            if (g_operator_f12) { printf("\n"); goto done; }
-            if (c == 0) { seL4_Yield(); continue; }
-            if (c == '\r' || c == '\n') { printf("\n"); fflush(stdout); buf[pos] = '\0'; break; }
-            if (c == '\b' || c == 0x7F) { if (pos > 0) { pos--; printf("\b \b"); fflush(stdout); } continue; }
-            if (c >= 0x20 && c < 0x7F && pos < sizeof(buf) - 1) {
-                buf[pos++] = (char)c; printf("%c", c); fflush(stdout);   /* echo · flush each char */
-            }
-        }
-        if (buf[0] == '\0') continue;
-        int rc = run_command(orch_ep, buf);
-        if (rc == SOTSHELL_QUIT_SIGNAL) { ret = SOTSHELL_QUIT_SIGNAL; goto done; }
-    }
+		size_t pos = 0;
+		for (;;) {
+			if (sotshell_console_f12_pending()) {
+				printf("\n");
+				goto done;
+			} /* F12 → back to canary shell */
+			int c = sotshell_console_getchar();
+			if (sotshell_console_f12_pending()) {
+				printf("\n");
+				goto done;
+			}
+			if (c == 0) {
+				seL4_Yield();
+				continue;
+			}
+			if (c == '\r' || c == '\n') {
+				printf("\n");
+				fflush(stdout);
+				buf[pos] = '\0';
+				break;
+			}
+			if (c == '\b' || c == 0x7F) {
+				if (pos > 0) {
+					pos--;
+					printf("\b \b");
+					fflush(stdout);
+				}
+				continue;
+			}
+			if (c >= 0x20 && c < 0x7F && pos < sizeof(buf) - 1) {
+				buf[pos++] = (char)c;
+				printf("%c", c);
+				fflush(stdout); /* echo · flush each char */
+			}
+		}
+		if (buf[0] == '\0')
+			continue;
+		int rc = run_command(orch_ep, buf);
+		if (rc == SOTSHELL_QUIT_SIGNAL) {
+			ret = SOTSHELL_QUIT_SIGNAL;
+			goto done;
+		}
+	}
 done:
-    g_use_getkey   = 0;
-    g_operator_f12 = 0;
-    return ret;
+	sotshell_console_set_keyboard(false);
+	return ret;
 }
 
 /* cmd_bbsh_auto · ORCH_OP_BBSH_AUTO · default interactive shell.       */
@@ -4316,29 +3966,34 @@ static int cmd_wine_baked(seL4_CPtr orch_ep)
 /* ------------------------------------------------------------------ */
 /* cmd_interactive · real serial-input console loop (L4-Phase-C v2) */
 /* ------------------------------------------------------------------ */
-static int cmd_interactive(seL4_CPtr orch_ep)
+static int
+cmd_interactive(seL4_CPtr orch_ep)
 {
-    printf("\nsotOs operator console · type 'help' or 'quit'\n");
-    if (g_io_port_cap == 0) {
-        printf("[sotshell] WARNING · no IO_Port cap · serial input disabled\n");
-    }
-    char buf[128];
-    while (1) {
-        printf("sotos:%s> ", g_cwd);
-        fflush(stdout); /* readline polls raw UART, so libc will not flush for it */
-        int len = read_line(buf, sizeof(buf));
-        if (len < 0) return -1;
-        if (buf[0] == '\0') continue;   /* empty line */
-        int rc = run_command(orch_ep, buf);
-        if (rc == SOTSHELL_QUIT_SIGNAL) {
-            printf("[sotshell] exiting interactive mode\n");
-            break;
-        }
-        /* All other non-zero return codes are command-specific failures
+	printf("\nsotOs operator console · type 'help' or 'quit'\n");
+	if (!sotshell_console_has_uart_data()) {
+		printf(
+		    "[sotshell] WARNING · no IO_Port cap · serial input disabled\n");
+	}
+	char buf[128];
+	while (1) {
+		printf("sotos:%s> ", g_cwd);
+		fflush(
+		    stdout); /* readline polls raw UART, so libc will not flush for it */
+		int len = sotshell_console_read_line(buf, sizeof(buf));
+		if (len < 0)
+			return -1;
+		if (buf[0] == '\0')
+			continue; /* empty line */
+		int rc = run_command(orch_ep, buf);
+		if (rc == SOTSHELL_QUIT_SIGNAL) {
+			printf("[sotshell] exiting interactive mode\n");
+			break;
+		}
+		/* All other non-zero return codes are command-specific failures
          * (bad args, missing file, IPC error). Keep the loop running so
          * the operator can retry · interactive mode only exits on `quit`. */
-    }
-    return 0;
+	}
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -5265,127 +4920,115 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
-int main(int argc, char *argv[]) {
-    (void)argc;
-    seL4_CPtr orch_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
-    if (!orch_ep) {
-        printf("[sotshell] FATAL · no orch EP cap provided\n");
-        return 1;
-    }
+int
+main(int argc, char *argv[])
+{
+	(void)argc;
+	seL4_CPtr orch_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
+	if (!orch_ep) {
+		printf("[sotshell] FATAL · no orch EP cap provided\n");
+		return 1;
+	}
 
-    /* L4-Phase-C v2: argv[2] = IO_Port cap slot (0 if not delegated).
-     * §5a · it now covers ONLY 0x3F8; argv[5] carries the 0x3FD companion. */
-    if (argc > 2) {
-        g_io_port_cap = (seL4_CPtr)atol(argv[2]);
-    }
-    /* β · PR 5 · argv[3] = sotinit listen EP slot (0 if root did not
+	/* Root delegates two single-port UART capabilities. */
+	seL4_CPtr data_cap = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
+	seL4_CPtr lsr_cap = (argc > 5) ? (seL4_CPtr)atol(argv[5]) : 0;
+	/* β · PR 5 · argv[3] = sotinit listen EP slot (0 if root did not
      * pre-spawn sotinit or the forward mint failed).  cmd_systemctl
      * short-circuits with a "not available" message when 0. */
-    if (argc > 3) {
-        g_sotinit_ep_slot = (seL4_CPtr)atol(argv[3]);
-    }
-    /* β · PR 9 · argv[4] = sotcron listen EP slot (0 if root did not
+	if (argc > 3) {
+		g_sotinit_ep_slot = (seL4_CPtr)atol(argv[3]);
+	}
+	/* β · PR 9 · argv[4] = sotcron listen EP slot (0 if root did not
      * pre-spawn sotcron or the forward mint failed).  cmd_cron
      * short-circuits with a "not available" message when 0.  Minted
      * BADGED with BADGE_SOTCRON_OPERATOR so sotcron's NBRecv drain
      * sees a non-zero badge on operator queries. */
-    if (argc > 4) {
-        g_sotcron_ep_slot = (seL4_CPtr)atol(argv[4]);
-    }
-    /* §5a · argv[5] = the 0x3FD line-status cap. Both UART caps or neither:
-     * orch drops both if either copy fails, because half a UART is not a
-     * smaller grant, it is a shell spinning on a status register it cannot
-     * read. An older orch that passes no argv[5] leaves this 0 and
-     * serial_getchar takes the no-serial path. */
-    if (argc > 5) {
-        g_uart_lsr_cap = (seL4_CPtr)atol(argv[5]);
-    }
-    /* Runs once, right after both caps are known · see the function for why
-     * every probe is a negative one and why that is safe. */
-    io_authority_selftest();
+	if (argc > 4) {
+		g_sotcron_ep_slot = (seL4_CPtr)atol(argv[4]);
+	}
+	/* Parser uses the endpoint for glob expansion; console owns transport. */
+	g_parser_orch_ep = orch_ep;
+	sotshell_console_init(orch_ep, data_cap, lsr_cap);
 
-    /* v0.7 · S1 · install readline backend (serial poll + orch EP). */
-    sotshell_readline_init(serial_getchar, orch_ep);
-    /* v0.7 · S2 · parser needs orch EP for glob expansion via SOTFS_LS. */
-    g_parser_orch_ep = orch_ep;
-    /* F12 toggle · the operator console polls this EP for GTK-keyboard bytes
-     * and tees its stdout to orch's framebuffer (so it shows in the window). */
-    g_getkey_orch_ep = orch_ep;
-    g_orig_stdio_write = sel4muslcsys_register_stdio_write_fn(sotshell_fb_tee_write);
+	printf("\n");
+	printf("======================================================\n");
+	printf("  sotShell · operator console · L4-Phase-C v2\n");
+	printf("======================================================\n\n");
 
-    printf("\n");
-    printf("======================================================\n");
-    printf("  sotShell · operator console · L4-Phase-C v2\n");
-    printf("======================================================\n\n");
-
-
-    /* Interactive boot (a virtio-keyboard is present · just run-interactive)?
+	/* Interactive boot (a virtio-keyboard is present · just run-interactive)?
      * Skip the scripted demo entirely and drop straight into a keyboard-driven
      * busybox terminal — the operator runs commands manually (no auto-demo, no
      * churn 'hello world' spam). Re-spawn the terminal if it exits. Headless
      * (no keyboard) falls through to the normal scripted demo (gates intact). */
-    int imode = 0;
-    {
-        seL4_MessageInfo_t qi = seL4_Call(orch_ep,
-            seL4_MessageInfo_new(ORCH_OP_QUERY_INTERACTIVE, 0, 0, 0));
-        imode = (int)seL4_MessageInfo_get_label(qi);
-        if (imode == 1) {
-            printf("[sotshell] interactive boot · dropping into the busybox canary shell "
-                   "(demo skipped · type commands; 'doom' to launch Doom; F12 = operator console)\n");
-            /* F12 toggle · the GTK window flips between the two shells:
+	int imode = 0;
+	{
+		seL4_MessageInfo_t qi = seL4_Call(orch_ep,
+		    seL4_MessageInfo_new(ORCH_OP_QUERY_INTERACTIVE, 0, 0, 0));
+		imode = (int)seL4_MessageInfo_get_label(qi);
+		if (imode == 1) {
+			printf(
+			    "[sotshell] interactive boot · dropping into the busybox canary shell "
+			    "(demo skipped · type commands; 'doom' to launch Doom; F12 = operator console)\n");
+			/* F12 toggle · the GTK window flips between the two shells:
              *   canary shell (bbsh, Tier-2 deception) ⇄ operator console (the truth).
              * cmd_bbsh returns 3 when the operator pressed F12 → open the operator
              * console (keyboard-driven via ORCH_OP_GETKEY); when IT sees F12 it
              * returns → the loop respawns the canary shell.  A plain `exit` in bbsh
              * just respawns a fresh canary shell (unchanged). */
-            for (;;) {
-                int br = cmd_bbsh(orch_ep);          /* canary shell · 3 = F12 */
-                if (br == 3) {
-                    int cr = cmd_console_kbd(orch_ep);   /* operator console · F12 → return */
-                    if (cr == SOTSHELL_QUIT_SIGNAL) {    /* operator typed `quit` → power off */
-                        cmd_poweroff(orch_ep);
-                        break;
-                    }
-                }
-            }
-        } else if (imode == 2) {
-            /* Serial-interactive operator boot (run-3pane / run-4pane / clean run):
+			for (;;) {
+				int br = cmd_bbsh(
+				    orch_ep); /* canary shell · 3 = F12 */
+				if (br == 3) {
+					int cr = cmd_console_kbd(
+					    orch_ep); /* operator console · F12 → return */
+					if (cr ==
+					    SOTSHELL_QUIT_SIGNAL) { /* operator typed `quit` → power off */
+						cmd_poweroff(orch_ep);
+						break;
+					}
+				}
+			}
+		} else if (imode == 2) {
+			/* Serial-interactive operator boot (run-3pane / run-4pane / clean run):
              * NO scripted demo, NO banners — straight into the serial operator
              * console.  Headless gate boots (imode 0) still run the demo below. */
-            cmd_interactive(orch_ep);
-        }
-    }
-    if (imode != 0) {            /* interactive operator boot · skip the demo entirely */
-        cmd_poweroff(orch_ep);
-        seL4_TCB_Suspend(SEL4UTILS_TCB_SLOT);
-        return 0;
-    }
+			cmd_interactive(orch_ep);
+		}
+	}
+	if (imode !=
+	    0) { /* interactive operator boot · skip the demo entirely */
+		cmd_poweroff(orch_ep);
+		seL4_TCB_Suspend(SEL4UTILS_TCB_SLOT);
+		return 0;
+	}
 
-    const size_t demo_count = sotshell_demo_count();
-    int demo_failed = 0;
-    for (size_t i = 0; i < demo_count; ++i) {
-        /* cmd_sotinfo, cmd_list, cmd_sotnet, cmd_ls print their own sotos> prefix.
+	const size_t demo_count = sotshell_demo_count();
+	int demo_failed = 0;
+	for (size_t i = 0; i < demo_count; ++i) {
+		/* cmd_sotinfo, cmd_list, cmd_sotnet, cmd_ls print their own sotos> prefix.
          * All other commands (promote, kill, quit, unknown) get it here. */
-        const char *dcmd = sotshell_demo_command(i);
-        if (!dcmd) continue;   /* lean boot · FULL() demo collapsed to NULL */
-        if (strncmp(dcmd, "sotinfo",      7) != 0 &&
-            strncmp(dcmd, "list",         4) != 0 &&
-            strncmp(dcmd, "sotnet",       6) != 0 &&
-            strncmp(dcmd, "ls",           2) != 0 &&
-            strncmp(dcmd, "mkdir",        5) != 0 &&
-            strncmp(dcmd, "rm",           2) != 0 &&
-            strncmp(dcmd, "tail",         4) != 0 &&
-            strncmp(dcmd, "grep",         4) != 0 &&
-            strncmp(dcmd, "install",        5) != 0 &&
-            strncmp(dcmd, "cat",          3) != 0 &&
-            strncmp(dcmd, "dns",          3) != 0 &&
-            strncmp(dcmd, "banner",       6) != 0 &&
-            strncmp(dcmd, "bench",        5) != 0 &&
-            strncmp(dcmd, "anomaly-log", 12) != 0) {
-            printf("sotos> %s\n", dcmd);
-        }
-        int ret = run_command(orch_ep, dcmd);
-        /* SOLO `quit` corta la bateria, y `quit` tiene centinela propio.
+		const char *dcmd = sotshell_demo_command(i);
+		if (!dcmd)
+			continue; /* lean boot · FULL() demo collapsed to NULL */
+		if (strncmp(dcmd, "sotinfo", 7) != 0 &&
+		    strncmp(dcmd, "list", 4) != 0 &&
+		    strncmp(dcmd, "sotnet", 6) != 0 &&
+		    strncmp(dcmd, "ls", 2) != 0 &&
+		    strncmp(dcmd, "mkdir", 5) != 0 &&
+		    strncmp(dcmd, "rm", 2) != 0 &&
+		    strncmp(dcmd, "tail", 4) != 0 &&
+		    strncmp(dcmd, "grep", 4) != 0 &&
+		    strncmp(dcmd, "install", 5) != 0 &&
+		    strncmp(dcmd, "cat", 3) != 0 &&
+		    strncmp(dcmd, "dns", 3) != 0 &&
+		    strncmp(dcmd, "banner", 6) != 0 &&
+		    strncmp(dcmd, "bench", 5) != 0 &&
+		    strncmp(dcmd, "anomaly-log", 12) != 0) {
+			printf("sotos> %s\n", dcmd);
+		}
+		int ret = run_command(orch_ep, dcmd);
+		/* SOLO `quit` corta la bateria, y `quit` tiene centinela propio.
          *
          * Esto era `if (ret < 0) break;` con el comentario "quit returned -1".
          * quit no devuelve -1: devuelve SOTSHELL_QUIT_SIGNAL (-255). Asi que
@@ -5401,19 +5044,24 @@ int main(int argc, char *argv[]) {
          * Un paso del demo que falla no es motivo para callar los otros treinta:
          * se cuenta, se nombra, y la corrida sigue. El total al final es lo que
          * convierte "un paso fallo" en algo que se puede ver de un vistazo. */
-        if (ret == SOTSHELL_QUIT_SIGNAL) break;
-        if (ret < 0) {
-            demo_failed++;
-            printf("[demo] paso %zu/%zu FALLO (rc=%d) · %s · la bateria sigue\n",
-                   i + 1, demo_count,
-                   ret, dcmd);
-        }
-    }
-    if (demo_failed)
-        printf("[demo] %d paso(s) del guion fallaron · el resto corrio igual\n",
-               demo_failed);
+		if (ret == SOTSHELL_QUIT_SIGNAL)
+			break;
+		if (ret < 0) {
+			demo_failed++;
+			printf(
+			    "[demo] paso %zu/%zu FALLO (rc=%d) · %s · la bateria sigue\n",
+			    i + 1,
+			    demo_count,
+			    ret,
+			    dcmd);
+		}
+	}
+	if (demo_failed)
+		printf(
+		    "[demo] %d paso(s) del guion fallaron · el resto corrio igual\n",
+		    demo_failed);
 
-    /* PR 8 · STRESS · drive cmd_simreboot 10x to force multiple
+		/* PR 8 · STRESS · drive cmd_simreboot 10x to force multiple
      * CHECKPOINT epochs into the WAL and verify the userspace-only
      * cascade is reentrant.  Smoke greps the per-iteration banner and
      * the final "simreboot complete · uptime continuation" line that
@@ -5421,26 +5069,31 @@ int main(int argc, char *argv[]) {
      * LEAN boot skips this (persistence arc is complete + the 10x cascade
      * is slow) · the simreboot/persistence gates rebuild -DSOTOS_DEMO_FULL=ON. */
 #ifdef SOTOS_DEMO_FULL
-    for (int i = 0; i < 10; i++) {
-        printf("[demo] stress simreboot %d/10\n", i + 1);
-        cmd_simreboot(orch_ep);
-    }
+	for (int i = 0; i < 10; i++) {
+		printf("[demo] stress simreboot %d/10\n", i + 1);
+		cmd_simreboot(orch_ep);
+	}
 #endif
 
-    /* C2 #15 · bounded closing · state exactly what was demonstrated and,
+	/* C2 #15 · bounded closing · state exactly what was demonstrated and,
      * just as importantly, what was NOT claimed. */
-    printf("\n═══ DEMO COMPLETE · what was demonstrated ═══\n");
-    printf("  • in-OS compile + run (TCC · freestanding -run + musl-hosted ELF)\n");
-    printf("  • writable on-disk binstore · updatable TCC · persists across simreboot\n");
-    printf("  • deception bait (SYNTHETIC canaries) + graded trust (T0→T1→T2)\n");
-    printf("  • WAL persistence + replay across the simreboot cascade\n");
-    printf("  • zombie reaper · evict-oldest · never loses an exit\n");
-    printf("  NOT claimed: no real exploit, no external network egress (synth-\n");
-    printf("  redirected to canary), simreboot teardown is scope-reduced (banner-only\n");
-    printf("  Phases 2-4 · root owns the peer TCBs).\n");
-    printf("[sotshell] demo done · L4-Phase-C v2 complete\n");
+	printf("\n═══ DEMO COMPLETE · what was demonstrated ═══\n");
+	printf(
+	    "  • in-OS compile + run (TCC · freestanding -run + musl-hosted ELF)\n");
+	printf(
+	    "  • writable on-disk binstore · updatable TCC · persists across simreboot\n");
+	printf(
+	    "  • deception bait (SYNTHETIC canaries) + graded trust (T0→T1→T2)\n");
+	printf("  • WAL persistence + replay across the simreboot cascade\n");
+	printf("  • zombie reaper · evict-oldest · never loses an exit\n");
+	printf(
+	    "  NOT claimed: no real exploit, no external network egress (synth-\n");
+	printf(
+	    "  redirected to canary), simreboot teardown is scope-reduced (banner-only\n");
+	printf("  Phases 2-4 · root owns the peer TCBs).\n");
+	printf("[sotshell] demo done · L4-Phase-C v2 complete\n");
 
-    /* L4-Phase-C v2 · poll for interactive input AFTER scripted demo.
+	/* L4-Phase-C v2 · poll for interactive input AFTER scripted demo.
      * If any byte arrives within the window, drop into interactive mode.
      * Otherwise exit cleanly (smoke compatibility).
      *
@@ -5448,8 +5101,9 @@ int main(int argc, char *argv[]) {
      * they see this prompt.  Smoke (no TTY · stdin closed) hits the
      * timeout in 5 s, keeping the 90 s smoke budget intact for the
      * L4-L11 demo chain that follows the sotShell scripted phase. */
-    printf("[sotshell] scripted demo complete · idle-poweroff (stays alive while probed)...\n");
-    /* v2.9 · network-aware idle poweroff.  A bare unattended boot (no inbound
+	printf(
+	    "[sotshell] scripted demo complete · idle-poweroff (stays alive while probed)...\n");
+	/* v2.9 · network-aware idle poweroff.  A bare unattended boot (no inbound
      * traffic) powers off after IDLE_BASE — unchanged for soak/CI/v15.  But a
      * host that is being PROBED keeps the network watermark climbing (orch
      * ORCH_OP_QUERY_NET = count of inbound conns that reached ESTABLISHED), which
@@ -5457,43 +5111,54 @@ int main(int argc, char *argv[]) {
      * 9-probe TLS gate, ~8 s between probes) are never cut off mid-sequence the
      * way the old fixed 5 s window was.  An operator keystroke still drops into
      * the interactive console.  ~1 µs/iter (seL4_Yield) so the counts are ~secs. */
-    const long IDLE_BASE   =  5000000L;   /* ~5 s · no network → poweroff (soak) */
-    const long IDLE_ACTIVE = 30000000L;   /* ~30 s past the last inbound conn    */
-    long     countdown = IDLE_BASE;
-    uint32_t last_net  = 0;
-    long     iter      = 0;
-    int      got_input = 0;
-    for (;;) {
-        int c = serial_getchar();
-        if (c > 0) { got_input = 1; break; }
-        /* Poll orch's inbound watermark every ~64k iters (cheap; orch answers in
+	const long IDLE_BASE =
+	    5000000L; /* ~5 s · no network → poweroff (soak) */
+	const long IDLE_ACTIVE =
+	    30000000L; /* ~30 s past the last inbound conn    */
+	long countdown = IDLE_BASE;
+	uint32_t last_net = 0;
+	long iter = 0;
+	int got_input = 0;
+	for (;;) {
+		int c = sotshell_console_getchar();
+		if (c > 0) {
+			got_input = 1;
+			break;
+		}
+		/* Poll orch's inbound watermark every ~64k iters (cheap; orch answers in
          * its shell-window loop).  A change → the host is being probed → extend. */
-        if ((iter++ & 0xFFFF) == 0) {
-            seL4_MessageInfo_t ni = seL4_Call(orch_ep,
-                seL4_MessageInfo_new(ORCH_OP_QUERY_NET, 0, 0, 0));
-            uint32_t net = (seL4_MessageInfo_get_length(ni) >= 1)
-                           ? (uint32_t)seL4_GetMR(0) : 0;
-            if (net != last_net) { last_net = net; countdown = IDLE_ACTIVE; }
-        }
-        if (--countdown <= 0) break;
-        seL4_Yield();
-    }
+		if ((iter++ & 0xFFFF) == 0) {
+			seL4_MessageInfo_t ni = seL4_Call(orch_ep,
+			    seL4_MessageInfo_new(ORCH_OP_QUERY_NET, 0, 0, 0));
+			uint32_t net = (seL4_MessageInfo_get_length(ni) >= 1)
+			    ? (uint32_t)seL4_GetMR(0)
+			    : 0;
+			if (net != last_net) {
+				last_net = net;
+				countdown = IDLE_ACTIVE;
+			}
+		}
+		if (--countdown <= 0)
+			break;
+		seL4_Yield();
+	}
 
-    if (got_input) {
-        printf("[sotshell] interactive input detected · entering operator console\n");
-        cmd_interactive(orch_ep);
-    } else {
-        /* Unattended boot · network idle · power the VM off cleanly (persist
+	if (got_input) {
+		printf(
+		    "[sotshell] interactive input detected · entering operator console\n");
+		cmd_interactive(orch_ep);
+	} else {
+		/* Unattended boot · network idle · power the VM off cleanly (persist
          * state + ACPI S5).  An interactive operator instead reaches the
          * console above and can type `poweroff` when done. */
-        printf("[sotshell] network idle · clean poweroff\n");
-        cmd_poweroff(orch_ep);
-        /* cmd_poweroff only returns if the ACPI port was unavailable. */
-    }
+		printf("[sotshell] network idle · clean poweroff\n");
+		cmd_poweroff(orch_ep);
+		/* cmd_poweroff only returns if the ACPI port was unavailable. */
+	}
 
-    /* Suspend this thread.  sotShell is a sel4utils child; its TCB cap is at
+	/* Suspend this thread.  sotShell is a sel4utils child; its TCB cap is at
      * SEL4UTILS_TCB_SLOT (= 5), NOT at seL4_CapInitThreadTCB (= 1).
      * Using the correct slot avoids the "Illegal Operation" kernel error. */
-    seL4_TCB_Suspend(SEL4UTILS_TCB_SLOT);
-    return 0;
+	seL4_TCB_Suspend(SEL4UTILS_TCB_SLOT);
+	return 0;
 }

@@ -1,5 +1,7 @@
 add_executable(sotOs-shell
     main.c
+    console.c
+    sotnano_session.c
     demo.c
     readline.c
     history.c
