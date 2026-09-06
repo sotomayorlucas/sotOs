@@ -38,7 +38,12 @@ los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
 
 ## Trabajo de organización
 
-El tramo más reciente separó el transporte y la sesión del editor en C, y
+El tramo más reciente separa ejecución de líneas y comandos de servicios en C:
+build y **50/50 suites host** aprobados, más **23/23 comandos de consola nativa**
+en dos arranques comparados, con observaciones iguales antes/después.
+[Reporte del despacho y servicios](../evidence/refactor-dispatch-2026-09-06.md).
+
+El tramo anterior separó el transporte y la sesión del editor en C, y
 trasladó 32 archivos de guías, capturas y paper a sus carpetas por función.
 Compila y pasa **50/50 suites host**. Las dos corridas del combo con el C nuevo
 y el contraste con el binario anterior quedaron INCONCLUSIVE por empalmes

@@ -6,7 +6,9 @@ Linux lo hacen dentro de un sotBox, con la política indicada por cada handler.
 
 | Archivo | Responsabilidad actual |
 | --- | --- |
-| `main.c` | Inicialización, selección de modo, despacho, handlers y shutdown; todavía requiere descomposición |
+| `main.c` | Inicialización, selección de modo, despacho de otros dominios y shutdown; todavía requiere descomposición |
+| `execute.c`, `execute.h` | Preparación de líneas, redirecciones soportadas, reconstrucción de argv y reentrada acotada al despacho |
+| `commands_services.c`, `commands_services.h` | Registro de `systemctl`/`cron`, argumentos y comunicación con sus endpoints prestados |
 | `console.c`, `console.h` | Capabilities UART prestadas, entrada serial/teclado, latch F12, readline y salida al framebuffer |
 | `demo.c`, `demo.h` | Catálogo del guion headless y selección LEAN/FULL; sin IPC ni ejecución |
 | `demo-scenarios.json`, `demo-config.cmake` | Prefijos por escenario y generación dentro del build |
@@ -17,6 +19,34 @@ Linux lo hacen dentro de un sotBox, con la política indicada por cada handler.
 | `glob.c`, `glob.h` | Expansión de patrones consultando el VFS |
 | `sotnano.c`, `sotnano.h` | Gap buffer, movimiento, render, búsqueda y edición/undo |
 | `sotnano_session.c` | Sesión del editor: carga/guardado por IPC, teclas y estado de guardado |
+
+## Contrato de ejecución y comandos de servicios
+
+`main.c` entrega cada línea a `sotshell_execute()` con un callback de despacho.
+El ejecutor conserva el almacenamiento del parser hasta que retorna el callback;
+éste no puede retener la línea. La entrada del parser para glob se configura con
+`sotshell_parser_init()` y su endpoint queda privado. Los comandos ajenos al
+módulo de servicios siguen despachándose en `main.c`.
+
+`sotshell_services_dispatch()` devuelve si reconoció el nombre y entrega el
+resultado del handler por separado. Así un contador positivo, un error negativo
+y un comando desconocido siguen siendo resultados distintos. El módulo conserva
+los dos endpoints delegados, incluidos cero y el badge de cron, sin crear ni
+revocar capabilities. Comparte el parseo de acción/nombre, con los límites
+existentes de 15 y 63 bytes y nombres que conservan el resto de la línea.
+
+El transporte de estos servicios sigue siendo de **diez palabras MR**: opcode,
+argumento/padding y ocho palabras para el nombre. No equivale a copiar sus
+structs C contiguamente. Cada handler conserva también su orden de validación:
+`systemctl` comprueba la acción antes que la disponibilidad; `cron`, al revés.
+
+La extracción no amplía la sintaxis implementada: pipelines ejecutan sólo el
+primer comando; las redirecciones de cat/tail/grep usan CAT seguido de INSTALL;
+`>>` sigue reemplazando y `tail >` copia ese payload. La reconstrucción elimina
+comillas y puede reinterpretar operadores; una segunda reconstrucción se corta
+con resultado 1. Los errores de parseo conservan el fallback de línea original.
+Estos límites tienen pruebas de regresión y requieren cambios funcionales
+separados. El listado utilizado por glob sigue limitado por el reply de VFS.
 
 ## Contrato del transporte y del editor
 
@@ -94,7 +124,8 @@ duplicados, wraparound y límites de buffers. No extraen
 funciones con regex ni simulan que una prueba host es un arranque FULL.
 
 El alcance de [estilo](../../docs/development/style.md) abarca catálogo, historial,
-transporte y sesión del editor; el resto conserva su formato hasta su lote.
+transporte, sesión del editor, ejecución de líneas y comandos de servicios;
+el resto conserva su formato hasta su lote.
 El [plan](../../docs/plans/repository-cleanup.md)
 y su [estado](../../docs/status/repository-cleanup.md) registran las extracciones
 pendientes de IPC de otros dominios, comandos y ejecución.

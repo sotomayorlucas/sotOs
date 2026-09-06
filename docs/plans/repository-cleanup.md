@@ -2,7 +2,8 @@
 
 **Estado:** en ejecución; inventario, navegación y piloto R2 implementados;
 escenarios y ocho consumidores del runner común disponibles en R4. R6 separa
-catálogo, transporte y sesión del editor; R3 incorpora 32 traslados documentales.
+catálogo, transporte, sesión del editor, ejecución de líneas y comandos de
+servicios; R3 incorpora 32 traslados documentales.
 **Fecha del inventario:** 2026-09-05.
 **Objetivo:** que sotOs sea fácil de leer, recorrer, modificar y revisar con la
 disciplina de un árbol de sistema operativo mantenido durante años.

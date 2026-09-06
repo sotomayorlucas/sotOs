@@ -64,6 +64,29 @@ def decode_catalog(data):
 
 
 class ShellModulesTest(unittest.TestCase):
+    def test_service_commands(self):
+        with tempfile.TemporaryDirectory(prefix="sotos-services-") as temp:
+            binary = Path(temp) / "services"
+            compile_native([SOURCE / "commands_services.c", HERE / "services_test.c"], binary)
+            output = run([str(binary)])
+            self.assertIn(b"service commands: PASS", output)
+            self.assertIn(b"next_fire=4294967305", output)
+            self.assertIn(b"systemctl status", output)
+            unavailable = output.split(b"-- unavailable endpoints --\n", 1)[1]
+            self.assertIn(b"systemctl \xc2\xb7 unknown action 'invalid'", unavailable)
+            self.assertNotIn(b"cron \xc2\xb7 unknown action", unavailable)
+            self.assertIn(b"unknown action 'abcdefghijklmno'", output)
+
+    def test_line_execution(self):
+        with tempfile.TemporaryDirectory(prefix="sotos-execute-") as temp:
+            binary = Path(temp) / "execute"
+            compile_native([SOURCE / "execute.c", SOURCE / "parser.c", SOURCE / "glob.c",
+                            HERE / "execute_test.c"], binary)
+            output = run([str(binary)])
+            self.assertIn(b"line execution: PASS", output)
+            self.assertIn(b"pipes not yet supported", output)
+            self.assertIn(b"redir source read failed rc=-2", output)
+
     def test_console_transport(self):
         with tempfile.TemporaryDirectory(prefix="sotos-console-") as temp:
             binary = Path(temp) / "console"

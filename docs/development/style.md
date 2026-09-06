@@ -1,9 +1,9 @@
 # Estilo del código propio
 
 Convención adoptada por [ADR-0008](../decisions/0008-repository-structure-and-style.md).
-El alcance adoptado comprende catálogo, historial, transporte y sesión del
-editor de sotShell, con sus pruebas C. El resto del árbol se incorpora por
-módulos revisados.
+El alcance adoptado comprende catálogo, historial, transporte, sesión del
+editor, ejecución de líneas y comandos de servicios de sotShell, con sus
+pruebas C. El resto del árbol se incorpora por módulos revisados.
 
 ## C
 

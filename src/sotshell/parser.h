@@ -17,6 +17,7 @@
 #define SOTSHELL_PARSER_H
 
 #include <stddef.h>
+#include <sel4/sel4.h>
 
 #define MAX_PIPELINE_COMMANDS 4
 #define MAX_ARGV              16
@@ -45,6 +46,9 @@ struct parsed_pipeline {
      * when pipeline is single-command without pipes/redir). */
     char expanded_line[MAX_LINE_LEN];
 };
+
+/* Borrow the glob endpoint at startup; zero leaves wildcard tokens literal. */
+void sotshell_parser_init(seL4_CPtr orch_ep);
 
 /*
  * sotshell_parse — parse a raw input line into a pipeline structure.

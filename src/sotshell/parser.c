@@ -25,9 +25,14 @@
 #include <stdio.h>
 #include <stdint.h>
 
-/* External orch EP set by sotshell main.c · used during glob expansion. */
-extern seL4_CPtr g_parser_orch_ep;
-seL4_CPtr g_parser_orch_ep = 0;
+/* Borrowed endpoint for directory queries during glob expansion. */
+static seL4_CPtr parser_orch_ep;
+
+void
+sotshell_parser_init(seL4_CPtr orch_ep)
+{
+    parser_orch_ep = orch_ep;
+}
 
 /* ------------------------------------------------------------------ */
 /* Token kinds                                                         */
@@ -156,14 +161,14 @@ static int tokenize(const char *line,
             if (buf[i] == '*' || buf[i] == '?') { has_wild = 1; break; }
         }
 
-        if (has_wild && g_parser_orch_ep) {
+        if (has_wild && parser_orch_ep) {
             pipeline->has_glob_or_quote = 1;
             struct glob_result gr;
             /* Reuse the back of token_pool as scratch buf.  We won't grow it
              * here · glob_expand writes into its own buf which we then copy
              * into the pool. */
             char scratch[MAX_GLOB_EXPANSIONS * MAX_GLOB_PATH_LEN];
-            int m = glob_expand(buf, g_parser_orch_ep, &gr,
+            int m = glob_expand(buf, parser_orch_ep, &gr,
                                 scratch, sizeof(scratch));
             if (m > 0) {
                 for (int i = 0; i < gr.n_matches; ++i) {

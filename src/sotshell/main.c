@@ -4,7 +4,8 @@
  *
  * main() initializes input, selects serial/keyboard interaction or the headless
  * demo, and manages shutdown. console.c owns transport; sotnano_session.c
- * owns editor I/O. Command handlers below use the operator IPC view;
+ * owns editor I/O. execute.c prepares lines; commands_services.c handles
+ * sotinit/sotcron. Remaining handlers below use the operator IPC view;
  * they do not run through the Linux guest ABI. The scripted catalog lives in
  * demo.c. See README.md for module boundaries and validation.
  */
@@ -19,33 +20,15 @@
 #include <net-synth/response_profiles.h>   /* response_profile_name_to_kind, response_profile_kind_t */
 #include <sotguard/event.h>       /* α · PR 9 · SOTGUARD_KIND_* audit kinds */
 #include <lucas/pledge.h>         /* SPAWN-PLEDGE-CLI · PLEDGE_T_* + PLEDGE_* bits */
-#include <sotinit/proto.h>        /* β · PR 5 · SOTINIT_OP_* + sotinit_*_t */
-#include <sotcron/proto.h>        /* β · PR 9 · SOTCRON_OP_* + sotcron_*_t */
-#include <sotcron/timer.h>        /* SOTCRON_NAME_MAX */
 #include "parser.h"               /* v0.7 · S2 · parser layer */
-#include "glob.h"                 /* v0.7 · S2 · glob expansion */
 #include "sotnano.h"              /* sotnano · full-screen editor */
-
-/* Forward decl from parser.c · set from main(). */
-extern seL4_CPtr g_parser_orch_ep;
 
 /* v0.7 · S1 · readline + history + tab completion */
 #include "console.h"
+#include "execute.h"
+#include "commands_services.h"
 #include "history.h"
 #include "demo.h"
-
-/* β · PR 5 · sotinit listen EP cap in sotShell's CSpace · filled from argv[3]
- * by orch_spawn_native.  0 when sotinit wasn't pre-spawned by root or the
- * forward mint failed · cmd_systemctl short-circuits with a "not available"
- * message in that case. */
-static seL4_CPtr g_sotinit_ep_slot = 0;
-
-/* β · PR 9 · sotcron listen EP cap in sotShell's CSpace · filled from argv[4]
- * by orch_spawn_native.  0 when sotcron wasn't pre-spawned by root or the
- * forward mint failed · cmd_cron short-circuits with a "not available"
- * message in that case.  Minted BADGED with BADGE_SOTCRON_OPERATOR by orch
- * so sotcron's NBRecv drain can disambiguate empty-queue vs message-arrived. */
-static seL4_CPtr g_sotcron_ep_slot = 0;
 
 /* Operator working directory.  Default "/" (the merged root the orch router now
  * serves: synthetic top-level + real Alpine /usr,/lib + writable /tmp).  All
@@ -119,8 +102,6 @@ static int cmd_wine(seL4_CPtr orch_ep);
 static int cmd_wine_crt(seL4_CPtr orch_ep);
 static int cmd_wine_gui(seL4_CPtr orch_ep);
 static int cmd_wine_baked(seL4_CPtr orch_ep);
-static int cmd_systemctl(int argc, char **argv);
-static int cmd_cron(int argc, char **argv);
 static int run_command(seL4_CPtr orch_ep, const char *line);
 
 /* ------------------------------------------------------------------ *
@@ -3238,135 +3219,6 @@ static uint64_t shell_resolve_pledge(const char *arg, int *ok)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_systemctl · β · PR 5 · operator-driven sotinit query verbs     */
-/*                                                                    */
-/* Usage: systemctl <list|status|start|stop> [name]                   */
-/*                                                                    */
-/* Packs sotinit_request_t directly into MRs (no SHM scratch required */
-/* · 10 words total: MR(0)=op, MR(1)=arg32, MR(2..9)=name[64]).       */
-/* Reply unpacks sotinit_reply_t from MR(0..2): result, state, slot.  */
-/*                                                                    */
-/* The verb-to-op mapping mirrors sotinit/proto.h:                    */
-/*   list   → SOTINIT_OP_LIST     · returns unit_count in result.     */
-/*   status → SOTINIT_OP_STATUS   · returns state + procd_slot.       */
-/*   start  → SOTINIT_OP_START    · activates service via procd       */
-/*                                  OP_SPAWN (idempotent on ACTIVE).  */
-/*   stop   → SOTINIT_OP_STOP     · marks DISABLED (PR 6 wires real   */
-/*                                  procd OP_TERMINATE).              */
-/*                                                                    */
-/* Smoke gate "[sotshell] systemctl" fires from the result-print line */
-/* below; the demo loop drives `systemctl list` so the smoke check    */
-/* asserts both sotinit's listen-loop banner and sotShell's dispatch  */
-/* path in a single QEMU boot.                                        */
-/* ------------------------------------------------------------------ */
-static int cmd_systemctl(int argc, char **argv)
-{
-    if (argc < 2) {
-        printf("[sotshell] usage: systemctl <list|status|start|stop> [name]\n");
-        return -1;
-    }
-    seL4_Word op;
-    if      (strcmp(argv[1], "list")   == 0) op = SOTINIT_OP_LIST;
-    else if (strcmp(argv[1], "status") == 0) op = SOTINIT_OP_STATUS;
-    else if (strcmp(argv[1], "start")  == 0) op = SOTINIT_OP_START;
-    else if (strcmp(argv[1], "stop")   == 0) op = SOTINIT_OP_STOP;
-    else {
-        printf("[sotshell] systemctl · unknown action '%s'\n", argv[1]);
-        return -1;
-    }
-    if (g_sotinit_ep_slot == 0) {
-        printf("[sotshell] systemctl · sotinit EP not available · root did not pre-spawn\n");
-        return -1;
-    }
-
-    /* Pack request: op + arg32 + 64-byte name (8 words). */
-    seL4_SetMR(0, op);
-    seL4_SetMR(1, 0);  /* arg32 unused for the verbs sotShell drives today */
-    char name[64] = {0};
-    if (argc > 2) {
-        strncpy(name, argv[2], sizeof(name) - 1);
-    }
-    for (int i = 0; i < 8; i++) {
-        seL4_Word w = 0;
-        memcpy(&w, name + i * 8, sizeof(seL4_Word) < 8 ? sizeof(seL4_Word) : 8);
-        seL4_SetMR(2 + i, w);
-    }
-
-    seL4_Call(g_sotinit_ep_slot, seL4_MessageInfo_new(0, 0, 0, 10));
-    int32_t  result = (int32_t)seL4_GetMR(0);
-    uint32_t state  = (uint32_t)seL4_GetMR(1);
-    uint32_t slot   = (uint32_t)seL4_GetMR(2);
-    printf("[sotshell] systemctl %s · result=%d state=%u slot=%u\n",
-           argv[1], result, state, slot);
-    return result;
-}
-
-/* ------------------------------------------------------------------ */
-/* cmd_cron · β · PR 9 · operator-driven sotcron query verbs          */
-/*                                                                    */
-/* Usage: cron <list|now> [name]                                      */
-/*                                                                    */
-/* Packs sotcron_request_t into MRs (no SHM scratch required ·        */
-/* up to 10 words total: MR(0)=op, MR(1)=pad, MR(2..9)=name[64]).     */
-/* Reply unpacks sotcron_reply_t from MR(0..2):                       */
-/*   MR(0) = result (>=0 timer count for LIST, 0 for FIRE_NOW OK,     */
-/*           -3 for unknown name, -1 unknown op).                     */
-/*   MR(1) = timer_count                                              */
-/*   MR(2) = next_fire_tsc                                            */
-/*                                                                    */
-/* The verb-to-op mapping mirrors sotcron/proto.h:                    */
-/*   list  → SOTCRON_OP_LIST      · returns timer_count.              */
-/*   now   → SOTCRON_OP_FIRE_NOW  · operator-fires a named timer ·    */
-/*                                  sets next_fire_tsc=now so the     */
-/*                                  next polling tick runs the fire   */
-/*                                  dispatch path into sotinit.       */
-/*                                                                    */
-/* Operator-driven · NOT in demo_commands (smoke gates are MANUAL).   */
-/* ------------------------------------------------------------------ */
-static int cmd_cron(int argc, char **argv)
-{
-    if (argc < 2) {
-        printf("[sotshell] usage: cron <list|now> [name]\n");
-        return -1;
-    }
-    if (g_sotcron_ep_slot == 0) {
-        printf("[sotshell] cron · sotcron EP not available · root did not pre-spawn\n");
-        return -1;
-    }
-    seL4_Word op;
-    if      (strcmp(argv[1], "list") == 0) op = SOTCRON_OP_LIST;
-    else if (strcmp(argv[1], "now")  == 0) op = SOTCRON_OP_FIRE_NOW;
-    else {
-        printf("[sotshell] cron · unknown action '%s' · usage: cron <list|now> [name]\n",
-               argv[1]);
-        return -1;
-    }
-
-    /* Pack request: op + pad + 64-byte name (8 words).  For LIST we still
-     * send the full 10-word frame so sotcron's drain has uniform MR layout
-     * (the name slot is just ignored when op=LIST). */
-    seL4_SetMR(0, op);
-    seL4_SetMR(1, 0);
-    char name[SOTCRON_NAME_MAX] = {0};
-    if (argc > 2) {
-        strncpy(name, argv[2], sizeof(name) - 1);
-    }
-    for (int i = 0; i < 8; i++) {
-        seL4_Word w = 0;
-        memcpy(&w, name + i * 8, sizeof(seL4_Word) < 8 ? sizeof(seL4_Word) : 8);
-        seL4_SetMR(2 + i, w);
-    }
-
-    seL4_Call(g_sotcron_ep_slot, seL4_MessageInfo_new(0, 0, 0, 10));
-    int32_t  result   = (int32_t)seL4_GetMR(0);
-    uint32_t count    = (uint32_t)seL4_GetMR(1);
-    uint64_t nextfire = seL4_GetMR(2);
-    printf("[sotshell] cron %s · result=%d · timer_count=%u · next_fire=%lu\n",
-           argv[1], result, count, (unsigned long)nextfire);
-    return result;
-}
-
-/* ------------------------------------------------------------------ */
 /* cmd_quit · send ORCH_OP_SHUTDOWN as the quit signal                */
 /* ------------------------------------------------------------------ */
 static int cmd_quit(seL4_CPtr orch_ep)
@@ -3997,165 +3849,6 @@ cmd_interactive(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
-/* execute_pipeline · v0.7 · S2 · run a parsed pipeline               */
-/*                                                                    */
-/* δ-1 scope:                                                         */
-/*  - n_cmds == 1 with stdout redirection · capture output via install. */
-/*  - n_cmds  > 1 · log "pipes not yet supported · running first      */
-/*    command only" and dispatch the first command's argv.            */
-/*                                                                    */
-/* Output capture for redirection: we don't have a stdout-tee inside  */
-/* libc here, so we adopt a pragmatic shim · for the commands that    */
-/* most commonly want redirection (grep, cat, ls, tail) we re-issue   */
-/* the underlying ORCH_OP_SOTFS_CAT and write its raw bytes into a    */
-/* install call against the destination path.  For other commands we    */
-/* log that redirection isn't wired and dispatch normally.            */
-/* ------------------------------------------------------------------ */
-static int run_argv_via_legacy(seL4_CPtr orch_ep, const struct cmd *c);
-
-static int execute_pipeline(seL4_CPtr orch_ep, const struct parsed_pipeline *pl)
-{
-    if (pl->n_cmds == 0) return 0;
-
-    if (pl->n_cmds > 1) {
-        printf("[parser] pipes not yet supported · running first command only\n");
-    }
-
-    const struct cmd *c = &pl->cmds[0];
-    if (c->argc == 0) return 0;
-
-    /* Redirection-to-file via cat-based shim.                                */
-    /* If the first argv is a sotfs-backed reader (cat/tail/grep) and we have */
-    /* stdout_path, capture its output by re-issuing ORCH_OP_SOTFS_CAT and    */
-    /* writing through ORCH_OP_SOTFS_INSTALL.  Limited to 256 bytes by the     */
-    /* INSTALL payload cap.                                                     */
-    if (c->stdout_path && c->argc >= 2) {
-        const char *cmd0 = c->argv[0];
-        const char *src_path = NULL;
-        const char *pattern = NULL;
-        int is_grep = 0;
-        if (strcmp(cmd0, "cat") == 0 || strcmp(cmd0, "tail") == 0) {
-            src_path = c->argv[1];
-        } else if (strcmp(cmd0, "grep") == 0 && c->argc >= 3) {
-            pattern = c->argv[1];
-            src_path = c->argv[2];
-            is_grep = 1;
-        }
-
-        if (src_path) {
-            /* Read source file via SOTFS_CAT. */
-            orch_sotfs_path_req_t req;
-            memset(&req, 0, sizeof(req));
-            strncpy(req.path, src_path, ORCH_SOTFS_PATH_MAX - 1);
-            size_t nwords = sizeof(req) / sizeof(seL4_Word);
-            seL4_Word *src = (seL4_Word *)&req;
-            for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
-            seL4_MessageInfo_t info =
-                seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-            info = seL4_Call(orch_ep, info);
-
-            orch_sotfs_cat_reply_t reply;
-            memset(&reply, 0, sizeof(reply));
-            size_t rlen    = seL4_MessageInfo_get_length(info);
-            size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
-            if (rlen > rnwords) rlen = rnwords;
-            seL4_Word *dst = (seL4_Word *)&reply;
-            for (size_t i = 0; i < rlen; ++i) dst[i] = seL4_GetMR(i);
-
-            if (reply.rc < 0) {
-                printf("[parser] redir source read failed rc=%d\n", reply.rc);
-                return 1;
-            }
-
-            uint32_t dl = reply.data_len;
-            if (dl >= ORCH_SOTFS_CAT_MAX_BYTES) dl = ORCH_SOTFS_CAT_MAX_BYTES - 1;
-            reply.data[dl] = '\0';
-
-            /* Filter for grep. */
-            char filt[ORCH_SOTFS_INSTALL_CONTENT_MAX];
-            size_t flen = 0;
-            const char *to_write = (const char *)reply.data;
-            size_t to_write_len = dl;
-            if (is_grep) {
-                char *p = (char *)reply.data;
-                while (*p && flen < sizeof(filt) - 1) {
-                    char *nl = strchr(p, '\n');
-                    if (nl) *nl = '\0';
-                    if (strstr(p, pattern)) {
-                        size_t L = strlen(p);
-                        if (flen + L + 1 >= sizeof(filt)) break;
-                        memcpy(filt + flen, p, L);
-                        flen += L;
-                        filt[flen++] = '\n';
-                    }
-                    if (!nl) break;
-                    *nl = '\n';
-                    p = nl + 1;
-                }
-                filt[flen] = '\0';
-                to_write = filt;
-                to_write_len = flen;
-            }
-
-            /* Install into destination path. */
-            orch_sotfs_install_req_t preq;
-            memset(&preq, 0, sizeof(preq));
-            strncpy(preq.path, c->stdout_path, ORCH_SOTFS_PATH_MAX - 1);
-            size_t wlen = to_write_len;
-            if (wlen >= ORCH_SOTFS_INSTALL_CONTENT_MAX)
-                wlen = ORCH_SOTFS_INSTALL_CONTENT_MAX - 1;
-            memcpy(preq.content, to_write, wlen);
-            preq.content_len = (uint32_t)wlen;
-
-            size_t pnw = sizeof(preq) / sizeof(seL4_Word);
-            seL4_Word *psrc = (seL4_Word *)&preq;
-            for (size_t i = 0; i < pnw; ++i) seL4_SetMR(i, psrc[i]);
-            seL4_MessageInfo_t pinfo =
-                seL4_MessageInfo_new(ORCH_OP_SOTFS_INSTALL, 0, 0, pnw);
-            pinfo = seL4_Call(orch_ep, pinfo);
-            seL4_Word rc = seL4_MessageInfo_get_label(pinfo);
-            printf("[parser] redir %s → %s · %zu bytes · rc=%lu\n",
-                   src_path, c->stdout_path, wlen, (unsigned long)rc);
-            return (int)rc;
-        }
-
-        printf("[parser] redirection for command '%s' not yet wired · "
-               "running normally\n", cmd0);
-    }
-
-    /* No redirection (or unhandled) · dispatch first command normally. */
-    return run_argv_via_legacy(orch_ep, c);
-}
-
-/* Rebuild a single line "argv[0] argv[1] ..." and feed back into the
- * legacy strcmp dispatch.  Avoids duplicating dispatch logic. */
-static int run_command(seL4_CPtr orch_ep, const char *line);
-static int run_argv_via_legacy(seL4_CPtr orch_ep, const struct cmd *c)
-{
-    char line[MAX_LINE_LEN];
-    size_t pos = 0;
-    for (int i = 0; i < c->argc; ++i) {
-        const char *w = c->argv[i];
-        size_t wl = strlen(w);
-        if (i > 0) {
-            if (pos + 1 >= sizeof(line)) break;
-            line[pos++] = ' ';
-        }
-        if (pos + wl >= sizeof(line)) break;
-        memcpy(line + pos, w, wl);
-        pos += wl;
-    }
-    line[pos] = '\0';
-    /* Re-enter dispatch · but mark that parser already ran so we don't loop. */
-    static int reentry_guard = 0;
-    if (reentry_guard) return 1;
-    reentry_guard = 1;
-    int rc = run_command(orch_ep, line);
-    reentry_guard = 0;
-    return rc;
-}
-
-/* ------------------------------------------------------------------ */
 /* resolve_op_path · join an operator arg against g_cwd and normalize.  */
 /* Absolute args pass through (normalized); a bare relative token like  */
 /* "dir" becomes "/dir" when cwd="/".  Collapses "." / "" and pops on    */
@@ -4257,37 +3950,18 @@ static int cmd_exec_real(seL4_CPtr orch_ep, const char *line)
 }
 
 /* ------------------------------------------------------------------ */
-/* run_command · tiny line parser + dispatch                          */
+/* Native command dispatch; line preparation lives in execute.c.      */
 /* ------------------------------------------------------------------ */
-static int run_command(seL4_CPtr orch_ep, const char *line)
-{
-    /* === v0.7 · S2 · parser-layer hook ===
-     * Parse pipes / redirection / globs BEFORE the strcmp dispatch.
-     * If the pipeline contains pipes or redirection we execute via
-     * execute_pipeline() and return early.  Otherwise we may rewrite
-     * `line` to the glob-expanded form before falling through.
-     *
-     * `pl` is declared at function scope so `pl.expanded_line` remains
-     * valid for the duration of run_command(). */
-    struct parsed_pipeline pl;
-    /* Guard against parser-driven re-entry · static so it persists across
-     * the recursive call from run_argv_via_legacy(). */
-    static int in_parser = 0;
-    if (!in_parser) {
-        in_parser = 1;
-        int prc = sotshell_parse(line, &pl);
-        in_parser = 0;
-        if (prc == 0 && pl.n_cmds > 0) {
-            if (pl.has_pipes_or_redir) {
-                return execute_pipeline(orch_ep, &pl);
-            }
-            if (pl.has_glob_or_quote && pl.expanded_line[0]) {
-                line = pl.expanded_line;
-                /* fall through to legacy dispatch with rewritten line. */
-            }
-        }
-    }
+static int dispatch_command(seL4_CPtr orch_ep, const char *line);
 
+static int
+run_command(seL4_CPtr orch_ep, const char *line)
+{
+    return sotshell_execute(orch_ep, line, dispatch_command);
+}
+
+static int dispatch_command(seL4_CPtr orch_ep, const char *line)
+{
     /* Extract first token (command name). */
     char cmd[32];
     int i = 0;
@@ -4434,71 +4108,10 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "simreboot") == 0) {
         return cmd_simreboot(orch_ep);
     }
-    if (strcmp(cmd, "systemctl") == 0) {
-        /* β · PR 5 · parse argv inline: rebuild a small argv array from the
-         * raw line for the cmd_systemctl helper.  We split on single spaces ·
-         * names with whitespace are not yet supported (matches systemd unit-
-         * name conventions where spaces would themselves be illegal). */
-        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
-        while (*rest == ' ') rest++;
-        char action_buf[16] = {0};
-        char name_buf[64] = {0};
-        int local_argc = 1;
-        char *local_argv[3] = { (char *)"systemctl", NULL, NULL };
-        if (*rest) {
-            const char *sp = strchr(rest, ' ');
-            size_t alen = sp ? (size_t)(sp - rest) : strlen(rest);
-            if (alen >= sizeof(action_buf)) alen = sizeof(action_buf) - 1;
-            memcpy(action_buf, rest, alen);
-            local_argv[1] = action_buf;
-            local_argc = 2;
-            if (sp) {
-                const char *nm = sp + 1;
-                while (*nm == ' ') nm++;
-                if (*nm) {
-                    size_t nlen = strlen(nm);
-                    if (nlen >= sizeof(name_buf)) nlen = sizeof(name_buf) - 1;
-                    memcpy(name_buf, nm, nlen);
-                    local_argv[2] = name_buf;
-                    local_argc = 3;
-                }
-            }
-        }
-        return cmd_systemctl(local_argc, local_argv);
-    }
-    if (strcmp(cmd, "cron") == 0) {
-        /* β · PR 9 · parse argv inline · same single-space split pattern
-         * used for systemctl above.  Two args max (action + optional timer
-         * name).  Operator-driven verb · NOT in demo_commands so the
-         * smoke gate stays MANUAL (the operator types `cron list` or
-         * `cron now <timer>` from interactive sotShell). */
-        const char *rest = (line[i] == ' ') ? line + i + 1 : "";
-        while (*rest == ' ') rest++;
-        char action_buf[16] = {0};
-        char name_buf[64] = {0};
-        int local_argc = 1;
-        char *local_argv[3] = { (char *)"cron", NULL, NULL };
-        if (*rest) {
-            const char *sp = strchr(rest, ' ');
-            size_t alen = sp ? (size_t)(sp - rest) : strlen(rest);
-            if (alen >= sizeof(action_buf)) alen = sizeof(action_buf) - 1;
-            memcpy(action_buf, rest, alen);
-            local_argv[1] = action_buf;
-            local_argc = 2;
-            if (sp) {
-                const char *nm = sp + 1;
-                while (*nm == ' ') nm++;
-                if (*nm) {
-                    size_t nlen = strlen(nm);
-                    if (nlen >= sizeof(name_buf)) nlen = sizeof(name_buf) - 1;
-                    memcpy(name_buf, nm, nlen);
-                    local_argv[2] = name_buf;
-                    local_argc = 3;
-                }
-            }
-        }
-        return cmd_cron(local_argc, local_argv);
-    }
+    int service_status;
+    const char *service_args = (line[i] == ' ') ? line + i + 1 : "";
+    if (sotshell_services_dispatch(cmd, service_args, &service_status))
+        return service_status;
     if (strcmp(cmd, "tpm-pcrs") == 0) {
         return cmd_tpm_pcrs(orch_ep);
     }
@@ -4933,22 +4546,11 @@ main(int argc, char *argv[])
 	/* Root delegates two single-port UART capabilities. */
 	seL4_CPtr data_cap = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
 	seL4_CPtr lsr_cap = (argc > 5) ? (seL4_CPtr)atol(argv[5]) : 0;
-	/* β · PR 5 · argv[3] = sotinit listen EP slot (0 if root did not
-     * pre-spawn sotinit or the forward mint failed).  cmd_systemctl
-     * short-circuits with a "not available" message when 0. */
-	if (argc > 3) {
-		g_sotinit_ep_slot = (seL4_CPtr)atol(argv[3]);
-	}
-	/* β · PR 9 · argv[4] = sotcron listen EP slot (0 if root did not
-     * pre-spawn sotcron or the forward mint failed).  cmd_cron
-     * short-circuits with a "not available" message when 0.  Minted
-     * BADGED with BADGE_SOTCRON_OPERATOR so sotcron's NBRecv drain
-     * sees a non-zero badge on operator queries. */
-	if (argc > 4) {
-		g_sotcron_ep_slot = (seL4_CPtr)atol(argv[4]);
-	}
-	/* Parser uses the endpoint for glob expansion; console owns transport. */
-	g_parser_orch_ep = orch_ep;
+	/* Missing services keep zero slots; cron retains its operator badge. */
+	seL4_CPtr init_ep = (argc > 3) ? (seL4_CPtr)atol(argv[3]) : 0;
+	seL4_CPtr cron_ep = (argc > 4) ? (seL4_CPtr)atol(argv[4]) : 0;
+	sotshell_services_init(init_ep, cron_ep);
+	sotshell_parser_init(orch_ep);
 	sotshell_console_init(orch_ep, data_cap, lsr_cap);
 
 	printf("\n");
