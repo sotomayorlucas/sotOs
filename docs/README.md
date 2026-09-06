@@ -11,6 +11,7 @@ describen su propio corte de código y entorno.
 | Ver qué está validado ahora | [Estado actual](status/current.md) |
 | Entender componentes y fronteras | [Arquitectura](architecture/00-overview.md), [amenazas](architecture/01-threat-model.md), [dependencias IPC](ipc-dependency-audit.md) |
 | Encontrar código y herramientas | [Mapa del repositorio](reference/repository-layout.md) |
+| Encontrar pruebas host | [Carpetas, comandos y alcance](../tests/host/README.md) |
 | Aplicar el estilo de código | [Convenciones y formateador](development/style.md) |
 | Entender sotShell | [Módulos de la consola](../src/sotshell/README.md) |
 | Entender LucAs | [Lectura del subsistema](../src/lucas/README.md) |

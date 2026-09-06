@@ -4,7 +4,13 @@ Fecha de inicio: 2026-09-05. El propietario autorizó ejecutar el
 [plan](../plans/repository-cleanup.md); [ADR-0008](../decisions/0008-repository-structure-and-style.md)
 queda aceptado. Aceptación y finalización son estados diferentes.
 
-Última entrega: [núcleo de sotnano en C](../evidence/refactor-editor-2026-09-06.md).
+Última entrega: [organización de pruebas y temporales](../evidence/organize-tree-2026-09-06.md).
+Se agrupan 37 pruebas Python bajo `tests/host/`, manteniendo sus recetas
+`just test-*`, y se registran las rutas anteriores. Los temporales de trabajos
+cerrados se archivan con hashes antes de retirarlos; fuentes, entregables y
+evidencia conservan su política. Este avance de R4 no inicia R7 ni cierra R0.
+
+Última entrega C: [núcleo de sotnano](../evidence/refactor-editor-2026-09-06.md).
 Buffer, edición y terminal quedan separados de la sesión IPC. La búsqueda y
 el recorrido de líneas se comparten; los parámetros ANSI largos se saturan
 sin overflow. Build y 50/50 suites host aprobados, incluidas 17 pruebas de
@@ -24,7 +30,7 @@ y mantiene pendientes otras familias del repositorio.
 | R1 | Preparación implementada | Inventario repetible, categorías/destinos, comprobación de rutas y política de retención |
 | R2 | Piloto implementado y validado | Guía C, clang-format 18.1.8, alcance explícito, catálogo e historial con pruebas de módulos reales |
 | R3 | Navegación y primera migración implementadas | Guías en development/operations, capturas en assets y paper principal/archivo en papers; 32 traslados con manifiesto |
-| R4 | Escenarios y ocho consumidores del runner validados | Combo, gates y campañas comparten supervisión y evidencia; otros consumidores y mudanzas pendientes |
+| R4 | Ocho consumidores del runner y 37 pruebas host organizadas | Recetas de tests conservadas; gates operativos y otros consumidores todavía pendientes de mudanza; dos tests adicionales con deuda previa registrada |
 | R5 | Pendiente | Clasificación completa de fixtures/ports y empaquetado |
 | R6 | Revisión C implementada; aceptación integral pendiente | Main en 316 líneas; comandos, entrada y editor separados, 43 archivos C/headers con estilo; combo del ELF vigente INCONCLUSIVE |
 | R7–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |

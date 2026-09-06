@@ -1,10 +1,12 @@
 # Plan de refactorización y orden del repositorio
 
 **Estado:** en ejecución; inventario, navegación y piloto R2 implementados;
-escenarios y ocho consumidores del runner común disponibles en R4. R6 separa
+escenarios, ocho consumidores del runner común y 37 pruebas host organizadas
+en R4. R6 separa
 catálogo, transporte, sesión del editor, ejecución, spawn y comandos por dominio;
 main conserva arranque y bucles; despacho, ayuda y Tab comparten el catálogo
-de comandos. Parser, glob y readline tienen helpers y contratos revisados.
+de comandos. Parser, glob, readline y núcleo del editor tienen helpers y
+contratos revisados; la aceptación integral de R6 mantiene pendiente el combo.
 R3 incorpora 32 traslados
 documentales.
 **Fecha del inventario:** 2026-09-05.
@@ -455,8 +457,9 @@ R1 ya dispone de inventario repetible, clasificación y búsqueda de referencias
 R2 dispone de una guía y formateador fijado, con el catálogo de demos y el
 historial de sotShell como piloto. R4 sustituye las inserciones temporales por
 escenarios de build con equivalencia comprobada; ocho gates comparten ahora
-supervisión, cierre de procesos y retención de evidencia. Su adopción restante
-y las mudanzas de herramientas siguen pendientes.
+supervisión, cierre de procesos y retención de evidencia. Las 37 pruebas Python
+dispersas se agrupan bajo `tests/host/`, con recetas y resultados conservados.
+Su adopción restante y las mudanzas de herramientas operativas siguen pendientes.
 R6 ya separa transporte, ejecución, spawn y comandos de todos los dominios.
 Despacho, ayuda y completion comparten los nombres y alias; parser, glob y
 readline tienen contratos y pruebas del conjunto real. El núcleo del editor

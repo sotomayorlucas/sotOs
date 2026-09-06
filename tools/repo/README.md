@@ -8,7 +8,7 @@ raíces locales permitidas. No mueve, elimina ni formatea archivos.
 python3 tools/repo/inventory.py --check
 python3 tools/repo/inventory.py --json > evidence/repository-inventory.json
 python3 tools/repo/inventory.py --json --references src/sotshell/main.c
-python3 tools/repo/test_inventory.py
+python3 tests/host/repository/test_inventory.py
 ```
 
 `--check` falla ante clasificación faltante, rutas no portables, colisiones por
@@ -40,6 +40,6 @@ alcance a partir de un recorrido global. `just format-check` es de sólo lectura
 `just format` aplica el resultado. Instalación y reglas:
 [guía de estilo](../../docs/development/style.md).
 
-`test_format.py` comprueba rechazo de imports/rutas ajenas, redirects y fallos
+[`test_format.py`](../../tests/host/repository/test_format.py) comprueba rechazo de imports/rutas ajenas, redirects y fallos
 de herramienta antes de escribir. Las pruebas del módulo productivo viven en
 `tests/host/sotshell/` y se ejecutan con `just test-sotshell-unit`.

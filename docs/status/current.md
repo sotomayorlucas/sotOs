@@ -38,6 +38,14 @@ los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
 
 ## Trabajo de organización
 
+La organización host agrupa 37 pruebas Python bajo `tests/host/`, con nombres
+de recetas `just` conservados y un mapa de rutas anteriores. Se archivan los
+temporales de refactors cerrados antes de retirarlos. La comparación de las
+pruebas trasladadas conserva 35 aprobadas y dos fallos previos fuera de la
+batería general: el preflight KVM espera un launcher anterior y el test del
+corpus T3 espera un conteo viejo. No son nuevos fallos del guest ni se ocultan
+como pruebas pasadas. [Reporte de organización](../evidence/organize-tree-2026-09-06.md).
+
 El tramo vigente separa el núcleo de sotnano en buffer, edición y terminal,
 con sesión IPC propia y contratos de límites/undo. Corrige el overflow de
 parámetros ANSI largos. Build y **50/50 suites host** pasan, incluidas 17 pruebas

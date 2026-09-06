@@ -3919,7 +3919,7 @@ encontraba: el empalme del serial le habia pegado el prefijo a otra linea. Casi
 concluyo que la via formal tampoco corria. Los greps del gate ahora anclan en la
 parte del medio, sin el `[tag]`, que es la que sobrevive al empalme.
 
-*Sobre el linter.* `tools/test_gate_markers.py` no agarro esto porque chequea
+*Sobre el linter.* `tests/host/repository/test_gate_markers.py` no agarro esto porque chequea
 tags `[foo]` y `[sotctl]` si existe — la **frase** `native spawn rc=0` es lo que
 no. Limitacion conocida: el linter valida marcadores, no frases.
 

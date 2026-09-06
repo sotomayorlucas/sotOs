@@ -77,7 +77,7 @@ for u in test-tls13-unit; do
     if just "$u" >>"$REPORT" 2>&1; then say "  PASS · just $u"; RESULT[$u]="PASS";
     else say "  FAIL · just $u"; RESULT[$u]="FAIL"; hard_fail=1; fi
 done
-if python3 tools/test_ja3s.py >>"$REPORT" 2>&1; then say "  PASS · test_ja3s.py (1.2 fingerprint)"; RESULT[ja3s_unit]="PASS";
+if python3 tests/host/fingerprints/test_ja3s.py >>"$REPORT" 2>&1; then say "  PASS · test_ja3s.py (1.2 fingerprint)"; RESULT[ja3s_unit]="PASS";
 else say "  FAIL · test_ja3s.py"; RESULT[ja3s_unit]="FAIL"; hard_fail=1; fi
 say ""
 

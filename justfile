@@ -49,7 +49,7 @@ repo-check:
     python3 tools/repo/inventory.py --check
 
 test-repo-inventory:
-    python3 tools/repo/test_inventory.py
+    python3 tests/host/repository/test_inventory.py
 
 # Only files adopted in tools/repo/format-scope.txt; exact tool version required.
 format-check:
@@ -59,7 +59,7 @@ format:
     python3 tools/repo/format.py --write
 
 test-repo-format:
-    python3 tools/repo/test_format.py
+    python3 tests/host/repository/test_format.py
 
 test-sotshell-unit:
     python3 tests/host/sotshell/run_tests.py
@@ -992,7 +992,7 @@ smoke:
 # stdlib-Python set.  It deliberately omits suites with external
 # prerequisites — test-tls13-unit (needs a built libbearssl.a plus the Python
 # `cryptography` package), test-sntrup761-unit (-lcrypto), the KVM preflight,
-# and the tools/test_*_artifact.py doc-linters, which the gate inventory
+# and the tests/host/evidence/test_*_artifact.py doc-linters, which the gate inventory
 # should reconsider on their own merits.  Grow the list as those are wired.
 test:
     set +e; failed=""; pass=0; total=0; \
@@ -1188,7 +1188,7 @@ test-tls13-unit:
 # subdirs + symlink LNK targets + determinism.  Pure host (scratch image in
 # a tempdir) — no boot, no QEMU, never touches build/images/sotfs.img.
 test-sysroot-pack:
-    python3 tools/sysroot-pack-test.py
+    python3 tests/host/packaging/test_sysroot_pack.py
 
 # v2-vfs · host unit test for the sysroot LNK runtime: bounded symlink follow
 # (-ELOOP at the bound), relative/absolute target join, O_NOFOLLOW link
@@ -1252,51 +1252,51 @@ test-symlink-table-unit:
 
 # host gate · BB-003 readlinkat must not regress to proc-exe-only stub behavior
 test-lucas-readlinkat:
-    python3 tools/test_lucas_readlinkat.py
+    python3 tests/host/source/test_lucas_readlinkat.py
 
 # host gate · leak gates must classify missing KVM as BLOCKED, not FAIL
 test-leak-gates-kvm-preflight:
-    python3 tools/test_leak_gates_kvm_preflight.py
+    python3 tests/host/source/test_leak_gates_kvm_preflight.py
 
 # host gate · parked SaveCaller reply caps must use one cleanup helper
 test-sotbox-reply-cap-cleanup:
-    python3 tools/test_sotbox_reply_cap_cleanup.py
+    python3 tests/host/source/test_sotbox_reply_cap_cleanup.py
 
 # host gate · operator lifecycle status must name every sotbox_state_t value
 test-sotbox-state-labels:
-    python3 tools/test_sotbox_state_labels.py
+    python3 tests/host/source/test_sotbox_state_labels.py
 
 # host gate · ORCH_OP_QUERY_STATUS replies must be compact and centralized
 test-sotbox-status-snapshot:
-    python3 tools/test_sotbox_status_snapshot.py
+    python3 tests/host/source/test_sotbox_status_snapshot.py
 
 # host gate · operator status must include minimal per-sotbox resource counters
 test-sotbox-resource-status:
-    python3 tools/test_sotbox_resource_status.py
+    python3 tests/host/source/test_sotbox_resource_status.py
 
 # host gate · critical orch lifecycle transitions must emit sottrace state events
 test-sotbox-lifecycle-trace:
-    python3 tools/test_sotbox_lifecycle_trace.py
+    python3 tests/host/source/test_sotbox_lifecycle_trace.py
 
 # host gate · LucAs wait/resume lifecycle paths must use sotbox_set_state
 test-sotbox-lifecycle-coverage:
-    python3 tools/test_sotbox_lifecycle_coverage.py
+    python3 tests/host/source/test_sotbox_lifecycle_coverage.py
 
 # host gate · Operability Phase A slice 1 containment/resource source checks
 test-operability-phase-a-source:
-    python3 tools/test_operability_phase_a_source.py
+    python3 tests/host/source/test_operability_phase_a_source.py
 
 # host gate · Operability Phase A IPC dependency audit is present and structured
 test-ipc-dependency-audit:
-    python3 tools/test_ipc_dependency_audit.py
+    python3 tests/host/source/test_ipc_dependency_audit.py
 
 # host gate · hostile attacker egress is opt-in and self-tests restore default deny
 test-egress-default-policy:
-    python3 tools/test_egress_default_policy.py
+    python3 tests/host/source/test_egress_default_policy.py
 
 # host gate · Tier-2 /etc/shadow bait must be classifiable as canary evidence
 test-canary-shadow-classification:
-    python3 tools/test_canary_shadow_classification.py
+    python3 tests/host/source/test_canary_shadow_classification.py
 
 # host gate · retained SSH attacker-path escape-deny evidence is present
 # Doc gate · every gate a CURRENT document cites must exist.
@@ -1334,46 +1334,46 @@ serial-absent LOG +NEEDLES:
 
 # Host regressions for serial reconstruction and process exit delivery.
 test-serial-normalize:
-    python3 tools/test_serial_normalize.py
+    python3 tests/host/serial/test_serial_normalize.py
 
 test-serial-positive:
-    python3 tools/test_serial_positive.py
+    python3 tests/host/serial/test_serial_positive.py
 
 test-demo-ssh-evidence:
-    python3 tools/test_demo_ssh_evidence.py
+    python3 tests/host/serial/test_demo_ssh_evidence.py
 
 test-ls-churn-workload:
-    python3 tools/test_ls_churn_workload.py
+    python3 tests/host/source/test_ls_churn_workload.py
 
 test-wait4-reap:
-    python3 tools/test_wait4_reap.py
+    python3 tests/host/source/test_wait4_reap.py
 
 test-mmap-watermark:
-    python3 tools/test_mmap_watermark.py
+    python3 tests/host/source/test_mmap_watermark.py
 
 test-virtio-blk-completion:
-    python3 tools/test_virtio_blk_completion.py
+    python3 tests/host/source/test_virtio_blk_completion.py
 
 test-udp-fixture:
-    python3 tools/test_udp_fixture.py
+    python3 tests/host/source/test_udp_fixture.py
 
 # host gate · the absence checks must stay sound against a torn serial log
 test-serial-absent:
-    python3 tools/test_serial_absent.py
+    python3 tests/host/serial/test_serial_absent.py
 
 # host gate · the forensic ring's integrity chain must detect alteration,
 # reordering and loss -- not merely be a checksum of the bytes it saw
 test-sottrace-chain:
-    python3 tools/test_sottrace_chain.py
+    python3 tests/host/source/test_sottrace_chain.py
 
 test-doc-gate-refs:
-    python3 tools/test_doc_gate_refs.py
+    python3 tests/host/repository/test_doc_gate_refs.py
 
 test-doc-syscall-count:
-    python3 tools/test_doc_syscall_count.py
+    python3 tests/host/repository/test_doc_syscall_count.py
 
 test-gate-markers:
-    python3 tools/test_gate_markers.py
+    python3 tests/host/repository/test_gate_markers.py
 
 # Los dos gates de SSH estaban citados como evidencia en
 # docs/v1.0-compatibility-matrix.md ("Supported") y en docs/gate-inventory.md,
@@ -1409,27 +1409,27 @@ gate-reachability:
     python3 tools/gate-reachability.py
 
 test-escape-deny-artifact:
-    python3 tools/test_escape_deny_artifact.py
+    python3 tests/host/evidence/test_escape_deny_artifact.py
 
 # host gate · retained real busybox-over-SSH evidence is present
 test-ssh-busybox-artifact:
-    python3 tools/test_ssh_busybox_artifact.py
+    python3 tests/host/evidence/test_ssh_busybox_artifact.py
 
 # host gate · retained attacker CPython canary evidence is present
 test-python-canary-artifact:
-    python3 tools/test_python_canary_artifact.py
+    python3 tests/host/evidence/test_python_canary_artifact.py
 
 # host gate · focused single-operation reclaim evidence is retained
 test-reap-resource-artifact:
-    python3 tools/test_reap_resource_artifact.py
+    python3 tests/host/evidence/test_reap_resource_artifact.py
 
 # host gate · T2 same-path TCP/IP SYN-ACK concordance (sotOs vs real Alpine 3.20) is retained
 test-tcpfp-concordance-artifact:
-    python3 tools/test_tcpfp_concordance_artifact.py
+    python3 tests/host/evidence/test_tcpfp_concordance_artifact.py
 
 # host gate · T3 shell-recon divergence map (sotOs honey vs real Alpine 3.20) is retained
 test-t3-recon-artifact:
-    python3 tools/test_t3_recon_artifact.py
+    python3 tests/host/evidence/test_t3_recon_artifact.py
 
 # host KAT · vendored OpenSSH sntrup761 KEM self-consistency (SSH HASSH arc · phase A)
 test-sntrup761-unit:

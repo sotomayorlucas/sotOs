@@ -15,7 +15,7 @@ módulos ya trasladados.
 | `src/wayland-*` | Compositor y clientes de demostración | Protocolo, render y buffers |
 | `include/` | Interfaces compartidas | Inventariar consumidores antes de mover o privatizar |
 | `src/test/` | Mezcla actual de tests host, programas guest y paquetes | Separar por el manifiesto; no formatear todos sus headers/bibliotecas |
-| `tests/`, `tools/test_*` | Pruebas host | Algunas extraen C textual y necesitan estabilizarse antes del formato |
+| `tests/host/` | Pruebas host agrupadas por función | [Mapa y comandos](../../tests/host/README.md); algunas extraen C textual y aún necesitan estabilizarse |
 | `src/bench/`, `tools/eval/` | Workloads y campañas | Conservar protocolo y metadatos de resultados |
 | `tools/`, `scripts/` | Build, runners, gates y análisis | Entradas actuales estables durante las mudanzas |
 | `src/bearssl`, `src/net-synth/sntrup761` | Código importado/adaptadores | Excluido del formato de código propio |
@@ -30,6 +30,13 @@ principal, en `docs/papers/overview/`, y sus borradores previos en
 `docs/papers/archive/`. El [manifiesto de 32 traslados](relocations-2026-09-06.json)
 registra rutas y hashes previos; las imágenes, grabaciones y borradores
 archivados mantienen esos mismos bytes.
+
+Las 37 pruebas Python antes dispersas en `tools/` y `tools/repo/` viven ahora
+en `tests/host/{serial,fingerprints,evidence,source,repository,packaging}/`.
+Las recetas `just test-*` conservan sus nombres. El
+[mapa de pruebas trasladadas](relocations-host-tests-2026-09-06.json) identifica
+origen, destino y hashes para resolver menciones históricas. Los gates Bash y
+las implementaciones productivas todavía mantienen sus entradas operativas.
 
 ## Inventario y mapa de destinos
 
@@ -61,3 +68,10 @@ y pruebas al cambiar rutas.
 `repo-check` avisa si aparece una raíz local desconocida. Su salida no elimina
 nada ni recomienda quitarla sin conocer su origen. Las dependencias y los
 enlaces de bootstrap tienen ubicaciones reconocidas; no se mueven por estética.
+
+Los scripts temporales de trabajos cerrados se retiran por lista exacta después
+de guardar un ZIP y verificar cada entrada contra su hash. Las cachés Python
+del código host propio son regenerables; quedan excluidas dependencias,
+entornos virtuales, imágenes guest, PDF y evidencia retenida. El
+[reporte de esta limpieza](../evidence/organize-tree-2026-09-06.md) identifica
+el archivo de recuperación y qué se retiró realmente.

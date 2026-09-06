@@ -108,7 +108,7 @@ say ""
 # host unit suites (deterministic, no QEMU)
 say "---------- host unit suites (deterministic, no QEMU) ----------"
 if just test-tls13-unit >>"$REPORT" 2>&1; then say "  PASS · just test-tls13-unit"; RESULT[tls13_unit]="PASS"; else say "  FAIL · just test-tls13-unit"; RESULT[tls13_unit]="FAIL"; hard_fail=1; fi
-if python3 tools/test_ja3s.py >>"$REPORT" 2>&1; then say "  PASS · test_ja3s.py (JA3S 1.2 byte-exact)"; RESULT[ja3s_unit]="PASS"; else say "  FAIL · test_ja3s.py"; RESULT[ja3s_unit]="FAIL"; hard_fail=1; fi
+if python3 tests/host/fingerprints/test_ja3s.py >>"$REPORT" 2>&1; then say "  PASS · test_ja3s.py (JA3S 1.2 byte-exact)"; RESULT[ja3s_unit]="PASS"; else say "  FAIL · test_ja3s.py"; RESULT[ja3s_unit]="FAIL"; hard_fail=1; fi
 say ""
 
 # ---- composite cross-cutting invariant: NO abnormal fault anywhere (endures) ----

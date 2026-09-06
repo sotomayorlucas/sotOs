@@ -4,7 +4,7 @@
 WHY THIS EXISTS
     docs/known-gaps.md dice "53 de 96 gates no tienen receta en el justfile".
     Ese numero se conto a mano una vez y nadie lo recalcula, que es la misma
-    forma de error que el par 205/194 (ver tools/test_doc_syscall_count.py).
+    forma de error que el par 205/194 (ver tests/host/repository/test_doc_syscall_count.py).
 
     Y contar "sale el nombre en el justfile" da un numero equivocado en los dos
     sentidos.  Un gate puede no aparecer en el justfile y aun asi ser
