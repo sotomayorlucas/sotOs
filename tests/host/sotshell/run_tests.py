@@ -64,6 +64,21 @@ def decode_catalog(data):
 
 
 class ShellModulesTest(unittest.TestCase):
+    def test_editor_core(self):
+        baseline = json.loads((HERE / "legacy-editor.json").read_text())
+        with tempfile.TemporaryDirectory(prefix="sotos-editor-") as temp:
+            binary = Path(temp) / "editor"
+            compile_native([SOURCE / (name + ".c") for name in
+                            ("sotnano", "sotnano_buffer", "sotnano_terminal")]
+                           + [HERE / "editor_core_test.c"], binary)
+            for case in baseline["cases"]:
+                with self.subTest(args=case["args"]):
+                    output = run([str(binary), *map(str, case["args"])])
+                    self.assertEqual(hashlib.sha256(output).hexdigest(), case["sha256"])
+            for response in ["\x1b[" + "9" * 30 + ";80R", "\x1b[24;" + "9" * 30 + "R"]:
+                output = run([str(binary), "probe", "", "0", "", response.encode().hex()])
+                self.assertIn(b"@PROBE rows=24 cols=80", output)
+
     def test_input_modules(self):
         baseline = json.loads((HERE / "legacy-input.json").read_text())
         sources = [SOURCE / (name + ".c") for name in
@@ -240,7 +255,8 @@ class ShellModulesTest(unittest.TestCase):
     def test_editor_session(self):
         with tempfile.TemporaryDirectory(prefix="sotos-editor-") as temp:
             binary = Path(temp) / "editor"
-            compile_native([SOURCE / "sotnano.c", SOURCE / "sotnano_session.c",
+            compile_native([SOURCE / "sotnano.c", SOURCE / "sotnano_buffer.c",
+                            SOURCE / "sotnano_terminal.c", SOURCE / "sotnano_session.c",
                             HERE / "editor_session_test.c"], binary)
             self.assertIn(b"editor session: PASS", run([str(binary)]))
 

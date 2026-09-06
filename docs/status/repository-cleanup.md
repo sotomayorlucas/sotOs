@@ -4,14 +4,15 @@ Fecha de inicio: 2026-09-05. El propietario autorizó ejecutar el
 [plan](../plans/repository-cleanup.md); [ADR-0008](../decisions/0008-repository-structure-and-style.md)
 queda aceptado. Aceptación y finalización son estados diferentes.
 
-Última entrega: [parser, glob y readline en C](../evidence/refactor-input-2026-09-06.md).
-Se separan reconocimiento, expansión y operaciones de edición; glob usa pila
-constante y acota los nombres del VFS. Build y 50/50 suites host aprobados,
-incluidas 16 pruebas de sotShell,
-con 548 trazas de referencia y 28 comandos QEMU por binario de observaciones
-iguales. El combo nuevo es INCONCLUSIVE por la cadena cruda y LIVE incompletos;
-el PASS del ELF anterior conserva su alcance. Main sigue en 316 líneas.
-R6 continúa con el núcleo del editor.
+Última entrega: [núcleo de sotnano en C](../evidence/refactor-editor-2026-09-06.md).
+Buffer, edición y terminal quedan separados de la sesión IPC. La búsqueda y
+el recorrido de líneas se comparten; los parámetros ANSI largos se saturan
+sin overflow. Build y 50/50 suites host aprobados, incluidas 17 pruebas de
+sotShell, con 202 referencias del editor y 32 intercambios QEMU por binario
+de observaciones iguales. Los 43 archivos C/headers de sotShell tienen estilo
+adoptado. El combo nuevo es INCONCLUSIVE por cadena cruda y LIVE incompletos;
+los PASS anteriores conservan sus hashes. Main sigue en 316 líneas.
+R6 completa la revisión C, con aceptación integral pendiente del combo serial.
 R3 conserva los 32 traslados previos
 y mantiene pendientes otras familias del repositorio.
 
@@ -25,7 +26,7 @@ y mantiene pendientes otras familias del repositorio.
 | R3 | Navegación y primera migración implementadas | Guías en development/operations, capturas en assets y paper principal/archivo en papers; 32 traslados con manifiesto |
 | R4 | Escenarios y ocho consumidores del runner validados | Combo, gates y campañas comparten supervisión y evidencia; otros consumidores y mudanzas pendientes |
 | R5 | Pendiente | Clasificación completa de fixtures/ports y empaquetado |
-| R6 | Composición, comandos y módulos de entrada refactorizados | Main en 316 líneas; catálogo común y corpus del parser/glob/readline; falta núcleo del editor |
+| R6 | Revisión C implementada; aceptación integral pendiente | Main en 316 líneas; comandos, entrada y editor separados, 43 archivos C/headers con estilo; combo del ELF vigente INCONCLUSIVE |
 | R7–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |
 
 La continuación solicitada permite el piloto independiente descrito en el

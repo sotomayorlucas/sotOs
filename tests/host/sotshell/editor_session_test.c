@@ -140,6 +140,16 @@ main(void)
 	file_size = 0;
 	session("\033[24;80R\033[200~paste\033[201~\032\017\030");
 	assert(file_size == 0 && writes == 1);
+	/* Oversized CSI numbers remain unrecognized, without integer overflow. */
+	file_size = 0;
+	session("\033[24;80R\033[999999999999999999999999999999~x\017\030");
+	assert(file_size == 1 && file_data[0] == 'x' && writes == 1);
+
+	/* Search, end-of-line movement and undo before a save use the same core. */
+	memcpy(file_data, "one\ntwo\nthree", 13);
+	file_size = 13;
+	session("\033[24;80R\027two\n\033[F!\032?\017\030");
+	assert(file_size == 14 && !memcmp(file_data, "one\ntwo?\nthree", 14));
 	puts("editor session: PASS");
 	return 0;
 }

@@ -1,10 +1,10 @@
 # Estilo del código propio
 
 Convención adoptada por [ADR-0008](../decisions/0008-repository-structure-and-style.md).
-El alcance adoptado comprende catálogo, historial, transporte, sesión del
-editor, ejecución, main, spawn, router, completion, parser, glob, readline y
-todos los grupos commands_* de sotShell, con sus pruebas C. El resto del árbol
-se incorpora por módulos revisados.
+El alcance adoptado comprende los 43 archivos C y headers propios de sotShell,
+incluido el núcleo del editor, más sus pruebas C: 60 archivos en total. El resto
+del árbol se incorpora por módulos revisados; esta cobertura no se extiende al
+orquestador, LucAs ni a dependencias importadas.
 
 ## C
 

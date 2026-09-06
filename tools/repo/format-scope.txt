@@ -53,3 +53,9 @@ src/sotshell/glob.h
 src/sotshell/readline.c
 src/sotshell/readline.h
 tests/host/sotshell/input_test.c
+src/sotshell/sotnano.c
+src/sotshell/sotnano.h
+src/sotshell/sotnano_buffer.c
+src/sotshell/sotnano_terminal.c
+src/sotshell/sotnano_internal.h
+tests/host/sotshell/editor_core_test.c

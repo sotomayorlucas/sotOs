@@ -26,7 +26,10 @@ Linux lo hacen dentro de un sotBox, con la política indicada por cada handler.
 | `completion.c`, `completion.h` | Comandos sugeridos y consulta de rutas al VFS |
 | `parser.c`, `parser.h` | Tokenización y representación de comandos/redirecciones |
 | `glob.c`, `glob.h` | Expansión de patrones consultando el VFS |
-| `sotnano.c`, `sotnano.h` | Gap buffer, movimiento, render, búsqueda y edición/undo |
+| `sotnano.c`, `sotnano.h` | Contratos públicos, movimiento, búsqueda, clipboard y edición/undo |
+| `sotnano_buffer.c` | Gap buffer de capacidad fija y correspondencia entre offsets y líneas; sin I/O ni asignación |
+| `sotnano_terminal.c` | Render ANSI, prompt de búsqueda y consulta de tamaño de terminal |
+| `sotnano_internal.h` | Helpers compartidos del editor; no es API de la consola ni protocolo IPC |
 | `sotnano_session.c` | Sesión del editor: carga/guardado por IPC, teclas y estado de guardado |
 
 ## Contrato de ejecución y comandos de servicios
@@ -250,6 +253,48 @@ UART ausente/parcial, errores de lectura, prioridad, F12, chunks/padding y
 conservación de registros; también carga/guardado, fallo/reintento, archivos
 vacíos, ENOENT y undo de pegado. No prueban el render del servidor gráfico.
 
+## Núcleo del editor
+
+El buffer contiene hasta 8.192 bytes; el hueco representa también el cursor.
+Inicializarlo restablece posiciones, sin borrar el almacenamiento. Las lecturas
+usan offsets lógicos válidos y la serialización copia bytes contados, sin NUL.
+Las coordenadas son líneas y columnas de bytes, no celdas Unicode. Sólo `\n`
+inicia una línea; tabs y otros bytes de control conservan su salida literal.
+
+El render reserva dos filas para título/estado, cuenta las líneas una vez por
+cuadro y recorre las filas visibles en orden. Recorta líneas largas con `>`.
+La consulta ANSI acepta 4–200 filas y 20–400 columnas, con fallback 24×80.
+Los parámetros decimales demasiado largos se saturan antes de desbordar `int`;
+el mismo helper protege las secuencias CSI de la sesión. La consulta conserva
+el plazo de 20.000 polls inactivos consecutivos: entrada continua puede
+prolongarla y fragmentos malformados no reinician los acumuladores numéricos.
+
+Clipboard, búsqueda y undo tienen almacenamiento privado para un solo editor
+activo. Entrar en una sesión reinicia undo; clipboard y búsqueda conservan su
+duración de proceso. Cortar copia la línea sin su newline y elimina ambos si
+existe newline. Pegar siempre intenta añadir un newline, incluso con clipboard
+vacío, y puede insertar parcialmente al alcanzar la capacidad.
+
+Undo conserva ocho snapshots completos, descarta el más antiguo al llenarse
+y no mantiene redo. El primer intento de edición abre un lote, incluso si el
+buffer lleno impide insertar. Enter inicia otro lote salvo durante bracketed
+paste; movimiento/búsqueda/guardado cierran el lote desde la sesión. Restaurar
+marca el buffer modificado aunque coincida con el último archivo guardado.
+Los helpers directos de movimiento/cut/uncut no toman snapshots.
+
+La búsqueda comienza después del cursor y luego recorre el prefijo terminado
+un byte después de éste; no encuentra coincidencias que crucen ese límite.
+Cancelar, confirmar una búsqueda vacía o no encontrarla conserva la posición.
+Moverse horizontalmente usa sólo el signo del desplazamiento; una línea corta
+no conserva la columna preferida al mover verticalmente.
+
+`legacy-editor.json` congela 202 trazas anteriores de estado y salida ANSI.
+Incluye un modelo independiente de texto plano con 12.000 operaciones sobre
+el gap buffer. La sesión añade carga/guardado por el IPC productivo, errores,
+búsqueda, undo y parámetros CSI largos. El
+[reporte del editor](../../docs/evidence/refactor-editor-2026-09-06.md) conserva
+los ensayos interactivos de ambos binarios y distingue el resultado del combo.
+
 ## Contrato del guion
 
 `sotshell_demo_count()` incluye los slots deshabilitados. El bucle consulta
@@ -301,10 +346,9 @@ con los siete prefijos históricos, cambios incrementales Ninja/Make, navegació
 duplicados, wraparound y límites de buffers. No extraen
 funciones con regex ni simulan que una prueba host es un arranque FULL.
 
-El alcance de [estilo](../../docs/development/style.md) abarca `main`, catálogos,
-historial, transporte, sesión del editor, ejecución, spawn y todos los módulos
-`commands_*`, router, completion, parser, glob y readline. El núcleo del editor
-conserva su formato hasta su lote.
+El alcance de [estilo](../../docs/development/style.md) abarca los 43 archivos
+C y headers propios de sotShell, incluido el núcleo del editor, y sus pruebas
+C: 60 archivos en total.
 El [plan](../../docs/plans/repository-cleanup.md)
 y su [estado](../../docs/status/repository-cleanup.md) registran lo que falta
 del piloto y la adopción posterior en otros componentes del sistema.

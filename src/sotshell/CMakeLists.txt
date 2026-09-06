@@ -19,7 +19,9 @@ add_executable(sotOs-shell
     completion.c
     parser.c
     glob.c
-    sotnano.c)
+    sotnano.c
+    sotnano_buffer.c
+    sotnano_terminal.c)
 
 target_include_directories(sotOs-shell PRIVATE
     ${CMAKE_SOURCE_DIR}/include)

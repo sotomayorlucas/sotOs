@@ -1,11 +1,11 @@
 /* Native editor session: chunked file IPC, terminal keys and save status.
- * The gap buffer, rendering and editing/undo operations live in sotnano.c. */
+ * Buffer, editing and terminal operations have separate implementation modules. */
 #include <stdio.h>
 #include <string.h>
 #include <orch/proto.h>
 
 #include "console.h"
-#include "sotnano.h"
+#include "sotnano_internal.h"
 
 static void
 sotnano_load(sotnano_editor_t *e)
@@ -126,7 +126,7 @@ sotnano_run(seL4_CPtr orch_ep, const char *path)
 	e.orch_ep = orch_ep;
 	strncpy(
 	    e.path, path && *path ? path : "/tmp/untitled", sizeof(e.path) - 1);
-	sotnano_undo_reset(); /* clear ring from any prior session */
+	sotnano_undo_reset(); /* discard prior undo snapshots */
 	sotnano_load(&e);
 	sotnano_probe_size(sotshell_console_getchar, &e.rows, &e.cols);
 	printf("\033[?2004h"); /* enable bracketed paste */
@@ -150,7 +150,7 @@ sotnano_run(seL4_CPtr orch_ep, const char *path)
 			int b2 = 0;
 			while ((b2 = sotshell_console_getchar()) == 0)
 				seL4_Yield();
-			/* Unified CSI parser · PR 7.  If b2 is a digit, accumulate the
+			/* CSI parser.  If b2 is a digit, accumulate the
 			 * full number and read the final byte; numeric-CSI ends in '~'
 			 * (5~/6~ PgUp/PgDn · 200~/201~ bracketed-paste markers).  A
 			 * non-digit b2 is a letter-CSI final byte (A/B/C/D/H/F) handled
@@ -164,7 +164,8 @@ sotnano_run(seL4_CPtr orch_ep, const char *path)
 				while ((d = sotshell_console_getchar()) == 0)
 					seL4_Yield();
 				while (d >= '0' && d <= '9') {
-					num = num * 10 + (d - '0');
+					num =
+					    sotnano_decimal_digit(num, d - '0');
 					while (
 					    (d = sotshell_console_getchar()) ==
 					    0)

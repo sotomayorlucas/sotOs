@@ -290,7 +290,12 @@ bucle; no concentra las implementaciones. El patrón se evalúa aquí antes de
 llevarlo al orquestador. El catálogo común, el router y completion ya están
 implementados y cubiertos por referencias anteriores y pruebas de límites.
 Parser, glob y readline ya tienen responsabilidades internas y contratos
-revisados con corpus anterior. Queda el núcleo del editor para cerrar el piloto.
+revisados con corpus anterior. El núcleo del editor también está separado en
+buffer, edición y terminal, con la sesión IPC como frontera propia. Los 43
+archivos C/headers de sotShell tienen estilo adoptado. La implementación del
+piloto está revisada; su cierre integral sigue pendiente del combo con cadena
+cruda y LIVE completos para el ELF vigente. El último ensayo es INCONCLUSIVE,
+como registra el [reporte del editor](../evidence/refactor-editor-2026-09-06.md).
 
 ### R7: orquestador
 
@@ -454,6 +459,8 @@ supervisión, cierre de procesos y retención de evidencia. Su adopción restant
 y las mudanzas de herramientas siguen pendientes.
 R6 ya separa transporte, ejecución, spawn y comandos de todos los dominios.
 Despacho, ayuda y completion comparten los nombres y alias; parser, glob y
-readline tienen contratos y pruebas del conjunto real. Falta el núcleo del
-editor antes de cerrar el piloto. El estado y la
-validación de cada lote están en el registro de ejecución.
+readline tienen contratos y pruebas del conjunto real. El núcleo del editor
+separa buffer, edición y terminal y completa la revisión C del piloto. Su
+aceptación integral mantiene abierto el combo serial del ELF vigente; R7 no
+figura iniciado ni validado por este avance. El estado y la validación de cada
+lote están en el registro de ejecución.

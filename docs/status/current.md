@@ -38,6 +38,15 @@ los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
 
 ## Trabajo de organización
 
+El tramo vigente separa el núcleo de sotnano en buffer, edición y terminal,
+con sesión IPC propia y contratos de límites/undo. Corrige el overflow de
+parámetros ANSI largos. Build y **50/50 suites host** pasan, incluidas 17 pruebas
+de sotShell y 202 referencias del editor. En QEMU hay 32 intercambios por
+binario con observaciones iguales. Los 43 archivos C/headers de sotShell tienen
+estilo adoptado. El combo de este ELF es **INCONCLUSIVE** por cadena cruda y
+LIVE incompletos: R6 completa su revisión C y mantiene pendiente la aceptación
+integral. [Reporte del editor](../evidence/refactor-editor-2026-09-06.md).
+
 El tramo de entrada refactoriza parser, glob y readline en C: reconocimiento y
 expansión compartidos, matcher sin recursión y edición con estado local. Build
 y 50/50 suites host pasan, incluidas 16 pruebas de sotShell; 548 trazas
