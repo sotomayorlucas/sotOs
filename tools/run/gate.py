@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Retain one gate execution and serialize access to its shared build tree.
 
-The existing Bash gate owns its workload and PASS/FAIL rules. This wrapper
+Each gate owns its workload and PASS/FAIL rules. This wrapper
 owns the output directory, cooperative lock, process group and exit record.
 """
 
@@ -18,14 +18,17 @@ import subprocess
 import sys
 import tempfile
 
-from process import OwnedProcess, shell_status, stop_signals
+if __package__:
+    from .process import OwnedProcess, shell_status, stop_signals
+else:
+    from process import OwnedProcess, shell_status, stop_signals
 
 ROOT = Path(__file__).resolve().parents[2]
 GATES = {'bbsh': 'tools/bbsh-gate.sh', 'ls-churn': 'tools/ls-churn-oom-gate.sh',
          'mmap-leak': 'tools/mmap-leak-gate.sh', 'orch-vspace': 'tools/orch-vspace-leak-gate.sh',
          'endurance': 'scripts/v1.5-endurance-run.sh', 'fidelity': 'tools/fidelity/fidelity-diff.sh',
-         'baremetal': 'tools/eval/baremetal-rerun.sh'}
-CLEANUP_GRACE = {'endurance': 25, 'baremetal': 30}
+         'baremetal': 'tools/eval/baremetal-rerun.sh', 'combo': 'tools/demo-combo-gate.py'}
+CLEANUP_GRACE = {'endurance': 25, 'baremetal': 30, 'combo': 30}
 
 
 def output_directory(root, name, selected):
@@ -45,7 +48,9 @@ def output_directory(root, name, selected):
 def run_gate(root, name, arguments, selected=None):
     directory = output_directory(root, name, selected)
     print('[gate] evidence: ' + str(directory), flush=True)
-    command = ['bash', str(root / GATES[name]), *arguments]
+    script = root / GATES[name]
+    interpreter = sys.executable if script.suffix == '.py' else 'bash'
+    command = [interpreter, str(script), *arguments]
     record = {'version': 1, 'gate': name, 'argv': command, 'status': 'starting',
               'started_utc': datetime.now(timezone.utc).isoformat()}
     record_path = directory / 'run.json'
@@ -109,7 +114,8 @@ def run_gate(root, name, arguments, selected=None):
             # The gate's numeric status is retained, not converted into a PASS
             # by this layer. The UART and the gate's own assertions are primary.
             config = root / 'build/images/DEMO.json'
-            if owner and ((directory / 'qemu.json').is_file() or (directory / 'qemu').is_dir()) and config.is_file():
+            launched = any((directory / marker).exists() for marker in ('qemu.json', 'qemu', 'inputs.json'))
+            if owner and launched and config.is_file():
                 shutil.copyfile(config, directory / 'image-demo-config.json')
             record['sha256'] = {}
             # Campaigns retain per-boot serial and nested soak bundles. Do not

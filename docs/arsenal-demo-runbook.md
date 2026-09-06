@@ -56,6 +56,11 @@ observó escritura, lectura posterior y finalización. Ese veredicto por sí sol
 no afirma contención ni captura: se verifican en la consola del operador.
 Para ensayar ambos lados automáticamente, `python3 tools/demo-combo-gate.py`
 corre los mismos comandos y guarda sus crudos y hashes.
+El ensayo automático usa el [supervisor común](../tools/run/README.md): imprime
+una carpeta nueva `evidence/gates/combo-*` y `LIVE_PATHS` con los logs para las
+vistas en vivo. `--out` permite elegir otro destino nuevo; `--live-dir` debe ser
+una carpeta nueva en Linux. Al cancelar conserva la evidencia y cierra sólo sus
+procesos. La ejecución manual de los tres pasos anteriores sigue disponible.
 
 **Por qué `run-demo` y no `run-interactive`.** `run-interactive` abre una
 ventana GTK, y en WSL sin socket X **no abre**: QEMU arranca, el invitado

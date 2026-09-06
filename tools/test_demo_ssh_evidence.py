@@ -123,7 +123,6 @@ class DemoEvidenceTest(unittest.TestCase):
             mocks = {
                 'sleep': '#!/bin/sh\nexit 0\n',
                 'ss': '#!/bin/sh\necho "LISTEN 0 128 127.0.0.1:18022"\n',
-                'timeout': '#!/bin/sh\nshift\nexec "$@"\n',
                 'qemu-system-x86_64': '#!/bin/sh\necho unexpected-QEMU >&2\nexit 99\n',
                 'ssh': '''#!/usr/bin/python3
 import os, re, select, sys, time

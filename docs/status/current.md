@@ -1,6 +1,6 @@
 # Estado actual
 
-Último corte de ejecución: **2026-09-05**. Base
+Último corte de ejecución: **2026-09-06**. Base funcional
 `3422f6fbdb15f15cb26f55f1c10e341eaee61a4f` con las correcciones locales descritas
 en la [nota de mantenimiento](../evidence/maintenance-closure-2026-09-05.md).
 Este documento es la entrada de estado; las cifras detalladas viven en sus
@@ -44,14 +44,19 @@ sotShell separa el catálogo headless y fija estilo/pruebas para catálogo e
 historial. Siete gates seleccionan ahora escenarios de build sin editar
 fuentes; se comprobó su equivalencia en LEAN/FULL y un arranque real de bbsh
 sobre copia privada del disco. El ejecutable quedó restaurado a default LEAN.
-Siete gates comparten ahora supervisor y evidencia por ejecución, con **50/50
-suites host aprobadas** en el último lote. Endurance
+Ocho gates comparten ahora supervisor y evidencia por ejecución; el último lote
+pasó **50/50 suites host**, incluyendo 28 pruebas del runtime. Endurance
 retiene cada arranque; fidelity conserva referencias; bare metal mantiene
 afinidad y comparte el bloqueo con su soak interno. El ensayo bbsh anterior
 pasó sobre imágenes preparadas en un árbol aislado; el nuevo ensayo corto
 comprobó tres arranques/cierres de QEMU y conservó el FAIL esperado de endurance
 al truncar el soak. El runtime temporal usa `/tmp` de Linux para que los FIFOs
-funcionen cuando la evidencia se guarda en el disco Windows de WSL.
+funcionen cuando la evidencia se guarda en el disco Windows de WSL. Combo se
+incorporó sobre el commit `89d950f`: el ensayo real del 2026-09-06 pasó con
+prompt, watch, SSH y correlación del evento LIVE, sobre otra copia privada del
+disco. Sus logs en vivo siguen disponibles y cada ejecución tiene un bundle
+exclusivo. La legibilidad física conserva la confirmación del usuario del día
+anterior; esta tanda no repitió esa comprobación visual.
 Estos lotes mantienen abiertos los pendientes funcionales bajo el tratamiento
 acotado de R0 registrado en el plan; no equivalen a una campaña FULL.
 El progreso se registra en [estado de la limpieza](repository-cleanup.md).

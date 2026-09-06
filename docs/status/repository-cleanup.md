@@ -12,7 +12,7 @@ queda aceptado. Aceptación y finalización son estados diferentes.
 | R1 | Preparación implementada | Inventario repetible, categorías/destinos, comprobación de rutas y política de retención |
 | R2 | Piloto implementado y validado | Guía C, clang-format 18.1.8, alcance explícito, catálogo e historial con pruebas de módulos reales |
 | R3 | Navegación implementada; migración documental pendiente | README breve, índice, contribución, estado vigente, mapa y catálogo de publicaciones |
-| R4 | Escenarios y siete consumidores del runner validados | Gates y campañas comparten supervisión y evidencia; combo, otros consumidores y mudanzas pendientes |
+| R4 | Escenarios y ocho consumidores del runner validados | Combo, gates y campañas comparten supervisión y evidencia; otros consumidores y mudanzas pendientes |
 | R5 | Pendiente | Clasificación completa de fixtures/ports y empaquetado |
 | R6 | Primera separación realizada | Catálogo fuera de `main.c`; transporte, IPC, despacho y handlers pendientes |
 | R7–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |
@@ -368,3 +368,80 @@ requieren cambios funcionales y evidencia propia; R0 sigue abierto.
 
 Siguiente tramo: combo y los consumidores restantes; después, mover
 implementaciones a sus carpetas de destino manteniendo las entradas publicadas.
+
+## Sexto lote: combo, cancelación y evidencia en vivo
+
+Fecha: **2026-09-06**. Base limpia y publicada:
+`89d950f98858a410f548abc806d2fda71fc36ee5`. Punto de recuperación:
+`evidence/refactor-r4-combo-20260906T035520Z/`. El `source.zip` conserva las
+1.975 entradas del commit, con manifiesto SHA-256. Hash del ZIP:
+`61ba05728102809f4c853746628b7ca6ba7515944d8f783129923efe16f5f605`.
+
+Combo es el octavo consumidor del supervisor. La entrada publicada sigue en
+`tools/demo-combo-gate.py`, ejecuta `just run-demo`, envía `watch` y corre
+`tools/demo-ssh.sh attack`. Comparte el bloqueo con los gates Bash y utiliza
+`OwnedProcess` para el host, el ataque y los verificadores. Se retiró su
+implementación duplicada del cierre por grupos.
+
+Las esperas atienden señales durante arranque, ataque, chequeos y observación.
+Al cancelar se cierran los procesos propios, se conserva incluso la salida
+parcial del verificador y el supervisor registra 130/143. Los resultados
+PASS/FAIL/INCONCLUSIVE mantienen las expresiones anteriores y la correlación
+LIVE sigue requiriendo un evento crudo de esa sesión. El fixture histórico
+`legacy-combo.json` fija esos segmentos del commit base mediante hashes de
+fuente, independientes de cambios de representación del AST entre versiones
+de Python. Los plazos siguen siendo 180/25/125/30 s para arranque, watch, ataque
+y cada verificador; la gracia de cierre interior sigue siendo 8 s.
+
+Las ventanas reciben `LIVE_PATHS` como antes. Los logs se escriben en Linux y
+se copian al bundle al terminar. `--out` elige una carpeta nueva y tiene prioridad
+sobre `SOTOS_GATE_OUT`; el destino por defecto ahora es `evidence/gates/combo-*`.
+`--live-dir` también exige una carpeta nueva. Estos rechazos incluyen carpetas
+vacías y evitan mezclar corridas. Los crudos en vivo se conservan; sólo se retira
+el runtime IPC. El registro nuevo identifica imágenes, comandos, PID y retornos.
+
+El driver SSH conserva su carga y el plazo de 90 s. Usa `timeout --foreground`
+para que SSH permanezca en el grupo supervisado. Su test antiguo reemplazaba
+timeout por un script que sólo retiraba el primer argumento; ahora ejecuta el
+timeout real y mantiene simulado el transporte. Las campañas anteriores también
+tenían una dependencia accidental de `/dev/kvm` en sus pruebas host: el fixture
+ahora sustituye esas comprobaciones concretas, incluyendo la negación, mientras
+los scripts productivos conservan intactas sus precondiciones de KVM.
+
+### Verificación
+
+- 28 pruebas del runtime: 11 de supervisión, nueve de campañas y ocho de combo.
+  Los subcasos de combo cubren PASS/FAIL/INCONCLUSIVE y cancelación en cuatro
+  fases; los procesos y verificadores son reales, la VM y el peer SSH son fixtures.
+- Batería completa: **50/50 suites host aprobadas**, registrada en
+  `evidence/refactor-r4-combo-host-final.log`. El primer intento general conserva
+  el fallo del mock antiguo de timeout en `evidence/refactor-r4-combo-host.log`.
+- Formato: seis archivos del piloto sin diferencias. Inventario: 1.978 entradas,
+  cero problemas de clasificación/rutas. El cuerpo guest de sotShell y las
+  imágenes originales no se modificaron en este lote.
+- Ensayo real del comando público: **DEMO COMBO: PASS** en esta PC con KVM,
+  prompt, watch, cliente SSH, cadena de credenciales/sesión/ruta aislada y LIVE
+  correlacionados. Ataque, verificador operador y scan de faults retornaron 0.
+
+El ensayo de `guest/` reutilizó kernel/rootserver y preparó una copia privada
+del disco, reemplazando sólo la entrada binstore del ejecutable default LEAN
+ya compilado mediante el empaquetador productivo. Se usaron el justfile, driver,
+supervisores y verificadores reales; no fue una nueva compilación completa.
+`validation.json` registra los hashes y el alcance; `run/report.json` retiene
+las observaciones del combo. El cierre se verificó sin QEMU remanente.
+
+SHA-256 del serial operador:
+`707898036ef693787795b080b82e6fc75f9ae174b7eabc892bc9a7785e6c3fdc`.
+SHA-256 del cliente:
+`53deffb758b6bc521f1f78fb1d6e7dda93075749436435c4f932b4d4eb0b096a`.
+El disco original conserva el mismo hash antes/después:
+`9a764dd478549e89ed7a1004e4360489c7f0f73650d12d2eadfdcf52e1cfd6a5`.
+La confirmación visual de las dos ventanas sigue siendo la del usuario del
+2026-09-05. Este ensayo no afirma autenticación de emisores del serial, una
+campaña FULL ni cierre de los pendientes de R0.
+
+La evidencia local conserva los intentos de tests, las fuentes exactas del
+ensayo verificadas contra sus hashes en `guest/executed-sources/`, el script
+de preparación, fixture histórico, diff y manifiesto del lote. R4 sigue abierto:
+faltan otros consumidores y las mudanzas de implementaciones con wrappers de
+compatibilidad. R6 mantiene pendiente la separación de transporte y despacho.

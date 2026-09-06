@@ -38,10 +38,11 @@ Para añadir un componente, actualizar su clasificación en
 Los gates que necesitan un comando al principio de la demo usan escenarios de
 build, sin editar fuentes. `just demo-scenarios` los enumera; el
 [contrato de build](tools/build/README.md) explica la selección y sus metadatos.
-Los siete gates migrados al [runner común](tools/run/README.md) imprimen una
+Los ocho gates migrados al [runner común](tools/run/README.md) imprimen una
 carpeta de evidencia por ejecución; los que piden un disco nuevo conservan el
 anterior. Endurance retiene cada arranque y bare metal comparte su bloqueo con
-la campaña anidada.
+la campaña anidada. Combo conserva los logs en vivo y sus comprobaciones de
+operador/SSH dentro del mismo ciclo de supervisión.
 
 ## Preparar un cambio revisable
 

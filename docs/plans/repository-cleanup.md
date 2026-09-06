@@ -1,7 +1,7 @@
 # Plan de refactorización y orden del repositorio
 
 **Estado:** en ejecución; inventario, navegación y piloto R2 implementados;
-escenarios y siete consumidores del runner común disponibles en R4.
+escenarios y ocho consumidores del runner común disponibles en R4.
 **Fecha del inventario:** 2026-09-05.
 **Objetivo:** que sotOs sea fácil de leer, recorrer, modificar y revisar con la
 disciplina de un árbol de sistema operativo mantenido durante años.
@@ -441,7 +441,7 @@ la infraestructura existente; no se añade un linter por cada regla subjetiva.
 R1 ya dispone de inventario repetible, clasificación y búsqueda de referencias.
 R2 dispone de una guía y formateador fijado, con el catálogo de demos y el
 historial de sotShell como piloto. R4 sustituye las inserciones temporales por
-escenarios de build con equivalencia comprobada; siete gates comparten ahora
+escenarios de build con equivalencia comprobada; ocho gates comparten ahora
 supervisión, cierre de procesos y retención de evidencia. Su adopción restante
 y las mudanzas de herramientas siguen pendientes.
 R6 todavía debe separar transporte, IPC, despacho y grupos de comandos. El

@@ -67,6 +67,7 @@ test-sotshell-unit:
 test-gate-runtime:
     python3 tests/host/gate_runtime/run_tests.py
     python3 tests/host/gate_runtime/campaign_tests.py
+    python3 tests/host/gate_runtime/combo_tests.py
 
 # Named headless prefixes; select one with SOTOS_DEMO_SCENARIO=name just build.
 demo-scenarios:

@@ -89,7 +89,7 @@ commands() {
     printf "printf '%%s%%s\\\\n' 'SOTOS_DEMO_WRITE_' '%s_OK' > /etc/cron.d/persist && cat /etc/cron.d/persist && printf '%%s%%s\\\\n' 'SOTOS_DEMO_DONE_' '%s_OK'\n" "$NONCE" "$NONCE"
     sleep 4; printf 'exit\n'; sleep 2
 }
-if commands | timeout 90 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+if commands | timeout --foreground 90 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
     ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
       -o PreferredAuthentications=password -o PubkeyAuthentication=no \
       -o NumberOfPasswordPrompts=3 -o ConnectTimeout=15 root@127.0.0.1 > "$CLOG" 2>&1; then

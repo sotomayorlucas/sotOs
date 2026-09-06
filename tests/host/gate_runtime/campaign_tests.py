@@ -41,6 +41,22 @@ class CampaignTest(unittest.TestCase):
         self.cpu = min(os.sched_getaffinity(0))
         self.env.update(FIXTURE_ROOT=str(self.root), PIN_CORES=str(self.cpu),
                         DURATION='8', SOAK_DURATION='8', BOOT_TIMEOUT='10', NET_CHURN='0')
+        # The production preflight still requires KVM. These tests replace the
+        # VM and host knobs, so its device check must also be an explicit fixture
+        # (CI has no /dev/kvm). All other Bash tests keep their real behavior.
+        shell_env = self.root / 'host-preflight.sh'
+        shell_env.write_text('function [ {\n'
+            '  if [[ $# == 4 && $1 == ! && $2 == -w && $3 == /dev/kvm && $4 == "]" ]]; then\n'
+            '    printf "%s\\n" "$2" >> "$FIXTURE_ROOT/kvm-checks.txt"\n'
+            '    return 1\n'
+            '  fi\n'
+            '  if [[ $# == 3 && $2 == /dev/kvm && $3 == "]" && ( $1 == -w || $1 == -e ) ]]; then\n'
+            '    printf "%s\\n" "$1" >> "$FIXTURE_ROOT/kvm-checks.txt"\n'
+            '    return 0\n'
+            '  fi\n'
+            '  builtin [ "$@"\n'
+            '}\n')
+        self.env['BASH_ENV'] = str(shell_env)
         (self.root / 'host-tools.json').write_text(json.dumps({name: shutil.which(name)
             for name in ('cat', 'grep', 'date')}))
         shutil.copyfile(Path(__file__).with_name('campaign_fixture.py'), self.bin / 'fixture')
@@ -76,6 +92,7 @@ class CampaignTest(unittest.TestCase):
         self.assertTrue(all('SOAK PASS' in path.read_text() for path in reports))
         self.assertFalse((self.root / 'scripts/soak-report.txt').exists())
         self.assertEqual(self.rows('builds.jsonl'), [])
+        self.assertIn('-w', (self.root / 'kvm-checks.txt').read_text().splitlines())
 
     def test_endurance_incomplete_boot_fails_and_stops_churn_descendants(self):
         self.env.update(SKIP_BUILD='1', DURATION='1', BOOT_TIMEOUT='1', NET_CHURN='1',
@@ -135,6 +152,7 @@ class CampaignTest(unittest.TestCase):
         self.assertNotEqual(sudo[0]['pgid'], sudo[-1]['pgid'])
         self.assertTrue(any('echo on >' in ' '.join(row['argv']) for row in sudo), 'SMT cleanup was not invoked')
         self.assertFalse(Path(record['runtime_directory']).exists())
+        self.assertIn('-e', (self.root / 'kvm-checks.txt').read_text().splitlines())
 
     def test_baremetal_interruption_stops_nested_guest_and_restores_smt(self):
         self.env.update(FIXTURE_NATIVE='1', FIXTURE_QEMU='blocked', NET_CHURN='1')
