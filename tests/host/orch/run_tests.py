@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production operator filesystem dispatcher at its IPC boundary."""
+"""Exercise production orch modules at their IPC and storage boundaries."""
 
 from pathlib import Path
 import hashlib
@@ -24,12 +24,12 @@ def run(argv):
     return result.stdout
 
 
-def compile_test(source, binary):
+def compile_test(source, binary, fixture="operator_fs_test.c"):
     run(shlex.split(os.environ.get("CC", "cc")) + [
         "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
         "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
-        "-I" + str(SOURCE), str(source), str(HERE / "operator_fs_test.c"),
+        "-I" + str(SOURCE), str(source), str(HERE / fixture),
         "-o", str(binary)])
 
 
@@ -73,6 +73,39 @@ class OperatorFilesystemTest(unittest.TestCase):
 
     def test_unknown_operations_are_untouched(self):
         self.check_group("unknown")
+
+
+class ProgramImagesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix="sotos-program-image-")
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.binary = Path(cls.temp.name) / "program-image"
+        compile_test(SOURCE / "program_image.c", cls.binary, "program_image_test.c")
+        cls.baseline = json.loads((HERE / "legacy-program-image.json").read_text())
+
+    def check_group(self, group):
+        cases = [c for c in self.baseline["cases"] if c["group"] == group]
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(args=case["args"]):
+                output = run([str(self.binary), *map(str, case["args"])])
+                self.assertEqual(hashlib.sha256(output).hexdigest(), case["sha256"])
+
+    def test_names_and_graph_paths(self):
+        self.check_group("paths")
+
+    def test_store_priority_and_read_failures(self):
+        self.check_group("priority")
+
+    def test_buffer_thresholds_and_allocation_failures(self):
+        self.check_group("bounds")
+
+    def test_install_source_and_short_reads(self):
+        self.check_group("install")
+
+    def test_borrows_and_shared_staging(self):
+        self.check_group("borrow")
 
 
 if __name__ == "__main__":

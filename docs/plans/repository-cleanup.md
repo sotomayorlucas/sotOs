@@ -9,6 +9,8 @@ de comandos. Parser, glob, readline y núcleo del editor tienen helpers y
 contratos revisados; la aceptación integral de R6 mantiene pendiente el combo.
 R7 inicia, por autorización explícita del propietario, la frontera independiente
 de archivos del operador; conserva abierto el requisito de aceptación de R6.
+Su segundo tramo separa la selección de imágenes y la instalación de binarios,
+con préstamos y prioridades de los almacenes explícitos.
 R3 incorpora 32 traslados
 documentales.
 **Fecha del inventario:** 2026-09-05.
@@ -316,8 +318,15 @@ de peticiones y respuestas de siete operaciones de archivos del operador.
 La continuación fue autorizada expresamente después de consolidar los lotes
 previos; no declara superada la aceptación integral de R6 ni el framing serial.
 La equivalencia de esta frontera se mide con corpus propio y con imágenes
-reconstruidas. Siguiente frontera: selección y carga de programas, identificando
-primero propiedad y préstamos del buffer ELF compartido.
+reconstruidas. El segundo tramo incorpora `program_image.c`: conserva búsqueda,
+buffers y errores, y retira de main el almacenamiento transitorio y la lectura
+para `bininstall`. La validación ELF y la copia de segmentos siguen en sus
+loaders. El staging también pertenece a execve/intérprete; se documentan esos
+préstamos sin atribuir exclusividad a la cola heavy-exec.
+
+Siguiente frontera: peticiones diferidas y sesiones SSH. Antes de separar sus
+handlers hay que fijar dueño, consumo y cancelación de `g_hx_elf`, argv/envp,
+foco de consola y reintentos cuando el pool heavy está ocupado.
 
 ### R8: LucAs
 

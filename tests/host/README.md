@@ -3,7 +3,7 @@
 | Carpeta | Responsabilidad | Ejemplo desde la raíz |
 | --- | --- | --- |
 | `sotshell/` | Módulos C reales de la consola, corpus y fronteras IPC | `just test-sotshell-unit` |
-| `orch/` | Despacho de archivos del operador, backends y respuestas IPC | `just test-orch-unit` |
+| `orch/` | Archivos del operador, respuestas IPC y carga/instalación de programas | `just test-orch-unit` |
 | `gate_runtime/` | Supervisión, campañas, cancelación y combo con fixtures | `just test-gate-runtime` |
 | `serial/` | Framing, ausencia/presencia y verificación de evidencia SSH | `just test-serial-normalize`, `just test-demo-ssh-evidence` |
 | `fingerprints/` | Parsers IP/TCP/TLS con paquetes sintéticos | `python3 tests/host/fingerprints/test_tcpfp.py` |

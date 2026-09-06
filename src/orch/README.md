@@ -8,8 +8,9 @@ fault endpoint está en [orch/proto.h](../../include/orch/proto.h).
 
 | Archivos | Responsabilidad |
 | --- | --- |
-| `main.c` | Arranque, recepción y despacho principal; aún contiene sesiones SSH, carga de programas, bombas de eventos y comandos pendientes de separación |
+| `main.c` | Arranque, recepción y despacho principal; aún contiene sesiones SSH, bombas de eventos y comandos pendientes de separación |
 | `operator_fs.c`, `operator_fs.h` | Siete operaciones de archivos de la consola, rutas a los backends, marshalling y respuesta IPC |
+| `program_image.c`, `program_image.h` | Selección de fuente y préstamo de bytes de programas; instalación en el almacén escribible |
 | `bootstrap.c`, `arena.c` | Recursos delegados y entorno de asignación |
 | `spawn.c`, `spawn_native.c`, `sotbox_table.c` | Creación y registro de procesos |
 | `fork.c`, `execve.c`, `fault_loop.c` | Ciclo de vida y atención de fallos/syscalls del huésped |
@@ -56,6 +57,37 @@ conversión de rutas de `MKDIR`/`RM` también quita el prefijo de `/tmpfile`;
 sin declarar segura una longitud superior al buffer. `RM` tampoco implementa
 la eliminación de directorios.
 
+## Bytes de programas y propiedad
+
+`orch_program_load()` resuelve una ruta absoluta en el grafo sotFS, o un
+nombre en los almacenes de binarios. No valida ELF ni crea procesos. La
+validación y copia de segmentos siguen en `sotbox_spawn_into()` y los loaders
+nativos. Una resolución fallida devuelve -1 sin modificar los tres outputs.
+
+| Fuente | Regla de búsqueda | Propiedad de los bytes |
+| --- | --- | --- |
+| Ruta absoluta | Lectura sotFS de hasta 2 MiB; sin fallback | Buffer privado reutilizable de `program_image.c` |
+| `rwbinstore` | Primera opción para nombres; un fallo permite probar el almacén de sólo lectura | Buffer privado hasta 2 MiB; staging compartido por encima |
+| `binstore` | Segunda opción; una entrada existente con lectura incompleta o sin buffer termina en error | Los mismos buffers reutilizables |
+| CPIO | Sólo si no existe entrada positiva en `binstore` | Préstamo inmutable dentro del archivo enlazado, válido durante la vida del proceso |
+
+El buffer pequeño puede quedar sobrescrito por cualquier intento de carga o
+instalación posterior, aunque falle. El staging de 28 MiB pertenece a `spawn.c`
+y también lo utilizan `execve.c` y el intérprete en `lucas_l1.c`. Pedirlo no
+reserva su uso exclusivo; los consumidores deben terminar de usar los bytes
+antes de otra escritura. No se debe liberar ninguno de esos préstamos.
+
+`orch_program_install()` comparte la selección de buffer, pero conserva otra
+política: sólo lee rutas absolutas sotFS o nombres de `binstore`. No copia
+desde `rwbinstore` ni CPIO. Conserva las lecturas cortas positivas y devuelve
+por separado el resultado de lectura y el estado de escritura. No se convierte
+en una operación de validación ELF o actualización atómica.
+
+El trabajo pendiente sobre ciclo de vida incluye `g_hx_elf`: el camino de
+heavy-exec conserva un puntero de staging y puede reencolarlo si el pool está
+ocupado. Esa retención procede de `execve`, fuera del nuevo resolver; el
+contrato documentado no acredita una reserva exclusiva para esa cola.
+
 ## Comprobación
 
 Desde la raíz del repositorio:
@@ -70,5 +102,9 @@ La prueba host compila el módulo productivo con los headers IPC reales;
 sustituye únicamente seL4, los accesores de backend y la emisión de trazas.
 Las 295 referencias incluyen respuestas byte por byte, rutas, errores, pedidos
 cortos, límites, orden de eventos y ausencia de efectos en operaciones ajenas.
+Los tests de imágenes añaden 158 referencias para prioridad de fuentes,
+fallback, límites de buffers, fallos, instalación y préstamos sobrescritos.
 No sustituyen el ensayo de la imagen reconstruida en QEMU ni la aceptación
-integral del combo. Consultar el [registro del lote](../../docs/evidence/refactor-orch-fs-2026-09-06.md).
+integral del combo. Consultar los registros de
+[archivos del operador](../../docs/evidence/refactor-orch-fs-2026-09-06.md) y
+[carga de programas](../../docs/evidence/refactor-orch-image-2026-09-06.md).

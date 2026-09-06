@@ -1,15 +1,11 @@
 /*
- * sotOs · lucas-orchestrator process · IPC dispatch loop.
+ * Native orchestrator: bootstrap, service IPC, and operator command windows.
+ * Owns process resources and enters the fault loop to service Linux guests.
+ * Program bytes and operator filesystem requests have separate modules;
+ * session transitions and event pumping still live in this dispatch loop.
  *
- * argv[0] = elf name ("sotOs-lucas-orch")
- * argv[1] = badged-EP cap (set by sotos_spawn_child via
- *           sel4utils_mint_cap_to_process) · this is the EP we listen on
- *           for orchestrator API calls from root (and later from sotBoxes
- *           if we add IPC capabilities to them).
- *
- * T2 scaffolds the loop with BOOTSTRAP / SPAWN / SHUTDOWN handlers.
- * T3 will populate the BOOTSTRAP payload with real cap delegation
- * info; T6 wires SPAWN to call into the sotOs-lucas library.
+ * argv[0] names the executable. argv[1] is the root-delegated listen endpoint
+ * capability installed by sotos_spawn_child.
  */
 
 #include <stdio.h>
@@ -182,8 +178,8 @@ __attribute__((weak)) int tpm_quote(const uint8_t *nonce, size_t nonce_len,
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];
 
-#include <sotfs/binstore.h>
-#include "spawn.h"
+#include <sotfs/rwbinstore.h>
+#include "program_image.h"
 #include <sotnet/bytepipe_frame.h>
 #include <sotnet/tcp_conn.h>
 
@@ -198,95 +194,6 @@ static const char *orch_basename(const char *p) {
     const char *base = p;
     for (const char *q = p; *q; ++q) if (*q == '/') base = q + 1;
     return base;
-}
-
-/* SP2 · unified ELF-source resolver.
- *   "/path"   → sotfs writable DPO graph (TCC-emitted ELFs)
- *   "name"    → binstore (migrated binaries) first, else CPIO fallback
- * On success returns 0, sets *out_bytes / *out_len, and *out_src (label).
- * For sotfs/binstore the bytes are read into a transient buffer that
- * persists through validate+load (orch is single-threaded · safe).  For CPIO
- * *out_bytes points into the archive (no copy). */
-#define ORCH_SPAWN_ELF_BUF_BYTES (2u * 1024u * 1024u)   /* small binaries + emitted ELFs */
-static uint8_t g_spawn_elf_buf[ORCH_SPAWN_ELF_BUF_BYTES];
-
-/* Pick a buffer that fits `need` bytes: the static 2 MiB for small loads,
- * else the on-demand staging region (up to 28 MiB · python). */
-static void *spawn_pick_buf(size_t need)
-{
-    if (need <= sizeof(g_spawn_elf_buf)) return g_spawn_elf_buf;
-    return orch_spawn_stage(need);
-}
-
-static int spawn_load_elf(const char *name, const void **out_bytes,
-                          unsigned long *out_len, const char **out_src)
-{
-    if (!name || !*name) return -1;
-
-    if (name[0] == '/') {
-        /* sotfs writable graph · emitted ELFs are small → static buffer. */
-        extern int lucas_sotfs_read_file(const char *path, void *buf, size_t max);
-        int n = lucas_sotfs_read_file(name, g_spawn_elf_buf, sizeof(g_spawn_elf_buf));
-        if (n > 0) {
-            *out_bytes = g_spawn_elf_buf;
-            *out_len   = (unsigned long)n;
-            *out_src   = "sotfs-graph";
-            printf("[spawn] load '%s' · source=sotfs-graph · %d bytes\n", name, n);
-            return 0;
-        }
-        printf("[spawn] load '%s' · sotfs-graph miss (rc=%d)\n", name, n);
-        return -1;
-    }
-
-    /* A2 · writable store shadows the read-only binstore. */
-    {
-        extern long rwbinstore_lookup(const char *name, uint64_t *offset_out);
-        extern long rwbinstore_read(const char *name, void *buf, size_t cap);
-        uint64_t rw_off = 0;
-        long rw_size = rwbinstore_lookup(name, &rw_off);
-        if (rw_size > 0) {
-            void *buf = spawn_pick_buf((size_t)rw_size);
-            if (buf && rwbinstore_read(name, buf, (size_t)rw_size) == rw_size) {
-                *out_bytes = buf; *out_len = (unsigned long)rw_size; *out_src = "rwbinstore";
-                printf("[spawn] load '%s' · source=rwbinstore · %ld bytes\n", name, rw_size);
-                return 0;
-            }
-        }
-    }
-
-    /* binstore: look up the size first, then stage a buffer that fits it. */
-    extern long binstore_lookup(const char *name, uint64_t *offset_out);
-    uint64_t bs_off = 0;
-    long bs_size = binstore_lookup(name, &bs_off);
-    if (bs_size > 0) {
-        void *buf = spawn_pick_buf((size_t)bs_size);
-        if (!buf) {
-            printf("[spawn] load '%s' · no staging buffer for %ld bytes\n", name, bs_size);
-            return -1;
-        }
-        long bn = binstore_read(name, buf, (size_t)bs_size);
-        if (bn == bs_size) {
-            *out_bytes = buf;
-            *out_len   = (unsigned long)bn;
-            *out_src   = "binstore";
-            printf("[spawn] load '%s' · source=binstore · %ld bytes\n", name, bn);
-            return 0;
-        }
-        printf("[spawn] load '%s' · binstore short read %ld/%ld\n", name, bn, bs_size);
-        return -1;
-    }
-
-    unsigned long cpio_size = (unsigned long)(_cpio_archive_end - _cpio_archive);
-    unsigned long elf_size  = 0;
-    const void *eb = cpio_get_file(_cpio_archive, cpio_size, name, &elf_size);
-    if (eb) {
-        *out_bytes = eb;
-        *out_len   = elf_size;
-        *out_src   = "cpio";
-        printf("[spawn] load '%s' · source=cpio · %lu bytes\n", name, elf_size);
-        return 0;
-    }
-    return -1;
 }
 
 /* Pillar-4 P4a · concurrent 3-malware validation. Seeds the 3 canonical Tier-2
@@ -316,7 +223,7 @@ static void orch_handle_validate(void)
     int seeded = 0;
     for (int i = 0; i < 3; ++i) {
         const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-        if (spawn_load_elf(TRIPLE[i].name, &elf, &sz, &src) != 0) {
+        if (orch_program_load(TRIPLE[i].name, &elf, &sz, &src) != 0) {
             printf("[validate] fixture '%s' not found · ABORT\n", TRIPLE[i].name); break;
         }
         int p = -1; for (int k = 0; k < P4_VALIDATE_MAX; ++k) if (!g_validate_used[k]) { p = k; break; }
@@ -403,9 +310,9 @@ void orch_spawn_doom_pool(void)
     lucas_state_t *bx = orch_demo_acquire("doom");
     if (!bx) return;
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("chocodoom.bin", &elf, &sz, &src) != 0 &&
-        spawn_load_elf("doom.bin", &elf, &sz, &src) != 0 &&
-        spawn_load_elf("doomsdl.bin", &elf, &sz, &src) != 0) {
+    if (orch_program_load("chocodoom.bin", &elf, &sz, &src) != 0 &&
+        orch_program_load("doom.bin", &elf, &sz, &src) != 0 &&
+        orch_program_load("doomsdl.bin", &elf, &sz, &src) != 0) {
         printf("[doom] (terminal) chocodoom/doom not found\n"); return;
     }
     /* -mb 8 caps Chocolate's zone to fit the 32 MiB / 8192-cslot arena
@@ -503,7 +410,7 @@ void orch_spawn_python_pool(void)
     lucas_state_t *bx = orch_demo_acquire("python");
     if (!bx) return;
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
+    if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[python] (canary) python3.12-static not found\n"); return;
     }
     if (g_python_argv_refused) {
@@ -598,7 +505,7 @@ void orch_spawn_apt_pool(void)
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     const char *bin = (g_apt_argc > 0 && g_apt_argv[0]) ? g_apt_argv[0] : "apt-get";
     for (const char *p = bin; *p; ++p) if (*p == '/') bin = p + 1;   /* basename */
-    if (spawn_load_elf(bin, &elf, &sz, &src) != 0) {
+    if (orch_program_load(bin, &elf, &sz, &src) != 0) {
         printf("[apt] (canary) %s not found in binstore\n", bin);
         if (g_ssh_shell_active) orch_ssh_shell_emit("E: Unable to locate package (temporary resolver failure)\n");
         return;
@@ -678,7 +585,7 @@ void orch_spawn_apk_pool(void)
     if (g_apk_qn > 0) g_apk_request = 1;   /* more queued · keep draining */
     if (!r->argv[0]) { r->argv[0] = "apk"; r->argv[1] = NULL; }   /* bare apk → usage banner */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("apk.static", &elf, &sz, &src) != 0) {
+    if (orch_program_load("apk.static", &elf, &sz, &src) != 0) {
         printf("[apk] (canary) apk.static not found in binstore\n");
         if (g_ssh_shell_active) orch_ssh_shell_emit("ERROR: unable to select packages (temporary error · retry)\n");
         return;
@@ -917,9 +824,9 @@ static void orch_handle_doom(void)
     /* chocodoom.bin (full Chocolate Doom 3.1.1 / real SDL2) FIRST — the marquee
      * target.  doom.bin (doomgeneric-direct, /dev/doomkbd play path) +
      * doomsdl.bin (SDL showcase) are fallbacks. */
-    if (spawn_load_elf("chocodoom.bin", &elf, &sz, &src) != 0 &&
-        spawn_load_elf("doom.bin", &elf, &sz, &src) != 0 &&
-        spawn_load_elf("doomsdl.bin", &elf, &sz, &src) != 0) {
+    if (orch_program_load("chocodoom.bin", &elf, &sz, &src) != 0 &&
+        orch_program_load("doom.bin", &elf, &sz, &src) != 0 &&
+        orch_program_load("doomsdl.bin", &elf, &sz, &src) != 0) {
         printf("[doom] chocodoom/doom/doomsdl not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -993,7 +900,7 @@ static void orch_handle_doom(void)
 static int gitdemo_run(const char *const argv[], const char *label)
 {
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
-    if (spawn_load_elf("git", &e, &s, &sr) != 0) {
+    if (orch_program_load("git", &e, &s, &sr) != 0) {
         printf("[gitdemo] reload 'git' failed (%s) · ABORT\n", label); return -1;
     }
     if (g_validate_used[0]) { printf("[gitdemo] pool slot 0 busy · ABORT\n"); return -1; }
@@ -1013,7 +920,7 @@ static void orch_handle_gitdemo(void)
 {
     printf("[gitdemo] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("git", &elf, &sz, &src) != 0) {
+    if (orch_program_load("git", &elf, &sz, &src) != 0) {
         printf("[gitdemo] 'git' not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1072,8 +979,8 @@ static int egress_dns_run(const char *const argv[], int tier, bool trusted,
                           const char *label)
 {
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
-    if (spawn_load_elf("dnsprobe.bin", &e, &s, &sr) != 0 &&
-        spawn_load_elf("dnsprobe",     &e, &s, &sr) != 0) {
+    if (orch_program_load("dnsprobe.bin", &e, &s, &sr) != 0 &&
+        orch_program_load("dnsprobe",     &e, &s, &sr) != 0) {
         printf("[egress-dns] reload 'dnsprobe' failed (%s) · ABORT\n", label); return -1;
     }
     if (g_validate_used[0]) { printf("[egress-dns] pool slot 0 busy · ABORT\n"); return -1; }
@@ -1092,8 +999,8 @@ static void orch_handle_egress_dns(void)
 {
     printf("[egress-dns] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("dnsprobe.bin", &elf, &sz, &src) != 0 &&
-        spawn_load_elf("dnsprobe",     &elf, &sz, &src) != 0) {
+    if (orch_program_load("dnsprobe.bin", &elf, &sz, &src) != 0 &&
+        orch_program_load("dnsprobe",     &elf, &sz, &src) != 0) {
         printf("[egress-dns] 'dnsprobe' not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1153,8 +1060,8 @@ static void orch_handle_egress_http(void)
 {
     printf("[egress-http] handler START\n");
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
-    if (spawn_load_elf("busybox-static.bin", &e, &s, &sr) != 0 &&
-        spawn_load_elf("busybox",            &e, &s, &sr) != 0) {
+    if (orch_program_load("busybox-static.bin", &e, &s, &sr) != 0 &&
+        orch_program_load("busybox",            &e, &s, &sr) != 0) {
         printf("[egress-http] 'busybox' not found in binstore · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1190,7 +1097,7 @@ static void orch_handle_glibc(void)
 {
     printf("[glibc] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("glibc-probe", &elf, &sz, &src) != 0) {
+    if (orch_program_load("glibc-probe", &elf, &sz, &src) != 0) {
         printf("[glibc] 'glibc-probe' not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1223,7 +1130,7 @@ done:
 static int gnu_run(const char *binname, const char *const argv[], const char *label)
 {
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
-    if (spawn_load_elf(binname, &e, &s, &sr) != 0) {
+    if (orch_program_load(binname, &e, &s, &sr) != 0) {
         printf("[gnu] '%s' not found in binstore · skip (%s)\n", binname, label); return -1;
     }
     if (g_validate_used[0]) { printf("[gnu] pool slot 0 busy · ABORT\n"); return -1; }
@@ -1241,7 +1148,7 @@ static void orch_handle_gnu(void)
 {
     printf("[gnu] handler START\n");
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
-    if (spawn_load_elf("grep", &e, &s, &sr) != 0) {
+    if (orch_program_load("grep", &e, &s, &sr) != 0) {
         printf("[gnu] GNU tools not staged in binstore · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1275,7 +1182,7 @@ static void orch_handle_gnu(void)
 static int glibcdyn_run(const char *binname, const char *const argv[], const char *label)
 {
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
-    if (spawn_load_elf(binname, &e, &s, &sr) != 0) {
+    if (orch_program_load(binname, &e, &s, &sr) != 0) {
         printf("[glibcdyn] '%s' not in binstore · skip (%s)\n", binname, label); return -1;
     }
     if (g_validate_used[0]) { printf("[glibcdyn] pool slot 0 busy · ABORT\n"); return -1; }
@@ -1333,7 +1240,7 @@ static void orch_handle_glibcdyn(void)
 {
     printf("[glibcdyn] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("hello-glibc-dyn", &elf, &sz, &src) != 0) {
+    if (orch_program_load("hello-glibc-dyn", &elf, &sz, &src) != 0) {
         printf("[glibcdyn] 'hello-glibc-dyn' not in binstore · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1427,7 +1334,7 @@ static const char *const install_envp[] = {
 static int install_run(const char *binname, const char *const argv[], const char *label)
 {
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
-    if (spawn_load_elf(binname, &e, &s, &sr) != 0) {
+    if (orch_program_load(binname, &e, &s, &sr) != 0) {
         printf("[install] '%s' not in binstore · skip (%s)\n", binname, label); return -1;
     }
     if (g_validate_used[0]) { printf("[install] pool slot 0 busy · ABORT\n"); return -1; }
@@ -1447,7 +1354,7 @@ static void orch_handle_install(void)
 {
     printf("[install] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("dpkg-deb", &elf, &sz, &src) != 0) {
+    if (orch_program_load("dpkg-deb", &elf, &sz, &src) != 0) {
         printf("[install] 'dpkg-deb' not in binstore · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1467,7 +1374,7 @@ static void orch_handle_install(void)
 
     /* Prove the tree landed: list the extracted /usr/bin (the hello ELF) with
      * the REAL off-the-shelf Debian /bin/ls (glibc-dynamic · binstore 'debian-
-     * ls') — a busybox applet would not load via spawn_load_elf (it's not a
+     * ls') — a busybox applet would not load via orch_program_load (it's not a
      * binstore entry). */
     install_run("debian-ls",
                 (const char *const[]){ "ls", "-la", "/tmp/root/usr/bin", NULL },
@@ -1476,7 +1383,7 @@ static void orch_handle_install(void)
     install_run("dpkg",
                 (const char *const[]){ "/usr/bin/dpkg", "-i", "/tmp/hello.deb", NULL },
                 "dpkg -i /tmp/hello.deb");
-    /* RUN the just-installed binary · spawn_load_elf("/usr/bin/hello") reads the
+    /* RUN the just-installed binary · orch_program_load("/usr/bin/hello") reads the
      * ELF from the sotfs overlay upper (where dpkg unpacked it). */
     install_run("/usr/bin/hello",
                 (const char *const[]){ "/usr/bin/hello", NULL },
@@ -1606,7 +1513,7 @@ static void orch_handle_egress_install(void)
     printf("[egress-install] handler START\n");
     g_egress_trusted_active = 1;  /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
+    if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[egress-install] python3.12-static not found · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1703,7 +1610,7 @@ static void orch_handle_egress_python(void)
     printf("[egress-python] handler START\n");
     g_egress_trusted_active = 1;  /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
+    if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[egress-python] python3.12-static not found · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1758,7 +1665,7 @@ static void orch_handle_arena_churn(void)
 {
     printf("[arena-churn] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
+    if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[arena-churn] python3.12-static not found · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1811,7 +1718,7 @@ static void orch_handle_egress_pip(void)
     printf("[egress-pip] handler START\n");
     g_egress_trusted_active = 1;  /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
+    if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[egress-pip] python3.12-static not found · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1863,7 +1770,7 @@ static void orch_handle_py_e2e(void)
     printf("[py-e2e] handler START\n");
     g_egress_trusted_active = 1;   /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
+    if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[py-e2e] python3.12-static not found · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1924,7 +1831,7 @@ static void orch_handle_egress_pipdeps(void)
     printf("[egress-pipdeps] handler START\n");
     g_egress_trusted_active = 1;   /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
+    if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[egress-pipdeps] python3.12-static not found · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -1981,7 +1888,7 @@ static void orch_handle_egress_pip_build(void)
     printf("[egress-pipbuild] handler START\n");
     g_egress_trusted_active = 1;   /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
+    if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[egress-pipbuild] python3.12-static not found · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -2093,7 +2000,7 @@ static void orch_handle_doomwl(void)
 {
     printf("[doom-wl] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("doomwl.bin", &elf, &sz, &src) != 0) {
+    if (orch_program_load("doomwl.bin", &elf, &sz, &src) != 0) {
         printf("[doom-wl] doomwl.bin not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -2141,7 +2048,7 @@ static void orch_handle_gtkspike(void)
 {
     printf("[gtk-wl] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("gtkspike.bin", &elf, &sz, &src) != 0) {
+    if (orch_program_load("gtkspike.bin", &elf, &sz, &src) != 0) {
         printf("[gtk-wl] gtkspike.bin not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -2190,7 +2097,7 @@ static void orch_handle_gtk3demo(void)
 {
     printf("[gtk3-demo] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("gtk3-demo.bin", &elf, &sz, &src) != 0) {
+    if (orch_program_load("gtk3-demo.bin", &elf, &sz, &src) != 0) {
         printf("[gtk3-demo] gtk3-demo.bin not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -2259,7 +2166,7 @@ static void orch_handle_widgetfactory(void)
 {
     printf("[widget-factory] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("widget-factory.bin", &elf, &sz, &src) != 0) {
+    if (orch_program_load("widget-factory.bin", &elf, &sz, &src) != 0) {
         printf("[widget-factory] widget-factory.bin not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -2332,7 +2239,7 @@ static void orch_handle_mapfixed(void)
 {
     printf("[mapfixed] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("mapfixed.bin", &elf, &sz, &src) != 0) {
+    if (orch_program_load("mapfixed.bin", &elf, &sz, &src) != 0) {
         printf("[mapfixed] mapfixed.bin not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -2381,7 +2288,7 @@ static void orch_handle_protnone(void)
 {
     printf("[protnone] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("protnone.bin", &elf, &sz, &src) != 0) {
+    if (orch_program_load("protnone.bin", &elf, &sz, &src) != 0) {
         printf("[protnone] protnone.bin not found in binstore/sotfs/CPIO · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -2430,7 +2337,7 @@ static void orch_handle_wine(int baked)
 {
     printf("[wine] handler START%s\n", baked ? " · BAKED PREFIX MODE (Track M1 · PE execution · wineboot SKIPPED)" : "");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    if (spawn_load_elf("wine", &elf, &sz, &src) != 0) {
+    if (orch_program_load("wine", &elf, &sz, &src) != 0) {
         printf("[wine] `wine` loader not found in binstore · run tools/wine-stage.sh + rebuild · ABORT\n");
         seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
         return;
@@ -2700,11 +2607,11 @@ void orch_ssh_shell_spawn(uint16_t conn_id, int slot)
      * Falls back to busybox sh if the persona's bash is absent. */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     int use_bash = want_debian
-        ? (spawn_load_elf("debian-bash", &elf, &sz, &src) == 0)
+        ? (orch_program_load("debian-bash", &elf, &sz, &src) == 0)
         : 0;   /* Alpine → stock busybox ash (sh), never bash */
     if (!use_bash &&
-        spawn_load_elf("busybox-static.bin", &elf, &sz, &src) != 0 &&
-        spawn_load_elf("busybox", &elf, &sz, &src) != 0) {
+        orch_program_load("busybox-static.bin", &elf, &sz, &src) != 0 &&
+        orch_program_load("busybox", &elf, &sz, &src) != 0) {
         printf("[orch] ssh-shell: no shell binary for persona %u found\n", persona_profile);
         return;
     }
@@ -4317,7 +4224,7 @@ int main(int argc, char *argv[]) {
                     const void *sto_elf = NULL;
                     unsigned long sto_elf_size = 0;
                     const char  *sto_src = "?";
-                    if (spawn_load_elf("sotOs-sto", &sto_elf, &sto_elf_size, &sto_src) != 0) {
+                    if (orch_program_load("sotOs-sto", &sto_elf, &sto_elf_size, &sto_src) != 0) {
                         printf("[orch] sotOs-sto not found (binstore/CPIO) · real IPC disabled\n");
                     } else {
                         /* Spawn STO server from orch's VKA.
@@ -4475,7 +4382,7 @@ int main(int argc, char *argv[]) {
                 const void *elf_bytes = NULL;
                 unsigned long elf_size = 0;
                 const char  *elf_src  = "?";
-                if (spawn_load_elf(msg.binname, &elf_bytes, &elf_size, &elf_src) != 0) {
+                if (orch_program_load(msg.binname, &elf_bytes, &elf_size, &elf_src) != 0) {
                     printf("[orch] SPAWN '%s' not found (binstore/sotfs/CPIO)\n", msg.binname);
                     seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
                     break;
@@ -4778,7 +4685,7 @@ int main(int argc, char *argv[]) {
                 const void *elf_bytes = NULL;
                 unsigned long elf_size = 0;
                 const char  *elf_src  = "?";
-                if (spawn_load_elf(msg.binname, &elf_bytes, &elf_size, &elf_src) != 0) {
+                if (orch_program_load(msg.binname, &elf_bytes, &elf_size, &elf_src) != 0) {
                     printf("[orch] SPAWN_NATIVE '%s' not found (binstore/CPIO)\n", msg.binname);
                     seL4_Reply(seL4_MessageInfo_new(2, 0, 0, 0));
                     break;
@@ -4984,25 +4891,8 @@ int main(int argc, char *argv[]) {
                                 req.src[sizeof(req.src) - 1]   = '\0';
                                 req.dest[sizeof(req.dest) - 1] = '\0';
                             }
-                            extern int  lucas_sotfs_read_file(const char *path, void *buf, size_t max);
-                            extern long binstore_lookup(const char *name, uint64_t *offset_out);
-                            extern long binstore_read(const char *name, void *buf, size_t cap);
-                            extern int  rwbinstore_write(const char *name, const void *bytes, size_t len);
-                            long  n   = -1;
-                            void *buf = NULL;
-                            if (req.src[0] == '/') {
-                                n   = lucas_sotfs_read_file(req.src, g_spawn_elf_buf, sizeof(g_spawn_elf_buf));
-                                buf = g_spawn_elf_buf;
-                            } else {
-                                uint64_t off = 0;
-                                long sz = binstore_lookup(req.src, &off);
-                                if (sz > 0) {
-                                    buf = spawn_pick_buf((size_t)sz);
-                                    if (buf) n = binstore_read(req.src, buf, (size_t)sz);
-                                }
-                            }
-                            int rc = -1;
-                            if (n > 0 && buf) rc = rwbinstore_write(req.dest, buf, (size_t)n);
+                            long n;
+                            int rc = orch_program_install(req.src, req.dest, &n);
                             seL4_SetMR(0, (seL4_Word)rc);
                             seL4_Reply(seL4_MessageInfo_new(rc == 0 ? 0 : 1, 0, 0, 1));
                             printf("[orch] sotShell RWBIN_INSTALL src=%s dest=%s · %ld bytes · rc=%d\n",
@@ -5021,7 +4911,7 @@ int main(int argc, char *argv[]) {
                             }
                             const char *binname = req.name[0] ? req.name : "sotOs-bench_baseline";
                             const void *bbytes = NULL; unsigned long bsize = 0; const char *bsrc = "?";
-                            int lr = spawn_load_elf(binname, &bbytes, &bsize, &bsrc);
+                            int lr = orch_program_load(binname, &bbytes, &bsize, &bsrc);
                             int rc = -1;
                             seL4_CPtr bench_done_ep = 0;
                             if (lr == 0) {
@@ -5508,7 +5398,7 @@ int main(int argc, char *argv[]) {
                             const void *s_elf = NULL;
                             unsigned long s_elf_size = 0;
                             const char  *s_elf_src  = "?";
-                            if (spawn_load_elf(s_msg.binname, &s_elf,
+                            if (orch_program_load(s_msg.binname, &s_elf,
                                                &s_elf_size, &s_elf_src) != 0) {
                                 printf("[orch] sotShell SPAWN '%s' not found (binstore/sotfs/CPIO)\n",
                                        s_msg.binname);
@@ -5605,7 +5495,6 @@ int main(int argc, char *argv[]) {
                              * post-cascade "ready · N entries" line proves any
                              * installed binaries survived (analogue of Phase 5
                              * WAL replay for the writable binary store). */
-                            extern void rwbinstore_reinit(void);
                             rwbinstore_reinit();
                             seL4_SetMR(0, (seL4_Word)sr_rc);
                             seL4_Reply(seL4_MessageInfo_new(sr_rc != 0 ? 1 : 0,
@@ -5817,7 +5706,7 @@ int main(int argc, char *argv[]) {
                              * console_interactive=1 so stdout flushes per-write (the
                              * prompt has no trailing \n). */
                             /* Reply-after-fault-loop fix · SaveCaller sotShell's
-                             * reply cap NOW, before any op (spawn_load_elf /
+                             * reply cap NOW, before any op (orch_program_load /
                              * sotbox_init / the fault loop) does a Recv that clobbers
                              * the single per-thread implicit reply cap.  We reply via
                              * THIS saved cap after the loop returns.  Without it the
@@ -5842,9 +5731,9 @@ int main(int argc, char *argv[]) {
                             unsigned long bb_elf_size = 0;
                             const char  *bb_elf_src  = "?";
                             int bb_label;
-                            if (spawn_load_elf("busybox-static.bin", &bb_elf,
+                            if (orch_program_load("busybox-static.bin", &bb_elf,
                                                &bb_elf_size, &bb_elf_src) != 0 &&
-                                spawn_load_elf("busybox", &bb_elf,
+                                orch_program_load("busybox", &bb_elf,
                                                &bb_elf_size, &bb_elf_src) != 0) {
                                 printf("[orch] bbsh: busybox not found (binstore/sotfs/CPIO)\n");
                                 bb_label = 2;

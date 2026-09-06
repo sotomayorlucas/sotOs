@@ -28,3 +28,23 @@ el backend real. Las peculiaridades de rutas y errores están documentadas en
 Una corrección funcional futura debe explicar qué referencias cambia y añadir
 una comprobación del comportamiento deseado. No regenerar los hashes desde
 el código nuevo para hacer pasar una regresión.
+
+## Carga e instalación de programas
+
+`ProgramImagesTest` compila `program_image.c` con los mismos flags y sanitizers.
+`program_image_test.c` sustituye los almacenes, la reserva de staging y la
+búsqueda CPIO. Registra orden, capacidad, cantidad leída, procedencia del buffer
+y digest del contenido. No reemplaza los parsers ni la validación ELF para
+atribuirles un resultado; éstos se ejercitan en el build y el ensayo guest.
+
+`legacy-program-image.json` contiene 158 referencias obtenidas del resolver
+y el cuerpo de instalación de `main.c` en
+`b6ae306261baaae049405e1c81f13b80be4225dc`. Los cinco grupos comprueban rutas,
+prioridad, límites, instalación y préstamos. Incluyen 2 MiB, 28 MiB, un byte
+a cada lado, fallos de staging, CPIO vacío, outputs intactos al fallar y
+lecturas cortas con las dos políticas diferentes de carga e instalación.
+
+Los casos de reutilización conservan un puntero y comprueban que una carga
+posterior cambia los bytes del buffer, mientras que el préstamo CPIO permanece
+inmutable. Otro caso escribe mediante un usuario externo del staging: hace
+visible la propiedad compartida, sin afirmar aislamiento entre consumidores.

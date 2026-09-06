@@ -65,3 +65,9 @@ src/orch/operator_fs.c
 src/orch/operator_fs.h
 tests/host/orch/operator_fs_test.c
 tests/host/orch/stubs/sel4/sel4.h
+
+src/orch/program_image.c
+src/orch/program_image.h
+src/orch/spawn.h
+tests/host/orch/program_image_test.c
+tests/host/orch/stubs/cpio/cpio.h

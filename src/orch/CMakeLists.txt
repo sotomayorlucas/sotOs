@@ -115,7 +115,7 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     #    [mcap-probe] … / DONE.  The capped reclaim end shows in [munmap] …
     # SEPARATE boxes (#3 and #4 both work the 0x40000000 region · must not share a
     # vspace).  Driven (operator-only · not in demo_commands) by
-    # tools/mmap-leak-gate.sh.  Basenames resolved by spawn_load_elf.
+    # tools/mmap-leak-gate.sh.  Basenames resolved by orch_program_load.
     "${CMAKE_SOURCE_DIR}/tools/eval/leak-probe/leak_probe.bin"
     "${CMAKE_SOURCE_DIR}/tools/eval/leak-probe/mcap_probe.bin"
     #  · vspace_probe.bin (#6): >512 scattered MAP_FIXED regions → client-vspace
@@ -127,13 +127,13 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # Performance benchmarks · spawned via ORCH_OP_SPAWN_BENCH.  micro_baseline
     # gets orch's badged 0xA003 STO EP (ping); the three STO-session harnesses
     # each get a distinct per-bench badge minted from the unbadged listen EP.
-    # CPIO entry basenames resolved by spawn_load_elf as "sotOs-bench_<name>".
+    # CPIO entry basenames resolved by orch_program_load as "sotOs-bench_<name>".
     "$<TARGET_FILE:sotOs-bench_baseline>"
     "$<TARGET_FILE:sotOs-bench_sto_ops>"
     "$<TARGET_FILE:sotOs-bench_throughput>"
     "$<TARGET_FILE:sotOs-bench_sweep_cost>")
     # SP2 PR4 · TCC migrated out of orch's CPIO into the sotfs binstore region.
-    # tcc.bin is now resolved at runtime via spawn_load_elf (binstore-first), so
+    # tcc.bin is now resolved at runtime via orch_program_load (binstore-first), so
     # the CPIO copy is removed to drop ~414 KiB from orch.elf.
 # L11-β-2 · CPython 3.12 static (24 MiB) embedded · pair this with the
 # ALLOCATOR_STATIC_POOL_SIZE bump in src/root/bootstrap.c to handle the
@@ -202,7 +202,40 @@ add_custom_command(
     COMMENT "Embed vdso.so into orch (vdso_blob.o · .incbin)"
 )
 
-add_executable(sotOs-lucas-orch main.c operator_fs.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c dpkg_pkgdb.c pipe.c backends_sotnet.c tpm.c entropy.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c canary_screenshot.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c fs_gate_selftest.c lwip_egress.c serial_aux.c vdso_map.c orch_archive.o vdso_blob.o
+add_executable(sotOs-lucas-orch
+    main.c
+    operator_fs.c
+    program_image.c
+    bootstrap.c
+    arena.c
+    spawn.c
+    spawn_native.c
+    sotbox_table.c
+    fork.c
+    fault_loop.c
+    execve.c
+    dpkg_pkgdb.c
+    pipe.c
+    backends_sotnet.c
+    tpm.c
+    entropy.c
+    sotguard_pump.c
+    procd_client.c
+    simreboot.c
+    shm_pool.c
+    canary_screenshot.c
+    keymap.c
+    virtio_gpu.c
+    console_fb.c
+    fb_blit.c
+    virtio_input.c
+    virtio_mouse.c
+    fs_gate_selftest.c
+    lwip_egress.c
+    serial_aux.c
+    vdso_map.c
+    orch_archive.o
+    vdso_blob.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c
