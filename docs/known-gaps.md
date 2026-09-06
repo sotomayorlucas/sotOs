@@ -3959,7 +3959,7 @@ son corribles ya**, y se corrieron.
 Buscaba `s_term_doom_st`, `s_py_st`, `s_apt_st`, `s_apk_st`, `s_hx_st` — cinco
 estaticos con una copia de la guarda cada uno — y reportaba **nueve fallas**,
 tres etiquetadas *"(regression)"*. No hubo ninguna regresion: las cinco copias se
-reemplazaron por `orch_demo_acquire()` (`src/orch/main.c`), que implementa la
+reemplazaron por `orch_demo_acquire()` (ahora en `src/orch/launch_pool.c`), que implementa la
 guarda **una vez** sobre `g_demo_box[]` con dueño por slot. Las tres cosas que el
 gate queria — el test de `seL4_objects_owned`, el centinela con el tag del pool,
 la salida temprana — estan las tres.
@@ -3968,6 +3968,11 @@ Y el gate viejo fallaba en la otra direccion tambien: reescrito para asertar la
 operacion, reporta que **19 pools** pasan por la guarda comun. Enumeraba cinco.
 Los catorce restantes nunca los habia mirado, y un sexto pool nuevo habria
 quedado cubierto de palabra.
+
+Actualización R7, 2026-09-06: el gate público ejecuta ahora el pool productivo
+y el despacho anidado bajo ASan/UBSan. Ya no depende de greps en main. Conserva
+separado el doble lanzamiento cronometrado dentro de una VM; ver
+[evidencia de la extracción](evidence/refactor-orch-demos-2026-09-06.md).
 
 ### `apt-install` imprimia un PASS incondicional
 

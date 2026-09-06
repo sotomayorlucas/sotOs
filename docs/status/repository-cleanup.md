@@ -4,7 +4,18 @@ Fecha de inicio: 2026-09-05. El propietario autorizó ejecutar el
 [plan](../plans/repository-cleanup.md); [ADR-0008](../decisions/0008-repository-structure-and-style.md)
 queda aceptado. Aceptación y finalización son estados diferentes.
 
-Última entrega: [carga e instalación de programas](../evidence/refactor-orch-image-2026-09-06.md).
+Última entrega: [escenarios y despacho común de orch](../evidence/refactor-orch-demos-2026-09-06.md).
+Los 27 comandos pasan a módulos por dominio y comparten un despacho. El
+contexto de validación tiene dueño privado y Wine recibe su selección por
+parámetro. Main baja de 6.055 a **4.129 líneas: 1.926 menos (31,8 %)**.
+Build completo, 51/51 suites, 393 referencias nuevas, diez comandos QEMU por
+imagen y 25 cargas equivalentes. **Combo PASS** con la imagen nueva y el
+sotShell registrado: SSH, cadena cruda y LIVE correlacionados, faults rc=0.
+Esto verifica la aceptación LEAN pendiente del piloto C; el framing serial
+y la campaña FULL siguen abiertos. Se actualiza también el gate público del
+pool para ejecutar módulos productivos bajo sanitizers.
+
+Entrega anterior: [carga e instalación de programas](../evidence/refactor-orch-image-2026-09-06.md).
 `program_image.c` reúne búsqueda, buffer pequeño y lectura para `bininstall`;
 main baja de 6.166 a 6.055 líneas. Se explicitan los préstamos compartidos con
 execve e intérprete. Build completo, 51/51 suites, 158 referencias nuevas y
@@ -50,8 +61,8 @@ y mantiene pendientes otras familias del repositorio.
 | R3 | Navegación y primera migración implementadas | Guías en development/operations, capturas en assets y paper principal/archivo en papers; 32 traslados con manifiesto |
 | R4 | Ocho consumidores del runner y 37 pruebas host organizadas | Recetas de tests conservadas; gates operativos y otros consumidores todavía pendientes de mudanza; dos tests adicionales con deuda previa registrada |
 | R5 | Pendiente | Clasificación completa de fixtures/ports y empaquetado |
-| R6 | Revisión C implementada; aceptación integral pendiente | Main en 316 líneas; comandos, entrada y editor separados, 43 archivos C/headers con estilo; combo del ELF vigente INCONCLUSIVE |
-| R7 | Dos fronteras implementadas y validadas por separado | Archivos e imágenes de programas extraídos; siguen peticiones diferidas, sesiones, bombas y despacho restante; combo integral INCONCLUSIVE |
+| R6 | Piloto C validado en LEAN | Main en 316 líneas; comandos, entrada y editor separados, 43 archivos C/headers con estilo; combo PASS con el sotShell registrado y rootserver nuevo |
+| R7 | Tres fronteras implementadas y validadas | Archivos, imágenes y 27 comandos extraídos; main en 4.129 líneas y combo PASS; siguen peticiones diferidas, sesiones, bombas y despacho restante |
 | R8–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |
 
 La continuación solicitada permite el piloto independiente descrito en el

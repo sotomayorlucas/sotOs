@@ -48,3 +48,29 @@ Los casos de reutilización conservan un puntero y comprueban que una carga
 posterior cambia los bytes del buffer, mientras que el préstamo CPIO permanece
 inmutable. Otro caso escribe mediante un usuario externo del staging: hace
 visible la propiedad compartida, sin afirmar aislamiento entre consumidores.
+
+## Comandos demo y almacenamiento de procesos
+
+`DemoCommandsTest` compila los ocho módulos C de `src/orch/demo/`, el pool
+productivo y los entornos de lanzamiento. `demo_test.c` sustituye carga,
+spawn, servicios externos, respuesta IPC y reap. El modelo de `lucas_state_t`
+contiene únicamente los campos observados por los launchers: no representa
+el layout del huésped ni acredita reclamación de capabilities reales.
+
+Las **393 referencias** de `legacy-demos.json` proceden de los cuerpos y el
+switch de `main.c` en `8b23e22342addac05ce0c8c880932a1546559182`. Se comparan
+todos los bytes de argv/envp/scripts, orden de carga y fallback, tier, trust,
+pledge, respuestas y llamadas al fault loop. Hay fallos en las primeras tres
+cargas y spawns, agotamiento, reutilización tras reap y los 27 comandos
+reentrando mientras MAP_FIXED, PROT_NONE o validate mantienen slots ocupados.
+Las operaciones desconocidas y anteriores al bootstrap tienen casos propios.
+
+El test directo del pool comprueba identidad del dueño por contenido, ausencia
+de sobrescritura de una caja viva, tres slots, agotamiento y limpieza del
+estado reutilizado. La secuencia Wine conserva sus cuatro modos y caracteriza
+el entorno estático que retiene la reducción de trazas entre comandos.
+
+`just gate-pool-reentry` ejecuta los dos grupos de propiedad/reentrada de esta
+batería. Sustituye el grep que dependía de la ubicación del helper en main;
+conserva el bloqueo público si hay un QEMU del operador. No acredita el doble
+lanzamiento cronometrado de Doom dentro de una VM.

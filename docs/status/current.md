@@ -38,6 +38,14 @@ los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
 
 ## Trabajo de organización
 
+Último tramo C: [escenarios y despacho de orch](../evidence/refactor-orch-demos-2026-09-06.md).
+Main baja de 6.055 a 4.129 líneas; 27 comandos comparten despacho y los
+escenarios tienen módulos y contexto propio. Build completo, 51/51 suites,
+393 referencias nuevas y diez comandos por imagen con resultados iguales.
+El combo de este rootserver y el sotShell registrado dio **PASS**, con cadena
+cruda y LIVE correlacionados. Verifica la aceptación LEAN del piloto C; no
+cierra M-SERIAL ni M-FULL. Siguen launches diferidos, sesiones y eventos.
+
 La organización host agrupa 37 pruebas Python bajo `tests/host/`, con nombres
 de recetas `just` conservados y un mapa de rutas anteriores. Se archivan los
 temporales de refactors cerrados antes de retirarlos. La comparación de las
@@ -51,9 +59,9 @@ con sesión IPC propia y contratos de límites/undo. Corrige el overflow de
 parámetros ANSI largos. Build y **50/50 suites host** pasan, incluidas 17 pruebas
 de sotShell y 202 referencias del editor. En QEMU hay 32 intercambios por
 binario con observaciones iguales. Los 43 archivos C/headers de sotShell tienen
-estilo adoptado. El combo de este ELF es **INCONCLUSIVE** por cadena cruda y
-LIVE incompletos: R6 completa su revisión C y mantiene pendiente la aceptación
-integral. [Reporte del editor](../evidence/refactor-editor-2026-09-06.md).
+estilo adoptado. El combo de ese lote fue **INCONCLUSIVE** por cadena cruda y
+LIVE incompletos; la aceptación LEAN se verifica en el tramo R7 señalado
+arriba. [Reporte del editor](../evidence/refactor-editor-2026-09-06.md).
 
 El tramo de entrada refactoriza parser, glob y readline en C: reconocimiento y
 expansión compartidos, matcher sin recursión y edición con estado local. Build

@@ -108,5 +108,51 @@ class ProgramImagesTest(unittest.TestCase):
         self.check_group("borrow")
 
 
+class DemoCommandsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix="sotos-orch-demo-")
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.binary = Path(cls.temp.name) / "demo-commands"
+        sources = [*sorted((SOURCE / "demo").glob("*.c")),
+                   SOURCE / "launch_pool.c", SOURCE / "launch_env.c"]
+        run(shlex.split(os.environ.get("CC", "cc")) + [
+            "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+            "-I" + str(SOURCE), *map(str, sources),
+            str(HERE / "demo_test.c"), "-o", str(cls.binary)])
+        cls.baseline = json.loads((HERE / "legacy-demos.json").read_text())
+
+    def check_groups(self, *groups):
+        cases = [c for c in self.baseline["cases"] if c["group"] in groups]
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(args=case["args"]):
+                output = run([str(self.binary), *map(str, case["args"])])
+                self.assertEqual(hashlib.sha256(output).hexdigest(), case["sha256"])
+
+    def test_all_commands_and_repeat_after_reap(self):
+        self.check_groups("normal", "repeat")
+
+    def test_bootstrap_guard_and_unknown_operations(self):
+        self.check_groups("unready", "unknown")
+
+    def test_image_failures_and_fallback_order(self):
+        self.check_groups("missing", "load")
+
+    def test_spawn_failures_and_sequence_continuation(self):
+        self.check_groups("spawn")
+
+    def test_pool_ownership_exhaustion_and_reuse(self):
+        self.check_groups("pool", "exhaust")
+
+    def test_nested_dispatch_while_validation_slots_are_busy(self):
+        self.check_groups("nested")
+
+    def test_wine_modes_and_shared_python_environments(self):
+        self.check_groups("wine", "environments")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

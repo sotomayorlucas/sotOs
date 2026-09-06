@@ -206,6 +206,16 @@ add_executable(sotOs-lucas-orch
     main.c
     operator_fs.c
     program_image.c
+    launch_pool.c
+    launch_env.c
+    demo/dispatch.c
+    demo/compat.c
+    demo/packages.c
+    demo/network.c
+    demo/python.c
+    demo/graphics.c
+    demo/memory.c
+    demo/wine.c
     bootstrap.c
     arena.c
     spawn.c

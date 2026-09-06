@@ -11,6 +11,9 @@ fault endpoint está en [orch/proto.h](../../include/orch/proto.h).
 | `main.c` | Arranque, recepción y despacho principal; aún contiene sesiones SSH, bombas de eventos y comandos pendientes de separación |
 | `operator_fs.c`, `operator_fs.h` | Siete operaciones de archivos de la consola, rutas a los backends, marshalling y respuesta IPC |
 | `program_image.c`, `program_image.h` | Selección de fuente y préstamo de bytes de programas; instalación en el almacén escribible |
+| `demo/`, `demo.h` | Despacho único de 27 comandos; escenarios de compatibilidad, paquetes, red, Python, gráficos, memoria y Wine |
+| `launch_pool.c`, `launch_pool.h` | Tres cajas compartidas por comandos y lanzamientos diferidos; rechazo de dueño vivo y agotamiento |
+| `launch_env.c`, `launch_env.h` | Entornos inmutables de Python para demos y consola de confianza |
 | `bootstrap.c`, `arena.c` | Recursos delegados y entorno de asignación |
 | `spawn.c`, `spawn_native.c`, `sotbox_table.c` | Creación y registro de procesos |
 | `fork.c`, `execve.c`, `fault_loop.c` | Ciclo de vida y atención de fallos/syscalls del huésped |
@@ -88,6 +91,34 @@ heavy-exec conserva un puntero de staging y puede reencolarlo si el pool está
 ocupado. Esa retención procede de `execve`, fuera del nuevo resolver; el
 contrato documentado no acredita una reserva exclusiva para esa cola.
 
+## Comandos y vida útil de las cajas
+
+Los dos endpoints llaman a `orch_demo_dispatch()`. El llamador conserva la
+recepción y autorización; en el endpoint principal también entrega el estado
+de bootstrap. Una operación ajena devuelve `false` sin efectos. Una operación
+reconocida posee su respuesta: algunos escenarios contestan antes de lanzar,
+otros después del spawn. Un reply exitoso no demuestra éxito del huésped.
+
+`demo/dispatch.c` posee un contexto privado con cuatro estados y sus marcas
+de uso. Los handlers reciben un préstamo explícito de ese contexto. El slot 0
+también serializa los comandos que usan el pool común; PROT_NONE utiliza el 1.
+Los helpers de un dominio permanecen privados a su módulo. El selector PE de
+Wine se pasa por parámetro, sin configurar una variable global alrededor de
+cada llamada. La lista de opcodes se define una sola vez.
+
+`launch_pool.c` posee las otras tres cajas y los nombres de sus dueños. Una
+caja viva se identifica por `seL4_objects_owned`; sólo el reap normal libera
+sus recursos. El préstamo de una caja libre no la reserva: el llamador debe
+consumirlo con un spawn antes de otra adquisición. El nombre del dueño debe
+vivir tanto como el proceso. Los handlers no destruyen recursos por su cuenta.
+
+Esta extracción conserva dos peculiaridades anteriores, cubiertas por los
+casos negativos: algunas salidas tempranas de Python dejan activo
+`g_egress_trusted_active`, y el entorno estático de Wine retiene el nivel de
+trazas reducido después de CRT/GUI. Deben corregirse como cambios funcionales
+con expectativas nuevas. Los scripts de red siguen requiriendo conectividad;
+las aplicaciones GTK interactivas pueden mantener abierto el fault loop.
+
 ## Comprobación
 
 Desde la raíz del repositorio:
@@ -108,3 +139,7 @@ No sustituyen el ensayo de la imagen reconstruida en QEMU ni la aceptación
 integral del combo. Consultar los registros de
 [archivos del operador](../../docs/evidence/refactor-orch-fs-2026-09-06.md) y
 [carga de programas](../../docs/evidence/refactor-orch-image-2026-09-06.md).
+Los comandos añaden 393 referencias y siete grupos: **846 referencias en
+20 grupos** para las fronteras extraídas de orch. La comparación en QEMU y
+el alcance del combo se registran en
+[comandos demo](../../docs/evidence/refactor-orch-demos-2026-09-06.md).

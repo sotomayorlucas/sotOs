@@ -6,11 +6,14 @@ en R4. R6 separa
 catálogo, transporte, sesión del editor, ejecución, spawn y comandos por dominio;
 main conserva arranque y bucles; despacho, ayuda y Tab comparten el catálogo
 de comandos. Parser, glob, readline y núcleo del editor tienen helpers y
-contratos revisados; la aceptación integral de R6 mantiene pendiente el combo.
+contratos revisados; el combo LEAN del tercer tramo R7 verifica la aceptación
+del piloto C con el sotShell registrado y el rootserver nuevo.
 R7 inicia, por autorización explícita del propietario, la frontera independiente
-de archivos del operador; conserva abierto el requisito de aceptación de R6.
+de archivos del operador, conservando entonces pendiente la aceptación de R6.
 Su segundo tramo separa la selección de imágenes y la instalación de binarios,
 con préstamos y prioridades de los almacenes explícitos.
+El tercer tramo extrae 27 comandos a módulos por dominio, unifica los dos
+despachos y encapsula los pools; main queda en 4.129 líneas.
 R3 incorpora 32 traslados
 documentales.
 **Fecha del inventario:** 2026-09-05.
@@ -299,9 +302,10 @@ Parser, glob y readline ya tienen responsabilidades internas y contratos
 revisados con corpus anterior. El núcleo del editor también está separado en
 buffer, edición y terminal, con la sesión IPC como frontera propia. Los 43
 archivos C/headers de sotShell tienen estilo adoptado. La implementación del
-piloto está revisada; su cierre integral sigue pendiente del combo con cadena
-cruda y LIVE completos para el ELF vigente. El último ensayo es INCONCLUSIVE,
-como registra el [reporte del editor](../evidence/refactor-editor-2026-09-06.md).
+piloto está revisada. El ensayo del editor fue INCONCLUSIVE; la aceptación
+LEAN queda verificada por el combo con cadena cruda y LIVE completos del
+[tercer tramo R7](../evidence/refactor-orch-demos-2026-09-06.md), que mantiene
+el mismo sotShell y reconstruye el rootserver.
 
 ### R7: orquestador
 
@@ -316,7 +320,7 @@ Primer tramo: `operator_fs.c` concentra selección de backend, decodificación
 de peticiones y respuestas de siete operaciones de archivos del operador.
 `main.c` mantiene recepción, comprobaciones y capacidades del endpoint actual.
 La continuación fue autorizada expresamente después de consolidar los lotes
-previos; no declara superada la aceptación integral de R6 ni el framing serial.
+previos; ese primer tramo no declaró superada la aceptación de R6 ni el framing serial.
 La equivalencia de esta frontera se mide con corpus propio y con imágenes
 reconstruidas. El segundo tramo incorpora `program_image.c`: conserva búsqueda,
 buffers y errores, y retira de main el almacenamiento transitorio y la lectura
@@ -327,6 +331,13 @@ préstamos sin atribuir exclusividad a la cola heavy-exec.
 Siguiente frontera: peticiones diferidas y sesiones SSH. Antes de separar sus
 handlers hay que fijar dueño, consumo y cancelación de `g_hx_elf`, argv/envp,
 foco de consola y reintentos cuando el pool heavy está ocupado.
+
+El lote de comandos deja `demo/dispatch.c` como único catálogo de opcodes y
+dueño del contexto de validación; los handlers reciben ese contexto. El pool
+de lanzamientos conserva dueño por slot y reap único. Las peculiaridades de
+limpieza del indicador de egress y del entorno Wine quedan caracterizadas,
+sin mezclarlas con la extracción. La evidencia está en el
+[tercer tramo de R7](../evidence/refactor-orch-demos-2026-09-06.md).
 
 ### R8: LucAs
 
@@ -484,7 +495,7 @@ R6 ya separa transporte, ejecución, spawn y comandos de todos los dominios.
 Despacho, ayuda y completion comparten los nombres y alias; parser, glob y
 readline tienen contratos y pruebas del conjunto real. El núcleo del editor
 separa buffer, edición y terminal y completa la revisión C del piloto. Su
-aceptación integral mantiene abierto el combo serial del ELF vigente. R7 empieza
+aceptación LEAN se verifica con el combo del tercer tramo R7. R7 empieza
 con archivos del operador y baseline independiente, por autorización posterior
 del propietario. El estado y la validación de cada
 lote están en el registro de ejecución.

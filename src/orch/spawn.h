@@ -1,6 +1,24 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+struct lucas_state;
+
+/* Spawn copies image segments and argv/env strings before returning. A
+ * successful spawn owns resources until normal reap; no launcher may destroy
+ * them a second time. Environment/heavy setters apply to the next spawn. */
+int sotbox_spawn_into(struct lucas_state *state,
+    const void *elf,
+    unsigned long size,
+    const char *const argv[],
+    int tier,
+    uint64_t pledge,
+    bool trusted);
+void sotbox_spawn_set_envp_next(const char *const envp[]);
+void sotbox_request_heavy_next(void);
+void sotbox_arena_trace(int on);
 
 /* Borrow the shared staging region, mapping its 28 MiB lazily on first use.
  * Returns NULL on allocation failure or requests above that capacity. The

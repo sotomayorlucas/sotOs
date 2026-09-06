@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 typedef uint64_t seL4_Word;
+typedef uint64_t seL4_CPtr;
 typedef struct {
 	seL4_Word label, length;
 } seL4_MessageInfo_t;
