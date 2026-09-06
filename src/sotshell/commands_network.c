@@ -6,6 +6,7 @@
 #include <sotos/string.h>
 #include <net-synth/response_profiles.h>
 #include "commands_network.h"
+#include "command_catalog.h"
 
 static int
 cmd_sotnet(seL4_CPtr orch_ep)
@@ -399,24 +400,26 @@ synth_queue_from_args(seL4_CPtr orch_ep, const char *input)
 }
 
 struct command_entry {
-	const char *name;
+	enum sotshell_command_id id;
 	int (*run)(seL4_CPtr, const char *);
 };
 
 static const struct command_entry commands[] = {
-    {"sotnet", sotnet_from_args},
-    {"dns", dns_from_args},
-    {"synth-trigger", synth_trigger_from_args},
-    {"synth-install", synth_install_from_args},
-    {"synth-queue", synth_queue_from_args},
+    {SHELL_CMD_SOTNET, sotnet_from_args},
+    {SHELL_CMD_DNS, dns_from_args},
+    {SHELL_CMD_SYNTH_TRIGGER, synth_trigger_from_args},
+    {SHELL_CMD_SYNTH_INSTALL, synth_install_from_args},
+    {SHELL_CMD_SYNTH_QUEUE, synth_queue_from_args},
 };
 
 bool
 sotshell_network_dispatch(
     seL4_CPtr orch_ep, const char *name, const char *args, int *status)
 {
+	enum sotshell_command_id id = sotshell_catalog_find(name);
+
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
-		if (strcmp(name, commands[i].name) == 0) {
+		if (id == commands[i].id) {
 			*status = commands[i].run(orch_ep, args);
 			return true;
 		}

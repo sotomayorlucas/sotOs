@@ -9,10 +9,11 @@
 #include <orch/proto.h>
 #include <sotos/string.h>
 #include "commands_fixtures.h"
+#include "command_catalog.h"
 #include "spawn.h"
 
 struct fixture_launch {
-	const char *name;
+	enum sotshell_command_id id;
 	orch_spawn_msg_t request;
 	const char *before;
 	const char *success;
@@ -23,7 +24,7 @@ struct fixture_launch {
 
 static const struct fixture_launch launches[] = {
     {
-	.name = "procd-fork-test",
+	.id = SHELL_CMD_PROCD_FORK_TEST,
 	.request = {.binname = "procd_fork_test.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -37,7 +38,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "procd-pg-test",
+	.id = SHELL_CMD_PROCD_PG_TEST,
 	.request = {.binname = "procd_pg_test.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -51,7 +52,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "procd-pthread-test",
+	.id = SHELL_CMD_PROCD_PTHREAD_TEST,
 	.request = {.binname = "pthread_test.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -66,7 +67,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "procd-cond-test",
+	.id = SHELL_CMD_PROCD_COND_TEST,
 	.request = {.binname = "procd_cond_test.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -81,7 +82,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "tls-probe",
+	.id = SHELL_CMD_TLS_PROBE,
 	.request = {.binname = "tls_probe.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -95,7 +96,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "wayland-connect",
+	.id = SHELL_CMD_WAYLAND_CONNECT,
 	.request = {.binname = "wayland_connect.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -110,7 +111,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "wayland-sync",
+	.id = SHELL_CMD_WAYLAND_SYNC,
 	.request = {.binname = "wayland_sync.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -125,7 +126,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "wayland-info",
+	.id = SHELL_CMD_WAYLAND_INFO,
 	.request = {.binname = "wayland_info.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -139,7 +140,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "fork-bomb",
+	.id = SHELL_CMD_FORK_BOMB,
 	.request = {.binname = "fork_bomb.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -153,7 +154,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "antidbg",
+	.id = SHELL_CMD_ANTIDBG,
 	.request = {.binname = "antidbg_probe.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -167,7 +168,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "privop",
+	.id = SHELL_CMD_PRIVOP,
 	.request = {.binname = "privop_probe.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -181,7 +182,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "wl-shm",
+	.id = SHELL_CMD_WL_SHM,
 	.request = {.binname = "wl_shm.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -196,7 +197,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "wl-capture",
+	.id = SHELL_CMD_WL_CAPTURE,
 	.request = {.binname = "wl_capture_client.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -211,7 +212,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "egress-probe",
+	.id = SHELL_CMD_EGRESS_PROBE,
 	.request = {.binname = "egress_probe.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -226,7 +227,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "canary-service",
+	.id = SHELL_CMD_CANARY_SERVICE,
 	.request = {.binname = "canary_service.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -241,7 +242,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "canary-read",
+	.id = SHELL_CMD_CANARY_READ,
 	.request = {.binname = "canary_read.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -256,7 +257,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "hello-dyn",
+	.id = SHELL_CMD_HELLO_DYN,
 	.request = {.binname = "hello_dyn.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -270,7 +271,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "hello-dyn2",
+	.id = SHELL_CMD_HELLO_DYN2,
 	.request = {.binname = "hello_dyn2.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -285,7 +286,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "hello-ssl",
+	.id = SHELL_CMD_HELLO_SSL,
 	.request = {.binname = "hello_ssl.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -300,7 +301,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "real-vfs",
+	.id = SHELL_CMD_REAL_VFS,
 	.request = {.binname = "vfsprobe.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -314,7 +315,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "sdlspike",
+	.id = SHELL_CMD_SDLSPIKE,
 	.request = {.binname = "sdlspike.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -329,7 +330,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "procd-robust-test",
+	.id = SHELL_CMD_PROCD_ROBUST_TEST,
 	.request = {.binname = "procd_robust_test.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -344,7 +345,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "shellhook-test",
+	.id = SHELL_CMD_SHELLHOOK_TEST,
 	.request = {.binname = "shellhook_test.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -359,7 +360,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "stage7-demo",
+	.id = SHELL_CMD_STAGE7_DEMO,
 	.request = {.binname = "stage7_demo.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -374,7 +375,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "syscall-test",
+	.id = SHELL_CMD_SYSCALL_TEST,
 	.request = {.binname = "syscall_test.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -389,7 +390,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "ubench",
+	.id = SHELL_CMD_UBENCH,
 	.request = {.binname = "ubench.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -405,7 +406,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "ubench-libc",
+	.id = SHELL_CMD_UBENCH_LIBC,
 	.request = {.binname = "ubench_libc.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -421,7 +422,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "vdso-probe",
+	.id = SHELL_CMD_VDSO_PROBE,
 	.request = {.binname = "vdso_probe.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -437,7 +438,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "fastpath-probe",
+	.id = SHELL_CMD_FASTPATH_PROBE,
 	.request = {.binname = "fastpath_probe.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -453,7 +454,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "leak-probe",
+	.id = SHELL_CMD_LEAK_PROBE,
 	.request = {.binname = "leak_probe.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -469,7 +470,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = -1,
     },
     {
-	.name = "mcap-probe",
+	.id = SHELL_CMD_MCAP_PROBE,
 	.request = {.binname = "mcap_probe.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -485,7 +486,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = -1,
     },
     {
-	.name = "anomaly-test",
+	.id = SHELL_CMD_ANOMALY_TEST,
 	.request = {.binname = "anomaly_test.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -500,7 +501,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "ransomware-demo",
+	.id = SHELL_CMD_RANSOMWARE_DEMO,
 	.request = {.binname = "ransom_demo.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -515,7 +516,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = -1,
     },
     {
-	.name = "execmap-test",
+	.id = SHELL_CMD_EXECMAP_TEST,
 	.request = {.binname = "execmap_test.bin",
 	    .argc = 1,
 	    .profile = 0,
@@ -530,7 +531,7 @@ static const struct fixture_launch launches[] = {
 	.failure_status = 0,
     },
     {
-	.name = "procd-exec-test",
+	.id = SHELL_CMD_PROCD_EXEC_TEST,
 	.request = {.binname = "busybox-static.bin",
 	    .argc = 3,
 	    .profile = 0,
@@ -665,23 +666,25 @@ cmd_udp_send(seL4_CPtr orch_ep)
 }
 
 struct fixture_loop {
-	const char *name;
+	enum sotshell_command_id id;
 	int (*run)(seL4_CPtr);
 };
 
 static const struct fixture_loop loops[] = {
-    {"churn", cmd_churn},
-    {"soak", cmd_soak},
-    {"vspace-churn", cmd_vspace_churn},
-    {"udp-send", cmd_udp_send},
+    {SHELL_CMD_CHURN, cmd_churn},
+    {SHELL_CMD_SOAK, cmd_soak},
+    {SHELL_CMD_VSPACE_CHURN, cmd_vspace_churn},
+    {SHELL_CMD_UDP_SEND, cmd_udp_send},
 };
 
 bool
 sotshell_fixtures_dispatch(seL4_CPtr orch_ep, const char *name, int *status)
 {
+	enum sotshell_command_id id = sotshell_catalog_find(name);
+
 	for (size_t i = 0; i < sizeof(launches) / sizeof(launches[0]); i++) {
 		const struct fixture_launch *launch = &launches[i];
-		if (strcmp(name, launch->name) != 0)
+		if (id != launch->id)
 			continue;
 		printf("%s", launch->before);
 		seL4_Word result = sotshell_spawn(orch_ep, &launch->request);
@@ -695,7 +698,7 @@ sotshell_fixtures_dispatch(seL4_CPtr orch_ep, const char *name, int *status)
 		return true;
 	}
 	for (size_t i = 0; i < sizeof(loops) / sizeof(loops[0]); i++) {
-		if (strcmp(name, loops[i].name) == 0) {
+		if (id == loops[i].id) {
 			*status = loops[i].run(orch_ep);
 			return true;
 		}

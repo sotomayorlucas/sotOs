@@ -5,6 +5,7 @@
 #include <orch/proto.h>
 #include <sotabi/proto.h>
 #include "commands_system.h"
+#include "command_catalog.h"
 
 static int
 cmd_banner(const char *text)
@@ -305,118 +306,118 @@ sotctl_from_args(seL4_CPtr orch_ep, const char *input)
  * binary, arguments, policy and lifecycle. Historical handlers ignore the
  * reply label and return zero; their messages are not completion verdicts. */
 struct delegated_command {
-	const char *name;
+	enum sotshell_command_id id;
 	seL4_Word opcode;
 	const char *before;
 	const char *after;
 };
 
 static const struct delegated_command delegated[] = {
-    {"validate",
+    {SHELL_CMD_VALIDATE,
 	ORCH_OP_VALIDATE,
 	"[validate] requesting concurrent 3-malware validation run\n",
 	"[validate] validation run returned\n"},
-    {"doom",
+    {SHELL_CMD_DOOM,
 	ORCH_OP_DOOM,
 	"[sotshell] doom · launching doomgeneric (Tier-0 trusted)\n",
 	"[sotshell] doom · handler returned\n"},
-    {"gitdemo",
+    {SHELL_CMD_GITDEMO,
 	ORCH_OP_GITDEMO,
 	"[sotshell] gitdemo · launching real git (Tier-0 · init/commit/log)\n",
 	"[sotshell] gitdemo · handler returned\n"},
-    {"egress-dns",
+    {SHELL_CMD_EGRESS_DNS,
 	ORCH_OP_EGRESS_DNS,
 	"[sotshell] egress-dns · dnsprobe Tier-0e (example.com) + Tier-2 canary\n",
 	"[sotshell] egress-dns · handler returned\n"},
-    {"egress-http",
+    {SHELL_CMD_EGRESS_HTTP,
 	ORCH_OP_EGRESS_HTTP,
 	"[sotshell] egress-http · Tier-0e busybox wget http://example.com (real egress)\n",
 	"[sotshell] egress-http · handler returned\n"},
-    {"egress-install",
+    {SHELL_CMD_EGRESS_INSTALL,
 	ORCH_OP_EGRESS_INSTALL,
 	"[sotshell] egress-install · wget a real .deb over verified HTTPS → dpkg-deb -x\n",
 	"[sotshell] egress-install · handler returned\n"},
-    {"egress-python",
+    {SHELL_CMD_EGRESS_PYTHON,
 	ORCH_OP_EGRESS_PYTHON,
 	"[sotshell] egress-python · python3 HTTPS GET (in-process _ssl)\n",
 	"[sotshell] egress-python · handler returned\n"},
-    {"arena-churn",
+    {SHELL_CMD_ARENA_CHURN,
 	ORCH_OP_ARENA_CHURN,
 	"[sotshell] arena-churn · python mmap+free 1 MiB ×300 (reclaim validation)\n",
 	"[sotshell] arena-churn · handler returned\n"},
-    {"egress-pip",
+    {SHELL_CMD_EGRESS_PIP,
 	ORCH_OP_EGRESS_PIP,
 	"[sotshell] egress-pip · python -m pip install six from PyPI (verified egress)\n",
 	"[sotshell] egress-pip · handler returned\n"},
-    {"egress-pipdeps",
+    {SHELL_CMD_EGRESS_PIPDEPS,
 	ORCH_OP_EGRESS_PIPDEPS,
 	"[sotshell] egress-pipdeps · pip install requests + deps from PyPI\n",
 	"[sotshell] egress-pipdeps · handler returned\n"},
-    {"tools-fs",
+    {SHELL_CMD_TOOLS_FS,
 	ORCH_OP_TOOLS_FS,
 	"[sotshell] tools-fs · GNU tar nested extract + cp -r + rm -rf\n",
 	"[sotshell] tools-fs · handler returned\n"},
-    {"py-e2e",
+    {SHELL_CMD_PY_E2E,
 	ORCH_OP_PY_E2E,
 	"[sotshell] py-e2e · python HTTPS GET → parse → write fs → verify sha256\n",
 	"[sotshell] py-e2e · handler returned\n"},
-    {"egress-pipbuild",
+    {SHELL_CMD_EGRESS_PIPBUILD,
 	ORCH_OP_EGRESS_PIP_BUILD,
 	"[sotshell] egress-pipbuild · download sdist + setuptools build_wheel in-process\n",
 	"[sotshell] egress-pipbuild · handler returned\n"},
-    {"glibc",
+    {SHELL_CMD_GLIBC,
 	ORCH_OP_GLIBC,
 	"[sotshell] glibc · launching glibc-static probe (Tier-0)\n",
 	"[sotshell] glibc · handler returned\n"},
-    {"gnu",
+    {SHELL_CMD_GNU,
 	ORCH_OP_GNU,
 	"[sotshell] gnu · launching GNU coreutils/grep/sed/gawk (Tier-0)\n",
 	"[sotshell] gnu · handler returned\n"},
-    {"glibcdyn",
+    {SHELL_CMD_GLIBCDYN,
 	ORCH_OP_GLIBCDYN,
 	"[sotshell] glibcdyn · launching glibc-dynamic via ld-linux (Tier-0)\n",
 	"[sotshell] glibcdyn · handler returned\n"},
-    {"dpkg-install",
+    {SHELL_CMD_DPKG_INSTALL,
 	ORCH_OP_INSTALL,
 	"[sotshell] dpkg-install · dpkg-deb -x /tmp/hello.deb /tmp/root (Tier-0)\n",
 	"[sotshell] dpkg-install · handler returned\n"},
-    {"doomwl",
+    {SHELL_CMD_DOOMWL,
 	ORCH_OP_DOOMWL,
 	"[sotshell] doomwl · launching doomgeneric over real wayland (sw/wl_shm)\n",
 	"[sotshell] doomwl · handler returned\n"},
-    {"gtkspike",
+    {SHELL_CMD_GTKSPIKE,
 	ORCH_OP_GTKSPIKE,
 	"[sotshell] gtkspike · launching GTK3 over real wayland (cairo/wl_shm)\n",
 	"[sotshell] gtkspike · handler returned\n"},
-    {"gtk3-demo",
+    {SHELL_CMD_GTK3_DEMO,
 	ORCH_OP_GTK3DEMO,
 	"[sotshell] gtk3-demo · launching the UNMODIFIED off-the-shelf GTK3 app\n",
 	"[sotshell] gtk3-demo · handler returned\n"},
-    {"gtk3-widget-factory",
+    {SHELL_CMD_GTK3_WIDGET_FACTORY,
 	ORCH_OP_WIDGETFACTORY,
 	"[sotshell] gtk3-widget-factory · launching the UNMODIFIED GTK widget showcase\n",
 	"[sotshell] gtk3-widget-factory · handler returned\n"},
-    {"mapfixed",
+    {SHELL_CMD_MAPFIXED,
 	ORCH_OP_MAPFIXED,
 	"[sotshell] mapfixed · launching the MAP_FIXED-low gate fixture (Wine-prep)\n",
 	"[sotshell] mapfixed · handler returned\n"},
-    {"protnone",
+    {SHELL_CMD_PROTNONE,
 	ORCH_OP_PROTNONE,
 	"[sotshell] protnone · launching the PROT_NONE symmetry fixture\n",
 	"[sotshell] protnone · handler returned\n"},
-    {"wine",
+    {SHELL_CMD_WINE,
 	ORCH_OP_WINE,
 	"[sotshell] wine · launching `wine /usr/lib/wine/hello.exe` (real wineboot path)\n",
 	"[sotshell] wine · handler returned\n"},
-    {"wine-crt",
+    {SHELL_CMD_WINE_CRT,
 	ORCH_OP_WINE_CRT,
 	"[sotshell] wine-crt · launching `wine /usr/lib/wine/hello_crt.exe` (real msvcrt PE)\n",
 	"[sotshell] wine-crt · handler returned\n"},
-    {"wine-gui",
+    {SHELL_CMD_WINE_GUI,
 	ORCH_OP_WINE_GUI,
 	"[sotshell] wine-gui · launching `wine /usr/lib/wine/hello_gui.exe` (Win32 window → winewayland)\n",
 	"[sotshell] wine-gui · handler returned\n"},
-    {"wine-baked",
+    {SHELL_CMD_WINE_BAKED,
 	ORCH_OP_WINE_BAKED,
 	"[sotshell] wine-baked · BAKED PREFIX · launching `wine /usr/lib/wine/hello.exe`\n"
 	"[sotshell]   (prefix is PRE-BAKED into /.wine · wineboot SKIPPED · NOT full in-guest bootstrap)\n",
@@ -424,28 +425,30 @@ static const struct delegated_command delegated[] = {
 };
 
 struct command_entry {
-	const char *name;
+	enum sotshell_command_id id;
 	int (*run)(seL4_CPtr, const char *);
 };
 
 static const struct command_entry commands[] = {
-    {"banner", banner_from_args},
-    {"verify", verify_from_args},
-    {"bench", bench_from_args},
-    {"simreboot", simreboot_from_args},
-    {"quit", quit_from_args},
-    {"poweroff", poweroff_from_args},
-    {"sotctl", sotctl_from_args},
-    {"shutdown", poweroff_from_args},
+    {SHELL_CMD_BANNER, banner_from_args},
+    {SHELL_CMD_VERIFY, verify_from_args},
+    {SHELL_CMD_BENCH, bench_from_args},
+    {SHELL_CMD_SIMREBOOT, simreboot_from_args},
+    {SHELL_CMD_QUIT, quit_from_args},
+    {SHELL_CMD_POWEROFF, poweroff_from_args},
+    {SHELL_CMD_SOTCTL, sotctl_from_args},
+    {SHELL_CMD_SHUTDOWN, poweroff_from_args},
 };
 
 bool
 sotshell_system_dispatch(
     seL4_CPtr orch_ep, const char *name, const char *args, int *status)
 {
+	enum sotshell_command_id id = sotshell_catalog_find(name);
+
 	for (size_t i = 0; i < sizeof(delegated) / sizeof(delegated[0]); i++) {
 		const struct delegated_command *command = &delegated[i];
-		if (strcmp(name, command->name) != 0)
+		if (id != command->id)
 			continue;
 		fputs(command->before, stdout);
 		seL4_Call(
@@ -455,7 +458,7 @@ sotshell_system_dispatch(
 		return true;
 	}
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
-		if (strcmp(name, commands[i].name) == 0) {
+		if (id == commands[i].id) {
 			*status = commands[i].run(orch_ep, args);
 			return true;
 		}

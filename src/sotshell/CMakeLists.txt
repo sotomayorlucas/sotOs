@@ -1,5 +1,7 @@
 add_executable(sotOs-shell
     main.c
+    dispatch.c
+    command_catalog.c
     execute.c
     commands_services.c
     commands_files.c

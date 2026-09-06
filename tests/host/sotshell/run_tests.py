@@ -64,11 +64,54 @@ def decode_catalog(data):
 
 
 class ShellModulesTest(unittest.TestCase):
+    def test_completion(self):
+        baseline = json.loads((HERE / "legacy-dispatch.json").read_text())
+        with tempfile.TemporaryDirectory(prefix="sotos-completion-") as temp:
+            binary = Path(temp) / "completion"
+            compile_native([SOURCE / "completion.c", SOURCE / "command_catalog.c",
+                            HERE / "completion_test.c"], binary)
+            output = run([str(binary)]).decode()
+            self.assertIn("completion: PASS", output)
+            listed = output.split("-- all --\n", 1)[1].split("-- end all --", 1)[0].split()
+            self.assertCountEqual(listed, [name for group in baseline["commands"].values()
+                                          for name in group])
+            self.assertIn("alpha  directory/", output)
+            bounded = output.split("-- bounded names --\n", 1)[1].split("-- end bounded names --", 1)[0]
+            self.assertEqual(bounded.split(), ["x" * 32] + ["x" * 32 + "/"] * 15)
+
+    def test_catalog_dispatch(self):
+        baseline = json.loads((HERE / "legacy-dispatch.json").read_text())
+        sources = [SOURCE / (name + ".c") for name in (
+            "command_catalog", "dispatch", "execute", "parser", "glob", "spawn",
+            "commands_process", "commands_files", "commands_fixtures", "commands_network",
+            "commands_observe", "commands_system", "commands_services")]
+        with tempfile.TemporaryDirectory(prefix="sotos-dispatch-") as temp:
+            binary = Path(temp) / "dispatch"
+            compile_native(sources + [ROOT / "src/sotos/string.c", HERE / "dispatch_test.c"], binary)
+            for case in baseline["cases"]:
+                with self.subTest(line=case["line"], mode=case["mode"], error=case["error"]):
+                    output = run([str(binary), str(case["error"]), case["mode"], case["line"]])
+                    self.assertEqual(hashlib.sha256(output).hexdigest(), case["sha256"])
+                    self.assertEqual(output.decode().splitlines()[-1], case["result"])
+            help_text = run([str(binary), "0", "raw", "help"]).decode()
+            names = [name for group in baseline["commands"].values() for name in group]
+            listed = [word for line in help_text.splitlines() if line.startswith("  ")
+                      for word in line.split()]
+            self.assertCountEqual(listed, names)
+            self.assertTrue(all(len(line) <= 78 for line in help_text.splitlines()))
+            for name in names:
+                with self.subTest(help=name):
+                    output = run([str(binary), "0", "raw", "help " + name]).decode()
+                    self.assertTrue(output.startswith("usage: " + name + "\n") or
+                                    output.startswith("usage: " + name + " "))
+                    self.assertIn("@RESULT status=0 calls=0", output)
+            self.assertIn(b"unknown command", run([str(binary), "0", "raw", "help python-extra"]))
+
     def test_system_commands(self):
         baseline = json.loads((HERE / "legacy-system.json").read_text())
         with tempfile.TemporaryDirectory(prefix="sotos-system-") as temp:
             binary = Path(temp) / "system"
-            compile_native([SOURCE / "commands_system.c", HERE / "system_test.c"], binary)
+            compile_native([SOURCE / "command_catalog.c", SOURCE / "commands_system.c", HERE / "system_test.c"], binary)
             for case in baseline["cases"]:
                 with self.subTest(command=case["command"], args=case["args"], error=case["error"]):
                     output = run([str(binary), str(case["error"]), case["command"], case["args"]])
@@ -79,7 +122,7 @@ class ShellModulesTest(unittest.TestCase):
         baseline = json.loads((HERE / "legacy-domains.json").read_text())
         with tempfile.TemporaryDirectory(prefix="sotos-domains-") as temp:
             binary = Path(temp) / "domains"
-            compile_native([SOURCE / "commands_network.c", SOURCE / "commands_observe.c",
+            compile_native([SOURCE / "command_catalog.c", SOURCE / "commands_network.c", SOURCE / "commands_observe.c",
                             ROOT / "src/sotos/string.c", HERE / "domains_test.c"], binary)
             for case in baseline["cases"]:
                 with self.subTest(command=case["command"], args=case["args"], mode=case["mode"]):
@@ -91,7 +134,7 @@ class ShellModulesTest(unittest.TestCase):
         baseline = json.loads((HERE / "legacy-fixtures.json").read_text())
         with tempfile.TemporaryDirectory(prefix="sotos-fixtures-") as temp:
             binary = Path(temp) / "fixtures"
-            compile_native([SOURCE / "commands_fixtures.c", SOURCE / "spawn.c",
+            compile_native([SOURCE / "command_catalog.c", SOURCE / "commands_fixtures.c", SOURCE / "spawn.c",
                             ROOT / "src/sotos/string.c", HERE / "fixtures_test.c"], binary)
             for case in baseline["cases"]:
                 with self.subTest(command=case["command"], reply_label=case["reply_label"]):
@@ -102,7 +145,7 @@ class ShellModulesTest(unittest.TestCase):
     def test_process_commands(self):
         with tempfile.TemporaryDirectory(prefix="sotos-process-") as temp:
             binary = Path(temp) / "process"
-            compile_native([SOURCE / "commands_process.c", SOURCE / "commands_files.c", SOURCE / "spawn.c",
+            compile_native([SOURCE / "command_catalog.c", SOURCE / "commands_process.c", SOURCE / "commands_files.c", SOURCE / "spawn.c",
                             ROOT / "src/sotos/string.c", HERE / "process_test.c"], binary)
             output = run([str(binary)])
             self.assertIn(b"process commands: PASS", output)
@@ -116,7 +159,7 @@ class ShellModulesTest(unittest.TestCase):
     def test_file_commands(self):
         with tempfile.TemporaryDirectory(prefix="sotos-files-") as temp:
             binary = Path(temp) / "files"
-            compile_native([SOURCE / "commands_files.c", HERE / "files_test.c"], binary)
+            compile_native([SOURCE / "command_catalog.c", SOURCE / "commands_files.c", HERE / "files_test.c"], binary)
             output = run([str(binary)])
             self.assertIn(b"file commands: PASS", output)
             self.assertIn(b"-- unknown --\n-- paths --\n", output)
@@ -142,7 +185,7 @@ class ShellModulesTest(unittest.TestCase):
     def test_service_commands(self):
         with tempfile.TemporaryDirectory(prefix="sotos-services-") as temp:
             binary = Path(temp) / "services"
-            compile_native([SOURCE / "commands_services.c", HERE / "services_test.c"], binary)
+            compile_native([SOURCE / "command_catalog.c", SOURCE / "commands_services.c", HERE / "services_test.c"], binary)
             output = run([str(binary)])
             self.assertIn(b"service commands: PASS", output)
             self.assertIn(b"next_fire=4294967305", output)

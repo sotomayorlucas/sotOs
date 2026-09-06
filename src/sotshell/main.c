@@ -10,16 +10,13 @@
 #include <sel4utils/process.h> /* SEL4UTILS_TCB_SLOT */
 #include <orch/proto.h>
 #include "parser.h"
-#include "sotnano.h"
 
 #include "console.h"
 #include "execute.h"
+#include "dispatch.h"
 #include "commands_services.h"
 #include "commands_files.h"
 #include "commands_process.h"
-#include "commands_fixtures.h"
-#include "commands_observe.h"
-#include "commands_network.h"
 #include "commands_system.h"
 #include "demo.h"
 
@@ -131,107 +128,10 @@ cmd_interactive(seL4_CPtr orch_ep)
 	return 0;
 }
 
-/* Native command dispatch; line preparation lives in execute.c. */
-static int dispatch_command(seL4_CPtr orch_ep, const char *line);
-
 static int
 run_command(seL4_CPtr orch_ep, const char *line)
 {
-	return sotshell_execute(orch_ep, line, dispatch_command);
-}
-
-static int
-dispatch_command(seL4_CPtr orch_ep, const char *line)
-{
-	/* Keep the historical 31-byte token limit and single-space delimiter. */
-	char cmd[32];
-	int i = 0;
-	while (line[i] && line[i] != ' ' && i < 31) {
-		cmd[i] = line[i];
-		++i;
-	}
-	cmd[i] = '\0';
-	const char *args = line[i] == ' ' ? line + i + 1 : "";
-	int status;
-
-	if (sotshell_process_dispatch(orch_ep, cmd, line, &status))
-		return status;
-
-	if (sotshell_fixtures_dispatch(orch_ep, cmd, &status))
-		return status;
-
-	if (strcmp(cmd, "clear") == 0) { /* ANSI clear screen + home cursor */
-		printf("\033[2J\033[H");
-		fflush(stdout);
-		return 0;
-	}
-
-	if (strcmp(cmd, "help") == 0) {
-		printf(
-		    "commands: sotinfo, list, sotnet, promote <pid> <tier>, silence <pid>, synth <pid>, clear, kill <pid>, pwd, cd <path>, ls/dir <path>, cat <path>, install <path> <content>, mkdir <path>, rm <path>, tail <path>, grep <pattern> <path>, dns list, dns install <domain> <ip>, dns lookup <domain>, synth-trigger <ip> <port>, synth-install <ip> <port> <response_profile>, synth-queue, anomaly-log, tpm-pcrs, tpm-quote [<nonce_hex>], dump-heap <pid> <out_path>, quit\n");
-		printf(
-		    "  (filesystem rooted at '/': merged view — synthetic /etc,/bin · real Alpine /usr,/lib · writable /tmp · cd/pwd/relative paths work · any other command runs for REAL via busybox)\n");
-		printf(
-		    "  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
-		printf(
-		    "  shell [--trusted]         · interactive busybox sh -i.  --trusted = Tier-0e OPERATOR shell with REAL egress (pip install / python3 reach the internet); bare = Tier-2 canary (same as bbsh)\n");
-		printf(
-		    "  inject-script <path>      · check a sotfs script and launch Python in file mode (root paths map to /tmp)\n");
-		printf(
-		    "  tcc <args>                · trusted TinyCC with /usr/include and /usr/lib; static by default, -run for in-process execution\n");
-		printf(
-		    "  execmap-test              · SP1 PR 4 · spawn a trusted fixture that mmaps RWX + executes the writable page (exec OK)\n");
-		printf(
-		    "  anomaly-log              · dump in-orch ring of recent anomaly events\n");
-		printf(
-		    "  tpm-pcrs                  · read PCR 8/9/10 from the TPM (sotBoot measurement bank)\n");
-		printf(
-		    "  tpm-quote [<nonce>]       · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
-		printf(
-		    "  dump-heap <pid> <path>    · capture sotbox heap [brk_base,brk_top) to a sotfs file (sotGuard live-dump · ≤1 MiB)\n");
-		printf(
-		    "  simreboot                 · α · PR 7 · userspace-only reset cascade · 5-phase WAL CHECKPOINT + replay-apply\n");
-		printf(
-		    "  bbsh                      · launch an interactive busybox sh -i at Tier-2 (canary VFS) over the serial console · 'exit' to return\n");
-		printf(
-		    "  systemctl <action> [unit] · β · PR 5 · operator-driven sotinit query (list|status|start|stop)\n");
-		printf(
-		    "  cron <action> [timer]     · β · PR 9 · operator-driven sotcron query (list|now)\n");
-		printf(
-		    "  nano <path> (or edit)     · full-screen editor · arrows, ^O save, ^X exit, ^W search, ^K/^U cut, ^Z undo\n");
-		return 0;
-	}
-	if ((strncmp(cmd, "nano", 4) == 0 &&
-		(cmd[4] == ' ' || cmd[4] == '\0')) ||
-	    (strncmp(cmd, "edit", 4) == 0 &&
-		(cmd[4] == ' ' || cmd[4] == '\0'))) {
-		const char *rest = args;
-		while (*rest == ' ')
-			++rest;
-		if (!*rest) {
-			printf("usage: nano <path>\n");
-			return -1;
-		}
-		return sotnano_run(orch_ep, rest);
-	}
-
-	if (sotshell_system_dispatch(orch_ep, cmd, args, &status))
-		return status;
-
-	if (sotshell_network_dispatch(orch_ep, cmd, args, &status))
-		return status;
-
-	if (sotshell_observe_dispatch(orch_ep, cmd, args, &status))
-		return status;
-
-	if (sotshell_services_dispatch(cmd, args, &status))
-		return status;
-
-	if (sotshell_files_dispatch(orch_ep, cmd, args, &status))
-		return status;
-
-	/* Unmatched commands execute through BusyBox in an observed Tier-0 sotbox. */
-	return sotshell_process_exec(orch_ep, line);
+	return sotshell_execute(orch_ep, line, sotshell_dispatch);
 }
 
 int

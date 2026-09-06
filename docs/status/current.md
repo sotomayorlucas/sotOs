@@ -38,6 +38,13 @@ los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
 
 ## Trabajo de organización
 
+El nuevo tramo unifica 116 nombres y alias en un catálogo usado por despacho,
+ayuda y Tab. `main.c` queda en 316 líneas. Compila y pasa 50/50 suites host,
+incluidas 15 pruebas de sotShell; los 44 comandos por binario conservan las observaciones y el ensayo
+de ayuda/Tab pasa 14 casos. El combo del nuevo ELF da **PASS** con cadena cruda
+y LIVE; la atribución del emisor y el framing general siguen abiertos.
+[Reporte del catálogo](../evidence/refactor-catalog-2026-09-06.md).
+
 El tramo de comandos separa procesos, fixtures, red, observación y sistema,
 con transporte común de spawn y tablas de lanzamientos. `main.c` queda en
 416 líneas. El [reporte del lote](../evidence/refactor-shell-2026-09-06.md)

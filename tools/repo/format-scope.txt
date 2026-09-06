@@ -38,3 +38,11 @@ tests/host/sotshell/process_test.c
 tests/host/sotshell/fixtures_test.c
 tests/host/sotshell/domains_test.c
 tests/host/sotshell/system_test.c
+src/sotshell/command_catalog.c
+src/sotshell/command_catalog.h
+src/sotshell/dispatch.c
+src/sotshell/dispatch.h
+src/sotshell/completion.c
+src/sotshell/completion.h
+tests/host/sotshell/dispatch_test.c
+tests/host/sotshell/completion_test.c

@@ -7,6 +7,7 @@
 #include <sotguard/event.h>
 #include "console.h"
 #include "commands_observe.h"
+#include "command_catalog.h"
 
 static const char *
 anomaly_kind_label(uint16_t kind)
@@ -748,26 +749,28 @@ tpm_quote_from_args(seL4_CPtr orch_ep, const char *input)
 }
 
 struct command_entry {
-	const char *name;
+	enum sotshell_command_id id;
 	int (*run)(seL4_CPtr, const char *);
 };
 
 static const struct command_entry commands[] = {
-    {"anomaly-log", anomaly_log_from_args},
-    {"sottrace", sottrace_from_args},
-    {"watch", watch_from_args},
-    {"incident", incident_from_args},
-    {"dump-heap", dump_heap_from_args},
-    {"tpm-pcrs", tpm_pcrs_from_args},
-    {"tpm-quote", tpm_quote_from_args},
+    {SHELL_CMD_ANOMALY_LOG, anomaly_log_from_args},
+    {SHELL_CMD_SOTTRACE, sottrace_from_args},
+    {SHELL_CMD_WATCH, watch_from_args},
+    {SHELL_CMD_INCIDENT, incident_from_args},
+    {SHELL_CMD_DUMP_HEAP, dump_heap_from_args},
+    {SHELL_CMD_TPM_PCRS, tpm_pcrs_from_args},
+    {SHELL_CMD_TPM_QUOTE, tpm_quote_from_args},
 };
 
 bool
 sotshell_observe_dispatch(
     seL4_CPtr orch_ep, const char *name, const char *args, int *status)
 {
+	enum sotshell_command_id id = sotshell_catalog_find(name);
+
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
-		if (strcmp(name, commands[i].name) == 0) {
+		if (id == commands[i].id) {
 			*status = commands[i].run(orch_ep, args);
 			return true;
 		}

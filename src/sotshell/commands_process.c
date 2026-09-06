@@ -9,6 +9,7 @@
 #include <sotos/string.h>
 #include "commands_files.h"
 #include "commands_process.h"
+#include "command_catalog.h"
 #include "spawn.h"
 
 static orch_status_reply_t
@@ -749,37 +750,39 @@ bool
 sotshell_process_dispatch(
     seL4_CPtr orch_ep, const char *name, const char *line, int *status)
 {
+	enum sotshell_command_id id = sotshell_catalog_find(name);
+
 	size_t i = strlen(name);
 	const char *args = line[i] == ' ' ? line + i + 1 : "";
 
-	if (strcmp(name, "sotinfo") == 0) {
+	if (id == SHELL_CMD_SOTINFO) {
 		*status = cmd_sotinfo(orch_ep);
-	} else if (strcmp(name, "list") == 0) {
+	} else if (id == SHELL_CMD_LIST) {
 		*status = cmd_list(orch_ep);
-	} else if (strcmp(name, "kill") == 0) {
+	} else if (id == SHELL_CMD_KILL) {
 		*status = cmd_kill(orch_ep, atoi(args));
-	} else if (strcmp(name, "promote") == 0) {
+	} else if (id == SHELL_CMD_PROMOTE) {
 		int pid = 0, tier = 0;
 		if (line[i] == ' ')
 			sscanf(args, "%d %d", &pid, &tier);
 		*status = cmd_promote(orch_ep, pid, tier);
-	} else if (strcmp(name, "silence") == 0) {
+	} else if (id == SHELL_CMD_SILENCE) {
 		*status = cmd_promote(orch_ep, atoi(args), 1);
-	} else if (strcmp(name, "synth") == 0) {
+	} else if (id == SHELL_CMD_SYNTH) {
 		*status = cmd_promote(orch_ep, atoi(args), 2);
-	} else if (strcmp(name, "bbsh") == 0) {
+	} else if (id == SHELL_CMD_BBSH) {
 		*status = sotshell_process_canary_shell(orch_ep);
-	} else if (strcmp(name, "shell") == 0) {
+	} else if (id == SHELL_CMD_SHELL) {
 		*status = cmd_shell(orch_ep, strstr(line, "--trusted") != NULL);
-	} else if (strcmp(name, "bbsh-auto") == 0) {
+	} else if (id == SHELL_CMD_BBSH_AUTO) {
 		*status = cmd_bbsh_auto(orch_ep);
-	} else if (strncmp(name, "inject-script", 13) == 0 && line[i] == ' ') {
+	} else if (id == SHELL_CMD_INJECT_SCRIPT && line[i] == ' ') {
 		*status = cmd_inject_script(orch_ep, args);
-	} else if (strcmp(name, "tcc") == 0) {
+	} else if (id == SHELL_CMD_TCC) {
 		*status = cmd_tcc(orch_ep, args);
-	} else if (strcmp(name, "run") == 0) {
+	} else if (id == SHELL_CMD_RUN) {
 		*status = cmd_run(orch_ep, args);
-	} else if (strncmp(name, "python", 6) == 0 &&
+	} else if (id == SHELL_CMD_PYTHON &&
 	    (line[i] == ' ' || line[i] == '\0')) {
 		*status = python_from_line(orch_ep, line, i);
 	} else {

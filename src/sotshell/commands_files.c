@@ -4,6 +4,7 @@
 #include <string.h>
 #include <orch/proto.h>
 #include "commands_files.h"
+#include "command_catalog.h"
 
 static char cwd[ORCH_SOTFS_PATH_MAX] = "/";
 
@@ -498,16 +499,18 @@ bool
 sotshell_files_dispatch(
     seL4_CPtr orch_ep, const char *name, const char *args, int *status)
 {
+	enum sotshell_command_id id = sotshell_catalog_find(name);
+
 	char resolved[ORCH_SOTFS_PATH_MAX];
 
-	if (strcmp(name, "ls") == 0 || strcmp(name, "dir") == 0) {
+	if (id == SHELL_CMD_LS || id == SHELL_CMD_DIR) {
 		*status = cmd_ls(
 		    orch_ep, resolve_op_path(args, resolved, sizeof(resolved)));
-	} else if (strcmp(name, "cd") == 0) {
+	} else if (id == SHELL_CMD_CD) {
 		*status = cmd_cd(args);
-	} else if (strcmp(name, "pwd") == 0) {
+	} else if (id == SHELL_CMD_PWD) {
 		*status = cmd_pwd();
-	} else if (strcmp(name, "cat") == 0) {
+	} else if (id == SHELL_CMD_CAT) {
 		if (!*args) {
 			printf("usage: cat <path>\n");
 			*status = -1;
@@ -515,20 +518,20 @@ sotshell_files_dispatch(
 			*status = cmd_cat(orch_ep,
 			    resolve_op_path(args, resolved, sizeof(resolved)));
 		}
-	} else if (strcmp(name, "install") == 0) {
+	} else if (id == SHELL_CMD_INSTALL) {
 		*status = install_from_args(orch_ep, args);
-	} else if (strcmp(name, "mkdir") == 0) {
+	} else if (id == SHELL_CMD_MKDIR) {
 		*status = cmd_mkdir(
 		    orch_ep, resolve_op_path(args, resolved, sizeof(resolved)));
-	} else if (strcmp(name, "rm") == 0) {
+	} else if (id == SHELL_CMD_RM) {
 		*status = cmd_rm(
 		    orch_ep, resolve_op_path(args, resolved, sizeof(resolved)));
-	} else if (strcmp(name, "tail") == 0) {
+	} else if (id == SHELL_CMD_TAIL) {
 		*status = cmd_tail(
 		    orch_ep, resolve_op_path(args, resolved, sizeof(resolved)));
-	} else if (strcmp(name, "grep") == 0) {
+	} else if (id == SHELL_CMD_GREP) {
 		*status = grep_from_args(orch_ep, args);
-	} else if (strcmp(name, "bininstall") == 0) {
+	} else if (id == SHELL_CMD_BININSTALL) {
 		*status = cmd_bininstall(orch_ep, args);
 	} else {
 		return false;

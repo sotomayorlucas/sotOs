@@ -4,13 +4,15 @@ Fecha de inicio: 2026-09-05. El propietario autorizó ejecutar el
 [plan](../plans/repository-cleanup.md); [ADR-0008](../decisions/0008-repository-structure-and-style.md)
 queda aceptado. Aceptación y finalización son estados diferentes.
 
-Última entrega: [comandos y limpieza de sotShell en C](../evidence/refactor-shell-2026-09-06.md).
-Procesos, fixtures, red, observación y sistema tienen módulos propios;
-main pasa de 4.304 a 416 líneas. Build y 50/50 suites host aprobados; 44
-comandos QEMU por binario. Ambos combos quedan INCONCLUSIVE por la evidencia
-serial incompleta. El reporte conserva contratos, referencias y límites.
-R6 continúa con la fuente común de comandos/ayuda/completion
-y los módulos de entrada/editor restantes. R3 conserva los 32 traslados previos
+Última entrega: [catálogo, ayuda y Tab de sotShell en C](../evidence/refactor-catalog-2026-09-06.md).
+Los 116 nombres y alias tienen metadatos compartidos por router, ayuda y Tab;
+main pasa de 416 a 316 líneas. Build y 50/50 suites host aprobados, incluidas
+15 pruebas de sotShell;
+44 comandos QEMU por binario con observaciones iguales y 14 casos de ayuda/Tab.
+El combo de este binario da PASS con cadena cruda y LIVE; no cierra el problema
+general de framing ni cambia resultados anteriores.
+R6 continúa con parser, glob, readline y núcleo del editor.
+R3 conserva los 32 traslados previos
 y mantiene pendientes otras familias del repositorio.
 
 ## Estado de las entregas
@@ -23,7 +25,7 @@ y mantiene pendientes otras familias del repositorio.
 | R3 | Navegación y primera migración implementadas | Guías en development/operations, capturas en assets y paper principal/archivo en papers; 32 traslados con manifiesto |
 | R4 | Escenarios y ocho consumidores del runner validados | Combo, gates y campañas comparten supervisión y evidencia; otros consumidores y mudanzas pendientes |
 | R5 | Pendiente | Clasificación completa de fixtures/ports y empaquetado |
-| R6 | Catálogo, transporte, sesión del editor, ejecutor, spawn y comandos por dominio separados | Main en 416 líneas; falta unificar ayuda/completion y revisar parser, glob, readline y núcleo del editor |
+| R6 | Catálogos, transporte, sesión del editor, ejecutor, spawn, router y comandos por dominio separados | Main en 316 líneas; ayuda y Tab comparten 116 nombres; faltan parser, glob, readline y núcleo del editor |
 | R7–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |
 
 La continuación solicitada permite el piloto independiente descrito en el

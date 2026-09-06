@@ -7,6 +7,7 @@
 #include <sotcron/timer.h>
 
 #include "commands_services.h"
+#include "command_catalog.h"
 
 static seL4_CPtr sotinit_endpoint;
 static seL4_CPtr sotcron_endpoint;
@@ -129,15 +130,17 @@ sotshell_services_init(seL4_CPtr init_ep, seL4_CPtr cron_ep)
 bool
 sotshell_services_dispatch(const char *name, const char *args, int *status)
 {
+	enum sotshell_command_id id = sotshell_catalog_find(name);
+
 	static const struct {
-		const char *name;
+		enum sotshell_command_id id;
 		int (*run)(int argc, char **argv);
 	} commands[] = {
-	    {"systemctl", cmd_systemctl},
-	    {"cron", cmd_cron},
+	    {SHELL_CMD_SYSTEMCTL, cmd_systemctl},
+	    {SHELL_CMD_CRON, cmd_cron},
 	};
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
-		if (strcmp(name, commands[i].name) != 0)
+		if (id != commands[i].id)
 			continue;
 		/* Split the action on spaces; retain the complete name tail, including
 		 * trailing spaces. Preserve the existing 15/63-byte truncation. */

@@ -6,7 +6,9 @@ Linux lo hacen dentro de un sotBox, con la política indicada por cada handler.
 
 | Archivo | Responsabilidad actual |
 | --- | --- |
-| `main.c` | Inicialización, selección de modo, bucles de consola/demo, ayuda y despacho hacia los módulos |
+| `main.c` | Inicialización, selección de modo y bucles de consola/demo |
+| `command_catalog.c`, `command_catalog.h` | Nombres, alias, dueño, uso y descripción compartidos por despacho, ayuda y Tab |
+| `dispatch.c`, `dispatch.h` | Router por dominio, ayuda y acciones locales de pantalla/editor |
 | `execute.c`, `execute.h` | Preparación de líneas, redirecciones soportadas, reconstrucción de argv y reentrada acotada al despacho |
 | `commands_services.c`, `commands_services.h` | Registro de `systemctl`/`cron`, argumentos y comunicación con sus endpoints prestados |
 | `commands_files.c`, `commands_files.h` | Comandos de archivos, resolución de rutas y propiedad del directorio actual del operador |
@@ -35,8 +37,42 @@ El ejecutor conserva el almacenamiento del parser hasta que retorna el callback;
 `sotshell_parser_init()` y su endpoint queda privado. El router conserva el
 primer token de hasta 31 bytes y entrega el resto de la línea al módulo dueño.
 Los dispatchers separan reconocimiento y retorno: no reconocer un nombre no
-hace IPC ni modifica el resultado. La ayuda y completion todavía tienen
-catálogos propios; unificarlos es el próximo paso de R6.
+hace IPC ni modifica el resultado. `dispatch.c` selecciona el dominio mediante
+el catálogo común; los módulos conservan sus interfaces y reglas de argumentos.
+
+## Catálogo, ayuda y autocompletado
+
+`command_catalog.c` es la fuente de los 116 nombres y alias nativos. Cada
+descriptor declara grupo, nombre, argumentos y descripción; los handlers usan
+IDs internos de `command_catalog.h`. Estos IDs no forman parte de IPC ni de
+datos persistidos. Las vistas devueltas son inmutables y viven todo el proceso.
+Una búsqueda desconocida o un ID inválido no produce efectos externos.
+
+`help` lista todos los nombres por grupo; `help <comando>` muestra el uso y la
+descripción. Tab consulta el mismo catálogo y muestra todos los candidatos,
+con líneas de hasta 78 columnas. Agregar un comando requiere su ID, descriptor
+y handler: no otra lista para ayuda o completion. El corpus congelado verifica
+que no se pierda ninguno de los nombres anteriores.
+
+La búsqueda conserva los prefijos históricos de `python` e `inject-script`;
+el handler sigue validando separadores y argumentos antes de aceptarlos. Ayuda
+y Tab sólo ofrecen los nombres canónicos. Un comando desconocido sigue usando
+el fallback de BusyBox. Tab conserva también su comportamiento histórico en
+palabras posteriores que no empiezan por `/`.
+
+Completion recibe un buffer terminado en NUL, su capacidad, longitud y cursor.
+Rechaza estados incoherentes antes de leer candidatos o hacer IPC. Sólo una
+coincidencia única modifica buffer, longitud y cursor; varias coincidencias
+imprimen candidatos y conservan la línea. Las rutas absolutas consultan el
+directorio padre al VFS; sus nombres son campos acotados, incluso si no traen
+terminador. Los límites del listado siguen siendo los del protocolo.
+
+El [reporte del catálogo](../../docs/evidence/refactor-catalog-2026-09-06.md)
+conserva 276 comparaciones del router completo, además de los corpus de módulos,
+y documenta por separado la ampliación de ayuda/Tab y la corrección de límites
+del cursor. No se regeneran esas referencias al ejecutar las pruebas.
+
+## Comandos de servicios
 
 `sotshell_services_dispatch()` devuelve si reconoció el nombre y entrega el
 resultado del handler por separado. Así un contador positivo, un error negativo
@@ -222,9 +258,9 @@ con los siete prefijos históricos, cambios incrementales Ninja/Make, navegació
 duplicados, wraparound y límites de buffers. No extraen
 funciones con regex ni simulan que una prueba host es un arranque FULL.
 
-El alcance de [estilo](../../docs/development/style.md) abarca `main`, catálogo,
+El alcance de [estilo](../../docs/development/style.md) abarca `main`, catálogos,
 historial, transporte, sesión del editor, ejecución, spawn y todos los módulos
-`commands_*`. Parser, glob, readline, completion y núcleo del editor conservan
+`commands_*`, router y completion. Parser, glob, readline y núcleo del editor conservan
 su formato hasta su lote.
 El [plan](../../docs/plans/repository-cleanup.md)
 y su [estado](../../docs/status/repository-cleanup.md) registran lo que falta
