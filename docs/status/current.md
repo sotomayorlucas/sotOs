@@ -38,6 +38,14 @@ los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
 
 ## Trabajo de organización
 
+El tramo de entrada refactoriza parser, glob y readline en C: reconocimiento y
+expansión compartidos, matcher sin recursión y edición con estado local. Build
+y 50/50 suites host pasan, incluidas 16 pruebas de sotShell; 548 trazas
+conservadas y 28 comandos por binario
+con observaciones iguales. El combo nuevo queda INCONCLUSIVE por evidencia
+serial incompleta; no se extiende el PASS anterior.
+[Reporte de entrada](../evidence/refactor-input-2026-09-06.md).
+
 El nuevo tramo unifica 116 nombres y alias en un catálogo usado por despacho,
 ayuda y Tab. `main.c` queda en 316 líneas. Compila y pasa 50/50 suites host,
 incluidas 15 pruebas de sotShell; los 44 comandos por binario conservan las observaciones y el ensayo

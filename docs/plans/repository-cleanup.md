@@ -4,7 +4,8 @@
 escenarios y ocho consumidores del runner común disponibles en R4. R6 separa
 catálogo, transporte, sesión del editor, ejecución, spawn y comandos por dominio;
 main conserva arranque y bucles; despacho, ayuda y Tab comparten el catálogo
-de comandos. R3 incorpora 32 traslados
+de comandos. Parser, glob y readline tienen helpers y contratos revisados.
+R3 incorpora 32 traslados
 documentales.
 **Fecha del inventario:** 2026-09-05.
 **Objetivo:** que sotOs sea fácil de leer, recorrer, modificar y revisar con la
@@ -288,7 +289,8 @@ explícita alimenta despacho y ayuda. `main` inicializa contexto y ejecuta el
 bucle; no concentra las implementaciones. El patrón se evalúa aquí antes de
 llevarlo al orquestador. El catálogo común, el router y completion ya están
 implementados y cubiertos por referencias anteriores y pruebas de límites.
-Quedan parser, glob, readline y núcleo del editor para cerrar este piloto.
+Parser, glob y readline ya tienen responsabilidades internas y contratos
+revisados con corpus anterior. Queda el núcleo del editor para cerrar el piloto.
 
 ### R7: orquestador
 
@@ -451,6 +453,7 @@ escenarios de build con equivalencia comprobada; ocho gates comparten ahora
 supervisión, cierre de procesos y retención de evidencia. Su adopción restante
 y las mudanzas de herramientas siguen pendientes.
 R6 ya separa transporte, ejecución, spawn y comandos de todos los dominios.
-Despacho, ayuda y completion comparten los nombres y alias; falta revisar parser,
-glob, readline y núcleo del editor antes de cerrar el piloto. El estado y la
+Despacho, ayuda y completion comparten los nombres y alias; parser, glob y
+readline tienen contratos y pruebas del conjunto real. Falta el núcleo del
+editor antes de cerrar el piloto. El estado y la
 validación de cada lote están en el registro de ejecución.

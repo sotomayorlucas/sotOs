@@ -94,6 +94,49 @@ con resultado 1. Los errores de parseo conservan el fallback de línea original.
 Estos límites tienen pruebas de regresión y requieren cambios funcionales
 separados. El listado utilizado por glob sigue limitado por el reply de VFS.
 
+## Parser, glob y edición de línea
+
+El parser comparte un reconocedor de operadores entre el inicio del token y
+el recorrido de una palabra. La expansión de glob tiene un helper propio; las
+redirecciones comparten validación de destino. El resultado y todas sus cadenas
+pertenecen al `parsed_pipeline` del llamador. No se debe copiar el struct y usar
+sus punteros como si apuntaran al almacenamiento nuevo. Un error deja un
+resultado parcial que el ejecutor descarta.
+
+Las reglas históricas quedan explícitas en `parser.h`: las comillas se eliminan,
+se concatenan fragmentos, desaparecen palabras vacías entre comillas y una
+comilla sin cerrar consume hasta el final. Los comodines se expanden incluso
+si estaban entre comillas. `2>` comparte el destino de stdout; se aceptan
+segmentos vacíos de pipeline. Un token largo se divide a los 127 bytes y una
+expansión puede conservar una lista parcial al agotar tokens o pool. La línea
+reconstruida no vuelve a escapar operadores ni comillas.
+
+`glob_match()` reconoce `*` y `?` con un cursor de retroceso y espacio de pila
+constante. `glob_expand()` consulta sólo un directorio, conserva el orden del
+reply y devuelve rutas dentro del buffer prestado. Patrones relativos consultan
+`/tmp`, independientemente del cwd; sólo se compara el último componente. Sin
+coincidencias que quepan se devuelve el patrón literal. El listado sigue
+limitado a 16 entradas, sin paginación. Los nombres del protocolo se copian a
+un buffer terminado en NUL antes de compararlos, sin leer fuera de sus 32 bytes.
+
+Readline mantiene buffer, capacidad, longitud y cursor en un estado local a
+cada llamada. Historial, movimiento CSI, borrado e inserción tienen operaciones
+privadas; la función pública coordina el polling y los estados de escape.
+Los parámetros numéricos CSI se ignoran: una flecha se aplica una vez. Insertar
+reinicia la navegación del historial; borrar conserva la navegación existente.
+El redibujado aún usa `sotos> `, distinto del prompt con cwd de main.
+
+Se conserva el retorno al llenar el buffer, aunque todavía no se haya recibido
+Enter: los bytes pendientes pueden entrar en la siguiente llamada. Es un límite
+funcional del comportamiento anterior, cubierto por el corpus; no una garantía
+de que la consola espere siempre una confirmación antes de ejecutar.
+
+`legacy-input.json` conserva 548 trazas anteriores del conjunto real, incluyendo
+85.995 pares patrón/nombre. La prueba añade nombres VFS sin terminador y un
+patrón con 64 estrellas alternadas para el matcher sin recursión. El
+[reporte de entrada](../../docs/evidence/refactor-input-2026-09-06.md) registra
+la equivalencia, la corrección de lectura y los ensayos de teclado en QEMU.
+
 ## Contrato de archivos y directorio actual
 
 `commands_files.c` reúne `ls`/`dir`, `cd`, `pwd`, `cat`, `install`, `mkdir`,
@@ -260,8 +303,8 @@ funciones con regex ni simulan que una prueba host es un arranque FULL.
 
 El alcance de [estilo](../../docs/development/style.md) abarca `main`, catálogos,
 historial, transporte, sesión del editor, ejecución, spawn y todos los módulos
-`commands_*`, router y completion. Parser, glob, readline y núcleo del editor conservan
-su formato hasta su lote.
+`commands_*`, router, completion, parser, glob y readline. El núcleo del editor
+conserva su formato hasta su lote.
 El [plan](../../docs/plans/repository-cleanup.md)
 y su [estado](../../docs/status/repository-cleanup.md) registran lo que falta
 del piloto y la adopción posterior en otros componentes del sistema.

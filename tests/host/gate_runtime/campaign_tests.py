@@ -96,7 +96,8 @@ class CampaignTest(unittest.TestCase):
 
     def test_endurance_incomplete_boot_fails_and_stops_churn_descendants(self):
         self.env.update(SKIP_BUILD='1', DURATION='1', BOOT_TIMEOUT='1', NET_CHURN='1',
-                        FIXTURE_QEMU='blocked')
+                        FIXTURE_QEMU='blocked', FIXTURE_CHURN_CLOCK='1',
+                        FIXTURE_CLIENT_DELAY='2')
         result = self.run_campaign(GATES[0], timeout=35)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         summary = json.loads((self.out / 'summary.json').read_text())

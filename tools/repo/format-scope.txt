@@ -46,3 +46,10 @@ src/sotshell/completion.c
 src/sotshell/completion.h
 tests/host/sotshell/dispatch_test.c
 tests/host/sotshell/completion_test.c
+src/sotshell/parser.c
+src/sotshell/parser.h
+src/sotshell/glob.c
+src/sotshell/glob.h
+src/sotshell/readline.c
+src/sotshell/readline.h
+tests/host/sotshell/input_test.c

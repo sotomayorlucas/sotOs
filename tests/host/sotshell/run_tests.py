@@ -64,6 +64,25 @@ def decode_catalog(data):
 
 
 class ShellModulesTest(unittest.TestCase):
+    def test_input_modules(self):
+        baseline = json.loads((HERE / "legacy-input.json").read_text())
+        sources = [SOURCE / (name + ".c") for name in
+                   ("parser", "glob", "readline", "history", "completion", "command_catalog")]
+        with tempfile.TemporaryDirectory(prefix="sotos-input-") as temp:
+            binary = Path(temp) / "input"
+            compile_native(sources + [HERE / "input_test.c"], binary)
+            for case in baseline["cases"]:
+                with self.subTest(args=case["args"]):
+                    output = run([str(binary), *map(str, case["args"])])
+                    self.assertEqual(hashlib.sha256(output).hexdigest(), case["sha256"])
+            output = run([str(binary), "glob", "3", "8192", "/tmp/*"]).decode()
+            self.assertIn("@GLOB rc=16 matches=16", output)
+            paths = [line.removeprefix("@PATH ") for line in output.splitlines()
+                     if line.startswith("@PATH ")]
+            self.assertEqual(paths, [(b"/tmp/" + b"\xff" * 32).hex()] * 16)
+            self.assertIn(b"matcher stress: PASS",
+                          run([str(binary), "stress", "0", "0", ""], timeout=5))
+
     def test_completion(self):
         baseline = json.loads((HERE / "legacy-dispatch.json").read_text())
         with tempfile.TemporaryDirectory(prefix="sotos-completion-") as temp:

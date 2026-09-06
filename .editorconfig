@@ -33,7 +33,7 @@ indent_style = space
 indent_size = 4
 
 # C pilot; other modules keep their local convention until adopted.
-[src/sotshell/{demo,history,console,sotnano_session,execute,main,spawn,command_catalog,dispatch,completion,commands_services,commands_files,commands_process,commands_fixtures,commands_network,commands_observe,commands_system}.{c,h}]
+[src/sotshell/{demo,history,console,sotnano_session,execute,main,spawn,command_catalog,dispatch,completion,parser,glob,readline,commands_services,commands_files,commands_process,commands_fixtures,commands_network,commands_observe,commands_system}.{c,h}]
 indent_style = tab
 indent_size = 8
 tab_width = 8

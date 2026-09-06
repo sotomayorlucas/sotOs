@@ -42,6 +42,26 @@ def main():
     if name == 'cat' and args and args[0].startswith('/sys/'):
         print('1' if args[0].endswith('/smt/active') else 'fixture')
         return 0
+    if name == 'date' and args == ['+%s'] and os.environ.get('FIXTURE_CHURN_CLOCK'):
+        # Give the campaign a fixed start and deadline. Expire that deadline
+        # only after the client exists, so this test measures teardown rather
+        # than a race between a one-second timeout and subprocess startup.
+        if not (root / 'qemu.jsonl').exists():
+            print(1000)
+            return 0
+        try:
+            (root / 'churn-deadline-clock').touch(exist_ok=False)
+        except FileExistsError:
+            clients = root / 'clients.jsonl'
+            deadline = time.monotonic() + 10
+            while not clients.exists() or clients.stat().st_size == 0:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('Churn client did not start before fixture deadline')
+                time.sleep(0.02)
+            print(1002)
+        else:
+            print(1000)
+        return 0
     if name == 'date' and args == ['+%s'] and os.environ.get('FIXTURE_BOOT_CLOCK'):
         # Advance only when a VM starts. Relaunch coverage must not depend on
         # how fast the pinned CPU can launch the parser's host processes.
@@ -62,6 +82,7 @@ def main():
         (root / 'build/images/DEMO.json').write_text(json.dumps({'scenario': os.environ.get('SOTOS_DEMO_SCENARIO')}))
         return 0
     if name in {'openssl', 'ssh'}:
+        time.sleep(float(os.environ.get('FIXTURE_CLIENT_DELAY', '0')))
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         record('clients.jsonl', {'pid': os.getpid(), 'pgid': os.getpgrp(),
                                 'sid': os.getsid(0), 'name': name, 'argv': args})
