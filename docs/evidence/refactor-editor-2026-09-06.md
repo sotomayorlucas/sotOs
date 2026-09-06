@@ -4,6 +4,16 @@ Fecha: 2026-09-06. Continuación de R6 sobre la
 [entrega de entrada](refactor-input-2026-09-06.md). El lote trabaja sobre el
 código C del editor nativo y conserva las modificaciones locales anteriores.
 
+**Adenda de integración, 2026-09-06:** al reconstruir `rootserver_image`
+durante la consolidación, el fixture guest `sotOs-sotnano-unit` no enlazó:
+su CMake conservaba sólo `sotnano.c`. Se añaden `sotnano_buffer.c` y
+`sotnano_terminal.c`, que el ejecutable de consola ya incluía. El build
+completo vuelve a pasar y el fixture imprime `[sotnano-unit] ALL PASS` en
+el primer arranque QEMU de control. Se conservan fallo y reparación en
+`evidence/refactor-orch-fs-20260906T192600Z/build-before.log`,
+`build-before-repaired.log` y `guest-before/operator.log`. Esto amplía la
+validación anterior del ejecutable de consola; no convierte su combo en PASS.
+
 ## Cambios
 
 `sotnano.c` pasa de 364 a 229 líneas y concentra movimiento, búsqueda, clipboard

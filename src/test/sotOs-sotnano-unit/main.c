@@ -3,7 +3,7 @@
  * Standalone ELF spawned by root at boot.  Mirrors the wal-unit /
  * procd-unit fixtures: prints PASS/FAIL lines that scripts/smoke-procd.sh
  * greps from the QEMU serial log.  Compiles the freestanding gap-buffer
- * ops from src/sotshell/sotnano.c directly (string.h only · no IPC).
+ * and editor modules from src/sotshell directly, without console IPC.
  */
 #include <stdio.h>
 #include <string.h>
