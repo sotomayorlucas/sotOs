@@ -1,6 +1,7 @@
 # Estado actual
 
-Último corte de ejecución: **2026-09-06**. Base funcional
+Último corte de ejecución: **2026-09-13** (refactor de orch; resultados
+funcionales anteriores conservan su fecha y hash). Base funcional
 `3422f6fbdb15f15cb26f55f1c10e341eaee61a4f` con las correcciones locales descritas
 en la [nota de mantenimiento](../evidence/maintenance-closure-2026-09-05.md).
 Este documento es la entrada de estado; las cifras detalladas viven en sus
@@ -38,13 +39,16 @@ los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
 
 ## Trabajo de organización
 
-Último tramo C: [escenarios y despacho de orch](../evidence/refactor-orch-demos-2026-09-06.md).
-Main baja de 6.055 a 4.129 líneas; 27 comandos comparten despacho y los
-escenarios tienen módulos y contexto propio. Build completo, 51/51 suites,
-393 referencias nuevas y diez comandos por imagen con resultados iguales.
-El combo de este rootserver y el sotShell registrado dio **PASS**, con cadena
-cruda y LIVE correlacionados. Verifica la aceptación LEAN del piloto C; no
-cierra M-SERIAL ni M-FULL. Siguen launches diferidos, sesiones y eventos.
+Último tramo C: [peticiones diferidas de orch](../evidence/refactor-orch-launch-2026-09-13.md).
+Cinco familias tienen estado privado, snapshots y consumo único en el paso
+idle; `execve` entrega peticiones completas. Main pasa de 4.129 a 3.745 líneas.
+Build completo, 51/51 suites, 150 referencias nuevas, 89 archivos con formato
+y Python trusted en QEMU antes/después aprobados. Continúan pendientes la
+reserva de staging, errores correlacionados por sesión y sesiones/eventos.
+
+El [combo del tramo anterior](../evidence/refactor-orch-demos-2026-09-06.md)
+conserva su PASS y verifica la aceptación LEAN del piloto C con sus binarios
+registrados. No se repitió el combo en este corte; no cierra M-SERIAL ni M-FULL.
 
 La organización host agrupa 37 pruebas Python bajo `tests/host/`, con nombres
 de recetas `just` conservados y un mapa de rutas anteriores. Se archivan los

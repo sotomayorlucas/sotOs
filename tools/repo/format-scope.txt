@@ -87,3 +87,6 @@ src/orch/launch_env.c
 src/orch/launch_env.h
 tests/host/orch/demo_test.c
 tests/host/orch/stubs/orch/sotbox.h
+src/orch/deferred_launch.c
+src/orch/deferred_launch.h
+tests/host/orch/deferred_launch_test.c

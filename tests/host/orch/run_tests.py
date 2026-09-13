@@ -154,5 +154,45 @@ class DemoCommandsTest(unittest.TestCase):
         self.check_groups("wine", "environments")
 
 
+class DeferredLaunchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix="sotos-deferred-launch-")
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.binary = Path(cls.temp.name) / "deferred-launch"
+        sources = [SOURCE / name for name in
+                   ("deferred_launch.c", "launch_pool.c", "launch_env.c")]
+        run(shlex.split(os.environ.get("CC", "cc")) + [
+            "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+            "-I" + str(SOURCE), *map(str, sources),
+            str(HERE / "deferred_launch_test.c"), "-o", str(cls.binary)])
+        cls.baseline = json.loads((HERE / "legacy-deferred-launch.json").read_text())
+
+    def check_modes(self, *modes):
+        cases = [c for c in self.baseline["cases"] if c["args"][1] in modes]
+        self.assertEqual(len(cases), 6 * len(modes))
+        for case in cases:
+            with self.subTest(args=case["args"]):
+                output = run([str(self.binary), *map(str, case["args"])])
+                self.assertEqual(hashlib.sha256(output).hexdigest(), case["sha256"])
+
+    def test_empty_vectors_policy_and_idle_order(self):
+        self.check_modes(0, 1, 21, 22, 23)
+
+    def test_load_spawn_failures_and_borrowed_image_retry(self):
+        self.check_modes(2, 3, 4, 5, 9)
+
+    def test_snapshots_latest_request_fifo_and_live_owners(self):
+        self.check_modes(6, 7, 8, 24)
+
+    def test_string_pool_capacity_boundaries(self):
+        self.check_modes(10, 11, 12, 13, 14, 15)
+
+    def test_vector_slots_and_environment_capacity(self):
+        self.check_modes(16, 17, 18, 19, 20)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

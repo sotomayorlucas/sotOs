@@ -4,7 +4,14 @@ Fecha de inicio: 2026-09-05. El propietario autorizó ejecutar el
 [plan](../plans/repository-cleanup.md); [ADR-0008](../decisions/0008-repository-structure-and-style.md)
 queda aceptado. Aceptación y finalización son estados diferentes.
 
-Última entrega: [escenarios y despacho común de orch](../evidence/refactor-orch-demos-2026-09-06.md).
+Última entrega: [peticiones diferidas de orch](../evidence/refactor-orch-launch-2026-09-13.md).
+Cinco familias de lanzamiento pasan a estado privado y peticiones completas;
+el bucle idle conserva un solo punto de consumo. Main queda en 3.745 líneas.
+Build completo, 51/51 suites, 150 referencias nuevas y Python trusted en
+QEMU antes/después aprobados. Formato: 89 archivos. Quedan documentados los
+límites de staging, vectores y errores SSH; no se ejecutó un combo nuevo.
+
+Entrega anterior: [escenarios y despacho común de orch](../evidence/refactor-orch-demos-2026-09-06.md).
 Los 27 comandos pasan a módulos por dominio y comparten un despacho. El
 contexto de validación tiene dueño privado y Wine recibe su selección por
 parámetro. Main baja de 6.055 a **4.129 líneas: 1.926 menos (31,8 %)**.
@@ -62,7 +69,7 @@ y mantiene pendientes otras familias del repositorio.
 | R4 | Ocho consumidores del runner y 37 pruebas host organizadas | Recetas de tests conservadas; gates operativos y otros consumidores todavía pendientes de mudanza; dos tests adicionales con deuda previa registrada |
 | R5 | Pendiente | Clasificación completa de fixtures/ports y empaquetado |
 | R6 | Piloto C validado en LEAN | Main en 316 líneas; comandos, entrada y editor separados, 43 archivos C/headers con estilo; combo PASS con el sotShell registrado y rootserver nuevo |
-| R7 | Tres fronteras implementadas y validadas | Archivos, imágenes y 27 comandos extraídos; main en 4.129 líneas y combo PASS; siguen peticiones diferidas, sesiones, bombas y despacho restante |
+| R7 | Cuatro fronteras implementadas y validadas | Archivos, imágenes, 27 comandos y peticiones diferidas; main en 3.745 líneas; siguen staging, sesiones, bombas y despacho restante. Combo PASS anterior conserva sus hashes |
 | R8–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |
 
 La continuación solicitada permite el piloto independiente descrito en el

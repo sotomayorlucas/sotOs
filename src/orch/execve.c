@@ -12,6 +12,7 @@
  * Other paths return -ENOENT.
  */
 
+#include "deferred_launch.h"
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
 #include <orch/proto.h>        /* Spec B · ANOMALY_EV_EXEC */
@@ -794,11 +795,10 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         const char *base = path;
         for (const char *p = path; *p; ++p) if (*p == '/') base = p + 1;
         if (strcmp(base, "doom") == 0) {
-            extern int g_doom_request;
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
             printf("[execve] pid=%d · 'doom' → request orch Doom spawn + exit\n", st->synthetic_pid);
-            g_doom_request = 1;
+            orch_launch_request_doom();
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
         }
         /* sotctl · the operator's NATIVE control CLI (libsot over truth-core ·
@@ -884,13 +884,10 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
          * arena), so the doom-style fresh-box spawn is the clean path. */
         if (strcmp(base, "python") == 0 || strcmp(base, "python3") == 0 ||
             strcmp(base, "python3.12") == 0 || strcmp(base, "python2") == 0) {
-            extern int  g_python_request;
-            extern void orch_record_python_argv(const char *const argv[]);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
             printf("[execve] pid=%d · 'python' → request orch CPython spawn + exit\n", st->synthetic_pid);
-            orch_record_python_argv(argv);
-            g_python_request = 1;
+            orch_launch_request_python(argv);
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
         }
         /* `pip`/`pip3` · two faces.
@@ -920,8 +917,6 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         }
         if (strcmp(base, "pip") == 0 || strcmp(base, "pip3") == 0) {
             extern int  g_shell_trusted_egress;
-            extern int  g_python_request;
-            extern void orch_record_python_argv(const char *const argv[]);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
             if (g_shell_trusted_egress) {
@@ -933,8 +928,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 if (argv) for (int i = 1; argv[i] && n < 16; i++) pyargv[n++] = argv[i];
                 pyargv[n] = NULL;
                 printf("[execve] pid=%d · 'pip' (trusted) → real python3 -m pip\n", st->synthetic_pid);
-                orch_record_python_argv(pyargv);
-                g_python_request = 1;
+                orch_launch_request_python(pyargv);
                 return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
             }
             execve_pip_facade(st, argv);   /* deception · synthetic transcript */
@@ -992,18 +986,11 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         if ((strcmp(base, "apt") == 0 || strcmp(base, "apt-get") == 0 ||
              strcmp(base, "apt-cache") == 0) &&
             st->cow_session != 0 && execve_caller_is_debian(st)) {
-            extern int      g_apt_request;
-            extern int      g_apt_sudo;
-            extern uint32_t g_apt_cow_session;
-            extern void     orch_record_apt_argv(const char *const argv[]);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
             printf("[execve] pid=%d · '%s'%s (Debian) → heavy-arena apt spawn + exit\n",
                    st->synthetic_pid, base, apt_via_sudo ? " (sudo·root)" : "");
-            orch_record_apt_argv(apt_argv);
-            g_apt_cow_session = st->cow_session;
-            g_apt_sudo    = apt_via_sudo;
-            g_apt_request = 1;
+            orch_launch_request_apt(apt_argv, st->cow_session, apt_via_sudo != 0);
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
         }
         /* apk arc · the Alpine attacker's apk is the mirror image of apt: it mmaps
@@ -1015,14 +1002,11 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
          * Only fires for an Alpine-persona Tier-2 session (the inverse of apt). */
         if (strcmp(base, "apk") == 0 &&
             st->cow_session != 0 && !execve_caller_is_debian(st)) {
-            extern int      g_apk_request;
-            extern void     orch_enqueue_apk(const char *const argv[], uint32_t cow_session);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
             printf("[execve] pid=%d · 'apk' (Alpine) → enqueue heavy-arena apk spawn + exit\n",
                    st->synthetic_pid);
-            orch_enqueue_apk(argv, st->cow_session);   /* per-request snapshot · FIFO drained one at a time */
-            g_apk_request = 1;
+            orch_launch_request_apk(argv, st->cow_session);
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
         }
         /* LATERAL-PIVOT BAIT (phase 1) · the canary bash_history hints at other
@@ -1130,25 +1114,19 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * cannot swap its own arena → its Go runtime OOMs on the first heap mmap.
      * Bounce it into a fresh HEAVY box via the same exit+respawn launcher apk/python
      * use: capture the STAGED bytes (elf_bytes is the orch_spawn_stage buffer, valid
-     * until the next stage call — none happens before the respawn consumes it) +
+     * until another staging writer runs; retries do not reserve them) +
      * argv + env + session, flag orch, exit THIS box.  Only an interactive attacker
      * session (cow_session != 0), never an already-heavy pool box (pkg_install). */
     if (elf_size > LUCAS_HEAVY_EXEC_MIN && st->cow_session != 0 && !st->pkg_install) {
-        extern int          g_hx_request;
-        extern const void  *g_hx_elf;        extern unsigned long g_hx_sz;
-        extern uint32_t     g_hx_cow_session; extern uint8_t       g_hx_euid_root;
-        extern void         orch_record_hx(const char *const argv[],
-                                           const char *const envp[]);
         extern int64_t      lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                  uint64_t, uint64_t, uint64_t, uint64_t);
         printf("[execve] pid=%d · '%s' (%lu bytes) exceeds the regular arena → "
                "heavy-arena respawn + exit\n", st->synthetic_pid, path, elf_size);
-        orch_record_hx(argv, envp);
-        g_hx_elf         = elf_bytes;
-        g_hx_sz          = elf_size;
-        g_hx_cow_session = st->cow_session;
-        g_hx_euid_root   = st->euid_root;
-        g_hx_request     = 1;
+        orch_launch_request_heavy(&(orch_launch_image_t){
+            .bytes = elf_bytes, .size = elf_size,
+            .argv = argv, .envp = envp,
+            .session = st->cow_session, .euid_root = st->euid_root,
+        });
         return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
     }
 

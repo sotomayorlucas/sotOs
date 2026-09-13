@@ -74,3 +74,25 @@ el entorno estático que retiene la reducción de trazas entre comandos.
 batería. Sustituye el grep que dependía de la ubicación del helper en main;
 conserva el bloqueo público si hay un QEMU del operador. No acredita el doble
 lanzamiento cronometrado de Doom dentro de una VM.
+
+
+## Lanzamientos diferidos
+
+`DeferredLaunchTest` enlaza `deferred_launch.c`, `launch_pool.c` y
+`launch_env.c` productivos con servicios deterministas. Sus cinco grupos
+comparan 150 trazas contra los cuerpos extraídos de `main.c` en
+`7d6aeaf00ee35484b3dd5a7207dd4da42d448dcb`, registrados en
+`legacy-deferred-launch.json`. Cada caso corre en un proceso nuevo bajo
+ASan/UBSan; no ejecuta binarios huéspedes ni tráfico externo.
+
+Se observan copias de argv/envp, sesión, UID, foco, política al consumir,
+orden idle, reemplazo, FIFO y vuelta de cola, límite de cuatro entradas,
+propietarios vivos, fallos de carga/spawn, retry de arena y CRLF al slot 0.
+Los límites de bytes y cantidad de entradas incluyen casos a ambos lados.
+Un caso sobrescribe deliberadamente la imagen entre reintentos para dejar
+visible que es un préstamo. No prueba una reserva ni el límite de cuatro
+millones de reintentos, que se conserva mediante auditoría de código.
+El modelo de estado observa metadatos; no simula el layout ni las capabilities
+de seL4. El ensayo QEMU separado sólo acredita Python desde consola trusted.
+
+La batería de orch suma 996 referencias en 25 grupos.

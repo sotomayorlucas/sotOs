@@ -12,6 +12,7 @@ fault endpoint está en [orch/proto.h](../../include/orch/proto.h).
 | `operator_fs.c`, `operator_fs.h` | Siete operaciones de archivos de la consola, rutas a los backends, marshalling y respuesta IPC |
 | `program_image.c`, `program_image.h` | Selección de fuente y préstamo de bytes de programas; instalación en el almacén escribible |
 | `demo/`, `demo.h` | Despacho único de 27 comandos; escenarios de compatibilidad, paquetes, red, Python, gráficos, memoria y Wine |
+| `deferred_launch.c`, `deferred_launch.h` | Peticiones privadas de Doom, Python, apt, APK y heavy-exec; snapshots y consumo en un paso idle |
 | `launch_pool.c`, `launch_pool.h` | Tres cajas compartidas por comandos y lanzamientos diferidos; rechazo de dueño vivo y agotamiento |
 | `launch_env.c`, `launch_env.h` | Entornos inmutables de Python para demos y consola de confianza |
 | `bootstrap.c`, `arena.c` | Recursos delegados y entorno de asignación |
@@ -86,7 +87,7 @@ desde `rwbinstore` ni CPIO. Conserva las lecturas cortas positivas y devuelve
 por separado el resultado de lectura y el estado de escritura. No se convierte
 en una operación de validación ELF o actualización atómica.
 
-El trabajo pendiente sobre ciclo de vida incluye `g_hx_elf`: el camino de
+El trabajo pendiente sobre ciclo de vida incluye el préstamo de imagen en `deferred_launch.c`: el camino de
 heavy-exec conserva un puntero de staging y puede reencolarlo si el pool está
 ocupado. Esa retención procede de `execve`, fuera del nuevo resolver; el
 contrato documentado no acredita una reserva exclusiva para esa cola.
@@ -143,3 +144,39 @@ Los comandos añaden 393 referencias y siete grupos: **846 referencias en
 20 grupos** para las fronteras extraídas de orch. La comparación en QEMU y
 el alcance del combo se registran en
 [comandos demo](../../docs/evidence/refactor-orch-demos-2026-09-06.md).
+
+
+## Peticiones diferidas
+
+`execve.c` entrega una petición completa mediante `orch_launch_request_*()`.
+`deferred_launch.c` posee los flags, los snapshots de strings, las sesiones y
+la cola. Sus instancias son estáticas: los vectores apuntan a sus propios
+arrays y no deben copiarse ni trasladarse. `orch_launch_image_t` puede ser
+local al llamador; los bytes de su imagen siguen siendo prestados.
+
+El fault loop llama una vez a `orch_launch_poll()` durante cada paso idle,
+en orden Doom, Python, apt, APK y heavy-exec. Se limpia el indicador antes de
+intentar cada lanzamiento para permitir su reencolado. La política de consola
+se consulta al consumir; el módulo no recibe IPC ni entra en otro fault loop.
+El pool común y el reap conservan la propiedad de los recursos de procesos.
+
+| Petición | Admisión y capacidad de strings | Comportamiento conservado |
+| --- | --- | --- |
+| Doom | Coalesce hasta el próximo consumo | Una caja viva o falta de imagen consume la petición |
+| Python | Última petición; 64 KiB y 15 argumentos | Rechaza exceso; un vector vacío inicia Python sin argumentos |
+| apt | Última petición; 16 KiB y 15 argumentos | Un fallo de empaquetado deja vector vacío, pero no cancela el lanzamiento |
+| APK | FIFO de cuatro snapshots; 256 bytes y 15 argumentos por entrada | Cola llena descarta la nueva; exceso de bytes/slots trunca; vector vacío usa `apk` |
+| heavy-exec | Última petición; argv 16 KiB/15 entradas y envp 16 KiB/31 entradas | Errores de empaquetado dejan vectores vacíos; imagen prestada incluso durante reintentos |
+
+Las capacidades incluyen terminadores NUL. APK conserva la entrada si no hay
+caja libre, pero la consume antes de cargar/spawn; un fallo posterior no la
+reintenta. Heavy-exec reintenta únicamente el error de arena `-2`, con el
+contador acumulativo anterior, que no se reinicia al completar una petición.
+Una caja común indisponible consume su indicador pendiente. Estos detalles
+son deuda funcional caracterizada, no garantías de entrega.
+
+Siguen pendientes una reserva de staging o imagen propia para heavy-exec,
+una política uniforme de rechazo de vectores y correlación de errores SSH
+con su sesión: el emisor heredado todavía escribe al slot 0. No se modifica
+esa semántica dentro de esta extracción. La evidencia y el alcance del ensayo
+están en el [cuarto tramo R7](../../docs/evidence/refactor-orch-launch-2026-09-13.md).

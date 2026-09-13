@@ -15,6 +15,7 @@
  * called exit/exit_group and been freed from the slot table).
  */
 
+#include "deferred_launch.h"
 #include <lucas/clock.h>
 #include <orch/sotbox.h>
 #include <orch/proto.h>          /* ORCH_OP_SOTCTL · operator shell op labels */
@@ -55,16 +56,7 @@ extern void orch_ssh_shell_kick_out(void);        /* wake net-synth to pump busy
 extern void orch_synth_time_push_retry(void);     /* HTTP Date time base · bounded retry   */
 extern void kbd_poll(void);    /* virtio-keyboard · no-op if no device (headless) */
 extern void mouse_poll(void);  /* virtio-tablet  · no-op if no device · moves the cursor */
-extern int  g_doom_request;    /* M2 · operator typed 'doom' in the terminal */
-extern void orch_spawn_doom_pool(void);  /* spawn Doom into the current fault loop */
-extern int  g_python_request;  /* attacker execve('python') in the canary shell */
-extern void orch_spawn_python_pool(void);/* spawn CPython into the current fault loop */
-extern int  g_apt_request;     /* Debian attacker execve('apt'/'apt-get'/'apt-cache') */
-extern void orch_spawn_apt_pool(void);   /* spawn the REAL apt into a heavy arena, contained */
-extern int  g_apk_request;     /* Alpine attacker execve('apk') */
-extern void orch_spawn_apk_pool(void);   /* spawn the REAL apk into a heavy arena, contained */
-extern int  g_hx_request;      /* attacker execve('d a LARGE binary (micro/Go) too big for the regular arena */
-extern void orch_spawn_heavy_exec_pool(void); /* respawn the staged large binary into a heavy box */
+extern int g_shell_trusted_egress;
 extern int  g_sotctl_request;  /* operator typed `sotctl <sub>` in the trusted shell */
 extern void orch_spawn_sotctl_pool(void);/* spawn the NATIVE sotctl + serve its render-stream */
 extern int  kbd_f12_take(void);/* F12 toggle · operator pressed F12 (clears) */
@@ -156,26 +148,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             { extern void gpu_flush_if_dirty(void);   /* coalesced present · one full-screen
                                               * flush per idle pass (vs a flood per commit) */
               gpu_flush_if_dirty(); }
-            if (g_doom_request) {            /* operator typed 'doom' → spawn it into THIS loop */
-                g_doom_request = 0;
-                orch_spawn_doom_pool();
-            }
-            if (g_python_request) {          /* attacker ran 'python' → spawn CPython here */
-                g_python_request = 0;
-                orch_spawn_python_pool();
-            }
-            if (g_apt_request) {             /* Debian attacker ran 'apt' → heavy-arena apt here */
-                g_apt_request = 0;
-                orch_spawn_apt_pool();
-            }
-            if (g_apk_request) {             /* Alpine attacker ran 'apk' → heavy-arena apk here */
-                g_apk_request = 0;
-                orch_spawn_apk_pool();
-            }
-            if (g_hx_request) {              /* attacker ran a LARGE binary (micro/Go) → heavy box */
-                g_hx_request = 0;
-                orch_spawn_heavy_exec_pool();
-            }
+            orch_launch_poll(g_shell_trusted_egress != 0, g_ssh_shell_active);
 
             if (g_sotctl_request) {          /* operator ran `sotctl <sub>` → native CLI */
                 g_sotctl_request = 0;

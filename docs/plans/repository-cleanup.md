@@ -328,9 +328,16 @@ para `bininstall`. La validación ELF y la copia de segmentos siguen en sus
 loaders. El staging también pertenece a execve/intérprete; se documentan esos
 préstamos sin atribuir exclusividad a la cola heavy-exec.
 
-Siguiente frontera: peticiones diferidas y sesiones SSH. Antes de separar sus
-handlers hay que fijar dueño, consumo y cancelación de `g_hx_elf`, argv/envp,
-foco de consola y reintentos cuando el pool heavy está ocupado.
+El cuarto tramo encapsula las peticiones diferidas en `deferred_launch.c`:
+submisión completa, snapshots privados, metadatos y una función de consumo.
+Main queda en 3.745 líneas. Se documentan las políticas existentes de cola,
+rechazo y reintento; el préstamo de staging aún no es una reserva.
+[Contrato y evidencia](../evidence/refactor-orch-launch-2026-09-13.md).
+
+Siguiente frontera: sesiones SSH y bombas de eventos. Antes de separar sus
+handlers hay que fijar dueño y cancelación del estado de conexión y del foco.
+La reserva de staging y la unificación del rechazo de argumentos quedan como
+correcciones funcionales separadas, con expectativas nuevas.
 
 El lote de comandos deja `demo/dispatch.c` como único catálogo de opcodes y
 dueño del contexto de validación; los handlers reciben ese contexto. El pool

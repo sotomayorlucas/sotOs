@@ -14,7 +14,11 @@ typedef struct lucas_state {
 	int synthetic_pid;
 	uint32_t procd_slot;
 	uint64_t pledge;
+	uint32_t cow_session;
+	uint8_t console_interactive, console_src, euid_root, pkg_install;
 } lucas_state_t;
+
+#define LUCAS_CONSOLE_SRC_SSH_RING 1
 
 int sotbox_alive_count(void);
 seL4_CPtr orch_get_fault_ep(void);

@@ -18,6 +18,7 @@ int sotbox_spawn_into(struct lucas_state *state,
     bool trusted);
 void sotbox_spawn_set_envp_next(const char *const envp[]);
 void sotbox_request_heavy_next(void);
+void sotbox_require_heavy_next(void);
 void sotbox_arena_trace(int on);
 
 /* Borrow the shared staging region, mapping its 28 MiB lazily on first use.
