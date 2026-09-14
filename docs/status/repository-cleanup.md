@@ -4,7 +4,14 @@ Fecha de inicio: 2026-09-05. El propietario autorizó ejecutar el
 [plan](../plans/repository-cleanup.md); [ADR-0008](../decisions/0008-repository-structure-and-style.md)
 queda aceptado. Aceptación y finalización son estados diferentes.
 
-Última entrega: [peticiones diferidas de orch](../evidence/refactor-orch-launch-2026-09-13.md).
+Última entrega: [eventos de procd y registro de anomalías](../evidence/refactor-orch-events-2026-09-14.md).
+Estado del consumidor privado y lectura del registro compartida entre sotctl
+IPC y snapshot. Main queda en 3.461 líneas; build, 51/51 suites, 171 referencias
+nuevas y cinco intercambios QEMU por imagen aprobados. Estilo: 94 archivos.
+Se conservan los límites de entrega y la evidencia serial incompleta.
+Pausa solicitada por el propietario después de commit y push.
+
+Entrega anterior: [peticiones diferidas de orch](../evidence/refactor-orch-launch-2026-09-13.md).
 Cinco familias de lanzamiento pasan a estado privado y peticiones completas;
 el bucle idle conserva un solo punto de consumo. Main queda en 3.745 líneas.
 Build completo, 51/51 suites, 150 referencias nuevas y Python trusted en
@@ -69,7 +76,7 @@ y mantiene pendientes otras familias del repositorio.
 | R4 | Ocho consumidores del runner y 37 pruebas host organizadas | Recetas de tests conservadas; gates operativos y otros consumidores todavía pendientes de mudanza; dos tests adicionales con deuda previa registrada |
 | R5 | Pendiente | Clasificación completa de fixtures/ports y empaquetado |
 | R6 | Piloto C validado en LEAN | Main en 316 líneas; comandos, entrada y editor separados, 43 archivos C/headers con estilo; combo PASS con el sotShell registrado y rootserver nuevo |
-| R7 | Cuatro fronteras implementadas y validadas | Archivos, imágenes, 27 comandos y peticiones diferidas; main en 3.745 líneas; siguen staging, sesiones, bombas y despacho restante. Combo PASS anterior conserva sus hashes |
+| R7 | Cinco fronteras implementadas y validadas; pausa solicitada | Se suman eventos de procd y registro compartido; main en 3.461 líneas. Siguen staging, sesiones SSH, red y despacho restante. Combo PASS histórico conserva sus hashes |
 | R8–R12 | Pendientes | Mantener dependencias y criterios de salida del plan |
 
 La continuación solicitada permite el piloto independiente descrito en el

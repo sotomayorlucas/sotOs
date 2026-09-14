@@ -95,4 +95,26 @@ millones de reintentos, que se conserva mediante auditoría de código.
 El modelo de estado observa metadatos; no simula el layout ni las capabilities
 de seL4. El ensayo QEMU separado sólo acredita Python desde consola trusted.
 
-La batería de orch suma 996 referencias en 25 grupos.
+El cuarto tramo deja 996 referencias en 25 grupos.
+
+
+## Eventos de procd y registro de anomalías
+
+`ProcessEventsTest` enlaza los dos módulos nuevos y el publisher/drainer
+productivo de `src/procd/event_ring.c`. El fixture sustituye notificaciones,
+NBSend, traducción de PID y escritura WAL. `legacy-events.json` conserva
+171 referencias obtenidas de los cuerpos y respuesta IPC de `main.c` en
+`20a2c145c405428ee8f1ee9f0f4b02bcd9ee6672`, bajo ASan/UBSan.
+
+Los 54 casos de registro incluyen vacío, capacidad 16, sobrescritura, secuencia
+65.535/65.536/65.537, límites de snapshot, destino NULL, lectura repetida,
+traducción actualizada y bytes completos de la respuesta. Los 117 casos del
+consumidor incluyen presupuesto de 16, retraso 512/513/1.025, binding repetido,
+header aún sin inicializar, señales ausentes, WAL desactivado, versión impar,
+slot libre, límite de tabla, error de escritura y endpoint init ausente.
+Sólo se normalizan las dos direcciones del diagnóstico de resolución SHM;
+el resto de los bytes se compara, incluido padding y orden de servicios.
+
+La batería completa de orch suma **1.167 referencias en 30 grupos**. No prueba
+escritura SHM concurrente, durabilidad del WAL ni entrega de NBSend. El ensayo
+QEMU separado verifica consultas anomaly-log, glibc y Python trusted.

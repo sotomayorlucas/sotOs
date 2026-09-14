@@ -24,5 +24,7 @@ seL4_MessageInfo_new(seL4_Word label,
 seL4_Word seL4_GetMR(int index);
 void seL4_SetMR(int index, seL4_Word value);
 void seL4_Reply(seL4_MessageInfo_t info);
+seL4_MessageInfo_t seL4_Poll(seL4_CPtr notification, seL4_Word *badge);
+void seL4_NBSend(seL4_CPtr endpoint, seL4_MessageInfo_t info);
 
 #endif

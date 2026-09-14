@@ -2,7 +2,7 @@
  * Native orchestrator: bootstrap, service IPC, and operator command windows.
  * Owns process resources and enters the fault loop to service Linux guests.
  * Program loading, operator files, demos and deferred launches have separate
- * modules. Session transitions and event pumping remain here.
+ * modules. Session transitions and network pumping remain here.
  *
  * argv[0] names the executable. argv[1] is the root-delegated listen endpoint
  * capability installed by sotos_spawn_child.
@@ -23,6 +23,8 @@
 #include <lucas/operator_fs.h>
 #include "operator_fs.h"
 #include "demo.h"
+#include "procd_events.h"
+#include <orch/anomaly_log.h>
 #include "launch_pool.h"
 #include "launch_env.h"
 #include "spawn.h"
@@ -43,26 +45,13 @@
 #include <vka/capops.h>
 #include <sel4utils/process.h>
 #include <sel4utils/process_config.h>
-/* procd PR 4 · event ring drain · header-only when SHM cross-mapping
- * ships in PR 5; today we only consume the NTF half so we print a
- * synthesized event line from the marker procd publishes at startup. */
-#include <procd/events.h>
-/* procd-authoritative-GC · real cross-vspace ring drain + proc_t WAL mirror. */
-#include <procd/shm.h>    /* procd_shm_header_t, PROCD_SHM_MAGIC, PROCD_SHM_BYTES */
-#include <procd/proc.h>   /* proc_t (Task 5 WAL mirror) */
+#include <procd/proc.h>
 #include <sotabi/proto.h>      /* sotctl-native arc · the formal native ABI (M4) */
 #include <sotabi/wire.h>       /* sotabi · the render-stream chunk codec (M4) */
 #include <lucas/truth.h>       /* truth_list_processes (sotabi OP_STATS reply) */
 #include <lucas/persona_session.h> /* M3 · per-session persona context (lucas_persona_t) */
 #include <lucas/pledge.h>          /* PLEDGE_T_HONEY_SESSION · the attacker-facing spawn mask */
 #include <libsot/sot_session.h>/* sot_session_list  (sotabi OP_STATS reply) */
-/* β · init-cron PR 6 · orch forwards each PROCD_EV_PROC_EXITED into
- * sotinit's listen EP as a one-way SOTINIT_OP_PROC_EXITED notification.
- * sotinit applies its per-unit Restart= policy (no / on-failure /
- * always) with a 500 ms TSC backoff.  Forward is best-effort: NBSend
- * drops the message if sotinit isn't currently in Recv (e.g. mid-spawn);
- * sotinit catches up the next time procd publishes. */
-#include <sotinit/proto.h>
 
 extern int orch_bootstrap_init(const orch_bootstrap_info_t *bs);
 extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
@@ -817,28 +806,6 @@ void orch_emit_stats(uint32_t iter)
            sotbox_alive_count(), orch_root_pages_total());
 }
 
-/* ANOMALY-DASHBOARD · in-orch ring buffer of recent anomaly events.
- * Populated alongside every ORCH_OP_ANOMALY_EVENT IPC orch fires (today:
- * sotShell-driven PROMOTE_TIER · future producer sites should call
- * orch_anomaly_log_append() directly).  Read by sotShell via
- * ORCH_OP_QUERY_ANOMALY_LOG.  Wraps on overflow. */
-static orch_anomaly_log_entry_t g_anomaly_log[ORCH_ANOMALY_LOG_MAX];
-static uint16_t g_anomaly_log_seq  = 0;
-static uint16_t g_anomaly_log_head = 0;   /* next write index */
-static uint8_t  g_anomaly_log_full = 0;
-
-/* procd PR 4 · NTF half of the procd→orch event channel.
- *   g_procd_ntf      · notification cap minted into orch's CSpace by root
- *                       (orch seL4_Polls on this each main-loop pass).
- *   g_procd_ring     · base of procd's 1 MiB SHM region, mapped RO into
- *                       orch.  PR 5 wires this; in PR 4 it stays NULL
- *                       and orch synthesizes the marker event line off
- *                       the NTF alone (NTF-only fallback).
- *   g_procd_tail     · orch-side consumer cursor into the ring.
- *   g_procd_signals  · count of NTF wake-ups observed (for diagnostics). */
-static seL4_CPtr           g_procd_ntf      = 0;
-static procd_event_ring_t *g_procd_ring     = NULL;
-static uint64_t            g_procd_tail     = 0;
 /* IRQ-driven virtio-net RX · caps delegated by root (0 = busy-poll fallback). */
 static seL4_CPtr           g_vnet_irq_ntf     = 0;   /* Notification the kernel Signals on RX IRQ */
 static seL4_CPtr           g_vnet_irq_handler = 0;   /* IRQHandler · Ack to re-arm the level IRQ */
@@ -851,7 +818,6 @@ static seL4_CPtr           g_lwip_pit_handler = 0;   /* PIT tick IRQHandler · s
  * what the silent truncation cost before this existed). */
 static seL4_Word g_bs_tail[ORCH_BS_TAIL_WORDS + 1];
 static size_t    g_bs_tail_off, g_bs_tail_n;
-static uint64_t            g_procd_signals  = 0;
 
 /* IRQ-driven virtio-net RX · expose the IRQ caps to the lucas net handlers
  * (lucas_tcp_recv blocks on the Notification + Acks the IRQHandler instead of
@@ -964,7 +930,7 @@ seL4_CPtr orch_wayland_canary_ep(void) { return g_wayland_canary_ep; }
  * on the responder's NBSend wake.  Decoupled from the wake — a dropped doorbell
  * just means the bytes are drained on the next pass (the ring cursor is the
  * source of truth).  MUST run before the blocking seL4_Recv (it touches the IPC
- * buffer via the recv-wake path · same ordering rule as orch_procd_drain). */
+ * buffer via the recv-wake path · same ordering rule as orch_procd_events_poll). */
 /* N2-T · push one inbound request frame to in_c2p + ring the inbound doorbell.
  * Called from sotnet (tcp_data_on_segment) on the orch thread. No-op until ready. */
 /* Returns 1 if the frame was handed over, 0 if the responder is behind.
@@ -1329,231 +1295,6 @@ static seL4_CPtr           g_sotcron_listen_ep = 0;
  * own their own copies that gate their seL4_Call into SOTFS_OP_WAL_LOG. */
 int g_wal_attached = 0;
 
-/* Forward declaration · the audit-trail bridge in orch_procd_drain
- * (PR 15) calls orch_anomaly_log_append which is defined below.
- * α · PR 9 · v0.26.0 · NOT static so wal.c (via weak-symbol bridge
- * sotfs_wal_audit_emit) and simreboot.c can append audit events
- * directly into the anomaly-log ring without going through IPC. */
-void orch_anomaly_log_append(uint32_t pid, uint16_t kind,
-                              uint64_t arg0, uint64_t arg1);
-
-/* procd-authoritative-GC · continuous WAL mirror.  When orch drains a procd
- * lifecycle event it reads the event's proc_t through the RO cross-mapping
- * (g_procd_shm_ro · seqlock-safe, bounded retry) and appends a procd_mut
- * record to the WAL in-process.  This upgrades the boot-time snapshot to a
- * CONTINUOUS durable mirror of procd's authoritative state as it mutates at
- * runtime (tier changes, exits, ...).  Off the latency-critical path: it runs
- * at event-drain time via g_procd_shm_ro, NOT the syscall-hot g_procd_shm_base
- * (which stays 0 by design).  Best-effort: skips if the WAL isn't armed, the
- * slot is out of range, or the read tears. */
-static void orch_procd_wal_mirror_slot(uint32_t slot)
-{
-    extern int g_wal_attached;
-    if (!g_wal_attached || g_procd_shm_ro == NULL) return;
-    if (slot == 0 || slot >= PROCD_MAX_PROCS) return;
-
-    procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_ro;
-    if (hdr->magic != PROCD_SHM_MAGIC || slot >= hdr->table_n) return;
-    const volatile proc_t *p = (const volatile proc_t *)
-        ((const uint8_t *)g_procd_shm_ro + hdr->table_ofs
-         + (size_t)slot * sizeof(proc_t));
-
-    proc_t snap;
-    int ok = 0;
-    for (int tries = 0; tries < 8; ++tries) {
-        uint64_t v1 = p->version;
-        if (v1 & 1ull) continue;                 /* writer mid-update */
-        memcpy(&snap, (const void *)p, sizeof(snap));
-        uint64_t v2 = p->version;
-        if (v1 == v2) { ok = 1; break; }
-    }
-    if (!ok || snap.state == PROC_STATE_FREE) return;
-
-    sotfs_wal_payload_procd_mut_t rec;
-    memset(&rec, 0, sizeof(rec));
-    rec.slot         = snap.slot;
-    rec.synthetic_pid     = snap.synthetic_pid;
-    rec.ppid         = snap.ppid;
-    rec.pgid         = snap.pgid;
-    rec.sid          = snap.sid;
-    rec.tier         = (uint16_t)snap.tier;
-    rec.functor_fs   = snap.functor_fs;
-    rec.functor_net  = snap.functor_net;
-    rec.functor_proc = snap.functor_proc;
-    rec.state        = (uint8_t)snap.state;
-    rec.pledge_mask  = snap.pledge_mask;
-    (void)sotfs_wal_log_procd_mut(&rec);
-}
-
-/* procd PR 4 · non-blocking poll for procd NTF wake-ups.  Called from
- * the main loop after every seL4_Recv returns; if procd has Signaled
- * since the last poll, the notification word is non-zero and we either
- * (a) drain the SHM ring when g_procd_ring is mapped (PR 5+), or
- * (b) print a synthesized 'procd-ev kind=0x10 slot=0' line based on
- *     the marker procd publishes at startup (PR 4 NTF-only mode).
- * Cost: one syscall when nothing is pending (seL4_Poll returns null
- * MessageInfo).  Side-effect-free for the wider IPC dispatch. */
-static void orch_procd_drain(void)
-{
-    if (g_procd_ntf == 0) return;
-    seL4_Word badge = 0;
-    seL4_Poll(g_procd_ntf, &badge);
-    if (badge == 0) return;
-    g_procd_signals++;
-    /* procd-authoritative-GC · lazy-resolve the ring from the RO SHM header.
-     * procd stamps PROCD_SHM_MAGIC + evring_ofs in procd_shm_init; until then
-     * we stay in the NTF-only fallback.  Magic + bounds checked before we
-     * trust the offset (a stale/uninitialized header must not be treated as
-     * a ring). */
-    if (g_procd_ring == NULL && g_procd_shm_ro != NULL) {
-        procd_shm_header_t *hdr = (procd_shm_header_t *)g_procd_shm_ro;
-        if (hdr->magic == PROCD_SHM_MAGIC &&
-            hdr->evring_ofs > 0 &&
-            hdr->evring_ofs + sizeof(procd_event_ring_t) <= PROCD_SHM_BYTES) {
-            g_procd_ring = (procd_event_ring_t *)
-                ((uint8_t *)g_procd_shm_ro + hdr->evring_ofs);
-            printf("[orch] procd ring resolved · base=%p evring_ofs=%u ring=%p\n",
-                   g_procd_shm_ro, (unsigned)hdr->evring_ofs,
-                   (void *)g_procd_ring);
-        }
-    }
-    if (g_procd_ring != NULL) {
-        procd_event_t buf[16];
-        int overflow = 0;
-        uint32_t n = procd_event_drain(g_procd_ring, &g_procd_tail,
-                                        buf, 16, &overflow);
-        for (uint32_t i = 0; i < n; i++) {
-            printf("[orch] procd-ev kind=0x%02x slot=%u seq=%lu\n",
-                   (unsigned)buf[i].kind, (unsigned)buf[i].slot,
-                   (unsigned long)buf[i].seq);
-
-            /* PR 15 · audit-trail bridge.  Re-emit each procd event into
-             * the in-orch anomaly ring so it appears in `anomaly-log`
-             * alongside operator-promote/pledge/DNS_HIT/TCP_OPEN/etc.  The
-             * operator now has a single chronological view of every
-             * security-relevant lifecycle and policy event.  We translate
-             * the load-bearing PROCD_EV_* kinds into dedicated
-             * ANOMALY_EV_PROCD_* slots and collapse the rest into
-             * ANOMALY_EV_PROCD_OTHER (procd kind preserved in arg1). */
-            uint16_t skind;
-            uint64_t arg1;
-            switch (buf[i].kind) {
-                case PROCD_EV_PROC_BORN:
-                    skind = ANOMALY_EV_PROCD_PROC_BORN;
-                    arg1  = 0;
-                    break;
-                case PROCD_EV_PROC_EXITED:
-                    skind = ANOMALY_EV_PROCD_PROC_EXITED;
-                    arg1  = (uint64_t)buf[i].extra32;  /* exit_code */
-                    break;
-                case PROCD_EV_TIER_CHANGED:
-                    skind = ANOMALY_EV_PROCD_TIER_CHANGED;
-                    arg1  = (uint64_t)buf[i].extra32;  /* new tier */
-                    break;
-                case PROCD_EV_FUNCTOR_REBOUND:
-                    skind = ANOMALY_EV_PROCD_FUNCTOR_REBOUND;
-                    arg1  = (uint64_t)buf[i].extra32;  /* functor id */
-                    break;
-                case PROCD_EV_SYNTH_FORK:
-                    skind = ANOMALY_EV_PROCD_SYNTH_FORK;
-                    arg1  = (uint64_t)buf[i].extra32;  /* parent slot */
-                    break;
-                case PROCD_EV_DENIED_TIER3:
-                    skind = ANOMALY_EV_PROCD_DENIED_TIER3;
-                    arg1  = (uint64_t)buf[i].extra32;  /* op */
-                    break;
-                default:
-                    skind = ANOMALY_EV_PROCD_OTHER;
-                    arg1  = (uint64_t)buf[i].kind;     /* preserve PROCD_EV_* */
-                    break;
-            }
-            orch_anomaly_log_append((uint32_t)buf[i].slot, skind,
-                                      (uint64_t)buf[i].slot, arg1);
-
-            /* procd-authoritative-GC · continuous WAL mirror · durably log the
-             * authoritative proc_t for this event's slot (off hot-path · via
-             * g_procd_shm_ro at drain time · no procd→orch seL4_Call). */
-            orch_procd_wal_mirror_slot((uint32_t)buf[i].slot);
-
-            /* β · init-cron PR 6 · forward PROC_EXITED to sotinit so it
-             * can apply Restart= policy.  One-way NBSend so orch never
-             * blocks on sotinit · if sotinit isn't currently in seL4_Recv
-             * the message is dropped and the next event resyncs.  We do
-             * this AFTER the anomaly-log append so the audit trail is
-             * always complete even if sotinit happens to be busy. */
-            if (g_sotinit_listen_ep != 0 &&
-                buf[i].kind == PROCD_EV_PROC_EXITED) {
-                seL4_SetMR(0, SOTINIT_OP_PROC_EXITED);
-                seL4_SetMR(1, (seL4_Word)buf[i].slot);
-                seL4_SetMR(2, (seL4_Word)buf[i].extra32);
-                seL4_NBSend(g_sotinit_listen_ep,
-                            seL4_MessageInfo_new(0, 0, 0, 3));
-                printf("[orch] proc_exited · forwarded slot=%u code=%u to sotinit\n",
-                       (unsigned)buf[i].slot, (unsigned)buf[i].extra32);
-            }
-        }
-        if (overflow) {
-            printf("[orch] procd ring overflow · lag drop\n");
-        }
-    } else {
-        /* PR 4 NTF-only fallback · SHM not yet shared cross-vspace.
-         * Procd publishes exactly one marker event at startup
-         * (kind=PROCD_EV_PROC_BORN=0x10, slot=0, seq=0, extra=0xC0FFEE)
-         * and Signals once; we synthesize the line so the smoke check
-         * still has an [orch] procd-ev pattern to grep.  PR 5 replaces
-         * this branch with a real ring drain. */
-        printf("[orch] procd-ev kind=0x10 slot=0 seq=0 · NTF-only (signals=%lu)\n",
-               (unsigned long)g_procd_signals);
-        printf("[orch] procd signaled · badge=0x%lx\n",
-               (unsigned long)badge);
-    }
-}
-
-void orch_anomaly_log_append(uint32_t pid, uint16_t kind,
-                              uint64_t arg0, uint64_t arg1)
-{
-    orch_anomaly_log_entry_t *e = &g_anomaly_log[g_anomaly_log_head];
-    e->pid  = pid;
-    e->kind = kind;
-    e->seq  = ++g_anomaly_log_seq;
-    e->arg0 = arg0;
-    e->arg1 = arg1;
-    g_anomaly_log_head = (uint16_t)((g_anomaly_log_head + 1) % ORCH_ANOMALY_LOG_MAX);
-    if (g_anomaly_log_head == 0) g_anomaly_log_full = 1;
-}
-
-/* libsot · snapshot the anomaly ring in CHRONOLOGICAL order into `out` (up to
- * `max`).  Attaches the display_pid (what the sotbox sees via getpid).  Returns
- * the count.  Read by sot_anomaly_print() for `sotctl anomaly` — the SAME ring
- * the operator dashboard reads (no second source of truth). */
-int orch_anomaly_log_snapshot(orch_anomaly_log_entry_t *out, int max)
-{
-    if (!out || max <= 0) return 0;
-    extern uint32_t sotbox_synthetic_to_display_pid(uint32_t);
-    uint16_t total = g_anomaly_log_full ? ORCH_ANOMALY_LOG_MAX : g_anomaly_log_head;
-    uint16_t start = g_anomaly_log_full ? g_anomaly_log_head : 0;
-    int n = 0;
-    for (uint16_t k = 0; k < total && n < max; ++k) {
-        uint16_t idx = (uint16_t)((start + k) % ORCH_ANOMALY_LOG_MAX);
-        out[n] = g_anomaly_log[idx];
-        out[n].display_pid = sotbox_synthetic_to_display_pid(g_anomaly_log[idx].pid);
-        ++n;
-    }
-    return n;
-}
-
-/* α · PR 9 · v0.26.0-persistence-substrate · strong override of the
- * weak no-op stub defined in src/sotfs/wal.c.  Routes WAL/replay audit
- * events from inside sotos-sotfs (which has no orch headers) into the
- * in-orch anomaly-log ring so sotShell `anomaly-log` surfaces them
- * in the unified operator timeline.  pid=0 = "system / wal-internal"
- * (the events have no per-sotbox attribution · they are system-level
- * persistence-substrate signals). */
-void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0)
-{
-    orch_anomaly_log_append(0, kind, arg0, 0);
-}
-
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         printf("[orch] FATAL · expected argv[1]=listen_ep · got argc=%d\n", argc);
@@ -1617,7 +1358,7 @@ int main(int argc, char *argv[]) {
          * call it before the Recv that follows, otherwise the Recv's
          * MR payload would be observed against a clobbered buffer.
          * Cost: one syscall per loop iter when nothing is pending. */
-        orch_procd_drain();
+        orch_procd_events_poll(g_sotinit_listen_ep, g_wal_attached != 0);
 
         /* sotNet γ-3-γ-1 · drain any responder reply bytes parked in p2c
          * (before the blocking Recv · same IPC-buffer ordering rule). */
@@ -1841,11 +1582,10 @@ int main(int argc, char *argv[]) {
                 }
                 /* procd-authoritative-GC · capture procd's event channel.
                  * The NTF cap is live immediately; the SHM ring is resolved
-                 * lazily in orch_procd_drain (procd may not have stamped the
+                 * lazily in orch_procd_events_poll (procd may not have stamped the
                  * header yet at this instant). */
-                g_procd_ntf    = (seL4_CPtr)bs.procd_event_ntf_slot;
                 g_procd_shm_ro = (void *)(uintptr_t)bs.procd_shm_base;
-                g_procd_ring   = NULL;   /* resolved on first valid header */
+                orch_procd_events_bind((seL4_CPtr)bs.procd_event_ntf_slot, g_procd_shm_ro);
                 /* IRQ-driven virtio-net RX · capture the IRQ caps (POC: poll +
                  * log + Ack in the idle loop; step 3 makes the idle Wait block). */
                 g_vnet_irq_ntf     = (seL4_CPtr)bs.virtio_net_irq_ntf_slot;
@@ -1861,7 +1601,7 @@ int main(int argc, char *argv[]) {
                        (unsigned long)g_vnet_irq_ntf, (unsigned long)g_vnet_irq_handler,
                        g_vnet_irq_ntf ? "IRQ-driven RX armed" : "busy-poll fallback");
                 printf("[orch] procd channel · ntf=%lu shm_ro=%p (%s)\n",
-                       (unsigned long)g_procd_ntf, g_procd_shm_ro,
+                       (unsigned long)bs.procd_event_ntf_slot, g_procd_shm_ro,
                        g_procd_shm_ro ? "xvm-drain pending" : "NTF-only");
 
                 /* sotNet γ-3-γ-1 · capture byte-channel readiness + init the
@@ -2856,32 +2596,8 @@ int main(int argc, char *argv[]) {
                             synth_install_emit(pl_ip_be, pl_port_be, pl_kind);
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_QUERY_ANOMALY_LOG) {
-                            /* ANOMALY-DASHBOARD · pack the ring buffer into
-                             * the reply.  Emit entries in chronological order:
-                             * if the ring has wrapped, start from g_anomaly_log_head
-                             * (oldest); otherwise start from index 0. */
                             orch_anomaly_log_reply_t slog_reply;
-                            memset(&slog_reply, 0, sizeof(slog_reply));
-                            uint16_t total = g_anomaly_log_full
-                                           ? ORCH_ANOMALY_LOG_MAX
-                                           : g_anomaly_log_head;
-                            uint16_t start = g_anomaly_log_full
-                                           ? g_anomaly_log_head
-                                           : 0;
-                            slog_reply.count = (uint32_t)total;
-                            for (uint16_t k = 0; k < total; ++k) {
-                                uint16_t idx = (uint16_t)((start + k) % ORCH_ANOMALY_LOG_MAX);
-                                slog_reply.entries[k] = g_anomaly_log[idx];
-                                /* S-PID · attach the OBSD-ζ display_pid the
-                                 * sotbox sees through getpid().  Translation
-                                 * happens here at display-time so the on-wire
-                                 * producer side (orch_anomaly_log_append)
-                                 * keeps storing only synthetic_pid · the
-                                 * load-bearing ring/state index. */
-                                slog_reply.entries[k].display_pid =
-                                    sotbox_synthetic_to_display_pid(
-                                        slog_reply.entries[k].pid);
-                            }
+                            orch_anomaly_log_read_reply(&slog_reply);
                             size_t nwords_s = sizeof(slog_reply) / sizeof(seL4_Word);
                             seL4_Word *src_s = (seL4_Word *)&slog_reply;
                             for (size_t i = 0; i < nwords_s; ++i) seL4_SetMR(i, src_s[i]);

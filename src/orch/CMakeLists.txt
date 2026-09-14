@@ -207,6 +207,8 @@ add_executable(sotOs-lucas-orch
     operator_fs.c
     program_image.c
     launch_pool.c
+    anomaly_log.c
+    procd_events.c
     deferred_launch.c
     launch_env.c
     demo/dispatch.c

@@ -13,7 +13,9 @@ de archivos del operador, conservando entonces pendiente la aceptación de R6.
 Su segundo tramo separa la selección de imágenes y la instalación de binarios,
 con préstamos y prioridades de los almacenes explícitos.
 El tercer tramo extrae 27 comandos a módulos por dominio, unifica los dos
-despachos y encapsula los pools; main queda en 4.129 líneas.
+despachos y encapsula los pools; main queda entonces en 4.129 líneas.
+El cuarto encapsula peticiones diferidas; el quinto separa eventos de procd y
+el registro de anomalías, unificando su lectura. Main queda en 3.461 líneas.
 R3 incorpora 32 traslados
 documentales.
 **Fecha del inventario:** 2026-09-05.
@@ -334,7 +336,12 @@ Main queda en 3.745 líneas. Se documentan las políticas existentes de cola,
 rechazo y reintento; el préstamo de staging aún no es una reserva.
 [Contrato y evidencia](../evidence/refactor-orch-launch-2026-09-13.md).
 
-Siguiente frontera: sesiones SSH y bombas de eventos. Antes de separar sus
+El quinto tramo separa el consumidor de eventos de procd y el registro de
+anomalías, con estado privado y lectura cronológica compartida. Conserva el
+punto de poll, presupuesto de eventos, espejo WAL y aviso best-effort a init.
+[Evidencia](../evidence/refactor-orch-events-2026-09-14.md).
+
+Siguiente frontera: sesiones SSH y bombas de red. Antes de separar sus
 handlers hay que fijar dueño y cancelación del estado de conexión y del foco.
 La reserva de staging y la unificación del rechazo de argumentos quedan como
 correcciones funcionales separadas, con expectativas nuevas.

@@ -90,3 +90,8 @@ tests/host/orch/stubs/orch/sotbox.h
 src/orch/deferred_launch.c
 src/orch/deferred_launch.h
 tests/host/orch/deferred_launch_test.c
+include/orch/anomaly_log.h
+src/orch/anomaly_log.c
+src/orch/procd_events.c
+src/orch/procd_events.h
+tests/host/orch/events_test.c

@@ -1,6 +1,6 @@
 # Estado actual
 
-Último corte de ejecución: **2026-09-13** (refactor de orch; resultados
+Último corte de ejecución: **2026-09-14** (refactor de orch; resultados
 funcionales anteriores conservan su fecha y hash). Base funcional
 `3422f6fbdb15f15cb26f55f1c10e341eaee61a4f` con las correcciones locales descritas
 en la [nota de mantenimiento](../evidence/maintenance-closure-2026-09-05.md).
@@ -39,12 +39,14 @@ los pendientes inmediatos, no reemplaza el catálogo completo de limitaciones.
 
 ## Trabajo de organización
 
-Último tramo C: [peticiones diferidas de orch](../evidence/refactor-orch-launch-2026-09-13.md).
-Cinco familias tienen estado privado, snapshots y consumo único en el paso
-idle; `execve` entrega peticiones completas. Main pasa de 4.129 a 3.745 líneas.
-Build completo, 51/51 suites, 150 referencias nuevas, 89 archivos con formato
-y Python trusted en QEMU antes/después aprobados. Continúan pendientes la
-reserva de staging, errores correlacionados por sesión y sesiones/eventos.
+Último tramo C: [eventos de procd y registro de anomalías](../evidence/refactor-orch-events-2026-09-14.md).
+El consumidor tiene estado privado y dependencias explícitas; la respuesta IPC
+y sotctl comparten el snapshot cronológico. Main queda en 3.461 líneas.
+Build completo, 51/51 suites, 171 referencias nuevas, 94 archivos con formato
+y cinco intercambios QEMU por imagen aprobados. El serial conserva intercalados;
+la comparación guest no acredita equivalencia del flujo completo.
+Pausa solicitada tras commit y push. Quedan sesiones SSH, bombas de red,
+reserva de staging y rechazo uniforme de argumentos.
 
 El [combo del tramo anterior](../evidence/refactor-orch-demos-2026-09-06.md)
 conserva su PASS y verifica la aceptación LEAN del piloto C con sus binarios

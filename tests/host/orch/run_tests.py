@@ -5,6 +5,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -192,6 +193,49 @@ class DeferredLaunchTest(unittest.TestCase):
 
     def test_vector_slots_and_environment_capacity(self):
         self.check_modes(16, 17, 18, 19, 20)
+
+
+class ProcessEventsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix="sotos-process-events-")
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.binary = Path(cls.temp.name) / "process-events"
+        sources = [SOURCE / "anomaly_log.c", SOURCE / "procd_events.c",
+                   ROOT / "src/procd/event_ring.c"]
+        run(shlex.split(os.environ.get("CC", "cc")) + [
+            "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+            "-I" + str(SOURCE), *map(str, sources),
+            str(HERE / "events_test.c"), "-o", str(cls.binary)])
+        cls.baseline = json.loads((HERE / "legacy-events.json").read_text())
+
+    def check_cases(self, family, modes):
+        cases = [c for c in self.baseline["cases"]
+                 if c["args"][0] == family and c["args"][2] in modes]
+        self.assertEqual(len(cases), 9 * len(modes))
+        for case in cases:
+            with self.subTest(args=case["args"]):
+                output = run([str(self.binary), *map(str, case["args"])])
+                # Only the two host addresses in the resolution diagnostic vary.
+                output = re.sub(rb"(base|ring)=0x[0-9a-f]+", rb"\1=<address>", output)
+                self.assertEqual(hashlib.sha256(output).hexdigest(), case["sha256"])
+
+    def test_journal_wrap_snapshot_limits_and_wire_padding(self):
+        self.check_cases("journal", [-1, 0, 1, 8, 16, 18])
+
+    def test_notifications_and_late_shared_memory_header(self):
+        self.check_cases("pump", [1, 2, 3, 7, 9])
+
+    def test_ring_budget_overflow_and_rebind(self):
+        self.check_cases("pump", [0, 12])
+
+    def test_mirror_gating_busy_free_slots_and_write_failure(self):
+        self.check_cases("pump", [4, 5, 6, 10, 11])
+
+    def test_exit_notice_without_init_endpoint(self):
+        self.check_cases("pump", [8])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,8 @@ fault endpoint está en [orch/proto.h](../../include/orch/proto.h).
 | --- | --- |
 | `main.c` | Arranque, recepción y despacho principal; aún contiene sesiones SSH, bombas de eventos y comandos pendientes de separación |
 | `operator_fs.c`, `operator_fs.h` | Siete operaciones de archivos de la consola, rutas a los backends, marshalling y respuesta IPC |
+| `procd_events.c`, `procd_events.h` | Notificación y cursor de eventos de procd; espejo WAL y aviso de salida a sotinit |
+| `anomaly_log.c`, `orch/anomaly_log.h` | Registro privado de anomalías; snapshot cronológico compartido por sotctl y respuesta IPC |
 | `program_image.c`, `program_image.h` | Selección de fuente y préstamo de bytes de programas; instalación en el almacén escribible |
 | `demo/`, `demo.h` | Despacho único de 27 comandos; escenarios de compatibilidad, paquetes, red, Python, gráficos, memoria y Wine |
 | `deferred_launch.c`, `deferred_launch.h` | Peticiones privadas de Doom, Python, apt, APK y heavy-exec; snapshots y consumo en un paso idle |
@@ -180,3 +182,38 @@ una política uniforme de rechazo de vectores y correlación de errores SSH
 con su sesión: el emisor heredado todavía escribe al slot 0. No se modifica
 esa semántica dentro de esta extracción. La evidencia y el alcance del ensayo
 están en el [cuarto tramo R7](../../docs/evidence/refactor-orch-launch-2026-09-13.md).
+
+
+## Eventos de procesos y registro de anomalías
+
+`orch_procd_events_bind()` recibe la notificación y un préstamo de la región
+SHM de procd durante el bootstrap. El consumidor posee su cursor y el puntero
+resuelto al ring; no crea mappings ni cambia los lectores de syscalls. El
+binding invalida el puntero al ring, conservando cursor y contador como antes.
+La vista compartida `g_procd_shm_ro` permanece disponible para sus lectores
+actuales; esta extracción no modifica el camino rápido ni el replay.
+
+`orch_procd_events_poll()` permanece antes de la recepción principal: usa
+registros IPC y no debe pisar un mensaje que el despacho ya haya recibido.
+Una notificación consume como máximo 16 eventos. Cada evento se agrega al
+registro, intenta reflejar el estado actual de su proceso en el WAL y, si
+corresponde, intenta notificar la salida a sotinit. El estado de WAL y el
+endpoint de sotinit se entregan por parámetro.
+
+El módulo conserva límites relevantes: un lote con remanente no se rearma
+por sí mismo; el ring aplica su política anterior de descarte por retraso;
+la tabla SHM proviene del productor delegado y no se incorpora un validador
+nuevo de sus offsets. El espejo conserva ocho intentos de lectura y puede
+omitir un proceso ocupado/libre; no acredita sincronización concurrente ni
+recupera el estado exacto que existía al publicarse el evento. `NBSend` puede
+descartar el aviso y su log confirma el intento, no una recepción. El fallback
+sin ring imprime un marcador identificado como `NTF-only`, no un evento leído.
+
+`anomaly_log.c` mantiene las últimas 16 entradas y una secuencia de 16 bits
+que vuelve a cero. `orch_anomaly_log_snapshot()` copia sin consumir, desde la
+entrada más antigua y traduce el PID al consultar. Se preserva la atribución
+recibida, incluido el uso histórico del slot en eventos de procd. La respuesta
+IPC se construye con ese mismo snapshot e inicializa a cero todo el mensaje,
+incluidos padding y entradas sin usar. El hook WAL conserva PID cero.
+
+[Validación del quinto tramo R7](../../docs/evidence/refactor-orch-events-2026-09-14.md).
