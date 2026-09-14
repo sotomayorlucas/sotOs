@@ -9,6 +9,13 @@ set -uo pipefail
 PORT="${1:-18022}"; LOG="${2:-/tmp/hp-ssh.log}"
 cd "$(dirname "$0")/.." || exit 2
 
+# Preflight compartido: ver tools/gate-preflight.sh para por que un gate
+# tiene que distinguir 'no pude evaluar' (2) de 'el producto fallo' (1).
+# Este gate acusaba al KEX cuando lo que faltaba era sshpass.
+. "$(dirname "$0")/gate-preflight.sh"
+gate_need_tool sshpass "Fedora: sudo dnf install -y sshpass   Debian: sudo apt install -y sshpass"
+gate_need_port "$PORT" "levantalo con 'just run-honeypot' y volve a correrlo."
+
 echo "[zeta2-gate] sshpass + ssh -v -p $PORT (password auth, single connection) ..."
 OUT="$(sshpass -p deception ssh -v -p "$PORT" \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
@@ -25,7 +32,17 @@ marker=""; [ -f "$LOG" ] && marker="$(LC_ALL=C grep -aE 'inbound SSH userauth' "
 
 [ -n "$kex" ]  && echo "  PASS  kex negotiated curve25519-sha256" || echo "  FAIL  curve25519-sha256 not negotiated"
 [ -n "$newk" ] && echo "  PASS  NEWKEYS exchanged (encrypted transport active)" || echo "  WARN  no NEWKEYS line"
-[ -z "$badmac" ] && echo "  PASS  no MAC corruption" || echo "  FAIL  $badmac"
+# Ojo con la forma de este check.  "no hay corrupcion de MAC" se cumple
+# trivialmente cuando el cliente no llego a hablar: sin salida no hay linea
+# de MAC corrupto.  Cuando faltaba sshpass, esta era la unica linea PASS del
+# gate, y lo era por vacuidad.  Ahora exige haber negociado algo primero.
+if [ -z "$kex" ]; then
+    echo "  SKIP  MAC corruption no evaluable (no hubo transporte)"
+elif [ -z "$badmac" ]; then
+    echo "  PASS  no MAC corruption"
+else
+    echo "  FAIL  $badmac"
+fi
 [ -n "$auth" ] && echo "  PASS  reached userauth: $auth" || echo "  FAIL  did not reach the password prompt"
 [ -n "$marker" ] && echo "  PASS  serial: $marker" || echo "  INFO  userauth marker not in $LOG"
 

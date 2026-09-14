@@ -1,0 +1,495 @@
+{
+  "scope": "Historical requests, formatted replies and control flow of complete modules. IPC and input are fixtures.",
+  "cases": [
+    {
+      "mode": "normal",
+      "command": "sotnet",
+      "args": "",
+      "sha256": "66333db0941f9bcda01211995251efabd3e92df5d0b6702b7d2e4036f12f8dea",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dns",
+      "args": "list",
+      "sha256": "bad0e472a31ae2ab80bbc12f00993e97caff69e5fe113850e3fbdfb1c66c29d1",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dns",
+      "args": "lookup refactor.invalid",
+      "sha256": "b39496f2043f2b08e1b25cf342fc5064aecb24cec16035dde563eaefaf1207fb",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dns",
+      "args": "lookup missing",
+      "sha256": "fc5898a274af97bcf065ab6b85e8cacaf29a204001a4bb1deb8aee5f0d0d399e",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dns",
+      "args": "install refactor.invalid 192.0.2.44",
+      "sha256": "b87c5b9ed2a9772190699439c1214f9807143b406543a3a8119345939ab94888",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dns",
+      "args": "install x invalid",
+      "sha256": "adfebccb02130d42ed9b967348677082e99a18c3c18cbb282f991f6d32a9cde4",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dns",
+      "args": "install",
+      "sha256": "17db83bc7ff68f32a51eb4649af4fa58eef020c72c27c235b4dcc4ee87fc399e",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dns",
+      "args": "lookup ",
+      "sha256": "bfa28a1453d67aec258ab3de75fb507b9fd6fbce99abcf3185fe0d8de976fae3",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dns",
+      "args": "bad",
+      "sha256": "17db83bc7ff68f32a51eb4649af4fa58eef020c72c27c235b4dcc4ee87fc399e",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "synth-trigger",
+      "args": "192.0.2.44 443",
+      "sha256": "3ff444fa7c1a626d79f547cb5f904433b1ab9d6cc3f490ecc0d2844d55512a58",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "synth-trigger",
+      "args": "192.0.2.44 0",
+      "sha256": "267c8e2f581c7ef130f0c41ef32dd2d2233f889615f79a83d88692bc43fff2a7",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "synth-trigger",
+      "args": "192.0.2.44 65536",
+      "sha256": "267c8e2f581c7ef130f0c41ef32dd2d2233f889615f79a83d88692bc43fff2a7",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "synth-trigger",
+      "args": "bad 443",
+      "sha256": "a1b1657cfdadd34b2292f4e5b42df6d6ab8b1276c305eb747fed5f8ede3f7621",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "synth-install",
+      "args": "192.0.2.44 443 c2-ack",
+      "sha256": "0076a093e7c4bf9f2f90c198831b2a41091737d22a01f8f74d346064283f1b58",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "synth-install",
+      "args": "192.0.2.44 443 invalid",
+      "sha256": "a70d03ffcd001714a08cad0dcfd69b6f0bbba0ec632f1f131fe6326b0f46dcd6",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "synth-install",
+      "args": "192.0.2.44",
+      "sha256": "01a4695cac18b4e9c5cb65091e28a89bd7df5dbb495fa9591b85d085a651579d",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "synth-queue",
+      "args": "",
+      "sha256": "3c53f4a0df9abc97be871a6b61a836b4a2694125b6f55514ad43488f5be5eb17",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "anomaly-log",
+      "args": "",
+      "sha256": "ca51f6abc8a5d93a44e151c9095f67b20c6ecdb3bddfb727115088b7312c779b",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "incident",
+      "args": "",
+      "sha256": "d3891998d0dd273115f90b90cfab8eca691e1b29ebe28953eb7aeae7b93165a0",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "sottrace",
+      "args": "",
+      "sha256": "d7b10713c307b3e8056dc93287b7e398d0bf097c21fc420daecf9ac976bc2e73",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "sottrace",
+      "args": "on",
+      "sha256": "84da0d89ef34d2b52f0bca1acc4ca33d29be0ce77eebb44eb912ff7519b12c0c",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "sottrace",
+      "args": "off",
+      "sha256": "284d04ffbcc04b505ed1e76814ee41c591d9c38767ff3bab4823feda3260c073",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "sottrace",
+      "args": "payload 7",
+      "sha256": "b4e026c5b2a5034df2f4b32f7aa1878729ff9eccd4fc5745ad7a316dcbe67632",
+      "result": "@RESULT found=1 status=0 calls=4 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "sottrace",
+      "args": "graph",
+      "sha256": "9ecef214c1b933147f4962aeb581f4b44dcd9f5da680c1b66300546bb6fcd10d",
+      "result": "@RESULT found=1 status=0 calls=2 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "watch",
+      "args": "",
+      "sha256": "5b3ee4754e03873a08e33702172210d26a1235ac3922f5b873a8f7c7fd05768a",
+      "result": "@RESULT found=1 status=0 calls=2 reads=2 yields=1"
+    },
+    {
+      "mode": "normal",
+      "command": "tpm-pcrs",
+      "args": "",
+      "sha256": "789718f3304886aa457a92d0bf8421ca54c65e893894740e278c3ca959d714e2",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "tpm-quote",
+      "args": "",
+      "sha256": "8055c1f7c04dc17b66750d7a723b0dcc1445bf2cd37981b8503594ce058a5d2a",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "tpm-quote",
+      "args": "aA0011223344556677",
+      "sha256": "3dbaaf75713846172950eaf7b8315564ca509c8f2ac0515b8fadf0240e57703a",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "tpm-quote",
+      "args": "a",
+      "sha256": "804b06ac0f24081cd48a03cfe69bb12d1a44a7188b7c6f608547fa3b6469b249",
+      "result": "@RESULT found=1 status=1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "tpm-quote",
+      "args": "zz",
+      "sha256": "630c4076e49de91616413f4c9b38c91b857a909ce09cdba574e103b1d937f445",
+      "result": "@RESULT found=1 status=1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dump-heap",
+      "args": "7 /tmp/heap",
+      "sha256": "ac0ff8d9c9fae617560470f2c4099d289638cb3880f164ef4ad542bc8e064fb8",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dump-heap",
+      "args": "-1 /tmp/heap",
+      "sha256": "66c077d12be048202f578a86800a5908e771638072692992f0b1c41b462fe2fd",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "dump-heap",
+      "args": "",
+      "sha256": "66c077d12be048202f578a86800a5908e771638072692992f0b1c41b462fe2fd",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "normal",
+      "command": "unknown",
+      "args": "",
+      "sha256": "7134526d70ddd7c5db4c3c1d40c637e8cb4d4e96e5f9a5a6cdf108489d39916e",
+      "result": "@RESULT found=0 status=1234 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "sotnet",
+      "args": "",
+      "sha256": "b59bab6b9e71fa9e6af36f0bf68d2835d5d389fee0a1d6393d9c219b927d0865",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dns",
+      "args": "list",
+      "sha256": "d30e865578d8672728fea90fa57c947b80516b8a834774bad4db84565459ae6d",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dns",
+      "args": "lookup refactor.invalid",
+      "sha256": "6d7482b28c8cdf871fd7aced011d003fda4d1edfbc61c5ef9e9165f667449caa",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dns",
+      "args": "lookup missing",
+      "sha256": "fc5898a274af97bcf065ab6b85e8cacaf29a204001a4bb1deb8aee5f0d0d399e",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dns",
+      "args": "install refactor.invalid 192.0.2.44",
+      "sha256": "2f6ac3f43a84fbfd153e9d217603d8099497dcd013e187c61db0dc090ddfc93e",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dns",
+      "args": "install x invalid",
+      "sha256": "adfebccb02130d42ed9b967348677082e99a18c3c18cbb282f991f6d32a9cde4",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dns",
+      "args": "install",
+      "sha256": "17db83bc7ff68f32a51eb4649af4fa58eef020c72c27c235b4dcc4ee87fc399e",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dns",
+      "args": "lookup ",
+      "sha256": "bfa28a1453d67aec258ab3de75fb507b9fd6fbce99abcf3185fe0d8de976fae3",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dns",
+      "args": "bad",
+      "sha256": "17db83bc7ff68f32a51eb4649af4fa58eef020c72c27c235b4dcc4ee87fc399e",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "synth-trigger",
+      "args": "192.0.2.44 443",
+      "sha256": "ce4fc478bad7788c7ab64754191b8488248f2f50ecbac8c25b2cdfdebdf8202e",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "synth-trigger",
+      "args": "192.0.2.44 0",
+      "sha256": "267c8e2f581c7ef130f0c41ef32dd2d2233f889615f79a83d88692bc43fff2a7",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "synth-trigger",
+      "args": "192.0.2.44 65536",
+      "sha256": "267c8e2f581c7ef130f0c41ef32dd2d2233f889615f79a83d88692bc43fff2a7",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "synth-trigger",
+      "args": "bad 443",
+      "sha256": "a1b1657cfdadd34b2292f4e5b42df6d6ab8b1276c305eb747fed5f8ede3f7621",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "synth-install",
+      "args": "192.0.2.44 443 c2-ack",
+      "sha256": "212217102a0a833cf45ace943b50adac3b6449fcf2a854e8a6c9114b516d10f0",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "synth-install",
+      "args": "192.0.2.44 443 invalid",
+      "sha256": "a70d03ffcd001714a08cad0dcfd69b6f0bbba0ec632f1f131fe6326b0f46dcd6",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "synth-install",
+      "args": "192.0.2.44",
+      "sha256": "01a4695cac18b4e9c5cb65091e28a89bd7df5dbb495fa9591b85d085a651579d",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "synth-queue",
+      "args": "",
+      "sha256": "b30bdf4ea810e38b6f5ea8dbe6f990bcbbd791633701eaead03963024fd40a6a",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "anomaly-log",
+      "args": "",
+      "sha256": "6cfdbce6cb1f88bbd6c1223f0d549268e35f3be30f0ed7210d9022f19d8f6655",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "incident",
+      "args": "",
+      "sha256": "e49cdc02b5c4a4ca6c3c214edbd6661d27e2cf162f4a7489c7d885336fd82da0",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "sottrace",
+      "args": "",
+      "sha256": "7ec1e22f1cd74183cc5bddedec96c8f82f30ae34016d9511c6d8c87925dff717",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "sottrace",
+      "args": "on",
+      "sha256": "84da0d89ef34d2b52f0bca1acc4ca33d29be0ce77eebb44eb912ff7519b12c0c",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "sottrace",
+      "args": "off",
+      "sha256": "284d04ffbcc04b505ed1e76814ee41c591d9c38767ff3bab4823feda3260c073",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "sottrace",
+      "args": "payload 7",
+      "sha256": "1190549e64cb0b49d9268ee1267fbd233744f7bc68ca48434f777eb5f49c40a2",
+      "result": "@RESULT found=1 status=0 calls=2 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "sottrace",
+      "args": "graph",
+      "sha256": "add08440b4772a948596d76a0b117b30ef90459194226b539878139b47460221",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "watch",
+      "args": "",
+      "sha256": "5b3ee4754e03873a08e33702172210d26a1235ac3922f5b873a8f7c7fd05768a",
+      "result": "@RESULT found=1 status=0 calls=2 reads=2 yields=1"
+    },
+    {
+      "mode": "empty",
+      "command": "tpm-pcrs",
+      "args": "",
+      "sha256": "821f63f41219e65ea676a94316b81a880aea353fa629815fcbe6ebba4e4da287",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "tpm-quote",
+      "args": "",
+      "sha256": "dfedf5ee82b781daebbddac77b285957c41aeec62d218258db49d0190b69dea1",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "tpm-quote",
+      "args": "aA0011223344556677",
+      "sha256": "0ad2f5bc2d532b6ba1966f85ac4af8944cd49bf4aba2a314392832dd32abcc8b",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "tpm-quote",
+      "args": "a",
+      "sha256": "804b06ac0f24081cd48a03cfe69bb12d1a44a7188b7c6f608547fa3b6469b249",
+      "result": "@RESULT found=1 status=1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "tpm-quote",
+      "args": "zz",
+      "sha256": "630c4076e49de91616413f4c9b38c91b857a909ce09cdba574e103b1d937f445",
+      "result": "@RESULT found=1 status=1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dump-heap",
+      "args": "7 /tmp/heap",
+      "sha256": "520ca1604aecd978e15eda3a8686a48d83bb8acd80e2b81efa310f809f72af1d",
+      "result": "@RESULT found=1 status=0 calls=1 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dump-heap",
+      "args": "-1 /tmp/heap",
+      "sha256": "66c077d12be048202f578a86800a5908e771638072692992f0b1c41b462fe2fd",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "dump-heap",
+      "args": "",
+      "sha256": "66c077d12be048202f578a86800a5908e771638072692992f0b1c41b462fe2fd",
+      "result": "@RESULT found=1 status=-1 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "empty",
+      "command": "unknown",
+      "args": "",
+      "sha256": "7134526d70ddd7c5db4c3c1d40c637e8cb4d4e96e5f9a5a6cdf108489d39916e",
+      "result": "@RESULT found=0 status=1234 calls=0 reads=0 yields=0"
+    },
+    {
+      "mode": "keyboard",
+      "command": "watch",
+      "args": "",
+      "sha256": "91deef385ac77265d99542cd07ff32a85ed6511b3bfb95730e6acffcd3b18880",
+      "result": "@RESULT found=1 status=0 calls=2 reads=2 yields=1"
+    },
+    {
+      "mode": "f12",
+      "command": "watch",
+      "args": "",
+      "sha256": "770740838eab8481e1732eab143e09f61843bf2b4921ced11bdc4a54e5ba3e79",
+      "result": "@RESULT found=1 status=0 calls=2 reads=0 yields=0"
+    }
+  ]
+}

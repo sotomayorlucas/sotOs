@@ -18,6 +18,10 @@
 # Exit codes: 0=PASS or SKIP, 1=FAIL, 2=missing image, 3=BLOCKED (operator QEMU live)
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
+# shared host-egress discriminator: a guest that cannot reach the network is
+# only a SKIP when the HOST cannot either (see tools/lib/host-egress.sh).
+. "$(dirname "$0")/lib/host-egress.sh"
+
 
 PORT=18022
 SLOG=/tmp/sotos-apk-netinst-serial.log
@@ -81,7 +85,7 @@ clean_a(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ALOG"; }
 
 # NETWORK-GATE: did the egress reach the CDN at all?
 if ! LC_ALL=C grep -qaE 'REAL connect .*honey-session' "$SLOG"; then
-    echo "SKIP · the honey session did not reach the CDN — no live egress in this environment"
+    guest_net_verdict "apk-net-install" "$SLOG"
     echo "(serial: $SLOG · sess-A: $ALOG)"; exit 0
 fi
 

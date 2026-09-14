@@ -8,7 +8,7 @@ is NOT required.  Layout is the natural left→right honeypot flow:
 
     inbound peers ─▶ honeypot ─▶ resident procs ─▶ egress peers (C2)
 
-Usage: render_netgraph.py [in.dot] [out.svg]   (defaults: docs/captures/*)
+Usage: render_netgraph.py [in.dot] [out.svg]   (defaults: docs/assets/captures/*)
 Stdlib only.
 """
 import html
@@ -70,7 +70,7 @@ def columnize(edges):
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    cap  = os.path.normpath(os.path.join(here, "..", "..", "docs", "captures"))
+    cap  = os.path.normpath(os.path.join(here, "..", "..", "docs", "assets", "captures"))
     dot  = sys.argv[1] if len(sys.argv) > 1 else os.path.join(cap, "sottrace.netgraph.dot")
     out  = sys.argv[2] if len(sys.argv) > 2 else os.path.join(cap, "sottrace-netgraph.svg")
 

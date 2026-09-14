@@ -1,0 +1,356 @@
+\documentclass[11pt,a4paper]{article}
+\newcommand{\seriename}{sotOs · Sistema V · La ilusión de un sistema}
+\input{sotos-common}
+
+\title{\Large Escribir sin cambiar nada:\\
+el sistema de archivos por sesión y la ilusión de procesos,\\
+y la narrativa de persistencia que no se sostiene}
+\author{Lucas Sotomayor}
+\date{Agosto de 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{resumenes}
+\noindent\textbf{Abstract.} An attacker who cannot write files does not believe
+the machine. An attacker who can write files and keep them has escaped the
+decoy. sotOs resolves this with two distinct copy-on-write mechanisms chosen by
+who owns the inode, a per-session visibility predicate, and a reap that destroys
+everything a session wrote when it disconnects. We describe that design and
+argue its sharpest decision is a deliberate refusal: session-created files are
+excluded from the write-ahead log \emph{on purpose}, because durability and
+containment are incompatible here and containment was chosen. We then report two
+things a paper owes. First, the persistence narrative does not hold: the log is
+written behind the mutation rather than ahead of it, the durability boundary
+that the reboot path claims to enforce resolves to a function whose entire body
+is a comment and a \texttt{return 0}, the block bitmap persists while the map
+that finds those blocks does not, and the capacity check for filesystem records
+bounds them by the whole device rather than by their own region --- so a
+sufficiently long-lived boot writes log records over the data heap, where replay
+will never read them. Second, three different process identifiers coexist for
+one process: \texttt{fork} returns one, \texttt{getpid} returns another, and
+\texttt{ps} shows a third. On real Linux all three are the same number.
+
+\smallskip
+\noindent\textbf{Keywords:} honeypot, copy-on-write, per-session isolation,
+filesystem, write-ahead log, deception, process table.
+
+\smallskip
+\noindent\textbf{Resumen.} Un atacante que no puede escribir archivos no cree en
+la máquina. Un atacante que puede escribirlos y conservarlos se escapó del
+señuelo. sotOs resuelve esto con dos mecanismos distintos de copia al escribir,
+elegidos según de quién es el inodo, un predicado de visibilidad por sesión, y
+una recolección que destruye todo lo que una sesión escribió cuando se
+desconecta. Describimos ese diseño y sostenemos que su decisión más filosa es
+una negativa deliberada: los archivos creados por una sesión se excluyen del
+registro de escritura anticipada \emph{a propósito}, porque acá durabilidad y
+contención son incompatibles y se eligió contención. Reportamos después dos
+cosas que un paper debe. Primero, la narrativa de persistencia no se sostiene:
+el registro se escribe detrás de la mutación y no delante, la frontera de
+durabilidad que el camino de reinicio dice imponer resuelve a una función cuyo
+cuerpo entero es un comentario y un \texttt{return 0}, el mapa de bits de
+bloques persiste mientras el mapa que encuentra esos bloques no, y el chequeo de
+capacidad para los registros del sistema de archivos los acota por el
+dispositivo entero en vez de por su propia región ---de modo que un arranque
+suficientemente largo escribe registros encima del montón de datos, donde el
+replay nunca los leerá. Segundo, tres identificadores de proceso distintos
+coexisten para un mismo proceso: \texttt{fork} devuelve uno, \texttt{getpid}
+otro, y \texttt{ps} muestra un tercero. En un Linux real los tres son el mismo
+número.
+
+\smallskip
+\noindent\textbf{Palabras clave:} honeypot, copia al escribir, aislamiento por
+sesión, sistema de archivos, registro de escritura anticipada, engaño, tabla de
+procesos.
+\end{resumenes}
+
+\section{Introducción: el problema de dejar escribir}
+
+Un honeypot tiene un problema que un sandbox no tiene. Al sandbox le alcanza con
+impedir. El señuelo tiene que \emph{permitir} lo suficiente para ser creíble, y
+después deshacerlo.
+
+Concretamente: un atacante que edita un archivo con un editor, lo guarda y lo
+vuelve a leer tiene que ver lo que escribió. Uno que instala un paquete tiene que
+poder ejecutar lo que instaló. Y nada de eso puede sobrevivirlo.
+
+Este paper describe cómo sotOs sostiene esa ilusión en dos superficies ---el
+sistema de archivos y la tabla de procesos--- y dónde se rompe.
+
+\paragraph{Método.} Descripción respaldada por \archivo{archivo:línea}. No
+ejecutamos el sistema.
+
+\section{Un sistema de archivos que no está en el disco}
+
+\medido{sotfs no es un sistema de archivos sobre disco.} Es un grafo de inodos,
+aristas y mapeos de bloque que vive entero en memoria estática, más un montón de
+páginas de 4\,KiB que sí están en disco. \medido{El grafo no se serializa nunca}:
+no existe ninguna ruta de código que escriba la tabla de inodos al
+almacenamiento. La estructura se reconstruye reproduciendo el registro.
+
+Las mutaciones están escritas como cinco reglas de reescritura de grafos, cada
+una documentada con su condición de aplicación negativa, y todas son
+todo-o-nada por retroceso manual.
+
+\subsection{Doce montajes y tres atajos}
+
+La resolución de rutas es en dos etapas: prefijo más largo sobre doce montajes,
+y después el backend elegido resuelve el sufijo. Hay una elegancia menor que
+vale mencionar: el almacén de certificados real se monta en una ruta \emph{más
+larga} que la unión que lo contiene, precisamente para ganar el prefijo más
+largo y que un cliente TLS del sistema verifique certificados de verdad.
+
+Y hay tres atajos que cortocircuitan esa resolución. El más interesante es el
+segundo: toda ruta que el sistema considere un \emph{vector de instalación
+persistente} ---tablas de tareas programadas, archivos de arranque de servicios,
+guiones de inicio de sesión--- se enruta a la fuerza al backend escribible.
+
+La razón es puro engaño y está escrita:
+
+\begin{quote}\small
+«Sin este alias, las llamadas de creación del malware fallan en silencio y la
+demostración nunca persiste nada: después del reinicio simulado, leer la tabla
+de tareas devuelve "no existe" en vez de la mentira.»
+\end{quote}
+
+Es una inversión que nos parece la correcta y que conviene enunciar: en un
+señuelo, \emph{que el intento de persistencia del atacante funcione} es un
+requisito, no una falla. El sistema tiene que dejarlo escribir su tarea
+programada y después mostrársela.
+
+\section{Escribir sin cambiar nada: dos mecanismos, no uno}
+
+La decisión central del subsistema es que hay \textbf{dos} mecanismos de copia al
+escribir, y cuál se usa depende de quién creó el inodo.
+
+\begin{table}[h]
+\centering\small
+\caption{Los dos caminos de escritura y por qué existen los dos.}
+\begin{tabular}{p{3.1cm}p{5.6cm}p{5.6cm}}
+\toprule
+& Inodo de la \textbf{base} & Inodo \textbf{creado por la sesión} \\
+\midrule
+Mecanismo &
+Superposición: reemplazo del archivo entero, indexado por (sesión, ruta), en un
+pool estático. &
+Etiquetado de propiedad: el inodo vive en el grafo compartido real y se marca
+como dueño de la sesión. \\[3pt]
+Capacidad &
+Acotada y pequeña. &
+Bloques de disco reales, cobrados contra un cupo. \\[3pt]
+Para qué alcanza &
+Un editor que guarda un archivo de configuración. &
+Desempacar un paquete y \emph{ejecutar} lo instalado: el archivo se relee a
+tamaño completo y el cargador dinámico puede mapearlo. \\[3pt]
+Qué protege &
+La base nunca se muta. &
+Nada que proteger: por construcción es un inodo que la sesión creó. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+El argumento de por qué no alcanza con el primero está bien puesto: la
+superposición sirve para un guardado de editor, no para desempacar un paquete
+completo. Y el argumento de por qué existe el primero también:
+
+\begin{quote}\small
+«En el nivel de aislamiento del atacante una escritura está "contenida" ---el
+archivo señuelo base nunca se muta. Pero descartar la escritura en silencio es
+una delación: un atacante que edita un archivo, lo guarda y lo relee vería el
+contenido viejo.»
+\end{quote}
+
+\subsection{Visibilidad: un predicado, y una elección de errno}
+
+La visibilidad es un solo predicado: lo que no tiene dueño lo ve todo el mundo;
+lo que tiene dueño lo ve sólo su dueño; y el operador ---que no es una sesión---
+ve únicamente la base.
+
+Una sesión no puede leer los archivos de otra, y el detalle que nos interesa es
+\emph{cómo} se niega: la consulta de metadatos devuelve «no existe» y no «permiso
+denegado». Devolver un error de permiso sería un oráculo ---confirmaría que el
+archivo está ahí. Es la misma clase de razonamiento que aparece en el Paper~III
+sobre credenciales: la forma de la negativa es parte del engaño.
+
+\subsection{La negativa deliberada}
+
+Aquí está, a nuestro juicio, la decisión más filosa del subsistema.
+
+Las creaciones de archivos de una sesión \textbf{se excluyen a propósito del
+registro de escritura anticipada}. Una creación del arranque sí se registra; una
+de sesión no. La razón está escrita:
+
+\begin{quote}\small
+«La durabilidad lo resucitaría en el reinicio como un inodo base vacío, sin
+etiquetar y visible al operador ---una fuga de contención--- y rompería la
+escritura y relectura de la misma ruta por una sesión posterior.»
+\end{quote}
+
+Es decir: \medido{durabilidad y contención son incompatibles en este punto, y se
+eligió contención de forma explícita}. Nos parece publicable porque es el tipo de
+conflicto que en la mayoría de los sistemas se resuelve sin que nadie lo note,
+quedándose con la opción que el mecanismo hace más fácil.
+
+\section{La narrativa de persistencia no se sostiene}
+
+El sistema cuenta una historia sobre persistencia: hay un registro, hay puntos de
+control, hay un reinicio simulado tras el cual el atacante encuentra su tarea
+programada donde la dejó. El recorrido encontró cuatro problemas en esa historia,
+y ninguno está declarado en el lugar donde importa.
+
+\paragraph{Uno · Se llama anticipada y va detrás.} La mutación se aplica primero
+y el registro se escribe después, tanto en la creación como en la escritura.
+Funcionalmente es un registro de rehacer, lo cual es defendible ---el grafo
+tampoco sobrevive--- pero \medido{ningún comentario del árbol reconoce la
+inversión}, y deja el bloque de disco asignado y huérfano si el corte cae en el
+medio.
+
+\paragraph{Dos · La frontera de durabilidad no existe.} El camino de reinicio
+fuerza un vaciado con este comentario: «Ésta es la frontera de sincronización de
+la que depende la narrativa de persistencia». Esa llamada termina en una función
+\medido{cuyo cuerpo completo es un comentario y un retorno de cero}. La
+limitación está declarada en el sitio de la implementación y \emph{no} en el
+sitio de la llamada, que afirma lo contrario.
+
+\paragraph{Tres · Persiste el mapa de bits, no el mapa.} En un arranque frío el
+grafo se pone a cero y se reconstruye por reproducción, que pide bloques
+\emph{nuevos}. Pero el mapa de bits sí persistió, con los bloques del arranque
+anterior marcados en uso. \medido{Nadie los libera nunca.} El montón de datos se
+consume de forma monótona arranque tras arranque, y el contenido escrito en uno
+es irrecuperable en el siguiente porque no queda mapa que lo encuentre.
+
+\paragraph{Cuatro · El registro puede escribir fuera de su región.} El chequeo de
+capacidad para los registros del sistema de archivos usa el tamaño del
+\emph{dispositivo entero}, no el fin de la región del registro ---mientras que
+para otro tipo de registro sí usa el fin correcto, con un comentario que afirma
+que ambos coinciden. No coinciden. Pasado cierto número de registros, el
+registro sigue escribiendo hacia adelante \textbf{encima del montón de datos}. Y
+la reproducción sí corta en el límite de la región, así que esos registros no se
+leen nunca pero sí destruyen datos.
+
+\medskip
+Ninguno de los cuatro es un defecto de implementación aislado. Los cuatro son la
+misma cosa: \emph{una historia sobre durabilidad contada en los comentarios que
+el código no implementa}. Es la misma familia que el Paper~I documenta en la
+arena y el Paper~II en W\^{}X, y a esta altura de la serie nos parece el hallazgo
+transversal más importante.
+
+\section{Tres pid para un proceso}
+
+La segunda superficie de la ilusión es la tabla de procesos, y ahí el recorrido
+encontró la costura más fácil de medir de toda la serie.
+
+\medido{Coexisten tres espacios de identificador de proceso para el mismo
+proceso, y no se reconcilian en ningún punto:}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lll}
+\toprule
+Quién pregunta & Qué devuelve & Rango \\
+\midrule
+\texttt{fork()} & el índice de ranura más uno & un dígito \\
+\texttt{getpid()} & una función determinista de ese índice & de cuatro a cinco dígitos \\
+\texttt{ps} & la misma función sobre \emph{otro} contador & otro número más \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Los tres son deterministas y los tres son distintos. En un Linux real,
+\texttt{fork} devuelve al padre el mismo número que el hijo obtiene de
+\texttt{getpid} y el mismo que aparece en \texttt{ps}. Un guión de tres líneas
+mide la divergencia.
+
+\paragraph{Y el pid visible se diseñó para otra cosa.} El identificador que ve el
+atacante se deriva de un generador determinista sembrado por separado del de
+entropía general. Los objetivos declarados son reproducibilidad entre arranques,
+independencia del orden de llamada, y no consumir el flujo de aleatoriedad que
+usa la aleatorización de direcciones. \medido{El engaño no figura entre los
+objetivos declarados.} Que el número resulte plausible es un efecto secundario
+de un diseño hecho para depurar.
+
+\section{Un libro mayor en sombra}
+
+El demonio de procesos merece una nota, porque es un caso claro de descripción
+que se despegó de su implementación.
+
+Su encabezado dice que «posee la composición autoritativa de todo proceso: hilo,
+espacio de capabilities, espacio de direcciones, nivel y funtor». \medido{Nunca
+toca una capability de seL4}: los cinco campos correspondientes quedan en cero
+para siempre. El plan de que las creara existió y se abandonó de forma explícita,
+por el costo de delegar memoria sin tipar entre procesos ---no por una razón de
+diseño de seguridad.
+
+Lo que sí tiene es real y vale: es \textbf{escritor único} de una tabla que
+todos los demás mapean de sólo lectura, con la misma disciplina del Paper~I, y
+es la puerta de política con badge para los cambios de nivel. Pero ninguna
+notificación hacia él es indispensable: si falla, el sandbox se lanza igual y el
+error se registra. La consecuencia es exacta y conviene decirla así:
+\emph{«autoritativo» significa autoritativo respecto de lo que se le contó}.
+
+\paragraph{Una nota sobre el costo de separar.} Que el demonio viva en otro
+espacio de direcciones convirtió su durabilidad en un problema de orden de IPC:
+no puede escribir su propio registro, porque una llamada sincrónica de vuelta al
+orquestador se trabaría ---el orquestador está bloqueado esperándole a él en ese
+mismo momento. El registro lo escribe el orquestador en su nombre, y la ruta
+inversa se retiró \emph{permanentemente}, no de forma diferida.
+
+\section{Lo que cuesta}
+
+El grafo no tiene índices. Un directorio es «todas las aristas cuyo padre es
+este», resuelto por barrido lineal, y cada componente de una ruta cuesta un
+barrido completo.
+
+El camino de escritura recibió un atajo de anexado; el de lectura no. Y la
+afirmación de costo constante en la asignación tampoco se sostiene aguas abajo:
+la búsqueda del bloque libre recorre el mapa de bits desde el principio en cada
+llamada, así que la asignación número $k$ cuesta $k$ pruebas.
+
+Lo registramos sin dramatismo. Para las escalas de un señuelo ---archivos de
+configuración, un paquete, una sesión interactiva--- es probablemente
+irrelevante. Lo anotamos porque el comentario que justifica el tamaño del pool
+promete costo constante, y no lo es.
+
+\section{Amenazas a la validez}
+
+\textbf{Descripción, no experimento.} Nada de este paper se obtuvo ejecutando el
+sistema. Las cuatro fallas de la narrativa de persistencia se derivan de leer el
+código y sus constantes; \medido{no observamos ninguna de las cuatro ocurrir}.
+
+\textbf{Los tres pid.} La divergencia se deriva de leer los tres caminos de
+retorno. No la medimos desde un invitado, que es como se mediría de verdad.
+
+\textbf{Cobertura desigual.} El sistema de archivos se recorrió entero; la tabla
+de procesos, sólo lo suficiente para describir la ilusión y su costura.
+
+\section{Conclusión}
+
+Dejar escribir a un atacante sin dejarlo cambiar nada se resolvió aquí con más
+cuidado del que esperábamos: dos mecanismos según de quién es el inodo, un
+predicado de visibilidad de una línea, una negativa por «no existe» en vez de por
+«permiso denegado» para no dar un oráculo, y una exclusión deliberada del
+registro cuando durabilidad y contención se pelearon.
+
+Lo que no se sostiene es la historia que el sistema cuenta \emph{sobre} esa
+persistencia. Cuatro afirmaciones ---que el registro va delante, que hay una
+frontera de sincronización, que lo escrito se encuentra tras un reinicio, que el
+registro vive en su región--- no se corresponden con el código. Y en la tabla de
+procesos, la ilusión tiene una costura que se mide con tres líneas.
+
+Ninguna de esas dos cosas invalida el diseño. Las dos dicen lo mismo que esta
+serie viene diciendo desde el primer paper: en este sistema, lo que hay que
+verificar no es sólo el mecanismo sino la descripción del mecanismo.
+
+\begin{thebibliography}{9}\small
+\bibitem{ehrig} Ehrig, H. et al. \emph{Fundamentals of Algebraic Graph
+  Transformation}. Springer, 2006.
+\bibitem{spitzner} Spitzner, L. \emph{Honeypots: Tracking Hackers}.
+  Addison-Wesley, 2002.
+\bibitem{provos} Provos, N. \emph{A Virtual Honeypot Framework}. USENIX
+  Security, 2004.
+\bibitem{sel4} Klein, G. et al. \emph{seL4: Formal Verification of an OS
+  Kernel}. SOSP, 2009.
+\end{thebibliography}
+
+\end{document}

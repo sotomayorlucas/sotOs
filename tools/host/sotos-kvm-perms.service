@@ -1,0 +1,17 @@
+[Unit]
+Description=Mantiene /dev/kvm en root:kvm 0666 (sotOs)
+Documentation=file:/usr/local/sbin/sotos-kvm-perms
+After=systemd-udev-settle.service systemd-tmpfiles-setup-dev.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/sotos-kvm-perms --watch
+Restart=always
+RestartSec=5s
+# Un chequeo por segundo es un stat: sin presupuesto de CPU no hace falta, pero
+# se lo acota igual para que no pueda competir con una compilación o un QEMU.
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

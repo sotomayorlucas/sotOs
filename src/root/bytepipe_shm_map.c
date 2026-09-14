@@ -27,10 +27,10 @@ static vka_object_t g_in_p2c_frames[BYTEPIPE_REGION_PAGES];
 static seL4_CPtr    g_in_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
 
 /* SSH canary shell (Phase B) · the decrypted-shell ring pair · same lifetime. */
-static vka_object_t g_shell_in_frames[BYTEPIPE_REGION_PAGES];
-static seL4_CPtr    g_shell_in_ro_caps[BYTEPIPE_REGION_PAGES];
-static vka_object_t g_shell_out_frames[BYTEPIPE_REGION_PAGES];
-static seL4_CPtr    g_shell_out_ro_caps[BYTEPIPE_REGION_PAGES];
+static vka_object_t g_shell_in_frames[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
+static seL4_CPtr    g_shell_in_ro_caps[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
+static vka_object_t g_shell_out_frames[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
+static seL4_CPtr    g_shell_out_ro_caps[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
 
 /* Allocate `pages` frames + an RO copy of each.  Returns 0 / negative. */
 static int alloc_ring(sotos_env_t *env, vka_object_t *frames,
@@ -153,21 +153,34 @@ int root_map_bytepipe_shm3(sotos_env_t *env,
                            sel4utils_process_t *responder)
 {
     if (!env || !orch || !responder) return -1;
-    if (alloc_ring(env, g_shell_in_frames, g_shell_in_ro_caps,
-                   BYTEPIPE_REGION_PAGES, "shell_in") != 0) return -2;
-    if (alloc_ring(env, g_shell_out_frames, g_shell_out_ro_caps,
-                   BYTEPIPE_REGION_PAGES, "shell_out") != 0) return -3;
-    /* shell_in: RW -> responder (net-synth is the producer), RO -> orch. */
-    if (map_ring(env, responder, NULL, g_shell_in_frames, BYTEPIPE_SHELL_IN_VADDR,
-                 seL4_ReadWrite, BYTEPIPE_REGION_PAGES, "shell_in->resp(rw)") != 0) return -4;
-    if (map_ring(env, orch, g_shell_in_ro_caps, NULL, BYTEPIPE_SHELL_IN_VADDR,
-                 seL4_CanRead, BYTEPIPE_REGION_PAGES, "shell_in->orch(ro)") != 0) return -5;
-    /* shell_out: RW -> orch (busybox is the producer), RO -> responder. */
-    if (map_ring(env, orch, NULL, g_shell_out_frames, BYTEPIPE_SHELL_OUT_VADDR,
-                 seL4_ReadWrite, BYTEPIPE_REGION_PAGES, "shell_out->orch(rw)") != 0) return -6;
-    if (map_ring(env, responder, g_shell_out_ro_caps, NULL, BYTEPIPE_SHELL_OUT_VADDR,
-                 seL4_CanRead, BYTEPIPE_REGION_PAGES, "shell_out->resp(ro)") != 0) return -7;
-    printf("[root] shell bytepipe SHM mapped · shell_in@0x%lx shell_out@0x%lx\n",
-           (unsigned long)BYTEPIPE_SHELL_IN_VADDR, (unsigned long)BYTEPIPE_SHELL_OUT_VADDR);
+    /* One pair PER CONCURRENT SESSION.  The rings carry untagged bytes, so a
+     * pair serves exactly one live shell; slot 0 keeps the original addresses.
+     * See BYTEPIPE_SHELL_SLOTS in include/sotnet/bytepipe.h. */
+    for (unsigned i = 0; i < BYTEPIPE_SHELL_SLOTS; ++i) {
+        char n_in[24], n_out[24];
+        snprintf(n_in,  sizeof n_in,  "shell_in[%u]",  i);
+        snprintf(n_out, sizeof n_out, "shell_out[%u]", i);
+        if (alloc_ring(env, g_shell_in_frames[i], g_shell_in_ro_caps[i],
+                       BYTEPIPE_REGION_PAGES, n_in) != 0) return -2;
+        if (alloc_ring(env, g_shell_out_frames[i], g_shell_out_ro_caps[i],
+                       BYTEPIPE_REGION_PAGES, n_out) != 0) return -3;
+        /* shell_in: RW -> responder (net-synth is the producer), RO -> orch. */
+        if (map_ring(env, responder, NULL, g_shell_in_frames[i],
+                     BYTEPIPE_SHELL_IN_VADDR_N(i),
+                     seL4_ReadWrite, BYTEPIPE_REGION_PAGES, n_in) != 0) return -4;
+        if (map_ring(env, orch, g_shell_in_ro_caps[i], NULL,
+                     BYTEPIPE_SHELL_IN_VADDR_N(i),
+                     seL4_CanRead, BYTEPIPE_REGION_PAGES, n_in) != 0) return -5;
+        /* shell_out: RW -> orch (busybox is the producer), RO -> responder. */
+        if (map_ring(env, orch, NULL, g_shell_out_frames[i],
+                     BYTEPIPE_SHELL_OUT_VADDR_N(i),
+                     seL4_ReadWrite, BYTEPIPE_REGION_PAGES, n_out) != 0) return -6;
+        if (map_ring(env, responder, g_shell_out_ro_caps[i], NULL,
+                     BYTEPIPE_SHELL_OUT_VADDR_N(i),
+                     seL4_CanRead, BYTEPIPE_REGION_PAGES, n_out) != 0) return -7;
+        printf("[root] shell bytepipe SHM mapped · slot=%u in@0x%lx out@0x%lx\n",
+               i, (unsigned long)BYTEPIPE_SHELL_IN_VADDR_N(i),
+               (unsigned long)BYTEPIPE_SHELL_OUT_VADDR_N(i));
+    }
     return 0;
 }

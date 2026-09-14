@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# sotOs · mantiene /dev/kvm en root:kvm 0666.
+#
+# LA CAUSA, medida. WSL2 corre TODAS las distros instaladas en una sola VM
+# ligera, con un solo kernel y un solo devtmpfs. O sea que /dev/kvm es UN nodo
+# compartido: no hay una copia por distro. La última distro que arranca le
+# estampa sus permisos a todas las demás.
+#
+# En esta máquina conviven Ubuntu (la default), Fedora, arch y kali. Debian y
+# Fedora no coinciden en dos cosas a la vez:
+#
+#   Fedora  50-udev-default.rules:116 -> GROUP="kvm" MODE="0666", kvm = GID 36
+#   Ubuntu  50-udev-default.rules:116 -> GROUP="kvm" MODE="0660", kvm = GID 991
+#
+# Así que cada arranque de Ubuntu dejaba el nodo en 991:0660. Visto desde
+# Fedora, GID 991 es el grupo `pcscd` -- el mismo número, otro nombre -- y de ahí
+# salía el desconcertante `root:pcscd` que no aparece en ninguna regla ni
+# tmpfiles de Fedora, con pcscd.service ni siquiera corriendo. El modo 0660 sin
+# pertenecer a ese grupo es lo que le sacaba KVM a QEMU en medio de una corrida.
+#
+# Confirmado arrancando Ubuntu a propósito: su `getent group kvm` devuelve 991, y
+# el journal de Fedora registró las tres reparaciones de 991:660 -> 36:666 en el
+# acto.
+#
+# ESTO ES LA SEGUNDA CAPA. La primera es arreglarlo en la fuente
+# (tools/host/ubuntu-99-sotos-kvm-0666.rules pone MODE="0666" en Ubuntu, con lo
+# que el grupo deja de importar). Esto cubre lo que la fuente no puede: arch y
+# kali harían lo mismo si se las arranca, y una distro nueva también.
+#
+# POR QUÉ UN DEMONIO Y NO UN TIMER. Con un timer de un minuto se midió el agujero
+# en vivo: el chequeo pasó a las 13:17:54 dando bien, y a las 13:18:5x QEMU ya
+# fallaba. Un arranque de QEMU dura minutos y una corrida de gates encadena ocho,
+# así que una ventana de un minuto alcanza para matar uno; un segundo no. Medido:
+# repara en 450-940 ms. Y un oneshot cada segundo llenaría el journal de
+# "Starting/Finished"; un solo proceso dormido no.
+#
+# Es silencioso salvo que tenga que reparar, y sólo entonces escribe -- lo que lo
+# convierte también en instrumento: las líneas de `journalctl -t sotos-kvm-perms`
+# dicen cuándo y con qué frecuencia otra distro pisó el nodo.
+set -u
+DEV=/dev/kvm
+INTERVAL="${SOTOS_KVM_INTERVAL:-1}"
+
+fix_once() {
+    [ -e "$DEV" ] || return 0
+    local want_gid cur new
+    want_gid=$(getent group kvm | cut -d: -f3)
+    [ -n "${want_gid:-}" ] || return 0
+    cur=$(stat -c '%g:%a' "$DEV" 2>/dev/null) || return 0
+    [ "$cur" = "${want_gid}:666" ] && return 0
+    chgrp kvm "$DEV" 2>/dev/null
+    chmod 0666 "$DEV" 2>/dev/null
+    new=$(stat -c '%g:%a' "$DEV" 2>/dev/null)
+    logger -t sotos-kvm-perms "/dev/kvm estaba en ${cur}, restaurado a ${new} (esperado ${want_gid}:666)"
+}
+
+case "${1:-}" in
+    --watch) while :; do fix_once; sleep "$INTERVAL"; done ;;
+    *)       fix_once ;;
+esac

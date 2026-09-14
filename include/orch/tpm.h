@@ -54,6 +54,15 @@ int tpm_pcr_extend_precomputed(uint32_t pcr_idx,
  * Returns 0 on success, -1 on TPM/comm failure or unavailable driver. */
 int tpm_pcr_read(uint32_t pcr_idx, uint8_t *out_hash);
 
+/* Draw `len` bytes from the chip's hardware RNG (TPM2_GetRandom), looping
+ * over the per-command ceiling.  Returns 0 on success, -1 if the driver is
+ * unavailable or the chip stops producing.
+ *
+ * On failure `out` is left INDETERMINATE and must not be used: callers feed
+ * this into key material, so the contract is "no bytes" and never "zero
+ * bytes".  See orch_entropy_fill() for the seeding wrapper. */
+int tpm_get_random(uint8_t *out, size_t len);
+
 /* Sign a Quote of PCRs 8..10 with the operator nonce.  Writes the raw
  * TPM2_Quote response (attestation + signature) to *out_quote.  On entry
  * *out_size_inout is the caller-supplied buffer capacity; on success it

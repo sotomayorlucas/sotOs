@@ -16,6 +16,7 @@
  * and are reported as "never ready" per the U3 spec.
  */
 
+#include <lucas/park.h>
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
@@ -37,7 +38,7 @@ extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                  const void *host_buf, size_t len);
 extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                                     void *buf, size_t size);
-/* v2.7 · stage synthesized wl_pointer events into a wayland fd's wl_rx (defined
+/* v2.7 · stage synthesized wl_pointer events into a wayland fd's wl->rx (defined
  * in handlers_net.c); 1 if it staged bytes (fd now readable), 0 if nothing. */
 extern int lucas_wl_try_stage_input(lucas_state_t *st, lucas_fd_t *e);
 
@@ -87,7 +88,11 @@ struct lx_pollfd {
  * STDIO is always writable; never readable (no real input source yet). */
 static int iomux_fd_ready(lucas_state_t *st, int fd) {
     if (fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
-    const lucas_fd_t *e = &st->fds[fd];
+    /* NOT const: the wayland branch calls lucas_wl_try_stage_input(), which
+     * legitimately MUTATES this fd — it synthesizes wl_pointer wire events into
+     * e->wl->rx at poll time (see the comment on that call).  The const was a
+     * lie the compiler had to be told to ignore. */
+    lucas_fd_t *e = &st->fds[fd];
     switch (e->kind) {
         case LUCAS_FD_STDIO: {
             /* stdout/stderr always writable. stdin (fd 0) is readable when the
@@ -135,17 +140,17 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
             return IOMUX_READABLE | IOMUX_WRITABLE;
         case LUCAS_FD_SOCKET:
             /* Wayland broker fd: requests are accepted synchronously (always
-             * writable); readable iff a buffered compositor reply (wl_rx) is
+             * writable); readable iff a buffered compositor reply (wl->rx) is
              * pending.  libwayland polls POLLIN before recvmsg in roundtrip.
              * v2.7 · also readable when there is fresh virtio-tablet pointer input
              * to deliver — lucas_wl_try_stage_input synthesizes the wl_pointer wire
-             * events into wl_rx AT POLL TIME (so the subsequent read never sees an
+             * events into wl->rx AT POLL TIME (so the subsequent read never sees an
              * empty readable fd → no EOF/disconnect race); it is idempotent and a
              * no-op when headless / no pointer object yet. */
             if (e->wayland_connected) {
                 int mask = IOMUX_WRITABLE;
-                if (e->wl_rx_cursor < e->wl_rx_len      /* compositor reply pending     */
-                    || e->wl_in_cursor < e->wl_in_len   /* staged pointer input pending */
+                if (e->wl->rx_cursor < e->wl->rx_len      /* compositor reply pending     */
+                    || e->wl->in_cursor < e->wl->in_len   /* staged pointer input pending */
                     || lucas_wl_try_stage_input(st, e)) /* or stage fresh input now     */
                     mask |= IOMUX_READABLE;
                 return mask;
@@ -301,6 +306,7 @@ static int64_t epoll_park(lucas_state_t *st, int slot,
         return -(int64_t)LX_ENOMEM;
     }
     st->waiting_reply_cap        = cslot;
+    st->waiting_parked_tcb   = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->epoll_wait_slot          = slot;
     st->epoll_wait_events_vaddr  = events_vaddr;
     st->epoll_wait_maxevents     = maxevents;
@@ -313,22 +319,10 @@ static int64_t epoll_park(lucas_state_t *st, int slot,
 /* Unblock a sotBox that was parked in epoll_wait, returning `retval` as the
  * syscall result.  Mirrors pipe_resume_sotbox in src/orch/pipe.c. */
 static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval) {
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
-        regs.rax = (uint64_t)retval;
-        regs.rip += 2;          /* advance past the syscall instruction */
-        regs.rcx  = regs.rip;
-        regs.r11  = regs.rflags;
-#ifdef LUCAS_TRACE_L2_WR
-        printf("[l:wr-iomux:243] tcb=%lu rax=0x%lx rip=0x%lx\n",
-               (unsigned long)st->client_tcb,
-               (unsigned long)regs.rax,
-               (unsigned long)regs.rip);
-#endif
-        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
-    }
-    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    lucas_park_resume(st->waiting_parked_tcb ? st->waiting_parked_tcb : st->client_tcb,
+                      st->waiting_reply_cap, retval);
     sotbox_drop_waiting_reply_cap(st);
+    st->waiting_parked_tcb = 0;
     st->epoll_wait_slot         = -1;
     st->epoll_wait_events_vaddr = 0;
     st->epoll_wait_maxevents    = 0;
@@ -340,7 +334,11 @@ static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval) {
  * wakes any whose parked epoll slot now has at least one ready fd. */
 extern lucas_state_t *sotbox_get_slot(int i);
 #ifndef SOTBOX_MAX_SLOTS
-#define SOTBOX_MAX_SLOTS 8   /* fall-back · matches include/orch/sotbox.h */
+#define SOTBOX_MAX_SLOTS 8  /* fall-back · MUST equal include/orch/sotbox.h.
+                              * Only reached in a TU that does not include that
+                              * header, so a stale copy here is silent: the loops
+                              * below would walk 8 of 12 slots and simply not see
+                              * the rest. */
 #endif
 
 void iomux_check_epoll_waiters(struct lucas_pipe *p) {
@@ -391,6 +389,7 @@ static int64_t poll_park(lucas_state_t *st, uintptr_t fds_vaddr,
         return -(int64_t)LX_ENOMEM;
     }
     st->waiting_reply_cap    = cslot;
+    st->waiting_parked_tcb   = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->poll_wait_fds_vaddr  = fds_vaddr;
     st->poll_wait_nfds       = nfds;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_POLL);
@@ -431,6 +430,7 @@ static int64_t select_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr,
         return -(int64_t)LX_ENOMEM;
     }
     st->waiting_reply_cap    = cslot;
+    st->waiting_parked_tcb   = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->sel_wait_nfds        = nfds;
     st->sel_wait_rfds_vaddr  = rfds_vaddr;
     st->sel_wait_wfds_vaddr  = wfds_vaddr;
@@ -449,16 +449,10 @@ int64_t lucas_select_pipe_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr
 }
 
 static void select_resume_sotbox(lucas_state_t *st, int64_t retval) {
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
-        regs.rax = (uint64_t)retval;
-        regs.rip += 2;
-        regs.rcx  = regs.rip;
-        regs.r11  = regs.rflags;
-        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
-    }
-    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    lucas_park_resume(st->waiting_parked_tcb ? st->waiting_parked_tcb : st->client_tcb,
+                      st->waiting_reply_cap, retval);
     sotbox_drop_waiting_reply_cap(st);
+    st->waiting_parked_tcb = 0;
     st->sel_wait_nfds       = 0;
     st->sel_wait_rfds_vaddr = 0;
     st->sel_wait_wfds_vaddr = 0;
@@ -541,16 +535,10 @@ int iomux_select_has_pipe_read_block(lucas_state_t *st, int nfds,
 /* Unblock a sotBox parked in poll(), returning `retval` (the ready count) as
  * the syscall result.  Mirrors epoll_resume_sotbox · clears poll_wait_* fields. */
 static void poll_resume_sotbox(lucas_state_t *st, int64_t retval) {
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
-        regs.rax = (uint64_t)retval;
-        regs.rip += 2;          /* advance past the syscall instruction */
-        regs.rcx  = regs.rip;
-        regs.r11  = regs.rflags;
-        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
-    }
-    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    lucas_park_resume(st->waiting_parked_tcb ? st->waiting_parked_tcb : st->client_tcb,
+                      st->waiting_reply_cap, retval);
     sotbox_drop_waiting_reply_cap(st);
+    st->waiting_parked_tcb = 0;
     st->poll_wait_fds_vaddr = 0;
     st->poll_wait_nfds      = 0;
     sotbox_set_state(st, SOTBOX_STATE_RUNNING);

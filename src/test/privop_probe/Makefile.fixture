@@ -1,0 +1,3 @@
+privop_probe.bin: privop_probe.c
+	gcc -no-pie -nostdlib -static -Wl,--build-id=none -O2 -o privop_probe.bin privop_probe.c
+	strip privop_probe.bin

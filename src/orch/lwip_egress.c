@@ -42,7 +42,7 @@
 #include <stdint.h>
 
 extern vka_t    *orch_vka(void);
-extern seL4_CPtr orch_get_io_port_cap(void);
+extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
 extern uint32_t  virtio_net_bar0(void);     /* legacy I/O BAR of the 1st (δ) NIC */
 extern int       virtio_net_present(void);
 extern uint32_t  sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off);
@@ -76,21 +76,26 @@ static uint16_t oeg_second_virtio_net_iobase(void)
 static int oeg_io_in(void *cookie, uint32_t port, int io_size, uint32_t *result)
 {
     (void)cookie;
-    seL4_CPtr cap = orch_get_io_port_cap();
+    /* §5a · the cap that covers THIS port · orch has no all-ports cap now. */
+    seL4_CPtr cap = orch_io_cap_for_port((uint16_t)port);
     switch (io_size) {
     case 1: { seL4_X86_IOPort_In8_t  r = seL4_X86_IOPort_In8(cap, (uint16_t)port);
-              if (r.error) return -1; *result = r.result; return 0; }
+              if (r.error) return -1;
+              *result = r.result; return 0; }
     case 2: { seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(cap, (uint16_t)port);
-              if (r.error) return -1; *result = r.result; return 0; }
+              if (r.error) return -1;
+              *result = r.result; return 0; }
     case 4: { seL4_X86_IOPort_In32_t r = seL4_X86_IOPort_In32(cap, (uint16_t)port);
-              if (r.error) return -1; *result = r.result; return 0; }
+              if (r.error) return -1;
+              *result = r.result; return 0; }
     default: return -1;
     }
 }
 static int oeg_io_out(void *cookie, uint32_t port, int io_size, uint32_t val)
 {
     (void)cookie;
-    seL4_CPtr cap = orch_get_io_port_cap();
+    /* §5a · the cap that covers THIS port · orch has no all-ports cap now. */
+    seL4_CPtr cap = orch_io_cap_for_port((uint16_t)port);
     switch (io_size) {
     case 1: seL4_X86_IOPort_Out8 (cap, (uint16_t)port, (uint8_t)val);  return 0;
     case 2: seL4_X86_IOPort_Out16(cap, (uint16_t)port, (uint16_t)val); return 0;

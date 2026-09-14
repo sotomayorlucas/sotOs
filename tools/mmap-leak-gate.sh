@@ -5,8 +5,8 @@
 # this gate drives a raw-syscall -nostdlib guest fixture (tools/eval/leak-probe/
 # leak_probe.bin, spawned via the committed operator command `leak-probe`).
 #
-# It boots headless, temporarily prepends `leak-probe` to the sotShell demo (so
-# the fixture runs deterministically inside the boot window · reverted on exit),
+# It boots headless with the mmap-leak scenario (leak-probe then mcap-probe),
+# placing both fixtures inside the boot window without changing source files,
 # and asserts the post-fix invariants below.  Each assertion is chosen to TRIP on
 # the UNFIXED tree (argued inline), so a PASS is meaningful.
 #
@@ -47,9 +47,13 @@ set -uo pipefail
 export LC_ALL=C
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
-SLOG=/tmp/sotos-mmap-leak-serial.log
-SHELL_SRC=src/sotshell/main.c
-QPID=""
+# Keep the published command; the common runner owns evidence and processes.
+if [ "${SOTOS_GATE_ACTIVE:-}" != "mmap-leak" ]; then
+  exec python3 tools/run/gate.py mmap-leak "$@"
+fi
+source tools/run/gate-runtime.sh
+
+SLOG="$GATE_DIR/serial.log"
 
 # --- operator-QEMU guard (NO pkill · it holds the sotfs.img write lock) -------
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
@@ -63,27 +67,12 @@ if [ ! -w /dev/kvm ]; then
   exit 3
 fi
 
-cleanup() {
-  [ -n "${QPID:-}" ] && kill "$QPID" 2>/dev/null
-  [ -n "${QPID:-}" ] && wait "$QPID" 2>/dev/null
-  # SURGICAL revert · delete ONLY our inserted GATE-TEMP line (never `git checkout`,
-  # which would also wipe any other uncommitted edits in this file).
-  perl -ni -e 'print unless /auto-reverted by tools\/mmap-leak-gate\.sh/' "$SHELL_SRC" 2>/dev/null
-}
-trap cleanup EXIT
 
-# --- temporarily prepend `leak-probe` + `mcap-probe` to demo_commands[] (#3 and
-#     #4 each run in their OWN sotbox · reverted on exit) ------------------------
-if ! grep -q 'auto-reverted by tools/mmap-leak-gate.sh' "$SHELL_SRC"; then
-  perl -0pi -e 's/(static const char \*demo_commands\[\] = \{\n)/$1        "leak-probe", "mcap-probe",   \/\* GATE-TEMP · auto-reverted by tools\/mmap-leak-gate.sh *\/\n/' "$SHELL_SRC"
-fi
-grep -q 'auto-reverted by tools/mmap-leak-gate.sh' "$SHELL_SRC" \
-  || { echo "[mmap-leak-gate] FAILED to insert leak-probe/mcap-probe demo entries"; exit 2; }
 
-echo "[mmap-leak-gate] rebuilding (fresh sotfs.img → defeat stale rwbinstore)…"
-rm -f build/images/sotfs.img
-just build </dev/null >/tmp/sotos-mmap-leak-build.log 2>&1 \
-  || { echo "[mmap-leak-gate] BLOCKED: build failed"; tail -20 /tmp/sotos-mmap-leak-build.log; exit 2; }
+echo "[mmap-leak-gate] rebuilding (previous disk retained; fresh binstore)…"
+gate_archive_disk || { echo "[gate] cannot preserve the previous disk"; exit 2; }
+SOTOS_DEMO_SCENARIO=mmap-leak just build </dev/null >"$BUILD_LOG" 2>&1 \
+  || { echo "[mmap-leak-gate] BLOCKED: build failed"; tail -20 "$BUILD_LOG"; exit 2; }
 
 for t in build/images/kernel-x86_64-pc99 build/images/sotOs-root-image-x86_64-pc99 build/images/sotfs.img; do
   [ -f "$t" ] || { echo "[mmap-leak-gate] missing $t after build"; exit 2; }
@@ -93,7 +82,7 @@ done
 TIMEOUT="${TIMEOUT:-480}"
 
 echo "[mmap-leak-gate] booting headless (serial → $SLOG, timeout=${TIMEOUT}s)…"
-timeout "$TIMEOUT" qemu-system-x86_64 \
+gate_start_qemu "$TIMEOUT" \
   -m 4096 -display none -vga none -serial "file:${SLOG}" -enable-kvm -cpu host \
   -kernel build/images/kernel-x86_64-pc99 \
   -initrd build/images/sotOs-root-image-x86_64-pc99 \
@@ -101,8 +90,7 @@ timeout "$TIMEOUT" qemu-system-x86_64 \
   -device virtio-blk-pci,drive=sd0 \
   -netdev user,id=net0 \
   -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
-  </dev/null &
-QPID=$!
+  </dev/null >"$GATE_DIR/qemu-stderr.log" 2>&1
 
 # Poll until BOTH fixtures signal DONE (mcap-probe runs second) or QEMU exits.
 DEADLINE=$(( $(date +%s) + TIMEOUT - 10 ))
@@ -113,8 +101,7 @@ while true; do
   sleep 2
 done
 sleep 1
-kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null || true
-QPID=""
+gate_stop_qemu
 
 echo
 echo "=== mmap/munmap resource-leak regression gate (#3, #4) ==="
@@ -198,5 +185,5 @@ flt=$(grep -acE 'non-syscall fault cap reached|VMFault|cap fault|root server abo
 [ "$flt" -eq 0 ] || { echo "FAIL #4b · fault/abort signal x$flt during the fixture run"; fail=1; }
 
 echo "=== $( [ $fail -eq 0 ] && echo 'MMAP-LEAK (#3,#4): PASS' || echo 'MMAP-LEAK (#3,#4): FAIL' ) ==="
-echo "(serial: $SLOG · throwaway leak-probe/mcap-probe demo entries auto-reverted)"
+echo "(serial: $SLOG · evidence: $GATE_DIR)"
 exit $fail

@@ -23,7 +23,27 @@
 #include <stddef.h>
 
 #define TCP_CONN_MAX 32   /* headroom vs scans/concurrency; the idle reaper (tcp_timer.c) is the real anti-leak */
-#define TCP_TX_BUF_SIZE 256
+#define TCP_TX_BUF_SIZE 256   /* scratch de E/S del INVITADO · no es el segmento del cable */
+/* Tamaño maximo del segmento que ponemos EN EL CABLE.
+ *
+ * Antes el cable usaba TCP_TX_BUF_SIZE (256) y eso era un fingerprint
+ * pasivo de manual: en el SYN-ACK anunciamos MSS 1460 (0x02 0x04 0x05 0xb4,
+ * tcp.c:54 y tcp_fp.c:68) y despues jamas mandabamos mas de 256 bytes por
+ * segmento. Medido en una sesion real: `tx 310 bytes` (256 + cabeceras) de
+ * salida mientras aceptabamos 1438 de entrada. Un servidor SSH que fragmenta
+ * todo en bloques de 256 se ve sin tocar nada, y contradice lo que el propio
+ * handshake anuncia -- justo lo que el README reclama como concordancia
+ * TCP/IP con Alpine.
+ *
+ * 1448 y no 1460 porque emitimos la opcion de timestamps RFC 7323 (12 bytes):
+ * 1460 - 12 = 1448, que es exactamente el MSS efectivo de un Linux con TS
+ * activo. Asi el frame entra en el MTU con y sin opciones:
+ *     con TS:  14 + 20 + 20 + 12 + 1448 = 1514  (frame ethernet completo)
+ *     sin TS:  14 + 20 + 20 +  0 + 1448 = 1502
+ *
+ * Cuesta 1448 x 32 conns = 46 KB de tx_buf (era 8 KB) porque tx_buf es la
+ * copia para retransmision (tcp.c:343, tcp_timer.c:204). */
+#define TCP_SEG_MAX 1448
 /* δ-2 · the rx buffer ACCUMULATES in-order segments (append, not overwrite) so a
  * multi-segment response (HTTP body, TLS record flight) isn't truncated.  16 KiB
  * holds a typical HTTP response + a TLS handshake flight; the advertised receive
@@ -83,7 +103,23 @@ struct tcp_conn {
     uint32_t     time_wait_tick;
 
     /* Outbound retx buffer (data we sent but haven't yet ACKed). */
-    uint8_t      tx_buf[TCP_TX_BUF_SIZE];
+    /* Retransmit cache · the FIRST unACKed segment and the sequence it
+     * belongs at.  Not the newest segment: the retransmit timer resends from
+     * snd_una, so caching the newest put the tail's bytes at the head's
+     * sequence. */
+#ifdef SOTOS_TCP_DROP_ACK_NTH
+    /* TEST ONLY · tcp_now_ms deadline until which this connection's advancing
+     * ACKs are dropped.  Per CONNECTION and by DURATION: a global packet count
+     * spends the window on whichever conn is chattiest, and a count gated on
+     * "has a cached segment" switches itself off the moment one ACK slips
+     * through.  Both were tried; neither reached the retransmit timer, which
+     * measures a full second of silence. */
+    uint32_t     test_deaf_until;
+#endif
+    uint32_t     tx_seq;
+    /* Non-zero ONLY for the duration of a retransmit call · see tcp.c. */
+    uint32_t     tx_retx_seq;
+    uint8_t      tx_buf[TCP_SEG_MAX];
     size_t       tx_len;
     uint8_t      tx_flags;       /* flags used for last segment (for retx) */
     uint16_t     retx_count;     /* consecutive retransmits w/o ACK · capped (see tcp_timer.c) */
@@ -118,6 +154,19 @@ struct tcp_conn {
 void              tcp_conn_init_table(void);
 struct tcp_conn *tcp_conn_alloc(void);
 void              tcp_conn_free(struct tcp_conn *conn);
+/* Called by tcp_conn_free with the conn_id still valid, exactly once per
+ * connection that ever had one, whatever killed it: our FIN completing, an
+ * inbound RST, the idle reaper, the retransmit cap, a stuck-close, TIME_WAIT
+ * expiry, or guest teardown. Weak no-op here; orch implements it strongly and
+ * turns it into BYTEPIPE_PORT_CONN_CLOSED on in_c2p so net-synth can free
+ * everything it keys on that id.
+ *
+ * NOT total, and the exception is worth naming: tcp_conn_alloc evicts the
+ * oldest SYN_RCVD slot with a direct memset and never reaches tcp_conn_free.
+ * Harmless today — a conn in SYN_RCVD has not been greeted (that fires at
+ * ESTABLISHED) so it owns no responder state — but anyone who starts claiming
+ * this hook sees every death has to close that one first. */
+void              tcp_conn_closed_notify(uint16_t conn_id);
 /* Look up an EXACT 4-tuple match (excludes LISTEN slots). */
 struct tcp_conn *tcp_conn_lookup(uint32_t remote_ip_be, uint16_t remote_port_be,
                                   uint16_t local_port_be);
@@ -180,6 +229,9 @@ uint32_t tcp_now_ms(void);
  * tcp_timer_tick() MUST call this once per tick so other code's last_tx_ms
  * comparisons remain meaningful. */
 void tcp_tick_advance(void);
+/* Set the TCP clock directly, in elapsed milliseconds.  For the strong timer
+ * only; everything else reads tcp_now_ms(). */
+void tcp_tick_set(uint32_t ms);
 
 /* T8 · anomaly audit hook */
 void tcp_audit_open(struct tcp_conn *conn);

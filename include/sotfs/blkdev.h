@@ -24,12 +24,41 @@ int sotfs_blkdev_init(sotfs_storage_t *storage, uint64_t region_off,
 int  sotfs_blk_alloc(void);
 /* Free a previously-allocated block-id (no-op on 0/out-of-range). */
 void sotfs_blk_free(int blk);
+
+/* CLAIM A SPECIFIC block-id that already holds its bytes · the replay side of
+ * the block-map record.
+ *
+ * sotfs_blk_alloc picks the lowest CLEAR bit, which is the wrong primitive for
+ * a replay: the bitmap persists across boots but the graph that named those
+ * blocks does not, so replay re-allocating meant the previous boot's blocks
+ * stayed set with nothing referencing them. Measured at 63 blocks leaked per
+ * boot with the guest idle (tools/heap-leak-gate.sh).
+ *
+ * Idempotent, and that matters: on a normal reboot the bit is ALREADY set (the
+ * bitmap survived), so this must not double-count g_used. Returns 0 if the
+ * block is now owned, negative on out-of-range. */
+int sotfs_blk_mark(int blk);
 /* Read/write one 4 KiB block by id, through the LRU cache.  buf is 4096 bytes.
  * Return 0 on success, negative on error. */
 int  sotfs_blk_read(int blk, void *buf);
 int  sotfs_blk_write(int blk, const void *buf);
 /* Flush all dirty cache slots + the bitmap to the backend. */
 void sotfs_blk_flush(void);
+
+/* ¿Los bytes de este bloque estan todavia SOLO en RAM?
+ *
+ * 1 = el bloque esta en el cache y sucio, o sea que el device no los vio.
+ * 0 = o esta limpio, o no esta en el cache (en los dos casos ya bajaron).
+ *
+ * Existe por una razon concreta y no por completitud de la API: el WAL
+ * journala un BLKMAP que dice "el archivo X, offset Y, vive en el bloque Z, y
+ * Z YA TIENE esos bytes". Ese record baja al plato en el mismo append
+ * (wal_append escribe por g_storage.ops->write_block, salteandose este
+ * cache). Los bytes, en cambio, se quedan aca sucios hasta el proximo
+ * sotfs_blk_flush. Con este predicado se puede MEDIR cuantas veces el WAL
+ * promete durablemente bytes que todavia no existen en el disco, en vez de
+ * razonarlo. */
+int  sotfs_blk_dirty(int blk);
 
 /* Counts for statfs/df (no scan). */
 uint64_t sotfs_blk_total(void);

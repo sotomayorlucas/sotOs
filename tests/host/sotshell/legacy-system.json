@@ -1,0 +1,873 @@
+{
+  "scope": "Historical full-module IPC, output and return values, with deterministic replies; no delegated guest workload runs.",
+  "cases": [
+    {
+      "error": 0,
+      "command": "banner",
+      "args": "",
+      "sha256": "465fda4816967202582007729f7f7dd546f75b318ce07dd73360ff6b0fff2c03",
+      "result": "@RESULT found=1 status=0 calls=0"
+    },
+    {
+      "error": 0,
+      "command": "verify",
+      "args": "",
+      "sha256": "453272d0c72abf1d02a18aa5a4f622c8f689c8d228a175864eb625e8960413b3",
+      "result": "@RESULT found=1 status=-1 calls=0"
+    },
+    {
+      "error": 0,
+      "command": "bench",
+      "args": "",
+      "sha256": "ebafb7d484eae595d421b318151b8383eec366d447dc914ceabc330cad62731a",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "simreboot",
+      "args": "",
+      "sha256": "feba07245317b367cb1b7038222ffd74f716eb73b5442efaf2cd2ef5a57c51a4",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "quit",
+      "args": "",
+      "sha256": "ed8abedbed239d8037b57aefdab421be2c9bd015f1acafb1affb093551765a56",
+      "result": "@RESULT found=1 status=-255 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "poweroff",
+      "args": "",
+      "sha256": "ce42418303d52599090509bb3cf2aecfcc04f073eb8a7598e9bf14c468410734",
+      "result": "@RESULT found=1 status=-255 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "validate",
+      "args": "",
+      "sha256": "09346457d8a7dec6cd851c33b70e26a210a47ec4ebe4ad8f852c3a76404892e7",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "doom",
+      "args": "",
+      "sha256": "52e829495f379fcced60dfa9aee6dd80bc6c3574cbfa148439e929fed5127283",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "gitdemo",
+      "args": "",
+      "sha256": "609375cf4b871868b576ccd83f5b24af2eec5b3d923d5df15bb6197f2ce24306",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "",
+      "sha256": "4d0763232d54c54e25e905923057b02a981c3acf856eb6cc8f72804a801f3ff7",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "egress-dns",
+      "args": "",
+      "sha256": "b9f748a05a70da70900c3e2db97a32ff9cfe4ce9d59cebbe82e9f22d3f5b50db",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "egress-http",
+      "args": "",
+      "sha256": "26a9a59ec093c1e0f1d29bd1e6d6b322677d3a47eec38e4d110d37c5059f26b7",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "egress-install",
+      "args": "",
+      "sha256": "b37b2f20ed0ef9430dedf1815652c9ef09de4faa7ac75b013423bbac1dc58f56",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "egress-python",
+      "args": "",
+      "sha256": "8e8a33d7a79986d222595ac6e4b89b0027e65209fc958eb32257b2bb77e49b50",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "arena-churn",
+      "args": "",
+      "sha256": "b2ce79d7356952e0d060a0a5eff9e72e62ccfe8cd5d72dd96f09c43170f0da9c",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "egress-pip",
+      "args": "",
+      "sha256": "1b6faa09a1852431753225cdcb0a21bd3c41b06ac1ca25e654b639382b446136",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "egress-pipdeps",
+      "args": "",
+      "sha256": "38ddf51ae0ed60f653dd9c0945c6fd7014af70638cf8d21a2a32b90ff925be36",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "tools-fs",
+      "args": "",
+      "sha256": "bd0b1d2b6a577c44e213ebff4678e56063fd1129d944ab7624e1e419813ada54",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "py-e2e",
+      "args": "",
+      "sha256": "d58b7d56eb5fa2fd9d45d04ff57142529fe0e846d56ea88f2c43d0a9bd99ea02",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "egress-pipbuild",
+      "args": "",
+      "sha256": "87fa131067e8a69d3957dcfb7728a1aaaf243574146367da35d139a46914f93a",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "glibc",
+      "args": "",
+      "sha256": "150d8a3845d11a2d7a33373f2e7efb7bf0c2f51c568684ed72a6acb83baf12bb",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "gnu",
+      "args": "",
+      "sha256": "ca003ff03712e1ae6ac3f4abb6faf08380439203e4ca999c637efb4594c78bc9",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "glibcdyn",
+      "args": "",
+      "sha256": "72689f33964525a150b775e153d23a1133dd1687238218531861b3bda00b9695",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "dpkg-install",
+      "args": "",
+      "sha256": "59fa239d5999b6912871321039b6c0d13aa173ef2ea4bd7743af313472f6f96a",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "doomwl",
+      "args": "",
+      "sha256": "2a1a2023b6061e049a2ef508f94a0319287d7ef3674c03d35c5268be585be97f",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "gtkspike",
+      "args": "",
+      "sha256": "e5a01d2a072284d3339694ef67eef7ef466655f9f140fa4f71a11650a665fd58",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "gtk3-demo",
+      "args": "",
+      "sha256": "badc4dd63b3f26523673213d89f991bea42fe22c3362643a3bf04eba6c94bc26",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "gtk3-widget-factory",
+      "args": "",
+      "sha256": "7c999c7ba32c0b7485e0c985a03bcdf1571ca7c0306dfef7f8df54ca5c82e36b",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "mapfixed",
+      "args": "",
+      "sha256": "752832621cd19f9948c10c8e50ff4f014d4e2f0441e7aaea55aec90a155a442f",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "protnone",
+      "args": "",
+      "sha256": "de9da04da9affb1ad3b2a5f88821d6e899d996ed6637805821bda0c3dd3ec40d",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "wine",
+      "args": "",
+      "sha256": "0c21bfb00535ef0912eedebb82b085117ca8d7f6b0bb4db9b367683537f932a7",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "wine-crt",
+      "args": "",
+      "sha256": "95aec0976a8f0e8629eff8b5cb9a5b549ecc750b9fa144911f17fbb990465da9",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "wine-gui",
+      "args": "",
+      "sha256": "6680354fdf7791a7bcf482c432bc3052bb571ebc56de9f05d16de14dfe5c90a1",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "wine-baked",
+      "args": "",
+      "sha256": "e2f8b5475aa0fb5be92096f14454eada59e9a4a481dacb5740e666444dc0ada3",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "shutdown",
+      "args": "",
+      "sha256": "ce42418303d52599090509bb3cf2aecfcc04f073eb8a7598e9bf14c468410734",
+      "result": "@RESULT found=1 status=-255 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "verify",
+      "args": "/tmp/a alpha",
+      "sha256": "8d2724d8ebe26c13bf6fbc3c550039a9c6df094ec97cd6651460ed3e6ee2f28f",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "verify",
+      "args": "/tmp/a missing",
+      "sha256": "c85024df8e1d57b4fa6e60ff7022f7b2d7ae962eca927e5da11b7a46de9c1ebf",
+      "result": "@RESULT found=1 status=1 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "verify",
+      "args": "/tmp/a",
+      "sha256": "8d2724d8ebe26c13bf6fbc3c550039a9c6df094ec97cd6651460ed3e6ee2f28f",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "verify",
+      "args": " xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx alpha",
+      "sha256": "a358e171788059775ffcb923d7997cd91a470277a9ecb48cf5aa8f6c796a396a",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "bench",
+      "args": "native",
+      "sha256": "1bfdb0ffc5bffbbc6a79db73b2b6a82edefada5ac18afbe50d8b0883fa5a719f",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "bench",
+      "args": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa rest",
+      "sha256": "921ce8f734a32542cbd0a808d395820ebef8c499047cf546cbc3059e2e88b4a5",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "sessions",
+      "sha256": "4d0763232d54c54e25e905923057b02a981c3acf856eb6cc8f72804a801f3ff7",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "process",
+      "sha256": "13fbbf663116c8b8992da33920f94d602e949a6af8ba64c9f1d4ba7ed7cb8cba",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "ps",
+      "sha256": "13fbbf663116c8b8992da33920f94d602e949a6af8ba64c9f1d4ba7ed7cb8cba",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "anomaly",
+      "sha256": "fd02325f173710d727ff05bfbebc3f909b761315ac8b5831d609f42bf794b3b4",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "trace",
+      "sha256": "8f4b4f05ad9d39716b284ebcb2c749d42b3d18899da28d66d8759a823a579fae",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "wal",
+      "sha256": "1e86694da4e0c4d4e83987954ddc3bd8fef04c9bde18cbe93e8d01ebd9c58e1b",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "replay",
+      "sha256": "1bf019ecca236a6b78998ccb3a0d85f5b930433883bff3a2c2e1c11a37f2219d",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "canary",
+      "sha256": "b4ce36bedd819b8e2372f1247a9bcdd4a442f944d75783f58258ea488b448909",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "persona",
+      "sha256": "d9ffe6952bba69931752525a2822bf45e06e6ef28156d66f192d1b3c61b5f33d",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "persona list",
+      "sha256": "d9ffe6952bba69931752525a2822bf45e06e6ef28156d66f192d1b3c61b5f33d",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "persona set alpine",
+      "sha256": "e057f8aa163fc1f5de80b9eb3029d5b49b733160c18b4b9be5250f0eb11b60de",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "persona set debian",
+      "sha256": "ab7b7b05b01efda7a5c9d677ac11a2703c7972f3d3a72ab8a0b7e54eca10c51b",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "persona set auto",
+      "sha256": "e057f8aa163fc1f5de80b9eb3029d5b49b733160c18b4b9be5250f0eb11b60de",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "policy net off",
+      "sha256": "50b339eab226b9d6ccce80b3bd3a4c09b412936a93ad547f8cdf6913aa301686",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "policy net on",
+      "sha256": "ceb10ea1e19126d20b8af22f97e11591f1259a44479cbacb527216b17f38fd02",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "policy net guarded",
+      "sha256": "b8867f22ba98bffc83b0672fe6692653e52c12979bff732dd24efc24f58ebf5a",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "policy net status",
+      "sha256": "a07ca833585ef6334dbc44dccb5d0ffaf977a5e0ee8797916ac1852a78bdd403",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "sotctl",
+      "args": "other",
+      "sha256": "247a89d37be41770a63f02ef2791a0c4e66ea7b276cfad3b829548e391446ffe",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 0,
+      "command": "banner",
+      "args": "  phase 1",
+      "sha256": "088f4212a4a9086dd681fee6ce38e9edcc4053cc7d2efb7d05e6ca5b49dca1e3",
+      "result": "@RESULT found=1 status=0 calls=0"
+    },
+    {
+      "error": 0,
+      "command": "other",
+      "args": "",
+      "sha256": "b6705de2df07d60c379f18b24276341da622f5778c0d0f20ba919fef2080e9be",
+      "result": "@RESULT found=0 status=123 calls=0"
+    },
+    {
+      "error": 0,
+      "command": "verify-more",
+      "args": "",
+      "sha256": "b6705de2df07d60c379f18b24276341da622f5778c0d0f20ba919fef2080e9be",
+      "result": "@RESULT found=0 status=123 calls=0"
+    },
+    {
+      "error": 37,
+      "command": "banner",
+      "args": "",
+      "sha256": "465fda4816967202582007729f7f7dd546f75b318ce07dd73360ff6b0fff2c03",
+      "result": "@RESULT found=1 status=0 calls=0"
+    },
+    {
+      "error": 37,
+      "command": "verify",
+      "args": "",
+      "sha256": "453272d0c72abf1d02a18aa5a4f622c8f689c8d228a175864eb625e8960413b3",
+      "result": "@RESULT found=1 status=-1 calls=0"
+    },
+    {
+      "error": 37,
+      "command": "bench",
+      "args": "",
+      "sha256": "d20570125bb07c46ee578c21ac35257161a19309ffcb56fe91162129033fc1aa",
+      "result": "@RESULT found=1 status=37 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "simreboot",
+      "args": "",
+      "sha256": "35d3198c7b987223d875df17754ddaf529164a52c37879b1ce8af06f91e60c17",
+      "result": "@RESULT found=1 status=37 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "quit",
+      "args": "",
+      "sha256": "ed8abedbed239d8037b57aefdab421be2c9bd015f1acafb1affb093551765a56",
+      "result": "@RESULT found=1 status=-255 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "poweroff",
+      "args": "",
+      "sha256": "ce42418303d52599090509bb3cf2aecfcc04f073eb8a7598e9bf14c468410734",
+      "result": "@RESULT found=1 status=-255 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "validate",
+      "args": "",
+      "sha256": "09346457d8a7dec6cd851c33b70e26a210a47ec4ebe4ad8f852c3a76404892e7",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "doom",
+      "args": "",
+      "sha256": "52e829495f379fcced60dfa9aee6dd80bc6c3574cbfa148439e929fed5127283",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "gitdemo",
+      "args": "",
+      "sha256": "609375cf4b871868b576ccd83f5b24af2eec5b3d923d5df15bb6197f2ce24306",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "",
+      "sha256": "4d0763232d54c54e25e905923057b02a981c3acf856eb6cc8f72804a801f3ff7",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "egress-dns",
+      "args": "",
+      "sha256": "b9f748a05a70da70900c3e2db97a32ff9cfe4ce9d59cebbe82e9f22d3f5b50db",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "egress-http",
+      "args": "",
+      "sha256": "26a9a59ec093c1e0f1d29bd1e6d6b322677d3a47eec38e4d110d37c5059f26b7",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "egress-install",
+      "args": "",
+      "sha256": "b37b2f20ed0ef9430dedf1815652c9ef09de4faa7ac75b013423bbac1dc58f56",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "egress-python",
+      "args": "",
+      "sha256": "8e8a33d7a79986d222595ac6e4b89b0027e65209fc958eb32257b2bb77e49b50",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "arena-churn",
+      "args": "",
+      "sha256": "b2ce79d7356952e0d060a0a5eff9e72e62ccfe8cd5d72dd96f09c43170f0da9c",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "egress-pip",
+      "args": "",
+      "sha256": "1b6faa09a1852431753225cdcb0a21bd3c41b06ac1ca25e654b639382b446136",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "egress-pipdeps",
+      "args": "",
+      "sha256": "38ddf51ae0ed60f653dd9c0945c6fd7014af70638cf8d21a2a32b90ff925be36",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "tools-fs",
+      "args": "",
+      "sha256": "bd0b1d2b6a577c44e213ebff4678e56063fd1129d944ab7624e1e419813ada54",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "py-e2e",
+      "args": "",
+      "sha256": "d58b7d56eb5fa2fd9d45d04ff57142529fe0e846d56ea88f2c43d0a9bd99ea02",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "egress-pipbuild",
+      "args": "",
+      "sha256": "87fa131067e8a69d3957dcfb7728a1aaaf243574146367da35d139a46914f93a",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "glibc",
+      "args": "",
+      "sha256": "150d8a3845d11a2d7a33373f2e7efb7bf0c2f51c568684ed72a6acb83baf12bb",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "gnu",
+      "args": "",
+      "sha256": "ca003ff03712e1ae6ac3f4abb6faf08380439203e4ca999c637efb4594c78bc9",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "glibcdyn",
+      "args": "",
+      "sha256": "72689f33964525a150b775e153d23a1133dd1687238218531861b3bda00b9695",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "dpkg-install",
+      "args": "",
+      "sha256": "59fa239d5999b6912871321039b6c0d13aa173ef2ea4bd7743af313472f6f96a",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "doomwl",
+      "args": "",
+      "sha256": "2a1a2023b6061e049a2ef508f94a0319287d7ef3674c03d35c5268be585be97f",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "gtkspike",
+      "args": "",
+      "sha256": "e5a01d2a072284d3339694ef67eef7ef466655f9f140fa4f71a11650a665fd58",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "gtk3-demo",
+      "args": "",
+      "sha256": "badc4dd63b3f26523673213d89f991bea42fe22c3362643a3bf04eba6c94bc26",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "gtk3-widget-factory",
+      "args": "",
+      "sha256": "7c999c7ba32c0b7485e0c985a03bcdf1571ca7c0306dfef7f8df54ca5c82e36b",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "mapfixed",
+      "args": "",
+      "sha256": "752832621cd19f9948c10c8e50ff4f014d4e2f0441e7aaea55aec90a155a442f",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "protnone",
+      "args": "",
+      "sha256": "de9da04da9affb1ad3b2a5f88821d6e899d996ed6637805821bda0c3dd3ec40d",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "wine",
+      "args": "",
+      "sha256": "0c21bfb00535ef0912eedebb82b085117ca8d7f6b0bb4db9b367683537f932a7",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "wine-crt",
+      "args": "",
+      "sha256": "95aec0976a8f0e8629eff8b5cb9a5b549ecc750b9fa144911f17fbb990465da9",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "wine-gui",
+      "args": "",
+      "sha256": "6680354fdf7791a7bcf482c432bc3052bb571ebc56de9f05d16de14dfe5c90a1",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "wine-baked",
+      "args": "",
+      "sha256": "e2f8b5475aa0fb5be92096f14454eada59e9a4a481dacb5740e666444dc0ada3",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "shutdown",
+      "args": "",
+      "sha256": "ce42418303d52599090509bb3cf2aecfcc04f073eb8a7598e9bf14c468410734",
+      "result": "@RESULT found=1 status=-255 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "verify",
+      "args": "/tmp/a alpha",
+      "sha256": "e3d0056a1a59f25d25e61f05bc9417a671b1c77791524c0c24bca2729ade48cd",
+      "result": "@RESULT found=1 status=1 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "verify",
+      "args": "/tmp/a missing",
+      "sha256": "e3d0056a1a59f25d25e61f05bc9417a671b1c77791524c0c24bca2729ade48cd",
+      "result": "@RESULT found=1 status=1 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "verify",
+      "args": "/tmp/a",
+      "sha256": "e3d0056a1a59f25d25e61f05bc9417a671b1c77791524c0c24bca2729ade48cd",
+      "result": "@RESULT found=1 status=1 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "verify",
+      "args": " xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx alpha",
+      "sha256": "f740530318723787bc71ead905f570a41792e92a6083b390880558f5105a2b9f",
+      "result": "@RESULT found=1 status=1 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "bench",
+      "args": "native",
+      "sha256": "07181dc07d957a9c64bba85d05d79b372c617f5066edf569187d71a792a16dfa",
+      "result": "@RESULT found=1 status=37 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "bench",
+      "args": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa rest",
+      "sha256": "0a9339ac64a85d5d9e53279ebcfc7aa50359a07c726ef2f4e9cf5461565ef9cf",
+      "result": "@RESULT found=1 status=37 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "sessions",
+      "sha256": "4d0763232d54c54e25e905923057b02a981c3acf856eb6cc8f72804a801f3ff7",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "process",
+      "sha256": "13fbbf663116c8b8992da33920f94d602e949a6af8ba64c9f1d4ba7ed7cb8cba",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "ps",
+      "sha256": "13fbbf663116c8b8992da33920f94d602e949a6af8ba64c9f1d4ba7ed7cb8cba",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "anomaly",
+      "sha256": "fd02325f173710d727ff05bfbebc3f909b761315ac8b5831d609f42bf794b3b4",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "trace",
+      "sha256": "8f4b4f05ad9d39716b284ebcb2c749d42b3d18899da28d66d8759a823a579fae",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "wal",
+      "sha256": "1e86694da4e0c4d4e83987954ddc3bd8fef04c9bde18cbe93e8d01ebd9c58e1b",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "replay",
+      "sha256": "1bf019ecca236a6b78998ccb3a0d85f5b930433883bff3a2c2e1c11a37f2219d",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "canary",
+      "sha256": "b4ce36bedd819b8e2372f1247a9bcdd4a442f944d75783f58258ea488b448909",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "persona",
+      "sha256": "d9ffe6952bba69931752525a2822bf45e06e6ef28156d66f192d1b3c61b5f33d",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "persona list",
+      "sha256": "d9ffe6952bba69931752525a2822bf45e06e6ef28156d66f192d1b3c61b5f33d",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "persona set alpine",
+      "sha256": "e057f8aa163fc1f5de80b9eb3029d5b49b733160c18b4b9be5250f0eb11b60de",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "persona set debian",
+      "sha256": "ab7b7b05b01efda7a5c9d677ac11a2703c7972f3d3a72ab8a0b7e54eca10c51b",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "persona set auto",
+      "sha256": "e057f8aa163fc1f5de80b9eb3029d5b49b733160c18b4b9be5250f0eb11b60de",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "policy net off",
+      "sha256": "50b339eab226b9d6ccce80b3bd3a4c09b412936a93ad547f8cdf6913aa301686",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "policy net on",
+      "sha256": "ceb10ea1e19126d20b8af22f97e11591f1259a44479cbacb527216b17f38fd02",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "policy net guarded",
+      "sha256": "b8867f22ba98bffc83b0672fe6692653e52c12979bff732dd24efc24f58ebf5a",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "policy net status",
+      "sha256": "a07ca833585ef6334dbc44dccb5d0ffaf977a5e0ee8797916ac1852a78bdd403",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "sotctl",
+      "args": "other",
+      "sha256": "247a89d37be41770a63f02ef2791a0c4e66ea7b276cfad3b829548e391446ffe",
+      "result": "@RESULT found=1 status=0 calls=1"
+    },
+    {
+      "error": 37,
+      "command": "banner",
+      "args": "  phase 1",
+      "sha256": "088f4212a4a9086dd681fee6ce38e9edcc4053cc7d2efb7d05e6ca5b49dca1e3",
+      "result": "@RESULT found=1 status=0 calls=0"
+    },
+    {
+      "error": 37,
+      "command": "other",
+      "args": "",
+      "sha256": "b6705de2df07d60c379f18b24276341da622f5778c0d0f20ba919fef2080e9be",
+      "result": "@RESULT found=0 status=123 calls=0"
+    },
+    {
+      "error": 37,
+      "command": "verify-more",
+      "args": "",
+      "sha256": "b6705de2df07d60c379f18b24276341da622f5778c0d0f20ba919fef2080e9be",
+      "result": "@RESULT found=0 status=123 calls=0"
+    }
+  ]
+}

@@ -25,7 +25,8 @@
 /* Peek 8 bytes at client_vaddr · uses dup_and_map of the backing frame.
  * Returns 0 and *out=value on success, -1 on EFAULT.  Same pattern as
  * the handlers' lucas_copy_*. */
-static int peek_client_qword(lucas_state_t *st, uintptr_t client_vaddr,
+static int __attribute__((unused))
+peek_client_qword(lucas_state_t *st, uintptr_t client_vaddr,
                               uint64_t *out) {
     uintptr_t page_base = client_vaddr & ~0xFFFUL;
     size_t off = (size_t)(client_vaddr - page_base);
@@ -99,6 +100,30 @@ static int lucas_exe_is_wine(const lucas_state_t *st) {
 static int g_vm_fault_cap[MAX_VM_FAULT_SLOTS];
 static int g_vm_fault_cap_inited = 0;
 
+/* SIN PROGRESO · el mismo fault, en el mismo lugar, por la misma direccion.
+ *
+ * El cap de 64 de arriba existe y funciona, pero cuenta CUALQUIER fault. Eso
+ * esta bien para los que si progresan --demand paging, mapeo perezoso: cada
+ * uno resuelve algo y el siguiente cae en otro lado-- y es carisimo para los
+ * que no. Medido sobre un crash del loader dinamico de musl: 64 faults con
+ * rip, rsp, rbp, rax, rdi, rsi, rdx y rcx IDENTICOS, o sea 64 reintentos de
+ * una instruccion que ya se sabe que no puede avanzar, con su volcado de
+ * registros cada vez.
+ *
+ * Dos costos, y el segundo importa mas de lo que parece: se come el
+ * presupuesto de tiempo del arranque, y ensucia el log --que es la base de
+ * evidencia de los 56 chequeos de la suite-- con 64 repeticiones de la misma
+ * nada.
+ *
+ * Repetir (rip, addr) exactamente es prueba de que no hubo progreso: si el
+ * handler hubiera resuelto algo, la proxima falla seria en otro lado. Cuatro
+ * seguidas alcanzan para afirmarlo sin arriesgarse a matar a alguien que si
+ * estaba avanzando. */
+#define VM_FAULT_SAME_MAX 4
+static uintptr_t g_vm_fault_same_rip[MAX_VM_FAULT_SLOTS];
+static uintptr_t g_vm_fault_same_addr[MAX_VM_FAULT_SLOTS];
+static int       g_vm_fault_same[MAX_VM_FAULT_SLOTS];
+
 static void ensure_vm_fault_inited(void) {
     if (!g_vm_fault_cap_inited) {
         for (int i = 0; i < MAX_VM_FAULT_SLOTS; ++i)
@@ -124,6 +149,9 @@ static inline void c3_cache_clear(int slot) {
 void lucas_fault_loop_reset_slot(int slot) {
     if (slot >= 0 && slot < MAX_VM_FAULT_SLOTS) {
         g_vm_fault_cap[slot] = VM_FAULT_CAP_INITIAL;
+        g_vm_fault_same[slot]      = 0;
+        g_vm_fault_same_rip[slot]  = 0;
+        g_vm_fault_same_addr[slot] = 0;
     }
     c3_cache_clear(slot);   /* fresh image · drop stale post-syscall byte cache */
     sottrace_reset_slot(slot);
@@ -247,12 +275,49 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * path for the cheapest syscalls (T5 microbench).  Anything outside this exact shape
          * — multi-thread, wine, a pending signal, an out-of-text site — falls through to the
          * full path below (TCB-by-RSP identification, msyscall detector, signal delivery). */
+        /* Diagnostico de una sola vez por arranque.  El gate de fastpath sabe
+         * decir que sched_yield cuesta ~15900 ciclos contra un presupuesto de
+         * 12000, pero su mensaje ofrece DOS causas ("fast-path not active or
+         * seL4_Yield not skipped") y no puede elegir entre ellas.  Esto imprime
+         * los valores que deciden, una vez, en la primera syscall trivial: una
+         * linea por arranque no mueve el minimo sobre 10000 iteraciones. */
         if (st->n_threads == 0 && st->n_pending == 0 &&
             lucas_is_trivial_syscall(sysno) && !lucas_exe_is_wine(st)) {
             int fp_in_text = (mr_faultip >= 0x00400000UL && mr_faultip < 0x01300000UL);
             if (!fp_in_text && st->is_dynamic &&
                 mr_faultip >= LUCAS_DYN_BIN_BASE && mr_faultip < LUCAS_DYN_BRK_BASE)
                 fp_in_text = 1;
+#ifdef LUCAS_FASTPATH_DIAG
+            /* ── DIAGNOSTICO · APAGADO POR DEFECTO ───────────────────────────
+             * Compilar con -DLUCAS_FASTPATH_DIAG.  Imprime, para las primeras
+             * tres sched_yield, los valores que DECIDEN si se toma el atajo.
+             *
+             * Existe porque el mensaje de FAIL de tools/fastpath-gate.sh ofrece
+             * dos causas -- "fast-path not active or seL4_Yield not skipped" --
+             * y no puede elegir entre ellas.  Medido con esto, LAS DOS SON
+             * FALSAS: sale n_threads=0 n_pending=0 fp_in_text=1 TAKEN=1 con
+             * faultip=0x400275, que es el probe.  El atajo se toma y el Yield
+             * se saltea, y aun asi cuesta ~18000 ciclos.
+             *
+             * Va acotado a sched_yield (24) porque getpid lo llama medio
+             * sistema y el contador se consumia antes de que arrancara el
+             * probe.  Y va DESPUES de resolver fp_in_text, incluido el rescate
+             * por rango dinamico: una version anterior lo imprimia antes y
+             * mostraba solo el primer chequeo, que para un binario dinamico da
+             * in_text=0 aunque el fallback lo rescate.  Miraba un numero que no
+             * era el que decidia. */
+            if (sysno == 24) {
+                static int fp_diag_n = 0;
+                if (fp_diag_n < 3) {
+                    fp_diag_n++;
+                    printf("[fastpath-diag] sysno=24 n_threads=%d n_pending=%d "
+                           "faultip=0x%lx is_dynamic=%d fp_in_text=%d TAKEN=%d\n",
+                           (int)st->n_threads, (int)st->n_pending,
+                           (unsigned long)mr_faultip, st->is_dynamic ? 1 : 0,
+                           fp_in_text, fp_in_text);
+                }
+            }
+#endif
             if (fp_in_text) {
 #ifdef T5_ELIDE_DISPATCH
                 /* ── T5 MEASUREMENT TOGGLE · DEFAULT OFF ────────────────────────────────────
@@ -1051,6 +1116,34 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                 }
             }
             if (!hits) printf("[doom-dbg] no paddr alias found in scanned ranges\n");
+        }
+    }
+
+    /* Ver VM_FAULT_SAME_MAX arriba: (rip, addr) repetidos = no hay progreso. */
+    if (slot >= 0 && slot < MAX_VM_FAULT_SLOTS) {
+        if ((uintptr_t)mr0 == g_vm_fault_same_rip[slot] &&
+            (uintptr_t)mr1 == g_vm_fault_same_addr[slot]) {
+            g_vm_fault_same[slot]++;
+        } else {
+            g_vm_fault_same[slot]      = 1;
+            g_vm_fault_same_rip[slot]  = (uintptr_t)mr0;
+            g_vm_fault_same_addr[slot] = (uintptr_t)mr1;
+        }
+        if (g_vm_fault_same[slot] >= VM_FAULT_SAME_MAX) {
+            printf("[lucas] SIN PROGRESO · slot=%d pid=%d · %d faults seguidos en "
+                   "faultIP=0x%lx addr=0x%lx · reintentar no puede resolverlo, "
+                   "suspendiendo\n",
+                   st->slot_index, st->synthetic_pid, g_vm_fault_same[slot],
+                   (unsigned long)mr0, (unsigned long)mr1);
+            seL4_TCB_Suspend(st->client_tcb);
+            {
+                extern void lucas_threads_suspend_all(lucas_state_t *);
+                lucas_threads_suspend_all(st);
+            }
+            st->exited    = 1;
+            st->exit_code = 139;   /* SIGSEGV, igual que el cap generico */
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return 1;
         }
     }
 

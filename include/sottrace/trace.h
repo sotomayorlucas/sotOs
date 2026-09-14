@@ -31,7 +31,11 @@ typedef struct {
     uint16_t _pad;
     uint32_t len;         /* IN bytes stored (<= CAP) */
     uint32_t dropped;     /* IN bytes seen past CAP */
-    uint32_t bound;       /* monotonic bind-order, for LRU eviction (0 = free) */
+    uint32_t bound;       /* monotonic LAST-USE stamp, for LRU eviction (0 = free).
+                           * Was bind-order only, which made the eviction a FIFO
+                           * and put the longest-lived session first in line —
+                           * see the comment in sottrace/capture.c. Refreshed on
+                           * every append; read nowhere but that file. */
     uint8_t  buf[SOTTRACE_CAPTURE_CAP];        /* IN stream */
     uint32_t len_out;     /* OUT bytes stored (<= CAP) */
     uint32_t dropped_out; /* OUT bytes seen past CAP */
@@ -41,8 +45,24 @@ void     sottrace_capture_append(uint16_t conn_id, int dir, const uint8_t *data,
 void     sottrace_capture_release(uint16_t conn_id);   /* explicit free (NOT wired to conn_free) */
 const sottrace_capture_t *sottrace_capture_get(uint16_t conn_id);  /* NULL if none */
 
-/* Must stay a power of two (index = seq & (N-1)). */
-#define SOTTRACE_RING_N      128
+/* Must stay a power of two (index = seq & (N-1)).
+ *
+ * 1024, not 128.  The forensic footer printed at slot teardown made the cost of
+ * 128 visible for the first time and it was not small: a busy session emitted
+ * 24 006 events and retained 128 of them -- 0.5%.  Ordinary sessions emitted
+ * 32, 69, 117, 237, 476, so 128 was losing real forensic material on anything
+ * past a trivial visit, silently, while the ring's whole claim was that the
+ * record survives the guest.
+ *
+ * 1024 entries x 96 B x 9 rings = 885 KB, paid out of the 9.6 MB the demo-box
+ * pooling returned.  It covers every session shape observed here except the
+ * per-syscall ENTER/EXIT flood, which is observability volume rather than
+ * forensic material and is what the critical_latest mirror exists for.
+ *
+ * Losing the tail of a very long session is inherent to a bounded ring.  What
+ * is NOT acceptable is losing it without saying so, which is what the footer
+ * and the integrity chain now prevent. */
+#define SOTTRACE_RING_N      1024
 /* One ring per sotbox slot + one "system" ring for unattributed events
  * (DNS resolved in the poll loop, future system lifecycle). Keep
  * SOTTRACE_MAX_SLOTS == SOTBOX_MAX_SLOTS (include/orch/sotbox.h); a
@@ -55,12 +75,82 @@ _Static_assert((uint64_t)SOTTRACE_NRINGS * SOTTRACE_RING_N <= 0xFFFFFFFFull,
 
 typedef struct {
     volatile uint64_t head_seq;          /* writer cursor; monotonic */
-    uint64_t          _pad[7];           /* cacheline separation */
+    /* Rolling integrity chain over EVERY event ever published to this ring,
+     * including the ones since overwritten.  Folded at publish time, so a
+     * consumer that recomputes it over the events it received and compares
+     * against this value learns whether that run was altered.
+     *
+     * This is what the ring was missing to support the claim made for it.  The
+     * capability boundary already means a compromised guest cannot pause or
+     * erase its own record -- that part comes from seL4.  What it could not do
+     * was DETECT alteration, or state how much it had lost: a 128-entry ring
+     * silently drops the 129th-oldest event and nothing said so unless the live
+     * drain happened to be on, which in a normal boot it is not.
+     *
+     * head_seq answers "how many existed", entries[] holds "the most recent
+     * SOTTRACE_RING_N", and chain answers "was any of it changed".  The three
+     * together are what a forensic reader needs; one of them alone is not. */
+    uint64_t          chain;
+    /* Ancla de verificacion · el fold sobre los eventos YA DESALOJADOS.
+     *
+     * `chain` pliega TODOS los eventos, incluidos los que el ring sobrescribio.
+     * Con el ring lleno eso lo vuelve inverificable: un lector tiene las
+     * ultimas SOTTRACE_RING_N entradas y le faltan las entradas anteriores,
+     * asi que no puede recomputar el fold y comparar. Medido en una sesion de
+     * atacante real:
+     *
+     *     [forensic] slot=0 pid=1 · events=1364 retained=1024 lost=340
+     *
+     * El gap estaba declarado -- `lost=` se imprime a proposito -- pero la
+     * cadena quedaba como un ancla contra la que no se puede anclar nada,
+     * justamente en las sesiones largas, que son las que importan.
+     *
+     * Con chain_evicted el lector arranca de este valor, pliega las entradas
+     * retenidas en orden, y tiene que llegar a `chain`. Eso devuelve la
+     * propiedad que este comentario afirma, sin agrandar el ring: la ventana
+     * que SI se tiene vuelve a ser verificable. */
+    uint64_t          chain_evicted;
+    uint64_t          _pad[6];           /* cacheline separation */
     uint8_t           critical_valid;    /* latest critical event mirror is populated */
     uint8_t           _critical_pad[7];
     sotguard_event_t  critical_latest;   /* preserved across noisy ring overwrite */
     sotguard_event_t  entries[SOTTRACE_RING_N];
 } sottrace_ring_t;
+
+/* ---- Ring FORENSE · el material, sin el caudal ------------------------------
+ *
+ * POR QUE EXISTE. El ring de arriba guarda todo, y por eso el material forense
+ * se pierde debajo del flood de ENTER/EXIT por syscall. Medido en un arranque:
+ *
+ *     [forensic] slot=0 pid=1 · events=48006 retained=1024 lost=46982
+ *
+ * y el material forense de esa misma sesion -- canary, isolated-write,
+ * persistence-install, cambios de estado y de tier -- eran 34 eventos. O sea
+ * 0,07%. El ring de 1024 es TREINTA VECES mas grande de lo que el material
+ * necesita y aun asi lo pierde, porque comparte espacio con volumen de
+ * observabilidad que el propio header ya distingue como otra cosa.
+ *
+ * Este ring recibe solo lo que NO es ENTER/EXIT. Con 256 entradas tiene 7x
+ * margen sobre el maximo observado, y en las sesiones medidas no desborda: el
+ * pie forense lo reporta igual, asi que si algun dia desborda se sabe.
+ *
+ * ES ADITIVO A PROPOSITO. El ring de arriba no cambia: mismos consumidores,
+ * misma cadena, mismo comportamiento. Un evento forense queda en los dos. Eso
+ * cuesta 256 x 96 B x 9 rings = 221 KB y no arriesga nada de lo que ya andaba,
+ * que es el mismo criterio con el que se arreglo el execve: equivocarse hacia
+ * este lado no puede romper un camino existente. */
+#define SOTTRACE_FORENSIC_N  256
+typedef struct {
+    volatile uint64_t head_seq;
+    uint64_t          chain;
+    uint64_t          chain_evicted;
+    sotguard_event_t  entries[SOTTRACE_FORENSIC_N];
+} sottrace_forensic_ring_t;
+
+/* Mismo contrato que sottrace_ring_integrity, sobre el ring forense. */
+void sottrace_forensic_integrity(int ring_idx, uint64_t *emitted,
+                                 uint64_t *retained, uint64_t *chain,
+                                 uint64_t *chain_evicted);
 
 /* Live serial drain toggle. Default 0 (OFF) so a normal boot is
  * byte-identical to an untraced boot. Flipped by `sottrace on`/`off`. */
@@ -72,6 +162,19 @@ extern int g_trace_to_fb;
  * per-mmap debug printfs so the deception feed (serial + fb) is readable.  Off by
  * default → headless gates keep their full verbose markers. */
 extern int g_orch_quiet;
+
+/* Integrity snapshot for one ring.  `emitted` is every event ever published,
+ * `retained` is how many are still readable (min(emitted, SOTTRACE_RING_N)), and
+ * `chain` is the rolling fold.  emitted > retained is not an error -- it is the
+ * ring being a ring -- but it is the number a report has to carry rather than
+ * imply. */
+void sottrace_ring_integrity(int ring_idx, uint64_t *emitted,
+                             uint64_t *retained, uint64_t *chain,
+                             uint64_t *chain_evicted);
+
+/* The same fold the writer applies, exposed so a consumer can recompute it over
+ * events it received and compare.  Pure. */
+uint64_t sottrace_chain_fold(uint64_t prev, const sotguard_event_t *ev);
 
 /* --- producers (all called on the orch thread, mid-fault-safe) --- */
 void trace_emit_enter(int slot, uint32_t synthetic_pid, uint32_t sysno,

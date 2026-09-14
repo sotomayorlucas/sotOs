@@ -1,8 +1,8 @@
 /*
  * sotOs · LUCAS · musl sysroot VFS backend (tcc-libc).
  *
- * Mounts the read-only musl directory tree at "/usr": /usr/include/* and
- * /usr/lib/* are served from the sysroot region baked into sotfs.img
+ * Mounts the read-only musl directory tree at "/usr": the /usr/include and
+ * /usr/lib subtrees are served from the sysroot region baked into sotfs.img
  * [64,112 MiB) (header at SOTFS_SYSROOT_HEADER_OFFSET, entry table, then
  * 4-KiB-aligned file data).  Read-only · sector-by-sector virtio-blk reads.
  *

@@ -11,12 +11,17 @@
  * full driver stack.
  *
  * Phase 2d: adds virtio_blk_write_sector + sotfs_storage_virtio_blk vtable
- * so the WAL can write to the persistent 4 MiB sotfs.img block device.
+ * so the WAL can write to sotfs.img.  (Deciamos "the persistent 4 MiB
+ * sotfs.img": la imagen son 528 MiB, layout.h:25.  Los 4 MiB son la REGION
+ * del WAL, layout.h:50.)
  *
- * Security note: the IOPort cap used here covers the FULL port range
- * (0x0000-0xFFFF).  TODO Phase 2d: tighten to sub-range 0xCF8-0xCFF
- * (PCI config space) + the virtio device's own I/O ports once BAR0
- * is known.  Documented as a future improvement.
+ * Security note, RESUELTA y el comentario se quedo: decia que el cap de
+ * IOPort cubre el rango COMPLETO (0x0000-0xFFFF), con una nota pendiente de
+ * angostarlo.
+ * §5a lo corto en CINCO fragmentos disjuntos y la razon esta escrita en
+ * orch/sotbox_table.c:214-224: un cap de IOPort no se puede angostar por
+ * derivacion --mint conserva [first,last]-- asi que cada rango angosto tiene
+ * que nacer de IOPortControl, que solo tiene root (root/main.c:649).
  *
  * -------------------------------------------------------------------------
  * Legacy virtio-blk I/O port layout (relative to iobase = BAR0 & ~3):
@@ -64,7 +69,7 @@
 #include <vka/vka.h>
 #include <vka/object.h>
 
-extern seL4_CPtr orch_get_io_port_cap(void);
+extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
 extern vka_t    *orch_vka(void);
 
 /* Wall-clock reference for the request-completion timeout (see the poll loops).
@@ -96,7 +101,8 @@ uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t
       | ((uint32_t)func <<  8)
       | ((uint32_t)off  & 0xFCu)
     );
-    seL4_CPtr cap = orch_get_io_port_cap();
+    /* 0xCF8 and 0xCFC both live in the hi fragment · one cap covers the pair. */
+    seL4_CPtr cap = orch_io_cap_for_port(PCI_CONFIG_ADDRESS);
     if (cap == 0) return 0xFFFFFFFFu;
     seL4_X86_IOPort_Out32(cap, PCI_CONFIG_ADDRESS, addr);
     seL4_X86_IOPort_In32_t r = seL4_X86_IOPort_In32(cap, PCI_CONFIG_DATA);
@@ -199,6 +205,7 @@ static uintptr_t g_req_paddr   = 0;
 
 /* Queue size as reported by the device. */
 static uint16_t g_queue_size = 0;
+static uint16_t g_last_used = 0;  /* one request in flight; wraps at 16 bits */
 
 static int g_virtio_inited = 0;
 
@@ -208,21 +215,21 @@ static int g_virtio_inited = 0;
 static uint16_t g_iobase = 0;   /* BAR0 & ~3 */
 
 static void io_out8(uint16_t off, uint8_t v) {
-    seL4_X86_IOPort_Out8(orch_get_io_port_cap(), (uint16_t)(g_iobase + off), v);
+    seL4_X86_IOPort_Out8(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
 }
 static void io_out16(uint16_t off, uint16_t v) {
-    seL4_X86_IOPort_Out16(orch_get_io_port_cap(), (uint16_t)(g_iobase + off), v);
+    seL4_X86_IOPort_Out16(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
 }
 static void io_out32(uint16_t off, uint32_t v) {
-    seL4_X86_IOPort_Out32(orch_get_io_port_cap(), (uint16_t)(g_iobase + off), v);
+    seL4_X86_IOPort_Out32(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
 }
-static uint8_t io_in8(uint16_t off) {
-    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_get_io_port_cap(),
+static uint8_t __attribute__((unused)) io_in8(uint16_t off) {
+    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
                                                     (uint16_t)(g_iobase + off));
     return r.error ? 0xFFu : (uint8_t)r.result;
 }
 static uint16_t io_in16(uint16_t off) {
-    seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(orch_get_io_port_cap(),
+    seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
                                                       (uint16_t)(g_iobase + off));
     return r.error ? 0xFFFFu : (uint16_t)r.result;
 }
@@ -268,7 +275,7 @@ int virtio_blk_init_queue(void)
         printf("[virtio-blk] init_queue: device not found · skipping\n");
         return -1;
     }
-    if (orch_get_io_port_cap() == 0) {
+    if (orch_io_cap_for_port(PCI_CONFIG_ADDRESS) == 0) {
         printf("[virtio-blk] init_queue: no IOPort cap · skipping\n");
         return -1;
     }
@@ -277,6 +284,7 @@ int virtio_blk_init_queue(void)
     printf("[virtio-blk] init_queue · iobase=0x%X\n", (unsigned)g_iobase);
 
     /* Step 1: Reset device. */
+    g_virtio_inited = 0;
     io_out8(0x12, 0);
 
     /* Step 2+3: ACKNOWLEDGE | DRIVER. */
@@ -289,8 +297,10 @@ int virtio_blk_init_queue(void)
     io_out16(0x0E, 0);
     g_queue_size = io_in16(0x0C);
     printf("[virtio-blk] queue 0 size = %u\n", (unsigned)g_queue_size);
-    if (g_queue_size == 0) {
-        printf("[virtio-blk] queue size 0 · device unavailable\n");
+    if (g_queue_size < 3 || g_queue_size > 256 ||
+        (g_queue_size & (g_queue_size - 1)) != 0) {
+        printf("[virtio-blk] unsupported queue size %u · DMA layout supports 4..256\n",
+               (unsigned)g_queue_size);
         return -1;
     }
 
@@ -376,6 +386,7 @@ int virtio_blk_init_queue(void)
 
     /* Step 6: DRIVER_OK. */
     io_out8(0x12, 1 | 2 | 4);
+    g_last_used = 0;
     printf("[virtio-blk] init done · DRIVER_OK set\n");
 
     g_virtio_inited = 1;
@@ -400,6 +411,107 @@ int virtio_blk_init_queue(void)
  *
  * Returns 0 on success, -1 on timeout/error.
  * ----------------------------------------------------------------------- */
+/* Espera la devolucion del descriptor por el used ring.
+ *
+ * Estaba duplicado identico en read y write, con UN presupuesto de ~2 s y un
+ * break que declaraba TIMEOUT. Medido: un arranque de `just smoke` fallo con
+ *
+ *     [virtio-blk] write sector 524288 TIMEOUT · status still 0xFF
+ *     [rwbinstore] selftest FAILED
+ *
+ * 524288 x 512 = 256 MiB exactos: el arranque de la region de rwbinstore, o
+ * sea la PRIMERA escritura a una zona todavia sin asignar de una imagen recien
+ * hecha. La asignacion de bloques del host es una hipotesis para ese retraso,
+ * no una causa medida. El log historico no incluyo el used ring.
+ *
+ * El presupuesto de 2 s es una apuesta sobre la velocidad del host, y este
+ * anfitrion es virtualizacion anidada (los pisos de ciclos de RESULTS.md son
+ * de bare metal y no se trasladan). El comentario original de este bucle ya
+ * contaba que el umbral se tuvo que subir una vez, del lado de la lectura, por
+ * exactamente esta razon: es la segunda vez que la constante queda corta.
+ *
+ * Asi que el presupuesto deja de ser el final del camino y pasa a ser un
+ * aviso: al cruzarlo seguimos esperando hasta un limite duro y REPORTAMOS
+ * cuanto tardo de verdad. Eso convierte la falla en una medicion · si
+ * completa a los 3 s, el umbral era el bug y estabamos perdiendo una escritura
+ * buena; si no completa nunca, el dispositivo se colgo posta y es otra cosa.
+ *
+ * Se informa en Mciclos y no en ms a proposito: la frecuencia del TSC bajo
+ * virt anidada es justo lo que no sabemos, y convertir seria inventar
+ * precision. */
+#define BLK_BUDGET_CYCLES  5000000000ULL   /* ~2 s @ 2.4 GHz · solo el aviso */
+#define BLK_HARD_CYCLES   60000000000ULL   /* ~25 s · el limite de verdad */
+static int s_blk_slow_budget = 8;          /* techo de lineas: no inunda el serial */
+
+static int blk_wait_used(volatile uint8_t *status_p, const char *op, uint64_t sector)
+{
+    /* Split-ring ownership returns only when used->idx advances.  The device
+     * writes status BEFORE publishing that index; reusing desc[0..2]/req on
+     * status alone races the device's completion of the previous request.
+     * Virtio 1.0 §3.3.1 explicitly forbids reusing exposed descriptors before
+     * the device marks them consumed in the used ring. */
+    uintptr_t used_offset = ((uintptr_t)g_queue_size * sizeof(virtq_desc_t) +
+                             6 + (uintptr_t)g_queue_size * 2 + 4095) & ~(uintptr_t)4095;
+    volatile uint16_t *used = (volatile uint16_t *)((uintptr_t)g_queue_vbase + used_offset);
+    uint64_t spin = 0, t0 = blk_rdtsc();
+    int warned = 0;
+    while (used[1] == g_last_used) {
+        if ((++spin & 0xFFFu) == 0) {
+            io_out16(0x10, 0);   /* re-notify: el VM-exit deja correr al iothread */
+            if (t0) {
+                uint64_t dt = blk_rdtsc() - t0;
+                if (!warned && dt > BLK_BUDGET_CYCLES) {
+                    warned = 1;
+                    if (s_blk_slow_budget > 0) {
+                        s_blk_slow_budget--;
+                        printf("[virtio-blk] %s sector %lu lento · paso el presupuesto de"
+                               " %llu Mciclos · sigo esperando\n",
+                               op, (unsigned long)sector,
+                               (unsigned long long)(BLK_BUDGET_CYCLES / 1000000ULL));
+                    }
+                }
+                if (dt > BLK_HARD_CYCLES) {
+                    printf("[virtio-blk] %s sector %lu COLGADO · status=%u used=%u"
+                           " expected=%u despues de %llu Mciclos · queue disabled\n",
+                           op, (unsigned long)sector,
+                           (unsigned)*status_p, (unsigned)used[1],
+                           (unsigned)(uint16_t)(g_last_used + 1),
+                           (unsigned long long)(dt / 1000000ULL));
+                    /* Keep outstanding DMA storage untouched.  A later caller
+                     * must not overwrite a request the device still owns. */
+                    g_virtio_inited = 0;
+                    return -1;
+                }
+            } else if (spin > 4000000000ULL) {   /* backstop sin TSC */
+                printf("[virtio-blk] %s sector %lu COLGADO · sin TSC, %llu vueltas\n",
+                       op, (unsigned long)sector, (unsigned long long)spin);
+                g_virtio_inited = 0;
+                return -1;
+            }
+        }
+    }
+    __sync_synchronize(); /* acquire device-written used entry, status and data */
+    volatile uint32_t *entry = (volatile uint32_t *)((uintptr_t)used + 4 +
+                                (uintptr_t)(g_last_used % g_queue_size) * 8);
+    uint16_t expected = (uint16_t)(g_last_used + 1);
+    if (used[1] != expected || entry[0] != 0 || *status_p == 0xFF) {
+        printf("[virtio-blk] %s sector %lu invalid completion · used=%u expected=%u"
+               " id=%u status=%u · queue disabled\n", op, (unsigned long)sector,
+               (unsigned)used[1], (unsigned)expected, (unsigned)entry[0], (unsigned)*status_p);
+        g_virtio_inited = 0;
+        return -1;
+    }
+    g_last_used = expected;
+    if (warned) {
+        /* La linea que contesta la pregunta: cruzo el presupuesto y aun asi
+         * completo. Con el codigo viejo esto era una escritura perdida. */
+        printf("[virtio-blk] %s sector %lu completo igual · %llu Mciclos\n",
+               op, (unsigned long)sector,
+               (unsigned long long)((blk_rdtsc() - t0) / 1000000ULL));
+    }
+    return 0;
+}
+
 int virtio_blk_read_sector(uint64_t sector, void *out_buf)
 {
     if (!g_virtio_inited) {
@@ -463,35 +575,9 @@ int virtio_blk_read_sector(uint64_t sector, void *out_buf)
     /* Notify queue 0. */
     io_out16(0x10, 0);
 
-    /* Poll req->status with a 100M iteration timeout.
-     * Volatile pointer prevents the compiler from caching the read.
-     * The device writes the status byte last, so once it changes from
-     * 0xFF the operation has completed. */
+    /* Wait for descriptor ownership as well as the request status. */
     volatile uint8_t *status_p = (volatile uint8_t *)&req->status;
-    /* WALL-CLOCK completion timeout + host-CPU yield.  A pure tight spin never
-     * VM-exits, so QEMU's iothread (which DMAs the data + writes status) is
-     * starved → a cold/slow sector times out with status stuck at 0xFF (the
-     * gtk3-demo libz read / the relocated-rwbinstore write hit this).  Two fixes:
-     *  (1) re-notify queue 0 every ~4K spins — a PIO → VM-exit that lets the
-     *      iothread run; idempotent (avail.idx unchanged → device finds no work).
-     *  (2) time out on REAL TIME (rdtsc, ~2 s), not an iteration count: 100M
-     *      tight spins is only ~10-50 ms on a fast KVM host — too short for a
-     *      cold read (host page-cache miss → real disk I/O).  Same starvation
-     *      class as the watch+SSH netstack fix. */
-    uint64_t spin = 0, t0 = blk_rdtsc();
-    while (*status_p == 0xFF) {
-        if ((++spin & 0xFFFu) == 0) {
-            io_out16(0x10, 0);                                   /* re-notify · VM-exit */
-            if (t0) { if (blk_rdtsc() - t0 > 5000000000ULL) break; }  /* ~2 s @ 2.4 GHz */
-            else    { if (spin > 400000000ULL)            break; }    /* non-x86 backstop */
-        }
-    }
-
-    if (*status_p == 0xFF) {
-        printf("[virtio-blk] read sector %lu TIMEOUT · status still 0xFF\n",
-               (unsigned long)sector);
-        return -1;
-    }
+    if (blk_wait_used(status_p, "read", sector) != 0) return -1;
 
     if (*status_p != 0) {
         printf("[virtio-blk] read sector %lu FAILED · status=%u\n",
@@ -587,32 +673,8 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
     /* Notify queue 0. */
     io_out16(0x10, 0);
 
-    /* Poll req->status with a 100M iteration timeout. */
     volatile uint8_t *status_p = (volatile uint8_t *)&req->status;
-    /* WALL-CLOCK completion timeout + host-CPU yield.  A pure tight spin never
-     * VM-exits, so QEMU's iothread (which DMAs the data + writes status) is
-     * starved → a cold/slow sector times out with status stuck at 0xFF (the
-     * gtk3-demo libz read / the relocated-rwbinstore write hit this).  Two fixes:
-     *  (1) re-notify queue 0 every ~4K spins — a PIO → VM-exit that lets the
-     *      iothread run; idempotent (avail.idx unchanged → device finds no work).
-     *  (2) time out on REAL TIME (rdtsc, ~2 s), not an iteration count: 100M
-     *      tight spins is only ~10-50 ms on a fast KVM host — too short for a
-     *      cold read (host page-cache miss → real disk I/O).  Same starvation
-     *      class as the watch+SSH netstack fix. */
-    uint64_t spin = 0, t0 = blk_rdtsc();
-    while (*status_p == 0xFF) {
-        if ((++spin & 0xFFFu) == 0) {
-            io_out16(0x10, 0);                                   /* re-notify · VM-exit */
-            if (t0) { if (blk_rdtsc() - t0 > 5000000000ULL) break; }  /* ~2 s @ 2.4 GHz */
-            else    { if (spin > 400000000ULL)            break; }    /* non-x86 backstop */
-        }
-    }
-
-    if (*status_p == 0xFF) {
-        printf("[virtio-blk] write sector %lu TIMEOUT · status still 0xFF\n",
-               (unsigned long)sector);
-        return -1;
-    }
+    if (blk_wait_used(status_p, "write", sector) != 0) return -1;
 
     if (*status_p != 0) {
         printf("[virtio-blk] write sector %lu FAILED · status=%u\n",
@@ -638,8 +700,11 @@ int virtio_blk_write_sector(uint64_t sector, const void *buf)
 
 #define VBLK_SECTOR_SIZE 512u
 /* SP2 · capacity tracks the image size (layout.h · single source of truth)
- * so the WAL at the image tail stays addressable as regions grow (now
- * 128 MiB · stdlib + binstore + sysroot + rwbinstore + WAL). */
+ * so the WAL at the image tail stays addressable as regions grow.
+ * Deciamos "now 128 MiB": son 528 (layout.h:25, y ese numero se movio nueve
+ * veces desde los 96 originales).  Justamente por eso la constante se toma
+ * del header y no se escribe aca · el comentario, que si estaba escrito a
+ * mano, es el que se pudrio. */
 #define VBLK_CAPACITY    (SOTFS_IMG_TOTAL_BYTES)
 
 static uint8_t g_sector_buf[VBLK_SECTOR_SIZE];   /* scratch for RMW */
@@ -725,7 +790,36 @@ static int vblk_read_block(void *backend, uint64_t offset, void *buf, size_t len
 static int vblk_flush(void *backend)
 {
     (void)backend;
-    /* VIRTIO_BLK_T_FLUSH (4) skipped for Phase 2d minimal. */
+    /* VIRTIO_BLK_T_FLUSH (4) no se emite. El comentario que habia --"skipped
+     * for Phase 2d minimal"-- describia la decision pero no su consecuencia,
+     * y la consecuencia es al reves de lo que todo el arbol asumia.
+     *
+     * MEDIDO (tools/blk-cache-probe.py, por QMP, arranque real):
+     *   antes de DRIVER_OK   writeback=True
+     *   despues              writeback=False
+     *   flush_operations     0
+     *   costo por escritura  1945 us   contra 173 us con cache=unsafe (11x)
+     *
+     * O sea: como init() manda features=0 (l.287), QEMU no negocia FLUSH ni
+     * CONFIG_WCE y en DRIVER_OK APAGA el write cache del BlockBackend. Con el
+     * cache apagado cada escritura baja al plato, y los 11x contra el piso
+     * sin durabilidad son ese fsync haciendose sentir.
+     *
+     * Este stub NO es un agujero de durabilidad: es lo que la hace posible.
+     * Emitir T_FLUSH sin mas no cambiaria nada (ya esta todo en el plato), y
+     * negociar el bit para poder emitirlo PRENDE el writeback y desarma tres
+     * cosas de un saque: el orden payload-antes-que-header de wal.c:610-645
+     * (que vale a nivel de completion, no de plato), rwbinstore --que escribe
+     * por aca salteandose WAL y blkdev, sin ningun flush-- y la durabilidad
+     * gratis de cualquier corte a mitad de sesion.
+     *
+     * Cambiarlo es una decision de PRODUCTO, no un bug que arreglar: daria
+     * ~10x de velocidad con durabilidad en el boundary en vez de por sector,
+     * y para tomarla hay que meter primero un flush entre las dos escrituras
+     * de wal_append y otro entre bytes e indice en rwbinstore.
+     *
+     * El regimen esta fijado por `just gate-blk-durability`. Si ese gate se
+     * pone en rojo, esta funcion es lo primero que hay que mirar. */
     return 0;
 }
 
@@ -752,5 +846,5 @@ sotfs_storage_t sotfs_storage_virtio_blk(void)
 
 int sotfs_storage_virtio_blk_ready(void)
 {
-    return virtio_blk_present() && (g_queue_vbase != NULL);
+    return virtio_blk_present() && g_virtio_inited && (g_queue_vbase != NULL);
 }

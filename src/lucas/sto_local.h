@@ -1,22 +1,32 @@
 /*
- * sotOs · sotFS-β · in-process STO transaction tracker
+ * sotOs · sotFS-β · STO transaction tracker · IPC with an in-process fallback.
  *
- * Phase-B placeholder for real STO IPC integration (deferred to
- * sotFS-β-Phase-B once cap delegation pattern from root→orch is
- * settled for the orch image).
+ * WHAT THIS SAYS NOW, AND WHY IT CHANGED.  This header used to describe a
+ * placeholder: "the STO server (src/sto/) runs in a separate seL4 image and its
+ * endpoint cap is not currently delegated to the lucas-orchestrator", with the
+ * real thing "deferred" and a "future swap to real IPC" described as a one-line
+ * change still to come.
  *
- * The STO server (src/sto/) runs in a separate seL4 image and its
- * endpoint cap is not currently delegated to the lucas-orchestrator.
- * Rather than complicate the bootstrap sequence for this phase, we
- * track transactions in-process with a static counter that produces
- * the exact same operator-console log shape as real STO IPC would:
+ * That swap happened.  orch_get_sto_ep() returns a live badged endpoint and
+ * sto_local_begin/commit/abort take the seL4_Call path; a headless boot logs
+ * 133 transactions, every one of them tagged `(real IPC)`:
+ *
+ *   [sto] tx=1 BEGIN op=sotfs:install path=/welcome (real IPC)
+ *   [sto] tx=1 COMMIT (real IPC)
+ *
+ * The comment outlived the architecture it described, which matters more here
+ * than in most files: this is one of the few places where work actually LEFT
+ * the sotOs-lucas-orch ELF, and a header claiming otherwise understates how far
+ * the TCB split has already got.
+ *
+ * The in-process counter remains as a FALLBACK, not a placeholder: it runs when
+ * the endpoint is absent or the server returns 0, and prints the same log shape
+ * tagged `(local fallback ...)` so an operator can tell the two apart at a
+ * glance rather than by inference.
  *
  *   [sto] tx=N BEGIN op=sotfs:<op> ...
  *   [sto] tx=N COMMIT
  *   [sto] tx=N ABORT   (on DPO rewrite error)
- *
- * A future swap to real IPC is a one-line change in sto_local.c
- * (replace the printf + counter with a seL4_Call to g_sto_ep).
  */
 
 #ifndef SOTOS_LUCAS_STO_LOCAL_H

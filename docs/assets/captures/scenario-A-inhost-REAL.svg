@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1033" height="476" viewBox="0 0 1033 476" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace">
+<rect width="1033" height="476" fill="#0b0e14"/>
+<text x="26" y="30" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="17" fill="#e6edf3" font-weight="bold">sotOs · Asymmetric Truth — Scenario A: in-host payload  [LIVE CAPTURE]</text>
+<text x="26" y="50" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#6b7689">simulated_attacker.py (7 stages, unmodified) · captured from a live boot — not a mockup</text>
+<rect x="26" y="64" width="425" height="324" rx="7" fill="#11141c" stroke="#2a3242" stroke-width="1"/>
+<path d="M26,71 a7,7 0 0 1 7,-7 h411 a7,7 0 0 1 7,7 v23 h-425 z" fill="#1c2230"/>
+<circle cx="42" cy="79.0" r="5" fill="#f85149"/>
+<circle cx="58" cy="79.0" r="5" fill="#e3b341"/>
+<circle cx="74" cy="79.0" r="5" fill="#3fb950"/>
+<text x="90" y="83.0" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="11" fill="#3fb950" font-weight="bold">ATTACKER VIEW  —  what the adversary believes</text>
+<text x="40" y="121" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#7ee787">sotos&gt; </tspan><tspan fill="#e6edf3">inject-script /simulated_attacker.py</tspan></text>
+<text x="40" y="140" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#3fb950">[+] Stage 1 </tspan><tspan fill="#c9d1d9">Discovery   PID 0xa9c9  maps 409 B</tspan></text>
+<text x="40" y="159" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#3fb950">[+] Stage 2 </tspan><tspan fill="#c9d1d9">Credential recon</tspan></text>
+<text x="40" y="178" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#f85149">[!]   SUCCESS </tspan><tspan fill="#c9d1d9">· exfiltrated /honey-aws-creds</tspan></text>
+<text x="40" y="197" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#3fb950">[+] Stage 3 </tspan><tspan fill="#c9d1d9">Ransomware-style writes</tspan></text>
+<text x="40" y="216" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#c9d1d9">[*]   &#x27;Encrypted&#x27; /tmp/doc_1.enc .. doc_5.enc</tspan></text>
+<text x="40" y="235" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#6b7689">[-]   write fail: Permission denied  doc_6.enc</tspan></text>
+<text x="40" y="254" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#3fb950">[+] Stage 4 </tspan><tspan fill="#c9d1d9">Mass-delete + C2 exfil</tspan></text>
+<text x="40" y="273" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#c9d1d9">[*]   shredded doc_1.enc, doc_2.enc</tspan></text>
+<text x="40" y="292" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#6b7689">[-]   remove fail: Permission denied  doc_3..doc_5</tspan></text>
+<text x="40" y="311" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#6b7689">[-]   C2 socket: timed out</tspan></text>
+<text x="40" y="330" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"></text>
+<text x="40" y="349" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#3fb950">[+] === 7/7 stages exercised · SUCCESS ===</tspan></text>
+<rect x="567" y="64" width="440" height="324" rx="7" fill="#0e1622" stroke="#2a3242" stroke-width="1"/>
+<path d="M567,71 a7,7 0 0 1 7,-7 h426 a7,7 0 0 1 7,7 v23 h-440 z" fill="#1c2230"/>
+<circle cx="583" cy="79.0" r="5" fill="#f85149"/>
+<circle cx="599" cy="79.0" r="5" fill="#e3b341"/>
+<circle cx="615" cy="79.0" r="5" fill="#3fb950"/>
+<text x="631" y="83.0" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="11" fill="#39c5cf" font-weight="bold">OPERATOR VIEW  —  ground truth (serial / sottrace)</text>
+<text x="581" y="121" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#39c5cf">[lucas] </tspan><tspan fill="#c9d1d9">cred-access · pid=1 /honey-aws-creds</tspan></text>
+<text x="581" y="140" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#39c5cf">[anomaly-ext] </tspan><tspan fill="#c9d1d9">pid=1 score=20 </tspan><tspan fill="#e3b341">→ Tier 1</tspan></text>
+<text x="581" y="159" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#d2a8ff">[functor] </tspan><tspan fill="#c9d1d9">pid=1  F_0 → F_1  (η^0→1)</tspan></text>
+<text x="581" y="178" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#39c5cf">[lucas] </tspan><tspan fill="#c9d1d9">cred-access · pid=1 /etc/shadow</tspan></text>
+<text x="581" y="197" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#39c5cf">[anomaly-ext] </tspan><tspan fill="#c9d1d9">pid=1 score=41 </tspan><tspan fill="#f85149">→ Tier 2</tspan></text>
+<text x="581" y="216" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#d2a8ff">[functor] </tspan><tspan fill="#c9d1d9">pid=1  F_1 → F_2  (η^1→2)</tspan></text>
+<text x="581" y="235" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#ff8a4b">[isolated] </tspan><tspan fill="#c9d1d9">unlink /doc_3.enc </tspan><tspan fill="#f85149">silently dropped</tspan></text>
+<text x="581" y="254" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#ff8a4b">[isolated] </tspan><tspan fill="#c9d1d9">unlink /doc_4.enc </tspan><tspan fill="#f85149">silently dropped</tspan></text>
+<text x="581" y="273" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#ff8a4b">[isolated] </tspan><tspan fill="#c9d1d9">unlink /doc_5.enc </tspan><tspan fill="#f85149">silently dropped</tspan></text>
+<text x="581" y="292" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#ff8a4b">[isolated] </tspan><tspan fill="#c9d1d9">mkdir /systemd/system </tspan><tspan fill="#f85149">dropped</tspan></text>
+<text x="581" y="311" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#ff8a4b">[isolated] </tspan><tspan fill="#c9d1d9">write inode=618 → session overlay</tspan></text>
+<text x="581" y="330" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#6b7689">—— postmortem ——</tspan></text>
+<text x="581" y="349" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#7ee787">sotos&gt; </tspan><tspan fill="#e6edf3">anomaly-log</tspan></text>
+<text x="581" y="368" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" xml:space="preserve"><tspan fill="#c9d1d9">  seq=8..11  </tspan><tspan fill="#f85149">PERSISTENCE_INSTALL x4</tspan><tspan fill="#6b7689">  (on the record)</tspan></text>
+<text x="509.0" y="83.0" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="11" fill="#f85149" text-anchor="middle" font-weight="bold">TRUTH GAP</text>
+<path d="M451,174.5 C509.0,174.5 509.0,117.5 567,117.5" fill="none" stroke="#f85149" stroke-width="1.3" stroke-dasharray="4 3" opacity="0.8"/>
+<circle cx="451" cy="174.5" r="2.6" fill="#3fb950"/>
+<circle cx="567" cy="117.5" r="2.6" fill="#f85149"/>
+<text x="509.0" y="143.0" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="9.5" fill="#f85149" text-anchor="middle">the bait</text>
+<path d="M451,288.5 C509.0,288.5 509.0,231.5 567,231.5" fill="none" stroke="#f85149" stroke-width="1.3" stroke-dasharray="4 3" opacity="0.8"/>
+<circle cx="451" cy="288.5" r="2.6" fill="#3fb950"/>
+<circle cx="567" cy="231.5" r="2.6" fill="#f85149"/>
+<text x="509.0" y="257.0" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="9.5" fill="#f85149" text-anchor="middle">contained</text>
+<path d="M451,345.5 C509.0,345.5 509.0,364.5 567,364.5" fill="none" stroke="#f85149" stroke-width="1.3" stroke-dasharray="4 3" opacity="0.8"/>
+<circle cx="451" cy="345.5" r="2.6" fill="#3fb950"/>
+<circle cx="567" cy="364.5" r="2.6" fill="#f85149"/>
+<text x="509.0" y="352.0" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="9.5" fill="#f85149" text-anchor="middle">7/7</text>
+<text x="26" y="410" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="10.5" fill="#6b7689">Captured live · build/capture-inhost-serial.log · branch security/entropy-and-key-lifecycle · QEMU/KVM · 2026-08-27. Every line above is verbatim from that</text>
+<text x="26" y="424" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="10.5" fill="#6b7689">log. The credential recon now SUCCEEDS and is DETECTED (it read as ENOENT on the previous capture, when the vfs did not serve the bait from the root and</text>
+<text x="26" y="438" font-family="Consolas, 'DejaVu Sans Mono', 'Courier New', monospace" font-size="10.5" fill="#6b7689">the classifier did not cover it); the C2 and DNS legs still show the timeout/ENOENT the malware actually saw, and are shown as such.</text>
+</svg>

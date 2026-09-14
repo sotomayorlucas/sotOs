@@ -10,7 +10,9 @@
  * the profile pointer through every backend op (deferred to L5-T2+).
  */
 
+#include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
 #include <lucas/vfs.h>
+#include <lucas/operator_fs.h>
 #include <lucas/clock.h>
 #include "state.h"
 #include <string.h>
@@ -262,7 +264,7 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/usr/bin",            "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home",               "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/lucas",         "",                 LX_S_IFDIR | 0755, LX_DT_DIR),
-    /* MS-M5 scaffold · /lib for dynamic loader. The /lib/* file lookups are
+    /* MS-M5 scaffold · /lib for dynamic loader. The /lib file lookups are
      * served by the real /usr sysroot via the /lib->/usr/lib alias in
      * vfs_resolve(); only the directory entry remains here so stat("/lib") works. */
     ENTRY("/lib",                              "",                    LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -951,7 +953,7 @@ static const char canary_shadow[] =
     "backer:$6$honeybacker$VNyNyp950z35IAJzqp5yUjbLvfffVfy8NlFNtAcanSQkNVe4kPbB.4xhBp4zDzD2FEmW6dcgzYjc6xoe1HH0N.:19620:0:99999:7:::\n"
     "ops:$6$honeyops$4UYRK3YmyHCftSIw26jp0pTl6FHze.YaLNYlgvGVsd5ypAj/HyLMCDvvrbnjzbPmzlNDWA5LHJeF5oi4W8ei7/:19833:0:99999:7:::\n";
 
-static const char canary_hostname[] = "prod-db-01\n";
+static const char canary_hostname[] = SOTOS_PERSONA_HOSTNAME "\n";
 
 /* Persona COHERENCE · the uname syscall + /sys/kernel/osrelease + the served
  * /proc/version are all Alpine 3.20 / linux-lts 6.6.30 / alpine-host.  A Ubuntu
@@ -991,9 +993,9 @@ static const char canary_bash_history[] =
     "rc-service postgresql restart\n"
     "history -c\n";
 static const char canary_authlog[] =
-    "May 28 02:14:07 prod-db-01 sshd[2291]: Accepted password for admin from 10.0.4.12 port 51234 ssh2\n"
-    "May 28 02:31:55 prod-db-01 sudo:    admin : TTY=pts/0 ; PWD=/home/admin ; USER=root ; COMMAND=/bin/ash\n"
-    "May 28 03:02:11 prod-db-01 sshd[2410]: Failed password for root from 185.142.236.34 port 40221 ssh2\n";
+    "May 28 02:14:07 " SOTOS_PERSONA_HOSTNAME " sshd[2291]: Accepted password for admin from 10.0.4.12 port 51234 ssh2\n"
+    "May 28 02:31:55 " SOTOS_PERSONA_HOSTNAME " sudo:    admin : TTY=pts/0 ; PWD=/home/admin ; USER=root ; COMMAND=/bin/ash\n"
+    "May 28 03:02:11 " SOTOS_PERSONA_HOSTNAME " sshd[2410]: Failed password for root from 185.142.236.34 port 40221 ssh2\n";
 /* Believable OpenSSH server config · what recon reads to learn the auth posture
  * (root login allowed via password → consistent with the honeypot accepting). */
 static const char canary_sshd_config[] =
@@ -1290,9 +1292,8 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/sys",                "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/kernel",         "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/kernel/osrelease", "6.6.30-0-lts\n",   LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/kernel/ostype",    "Linux\n",          LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/kernel/hostname",  "prod-db-01\n",     LX_S_IFREG | 0444, LX_DT_REG),
-    /* DMI · a real host exposes /sys/class/dmi/id/*; their absence is a sandbox
+    ENTRY("/sys/kernel/hostname",  SOTOS_PERSONA_HOSTNAME "\n", LX_S_IFREG | 0444, LX_DT_REG),
+    /* DMI · a real host exposes the /sys/class/dmi/id nodes; their absence is a sandbox
      * tell.  QEMU/KVM cloud-host strings (coherent with the dmesg DMI line above). */
     ENTRY("/sys/class",          "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/class/dmi",      "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
@@ -1768,6 +1769,12 @@ static void *op_dup_handle(void *backend, void *src) {
     return NULL;  /* pool full · caller keeps the shared pointer (degraded) */
 }
 
+/* Operator stream sequence, across processes for this boot. Backend reads
+ * run on orch's single fault loop; a fork must not copy this counter. Local
+ * per-process read counts still feed status/IOC consumers. Neither is a
+ * count of distinct files: libc may reopen the same canary repeatedly. */
+static uint64_t g_canary_read_total;
+
 static int64_t op_read(void *backend, void *handle, void *buf,
                         size_t count, int64_t cursor) {
     (void)backend;
@@ -1827,12 +1834,30 @@ static int64_t op_read(void *backend, void *handle, void *buf,
         lucas_state_t *caller = lucas_get_current_caller();
         if (caller != NULL) {
             caller->canary_read_count++;
-            const char *fname = h->entry->path
-                ? (strrchr(h->entry->path, '/') ? strrchr(h->entry->path, '/') + 1
-                                                 : h->entry->path)
-                : "?";
-            printf("[canary] pid=%d read /etc/%s · count=%d\n",
-                   caller->synthetic_pid, fname, caller->canary_read_count);
+            ++g_canary_read_total;
+            /* LA RUTA REAL, no el basename con un /etc/ pegado adelante.
+             *
+             * Esto tomaba h->entry->path, lo reducia al nombre de archivo con
+             * strrchr, y lo imprimia detras de un "/etc/" hardcodeado. Para un
+             * canario fuera de /etc la linea MIENTE:
+             *
+             *   [sottrace] pid=1 FS OPEN  path=/root/.ash_history
+             *   [canary]   pid=1 read /etc/.ash_history        <- inventado
+             *   [sottrace] pid=1 CANARY   path=/root/.ash_history
+             *
+             * Tres lineas del mismo evento y una dice otra ruta. Es ademas la
+             * linea que el operador señala en la demo ("leyo la carnada"), asi
+             * que la contradiccion queda a la vista de quien mire la pantalla.
+             * Venia de cuando todos los canarios vivian en /etc.
+             *
+             * La ruta correcta ya estaba disponible: trace_emit_canary (abajo)
+             * usa h->entry->path entero. */
+            printf("[canary] pid=%d read %s · count=%llu proc_id=%u process_count=%d\n",
+                   caller->synthetic_pid,
+                   h->entry->path ? h->entry->path : "?",
+                   (unsigned long long)g_canary_read_total,
+                   (unsigned)caller->proc_id,
+                   caller->canary_read_count);
             /* sottrace · first-ever SG_EV_CANARY_READ producer */
             trace_emit_canary(caller->slot_index, (uint32_t)caller->synthetic_pid,
                              h->entry->path);
@@ -1844,7 +1869,7 @@ static int64_t op_read(void *backend, void *handle, void *buf,
 
 /* Credible binary sizes for the size-0 /bin·/usr/bin applet STUBS (content is the
  * shared empty sentinel; the real binary loads from the binstore at execve).  ls
- * -la / stat showing "0" on every /bin/* is a glaring tell — report a believable
+ * -la / stat showing "0" on every /bin entry is a glaring tell — report a believable
  * busybox-applet size (and bash's own size for /bin/bash). */
 static size_t facade_size(const static_entry_t *e) {
     if (e->size > 0 || e->content != bin_busybox_stub) return e->size;
@@ -1866,7 +1891,7 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
     size_t sz = facade_size(e);
     memset(out, 0, sizeof(*out));
     out->st_mode    = e->mode;
-    /* device nodes · synthesize st_rdev (major:minor) so `stat /dev/*` is coherent
+    /* device nodes · synthesize st_rdev (major:minor) so `stat` on a /dev node is coherent
      * (a node that opens but reports rdev 0 is a tell).  Legacy maj<<8|min encoding. */
     if ((e->mode & LX_S_IFMT) == LX_S_IFCHR || (e->mode & LX_S_IFMT) == LX_S_IFBLK) {
         const char *p = e->path; unsigned maj = 0, mn = 0;
@@ -1927,7 +1952,7 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out) {
  * (/, /etc, /bin, /proc/version…) it serves, so `ls /` / `cat /etc/passwd`
  * reflect the SAME deception surface a guest sees.  Emit the compact operator
  * dirent (name/size/kind) the ORCH_OP_SOTFS_LS reply uses. */
-typedef struct { char name[32]; uint32_t size; uint8_t kind; uint8_t pad[3]; } op_dirent_t;
+typedef sotfs_dirent_t op_dirent_t;
 
 int lucas_static_list_dir(const char *path, void *out_v, int max) {
     op_dirent_t *out = (op_dirent_t *)out_v;

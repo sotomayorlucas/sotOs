@@ -139,6 +139,9 @@ void sotnet_init(uint32_t our_ip_be)
  * the RX ring, and learns any ARP sender into the arp_cache; returns once the
  * gateway's binding appears.  Bounded by ARP_RESOLVE_BUDGET and fail-soft.
  * -------------------------------------------------------------------------*/
+/* Defined further down next to sotnet_poll, which is its other caller. */
+static void sotnet_dispatch_frame(uint8_t *rx_buf, size_t got);
+
 int sotnet_resolve_gateway(uint32_t gw_ip_be, uint8_t out_mac[6])
 {
     /* Already cached (e.g. learned passively from prior ARP traffic)? */
@@ -174,7 +177,18 @@ int sotnet_resolve_gateway(uint32_t gw_ip_be, uint8_t out_mac[6])
         if (virtio_net_rx_poll(rxf, sizeof(rxf), &got) != 0) continue;
         if (got < 14 + 28) continue;
         uint16_t et = (uint16_t)(((uint16_t)rxf[12] << 8) | rxf[13]);
-        if (et != 0x0806) continue;             /* not ARP */
+        if (et != 0x0806) {
+            /* NOT OURS · hand it to the real dispatcher instead of eating it.
+             *
+             * This `continue` used to drop the frame. The loop runs after
+             * sotnet_init, so the IP is already answering ARP and ICMP, and a
+             * TCP SYN landing here got no SYN-ACK and no RST -- "filtered" to a
+             * scanner, which is the one thing this stack is careful not to look
+             * like. Only non-ARP goes to the dispatcher: the ARP path below is
+             * this function's own business and handle_arp would double-learn. */
+            sotnet_dispatch_frame(rxf, got);
+            continue;
+        }
         /* Learn the sender (SHA at +14+8, SPA at +14+14) — same framing the
          * inbound handle_arp() learn hook uses. */
         const uint8_t *sender_mac = rxf + 14 + 8;
@@ -258,10 +272,13 @@ static void handle_icmp(const uint8_t *frame, size_t len)
 {
     if (len < 14 + 20 + 8) return;   /* eth + ip_hdr_min + icmp_hdr */
 
-    const struct eth_hdr  *eth  = (const struct eth_hdr *)frame;
     const struct ipv4_hdr *ip   = (const struct ipv4_hdr *)(frame + 14);
     uint8_t ihl = (ip->ihl_ver & 0x0Fu) * 4u;
-    if (ihl < 20 || len < 14 + ihl + 8) return;
+    /* (size_t) on the bound: `len` is size_t and `14 + ihl + 8` promotes to
+     * int, so the comparison was signed-vs-unsigned.  The value cannot go
+     * negative (ihl is 0..60), but this is attacker-supplied framing and the
+     * guard should not rely on that reasoning holding after an edit. */
+    if (ihl < 20 || len < (size_t)(14 + ihl + 8)) return;
 
     /* Only handle ICMP (proto 1). */
     if (ip->proto != 1) return;
@@ -697,14 +714,27 @@ void sotnet_recv_dump(void)
 /* -------------------------------------------------------------------------
  * sotnet_poll: drain one RX frame and dispatch it.
  * -------------------------------------------------------------------------*/
-int sotnet_poll(void)
+/* The frame dispatcher, factored out of sotnet_poll so it has TWO callers.
+ *
+ * The second one is sotnet_resolve_gateway, which runs its own rx_poll loop
+ * while waiting for the gateway's ARP reply and used to `continue` past every
+ * non-ARP frame -- eating it. That loop runs AFTER sotnet_init, so the IP is
+ * already answering ARP and ICMP, and its budget is 200000 iterations: a TCP SYN
+ * arriving in that window got neither SYN-ACK nor RST. To a scanner that is
+ * "filtered", not "closed", which is precisely the fingerprint degradation this
+ * file goes out of its way to avoid elsewhere (see tcp.c, on why a dropped SYN
+ * is worse than a refused one: "a real Linux keeps answering under a scan").
+ *
+ * Under SLIRP the window is one or two iterations because the gateway answers
+ * ARP instantly -- zero of ten boot logs printed "ARP unresolved" -- so it does
+ * not show today. Over a tap device with a slow or silent gateway it opens wide.
+ *
+ * The dispatch comment below says not to add branches anywhere else. Handing the
+ * frame to this function is how the ARP loop obeys that rather than growing its
+ * own half of the dispatcher. */
+static void sotnet_dispatch_frame(uint8_t *rx_buf, size_t got)
 {
-    static uint8_t rx_buf[1536];
-    size_t got = 0;
-
-    if (virtio_net_rx_poll(rx_buf, sizeof(rx_buf), &got) != 0) return -1;
-    if (got < 14) return -1;
-
+    if (got < 14) return;
     const struct eth_hdr *eth = (const struct eth_hdr *)rx_buf;
     uint16_t et = ntohs_(eth->ethertype);
 
@@ -741,5 +771,15 @@ int sotnet_poll(void)
     }
     else if (et == 0x86dd) { handle_ipv6(rx_buf, got); }
     /* All other ethertypes are silently ignored. */
+}
+
+int sotnet_poll(void)
+{
+    static uint8_t rx_buf[1536];
+    size_t got = 0;
+
+    if (virtio_net_rx_poll(rx_buf, sizeof(rx_buf), &got) != 0) return -1;
+    if (got < 14) return -1;
+    sotnet_dispatch_frame(rx_buf, got);
     return 0;
 }

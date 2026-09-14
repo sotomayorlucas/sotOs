@@ -80,7 +80,63 @@ typedef struct sotfs_graph {
 void sotfs_graph_init(sotfs_graph_t *g);
 int  sotfs_alloc_inode(sotfs_graph_t *g, sotfs_inode_kind_t kind, uint32_t mode);
 int  sotfs_alloc_edge(sotfs_graph_t *g, int parent_id, int child_id, const char *name);
+/* One block's worth of "where the bytes are".
+ *
+ * Defined here rather than in wal.h because both sides need it: io.c reports
+ * the blocks a write touched, and the WAL journals them verbatim (wal.h aliases
+ * this as sotfs_wal_blkmap_ent_t and pins its size, since it is on-disk format).
+ * Deliberately NOT sotfs_block_t: that carries `id` and `file_id`, which are
+ * graph-slot identities and are not stable across a replay. */
+typedef struct {
+    uint32_t offset;    /* file byte offset this block covers (4 KiB aligned) */
+    uint32_t length;    /* valid bytes within the block */
+    int32_t  disk_blk;  /* sotfs_blkdev id that already holds those bytes */
+} sotfs_blkmap_t;
+
 int  sotfs_alloc_block(sotfs_graph_t *g, int file_id, uint32_t offset);
+/* REATTACH a mapping to a disk block that ALREADY holds its bytes.
+ *
+ * The replay counterpart of sotfs_alloc_block. Replay used to rebuild files by
+ * re-writing journalled CONTENT, which allocated fresh blocks and orphaned the
+ * ones the previous boot had written -- 63 blocks per boot, guest idle. With a
+ * block-map record the bytes never move: the mapping points at the disk block
+ * that already has them.
+ *
+ * Idempotent on (file_id, offset): re-attaching an existing mapping updates it
+ * rather than claiming a second slot for the same byte range. */
+/* POR QUE FALLO UN ATTACH.
+ *
+ * sotfs_attach_block tiene CINCO caminos que devuelven 0 y el llamador no
+ * podia distinguirlos: el unico que hay traducia todos a -28 con el comentario
+ * "ENOSPC · out of mapping slots", que afirma una de las cinco causas sin
+ * haberla establecido. Medido, el replay del WAL falla entre el 5% y el 55% de
+ * sus registros con ese -28, asi que saber CUAL es el primer paso · y dos de
+ * las cinco causas son el guard nunca-alias, que es reciente (§10g). */
+typedef enum {
+    SOTFS_ATTACH_OK = 0,
+    SOTFS_ATTACH_BADARG,        /* g nulo, file_id <= 0 o disk_blk <= 0     */
+    SOTFS_ATTACH_ALIAS_REPOINT, /* (file_id,offset) ya mapeado · re-apuntarlo
+                                 * a este bloque lo robaria de otro mapeo   */
+    SOTFS_ATTACH_ALIAS_NEW,     /* mapeo nuevo · el bloque ya tiene dueno   */
+    SOTFS_ATTACH_NOSLOT,        /* sin ranuras de mapeo libres              */
+    SOTFS_ATTACH_MARK_FAILED,   /* sotfs_blk_mark se nego                   */
+} sotfs_attach_why_t;
+
+const char *sotfs_attach_why_name(sotfs_attach_why_t why);
+
+/* ¿Quien es el dueno de este bloque de disco?  Devuelve el file_id que lo
+ * mapea, o 0 si no lo mapea nadie.
+ *
+ * Existe porque el guard nunca-alias necesita la MISMA pregunta que el replay:
+ * el guard falla cuando el bloque ya tiene dueno, y el replay necesita saberlo
+ * ANTES de crear un inodo fantasma que despues va a perder esa pelea.  Era el
+ * tercer lugar del arbol con el mismo bucle escrito a mano. */
+int  sotfs_block_owner(const sotfs_graph_t *g, int disk_blk);
+
+/* `why` puede ser NULL si al llamador no le importa. */
+int  sotfs_attach_block(sotfs_graph_t *g, int file_id, uint32_t offset,
+                        uint32_t length, int disk_blk,
+                        sotfs_attach_why_t *why);
 void sotfs_free_inode(sotfs_graph_t *g, int id);
 /* POSIX delete-on-last-close support (defined in rewrite.c). */
 void sotfs_free_file_storage(sotfs_graph_t *g, int file_id);  /* free inode + blocks */

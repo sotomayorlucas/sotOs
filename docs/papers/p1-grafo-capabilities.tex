@@ -1,0 +1,335 @@
+\documentclass[11pt,a4paper]{article}
+\newcommand{\seriename}{sotOs · Paper I · El grafo de capabilities}
+\input{sotos-common}
+
+\title{\Large El grafo de capabilities de un host de engaño sobre seL4:\\
+inventario, invariantes y ocho lugares donde el grafo\\
+no dice lo que el sistema afirma}
+\author{Lucas Sotomayor}
+\date{Agosto de 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{resumenes}
+\noindent\textbf{Abstract.} A capability system's confinement claim is only as
+good as the delegation graph nobody has drawn. We inventory every cross-process
+capability delegation in sotOs, a deception host built on the seL4 microkernel:
+116 grant sites across shared memory, endpoints and badges, device authority,
+and the contents of an attacker-facing sandbox. The load-bearing invariant ---
+every shared ring is read-write for its producer and read-only for its consumer
+--- holds without exception across all 448 shared frames, and holds more
+strongly than documented: no child process holds a frame capability at all, so
+the read-only side cannot re-map, unmap, upgrade rights, or pass the region on.
+We then report eight places where the graph and the system's stated confinement
+claims diverge, including a full-range x86 I/O-port capability re-delegated one
+hop past its intended holder, and a badge on the attacker-facing component that
+no receiver compares. Two of the eight compose into a two-hop path from the
+least-trusted process to PCI configuration space. Six of the eight are decidable
+by pure syntax over literal call sites and are proposed as build-time gates.
+
+\smallskip
+\noindent\textbf{Keywords:} seL4, capability security, confinement, deception,
+honeypot, delegation graph, static invariants.
+
+\smallskip
+\noindent\textbf{Resumen.} La afirmación de confinamiento de un sistema de
+capabilities vale lo que vale el grafo de delegación que nadie dibujó.
+Inventariamos toda delegación de capability entre procesos en sotOs, un host de
+engaño sobre el microkernel seL4: 116 sitios de otorgamiento repartidos en
+memoria compartida, endpoints y badges, autoridad sobre dispositivos, y el
+contenido del sandbox expuesto al atacante. La invariante que carga el peso
+---todo anillo compartido es lectura-escritura para su productor y sólo-lectura
+para su consumidor--- se cumple sin excepción en los 448 marcos compartidos, y
+se cumple con más fuerza de la documentada: ningún proceso hijo tiene siquiera
+una capability de marco, de modo que el lado sólo-lectura no puede re-mapear,
+desmapear, elevar permisos ni ceder la región. Reportamos después ocho lugares
+donde el grafo y las afirmaciones de confinamiento del sistema divergen, entre
+ellos una capability de puertos de E/S x86 de rango completo re-delegada un
+salto más allá de su tenedor previsto, y un badge sobre el componente expuesto
+al atacante que ningún receptor compara. Dos de los ocho se componen en un
+camino de dos saltos desde el proceso menos confiable hasta el espacio de
+configuración PCI. Seis de los ocho son decidibles por sintaxis pura sobre
+sitios de llamada literales y se proponen como gates de compilación.
+
+\smallskip
+\noindent\textbf{Palabras clave:} seL4, seguridad por capabilities,
+confinamiento, engaño, honeypot, grafo de delegación, invariantes estáticas.
+\end{resumenes}
+
+\section{Introducción}
+
+Un honeypot de alta interacción vive de una tensión: cuanto más real es el
+señuelo, más superficie ofrece; cuanto más contenido, más se nota. sotOs
+resuelve el lado de la contención con un microkernel de capabilities, seL4, y
+un proceso por sesión (\emph{sotbox}) que ejecuta binarios Linux sin modificar
+dentro de su propio CSpace, VSpace y arena de memoria, con revocación al
+liberar.
+
+Esa arquitectura permite hacer una afirmación fuerte: \emph{lo que un atacante
+puede hacer está acotado por lo que su CSpace contiene}. Pero la afirmación es
+sobre un grafo ---quién delega qué, a quién, con qué derechos--- y ese grafo no
+estaba escrito en ningún lado. Estaba distribuido en comentarios, en el orden de
+los argumentos de una decena de llamadas, y en la cabeza de quien lo escribió.
+
+Este trabajo lo dibuja. La motivación no fue académica sino un incidente: al
+intentar publicar un cursor de lectura en el encabezado de un anillo compartido,
+el componente consumidor comenzó a fallar y las sesiones SSH dejaron de
+completarse. La causa era una regla que existía sólo como comentario en un
+archivo: \emph{el consumidor mapea el anillo como sólo-lectura}. Esa regla es
+carga estructural del argumento de confinamiento, y la única forma de conocerla
+era haber leído \archivo{src/root/bytepipe\_shm\_map.c}.
+
+\subsection{Contribuciones}
+
+\begin{enumerate}[label=(\arabic*)]
+  \item Un inventario completo de la delegación entre procesos en sotOs: 116
+        sitios, obtenidos en cuatro recorridos independientes y verificados
+        a mano contra el código.
+  \item La formulación explícita de la invariante productor-RW/consu\-mi\-dor-RO,
+        con la observación de que se cumple con más fuerza de la documentada.
+  \item Ocho divergencias entre el grafo y las afirmaciones del sistema, con
+        \archivo{archivo:línea} para cada una.
+  \item Seis invariantes decidibles por sintaxis, propuestas como gates.
+\end{enumerate}
+
+\section{Método}
+
+El inventario se obtuvo en cuatro recorridos paralelos e independientes sobre
+el árbol, cada uno con una pregunta acotada:
+
+\begin{enumerate}[label=\textbf{R\arabic*.}]
+  \item \textbf{Memoria compartida.} Qué marcos se comparten, entre quiénes, y
+        con qué derechos de cada lado.
+  \item \textbf{Endpoints, notificaciones y badges.} Qué endpoint recibe cada
+        componente, con qué badge, y quién compara ese badge.
+  \item \textbf{Autoridad sobre dispositivos.} Capabilities de IRQ, de puertos
+        de E/S, untypeds de dispositivo, marcos de dirección física fija.
+  \item \textbf{El sandbox.} Qué contiene exactamente el CSpace de un sotbox.
+\end{enumerate}
+
+Cada afirmación se registró con \archivo{archivo:línea}. Sobre ese material se
+corrió una fase adversaria que convirtió el mapa en enunciados falsables y los
+contrastó contra el código.
+
+\paragraph{Sobre la validez.} Toda afirmación de este paper se verificó leyendo
+el código fuente, no ejecutándolo. Es una limitación real y la declaramos: el
+grafo describe lo que el código \emph{escribe}, no lo que el kernel
+\emph{efectivamente instala} en tiempo de ejecución. Las ocho divergencias de la
+sección~\ref{sec:hallazgos} se releyeron una por una antes de publicarse; de una
+tanda previa de seis hallazgos producidos por el mismo método, cuatro resultaron
+ser código correcto al releerlos. Esa tasa es el argumento para releer, y es
+también la razón por la que la sección~\ref{sec:gates} propone convertir seis de
+las ocho en chequeos mecánicos.
+
+\section{Lo que el grafo sí garantiza}
+
+\subsection{La invariante productor-RW / consumidor-RO}
+
+Los 448 marcos compartidos del sistema ---256 de la tabla de procesos sintética
+más 192 de los anillos de bytes--- siguen la misma regla sin excepción: el marco
+se mapea lectura-escritura en el productor y sólo-lectura en el consumidor.
+Ningún marco compartido de \archivo{src/root/} se mapea con
+\texttt{seL4\_AllRights}.
+
+\begin{table}[h]
+\centering\small
+\caption{Las siete familias de región compartida y sus derechos.}
+\begin{tabular}{llll}
+\toprule
+Región & Productor (RW) & Consumidor (RO) & Uso \\
+\midrule
+procd SHM      & procd      & orch       & tabla de procesos sintética \\
+c2p            & orch       & net-synth  & flujo saliente \\
+p2c            & net-synth  & orch       & respuestas + ruteo \\
+in\_c2p        & orch       & net-synth  & transporte entrante \\
+in\_p2c        & net-synth  & orch       & respuestas + canal de retorno \\
+shell\_in[i]   & net-synth  & orch       & teclas del atacante \\
+shell\_out[i]  & orch       & net-synth  & salida del shell \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Una garantía más fuerte que la documentada}
+
+La formulación habitual ---\emph{«le dimos una capability de sólo lectura»}---
+subestima lo que ocurre. \medido{Ningún hijo tiene capability de marco en
+absoluto.} Ambos mapeos los instala el proceso raíz, desde su propio CSpace,
+contra la capability de directorio de páginas del hijo. Ni el productor ni el
+consumidor reciben una capability en su CNode.
+
+La consecuencia es que el lado sólo-lectura no puede re-mapear, no puede
+desmapear, no puede elevar derechos y no puede ceder la región. El carácter de
+sólo-lectura está impuesto dos veces: por la entrada de tabla de páginas
+\emph{y} por la ausencia de toda capability de la cual re-derivar. Es una
+propiedad más fuerte, y la registramos porque una refactorización que empezara a
+copiar capabilities de marco hacia los hijos la perdería en silencio sin
+cambiar ni una línea de la documentación.
+
+\subsection{La superficie de delegación es pequeña}
+
+La delegación entre procesos ocurre en exactamente tres archivos
+---\archivo{src/root/main.c}, \archivo{src/root/bootstrap.c},
+\archivo{src/orch/spawn\_native.c}--- más dos escrituras directas en el CNode de
+otro proceso (\archivo{src/lucas/client\_setup.c:92},
+\archivo{src/orch/fork.c:1017}). Todo archivo nuevo en cualquiera de esos dos
+conjuntos es una arista de autoridad nueva.
+
+\section{Ocho lugares donde el grafo no dice lo que decimos}
+\label{sec:hallazgos}
+
+\subsection{Puertos de E/S de rango completo, un salto de más}
+
+El proceso raíz emite una capability de puertos \texttt{0x0000--0xFFFF} y la
+copia ---copia, no \emph{mint}: sin estrechar, sin badge--- al orquestador.
+Hasta ahí es una decisión declarada, con un TODO que la reconoce.
+
+Pero \archivo{src/orch/spawn\_native.c} la copia después a \emph{todo} hijo
+nativo, sin filtro por binario. La necesidad real de \texttt{sotshell} son dos
+puertos, \texttt{0x3F8} y \texttt{0x3FD}. \texttt{sotOs-sto} también la recibe y
+ni siquiera lee el argumento donde llega: es un tenedor silencioso y no
+intencional.
+
+Lo que alcanzan 65536 puertos: \texttt{0xCF8/0xCFC}, todo el espacio de
+configuración PCI ---cada BAR, cada bit de bus-master, y por lo tanto la
+reprogramación de DMA de los dispositivos virtio---; \texttt{0x604} y
+\texttt{0xB004}, el apagado ACPI de la máquina; \texttt{0x40--0x43}, el
+temporizador que el sistema programa a \(\sim\)100\,Hz y sobre el que bloquea la
+bomba de egreso de red.
+
+\subsection{Un badge que nadie compara}
+
+El componente que un atacante alcanza primero, y el proceso de larga vida menos
+confiable del sistema, tiene una capability \texttt{seL4\_AllRights} al endpoint
+principal del orquestador, con badge \texttt{0xA007}.
+
+\medido{Ningún receptor compara ese badge.} Una búsqueda del valor en todo el
+árbol devuelve cuatro apariciones y las cuatro están en el archivo que lo
+define: la definición, dos comentarios y el \emph{mint}. La única comparación de
+badge en todo el despachador es contra otro valor, y sólo dentro de una
+operación.
+
+La capability estaba pensada para dos operaciones. De hecho alcanza las 37 del
+despachador, incluidas la que lanza un binario arbitrario, la que apaga el
+sistema y las que escriben en los anillos de auditoría que otros componentes
+leen como evidencia.
+
+\subsection{La composición: dos saltos hasta PCI}
+
+Los dos hallazgos anteriores no son graves por separado. Juntos sí:
+la operación de lanzamiento nativo es alcanzable con el badge que nadie testea,
+\emph{y} entrega al binario que lanza la capability de puertos de rango
+completo. Un badge sin comparar del lado expuesto al atacante queda, por
+composición, a dos saltos del espacio de configuración PCI.
+
+Registramos esto porque es exactamente lo que un inventario de sitios
+individuales no muestra. Cada sitio, leído solo, tiene una justificación
+razonable escrita al lado.
+
+\subsection{Los otros cinco, en breve}
+
+\begin{itemize}
+  \item \textbf{El sandbox tiene \texttt{AllRights} sobre un endpoint
+        compartido.} El CSpace de un sotbox mide 16 ranuras, con guarda, y
+        contiene exactamente una capability. Eso es ajustado. Pero el \emph{mint}
+        no estrecha nada: aplica un badge y conserva \texttt{seL4\_AllRights},
+        que sobre un endpoint incluye lectura y \emph{grant}. Alcanzaría con
+        permiso de escritura. La capability es inerte sólo porque una bandera
+        del kernel desvía toda syscall del hilo antes de que pueda invocarla
+        ---y los tres sitios que fijan esa bandera imprimen una advertencia y
+        continúan si falla.
+  \item \textbf{Los badges no son principales.} Un mismo valor de badge se
+        entrega a dos procesos distintos, de modo que el único chequeo de
+        autorización real del sistema no puede distinguir quién pregunta. Peor:
+        dos tenedores poseen a la vez una capability con badge y otra sin badge
+        al mismo endpoint, así que pueden \emph{elegir} qué badge observa el
+        receptor. De siete macros de badge definidas, una se aplica y se
+        compara; dos no se aplican nunca; tres se aplican y nunca se comparan.
+  \item \textbf{El framebuffer es RW de los dos lados.} El orquestador tiene el
+        directorio de páginas del compositor con \texttt{AllRights}: es el
+        poder de mapear, no un mapeo. Para los pools de memoria compartida
+        respeta la disciplina productor-RW/consumidor-RO por convención propia,
+        no por restricción de capability ---y para el framebuffer de scanout no
+        la respeta: lo copia y lo mapea con \texttt{AllRights}. Es el único
+        conjunto de marcos del árbol que es RW de ambos lados.
+  \item \textbf{Los dos cargadores de ELF no coinciden sobre W\^{}X.} El camino
+        dinámico reserva cada segmento cargable con \texttt{AllRights}, de modo
+        que el texto de un PIE dinámico es escribible al cargarse y W\^{}X queda
+        delegado al enlazador dinámico del atacante. El camino estático deriva
+        los permisos de las banderas del programa y no tiene el agujero.
+  \item \textbf{El desarme de arena pesada retorna antes del barrido.} Revocar
+        el untyped de una arena elimina sólo los objetos retipados desde ella;
+        las capabilities que no son sus hijas sobreviven, y por eso el camino
+        liviano barre su rango de ranuras. El camino pesado retorna antes de ese
+        barrido y devuelve las ranuras con una operación que sólo las empuja a
+        una lista libre sin borrar la capability que puedan contener.
+\end{itemize}
+
+\section{Seis invariantes que una máquina puede sostener}
+\label{sec:gates}
+
+Seis de los ocho hallazgos son decidibles por sintaxis pura sobre sitios de
+llamada literales. Los proponemos como chequeos de compilación:
+
+\begin{enumerate}[label=\textbf{I\arabic*.}]
+  \item Toda copia de capability entre dominios usa permisos de sólo lectura, y
+        el mapeo que la sigue coincide.
+  \item El conjunto de archivos que delegan es exactamente
+        \{raíz, bootstrap, lanzamiento nativo\}, y el de escrituras directas en
+        CNode ajeno exactamente dos sitios.
+  \item Toda macro de badge se aplica en un \emph{mint} y se compara en su
+        receptor.
+  \item Cada valor de badge tiene exactamente un proceso destino, y cada par
+        (proceso, endpoint) aparece una sola vez.
+  \item Los tres sitios que fijan la bandera de ABI terminan la inicialización
+        si falla, en vez de continuar.
+  \item No hay retorno temprano entre la revocación de la arena y el barrido de
+        ranuras.
+\end{enumerate}
+
+La forma de estos chequeos importa tanto como su contenido. Un gate que falle
+sólo hacia adelante ---que detecte una violación nueva pero no una entrada
+obsoleta--- degenera en una lista que se lee como diligencia y no lo es. En este
+proyecto el gate de documentación ya falla en ambas direcciones por esa razón.
+
+\section{Amenazas a la validez}
+
+\textbf{Lectura, no ejecución.} Ya declarado en el método. El grafo describe el
+código, no una traza.
+
+\textbf{Un hallazgo no medido es una hipótesis.} De los ocho, siete se
+verificaron releyendo el código y uno ---la composición de los dos primeros---
+es una inferencia sobre dos hechos verificados, no una explotación demostrada.
+Lo marcamos como tal.
+
+\textbf{El inventario es de un momento.} El árbol cambia. Ésa es precisamente la
+razón de la sección~\ref{sec:gates}: un inventario sin chequeo mecánico caduca
+en silencio, que es el modo de falla que este paper existe para señalar.
+
+\section{Conclusión}
+
+La invariante que sostiene el confinamiento de sotOs se cumple, y se cumple con
+más fuerza de lo que estaba escrito. Ese resultado tiene valor sólo porque ahora
+está escrito: antes del inventario, la única manera de conocerla era haber leído
+un archivo en particular, y la manera en que se descubrió fue rompiéndola.
+
+Las ocho divergencias no invalidan la arquitectura; muestran que un sistema de
+capabilities no hereda su propiedad de confinamiento del kernel, sino de cómo
+cada delegación se escribe y se mantiene. Seis de ellas pueden dejar de depender
+de que alguien vuelva a leer el árbol.
+
+\begin{thebibliography}{9}\small
+\bibitem{sel4} Klein, G. et al. \emph{seL4: Formal Verification of an OS
+  Kernel}. SOSP, 2009.
+\bibitem{l4} Elphinstone, K. y Heiser, G. \emph{From L3 to seL4: What Have We
+  Learnt in 20 Years of L4 Microkernels?} SOSP, 2013.
+\bibitem{spitzner} Spitzner, L. \emph{Honeypots: Tracking Hackers}.
+  Addison-Wesley, 2002.
+\bibitem{provos} Provos, N. \emph{A Virtual Honeypot Framework}. USENIX
+  Security, 2004.
+\bibitem{holz} Holz, T. y Raynal, F. \emph{Detecting Honeypots and Other
+  Suspicious Environments}. IEEE Information Assurance Workshop, 2005.
+\end{thebibliography}
+
+\end{document}

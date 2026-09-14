@@ -1,0 +1,408 @@
+\documentclass[11pt,a4paper]{article}
+\newcommand{\seriename}{sotOs · Sistema III · La superficie de engaño}
+\input{sotos-common}
+
+\title{\Large Diseñar hacia atrás desde la medida:\\
+la superficie de engaño de red de sotOs,\\
+y dónde se termina la profundidad}
+\author{Lucas Sotomayor}
+\date{Agosto de 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{resumenes}
+\noindent\textbf{Abstract.} The component an attacker reaches first in sotOs is
+a synthetic responder that serves SSH, HTTP and TLS. We show that it is designed
+\emph{backwards from the fingerprint}: the server's four SSH algorithm lists are
+copied byte for byte from OpenSSH 9.7 so that the HASSH digest matches
+(\texttt{e42184b0\ldots}, which we recomputed from the literals), the HTTP face
+reproduces nginx down to the way nginx derives its ETag, and the TLS ServerHello
+is frozen against a real nginx by a host test. The design principle is sharper
+than ``imitate everything'': where the fingerprint does not look, the system
+tells the truth --- the one algorithm list not copied is the one that is not a
+HASSH input, and it advertises only what the responder can actually sign. We
+then report where the depth stops, because that is what a paper owes: ciphers
+that are advertised but not wired, forty-eight abort paths where a real sshd
+would send a disconnect reason and this one closes the socket silently, TLS
+parity that ends at the ServerHello with no session tickets and no close
+notify, and a fixed \texttt{Date} header chosen as a certain tell over a
+drifting one. We close with a tension we find genuinely instructive: the
+canonical fix for the responder's lossy input ring would require the least
+trusted component to write into the ring it reads, and the project refused it
+--- not as an oversight to route around, but as the confinement doing its job.
+
+\smallskip
+\noindent\textbf{Keywords:} deception, honeypot fingerprinting, HASSH, JA3S,
+SSH, TLS, protocol fidelity, trust boundary.
+
+\smallskip
+\noindent\textbf{Resumen.} El componente que un atacante toca primero en sotOs
+es un respondedor sintético que sirve SSH, HTTP y TLS. Mostramos que está
+diseñado \emph{hacia atrás desde el fingerprint}: las cuatro listas de
+algoritmos SSH del servidor se copian byte a byte de OpenSSH 9.7 para que el
+resumen HASSH coincida (\texttt{e42184b0\ldots}, que recomputamos desde los
+literales), la cara HTTP reproduce nginx hasta en la forma en que nginx deriva
+su ETag, y el ServerHello de TLS está congelado contra un nginx real por un test
+de host. El principio de diseño es más filoso que «imitar todo»: donde el
+fingerprint no mira, el sistema dice la verdad ---la única lista de algoritmos
+que no se copia es la que no entra en el HASSH, y anuncia sólo lo que el
+respondedor puede firmar de verdad. Reportamos después dónde se termina la
+profundidad, porque es lo que un paper debe: cifrados anunciados y no cableados,
+cuarenta y ocho caminos de aborto donde un sshd real mandaría un motivo de
+desconexión y éste cierra el socket en silencio, una paridad TLS que termina en
+el ServerHello sin tickets de sesión ni aviso de cierre, y una cabecera
+\texttt{Date} fija elegida como delación cierta por encima de una que derive a
+la vista. Cerramos con una tensión que nos parece genuinamente instructiva: el
+arreglo canónico para el anillo de entrada con pérdida exigiría que el
+componente menos confiable escriba en el anillo que lee, y el proyecto lo
+rechazó ---no como un descuido que rodear, sino como el confinamiento haciendo
+su trabajo.
+
+\smallskip
+\noindent\textbf{Palabras clave:} engaño, fingerprinting de honeypots, HASSH,
+JA3S, SSH, TLS, fidelidad de protocolo, frontera de confianza.
+\end{resumenes}
+
+\section{Introducción: qué mide realmente un fingerprinter}
+
+Un honeypot no se descubre porque alguien lo mire y le parezca raro. Se descubre
+porque una herramienta calcula un valor y ese valor no coincide con nada, o
+coincide con otros mil sistemas.
+
+Las herramientas de reconocimiento resumen un servicio en un hash: HASSH toma
+las listas de algoritmos que anuncia un servidor SSH, JA3S y JA4S hacen lo
+propio con el \emph{ServerHello} de TLS. Un fingerprinter de HTTP recompone un
+ETag desde la fecha y el tamaño y compara. La consecuencia práctica es que la
+credibilidad de un señuelo no se juega en el aspecto general sino en un puñado de
+bytes muy concretos.
+
+El respondedor de sotOs está construido sobre esa observación. Este paper lo
+describe y ---sobre todo--- dice hasta dónde llega.
+
+\paragraph{Método.} Como en el resto de la serie de sistema, lo que sigue es
+descripción de diseño respaldada por \archivo{archivo:línea}. Una cifra la
+verificamos de forma independiente y lo indicamos donde aparece.
+
+\section{Diseñar hacia atrás desde la medida}
+
+\subsection{El HASSH, byte a byte}
+
+Las cuatro listas que entran en el HASSH del servidor ---intercambio de claves,
+cifrados, MACs y compresión--- se copian literalmente de OpenSSH 9.7 tal como lo
+empaqueta Alpine 3.20, que es la distribución que la persona sintética dice ser.
+El banner declarado es el de esa versión exacta.
+
+\medido{Recomputamos el resumen desde los literales del archivo y coincide:}
+\texttt{e42184b06d45385a906f0803d04c83da}. No es una afirmación del comentario:
+es reproducible desde el fuente.
+
+\subsection{La lista que no se copia, y por qué es la mejor decisión del sistema}
+
+De las listas que anuncia el servidor hay \emph{una} que no viene de OpenSSH: la
+de claves de host. El respondedor anuncia sólo \texttt{rsa-sha2-512} y
+\texttt{rsa-sha2-256}.
+
+La razón está escrita y es exactamente la correcta: esa lista \textbf{no es una
+entrada del HASSH}. Donde el fingerprint no mira, el sistema dice la verdad de
+lo que puede hacer, en vez de anunciar curvas que no sabe firmar y fallar más
+adelante.
+
+Nos parece la decisión más instructiva del subsistema porque enuncia el
+principio general: \emph{imitar donde se mide, ser honesto donde no}. Imitar todo
+es más caro y menos robusto, porque cada imitación sin implementación detrás es
+una promesa que alguien puede cobrar.
+
+\subsection{nginx hasta el ETag}
+
+La cara HTTP sirve el \texttt{index.html} de nginx byte a byte, incluido el
+bloque de esquema de color que sólo aparece en versiones recientes, con 404
+propio de nginx, \texttt{HEAD} con cabeceras idénticas y sin cuerpo, y 400 para
+una línea de petición malformada.
+
+El ETag se deriva \emph{como lo deriva nginx}: la marca de tiempo y el tamaño en
+hexadecimal. \medido{Verificamos la aritmética: el tamaño declarado corresponde
+exactamente a la longitud del literal servido}, y un test de host lo congela.
+
+El archivo enumera los cuatro delatores que tenía la versión anterior y anota lo
+que costaba cada uno: \texttt{HEAD} sin implementar, respuesta 200 para
+cualquier ruta, un cuerpo escrito a mano sin la línea que un fingerprinter busca,
+y contenido estático sin las cabeceras de validación. Cada uno se encontraba
+«con una sola petición».
+
+\subsection{TLS: paridad congelada por un test}
+
+El \emph{ServerHello} se compara contra el de un nginx real y el JA3S y el JA4S
+quedan clavados por un test. Es la forma correcta de sostener una propiedad de
+fingerprint: no como una afirmación en un comentario sino como algo que falla al
+compilar si alguien la rompe.
+
+\section{Identidad por instalación}
+
+Hay un delator que ninguna imitación de protocolo arregla: \emph{ser todos
+iguales}.
+
+Las credenciales débiles, la identidad TLS y el nombre de la persona se generan
+\textbf{por instalación}, y la compilación emite una advertencia si se cae al
+valor de respaldo. Los argumentos escritos son los correctos y vale citarlos:
+
+\begin{quote}\small
+«Una lista fija es en sí misma un fingerprint en cuanto alguien haya visto un
+sotOs: las mismas contraseñas abren toda instalación.»
+
+«Cada clon de este repositorio que compile sin generar identidad sirve la misma
+clave pública y el mismo CN, lo que significa que una sola consulta a un
+buscador de servicios enumera y correlaciona todas esas instancias ---un
+identificador globalmente único en un sistema cuyo valor entero es no llamar la
+atención.»
+\end{quote}
+
+\paragraph{Y un nombre que hubo que retirar.} El certificado servía un nombre
+común propio del proyecto. Se conservaba con tres justificaciones ---que no
+entraba en los hashes de TLS, que no rompía las pruebas, que vivía sólo en el
+código de TLS--- y las tres resultaron falsas: el mismo nombre aparecía como
+cuerpo HTTP en texto plano en un camino de respuesta. El costo era inmediato: un
+cliente de línea de comandos imprimía el nombre \emph{antes} de cualquier dato de
+aplicación.
+
+Es un buen recordatorio de que un delator no necesita ser sutil para sobrevivir
+mucho tiempo: le alcanza con que nadie haya mirado desde afuera.
+
+\section{Fallar cerrado: «ningún honeypot es mejor que uno fingerprintable»}
+
+La decisión más fuerte del subsistema es sobre entropía.
+
+Si el orquestador no puede entregar material de semilla respaldado por hardware,
+el respondedor \textbf{no sirve} SSH ni TLS. La cara HTTP en texto plano sigue
+atendiendo, porque no cifra nada. La frase del encabezado es la tesis entera del
+componente: \emph{un flujo de claves de baja entropía es en sí mismo un
+fingerprint de sotOs, lo que derrota el engaño que el resto de este directorio
+existe para construir}.
+
+Más agudo todavía es qué hace la función de relleno de claves si le piden
+material sin semilla: \textbf{se cuelga} en un bucle de cesión, en vez de
+devolver algo. La razón está escrita y es difícil de mejorar:
+
+\begin{quote}\small
+«No hay valor seguro que devolver ---devolver ceros, un contador o jitter del
+contador de ciclos es precisamente la falla que este archivo se reescribió para
+eliminar, y fallaría en SILENCIO. Mejor detenerse: un respondedor colgado es un
+fallo visible y diagnosticable; un escalar X25519 predecible no lo es.»
+\end{quote}
+
+Es la misma familia de razonamiento que atraviesa toda esta serie ---una falla
+ruidosa es preferible a una silenciosa--- aplicada al lugar donde más importa.
+
+\paragraph{El costo, que el propio subsistema declara.} El respondedor arranca
+antes de que el orquestador tenga su pool de entropía, así que en arranque frío
+hay una ventana en la que la caja contesta HTTP pero no SSH ni HTTPS. Eso es, en
+sí mismo, una firma temporal. \medido{No está medida.}
+
+\section{La autenticación como narrativa}
+
+Un honeypot tiene que dejar entrar al atacante. Cómo lo deja entrar es una
+decisión de credibilidad, y aquí está bien argumentada.
+
+El veredicto lo decide \textbf{la credencial}, no el número de intento: hay una
+tabla de contraseñas débiles y sólo un acierto abre la caja. El razonamiento
+descarta explícitamente las dos alternativas fáciles:
+
+\begin{quote}\small
+«Tres contraseñas equivocadas seguidas de un "bienvenido" no es algo que haga una
+caja real, y el conteo era constante, así que el patrón se leía de un vistazo.
+Aceptar todo en el primer intento falla la misma prueba todavía más rápido. Lo
+que sobrevive es la cosa que se está imitando: una caja cuya contraseña de root
+es débil. Acepta el acierto de diccionario y rechaza el resto ---y el rechazo es
+lo que hace creíble el éxito eventual.»
+\end{quote}
+
+Se completa con el límite de seis intentos de OpenSSH y el motivo de desconexión
+correcto al agotarse, porque «una caja que te deja adivinar para siempre es su
+propia delación». Y todo intento se \textbf{captura antes} de decidir: rechazar
+una credencial no cuesta forense.
+
+\section{Dónde se termina la profundidad}
+
+Un paper sobre un sistema de engaño que sólo enumere sus aciertos no sirve. Éstas
+son las costuras que el recorrido encontró.
+
+\begin{table}[h]
+\centering\small
+\caption{Fidelidad de fingerprint frente a profundidad de comportamiento.}
+\begin{tabular}{p{4.1cm}p{4.6cm}p{5.4cm}}
+\toprule
+Superficie & Lo que es exacto & Dónde para \\
+\midrule
+SSH · listas &
+Las cuatro del HASSH, byte a byte &
+Sólo 4 cifrados y 1 MAC están cableados. El resto es anunciado y no existe. \\[3pt]
+SSH · sesión &
+KEX real (incluido el híbrido post-cuántico), \emph{strict-KEX} contra Terrapin, canales, pty, \texttt{exec} &
+Sin rekey, sin \texttt{EXT\_INFO}, sin banner de autenticación, sólo contraseña. Cualquier tipo de canal se confirma sin comprobar. \\[3pt]
+SSH · cierre &
+El de intentos agotados manda el motivo correcto &
+Los otros 48 caminos de aborto cierran el socket en silencio. \\[3pt]
+TLS &
+\emph{ServerHello} congelado contra nginx por test &
+Extensiones cifradas vacías, sin tickets de sesión, sin aviso de cierre, sin alertas. \\[3pt]
+HTTP &
+Cuerpo, 404, \texttt{HEAD}, ETag derivado como nginx &
+\texttt{Date} es una cadena fija. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Tres merecen comentario.
+
+\paragraph{El fingerprint es perfecto y el comportamiento debajo no.} El HASSH
+obliga a anunciar la lista completa, y de esa lista sólo hay cuatro cifrados y un
+MAC implementados. La apuesta ---escrita--- es que los clientes reales prefieren
+un cifrado autenticado primero. Un cliente exótico negocia algo que el servidor
+no computa. Es una apuesta razonable y está declarada como tal, que es lo que
+corresponde.
+
+\paragraph{Cuarenta y ocho maneras de cerrar sin decir nada.} Un sshd real manda
+un motivo de desconexión antes de cerrar. Aquí sólo lo hace el camino
+deliberado. El proyecto lo reconoce en sus propias notas: cerrar el TCP en
+silencio \emph{es} un fingerprint.
+
+\paragraph{La cabecera \texttt{Date}.} El respondedor no tiene reloj calibrado.
+La elección fue una cadena fija, con el argumento de que inventar una desde un
+contador sin calibrar «cambiaría una delación cierta por un reloj que deriva
+visiblemente contra el del propio cliente». Preferir el delator conocido y
+declarado sobre el impredecible nos parece la decisión correcta, y es la clase de
+cosa que sólo se toma bien si está escrita.
+
+\section{La frontera de confianza gana contra el arreglo canónico}
+
+Cerramos con la tensión que más nos interesó, porque conecta este paper con el
+primero de la serie.
+
+El anillo por el que el orquestador le pasa datos al respondedor \textbf{pierde
+cuadros en silencio}: el productor escribe módulo el buffer y avanza su cursor
+sin comprobar si el consumidor se quedó atrás. El arreglo canónico de un anillo
+de un productor y un consumidor es que el consumidor publique su cursor de
+lectura en la cabecera compartida.
+
+Se construyó, y \textbf{rompió SSH por completo}.
+
+La causa es la invariante del Paper~I: todo anillo es lectura-escritura para su
+productor y \emph{sólo lectura} para su consumidor. Un consumidor que escriba en
+el anillo que lee se faltea. El campo destinado a publicar el cursor existía
+desde antes con un comentario prometiendo control de flujo y ningún código
+tocándolo: no meramente sin uso, sino \emph{inutilizable tal como estaba
+especificado}.
+
+La conclusión del autor es la que nos parece publicable:
+
+\begin{quote}\small
+«Eso no es un descuido que haya que rodear. Es el confinamiento haciendo su
+trabajo: net-synth es el lado menos confiable y no debe poder escribir en el
+anillo de orch.»
+\end{quote}
+
+La salida es publicar el cursor en el anillo del que el respondedor \emph{sí} es
+productor, que el orquestador mapea de sólo lectura. La mitad que detecta la
+pérdida está construida; la mitad que la consulta y declina, no.
+
+\subsection{Y el residuo no era la pérdida del anillo}
+
+Ese trabajo dejó un residuo conocido: una fracción pequeña de sesiones que
+saludan y nunca llegan a un shell, atribuida a la misma pérdida silenciosa. Una
+corrida de resistencia posterior, con la muestra que la estadística pedía,
+muestra que \medido{la atribución era incorrecta}.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lr}
+\toprule
+Sesiones servidas & 2400 \\
+Conexiones saludadas & 2407 \\
+Estancadas (saludan, nunca obtienen shell) & \textbf{6} · 0,249\,\% \\
+\midrule
+Estado final del anillo & \texttt{refused=0 · peer lost=0/0B} \\
+Abortos de SSH en toda la corrida & \textbf{0} \\
+Desalojos de ranura de sesión & \textbf{2359} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Tres lecturas, en orden de utilidad.
+
+\paragraph{La pérdida del anillo no es la causa.} El anillo terminó la corrida
+sin un solo cuadro perdido ni rechazado, y las sesiones se siguen estancando. El
+control de flujo funciona y el residuo persiste: son problemas distintos.
+
+\paragraph{La causa está en el log, y esta sección ya la nombró.} El registro
+dice \texttt{SSH slot pool full · reusing slot N (was conn=\ldots, phase=3)}
+\medido{2359 veces en 2400 sesiones}: a partir de la novena, cada conexión nueva
+se atiende desalojando una viva, y las seis estancadas aparecen a un lado o al
+otro de un desalojo. Es exactamente el defecto que describimos más arriba ---nada
+libera una ranura porque nada notifica el cierre--- confirmado por medición. El
+límite de concurrencia se convirtió en un límite de vida, y el arreglo honesto
+sigue siendo el que el propio proyecto declaró y no hizo.
+
+\paragraph{Y una clase entera de hipótesis queda descartada.} La instrumentación
+que hace que un aborto de SSH diga por qué murió no disparó \emph{ni una vez} en
+2400 sesiones. Los estancamientos no son un error de protocolo ni de
+criptografía. Es el valor de un registro que habla: excluir es más barato que
+confirmar.
+
+\medskip
+Sobre la magnitud conviene ser cuidadoso: 6 de 2407 es 0,249\,\% contra una
+línea base previa de 0,134\,\%, pero la probabilidad de observar seis o más a la
+tasa base es 0,109 y la base cae dentro del intervalo de la nueva.
+\medido{No sostenemos que la tasa haya empeorado}; sostenemos que persiste y que
+ahora tiene nombre.
+
+\section{Amenazas a la validez}
+
+\textbf{Descripción, no experimento, con una excepción.} Salvo el HASSH y la
+aritmética del ETag, que recomputamos, ninguna cifra de la descripción se
+obtuvo ejecutando el sistema. La excepción es la corrida de resistencia de la
+sección anterior, que \emph{sí} es una medición: 2400 sesiones sobre una imagen
+identificada, con la cuenta de estancamientos acotada por el contador del arnés
+y no por el registro de consola ---precaución necesaria, porque las líneas
+partidas del serial ya inventaron conexiones inexistentes en cuentas
+anteriores. La atribución de los seis estancamientos al desalojo de ranuras es
+una correlación fuerte (los seis aparecen junto a un desalojo, y hay 2359
+desalojos en 2400 sesiones), no una demostración causal: no se instrumentó el
+camino para observar el estancamiento ocurrir.
+
+\textbf{Paridad afirmada, no auditada por nosotros.} Que el \emph{ServerHello}
+coincida con el de un nginx real lo sostiene un test del proyecto. No lo
+reprodujimos contra un nginx independiente.
+
+\textbf{Sin evaluación adversaria.} Ninguna de las decisiones de este paper se
+contrastó contra herramientas de detección de honeypots reales. Es la limitación
+más importante: un sistema diseñado hacia atrás desde el fingerprint debería
+medirse con las herramientas que calculan ese fingerprint, y aquí sólo se
+describe el diseño.
+
+\section{Conclusión}
+
+La superficie de engaño de sotOs está construida sobre una idea correcta y poco
+habitual: \emph{no imitar todo, sino imitar exactamente donde se mide y decir la
+verdad donde no}. La lista de claves de host que no se copia es la mejor
+expresión de ese principio, y el fallo cerrado por entropía ---colgarse antes que
+entregar una clave predecible--- su aplicación más severa.
+
+La profundidad, en cambio, se termina en lugares concretos y en su mayoría
+declarados: cifrados anunciados sin cablear, cierres sin motivo, paridad TLS que
+no llega a los tickets, un reloj que no existe. Ninguno es fatal por separado;
+juntos definen la superficie real de detección, y ése ---no la elegancia de la
+imitación--- es el número que un trabajo futuro debería medir.
+
+\begin{thebibliography}{9}\small
+\bibitem{holz} Holz, T. y Raynal, F. \emph{Detecting Honeypots and Other
+  Suspicious Environments}. IEEE Information Assurance Workshop, 2005.
+\bibitem{provos} Provos, N. \emph{A Virtual Honeypot Framework}. USENIX
+  Security, 2004.
+\bibitem{spitzner} Spitzner, L. \emph{Honeypots: Tracking Hackers}.
+  Addison-Wesley, 2002.
+\bibitem{sel4} Klein, G. et al. \emph{seL4: Formal Verification of an OS
+  Kernel}. SOSP, 2009.
+\end{thebibliography}
+
+\end{document}

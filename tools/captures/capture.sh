@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # capture.sh — drive a REAL boot and record the attacker-vs-operator split panes,
-# so the representative SVG/PNG figures in docs/captures/ can be replaced with
+# so the representative SVG/PNG figures in docs/assets/captures/ can be replaced with
 # authentic captures.  Two scenarios, mirroring the figures:
 #
 #   ./capture.sh inhost   Scenario A · in-host payload (agent_deception.py)
@@ -37,7 +37,7 @@ inhost() {
   note "Scenario A · in-host payload.  Serial → $LOG"
   note "LEFT = sotos shell (attacker) · RIGHT = operator ground truth"
   REC=""
-  if have asciinema; then REC="asciinema rec -q -c 'tmux attach -t $SESS' docs/captures/scenario-A.cast"; fi
+  if have asciinema; then REC="asciinema rec -q -c 'tmux attach -t $SESS' docs/assets/captures/scenario-A.cast"; fi
 
   tmux kill-session -t "$SESS" 2>/dev/null || true
   # LEFT: boot piped through tee so the operator pane can tail it
@@ -80,10 +80,10 @@ recon() {
   note "── operator forensic graph from the captured serial ──"
   if [ -f "$LOG" ]; then
     python3 tools/sottrace_netgraph.py "$LOG" && \
-      mv -f sottrace.netgraph.dot docs/captures/ 2>/dev/null || true
-    python3 tools/captures/render_netgraph.py docs/captures/sottrace.netgraph.dot \
-      docs/captures/sottrace-netgraph.svg
-    note "wrote docs/captures/sottrace-netgraph.svg (render to PNG: see README)"
+      mv -f sottrace.netgraph.dot docs/assets/captures/ 2>/dev/null || true
+    python3 tools/captures/render_netgraph.py docs/assets/captures/sottrace.netgraph.dot \
+      docs/assets/captures/sottrace-netgraph.svg
+    note "wrote docs/assets/captures/sottrace-netgraph.svg (render to PNG: see README)"
   else
     note "no serial at $LOG yet — boot + tee first, then re-run 'recon'"
   fi

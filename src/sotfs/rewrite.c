@@ -12,6 +12,7 @@
 
 #include <sotfs/graph.h>
 #include <sotfs/rewrite.h>
+#include <sotfs/blkdev.h>   /* sotfs_blk_free · el borrado tiene que soltar el bloque */
 #include <sotos/string.h>
 #include <stddef.h>
 #include <string.h>
@@ -213,6 +214,72 @@ sotfs_rewrite_unlink(sotfs_graph_t *g, int parent_id, const char *name)
     return SOTFS_OK;
 }
 
+/* ── sotfs_rewrite_mkdir_p ───────────────────────────────────────────── */
+
+int
+sotfs_rewrite_mkdir_p(sotfs_graph_t *g, const char *abspath, uint32_t mode)
+{
+    char prefix[SOTFS_MAX_NAME * 4];
+    size_t plen;
+    int cur;
+    const char *tail = NULL;   /* start of the LAST component · gets `mode` */
+
+    if (g == NULL || abspath == NULL || abspath[0] != '/') return 0;
+
+    cur      = g->root_id;
+    prefix[0] = '/';
+    prefix[1] = '\0';
+    plen      = 1;
+
+    for (const char *p = abspath; *p; ) {
+        const char *start;
+        size_t n;
+
+        while (*p == '/') p++;
+        if (!*p) break;
+        start = p;
+        while (*p && *p != '/') p++;
+        n = (size_t)(p - start);
+        if (n == 0)                 continue;
+        if (n >= SOTFS_MAX_NAME)    return 0;   /* component too long */
+
+        /* Grow the prefix and resolve it, rather than reading the edge's child
+         * id directly.  Depths here are 2-4, so the repeated walk costs nothing,
+         * and resolve_path is the same function every other caller trusts to say
+         * what a path means -- reimplementing that lookup is how two answers to
+         * "does this path exist" start to disagree. */
+        {
+            size_t need = plen + (plen > 1 ? 1 : 0) + n;
+            if (need >= sizeof(prefix)) return 0;
+            if (plen > 1) prefix[plen++] = '/';
+            for (size_t i = 0; i < n; i++) prefix[plen + i] = start[i];
+            plen += n;
+            prefix[plen] = '\0';
+        }
+
+        int id = sotfs_resolve_path(g, prefix);
+        if (id == 0) {
+            char comp[SOTFS_MAX_NAME];
+            for (size_t i = 0; i < n; i++) comp[i] = start[i];
+            comp[n] = '\0';
+            /* The last component is the one the caller named, so it gets the
+             * requested mode; everything above it is scaffolding at 0755. `p`
+             * has already been advanced past this component, so *p == '\0'
+             * (possibly after trailing slashes) identifies the tail. */
+            {
+                const char *q = p;
+                while (*q == '/') q++;
+                tail = (*q == '\0') ? start : NULL;
+            }
+            id = sotfs_rewrite_mkdir(g, cur, comp,
+                                     (tail && mode) ? mode : 0755u);
+            if (id <= 0) return 0;
+        }
+        cur = id;
+    }
+    return cur;
+}
+
 /* Free a file inode + all its blocks.  Shared by unlink (nlink==0, no open fd)
  * and sotfs_inode_close (last close of an orphan).  Idempotent on an already-
  * free inode. */
@@ -221,8 +288,28 @@ void sotfs_free_file_storage(sotfs_graph_t *g, int file_id)
     int slot = _inode_slot(file_id);
     if (slot < 0 || g->inodes[slot].id == 0) return;
     for (int i = 0; i < SOTFS_MAX_BLOCKS; i++) {
-        if (g->blocks[i].id != 0 && g->blocks[i].file_id == file_id)
+        if (g->blocks[i].id != 0 && g->blocks[i].file_id == file_id) {
+            /* RELEASE THE DISK BLOCK, not just the mapping slot.
+             *
+             * This loop cleared the in-memory mapping and threw disk_blk away,
+             * so the allocation bit stayed set forever. A leak, not corruption
+             * -- no block in use is ever marked free -- but a permanent one:
+             * the data heap only ever shrinks, and a guest that writes and
+             * deletes in a loop eventually cannot write at all. A real Linux
+             * does not run out of disk because you deleted things.
+             *
+             * And it was the common path, not an edge case. sotfs_blk_free has
+             * exactly ONE caller in the tree (sotfs_free_block in graph.c), and
+             * that has exactly ONE caller (the SSH session reap on disconnect).
+             * Everything else -- rm at tier 0, rm inside a session, every
+             * O_TRUNC, every delete-on-last-close -- arrives HERE.
+             *
+             * sotfs_blk_free is a no-op on 0 or out-of-range, so an unbacked
+             * (store-down) block frees cleanly too. Same line and same reason as
+             * sotfs_free_block, which already carries this comment. */
+            sotfs_blk_free(g->blocks[i].disk_blk);
             memset(&g->blocks[i], 0, sizeof(sotfs_block_t));
+        }
     }
     sotfs_free_inode(g, file_id);
 }

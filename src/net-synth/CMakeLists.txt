@@ -6,10 +6,20 @@ add_executable(sotOs-net-synth main.c response_profiles.c tls_rng.c tls_selftest
 # the vendored sntrup761.c is gated by USE_SNTRUP761X25519 (OpenSSH's #ifdef)
 set_source_files_properties(sntrup761/sntrup761.c PROPERTIES COMPILE_DEFINITIONS USE_SNTRUP761X25519)
 
+# Per-installation TLS identity (scripts/gen-tls-identity.sh).  When present it
+# takes precedence over the committed fixture in include/net-synth/tls_cert.h.
+if(EXISTS "${CMAKE_SOURCE_DIR}/external/tls_identity.h")
+    target_compile_definitions(sotOs-net-synth PRIVATE SOTOS_TLS_IDENTITY_GENERATED)
+    message(STATUS "net-synth: using per-installation TLS identity")
+else()
+    message(WARNING "net-synth: no external/tls_identity.h · falling back to the COMMITTED TLS fixture (shared key). Run scripts/gen-tls-identity.sh")
+endif()
+
 target_include_directories(sotOs-net-synth PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/external/bearssl/inc)
+    ${CMAKE_SOURCE_DIR}/external/bearssl/inc
+    ${CMAKE_SOURCE_DIR}/external)   # per-installation tls_identity.h lives here
 
 target_link_libraries(sotOs-net-synth
     sotos-string
@@ -19,3 +29,17 @@ target_link_libraries(sotOs-net-synth
     sel4debug
     utils
     bearssl)
+
+# Per-installation SSH credentials (scripts/gen-ssh-creds.sh).  CONFIGURE_DEPENDS
+# for the same reason the persona identity has it: without a mention in the
+# dependency graph the file can be created and ninja will skip the reconfigure,
+# so the operator believes the new credentials took while net-synth keeps
+# compiling the committed fallback.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${CMAKE_SOURCE_DIR}/external/sotos_creds.h")
+if(EXISTS "${CMAKE_SOURCE_DIR}/external/sotos_creds.h")
+    target_compile_definitions(sotOs-net-synth PRIVATE SOTOS_SSH_CREDS_GENERATED)
+    message(STATUS "net-synth: using per-installation SSH credentials")
+else()
+    message(WARNING "net-synth: no external/sotos_creds.h · falling back to the COMMITTED weak-credential list, which opens every other installation too. Run scripts/gen-ssh-creds.sh user:pass [...]")
+endif()

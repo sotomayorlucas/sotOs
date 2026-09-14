@@ -54,7 +54,7 @@ static void ring_push(uint8_t c){ int n=(g_rh+1)&255; if(n!=g_rt){ g_ring[g_rh]=
 static void raw_push(uint8_t code, int down){ int n=(g_qh+1)&255; if(n!=g_qt){ g_raw[g_qh]=(uint16_t)(code | (down?0x100:0)); g_qh=n; } }
 
 /* Raw keyboard event (keycode + press/release) for the Doom box (read via the
- * /dev/doomkbd LUCAS fd). Returns 0 + fills *code/*down, or -1 if none. */
+ * /dev/doomkbd LUCAS fd). Returns 0 + fills *code and *down, or -1 if none. */
 int kbd_raw_get(uint8_t *code, int *down){
     if (g_qt==g_qh) return -1;
     uint16_t v=g_raw[g_qt]; g_qt=(g_qt+1)&255;

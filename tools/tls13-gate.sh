@@ -87,7 +87,16 @@ QPID=$!
 # Wait for the inbound bridge to come up.
 ready=0
 for i in $(seq 1 60); do
-    if LC_ALL=C grep -qa "orch] inbound bytepipe ready" "$SLOG" 2>/dev/null; then ready=1; break; fi
+    # TEAR-TOLERANT.  Components write the UART one char at a time, so another
+    # writer lands inside this line and splits it -- observed as line 288 holding
+    # "orch] inbound bytepipe " with "ready" arriving three lines later.  A grep
+    # for the whole string then finds nothing, the wait times out, and the gate
+    # reports "inbound bridge never came up" about a bridge that came up fine.
+    # That was 2 of 3 runs, and it is the same defect that hid an [anomaly-ext]
+    # event and weakened the composite invariant (tools/serial-absent.py).
+    if LC_ALL=C grep -qa "inbound bytepipe ready" "$SLOG" 2>/dev/null ||
+       LC_ALL=C grep -a -A3 "inbound bytepipe" "$SLOG" 2>/dev/null | grep -qa "ready"
+    then ready=1; break; fi
     if ! kill -0 $QPID 2>/dev/null; then break; fi
     sleep 1
 done
@@ -180,8 +189,21 @@ else
 fi
 
 # (2) TLS 1.2 fallback (banner + body on stdout = /tmp/c12.log) -------------
-if has /tmp/c12.log "TLSv1.2" && has /tmp/c12.log "ECDHE-RSA-AES128-GCM-SHA256"; then
-    echo "PASS · TLS 1.2 fallback to mine2g (TLSv1.2 · ECDHE-RSA-AES128-GCM-SHA256)"
+# Pin the SHAPE, not one suite.  This used to require exactly
+# ECDHE-RSA-AES128-GCM-SHA256 and failed as "TLS 1.2 fallback broken" against a
+# server that negotiates ECDHE-RSA-AES256-GCM-SHA384 -- a STRONGER suite, and a
+# correct one: which of the two is chosen depends on the CLIENT's preference
+# order, so the pin was really asserting the host's OpenSSL version. It broke on
+# OpenSSL 3.5.7 while TLS 1.2 worked the whole time (HTTP/1.1 200 OK, nginx body,
+# `inbound TLS handshake complete` in the serial log).
+#
+# What actually has to hold: the fallback lands on 1.2, with an ECDHE-RSA AEAD
+# suite a real nginx would offer, and serves the response_profile body. Exact
+# JA3S/JA4S byte-pinning is the ε4 leg's job and stays exact there.
+if has /tmp/c12.log "TLSv1.2" &&
+   LC_ALL=C grep -qaE "Cipher +is +ECDHE-RSA-AES(128|256)-GCM-SHA(256|384)" /tmp/c12.log &&
+   has /tmp/c12.log "nginx"; then
+    echo "PASS · TLS 1.2 fallback to mine2g ($(LC_ALL=C grep -aoE 'ECDHE-RSA-AES[0-9]+-GCM-SHA[0-9]+' /tmp/c12.log | head -1) · nginx body)"
     LC_ALL=C grep -aE "Protocol *:|Cipher *:|New, TLSv" /tmp/c12.log | sed 's/^/        /'
 else
     echo "FAIL · TLS 1.2 fallback broken"; fail=1
@@ -293,10 +315,15 @@ else
 fi
 LC_ALL=C grep -aoE "inbound TLS1.3 · conn=[0-9]+ in=[0-9]+ out=[0-9]+ suite=0x[0-9a-fA-F]+" "$SLOG" \
     | sort -u | sed 's/^/        /'
-if [ "$(LC_ALL=C grep -ac 'Invocation of invalid cap\|root server abort' "$SLOG")" -eq 0 ]; then
-    echo "PASS · no cap fault / abort"
-else
+# A zero from grep is not an absence -- the UART tears lines mid-write, so the
+# string could be present and unfindable.  Prove it, and keep "cannot prove"
+# apart from "found it".
+if python3 tools/serial-absent.py "$SLOG" 'Invocation of invalid cap' 'root server abort' >/dev/null 2>&1; then
+    echo "PASS · no cap fault / abort [proven]"
+elif LC_ALL=C grep -qa 'Invocation of invalid cap\|root server abort' "$SLOG"; then
     echo "FAIL · fault/abort in serial"; fail=1
+else
+    echo "FAIL · INCONCLUSIVE — log torn where a fault string could hide"; fail=1
 fi
 
 # === ε4 FINGERPRINT LEG ====================================================

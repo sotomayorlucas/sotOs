@@ -521,7 +521,14 @@ declare -a CHECKS=(
   # C2 #10 · display_pid is deterministic-by-design (fixed seed, keyed on
   # synthetic_pid) · these exact values prove reproducibility in a single boot ·
   # ASLR/entropy stream untouched (separate PRNG).
-  "PIDRAND·deterministic:\\[pidrand\\] selftest · display\\(1\\)=43465 display\\(2\\)=5110"
+  # PIDRAND · se afirma la PROPIEDAD, no los valores.
+  #
+  # Antes decia display(1)=43465 display(2)=5110, o sea que el gate
+  # verificaba que los pids fueran los mismos en toda instalacion de sotOs
+  # -- que es exactamente el fingerprint que se vino a sacar (known-gaps 9v).
+  # Lo que tiene que seguir siendo cierto es que las 8 ranuras den 8 valores
+  # distintos y en rango, porque de eso depende el mapa inverso.
+  "PIDRAND·inyectivo:\\[pidrand\\] selftest · 8/8 distintos · 0 fuera de rango"
   # Clean poweroff · unattended boot persists state (WAL checkpoint+flush) then
   # powers off the QEMU VM via ACPI S5 (the VM exits before the 120s timeout).
   "POWEROFF·checkpoint:\\[orch\\] POWEROFF · WAL checkpoint\\+flush"

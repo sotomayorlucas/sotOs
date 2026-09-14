@@ -37,6 +37,11 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # suspicion score across T1/T2 (cred + writes + unlink burst) ·
     # always-on regression proof of the anomaly PR 1-5 scoring engine.
     "${ANOMALY_TEST_BIN}"
+    # sotFS-θ · fixture de ransomware destructivo · arma un directorio de
+    # documentos con gemelos .enc y despues drena los originales, que es la
+    # firma que busca la Regla 1 (drenaje). No escribe un solo byte: un write
+    # le da score al motor de anomalia y CERO al detector de curvatura.
+    "${RANSOM_DEMO_BIN}"
     # SP1 PR 4 · writable-executable-memory test fixture · proves a TRUSTED
     # sotbox can execute memory it mapped RWX (the gating capability for the
     # in-OS C compiler's code generation).  Always-on regression proof of the
@@ -77,6 +82,13 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # /proc/self/status's TracerPid + getppid and prints an invisible=YES/NO
     # verdict · drives the black-box anti-ptrace invisibility cert.
     "${LUCAS_ANTIDBG_BIN}"
+    # Kernel-surface capture probe (basename privop_probe.bin) · a static ELF
+    # that calls init_module / mount / chroot / bpf / keyctl / sethostname /
+    # reboot and prints each return.  handlers_abi.c has had a capture handler
+    # for every one of these for a long time, but nothing in the tree ever
+    # called them, so that whole tier was unexercised — and it raised no
+    # anomaly or sotGuard event at all.  This drives both.
+    "${LUCAS_PRIVOP_BIN}"
     # vDSO arc · Task 5 · F1 · boot probe: parses the mapped vDSO ELF manually
     # (Ehdr→PT_LOAD→load_bias→PT_DYNAMIC→DT_SYMTAB/HASH/GNU_HASH), resolves
     # __vdso_clock_gettime by name, calls it for CLOCK_MONOTONIC + CLOCK_REALTIME,
@@ -103,7 +115,7 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     #    [mcap-probe] … / DONE.  The capped reclaim end shows in [munmap] …
     # SEPARATE boxes (#3 and #4 both work the 0x40000000 region · must not share a
     # vspace).  Driven (operator-only · not in demo_commands) by
-    # tools/mmap-leak-gate.sh.  Basenames resolved by spawn_load_elf.
+    # tools/mmap-leak-gate.sh.  Basenames resolved by orch_program_load.
     "${CMAKE_SOURCE_DIR}/tools/eval/leak-probe/leak_probe.bin"
     "${CMAKE_SOURCE_DIR}/tools/eval/leak-probe/mcap_probe.bin"
     #  · vspace_probe.bin (#6): >512 scattered MAP_FIXED regions → client-vspace
@@ -115,13 +127,13 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # Performance benchmarks · spawned via ORCH_OP_SPAWN_BENCH.  micro_baseline
     # gets orch's badged 0xA003 STO EP (ping); the three STO-session harnesses
     # each get a distinct per-bench badge minted from the unbadged listen EP.
-    # CPIO entry basenames resolved by spawn_load_elf as "sotOs-bench_<name>".
+    # CPIO entry basenames resolved by orch_program_load as "sotOs-bench_<name>".
     "$<TARGET_FILE:sotOs-bench_baseline>"
     "$<TARGET_FILE:sotOs-bench_sto_ops>"
     "$<TARGET_FILE:sotOs-bench_throughput>"
     "$<TARGET_FILE:sotOs-bench_sweep_cost>")
     # SP2 PR4 · TCC migrated out of orch's CPIO into the sotfs binstore region.
-    # tcc.bin is now resolved at runtime via spawn_load_elf (binstore-first), so
+    # tcc.bin is now resolved at runtime via orch_program_load (binstore-first), so
     # the CPIO copy is removed to drop ~414 KiB from orch.elf.
 # L11-β-2 · CPython 3.12 static (24 MiB) embedded · pair this with the
 # ALLOCATOR_STATIC_POOL_SIZE bump in src/root/bootstrap.c to handle the
@@ -141,6 +153,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${STAGE7_DEMO_BIN}"
             "${SYSCALL_TEST_BIN}"
             "${ANOMALY_TEST_BIN}"
+            "${RANSOM_DEMO_BIN}"
             "${EXECMAP_TEST_BIN}"
             "${TLS_PROBE_BIN}"
             "${WAYLAND_CONNECT_BIN}"
@@ -156,6 +169,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_FORK_BOMB_BIN}"
             "${LUCAS_ANTIDBG_BIN}"
+            "${LUCAS_PRIVOP_BIN}"
             "$<TARGET_FILE:sotOs-bench_baseline>"
             "$<TARGET_FILE:sotOs-bench_sto_ops>"
             "$<TARGET_FILE:sotOs-bench_throughput>"
@@ -188,7 +202,53 @@ add_custom_command(
     COMMENT "Embed vdso.so into orch (vdso_blob.o · .incbin)"
 )
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c canary_screenshot.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c fs_gate_selftest.c lwip_egress.c serial_aux.c vdso_map.c orch_archive.o vdso_blob.o
+add_executable(sotOs-lucas-orch
+    main.c
+    operator_fs.c
+    program_image.c
+    launch_pool.c
+    anomaly_log.c
+    procd_events.c
+    deferred_launch.c
+    launch_env.c
+    demo/dispatch.c
+    demo/compat.c
+    demo/packages.c
+    demo/network.c
+    demo/python.c
+    demo/graphics.c
+    demo/memory.c
+    demo/wine.c
+    bootstrap.c
+    arena.c
+    spawn.c
+    spawn_native.c
+    sotbox_table.c
+    fork.c
+    fault_loop.c
+    execve.c
+    dpkg_pkgdb.c
+    pipe.c
+    backends_sotnet.c
+    tpm.c
+    entropy.c
+    sotguard_pump.c
+    procd_client.c
+    simreboot.c
+    shm_pool.c
+    canary_screenshot.c
+    keymap.c
+    virtio_gpu.c
+    console_fb.c
+    fb_blit.c
+    virtio_input.c
+    virtio_mouse.c
+    fs_gate_selftest.c
+    lwip_egress.c
+    serial_aux.c
+    vdso_map.c
+    orch_archive.o
+    vdso_blob.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c

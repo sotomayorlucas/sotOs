@@ -46,6 +46,13 @@ typedef struct sotbox_arena {
      * consumed at the exhaustion abort.  Reset to 0 on acquire/revoke. */
     uint32_t   retyped_frames;   /* fresh retypes (watermark advances) */
     uint32_t   reused_frames;    /* free-list hits (watermark unchanged) */
+    /* Salud del reclaim, no solo su resultado. `reused` sola no distingue
+     * "nadie devolvio frames" de "se devolvieron y nadie los tomo": la
+     * primera es una carga sin churn, la segunda es el reclaim roto. Con
+     * estas dos, empujados~=reused dice que la free-list se drena.
+     * (Fueron la sonda que ubico el falso rojo del gate · known-gaps 9y.) */
+    uint32_t   pushed_frames;    /* empujes a la free-list (desde munmap) */
+    uint32_t   frame_allocs;     /* pedidos de frame de 4 KiB a esta arena */
 } sotbox_arena_t;
 
 /* 25 (was 23 = 8 MiB): Chocolate Doom + SDL2 needs a ~16 MiB zone + 2.2 MiB
@@ -95,7 +102,10 @@ sotbox_arena_t *sotbox_heavy_acquire(void);
  * any NON-child caps living in the cslot range (e.g. the minted fault-EP copy),
  * then this revokes the untyped (deletes all children, resets freeIndex),
  * resets the cslot bump, and returns the arena to the free-list. */
-void sotbox_arena_revoke(sotbox_arena_t *a);
+/* `pid` va a la LINEA DE LOG del revoke. Sin el, esa linea no se puede
+ * atribuir a ningun sotbox y hay que adivinarlo por lo que este al lado
+ * en el serial · que es justo lo que rompio el gate (known-gaps 9y). */
+void sotbox_arena_revoke(sotbox_arena_t *a, int pid);
 
 int  sotbox_arena_pool_count_free(void);   /* diagnostics */
 

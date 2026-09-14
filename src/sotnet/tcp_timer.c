@@ -16,16 +16,20 @@
  *        · TIME_WAIT with (now - time_wait_tick) > 60000 ticks:
  *            → free the connection slot.
  *
- * NOTE on units · "ticks" are NOT real milliseconds.  They are increments of
- * the poll-loop counter and fire much faster than wall-clock seconds in QEMU.
- * The 1000/60000 thresholds are tuning knobs · δ-1 accepts aggressive retx
- * and fast TIME_WAIT cleanup as a deliberate trade-off.
+ * NOTE on units · a tick IS a real millisecond, within the accuracy of the
+ * kernel's PIT calibration.  It was not always: the tick was gated on a
+ * hardcoded cycle count assuming a 2.4 GHz TSC, so on any other host the
+ * thresholds below meant something else -- 0.80 s per "1 s" retransmit on the
+ * 2.995 GHz host this was measured on.  The gate now divides the measured rate,
+ * so 1000 ticks is a second wherever it runs.  Measured end to end by
+ * tools/tcp-retx-gate.sh, which times the retransmits from outside the box.
  *
  * Bounded, no malloc, C11.  Single-threaded use from orch's fault loop.
  */
 
 #include <sotnet/tcp.h>
 #include <sotnet/tcp_conn.h>
+#include <lucas/clock.h>   /* the calibrated TSC rate · pure header, no seL4 */
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -50,7 +54,30 @@ static inline uint64_t tcp_rdtsc(void) {
     return 0;   /* non-x86 · pacing disabled, falls back to per-call advance */
 #endif
 }
-#define TCP_TSC_PER_TICK     2400000ull   /* ~1 ms @ 2.4 GHz */
+/* Cycles per tick.  This was a hardcoded 2400000 -- "~1 ms @ 2.4 GHz" -- with
+ * the comment accepting that across a 1-5 GHz range it maps the retransmit
+ * interval to anywhere in 0.4-2 s.  That was the only option when it was
+ * written: nothing in the image knew the real TSC rate.  Something does now.
+ * The seL4 kernel measures it against the PIT at boot and orch installs it
+ * (see src/lucas/clock.c), so a tick can be an actual millisecond instead of a
+ * guess that happens to be 20% off on this host -- 2400000 cycles at the
+ * measured 2.995 GHz is 0.80 ms, which made TCP_RETX_TICKS=1000 a 0.8 s
+ * retransmit interval while every comment here said one second.
+ *
+ * Read rather than cached: lucas_clock_params is two loads, the caller is
+ * already gated to ~1 kHz, and caching would freeze whatever value happened to
+ * be current the first time the loop turned -- which is before orch installs
+ * the calibration if the ordering ever changes.
+ *
+ * The fallback stays exactly what it was, for any build where the rate is not
+ * installed: same behaviour as before, no new failure mode. */
+#define TCP_TSC_PER_TICK_FALLBACK 2400000ull   /* ~1 ms @ 2.4 GHz */
+
+static inline uint64_t tcp_tsc_per_tick(void) {
+    uint64_t boot_tsc = 0, hz = 0;
+    lucas_clock_params(&boot_tsc, &hz);
+    return hz ? hz / 1000ull : TCP_TSC_PER_TICK_FALLBACK;
+}
 
 /* Tuning knobs · 1 tick ≈ 1 ms once wall-clock pacing is active (below). */
 #define TCP_RETX_TICKS       1000u    /* ~1 s between unACKed retransmits */
@@ -84,25 +111,42 @@ extern int tcp_conn_protected(uint16_t conn_id);
 
 void tcp_timer_tick(void)
 {
-    /* Step 0 · wall-clock throttle.  Skip the whole tick (counter + scan) if
-     * less than ~1 ms of REAL time has elapsed since the last effective tick,
-     * capping the tick rate at ~1000/s regardless of how fast we're polled.  A
-     * fast operator-`watch` loop can't burn the retransmit budget faster than
-     * the remote peer can ACK.  No-op if rdtsc is unavailable (now_tsc==0). */
+    /* Step 0/1 · set the clock from REAL ELAPSED TIME, not from a call count.
+     *
+     * This used to cap the tick rate at ~1000/s and then do g_tcp_now_ms++, so
+     * a tick meant "one gated call".  A cap is only an upper bound: it stops a
+     * tight operator-`watch` loop from burning the retransmit budget faster
+     * than a peer can ACK -- the reason it was added, and still a real one --
+     * but it cannot make ticks arrive when the caller is busy.  Measured with a
+     * host-timestamped serial log while a session was producing output, the
+     * counter advanced 1001 ticks across 7.5 real seconds: ~133/s, not 1000/s.
+     * Consecutive retransmits of the same segment came 1.018 s and then 8.423 s
+     * apart, from code whose every comment says one second.
+     *
+     * Dividing the elapsed TSC delta gives a clock that is right at any call
+     * rate: too-fast callers see the same millisecond and return, too-slow
+     * callers see the jump they actually slept through.  It also subsumes the
+     * cap outright -- the retransmit budget is now denominated in real time, so
+     * no amount of polling can spend it faster.
+     *
+     * Monotonic by construction (the TSC delta only grows), and it wraps at
+     * 2^32 ms like the counter always did -- ~49 days, and every comparison in
+     * the TCP code is an unsigned or int32 difference, which wraps correctly. */
     {
         uint64_t now_tsc = tcp_rdtsc();
         if (now_tsc) {
-            static uint64_t last_tick_tsc;
-            if (last_tick_tsc == 0) last_tick_tsc = now_tsc;
-            if (now_tsc - last_tick_tsc < TCP_TSC_PER_TICK) return; /* too soon */
-            last_tick_tsc = now_tsc;
+            static uint64_t base_tsc;
+            if (base_tsc == 0) base_tsc = now_tsc;
+            uint32_t elapsed_ms = (uint32_t)((now_tsc - base_tsc) / tcp_tsc_per_tick());
+            if (elapsed_ms == tcp_now_ms()) return;   /* same millisecond · nothing to do */
+            tcp_tick_set(elapsed_ms);
+        } else {
+            /* No TSC (non-x86): keep the old behaviour exactly -- one tick per
+             * call.  Wrong units, but it is what this platform always had, and
+             * inventing a different clock for a path nothing runs is worse. */
+            tcp_tick_advance();
         }
     }
-
-    /* Step 1 · always advance the monotonic counter first.  Scaffold's weak
-     * default did this; we MUST preserve it so last_tx_ms comparisons stay
-     * meaningful for the rest of the TCP code. */
-    tcp_tick_advance();
 
     /* Step 2 · scan the connection table. */
     uint32_t now = tcp_now_ms();
@@ -117,7 +161,27 @@ void tcp_timer_tick(void)
         case TCP_STATE_SYN_RCVD:
         case TCP_STATE_ESTABLISHED:
             /* Retransmit if we have unACKed data and the retx timer expired. */
-            if (conn->snd_una < conn->snd_nxt &&
+            /* tx_len == 0 means the cached head was ACKed and nothing new has
+             * been sent since · there is nothing to resend, and resending an
+             * empty segment at tx_seq would only churn. */
+#ifdef SOTOS_TCP_DROP_ACK_NTH
+            /* TEST · why did the retransmit not fire?  Print the three terms of
+             * the condition once a second so "it did not run" becomes "this
+             * term was false and here is its value". */
+            if (conn->snd_una < conn->snd_nxt) {
+                static uint32_t s_last;
+                if (now - s_last > 1000u) {
+                    s_last = now;
+                    printf("[tcp-test] retx-cond: unacked=%u tx_len=%u now=%u last_tx=%u delta=%u need>%u\n",
+                           (unsigned)(conn->snd_nxt - conn->snd_una),
+                           (unsigned)conn->tx_len, (unsigned)now,
+                           (unsigned)conn->last_tx_ms,
+                           (unsigned)(now - conn->last_tx_ms),
+                           (unsigned)TCP_RETX_TICKS);
+                }
+            }
+#endif
+            if (conn->snd_una < conn->snd_nxt && conn->tx_len > 0 &&
                 (now - conn->last_tx_ms) > TCP_RETX_TICKS) {
                 if (conn->retx_count >= TCP_RETX_MAX) {
                     /* Peer is gone · stop the storm: RST + free the slot. */
@@ -130,13 +194,15 @@ void tcp_timer_tick(void)
                 conn->retx_count++;
                 printf("[tcp-timer] retx conn=%d seq=%u len=%u (try %u/%u)\n",
                        iter_state,
-                       (unsigned)conn->snd_una,
+                       (unsigned)conn->tx_seq,
                        (unsigned)conn->tx_len,
                        (unsigned)conn->retx_count, (unsigned)TCP_RETX_MAX);
                 /* tcp_send_segment refreshes conn->last_tx_ms internally, so
                  * we won't busy-loop retransmitting on the next tick. */
+                conn->tx_retx_seq = conn->tx_seq;   /* fill the hole, do not extend it */
                 tcp_send_segment(conn, conn->tx_flags,
                                  conn->tx_buf, conn->tx_len);
+                conn->tx_retx_seq = 0;
             }
             /* IDLE REAP · ESTABLISHED with no unACKed data, silent for too long, and
              * not the protected live shell → a stuck/abandoned conn leaking a slot. */

@@ -236,6 +236,21 @@ int sotfs_blk_alloc(void) {
     return 0;   /* ENOSPC */
 }
 
+/* CLAIM A SPECIFIC block · see the header for why alloc is the wrong primitive
+ * on the replay path.  Idempotent: on a normal reboot the bit is already set
+ * (the bitmap persisted), and re-marking it must NOT bump g_used again -- that
+ * count feeds statfs/df, so double-counting would shrink the guest's free space
+ * for a block that was already accounted. */
+int sotfs_blk_mark(int blk) {
+    if (blk <= 0 || (uint64_t)blk > g_total_blocks) return -22;
+    uint64_t i = (uint64_t)blk - 1;
+    if (bit_get(i)) return 0;      /* already owned · nothing to do */
+    bit_set(i);
+    g_used++;
+    g_bitmap_dirty = 1;
+    return 0;
+}
+
 void sotfs_blk_free(int blk) {
     if (blk <= 0 || (uint64_t)blk > g_total_blocks) return;
     uint64_t i = (uint64_t)blk - 1;
@@ -259,6 +274,14 @@ int sotfs_blk_read(int blk, void *buf) {
     s->lru = ++g_lru_tick;
     memcpy(buf, s->data, SOTFS_BLKDEV_BLOCK_SIZE);
     return 0;
+}
+
+/* Ver el comentario largo en blkdev.h: esto existe para poder medir el hueco
+ * de ordenamiento entre el record del WAL y los bytes que nombra. */
+int sotfs_blk_dirty(int blk) {
+    if (blk <= 0) return 0;
+    cache_slot_t *s = cache_find(blk);
+    return (s != NULL && s->dirty) ? 1 : 0;
 }
 
 int sotfs_blk_write(int blk, const void *buf) {

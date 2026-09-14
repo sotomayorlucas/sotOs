@@ -7,6 +7,7 @@
  * Like sotfs_session.c / cow_overlay.c this is a freestanding static-pool module
  * (no malloc, no seL4/vfs deps) so it host-unit-tests with plain `cc`.
  */
+#include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
 #include "lucas/persona_session.h"
 
 typedef struct {
@@ -78,7 +79,7 @@ void lucas_persona_for_profile(uint8_t profile, lucas_persona_t *out)
     }
     out->profile = LUCAS_PERSONA_ALPINE;
     field_copy(out->name, LUCAS_PERSONA_NAME_MAX, "alpine-edge");
-    field_copy(out->host, LUCAS_PERSONA_HOST_MAX, "prod-db-01");
+    field_copy(out->host, LUCAS_PERSONA_HOST_MAX, SOTOS_PERSONA_HOSTNAME);
 }
 
 void lucas_persona_default(lucas_persona_t *out)

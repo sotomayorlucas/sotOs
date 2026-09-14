@@ -1,16 +1,32 @@
 add_executable(sotOs-shell
     main.c
+    dispatch.c
+    command_catalog.c
+    execute.c
+    commands_services.c
+    commands_files.c
+    commands_process.c
+    commands_fixtures.c
+    spawn.c
+    commands_system.c
+    commands_observe.c
+    commands_network.c
+    console.c
+    sotnano_session.c
+    demo.c
     readline.c
     history.c
     completion.c
     parser.c
     glob.c
-    sotnano.c)
+    sotnano.c
+    sotnano_buffer.c
+    sotnano_terminal.c)
 
 target_include_directories(sotOs-shell PRIVATE
     ${CMAKE_SOURCE_DIR}/include)
 
-# Headless demo profile.  Default LEAN: the scripted demo_commands[] runs only
+# Headless demo profile.  Default LEAN: the scripted catalog in demo.c runs only
 # the cheap core (deception narrative + observability markers + bbsh-auto), so
 # every gate that does NOT need a completed-arc demo boots fast.  The heavy
 # completed-arc proofs (GUI/wayland/Doom, compat-host probes, subsystem
@@ -21,6 +37,8 @@ option(SOTOS_DEMO_FULL "Run the full completed-arc demo battery at headless boot
 if(SOTOS_DEMO_FULL)
     target_compile_definitions(sotOs-shell PRIVATE SOTOS_DEMO_FULL=1)
 endif()
+
+include(demo-config.cmake)
 
 target_link_libraries(sotOs-shell
     sotos-string

@@ -29,15 +29,27 @@ static void sottrace_emit_line(const char *line) {
 
 /* TSC cycle clock. The =A form bootstrap.c uses is 32-bit (EAX:EDX); use the
  * explicit =a/=d 64-bit form so the full counter is captured on x86_64. */
+#ifdef SOTOS_DETERMINISM_SEED
+/* The trace timestamp is logical too under a fixed seed · see src/lucas/clock.c.
+ * Without this the events are reproducible but their timestamps are not, and a
+ * diff of two runs drowns in tsc= noise that says nothing. */
+static uint64_t g_trace_logical_tsc;
+static inline uint64_t sottrace_rdtsc(void) {
+    g_trace_logical_tsc += 2500000ULL;
+    return g_trace_logical_tsc;
+}
+#else
 static inline uint64_t sottrace_rdtsc(void) {
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return ((uint64_t)hi << 32) | lo;
 }
+#endif
 
 static sottrace_ring_t g_trace_rings[SOTTRACE_NRINGS];
 static uint64_t        g_trace_tail[SOTTRACE_NRINGS];   /* live-drain owned cursors */
-static uint64_t        g_trace_seq = 0;                 /* global monotonic order */
+static uint64_t __attribute__((unused))
+                       g_trace_seq = 0;         /* global monotonic order · no reader yet */
 
 /* Map any slot to a valid ring index; out-of-range → system ring. */
 static int ring_of(int slot) {
@@ -123,9 +135,88 @@ static void sottrace_snapshot_insert(sotguard_event_t *out, uint32_t max,
 /* SPSC publish (procd_event_publish pattern): RELAXED-load head, write the
  * entry, RELEASE-store head+1 so a reader sees the payload before the bump.
  * NO printf/malloc/lock/seL4_Call/WAL — this is the mid-fault-safe invariant. */
+/* Fold one event into the chain.  Twelve 64-bit words, not 96 bytes: this runs
+ * on every trace event including the per-syscall flood, and ring_publish is the
+ * mid-fault-safe path -- no printf, no allocation, no lock, and no loop long
+ * enough to matter.  FNV-1a constants over word-sized reads. */
+uint64_t sottrace_chain_fold(uint64_t prev, const sotguard_event_t *ev)
+{
+    const uint64_t P = 1099511628211ULL;
+    uint64_t h = prev ? prev : 14695981039346656037ULL;
+    const uint64_t *w = (const uint64_t *)(const void *)ev;
+    for (unsigned i = 0; i < sizeof(sotguard_event_t) / sizeof(uint64_t); ++i)
+        h = (h ^ w[i]) * P;
+    return h;
+}
+
+void sottrace_ring_integrity(int ring_idx, uint64_t *emitted,
+                             uint64_t *retained, uint64_t *chain,
+                             uint64_t *chain_evicted)
+{
+    if (ring_idx < 0 || ring_idx >= SOTTRACE_NRINGS) return;
+    const sottrace_ring_t *r = &g_trace_rings[ring_idx];
+    uint64_t h = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
+    if (emitted)  *emitted  = h;
+    if (retained) *retained = h < SOTTRACE_RING_N ? h : SOTTRACE_RING_N;
+    if (chain)    *chain    = r->chain;
+    if (chain_evicted) *chain_evicted = r->chain_evicted;
+}
+
+static sottrace_forensic_ring_t g_forensic_rings[SOTTRACE_NRINGS];
+
+/* El caudal, separado del material.  ENTER/EXIT por syscall es volumen de
+ * observabilidad: util con el drain vivo, y lo que ahoga al ring general. */
+static int sottrace_event_is_flood(uint16_t type) {
+    return type == SG_EV_SYSCALL_ENTER || type == SG_EV_SYSCALL_EXIT;
+}
+
+static void forensic_publish(int ring_idx, const sotguard_event_t *ev) {
+    sottrace_forensic_ring_t *f = &g_forensic_rings[ring_idx];
+    uint64_t head = __atomic_load_n(&f->head_seq, __ATOMIC_RELAXED);
+    f->chain = sottrace_chain_fold(f->chain, ev);
+    if (head >= SOTTRACE_FORENSIC_N)
+        f->chain_evicted = sottrace_chain_fold(
+            f->chain_evicted, &f->entries[head & (SOTTRACE_FORENSIC_N - 1)]);
+    f->entries[head & (SOTTRACE_FORENSIC_N - 1)] = *ev;
+    __atomic_store_n(&f->head_seq, head + 1, __ATOMIC_RELEASE);
+}
+
+void sottrace_forensic_integrity(int ring_idx, uint64_t *emitted,
+                                 uint64_t *retained, uint64_t *chain,
+                                 uint64_t *chain_evicted)
+{
+    if (ring_idx < 0 || ring_idx >= SOTTRACE_NRINGS) return;
+    const sottrace_forensic_ring_t *f = &g_forensic_rings[ring_idx];
+    uint64_t h = __atomic_load_n(&f->head_seq, __ATOMIC_ACQUIRE);
+    if (emitted)  *emitted  = h;
+    if (retained) *retained = h < SOTTRACE_FORENSIC_N ? h : SOTTRACE_FORENSIC_N;
+    if (chain)    *chain    = f->chain;
+    if (chain_evicted) *chain_evicted = f->chain_evicted;
+}
+
 static void ring_publish(int ring_idx, const sotguard_event_t *ev) {
     sottrace_ring_t *r = &g_trace_rings[ring_idx];
+    /* Aditivo: el ring general sigue recibiendo todo, sin cambios. El forense
+     * recibe ademas lo que no es caudal, para que el material no dependa de
+     * cuantas syscalls hizo el invitado. */
+    if (!sottrace_event_is_flood(ev->type))
+        forensic_publish(ring_idx, ev);
     uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_RELAXED);
+    r->chain = sottrace_chain_fold(r->chain, ev);   /* before the release-store */
+    /* Antes de pisar una entrada, plegarla en el ancla de desalojo.
+     *
+     * Solo corre con el ring ya lleno (head >= N), o sea que hasta el primer
+     * wrap no cuesta nada y chain_evicted queda en 0 -- que es exactamente el
+     * valor inicial correcto para un lector que los tiene a todos. Ver el
+     * comentario de chain_evicted en trace.h.
+     *
+     * (Ojo al escribir comentarios en castellano: tools/tidy-gate.sh cuenta
+     * marcadores de trabajo pendiente por palabra completa, y la palabra
+     * castellana para "everything" en mayusculas es uno de ellos. En plural no,
+     * porque la S rompe el word-boundary. Escribirla en minuscula alcanza.) */
+    if (head >= SOTTRACE_RING_N)
+        r->chain_evicted = sottrace_chain_fold(
+            r->chain_evicted, &r->entries[head & (SOTTRACE_RING_N - 1)]);
     r->entries[head & (SOTTRACE_RING_N - 1)] = *ev;   /* POD struct copy */
     if (sottrace_event_is_critical(ev->type)) {
         r->critical_latest = *ev;

@@ -24,8 +24,11 @@
  * stay free of file-scope additions, so we expose entry points here.
  */
 
+#include <lucas/linuxabi_flag.h>
 #include "state.h"
 #include <lucas/syscalls.h>
+#include <lucas/linux_abi.h>
+#include <lucas/clock.h>
 #include <orch/sotbox.h>
 #include <sel4/sel4.h>
 #include <sel4utils/api.h>
@@ -91,7 +94,20 @@ _Static_assert((sizeof(((lucas_state_t *)0)->futex_waiters) /
  * so it can be reused by REQUEUE (which wakes some waiters then moves
  * others to a different uaddr).  Returns 1 if a waiter was woken, 0
  * otherwise (slot already free). */
+static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc);
+
+/* Wake as "someone signalled you": FUTEX_WAIT returns 0. */
 static int futex_wake_slot(lucas_state_t *st, int i) {
+    return futex_wake_slot_rc(st, i, 0);
+}
+
+/* The real body.  `rc` is what the waiter's FUTEX_WAIT returns -- 0 for a
+ * genuine wake, -ETIMEDOUT when its deadline passed.  Parameterised rather
+ * than duplicated because everything else about the two cases is identical,
+ * and the parts that are easy to get wrong (which TCB to restore, the
+ * rip/rcx/r11 fixup, the state-machine reset) are exactly the parts that must
+ * not be written twice. */
+static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
     if (!st->futex_waiters[i].in_use) return 0;
 
     seL4_CPtr cap = st->futex_waiters[i].reply_cap;
@@ -138,7 +154,7 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
         seL4_UserContext regs;
         int rerr = seL4_TCB_ReadRegisters(ptcb, false, 0, 18, &regs);
         if (rerr == 0) {
-            regs.rax = 0;
+            regs.rax = (seL4_Word)rc;
             regs.rip += 2;
             regs.rcx = regs.rip;
             regs.r11 = regs.rflags;
@@ -184,7 +200,8 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
  * uapi val3 verbatim. */
 int lucas_futex_enqueue(lucas_state_t *st, uint64_t uaddr,
                         seL4_CPtr reply_cap, int owner_slot,
-                        uint32_t bitset, seL4_CPtr parked_tcb) {
+                        uint32_t bitset, seL4_CPtr parked_tcb,
+                        uint64_t deadline_ms) {
     if (bitset == 0) bitset = ~(uint32_t)0;
     for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX; ++i) {
         if (!st->futex_waiters[i].in_use) {
@@ -194,6 +211,7 @@ int lucas_futex_enqueue(lucas_state_t *st, uint64_t uaddr,
             st->futex_waiters[i].in_use     = 1;
             st->futex_waiters[i].bitset     = bitset;
             st->futex_waiters[i].parked_tcb = parked_tcb;  /* the waiting THREAD */
+            st->futex_waiters[i].deadline_ms = deadline_ms; /* 0 = no timeout */
             if (st->n_futex_waiters < LUCAS_FUTEX_WAITERS_MAX)
                 ++st->n_futex_waiters;
             return 0;
@@ -695,8 +713,19 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * child can issue a colliding syscall, e.g. poll(timeout=-1), independently)
      * so the kernel routes ALL its syscalls to UnknownSyscall. */
     {
-        int ferr = seL4_TCB_SetFlags(new_tcb, 0, seL4_TCBFlag_linuxABI).error;
-        if (ferr) printf("[clone] SetFlags(linuxABI) failed err=%d on child tcb\n", ferr);
+        /* FAIL CLOSED · this used to print and fall through to the Resume just
+         * below, which starts a thread the kernel will NOT route through
+         * handleUnknownSyscall -- i.e. one whose syscalls reach the seL4 syscall
+         * dispatch and can invoke caps. The cleanup mirrors the Resume failure
+         * path immediately below, which is the same situation: a TCB that was
+         * built and must not run. */
+        int ferr = lucas_set_linuxabi(new_tcb, "clone child tcb");
+        if (ferr) {
+            printf("[clone] REFUSING to resume the child uncontained\n");
+            vka_free_object(st->vka, &ipc_frame_obj);
+            vka_free_object(st->vka, &tcb_obj);
+            return -(int64_t)5;
+        }
     }
 
     /* Resume the new TCB. */
@@ -759,4 +788,46 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     }
 
     return (int64_t)tid;
+}
+
+/* Expire timed futex waits.  Called from the fault loop's idle branch beside
+ * lucas_timer_resume_parked, and deliberately shaped the same way: walk the
+ * slots, wake what is due, leave everything else alone.
+ *
+ * The deadline is compared with a SIGNED difference so a deadline that has not
+ * arrived stays negative rather than wrapping to a huge unsigned value and
+ * expiring the wait immediately -- the same trap the nanosleep wake has.
+ *
+ * Restarting the scan after each expiry is not paranoia: futex_wake_slot_rc
+ * memsets the entry it wakes, and waking can in principle be observed by the
+ * woken thread before this loop finishes, so the queue is not assumed to be
+ * stable across an expiry. */
+void lucas_futex_timeout_scan(void)
+{
+    extern lucas_state_t *sotbox_get_slot(int idx);
+    int64_t sec = 0, nsec = 0;
+    lucas_now_monotonic(&sec, &nsec);
+    uint64_t now_ms = (uint64_t)sec * 1000ull + (uint64_t)(nsec / 1000000ll);
+
+    for (int slot = 0; slot < SOTBOX_MAX_SLOTS; ++slot) {
+        lucas_state_t *st = sotbox_get_slot(slot);
+        if (!st || st->n_futex_waiters <= 0) continue;
+        int again = 1;
+        while (again) {
+            again = 0;
+            for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX; ++i) {
+                if (!st->futex_waiters[i].in_use) continue;
+                uint64_t dl = st->futex_waiters[i].deadline_ms;
+                if (dl == 0) continue;                       /* waits forever */
+                if ((int64_t)(now_ms - dl) < 0) continue;    /* not yet */
+                printf("[futex] WAIT pid=%d addr=0x%lx · TIMED OUT after deadline %lu ms\n",
+                       st->synthetic_pid,
+                       (unsigned long)st->futex_waiters[i].addr,
+                       (unsigned long)dl);
+                futex_wake_slot_rc(st, i, -(int64_t)LX_ETIMEDOUT);
+                again = 1;
+                break;
+            }
+        }
+    }
 }

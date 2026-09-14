@@ -139,6 +139,18 @@ struct tcp_conn *tcp_conn_alloc(void)
 void tcp_conn_free(struct tcp_conn *conn)
 {
     if (!conn) return;
+    /* Tell the responder BEFORE the memset, which is what erases conn_id.
+     *
+     * This is the single choke point for every way a connection dies -- 16 call
+     * sites across four files funnel through here -- which is exactly why the
+     * notification belongs here and not at each of them: one that got forgotten
+     * would leak a slot forever and look like nothing.
+     *
+     * The conn_id != 0 guard is not cosmetic. LISTEN slots carry conn_id 0
+     * (tcp_server.c) and active opens from tcp_client.c never assign one, so
+     * without it every egress teardown and every listener would push a frame
+     * naming a connection the responder never heard of. */
+    if (conn->conn_id) tcp_conn_closed_notify(conn->conn_id);
     memset(conn, 0, sizeof(*conn));
     conn->listen_slot = -1;
 }
@@ -229,14 +241,19 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
         opt_src = opt_buf;
     }
     /* The frame buffer holds 20 bytes of option headroom beyond the TX payload,
-     * so a full TCP_TX_BUF_SIZE data segment plus the 12-byte RFC 7323 timestamp
+     * so a full TCP_SEG_MAX data segment plus the 12-byte RFC 7323 timestamp
      * option (or a 20-byte SYN-ACK option block) still fits. */
-    if (opt_len + data_len > TCP_TX_BUF_SIZE + 20) return -1;   /* frame buffer bound */
+    if (opt_len + data_len > TCP_SEG_MAX + 20) return -1;   /* frame buffer bound */
 
+    /* 1514, no 1500: pkt_len INCLUYE los 14 bytes de cabecera ethernet, y el MTU
+     * de 1500 es el limite del paquete IP. Comparar el frame contra 1500 estaba
+     * corrido en 14 bytes -- latente mientras los segmentos eran de 256, y un
+     * rechazo silencioso del segmento de tamaño completo apenas dejaron de
+     * serlo. */
     size_t pkt_len = 14 + 20 + 20 + opt_len + data_len;
-    if (pkt_len > 1500) return -1;
+    if (pkt_len > 1514) return -1;
 
-    static uint8_t frame[14 + 20 + 20 + 20 + TCP_TX_BUF_SIZE];   /* +20 = TCP option headroom */
+    static uint8_t frame[14 + 20 + 20 + 20 + TCP_SEG_MAX];   /* +20 = TCP option headroom */
     memset(frame, 0, pkt_len);
 
     struct eth_hdr  *eth = (struct eth_hdr *)frame;
@@ -275,7 +292,12 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     /* TCP */
     tcp->src_port  = conn->local_port_be;
     tcp->dst_port  = conn->remote_port_be;
-    tcp->seq       = tcp_htonl_(conn->snd_nxt);
+    /* A retransmit must go out at snd_una, not snd_nxt: sending it at snd_nxt
+     * places the bytes AFTER the hole instead of filling it, so the peer holds
+     * them out-of-order, never ACKs, and the connection dies at the retx cap.
+     * conn->tx_retx_seq is set only by the retransmit path. */
+    tcp->seq       = tcp_htonl_(conn->tx_retx_seq ? conn->tx_retx_seq
+                                                  : conn->snd_nxt);
     tcp->ack       = tcp_htonl_(conn->rcv_nxt);
     tcp->data_off  = (uint8_t)(((20 + opt_len) / 4) << 4);
     tcp->flags     = flags;
@@ -317,10 +339,16 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     tcp->csum = tcp_csum(pseudo, sizeof(pseudo),
                          (const uint8_t *)tcp, 20 + opt_len + data_len);
 
-    /* Cache the segment for retx (T5). */
-    if (data && data_len > 0) {
-        memcpy(conn->tx_buf, data, data_len);
-        conn->tx_len   = data_len;
+    /* Cache the segment for retx (T5) · the FIRST still-unACKed one.  This
+     * used to overwrite on every send, so a connection with several segments in
+     * flight retransmitted the LAST segment's bytes at the FIRST segment's
+     * sequence.  Seen on the wire as `retx seq=<first> len=<last>`, eight times,
+     * then RST -- an SSH session lost for no reason the peer could see. */
+    if (data && data_len > 0 && conn->tx_len == 0 && !conn->tx_retx_seq) {
+        size_t n = data_len > sizeof conn->tx_buf ? sizeof conn->tx_buf : data_len;
+        memcpy(conn->tx_buf, data, n);
+        conn->tx_len = n;
+        conn->tx_seq = conn->snd_nxt;
     }
     conn->tx_flags = flags;
     /* Only DATA / SYN / FIN advance last_tx_ms — those are what the retx timer tracks.
@@ -563,6 +591,15 @@ __attribute__((weak)) int tcp_conn_protected(uint16_t conn_id)
     return 0;
 }
 
+/* Weak default · nobody is listening for the close.  orch overrides this to
+ * push BYTEPIPE_PORT_CONN_CLOSED on in_c2p so net-synth frees the SSH slot and
+ * the TLS state keyed on this conn_id.  Weak rather than strong for the same
+ * reason as tcp_conn_protected above: it keeps sotnet linkable without orch. */
+__attribute__((weak)) void tcp_conn_closed_notify(uint16_t conn_id)
+{
+    (void)conn_id;
+}
+
 __attribute__((weak)) struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be,
                                                         uint32_t pid)
 {
@@ -615,6 +652,12 @@ static uint32_t g_tcp_now_ms = 0;
 
 uint32_t tcp_now_ms(void) { return g_tcp_now_ms; }
 void     tcp_tick_advance(void) { g_tcp_now_ms++; }
+/* Set the clock to a measured elapsed-milliseconds value rather than counting
+ * calls.  Only the strong tcp_timer_tick (src/sotnet/tcp_timer.c) uses this,
+ * and only ever forward -- see the guard there.  It exists because +1 per call
+ * makes the TCP clock a function of how often the caller looks at it, which is
+ * how "1000 ticks" came to mean anywhere between 1 and 8 seconds. */
+void     tcp_tick_set(uint32_t ms) { g_tcp_now_ms = ms; }
 
 __attribute__((weak)) void tcp_timer_tick(void)
 {

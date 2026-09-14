@@ -1,0 +1,228 @@
+{
+  "date": "2026-09-06",
+  "scope": "Host test implementations; just recipe names remain stable. Historical paths map to current sources.",
+  "files": [
+    {
+      "old": "tools/test_canary_shadow_classification.py",
+      "new": "tests/host/source/test_canary_shadow_classification.py",
+      "sha256": "f5442eb5686225a459b5e65548405f8c928808910333e15252fbeb99a75e6ca5",
+      "after_sha256": "5861798a05ef10c694f8ebaa385806350479de96513d888116fba351b6593d68"
+    },
+    {
+      "old": "tools/test_demo_ssh_evidence.py",
+      "new": "tests/host/serial/test_demo_ssh_evidence.py",
+      "sha256": "66bd9f2b82a2fe7fc9ba8df5ccbfcaf53c62e0ca14054d841793aef7bf126ddc",
+      "after_sha256": "959ea61397074a1f61619c46fdbd0b2a56c93bef9a25aae5d9528a1d9727b7c2"
+    },
+    {
+      "old": "tools/test_doc_gate_refs.py",
+      "new": "tests/host/repository/test_doc_gate_refs.py",
+      "sha256": "2dd185a49b779718600162cd55a52c1eb842f91ac99ba025ca34c440de17dd4d",
+      "after_sha256": "d75247eda772ad8495709b8eb1582ce47185ab5935f0f8a1d8414b9e3f6bcf40"
+    },
+    {
+      "old": "tools/test_doc_syscall_count.py",
+      "new": "tests/host/repository/test_doc_syscall_count.py",
+      "sha256": "fa0cef3e593dbf98ed286367dd71c76e74780e276f93616672ff7f594e0bdaaa",
+      "after_sha256": "66b62e52bafd17f619c6888cb5da604ccb0771122bcda060e666fae2dac583eb"
+    },
+    {
+      "old": "tools/test_egress_default_policy.py",
+      "new": "tests/host/source/test_egress_default_policy.py",
+      "sha256": "c8ea23e23ac80680271308c72fa79d7fdf6fd6396b615d1a8ff21bce75818547",
+      "after_sha256": "b7c19aa28787b9750a8fbb9223040c7f10ea4f41789173b0566af83ca4ad095e"
+    },
+    {
+      "old": "tools/test_escape_deny_artifact.py",
+      "new": "tests/host/evidence/test_escape_deny_artifact.py",
+      "sha256": "6b8699140954000f7e178d3471915875120b4209dfe2b023fd9684edb6eb4e29",
+      "after_sha256": "afa314d817d0eddb57e0b20727011ab0a6729ac4ae95ca5ddf5bdc0463bcf5d3"
+    },
+    {
+      "old": "tools/test_gate_markers.py",
+      "new": "tests/host/repository/test_gate_markers.py",
+      "sha256": "e3ad6089c5439aa8e9aaa2bb4b93708ebb03ecdab9f21d44cb724ba3664aeef8",
+      "after_sha256": "a3bd68d930c04cc42ccf54a04dd02670cbc61169f983fcc42beceb18bd68eee3"
+    },
+    {
+      "old": "tools/test_ipc_dependency_audit.py",
+      "new": "tests/host/source/test_ipc_dependency_audit.py",
+      "sha256": "13f6de7bcdfa68bd956f646facc83ed1be5c5780d390af4b372a2314c6918d6f",
+      "after_sha256": "7c69eef63d98394e7f647a8f03c6e410ab290c3e09588712877bfcceb5c869e2"
+    },
+    {
+      "old": "tools/test_ipfp.py",
+      "new": "tests/host/fingerprints/test_ipfp.py",
+      "sha256": "b18f8a516008be2159c6daa84d46af1377a3480b1e234333cd089e6c271418fa",
+      "after_sha256": "10dcae8be757196028e2974abf6c149f023c772006d82e8c1d6e614c9637002f"
+    },
+    {
+      "old": "tools/test_ja3s.py",
+      "new": "tests/host/fingerprints/test_ja3s.py",
+      "sha256": "593f642ac440c5512e365139033a0e7f774ca2c582de5b2317373af9143e3e6d",
+      "after_sha256": "6679ccaad01158227ec9bb97737a0fd9ffaa6fc24625a8b1c272057e1e746358"
+    },
+    {
+      "old": "tools/test_leak_gates_kvm_preflight.py",
+      "new": "tests/host/source/test_leak_gates_kvm_preflight.py",
+      "sha256": "96a80cfba74bdd2e453b3a497f0128d5447a7783e81647f37b7c0f957b4f42dc",
+      "after_sha256": "ff7eb5e2918e02e785cdaa0ac0efed2c9082b327b2befe91b11c38a4557fc39f"
+    },
+    {
+      "old": "tools/test_ls_churn_workload.py",
+      "new": "tests/host/source/test_ls_churn_workload.py",
+      "sha256": "43b5a0cf937ea554b6ae351f942aff4e19be0aa17edb36c17221e88b62fda4bb",
+      "after_sha256": "8493714fb2a81644d09c4a06a2a2df725803258cba7c1fc6658e3d83e49be9c6"
+    },
+    {
+      "old": "tools/test_lucas_readlinkat.py",
+      "new": "tests/host/source/test_lucas_readlinkat.py",
+      "sha256": "9dc70e18455b01cac3c802800a21276657881d53d45bba3c1e3db7de18fe9b32",
+      "after_sha256": "4872f8d5ff738b398011d6461e26dc7f659bd3e322dc675c73a74b56249082c6"
+    },
+    {
+      "old": "tools/test_mmap_watermark.py",
+      "new": "tests/host/source/test_mmap_watermark.py",
+      "sha256": "da6c8269677f9983be70028e41389b4510177c93e4b18ec84179b14c8f12378d",
+      "after_sha256": "f8f7be980f0e9d45baaa8b52792e27441d5e9baae9f2061b820c76a3999c6f4f"
+    },
+    {
+      "old": "tools/test_operability_phase_a_source.py",
+      "new": "tests/host/source/test_operability_phase_a_source.py",
+      "sha256": "2a563af59011dd6b909d1736eb3236fff722a8aa3365de0b53051c09cb4b6836",
+      "after_sha256": "362c2fa6279894c60b2f1ca4093d7d1f0c773bdb00a91abf65a0a2855c5f8f88"
+    },
+    {
+      "old": "tools/test_python_canary_artifact.py",
+      "new": "tests/host/evidence/test_python_canary_artifact.py",
+      "sha256": "ae91a4fab494c3ca312b864bdfe0c0c847c25243073d3e5b57f576683b31330e",
+      "after_sha256": "345bfefdbfe2b41800a983af62319a77a1e3f44ec7ffd60250c679e8becc902b"
+    },
+    {
+      "old": "tools/test_reap_resource_artifact.py",
+      "new": "tests/host/evidence/test_reap_resource_artifact.py",
+      "sha256": "88332255b7c9782c86d7c664ff869e3bcf94e02d642063982af43c60958beaec",
+      "after_sha256": "c40b11ab76aad5baa288b679848ba0540917248123db164b844a15fd4739b00f"
+    },
+    {
+      "old": "tools/test_serial_absent.py",
+      "new": "tests/host/serial/test_serial_absent.py",
+      "sha256": "3c319dee7dddac848c5f14e5d3a8f85eb83b5eceaaffa7fa49f13b20ebd068d6",
+      "after_sha256": "0495eb983437f9a1121777c58619b701a399eca8b1c1a56258ec3fbaba106071"
+    },
+    {
+      "old": "tools/test_serial_normalize.py",
+      "new": "tests/host/serial/test_serial_normalize.py",
+      "sha256": "880e3bc0e95d40dba53f6fae694cf3f5859a626e5ca9d67de48dbb4660a82c2e",
+      "after_sha256": "d15e01837b6af3e6c4ef016304056dc79df23fef590c4828149aa8bff6098ab0"
+    },
+    {
+      "old": "tools/test_serial_positive.py",
+      "new": "tests/host/serial/test_serial_positive.py",
+      "sha256": "2b9bc87efd7c3e8f9468ae16a9c23428cd42a75017f31801b748afce93b3fdf8",
+      "after_sha256": "edf8d9faf3a3e5383aa691d1939097983afdc79836fd9c5b6f20921d69c2afc8"
+    },
+    {
+      "old": "tools/test_sotbox_lifecycle_coverage.py",
+      "new": "tests/host/source/test_sotbox_lifecycle_coverage.py",
+      "sha256": "e7e517ee57d2a2e7e2bb3028ab466eba97d1116d4c2bc9fd7b788da46130af4e",
+      "after_sha256": "e9c905a6203148c38818a05fa0b5666cc55031ff5c13f56deec5303800792a87"
+    },
+    {
+      "old": "tools/test_sotbox_lifecycle_trace.py",
+      "new": "tests/host/source/test_sotbox_lifecycle_trace.py",
+      "sha256": "6d985b64fc0216f8325bdb28f3c248b73da377102c7d64bc174e53f83419dfe1",
+      "after_sha256": "43cef7554a037c9a8fedf41a256fd669568af3bb7e819ef145f8209ead2bd769"
+    },
+    {
+      "old": "tools/test_sotbox_reply_cap_cleanup.py",
+      "new": "tests/host/source/test_sotbox_reply_cap_cleanup.py",
+      "sha256": "3fa80e19091e5743042c3b87f179f450ae98981021cdc9006cd59a98b2e549b0",
+      "after_sha256": "0d118a3093c20b3875b156687309da64ee1fe200508e5cda14ee133d5601e114"
+    },
+    {
+      "old": "tools/test_sotbox_resource_status.py",
+      "new": "tests/host/source/test_sotbox_resource_status.py",
+      "sha256": "362461b95d92d3462e398549ca1c2f535b5226b3c4c547e849d451c5460e79b5",
+      "after_sha256": "0b45261883f31e507dc9a1bfda39b8efee025a2853af31822a1a7f509102d8a4"
+    },
+    {
+      "old": "tools/test_sotbox_state_labels.py",
+      "new": "tests/host/source/test_sotbox_state_labels.py",
+      "sha256": "5173a9809e3f78e9d8bf2a9f7749183e4bd9700ba17e88998f11f56fe881b193",
+      "after_sha256": "c0ab52f557dff1b3544806ed8c302f18c944fe9950fb1591e875b4873de1d864"
+    },
+    {
+      "old": "tools/test_sotbox_status_snapshot.py",
+      "new": "tests/host/source/test_sotbox_status_snapshot.py",
+      "sha256": "94483391f991cc5e11fa8926d3bb7be8bc16061bc3e032298232e2ec8be1ad5f",
+      "after_sha256": "6fea77be7aae26a6bc2ab3161087e99b3c3b5312fc663beba94bf581ab403c54"
+    },
+    {
+      "old": "tools/test_sottrace_chain.py",
+      "new": "tests/host/source/test_sottrace_chain.py",
+      "sha256": "8f7358be9564030841a5175d594b2aff84b1d06c85c334d9e515131a9eeef84d",
+      "after_sha256": "f53bc9cbf3aa0b35dec6d82805bced98dbba8aa4df551c7fcdd814e3c539c35b"
+    },
+    {
+      "old": "tools/test_ssh_busybox_artifact.py",
+      "new": "tests/host/evidence/test_ssh_busybox_artifact.py",
+      "sha256": "37f25fe8a8cfedcdec3ed73c5414aa43699cb5bbf02545bc146b9bd56248f64d",
+      "after_sha256": "f1431aac72fd699d839e74622c5de3d0d0a6799070b1ad79ab6b28dff3919ae7"
+    },
+    {
+      "old": "tools/test_t3_recon_artifact.py",
+      "new": "tests/host/evidence/test_t3_recon_artifact.py",
+      "sha256": "e2c602614ead606dddf982642d589346ce8db4390abb3c7fe0dd6423350da386",
+      "after_sha256": "056ed752f6a65d1c08f96780938ff6fbb629b9e80f7b79df2b21ab218526bb33"
+    },
+    {
+      "old": "tools/test_tcpfp.py",
+      "new": "tests/host/fingerprints/test_tcpfp.py",
+      "sha256": "127b59967909579a4d1502c8980c30a055a2a3f32b7911d0a8b3ddd74b6d743b",
+      "after_sha256": "53f6caa366485bc2c25008384cd027c21a3eb9e8e42c5211a2cb92afae7692ff"
+    },
+    {
+      "old": "tools/test_tcpfp_concordance_artifact.py",
+      "new": "tests/host/evidence/test_tcpfp_concordance_artifact.py",
+      "sha256": "d19004dc3588a57f3c09e5532f38040ed9342e98cb2e3fad970a35be015b479c",
+      "after_sha256": "a7a1fc5cd2a30efe4def06813bc408605929fa1c678e27ee0825f0ab8fd67ed1"
+    },
+    {
+      "old": "tools/test_udp_fixture.py",
+      "new": "tests/host/source/test_udp_fixture.py",
+      "sha256": "e25a6b527d2660ef8775d490926cfad5b6708e5c8eeeb410c4286da4b2210cf1",
+      "after_sha256": "b5c9d30ef66df0fbf17f06e933fd7d5d883fe8db3dff7a953646a0de9f693b3b"
+    },
+    {
+      "old": "tools/test_virtio_blk_completion.py",
+      "new": "tests/host/source/test_virtio_blk_completion.py",
+      "sha256": "df995fb15f9338c5e7380befe7639402d922544ff4903e1c35cbebe7511d8ef5",
+      "after_sha256": "4995f43ccd560a85cb0d253e0127ae5343590a309af1578219b2ad18e1c921f4"
+    },
+    {
+      "old": "tools/test_wait4_reap.py",
+      "new": "tests/host/source/test_wait4_reap.py",
+      "sha256": "6f84b591adae8eed0d2e05aea31142e76388cca38591de4af4b3877ceb58aceb",
+      "after_sha256": "ce396c5bc1292c3ea68d23bf7911a193d7d317cb20041f4fc06475040b05e8a2"
+    },
+    {
+      "old": "tools/repo/test_format.py",
+      "new": "tests/host/repository/test_format.py",
+      "sha256": "05c25e4856edd6d3de9617e0dbfd183e6e7854a53d2e3e81c2a1ca14421cdaf9",
+      "after_sha256": "883833e7345ee56dee67fa1f1799ce29303531371a1fde8d607a0a05e954bbf9"
+    },
+    {
+      "old": "tools/repo/test_inventory.py",
+      "new": "tests/host/repository/test_inventory.py",
+      "sha256": "18a8d35de46962c922530f783c12d8873620eb1ddc6125556a7520ba4bd36cb7",
+      "after_sha256": "a98098d7834cee8b99f4bcda20cf01a378329f0f01e0e089090ffa8fc1cb5667"
+    },
+    {
+      "old": "tools/sysroot-pack-test.py",
+      "new": "tests/host/packaging/test_sysroot_pack.py",
+      "sha256": "5c28960f21a95dccaa45ead0bf407159b49b97034c6ffd9398eb998495e64af6",
+      "after_sha256": "1ecfab93dd5d51ff85018db10a6794c58b8144fc2a692001727b899bd93308ed"
+    }
+  ]
+}

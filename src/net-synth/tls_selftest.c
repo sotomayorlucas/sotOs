@@ -51,7 +51,7 @@ void tls_selftest_run(void) {
     br_ssl_engine_set_buffer(&cc.eng, g_cli_iobuf, sizeof g_cli_iobuf, 1);
     tls_rng_fill(seed, sizeof seed);
     br_ssl_engine_inject_entropy(&cc.eng, seed, sizeof seed);
-    br_ssl_client_reset(&cc, "sotos-phantom", 0);
+    br_ssl_client_reset(&cc, SOTOS_TLS_CN, 0);
 
     int done = 0, failed = 0;
     for (int i = 0; i < 64 && !done && !failed; i++) {

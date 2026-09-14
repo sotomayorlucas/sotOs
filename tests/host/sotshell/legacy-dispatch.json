@@ -1,0 +1,2071 @@
+{
+  "scope": "Pre-catalog full router and command modules; deterministic external boundaries. Help changes intentionally and is tested separately.",
+  "commands": {
+    "process": [
+      "sotinfo",
+      "list",
+      "kill",
+      "promote",
+      "silence",
+      "synth",
+      "bbsh",
+      "shell",
+      "bbsh-auto",
+      "inject-script",
+      "tcc",
+      "run",
+      "python"
+    ],
+    "files": [
+      "ls",
+      "dir",
+      "cd",
+      "pwd",
+      "cat",
+      "install",
+      "mkdir",
+      "rm",
+      "tail",
+      "grep",
+      "bininstall"
+    ],
+    "fixtures": [
+      "churn",
+      "soak",
+      "vspace-churn",
+      "udp-send",
+      "procd-fork-test",
+      "procd-pg-test",
+      "procd-pthread-test",
+      "procd-cond-test",
+      "tls-probe",
+      "wayland-connect",
+      "wayland-sync",
+      "wayland-info",
+      "fork-bomb",
+      "antidbg",
+      "privop",
+      "wl-shm",
+      "wl-capture",
+      "egress-probe",
+      "canary-service",
+      "canary-read",
+      "hello-dyn",
+      "hello-dyn2",
+      "hello-ssl",
+      "real-vfs",
+      "sdlspike",
+      "procd-robust-test",
+      "shellhook-test",
+      "stage7-demo",
+      "syscall-test",
+      "ubench",
+      "ubench-libc",
+      "vdso-probe",
+      "fastpath-probe",
+      "leak-probe",
+      "mcap-probe",
+      "anomaly-test",
+      "ransomware-demo",
+      "execmap-test",
+      "procd-exec-test"
+    ],
+    "network": [
+      "sotnet",
+      "dns",
+      "synth-trigger",
+      "synth-install",
+      "synth-queue"
+    ],
+    "observe": [
+      "anomaly-log",
+      "sottrace",
+      "watch",
+      "incident",
+      "dump-heap",
+      "tpm-pcrs",
+      "tpm-quote"
+    ],
+    "system": [
+      "validate",
+      "doom",
+      "gitdemo",
+      "egress-dns",
+      "egress-http",
+      "egress-install",
+      "egress-python",
+      "arena-churn",
+      "egress-pip",
+      "egress-pipdeps",
+      "tools-fs",
+      "py-e2e",
+      "egress-pipbuild",
+      "glibc",
+      "gnu",
+      "glibcdyn",
+      "dpkg-install",
+      "doomwl",
+      "gtkspike",
+      "gtk3-demo",
+      "gtk3-widget-factory",
+      "mapfixed",
+      "protnone",
+      "wine",
+      "wine-crt",
+      "wine-gui",
+      "wine-baked",
+      "banner",
+      "verify",
+      "bench",
+      "simreboot",
+      "quit",
+      "poweroff",
+      "sotctl",
+      "shutdown"
+    ],
+    "services": [
+      "systemctl",
+      "cron"
+    ],
+    "console": [
+      "clear",
+      "help",
+      "nano",
+      "edit"
+    ]
+  },
+  "cases": [
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "sotinfo",
+      "sha256": "c107415c4d1526b25395d124fb478d3e112fa8c9b91fd2b3ad3bc2664feac671",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "list",
+      "sha256": "25a15c29ac1bc530c4d2d6df172f4e1ece59217a7f64cd121ee5003167215993",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "kill 19",
+      "sha256": "cef3545bdc0d85bcecc64a1d28422e9ac30544c7088baf7307777a45ac499c40",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "promote 19 2",
+      "sha256": "f0cbe7262931433f83159f68c9eaa9e33ca62b3bcc024e78d0f1a3b286b098ce",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "silence 19",
+      "sha256": "97e37a51d62fdcb71b5d22da75c0b609a63ba15a54a43315db49612a86e7725e",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "synth 19",
+      "sha256": "f0cbe7262931433f83159f68c9eaa9e33ca62b3bcc024e78d0f1a3b286b098ce",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "bbsh",
+      "sha256": "e2618e2322152a3c794e32639c91a1536c17a7cc45008e53e07e8b958c9c5b66",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "shell",
+      "sha256": "e2618e2322152a3c794e32639c91a1536c17a7cc45008e53e07e8b958c9c5b66",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "bbsh-auto",
+      "sha256": "6989d230d1a62c7fd5a9b1b3e596385f58521c20fd7b5940b76cd4db89f0e269",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "inject-script /tmp/x",
+      "sha256": "8718f116674c4f52c6b6a380c3d4b81a4dc5cf3f813327344b640d84325b35dd",
+      "result": "@RESULT status=0 calls=2 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "tcc -run /tmp/x.c",
+      "sha256": "47f3be5e5f340f6074a6687b1c543925eda87512c90a43dc576a241a43b6e278",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "run /tmp/x ignored",
+      "sha256": "7b3512fd6328bb4b45e0422cde5b337ef859264100ad618d66dad332472069de",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "python \"print(1)\"",
+      "sha256": "cb1c354f30d2eb0850e5ebdfcac719153be7101204f9200f67be0a60698356e3",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "ls",
+      "sha256": "f5052f57fbcedc25cb390e314a0e4e8516fe92e7afcd4857aa392ac524e93633",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "dir",
+      "sha256": "f5052f57fbcedc25cb390e314a0e4e8516fe92e7afcd4857aa392ac524e93633",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "cd",
+      "sha256": "2b93f74ed9fb8639d2c79c057865c1ba0706e1246f4e786766ea28d9d58a322f",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "pwd",
+      "sha256": "946c5f33bc528ab47520edecfe697dabb33fa404c3b360fac6bdd02c7bac7a7a",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "cat /tmp/x",
+      "sha256": "fdda1c8129b230827fd24b45cceaf0f4030da6f55c94062a447caf7f365d70d9",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "install",
+      "sha256": "428872aca8129d3893a89ed79b2369c5ecb7576c7cbc1a51060e7a37cc565871",
+      "result": "@RESULT status=1 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "mkdir",
+      "sha256": "1bb139bbc13da091eaca7f20f2dcda0e69bb4efa65006871f710f71e53a20a06",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "rm",
+      "sha256": "ec0bdfc2a227ef5289db1c4846591caec96b1b04f4988b186eb433dca0cc2bda",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "tail",
+      "sha256": "1715c525e6939a9c7792103872b8059fba5acaf732a58c2300aa3d73c3e70e01",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "grep",
+      "sha256": "887aefcfbe701360adb5bfe8bbc833bef6cc6b1ce0fbe7dbde97c49d2f052b82",
+      "result": "@RESULT status=1 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "bininstall",
+      "sha256": "0d64b4cd93ab53ad87de00ef50e135600b03fcefecc8e408a0a55d4897afe348",
+      "result": "@RESULT status=-1 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "churn",
+      "sha256": "c52af855ddafe344c1a2e35d72e62a9fc814db913f88962f4bed1067b63dab14",
+      "result": "@RESULT status=0 calls=250 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "soak",
+      "sha256": "f695d1a0f77066188d347403010f673adc058adfd27d52d510c42bcb01566400",
+      "result": "@RESULT status=0 calls=300 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "vspace-churn",
+      "sha256": "2c4c21fe736fa83727e7157ee039bf585db8e38c3a2938511ce433d4f2696a9b",
+      "result": "@RESULT status=0 calls=30 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "udp-send",
+      "sha256": "d83872875c18ee06bae53dd0a0641403f7f30449e16e6a1fc6098e698beb3c42",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "procd-fork-test",
+      "sha256": "5f08141356a9e6a842193f0684e5d5b3ef7533ee65f46c30cd553b807633e414",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "procd-pg-test",
+      "sha256": "3a44eb76085f0122e94f8f8cf2d128bea7732a5493e9da3fcf67690749270c79",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "procd-pthread-test",
+      "sha256": "7245f5929dd25be7c51c4d2db36296487a4561a822c70168801d5ad467cbe999",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "procd-cond-test",
+      "sha256": "88906c13edfbbaa1e8180751be37cf7c4e3a6910d9092bb5a92f9437dac9519b",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "tls-probe",
+      "sha256": "27c71b1b6357442a839ac111fca387ec2c752fff27bb38ccb337347f772bfdec",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "wayland-connect",
+      "sha256": "667343462b778764c14f4242df85fa1311bfbb2ec266c6ca47a97c47f73b9ffe",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "wayland-sync",
+      "sha256": "8295d9ba09eb3372e6cfe8eb955c7bc658b668706c03d00892851a5ed67191c1",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "wayland-info",
+      "sha256": "a203809eaa3b59472e8b5eab4b79a2c420971773d7d7a01aec9a2a0cdf96cd33",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "fork-bomb",
+      "sha256": "e5ee645aeb8dc23b56c0a7232abb1fc94c8310805eabd8476f801b171793e76f",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "antidbg",
+      "sha256": "128de96bbf2e29f5dcac0e3b493e467ec325f9a60d801d07debde38ef8a0b546",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "privop",
+      "sha256": "6d6baa4cb74521afea6f193da816a5445d0e71329e1a6e1d2e64e8f50ea81426",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "wl-shm",
+      "sha256": "a8e32add32abdaa4cc2016a1b998a0e94aa12205c9f7535ae4e7cba286d35c46",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "wl-capture",
+      "sha256": "43da4865aa934a84bf84212a7808e78b744a36dda8e33d70a4e93978e1a0f293",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "egress-probe",
+      "sha256": "d009b36d18c59c19c917329f6eaece8d058381753a63d2e56c829daf31602bc5",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "canary-service",
+      "sha256": "dac655552c41c5e37b5d78a0ed795c9e8b9ea1538586191be68f7d5782bbf951",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "canary-read",
+      "sha256": "e12593bb942952e3d5f652ed344e280fff7850be8901fc0154897633578d8266",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "hello-dyn",
+      "sha256": "820093fbae5a222d07c8ba8dc0352aa3a9a77df6435f37645b16415b425b4dc4",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "hello-dyn2",
+      "sha256": "f5f8e18a3f2bca4b089ca7ae8680deb7111d5cd012499d365be2ec8105594e03",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "hello-ssl",
+      "sha256": "63ebf47c40b3f91db11ff6a4d1019cbf7893226a8ed3cd2638c5139ed2ce663f",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "real-vfs",
+      "sha256": "b5f7172606f4466cde18b7315b0ede303af8b135abdfc91c824ebcda73bfbd12",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "sdlspike",
+      "sha256": "3026c5bfce8ecfc9698c342df7387c8f0feb6e6b4c3eee6a0a8bc2f1d13d4e2f",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "procd-robust-test",
+      "sha256": "ea85e5ad4515cbdf49a21c0e06e37e59bb5e832955ab460eb2646bb67d62ad3c",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "shellhook-test",
+      "sha256": "5a3b9ee65623218531c38ef8b5c9fc73e25ce10660eb1d82f047fa01497af2f0",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "stage7-demo",
+      "sha256": "427dad2923c58034d275549b411eaf9602da440a9d51b8267058c0a91e4c1afe",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "syscall-test",
+      "sha256": "72f2d249fcea906b3a91e0c48366f0d70e81b38257cf8222764dcb3ceb6d4ea1",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "ubench",
+      "sha256": "497e3c8c1132fb5d53baf73d14d31e429f4978269a25948c0b8eae0ba17e948a",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "ubench-libc",
+      "sha256": "4569fbd419179e49dab2cabff22d560ac16ba6fba5a0a4bb139aa0a0bdf33c2e",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "vdso-probe",
+      "sha256": "a50d3b7254638af09310871b42d1c61c98cfc116c365bec6f64642d95703297c",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "fastpath-probe",
+      "sha256": "36283bf6dbedd3529255e2f9db7adc0f78570ecb1ceafd84fc8335e6b9fe5301",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "leak-probe",
+      "sha256": "7ad1ec4247d007090e4a40381603ac984ed2d4a626801be6caa023b417822588",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "mcap-probe",
+      "sha256": "d42007c54e357f8537b8484ded14c116b976bed6b6709eacc018055d4a237bfe",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "anomaly-test",
+      "sha256": "de1b2c9fb482078a8699a4244b487d16d320fb7f2cc30821e4750fc0a8ede6c7",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "ransomware-demo",
+      "sha256": "86b1d8f292c806c9bf480c8cd3a653a5c78b9af63e440e564c6054ab43b7a745",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "execmap-test",
+      "sha256": "fbc86d76e7c8628d3575371bd62130e7fdcaac153460f8bf5522200efffd8a99",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "procd-exec-test",
+      "sha256": "0bad6e9ed036b7f0ef95435684836435134a59f39686d49b45658926add93562",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "sotnet",
+      "sha256": "a9ce4f028e598de8d5ca285aef6fad718816c22b7cc9d86ff6bacdaf26c263f8",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "dns lookup missing",
+      "sha256": "d7d90a6151896486550732f324d6acb6e3a6d543b33099a0711afe77f42080a7",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "synth-trigger 192.0.2.4 80",
+      "sha256": "17073f7abacc7813e710240fd9026d1d60b3c5ef4ef70c9ecbb7361aa0146143",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "synth-install 192.0.2.4 80 c2-ack",
+      "sha256": "a548bf3b3873f6f0467c9215a1b90df6bd2cf748b0f1e25cccaa565cccee7cbb",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "synth-queue",
+      "sha256": "dbb552b6bf4f0f2648910eb5df407ce722f920dc14f39c911e0e16fa9fa2e127",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "anomaly-log",
+      "sha256": "ae2b07a613ef77f01b24bbd26236a032aa43f41d9e152d9c3679847c6acda1a9",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "sottrace",
+      "sha256": "2a673c081c92c46390517c38872855bbbab4cd34f3c380b07b0ba571013b645c",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "watch",
+      "sha256": "266531c706a5a6fdece0768b1eec6180f3871870fd88217fe179c0f96aa176cc",
+      "result": "@RESULT status=0 calls=2 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "incident",
+      "sha256": "aac91d3fabd33d2b1b445a6667fedd17b045f8115c90b1a864f3d08ac5bc9e36",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "dump-heap 19 /tmp/x",
+      "sha256": "2dd987c2b7c7345b8bbdeed26b8ccbcfa52f7f82c9a175cf360cb8a447447940",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "tpm-pcrs",
+      "sha256": "fb2eb99eba5201281a5b7cf18e5458831f6cd994a22689db3e07b4245c83fc23",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "tpm-quote",
+      "sha256": "ed7599d19d965405c4366c848b4a7bf02ee1d33b6aad358dd05d2865c2fbd58f",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "validate",
+      "sha256": "30ae4c2242ff3a8f45b0dfa99ec36bb4aff8a069e1983dcb2abfb8c86a76e691",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "doom",
+      "sha256": "ddd356024db954969902486e624b4d7ea296786e9921adac94c4b13347921a7b",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "gitdemo",
+      "sha256": "0ca33efbc68d41487e0a2a7b256c2611728623a384e7672fbf91b4b26129f4cd",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "egress-dns",
+      "sha256": "7b264dc7e53801f2f2997077dc0e30529aad87b3d6237aa2efbc0b8862afde66",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "egress-http",
+      "sha256": "a7ebadeb798ebaed40efad69a4bc0bdda74d340c524dc3892a5ae5ddf56225c4",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "egress-install",
+      "sha256": "c0f83c3b7f9670f096762805f9acd0204d7c06fa719c49acacf6ecf9d38d6812",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "egress-python",
+      "sha256": "82328eea96c552c10e676ec4f69e66241b106c75fa888e7c4a0b1a569ffbdd30",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "arena-churn",
+      "sha256": "3f23061e101e282d843b77a8269957a7edc62c7f6932ca9cc1eba26cfe9c29ee",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "egress-pip",
+      "sha256": "4c250b9edb2dff1808c2353c53cf2d8c67bdd34a61151187db5eb865afbd0a63",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "egress-pipdeps",
+      "sha256": "16786fc811a9b31337329b621f52318881c05837b669053d1b52d996d7395b2d",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "tools-fs",
+      "sha256": "0a4f49e508d64ad887d6398e89d9bf9c2d7de31ed20bcc12c484adc0feb65c6e",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "py-e2e",
+      "sha256": "dc149c4e46f35911dff13dc6ae9cf63294179a1c3ce65b9d4181292df2548478",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "egress-pipbuild",
+      "sha256": "92fb034c3fe8d8393cd7bbf8b86126aefff53de8b3ddd95a464d896154a1d009",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "glibc",
+      "sha256": "7bb139d026657bab271a88cd23dcaaa36855fdc5b8dd520fa218d6d1439dddec",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "gnu",
+      "sha256": "cee0d13d15e50d0f494bec1bc66bb9ddf229a47716b3a91ee86bb002b900f714",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "glibcdyn",
+      "sha256": "a98deff0416361e0bd2ad7cd8b8c5ab531d13888738cc3928fe37144afa4010c",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "dpkg-install",
+      "sha256": "ab7926ed67cd658079fe72b3e76e18d1ffe78387619872dca396411dbc774952",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "doomwl",
+      "sha256": "9e8b36873ca2ae6992580503deb216e414b55b38e92684587e2e4ebe6bbca5b5",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "gtkspike",
+      "sha256": "dd5b11c110a48050317cff21c56ff13cf348f27a8e9cacfe0e8c2b3477c2e7cf",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "gtk3-demo",
+      "sha256": "6dfb1b990e8064ca1c1d3ffc223f0f58d09c63dfb24c33e4ebb3f82cbf2ecef1",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "gtk3-widget-factory",
+      "sha256": "3dfc5cfa3b1e6cf8ebac3f5992ec2ddd1055ac32e0994c86ee4b705ea844ce61",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "mapfixed",
+      "sha256": "3285becd3597c1f04ad822099d24590fc475688515aed5ad16fb05a227971e29",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "protnone",
+      "sha256": "ab92c7a9efcb58bc1944bf08ee4d862b218bf89d7fe2854bace0e0b18781a22d",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "wine",
+      "sha256": "b5f4e0cfbf034266bc1b734d84c0073ce5e657103cd1f101ff03f16d98973374",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "wine-crt",
+      "sha256": "5a7594772913f0e072a57568e79fd41a6be9997aa1d07b439d0e9803e018314f",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "wine-gui",
+      "sha256": "1149b1293fa0712c6eeebbbb6816ca29de40cf24cea80bbb639b35a4751b3a71",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "wine-baked",
+      "sha256": "055027ee1efa7e58cb024323b719c66e8748e3e4eaa24927490e876df68f2c12",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "banner reference",
+      "sha256": "26e4e43afc0e047d0f25f9f89d1ff6268c5f9110330dc297ee7d5dde881b0bf0",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "verify /tmp/x alpha",
+      "sha256": "2b2010db9decc5a6470a2f4dc7848ef6907c9c9ce48917cad04440a427d18809",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "bench",
+      "sha256": "13adf3ced187d78d79170822af23e46d7b3dbb4bfb2eea75afef32b47430d251",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "simreboot",
+      "sha256": "b6f76d565554be66eb5fecb45377ebcfd245107de111f6e7bf066eb4e7ff970b",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "quit",
+      "sha256": "aec6577dae193bf11dafd2930474660e84e92a39fbc9ff1849d9f5a49785428f",
+      "result": "@RESULT status=-255 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "poweroff",
+      "sha256": "3705dc629322a7e77837db281ab17714342b0eab2ccc53a110666d86dc0d427d",
+      "result": "@RESULT status=-255 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "sotctl policy net status",
+      "sha256": "2c5cdbf43bc919f72e95b8877d8b879a90900bf09ad6e2c59aa4aabc20b47a25",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "shutdown",
+      "sha256": "3705dc629322a7e77837db281ab17714342b0eab2ccc53a110666d86dc0d427d",
+      "result": "@RESULT status=-255 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "systemctl list",
+      "sha256": "825196f15fe5cf2b026137115a5b2a25d966e012e6dbc20edbcc0fcb11a8da78",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "cron list",
+      "sha256": "80ed81cec48de3e91bd2f0c88fd76ca87394071d798b316515ee09caa1e04bc1",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "clear",
+      "sha256": "ec7b8b2bc283c24f7f8cb9ad9348f1bc1d7ee0b9388cf13d5e08a5e798640f2b",
+      "result": "\u001b[2J\u001b[H@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "nano /tmp/x",
+      "sha256": "9487fd90db2c771e592dc178a2de96216a1688e654aca394a447605da0697c21",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "edit /tmp/x",
+      "sha256": "9487fd90db2c771e592dc178a2de96216a1688e654aca394a447605da0697c21",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "",
+      "sha256": "2b93f74ed9fb8639d2c79c057865c1ba0706e1246f4e786766ea28d9d58a322f",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "unknown-command x",
+      "sha256": "7240e4c6e40985b7519a3857e9d98d75cbc4e6ea7425fdc888ee2c9f82889466",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "inject-script",
+      "sha256": "b6eb39e783b2868e1a926977e901580f5ee3cfd5d18ec14da4bc1ad96253238b",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "inject-script-extra /tmp/x",
+      "sha256": "8718f116674c4f52c6b6a380c3d4b81a4dc5cf3f813327344b640d84325b35dd",
+      "result": "@RESULT status=0 calls=2 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "inject-script-extra",
+      "sha256": "1349d6aa81f38c4c463586ea25049b9b0b5dacdec0cf8e8db2082c9daf1d9d58",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "python-extra",
+      "sha256": "1f4f1b27a12e185c842c86cb9fca99ec9c1c0ae888b173be1abc05aea32eab61",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "python-extra \"print(1)\"",
+      "sha256": "cb1c354f30d2eb0850e5ebdfcac719153be7101204f9200f67be0a60698356e3",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "pythonxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "sha256": "99aa81ea2d6bd474a1a6ab19500b60ff7be053003ab3b09274d7aaf71e091bd9",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "shell x--trusted-x",
+      "sha256": "a7fcac13249c350a017b63941ff73ce073864eadeb7cbb1654ee0545df0fba57",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "nanoextra /tmp/x",
+      "sha256": "2229b7fee2d435c0a95d06df54092396c8dd24e7df35645ef7c94454fba75091",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "clear 19",
+      "sha256": "ec7b8b2bc283c24f7f8cb9ad9348f1bc1d7ee0b9388cf13d5e08a5e798640f2b",
+      "result": "\u001b[2J\u001b[H@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "sotctl  persona set auto",
+      "sha256": "424b5ec72db4e8fb936ed3a7dd971e9bf450574bcfc91b323d19d4d445b808fc",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "ls /tmp/../tmp",
+      "sha256": "bdfd2e87e91dfacb85f3cd8a85c45d2a477eea9e011dbe371089fe532b162f7b",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "python --pledge invalid \"x\"",
+      "sha256": "0fb7c4392484d833233fa2fc1d412c2debbc3bfc48ab36c594a42050b2fdf7ea",
+      "result": "@RESULT status=1 calls=0 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "raw",
+      "line": "tcc -o /tmp/x /tmp/x.c",
+      "sha256": "a715f1fac6d4810ed859bb3e3761c4c763cf8e51fa68d393ce2bb8413f47c069",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "line",
+      "line": "cat /tmp/x",
+      "sha256": "fdda1c8129b230827fd24b45cceaf0f4030da6f55c94062a447caf7f365d70d9",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "line",
+      "line": "echo \"quoted\"",
+      "sha256": "7632055ebc0c611db78ec924f997fc20ea45d014970ecb8e4faef65b805d5470",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "line",
+      "line": "python \"print(1)\"",
+      "sha256": "d06b4b6652d27b10c3d11fc05c3a0ce8ea7cae4d2dc7a7f5f2de370e853a9c40",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "line",
+      "line": "python --pledge \"stdio rpath\" \"x\"",
+      "sha256": "3938174ad8f9bee62208905741610fc45b931d9a72cd1c9803e334973c115b1e",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "line",
+      "line": "cat /tmp/x > /tmp/y",
+      "sha256": "48dcb2a9545a02647960263b4d7927e598474650b76ad8e74bdb7820bf188bfe",
+      "result": "@RESULT status=0 calls=2 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "line",
+      "line": "echo a | echo b",
+      "sha256": "f25479972b4d043cdb8096549bc2b777a5aaf97046efe9f0fdb7b1c7dc28153f",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "line",
+      "line": "unknown-command x",
+      "sha256": "7240e4c6e40985b7519a3857e9d98d75cbc4e6ea7425fdc888ee2c9f82889466",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 0,
+      "mode": "line",
+      "line": "nano /tmp/x",
+      "sha256": "9487fd90db2c771e592dc178a2de96216a1688e654aca394a447605da0697c21",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "sotinfo",
+      "sha256": "c107415c4d1526b25395d124fb478d3e112fa8c9b91fd2b3ad3bc2664feac671",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "list",
+      "sha256": "25a15c29ac1bc530c4d2d6df172f4e1ece59217a7f64cd121ee5003167215993",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "kill 19",
+      "sha256": "cef3545bdc0d85bcecc64a1d28422e9ac30544c7088baf7307777a45ac499c40",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "promote 19 2",
+      "sha256": "ca0816e116ca3cfa61dc1d1f5b541ff89f77f6573e5c66d997634fab38db28f0",
+      "result": "@RESULT status=37 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "silence 19",
+      "sha256": "f6bae0e8e32778707b5e27617d1235e8f8d0f35178b924da2d7e3c066181b965",
+      "result": "@RESULT status=37 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "synth 19",
+      "sha256": "ca0816e116ca3cfa61dc1d1f5b541ff89f77f6573e5c66d997634fab38db28f0",
+      "result": "@RESULT status=37 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "bbsh",
+      "sha256": "77cf6871b1fa4734336a991b0a6f467b349f5f8c908fc720b60aec945b03b6cb",
+      "result": "@RESULT status=37 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "shell",
+      "sha256": "77cf6871b1fa4734336a991b0a6f467b349f5f8c908fc720b60aec945b03b6cb",
+      "result": "@RESULT status=37 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "bbsh-auto",
+      "sha256": "6989d230d1a62c7fd5a9b1b3e596385f58521c20fd7b5940b76cd4db89f0e269",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "inject-script /tmp/x",
+      "sha256": "1fa8c5f9bae5091e1c03a09ea5a908d867685755bc386a1830fac5ff64c73743",
+      "result": "@RESULT status=1 calls=2 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "tcc -run /tmp/x.c",
+      "sha256": "b72bfb8de749110e813a8b4c80ee19821dc1002f8ad6ca53ded76d1036b87e7a",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "run /tmp/x ignored",
+      "sha256": "74c3030311a84d8a659a57acfb21a3f956cf342374e48e690d53b746b5d0fbdc",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "python \"print(1)\"",
+      "sha256": "d210773c82b386eb5cc00e3b3ebcd63b15d69a0d2bec7b99f3cc62ab68dab94e",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "ls",
+      "sha256": "f5052f57fbcedc25cb390e314a0e4e8516fe92e7afcd4857aa392ac524e93633",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "dir",
+      "sha256": "f5052f57fbcedc25cb390e314a0e4e8516fe92e7afcd4857aa392ac524e93633",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "cd",
+      "sha256": "2b93f74ed9fb8639d2c79c057865c1ba0706e1246f4e786766ea28d9d58a322f",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "pwd",
+      "sha256": "946c5f33bc528ab47520edecfe697dabb33fa404c3b360fac6bdd02c7bac7a7a",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "cat /tmp/x",
+      "sha256": "fdda1c8129b230827fd24b45cceaf0f4030da6f55c94062a447caf7f365d70d9",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "install",
+      "sha256": "428872aca8129d3893a89ed79b2369c5ecb7576c7cbc1a51060e7a37cc565871",
+      "result": "@RESULT status=1 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "mkdir",
+      "sha256": "1f615c5b4c4e09dc653bd8f8361a1129bab7652b1e09c31fd092de624fc514d1",
+      "result": "@RESULT status=37 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "rm",
+      "sha256": "c90264d55dc2817619bf588c4da086c4c2b819dbb4c513a1ac1e2ee55664954f",
+      "result": "@RESULT status=37 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "tail",
+      "sha256": "1715c525e6939a9c7792103872b8059fba5acaf732a58c2300aa3d73c3e70e01",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "grep",
+      "sha256": "887aefcfbe701360adb5bfe8bbc833bef6cc6b1ce0fbe7dbde97c49d2f052b82",
+      "result": "@RESULT status=1 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "bininstall",
+      "sha256": "0d64b4cd93ab53ad87de00ef50e135600b03fcefecc8e408a0a55d4897afe348",
+      "result": "@RESULT status=-1 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "churn",
+      "sha256": "a96b453691811d0c2f4fafe0af0db1374705de83e72675e43837efc971613cd9",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "soak",
+      "sha256": "0f2af775e88326e80de97dab8f864f60c7b0848b6f9ea027b635f137b2f9b74d",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "vspace-churn",
+      "sha256": "58f06063fbb0ac1df804ab83dd7a8101c7cb5b84aacd06adaa59badae51bd741",
+      "result": "@RESULT status=0 calls=30 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "udp-send",
+      "sha256": "b2f384b46b0f2bf5085214351bb37938bd1eaf24d57a0f44db8414754a102c65",
+      "result": "@RESULT status=-1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "procd-fork-test",
+      "sha256": "82d36e6ebbf48e1ccce21833f1faa126ac807d655a69ffd8e61d23d04c28f84c",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "procd-pg-test",
+      "sha256": "f0d35763dc7a3982e1530b13a42985e593dcea2220e00072387d60466a75ca34",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "procd-pthread-test",
+      "sha256": "a89f88a26b2d86d173649c566d12f5b7b97a19ebd361adc502ae11dc13569baa",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "procd-cond-test",
+      "sha256": "50357e0ad500d3333426eb679fa33593c3d68587251d9121eb4d82b89ae7d464",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "tls-probe",
+      "sha256": "e3ff8891173ca7de8e28d8ba31dd6f2affae1eaccc7eee641feeef1612869855",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "wayland-connect",
+      "sha256": "8ab3f13f94b241f648f92063c5af416a7d7facd6fcf87f4cadeb2500d90c094a",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "wayland-sync",
+      "sha256": "f8e7014c8b0f637f5953f3dc12702ddee16b816fb431b1791dc5ba01456c140e",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "wayland-info",
+      "sha256": "fd8a9dbf89c09b5419e7b13eba9570b6dbf03eb239e60c6ca5f0618ff7856f0b",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "fork-bomb",
+      "sha256": "8c99d96b644fb79aa7c4ed94f7b8d444609fd34c6c4b62fd018bc96e9457933d",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "antidbg",
+      "sha256": "1d01a8d024769c4cdf55a1e3f7951105751ed37479dc9ae281ccdea7d86a074f",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "privop",
+      "sha256": "6b0a8a5122eafbfb7e3e52aa11aabb0714a368fce69c527e26c8172cc1979ba5",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "wl-shm",
+      "sha256": "64e027b393ba07f7737d898457a13dda880119108d72f01087fab7e7ff24e8c8",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "wl-capture",
+      "sha256": "203c02dc47ea2bc232eb3b5761328705c23b1a56ae9f3a6b84bda52de9be77c2",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "egress-probe",
+      "sha256": "ceeb0007b240b8dbc8911077c8d79ddae26d4b1a73be341fc42f8c60324fb81c",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "canary-service",
+      "sha256": "95f3de334479cc3c969de48e7b388e9f6024197d3008c84c1c6fb30613813cac",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "canary-read",
+      "sha256": "a5f39a2d96cd837da28fcbcebad0e740d41243c57f8a37edce8888a3d6140d50",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "hello-dyn",
+      "sha256": "2b2db96dbc3e69c98fe2004924ceba775949a3945b45eb52542836298ba64680",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "hello-dyn2",
+      "sha256": "e57e4c8cddeb516550b254a45f55bf9e2ddfb9e8cf4343bb7829f97cce61d854",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "hello-ssl",
+      "sha256": "09f1dec0ba081fd303a4a9acb680ebf7dc51529ece83abb327ee23fb55e30410",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "real-vfs",
+      "sha256": "650f744298d60136f3e09237554c931e62ad440d7825e9f84fd1b861c1104913",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "sdlspike",
+      "sha256": "41974412ad16d3e9ae95b4193f9a5b4aa26e2fa08b3d541e850e984394ded398",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "procd-robust-test",
+      "sha256": "1d5382266c8a6bd7b3146923223ea82e8220f967d6d66dfd225a5a02e6afc195",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "shellhook-test",
+      "sha256": "fd0d0ad4341fba1a19649f98a7bf281019e8adb152e71938e117cbdf52d3b105",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "stage7-demo",
+      "sha256": "04f5297898069d3c05a857378e7f13d5e52a82fe84053dbe127681521a40b062",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "syscall-test",
+      "sha256": "e0d50c0dda267b7f68aadc9568175fdc2dca7cbd0a3bcf674beef52687ee23ce",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "ubench",
+      "sha256": "3669b6e154436c222cb1afc89a9143cf880bb56bb9e8622717a968dd9648eea4",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "ubench-libc",
+      "sha256": "ef7bf5839ab6be36aaea40cd72cf286d2e2ebda4fc3488d2c64cf1cb961297db",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "vdso-probe",
+      "sha256": "fc2ffff20e688023d0f4c6e7ff442dce3c976afec44701dfdc365069ddfd0c43",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "fastpath-probe",
+      "sha256": "7b70845c632ca9d99dbdbc6fccdc19882fb961543790c8ad4e04eb7f896a525a",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "leak-probe",
+      "sha256": "68b088e77f9c4a70b3bc04672fb6331a331ff0cdb3447b6f81a1892afbff37c9",
+      "result": "@RESULT status=-1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "mcap-probe",
+      "sha256": "5d77fecac4329cc90ad67f253cf8b1071ee2ab2a04359bd756d5b9b067d3b30f",
+      "result": "@RESULT status=-1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "anomaly-test",
+      "sha256": "49f1cc3054e0d281227259fa4371d4c5aa7be76e5ec28975bf0b4584123e8c33",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "ransomware-demo",
+      "sha256": "923fa36a20591f6bbf0756b537007a505a872d422609d6969095275d80e1ca04",
+      "result": "@RESULT status=-1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "execmap-test",
+      "sha256": "e8b6cc2fcb7413a571580ec0a4cbea86b7a7d5541d9374b767e8dd125e89c837",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "procd-exec-test",
+      "sha256": "a332b8a440a77ccc51d9cfa239ce42e01fce4667790f68e66a8b45344d1c55f2",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "sotnet",
+      "sha256": "a9ce4f028e598de8d5ca285aef6fad718816c22b7cc9d86ff6bacdaf26c263f8",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "dns lookup missing",
+      "sha256": "d7d90a6151896486550732f324d6acb6e3a6d543b33099a0711afe77f42080a7",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "synth-trigger 192.0.2.4 80",
+      "sha256": "c431a63eb8b4e841b108ff7cd2f34793b8a18985a0bdfd2ca57a15e6f1258c82",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "synth-install 192.0.2.4 80 c2-ack",
+      "sha256": "c4a6dfabacf3abebb1e2c2d1aca41f9a7624f240763e3b6d53ece74900347c98",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "synth-queue",
+      "sha256": "8b12fd3b96d2c55c9d3cdb664a171bd9261e4860008cd25ddc3d19fadf14a038",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "anomaly-log",
+      "sha256": "ae2b07a613ef77f01b24bbd26236a032aa43f41d9e152d9c3679847c6acda1a9",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "sottrace",
+      "sha256": "2a673c081c92c46390517c38872855bbbab4cd34f3c380b07b0ba571013b645c",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "watch",
+      "sha256": "266531c706a5a6fdece0768b1eec6180f3871870fd88217fe179c0f96aa176cc",
+      "result": "@RESULT status=0 calls=2 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "incident",
+      "sha256": "aac91d3fabd33d2b1b445a6667fedd17b045f8115c90b1a864f3d08ac5bc9e36",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "dump-heap 19 /tmp/x",
+      "sha256": "2dd987c2b7c7345b8bbdeed26b8ccbcfa52f7f82c9a175cf360cb8a447447940",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "tpm-pcrs",
+      "sha256": "fb2eb99eba5201281a5b7cf18e5458831f6cd994a22689db3e07b4245c83fc23",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "tpm-quote",
+      "sha256": "ed7599d19d965405c4366c848b4a7bf02ee1d33b6aad358dd05d2865c2fbd58f",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "validate",
+      "sha256": "30ae4c2242ff3a8f45b0dfa99ec36bb4aff8a069e1983dcb2abfb8c86a76e691",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "doom",
+      "sha256": "ddd356024db954969902486e624b4d7ea296786e9921adac94c4b13347921a7b",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "gitdemo",
+      "sha256": "0ca33efbc68d41487e0a2a7b256c2611728623a384e7672fbf91b4b26129f4cd",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "egress-dns",
+      "sha256": "7b264dc7e53801f2f2997077dc0e30529aad87b3d6237aa2efbc0b8862afde66",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "egress-http",
+      "sha256": "a7ebadeb798ebaed40efad69a4bc0bdda74d340c524dc3892a5ae5ddf56225c4",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "egress-install",
+      "sha256": "c0f83c3b7f9670f096762805f9acd0204d7c06fa719c49acacf6ecf9d38d6812",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "egress-python",
+      "sha256": "82328eea96c552c10e676ec4f69e66241b106c75fa888e7c4a0b1a569ffbdd30",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "arena-churn",
+      "sha256": "3f23061e101e282d843b77a8269957a7edc62c7f6932ca9cc1eba26cfe9c29ee",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "egress-pip",
+      "sha256": "4c250b9edb2dff1808c2353c53cf2d8c67bdd34a61151187db5eb865afbd0a63",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "egress-pipdeps",
+      "sha256": "16786fc811a9b31337329b621f52318881c05837b669053d1b52d996d7395b2d",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "tools-fs",
+      "sha256": "0a4f49e508d64ad887d6398e89d9bf9c2d7de31ed20bcc12c484adc0feb65c6e",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "py-e2e",
+      "sha256": "dc149c4e46f35911dff13dc6ae9cf63294179a1c3ce65b9d4181292df2548478",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "egress-pipbuild",
+      "sha256": "92fb034c3fe8d8393cd7bbf8b86126aefff53de8b3ddd95a464d896154a1d009",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "glibc",
+      "sha256": "7bb139d026657bab271a88cd23dcaaa36855fdc5b8dd520fa218d6d1439dddec",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "gnu",
+      "sha256": "cee0d13d15e50d0f494bec1bc66bb9ddf229a47716b3a91ee86bb002b900f714",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "glibcdyn",
+      "sha256": "a98deff0416361e0bd2ad7cd8b8c5ab531d13888738cc3928fe37144afa4010c",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "dpkg-install",
+      "sha256": "ab7926ed67cd658079fe72b3e76e18d1ffe78387619872dca396411dbc774952",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "doomwl",
+      "sha256": "9e8b36873ca2ae6992580503deb216e414b55b38e92684587e2e4ebe6bbca5b5",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "gtkspike",
+      "sha256": "dd5b11c110a48050317cff21c56ff13cf348f27a8e9cacfe0e8c2b3477c2e7cf",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "gtk3-demo",
+      "sha256": "6dfb1b990e8064ca1c1d3ffc223f0f58d09c63dfb24c33e4ebb3f82cbf2ecef1",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "gtk3-widget-factory",
+      "sha256": "3dfc5cfa3b1e6cf8ebac3f5992ec2ddd1055ac32e0994c86ee4b705ea844ce61",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "mapfixed",
+      "sha256": "3285becd3597c1f04ad822099d24590fc475688515aed5ad16fb05a227971e29",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "protnone",
+      "sha256": "ab92c7a9efcb58bc1944bf08ee4d862b218bf89d7fe2854bace0e0b18781a22d",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "wine",
+      "sha256": "b5f4e0cfbf034266bc1b734d84c0073ce5e657103cd1f101ff03f16d98973374",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "wine-crt",
+      "sha256": "5a7594772913f0e072a57568e79fd41a6be9997aa1d07b439d0e9803e018314f",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "wine-gui",
+      "sha256": "1149b1293fa0712c6eeebbbb6816ca29de40cf24cea80bbb639b35a4751b3a71",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "wine-baked",
+      "sha256": "055027ee1efa7e58cb024323b719c66e8748e3e4eaa24927490e876df68f2c12",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "banner reference",
+      "sha256": "26e4e43afc0e047d0f25f9f89d1ff6268c5f9110330dc297ee7d5dde881b0bf0",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "verify /tmp/x alpha",
+      "sha256": "2b2010db9decc5a6470a2f4dc7848ef6907c9c9ce48917cad04440a427d18809",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "bench",
+      "sha256": "2e417c12e1c5dc086fdbf36bb94fc577fd4c2407c4a1f0bb5486db443b33eeb3",
+      "result": "@RESULT status=37 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "simreboot",
+      "sha256": "b6f76d565554be66eb5fecb45377ebcfd245107de111f6e7bf066eb4e7ff970b",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "quit",
+      "sha256": "aec6577dae193bf11dafd2930474660e84e92a39fbc9ff1849d9f5a49785428f",
+      "result": "@RESULT status=-255 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "poweroff",
+      "sha256": "3705dc629322a7e77837db281ab17714342b0eab2ccc53a110666d86dc0d427d",
+      "result": "@RESULT status=-255 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "sotctl policy net status",
+      "sha256": "2c5cdbf43bc919f72e95b8877d8b879a90900bf09ad6e2c59aa4aabc20b47a25",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "shutdown",
+      "sha256": "3705dc629322a7e77837db281ab17714342b0eab2ccc53a110666d86dc0d427d",
+      "result": "@RESULT status=-255 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "systemctl list",
+      "sha256": "825196f15fe5cf2b026137115a5b2a25d966e012e6dbc20edbcc0fcb11a8da78",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "cron list",
+      "sha256": "80ed81cec48de3e91bd2f0c88fd76ca87394071d798b316515ee09caa1e04bc1",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "clear",
+      "sha256": "ec7b8b2bc283c24f7f8cb9ad9348f1bc1d7ee0b9388cf13d5e08a5e798640f2b",
+      "result": "\u001b[2J\u001b[H@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "nano /tmp/x",
+      "sha256": "23d4d1bd1ebd4780bbce82a29c380a1a59d718252a008dc9700acfb060c134c3",
+      "result": "@RESULT status=37 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "edit /tmp/x",
+      "sha256": "23d4d1bd1ebd4780bbce82a29c380a1a59d718252a008dc9700acfb060c134c3",
+      "result": "@RESULT status=37 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "",
+      "sha256": "2b93f74ed9fb8639d2c79c057865c1ba0706e1246f4e786766ea28d9d58a322f",
+      "result": "@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "unknown-command x",
+      "sha256": "56682f601c0b235a32b5fe43558cc2d669284e3895a5b8c95f196274f0bfb280",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "inject-script",
+      "sha256": "ee314d25721a30b9870052a2b363521a830cc5f33e1ece22cae854519e5ca9b8",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "inject-script-extra /tmp/x",
+      "sha256": "1fa8c5f9bae5091e1c03a09ea5a908d867685755bc386a1830fac5ff64c73743",
+      "result": "@RESULT status=1 calls=2 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "inject-script-extra",
+      "sha256": "3f395cfde946180bbea937e497c95a39d78a21f58d03e3f13e7814ae997a87c0",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "python-extra",
+      "sha256": "f7b2551097633f86abab21c7f7865c9f96d7e6a1b23f33edb18e6928411348a2",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "python-extra \"print(1)\"",
+      "sha256": "d210773c82b386eb5cc00e3b3ebcd63b15d69a0d2bec7b99f3cc62ab68dab94e",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "pythonxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "sha256": "7bc62768613552984c91a2b067c612cefbcee734dadb033b5f8f0ab9248f68ba",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "shell x--trusted-x",
+      "sha256": "ec985b48ed46d0598841f602d41463561215970942db1caaa0b8ba71baf22980",
+      "result": "@RESULT status=37 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "nanoextra /tmp/x",
+      "sha256": "9aeccf63880a119be44840a8ba09e322d6dee7e5eb4b9e26488086ca9c9cdccc",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "clear 19",
+      "sha256": "ec7b8b2bc283c24f7f8cb9ad9348f1bc1d7ee0b9388cf13d5e08a5e798640f2b",
+      "result": "\u001b[2J\u001b[H@RESULT status=0 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "sotctl  persona set auto",
+      "sha256": "424b5ec72db4e8fb936ed3a7dd971e9bf450574bcfc91b323d19d4d445b808fc",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "ls /tmp/../tmp",
+      "sha256": "bdfd2e87e91dfacb85f3cd8a85c45d2a477eea9e011dbe371089fe532b162f7b",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "python --pledge invalid \"x\"",
+      "sha256": "0fb7c4392484d833233fa2fc1d412c2debbc3bfc48ab36c594a42050b2fdf7ea",
+      "result": "@RESULT status=1 calls=0 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "raw",
+      "line": "tcc -o /tmp/x /tmp/x.c",
+      "sha256": "19571ff03b81dbaa642f9860ff80a0b00240215ed3a35c2e1cdc3d00689a6f9e",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "line",
+      "line": "cat /tmp/x",
+      "sha256": "fdda1c8129b230827fd24b45cceaf0f4030da6f55c94062a447caf7f365d70d9",
+      "result": "@RESULT status=0 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "line",
+      "line": "echo \"quoted\"",
+      "sha256": "5310ca997c9eea5ea4697c23539ae6147e2e3910c55c26af0c02810e18897dd8",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "line",
+      "line": "python \"print(1)\"",
+      "sha256": "7cb517b3924e5da8b914050c0d96509dc7157001ec1fb8639af99a0212dc9abe",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "line",
+      "line": "python --pledge \"stdio rpath\" \"x\"",
+      "sha256": "bdc0ea1a1165796850a4455975fcae9146f8dc3bf4378a2d340293d43d61f26b",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "line",
+      "line": "cat /tmp/x > /tmp/y",
+      "sha256": "bd5d459a0c623fdea0b9faa5584e170b51c3c092be1b2db2b4a8adf16b6c0629",
+      "result": "@RESULT status=37 calls=2 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "line",
+      "line": "echo a | echo b",
+      "sha256": "64bf57874af5d4b8376c444c71330e0fcd3ed2a318f80bc52352fd0a90e95584",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "line",
+      "line": "unknown-command x",
+      "sha256": "56682f601c0b235a32b5fe43558cc2d669284e3895a5b8c95f196274f0bfb280",
+      "result": "@RESULT status=1 calls=1 yields=0"
+    },
+    {
+      "error": 37,
+      "mode": "line",
+      "line": "nano /tmp/x",
+      "sha256": "23d4d1bd1ebd4780bbce82a29c380a1a59d718252a008dc9700acfb060c134c3",
+      "result": "@RESULT status=37 calls=0 yields=0"
+    }
+  ]
+}

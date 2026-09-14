@@ -1,5 +1,6 @@
 #include "dispatch.h"
 #include "state.h"
+#include "lucas/fault_inject.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
 #include <lucas/pledge.h>
@@ -80,6 +81,7 @@ int64_t lucas_sys_chdir           (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_fchdir          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getcwd          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_nanosleep       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_clock_nanosleep (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_set_robust_list (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getrandom       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_rseq            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -263,34 +265,58 @@ static int64_t sys_enosys(lucas_state_t *st,
 int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                              uint64_t a0, uint64_t a1, uint64_t a2,
                              uint64_t a3, uint64_t a4, uint64_t a5) {
-    /* obsd-δ: pledge check.  Skip if pledge == PLEDGE_ALL (default).
+    /* obsd-δ: pledge check + category census.
      *
      * OBSD-δ-2 · use pledge_check_args() instead of plain pledge_category()
      * so that openat/open with O_WRONLY|O_RDWR is routed to PLEDGE_WPATH
-     * rather than the read-only PLEDGE_RPATH bit. The args array passed
-     * here (a0..a5) is exactly the syscall ABI in register order. */
-    if (st->pledge != PLEDGE_ALL) {
+     * rather than the read-only PLEDGE_RPATH bit, socket/socketpair by
+     * address family, and ioctl by request code.  The args array passed here
+     * (a0..a5) is exactly the syscall ABI in register order.
+     *
+     * The category is computed for EVERY syscall, not only when a mask is
+     * armed, and OR'd into st->pledge_observed.  That census is what makes
+     * arming a mask an engineering decision instead of a guess: a violation
+     * does not fail the call, it returns synthetic success (see below), so
+     * the way to find out whether a candidate mask is safe is to measure what
+     * a real session actually exercises and check the mask covers it.  Cost
+     * is one jump-table lookup and an OR per syscall, against an IPC round
+     * trip. */
+    {
         const uint64_t args_array[6] = { a0, a1, a2, a3, a4, a5 };
         uint64_t cat = pledge_check_args((uint64_t)sysno, args_array);
-        if (cat != 0 && !(st->pledge & cat)) {
+        st->pledge_observed |= cat;
+        if (st->pledge != PLEDGE_ALL && cat != 0 && !(st->pledge & cat)) {
             st->pledge_violations++;
-            printf("[pledge] pid=%d violated · sysno=%u cat=0x%llx not in 0x%llx · promoting Tier 0->1 (rollback #%u)\n",
+            printf("[pledge] pid=%d violated · sysno=%u cat=%s(0x%llx) not in 0x%llx · tier=%d (violation #%u)\n",
                    st->synthetic_pid, sysno,
+                   pledge_class_name(cat),
                    (unsigned long long)cat,
                    (unsigned long long)st->pledge,
+                   st->tier,
                    (unsigned int)st->pledge_violations);
-            lucas_set_tier(st, 1);
-            /* TIER2-AUTO-ESCALATE · if this sotbox is ALREADY at Tier-1 and
-             * still violating its pledge, the operator's deception strategy
-             * is being evaded.  Escalate to Tier-2 (isolated-write path) so the
-             * next sendto / recvfrom routes to the synth server.  Synth
-             * data path is verified end-to-end at Phase 3-D.
+            /* Escalation is MONOTONIC · never lower the tier.
              *
-             * Note: pledge_violations was incremented above, so on the 3rd
-             * violation the counter reads 3.  We check >=3 so the FIRST two
-             * violations only set Tier-1 (existing behaviour) and the third
-             * promotes to Tier-2. */
-            if (st->tier == 1 && st->pledge_violations >= 3) {
+             * This used to be an unconditional lucas_set_tier(st, 1), written
+             * when every sotbox started at Tier 0 and the log line still says
+             * "promoting Tier 0->1".  The attacker-facing SSH honey shell
+             * spawns at Tier 2 (src/orch/main.c · sotbox_spawn_into(..., 2, ...)),
+             * and lucas_set_tier() assigns the tier with no monotonicity guard
+             * (src/lucas/functor.c:52-61), so the first violation would have
+             * DEMOTED the session out of Tier-2 isolation — dropping containment
+             * at the exact moment the guest did something worth containing, and
+             * only restoring it on the third violation.  It was unreachable
+             * only because that spawn passes PLEDGE_ALL and the gate above
+             * short-circuits; arming any mask would have activated it. */
+            if (st->tier < 1) lucas_set_tier(st, 1);
+            /* TIER2-AUTO-ESCALATE · a sotbox that keeps violating after being
+             * silenced is evading the operator's deception strategy.  Move it
+             * to Tier-2 (isolated-write path) so the next sendto / recvfrom
+             * routes to the synth server.
+             *
+             * pledge_violations was incremented above, so the third violation
+             * reads 3: the first two leave the box at Tier-1 and the third
+             * escalates.  A box already at Tier 2 stays there. */
+            if (st->pledge_violations >= 3 && st->tier < 2) {
                 lucas_set_tier(st, 2);
                 printf("[tier2-auto] pid=%d · escalated to Tier-2 after "
                        "%u pledge violations\n",
@@ -327,10 +353,38 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
     /* Pledge passed (or PLEDGE_ALL) · dispatch normally.  Bracket the handler so
      * the VFS session-visibility gate sees this caller for EVERY syscall (incl.
      * stat/getdents/access, which never set it themselves). */
+    /* Declarative fault injection · the matrix decides before the handler runs,
+     * so the guest sees the failure exactly as it would see a real one.  Nothing
+     * fires in a build without external/sotos_faults.h. */
+    {
+        int64_t injected;
+        if (lucas_fault_inject(st, sysno, &injected)) return injected;
+    }
     lucas_handler_fn handler = lucas_dispatch(sysno);
     lucas_set_current_caller(st);
     int64_t r = handler(st, a0, a1, a2, a3, a4, a5);
     lucas_set_current_caller(NULL);
+    /* FNV-1a over the call · a few instructions, no branch, no output. */
+    {
+        const uint64_t P = 1099511628211ULL;
+        uint64_t h = st->dtrace_seq ? st->dtrace_seq : 14695981039346656037ULL;
+        h = (h ^ (uint64_t)sysno) * P;
+        st->dtrace_seq = h;
+        uint64_t f = st->dtrace_full ? st->dtrace_full : 14695981039346656037ULL;
+        f = (f ^ (uint64_t)sysno) * P;
+        f = (f ^ a0) * P; f = (f ^ a1) * P; f = (f ^ a2) * P;
+        f = (f ^ (uint64_t)r) * P;
+        st->dtrace_full = f;
+        st->dtrace_n++;
+    }
+    /* Every syscall that comes back an errno, and nothing else.  Errors are
+     * rare enough that this costs nothing on the normal path -- the property
+     * that matters, because printing per-syscall closes the very race being
+     * hunted (one seL4_DebugPutChar per character was enough to hide it). */
+    if (r < 0 && r > -4096)
+        printf("[syserr] sysno=%u -> %d (a0=0x%lx a1=0x%lx a2=0x%lx)\n",
+               sysno, (int)r, (unsigned long)a0, (unsigned long)a1,
+               (unsigned long)a2);
     return r;
 }
 
@@ -430,7 +484,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_fchdir:       return lucas_sys_fchdir;
         case LX_SYS_getcwd:       return lucas_sys_getcwd;
         case LX_SYS_nanosleep:    return lucas_sys_nanosleep;
-        case LX_SYS_clock_nanosleep: return lucas_sys_nanosleep;  /* clockid arg ignored · same monotonic semantics */
+        case LX_SYS_clock_nanosleep: return lucas_sys_clock_nanosleep;  /* (clockid, flags, req, rem) · other arg order */
         case LX_SYS_set_robust_list: return lucas_sys_set_robust_list;
         case LX_SYS_getrandom:    return lucas_sys_getrandom;
         case LX_SYS_rseq:         return lucas_sys_rseq;

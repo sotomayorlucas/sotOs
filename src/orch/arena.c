@@ -79,6 +79,9 @@ static int arena_utspace_alloc(void *data, const cspacepath_t *dest,
      * size_bits==12 but a different type) qualify.  Move the recycled cap into the
      * vspace-provided dest slot, free the now-empty source cslot back to the arena. */
     if (size_bits == seL4_PageBits &&
+        type == kobject_get_type(KOBJECT_FRAME, size_bits))
+        a->frame_allocs++;
+    if (size_bits == seL4_PageBits &&
         type == kobject_get_type(KOBJECT_FRAME, size_bits) &&
         a->frame_free_n > 0) {
         seL4_CPtr fc = a->frame_free[--a->frame_free_n];
@@ -211,6 +214,8 @@ sotbox_arena_t *sotbox_arena_acquire(void)
             g_arenas[i].frame_free_n = 0;   /* recycled frames belonged to the prior life */
             g_arenas[i].retyped_frames = 0; /* DIAG */
             g_arenas[i].reused_frames  = 0;
+            g_arenas[i].pushed_frames  = 0;
+            g_arenas[i].frame_allocs   = 0;
             return &g_arenas[i];
         }
     }
@@ -328,7 +333,7 @@ sotbox_arena_t *sotbox_heavy_acquire(void)
     return NULL;
 }
 
-void sotbox_arena_revoke(sotbox_arena_t *a)
+void sotbox_arena_revoke(sotbox_arena_t *a, int pid)
 {
     if (!a) return;
     cspacepath_t p;
@@ -345,15 +350,38 @@ void sotbox_arena_revoke(sotbox_arena_t *a)
      * untyped to the allocman. */
     if (a->is_heavy) {
         int idx = heavy_idx(a);
-        for (int i = 0; i < g_heavy_nalloc[idx]; ++i)
+        /* §5h · DELETE BEFORE FREEING · the heavy path used to skip this.
+         *
+         * seL4_CNode_Revoke on the arena untyped deletes only what was retyped
+         * FROM it. Caps that are not its children survive: the badged fault-EP
+         * mint from client_setup, parked kernel reply caps, and a fork child's
+         * RO cap-copies of the PARENT's text frames. That is exactly why the
+         * light path below sweeps its whole cslot range with CNode_Delete.
+         *
+         * This branch returned before reaching that sweep and handed its
+         * borrowed slots back with a bare vka_cspace_free -- a free-list push
+         * with no delete (libsel4allocman/src/allocman.c). So a later allocation
+         * could be handed a slot that still holds a live cap, and a heavy fork
+         * child's RO view of another sotbox's TEXT outlived the box it belonged
+         * to.
+         *
+         * The slots are borrowed allocman slots tracked in g_heavy_alloc[], not
+         * a contiguous range, so the sweep iterates that array rather than a
+         * base+bump window. Delete on an already-revoked slot is a harmless
+         * no-op, same as on the light path. */
+        for (int i = 0; i < g_heavy_nalloc[idx]; ++i) {
+            cspacepath_t cp;
+            vka_cspace_make_path(orch_vka(), g_heavy_alloc[idx][i], &cp);
+            seL4_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
             vka_cspace_free(orch_vka(), g_heavy_alloc[idx][i]);
+        }
         int freed = g_heavy_nalloc[idx];
         g_heavy_nalloc[idx] = 0;
         a->in_use = false;
         vka_free_object(orch_vka(), &g_heavy_ut[idx]);   /* return the 128 MiB to the allocman */
-        printf("[arena] heavy revoke · pool slot %d · ut=%lu · freed %d borrowed cslots + 128 MiB ut "
-               "· DIAG peak retyped=%u (=%uMiB) reused=%u\n",
-               idx, (unsigned long)a->ut, freed,
+        printf("[arena] heavy revoke pid=%d · pool slot %d · ut=%lu · swept+freed %d "
+               "borrowed cslots + 128 MiB ut · DIAG peak retyped=%u (=%uMiB) reused=%u\n",
+               pid, idx, (unsigned long)a->ut, freed,
                a->retyped_frames, (a->retyped_frames * 4u) / 1024u, a->reused_frames);
         return;
     }
@@ -372,11 +400,17 @@ void sotbox_arena_revoke(sotbox_arena_t *a)
     a->cslot_free_n = 0;   /* drop reclaimed-slot list · whole range is fresh post-revoke */
     a->frame_free_n = 0;   /* recycled frame caps are gone with the revoke */
     a->in_use       = false;
-    printf("[arena] revoke ut=%lu · reclaimed (+swept %lu cslots) · DIAG peak retyped=%u (=%uMiB) reused=%u\n",
-           (unsigned long)a->ut, (unsigned long)n,
-           a->retyped_frames, (a->retyped_frames * 4u) / 1024u, a->reused_frames);
+    /* pid EN ESTA LINEA: es lo que la vuelve atribuible sin depender de que
+     * otra linea caiga al lado en un serial que empalma. */
+    printf("[arena] revoke pid=%d ut=%lu · reclaimed (+swept %lu cslots) · DIAG peak "
+           "retyped=%u (=%uMiB) reused=%u pedidos4k=%u empujados=%u\n",
+           pid, (unsigned long)a->ut, (unsigned long)n,
+           a->retyped_frames, (a->retyped_frames * 4u) / 1024u, a->reused_frames,
+           a->frame_allocs, a->pushed_frames);
     a->retyped_frames = 0;
     a->reused_frames  = 0;
+    a->pushed_frames  = 0;
+    a->frame_allocs   = 0;
 }
 
 int sotbox_arena_pool_count_free(void)
@@ -414,6 +448,7 @@ int sotbox_arena_recycle_frame(vka_t *vka, seL4_CPtr frame_cap)
     if (!a) return 0;
     if (a->frame_free_n >= (int)(sizeof(a->frame_free) / sizeof(a->frame_free[0]))) return 0;
     a->frame_free[a->frame_free_n++] = frame_cap;
+    a->pushed_frames++;
     return 1;
 }
 

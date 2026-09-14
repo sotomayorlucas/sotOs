@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Sourced by arc gates whose demo lives in the FULL-wrapped half of the headless
-# demo battery (src/sotshell/main.c · demo_commands[] · FULL(...)).  The default
+# demo battery (src/sotshell/demo.c · demo_commands[] · FULL(...)).  The default
 # `just build` is LEAN — those demos are NULL-skipped, so their boot markers
 # never appear and the gate would go RED.  ensure_full_demos rebuilds the image
 # with -DSOTOS_DEMO_FULL=ON; demo_lean_restore puts the fast LEAN default back on

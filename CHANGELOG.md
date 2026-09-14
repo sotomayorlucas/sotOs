@@ -51,7 +51,15 @@ Phases referenced below:
 
 ---
 
-## [v1.5.0-24h-real-KVM] — 2026-06-08 · PR #281 · OPENED (harness · not yet tagged)
+## [v1.5.0-24h-real-KVM] — 2026-06-08 · PR #281 · OPENED (harness)
+
+> **Naming caveat.** The tag `v1.5.0-24h-real-KVM` EXISTS and resolves to
+> `e7667b5`, so the "not yet tagged" that used to close this heading was wrong.
+> More importantly the tag name over-reads its own evidence: the retained bundle
+> under `docs/evidence/v1.5-endurance-1h-862fb2af/` records
+> `elapsed_s: 3614` against `duration_target_s: 3600` — **one hour**, not
+> twenty-four. The harness targets 24h (`DURATION=86400`); what has actually been
+> run and archived is a 1h proxy. Cite it as such.
 
 **The literal-24h endurance milestone, OPENED.** What the v1.0/v1.4 certs deferred
 to here: a host-supervised run that sustains the deception host under continuous

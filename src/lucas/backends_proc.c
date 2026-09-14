@@ -21,6 +21,8 @@
 #include <sotos/pidrand.h>   /* P3 · seed st->display_pid for /self/status Pid */
 #include <lucas/truth.h>     /* truth-core · single source of truth (exe/cmdline/cwd) */
 #include <libsot/sot_session.h>  /* libsot · operator session view (sotctl sessions) */
+#include <lucas/persona_session.h>
+#include <lucas/persona_kernel.h>   /* kernel identity · same source as uname */
 
 /* Per-companion state pointer · so the backend can read st->synthetic_pid. */
 typedef struct {
@@ -116,6 +118,28 @@ static const synth_proc_t *synth_proc_by_pid(int pid) {
     return NULL;
 }
 
+/* Is `pid` a process the GUEST can see — synthetic table or a live session box?
+ *
+ * ptrace needs this to answer honestly.  Attaching to a pid that does not exist
+ * is -ESRCH on Linux; answering -EPERM instead says "it is there, you may not
+ * touch it", which hands the attacker a process-existence oracle they can sweep
+ * the pid space with.  Same question /proc/<pid> already answers, so it reads
+ * from the same two sources rather than inventing a third view. */
+int lucas_pid_visible(int pid)
+{
+    if (pid <= 0) return 0;
+    if (synth_proc_by_pid(pid)) return 1;
+    struct lucas_state *cst = lucas_get_current_caller();
+    if (cst && cst->cow_session != 0) {
+        struct truth_proc_entry live[64];
+        int n = truth_list_session_processes(cst->cow_session, live, 64);
+        for (int i = 0; i < n && i < 64; ++i)
+            if (live[i].pid == pid) return 1;
+        if (truth_display_pid(cst) == pid) return 1;
+    }
+    return 0;
+}
+
 /* procfs-live (Task 5) · the THIRD /proc/<pid> case, between proc_route_own_pid
  * (the caller's OWN pid → /self) and the synth table.  Looks up `pid` among the
  * CALLER's-session live procs (cow_session match), so /proc/<other-session-pid>/
@@ -175,7 +199,7 @@ static int alloc_handle(int kind, proc_handle_t **out) {
     return -24;
 }
 
-/* procfs-live · /proc/<own-display-pid>/* aliases /proc/self/* so the attacker's
+/* procfs-live · /proc/<own-display-pid>/… aliases /proc/self/… so the attacker's
  * OWN process is introspectable by its real pid (from getpid/$$/ps) with FULL
  * real data — the synth process table only covers the persona's fake procs, so a
  * live sotbox's own pid would otherwise ENOENT (a tell).  Rewrites into `buf`
@@ -294,6 +318,15 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                             le.pid, le.pid, 1000 + le.pid * 7);
                         h->buf_len = (k > 0) ? (size_t)k : 0;
                     } else if (strcmp(rest, "/status") == 0) {
+                        /* LIVE session process (truth_proc_entry), NOT the
+                         * synthetic table.  Uid 0 is coherent here:
+                         * lucas_persona_uid0() returns 1 whenever
+                         * cow_session != 0, so a honey SSH session's own
+                         * getuid() reports 0 as well.  The synthetic table's
+                         * /status further down already derives uid per process
+                         * (sp->uid — 70 for the postgres cluster) and a per-pid
+                         * VmRSS, so the two are not the same code path and an
+                         * audit note about one does not apply to the other. */
                         int k = snprintf(h->buf, sizeof(h->buf),
                             "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nPid:\t%d\n"
                             "PPid:\t%d\nTracerPid:\t0\nUid:\t0\t0\t0\t0\n"
@@ -477,7 +510,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
 
         /* Mirror getpid's lazy display_pid seeding so status-Pid == getpid(). */
         if (st && st->display_pid == 0)
-            st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
+            st->display_pid = sotbox_pid_display_for(st);
 
         /* procfs-live · render /proc/self/status from truth-core (the REAL caller).
          * Was hardcoded Name:sotsh / PPid:1 / Uid:0 / VmRSS:2048 for everyone — a
@@ -529,8 +562,6 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
              * /proc surface is complete (these were previously unreachable —
              * the /proc mount shadowed the static-backend copies).  Coherent
              * Alpine 3.20 + linux-lts 6.6.30 identity throughout. */
-            { "/version",
-              "Linux version 6.6.30-0-lts (buildozer@build-3-20-x86_64) (gcc (Alpine 13.2.1_git20240309) 13.2.1 20240309, GNU ld (GNU Binutils) 2.42) #1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00\n" },
             { "/cpuinfo",
               "processor\t: 0\n"
               "vendor_id\t: GenuineIntel\n"
@@ -594,10 +625,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "cpu0 294821 4123 88210 19384726 5821 0 1942 0 0 0\n"
               "intr 38271654\nctxt 91827364\nbtime 1781329727\nprocesses 28471\n"
               "procs_running 2\nprocs_blocked 0\n" },
-            { "/sys/kernel/osrelease",        "6.6.30-0-lts\n" },
             { "/sys/kernel/ostype",           "Linux\n" },
-            { "/sys/kernel/hostname",         "alpine-host\n" },
-            { "/sys/kernel/version",          "#1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00\n" },
             { "/sys/kernel/random/boot_id",   "4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f\n" },
             { "/sys/kernel/random/uuid",      "7c2e9f10-3a4b-4d5e-9f80-1a2b3c4d5e6f\n" },
             { "/sys/kernel/pid_max",          "4194304\n" },
@@ -649,17 +677,46 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "   0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 14502 1 0000000000000000 100 0 0 10 0\n" },
             { "/key-users", "    0:    12 11/11 8/1000000 142/25000000\n" },
         };
-        /* /sys/kernel/hostname · coherent with uname nodename + /etc/hostname
-         * per tier (Tier-2 canary = prod-db-01, compat guests = alpine-host)
-         * so `uname -n` vs /sys/kernel/hostname never diverges. */
-        if (strcmp(path, "/sys/kernel/hostname") == 0) {
+        /* Kernel identity · resolved per CALLING SESSION through the same
+         * lucas_kernel_identity() that lucas_sys_uname() uses.
+         *
+         * These four paths used to be Alpine literals in the T[] table below,
+         * with no persona branch, and the table SHADOWED the Debian copies
+         * backends_static.c already served (that shadowing was introduced
+         * deliberately — see the comment on T[] — to make the paths reachable
+         * at all).  The result was a Debian session reporting
+         * `uname -r` = 6.12.43+deb13-amd64 and
+         * `cat /proc/version` = "…6.6.30-0-lts … #1-Alpine…": one command
+         * apart, and exactly the invariant backends_static.c documents. */
+        if (strcmp(path, "/sys/kernel/hostname") == 0 ||
+            strcmp(path, "/sys/kernel/osrelease") == 0 ||
+            strcmp(path, "/sys/kernel/version") == 0 ||
+            strcmp(path, "/version") == 0) {
             proc_state_t *psh = (proc_state_t *)backend;
             struct lucas_state *sth = psh ? psh->st : NULL;
+
+            extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+            lucas_persona_t pc;
+            int have_ctx = (sth && sth->cow_session != 0 &&
+                            lucas_persona_session_get(sth->cow_session, &pc));
+            lucas_kernel_identity_t ki;
+            lucas_kernel_identity(have_ctx, have_ctx ? pc.profile : 0,
+                                  have_ctx ? pc.host : NULL,
+                                  sth ? sth->tier : 0, &ki);
+
+            const char *val = NULL;
+            int needs_nl = 1;
+            if      (strcmp(path, "/version") == 0)              { val = ki.proc_version; needs_nl = 0; }
+            else if (strcmp(path, "/sys/kernel/osrelease") == 0)   val = ki.release;
+            else if (strcmp(path, "/sys/kernel/version") == 0)     val = ki.version;
+            else                                                   val = ki.nodename;
+
             int rc = alloc_handle(1, &h);
             if (rc) return rc;
-            const char *hn = (sth && sth->tier == 2) ? "prod-db-01\n" : "alpine-host\n";
-            size_t l = strlen(hn);
-            memcpy(h->buf, hn, l);
+            size_t l = strlen(val);
+            if (l > sizeof(h->buf) - 2) l = sizeof(h->buf) - 2;
+            memcpy(h->buf, val, l);
+            if (needs_nl) h->buf[l++] = '\n';   /* procfs scalars are newline-terminated */
             h->buf_len = l;
             *out_handle = h;
             return 0;
@@ -680,13 +737,34 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
 
     /* /self/environ · NUL-separated · attackers read it for secrets. */
     if (strcmp(path, "/self/environ") == 0) {
-        static const char env[] =
+        /* SHELL was a hardcoded /bin/bash for every persona.  Under Alpine that
+         * contradicts the /etc/passwd this same system serves —
+         * "root:x:0:0:root:/root:/bin/ash", a line backends_static.c itself
+         * annotates "stock Alpine · busybox ash, not bash".  `cat /etc/passwd`
+         * then `cat /proc/self/environ` is a two-command check, and the
+         * environment block is among the first things an attacker reads. */
+        static const char env_ash[] =
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
+            "TERM=xterm\0HOME=/root\0USER=root\0LOGNAME=root\0SHELL=/bin/ash\0PWD=/root\0";
+        static const char env_bash[] =
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
             "TERM=xterm\0HOME=/root\0USER=root\0LOGNAME=root\0SHELL=/bin/bash\0PWD=/root\0";
+
+        proc_state_t *pse = (proc_state_t *)backend;
+        struct lucas_state *ste = pse ? pse->st : NULL;
+        extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+        lucas_persona_t pce;
+        int deb = (ste && ste->cow_session != 0 &&
+                   lucas_persona_session_get(ste->cow_session, &pce) &&
+                   pce.profile == LUCAS_PERSONA_DEBIAN);
+        const char *env = deb ? env_bash : env_ash;
+        size_t env_sz  = deb ? sizeof(env_bash) : sizeof(env_ash);
+
         int rc = alloc_handle(1, &h);
         if (rc) return rc;
-        memcpy(h->buf, env, sizeof(env));
-        h->buf_len = sizeof(env);
+        if (env_sz > sizeof(h->buf)) env_sz = sizeof(h->buf);
+        memcpy(h->buf, env, env_sz);
+        h->buf_len = env_sz;   /* NOT sizeof(env): env is a pointer now */
         *out_handle = h;
         return 0;
     }
@@ -696,7 +774,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         proc_state_t *ps = (proc_state_t *)backend;
         struct lucas_state *st = proc_caller_st(ps);
         if (st && st->display_pid == 0)
-            st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
+            st->display_pid = sotbox_pid_display_for(st);
         /* procfs-live · render fields 2/3/4 (comm/state/ppid) from truth-core (the
          * REAL caller).  Was hardcoded '(sotsh) R 1' for everyone — `cat
          * /proc/self/stat` showing the literal honeypot name 'sotsh' was a glaring
@@ -878,7 +956,7 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
         out->st_nlink   = 2;
         return 0;
     }
-    /* Tier-4 · static /proc files + /self/* extras (REG · /proc lies about size). */
+    /* Tier-4 · static /proc files + /self/… extras (REG · /proc lies about size). */
     if (strcmp(path, "/cmdline") == 0 || strcmp(path, "/filesystems") == 0 ||
         strcmp(path, "/stat") == 0 || strcmp(path, "/self/environ") == 0 ||
         strcmp(path, "/self/stat") == 0 || strcmp(path, "/self/statm") == 0 ||

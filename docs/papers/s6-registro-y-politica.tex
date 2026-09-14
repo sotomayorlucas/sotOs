@@ -1,0 +1,305 @@
+\documentclass[11pt,a4paper]{article}
+\newcommand{\seriename}{sotOs · Sistema VI · El registro y la política}
+\input{sotos-common}
+
+\title{\Large El producto es el registro:\\
+evidencia forense que no se puede verificar\\
+y reglas que no pueden dispararse}
+\author{Lucas Sotomayor}
+\date{Agosto de 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{resumenes}
+\noindent\textbf{Abstract.} A honeypot's product is not uptime; it is the account
+of what an attacker did. sotOs records that account in nine event rings plus a
+transcript capture, folds every event into a running integrity chain, and prints
+a per-session footer stating how many events were emitted, retained and lost.
+The design instinct is right and the chain's claim is honestly bounded by its
+author --- a fold is not a signature, and the commit says so. We report that the
+implementation nonetheless leaves the evidence unverifiable, for a reason
+independent of the missing key: the fold covers 96 raw bytes per event, and
+every path out of the machine emits either formatted text that discards fields
+or a 32-byte summary, neither of which can be inverted to the bytes the chain
+covers. The verification procedure the design describes has no possible
+implementation, and the only verifier that exists runs over random blobs. We
+further report that the event ring and the transcript store have \emph{opposite}
+discard policies, so a long session leaves the beginning of the transcript and
+the end of the events --- the two halves of the evidence do not cover the same
+interval. Finally, the policy engine built on this data evaluates three rules of
+which none can fire in production: two consume event kinds that no site emits,
+and its context table never frees a slot because the reset function it documents
+as externally driven has no caller.
+
+\smallskip
+\noindent\textbf{Keywords:} forensics, evidence integrity, audit log, honeypot,
+policy engine, tamper detection, observability.
+
+\smallskip
+\noindent\textbf{Resumen.} El producto de un honeypot no es la disponibilidad:
+es el relato de lo que hizo un atacante. sotOs registra ese relato en nueve
+anillos de eventos más una captura de transcripto, pliega cada evento en una
+cadena de integridad, e imprime un pie por sesión declarando cuántos eventos se
+emitieron, se conservaron y se perdieron. El instinto de diseño es correcto y la
+afirmación sobre la cadena está honestamente acotada por su autor ---un pliegue
+no es una firma, y el commit lo dice. Reportamos que la implementación deja aun
+así la evidencia inverificable, por una razón independiente de la clave que
+falta: el pliegue cubre 96 bytes crudos por evento, y toda salida de la máquina
+emite o bien texto formateado que descarta campos, o bien un resumen de 32
+bytes, y ninguno se puede invertir a los bytes que la cadena cubre. El
+procedimiento de verificación que el diseño describe no tiene implementación
+posible, y el único verificador que existe corre sobre bloques aleatorios.
+Reportamos además que el anillo de eventos y el almacén de transcripto tienen
+políticas de descarte \emph{opuestas}, así que de una sesión larga queda el
+principio del transcripto y el final de los eventos ---las dos mitades de la
+evidencia no cubren el mismo intervalo. Por último, el motor de políticas
+construido sobre esos datos evalúa tres reglas de las cuales ninguna puede
+dispararse en producción: dos consumen tipos de evento que ningún sitio emite, y
+su tabla de contextos nunca libera una ranura porque la función de reinicio que
+documenta como accionada desde afuera no tiene llamador.
+
+\smallskip
+\noindent\textbf{Palabras clave:} forense, integridad de evidencia, registro de
+auditoría, honeypot, motor de políticas, detección de alteración,
+observabilidad.
+\end{resumenes}
+
+\section{Introducción}
+
+Un honeypot que no cae pero no registra nada no sirve para nada. La
+disponibilidad es un medio; el producto es el relato de lo que hizo el atacante,
+y ese relato tiene que ser dos cosas: \emph{completo} en el intervalo que
+importa, y \emph{creíble} para quien no estaba ahí.
+
+Este paper cierra la serie mirando esas dos propiedades en sotOs.
+
+\paragraph{Método.} Descripción respaldada por \archivo{archivo:línea}. No
+ejecutamos el sistema. Como se verá, buena parte de lo que reportamos son
+afirmaciones del propio árbol que su código no sostiene, un patrón que esta
+serie viene encontrando desde el Paper~I y que aquí llega a su forma más
+consecuente.
+
+\section{Lo que el diseño hace bien}
+
+Conviene empezar por ahí, porque es real.
+
+\paragraph{Se declara la pérdida.} Un anillo acotado pierde la cola de una sesión
+larga y no hay forma de evitarlo. La decisión fue imprimir un pie por sesión con
+lo emitido, lo conservado, lo perdido y el valor de la cadena, \emph{lo pida
+alguien o no}. La formulación del encabezado es exactamente la correcta:
+
+\begin{quote}\small
+«Perder la cola de una sesión muy larga es inherente a un anillo acotado. Lo que
+NO es aceptable es perderla sin decirlo.»
+\end{quote}
+
+Esa distinción ---entre una pérdida y una pérdida silenciosa--- es la misma que
+organiza todo este proyecto, y aquí está aplicada donde corresponde.
+
+\paragraph{La afirmación sobre la cadena está acotada por su autor.} Cada evento
+se pliega en un valor acumulado. El commit que lo introdujo dice qué es y qué no
+es:
+
+\begin{quote}\small
+«La cadena es un pliegue, no una firma ---detecta la alteración de alguien que no
+sabe que está ahí, y no resiste a alguien que la recomputa. Eso necesita una
+clave que el lado del invitado nunca tenga, que es otro trabajo.»
+\end{quote}
+
+Nombrar el límite de la propia propiedad es raro y es correcto. Nada de lo que
+sigue contradice eso: lo damos por bien hecho.
+
+\section{Pero la evidencia no se puede verificar}
+
+El problema no es la clave que falta. Es más básico.
+
+\medido{El pliegue se calcula sobre los 96 bytes crudos de cada evento.} Y lo
+que sale de la máquina es una de dos cosas:
+
+\begin{itemize}
+  \item \textbf{texto formateado}, que descarta la mayoría de los argumentos en
+        los eventos de salida, descarta el puntero de instrucción en casi todos
+        los tipos, y trunca las rutas;
+  \item o un \textbf{resumen de 32 bytes} por evento, con dos palabras de datos.
+\end{itemize}
+
+Ninguna de las dos se puede invertir a la estructura de 96 bytes. Por lo tanto
+\medido{el «consumidor que recomputa la cadena sobre los eventos que recibió»,
+que el encabezado describe como el procedimiento de verificación, no tiene
+implementación posible}.
+
+El único verificador que existe en el árbol opera sobre bloques aleatorios de 96
+bytes: prueba que la función de pliegue es una función, no que la evidencia
+exportada sea verificable.
+
+\paragraph{Y el valor sale por donde no debe.} La cadena se imprime en un único
+sitio: el pie de sesión, por la consola serie ---\emph{el mismo registro de texto
+que serviría para verificarla}. La respuesta del mecanismo de consulta remota no
+tiene campo para la cadena ni para el número de secuencia.
+
+\paragraph{Y cubre menos de lo que dice.} El encabezado afirma que la cadena
+abarca «todo evento publicado alguna vez en este anillo». En rigor abarca desde
+el último reuso de la ranura: el anillo se pone a cero completo en cada
+lanzamiento. El pie se imprime antes, así que el dato no se pierde del registro,
+pero la propiedad enunciada es más chica que la escrita.
+
+\section{Las dos mitades de la evidencia no cubren el mismo intervalo}
+
+Éste es el hallazgo que más nos sorprendió, porque no es un error de
+implementación: es la interacción de dos decisiones razonables que nadie tomó
+juntas.
+
+\begin{table}[h]
+\centering\small
+\caption{Políticas de descarte opuestas sobre la misma sesión.}
+\begin{tabular}{lll}
+\toprule
+& Anillo de eventos & Captura de transcripto \\
+\midrule
+Qué conserva & lo más \textbf{nuevo} & lo más \textbf{viejo} \\
+Cómo & sobreescribe lo viejo & corta al llenarse y cuenta el resto \\
+De una sesión larga queda & el \textbf{final} & el \textbf{principio} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Cada política es defendible por separado. Juntas producen un resultado que nadie
+quiere: de una sesión larga, el analista tiene el principio de lo que el atacante
+tecleó y el final de lo que el sistema hizo. \medido{Las dos mitades de la
+evidencia describen intervalos distintos}, y no hay ningún comentario en el árbol
+que las trate como una decisión conjunta.
+
+\paragraph{Y el ruido desaloja a la sesión.} Hay ocho ranuras de captura para
+\emph{todas} las conexiones entrantes, no sólo las interactivas: escaneos,
+peticiones web y saludos TLS compiten por ellas. Alrededor de nueve conexiones
+ruidosas desalojan el transcripto de la sesión SSH que importa. Peor: la
+asignación de ranura ocurre \emph{antes} de comprobar si hay bytes que guardar,
+así que un agregado de longitud cero igual toma una ranura y desaloja a la más
+vieja.
+
+\section{Reglas que no pueden dispararse}
+
+Sobre esos datos hay un motor de políticas con tres reglas. \medido{Ninguna de
+las tres puede dispararse en producción, y cada una por un motivo distinto.}
+
+\paragraph{Dos consumen eventos que nadie emite.} El motor lee cuatro tipos de
+evento, y de esos, dos no tienen ningún productor: ningún sitio del árbol los
+emite al bus. Sí existen en el sistema, pero van a los anillos forenses, que el
+motor no lee. La consecuencia es aritmética: un contador nunca sube de cero, así
+que una condición del motor es constantemente falsa.
+
+\paragraph{Dos emisores están por encima del techo, y el comentario afirma lo
+contrario.} Hay dos sitios que emiten al bus tipos de evento cuyo valor supera el
+máximo aceptado; se rechazan en la validación y el código de error se descarta.
+El comentario que está al lado dice: «aditivo: la vía principal sigue siendo la
+autoritativa, esto alimenta el anillo de correlación». \medido{No alimenta nada.}
+Y por cómo están rotulados en la enumeración, la intención era claramente que
+entraran.
+
+\paragraph{La tabla de contextos nunca libera.} El motor lleva dieciséis
+contextos por proceso, y documenta que el orquestador llama a la función de
+reinicio desde el camino de recolección. \medido{Esa función no tiene ningún
+llamador en todo el árbol}: existen su declaración y su definición, y nada más.
+Pasados dieciséis procesos distintos, la tabla se llena y los eventos nuevos se
+aceptan \emph{en silencio} sin ser contabilizados.
+
+\subsection{Y un campo con dos unidades}
+
+El defecto que motivó esta lectura ---una regla de ráfaga que compara un contador
+con una ventana en nanosegundos--- resultó tener una causa más general de lo que
+parecía.
+
+\medido{El campo de marca temporal del evento tiene dos unidades incompatibles
+según en qué anillo caiga}, usando la misma estructura. En el bus de políticas es
+un número de secuencia, y no uno global sino \emph{diez contadores independientes,
+uno por sitio emisor}. En los anillos forenses es una lectura del contador de
+ciclos del procesador.
+
+Un consumidor no puede saber qué unidad tiene sin saber de dónde vino el evento.
+La regla de ráfaga es simplemente el primer lugar donde eso se notó.
+
+\subsection{Una bandera para cinco reglas}
+
+Cinco reglas asincrónicas distintas comparten una única bandera de «ya promoví
+este proceso». La primera que dispara silencia permanentemente la promoción de
+las otras cuatro para ese proceso. La auditoría sobrevive ---los mensajes de cada
+regla están fuera de la compuerta--- pero la acción no. Y el reinicio de esa
+bandera vive sólo en el camino sincrónico, así que un proceso que sólo produjo
+eventos asincrónicos nunca se reinicia al reciclarse su ranura.
+
+\section{Qué significa todo esto}
+
+Sería fácil leer esta sección como una lista de defectos. Nos parece más útil
+leerla como una distinción que el subsistema todavía no hizo.
+
+\begin{table}[h]
+\centering\small
+\caption{Dos cosas que un registro puede ser, y qué exige cada una.}
+\begin{tabular}{p{4.2cm}p{5.2cm}p{5.2cm}}
+\toprule
+& \textbf{Observación} & \textbf{Evidencia} \\
+\midrule
+Para qué sirve & entender qué pasa mientras pasa & sostener una afirmación ante alguien que no estaba \\[3pt]
+Qué tolera & pérdida, si se declara & pérdida declarada \emph{y} acotada al intervalo relevante \\[3pt]
+Qué exige & que salga & que salga \textbf{en la forma que la integridad cubre} \\[3pt]
+Estado en sotOs & bueno: se declara lo perdido, hay pie por sesión & incompleto: la cadena no es verificable sobre nada exportado \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+El subsistema construyó un buen sistema de \emph{observación} y lo llamó
+forense. La diferencia no está en la calidad de los datos sino en la forma en que
+salen: mientras lo exportado no se pueda plegar de nuevo, la cadena protege un
+objeto que nadie fuera de la máquina llega a ver.
+
+Y el motor de políticas está en una posición análoga: es honesto ---hoy sólo
+registra veredictos, nunca actúa--- y esa honestidad es justamente lo que ha
+permitido que tres reglas inalcanzables convivan sin que nadie lo note. El día
+que un veredicto promueva un nivel de aislamiento, el conjunto de reglas que
+efectivamente corren tiene que ser conocido.
+
+\section{Amenazas a la validez}
+
+\textbf{Descripción, no experimento.} Nada se obtuvo ejecutando el sistema. Las
+afirmaciones sobre reglas inalcanzables se derivan de un inventario de sitios de
+emisión contrastado con los tipos que el motor consume; es un argumento de
+cobertura estática, no una observación de que la regla no disparó.
+
+\textbf{No verificamos la cadena.} Sostenemos que el procedimiento descrito no
+tiene implementación posible sobre lo exportado, por comparación de formatos. No
+intentamos construir un verificador para demostrarlo por agotamiento.
+
+\textbf{Un solo commit.} Como el resto de la serie, esto es una foto.
+
+\section{Conclusión}
+
+sotOs registra bien y declara sus pérdidas, que es más de lo que hace la mayoría
+de los sistemas. La cadena de integridad existe, y su autor acotó honestamente lo
+que promete.
+
+Lo que falta es el último tramo, y es el que convierte observación en evidencia:
+la forma en que los datos salen de la máquina tiene que ser la misma sobre la que
+se calcula la integridad. Hoy no lo es, y por eso la propiedad ---que es real
+dentro del proceso--- no llega a nadie que la pueda usar. A eso se suma que las
+dos mitades del registro cubren intervalos distintos, y que el ruido de red
+desaloja el transcripto que importa.
+
+Y el motor construido encima evalúa reglas que no pueden dispararse. Hoy eso no
+cuesta nada, porque no actúa. La recomendación que se desprende de este trabajo
+es que el orden correcto es el inverso al que invita la arquitectura: primero
+saber qué reglas corren de verdad, después dejarlas actuar.
+
+\begin{thebibliography}{9}\small
+\bibitem{schneier} Schneier, B. y Kelsey, J. \emph{Secure Audit Logs to Support
+  Computer Forensics}. ACM TISSEC, 1999.
+\bibitem{spitzner} Spitzner, L. \emph{Honeypots: Tracking Hackers}.
+  Addison-Wesley, 2002.
+\bibitem{provos} Provos, N. \emph{A Virtual Honeypot Framework}. USENIX
+  Security, 2004.
+\bibitem{sel4} Klein, G. et al. \emph{seL4: Formal Verification of an OS
+  Kernel}. SOSP, 2009.
+\end{thebibliography}
+
+\end{document}

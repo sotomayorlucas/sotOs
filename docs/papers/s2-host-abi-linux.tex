@@ -1,0 +1,431 @@
+\documentclass[11pt,a4paper]{article}
+\newcommand{\seriename}{sotOs · Sistema II · El host de ABI Linux}
+\input{sotos-common}
+
+\title{\Large La syscall como fallo:\\
+ejecutar binarios Linux sin un núcleo Linux,\\
+y dónde se nota}
+\author{Lucas Sotomayor}
+\date{Agosto de 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{resumenes}
+\noindent\textbf{Abstract.} sotOs runs unmodified Linux x86-64 binaries on the
+seL4 microkernel by turning every guest system call into a kernel fault that a
+single-threaded orchestrator services. We describe the mechanism end to end ---
+delivery, dispatch, return, and the parking machinery that lets one thread serve
+blocking calls for every sandbox at once --- and report what it costs and where
+it shows. The dispatcher answers 210 distinct call numbers through 195 handlers
+whose median length is eleven lines; two thirds of them never touch guest memory
+at all. The measured per-call cost is dominated by the fault round trip
+(\(\sim\)99.7\% in a controlled ablation), which means the part the project can
+actually choose --- roughly 4200 cycles of deception and observability
+instrumentation --- is a policy decision rather than an overhead. We are equally
+explicit about the seams. The claim to run on an unmodified kernel is false by
+two patches, both necessary and both documented. W\^{}X is enforced as a
+rejection of the ABI request, not as a page-table property: on x86-64 seL4 sets
+the execute-disable bit unconditionally to zero, so every user page of every
+sandbox is executable in hardware. And \texttt{PROT\_NONE} behaves differently
+under \texttt{mmap} than under \texttt{mprotect}, which is a divergence a guest
+can measure in two lines --- an important property for a system whose product is
+indistinguishability.
+
+\smallskip
+\noindent\textbf{Keywords:} Linux ABI, seL4, system call emulation, microkernel,
+honeypot fidelity, W\^{}X, deception.
+
+\smallskip
+\noindent\textbf{Resumen.} sotOs ejecuta binarios Linux x86-64 sin modificar
+sobre el microkernel seL4 convirtiendo cada llamada al sistema del invitado en
+un fallo que atiende un orquestador de un solo hilo. Describimos el mecanismo de
+punta a punta ---entrega, despacho, retorno, y la maquinaria de \emph{parking}
+que permite que un único hilo sirva llamadas bloqueantes de todos los sandboxes
+a la vez--- y reportamos cuánto cuesta y dónde se nota. El despachador responde
+210 números de llamada distintos a través de 195 manejadores cuya mediana es de
+once líneas; dos tercios no tocan memoria del invitado en absoluto. El costo
+medido por llamada está dominado por el viaje de ida y vuelta del fallo
+(\(\sim\)99{,}7\% en una ablación controlada), lo que significa que la parte que
+el proyecto sí puede elegir ---unos 4200 ciclos de instrumentación de engaño y
+observabilidad--- es una decisión de política y no un gasto general. Somos
+igual de explícitos con las costuras. La afirmación de correr sobre un núcleo
+sin modificar es falsa por dos parches, ambos necesarios y ambos documentados.
+W\^{}X se aplica como rechazo de la solicitud en la ABI, no como propiedad de la
+tabla de páginas: en x86-64 seL4 fija el bit de no-ejecución en cero de forma
+incondicional, así que toda página de usuario de todo sandbox es ejecutable en
+hardware. Y \texttt{PROT\_NONE} se comporta distinto bajo \texttt{mmap} que bajo
+\texttt{mprotect}, una divergencia que un invitado mide en dos líneas ---
+propiedad nada menor para un sistema cuyo producto es la indistinguibilidad.
+
+\smallskip
+\noindent\textbf{Palabras clave:} ABI Linux, seL4, emulación de llamadas al
+sistema, microkernel, fidelidad de honeypot, W\^{}X, engaño.
+\end{resumenes}
+
+\section{Introducción}
+
+Para que un honeypot de alta interacción sea creíble tiene que ejecutar el
+binario que el atacante trajo, no una imitación. Para que sea seguro no debería
+ofrecerle un núcleo monolítico. sotOs resuelve las dos cosas ejecutando binarios
+Linux sin modificar sobre seL4 y atendiendo sus llamadas al sistema desde el
+espacio de usuario.
+
+Este paper describe esa maquinaria. Como en el resto de la serie, la
+sección~\ref{sec:metodo} declara qué clase de afirmación es cada cosa: lo que
+sigue es descripción de diseño respaldada por \archivo{archivo:línea}, salvo las
+cifras de la sección~\ref{sec:costo}, que provienen de un banco de medición del
+propio proyecto.
+
+\section{El mecanismo}
+
+\subsection{Entrada: dos parches al núcleo}
+
+Empecemos por lo que suele omitirse. \medido{sotOs no corre sobre un seL4 sin
+modificar}: necesita dos parches, ambos pequeños, ambos con razón escrita.
+
+\paragraph{Uno.} Una bandera por hilo enruta \emph{todas} las llamadas de ese
+hilo al manejador de llamada desconocida, salteando el camino rápido y el
+despacho nativo de seL4. Sin ella hay una colisión real: en x86-64 el selector
+de llamada de seL4 se toma de \texttt{rdx}, y una llamada Linux legítima ---un
+\texttt{poll} con temporizador infinito deja \texttt{rdx} en \(-1\)--- cae dentro
+del rango de selectores y sería ejecutada como una invocación de capability.
+
+\paragraph{Dos.} La instrucción \texttt{syscall} de x86-64 no guarda el puntero
+de pila del usuario, y el camino rápido de seL4 tampoco lo hacía antes de
+pisarlo. El parche lo preserva antes de cargar el contexto. Sin él se rompe toda
+biblioteca C que asuma ---como asumen musl y glibc--- que la pila sobrevive a la
+llamada.
+
+Los declaramos por adelantado porque la diferencia entre «corre sobre seL4» y
+«corre sobre seL4 más dos parches» es exactamente la clase de matiz que un paper
+de sistema no debe difuminar.
+
+\subsection{Entrega: el marco completo, y de dónde leerlo}
+
+El fallo llega con el marco de registros de propósito general \emph{completo} en
+los registros de mensaje: dieciocho palabras. El despachador toma de ahí el
+número de llamada y los argumentos, con lo que no necesita ninguna lectura extra
+al núcleo.
+
+Y no debe hacerla. Hay un detalle que se descubrió como error y quedó escrito
+como regla: leer los registros del hilo \textbf{destruye} los argumentos. En
+x86-64 sólo cuatro registros de mensaje viajan en registros de CPU; el resto vive
+en el buffer de IPC, y la lectura de registros lo sobreescribe ---justo las
+posiciones que llevan los argumentos de la llamada. La instantánea tomada al
+entrar al fallo es, en palabras del código, «la carga autoritativa».
+
+\subsection{Identificación: un endpoint, un badge}
+
+Todos los sandboxes comparten un único endpoint de fallos. Lo que los distingue
+es el badge: el índice de ranura más uno. Eso evita un hilo receptor por caja, a
+cambio de que el badge sea la única identidad disponible ---una elección cuyas
+consecuencias se ven en el Paper~I y cuyo lado incómodo aparece cuando un
+proceso tiene varios hilos (§\ref{sec:costuras}).
+
+\subsection{Retorno: cuatro registros, y por qué no el mensaje}
+
+El resultado \emph{no} viaja en el mensaje de respuesta. Se escribe directamente
+sobre el marco del hilo que falló y luego se envía una respuesta vacía, usada
+sólo como señal de reanudación. La razón está medida: los dos formatos de
+mensaje ---el de salida del fallo y el de entrada de la respuesta--- no son
+simétricos, y responder con los registros en el mensaje desordena los registros
+preservados por el llamado.
+
+Se tocan exactamente cuatro: el valor de retorno, el puntero de instrucción
+avanzado en dos bytes, y las dos copias que la instrucción \texttt{syscall} deja
+para el retorno rápido. Se escriben dieciocho registros y no más, deliberadamente:
+incluir las bases de segmento pisaría los cambios que el propio manejador de
+control de arquitectura hace por la vía del núcleo.
+
+\section{El despachador}
+
+\begin{table}[h]
+\centering\small
+\caption{Forma del despachador. Todas las cifras son conteos mecánicos sobre el
+árbol.}
+\begin{tabular}{lr}
+\toprule
+Números de llamada respondidos sin \texttt{ENOSYS} & 210 \\
+Manejadores distintos & 195 \\
+Etiquetas que son alias de otro manejador & 10 \\
+Mediana de líneas por manejador & 11 \\
+Manejadores de $\leq$10 líneas & 97 de 195 \\
+Manejadores que nunca tocan memoria del invitado & 130 de 195 (66,7\,\%) \\
+El más grande (\texttt{connect}) & 325 líneas \\
+Entradas de la tabla de no-ops seguros & 7 \\
+Declarados en la cabecera pero sin despacho & 17 (5 cubiertos, 12 a \texttt{ENOSYS}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Dos cosas de esta tabla merecen comentario.
+
+\paragraph{La forma de los manejadores.} Una mediana de once líneas y dos tercios
+que no tocan memoria del invitado dicen algo sobre la naturaleza del problema:
+\emph{la mayor parte de una ABI de sistema operativo es contabilidad}, no
+mecanismo. La cola larga es real ---seis manejadores pasan de doscientas líneas,
+encabezados por \texttt{connect} y \texttt{mmap}--- pero es cola.
+
+\paragraph{La tabla de no-ops y su criterio.} Sólo siete llamadas devuelven cero
+sin hacer nada, y la tabla lleva su criterio escrito: únicamente consejos, cuya
+omisión afecta rendimiento y nunca corrección, con justificación por entrada.
+Todo lo que no está devuelve \texttt{ENOSYS}, que el comentario llama «el
+default honesto», porque no-opear por defecto «enmascararía huecos reales con
+éxito sintético».
+
+\subsection{Una tensión que el subsistema no resolvió}
+
+Ese mismo criterio choca de frente con otro comentario del mismo subsistema, que
+llama a \texttt{ENOSYS} «la mayor delación del honeypot bajo \texttt{strace}» y
+dice que nunca hay que devolverlo.
+
+\medido{Las dos afirmaciones conviven en el árbol y no se reconcilian.} De facto
+la tensión se resuelve por enumeración: se cubren 210 números, y el
+\texttt{ENOSYS} honesto queda para lo no enumerado. El precio concreto son doce
+llamadas declaradas bajo el rótulo de compatibilidad con binarios modernos que
+no tienen despacho ---la familia de \texttt{inotify}, la de \texttt{timerfd},
+\texttt{signalfd}, \texttt{waitid} y tres de la familia de señales--- y por lo
+tanto caen al \texttt{ENOSYS} que el otro comentario prohíbe.
+
+El caso mejor resuelto de esa tensión está en \texttt{mmap}: el mapeo compartido
+escribible respaldado por archivo se acepta sólo para una cadena de binarios
+concreta, y para el resto se devuelve el \texttt{ENOSYS} honesto con la razón
+escrita ---un usuario genuino de memoria compartida «no debe recibir
+silenciosamente una copia privada: es peor que una falla limpia que puede
+manejar».
+
+\section{Parking: un hilo que sirve a todos}
+
+El orquestador es \textbf{monohilo}. Un \texttt{read} que no tiene datos, un
+\texttt{wait4} sobre un hijo vivo o un \texttt{nanosleep} de tres segundos no
+pueden bloquear dentro del manejador: congelarían el sistema entero.
+
+La solución es aparcar. La llamada guarda la capability de respuesta implícita en
+una ranura propia, anota qué hilo se durmió, marca el estado y devuelve un valor
+mágico que le dice al bucle que \emph{no} responda. Más tarde, otro evento envía
+por esa capability guardada y el hilo revive. El comentario de \texttt{nanosleep}
+lo resume mejor que nosotros: girar en el manejador «habrían sido tres líneas y
+habría congelado el despachador entero».
+
+\subsection{Dieciséis lugares donde dormir, catorce donde despertar}
+
+Hay exactamente dieciséis sitios de aparcado y catorce funciones de despertar.
+El ABI de reanudación ---escribir el valor, avanzar el puntero de instrucción,
+reponer las dos copias del retorno rápido--- se escribió a mano dieciséis veces
+antes de que alguien lo unificara en un solo cuerpo.
+
+\medido{Siete de las catorce funciones de despertar usan ese cuerpo unificado;
+las otras siete siguen reescribiéndolo.} Dos de las siete tienen razón escrita y
+válida: una porque la entrega de señales reescribe los registros entre el arreglo
+y la escritura, otra porque despierta a un sandbox \emph{distinto} del que causó
+el despertar. Las otras cuatro no llevan razón, y una de ellas se describe a sí
+misma como «con la misma forma» que la función unificada.
+
+Vale la pena decir por qué esto importa más de lo que parece. El comentario de
+cabecera del cuerpo unificado lo dice sin adornos: equivocarse en cualquiera de
+esas cuatro líneas reanuda un hilo sobre un contexto corrupto, «y eso aflora
+lejos del error». El árbol lleva cicatrices de exactamente eso: un hilo despierto
+con la pila en cero que falla en su siguiente llamada, y el valor de retorno de
+un trabajador escrito en el hilo principal.
+
+\subsection{Un campo de estado, hasta dieciséis hilos}
+
+El estado de espera y la capability guardada son campos \emph{únicos} por
+sandbox, pero todos los hilos de un proceso comparten esa estructura. La tensión
+se resolvió con parches puntuales, no estructuralmente, y cada parche tiene un
+fallo real detrás:
+
+\begin{itemize}
+  \item se añadió el hilo aparcado \emph{pareado} con la capability, «porque el
+        par es lo que necesita un despertar, y mantenerlos separados es cómo el
+        valor de retorno de un trabajador termina en el hilo principal»;
+  \item el temporizador recibió su propia ranura después de que un
+        \texttt{sleep} destruyera la capability guardada de un lector de consola
+        ---que quedaba entonces imposible de despertar, y con la capability
+        perdida en vez de fugada;
+  \item el \emph{pipe} recibió campos completamente dedicados tras un
+        interbloqueo real de un descompresor multihilo, donde el aparcado del
+        trabajador pisó el estado del escritor.
+\end{itemize}
+
+Los doce tipos de aparcado restantes siguen compartiendo el par único.
+\medido{Dos hilos aparcados a la vez en dos primitivas de ese conjunto siguen
+pisándose.}
+
+\section{Lo que cuesta, medido}
+\label{sec:costo}
+
+Ésta es la única sección del paper con cifras experimentales, y provienen del
+banco de medición del proyecto.
+
+La pregunta natural ---¿cuánto cuesta emular una ABI de esta manera?--- se
+respondió con una ablación: interruptores de compilación que dejan el banco
+produciendo basura a propósito y sólo miden el diferencial de ciclos.
+
+\begin{table}[h]
+\centering\small
+\caption{Ablación del costo por llamada. Reportado por el banco del proyecto.}
+\begin{tabular}{lr}
+\toprule
+Escritura de registros de retorno & \(\sim\)+30 ciclos (\(\sim\)0,3\,\%) \\
+Despacho en C & dentro del ruido \\
+Residual: ida y vuelta del fallo seL4 & \(\sim\)9188 ciclos (\(\sim\)99,7\,\%) \\
+\midrule
+La misma lectura de reloj por vDSO, sin atrapar & 112--258 ciclos \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La conclusión que el propio proyecto saca de ahí nos parece la correcta:
+optimizar el lado C no sirve. Y hay un corolario más interesante. El camino
+rápido para ocho llamadas triviales ahorra unos 5000 ciclos, y lo que queda
+---unos 4200--- no es mecánica de microkernel sino \emph{la capa de engaño y
+observabilidad}: puntuación de anomalías, el anillo forense de llamadas, la
+validación de que el puntero de instrucción esté dentro del texto.
+
+\medido{Es decir: el impuesto por llamada es el precio del engaño, no el del
+diseño.} Es una política, y el sistema la aplica donde importa y la saltea sólo
+para llamadas triviales e irrelevantes para la seguridad.
+
+\paragraph{Una medición que cambió un diseño.} La latencia de despertar de los
+aparcados colgados del reloj está acotada por el período del bucle. Se estaba
+diseñando sobre la creencia de que ese piso era de centenares de milisegundos.
+Medido, son \(\sim\)15 microsegundos. Los 286 milisegundos que tarda de verdad un
+despertar de \texttt{nanosleep} están aguas abajo ---escritura del invitado,
+anillo, pila TCP, SSH--- y no en el despachador. La cifra se imprime una sola vez
+por arranque «para que nunca se vuelva ruido de log».
+
+\section{Las costuras: dónde la fidelidad se nota}
+\label{sec:costuras}
+
+Un paper sobre un sistema de engaño está obligado a decir dónde el engaño se
+rompe. Éstas son las que el recorrido encontró, ordenadas por lo detectables que
+son.
+
+\subsection{W\^{}X no es una propiedad del hardware}
+
+El código habla de degradar páginas ejecutables y de mantener W\^{}X. El efecto
+real es otro: \medido{en x86-64 seL4 no ofrece control de no-ejecución por
+página}. Los atributos de memoria virtual expuestos son de política de caché, y
+la construcción de la entrada de tabla de páginas fija el bit de no-ejecución en
+cero \emph{de forma incondicional}.
+
+La consecuencia es directa: toda página de usuario de todo sandbox es ejecutable
+en hardware. La comprobación W\^{}X del sistema es un rechazo de la
+\emph{solicitud} en la capa de ABI, no una propiedad de la tabla de páginas. Una
+página concedida como lectura-escritura es, de hecho, también ejecutable. El
+plan alternativo ---claves de protección para ejecutar sin leer--- está compilado
+condicionalmente y apagado en esta configuración.
+
+Esto no es un defecto de implementación: es una restricción de la plataforma,
+correctamente identificada por el subsistema. Lo que sí es un problema es que la
+documentación interna lo describe al revés.
+
+\subsection{\texttt{PROT\_NONE} se comporta de dos maneras}
+
+Un mapeo pequeño con \texttt{PROT\_NONE} se instala con permiso de lectura ---el
+comentario afirma que «seL4 fuerza al menos lectura»--- mientras que un cambio de
+protección a cero usa un permiso vacío que el núcleo convierte en inaccesible
+desde usuario.
+
+Las dos rutas del mismo árbol se contradicen, y la segunda demuestra que la
+afirmación de la primera es falsa. \medido{Un invitado que compruebe si una
+página \texttt{PROT\_NONE} es legible mide la divergencia en dos líneas.} Para
+un sistema cuyo producto es la indistinguibilidad, esto es más grave que un
+error de corrección: es una delación.
+
+\subsection{No hay copia al escribir}
+
+\texttt{fork} copia con avidez. No existe copia al escribir en ningún camino. Se
+mitiga compartiendo texto y datos de sólo lectura por copia de capability ---la
+mitad del costo en marcos--- y limitando la copia a ventanas de direcciones
+codificadas a mano.
+
+Esa segunda mitigación tiene un precio abierto: cada invitado nuevo que asigne
+fuera de las ventanas produce un fallo terminal en el hijo. El árbol muestra la
+cascada de parches por síntoma que eso generó, hasta que el último se
+generalizó a escanear un rango y copiar sólo las páginas confirmadas. El propio
+comentario reconoce el patrón y lo nombra: «en vez de perseguir cada dirección
+con un rango codificado, un arreglo general para toda la cascada». La tensión
+sigue abierta: no hay una lista de regiones del proceso.
+
+\subsection{El agujero de determinismo lo abre el vDSO}
+
+El modo determinista reemplaza la lectura del contador de ciclos por un contador
+que avanza. El hueco está declarado en el propio comentario: lo que lea el
+contador \emph{sin} pasar por ahí ---un invitado ejecutando la instrucción
+directamente por el camino rápido del vDSO--- queda fuera y sigue siendo no
+determinista.
+
+Es una ironía útil de registrar: el vDSO existe precisamente para evitar el
+trap, y por eso mismo es el que rompe el determinismo. Cerrarlo requiere
+atrapar la instrucción por otro mecanismo, y no se hace.
+
+\subsection{Cotas que suben cuando un invitado real desborda}
+
+El subsistema mantiene un invariante de diseño ---tablas acotadas, sin asignación
+dinámica, verificado en compilación--- y lo sostiene subiendo las cotas cuando un
+invitado real las desborda, anotando el costo: las regiones perezosas pasaron de
+8 a 256 por el cierre de bibliotecas de una aplicación gráfica, los descriptores
+de 64 a 1024 tras medir sesiones reales, los hilos de 8 a 16, los que esperan en
+un futex de 16 a 32.
+
+La cota nunca desaparece: cuando se llena, se devuelve un error honesto. Es, a
+nuestro juicio, la forma correcta de tener un límite ---explícito y observable en
+vez de dinámico e ilimitado--- y merece registrarse como una elección de diseño y
+no como una limitación.
+
+\section{Amenazas a la validez}
+\label{sec:metodo}
+
+\textbf{Descripción, no experimento.} Salvo la sección~\ref{sec:costo}, nada de
+este paper se obtuvo ejecutando el sistema. Es lectura del árbol con
+\archivo{archivo:línea}.
+
+\textbf{Las cifras de costo son de segunda mano.} Provienen del banco del propio
+proyecto. No las reprodujimos.
+
+\textbf{Una inferencia declarada.} El recorrido observó que dos guardas del bucle
+de fallos responden con mensaje vacío sin escribir registros, asumiendo que se
+trata de re-entregas obsoletas del núcleo. Si una llamada genuina cayera en ese
+camino, el hilo la reejecutaría sin salida, porque el presupuesto de fallos que
+podría cortarlo se decrementa en otra rama. Es una inferencia sobre código
+leído, no una observación.
+
+\textbf{Cobertura.} Los conteos de manejadores y de sitios de aparcado son
+mecánicos y reproducibles. Las afirmaciones sobre caminos concretos ---señales,
+recarga de imagen--- se apoyan en fragmentos.
+
+\section{Conclusión}
+
+La syscall como fallo funciona, y funciona con una economía que sorprende: 210
+números de llamada, 195 manejadores, mediana de once líneas, dos tercios sin
+tocar memoria del invitado. La mayor parte de una ABI de sistema operativo
+resulta ser contabilidad.
+
+El costo está dominado por el mecanismo del microkernel y no por el código que
+lo usa, lo que convierte a la instrumentación de engaño ---unos 4200 ciclos--- en
+una decisión de política antes que en un gasto general. Es una buena posición
+para estar: lo que se paga, se paga a propósito.
+
+Y las costuras son reales. Dos parches al núcleo, W\^{}X que es una política de
+ABI y no una propiedad del hardware, un \texttt{PROT\_NONE} que se comporta de
+dos maneras y que un invitado mide en dos líneas, y un agujero de determinismo
+que abre justamente el mecanismo diseñado para evitar el trap. Ninguna es fatal;
+todas son detectables, y para un sistema cuyo producto es la indistinguibilidad
+la detectabilidad es la métrica que importa.
+
+\begin{thebibliography}{9}\small
+\bibitem{sel4} Klein, G. et al. \emph{seL4: Formal Verification of an OS
+  Kernel}. SOSP, 2009.
+\bibitem{l4} Elphinstone, K. y Heiser, G. \emph{From L3 to seL4: What Have We
+  Learnt in 20 Years of L4 Microkernels?} SOSP, 2013.
+\bibitem{holz} Holz, T. y Raynal, F. \emph{Detecting Honeypots and Other
+  Suspicious Environments}. IEEE Information Assurance Workshop, 2005.
+\bibitem{spitzner} Spitzner, L. \emph{Honeypots: Tracking Hackers}.
+  Addison-Wesley, 2002.
+\end{thebibliography}
+
+\end{document}

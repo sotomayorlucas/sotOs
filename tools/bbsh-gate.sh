@@ -9,8 +9,8 @@
 # invocation): ZERO `Invocation of invalid cap` / `FAULT CapFault` / SIGSEGV.
 #
 # In-sandbox the post-demo 5s interactive window isn't reached within the QEMU
-# timeout, so this gate TEMPORARILY inserts `bbsh` as the first demo command
-# (a local, reverted edit), rebuilds, boots with `-serial stdio`, and feeds a
+# timeout, so this gate selects the bbsh-first build scenario, rebuilds,
+# boots with `-serial stdio`, and feeds a
 # fixed command stream. On real hardware an operator instead types at the
 # console. See linux-abi-interactive-shell-design.
 #
@@ -18,8 +18,13 @@
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
-LOG=/tmp/sotos-bbsh-gate.log
-SHELL_SRC=src/sotshell/main.c
+# Keep the published command; the common runner owns evidence and processes.
+if [ "${SOTOS_GATE_ACTIVE:-}" != "bbsh" ]; then
+  exec python3 tools/run/gate.py bbsh "$@"
+fi
+source tools/run/gate-runtime.sh
+
+LOG="$GATE_DIR/serial.log"
 
 # --- operator-QEMU guard (no pkill) ---
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
@@ -28,28 +33,14 @@ if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
     exit 3
 fi
 
-cleanup() { git checkout -- "$SHELL_SRC" 2>/dev/null; }
-trap cleanup EXIT
-
-# --- insert the throwaway bbsh-first demo entry (reverted on exit) ---
-if ! grep -q '"bbsh",   /\* GATE-TEMP' "$SHELL_SRC"; then
-    perl -0pi -e 's/(static const char \*demo_commands\[\] = \{\n)/$1        "bbsh",   \/\* GATE-TEMP · auto-reverted by tools\/bbsh-gate.sh *\/\n/' "$SHELL_SRC"
-fi
-grep -q '"bbsh",   /\* GATE-TEMP' "$SHELL_SRC" || { echo "[bbsh-gate] FAILED to insert bbsh-first"; exit 2; }
-
-echo "[bbsh-gate] rebuilding with bbsh-first (rm sotfs.img → defeat stale rwbinstore)..."
-rm -f build/images/sotfs.img
-just build > /tmp/bbsh-gate-build.log 2>&1 || { echo "[bbsh-gate] build FAILED"; tail -5 /tmp/bbsh-gate-build.log; exit 2; }
+echo "[bbsh-gate] rebuilding with bbsh-first (previous disk retained; fresh binstore)..."
+gate_archive_disk || { echo "[gate] cannot preserve the previous disk"; exit 2; }
+SOTOS_DEMO_SCENARIO=bbsh just build > "$BUILD_LOG" 2>&1 || { echo "[bbsh-gate] build FAILED"; tail -5 "$BUILD_LOG"; exit 2; }
 
 echo "[bbsh-gate] booting + injecting interactive session..."
-rm -f "$LOG"
-( sleep 25
-  printf 'busybox id\n';                   sleep 4
-  printf 'cat /etc/passwd\n';              sleep 5
-  printf 'cat /tmp/honey-aws-creds\n';     sleep 5
-  printf 'echo CORRUPTED > /tmp/probe\n';  sleep 5
-  printf 'exit\n';                         sleep 6
-) | timeout 140 qemu-system-x86_64 \
+mkfifo "$GATE_RUNTIME/input.fifo" || exit 2
+exec 3<>"$GATE_RUNTIME/input.fifo" || exit 2
+gate_start_qemu 140 \
     -m 4096 -display none -serial stdio -enable-kvm -cpu host \
     -kernel build/images/kernel-x86_64-pc99 \
     -initrd build/images/sotOs-root-image-x86_64-pc99 \
@@ -57,7 +48,19 @@ rm -f "$LOG"
     -device virtio-blk-pci,drive=sd0 \
     -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443 \
     -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
-    > "$LOG" 2>&1
+    <&3 > "$LOG" 2>&1
+
+( sleep 25
+  printf 'busybox id\n';                   sleep 4
+  printf 'cat /etc/passwd\n';              sleep 5
+  printf 'cat /tmp/honey-aws-creds\n';     sleep 5
+  printf 'echo CORRUPTED > /tmp/probe\n';  sleep 5
+  printf 'exit\n';                         sleep 6
+) >&3 &
+INPUT_PID=$!
+gate_wait_qemu || true
+exec 3>&-
+wait "$INPUT_PID" 2>/dev/null || true
 
 # --- assertions (presence-only · busybox echoes input; LC_ALL=C for the UTF-8 trace) ---
 g() { LC_ALL=C grep -ac "$1" "$LOG"; }
@@ -75,5 +78,5 @@ for bad in "Invocation of invalid cap" "FAULT CapFault" "cspace exhausted" "exit
 done
 
 echo "=== $( [ $fail -eq 0 ] && echo 'INTERACTIVE CANARY SHELL: PASS' || echo 'INTERACTIVE CANARY SHELL: FAIL' ) ==="
-echo "(full serial: $LOG · throwaway demo edit auto-reverted)"
+echo "(full serial: $LOG · evidence: $GATE_DIR)"
 exit $fail
