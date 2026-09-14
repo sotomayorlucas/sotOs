@@ -201,28 +201,52 @@ egreso TLS verificado.
 
 ## 4 · Que esta verificado y que no
 
-Medido en esta maquina el **2026-09-14**, WSL2 con KVM anidado y WSLg:
+Medido en esta maquina el **2026-09-14**, WSL2 con KVM anidado y WSLg.
+
+**Sobre que arbol.** No sobre `main`: `main` en `5b96959` no arranca, el root
+task aborta al lanzar el orquestador
+([nota](../evidence/boot-regression-main-2026-09-14.md)). Todo lo de abajo se
+midio sobre el tag `v1.5.0-24h-real-KVM` (`e7667b5`), que si arranca.
 
 | | resultado |
 | --- | --- |
 | `just test-demo-script` | 24/24 |
 | `demo-auto short --display none` | **PASS** · 12 beats, cero faults |
 | `demo-auto short --display gtk` | **PASS** · la ventana abre bajo WSLg |
+| `demo-auto safe --display none` | **PASS** · 13 beats, `gnu` en 13,8 s |
+| `demo-auto full --display none` | **FAIL** · ver abajo |
 | screendump del framebuffer | 640x480, 921600 bytes por captura |
 | offsets del reporte | ningun marcador anterior a su beat |
 
-**Lo que todavia no se corrio de punta a punta:** los actos 2 y 3. La copia de
-WSL donde se hizo esta verificacion esta en un commit anterior de `main` y su
-`build/` no tiene Wine preparado (`wine-crt` aborta con *"loader not found in
-binstore"*, que es lo esperado sin `tools/wine-stage.sh`). Los marcadores de
-esos dos actos salen de los gates que ya los validan
-(`tools/egress-python-gate.sh`, `tools/egress-pip-gate.sh`,
+**Para la mesa, `short` y `safe` estan verificados. `full` no.**
+
+### Por que falla `full`, y son dos cosas distintas
+
+**El acto 2 no completa su TLS.** El DNS del invitado si funciona
+(`[dns-egress] example.com. -> forwarded (61 B real answer)`) y el host tiene
+internet, pero `egress-python` termina con `lucas_sys_exit_group(1)` sin imprimir
+`PYHTTPS_OK`. La red llega hasta DNS y no mas.
+
+**El acto 3 nunca corre, y la causa es mas seria.** Durante `egress-pip` un
+cliente agota el cap de faults, y la limpieza que sigue mata al sistema entero:
+
+```
+[lucas] non-syscall fault cap reached (slot=1) · suspending client
+[orch] sotBox pid=2 (slot=1) exited code=139 · reaping
+[p2a] destroy resources slot=1 pid=2 fds=9 ...
+vka_cspace_free@vka.h:193 slot is not free: call vka_cnode_delete first
+seL4 root server abort()ed
+```
+
+El orquestador aborta reclamando el sotBox suspendido, asi que a partir de ahi
+no hay consola: los cuatro beats siguientes no fallan por si mismos, fallan
+porque el invitado ya esta muerto. Es un bug del arbol, no del guion, y esta
+sobre el tag de release.
+
+Los marcadores de los actos 2 y 3 siguen saliendo de los gates que ya los
+validan (`tools/egress-python-gate.sh`, `tools/egress-pip-gate.sh`,
 `tools/wine-crt-gate.sh`, `tools/doomwl-gate.sh`,
 `tools/gtk3-demo-window-gate.sh`), no de una corrida propia.
-
-**Antes de viajar hay que correr `just demo-auto` completo sobre un build
-`build-lean` al dia y guardar esa evidencia.** Hasta entonces, el perfil `full`
-no tiene corrida propia detras.
 
 ### Dos cosas que se midieron y cambiaron el guion
 
