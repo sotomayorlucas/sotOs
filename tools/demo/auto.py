@@ -178,8 +178,12 @@ def print_verdict(verdict, report, paint):
                   if r["result"] == "miss" and r["required"]]
         print(paint.warn("DEMO AUTOMATICA: INCOMPLETE") +
               " · sin marcador: " + ", ".join(missed))
-        print("Repetir. Si es a2.* casi siempre es la red del venue: "
-              "usa --profile safe.")
+        if any(key.startswith("a2.") or key.startswith("a3.") for key in missed):
+            print("Los actos 2 y 3 dependen de red y de Wine preparado. "
+                  "Para la mesa: --profile safe (o short), que estan verificados.")
+        else:
+            print("Repetir. Si vuelve a pasar en el mismo beat, revisa el "
+                  "serial que quedo en la carpeta de evidencia.")
     else:
         print(paint.bad("DEMO AUTOMATICA: FAIL") +
               " · fault del host: " + ", ".join(report["faults"]))
@@ -189,10 +193,11 @@ def print_verdict(verdict, report, paint):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--profile", default="full",
+    parser.add_argument("--profile", default=demo_script.DEFAULT_PROFILE,
                         choices=sorted(demo_script.PROFILES),
-                        help="full: 3 actos ~12 min · short: solo acto 1 ~3 min "
-                             "· safe: sin red ni graficos")
+                        help="safe (defecto): acto 1 + gnu, sin red ni graficos "
+                             "· short: solo acto 1 · full: los 3 actos, hoy "
+                             "termina en FAIL por dos fallos del arbol")
     parser.add_argument("--acts", type=lambda s: tuple(int(x) for x in s.split(",")),
                         help="recorte por acto, p. ej. --acts 1,3")
     parser.add_argument("--display", default="gtk", choices=("gtk", "none"),

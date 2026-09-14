@@ -218,6 +218,17 @@ ACT3 = [
 ]
 
 
+# Perfiles con una corrida propia detras, en esta maquina y sobre el arbol que
+# arranca. Es una lista de hechos, no de intenciones: se agrega un perfil aca
+# cuando existe la evidencia, y se saca en cuanto deja de existir.
+# Medido el 2026-09-14 sobre v1.5.0-24h-real-KVM · docs/operations/arsenal-demo.md
+VERIFIED = ("short", "safe")
+
+# El perfil que corre quien escribe el comando sin pensar. Tiene que ser uno
+# verificado: en una mesa de Arsenal, que el comando obvio tarde media hora en
+# fallar es peor que no tener comando obvio.
+DEFAULT_PROFILE = "safe"
+
 PROFILES = {
     # El show completo del CFP: tres actos, ~10-12 min.
     "full": ACT1 + ACT2 + ACT3,
