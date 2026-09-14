@@ -366,20 +366,29 @@ demo-ssh mode="":
 # LAS DOS FORMAS DE DAR LA DEMO DE ARSENAL · docs/operations/arsenal-demo.md
 #
 # Las dos abren la MISMA ventana y siguen el MISMO guion (tools/demo/script.py);
-# lo unico que cambia es quien marca el ritmo. Perfiles: full (~12 min · los 3
-# actos) · short (~3 min · solo el acto 1) · safe (sin red ni graficos).
-# Ninguna reconstruye imagenes y ninguna mata un QEMU ajeno.
+# lo unico que cambia es quien marca el ritmo. Ninguna reconstruye imagenes y
+# ninguna mata un QEMU ajeno.
+#
+# Perfiles:
+#   safe   (DEFECTO) ~5 min · acto 1 + `gnu` · VERIFICADO · sin red ni graficos
+#   short            ~3 min · solo el acto 1 · VERIFICADO · para el bucle
+#   full            ~26 min · los 3 actos    · NO USABLE hoy
+#
+# El defecto es `safe` y no `full` a proposito. `full` termina en FAIL por dos
+# fallos del arbol, no del guion: el acto 2 no completa su TLS, y en el acto 3
+# el reclamo de un sotBox suspendido aborta el root server. Que el comando
+# obvio corra 26 minutos para fallar es justo lo que no puede pasar en la mesa.
 
 # La demo se cuenta sola y se verifica sola · PASS/INCOMPLETE/FAIL + evidencia.
-demo-auto profile="full" *args:
+demo-auto profile="safe" *args:
     python3 tools/demo/auto.py --profile {{profile}} {{args}}
 
 # Apuntador: avanzas con ENTER y la herramienta teclea por vos.
-demo-live profile="full" *args:
+demo-live profile="safe" *args:
     python3 tools/demo/live.py --profile {{profile}} {{args}}
 
 # Apuntador sin teclear: te dice que decir y tecleas vos en la ventana.
-demo-live-cue profile="full" *args:
+demo-live-cue profile="safe" *args:
     python3 tools/demo/live.py --profile {{profile}} --cue {{args}}
 
 # Contratos del guion y del escenario · no arranca QEMU.

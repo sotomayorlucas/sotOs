@@ -133,8 +133,9 @@ def loose_command(stage, paint):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--profile", default="full",
-                        choices=sorted(demo_script.PROFILES))
+    parser.add_argument("--profile", default=demo_script.DEFAULT_PROFILE,
+                        choices=sorted(demo_script.PROFILES),
+                        help="safe (defecto) · short · full (hoy termina en FAIL)")
     parser.add_argument("--acts", type=lambda s: tuple(int(x) for x in s.split(",")),
                         help="recorte por acto, p. ej. --acts 1,3")
     parser.add_argument("--cue", action="store_true",

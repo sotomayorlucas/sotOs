@@ -78,6 +78,18 @@ class ScriptContracts(unittest.TestCase):
         self.assertNotIn('a3.wine', keys)
         self.assertIn('a2.gnu', keys)
 
+    def test_default_profile_has_a_passing_run_behind_it(self):
+        """El comando obvio no puede ser el que tarda media hora en fallar.
+
+        Si alguien promueve `full` a defecto sin corrida propia, esto lo para
+        aca en vez de en la mesa.
+        """
+        self.assertIn(demo_script.DEFAULT_PROFILE, demo_script.VERIFIED)
+
+    def test_verified_profiles_exist(self):
+        for name in demo_script.VERIFIED:
+            self.assertIn(name, demo_script.PROFILES)
+
     def test_act_filter(self):
         only_first = demo_script.beats('full', acts=(1,))
         self.assertTrue(only_first)

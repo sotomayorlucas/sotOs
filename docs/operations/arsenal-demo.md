@@ -74,10 +74,17 @@ pero no es un defecto de la demo.
 ## 1 · La forma automatica
 
 ```sh
-just demo-auto             # los 3 actos · ~12 min
-just demo-auto short       # solo el acto 1 · ~3 min
-just demo-auto safe        # sin red ni graficos · para un venue hostil
+just demo-auto             # `safe` por defecto · ~5 min · VERIFICADO
+just demo-auto short       # solo el acto 1 · ~3 min · VERIFICADO
+just demo-auto full        # los 3 actos · hoy termina en FAIL · ver §4
 ```
+
+El defecto es `safe` y no `full` a proposito. `full` no depende del guion sino
+de dos fallos del arbol, y que el comando obvio corra media hora para fallar es
+justo lo que no puede pasar con alguien mirando. El defecto vive en
+`tools/demo/script.py` (`DEFAULT_PROFILE`), junto a la lista de perfiles que
+tienen una corrida propia detras; una prueba de host impide que el defecto
+apunte a un perfil sin evidencia.
 
 Arranca el invitado, teclea los tres actos por el teclado virtual, espera el
 marcador de cada paso en el serial crudo y cierra con un veredicto. Va narrando
@@ -155,11 +162,11 @@ flakiness medida del round-trip del shell.
 
 ## 3 · Los tres perfiles, y cuando usar cada uno
 
-| perfil | actos | dura | cuando |
-| --- | --- | --- | --- |
-| `full` | 1, 2, 3 | ~12 min | la demo del CFP, con tiempo y con red |
-| `short` | 1 | ~3 min | el que pasa caminando · el bucle de la mesa |
-| `safe` | 1 + `gnu` | ~5 min | **sin red, sin graficos y sin preparacion previa** |
+| perfil | actos | dura | estado | cuando |
+| --- | --- | --- | --- | --- |
+| `safe` | 1 + `gnu` | ~5 min | **verificado** | el defecto · la demo de la mesa |
+| `short` | 1 | ~3 min | **verificado** | el que pasa caminando · el bucle |
+| `full` | 1, 2, 3 | ~26 min | **FAIL** | la demo del CFP, hoy bloqueada |
 
 `safe` existe para un caso concreto: el wifi del venue no coopera o la ventana
 no dibuja. Cuenta la asimetria completa y cierra con coreutils, grep y sed de
@@ -241,7 +248,10 @@ seL4 root server abort()ed
 El orquestador aborta reclamando el sotBox suspendido, asi que a partir de ahi
 no hay consola: los cuatro beats siguientes no fallan por si mismos, fallan
 porque el invitado ya esta muerto. Es un bug del arbol, no del guion, y esta
-sobre el tag de release.
+sobre el tag de release. Acotado en
+[su propia nota](../evidence/orch-teardown-abort-2026-09-14.md): ocurre dentro
+de `sotbox_destroy`, entre el print de contadores y el revoke del arena, y solo
+con recursos vivos (`fds=9 pipe=4`), nunca en el cierre limpio.
 
 Los marcadores de los actos 2 y 3 siguen saliendo de los gates que ya los
 validan (`tools/egress-python-gate.sh`, `tools/egress-pip-gate.sh`,
