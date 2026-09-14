@@ -169,6 +169,23 @@ ACT2 = [
     ),
 ]
 
+# El acto 2 sin red. Existe para el perfil `safe`: prueba que el senuelo no es
+# hueco sin depender del wifi del venue ni de que la ventana dibuje.
+#
+# No usa `wine-crt`, que seria el cierre mas vistoso, porque ese comando
+# necesita el sysroot de Wine preparado por tools/wine-stage.sh, y ese script
+# necesita podman y red para bajar alpine:3.20. Un perfil de respaldo que
+# depende de una preparacion que puede faltar no es un respaldo.
+ACT2_OFFLINE = [
+    Beat(
+        key="a2.gnu", act=2, view="operator", send="gnu",
+        say="Coreutils, grep y sed de GNU reales, no los de busybox, "
+            "ejecutando sobre el microkernel. Sin red y sin graficos: esto es "
+            "software de verdad corriendo, no una fachada.",
+        expect=r"\[gnu\] handler DONE", budget=150, settle=2.5,
+    ),
+]
+
 ACT3 = [
     Beat(
         key="a3.frame", act=3, view="operator",
@@ -207,8 +224,9 @@ PROFILES = {
     # Para el que pasa caminando: solo la asimetria. ~3 min.
     "short": ACT1,
     # Sin red y sin graficos: si el wifi del venue no coopera o la ventana no
-    # dibuja, esto cuenta la historia y termina en verde igual.
-    "safe": ACT1 + [b for b in ACT3 if b.key == "a3.wine"],
+    # dibuja, esto cuenta la historia y termina en verde igual. Tampoco pide
+    # preparacion previa mas alla del build.
+    "safe": ACT1 + ACT2_OFFLINE,
 }
 
 

@@ -65,13 +65,18 @@ class ScriptContracts(unittest.TestCase):
                 self.assertEqual(acts, sorted(acts))
 
     def test_safe_profile_avoids_network_and_graphics(self):
-        """El perfil de respaldo existe para cuando no hay red ni ventana."""
+        """El perfil de respaldo existe para cuando no hay red ni ventana.
+
+        Tampoco puede depender de `wine-crt`: ese comando necesita el sysroot
+        que prepara tools/wine-stage.sh, y ese script necesita podman y red.
+        Un respaldo que exige una preparacion que puede faltar no es un
+        respaldo, y el modo de fallo aparece en la mesa.
+        """
         keys = {b.key for b in demo_script.PROFILES['safe']}
-        self.assertNotIn('a2.pip', keys)
-        self.assertNotIn('a2.tls', keys)
-        self.assertNotIn('a3.gtk', keys)
-        self.assertNotIn('a3.doom', keys)
-        self.assertIn('a3.wine', keys)
+        for needs_network_or_display in ('a2.pip', 'a2.tls', 'a3.gtk', 'a3.doom'):
+            self.assertNotIn(needs_network_or_display, keys)
+        self.assertNotIn('a3.wine', keys)
+        self.assertIn('a2.gnu', keys)
 
     def test_act_filter(self):
         only_first = demo_script.beats('full', acts=(1,))

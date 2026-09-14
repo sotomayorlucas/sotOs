@@ -159,11 +159,38 @@ flakiness medida del round-trip del shell.
 | --- | --- | --- | --- |
 | `full` | 1, 2, 3 | ~12 min | la demo del CFP, con tiempo y con red |
 | `short` | 1 | ~3 min | el que pasa caminando · el bucle de la mesa |
-| `safe` | 1 + `wine-crt` | ~5 min | **sin red y sin graficos** |
+| `safe` | 1 + `gnu` | ~5 min | **sin red, sin graficos y sin preparacion previa** |
 
 `safe` existe para un caso concreto: el wifi del venue no coopera o la ventana
-no dibuja. Cuenta la asimetria completa y cierra con un PE de Windows por
-consola, que no depende de ninguna de las dos cosas. Termina en verde igual.
+no dibuja. Cuenta la asimetria completa y cierra con coreutils, grep y sed de
+GNU reales, no los de busybox, ejecutando sobre el microkernel. Termina en
+verde igual.
+
+Cierra con `gnu` y **no** con `wine-crt`, que seria mas vistoso, por una razon
+concreta: `wine-crt` necesita el sysroot que prepara `tools/wine-stage.sh`, y
+ese script necesita podman y red para bajar `alpine:3.20`. Un perfil de
+respaldo que exige una preparacion que puede faltar no es un respaldo.
+
+### El acto 3 necesita Wine preparado
+
+Un `just build-lean` limpio **no** deja Wine listo. Se reconoce en el log:
+
+```
+[wine] subset absent · run tools/wine-stage.sh
+[binstore-pack] skip (absent): build/wine-sysroot/bin/wine
+```
+
+Con eso, `wine-crt` aborta con *"loader not found in binstore"* y el beat
+`a3.wine` del perfil `full` queda sin marcador. Para habilitarlo:
+
+```sh
+bash tools/wine-stage.sh     # necesita podman + red
+just build-lean              # repack de la imagen con el sysroot
+```
+
+`./demo.sh` hace las dos cosas solo. Si no hay podman en la distro, el acto 3
+se corre sin Wine (`--acts 1,2`) o se acepta ese beat sin marcador; el resto
+del acto, GTK y DOOM, no depende de esto.
 
 El paso mas lento y mas riesgoso en vivo es `egress-pip`, porque es red de
 verdad contra PyPI. Conviene precalentar el camino DNS/TLS con una corrida
