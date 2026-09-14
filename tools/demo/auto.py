@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Modo AUTOMATICO · la demo se cuenta sola y se verifica sola.
+
+Arranca el invitado con ventana, teclea los tres actos, espera el marcador de
+cada paso en el serial crudo y termina con un veredicto. Nadie toca el teclado.
+
+Para que sirve en la mesa de Arsenal:
+  · el que pasa caminando ve la historia entera sin que le expliquen nada;
+  · se puede dejar en bucle mientras el operador habla con otra persona;
+  · es el ensayo previo y el respaldo si el tecleo en vivo se cae.
+
+Veredicto, con el mismo vocabulario que tools/demo-ssh.sh:
+  PASS        todos los beats obligatorios mostraron su marcador, cero faults.
+  INCOMPLETE  algun beat obligatorio no llego a tiempo (tipico: wifi del venue).
+  FAIL        aparecio un fault del host.
+
+Un PASS no se infiere de que el guion haya terminado: cada beat obligatorio
+tiene que haber mostrado su propio marcador en el serial.
+"""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from demo import script as demo_script  # noqa: E402
+from demo.stage import Stage, StageError  # noqa: E402
+from run.process import stop_signals  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Palette:
+    def __init__(self, enabled):
+        self.on = enabled
+
+    def __call__(self, code, text):
+        return "\033[%sm%s\033[0m" % (code, text) if self.on else text
+
+    def act(self, text):
+        return self("1;36", text)
+
+    def ok(self, text):
+        return self("1;32", text)
+
+    def bad(self, text):
+        return self("1;31", text)
+
+    def warn(self, text):
+        return self("1;33", text)
+
+    def dim(self, text):
+        return self("2", text)
+
+
+def run_beat(stage, beat, shots_dir):
+    """Ejecuta un beat y devuelve su registro."""
+    start = stage.offset()
+    if beat.keys:
+        for qkey in beat.keys:
+            stage.sendkey(qkey)
+            time.sleep(0.4)
+    if beat.send is not None:
+        stage.type_line(beat.send)
+
+    record = {"key": beat.key, "act": beat.act, "view": beat.view,
+              "send": beat.send, "keys": list(beat.keys),
+              "expect": beat.expect, "required": beat.required,
+              "serial_start": start}
+    began = time.monotonic()
+    if beat.expect is None:
+        record["result"] = "sent"
+    else:
+        at = stage.wait(beat.expect, beat.budget, start=start)
+        record["result"] = "miss" if at is None else "match"
+        record["serial_match"] = at
+    record["seconds"] = round(time.monotonic() - began, 1)
+
+    if shots_dir is not None:
+        shot = stage.screendump(shots_dir / ("%s.ppm" % beat.key))
+        record["shot"] = str(shot) if shot else None
+
+    time.sleep(beat.settle)
+    return record
+
+
+def narrate(beat, index, total, paint):
+    where = "atacante" if beat.view == "attacker" else "operador"
+    head = "[%02d/%02d] acto %d · %s" % (index, total, beat.act, where)
+    print(paint.act(head))
+    if beat.send:
+        print("   $ " + beat.send)
+    elif beat.keys:
+        print("   " + paint.dim("tecla: " + " ".join(beat.keys)))
+    print("   " + beat.say)
+
+
+def report_line(record, paint):
+    if record["result"] == "match":
+        return "   " + paint.ok("visto") + paint.dim(" (%ss)" % record["seconds"])
+    if record["result"] == "sent":
+        return "   " + paint.dim("enviado · este beat no afirma nada")
+    tag = paint.bad("NO APARECIO") if record["required"] else paint.warn("no aparecio")
+    return "   %s %s" % (tag, paint.dim("tras %ss esperando %s"
+                                        % (record["seconds"], record["expect"])))
+
+
+def verdict_of(records, faults):
+    if faults:
+        return "FAIL"
+    missed = [r for r in records if r["result"] == "miss" and r["required"]]
+    return "INCOMPLETE" if missed else "PASS"
+
+
+def play(args, out_dir, requested, paint, round_number):
+    chosen = demo_script.beats(args.profile, args.acts)
+    live = out_dir / "live"
+    shots = (out_dir / "shots") if args.shots else None
+    if shots:
+        shots.mkdir(parents=True, exist_ok=True)
+
+    stage = Stage(ROOT, live, display=args.display, mem=args.mem,
+                  forward=not args.no_forward, key_delay=args.key_delay,
+                  kvm=not args.no_kvm)
+    records = []
+    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    print(paint.act("sotOs · DEMO AUTOMATICA") + paint.dim(
+        "  perfil=%s  beats=%d  cota=%d min"
+        % (args.profile, len(chosen), round(demo_script.budget_seconds(chosen) / 60))))
+    print(paint.dim("evidencia: %s" % out_dir))
+    print()
+
+    stage.start()
+    try:
+        for index, beat in enumerate(chosen, start=1):
+            if requested:
+                raise InterruptedError("cancelado por senal %s" % requested[0])
+            narrate(beat, index, len(chosen), paint)
+            record = run_beat(stage, beat, shots)
+            records.append(record)
+            print(report_line(record, paint))
+            print()
+        if args.hold:
+            print(paint.dim("sosteniendo la ventana %ds…" % args.hold))
+            time.sleep(args.hold)
+    finally:
+        # El serial se conserva antes de bajar QEMU: un Ctrl-C a mitad tiene
+        # que dejar la misma evidencia que una corrida completa.
+        raw = stage.serial_bytes()
+        (out_dir / "serial.log").write_bytes(raw)
+        stage.stop()
+
+    faults = [p for p in demo_script.FAULT_PATTERNS if re.search(p.encode(), raw)]
+    verdict = verdict_of(records, faults)
+    report = {
+        "verdict": verdict, "profile": args.profile, "round": round_number,
+        "acts": sorted({b.act for b in chosen}), "started_utc": started,
+        "display": args.display, "beats": records, "faults": faults,
+        "scope": "Una corrida local con esta build; marcadores sobre el serial "
+                 "crudo del invitado. No mide fidelidad ni contencion: eso lo "
+                 "hacen sus gates.",
+    }
+    (out_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    return verdict, report
+
+
+def print_verdict(verdict, report, paint):
+    rule = "=" * 64
+    print(rule)
+    if verdict == "PASS":
+        print(paint.ok("DEMO AUTOMATICA: PASS") +
+              " · cada beat obligatorio mostro su marcador, cero faults.")
+    elif verdict == "INCOMPLETE":
+        missed = [r["key"] for r in report["beats"]
+                  if r["result"] == "miss" and r["required"]]
+        print(paint.warn("DEMO AUTOMATICA: INCOMPLETE") +
+              " · sin marcador: " + ", ".join(missed))
+        print("Repetir. Si es a2.* casi siempre es la red del venue: "
+              "usa --profile safe.")
+    else:
+        print(paint.bad("DEMO AUTOMATICA: FAIL") +
+              " · fault del host: " + ", ".join(report["faults"]))
+    print(rule)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--profile", default="full",
+                        choices=sorted(demo_script.PROFILES),
+                        help="full: 3 actos ~12 min · short: solo acto 1 ~3 min "
+                             "· safe: sin red ni graficos")
+    parser.add_argument("--acts", type=lambda s: tuple(int(x) for x in s.split(",")),
+                        help="recorte por acto, p. ej. --acts 1,3")
+    parser.add_argument("--display", default="gtk", choices=("gtk", "none"),
+                        help="gtk: la ventana que mira el publico · none: ensayo headless")
+    parser.add_argument("--mem", type=int, default=4096,
+                        help="MiB; medido: con 2816 no arranca, con 3072 si")
+    parser.add_argument("--key-delay", type=float, default=0.07,
+                        help="segundos entre teclas enviadas al invitado")
+    parser.add_argument("--shots", action="store_true",
+                        help="screendump del framebuffer en cada beat")
+    parser.add_argument("--hold", type=int, default=0,
+                        help="segundos que la ventana queda viva al final")
+    parser.add_argument("--loop", type=int, default=1,
+                        help="cuantas veces repetir el show (0 = hasta Ctrl-C)")
+    parser.add_argument("--out", type=Path,
+                        help="carpeta de evidencia nueva (por defecto evidence/demo/auto-*)")
+    parser.add_argument("--no-forward", action="store_true",
+                        help="no reenviar :18022/:18080/:18443")
+    parser.add_argument("--no-kvm", action="store_true",
+                        help="sin aceleracion; solo para probar en una maquina sin /dev/kvm")
+    parser.add_argument("--no-color", action="store_true")
+    args = parser.parse_args()
+    if args.hold < 0 or args.hold > 600:
+        parser.error("--hold va de 0 a 600")
+    if args.loop < 0:
+        parser.error("--loop no puede ser negativo")
+
+    paint = Palette(not args.no_color and sys.stdout.isatty())
+    base = args.out or (ROOT / "evidence/demo" /
+                        ("auto-%s" % time.strftime("%Y%m%d-%H%M%S")))
+    if base.exists() and any(base.iterdir()):
+        print("la carpeta de evidencia ya tiene contenido: %s" % base, file=sys.stderr)
+        return 2
+
+    verdicts = []
+    try:
+        with stop_signals() as requested:
+            round_number = 0
+            while args.loop == 0 or round_number < args.loop:
+                round_number += 1
+                out_dir = base if args.loop == 1 else base / ("round-%02d" % round_number)
+                out_dir.mkdir(parents=True, exist_ok=True)
+                verdict, report = play(args, out_dir, requested, paint, round_number)
+                print_verdict(verdict, report, paint)
+                verdicts.append(verdict)
+                if requested:
+                    break
+                if args.loop != 1:
+                    print()
+    except InterruptedError as error:
+        print("\ncancelado: %s · la evidencia queda en %s" % (error, base))
+        return 130
+    except StageError as error:
+        print("ESCENARIO: %s" % error, file=sys.stderr)
+        return 2
+
+    if len(verdicts) > 1:
+        print("rondas: " + " ".join(verdicts))
+    if "FAIL" in verdicts:
+        return 1
+    return 0 if all(v == "PASS" for v in verdicts) else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,258 @@
+"""El escenario: un QEMU con ventana, tecleado por el monitor y leido por serial.
+
+Por que se teclea por el monitor y no por el serial. En la demo con ventana las
+dos vistas del guion (la shell canary y, tras F12, la consola del operador) son
+la MISMA consola en pantalla, alimentada por el teclado virtio. El serial es
+otra consola distinta. Para que el publico vea el F12 hay que escribir donde
+mira el publico, y eso es `sendkey` por el monitor de QEMU.
+
+El serial se usa solo para LEER: la salida de la consola en pantalla tambien
+sale por el UART, asi que cada beat puede esperar su marcador en el log crudo en
+vez de dormir un tiempo fijo. Es el mismo par (sendkey para escribir, grep del
+serial para sincronizar) que ya usa tools/cine-capture.sh.
+"""
+
+from pathlib import Path
+import re
+import socket
+import subprocess
+import time
+
+# tools/ en el path: `run` es hermano de `demo`.
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from run.process import OwnedProcess  # noqa: E402
+
+
+IMAGES = ("kernel-x86_64-pc99", "sotOs-root-image-x86_64-pc99", "sotfs.img")
+
+# Nombres QKeyCode de QEMU para los caracteres que aparecen en el guion.
+_PUNCT = {
+    " ": "spc", "-": "minus", "=": "equal", "[": "bracket_left",
+    "]": "bracket_right", ";": "semicolon", "'": "apostrophe",
+    "`": "grave_accent", "\\": "backslash", ",": "comma", ".": "dot",
+    "/": "slash",
+}
+_SHIFTED = {
+    "_": "minus", "+": "equal", "{": "bracket_left", "}": "bracket_right",
+    ":": "semicolon", '"': "apostrophe", "~": "grave_accent", "|": "backslash",
+    "<": "comma", ">": "dot", "?": "slash", "!": "1", "@": "2", "#": "3",
+    "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+}
+
+
+def keystrokes(text):
+    """Los QKeyCode de una linea, o un error si algo no es tecleable.
+
+    Falla fuerte en vez de saltarse el caracter: un comando tecleado a medias
+    en el invitado es peor que no arrancar, porque el fallo aparece recien en
+    pantalla y delante de gente.
+    """
+    keys = []
+    for char in text:
+        if char.islower() and char.isalpha() and char.isascii():
+            keys.append(char)
+        elif char.isdigit() and char.isascii():
+            keys.append(char)
+        elif char.isupper() and char.isalpha() and char.isascii():
+            keys.append("shift-" + char.lower())
+        elif char in _PUNCT:
+            keys.append(_PUNCT[char])
+        elif char in _SHIFTED:
+            keys.append("shift-" + _SHIFTED[char])
+        else:
+            raise ValueError(
+                "caracter no tecleable en %r: %r (agregalo a stage._PUNCT/_SHIFTED)"
+                % (text, char))
+    return keys
+
+
+class StageError(RuntimeError):
+    pass
+
+
+class Stage:
+    """Un invitado vivo: arranque, tecleo y lectura del serial."""
+
+    def __init__(self, root, live_dir, display="gtk", mem=4096,
+                 forward=True, key_delay=0.07, kvm=True):
+        self.root = Path(root)
+        self.live = Path(live_dir)
+        self.display = display
+        self.mem = int(mem)
+        self.forward = forward
+        self.key_delay = float(key_delay)
+        self.kvm = kvm
+        self.serial = self.live / "serial.log"
+        self.monitor_path = self.live / "monitor.sock"
+        self.owner = None
+        self._mon = None
+
+    # ---- arranque y parada ------------------------------------------------
+
+    def argv(self):
+        images = {name: self.root / "build/images" / name for name in IMAGES}
+        missing = [str(p) for p in images.values() if not p.is_file()]
+        if missing:
+            raise StageError(
+                "faltan imagenes: %s · corre 'just build-lean'" % ", ".join(missing))
+        net = "user,id=net0"
+        if self.forward:
+            net += ",hostfwd=tcp::18022-:22,hostfwd=tcp::18080-:80,hostfwd=tcp::18443-:443"
+        args = [
+            "qemu-system-x86_64", "-m", str(self.mem),
+            "-display", self.display,
+            # -vga none: virtio-gpu tiene que ser el UNICO scanout. Sin esto
+            # QEMU agrega una VGA por defecto y la ventana muestra esa, no la
+            # que dibuja el invitado.
+            "-vga", "none",
+            "-serial", "file:%s" % self.serial,
+            "-monitor", "unix:%s,server,nowait" % self.monitor_path,
+            "-kernel", str(images["kernel-x86_64-pc99"]),
+            "-initrd", str(images["sotOs-root-image-x86_64-pc99"]),
+            "-drive", "file=%s,format=raw,if=none,id=sd0" % images["sotfs.img"],
+            "-device", "virtio-blk-pci,drive=sd0",
+            "-netdev", net,
+            "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56",
+            "-device", "virtio-gpu-pci",
+            "-device", "virtio-keyboard-pci",
+            "-device", "virtio-tablet-pci",
+        ]
+        if self.kvm:
+            args[1:1] = ["-enable-kvm", "-cpu", "host"]
+        return args
+
+    def start(self):
+        """Arranca QEMU. No mata ningun QEMU ajeno: solo se niega a competir."""
+        probe = subprocess.run(["ps", "-C", "qemu-system-x86_64", "--no-headers"],
+                               capture_output=True)
+        if probe.returncode == 0:
+            raise StageError(
+                "ya hay un QEMU vivo · cerralo (Ctrl-A X) antes de empezar; "
+                "tiene tomado sotfs.img")
+        self.live.mkdir(parents=True, exist_ok=True)
+        self.serial.write_bytes(b"")
+        argv = self.argv()
+        (self.live / "qemu-argv.txt").write_text(" ".join(argv) + "\n")
+        self.owner = OwnedProcess(
+            argv, cwd=str(self.root), stdin=subprocess.DEVNULL,
+            stdout=(self.live / "qemu-stdout.log").open("ab", buffering=0),
+            stderr=subprocess.STDOUT)
+        return self.owner
+
+    def alive(self):
+        return self.owner is not None and self.owner.process.poll() is None
+
+    def stop(self, grace=8):
+        if self._mon is not None:
+            try:
+                self._mon.close()
+            except OSError:
+                pass
+            self._mon = None
+        if self.owner is not None:
+            self.owner.stop(grace=grace)
+
+    # ---- monitor ----------------------------------------------------------
+
+    def _monitor_socket(self, timeout=30):
+        """Una sola conexion al monitor, reabierta si QEMU la cerro."""
+        if self._mon is not None:
+            return self._mon
+        deadline = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < deadline:
+            if not self.alive():
+                raise StageError("QEMU murio antes de exponer el monitor")
+            try:
+                sock = socket.socket(socket.AF_UNIX)
+                sock.settimeout(5)
+                sock.connect(str(self.monitor_path))
+                sock.recv(4096)  # saludo del monitor
+                # A partir de aca solo se drena el eco. Un plazo corto: si el
+                # monitor se quedara callado, cada tecla costaria el timeout y
+                # tipear un comando tardaria un minuto.
+                sock.settimeout(0.2)
+                self._mon = sock
+                return sock
+            except (OSError, socket.timeout) as error:
+                last = error
+                time.sleep(0.3)
+        raise StageError("no se pudo abrir el monitor de QEMU: %s" % last)
+
+    def monitor(self, command):
+        sock = self._monitor_socket()
+        try:
+            sock.sendall((command + "\n").encode())
+        except OSError:
+            self._mon = None
+            sock = self._monitor_socket()
+            sock.sendall((command + "\n").encode())
+        time.sleep(0.05)
+        try:
+            sock.recv(8192)  # vacia el eco para que no crezca el buffer
+        except (OSError, socket.timeout):
+            pass
+
+    def sendkey(self, qkey):
+        self.monitor("sendkey " + qkey)
+
+    def type_line(self, text, enter=True):
+        """Teclea una linea en el invitado, caracter por caracter."""
+        for qkey in keystrokes(text):
+            self.sendkey(qkey)
+            time.sleep(self.key_delay)
+        if enter:
+            self.sendkey("ret")
+
+    def screendump(self, path):
+        """Captura el framebuffer. Devuelve el destino o None si no salio."""
+        target = Path(path)
+        self.monitor("screendump %s" % target)
+        for _ in range(20):
+            if target.is_file() and target.stat().st_size > 0:
+                return target
+            time.sleep(0.25)
+        return None
+
+    # ---- serial -----------------------------------------------------------
+
+    def serial_bytes(self):
+        try:
+            return self.serial.read_bytes()
+        except FileNotFoundError:
+            return b""
+
+    def offset(self):
+        return len(self.serial_bytes())
+
+    def wait(self, pattern, budget, start=0, requested=()):
+        """Espera un marcador en el serial desde `start`.
+
+        Devuelve el offset absoluto donde aparecio, o None si no aparecio.
+        Devolver el offset y no un booleano es lo que hace auditable el
+        veredicto: con el offset guardado, cualquiera puede abrir el serial y
+        comprobar que el marcador se escribio DESPUES del beat, en vez de
+        creerle al reporte que lo vio.
+
+        Busca solo desde `start` para que el marcador de un beat anterior no
+        valide el siguiente: repetir ':/bin/' en dos beats es normal.
+        """
+        needle = re.compile(pattern.encode(), re.MULTILINE)
+        deadline = time.monotonic() + budget
+        while True:
+            if requested:
+                raise InterruptedError("cancelado por senal %s" % requested[0])
+            found = needle.search(self.serial_bytes()[start:])
+            if found:
+                return start + found.start()
+            if not self.alive():
+                raise StageError("QEMU salio antes de que apareciera: %s" % pattern)
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.25)
+
+    def faults(self, patterns):
+        """Los patrones de fallo presentes en el serial entero."""
+        data = self.serial_bytes()
+        return [p for p in patterns if re.search(p.encode(), data)]
