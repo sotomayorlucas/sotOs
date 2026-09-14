@@ -363,6 +363,29 @@ run-churn timeout="400" log="/tmp/sotos-churn.log":
 demo-ssh mode="":
     bash tools/demo-ssh.sh {{mode}}
 
+# LAS DOS FORMAS DE DAR LA DEMO DE ARSENAL · docs/operations/arsenal-demo.md
+#
+# Las dos abren la MISMA ventana y siguen el MISMO guion (tools/demo/script.py);
+# lo unico que cambia es quien marca el ritmo. Perfiles: full (~12 min · los 3
+# actos) · short (~3 min · solo el acto 1) · safe (sin red ni graficos).
+# Ninguna reconstruye imagenes y ninguna mata un QEMU ajeno.
+
+# La demo se cuenta sola y se verifica sola · PASS/INCOMPLETE/FAIL + evidencia.
+demo-auto profile="full" *args:
+    python3 tools/demo/auto.py --profile {{profile}} {{args}}
+
+# Apuntador: avanzas con ENTER y la herramienta teclea por vos.
+demo-live profile="full" *args:
+    python3 tools/demo/live.py --profile {{profile}} {{args}}
+
+# Apuntador sin teclear: te dice que decir y tecleas vos en la ventana.
+demo-live-cue profile="full" *args:
+    python3 tools/demo/live.py --profile {{profile}} --cue {{args}}
+
+# Contratos del guion y del escenario · no arranca QEMU.
+test-demo-script:
+    python3 tests/host/demo/script_tests.py
+
 run-honeypot timeout="150" log="/tmp/sottrace-honeypot.log":
     @test -f {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 || \
         (echo "Build first with 'just build'"; exit 1)
