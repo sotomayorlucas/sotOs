@@ -248,16 +248,28 @@ Con eso, el acto 2 pasa entero:
 
 ### Lo que falta del acto 3
 
-**`wine-crt` ya no aborta, pero no termina aca.** Antes moria al instante
-(`loader not found in binstore`) porque `tools/wine-stage.sh` exigia podman y
-esta maquina tiene docker; el script ahora acepta los dos y el subset queda
-empaquetado. Wine arranca de verdad: 16.526 lineas `[wine-sys]`, dos procesos,
-y llega a abrir `msvcrt.dll`. No alcanza el printf dentro del presupuesto, y la
-corrida termina matada por el OOM del host (ver abajo).
+**`wine-crt` ya no aborta, pero se queda en el wineserver.** Antes moria al
+instante (`loader not found in binstore`) porque `tools/wine-stage.sh` exigia
+podman y esta maquina tiene docker; el script ahora acepta los dos y el subset
+queda empaquetado. Con eso Wine ejecuta de verdad. En una corrida llego a abrir
+`msvcrt.dll` tras 16.526 lineas `[wine-sys]`; en otra se detuvo antes, con su
+propio mensaje:
 
-**`gtk3-demo` paso** en una corrida (marcador `spawned gtk3-demo`, 3,8 s). Su
-marcador prueba el spawn, no el render: es mas debil que el de DOOM a proposito,
-y conviene saberlo antes de afirmar nada sobre la ventana.
+```
+wine: for some mysterious reason, the wine server never started.
+```
+
+Eso coincide con lo que el propio CFP declara pendiente: *"Full
+Win32/wineserver/TEB-PEB explicitly not yet done"*. O sea que `wine-crt` puede
+no ser alcanzable en este arbol, y la afirmacion de la demo guiada sobre su
+salida viene de otro estado. No tratarlo como regresion sin medir antes.
+
+**`gtk3-demo` paso** su marcador (`spawned gtk3-demo`, 1,8 s). Pero ese marcador
+prueba el **spawn, no el render**, y la captura lo confirma: headless el cuadro
+muestra solo la linea de lanzamiento, sin ventana. El camino Wayland no hace
+`gpu_flush` sin display, como ya dice el
+[storyboard](cinematic-storyboard.md). Para ver la ventana hace falta
+`--display gtk`.
 
 **`doomwl` spawnea y se cuelga.** Llega a `[doom-wl] spawned doomwl.bin` y nunca
 a `SDL_Init OK`, con la consola tomada. Se midio en las dos direcciones: con
@@ -347,6 +359,16 @@ Y para volver al default, lo mismo con `-DSOTOS_CONSOLE_SCALE=2`.
 **Filmá acto por acto** con `--acts`, que corre aislado: si el último paso
 falla no perdés veinte minutos de toma. Y `--shots` deja un PNG del framebuffer
 por beat, que sirve para stills de slides sin volver a grabar.
+
+Además hay una razón de memoria: las tres corridas de `full` que murieron por
+OOM lo hicieron encadenando los tres actos. Grabando acto por acto el pico baja
+y el acto 3 completó sin morir, que fue la primera vez.
+
+**Los actos 1 y 2 se pueden grabar headless; el 3 no.** Son texto de consola y
+salen idénticos con `--display none`. El acto 3 depende del compositor: `--shots`
+headless captura sólo la línea de lanzamiento, sin la ventana, porque el camino
+Wayland no vuelca al scanout sin display. Para los beats gráficos hay que filmar
+la ventana real con `--display gtk`.
 
 ---
 
