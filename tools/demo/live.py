@@ -89,6 +89,9 @@ def ask(paint):
 def perform(stage, beat, paint, drive, quiet=False):
     """Manda el beat al invitado y reporta si su marcador aparecio."""
     start = stage.offset()
+    if not stage.ensure_view(beat.view, demo_script.VIEW_MARKERS[beat.view]):
+        print("  " + paint.warn("no pude llegar a la vista %s." % beat.view) +
+              " Proba F12 a mano en la ventana.")
     if beat.keys:
         for qkey in beat.keys:
             stage.sendkey(qkey)
@@ -170,6 +173,14 @@ def main():
     except StageError as error:
         print("ESCENARIO: %s" % error, file=sys.stderr)
         return 2
+
+    print(paint.dim("esperando el arranque…"))
+    if stage.wait(demo_script.BOOT_READY, 240) is None:
+        print(paint.warn("el invitado no llego a la shell canary en 240 s."))
+        print(paint.dim("serial: %s" % stage.serial))
+        stage.stop()
+        return 2
+    print(paint.ok("arrancado."))
 
     index = 0
     try:

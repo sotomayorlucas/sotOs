@@ -57,26 +57,57 @@ OPERATOR_PROMPT = r"sotos:/[^\r\n]*[#>] "    # observado
 
 # Salidas propias de cada comando del operador, preferidas al prompt: prueban
 # que el comando respondio, no solo que la consola volvio a estar lista.
+# Con que se confirma que la pantalla llego a cada vista. El F12 es un toggle,
+# asi que el ejecutor necesita saber donde esta parado antes de mandarlo: si lo
+# manda a ciegas queda en la vista contraria y tipea igual.
+VIEW_MARKERS = {
+    "attacker": BOOT_READY,
+    "operator": OPERATOR_VIEW,
+}
+
 LIST_ROW = r"pid=[0-9]+ tier=[0-9]+ state="  # observado: list
 ANOMALY_ROW = r"\[anomaly-log\] seq="        # observado: anomaly-log
 GRAPH_END = r"\[graph\] END"                 # observado: sottrace graph
 
-# Fallos que ningun beat debe producir. Se comprueban al final sobre el serial
-# entero, con el mismo modelo que usa tools/demo-ssh.sh.
-FAULT_PATTERNS = (
+# Fallos del HOST: el invitado dejo de ser confiable. Cualquiera invalida la
+# corrida entera, porque despues de uno de estos lo que muestre la pantalla ya
+# no prueba nada.
+#
+# `seL4 root server abort` faltaba en esta lista, y era el peor hueco posible:
+# es LA falla catastrofica, y se detectaba solo de rebote porque venia
+# acompanada de un code=139. Un abort sin 139 habria pasado en verde.
+HOST_FAULTS = (
+    r"seL4 root server abort",
+    r"slot is not free",
     r"Invocation of invalid cap",
     r"CapFault",
-    r"code=139",
     r"unhandled syscall",
 )
 
+# Un cliente agoto su cap de faults y fue suspendido. Eso NO es un fallo del
+# host: es la contencion haciendo su trabajo, y el host sobrevive. Se reporta
+# siempre, pero no invalida por si solo — si ademas rompio el guion, los beats
+# que se pierdan lo dicen por su cuenta, que es donde tiene que verse.
+CONTAINED_FAULTS = (
+    r"code=139",
+)
+
+# Todo lo que se busca en el serial. Se conserva el nombre porque es el que
+# consumen los lectores de evidencia anteriores.
+FAULT_PATTERNS = HOST_FAULTS + CONTAINED_FAULTS
+
 
 ACT1 = [
+    # Solo narra. Esperar el arranque NO es trabajo de un beat: si lo fuera,
+    # filtrar actos (--acts 2) dejaria la corrida sin esa espera y el ejecutor
+    # tecleria contra un invitado que todavia bootea. Medido: el primer F12 se
+    # pierde entero y el acto arranca en la vista equivocada. La espera es una
+    # precondicion de la corrida y vive en el ejecutor.
     Beat(
         key="a1.frame", act=1, view="attacker",
         say="Un atacante acaba de conseguir shell en este host. "
             "Miren lo que ve el.",
-        expect=BOOT_READY, budget=180, settle=2.0,
+        expect=None, budget=10, settle=2.0, required=False,
     ),
     # whoami imprime un nombre pelado y nada mas. No hay marcador que lo
     # distinga sin fijar la persona del build, asi que este beat narra y el
@@ -124,8 +155,11 @@ ACT1 = [
     # El F12 no es instantaneo: el invitado desarma el sotBox de la shell antes
     # de dibujar la consola del operador. Medido, tarda mas de ocho segundos, y
     # con un presupuesto corto el beat parece fallar cuando en realidad llego.
+    # No manda el F12 el beat: lo manda el ejecutor al ver que cambia la vista
+    # (Stage.ensure_view). Asi el cambio de vista ocurre igual cuando este beat
+    # no esta en la seleccion, que es lo que hace que `--acts 2` funcione.
     Beat(
-        key="a1.flip", act=1, view="operator", keys=("f12",),
+        key="a1.flip", act=1, view="operator",
         say="Misma maquina. F12. Esta es la verdad.",
         expect=OPERATOR_VIEW, budget=90, settle=2.0,
     ),
@@ -200,8 +234,19 @@ ACT3 = [
         key="a3.wine", act=3, view="operator", send="wine-crt",
         say="Un PE de Windows sin modificar, enlazado contra el C runtime. "
             "printf, malloc, todo. Cero faults del host.",
-        expect=r"hello from msvcrt printf", budget=150, settle=3.0,
+        # 150 s no alcanzaba: con el sysroot ya empaquetado, Wine arranca de
+        # verdad (loader + wineserver, dos procesos, traza `[wine-sys]`) y
+        # tarda mas que eso en llegar al printf. Su gate propio espera 140 s
+        # sobre una maquina sin presion de memoria; aca hay menos aire.
+        expect=r"hello from msvcrt printf", budget=260, settle=3.0,
     ),
+    # `doomwl` va ULTIMO, y esto se midio en las dos direcciones.
+    #
+    # Primero se probo gtk → doom: gtk paso y doom no. Despues doom → gtk: NO
+    # PASO NINGUNO. O sea que el que bloquea es doomwl, no gtk. En el serial
+    # doomwl spawnea (`[doom-wl] spawned doomwl.bin`) y se queda sin llegar
+    # nunca a SDL_Init, con la consola tomada. Poniendolo al final, su cuelgue
+    # no se lleva puesto al beat siguiente y cada uno se juzga por su cuenta.
     Beat(
         key="a3.gtk", act=3, view="operator", send="gtk3-demo",
         say="El gtk3-demo de Alpine sin modificar, dibujando una ventana real "

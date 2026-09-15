@@ -58,7 +58,11 @@ class Palette:
 
 def run_beat(stage, beat, shots_dir):
     """Ejecuta un beat y devuelve su registro."""
+    # El offset se toma ANTES de cambiar de vista: el marcador de la vista es
+    # el mismo que verifica el beat del F12, y tiene que caer dentro de su
+    # propia ventana de busqueda.
     start = stage.offset()
+    view_ok = stage.ensure_view(beat.view, demo_script.VIEW_MARKERS[beat.view])
     if beat.keys:
         for qkey in beat.keys:
             stage.sendkey(qkey)
@@ -69,7 +73,7 @@ def run_beat(stage, beat, shots_dir):
     record = {"key": beat.key, "act": beat.act, "view": beat.view,
               "send": beat.send, "keys": list(beat.keys),
               "expect": beat.expect, "required": beat.required,
-              "serial_start": start}
+              "serial_start": start, "view_reached": view_ok}
     began = time.monotonic()
     if beat.expect is None:
         record["result"] = "sent"
@@ -108,8 +112,14 @@ def report_line(record, paint):
                                         % (record["seconds"], record["expect"])))
 
 
-def verdict_of(records, faults):
-    if faults:
+def verdict_of(records, host_faults):
+    """Solo un fallo del HOST invalida la corrida.
+
+    Un cliente contenido (code=139) no: es la contencion funcionando. Si
+    ademas rompio el guion, los beats perdidos lo dicen, y el veredicto sale
+    INCOMPLETE por esa via y no por una que confunde las dos cosas.
+    """
+    if host_faults:
         return "FAIL"
     missed = [r for r in records if r["result"] == "miss" and r["required"]]
     return "INCOMPLETE" if missed else "PASS"
@@ -134,7 +144,17 @@ def play(args, out_dir, requested, paint, round_number):
     print()
 
     stage.start()
+    booted = None
     try:
+        # Precondicion, no beat: sin esto una seleccion que no empiece en el
+        # acto 1 teclea contra un invitado a medio arrancar.
+        print(paint.dim("esperando el arranque…"))
+        booted = stage.wait(demo_script.BOOT_READY, 240)
+        if booted is None:
+            raise StageError(
+                "el invitado no llego a la shell canary en 240 s · revisa %s"
+                % (out_dir / "serial.log"))
+        print(paint.ok("arrancado") + paint.dim(" (byte %d)\n" % booted))
         for index, beat in enumerate(chosen, start=1):
             if requested:
                 raise InterruptedError("cancelado por senal %s" % requested[0])
@@ -153,12 +173,15 @@ def play(args, out_dir, requested, paint, round_number):
         (out_dir / "serial.log").write_bytes(raw)
         stage.stop()
 
-    faults = [p for p in demo_script.FAULT_PATTERNS if re.search(p.encode(), raw)]
-    verdict = verdict_of(records, faults)
+    host_faults = [p for p in demo_script.HOST_FAULTS if re.search(p.encode(), raw)]
+    contained = [p for p in demo_script.CONTAINED_FAULTS if re.search(p.encode(), raw)]
+    verdict = verdict_of(records, host_faults)
     report = {
         "verdict": verdict, "profile": args.profile, "round": round_number,
+        "boot_ready_at": booted,
         "acts": sorted({b.act for b in chosen}), "started_utc": started,
-        "display": args.display, "beats": records, "faults": faults,
+        "display": args.display, "beats": records,
+        "host_faults": host_faults, "contained_faults": contained,
         "scope": "Una corrida local con esta build; marcadores sobre el serial "
                  "crudo del invitado. No mide fidelidad ni contencion: eso lo "
                  "hacen sus gates.",
@@ -186,7 +209,12 @@ def print_verdict(verdict, report, paint):
                   "serial que quedo en la carpeta de evidencia.")
     else:
         print(paint.bad("DEMO AUTOMATICA: FAIL") +
-              " · fault del host: " + ", ".join(report["faults"]))
+              " · fault del host: " + ", ".join(report["host_faults"]))
+    if report["contained_faults"]:
+        print(paint.dim(
+            "nota · un cliente agoto su cap de faults y fue contenido (%s). "
+            "El host sobrevivio: eso es la contencion funcionando, no un fallo."
+            % ", ".join(report["contained_faults"])))
     print(rule)
 
 

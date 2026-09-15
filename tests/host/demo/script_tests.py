@@ -42,6 +42,25 @@ class ScriptContracts(unittest.TestCase):
         for pattern in demo_script.FAULT_PATTERNS:
             re.compile(pattern)
 
+    def test_the_catastrophic_fault_is_watched_for(self):
+        """Un abort del root server tiene que invalidar la corrida.
+
+        Faltaba: se detectaba solo de rebote, porque venia acompanado de un
+        code=139. Un abort sin 139 habria salido en verde.
+        """
+        watched = " ".join(demo_script.HOST_FAULTS)
+        self.assertIn("root server abort", watched)
+
+    def test_host_and_contained_faults_are_disjoint(self):
+        """Un patron no puede ser a la vez fallo del host y contencion sana."""
+        self.assertFalse(set(demo_script.HOST_FAULTS) &
+                         set(demo_script.CONTAINED_FAULTS))
+
+    def test_a_contained_client_is_not_a_host_fault(self):
+        """code=139 es el cap de faults haciendo su trabajo, no una caida."""
+        self.assertIn(r"code=139", demo_script.CONTAINED_FAULTS)
+        self.assertNotIn(r"code=139", demo_script.HOST_FAULTS)
+
     def test_beat_keys_are_unique(self):
         keys = [b.key for b in demo_script.PROFILES['full']]
         self.assertEqual(len(keys), len(set(keys)))
@@ -125,6 +144,48 @@ class Keystrokes(unittest.TestCase):
         """Falla fuerte: tipear a medias es peor que no arrancar."""
         with self.assertRaises(ValueError):
             keystrokes('café')
+
+
+class ViewTransitions(unittest.TestCase):
+    """El F12 es un toggle, y quien lo manda tiene que saber donde esta."""
+
+    def test_every_view_used_has_a_marker(self):
+        for beat in demo_script.PROFILES['full']:
+            with self.subTest(beat=beat.key):
+                self.assertIn(beat.view, demo_script.VIEW_MARKERS)
+
+    def test_no_beat_sends_f12_by_hand(self):
+        """Si un beat manda F12 y el ejecutor tambien, se cancelan.
+
+        La pantalla queda en la vista contraria a la pedida y el guion tipea
+        igual, que es el modo de fallo mas caro: comandos del operador contra
+        la shell del atacante, en vivo.
+        """
+        for beat in demo_script.PROFILES['full']:
+            with self.subTest(beat=beat.key):
+                self.assertNotIn('f12', beat.keys)
+
+    def test_boot_readiness_is_not_a_beat(self):
+        """Esperar el arranque es precondicion de la corrida, no un beat.
+
+        Si un beat la tuviera, filtrar actos la dejaria afuera y el ejecutor
+        tecleria contra un invitado a medio arrancar. Medido: el primer F12 se
+        pierde y el acto empieza en la vista equivocada.
+        """
+        for beat in demo_script.PROFILES['full']:
+            with self.subTest(beat=beat.key):
+                self.assertNotEqual(beat.expect, demo_script.BOOT_READY)
+
+    def test_boot_lands_on_the_attacker_view(self):
+        stage = Stage(ROOT, Path('/tmp/sotos-demo-view-test'))
+        self.assertEqual(stage.view, 'attacker')
+
+    def test_ensure_view_does_nothing_when_already_there(self):
+        """Sin QEMU: si ya estas en la vista, no se toca el monitor."""
+        stage = Stage(ROOT, Path('/tmp/sotos-demo-view-test'))
+        self.assertTrue(stage.ensure_view('attacker',
+                                          demo_script.VIEW_MARKERS['attacker']))
+        self.assertEqual(stage.view, 'attacker')
 
 
 class _FakeProcess:

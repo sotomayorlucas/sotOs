@@ -76,6 +76,10 @@ class Stage:
 
     def __init__(self, root, live_dir, display="gtk", mem=4096,
                  forward=True, key_delay=0.07, kvm=True):
+        # El arranque cae siempre en la shell canary. Se lleva la cuenta aca
+        # porque el F12 es un TOGGLE: mandarlo sin saber donde estas te deja en
+        # la vista contraria a la que pediste, y el guion tipea igual.
+        self.view = "attacker"
         self.root = Path(root)
         self.live = Path(live_dir)
         self.display = display
@@ -204,6 +208,23 @@ class Stage:
             time.sleep(self.key_delay)
         if enter:
             self.sendkey("ret")
+
+    def ensure_view(self, want, marker, budget=90):
+        """Deja la pantalla en la vista pedida. True si ya estaba o si llego.
+
+        Existe para que un acto se pueda correr solo. Antes el F12 vivia dentro
+        de un beat del acto 1, asi que `--acts 2` tipeaba comandos del operador
+        contra la shell canary, que no los conoce, y todo el acto fallaba sin
+        decir por que.
+        """
+        if self.view == want:
+            return True
+        start = self.offset()
+        self.sendkey("f12")
+        if self.wait(marker, budget, start=start) is None:
+            return False
+        self.view = want
+        return True
 
     def screendump(self, path):
         """Captura el framebuffer. Devuelve el destino o None si no salio."""
