@@ -305,6 +305,51 @@ paso tiene 90 s.
 
 ---
 
+## 4b · Grabar en video
+
+Si la demo va filmada, hay **dos** perillas y sólo sirven juntas.
+
+**La resolución** la fija el invitado con lo que QEMU le reporta. Sin pedir nada
+usa 1280x800; con `--res` sigue lo que se le pida:
+
+```sh
+just demo-auto short --res 1920x1080 --shots
+```
+
+El tope es 1920x1080 y no es capricho: `GPU_MAX_FB_PAGES` son 2048 páginas, o
+sea 8 MiB de framebuffer, y a 4 B/pixel 1080p entra con 2025 páginas. `--res`
+rechaza lo que no entra, porque del lado del invitado el síntoma sería un
+arranque a medias que nunca menciona la resolución.
+
+**La escala de fuente** es la que casi nadie toca, y es la que decide si el
+video se lee. Subir la resolución **no** agranda el texto: la celda sigue
+midiendo lo mismo y lo único que cambia es cuántas columnas entran.
+
+| scanout | escala | grilla | relleno vertical del cuadro |
+| --- | --- | --- | --- |
+| 1920x1080 | 2 (defecto) | 120x67 | hasta la fila 607 de 1080 |
+| 1920x1080 | 3 | 80x45 | hasta la fila 1004 de 1080 |
+
+O sea que a 1080p con la escala por defecto el texto queda chico y sobra medio
+cuadro de negro. Con escala 3 se recupera la misma grilla de ~80 columnas que
+`console_fb.c` ya documenta como buena, con glifos 50% más grandes.
+
+Para filmar:
+
+```sh
+cd build && cmake -DSOTOS_CONSOLE_SCALE=3 .. && cd ..
+just build-lean
+just demo-auto short --res 1920x1080 --display gtk
+```
+
+Y para volver al default, lo mismo con `-DSOTOS_CONSOLE_SCALE=2`.
+
+**Filmá acto por acto** con `--acts`, que corre aislado: si el último paso
+falla no perdés veinte minutos de toma. Y `--shots` deja un PNG del framebuffer
+por beat, que sirve para stills de slides sin volver a grabar.
+
+---
+
 ## 5 · Cuando se rompe
 
 **`ya hay un QEMU vivo`** · Hay una ventana de operador abierta. Los dos modos

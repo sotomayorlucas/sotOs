@@ -289,6 +289,19 @@ if(SOTOS_FS_GATE)
     message(STATUS "sotOs · SOTOS_FS_GATE=ON · orch boots the 50 MiB fs self-test")
 endif()
 
+# Console glyph scale · each 8x8 glyph pixel becomes an N x N block, so the cell
+# is 8*N and the grid is (width/cell) x (height/cell).  The default 2 is tuned
+# for a 1280x800 scanout, where it yields the ~80x50 grid console_fb.c documents.
+#
+# It is an option because scale and resolution only look right together.  Raising
+# the scanout alone does NOT enlarge the text: the glyphs stay the same pixel
+# size and you get more, smaller-looking columns (1920x1080 at scale 2 is 120x67).
+# For a RECORDING, 1920x1080 with scale 3 gives back the same 80x45 grid with
+# glyphs 50% larger, which is what survives video compression and a phone screen.
+set(SOTOS_CONSOLE_SCALE "2" CACHE STRING "Console glyph scale · 2 for 1280x800, 3 to film at 1920x1080")
+target_compile_definitions(sotOs-lucas-orch PRIVATE CONSOLE_SCALE=${SOTOS_CONSOLE_SCALE})
+message(STATUS "sotOs · CONSOLE_SCALE=${SOTOS_CONSOLE_SCALE} · cell ${SOTOS_CONSOLE_SCALE}x8 px")
+
 target_link_libraries(sotOs-lucas-orch
     sotos-string
     sotos-sotguard

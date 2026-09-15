@@ -15,8 +15,16 @@ void console_fb_test_install(uint8_t*fb,int w,int h,int stride){ g_test_fb=fb; g
 /* Font scale: each 8x8 glyph pixel becomes a CONSOLE_SCALE x CONSOLE_SCALE block.
  * 1x (8px) was unreadably tiny on 1280x800; 3x (24px) → ~53x33 chars was chunky;
  * 2x → 16px cells → ~80x50 chars (a standard terminal grid), more text on screen
- * and a tidier backdrop under the composited Wayland window. */
+ * and a tidier backdrop under the composited Wayland window.
+ *
+ * Those three readings are all at a 1280x800 scanout, which is the point: the
+ * right scale depends on the resolution, so the build sets it (CMake option
+ * SOTOS_CONSOLE_SCALE) and this is only the default.  At 1920x1080, scale 3 is
+ * what reproduces that same ~80-column grid, with glyphs half again as large —
+ * the combination to use when filming. */
+#ifndef CONSOLE_SCALE
 #define CONSOLE_SCALE 2
+#endif
 #define CELL (8 * CONSOLE_SCALE)
 static uint8_t *g_fb; static int g_w, g_h, g_stride;
 static int g_cols, g_rows, g_cx, g_cy;
