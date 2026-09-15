@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
 
 from demo import script as demo_script          # noqa: E402
-from demo.stage import Stage, keystrokes        # noqa: E402
+from demo.stage import Stage, keystrokes, parse_resolution   # noqa: E402
 
 
 class ScriptContracts(unittest.TestCase):
@@ -188,6 +188,29 @@ class ViewTransitions(unittest.TestCase):
         self.assertEqual(stage.view, 'attacker')
 
 
+class Resolution(unittest.TestCase):
+    """El tope sale de GPU_MAX_FB_PAGES, no de una preferencia."""
+
+    def test_parses(self):
+        self.assertEqual(parse_resolution('1920x1080'), (1920, 1080))
+        self.assertEqual(parse_resolution('1280X800'), (1280, 800))
+
+    def test_rejects_what_the_guest_cannot_map(self):
+        """8 MiB de framebuffer a 4 B/pixel · 2560x1440 no entra.
+
+        Se rechaza aca y no en el invitado porque alla el sintoma seria un
+        arranque a medias que no menciona la resolucion.
+        """
+        with self.assertRaises(ValueError):
+            parse_resolution('2560x1440')
+
+    def test_rejects_garbage(self):
+        for bad in ('1920', 'axb', '', '0x0', '-1x10'):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    parse_resolution(bad)
+
+
 class _FakeProcess:
     """Un QEMU que sigue vivo, para ejercitar wait() sin arrancar nada."""
 
@@ -267,6 +290,16 @@ class StageArgv(unittest.TestCase):
         self.assertIn('hostfwd=tcp::18022-:22', with_fwd)
         without = ' '.join(self._argv(forward=False))
         self.assertNotIn('hostfwd', without)
+
+    def test_resolution_reaches_the_gpu_device(self):
+        """Medido: el invitado sigue xres/yres y fija su scanout ahi."""
+        argv = " ".join(self._argv(res=parse_resolution("1920x1080")))
+        self.assertIn("virtio-gpu-pci,xres=1920,yres=1080", argv)
+
+    def test_no_resolution_leaves_the_device_alone(self):
+        argv = " ".join(self._argv(res=None))
+        self.assertIn("virtio-gpu-pci", argv)
+        self.assertNotIn("xres", argv)
 
     def test_kvm_is_optional(self):
         self.assertIn('-enable-kvm', self._argv(kvm=True))

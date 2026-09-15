@@ -71,11 +71,41 @@ class StageError(RuntimeError):
     pass
 
 
+def parse_resolution(text):
+    """'1920x1080' -> (1920, 1080). Rechaza lo que el invitado no puede mapear.
+
+    El limite sale de GPU_MAX_FB_PAGES en src/orch/virtio_gpu.c: 8 MiB de
+    framebuffer. Se comprueba aca y no en el invitado porque alla el sintoma
+    seria un arranque a medias, sin decir que la resolucion era el problema.
+    """
+    try:
+        width, height = (int(part) for part in text.lower().split("x", 1))
+    except ValueError:
+        raise ValueError("resolucion invalida: %r (se espera ANCHOxALTO)" % text)
+    if width <= 0 or height <= 0:
+        raise ValueError("resolucion invalida: %r" % text)
+    if width * height * 4 > Stage.MAX_FB_BYTES:
+        raise ValueError(
+            "%dx%d no entra en el framebuffer del invitado (8 MiB a 4 B/pixel); "
+            "1920x1080 es lo mas grande que entra" % (width, height))
+    return width, height
+
+
 class Stage:
     """Un invitado vivo: arranque, tecleo y lectura del serial."""
 
+    # El invitado toma la resolucion que QEMU reporta en GET_DISPLAY_INFO y
+    # fija su scanout ahi. Medido: sin pedir nada usa 1280x800, y con
+    # xres/yres sigue lo que se le pida (`[gpu] set_scanout ... 1920x1080`,
+    # arranque limpio, cero faults).
+    #
+    # El techo es del invitado, no de QEMU: GPU_MAX_FB_PAGES son 2048 paginas
+    # de 4 KiB, o sea 8 MiB de framebuffer. A 4 bytes por pixel eso da poco mas
+    # de 2 millones de pixeles: 1920x1080 entra (2025 paginas), 2560x1440 no.
+    MAX_FB_BYTES = 2048 * 4096
+
     def __init__(self, root, live_dir, display="gtk", mem=4096,
-                 forward=True, key_delay=0.07, kvm=True):
+                 forward=True, key_delay=0.07, kvm=True, res=None):
         # El arranque cae siempre en la shell canary. Se lleva la cuenta aca
         # porque el F12 es un TOGGLE: mandarlo sin saber donde estas te deja en
         # la vista contraria a la que pediste, y el guion tipea igual.
@@ -87,6 +117,7 @@ class Stage:
         self.forward = forward
         self.key_delay = float(key_delay)
         self.kvm = kvm
+        self.res = parse_resolution(res) if res else None
         self.serial = self.live / "serial.log"
         self.monitor_path = self.live / "monitor.sock"
         self.owner = None
@@ -118,7 +149,8 @@ class Stage:
             "-device", "virtio-blk-pci,drive=sd0",
             "-netdev", net,
             "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56",
-            "-device", "virtio-gpu-pci",
+            "-device", ("virtio-gpu-pci,xres=%d,yres=%d" % self.res
+                        if self.res else "virtio-gpu-pci"),
             "-device", "virtio-keyboard-pci",
             "-device", "virtio-tablet-pci",
         ]

@@ -134,7 +134,7 @@ def play(args, out_dir, requested, paint, round_number):
 
     stage = Stage(ROOT, live, display=args.display, mem=args.mem,
                   forward=not args.no_forward, key_delay=args.key_delay,
-                  kvm=not args.no_kvm)
+                  kvm=not args.no_kvm, res=args.res)
     records = []
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     print(paint.act("sotOs · DEMO AUTOMATICA") + paint.dim(
@@ -234,6 +234,8 @@ def main():
                         help="MiB; medido: con 2816 no arranca, con 3072 si")
     parser.add_argument("--key-delay", type=float, default=0.07,
                         help="segundos entre teclas enviadas al invitado")
+    parser.add_argument("--res", help="resolucion del invitado, p. ej. 1920x1080 para grabar "
+                                            "(por defecto 1280x800; el tope es 1920x1080)")
     parser.add_argument("--shots", action="store_true",
                         help="screendump del framebuffer en cada beat")
     parser.add_argument("--hold", type=int, default=0,

@@ -144,6 +144,8 @@ def main():
     parser.add_argument("--cue", action="store_true",
                         help="solo apuntar; teclea el operador en la ventana")
     parser.add_argument("--display", default="gtk", choices=("gtk", "none"))
+    parser.add_argument("--res", help="resolucion del invitado, p. ej. 1920x1080 para grabar "
+                                            "(por defecto 1280x800; el tope es 1920x1080)")
     parser.add_argument("--mem", type=int, default=4096)
     parser.add_argument("--key-delay", type=float, default=0.07)
     parser.add_argument("--no-forward", action="store_true")
@@ -157,7 +159,7 @@ def main():
     live = Path("/tmp") / ("sotos-demo-live-%s" % time.strftime("%Y%m%d-%H%M%S"))
     stage = Stage(ROOT, live, display=args.display, mem=args.mem,
                   forward=not args.no_forward, key_delay=args.key_delay,
-                  kvm=not args.no_kvm)
+                  kvm=not args.no_kvm, res=args.res)
 
     print(paint.act("sotOs · DEMO INTERACTIVA") +
           paint.dim("  perfil=%s  pasos=%d  %s"
