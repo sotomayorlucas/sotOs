@@ -16,7 +16,29 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 STAGE=build/wine-sysroot
 ART=src/test/sotOs-wine
-podman unshare rm -rf "$STAGE" 2>/dev/null || rm -rf "$STAGE" 2>/dev/null || true
+
+# Container runtime.  podman when it is there, docker otherwise: the subset is
+# assembled INSIDE the container and leaves as one tar stream on stdout (see
+# below), so neither runtime needs a writable bind-mount and the choice cannot
+# change what gets staged.  Without this the script simply aborts on a machine
+# that has docker and no podman, and `wine-crt` then fails at run time with the
+# far less obvious "loader not found in binstore".
+if command -v podman >/dev/null 2>&1; then
+    OCI=podman
+elif command -v docker >/dev/null 2>&1; then
+    OCI=docker
+else
+    echo "[wine-stage] need podman or docker to build the Wine subset · ABORT" >&2
+    exit 2
+fi
+echo "[wine-stage] container runtime: $OCI"
+
+# `podman unshare` maps rootless-owned files back before the delete; docker has
+# no equivalent and does not need one.  The plain rm covers both.
+if [ "$OCI" = podman ]; then
+    podman unshare rm -rf "$STAGE" 2>/dev/null || true
+fi
+rm -rf "$STAGE" 2>/dev/null || true
 mkdir -p "$STAGE" "$ART"
 
 echo "[wine-stage] building hello.exe + extracting the minimal subset in alpine:3.20…"
@@ -27,7 +49,7 @@ echo "[wine-stage] building hello.exe + extracting the minimal subset in alpine:
 # host unpacks below.  Robust regardless of subuid mapping or label policy.
 TARBALL=$(mktemp)
 trap 'rm -f "$TARBALL"' EXIT
-podman run --rm docker.io/library/alpine:3.20 sh -c '
+"$OCI" run --rm docker.io/library/alpine:3.20 sh -c '
 set -e
 exec 3>&1 1>&2   # keep fd3 = real stdout for the final tar; all build chatter → stderr
 mkdir -p /art

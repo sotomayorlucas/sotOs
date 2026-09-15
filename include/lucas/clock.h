@@ -2,10 +2,27 @@
 #define LUCAS_CLOCK_H
 #include <stdint.h>
 
-/* Boot epoch: 2026-06-15 09:00:00 UTC.  Advanced from the old 2024-05-21 anchor:
- * a 2-years-stale clock is an anti-honeypot tell, AND real TLS egress verifies
- * server certs against notBefore — a pre-cert clock fails every chain. */
-#define LUCAS_CLOCK_EPOCH_SEC 1781514000ULL
+/* Boot epoch: 2026-09-15 12:00:00 UTC.  Advanced from the 2026-06-15 anchor,
+ * which was itself advanced from 2024-05-21: a stale clock is an anti-honeypot
+ * tell, AND real TLS egress verifies server certs against notBefore — a
+ * pre-cert clock fails every chain.
+ *
+ * THIS CONSTANT EXPIRES.  It has now been bumped twice for the same failure,
+ * so state the mechanism instead of the date: a server rotates its cert, the
+ * new notBefore lands after this epoch, and every verified-TLS path starts
+ * failing with "certificate is not yet valid".  Measured on 2026-09-15 with
+ * the previous value, 92 days stale: `egress-python` reached example.com,
+ * received the real chain and rejected it, and `egress-pip` failed the same
+ * way — which reads as "the network is down" and is not.
+ *
+ * A date literal cannot be right for long.  The durable fix is to source the
+ * epoch at boot (RTC) or inject it at build time, keeping a fixed default so
+ * the determinism gate still compares two identical builds.  Until then this
+ * needs bumping whenever verified egress starts failing.
+ *
+ * Bumping is safe for tools/vdso-gate.sh: it asserts a FLOOR (>= a plausible
+ * 2026 epoch), not equality. */
+#define LUCAS_CLOCK_EPOCH_SEC 1789473600ULL
 
 /* Pure: wall-clock = epoch_sec + (now_tsc - boot_tsc) / tsc_per_second.
  * Clamps to epoch when now_tsc < boot_tsc or tsc_per_second == 0. No globals. */

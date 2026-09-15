@@ -345,8 +345,21 @@ void sotbox_arena_revoke(sotbox_arena_t *a)
      * untyped to the allocman. */
     if (a->is_heavy) {
         int idx = heavy_idx(a);
-        for (int i = 0; i < g_heavy_nalloc[idx]; ++i)
+        /* DELETE before returning the slot — same reason the light path sweeps
+         * its cslot range below.  The Revoke above only deleted caps DERIVED
+         * from this untyped; a foreign cap (parked kernel reply cap, a fork
+         * child's shared-TEXT cap-copy, a badged mint) survives it and leaves
+         * its borrowed slot occupied.  vka_cspace_free on an occupied slot is
+         * fatal: it asserts "slot is not free: call vka_cnode_delete first" and
+         * aborts the root server, turning a contained client fault into a
+         * whole-system crash.  Deleting an already-revoked (empty) slot is a
+         * harmless no-op, so this is safe for the common case too. */
+        for (int i = 0; i < g_heavy_nalloc[idx]; ++i) {
+            cspacepath_t cp;
+            vka_cspace_make_path(orch_vka(), g_heavy_alloc[idx][i], &cp);
+            seL4_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
             vka_cspace_free(orch_vka(), g_heavy_alloc[idx][i]);
+        }
         int freed = g_heavy_nalloc[idx];
         g_heavy_nalloc[idx] = 0;
         a->in_use = false;
