@@ -264,24 +264,29 @@ a `SDL_Init OK`, con la consola tomada. Se midio en las dos direcciones: con
 `gtk → doom` pasa gtk y no doom; con `doom → gtk` no pasa ninguno. Por eso va
 ultimo, para que su cuelgue no arrastre al beat anterior. Sin diagnosticar.
 
-### La memoria es el requisito que falta
+### La memoria es el requisito que falta, y es de la maquina entera
 
-Las dos ultimas corridas de `full` las mato el OOM del host, una con ventana y
-otra headless, las dos durante Wine. `.wslconfig` en esta maquina declara solo
-`nestedVirtualization=true`, sin memoria, asi que WSL toma la mitad de los
-15,6 GiB del host: unos 7. QEMU pide 4096 MiB y Wine hace que el invitado los
-toque de verdad, asi que el RSS trepa y no entra.
+Tres corridas seguidas murieron por OOM durante Wine: una con ventana, una
+headless con 4096 MiB y una del acto 3 solo con 3072 MiB.
 
-**Antes de viajar**, si la demo va a incluir el acto 3:
+**No es WSL quien se queda corto.** Medido en el momento del corte, dentro de
+WSL sobraban 5 GiB. La presion es del **host**: Windows tenia 1,6 GiB libres de
+14,8, repartidos entre `svchost` (1,1 GiB), la VM de WSL (950 MiB), el agente de
+endpoint (760 MiB), una segunda VM de contenedores (700 MiB) y los navegadores.
+Cuando QEMU crece durante Wine, el que choca es el sistema completo.
 
-```
-[wsl2]
-nestedVirtualization=true
-memory=12GB
-```
+> Subir `memory=` en `.wslconfig` **empeora** esto, no lo arregla: le da mas
+> techo a la VM de WSL para crecer contra el mismo host ya ajustado. Lo apunto
+> porque es la reaccion natural y es la equivocada.
 
-y despues `wsl --shutdown`. Hasta entonces el acto 3 no tiene corrida limpia
-detras, y `short` o `safe` son los perfiles de la mesa.
+Lo que corresponde antes de correr el acto 3 es **liberar memoria del host**:
+cerrar navegadores, y apagar la VM de contenedores si no se esta usando
+(`wsl --shutdown` de esa distro; docker solo hace falta para
+`tools/wine-stage.sh`, que ya se corrio). Con menos de ~4 GiB libres en Windows,
+Wine bajo QEMU no entra.
+
+Hasta que haya una corrida limpia, el acto 3 no tiene evidencia propia completa
+y los perfiles de la mesa son `short` o `safe`.
 
 Los marcadores del acto 3 siguen saliendo de los gates que ya los validan
 (`tools/wine-crt-gate.sh`, `tools/doomwl-gate.sh`,
