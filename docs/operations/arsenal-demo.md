@@ -217,46 +217,75 @@ midio sobre el tag `v1.5.0-24h-real-KVM` (`e7667b5`), que si arranca.
 
 | | resultado |
 | --- | --- |
-| `just test-demo-script` | 24/24 |
-| `demo-auto short --display none` | **PASS** · 12 beats, cero faults |
-| `demo-auto short --display gtk` | **PASS** · la ventana abre bajo WSLg |
-| `demo-auto safe --display none` | **PASS** · 13 beats, `gnu` en 13,8 s |
-| `demo-auto full --display none` | **FAIL** · ver abajo |
+| `just test-demo-script` | 34/34 |
+| `demo-auto short` | **PASS** · headless y con ventana bajo WSLg |
+| `demo-auto safe` | **PASS** · 13 beats, `gnu` en 13,8 s |
+| acto 1, dentro de `full` | **PASS** · reproducible |
+| acto 2, dentro de `full` | **PASS** · cuatro corridas seguidas |
+| acto 3 | parcial · ver abajo |
 | screendump del framebuffer | 640x480, 921600 bytes por captura |
 | offsets del reporte | ningun marcador anterior a su beat |
 
-**Para la mesa, `short` y `safe` estan verificados. `full` no.**
+### Lo que se arreglo el 2026-09-15
 
-### Por que falla `full`, y son dos cosas distintas
+`full` estaba clavado por **dos fallos del arbol**, no del guion, y los dos
+estan corregidos con antes y despues medido:
 
-**El acto 2 no completa su TLS.** El DNS del invitado si funciona
-(`[dns-egress] example.com. -> forwarded (61 B real answer)`) y el host tiene
-internet, pero `egress-python` termina con `lucas_sys_exit_group(1)` sin imprimir
-`PYHTTPS_OK`. La red llega hasta DNS y no mas.
+- **El reclamo de un sotBox contenido abortaba el root server**
+  ([nota](../evidence/orch-teardown-abort-2026-09-14.md)). Un fault contenido se
+  llevaba el sistema entero, que es lo contrario de lo que sostiene la charla.
+- **El epoch del reloj habia caducado**
+  ([nota](../evidence/clock-epoch-tls-2026-09-15.md)). Con 92 dias de atraso, el
+  egreso TLS verificado rechazaba todo certificado rotado en el medio por "not
+  yet valid". Se leia como "no hay red" y no lo era.
 
-**El acto 3 nunca corre, y la causa es mas seria.** Durante `egress-pip` un
-cliente agota el cap de faults, y la limpieza que sigue mata al sistema entero:
+Con eso, el acto 2 pasa entero:
+
+| beat | antes | despues |
+| --- | --- | --- |
+| `egress-python` | sin marcador en 300 s | **21-38 s**, cuatro corridas |
+| `egress-pip` | sin marcador en 260 s | **115-200 s**, PyPI real |
+
+### Lo que falta del acto 3
+
+**`wine-crt` ya no aborta, pero no termina aca.** Antes moria al instante
+(`loader not found in binstore`) porque `tools/wine-stage.sh` exigia podman y
+esta maquina tiene docker; el script ahora acepta los dos y el subset queda
+empaquetado. Wine arranca de verdad: 16.526 lineas `[wine-sys]`, dos procesos,
+y llega a abrir `msvcrt.dll`. No alcanza el printf dentro del presupuesto, y la
+corrida termina matada por el OOM del host (ver abajo).
+
+**`gtk3-demo` paso** en una corrida (marcador `spawned gtk3-demo`, 3,8 s). Su
+marcador prueba el spawn, no el render: es mas debil que el de DOOM a proposito,
+y conviene saberlo antes de afirmar nada sobre la ventana.
+
+**`doomwl` spawnea y se cuelga.** Llega a `[doom-wl] spawned doomwl.bin` y nunca
+a `SDL_Init OK`, con la consola tomada. Se midio en las dos direcciones: con
+`gtk → doom` pasa gtk y no doom; con `doom → gtk` no pasa ninguno. Por eso va
+ultimo, para que su cuelgue no arrastre al beat anterior. Sin diagnosticar.
+
+### La memoria es el requisito que falta
+
+Las dos ultimas corridas de `full` las mato el OOM del host, una con ventana y
+otra headless, las dos durante Wine. `.wslconfig` en esta maquina declara solo
+`nestedVirtualization=true`, sin memoria, asi que WSL toma la mitad de los
+15,6 GiB del host: unos 7. QEMU pide 4096 MiB y Wine hace que el invitado los
+toque de verdad, asi que el RSS trepa y no entra.
+
+**Antes de viajar**, si la demo va a incluir el acto 3:
 
 ```
-[lucas] non-syscall fault cap reached (slot=1) · suspending client
-[orch] sotBox pid=2 (slot=1) exited code=139 · reaping
-[p2a] destroy resources slot=1 pid=2 fds=9 ...
-vka_cspace_free@vka.h:193 slot is not free: call vka_cnode_delete first
-seL4 root server abort()ed
+[wsl2]
+nestedVirtualization=true
+memory=12GB
 ```
 
-El orquestador aborta reclamando el sotBox suspendido, asi que a partir de ahi
-no hay consola: los cuatro beats siguientes no fallan por si mismos, fallan
-porque el invitado ya esta muerto. Es un bug del arbol, no del guion, y esta
-sobre el tag de release. Acotado en
-[su propia nota](../evidence/orch-teardown-abort-2026-09-14.md): ocurre dentro
-de `sotbox_destroy`, entre el print de contadores y el revoke del arena, y solo
-con recursos vivos (`fds=9 pipe=4`), nunca en el cierre limpio.
+y despues `wsl --shutdown`. Hasta entonces el acto 3 no tiene corrida limpia
+detras, y `short` o `safe` son los perfiles de la mesa.
 
-Los marcadores de los actos 2 y 3 siguen saliendo de los gates que ya los
-validan (`tools/egress-python-gate.sh`, `tools/egress-pip-gate.sh`,
-`tools/wine-crt-gate.sh`, `tools/doomwl-gate.sh`,
-`tools/gtk3-demo-window-gate.sh`), no de una corrida propia.
+Los marcadores del acto 3 siguen saliendo de los gates que ya los validan
+(`tools/wine-crt-gate.sh`, `tools/doomwl-gate.sh`,
+`tools/gtk3-demo-window-gate.sh`), no de una corrida propia completa.
 
 ### Dos cosas que se midieron y cambiaron el guion
 
