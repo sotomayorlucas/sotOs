@@ -821,7 +821,9 @@ smoke:
     just build-full
     pkill -9 -f '^qemu-system-x86_64 ' 2>/dev/null || true
     sleep 1
-    bash scripts/smoke-l1-l8.sh 2>&1 | tail -5; rc=$?; just build-lean; exit $rc
+    # No pipe into tail: `rc=$?` after a pipeline reads tail's status, so the
+    # gate could never fail — and -5 cut off the PASS/FAIL summary anyway.
+    bash scripts/smoke-l1-l8.sh 2>&1; rc=$?; just build-lean; exit $rc
 
 # world-#3 native runtime · host unit test for sotlibc's freestanding C core
 # (mem/str/strtoul/printf engine).  The engine is platform-free, so this IS the

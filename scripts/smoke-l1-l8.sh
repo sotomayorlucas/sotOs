@@ -6,10 +6,46 @@
 # each milestone.  Exit 0 if all PASS, 1 if anything's missing.
 #
 # Usage:
-#   bash scripts/smoke-l1-l8.sh
+#   bash scripts/smoke-l1-l8.sh            # 4096 MiB, like `just run-headless`
+#   SMOKE_MEM=8192 bash scripts/smoke-l1-l8.sh
+#   SMOKE_TIMEOUT=900 bash scripts/smoke-l1-l8.sh   # alcanzar la cola de la bateria
 #
 # Designed to be runnable from CI once the build is current.  Does
 # NOT rebuild · assumes `just build` has produced fresh images.
+#
+# ---------------------------------------------------------------------------
+# LO QUE QUEDA ROJO, Y POR QUE (auditado 2026-09-16 · no re-derivarlo)
+#
+# Los que fallan hoy NO son marcadores renombrados.  Comparten una causa: el
+# guion de la demo corre TODO como trusted/Tier-0, y el propio serial lo dice:
+#
+#   [functor] pid=1 trusted · tier-pin · would promote → 1 · suppressed
+#
+# Con las promociones suprimidas, la ruta del ATACANTE Tier-2 nunca se ejecuta,
+# y con ella no aparecen:
+#   L6·silenced, L7·canary (admin/backer/ops), L8·canary-log, A3·anomaly,
+#   A3·round-trip, sotFS-θ (RANSOMWARE), sotNet-β-4, γ-Phase-3-D.
+#
+# Que el codigo sigue ahi se verifico uno por uno: `SILENT (rollback` vive en
+# src/lucas/handlers_fs.c, las filas canary de /etc/passwd en
+# src/lucas/backends_static.c, `anomaly-driven promotion` en src/orch/main.c,
+# `RANSOMWARE candidate` en src/sotfs/graph_curvature.c.  Y varios SI aparecen
+# en el arranque INTERACTIVO (el de bbsh, que es donde vive el atacante): en el
+# serial de gate-egress-dns estan `[vfs] TIER 2 · canary content active` y
+# `[canary] pid=1 read /etc/passwd`.
+#
+# O sea que esto no es deuda de strings: es que estas firmas pertenecen a la
+# ruta interactiva, no a la bateria scripteada, y este gate quedo apuntando a
+# la bateria.  Se dejan ROJAS a proposito — tapar un gate que reporta una
+# brecha de cobertura real es peor que verlo rojo.  El arreglo de verdad es
+# moverlas a un gate de la ruta interactiva (el patron de
+# tools/gtk3-demo-window-gate.sh: F12 + tipear) o hacer que la bateria spawnee
+# un sotbox Tier-2 de verdad.
+#
+# Dos son distintas: `[silenced] pid=` y `trigger=write_count` ya no existen en
+# el arbol — esos printf se fueron.  Hay que reescribirlas contra el marcador
+# que los reemplazo, o borrarlas.
+# ---------------------------------------------------------------------------
 
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,9 +60,28 @@ if [[ ! -f "$KERNEL" || ! -f "$INITRD" ]]; then
   exit 2
 fi
 
-echo "Booting sotOs in QEMU (120s budget · PR 8 bumped from 90s for 10x simreboot stress · virtio-blk per-read log throttled)..."
-timeout 120 qemu-system-x86_64 \
-  -m 2048 -display none -serial stdio -enable-kvm -cpu host \
+# 4096 MiB, matching every `just run*` recipe.  At 2048 the orchestrator runs
+# out of delegated untypeds during orch_bootstrap_init (vka_alloc_endpoint
+# fails), virtio-blk never reaches DRIVER_OK, the binstore header read fails and
+# every SPAWN after that is NAKed with "SPAWN before BOOTSTRAP" — the whole
+# battery fails for a reason that has nothing to do with the code under test.
+MEM="${SMOKE_MEM:-4096}"
+
+# 120 -> 300 s, con una medicion detras.  Hasta el 2026-09-16 la bateria
+# scripteada ABORTABA a las ~27k lineas (un `dns install` con argumentos mal
+# parseados devolvia -1 y el loop hacia `break`), asi que 120 s alcanzaban de
+# sobra: no porque la bateria fuera corta, sino porque se cortaba sola.  Con eso
+# arreglado corre entera: medido, 900 s dan 70283 lineas y TODAVIA no llega a
+# `scripted demo complete`.
+#
+# 300 s es un compromiso explicito, no el numero correcto: alcanza para la mayor
+# parte de las firmas L1-L8 sin convertir el gate en una espera de 15 minutos.
+# Las firmas de la cola de la bateria necesitan mas; para eso esta SMOKE_TIMEOUT.
+TIMEOUT="${SMOKE_TIMEOUT:-300}"
+
+echo "Booting sotOs in QEMU (${TIMEOUT}s budget · ${MEM} MiB · virtio-blk per-read log throttled)..."
+timeout "$TIMEOUT" qemu-system-x86_64 \
+  -m "$MEM" -display none -serial stdio -enable-kvm -cpu host \
   -kernel "$KERNEL" -initrd "$INITRD" \
   -drive file="$ROOT/build/images/sotfs.img",format=raw,if=none,id=sd0 \
   -device virtio-blk-pci,drive=sd0 \
