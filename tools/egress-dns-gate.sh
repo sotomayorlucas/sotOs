@@ -8,8 +8,8 @@
 # operator console (mirrors tools/watch-combo-gate.sh): boot with a virtio
 # keyboard, let the boot settle into the interactive busybox shell, F12 to the
 # operator console, then type `egress-dns`.  The handler spawns the `dnsprobe`
-# fixture (static musl · UDP:53 A-query) resolving the canary domain
-# malicious-c2.example → the local DNS-intercept synth answers 10.0.2.15
+# fixture (static musl · UDP:53 A-query) resolving a seeded canary domain
+# cdn-edge-telemetry.net → the local DNS-intercept synth answers 10.0.2.15
 # (contained · no real wire).  PASS = the synth answered + dnsprobe RESOLVED it +
 # 0 faults.
 #
@@ -71,10 +71,14 @@ echo "=== egress Phase-1 · DNS canary gate ==="; fail=0
 sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
 
 # THE assertion · the canary domain resolves via the local synth table (contained).
-[ "$(sg '\[dns-intercept\].*malicious-c2.example')" -ge 1 ] \
-  && echo "PASS · canary malicious-c2.example resolved via the synth table (contained)" \
+# The domain MUST be one src/sotnet/dns.c actually seeds.  This gate spent its
+# life asserting the retired "malicious-c2.example", which no longer hits the
+# table — so it reported FAIL for a real reason nobody read: the canary leg was
+# going out to 1.1.1.1 instead of being answered hermetically.
+[ "$(sg '\[dns-intercept\].*cdn-edge-telemetry.net')" -ge 1 ] \
+  && echo "PASS · canary cdn-edge-telemetry.net resolved via the synth table (contained)" \
   || { echo "FAIL · canary domain not synth-answered"; fail=1; }
-[ "$(LC_ALL=C grep -acE 'dnsprobe\] RESOLVED malicious-c2.example -> 10.0.2.15' "$SLOG")" -ge 1 ] \
+[ "$(LC_ALL=C grep -acE 'dnsprobe\] RESOLVED cdn-edge-telemetry.net -> 10.0.2.15' "$SLOG")" -ge 1 ] \
   && echo "PASS · dnsprobe got the controlled IP 10.0.2.15 (no real wire)" \
   || { echo "FAIL · dnsprobe did not get the canary IP"; fail=1; }
 [ "$(sg '\[egress-dns\] handler DONE')" -ge 1 ] \

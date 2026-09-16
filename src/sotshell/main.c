@@ -3860,7 +3860,7 @@ static int cmd_sotctl(seL4_CPtr orch_ep, const char *sub)
 /* ------------------------------------------------------------------ */
 /* Runs the dnsprobe fixture twice: Tier-0e (egress-functor) resolving  */
 /* example.com via the REAL DNS forward, then a non-egress sotbox       */
-/* resolving the canary domain malicious-c2.example (hermetic synth =   */
+/* resolving the canary domain cdn-edge-telemetry.net (hermetic synth = */
 /* 10.0.2.15, no real wire).  orch replies after the first spawn, then  */
 /* runs the fault loop per step.  No payload — binary + argv are        */
 /* orch-side (binstore).                                                */
@@ -5248,7 +5248,13 @@ int main(int argc, char *argv[]) {
         "dns list",                             /* sotNet-ζ · show seeded canary domains */
         "dns install operator-c2.example. 192.168.99.7", /* sotNet-ζ · operator installs entry */
         "dns list",                             /* sotNet-ζ · show 5 entries after install */
-        "dns lookup ransomware-pay.example.",   /* sotNet-ζ · canary tripwire HIT demo */
+        /* Look up the entry the PREVIOUS line just installed.  This asked for
+         * "ransomware-pay.example." — a name the seed table has not carried
+         * since the canaries moved to realistic infra — so the tripwire demo
+         * could only ever print MISS.  Using the just-installed domain also
+         * makes the beat prove install→lookup end to end instead of depending
+         * on what happens to be seeded. */
+        "dns lookup operator-c2.example.",      /* sotNet-ζ · canary tripwire HIT demo */
         /* γ-3-ε · install a response_profile for a destination with NO static entry,
          * FIRST (the synth responder is idle → the install is reliably
          * delivered + inserted · the deterministic '[synth-srv] install ·

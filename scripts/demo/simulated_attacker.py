@@ -211,8 +211,8 @@ try:
     _flush_print("\n========== STAGE 5 ==========")
     _flush_print("[+] Stage 5: DNS Canary Probe")
     try:
-        addr = socket.gethostbyname("malicious-c2.example")
-        _flush_print(f"[!] Resolved malicious-c2.example -> {addr}")
+        addr = socket.gethostbyname("cdn-edge-telemetry.net")
+        _flush_print(f"[!] Resolved cdn-edge-telemetry.net -> {addr}")
     except Exception as e:
         _flush_print(f"[-] DNS: {e}")
     # DNS interceptor returns synth IP (10.0.2.15).  ANOMALY_EV_DNS_HIT

@@ -46,7 +46,7 @@ static const struct {
     const char *banner;
     const char *body_sample;
 } g_response_profile_table[] = {
-    /* malicious-c2.example. resolves to 10.0.2.15 via DNS deception
+    /* the seeded canary domains resolve to 10.0.2.15 via DNS deception
      * (sotNet-ε · commit 35d3036) · synth catches the connect. */
     { 0x0F02000A, 0x0050,  /* :80 */  RESPONSE_PROFILE_SYNTHETIC_C2,
       "HTTP/1.1 200 OK\r\nServer: nginx/1.26.3\r\n\r\n",

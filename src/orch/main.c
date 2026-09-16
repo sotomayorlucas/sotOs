@@ -1066,7 +1066,7 @@ done:
  *   1. Tier-0e (FUNCTOR_TIER_EGRESS · is_egress=true) resolving example.com —
  *      the authorised real forward out the wire.
  *   2. a NORMAL (non-egress) sotbox resolving the canary domain
- *      malicious-c2.example — the hermetic DNS-intercept synth answers it
+ *      cdn-edge-telemetry.net — the hermetic DNS-intercept synth answers it
  *      (= 10.0.2.15) WITHOUT touching the real wire.
  * Same orch contract as gitdemo: spawn one fresh sotbox per step under its own
  * fault loop, reply to sotShell first.  Each spawn reuses pool slot 0. */
@@ -1112,10 +1112,17 @@ static void orch_handle_egress_dns(void)
      * internet needed).  Keeping it ahead of the real-forward leg guarantees
      * the canary assertions + `handler DONE` land in the headless boot window
      * even when there is no egress connectivity. */
-    static const char *const A_CANARY[] = { "dnsprobe", "malicious-c2.example", NULL };
-    printf("[egress-dns] === Tier-2 dnsprobe malicious-c2.example (canary synth) ===\n");
+    /* MUST be a domain the seed table in src/sotnet/dns.c actually carries.
+     * The seeds were deliberately moved off self-describing names — a lookup of
+     * "malicious-c2.example" tells the attacker it is standing in a honeypot,
+     * and .example is IANA-reserved — but this call site kept asking for the
+     * retired name.  No table hit meant no intercept, so the Tier-2 canary leg
+     * FORWARDED TO THE REAL INTERNET (1.1.1.1) instead of being answered
+     * hermetically: a deception failure, not a cosmetic one. */
+    static const char *const A_CANARY[] = { "dnsprobe", "cdn-edge-telemetry.net", NULL };
+    printf("[egress-dns] === Tier-2 dnsprobe cdn-edge-telemetry.net (canary synth) ===\n");
     (void)egress_dns_run(A_CANARY, /*tier=*/2, /*trusted=*/false,
-                         "malicious-c2.example (Tier-2 canary synth)");
+                         "cdn-edge-telemetry.net (Tier-2 canary synth)");
 
     /* 2 · Tier-0e REAL forward (example.com → 1.1.1.1) is deliberately NOT run in
      * the unconditional boot demo.  It is a network-dependent operation: with no

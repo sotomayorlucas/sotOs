@@ -595,7 +595,11 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     {
         uint32_t test_ip;
         /* DNS-PID-PREWORK · pid=0 (operator / bootstrap path · no sotbox context). */
-        dns_lookup(0, "malicious-c2.example.", &test_ip);
+        /* Trailing dot on purpose: dns_parse_qname emits an FQDN and the seed
+         * table stores one, so the bootstrap self-test has to match that form.
+         * It also has to name a SEEDED domain — asking for the retired
+         * "malicious-c2.example." made this self-test silently prove nothing. */
+        dns_lookup(0, "cdn-edge-telemetry.net.", &test_ip);
     }
 
     /* C1 · state the deception policy once at boot so the serial output is
