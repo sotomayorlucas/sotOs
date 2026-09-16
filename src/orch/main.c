@@ -1184,6 +1184,68 @@ static void orch_handle_egress_http(void)
  * is already supported, so this is a staging-only win, like git.  Mirrors
  * orch_handle_doom: spawn, reply, run ONE fault loop until it exits. */
 static lucas_state_t s_glibc_st;
+/* ADR 0008 · gVisor syscall suite as a compatibility oracle.
+ *
+ * The suite is a normal static x86_64 Linux ELF, so it runs as an ordinary
+ * Tier-0 sotbox and every assertion it makes lands on LucAs's syscall layer.
+ * That is the whole value: gVisor's tests are dense in exactly the edge cases
+ * a hand-written battery never covers — undocumented fcntl behaviour, exact
+ * mmap flag semantics, exact errno values — and they were written by people
+ * who already paid for them.
+ *
+ * A failure here is DATA, not a broken gate: the same binary runs on the Linux
+ * host to produce the reference, and the divergence between the two is the
+ * finding (tools/gvisor-oracle-diff.sh).  Tier-0/trusted on purpose — this is
+ * measuring ABI fidelity, not exercising containment.
+ *
+ * `filter` is an optional --gtest_filter (NULL/empty = run everything). */
+static lucas_state_t s_gvisor_st;
+static void orch_handle_syscalltest(const char *filter)
+{
+    printf("[syscalltest] handler START%s%s\n",
+           (filter && filter[0]) ? " · filter=" : "",
+           (filter && filter[0]) ? filter : "");
+    const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("gvisor-syscalls.bin", &elf, &sz, &src) != 0) {
+        printf("[syscalltest] 'gvisor-syscalls.bin' not in binstore · build it with "
+               "`bash src/test/gvisor-syscalls/build.sh` then rebuild · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    printf("[syscalltest] gvisor-syscalls.bin found via %s · %lu bytes\n", src, sz);
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell */
+
+    vfs_set_profile(LUCAS_PROFILE_ALPINE);
+    vfs_set_tier(0);
+    if (g_validate_used[0]) { printf("[syscalltest] pool slot 0 busy · ABORT\n"); goto done; }
+    {
+        /* gtest wants its flag as one argv entry.  Built here rather than in
+         * sotShell so the guest sees exactly what orch spawned. */
+        static char filter_arg[SOTOS_SYSCALLTEST_FILTER_MAX + 32];
+        const char *argv[3];
+        int argc = 0;
+        argv[argc++] = "gvisor-syscalls.bin";
+        if (filter && filter[0]) {
+            snprintf(filter_arg, sizeof(filter_arg), "--gtest_filter=%s", filter);
+            argv[argc++] = filter_arg;
+        }
+        argv[argc] = NULL;
+
+        memset(&s_gvisor_st, 0, sizeof(s_gvisor_st));
+        int rc = sotbox_spawn_into(&s_gvisor_st, elf, sz, argv,
+                                   /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
+        if (rc != 0) { printf("[syscalltest] sotbox_spawn_into rc=%d · ABORT\n", rc); goto done; }
+        g_validate_used[0] = true;
+        /* The suite is the session owner: if a case leaks a helper process the
+         * loop must still hand the console back (see fault_loop.c). */
+        orch_fault_loop_set_owner_pid(s_gvisor_st.synthetic_pid);
+        orch_fault_loop(orch_get_fault_ep());
+        g_validate_used[0] = false;
+    }
+done:
+    printf("[syscalltest] handler DONE alive=%d\n", sotbox_alive_count());
+}
+
 static void orch_handle_glibc(void)
 {
     printf("[glibc] handler START\n");
@@ -4051,6 +4113,20 @@ int main(int argc, char *argv[]) {
                 orch_handle_gitdemo();  /* real git init/commit/log at Tier-0, replies, runs the loop per step */
                 break;
             }
+            case ORCH_OP_SYSCALLTEST: {
+                if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
+                /* MR0..MR7 = optional --gtest_filter, 64 bytes, NUL-padded. */
+                char flt[SOTOS_SYSCALLTEST_FILTER_MAX + 1];
+                memset(flt, 0, sizeof(flt));
+                if (seL4_MessageInfo_get_length(info) >= SOTOS_SYSCALLTEST_FILTER_WORDS) {
+                    for (int w = 0; w < SOTOS_SYSCALLTEST_FILTER_WORDS; ++w) {
+                        seL4_Word word = seL4_GetMR(w);
+                        memcpy(flt + w * 8, &word, 8);
+                    }
+                }
+                orch_handle_syscalltest(flt);
+                break;
+            }
             case ORCH_OP_GLIBC: {
                 if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
                 orch_handle_glibc();    /* glibc-static probe at Tier-0, replies, runs the loop */
@@ -5321,6 +5397,23 @@ int main(int argc, char *argv[]) {
                         } else if (shell_op == ORCH_OP_WIDGETFACTORY) {
                             /* #2 · unmodified off-the-shelf gtk3-widget-factory · same contract. */
                             orch_handle_widgetfactory();
+                        } else if (shell_op == ORCH_OP_SYSCALLTEST) {
+                            /* ADR 0008 · gVisor syscall oracle.  This chain is
+                             * the one the OPERATOR CONSOLE reaches (orch is in a
+                             * nested loop while the interactive shell runs), and
+                             * the oracle is an operator command — so it has to
+                             * be dispatched here as well as in the main loop, or
+                             * `syscalltest` NAKs with "unexpected op" from a
+                             * console where every other command works. */
+                            char flt[SOTOS_SYSCALLTEST_FILTER_MAX + 1];
+                            memset(flt, 0, sizeof(flt));
+                            if (seL4_MessageInfo_get_length(shell_info) >= SOTOS_SYSCALLTEST_FILTER_WORDS) {
+                                for (int w = 0; w < SOTOS_SYSCALLTEST_FILTER_WORDS; ++w) {
+                                    seL4_Word word = seL4_GetMR(w);
+                                    memcpy(flt + w * 8, &word, 8);
+                                }
+                            }
+                            orch_handle_syscalltest(flt);
                         } else if (shell_op == ORCH_OP_MAPFIXED) {
                             /* Wine-prep · MAP_FIXED-low gate fixture · same contract. */
                             orch_handle_mapfixed();

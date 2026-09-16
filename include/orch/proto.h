@@ -784,6 +784,20 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * the scripted demo / console, so the native runtime is headlessly gateable. */
 #define ORCH_OP_SOTCTL 70
 
+/* ADR 0008 · run gVisor's syscall suite as a COMPATIBILITY ORACLE.  One static
+ * x86_64 Linux ELF (built by src/test/gvisor-syscalls/build.sh) spawned as an
+ * ordinary Tier-0 guest, so what it measures is LucAs's syscall layer and
+ * nothing else.  The MRs carry a NUL-terminated --gtest_filter string (same
+ * packing as ORCH_OP_DNS_INSTALL); empty = run all.  orch replies after the
+ * spawn, then runs the fault loop until it exits. */
+#define ORCH_OP_SYSCALLTEST 71
+/* Filter buffer.  A gtest filter naming a handful of suites runs past 90
+ * characters easily, and a truncated one drops whole suites without a word —
+ * their cases then read as "sotOs never reported them", which looks exactly
+ * like a crash.  Sized so that does not happen; seL4_MsgMaxLength is 120. */
+#define SOTOS_SYSCALLTEST_FILTER_WORDS  31
+#define SOTOS_SYSCALLTEST_FILTER_MAX    (SOTOS_SYSCALLTEST_FILTER_WORDS * 8)
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* synthetic_pid (0 for system ring, e.g. DNS) */

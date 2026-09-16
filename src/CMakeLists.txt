@@ -153,6 +153,19 @@ set(SOTFS_GLIBCDYN_LS     "${SOTFS_GLIBCDYN_DIR}/bin/debian-ls")
 # sort/env/date + debian-ls/bash below are REMOVED from this list so each ships
 # once).  Their lib closure (libacl/libattr added · libc/libselinux/libpcre2/libcap
 # already present) ships in the glibc-dyn fixture lib → sysroot.
+# ADR 0008 · gVisor's syscall suite as a compatibility ORACLE, baked in as ONE
+# static guest ELF.  OPT-IN: it is ~5 MiB of binstore (which has ~11 MiB spare)
+# and its build fetches gtest/abseil from the network, so a normal `just build`
+# must not depend on it.  Produce it with
+#     bash src/test/gvisor-syscalls/build.sh
+# and it is picked up automatically on the next configure.  Empty when absent,
+# so the unquoted expansion below simply contributes no argument.
+set(SOTFS_GVISOR_ORACLE "")
+if(EXISTS "${CMAKE_BINARY_DIR}/gvisor-syscalls.bin")
+    set(SOTFS_GVISOR_ORACLE "${CMAKE_BINARY_DIR}/gvisor-syscalls.bin")
+    message(STATUS "sotOs · gVisor syscall oracle present · baking into binstore")
+endif()
+
 file(GLOB SOTFS_DEBIAN_COREUTILS "${SOTFS_GLIBCDYN_DIR}/bin/debian-*")
 list(REMOVE_ITEM SOTFS_DEBIAN_COREUTILS
     "${SOTFS_GLIBCDYN_DIR}/bin/debian-bash"
@@ -248,7 +261,7 @@ add_custom_target(sotfs-img ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
     COMMAND truncate -s 528M "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
-    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotctl>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}" "${LUCAS_VFSPROBE_BIN}" "${SOTFS_SDL_SPIKE_BIN}" "${DOOMWL_BIN}" "${SOTFS_GTK_SPIKE_BIN}" "${SOTFS_GTK3DEMO_BIN}" "${SOTFS_WIDGETFACTORY_BIN}" "${SOTFS_MAPFIXED_BIN}" "${SOTFS_DNSPROBE_BIN}" "${SOTFS_WINE_LOADER}" "${SOTFS_WINE_PRELOADER}" "${SOTFS_WINE_SERVER}" "${SOTFS_GIT_BIN}" "${SOTFS_GLIBC_PROBE}" "${SOTFS_GNU_COREUTILS}" "${SOTFS_GNU_GREP}" "${SOTFS_GNU_SED}" "${SOTFS_GNU_GAWK}" "${SOTFS_GLIBCDYN_HELLO}" "${SOTFS_GLIBCDYN_LD}" "${SOTFS_GLIBCDYN_LS}" "${SOTFS_GLIBCDYN_DIR}/bin/debian-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-head" "${SOTFS_GLIBCDYN_DIR}/bin/debian-uname" "${SOTFS_GLIBCDYN_DIR}/bin/debian-sort" "${SOTFS_GLIBCDYN_DIR}/bin/debian-env" "${SOTFS_GLIBCDYN_DIR}/bin/debian-date" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-uname" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-bash" ${SOTFS_DEBIAN_COREUTILS} "${SOTFS_TUI_LESS}" "${SOTFS_TUI_NANO}" "${SOTFS_TUI_VIM}" "${SOTFS_DPKG_DPKG}" "${SOTFS_DPKG_DPKGDEB}" "${SOTFS_DPKG_DPKGSPLIT}" "${SOTFS_DPKG_TAR}" "${SOTFS_DPKG_XZ}" "${SOTFS_DPKG_GZIP}" "${SOTFS_DPKG_ZSTD}" "${SOTFS_OPENSSL_BIN}" "${SOTFS_CACERT}" "${SOTFS_CURL_BIN}" "${SOTFS_APK_BIN}" "${SOTFS_BASH_BIN}" "${SOTFS_APT_APT}" "${SOTFS_APT_APTGET}" "${SOTFS_APT_APTCACHE}"
+    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotctl>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}" "${LUCAS_VFSPROBE_BIN}" "${SOTFS_SDL_SPIKE_BIN}" "${DOOMWL_BIN}" "${SOTFS_GTK_SPIKE_BIN}" "${SOTFS_GTK3DEMO_BIN}" "${SOTFS_WIDGETFACTORY_BIN}" "${SOTFS_MAPFIXED_BIN}" "${SOTFS_DNSPROBE_BIN}" "${SOTFS_WINE_LOADER}" "${SOTFS_WINE_PRELOADER}" "${SOTFS_WINE_SERVER}" "${SOTFS_GIT_BIN}" "${SOTFS_GLIBC_PROBE}" "${SOTFS_GNU_COREUTILS}" "${SOTFS_GNU_GREP}" "${SOTFS_GNU_SED}" "${SOTFS_GNU_GAWK}" "${SOTFS_GLIBCDYN_HELLO}" "${SOTFS_GLIBCDYN_LD}" "${SOTFS_GLIBCDYN_LS}" "${SOTFS_GLIBCDYN_DIR}/bin/debian-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-head" "${SOTFS_GLIBCDYN_DIR}/bin/debian-uname" "${SOTFS_GLIBCDYN_DIR}/bin/debian-sort" "${SOTFS_GLIBCDYN_DIR}/bin/debian-env" "${SOTFS_GLIBCDYN_DIR}/bin/debian-date" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-uname" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-bash" ${SOTFS_DEBIAN_COREUTILS} "${SOTFS_TUI_LESS}" "${SOTFS_TUI_NANO}" "${SOTFS_TUI_VIM}" "${SOTFS_DPKG_DPKG}" "${SOTFS_DPKG_DPKGDEB}" "${SOTFS_DPKG_DPKGSPLIT}" "${SOTFS_DPKG_TAR}" "${SOTFS_DPKG_XZ}" "${SOTFS_DPKG_GZIP}" "${SOTFS_DPKG_ZSTD}" "${SOTFS_OPENSSL_BIN}" "${SOTFS_CACERT}" "${SOTFS_CURL_BIN}" "${SOTFS_APK_BIN}" "${SOTFS_BASH_BIN}" "${SOTFS_APT_APT}" "${SOTFS_APT_APTGET}" "${SOTFS_APT_APTCACHE}" ${SOTFS_GVISOR_ORACLE}
     # tcc-libc · assemble the standard x86_64 musl (libc.a + crt1/crti/crtn.o)
     # + the vendored libtcc1.a into a build-staging lib dir, then bake the
     # sysroot tree (/usr/include + /usr/lib) into [64,112 MiB).  v2-real-vfs:

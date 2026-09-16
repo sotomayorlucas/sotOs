@@ -3980,6 +3980,50 @@ static int cmd_egress_pip_build(seL4_CPtr orch_ep)
 /* Proves the GNU/glibc libc ABI (not just musl) runs: a static glibc  */
 /* probe exercises stdio/malloc/uname/fopen at Tier-0.  No payload.    */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* cmd_syscalltest · ORCH_OP_SYSCALLTEST · ADR 0008 compat oracle      */
+/*                                                                    */
+/* `syscalltest [gtest_filter]` runs gVisor's syscall suite as a Tier-0 */
+/* guest.  The optional filter is a gtest pattern, e.g.               */
+/*     syscalltest FcntlLockTest.*                                    */
+/* Failures are the POINT, not a broken gate: the same ELF runs on the */
+/* Linux host and the diff is the finding (tools/gvisor-oracle-diff.sh)*/
+/* ------------------------------------------------------------------ */
+static int cmd_syscalltest(seL4_CPtr orch_ep, const char *filter)
+{
+    printf("[sotshell] syscalltest · gVisor syscall oracle (Tier-0)%s%s\n",
+           (filter && filter[0]) ? " · filter=" : "",
+           (filter && filter[0]) ? filter : "");
+    /* 248 bytes over 31 MRs.  This was 64 and truncated in SILENCE, which cost
+     * real measurement time: a filter naming seven suites is ~90 characters, so
+     * the last three were cut off and their cases reported as "sotOs never ran
+     * them" — indistinguishable from a crash.  seL4_MsgMaxLength is 120 words,
+     * so 31 is comfortably inside the budget, and over-long input now SAYS so. */
+    char buf[SOTOS_SYSCALLTEST_FILTER_MAX];
+    memset(buf, 0, sizeof(buf));
+    if (filter && strlen(filter) >= sizeof(buf)) {
+        printf("[sotshell] syscalltest · filter is %u chars, max %u · REFUSING "
+               "(a truncated filter silently drops whole suites)\n",
+               (unsigned)strlen(filter), (unsigned)(sizeof(buf) - 1));
+        return -1;
+    }
+    if (filter) strncpy(buf, filter, sizeof(buf) - 1);
+    for (size_t i = 0; i < SOTOS_SYSCALLTEST_FILTER_WORDS; ++i) {
+        seL4_Word w = 0;
+        memcpy(&w, buf + i * 8, 8);
+        seL4_SetMR(i, w);
+    }
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SYSCALLTEST, 0, 0,
+                                                  SOTOS_SYSCALLTEST_FILTER_WORDS);
+    info = seL4_Call(orch_ep, info);
+    if (seL4_MessageInfo_get_label(info) != 0) {
+        printf("[sotshell] syscalltest · orch refused (oracle not baked in?)\n");
+        return -1;
+    }
+    printf("[sotshell] syscalltest · handler returned\n");
+    return 0;
+}
+
 static int cmd_glibc(seL4_CPtr orch_ep)
 {
     printf("[sotshell] glibc · launching glibc-static probe (Tier-0)\n");
@@ -4518,6 +4562,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "tools-fs") == 0) return cmd_tools_fs(orch_ep);
     if (strcmp(cmd, "py-e2e") == 0) return cmd_py_e2e(orch_ep);
     if (strcmp(cmd, "egress-pipbuild") == 0) return cmd_egress_pip_build(orch_ep);
+    if (strcmp(cmd, "syscalltest") == 0) {
+        const char *args = (line[i] == ' ') ? line + i + 1 : "";
+        while (*args == ' ') args++;
+        return cmd_syscalltest(orch_ep, args);
+    }
     if (strcmp(cmd, "glibc") == 0)    return cmd_glibc(orch_ep);
     if (strcmp(cmd, "gnu") == 0)      return cmd_gnu(orch_ep);
     if (strcmp(cmd, "glibcdyn") == 0) return cmd_glibcdyn(orch_ep);

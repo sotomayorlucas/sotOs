@@ -702,6 +702,26 @@ gate-mapfixed:
 gate-git:
     @bash tools/git-gate.sh
 
+# ADR 0008 · gVisor's syscall suite as a COMPATIBILITY ORACLE.
+#
+# Build the oracle once (fetches gtest/abseil · needs network), then `just build`
+# bakes it into the binstore automatically:
+#     just gvisor-oracle-build
+#     just build
+#     just gate-gvisor-oracle 'LseekTest.*'
+#
+# The gate does NOT assert "all green".  It runs the SAME static ELF on this
+# Linux host and inside sotOs and reports the divergence case by case — on a
+# young ABI the red cases ARE the deliverable.  What it does assert is that the
+# measurement is honest: the oracle loaded, the suite ran, and sotOs did not
+# fault while doing it.
+gvisor-oracle-build:
+    bash src/test/gvisor-syscalls/build.sh
+
+# Usage: just gate-gvisor-oracle ['<gtest_filter>']
+gate-gvisor-oracle filter="":
+    @bash tools/gvisor-oracle-gate.sh {{ if filter == "" { "" } else { quote(filter) } }}
+
 # internet-egress Phase 1 gate · Tier-0e real DNS forward + Tier-2 canary synth.
 # The auto-demo (orch egress-dns) spawns `dnsprobe` early: Tier-0e resolves
 # example.com (real forward to 1.1.1.1 · LIVE, opt-in EGRESS_LIVE=1) and a

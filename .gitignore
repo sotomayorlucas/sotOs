@@ -85,3 +85,10 @@ build/wine-sysroot/
 !.cursor/rules/
 tools/eval/t3-shell-recon/t3-results-*/
 evidence/endurance-recon-*/
+
+# ADR 0008 · gVisor compatibility oracle · fetched sources + built deps.
+# The ORACLE ITSELF (src/test/gvisor-syscalls/) is committed; what it consumes
+# is not — gtest/abseil/gvisor are upstream trees, pinned by build.sh.
+/external/gvisor/
+/external/googletest/
+/external/abseil-cpp/

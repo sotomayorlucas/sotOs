@@ -1,0 +1,29 @@
+# sotOs · which gVisor syscall tests go into the oracle binary, one per line.
+#
+# Chosen for what ADR 0008 says the suite is FOR: the edge cases, not the happy
+# path.  read/write/getpid were never the problem — undocumented fcntl
+# behaviour, exact mmap flag semantics and exact errno values are.
+#
+# Kept deliberately small for the first slice.  Every entry costs binary size,
+# and the binstore region has ~6 MiB of headroom (see scripts/build-binstore.sh),
+# so this list is a budget, not a wishlist.  Grow it once the failures it
+# already surfaces are triaged — a bigger red wall is not more signal.
+#
+# NOT included yet, and why:
+#   socket*/tcp*/udp*   need the socket_util layer and a working netstack
+#   clone/fork/exec*    spawn children; triage the single-process layer first
+#   *_test_util-heavy   pull in cgroup/fuse/io_uring helpers that need Bazel
+lseek
+pread64
+pwrite64
+readv
+chmod
+truncate
+getrandom
+uname
+dup
+eventfd
+stat
+open
+fcntl
+mmap
