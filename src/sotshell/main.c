@@ -5477,6 +5477,28 @@ int main(int argc, char *argv[]) {
          * sotboxes · measures the per-spawn capability leak (baseline; STOP at
          * exhaustion point K prints rc!=0).  NO teardown fix yet. */
         FULL("churn"),
+        /* TERMINAL · MUST BE THE LAST ENTRY.  This app never exits: its own
+         * comment below says the fault loop "runs unbounded until the boot
+         * ends", which means every command placed AFTER it can never run.  It
+         * WAS placed mid-battery, and ~40 later steps were silently dead in a
+         * FULL build — masked only because a broken eventfd made the app bail
+         * early.  Fixing eventfd unmasked it.  Same failure the bbsh note
+         * above records, so it is worth saying once more: an entry that does
+         * not return belongs at the end, or it truncates the battery.
+         *
+         * (Verified by the smoke gate: with the app bailing early it reported
+         * 41 signatures; running correctly mid-battery it reported 28, because
+         * the difference was never measured at all.) */
+        FULL("gtk3-widget-factory"), /* #2 GTK fidelity (broader-apps) · the UNMODIFIED Alpine
+                      * gtk3-widget-factory — the canonical GTK widget showcase (every
+                      * widget: buttons/switches/sliders/GtkTreeView/GtkNotebook/dialogs/
+                      * spinners).  Same GTK env + lib closure (subset) as gtk3-demo, but a
+                      * RICHER proof.  This is the TERMINAL GUI app of the auto-demo (the
+                      * last wl client) → renders its window forever, exactly the proven
+                      * gtk3-demo-as-terminal pattern.  gtk3-demo itself is no longer in
+                      * the auto-demo (a force-reaped wl client breaks the next one); it
+                      * stays a console command + its dedicated tools/gtk3-demo-window-gate.sh
+                      * (F12 → type `gtk3-demo`), so its coverage is unchanged. */
     };
 #undef FULL
 

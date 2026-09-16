@@ -483,11 +483,37 @@ int64_t lucas_tcp_send(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
 int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint64_t count);
 void    lucas_socket_close_conn(lucas_state_t *st, uint64_t fd);
 
+/* True for a descriptor opened O_PATH.  Kept as one predicate so every refusal
+ * below reads the same and a new content operation is easy to gate. */
+static inline int fd_is_opath(const lucas_fd_t *e) {
+    return (e->flags & LX_O_PATH) != 0;
+}
+
+extern int64_t lucas_eventfd_read(lucas_state_t *, lucas_fd_t *, uint64_t, uint64_t);
+extern int64_t lucas_eventfd_write(lucas_state_t *, lucas_fd_t *, uint64_t, uint64_t);
+extern int     lucas_eventfd_readable(const lucas_state_t *, int);
+
 int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                         uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
     (void)_a3; (void)_a4; (void)_a5;
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+
+    /* An eventfd is a counter, not a byte sink: it has no deception overlay and
+     * no tier semantics to apply, so it answers before any of the file-write
+     * machinery below. */
+    if (fd_is_opath(&st->fds[fd])) return -(int64_t)LX_EBADF;
+    /* A descriptor opened O_RDONLY is not writable, and Linux says EBADF.
+     * sotOs wrote through it happily, which is worse here than on a normal
+     * kernel: a contained client holding a read-only handle could mutate the
+     * file behind it.  Scoped to VFS fds — pipes, sockets, stdio and eventfds
+     * carry their own flag conventions in this word.
+     * (gVisor: ChmodTest.ChmodWritableWithOpenFD.) */
+    if (st->fds[fd].kind == LUCAS_FD_VFS &&
+        (st->fds[fd].flags & 3) == 0 /* O_RDONLY */)
+        return -(int64_t)LX_EBADF;
+    if (st->fds[fd].kind == LUCAS_FD_EVENTFD)
+        return lucas_eventfd_write(st, &st->fds[fd], buf_vaddr, count);
 
     /* TIER1-REVOKE-GATES · if this fd was locked at the moment the sotbox
      * was promoted to Tier-1, return real -EACCES rather than the legacy
@@ -2102,6 +2128,23 @@ int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
     if (fd >= LUCAS_MAX_FDS) { rc = -(int64_t)LX_EBADF; goto out; }
     lucas_fd_t *e = &st->fds[fd];
     switch (e->kind) {
+        case LUCAS_FD_EVENTFD:
+            /* Linux backs an eventfd with an anonymous inode, and fstat on it
+             * SUCCEEDS — that is half of what makes O_PATH and eventfd usable
+             * at all.  Falling through to `default` returned EBADF, which is
+             * how DupTest.DupClearsCloExec failed: the cloexec half was right,
+             * the test never got past CheckSameFile().
+             *
+             * st_ino is keyed on the shared open file description, so two fds
+             * dup'ed from one eventfd report the SAME dev/ino — which is
+             * precisely the identity CheckSameFile compares. */
+            sb.st_mode    = LX_S_IFREG | 0600;
+            sb.st_dev     = 0x0E; /* anon-inode device · stable, not a real fs */
+            sb.st_ino     = 0xE7000000ULL + (e->ofd1 ? e->ofd1 : (uint16_t)(fd + 1));
+            sb.st_nlink   = 1;
+            sb.st_size    = 0;
+            sb.st_blksize = 4096;
+            break;
         case LUCAS_FD_STDIO:
             sb.st_mode    = LX_S_IFCHR | 0666;
             sb.st_rdev    = 0x500 + fd;
@@ -2314,25 +2357,56 @@ int64_t lucas_sys_lseek(lucas_state_t *st, uint64_t fd, uint64_t offset,
     if (e->kind == LUCAS_FD_INVALID && !e->mount && !e->is_std)
         return -(int64_t)LX_EBADF;
     if (e->kind == LUCAS_FD_STDIO   || e->is_std)     return -(int64_t)29; /* -ESPIPE */
+    if (e->kind == LUCAS_FD_EVENTFD) return -(int64_t)LX_ESPIPE;
     if (e->kind == LUCAS_FD_PIPE_READ || e->kind == LUCAS_FD_PIPE_WRITE)
         return -(int64_t)29;  /* -ESPIPE */
     int64_t new_cursor;
     switch (whence) {
         case 0:  new_cursor = (int64_t)offset; break;             /* SEEK_SET */
-        case 1:  new_cursor = e->cursor + (int64_t)offset; break;  /* SEEK_CUR */
-        case 2: {                                                  /* SEEK_END · L9 */
+        case 1:  new_cursor = *lucas_fd_cursor(st, e) + (int64_t)offset; break;  /* SEEK_CUR */
+        case 2: {                                                  /* SEEK_END */
             if (!e->mount || !e->mount->ops || !e->mount->ops->fstat)
-                return -(int64_t)22;
+                return -(int64_t)LX_EINVAL;
             struct lx_stat sb;
+            memset(&sb, 0, sizeof(sb));
             int rc = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
             if (rc < 0) return (int64_t)rc;
+
+            /* SEEK_END is not "size + offset" for everything, and answering it
+             * that way gave plausible-looking wrong numbers rather than errors —
+             * the worst kind of ABI divergence, because callers believe them.
+             * gVisor pins three distinct behaviours:
+             *
+             *  DIRECTORY (/proc/self, /sys/devices, the cwd) · must SUCCEED.
+             *    Linux filesystems answer either MAX_LFS_FILESIZE or EINVAL;
+             *    ext4 returns the former and the tests accept it everywhere,
+             *    so that is the answer with the widest agreement.
+             *    (LseekTest.ProcDir / SysDir / SeekCurrentDir — sotOs said 0.)
+             *
+             *  GENERATED FILE under /proc or /sys · must fail with EINVAL.
+             *    Their contents are produced at read time and have no end to
+             *    seek to.  sotOs reported a byte count, so the very common
+             *    "seek to the end to learn the size" idiom got a number that
+             *    looks right and is not.
+             *    (LseekTest.ProcFile / ProcStatTwice — sotOs said 1223 / 193.)
+             *
+             *  Everything else · size + offset, as before. */
+            if ((sb.st_mode & LX_S_IFMT) == LX_S_IFDIR) {
+                *lucas_fd_cursor(st, e) = LX_MAX_LFS_FILESIZE;
+                return LX_MAX_LFS_FILESIZE;
+            }
+            if (e->mount->prefix &&
+                (strcmp(e->mount->prefix, "/proc") == 0 ||
+                 strcmp(e->mount->prefix, "/sys")  == 0))
+                return -(int64_t)LX_EINVAL;
+
             new_cursor = (int64_t)sb.st_size + (int64_t)offset;
             break;
         }
         default: return -(int64_t)22;                              /* -EINVAL */
     }
     if (new_cursor < 0) return -(int64_t)22;
-    e->cursor = new_cursor;
+    *lucas_fd_cursor(st, e) = new_cursor;
     return new_cursor;
 }
 
@@ -2705,11 +2779,17 @@ int64_t lucas_sys_pread64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *e = &st->fds[fd];
     /* Save, seek, read, restore. */
-    int64_t saved = e->cursor;
-    e->cursor = (int64_t)offset;
+    /* An eventfd has no offset to position at.  Linux answers ESPIPE, and so
+     * must this — silently succeeding would mean reading the counter at a
+     * "position" that does not exist.  (gVisor: IllegalPread / IllegalPwrite.) */
+    if (fd_is_opath(e))              return -(int64_t)LX_EBADF;
+    if (e->kind == LUCAS_FD_EVENTFD) return -(int64_t)LX_ESPIPE;
+    int64_t *curp = lucas_fd_cursor(st, e);
+    int64_t saved = *curp;
+    *curp = (int64_t)offset;
     int64_t n = lucas_sys_read(st, fd, buf_vaddr, count, 0, 0, 0);
     /* Restore cursor only if read failed (on success cursor already advanced). */
-    if (n < 0) e->cursor = saved;
+    if (n < 0) *curp = saved;
     return n;
 }
 
@@ -2724,10 +2804,16 @@ int64_t lucas_sys_pwrite64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     (void)_a4; (void)_a5;
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *e = &st->fds[fd];
-    int64_t saved = e->cursor;
-    e->cursor = (int64_t)offset;
+    /* An eventfd has no offset to position at.  Linux answers ESPIPE, and so
+     * must this — silently succeeding would mean reading the counter at a
+     * "position" that does not exist.  (gVisor: IllegalPread / IllegalPwrite.) */
+    if (fd_is_opath(e))              return -(int64_t)LX_EBADF;
+    if (e->kind == LUCAS_FD_EVENTFD) return -(int64_t)LX_ESPIPE;
+    int64_t *curp = lucas_fd_cursor(st, e);
+    int64_t saved = *curp;
+    *curp = (int64_t)offset;
     int64_t n = lucas_sys_write(st, fd, buf_vaddr, count, 0, 0, 0);
-    e->cursor = saved;   /* pwrite leaves the file offset unchanged */
+    *curp = saved;   /* pwrite leaves the file offset unchanged */
     return n;
 }
 
@@ -3040,7 +3126,11 @@ int64_t lucas_sys_pipe2(lucas_state_t *st, uint64_t fds_vaddr,
 }
 
 /* Close fd entry · helper for dup2 (which must close newfd if open). */
-static void close_fd_entry(lucas_fd_t *e) {
+static void close_fd_entry(lucas_state_t *st, lucas_fd_t *e) {
+    /* Release the open file description BEFORE the memset below: that memset
+     * clears ofd1, so without this the reference is leaked and the description
+     * table fills up over a long-running process. */
+    lucas_fd_release_cursor(st, e);
     switch (e->kind) {
         case LUCAS_FD_PIPE_READ:
             if (e->pipe) lucas_pipe_close_reader(e->pipe);
@@ -3066,7 +3156,7 @@ static void close_fd_entry(lucas_fd_t *e) {
 void lucas_close_all_fds(lucas_state_t *st) {
     for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
         if (st->fds[i].kind != LUCAS_FD_INVALID)
-            close_fd_entry(&st->fds[i]);
+            close_fd_entry(st, &st->fds[i]);
     }
 }
 
@@ -3082,11 +3172,16 @@ int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
 
     lucas_fd_t *dst = &st->fds[newfd];
     if (dst->kind != LUCAS_FD_INVALID || dst->is_std) {
-        close_fd_entry(dst);
+        close_fd_entry(st, dst);
     }
 
     /* Copy the entry. */
     *dst = *src;
+    /* ...but the OFFSET is shared, not copied.  The struct copy above brought
+     * `cursor` and the description index across; lucas_fd_share_cursor turns
+     * that into a real second reference so a seek on either fd moves both, and
+     * so the description survives until the LAST of them closes. */
+    lucas_fd_share_cursor(st, src, dst);
     /* Bump pipe refcount so the close_fd_entry(dst) on a future close
      * symmetrically decrements. */
     if (src->kind == LUCAS_FD_PIPE_READ && src->pipe) {

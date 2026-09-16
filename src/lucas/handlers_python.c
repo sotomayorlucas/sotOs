@@ -414,42 +414,102 @@ int64_t lucas_sys_eventfd2(lucas_state_t *st,
                              uint64_t initval, uint64_t flags,
                              uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)flags; (void)_2; (void)_3; (void)_4; (void)_5;
-    /* Find the lowest free fd slot >= 3 (0/1/2 are stdio). */
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    /* Was a stub: it parked an fd with no backend and kept the counter in a
+     * parallel array indexed by ALLOCATION ORDER, so the counter never mapped
+     * back to the fd (three eventfds in a row all got fd=3 and slots 0,1,2),
+     * and read/write on it answered EBADF.  Now it is a real object.
+     *
+     * Linux rejects unknown flags rather than ignoring them. */
+    if (flags & ~(uint64_t)(LX_EFD_SEMAPHORE | LX_EFD_NONBLOCK | LX_EFD_CLOEXEC))
+        return -(int64_t)LX_EINVAL;
+
     int fd = -1;
-    for (int i = 3; i < LUCAS_MAX_FDS; ++i) {
-        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
-            fd = i;
-            break;
-        }
+    for (int i = 3; i < lucas_fd_limit(st); ++i) {
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
     }
     if (fd < 0) return -(int64_t)24;  /* -EMFILE */
 
-    /* Cap n_eventfds to the counter array size (LUCAS_MAX_FDS / 2 = 8).
-     * If we ran out of counter slots, fall back to a "best-effort" fd
-     * with no persistent counter (matches the old behaviour). */
-    int slot = st->n_eventfds;
-    if (slot >= (int)(sizeof(st->eventfd_counters) /
-                       sizeof(st->eventfd_counters[0]))) {
-        printf("[l11-eventfd2] no counter slot · returning fd=%d w/o counter\n", fd);
-    } else {
-        st->eventfd_counters[slot] = initval;
-        st->n_eventfds = slot + 1;
-    }
+    lucas_fd_t *e = &st->fds[fd];
+    memset(e, 0, sizeof(*e));
+    e->kind   = LUCAS_FD_EVENTFD;
+    e->mount  = NULL;
+    e->handle = NULL;
+    e->is_std = false;
+    e->pipe   = NULL;
+    /* EFD_NONBLOCK maps onto the same O_NONBLOCK bit the rest of the fd table
+     * uses (04000), so the generic read/write paths see it the usual way. */
+    e->flags  = (int)(flags & (LX_EFD_SEMAPHORE | LX_EFD_CLOEXEC));
+    if (flags & LX_EFD_NONBLOCK) e->flags |= 04000;
+    *lucas_fd_cursor(st, e) = (int64_t)initval;   /* the counter · see state.h */
 
-    /* Park the fd in the table as a VFS-kind with NULL mount: the close()
-     * path treats NULL-mount VFS fds as a no-op release.  This keeps the
-     * fd visible to close() without requiring a new LUCAS_FD_* enum. */
-    st->fds[fd].kind   = LUCAS_FD_VFS;
-    st->fds[fd].mount  = NULL;
-    st->fds[fd].handle = NULL;
-    st->fds[fd].cursor = 0;
-    st->fds[fd].flags  = (int)flags;
-    st->fds[fd].is_std = false;
-    st->fds[fd].pipe   = NULL;
-    printf("[l11-eventfd2] initval=%lu flags=0x%lx · fd=%d counter_slot=%d\n",
-           (unsigned long)initval, (unsigned long)flags, fd, slot);
+    printf("[eventfd] fd=%d initval=%lu flags=0x%lx%s%s\n",
+           fd, (unsigned long)initval, (unsigned long)flags,
+           (flags & LX_EFD_SEMAPHORE) ? " SEMAPHORE" : "",
+           (flags & LX_EFD_NONBLOCK)  ? " NONBLOCK"  : "");
     return (int64_t)fd;
+}
+
+/* Readable for poll/epoll iff the counter is non-zero (Linux: EPOLLIN). */
+int lucas_eventfd_readable(const lucas_state_t *st, int fd)
+{
+    if (!st || fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
+    const lucas_fd_t *e = &st->fds[fd];
+    if (e->kind != LUCAS_FD_EVENTFD) return 0;
+    /* Read-only on purpose: a readiness QUERY must not allocate an open file
+     * description as a side effect — poll/epoll ask this constantly. */
+    if (e->ofd1 != 0 && e->ofd1 <= LUCAS_MAX_FDS)
+        return (st->ofd_cursor[e->ofd1 - 1] != 0) ? 1 : 0;
+    return (e->cursor != 0) ? 1 : 0;
+}
+
+/* read(2) on an eventfd.  Contract (man 2 eventfd):
+ *   buffer < 8 bytes            → EINVAL   (a BIGGER buffer is fine; only the
+ *                                           first 8 bytes are written)
+ *   counter == 0, non-blocking  → EAGAIN
+ *   EFD_SEMAPHORE               → returns 1 and decrements by 1
+ *   otherwise                   → returns the counter and zeroes it
+ * Always yields 8 bytes on success. */
+int64_t lucas_eventfd_read(lucas_state_t *st, lucas_fd_t *e,
+                           uint64_t buf_vaddr, uint64_t count)
+{
+    if (count < sizeof(uint64_t)) return -(int64_t)LX_EINVAL;
+    int64_t *cnt = lucas_fd_cursor(st, e);
+    uint64_t cur = (uint64_t)*cnt;
+    if (cur == 0) {
+        /* No blocking wait here: a sotbox that blocks forever on an empty
+         * eventfd would hold the orchestrator's fault loop.  Report EAGAIN,
+         * which is the truth for the non-blocking case and an honest refusal
+         * for the blocking one — better than parking the whole system. */
+        return -(int64_t)LX_EAGAIN;
+    }
+    uint64_t out;
+    if (e->flags & LX_EFD_SEMAPHORE) { out = 1; *cnt = (int64_t)(cur - 1); }
+    else                             { out = cur; *cnt = 0; }
+    if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, &out, sizeof(out)) != 0)
+        return -(int64_t)LX_EFAULT;
+    return (int64_t)sizeof(uint64_t);
+}
+
+/* write(2) on an eventfd.  Contract:
+ *   size != 8                   → EINVAL   (both a short AND an oversized
+ *                                           write fail · Linux >= 6.9)
+ *   value == UINT64_MAX          → EINVAL
+ *   would exceed UINT64_MAX-1    → EAGAIN when non-blocking
+ * Always consumes 8 bytes on success. */
+int64_t lucas_eventfd_write(lucas_state_t *st, lucas_fd_t *e,
+                            uint64_t buf_vaddr, uint64_t count)
+{
+    if (count != sizeof(uint64_t)) return -(int64_t)LX_EINVAL;
+    uint64_t add = 0;
+    if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, &add, sizeof(add)) != 0)
+        return -(int64_t)LX_EFAULT;
+    if (add == 0xFFFFFFFFFFFFFFFFULL) return -(int64_t)LX_EINVAL;
+    int64_t *cnt = lucas_fd_cursor(st, e);
+    uint64_t cur = (uint64_t)*cnt;
+    if (add > 0xFFFFFFFFFFFFFFFEULL - cur) return -(int64_t)LX_EAGAIN;
+    *cnt = (int64_t)(cur + add);
+    return (int64_t)sizeof(uint64_t);
 }
 
 /* getcpu(cpu_ptr, node_ptr, tcache) → write 0 to both ptrs · return 0. */

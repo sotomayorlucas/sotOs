@@ -133,7 +133,19 @@ typedef enum {
     LUCAS_FD_DOOMMOUSE  = 9,   /* Doom · /dev/doommouse relative-motion source (virtio-tablet) */
     LUCAS_FD_NULL       = 10,  /* /dev/null · reads EOF, writes discarded */
     LUCAS_FD_URANDOM    = 11,  /* /dev/urandom · reads = CSPRNG bytes (real software: git) */
+    /* eventfd2 · a real counter object, not a parked fd.  The 64-bit COUNTER
+     * lives in the shared open file description (lucas_fd_cursor), which is
+     * how Linux models it too — the counter belongs to the file, so a dup'd
+     * eventfd shares it and reading through either drains the same value.
+     * That slot holds a file OFFSET for every other kind; for this one it is
+     * the counter, and nothing seeks an eventfd (it answers ESPIPE). */
+    LUCAS_FD_EVENTFD    = 12,
 } lucas_fd_kind_t;
+
+/* eventfd2 flags (include/uapi/linux/eventfd.h) */
+#define LX_EFD_SEMAPHORE  0x00000001
+#define LX_EFD_NONBLOCK   0x00000800
+#define LX_EFD_CLOEXEC    0x00080000
 
 /* Per-open-fd entry for the companion's fd table. */
 typedef struct lucas_fd {
@@ -141,7 +153,21 @@ typedef struct lucas_fd {
     /* VFS fields: */
     const vfs_mount_t *mount;
     void              *handle;
+    /* PRIVATE file offset · used only while this fd has no open file
+     * description (ofd < 0).  Read and written through lucas_fd_cursor(),
+     * never directly: a dup'd fd shares the OFFSET, not a copy of it. */
     int64_t            cursor;
+    /* 1-BASED index into lucas_state_t.ofd_cursor[]; 0 = no shared description.
+     * dup/dup2/dup3 copy this so both descriptors move ONE offset — POSIX calls
+     * the shared thing the open file description, and a dup duplicates the
+     * descriptor while both keep referring to it.
+     *
+     * An INDEX and not a pointer, because fork() copies lucas_state_t wholesale
+     * and a pointer would leave the child's fds aiming into the parent's struct.
+     * ONE-BASED and not zero-based, because this codebase memsets fd entries in
+     * several places: with a 0-based index a zeroed entry would silently claim
+     * description 0 and alias every such fd to one offset. */
+    uint16_t           ofd1;
     int                flags;
     /* Socket address-family + type, packed (family<<16)|(type&0xFFFF), set at
      * socket()/accept() time.  Kept SEPARATE from `flags` because `flags` holds

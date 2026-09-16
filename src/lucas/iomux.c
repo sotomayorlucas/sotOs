@@ -184,6 +184,21 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
                 if (lucas_inet_poll_readable(st, fd)) mask |= IOMUX_READABLE;
                 return mask;
             }
+        case LUCAS_FD_EVENTFD: {
+            /* Readable iff the counter is non-zero; always writable, since a
+             * counter below its ceiling can always take more (Linux reports
+             * EPOLLOUT the same way).
+             *
+             * Wiring this is not optional decoration.  GLib's main loop uses an
+             * eventfd as its cross-thread wakeup, so with the default `return 0`
+             * below the loop is told the fd is NEVER ready and the whole GTK
+             * app stops making progress — which is exactly how the scripted
+             * demo battery stalled inside gtk3-widget-factory the moment
+             * eventfd became a real object. */
+            extern int lucas_eventfd_readable(const lucas_state_t *, int);
+            return (lucas_eventfd_readable(st, fd) ? IOMUX_READABLE : 0)
+                 | IOMUX_WRITABLE;
+        }
         case LUCAS_FD_EPOLL:
             /* Epoll fds are "readable" iff at least one registered fd has
              * pending events.  This lets epoll_wait on an epoll fd work

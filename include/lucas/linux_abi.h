@@ -44,6 +44,7 @@ struct lx_utsname {
 /* Linux-ABI tiers · realistic errno set so unimplemented/contained syscalls
  * fail like a real (locked-down / read-only) kernel — never ENOSYS, which is
  * the honeypot's biggest tell under strace. */
+#define LX_ESPIPE       29   /* illegal seek · pipes, sockets, eventfds */
 #define LX_EPERM         1
 #define LX_ENOENT        2
 #define LX_ECHILD        10
