@@ -60,6 +60,15 @@ struct lx_dirent64 {
 #define LX_S_IFMT   0170000
 #define LX_S_IFREG  0100000
 #define LX_S_IFDIR  0040000
+/* O_PATH · x86_64 Linux.  An O_PATH descriptor refers to a LOCATION, not to an
+ * open file: it can be stat'ed, dup'ed, closed and used as a dirfd for the *at
+ * family, but every operation that touches CONTENT or METADATA — read, write,
+ * pread, pwrite, fchmod — fails with EBADF.  Untracked, sotOs served content
+ * through it, which is a capability the caller explicitly did not ask for. */
+#define LX_O_PATH   010000000
+/* include/linux/fs.h · what Linux returns for lseek(SEEK_END) on a directory
+ * (ext4 and friends); the alternative some filesystems give is EINVAL. */
+#define LX_MAX_LFS_FILESIZE  0x7fffffffffffffffLL
 #define LX_S_IFSOCK 0140000   /* WINE-M1 · AF_UNIX socket node (wine lstat S_ISSOCK check) */
 #define LX_S_IFMT   0170000   /* file-type mask */
 #define LX_S_IFLNK  0120000

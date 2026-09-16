@@ -829,7 +829,11 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     if (fd >= LUCAS_MAX_FDS) { rc = -(int64_t)LX_EBADF; goto out; }
     lucas_fd_t *e = &st->fds[fd];
 
+    if (fd_is_opath(e)) { rc = -(int64_t)LX_EBADF; goto out; }
     switch (e->kind) {
+        case LUCAS_FD_EVENTFD:
+            rc = lucas_eventfd_read(st, e, buf_vaddr, count);
+            goto out;
         case LUCAS_FD_STDIO:
             if (fd == 0 || e->is_console_tty) {   /* fd0, or /dev/tty (bash readline) */
                 rc = lucas_console_read_or_park(st, buf_vaddr, count);
@@ -2897,8 +2901,15 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
             if (arg & LX_FD_CLOEXEC) e->flags |= LX_O_CLOEXEC;
             else                     e->flags &= ~LX_O_CLOEXEC;
             return 0;
-        case 3:  /* F_GETFL */
-            return e->flags;
+        case 3:  /* F_GETFL · FILE STATUS flags only */
+            /* O_CLOEXEC is a DESCRIPTOR flag, reported by F_GETFD, and Linux
+             * never includes it here.  sotOs tracks it inside the same `flags`
+             * word for convenience, so it has to be masked out on the way out —
+             * otherwise F_GETFL on an O_PATH fd answered 0x280000 instead of
+             * 0x200000 and any caller comparing the result to a known flag set
+             * saw a descriptor it did not recognise.
+             * (gVisor: DupTest.Dup3WithOpath.) */
+            return e->flags & ~LX_O_CLOEXEC;
         case 4:  /* F_SETFL */
             e->flags = (int)arg;
             return 0;

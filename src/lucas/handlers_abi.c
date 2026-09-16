@@ -343,10 +343,24 @@ int64_t lucas_sys_fchmodat(lucas_state_t *st, uint64_t dirfd, uint64_t path_v,
     /* dir-fd-aware · GNU tar -xf sets perms on extracted files via
      * fchmodat(dir_fd, name, mode).  Resolve against the dirfd · chmod is
      * accept-only on the sotfs, so success is all tar needs. */
+    /* An EMPTY pathname is ENOENT, and that check comes BEFORE the dirfd is
+     * validated — `fchmodat(-1, "", ...)` is ENOENT on Linux, not EBADF,
+     * because without AT_EMPTY_PATH there is no name to resolve at all and the
+     * dirfd is never consulted.  sotOs validated the descriptor first and
+     * answered EBADF.  (gVisor: ChmodTest.FchmodatNotDir.) */
+    {
+        char probe[2] = { 0, 0 };
+        if (path_v == 0) return -(int64_t)LX_EFAULT;
+        if (lucas_copy_from_client(st, (uintptr_t)path_v, probe, 1) != 0)
+            return -(int64_t)LX_EFAULT;
+        if (probe[0] == '\0') return -(int64_t)LX_ENOENT;
+    }
     char path[LUCAS_PATH_MAX];
     int e = abi_path_at(st, (int64_t)dirfd, path_v, path, sizeof(path));
     if (e) return (int64_t)e;
-    printf("[abi] fchmodat %s mode=0%o (accepted)\n", path, (unsigned)mode);
+    printf("[abi] fchmodat %s mode=0%o\n", path, (unsigned)mode);
+    { extern int lucas_sotfs_chmod(const char *p, uint32_t m);
+      (void)lucas_sotfs_chmod(path, (uint32_t)mode); }
     return 0;
 }
 
