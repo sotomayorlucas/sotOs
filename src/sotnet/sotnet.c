@@ -645,14 +645,52 @@ int sotnet_recv_dequeue(uint32_t pid, uint32_t want_ip_be,
 }
 
 /* Non-destructive readiness peek · 1 if a pending recv datagram is queued for
- * `pid` (so poll()/select() can report the socket POLLIN-readable BEFORE the
- * guest calls recvfrom — musl's getaddrinfo polls the DNS socket first). */
-int sotnet_recv_pending(uint32_t pid)
+ * `pid` whose source matches `want_ip_be` (0 = any source), so poll()/select()
+ * can report the socket POLLIN-readable BEFORE the guest calls recvfrom —
+ * musl's getaddrinfo polls the DNS socket first.
+ *
+ * The source filter has to be the SAME one sotnet_recv_dequeue applies.  When
+ * readiness answered "yes" for an entry delivery would then refuse, poll()
+ * reported readable forever while the recv path fell through to its EOF stub —
+ * the infinite poll/recv spin.  Readable must mean deliverable. */
+int sotnet_recv_pending_from(uint32_t pid, uint32_t want_ip_be)
 {
-    for (int i = 0; i < SOTNET_RECV_QUEUE_SIZE; ++i)
-        if (g_recv_queue[i].in_use && g_recv_queue[i].sotbox_pid == pid)
-            return 1;
+    for (int i = 0; i < SOTNET_RECV_QUEUE_SIZE; ++i) {
+        if (!g_recv_queue[i].in_use) continue;
+        if (g_recv_queue[i].sotbox_pid != pid) continue;
+        if (want_ip_be != 0) {
+            if (g_recv_queue[i].src_ip[0] != (uint8_t)(want_ip_be      ) ||
+                g_recv_queue[i].src_ip[1] != (uint8_t)(want_ip_be >>  8) ||
+                g_recv_queue[i].src_ip[2] != (uint8_t)(want_ip_be >> 16) ||
+                g_recv_queue[i].src_ip[3] != (uint8_t)(want_ip_be >> 24))
+                continue;
+        }
+        return 1;
+    }
     return 0;
+}
+
+int sotnet_recv_pending(uint32_t pid) { return sotnet_recv_pending_from(pid, 0); }
+
+/* Drop every datagram queued for `pid`.  synthetic_pid is DEFINED as slot+1
+ * (src/orch/spawn.c), so the instant a sotBox is reaped its pid belongs to
+ * whoever lands in that slot next — and this queue is keyed by pid ALONE, with
+ * no fd and no session generation.  Without this, the next process to occupy
+ * the slot INHERITS the previous one's undelivered datagrams: a cross-sotBox
+ * leak between contained clients, not merely a stale-data nuisance.  The
+ * codebase already recognises this hazard for the zombie table
+ * (sotbox_clear_zombie, "purge stale state when a pid is reborn"); this is the
+ * same purge for in-flight datagrams.  Returns how many were dropped. */
+int sotnet_recv_flush_pid(uint32_t pid)
+{
+    int dropped = 0;
+    for (int i = 0; i < SOTNET_RECV_QUEUE_SIZE; ++i) {
+        if (g_recv_queue[i].in_use && g_recv_queue[i].sotbox_pid == pid) {
+            g_recv_queue[i].in_use = 0;
+            dropped++;
+        }
+    }
+    return dropped;
 }
 
 /* Non-destructive size peek · body_len of the first pending datagram for `pid`

@@ -230,6 +230,16 @@ int sotnet_recv_dequeue(uint32_t pid, uint32_t want_ip_be,
  * for `pid` (lets poll()/select() report the socket readable before recvfrom). */
 int sotnet_recv_pending(uint32_t pid);
 
+/* Same readiness peek, restricted to datagrams from `want_ip_be` (0 = any) —
+ * the SAME filter sotnet_recv_dequeue applies, so "readable" implies
+ * "deliverable".  Prefer this wherever a poll()/select() answer is derived. */
+int sotnet_recv_pending_from(uint32_t pid, uint32_t want_ip_be);
+
+/* Drop every datagram queued for `pid`.  Called when a sotBox is reaped: the
+ * queue is keyed by pid alone and synthetic_pid is slot+1, so without this the
+ * next occupant of the slot inherits the previous one's datagrams. */
+int sotnet_recv_flush_pid(uint32_t pid);
+
 /* sotnet_recv_peek_len: non-destructive · byte length of the first pending recv
  * datagram for `pid` whose source matches `want_ip_be` (0 = any).  0 if none.
  * Backs ioctl(FIONREAD) so glibc can size its on-demand DNS answer buffer. */

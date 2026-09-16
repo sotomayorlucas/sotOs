@@ -1042,7 +1042,7 @@ void lucas_unix_inherit_fd(lucas_state_t *child, int fd) {
  *   (a) a queued synth/forwarded datagram for this pid (the DNS answer), or
  *   (b) a connected egress TCP socket with rx bytes OR closed (EOF). */
 int lucas_inet_poll_readable(const lucas_state_t *st, int fd) {
-    extern int sotnet_recv_pending(uint32_t pid);
+    extern int sotnet_recv_pending_from(uint32_t pid, uint32_t want_ip_be);
     if (fd < 0 || fd >= LUCAS_MAX_FDS) return 0;
     /* SOCKET DEMUX · poll(POLLIN) on an lwIP-egress fd PUMPS the stack (flushes a
      * queued request, receives the response) and reports readable once the ring has
@@ -1065,9 +1065,19 @@ int lucas_inet_poll_readable(const lucas_state_t *st, int fd) {
          * HTTP request → the server closed with no body.  Gate it to the conn. */
         return (c->rx_len > 0 || c->state != TCP_STATE_ESTABLISHED) ? 1 : 0;
     }
+    /* A wayland fd is a route to the compositor, never a nameserver socket.
+     * It has neither lwip_sess nor tcp_conn, so without this it fell through
+     * to the pid-global queue below and a leftover DNS answer reported the
+     * COMPOSITOR socket readable.  Its readability is the compositor's
+     * buffered reply, handled by the wayland recvmsg path. */
+    if (st->fds[fd].wayland_connected) return 0;
     /* Unconnected / DGRAM socket (musl's UDP:53 resolver): a queued forwarded/
-     * synth datagram (the DNS answer) makes it readable. */
-    if (sotnet_recv_pending((uint32_t)st->synthetic_pid)) return 1;
+     * synth datagram (the DNS answer) makes it readable.  Filtered by the
+     * socket's connected peer, exactly as the delivery path filters: reporting
+     * readable for a datagram recvmsg would then refuse is the poll/recv spin
+     * the comment above already describes for the TCP case. */
+    if (sotnet_recv_pending_from((uint32_t)st->synthetic_pid,
+                                 st->fds[fd].connect_peer_ip_be)) return 1;
     return 0;
 }
 int lucas_unix_is_rendezvous(const lucas_state_t *st, int fd) {
@@ -3608,10 +3618,23 @@ int64_t lucas_sys_recvmsg(lucas_state_t *st,
      * here, else the resolver poll()s readable (queue non-empty) → recvmsg → EOF
      * stub → never drains → infinite spin (openssl s_client hung the boot).
      * Scatter the datagram into the first non-empty iovec and fill msg_name with
-     * the source sockaddr_in (mirrors recvfrom_deliver's queue branch). */
+     * the source sockaddr_in (mirrors recvfrom_deliver's queue branch).
+     *
+     * NOT for a Wayland fd.  The queue is keyed by pid ALONE — no fd, no
+     * session generation — and synthetic_pids are recycled (slot 0 is pid 1
+     * for every demo client in turn).  So a leftover UDP:53 answer from an
+     * EARLIER pid-1 client was being handed to a LATER pid-1 client's
+     * compositor socket, whichever fd it happened to be.  Measured in
+     * `just demo-auto full`: acts 1-2 resolve names, act 3's doomwl connects
+     * to wayland-0 on fd=3, and its first recvmsg for the registry reply
+     * returned three stale DNS datagrams instead of the 224 buffered bytes —
+     * the handshake never completed, SDL_Init never ran, and the beat timed
+     * out.  A wayland_connected fd is a compositor route and is never a
+     * nameserver socket, so it must fall through to the Wayland branch. */
     {
         extern int sotnet_recv_pending(uint32_t pid);
-        if (sotnet_recv_pending((uint32_t)st->synthetic_pid)) {
+        if (!st->fds[fd].wayland_connected &&
+            sotnet_recv_pending((uint32_t)st->synthetic_pid)) {
             struct wl_msghdr dmh;
             if (lucas_copy_from_client(st, (uintptr_t)msg_vaddr, &dmh, sizeof(dmh)) != 0)
                 return -(int64_t)LX_EFAULT;

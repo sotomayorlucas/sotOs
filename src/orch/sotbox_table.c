@@ -181,6 +181,18 @@ int sotbox_alloc_slot(lucas_state_t *st) {
 
 void sotbox_free_slot(int slot) {
     if (slot >= 0 && slot < SOTBOX_MAX_SLOTS) {
+        /* The pid this slot carried (synthetic_pid IS slot+1) is about to be
+         * handed to whoever lands here next.  sotnet's recv queue is keyed by
+         * pid alone, so anything still queued would be DELIVERED TO A DIFFERENT
+         * sotBox — a leak across contained clients.  Purge it at the same point
+         * the slot is released, the way sotbox_clear_zombie purges the zombie
+         * table when a pid is reborn. */
+        { extern int sotnet_recv_flush_pid(uint32_t pid);
+          int dropped = sotnet_recv_flush_pid((uint32_t)(slot + 1));
+          if (dropped)
+              printf("[sotnet] slot=%d freed · dropped %d undelivered datagram(s) "
+                     "for pid=%d (no inheritance by the next occupant)\n",
+                     slot, dropped, slot + 1); }
         g_slots[slot] = NULL;
     }
 }
