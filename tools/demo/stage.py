@@ -110,6 +110,7 @@ class Stage:
         # porque el F12 es un TOGGLE: mandarlo sin saber donde estas te deja en
         # la vista contraria a la que pediste, y el guion tipea igual.
         self.view = "attacker"
+        self._flip_start = None   # offset del ultimo F12 cuyo marcador no llego
         self.root = Path(root)
         self.live = Path(live_dir)
         self.display = display
@@ -241,6 +242,11 @@ class Stage:
         if enter:
             self.sendkey("ret")
 
+    # Ventana extra para un F12 que se entrego pero cuyo marcador venia lento.
+    # El comentario de `a1.flip` ya deja constancia de que el flip puede tardar
+    # mas de 8 s en una maquina cargada.
+    RESYNC_BUDGET = 25
+
     def ensure_view(self, want, marker, budget=90):
         """Deja la pantalla en la vista pedida. True si ya estaba o si llego.
 
@@ -248,14 +254,35 @@ class Stage:
         de un beat del acto 1, asi que `--acts 2` tipeaba comandos del operador
         contra la shell canary, que no los conoce, y todo el acto fallaba sin
         decir por que.
+
+        `self.view` vale None cuando NO se sabe donde quedo la pantalla. Eso
+        pasa despues de un flip fallido: el `sendkey` ya salio, asi que el
+        invitado puede estar tanto en la vista vieja (el F12 no se proceso)
+        como en la pedida (se proceso y el marcador llego tarde). Dejar el
+        valor viejo en ese caso era peor que no saber: la llamada siguiente
+        mandaba un SEGUNDO F12 y sacaba la pantalla de la vista pedida, que es
+        exactamente el toggle a ciegas que este metodo existe para evitar.
         """
         if self.view == want:
             return True
+
+        # Vista desconocida · antes de togglear otra vez, darle su ventana al
+        # marcador del F12 anterior, buscando desde donde se mando (no desde
+        # ahora: si ya se escribio, tiene que contar).
+        if self.view is None and self._flip_start is not None:
+            if self.wait(marker, self.RESYNC_BUDGET, start=self._flip_start) is not None:
+                self.view = want
+                self._flip_start = None
+                return True
+
         start = self.offset()
+        self._flip_start = start
         self.sendkey("f12")
         if self.wait(marker, budget, start=start) is None:
+            self.view = None       # desconocido, NO la vista vieja
             return False
         self.view = want
+        self._flip_start = None
         return True
 
     def screendump(self, path):

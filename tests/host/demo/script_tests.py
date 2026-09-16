@@ -187,6 +187,82 @@ class ViewTransitions(unittest.TestCase):
                                           demo_script.VIEW_MARKERS['attacker']))
         self.assertEqual(stage.view, 'attacker')
 
+    def test_failed_flip_leaves_the_view_unknown(self):
+        """Un flip fallido NO puede dejar la vista vieja anotada.
+
+        El sendkey ya salio, asi que la pantalla puede haber cambiado igual.
+        Si el objeto sigue afirmando la vista vieja, la llamada siguiente manda
+        un SEGUNDO F12 y saca la pantalla de la vista pedida: el toggle a
+        ciegas que ensure_view existe para evitar.
+        """
+        stage = Stage(ROOT, Path('/tmp/sotos-demo-view-test'))
+        stage.sendkey = lambda qkey: None          # el F12 se "entrega"
+        stage.wait = lambda *a, **k: None          # su marcador nunca llega
+        self.assertFalse(stage.ensure_view('operator',
+                                           demo_script.VIEW_MARKERS['operator']))
+        self.assertIsNone(stage.view)
+
+    def test_unknown_view_resyncs_before_toggling_again(self):
+        """Con la vista desconocida, primero se re-lee; recien despues F12.
+
+        Un flip lento (medido: mas de 8 s) llega igual. Volver a togglear sin
+        mirar lo desharia.
+        """
+        stage = Stage(ROOT, Path('/tmp/sotos-demo-view-test'))
+        stage.view = None
+        stage._flip_start = 0
+        stage.wait = lambda *a, **k: 42            # el marcador SI estaba
+        sent = []
+        stage.sendkey = lambda qkey: sent.append(qkey)
+        self.assertTrue(stage.ensure_view('operator',
+                                          demo_script.VIEW_MARKERS['operator']))
+        self.assertEqual(stage.view, 'operator')
+        self.assertEqual(sent, [])                 # no se mando otro F12
+
+
+class BeatTyping(unittest.TestCase):
+    """Nada se teclea sin estar en la vista pedida."""
+
+    def test_beat_types_nothing_when_the_view_was_not_reached(self):
+        """El modo de fallo mas caro de toda la herramienta.
+
+        Con la pantalla en la shell canary, `wine-crt` o `egress-pip` no son
+        texto inerte: se EJECUTAN en el honeypot, en vivo. El beat tiene que
+        cortar, no tipear y dejar que el veredicto lo disfrace de marcador
+        faltante.
+        """
+        from demo import auto as demo_auto
+
+        typed = []
+
+        class _Stage:
+            def offset(self):
+                return 0
+
+            def ensure_view(self, want, marker, budget=90):
+                return False
+
+            def sendkey(self, qkey):
+                typed.append(qkey)
+
+            def type_line(self, text, enter=True):
+                typed.append(text)
+
+        beat = demo_script.PROFILES['full'][-1]
+        record = demo_auto.run_beat(_Stage(), beat, None)
+        self.assertEqual(typed, [])
+        self.assertEqual(record['result'], 'view')
+        self.assertFalse(record['view_reached'])
+
+    def test_a_view_miss_is_not_a_pass(self):
+        record = {'result': 'view', 'required': True, 'key': 'a3.gtk'}
+        self.assertEqual(demo_auto_verdict([record]), 'INCOMPLETE')
+
+
+def demo_auto_verdict(records):
+    from demo import auto as demo_auto
+    return demo_auto.verdict_of(records, host_faults=[])
+
 
 class Resolution(unittest.TestCase):
     """El tope sale de GPU_MAX_FB_PAGES, no de una preferencia."""

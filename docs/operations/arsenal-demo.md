@@ -76,11 +76,14 @@ pero no es un defecto de la demo.
 ```sh
 just demo-auto             # `safe` por defecto · ~5 min · VERIFICADO
 just demo-auto short       # solo el acto 1 · ~3 min · VERIFICADO
-just demo-auto full        # los 3 actos · hoy termina en FAIL · ver §4
+just demo-auto full        # los 3 actos · corre entero, 3/6 · ver §4
 ```
 
-El defecto es `safe` y no `full` a proposito. `full` no depende del guion sino
-de dos fallos del arbol, y que el comando obvio corra media hora para fallar es
+El defecto es `safe` y no `full` a proposito. Ya no porque `full` este roto —
+los dos fallos del arbol que lo bloqueaban estan arreglados y corre los 3 actos
+de punta a punta — sino porque dura media hora, depende de red real y es
+sensible a la carga del host: medido, 3 de 6 corridas terminan INCOMPLETE por
+`a3.wine`. Que el comando obvio quede a merced de la conexion y de la maquina es
 justo lo que no puede pasar con alguien mirando. El defecto vive en
 `tools/demo/script.py` (`DEFAULT_PROFILE`), junto a la lista de perfiles que
 tienen una corrida propia detras; una prueba de host impide que el defecto
@@ -166,7 +169,7 @@ flakiness medida del round-trip del shell.
 | --- | --- | --- | --- | --- |
 | `safe` | 1 + `gnu` | ~5 min | **verificado** | el defecto · la demo de la mesa |
 | `short` | 1 | ~3 min | **verificado** | el que pasa caminando · el bucle |
-| `full` | 1, 2, 3 | ~26 min | **FAIL** | la demo del CFP, hoy bloqueada |
+| `full` | 1, 2, 3 | ~26 min | corre entero · **no verificado** (3/6) | la demo del CFP · red real + host sin carga |
 
 `safe` existe para un caso concreto: el wifi del venue no coopera o la ventana
 no dibuja. Cuenta la asimetria completa y cierra con coreutils, grep y sed de

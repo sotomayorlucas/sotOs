@@ -372,12 +372,17 @@ demo-ssh mode="":
 # Perfiles:
 #   safe   (DEFECTO) ~5 min · acto 1 + `gnu` · VERIFICADO · sin red ni graficos
 #   short            ~3 min · solo el acto 1 · VERIFICADO · para el bucle
-#   full            ~26 min · los 3 actos    · NO USABLE hoy
+#   full            ~26 min · los 3 actos    · corre entero, NO verificado
 #
-# El defecto es `safe` y no `full` a proposito. `full` termina en FAIL por dos
-# fallos del arbol, no del guion: el acto 2 no completa su TLS, y en el acto 3
-# el reclamo de un sotBox suspendido aborta el root server. Que el comando
-# obvio corra 26 minutos para fallar es justo lo que no puede pasar en la mesa.
+# `full` ya no esta bloqueado: los dos fallos del arbol que lo mataban estan
+# arreglados (el handler de `wine-crt` no devolvia la consola; el socket wayland
+# de doomwl cobraba DNS viejo). Corre los 3 actos de punta a punta.
+#
+# Pero no entra en la lista de verificados: medido sobre 6 corridas, 3 PASS y 3
+# INCOMPLETE, siempre por a3.wine y siempre por carga del host, no por el arbol
+# (ver tools/demo/script.py). Sumado a que dura media hora y depende de red real
+# (pip contra PyPI), el defecto sigue siendo `safe`: que el comando obvio quede
+# a merced del venue y de la maquina es justo lo que no puede pasar en la mesa.
 
 # La demo se cuenta sola y se verifica sola · PASS/INCOMPLETE/FAIL + evidencia.
 demo-auto profile="safe" *args:

@@ -238,27 +238,55 @@ ACT3 = [
         # verdad (loader + wineserver, dos procesos, traza `[wine-sys]`) y
         # tarda mas que eso en llegar al printf. Su gate propio espera 140 s
         # sobre una maquina sin presion de memoria; aca hay menos aire.
-        expect=r"hello from msvcrt printf", budget=260, settle=3.0,
+        #
+        # 300 s, y NO mas. Este beat es BIMODAL en una corrida `full` completa,
+        # medido desde el mismo `[wine] spawned wine loader`:
+        #   paso : 59794 lineas en  42.6 s  (~1400 lineas/s)
+        #   fallo: 35687 lineas en 260.1 s  (~137 lineas/s)
+        #   fallo: 36535 lineas en 600.2 s  (~60 lineas/s)
+        # No se cuelga: progresa. Pero el modo lento NO es un factor fijo, se
+        # degrada — 137 y despues 60 lineas/s. Por eso subir la cota no lo
+        # arregla: ya se probo 600 y tambien la agoto. Perseguirlo con timeouts
+        # solo hace que una corrida perdida tarde mas en admitirlo.
+        #
+        # No es del arbol: entre un run que paso y uno que no, la actividad de
+        # red (26 vs 27 lineas virtio-net) y el estado de las arenas son
+        # identicos. Lo que varia es el host — la calibracion de TSC del
+        # invitado se fue de 2.4 a 9.7 GHz entre corridas. En aislamiento
+        # (`--acts 3`, sin el acto 2 antes) wine cierra en ~44 s siempre.
+        #
+        # 300 = 7x el modo rapido, margen de sobra para lo que SI es alcanzable.
+        expect=r"hello from msvcrt printf", budget=300, settle=3.0,
     ),
-    # `doomwl` va ULTIMO, y esto se midio en las dos direcciones.
+    # El orden de los dos clientes Wayland es por como TERMINAN, no por gusto.
     #
-    # Primero se probo gtk → doom: gtk paso y doom no. Despues doom → gtk: NO
-    # PASO NINGUNO. O sea que el que bloquea es doomwl, no gtk. En el serial
-    # doomwl spawnea (`[doom-wl] spawned doomwl.bin`) y se queda sin llegar
-    # nunca a SDL_Init, con la consola tomada. Poniendolo al final, su cuelgue
-    # no se lleva puesto al beat siguiente y cada uno se juzga por su cuenta.
-    Beat(
-        key="a3.gtk", act=3, view="operator", send="gtk3-demo",
-        say="El gtk3-demo de Alpine sin modificar, dibujando una ventana real "
-            "sobre nuestro compositor Wayland. Sin EGL.",
-        expect=r"spawned gtk3-demo", budget=90, settle=4.0,
-    ),
+    # Lectura vieja (corregida): se creia que el que bloqueaba era doomwl,
+    # porque probando gtk → doom pasaba gtk y no doom, y probando doom → gtk no
+    # pasaba ninguno. Con el serial completo a la vista, la causa real era otra:
+    # `wine-crt` (que va antes) dejaba wineserver vivo, orch_fault_loop no salia
+    # nunca y la consola del operador no volvia — asi que doomwl, y a veces gtk,
+    # se tipeaban contra una consola muerta. Se arreglo en el orquestador
+    # (orch_fault_loop_set_owner_pid, src/orch/fault_loop.c), y con eso doomwl
+    # llega a SDL_Init por su cuenta: su gate propio (`just run-doomwl`) da
+    # `SDL_Init OK` + 317 commits 640x400 + `handler DONE alive=0`.
+    #
+    # Queda un criterio que si es real y decide este orden: doomwl TERMINA solo
+    # (corre sus ticks y sale, alive=0), mientras que gtk3-demo es una ventana
+    # que se queda abierta a proposito y nunca sale. El que no termina tiene que
+    # ir ultimo, porque mientras viva se queda con la consola.
     Beat(
         key="a3.doom", act=3, view="operator", send="doomwl",
-        say="Y DOOM sobre Wayland real. Una maquina: contuvo a un atacante, "
-            "instalo desde internet, y corre Linux y Windows. Todo dentro de "
-            "una realidad controlada sobre seL4.",
+        say="Y DOOM sobre Wayland real, corriendo de verdad sobre el "
+            "compositor: doomgeneric contra SDL2 dinamico, sin EGL.",
         expect=r"\[doom-wl\] SDL_Init OK", budget=120, settle=6.0,
+    ),
+    Beat(
+        key="a3.gtk", act=3, view="operator", send="gtk3-demo",
+        say="Y el gtk3-demo de Alpine sin modificar, dibujando una ventana "
+            "real sobre nuestro compositor Wayland. Una maquina: contuvo a un "
+            "atacante, instalo desde internet, y corre Linux y Windows. Todo "
+            "dentro de una realidad controlada sobre seL4.",
+        expect=r"spawned gtk3-demo", budget=90, settle=4.0,
     ),
 ]
 
@@ -267,6 +295,27 @@ ACT3 = [
 # arranca. Es una lista de hechos, no de intenciones: se agrega un perfil aca
 # cuando existe la evidencia, y se saca en cuanto deja de existir.
 # Medido el 2026-09-14 sobre v1.5.0-24h-real-KVM · docs/operations/arsenal-demo.md
+#
+# `full` NO esta en esta lista, y estuvo por error. Se agrego el 2026-09-15 con
+# dos corridas seguidas en PASS detras, y eso alcanzo para convencerse. Con 6
+# corridas medidas el 2026-09-16 el numero real es 3 PASS y 3 INCOMPLETE —
+# siempre el mismo beat, a3.wine, siempre con wine progresando mas lento en vez
+# de colgarse (1400 → 137 → 60 lineas/s). Subirle la cota a 600 s tampoco
+# alcanzo: tambien la agoto. Una moneda no es evidencia, y la regla de arriba
+# dice que un perfil se saca en cuanto la evidencia deja de existir.
+#
+# Lo que SI quedo arreglado, y es real: `full` corre los 3 actos de punta a
+# punta cuando el host acompaña. Dos fallos del arbol lo bloqueaban por completo
+# y ya no estan — (1) el handler de `wine-crt` no devolvia nunca la consola,
+# porque orch_fault_loop espera alive_count==0 y wineserver es un daemon que no
+# sale (src/orch/fault_loop.c); (2) la cola de datagramas de sotnet esta
+# indexada SOLO por pid y los pids se reciclan, asi que el socket wayland de
+# doomwl cobraba respuestas DNS viejas del acto 2 en vez del registry del
+# compositor (src/lucas/handlers_net.c).
+#
+# Lo que queda es del entorno, no del arbol: `full` depende de red real (pip
+# contra PyPI) y es sensible a la carga del host. Para una mesa, `safe` y
+# `short` son los que nunca dependieron de nada de eso.
 VERIFIED = ("short", "safe")
 
 # El perfil que corre quien escribe el comando sin pensar. Tiene que ser uno

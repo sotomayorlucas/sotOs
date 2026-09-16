@@ -63,6 +63,24 @@ def run_beat(stage, beat, shots_dir):
     # propia ventana de busqueda.
     start = stage.offset()
     view_ok = stage.ensure_view(beat.view, demo_script.VIEW_MARKERS[beat.view])
+
+    record = {"key": beat.key, "act": beat.act, "view": beat.view,
+              "send": beat.send, "keys": list(beat.keys),
+              "expect": beat.expect, "required": beat.required,
+              "serial_start": start, "view_reached": view_ok}
+
+    # NO se teclea sin haber llegado a la vista.  Cuando el flip al operador
+    # falla, la pantalla sigue en la shell canary del atacante — y ahi
+    # `wine-crt`, `egress-pip` o `doomwl` no son texto inerte: se ejecutan en
+    # el honeypot, delante del publico.  Antes esto se dejaba pasar y el
+    # veredicto degradaba a INCOMPLETE por marcador faltante, que se lee como
+    # "el wifi del venue" y no como "la herramienta tipeo en la vista
+    # equivocada".  Cortar aca y decirlo con todas las letras.
+    if not view_ok:
+        record["result"] = "view"
+        record["seconds"] = 0.0
+        return record
+
     if beat.keys:
         for qkey in beat.keys:
             stage.sendkey(qkey)
@@ -70,10 +88,6 @@ def run_beat(stage, beat, shots_dir):
     if beat.send is not None:
         stage.type_line(beat.send)
 
-    record = {"key": beat.key, "act": beat.act, "view": beat.view,
-              "send": beat.send, "keys": list(beat.keys),
-              "expect": beat.expect, "required": beat.required,
-              "serial_start": start, "view_reached": view_ok}
     began = time.monotonic()
     if beat.expect is None:
         record["result"] = "sent"
@@ -107,6 +121,9 @@ def report_line(record, paint):
         return "   " + paint.ok("visto") + paint.dim(" (%ss)" % record["seconds"])
     if record["result"] == "sent":
         return "   " + paint.dim("enviado · este beat no afirma nada")
+    if record["result"] == "view":
+        return "   " + paint.bad("VISTA NO ALCANZADA") + paint.dim(
+            " · no se tecleo nada (la pantalla no estaba en '%s')" % record["view"])
     tag = paint.bad("NO APARECIO") if record["required"] else paint.warn("no aparecio")
     return "   %s %s" % (tag, paint.dim("tras %ss esperando %s"
                                         % (record["seconds"], record["expect"])))
@@ -121,7 +138,8 @@ def verdict_of(records, host_faults):
     """
     if host_faults:
         return "FAIL"
-    missed = [r for r in records if r["result"] == "miss" and r["required"]]
+    missed = [r for r in records
+              if r["result"] in ("miss", "view") and r["required"]]
     return "INCOMPLETE" if missed else "PASS"
 
 
@@ -199,8 +217,18 @@ def print_verdict(verdict, report, paint):
     elif verdict == "INCOMPLETE":
         missed = [r["key"] for r in report["beats"]
                   if r["result"] == "miss" and r["required"]]
-        print(paint.warn("DEMO AUTOMATICA: INCOMPLETE") +
-              " · sin marcador: " + ", ".join(missed))
+        unseen = [r["key"] for r in report["beats"]
+                  if r["result"] == "view" and r["required"]]
+        parts = []
+        if missed:
+            parts.append("sin marcador: " + ", ".join(missed))
+        if unseen:
+            parts.append("sin llegar a la vista (no se tecleo): " + ", ".join(unseen))
+        print(paint.warn("DEMO AUTOMATICA: INCOMPLETE") + " · " + " · ".join(parts))
+        if unseen:
+            print("Un F12 no llego a destino. Eso es del escenario, no del "
+                  "arbol: repetir. No se tecleo nada en la vista equivocada.")
+        missed = missed + unseen
         if any(key.startswith("a2.") or key.startswith("a3.") for key in missed):
             print("Los actos 2 y 3 dependen de red y de Wine preparado. "
                   "Para la mesa: --profile safe (o short), que estan verificados.")
@@ -224,8 +252,9 @@ def main():
     parser.add_argument("--profile", default=demo_script.DEFAULT_PROFILE,
                         choices=sorted(demo_script.PROFILES),
                         help="safe (defecto): acto 1 + gnu, sin red ni graficos "
-                             "· short: solo acto 1 · full: los 3 actos, hoy "
-                             "termina en FAIL por dos fallos del arbol")
+                             "· short: solo acto 1 · full: los 3 actos, incluida "
+                             "red real (pip desde PyPI) y graficos (wine, doom, "
+                             "gtk3-demo)")
     parser.add_argument("--acts", type=lambda s: tuple(int(x) for x in s.split(",")),
                         help="recorte por acto, p. ej. --acts 1,3")
     parser.add_argument("--display", default="gtk", choices=("gtk", "none"),
