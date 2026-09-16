@@ -37,6 +37,8 @@ if [[ "$PKG" == dnf ]]; then
         cpio
         # Packers de sotfs.img (stdlib zip + tarball python-build-standalone)
         zip zstd
+        # KAT host del sntrup761 vendorizado (just test-sntrup761-unit · -lcrypto)
+        openssl-devel
         # Útiles
         util-linux
     )
@@ -58,6 +60,8 @@ else
         curl patch
         # Packers de sotfs.img (stdlib zip + tarball python-build-standalone)
         zip zstd
+        # KAT host del sntrup761 vendorizado (just test-sntrup761-unit · -lcrypto)
+        libssl-dev
     )
     pkg_installed() { dpkg -s "$1" >/dev/null 2>&1; }
     pkg_install()   { sudo apt-get update && sudo apt-get install -y "$@"; }

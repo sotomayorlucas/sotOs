@@ -1,13 +1,19 @@
 /* shim · OpenSSH's sntrup761.c #includes "includes.h"; sotOs supplies its own.
- * The vendored constant-time code wipes scratch with explicit_bzero(); musl
- * gates the prototype behind feature macros not set under the net-synth
- * -nostdinc build.  Rename the call to a local wipe (a macro, so it never
- * clashes with a libc explicit_bzero on the host KAT build). */
+ * The vendored constant-time code wipes scratch with explicit_bzero(); we point
+ * it at a local wipe so net-synth never depends on the libc symbol.
+ *
+ * The rename is a macro, so <string.h> MUST be pulled in first: musl defaults
+ * to _BSD_SOURCE when no feature macro is set, which declares
+ *   void explicit_bzero (void *, size_t);
+ * and a macro defined before that declaration mangles it into a syntax error.
+ * Including it here (guarded, so sntrup761.c's own #include is a no-op) makes
+ * the prototype land before the macro exists. */
 #ifndef SOTOS_SNTRUP_INCLUDES_H
 #define SOTOS_SNTRUP_INCLUDES_H
 #include <stddef.h>
-/* The host KAT builds against glibc (which declares explicit_bzero in <string.h>),
- * so only shim under the sotOs net-synth build (-nostdinc musl · prototype gated). */
+#include <string.h>
+/* The host KAT builds against glibc (which also declares explicit_bzero), so
+ * only shim under the sotOs net-synth build. */
 #ifndef SNTRUP_HOST_KAT
 static inline void sntrup_wipe(void *p, size_t n) {
     volatile unsigned char *q = (volatile unsigned char *)p;
