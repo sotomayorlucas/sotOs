@@ -4763,11 +4763,20 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         /* `dns list` or `dns install <domain> <ip>` or `dns lookup <domain>` */
         const char *args = (line[i] == ' ') ? line + i + 1 : "";
         while (*args == ' ') args++;
-        if (strncmp(args, "list", 4) == 0 && (args[4] == '\0' || args[4] == ' ')) {
+        /* sizeof(lit)-1, never a hand-counted constant.  `"install "` is EIGHT
+         * characters and this compared/skipped SIX: `domain` started at the
+         * last two 'l's of "install", so `dns install operator-c2.example.
+         * 192.168.99.7` parsed the domain as "ll" and handed
+         * "operator-c2.example. 192.168.99.7" to the IP parser — which is the
+         * `bad IP format · expected A.B.C.D` every boot printed.  The install
+         * never happened, so the table stayed at 4 entries and the lookup
+         * tripwire demo after it had nothing to hit. */
+        #define DNS_SUB(lit) (strncmp(args, lit, sizeof(lit) - 1) == 0)
+        if (DNS_SUB("list") && (args[4] == '\0' || args[4] == ' ')) {
             return cmd_dns_list(orch_ep);
         }
-        if (strncmp(args, "install ", 6) == 0) {
-            const char *domain = args + 6;
+        if (DNS_SUB("install ")) {
+            const char *domain = args + sizeof("install ") - 1;
             const char *space = strchr(domain, ' ');
             if (!space) {
                 printf("usage: dns install <domain> <ip>\n");
@@ -4781,8 +4790,8 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
             const char *ip_str = space + 1;
             return cmd_dns_install(orch_ep, domain_buf, ip_str);
         }
-        if (strncmp(args, "lookup ", 7) == 0) {
-            const char *domain = args + 7;
+        if (DNS_SUB("lookup ")) {
+            const char *domain = args + sizeof("lookup ") - 1;
             while (*domain == ' ') domain++;
             if (*domain == '\0') {
                 printf("usage: dns lookup <domain>\n");
@@ -4791,6 +4800,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
             return cmd_dns_lookup(orch_ep, domain);
         }
         printf("usage: dns list  |  dns install <domain> <ip>  |  dns lookup <domain>\n");
+        #undef DNS_SUB
         return -1;
     }
     if (strcmp(cmd, "synth-trigger") == 0) {
@@ -5172,16 +5182,6 @@ int main(int argc, char *argv[]) {
                       * compositor sees the real cairo pixels (px0==the fill color),
                       * 0 faults.  Cleared 9 walls (loader/futex/seat/keymap/MAP_SHARED/
                       * statfs/heavy-arena).  Grouped with sdlspike/doomwl. */
-        FULL("gtk3-widget-factory"), /* #2 GTK fidelity (broader-apps) · the UNMODIFIED Alpine
-                      * gtk3-widget-factory — the canonical GTK widget showcase (every
-                      * widget: buttons/switches/sliders/GtkTreeView/GtkNotebook/dialogs/
-                      * spinners).  Same GTK env + lib closure (subset) as gtk3-demo, but a
-                      * RICHER proof.  This is the TERMINAL GUI app of the auto-demo (the
-                      * last wl client) → renders its window forever, exactly the proven
-                      * gtk3-demo-as-terminal pattern.  gtk3-demo itself is no longer in
-                      * the auto-demo (a force-reaped wl client breaks the next one); it
-                      * stays a console command + its dedicated tools/gtk3-demo-window-gate.sh
-                      * (F12 → type `gtk3-demo`), so its coverage is unchanged. */
         FULL("real-vfs"),  /* v2-real-vfs · Gate E · dynamic .so-via-symlink + sysroot syscall probe markers land in the headless boot window */
         /* NOTE: a throwaway "bbsh" GATE-TEMP entry (tools/bbsh-gate.sh) was
          * accidentally committed here in v1.0-rc1 (949330e) and left the HEADLESS
@@ -5495,7 +5495,24 @@ int main(int argc, char *argv[]) {
             printf("sotos> %s\n", dcmd);
         }
         int ret = run_command(orch_ep, dcmd);
-        if (ret < 0) break;   /* quit returned -1 */
+        if (ret < 0) {
+            /* ONLY a terminating command stops the battery.  Breaking on any
+             * negative return conflated "the operator asked to stop" with
+             * "that step reported an error", and this file has 37 `return -1`
+             * sites — so a single mis-parsed argument silently truncated
+             * everything after it.  Measured with the `dns install` off-by-two
+             * above: the scripted demo cut off at 27772 serial lines instead of
+             * 62218, and the smoke gate then reported a dozen features
+             * "missing" that had simply never been reached.  A failing step is
+             * now loud and the battery keeps going. */
+            /* SOTSHELL_QUIT_SIGNAL is this file's OWN sentinel for exactly
+             * this distinction (see its definition) and the interactive loop
+             * already honours it; only the demo battery was still guessing
+             * from the sign of the return value. */
+            if (ret == SOTSHELL_QUIT_SIGNAL) break;
+            printf("[sotshell] demo step '%s' returned %d · continuing battery\n",
+                   dcmd, ret);
+        }
     }
 
     /* PR 8 · STRESS · drive cmd_simreboot 10x to force multiple
