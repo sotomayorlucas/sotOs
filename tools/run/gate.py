@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 if __package__:
     from .process import OwnedProcess, shell_status, stop_signals
@@ -27,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 GATES = {'bbsh': 'tools/bbsh-gate.sh', 'ls-churn': 'tools/ls-churn-oom-gate.sh',
          'mmap-leak': 'tools/mmap-leak-gate.sh', 'orch-vspace': 'tools/orch-vspace-leak-gate.sh',
          'endurance': 'scripts/v1.5-endurance-run.sh', 'fidelity': 'tools/fidelity/fidelity-diff.sh',
-         'baremetal': 'tools/eval/baremetal-rerun.sh', 'combo': 'tools/demo-combo-gate.py'}
+         'baremetal': 'tools/eval/baremetal-rerun.sh', 'combo': 'tools/watch-combo-gate.sh'}
 CLEANUP_GRACE = {'endurance': 25, 'baremetal': 30, 'combo': 30}
 
 
@@ -46,9 +47,17 @@ def output_directory(root, name, selected):
 
 
 def run_gate(root, name, arguments, selected=None):
+    # Resolve the script BEFORE anything durable happens.  argparse only checks
+    # the gate NAME, so a stale path used to get all the way past the evidence
+    # directory and the build lock before dying in Popen — leaving a junk
+    # bundle behind for a gate that could never run.  Fail here instead.
+    script = root / GATES[name]
+    if not script.is_file():
+        print(f'[gate] ERROR: {name} points at {GATES[name]}, which is not in the tree.',
+              file=sys.stderr)
+        return 2
     directory = output_directory(root, name, selected)
     print('[gate] evidence: ' + str(directory), flush=True)
-    script = root / GATES[name]
     interpreter = sys.executable if script.suffix == '.py' else 'bash'
     command = [interpreter, str(script), *arguments]
     record = {'version': 1, 'gate': name, 'argv': command, 'status': 'starting',
@@ -97,10 +106,32 @@ def run_gate(root, name, arguments, selected=None):
                             selector.unregister(key.fileobj)
                 # Include the campaign's child cleanup (endurance allows 15 s).
                 owner.stop(grace=grace)
-                rest = owner.process.stdout.read()
-                log.write(rest)
-                sys.stdout.buffer.write(rest)
-                sys.stdout.buffer.flush()
+                # BOUNDED drain.  stdout.read() waits for EVERY holder of the
+                # pipe's write end to close it, and owner.stop() only signals
+                # the gate's own process group — while tools/run/qemu.py starts
+                # QEMU with start_new_session=True and QEMU inherits this pipe.
+                # If qemu.py is SIGKILLed past its grace window its `finally`
+                # never runs, the orphaned QEMU keeps the write end open, and an
+                # unbounded read() would hang here HOLDING THE BUILD LOCK rather
+                # than returning a verdict.  Time-box it and say so out loud.
+                if selector.get_map():
+                    deadline = time.monotonic() + grace
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            print('[gate] WARN: output pipe still open after '
+                                  f'{grace}s (orphaned child?) · drain truncated',
+                                  file=sys.stderr, flush=True)
+                            break
+                        if not selector.select(timeout=min(0.1, remaining)):
+                            continue
+                        data = owner.process.stdout.read1(65536)
+                        if not data:
+                            break   # EOF · every writer closed
+                        log.write(data)
+                        log.flush()
+                        sys.stdout.buffer.write(data)
+                        sys.stdout.buffer.flush()
                 owner.process.stdout.close()
             result = 128 + requested[0] if requested else shell_status(owner.process.returncode)
             record['status'] = 'interrupted' if requested else 'exited'

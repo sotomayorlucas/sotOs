@@ -300,7 +300,11 @@ endif()
 # glyphs 50% larger, which is what survives video compression and a phone screen.
 set(SOTOS_CONSOLE_SCALE "2" CACHE STRING "Console glyph scale · 2 for 1280x800, 3 to film at 1920x1080")
 target_compile_definitions(sotOs-lucas-orch PRIVATE CONSOLE_SCALE=${SOTOS_CONSOLE_SCALE})
-message(STATUS "sotOs · CONSOLE_SCALE=${SOTOS_CONSOLE_SCALE} · cell ${SOTOS_CONSOLE_SCALE}x8 px")
+# La celda es CUADRADA y mide 8*scale: console_fb.c define CELL (8 * CONSOLE_SCALE).
+# Imprimir "${scale}x8" daba "cell 3x8 px" para scale 3, cuando la celda real es
+# de 24x24 — justo el numero con el que alguien dimensiona una grabacion.
+math(EXPR SOTOS_CONSOLE_CELL "${SOTOS_CONSOLE_SCALE} * 8")
+message(STATUS "sotOs · CONSOLE_SCALE=${SOTOS_CONSOLE_SCALE} · cell ${SOTOS_CONSOLE_CELL}x${SOTOS_CONSOLE_CELL} px")
 
 target_link_libraries(sotOs-lucas-orch
     sotos-string
