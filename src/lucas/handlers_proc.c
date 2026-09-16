@@ -172,7 +172,20 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
 int64_t lucas_sys_exit(lucas_state_t *st, uint64_t code,
                        uint64_t a1, uint64_t a2, uint64_t a3,
                        uint64_t a4, uint64_t a5) {
-    /* exit() and exit_group() are equivalent for single-threaded L1. */
+    /* exit(2) ends the CALLING THREAD; only exit_group(2) ends the process.
+     * This used to forward to exit_group unconditionally — correct while the
+     * box was single-threaded, and a process-killer once it was not.
+     *
+     * The main thread keeps the old behaviour: a single-threaded program's
+     * exit() must still terminate it, and glibc's main thread reaches here only
+     * on a real process exit. */
+    extern int lucas_thread_exit_one(lucas_state_t *, seL4_CPtr);
+    if (st->cur_fault_tcb != 0 && st->cur_fault_tcb != st->client_tcb &&
+        lucas_thread_exit_one(st, st->cur_fault_tcb)) {
+        /* Thread gone · do NOT reply (its TCB is suspended) and do NOT reap the
+         * sotbox.  DEFERRED is exactly that contract in the fault loop. */
+        return LUCAS_WAIT4_DEFERRED;
+    }
     return lucas_sys_exit_group(st, code, a1, a2, a3, a4, a5);
 }
 
@@ -586,7 +599,14 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
         case 0: r.rlim_cur = 0; break;                                  /* RLIMIT_CPU */
         case 3: r.rlim_cur = 8 * 1024 * 1024; break;                    /* RLIMIT_STACK */
         case 4: r.rlim_cur = 0; break;                                   /* RLIMIT_CORE */
-        case 7: r.rlim_cur = 524288; r.rlim_max = 524288; break;        /* RLIMIT_NOFILE · match Alpine 3.20 default */
+        case 7:  /* RLIMIT_NOFILE */
+            /* Default stays the Alpine-shaped number (deception, unchanged).
+             * Once the process has set its OWN limit, report that back — a
+             * getrlimit that contradicts the setrlimit just accepted would be
+             * a tell, and callers do read it back. */
+            r.rlim_cur = st->rlim_nofile_cur ? st->rlim_nofile_cur : 524288;
+            r.rlim_max = 524288;
+            break;
         default: break;
     }
     return lucas_copy_to_client(st, old_lim, &r, sizeof(r))
@@ -1235,13 +1255,13 @@ int64_t lucas_sys_dup(lucas_state_t *st, uint64_t oldfd,
 
     /* Find the lowest unused fd >= 0. */
     int newfd = -1;
-    for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
+    for (int i = 0; i < lucas_fd_limit(st); ++i) {
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
             newfd = i;
             break;
         }
     }
-    if (newfd < 0) return -(int64_t)24;  /* -EMFILE */
+    if (newfd < 0) return -(int64_t)24;  /* -EMFILE · table or RLIMIT_NOFILE */
 
     /* Reuse dup2 logic (it handles the pipe refcount bump). */
     return lucas_sys_dup2(st, oldfd, (uint64_t)newfd, 0, 0, 0, 0);

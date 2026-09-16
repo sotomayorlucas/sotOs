@@ -823,7 +823,24 @@ int64_t lucas_sys_setrlimit(lucas_state_t *st,
                              uint64_t resource, uint64_t rlim_vaddr,
                              uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)rlim_vaddr; (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    /* RLIMIT_NOFILE (7) is the one this actually enforces.  A program that
+     * lowers its own descriptor limit gets it honoured — accepting the call and
+     * ignoring the value meant a self-imposed bound was silently void, which is
+     * wrong on any kernel and pointedly wrong on a containment host.  Other
+     * resources keep the accept-and-log behaviour: there is no accounting
+     * behind them and pretending otherwise would be the worse lie. */
+    if (resource == 7 && rlim_vaddr) {
+        struct { uint64_t cur, max; } rl;
+        if (lucas_copy_from_client(st, (uintptr_t)rlim_vaddr, &rl, sizeof(rl)) != 0)
+            return -(int64_t)LX_EFAULT;
+        if (rl.cur > rl.max) return -(int64_t)LX_EINVAL;
+        st->rlim_nofile_cur = (rl.cur > 0xFFFFFFFFULL) ? 0xFFFFFFFFu
+                                                       : (uint32_t)rl.cur;
+        printf("[setrlimit] RLIMIT_NOFILE cur=%lu · enforced ceiling now %d\n",
+               (unsigned long)rl.cur, lucas_fd_limit(st));
+        return 0;
+    }
     printf("[setrlimit] resource=%lu · 0 (accept)\n", (unsigned long)resource);
     return 0;
 }

@@ -459,6 +459,59 @@ void lucas_walk_robust_list(lucas_state_t *st, uint64_t head_ptr,
  * referenced from thread_list[] and full teardown would require unmapping
  * each thread's IPC buffer page and freeing both the TCB and frame caps.
  * For now suspending is enough to silence the WAKE storm. */
+/* Retire ONE thread · the per-thread half of lucas_threads_suspend_all.
+ *
+ * Linux draws a line this tree had collapsed: exit(2) ends the CALLING THREAD,
+ * exit_group(2) ends the process.  lucas_sys_exit forwarded straight to
+ * exit_group with the note "equivalent for single-threaded L1" — true when it
+ * was written, false since real threads arrived.  The cost was not subtle: any
+ * pthread returning from its start routine took the whole process with it, so a
+ * worker finishing normally killed a main thread that was sitting in
+ * pthread_join.  gVisor's EventfdTest.BlockingWrite surfaced it — the reader
+ * thread ran, returned, and the test binary exited 0 mid-case with no verdict.
+ *
+ * Does exactly what the suspend-all loop does for one entry, in the same order
+ * and for the same reasons: walk the robust list while the thread still runs,
+ * write 0 to clear_tid_ptr and wake the joiner blocked on it, suspend, announce
+ * to procd, free the slot.  Returns 1 if a thread was retired. */
+int lucas_thread_exit_one(lucas_state_t *st, seL4_CPtr tcb) {
+    if (!st || tcb == 0) return 0;
+    for (int i = 0; i < 16; ++i) {
+        if (st->thread_list[i].tcb != tcb) continue;
+
+        uint32_t pd_tid = st->thread_list[i].procd_tid;
+        uint64_t rhead  = st->thread_list[i].robust_list_head;
+        if (rhead != 0 && pd_tid != 0) lucas_walk_robust_list(st, rhead, pd_tid);
+
+        uint64_t ctp = st->thread_list[i].clear_tid_ptr;
+        if (ctp != 0) {
+            extern int lucas_copy_to_client(lucas_state_t *, uintptr_t,
+                                            const void *, size_t);
+            extern int lucas_futex_wake_bitset(lucas_state_t *, uint64_t, int,
+                                               uint32_t);
+            uint32_t zero = 0;
+            (void)lucas_copy_to_client(st, (uintptr_t)ctp, &zero, sizeof(zero));
+            (void)lucas_futex_wake_bitset(st, ctp, 1, ~0u);
+        }
+
+        (void)seL4_TCB_Suspend(tcb);
+
+        if (st->procd_slot != 0 && pd_tid != 0) {
+            extern int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid);
+            (void)orch_procd_thread_exit(st->procd_slot, pd_tid);
+        }
+        st->thread_list[i].tcb              = 0;
+        st->thread_list[i].procd_tid        = 0;
+        st->thread_list[i].robust_list_head = 0;
+        st->thread_list[i].clear_tid_ptr    = 0;
+        if (st->n_threads > 0) st->n_threads--;
+        printf("[lucas] thread exit · tcb=%lu retired · %d left (process stays alive)\n",
+               (unsigned long)tcb, st->n_threads);
+        return 1;
+    }
+    return 0;
+}
+
 void lucas_threads_suspend_all(lucas_state_t *st) {
     for (int i = 0; i < 16; ++i) {
         seL4_CPtr t = st->thread_list[i].tcb;
@@ -716,11 +769,29 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * returns. */
     int tid = ++st->next_tid;
     if (tid == 0) tid = ++st->next_tid;   /* avoid 0 */
-    int slot_idx = st->n_threads++;
+    /* Pick a FREE slot, not n_threads.  Using the count as an index assumed
+     * threads only ever go away all at once (suspend_all); now that a single
+     * thread can retire on exit(2), the count no longer tracks which entries
+     * are occupied and the next clone would land on a live thread's slot. */
+    int slot_idx = -1;
+    for (int i = 0; i < 16; ++i) {
+        if (st->thread_list[i].tcb == 0) { slot_idx = i; break; }
+    }
+    if (slot_idx < 0) {
+        printf("[clone] thread_list full · -EAGAIN\n");
+        return -(int64_t)11;
+    }
+    st->n_threads++;
     st->thread_list[slot_idx].tcb              = new_tcb;
     st->thread_list[slot_idx].procd_tid        = 0;
     st->thread_list[slot_idx].robust_list_head = 0;
-    st->thread_list[slot_idx].clear_tid_ptr    = 0;
+    /* CLONE_CHILD_CLEARTID (0x00200000) · the address the kernel must zero and
+     * wake on thread exit.  It was being discarded — the field was set to 0
+     * right next to a comment saying this value gets stashed here — so nothing
+     * ever woke a joiner: pthread_join() parked on that futex and stayed there
+     * even after the thread it was waiting for had exited. */
+    st->thread_list[slot_idx].clear_tid_ptr    =
+        (flags & 0x00200000ULL) ? ctid : 0;
 
     printf("[clone] thread create tid=%d shared_vspace=cap_%lu newsp=0x%lx tls=0x%lx ipc_buf=0x%lx\n",
            tid, (unsigned long)st->client_vspace,

@@ -1183,7 +1183,7 @@ static int alloc_fd(lucas_state_t *st) {
         }
     }
     /* Random picks exhausted · fall back to linear (mostly-full table). */
-    for (int i = 3; i < LUCAS_MAX_FDS; ++i) {
+    for (int i = 3; i < lucas_fd_limit(st); ++i) {
         if (st->fds[i].kind == LUCAS_FD_INVALID) return i;
     }
     return -1;

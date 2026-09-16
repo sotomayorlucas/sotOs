@@ -237,7 +237,7 @@ int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
 static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol)
 {
     (void)protocol;
-    for (int i = 3; i < LUCAS_MAX_FDS; ++i) {
+    for (int i = 3; i < lucas_fd_limit(st); ++i) {
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
             st->fds[i].kind   = LUCAS_FD_SOCKET;
             st->fds[i].pipe   = NULL;
