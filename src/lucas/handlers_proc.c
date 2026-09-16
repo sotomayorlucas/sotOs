@@ -1544,10 +1544,29 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
         return 0;
     }
 
-    /* Fallback: existing slot-arithmetic path (preserve PR-baseline behavior).
-     * Find the target sotBox by pid (= slot_index + 1). */
-    if (pid == 0 || pid > 8) return -(int64_t)3;  /* -ESRCH */
-    int slot = (int)pid - 1;
+    /* Resolve by DISPLAY pid first.  synthetic_pid (= slot + 1) is an internal
+     * index; the number a guest knows itself by is display_pid, the random
+     * value getpid()/gettid() return (OBSD-ζ).  So glibc's raise() —
+     * tgkill(getpid(), gettid(), sig) — arrived here as a five-digit pid, hit
+     * the `pid > 8` guard below and got a SILENT ESRCH.
+     *
+     * The consequence was much larger than "kill is picky": raise() failing
+     * means abort() cannot terminate, so glibc falls through to its
+     * unreachable `hlt` and the guest faults on that instruction until its
+     * fault cap suspends it.  Every CHECK failure in gVisor's suite became a
+     * fault loop that truncated the run.  A process must be able to signal
+     * itself by the pid it was told it has. */
+    int slot = -1;
+    for (int i = 0; i < 8; ++i) {
+        lucas_state_t *cand = sotbox_get_slot(i);
+        if (cand && (uint64_t)cand->display_pid == pid) { slot = i; break; }
+    }
+    if (slot < 0) {
+        /* Fallback: the internal synthetic_pid (= slot_index + 1), which orch
+         * and procd use amongst themselves. */
+        if (pid == 0 || pid > 8) return -(int64_t)3;  /* -ESRCH */
+        slot = (int)pid - 1;
+    }
     lucas_state_t *target = sotbox_get_slot(slot);
     if (!target) return -(int64_t)3;
     if (target->exited) return 0;  /* zombie · accept the signal silently */

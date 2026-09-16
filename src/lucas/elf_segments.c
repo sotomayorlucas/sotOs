@@ -56,6 +56,31 @@ int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
     st->bin_phnum      = lucas_elf_phnum(elf_bytes);
     st->bin_phent      = lucas_elf_phentsize(elf_bytes);
     st->bin_phdr_vaddr = (uintptr_t)(0x400000UL + lucas_elf_phoff(elf_bytes));
+
+    /* Record the image's REAL load span so fork() can copy what actually
+     * exists instead of a fixed window.  See the img_lo/img_hi note in
+     * state.h: the fixed window silently truncated any image bigger than it,
+     * and the child only found out by faulting on its own globals. */
+    {
+        const lucas_elf64_ehdr_t *eh = (const lucas_elf64_ehdr_t *)elf_bytes;
+        const lucas_elf64_phdr_t *ph =
+            (const lucas_elf64_phdr_t *)((const uint8_t *)elf_bytes + eh->e_phoff);
+        uintptr_t lo = (uintptr_t)-1, hi = 0;
+        for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+            if (ph[i].p_type != LUCAS_PT_LOAD) continue;
+            uintptr_t s0 = (uintptr_t)ph[i].p_vaddr;
+            uintptr_t e0 = (uintptr_t)(ph[i].p_vaddr + ph[i].p_memsz);
+            if (s0 < lo) lo = s0;
+            if (e0 > hi) hi = e0;
+        }
+        if (hi > 0 && lo != (uintptr_t)-1) {
+            st->img_lo = lo & ~0xFFFUL;
+            st->img_hi = (hi + 0xFFFUL) & ~0xFFFUL;
+            printf("[lucas]   image span 0x%lx..0x%lx (%lu KiB)\n",
+                   (unsigned long)st->img_lo, (unsigned long)st->img_hi,
+                   (unsigned long)((st->img_hi - st->img_lo) / 1024));
+        }
+    }
     return 0;
 }
 

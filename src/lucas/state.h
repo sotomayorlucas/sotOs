@@ -363,10 +363,23 @@ typedef struct lucas_state {
      * so /proc/self/maps emits the REAL span.  vvar_base == SOTOS_VDSO_BASE,
      * vdso_base == SOTOS_VDSO_EHDR, vdso_code_pages == ceil(blob/4096).
      * Zero until mapped. */
+    /* The image's REAL load span (lowest PT_LOAD vaddr .. highest
+     * vaddr+memsz, page-aligned), recorded at load time.  fork() used to copy
+     * a hardcoded 0x400000..0x800000 window, which fits busybox and every
+     * fixture written before; a 5 MiB static C++ binary has .data/.bss past
+     * 0x900000, so its forked child ran with unmapped globals and VMFaulted on
+     * the first one it touched.  0 = unknown (caller did not record it). */
+    uintptr_t   img_lo;
+    uintptr_t   img_hi;
+
     uintptr_t   vvar_base;
     uintptr_t   vdso_base;
     uint32_t    vdso_code_pages;
     lucas_fd_t  fds[LUCAS_MAX_FDS];
+    /* Open file descriptions.  At most one per fd (a dup adds a reference, not
+     * a description), so the fd count is also the ceiling here. */
+    int64_t     ofd_cursor[LUCAS_MAX_FDS];
+    uint16_t    ofd_refs[LUCAS_MAX_FDS];
 
     int         synthetic_pid;
     uint32_t    display_pid;  /* OBSD-ζ · random uint32_t returned by getpid/gettid */

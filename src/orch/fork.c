@@ -572,7 +572,23 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * TEXT is read-only and identical for all busybox instances — share
      * the parent's frames (RO cap copies) instead of allocating new ones.
      * This halves the frame allocation cost of each fork(). */
-    int text_shared = share_region_ro(parent, child, 0x400000, 0x200000,
+    /* Bounds from the parent's RECORDED image span, not from constants.  The
+     * old 0x400000 + 0x200000 / 0x600000 + 0x200000 pair assumed every guest
+     * looked like busybox; the first image whose text ran past 0x600000 had
+     * the tail of its text copied as "DATA", and anything above 0x800000 —
+     * .data, .bss — copied at all.  The child then VMFaulted on its own
+     * globals (gVisor's 5 MiB static suite, at 0x90efb8).
+     *
+     * Split at the page after the parent's text so the read-only half can
+     * still be SHARED (RO cap-copies, half the frame cost per fork) and only
+     * the writable half is copied.  Falls back to the historic window when no
+     * span was recorded, so nothing that worked before changes. */
+    uintptr_t img_lo = parent->img_lo ? parent->img_lo : 0x400000UL;
+    uintptr_t img_hi = parent->img_hi ? parent->img_hi : 0x800000UL;
+    uintptr_t ro_end = img_lo + 0x200000UL;          /* historic RO split point */
+    if (ro_end > img_hi) ro_end = img_hi;
+
+    int text_shared = share_region_ro(parent, child, img_lo, ro_end - img_lo,
                                       "TEXT+RODATA");
     if (text_shared > 0) {
         /* v1.0-rc1 lifetime fix · record which arena OWNS the frame objects the
@@ -591,11 +607,14 @@ int64_t sotbox_fork(lucas_state_t *parent) {
                (sotbox_get_slot(child->text_owner_slot)
                     ? sotbox_get_slot(child->text_owner_slot)->synthetic_pid : -1),
                child->slot_index, child->synthetic_pid,
-               0x400000UL, 0x600000UL, text_shared);
+               (unsigned long)img_lo, (unsigned long)ro_end, text_shared);
     }
-    /* DATA: second PT_LOAD, typically 0x600000 .. ~0x800000.
-     * DATA is writable and must be copied (COW semantics). */
-    copy_region(parent, child, 0x600000, 0x200000, "DATA");
+    /* DATA: everything from the RO split to the end of the image — writable,
+     * so it must be copied (COW semantics).  Pages the parent never mapped are
+     * skipped by copy_region, so an over-wide range costs nothing but is the
+     * difference between a working child and one that faults on a global. */
+    if (img_hi > ro_end)
+        copy_region(parent, child, ro_end, img_hi - ro_end, "DATA");
     /* BRK: heap grown by sbrk/brk */
     if (parent->brk_base != 0 && parent->brk_top > parent->brk_base) {
         copy_region(parent, child, parent->brk_base,
