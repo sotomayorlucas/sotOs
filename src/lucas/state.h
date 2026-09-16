@@ -803,4 +803,78 @@ void    lucas_resolve_path(lucas_state_t *st, const char *in, char *out, size_t 
  * store it as the new cwd. Returns 0 or a negative Linux errno. */
 int64_t lucas_chdir_resolve(lucas_state_t *st, const char *in);
 
+
+/* ------------------------------------------------------------------ *
+ * File offsets · lucas_fd_cursor
+ *
+ * Returns the offset THIS descriptor shares.  Allocated lazily so nothing in
+ * the open paths had to change: an fd that never gets dup'd keeps using its
+ * private field and behaves exactly as before.
+ *
+ * Why this exists: dup'd descriptors used to get a copy of the offset, so
+ * seeking one left the other behind.  POSIX says a dup duplicates the
+ * DESCRIPTOR and both keep referring to one open file description — offset
+ * included.  gVisor's LseekTest.EtcPasswdDup is the oracle: seek fd1 to 1000,
+ * read fd2, expect 1000.  sotOs answered 0.  That is not a test-only nicety —
+ * shell redirection (`>>`, `2>&1`), posix_spawn file actions and every library
+ * that hands a duplicated handle to a child assume the shared offset.
+ * ------------------------------------------------------------------ */
+/* Highest fd this process may allocate.  The table is the hard ceiling; a
+ * self-imposed RLIMIT_NOFILE lowers it further. */
+static inline int lucas_fd_limit(const lucas_state_t *st)
+{
+    if (!st || st->rlim_nofile_cur == 0) return LUCAS_MAX_FDS;
+    return (st->rlim_nofile_cur < (uint32_t)LUCAS_MAX_FDS)
+         ? (int)st->rlim_nofile_cur : LUCAS_MAX_FDS;
+}
+
+static inline int64_t *lucas_fd_cursor(lucas_state_t *st, lucas_fd_t *e)
+{
+    if (!st || !e) return e ? &e->cursor : NULL;
+    if (e->ofd1 != 0) {
+        if (e->ofd1 <= LUCAS_MAX_FDS) return &st->ofd_cursor[e->ofd1 - 1];
+        return &e->cursor;              /* 0xFFFF · known-private, no re-scan */
+    }
+    for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
+        if (st->ofd_refs[i] == 0) {
+            st->ofd_refs[i]   = 1;
+            st->ofd_cursor[i] = e->cursor;   /* carry the offset it already had */
+            e->ofd1 = (uint16_t)(i + 1);
+            return &st->ofd_cursor[i];
+        }
+    }
+    /* Table full · degrade to the private field.  Marked so the next access on
+     * this fd does NOT re-scan all 64 slots: this sits on the read/write path,
+     * and a full-table scan per byte-moving syscall is a real slowdown, not a
+     * theoretical one.  0xFFFF is out of range, so lucas_fd_cursor's first
+     * test sends it straight here. */
+    e->ofd1 = 0xFFFF;
+    return &e->cursor;
+}
+
+/* Make `dst` share `src`'s open file description (dup/dup2/dup3). */
+static inline void lucas_fd_share_cursor(lucas_state_t *st, lucas_fd_t *src,
+                                         lucas_fd_t *dst)
+{
+    if (!st || !src || !dst) return;
+    (void)lucas_fd_cursor(st, src);          /* force src to own a description */
+    if (src->ofd1 != 0 && src->ofd1 <= LUCAS_MAX_FDS) {
+        dst->ofd1 = src->ofd1;
+        st->ofd_refs[src->ofd1 - 1]++;
+    } else {
+        dst->ofd1   = 0;                     /* table was full · private copy */
+        dst->cursor = src->cursor;
+    }
+}
+
+/* Drop this fd's reference (close).  The description dies with its last fd. */
+static inline void lucas_fd_release_cursor(lucas_state_t *st, lucas_fd_t *e)
+{
+    if (!st || !e) return;
+    if (e->ofd1 != 0 && e->ofd1 <= LUCAS_MAX_FDS &&
+        st->ofd_refs[e->ofd1 - 1] > 0)
+        st->ofd_refs[e->ofd1 - 1]--;
+    e->ofd1 = 0;   /* a reused slot starts fresh, not stuck on the private path */
+}
+
 #endif /* SOTOS_LUCAS_STATE_H */

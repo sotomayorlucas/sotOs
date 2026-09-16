@@ -539,7 +539,7 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
         int rc = e->mount->ops->truncate(e->mount->backend_state, e->handle,
                                          (int64_t)length);
         lucas_set_current_caller(NULL);
-        if (rc == 0 && (int64_t)length >= 0) e->cursor = 0;  /* O_TRUNC resets cursor */
+        if (rc == 0 && (int64_t)length >= 0) *lucas_fd_cursor(st, e) = 0;  /* O_TRUNC resets cursor */
         printf("[l11-ftruncate] fd=%lu length=%lu · backend truncate rc=%d\n",
                (unsigned long)fd, (unsigned long)length, rc);
         return (rc < 0) ? (int64_t)rc : 0;

@@ -405,7 +405,7 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
     }
 
     /* Resolve the read offset + whether to write it back. */
-    int64_t cursor   = ein->cursor;
+    int64_t cursor   = *lucas_fd_cursor(st, ein);
     int     have_off = 0;
     if (offset_vaddr) {
         int64_t off = 0;
@@ -449,9 +449,9 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
         } else {
             int64_t w = eout->mount->ops->write(eout->mount->backend_state,
                                                 eout->handle, sf_buf,
-                                                (size_t)r, eout->cursor);
+                                                (size_t)r, *lucas_fd_cursor(st, eout));
             if (w <= 0) break;
-            eout->cursor += w;
+            *lucas_fd_cursor(st, eout) += w;
             if (w < r) { cursor += w; total += w; break; }
         }
         cursor += r;
@@ -465,7 +465,7 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
                                      &cursor, sizeof(cursor)) != 0)
                 return -(int64_t)LX_EFAULT;
         } else {
-            ein->cursor = cursor;
+            *lucas_fd_cursor(st, ein) = cursor;
         }
         anomaly_on_write(st, fd_out, (uint64_t)total);
     }
@@ -577,9 +577,9 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                     }
                     int64_t w = e->mount->ops->write(e->mount->backend_state,
                                                      e->handle, wbounce, want,
-                                                     e->cursor);
+                                                     *lucas_fd_cursor(st, e));
                     if (w < 0) { ret = (total > 0) ? (int64_t)total : w; break; }
-                    e->cursor += w;
+                    *lucas_fd_cursor(st, e) += w;
                     total     += (size_t)w;
                     ret        = (int64_t)total;
                     if ((size_t)w < want) break;   /* genuine backend short write */
@@ -903,7 +903,7 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                     lucas_set_current_caller(st);
                     int64_t got = e->mount->ops->read(e->mount->backend_state,
                                                        e->handle, bounce, want,
-                                                       e->cursor);
+                                                       *lucas_fd_cursor(st, e));
                     lucas_set_current_caller(NULL);
                     if (got < 0) { rc = (total > 0) ? (int64_t)total : got; goto out; }
                     if (got == 0) break;                       /* EOF */
@@ -912,7 +912,7 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                         rc = -(int64_t)LX_EFAULT;
                         goto out;
                     }
-                    e->cursor += got;
+                    *lucas_fd_cursor(st, e) += got;
                     total     += (size_t)got;
                     if ((size_t)got < want) break;             /* short read · EOF */
                 }
@@ -1655,11 +1655,25 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
             }
             e->mount  = NULL;
             e->handle = NULL;
-            e->cursor = 0;
+            lucas_fd_release_cursor(st, e); e->cursor = 0;  /* release, then zero the
+             * PRIVATE field · calling lucas_fd_cursor() here would allocate a
+             * fresh description just to write 0 into it, leaking one per close
+             * until the table is full — after which every read/write pays a
+             * full-table scan before falling back. */
             e->kind   = LUCAS_FD_INVALID;
             /* OBSD-ε OMALLOC · junk on free. */
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return (int64_t)rc;
+        case LUCAS_FD_EVENTFD:
+            /* An eventfd has no backend handle, so it must be closed HERE: the
+             * fall-through below ends in `if (!e->mount) return -EBADF`, and a
+             * close() that reports EBADF makes any RAII wrapper abort on
+             * destruction — which is exactly how the first version of this
+             * failed, with the test body itself passing. */
+            lucas_fd_release_cursor(st, e);
+            e->kind = LUCAS_FD_INVALID;
+            memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
+            return 0;
         case LUCAS_FD_SOCKET:
             lucas_socket_close_conn(st, fd);   /* N1 · δ-2 · release the real TCP conn */
             {                                  /* WINE-M1 · AF_UNIX rendezvous teardown */
@@ -1687,7 +1701,11 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     }
     e->mount  = NULL;
     e->handle = NULL;
-    e->cursor = 0;
+    lucas_fd_release_cursor(st, e); e->cursor = 0;  /* release, then zero the
+             * PRIVATE field · calling lucas_fd_cursor() here would allocate a
+             * fresh description just to write 0 into it, leaking one per close
+             * until the table is full — after which every read/write pays a
+             * full-table scan before falling back. */
     /* OBSD-ε OMALLOC · junk on free. */
     memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
     return (int64_t)rc;
@@ -2332,7 +2350,7 @@ int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr
 
     int64_t got = e->mount->ops->getdents(e->mount->backend_state,
                                            e->handle, local,
-                                           local_count, &e->cursor);
+                                           local_count, lucas_fd_cursor(st, e));
     if (got < 0) return got;
     if (got == 0) return 0;
 
@@ -3098,6 +3116,17 @@ int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
          * the pre-existing behaviour); the close-dangles-newfd risk remains only
          * in that exhausted-pool corner. */
     }
+    /* FD_CLOEXEC is a property of the DESCRIPTOR, not of the open file, and
+     * dup() never carries it over — that is the one flag a dup is defined to
+     * drop.  The struct copy above brought it across, so a descriptor dup'd
+     * from a cloexec one would vanish across execve and take the redirection
+     * with it.  dup3() re-sets it below when asked.  (gVisor:
+     * DupTest.DupClearsCloExec.) */
+    #ifndef LX_O_CLOEXEC
+    #define LX_O_CLOEXEC 02000000
+    #endif
+    dst->flags &= ~LX_O_CLOEXEC;
+
     printf("[lucas] dup2(oldfd=%lu, newfd=%lu) · kind=%d\n",
            (unsigned long)oldfd, (unsigned long)newfd, (int)dst->kind);
     return (int64_t)newfd;
@@ -3105,9 +3134,18 @@ int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
 
 int64_t lucas_sys_dup3(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
                        uint64_t flags, uint64_t _3, uint64_t _4, uint64_t _5) {
-    (void)flags; (void)_3; (void)_4; (void)_5;
+    (void)_3; (void)_4; (void)_5;
+    /* dup3 differs from dup2 in exactly two ways, and `flags` was being
+     * discarded, so BOTH were wrong: it rejects oldfd == newfd (below), and
+     * O_CLOEXEC is the only flag it accepts — anything else is EINVAL, not
+     * ignored.  (gVisor: DupTest.Dup3.) */
     if (oldfd == newfd) return -(int64_t)LX_EINVAL;
-    return lucas_sys_dup2(st, oldfd, newfd, 0, 0, 0, 0);
+    if (flags & ~(uint64_t)LX_O_CLOEXEC) return -(int64_t)LX_EINVAL;
+
+    int64_t rc = lucas_sys_dup2(st, oldfd, newfd, 0, 0, 0, 0);
+    if (rc < 0) return rc;
+    if (flags & LX_O_CLOEXEC) st->fds[newfd].flags |= LX_O_CLOEXEC;
+    return rc;
 }
 
 /* === U1 · MS-M1 · tar-metadata syscalls ===================================
