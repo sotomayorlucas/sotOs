@@ -3121,14 +3121,51 @@ int64_t lucas_sys_dup3(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
  * would mask a real bug (tar archives containing /dev nodes).
  */
 
+/* fchmod(fd, mode) · syscall 91.
+ *
+ * Was a no-op that returned 0 with the comment "sotFS doesn't track perms".
+ * It does now (see sotfs_dac_check / lucas_sotfs_chmod), so this has to act,
+ * and it has to REFUSE the cases Linux refuses — gVisor checks both:
+ *   FchmodBadF                 fchmod(-1)          → EBADF
+ *   FchmodFileSucceeds         fchmod then reopen  → EACCES on the reopen
+ *   FchmodFileToNoPermissions  fchmod(fd, 0)       → mode 0 really sticks
+ * Returning 0 for a bad descriptor is worse than not implementing it: the
+ * caller believes a permission change happened that never did. */
 int64_t lucas_sys_fchmod(lucas_state_t *st, uint64_t a0, uint64_t a1,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     int fd = (int)a0;
     unsigned int mode = (unsigned int)a1;
-    printf("[lucas] fchmod fd=%d mode=0%o (no-op · sotFS doesn't track perms)\n",
-           fd, mode);
-    return 0;  /* accept silently · let tar proceed */
+
+    /* LUCAS_FD_INVALID (0) is the "this slot is not an open fd" sentinel. */
+    if (fd < 0 || fd >= LUCAS_MAX_FDS || st->fds[fd].kind == LUCAS_FD_INVALID) {
+        printf("[lucas] fchmod fd=%d → EBADF\n", fd);
+        return -(int64_t)LX_EBADF;
+    }
+    /* No path recorded means the descriptor is not a filesystem object we can
+     * name (dev node, socket, pipe).  Linux gives those their own errors; the
+     * honest answer here is EBADF rather than a silent success. */
+    if (st->fds[fd].fd_path[0] == '\0') {
+        printf("[lucas] fchmod fd=%d (no path · not a named file) → EBADF\n", fd);
+        return -(int64_t)LX_EBADF;
+    }
+    /* O_PATH names a location, not an open file · metadata changes need a real
+     * open.  Linux is explicit that fchmod on such a descriptor is EBADF, and
+     * bionic works around it by falling back to chmod() — which is exactly the
+     * behaviour gVisor's FchmodFileWithOpath calls syscall() directly to test. */
+    if (fd_is_opath(&st->fds[fd])) {
+        printf("[lucas] fchmod fd=%d (O_PATH) → EBADF\n", fd);
+        return -(int64_t)LX_EBADF;
+    }
+    { extern int lucas_sotfs_chmod(const char *p, uint32_t m);
+      int rc = lucas_sotfs_chmod(st->fds[fd].fd_path, (uint32_t)mode);
+      printf("[lucas] fchmod fd=%d %s mode=0%o rc=%d\n",
+             fd, st->fds[fd].fd_path, mode, rc);
+      /* A path outside the sotfs graph (persona/read-only layers) stays a
+       * deception no-op, exactly as before this became real. */
+      (void)rc;
+    }
+    return 0;
 }
 
 int64_t lucas_sys_fchown(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t a2,

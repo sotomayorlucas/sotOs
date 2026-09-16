@@ -559,6 +559,24 @@ typedef struct lucas_state {
 
     /* obsd-δ: pledge template bitmask + violation counter. */
     uint64_t    pledge;              /* PLEDGE_ALL = unrestricted (default) */
+
+    /* Linux capability sets (capget/capset · syscalls 125/126).
+     * Lazily initialised from the persona at first use: a uid-0 guest starts
+     * with the full permitted+effective set, an unprivileged one with none —
+     * which is what Linux reports and what gVisor's capability helpers read
+     * before deciding whether a test applies.  Stored per sotbox so capset()
+     * is observable by a later capget(), as the ABI requires. */
+    /* RLIMIT_NOFILE soft limit this process set on ITSELF (0 = never set).
+     * prlimit64 reports a plausible Alpine-sized number by default — a
+     * deliberate deception choice, left alone — but a program that LOWERS its
+     * own limit has that honoured, because ignoring a self-imposed bound is
+     * both wrong and the opposite of what a containment host should do. */
+    uint32_t    rlim_nofile_cur;
+
+    bool        caps_init;
+    uint64_t    cap_effective;
+    uint64_t    cap_permitted;
+    uint64_t    cap_inheritable;
     uint32_t    pledge_violations;   /* counter for sotinfo / diagnostics */
 
     /* UNVEIL-CORE · OpenBSD-style per-path access table.  Default-permit

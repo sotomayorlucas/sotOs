@@ -53,6 +53,12 @@
 #define LX_SYS_getrlimit     97
 #define LX_SYS_sysinfo       99
 #define LX_SYS_gettimeofday  96
+/* Linux capability sets · gVisor's suite reads these before deciding whether a
+ * privileged test applies, so an ENOSYS here does not fail one case: it aborts
+ * the harness and takes the rest of the run with it. */
+#define LX_SYS_capget        125
+#define LX_SYS_capset        126
+
 #define LX_SYS_getuid        102
 #define LX_SYS_getgid        104
 #define LX_SYS_setuid        105

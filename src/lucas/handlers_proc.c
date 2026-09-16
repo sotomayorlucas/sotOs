@@ -1273,6 +1273,151 @@ static int proc_exe_is_wine(const lucas_state_t *st) {
 int lucas_persona_uid0(lucas_state_t *st) {
     return (st->trusted || st->euid_root || proc_exe_is_wine(st) || st->cow_session != 0) ? 1 : 0;
 }
+/* ------------------------------------------------------------------ *
+ * capget / capset · syscalls 125 / 126
+ *
+ * Added under TDD from gVisor's suite: ChmodTest's AutoCapability calls
+ * capget() before deciding whether a privileged case applies.  ENOSYS there
+ * did not just fail that case — the harness CHECK-failed, called abort(), and
+ * took the whole run with it, so every later test reported "absent" rather
+ * than pass or fail.  A missing predicate syscall is expensive out of all
+ * proportion to its size.
+ *
+ * Shape (include/uapi/linux/capability.h):
+ *   struct __user_cap_header_struct { __u32 version; int pid; }
+ *   struct __user_cap_data_struct   { __u32 effective, permitted, inheritable; }
+ * VERSION_3 uses TWO data structs: index 0 holds bits 0..31, index 1 bits
+ * 32..63.  VERSION_1 uses one.  Linux's own contract on a bad version is
+ * specific and testable: write the PREFERRED version back into the header and
+ * return EINVAL, so the caller can retry.  That is reproduced here.
+ * ------------------------------------------------------------------ */
+#define LX_CAP_VERSION_1  0x19980330u
+#define LX_CAP_VERSION_2  0x20071026u
+#define LX_CAP_VERSION_3  0x20080522u
+#define LX_CAP_LAST_CAP   40                       /* CAP_CHECKPOINT_RESTORE */
+#define LX_CAP_FULL_SET   ((1ULL << (LX_CAP_LAST_CAP + 1)) - 1)
+
+struct lx_cap_header { uint32_t version; int32_t pid; };
+struct lx_cap_data   { uint32_t effective, permitted, inheritable; };
+
+/* A sotbox inherits its starting set from its persona, once, on first use:
+ * uid 0 carries the full permitted+effective set exactly as Linux root does,
+ * anything else carries none.  Deferred rather than done at spawn because the
+ * persona itself can still change (setuid) before the first capability call. */
+static void lucas_caps_init_once(lucas_state_t *st) {
+    if (st->caps_init) return;
+    st->caps_init = true;
+    if (lucas_persona_uid0(st)) {
+        st->cap_effective = st->cap_permitted = LX_CAP_FULL_SET;
+    } else {
+        st->cap_effective = st->cap_permitted = 0;
+    }
+    st->cap_inheritable = 0;
+}
+
+int64_t lucas_sys_capget(lucas_state_t *st,
+                         uint64_t a0, uint64_t a1, uint64_t _a2,
+                         uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    struct lx_cap_header hdr;
+    if (a0 == 0) return -(int64_t)LX_EFAULT;
+    if (lucas_copy_from_client(st, (uintptr_t)a0, &hdr, sizeof(hdr)) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    if (hdr.version != LX_CAP_VERSION_1 &&
+        hdr.version != LX_CAP_VERSION_2 &&
+        hdr.version != LX_CAP_VERSION_3) {
+        /* Linux writes the preferred version back and fails with EINVAL. */
+        hdr.version = LX_CAP_VERSION_3;
+        (void)lucas_copy_to_client(st, (uintptr_t)a0, &hdr, sizeof(hdr));
+        return -(int64_t)LX_EINVAL;
+    }
+    /* pid 0 means "me".  Querying another process is legal on Linux but has no
+     * meaning for a contained sotbox, and answering for a neighbour would be a
+     * capability leak across the boundary this OS exists to keep: refuse. */
+    if (hdr.pid != 0 && (uint32_t)hdr.pid != st->synthetic_pid)
+        return -(int64_t)LX_EPERM;
+
+    lucas_caps_init_once(st);
+
+    /* A NULL data pointer with a VALID version is how userspace probes which
+     * version the kernel speaks: the header is updated and the call succeeds. */
+    if (a1 == 0) return 0;
+
+    struct lx_cap_data data[2];
+    memset(data, 0, sizeof(data));
+    data[0].effective   = (uint32_t)(st->cap_effective   & 0xffffffffu);
+    data[0].permitted   = (uint32_t)(st->cap_permitted   & 0xffffffffu);
+    data[0].inheritable = (uint32_t)(st->cap_inheritable & 0xffffffffu);
+    size_t n = sizeof(data[0]);
+    if (hdr.version != LX_CAP_VERSION_1) {
+        data[1].effective   = (uint32_t)(st->cap_effective   >> 32);
+        data[1].permitted   = (uint32_t)(st->cap_permitted   >> 32);
+        data[1].inheritable = (uint32_t)(st->cap_inheritable >> 32);
+        n = sizeof(data);
+    }
+    if (lucas_copy_to_client(st, (uintptr_t)a1, data, n) != 0)
+        return -(int64_t)LX_EFAULT;
+    printf("[lucas] capget pid=%d ver=0x%x eff=0x%llx perm=0x%llx\n",
+           st->synthetic_pid, hdr.version,
+           (unsigned long long)st->cap_effective,
+           (unsigned long long)st->cap_permitted);
+    return 0;
+}
+
+int64_t lucas_sys_capset(lucas_state_t *st,
+                         uint64_t a0, uint64_t a1, uint64_t _a2,
+                         uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    struct lx_cap_header hdr;
+    if (a0 == 0 || a1 == 0) return -(int64_t)LX_EFAULT;
+    if (lucas_copy_from_client(st, (uintptr_t)a0, &hdr, sizeof(hdr)) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    if (hdr.version != LX_CAP_VERSION_1 &&
+        hdr.version != LX_CAP_VERSION_2 &&
+        hdr.version != LX_CAP_VERSION_3) {
+        hdr.version = LX_CAP_VERSION_3;
+        (void)lucas_copy_to_client(st, (uintptr_t)a0, &hdr, sizeof(hdr));
+        return -(int64_t)LX_EINVAL;
+    }
+    /* capset() can only ever change the CALLER's own sets.  Linux returns
+     * EPERM for anything else; there is no "set another process's caps". */
+    if (hdr.pid != 0 && (uint32_t)hdr.pid != st->synthetic_pid)
+        return -(int64_t)LX_EPERM;
+
+    lucas_caps_init_once(st);
+
+    struct lx_cap_data data[2];
+    memset(data, 0, sizeof(data));
+    size_t n = (hdr.version == LX_CAP_VERSION_1) ? sizeof(data[0]) : sizeof(data);
+    if (lucas_copy_from_client(st, (uintptr_t)a1, data, n) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    uint64_t eff  = data[0].effective;
+    uint64_t perm = data[0].permitted;
+    uint64_t inh  = data[0].inheritable;
+    if (hdr.version != LX_CAP_VERSION_1) {
+        eff  |= (uint64_t)data[1].effective   << 32;
+        perm |= (uint64_t)data[1].permitted   << 32;
+        inh  |= (uint64_t)data[1].inheritable << 32;
+    }
+    eff &= LX_CAP_FULL_SET; perm &= LX_CAP_FULL_SET; inh &= LX_CAP_FULL_SET;
+
+    /* The two invariants Linux enforces, and the reason DropPermittedCapability
+     * drops EFFECTIVE alongside PERMITTED: the new permitted set may not gain
+     * bits the old one lacked, and effective must stay a subset of permitted. */
+    if (perm & ~st->cap_permitted) return -(int64_t)LX_EPERM;
+    if (eff  & ~perm)              return -(int64_t)LX_EPERM;
+
+    st->cap_effective   = eff;
+    st->cap_permitted   = perm;
+    st->cap_inheritable = inh;
+    printf("[lucas] capset pid=%d eff=0x%llx perm=0x%llx\n",
+           st->synthetic_pid, (unsigned long long)eff, (unsigned long long)perm);
+    return 0;
+}
+
 int64_t lucas_sys_getuid(lucas_state_t *st,
                           uint64_t _a0, uint64_t _a1, uint64_t _a2,
                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
@@ -1353,6 +1498,22 @@ int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
 #define LX_SIGKILL  9
 #define LX_SIGTERM 15
 #define LX_SIGPIPE 13
+/* Signals whose DEFAULT action on Linux is "terminate the process".  Missing
+ * these is not a cosmetic gap: glibc's abort() resets the handler to SIG_DFL
+ * and re-raises, so if the raise RETURNS, abort() falls through to its
+ * "unreachable" guard — a `hlt`, which is privileged.  The guest then faults
+ * on that instruction forever until the fault cap suspends it.  Observed with
+ * gVisor's suite, where every CHECK failure aborts: one failed assertion
+ * turned into a fault loop that truncated the rest of the run, so cases after
+ * it reported neither pass nor fail. */
+#define LX_SIGQUIT  3
+#define LX_SIGILL   4
+#define LX_SIGTRAP  5
+#define LX_SIGABRT  6
+#define LX_SIGBUS   7
+#define LX_SIGFPE   8
+#define LX_SIGSEGV 11
+#define LX_SIGSYS  31
 #define LX_SIGCHLD 17
 
 int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
@@ -1397,7 +1558,16 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
     switch (signo) {
         case LX_SIGKILL:
         case LX_SIGTERM:
-        case LX_SIGINT: {
+        case LX_SIGINT:
+        /* Default action = terminate.  See the note by the defines above. */
+        case LX_SIGQUIT:
+        case LX_SIGILL:
+        case LX_SIGTRAP:
+        case LX_SIGABRT:
+        case LX_SIGBUS:
+        case LX_SIGFPE:
+        case LX_SIGSEGV:
+        case LX_SIGSYS: {
             /* Default action: terminate. Suspend the TCB and mark
              * the sotBox as exited with code 128+signo. */
             seL4_TCB_Suspend(target->client_tcb);

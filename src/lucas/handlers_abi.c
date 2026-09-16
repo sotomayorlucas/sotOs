@@ -324,8 +324,15 @@ int64_t lucas_sys_chmod(lucas_state_t *st, uint64_t path_v, uint64_t mode,
     int e = abi_path(st, path_v, path, sizeof(path));
     if (e) return e;
     /* chmod +x on a dropped payload is a strong attacker tell · log loudly. */
-    printf("[abi] chmod %s mode=0%o%s (accepted)\n", path, (unsigned)mode,
+    printf("[abi] chmod %s mode=0%o%s\n", path, (unsigned)mode,
            (mode & 0111) ? " [+x EXECUTABLE]" : "");
+    /* PERSIST it.  This was accept-only — logged, returned 0, stored nothing —
+     * so open() had no mode to enforce and a file chmod'ed to 0466 still
+     * opened O_RDWR (gVisor ChmodTest.ChmodFileSucceeds).  A missing path is
+     * not an error here: chmod on the read-only persona layers is still a
+     * deception no-op, exactly as before. */
+    { extern int lucas_sotfs_chmod(const char *p, uint32_t m);
+      (void)lucas_sotfs_chmod(path, (uint32_t)mode); }
     return 0;
 }
 

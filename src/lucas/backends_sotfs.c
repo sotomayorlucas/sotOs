@@ -787,6 +787,111 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
     return w;
 }
 
+/* ── DAC · discretionary access control on an existing inode ──────────── *
+ *
+ * Added under TDD from gVisor's ChmodTest.ChmodFileSucceeds: the test drops
+ * CAP_DAC_OVERRIDE, chmods a file to 0466 (owner r--) and expects
+ * open(O_RDWR) to fail with EACCES.  sotOs handed back a descriptor, because
+ * chmod was accept-only and open never looked at a mode bit.
+ *
+ * The check follows Linux's order, and the FIRST rule is what makes this safe
+ * to add to a running system: CAP_DAC_OVERRIDE bypasses the mode bits
+ * entirely, which is exactly what root does.  Every existing sotOs workload is
+ * a uid-0 guest that still holds that capability, so none of them change
+ * behaviour — only a caller that has deliberately dropped it, which today
+ * means the test suite, starts getting the enforcement it asks for.
+ *
+ * Owner triad only.  sotfs inodes carry a mode but no uid/gid, so "the caller
+ * is the owner" is the assumption; for a single-persona guest creating its own
+ * files that is also the truth.  Group/other enforcement needs an owner field
+ * first and is deliberately not faked here.
+ *
+ * Returns 0 to allow, -13 (EACCES) to deny. */
+#define LX_CAP_DAC_OVERRIDE  1
+#define LX_CAP_DAC_READ_SEARCH  2   /* bypasses directory search checks */
+
+static int sotfs_dac_check(const sotfs_inode_t *ino, int flags, const char *path)
+{
+    lucas_state_t *caller = lucas_get_current_caller();
+    if (!caller) return 0;                       /* internal/bootstrap path */
+    if (!caller->caps_init) return 0;            /* never touched caps → root-like */
+    if (caller->cap_effective & (1ULL << LX_CAP_DAC_OVERRIDE)) return 0;
+
+    int acc = flags & 3;                         /* O_ACCMODE */
+    int want_read  = (acc == 0 /*O_RDONLY*/ || acc == 2 /*O_RDWR*/);
+    int want_write = (acc == 1 /*O_WRONLY*/ || acc == 2 /*O_RDWR*/);
+
+    if (want_read  && !(ino->mode & 0400)) goto deny;
+    if (want_write && !(ino->mode & 0200)) goto deny;
+    return 0;
+deny:
+    printf("[dac] pid=%d DENY open %s mode=0%o kind=%d acc=%d (CAP_DAC_OVERRIDE dropped) → EACCES\n",
+           caller->synthetic_pid, path ? path : "?",
+           (unsigned)(ino->mode & 07777), (int)ino->kind, acc);
+    return -13;
+}
+
+static sotfs_inode_t *sotfs_inode_by_id(int id);
+
+/* Inode IDs are 1-BASED: sotfs_alloc_inode sets id = slot + 1, and graph.c's
+ * _inode_slot maps back with id - 1.  Indexing g_sotfs.inodes[] by the id reads
+ * the inode AFTER the one meant — which is how a DAC check on "/" reported
+ * kind=FREE mode=0, and how a chmod appeared to work while writing the mode
+ * onto a neighbouring inode.  One helper, used by both, so the mapping is
+ * stated once. */
+static sotfs_inode_t *sotfs_inode_by_id(int id)
+{
+    if (id <= 0 || id > SOTFS_MAX_INODES) return NULL;
+    sotfs_inode_t *ino = &g_sotfs.inodes[id - 1];
+    return (ino->id == id) ? ino : NULL;
+}
+
+/* Search (traverse) permission on the directory that would CONTAIN `path`.
+ *
+ * Linux checks this BEFORE it reports whether the leaf exists, and the order
+ * matters twice over.  It is the documented errno — open() of a missing name
+ * inside an unsearchable directory is EACCES, not ENOENT (gVisor:
+ * ChmodTest.ChmodDirSucceeds) — and it is also what stops errno from leaking
+ * existence.  Answering ENOENT first tells a caller with no right to look that
+ * the name is absent, which on a deception host is exactly the kind of oracle
+ * the whole design exists to deny.
+ *
+ * Returns 0 to allow, -13 (EACCES) to deny. */
+static int sotfs_dac_search_parent(int root, const char *path)
+{
+    lucas_state_t *caller = lucas_get_current_caller();
+    if (!caller || !caller->caps_init) return 0;
+    if (caller->cap_effective & ((1ULL << LX_CAP_DAC_OVERRIDE) |
+                                 (1ULL << LX_CAP_DAC_READ_SEARCH))) return 0;
+
+    char parent_path[256];
+    const char *leaf = NULL;
+    if (split_path(path, parent_path, &leaf) != 0) return 0;
+    int pid_ = sotfs_resolve_path_from(&g_sotfs, root, parent_path);
+    const sotfs_inode_t *dir = sotfs_inode_by_id(pid_);
+    if (!dir || dir->kind != SOTFS_KIND_DIR) return 0;
+    if (dir->mode & 0100) return 0;              /* owner execute = search */
+
+    printf("[dac] pid=%d DENY search %s mode=0%o → EACCES\n",
+           caller->synthetic_pid, parent_path, (unsigned)(dir->mode & 07777));
+    return -13;
+}
+
+/* Persist a mode onto an existing inode.  chmod/fchmodat were accept-only
+ * (they logged and returned 0), so nothing could ever enforce a permission
+ * that had just been set.  The file-type bits are preserved: callers pass
+ * permission bits and Linux keeps S_IFMT untouched. */
+int lucas_sotfs_chmod(const char *path, uint32_t mode)
+{
+    lazy_init();
+    const char *fs_path = strip_tmp_prefix(path);
+    int id = sotfs_resolve_path_from(&g_sotfs, g_sotfs.root_id, fs_path);
+    sotfs_inode_t *ino = sotfs_inode_by_id(id);
+    if (!ino) return -2;                         /* -ENOENT */
+    ino->mode = (ino->mode & ~07777u) | (mode & 07777u);
+    return 0;
+}
+
 /* ── op_open ──────────────────────────────────────────────────────────── */
 
 static int op_open(void *backend, const char *path, int flags, uint32_t mode,
@@ -797,6 +902,23 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
     int root = backend_root(backend);
 
     int inode_id = sotfs_resolve_path_from(&g_sotfs, root, path);
+
+    /* DAC · only for a file that ALREADY exists.  A create has nothing to check
+     * against yet (Linux checks the parent directory, which needs owner fields
+     * sotfs does not carry).  O_CREAT on an existing file still gets checked —
+     * that is what Linux does, and it is the case the suite exercises. */
+    if (inode_id > 0) {
+        const sotfs_inode_t *ino = sotfs_inode_by_id(inode_id);
+        if (ino) {
+            int dac = sotfs_dac_check(ino, flags, path);
+            if (dac != 0) return dac;
+        }
+    } else {
+        /* Not found · the containing directory's SEARCH bit is checked before
+         * ENOENT is reported.  See sotfs_dac_search_parent. */
+        int dac = sotfs_dac_search_parent(root, path);
+        if (dac != 0) return dac;
+    }
 
     if (inode_id == 0) {
         /* Linux O_CREAT is 0x40 (64) on x86_64. */
