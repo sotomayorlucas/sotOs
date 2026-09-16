@@ -13,6 +13,19 @@
  *
  * The loop exits when sotbox_alive_count() reaches 0 (all sotBoxes have
  * called exit/exit_group and been freed from the slot table).
+ *
+ * SESSION OWNER · alive_count==0 is the wrong condition for a client that
+ * deliberately leaves a resident helper behind.  Wine is the case that forced
+ * this: `wine hello_crt.exe` spawns the loader AND wineserver, the loader runs
+ * the PE and exits, and wineserver — being a daemon — parks in epoll forever.
+ * alive_count therefore never reaches 0, the handler's post-loop seL4_Reply
+ * never runs, and the operator console never gets its prompt back: measured as
+ * a dead console for the rest of the boot, with the guest silent except for
+ * `[epoll] PARK pid=<wineserver>`.  orch_fault_loop_set_owner_pid() lets such a
+ * handler name the process whose exit ENDS the session; when that pid is gone
+ * the loop reaps whatever the session left resident and returns through the
+ * natural alive_count==0 door.  Opt-in: armed for exactly one loop and cleared
+ * on the way out, so every other caller keeps the old behaviour.
  */
 
 #include <orch/sotbox.h>
@@ -75,11 +88,93 @@ extern int       g_sotctl_op;
 extern uint32_t  g_sotctl_arg;
 extern bool      g_ssh_shell_active;   /* gate: poll shell_ep only during a live SSH session */
 
+/* SESSION OWNER · 0 = disabled (the historic alive_count==0 behaviour). */
+static int g_fl_owner_pid    = 0;
+static int g_fl_owner_slot   = -1;
+static int g_fl_owner_exited = 0;   /* set from the reap path · see fl_owner_gone */
+
+void orch_fault_loop_set_owner_pid(int pid) {
+    g_fl_owner_pid    = pid;
+    g_fl_owner_slot   = (pid > 0) ? pid - 1 : -1;   /* synthetic_pid IS slot+1 */
+    g_fl_owner_exited = 0;
+}
+
+/* True once the armed owner is gone.
+ *
+ * NOT by scanning for the pid.  synthetic_pid is DEFINED as slot+1
+ * (src/orch/spawn.c, src/orch/fork.c), so it is recycled the instant the slot
+ * is freed — identifying a process by it is the same defect this file's
+ * sibling fix calls out in handlers_net.c.  If the owner exited and the
+ * session's own next process landed in the freed slot, a pid scan would see
+ * "owner still alive" and the loop would block on alive_count==0 exactly as
+ * before the fix.  So the reap path below STAMPS g_fl_owner_exited when it
+ * reaps the armed slot; that is an event, not an identity, and no recycling
+ * can forge it.  The slot scan stays only as a fallback for an owner reaped
+ * through some other path, where it can be wrong in the safe direction. */
+static int fl_owner_gone(void) {
+    if (g_fl_owner_pid == 0) return 0;
+    if (g_fl_owner_exited)   return 1;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; i++) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (st && st->synthetic_pid == g_fl_owner_pid) return 0;
+    }
+    return 1;
+}
+
+/* Called from the reap path with the box being freed. */
+static void fl_note_reap(lucas_state_t *st) {
+    if (g_fl_owner_pid == 0 || !st) return;
+    if (st->slot_index == g_fl_owner_slot && st->synthetic_pid == g_fl_owner_pid)
+        g_fl_owner_exited = 1;
+}
+
+/* Tear down every sotBox the finished session left resident, using the SAME
+ * teardown the F12 path uses (record_exit → drop reply cap → destroy → free →
+ * release fork storage).  That drives alive_count to 0, so the caller's loop
+ * ends through its natural condition — the door whose post-loop seL4_Reply
+ * actually reaches sotShell.
+ *
+ * SCOPE · this reaps every live box, not a descendant subtree, because the
+ * session's residents are not reliably children of the owner (wineserver is
+ * spawned beside the loader, not under it, so a ppid walk would miss exactly
+ * the process this exists to collect).  That is only safe because orch
+ * dispatches these handlers SERIALLY from main() — nothing unrelated holds a
+ * slot while one is armed.  Whoever makes handler dispatch concurrent has to
+ * revisit this, and the arming call is the place to look.
+ *
+ * The exit code is 137 (128+SIGKILL), not 0: these processes were killed at
+ * session end, and recording a clean exit for a killed process would put a
+ * lie in the zombie table that a later wait4 would read back. */
+static void fl_reap_session_remnants(void) {
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; i++) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st) continue;
+        printf("[orch] session owner pid=%d gone · reaping resident slot=%d pid=%d (code=137)\n",
+               g_fl_owner_pid, st->slot_index, st->synthetic_pid);
+        int slot = st->slot_index;
+        sotbox_record_exit(st->synthetic_pid, 137);
+        sotbox_drop_waiting_reply_cap(st);
+        sotbox_destroy(slot);
+        sotbox_free_slot(slot);
+        sotbox_fork_release_storage(st);
+    }
+    g_fl_owner_pid    = 0;
+    g_fl_owner_slot   = -1;
+    g_fl_owner_exited = 0;
+}
+
 void orch_fault_loop(seL4_CPtr shared_ep) {
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
            (unsigned long)shared_ep, sotbox_alive_count());
 
     while (sotbox_alive_count() > 0) {
+        /* Checked at the TOP, before the idle/fault split: the owner exits
+         * inside a fault iteration (result==1 reaps it), so by the time we get
+         * here alive_count is still >0 for the resident daemon only. */
+        if (fl_owner_gone()) {
+            fl_reap_session_remnants();
+            continue;   /* alive_count==0 next check → natural return */
+        }
         /* HARDENING · service the inbound deception path + the stuck-conn reaper on
          * EVERY iteration, not only in the badge==0 idle branch below: a sotbox faulting
          * in a tight loop keeps badge!=0 and would otherwise starve :443/:80 responses
@@ -218,6 +313,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * parent via SaveCaller before returning); we call
              * sotbox_record_exit here for the normal exit path so the zombie
              * is visible to future wait4 calls (quick-path reap). */
+            fl_note_reap(st);   /* stamp BEFORE the slot is freed and the pid recycled */
             int pid  = st->synthetic_pid;
             int code = st->exit_code;
             int slot = st->slot_index;
@@ -292,5 +388,9 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
         }
     }
 
+    /* armed for one loop only · never leaks to the next handler */
+    g_fl_owner_pid    = 0;
+    g_fl_owner_slot   = -1;
+    g_fl_owner_exited = 0;
     printf("[orch] orch_fault_loop: all sotBoxes exited\n");
 }

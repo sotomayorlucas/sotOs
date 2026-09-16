@@ -56,6 +56,13 @@ int             sotbox_alive_count(void);
  * Blocks until all sotBoxes have exited. */
 void            orch_fault_loop(seL4_CPtr shared_ep);
 
+/* SESSION OWNER · arm the NEXT orch_fault_loop to end when `pid` exits, reaping
+ * whatever the session left resident, instead of waiting for alive_count==0.
+ * For handlers whose client intentionally leaves a daemon behind (Wine's
+ * wineserver), where alive_count==0 never happens and the console never comes
+ * back.  Armed for one loop; cleared on exit.  pid=0 disables. */
+void            orch_fault_loop_set_owner_pid(int pid);
+
 /* L3b-T2: called by lucas_sys_exit_group to unblock a waiting parent.
  * Returns 1 if a waiter was found and woken, 0 otherwise. */
 int             sotbox_try_wakeup_waiter(int exited_pid, int exit_code);

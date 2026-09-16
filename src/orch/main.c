@@ -2488,6 +2488,14 @@ static void orch_handle_wine(int baked)
 
     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 
+    /* The wine LOADER owns this session.  It runs the PE and exits; wineserver
+     * is a daemon and parks in epoll forever, so alive_count never reaches 0 on
+     * its own and this handler would never return — the operator console stayed
+     * dead for the rest of the boot (measured: every beat after `wine-crt` in
+     * `just demo-auto full` was typed into a console that never came back).
+     * Naming the loader as the owner ends the loop at ITS exit and reaps
+     * wineserver with it. */
+    orch_fault_loop_set_owner_pid(g_validate_st[p].synthetic_pid);
     orch_fault_loop(orch_get_fault_ep());
     printf("[wine] handler DONE alive=%d\n", sotbox_alive_count());
 
