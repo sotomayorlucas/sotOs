@@ -584,3 +584,1245 @@ pool threads). exit/clone are core paths, so this was run, not assumed.
   access-mode check, plus negative and overflowing offsets.
 - `TruncateTest.FtruncateDir` · `unshare` (272) · blocking eventfd reads.
 - `EventfdTest.NotifyNonZero` needs epoll edge-triggered wakeups from a thread.
+
+
+---
+
+# Round 7 · 2026-09-16 · closing the access-mode family, and widening the net
+
+## Access mode and offsets
+
+A descriptor used in a direction it was not opened for did the I/O anyway.
+Linux answers `EBADF` for read/write/pread/pwrite — and, inconsistently but
+documentedly, `EINVAL` for `ftruncate`.  Both are now honoured exactly, because
+a suite that checks exact errno values is the entire reason this oracle exists.
+
+`p{read,write}` offsets were taken as an unsigned cursor, so `-1` became a seek
+near the top of the address space and an overflowing offset silently wrapped —
+each answered "0 bytes, no error" where Linux answers `EINVAL`.
+
+`truncate()` by path was accept-only: it logged and returned 0 for ANYTHING, so
+truncating a path that does not exist, a directory, or a file the caller may not
+write all reported success.  One stub, three wrong answers — and the first of
+them (`truncate("/foo/bar")` succeeds) is exactly what a program uses to decide
+a file is there.
+
+**64 of 67 agreed** on the original thirteen suites, with all three remaining
+divergences having a stated cause rather than an open question.
+
+## The oracle got 10x wider
+
+13 test files -> **27**, 67 cases -> **724**, covering access, open, stat,
+getdents, link, symlink, rename, mkdir, unlink, write, fsync and statfs on top
+of what was there.  The binary is 6.6 MiB against ~11 MiB of binstore headroom,
+so the fixed cost (gtest + absl + libstdc++) is paid and each further test file
+costs about 74 KiB — roughly sixty more fit before the region is a constraint.
+
+Two things had to change for that to be measurable at all:
+
+**The harness needed an anchor.** Bazel guarantees `TEST_TMPDIR` and a working
+directory that outlives every test; neither exists here and the guest has no
+shell to export one.  Six of the new suites chdir into a temporary directory and
+then REMOVE it, after which gtest aborts with "Failed to get the current working
+directory" and the run reports nothing.  The shim now sets `TEST_TMPDIR` and
+anchors the cwd itself, so the binary is self-contained on both sides.
+
+**Some tests hang.** Four `FcntlLockTest` cases park on a file lock they expect
+a peer process to release and never wake outside a Bazel runner — measured, the
+HOST reference stops dead and 176 of 724 cases are never reached.  A hang is not
+a failure: it produces no verdict on either side and destroys the measurement
+instead of contributing to it.  They are excluded by name in
+`src/test/gvisor-syscalls/SKIP`, each entry carrying what was observed so the
+next person can retest rather than inherit a superstition.  Nothing that merely
+FAILS is listed there — a failure is the finding.
+
+The gate's default filter is now the whole suite.  It named four test suites,
+from when the oracle held one; with 44 in the binary a narrow default measures a
+corner and reports it as though it were the score.
+
+
+## A contained client could abort the supervisor
+
+The widened suite found this on its first full run, and it is the most serious
+thing in this document.
+
+`OpenTest.AppendConcurrentWrite` starts five threads and has each append 10 000
+bytes to one file, one byte at a time. sotOs charges client-vspace bookkeeping
+to the faulting box's arena (by design — that is what makes arena-revoke reclaim
+it), so 50 000 single-byte appends exhaust it:
+
+```
+[arena] retype failed ... EXHAUSTED ut=32MiB retyped=8157 (=31MiB) reused=0 freelist=0 cslot_bump=8192/8192
+[orch] orch_parent_new_pages: vka_alloc_frame failed (err=-1)
+reserve_entries_mid: Failed to allocate and map book keeping frames
+Assertion failed: error == seL4_NoError ... perform_reservation
+seL4 root server abort()ed
+```
+
+`orch_parent_new_pages` returned NULL correctly. The problem is downstream:
+libsel4utils' `perform_reservation` **asserts** on a failed bookkeeping map and
+abort()s the root server. So a contained client that merely spends its memory
+budget took the supervisor down with it — the same class as commit 4c35d26 ("a
+contained fault killed the host"), reached by a different road.
+
+orch has its own memory precisely so it can outlive a client that has none left.
+When the arena is exhausted for a frame that backs ORCH's page tables, the
+allocation now falls back to `orch_vka()` and the box is flagged
+`marked_for_teardown`: the budget is blown and it must be reaped, but that is a
+decision orch makes while still running rather than a crash.
+
+Verified: 0 root-server aborts, the fallback fires once, the client is reaped,
+the arena is revoked, and the operator console comes back.
+
+**Why the budget ran out — corrected.** My first reading was "something in the
+write path leaks per write". That is wrong, and worth recording as wrong: the
+31 MiB is not bookkeeping and not a leak, it is the client's own memory.
+
+`lucas_lazy_register` is only wired for FILE-BACKED mappings. An **anonymous
+mmap is committed eagerly**, so it costs its full length in frames the moment it
+is made. glibc gives each pthread an 8 MiB stack:
+
+```
+[mmap] pid=1 obsd-γ vaddr=0x40004000 len=8392704 guard@0x40805000
+```
+
+Five threads is 40 MiB of stack against a 32 MiB arena. The writes are
+incidental; the test would exhaust the arena before writing a byte.
+
+This is the finding, and it is bigger than one test. On Linux a stack
+reservation is free until touched, so an 8 MiB default costs nothing — which is
+why nobody thinks about it. Here every thread costs its whole reservation up
+front, so ANY ordinary multithreaded program (and any large `malloc` arena, and
+anything using `MAP_NORESERVE`) is far more expensive on sotOs than the same
+binary is on Linux. Lazy anonymous mappings are the fix; the file-backed
+machinery to build on already exists.
+
+`reused=0 freelist=0` in that log is a separate, smaller observation: the frame
+free-list is fed only by `munmap`, and this workload never unmaps.
+
+
+## The operator console truncates a long command without saying so
+
+Worth its own entry, because it cost an hour and it will cost the next person
+the same.
+
+The gate typed the exclusion list as part of `syscalltest <filter>`. With five
+patterns that line is 220 characters. The guest received **117**:
+
+```
+[oracle] typing 'syscalltest *-FcntlLockTest.SetWriteLockThenBlockingWriteLock:...:OpenTest.AppendConcurrentWrite'
+guest:  Note: Google Test filter = *-FcntlLockTest.SetWriteLockThenBlockingWriteLock:FcntlLockTest.SetReadLockThenBlockingWriteLock:FcntlLockTest.SetW
+```
+
+The tail was dropped in silence, so the suite ran the very test the list existed
+to exclude, died at case 56 of 720, and the gate logged the filter it had *sent*
+— which matched what was intended and told you nothing. Every layer reported
+success while the measurement was being cut in half.
+
+`MAX_LINE_LEN` in the shell's parser is 512, so the limit is further down, in
+the console input path. Not chased, because the right fix was elsewhere: the
+exclusions are now COMPILED INTO the oracle from `SKIP`. They belong to the
+oracle, not to the invocation, and an exclusion that only works when the command
+line is short enough is not an exclusion.
+
+The console limit itself remains open, and anything else that types a long
+operator command is exposed to it.
+
+
+## Lazy anonymous mmap · attempted, and backed out
+
+The finding above (anonymous mappings committed eagerly, so an 8 MiB pthread
+stack costs 8 MiB the moment it is made) is real and still stands. The fix is
+NOT in the tree, and this records how far it got and exactly where it stopped,
+so the next attempt starts from evidence rather than from scratch.
+
+**What worked.** Registering an anonymous mapping as a lazy region with
+`file_len = 0` is the right shape — the fault-in path already zero-fills and
+only reads file bytes while `off_in_region < file_len`, so a zero length means
+"zero page" with no mount and no handle to touch. With that in place:
+
+* the arena stopped being exhausted (`EXHAUSTED` 0, five 8 MiB stacks registered
+  lazily), and `OpenTest.AppendConcurrentWrite` — which used to abort the root
+  server — ran to transaction 27 000 and climbing instead of dying;
+* three further gaps surfaced and each had to be fixed for the feature to work
+  at all, which is worth knowing in advance:
+  - the VMFault path consulted lazy regions only `if (st->is_dynamic)`. True
+    while only `.so` mappings were lazy; a STATIC box now has regions too, and
+    the gate silently stopped backing its pages — it faulted on its own stack
+    until the cap suspended it.
+  - `mprotect` on a not-yet-faulted page returned `EACCES`. Both glibc and musl
+    allocate a thread stack `PROT_NONE` and then `mprotect` it RW, so every
+    pthread creation failed and GLib died with "creating thread 'pool-spawner'".
+  - `munmap` deliberately skips lazy regions (a file-backed one pins a VFS
+    handle), so anonymous regions were never released and the 256-entry table
+    would fill with ghosts of freed mappings.
+
+**A measurement trap, found the hard way.** `sotfs.img` is PERSISTENT and is
+mutated by every boot. `OpenTest.AppendConcurrentWrite` writes tens of thousands
+of one-byte records, each an STO transaction and a WAL entry — and after that
+image had been used, `wine-crt` failed with "the wine server never started" no
+matter what the tree contained. Reverting the lazy change did not fix it;
+reverting the syscall refusals did not fix it; deleting `build/images/sotfs.img`
+and rebuilding did, instantly.
+
+So an early round of this investigation attributed a wine failure to code that
+had nothing to do with it. **Any gate whose verdict depends on the guest
+filesystem must start from a regenerated image**, especially after a test that
+writes heavily. That is not a sotOs defect, but it is a trap that will burn
+anyone bisecting against this tree.
+
+**Where it stopped — re-measured against a clean image.** Not just wine: with
+lazy anonymous mappings enabled and a freshly built `sotfs.img`, ALL THREE act-3
+beats fail — `a3.wine`, `a3.doom` and `a3.gtk`. Backing the change out and
+rebuilding the image returns act 3 to PASS. Three attempts did not recover it:
+
+1. raising the laziness threshold 64 KiB -> 4 MiB. This DID fix a separate
+   regression (the demo battery stalled inside gtkspike, whose GLib pool uses
+   ~2 MiB stacks; smoke 41/12 -> 28/25 -> 41/12), but not wine.
+2. giving narrow `mprotect` ranges exact per-page treatment instead of widening
+   the whole region. Wine protects PE sections individually inside one
+   reservation, so the coarse update was certainly wrong — but fixing it was not
+   sufficient.
+3. exempting boxes that use the reserve-then-commit idiom (detected
+   structurally, by holding address-space RESERVATIONS, not by binary name).
+   Also not sufficient — wine's failing mapping evidently precedes the
+   reservation that would have exempted it.
+
+Backed out rather than left half-working: verified against a regenerated image,
+the tree keeps act 3 passing and smoke at 41/12. The containment fix that came out of the same
+investigation (a client exhausting its arena no longer aborts the supervisor)
+is INDEPENDENT of this and stays in.
+
+**For the next attempt:** the three prerequisite fixes above are the real
+content and should be reinstated first — each was needed just to make the
+feature function, and each is a genuine gap in its own right. The open question
+is what the wayland/GUI clients do with a large anonymous mapping that
+on-demand backing does not satisfy; all three act-3 clients fail together, which
+points at something shared (the compositor path or thread startup) rather than
+at wine specifically.
+
+The reproducer is two commands, and the first one is not optional:
+
+    rm -f build/images/sotfs.img && just build-full
+    just demo-auto full --acts 3
+
+
+## orch wrote through the client's guard pages
+
+Found by `GetdentsTest.PartialBuffer`, which is deliberately adversarial: it maps
+two pages, `mprotect`s the second `PROT_NONE`, points the buffer 256 bytes before
+that boundary, and then **lies to `getdents` about the size**, claiming a whole
+page. Linux fills what it can and `copy_to_user` returns `EFAULT` at the guard.
+
+sotOs filled the whole page and reported that length. The guest's own dirent walk
+then followed `d_reclen` past its 256 usable bytes, read into the page it had
+itself made inaccessible, and faulted there until its cap suspended it:
+
+```
+[mmap]     vaddr=0x40014000 len=8192
+[mprotect] addr=0x40015000 prot=0x0
+[lucas] FAULT VMFault addr=0x40015000 fsr=0x5    (x64)
+```
+
+The cause is not in `getdents`. `mprotect(PROT_NONE)` maps the page with
+`seL4_NoRights`, which stops the CLIENT — but orch reaches the frame through its
+OWN mapping (`sel4utils_dup_and_map`), so `lucas_copy_to_client` wrote straight
+through as if the page were writable. Every write orch performs on a guest's
+behalf ignored the guest's own protections.
+
+That matters for three of the four things this work is for:
+
+* **compatibility** · a guard page is how a program bounds a buffer it hands the
+  kernel. One that does not hold turns a caller's defensive check into a crash.
+* **anti-sandbox** · probing whether the kernel honours `PROT_NONE` is a stock
+  sandbox-detection move. Answering "written anyway" is a tell, and a loud one.
+* **the supervisor model** · the supervisor was reaching past a restriction the
+  client had asked for. That is the wrong direction for privilege to flow, even
+  when it is only writing data the client requested.
+
+`lucas_copy_to_client` now refuses a page the client has made inaccessible and
+returns the failure callers already map onto `EFAULT`. Scoped to `PROT_NONE`
+rather than every read-only range: that is the case that is both load-bearing and
+unambiguous, and keeping it narrow means no existing write path changes meaning.
+
+Verified: the guard holds, 0 faults, the GetdentsTest cases that reach it agree
+with Linux, smoke 41/12 and act 3 still pass.
+
+## The WAL was writing through the filesystem it logs for
+
+Running the suite on an image that had booted thirty-odd times produced this,
+about 350 cases in:
+
+```
+[wal] capacity exhausted · offset=285409952 len=48 cap=285212672 kind=0x20
+```
+
+Two separate defects, one of them destructive.
+
+**The cursor was bounded by the wrong number.** `sotfs_wal_append` took its
+capacity from `capacity_bytes()` — the whole 528 MiB image — while the WAL owns
+only `[268 MiB, 272 MiB)`. What sits at 272 MiB is the data heap's superblock,
+then the entire free bitmap, then the data blocks. So once the log passed its own
+region it kept going, writing filesystem records through the filesystem's
+allocator state: 197,280 bytes past the end in that one boot, which is the
+superblock, all 8 KiB of bitmap, and the first ~46 data blocks. The non-FS
+writer had the bound right, which is why the message quoting the correct `cap`
+is the one that printed.
+
+**And the log never reclaimed anything.** It is append-only and it accumulates
+ACROSS boots — a create/unlink pair from three boots ago still costs its 848
+bytes forever. At ~4,900 frames the region is full, and every mutation after that
+is logged into nothing. That is also the real mechanism behind the rule already
+recorded here about regenerating the image before a measurement: the log fills up
+with age, so an old image scores worse, and not for any reason in the code under
+test.
+
+The log's only job is to reproduce the graph as it stands now, so it can be
+replaced by the shortest sequence of records that does — which for a filesystem
+that is mostly temp files collapses almost to nothing. `sotfs_wal_compact` walks
+the live graph, emits directories before their children, then hard links, then
+file content, and the suite's thousands of created-and-removed files vanish. Two
+properties make it safe in place: the source is the in-RAM graph and never the
+old log, and any prefix that fits still replays into a consistent tree.
+
+One thing I got wrong on the first pass and the unit test caught: I ended the
+compacted log with a single zeroed header. That stops replay only until the next
+append overwrites it — and the frame after THAT is a stale pre-compaction record
+with a valid seq and a valid CRC. Replay walked straight into it and resurrected
+every file the compaction had just collapsed away: 4,945 records replayed where 7
+were live. Compaction now erases the tail the old log occupied, restoring the
+invariant the reader has always depended on.
+
+`just test-sotfs-wal-compact-unit` pins all of it on the host, including the
+superblock bytes.
+
+## access(2) answered yes to everything
+
+```
+external/gvisor/test/syscalls/linux/access.cc:164: Failure
+Value of: access(filename.c_str(), 2)
+Expected: -1 (failure), with errno PosixError(errno=13 Permission denied)
+  Actual: 0 (of type int)
+```
+
+The implementation opened with `(void)mode;`. It was an existence check wearing
+access(2)'s name: it never looked at the file's mode bits, never rejected an
+invalid mode, and `faccessat` refused every dirfd but `AT_FDCWD`.
+
+The capability handling is the interesting part. `AccessTest.NoPerms` drops
+CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH from the PERMITTED set, with a comment
+saying access() checks those rather than the effective ones — and the two are not
+interchangeable. CAP_DAC_OVERRIDE grants everything on a directory but on a file
+grants execute only when some execute bit is already set; CAP_DAC_READ_SEARCH
+grants read, and search on a directory, never write. Both now come from the
+per-sotbox sets that `capset` already maintained correctly.
+
+All 7 AccessTest cases agree with Linux now.
+
+## A close() that reported EBADF killed everything after it
+
+`WriteTest.WriteToDevNull` passed its body and then aborted the whole suite
+process in `~FileDescriptor`: `Check failed: close(fd_) == 0 || errno == EINTR
+(errno 9)`. Every case that would have run afterwards was lost, which the gate
+reported as 390 cases "never reported".
+
+`/dev/null` has no backend mount — it lives entirely in the fd table — and close
+fell through to `if (!e->mount) return -EBADF`. So did `/dev/urandom`, epoll, the
+framebuffer and the Doom input fds. The eventfd case above it in the same switch
+carries a comment describing this exact failure, fixed one kind at a time. EBADF
+belongs to a descriptor that was never open, not to one this layer simply has
+nothing to release, and the fallthrough now says so once for all of them.
+
+## Hard links were a file copy
+
+`link()` was emulated by COPYING the file whenever both paths were in the same
+writable mount. A copy is a different inode: the two names reported different
+`st_ino`, diverged on the next write, and had independent modes. Anything that
+hard-links in order to observe identity — dpkg's atomic status update, git's
+object store, `IsSameFile` in a test suite — was handed two unrelated files.
+
+The graph needed one operation. `sotfs_rewrite_link` adds a second naming edge
+onto an existing inode and bumps `nlink`, which is the accounting `unlink` has
+always done on the way down; only the operation that made it reachable was
+missing. Directories are refused with EPERM, as Linux does, because a second
+parent would stop the graph being a tree.
+
+LinkTest: 18 divergences to 5, with 14 cases agreeing. The 5 that remain are
+symlink-dependent, plus two that were reported as "never run" and were in fact
+GTEST_SKIPped in the guest because uname answers with a kernel older than the
+6.10 the test needs — a skip is a third outcome and the gate now says so instead
+of filing it under "sotOs never reported it".
+
+## Symlinks were recorded and never followed
+
+The largest single cluster of divergences — roughly forty cases across
+SymlinkTest, LinkTest, StatTest, OpenTest and the access suites — came from one
+decision. `include/lucas/symlink_table.h` said it plainly:
+
+> readlink/lstat surface them like a real Linux (`ls -l`, `readlink`) WITHOUT
+> following: open() does not consult this table, so there is NO new escape
+> surface … a symlink to /etc/shadow still `cat`s to ENOENT, never the target.
+
+The containment argument does not survive contact with what this VFS is. Every
+mount behind it is synthetic; there is no host filesystem anywhere. A symlink can
+therefore only name something the same guest could already name directly, and
+following it adds reach to nothing. What not following adds is a tell: a kernel
+where `readlink` shows a target and `cat` reports ENOENT does not exist, and one
+probe tells a program what it is running on. For an OS whose third objective is
+immunity to sandbox detection, that is the wrong trade.
+
+Two containment properties were worth keeping, and were kept:
+
+* the table stays keyed by COW session, so one attacker's links stay theirs and
+  are reaped on disconnect;
+* open() follows the link BEFORE it runs the credential-sensitive path check, so
+  a link cannot be used to launder an access to /etc/shadow past the signal.
+
+`lucas_follow_symlinks` walks a path component by component the way
+`link_path_walk` does, re-scanning after each expansion and giving up at 40 hops
+with ELOOP. `follow_final` is a parameter because the distinction is the whole
+subject:
+
+| call | final component |
+|---|---|
+| stat, access, faccessat, statx | followed |
+| lstat, readlink, unlink, rename | not followed — they act on the link |
+| open with O_NOFOLLOW | not followed; ELOOP unless O_PATH |
+| open with O_CREAT\|O_EXCL | not followed; an existing link is EEXIST |
+| link, linkat without AT_SYMLINK_FOLLOW | not followed |
+| anything with a trailing slash | followed, and ENOTDIR if it is not a directory |
+
+The O_EXCL row is the one worth stating out loud: following the final component
+there would hand the caller exactly the race that O_EXCL exists to prevent.
+
+Measured over SymlinkTest + LinkTest + every `*Symlink*` case + AccessTest: 81
+comparable, 69 agreeing with Linux, 12 diverging — from roughly 40 diverging
+before. `lstat` also stopped being an alias for `stat`; the comment justifying
+that alias read "L2: no symlinks", which was true right up until there were.
+
+## Two measurement bugs in my own gate, both flattering
+
+While reading the results I found the gate was reporting two things that were not
+so, and both errors pointed the same way — making sotOs look worse in a way that
+hid the real state.
+
+* **A skip was counted as an absence.** Three LinkTest cases call `GTEST_SKIP`
+  when uname reports a kernel older than 6.10, which sotOs's persona does. The
+  gate filed them under "never reported by sotOs", which reads like a crash.
+  SKIPPED is a third outcome and is now counted as one.
+* **A failing parametrized case was invisible.** gtest prints a failing
+  parametrized test as `Suite/Param.Case/0, where GetParam() = "…"` — with a
+  trailing comma the passing form does not have. The two sides never matched, so
+  two genuine FAILUREs were also filed as "absent". The name is stripped now.
+
+Worth recording because the oracle's value rests entirely on it reporting what
+actually happened, and an error in the measuring instrument is more expensive
+than an error in what it measures.
+
+## statx said ENOSYS to everything it did not want to handle
+
+`statx` served exactly one shape — `AT_FDCWD` with a non-empty path — and
+answered ENOSYS for the rest, with a comment explaining that glibc would fall
+back to `fstat`. It does. But a caller that issues the syscall directly, as the
+oracle does, is told that a syscall from 2017 does not exist on a kernel that
+claims to be far newer than that. It is both a compatibility gap and a tell.
+
+It now handles the dirfd forms, `AT_EMPTY_PATH`, `AT_SYMLINK_NOFOLLOW`, and the
+two validations Linux performs before it touches the path at all: `STATX__RESERVED`
+in the mask is EINVAL, and the two sync flags are mutually exclusive.
+
+## open(2) succeeded at things that should have failed
+
+Seven refusals were missing, and every one of them had previously returned a
+usable file descriptor — which is worse than a wrong errno, because the caller
+carries on:
+
+| call | Linux | was |
+|---|---|---|
+| `open("")` | ENOENT | resolved to the cwd |
+| path longer than the buffer | ENAMETOOLONG | silently truncated — a DIFFERENT file |
+| `open(dir, O_WRONLY/O_RDWR)` | EISDIR | a writable handle on a directory |
+| `open(dir, O_CREAT)` | EISDIR | succeeded |
+| `open(dir, O_DIRECT)` | EINVAL | succeeded |
+| `open(file, O_DIRECTORY)` | ENOTDIR | succeeded |
+| `open("file/", …)` | ENOTDIR (EISDIR under O_CREAT) | the slash was normalised away |
+
+The truncation one is the one that would have been hardest to find from the
+outside: `LUCAS_PATH_MAX` is 256 where Linux's PATH_MAX is 4096, and the copy
+helper reports a truncated path as a successful read of 255 bytes. A caller
+passing a longer path was quietly given whatever lived at the truncated name.
+
+## A trailing slash is not cosmetic
+
+`"x/"` asserts that x is a directory. Linux follows a final symlink when the path
+ends in one — the slash refers to the directory the link names, not to the link —
+and answers ENOTDIR when what it finds is not a directory. `lucas_resolve_path`
+normalises the slash away, so the question has to be asked of the raw string
+before resolution. That one distinction is behind `LstatSymlinkDir`,
+`FstatatSymlinkDirWithTrailingSlash`, `TrailingSlashNotCleanedReturnsENOTDIR`,
+`OpenNonDirectoryWithTrailingSlash` and, appropriately, `PathNotCleaned`.
+
+## Directories reported a link count of 2 forever
+
+A directory's `nlink` is 2 — itself and its own `.` — plus one for each
+subdirectory's `..`. sotfs set 2 at creation and never moved it, so the standard
+"does this directory have subdirectories?" shortcut (`nlink > 2`, which `find`
+and `du` both use to prune their walks) answered no for every directory in the
+filesystem. mkdir now bumps the parent and rmdir drops it.
+
+## The permission that lives on the directory, not the file
+
+Linux gates a whole family of operations on the CONTAINING directory rather than
+on the object named: creating a name needs write+search on the directory,
+removing one needs write+search, looking one up needs search. None of that was
+checked, so `fchmod(dirfd, 0)` followed by `symlinkat`/`readlinkat`/`unlink`
+inside it all succeeded.
+
+`lucas_dir_permission` applies the same rule access(2) does, from the same
+function, so dropping CAP_DAC_OVERRIDE actually changes the answer. A directory
+this layer cannot stat is allowed through deliberately: the caller's own
+resolution will report what is really wrong, and refusing here would turn "not
+found" into "permission denied".
+
+## A note on measuring while building
+
+One demo run in this session is not evidence and was discarded: I rebuilt the
+tree while that demo's QEMU was live, and `just build-full` repacks
+`build/images/sotfs.img` — the very disk the running guest had attached. The
+guest's filesystem was being rewritten underneath it. The rule the image already
+had ("regenerate before a run whose verdict depends on the guest filesystem")
+needs its other half stated: do not regenerate DURING one either.
+
+## umask was documented as cosmetic
+
+> sotFS has no on-disk perms so the value is cosmetic, but cpython's
+> posixmodule.c does a r-m-w probe at init that needs the previous value
+> preserved.
+
+It was true when nothing read a mode bit. It is not true now: the umask is what
+`open(O_CREAT)` and `mkdir` take OUT of the mode the caller asked for, and a
+filesystem that ignores it creates every file with exactly the permissions
+requested — which is the one thing a process that has just called `umask(2)` is
+relying on not to happen. Both create paths subtract it now.
+
+## The refusals that never happened
+
+Three families, one shape: the call did the thing instead of refusing, and the
+caller carried on with a result that looked fine.
+
+**unlink / rmdir / unlinkat.** `"."` and `".."` are the interesting case. They
+have to be caught by NAME, before normalisation, because afterwards `".."` is
+simply the parent and the call would remove the wrong directory. Linux
+distinguishes them by operation — unlink says EISDIR for both, rmdir says EINVAL
+for `"."` and ENOTEMPTY for `".."` — and `unlink("/")` is EISDIR while
+`rmdir("/")` is EBUSY. Also added: ENAMETOOLONG on an over-long name, ENOENT on
+an empty one, EINVAL for an unlinkat flag that is not AT_REMOVEDIR, EISDIR for
+unlinking a directory, and write+search on the containing directory.
+
+**mkdir / mkdirat.** EEXIST when something is already there (a file by that name
+counts), ENOENT for an empty path, write+search on the parent, and the umask.
+
+**rename / renameat / renameat2.** The largest set: EBUSY for the root or for a
+path whose final component is a dot, EINVAL for moving a directory inside
+itself, ENOTEMPTY for replacing a directory with one of its own ancestors,
+ENOTDIR/EISDIR for crossing the directory/file line, ENOTEMPTY for replacing a
+non-empty directory, write+search on both parents, and success-without-motion
+for renaming a name to itself.
+
+`renameat2`'s flags were being dropped, so RENAME_NOREPLACE overwrote and
+RENAME_EXCHANGE moved one side and lost the other. Both work now; the exchange
+goes through a temporary name and is NOT atomic, because sotfs has no two-edge
+rewrite. That is stated rather than papered over — the failure mode is a visible
+leftover name, not a silently half-applied swap.
+
+One thing worth writing down, because I got it wrong first: `nlink > 2` is not
+an emptiness test for a directory. Only subdirectories contribute a `..`, so a
+directory holding nothing but regular files still reports 2. The check asks the
+graph for children instead.
+
+## F_SETFL erased the flags it was not supposed to touch
+
+```c
+case 4:  /* F_SETFL */
+    e->flags = (int)arg;
+```
+
+Linux changes only the STATUS flags there — O_APPEND, O_ASYNC, O_DIRECT,
+O_NOATIME, O_NONBLOCK. The access mode and the creation flags are fixed when the
+descriptor is opened, and O_CLOEXEC belongs to F_SETFD. Assigning the whole word
+erased all of them at once, so an O_WRONLY descriptor came back reading as
+O_RDONLY — and `fd_not_writable`, which reads those same two bits, then refused
+the descriptor's own writes. An O_PATH fd stopped being one.
+
+A caller only has to do the ordinary thing (`fcntl(fd, F_SETFL, fcntl(fd,
+F_GETFL) | O_NONBLOCK)`) to lose its write permission, and F_GETFL had already
+been taught to mask O_CLOEXEC out, so the read-modify-write cleared that too.
+
+## O_APPEND was not implemented
+
+A descriptor opened O_APPEND wrote wherever its cursor happened to be. The point
+of the flag is that each write goes to the current end of file and the offset
+follows it there — it is the guarantee two processes appending to one log file
+depend on, and without it they overwrite each other, and a single appender
+overwrites what the file already held. The size is re-read per `write()` rather
+than cached, because another descriptor may have extended the file in between.
+
+## Truncation did nothing, and then it leaked
+
+`op_truncate` returned 0 without touching anything for a Tier-0 caller, and the
+backend ignored `O_TRUNC` on open entirely. So `ftruncate(fd, 0)` and
+`open(path, O_WRONLY|O_TRUNC)` both reported success and left the file exactly as
+it was — the caller then wrote its new, shorter content on top of the old, and
+everything past the new end was still there.
+
+Implementing it turned up a second problem that the host test found and I had
+not: freeing the blocks past the new end is not enough. `sotfs_file_read` copies
+out of the 4 KiB page and never consults the block's recorded `length`, so
+shortening that field leaves the discarded bytes in the partial block at the new
+end. Truncate to 100, write again at 1400, read from 100 — and the old content
+comes straight back.
+
+That is not untidiness. Truncate-then-extend is how a program reuses a file, and
+handing it back the bytes it just discarded is a disclosure with no syscall in
+between: the data was deleted by every measure the caller can check. The partial
+block is zeroed on disk now.
+
+My first version of the test for this was wrong in a way worth recording: it
+asserted that reading a 1500-byte buffer from a 100-byte file left zeros past
+100. `sotfs_file_read` clamps to the file size, so it simply never wrote those
+bytes and the buffer held whatever it was initialised with. The test passed and
+failed for reasons that had nothing to do with the bug. The check that actually
+demonstrates it has to re-extend the file first.
+
+## Score, and what the number is measuring
+
+Full suite, regenerated image, budget 1500s:
+
+```
+INFO · 301 comparable · 226 BOTH PASS · 75 diverge · 0 both fail
+     · 5 skipped in sotOs · 326 never reported by sotOs
+```
+
+Against the measurement this session started from:
+
+| | before | after |
+|---|---|---|
+| comparable | 241 | 301 |
+| **agreeing with Linux** | **99** | **226** |
+| diverging | 141 | 75 |
+| never reported | 390 | 326 |
+| faults while running | 0 | 0 |
+
+The 326 that never reported are not 326 failures. The run stops at one case and
+everything after it is lost, which is why that column moves in large steps: each
+blocker removed is worth dozens of cases whatever their individual verdicts. So
+far the blockers have been, in order:
+
+1. `GetdentsTest/1.PartialBuffer` — orch wrote through the guest's PROT_NONE
+   guard page, and the guest then faulted on its own dirent walk forever.
+2. `WriteTest.WriteToDevNull` — `close()` on a mountless descriptor reported
+   EBADF, and the RAII wrapper aborted the process.
+3. `Pread64TestNoTempFile.CantReadSocketPair` — this one. `pread64` on a socket
+   fell through to a blocking `recv`, which parked on an empty socketpair and
+   never returned. Linux answers ESPIPE without reading anything, because a
+   socket has no offset to position at. Nothing that lacks a seekable offset can
+   be pread or pwritten — eventfd, pipe, socket, stdio — and that has to be
+   decided before the read is attempted, not by whatever the read does.
+
+The pattern is worth naming: each of the three was a case the suite runs
+deliberately to check a refusal, and in each case sotOs did the thing instead of
+refusing. A wrong errno costs one test. Doing the thing costs the process.
+
+## Blocker 4: the arena, hit the hard way
+
+Budget raised to 2400s, the run got to case 440 and died here:
+
+```
+[ RUN ] ReadvTestNoFixture.TruncatedAtMax
+[arena] cspace exhausted (8192/8192)
+[lucas] sys_mmap: vspace_new_pages_at_vaddr failed (err=10)
+[arena] retype failed ... EXHAUSTED heavy=0 ut=32MiB retyped=8160 (=31MiB) reused=266 freelist=0
+[orch] new_pages: arena exhausted for slot=0 · orch_vka fallback (client over budget · marked for teardown)
+```
+
+The test asks for `INT_MAX + 2 pages` — about 2 GiB. Linux hands back a lazy
+mapping and never touches most of it. Anonymous mmap in sotOs is EAGER, so the
+request is a real 2 GiB allocation against a 32 MiB arena with 8192 cslots. It
+ran the arena dry, the containment fallback marked the sotbox for teardown, and
+every case after 440 was lost.
+
+The bound is not a bug — it is the containment budget, and the fallback that
+caught it is the fix from an earlier round that stopped a client from aborting
+the root server. What was wrong is *when* the answer arrives. A kernel that
+cannot back a mapping says ENOMEM; it does not attempt the allocation and
+dismantle the caller. Refusing at the boundary keeps the client alive to receive
+the answer, which exhausting the arena does not.
+
+The cap is expressed in cslots rather than bytes because one cslot per frame is
+what actually runs out first — 8160 frames retyped, 31 of 32 MiB, with the
+cspace gone at the same moment.
+
+Worth noting from the same log: `reused=266 freelist=0`. The arena's frame
+free-list is still fed only by munmap, so a suite that maps and unmaps
+constantly recycles almost nothing. That is the next thing to look at if the
+budget becomes the limit again, and it is the same ground the lazy-anonymous-mmap
+attempt covered — which remains backed out, with its evidence recorded above.
+
+## Getdents: half the suite was answering ENOSYS
+
+25 divergences, and two causes.
+
+`getdents(2)` — syscall 78 — was never dispatched. The whole `GetdentsTest/0`
+parameterisation (14 cases) was testing a syscall sotOs did not admit to having.
+
+The two structures differ in more than width, which is the part worth writing
+down. `linux_dirent64` carries `d_type` in a named field right after `d_reclen`.
+`linux_dirent` has no such field: the type lives in the LAST BYTE of the record,
+after the NUL-terminated name and whatever padding the 8-byte alignment needs.
+Anything that reads `d_type` from the obvious place gets a byte of a filename.
+
+The descriptor checks were missing too: an O_PATH fd is a reference to a name
+rather than an open file and cannot be read from (EBADF), a zero-length buffer
+has no room for an entry (EINVAL), and a descriptor open on something that is
+not a directory is ENOTDIR — not EBADF, which would claim it is not a descriptor
+at all when it plainly is.
+
+## The directory listing had no "." and no ".."
+
+Every real directory has those two entries. sotfs emitted neither, so every
+listing was short by exactly two — which is why the whole counting half of
+GetdentsTest failed at once (`SmallDir` expects 2 dots plus 2 files and got 2).
+
+It is not cosmetic. Counting entries is how a caller decides a directory is
+empty, and every readdir loop in existence skips them *by name* — so a listing
+without them does not merely omit something, it matches no filesystem that
+exists. `..` also has to name the real parent inode, which is what lets a walker
+detect that it has reached the root (`.` and `..` share an inode there).
+
+While fixing it, a second one: `lseek(dirfd, 0, SEEK_SET)` did not restart the
+listing. The iterator was handle-private and the seek only moved the fd cursor,
+which the backend ignored — so the caller seeked to the start and kept getting
+entries from wherever it had left off. The position lives in the fd cursor now,
+which is what that cursor is for: positions 0 and 1 are the dots, position 2+i
+is edge i, and `d_off` is the position *after* each entry, as a caller replaying
+a saved offset expects.
+
+And a third, from reading the return values: a buffer too small to hold even one
+entry returned 0, which means end-of-directory. The caller stops reading a
+directory it has not seen. Linux returns EINVAL there, and the two cases have to
+be distinguished, because "nothing left" and "no room" look identical from the
+outside and mean opposite things.
+
+Not fixed here: the other VFS backends (static, proc) still emit no dots. The
+oracle exercises /tmp, which is sotfs, so this closes the measured gap — but
+`ls /` still shows a listing no Linux would produce, and that is recorded rather
+than quietly left.
+
+## A flaky gate check, and why it is worth a paragraph
+
+Smoke came back 40/13 on the dot-entries build, against a 41/12 baseline. The new
+red was `virtio-blk·read` — the boot marker `[virtio-blk] read sector 0 OK`.
+
+There is no causal path from a getdents change to that marker. `virtio_blk_read_sector(0, …)`
+runs in bootstrap immediately after queue init, before the binstore selftest,
+before sotfs, before any WAL replay. The rest of the boot was normal and the
+other 40 checks passed.
+
+Re-running the IDENTICAL build returned 41/12 with exactly the baseline twelve
+failures. So: flaky, not a regression — and the cause is in the code's own
+comment, a few lines above the marker:
+
+> a cold/slow sector times out with status stuck at 0xFF … time out on REAL TIME
+> (rdtsc, ~2 s), not an iteration count … too short for a cold read (host
+> page-cache miss → real disk I/O)
+
+The first sector-0 read of a boot is exactly that cold read, against a 528 MiB
+image, with a 2-second budget. On a host under memory pressure — which this one
+is, and which has OOM-killed two runs of this suite — it can exceed it. The read
+fails, `bs_sotfs_sector0_valid` stays 0, the boot carries on, and the gate goes
+red for a reason that has nothing to do with the code under test.
+
+Recorded rather than "fixed": the 2 s value is a deliberate, commented choice
+made against a real starvation bug, and raising it to quiet a flake would trade a
+visible symptom for an invisible one. What matters is knowing that this check
+reports host I/O latency as well as virtio-blk correctness, so a single red from
+it is not evidence of a regression. The rule that settled it is the cheap one:
+re-run the identical build before believing a one-run delta.
+
+## I broke the measuring instrument, in the commit where I wrote about that risk
+
+Three OOM kills in a row (this host runs ~7.5 GiB of desktop applications
+against 15 GiB total, and the gate wants a gtest process AND a 4 GiB guest).
+The third died during the HOST leg, before QEMU had even started. So I added
+`SOTOS_ORACLE_REUSE_HOST=1`: the host reference is deterministic for a given
+binary and filter, so re-running it every time buys nothing and doubles the peak.
+
+I guarded it — newer than the binary, same filter — and wrote a comment saying
+that a stale reference silently turns "sotOs regressed" into "sotOs is fine",
+which is the one failure this tool exists to prevent.
+
+Then the very OOM that motivated the change left a half-written log behind. 2222
+lines, ending mid-test at `[ RUN ] FcntlSignalTest.SetSigDupBothRegisteredAfterDup`
+with no verdict. Newer than the binary: yes. Right filter: yes. Complete: not
+checked, because truncation was not one of the two failure modes I had thought
+of — it was the one that had just happened to me, twice.
+
+The run that used it compared against 488 OK + 83 FAILED = 571 host results
+instead of roughly 700, and reported `307 BOTH PASS · 47 diverge · 140 never
+reported`. Those numbers are void. Not wrong in a small way: the reference
+simply did not contain the cases, so they were not compared and not counted.
+
+gtest's final `[==========] N tests from M test suites ran.` line is the only
+thing that distinguishes a finished run from a killed one. The guard requires it
+now, for reuse AND for a freshly generated log — if the host leg itself is
+killed, the gate refuses to compare rather than comparing against what it got.
+
+The general lesson, which is the same one the image-age trap taught and I
+evidently had not absorbed: when a measurement harness can be interrupted, every
+artefact it leaves behind is suspect until something proves otherwise. Freshness
+is not completeness.
+
+## The mmap bound worked, and the test died anyway
+
+Independently of the above, fr8's guest leg is informative: the arena did NOT
+exhaust this time — the ENOMEM cap held. `ReadvTestNoFixture.TruncatedAtMax`
+instead faulted 64 times at `addr=0x0`, a null dereference. It asks for ~2 GiB,
+now gets MAP_FAILED where Linux gives it memory, and walks into the null pointer
+it never expected to hold.
+
+So the fix converted "exhaust the arena and get torn down" into "receive an
+honest ENOMEM and crash on it". Better — the refusal is correct and the supervisor
+is no longer damaged — but the run still stops at case 440, because a guest that
+faults in a loop is contained and suspended. The next move is the arena's frame
+free-list (`reused=9 freelist=0` in this run), not another refusal.
+
+## The containment fix that broke compatibility, and where it belonged
+
+fr9 came back with a verdict worse than any score: `FAIL · 3 fault(s) and no
+containment — sotOs itself broke`. The serial explains it, and the cause is the
+mmap ENOMEM cap I had just added:
+
+```
+[lucas] mmap pid=1 len=134217728 (32768 pages) > arena budget 8192 · -ENOMEM
+│guest:1│ Check failed: pthread_create(&pt_, nullptr, ...)
+[lucas] FAULT VMFault (slot=0 thread) · faultIP=0x489378 addr=0x0 · rdi=0x0
+```
+
+128 MiB and 64 MiB are not absurd requests. They are the address-space
+RESERVATIONS pthread_create makes for a thread stack — mapped PROT_NONE first,
+committed page by page as the stack grows. sotOs already handles exactly that
+shape: a large PROT_NONE anonymous mapping takes a frame-less reservation path
+that allocates no memory at all.
+
+I put the cap BEFORE that path. So every thread-stack reservation was refused,
+pthread_create failed, and the caller walked into the null pointer it was handed.
+A fix aimed at a containment bound had turned into a compatibility regression —
+objective 3 bought at the direct expense of objective 1, which is not a trade
+worth making in either direction.
+
+The bound is about FRAMES. Only a mapping that commits them can exceed it, so the
+check belongs after the reservation path, not before. Moved.
+
+Two things this is worth remembering for:
+
+* The earlier per-suite runs did not catch it because they do not create threads.
+  The full suite did, at a case unrelated to memory, three hundred cases after
+  the one the cap was written for.
+* `FAIL · … sotOs itself broke` is the gate's most valuable output and it is not a
+  number. A run that scores 368 agreements and trips that line has not had a good
+  day; the score is the less important half of the result.
+
+## fcntl's owner and signal commands were stubs that lied
+
+24 FcntlTest divergences — the largest cluster after getdents was fixed — and
+four separate causes.
+
+**F_SETOWN / F_GETOWN were `return 0`.** sotOs does not deliver SIGIO yet, so
+nothing consumes an owner at signal time, and the stub looked harmless. It is
+not: fcntl is a GETTER as well as a setter, so the descriptor accepted an owner
+and then reported a different one back, and no caller can detect that. Storing
+the value makes get and set agree, which is the entire observable contract until
+async I/O exists — and when it does, the state it needs is already correct.
+
+The details are the interesting part:
+
+* A NEGATIVE argument to F_SETOWN names a process GROUP, not a pid. That is why
+  F_SETOWN_EX exists at all: F_GETOWN cannot report a group owner
+  unambiguously, because the negative return is indistinguishable from an error.
+  The suite checks this by setting a group and reading it back through
+  F_GETOWN_EX.
+* A pid that does not exist is ESRCH. The lookup mirrors kill(2)'s — the
+  caller's randomized display_pid, then any live sotbox's, then the internal
+  synthetic_pid — so "alive" means the same thing to both calls rather than
+  sotOs inventing a second notion of it.
+* INT_MIN has no positive counterpart, so it can name no group: EINVAL.
+
+**F_SETSIG / F_GETSIG did not exist.** Out-of-range is EINVAL, and — the part
+worth a test name of its own — a rejected set must leave the previous choice
+alone. `SetSigInvalidDoesNotResetPreviousChoice` is checking that a refused
+change is not quietly a second, unreported change.
+
+**F_GETFL did not report O_LARGEFILE.** Every 64-bit Linux forces it on, so
+F_GETFL returns it whether or not the caller asked. Its absence is a cheap way
+to notice you are not on a 64-bit Linux — exactly the class of tell this work
+exists to remove.
+
+**O_PATH descriptors accepted commands they cannot serve.** O_PATH names a
+location, not an open file. F_SETFL, F_SETOWN, F_GETOWN, F_SETOWN_EX and
+F_GETOWN_EX are all EBADF on one, and F_GETFL reports only O_PATH, O_NOFOLLOW
+and O_DIRECTORY, because none of the other flags mean anything without a file to
+apply them to.
+
+## The arena "leak" was not a leak — a correction
+
+(The section below was written before the measurement that tested it. Keep
+reading; the diagnosis in it is wrong.)
+
+## The arena leak was one line of munmap
+
+fr10 scored 393 agreements — and still reported `FAIL · 4 fault(s) and no
+containment`. The mmap fix had done its job: the pthread stack RESERVATION now
+succeeds. The failure moved one step later, into the commit path:
+
+```
+[mmap-commit] new_page @0x4c01f000 err=10
+[arena] retype failed ... EXHAUSTED ut=32MiB retyped=8154 (=31MiB) reused=266 freelist=0
+Check failed: pthread_create(&pt_, ...)
+```
+
+`retyped=8154, freelist=0`. The arena had handed out 31 of its 32 MiB and had
+nothing on its free-list, while the guest's live footprint was a small fraction
+of that. The frames were not lost to any one allocation; they were never coming
+back.
+
+munmap's reclaim walks the range and recycles each frame, with one exclusion:
+
+```c
+if (lucas_va_in_lazy_or_resv(st, va)) continue;  /* leave lazy/resv intact */
+```
+
+The rationale attached to it — "historical no-op · reclaimed at the wholesale
+revoke" — is true only for a process that ends soon. For a long-lived guest it is
+not a reclaim, it is a leak, and it lands on exactly the wrong thing: every
+pthread stack is an anonymous reservation, so every thread that exits leaves its
+committed stack pages behind forever.
+
+The exclusion conflates two unrelated cases.
+
+* A LAZY page is faulted in from a FILE, and its frame may still be referenced by
+  the backing mapping. Zeroing and recycling it would corrupt the file's view.
+  That one must be skipped.
+* A page committed inside an ANONYMOUS reservation is ordinary private memory
+  that merely happened to be faulted in on demand rather than up front. It is
+  exactly as safe to reclaim as an eagerly-mapped anon page.
+
+Only the lazy case is skipped now. An UNCOMMITTED reservation page needs no
+address test at all — it has no cap, and the `if (!cap) continue` below already
+handles it.
+
+Worth noting what this took to find: three measurements, each one moving the
+failure later. Arena exhaustion → ENOMEM at the wrong place → ENOMEM at the right
+place → the leak that made the budget bind in the first place. None of those
+steps was visible from reading the code, and the first two looked like fixes.
+
+## Three calls that answered questions they were never asked
+
+A theme that keeps recurring, now in its clearest form. Each of these was
+"harmless" and each returned success for an argument it had not looked at.
+
+**statfs ignored the path.** `(void)path_vaddr;` — so `statfs("/does/not/exist")`
+described a healthy filesystem. The caller's next move is to act on free-space
+numbers about a path it cannot reach.
+
+**fstatfs ignored the fd.** `(void)fd;` and a delegation to `statfs("/")`, so
+`fstatfs(-1)` described a filesystem too. A descriptor that was never opened has
+none to describe.
+
+**fsync was on the safe-noop list.** That list's own comment is careful and
+correct — "ignoring them affects only performance/advice, never correctness" —
+and fsync genuinely is a durability hint here, because sotfs commits every write
+through the WAL as it happens. But the call still takes a descriptor. Accepting a
+closed one and reporting success is not a performance detail, so fsync and
+fdatasync now have a real handler that validates the fd and then does the nothing
+that is actually correct.
+
+The pattern worth naming: a stub that ignores an argument is not a partial
+implementation, it is a wrong answer to a different question. The argument it
+drops is usually the one the caller is asking about.
+
+
+## Correction: the arena was not leaking, it was too small
+
+The munmap change above is a real improvement and it changed NOTHING about the
+measurement it was written for. fr11 came back byte-identical to fr10 where it
+mattered:
+
+```
+retyped=8154 (=31MiB) reused=266 freelist=0
+```
+
+Same numbers, same fault, same stopping point at case 537. The evidence I had
+not looked for:
+
+```
+munmap calls in the entire run: 15
+reclaims: [0x4011f000..], [0x40122000..], [0x40132000..]   ← all low-region
+mmap-commit calls: 33
+```
+
+Fifteen munmaps in 537 test cases, none of them anywhere near the 0x4c000000
+thread stacks. The guest was not freeing and failing to have it reclaimed — it
+was not freeing at all. 8154 retyped frames are the CUMULATIVE eager mappings of
+537 test cases inside one long-lived process. That is not a leak in sotOs; it is
+a legitimately large footprint meeting a 32 MiB bound.
+
+I diagnosed a leak from `freelist=0` without checking whether anything was ever
+being freed. `freelist=0` is equally consistent with "nothing was returned" and
+"nothing was ever released", and the two call for opposite fixes. One grep for
+`[munmap]` would have separated them, and it was available the whole time.
+
+The actual fix is the mechanism this codebase already has for exactly this shape.
+spawn.c routes a box to the HEAVY arena (256 MiB, 65536 cslots) when its ELF is
+over 16 MiB, and carries a comment saying size is not always the right predictor:
+
+> a SMALL ELF can still have a HUGE runtime footprint: gtkspike.bin is 14 KiB but
+> drags a 57-lib GTK3 closure … An explicit one-shot request routes such a box to
+> heavy.
+
+The oracle is 6.6 MiB and runs 717 test cases in one process. It asks for heavy
+explicitly now, one spawn at a time, which leaves the default bound untouched for
+everything else.
+
+The munmap change stays, because a committed page inside an anonymous reservation
+IS ordinary private memory and SHOULD be reclaimable — the lazy/file-backed
+exclusion it replaces was too broad. But its value is unmeasured, and this
+document should not imply otherwise: it was smoke-clean at 41/12 and moved no
+number in the suite.
+
+## The heavy arena cleared the faults, and revealed the next ceiling
+
+fr12, with the oracle routed to the heavy arena:
+
+```
+PASS · no faults while running it
+INFO · 445 comparable · 400 BOTH PASS · 45 diverge · 180 never reported
+[arena] heavy revoke · DIAG peak retyped=37614 (=146MiB)
+```
+
+The `FAIL · sotOs itself broke` verdict is gone for the first time since fr8. The
+guest peaked at 146 MiB — a 32 MiB arena was never going to hold it, and no
+amount of reclaim tuning would have changed that.
+
+It still stops at case 537, but now for an honest reason:
+
+```
+[clone] thread_list full · -EAGAIN
+Check failed: pthread_create(&pt_, ...)
+```
+
+`FcntlTest.SetFlSetOwnSetSigDoNotRace` holds 40 threads live at once — ten
+iterations of four workers, kept in a `std::list<ScopedThread>` until scope end.
+sotOs capped at 16.
+
+Nothing about 16 was principled. The history is in the comment it carried: 8
+became 16 because GTK's thread pool wanted 9. It was the last number a workload
+needed, not a bound anyone had reasoned about. Raised to 64: each slot costs one
+page of IPC buffer and ~32 bytes of table, so the whole change is 256 KiB of
+address space and ~2 KiB of state per sotbox. The real bound on concurrent
+threads is the arena, which is measured and enforced.
+
+### And a latent bug found while raising it
+
+The per-thread IPC buffer was addressed as
+
+```c
+THREAD_IPC_BASE + st->n_threads * THREAD_IPC_STRIDE
+```
+
+`n_threads` is a COUNT. The slot index is a free-slot search — it was changed to
+one precisely because a count stops tracking occupancy once threads can retire
+individually. The buffer address was left on the old assumption, so the two
+agree only while no thread ever exits. After one does, `n_threads` drops and the
+next clone maps its IPC buffer at the address a LIVE thread is already using:
+two threads sharing one page of message registers and extra caps, corrupting
+each other mid-IPC.
+
+That has nothing to do with the test that exposed the ceiling. It is the same
+count-versus-index confusion as the original slot bug, in the line right next to
+it, and it would present as unexplained corruption in any threaded guest that
+outlives one of its threads.
+
+## RLIMIT_STACK, and the ceiling behind the ceiling
+
+fr14 showed MADV_DONTNEED working — frame reuse went 266 → 2310, 16 MiB
+reclaimed — and still exhausting the heavy arena. The arithmetic says why:
+33 threads × 8 MiB of EAGERLY committed stack is 264 MiB against 256. Reclaiming
+what is freed cannot help when almost nothing has been freed yet.
+
+The clean fix is lazy anonymous commit, so an untouched stack page costs nothing.
+Worth recording that the three prerequisites which sank it twice are now all in
+place — the VMFault path backs reservation pages for static boxes, mprotect
+commits unfaulted pages, munmap releases committed reservation pages — so the
+next attempt starts from different ground than the last two. It was not attempted
+here: it has broken all of act 3 twice and needs several measurement cycles to
+trust, which this host cannot currently supply.
+
+The interim lever is RLIMIT_STACK. It is the number glibc and musl size a thread
+stack from, and sotOs reported 8 MiB — a promise the arena cannot keep once a
+guest wants more than 31 threads. Reporting 2 MiB is not a deception: real hosts
+run `ulimit -s 2048`, and a bounded supervisor should declare a bound consistent
+with its budget. The version that lies is the one that promises 8 MiB per thread
+and fails on the 32nd.
+
+It worked. `[mmap] ... len=2101248` per thread, all 40 threads created, all 40
+ran, all 40 retired cleanly — `thread exit · … · 0 left`. The test that had
+blocked six successive measurements ran to completion.
+
+And then orch died:
+
+```
+seL4(CPU 0) [handleInvocation/335 "sotOs-lucas-orch"]:
+    Invocation of invalid cap #18446744073709551615.
+```
+
+`(seL4_CPtr)-1`, invoked after the last child thread retired. Not a guest fault —
+the supervisor invoking a capability that is not one. The thread table is fully
+zeroed at spawn (`memset(st, 0, sizeof(*st))`, and `sizeof(st->thread_list)` on
+suspend-all), so the enlarged slots are not the source; beyond that it is not yet
+diagnosed, and guessing further without the evidence is how the arena "leak" went
+wrong earlier in this document.
+
+What is established: the 537-case ceiling is gone, the mechanism that caused it
+is understood, and what remains at that point is a new and specific supervisor
+bug rather than another resource bound.
+
+## A capability use-after-free in the supervisor
+
+The invalid-cap invocation from the previous section, diagnosed. The evidence was
+two lines apart in the serial log:
+
+```
+[futex] WAIT pid=1 addr=0x81bb5ce8 · PARKED (cslot=122626)
+[futex] WAIT pid=1 addr=0x81dc0ce8 · PARKED (cslot=122626)
+```
+
+Two different threads parked on two different futexes and were handed THE SAME
+cslot. vka does not do that unless the slot was freed in between — so something
+released a reply capability that a live waiter still owned.
+
+The mechanism is a single field standing in for an unbounded set:
+
+* `lucas_state_t` has ONE `waiting_reply_cap`. There is one state per sotbox, and
+  an arbitrary number of threads in that sotbox can be parked on futexes at once.
+* Every FUTEX_WAIT published its saved reply cap there, so parker N overwrote
+  parker N-1's record.
+* `futex_wake_slot` then cleared the field unconditionally on any wake — erasing
+  the record of a thread that was still parked.
+* `sotbox_drop_waiting_reply_cap` frees whatever the field holds. With the field
+  pointing at the wrong parker, it freed a cslot a live futex entry still
+  referenced. vka handed that slot to the next park, and the stale entry's cap
+  was now something else entirely.
+
+Invoking it is the error seL4 reported. The supervisor used a capability it had
+already released — and in a capability system that is the failure the whole model
+exists to make impossible, so it is worth more than the test it was blocking.
+
+The fix is to stop pretending one field can hold N caps. The futex table entry
+already owns its reply cap and is the only structure that can; the shared field
+is now written only by a SINGLE-threaded box, where "the parked thread" is
+unambiguous, and cleared on wake only when it actually names the cap being woken.
+
+Two things this says about the earlier work. It was reachable only because the
+thread ceiling and the stack limit were raised first — at 16 threads with 8 MiB
+stacks the test aborted before enough threads could park concurrently to collide.
+And it is the one finding so far that bears directly on objective 4: a formal
+statement of the supervisor model would have to say that orch never invokes a
+capability it has released, and this is a counterexample that no amount of
+conformance testing would have produced.
+
+## Correction, and the state of the invalid-cap bug
+
+The futex reply-cap fix in the previous section is correct on its own terms — a
+shared field cannot record N concurrently parked threads, and clearing it on a
+wake that names a different cap was wrong. It did NOT fix the invalid-cap
+invocation, and my diagnosis of the mechanism was not confirmed before I wrote it
+up as though it were. That is the second time in this document I have reasoned
+from a symptom to a cause without checking the step in between.
+
+What the next run actually shows, and this time the evidence is unambiguous:
+
+```
+[futex] WAIT pid=1 addr=0x40443ce8 · PARKED (cslot=123141)
+[futex] WAIT pid=1 addr=0x48650ce8 · PARKED (cslot=123141)
+[futex] WAIT pid=1 addr=0x4885bce8 · PARKED (cslot=123141)
+   … nine consecutive parks, nine DIFFERENT addresses, one cslot,
+     and no FUTEX_WAKE anywhere between them.
+```
+
+Nine threads parked simultaneously, each holding what it believes is its own
+saved reply capability, all naming the same cslot. `vka_cspace_alloc` returned
+the same slot nine times without it being freed in between — so the fault is in
+the allocation, not in the release. That is the opposite of what I concluded from
+the two-line version of this evidence in fr15, where I saw two identical cslots
+and inferred a double-free without checking whether a wake separated them.
+
+The subsequent `Invocation of invalid cap #18446744073709551615` is
+`(seL4_CPtr)-1`, which is what an allocator returns in its output parameter when
+it has nothing to give. `cspace exhausted` does not appear in the log and the
+heavy arena's borrowed-cslot count is nowhere near its 65536 ceiling, so simple
+exhaustion is not the explanation either.
+
+Not diagnosed. What is established:
+
+* it needs ~40 concurrently parked threads to reproduce, which is why it was
+  invisible until the thread ceiling and stack limit were raised;
+* it is in the supervisor's capability allocation, not in guest behaviour;
+* the guest work completes first — all 42 threads run and retire cleanly — so
+  the suite is one supervisor bug away from getting past case 537.
+
+The right next step is to instrument `vka_cspace_alloc`'s return path in the
+futex park, not to guess a third time.
+
+## Three hypotheses eliminated, and a measurement I invalidated myself
+
+### The duplicate cslot was not a collision
+
+The instrumentation answered it in one run: **zero** hits. No FUTEX_WAIT was ever
+handed a cslot that a live waiter already held. The repeated slot numbers are
+sequential reuse — park, freed, park again — not simultaneous sharing.
+
+So the inference in the previous section was wrong, and that is three diagnoses
+in this document reached by reasoning from a symptom without checking the step
+between. The difference this time is that the check cost one probe run and
+happened BEFORE the conclusion was acted on, rather than after a fix had been
+written and measured. That is the process working; the two earlier cases are what
+it looks like when it does not.
+
+Eliminated so far, each with evidence rather than argument:
+
+* futex reply-cap double-free — disproved by the probe above;
+* uninitialised slots in the enlarged thread table — the table is memset at spawn
+  (`sizeof(*st)`) and on suspend-all (`sizeof(st->thread_list)`);
+* cslot exhaustion — `cspace exhausted` never appears and the heavy arena's
+  borrowed count peaks around 2,000 against a 65,536 ceiling.
+
+What survives is a precise signature. The invalid invocation fires immediately
+after the LAST child thread retires (`thread exit · … · 0 left`), in every run
+that reaches it, and `futex_wake_slot` itself is clean — it sends, frees the
+cslot, clears the entry and memsets it, so no entry can be woken twice.
+
+### And a hazard in the harness, of my own making
+
+fr16's numbers are void. It started correctly (`host: 620 ok · 166 failed`) but I
+launched a narrow FcntlTest probe while it was still running, and both gates
+shared ONE fixed reference path. The probe regenerated the reference for its own
+filter; fr16 then compared against 42 host cases instead of 786 and reported "40
+comparable".
+
+The completeness guard added earlier does not catch this, and it is worth being
+precise about why: the clobbered log is perfectly complete. It is complete for a
+different question. A guard that checks whether an artefact is FINISHED says
+nothing about whether it answers the question being asked.
+
+The reference path is now derived from the filter, so concurrent runs cannot
+collide. fr15 remains the last valid full-suite measurement.
