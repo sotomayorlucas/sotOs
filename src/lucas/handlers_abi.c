@@ -94,25 +94,41 @@ int64_t lucas_mkdir_resolved(lucas_state_t *st, const char *rawname,
     const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
     if (!m) return -(int64_t)2;            /* -ENOENT */
 
-    /* Permission on the containing directory is checked BEFORE existence.
-     * The order is observable and I had it backwards: with the parent at mode
-     * 0000 the answer is EACCES even though the name is taken, and only once
-     * the directory is searchable (0100) does the same call report EEXIST.
-     * A caller that cannot look inside a directory is not entitled to learn
-     * what is in it — reporting EEXIST first leaks exactly that.
-     * (gVisor: MkdirTest.DirAlreadyExists walks a table of parent modes.) */
-    { char parent[LUCAS_PATH_MAX];
-      lucas_parent_dir(path, parent, sizeof(parent));
-      int pr = lucas_dir_permission(st, parent, 2 /*W_OK*/ | 1 /*X_OK*/);
+    /* Three steps, in Linux's order — and they are NOT one check.
+     *
+     * filename_create() first WALKS to the parent, which needs search (X)
+     * permission, and reports EEXIST if the name is already taken.  Only then
+     * does may_create() test write (W) permission.  So search gates whether the
+     * caller may learn that the name exists at all, and write gates whether it
+     * may add one.
+     *
+     * MkdirTest.DirAlreadyExists spells the consequence out in a table, and it
+     * is exactly the X bit that decides:
+     *
+     *   0000 EACCES   0100 EEXIST   0200 EACCES   0300 EEXIST
+     *   0400 EACCES   0500 EEXIST   0600 EACCES   0700 EEXIST
+     *
+     * Write permission never changes the answer for a name that exists.  I had
+     * collapsed W and X into a single check before the existence test, which
+     * gets all four of the searchable-but-unwritable rows wrong. */
+    char parent[LUCAS_PATH_MAX];
+    lucas_parent_dir(path, parent, sizeof(parent));
+
+    /* 1 · search · without it the caller may not even look. */
+    { int pr = lucas_dir_permission(st, parent, 1 /*X_OK*/);
       if (pr < 0) return (int64_t)pr; }
 
-    /* Already there?  EEXIST, whatever it is — a file by that name counts. */
+    /* 2 · existence · a file by that name counts. */
     if (m->ops->stat) {
         struct lx_stat sb;
         memset(&sb, 0, sizeof(sb));
         if (m->ops->stat(m->backend_state, suffix, &sb) >= 0)
             return -(int64_t)LX_EEXIST;
     }
+
+    /* 3 · write · only now, and only for a name that does not exist yet. */
+    { int pr = lucas_dir_permission(st, parent, 2 /*W_OK*/);
+      if (pr < 0) return (int64_t)pr; }
 
     /* The umask is subtracted from the requested mode.  Ignoring it created
      * every directory with exactly the bits the caller asked for, which is the

@@ -1431,6 +1431,11 @@ int lucas_path_trailing_slash(const char *raw) {
  * Returns 0 if every intermediate component resolves to a directory, or a
  * negative errno for the first one that does not.  The FINAL component is not
  * checked: whether it must exist is the caller's business. */
+static int access_mode_allows_ex(const lucas_state_t *st, unsigned amode,
+                                 unsigned st_mode, int use_permitted);
+int lucas_dir_permission(lucas_state_t *st, const char *dir, unsigned want);
+void lucas_parent_dir(const char *path, char *out, size_t cap);
+
 int lucas_path_walk_check(lucas_state_t *st, const char *raw)
 {
     if (!raw || !raw[0]) return 0;
@@ -1481,6 +1486,15 @@ int lucas_path_walk_check(lucas_state_t *st, const char *raw)
         if (!m || !m->ops->stat || m->ops->stat(m->backend_state, sfx, &sb) < 0)
             return -(int)LX_ENOENT;
         if ((sb.st_mode & LX_S_IFMT) != LX_S_IFDIR) return -(int)LX_ENOTDIR;
+        /* Every intermediate directory has to be SEARCHABLE, which is what
+         * may_lookup() enforces on each step of link_path_walk.  Without it a
+         * caller that cannot enter a directory still learns whether a name
+         * inside it exists — the errno leaks exactly what the mode denies.
+         * (gVisor: UnlinkTest.ParentDegradedPermissions expects EACCES from
+         * stat, for a name that is there AND for one that is not.) */
+        if (!access_mode_allows_ex(st, 1 /*X_OK*/, (unsigned)sb.st_mode,
+                                   /*use_permitted=*/0))
+            return -(int)LX_EACCES;
     }
     return 0;
 }
@@ -1679,6 +1693,20 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
             if (o_creat) return -(int64_t)LX_EISDIR;
         }
         if (o_dir && have && !isdir) return -(int64_t)LX_ENOTDIR;
+
+        /* Creating a file needs WRITE on the directory that will hold it.
+         * Without this, O_CREAT succeeded in a directory the caller cannot
+         * write — which is a containment gap, not only a wrong errno.
+         * Only for a name that does not exist yet: opening an EXISTING file
+         * is governed by that file's own mode, not the directory's.
+         * (gVisor: MkdirTest.FailsOnDirWithoutWritePerms checks mkdir AND
+         * open(O_CREAT) against the same 0555 parent.) */
+        if (o_creat && !have) {
+            char pdir[LUCAS_PATH_MAX];
+            lucas_parent_dir(path, pdir, sizeof(pdir));
+            int pr = lucas_dir_permission(st, pdir, 2 /*W_OK*/);
+            if (pr < 0) return (int64_t)pr;
+        }
     }
 
     /* persona-coherence · hide the glibc multiarch dir from the Alpine honey
