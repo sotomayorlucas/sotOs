@@ -273,6 +273,7 @@ add_library(sotOs-lucas STATIC
     signals.c
     threading.c
     parks.c
+    fasync.c
     procd_view.c
     shellhook.c
     path_matcher.c

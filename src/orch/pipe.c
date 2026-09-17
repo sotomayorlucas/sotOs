@@ -51,6 +51,11 @@ static struct lucas_pipe g_pipe_pool[LUCAS_PIPE_POOL];
 struct lucas_pipe *lucas_pipe_alloc(void) {
     for (int i = 0; i < LUCAS_PIPE_POOL; ++i) {
         if (!g_pipe_pool[i].in_use) {
+            /* El pool recicla · un pipe nuevo NO puede heredar los registros
+             * fasync del anterior, o le manda señales de I/O a un pid que ya
+             * no existe (o peor, a uno que ahora es otro proceso). */
+            { extern void lucas_fasync_forget_pipe(struct lucas_pipe *);
+              lucas_fasync_forget_pipe(&g_pipe_pool[i]); }
             memset(&g_pipe_pool[i], 0, sizeof(g_pipe_pool[i]));
             g_pipe_pool[i].in_use       = true;
             g_pipe_pool[i].readers_open = 1;
@@ -260,6 +265,9 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
         size_t got = pipe_read_drain(st, p, client_vaddr, count);
         /* Draining freed space: wake any blocked writer. */
         lucas_pipe_wake_writers(p);
+        /* kill_fasync() · el extremo de ESCRITURA quedo listo. */
+        { extern void lucas_fasync_notify_pipe(struct lucas_pipe *, int);
+          lucas_fasync_notify_pipe(p, 0 /* write-end listo */); }
         return (int64_t)got;
     }
     if (p->writers_open == 0) {
@@ -322,6 +330,12 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
         size_t put = pipe_write_fill(st, p, client_vaddr, count);
         /* Data in the pipe: wake any blocked reader. */
         lucas_pipe_wake_readers(p);
+        /* kill_fasync() · el extremo de LECTURA quedo listo.  Va junto a los
+         * despertares de epoll/poll/select porque es el mismo evento contado
+         * de otra manera: quien espera con poll() se despierta, quien pidio
+         * O_ASYNC recibe una señal.  Faltaba solo la segunda mitad. */
+        { extern void lucas_fasync_notify_pipe(struct lucas_pipe *, int);
+          lucas_fasync_notify_pipe(p, 1 /* read-end listo */); }
         /* U3 · wake any sotBox parked in epoll_wait on this pipe's read end. */
         iomux_check_epoll_waiters(p);
         iomux_check_poll_waiters(p);

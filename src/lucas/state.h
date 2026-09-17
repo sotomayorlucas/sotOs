@@ -753,6 +753,29 @@ typedef struct lucas_state {
     uint64_t signal_mask;          /* current sigprocmask · bits 0-63 = sig 1-64 */
     uint8_t  pending_signals[8];   /* small queue · signal numbers */
     int      n_pending;            /* count of valid entries in pending_signals */
+
+    /* siginfo_t que acompaña a cada señal pendiente · MISMO indice que
+     * pending_signals[].
+     *
+     * Antes no existia: signals.c entregaba el handler con rsi = 0 y el
+     * comentario "arg 2 · siginfo (NULL · SA_SIGINFO TBD)".  Un handler
+     * instalado con SA_SIGINFO dereferencia ese puntero, asi que cualquier
+     * programa que use SA_SIGINFO — y son casi todos los que les importa de
+     * donde vino la señal — recibia NULL donde Linux le da una estructura.
+     * Es detectable en una linea y por eso cuenta como huella de sandbox,
+     * ademas de romper los 14 casos de FcntlSignalTest.
+     *
+     * `present = 0` significa "el contenido del siginfo es indefinido", que
+     * es exactamente lo que Linux garantiza para un SIGIO sin F_SETSIG
+     * explicito (y lo que el test SetSigUnregisterStillGetsSigio dice con
+     * todas las letras).  En ese caso se entrega un siginfo en cero con
+     * si_signo puesto, no un NULL. */
+    struct {
+        int32_t  code;      /* si_code  · POLL_IN / SI_USER / ... */
+        int32_t  fd;        /* si_fd    · solo para POLL_*        */
+        int64_t  band;      /* si_band  · solo para POLL_*        */
+        uint8_t  present;   /* 0 = sin payload · siginfo indefinido */
+    } pending_info[8];
     uint64_t sigaltstack_sp;       /* alt stack pointer (0 if not set) */
     size_t   sigaltstack_size;
     int      in_signal_handler;    /* nonzero while running a handler · prevents re-entry storms */

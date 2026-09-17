@@ -3922,7 +3922,18 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
                                    | 0x4000  /* O_DIRECT   */
                                    | 0x40000 /* O_NOATIME  */
                                    | 0x800;  /* O_NONBLOCK */
+                const int was_async = (e->flags & 0x2000) != 0;
                 e->flags = (e->flags & ~settable) | ((int)arg & settable);
+                const int is_async  = (e->flags & 0x2000) != 0;
+                /* O_ASYNC es el momento en que Linux crea o destruye el
+                 * fasync_struct del archivo (fs/fcntl.c setfl ->
+                 * filp->f_op->fasync).  El registro guarda el numero de fd de
+                 * AHORA y sobrevive a un dup o al cierre de este fd — ver
+                 * src/lucas/fasync.c para el test que lo obliga. */
+                extern void lucas_fasync_register(lucas_state_t *, int);
+                extern void lucas_fasync_unregister(lucas_state_t *, int);
+                if (!was_async && is_async)      lucas_fasync_register(st, (int)fd);
+                else if (was_async && !is_async) lucas_fasync_unregister(st, (int)fd);
             }
             return 0;
         case 0:    /* F_DUPFD          · arg = min fd */
@@ -4064,6 +4075,8 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
             e->owner_type = (v < 0) ? 2 /*F_OWNER_PGRP*/ : 1 /*F_OWNER_PID*/;
             e->owner_set  = 1;
             if (v == 0) { e->owner_pid = 0; e->owner_type = 0; e->owner_set = 0; }
+            { extern void lucas_fasync_refresh(lucas_state_t *, int);
+              lucas_fasync_refresh(st, (int)fd); }
             return 0;
         }
         case 9: {  /* F_GETOWN · a process-group owner reads back NEGATIVE */
@@ -4089,6 +4102,8 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
             e->owner_type = (uint8_t)ow.type;
             e->owner_pid  = ow.pid;
             e->owner_set  = (ow.pid != 0);
+            { extern void lucas_fasync_refresh(lucas_state_t *, int);
+              lucas_fasync_refresh(st, (int)fd); }
             return 0;
         }
         case 16: {  /* F_GETOWN_EX */
@@ -4101,6 +4116,10 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
             return 0;
         }
         case 10:   /* F_SETSIG · which signal replaces SIGIO.  0 = the default. */
+            /* Si el fd ya esta en O_ASYNC, el registro del archivo tiene una
+             * copia de io_signal y hay que actualizarla.  El test
+             * SetSigUnregisterStillGetsSigio hace F_SETSIG(SIGUSR1) y despues
+             * F_SETSIG(0) con O_ASYNC ya puesto, y espera SIGIO. */
             if (fd_is_opath(e)) return -(int64_t)LX_EBADF;
             /* An out-of-range signal is EINVAL and must leave the previous
              * choice alone — a rejected set that silently cleared the old value
@@ -4108,6 +4127,8 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
              * (gVisor: SetSigInvalidDoesNotResetPreviousChoice.) */
             if ((int64_t)arg < 0 || (int64_t)arg > 64) return -(int64_t)LX_EINVAL;
             e->io_signal = (int32_t)(int64_t)arg;
+            { extern void lucas_fasync_refresh(lucas_state_t *, int);
+              lucas_fasync_refresh(st, (int)fd); }
             return 0;
         case 11:   /* F_GETSIG */
             if (fd_is_opath(e)) return -(int64_t)LX_EBADF;

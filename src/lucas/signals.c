@@ -218,6 +218,49 @@ int64_t lucas_signals_sigaltstack(lucas_state_t *st,
     return 0;
 }
 
+/* siginfo_t del guest · x86_64.
+ *
+ * Linux define siginfo_t en 128 bytes con este prefijo fijo:
+ *
+ *   offset  0 : int  si_signo
+ *   offset  4 : int  si_errno
+ *   offset  8 : int  si_code
+ *   offset 12 : int  __pad0          (relleno de alineacion, solo x86_64)
+ *   offset 16 : union _sifields
+ *
+ * y para I/O asincrona la union es _sigpoll:
+ *
+ *   offset 16 : long si_band
+ *   offset 24 : int  si_fd
+ *
+ * Se construye byte a byte en vez de con una struct del host porque el que lo
+ * lee es el guest: lo que importa son los OFFSETS que espera su libc, no como
+ * el compilador de orch decida acomodar una struct equivalente. */
+#define LUCAS_SIGINFO_BYTES   128
+#define LUCAS_SI_OFF_SIGNO      0
+#define LUCAS_SI_OFF_ERRNO      4
+#define LUCAS_SI_OFF_CODE       8
+#define LUCAS_SI_OFF_BAND      16
+#define LUCAS_SI_OFF_FD        24
+
+/* si_code · valores de uapi/asm-generic/siginfo.h */
+#define LUCAS_POLL_IN           1
+#define LUCAS_POLL_OUT          2
+#define LUCAS_SI_KERNEL      0x80
+
+static void siginfo_build(uint8_t buf[LUCAS_SIGINFO_BYTES], int signo,
+                          int code, int fd, long band)
+{
+    memset(buf, 0, LUCAS_SIGINFO_BYTES);
+    int32_t v32;
+    int64_t v64;
+    v32 = (int32_t)signo; memcpy(buf + LUCAS_SI_OFF_SIGNO, &v32, 4);
+    v32 = 0;              memcpy(buf + LUCAS_SI_OFF_ERRNO, &v32, 4);
+    v32 = (int32_t)code;  memcpy(buf + LUCAS_SI_OFF_CODE,  &v32, 4);
+    v64 = (int64_t)band;  memcpy(buf + LUCAS_SI_OFF_BAND,  &v64, 8);
+    v32 = (int32_t)fd;    memcpy(buf + LUCAS_SI_OFF_FD,    &v32, 4);
+}
+
 /* === Signal frame layout =============================================
  *
  * Minimal rt-signal frame we build on the user stack when delivering.
@@ -316,9 +359,19 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
     }
     if (picked_sig == 0) return 0;
 
-    /* Compact the queue · remove picked entry. */
-    for (int i = picked_idx; i < st->n_pending - 1; ++i)
+    /* El payload de la entrada elegida, ANTES de compactar. */
+    int32_t  pi_code    = st->pending_info[picked_idx].code;
+    int32_t  pi_fd      = st->pending_info[picked_idx].fd;
+    int64_t  pi_band    = st->pending_info[picked_idx].band;
+    uint8_t  pi_present = st->pending_info[picked_idx].present;
+
+    /* Compact the queue · remove picked entry.  El payload viaja con su
+     * señal: compactar uno sin el otro los desalinea y una señal se lleva el
+     * siginfo de otra. */
+    for (int i = picked_idx; i < st->n_pending - 1; ++i) {
         st->pending_signals[i] = st->pending_signals[i + 1];
+        st->pending_info[i]    = st->pending_info[i + 1];
+    }
     st->n_pending -= 1;
     /* OBSD-ε OMALLOC · junk on free · the slot now past n_pending is a
      * released queue entry.  Zero it AFTER the compaction so a future
@@ -328,6 +381,8 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
         (size_t)st->n_pending < sizeof(st->pending_signals) /
                                 sizeof(st->pending_signals[0])) {
         st->pending_signals[st->n_pending] = 0;
+        memset(&st->pending_info[st->n_pending], 0,
+               sizeof(st->pending_info[st->n_pending]));
     }
 
     /* Decide whether to use the alt stack. */
@@ -371,7 +426,13 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
      * frame; recompute by stacking frame ABOVE the restorer slot
      * deterministically. */
     uint64_t frame_addr   = sp;
-    restorer_slot_addr    = frame_addr - 8;
+    /* siginfo_t del guest · 128 B, justo debajo del frame.  Va ACA y no en
+     * orch porque el handler recibe un PUNTERO: tiene que vivir en el vspace
+     * del cliente y sobrevivir hasta que el handler retorne.  El stack del
+     * handler es el unico lugar con esa vida util, igual que en Linux, que lo
+     * pone dentro de su struct rt_sigframe. */
+    uint64_t siginfo_addr = (frame_addr - LUCAS_SIGINFO_BYTES) & ~(uint64_t)0xF;
+    restorer_slot_addr    = siginfo_addr - 8;
     uint64_t handler_rsp  = restorer_slot_addr;   /* handler sees ret-addr at (rsp) */
 
     struct lucas_sigframe frame;
@@ -409,6 +470,26 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
         return 0;
     }
 
+    /* El siginfo_t que el handler va a leer por rsi.
+     *
+     * Sin payload (pi_present == 0) se entrega en CERO con si_signo puesto y
+     * si_code = SI_KERNEL, no un NULL: Linux dice que el contenido es
+     * indefinido para un SIGIO sin F_SETSIG explicito, e "indefinido" es una
+     * estructura que el handler puede leer sin fallar, no una direccion que
+     * no puede dereferenciar. */
+    {
+        uint8_t si[LUCAS_SIGINFO_BYTES];
+        if (pi_present)
+            siginfo_build(si, picked_sig, pi_code, pi_fd, (long)pi_band);
+        else
+            siginfo_build(si, picked_sig, LUCAS_SI_KERNEL, 0, 0);
+        if (lucas_copy_to_client(st, (uintptr_t)siginfo_addr, si, sizeof(si)) != 0) {
+            printf("[signals] deliver pid=%d sig=%d · siginfo copy_to_client FAILED · skip\n",
+                   st->synthetic_pid, picked_sig);
+            return 0;
+        }
+    }
+
     /* Apply the handler's sa_mask (and the signal itself unless SA_NODEFER).
      * We restore the saved mask in rt_sigreturn. */
     uint64_t new_mask = st->signal_mask | st->signal_sa_mask[picked_sig - 1];
@@ -421,8 +502,14 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
     regs->rip = st->signal_handlers[picked_sig - 1];
     regs->rsp = handler_rsp;
     regs->rdi = (uint64_t)picked_sig;   /* arg 1 · signum */
-    regs->rsi = 0;                       /* arg 2 · siginfo (NULL · SA_SIGINFO TBD) */
-    regs->rdx = 0;                       /* arg 3 · ucontext (NULL · SA_SIGINFO TBD) */
+    regs->rsi = siginfo_addr;            /* arg 2 · siginfo_t * */
+    /* arg 3 · ucontext sigue en NULL.  Es una carencia REAL y distinta: un
+     * handler que lea ucontext (getcontext/backtrace desde una señal) se come
+     * un NULL.  No se arregla acá porque el frame de esta implementacion no es
+     * bit-compatible con struct rt_sigframe y ucontext_t exige serializar el
+     * mcontext entero; el siginfo si se puede dar exacto y es lo que los
+     * handlers SA_SIGINFO leen. */
+    regs->rdx = 0;
     /* Mirror RIP into RCX in case seL4 returns via sysret. */
     regs->rcx = regs->rip;
     regs->r11 = regs->rflags;
@@ -511,6 +598,29 @@ int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, seL4_UserContext *regs) {
  * Queue a pending signal for `st`.  Called from kill() / tkill() in
  * future L11+ work.  Dropped silently if the queue is full.
  */
+/* Igual que lucas_signals_queue_pending pero con el siginfo de I/O asincrona
+ * (si_code = POLL_IN/POLL_OUT, si_fd, si_band).  Lo usa el camino fasync.
+ *
+ * NO coalesce: dos eventos de I/O sobre el mismo fd son dos señales distintas
+ * en Linux para las señales RT, y para las estandar la coalescencia la decide
+ * lucas_signals_queue_pending igual que antes — asi que esta funcion delega y
+ * despues rellena el payload de la entrada que quedo. */
+void lucas_signals_queue_pending(lucas_state_t *st, int sig);   /* abajo */
+
+void lucas_signals_queue_sigio(lucas_state_t *st, int sig, int code,
+                               int fd, long band)
+{
+    if (!st) return;
+    int before = st->n_pending;
+    lucas_signals_queue_pending(st, sig);
+    if (st->n_pending == before) return;   /* coalescio o se descarto */
+    int i = st->n_pending - 1;
+    st->pending_info[i].code    = (int32_t)code;
+    st->pending_info[i].fd      = (int32_t)fd;
+    st->pending_info[i].band    = (int64_t)band;
+    st->pending_info[i].present = 1;
+}
+
 void lucas_signals_queue_pending(lucas_state_t *st, int sig) {
     if (sig < 1 || sig > 64) return;
     /* Standard (non-RT) signals coalesce: at most ONE pending instance.  Without
@@ -525,6 +635,13 @@ void lucas_signals_queue_pending(lucas_state_t *st, int sig) {
                st->synthetic_pid, sig);
         return;
     }
+    /* Sin payload · "siginfo indefinido".  Limpiarlo importa: la entrada
+     * puede venir de una señal fasync anterior y si_fd/si_band viejos se
+     * entregarian como si fueran de esta. */
+    st->pending_info[st->n_pending].code    = 0;
+    st->pending_info[st->n_pending].fd      = 0;
+    st->pending_info[st->n_pending].band    = 0;
+    st->pending_info[st->n_pending].present = 0;
     st->pending_signals[st->n_pending++] = (uint8_t)sig;
     printf("[signals] queue pid=%d sig=%d · n_pending=%d\n",
            st->synthetic_pid, sig, st->n_pending);
