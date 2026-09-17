@@ -314,6 +314,29 @@ static void *orch_parent_new_pages(vspace_t *vs, seL4_CapRights_t rights,
 
         vka_object_t frame;
         int err = vka_alloc_frame(frame_vka, size_bits, &frame);
+        if (err && frame_vka != orch_vka()) {
+            /* CONTAINMENT · the client's arena is exhausted, and this frame is
+             * for ORCH's OWN page-table bookkeeping.  Returning NULL here does
+             * not fail gracefully: libsel4utils' perform_reservation ASSERTS on
+             * a failed bookkeeping map and abort()s the root server — so a
+             * contained client that merely spends its memory budget takes the
+             * supervisor down with it.  Measured with gVisor's
+             * OpenTest.AppendConcurrentWrite (5 threads x 10000 one-byte
+             * appends): "[arena] ... EXHAUSTED ... cslot_bump=8192/8192" and
+             * then "seL4 root server abort()ed".
+             *
+             * orch has its own memory precisely so it can outlive a client that
+             * has none left.  Fall back to it, and flag the box: the budget is
+             * blown and it has to be reaped, but that is a decision orch makes
+             * while still alive rather than a crash. */
+            printf("[orch] new_pages: arena exhausted for slot=%d · orch_vka fallback "
+                   "(client over budget · marked for teardown)\n",
+                   owner ? owner->slot_index : -1);
+            if (owner) owner->marked_for_teardown = 1;
+            frame_vka  = orch_vka();
+            use_window = 0;
+            err = vka_alloc_frame(frame_vka, size_bits, &frame);
+        }
         if (err) {
             printf("[orch] orch_parent_new_pages: vka_alloc_frame failed (err=%d)\n", err);
             return NULL;

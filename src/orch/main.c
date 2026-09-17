@@ -1217,6 +1217,26 @@ static void orch_handle_syscalltest(const char *filter)
 
     vfs_set_profile(LUCAS_PROFILE_ALPINE);
     vfs_set_tier(0);
+
+    /* The oracle needs the HEAVY arena.  The binary is 6.6 MiB, well under the
+     * 16 MiB size threshold that routes a box there automatically — but size is
+     * the wrong predictor here.  It runs 717 test cases in ONE process, and
+     * their mappings accumulate: measured at case 537, retyped=8154 (=31 MiB of
+     * a 32 MiB arena), reused=266, freelist=0, and the next pthread_create
+     * faulted.  Only 15 munmaps happened in the whole run, so this is not
+     * unreclaimed memory — it is a legitimately large cumulative footprint that
+     * a regular arena cannot hold.
+     *
+     * Same case the comment in spawn.c already describes for gtkspike: a small
+     * ELF with a huge runtime footprint, routed explicitly rather than by size.
+     * This does NOT weaken the default bound for anything else — it is a
+     * one-shot request for this spawn only. */
+    {
+        extern void sotbox_request_heavy_next(void);
+        sotbox_request_heavy_next();
+        printf("[syscalltest] requesting the heavy arena · 717 cases in one process\n");
+    }
+
     if (g_validate_used[0]) { printf("[syscalltest] pool slot 0 busy · ABORT\n"); goto done; }
     {
         /* gtest wants its flag as one argv entry.  Built here rather than in
