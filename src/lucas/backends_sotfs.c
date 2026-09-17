@@ -25,6 +25,7 @@
 #include <sotfs/storage_virtio_blk.h>
 #include <sotfs/blkdev.h>
 #include <sotfs/layout.h>
+#include <lucas/linux_abi.h>
 #include <lucas/vfs.h>
 #include <lucas/sotfs_mount.h>   /* Install-arc · per-mount root state */
 #include <orch/proto.h>
@@ -364,6 +365,10 @@ static void lazy_init(void)
         printf("[sotfs] WAL backend = RAM · NOT persistent (virtio-blk not ready)\n");
     }
     sotfs_wal_init(&storage);
+    /* Give the WAL a way back to the live graph, so a full log can be rewritten
+     * from current state instead of being a dead end.  Registered before
+     * replay so a compaction triggered during replay still has a source. */
+    sotfs_wal_set_graph_source(backends_sotfs_get_graph);
 
     /* Phase 1b · bring up the disk-backed block store on the same virtio-blk
      * device (data region after the WAL).  Must run BEFORE wal_replay_apply,
@@ -807,9 +812,6 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
  * first and is deliberately not faked here.
  *
  * Returns 0 to allow, -13 (EACCES) to deny. */
-#define LX_CAP_DAC_OVERRIDE  1
-#define LX_CAP_DAC_READ_SEARCH  2   /* bypasses directory search checks */
-
 static int sotfs_dac_check(const sotfs_inode_t *ino, int flags, const char *path)
 {
     lucas_state_t *caller = lucas_get_current_caller();
@@ -918,6 +920,21 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
          * ENOENT is reported.  See sotfs_dac_search_parent. */
         int dac = sotfs_dac_search_parent(root, path);
         if (dac != 0) return dac;
+    }
+
+    /* O_TRUNC · discard the contents on the way in.  The backend used to ignore
+     * the flag entirely, so `open(path, O_WRONLY|O_TRUNC)` kept every byte the
+     * file already held and the caller's first write landed on top of it,
+     * leaving whatever was longer than the new content still there. */
+    if (inode_id > 0 && (flags & 0x200 /* O_TRUNC */)) {
+        const sotfs_inode_t *tino = sotfs_inode_by_id(inode_id);
+        if (tino && tino->kind == SOTFS_KIND_FILE) {
+            lucas_state_t *tc = lucas_get_current_caller();
+            if (!tc || tc->cow_session == 0) {           /* session upper: COW path */
+                (void)sotfs_file_truncate(&g_sotfs, inode_id, 0);
+                sotfs_stamp_write(inode_id);
+            }
+        }
     }
 
     if (inode_id == 0) {
@@ -1479,7 +1496,7 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out)
 static int64_t op_getdents(void *backend, void *handle, void *dirp,
                             size_t count, int64_t *cursor)
 {
-    (void)backend; (void)cursor;
+    (void)backend;
     sotfs_handle_t *h = handle;
     if (!h || !h->in_use) return -9; /* -EBADF */
 
@@ -1490,9 +1507,49 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
     uint8_t *out   = dirp;
     size_t  written = 0;
 
-    while (h->next_child_edge < (size_t)SOTFS_MAX_EDGES) {
-        const sotfs_edge_t *e = &g_sotfs.edges[h->next_child_edge];
-        h->next_child_edge++;
+    /* The directory position lives in the FD CURSOR, not in the handle.  That is
+     * what makes lseek(fd, 0, SEEK_SET) restart the listing — the one thing a
+     * caller can do to a directory fd besides read it, and the reason
+     * GetdentsTest.SeekResetsCursor exists.  The handle-private iterator this
+     * replaces ignored the seek entirely and kept draining forward.
+     *
+     * Positions 0 and 1 are "." and ".."; position 2+i is edge i.  Every real
+     * directory has those two entries, and their absence is not cosmetic:
+     * counting entries is how a caller decides a directory is empty, and every
+     * readdir loop in existence skips them by name — a listing without them is
+     * short by two everywhere and matches no filesystem. */
+    size_t pos = (cursor && *cursor > 0) ? (size_t)*cursor : 0;
+    int    short_buf = 0;
+
+    /* "." is this directory; ".." is its parent (the root is its own parent). */
+    while (pos < 2) {
+        int target = h->inode_id;
+        if (pos == 1) {
+            for (int i = 0; i < SOTFS_MAX_EDGES; ++i)
+                if (g_sotfs.edges[i].id != 0 &&
+                    g_sotfs.edges[i].child_id == h->inode_id) {
+                    target = g_sotfs.edges[i].parent_id;
+                    break;
+                }
+        }
+        const char *dname  = (pos == 0) ? "." : "..";
+        size_t   dname_len = (pos == 0) ? 2u : 3u;   /* including the NUL */
+        size_t   dreclen   = (offsetof(struct lx_dirent64, d_name)
+                              + dname_len + 7) & ~(size_t)7;
+        if (written + dreclen > count) { short_buf = 1; goto done; }
+        struct lx_dirent64 *dd = (struct lx_dirent64 *)(out + written);
+        dd->d_ino    = (uint64_t)target;
+        dd->d_off    = (int64_t)(pos + 1);
+        dd->d_reclen = (uint16_t)dreclen;
+        dd->d_type   = LX_DT_DIR;
+        memcpy(dd->d_name, dname, dname_len);
+        written += dreclen;
+        pos++;
+    }
+
+    while (pos - 2 < (size_t)SOTFS_MAX_EDGES) {
+        const sotfs_edge_t *e = &g_sotfs.edges[pos - 2];
+        pos++;
 
         if (e->id == 0) continue;                     /* free slot */
         if (e->parent_id != h->inode_id) continue;    /* not a child */
@@ -1532,11 +1589,15 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
         size_t      reclen   = (offsetof(struct lx_dirent64, d_name)
                                 + name_len + 7) & ~(size_t)7;
 
-        if (written + reclen > count) break;
+        if (written + reclen > count) {                  /* re-read this one next time */
+            pos--;
+            short_buf = 1;
+            break;
+        }
 
         struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
         de->d_ino    = (uint64_t)e->child_id;
-        de->d_off    = (int64_t)h->next_child_edge;
+        de->d_off    = (int64_t)pos;
         de->d_reclen = (uint16_t)reclen;
         de->d_type   = (g_sotfs.inodes[child_slot].kind == SOTFS_KIND_DIR)
                        ? LX_DT_DIR : LX_DT_REG;
@@ -1544,6 +1605,14 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
         written += reclen;
     }
 
+done:
+    if (cursor) *cursor = (int64_t)pos;
+    h->next_child_edge = (pos > 2) ? pos - 2 : 0;   /* kept for the trace output */
+    /* Nothing written because nothing was left is end-of-directory (0).  Nothing
+     * written because the buffer could not hold even one entry is EINVAL —
+     * returning 0 there would tell the caller the directory had ended, and it
+     * would stop reading a directory it has not seen. */
+    if (written == 0 && short_buf) return -22;      /* -EINVAL */
     return (int64_t)written;
 }
 
@@ -1845,6 +1914,92 @@ int lucas_sotfs_rmdir(const char *path)
     return lucas_sotfs_rmdir_root(g_sotfs.root_id, path);
 }
 
+/* Does `path` name a directory that still has children?
+ *
+ * rename(2) may replace an empty directory and only an empty one, and nlink is
+ * not the answer to "is it empty": a directory holding nothing but regular
+ * files still has nlink 2, because only subdirectories contribute a "..".
+ * Returns 1 (has children), 0 (empty), or a negative errno. */
+int lucas_sotfs_dir_has_children(const char *path)
+{
+    lazy_init();
+    if (!path) return -22;
+    int id = sotfs_resolve_path_from(&g_sotfs, g_sotfs.root_id,
+                                     strip_tmp_prefix(path));
+    if (id == 0) return -2;
+    const sotfs_inode_t *ino = sotfs_inode_by_id(id);
+    if (!ino) return -2;
+    if (ino->kind != SOTFS_KIND_DIR) return -20;   /* -ENOTDIR */
+    for (int i = 0; i < SOTFS_MAX_EDGES; ++i)
+        if (g_sotfs.edges[i].id != 0 && g_sotfs.edges[i].parent_id == id) return 1;
+    return 0;
+}
+
+/* Hard link · a second name for an existing inode, on the graph.
+ *
+ * link() used to be emulated with a full COPY of the file whenever both paths
+ * landed in the same writable mount.  A copy is a different inode: the two
+ * names reported different st_ino, diverged on the next write, and had
+ * independent modes.  Anything that hard-links in order to observe identity —
+ * dpkg's atomic status update, git's object store, and every st_ino comparison
+ * in a test suite — was quietly given two unrelated files.
+ *
+ * Containment is unchanged: this is the same graph, the same mount, and a
+ * Tier-2 isolated caller without a session still gets the deception drop.
+ *
+ * Returns 0, or a negative errno.  A directory target is -EPERM, which is what
+ * Linux reports (the graph would stop being a tree, and rmdir and the path walk
+ * would have no answer for a second parent). */
+int lucas_sotfs_link(const char *oldpath, const char *newpath)
+{
+    lazy_init();
+    if (!oldpath || !newpath) return -22;
+
+    lucas_state_t *caller = lucas_get_current_caller();
+    bool session_link = (caller != NULL) && (caller->cow_session != 0);
+    if (caller && caller->functor && caller->functor->is_isolated && !session_link) {
+        printf("[isolated] pid=%d tier=2 · sotfs link %s -> %s silently dropped (Synth branch)\n",
+               caller->synthetic_pid, newpath, oldpath);
+        return -13; /* -EACCES */
+    }
+
+    const char *old_fs = strip_tmp_prefix(oldpath);
+    const char *new_fs = strip_tmp_prefix(newpath);
+
+    int target = sotfs_resolve_path_from(&g_sotfs, g_sotfs.root_id, old_fs);
+    if (target == 0) return -2;                       /* -ENOENT */
+    const sotfs_inode_t *tino = sotfs_inode_by_id(target);
+    if (!tino) return -2;
+    if (tino->kind == SOTFS_KIND_DIR) return -1;      /* -EPERM · Linux's answer */
+
+    char parent_path[256];
+    const char *leaf;
+    if (split_path(new_fs, parent_path, &leaf) != 0) return -22;
+    int parent_id = sotfs_resolve_path_from(&g_sotfs, g_sotfs.root_id, parent_path);
+    if (parent_id == 0) return -2;
+
+    char op_extra[64];
+    snprintf(op_extra, sizeof(op_extra), "path=%s", new_fs);
+    sto_local_tx_t tx = sto_local_begin("sotfs:link", op_extra);
+    int rc = sotfs_rewrite_link(&g_sotfs, parent_id, leaf, target);
+    if (rc < 0) {
+        sto_local_abort(tx);
+        /* ISDIR here means "the target is a directory", which link(2) reports as
+         * EPERM rather than EISDIR. */
+        return (rc == SOTFS_ERR_ISDIR) ? -1 : sotfs_err_to_errno(rc);
+    }
+    if (!session_link)
+        sotfs_wal_log_link((uint64_t)tx, new_fs, old_fs);
+    sto_local_commit(tx);
+    {
+        uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
+        sotfs_graph_curvature_on_commit(cpid, "sotfs:link");
+    }
+    printf("[link] %s -> %s · nlink=%d\n", new_fs, old_fs,
+           tino->nlink);
+    return 0;
+}
+
 /* Spec A · rename old -> new on the sotfs graph.  REAL at Tier-0/1 (trusted
  * compat workloads): real software finalizes files via write-tmp-then-rename
  * (git's objects/refs/index/HEAD all land via rename).  The lucas_sys_rename
@@ -2012,6 +2167,14 @@ static int op_truncate(void *backend, void *handle, int64_t newlen)
     if (caller && caller->cow_session != 0)
         return lucas_cow_truncate(caller->cow_session, h->path,
                                   newlen > 0 ? (uint32_t)newlen : 0);
+    /* Tier-0/1 · a REAL truncation of the graph.  This used to return 0 without
+     * touching anything, so ftruncate and open(O_TRUNC) both reported success
+     * and left the file exactly as it was — the caller then appended to content
+     * it believed it had just discarded. */
+    if (newlen < 0) return -22;                          /* -EINVAL */
+    int rc = sotfs_file_truncate(&g_sotfs, h->inode_id, (uint32_t)newlen);
+    if (rc < 0) return sotfs_err_to_errno(rc);
+    sotfs_stamp_write(h->inode_id);
     return 0;
 }
 

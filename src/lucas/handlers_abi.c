@@ -67,27 +67,70 @@ static int abi_path(lucas_state_t *st, uint64_t vaddr, char *buf, size_t n)
 static int abi_path_at(lucas_state_t *st, int64_t dirfd, uint64_t vaddr,
                        char *buf, size_t n);
 
+/* mkdir(2)/mkdirat(2) share one core on a resolved absolute path (below). */
+int64_t lucas_mkdir_resolved(lucas_state_t *st, const char *rawname,
+                             const char *path, uint64_t mode);
+
+/* link(2)/linkat(2) share one core on resolved absolute paths (defined below). */
+int64_t lucas_link_paths_ex(lucas_state_t *st, const char *oldp_in,
+                            const char *newp_in, int follow_old_final);
+int lucas_follow_symlinks(lucas_state_t *st, char *path, size_t cap, int follow_final);
+int lucas_path_is_symlink(lucas_state_t *st, const char *path);
+
 /* ===== Tier 1 · directory create/remove (backed by the sotfs rw layer) ==== */
+
+/* The checks mkdir(2) makes before it creates anything, plus the umask.
+ * Shared by mkdir and mkdirat on an already-resolved absolute path. */
+int64_t lucas_mkdir_resolved(lucas_state_t *st, const char *rawname,
+                             const char *path, uint64_t mode)
+{
+    extern unsigned int lucas_umask_get(void);
+    extern int lucas_dir_permission(lucas_state_t *, const char *, unsigned);
+    extern void lucas_parent_dir(const char *, char *, size_t);
+
+    if (rawname && rawname[0] == '\0') return -(int64_t)LX_ENOENT;
+
+    const char *suffix;
+    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+    if (!m) return -(int64_t)2;            /* -ENOENT */
+
+    /* Already there?  EEXIST, whatever it is — a file by that name counts. */
+    if (m->ops->stat) {
+        struct lx_stat sb;
+        memset(&sb, 0, sizeof(sb));
+        if (m->ops->stat(m->backend_state, suffix, &sb) >= 0)
+            return -(int64_t)LX_EEXIST;
+    }
+    /* Creating a name needs write+search on the directory that will hold it. */
+    { char parent[LUCAS_PATH_MAX];
+      lucas_parent_dir(path, parent, sizeof(parent));
+      int pr = lucas_dir_permission(st, parent, 2 /*W_OK*/ | 1 /*X_OK*/);
+      if (pr < 0) return (int64_t)pr; }
+
+    /* The umask is subtracted from the requested mode.  Ignoring it created
+     * every directory with exactly the bits the caller asked for, which is the
+     * one thing a process that just set a umask is relying on not to happen. */
+    uint32_t eff = (uint32_t)mode & 07777u & ~lucas_umask_get();
+
+    printf("[abi] mkdir %s mode=0%o (umask 0%o → 0%o)\n",
+           path, (unsigned)mode, lucas_umask_get(), (unsigned)eff);
+    if (!m->ops->mkdir) return -(int64_t)LX_EROFS;
+    lucas_set_current_caller(st);
+    int rc = m->ops->mkdir(m->backend_state, suffix, eff);
+    lucas_set_current_caller(NULL);
+    return (int64_t)rc;
+}
 
 int64_t lucas_sys_mkdir(lucas_state_t *st, uint64_t path_v, uint64_t mode,
                         uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    char path[LUCAS_PATH_MAX];
+    char raw[LUCAS_PATH_MAX], path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)path_v, raw, sizeof(raw)) < 0)
+        return -(int64_t)LX_EFAULT;
     int e = abi_path(st, path_v, path, sizeof(path));
     if (e) return e;
-    printf("[abi] mkdir %s mode=0%o\n", path, (unsigned)mode);
-    /* Route through the VFS: resolve mount + suffix, call the mount's mkdir op.
-     * NULL op == read-only mount → -EROFS.  /tmp's sotfs op preserves the prior
-     * hardcoded behavior exactly. */
-    const char *suffix;
-    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
-    if (!m) return -(int64_t)2;            /* -ENOENT */
-    if (!m->ops->mkdir) return -(int64_t)LX_EROFS;
-    lucas_set_current_caller(st);
-    int rc = m->ops->mkdir(m->backend_state, suffix, (uint32_t)mode);
-    lucas_set_current_caller(NULL);
-    return (int64_t)rc;
+    return lucas_mkdir_resolved(st, raw, path, mode);
 }
 
 /* mkdirat(dirfd, path, mode) · dir-fd-aware: resolve `path` against the dirfd
@@ -97,27 +140,30 @@ int64_t lucas_sys_mkdirat(lucas_state_t *st, uint64_t dirfd, uint64_t path_v,
                           uint64_t mode, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
     (void)_a3; (void)_a4; (void)_a5;
-    char path[LUCAS_PATH_MAX];
+    char raw[LUCAS_PATH_MAX], path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)path_v, raw, sizeof(raw)) < 0)
+        return -(int64_t)LX_EFAULT;
+    if (raw[0] == '\0') return -(int64_t)LX_ENOENT;   /* mkdirat(fd, "") */
     int e = abi_path_at(st, (int64_t)dirfd, path_v, path, sizeof(path));
     if (e) return (int64_t)e;
-    printf("[abi] mkdirat dirfd=%ld %s mode=0%o\n", (long)(int64_t)dirfd, path, (unsigned)mode);
-    const char *suffix;
-    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
-    if (!m) return -(int64_t)2;            /* -ENOENT */
-    if (!m->ops->mkdir) return -(int64_t)LX_EROFS;
-    lucas_set_current_caller(st);
-    int rc = m->ops->mkdir(m->backend_state, suffix, (uint32_t)mode);
-    lucas_set_current_caller(NULL);
-    return (int64_t)rc;
+    return lucas_mkdir_resolved(st, raw, path, mode);
 }
 
 int64_t lucas_sys_rmdir(lucas_state_t *st, uint64_t path_v, uint64_t _a1,
                         uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
     (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    char path[LUCAS_PATH_MAX];
+    extern int64_t lucas_unlink_family_check(lucas_state_t *, const char *,
+                                             const char *, int);
+    char raw[LUCAS_PATH_MAX], path[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)path_v, raw, sizeof(raw)) < 0)
+        return -(int64_t)LX_EFAULT;
     int e = abi_path(st, path_v, path, sizeof(path));
     if (e) return e;
+    /* Same refusals as the unlink family, with rmdir's errnos: "." is EINVAL,
+     * ".." is ENOTEMPTY, and the root is EBUSY. */
+    { int64_t vrc = lucas_unlink_family_check(st, raw, path, /*removedir=*/1);
+      if (vrc < 0) return vrc; }
     printf("[abi] rmdir %s\n", path);
     /* Route through the VFS, mirroring mkdir: resolve mount + suffix, call the
      * mount's rmdir op (dir removal · NOTEMPTY-aware).  NULL op == read-only
@@ -154,6 +200,108 @@ static int abi_path_at(lucas_state_t *st, int64_t dirfd, uint64_t vaddr,
 
 /* Rename two already-resolved absolute paths · the shared core of rename/
  * renameat/renameat2 (deception-contained for F_2, real VFS rename otherwise). */
+/* Is `anc` a path prefix of `p` at a component boundary? */
+static int path_is_ancestor(const char *anc, const char *p)
+{
+    size_t al = strlen(anc);
+    if (al == 0) return 0;
+    if (strcmp(anc, "/") == 0) return strcmp(p, "/") != 0;
+    if (strncmp(anc, p, al) != 0) return 0;
+    return p[al] == '/';
+}
+
+/* The refusals rename(2) makes before it moves anything.
+ *
+ * `oldraw`/`newraw` are the strings as WRITTEN: "." and ".." have to be caught
+ * by name, because after normalisation ".." is simply the parent and the call
+ * would rename the wrong directory.  Linux answers EBUSY for either side ending
+ * in a dot component — it cannot rename a directory through a name that refers
+ * to it or to its parent.
+ *
+ * Returns 0 to proceed, 1 when the call is a no-op that simply succeeds
+ * (renaming a name to itself), or a negative errno. */
+static int64_t rename_check(lucas_state_t *st, const char *oldraw, const char *newraw,
+                            const char *oldp, const char *newp, unsigned flags)
+{
+    extern int lucas_dir_permission(lucas_state_t *, const char *, unsigned);
+    extern void lucas_parent_dir(const char *, char *, size_t);
+
+    if (oldraw[0] == '\0' || newraw[0] == '\0') return -(int64_t)LX_ENOENT;
+
+    for (int side = 0; side < 2; ++side) {
+        const char *r = side ? newraw : oldraw;
+        const char *leaf = r;
+        size_t rl = strlen(r);
+        /* Ignore one trailing slash when locating the leaf: "a/b/." and
+         * "a/b/./" name the same thing. */
+        while (rl > 1 && r[rl - 1] == '/') rl--;
+        for (size_t i = 0; i < rl; ++i) if (r[i] == '/') leaf = r + i + 1;
+        size_t ll = (size_t)(r + rl - leaf);
+        if ((ll == 1 && leaf[0] == '.') || (ll == 2 && leaf[0] == '.' && leaf[1] == '.'))
+            return -(int64_t)16;   /* EBUSY */
+    }
+    /* The root cannot be renamed, nor renamed over. */
+    if (strcmp(oldp, "/") == 0 || strcmp(newp, "/") == 0) return -(int64_t)16;
+
+    /* Renaming a name to itself succeeds and changes nothing.  Letting it reach
+     * the graph would ask it to move an edge onto the edge it already is. */
+    if (strcmp(oldp, newp) == 0) return 1;
+
+    /* A directory cannot be moved inside itself, and cannot be replaced by one
+     * of its own ancestors. */
+    if (path_is_ancestor(oldp, newp)) return -(int64_t)LX_EINVAL;
+    if (path_is_ancestor(newp, oldp)) return -(int64_t)LX_ENOTEMPTY;
+
+    const char *osfx = NULL, *nsfx = NULL;
+    const vfs_mount_t *om = vfs_resolve(st, oldp, &osfx);
+    const vfs_mount_t *nm = vfs_resolve(st, newp, &nsfx);
+    struct lx_stat osb, nsb;
+    memset(&osb, 0, sizeof(osb));
+    memset(&nsb, 0, sizeof(nsb));
+    int have_old = om && om->ops->stat &&
+                   om->ops->stat(om->backend_state, osfx, &osb) >= 0;
+    int have_new = nm && nm->ops->stat &&
+                   nm->ops->stat(nm->backend_state, nsfx, &nsb) >= 0;
+    /* A per-session symlink-table entry has no inode to stat, but it is a real
+     * name that rename may move — apk writes its soname link to a `.apk.<hash>`
+     * temp and renames it into place, and lucas_rename_resolved has a path for
+     * exactly that.  Refusing here on "the source does not exist" would break
+     * the install arc that path was written for. */
+    if (!have_old && !lucas_path_is_symlink(st, oldp)) return -(int64_t)LX_ENOENT;
+    if (!have_old) return 0;   /* table-only symlink · the core handles it */
+
+    /* RENAME_NOREPLACE (0x1) · refuse rather than overwrite. */
+    if ((flags & 0x1u) && have_new) return -(int64_t)LX_EEXIST;
+    /* RENAME_EXCHANGE (0x2) · both sides must exist. */
+    if ((flags & 0x2u) && !have_new) return -(int64_t)LX_ENOENT;
+
+    if (have_new && !(flags & 0x2u)) {
+        int old_dir = (osb.st_mode & LX_S_IFMT) == LX_S_IFDIR;
+        int new_dir = (nsb.st_mode & LX_S_IFMT) == LX_S_IFDIR;
+        /* A directory may only replace an EMPTY directory; a non-directory may
+         * not replace a directory at all. */
+        if (old_dir && !new_dir)  return -(int64_t)LX_ENOTDIR;
+        if (!old_dir && new_dir)  return -(int64_t)LX_EISDIR;
+        /* nlink is NOT the emptiness test: a directory holding nothing but
+         * regular files still has nlink 2, because only subdirectories
+         * contribute a "..".  Ask the graph. */
+        if (old_dir && new_dir) {
+            extern int lucas_sotfs_dir_has_children(const char *);
+            if (lucas_sotfs_dir_has_children(newp) > 0) return -(int64_t)LX_ENOTEMPTY;
+        }
+    }
+
+    /* Both parents must be writable and searchable — the names live in them. */
+    { char p[LUCAS_PATH_MAX];
+      lucas_parent_dir(oldp, p, sizeof(p));
+      int pr = lucas_dir_permission(st, p, 2 | 1);
+      if (pr < 0) return (int64_t)pr;
+      lucas_parent_dir(newp, p, sizeof(p));
+      pr = lucas_dir_permission(st, p, 2 | 1);
+      if (pr < 0) return (int64_t)pr; }
+    return 0;
+}
+
 static int64_t lucas_rename_resolved(lucas_state_t *st, const char *oldp, const char *newp)
 {
     /* Isolated (F_2 · the honey/attacker sotbox): keep the deception — pretend
@@ -283,9 +431,16 @@ int64_t lucas_sys_rename(lucas_state_t *st, uint64_t old_v, uint64_t new_v,
                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    char oldraw[LUCAS_PATH_MAX], newraw[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)old_v, oldraw, sizeof(oldraw)) < 0 ||
+        lucas_copy_cstr_from_client(st, (uintptr_t)new_v, newraw, sizeof(newraw)) < 0)
+        return -(int64_t)LX_EFAULT;
     char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
     if (abi_path(st, old_v, oldp, sizeof(oldp)) || abi_path(st, new_v, newp, sizeof(newp)))
         return -(int64_t)LX_EFAULT;
+    { int64_t c = rename_check(st, oldraw, newraw, oldp, newp, 0);
+      if (c < 0) return c;
+      if (c == 1) return 0; }
     return lucas_rename_resolved(st, oldp, newp);
 }
 
@@ -296,23 +451,64 @@ int64_t lucas_sys_renameat(lucas_state_t *st, uint64_t od, uint64_t old_v,
                            uint64_t nd, uint64_t new_v, uint64_t _a4, uint64_t _a5)
 {
     (void)_a4; (void)_a5;
+    char oldraw[LUCAS_PATH_MAX], newraw[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)old_v, oldraw, sizeof(oldraw)) < 0 ||
+        lucas_copy_cstr_from_client(st, (uintptr_t)new_v, newraw, sizeof(newraw)) < 0)
+        return -(int64_t)LX_EFAULT;
     char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
     int e1 = abi_path_at(st, (int64_t)od, old_v, oldp, sizeof(oldp));
     if (e1) return (int64_t)e1;
     int e2 = abi_path_at(st, (int64_t)nd, new_v, newp, sizeof(newp));
     if (e2) return (int64_t)e2;
+    { int64_t c = rename_check(st, oldraw, newraw, oldp, newp, 0);
+      if (c < 0) return c;
+      if (c == 1) return 0; }
     return lucas_rename_resolved(st, oldp, newp);
 }
 
+/* renameat2(olddirfd, oldpath, newdirfd, newpath, flags).
+ *
+ * The flags were dropped on the floor, so RENAME_NOREPLACE overwrote and
+ * RENAME_EXCHANGE moved one way and lost the other side.  RENAME_WHITEOUT needs
+ * an overlay this filesystem does not have, and says so with EINVAL rather than
+ * pretending. */
 int64_t lucas_sys_renameat2(lucas_state_t *st, uint64_t od, uint64_t old_v,
-                            uint64_t nd, uint64_t new_v, uint64_t _flags, uint64_t _a5)
+                            uint64_t nd, uint64_t new_v, uint64_t flags, uint64_t _a5)
 {
-    (void)_flags; (void)_a5;
+    (void)_a5;
+    const unsigned RENAME_NOREPLACE = 0x1, RENAME_EXCHANGE = 0x2;
+    unsigned f = (unsigned)flags;
+    if (f & ~(RENAME_NOREPLACE | RENAME_EXCHANGE)) return -(int64_t)LX_EINVAL;
+    /* Mutually exclusive: replacing nothing and swapping cannot both be meant. */
+    if ((f & RENAME_NOREPLACE) && (f & RENAME_EXCHANGE)) return -(int64_t)LX_EINVAL;
+
+    char oldraw[LUCAS_PATH_MAX], newraw[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)old_v, oldraw, sizeof(oldraw)) < 0 ||
+        lucas_copy_cstr_from_client(st, (uintptr_t)new_v, newraw, sizeof(newraw)) < 0)
+        return -(int64_t)LX_EFAULT;
     char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
     int e1 = abi_path_at(st, (int64_t)od, old_v, oldp, sizeof(oldp));
     if (e1) return (int64_t)e1;
     int e2 = abi_path_at(st, (int64_t)nd, new_v, newp, sizeof(newp));
     if (e2) return (int64_t)e2;
+    { int64_t c = rename_check(st, oldraw, newraw, oldp, newp, f);
+      if (c < 0) return c;
+      if (c == 1) return 0; }
+
+    if (f & RENAME_EXCHANGE) {
+        /* Swap through a temporary name in the new side's directory.  Not
+         * atomic — sotfs has no two-edge rewrite — so it is the honest
+         * approximation, and the failure mode (a crash mid-swap leaving the
+         * temp name) is visible rather than silent. */
+        char tmp[LUCAS_PATH_MAX];
+        snprintf(tmp, sizeof(tmp), "%s.sotos-xchg", newp);
+        int64_t r = lucas_rename_resolved(st, newp, tmp);
+        if (r < 0) return r;
+        r = lucas_rename_resolved(st, oldp, newp);
+        if (r < 0) { (void)lucas_rename_resolved(st, tmp, newp); return r; }
+        r = lucas_rename_resolved(st, tmp, oldp);
+        return r;
+    }
     return lucas_rename_resolved(st, oldp, newp);
 }
 
@@ -396,18 +592,10 @@ int64_t lucas_sys_fchownat(lucas_state_t *st, uint64_t dirfd, uint64_t path_v,
     return 0;
 }
 
-int64_t lucas_sys_symlink(lucas_state_t *st, uint64_t target_v, uint64_t link_v,
-                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
+/* symlink(target, linkpath) · the core, on a linkpath already resolved against
+ * whatever dirfd the caller used. */
+static int64_t symlink_core(lucas_state_t *st, const char *tgt, char *lnk)
 {
-    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    /* The target is stored VERBATIM (readlink returns it literally · resolving
-     * it here would mangle relative targets like `../foo`); only the link path
-     * is canonicalised to an absolute key. */
-    char tgt[LUCAS_PATH_MAX], lnk[LUCAS_PATH_MAX];
-    if (lucas_copy_cstr_from_client(st, (uintptr_t)target_v, tgt, sizeof(tgt)) < 0)
-        return -(int64_t)LX_EFAULT;
-    if (abi_path(st, link_v, lnk, sizeof(lnk)))
-        return -(int64_t)LX_EFAULT;
     /* Only writable space (/tmp) accepts a symlink — a link under a read-only
      * honey zone (/etc, /bin, …) is contained exactly like a write there. The
      * link is recorded in the per-session symlink table (NOT followed by open),
@@ -439,20 +627,171 @@ int64_t lucas_sys_symlink(lucas_state_t *st, uint64_t target_v, uint64_t link_v,
     return rc;
 }
 
-int64_t lucas_sys_symlinkat(lucas_state_t *st, uint64_t target_v, uint64_t _nd,
+/* The checks Linux makes before it creates a link, in its order:
+ *   · an empty target is ENOENT;
+ *   · ANYTHING already at linkpath is EEXIST — file, directory or another link,
+ *     and no, O_EXCL-style replacement is not a thing symlink(2) offers;
+ *   · a missing parent directory is ENOENT.
+ * The target itself is never resolved: a dangling link is perfectly legal, and
+ * the target is stored verbatim so readlink returns it literally (resolving it
+ * here would mangle a relative target like "../foo"). */
+static int64_t symlink_check_and_create(lucas_state_t *st, const char *tgt,
+                                        const char *rawlink, char *lnk,
+                                        size_t lnkcap)
+{
+    if (tgt[0] == '\0') return -(int64_t)LX_ENOENT;
+    if (rawlink[0] == '\0') return -(int64_t)LX_ENOENT;
+
+    if (lucas_symlink_get(st->cow_session, lnk) != NULL) return -(int64_t)LX_EEXIST;
+    {
+        const char *suffix = NULL;
+        const vfs_mount_t *m = vfs_resolve(st, lnk, &suffix);
+        if (m && m->ops->stat) {
+            struct lx_stat sb;
+            memset(&sb, 0, sizeof(sb));
+            if (m->ops->stat(m->backend_state, suffix, &sb) >= 0)
+                return -(int64_t)LX_EEXIST;
+        }
+        /* The parent has to exist and be a directory. */
+        char parent[LUCAS_PATH_MAX];
+        snprintf(parent, sizeof(parent), "%s", lnk);
+        char *slash = strrchr(parent, '/');
+        if (slash && slash != parent) {
+            *slash = '\0';
+            const char *psuffix = NULL;
+            const vfs_mount_t *pm = vfs_resolve(st, parent, &psuffix);
+            if (!pm || !pm->ops->stat) return -(int64_t)LX_ENOENT;
+            struct lx_stat psb;
+            memset(&psb, 0, sizeof(psb));
+            if (pm->ops->stat(pm->backend_state, psuffix, &psb) < 0)
+                return -(int64_t)LX_ENOENT;
+            if ((psb.st_mode & LX_S_IFMT) != LX_S_IFDIR) return -(int64_t)LX_ENOTDIR;
+            /* Creating a name needs write+search on the directory that will
+             * hold it — the check Linux makes, and the one a test drops
+             * CAP_DAC_OVERRIDE to observe. */
+            extern int lucas_dir_permission(lucas_state_t *, const char *, unsigned);
+            int pr = lucas_dir_permission(st, parent, 2 /*W_OK*/ | 1 /*X_OK*/);
+            if (pr < 0) return (int64_t)pr;
+        }
+    }
+    (void)lnkcap;
+    return symlink_core(st, tgt, lnk);
+}
+
+int64_t lucas_sys_symlink(lucas_state_t *st, uint64_t target_v, uint64_t link_v,
+                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
+{
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    char tgt[LUCAS_PATH_MAX], rawlink[LUCAS_PATH_MAX], lnk[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)target_v, tgt, sizeof(tgt)) < 0 ||
+        lucas_copy_cstr_from_client(st, (uintptr_t)link_v, rawlink, sizeof(rawlink)) < 0)
+        return -(int64_t)LX_EFAULT;
+    lucas_resolve_path(st, rawlink, lnk, sizeof(lnk));
+    return symlink_check_and_create(st, tgt, rawlink, lnk, sizeof(lnk));
+}
+
+/* symlinkat(target, newdirfd, linkpath) · the dirfd used to be ignored, so a
+ * relative linkpath always landed in the cwd. */
+int64_t lucas_sys_symlinkat(lucas_state_t *st, uint64_t target_v, uint64_t newdirfd,
                             uint64_t link_v, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
-    (void)_nd; (void)_a3; (void)_a4; (void)_a5;
-    return lucas_sys_symlink(st, target_v, link_v, 0, 0, 0, 0);
+    (void)_a3; (void)_a4; (void)_a5;
+    char tgt[LUCAS_PATH_MAX], rawlink[LUCAS_PATH_MAX], lnk[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)target_v, tgt, sizeof(tgt)) < 0 ||
+        lucas_copy_cstr_from_client(st, (uintptr_t)link_v, rawlink, sizeof(rawlink)) < 0)
+        return -(int64_t)LX_EFAULT;
+    if (rawlink[0] == '\0') return -(int64_t)LX_ENOENT;
+    int64_t r = u7_resolve_at(st, (int64_t)(int32_t)newdirfd, rawlink, lnk, sizeof(lnk));
+    if (r < 0) return r;
+    return symlink_check_and_create(st, tgt, rawlink, lnk, sizeof(lnk));
 }
 
 int64_t lucas_sys_link(lucas_state_t *st, uint64_t old_v, uint64_t new_v,
                        uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
-    if (abi_path(st, old_v, oldp, sizeof(oldp)) || abi_path(st, new_v, newp, sizeof(newp)))
+    char oldraw[LUCAS_PATH_MAX], newraw[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)old_v, oldraw, sizeof(oldraw)) < 0 ||
+        lucas_copy_cstr_from_client(st, (uintptr_t)new_v, newraw, sizeof(newraw)) < 0)
         return -(int64_t)LX_EFAULT;
+    /* An empty name is ENOENT, and so is a trailing slash on either side: the
+     * slash asserts "this is a directory", and a hard link never is.  Both have
+     * to be caught on the RAW string — path normalisation drops the slash, and
+     * then "newname/" would look like a perfectly good request. */
+    if (oldraw[0] == '\0' || newraw[0] == '\0') return -(int64_t)LX_ENOENT;
+    { size_t nl = strlen(newraw);
+      if (nl > 1 && newraw[nl - 1] == '/') return -(int64_t)LX_ENOENT; }
+    { size_t ol = strlen(oldraw);
+      if (ol > 1 && oldraw[ol - 1] == '/') return -(int64_t)LX_ENOENT; }
+    char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
+    lucas_resolve_path(st, oldraw, oldp, sizeof(oldp));
+    lucas_resolve_path(st, newraw, newp, sizeof(newp));
+    return lucas_link_paths_ex(st, oldp, newp, /*follow_old_final=*/0);
+}
+
+/* The shared core of link(2) and linkat(2), on already-resolved absolute paths.
+ * Split out so linkat can resolve its two dirfds first. */
+int64_t lucas_link_paths_ex(lucas_state_t *st, const char *oldp_in,
+                            const char *newp_in, int follow_old_final)
+{
+    char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
+    snprintf(oldp, sizeof(oldp), "%s", oldp_in);
+    snprintf(newp, sizeof(newp), "%s", newp_in);
+    /* link(2) does NOT follow a symlink at the end of oldpath — it links the
+     * link itself — and linkat only does when AT_SYMLINK_FOLLOW says so.  The
+     * new name is never followed: it is the name being created.  Intermediate
+     * components are followed on both sides, as always. */
+    { int frc = lucas_follow_symlinks(st, oldp, sizeof(oldp), follow_old_final);
+      if (frc < 0) return (int64_t)frc;
+      frc = lucas_follow_symlinks(st, newp, sizeof(newp), /*follow_final=*/0);
+      if (frc < 0) return (int64_t)frc; }
+    /* Hard-linking a SYMLINK gives a second name for the link itself, not for
+     * its target — which is the whole point of link(2) not following.  The
+     * symlink table has no inodes to add an edge to, so the second name is a
+     * second entry carrying the same target: two names, one target, and
+     * removing either leaves the other working, which is the behaviour that
+     * matters.  (Returning EPERM here, which is what I wrote first, fails
+     * LinkTest.LinkDoesNotFollowSymlinks outright — Linux succeeds.) */
+    if (lucas_path_is_symlink(st, newp)) return -(int64_t)LX_EEXIST;
+    if (!follow_old_final) {
+        const char *tgt = lucas_symlink_get(st->cow_session, oldp);
+        if (tgt) {
+            int arc = lucas_symlink_add(st->cow_session, newp, tgt);
+            printf("[abi] link %s -> %s (symlink · second name for the same target)\n",
+                   newp, oldp);
+            return (int64_t)arc;
+        }
+    }
+
+    /* Linux resolves oldpath first, so "the source is not there" is ENOENT and
+     * never EXDEV — the copy fallback below would otherwise answer "different
+     * device" about a file that does not exist, and invite the caller to copy
+     * it.  Same for a missing parent directory on the new side. */
+    {
+        const char *osfx = NULL;
+        const vfs_mount_t *om0 = vfs_resolve(st, oldp, &osfx);
+        struct lx_stat sb;
+        memset(&sb, 0, sizeof(sb));
+        if (!om0 || !om0->ops->stat ||
+            om0->ops->stat(om0->backend_state, osfx, &sb) < 0)
+            return -(int64_t)LX_ENOENT;
+        if ((sb.st_mode & LX_S_IFMT) == LX_S_IFDIR) return -(int64_t)LX_EPERM;
+
+        char parent[LUCAS_PATH_MAX];
+        snprintf(parent, sizeof(parent), "%s", newp);
+        char *slash = strrchr(parent, '/');
+        if (slash && slash != parent) {
+            *slash = '\0';
+            const char *psfx = NULL;
+            const vfs_mount_t *pm = vfs_resolve(st, parent, &psfx);
+            struct lx_stat psb;
+            memset(&psb, 0, sizeof(psb));
+            if (!pm || !pm->ops->stat ||
+                pm->ops->stat(pm->backend_state, psfx, &psb) < 0)
+                return -(int64_t)LX_ENOENT;
+            if ((psb.st_mode & LX_S_IFMT) != LX_S_IFDIR) return -(int64_t)LX_ENOTDIR;
+        }
+    }
     /* Isolated (F_2 · honey/attacker) WITHOUT an SSH session: keep the deception
      * drop (no per-session upper to copy into). */
     if (st->functor && st->functor->is_isolated && st->cow_session == 0) {
@@ -476,6 +815,27 @@ int64_t lucas_sys_link(lucas_state_t *st, uint64_t old_v, uint64_t new_v,
     const char *osuffix, *nsuffix;
     const vfs_mount_t *om = vfs_resolve(st, oldp, &osuffix);
     const vfs_mount_t *nm = vfs_resolve(st, newp, &nsuffix);
+
+    /* The graph has a hardlink op now (sotfs_rewrite_link): a second naming edge
+     * onto the same inode, which is what link(2) means.  When both paths are
+     * served by the sotfs graph its answer is the whole answer, errors included
+     * — falling back to the copy emulation on ENOENT would turn "no such
+     * directory" into EXDEV and invite the caller to copy a file that is not
+     * there.  Any other mount has no graph to add an edge to, so the copy
+     * emulation below still stands for those. */
+    {
+        extern const vfs_ops_t *lucas_sotfs_ops(void);
+        const vfs_ops_t *graph_ops = lucas_sotfs_ops();
+        if (om && nm && om == nm && om->ops == graph_ops) {
+            extern int lucas_sotfs_link(const char *oldpath, const char *newpath);
+            lucas_set_current_caller(st);
+            int lrc = lucas_sotfs_link(oldp, newp);
+            lucas_set_current_caller(NULL);
+            if (lrc == 0) printf("[abi] link %s -> %s (graph hardlink)\n", newp, oldp);
+            return (int64_t)lrc;
+        }
+    }
+
     if (om && nm && om == nm && om->ops->open && om->ops->read &&
         om->ops->write && om->ops->close) {
         void *hsrc = NULL, *hdst = NULL;
@@ -514,11 +874,37 @@ int64_t lucas_sys_link(lucas_state_t *st, uint64_t old_v, uint64_t new_v,
     return -(int64_t)LX_EXDEV;
 }
 
-int64_t lucas_sys_linkat(lucas_state_t *st, uint64_t _od, uint64_t old_v,
-                         uint64_t _nd, uint64_t new_v, uint64_t _flags, uint64_t _a5)
+/* linkat(olddirfd, oldpath, newdirfd, newpath, flags).
+ *
+ * The dirfds used to be dropped on the floor, so every relative form resolved
+ * against the cwd and an O_PATH directory fd was as good as ignored.  Flags are
+ * checked too: an unknown bit is EINVAL, which is how a caller probes whether
+ * AT_EMPTY_PATH is available at all. */
+int64_t lucas_sys_linkat(lucas_state_t *st, uint64_t olddirfd, uint64_t old_v,
+                         uint64_t newdirfd, uint64_t new_v, uint64_t flags,
+                         uint64_t _a5)
 {
-    (void)_od; (void)_nd; (void)_flags; (void)_a5;
-    return lucas_sys_link(st, old_v, new_v, 0, 0, 0, 0);
+    (void)_a5;
+    const unsigned known = 0x400u /* AT_SYMLINK_FOLLOW */
+                         | 0x1000u /* AT_EMPTY_PATH */;
+    if ((unsigned)flags & ~known) return -(int64_t)LX_EINVAL;
+
+    char oldraw[LUCAS_PATH_MAX], newraw[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, (uintptr_t)old_v, oldraw, sizeof(oldraw)) < 0 ||
+        lucas_copy_cstr_from_client(st, (uintptr_t)new_v, newraw, sizeof(newraw)) < 0)
+        return -(int64_t)LX_EFAULT;
+    /* AT_EMPTY_PATH links the fd itself; without it an empty oldpath is ENOENT
+     * (LinkTest.OldnameIsEmpty). */
+    if (oldraw[0] == '\0' && !((unsigned)flags & 0x1000u)) return -(int64_t)LX_ENOENT;
+    if (newraw[0] == '\0') return -(int64_t)LX_ENOENT;
+
+    char oldp[LUCAS_PATH_MAX], newp[LUCAS_PATH_MAX];
+    int64_t r = u7_resolve_at(st, (int64_t)(int32_t)olddirfd, oldraw, oldp, sizeof(oldp));
+    if (r < 0) return r;
+    r = u7_resolve_at(st, (int64_t)(int32_t)newdirfd, newraw, newp, sizeof(newp));
+    if (r < 0) return r;
+    return lucas_link_paths_ex(st, oldp, newp,
+                               /*follow_old_final=*/((unsigned)flags & 0x400u) != 0);
 }
 
 int64_t lucas_sys_truncate(lucas_state_t *st, uint64_t path_v, uint64_t length,
@@ -528,7 +914,56 @@ int64_t lucas_sys_truncate(lucas_state_t *st, uint64_t path_v, uint64_t length,
     char path[LUCAS_PATH_MAX];
     int e = abi_path(st, path_v, path, sizeof(path));
     if (e) return e;
-    printf("[abi] truncate %s len=%lu (accepted, contained)\n",
+    /* Was accept-only: it logged and returned 0 for ANYTHING, so truncating a
+     * path that does not exist, a directory, or a file the caller may not write
+     * all reported success.  One stub, three wrong answers — and the first of
+     * them ("/foo/bar" succeeds) is the kind a program uses to decide a file is
+     * there.  Resolve first and give Linux's errno for each refusal.
+     * (gVisor: TruncateTest.Truncate{NonExist,Dir,NonWriteable}.) */
+    {
+        const char *suffix = NULL;
+        const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+        if (!m || !m->ops->stat) return -(int64_t)LX_ENOENT;
+        struct lx_stat sb;
+        memset(&sb, 0, sizeof(sb));
+        if (m->ops->stat(m->backend_state, suffix, &sb) < 0)
+            return -(int64_t)LX_ENOENT;
+        if ((sb.st_mode & LX_S_IFMT) == LX_S_IFDIR)
+            return -(int64_t)LX_EISDIR;
+        /* Write permission, with CAP_DAC_OVERRIDE bypassing exactly as it does
+         * on open() — so a uid-0 guest that has not dropped it is unaffected. */
+        if (st->caps_init &&
+            !(st->cap_effective & (1ULL << 1 /* CAP_DAC_OVERRIDE */)) &&
+            !(sb.st_mode & 0200)) {
+            printf("[abi] truncate %s mode=0%o · not writable → EACCES\n",
+                   path, (unsigned)(sb.st_mode & 07777));
+            return -(int64_t)LX_EACCES;
+        }
+    }
+    /* And then actually do it.  The backend has a real truncate now, so the
+     * previous "accepted, contained" — which reported success and changed
+     * nothing — would leave a caller reading back the content it had just
+     * discarded.  Containment is unchanged: op_truncate routes a Tier-2 session
+     * into its own overlay and never touches the base graph. */
+    {
+        const char *suffix = NULL;
+        const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+        if (m && m->ops->open && m->ops->truncate && m->ops->close) {
+            void *h = NULL;
+            lucas_set_current_caller(st);
+            int ro = m->ops->open(m->backend_state, suffix, 1 /*O_WRONLY*/, 0, &h);
+            int trc = 0;
+            if (ro == 0 && h) {
+                trc = m->ops->truncate(m->backend_state, h, (int64_t)length);
+                m->ops->close(m->backend_state, h);
+            }
+            lucas_set_current_caller(NULL);
+            printf("[abi] truncate %s len=%lu rc=%d\n",
+                   path, (unsigned long)length, trc);
+            return (trc < 0) ? (int64_t)trc : 0;
+        }
+    }
+    printf("[abi] truncate %s len=%lu (no backend truncate · accepted)\n",
            path, (unsigned long)length);
     return 0;
 }
@@ -558,13 +993,15 @@ int64_t lucas_sys_futimesat(lucas_state_t *st, uint64_t dirfd, uint64_t path_v,
     return lucas_sys_utimes(st, path_v, times, a3, a4, a5, 0);
 }
 
-/* faccessat/faccessat2 · delegate to the path-based access check. */
+/* faccessat(dirfd, path, mode) · the real three-argument syscall.  It used to
+ * reject every dirfd but AT_FDCWD with EBADF and drop the mode on the floor;
+ * the check itself lives in handlers_fs.c next to access(2). */
 int64_t lucas_sys_faccessat(lucas_state_t *st, uint64_t dirfd, uint64_t path_v,
-                            uint64_t mode, uint64_t _flags, uint64_t _a4, uint64_t _a5)
+                            uint64_t mode, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
-    (void)_flags; (void)_a4; (void)_a5;
-    if ((int64_t)(int)dirfd != LX_AT_FDCWD) return -(int64_t)LX_EBADF;
-    return lucas_sys_access(st, path_v, mode, 0, 0, 0, 0);
+    (void)_a3; (void)_a4; (void)_a5;
+    extern int64_t lucas_sys_faccessat_core(lucas_state_t *, uint64_t, uint64_t, uint64_t);
+    return lucas_sys_faccessat_core(st, dirfd, path_v, mode);
 }
 
 /* ==========================================================================
