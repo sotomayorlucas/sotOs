@@ -1960,3 +1960,35 @@ one probe, and it bisects a region instead of testing a guess.
 The pattern worth carrying forward: on this bug, every conclusion I reached by
 reading was wrong, and every conclusion I reached with an instrument held. The
 instruments were available from the first occurrence.
+
+## Where the divergences stand
+
+Measured progression, each figure a full-suite run against a verified-complete
+reference on a regenerated image:
+
+| run | agree | diverge | note |
+|---|---|---|---|
+| session start | 99 | 141 | |
+| fr15 | 400 | 45 | first clean run after the blockers |
+| fr20 | 404 | 41 | ESRCH for F_SETOWN_EX, uname domainname |
+| fr21 | 406 | 39 | the path walk, once it was placed where libc calls |
+
+The two that moved in fr21 are worth naming because the fix was not where the
+symptom was: `StatTest.PathNotCleaned` and `ChildOfNonDir` needed the walk check
+on `newfstatat`, because modern glibc implements `lstat()` that way and never
+issues the legacy syscall.  The check had been correct and dead for a whole
+measurement cycle.
+
+STILL OPEN from the same batch, and NOT explained by the capability-set fix:
+`MkdirTest.DirAlreadyExists` and `FailsOnDirWithoutWritePerms`.  The instrumented
+run showed `lucas_dir_permission` allowing a directory at mode 0, and switching
+it from PERMITTED to EFFECTIVE was the right correction — the check now reads the
+set Linux reads — but the tests still diverge.  `capset` stores the effective set
+correctly (verified), so the next question is whether gVisor's `AutoCapability`
+reaches `capset` at all, or drops the privilege by some other route.  That is one
+more instrumented run, not a guess.
+
+The remaining 39 are increasingly specialised: O_PATH flag reporting, truncate
+timestamps, statx mount ids, an eventfd notify edge, COW-break behaviour under
+mmap.  Each needs its own reading of the test rather than a shared mechanism,
+which is the shape of a long tail rather than a blocked front.
