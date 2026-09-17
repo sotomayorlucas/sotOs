@@ -1826,3 +1826,51 @@ nothing about whether it answers the question being asked.
 
 The reference path is now derived from the filter, so concurrent runs cannot
 collide. fr15 remains the last valid full-suite measurement.
+
+## The invalid capability was a bookkeeping marker, invoked
+
+Resolved, and the answer was in the error message the whole time.
+
+```
+seL4 [handleInvocation]: Invocation of invalid cap #18446744073709551615
+```
+
+18446744073709551615 is `UINTPTR_MAX`. sel4utils:
+
+```c
+/* include/sel4utils/vspace_internal.h */
+#define RESERVED UINTPTR_MAX
+```
+
+`vspace_get_cap()` returns EMPTY (0) for an unmapped page and RESERVED
+(UINTPTR_MAX) for a page inside a reservation with no frame behind it. Every
+reclaim site tested only for zero:
+
+```c
+seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
+if (!cap) continue;                       /* only skips EMPTY */
+if (sotbox_arena_recycle_frame(st->vka, cap)) recycled++;
+```
+
+So the marker was pushed onto the arena's frame free-list as though it were a
+capability, handed to a later allocation, and invoked. The number in the error is
+the sentinel.
+
+This is my bug, and specifically it is the cost of the munmap change earlier in
+this document. That change removed the blanket `lucas_va_in_lazy_or_resv` skip so
+committed reservation pages could be reclaimed — and that skip was, incidentally,
+the thing keeping RESERVED entries away from the reclaim. MADV_DONTNEED, which
+operates on exactly such ranges, then made it reliable. The reasoning about
+committed reservation pages was right; what I missed is that the same walk also
+visits UNcommitted ones, and that those do not read back as zero.
+
+`lucas_is_real_frame()` now gates every site that asks "is there a frame here?",
+including the commit path, which was testing `!= seL4_CapNull` and would have
+treated a RESERVED entry as an already-mapped frame.
+
+Two things worth keeping from how this was found. The three earlier diagnoses
+were reasoned from behaviour; this one came from `addr2line` on the instruction
+pointer seL4 printed (`x64_sys_send_recv` — an invocation, not the IPC loop) and
+from reading the constant rather than guessing at it. And the bug was only
+reachable after five other ceilings were raised, which is the argument for
+pushing a workload until it breaks rather than until it passes.

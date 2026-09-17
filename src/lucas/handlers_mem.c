@@ -13,6 +13,29 @@
 #include <lucas/mpk.h>
 #include <sotos/random.h>
 #include <orch/arena.h>   /* SOTBOX_ARENA_CSLOTS · the per-sotbox frame budget */
+#include <stdint.h>       /* UINTPTR_MAX · sel4utils's RESERVED marker */
+
+/* Is `cap` a REAL frame capability, or one of sel4utils's bookkeeping markers?
+ *
+ * vspace_get_cap returns EMPTY (0) for an unmapped page and RESERVED
+ * (UINTPTR_MAX) for one inside a reservation that has no frame behind it.  Code
+ * that tests only for zero treats the RESERVED marker as a capability — and
+ * then recycles it into the arena free list and hands it back to a later
+ * allocation, at which point orch invokes it:
+ *
+ *   seL4 [handleInvocation]: Invocation of invalid cap #18446744073709551615
+ *
+ * That number IS UINTPTR_MAX.  The marker was being invoked as a capability.
+ *
+ * This was latent while munmap skipped reservation ranges wholesale; making it
+ * reclaim committed reservation pages is what began handing RESERVED entries to
+ * the reclaim, and MADV_DONTNEED — which operates on exactly such ranges — made
+ * it reliable.  Every caller that asks "is there a frame here?" has to mean it. */
+static inline int lucas_is_real_frame(seL4_CPtr cap)
+{
+    return cap != 0 && cap != (seL4_CPtr)UINTPTR_MAX;
+}
+
 
 #include <sel4utils/mapping.h>
 #include <sel4utils/vspace.h>
@@ -302,7 +325,7 @@ int lucas_mmap_commit_reserved(lucas_state_t *st, uintptr_t va, uint64_t prot) {
     int can_read  = (prot & (LX_PROT_READ | LX_PROT_EXEC)) ? 1 : 0;
     int can_write = (prot & LX_PROT_WRITE) ? 1 : 0;
     seL4_CapRights_t rights = seL4_CapRights_new(0, 0, can_read, can_write);
-    if (vspace_get_cap(&st->client_vspace_abs, (void *)va) != seL4_CapNull) {
+    if (lucas_is_real_frame(vspace_get_cap(&st->client_vspace_abs, (void *)va))) {
         seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)va);
         (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)va, rights,
                                 seL4_X86_Default_VMAttributes);
@@ -1209,7 +1232,7 @@ int lucas_madvise_dontneed(lucas_state_t *st, uintptr_t addr, size_t len)
     for (uintptr_t va = start; va < end; va += 4096u) {
         if (lucas_va_in_lazy(st, va)) continue;      /* file-backed · not ours to drop */
         seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
-        if (!cap) continue;                          /* already absent */
+        if (!lucas_is_real_frame(cap)) continue;     /* absent, or a RESERVED marker */
         /* Zero while still mapped, so a frame that gets reused elsewhere before
          * this range is touched again carries no residue. */
         (void)lucas_copy_to_client(st, va, zero4k, 4096);
@@ -1322,7 +1345,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     if (!has_special) {
         for (uintptr_t va = start; va < end; va += 4096u) {
             seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
-            if (!cap) continue;                              /* lazy/reserved/unmapped */
+            if (!lucas_is_real_frame(cap)) continue;         /* unmapped, or RESERVED */
             /* zero the frame WHILE still mapped here, so the reused frame is clean for
              * the next MAP_ANONYMOUS (POSIX zero-fill · musl calloc-via-mmap relies on
              * it).  lucas_copy_to_client maps the frame into orch, memsets, unmaps. */
@@ -1342,7 +1365,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
              * below already skips it without needing an address test. */
             if (lucas_va_in_lazy(st, va)) continue;
             seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
-            if (!cap) continue;
+            if (!lucas_is_real_frame(cap)) continue;
             (void)lucas_copy_to_client(st, va, zero4k, 4096);
             if (sotbox_arena_recycle_frame(st->vka, cap)) recycled++;
             vspace_unmap_pages(&st->client_vspace_abs, (void *)va, 1, seL4_PageBits, NULL);
