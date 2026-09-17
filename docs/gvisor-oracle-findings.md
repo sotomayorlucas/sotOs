@@ -2162,3 +2162,48 @@ level`), las dos sobre entradas reservadas — el mismo terreno que el 537.
 Está en `SKIP` porque cuelga, que es el único criterio que ese archivo admite,
 con la evidencia observada escrita en la entrada. Retestear cuando haya
 namespaces de PIDs, o antes si se arregla el `waiting_for` basura.
+
+### fr26 · el segundo muro, y la cola que aparece detrás
+
+| run | comparable | coinciden | divergen | fallan en ambos | nunca reportados |
+|---|---|---|---|---|---|
+| fr23 (muro en 536) | 445 | 410 | 35 | 0 | 180 |
+| fr24 (537 resuelto) | 473 | 420 | 44 | 9 | 152 |
+| fr26 (565 excluido) | **487** | **420** | **57** | **10** | **138** |
+
+Lo que hay que leer acá sin maquillarlo: **las coincidencias no se movieron**
+(420 en fr24 y en fr26). Los casos que se destrabaron divergen o fallan también
+en el host. Eso es exactamente lo esperable de código que nunca se había
+ejecutado, y es la forma correcta de contar: el arreglo del 537 no compró
+compatibilidad, compró **visibilidad** — 42 casos que antes no se medían ahora
+se miden, y 13 de ellos son defectos nuevos que ahora se pueden trabajar.
+
+Un detalle de plomería que costó una corrida: la lista de `SKIP` está
+**compilada dentro del binario del oráculo**, no aplicada por el gate.
+`build/gvisor-syscalls.skip` es informativo para el log. Editar `SKIP` y correr
+`just build-full` no alcanza — hay que correr `just gvisor-oracle-build` y
+después repackear. fr25 midió con la lista vieja y se descartó.
+
+### El tercer muro · caso 579
+
+`FcntlSignalTest.SetSigDupThenCloseOld`. El serial da el mecanismo completo:
+
+```
+[pipe] pipe() rfd=37 wfd=38
+[signals] rt_sigaction pid=1 sig=10 handler=0x5d7c20 flags=0x4000004
+[lucas] dup2(oldfd=37, newfd=39) · kind=3
+[pipe] PARK reader pid=1 count=1 cslot=155892
+[sottrace] STATE 0->2          ← WAITING_FOR_PIPE_READ
+```
+
+I/O dirigida por señal: el test pone `F_SETSIG` sobre un pipe, duplica el fd,
+cierra el viejo y espera que la escritura entregue la señal. sotOs parkea al
+lector en `WAITING_FOR_PIPE_READ` y nada lo despierta, porque el camino
+`O_ASYNC`/`F_SETSIG` sobre pipes no existe. No es el bug del campo compartido
+—pipe tiene sus propios `pipe_reply_cap`/`pipe_wait_kind`— es que no hay nadie
+que dispare el despertar.
+
+Vale nombrar el patrón: cada muro que se saca descubre el siguiente. 536 → 564
+→ 578. No es un frente único, es una cola, y la única manera honesta de
+reportar la compatibilidad mientras la cola exista es dar el par
+(coincidencias, no ejecutados) y no un porcentaje sobre el total.
