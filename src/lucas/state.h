@@ -85,6 +85,8 @@ typedef enum {
  * ~48 KiB (acceptable across the slot pool). */
 #define LUCAS_MAX_FDS         64
 #define LUCAS_PATH_MAX        256
+/* Concurrent threads per sotbox · see thread_list[] below for why it is 64. */
+#define LUCAS_MAX_THREADS     64
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
 /* L13 · wl_shm pool guest vaddr window. Chosen clear of LUCAS_MMAP_BASE (0x40000000
@@ -140,6 +142,7 @@ typedef enum {
      * That slot holds a file OFFSET for every other kind; for this one it is
      * the counter, and nothing seeks an eventfd (it answers ESPIPE). */
     LUCAS_FD_EVENTFD    = 12,
+    LUCAS_FD_ZERO       = 13,  /* /dev/zero · reads return zeros, writes discarded */
 } lucas_fd_kind_t;
 
 /* eventfd2 flags (include/uapi/linux/eventfd.h) */
@@ -288,6 +291,18 @@ typedef struct lucas_fd {
     uint8_t   netlink_dump_type;  /* RTM_GETADDR(22) or RTM_GETLINK(18) · phase-1 reply shape */
     uint32_t  netlink_seq;
     uint32_t  netlink_pid;   /* the request's nlmsg_pid · echoed in the reply (glibc skips a pid mismatch) */
+
+    /* F_SETOWN / F_SETOWN_EX / F_SETSIG · who is notified when this descriptor
+     * becomes ready, and with which signal.  sotOs does not deliver SIGIO yet,
+     * so nothing reads these at signal time — but fcntl(2) is a GETTER as well
+     * as a setter, and a kernel that accepts a value and then reports a
+     * different one back is not a stub, it is a lie the caller cannot detect.
+     * Storing them makes get/set agree, which is the whole observable contract
+     * until async I/O exists.  owner_type is F_OWNER_TID/PID/PGRP (0/1/2). */
+    int32_t   owner_pid;     /* signed · a NEGATIVE value names a process group */
+    uint8_t   owner_type;    /* F_OWNER_TID=0, F_OWNER_PID=1, F_OWNER_PGRP=2 */
+    uint8_t   owner_set;     /* has F_SETOWN_EX ever been used on this fd? */
+    int32_t   io_signal;     /* F_SETSIG · 0 means "the default", i.e. SIGIO */
 } lucas_fd_t;
 
 /* N3/D3 · lazy file-backed mmap region.  A large .so is mapped by reserving its
@@ -374,6 +389,31 @@ typedef struct lucas_state {
      * would explode the arena.  A later MAP_FIXED mmap into the span commits only
      * the touched sub-range; the high-water allocator skips these spans so a
      * non-fixed mmap never lands inside a reserved-but-uncommitted Windows range. */
+    /* Ranges the client has explicitly made INACCESSIBLE with mprotect(PROT_NONE).
+     *
+     * seL4 maps those pages with seL4_NoRights, which stops the CLIENT — but
+     * orch reaches a frame through its OWN mapping (sel4utils_dup_and_map), so
+     * lucas_copy_to_client wrote straight through a PROT_NONE page as if it were
+     * writable.  Linux's copy_to_user would return EFAULT.
+     *
+     * The consequence is not academic.  A guard page is how a program bounds a
+     * buffer it hands the kernel, and probing whether the kernel honours one is
+     * a standard sandbox-detection trick.  Found by gVisor's
+     * GetdentsTest.PartialBuffer, which LIES about its buffer size (claims a
+     * page, guards all but 256 bytes): sotOs filled the whole page, reported
+     * that length, and the guest's own dirent walk then read into its guard page
+     * and faulted forever.
+     *
+     * Only PROT_NONE is tracked, not every read-only range: this is the case
+     * that is both load-bearing and unambiguous, and keeping the scope narrow
+     * means no existing write path changes meaning. */
+    #define LUCAS_MAX_NOACCESS_REGIONS 16
+    struct lucas_noaccess_region {
+        bool      in_use;
+        uintptr_t vstart;
+        uintptr_t vend;
+    } noaccess_regions[LUCAS_MAX_NOACCESS_REGIONS];
+
     #define LUCAS_MAX_RESV_REGIONS 16
     struct lucas_resv_region {
         bool      in_use;
@@ -645,6 +685,18 @@ typedef struct lucas_state {
 
     /* === U2 · threading · owned by futex+clone worker ===
      *
+     * 8 -> 16 · GTK/GLib's thread pool spawns 9 threads (at 8, the 9th create
+     * EAGAIN'd and the SP-match stale-slot path produced a garbage-register
+     * child thread → #GP).
+     *
+     * 16 -> 64 · a test that holds 40 threads live at once
+     * (FcntlTest.SetFlSetOwnSetSigDoNotRace: 10 iterations x 4 workers, kept in
+     * a std::list until scope end) hit the 16 ceiling and abort()ed.  Nothing
+     * about 16 was principled — it was the last number a workload needed.  Each
+     * slot costs one page of IPC buffer and ~32 bytes of table, so 64 is 256 KiB
+     * of address space per sotbox and ~2 KiB of state; the real bound on
+     * concurrent threads remains the arena, which is measured and enforced.
+     *
      * PR 13 promoted thread_list[] from a bare cap array to a struct array
      * so each cloned thread carries:
      *   - tcb           · the seL4 TCB cap (was the only field pre-PR-13)
@@ -664,7 +716,7 @@ typedef struct lucas_state {
         uint32_t   procd_tid;           /* tid assigned by procd at clone announce · 0 if not announced */
         uint64_t   robust_list_head;    /* per-thread robust list head ptr · 0 = none registered */
         uint64_t   clear_tid_ptr;       /* per-thread clear_child_tid · 0 = none registered */
-    } thread_list[16];  /* 8 -> 16 · GTK/GLib's thread pool spawns 9 threads (cap-8 → the 9th create EAGAIN'd + the SP-match stale-slot path → garbage-register child thread → #GP) */
+    } thread_list[LUCAS_MAX_THREADS];
     int       n_threads;
     /* L8-set_tid · Linux clear_child_tid: address in the calling thread's
      * user space that the kernel zeroes on thread exit (futex wake target

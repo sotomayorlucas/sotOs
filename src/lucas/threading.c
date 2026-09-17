@@ -46,9 +46,10 @@
  * can ride the seL4 IPC fastpath concurrently without trashing each
  * other's message registers / extra caps.
  *
- * 8 slots reserved (matching state.thread_list[8]) · final mapped
- * range is 0x7ffff1001000..0x7ffff1009000, comfortably below the
- * stack region. */
+ * LUCAS_MAX_THREADS slots reserved, one page each · the mapped range is
+ * 0x7ffff1001000 .. +LUCAS_MAX_THREADS pages, comfortably below the stack
+ * region.  Indexed by SLOT, so a retired thread's page is reused only when its
+ * slot is. */
 #define THREAD_IPC_BASE   0x7ffff1001000UL
 #define THREAD_IPC_STRIDE 0x1000UL
 
@@ -66,8 +67,8 @@
 _Static_assert((sizeof(((lucas_state_t *)0)->thread_list) % 8) == 0,
                "OBSD-ε: thread_list must be 8-byte aligned");
 _Static_assert((sizeof(((lucas_state_t *)0)->thread_list) /
-                 sizeof(((lucas_state_t *)0)->thread_list[0])) == 16,
-               "OBSD-ε: thread_list must have 16 slots");
+                 sizeof(((lucas_state_t *)0)->thread_list[0])) == LUCAS_MAX_THREADS,
+               "OBSD-ε: thread_list size must match LUCAS_MAX_THREADS");
 /* PR 12 · pthread_cond_broadcast with N threads enqueues N waiters
  * simultaneously on the cond.  glibc/musl cap unique cond waiters at
  * runtime via thread count, but a single fixture can stack 8+ waiters
@@ -150,10 +151,22 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
 #endif
             seL4_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
         }
-        /* Restore state machine. */
+        /* Restore state machine.
+         *
+         * Clear the shared waiting_reply_cap ONLY if it is the cap being woken.
+         * There is one such field per sotbox and an arbitrary number of threads
+         * can be parked on futexes at once, so zeroing it unconditionally
+         * erased the record belonging to a DIFFERENT still-parked thread — after
+         * which sotbox_drop_waiting_reply_cap would free a cslot that a live
+         * futex entry still owned.  vka then handed the same cslot to the next
+         * park (observed: two consecutive FUTEX_WAITs both reporting
+         * cslot=122626) and the stale entry's cap became invalid.  Invoking it
+         * is what produced
+         *   seL4 [handleInvocation]: Invocation of invalid cap #…5615
+         * — the supervisor using a capability it had already released. */
         if (waiter->state == SOTBOX_STATE_WAITING_FOR_FUTEX) {
             sotbox_set_state(waiter, SOTBOX_STATE_RUNNING);
-            waiter->waiting_reply_cap = 0;
+            if (waiter->waiting_reply_cap == cap) waiter->waiting_reply_cap = 0;
         }
     }
 
@@ -182,6 +195,19 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
  * PR 12 · bitset defaults to ~0u when callers pass 0 (legacy FUTEX_WAIT
  * path · "match every WAKE/WAKE_BITSET").  WAIT_BITSET callers pass the
  * uapi val3 verbatim. */
+/* Is `cap` already recorded as a LIVE waiter's saved reply capability?
+ * Used by the FUTEX_WAIT park to detect the allocator handing out a slot that
+ * is still in use — see the call site for why this is checked rather than
+ * inferred from log ordering. */
+int lucas_futex_cap_already_parked(lucas_state_t *st, seL4_CPtr cap)
+{
+    if (!st || cap == 0) return 0;
+    for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX; ++i)
+        if (st->futex_waiters[i].in_use && st->futex_waiters[i].reply_cap == cap)
+            return 1;
+    return 0;
+}
+
 int lucas_futex_enqueue(lucas_state_t *st, uint64_t uaddr,
                         seL4_CPtr reply_cap, int owner_slot,
                         uint32_t bitset, seL4_CPtr parked_tcb) {
@@ -476,7 +502,7 @@ void lucas_walk_robust_list(lucas_state_t *st, uint64_t head_ptr,
  * to procd, free the slot.  Returns 1 if a thread was retired. */
 int lucas_thread_exit_one(lucas_state_t *st, seL4_CPtr tcb) {
     if (!st || tcb == 0) return 0;
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
         if (st->thread_list[i].tcb != tcb) continue;
 
         uint32_t pd_tid = st->thread_list[i].procd_tid;
@@ -513,7 +539,7 @@ int lucas_thread_exit_one(lucas_state_t *st, seL4_CPtr tcb) {
 }
 
 void lucas_threads_suspend_all(lucas_state_t *st) {
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
         seL4_CPtr t = st->thread_list[i].tcb;
         if (t == 0) continue;
 
@@ -610,7 +636,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * issue the futex(addr, 1) wake without re-traversing the announce
      * round-trip. */
 
-    if (st->n_threads >= 16) {
+    if (st->n_threads >= LUCAS_MAX_THREADS) {
         printf("[clone] thread_list full · -EAGAIN\n");
         return -(int64_t)11;  /* -EAGAIN */
     }
@@ -644,8 +670,26 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     }
     seL4_CPtr ipc_frame_cap = ipc_frame_obj.cptr;
 
+    /* Index the IPC buffer by the SLOT, never by the thread COUNT.
+     *
+     * These agree only while threads are created and never retired.  Once one
+     * exits, n_threads drops and the next clone lands on the same address as a
+     * LIVE thread's buffer — two threads sharing one page of message registers
+     * and extra caps, corrupting each other mid-IPC.  The slot index was already
+     * changed to a free-slot search for exactly this reason; the buffer address
+     * was left behind on the old assumption. */
+    int slot_idx = -1;
+    for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
+        if (st->thread_list[i].tcb == 0) { slot_idx = i; break; }
+    }
+    if (slot_idx < 0) {
+        printf("[clone] thread_list full · -EAGAIN\n");
+        vka_free_object(st->vka, &ipc_frame_obj);
+        vka_free_object(st->vka, &tcb_obj);
+        return -(int64_t)11;
+    }
     uintptr_t ipc_vaddr =
-        THREAD_IPC_BASE + (uintptr_t)st->n_threads * THREAD_IPC_STRIDE;
+        THREAD_IPC_BASE + (uintptr_t)slot_idx * THREAD_IPC_STRIDE;
     err = sel4utils_map_page_leaky(st->vka, st->client_vspace,
                                     ipc_frame_cap, (void *)ipc_vaddr,
                                     seL4_ReadWrite, 1);
@@ -773,14 +817,6 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * threads only ever go away all at once (suspend_all); now that a single
      * thread can retire on exit(2), the count no longer tracks which entries
      * are occupied and the next clone would land on a live thread's slot. */
-    int slot_idx = -1;
-    for (int i = 0; i < 16; ++i) {
-        if (st->thread_list[i].tcb == 0) { slot_idx = i; break; }
-    }
-    if (slot_idx < 0) {
-        printf("[clone] thread_list full · -EAGAIN\n");
-        return -(int64_t)11;
-    }
     st->n_threads++;
     st->thread_list[slot_idx].tcb              = new_tcb;
     st->thread_list[slot_idx].procd_tid        = 0;
