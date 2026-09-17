@@ -1992,3 +1992,56 @@ The remaining 39 are increasingly specialised: O_PATH flag reporting, truncate
 timestamps, statx mount ids, an eventfd notify edge, COW-break behaviour under
 mmap.  Each needs its own reading of the test rather than a shared mechanism,
 which is the shape of a long tail rather than a blocked front.
+
+## fr22 y fr23 · la foto definitiva de compatibilidad
+
+| run | coinciden | divergen | nunca reportados | qué se movió |
+|---|---|---|---|---|
+| fr22 | 409 | 36 | 180 | el orden de chequeos de `mkdir` (búsqueda → existencia → escritura) |
+| fr23 | **410** | **35** | **180** | `UnlinkTest.UnlinkAtEmptyPath` |
+
+fr23 predijo 410/35 antes de correr y salió 410/35. La predicción vale más que
+el número: el defecto de `unlinkat` era que su chequeo de ruta vacía había
+quedado escrito dentro de `lucas_sys_unlink` — la primera ocurrencia de un
+`replace`, con el comentario nombrando a `unlinkat` al lado. Leía como correcto
+en el diff y nunca se ejecutaba.
+
+Los 180 "nunca reportados" NO son syscalls faltantes: son los casos que quedan
+después de que el guest se traba en el caso 537. Sobre 717 totales, el rango
+honesto de compatibilidad es 56 %–81 %, y el ancho de ese rango es exactamente
+la incertidumbre que el bloqueo introduce. Cerrarlo no es trabajo de syscalls.
+
+## El caso 537 · lo que un modelo formal descartó
+
+`docs`/`formal` · ver `formal/tla/CSpaceLifecycle.tla` y `TLC-STATUS.md`.
+
+El ciclo de vida de los cslots de reply dentro de una sotBox está ahora modelado
+en TLA+ y verificado exhaustivamente con TLC: 230.771 estados distintos,
+profundidad 16, cola cerrada, sin violaciones de los cuatro invariantes de caps
+(`NoFault`, `NoDanglingOwner`, `StateNamesItsOwnCap`, `NoUnintendedAlias`).
+
+Eso **no explica** el caso 537 — lo descarta. La invocación de cap inválida no
+puede originarse en el ciclo de vida de reply caps tal como está transcrito. Es
+la novena hipótesis sobre este bug y la primera que se cierra con una respuesta
+en vez de una lectura: las ocho anteriores salieron de leer código, ésta salió
+de un model checker que recorrió el 100 % del espacio acotado.
+
+Lo que el modelo SÍ encontró, sin buscarlo, son dos defectos reales en otro
+lado, con la misma causa: `state` y `waiting_reply_cap` son **un campo por
+sotBox**, pero el hecho que registran es **por hilo**.
+
+- `Clone → ConsolePark → FutexWait` · el hilo 1 parkea en `read(fd0)`; el hilo 2
+  hace `FUTEX_WAIT` y `handlers_python.c:147` pisa `state` sin condición.
+  `lucas_console_resume_parked` está guardado por
+  `st->state != SOTBOX_STATE_WAITING_FOR_CONSOLE`, así que el lector de stdin no
+  despierta nunca más.
+- `Clone → IomuxPark → ConsolePark` · el park de `poll()` publica su cslot en
+  `waiting_reply_cap` y el park de consola lo pisa sin liberarlo. El cslot queda
+  huérfano: fuga hacia `cspace exhausted` y un hilo que nadie despierta.
+
+`state.h:518-528` ya documenta este mismo bug para pipes — el deadlock de
+tar/dpkg — y le dio a pipe campos propios (`pipe_reply_cap`, `pipe_wait_kind`).
+El arreglo cubrió **uno de cinco** primitivos. Consola, poll/select/epoll,
+accept y wait4 siguen compartiendo los campos. Es el mismo patrón de "arreglo
+parcial dado por completo" que ya costó una medición en esta sesión, y esta vez
+lo encontró una herramienta que no conocía el historial.
