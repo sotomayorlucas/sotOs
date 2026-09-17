@@ -122,6 +122,22 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
              * registers — in a multi-thread box this is not always client_tcb. */
             seL4_CPtr parking_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
                                                       : st->client_tcb;
+            /* INSTRUMENTATION · nine consecutive parks on nine different
+             * addresses were observed sharing one cslot, with no successful
+             * wake between them (the WAKE log throttles only the vacant case,
+             * so a real wake would have printed).  That says vka handed out a
+             * live slot, which should be impossible.  Rather than infer the
+             * mechanism a third time, check it directly: scan the waiter table
+             * for an entry that already holds this cap.  If one is there, the
+             * duplicate is real and the allocator is the culprit; if not, the
+             * log ordering misled me and the fault is elsewhere. */
+            {
+                extern int lucas_futex_cap_already_parked(lucas_state_t *, seL4_CPtr);
+                if (lucas_futex_cap_already_parked(st, cslot))
+                    printf("[futex] BUG · cslot=%lu handed out while STILL PARKED "
+                           "(addr=0x%lx, n_threads=%d) · reply caps have collided\n",
+                           (unsigned long)cslot, (unsigned long)addr, st->n_threads);
+            }
             if (lucas_futex_enqueue(st, addr, cslot, st->slot_index,
                                      wait_bitset, parking_tcb) != 0) {
                 printf("[futex] waiter queue full · -EAGAIN\n");
@@ -129,7 +145,13 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 return -(int64_t)11;
             }
             sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_FUTEX);
-            st->waiting_reply_cap = cslot;
+            /* The futex table entry OWNS this reply cap.  The shared
+             * waiting_reply_cap field holds at most one, so publishing every
+             * park there means the last parker overwrites the rest and the
+             * generic cleanup paths free caps that live futex entries still
+             * reference.  Only a single-threaded box may use the shared field,
+             * where "the parked thread" is unambiguous. */
+            if (st->n_threads == 0) st->waiting_reply_cap = cslot;
             printf("[futex] WAIT pid=%d addr=0x%lx val=%u bitset=0x%x · PARKED (cslot=%lu)\n",
                    st->synthetic_pid, (unsigned long)addr, (unsigned)val,
                    (unsigned)wait_bitset,
@@ -360,31 +382,21 @@ _Static_assert(sizeof(struct lx_statfs64) == 120,
  * filesystem state.  We now count live blocks/inodes from the graph so `df` is
  * believable and coherent with what's actually on the (tmpfs-style) mount.
  * Python importlib (and many module-load paths) call statfs("/") to size caches. */
-int64_t lucas_sys_statfs(lucas_state_t *st,
-                          uint64_t path_vaddr, uint64_t buf_vaddr,
-                          uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+/* Fill and copy out the tmpfs-shaped numbers.  Shared by statfs and fstatfs so
+ * the two cannot drift apart; each validates its own argument first. */
+static int64_t lucas_statfs_fill(lucas_state_t *st, uint64_t buf_vaddr)
 {
-    (void)path_vaddr; (void)_2; (void)_3; (void)_4; (void)_5;
-    if (!buf_vaddr) return -(int64_t)LX_EFAULT;
     struct lx_statfs64 out;
-    /* Zero everything (including f_fsid / f_spare) to keep semantics stable. */
     for (size_t i = 0; i < sizeof(out); ++i) ((uint8_t *)&out)[i] = 0;
-
-    /* Count live blocks/inodes from the graph (id != 0 == slot in use; a free
-     * slot is id == 0 per sotfs_graph_init / sotfs_free_*).  Defensive on NULL
-     * (graph is a BSS global so this is belt-and-suspenders). */
     const sotfs_graph_t *g = backends_sotfs_get_graph();
-    uint64_t used_blk = 0, used_ino = 0;
+    uint64_t used_ino = 0;
     if (g) {
-        for (int i = 0; i < SOTFS_MAX_BLOCKS; ++i)
-            if (g->blocks[i].id != 0) used_blk++;
         for (int i = 0; i < SOTFS_MAX_INODES; ++i)
             if (g->inodes[i].id != 0) used_ino++;
     }
-
     out.f_type    = 0x01021994ULL;       /* TMPFS_MAGIC */
     out.f_bsize   = SOTFS_BLKDEV_BLOCK_SIZE;             /* 4096 */
-    out.f_blocks  = sotfs_blk_total();                   /* ~65533 for the 256 MiB region */
+    out.f_blocks  = sotfs_blk_total();
     out.f_bfree   = sotfs_blk_total() - sotfs_blk_used();
     out.f_bavail  = out.f_bfree;
     out.f_files   = SOTFS_MAX_INODES;
@@ -396,14 +408,51 @@ int64_t lucas_sys_statfs(lucas_state_t *st,
     return 0;
 }
 
+int64_t lucas_sys_statfs(lucas_state_t *st,
+                          uint64_t path_vaddr, uint64_t buf_vaddr,
+                          uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
+{
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    if (!buf_vaddr) return -(int64_t)LX_EFAULT;
+    /* The path was ignored entirely, so statfs of something that does not exist
+     * reported a healthy filesystem.  That is a stub answering a question it was
+     * not asked: the caller's next move is to act on numbers about a path it
+     * cannot reach.  (gVisor: StatfsTest.CannotStatBadPath.) */
+    {
+        extern int lucas_copy_cstr_from_client(lucas_state_t *, uintptr_t, char *, size_t);
+        extern void lucas_resolve_path(lucas_state_t *, const char *, char *, size_t);
+        char raw[LUCAS_PATH_MAX], path[LUCAS_PATH_MAX];
+        if (lucas_copy_cstr_from_client(st, (uintptr_t)path_vaddr, raw, sizeof(raw)) < 0)
+            return -(int64_t)LX_EFAULT;
+        if (raw[0] == '\0') return -(int64_t)LX_ENOENT;
+        lucas_resolve_path(st, raw, path, sizeof(path));
+        const char *sfx = NULL;
+        const vfs_mount_t *m = vfs_resolve(st, path, &sfx);
+        if (!m || !m->ops->stat) return -(int64_t)LX_ENOENT;
+        struct lx_stat probe;
+        memset(&probe, 0, sizeof(probe));
+        if (m->ops->stat(m->backend_state, sfx, &probe) < 0) return -(int64_t)LX_ENOENT;
+    }
+    return lucas_statfs_fill(st, buf_vaddr);
+}
+
 /* fstatfs(fd, buf) → delegate to statfs("/") · the fd's mount-point lookup
  * is not yet wired through, but tmpfs-shaped numbers are still valid. */
 int64_t lucas_sys_fstatfs(lucas_state_t *st,
                            uint64_t fd, uint64_t buf_vaddr,
                            uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)fd;
-    return lucas_sys_statfs(st, 0, buf_vaddr, _2, _3, _4, _5);
+    /* The fd was dropped on the floor, so fstatfs(-1) described a filesystem.
+     * A descriptor that was never opened has no filesystem to describe.
+     * (gVisor: FstatfsTest.CannotStatBadFd.) */
+    if ((int64_t)fd < 0 || fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
+    if (e->kind == LUCAS_FD_INVALID && !e->is_std) return -(int64_t)LX_EBADF;
+    if (!buf_vaddr) return -(int64_t)LX_EFAULT;
+    /* The mount-point lookup by fd is still not wired through, so the numbers
+     * are the same tmpfs-shaped ones statfs("/") reports — but the descriptor
+     * is validated first, which is the part a caller can observe. */
+    return lucas_statfs_fill(st, buf_vaddr);
 }
 
 /* eventfd2(initval, flags) → allocate a real LUCAS fd slot and store the
@@ -533,7 +582,7 @@ int64_t lucas_sys_madvise(lucas_state_t *st,
                            uint64_t addr, uint64_t len, uint64_t advice,
                            uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)st; (void)_3; (void)_4; (void)_5;
+    (void)_3; (void)_4; (void)_5;
     const char *name;
     switch (advice) {
         case 0:  name = "NORMAL";     break;
@@ -544,6 +593,29 @@ int64_t lucas_sys_madvise(lucas_state_t *st,
         case 8:  name = "FREE";       break;
         case 9:  name = "REMOVE";     break;
         default: name = "OTHER";      break;
+    }
+    /* MADV_DONTNEED on anonymous memory is not advice, it is an instruction:
+     * "discard these pages; a later read returns zeros."  Treating it as a
+     * no-op is what made a thread-heavy guest run the arena dry — glibc's
+     * stack cache retires a thread by DONTNEEDing its 8 MiB stack and keeping
+     * the mapping, so with the advice ignored every thread that ever existed
+     * still held its stack.  Measured: 32 threads, 255 of 256 MiB retyped,
+     * and the next pthread_create failed.
+     *
+     * Discarding here means unmapping and recycling the frames, then leaving
+     * the span registered as a RESERVATION so the next touch faults and is
+     * re-backed with a fresh zero page.  That is the same reserve-then-commit
+     * machinery a large PROT_NONE mmap already uses. */
+    if (advice == 4 /* MADV_DONTNEED */) {
+        extern int lucas_madvise_dontneed(lucas_state_t *, uintptr_t, size_t);
+        int freed = lucas_madvise_dontneed(st, (uintptr_t)addr, (size_t)len);
+        if (freed >= 0) {
+            printf("[l11-madvise] addr=0x%lx len=%lu DONTNEED · %d frame(s) discarded\n",
+                   (unsigned long)addr, (unsigned long)len, freed);
+            return 0;
+        }
+        /* Outside the private anon window · fall through to the advisory no-op,
+         * where ignoring it is genuinely safe. */
     }
     printf("[l11-madvise] addr=0x%lx len=%lu advice=%lu(%s) · 0 (no-op)\n",
            (unsigned long)addr, (unsigned long)len,
@@ -558,7 +630,33 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
                               uint64_t fd, uint64_t length,
                               uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
 {
-    (void)length; (void)_2; (void)_3; (void)_4; (void)_5;
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    /* Refusals first, and only for a REAL file descriptor — a memfd is writable
+     * by construction and backs the wl_shm pools, so it skips all of this.
+     *
+     * ftruncate's error for "this descriptor is not open for writing" is
+     * EINVAL, NOT the EBADF that read/write/pread/pwrite use for the same
+     * mistake.  That looks like an inconsistency in Linux and it is, but it is
+     * the documented one, and a suite that checks exact errno values is the
+     * whole reason this oracle exists.  (gVisor: TruncateTest.Ftruncate{Dir,
+     * NonWriteable,WithOpath}.) */
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    if (!st->fds[fd].is_memfd) {
+        lucas_fd_t *fe = &st->fds[fd];
+        if (fe->flags & LX_O_PATH) return -(int64_t)LX_EBADF;
+        if (fe->kind == LUCAS_FD_VFS) {
+            if ((fe->flags & 3) == 0 /* O_RDONLY */) return -(int64_t)LX_EINVAL;
+            /* A directory has no length to set. */
+            if (fe->mount && fe->mount->ops && fe->mount->ops->fstat) {
+                struct lx_stat sb;
+                memset(&sb, 0, sizeof(sb));
+                if (fe->mount->ops->fstat(fe->mount->backend_state,
+                                          fe->handle, &sb) == 0 &&
+                    (sb.st_mode & LX_S_IFMT) == LX_S_IFDIR)
+                    return -(int64_t)LX_EINVAL;
+            }
+        }
+    }
     /* L13 · a memfd_create'd fd: ftruncate sizes + allocates the wl_shm pool
      * via the orch shm-pool module (A2).  mmap (Task B2) maps it to the guest. */
     extern int orch_shm_pool_alloc(size_t, uint32_t);
@@ -801,18 +899,26 @@ int64_t lucas_sys_clock_getres(lucas_state_t *st,
     return 0;
 }
 
-/* umask(mask) · stash + return prior value.  sotFS has no on-disk perms so
- * the value is cosmetic, but cpython's posixmodule.c does a r-m-w probe at
- * init (umask(022) → umask(orig)) that needs the previous value preserved. */
+/* umask(mask) · stash + return prior value.
+ *
+ * It used to be described as cosmetic, kept only because cpython's
+ * posixmodule.c does a read-modify-write probe at init.  It is not: the mask is
+ * what open(O_CREAT) and mkdir take OUT of the mode the caller asked for, and a
+ * filesystem that ignores it creates every file world-writable when the caller
+ * carefully asked for otherwise.  lucas_umask_get() is the accessor the create
+ * paths use. */
+static unsigned int g_umask = 022;
+
+unsigned int lucas_umask_get(void) { return g_umask; }
+
 int64_t lucas_sys_umask(lucas_state_t *st,
                          uint64_t mask,
                          uint64_t _1, uint64_t _2, uint64_t _3,
                          uint64_t _4, uint64_t _5)
 {
     (void)st; (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
-    static unsigned int saved_umask = 022;
-    unsigned int prev = saved_umask;
-    saved_umask = (unsigned int)mask & 0777u;
+    unsigned int prev = g_umask;
+    g_umask = (unsigned int)mask & 0777u;
     return (int64_t)prev;
 }
 

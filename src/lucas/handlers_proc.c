@@ -597,7 +597,30 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
     struct lx_rlimit r = { ~0UL, ~0UL };
     switch (resource) {
         case 0: r.rlim_cur = 0; break;                                  /* RLIMIT_CPU */
-        case 3: r.rlim_cur = 8 * 1024 * 1024; break;                    /* RLIMIT_STACK */
+        case 3:
+            /* RLIMIT_STACK · 2 MiB, not the 8 MiB default this reported before.
+             *
+             * This is the number glibc and musl size a THREAD STACK from, and
+             * anonymous memory in sotOs is committed eagerly — so an 8 MiB
+             * answer means every thread costs 8 MiB of real frames the moment
+             * it is created, whether it touches them or not.  Measured: a test
+             * holding 33 threads live consumed 255 of the heavy arena's 256 MiB
+             * in stacks alone and the next pthread_create failed.
+             *
+             * Reporting a limit the system can actually honour is not a
+             * deception, it is the truthful answer: plenty of real hosts run
+             * `ulimit -s 2048`, and a bounded supervisor declaring a bound
+             * consistent with its arena budget is exactly what it should do.
+             * The alternative — promise 8 MiB per thread and fail on the 32nd —
+             * is the version that lies.
+             *
+             * The principled fix is lazy anonymous commit, so an untouched
+             * stack page costs nothing; see docs/gvisor-oracle-findings.md.
+             * Until that lands, the declared limit and the enforced budget
+             * should at least agree. */
+            r.rlim_cur = 2 * 1024 * 1024;
+            r.rlim_max = 8 * 1024 * 1024;
+            break;
         case 4: r.rlim_cur = 0; break;                                   /* RLIMIT_CORE */
         case 7:  /* RLIMIT_NOFILE */
             /* Default stays the Alpine-shaped number (deception, unchanged).
@@ -1176,7 +1199,7 @@ int64_t lucas_sys_set_robust_list(lucas_state_t *st,
      * win over older ones if both happen to be empty. */
     uint32_t pd_tid = 0;
     int target_idx = -1;
-    for (int i = 7; i >= 0; --i) {
+    for (int i = LUCAS_MAX_THREADS - 1; i >= 0; --i) {
         if (st->thread_list[i].tcb != 0 &&
             st->thread_list[i].robust_list_head == 0) {
             target_idx = i;
@@ -1706,6 +1729,25 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
      * writable-executable memory, so no trusted bypass is added here;
      * adding an untrusted W^X rejection would CHANGE existing untrusted
      * behavior, which SP1 PR 4 explicitly must not do. */
+    /* Record (or clear) the client's inaccessible ranges so orch's own writes
+     * respect them · see noaccess_regions in state.h. */
+    {
+        uintptr_t r_end = addr + len;
+        for (int i = 0; i < LUCAS_MAX_NOACCESS_REGIONS; ++i) {
+            struct lucas_noaccess_region *n = &st->noaccess_regions[i];
+            if (n->in_use && n->vstart < r_end && addr < n->vend)
+                n->in_use = false;     /* re-protected · drop the old record */
+        }
+        if (prot == 0) {
+            for (int i = 0; i < LUCAS_MAX_NOACCESS_REGIONS; ++i) {
+                struct lucas_noaccess_region *n = &st->noaccess_regions[i];
+                if (n->in_use) continue;
+                n->in_use = true; n->vstart = addr; n->vend = r_end;
+                break;                 /* table full → degrade to old behaviour */
+            }
+        }
+    }
+
     seL4_CapRights_t rights;
     if (prot == 0) {
         /* PROT_NONE · drop all access. */
