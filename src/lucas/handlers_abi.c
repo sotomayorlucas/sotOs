@@ -94,6 +94,18 @@ int64_t lucas_mkdir_resolved(lucas_state_t *st, const char *rawname,
     const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
     if (!m) return -(int64_t)2;            /* -ENOENT */
 
+    /* Permission on the containing directory is checked BEFORE existence.
+     * The order is observable and I had it backwards: with the parent at mode
+     * 0000 the answer is EACCES even though the name is taken, and only once
+     * the directory is searchable (0100) does the same call report EEXIST.
+     * A caller that cannot look inside a directory is not entitled to learn
+     * what is in it — reporting EEXIST first leaks exactly that.
+     * (gVisor: MkdirTest.DirAlreadyExists walks a table of parent modes.) */
+    { char parent[LUCAS_PATH_MAX];
+      lucas_parent_dir(path, parent, sizeof(parent));
+      int pr = lucas_dir_permission(st, parent, 2 /*W_OK*/ | 1 /*X_OK*/);
+      if (pr < 0) return (int64_t)pr; }
+
     /* Already there?  EEXIST, whatever it is — a file by that name counts. */
     if (m->ops->stat) {
         struct lx_stat sb;
@@ -101,11 +113,6 @@ int64_t lucas_mkdir_resolved(lucas_state_t *st, const char *rawname,
         if (m->ops->stat(m->backend_state, suffix, &sb) >= 0)
             return -(int64_t)LX_EEXIST;
     }
-    /* Creating a name needs write+search on the directory that will hold it. */
-    { char parent[LUCAS_PATH_MAX];
-      lucas_parent_dir(path, parent, sizeof(parent));
-      int pr = lucas_dir_permission(st, parent, 2 /*W_OK*/ | 1 /*X_OK*/);
-      if (pr < 0) return (int64_t)pr; }
 
     /* The umask is subtracted from the requested mode.  Ignoring it created
      * every directory with exactly the bits the caller asked for, which is the

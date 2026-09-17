@@ -1413,6 +1413,78 @@ int lucas_path_trailing_slash(const char *raw) {
     return n > 1 && raw[n - 1] == '/';
 }
 
+/* Walk a path the way the kernel does: component by component, checking each
+ * one as it goes.
+ *
+ * lucas_resolve_path collapses ".." TEXTUALLY, so "/does_not_exist/../tmp/f"
+ * becomes "/tmp/f" and succeeds.  Linux never cleans a path before resolving
+ * it: the walk reaches "/does_not_exist", finds nothing, and stops with ENOENT.
+ * The difference is visible to any program with two stat calls and no
+ * privileges, which makes it a fingerprint as much as a compatibility gap.
+ * (gVisor: StatTest.PathNotCleaned.)
+ *
+ * The same walk answers a second question correctly.  A component in the MIDDLE
+ * of a path that exists but is not a directory is ENOTDIR, not ENOENT — the
+ * complaint is that the walk cannot continue, not that the leaf is absent.
+ * (gVisor: StatTest.ChildOfNonDir.)
+ *
+ * Returns 0 if every intermediate component resolves to a directory, or a
+ * negative errno for the first one that does not.  The FINAL component is not
+ * checked: whether it must exist is the caller's business. */
+int lucas_path_walk_check(lucas_state_t *st, const char *raw)
+{
+    if (!raw || !raw[0]) return 0;
+
+    char acc[LUCAS_PATH_MAX];
+    size_t ai = 0;
+    if (raw[0] == '/') { acc[ai++] = '/'; }
+    else {
+        const char *cwd = (st->cwd[0]) ? st->cwd : "/";
+        for (size_t i = 0; cwd[i] && ai < sizeof(acc) - 2; ++i) acc[ai++] = cwd[i];
+        if (ai == 0 || acc[ai - 1] != '/') acc[ai++] = '/';
+    }
+    acc[ai] = '\0';
+
+    const char *p = raw;
+    while (*p == '/') p++;
+    while (*p) {
+        const char *seg = p;
+        while (*p && *p != '/') p++;
+        size_t seglen = (size_t)(p - seg);
+        while (*p == '/') p++;
+        if (*p == '\0') break;                 /* this was the final component */
+        if (seglen == 1 && seg[0] == '.') continue;
+
+        if (seglen == 2 && seg[0] == '.' && seg[1] == '.') {
+            /* Applied to what the walk has actually reached, and only AFTER the
+             * directory so far has been confirmed to exist — which is the whole
+             * difference from collapsing it textually. */
+            size_t n = strlen(acc);
+            while (n > 1 && acc[n - 1] == '/') n--;
+            while (n > 1 && acc[n - 1] != '/') n--;
+            if (n < 1) n = 1;
+            acc[n] = '\0';
+            continue;
+        }
+        size_t n = strlen(acc);
+        if (n + seglen + 2 >= sizeof(acc)) return -(int)LX_ENAMETOOLONG;
+        if (n == 0 || acc[n - 1] != '/') acc[n++] = '/';
+        memcpy(acc + n, seg, seglen);
+        acc[n + seglen] = '\0';
+
+        if (lucas_follow_symlinks(st, acc, sizeof(acc), 1) < 0) return -(int)LX_ELOOP;
+
+        const char *sfx = NULL;
+        const vfs_mount_t *m = vfs_resolve(st, acc, &sfx);
+        struct lx_stat sb;
+        memset(&sb, 0, sizeof(sb));
+        if (!m || !m->ops->stat || m->ops->stat(m->backend_state, sfx, &sb) < 0)
+            return -(int)LX_ENOENT;
+        if ((sb.st_mode & LX_S_IFMT) != LX_S_IFDIR) return -(int)LX_ENOTDIR;
+    }
+    return 0;
+}
+
 /* lucas_resolve_path + symlink following, the form most callers want. */
 int lucas_resolve_path_follow(lucas_state_t *st, const char *in, char *out,
                               size_t outsz, int follow_final) {
@@ -2306,6 +2378,13 @@ static int64_t stat_common(lucas_state_t *st, uint64_t path_vaddr,
     char rawpath[LUCAS_PATH_MAX];
     if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
         return -(int64_t)LX_EFAULT;
+    /* Check the walk itself before trusting a result computed from a textually
+     * cleaned path.  Only when the path has something the cleaning could hide:
+     * a ".." component (which may be skipping over a directory that is not
+     * there) or an intermediate component at all (which may not be a
+     * directory).  A single-component path has neither. */
+    { int wrc = lucas_path_walk_check(st, rawpath);
+      if (wrc < 0) return (int64_t)wrc; }
     int slash = lucas_path_trailing_slash(rawpath);
     char path[LUCAS_PATH_MAX];
     lucas_resolve_path(st, rawpath, path, sizeof(path));   /* cwd + "."/".." → absolute */
@@ -3895,7 +3974,13 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
             if (lucas_copy_from_client(st, (uintptr_t)arg, &ow, sizeof(ow)) != 0)
                 return -(int64_t)LX_EFAULT;
             if (ow.type < 0 || ow.type > 2) return -(int64_t)LX_EINVAL;
-            if (ow.pid < 0) return -(int64_t)LX_EINVAL;
+            /* A NEGATIVE pid here is ESRCH, not EINVAL — it is a well-formed
+             * request naming something that does not exist, which is a
+             * different complaint from a malformed one.  (F_SETOWN's negative
+             * argument means "process group"; F_SETOWN_EX carries the type in
+             * its own field, so a negative pid has no second reading.)
+             * Measured against all three of SetOwnExInvalid{Pid,Tid,Pgrp}. */
+            if (ow.pid < 0) return -(int64_t)3;                               /* -ESRCH */
             if (ow.pid != 0 && !lucas_pid_exists(st, ow.pid)) return -(int64_t)3; /* -ESRCH */
             e->owner_type = (uint8_t)ow.type;
             e->owner_pid  = ow.pid;

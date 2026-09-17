@@ -300,7 +300,11 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
         }
     }
     strcpy(utsname.machine,  "x86_64");
-    /* domainname stays empty (memset above) */
+    /* Linux's default NIS domain is the literal string "(none)", never empty.
+     * An empty domainname is a one-field tell: no stock Linux reports it, and
+     * reading it costs a caller one syscall it was already making.
+     * (gVisor: UnameTest.Sanity requires every field non-empty.) */
+    strcpy(utsname.domainname, "(none)");
 
     /* Copy the struct into the client's vspace at buf_vaddr. Same
      * mechanism handlers_fs.c uses for reading: temporarily map the
