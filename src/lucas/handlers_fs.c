@@ -3484,10 +3484,7 @@ int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
                                              raw, sizeof(raw));
     if (rawlen < 0) return -(int64_t)LX_EFAULT;
     if (rawlen >= (int)sizeof(raw) - 1) return -(int64_t)LX_ENAMETOOLONG;
-    /* An empty path is ENOENT, and that is decided BEFORE the dirfd is
-     * validated: unlinkat(file_fd, "", 0) is ENOENT, not the ENOTDIR that
-     * resolving against a non-directory descriptor would produce.
-     * (gVisor: UnlinkTest.UnlinkAtEmptyPath.) */
+    /* unlink("") is ENOENT too — same rule, stated where it belongs. */
     if (raw[0] == '\0') return -(int64_t)LX_ENOENT;
     /* Resolve relative + "."/".." against the process cwd, exactly like
      * open/mkdir/rename do.  unlink was the lone op taking the raw client
@@ -3615,6 +3612,16 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
                                              raw, sizeof(raw));
     if (rawlen < 0) return -(int64_t)LX_EFAULT;
     if (rawlen >= (int)sizeof(raw) - 1) return -(int64_t)LX_ENAMETOOLONG;
+    /* An empty path is ENOENT, decided BEFORE the dirfd is validated:
+     * unlinkat(file_fd, "", 0) is ENOENT, not the ENOTDIR that resolving
+     * against a non-directory descriptor would produce.
+     *
+     * This check was written once already and landed in lucas_sys_unlink
+     * instead — the two functions share the surrounding lines, and a
+     * replace-first-occurrence edit put it in the one that comes earlier in the
+     * file.  It read as correct in review and did nothing in the measurement.
+     * (gVisor: UnlinkTest.UnlinkAtEmptyPath.) */
+    if (raw[0] == '\0') return -(int64_t)LX_ENOENT;
     /* dir-fd-aware · resolve `raw` against AT_FDCWD / absolute / a real directory
      * fd (the in-process wheel build removes staging files via unlinkat(dirfd,…)).
      * dpkg/git route unlink+rmdir through unlinkat too. */
