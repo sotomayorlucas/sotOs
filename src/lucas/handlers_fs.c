@@ -2494,6 +2494,8 @@ int64_t lucas_sys_statx(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
         int64_t frc = lucas_fstat_fill(st, dirfd, &sb);
         if (frc < 0) return frc;
     } else {
+        { int wrc = lucas_path_walk_check(st, rawpath);
+          if (wrc < 0) return (int64_t)wrc; }
         int64_t rrc = u7_resolve_at(st, (int64_t)(int32_t)dirfd, rawpath,
                                     path, sizeof(path));
         if (rrc < 0) return rrc;
@@ -2794,6 +2796,14 @@ int64_t lucas_sys_newfstatat(lucas_state_t *st, uint64_t dirfd, uint64_t path_va
         return -(int64_t)LX_EFAULT;
     if ((flags & LX_AT_EMPTY_PATH) && rawpath[0] == '\0')
         return lucas_sys_fstat(st, dirfd, statbuf, 0, 0, 0, 0);
+    /* The walk check belongs HERE as much as in stat(2).  Modern glibc
+     * implements lstat() as newfstatat(AT_FDCWD, …, AT_SYMLINK_NOFOLLOW), so
+     * the legacy lstat syscall is never issued and a check placed only on that
+     * path is dead code — measured: zero walk entries across a whole StatTest
+     * run.  Any check that guards "what lstat does" has to sit on the call the
+     * libc actually makes. */
+    { int wrc = lucas_path_walk_check(st, rawpath);
+      if (wrc < 0) return (int64_t)wrc; }
     char resolved[LUCAS_PATH_MAX];
     int64_t rc = u7_resolve_at(st, (int64_t)dirfd, rawpath, resolved, sizeof(resolved));
     if (rc < 0) return rc;
@@ -3065,13 +3075,24 @@ int64_t lucas_sys_getdents(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr,
  *
  * A sotbox that has never touched capabilities is root-like, matching
  * sotfs_dac_check's rule, so nothing that ran before this existed changes. */
-static int access_mode_allows(const lucas_state_t *st, unsigned amode,
-                              unsigned st_mode)
+static int access_mode_allows_ex(const lucas_state_t *st, unsigned amode,
+                                 unsigned st_mode, int use_permitted)
 {
+    /* WHICH capability set decides is not a detail — access(2) is the odd one
+     * out.  fs/open.c consults the PERMITTED set for access/faccessat, and says
+     * so; every other permission check in the kernel goes through capable(),
+     * which reads the EFFECTIVE set.
+     *
+     * Reusing the access(2) rule for mkdir/unlink/rename made those checks
+     * blind to the common way a program drops a privilege: gVisor's
+     * AutoCapability lowers the EFFECTIVE bit and leaves PERMITTED alone, so a
+     * directory at mode 0 was still reported writable.  Measured:
+     *   [dirperm] '/tmp/…' mode=00 want=3 caps_init=1 → allow            */
+    uint64_t caps = use_permitted ? st->cap_permitted : st->cap_effective;
     int have_override = !st->caps_init ||
-                        (st->cap_permitted & (1ULL << LX_CAP_DAC_OVERRIDE)) != 0;
+                        (caps & (1ULL << LX_CAP_DAC_OVERRIDE)) != 0;
     int have_search   = !st->caps_init ||
-                        (st->cap_permitted & (1ULL << LX_CAP_DAC_READ_SEARCH)) != 0;
+                        (caps & (1ULL << LX_CAP_DAC_READ_SEARCH)) != 0;
     int isdir = (st_mode & LX_S_IFMT) == LX_S_IFDIR;
 
     if ((amode & 4) && !(st_mode & 0400) && !have_override && !have_search)
@@ -3083,6 +3104,13 @@ static int access_mode_allows(const lucas_state_t *st, unsigned amode,
         !(have_search && isdir))
         return 0;
     return 1;
+}
+
+/* access(2)'s form · PERMITTED, per fs/open.c. */
+static int access_mode_allows(const lucas_state_t *st, unsigned amode,
+                              unsigned st_mode)
+{
+    return access_mode_allows_ex(st, amode, st_mode, /*use_permitted=*/1);
 }
 
 /* May the caller act inside `dir` with `want` (4=read, 2=write, 1=search)?
@@ -3105,7 +3133,9 @@ int lucas_dir_permission(lucas_state_t *st, const char *dir, unsigned want) {
     memset(&sb, 0, sizeof(sb));
     if (m->ops->stat(m->backend_state, sfx, &sb) < 0) return 0;
     if ((sb.st_mode & LX_S_IFMT) != LX_S_IFDIR) return -(int)LX_ENOTDIR;
-    if (!access_mode_allows(st, want, (unsigned)sb.st_mode)) return -(int)LX_EACCES;
+    /* EFFECTIVE, not permitted · this is a capable() check, not access(2). */
+    if (!access_mode_allows_ex(st, want, (unsigned)sb.st_mode, /*use_permitted=*/0))
+        return -(int)LX_EACCES;
     return 0;
 }
 
