@@ -1331,10 +1331,35 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
              * it).  lucas_copy_to_client maps the frame into orch, memsets, unmaps. */
             (void)lucas_copy_to_client(st, va, zero4k, 4096);
             if (sotbox_arena_recycle_frame(st->vka, cap)) recycled++;
+            /* PAGINA POR PAGINA, DENTRO DEL GUARD.  Antes esto era UNA sola
+             * llamada sobre todo el rango, despues del bucle:
+             *
+             *   vspace_unmap_pages(&st->client_vspace_abs, (void *)start,
+             *                      npages, seL4_PageBits, NULL);
+             *
+             * El guard de arriba protegia el RECICLADO pero no ese barrido, y
+             * sel4utils_unmap_pages recorre todas las paginas del rango con el
+             * get_cap INTERNO — no con sel4utils_get_cap(), que es el unico que
+             * mapea RESERVED a 0 (vspace.c:418-424).  Sobre una entrada
+             * RESERVED (= UINTPTR_MAX) el chequeo `if (cap != 0)` da verdadero
+             * y la biblioteca invoca:
+             *
+             *   seL4_ARCH_Page_Unmap(0xFFFFFFFFFFFFFFFF)
+             *   -> seL4: "Invocation of invalid cap #18446744073709551615"
+             *
+             * y despues vka_cspace_free(vka, RESERVED) mete un slot inventado
+             * en el asignador.  Un mmap PROT_NONE grande (el stack de cada
+             * pthread) deja el rango entero RESERVED, se compromete un pedazo,
+             * y al munmap del rango completo la biblioteca se come los
+             * marcadores.  Es el bloqueo del caso 537 de la suite gVisor
+             * (FcntlTest.SetFlSetOwnSetSigDoNotRace: 40 hilos, 40 stacks).
+             *
+             * La rama has_special de abajo ya desmapeaba por pagina DESPUES del
+             * guard y por eso nunca fallaba.  Las dos ramas hacen ahora lo
+             * mismo: la biblioteca solo ve paginas con un frame real. */
+            vspace_unmap_pages(&st->client_vspace_abs, (void *)va, 1,
+                               seL4_PageBits, NULL);
         }
-        /* unmap the whole range from the client WITHOUT freeing the caps (vka=NULL
-         * keeps them · we recycled them).  clear_entries frees the vaddr for reuse. */
-        vspace_unmap_pages(&st->client_vspace_abs, (void *)start, npages, seL4_PageBits, NULL);
     } else {
         for (uintptr_t va = start; va < end; va += 4096u) {
             /* Only a LAZY (file-backed) page is left intact — its frame may be
