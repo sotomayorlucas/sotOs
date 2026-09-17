@@ -74,10 +74,27 @@ MEM="${SMOKE_MEM:-4096}"
 # arreglado corre entera: medido, 900 s dan 70283 lineas y TODAVIA no llega a
 # `scripted demo complete`.
 #
-# 300 s es un compromiso explicito, no el numero correcto: alcanza para la mayor
-# parte de las firmas L1-L8 sin convertir el gate en una espera de 15 minutos.
-# Las firmas de la cola de la bateria necesitan mas; para eso esta SMOKE_TIMEOUT.
-TIMEOUT="${SMOKE_TIMEOUT:-300}"
+# 300 s era un compromiso explicito, no el numero correcto: alcanzaba para la
+# mayor parte de las firmas L1-L8 sin convertir el gate en una espera de 15
+# minutos.  Dejo de alcanzar el 2026-09-17, y por una razon medida.
+#
+# 300 -> 600 s.  pipe2() dejo de descartar O_NONBLOCK (handlers_fs.c), que era
+# un flag aceptado-y-descartado — el cliente pedia un pipe no bloqueante y
+# recibia uno bloqueante.  Con la semantica correcta, el pipeline de dpkg/apt
+# pasa de parkear a girar en EAGAIN, y la bateria tarda aproximadamente el
+# doble.  Medido, mismo build, mismo dia:
+#
+#   300 s -> 28 passed / 25 failed   (no llega ni al prompt del shell)
+#   600 s -> 40 passed / 13 failed   (equivalente a la linea de base 41/12;
+#                                     la 13a firma rota entre corridas)
+#
+# Esto NO es el numero correcto tampoco, y la causa de fondo esta identificada:
+# LUCAS_PIPE_BUF_SIZE es 4096 y Linux usa 65536 (F_GETPIPE_SZ lo reporta, asi
+# que ademas es observable por el guest).  Con lecturas bloqueantes un buffer
+# de 4 KiB no se notaba; con O_NONBLOCK real el pipeline queda limitado por
+# syscalls.  Agrandar el buffer es el arreglo, y es un cambio propio: 64 KiB x
+# LUCAS_PIPE_POOL(64) son 4 MiB estaticos en orch y hay que medir el pool antes.
+TIMEOUT="${SMOKE_TIMEOUT:-600}"
 
 echo "Booting sotOs in QEMU (${TIMEOUT}s budget · ${MEM} MiB · virtio-blk per-read log throttled)..."
 timeout "$TIMEOUT" qemu-system-x86_64 \

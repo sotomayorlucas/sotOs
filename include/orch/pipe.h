@@ -69,5 +69,6 @@ int lucas_pipe_hup        (const struct lucas_pipe *p);
  * lucas_sys_read to honour O_NONBLOCK on PIPE_READ fds (the apt http method
  * drains fd0 read-until-EAGAIN). */
 int lucas_pipe_would_block_read(const struct lucas_pipe *p);
+int lucas_pipe_would_block_write(const struct lucas_pipe *p, size_t count);
 
 #endif /* SOTOS_ORCH_PIPE_H */

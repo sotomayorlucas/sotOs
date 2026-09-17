@@ -400,6 +400,21 @@ int lucas_pipe_would_block_read(const struct lucas_pipe *p) {
     return (p->count == 0) && (p->writers_open != 0);
 }
 
+/* Espejo del de arriba, para el lado de escritura.  Un write no bloqueante
+ * sobre un pipe sin lugar tiene que devolver -EAGAIN en vez de parkear.
+ *
+ * La regla de Linux no es "hay lugar para todo": un write de hasta PIPE_BUF
+ * es atomico, asi que si no cabe COMPLETO no escribe nada y da EAGAIN; uno
+ * mas grande escribe lo que entre y devuelve ese parcial, y solo da EAGAIN
+ * si no entra ni un byte.  Con el pipe sin lectores el caso es SIGPIPE/EPIPE,
+ * que no es un would-block y se maneja en otro lado. */
+int lucas_pipe_would_block_write(const struct lucas_pipe *p, size_t count) {
+    if (!p || p->readers_open == 0) return 0;
+    size_t free_space = LUCAS_PIPE_BUF_SIZE - p->count;
+    if (count <= LUCAS_PIPE_BUF_SIZE) return free_space < count;  /* atomico */
+    return free_space == 0;
+}
+
 void lucas_pipe_close_writer(struct lucas_pipe *p) {
     if (p->writers_open <= 0) return;
     p->writers_open--;

@@ -606,6 +606,16 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
             ret = write_serial(st, buf_vaddr, count);
             break;
         case LUCAS_FD_PIPE_WRITE:
+            /* Espejo del chequeo de O_NONBLOCK del lado de lectura (caso
+             * LUCAS_FD_PIPE_READ mas arriba).  Faltaba: un write no
+             * bloqueante sobre un pipe sin lugar parkeaba en vez de devolver
+             * -EAGAIN.  Mismo defecto, otra direccion — y el arreglo del lado
+             * de lectura no lo habia cubierto. */
+            if ((e->flags & 04000) &&
+                lucas_pipe_would_block_write(e->pipe, (size_t)count)) {
+                ret = -(int64_t)LX_EAGAIN;
+                break;
+            }
             ret = lucas_pipe_write(st, e->pipe, (uintptr_t)buf_vaddr, (size_t)count);
             break;
         case LUCAS_FD_VFS:
@@ -4164,11 +4174,9 @@ int64_t lucas_sys_readv(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
 
 /* === L3b-T4 · pipe() / pipe2() =========================================== */
 
-int64_t lucas_sys_pipe(lucas_state_t *st, uint64_t fds_vaddr,
-                        uint64_t _1, uint64_t _2, uint64_t _3,
-                        uint64_t _4, uint64_t _5) {
-    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
-
+/* pipe() y pipe2() comparten cuerpo · `flags` es 0 para pipe(). */
+static int64_t pipe_create(lucas_state_t *st, uint64_t fds_vaddr, uint64_t flags)
+{
     struct lucas_pipe *p = lucas_pipe_alloc();
     if (!p) return -(int64_t)24;  /* -EMFILE */
 
@@ -4186,24 +4194,52 @@ int64_t lucas_sys_pipe(lucas_state_t *st, uint64_t fds_vaddr,
     st->fds[rfd].pipe  = p;
     st->fds[rfd].mount = NULL;
     st->fds[rfd].handle= NULL;
+    st->fds[rfd].flags = (uint32_t)flags;
     st->fds[wfd].kind  = LUCAS_FD_PIPE_WRITE;
     st->fds[wfd].pipe  = p;
     st->fds[wfd].mount = NULL;
     st->fds[wfd].handle= NULL;
+    st->fds[wfd].flags = (uint32_t)flags;
 
     int32_t pair[2] = { rfd, wfd };
     if (lucas_copy_to_client(st, (uintptr_t)fds_vaddr, pair, sizeof(pair)) != 0)
         return -(int64_t)14;  /* -EFAULT */
-    printf("[pipe] pipe() rfd=%d wfd=%d\n", rfd, wfd);
+    printf("[pipe] pipe() rfd=%d wfd=%d flags=0%lo\n", rfd, wfd,
+           (unsigned long)flags);
     return 0;
+}
+
+int64_t lucas_sys_pipe(lucas_state_t *st, uint64_t fds_vaddr,
+                        uint64_t _1, uint64_t _2, uint64_t _3,
+                        uint64_t _4, uint64_t _5) {
+    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    return pipe_create(st, fds_vaddr, 0);
 }
 
 int64_t lucas_sys_pipe2(lucas_state_t *st, uint64_t fds_vaddr,
                          uint64_t flags, uint64_t _2, uint64_t _3,
                          uint64_t _4, uint64_t _5) {
-    /* L3b: O_NONBLOCK / O_CLOEXEC flags are ignored for now. */
-    (void)flags;
-    return lucas_sys_pipe(st, fds_vaddr, 0, 0, 0, 0, 0);
+    (void)_2; (void)_3; (void)_4; (void)_5;
+    /* Antes esto decia "O_NONBLOCK / O_CLOEXEC flags are ignored for now" y
+     * los descartaba con (void)flags.  Un flag ACEPTADO Y DESCARTADO es la
+     * peor de las tres opciones: el cliente cree que tiene un pipe no
+     * bloqueante y recibe uno bloqueante, y el bucle
+     * read-hasta-EWOULDBLOCK —que es como se drena un pipe no bloqueante—
+     * parkea para siempre.
+     *
+     * Eso es el muro del caso 579 de la suite gVisor: todo el fixture
+     * FcntlSignalTest pide pipe2(fds, O_NONBLOCK) y su FlushAndCloseFD lee
+     * hasta EWOULDBLOCK antes de cerrar.  El guest se detenia ahi y los ~138
+     * casos siguientes no se median.
+     *
+     * O_DIRECT sobre pipe2 existe en Linux (modo paquete) y NO esta
+     * implementado, asi que se RECHAZA con EINVAL en vez de aceptarse y
+     * descartarse.  Un flag rechazado es visible; uno ignorado es una trampa,
+     * que es justo el bug que esta linea arregla. */
+    const uint64_t supported = (uint64_t)04000 /*O_NONBLOCK*/
+                             | (uint64_t)LX_O_CLOEXEC;
+    if (flags & ~supported) return -(int64_t)22;  /* -EINVAL */
+    return pipe_create(st, fds_vaddr, flags);
 }
 
 /* Close fd entry · helper for dup2 (which must close newfd if open). */
