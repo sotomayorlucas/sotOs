@@ -272,6 +272,7 @@ add_library(sotOs-lucas STATIC
     anomaly.c
     signals.c
     threading.c
+    parks.c
     procd_view.c
     shellhook.c
     path_matcher.c

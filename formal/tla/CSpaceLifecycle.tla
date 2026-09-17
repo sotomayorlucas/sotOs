@@ -13,30 +13,66 @@
 (* una escalada — pero NO garantiza que orch lleve la contabilidad bien.    *)
 (* Esa contabilidad es lo que se verifica aca.                             *)
 (*                                                                         *)
-(* HECHO CENTRAL DEL C (state.h:509) · `waiting_reply_cap` es UN SOLO campo *)
-(* por sotBox, escrito por siete caminos de park distintos, y con DOS       *)
-(* disciplinas de propiedad incompatibles:                                  *)
-(*   - futex / iomux / vfork guardan un cslot pedido a vka  -> hay que      *)
-(*     liberarlo (sotbox_drop_waiting_reply_cap: Delete + cspace_free)      *)
-(*   - el park de consola guarda `console_reply_cslot`, permanente, que se  *)
-(*     reusa para siempre  -> NO hay que liberarlo nunca                    *)
-(* Un campo, dos contratos.  El modelo existe para decidir si esa mezcla    *)
-(* es alcanzable y que la rompe.                                            *)
+(* HECHO CENTRAL DEL C · v1 de este modelo (state.h:509) · `waiting_reply_cap`*)
+(* era UN SOLO campo por sotBox, escrito por siete caminos de park y con DOS *)
+(* disciplinas de propiedad incompatibles: futex/iomux/vfork guardaban un   *)
+(* cslot de vka (hay que liberarlo) y el park de consola guardaba           *)
+(* `console_reply_cslot`, permanente (liberarlo es un error).  Un campo, dos *)
+(* contratos.  Y `state`, un solo campo tambien, era la guarda de TODOS los  *)
+(* caminos de despertar.                                                     *)
+(*                                                                          *)
+(* Esa version encontro dos contraejemplos de cuatro estados — el lector de  *)
+(* stdin que no despierta mas, y el cslot de poll() que queda huerfano — y   *)
+(* los dos eran reales.                                                     *)
+(*                                                                          *)
+(* v2 (ESTA) modela el arreglo: src/lucas/parks.c + parks[] en state.h.  Un  *)
+(* park es un hecho POR HILO y ahora se guarda como tal — quien parkeo, en   *)
+(* que, con que cap se lo despierta, y si esa cap hay que liberarla.  Las    *)
+(* guardas de despertar leen la tabla, no `state`.  `waiting_reply_cap` y    *)
+(* `state` siguen escribiendose (los lee medio arbol) pero dejaron de ser la *)
+(* fuente de verdad, y el modelo lo refleja: `shared` se sigue pisando y ya  *)
+(* no importa.                                                              *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-    NThreads,    \* hilos dentro de la sotBox (LUCAS_MAX_THREADS en el C)
-    NVkaSlots    \* cslots que el vka de arena puede entregar
+    NThreads,             \* hilos dentro de la sotBox (LUCAS_MAX_THREADS en el C)
+    NVkaSlots,            \* cslots que el vka de arena puede entregar
+    WakeGuardIsPerThread  \* TRUE = el C de hoy · FALSE = el C de antes
+
+(***************************************************************************)
+(* POR QUE HAY UN INTERRUPTOR ACA                                          *)
+(*                                                                         *)
+(* Un invariante vacio tambien se verifica.  "TLC no encontro violaciones"  *)
+(* no dice nada si los invariantes no pueden distinguir el codigo arreglado *)
+(* del codigo roto — y escribir un invariante sin filo, DESPUES de arreglar *)
+(* el bug, es facil y no se nota.                                          *)
+(*                                                                         *)
+(* WakeGuardIsPerThread = FALSE reconstruye el mecanismo VIEJO: la guarda   *)
+(* de despertar es `boxState` (un campo por sotBox que cualquier hermano    *)
+(* pisa) y la cap sale de `waiting_reply_cap` (otro campo por sotBox que    *)
+(* cualquier park pisa).  Con eso, TLC tiene que volver a encontrar los     *)
+(* contraejemplos.                                                         *)
+(*                                                                         *)
+(*   just verify-cspace             · TRUE  · tiene que pasar              *)
+(*   just verify-cspace-regression  · FALSE · tiene que FALLAR             *)
+(*                                                                         *)
+(* Si la segunda deja de fallar, los invariantes perdieron filo y hay que   *)
+(* arreglarlos antes de creerle a la primera.                              *)
+(***************************************************************************)
 
 Threads  == 1 .. NThreads
 VkaSlots == 1 .. NVkaSlots
 
-(* console_reply_cslot · handlers_fs.c:798-808.  Se pide UNA vez al armar la
-   sotBox y se hace SaveCaller adentro en cada park de consola.  Nunca vuelve
-   al vka, asi que vive fuera del pool. *)
-PermSlot == NVkaSlots + 1
-AllSlots == VkaSlots \cup {PermSlot}
+(* v1 tenia aca un PermSlot: console_reply_cslot, un solo slot por sotBox
+   reusado en cada park de consola y nunca devuelto al vka.  Ese slot ya no
+   existe.  El modelo lo tuvo y sirvio para dos cosas: mostro que mezclaba dos
+   disciplinas de propiedad en un mismo campo, y despues — cuando el resto del
+   arreglo ya estaba — mostro que dos hilos parkeados en la consola hacian
+   SaveCaller sobre el MISMO slot y el segundo destruia la reply cap del
+   primero.  handlers_fs.c ahora pide un cslot por park, asi que todos los
+   slots son de vka y hay una sola disciplina. *)
+AllSlots == VkaSlots
 NullSlot == 0
 
 (* Direcciones de futex.  ClearTid(t) es el clear_tid_ptr del hilo t: el
@@ -57,10 +93,15 @@ VARIABLES
     boxState,  \* st->state · UN campo por sotBox, compartido por TODOS los hilos
     nThreads,  \* st->n_threads
     tstate,    \* [Threads -> ...] · el bloqueo REAL, que si es por hilo
+    pk,        \* [Threads -> entrada] · st->parks[] · la fuente de verdad
     dead,      \* la sotBox ya fue destruida (sotbox_destroy + free_slot)
     fault      \* "none", o el contrato roto
 
-vars == <<pool, live, wq, shared, boxState, nThreads, tstate, dead, fault>>
+vars == <<pool, live, wq, shared, boxState, nThreads, tstate, pk, dead, fault>>
+
+ParkKinds == {"none", "console", "poll", "accept", "child"}
+EmptyPk   == [kind |-> "none", slot |-> 0, owns |-> FALSE]
+PkEntries == [kind: ParkKinds, slot: AllSlots \cup {0}, owns: BOOLEAN]
 
 BoxStates   == {"running", "waitFutex", "waitConsole", "waitPoll",
                 "waitAccept", "waitChild"}
@@ -77,6 +118,7 @@ TypeOK ==
     /\ boxState \in BoxStates
     /\ nThreads \in 0 .. NThreads
     /\ tstate   \in [Threads -> ThreadStates]
+    /\ pk       \in [Threads -> PkEntries]
     /\ dead     \in BOOLEAN
     /\ fault    \in STRING
 
@@ -96,17 +138,13 @@ SendFault(s) ==
     ELSE "none"
 
 (* vka_cspace_free.  Devolver dos veces el mismo slot corrompe la free-list.
-   Sobre PermSlot el free del arena es un no-op (handlers_fs.c:1135), asi que
-   NO se cuenta como falla: el modelo copia esa realidad, no la mejora. *)
+   arena_cspace_free (src/orch/arena.c:44) SI recupera el slot: borra la cap y
+   devuelve el offset a una free-list LIFO, asi que liberar es real y doble
+   liberar es un error de verdad. *)
 FreeFault(s) ==
     IF s \in VkaSlots /\ pool[s] = "free" THEN "double-free-cslot" ELSE "none"
 
 Release(s) == IF s \in VkaSlots THEN [pool EXCEPT ![s] = "free"] ELSE pool
-
-(* Un park publica su cslot en el campo compartido PISANDO lo que hubiera.
-   Ningun sitio del C mira si el campo ya estaba ocupado.  Modelarlo como
-   sobreescritura silenciosa es la transcripcion literal. *)
-Overwrite(s) == s
 
 (***************************************************************************)
 (* Acciones · una por sitio del C, citado.                                 *)
@@ -121,13 +159,10 @@ Clone(t) ==
     /\ tstate[t] = "absent"
     /\ nThreads' = nThreads + 1
     /\ tstate'   = [tstate EXCEPT ![t] = "run"]
-    /\ UNCHANGED <<pool, live, wq, shared, boxState, dead, fault>>
+    /\ UNCHANGED <<pool, live, wq, shared, boxState, pk, dead, fault>>
 
-(* FUTEX_WAIT · handlers_python.c:105-160.
-   La linea 150 es la que importa: SOLO una caja de un hilo publica en el
-   campo compartido.  Esa guarda fue el arreglo de una colision anterior.
-   La linea 147, en cambio, pisa boxState SIN condicion — y ese es el punto
-   que este modelo existe para examinar. *)
+(* FUTEX_WAIT · handlers_python.c:105-160.  Sigue con su propia cola
+   (futex_waiters[]), que ya era por waiter · no migro a parks[]. *)
 FutexWait(t, s, a) ==
     /\ Alive
     /\ tstate[t] = "run"
@@ -138,15 +173,12 @@ FutexWait(t, s, a) ==
     /\ live'     = [live EXCEPT ![s] = TRUE]
     /\ pool'     = [pool EXCEPT ![s] = "alloc"]
     /\ wq'       = [wq EXCEPT ![t] = [inUse |-> TRUE, addr |-> a, slot |-> s]]
-    /\ shared'   = IF nThreads = 0 THEN Overwrite(s) ELSE shared
-    /\ boxState' = "waitFutex"
+    /\ shared'   = IF nThreads = 0 THEN s ELSE shared
+    /\ boxState' = "waitFutex"      \* sigue pisando `state` · ya no importa
     /\ tstate'   = [tstate EXCEPT ![t] = "parkFutex"]
-    /\ UNCHANGED <<nThreads, dead>>
+    /\ UNCHANGED <<nThreads, pk, dead>>
 
-(* futex_wake_slot · threading.c:108-205.
-   Send sobre la reply cap (seL4 la consume), despues vka_cspace_free.  El
-   campo compartido se limpia SOLO si boxState sigue en waitFutex Y nombra
-   justo esta cap (threading.c:182-184). *)
+(* futex_wake_slot · threading.c:108-205 *)
 WakeEntry(t) ==
     LET s == wq[t].slot IN
     /\ fault'    = IF SendFault(s) # "none" THEN SendFault(s) ELSE FreeFault(s)
@@ -156,7 +188,6 @@ WakeEntry(t) ==
     /\ boxState' = IF boxState = "waitFutex" THEN "running" ELSE boxState
     /\ wq'       = [wq EXCEPT ![t] = EmptyWq]
 
-(* FUTEX_WAKE · handlers_python.c:163 -> lucas_futex_wake_bitset *)
 FutexWake(a) ==
     /\ Alive
     /\ \E c \in Threads : tstate[c] = "run"
@@ -165,13 +196,9 @@ FutexWake(a) ==
         /\ wq[t].addr = a
         /\ WakeEntry(t)
         /\ tstate' = [tstate EXCEPT ![t] = "run"]
-    /\ UNCHANGED <<nThreads, dead>>
+    /\ UNCHANGED <<nThreads, pk, dead>>
 
-(* lucas_thread_exit_one · threading.c:520-565.
-   DOS despertares en un solo retiro: primero lucas_walk_robust_list (los
-   mutex que el hilo tenia tomados), despues el clear_tid_ptr que desbloquea
-   al joiner.  Modelamos el caso en que el robust list no tiene nada y el
-   clear_tid si — y tambien el inverso — dejando que TLC elija. *)
+(* lucas_thread_exit_one · threading.c:520-565 *)
 ThreadExitNoJoiner(t) ==
     /\ Alive
     /\ tstate[t] = "run"
@@ -179,7 +206,7 @@ ThreadExitNoJoiner(t) ==
     /\ {u \in Threads : wq[u].inUse /\ wq[u].addr = ClearTid(t)} = {}
     /\ nThreads' = nThreads - 1
     /\ tstate'   = [tstate EXCEPT ![t] = "exit"]
-    /\ UNCHANGED <<pool, live, wq, shared, boxState, dead, fault>>
+    /\ UNCHANGED <<pool, live, wq, shared, boxState, pk, dead, fault>>
 
 ThreadExitWakesJoiner(t, j) ==
     /\ Alive
@@ -190,139 +217,130 @@ ThreadExitWakesJoiner(t, j) ==
     /\ nThreads' = nThreads - 1
     /\ WakeEntry(j)
     /\ tstate'   = [tstate EXCEPT ![j] = "run", ![t] = "exit"]
-    /\ UNCHANGED dead
+    /\ UNCHANGED <<pk, dead>>
 
-(* park de read(fd0) · handlers_fs.c:808-816.  Publica el slot PERMANENTE en
-   el mismo campo compartido que usan los parks con slot de vka. *)
-ConsolePark(t) ==
+(***************************************************************************)
+(* Los cuatro parks que migraron a parks[].                                 *)
+(*                                                                         *)
+(* Todos comparten la forma: registran la entrada por hilo (lucas_park_record)*)
+(* Y SIGUEN escribiendo `shared` y `boxState`, porque el C lo hace.  La     *)
+(* diferencia con v1 es que ningun camino de despertar los lee.             *)
+(***************************************************************************)
+
+(* handlers_fs.c:795-824 · un cslot de vka POR PARK · owns = TRUE *)
+ConsolePark(t, s) ==
     /\ Alive
     /\ tstate[t] = "run"
-    /\ live'     = [live EXCEPT ![PermSlot] = TRUE]
-    /\ shared'   = Overwrite(PermSlot)
-    /\ boxState' = "waitConsole"
-    /\ tstate'   = [tstate EXCEPT ![t] = "parkConsole"]
-    /\ UNCHANGED <<pool, wq, nThreads, dead, fault>>
-
-(* lucas_console_resume_parked · handlers_fs.c:1133-1145.  Guard real del C:
-   solo boxState.  Send y despues SOLO borra el marcador — no libera, porque
-   el slot es permanente.  Si el campo compartido dejo de nombrar al slot
-   permanente, esto libera de menos o Sendea la cap equivocada. *)
-ConsoleResume(t) ==
-    /\ Alive
-    /\ boxState = "waitConsole"
-    /\ tstate[t] = "parkConsole"
-    /\ fault'    = SendFault(shared)
-    /\ live'     = IF shared = NullSlot THEN live ELSE [live EXCEPT ![shared] = FALSE]
-    /\ shared'   = NullSlot
-    /\ boxState' = "running"
-    /\ tstate'   = [tstate EXCEPT ![t] = "run"]
-    /\ UNCHANGED <<pool, wq, nThreads, dead>>
-
-(* park de poll/select/epoll_wait · iomux.c:405-420.
-   Publica en el campo compartido SIN mirar n_threads — a diferencia de
-   FUTEX_WAIT, que si mira.  La asimetria es del C, no del modelo. *)
-IomuxPark(t, s) ==
-    /\ Alive
-    /\ tstate[t] = "run"
+    /\ pk[t].kind = "none"
     /\ s \in VkaSlots
     /\ pool[s] = "free"
     /\ fault'    = IF live[s] THEN "savecaller-into-nonempty-slot" ELSE "none"
     /\ live'     = [live EXCEPT ![s] = TRUE]
     /\ pool'     = [pool EXCEPT ![s] = "alloc"]
-    /\ shared'   = Overwrite(s)
+    /\ pk'       = [pk EXCEPT ![t] = [kind |-> "console", slot |-> s, owns |-> TRUE]]
+    /\ shared'   = s
+    /\ boxState' = "waitConsole"
+    /\ tstate'   = [tstate EXCEPT ![t] = "parkConsole"]
+    /\ UNCHANGED <<wq, nThreads, dead>>
+
+(* iomux.c:338, 424, 467 · cslot de vka · owns = TRUE *)
+IomuxPark(t, s) ==
+    /\ Alive
+    /\ tstate[t] = "run"
+    /\ pk[t].kind = "none"
+    /\ s \in VkaSlots
+    /\ pool[s] = "free"
+    /\ fault'    = IF live[s] THEN "savecaller-into-nonempty-slot" ELSE "none"
+    /\ live'     = [live EXCEPT ![s] = TRUE]
+    /\ pool'     = [pool EXCEPT ![s] = "alloc"]
+    /\ pk'       = [pk EXCEPT ![t] = [kind |-> "poll", slot |-> s, owns |-> TRUE]]
+    /\ shared'   = s
     /\ boxState' = "waitPoll"
     /\ tstate'   = [tstate EXCEPT ![t] = "parkPoll"]
     /\ UNCHANGED <<wq, nThreads, dead>>
 
-(* iomux.c:353-358 · Send sobre el campo compartido y despues
-   sotbox_drop_waiting_reply_cap (Delete + cspace_free). *)
-IomuxWake(t) ==
-    /\ Alive
-    /\ boxState = "waitPoll"
-    /\ tstate[t] = "parkPoll"
-    /\ fault'    = IF SendFault(shared) # "none" THEN SendFault(shared)
-                   ELSE FreeFault(shared)
-    /\ live'     = IF shared = NullSlot THEN live ELSE [live EXCEPT ![shared] = FALSE]
-    /\ pool'     = IF shared = NullSlot THEN pool ELSE Release(shared)
-    /\ shared'   = NullSlot
-    /\ boxState' = "running"
-    /\ tstate'   = [tstate EXCEPT ![t] = "run"]
-    /\ UNCHANGED <<wq, nThreads, dead>>
-
-(* park de accept(2) sobre AF_UNIX · handlers_net.c:1402. *)
+(* handlers_net.c · accept/recv/unix · cslot de vka *)
 AcceptPark(t, s) ==
     /\ Alive
     /\ tstate[t] = "run"
+    /\ pk[t].kind = "none"
     /\ s \in VkaSlots
     /\ pool[s] = "free"
     /\ fault'    = IF live[s] THEN "savecaller-into-nonempty-slot" ELSE "none"
     /\ live'     = [live EXCEPT ![s] = TRUE]
     /\ pool'     = [pool EXCEPT ![s] = "alloc"]
-    /\ shared'   = Overwrite(s)
+    /\ pk'       = [pk EXCEPT ![t] = [kind |-> "accept", slot |-> s, owns |-> TRUE]]
+    /\ shared'   = s
     /\ boxState' = "waitAccept"
     /\ tstate'   = [tstate EXCEPT ![t] = "parkAccept"]
     /\ UNCHANGED <<wq, nThreads, dead>>
 
-(* lucas_unix_wake_acceptor · handlers_net.c:945-960.  Lo dispara OTRA
-   sotBox al conectarse.  Guard real, copiado literal: mira UNICAMENTE
-   `w->state != SOTBOX_STATE_WAITING_FOR_ACCEPT`.  No mira que hilo parkeo,
-   ni si el campo compartido sigue nombrando la cap de ESE park. *)
-PeerWakeAcceptor ==
-    /\ Alive
-    /\ boxState = "waitAccept"
-    /\ fault'    = IF SendFault(shared) # "none" THEN SendFault(shared)
-                   ELSE FreeFault(shared)
-    /\ live'     = IF shared = NullSlot THEN live ELSE [live EXCEPT ![shared] = FALSE]
-    /\ pool'     = IF shared = NullSlot THEN pool ELSE Release(shared)
-    /\ shared'   = NullSlot
-    /\ boxState' = "running"
-    /\ tstate'   = [t \in Threads |->
-                       IF tstate[t] = "parkAccept" THEN "run" ELSE tstate[t]]
-    /\ UNCHANGED <<wq, nThreads, dead>>
-
-(* park de wait4(2) · handlers_proc.c:967. *)
+(* handlers_proc.c:964 · wait4 *)
 Wait4Park(t, s) ==
     /\ Alive
     /\ tstate[t] = "run"
+    /\ pk[t].kind = "none"
     /\ s \in VkaSlots
     /\ pool[s] = "free"
     /\ fault'    = IF live[s] THEN "savecaller-into-nonempty-slot" ELSE "none"
     /\ live'     = [live EXCEPT ![s] = TRUE]
     /\ pool'     = [pool EXCEPT ![s] = "alloc"]
-    /\ shared'   = Overwrite(s)
+    /\ pk'       = [pk EXCEPT ![t] = [kind |-> "child", slot |-> s, owns |-> TRUE]]
+    /\ shared'   = s
     /\ boxState' = "waitChild"
     /\ tstate'   = [tstate EXCEPT ![t] = "parkChild"]
     /\ UNCHANGED <<wq, nThreads, dead>>
 
-(* sotbox_try_wakeup_waiter_p · sotbox_table.c:675-735.  Lo dispara la salida
-   de OTRA sotBox.  Mismo guard de un solo campo: `st->state !=
-   SOTBOX_STATE_WAITING_FOR_CHILD`. *)
-PeerWakeWait4 ==
+(***************************************************************************)
+(* lucas_park_wake · parks.c.                                              *)
+(*                                                                         *)
+(* UNA sola definicion para los cuatro, porque en el C tambien es una sola  *)
+(* funcion.  Send sobre la cap de LA ENTRADA; libera el cslot solo si la    *)
+(* entrada es dueña; y limpia `shared` si nombraba esa misma cap, ANTES de  *)
+(* liberar, para que un drop posterior no la libere de nuevo.               *)
+(*                                                                         *)
+(* La guarda es pk[t].kind — no boxState.  Ese cambio de una linea por      *)
+(* camino es todo el arreglo.                                              *)
+(***************************************************************************)
+KindState(k) == CASE k = "console" -> "waitConsole"
+                  [] k = "poll"    -> "waitPoll"
+                  [] k = "accept"  -> "waitAccept"
+                  [] k = "child"   -> "waitChild"
+
+(* La guarda del mecanismo de hoy es pk[t].kind.  La del viejo era boxState,
+   que cualquier hermano pisaba con su propio park. *)
+WakeEnabled(t, k) == \/ WakeGuardIsPerThread
+                     \/ boxState = KindState(k)
+
+(* Y la cap: hoy sale de la entrada; antes salia del campo compartido. *)
+WakeCap(t) == IF WakeGuardIsPerThread THEN pk[t].slot ELSE shared
+
+ParkWake(t, k) ==
     /\ Alive
-    /\ boxState = "waitChild"
-    /\ fault'    = IF SendFault(shared) # "none" THEN SendFault(shared)
-                   ELSE FreeFault(shared)
-    /\ live'     = IF shared = NullSlot THEN live ELSE [live EXCEPT ![shared] = FALSE]
-    /\ pool'     = IF shared = NullSlot THEN pool ELSE Release(shared)
-    /\ shared'   = NullSlot
+    /\ pk[t].kind = k
+    /\ WakeEnabled(t, k)
+    /\ LET s == WakeCap(t) IN
+       /\ fault'  = IF SendFault(s) # "none" THEN SendFault(s)
+                    ELSE IF pk[t].owns THEN FreeFault(s) ELSE "none"
+       /\ live'   = IF s = NullSlot THEN live ELSE [live EXCEPT ![s] = FALSE]
+       /\ pool'   = IF s = NullSlot \/ ~pk[t].owns THEN pool ELSE Release(s)
+       /\ shared' = IF shared = s THEN NullSlot ELSE shared
+    /\ pk'       = [pk EXCEPT ![t] = EmptyPk]
     /\ boxState' = "running"
-    /\ tstate'   = [t \in Threads |->
-                       IF tstate[t] = "parkChild" THEN "run" ELSE tstate[t]]
+    /\ tstate'   = [tstate EXCEPT ![t] = "run"]
     /\ UNCHANGED <<wq, nThreads, dead>>
 
 (* Teardown · fault_loop.c:156/368/391, sotbox_table.c:394, main.c:2855.
-   Los cinco hacen sotbox_drop_waiting_reply_cap y ACTO SEGUIDO
-   sotbox_destroy + sotbox_free_slot: la caja deja de existir.  Por eso pone
-   dead = TRUE y nada mas corre despues.  Un puntero colgante que queda al
-   morir la caja no puede ser invocado por nadie, y NoDanglingOwner se
-   condiciona a ~dead para no contar ese caso como falla — seria un
-   contraejemplo que el C no puede sufrir. *)
+   Ahora libera la tabla entera (lucas_parks_release_all, agregado en
+   sotbox_destroy) ademas del campo compartido.  Sin eso, una caja destruida
+   con hilos parkeados se lleva sus cslots puestos. *)
 Teardown ==
     /\ Alive
-    /\ fault'  = IF shared = NullSlot THEN "none" ELSE FreeFault(shared)
-    /\ live'   = IF shared = NullSlot THEN live ELSE [live EXCEPT ![shared] = FALSE]
-    /\ pool'   = IF shared = NullSlot THEN pool ELSE Release(shared)
+    /\ fault'  = "none"
+    /\ live'   = [s \in AllSlots |-> FALSE]
+    /\ pool'   = [s \in VkaSlots |-> "free"]
     /\ shared' = NullSlot
+    /\ pk'     = [t \in Threads |-> EmptyPk]
     /\ dead'   = TRUE
     /\ UNCHANGED <<wq, boxState, nThreads, tstate>>
 
@@ -334,6 +352,7 @@ Init ==
     /\ boxState = "running"
     /\ nThreads = 0
     /\ tstate   = [t \in Threads |-> IF t = 1 THEN "run" ELSE "absent"]
+    /\ pk       = [t \in Threads |-> EmptyPk]
     /\ dead     = FALSE
     /\ fault    = "none"
 
@@ -343,14 +362,11 @@ Next ==
     \/ \E a \in Addrs : FutexWake(a)
     \/ \E t \in Threads : ThreadExitNoJoiner(t)
     \/ \E t \in Threads, j \in Threads : ThreadExitWakesJoiner(t, j)
-    \/ \E t \in Threads : ConsolePark(t)
-    \/ \E t \in Threads : ConsoleResume(t)
+    \/ \E t \in Threads, s \in VkaSlots : ConsolePark(t, s)
     \/ \E t \in Threads, s \in VkaSlots : IomuxPark(t, s)
-    \/ \E t \in Threads : IomuxWake(t)
     \/ \E t \in Threads, s \in VkaSlots : AcceptPark(t, s)
-    \/ PeerWakeAcceptor
     \/ \E t \in Threads, s \in VkaSlots : Wait4Park(t, s)
-    \/ PeerWakeWait4
+    \/ \E t \in Threads, k \in ParkKinds \ {"none"} : ParkWake(t, k)
     \/ Teardown
 
 Spec == Init /\ [][Next]_vars
@@ -363,58 +379,70 @@ Spec == Init /\ [][Next]_vars
 NoFault == fault = "none"
 
 (* 1b · mientras la sotBox vive, ningun dueno nombra un slot que el
-   asignador ya recupero.  Prohibe el estado PREVIO al fallo, no solo el
-   fallo: un puntero colgante detectado aca es un "invoke-dead-cap" que
-   todavia no ocurrio. *)
+   asignador ya recupero. *)
 NoDanglingOwner ==
     dead \/
     /\ \A t \in Threads :
         wq[t].inUse => /\ wq[t].slot \in VkaSlots
                        /\ pool[wq[t].slot] = "alloc"
                        /\ live[wq[t].slot]
-    /\ (shared \in VkaSlots) => /\ pool[shared] = "alloc"
-                               /\ live[shared]
+    /\ \A t \in Threads :
+        pk[t].kind # "none" => /\ live[pk[t].slot]
+                               /\ (pk[t].owns => pool[pk[t].slot] = "alloc")
 
-(* 1c · el campo compartido nombra la cap del park que boxState declara.  Si
-   esto se rompe, un peer-waker guiado por boxState Sendea sobre la cap de
-   OTRO park y la libera.  Es el acoplamiento que une los dos campos. *)
-StateNamesItsOwnCap ==
-    dead \/
-    /\ (boxState = "waitConsole") => shared = PermSlot
-    /\ (boxState \in {"waitPoll", "waitAccept", "waitChild"}) => shared \in VkaSlots
-
-(* 1d · ningun cslot de vka tiene dos duenos a la vez.  Con dos duenos, el
-   free de uno es un use-after-free del otro.  El C lo permite a proposito en
-   un solo caso (caja de un hilo: la entrada de futex y el campo compartido
-   nombran el mismo cslot), asi que se excluye ESE caso por nombre y se
-   verifica que no haya ningun otro. *)
-NoUnintendedAlias ==
+(* 1c · toda entrada de park es dueña de un cslot de vka.  Reemplaza al
+   StateNamesItsOwnCap de v1: ya no se pide nada de `shared`, porque ningun
+   camino de despertar lo lee.  Lo que se pide ahora es que exista UNA sola
+   disciplina de propiedad — que es el resultado de haber sacado el slot
+   permanente de la consola. *)
+ParkOwnershipIsTyped ==
     dead \/
     \A t \in Threads :
+        pk[t].kind # "none" => (pk[t].slot \in VkaSlots /\ pk[t].owns)
+
+(* 1d · ningun cslot de vka tiene dos duenos que lo puedan liberar.  El alias
+   entre la cola de futex y el campo compartido en una caja de un hilo sigue
+   permitido (el C lo hace a proposito); lo que se prohibe es que DOS entradas
+   de park nombren el mismo slot, porque las dos lo liberarian. *)
+NoUnintendedAlias ==
+    dead \/
+    /\ \A t1, t2 \in Threads :
+        (t1 # t2 /\ pk[t1].owns /\ pk[t2].owns) => pk[t1].slot # pk[t2].slot
+    /\ \A t \in Threads :
         (wq[t].inUse /\ shared = wq[t].slot) => boxState = "waitFutex"
 
-
-(* 1e · todo hilo parkeado conserva el dueno que lo va a despertar.  Sin
-   esto "no hubo fallo" se cumple trivialmente colgando a todos los hilos:
-   una sotBox donde nadie puede avanzar no rompe ningun contrato de caps.
-   El park de consola y los de peer-wake solo se despiertan si boxState
-   sigue declarando SU tipo de park — ese es el guard literal del C. *)
+(* 1e · todo hilo parkeado conserva el dueno que lo va a despertar.  Sin esto
+   "no hubo fallo" se cumple trivialmente colgando a todos los hilos.
+   ESTE es el invariante que v1 violaba en cuatro estados: la guarda de
+   despertar era `boxState`, que cualquier hermano pisaba.  Ahora es pk[t], que
+   nadie mas toca. *)
 ParkedThreadIsWakeable ==
     dead \/
     \A t \in Threads :
-        /\ (tstate[t] = "parkFutex")   => wq[t].inUse
-        /\ (tstate[t] = "parkConsole") => (boxState = "waitConsole" /\ shared = PermSlot)
-        /\ (tstate[t] = "parkPoll")    => (boxState = "waitPoll"    /\ shared \in VkaSlots)
-        /\ (tstate[t] = "parkAccept")  => (boxState = "waitAccept"  /\ shared \in VkaSlots)
-        /\ (tstate[t] = "parkChild")   => (boxState = "waitChild"   /\ shared \in VkaSlots)
+        /\ (tstate[t] = "parkFutex") => wq[t].inUse
+        /\ (tstate[t] \in {"parkConsole", "parkPoll", "parkAccept", "parkChild"})
+             => /\ pk[t].kind # "none"
+                /\ live[pk[t].slot]
+                \* La guarda tiene que estar HABILITADA · si no, el hilo esta
+                \* parkeado y NINGUNA accion lo puede despertar.  Esta
+                \* conjuncion es lo que le da filo al invariante.
+                /\ WakeEnabled(t, pk[t].kind)
 
-(* 1f · todo cslot que el asignador entrego sigue teniendo dueno.  Un slot
-   en "alloc" que nadie nombra ya no se puede liberar: es la fuga que
-   termina en `cspace exhausted` (el gate gate-ls-churn existe por esto). *)
+(* 1f · todo cslot que el asignador entrego sigue teniendo dueno.  Un slot en
+   "alloc" que nadie nombra ya no se puede liberar: es la fuga que termina en
+   `cspace exhausted`.  v1 lo violaba porque el unico dueno posible era el
+   campo compartido, y el siguiente park lo pisaba.  Ahora el dueno es la
+   entrada de park, y pisar `shared` no pierde nada. *)
 NoOrphanSlot ==
     dead \/
     \A s \in VkaSlots :
-        pool[s] = "alloc" => \/ shared = s
-                             \/ \E t \in Threads : wq[t].inUse /\ wq[t].slot = s
+        pool[s] = "alloc" =>
+            \/ shared = s
+            \/ \E t \in Threads : wq[t].inUse /\ wq[t].slot = s
+            \* La tabla de parks cuenta como dueña SOLO en el mecanismo nuevo:
+            \* en el viejo no existia, y el unico dueno posible era el campo
+            \* compartido — que el siguiente park pisaba.
+            \/ (WakeGuardIsPerThread /\
+                \E t \in Threads : pk[t].kind # "none" /\ pk[t].slot = s)
 
 =============================================================================

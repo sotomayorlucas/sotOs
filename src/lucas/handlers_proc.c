@@ -965,6 +965,8 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     sotos_cap_alloc(st, cslot, "wait4/park");
     SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "wait4/park publish");
     st->waiting_reply_cap    = cslot;
+    lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                      cslot, LUCAS_PARK_CHILD, 1);
     st->waiting_for_pid      = (int)(int64_t)pid;
     st->waiting_status_vaddr = status_vaddr;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_CHILD);

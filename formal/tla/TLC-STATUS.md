@@ -56,7 +56,7 @@ The Isabelle/HOL path (prompt #5 / deepen-4) bypasses this entirely by doing ded
 
 ## CSpaceLifecycle.tla (Teorema 1 · ciclo de vida de reply caps)
 
-**Estado: ✓ verificado para 1a–1d · ✗ contraejemplo abierto en 1e–1f**
+**Estado: ✓ verificado, 1a–1f, y con prueba de que los invariantes tienen filo**
 
 Modela los cslots de reply dentro de UNA sotBox: quién los pide a `vka`, quién
 los nombra y quién los libera. Cada acción transcribe un sitio del C y lo cita
@@ -64,54 +64,90 @@ con archivo:línea; si el C cambia y el modelo no, el modelo miente.
 
 ### Configuraciones
 
-| Config | Estados distintos | Profundidad | Tiempo | Resultado |
+| Config | `WakeGuardIsPerThread` | Estados distintos | Profundidad | Resultado |
 |---|---|---|---|---|
-| `NThreads=2, NVkaSlots=3` | 3.507 | 13 | <1 s | exhaustivo · sin violaciones |
-| `NThreads=3, NVkaSlots=4` | 230.771 | 16 | 2 s | exhaustivo · sin violaciones |
+| `CSpaceLifecycle.cfg` (2 hilos, 3 cslots) | TRUE | 1.266 | 7 | exhaustivo · sin violaciones |
+| `CSpaceLifecycle3.cfg` (3 hilos, 4 cslots) | TRUE | 81.644 | 9 | exhaustivo · sin violaciones |
+| `CSpaceLifecycle-regression.cfg` | FALSE | — | 4 | **viola `ParkedThreadIsWakeable`** (a propósito) |
 
-Ambas cierran la cola (`0 states left on queue`), así que son verificación
-completa del espacio acotado, no exploración interrumpida — a diferencia de
-STO.tla v3 más arriba, que nunca terminó.
+Las dos primeras cierran la cola (`0 states left on queue`), así que son
+verificación completa del espacio acotado, no exploración interrumpida — a
+diferencia de STO.tla v3 más arriba, que nunca terminó.
 
-### Lo que se verifica
+### Los seis invariantes
 
 - `NoFault` — no se invoca una cap muerta ni nula, no hay doble free de cslot,
   no hay `SaveCaller` sobre un slot ocupado.
 - `NoDanglingOwner` — mientras la caja vive, ningún dueño nombra un slot que el
   asignador ya recuperó.
-- `StateNamesItsOwnCap` — el campo compartido nombra la cap del park que
-  `state` declara.
-- `NoUnintendedAlias` — ningún cslot tiene dos dueños, salvo el único caso que
-  el C permite a propósito (caja de un hilo).
+- `ParkOwnershipIsTyped` — toda entrada de park es dueña de un cslot de `vka`.
+  Una sola disciplina de propiedad; ver abajo por qué eso es un resultado.
+- `NoUnintendedAlias` — dos entradas de park nunca nombran el mismo cslot.
+- `ParkedThreadIsWakeable` — todo hilo parkeado conserva el dueño que lo va a
+  despertar, **y la guarda de ese camino está habilitada**.
+- `NoOrphanSlot` — todo cslot en `alloc` sigue teniendo dueño.
 
-### Lo que NO se cumple · `just verify-cspace-defects`
+### Por qué hay un interruptor: `WakeGuardIsPerThread`
 
-Dos contraejemplos, misma causa, **ambos reales**:
+Un invariante vacío también se verifica. Escribir uno sin filo *después* de
+arreglar el bug es fácil y no se nota, así que "TLC no encontró violaciones" no
+prueba nada por sí solo.
 
-- **`ParkedThreadIsWakeable`** (4 estados) · `Clone → ConsolePark → FutexWait`.
-  El hilo 1 parkea en `read(fd0)`. El hilo 2 hace `FUTEX_WAIT` y
+`WakeGuardIsPerThread = FALSE` reconstruye el mecanismo anterior dentro del
+mismo modelo: la guarda de despertar vuelve a ser `boxState` y la cap vuelve a
+salir de `waiting_reply_cap`. Con eso, TLC tiene que reencontrar los
+contraejemplos — y los reencuentra:
+
+- `ParkedThreadIsWakeable` · `Clone → ConsolePark → FutexWait` (4 estados)
+- `NoOrphanSlot` · `Clone → ConsolePark → ConsolePark` (4 estados)
+
+`just verify-cspace-regression` falla si NO hay violación. Si algún día deja de
+detectarla, los invariantes perdieron filo y no hay que creerle al gate verde
+hasta arreglarlos.
+
+### Historia · lo que el modelo encontró, en orden
+
+**v1** modelaba el C tal como estaba: `state` y `waiting_reply_cap`, un campo
+por sotBox cada uno, como guarda y fuente de la cap de *todos* los caminos de
+despertar. Los cuatro invariantes de caps se cumplían; los dos de vivacidad
+dieron contraejemplos de cuatro estados, ambos reales:
+
+- El hilo 1 parkea en `read(fd0)`; el hilo 2 hace `FUTEX_WAIT` y
   `handlers_python.c:147` pisa `state` sin condición. `lucas_console_resume_parked`
   está guardado por `st->state != SOTBOX_STATE_WAITING_FOR_CONSOLE`: el lector de
   stdin no despierta nunca más.
-- **`NoOrphanSlot`** (4 estados) · `Clone → IomuxPark → ConsolePark`.
-  El park de `poll()` publica su cslot en `waiting_reply_cap`; el park de consola
-  lo pisa sin liberarlo. El cslot queda huérfano — fuga hacia `cspace exhausted`
-  y un hilo que nadie despierta.
+- El park de `poll()` publica su cslot en `waiting_reply_cap` y el park de
+  consola lo pisa sin liberarlo. El cslot queda huérfano.
 
-Causa única: `state` y `waiting_reply_cap` son **un campo por sotBox**, pero el
-hecho que registran es **por hilo**. `state.h:518-528` ya documenta este mismo
-bug para pipes (el deadlock de tar/dpkg) y le dio a pipe campos propios
-(`pipe_reply_cap`, `pipe_wait_kind`). Ese arreglo cubrió **uno de cinco**
-primitivos: consola, poll/select/epoll, accept y wait4 siguen compartiendo los
-campos. El modelo lo encontró sin conocer ese historial.
+Causa única: **un park es un hecho por hilo, guardado en un campo por caja.**
+`state.h:518-528` ya documentaba ese mismo bug para pipes — el deadlock de
+tar/dpkg — y le había dado a pipe campos propios. Ese arreglo cubrió uno de
+cinco primitivos.
+
+**El arreglo** es `src/lucas/parks.c` + `parks[]` en `state.h`: un registro por
+hilo con quién parkeó, en qué, con qué cap se lo despierta y si esa cap hay que
+liberarla. Los cinco primitivos migraron.
+
+**v2** modeló el arreglo — y encontró un tercer defecto que el arreglo no
+cubría: `console_reply_cslot` era **un** slot permanente por caja, así que dos
+hilos parkeados en la consola hacían `SaveCaller` sobre el mismo slot y el
+segundo destruía la reply cap del primero. El comentario del C decía *"only one
+console read is ever outstanding"*; esa era la suposición falsa.
+
+Su otra mitad —*"a fresh cslot per read would exhaust the 768-slot arena
+\[because\] the arena vka's cspace_free is a no-op"*— también había caducado:
+`arena_cspace_free` (`src/orch/arena.c:44`) borra la cap y devuelve el offset a
+una free-list LIFO. El propio `arena.c` dice que el no-op era la implementación
+vieja. Así que la consola pasó a pedir un cslot por park, igual que
+poll/select, y la mezcla de dos disciplinas de propiedad desapareció.
 
 ### Lo que este modelo NO demuestra
 
 `NoFault` se cumple exhaustivamente, así que **el modelo no reproduce la
 invocación de cap inválida del caso 537** de la suite gVisor. Eso no la
-explica: la descarta de este subsistema. El ciclo de vida de reply caps, tal
-como está transcrito acá, no puede producirla — hay que buscarla en otro lado.
-Es un resultado negativo, y vale como resultado.
+explica: la descarta de este subsistema. Es un resultado negativo, y vale como
+resultado — ocho hipótesis anteriores sobre ese bug salieron de leer código y
+las ocho fueron erróneas.
 
 ### Espejo ejecutable
 
@@ -120,3 +156,8 @@ y `NoOrphanSlot` a chequeos en `orch`, cada uno pegado al `seL4_Send` o a la
 escritura que vigila. Reportan y siguen en vez de abortar: un `assert` en el
 root server se lleva puesto al supervisor, que es el incidente ya registrado en
 `src/test/gvisor-syscalls/SKIP`. El gate exige `sotos_cap_violations() == 0`.
+
+Los contadores de actividad (`alloc`/`release`/`check`) no son decoración: la
+primera corrida reportó 26 violaciones y las 26 eran cobertura incompleta —
+tres de siete caminos de park instrumentados. Sin ellos, "cero violaciones" es
+indistinguible de "el instrumento nunca corrió".

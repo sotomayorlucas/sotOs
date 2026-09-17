@@ -1,0 +1,107 @@
+/*
+ * sotOs · registro de parks POR HILO.
+ *
+ * Existe porque `state` y `waiting_reply_cap` son un campo por sotBox y el
+ * hecho que registran es por hilo.  El detalle del problema, los dos
+ * contraejemplos que lo encontraron y por que el arreglo de pipe quedo a
+ * medias estan en src/lucas/state.h, junto a la declaracion de parks[].
+ *
+ * El modelo formal correspondiente es formal/tla/CSpaceLifecycle.tla · los
+ * invariantes ParkedThreadIsWakeable (1e) y NoOrphanSlot (1f).  Si este
+ * archivo cambia, ese modelo cambia con el.
+ */
+
+#include "state.h"
+#include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
+#include <vka/vka.h>
+#include <vka/capops.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Registra un park.  `tcb` es el hilo que se bloquea, no el principal de la
+ * caja: en una caja multihilo no son el mismo, y despertar al principal fue
+ * exactamente uno de los bugs.  Devuelve el indice, o -1 si la tabla esta
+ * llena (el llamador sigue por el camino compartido de siempre). */
+int lucas_park_record(lucas_state_t *st, seL4_CPtr tcb, seL4_CPtr reply_cap,
+                      int kind, int owns_cslot)
+{
+    if (!st || kind == LUCAS_PARK_NONE || reply_cap == 0) return -1;
+    for (int i = 0; i < LUCAS_PARKS_MAX; ++i) {
+        if (st->parks[i].kind != LUCAS_PARK_NONE) continue;
+        st->parks[i].tcb        = tcb;
+        st->parks[i].reply_cap  = reply_cap;
+        st->parks[i].kind       = (uint8_t)kind;
+        st->parks[i].owns_cslot = (uint8_t)(owns_cslot ? 1 : 0);
+        return i;
+    }
+    printf("[park] tabla llena (pid=%d kind=%d) · cae al campo compartido\n",
+           st->synthetic_pid, kind);
+    return -1;
+}
+
+/* Primer park de este tipo, o -1.  Reemplaza a `st->state == WAITING_FOR_X`
+ * como guarda de los caminos de despertar: el estado compartido lo pisa
+ * cualquier hermano, esto no. */
+int lucas_park_find(lucas_state_t *st, int kind)
+{
+    if (!st) return -1;
+    for (int i = 0; i < LUCAS_PARKS_MAX; ++i)
+        if (st->parks[i].kind == (uint8_t)kind) return i;
+    return -1;
+}
+
+/* Saca la entrada y devuelve su reply cap, liberando el cslot si la entrada
+ * era dueña.  El Send lo hace el llamador ANTES de esto: seL4 consume la
+ * reply cap al enviar, asi que liberar primero seria invocar una cap muerta
+ * — el Teorema 1a del modelo. */
+void lucas_park_clear(lucas_state_t *st, int idx)
+{
+    if (!st || idx < 0 || idx >= LUCAS_PARKS_MAX) return;
+    if (st->parks[idx].owns_cslot && st->parks[idx].reply_cap && st->vka) {
+        cspacepath_t p;
+        vka_cspace_make_path(st->vka, st->parks[idx].reply_cap, &p);
+        seL4_CNode_Delete(p.root, p.capPtr, p.capDepth);
+        sotos_cap_release(st, st->parks[idx].reply_cap, "park_clear");
+        vka_cspace_free(st->vka, st->parks[idx].reply_cap);
+    }
+    /* OBSD-ε · junk on free · la entrada entera, no solo kind. */
+    memset(&st->parks[idx], 0, sizeof(st->parks[idx]));
+}
+
+/* Despierta al hilo parkeado en `kind` y cierra su entrada.  El Send va sobre
+ * LA CAP DE LA ENTRADA, no sobre el campo compartido: un hermano que parkeo en
+ * otra cosa pudo haberlo pisado, y ese es el bug entero.  Devuelve 1 si
+ * despertó a alguien, 0 si no habia nadie parkeado en `kind`.
+ *
+ * Si el libro de caps dice que la cap ya no esta viva, NO la invoca: reporta y
+ * cierra la entrada.  Un hilo colgado con el motivo en el log es preferible a
+ * "Invocation of invalid cap" en el supervisor — y el Teorema 1a es exactamente
+ * la promesa de que esto no deberia pasar. */
+int lucas_park_wake(lucas_state_t *st, int kind)
+{
+    int idx = lucas_park_find(st, kind);
+    if (idx < 0) return 0;
+    seL4_CPtr rcap = st->parks[idx].reply_cap;
+    if (!sotos_cap_check_live(st, rcap, "park_wake/Send")) {
+        memset(&st->parks[idx], 0, sizeof(st->parks[idx]));
+        return 0;
+    }
+    seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
+    /* El campo compartido deja de nombrarla ANTES de liberar el cslot, para que
+     * un sotbox_drop_waiting_reply_cap posterior no la libere de nuevo. */
+    if (st->waiting_reply_cap == rcap) st->waiting_reply_cap = 0;
+    lucas_park_clear(st, idx);
+    return 1;
+}
+
+/* Teardown · libera TODOS los cslots que los parks todavia tengan.  Sin
+ * esto, una caja destruida con hilos parkeados se lleva sus cslots puestos:
+ * es la fuga que NoOrphanSlot prohibe, movida del campo compartido a la
+ * tabla.  sotbox_drop_waiting_reply_cap sigue cubriendo el campo compartido
+ * para los caminos que todavia no migraron. */
+void lucas_parks_release_all(lucas_state_t *st)
+{
+    if (!st) return;
+    for (int i = 0; i < LUCAS_PARKS_MAX; ++i)
+        if (st->parks[i].kind != LUCAS_PARK_NONE) lucas_park_clear(st, i);
+}

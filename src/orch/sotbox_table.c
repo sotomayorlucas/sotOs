@@ -299,6 +299,12 @@ void sotbox_destroy(int slot) {
      * instrumentacion no corrio y "cero violaciones" no significa nada. */
     sotos_cap_report();
 
+    /* Teorema 1f · los cslots que los parks todavia tengan.  Sin esto una caja
+     * destruida con hilos parkeados se los lleva puestos, que es la misma fuga
+     * que NoOrphanSlot prohibe, movida del campo compartido a la tabla. */
+    { extern void lucas_parks_release_all(lucas_state_t *);
+      lucas_parks_release_all(st); }
+
     sotbox_resource_counts_t pre_resources;
     sotbox_resource_snapshot(st, &pre_resources);
     printf("[p2a] destroy resources slot=%d pid=%d fds=%u vfs=%u sock=%u pipe=%u"
@@ -692,7 +698,7 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = g_slots[i];
         if (!st) continue;
-        if (st->state != SOTBOX_STATE_WAITING_FOR_CHILD) continue;
+        if (lucas_park_find(st, LUCAS_PARK_CHILD) < 0) continue;
         if (pass == 0) {
             /* Pass 0 · exact-pid waiters only (the real parent). */
             if (st->waiting_for_pid != exited_pid) continue;
@@ -728,9 +734,12 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
         }
 
         /* Unblock via Send to saved reply cap. */
-        SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap,
-                              "wait4_wake/Send");
-        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        int woke_via_park = lucas_park_wake(st, LUCAS_PARK_CHILD);
+        if (!woke_via_park) {
+            SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap,
+                                  "wait4_wake/Send");
+            seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        }
 
         /* Cleanup · DELETE the cap before freeing the cslot.  seL4_Send through a
          * SaveCaller reply cap USUALLY consumes it (slot ends empty), but under a
@@ -739,8 +748,11 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
          * place → a bare vka_cspace_free aborts the root server with "slot is not
          * free: call vka_cnode_delete first".  Delete-then-free is the same
          * ordered teardown the fault-loop reap uses; Delete on an already-empty
-         * slot is a harmless no-op. */
-        sotbox_drop_waiting_reply_cap(st);
+         * slot is a harmless no-op.
+         *
+         * lucas_park_wake ya libero el cslot si desperto por la tabla; el drop
+         * es para el camino de fallback (tabla llena al parkear). */
+        if (!woke_via_park) sotbox_drop_waiting_reply_cap(st);
         sotbox_set_state(st, SOTBOX_STATE_RUNNING);
         /* Fork-bomb accounting · reaping a child cancels one outstanding fork
          * (see lucas_sys_wait4) so a long interactive session isn't SIGKILL'd as

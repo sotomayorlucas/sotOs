@@ -328,6 +328,8 @@ static int64_t epoll_park(lucas_state_t *st, int slot,
     sotos_cap_alloc(st, cslot, "iomux/park");
     SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "iomux/park publish");
     st->waiting_reply_cap        = cslot;
+    lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                      cslot, LUCAS_PARK_EPOLL, 1 /* dueña del cslot */);
     st->epoll_wait_slot          = slot;
     st->epoll_wait_events_vaddr  = events_vaddr;
     st->epoll_wait_maxevents     = maxevents;
@@ -354,9 +356,24 @@ static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval) {
 #endif
         seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
-    SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "iomux/wake Send");
-    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-    sotbox_drop_waiting_reply_cap(st);
+    /* La cap sale de la entrada del park, no del campo compartido: un hermano
+     * que parkeo en la consola pudo haber pisado el campo sin liberar este
+     * cslot (NoOrphanSlot).  Si la tabla estaba llena al parkear, pidx < 0 y
+     * caemos al camino de siempre. */
+    {
+        int pidx = lucas_park_find(st, LUCAS_PARK_EPOLL);
+        seL4_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+                                     : st->waiting_reply_cap;
+        SOTOS_ASSERT_CAP_LIVE(st, rcap, "iomux/wake Send");
+        seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
+        if (pidx >= 0) {
+            /* el Send ya consumio la cap · recien ahora se libera el cslot */
+            if (st->waiting_reply_cap == rcap) st->waiting_reply_cap = 0;
+            lucas_park_clear(st, pidx);
+        } else {
+            sotbox_drop_waiting_reply_cap(st);
+        }
+    }
     st->epoll_wait_slot         = -1;
     st->epoll_wait_events_vaddr = 0;
     st->epoll_wait_maxevents    = 0;
@@ -378,7 +395,7 @@ void iomux_check_epoll_waiters(struct lucas_pipe *p) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st) continue;
-        if (st->state != SOTBOX_STATE_WAITING_FOR_EPOLL) continue;
+        if (lucas_park_find(st, LUCAS_PARK_EPOLL) < 0) continue;
         int slot = st->epoll_wait_slot;
         if (slot < 0) continue;
 
@@ -422,6 +439,8 @@ static int64_t poll_park(lucas_state_t *st, uintptr_t fds_vaddr,
     sotos_cap_alloc(st, cslot, "iomux/park");
     SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "iomux/park publish");
     st->waiting_reply_cap    = cslot;
+    lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                      cslot, LUCAS_PARK_POLL, 1 /* dueña del cslot */);
     st->poll_wait_fds_vaddr  = fds_vaddr;
     st->poll_wait_nfds       = nfds;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_POLL);
@@ -465,6 +484,8 @@ static int64_t select_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr,
     sotos_cap_alloc(st, cslot, "iomux/park");
     SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "iomux/park publish");
     st->waiting_reply_cap    = cslot;
+    lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                      cslot, LUCAS_PARK_SELECT, 1 /* dueña del cslot */);
     st->sel_wait_nfds        = nfds;
     st->sel_wait_rfds_vaddr  = rfds_vaddr;
     st->sel_wait_wfds_vaddr  = wfds_vaddr;
@@ -491,9 +512,24 @@ static void select_resume_sotbox(lucas_state_t *st, int64_t retval) {
         regs.r11  = regs.rflags;
         seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
-    SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "iomux/wake Send");
-    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-    sotbox_drop_waiting_reply_cap(st);
+    /* La cap sale de la entrada del park, no del campo compartido: un hermano
+     * que parkeo en la consola pudo haber pisado el campo sin liberar este
+     * cslot (NoOrphanSlot).  Si la tabla estaba llena al parkear, pidx < 0 y
+     * caemos al camino de siempre. */
+    {
+        int pidx = lucas_park_find(st, LUCAS_PARK_SELECT);
+        seL4_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+                                     : st->waiting_reply_cap;
+        SOTOS_ASSERT_CAP_LIVE(st, rcap, "iomux/wake Send");
+        seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
+        if (pidx >= 0) {
+            /* el Send ya consumio la cap · recien ahora se libera el cslot */
+            if (st->waiting_reply_cap == rcap) st->waiting_reply_cap = 0;
+            lucas_park_clear(st, pidx);
+        } else {
+            sotbox_drop_waiting_reply_cap(st);
+        }
+    }
     st->sel_wait_nfds       = 0;
     st->sel_wait_rfds_vaddr = 0;
     st->sel_wait_wfds_vaddr = 0;
@@ -510,7 +546,7 @@ void iomux_check_select_waiters(struct lucas_pipe *p) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st) continue;
-        if (st->state != SOTBOX_STATE_WAITING_FOR_SELECT) continue;
+        if (lucas_park_find(st, LUCAS_PARK_SELECT) < 0) continue;
 
         /* Restore the ORIGINAL read-set into the client before the scan — the
          * prior scan (and any earlier wake re-scan that found nothing) zeroed
@@ -584,9 +620,24 @@ static void poll_resume_sotbox(lucas_state_t *st, int64_t retval) {
         regs.r11  = regs.rflags;
         seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
-    SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "iomux/wake Send");
-    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-    sotbox_drop_waiting_reply_cap(st);
+    /* La cap sale de la entrada del park, no del campo compartido: un hermano
+     * que parkeo en la consola pudo haber pisado el campo sin liberar este
+     * cslot (NoOrphanSlot).  Si la tabla estaba llena al parkear, pidx < 0 y
+     * caemos al camino de siempre. */
+    {
+        int pidx = lucas_park_find(st, LUCAS_PARK_POLL);
+        seL4_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+                                     : st->waiting_reply_cap;
+        SOTOS_ASSERT_CAP_LIVE(st, rcap, "iomux/wake Send");
+        seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
+        if (pidx >= 0) {
+            /* el Send ya consumio la cap · recien ahora se libera el cslot */
+            if (st->waiting_reply_cap == rcap) st->waiting_reply_cap = 0;
+            lucas_park_clear(st, pidx);
+        } else {
+            sotbox_drop_waiting_reply_cap(st);
+        }
+    }
     st->poll_wait_fds_vaddr = 0;
     st->poll_wait_nfds      = 0;
     sotbox_set_state(st, SOTBOX_STATE_RUNNING);
@@ -603,7 +654,7 @@ void iomux_check_poll_waiters(struct lucas_pipe *p) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st) continue;
-        if (st->state != SOTBOX_STATE_WAITING_FOR_POLL) continue;
+        if (lucas_park_find(st, LUCAS_PARK_POLL) < 0) continue;
 
         int64_t ready = iomux_poll_scan(st, st->poll_wait_fds_vaddr,
                                         st->poll_wait_nfds);

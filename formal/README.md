@@ -13,9 +13,14 @@ una sotBox (Teorema 1): quién los pide a `vka`, quién los nombra y quién los
 libera. Cada acción transcribe un sitio del C y lo cita con archivo:línea.
 
 ```bash
-just verify-cspace           # Teorema 1a-1d · verde, exhaustivo
-just verify-cspace-defects   # Teorema 1e-1f · rojo a propósito
+just verify-cspace              # Teorema 1a-1f · exhaustivo
+just verify-cspace-regression   # prueba de que los invariantes tienen filo
 ```
+
+El segundo corre el mismo modelo con `WakeGuardIsPerThread = FALSE`, que
+reconstruye el mecanismo anterior, y **exige** que TLC encuentre el
+contraejemplo. Un invariante vacío también se verifica; esto es lo que
+distingue "verificado" de "no encontró nada".
 
 Tiene espejo ejecutable en `include/orch/cap_invariants.h`: los mismos
 invariantes como chequeos en `orch`, pegados al `seL4_Send` que vigilan. Ver

@@ -813,7 +813,7 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
     extern lucas_state_t *sotbox_get_slot(int idx);
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *w = sotbox_get_slot(i);
-        if (!w || w->state != SOTBOX_STATE_WAITING_FOR_UNIX) continue;
+        if (!w || lucas_park_find(w, LUCAS_PARK_UNIX) < 0) continue;
         if (w->waiting_unix_chan1 != chan_idx + 1) continue;
         if (w->waiting_unix_server_end != reader_is_server_end) continue;
         int64_t r = do_unix_recv(w, chan_idx, reader_is_server_end,
@@ -830,9 +830,14 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
             unix_scm_deliver(w, chan_idx, reader_is_server_end,
                              w->waiting_unix_msg_vaddr, w->waiting_unix_msgctl,
                              w->waiting_unix_msgctllen);
-        SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake reader Send");
-        seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-        sotbox_drop_waiting_reply_cap(w);
+        /* La cap sale de la entrada del park · el campo compartido pudo
+         * haberlo pisado un hermano.  Si la tabla estaba llena al parkear,
+         * lucas_park_wake devuelve 0 y cae al camino de siempre. */
+        if (!lucas_park_wake(w, LUCAS_PARK_UNIX)) {
+            SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake reader Send");
+            seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+            sotbox_drop_waiting_reply_cap(w);
+        }
         w->waiting_unix_chan1    = 0;
         w->waiting_unix_msg_vaddr = 0;
         w->waiting_unix_msgctl   = 0;
@@ -900,6 +905,8 @@ int64_t lucas_unix_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     sotos_cap_alloc(st, cslot, "unix/park");
     SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "unix/park publish");
     st->waiting_reply_cap        = cslot;
+    lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                      cslot, LUCAS_PARK_UNIX, 1);
     st->waiting_unix_chan1       = ci + 1;
     st->waiting_unix_server_end  = server_end;
     st->waiting_unix_buf_vaddr   = (uintptr_t)buf_vaddr;
@@ -946,7 +953,7 @@ void lucas_unix_accept_wake(int listener_idx) {
     if (listener_idx < 0 || listener_idx >= LUCAS_UNIX_MAX_LISTENERS) return;
     int owner = g_unix_listeners[listener_idx].owner_slot;
     lucas_state_t *w = sotbox_get_slot(owner);
-    if (!w || w->state != SOTBOX_STATE_WAITING_FOR_ACCEPT) return;
+    if (!w || lucas_park_find(w, LUCAS_PARK_ACCEPT) < 0) return;
     int lfd = w->waiting_accept_fd;
     if (lfd < 0 || lfd >= LUCAS_MAX_FDS) return;
     if (w->fds[lfd].unix_listener_idx1 - 1 != listener_idx) return;
@@ -958,9 +965,14 @@ void lucas_unix_accept_wake(int listener_idx) {
         regs.rax = (uint64_t)nf; regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
         seL4_TCB_WriteRegisters(w->client_tcb, false, 0, 18, &regs);
     }
-    SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake acceptor Send");
-    seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-    sotbox_drop_waiting_reply_cap(w);
+    /* La cap sale de la entrada del park · el campo compartido pudo
+     * haberlo pisado un hermano.  Si la tabla estaba llena al parkear,
+     * lucas_park_wake devuelve 0 y cae al camino de siempre. */
+    if (!lucas_park_wake(w, LUCAS_PARK_ACCEPT)) {
+        SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake acceptor Send");
+        seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        sotbox_drop_waiting_reply_cap(w);
+    }
     sotbox_set_state(w, SOTBOX_STATE_RUNNING);
     printf("[unix] WAKE acceptor pid=%d → newfd=%ld\n", w->synthetic_pid, (long)nf);
 }
@@ -1367,6 +1379,8 @@ int64_t lucas_sys_accept(lucas_state_t *st,
         sotos_cap_alloc(st, ucslot, "accept/park");
         SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, ucslot, "accept/park publish");
         st->waiting_reply_cap            = ucslot;
+        lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                          ucslot, LUCAS_PARK_ACCEPT, 1);
         st->waiting_accept_fd            = (int)fd;
         st->waiting_accept_addr_vaddr    = (uintptr_t)addr_vaddr;
         st->waiting_accept_addrlen_vaddr = (uintptr_t)addrlen_vaddr;
@@ -1405,6 +1419,8 @@ int64_t lucas_sys_accept(lucas_state_t *st,
     sotos_cap_alloc(st, cslot, "accept/park");
     SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "accept/park publish");
     st->waiting_reply_cap            = cslot;
+    lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                      cslot, LUCAS_PARK_ACCEPT, 1);
     st->waiting_accept_fd            = (int)fd;
     st->waiting_accept_addr_vaddr    = (uintptr_t)addr_vaddr;
     st->waiting_accept_addrlen_vaddr = (uintptr_t)addrlen_vaddr;
@@ -3144,6 +3160,8 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     sotos_cap_alloc(st, cslot, "recv/park");
     SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "recv/park publish");
     st->waiting_reply_cap         = cslot;
+    lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                      cslot, LUCAS_PARK_RECV, 1);
     st->waiting_recv_fd           = (int)fd;
     st->waiting_recv_buf_vaddr    = (uintptr_t)buf_vaddr;
     st->waiting_recv_buf_size     = (size_t)buf_size;
@@ -3181,7 +3199,7 @@ bool lucas_egress_inflight(void)
 {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
-        if (st && st->state == SOTBOX_STATE_WAITING_FOR_RECV) return true;
+        if (st && lucas_park_find(st, LUCAS_PARK_RECV) >= 0) return true;
     }
     return false;
 }
@@ -3191,7 +3209,7 @@ int lucas_recv_wake_waiter(uint32_t pid)
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st) continue;
-        if (st->state != SOTBOX_STATE_WAITING_FOR_RECV) continue;
+        if (lucas_park_find(st, LUCAS_PARK_RECV) < 0) continue;
         if ((uint32_t)st->synthetic_pid != pid) continue;
 
         /* Drain one queued entry into the parked sotbox's vspace.  The
@@ -3230,8 +3248,11 @@ int lucas_recv_wake_waiter(uint32_t pid)
 #endif
             seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
         }
-        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-        sotbox_drop_waiting_reply_cap(st);
+        if (!lucas_park_wake(st, LUCAS_PARK_RECV)) {
+            SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "recv/wake Send");
+            seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+            sotbox_drop_waiting_reply_cap(st);
+        }
         st->waiting_recv_fd            = 0;
         st->waiting_recv_buf_vaddr     = 0;
         st->waiting_recv_buf_size      = 0;
@@ -3253,7 +3274,7 @@ int lucas_recv_waiter_present(uint32_t pid)
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st) continue;
-        if (st->state != SOTBOX_STATE_WAITING_FOR_RECV) continue;
+        if (lucas_park_find(st, LUCAS_PARK_RECV) < 0) continue;
         if ((uint32_t)st->synthetic_pid == pid) return 1;
     }
     return 0;
@@ -3274,7 +3295,7 @@ int lucas_accept_wake_waiter(void)
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = sotbox_get_slot(i);
         if (!st) continue;
-        if (st->state != SOTBOX_STATE_WAITING_FOR_ACCEPT) continue;
+        if (lucas_park_find(st, LUCAS_PARK_ACCEPT) < 0) continue;
 
         /* Dequeue one completed conn into a fresh fd.  do_accept returns the
          * EAGAIN anomaly when the queue is still empty (race with another
@@ -3304,8 +3325,11 @@ int lucas_accept_wake_waiter(void)
 #endif
             seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
         }
-        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-        sotbox_drop_waiting_reply_cap(st);
+        if (!lucas_park_wake(st, LUCAS_PARK_ACCEPT)) {
+            SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "accept/wake Send");
+            seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+            sotbox_drop_waiting_reply_cap(st);
+        }
         st->waiting_accept_fd            = 0;
         st->waiting_accept_addr_vaddr    = 0;
         st->waiting_accept_addrlen_vaddr = 0;

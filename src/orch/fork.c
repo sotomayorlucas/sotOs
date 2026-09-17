@@ -1113,6 +1113,9 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         SOTOS_ASSERT_SHARED_FREE(parent, parent->waiting_reply_cap, cslot,
                                  "vfork/park publish");
         parent->waiting_reply_cap = cslot;
+        lucas_park_record(parent, parent->cur_fault_tcb ? parent->cur_fault_tcb
+                                                        : parent->client_tcb,
+                          cslot, LUCAS_PARK_VFORK, 1);
         sotbox_set_state(parent, SOTBOX_STATE_WAITING_FOR_VFORK);
         parent->vfork_child_pid   = child->synthetic_pid;
         parent->vfork_parent_tcb  = parent->cur_fault_tcb ? parent->cur_fault_tcb
@@ -1129,6 +1132,13 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     if (seL4_TCB_Resume(child->client_tcb)) {
         printf("[vfork] TCB_Resume(child) failed\n");
         /* Undo the parent park so the parent isn't wedged forever. */
+        { int pidx = lucas_park_find(parent, LUCAS_PARK_VFORK);
+          if (pidx >= 0) {
+              /* la entrada es dueña del cslot · liberarlo una sola vez */
+              if (parent->waiting_reply_cap == parent->parks[pidx].reply_cap)
+                  parent->waiting_reply_cap = 0;
+              lucas_park_clear(parent, pidx);
+          } }
         sotbox_drop_waiting_reply_cap(parent);
         sotbox_set_state(parent, SOTBOX_STATE_RUNNING);
         goto fail_child;
@@ -1167,7 +1177,7 @@ void sotbox_vfork_resume_parent(lucas_state_t *child) {
 
     lucas_state_t *parent = sotbox_get_slot(pslot);
     if (!parent) return;
-    if (parent->state != SOTBOX_STATE_WAITING_FOR_VFORK) return;
+    if (lucas_park_find(parent, LUCAS_PARK_VFORK) < 0) return;
     if (parent->waiting_reply_cap == 0) return;
 
     seL4_CPtr ptcb = parent->vfork_parent_tcb ? parent->vfork_parent_tcb
@@ -1180,8 +1190,11 @@ void sotbox_vfork_resume_parent(lucas_state_t *child) {
         regs.r11 = regs.rflags;
         seL4_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
     }
-    seL4_Send(parent->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-    sotbox_drop_waiting_reply_cap(parent);
+    if (!lucas_park_wake(parent, LUCAS_PARK_VFORK)) {
+        SOTOS_ASSERT_CAP_LIVE(parent, parent->waiting_reply_cap, "vfork/wake Send");
+        seL4_Send(parent->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        sotbox_drop_waiting_reply_cap(parent);
+    }
     sotbox_set_state(parent, SOTBOX_STATE_RUNNING);
     parent->vfork_parent_tcb  = 0;
     printf("[orch] VFORK-RESUME · parent pid=%d resumed (rax=child pid=%d)\n",

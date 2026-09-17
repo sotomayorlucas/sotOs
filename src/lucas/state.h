@@ -109,6 +109,24 @@ static inline int lucas_is_real_frame(seL4_CPtr cap)
 #define LUCAS_PATH_MAX        256
 /* Concurrent threads per sotbox · see thread_list[] below for why it is 64. */
 #define LUCAS_MAX_THREADS     64
+
+/* Parks simultaneos por sotbox · ver parks[] y su comentario.  Un hilo puede
+ * tener a lo sumo un park a la vez (esta bloqueado), asi que el techo real es
+ * LUCAS_MAX_THREADS; 16 cubre todo lo que este arbol ejercita y mantiene la
+ * tabla chica.  Si se llena, el park cae al camino compartido de siempre y lo
+ * dice en el log — degradar es preferible a fallar callado. */
+#define LUCAS_PARKS_MAX       16
+
+#define LUCAS_PARK_NONE       0
+#define LUCAS_PARK_CONSOLE    1
+#define LUCAS_PARK_EPOLL      2
+#define LUCAS_PARK_POLL       3
+#define LUCAS_PARK_SELECT     4
+#define LUCAS_PARK_ACCEPT     5
+#define LUCAS_PARK_RECV       6
+#define LUCAS_PARK_UNIX       7
+#define LUCAS_PARK_CHILD      8
+#define LUCAS_PARK_VFORK      9
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
 /* L13 · wl_shm pool guest vaddr window. Chosen clear of LUCAS_MMAP_BASE (0x40000000
@@ -528,6 +546,40 @@ typedef struct lucas_state {
     seL4_CPtr               pipe_reply_cap;     /* SaveCaller cap for the pipe-parked thread */
     uint8_t                 pipe_wait_kind;     /* 0 none · 1 read · 2 write */
 
+    /* TEOREMA 1e-1f · la generalizacion de los dos campos de arriba.
+     *
+     * El arreglo de pipe fue correcto y quedo a medias: le dio campos propios
+     * a UN primitivo de cinco.  Consola, poll/select/epoll, accept/recv/unix y
+     * wait4 siguieron compartiendo `state` + `waiting_reply_cap`, con el mismo
+     * modo de falla que tumbo a tar.  formal/tla/CSpaceLifecycle.tla lo
+     * encontro con dos contraejemplos de cuatro estados:
+     *
+     *   Clone -> ConsolePark -> FutexWait
+     *     El hilo 2 pisa `state` (handlers_python.c:147, sin condicion) y
+     *     lucas_console_resume_parked, guardado por
+     *     state != WAITING_FOR_CONSOLE, no despierta mas al lector de stdin.
+     *
+     *   Clone -> IomuxPark -> ConsolePark
+     *     El park de consola pisa `waiting_reply_cap` sin liberar el cslot que
+     *     el park de poll() habia puesto ahi.  Queda huerfano: fuga hacia
+     *     `cspace exhausted` mas un hilo que nadie despierta.
+     *
+     * Un park es un hecho POR HILO.  Esta tabla lo guarda como tal: quien
+     * parkeo, en que, y con que cap se lo despierta.  `state` y
+     * `waiting_reply_cap` siguen existiendo (los lee medio arbol) pero dejan
+     * de ser la fuente de verdad de los caminos que migraron.
+     *
+     * owns_cslot distingue las dos disciplinas de propiedad que el campo
+     * compartido mezclaba: 1 = cslot pedido a vka, hay que liberarlo · 0 =
+     * slot permanente reusado para siempre (console_reply_cslot), liberarlo
+     * seria un error. */
+    struct {
+        seL4_CPtr tcb;          /* el HILO que parkeo · 0 = entrada libre */
+        seL4_CPtr reply_cap;    /* su reply cap guardada con SaveCaller */
+        uint8_t   kind;         /* LUCAS_PARK_* · 0 = libre */
+        uint8_t   owns_cslot;   /* 1 = liberar al despertar · 0 = permanente */
+    } parks[LUCAS_PARKS_MAX];
+
     /* BG2 · recvfrom-blocking fields (valid when state == WAITING_FOR_RECV).
      * Stash the caller's recvfrom args so the wake-up path can copy out the
      * payload + src sockaddr_in into the parked sotbox's vspace, then Send
@@ -883,6 +935,17 @@ typedef struct lucas_state {
     int       vfork_child_pid;
     seL4_CPtr vfork_parent_tcb;
 } lucas_state_t;
+
+/* --- registro de parks POR HILO (src/lucas/parks.c) ----------------------
+ * Ver el comentario de parks[] mas arriba y formal/tla/CSpaceLifecycle.tla.
+ * `state` y `waiting_reply_cap` siguen existiendo para los caminos que no
+ * migraron; estas funciones son la fuente de verdad para los que si. */
+int  lucas_park_record(lucas_state_t *st, seL4_CPtr tcb, seL4_CPtr reply_cap,
+                       int kind, int owns_cslot);
+int  lucas_park_find(lucas_state_t *st, int kind);
+void lucas_park_clear(lucas_state_t *st, int idx);
+int  lucas_park_wake(lucas_state_t *st, int kind);
+void lucas_parks_release_all(lucas_state_t *st);
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read
  * so that static_vfs op_read can attribute canary access to the right sotBox. */

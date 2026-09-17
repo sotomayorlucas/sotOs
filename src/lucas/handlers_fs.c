@@ -792,29 +792,37 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
             return -(int64_t)LX_EFAULT;
         return 1;
     }
-    /* No byte → park.  Reuse ONE per-sotbox reply cslot: the arena vka's
-     * cspace_free is a no-op (reclaimed wholesale by revoke), and an
-     * interactive shell parks once per keystroke, so a fresh cslot per read
-     * would exhaust the 768-slot arena.  Allocate lazily on the first park,
-     * then SaveCaller into the SAME slot every park (only one console read is
-     * ever outstanding — the client blocks until resumed). */
-    if (st->console_reply_cslot == 0) {
-        seL4_CPtr cslot;
-        if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11 /*EAGAIN*/;
-        st->console_reply_cslot = cslot;
-    }
+    /* UN CSLOT POR PARK.
+     *
+     * Antes se reusaba un solo slot por sotBox, con este argumento: "el
+     * cspace_free del arena es un no-op, y un shell interactivo parkea una vez
+     * por tecla, asi que un cslot fresco por read agotaria el arena de 768
+     * slots".  Las dos mitades caducaron:
+     *
+     *  - arena_cspace_free (src/orch/arena.c:44) SI recupera el slot: borra la
+     *    cap y devuelve el offset a una free-list LIFO.  Su propio comentario
+     *    dice que el no-op era la implementacion vieja.
+     *  - "only one console read is ever outstanding" era falso, y el modelo
+     *    formal lo encontro: dos hilos parkeados en la consola hacian
+     *    SaveCaller sobre el MISMO slot, y el segundo destruia la reply cap del
+     *    primero.  Ese hilo no despertaba nunca mas.
+     *    formal/tla/CSpaceLifecycle.tla, ParkedThreadIsWakeable.
+     *
+     * Con un cslot por park los cuatro primitivos migrados comparten una sola
+     * disciplina de propiedad (owns = 1), y la mezcla permanente/de-vka que el
+     * campo compartido escondia deja de existir. */
+    seL4_CPtr cslot;
+    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11 /*EAGAIN*/;
     cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, st->console_reply_cslot, &cpath);
-    /* The previous reply cap was consumed by seL4_Send in the resume; Delete
-     * first so SaveCaller always lands in an empty slot (idempotent on empty). */
-    seL4_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
+    vka_cspace_make_path(st->vka, cslot, &cpath);
     if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
-        return -(int64_t)11;   /* keep the cslot for the next attempt */
+        vka_cspace_free(st->vka, cslot);
+        return -(int64_t)11;
     }
-    sotos_cap_alloc(st, st->console_reply_cslot, "console/park");
-    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap,
-                             st->console_reply_cslot, "console/park publish");
-    st->waiting_reply_cap  = st->console_reply_cslot;
+    sotos_cap_alloc(st, cslot, "console/park");
+    st->waiting_reply_cap  = cslot;
+    lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                      cslot, LUCAS_PARK_CONSOLE, 1 /* cslot de vka · liberar */);
     st->console_buf_vaddr  = (uint64_t)buf_vaddr;
     st->console_wait_kind  = LUCAS_CONSOLE_WAIT_READ;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_CONSOLE);
@@ -830,21 +838,19 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
 int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
                                 uint32_t nfds)
 {
-    if (st->console_reply_cslot == 0) {
-        seL4_CPtr cslot;
-        if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0; /* fall back to scan */
-        st->console_reply_cslot = cslot;
-    }
+    /* un cslot por park · ver el comentario en lucas_console_read_or_park */
+    seL4_CPtr cslot;
+    if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0; /* fall back to scan */
     cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, st->console_reply_cslot, &cpath);
-    seL4_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
+    vka_cspace_make_path(st->vka, cslot, &cpath);
     if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
+        vka_cspace_free(st->vka, cslot);
         return 0;   /* fall back to immediate scan */
     }
-    sotos_cap_alloc(st, st->console_reply_cslot, "console/park");
-    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap,
-                             st->console_reply_cslot, "console/park publish");
-    st->waiting_reply_cap       = st->console_reply_cslot;
+    sotos_cap_alloc(st, cslot, "console/park");
+    st->waiting_reply_cap       = cslot;
+    lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                      cslot, LUCAS_PARK_CONSOLE, 1 /* cslot de vka · liberar */);
     st->console_poll_fds_vaddr  = fds_vaddr;
     st->console_poll_nfds       = nfds;
     st->console_wait_kind       = LUCAS_CONSOLE_WAIT_POLL;
@@ -858,20 +864,19 @@ int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
 int64_t lucas_console_select_park(lucas_state_t *st, uint32_t nfds,
                                   uint64_t rfds, uint64_t wfds, uint64_t efds)
 {
-    if (st->console_reply_cslot == 0) {
-        seL4_CPtr cslot;
-        if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0;
-        st->console_reply_cslot = cslot;
-    }
+    /* un cslot por park · ver el comentario en lucas_console_read_or_park */
+    seL4_CPtr cslot;
+    if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0;
     cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, st->console_reply_cslot, &cpath);
-    seL4_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
-    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError)
+    vka_cspace_make_path(st->vka, cslot, &cpath);
+    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
+        vka_cspace_free(st->vka, cslot);
         return 0;
-    sotos_cap_alloc(st, st->console_reply_cslot, "console/park");
-    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap,
-                             st->console_reply_cslot, "console/park publish");
-    st->waiting_reply_cap       = st->console_reply_cslot;
+    }
+    sotos_cap_alloc(st, cslot, "console/park");
+    st->waiting_reply_cap       = cslot;
+    lucas_park_record(st, st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
+                      cslot, LUCAS_PARK_CONSOLE, 1 /* cslot de vka · liberar */);
     st->console_poll_fds_vaddr  = rfds;      /* reuse for rfds */
     st->console_poll_nfds       = nfds;
     st->console_sel_wfds_vaddr  = wfds;
@@ -1080,7 +1085,8 @@ void lucas_console_resume_parked(void)
                                    unsigned int nfds);
     for (int slot = 0; slot < SOTBOX_MAX_SLOTS; ++slot) {
         lucas_state_t *st = sotbox_get_slot(slot);
-        if (!st || st->state != SOTBOX_STATE_WAITING_FOR_CONSOLE) continue;
+        if (!st) continue;
+        if (lucas_park_find(st, LUCAS_PARK_CONSOLE) < 0) continue;
         /* Focus: don't wake a non-focused box (the shell parked behind a REPL). */
         if (g_console_focus_slot >= 0 && slot != g_console_focus_slot) continue;
 
@@ -1140,12 +1146,18 @@ void lucas_console_resume_parked(void)
             regs.r11  = regs.rflags;
             seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
         }
-        SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "console/resume Send");
-        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-        /* Do NOT free console_reply_cslot — it is REUSED for the next park
-         * (the arena cspace_free is a no-op anyway; the slot is reclaimed
-         * wholesale at sotbox teardown via arena revoke). Just drop the
-         * waiting marker so the exit-teardown chokepoint won't re-handle it. */
+        {
+            int pidx = lucas_park_find(st, LUCAS_PARK_CONSOLE);
+            seL4_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+                                         : st->waiting_reply_cap;
+            SOTOS_ASSERT_CAP_LIVE(st, rcap, "console/resume Send");
+            seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
+            /* owns_cslot = 0 · park_clear NO libera el slot permanente */
+            if (pidx >= 0) lucas_park_clear(st, pidx);
+        }
+        /* El cslot lo libera lucas_park_clear (owns = 1), DESPUES del Send:
+         * seL4 consume la reply cap al enviar, asi que liberar antes seria
+         * invocar una cap muerta.  Aca solo se baja el marcador compartido. */
         st->waiting_reply_cap      = 0;
         st->console_buf_vaddr      = 0;
         st->console_poll_fds_vaddr = 0;
@@ -1177,7 +1189,7 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
 {
     extern int lucas_signals_try_deliver(lucas_state_t *st,
                                           seL4_UserContext *regs);
-    if (!st || st->state != SOTBOX_STATE_WAITING_FOR_CONSOLE) return false;
+    if (!st || lucas_park_find(st, LUCAS_PARK_CONSOLE) < 0) return false;
     /* Only EINTR a plain read(fd0) park.  A poll-park's contract is a ready-count,
      * not -EINTR; leave it parked (the SIGWINCH still delivers on the next syscall
      * return through the fault loop). */
@@ -1199,10 +1211,15 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
         }
         seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
-    SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "console/resume Send");
-    seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
-    /* Do NOT free console_reply_cslot — it is REUSED for the next park (same as
-     * the resume path).  Just drop the waiting marker. */
+    {
+        int pidx = lucas_park_find(st, LUCAS_PARK_CONSOLE);
+        seL4_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+                                     : st->waiting_reply_cap;
+        SOTOS_ASSERT_CAP_LIVE(st, rcap, "console/eintr Send");
+        seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
+        if (pidx >= 0) lucas_park_clear(st, pidx);
+    }
+    /* El cslot lo libera lucas_park_clear (owns = 1) · igual que en el resume. */
     st->waiting_reply_cap      = 0;
     st->console_buf_vaddr      = 0;
     st->console_poll_fds_vaddr = 0;
@@ -1233,7 +1250,7 @@ int lucas_console_winch_foreground(uint32_t session, uint16_t cols, uint16_t row
         if (cols && rows) { st->ws.ws_col = cols; st->ws.ws_row = rows; }
         /* SIGWINCH + EINTR-wake the one that is parked reading the console (the
          * foreground editor; lucas_console_wake_parked_eintr no-ops if not parked). */
-        if (st->state == SOTBOX_STATE_WAITING_FOR_CONSOLE) {
+        if (lucas_park_find(st, LUCAS_PARK_CONSOLE) >= 0) {
             lucas_signals_queue_pending(st, 28 /*SIGWINCH*/);
             if (lucas_console_wake_parked_eintr(st)) woke++;
         } else {

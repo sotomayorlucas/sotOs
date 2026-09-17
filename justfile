@@ -1119,13 +1119,21 @@ verify-cspace:
     @bash tools/tlc.sh CSpaceLifecycle.cfg  CSpaceLifecycle.tla
     @bash tools/tlc.sh CSpaceLifecycle3.cfg CSpaceLifecycle.tla
     @echo ""
-    @echo "Teorema 1a-1d verificado.  1e-1f tiene contraejemplo ABIERTO:"
-    @echo "  just verify-cspace-defects   (falla a proposito · ver el .cfg)"
+    @echo "Teorema 1a-1f verificado.  Para que eso signifique algo, los mismos"
+    @echo "invariantes tienen que FALLAR contra el mecanismo viejo:"
+    @echo "  just verify-cspace-regression"
 
-# Los dos invariantes con contraejemplo vigente.  Falla mientras el defecto
-# exista · pasa a verde cuando cada primitivo de park tenga campos propios.
-verify-cspace-defects:
-    @bash tools/tlc.sh CSpaceLifecycle-defects.cfg CSpaceLifecycle.tla || true
+# Prueba de que los invariantes tienen filo.  Corre el MISMO modelo con
+# WakeGuardIsPerThread = FALSE, que reconstruye el mecanismo anterior (guarda
+# por `state`, cap desde `waiting_reply_cap`), y exige que TLC encuentre el
+# contraejemplo.  Si no lo encuentra, los invariantes son vacios y el gate
+# verde no prueba nada — por eso esto falla cuando NO hay violacion.
+verify-cspace-regression:
+    @bash tools/tlc.sh CSpaceLifecycle-regression.cfg CSpaceLifecycle.tla 2>&1 \
+        | tee /tmp/sotos-tlc-regression.log | tail -5 || true
+    @grep -q "Error: Invariant" /tmp/sotos-tlc-regression.log \
+        && echo "OK · los invariantes distinguen el codigo roto del arreglado" \
+        || (echo "FALLO · los invariantes NO detectan el mecanismo viejo · perdieron filo"; exit 1)
 
 # Clean build artifacts (does not touch external/).
 clean:
