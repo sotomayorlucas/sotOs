@@ -2207,3 +2207,54 @@ Vale nombrar el patrón: cada muro que se saca descubre el siguiente. 536 → 56
 → 578. No es un frente único, es una cola, y la única manera honesta de
 reportar la compatibilidad mientras la cola exista es dar el par
 (coincidencias, no ejecutados) y no un porcentaje sobre el total.
+
+### fr27 · el tercer muro, y la primera vez que las coincidencias suben
+
+| run | comparable | coinciden | divergen | fallan en ambos | nunca reportados |
+|---|---|---|---|---|---|
+| fr23 (muro en 536) | 445 | 410 | 35 | 0 | 180 |
+| fr24 (537 resuelto) | 473 | 420 | 44 | 9 | 152 |
+| fr26 (565 excluido) | 487 | 420 | 57 | 10 | 138 |
+| **fr27 (`pipe2` arreglado)** | **531** | **436** | **85** | 10 | **94** |
+
+`pipe2()` descartaba `O_NONBLOCK` — un flag aceptado y descartado, que es la
+peor de las tres opciones. El guest llegó a 622 casos (el récord anterior era
+578) y entró en `MMapTest`, territorio que nunca se había ejecutado.
+
+Dos cosas que vale separar:
+
+**Las coincidencias subieron por primera vez desde un desbloqueo**: 420 → 436.
+En fr24 y fr26 el número no se había movido; los casos destrabados divergían.
+Acá 16 pasan de una. Y los nunca-reportados cayeron de 180 a 94 — casi la
+mitad del punto de partida.
+
+**Las divergencias también subieron, 57 → 85, y eso es correcto.** Cada muro
+que se saca expone código que nunca corrió. Contar solo las coincidencias
+escondería que hay 28 defectos nuevos visibles; contar solo las divergencias
+escondería los 16 que pasan. El par es el dato.
+
+Los 14 casos de `FcntlSignalTest` ahora reportan y fallan los 14, por una
+razón concreta y anotada: **`SA_SIGINFO` no está implementado**. `signals.c`
+pasa `rsi = 0` al handler con el comentario `SA_SIGINFO TBD`, así que la
+entrega de `O_ASYNC`/`F_SETSIG` no puede funcionar — el handler del test
+dereferencia un `siginfo_t` que llega en NULL. La cola de señales es
+`uint8_t pending_signals[8]`, sin payload. Es la próxima unidad de trabajo, y
+es grande: cola con payload + `siginfo_t` real en el sigframe + el disparador
+tipo `kill_fasync`.
+
+### El costo medido de la corrección, sin maquillar
+
+Con `O_NONBLOCK` honrado, el pipeline de `dpkg`/`apt` pasa de parkear a girar
+en `EAGAIN` y la batería de smoke tarda el doble:
+
+| presupuesto | resultado |
+|---|---|
+| 300 s (el de antes) | 28 passed / 25 failed · no llega ni al prompt |
+| 600 s | 40 passed / 13 failed · equivalente a la base 41/12 |
+
+Subí el presupuesto con esa medición escrita al lado, y la causa de fondo
+queda identificada y **no** arreglada: `LUCAS_PIPE_BUF_SIZE` es 4096 y Linux
+usa 65536. Con lecturas bloqueantes un buffer de 4 KiB no se notaba; con
+`O_NONBLOCK` real el pipeline queda limitado por syscalls. Además es un
+defecto de compatibilidad por sí solo, porque `F_GETPIPE_SZ` lo reporta al
+guest. Agrandarlo son 4 MiB estáticos en orch y hay que medir el pool antes.
