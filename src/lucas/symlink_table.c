@@ -53,6 +53,13 @@ const char *lucas_symlink_get(uint32_t session, const char *linkpath) {
     return 0;
 }
 
+int lucas_symlink_del(uint32_t session, const char *linkpath) {
+    if (!linkpath) return -SL_EINVAL;
+    for (int i = 0; i < SLINK_MAX; ++i)
+        if (slink_match(&g_slinks[i], session, linkpath)) { g_slinks[i].used = 0; return 0; }
+    return -2; /* -ENOENT */
+}
+
 void lucas_symlink_reap(uint32_t session) {
     for (int i = 0; i < SLINK_MAX; ++i)
         if (g_slinks[i].used && g_slinks[i].session == session) g_slinks[i].used = 0;
