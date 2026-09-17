@@ -1874,3 +1874,45 @@ pointer seL4 printed (`x64_sys_send_recv` — an invocation, not the IPC loop) a
 from reading the constant rather than guessing at it. And the bug was only
 reachable after five other ceilings were raised, which is the argument for
 pushing a workload until it breaks rather than until it passes.
+
+## Correction: the RESERVED marker was never the cause
+
+Two commits above claim the invalid-capability invocation was sel4utils's
+RESERVED marker (UINTPTR_MAX) being treated as a capability. That is wrong, and
+the run after the second one reproduced the bug unchanged.
+
+The reason it cannot be right was ten lines from where I was reading:
+
+```c
+/* libsel4utils/src/vspace/vspace.c */
+seL4_CPtr sel4utils_get_cap(vspace_t *vspace, void *vaddr)
+{
+    seL4_CPtr cap = get_cap(data->top_level, (uintptr_t) vaddr);
+    if (cap == RESERVED) {
+        cap = 0;                 /* callers NEVER see the marker */
+    }
+    return cap;
+}
+```
+
+`vspace_get_cap` maps RESERVED to 0 before returning. Every caller already sees
+0 for a reserved page, so `lucas_is_real_frame` can never fire and the twelve
+sites it now guards were never wrong in this respect.
+
+What led me there was the error number: 18446744073709551615 is UINTPTR_MAX, and
+`#define RESERVED UINTPTR_MAX` was a grep away. I treated a matching VALUE as
+evidence of a matching MECHANISM without checking whether the value could reach
+the call. `(seL4_CPtr)-1` is also what an uninitialised stack slot holds, what a
+failed allocator leaves in an out-parameter, and what a sentinel elsewhere might
+use — the number identifies a shape, not a source.
+
+That is five wrong diagnoses on this one bug: a futex double-free, an
+uninitialised thread table, cslot exhaustion, the RESERVED marker, and then the
+RESERVED marker again in more places. The three things that were actually
+established each came from measurement rather than reading — the probe that
+disproved the cap collision, the grep that disproved the arena leak, and
+addr2line narrowing the invocation to a send_recv.
+
+The predicate stays as inert defence in depth with a corrected comment. The bug
+is open, and the next step is instrumentation at the invocation sites in the
+thread-exit path, not another reading of the code.

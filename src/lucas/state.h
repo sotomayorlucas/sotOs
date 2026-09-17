@@ -84,16 +84,23 @@ typedef enum {
  * wine client comfortably; lucas_fd_t is ~1 KiB so the per-sotbox table grows
  * ~48 KiB (acceptable across the slot pool). */
 #define LUCAS_MAX_FDS         64
-/* sel4utils marks a page inside a reservation that has no frame behind it with
- * RESERVED (UINTPTR_MAX), and an unmapped page with EMPTY (0).  vspace_get_cap
- * returns either, so code that asks "is there a frame here?" by testing for
- * zero alone treats the MARKER as a capability — and then maps it, recycles it,
- * or hands it to a later allocation, at which point orch invokes it:
+/* Defence in depth only — NOT the fix for anything observed.
+ *
+ * sel4utils marks a reserved-but-unbacked page with RESERVED (UINTPTR_MAX).  I
+ * believed vspace_get_cap could return that marker and that invoking it was the
+ * source of
  *
  *   seL4 [handleInvocation]: Invocation of invalid cap #18446744073709551615
  *
- * That number IS UINTPTR_MAX.  One predicate, used everywhere the question is
- * asked, so the two markers cannot be confused for a frame again. */
+ * because the number IS UINTPTR_MAX.  It is not: sel4utils_get_cap maps RESERVED
+ * to 0 before returning (libsel4utils/src/vspace/vspace.c), so every caller
+ * already sees 0 for a reserved page and this predicate can never fire.  The
+ * matching value was a coincidence I read as evidence, and the bug it was
+ * supposed to explain is still open.
+ *
+ * Kept because it costs nothing and states the invariant explicitly if the
+ * library's behaviour ever changes — but it fixes nothing today, and the commit
+ * that claimed otherwise is corrected in docs/gvisor-oracle-findings.md. */
 static inline int lucas_is_real_frame(seL4_CPtr cap)
 {
     return cap != 0 && cap != (seL4_CPtr)UINTPTR_MAX;
