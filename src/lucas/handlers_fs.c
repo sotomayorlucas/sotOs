@@ -15,6 +15,9 @@
  * [buf_vaddr, buf_vaddr + count).
  */
 
+#include <stddef.h>   /* offsetof · the dirent64 header size the transcoder walks */
+#include <sotos/pidrand.h>   /* sotos_pid_display · the randomized pid a guest sees */
+#include <orch/sotbox.h>     /* SOTBOX_MAX_SLOTS / sotbox_get_slot · F_SETOWN's ESRCH */
 #include "handlers.h"
 #include "state.h"
 #include <lucas/linux_abi.h>
@@ -489,6 +492,39 @@ static inline int fd_is_opath(const lucas_fd_t *e) {
     return (e->flags & LX_O_PATH) != 0;
 }
 
+/* Access-mode predicates.  Linux answers EBADF — not EACCES — when a
+ * descriptor is used in a direction it was not opened for, and sotOs answered
+ * neither: it just did the I/O.  Scoped to VFS fds because pipes, sockets,
+ * stdio and eventfds carry their own conventions in this flags word.
+ *
+ * Access mode 3 is the odd one.  O_WRONLY|O_RDWR is 3, which is O_ACCMODE
+ * itself and names NEITHER direction: Linux accepts the open and then refuses
+ * both read and write with EBADF.  sotOs allowed both, because each predicate
+ * tested for its own single value and 3 is neither of them.  A caller passing
+ * O_WRONLY|O_RDWR is usually confused, and the kernel's answer is to hand it a
+ * descriptor that can do nothing rather than to guess which it meant.
+ * (gVisor: OpenTest.OpenWithStrangeFlags.) */
+static inline int fd_not_readable(const lucas_fd_t *e) {
+    if (e->kind != LUCAS_FD_VFS) return 0;
+    int acc = e->flags & 3;
+    return acc == 1 /* O_WRONLY */ || acc == 3 /* neither */;
+}
+static inline int fd_not_writable(const lucas_fd_t *e) {
+    if (e->kind != LUCAS_FD_VFS) return 0;
+    int acc = e->flags & 3;
+    return acc == 0 /* O_RDONLY */ || acc == 3 /* neither */;
+}
+
+/* Linux rejects a p{read,write} offset that is negative, or whose sum with the
+ * count would overflow a signed off_t.  sotOs took it as an unsigned cursor, so
+ * -1 became a seek near the top of the address space and an overflowing offset
+ * silently wrapped — both answered "0 bytes, no error" instead of EINVAL.
+ * (gVisor: Pread64Test.BadOffset / Overflow.) */
+static inline int pio_offset_bad(uint64_t offset, uint64_t count) {
+    if ((int64_t)offset < 0) return 1;
+    return (uint64_t)INT64_MAX - offset < count;
+}
+
 extern int64_t lucas_eventfd_read(lucas_state_t *, lucas_fd_t *, uint64_t, uint64_t);
 extern int64_t lucas_eventfd_write(lucas_state_t *, lucas_fd_t *, uint64_t, uint64_t);
 extern int     lucas_eventfd_readable(const lucas_state_t *, int);
@@ -509,9 +545,7 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
      * file behind it.  Scoped to VFS fds — pipes, sockets, stdio and eventfds
      * carry their own flag conventions in this word.
      * (gVisor: ChmodTest.ChmodWritableWithOpenFD.) */
-    if (st->fds[fd].kind == LUCAS_FD_VFS &&
-        (st->fds[fd].flags & 3) == 0 /* O_RDONLY */)
-        return -(int64_t)LX_EBADF;
+    if (fd_not_writable(&st->fds[fd])) return -(int64_t)LX_EBADF;
     if (st->fds[fd].kind == LUCAS_FD_EVENTFD)
         return lucas_eventfd_write(st, &st->fds[fd], buf_vaddr, count);
 
@@ -593,6 +627,21 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 size_t total = 0;
                 lucas_set_current_caller(st);
                 ret = 0;
+                /* O_APPEND · every write goes to the current end of file, and
+                 * the offset follows it there.  Without this the descriptor
+                 * wrote wherever its cursor happened to be, so two appenders
+                 * overwrote each other and a single one overwrote whatever the
+                 * file already held — which is the exact guarantee O_APPEND is
+                 * opened for.  The size is re-read per write() call, not
+                 * cached, because another descriptor may have extended it. */
+                if (e->flags & 0x400 /*O_APPEND*/) {
+                    struct lx_stat asb;
+                    memset(&asb, 0, sizeof(asb));
+                    if (e->mount->ops->fstat &&
+                        e->mount->ops->fstat(e->mount->backend_state,
+                                             e->handle, &asb) >= 0)
+                        *lucas_fd_cursor(st, e) = (int64_t)asb.st_size;
+                }
                 while (total < (size_t)count) {
                     size_t rem  = (size_t)count - total;
                     size_t want = (rem < sizeof(wbounce)) ? rem : sizeof(wbounce);
@@ -621,7 +670,8 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
         }
         case LUCAS_FD_NULL:
         case LUCAS_FD_URANDOM:
-            ret = (int64_t)count;   /* /dev/null + /dev/urandom · discard writes */
+        case LUCAS_FD_ZERO:
+            ret = (int64_t)count;   /* /dev/null + /dev/urandom + /dev/zero · discard */
             break;
         case LUCAS_FD_SOCKET:
             if (e->is_netlink) {             /* apt-T7 · netlink route socket write */
@@ -829,7 +879,8 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     if (fd >= LUCAS_MAX_FDS) { rc = -(int64_t)LX_EBADF; goto out; }
     lucas_fd_t *e = &st->fds[fd];
 
-    if (fd_is_opath(e)) { rc = -(int64_t)LX_EBADF; goto out; }
+    if (fd_is_opath(e))    { rc = -(int64_t)LX_EBADF; goto out; }
+    if (fd_not_readable(e)) { rc = -(int64_t)LX_EBADF; goto out; }
     switch (e->kind) {
         case LUCAS_FD_EVENTFD:
             rc = lucas_eventfd_read(st, e, buf_vaddr, count);
@@ -897,6 +948,20 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
         }
         case LUCAS_FD_NULL:
             rc = 0; goto out;   /* /dev/null · EOF */
+        case LUCAS_FD_ZERO: {  /* /dev/zero · an endless supply of zero bytes */
+            static const uint8_t zbuf[1024] = { 0 };
+            size_t done = 0;
+            while (done < (size_t)count) {
+                size_t want = (size_t)count - done;
+                if (want > sizeof(zbuf)) want = sizeof(zbuf);
+                if (lucas_copy_to_client(st, buf_vaddr + done, zbuf, want)) {
+                    rc = (done > 0) ? (int64_t)done : -(int64_t)LX_EFAULT;
+                    goto out;
+                }
+                done += want;
+            }
+            rc = (int64_t)done; goto out;
+        }
         case LUCAS_FD_URANDOM: {
             /* /dev/urandom · fill from the arc4random CSPRNG (same pool as
              * getrandom(2)).  Chunked through a stack buffer like getrandom. */
@@ -1257,6 +1322,104 @@ void lucas_resolve_path(lucas_state_t *st, const char *in, char *out, size_t out
     out[oi] = '\0';
 }
 
+/* ── symlink following ───────────────────────────────────────────────────
+ *
+ * Symlinks were recorded but never followed.  readlink and lstat surfaced them,
+ * and everything else treated the link as a file that was not there.  The
+ * original rationale was containment ("no open-follow → no escape surface"),
+ * and it does not survive contact with what the VFS actually is: there is no
+ * host filesystem behind any mount, so a symlink can only name something the
+ * same guest could already name directly.  Following adds reach to nothing.
+ *
+ * What it does add is honesty.  A kernel where `readlink` shows a target but
+ * `cat` reports ENOENT does not exist, and a program that notices is one probe
+ * away from knowing what it is running on — which is the opposite of the point.
+ * Two containment properties are kept deliberately:
+ *   · the table is still keyed by session, so one attacker's links stay theirs;
+ *   · following happens BEFORE the credential-sensitive path check in open(),
+ *     so a link cannot be used to launder an access to /etc/shadow past the
+ *     anomaly signal.
+ *
+ * Linux gives up after 40 link traversals; so do we, with the same ELOOP. */
+#define LUCAS_SYMLINK_MAX 40
+
+/* Is `path` itself a symlink (not following it)? */
+int lucas_path_is_symlink(lucas_state_t *st, const char *path) {
+    return lucas_symlink_get(st->cow_session, path) != NULL;
+}
+
+/* Expand the FIRST symlink found scanning `path` left to right.  Returns 1 if
+ * something was expanded (the caller re-scans), 0 if nothing was, or a negative
+ * errno.  `follow_final` == 0 leaves the last component alone — what lstat,
+ * readlink, unlink, rename and O_NOFOLLOW need, since they act on the link. */
+static int symlink_expand_once(lucas_state_t *st, char *path, size_t cap,
+                               int follow_final) {
+    size_t n = strlen(path);
+    for (size_t i = 1; i <= n; ++i) {
+        if (path[i] != '/' && path[i] != '\0') continue;
+        if (path[i] == '\0' && !follow_final) break;
+
+        char prefix[LUCAS_PATH_MAX];
+        if (i >= sizeof(prefix)) return -(int)LX_ENAMETOOLONG;
+        memcpy(prefix, path, i);
+        prefix[i] = '\0';
+        const char *tgt = lucas_symlink_get(st->cow_session, prefix);
+        if (!tgt) continue;
+
+        /* Rebuild as <target, resolved against the link's directory> + <rest>. */
+        char joined[LUCAS_PATH_MAX * 2];
+        size_t ji = 0;
+        if (tgt[0] == '/') {
+            for (size_t k = 0; tgt[k] && ji < sizeof(joined) - 1; ++k) joined[ji++] = tgt[k];
+        } else {
+            size_t dir = i;                       /* strip the link's own leaf */
+            while (dir > 0 && prefix[dir - 1] != '/') dir--;
+            for (size_t k = 0; k < dir && ji < sizeof(joined) - 1; ++k) joined[ji++] = prefix[k];
+            for (size_t k = 0; tgt[k] && ji < sizeof(joined) - 1; ++k) joined[ji++] = tgt[k];
+        }
+        for (size_t k = i; path[k] && ji < sizeof(joined) - 1; ++k) joined[ji++] = path[k];
+        joined[ji] = '\0';
+        if (ji >= sizeof(joined) - 1) return -(int)LX_ENAMETOOLONG;
+
+        char out[LUCAS_PATH_MAX];
+        lucas_resolve_path(st, joined, out, sizeof(out));
+        if (strlen(out) >= cap) return -(int)LX_ENAMETOOLONG;
+        memcpy(path, out, strlen(out) + 1);
+        return 1;
+    }
+    return 0;
+}
+
+/* Follow every symlink in `path` in place.  0, or -ELOOP / -ENAMETOOLONG. */
+int lucas_follow_symlinks(lucas_state_t *st, char *path, size_t cap,
+                          int follow_final) {
+    for (int hop = 0; hop < LUCAS_SYMLINK_MAX; ++hop) {
+        int r = symlink_expand_once(st, path, cap, follow_final);
+        if (r < 0) return r;
+        if (r == 0) return 0;
+    }
+    return -(int)LX_ELOOP;
+}
+
+/* Did the caller write a trailing slash?  It is not cosmetic: "x/" asserts that
+ * x is a directory.  Linux follows a final symlink when the path ends in one
+ * (the slash refers to the directory the link names, not to the link), and
+ * answers ENOTDIR when what it finds is not a directory.  lucas_resolve_path
+ * normalises the slash away, so the question has to be asked of the RAW string
+ * before resolution — which is also why "PathNotCleaned" is a test name. */
+int lucas_path_trailing_slash(const char *raw) {
+    if (!raw) return 0;
+    size_t n = strlen(raw);
+    return n > 1 && raw[n - 1] == '/';
+}
+
+/* lucas_resolve_path + symlink following, the form most callers want. */
+int lucas_resolve_path_follow(lucas_state_t *st, const char *in, char *out,
+                              size_t outsz, int follow_final) {
+    lucas_resolve_path(st, in, out, outsz);
+    return lucas_follow_symlinks(st, out, outsz, follow_final);
+}
+
 /* WINE-M1 · create an empty VFS node at `path` (resolved against the caller's
  * cwd) so a later lstat/stat sees it exist.  Used by AF_UNIX bind() to
  * materialize the wineserver "socket" file: the wine launcher polls
@@ -1361,35 +1524,89 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         return -(int64_t)95;  /* -EOPNOTSUPP */
     }
 
-    /* apk-network-install · open-follow a per-session symlink (cow_session != 0).
-     * apk's soname links (e.g. /usr/lib/libncursesw.so.6 → libncursesw.so.6.4) are
-     * recorded in the per-session table — a FORWARD-REF (the link is created
-     * before its target materializes, so a copy-at-rename can't snapshot it).
-     * ld-musl must open the link and reach the real .so.  Substitute the target
-     * here, in the OPEN path ONLY (lstat/readlink still surface the link verbatim).
-     * No new escape surface: the target is re-resolved through the same contained
-     * VFS path, and anything reachable via the link is reachable directly — all
-     * honey / session-upper, no real host FS.  One level (soname links are flat). */
-    if (st->cow_session != 0) {
-        const char *sl = lucas_symlink_get(st->cow_session, path);
-        if (sl) {
-            char cand[LUCAS_PATH_MAX];
-            if (sl[0] == '/') {
-                strncpy(cand, sl, sizeof(cand) - 1); cand[sizeof(cand) - 1] = '\0';
-            } else {
-                size_t dn = strlen(path);
-                if (dn >= sizeof(cand)) dn = sizeof(cand) - 1;
-                memcpy(cand, path, dn); cand[dn] = '\0';
-                char *slash = strrchr(cand, '/');
-                if (slash) slash[1] = '\0'; else cand[0] = '\0';
-                size_t cl = strlen(cand), tl = strlen(sl);
-                if (cl + tl < sizeof(cand)) memcpy(cand + cl, sl, tl + 1);
-            }
-            char followed[LUCAS_PATH_MAX];
-            lucas_resolve_path(st, cand, followed, sizeof(followed));
-            strncpy(path, followed, sizeof(path) - 1); path[sizeof(path) - 1] = '\0';
-            printf("[fs] open · session symlink followed → %s\n", path);
+    /* Follow symlinks, every component and any depth — the one-level,
+     * session-only substitution this replaces covered apk's flat soname links
+     * and nothing else (see lucas_follow_symlinks for why following is not an
+     * escape surface here).
+     *
+     * O_NOFOLLOW asks for the link itself: Linux answers ELOOP unless O_PATH is
+     * also set, in which case the caller gets a handle on the link.  The
+     * intermediate components are followed either way — O_NOFOLLOW has only
+     * ever applied to the final one. */
+    {
+        int nofollow  = (flags & 0x20000) != 0;    /* O_NOFOLLOW */
+        int opath     = (flags & 0x200000) != 0;   /* O_PATH */
+        /* O_CREAT|O_EXCL never follows the final component either — that is the
+         * whole point of the combination, and a kernel that followed it would
+         * hand the caller exactly the race it asked to be protected from.  An
+         * existing link is EEXIST even when it dangles. */
+        int excl = (flags & 0x40) && (flags & 0x80);   /* O_CREAT | O_EXCL */
+        int final_is_link = lucas_path_is_symlink(st, path);
+        int frc = lucas_follow_symlinks(st, path, LUCAS_PATH_MAX,
+                                        /*follow_final=*/!nofollow && !excl);
+        if (frc < 0) return (int64_t)frc;
+        if (excl && final_is_link) return -(int64_t)LX_EEXIST;
+        if (nofollow && final_is_link && !opath) return -(int64_t)LX_ELOOP;
+    }
+
+    /* The refusals Linux makes on the flags and the path's own type, before it
+     * opens anything.  Each of these used to succeed and hand back a usable
+     * descriptor, which is worse than a wrong errno: the caller proceeds.
+     *
+     *   ""                  ENOENT        · an empty path names nothing
+     *   over-long path      ENAMETOOLONG  · truncating it opens a DIFFERENT file
+     *   dir + O_WRONLY/RDWR EISDIR        · a directory is not writable
+     *   dir + O_CREAT       EISDIR
+     *   dir + O_DIRECT      EINVAL
+     *   non-dir + O_DIRECTORY ENOTDIR     · including with O_PATH
+     *   trailing slash on a non-directory ENOTDIR, or EISDIR under O_CREAT
+     */
+    {
+        /* Empty in open(2) and in openat(2) alike: neither supports
+         * AT_EMPTY_PATH, so there is no form where "" names something. */
+        if (rawpath[0] == '\0') return -(int64_t)LX_ENOENT;
+        if (slen >= (int)sizeof(rawpath) - 1)
+            return -(int64_t)LX_ENAMETOOLONG;
+
+        int acc        = (int)(flags & 3);
+        int wants_write = (acc == 1 || acc == 2);
+        int o_creat    = (flags & 0x40) != 0;
+        int o_direct   = (flags & 0x4000) != 0;
+        int o_dir      = (flags & 0x10000) != 0;
+        int slash      = lucas_path_trailing_slash(rawpath);
+
+        const char *sfx = NULL;
+        const vfs_mount_t *vm = vfs_resolve(st, path, &sfx);
+        struct lx_stat sb;
+        memset(&sb, 0, sizeof(sb));
+        int have = (vm && vm->ops->stat &&
+                    vm->ops->stat(vm->backend_state, sfx, &sb) >= 0);
+        int isdir = have && (sb.st_mode & LX_S_IFMT) == LX_S_IFDIR;
+
+        /* O_CREAT|O_EXCL on ANYTHING that already exists is EEXIST, and that
+         * is decided before the directory rules: the caller asked to create
+         * something new, and the complaint is that the name is taken, not what
+         * kind of thing took it.  (gVisor: OpenTest.MustCreateExisting checks
+         * both an existing directory and an existing file.) */
+        if (o_creat && (flags & 0x80 /*O_EXCL*/) && have)
+            return -(int64_t)LX_EEXIST;
+
+        if (isdir) {
+            if (wants_write || o_creat) return -(int64_t)LX_EISDIR;
+            /* O_TRUNC asks to discard contents, which a directory does not have
+             * in any sense truncate(2) can act on — EISDIR even for a read-only
+             * open.  (gVisor: OpenTest.OTruncAndReadOnlyDir; the FILE form of
+             * the same call must still succeed.) */
+            if (flags & 0x200 /*O_TRUNC*/) return -(int64_t)LX_EISDIR;
+            if (o_direct)               return -(int64_t)LX_EINVAL;
+        } else if (slash) {
+            /* "x/" says x is a directory.  If it exists and is not one that is
+             * ENOTDIR; if it does not exist, O_CREAT cannot create a directory,
+             * so Linux answers EISDIR rather than making a file named "x/". */
+            if (have)    return -(int64_t)LX_ENOTDIR;
+            if (o_creat) return -(int64_t)LX_EISDIR;
         }
+        if (o_dir && have && !isdir) return -(int64_t)LX_ENOTDIR;
     }
 
     /* persona-coherence · hide the glibc multiarch dir from the Alpine honey
@@ -1453,6 +1670,20 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         if (fd < 0) return -(int64_t)24;
         st->fds[fd].kind   = LUCAS_FD_NULL;
         st->fds[fd].is_std = false;
+        return (int64_t)fd;
+    }
+
+    /* /dev/zero · reads return zeros, writes are discarded.  It had no fd kind
+     * at all, so it fell through to the read-only static backend and a write to
+     * it failed — where on Linux /dev/zero is the canonical "accepts anything"
+     * sink next to /dev/null, and its reads are how a program gets zeroed pages
+     * without mmap.  (gVisor: WriteTest.WriteToDevZero.) */
+    if (strcmp(path, "/dev/zero") == 0) {
+        int fd = alloc_fd(st);
+        if (fd < 0) return -(int64_t)24;
+        st->fds[fd].kind   = LUCAS_FD_ZERO;
+        st->fds[fd].is_std = false;
+        st->fds[fd].flags  = (int)flags;
         return (int64_t)fd;
     }
 
@@ -1567,6 +1798,14 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     }
 
     void *handle = NULL;
+    /* O_CREAT's mode is a REQUEST; the umask says which of those bits the
+     * process has already declared it does not want.  Ignoring it created every
+     * file with exactly the permissions asked for, which is the one thing a
+     * process that just called umask(2) is relying on not to happen. */
+    {
+        extern unsigned int lucas_umask_get(void);
+        if (flags & 0x40 /*O_CREAT*/) mode = mode & 07777u & ~lucas_umask_get();
+    }
     /* L8-ε: thread caller state so op_open can attribute tier info. */
     lucas_set_current_caller(st);
     int rc = m->ops->open(m->backend_state, suffix, (int)flags,
@@ -1722,6 +1961,20 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     if (e->is_std) {
         e->is_std = false;
         /* OBSD-ε OMALLOC · junk on free. */
+        memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
+        return 0;
+    }
+    /* Open, but with no backend mount to close: /dev/null, /dev/urandom, epoll,
+     * the framebuffer and the Doom input fds all live entirely in this table.
+     * They used to fall into the EBADF below, and a close() that reports EBADF
+     * makes any RAII wrapper abort on destruction — the eventfd case above was
+     * this same bug, fixed one kind at a time.  EBADF belongs to a descriptor
+     * that was never open, not to one this layer simply has nothing to release.
+     * Measured: WriteTest.WriteToDevNull passed its body, then killed the whole
+     * suite process in ~FileDescriptor and cost every case that would have run
+     * after it. */
+    if (e->kind != LUCAS_FD_INVALID && !e->mount) {
+        lucas_fd_release_cursor(st, e);
         memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
         return 0;
     }
@@ -1945,6 +2198,18 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
 
 /* Copy `size` bytes from local `src_buf` into the client's vspace at
  * client_vaddr.  Returns 0 on success, -1 on EFAULT.  Walks page-by-page. */
+/* Has the client made this page inaccessible?  See noaccess_regions in state.h:
+ * orch writes through its own mapping of the frame, so without this check a
+ * PROT_NONE page is still writable from here — and the client's guard pages mean
+ * nothing. */
+int lucas_client_page_denied(const lucas_state_t *st, uintptr_t page_base) {
+    for (int i = 0; i < LUCAS_MAX_NOACCESS_REGIONS; ++i) {
+        const struct lucas_noaccess_region *n = &st->noaccess_regions[i];
+        if (n->in_use && page_base >= n->vstart && page_base < n->vend) return 1;
+    }
+    return 0;
+}
+
 int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                          const void *src_buf, size_t size) {
     const uint8_t *src = src_buf;
@@ -1952,6 +2217,10 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
     while (copied < size) {
         uintptr_t addr = client_vaddr + copied;
         uintptr_t page_base = addr & ~0xFFFUL;
+        /* EFAULT, exactly as copy_to_user would.  Callers already map a failure
+         * here onto -EFAULT, which is what Linux returns for a write into an
+         * unwritable page — and is what lets a guard page do its job. */
+        if (lucas_client_page_denied(st, page_base)) return -1;
         size_t off = (size_t)(addr - page_base);
         size_t in_page = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
@@ -2026,36 +2295,52 @@ static int lucas_vfs_read_stat(lucas_state_t *st, const char *path,
     return rc;
 }
 
+static int64_t lucas_stat_path_ex(lucas_state_t *st, const char *path_in,
+                                  uint64_t out_statbuf, int follow_final);
+
+/* stat(2) · follows the final symlink.  lstat(2) is the same call with the
+ * final link left intact; they used to be the same function, with a comment
+ * saying "L2: no symlinks", which was true when nothing followed one. */
+static int64_t stat_common(lucas_state_t *st, uint64_t path_vaddr,
+                           uint64_t out_statbuf, int follow_final) {
+    char rawpath[LUCAS_PATH_MAX];
+    if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
+        return -(int64_t)LX_EFAULT;
+    int slash = lucas_path_trailing_slash(rawpath);
+    char path[LUCAS_PATH_MAX];
+    lucas_resolve_path(st, rawpath, path, sizeof(path));   /* cwd + "."/".." → absolute */
+    /* A trailing slash makes even lstat follow the final link. */
+    int64_t r = lucas_stat_path_ex(st, path, out_statbuf,
+                                   slash ? 1 : follow_final);
+    if (r == 0 && slash) {
+        /* …and demands a directory at the end of it. */
+        struct lx_stat probe;
+        memset(&probe, 0, sizeof(probe));
+        char p2[LUCAS_PATH_MAX];
+        snprintf(p2, sizeof(p2), "%s", path);
+        if (lucas_follow_symlinks(st, p2, sizeof(p2), 1) == 0) {
+            const char *sfx = NULL;
+            const vfs_mount_t *m = vfs_resolve(st, p2, &sfx);
+            if (m && m->ops->stat && m->ops->stat(m->backend_state, sfx, &probe) >= 0 &&
+                (probe.st_mode & LX_S_IFMT) != LX_S_IFDIR)
+                return -(int64_t)LX_ENOTDIR;
+        }
+    }
+    return r;
+}
+
 int64_t lucas_sys_stat(lucas_state_t *st, uint64_t path_vaddr,
                        uint64_t out_statbuf, uint64_t _a2, uint64_t _a3,
                        uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
-    char rawpath[LUCAS_PATH_MAX];
-    if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
-        return -(int64_t)LX_EFAULT;
-    char path[LUCAS_PATH_MAX];
-    lucas_resolve_path(st, rawpath, path, sizeof(path));   /* cwd + "."/".." → absolute */
+    return stat_common(st, path_vaddr, out_statbuf, /*follow_final=*/1);
+}
 
-    /* contained per-session symlink → S_IFLNK (lstat/`ls -l` fidelity). */
-    int64_t sl = symlink_stat_fill(st, path, out_statbuf);
-    if (sl != LUCAS_NOT_FDLINK) return sl;
-
-    /* UNVEIL-CORE · stat requires UNVEIL_R · refuse if path is unveiled
-     * but lacks read perms. */
-    if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
-        return -(int64_t)LUCAS_EACCES_VAL;
-
-    const char *suffix;
-    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
-    if (!m || !m->ops->stat) return -(int64_t)2;  /* -ENOENT */
-
-    struct lx_stat sb;
-    int rc = lucas_vfs_read_stat(st, path, suffix, m, &sb);
-    if (rc < 0) return (int64_t)rc;
-    { uint64_t mu = merged_usr_ino(path); if (mu) { sb.st_ino = mu; sb.st_dev = 0x4D55; } }
-
-    return lucas_copy_to_client(st, out_statbuf, &sb, sizeof(sb))
-            ? -(int64_t)LX_EFAULT : 0;
+int64_t lucas_sys_lstat(lucas_state_t *st, uint64_t path_vaddr,
+                        uint64_t out_statbuf, uint64_t _a2, uint64_t _a3,
+                        uint64_t _a4, uint64_t _a5) {
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return stat_common(st, path_vaddr, out_statbuf, /*follow_final=*/0);
 }
 
 /* Linux-ABI · statx(dirfd, path, flags, mask, statxbuf).  Modern glibc/musl
@@ -2082,27 +2367,78 @@ struct lx_statx {
 #define LX_AT_EMPTY_PATH 0x1000
 #define LX_STATX_BASIC_STATS 0x000007ffU
 
+int64_t u7_resolve_at(lucas_state_t *st, int64_t dirfd, const char *pathname,
+                      char *out, size_t outsz);
+int64_t lucas_fstat_fill(lucas_state_t *st, uint64_t fd, struct lx_stat *out);
+
+/* statx(dirfd, path, flags, mask, buf).
+ *
+ * This used to serve only the AT_FDCWD + non-empty-path case and answer ENOSYS
+ * for everything else, on the reasoning that glibc would fall back to fstat.
+ * It does — but a caller that invokes the syscall directly gets told a syscall
+ * from 2017 does not exist, which is both a compatibility gap and a tell.  It
+ * now handles the dirfd forms, AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW, and the two
+ * flag/mask validations that Linux performs before it touches the path. */
 int64_t lucas_sys_statx(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
                         uint64_t flags, uint64_t mask, uint64_t statxbuf,
                         uint64_t _a5) {
-    (void)mask; (void)_a5;
-    /* fd-relative / AT_EMPTY_PATH → ENOSYS so glibc falls back to fstat. */
-    if ((int64_t)(int)dirfd != LX_AT_FDCWD || (flags & LX_AT_EMPTY_PATH))
-        return -(int64_t)LX_ENOSYS;
+    (void)_a5;
+    /* STATX__RESERVED is rejected; every other mask bit is accepted and simply
+     * not reported back in stx_mask (fs/stat.c does exactly this). */
+    if ((uint32_t)mask & 0x80000000u) return -(int64_t)LX_EINVAL;
+    {
+        const unsigned known = 0x100u  /* AT_SYMLINK_NOFOLLOW */
+                             | 0x1000u /* AT_EMPTY_PATH */
+                             | 0x800u  /* AT_NO_AUTOMOUNT */
+                             | 0x2000u /* AT_STATX_FORCE_SYNC */
+                             | 0x4000u /* AT_STATX_DONT_SYNC */;
+        unsigned f = (unsigned)flags;
+        if (f & ~known) return -(int64_t)LX_EINVAL;
+        /* The two sync flags are mutually exclusive. */
+        if ((f & 0x2000u) && (f & 0x4000u)) return -(int64_t)LX_EINVAL;
+    }
+
     char rawpath[LUCAS_PATH_MAX];
     if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
         return -(int64_t)LX_EFAULT;
-    char path[LUCAS_PATH_MAX];
-    lucas_resolve_path(st, rawpath, path, sizeof(path));
-    if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
-        return -(int64_t)LUCAS_EACCES_VAL;
-    const char *suffix;
-    const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
-    if (!m || !m->ops->stat) return -(int64_t)2;   /* -ENOENT */
+
     struct lx_stat sb;
-    int rc = lucas_vfs_read_stat(st, path, suffix, m, &sb);
-    if (rc < 0) return (int64_t)rc;
-    { uint64_t mu = merged_usr_ino(path); if (mu) { sb.st_ino = mu; sb.st_dev = 0x4D55; } }
+    memset(&sb, 0, sizeof(sb));
+    char path[LUCAS_PATH_MAX];
+    path[0] = '\0';
+
+    if ((flags & LX_AT_EMPTY_PATH) && rawpath[0] == '\0') {
+        /* The fd itself.  Route through fstat so every descriptor kind answers
+         * the same way it does there — an eventfd, a pipe and a stdio fd all
+         * have a stat on Linux, and handling only the VFS kind here would give
+         * them EBADF while fstat(2) on the same fd succeeded. */
+        int64_t frc = lucas_fstat_fill(st, dirfd, &sb);
+        if (frc < 0) return frc;
+    } else {
+        int64_t rrc = u7_resolve_at(st, (int64_t)(int32_t)dirfd, rawpath,
+                                    path, sizeof(path));
+        if (rrc < 0) return rrc;
+        int frc = lucas_follow_symlinks(st, path, sizeof(path),
+                                        /*follow_final=*/(flags & 0x100) == 0);
+        if (frc < 0) return (int64_t)frc;
+        if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
+            return -(int64_t)LUCAS_EACCES_VAL;
+        if ((flags & 0x100) && lucas_path_is_symlink(st, path)) {
+            const char *tgt = lucas_symlink_get(st->cow_session, path);
+            size_t tl = 0; while (tgt && tgt[tl]) tl++;
+            sb.st_mode = LX_S_IFLNK | 0777;
+            sb.st_size = (int64_t)tl;
+            sb.st_nlink = 1;
+            sb.st_blksize = 4096;
+        } else {
+            const char *suffix;
+            const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
+            if (!m || !m->ops->stat) return -(int64_t)2;   /* -ENOENT */
+            int rc = lucas_vfs_read_stat(st, path, suffix, m, &sb);
+            if (rc < 0) return (int64_t)rc;
+            { uint64_t mu = merged_usr_ino(path); if (mu) { sb.st_ino = mu; sb.st_dev = 0x4D55; } }
+        }
+    }
 
     struct lx_statx sx;
     memset(&sx, 0, sizeof(sx));
@@ -2123,9 +2459,11 @@ int64_t lucas_sys_statx(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
             ? -(int64_t)LX_EFAULT : 0;
 }
 
-int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
-                        uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+/* fstat's per-descriptor-kind table, filling a stat this side of the copy.
+ * Split out so statx(AT_EMPTY_PATH) answers for every fd kind exactly as
+ * fstat(2) does, instead of handling only the VFS one and giving an eventfd or
+ * a pipe EBADF where fstat on the same fd succeeds. */
+int64_t lucas_fstat_fill(lucas_state_t *st, uint64_t fd, struct lx_stat *out) {
     int64_t rc;
     struct lx_stat sb;
     memset(&sb, 0, sizeof(sb));
@@ -2187,12 +2525,22 @@ int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
             }
             break;
     }
-    rc = lucas_copy_to_client(st, out_statbuf, &sb, sizeof(sb))
-            ? -(int64_t)LX_EFAULT : 0;
+    rc = 0;
 out:
     LUCAS_FS_TRACE("fstat fd=%lu -> rc=%ld size=%ld",
                    (unsigned long)fd, (long)rc, (long)sb.st_size);
+    if (rc == 0) *out = sb;
     return rc;
+}
+
+int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
+                        uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    struct lx_stat sb;
+    int64_t rc = lucas_fstat_fill(st, fd, &sb);
+    if (rc < 0) return rc;
+    return lucas_copy_to_client(st, out_statbuf, &sb, sizeof(sb))
+            ? -(int64_t)LX_EFAULT : 0;
 }
 
 /* U7 · dirfd resolution helper.
@@ -2314,13 +2662,27 @@ static int64_t symlink_stat_fill(lucas_state_t *st, const char *path,
             ? -(int64_t)LX_EFAULT : 0;
 }
 
-static int64_t lucas_stat_path(lucas_state_t *st, const char *path,
-                               uint64_t out_statbuf) {
+/* stat a path, following symlinks or not.
+ *
+ * `follow_final` == 0 is lstat: the intermediate components are still followed
+ * (they always are), but the last one is described as the link it is — an
+ * S_IFLNK whose size is the target's length, which is what `ls -l` reads.
+ * `follow_final` == 1 is stat: the link is walked through and the caller is
+ * told about the target, or ENOENT if it is dangling. */
+static int64_t lucas_stat_path_ex(lucas_state_t *st, const char *path_in,
+                                  uint64_t out_statbuf, int follow_final) {
+    char path[LUCAS_PATH_MAX];
+    snprintf(path, sizeof(path), "%s", path_in);
+    int frc = lucas_follow_symlinks(st, path, sizeof(path), follow_final);
+    if (frc < 0) return (int64_t)frc;
+
     /* persona-coherence · glibc multiarch dir is hidden in the Alpine honey
      * session (musl persona).  ENOENT before any backend stat. */
     if (lucas_persona_hides(st, path)) return -(int64_t)2;
-    int64_t sl = symlink_stat_fill(st, path, out_statbuf);
-    if (sl != LUCAS_NOT_FDLINK) return sl;
+    if (!follow_final) {
+        int64_t sl = symlink_stat_fill(st, path, out_statbuf);
+        if (sl != LUCAS_NOT_FDLINK) return sl;
+    }
     if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
         return -(int64_t)LUCAS_EACCES_VAL;
     const char *suffix;
@@ -2332,6 +2694,12 @@ static int64_t lucas_stat_path(lucas_state_t *st, const char *path,
     { uint64_t mu = merged_usr_ino(path); if (mu) { sb.st_ino = mu; sb.st_dev = 0x4D55; } }
     return lucas_copy_to_client(st, out_statbuf, &sb, sizeof(sb))
             ? -(int64_t)LX_EFAULT : 0;
+}
+
+/* Legacy entry · the follow-the-link form (stat/fstatat without NOFOLLOW). */
+static int64_t lucas_stat_path(lucas_state_t *st, const char *path,
+                               uint64_t out_statbuf) {
+    return lucas_stat_path_ex(st, path, out_statbuf, /*follow_final=*/1);
 }
 
 /* newfstatat(dirfd, path, statbuf, flags).  dir-fd-aware:
@@ -2350,7 +2718,25 @@ int64_t lucas_sys_newfstatat(lucas_state_t *st, uint64_t dirfd, uint64_t path_va
     char resolved[LUCAS_PATH_MAX];
     int64_t rc = u7_resolve_at(st, (int64_t)dirfd, rawpath, resolved, sizeof(resolved));
     if (rc < 0) return rc;
-    return lucas_stat_path(st, resolved, statbuf);
+    /* AT_SYMLINK_NOFOLLOW (0x100) makes this lstat — unless the caller wrote a
+     * trailing slash, which asks about the directory either way. */
+    int slash = lucas_path_trailing_slash(rawpath);
+    int64_t sr = lucas_stat_path_ex(st, resolved, statbuf,
+                                    slash ? 1 : (flags & 0x100) == 0);
+    if (sr == 0 && slash) {
+        char p2[LUCAS_PATH_MAX];
+        snprintf(p2, sizeof(p2), "%s", resolved);
+        if (lucas_follow_symlinks(st, p2, sizeof(p2), 1) == 0) {
+            const char *sfx = NULL;
+            const vfs_mount_t *m = vfs_resolve(st, p2, &sfx);
+            struct lx_stat probe;
+            memset(&probe, 0, sizeof(probe));
+            if (m && m->ops->stat && m->ops->stat(m->backend_state, sfx, &probe) >= 0 &&
+                (probe.st_mode & LX_S_IFMT) != LX_S_IFDIR)
+                return -(int64_t)LX_ENOTDIR;
+        }
+    }
+    return sr;
 }
 
 int64_t lucas_sys_lseek(lucas_state_t *st, uint64_t fd, uint64_t offset,
@@ -2414,12 +2800,80 @@ int64_t lucas_sys_lseek(lucas_state_t *st, uint64_t fd, uint64_t offset,
     return new_cursor;
 }
 
+/* The checks getdents makes on the descriptor before reading anything.
+ * Returns 0 to proceed or a negative errno. */
+static int64_t getdents_check(lucas_state_t *st, uint64_t fd, uint64_t count)
+{
+    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
+    /* An O_PATH descriptor is a reference to a name, not an open file: it
+     * cannot be read from, and getdents is a read. */
+    if (fd_is_opath(e)) return -(int64_t)LX_EBADF;
+    if (e->kind == LUCAS_FD_INVALID && !e->is_std) return -(int64_t)LX_EBADF;
+    /* A buffer with no room for even one entry is EINVAL, not a short read. */
+    if (count == 0) return -(int64_t)LX_EINVAL;
+    /* The count argument is an unsigned int, but Linux rejects anything above
+     * INT_MAX: past that the kernel's own signed arithmetic on the remaining
+     * space would overflow, so it refuses rather than computing a negative
+     * amount of room.  (gVisor: GetdentsTest.TooLargeSize passes INT32_MAX+1
+     * and 0xFFFFFFFF.) */
+    if (count > 0x7FFFFFFFu) return -(int64_t)LX_EINVAL;
+    if (!e->mount || !e->mount->ops->getdents) {
+        /* A descriptor that IS open but on something that is not a directory
+         * gets ENOTDIR — which is the answer the caller can act on.  EBADF says
+         * "this is not a descriptor", and it is. */
+        if (e->kind != LUCAS_FD_INVALID) return -(int64_t)LX_ENOTDIR;
+        return -(int64_t)LX_EBADF;
+    }
+    if (e->mount->ops->fstat) {
+        struct lx_stat sb;
+        memset(&sb, 0, sizeof(sb));
+        if (e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb) >= 0 &&
+            (sb.st_mode & LX_S_IFMT) != LX_S_IFDIR)
+            return -(int64_t)LX_ENOTDIR;
+    }
+    return 0;
+}
+
+/* How many WHOLE dirent64 records from `buf` can be written at `dst` before the
+ * first page the client has made inaccessible?
+ *
+ * The kernel fills a getdents buffer incrementally and stops when the next
+ * record would fault, returning what it already wrote.  sotOs packs records
+ * into a local buffer first and copies the lot, so a caller that under-reports
+ * its usable space — which GetdentsTest.PartialBuffer does deliberately, with a
+ * PROT_NONE guard page 256 bytes in — lost the whole call to EFAULT instead of
+ * receiving the entries that did fit.  Returning fewer bytes than asked for is
+ * normal for getdents; failing outright is not.
+ *
+ * Truncating to a RECORD boundary matters as much as the page boundary: half a
+ * dirent is not a short read, it is a malformed one, and the caller walks
+ * d_reclen straight off the end. */
+static size_t getdents_fit_before_denied(lucas_state_t *st, uint64_t dst,
+                                         const uint8_t *buf, size_t len)
+{
+    size_t fit = 0;
+    while (fit < len) {
+        uint16_t reclen;
+        memcpy(&reclen, buf + fit + 16, 2);      /* d_reclen */
+        if (reclen < offsetof(struct lx_dirent64, d_name) || fit + reclen > len) break;
+        /* Every page this record would touch has to be writable. */
+        uintptr_t first = (uintptr_t)(dst + fit) & ~0xFFFUL;
+        uintptr_t last  = (uintptr_t)(dst + fit + reclen - 1) & ~0xFFFUL;
+        int denied = 0;
+        for (uintptr_t p = first; p <= last; p += 4096)
+            if (lucas_client_page_denied(st, p)) { denied = 1; break; }
+        if (denied) break;
+        fit += reclen;
+    }
+    return fit;
+}
+
 int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr,
                               uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
-    if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    { int64_t c = getdents_check(st, fd, count); if (c < 0) return c; }
     lucas_fd_t *e = &st->fds[fd];
-    if (!e->mount || !e->mount->ops->getdents) return -(int64_t)LX_EBADF;
 
     /* Allocate a local bounded buffer · 2 KiB is enough for most dir
      * snapshots; client may need multiple syscalls if the dir is huge. */
@@ -2432,27 +2886,229 @@ int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr
     if (got < 0) return got;
     if (got == 0) return 0;
 
-    if (lucas_copy_to_client(st, dirp_vaddr, local, (size_t)got))
+    size_t fit = getdents_fit_before_denied(st, dirp_vaddr, local, (size_t)got);
+    if (fit == 0) return -(int64_t)LX_EFAULT;
+    if (fit < (size_t)got) {
+        /* Hand back only what fits and rewind the directory position so the
+         * records we did not deliver are read again next time. */
+        int64_t *cur = lucas_fd_cursor(st, e);
+        size_t walked = 0; int64_t back = 0;
+        while (walked < fit) {
+            uint16_t rl; memcpy(&rl, local + walked + 16, 2);
+            walked += rl; back++;
+        }
+        size_t total = 0; int64_t all = 0;
+        while (total < (size_t)got) {
+            uint16_t rl; memcpy(&rl, local + total + 16, 2);
+            total += rl; all++;
+        }
+        *cur -= (all - back);
+    }
+    if (lucas_copy_to_client(st, dirp_vaddr, local, fit))
         return -(int64_t)LX_EFAULT;
-    return got;
+    return (int64_t)fit;
 }
 
-int64_t lucas_sys_access(lucas_state_t *st, uint64_t path_vaddr,
-                         uint64_t mode, uint64_t _a2, uint64_t _a3,
-                         uint64_t _a4, uint64_t _a5) {
-    (void)mode; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+/* getdents(2) · syscall 78, the pre-64 layout.  It was not dispatched at all,
+ * so every caller that uses it — and the whole GetdentsTest/0 parameterisation —
+ * got ENOSYS.
+ *
+ * The two structs differ in more than width.  linux_dirent64 carries d_type in
+ * a named field right after d_reclen; linux_dirent has no such field and puts
+ * the type in the LAST BYTE of the record, after the NUL-terminated name and
+ * whatever padding the alignment needs.  Anything that reads d_type from the
+ * wrong place gets a byte of a filename. */
+int64_t lucas_sys_getdents(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr,
+                           uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    (void)_a3; (void)_a4; (void)_a5;
+    { int64_t c = getdents_check(st, fd, count); if (c < 0) return c; }
+    lucas_fd_t *e = &st->fds[fd];
+
+    static uint8_t src[2048];
+    static uint8_t dst[2048];
+    size_t src_count = count < sizeof(src) ? count : sizeof(src);
+
+    int64_t got = e->mount->ops->getdents(e->mount->backend_state,
+                                          e->handle, src, src_count,
+                                          lucas_fd_cursor(st, e));
+    if (got < 0) return got;
+    if (got == 0) return 0;
+
+    const size_t hdr64 = offsetof(struct lx_dirent64, d_name);   /* 19 */
+    size_t si = 0, di = 0;
+    while (si + hdr64 <= (size_t)got) {
+        uint64_t d_ino, d_off;
+        uint16_t d_reclen;
+        uint8_t  d_type;
+        memcpy(&d_ino,    src + si,      8);
+        memcpy(&d_off,    src + si + 8,  8);
+        memcpy(&d_reclen, src + si + 16, 2);
+        d_type = src[si + 18];
+        if (d_reclen < hdr64 || si + d_reclen > (size_t)got) break;
+
+        const char *name = (const char *)(src + si + hdr64);
+        size_t nlen = 0;
+        while (nlen < (size_t)d_reclen - hdr64 && name[nlen]) nlen++;
+
+        /* d_ino(8) + d_off(8) + d_reclen(2) + name + NUL + pad + d_type(1) */
+        size_t need = (8 + 8 + 2 + nlen + 1 + 1 + 7) & ~(size_t)7;
+        if (di + need > (size_t)count || di + need > sizeof(dst)) break;
+
+        memset(dst + di, 0, need);
+        memcpy(dst + di,     &d_ino, 8);
+        memcpy(dst + di + 8, &d_off, 8);
+        uint16_t out_reclen = (uint16_t)need;
+        memcpy(dst + di + 16, &out_reclen, 2);
+        memcpy(dst + di + 18, name, nlen);
+        dst[di + 18 + nlen] = '\0';
+        dst[di + need - 1]  = d_type;      /* the last byte, where it belongs */
+
+        di += need;
+        si += d_reclen;
+    }
+    if (di == 0) return -(int64_t)LX_EINVAL;   /* not even one entry fits */
+    if (lucas_copy_to_client(st, dirp_vaddr, dst, di))
+        return -(int64_t)LX_EFAULT;
+    return (int64_t)di;
+}
+
+/* Does the caller's mode allow `amode` (R_OK|W_OK|X_OK) on a file of st_mode?
+ *
+ * access(2) consults the PERMITTED capability set, not the effective one — the
+ * oracle's AccessTest.NoPerms drops CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH
+ * from PERMITTED precisely to check that, and says so in a comment.  The two
+ * capabilities are not interchangeable (fs/namei.c generic_permission):
+ *
+ *   CAP_DAC_OVERRIDE    everything on a directory; on anything else, read and
+ *                       write unconditionally but execute only when SOME execute
+ *                       bit is already set — the kernel will not invent one.
+ *   CAP_DAC_READ_SEARCH read, plus search on a directory.  Never write.
+ *
+ * A sotbox that has never touched capabilities is root-like, matching
+ * sotfs_dac_check's rule, so nothing that ran before this existed changes. */
+static int access_mode_allows(const lucas_state_t *st, unsigned amode,
+                              unsigned st_mode)
+{
+    int have_override = !st->caps_init ||
+                        (st->cap_permitted & (1ULL << LX_CAP_DAC_OVERRIDE)) != 0;
+    int have_search   = !st->caps_init ||
+                        (st->cap_permitted & (1ULL << LX_CAP_DAC_READ_SEARCH)) != 0;
+    int isdir = (st_mode & LX_S_IFMT) == LX_S_IFDIR;
+
+    if ((amode & 4) && !(st_mode & 0400) && !have_override && !have_search)
+        return 0;
+    if ((amode & 2) && !(st_mode & 0200) && !have_override)
+        return 0;
+    if ((amode & 1) && !(st_mode & 0100) &&
+        !(have_override && (isdir || (st_mode & 0111))) &&
+        !(have_search && isdir))
+        return 0;
+    return 1;
+}
+
+/* May the caller act inside `dir` with `want` (4=read, 2=write, 1=search)?
+ *
+ * Linux gates a whole family of operations on the CONTAINING directory rather
+ * than on the object named: creating a name in it needs write+search, removing
+ * one needs write+search, and merely looking one up needs search.  The rule is
+ * the same one access(2) applies, so it comes from the same function — which
+ * also means dropping CAP_DAC_OVERRIDE actually changes the answer.
+ *
+ * Returns 0 to allow, or a negative errno.  A directory this layer cannot stat
+ * at all is allowed through: the caller's own resolution will report whatever
+ * is really wrong with it, and refusing here would turn "not found" into
+ * "permission denied". */
+int lucas_dir_permission(lucas_state_t *st, const char *dir, unsigned want) {
+    const char *sfx = NULL;
+    const vfs_mount_t *m = vfs_resolve(st, dir, &sfx);
+    if (!m || !m->ops->stat) return 0;
+    struct lx_stat sb;
+    memset(&sb, 0, sizeof(sb));
+    if (m->ops->stat(m->backend_state, sfx, &sb) < 0) return 0;
+    if ((sb.st_mode & LX_S_IFMT) != LX_S_IFDIR) return -(int)LX_ENOTDIR;
+    if (!access_mode_allows(st, want, (unsigned)sb.st_mode)) return -(int)LX_EACCES;
+    return 0;
+}
+
+/* The directory containing `path`, written into `out`.  "/x" gives "/". */
+void lucas_parent_dir(const char *path, char *out, size_t cap) {
+    snprintf(out, cap, "%s", path);
+    char *slash = strrchr(out, '/');
+    if (!slash) { snprintf(out, cap, "/"); return; }
+    if (slash == out) { out[1] = '\0'; return; }
+    *slash = '\0';
+}
+
+/* access(2) · the shared core, also reached through faccessat/faccessat2.
+ *
+ * What an existence check was missing, in the order Linux applies it:
+ *   · a mode carrying bits outside R_OK|W_OK|X_OK is EINVAL, decided BEFORE the
+ *     path is even looked at;
+ *   · the file's own mode bits decide — a 0400 file is not writable;
+ *   · capabilities can override that, from the permitted set (above).
+ *
+ * Answering "permitted" to everything is a sandbox tell as much as a
+ * compatibility bug: checking whether the kernel enforces the mode bits it just
+ * reported is a cheap and unambiguous probe. */
+static int64_t access_at(lucas_state_t *st, int64_t dirfd, uint64_t path_vaddr,
+                         uint64_t mode, int follow_final)
+{
+    unsigned amode = (unsigned)mode;
+    if (amode & ~7u) return -(int64_t)LX_EINVAL;
+
     char rawpath[LUCAS_PATH_MAX];
     if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
         return -(int64_t)LX_EFAULT;
     char path[LUCAS_PATH_MAX];
-    lucas_resolve_path(st, rawpath, path, sizeof(path));   /* cwd + "."/".." → absolute */
+    int64_t rrc = u7_resolve_at(st, dirfd, rawpath, path, sizeof(path));
+    if (rrc < 0) return rrc;
+    int frc = lucas_follow_symlinks(st, path, sizeof(path), follow_final);
+    if (frc < 0) return (int64_t)frc;
+
+    /* A symlink the caller asked NOT to follow: Linux reports the LINK's mode,
+     * which is 0777 and grants everything. */
+    if (!follow_final && lucas_path_is_symlink(st, path)) return 0;
+
     const char *suffix;
     const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
     if (!m || !m->ops->stat) return -(int64_t)2;
     struct lx_stat sb;
     int rc = lucas_vfs_read_stat(st, path, suffix, m, &sb);
     if (rc < 0) return (int64_t)rc;
+
+    if (amode == 0) return 0;                       /* F_OK · it exists */
+    if (!access_mode_allows(st, amode, (unsigned)sb.st_mode))
+        return -(int64_t)LX_EACCES;
     return 0;
+}
+
+int64_t lucas_sys_access(lucas_state_t *st, uint64_t path_vaddr,
+                         uint64_t mode, uint64_t _a2, uint64_t _a3,
+                         uint64_t _a4, uint64_t _a5) {
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    return access_at(st, LX_AT_FDCWD, path_vaddr, mode, /*follow_final=*/1);
+}
+
+/* faccessat(dirfd, path, mode) · three arguments in the kernel; the flags a
+ * caller passes to the libc wrapper are that wrapper's business. */
+int64_t lucas_sys_faccessat_core(lucas_state_t *st, uint64_t dirfd,
+                                 uint64_t path_vaddr, uint64_t mode) {
+    return access_at(st, (int64_t)(int32_t)dirfd, path_vaddr, mode, /*follow_final=*/1);
+}
+
+/* faccessat2(dirfd, path, mode, flags) · the flags argument is real here, and
+ * an unknown bit is EINVAL.  AT_EACCESS is a no-op while the effective and real
+ * ids are the same, which they are for every sotbox. */
+int64_t lucas_sys_faccessat2(lucas_state_t *st, uint64_t dirfd,
+                             uint64_t path_vaddr, uint64_t mode,
+                             uint64_t flags, uint64_t _a4, uint64_t _a5) {
+    (void)_a4; (void)_a5;
+    const unsigned known = 0x100u /* AT_SYMLINK_NOFOLLOW */
+                         | 0x200u /* AT_EACCESS */
+                         | 0x1000u /* AT_EMPTY_PATH */;
+    if ((unsigned)flags & ~known) return -(int64_t)LX_EINVAL;
+    return access_at(st, (int64_t)(int32_t)dirfd, path_vaddr, mode,
+                     /*follow_final=*/((unsigned)flags & 0x100u) == 0);
 }
 
 /* Resolve a /proc/self/fd/<n> (or /proc/<pid>/fd/<n>) magic link to the path the
@@ -2532,8 +3188,8 @@ int64_t lucas_sys_readlink(lucas_state_t *st, uint64_t path_vaddr,
  * - readlinkat(dirfd, "link", ...) resolves the relative path under dirfd.
  * - a non-symlink returns -EINVAL.
  *
- * This remains a no-follow operation: contained per-session symlinks return
- * their stored target, and open() still does not follow that table. */
+ * The FINAL component is never followed — returning its target is the whole
+ * job.  The ones before it are, like every other path-taking call. */
 int64_t lucas_sys_readlinkat(lucas_state_t *st,
                               uint64_t dirfd, uint64_t path_vaddr,
                               uint64_t buf_vaddr, uint64_t bufsiz,
@@ -2546,6 +3202,13 @@ int64_t lucas_sys_readlinkat(lucas_state_t *st,
     char path[LUCAS_PATH_MAX];
     int64_t rrc = u7_resolve_at(st, (int64_t)dirfd, rawpath, path, sizeof(path));
     if (rrc < 0) return rrc;
+    { int frc = lucas_follow_symlinks(st, path, sizeof(path), /*follow_final=*/0);
+      if (frc < 0) return (int64_t)frc; }
+    /* Looking a name up needs search permission on the directory holding it. */
+    { char parent[LUCAS_PATH_MAX];
+      lucas_parent_dir(path, parent, sizeof(parent));
+      int pr = lucas_dir_permission(st, parent, 1 /*X_OK*/);
+      if (pr < 0) return (int64_t)pr; }
 
     size_t plen = 0; while (plen < sizeof(path) && path[plen]) plen++;
 
@@ -2671,21 +3334,41 @@ extern int lucas_sotfs_unlink(const char *path);
  * backend, which WAL-logs the deletion by parent_id+name (replay-stable like
  * create_file) so the removal survives simreboot.  The [vfs] log line makes
  * the /tmp→root path-namespace mapping explicit. */
+int64_t lucas_unlink_family_check(lucas_state_t *st, const char *raw,
+                                  const char *path, int removedir);
+
 int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
                          uint64_t _a1, uint64_t _a2, uint64_t _a3,
                          uint64_t _a4, uint64_t _a5)
 {
     (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     char raw[LUCAS_PATH_MAX], path[LUCAS_PATH_MAX];
-    if (lucas_copy_cstr_from_client(st, (uintptr_t)path_vaddr,
-                                    raw, sizeof(raw)) < 0)
-        return -(int64_t)LX_EFAULT;
+    int rawlen = lucas_copy_cstr_from_client(st, (uintptr_t)path_vaddr,
+                                             raw, sizeof(raw));
+    if (rawlen < 0) return -(int64_t)LX_EFAULT;
+    if (rawlen >= (int)sizeof(raw) - 1) return -(int64_t)LX_ENAMETOOLONG;
+    /* An empty path is ENOENT, and that is decided BEFORE the dirfd is
+     * validated: unlinkat(file_fd, "", 0) is ENOENT, not the ENOTDIR that
+     * resolving against a non-directory descriptor would produce.
+     * (gVisor: UnlinkTest.UnlinkAtEmptyPath.) */
+    if (raw[0] == '\0') return -(int64_t)LX_ENOENT;
     /* Resolve relative + "."/".." against the process cwd, exactly like
      * open/mkdir/rename do.  unlink was the lone op taking the raw client
      * string, so a relative unlink (git's `.git/AUTO_MERGE` pseudo-ref cleanup)
      * reached the backend unresolved → split_path failed → -EINVAL.  git
      * tolerates it but it's a real fidelity bug for any relative-path unlink. */
     lucas_resolve_path(st, raw, path, sizeof(path));
+    /* The intermediate components are followed; the final one is not.  unlink on
+     * a symlink removes the LINK — following it here would delete the target and
+     * leave the link behind, which is the wrong file in both directions. */
+    { int frc = lucas_follow_symlinks(st, path, sizeof(path), /*follow_final=*/0);
+      if (frc < 0) return (int64_t)frc; }
+    { int64_t vrc = lucas_unlink_family_check(st, raw, path, /*removedir=*/0);
+      if (vrc < 0) return vrc; }
+    if (lucas_symlink_del(st->cow_session, path) == 0) {
+        printf("[vfs] unlink %s · symlink removed\n", path);
+        return 0;
+    }
     printf("[vfs] unlink %s\n", path);
     /* Route through the VFS: resolve the mount + suffix (like open), then call
      * the mount's unlink op.  A NULL op == read-only mount → -EROFS.  /tmp's
@@ -2724,19 +3407,92 @@ extern int lucas_sotfs_rmdir(const char *path);
 #define LX_AT_REMOVEDIR 0x200
 #endif
 
+/* The refusals shared by unlink(2), rmdir(2) and unlinkat(2), on the RAW name
+ * (before normalisation eats the evidence) and then on the resolved path.
+ *
+ * "." and ".." are the interesting ones.  Removing them would detach a
+ * directory from itself or from its parent, so Linux refuses by name, not by
+ * what they resolve to: unlink gives EISDIR, rmdir gives EINVAL for "." and
+ * ENOTEMPTY for "..".  Normalising first loses the distinction entirely — ".."
+ * simply becomes the parent, and the call would remove the wrong directory. */
+int64_t lucas_unlink_family_check(lucas_state_t *st, const char *raw,
+                                  const char *path, int removedir)
+{
+    if (raw[0] == '\0') return -(int64_t)LX_ENOENT;
+
+    /* The trailing component, ignoring trailing slashes: "a/." and "a/./" name
+     * the same thing, and both have to be caught. */
+    size_t rl = strlen(raw);
+    while (rl > 1 && raw[rl - 1] == '/') rl--;
+    const char *leaf = raw;
+    for (size_t i = 0; i < rl; ++i) if (raw[i] == '/') leaf = raw + i + 1;
+    size_t ll = (size_t)(raw + rl - leaf);
+    /* The errnos here are not symmetric and not guessable — measured against
+     * Linux via UnlinkTest.CannotRemoveDots:
+     *   unlink("d/.")  ENOTDIR    rmdir("d/.")   EINVAL
+     *   unlink("d/..") ENOTDIR    rmdir("d/..")  ENOTEMPTY
+     * I had EISDIR for both unlink cases, which is the intuitive answer and the
+     * wrong one: unlink's complaint is that the final component is not a name it
+     * can remove, not that it names a directory. */
+    if (ll == 1 && leaf[0] == '.')
+        return removedir ? -(int64_t)LX_EINVAL : -(int64_t)LX_ENOTDIR;
+    if (ll == 2 && leaf[0] == '.' && leaf[1] == '.')
+        return removedir ? -(int64_t)LX_ENOTEMPTY : -(int64_t)LX_ENOTDIR;
+
+    if (strcmp(path, "/") == 0)
+        return removedir ? -(int64_t)16 /*EBUSY*/ : -(int64_t)LX_EISDIR;
+
+    /* Removing a name needs write+search on the directory that holds it. */
+    { char parent[LUCAS_PATH_MAX];
+      lucas_parent_dir(path, parent, sizeof(parent));
+      int pr = lucas_dir_permission(st, parent, 2 /*W_OK*/ | 1 /*X_OK*/);
+      if (pr < 0) return (int64_t)pr; }
+
+    /* Each call is for exactly one kind of name, and says so differently:
+     * unlink of a directory is EISDIR, rmdir of anything else is ENOTDIR.
+     * A trailing slash asserts "directory", so it is ENOTDIR on a file whether
+     * or not AT_REMOVEDIR was passed. */
+    {
+        const char *sfx = NULL;
+        const vfs_mount_t *m = vfs_resolve(st, path, &sfx);
+        struct lx_stat sb;
+        memset(&sb, 0, sizeof(sb));
+        int have = m && m->ops->stat &&
+                   m->ops->stat(m->backend_state, sfx, &sb) >= 0;
+        int isdir = have && (sb.st_mode & LX_S_IFMT) == LX_S_IFDIR;
+        if (have && !isdir && lucas_path_trailing_slash(raw)) return -(int64_t)LX_ENOTDIR;
+        if (!removedir && isdir)  return -(int64_t)LX_EISDIR;
+        if (removedir && have && !isdir) return -(int64_t)LX_ENOTDIR;
+    }
+    return 0;
+}
+
 int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
                            uint64_t flags, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
     (void)_a3; (void)_a4; (void)_a5;
+    /* AT_REMOVEDIR is the only flag unlinkat takes; anything else is EINVAL. */
+    if (flags & ~(uint64_t)LX_AT_REMOVEDIR) return -(int64_t)LX_EINVAL;
     char raw[LUCAS_PATH_MAX], path[LUCAS_PATH_MAX];
-    if (lucas_copy_cstr_from_client(st, (uintptr_t)path_vaddr,
-                                    raw, sizeof(raw)) < 0)
-        return -(int64_t)LX_EFAULT;
+    int rawlen = lucas_copy_cstr_from_client(st, (uintptr_t)path_vaddr,
+                                             raw, sizeof(raw));
+    if (rawlen < 0) return -(int64_t)LX_EFAULT;
+    if (rawlen >= (int)sizeof(raw) - 1) return -(int64_t)LX_ENAMETOOLONG;
     /* dir-fd-aware · resolve `raw` against AT_FDCWD / absolute / a real directory
      * fd (the in-process wheel build removes staging files via unlinkat(dirfd,…)).
      * dpkg/git route unlink+rmdir through unlinkat too. */
     int64_t rrc = u7_resolve_at(st, (int64_t)dirfd, raw, path, sizeof(path));
     if (rrc < 0) return rrc;
+    { int frc = lucas_follow_symlinks(st, path, sizeof(path), /*follow_final=*/0);
+      if (frc < 0) return (int64_t)frc; }
+    { int64_t vrc = lucas_unlink_family_check(st, raw, path,
+                                        (flags & LX_AT_REMOVEDIR) != 0);
+      if (vrc < 0) return vrc; }
+    if (!(flags & LX_AT_REMOVEDIR) &&
+        lucas_symlink_del(st->cow_session, path) == 0) {
+        printf("[vfs] unlinkat %s · symlink removed\n", path);
+        return 0;
+    }
     /* Route through the VFS the same way lucas_sys_unlink does: resolve the
      * mount + suffix, then call the mount's op.  AT_REMOVEDIR dispatches to
      * ->rmdir (dir removal · NOTEMPTY-aware), the file case to ->unlink.  A
@@ -2787,7 +3543,20 @@ int64_t lucas_sys_pread64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
      * must this — silently succeeding would mean reading the counter at a
      * "position" that does not exist.  (gVisor: IllegalPread / IllegalPwrite.) */
     if (fd_is_opath(e))              return -(int64_t)LX_EBADF;
-    if (e->kind == LUCAS_FD_EVENTFD) return -(int64_t)LX_ESPIPE;
+    /* Nothing that lacks a seekable offset can be pread.  An eventfd, a pipe, a
+     * socket and stdio all answer ESPIPE on Linux, and this has to be decided
+     * BEFORE the read is attempted: routing a socket here fell through to a
+     * blocking recv, which parked forever on a socketpair with nothing in it.
+     * That one call hung the whole suite — Pread64TestNoTempFile.CantReadSocketPair
+     * is 387 cases in, and everything after it never ran. */
+    if (e->kind == LUCAS_FD_EVENTFD    ||
+        e->kind == LUCAS_FD_SOCKET     ||
+        e->kind == LUCAS_FD_PIPE_READ  ||
+        e->kind == LUCAS_FD_PIPE_WRITE ||
+        e->kind == LUCAS_FD_STDIO      || e->is_std)
+        return -(int64_t)LX_ESPIPE;
+    if (fd_not_readable(e))          return -(int64_t)LX_EBADF;
+    if (pio_offset_bad(offset, count)) return -(int64_t)LX_EINVAL;
     int64_t *curp = lucas_fd_cursor(st, e);
     int64_t saved = *curp;
     *curp = (int64_t)offset;
@@ -2812,7 +3581,16 @@ int64_t lucas_sys_pwrite64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
      * must this — silently succeeding would mean reading the counter at a
      * "position" that does not exist.  (gVisor: IllegalPread / IllegalPwrite.) */
     if (fd_is_opath(e))              return -(int64_t)LX_EBADF;
-    if (e->kind == LUCAS_FD_EVENTFD) return -(int64_t)LX_ESPIPE;
+    /* Same rule as pread: no seekable offset, no positional I/O.
+     * (gVisor: WriteTest.PwriteToPipe.) */
+    if (e->kind == LUCAS_FD_EVENTFD    ||
+        e->kind == LUCAS_FD_SOCKET     ||
+        e->kind == LUCAS_FD_PIPE_READ  ||
+        e->kind == LUCAS_FD_PIPE_WRITE ||
+        e->kind == LUCAS_FD_STDIO      || e->is_std)
+        return -(int64_t)LX_ESPIPE;
+    if (fd_not_writable(e))          return -(int64_t)LX_EBADF;
+    if (pio_offset_bad(offset, count)) return -(int64_t)LX_EINVAL;
     int64_t *curp = lucas_fd_cursor(st, e);
     int64_t saved = *curp;
     *curp = (int64_t)offset;
@@ -2881,6 +3659,27 @@ static void lucas_reclock_release_inode(int synth_pid, int inode) {
 
 /* === L2 fcntl stub ====================================================== */
 
+/* Does `pid` name something alive from this guest's point of view?
+ *
+ * F_SETOWN reports ESRCH for a pid that does not exist, and the oracle checks it
+ * with an obviously-absent 12345678.  The lookup mirrors kill(2)'s: the caller's
+ * own randomized display_pid first, then any live sotbox's, then the internal
+ * synthetic_pid — so the answer agrees with what kill(2) would do rather than
+ * inventing a second notion of "alive". */
+int lucas_pid_exists(lucas_state_t *st, int32_t pid)
+{
+    if (pid <= 0) return 0;
+    if (st->display_pid == 0)
+        st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid);
+    if ((int32_t)st->display_pid == pid || st->synthetic_pid == pid) return 1;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *cand = sotbox_get_slot(i);
+        if (!cand) continue;
+        if ((int32_t)cand->display_pid == pid || cand->synthetic_pid == pid) return 1;
+    }
+    return 0;
+}
+
 int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
                         uint64_t arg, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
@@ -2909,9 +3708,39 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
              * 0x200000 and any caller comparing the result to a known flag set
              * saw a descriptor it did not recognise.
              * (gVisor: DupTest.Dup3WithOpath.) */
-            return e->flags & ~LX_O_CLOEXEC;
-        case 4:  /* F_SETFL */
-            e->flags = (int)arg;
+            {
+                int f = e->flags & ~LX_O_CLOEXEC;
+                /* O_PATH names a location, not an open file: Linux keeps only
+                 * O_PATH, O_NOFOLLOW and O_DIRECTORY and discards the rest,
+                 * because none of the others mean anything without a file to
+                 * apply them to.  (gVisor: FcntlTest.GetOpathFlag.) */
+                if (f & LX_O_PATH) return f & (LX_O_PATH | 0x20000 /*O_NOFOLLOW*/
+                                                          | 0x10000 /*O_DIRECTORY*/);
+                /* Every 64-bit Linux forces O_LARGEFILE on, so F_GETFL reports
+                 * it whether or not the caller asked.  Its absence is a cheap
+                 * way to notice you are not on a 64-bit Linux, which is the
+                 * kind of tell this whole exercise exists to remove.
+                 * (gVisor: FcntlTest.GetAllFlags / SetFlags.) */
+                return f | 0x8000 /*O_LARGEFILE*/;
+            }
+        case 4:  /* F_SETFL · STATUS flags only */
+            /* An O_PATH descriptor has no file status to change. */
+            if (fd_is_opath(e)) return -(int64_t)LX_EBADF;
+            /* Linux changes only O_APPEND, O_ASYNC, O_DIRECT, O_NOATIME and
+             * O_NONBLOCK here.  The access mode, the creation flags and O_PATH
+             * are fixed when the descriptor is opened, and O_CLOEXEC is a
+             * descriptor flag that belongs to F_SETFD.  Assigning the whole word
+             * erased all of them: an O_WRONLY fd came back reading as O_RDONLY
+             * (so fd_not_writable refused its own writes), and an O_PATH fd
+             * stopped being one. */
+            {
+                const int settable = 0x400   /* O_APPEND   */
+                                   | 0x2000  /* O_ASYNC    */
+                                   | 0x4000  /* O_DIRECT   */
+                                   | 0x40000 /* O_NOATIME  */
+                                   | 0x800;  /* O_NONBLOCK */
+                e->flags = (e->flags & ~settable) | ((int)arg & settable);
+            }
             return 0;
         case 0:    /* F_DUPFD          · arg = min fd */
         case 1030: /* F_DUPFD_CLOEXEC  · arg = min fd, set CLOEXEC */
@@ -3024,14 +3853,76 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
                    (cmd == 7) ? "W" : "", (unsigned long)fd, ino, st->synthetic_pid);
             return 0;
         }
-        case 9:    /* F_GETOWN · returns the pid receiving SIGIO */
-            /* δ-1: log + return 0 · no signal-on-fd yet. */
-            printf("[fcntl] F_GETOWN fd=%lu · stub returns 0\n", (unsigned long)fd);
+        /* ── async-I/O ownership and signal ───────────────────────────────
+         *
+         * sotOs does not deliver SIGIO yet, so nothing consumes these at signal
+         * time.  They were stubs returning 0 — which is worse than unimplemented:
+         * fcntl is a GETTER as well as a setter, so a descriptor accepted an
+         * owner and then reported a different one back, and no caller can detect
+         * that.  Storing the value makes get and set agree, which is the entire
+         * observable contract until async I/O exists.  When it does, the state
+         * it needs is already here and already correct.
+         *
+         * F_SETOWN takes a pid, or a NEGATIVE value naming a process group.
+         * F_SETOWN_EX takes a struct { int type; pid_t pid; } and is the only
+         * way to read a process-group owner back unambiguously — F_GETOWN
+         * cannot, because the negative return is indistinguishable from an
+         * error, which is exactly why F_SETOWN_EX exists. */
+        case 8: {  /* F_SETOWN */
+            if (fd_is_opath(e)) return -(int64_t)LX_EBADF;
+            int32_t v = (int32_t)(int64_t)arg;
+            /* INT_MIN has no positive counterpart, so it can name no group. */
+            if (v == INT32_MIN) return -(int64_t)LX_EINVAL;
+            if (v != 0) {
+                int32_t want = (v < 0) ? -v : v;
+                if (!lucas_pid_exists(st, want)) return -(int64_t)3;   /* -ESRCH */
+            }
+            e->owner_pid  = (v < 0) ? -v : v;
+            e->owner_type = (v < 0) ? 2 /*F_OWNER_PGRP*/ : 1 /*F_OWNER_PID*/;
+            e->owner_set  = 1;
+            if (v == 0) { e->owner_pid = 0; e->owner_type = 0; e->owner_set = 0; }
             return 0;
-        case 8:    /* F_SETOWN · sets pid receiving SIGIO */
-            printf("[fcntl] F_SETOWN fd=%lu arg=%ld · stub OK\n",
-                   (unsigned long)fd, (long)arg);
+        }
+        case 9: {  /* F_GETOWN · a process-group owner reads back NEGATIVE */
+            if (fd_is_opath(e)) return -(int64_t)LX_EBADF;
+            if (!e->owner_set) return 0;
+            return (e->owner_type == 2) ? -(int64_t)e->owner_pid
+                                        :  (int64_t)e->owner_pid;
+        }
+        case 15: {  /* F_SETOWN_EX · arg is a struct f_owner_ex * */
+            if (fd_is_opath(e)) return -(int64_t)LX_EBADF;
+            struct { int32_t type; int32_t pid; } ow;
+            if (lucas_copy_from_client(st, (uintptr_t)arg, &ow, sizeof(ow)) != 0)
+                return -(int64_t)LX_EFAULT;
+            if (ow.type < 0 || ow.type > 2) return -(int64_t)LX_EINVAL;
+            if (ow.pid < 0) return -(int64_t)LX_EINVAL;
+            if (ow.pid != 0 && !lucas_pid_exists(st, ow.pid)) return -(int64_t)3; /* -ESRCH */
+            e->owner_type = (uint8_t)ow.type;
+            e->owner_pid  = ow.pid;
+            e->owner_set  = (ow.pid != 0);
             return 0;
+        }
+        case 16: {  /* F_GETOWN_EX */
+            if (fd_is_opath(e)) return -(int64_t)LX_EBADF;
+            struct { int32_t type; int32_t pid; } ow;
+            ow.type = e->owner_set ? (int32_t)e->owner_type : 0;
+            ow.pid  = e->owner_set ? e->owner_pid : 0;
+            if (lucas_copy_to_client(st, (uintptr_t)arg, &ow, sizeof(ow)))
+                return -(int64_t)LX_EFAULT;
+            return 0;
+        }
+        case 10:   /* F_SETSIG · which signal replaces SIGIO.  0 = the default. */
+            if (fd_is_opath(e)) return -(int64_t)LX_EBADF;
+            /* An out-of-range signal is EINVAL and must leave the previous
+             * choice alone — a rejected set that silently cleared the old value
+             * would be a second, unreported change.
+             * (gVisor: SetSigInvalidDoesNotResetPreviousChoice.) */
+            if ((int64_t)arg < 0 || (int64_t)arg > 64) return -(int64_t)LX_EINVAL;
+            e->io_signal = (int32_t)(int64_t)arg;
+            return 0;
+        case 11:   /* F_GETSIG */
+            if (fd_is_opath(e)) return -(int64_t)LX_EBADF;
+            return (int64_t)e->io_signal;
         default:
             return 0;  /* unknown cmd · permissive */
     }

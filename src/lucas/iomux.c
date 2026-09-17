@@ -184,6 +184,14 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
                 if (lucas_inet_poll_readable(st, fd)) mask |= IOMUX_READABLE;
                 return mask;
             }
+        case LUCAS_FD_ZERO:
+        case LUCAS_FD_NULL:
+        case LUCAS_FD_URANDOM:
+            /* Character devices that never block in either direction: a read
+             * always has bytes (or EOF, for /dev/null) and a write is always
+             * accepted.  Reporting them as never-ready would park any poll loop
+             * that includes one. */
+            return IOMUX_READABLE | IOMUX_WRITABLE;
         case LUCAS_FD_EVENTFD: {
             /* Readable iff the counter is non-zero; always writable, since a
              * counter below its ceiling can always take more (Linux reports

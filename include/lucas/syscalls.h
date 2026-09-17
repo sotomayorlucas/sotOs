@@ -74,6 +74,7 @@
 #define LX_SYS_exit_group    231
 #define LX_SYS_newfstatat    262
 #define LX_SYS_unlinkat      263
+#define LX_SYS_getdents      78    /* the pre-64 dirent layout · d_type is the LAST byte */
 #define LX_SYS_getdents64    217
 #define LX_SYS_prlimit64     302
 

@@ -39,7 +39,9 @@ int64_t lucas_sys_stat        (lucas_state_t *, uint64_t, uint64_t, uint64_t, ui
 int64_t lucas_sys_fstat       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_newfstatat  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getdents64  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_getdents    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_access      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_lstat       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_readlink    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_ioctl       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_rt_sigaction    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -191,6 +193,7 @@ int64_t lucas_sys_utime              (lucas_state_t *, uint64_t, uint64_t, uint6
 int64_t lucas_sys_utimes             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_futimesat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_faccessat          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_faccessat2         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_statx              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* Linux-ABI Tier 2 · modern-binary compatibility (handlers_abi.c) */
 int64_t lucas_sys_prctl              (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -347,9 +350,29 @@ static const unsigned int safe_noop[] = {
     LX_SYS_sched_yield, /* 24  · cooperative yield · returning 0 is valid */
     LX_SYS_mlock,       /* 149 · best-effort page lock · no swap in sotOs */
     LX_SYS_munlock,     /* 150 · inverse of mlock */
-    LX_SYS_fsync,       /* 74  · durability hint · sotfs persists per-write via WAL */
-    LX_SYS_fdatasync,   /* 75  · as fsync */
+    /* fsync/fdatasync are NOT in this table.  Ignoring the durability HINT is
+     * harmless — sotfs persists per-write through the WAL — but the call still
+     * takes a descriptor, and a no-op accepts a closed or never-opened one and
+     * reports success.  "This fd is not open" is not a performance detail.
+     * They get a real handler below that validates the fd and then does the
+     * nothing that is actually correct here.
+     * (gVisor: FsyncTest.CannotFsyncOnUnopenedFd.) */
 };
+
+/* fsync(fd) / fdatasync(fd) · validate, then no-op.
+ *
+ * sotfs commits every write through the WAL as it happens, so there is no
+ * deferred state to flush and returning 0 is the truthful answer for an open
+ * descriptor.  For one that is not open, the truthful answer is EBADF. */
+static int64_t sys_fsync(lucas_state_t *st,
+                         uint64_t fd, uint64_t a1, uint64_t a2,
+                         uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    if ((int64_t)fd < 0 || fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    lucas_fd_t *e = &st->fds[fd];
+    if (e->kind == LUCAS_FD_INVALID && !e->is_std) return -(int64_t)LX_EBADF;
+    return 0;
+}
 
 static int64_t sys_noop(lucas_state_t *st,
                         uint64_t a0, uint64_t a1, uint64_t a2,
@@ -374,10 +397,13 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_close:        return lucas_sys_close;
         case LX_SYS_lseek:        return lucas_sys_lseek;
         case LX_SYS_stat:         return lucas_sys_stat;
-        case LX_SYS_lstat:        return lucas_sys_stat;  /* L2: no symlinks · alias to stat */
+        case LX_SYS_lstat:        return lucas_sys_lstat;  /* does NOT follow the final link */
         case LX_SYS_fstat:        return lucas_sys_fstat;
         case LX_SYS_newfstatat:   return lucas_sys_newfstatat;
         case LX_SYS_unlinkat:     return lucas_sys_unlinkat;
+        case LX_SYS_fsync:
+        case LX_SYS_fdatasync:    return sys_fsync;
+        case LX_SYS_getdents:     return lucas_sys_getdents;
         case LX_SYS_getdents64:   return lucas_sys_getdents64;
         case LX_SYS_access:       return lucas_sys_access;
         case LX_SYS_readlink:     return lucas_sys_readlink;
@@ -544,7 +570,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_utimes:               return lucas_sys_utimes;
         case LX_SYS_futimesat:            return lucas_sys_futimesat;
         case LX_SYS_faccessat:            return lucas_sys_faccessat;
-        case LX_SYS_faccessat2:           return lucas_sys_faccessat;  /* same ABI */
+        case LX_SYS_faccessat2:           return lucas_sys_faccessat2;  /* +flags, and an unknown flag is EINVAL */
         case LX_SYS_statx:                return lucas_sys_statx;
         /* Linux-ABI Tier 2 · modern-binary compatibility (no clean fallback). */
         case LX_SYS_prctl:                return lucas_sys_prctl;

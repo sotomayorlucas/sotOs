@@ -57,6 +57,8 @@ struct lx_utsname {
 #define LX_ENOSPC        28
 #define LX_EROFS         30
 #define LX_ENOTEMPTY     39
+#define LX_ELOOP         40   /* too many symlink traversals (Linux gives up at 40) */
+#define LX_ENAMETOOLONG  36
 #define LX_ENODATA       61
 #define LX_EOPNOTSUPP    95
 
@@ -80,5 +82,12 @@ struct lx_termios {
 struct lx_winsize {
     uint16_t ws_row, ws_col, ws_xpixel, ws_ypixel;
 };
+
+/* Capability numbers (linux/capability.h) · the two that decide DAC.
+ * access(2) consults the PERMITTED set, open(2) the effective one — they are
+ * checked in different places, so both handlers_fs.c and backends_sotfs.c need
+ * these names. */
+#define LX_CAP_DAC_OVERRIDE     1
+#define LX_CAP_DAC_READ_SEARCH  2   /* read, and search on a directory */
 
 #endif /* SOTOS_LUCAS_LINUX_ABI_H */
