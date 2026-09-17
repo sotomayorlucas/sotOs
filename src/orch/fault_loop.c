@@ -188,6 +188,12 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
 
         seL4_Word badge = 0;
         sottrace_drain_to_serial();          /* gated: no-op unless g_trace_live */
+        /* INSTRUMENTATION · the invalid-capability invocation happens between a
+         * thread retiring and the next receive, and six diagnoses reached by
+         * reading code have been wrong.  Trace the caps this loop invokes. */
+        if (shared_ep == 0 || shared_ep == (seL4_CPtr)-1)
+            printf("[captrace] fault_loop/NBRecv(shared_ep) cap=0x%lx  <<< BAD\n",
+                   (unsigned long)shared_ep);
         seL4_MessageInfo_t info = seL4_NBRecv(shared_ep, &badge);
 
         if (badge == 0) {
@@ -235,6 +241,9 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * operator's Call returns instead of hanging (retry after the session). */
             if (g_orch_shell_ep != 0 && g_ssh_shell_active) {
                 seL4_Word op_badge = 0;
+                if (g_orch_shell_ep == (seL4_CPtr)-1)
+                    printf("[captrace] fault_loop/NBRecv(shell_ep) cap=0x%lx  <<< BAD\n",
+                           (unsigned long)g_orch_shell_ep);
                 seL4_MessageInfo_t op_info = seL4_NBRecv(g_orch_shell_ep, &op_badge);
                 if (op_badge != 0) {
                     seL4_Word op = seL4_MessageInfo_get_label(op_info);

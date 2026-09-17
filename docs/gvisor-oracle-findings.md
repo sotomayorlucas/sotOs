@@ -1916,3 +1916,47 @@ addr2line narrowing the invocation to a send_recv.
 The predicate stays as inert defence in depth with a corrected comment. The bug
 is open, and the next step is instrumentation at the invocation sites in the
 thread-exit path, not another reading of the code.
+
+## The invalid-capability bug: everything established, and a decision to stop
+
+Seven diagnoses, all wrong, every one reached by reading code and reasoning.
+Recording the state so the next attempt starts from evidence rather than from
+where I left off guessing.
+
+ESTABLISHED BY MEASUREMENT:
+
+* It fires immediately after the LAST child thread retires (`0 left`), in every
+  run that reaches case 537, and is the last output — orch wedges on the spot.
+* `addr2line` puts the faulting IP in `x64_sys_send_recv`, so it is an object
+  invocation or a Call, not the IPC receive loop. The stub is shared, so the IP
+  does not name the caller.
+* The four invocation sites in the retire path all use VALID caps — traced
+  immediately before use: `TCB_Suspend`, the procd announce, the futex `Send`,
+  and the parked-TCB `ReadRegisters`. Zero bad markers across 58 traces.
+* `client_tcb` and `cur_fault_tcb` are valid at the moment `exit_one` returns.
+* The fault loop's two endpoints (`shared_ep`, `g_orch_shell_ep`) are never 0
+  or -1.
+* The futex join wakes WORK: 8 successful `Send`s against 9 parks. (An earlier
+  claim here that they did not was wrong — it came from the absence of
+  `[futex] WAKE` lines, which only cover the SYSCALL path, not the retire path.)
+* After `0 left` there is no `Send` at all — the final retire wakes nobody.
+
+RULED OUT, each with evidence: futex reply-cap double-free (probe found zero
+collisions), uninitialised thread-table slots (memset at spawn and suspend-all),
+cslot exhaustion (never logged; peak ~2,000 of 65,536), the sel4utils RESERVED
+marker (`sel4utils_get_cap` maps it to 0 before returning), and
+`lucas_copy_to_client` on a discarded stack page (it checks `if (!frame)`).
+
+NOT ruled out: something between `exit_one`'s return and the next receive that
+is not one of the traced sites.
+
+WHY I AM STOPPING HERE. The rate is bad: seven wrong diagnoses, each costing a
+25–40 minute measurement, against 45 known divergences that are tractable and
+directly serve objective 1. The next step on this bug should be a DIFFERENTIAL
+experiment — disable the retire path's clear_tid write and wake, see whether the
+error moves — rather than an eighth reading of the code. That is one build and
+one probe, and it bisects a region instead of testing a guess.
+
+The pattern worth carrying forward: on this bug, every conclusion I reached by
+reading was wrong, and every conclusion I reached with an instrument held. The
+instruments were available from the first occurrence.

@@ -92,6 +92,19 @@ _Static_assert((sizeof(((lucas_state_t *)0)->futex_waiters) /
  * so it can be reused by REQUEUE (which wakes some waiters then moves
  * others to a different uaddr).  Returns 1 if a waiter was woken, 0
  * otherwise (slot already free). */
+/* INSTRUMENTATION · five diagnoses of the invalid-capability invocation have
+ * been wrong, every one of them reasoned from reading code.  seL4 reports the
+ * faulting instruction pointer but that resolves to the shared syscall stub, so
+ * it names the KIND of operation (an invocation) and not the site.
+ *
+ * This prints the capability every invocation in the retire path is about to
+ * use, immediately before using it.  Whichever line precedes
+ * "Invocation of invalid cap" in the next run is the answer, with no inference
+ * in between. */
+#define CAPTRACE(cap, site)                                                    \
+    printf("[captrace] %s cap=0x%lx%s\n", (site), (unsigned long)(cap),         \
+           ((cap) == 0 || (cap) == (seL4_CPtr)-1) ? "  <<< BAD" : "")
+
 static int futex_wake_slot(lucas_state_t *st, int i) {
     if (!st->futex_waiters[i].in_use) return 0;
 
@@ -137,6 +150,7 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
         seL4_CPtr ptcb = st->futex_waiters[i].parked_tcb;
         if (!ptcb) ptcb = waiter->client_tcb;   /* legacy entries / single-thread */
         seL4_UserContext regs;
+        CAPTRACE(ptcb, "futex_wake_slot/ReadRegisters(parked_tcb)");
         int rerr = seL4_TCB_ReadRegisters(ptcb, false, 0, 18, &regs);
         if (rerr == 0) {
             regs.rax = 0;
@@ -171,6 +185,7 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
     }
 
     /* Reply to unblock the waiter. */
+    CAPTRACE(cap, "futex_wake_slot/Send");
     seL4_Send(cap, seL4_MessageInfo_new(0, 0, 0, 0));
 
     /* Free the cslot we minted for SaveCaller. */
@@ -500,6 +515,7 @@ void lucas_walk_robust_list(lucas_state_t *st, uint64_t head_ptr,
  * and for the same reasons: walk the robust list while the thread still runs,
  * write 0 to clear_tid_ptr and wake the joiner blocked on it, suspend, announce
  * to procd, free the slot.  Returns 1 if a thread was retired. */
+
 int lucas_thread_exit_one(lucas_state_t *st, seL4_CPtr tcb) {
     if (!st || tcb == 0) return 0;
     for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
@@ -520,10 +536,12 @@ int lucas_thread_exit_one(lucas_state_t *st, seL4_CPtr tcb) {
             (void)lucas_futex_wake_bitset(st, ctp, 1, ~0u);
         }
 
+        CAPTRACE(tcb, "exit_one/TCB_Suspend");
         (void)seL4_TCB_Suspend(tcb);
 
         if (st->procd_slot != 0 && pd_tid != 0) {
             extern int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid);
+            CAPTRACE((seL4_CPtr)st->procd_slot, "exit_one/procd_thread_exit(slot)");
             (void)orch_procd_thread_exit(st->procd_slot, pd_tid);
         }
         st->thread_list[i].tcb              = 0;
@@ -533,6 +551,9 @@ int lucas_thread_exit_one(lucas_state_t *st, seL4_CPtr tcb) {
         if (st->n_threads > 0) st->n_threads--;
         printf("[lucas] thread exit · tcb=%lu retired · %d left (process stays alive)\n",
                (unsigned long)tcb, st->n_threads);
+        CAPTRACE(st->client_tcb,      "exit_one/RETURN client_tcb");
+        CAPTRACE(st->cur_fault_tcb,   "exit_one/RETURN cur_fault_tcb");
+        CAPTRACE(st->waiting_reply_cap, "exit_one/RETURN waiting_reply_cap");
         return 1;
     }
     return 0;
