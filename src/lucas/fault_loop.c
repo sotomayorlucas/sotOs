@@ -30,7 +30,7 @@ static int peek_client_qword(lucas_state_t *st, uintptr_t client_vaddr,
     uintptr_t page_base = client_vaddr & ~0xFFFUL;
     size_t off = (size_t)(client_vaddr - page_base);
     seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
-    if (!frame) return -1;
+    if (!lucas_is_real_frame(frame)) return -1;
     void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
                                          frame, seL4_PageBits);
     if (!local) return -1;

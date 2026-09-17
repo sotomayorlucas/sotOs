@@ -229,7 +229,7 @@ int lucas_elf_reload_data(lucas_state_t *st,
 
         for (uintptr_t pv = page_base; pv < seg_end; pv += 4096) {
             seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
-            if (!frame) {
+            if (!lucas_is_real_frame(frame)) {
                 printf("[execve] reload_data: no frame at 0x%lx\n",
                        (unsigned long)pv);
                 return -1;
@@ -340,7 +340,7 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
             }
 
             seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
-            if (!frame) {
+            if (!lucas_is_real_frame(frame)) {
                 printf("[lucas] dyn seg %u · no frame at 0x%lx\n",
                        i, (unsigned long)pv);
                 return -1;

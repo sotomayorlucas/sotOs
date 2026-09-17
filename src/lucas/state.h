@@ -84,6 +84,21 @@ typedef enum {
  * wine client comfortably; lucas_fd_t is ~1 KiB so the per-sotbox table grows
  * ~48 KiB (acceptable across the slot pool). */
 #define LUCAS_MAX_FDS         64
+/* sel4utils marks a page inside a reservation that has no frame behind it with
+ * RESERVED (UINTPTR_MAX), and an unmapped page with EMPTY (0).  vspace_get_cap
+ * returns either, so code that asks "is there a frame here?" by testing for
+ * zero alone treats the MARKER as a capability — and then maps it, recycles it,
+ * or hands it to a later allocation, at which point orch invokes it:
+ *
+ *   seL4 [handleInvocation]: Invocation of invalid cap #18446744073709551615
+ *
+ * That number IS UINTPTR_MAX.  One predicate, used everywhere the question is
+ * asked, so the two markers cannot be confused for a frame again. */
+static inline int lucas_is_real_frame(seL4_CPtr cap)
+{
+    return cap != 0 && cap != (seL4_CPtr)UINTPTR_MAX;
+}
+
 #define LUCAS_PATH_MAX        256
 /* Concurrent threads per sotbox · see thread_list[] below for why it is 64. */
 #define LUCAS_MAX_THREADS     64

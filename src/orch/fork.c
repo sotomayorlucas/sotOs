@@ -76,13 +76,16 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
                          uintptr_t page_vaddr, reservation_t *shared_res) {
     seL4_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
                                        (void *)page_vaddr);
-    if (!p_frame) return 0;  /* not mapped · skip silently */
+    /* RESERVED (UINTPTR_MAX) is a marker, not a frame · copying it into the
+     * child would hand the child a capability that is not one. */
+    if (!lucas_is_real_frame(p_frame)) return 0;  /* not mapped · skip silently */
 
     /* Already present in the child?  An earlier overlapping region copied it
      * (e.g. STACK ⊂ LIVE-STACK for a static-ELF fork whose live rsp sits near
      * stack_top).  Skip silently — re-reserving would fail noisily via the
      * library's ZF_LOGE("Range not available") AND our own log. */
-    if (vspace_get_cap(&child->client_vspace_abs, (void *)page_vaddr))
+    if (lucas_is_real_frame(vspace_get_cap(&child->client_vspace_abs,
+                                           (void *)page_vaddr)))
         return 0;
 
     /* Allocate + map a fresh frame in the child at the same vaddr.  Reuse the

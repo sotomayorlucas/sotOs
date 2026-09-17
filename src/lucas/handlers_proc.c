@@ -324,7 +324,7 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
         if (chunk > (to_copy - copied)) chunk = to_copy - copied;
 
         seL4_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
-        if (!frame_cap) {
+        if (!lucas_is_real_frame(frame_cap)) {
             printf("[lucas] uname: no frame at client vaddr 0x%lx\n",
                    (unsigned long)page_base);
             return -(int64_t)LX_EFAULT;
@@ -1766,7 +1766,11 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
     for (uintptr_t va = addr; va < end; va += 0x1000UL) {
         seL4_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs,
                                               (void *)va);
-        if (!frame_cap) {
+        /* A RESERVED marker is NOT a frame.  Testing only for zero let it fall
+         * past the commit branch below and be remapped as though it were one —
+         * which is how mprotect on a thread-stack reservation ended up invoking
+         * cap #18446744073709551615. */
+        if (!lucas_is_real_frame(frame_cap)) {
             /* Wine-prep · the page may lie in a logical address-space RESERVATION
              * (a large PROT_NONE mmap · see handlers_mem.c).  mprotect-to-
              * accessible commits a frame there (reserve-then-commit pattern);

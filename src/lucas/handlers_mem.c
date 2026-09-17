@@ -15,26 +15,6 @@
 #include <orch/arena.h>   /* SOTBOX_ARENA_CSLOTS · the per-sotbox frame budget */
 #include <stdint.h>       /* UINTPTR_MAX · sel4utils's RESERVED marker */
 
-/* Is `cap` a REAL frame capability, or one of sel4utils's bookkeeping markers?
- *
- * vspace_get_cap returns EMPTY (0) for an unmapped page and RESERVED
- * (UINTPTR_MAX) for one inside a reservation that has no frame behind it.  Code
- * that tests only for zero treats the RESERVED marker as a capability — and
- * then recycles it into the arena free list and hands it back to a later
- * allocation, at which point orch invokes it:
- *
- *   seL4 [handleInvocation]: Invocation of invalid cap #18446744073709551615
- *
- * That number IS UINTPTR_MAX.  The marker was being invoked as a capability.
- *
- * This was latent while munmap skipped reservation ranges wholesale; making it
- * reclaim committed reservation pages is what began handing RESERVED entries to
- * the reclaim, and MADV_DONTNEED — which operates on exactly such ranges — made
- * it reliable.  Every caller that asks "is there a frame here?" has to mean it. */
-static inline int lucas_is_real_frame(seL4_CPtr cap)
-{
-    return cap != 0 && cap != (seL4_CPtr)UINTPTR_MAX;
-}
 
 
 #include <sel4utils/mapping.h>
