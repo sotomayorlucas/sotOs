@@ -971,6 +971,12 @@ test-execve-resolve-unit:
 test-sotfs-session-route-unit:
     cc -I include src/test/sotfs_session_route_unit/sotfs_session_route_unit.c src/lucas/sotfs_session.c src/lucas/backends_union.c -o /tmp/ssr && /tmp/ssr
 
+# host unit · the WAL stays in its region, and a full log compacts instead of dying
+test-sotfs-wal-compact-unit:
+    cc -I include -o /tmp/swc src/test/sotfs_wal_compact_unit/sotfs_wal_compact_unit.c \
+        src/sotfs/wal.c src/sotfs/graph.c src/sotfs/rewrite.c src/sotfs/io.c \
+        src/sotfs/blkdev.c src/sotfs/crc64.c src/sotos/string.c && /tmp/swc
+
 # host unit · contained per-session symlink table (Tier-2 `ln -s` in /tmp)
 test-symlink-table-unit:
     cc -I include src/test/symlink_table_unit/symlink_table_unit.c src/lucas/symlink_table.c -o /tmp/slt && /tmp/slt

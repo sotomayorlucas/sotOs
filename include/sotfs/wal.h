@@ -11,6 +11,13 @@
                                       * (apt list filenames up to ~100 chars) un-truncated. */
 #define SOTFS_WAL_MAX_BLOB       512
 
+/* CREATE_FILE / MKDIR · parent_id sentinel meaning "name[] is a full path ·
+ * resolve the parent directory from it".  Inode ids are not stable across
+ * replay, which is why the WRITE record already carries a path; compacted
+ * records carry one for the same reason (see sotfs_wal_compact in wal.c).
+ * Records written with a real parent_id (>= 0) replay exactly as before. */
+#define SOTFS_WAL_PARENT_BY_PATH (-1)
+
 #define SOTFS_WAL_VERSION 2u  /* was 1 · α adds non-fs kinds */
 
 /* v2 outer header · prepended to every record on disk.
@@ -38,6 +45,7 @@ typedef enum {
     SOTFS_WAL_KIND_RENAME      = 5,
     SOTFS_WAL_KIND_WRITE       = 6,
     SOTFS_WAL_KIND_INSTALL       = 7,    /* sotFS-ζ canary installing */
+    SOTFS_WAL_KIND_LINK          = 8,    /* hard link · name=new path, name2=existing path */
 
     /* α · v2 non-FS kinds */
     SOTFS_WAL_KIND_PROCD_MUT      = 0x10,
@@ -146,6 +154,13 @@ int   sotfs_wal_replay_files(sotfs_graph_t *g);
 int   sotfs_wal_replay_apply(sotfs_graph_t *g);
 void  sotfs_wal_flush(void);
 
+/* Compaction needs the live graph, which lives in the lucas layer
+ * (backends_sotfs.c) rather than in this library.  The owner registers an
+ * accessor at init; without one the WAL simply keeps its old behaviour and
+ * reports ENOSPC when it fills. */
+void  sotfs_wal_set_graph_source(sotfs_graph_t *(*fn)(void));
+int   sotfs_wal_compact(void);
+
 /* α · v2 write cursor · used by per-subsystem writers (PR 3-4). */
 uint64_t sotfs_wal_cursor(void);
 uint64_t sotfs_wal_seq(void);    /* libsot · record seq counter (sotctl wal) */
@@ -178,6 +193,9 @@ void  sotfs_wal_log_rename     (uint64_t tx, int p_src,  const char *old_name,
                                               int p_dst,  const char *new_name);
 void  sotfs_wal_log_write      (uint64_t tx, int file_id, uint32_t offset,
                                   const void *buf, uint32_t len);
+/* Hard link · both paths are absolute, because a replay has to resolve them and
+ * inode ids do not survive one. */
+void  sotfs_wal_log_link       (uint64_t tx, const char *newpath, const char *oldpath);
 void  sotfs_wal_log_write_path (uint64_t tx, const char *path, uint32_t offset,
                                   const void *buf, uint32_t len);
 void  sotfs_wal_log_install      (uint64_t tx, const char *path,

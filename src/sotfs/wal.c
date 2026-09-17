@@ -106,9 +106,306 @@ void sotfs_wal_init(sotfs_storage_t *storage) {
            SOTFS_WAL_OFFSET, SOTFS_WAL_OFFSET);
 }
 
+/* The WAL owns [SOTFS_WAL_OFFSET, +SOTFS_WAL_REGION_BYTES) and not one byte
+ * more.  What sits immediately after it is the data heap's superblock, followed
+ * by the whole free bitmap and then the data blocks (see src/sotfs/blkdev.c) —
+ * so a cursor allowed to run past the end does not merely lose log records, it
+ * eats the filesystem's allocator state.  sotfs_wal_append used to bound itself
+ * by the ENTIRE image capacity and did exactly that: one long boot pushed the
+ * cursor 197,280 bytes past the region, through the superblock, all 8 KiB of
+ * bitmap and the first ~46 data blocks. */
+static inline uint64_t wal_region_end(void) {
+    return (uint64_t)SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
+}
+
+/* ── compaction ───────────────────────────────────────────────────────────
+ *
+ * The WAL is the durable form of the graph's metadata: boot replays it into an
+ * empty graph, and that is the only reason a file created last boot still
+ * exists.  It is also strictly append-only and never reclaimed, so it
+ * accumulates ACROSS boots — a create/unlink pair from a run three boots ago
+ * still costs its 848 bytes forever.  At ~4900 frames the region is full and
+ * from then on every mutation is logged into nothing.
+ *
+ * Compaction answers that the way a log-structured store has to: the log's only
+ * job is to reproduce the graph as it stands NOW, so it can be replaced by the
+ * shortest record sequence that does.  Everything created and then removed
+ * since the first boot collapses to nothing, which on a filesystem that is
+ * mostly temporary files is very nearly all of it.
+ *
+ * Two properties make this safe to do in place:
+ *   · the source is the live in-RAM graph, never the old log, so overwriting
+ *     the region from its start cannot lose input;
+ *   · directories are emitted before their children and file content only
+ *     after the whole tree, so any prefix that fits still replays into a
+ *     consistent tree.
+ * It refuses outright if the surviving node count could not fit, rather than
+ * truncating the tree it was asked to preserve. */
+static sotfs_graph_t *(*g_wal_graph_fn)(void);
+
+void sotfs_wal_set_graph_source(sotfs_graph_t *(*fn)(void)) { g_wal_graph_fn = fn; }
+
+/* Compaction mark · one byte per inode slot, 1 KiB of BSS.  File-static rather
+ * than on-stack: this runs on the syscall path, inside orch. */
+static uint8_t g_wal_emitted[SOTFS_MAX_INODES];
+
+/* The edge that names `id` in its parent.  0 if the node is detached. */
+static int wal_parent_of(const sotfs_graph_t *g, int id) {
+    for (int i = 0; i < SOTFS_MAX_EDGES; ++i)
+        if (g->edges[i].id != 0 && g->edges[i].child_id == id)
+            return g->edges[i].parent_id;
+    return 0;
+}
+
+/* Absolute path of `id`, built right-to-left from the naming edges.  Returns 0
+ * on success, -1 if the node is not reachable from the graph root or the path
+ * does not fit a record's name field (either way the caller drops it). */
+static int wal_path_of(const sotfs_graph_t *g, int id, char *out, size_t cap) {
+    if (cap < 2) return -1;
+    size_t end = cap - 1;
+    out[end] = '\0';
+    int cur = id;
+    for (int guard = 0; guard <= SOTFS_MAX_INODES; ++guard) {
+        if (cur == g->root_id) {
+            if (end == cap - 1) return -1;          /* the root has no path of its own */
+            size_t n = cap - end;
+            for (size_t i = 0; i < n; ++i) out[i] = out[end + i];
+            return 0;
+        }
+        int e = -1;
+        for (int i = 0; i < SOTFS_MAX_EDGES; ++i)
+            if (g->edges[i].id != 0 && g->edges[i].child_id == cur) { e = i; break; }
+        if (e < 0) return -1;
+        size_t nl = strnlen(g->edges[e].name, SOTFS_MAX_NAME);
+        if (nl + 1 > end) return -1;
+        end -= nl;
+        memcpy(out + end, g->edges[e].name, nl);
+        out[--end] = '/';
+        cur = g->edges[e].parent_id;
+    }
+    return -1;                                       /* cycle · refuse to loop */
+}
+
+/* prep_header lives further down with the public log_* writers. */
+static void prep_header(sotfs_wal_record_t *rec, uint16_t kind, uint64_t tx);
+
+/* Frame writer for compaction only · writes at an explicit cursor with no cap
+ * check against g_wal_cursor, because compaction rewinds the region. */
+static int wal_emit_raw(uint64_t *cursor, uint64_t end, uint64_t *seq,
+                        uint32_t kind, const void *payload, uint32_t plen) {
+    sotfs_wal_v2_header_t hdr;
+    hdr.seq   = *seq;
+    hdr.kind  = kind;
+    hdr.len   = (uint32_t)(sizeof(hdr) + plen);
+    hdr.crc64 = sotfs_crc64(payload, plen);
+    if (*cursor + hdr.len > end) return -28;
+    if (g_storage.ops->write_block(g_storage.backend_state,
+                                   *cursor, &hdr, sizeof(hdr)) < 0) return -5;
+    if (g_storage.ops->write_block(g_storage.backend_state,
+                                   *cursor + sizeof(hdr), payload, plen) < 0) return -5;
+    *cursor += hdr.len;
+    (*seq)++;
+    return 0;
+}
+
+int sotfs_wal_compact(void) {
+    if (!g_initialised || g_wal_graph_fn == NULL) return -1;
+    sotfs_graph_t *g = g_wal_graph_fn();
+    if (g == NULL || g->root_id <= 0) return -1;
+
+    const uint32_t frame = (uint32_t)(sizeof(sotfs_wal_v2_header_t) +
+                                      sizeof(sotfs_wal_record_t));
+    uint32_t live = 0, symlinks = 0;
+    for (int i = 0; i < SOTFS_MAX_INODES; ++i) {
+        const sotfs_inode_t *in = &g->inodes[i];
+        if (in->id == 0) continue;
+        if (in->kind == SOTFS_KIND_SYMLINK) { symlinks++; continue; }
+        if (in->kind == SOTFS_KIND_FILE || in->kind == SOTFS_KIND_DIR) live++;
+    }
+    /* Metadata has to fit with room for the end-of-log terminator, or the
+     * compaction would trade a full log for an incomplete tree. */
+    if ((uint64_t)live * frame + sizeof(sotfs_wal_v2_header_t) >
+        (uint64_t)SOTFS_WAL_REGION_BYTES) {
+        printf("[wal] compaction declined · %u live nodes need %lu KiB > %u KiB region\n",
+               live, (unsigned long)(((uint64_t)live * frame) >> 10),
+               SOTFS_WAL_REGION_BYTES >> 10);
+        return -1;
+    }
+
+    const uint64_t end    = wal_region_end();
+    const uint64_t before = g_wal_cursor;
+    uint64_t cur = SOTFS_WAL_OFFSET;
+    uint64_t seq = 1;
+    uint32_t dirs = 0, files = 0, content = 0, links = 0, dropped = 0;
+    int truncated = 0;
+
+    memset(g_wal_emitted, 0, sizeof(g_wal_emitted));
+    g_wal_emitted[g->root_id - 1] = 1;   /* graph_init creates the root itself */
+
+    /* Tree first · repeated sweeps, each emitting every node whose parent is
+     * already out, until a sweep makes no progress.  That orders parents before
+     * children without needing a recursive walk (and without a stack). */
+    for (;;) {
+        int progress = 0;
+        for (int i = 0; i < SOTFS_MAX_INODES; ++i) {
+            const sotfs_inode_t *in = &g->inodes[i];
+            if (in->id == 0 || g_wal_emitted[i]) continue;
+            if (in->kind != SOTFS_KIND_FILE && in->kind != SOTFS_KIND_DIR) continue;
+            int par = wal_parent_of(g, in->id);
+            if (par <= 0 || par > SOTFS_MAX_INODES) continue;
+            if (!g_wal_emitted[par - 1]) continue;
+
+            char path[SOTFS_WAL_NAME_BYTES];
+            if (wal_path_of(g, in->id, path, sizeof(path)) != 0) {
+                /* Either the node is not reachable from the root, or its path
+                 * is longer than a record's name field.  Either way it cannot
+                 * be written down, so it will not come back after a reboot —
+                 * count it and say so.  A durability path that loses something
+                 * must not lose it quietly. */
+                g_wal_emitted[i] = 1;   /* stop re-trying it every sweep */
+                dropped++;
+                progress = 1;
+                continue;
+            }
+
+            sotfs_wal_record_t r;
+            prep_header(&r, (uint16_t)(in->kind == SOTFS_KIND_DIR
+                                         ? SOTFS_WAL_KIND_MKDIR
+                                         : SOTFS_WAL_KIND_CREATE_FILE), 0);
+            r.parent_id = SOTFS_WAL_PARENT_BY_PATH;
+            r.mode      = in->mode;
+            sotos_strlcpy(r.name, path, SOTFS_WAL_NAME_BYTES);
+            r.blob_len  = (uint32_t)strnlen(r.name, SOTFS_WAL_NAME_BYTES);
+            if (wal_emit_raw(&cur, end, &seq, r.kind, &r, sizeof(r)) != 0) {
+                truncated = 1;
+                goto commit;   /* prefix is still parent-ordered · see header */
+            }
+            g_wal_emitted[i] = 1;
+            if (in->kind == SOTFS_KIND_DIR) dirs++; else files++;
+            progress = 1;
+        }
+        if (!progress) break;
+    }
+
+    /* Hard links · the tree pass names each inode through the FIRST edge that
+     * points at it, so any further edge onto the same inode is a second name
+     * that would otherwise be lost.  Emit those as LINK records, which also
+     * keeps nlink right after a replay. */
+    for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
+        const sotfs_edge_t *e = &g->edges[i];
+        if (e->id == 0 || e->child_id <= 0 || e->child_id > SOTFS_MAX_INODES) continue;
+        if (!g_wal_emitted[e->child_id - 1]) continue;
+        if (g->inodes[e->child_id - 1].kind != SOTFS_KIND_FILE) continue;
+        /* Is this the edge the tree pass used?  wal_parent_of/wal_path_of both
+         * take the first match, so compare against that one. */
+        int first = -1;
+        for (int j = 0; j < SOTFS_MAX_EDGES; ++j)
+            if (g->edges[j].id != 0 && g->edges[j].child_id == e->child_id) { first = j; break; }
+        if (first == i) continue;
+
+        char canonical[SOTFS_WAL_NAME_BYTES], parent_path[SOTFS_WAL_NAME_BYTES];
+        char linkpath[SOTFS_WAL_NAME_BYTES];
+        if (wal_path_of(g, e->child_id, canonical, sizeof(canonical)) != 0) continue;
+        if (e->parent_id == g->root_id) {
+            parent_path[0] = '\0';
+        } else if (wal_path_of(g, e->parent_id, parent_path, sizeof(parent_path)) != 0) {
+            continue;
+        }
+        size_t pl = strnlen(parent_path, sizeof(parent_path));
+        size_t nl = strnlen(e->name, SOTFS_MAX_NAME);
+        if (pl + 1 + nl >= sizeof(linkpath)) continue;
+        memcpy(linkpath, parent_path, pl);
+        linkpath[pl] = '/';
+        memcpy(linkpath + pl + 1, e->name, nl);
+        linkpath[pl + 1 + nl] = '\0';
+
+        sotfs_wal_record_t r;
+        prep_header(&r, SOTFS_WAL_KIND_LINK, 0);
+        r.parent_id = SOTFS_WAL_PARENT_BY_PATH;
+        sotos_strlcpy(r.name,  linkpath,  SOTFS_WAL_NAME_BYTES);
+        sotos_strlcpy(r.name2, canonical, SOTFS_WAL_NAME_BYTES);
+        if (wal_emit_raw(&cur, end, &seq, SOTFS_WAL_KIND_LINK, &r, sizeof(r)) != 0) {
+            truncated = 1;
+            goto commit;
+        }
+        links++;
+    }
+
+    /* Content second · a WRITE record carries at most SOTFS_WAL_MAX_BLOB bytes,
+     * so a file costs one frame per 512 bytes.  Content is what gets dropped if
+     * the region runs short, never the tree. */
+    for (int i = 0; i < SOTFS_MAX_INODES; ++i) {
+        const sotfs_inode_t *in = &g->inodes[i];
+        if (in->id == 0 || !g_wal_emitted[i]) continue;
+        if (in->kind != SOTFS_KIND_FILE || in->size == 0) continue;
+        char path[SOTFS_WAL_NAME_BYTES];
+        if (wal_path_of(g, in->id, path, sizeof(path)) != 0) continue;
+        for (uint32_t off = 0; off < in->size; off += SOTFS_WAL_MAX_BLOB) {
+            uint32_t n = in->size - off;
+            if (n > SOTFS_WAL_MAX_BLOB) n = SOTFS_WAL_MAX_BLOB;
+            sotfs_wal_record_t r;
+            prep_header(&r, SOTFS_WAL_KIND_WRITE, 0);
+            r.target_id = 0;              /* path-keyed · ids move across replay */
+            r.offset    = off;
+            r.blob_len  = n;
+            if (sotfs_file_read(g, in->id, off, r.blob, n) < 0) break;
+            sotos_strlcpy(r.name, path, SOTFS_WAL_NAME_BYTES);
+            if (wal_emit_raw(&cur, end, &seq, SOTFS_WAL_KIND_WRITE, &r, sizeof(r)) != 0) {
+                truncated = 1;
+                goto commit;
+            }
+            content++;
+        }
+    }
+
+commit:
+    /* Erase the tail the old log occupied.  A single zero header is NOT enough:
+     * it stops replay only until the next append overwrites it, and the frame
+     * after THAT one is a stale pre-compaction record with a valid seq and a
+     * valid CRC.  Replay would walk straight into it and resurrect every file
+     * the compaction had just collapsed away — measured as 4945 records
+     * replayed where 7 were live.  The invariant the log has always relied on
+     * is that the bytes past the cursor are zero; compaction has to restore it,
+     * not just mark the boundary. */
+    {
+        static const uint8_t zeros[4096];
+        uint64_t dirty_end = before > end ? end : before;
+        uint64_t z = cur;
+        while (z < dirty_end) {
+            uint64_t n = dirty_end - z;
+            if (n > sizeof(zeros)) n = sizeof(zeros);
+            if (g_storage.ops->write_block(g_storage.backend_state,
+                                           z, zeros, (size_t)n) < 0) break;
+            z += n;
+        }
+        /* Always leave at least one zeroed header at the cursor, even when the
+         * old log somehow ended before the new one. */
+        if (z <= cur && cur + sizeof(sotfs_wal_v2_header_t) <= end)
+            g_storage.ops->write_block(g_storage.backend_state, cur, zeros,
+                                       sizeof(sotfs_wal_v2_header_t));
+    }
+    g_wal_cursor = cur;
+    g_wal_seq    = seq;
+    g_records_since_checkpoint = 0;
+    if (g_storage.ops->flush) g_storage.ops->flush(g_storage.backend_state);
+
+    printf("[wal] compacted · %lu KiB -> %lu KiB · %u dirs · %u files · "
+           "%u hard link(s) · %u content frame(s)%s%s\n",
+           (unsigned long)((before - SOTFS_WAL_OFFSET) >> 10),
+           (unsigned long)((cur - SOTFS_WAL_OFFSET) >> 10),
+           dirs, files, links, content,
+           truncated ? " · CONTENT TRUNCATED (region full)" : "",
+           symlinks ? " · symlinks are not a replay kind and were dropped" : "");
+    if (dropped)
+        printf("[wal] compaction DROPPED %u node(s) · unreachable from the root, "
+               "or a path longer than %u bytes · they will not survive a reboot\n",
+               dropped, (unsigned)SOTFS_WAL_NAME_BYTES);
+    return 0;
+}
+
 int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     if (!g_initialised) return -22;
-    uint64_t cap = g_storage.ops->capacity_bytes(g_storage.backend_state);
+    uint64_t cap = wal_region_end();
 
     /* v2 framing · prepend a 24 B outer header carrying seq + kind + len + crc64.
      * Stamp seq with g_wal_seq but DO NOT bump until after the cap check + writes
@@ -120,6 +417,21 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     hdr.crc64 = sotfs_crc64(rec, sizeof(*rec));
 
     if (g_wal_cursor + hdr.len > cap) {
+        /* Full is not the end of the log's life · rewrite it from the live
+         * graph and take the room back.  Only if that fails (or does not free
+         * enough) is this an ENOSPC.
+         *
+         * The mutation this record describes has ALREADY been applied to the
+         * graph (the lucas layer rewrites first, then logs), so compaction
+         * captures it and the record below is then appended a second time.
+         * Replaying both is harmless: a duplicate create returns EEXIST, a
+         * duplicate link returns EEXIST, and an unlink of a name that is
+         * already gone returns ENOENT — apply_record counts only successes and
+         * ignores the rest, which is the same tolerance duplicate tx_ids have
+         * always needed. */
+        if (sotfs_wal_compact() == 0 && g_wal_cursor + hdr.len <= cap) {
+            hdr.seq = g_wal_seq;   /* compaction restarted the sequence */
+        } else {
         printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu\n",
                (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap);
         /* α · PR 9 · audit event · operator triages WAL exhaustion
@@ -127,6 +439,7 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
          * sees the wrap point. */
         sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, g_wal_cursor);
         return -28;
+        }
     }
 
     int rc = g_storage.ops->write_block(g_storage.backend_state,
@@ -144,13 +457,43 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
     return 0;
 }
 
+/* "/a/b/c" -> the resolved inode of "/a/b", with *leaf pointed at "c".
+ * Returns 0 when the parent is absent, so the caller drops the record instead
+ * of attaching the node to the wrong directory. */
+static int wal_split_parent(const sotfs_graph_t *g, const char *path,
+                            const char **leaf, char *pbuf, size_t pcap) {
+    const char *slash = NULL;
+    for (const char *p = path; *p; ++p) if (*p == '/') slash = p;
+    if (slash == NULL) return 0;
+    *leaf = slash + 1;
+    if (**leaf == '\0') return 0;
+    size_t plen = (size_t)(slash - path);
+    if (plen == 0) return g->root_id;          /* "/leaf" */
+    if (plen >= pcap) return 0;
+    memcpy(pbuf, path, plen);
+    pbuf[plen] = '\0';
+    return sotfs_resolve_path(g, pbuf);
+}
+
 /* δ-1: replay is not idempotent · dup tx_ids may produce -EEXIST · ignored */
 static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
+    /* Compacted CREATE_FILE/MKDIR records are path-keyed (parent_id ==
+     * SOTFS_WAL_PARENT_BY_PATH) for the same reason WRITE is: inode ids are not
+     * stable across replay.  Records with a real parent_id are untouched. */
+    const char *name = rec->name;
+    int parent = rec->parent_id;
+    char pbuf[SOTFS_WAL_NAME_BYTES];
+    if (parent == SOTFS_WAL_PARENT_BY_PATH &&
+        (rec->kind == SOTFS_WAL_KIND_CREATE_FILE || rec->kind == SOTFS_WAL_KIND_MKDIR)) {
+        parent = wal_split_parent(g, rec->name, &name, pbuf, sizeof(pbuf));
+        if (parent <= 0) return -2;            /* ENOENT · parent record is gone */
+    }
+
     switch (rec->kind) {
     case SOTFS_WAL_KIND_CREATE_FILE:
-        return sotfs_rewrite_create_file(g, rec->parent_id, rec->name, rec->mode);
+        return sotfs_rewrite_create_file(g, parent, name, rec->mode);
     case SOTFS_WAL_KIND_MKDIR:
-        return sotfs_rewrite_mkdir(g, rec->parent_id, rec->name, rec->mode);
+        return sotfs_rewrite_mkdir(g, parent, name, rec->mode);
     case SOTFS_WAL_KIND_UNLINK:
         return sotfs_rewrite_unlink(g, rec->parent_id, rec->name);
     case SOTFS_WAL_KIND_RMDIR:
@@ -172,6 +515,16 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
         }
         return sotfs_file_write(g, rec->target_id, rec->offset,
                                    rec->blob, rec->blob_len);
+    case SOTFS_WAL_KIND_LINK: {
+        /* Both names are full paths: the new link and the existing one. */
+        int target = sotfs_resolve_path(g, rec->name2);
+        if (target == 0) return -2;               /* ENOENT · target record gone */
+        const char *leaf = rec->name;
+        char lbuf[SOTFS_WAL_NAME_BYTES];
+        int p = wal_split_parent(g, rec->name, &leaf, lbuf, sizeof(lbuf));
+        if (p <= 0) return -2;
+        return sotfs_rewrite_link(g, p, leaf, target);
+    }
     case SOTFS_WAL_KIND_INSTALL: {
         /* Install = create + write atomically.  Path stored in rec->name is
          * a full path under root (Phase 1 · /<leaf>).  Strip leading '/'. */
@@ -262,6 +615,7 @@ static const char *wal_kind_name(uint32_t kind) {
     case SOTFS_WAL_KIND_RENAME:      return "RENAME";
     case SOTFS_WAL_KIND_WRITE:       return "WRITE";
     case SOTFS_WAL_KIND_INSTALL:     return "INSTALL";
+    case SOTFS_WAL_KIND_LINK:        return "LINK";
     case SOTFS_WAL_KIND_PROCD_MUT:   return "PROCD_MUT";
     case SOTFS_WAL_KIND_ANOMALY_EV:  return "ANOMALY";
     case SOTFS_WAL_KIND_SOTNET_SYNTH:return "SYNTH_NET";
@@ -451,6 +805,17 @@ void sotfs_wal_log_write_path(uint64_t tx, const char *path, uint32_t offset,
            (unsigned long)tx, path ? path : "?", offset, len);
 }
 
+void sotfs_wal_log_link(uint64_t tx, const char *newpath, const char *oldpath) {
+    sotfs_wal_record_t r;
+    prep_header(&r, SOTFS_WAL_KIND_LINK, tx);
+    r.parent_id = SOTFS_WAL_PARENT_BY_PATH;
+    sotos_strlcpy(r.name,  newpath, SOTFS_WAL_NAME_BYTES);
+    sotos_strlcpy(r.name2, oldpath, SOTFS_WAL_NAME_BYTES);
+    sotfs_wal_append(&r);
+    printf("[wal] tx=%lu kind=link %s -> %s\n",
+           (unsigned long)tx, r.name, r.name2);
+}
+
 void sotfs_wal_log_install(uint64_t tx, const char *path,
                           const void *content, uint32_t len) {
     sotfs_wal_record_t r;
@@ -491,12 +856,16 @@ static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
     hdr.crc64 = sotfs_crc64(p, len);
 
     if (g_wal_cursor + hdr.len > cap) {
+        if (sotfs_wal_compact() == 0 && g_wal_cursor + hdr.len <= cap) {
+            hdr.seq = g_wal_seq;
+        } else {
         printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu kind=0x%x\n",
                (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap, kind);
         /* α · PR 9 · same audit event as the FS-record path · operator
          * sees the wrap regardless of which writer hit the cap first. */
         sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, g_wal_cursor);
         return -28; /* ENOSPC */
+        }
     }
 
     int rc = g_storage.ops->write_block(g_storage.backend_state,
