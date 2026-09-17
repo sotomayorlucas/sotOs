@@ -22,7 +22,21 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
-FILTER="${1:-LseekTest.*:Pread64Test.*:Pwrite64Test.*:ChmodTest.*}"
+# Default: the WHOLE suite.  It used to name four test suites, from when the
+# oracle held one; with 44 suites in the binary a narrow default silently
+# measures a corner and reports it as if it were the score.
+FILTER="${1:-*}"
+
+# Default exclusions, published by the build from src/test/gvisor-syscalls/SKIP.
+# Only tests that HANG belong there — a hang yields no verdict on either side
+# and takes every later case with it, so it destroys the measurement rather than
+# failing it.  Appended as a gtest negative filter; set SOTOS_ORACLE_NOSKIP=1 to
+# run them anyway.
+SKIPFILE=build/gvisor-syscalls.skip
+if [ -s "$SKIPFILE" ]; then
+    echo "[oracle] default exclusions are COMPILED INTO the binary (src/test/gvisor-syscalls/SKIP):"
+    tr ':' '\n' < "$SKIPFILE" | sed 's/^/           /'
+fi
 BUDGET="${SOTOS_ORACLE_BUDGET:-420}"
 SLOG=/tmp/sotos-oracle-serial.log
 HOSTLOG=/tmp/sotos-oracle-host.log
@@ -60,8 +74,56 @@ PY
 }
 
 # ---- reference leg · the identical ELF on this Linux host ----------------
-echo "[oracle] host reference · $ORACLE --gtest_filter=$FILTER"
-timeout 300 "./$ORACLE" --gtest_filter="$FILTER" > "$HOSTLOG" 2>&1
+#
+# The host leg is deterministic for a given binary and filter, so re-running it
+# on every invocation buys nothing and costs a second full gtest process
+# resident alongside the 4 GiB guest.  On a memory-tight host that peak is what
+# gets the run OOM-killed — twice here, once before QEMU had even started.
+#
+# SOTOS_ORACLE_REUSE_HOST=1 reuses an existing reference log, but only when it
+# passes THREE checks: newer than the oracle binary, same filter, and COMPLETE.
+#
+# The completeness check is the one that matters and the one I left out first.
+# A stale reference silently turns "sotOs regressed" into "sotOs is fine" — and
+# the first version of this guard tested staleness and the filter but not
+# whether the log had actually finished being written.  The very OOM kill that
+# motivated the reuse had left a half-written log behind: 2222 lines, ending
+# mid-test with no verdict.  It was newer than the binary and carried the right
+# filter, so it was accepted, and the run that used it compared against 571 host
+# results instead of ~700 and reported a score nobody could trust.
+#
+# gtest's final "[==========] N tests from M test suites ran." line is the only
+# thing that distinguishes a finished run from a killed one, so that is what the
+# guard requires.  A log that fails any check is regenerated, not patched up.
+# The reference log path is FILTER-SPECIFIC.  It used to be one fixed path, so
+# two gates running at once — a full-suite measurement and a narrow probe, say —
+# shared it: the probe regenerated the reference for ITS filter, and the full run
+# then diffed against it and reported a number computed from 42 host cases
+# instead of 786.  The completeness guard below does not catch that, because the
+# clobbered log is perfectly complete; it is just complete for a different
+# question.  Giving each filter its own file removes the collision entirely.
+HOSTLOG="${HOSTLOG%.log}.$(printf '%s' "$FILTER" | cksum | cut -d' ' -f1).log"
+HOSTSTAMP="$HOSTLOG.filter"
+host_log_complete(){ LC_ALL=C grep -qE '^\[=+\] [0-9]+ tests? from [0-9]+ test (suite|case)s? ran\.' "$1"; }
+if [ "${SOTOS_ORACLE_REUSE_HOST:-0}" = "1" ] && [ -s "$HOSTLOG" ] \
+   && [ "$HOSTLOG" -nt "$ORACLE" ] \
+   && [ -f "$HOSTSTAMP" ] && [ "$(cat "$HOSTSTAMP")" = "$FILTER" ] \
+   && host_log_complete "$HOSTLOG"; then
+  echo "[oracle] host reference · REUSED $HOSTLOG (complete, newer than the binary, same filter)"
+else
+  if [ "${SOTOS_ORACLE_REUSE_HOST:-0}" = "1" ] && [ -s "$HOSTLOG" ] && ! host_log_complete "$HOSTLOG"; then
+    echo "[oracle] host reference · existing log is INCOMPLETE (killed mid-run) · regenerating"
+  fi
+  echo "[oracle] host reference · $ORACLE --gtest_filter=$FILTER"
+  rm -f "$HOSTSTAMP"
+  timeout 300 "./$ORACLE" --gtest_filter="$FILTER" > "$HOSTLOG" 2>&1
+  if host_log_complete "$HOSTLOG"; then
+    printf '%s' "$FILTER" > "$HOSTSTAMP"
+  else
+    echo "[oracle] FAIL · the host reference run did not complete · refusing to compare against a partial reference"
+    exit 1
+  fi
+fi
 echo "[oracle] host: $(LC_ALL=C grep -ac '^\[       OK \]' "$HOSTLOG") ok · $(LC_ALL=C grep -acE '^\[  FAILED  \] [A-Za-z]' "$HOSTLOG") failed"
 
 # ---- sotOs leg ----------------------------------------------------------
@@ -130,19 +192,43 @@ def cases(path, strip_guest=False):
             # "\u2502guest:1\u2502 [  FAILED  ] ...".  Matching '|' finds nothing and
             # every case silently reads as "sotOs never reported it".
             line = re.sub(r'^.*?[|\u2502]guest:\d+[|\u2502]\s?', '', line)
-        m = re.match(r'\[\s+(OK|FAILED)\s+\]\s+(\S+)', line)
+        # SKIPPED is a THIRD outcome, not a missing one.  A case that calls
+        # GTEST_SKIP (say, because uname reports a kernel older than the feature
+        # it tests) was answered, just not compared — reporting it as "sotOs
+        # never reported it" reads like a failure and hides the real reason.
+        m = re.match(r'\[\s+(OK|FAILED|SKIPPED)\s+\]\s+(\S+)', line)
         if m and '.' in m.group(2):
-            out.setdefault(m.group(2), m.group(1))
+            # A FAILED parametrized case prints
+            #   [  FAILED  ] Suite/Param.Case/0, where GetParam() = "..."
+            # so the name carries a trailing comma the passing form does not.
+            # Left in, the two sides never match and the case reads as one
+            # sotOs never reported — which is how two real FAILUREs were filed
+            # under "absent".
+            out.setdefault(m.group(2).rstrip(','), m.group(1))
     return out
 sot  = cases(sys.argv[1], strip_guest=True)
 host = cases(sys.argv[2])
 if not sot:
     print("INFO · no per-case results parsed from the sotOs serial"); sys.exit(0)
-both = sorted(set(host) & set(sot))
+skipped = sorted(c for c in sot if sot[c] == 'SKIPPED')
+# A case either side skipped is not comparable.
+both = sorted(c for c in (set(host) & set(sot))
+              if sot[c] != 'SKIPPED' and host[c] != 'SKIPPED')
 div  = [c for c in both if host[c] != sot[c]]
-miss = sorted(set(host) - set(sot))
-print("INFO · %d case(s) comparable · %d agree · %d diverge · %d never reported by sotOs"
-      % (len(both), len(both) - len(div), len(div), len(miss)))
+miss = sorted(c for c in (set(host) - set(sot)) if host[c] != 'SKIPPED')
+# "Agree" is not one thing.  Both-pass is evidence sotOs got it right;
+# both-FAIL only means the host could not serve as a reference either (this
+# machine is not root, not Bazel, not the filesystem gVisor assumes), and
+# counting those as wins would inflate the score with cases nobody checked.
+agree_ok   = [c for c in both if host[c] == sot[c] == 'OK']
+agree_fail = [c for c in both if host[c] == sot[c] == 'FAILED']
+print("INFO · %d comparable · %d BOTH PASS · %d diverge · %d both fail "
+      "(host is no reference there) · %d skipped in sotOs · %d never reported by sotOs"
+      % (len(both), len(agree_ok), len(div), len(agree_fail), len(skipped), len(miss)))
+for c in skipped[:8]:
+    print("SKIPPED · %-52s host=%s sotOs=skipped by the test itself" % (c, host.get(c, '-')))
+if len(skipped) > 8:
+    print("SKIPPED · … and %d more" % (len(skipped) - 8))
 for c in div:
     print("DIVERGE · %-52s host=%-6s sotOs=%s" % (c, host[c], sot[c]))
 for c in miss[:15]:

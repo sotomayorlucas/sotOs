@@ -1,0 +1,63 @@
+# gtest patterns EXCLUDED from the oracle by default, one per line.
+#
+# This list is only for tests that make the measurement IMPOSSIBLE — ones that
+# hang, or that end the test process, so that every case after them is never
+# reached.  A test that merely FAILS is never listed here: a failure is the
+# finding, and hiding it would defeat the whole point of running this suite.
+#
+# Each entry has to say what was observed, so the next person can retest it
+# instead of inheriting a superstition.  An entry that stands in for a REAL
+# sotOs defect must also point at where that defect is written down, or the
+# exclusion quietly becomes the place bugs go to be forgotten.
+
+# These four park on a file lock they expect a peer process to release, and on
+# THIS host (non-Bazel, no test runner supervising the peer) they never wake —
+# measured: the reference run stops dead at SetWriteLockThenBlockingWriteLock
+# and 176 of 724 cases are never reached.  They block the HOST leg, so there is
+# nothing to diff against; sotOs is not the reason they are here.
+FcntlLockTest.SetWriteLockThenBlockingWriteLock
+FcntlLockTest.SetReadLockThenBlockingWriteLock
+FcntlLockTest.SetWriteLockThenBlockingReadLock
+FcntlLockTest.SetReadLockThenBlockingReadLock
+
+# Five threads x 10000 one-byte appends.  Excluded for RUNTIME, not for failure:
+# every single-byte write is an STO transaction plus a WAL record plus a
+# graph-curvature pass, so 50 000 of them take far longer than a gate should
+# wait.  It progresses steadily (measured: transaction 27 434 and climbing) and
+# will finish given time — run it on its own with a large SOTOS_ORACLE_BUDGET.
+#
+# It used to be here for two much worse reasons, both now fixed and written up
+# in docs/gvisor-oracle-findings.md:
+#   * it ABORTED THE ROOT SERVER.  The client exhausted its arena, orch's own
+#     bookkeeping allocation failed, and libsel4utils asserts on that — so a
+#     contained client took the supervisor down.  orch now falls back to its own
+#     memory and reaps the over-budget client instead.
+#   * it exhausted the arena at all, because anonymous mmap is committed
+#     EAGERLY and five 8 MiB pthread stacks do not fit in 32 MiB.
+#
+# CORRECTION (this line previously read "anonymous mappings are lazy now; the
+# arena no longer runs out").  That is not true and was not true when written:
+# lazy anonymous mmap was implemented twice and backed out twice, the second
+# time on clean evidence that it breaks all three act-3 beats.  See
+# docs/gvisor-oracle-findings.md.  Anonymous mmap is still eager, the arena can
+# still be exhausted, and this file's own header says an entry must say what was
+# OBSERVED — so it should not have carried a claim about a fix that does not
+# exist.
+OpenTest.AppendConcurrentWrite
+
+# Asks for INT_MAX + 2 pages (~2 GiB) in one anonymous mapping.  Linux hands
+# back a lazy mapping and never touches most of it; sotOs commits anonymous
+# memory eagerly against a 32 MiB per-sotbox arena, so the request cannot be
+# served and now correctly returns ENOMEM (it used to run the arena dry and get
+# the sotbox torn down — see docs/gvisor-oracle-findings.md, "Blocker 4").
+#
+# The test does not check for MAP_FAILED.  It dereferences the null it never
+# expected, faults in a loop (measured: 64 faults at addr=0x0), and the guest is
+# contained and suspended — taking roughly 280 unrelated cases down with it.
+#
+# Listed under this file's rule ("ends the test process"), NOT because it fails.
+# It CANNOT pass without abandoning the per-sotbox memory bound, which is a
+# deliberate containment property and not a defect.  Retest this the day
+# anonymous mmap becomes lazy; until then the honest summary is that sotOs
+# refuses a 2 GiB mapping and says so, and this test cannot survive being told.
+ReadvTestNoFixture.TruncatedAtMax

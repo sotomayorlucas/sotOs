@@ -13,6 +13,19 @@
 #   socket*/tcp*/udp*   need the socket_util layer and a working netstack
 #   clone/fork/exec*    spawn children; triage the single-process layer first
 #   *_test_util-heavy   pull in cgroup/fuse/io_uring helpers that need Bazel
+# --- core file-system surface -------------------------------------------
+access
+open
+stat
+getdents
+link
+symlink
+rename
+mkdir
+unlink
+write
+fsync
+statfs
 lseek
 pread64
 pwrite64

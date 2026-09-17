@@ -116,6 +116,8 @@ fi
 # --start-group: absl ships ~90 archives with cycles between them, so a single
 # pass leaves CityHash32/uint128 undefined.
 mkdir -p "$(dirname "$OUT")"
+SKIPS_BAKED=$(grep -vE '^[[:space:]]*(#|$)' "$HERE/SKIP" 2>/dev/null | tr '\n' ':' | sed 's/:$//')
+printf '#define SOTOS_ORACLE_DEFAULT_SKIP "%s"\n' "$SKIPS_BAKED" > "$HERE/skip_default.h"
 log "compiling → $OUT (static)…"
 g++ -std=c++17 -O1 -w -static \
     -I"$GVISOR" -I"$DEPS/gtest/include" -I"$DEPS/absl/include" \
@@ -126,3 +128,19 @@ g++ -std=c++17 -O1 -w -static \
     -lpthread
 strip "$OUT" 2>/dev/null || true
 log "built $(stat -c%s "$OUT") bytes · $("$OUT" --gtest_list_tests 2>/dev/null | grep -c '^  ') cases"
+
+# Publish the default exclusion as a filter fragment (informational, for the
+# gate's log) AND compile it INTO the binary.
+#
+# Baked in on purpose.  Passing it as --gtest_filter meant typing a 220-char
+# line into the operator console, and the console input path truncates at ~117
+# characters WITHOUT saying so: the guest received half the list, ran the very
+# test the list exists to exclude, and the run died at case 56 of 720 while the
+# gate reported the filter it had sent.  An exclusion that only works when the
+# invocation is short enough is not an exclusion.  The list belongs to the
+# oracle, so it travels with it.
+SKIPS=$(grep -vE '^[[:space:]]*(#|$)' "$HERE/SKIP" 2>/dev/null | tr '\n' ':' | sed 's/:$//')
+printf '%s' "$SKIPS" > "$(dirname "$OUT")/gvisor-syscalls.skip"
+if [ -n "$SKIPS" ]; then
+    log "default exclusions: $(grep -cvE '^[[:space:]]*(#|$)' "$HERE/SKIP") pattern(s) - see $HERE/SKIP"
+fi
