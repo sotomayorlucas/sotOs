@@ -145,7 +145,65 @@ sotfs_rewrite_mkdir(sotfs_graph_t *g, int parent_id,
         return SOTFS_ERR_NOSPACE;
     }
 
+    /* A directory's link count is 2 (itself and its own ".") plus one for each
+     * subdirectory's "..".  The new child's ".." names the parent, so the
+     * parent gains a link.  Without this every directory reported 2 forever,
+     * and the standard "does this directory have subdirectories" shortcut —
+     * nlink > 2, used by find(1) and by du — was answered "no" for all of them. */
+    if (parent_slot >= 0) g->inodes[parent_slot].nlink++;
+
     return dir_id;  /* positive: new inode id */
+}
+
+/* ── sotfs_rewrite_link ──────────────────────────────────────────────── */
+
+/* DPO: link(p, name, f)
+ *   L = { p: Inode(kind=dir), f: Inode(kind != dir) }
+ *   K = { p, f }
+ *   R = { p, f, e: child(p, name, f) }      (only the edge is added)
+ *   NAC: no edge child(p, name, *) may exist.
+ *
+ * A hard link in a graph filesystem is just a second naming edge onto the same
+ * inode, which is why unlink has always decremented nlink rather than freeing
+ * outright — the accounting was already here, only the operation that makes it
+ * reachable was missing.  The lucas layer used to emulate link() with a full
+ * COPY of the file, so the two names had different inode numbers, different
+ * sizes after a write, and independent modes; anything that hard-links to
+ * observe identity (dpkg's atomic status update, git, and every st_ino
+ * comparison in a test suite) saw two unrelated files.
+ *
+ * Directories are refused with EPERM, as Linux does: the graph would stop being
+ * a tree and rmdir/path-walk would have no answer for the second parent. */
+int
+sotfs_rewrite_link(sotfs_graph_t *g, int parent_id, const char *name,
+                   int target_id)
+{
+    int parent_slot, target_slot;
+
+    if (!name || name[0] == '\0')
+        return SOTFS_ERR_INVAL;
+
+    parent_slot = _inode_slot(parent_id);
+    if (parent_slot < 0 || g->inodes[parent_slot].id == 0)
+        return SOTFS_ERR_NOENT;
+    if (g->inodes[parent_slot].kind != SOTFS_KIND_DIR)
+        return SOTFS_ERR_NOTDIR;
+
+    target_slot = _inode_slot(target_id);
+    if (target_slot < 0 || g->inodes[target_slot].id == 0)
+        return SOTFS_ERR_NOENT;
+    if (g->inodes[target_slot].kind == SOTFS_KIND_DIR)
+        return SOTFS_ERR_ISDIR;        /* caller maps to EPERM */
+
+    /* NAC */
+    if (sotfs_find_edge(g, parent_id, name) != 0)
+        return SOTFS_ERR_EXISTS;
+
+    if (sotfs_alloc_edge(g, parent_id, target_id, name) == 0)
+        return SOTFS_ERR_NOSPACE;
+
+    g->inodes[target_slot].nlink++;
+    return SOTFS_OK;
 }
 
 /* ── sotfs_rewrite_unlink ────────────────────────────────────────────── */
@@ -294,7 +352,9 @@ sotfs_rewrite_rmdir(sotfs_graph_t *g, int parent_id, const char *name)
     if (_dir_has_children(g, child_id))
         return SOTFS_ERR_NOTEMPTY;
 
-    /* R: free the edge and the inode */
+    /* R: free the edge and the inode · the parent loses the child's "..". */
+    if (parent_slot >= 0 && g->inodes[parent_slot].nlink > 2)
+        g->inodes[parent_slot].nlink--;
     sotfs_free_edge(g, edge_id);
     sotfs_free_inode(g, child_id);
 

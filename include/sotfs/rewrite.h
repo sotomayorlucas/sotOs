@@ -20,6 +20,10 @@ int sotfs_rewrite_create_file(sotfs_graph_t *g, int parent_id,
 int sotfs_rewrite_mkdir(sotfs_graph_t *g, int parent_id,
                           const char *name, uint32_t mode);
 int sotfs_rewrite_unlink(sotfs_graph_t *g, int parent_id, const char *name);
+/* Hard link · a second naming edge onto an existing non-directory inode.
+ * SOTFS_ERR_ISDIR for a directory target (the caller reports EPERM). */
+int sotfs_rewrite_link(sotfs_graph_t *g, int parent_id, const char *name,
+                       int target_id);
 int sotfs_rewrite_rmdir(sotfs_graph_t *g, int parent_id, const char *name);
 int sotfs_rewrite_rename(sotfs_graph_t *g, int p_src, const char *old_name,
                            int p_dst, const char *new_name);
@@ -28,5 +32,7 @@ int sotfs_file_write(sotfs_graph_t *g, int file_id, uint32_t offset,
                        const uint8_t *buf, uint32_t len);
 int sotfs_file_read(const sotfs_graph_t *g, int file_id, uint32_t offset,
                       uint8_t *buf, uint32_t len);
+/* Set a file's length, releasing the blocks past it (see src/sotfs/io.c). */
+int sotfs_file_truncate(sotfs_graph_t *g, int file_id, uint32_t newlen);
 
 #endif /* SOTFS_REWRITE_H */

@@ -219,3 +219,56 @@ sotfs_file_read(const sotfs_graph_t *g, int file_id, uint32_t offset,
 
     return (int)done;
 }
+
+/* ── sotfs_file_truncate ─────────────────────────────────────────────── */
+
+/*
+ * Set a file's length to newlen, releasing the blocks past it.
+ *
+ * Both directions matter.  Shrinking has to free the storage AND the block
+ * mapping, or the bytes stay reachable: a later write that re-extends the file
+ * lands on the stale block and reads back the old content, which is how a
+ * "truncated" file leaks what it used to hold.  Growing is sparse — the graph
+ * already reads unwritten regions as zero — so it only moves the size.
+ *
+ * Returns 0, or a negative SOTFS_ERR_*.
+ */
+int
+sotfs_file_truncate(sotfs_graph_t *g, int file_id, uint32_t newlen)
+{
+    int slot = _inode_slot(file_id);
+    if (slot < 0 || g->inodes[slot].id == 0)
+        return SOTFS_ERR_NOENT;
+    if (g->inodes[slot].kind == SOTFS_KIND_DIR)
+        return SOTFS_ERR_ISDIR;
+
+    for (int i = 0; i < SOTFS_MAX_BLOCKS; i++) {
+        sotfs_block_t *b = &g->blocks[i];
+        if (b->id == 0 || b->file_id != file_id) continue;
+        if (b->offset >= newlen) {
+            sotfs_free_block(g, b->id);          /* releases the disk bitmap too */
+            continue;
+        }
+        if (b->offset + b->length <= newlen) continue;
+
+        /* The partial block at the new end.  Shortening the recorded length is
+         * NOT enough: sotfs_file_read copies out of the 4 KiB page and does not
+         * consult b->length, so the discarded bytes come straight back as soon
+         * as the file is extended again.  Zero them on the disk block.
+         *
+         * That is not tidiness — truncate-then-extend is how a program reuses a
+         * file, and handing it back the content it just discarded is a
+         * disclosure with no syscall in between. */
+        uint32_t keep = newlen - b->offset;
+        if (b->disk_blk != 0) {
+            uint8_t page[SOTFS_BLOCK_SIZE];
+            if (sotfs_blk_read(b->disk_blk, page) != 0)
+                memset(page, 0, sizeof(page));
+            memset(page + keep, 0, sizeof(page) - keep);
+            (void)sotfs_blk_write(b->disk_blk, page);
+        }
+        b->length = keep;
+    }
+    g->inodes[slot].size = newlen;
+    return SOTFS_OK;
+}
