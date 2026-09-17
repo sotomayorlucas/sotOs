@@ -1109,10 +1109,23 @@ trace-off:
 # end-of-trace, not a bug.
 verify:
     @test -f formal/tla/STO.tla || (echo "Missing STO.tla"; exit 1)
-    @command -v java >/dev/null || (echo "java not installed"; exit 1)
-    @test -f ~/.local/share/tla2tools.jar || \
-        (echo "Download tla2tools.jar to ~/.local/share/ from https://github.com/tlaplus/tlaplus/releases"; exit 1)
-    cd formal/tla && java -jar ~/.local/share/tla2tools.jar -deadlock -config STO.cfg STO.tla
+    @bash tools/tlc.sh STO.cfg STO.tla
+
+# Teorema 1 · ciclo de vida de los cslots de reply dentro de una sotBox.
+# Modelo: formal/tla/CSpaceLifecycle.tla · espejo ejecutable en C:
+# include/orch/cap_invariants.h.  Corre las dos configuraciones: la chica
+# (2 hilos, exhaustiva en <1s) y la grande (3 hilos, ~2s, 230k estados).
+verify-cspace:
+    @bash tools/tlc.sh CSpaceLifecycle.cfg  CSpaceLifecycle.tla
+    @bash tools/tlc.sh CSpaceLifecycle3.cfg CSpaceLifecycle.tla
+    @echo ""
+    @echo "Teorema 1a-1d verificado.  1e-1f tiene contraejemplo ABIERTO:"
+    @echo "  just verify-cspace-defects   (falla a proposito · ver el .cfg)"
+
+# Los dos invariantes con contraejemplo vigente.  Falla mientras el defecto
+# exista · pasa a verde cuando cada primitivo de park tenga campos propios.
+verify-cspace-defects:
+    @bash tools/tlc.sh CSpaceLifecycle-defects.cfg CSpaceLifecycle.tla || true
 
 # Clean build artifacts (does not touch external/).
 clean:

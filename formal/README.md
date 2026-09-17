@@ -8,6 +8,21 @@
 just verify
 ```
 
+`CSpaceLifecycle.tla` modela el ciclo de vida de los cslots de reply dentro de
+una sotBox (Teorema 1): quién los pide a `vka`, quién los nombra y quién los
+libera. Cada acción transcribe un sitio del C y lo cita con archivo:línea.
+
+```bash
+just verify-cspace           # Teorema 1a-1d · verde, exhaustivo
+just verify-cspace-defects   # Teorema 1e-1f · rojo a propósito
+```
+
+Tiene espejo ejecutable en `include/orch/cap_invariants.h`: los mismos
+invariantes como chequeos en `orch`, pegados al `seL4_Send` que vigilan. Ver
+`formal/tla/TLC-STATUS.md` para qué se verifica y qué no.
+
+`tools/tlc.sh` resuelve el JRE sin root (PATH, si no `~/.local/opt/jre-*`).
+
 ## Isabelle/HOL
 
 Pendiente. Extiende los proofs de seL4. Decisión documentada en ADR-0004 (próxima iteración).

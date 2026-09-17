@@ -51,3 +51,72 @@ Options for closing this gap:
 4. **Better hardware:** TLC scales reasonably with cores + memory; a 64-core machine with 64 GB heap likely handles MaxCaps=3 in minutes.
 
 The Isabelle/HOL path (prompt #5 / deepen-4) bypasses this entirely by doing deductive proofs.
+
+---
+
+## CSpaceLifecycle.tla (Teorema 1 · ciclo de vida de reply caps)
+
+**Estado: ✓ verificado para 1a–1d · ✗ contraejemplo abierto en 1e–1f**
+
+Modela los cslots de reply dentro de UNA sotBox: quién los pide a `vka`, quién
+los nombra y quién los libera. Cada acción transcribe un sitio del C y lo cita
+con archivo:línea; si el C cambia y el modelo no, el modelo miente.
+
+### Configuraciones
+
+| Config | Estados distintos | Profundidad | Tiempo | Resultado |
+|---|---|---|---|---|
+| `NThreads=2, NVkaSlots=3` | 3.507 | 13 | <1 s | exhaustivo · sin violaciones |
+| `NThreads=3, NVkaSlots=4` | 230.771 | 16 | 2 s | exhaustivo · sin violaciones |
+
+Ambas cierran la cola (`0 states left on queue`), así que son verificación
+completa del espacio acotado, no exploración interrumpida — a diferencia de
+STO.tla v3 más arriba, que nunca terminó.
+
+### Lo que se verifica
+
+- `NoFault` — no se invoca una cap muerta ni nula, no hay doble free de cslot,
+  no hay `SaveCaller` sobre un slot ocupado.
+- `NoDanglingOwner` — mientras la caja vive, ningún dueño nombra un slot que el
+  asignador ya recuperó.
+- `StateNamesItsOwnCap` — el campo compartido nombra la cap del park que
+  `state` declara.
+- `NoUnintendedAlias` — ningún cslot tiene dos dueños, salvo el único caso que
+  el C permite a propósito (caja de un hilo).
+
+### Lo que NO se cumple · `just verify-cspace-defects`
+
+Dos contraejemplos, misma causa, **ambos reales**:
+
+- **`ParkedThreadIsWakeable`** (4 estados) · `Clone → ConsolePark → FutexWait`.
+  El hilo 1 parkea en `read(fd0)`. El hilo 2 hace `FUTEX_WAIT` y
+  `handlers_python.c:147` pisa `state` sin condición. `lucas_console_resume_parked`
+  está guardado por `st->state != SOTBOX_STATE_WAITING_FOR_CONSOLE`: el lector de
+  stdin no despierta nunca más.
+- **`NoOrphanSlot`** (4 estados) · `Clone → IomuxPark → ConsolePark`.
+  El park de `poll()` publica su cslot en `waiting_reply_cap`; el park de consola
+  lo pisa sin liberarlo. El cslot queda huérfano — fuga hacia `cspace exhausted`
+  y un hilo que nadie despierta.
+
+Causa única: `state` y `waiting_reply_cap` son **un campo por sotBox**, pero el
+hecho que registran es **por hilo**. `state.h:518-528` ya documenta este mismo
+bug para pipes (el deadlock de tar/dpkg) y le dio a pipe campos propios
+(`pipe_reply_cap`, `pipe_wait_kind`). Ese arreglo cubrió **uno de cinco**
+primitivos: consola, poll/select/epoll, accept y wait4 siguen compartiendo los
+campos. El modelo lo encontró sin conocer ese historial.
+
+### Lo que este modelo NO demuestra
+
+`NoFault` se cumple exhaustivamente, así que **el modelo no reproduce la
+invocación de cap inválida del caso 537** de la suite gVisor. Eso no la
+explica: la descarta de este subsistema. El ciclo de vida de reply caps, tal
+como está transcrito acá, no puede producirla — hay que buscarla en otro lado.
+Es un resultado negativo, y vale como resultado.
+
+### Espejo ejecutable
+
+`include/orch/cap_invariants.h` + `src/orch/cap_invariants.c` bajan `SendFault`
+y `NoOrphanSlot` a chequeos en `orch`, cada uno pegado al `seL4_Send` o a la
+escritura que vigila. Reportan y siguen en vez de abortar: un `assert` en el
+root server se lleva puesto al supervisor, que es el incidente ya registrado en
+`src/test/gvisor-syscalls/SKIP`. El gate exige `sotos_cap_violations() == 0`.
