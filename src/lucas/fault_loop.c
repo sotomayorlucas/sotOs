@@ -390,7 +390,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             err = seL4_TCB_ReadRegisters(fault_tcb, false, 0,
                                           sizeof(regs)/sizeof(seL4_Word), &regs);
             if (!err && (seL4_Word)regs.rsp != mr_sp) {
-                for (int ti = 0; ti < 16; ++ti) {
+                for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
                     seL4_CPtr tcb = st->thread_list[ti].tcb;
                     if (!tcb) continue;
                     seL4_UserContext tr;
@@ -767,6 +767,33 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         }
     }
 
+    /* A fault inside a RESERVATION is backed here, for static and dynamic boxes
+     * alike.  Two things land in this path:
+     *
+     *   · a page the guest discarded with MADV_DONTNEED, which Linux promises to
+     *     re-back with zeros on the next touch — without this the discard would
+     *     be a crash rather than a reclaim;
+     *   · a page inside a large PROT_NONE reservation that the guest has since
+     *     made accessible.
+     *
+     * The is_dynamic gate above does NOT apply: a reservation is a reservation
+     * whether or not the box has a dynamic loader, and the guest that needs this
+     * most (a static binary retiring threads) has no loader at all.
+     *
+     * The cost of being wrong is worth stating: a wild fault that happens to
+     * land inside a reservation is now backed silently instead of reported. The
+     * span is bounded by what the guest itself reserved, and the commit is
+     * logged, so the evidence survives — but this does trade one class of loud
+     * failure for a quiet recovery. */
+    if (label == LUCAS_FAULT_VM) {
+        extern int lucas_mmap_commit_reserved(lucas_state_t *, uintptr_t, uint64_t);
+        if (lucas_mmap_commit_reserved(st, (uintptr_t)mr1,
+                                       (uint64_t)(LX_PROT_READ | LX_PROT_WRITE))) {
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return 0;
+        }
+    }
+
     /* MULTI-THREAD · pthread children share this sotbox's badged fault EP, so a
      * child's VMFault arrives keyed by the PARENT's badge (same as the syscall
      * path above).  The VMFault message has no SP, but MR0 = the faulting
@@ -779,7 +806,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
     int err = seL4_TCB_ReadRegisters(fault_tcb, false, 0,
                                       sizeof(regs)/sizeof(seL4_Word), &regs);
     if (!err && (seL4_Word)regs.rip != (seL4_Word)mr0 && st->n_threads > 0) {
-        for (int ti = 0; ti < 16; ++ti) {
+        for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
             seL4_CPtr tcb = st->thread_list[ti].tcb;
             if (!tcb) continue;
             seL4_UserContext tr;

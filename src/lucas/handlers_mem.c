@@ -12,6 +12,7 @@
 #include <lucas/linux_abi.h>
 #include <lucas/mpk.h>
 #include <sotos/random.h>
+#include <orch/arena.h>   /* SOTBOX_ARENA_CSLOTS · the per-sotbox frame budget */
 
 #include <sel4utils/mapping.h>
 #include <sel4utils/vspace.h>
@@ -776,6 +777,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
 
     size_t pages = (length + 4095) / 4096;
 
+
     /* Wine-prep · a LARGE PROT_NONE anonymous mapping is an address-space
      * RESERVATION, not real memory (the wine-preloader reserves the Windows low
      * ranges before the PE loader runs).  Record a logical span — no vspace
@@ -801,6 +803,34 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                st->synthetic_pid, (unsigned long)rv, (unsigned long)length,
                (flags & LX_MAP_FIXED) ? 1 : 0);
         return (int64_t)rv;
+    }
+
+    /* A request this arena could not possibly back is ENOMEM here, rather than
+     * an exhaustion five thousand pages in.
+     *
+     * Anonymous mmap is EAGER in sotOs, so a mapping that COMMITS frames is
+     * really an allocation of that size.  ReadvTestNoFixture.TruncatedAtMax asks
+     * for INT_MAX plus two pages; Linux hands back a lazy 2 GiB and never
+     * touches it, while this arena has 32 MiB and 8192 cslots.  Trying produced
+     * "cspace exhausted (8192/8192)", the containment fallback, and a sotbox
+     * torn down mid-suite.
+     *
+     * The check belongs HERE, after the frame-less reservation path above, and
+     * not before it — which is where I first put it.  A large PROT_NONE
+     * reservation costs no frames at all, so capping it refused the 128 MiB and
+     * 64 MiB address-space reservations that pthread_create makes for a thread
+     * stack.  pthread_create then failed, the caller dereferenced the null it
+     * got back, and the guest faulted at addr=0x0 — a compatibility regression
+     * created by a fix aimed at a containment bound.  The bound is about frames;
+     * only a mapping that commits them can exceed it.
+     *
+     * The cap is the cslot range rather than the byte size: one cslot per frame
+     * is what actually runs out first. */
+    if (pages > SOTBOX_ARENA_CSLOTS) {
+        printf("[lucas] mmap pid=%d len=%lu (%lu pages, committing) > arena budget %u · -ENOMEM\n",
+               st->synthetic_pid, (unsigned long)length,
+               (unsigned long)pages, (unsigned)SOTBOX_ARENA_CSLOTS);
+        return -(int64_t)LX_ENOMEM;
     }
 
     /* Pick vaddr. */
@@ -1056,6 +1086,32 @@ static int lucas_va_in_lazy_or_resv(const lucas_state_t *st, uintptr_t va)
     return 0;
 }
 
+/* Is `va` inside a LAZY region specifically — one whose pages are faulted in
+ * from a FILE?
+ *
+ * The distinction matters to munmap's reclaim.  A lazy file-backed page holds a
+ * frame that the backing mapping may still reference, so zeroing and recycling
+ * it would corrupt the file's view.  A page committed inside an ANONYMOUS
+ * RESERVATION is nothing of the sort: it is ordinary private memory that merely
+ * happened to be faulted in on demand rather than up front, and it is exactly as
+ * safe to reclaim as an eagerly-mapped anon page.
+ *
+ * munmap used to skip both, with the comment "reclaimed at the wholesale
+ * revoke".  For a long-lived guest that is not a reclaim, it is a leak: every
+ * pthread stack is a reservation, every thread that exits leaves its committed
+ * stack pages behind, and the arena runs to its 8192-frame ceiling with
+ * `freelist=0` while the guest's live footprint is a fraction of that.  Measured
+ * at case 537 of the oracle suite: retyped=8154, reused=266, freelist=0, and the
+ * next pthread_create faulted. */
+static int lucas_va_in_lazy(const lucas_state_t *st, uintptr_t va)
+{
+    for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i)
+        if (st->lazy_regions[i].in_use &&
+            va >= st->lazy_regions[i].vstart && va < st->lazy_regions[i].vend)
+            return 1;
+    return 0;
+}
+
 /* mremap IN-PLACE extend · grow an anon region by mapping ONLY the delta pages
  * [old_end, new_end) when that span is free.  Returns 0 on success, -1 if it
  * cannot extend (next page occupied/reserved, or reserve/map fails → caller
@@ -1106,6 +1162,68 @@ int lucas_mmap_extend_inplace(lucas_state_t *st, uint64_t addr,
  * which the lazy_regions[]/resv_regions[] bookkeeping still owns (freeing one
  * invalidates a pinned cap on the next fault · the GTK breaker).  A reservation
  * only partially covered is left intact (its surviving pages still need it). */
+/* Upper bound on the per-call page walk shared by the munmap reclaim and the
+ * MADV_DONTNEED discard.  Both walk every 4 KiB page of their range with a
+ * vspace_get_cap each, and the private-window clamp alone still spans ~1.8M
+ * pages — so a single enormous call would otherwise cost two full passes of
+ * that.  Any real mapping is far below the cap (apt's ~50 MiB pkgcache is the
+ * largest legitimate one); a larger range is handled up to the cap and the
+ * surplus is reclaimed wholesale at arena teardown. */
+#define LUCAS_MUNMAP_MAX_PAGES (65536u)   /* 256 MiB / 4 KiB */
+
+/* MADV_DONTNEED on anonymous memory · discard the pages and keep the mapping.
+ *
+ * Linux's contract is exact: the pages are gone, the address range stays valid,
+ * and the next read returns zeros.  glibc's thread-stack cache depends on it —
+ * retiring a thread DONTNEEDs its 8 MiB stack rather than unmapping, so the
+ * mapping can be handed to the next thread without a fresh mmap.  With the
+ * advice ignored, every stack that was ever allocated stayed resident.
+ *
+ * Implemented as: unmap + recycle the frames, then register the span as a
+ * RESERVATION so a later touch is re-backed with a fresh zero page through the
+ * same reserve-then-commit path a large PROT_NONE mmap already uses.
+ *
+ * Clamped to the private anon window for the same reason munmap's reclaim is:
+ * below 0x40000000 is fork-shared text whose frames alias the parent's, and at
+ * or above the shm pool base are orch-owned frames the compositor still reads.
+ * Outside that window this returns -1 and the caller keeps the advisory no-op,
+ * where ignoring the hint is genuinely safe.
+ *
+ * Returns the number of frames discarded, or -1 if the range is not eligible. */
+int lucas_madvise_dontneed(lucas_state_t *st, uintptr_t addr, size_t len)
+{
+    if (len == 0) return -1;
+    uintptr_t start = addr & ~0xFFFUL;
+    uintptr_t end   = (addr + len + 0xFFFUL) & ~0xFFFUL;
+    if (start < 0x40000000UL || end > LUCAS_SHM_POOL_BASE) return -1;
+    if (end <= start) return -1;
+    /* A vfork child shares the parent's whole vspace · never discard there. */
+    if (st->vfork_parent_slot1 != 0) return -1;
+    if ((end - start) >> 12 > LUCAS_MUNMAP_MAX_PAGES) return -1;
+
+    extern int sotbox_arena_recycle_frame(vka_t *vka, seL4_CPtr frame_cap);
+    extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
+                                    const void *src_buf, size_t size);
+    static const uint8_t zero4k[4096];
+    int freed = 0;
+    for (uintptr_t va = start; va < end; va += 4096u) {
+        if (lucas_va_in_lazy(st, va)) continue;      /* file-backed · not ours to drop */
+        seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
+        if (!cap) continue;                          /* already absent */
+        /* Zero while still mapped, so a frame that gets reused elsewhere before
+         * this range is touched again carries no residue. */
+        (void)lucas_copy_to_client(st, va, zero4k, 4096);
+        if (sotbox_arena_recycle_frame(st->vka, cap)) freed++;
+        vspace_unmap_pages(&st->client_vspace_abs, (void *)va, 1, seL4_PageBits, NULL);
+    }
+    /* Keep the address range claimed so the next touch is re-backed rather than
+     * faulting into nothing.  If the reservation table is full, the pages simply
+     * stay unmapped and the fault path reports it — losing the recycle is
+     * better than losing the range. */
+    (void)lucas_resv_register(st, start, end);
+    return freed;
+}
+
 static void lucas_free_reclaimed_reservations(lucas_state_t *st,
                                               uintptr_t start, uintptr_t end) {
     sel4utils_alloc_data_t *data =
@@ -1184,7 +1302,6 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * is well under 256 MiB), and a larger range unmaps up to the cap while the
      * surplus pages, if any, are reclaimed wholesale at arena teardown (bounded,
      * safe).  Normal-sized munmaps are unaffected. */
-    #define LUCAS_MUNMAP_MAX_PAGES (65536u)   /* 256 MiB / 4 KiB */
     if (start < end &&
         (((end - start) >> 12) > (uintptr_t)LUCAS_MUNMAP_MAX_PAGES))
         end = start + ((uintptr_t)LUCAS_MUNMAP_MAX_PAGES << 12);
@@ -1217,7 +1334,13 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         vspace_unmap_pages(&st->client_vspace_abs, (void *)start, npages, seL4_PageBits, NULL);
     } else {
         for (uintptr_t va = start; va < end; va += 4096u) {
-            if (lucas_va_in_lazy_or_resv(st, va)) continue;  /* leave lazy/resv intact */
+            /* Only a LAZY (file-backed) page is left intact — its frame may be
+             * shared with the backing mapping.  A committed page inside an
+             * anonymous reservation is private memory and is reclaimed like any
+             * other; skipping it is what leaked every exited thread's stack.
+             * An UNcommitted reservation page has no cap at all, so the check
+             * below already skips it without needing an address test. */
+            if (lucas_va_in_lazy(st, va)) continue;
             seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
             if (!cap) continue;
             (void)lucas_copy_to_client(st, va, zero4k, 4096);
