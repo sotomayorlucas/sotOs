@@ -61,3 +61,32 @@ OpenTest.AppendConcurrentWrite
 # anonymous mmap becomes lazy; until then the honest summary is that sotOs
 # refuses a 2 GiB mapping and says so, and this test cannot survive being told.
 ReadvTestNoFixture.TruncatedAtMax
+
+# Forkea a un namespace de PIDs nuevo y verifica que F_GETLK reporte el pid
+# dueño del lock *visto desde ese namespace*.  En sotOs traba la medición:
+# ambos procesos quedan parkeados en wait4 y ninguno puede avanzar.
+#
+# Observado (serial de fr24, con el caso 537 ya desbloqueado):
+#   [lucas] wait4 PARKED · pid=2 (slot=1) waiting_for=6208319
+#   [lucas] wait4 PARKED · pid=1 (slot=0) waiting_for=2
+# El padre espera al hijo — correcto — y el hijo espera un pid que no existe
+# (6208319 es basura), así que nadie lo reapea nunca.  El guest se detiene en
+# el caso 565 y los ~150 siguientes no se ejecutan.
+#
+# En el mismo fork aparecen otras dos quejas de la biblioteca de vspace que
+# apuntan al mismo lugar:
+#   sel4utils_reserve_range_at_no_alloc@vspace.c:595
+#       Range not available at 0x10080000, size 0x180000
+#   clear_entries_mid@vspace_internal.h:169
+#       Cannot clear reserved entries mid level
+#
+# Es un DEFECTO REAL de sotOs, no una limitación del host: sotOs no implementa
+# namespaces de PIDs, y el fork de este test además copia 283 289 páginas
+# (~1,1 GiB) de región MMAP.  Está acá porque CUELGA, que es el único criterio
+# que este archivo admite, y queda escrito en docs/gvisor-oracle-findings.md
+# ("El muro que sigue al 537") para que no se convierta en superstición.
+#
+# Retestear cuando haya namespaces de PIDs, o antes si se arregla el
+# waiting_for basura del hijo — ese pid inventado es un bug por sí solo,
+# independiente de los namespaces.
+FcntlLockTest.GetLockRespectsPIDNamespace

@@ -2045,3 +2045,120 @@ El arreglo cubrió **uno de cinco** primitivos. Consola, poll/select/epoll,
 accept y wait4 siguen compartiendo los campos. Es el mismo patrón de "arreglo
 parcial dado por completo" que ya costó una medición en esta sesión, y esta vez
 lo encontró una herramienta que no conocía el historial.
+
+## El caso 537, resuelto · `RESERVED` es `UINTPTR_MAX` y el barrido no lo filtraba
+
+Nueve diagnósticos. Los ocho primeros salieron de leer código y fueron todos
+erróneos. El noveno salió de tres mediciones.
+
+### Qué era el caso 537
+
+`FcntlTest.SetFlSetOwnSetSigDoNotRace`. Cuarenta hilos —diez por cada una de
+cuatro lambdas— girando 300 ms sobre `fcntl` + `sched_yield`, y después el
+destructor de `std::list<ScopedThread>` los joinea a los cuarenta. Cada
+`pthread_create` hace un `mmap` PROT_NONE grande para el stack, que en nuestro
+`mmap` pasa por `vspace_reserve_range_at` y deja el rango entero marcado
+`RESERVED`.
+
+### El defecto
+
+La rama `!has_special` de `lucas_sys_munmap` filtraba bien las páginas al
+reciclar frames — `if (!lucas_is_real_frame(cap)) continue;` — y después del
+bucle hacía **una sola llamada sobre todo el rango**:
+
+```c
+vspace_unmap_pages(&st->client_vspace_abs, (void *)start, npages, seL4_PageBits, NULL);
+```
+
+El guard protegía el reciclado y no ese barrido. `sel4utils_unmap_pages`
+recorre todas las páginas del rango con el `get_cap` **interno**, no con
+`sel4utils_get_cap()`, que es el único que mapea `RESERVED` a 0
+(`external/seL4_libs/libsel4utils/src/vspace/vspace.c:418-424`). Sobre una
+entrada `RESERVED` el chequeo `if (cap != 0)` da verdadero —porque `RESERVED`
+es `UINTPTR_MAX`— y la biblioteca invoca:
+
+```
+seL4_ARCH_Page_Unmap(0xFFFFFFFFFFFFFFFF)
+  → seL4: "Invocation of invalid cap #18446744073709551615"
+```
+
+y acto seguido `vka_cspace_free(vka, RESERVED)` mete un slot inventado en el
+asignador. La rama `has_special` ya desmapeaba por página **después** del
+guard, y por eso nunca fallaba. Las dos ramas hacen ahora lo mismo: la
+biblioteca solo ve páginas con un frame real.
+
+### Las tres mediciones, y por qué las ocho lecturas no alcanzaron
+
+1. **Qué caso es el 537.** El serial trae 536 líneas `[ OK ]`/`[ FAILED ]`; el
+   log del host da el orden de ejecución, así que el 537 es el siguiente al
+   último completado. Eso convirtió una corrida de 2400 s en un reproductor de
+   200 s. Debí haberlo hecho en la primera ocurrencia: sin reproductor rápido,
+   cada hipótesis costaba cuarenta minutos, y eso es exactamente lo que
+   empujaba a diagnosticar por lectura.
+2. **Qué función contiene la dirección que reporta el kernel.** `addr2line`
+   solo da `x64_sys_send_recv`, el stub compartido, que nombra la *clase* de
+   operación y no el sitio — eso ya se sabía y fue el callejón sin salida de
+   varias iteraciones. Lo que faltaba era `addr2line -i`, que agrega la cadena
+   de inline: `vspace.c`.
+3. **El valor de la cap es `UINTPTR_MAX`, que es el `#define RESERVED`.** Esto
+   estaba a la vista desde la primera ocurrencia y lo descarté **dos veces**,
+   con este argumento: `sel4utils_get_cap` mapea `RESERVED` a 0 diez líneas
+   debajo del `#define`. El argumento era correcto y solo cubría *esa* función.
+   Tomé una coincidencia de valor por una coincidencia de mecanismo, y después
+   tomé la refutación de un camino por la refutación de todos.
+
+`lucas_is_real_frame` estaba escrito, y documentado en el árbol como *"defensa
+en profundidad inerte, NO un arreglo"*. Tenía la forma correcta y estaba en el
+bucle equivocado. Es la tercera vez en la sesión que el patrón es el mismo: un
+chequeo correcto colgado del lugar por donde el flujo no pasa
+(`lucas_path_walk_check` en el `lstat` legacy, el chequeo de ruta vacía de
+`unlinkat` dentro de `lucas_sys_unlink`, y ahora este).
+
+### Verificación
+
+Reproductor angosto, mismo build, antes y después:
+
+| | antes | después |
+|---|---|---|
+| invocaciones inválidas | 1 | **0** |
+| el caso | nunca reporta | `[ OK ] ... (1369 ms)` |
+| gate | — | 1 comparable · 1 BOTH PASS · 0 diverge |
+
+smoke 41/12 con el conjunto de fallos idéntico a la línea de base, y el espejo
+de invariantes limpio (`alloc=39 release=35 check=35 · invoke-dead=0
+double-free=0 orphan=0`).
+
+### fr24 · lo que compró el arreglo, medido
+
+| run | comparable | coinciden | divergen | fallan en ambos | nunca reportados |
+|---|---|---|---|---|---|
+| fr23 (con el muro) | 445 | 410 | 35 | 0 | 180 |
+| **fr24 (537 resuelto)** | **473** | **420** | **44** | **9** | **152** |
+
+El guest pasó de detenerse en el caso 536 a ejecutar 564. Veintiocho casos que
+nunca se habían ejecutado ahora se miden: diez coinciden, nueve divergen y
+nueve fallan también en el host (donde el host no es referencia). Ese reparto
+es lo esperable de código que nunca se había ejercido, y es la primera vez en
+la sesión que el número de divergencias sube por una razón buena.
+
+## El muro que sigue al 537
+
+`FcntlLockTest.GetLockRespectsPIDNamespace`, caso 565. Forkea a un namespace de
+PIDs nuevo y verifica que `F_GETLK` reporte el pid dueño del lock visto desde
+ese namespace. En sotOs los dos procesos quedan parkeados en `wait4`:
+
+```
+[lucas] wait4 PARKED · pid=2 (slot=1) waiting_for=6208319
+[lucas] wait4 PARKED · pid=1 (slot=0) waiting_for=2
+```
+
+El padre espera al hijo — correcto — y el hijo espera un pid que no existe.
+`6208319` es basura, y ese pid inventado es un bug por sí solo, independiente
+de los namespaces: sotOs no los implementa, pero eso explicaría un fallo, no
+un cuelgue. En el mismo fork la biblioteca de vspace se queja dos veces más
+(`Range not available at 0x10080000`, `Cannot clear reserved entries mid
+level`), las dos sobre entradas reservadas — el mismo terreno que el 537.
+
+Está en `SKIP` porque cuelga, que es el único criterio que ese archivo admite,
+con la evidencia observada escrita en la entrada. Retestear cuando haya
+namespaces de PIDs, o antes si se arregla el `waiting_for` basura.
