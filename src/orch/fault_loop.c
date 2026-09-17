@@ -36,6 +36,7 @@
 #include <vka/capops.h>
 #include <stdio.h>
 #include <sottrace/trace.h>
+#include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
 /* Defined in lucas/fault_loop.c (part of sotOs-lucas static lib). */
 extern int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info);
@@ -161,6 +162,11 @@ static void fl_reap_session_remnants(void) {
     g_fl_owner_pid    = 0;
     g_fl_owner_slot   = -1;
     g_fl_owner_exited = 0;
+    /* Teorema 1 · la mitad ejecutable.  TLC certifica cero estados de fallo
+     * en el modelo; esta linea dice si el C se comporto como el modelo
+     * durante la corrida real.  El gate exige que los tres contadores sean
+     * cero (formal/tla/CSpaceLifecycle.tla). */
+    sotos_cap_report();
 }
 
 void orch_fault_loop(seL4_CPtr shared_ep) {

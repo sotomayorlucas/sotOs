@@ -23,6 +23,7 @@
 #include <sotfs/graph.h>
 #include "sotfs/blkdev.h"
 #include <orch/sotbox.h>
+#include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -117,6 +118,8 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;
             }
+            /* modelo · pool[s]="alloc" /\ live[s]=TRUE */
+            sotos_cap_alloc(st, cslot, "futex/park");
             /* Record the THREAD that's parking (cur_fault_tcb, set by the fault
              * loop to the SP-matched faulting TCB) so the wake restores ITS
              * registers — in a multi-thread box this is not always client_tcb. */
@@ -141,6 +144,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             if (lucas_futex_enqueue(st, addr, cslot, st->slot_index,
                                      wait_bitset, parking_tcb) != 0) {
                 printf("[futex] waiter queue full · -EAGAIN\n");
+                sotos_cap_release(st, cslot, "futex/park enqueue-failed");
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;
             }
@@ -151,6 +155,8 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
              * generic cleanup paths free caps that live futex entries still
              * reference.  Only a single-threaded box may use the shared field,
              * where "the parked thread" is unambiguous. */
+            SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot,
+                                     "futex/park publish");
             if (st->n_threads == 0) st->waiting_reply_cap = cslot;
             printf("[futex] WAIT pid=%d addr=0x%lx val=%u bitset=0x%x · PARKED (cslot=%lu)\n",
                    st->synthetic_pid, (unsigned long)addr, (unsigned)val,

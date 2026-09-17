@@ -23,6 +23,7 @@
 #include <sel4/sel4.h>
 #include <sotnet/synth.h>
 #include <sottrace/trace.h>
+#include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 #include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
@@ -202,6 +203,7 @@ void sotbox_drop_waiting_reply_cap(lucas_state_t *st) {
     cspacepath_t rp;
     vka_cspace_make_path(st->vka, st->waiting_reply_cap, &rp);
     seL4_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
+    sotos_cap_release(st, st->waiting_reply_cap, "drop_waiting_reply_cap");
     vka_cspace_free(st->vka, st->waiting_reply_cap);
     st->waiting_reply_cap = 0;
 }
@@ -291,6 +293,11 @@ void sotbox_destroy(int slot) {
     }
 
     sotbox_set_state(st, SOTBOX_STATE_REAPING);
+
+    /* Teorema 1 · la mitad ejecutable, en el unico punto por el que pasa
+     * TODA sotBox al morir.  Si esta linea no aparece en el log de serie, la
+     * instrumentacion no corrio y "cero violaciones" no significa nada. */
+    sotos_cap_report();
 
     sotbox_resource_counts_t pre_resources;
     sotbox_resource_snapshot(st, &pre_resources);
@@ -721,6 +728,8 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
         }
 
         /* Unblock via Send to saved reply cap. */
+        SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap,
+                              "wait4_wake/Send");
         seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
 
         /* Cleanup · DELETE the cap before freeing the cslot.  seL4_Send through a

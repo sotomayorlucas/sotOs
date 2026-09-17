@@ -50,6 +50,7 @@ extern seL4_CPtr orch_wayland_canary_ep(void);
 #include <sel4/sel4.h>
 #include <vka/vka.h>
 #include <vka/capops.h>
+#include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
 /* Byte-swap helpers (no <arpa/inet.h> in seL4 muslc env). */
 static inline uint16_t net_htons(uint16_t v) {
@@ -829,6 +830,7 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
             unix_scm_deliver(w, chan_idx, reader_is_server_end,
                              w->waiting_unix_msg_vaddr, w->waiting_unix_msgctl,
                              w->waiting_unix_msgctllen);
+        SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake reader Send");
         seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
         sotbox_drop_waiting_reply_cap(w);
         w->waiting_unix_chan1    = 0;
@@ -895,6 +897,8 @@ int64_t lucas_unix_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     if (seL4_CNode_SaveCaller(cp.root, cp.capPtr, cp.capDepth) != 0) {
         vka_cspace_free(st->vka, cslot); return -(int64_t)11;
     }
+    sotos_cap_alloc(st, cslot, "unix/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "unix/park publish");
     st->waiting_reply_cap        = cslot;
     st->waiting_unix_chan1       = ci + 1;
     st->waiting_unix_server_end  = server_end;
@@ -954,6 +958,7 @@ void lucas_unix_accept_wake(int listener_idx) {
         regs.rax = (uint64_t)nf; regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
         seL4_TCB_WriteRegisters(w->client_tcb, false, 0, 18, &regs);
     }
+    SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake acceptor Send");
     seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
     sotbox_drop_waiting_reply_cap(w);
     sotbox_set_state(w, SOTBOX_STATE_RUNNING);
@@ -1359,6 +1364,8 @@ int64_t lucas_sys_accept(lucas_state_t *st,
         if (seL4_CNode_SaveCaller(ucp.root, ucp.capPtr, ucp.capDepth) != 0) {
             vka_cspace_free(st->vka, ucslot); return -(int64_t)11;
         }
+        sotos_cap_alloc(st, ucslot, "accept/park");
+        SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, ucslot, "accept/park publish");
         st->waiting_reply_cap            = ucslot;
         st->waiting_accept_fd            = (int)fd;
         st->waiting_accept_addr_vaddr    = (uintptr_t)addr_vaddr;
@@ -1395,6 +1402,8 @@ int64_t lucas_sys_accept(lucas_state_t *st,
         return -(int64_t)11;
     }
 
+    sotos_cap_alloc(st, cslot, "accept/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "accept/park publish");
     st->waiting_reply_cap            = cslot;
     st->waiting_accept_fd            = (int)fd;
     st->waiting_accept_addr_vaddr    = (uintptr_t)addr_vaddr;
@@ -3132,6 +3141,8 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
         return -(int64_t)11;
     }
 
+    sotos_cap_alloc(st, cslot, "recv/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "recv/park publish");
     st->waiting_reply_cap         = cslot;
     st->waiting_recv_fd           = (int)fd;
     st->waiting_recv_buf_vaddr    = (uintptr_t)buf_vaddr;

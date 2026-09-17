@@ -61,6 +61,7 @@
 #include <sel4utils/process.h>   /* SEL4UTILS_PD_SLOT · round-10 anomaly raw read */
 #include <vspace/vspace.h>
 #include <sel4/sel4.h>
+#include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 #include <stdio.h>
 #include <string.h>
 
@@ -810,6 +811,9 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
     if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
         return -(int64_t)11;   /* keep the cslot for the next attempt */
     }
+    sotos_cap_alloc(st, st->console_reply_cslot, "console/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap,
+                             st->console_reply_cslot, "console/park publish");
     st->waiting_reply_cap  = st->console_reply_cslot;
     st->console_buf_vaddr  = (uint64_t)buf_vaddr;
     st->console_wait_kind  = LUCAS_CONSOLE_WAIT_READ;
@@ -837,6 +841,9 @@ int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
     if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError) {
         return 0;   /* fall back to immediate scan */
     }
+    sotos_cap_alloc(st, st->console_reply_cslot, "console/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap,
+                             st->console_reply_cslot, "console/park publish");
     st->waiting_reply_cap       = st->console_reply_cslot;
     st->console_poll_fds_vaddr  = fds_vaddr;
     st->console_poll_nfds       = nfds;
@@ -861,6 +868,9 @@ int64_t lucas_console_select_park(lucas_state_t *st, uint32_t nfds,
     seL4_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
     if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError)
         return 0;
+    sotos_cap_alloc(st, st->console_reply_cslot, "console/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap,
+                             st->console_reply_cslot, "console/park publish");
     st->waiting_reply_cap       = st->console_reply_cslot;
     st->console_poll_fds_vaddr  = rfds;      /* reuse for rfds */
     st->console_poll_nfds       = nfds;
@@ -1130,6 +1140,7 @@ void lucas_console_resume_parked(void)
             regs.r11  = regs.rflags;
             seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
         }
+        SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "console/resume Send");
         seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
         /* Do NOT free console_reply_cslot — it is REUSED for the next park
          * (the arena cspace_free is a no-op anyway; the slot is reclaimed
@@ -1188,6 +1199,7 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
         }
         seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
+    SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "console/resume Send");
     seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
     /* Do NOT free console_reply_cslot — it is REUSED for the next park (same as
      * the resume path).  Just drop the waiting marker. */

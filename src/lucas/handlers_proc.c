@@ -30,6 +30,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <limits.h>
+#include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
 extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                  const void *src_buf, size_t size);
@@ -961,6 +962,8 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
         return -(int64_t)11;
     }
 
+    sotos_cap_alloc(st, cslot, "wait4/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "wait4/park publish");
     st->waiting_reply_cap    = cslot;
     st->waiting_for_pid      = (int)(int64_t)pid;
     st->waiting_status_vaddr = status_vaddr;

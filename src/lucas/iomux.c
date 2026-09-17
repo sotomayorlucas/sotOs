@@ -28,6 +28,7 @@
 #include <vka/capops.h>
 
 #include <stdint.h>
+#include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -323,6 +324,9 @@ static int64_t epoll_park(lucas_state_t *st, int slot,
         vka_cspace_free(st->vka, cslot);
         return -(int64_t)LX_ENOMEM;
     }
+    /* modelo · pool[s]="alloc" /\ live[s]=TRUE */
+    sotos_cap_alloc(st, cslot, "iomux/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "iomux/park publish");
     st->waiting_reply_cap        = cslot;
     st->epoll_wait_slot          = slot;
     st->epoll_wait_events_vaddr  = events_vaddr;
@@ -350,6 +354,7 @@ static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval) {
 #endif
         seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
+    SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "iomux/wake Send");
     seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
     sotbox_drop_waiting_reply_cap(st);
     st->epoll_wait_slot         = -1;
@@ -413,6 +418,9 @@ static int64_t poll_park(lucas_state_t *st, uintptr_t fds_vaddr,
         vka_cspace_free(st->vka, cslot);
         return -(int64_t)LX_ENOMEM;
     }
+    /* modelo · pool[s]="alloc" /\ live[s]=TRUE */
+    sotos_cap_alloc(st, cslot, "iomux/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "iomux/park publish");
     st->waiting_reply_cap    = cslot;
     st->poll_wait_fds_vaddr  = fds_vaddr;
     st->poll_wait_nfds       = nfds;
@@ -453,6 +461,9 @@ static int64_t select_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr,
         vka_cspace_free(st->vka, cslot);
         return -(int64_t)LX_ENOMEM;
     }
+    /* modelo · pool[s]="alloc" /\ live[s]=TRUE */
+    sotos_cap_alloc(st, cslot, "iomux/park");
+    SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "iomux/park publish");
     st->waiting_reply_cap    = cslot;
     st->sel_wait_nfds        = nfds;
     st->sel_wait_rfds_vaddr  = rfds_vaddr;
@@ -480,6 +491,7 @@ static void select_resume_sotbox(lucas_state_t *st, int64_t retval) {
         regs.r11  = regs.rflags;
         seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
+    SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "iomux/wake Send");
     seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
     sotbox_drop_waiting_reply_cap(st);
     st->sel_wait_nfds       = 0;
@@ -572,6 +584,7 @@ static void poll_resume_sotbox(lucas_state_t *st, int64_t retval) {
         regs.r11  = regs.rflags;
         seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
+    SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "iomux/wake Send");
     seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
     sotbox_drop_waiting_reply_cap(st);
     st->poll_wait_fds_vaddr = 0;

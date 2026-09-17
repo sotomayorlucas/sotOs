@@ -47,6 +47,7 @@ extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-
 
 #include <procd/proc.h>
 #include <procd/shm.h>
+#include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
 /* These are defined in the lucas static library which orch links against. */
 extern vka_t *orch_vka(void);
@@ -1108,6 +1109,9 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
             vka_cspace_free(parent->vka, cslot);
             goto fail_child;
         }
+        sotos_cap_alloc(parent, cslot, "vfork/park");
+        SOTOS_ASSERT_SHARED_FREE(parent, parent->waiting_reply_cap, cslot,
+                                 "vfork/park publish");
         parent->waiting_reply_cap = cslot;
         sotbox_set_state(parent, SOTBOX_STATE_WAITING_FOR_VFORK);
         parent->vfork_child_pid   = child->synthetic_pid;

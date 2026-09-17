@@ -32,6 +32,7 @@
 #include <sel4utils/mapping.h>
 #include <vka/object.h>
 #include <vka/capops.h>
+#include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 #include <simple/simple.h>
 #include <stdio.h>
 #include <string.h>
@@ -186,9 +187,12 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
 
     /* Reply to unblock the waiter. */
     CAPTRACE(cap, "futex_wake_slot/Send");
+    /* Teorema 1a · el chequeo va pegado al Send, sin nada en el medio. */
+    SOTOS_ASSERT_CAP_LIVE(st, cap, "futex_wake_slot/Send");
     seL4_Send(cap, seL4_MessageInfo_new(0, 0, 0, 0));
 
     /* Free the cslot we minted for SaveCaller. */
+    sotos_cap_release(st, cap, "futex_wake_slot/free");
     vka_cspace_free(st->vka, cap);
 
     st->futex_waiters[i].in_use     = 0;
