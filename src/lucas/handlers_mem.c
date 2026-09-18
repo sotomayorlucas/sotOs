@@ -276,13 +276,31 @@ static struct lucas_resv_region *lucas_resv_find(lucas_state_t *st, uintptr_t va
  * contabilidad que se pueda desincronizar de la primera. */
 static int lucas_as_would_exceed(lucas_state_t *st, uint64_t length)
 {
-    if (!st->rlim_as_cur) return 0;                  /* sin limite */
-    uint64_t en_uso = vma_table_total(&st->vmas);
-    if (en_uso + length <= st->rlim_as_cur) return 0;
-    printf("[mmap] pid=%d RLIMIT_AS %lu · en uso %lu + %lu · -ENOMEM\n",
-           st->synthetic_pid, (unsigned long)st->rlim_as_cur,
-           (unsigned long)en_uso, (unsigned long)length);
-    return 1;
+    /* APLICACION DESACTIVADA · la contabilidad no es confiable todavia.
+     *
+     * La primera version comparaba vma_table_total() contra el limite y
+     * sobrecontaba masivamente.  Medido en fr41, con el serial preservado:
+     *
+     *     [mmap] pid=1 RLIMIT_AS 26214400 · en uso 577003520 + 4096 · -ENOMEM
+     *
+     * 577 MB "en uso" cuando el proceso tenia unas pocas paginas.  La tabla de
+     * VMAs acumula rangos que munmap solo limpia con coincidencia EXACTA, y
+     * encima registra la region gigante que copia el fork.  Con eso todo mmap
+     * posterior fallaba: 84 casos dejaron de ejecutarse (541 comparable contra
+     * 625) y la corrida entera se corto.
+     *
+     * Aplicar un limite con un numero que no es el espacio de direcciones real
+     * es peor que no aplicarlo: convierte un hueco conocido en fallas
+     * arbitrarias rio abajo.  El limite se SIGUE guardando y reportando —
+     * getrlimit dice la verdad sobre lo que el proceso pidio — y la aplicacion
+     * vuelve cuando la contabilidad sea real.
+     *
+     * Lo que falta para eso: que munmap recorte rangos parciales en la tabla
+     * (hoy vma_table_clear lo hace, pero los caminos que no pasan por munmap
+     * —fork, execve, teardown— no la limpian), y no contar la region que el
+     * fork copia como espacio nuevo del hijo. */
+    (void)st; (void)length;
+    return 0;
 }
 
 /* Soltar las reservas que [start, end) deja sin sentido.

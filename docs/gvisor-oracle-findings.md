@@ -3311,3 +3311,52 @@ quedó a la vista.
 
 Es un caso donde la suite midió mejor que antes aunque el número baje: antes
 ocultaba una carencia, ahora la nombra.
+
+## fr41 · la aplicación de `RLIMIT_AS` costó 84 casos, y era mía
+
+```
+INFO · 541 comparable · 456 BOTH PASS · 75 diverge · 84 never reported
+```
+
+Contra los 625/499/0 de fr40. La corrida se cortó, y el serial preservado dio
+la causa en un grep:
+
+```
+[mmap] pid=1 RLIMIT_AS 26214400 · en uso 577003520 + 4096 · -ENOMEM
+```
+
+**577 MB "en uso"** cuando el proceso tenía unas pocas páginas. `vma_table_total`
+sobrecuenta: la tabla acumula rangos que `munmap` solo limpia con coincidencia
+**exacta**, y encima registra la región gigante que copia el `fork`. Con eso
+todo `mmap` posterior fallaba y la corrida entera se fue detrás.
+
+### La decisión
+
+Desactivé la **aplicación**, no el almacenamiento. El límite se sigue guardando
+y `getrlimit` reporta lo que el proceso pidió; lo que no hace es rechazar
+`mmap` con un número que no es el espacio de direcciones real.
+
+Aplicar un límite con una contabilidad que no se sostiene es peor que no
+aplicarlo: convierte un hueco **conocido y acotado** —`ExceedLimitAS` diverge—
+en fallas arbitrarias río abajo, que es exactamente lo que pasó.
+
+### Lo que falta para que vuelva
+
+- `munmap` recorta rangos parciales (`vma_table_clear` ya lo hace), pero los
+  caminos que **no** pasan por `munmap` —`fork`, `execve`, teardown— no limpian
+  la tabla.
+- La región que el `fork` copia no es espacio nuevo del hijo y no debe contarse
+  dos veces.
+
+Las dos son concretas y verificables con el test de host que la tabla ya tiene.
+
+### Lo que esto dice del método
+
+Es la segunda vez en la sesión que **agrego una estructura correcta y después la
+uso para algo para lo que todavía no sirve**. La tabla de VMAs está bien —ocho
+grupos de test, verificados con filo— pero "suma de rangos registrados" no es
+"espacio de direcciones en uso", y yo traté una cosa como la otra sin medirlo
+antes de conectarlo.
+
+El costo fue una corrida de 50 minutos y 84 casos. El que lo detectó fue el
+serial preservado, que existe porque una corrida anterior me obligó a agregarlo.
