@@ -254,6 +254,16 @@ stall_or_done(){
     # veredicto de gtest.  Son inmunes al ruido de red por construccion.
     now=$(bash "$PROGRESS_SH" "$SLOG" 2>/dev/null || echo 0)
     if [ "$now" = "$last" ]; then same=$((same+1)); else same=0; fi
+    # EL INSTRUMENTO REPORTA SU PROPIO ESTADO.
+    #
+    # Tres versiones de este detector me engañaron: una no disparaba nunca,
+    # otra disparaba de mas, y la tercera tampoco disparo sobre un atasco que
+    # yo habia medido a mano con el MISMO helper.  Razonar sobre por que no
+    # funciono fallo las tres veces; que imprima lo que ve cuesta una linea
+    # cada 60 iteraciones y contesta sin inferencia.
+    if [ $((i % 60)) = 0 ]; then
+      echo "[stall] i=$i progreso=$now sin_avanzar=$same/$stall"
+    fi
     if [ "$same" -ge "$stall" ]; then
       echo "[oracle] guest ATASCADO · $stall s sin avanzar un caso · comparando lo que hay"
       return 2
