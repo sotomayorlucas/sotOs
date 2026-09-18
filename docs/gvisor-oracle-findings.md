@@ -3130,3 +3130,34 @@ corrida.
 Los tres death tests siguen fallando. Ocho hipótesis en este frente; la octava
 arregló un defecto real sin mover el número, que es distinto de las siete
 refutadas y vale anotarlo así.
+
+## La página del test es `0x4000b000` · y una corrección a mi propia evidencia
+
+```
+[mmap-va] pid=1 prot=0x1 -> vaddr=0x4000b000 pages=1
+```
+
+El `mmap` de `ReadOnlyDeath` devuelve **`0x4000b000`**, no `0x40000000`.
+
+Mi instrumentación de `fork_rights_for` venía agrupada por bloques de 1 MB
+(`va & ~0xFFFFF`), así que imprimía la **primera** dirección de cada bloque.
+`[fork-prot] va=0x40000000 prot=1` era un **representante del bloque**, no la
+página del test — y yo lo presenté como si fuera la página.
+
+Qué queda en pie y qué no:
+
+- **En pie**: las mediciones de `mmap` (`[mmap-dbg] prot=0x1 rights=0x2 ·
+  remapeadas=1`) y de `mprotect` (`paginas=1 remapeadas=1 sin_frame=0`) usaban
+  el vaddr real del mapeo. La conclusión de fondo —la página se mapea
+  solo-lectura y la escritura pasa— se sostiene.
+- **Menos específico de lo que dije**: el dato de `fork`. Que
+  `fork_rights_for` devuelva `prot=1` para `0x40000000` no prueba que lo haga
+  para `0x4000b000`.
+
+Es la misma forma de error que vengo persiguiendo todo el día, cometida por mí
+en el instrumento: un throttle por bloque convirtió "la página" en "alguna
+página del bloque", y la diferencia no se ve en la salida.
+
+La medición que sigue es la misma de antes pero apuntada bien: `fork_rights_for`
+sin throttle, filtrando por `0x4000b000`, para ver qué recibe **esa** página.
+Una corrida.
