@@ -786,9 +786,11 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
      * logged, so the evidence survives — but this does trade one class of loud
      * failure for a quiet recovery. */
     if (label == LUCAS_FAULT_VM) {
-        extern int lucas_mmap_commit_reserved(lucas_state_t *, uintptr_t, uint64_t);
-        if (lucas_mmap_commit_reserved(st, (uintptr_t)mr1,
-                                       (uint64_t)(LX_PROT_READ | LX_PROT_WRITE))) {
+        /* El prot sale de LA RESERVA, no de una constante.  Antes esta linea
+         * pasaba READ|WRITE fijo, que es inventarse el permiso: una reserva
+         * PROT_NONE quedaba accesible al primer toque. */
+        extern int lucas_mmap_commit_on_fault(lucas_state_t *, uintptr_t);
+        if (lucas_mmap_commit_on_fault(st, (uintptr_t)mr1)) {
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             return 0;
         }

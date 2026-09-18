@@ -269,10 +269,12 @@ static struct lucas_resv_region *lucas_resv_find(lucas_state_t *st, uintptr_t va
     return NULL;
 }
 
-static int lucas_resv_register(lucas_state_t *st, uintptr_t vstart, uintptr_t vend) {
+static int lucas_resv_register(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
+                               uint64_t prot) {
     for (int i = 0; i < LUCAS_MAX_RESV_REGIONS; ++i) {
         if (st->resv_regions[i].in_use) continue;
-        st->resv_regions[i] = (struct lucas_resv_region){ .in_use = true, .vstart = vstart, .vend = vend };
+        st->resv_regions[i] = (struct lucas_resv_region){ .in_use = true, .vstart = vstart,
+                                                          .vend = vend, .prot = prot };
         return 0;
     }
     return -1;   /* table full */
@@ -298,10 +300,39 @@ static uintptr_t lucas_resv_skip(lucas_state_t *st, uintptr_t start, size_t len)
  * mprotect on an otherwise-unmapped page, and reusable elsewhere).  Returns 1 if
  * va is in a reservation (committed it if prot is accessible; left it reserved-
  * unmapped for PROT_NONE), 0 if va is not reserved (caller handles as before). */
+int lucas_mmap_commit_reserved(lucas_state_t *st, uintptr_t va, uint64_t prot);
+
+/* Respaldar una pagina reservada A RAIZ DE UN FAULT.
+ *
+ * Es un llamador distinto de mprotect y con MENOS autoridad: no sabe con que
+ * acceso se pidio la pagina, y antes de esto el manejador de faults llamaba a
+ * lucas_mmap_commit_reserved pasando READ|WRITE fijo
+ * (src/lucas/fault_loop.c) — o sea, INVENTABA el permiso.  Con eso una
+ * reserva PROT_NONE quedaba legible y escribible al primer toque, en
+ * silencio, y MMapTest.ProtNoneDeath leia sin morir.
+ *
+ * Las dos rutas compartian una sola funcion y la distincion se perdio ahi.
+ * Ahora el fault usa el prot QUE LA RESERVA GUARDA, y si es PROT_NONE
+ * devuelve 0 para que el fault siga su curso y termine en SIGSEGV. */
+int lucas_mmap_commit_on_fault(lucas_state_t *st, uintptr_t va) {
+    struct lucas_resv_region *rr = lucas_resv_find(st, va & ~0xFFFUL);
+    if (!rr) return 0;              /* no reservada · problema del llamador */
+    if (rr->prot == 0) return 0;    /* PROT_NONE · el fault ES el comportamiento */
+    return lucas_mmap_commit_reserved(st, va, rr->prot);
+}
+
 int lucas_mmap_commit_reserved(lucas_state_t *st, uintptr_t va, uint64_t prot) {
     va &= ~0xFFFUL;
-    if (!lucas_resv_find(st, va)) return 0;          /* not reserved · caller's problem */
-    if (prot == 0) return 1;                          /* PROT_NONE · stays reserved/unmapped */
+    struct lucas_resv_region *rr = lucas_resv_find(st, va);
+    if (!rr) return 0;                                /* not reserved · caller's problem */
+    /* PEDIDO EXPLICITO · viene de mprotect(2), que dice con que acceso quiere
+     * la pagina.  Ese pedido MANDA y actualiza el prot de la reserva: es
+     * exactamente el patron reserve-then-commit que usa pthread_create (una
+     * reserva PROT_NONE grande, y despues mprotect del pedazo que va a ser
+     * stack).  El camino de fault NO pasa por aca · ver
+     * lucas_mmap_commit_on_fault. */
+    rr->prot = prot;
+    if (prot == 0) return 1;                          /* mprotect(PROT_NONE) · queda reservado */
     int can_read  = (prot & (LX_PROT_READ | LX_PROT_EXEC)) ? 1 : 0;
     int can_write = (prot & LX_PROT_WRITE) ? 1 : 0;
     seL4_CapRights_t rights = seL4_CapRights_new(0, 0, can_read, can_write);
@@ -814,14 +845,36 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     size_t pages = (length + 4095) / 4096;
 
 
-    /* Wine-prep · a LARGE PROT_NONE anonymous mapping is an address-space
-     * RESERVATION, not real memory (the wine-preloader reserves the Windows low
-     * ranges before the PE loader runs).  Record a logical span — no vspace
-     * reservation, no frames — and return its base; a later MAP_FIXED mmap or
-     * mprotect-to-accessible commits the touched pages.  Small PROT_NONE
-     * mappings (guard pages) keep the eager path below. */
-    if ((prot & (LX_PROT_READ | LX_PROT_WRITE | LX_PROT_EXEC)) == 0 &&
-        length >= LUCAS_MMAP_RESERVE_MIN) {
+    /* Un mapeo anonimo PROT_NONE es una RESERVA de espacio de direcciones, no
+     * memoria real: no hay frames, y tocarlo tiene que dar SIGSEGV.
+     *
+     * Esto estaba condicionado a `length >= LUCAS_MMAP_RESERVE_MIN`, con el
+     * comentario "las PROT_NONE chicas (guard pages) siguen por el camino
+     * eager de abajo".  Ese camino las mapea con seL4_CanRead — LEGIBLES —
+     * justificandolo con
+     *
+     *     PROT_NONE · map but make unreadable.  seL4 forces at least
+     *     CanRead; fault-on-access is the userland-visible effect via
+     *     a guard-page handler.
+     *
+     * y eso es falso en las dos mitades: seL4 no fuerza nada (la forma de
+     * hacer una pagina inaccesible es NO MAPEARLA, que es lo que hace este
+     * bloque) y no hay ningun guard-page handler que convierta el acceso en
+     * fault, porque la pagina esta mapeada y el acceso simplemente funciona.
+     *
+     * Medido · MMapTest.ProtNoneDeath lee un mapeo PROT_NONE y espera morir:
+     *
+     *     Death test: *reinterpret_cast<volatile int*>(addr)
+     *         Result: failed to die.
+     *
+     * con CERO faults en todo el serial.  Una pagina de guarda que se puede
+     * leer no es una pagina de guarda, y un PROT_NONE legible se detecta en
+     * una linea — cuenta como huella de sandbox, no solo como bug.
+     *
+     * Sin el tope de tamaño: toda PROT_NONE anonima es frame-less.  Un
+     * mprotect posterior que la vuelva accesible la compromete por
+     * lucas_mmap_commit_reserved, que ya es el camino de las grandes. */
+    if ((prot & (LX_PROT_READ | LX_PROT_WRITE | LX_PROT_EXEC)) == 0) {
         uintptr_t rv;
         if ((flags & LX_MAP_FIXED) && addr != 0) {
             rv = addr & ~4095UL;
@@ -831,7 +884,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
             st->mmap_high_water = ((rv + length + 0xFFFUL) & ~0xFFFUL) + 4096;
         }
         uintptr_t rvend = (rv + length + 0xFFFUL) & ~0xFFFUL;
-        if (lucas_resv_register(st, rv, rvend) != 0) {
+        if (lucas_resv_register(st, rv, rvend, prot) != 0) {
             printf("[mmap] pid=%d RESERVE · resv table full · -ENOMEM\n", st->synthetic_pid);
             return -(int64_t)LX_ENOMEM;
         }
@@ -1256,7 +1309,11 @@ int lucas_madvise_dontneed(lucas_state_t *st, uintptr_t addr, size_t len)
      * faulting into nothing.  If the reservation table is full, the pages simply
      * stay unmapped and the fault path reports it — losing the recycle is
      * better than losing the range. */
-    (void)lucas_resv_register(st, start, end);
+    /* Accesible a proposito · MADV_DONTNEED descarta el CONTENIDO, no el
+     * acceso: la proxima lectura tiene que devolver ceros, no morir.  Por eso
+     * esta reserva se registra con READ|WRITE y no con 0 — es lo contrario de
+     * la reserva PROT_NONE, que existe justamente para que tocarla falle. */
+    (void)lucas_resv_register(st, start, end, LX_PROT_READ | LX_PROT_WRITE);
     return freed;
 }
 

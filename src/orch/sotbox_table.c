@@ -22,6 +22,7 @@
 #include <vspace/vspace.h>   /* P2a · vspace_t */
 #include <sel4/sel4.h>
 #include <sotnet/synth.h>
+#include <orch/pipe.h>
 #include <sottrace/trace.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 #include <stdio.h>
@@ -298,6 +299,38 @@ void sotbox_destroy(int slot) {
      * TODA sotBox al morir.  Si esta linea no aparece en el log de serie, la
      * instrumentacion no corrio y "cero violaciones" no significa nada. */
     sotos_cap_report();
+
+    /* Cerrar los fds de pipe ANTES de destruir la caja.
+     *
+     * sotbox_destroy solo los CONTABA (sotbox_resource_snapshot) y nunca los
+     * cerraba, asi que un proceso matado por fault dejaba sus extremos de pipe
+     * abiertos para siempre y cualquier par que leyera de ahi colgaba sin EOF.
+     *
+     * No es solo un caso de test: es un pipeline de shell donde un lado
+     * crashea y el otro se queda esperando.  Aparecio midiendo
+     * MMapTest.ProtNoneDeath — el hijo muere con SIGSEGV como corresponde, y
+     * el padre, que lee el pipe de estado del death test de gtest, no
+     * despierta nunca.
+     *
+     * lucas_pipe_close_writer ya hace lo correcto cuando el ultimo escritor se
+     * va: despierta a los lectores con EOF y avisa a epoll/poll/select.  Lo
+     * unico que faltaba era llamarlo. */
+    {
+        int cerrados = 0;
+        for (int fd = 0; fd < LUCAS_MAX_FDS; ++fd) {
+            if (!st->fds[fd].pipe) continue;
+            if (st->fds[fd].kind == LUCAS_FD_PIPE_WRITE) {
+                lucas_pipe_close_writer(st->fds[fd].pipe); ++cerrados;
+            } else if (st->fds[fd].kind == LUCAS_FD_PIPE_READ) {
+                lucas_pipe_close_reader(st->fds[fd].pipe); ++cerrados;
+            }
+            st->fds[fd].pipe = NULL;
+            st->fds[fd].kind = LUCAS_FD_INVALID;
+        }
+        if (cerrados)
+            printf("[p2a] destroy slot=%d · cerrados %d extremo(s) de pipe "
+                   "(los pares ven EOF)\n", slot, cerrados);
+    }
 
     /* Teorema 1f · los cslots que los parks todavia tengan.  Sin esto una caja
      * destruida con hilos parkeados se los lleva puestos, que es la misma fuga

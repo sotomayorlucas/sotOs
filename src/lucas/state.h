@@ -455,7 +455,23 @@ typedef struct lucas_state {
     } noaccess_regions[LUCAS_MAX_NOACCESS_REGIONS];
 
     #define LUCAS_MAX_RESV_REGIONS 16
+    /* Una reserva recuerda su rango Y SU ACCESO.
+     *
+     * Septima instancia de la familia en esta sesion.  Antes guardaba solo
+     * [vstart, vend), y el manejador de faults la comprometia inventando el
+     * acceso (src/lucas/fault_loop.c:789):
+     *
+     *     lucas_mmap_commit_reserved(st, mr1, LX_PROT_READ | LX_PROT_WRITE)
+     *
+     * o sea: cualquier fault dentro de una reserva se respalda con RW, sea
+     * cual sea el prot con el que el guest la pidio.  Una reserva PROT_NONE
+     * quedaba legible y escribible al primer toque, en silencio.
+     *
+     * El comentario de ese sitio ya confesaba el trueque — "trades one class
+     * of loud failure for a quiet recovery" — pero le faltaba el dato que
+     * hacia falta para no equivocarse: CON QUE ACCESO se reservo. */
     struct lucas_resv_region {
+        uint64_t prot;        /* el prot del mmap que la creo · 0 = PROT_NONE */
         bool      in_use;
         uintptr_t vstart;   /* page-aligned span start          */
         uintptr_t vend;     /* page-aligned span end (exclusive) */
