@@ -600,10 +600,30 @@ struct lx_sysinfo {
 int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
                              uint64_t new_lim, uint64_t old_lim,
                              uint64_t _a4, uint64_t _a5) {
-    (void)pid; (void)new_lim; (void)_a4; (void)_a5;
+    (void)pid; (void)_a4; (void)_a5;
+
+    /* EL LADO DE ESCRITURA EXISTE AHORA.  new_lim se descartaba con
+     * (void)new_lim, asi que setrlimit(2) no hacia nada — y un programa que
+     * se auto-acota su espacio de direcciones seguia pudiendo mapear sin
+     * limite.  Ignorar un limite que el proceso se puso a si mismo es lo
+     * opuesto de lo que un supervisor con contencion deberia hacer, y es la
+     * misma razon por la que RLIMIT_NOFILE ya se honraba. */
+    if (new_lim && resource == 9 /*RLIMIT_AS*/) {
+        struct lx_rlimit nr;
+        if (lucas_copy_from_client(st, (uintptr_t)new_lim, &nr, sizeof(nr)) != 0)
+            return -(int64_t)LX_EFAULT;
+        st->rlim_as_cur = (nr.rlim_cur == ~0UL) ? 0 : nr.rlim_cur;
+        printf("[rlimit] pid=%d RLIMIT_AS = %lu bytes%s\n", st->synthetic_pid,
+               (unsigned long)st->rlim_as_cur,
+               st->rlim_as_cur ? "" : " (sin limite)");
+    }
+
     if (!old_lim) return 0;
     struct lx_rlimit r = { ~0UL, ~0UL };
     switch (resource) {
+        case 9:  /* RLIMIT_AS · lo que el proceso se puso, si se puso algo */
+            if (st->rlim_as_cur) r.rlim_cur = st->rlim_as_cur;
+            break;
         case 0: r.rlim_cur = 0; break;                                  /* RLIMIT_CPU */
         case 3:
             /* RLIMIT_STACK · 2 MiB, not the 8 MiB default this reported before.

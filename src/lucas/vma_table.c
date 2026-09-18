@@ -68,6 +68,15 @@ int vma_table_prot(const vma_table_t *t, uint64_t va)
     return VMA_PROT_DESCONOCIDO;
 }
 
+uint64_t vma_table_total(const vma_table_t *t)
+{
+    uint64_t n = 0;
+    if (!t) return 0;
+    for (int i = 0; i < VMA_TABLE_MAX; ++i)
+        if (t->e[i].end != 0) n += t->e[i].end - t->e[i].start;
+    return n;
+}
+
 int vma_table_count(const vma_table_t *t)
 {
     int n = 0;

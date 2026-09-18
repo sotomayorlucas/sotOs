@@ -269,6 +269,22 @@ static struct lucas_resv_region *lucas_resv_find(lucas_state_t *st, uintptr_t va
     return NULL;
 }
 
+/* Un mmap de `length` bytes se pasaria del RLIMIT_AS que el proceso se puso?
+ *
+ * El espacio de direcciones en uso sale de la tabla de VMAs · es la misma
+ * estructura que fork consulta para los permisos, asi que no hay una segunda
+ * contabilidad que se pueda desincronizar de la primera. */
+static int lucas_as_would_exceed(lucas_state_t *st, uint64_t length)
+{
+    if (!st->rlim_as_cur) return 0;                  /* sin limite */
+    uint64_t en_uso = vma_table_total(&st->vmas);
+    if (en_uso + length <= st->rlim_as_cur) return 0;
+    printf("[mmap] pid=%d RLIMIT_AS %lu · en uso %lu + %lu · -ENOMEM\n",
+           st->synthetic_pid, (unsigned long)st->rlim_as_cur,
+           (unsigned long)en_uso, (unsigned long)length);
+    return 1;
+}
+
 /* Soltar las reservas que [start, end) deja sin sentido.
  *
  * NO EXISTIA, y hasta que PROT_NONE frame-less se aplico a todo tamaño no se
@@ -918,6 +934,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
          * se perdio al mover PROT_NONE a este camino.
          *
          * USER_TOP en x86-64 con 4 niveles es 2^47; se usa eso como cota. */
+        if (lucas_as_would_exceed(st, length)) return -(int64_t)LX_ENOMEM;
         const uint64_t USER_AS_MAX = (uint64_t)1 << 47;
         if (length > USER_AS_MAX || length + 0xFFFUL < length) {
             printf("[mmap] pid=%d RESERVE len=%lu no entra en el espacio de "
@@ -967,6 +984,10 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      *
      * The cap is the cslot range rather than the byte size: one cslot per frame
      * is what actually runs out first. */
+    /* El limite que el proceso se puso a si mismo manda antes que el del
+     * arena: un ENOMEM por RLIMIT_AS es lo que el programa pidio, y uno por
+     * agotamiento del arena es un detalle de esta implementacion. */
+    if (lucas_as_would_exceed(st, (uint64_t)length)) return -(int64_t)LX_ENOMEM;
     if (pages > SOTBOX_ARENA_CSLOTS) {
         printf("[lucas] mmap pid=%d len=%lu (%lu pages, committing) > arena budget %u · -ENOMEM\n",
                st->synthetic_pid, (unsigned long)length,

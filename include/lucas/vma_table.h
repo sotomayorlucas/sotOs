@@ -62,4 +62,8 @@ int vma_table_prot(const vma_table_t *t, uint64_t va);
 /* Cuantas entradas en uso · para tests y diagnostico. */
 int vma_table_count(const vma_table_t *t);
 
+/* Suma de bytes de todos los rangos · es el espacio de direcciones que el
+ * proceso tiene mapeado o reservado, o sea lo que RLIMIT_AS acota. */
+uint64_t vma_table_total(const vma_table_t *t);
+
 #endif /* SOTOS_LUCAS_VMA_TABLE_H */

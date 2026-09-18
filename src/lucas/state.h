@@ -842,6 +842,16 @@ typedef struct lucas_state {
      * hacia el HIJO. */
     vma_table_t vmas;
 
+    /* RLIMIT_AS · 0 = sin limite.
+     *
+     * prlimit64 descartaba new_lim por completo ((void)new_lim), asi que
+     * setrlimit no hacia nada.  MMapTest.ExceedLimitAS pone un limite y espera
+     * que el mmap siguiente falle; pasaba por accidente, porque el camino
+     * eager fallaba por el tope del arena — el resultado correcto por la razon
+     * equivocada.  Al volverse PROT_NONE una reserva sin frames esa razon dejo
+     * de aplicar y el hueco quedo a la vista. */
+    uint64_t rlim_as_cur;
+
     uint8_t  exit_signal;
 
     uint8_t  waiter_woken;
