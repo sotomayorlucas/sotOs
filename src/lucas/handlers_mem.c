@@ -269,6 +269,31 @@ static struct lucas_resv_region *lucas_resv_find(lucas_state_t *st, uintptr_t va
     return NULL;
 }
 
+/* Soltar las reservas que [start, end) deja sin sentido.
+ *
+ * NO EXISTIA, y hasta que PROT_NONE frame-less se aplico a todo tamaño no se
+ * notaba: solo los mapeos grandes registraban, y eran pocos.  Con toda
+ * PROT_NONE registrando, la tabla de 16 entradas se llena y a partir de ahi
+ * mmap devuelve ENOMEM para siempre.
+ *
+ * Medido en fr38, con el serial preservado:
+ *
+ *     [mmap] pid=1 RESERVE · resv table full · -ENOMEM     (21 veces)
+ *     MMapTest.MapFixed · Map(0x30000000, kPageSize, 0x0, ...) fallo
+ *
+ * Doce tests basicos de mmap se rompieron por esto — y pasaban en aislamiento,
+ * porque hace falta llenar la tabla primero.  Una reserva cuyo rango se
+ * desmapeo ya no describe nada; soltarla es lo correcto, no una optimizacion. */
+static void lucas_resv_release(lucas_state_t *st, uintptr_t start, uintptr_t end) {
+    for (int i = 0; i < LUCAS_MAX_RESV_REGIONS; ++i) {
+        struct lucas_resv_region *r = &st->resv_regions[i];
+        if (!r->in_use) continue;
+        if (r->vstart >= start && r->vend <= end) {
+            *r = (struct lucas_resv_region){ 0 };
+        }
+    }
+}
+
 static int lucas_resv_register(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
                                uint64_t prot) {
     for (int i = 0; i < LUCAS_MAX_RESV_REGIONS; ++i) {
@@ -1507,6 +1532,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * so the python/pip mmap→munmap→mmap churn doesn't grow the vspace book-keeping
      * unbounded even though the frame reclaim above works. */
     vma_table_clear(&st->vmas, start, end);
+    lucas_resv_release(st, start, end);
     lucas_free_reclaimed_reservations(st, start, end);
     if (recycled)
         printf("[munmap] pid=%d · reclaimed %d frame(s) [0x%lx..0x%lx)\n",
