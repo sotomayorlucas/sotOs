@@ -496,7 +496,21 @@ lucas_state_t *sotbox_lookup_by_badge(seL4_Word badge) {
  * busybox shell's wait4(-1) stole apt-get's `dpkg --print-foreign-architectures`
  * grandchild, hanging `apt-get update` (apt parked on a child reaped by the
  * wrong process). */
-static struct { int pid; int exit_code; int parent_pid; bool waiting; uint64_t seq; } g_zombies[MAX_ZOMBIES];
+static struct { int pid; int exit_code; int exit_signal; int parent_pid;
+                bool waiting; uint64_t seq; } g_zombies[MAX_ZOMBIES];
+
+/* La señal con la que murio el pid, si murio por señal · 0 si salio normal.
+ * Se setea junto al exit_code y viaja con el a la tabla de zombies, para que
+ * un wait4 posterior pueda armar un wstatus WIFSIGNALED. */
+static int g_pending_exit_signal;
+void sotbox_set_exit_signal(int sig) { g_pending_exit_signal = sig; }
+
+/* Señal del ultimo pid reapeado por sotbox_reap* · 0 si salio normalmente.
+ * Se consulta INMEDIATAMENTE despues del reap, en el mismo camino, que es el
+ * unico punto donde hace falta y evita cambiarle la firma a todos los
+ * llamadores. */
+static int g_last_reap_signal;
+int sotbox_last_reap_signal(void) { return g_last_reap_signal; }
 static uint64_t g_zombie_seq      = 0;   /* monotonic insertion order */
 static uint64_t g_zombies_evicted = 0;   /* total oldest-evictions (honest accounting) */
 
@@ -505,7 +519,12 @@ void sotbox_record_exit_p(int pid, int exit_code, int parent_pid) {
     for (int i = 0; i < MAX_ZOMBIES; ++i) {
         if (!g_zombies[i].waiting) {
             g_zombies[i].pid        = pid;
-            g_zombies[i].exit_code  = exit_code;
+            g_zombies[i].exit_code   = exit_code;
+            g_zombies[i].exit_signal = g_pending_exit_signal;
+            /* Consumido · una salida NORMAL posterior no puede heredar la
+             * señal de esta.  Es la misma clase de residuo que este campo
+             * existe para evitar, un nivel mas abajo. */
+            g_pending_exit_signal = 0;
             g_zombies[i].parent_pid = parent_pid;
             g_zombies[i].waiting    = true;
             g_zombies[i].seq        = ++g_zombie_seq;
@@ -521,7 +540,9 @@ void sotbox_record_exit_p(int pid, int exit_code, int parent_pid) {
     printf("[sotbox] zombie table full · evicted oldest pid=%d (evicted %lu total) to record pid=%d\n",
            g_zombies[oldest].pid, (unsigned long)g_zombies_evicted, pid);
     g_zombies[oldest].pid        = pid;
-    g_zombies[oldest].exit_code  = exit_code;
+    g_zombies[oldest].exit_code   = exit_code;
+    g_zombies[oldest].exit_signal = g_pending_exit_signal;
+    g_pending_exit_signal = 0;   /* consumido · ver arriba */
     g_zombies[oldest].parent_pid = parent_pid;
     g_zombies[oldest].waiting    = true;
     g_zombies[oldest].seq        = ++g_zombie_seq;
@@ -640,6 +661,10 @@ int sotbox_reap_p(int pid_want, int caller_pid, int *out_exit) {
         if (caller_pid != 0 && g_zombies[i].parent_pid != 0 &&
             g_zombies[i].parent_pid != caller_pid) continue;   /* not your child */
         *out_exit = g_zombies[i].exit_code;
+        /* La señal viaja con el codigo · sin esto el reap inmediato arma un
+         * wstatus WIFEXITED para una muerte por señal, que es el bug que este
+         * campo existe para cerrar. */
+        g_last_reap_signal = g_zombies[i].exit_signal;
         int got = g_zombies[i].pid;
         g_zombies[i].waiting = false;
         return got;
@@ -723,7 +748,10 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
         }
 
         /* Match · unblock this parent. */
-        int wstatus = (exit_code & 0xff) << 8;
+        /* WIFSIGNALED vs WIFEXITED · un hijo matado por una señal NO salio
+         * normalmente, y gtest (KilledBySignal) pregunta exactamente eso. */
+        int wstatus = st->exit_signal ? (st->exit_signal & 0x7f)
+                                      : ((exit_code & 0xff) << 8);
         if (st->waiting_status_vaddr) {
             (void)lucas_copy_to_client(st, st->waiting_status_vaddr,
                                         &wstatus, sizeof(wstatus));

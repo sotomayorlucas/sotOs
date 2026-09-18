@@ -990,8 +990,10 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                 extern void lucas_threads_suspend_all(lucas_state_t *);
                 lucas_threads_suspend_all(st);
             }
-            st->exited    = 1;
-            st->exit_code = 137;   /* 128+SIGKILL · reaped by teardown, not a crash */
+            st->exited      = 1;
+            st->exit_code   = 137;   /* 128+SIGKILL */
+            st->exit_signal = 9;     /* SIGKILL */
+            { extern void sotbox_set_exit_signal(int); sotbox_set_exit_signal(9); }
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             return 1;
         }
@@ -1092,8 +1094,10 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             extern void lucas_threads_suspend_all(lucas_state_t *);
             lucas_threads_suspend_all(st);
         }
-        st->exited    = 1;
-        st->exit_code = 139;   /* SIGSEGV-ish */
+        st->exited      = 1;
+        st->exit_code   = 139;   /* 128+SIGSEGV, por convenio */
+        st->exit_signal = 11;    /* SIGSEGV · y esto es lo que lee wait4 */
+        { extern void sotbox_set_exit_signal(int); sotbox_set_exit_signal(11); }
         seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
         return 1;
     }

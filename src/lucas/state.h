@@ -776,6 +776,24 @@ typedef struct lucas_state {
      *
      * Un campo con dos significados otra vez.  El flag dice ahora UNA cosa y
      * lo pone SOLO quien realmente desperto al padre. */
+    /* "Murio POR LA SEÑAL N" · 0 = salio normalmente.
+     *
+     * Sexta instancia de la familia en esta sesion: `exit_code` conflacionaba
+     * dos cosas — el estado que devolvio exit(2) y "lo mato la señal N",
+     * codificado con el convenio 128+N — y wstatus se armaba SIEMPRE como
+     *
+     *     wstatus = (exit_code & 0xff) << 8;      // WIFEXITED
+     *
+     * asi que un hijo matado por SIGSEGV se le reportaba al padre como que
+     * salio normalmente con estado 139.  gtest pregunta
+     * WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV, que da falso, y por
+     * eso TODO death test fallaba — sin importar si la señal era la correcta.
+     *
+     * No se infiere del 128+N: un programa puede hacer exit(139) y eso NO es
+     * una muerte por señal.  Inferirlo seria reintroducir la conflacion desde
+     * el otro lado. */
+    uint8_t  exit_signal;
+
     uint8_t  waiter_woken;
 
     uint64_t signal_mask;          /* current sigprocmask · bits 0-63 = sig 1-64 */

@@ -886,7 +886,10 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
          * keep forking) climbs past it.  Without this, ANY session that runs >16
          * commands was SIGKILL'd as a "fork bomb" (a usability + deception tell). */
         if (st->fork_attempts > 0) st->fork_attempts--;
-        int wstatus = (exit_code & 0xff) << 8;
+        /* WIFSIGNALED vs WIFEXITED · ver lucas_state_t.exit_signal. */
+        extern int sotbox_last_reap_signal(void);
+        int rsig = sotbox_last_reap_signal();
+        int wstatus = rsig ? (rsig & 0x7f) : ((exit_code & 0xff) << 8);
         if (status_vaddr) {
             if (lucas_copy_to_client(st, status_vaddr, &wstatus, sizeof(wstatus)) != 0)
                 return -(int64_t)LX_EFAULT;

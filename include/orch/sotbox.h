@@ -39,6 +39,11 @@ void            sotbox_drop_waiting_reply_cap(lucas_state_t *st);
 
 /* L3a-T9: zombie-wait table (implemented in sotbox_table.c). */
 void            sotbox_record_exit(int pid, int exit_code);
+/* La señal con la que murio el proximo pid a registrar · 0 = salio normal.
+ * Se setea ANTES de record_exit y viaja con el a la tabla de zombies. */
+void            sotbox_set_exit_signal(int sig);
+/* Señal del ultimo pid reapeado · se consulta justo despues del reap. */
+int             sotbox_last_reap_signal(void);
 int             sotbox_reap(int pid_want, int *out_exit);
 /* Arc B: total oldest-evictions from the zombie table (honest accounting). */
 uint64_t        sotbox_zombies_evicted(void);

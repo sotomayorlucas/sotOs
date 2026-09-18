@@ -2542,3 +2542,90 @@ historia de la imagen.**
 122 divergencias y 10 que fallan también en el host. Ya no hay muros: cada caso
 produce un veredicto, así que el trabajo pasa de "destrabar" a "arreglar", que
 es una clase distinta y mucho más barata de iterar.
+
+## Las 122 divergencias de fr35, agrupadas · y dos causas que no eran una
+
+Por suite, el racimo es inequívoco:
+
+| suite | divergencias |
+|---|---|
+| `MMapTest` | 25 |
+| `MMapFileTest` | 24 |
+| `ReadWriteSharedPrivate/MMapFileParamTest` | 20 |
+| `FcntlLockTest` | 16 |
+| resto (11 suites) | 37 |
+
+**69 de 122 son de la familia mmap** — código recién visible, que estuvo detrás
+de los muros toda la sesión.
+
+Mi primera lectura fue que compartían una causa: `MAP_SHARED` sin coherencia con
+el archivo, que el árbol declara como TODO (*"TRUE cross-process shared-frame
+write-back is a larger feature · a global inode→frames registry"*). Medirlo lo
+desmintió: **el mensaje de `-ENOSYS` aparece UNA vez en toda la corrida.**
+Leyendo lo que los tests reportan, las causas son tres.
+
+### 1 · offset que se pasa · ARREGLADO
+
+Cinco casos, y las cinco expectativas juntas fijan la regla (`file_mmap_ok`
+contra `MAX_LFS_FILESIZE`). El caso que **debe tener éxito** es el que la fija:
+no alcanza con rechazar offsets negativos ni grandes. 5/5 pasan.
+
+### 2 · `PROT_NONE` y `PROT_READ` no se hacen cumplir · ABIERTO, con evidencia
+
+Los death tests no fallan por la señal: **el hijo nunca falla.**
+
+```
+Death test: *reinterpret_cast<volatile int*>(addr)
+    Result: failed to die.
+```
+
+y cero `non-syscall fault cap` / `exited code=139` en todo el serial. Una
+lectura sobre un mapeo `PROT_NONE` tiene éxito, y una escritura sobre uno
+`PROT_READ` también.
+
+`handlers_mem.c` tiene el comentario que lo explica, y es falso:
+
+```c
+/* PROT_NONE · map but make unreadable.  seL4 forces at least
+ * CanRead; fault-on-access is the userland-visible effect via
+ * a guard-page handler.  Use seL4_CanRead and document. */
+rights = seL4_CanRead;
+```
+
+seL4 no fuerza nada: la forma de hacer una página inaccesible es **no
+mapearla**, dejando el rango reservado sin frames — maquinaria que este árbol
+ya usa para los stacks de pthread. Y `lucas_mmap_commit_reserved` **sí** lo
+hace bien (`if (prot == 0) return 1;`), así que el camino que mapea estas
+páginas es otro y todavía no está identificado.
+
+No lo adiviné. Ocho diagnósticos por lectura fallaron en esta sesión y el
+noveno salió de tres mediciones; este va a seguir el mismo camino.
+
+Vale marcar que es de los tres objetivos a la vez: compatibilidad (los death
+tests son de uso corriente), caso oscuro, y **delator de sandbox** — un
+`PROT_NONE` legible se detecta en una línea.
+
+### 3 · coherencia real de `MAP_SHARED` · ABIERTO, y es la feature grande
+
+Pide el registro inodo→frames que el TODO ya nombra, más que `read`/`write`
+sobre el archivo pasen por él, más invalidación en `truncate` (los tests de
+SIGBUS). Es un page cache.
+
+## `wstatus` decía que un hijo matado por señal salió normalmente
+
+Sexta instancia de la familia. `exit_code` conflacionaba el estado de `exit(2)`
+con "lo mató la señal N" (convenio 128+N), y los dos sitios que arman `wstatus`
+lo hacían siempre como `WIFEXITED`:
+
+```c
+int wstatus = (exit_code & 0xff) << 8;
+```
+
+`gtest` pregunta `WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV`, que da
+falso. Arreglado con un campo explícito `exit_signal` que viaja a la tabla de
+zombies y se consume al registrarse — no se infiere del 128+N, porque un
+programa puede hacer `exit(139)` y eso no es una muerte por señal.
+
+Esto **no** movió los death tests todavía, porque el defecto 2 está delante: el
+hijo ni siquiera muere. Es una pieza necesaria que sola no alcanza, y decirlo
+así es más útil que contarlo como una victoria.
