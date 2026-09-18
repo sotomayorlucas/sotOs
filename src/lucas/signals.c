@@ -150,8 +150,11 @@ int64_t lucas_signals_rt_sigprocmask(lucas_state_t *st, int how,
                                       size_t sigsetsize) {
     if (sigsetsize != 8) return -(int64_t)LX_EINVAL;
 
+    /* La mascara de ESTE hilo · ver lucas_thread_sigmask. */
+    uint64_t *maskp = lucas_thread_sigmask(st);
+
     if (oset_uptr) {
-        uint64_t old = st->signal_mask;
+        uint64_t old = *maskp;
         if (lucas_copy_to_client(st, (uintptr_t)oset_uptr, &old, sizeof(old)) != 0)
             return -(int64_t)LX_EFAULT;
     }
@@ -162,14 +165,14 @@ int64_t lucas_signals_rt_sigprocmask(lucas_state_t *st, int how,
         /* SIGKILL/SIGSTOP cannot be masked · strip them from any incoming mask. */
         in &= ~(sigmask_bit(9) | sigmask_bit(19));
         switch (how) {
-            case LUCAS_SIG_BLOCK:    st->signal_mask |=  in; break;
-            case LUCAS_SIG_UNBLOCK:  st->signal_mask &= ~in; break;
-            case LUCAS_SIG_SETMASK:  st->signal_mask  =  in; break;
+            case LUCAS_SIG_BLOCK:    *maskp |=  in; break;
+            case LUCAS_SIG_UNBLOCK:  *maskp &= ~in; break;
+            case LUCAS_SIG_SETMASK:  *maskp  =  in; break;
             default: return -(int64_t)LX_EINVAL;
         }
         if (!g_orch_quiet)
         printf("[signals] rt_sigprocmask pid=%d how=%d mask=0x%lx\n",
-               st->synthetic_pid, how, (unsigned long)st->signal_mask);
+               st->synthetic_pid, how, (unsigned long)*maskp);
     }
     return 0;
 }
@@ -216,6 +219,35 @@ int64_t lucas_signals_sigaltstack(lucas_state_t *st,
                (unsigned long)st->sigaltstack_size);
     }
     return 0;
+}
+
+/* La mascara del hilo que esta faultando.
+ *
+ * `cur_fault_tcb` lo pone el fault loop al TCB que hizo la syscall, asi que
+ * identifica al hilo sin ambiguedad — es el mismo dato que usa el park de
+ * futex para saber a quien despertar.  Un TCB que no esta en thread_list[] es
+ * el hilo principal, que no vive en esa tabla: su mascara es st->signal_mask.
+ *
+ * Devuelve un PUNTERO porque los tres caminos (leer, escribir, restaurar en
+ * rt_sigreturn) tienen que operar sobre la misma mascara, y devolver una copia
+ * haria que el SIG_SETMASK del handler se perdiera al volver. */
+uint64_t *lucas_thread_sigmask(lucas_state_t *st)
+{
+    seL4_CPtr t = st->cur_fault_tcb;
+    if (t) {
+        for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
+            if (st->thread_list[i].tcb != t) continue;
+            if (!st->thread_list[i].mask_valid) {
+                /* clone(2) · el hilo nuevo HEREDA la mascara del creador.
+                 * Se hace perezosamente, en el primer uso, porque en el
+                 * momento del clone el TCB todavia no esta en la tabla. */
+                st->thread_list[i].signal_mask = st->signal_mask;
+                st->thread_list[i].mask_valid  = 1;
+            }
+            return &st->thread_list[i].signal_mask;
+        }
+    }
+    return &st->signal_mask;   /* hilo principal */
 }
 
 /* siginfo_t del guest · x86_64.
@@ -343,7 +375,11 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
         int sig = st->pending_signals[i];
         if (sig < 1 || sig > 64) continue;
         uint64_t bit = sigmask_bit(sig);
-        if (st->signal_mask & bit) continue;
+        /* La mascara del HILO que esta por retornar de la syscall.  Si este
+         * hilo la tiene bloqueada, la señal se queda pendiente y se la lleva
+         * otro hilo cuando le toque retornar — que es exactamente lo que hace
+         * Linux, y lo que una mascara compartida hacia imposible. */
+        if (*lucas_thread_sigmask(st) & bit) continue;
         uint64_t h = st->signal_handlers[sig - 1];
         if (h == LUCAS_SIG_DFL) {
             /* No handler installed.  If default is "ignore", drop;
@@ -455,7 +491,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
     frame.saved_r13        = regs->r13;
     frame.saved_r14        = regs->r14;
     frame.saved_r15        = regs->r15;
-    frame.saved_signal_mask = st->signal_mask;
+    frame.saved_signal_mask = *lucas_thread_sigmask(st);
     frame.magic            = LUCAS_SIGFRAME_MAGIC;
 
     if (lucas_copy_to_client(st, (uintptr_t)frame_addr, &frame, sizeof(frame)) != 0) {
@@ -492,11 +528,12 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
 
     /* Apply the handler's sa_mask (and the signal itself unless SA_NODEFER).
      * We restore the saved mask in rt_sigreturn. */
-    uint64_t new_mask = st->signal_mask | st->signal_sa_mask[picked_sig - 1];
+    uint64_t *maskp = lucas_thread_sigmask(st);
+    uint64_t new_mask = *maskp | st->signal_sa_mask[picked_sig - 1];
     if (!(flags & LUCAS_SA_NODEFER)) new_mask |= sigmask_bit(picked_sig);
     /* SIGKILL/SIGSTOP can never be in the mask. */
     new_mask &= ~(sigmask_bit(9) | sigmask_bit(19));
-    st->signal_mask = new_mask;
+    *maskp = new_mask;
 
     /* Redirect execution: handler entry, with frame on stack. */
     regs->rip = st->signal_handlers[picked_sig - 1];
@@ -583,7 +620,7 @@ int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, seL4_UserContext *regs) {
     regs->r13    = frame.saved_r13;
     regs->r14    = frame.saved_r14;
     regs->r15    = frame.saved_r15;
-    st->signal_mask = frame.saved_signal_mask;
+    *lucas_thread_sigmask(st) = frame.saved_signal_mask;
     st->in_signal_handler = 0;
 
     printf("[signals] rt_sigreturn pid=%d · restored rip=0x%lx rsp=0x%lx\n",

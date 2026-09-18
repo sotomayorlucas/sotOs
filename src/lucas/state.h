@@ -750,6 +750,10 @@ typedef struct lucas_state {
     uint64_t signal_flags[64];     /* sa_flags per signal · SA_RESTORER etc */
     uint64_t signal_restorers[64]; /* sa_restorer ptr per signal (trampoline) */
     uint64_t signal_sa_mask[64];   /* sa_mask per signal · applied during delivery */
+    /* Mascara del HILO PRINCIPAL.  Los hilos creados con clone tienen la
+     * suya en thread_list[].signal_mask · ver el comentario de esa tabla.
+     * Usar lucas_thread_sigmask(st) en vez de este campo directamente: el
+     * helper devuelve la del hilo que esta faultando. */
     uint64_t signal_mask;          /* current sigprocmask · bits 0-63 = sig 1-64 */
     uint8_t  pending_signals[8];   /* small queue · signal numbers */
     int      n_pending;            /* count of valid entries in pending_signals */
@@ -813,6 +817,22 @@ typedef struct lucas_state {
         uint32_t   procd_tid;           /* tid assigned by procd at clone announce · 0 if not announced */
         uint64_t   robust_list_head;    /* per-thread robust list head ptr · 0 = none registered */
         uint64_t   clear_tid_ptr;       /* per-thread clear_child_tid · 0 = none registered */
+        /* sigprocmask(2) es POR HILO.  El campo st->signal_mask de mas abajo
+         * era uno solo por sotBox, y con eso glibc rompe la entrega de
+         * señales sin hacer nada raro: bloquea todas las señales alrededor de
+         * pthread_create y las restaura DESPUES, en el hilo que las bloqueo.
+         * Con una mascara compartida ese bloqueo temporal de un hilo tapa a
+         * todos los demas, y una señal dirigida al proceso no tiene a quien
+         * ir.  Medido:
+         *
+         *   [signals] rt_sigprocmask pid=1 how=0 mask=0xfffffffffffbfeff
+         *   13 [fasync] notify · 3 [signals] queue · 0 [signals] deliver
+         *
+         * Tercera instancia de la misma familia que parks[]: un hecho por
+         * hilo guardado por caja.  st->signal_mask se conserva y pasa a ser
+         * la mascara del HILO PRINCIPAL, que no vive en esta tabla. */
+        uint64_t   signal_mask;         /* sigprocmask de ESTE hilo */
+        uint8_t    mask_valid;          /* 0 = heredar del creador al registrarse */
     } thread_list[LUCAS_MAX_THREADS];
     int       n_threads;
     /* L8-set_tid · Linux clear_child_tid: address in the calling thread's
@@ -969,6 +989,13 @@ int  lucas_park_find(lucas_state_t *st, int kind);
 void lucas_park_clear(lucas_state_t *st, int idx);
 int  lucas_park_wake(lucas_state_t *st, int kind);
 void lucas_parks_release_all(lucas_state_t *st);
+
+/* --- mascara de señales POR HILO (src/lucas/signals.c) -------------------
+ * Devuelve la mascara del hilo que esta faultando: la entrada de
+ * thread_list[] que coincide con cur_fault_tcb, o st->signal_mask si es el
+ * hilo principal.  Puntero y no copia: leer, escribir y restaurar en
+ * rt_sigreturn tienen que tocar la misma. */
+uint64_t *lucas_thread_sigmask(lucas_state_t *st);
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read
  * so that static_vfs op_read can attribute canary access to the right sotBox. */
