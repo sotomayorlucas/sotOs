@@ -2885,8 +2885,41 @@ Todo lo que venía sin explicación en este hilo, de una sola vez:
 - `vspace_get_cap` devolvió 0 en orch para una página mapeada y escrita — la
   contabilidad y la realidad ya divergían ahí, solo que en la otra dirección.
 
-Y tiene alcance más allá de los tres death tests. Estos caminos usan
-`vspace_get_cap` como si fuera la fuente de verdad del mapeo:
+### CORRECCIÓN · el frame es el correcto; la cap del *mapeo* no
+
+Escribí arriba que esto podría significar que `munmap` y `MADV_DONTNEED`
+reciclan frames que no son los del guest. **Eso es falso, y la evidencia
+estaba a la vista.**
+
+`peek_client_qword` (y con él todo `lucas_copy_to_client`/`from_client`) hace
+exactamente esto:
+
+```c
+seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace, frame, ...);
+```
+
+y **funciona**: cada argumento de syscall, el WAL, la consola, todo el árbol
+depende de leer y escribir la memoria del guest por esa vía. Si la cap
+apuntara a otro frame, nada arrancaría.
+
+La lectura correcta es más fina, y las dos cosas son ciertas a la vez:
+
+- `vspace_get_cap` devuelve una cap **al frame correcto** — por eso
+  `dup_and_map` lee y escribe la memoria que el guest ve, y por eso reciclar
+  por esa cap recicla el frame físico correcto. **No hay fuga.**
+- pero **no es la cap que sostiene el mapeo** del guest. En seL4 el mapeo vive
+  *en la cap*; una copia de la misma cap refiere al mismo frame físico y se
+  mapea por separado. `Page_Unmap` sobre una cap no-mapeada devuelve éxito sin
+  hacer nada — que es exactamente el `unmap_err=0` medido.
+
+Eso explica por qué `Unmap`/`Map` no cambian nada **y** por qué el resto del
+sistema funciona. Y retracta la alarma: el reciclado de `munmap` y
+`MADV_DONTNEED` está bien.
+
+Lo que sigue roto es sólo lo que necesita tocar **el mapeo**, no el frame:
+
+Estos caminos usan `vspace_get_cap` como si fuera la cap del mapeo:
 
 | camino | qué hace con la cap |
 |---|---|
@@ -2896,14 +2929,15 @@ Y tiene alcance más allá de los tres death tests. Estos caminos usan
 | `MADV_DONTNEED` | descarta y recicla |
 | W⊕X / páginas de guarda | descansan sobre los dos primeros |
 
-Si la cap no es la del mapeo, **`munmap` y `MADV_DONTNEED` estarían reciclando
-frames que no son los que el guest tiene mapeados** — que es bastante más
-grave que un test de permisos, y explicaría por qué el reciclado convive con
-faults extraños.
+De esa lista, `munmap` y `MADV_DONTNEED` **están bien**: reciclan el frame
+físico correcto (ver la corrección de arriba). Los que quedan rotos son
+`mprotect` y el commit de reservas — los dos que necesitan cambiar el
+**mapeo**, no el frame — y con ellos W⊕X y las páginas de guarda, que
+descansan sobre ellos.
 
-No lo afirmo: lo señalo como lo próximo a medir, con el mismo diagnóstico ya
-escrito (`SOTOS_DIAG_PAGE_RIGHTS` en `handlers_mem.c`) apuntado a esos
-caminos.
+El arreglo pasa por retener la cap con la que se mapeó, en vez de pedírsela a
+la contabilidad después. Es un cambio en cómo `handlers_mem.c` mapea, no un
+parche en `mprotect`.
 
 ### Por qué costó seis hipótesis
 
