@@ -3911,3 +3911,71 @@ De las 40 divergencias posteriores, **~17 son una sola cosa**: la coherencia de
 es también lo que convertiría el `-ENOSYS` del segundo proceso (hoy la
 respuesta honesta cuando otro ya tiene el inodo mapeado) en una consulta al
 caché.
+
+
+---
+
+## fr52 → fr53 · 590 de 624, y el presupuesto de texto pasa a mandar
+
+| corrida | comparables | coinciden | divergen | sin reportar |
+|---|---|---|---|---|
+| fr44 (inicio de la sesión) | 625 | 500 | 115 | 0 |
+| fr52 | 624 | 585 | 39 | 0 |
+| **fr53** | **624** | **590** | **34** | **0** |
+
+`capinv`: cero violaciones. Smoke 41/12, diff vacío contra la línea base.
+
+### El orden de los errores es parte de la ABI · dos veces la misma lección
+
+`rename` y `symlinkat` tenían el mismo defecto y ninguno de los dos lo parecía:
+
+- `rename` hacia `stat` del destino **antes** de mirar el permiso del padre. Un
+  padre sin permiso de búsqueda hace fallar el `stat`, y el error salía como
+  **ENOENT** — o sea que el errno le contaba al llamador si el archivo está
+  ahí, que es justo lo que el modo del directorio le niega.
+- `symlinkat` contestaba **EEXIST** sobre un directorio en modo 0, diciéndole
+  al llamador que el nombre está ocupado por la misma razón.
+
+En los dos casos el arreglo es mover el chequeo de permisos **antes** de la
+pregunta por la existencia. No es un errno equivocado: es una fuga de
+información, y cae del lado del objetivo 3, no del 1.
+
+### `rename` de directorio sobre directorio vacío
+
+`rename(2)` dice: *"si newpath es un directorio vacío se elimina"*. El clobber
+usaba `sotfs_rewrite_unlink`, que se niega ante un directorio, así que el caso
+legítimo salía como EISDIR. La regla tiene dos mitades: un **archivo** sobre un
+directorio sigue siendo EISDIR, así que el `rmdir` solo se intenta cuando el
+origen también es directorio.
+
+De paso quedó a la vista un defecto viejo de la familia que esta sesión
+persigue: **`sotfs_find_edge` devuelve el id de la ARISTA, no el del inodo
+hijo**, y el crédito de bytes del clobber lo usa para indexar `inodes[]` — dos
+numeraciones en una variable. Anotado en el código; el camino nuevo resuelve el
+inodo por su camino.
+
+### El presupuesto de texto pasa a ser la restricción que manda
+
+Después de este lote, el segmento **R E** de orch queda en `0x101f44` y el
+acantilado está en `0x102000`: **188 bytes**.
+
+Eso cambia qué corresponde hacer. Meter cada regla nueva en 188 bytes, o
+borrar diagnósticos para hacerle lugar, es el treadmill — y convierte cada
+arreglo futuro en una negociación con un umbral que nadie entiende. Lo que
+sigue no es otra regla: es **por qué una página más de texto mata al root
+server** teniendo ~960 KiB de heap libres.
+
+### Lo que queda · 34 casos, tres grupos
+
+- **~10 · el caché de páginas por inodo.** Toda la coherencia de *lectura* de
+  un `MAP_SHARED` (`ReadSharedConsistent*`, `*Truncate*`) más el `-ENOSYS` que
+  hoy recibe un segundo proceso. Un subsistema, no una regla.
+- **~5 · señales sincrónicas a un manejador del guest.** `MprotectProtNone`
+  quiere `SIGSEGV` con `si_code == SEGV_ACCERR` entregado a un handler y salir
+  por `siglongjmp`; `WriteTest.PartialWrite*` quiere lo mismo desde `write`.
+  `NoProtExecDeath` necesita NX por página, que seL4 en x86_64 no expone por
+  `VMAttributes` — ése puede terminar siendo un límite del microkernel, y si lo
+  es, hay que decirlo así.
+- **~19 · cola larga**, cada uno con su regla propia (ELOOP en cadenas de
+  symlinks, `PartialBuffer` de getdents, `RLIMIT_NOFILE` contra el techo real
+  de la tabla de fds, `ftruncate` a 2^63-1, …).
