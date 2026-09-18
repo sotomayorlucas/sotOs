@@ -2491,3 +2491,54 @@ en `FsyncTest.TempDirSucceeds` y fr29, con el build idéntico, llegó a 622. As�
 que estos atascos son no deterministas y de la familia fork/wait4. No lo
 atribuyo a los cambios de esta ronda sin re-correr el build idéntico, que es la
 regla que ya evitó tres conclusiones falsas acá.
+
+## fr35 · la suite entera, y la "regresión" que no era
+
+```
+INFO · 625 comparable · 493 BOTH PASS · 122 diverge · 10 both fail
+       · 8 skipped in sotOs · 0 never reported by sotOs
+```
+
+**Cero casos sin ejecutar.** Es la primera vez en la sesión que la suite
+termina.
+
+| run | comparable | coinciden | divergen | sin ejecutar |
+|---|---|---|---|---|
+| inicio de sesión | ~240 | 99 | 141 | 390 |
+| fr23 | 445 | 410 | 35 | 180 |
+| fr30 | 531 | 446 | 75 | 94 |
+| **fr35** | **625** | **493** | **122** | **0** |
+
+### La corrección que me debo a mí mismo
+
+Dije que fr32 y fr34 mostraban una regresión de código: dos corridas del mismo
+build dando 231/396 donde fr30 daba 531/94, atascadas en el mismo lugar. El
+razonamiento era correcto y la conclusión estaba mal.
+
+**Era contaminación de la imagen.** `sotfs.img` es persistente y cada boot la
+muta, y para fr32 llevaba encima fr26–fr31 más una docena de sondas angostas.
+La evidencia que lo cerró:
+
+- **364 directorios `gvisor_test_temp_*`** distintos acumulados.
+- `AccessTest.*` fallando — de los primeros ~50 casos, que pasaban en fr30.
+- Sin `GetdentsTest` (que crea miles de archivos) el atasco desaparecía, pero
+  aparecían 370 divergencias: la contaminación se movía de lugar, no se iba.
+
+Borrar `sotfs.img`, regenerarla y volver a medir dio fr35. Ninguna línea de
+código cambió entre fr34 y fr35.
+
+Casi gasto ~50 minutos por paso bisectando tres commits inocentes. Lo que lo
+evitó no fue desconfiar del código, fue **mirar qué había adentro de la imagen**
+— los 364 directorios estaban ahí para quien los contara.
+
+El criterio de medir sobre imagen regenerada ya estaba escrito en las notas de
+esta sesión, de antes. Lo dejé caer en algún punto y no lo noté durante cuatro
+corridas completas. Vale más como procedimiento que como anécdota: **una
+medición sobre una imagen usada no mide el código, mide el código más la
+historia de la imagen.**
+
+### Lo que queda, ahora sí sobre una medición completa
+
+122 divergencias y 10 que fallan también en el host. Ya no hay muros: cada caso
+produce un veredicto, así que el trabajo pasa de "destrabar" a "arreglar", que
+es una clase distinta y mucho más barata de iterar.
