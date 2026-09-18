@@ -3360,3 +3360,48 @@ antes de conectarlo.
 
 El costo fue una corrida de 50 minutos y 84 casos. El que lo detectó fue el
 serial preservado, que existe porque una corrida anterior me obligó a agregarlo.
+
+## fr42 · 500 · el estado medido del árbol
+
+```
+INFO · 625 comparable · 500 BOTH PASS · 115 diverge · 10 both fail
+       · 8 skipped in sotOs · 0 never reported by sotOs
+```
+
+Cero `resv table full` y cero `RLIMIT_AS · ENOMEM`: las dos regresiones que
+metí están cerradas y verificadas, no supuestas.
+
+### Saldo contra fr35
+
+| | |
+|---|---|
+| **arreglados (8)** | `SignalFD`, `SignalFDSetSigAfterASYNC`, los cuatro `Map*Page` de `EOVERFLOW`, `NoExceedLimitAS`, `ProtNoneDeath` |
+| **roto (1)** | `ExceedLimitAS` |
+| **neto** | **+7** |
+
+El único roto es el que **pasaba por accidente** y hoy nombra una carencia real
+(`RLIMIT_AS` sin aplicar). Prefiero eso a un verde que dependía de que el
+arena se quedara sin cslots.
+
+### La progresión completa de la sesión
+
+| run | comparable | coinciden | divergen | sin ejecutar |
+|---|---|---|---|---|
+| inicio | ~240 | 99 | 141 | 390 |
+| fr23 | 445 | 410 | 35 | 180 |
+| fr30 | 531 | 446 | 75 | 94 |
+| fr35 | 625 | 493 | 122 | **0** |
+| **fr42** | 625 | **500** | 115 | **0** |
+
+De 99 coincidencias a 500, y de 390 casos que nunca se ejecutaban a ninguno.
+
+### Las dos regresiones que metí, y qué las encontró
+
+| | causa | lo encontró |
+|---|---|---|
+| fr37 (−4) | `munmap` nunca soltaba reservas + tabla de 16 chica | el serial preservado |
+| fr41 (−43, 84 sin ejecutar) | `vma_table_total` no es el espacio de direcciones en uso | el serial preservado |
+
+Las dos las detectó la misma herramienta, que existe porque una corrida
+anterior me dejó sin poder diagnosticar. Y las dos comparten la forma: **usé
+una estructura correcta para responder una pregunta que no contesta.**
