@@ -3855,3 +3855,59 @@ Cuatro modos de falla distintos y ninguna explicación medida es exactamente la
 situación donde seguir cambiando constantes convierte un muro en superstición.
 Es el mismo criterio que cerró el frente de `RLIMIT_AS`: el hueco nombrado vale
 más que el verde accidental.
+
+
+---
+
+## fr50 → fr51 · el SIGBUS entra, y el muro se cruza fusionando
+
+| corrida | comparables | coinciden | divergen | sin reportar |
+|---|---|---|---|---|
+| fr49 | 624 | 562 | 62 | 0 |
+| fr50 | 571 | 531 | 40 | **53** |
+| **fr51** | **624** | **578** | **46** | **0** |
+
+fr50 bajó las divergencias pero con 53 casos sin medir: la corrida se cortó en
+el caso 663. fr51 es la misma medición sin el corte.
+
+### Cómo se cruzó el muro del texto
+
+El acantilado está medido y sigue ahí: el segmento **R E** de orch termina en
+`0x502B44`, la próxima frontera de página está en `0x503000`, quedan **1212
+bytes**, y cruzarla mata al root server de forma reproducible.
+
+El parche del SIGBUS pesaba +2016 B y no entraba. **La salida no fue recortar
+diagnósticos hasta que cupiera.** Al mirar por qué pesaba tanto apareció que
+había escrito **dos tablas** —una para la vuelta a disco del `MAP_SHARED`
+escribible, otra para el fin del archivo— y son la misma tabla. Es exactamente
+el defecto que esta sesión viene corrigiendo en todos lados: *un hecho con dos
+registros que se pueden desincronizar*.
+
+Fusionarlas ahorró ~1200 bytes de texto y dejó el segmento en `0x101d44`,
+debajo del acantilado. **No lo arreglé; le hice lugar** — y el acantilado
+queda documentado para el próximo que lo cruce.
+
+### Los dos defectos que el SIGBUS destapó
+
+**Un `MAP_SHARED` escribible no puede ir por el camino perezoso.** La vuelta a
+disco tiene que poder *leer* las páginas, y el camino perezoso las deja sin
+respaldar hasta que alguien las toca. `MMapFileTest.Bug38498194` mapea 4 MiB y
+escribe: 64 faults idénticos en `0x9ef04000` y el proceso muerto reintentando.
+Un mapeo registrado para write-back va eager por definición, y por encima de
+8 MiB se contesta `-ENOSYS` en vez de morir a mitad de camino.
+
+**El hijo de un fork no heredaba el registro.** Indexado por pid, el hijo no
+aparecía en ninguna entrada: sus faults detrás del fin salían por el camino de
+siempre y moría con SIGSEGV en vez de SIGBUS — *"died but not with expected
+exit code"*. Los seis `SigBusDeath` escriben desde un hijo y comparan la señal
+exacta. En Linux el hijo hereda el mapeo entero; acá alcanza con el registro,
+porque las páginas ya se las copió `fork`.
+
+### Lo que queda, con nombre
+
+De las 40 divergencias posteriores, **~17 son una sola cosa**: la coherencia de
+**lectura** de un `MAP_SHARED` — el mapeo tiene que ver lo que `write()` y
+`ftruncate()` le hacen al archivo. Eso es el **caché de páginas por inodo**, y
+es también lo que convertiría el `-ENOSYS` del segundo proceso (hoy la
+respuesta honesta cuando otro ya tiene el inodo mapeado) en una consulta al
+caché.
