@@ -1132,6 +1132,24 @@ verify-cspace:
     @echo "invariantes tienen que FALLAR contra el mecanismo viejo:"
     @echo "  just verify-cspace-regression"
 
+# La FAMILIA de defectos, no un subsistema · formal/tla/ThreadFacts.tla.
+#
+# Modela el patron "un hecho de un nivel guardado en un campo de otro", que
+# aparecio cinco veces en un dia: state + waiting_reply_cap, console_reply_cslot,
+# signal_mask, la clave de fasync, y el flag `exited` con dos significados.  Las
+# dos primeras las encontro TLC en segundos; las tres siguientes costaron
+# corridas de oraculo de ~50 minutos cada una.  Este modelo existe para que la
+# sexta salga de una corrida de dos segundos.
+verify-threadfacts:
+    @bash tools/tlc.sh ThreadFacts.cfg ThreadFacts.tla
+    @echo ""
+    @echo "Y con el campo compartido tiene que FALLAR en 3 estados:"
+    @bash tools/tlc.sh ThreadFacts-defect.cfg ThreadFacts.tla 2>&1 \
+        | tee /tmp/sotos-tlc-tf.log | grep -E "Error: Invariant|^State" || true
+    @grep -q "Error: Invariant" /tmp/sotos-tlc-tf.log \
+        && echo "OK · el invariante distingue el patron roto del arreglado" \
+        || (echo "FALLO · el invariante no detecta el campo compartido"; exit 1)
+
 # Prueba de que los invariantes tienen filo.  Corre el MISMO modelo con
 # WakeGuardIsPerThread = FALSE, que reconstruye el mecanismo anterior (guarda
 # por `state`, cap desde `waiting_reply_cap`), y exige que TLC encuentre el

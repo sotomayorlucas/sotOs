@@ -161,3 +161,44 @@ Los contadores de actividad (`alloc`/`release`/`check`) no son decoración: la
 primera corrida reportó 26 violaciones y las 26 eran cobertura incompleta —
 tres de siete caminos de park instrumentados. Sin ellos, "cero violaciones" es
 indistinguible de "el instrumento nunca corrió".
+
+---
+
+## ThreadFacts.tla (la familia, no un subsistema)
+
+**Estado: ✓ verificado · y falla en 3 estados con el patrón roto**
+
+| Config | `FactIsPerAgent` | Estados distintos | Resultado |
+|---|---|---|---|
+| `ThreadFacts.cfg` | TRUE | 33 | exhaustivo · sin violaciones |
+| `ThreadFacts-defect.cfg` | FALSE | — | **viola `WaiterStaysAttendable`** en 3 estados |
+
+`CSpaceLifecycle.tla` modela un subsistema. Este modela el **patrón**, y existe
+por una razón medible: el patrón apareció cinco veces en un día, y solo las dos
+primeras las encontró un model checker.
+
+| campo | el hecho es de | lo encontró | costo |
+|---|---|---|---|
+| `state` + `waiting_reply_cap` | cada hilo | TLC | 4 estados, <1 s |
+| `console_reply_cslot` | cada lector | TLC | 4 estados, <1 s |
+| `signal_mask` | cada hilo | un contador del serial | 2 corridas de ~50 min |
+| clave de `fasync` | cada archivo | 3 tests de gVisor | 2 corridas de ~50 min |
+| `exited` | **dos cosas distintas** | un `printf` en la guarda | 1 corrida + 3 sondas |
+
+Las tres últimas son la misma forma que las dos primeras. Si el modelo hubiera
+hablado del patrón en vez de un subsistema, habrían salido de una corrida de dos
+segundos. Eso es lo que este archivo intenta arreglar para la sexta vez.
+
+El contraejemplo con `FactIsPerAgent = FALSE` es `Register, Register`: el agente
+1 registra su hecho, el agente 2 registra y pisa el campo compartido, y ya nadie
+puede encontrar al 1. No importa si "el hecho" es un estado de park, una máscara
+de señales, un cslot de reply, una clave de tabla o un flag de exit — es la misma
+traza.
+
+### Cómo usarlo para un subsistema nuevo
+
+No hay que reescribir el modelo: hay que preguntarse si el campo que se está por
+agregar guarda un hecho que en Linux vive en `task_struct` (por hilo) o en
+`signal_struct` (por proceso), y si la guarda que lo lee pertenece al mismo
+nivel. Si las respuestas no coinciden, el contraejemplo de arriba ya está
+esperando.
