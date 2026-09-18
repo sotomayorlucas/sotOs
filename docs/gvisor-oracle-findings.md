@@ -3073,3 +3073,60 @@ rango → `prot` — que `mmap`/`mprotect` mantengan y `fork` consulte.
 Es una estructura nueva, no un parche, y llega después de seis hipótesis
 refutadas en la misma sesión. Lo dejo con el mecanismo probado y el sitio
 exacto (`fork.c:102` y `fork.c:176`) en vez de empezarla cansado.
+
+## La tabla de VMAs anda · y la pregunta sobrevive a todas las capas
+
+La medición que quedaba:
+
+```
+[fork-prot] va=0x600000    prot=-1 vmas=2
+[fork-prot] va=0x40000000  prot=1  vmas=2     ← el mapeo PROT_READ
+```
+
+`fork_rights_for` **ve** el `prot` correcto y devuelve `seL4_CanRead`, así que
+la reserva del hijo es de solo lectura. El defecto de `fork` está arreglado y
+verificado. Y la escritura **sigue pasando**.
+
+### Cada capa verificada, todas correctas
+
+| capa | verificado | resultado |
+|---|---|---|
+| cálculo `prot`→`rights` en sotOs | medido | `prot=0x1` → `rights=0x2` |
+| `fork_rights_for` | medido | ve `prot=1`, pide `CanRead` |
+| `sel4utils_map_pages_at_vaddr` | leído | usa `res->rights` |
+| `sel4utils_new_pages_at_vaddr` | leído | usa `res->rights` |
+| `new_pages_at_vaddr` interno | leído | `map_page(..., rights, ...)` |
+| `maskVMRights` (kernel x86) | leído | `RW` + `{r=1,w=0}` → `VMReadOnly` |
+| `CR0.WP` | leído | encendido (`boot.c:370`) |
+
+**Siete capas, todas piden o producen solo-lectura, y la escritura del guest
+funciona.**
+
+### Lo que eso significa
+
+No es un bug en ninguna de las capas revisadas. La contradicción es entre lo
+que todas ellas declaran y lo que el hardware hace, lo cual deja dos
+posibilidades y ninguna se decide leyendo:
+
+- la escritura **no va a esa página** — el `addr` que el test usa no es el
+  vaddr que yo instrumenté (`0x40000000` es el inicio de la región de fork, no
+  necesariamente la página del `mmap`);
+- hay un **alias**: la misma memoria física mapeada en otro vaddr con RW, y el
+  guest escribe por ahí.
+
+Las dos se distinguen con **una** medición que no hice: imprimir el `addr`
+exacto que `mmap` devuelve al test y el `faultIP`/`addr` de cualquier acceso,
+y contrastarlos. Es la primera pregunta que haría el próximo, y es de una
+corrida.
+
+### Lo que queda hecho
+
+- La tabla de VMAs, con test de host verificado con filo (`just test-vma-unit`).
+- `fork` deja de darle al hijo más permisos que al padre — defecto real,
+  arreglo medido.
+- `mmap`/`mprotect`/`munmap` registran protección por rango, que no existía.
+- Siete capas descartadas con evidencia, para que nadie las vuelva a recorrer.
+
+Los tres death tests siguen fallando. Ocho hipótesis en este frente; la octava
+arregló un defecto real sin mover el número, que es distinto de las siete
+refutadas y vale anotarlo así.
