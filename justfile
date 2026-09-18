@@ -877,6 +877,14 @@ test-sotlibc-unit:
 test-stall-detector:
     @bash tools/stall-detector-test.sh
 
+# Tabla de VMAs · que proteccion tiene cada rango.  Logica de rangos con
+# particion, probada en el host en un segundo.  El caso que importa es el
+# mprotect de una pagina en el medio de un mapeo: tiene que dejar TRES rangos.
+# Verificado con filo: rompiendo la particion fallan 4 de los 8 grupos.
+test-vma-unit:
+    cc -I include -o /tmp/vma_unit src/test/vma_unit/vma_unit.c src/lucas/vma_table.c
+    /tmp/vma_unit
+
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
 # Existe porque el defecto que cubre — la clave indexada por descriptor en vez

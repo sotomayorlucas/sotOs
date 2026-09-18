@@ -1813,6 +1813,9 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
             return -(int64_t)LX_EINVAL;
         }
     }
+    /* El rango cambio de proteccion · que fork se entere.  Un mprotect parcial
+     * PARTE la VMA en dos o tres, y eso lo maneja vma_table_set. */
+    (void)vma_table_set(&st->vmas, addr, end, (int)prot);
 
     return 0;
 }

@@ -20,6 +20,7 @@
 #include <lucas/functor.h>
 #include <lucas/linux_abi.h>   /* struct lx_termios / lx_winsize (per-session tty state) */
 #include <sel4/sel4.h>
+#include <lucas/vma_table.h>
 #include <vka/vka.h>
 #include <vka/object.h>   /* P2a · vka_object_t (owned-object capture for teardown) */
 #include <vspace/vspace.h>
@@ -808,6 +809,19 @@ typedef struct lucas_state {
      * No se infiere del 128+N: un programa puede hacer exit(139) y eso NO es
      * una muerte por señal.  Inferirlo seria reintroducir la conflacion desde
      * el otro lado. */
+    /* Que proteccion tiene cada rango · ver include/lucas/vma_table.h.
+     *
+     * Existe porque fork() copiaba cada region al hijo con seL4_ReadWrite
+     * INCONDICIONAL (src/orch/fork.c:102 y :176), sin mirar el prot del padre:
+     * despues de un fork toda la proteccion de memoria del proceso
+     * desaparecia — W^X, paginas de guarda y mapeos de solo lectura volvian a
+     * ser RW en el hijo, en silencio.
+     *
+     * Lo encontro MMapTest.ReadOnlyDeath, que es un death test: el padre tenia
+     * el mapeo bien (medido por cuatro caminos distintos) y la escritura la
+     * hacia el HIJO. */
+    vma_table_t vmas;
+
     uint8_t  exit_signal;
 
     uint8_t  waiter_woken;

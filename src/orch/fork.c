@@ -73,6 +73,8 @@ extern int orch_procd_fork(uint32_t parent_slot,
  * maps into that pre-placed region reservation (no per-page reserve); else it
  * reserves a fresh 4 KiB range for this page.  Returns 0 on success, -1 on
  * error. */
+static seL4_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va);
+
 static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
                          uintptr_t page_vaddr, reservation_t *shared_res) {
     seL4_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
@@ -99,7 +101,7 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
     if (!res) {
         local_res = vspace_reserve_range_at(&child->client_vspace_abs,
                                             (void *)page_vaddr, 4096,
-                                            seL4_ReadWrite, 1);
+                                            fork_rights_for(parent, page_vaddr), 1);
         if (local_res.res == NULL) {
             printf("[fork] reserve_at(0x%lx) failed\n", (unsigned long)page_vaddr);
             return -1;
@@ -167,13 +169,35 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
  * be placed (the range overlaps an already-copied region, e.g. STACK ⊂
  * LIVE-STACK), copy_page_res(...,NULL) reserves per-page and skips the
  * already-present pages — identical to the prior behaviour for that case. */
+/* Los derechos con los que el hijo tiene que recibir `va`, sacados de la VMA
+ * del PADRE.  Si la pagina no esta registrada, RW — que es el comportamiento
+ * de siempre y evita que una VMA no anotada rompa un proceso.  Degradar es
+ * preferible a romper; inventarlo en silencio es lo que estaba mal. */
+static seL4_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va)
+{
+    int prot = vma_table_prot(&parent->vmas, (uint64_t)va);
+    if (prot == VMA_PROT_DESCONOCIDO) return seL4_ReadWrite;
+    if (prot == 0)                    return seL4_CanRead;  /* PROT_NONE */
+    if (prot & 2 /*PROT_WRITE*/)      return seL4_ReadWrite;
+    return seL4_CanRead;
+}
+
 static int copy_region(lucas_state_t *parent, lucas_state_t *child,
                        uintptr_t base, size_t size, const char *what) {
     uintptr_t start = base & ~0xFFFUL;
     uintptr_t end   = (base + size + 0xFFFUL) & ~0xFFFUL;
+    /* Los derechos salen del PADRE, pagina por pagina · no seL4_ReadWrite
+     * fijo.  Con el fijo, despues de un fork toda la proteccion de memoria
+     * del proceso desaparecia: W^X, paginas de guarda y mapeos de solo
+     * lectura volvian a ser RW en el hijo, en silencio.
+     *
+     * La reserva de la region toma los derechos de su PRIMERA pagina; las que
+     * difieran se re-reservan de a una en copy_page_res, que consulta la VMA
+     * de esa pagina.  Una region con proteccion uniforme —el caso normal—
+     * sigue costando una sola reserva. */
     reservation_t region_res = vspace_reserve_range_at(&child->client_vspace_abs,
                                                        (void *)start, end - start,
-                                                       seL4_ReadWrite, 1);
+                                                       fork_rights_for(parent, start), 1);
     reservation_t *res = (region_res.res != NULL) ? &region_res : NULL;
     int copied = 0;
     for (uintptr_t p = start; p < end; p += 4096) {

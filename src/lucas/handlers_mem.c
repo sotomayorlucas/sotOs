@@ -574,6 +574,10 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         printf("[mmap] lazy ok · pid=%d fd=%d off=%lu len=%lu prot=0x%lx · vaddr=0x%lx pages=%zu (on-demand)\n",
                st->synthetic_pid, fd, (unsigned long)offset, (unsigned long)length,
                (unsigned long)prot, (unsigned long)chosen_vaddr, pages);
+                /* Registrar el rango y su prot · fork lo consulta para no darle al hijo
+     * mas permisos que los que el padre tiene (ver include/lucas/vma_table.h). */
+    (void)vma_table_set(&st->vmas, chosen_vaddr,
+                        (chosen_vaddr + pages * 4096), (int)prot);
         return (int64_t)chosen_vaddr;
     }
 
@@ -791,6 +795,10 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
            st->synthetic_pid, fd, (unsigned long)offset, (unsigned long)length,
            (unsigned long)prot, (unsigned long)flags,
            (unsigned long)chosen_vaddr, pages, total_filled);
+        /* Registrar el rango y su prot · fork lo consulta para no darle al hijo
+     * mas permisos que los que el padre tiene (ver include/lucas/vma_table.h). */
+    (void)vma_table_set(&st->vmas, chosen_vaddr,
+                        (chosen_vaddr + pages * 4096), (int)prot);
     return (int64_t)chosen_vaddr;
 
 seed_fail:
@@ -888,6 +896,8 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
             printf("[mmap] pid=%d RESERVE · resv table full · -ENOMEM\n", st->synthetic_pid);
             return -(int64_t)LX_ENOMEM;
         }
+            /* PROT_NONE · registrar para que fork lo mapee inaccesible y no RW. */
+        (void)vma_table_set(&st->vmas, rv, rvend, 0);
         printf("[mmap] pid=%d RESERVE vaddr=0x%lx len=%lu fixed=%d (frame-less · Windows range)\n",
                st->synthetic_pid, (unsigned long)rv, (unsigned long)length,
                (flags & LX_MAP_FIXED) ? 1 : 0);
@@ -1173,6 +1183,10 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                jitter_pages);
     }
 
+    /* Registrar el rango y su prot · fork lo consulta para no darle al hijo
+     * mas permisos que los que el padre tiene (ver include/lucas/vma_table.h). */
+    (void)vma_table_set(&st->vmas, chosen_vaddr,
+                        (chosen_vaddr + pages * 4096), (int)prot);
     return (int64_t)chosen_vaddr;
 }
 
@@ -1492,6 +1506,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     /* #7 · also reclaim the reservation nodes the unmap left RESERVED on the list,
      * so the python/pip mmap→munmap→mmap churn doesn't grow the vspace book-keeping
      * unbounded even though the frame reclaim above works. */
+    vma_table_clear(&st->vmas, start, end);
     lucas_free_reclaimed_reservations(st, start, end);
     if (recycled)
         printf("[munmap] pid=%d · reclaimed %d frame(s) [0x%lx..0x%lx)\n",
