@@ -211,7 +211,13 @@ else
 fi
 
 echo "[oracle] booting sotOs headless · virtio-gpu+keyboard (interactive path)…"
-timeout "$BUDGET" qemu-system-x86_64 -m 4096 -display none -vga none \
+# MEMORIA DE LA VM · configurable porque el techo real lo pone la maquina que
+# corre el gate, no la suite.  Dos corridas completas murieron por OOM del
+# HOST (el escritorio tenia ~2 GB tomados) sin llegar al caso 25, y eso no es
+# una medicion: es la maquina.  4096 MiB sigue siendo el default.
+SOTOS_ORACLE_MEM="${SOTOS_ORACLE_MEM:-4096}"
+echo "[oracle] VM · ${SOTOS_ORACLE_MEM} MiB"
+timeout "$BUDGET" qemu-system-x86_64 -m "$SOTOS_ORACLE_MEM" -display none -vga none \
   -serial "file:$SLOG" -enable-kvm -cpu host \
   -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
   -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
