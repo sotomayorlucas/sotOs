@@ -97,11 +97,13 @@ typedef enum {
  * ProtNoneDeath tiene la mesa vacia y pasa.  Solo aparece con la historia de
  * 618 casos encima.
  *
- * Nota aparte, del mismo tamaño: getrlimit(RLIMIT_NOFILE) contesta 524288
- * mientras la mesa tiene 128.  Son dos numeros para un hecho y el segundo es
- * el que manda; un programa que confia en el primero se estrella en el fd 129.
- * Queda nombrado aca hasta que se unifiquen. */
-#define LUCAS_MAX_FDS         128
+ * 128 -> 256 · y getrlimit deja de mentir.  El numero que getrlimit contestaba
+ * (524288) y el techo real de la mesa eran dos numeros para un hecho, y el que
+ * manda es el segundo: un programa que confia en el primero se estrella en el
+ * fd 129 sin aviso.  Ahora getrlimit(RLIMIT_NOFILE) reporta ESTE numero (ver
+ * handlers_proc.c), asi que lo declarado y lo aplicado vuelven a ser lo mismo.
+ * (gVisor: DupTest.Rlimit dup2 al fd 201 y espera que ande.) */
+#define LUCAS_MAX_FDS         256
 /* Defence in depth only — NOT the fix for anything observed.
  *
  * sel4utils marks a reserved-but-unbacked page with RESERVED (UINTPTR_MAX).  I

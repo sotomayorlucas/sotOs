@@ -630,6 +630,22 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
                st->rlim_as_cur ? "" : " (sin limite)");
     }
 
+    if (new_lim && resource == 7 /*RLIMIT_NOFILE*/) {
+        /* musl implementa setrlimit() SOBRE prlimit64, asi que este es el
+         * camino por el que llega de verdad.  Estaba solo en
+         * lucas_sys_setrlimit — dos puertas a un solo hecho y una sin cablear:
+         * un proceso que bajaba su limite de descriptores por la puerta que
+         * usa la libc no acotaba nada.  (gVisor: DupTest.Rlimit.) */
+        struct lx_rlimit nr;
+        if (lucas_copy_from_client(st, (uintptr_t)new_lim, &nr, sizeof(nr)) != 0)
+            return -(int64_t)LX_EFAULT;
+        if (nr.rlim_cur > nr.rlim_max) return -(int64_t)LX_EINVAL;
+        st->rlim_nofile_cur = (nr.rlim_cur > 0xFFFFFFFFULL) ? 0xFFFFFFFFu
+                                                            : (uint32_t)nr.rlim_cur;
+        printf("[rlimit] pid=%d RLIMIT_NOFILE = %lu · techo efectivo %d\n",
+               st->synthetic_pid, (unsigned long)nr.rlim_cur, lucas_fd_limit(st));
+    }
+
     if (new_lim && resource == 1 /*RLIMIT_FSIZE*/) {
         struct lx_rlimit nr;
         if (lucas_copy_from_client(st, (uintptr_t)new_lim, &nr, sizeof(nr)) != 0)
@@ -703,8 +719,13 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
              * Once the process has set its OWN limit, report that back — a
              * getrlimit that contradicts the setrlimit just accepted would be
              * a tell, and callers do read it back. */
-            r.rlim_cur = st->rlim_nofile_cur ? st->rlim_nofile_cur : 524288;
-            r.rlim_max = 524288;
+            /* Lo declarado y lo aplicado son el MISMO numero · ver
+             * LUCAS_MAX_FDS en state.h.  Contestar 524288 con una mesa de 256
+             * es prometer lo que no se puede cumplir, y el que confia se
+             * estrella en el fd siguiente al techo sin aviso. */
+            r.rlim_cur = st->rlim_nofile_cur ? st->rlim_nofile_cur
+                                             : (uint64_t)LUCAS_MAX_FDS;
+            r.rlim_max = (uint64_t)LUCAS_MAX_FDS;
             break;
         default: break;
     }

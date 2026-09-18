@@ -1277,23 +1277,30 @@ int lucas_console_winch_foreground(uint32_t session, uint16_t cols, uint16_t row
     return woke;
 }
 
-/* OBSD-ε RANDOM-FD · pick a random free slot from [3, LUCAS_MAX_FDS).
- * Defeats emulator-fingerprinting via sequential fd pattern.  Try up
- * to LUCAS_FD_RAND_TRIES random picks; if all collide, fall back to a
- * linear scan (mostly-full table).  stdio slots 0/1/2 are reserved
- * and never touched here. */
-#define LUCAS_FD_RAND_TRIES 16
+/* EL DESCRIPTOR LIBRE MAS BAJO · POSIX lo GARANTIZA.
+ *
+ * Esto elegia un slot AL AZAR, con este argumento: "OBSD-ε RANDOM-FD · defeats
+ * emulator-fingerprinting via sequential fd pattern".  El argumento esta dado
+ * vuelta, y de las dos maneras:
+ *
+ *   · Linux entrega SIEMPRE el descriptor libre mas bajo, y eso no es un
+ *     detalle de implementacion sino una garantia de open(2) sobre la que hay
+ *     software escrito.  `close(0); open(...)` para poner un archivo en la
+ *     entrada estandar es el idioma clasico; la redireccion del shell es lo
+ *     mismo.  Con numeros al azar eso deja de funcionar en silencio.
+ *   · Y como huella, es al reves de lo que dice el comentario: el sistema que
+ *     devuelve descriptores salteados es el raro.  Abrir dos archivos y mirar
+ *     si los numeros son consecutivos es una linea de codigo.
+ *
+ * Medido: gVisor DupTest.Rlimit comprueba que cada dup() devuelve un numero
+ * MAYOR que el anterior — con el azar, un open temprano se llevaba el 104 y el
+ * dup siguiente contestaba 3.
+ *
+ * stdio 0/1/2 sigue reservado y no se toca aca. */
 static int alloc_fd(lucas_state_t *st) {
-    for (int try = 0; try < LUCAS_FD_RAND_TRIES; ++try) {
-        uint32_t pick = 3 + sotos_arc4random_uniform(LUCAS_MAX_FDS - 3);
-        if (st->fds[pick].kind == LUCAS_FD_INVALID) {
-            return (int)pick;
-        }
-    }
-    /* Random picks exhausted · fall back to linear (mostly-full table). */
-    for (int i = 3; i < lucas_fd_limit(st); ++i) {
+    const int limit = lucas_fd_limit(st);
+    for (int i = 3; i < limit; ++i)
         if (st->fds[i].kind == LUCAS_FD_INVALID) return i;
-    }
     return -1;
 }
 
@@ -4297,6 +4304,20 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
  * is -EINVAL. */
 #define LX_IOV_MAX 1024
 
+/* ¿El rango [base, base+len) de un iovec cae fuera de lo que un proceso puede
+ * direccionar?  Es el access_ok() de Linux, y vale incluso con len = 0: lo que
+ * se comprueba es la DIRECCION, no la transferencia.
+ *
+ * La primera pagina nunca esta mapeada en un proceso de Linux, asi que una
+ * base nula con largo > 0 es EFAULT aunque el numero pase el rango. */
+static inline int lucas_iov_range_bad(uint64_t base, uint64_t len)
+{
+    const uint64_t USER_TOP = (uint64_t)1 << 47;
+    if (base > USER_TOP || len > USER_TOP || base + len > USER_TOP) return 1;
+    if (len > 0 && base < 4096) return 1;
+    return 0;
+}
+
 /* x86_64 struct iovec · 16 bytes (void *iov_base; size_t iov_len). */
 struct lx_iovec { uint64_t iov_base; uint64_t iov_len; };
 
@@ -4331,6 +4352,24 @@ int64_t lucas_sys_readv(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
                         uint64_t iovcnt, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
     if ((int64_t)iovcnt < 0 || iovcnt > LX_IOV_MAX) return -(int64_t)LX_EINVAL;
+    /* EL ARREGLO ENTERO SE VALIDA ANTES DE MOVER UN SOLO BYTE.
+     *
+     * Linux hace access_ok() sobre cada iovec en import_iovec, antes de tocar
+     * el archivo.  Validar sobre la marcha no es lo mismo: readv sobre un pipe
+     * CONSUME los datos, y si el tercer iovec es invalido despues de haber
+     * leido dos, esos bytes ya no estan en ningun lado.  El test lo mide con
+     * un iovec de LARGO CERO y base ~0 — cero bytes que mover y aun asi EFAULT,
+     * porque lo que falla es el rango, no la copia.
+     * (gVisor: ReadvTest.BadIovecBase_{File,Pipe} y
+     *  IovecOutsideTaskAddressRangeInNonemptyArray.) */
+    for (uint64_t i = 0; i < iovcnt; ++i) {
+        struct lx_iovec pv;
+        if (lucas_copy_from_client(st, (uintptr_t)(iov_vaddr + i * sizeof(pv)),
+                                   &pv, sizeof(pv)) != 0)
+            return -(int64_t)LX_EFAULT;
+        if (lucas_iov_range_bad((uint64_t)pv.iov_base, pv.iov_len))
+            return -(int64_t)LX_EFAULT;
+    }
     int64_t total = 0;
     for (uint64_t i = 0; i < iovcnt; ++i) {
         struct lx_iovec iov;
@@ -4460,6 +4499,15 @@ int64_t lucas_sys_dup2(lucas_state_t *st, uint64_t oldfd, uint64_t newfd,
     if (src->kind == LUCAS_FD_INVALID && !src->is_std)
         return -(int64_t)LX_EBADF;
     if (oldfd == newfd) return (int64_t)newfd;
+    /* dup2/dup3 CREAN un descriptor, asi que el limite que el proceso se puso
+     * a si mismo manda: por encima de RLIMIT_NOFILE la respuesta es EBADF.  Se
+     * miraba solo el techo de la tabla, con lo cual un setrlimit que baja el
+     * limite quedaba sin efecto para el unico camino que puede saltarselo — se
+     * elige el numero de fd a mano.  Los descriptores que ya estaban abiertos
+     * por encima del limite nuevo siguen validos, como en Linux.
+     * (gVisor: DupTest.Rlimit baja el limite a 101 y espera que dup3 al 101
+     *  falle, despues de haber dup2-eado al 201 con el limite alto.) */
+    if ((int)newfd >= lucas_fd_limit(st)) return -(int64_t)LX_EBADF;
 
     lucas_fd_t *dst = &st->fds[newfd];
     if (dst->kind != LUCAS_FD_INVALID || dst->is_std) {
