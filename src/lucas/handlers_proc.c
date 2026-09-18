@@ -958,6 +958,19 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
         return -(int64_t)10;  /* -ECHILD */
     }
 
+    /* …y un pid CONCRETO que ya no existe tampoco puede despertarnos: no queda
+     * quien emita su salida.  sotbox_has_children arriba solo mira si hay
+     * alguien mas en el sistema, que no es la misma pregunta.  Ver
+     * sotbox_pid_exists (sotbox_table.c) para el caso que lo destapo. */
+    if ((int64_t)pid > 0) {
+        extern bool sotbox_pid_exists(int pid);
+        if (!sotbox_pid_exists((int)(int64_t)pid)) {
+            printf("[lucas] wait4(pid=%d): ese pid ya no existe · -ECHILD\n",
+                   (int)(int64_t)pid);
+            return -(int64_t)10;  /* -ECHILD */
+        }
+    }
+
     /* PR 11 · WNOHANG (options & 1) · return 0 immediately instead of
      * parking the caller.  Necessary for synth-fork demos where the
      * "child" never produces a real exit (no TCB · silenced slot in procd
@@ -1016,6 +1029,24 @@ int64_t lucas_sys_getppid(lucas_state_t *st,
         view.valid && view.ppid != 0) {
         printf("[lucas] getppid -> %u (via procd)\n", view.ppid);
         return (int64_t)view.ppid;
+    }
+    /* procd no siempre tiene el ppid (un fork directo lo anuncia con ppid=0).
+     * El arbol de sotboxes SI lo sabe: parent_slot apunta al que forkeo.  Y lo
+     * que hay que devolver es el pid que ESE proceso ve de si mismo — su
+     * display_pid — porque es el mismo numero que el padre obtiene de getpid()
+     * y el que la tabla de locks reporta en F_GETLK.l_pid.
+     *
+     * Devolver 1 aca era una tercera version del mismo hecho: el padre se
+     * llamaba P, la tabla de locks decia P, y el hijo preguntaba quien es mi
+     * padre y le contestaban "init".  (gVisor: FcntlLockTest.GetWriteLockOn-
+     * ReadLock y sus dos hermanos comparan l_pid contra getppid().) */
+    if (st->parent_slot >= 0 && st->parent_slot < SOTBOX_MAX_SLOTS) {
+        lucas_state_t *par = sotbox_get_slot(st->parent_slot);
+        if (par && par->display_pid) {
+            printf("[lucas] getppid -> %u (slot padre=%d)\n",
+                   par->display_pid, st->parent_slot);
+            return (int64_t)par->display_pid;
+        }
     }
     /* Fallback · report parent as init (pid 1). */
     return 1;

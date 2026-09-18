@@ -3453,3 +3453,124 @@ que dejar el hueco nombrado.
 
 `ExceedLimitAS` diverge y dice la verdad: sotOs no aplica `RLIMIT_AS`. Eso es
 mejor que un verde accidental y mucho mejor que 84 casos sin medir.
+
+---
+
+## `FcntlLockTest` · de 26 fallos a 0 · los locks de registro dejan de mentir
+
+La familia entera de locks de `fcntl` coincide con el host: **34 comparables,
+34 de acuerdo, 0 divergencias**. Eran 26 fallos en el guest. No fue un arreglo
+sino cinco, y cuatro de los cinco son el mismo defecto de siempre con otra
+ropa: *un hecho de un nivel guardado en el campo de otro*.
+
+### 1 · `F_SETLK` concedía lo que no puede conceder
+
+El stub devolvía 0 para todo fd que no fuera de VFS, y nunca miraba si el modo
+de apertura permite el tipo de lock pedido. Linux contesta **EBADF** antes de
+mirar el lock:
+
+| test | regla |
+|---|---|
+| `SetLockBadOpenFlagsRead`  | `F_RDLCK` sobre un fd `O_WRONLY` → EBADF |
+| `SetLockBadOpenFlagsWrite` | `F_WRLCK` sobre un fd `O_RDONLY` → EBADF |
+| `SetLockWithOpath`         | cualquiera sobre `O_PATH` → EBADF |
+| `SetLockPipe`              | `F_WRLCK` en el extremo de LECTURA → EBADF |
+
+El cuarto es el interesante. Mi primer intento rechazó **todo pipe** con EBADF
+y el test siguió fallando, ahora del otro lado: `SetLockPipe` exige que
+`F_RDLCK` sobre el extremo de lectura **se conceda**. El pipe no es un caso
+especial; la regla es una sola, la dirección del descriptor. Y la dirección de
+un pipe no está en `flags` — ahí vive lo que se le pasó a `pipe2()` — sino en
+`kind`. Leer `flags & 3` para un pipe da 0 (`O_RDONLY`) por casualidad o EBADF
+por `O_NONBLOCK`, según el día.
+
+De ahí `fd_dir_readable()` / `fd_dir_writable()` en `handlers_fs.c`: resuelven
+la dirección **donde cada clase de fd la guarda**.
+
+### 2 · `execve("/proc/self/exe")` → ENOENT · nueve casos que morían antes de empezar
+
+Media docena de casos arrancan un ayudante re-ejecutándose a sí mismos con
+otras banderas. `resolve_path` busca por *basename*, y el basename de
+`/proc/self/exe` es `exe`: ni entrada del binstore ni applet → ENOENT, y el
+caso moría sin tocar un lock.
+
+El enlace ya se sabía resolver para `readlink` (`backends_proc.c`). Lo que
+faltaba era usar **la misma verdad** al ejecutarlo: `lucas_sys_execve` ahora
+reescribe `/proc/self/exe` (y `/proc/<mi-pid>/exe`) con `truth_proc_exe(st)`.
+
+Y para que esa verdad no fuera otra mentira, el oráculo se lanza con
+`argv[0] = "/bin/gvisor-syscalls.bin"`. `lucas_stack_setup` solo adopta como
+`exe_path` un `argv[0]` absoluto; sin eso, `/proc/self/exe` contestaba
+`/bin/busybox` — la identidad de engaño del shell del atacante, que para el
+binario del oráculo es simplemente falsa.
+
+### 3 · `wait4` sobre un hijo ya cosechado se dormía para siempre
+
+`SetReadLockMultiProc` cosecha al hijo con `waitpid()` y después el destructor
+de `SubprocessLock` vuelve a esperarlo. El primer `wait4` devolvía el pid; el
+segundo **colgaba la corrida entera** y se llevaba 22 casos por delante.
+
+La guarda que existía era `sotbox_has_children(slot)`, que contesta *"¿hay
+alguien más en el sistema?"* — no *"¿tengo ese hijo?"*. Con el suite corriendo
+en el mismo árbol que el shell siempre hay otro slot ocupado, así que la
+respuesta era siempre sí.
+
+Nadie va a emitir jamás la salida de un proceso que ya no existe: ese parking
+es un cuelgue garantizado, y la respuesta de Linux es ECHILD.
+`sotbox_pid_exists()` lo cierra.
+
+### 4 · La tabla de locks no guardaba ni el tipo ni el rango
+
+Guardaba inodo, dueño y pid a mostrar. Con eso contestaba dos preguntas que no
+puede contestar:
+
+- **¿choca?** — respondía *"choca con cualquier otro dueño"*. Dos locks de
+  **lectura** son compatibles: para eso existen (`SetReadLockMultiProc`).
+- **¿qué hay puesto?** — `F_GETLK` contestaba **siempre** `F_WRLCK` ante
+  cualquier dueño ajeno, fuera cual fuera el tipo real. Un programa que
+  pregunta antes de bloquear recibía una respuesta inventada.
+
+Y el rango: `[0,4096)` y `[4096,∞)` no se tocan (`SetLockIsRegional`).
+Ignorarlo convierte todo lock parcial en un lock de archivo entero.
+
+La tabla nueva vive aparte y en tipos planos — `include/lucas/reclock_table.h`,
+`src/lucas/reclock_table.c` — porque es lógica de rangos con partición y
+solape, exactamente lo que un test de host prueba en un segundo y una corrida
+del oráculo tarda cincuenta minutos en insinuar. `just test-reclock-unit`, 9
+grupos. **Con filo:** si la lectura no convive con la lectura fallan 6 grupos;
+si se ignora el rango, 4.
+
+### 5 · `getppid()` era una tercera versión del mismo hecho
+
+`GetWriteLockOnReadLock` y sus dos hermanos comparan `fl.l_pid` contra
+`getppid()`. El padre se llamaba *P* (`display_pid`), la tabla de locks
+reportaba *P*, y el hijo preguntaba quién es su padre y le contestaban
+**"init"**: un `fork` directo se anuncia a procd con `ppid=0` y `getppid`
+caía al fallback `return 1`.
+
+El árbol de sotboxes sí lo sabe — `parent_slot` — y lo que hay que devolver es
+el `display_pid` de ese slot, que es el mismo número que el padre obtiene de
+`getpid()`. Esto no es un arreglo de test: `getppid()` le mentía a **todo**
+hijo forkeado.
+
+### Locks OFD · el dueño no siempre es el proceso
+
+Los ocho `TestOFD*` necesitan una identidad de **descripción de archivo
+abierta**: dos `open()` del mismo archivo son dos dueños distintos, un `dup()`
+comparte dueño, y el lock muere con el último fd de esa descripción, no con el
+primero (`TestOFDNoUnlockOnClose` vs `TestOFDUnlocksOnLastClose` son dos tests
+que solo se distinguen en esto).
+
+La maquinaria de descripciones ya existía con refcount (`ofd1` / `ofd_refs`,
+puesta para que un `dup` comparta el **offset**). Le faltaba una identidad
+global: el índice de `ofd_cursor[]` solo distingue descripciones *dentro* de un
+proceso. `ofd_id[]` + `lucas_ofd_next_id()` la agregan, y un `fork` la copia
+junto con el resto del estado — que es exactamente lo que Linux hace: padre e
+hijo siguen mirando la misma descripción.
+
+Los locks POSIX y los OFD comparten tabla porque compiten por los mismos bytes
+(`TestOFDLocksHoldAfterExec`: un lock OFD tiene que frenar el `F_SETLK` POSIX
+de otro proceso). Lo que no pueden compartir es la identidad del dueño. Van
+separados por signo: **pid positivo, descripción negativa**. Nunca colisionan,
+y el signo es lo que `F_GETLK` necesita para contestar `l_pid = -1` ante un
+dueño OFD (`TestOFDGetLkReturnsNegPID`).

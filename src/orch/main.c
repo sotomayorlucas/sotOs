@@ -1244,7 +1244,14 @@ static void orch_handle_syscalltest(const char *filter)
         static char filter_arg[SOTOS_SYSCALLTEST_FILTER_MAX + 32];
         const char *argv[3];
         int argc = 0;
-        argv[argc++] = "gvisor-syscalls.bin";
+        /* argv[0] ABSOLUTO a proposito.  lucas_stack_setup solo adopta como
+         * exe_path un argv[0] absoluto, y sin exe_path /proc/self/exe contesta
+         * "/bin/busybox" — la identidad de engano del shell del atacante, que
+         * aqui es simplemente falsa.  Con la ruta absoluta el binario se llama
+         * como lo que es, y execve("/proc/self/exe") (el patron con que los
+         * casos de locks arrancan su ayudante) resuelve por basename contra el
+         * binstore, donde la entrada ya existe. */
+        argv[argc++] = "/bin/gvisor-syscalls.bin";
         if (filter && filter[0]) {
             snprintf(filter_arg, sizeof(filter_arg), "--gtest_filter=%s", filter);
             argv[argc++] = filter_arg;

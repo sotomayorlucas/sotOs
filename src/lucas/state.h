@@ -83,8 +83,25 @@ typedef enum {
  * per-client sockets); 16 overflowed during init_signals (4th signal pipe hit
  * EMFILE → "failed to initialize signal handlers").  64 covers wineserver + a
  * wine client comfortably; lucas_fd_t is ~1 KiB so the per-sotbox table grows
- * ~48 KiB (acceptable across the slot pool). */
-#define LUCAS_MAX_FDS         64
+ * ~48 KiB (acceptable across the slot pool).
+ *
+ * 64 -> 128 · UN PROGRAMA QUE PIERDE DESCRIPTORES ES UN PROGRAMA NORMAL.
+ * El suite de gVisor deja escapar 2 fds por caso en FcntlSignalTest (el fixture
+ * no tiene TearDown, a proposito) y otros 2 en MMapTest.MapPipe: 30 en total,
+ * que Linux absorbe sin pestañear contra su limite de 1024.  Aca la mesa tenia
+ * 64 y el caso 619 (MMapTest.ProtNoneDeath) pidio un pipe, no encontro dos
+ * huecos, recibio EMFILE y abortó el proceso ENTERO — 98 casos dejaron de
+ * medirse por un techo, no por un defecto de semantica.
+ *
+ * Esa es la clase de falla que un reproductor angosto no puede ver: aislado,
+ * ProtNoneDeath tiene la mesa vacia y pasa.  Solo aparece con la historia de
+ * 618 casos encima.
+ *
+ * Nota aparte, del mismo tamaño: getrlimit(RLIMIT_NOFILE) contesta 524288
+ * mientras la mesa tiene 128.  Son dos numeros para un hecho y el segundo es
+ * el que manda; un programa que confia en el primero se estrella en el fd 129.
+ * Queda nombrado aca hasta que se unifiquen. */
+#define LUCAS_MAX_FDS         128
 /* Defence in depth only — NOT the fix for anything observed.
  *
  * sel4utils marks a reserved-but-unbacked page with RESERVED (UINTPTR_MAX).  I
@@ -522,6 +539,12 @@ typedef struct lucas_state {
     /* Open file descriptions.  At most one per fd (a dup adds a reference, not
      * a description), so the fd count is also the ceiling here. */
     int64_t     ofd_cursor[LUCAS_MAX_FDS];
+    /* Identidad GLOBAL de cada descripcion de archivo abierta · ver
+     * lucas_ofd_next_id().  El indice de ofd_cursor[] solo distingue
+     * descripciones DENTRO de un proceso; un lock OFD tiene que distinguirlas
+     * entre procesos, y despues de un fork padre e hijo comparten la misma
+     * descripcion — que es justo lo que pasa cuando fork copia este arreglo. */
+    uint64_t    ofd_id[LUCAS_MAX_FDS];
     uint16_t    ofd_refs[LUCAS_MAX_FDS];
 
     int         synthetic_pid;
@@ -1091,6 +1114,7 @@ int  lucas_park_find(lucas_state_t *st, int kind);
 void lucas_park_clear(lucas_state_t *st, int idx);
 int  lucas_park_wake(lucas_state_t *st, int kind);
 void lucas_parks_release_all(lucas_state_t *st);
+void lucas_parks_forget_cap(lucas_state_t *st, seL4_CPtr cap);
 
 /* --- mascara de señales POR HILO (src/lucas/signals.c) -------------------
  * Devuelve la mascara del hilo que esta faultando: la entrada de
@@ -1152,8 +1176,10 @@ static inline int64_t *lucas_fd_cursor(lucas_state_t *st, lucas_fd_t *e)
     }
     for (int i = 0; i < LUCAS_MAX_FDS; ++i) {
         if (st->ofd_refs[i] == 0) {
+            extern uint64_t lucas_ofd_next_id(void);
             st->ofd_refs[i]   = 1;
             st->ofd_cursor[i] = e->cursor;   /* carry the offset it already had */
+            st->ofd_id[i]     = lucas_ofd_next_id();
             e->ofd1 = (uint16_t)(i + 1);
             return &st->ofd_cursor[i];
         }
@@ -1187,9 +1213,30 @@ static inline void lucas_fd_release_cursor(lucas_state_t *st, lucas_fd_t *e)
 {
     if (!st || !e) return;
     if (e->ofd1 != 0 && e->ofd1 <= LUCAS_MAX_FDS &&
-        st->ofd_refs[e->ofd1 - 1] > 0)
-        st->ofd_refs[e->ofd1 - 1]--;
+        st->ofd_refs[e->ofd1 - 1] > 0) {
+        const int i = e->ofd1 - 1;
+        if (--st->ofd_refs[i] == 0 && st->ofd_id[i] != 0) {
+            /* Un lock OFD vive lo que vive la DESCRIPCION, no el descriptor:
+             * cerrar uno de varios fds duplicados no lo suelta, cerrar el
+             * ultimo si.  (gVisor: TestOFDNoUnlockOnClose vs
+             * TestOFDUnlocksOnLastClose — dos tests que solo se distinguen en
+             * esto.) */
+            extern void lucas_reclock_release_ofd(uint64_t ofd_id);
+            lucas_reclock_release_ofd(st->ofd_id[i]);
+            st->ofd_id[i] = 0;
+        }
+    }
     e->ofd1 = 0;   /* a reused slot starts fresh, not stuck on the private path */
+}
+
+/* La identidad global de la descripcion detras de `e`, creandola si hace
+ * falta.  0 solo si la tabla de descripciones se lleno (el llamador degrada). */
+static inline uint64_t lucas_fd_ofd_id(lucas_state_t *st, lucas_fd_t *e)
+{
+    if (!st || !e) return 0;
+    (void)lucas_fd_cursor(st, e);            /* fuerza a que tenga una */
+    if (e->ofd1 == 0 || e->ofd1 > LUCAS_MAX_FDS) return 0;
+    return st->ofd_id[e->ofd1 - 1];
 }
 
 #endif /* SOTOS_LUCAS_STATE_H */

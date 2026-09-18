@@ -94,6 +94,27 @@ int lucas_park_wake(lucas_state_t *st, int kind)
     return 1;
 }
 
+/* Deja de nombrar una cap que YA libero otro camino.
+ *
+ * Un park guarda su reply cap en la entrada Y en el campo compartido
+ * `waiting_reply_cap`.  Cuando el campo compartido se suelta
+ * (sotbox_drop_waiting_reply_cap) el cslot se libera, pero la entrada del park
+ * seguia nombrandolo — y el siguiente lucas_park_clear lo liberaba OTRA VEZ.
+ *
+ * El libro de caps lo vio solo: `[capinv] VIOLADO FreeFault(s)=
+ * "double-free-cslot" · site=park_clear`, una vez por arranque, en el shell
+ * interactivo.  Es el mismo defecto de siempre — una cap con dos registros —
+ * y es exactamente lo que los invariantes ejecutables existen para atrapar.
+ *
+ * No libera nada: el que llama ya lo hizo. */
+void lucas_parks_forget_cap(lucas_state_t *st, seL4_CPtr cap)
+{
+    if (!st || cap == 0) return;
+    for (int i = 0; i < LUCAS_PARKS_MAX; ++i)
+        if (st->parks[i].kind != LUCAS_PARK_NONE && st->parks[i].reply_cap == cap)
+            memset(&st->parks[i], 0, sizeof(st->parks[i]));
+}
+
 /* Teardown · libera TODOS los cslots que los parks todavia tengan.  Sin
  * esto, una caja destruida con hilos parkeados se lleva sus cslots puestos:
  * es la fuga que NoOrphanSlot prohibe, movida del campo compartido a la

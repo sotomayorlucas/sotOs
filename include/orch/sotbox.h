@@ -94,6 +94,7 @@ uint32_t        sotbox_synthetic_to_display_pid(uint32_t synthetic_pid);
  * or uncollected zombies.  Used by wait4 to return -ECHILD instead of parking
  * when there are no children left. */
 bool            sotbox_has_children(int caller_slot);
+bool            sotbox_pid_exists(int pid);
 
 /* L4-T1: dump zombie table into entries[] at start_idx; returns count added. */
 typedef struct sotbox_resource_counts {

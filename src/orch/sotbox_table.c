@@ -206,6 +206,9 @@ void sotbox_drop_waiting_reply_cap(lucas_state_t *st) {
     seL4_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
     sotos_cap_release(st, st->waiting_reply_cap, "drop_waiting_reply_cap");
     vka_cspace_free(st->vka, st->waiting_reply_cap);
+    /* Un park que nombraba ESTA cap tiene que dejar de nombrarla, o su
+     * lucas_park_clear la libera de nuevo · ver lucas_parks_forget_cap. */
+    lucas_parks_forget_cap(st, st->waiting_reply_cap);
     st->waiting_reply_cap = 0;
 }
 
@@ -708,6 +711,29 @@ int sotbox_reap_p(int pid_want, int caller_pid, int *out_exit) {
 /* Back-compat shim · no parent filtering (selftest + legacy callers). */
 int sotbox_reap(int pid_want, int *out_exit) {
     return sotbox_reap_p(pid_want, 0, out_exit);
+}
+
+/* wait4(pid>0) · ¿ese pid existe todavia EN ALGUN LADO — slot vivo o zombie sin
+ * cosechar?
+ *
+ * sotbox_has_children() contesta otra pregunta: "¿hay alguien mas en el
+ * sistema?".  Con eso, un wait4 sobre un hijo YA cosechado se iba a dormir para
+ * siempre, porque el suite de gVisor corre en el mismo arbol que el shell y
+ * siempre hay otro slot ocupado.  Nadie va a emitir jamas la salida de un
+ * proceso que ya no existe, asi que ese parking es un cuelgue garantizado: la
+ * respuesta de Linux es ECHILD.
+ *
+ * Se vio en FcntlLockTest.SetReadLockMultiProc: el test cosecha al hijo con
+ * waitpid() y despues el destructor de SubprocessLock vuelve a esperarlo.  El
+ * primer wait4 devolvia el pid; el segundo colgaba el suite entero y se llevaba
+ * 22 casos por delante. */
+bool sotbox_pid_exists(int pid) {
+    if (pid <= 0) return true;              /* -1/0 = "cualquiera": no aplica */
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i)
+        if (g_slots[i] && g_slots[i]->synthetic_pid == (uint32_t)pid) return true;
+    for (int i = 0; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].waiting && g_zombies[i].pid == pid) return true;
+    return false;
 }
 
 /* Returns true if there are any zombies in the reap table that match pid_want

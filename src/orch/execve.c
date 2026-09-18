@@ -1481,6 +1481,29 @@ int64_t lucas_sys_execve(lucas_state_t *st,
         return -(int64_t)14;  /* -EFAULT */
     }
 
+    /* /proc/self/exe como objetivo de execve · un binario que se RE-EJECUTA.
+     *
+     * Media docena de casos de FcntlLockTest arrancan un ayudante con
+     * execve("/proc/self/exe", {"--child_set_lock_on", ...}): el proceso se
+     * vuelve a lanzar a si mismo con banderas distintas.  resolve_path mira el
+     * BASENAME, y el basename de /proc/self/exe es "exe" — que no esta en el
+     * binstore ni es un applet — asi que la respuesta era ENOENT y el caso
+     * moria antes de tocar un solo lock.  El enlace ya se sabia resolver para
+     * readlink (backends_proc.c); lo que faltaba era usar la MISMA verdad al
+     * ejecutarlo.  De ahi truth_proc_exe y no una segunda tabla.
+     *
+     * /proc/<mi-pid>/exe es el mismo enlace escrito largo. */
+    {
+        char selfexe[64];
+        snprintf(selfexe, sizeof selfexe, "/proc/%d/exe", st->synthetic_pid);
+        if (strcmp(path, "/proc/self/exe") == 0 || strcmp(path, selfexe) == 0) {
+            extern const char *truth_proc_exe(const lucas_state_t *);
+            const char *real = truth_proc_exe(st);
+            printf("[execve] '%s' → %s (self re-exec)\n", path, real);
+            snprintf(path, sizeof path, "%s", real);
+        }
+    }
+
     /* Read argv array from client vspace. */
     char argv_pool[1024];
     const char *argv_local[LUCAS_EXEC_ARGV_MAX + 1];

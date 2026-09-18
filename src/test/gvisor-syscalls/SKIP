@@ -90,3 +90,32 @@ ReadvTestNoFixture.TruncatedAtMax
 # waiting_for basura del hijo — ese pid inventado es un bug por sí solo,
 # independiente de los namespaces.
 FcntlLockTest.GetLockRespectsPIDNamespace
+
+# ── UnlinkTest.ChdirProcSelfFdParentDeleted ──────────────────────────────
+#
+# ESTE NO ES UN DEFECTO DE sotOs.  Sale porque ENVENENA LA REFERENCIA.
+#
+# El test hace rmdir de dos directorios y despues chdir a
+# /proc/self/fd/N/.. — o sea, deja el cwd del PROCESO adentro de un
+# directorio borrado — y no lo restaura.  A partir de ahi, en el host, todo
+# hijo que el suite arranque con fork+exec muere apenas arranca:
+#
+#   [ FATAL ] gtest-internal-inl.h:688: Condition !original_working_dir_
+#             .IsEmpty() failed. Failed to get the current working directory.
+#
+# Medido: 15 casos posteriores del HOST caen por esto, 10 de ellos de
+# FcntlLockTest (los que arrancan un ayudante via /proc/self/exe).  Con la
+# referencia rota, esos 10 no se pueden comparar contra nada.
+#
+# En sotOs no pasa — getcwd sigue contestando aunque el directorio ya no
+# este — asi que el efecto es asimetrico y el gate los muestra como
+# `host=FAILED sotOs=OK`.  Verde por accidente no es verde.
+#
+# Saltear UN caso para recuperar QUINCE medibles es la cuenta correcta, y el
+# SKIP se aplica a las DOS patas, asi que no inclina la comparacion.
+#
+# Retestear si el suite alguna vez restaura el cwd (es un bug del test, no
+# de gVisor como kernel).  De paso queda anotado que sotOs no invalida el cwd
+# cuando el directorio se borra: eso SI es una diferencia de semantica y
+# merece su propia medicion, aparte.
+UnlinkTest.ChdirProcSelfFdParentDeleted

@@ -890,6 +890,16 @@ test-vma-unit:
     cc -I include -o /tmp/vma_unit src/test/vma_unit/vma_unit.c src/lucas/vma_table.c
     /tmp/vma_unit
 
+# Tabla de locks de registro (fcntl) · logica pura, sin QEMU, en un segundo.
+#
+# Existe porque la tabla vieja no guardaba ni el tipo ni el rango del lock, y
+# con eso contestaba mal dos preguntas distintas: "¿choca?" y "¿que hay
+# puesto?".  Verificado con filo: si la lectura no convive con la lectura
+# fallan 6 de los 9 grupos; si se ignora el rango, 4.
+test-reclock-unit:
+    cc -I include -o /tmp/reclock_unit src/test/reclock_unit/reclock_unit.c src/lucas/reclock_table.c
+    /tmp/reclock_unit
+
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
 # Existe porque el defecto que cubre — la clave indexada por descriptor en vez

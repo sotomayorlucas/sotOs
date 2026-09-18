@@ -28,6 +28,7 @@
 #include <lucas/unveil.h>
 #include <lucas/truth.h>
 #include <lucas/symlink_table.h>
+#include <lucas/reclock_table.h>
 #include <lucas/persona_session.h>  /* 2nd-persona arc · persona-aware libc hide */
 #include <lucas/clock.h>
 #include <lucas/apk_ioc.h>         /* apk_is_db_install_path · PACKAGE_INSTALL IOC */
@@ -514,6 +515,33 @@ static inline int fd_not_writable(const lucas_fd_t *e) {
     if (e->kind != LUCAS_FD_VFS) return 0;
     int acc = e->flags & 3;
     return acc == 0 /* O_RDONLY */ || acc == 3 /* neither */;
+}
+
+/* Direccion efectiva de un descriptor, resuelta DONDE CADA CLASE LA GUARDA.
+ *
+ * `flags & 3` solo dice la verdad para un fd de VFS.  Un extremo de pipe lleva
+ * en `flags` lo que se le paso a pipe2() — O_NONBLOCK, O_CLOEXEC — y su
+ * direccion esta en `kind`.  Leer el modo de acceso de `flags` para un pipe es
+ * el mismo error de siempre: un hecho de un nivel buscado en el campo de otro.
+ * (Se vio: F_RDLCK sobre el extremo de lectura de un pipe debe conceder, y con
+ *  `flags & 3` daba 0 = O_RDONLY por casualidad o EBADF por O_NONBLOCK.) */
+static inline int fd_dir_readable(const lucas_fd_t *e) {
+    if (fd_is_opath(e)) return 0;          /* O_PATH no tiene ninguna direccion */
+    switch (e->kind) {
+    case LUCAS_FD_PIPE_READ:  return 1;
+    case LUCAS_FD_PIPE_WRITE: return 0;
+    case LUCAS_FD_VFS:        return !fd_not_readable(e);
+    default:                  return 1;    /* stdio, socket, eventfd: ambas */
+    }
+}
+static inline int fd_dir_writable(const lucas_fd_t *e) {
+    if (fd_is_opath(e)) return 0;
+    switch (e->kind) {
+    case LUCAS_FD_PIPE_READ:  return 0;
+    case LUCAS_FD_PIPE_WRITE: return 1;
+    case LUCAS_FD_VFS:        return !fd_not_writable(e);
+    default:                  return 1;
+    }
 }
 
 /* Linux rejects a p{read,write} offset that is negative, or whose sum with the
@@ -3793,16 +3821,42 @@ int64_t lucas_sys_pwrite64(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
  * REAL cross-process arbiter: all sotbox syscalls run in orch's address space,
  * so one process-global table suffices.  Keyed by the sotfs INODE of the lock
  * file (the single shared graph → wine and wineserver opening the same path
- * resolve to the same inode), so it is stable across address spaces.  Byte
- * ranges are ignored (wine locks byte [0,1) only); whole-file granularity. */
-#define LUCAS_MAX_RECLOCKS 16
-typedef struct {
-    int      in_use;
-    int      inode;          /* sotfs inode id of the locked file */
-    int      owner_synth;    /* st->synthetic_pid that holds it (release key) */
-    uint32_t owner_display;  /* st->display_pid (reported as F_GETLK l_pid) */
-} lucas_reclock_t;
-static lucas_reclock_t g_reclocks[LUCAS_MAX_RECLOCKS];
+ * resolve to the same inode), so it is stable across address spaces.
+ *
+ * El TIPO y el RANGO de cada lock viven en lucas/reclock_table.h — una tabla
+ * aparte y en tipos planos, probada en el host (src/test/reclock_unit/).  Aca
+ * quedo solo la traduccion: de un fd a un inodo, de un struct flock a un
+ * rango, y del resultado a un errno. */
+static reclock_table_t g_reclocks;
+
+/* Identidad global de una descripcion de archivo abierta.
+ *
+ * Monotono y process-global (todos los sotboxes corren en el espacio de orch),
+ * asi que dos open() distintos — del mismo proceso o de otro — nunca comparten
+ * numero, y un fork lo copia junto con el resto del estado, que es exactamente
+ * lo que Linux hace: padre e hijo siguen mirando LA MISMA descripcion.
+ * Arranca en 1 para que 0 pueda seguir significando "ninguna". */
+uint64_t lucas_ofd_next_id(void)
+{
+    static uint64_t seq;
+    return ++seq;
+}
+
+/* El dueño de un lock OFD, en el espacio de dueños de la tabla.
+ *
+ * Los locks POSIX y los OFD comparten tabla porque compiten por los mismos
+ * bytes: un lock OFD de un proceso tiene que frenar el F_SETLK POSIX de otro
+ * (gVisor: TestOFDLocksHoldAfterExec).  Lo que NO pueden compartir es la
+ * identidad del dueño — una es el proceso y la otra la descripcion.  Los
+ * separo por signo: pid positivo, descripcion negativa.  Nunca colisionan y
+ * el signo dice cual es cual, que es lo que F_GETLK necesita para contestar
+ * l_pid = -1 ante un dueño OFD. */
+static int64_t reclock_owner_ofd(uint64_t ofd_id) { return -(int64_t)ofd_id; }
+
+void lucas_reclock_release_ofd(uint64_t ofd_id)
+{
+    if (ofd_id) reclock_release_owner(&g_reclocks, reclock_owner_ofd(ofd_id));
+}
 
 /* sotfs inode of a VFS-backed fd (cross-process key), or -1 if the fd is not a
  * real lockable VFS file (stdio/pipe/socket → caller keeps the benign stub). */
@@ -3821,9 +3875,7 @@ static int reclock_inode_of(lucas_state_t *st, uint64_t fd) {
  * and on process exit — the wineserver-liveness release: server dies → its
  * F_WRLCK frees → next wine becomes the starter). */
 void lucas_reclock_release_owner(int synth_pid) {
-    for (int i = 0; i < LUCAS_MAX_RECLOCKS; ++i)
-        if (g_reclocks[i].in_use && g_reclocks[i].owner_synth == synth_pid)
-            memset(&g_reclocks[i], 0, sizeof(g_reclocks[i]));
+    reclock_release_owner(&g_reclocks, (int64_t)synth_pid);
 }
 
 /* POSIX · closing ANY fd referring to a file releases ALL record locks the
@@ -3834,10 +3886,44 @@ void lucas_reclock_release_owner(int synth_pid) {
  * <unknown> process". */
 static void lucas_reclock_release_inode(int synth_pid, int inode) {
     if (inode < 0) return;
-    for (int i = 0; i < LUCAS_MAX_RECLOCKS; ++i)
-        if (g_reclocks[i].in_use && g_reclocks[i].owner_synth == synth_pid &&
-            g_reclocks[i].inode == inode)
-            memset(&g_reclocks[i], 0, sizeof(g_reclocks[i]));
+    reclock_release_owner_inode(&g_reclocks, (int64_t)synth_pid, inode);
+}
+
+/* El rango que pide un struct flock, resuelto a bytes absolutos.
+ *
+ * x86-64: l_type@0 (short), l_whence@2, l_start@8, l_len@16, l_pid@24.
+ * l_len = 0 significa "hasta el final del archivo, crezca lo que crezca"; un
+ * l_len NEGATIVO nombra el rango que TERMINA en l_start (Linux lo acepta).
+ * Devuelve 0, o -EINVAL si el rango arranca antes del byte 0 o se desborda. */
+static int reclock_range_of(lucas_state_t *st, uint64_t fd, const uint8_t *fl,
+                            int64_t *out_start, int64_t *out_end)
+{
+    int64_t l_start, l_len;
+    int16_t whence;
+    memcpy(&whence,  fl + 2,  sizeof(whence));
+    memcpy(&l_start, fl + 8,  sizeof(l_start));
+    memcpy(&l_len,   fl + 16, sizeof(l_len));
+
+    int64_t base = 0;
+    if (whence == 1 /*SEEK_CUR*/) {
+        base = *lucas_fd_cursor(st, &st->fds[fd]);
+    } else if (whence == 2 /*SEEK_END*/) {
+        lucas_fd_t *e = &st->fds[fd];
+        struct lx_stat sb;
+        if (e->mount && e->mount->ops && e->mount->ops->fstat && e->handle &&
+            e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb) == 0)
+            base = (int64_t)sb.st_size;
+    } else if (whence != 0 /*SEEK_SET*/) {
+        return -(int)LX_EINVAL;
+    }
+
+    int64_t s = base + l_start, e2;
+    if (l_len == 0)      e2 = RECLOCK_EOF;
+    else if (l_len > 0)  e2 = (s > RECLOCK_EOF - l_len) ? RECLOCK_EOF : s + l_len;
+    else                 { e2 = s; s = s + l_len; }
+    if (s < 0) return -(int)LX_EINVAL;
+    *out_start = s; *out_end = e2;
+    return 0;
 }
 
 /* === L2 fcntl stub ====================================================== */
@@ -3974,6 +4060,7 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
                    (unsigned long)fd, min_fd, newfd);
             return (int64_t)newfd;
         }
+        case 36:   /* F_OFD_GETLK · lo mismo, con la descripcion como dueño */
         case 5: {  /* F_GETLK · advisory lock query · report the real holder */
             /* struct flock x86-64: l_type@0 (short), l_whence@2, l_start@8,
              * l_len@16, l_pid@24 (int); 32 bytes.  The old stub returned 0
@@ -3985,66 +4072,125 @@ int64_t lucas_sys_fcntl(lucas_state_t *st, uint64_t fd, uint64_t cmd,
             uint8_t fl[32];
             if (!arg || lucas_copy_from_client(st, (uintptr_t)arg, fl, sizeof(fl)) != 0)
                 return 0;  /* unreadable flock · benign (matches old stub) */
+            /* F_GETLK pregunta "si pidiera ESTE lock, ¿que me lo impediria?".
+             * El tipo que trae el flock es parte de la pregunta: un F_GETLK de
+             * lectura contra un lock de lectura ajeno contesta F_UNLCK, porque
+             * ese lock no impide nada.  Antes se contestaba F_WRLCK ante
+             * cualquier dueño ajeno — una respuesta inventada. */
+            const int ofd_q = (cmd == 36);
             int ino = reclock_inode_of(st, fd);
-            lucas_reclock_t *h = NULL;
-            if (ino >= 0)
-                for (int i = 0; i < LUCAS_MAX_RECLOCKS; ++i)
-                    if (g_reclocks[i].in_use && g_reclocks[i].inode == ino &&
-                        g_reclocks[i].owner_synth != st->synthetic_pid) { h = &g_reclocks[i]; break; }
-            if (h) {
-                fl[0] = 1; fl[1] = 0;                  /* l_type = F_WRLCK */
-                uint32_t p = h->owner_display;
-                fl[24] = p & 0xff; fl[25] = (p >> 8) & 0xff;
-                fl[26] = (p >> 16) & 0xff; fl[27] = (p >> 24) & 0xff;
+            short qtype = (short)((uint16_t)fl[0] | ((uint16_t)fl[1] << 8));
+            int64_t qs = 0, qe = RECLOCK_EOF;
+            int64_t me = ofd_q ? reclock_owner_ofd(lucas_fd_ofd_id(st, &st->fds[fd]))
+                               : (int64_t)st->synthetic_pid;
+            reclock_entry_t h; int found = 0;
+            if (ino >= 0 && reclock_range_of(st, fd, fl, &qs, &qe) == 0)
+                found = reclock_conflict(&g_reclocks, ino, me,
+                                         qtype == 1 /*F_WRLCK*/, qs, qe, &h);
+            if (found) {
+                uint16_t t = h.is_write ? 1 : 0;       /* F_WRLCK : F_RDLCK */
+                fl[0] = (uint8_t)(t & 0xff); fl[1] = (uint8_t)(t >> 8);
+                memcpy(fl + 8,  &h.start, sizeof(int64_t));
+                int64_t len = (h.end == RECLOCK_EOF) ? 0 : (h.end - h.start);
+                memcpy(fl + 16, &len, sizeof(int64_t));
+                /* Un lock OFD no tiene proceso dueño: Linux contesta l_pid=-1
+                 * y no un pid inventado.  El signo del dueño lo dice. */
+                int32_t p = (h.owner < 0) ? -1 : (int32_t)h.display_pid;
+                memcpy(fl + 24, &p, sizeof(p));
             } else {
                 fl[0] = 2; fl[1] = 0;                  /* l_type = F_UNLCK */
                 fl[24] = fl[25] = fl[26] = fl[27] = 0;
             }
             (void)lucas_copy_to_client(st, (uintptr_t)arg, fl, sizeof(fl));
-            printf("[fcntl] F_GETLK fd=%lu ino=%d -> %s%s\n", (unsigned long)fd, ino,
-                   h ? "WRLCK held by pid=" : "UNLCK", h ? "" : "");
+            printf("[fcntl] %s fd=%lu ino=%d [%lld,%lld) -> %s\n",
+                   ofd_q ? "F_OFD_GETLK" : "F_GETLK",
+                   (unsigned long)fd, ino, (long long)qs, (long long)qe,
+                   found ? (h.is_write ? "WRLCK ajeno" : "RDLCK ajeno") : "UNLCK");
             return 0;
         }
+        case 37:   /* F_OFD_SETLK  · dueño = la descripcion, no el proceso */
+        case 38:   /* F_OFD_SETLKW · idem, variante bloqueante */
         case 6:    /* F_SETLK  · acquire/release advisory record lock */
         case 7: {  /* F_SETLKW · blocking variant · treated non-blocking here */
-            int ino = reclock_inode_of(st, fd);
-            if (ino < 0) {   /* non-VFS fd (stdio/pipe) · keep the benign grant */
-                printf("[fcntl] F_SETLK%s fd=%lu · stub OK (non-VFS)\n",
-                       (cmd == 7) ? "W" : "", (unsigned long)fd);
-                return 0;
-            }
+            /* VALIDACION · Linux rechaza con EBADF antes de mirar el lock.
+             *
+             * El stub anterior CONCEDIA todo lo que no fuera un fd de VFS —
+             * pipes, O_PATH, y ademas no miraba si el modo de apertura permite
+             * el tipo de lock pedido.  Conceder un lock que no se puede
+             * conceder es la clase de mentira que un programa que coordina por
+             * locks descubre tarde y mal.
+             *
+             * Las reglas salen de los tests, que las fijan entre los cuatro:
+             *   SetLockPipe          · F_WRLCK en el extremo de lectura -> EBADF
+             *                        · y F_RDLCK en ese mismo extremo CONCEDE
+             *   SetLockWithOpath     · sobre un fd O_PATH           -> EBADF
+             *   SetLockBadOpenFlagsRead  · F_RDLCK sobre O_WRONLY   -> EBADF
+             *   SetLockBadOpenFlagsWrite · F_WRLCK sobre O_RDONLY   -> EBADF
+             *
+             * (fs/locks.c: F_RDLCK exige el fd abierto para lectura, F_WRLCK
+             *  para escritura, y los locks de registro son solo para archivos
+             *  regulares.) */
             uint8_t fl[32];
             if (!arg || lucas_copy_from_client(st, (uintptr_t)arg, fl, sizeof(fl)) != 0)
                 return 0;
             short ltype = (short)((uint16_t)fl[0] | ((uint16_t)fl[1] << 8));
-            if (ltype == 2 /*F_UNLCK*/) {              /* release this owner's lock */
-                for (int i = 0; i < LUCAS_MAX_RECLOCKS; ++i)
-                    if (g_reclocks[i].in_use && g_reclocks[i].inode == ino &&
-                        g_reclocks[i].owner_synth == st->synthetic_pid)
-                        memset(&g_reclocks[i], 0, sizeof(g_reclocks[i]));
-                printf("[fcntl] F_SETLK UNLCK fd=%lu ino=%d · released\n", (unsigned long)fd, ino);
+            {
+                const lucas_fd_t *le = &st->fds[fd];
+                if (ltype == 0 /*F_RDLCK*/ && !fd_dir_readable(le))
+                    return -(int64_t)LX_EBADF;
+                if (ltype == 1 /*F_WRLCK*/ && !fd_dir_writable(le))
+                    return -(int64_t)LX_EBADF;
+                /* F_UNLCK no mira la direccion: soltar siempre se puede. */
+            }
+
+            int ino = reclock_inode_of(st, fd);
+            if (ino < 0) {   /* fd de VFS sin inodo · conceder como antes */
+                printf("[fcntl] F_SETLK%s fd=%lu · stub OK (non-VFS)\n",
+                       (cmd == 7) ? "W" : "", (unsigned long)fd);
                 return 0;
             }
-            /* F_WRLCK/F_RDLCK acquire · conflict iff another owner holds this inode. */
-            for (int i = 0; i < LUCAS_MAX_RECLOCKS; ++i)
-                if (g_reclocks[i].in_use && g_reclocks[i].inode == ino &&
-                    g_reclocks[i].owner_synth != st->synthetic_pid) {
-                    printf("[fcntl] F_SETLK%s fd=%lu ino=%d · held by pid=%d · -EAGAIN\n",
-                           (cmd == 7) ? "W" : "", (unsigned long)fd, ino, g_reclocks[i].owner_synth);
-                    return -(int64_t)11;  /* -EAGAIN · a server already owns the prefix */
-                }
-            lucas_reclock_t *slot = NULL;
-            for (int i = 0; i < LUCAS_MAX_RECLOCKS; ++i)
-                if (g_reclocks[i].in_use && g_reclocks[i].inode == ino &&
-                    g_reclocks[i].owner_synth == st->synthetic_pid) { slot = &g_reclocks[i]; break; }
-            if (!slot)
-                for (int i = 0; i < LUCAS_MAX_RECLOCKS; ++i)
-                    if (!g_reclocks[i].in_use) { slot = &g_reclocks[i]; break; }
-            if (!slot) return -(int64_t)11;  /* table full · fail-safe toward contended */
-            slot->in_use = 1; slot->inode = ino;
-            slot->owner_synth = st->synthetic_pid; slot->owner_display = st->display_pid;
-            printf("[fcntl] F_SETLK%s fd=%lu ino=%d · GRANTED pid=%d\n",
-                   (cmd == 7) ? "W" : "", (unsigned long)fd, ino, st->synthetic_pid);
+            int64_t ls = 0, le = RECLOCK_EOF;
+            { int rr = reclock_range_of(st, fd, fl, &ls, &le);
+              if (rr != 0) return (int64_t)rr; }
+            const int ofd_lk = (cmd == 37 || cmd == 38);
+            /* Un lock OFD no lo pide "un proceso", asi que l_pid no significa
+             * nada y Linux exige que venga en cero antes que aceptar un campo
+             * que despues va a ignorar. */
+            if (ofd_lk) {
+                int32_t lpid; memcpy(&lpid, fl + 24, sizeof(lpid));
+                if (lpid != 0) return -(int64_t)LX_EINVAL;
+            }
+            const int64_t owner =
+                ofd_lk ? reclock_owner_ofd(lucas_fd_ofd_id(st, &st->fds[fd]))
+                       : (int64_t)st->synthetic_pid;
+
+            if (ltype == 2 /*F_UNLCK*/) {
+                reclock_unlock(&g_reclocks, ino, owner, ls, le);
+                printf("[fcntl] F_SETLK UNLCK fd=%lu ino=%d [%lld,%lld) · released\n",
+                       (unsigned long)fd, ino, (long long)ls, (long long)le);
+                return 0;
+            }
+            if (ltype != 0 && ltype != 1) return -(int64_t)LX_EINVAL;
+
+            reclock_entry_t h;
+            if (reclock_conflict(&g_reclocks, ino, owner, ltype == 1, ls, le, &h)) {
+                printf("[fcntl] F_SETLK%s fd=%lu ino=%d [%lld,%lld) · lo tiene pid=%lld"
+                       " (%s) · -EAGAIN\n", (cmd == 7) ? "W" : "", (unsigned long)fd, ino,
+                       (long long)ls, (long long)le, (long long)h.owner,
+                       h.is_write ? "WRLCK" : "RDLCK");
+                return -(int64_t)11;  /* -EAGAIN */
+            }
+            if (reclock_set(&g_reclocks, ino, owner, st->display_pid,
+                            ltype == 1, ls, le) != 0) {
+                printf("[fcntl] F_SETLK fd=%lu ino=%d · TABLA LLENA (%d) · -ENOLCK\n",
+                       (unsigned long)fd, ino, reclock_count(&g_reclocks));
+                return -(int64_t)37;  /* -ENOLCK · decirlo es mejor que mentir */
+            }
+            printf("[fcntl] %sSETLK%s fd=%lu ino=%d [%lld,%lld) %s · GRANTED dueño=%lld\n",
+                   ofd_lk ? "F_OFD_" : "F_", (cmd == 7 || cmd == 38) ? "W" : "",
+                   (unsigned long)fd, ino,
+                   (long long)ls, (long long)le, ltype ? "WRLCK" : "RDLCK",
+                   (long long)owner);
             return 0;
         }
         /* ── async-I/O ownership and signal ───────────────────────────────
