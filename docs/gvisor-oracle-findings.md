@@ -2714,3 +2714,41 @@ hardware, y se responde con un caso mínimo en orch (mapear un frame propio con
 
 Escribirlo así importa: tres hipótesis plausibles fallaron porque las tres
 asumían que el problema estaba en el código que yo estaba leyendo.
+
+### El bit layout, confirmado estáticamente
+
+Antes de escribir el caso mínimo, una verificación que no necesita bootear.
+`build/kernel/generated/sel4/shared_types_gen.h`:
+
+```c
+seL4_CapRights_get_capAllowWrite(seL4_CapRights_t r) {
+    ret = (r.words[0] & 0x1ull) >> 0;      /* write = BIT 0 */
+```
+
+y `seL4_CanRead == seL4_CapRights_new(0, 0, 1, 0)`. Así que el `rights = 0x2`
+medido es `write=0, read=1`: solo-lectura, exactamente lo pedido. **Queda
+descartado que las constantes signifiquen otra cosa** — la última explicación
+barata.
+
+### El reencuadre que faltaba: `mprotect` tampoco restringe
+
+Este dato ya estaba en la medición y no lo había leído bien.
+`MprotectReadOnlyDeath` **también falla**, y ese test no depende del camino de
+`mmap` en absoluto: hace `mprotect(PROT_READ)` sobre una página ya mapeada y
+escribe.
+
+`handlers_proc.c` implementa eso con el idioma que el árbol documenta —
+`seL4_X86_Page_Map` sobre el frame existente, comentado como *"the mprotect
+idiom"*— y `lucas_mmap_commit_reserved` usa el mismo. Los dos tests que
+dependen de ese idioma fallan.
+
+Entonces el defecto **no está en el `mmap` anónimo**: está en la premisa
+compartida de que re-mapear un frame cambia los derechos del mapeo. Las tres
+hipótesis fallaron porque las tres partían de esa premisa sin cuestionarla, y
+la premisa está escrita como un hecho en dos comentarios del árbol.
+
+El caso mínimo en orch sigue siendo el paso correcto, pero ahora tiene una
+pregunta más precisa que responder: **¿un `seL4_X86_Page_Map` sobre un frame ya
+mapeado cambia los derechos, o los ignora?** Si los ignora, `mprotect` nunca
+restringió nada en este árbol, y eso es bastante más grande que tres death
+tests.
