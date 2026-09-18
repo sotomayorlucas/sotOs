@@ -261,7 +261,11 @@ static int64_t rename_check(lucas_state_t *st, const char *oldraw, const char *n
         for (size_t i = 0; i < rl; ++i) if (r[i] == '/') leaf = r + i + 1;
         size_t ll = (size_t)(r + rl - leaf);
         if ((ll == 1 && leaf[0] == '.') || (ll == 2 && leaf[0] == '.' && leaf[1] == '.'))
-            return -(int64_t)16;   /* EBUSY */
+            /* RENAME_NOREPLACE se contesta ANTES: "." siempre existe, asi que
+             * la queja es que el nombre esta tomado, no que este ocupado.
+             * (gVisor: Renameat2Test.NoReplaceDot acepta ENOSYS/EINVAL/EEXIST
+             *  y no EBUSY.) */
+            return (flags & 0x1u) ? -(int64_t)LX_EEXIST : -(int64_t)16;
     }
     /* The root cannot be renamed, nor renamed over. */
     if (strcmp(oldp, "/") == 0 || strcmp(newp, "/") == 0) return -(int64_t)16;
@@ -274,6 +278,20 @@ static int64_t rename_check(lucas_state_t *st, const char *oldraw, const char *n
      * of its own ancestors. */
     if (path_is_ancestor(oldp, newp)) return -(int64_t)LX_EINVAL;
     if (path_is_ancestor(newp, oldp)) return -(int64_t)LX_ENOTEMPTY;
+
+    /* Los permisos de los padres se miran ANTES de preguntar si los nombres
+     * existen.  Al reves, un padre sin permiso de busqueda hace fallar el stat
+     * y el error sale como ENOENT — o sea que el errno le cuenta al llamador
+     * si el archivo esta ahi, que es justo lo que el modo del directorio le
+     * niega.  (gVisor: RenameTest.FileDoesNotExistWhenNewParentNotExecutable
+     *  espera EACCES.) */
+    { char p[LUCAS_PATH_MAX];
+      lucas_parent_dir(oldp, p, sizeof(p));
+      int pr = lucas_dir_permission(st, p, 2 | 1);
+      if (pr < 0) return (int64_t)pr;
+      lucas_parent_dir(newp, p, sizeof(p));
+      pr = lucas_dir_permission(st, p, 2 | 1);
+      if (pr < 0) return (int64_t)pr; }
 
     const char *osfx = NULL, *nsfx = NULL;
     const vfs_mount_t *om = vfs_resolve(st, oldp, &osfx);
@@ -314,14 +332,6 @@ static int64_t rename_check(lucas_state_t *st, const char *oldraw, const char *n
         }
     }
 
-    /* Both parents must be writable and searchable — the names live in them. */
-    { char p[LUCAS_PATH_MAX];
-      lucas_parent_dir(oldp, p, sizeof(p));
-      int pr = lucas_dir_permission(st, p, 2 | 1);
-      if (pr < 0) return (int64_t)pr;
-      lucas_parent_dir(newp, p, sizeof(p));
-      pr = lucas_dir_permission(st, p, 2 | 1);
-      if (pr < 0) return (int64_t)pr; }
     return 0;
 }
 

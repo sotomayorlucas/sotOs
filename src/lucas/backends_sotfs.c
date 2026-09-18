@@ -2107,9 +2107,27 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
         if (rn_credit_session != 0)
             rn_credit_bytes = (uint32_t)g_sotfs.inodes[dst_tgt - 1].size;
         int ru = sotfs_rewrite_unlink(&g_sotfs, p_dst, dleaf);
+        /* Un DIRECTORIO puede pisar a otro DIRECTORIO si el destino esta
+         * vacio · es rename(2), no unlink: "si newpath es un directorio vacio
+         * se elimina".  sotfs_rewrite_unlink se niega ante un directorio, asi
+         * que el caso legitimo salia como EISDIR.  La regla exige las dos
+         * mitades — un archivo sobre un directorio sigue siendo EISDIR — asi
+         * que el rmdir solo se intenta cuando el ORIGEN tambien es directorio.
+         * (gVisor: RenameTest.DirectoryOverwrites{EmptyDirectory,
+         *  DirectoryLinkCount} y DirectoryWithOpenFdOverwritesEmptyDirectory;
+         *  un destino no vacio sigue dando ENOTEMPTY.) */
+        if (ru == SOTFS_ERR_ISDIR) {
+            /* OJO · sotfs_find_edge devuelve el id de la ARISTA, no el del
+             * inodo hijo.  Indexar inodes[] con el es leer otra cosa (el
+             * credito de bytes de mas abajo arrastra ese error desde antes).
+             * El inodo del origen sale de resolver su camino. */
+            const int s_ino = sotfs_resolve_path_from(&g_sotfs, root, src);
+            if (s_ino > 0 && g_sotfs.inodes[s_ino - 1].kind == SOTFS_KIND_DIR)
+                ru = sotfs_rewrite_rmdir(&g_sotfs, p_dst, dleaf);
+        }
         if (ru != SOTFS_OK) {
             sto_local_abort(tx);
-            return (ru == SOTFS_ERR_ISDIR) ? -21 : -22;  /* -EISDIR / -EINVAL */
+            return sotfs_err_to_errno(ru);
         }
     }
 
