@@ -3011,3 +3011,65 @@ quedó:
 Un frente donde seis hipótesis fallan seguidas no se cierra con la séptima del
 mismo autor en la misma sesión. Se cierra con las dos mediciones de arriba, que
 son de otro nivel del sistema y cuestan una corrida cada una.
+
+## ENCONTRADO · `fork` descarta la protección de memoria del padre
+
+Los dos candidatos del kernel se descartaron estáticamente, sin bootear:
+
+- **`CR0.WP`** · `external/kernel/src/arch/x86/kernel/boot.c:370` hace
+  `write_cr0(read_cr0() | CR0_WRITE_PROTECT)`. Está **encendido**, así que una
+  escritura de supervisor sí respeta el bit de solo-lectura.
+- **`maskVMRights`** · `vspace.c:673` — cap `VMReadWrite` con `{read=1,
+  write=0}` devuelve `VMReadOnly`. Correcto.
+
+Y el decode de `Page_Map` sobre una página ya mapeada al **mismo** vaddr pasa
+los chequeos y actualiza la PTE. El kernel hace todo bien.
+
+Lo que me hizo ver la respuesta fue eso mismo: si el kernel está bien y el
+mapeo del padre está bien, la escritura que no falla **no está ocurriendo en el
+padre**.
+
+`MMapTest.ReadOnlyDeath` es un **death test**: gtest forkea y el hijo hace la
+escritura. Y `src/orch/fork.c` copia cada región al hijo así:
+
+```c
+/* linea 102 · copy_page_res */
+local_res = vspace_reserve_range_at(&child->client_vspace_abs,
+                                    (void *)page_vaddr, 4096,
+                                    seL4_ReadWrite, 1);
+/* linea 176 · copy_region */
+reservation_t region_res = vspace_reserve_range_at(&child->client_vspace_abs,
+                                                   (void *)start, end - start,
+                                                   seL4_ReadWrite, 1);
+```
+
+**`seL4_ReadWrite` incondicional**, sin mirar el `prot` del padre.
+
+### Explica toda la evidencia acumulada
+
+| lo medido | por qué |
+|---|---|
+| el mapeo del padre pide solo-lectura por los cuatro caminos | correcto · yo medía el padre |
+| la escritura no falla | la hace el **hijo**, con una copia RW |
+| `ProtNoneDeath` **sí** pasa | `PROT_NONE` no tiene frames que copiar |
+| seis arreglos al `mmap`/`mprotect` no movieron nada | arreglaba el proceso equivocado |
+| `unmap_err=0` y la página seguía viva | la del padre; el hijo tiene la suya |
+
+### Alcance
+
+No son tres death tests: **después de un `fork`, toda la protección de memoria
+del proceso desaparece.** W⊕X, las páginas de guarda, los mapeos de solo
+lectura — todo vuelve a ser RW en el hijo, en silencio. Como huella de sandbox
+es de las más baratas de explotar: forkear y escribir donde no se debería
+poder.
+
+### El arreglo, y por qué no lo hice acá
+
+`fork` necesita el `prot` del padre **por página**, y hoy nadie lo guarda:
+`resv_regions[].prot` (que agregué en esta sesión) cubre las reservas, no los
+mapeos comunes. El arreglo correcto es una tabla de VMAs en `lucas_state_t` —
+rango → `prot` — que `mmap`/`mprotect` mantengan y `fork` consulte.
+
+Es una estructura nueva, no un parche, y llega después de seis hipótesis
+refutadas en la misma sesión. Lo dejo con el mecanismo probado y el sitio
+exacto (`fork.c:102` y `fork.c:176`) en vez de empezarla cansado.
