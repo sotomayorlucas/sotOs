@@ -2950,3 +2950,64 @@ comentarios del árbol.
 
 La que la rompió no fue una hipótesis más astuta: fue la única medición que no
 asumía la premisa.
+
+## Sexta hipótesis · mapear con caps propias · REFUTADA, y dónde queda
+
+`vspace_new_pages_at_vaddr` asigna los frames por dentro y se queda con las
+caps, así que probé lo contrario: asignarlos con `vka_alloc_frame` y mapearlos
+con `vspace_map_pages_at_vaddr`, reteniendo las caps. Solo para `prot`
+restrictivos, para no tocar el camino común.
+
+Corrió limpio — cero errores de mapeo — y `ReadOnlyDeath` **sigue sin faltar**.
+
+### Lo que eso deja establecido
+
+Fui a leer la biblioteca, ahora con una medición que lo justificaba:
+
+```c
+int sel4utils_map_pages_at_vaddr(...) {
+    ...
+    return map_pages_at_vaddr(vspace, caps, cookies, vaddr, num_pages,
+                              size_bits, res->rights, res->cacheable);
+}
+```
+
+**Usa los derechos de la reserva**, y la reserva se crea con los derechos
+calculados (verificado: `sel4utils_reserve_range_at` hace
+`reservation->rights = rights`).
+
+Entonces el mapeo se pide con solo-lectura por **todos** los caminos —
+`vspace_new_pages_at_vaddr`, `vspace_map_pages_at_vaddr` con caps propias,
+`Page_Map` directo, y `Unmap`+`Map`— y la escritura del guest funciona en los
+cuatro.
+
+Eso agota las explicaciones del lado del software del árbol. La pregunta que
+queda es del kernel: **¿qué hace seL4 x86-64 con `seL4_CanRead` al construir la
+PTE en esta configuración?** Dos candidatos concretos y ninguno es una
+suposición sobre sotOs:
+
+- `maskVMRights` / `makeUserPTE` en `external/kernel` — qué bit de R/W sale de
+  `{read=1, write=0}`;
+- `CR0.WP`: con ese bit en cero, una escritura desde modo supervisor ignora el
+  R/W de la PTE. Si el fault del guest se atiende y la escritura la termina
+  haciendo orch, el R/W no se consulta.
+
+El segundo es el más prometedor y el más barato de descartar: mirar cómo se
+inicializa `CR0` en el arranque.
+
+### El recuento honesto de este frente
+
+Seis hipótesis, seis refutadas por medición. No llegué al arreglo. Lo que sí
+quedó:
+
+- `ProtNoneDeath` pasa, y los tres arreglos que hicieron falta para eso están
+  en el árbol y verificados.
+- El terreno está medido: cuatro caminos de mapeo descartados con evidencia,
+  la biblioteca leída con la medición que lo justificaba, y la pregunta
+  reformulada al nivel donde ahora vive.
+- Ningún cambio especulativo quedó: las seis versiones que no movieron un test
+  se revirtieron. `smoke 41/12`.
+
+Un frente donde seis hipótesis fallan seguidas no se cierra con la séptima del
+mismo autor en la misma sesión. Se cierra con las dos mediciones de arriba, que
+son de otro nivel del sistema y cuestan una corrida cada una.
