@@ -3997,3 +3997,54 @@ server** teniendo ~960 KiB de heap libres.
 - **~19 · cola larga**, cada uno con su regla propia (ELOOP en cadenas de
   symlinks, `PartialBuffer` de getdents, `RLIMIT_NOFILE` contra el techo real
   de la tabla de fds, `ftruncate` a 2^63-1, …).
+
+
+---
+
+## El muro del arranque · RESUELTO · era una guarda con una premisa vieja
+
+El techo duro en el texto de orch no era un presupuesto ni una colisión de
+direcciones. Era **una línea de `sel4utils`**:
+
+```c
+static bool recurse = false;
+if (recurse) ZF_LOGF("VSPACE RECURSION ON MALLOC, YOU ARE DEAD");
+```
+
+Su premisa es que `sel4utils_allocated_object` solo puede reentrarse si
+`malloc` pide más vspace — un bucle infinito, y entonces abortar es correcto.
+**Con un morecore estático esa premisa no se cumple**:
+`CONFIG_LIB_SEL4_MUSLC_SYS_MORECORE_BYTES > 0` hace que `malloc` sirva de un
+arreglo en BSS y no asigne objetos nunca. La reentrada que realmente ocurre es
+otra — una **tabla de páginas pedida adentro de la asignación de un marco** — y
+es benigna.
+
+Por eso el fallo dependía del *layout* y no del tamaño: correr el texto mueve
+dónde caen los bordes de las tablas de páginas, y en cuanto uno cae adentro de
+la asignación de un marco, el root server se mata solo.
+
+### La medición completa
+
+| padding de texto en orch | segmento R E | con la guarda | sin la guarda |
+|---|---|---|---|
+| ninguno | `0x101b44` | arranca 3/3 | arranca |
+| +1000 B | `0x101f44` | arranca 2/2 | — |
+| +4096 B | `0x102b44` | **muere 2/2** | **arranca 2/2** |
+| +8192 B | `0x103f44` | **muere 2/2** | — |
+
+Con la guarda desactivada: **una** reentrada por arranque, y el sistema arranca
+normalmente. El parche está marcado en
+`external/seL4_libs/libsel4utils/src/process.c` con un bloque
+`PARCHE sotOs · NO BORRAR AL ACTUALIZAR seL4_libs`, para que un bump de la
+dependencia no lo pierda en silencio.
+
+### Lo que esto devuelve
+
+El presupuesto de texto deja de mandar. Los 188 bytes que quedaban antes del
+acantilado eran la restricción que decidía si una regla de compatibilidad
+entraba o no; ahora no hay tal restricción, y el parche del SIGBUS —que tuve
+que hacer entrar fusionando dos tablas— habría entrado igual sin apretar nada.
+
+Vale decir cuál fue el error de método: **tres veces cambié constantes
+(morecore 1→2→4→8 MiB) antes de leer la función que abortaba.** El número que
+importaba no era el tamaño de nada; era el `if` de la primera línea.
