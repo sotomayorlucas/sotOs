@@ -67,9 +67,14 @@ waitfor(){ for i in $(seq 1 "${2:-60}"); do LC_ALL=C grep -qa "$1" "$SLOG" 2>/de
 # misma linea habia funcionado antes.  No es el truncado por longitud que
 # describe build.sh — es una carrera.
 quiesce(){
-  local want="${1:-3}" cap="${2:-30}" last=-1 same=0
+  # `i` VA declarado local · sin eso el bucle de abajo pisa el del llamador, y
+  # typeline_verified reportaba "tipeo OK en el intento 26" con tries=3.  El
+  # tipeo habia salido en el primer intento; lo que estaba roto era el log —
+  # que es peor que un bug de logica, porque un instrumento que miente sobre
+  # su propio resultado invalida lo que sea que se mida con el.
+  local want="${1:-3}" cap="${2:-30}" last=-1 same=0 i now
   for i in $(seq 1 "$cap"); do
-    local now; now=$(wc -c < "$SLOG" 2>/dev/null || echo 0)
+    now=$(wc -c < "$SLOG" 2>/dev/null || echo 0)
     if [ "$now" = "$last" ]; then same=$((same+1)); else same=0; fi
     [ "$same" -ge "$want" ] && return 0
     last="$now"; sleep 1
@@ -203,10 +208,10 @@ typeline_verified "syscalltest $FILTER" 3
 # GetdentsTest sobre directorios grandes tarda minutos sin imprimir— y cortar
 # una corrida sana por impaciencia seria peor que esperar.
 stall_or_done(){
-  local marker="$1" cap="$2" stall="${3:-90}" last=-1 same=0 i
+  local marker="$1" cap="$2" stall="${3:-90}" last=-1 same=0 i now
   for i in $(seq 1 "$cap"); do
     LC_ALL=C grep -qa "$marker" "$SLOG" 2>/dev/null && { echo "[oracle] suite terminada"; return 0; }
-    local now; now=$(wc -c < "$SLOG" 2>/dev/null || echo 0)
+    now=$(wc -c < "$SLOG" 2>/dev/null || echo 0)
     if [ "$now" = "$last" ]; then same=$((same+1)); else same=0; fi
     if [ "$same" -ge "$stall" ]; then
       echo "[oracle] guest ATASCADO · $stall s sin salida en el serial · comparando lo que hay"

@@ -2399,3 +2399,43 @@ cinco; ahora son cinco primitivos, la consola y la máscara de señales.
 El próximo lugar donde buscar la cuarta instancia es cualquier campo de
 `lucas_state_t` que registre algo que en Linux vive en `task_struct` y no en
 `signal_struct`.
+
+## El reproductor angosto, recuperado · y 12 de 14
+
+Las tres piezas de herramienta validadas en una corrida de 5 minutos, que es
+el punto entero:
+
+```
+[oracle] tipeo OK en el intento 1
+[oracle] suite terminada
+INFO · 14 comparable · 12 BOTH PASS · 2 diverge · 0 never reported
+```
+
+| | |
+|---|---|
+| tipeo del filtro | confirmado en vivo · el eco verificado y el reintento no hizo falta |
+| detección de final | salió al ver el marcador, sin dormir el presupuesto |
+| `FcntlSignalTest` | **12/14** (era 9/14, y antes de todo esto 0/14) |
+
+Los 3 que se movieron son los de la clave por archivo:
+`SetSigDupBothRegistered`, `SetSigDupBothRegisteredAfterDup` y
+`SetSigDupUnregisterNew`. Los 2 que quedan son `SignalFD` y
+`SignalFDSetSigAfterASYNC`, y la causa tiene nombre: `signalfd(2)` no existe.
+
+Medido contra lo que costaba antes: **5 minutos en vez de 50**, y responde la
+pregunta exacta que se hizo. Los otros 517 casos no los toca este cambio, así
+que una corrida completa para medirlos habría sido tiempo regalado.
+
+### Un bug en el instrumento, que importa más que el resultado
+
+La primera corrida imprimió `tipeo OK en el intento 26` con `tries=3`.
+Imposible. `quiesce()` usaba `i` en su bucle sin declararlo `local`, así que
+pisaba el del llamador: el tipeo había salido en el **primer** intento y el
+log mentía sobre cuál.
+
+Es peor que un bug de lógica. Un instrumento que miente sobre su propio
+resultado invalida todo lo que se mida con él, y esta sesión ya tuvo tres
+casos de exactamente eso — la referencia de host truncada de fr8, el log
+compartido de fr16, y los 26 "defectos" de `capinv` que eran cobertura
+incompleta. Los contadores de actividad existen por esa razón; acá faltaba un
+`local`.
