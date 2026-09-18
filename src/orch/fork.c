@@ -555,6 +555,8 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     printf("[fork] parent pid=%d → child pid=%d (slot=%d) child_display_pid=%u\n",
            parent->synthetic_pid, child->synthetic_pid, slot,
            (unsigned int)child->display_pid);
+    { extern void lucas_fmap_inherit(lucas_state_t *, lucas_state_t *);
+      lucas_fmap_inherit(parent, child); }
 
     /* P2b · the child's OWN objects (PML4/TCB/copy_page DATA+STACK frames + client-side
      * page-tables) come from a dedicated arena → revoked wholesale at reap. orch's

@@ -601,6 +601,27 @@ void lucas_fmap_release_owner(lucas_state_t *st)
     lucas_fmap_writeback(st, 0, UINTPTR_MAX, 1);
 }
 
+/* fork · el hijo HEREDA los mapeos del padre.
+ *
+ * El registro esta indexado por pid, y sin esto el hijo de un fork no aparece
+ * en ninguna entrada: sus faults detras del fin del archivo salian por el
+ * camino de siempre y el proceso moria con SIGSEGV en vez de SIGBUS.  Se vio
+ * en los seis MMapFileParamTest.SigBusDeath, que escriben DESDE UN HIJO y
+ * comparan la señal exacta — "died but not with expected exit code".
+ *
+ * En Linux el hijo hereda el mapeo entero, compartido incluido; aca alcanza
+ * con que herede el REGISTRO, porque las paginas ya se las copio fork. */
+void lucas_fmap_inherit(lucas_state_t *parent, lucas_state_t *child)
+{
+    if (!parent || !child) return;
+    for (int i = 0; i < LUCAS_MAX_FILE_MAPS; ++i) {
+        const lucas_file_map_t *r = &g_file_maps[i];
+        if (!r->in_use || r->owner_pid != (int)parent->synthetic_pid) continue;
+        (void)fmap_track(child, r->inode, r->shared_wr, r->vstart, r->vend,
+                         r->file_off, r->mount, r->handle);
+    }
+}
+
 /* ¿`va` cae en un mapeo de archivo, en una pagina enteramente mas alla del
  * fin?  1 = corresponde SIGBUS. */
 int lucas_fmap_is_beyond_eof(lucas_state_t *st, uintptr_t va)
