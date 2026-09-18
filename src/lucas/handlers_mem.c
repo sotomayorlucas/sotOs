@@ -908,6 +908,23 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * mprotect posterior que la vuelva accesible la compromete por
      * lucas_mmap_commit_reserved, que ya es el camino de las grandes. */
     if ((prot & (LX_PROT_READ | LX_PROT_WRITE | LX_PROT_EXEC)) == 0) {
+        /* Una reserva no consume frames, pero SI consume espacio de
+         * direcciones · un pedido que no entra en el rango de usuario es
+         * ENOMEM, igual que en Linux.
+         *
+         * Sin esto, MMapTest.HugeLength —que pide (uint64_t)(-4096+1) bytes y
+         * espera ENOMEM— tenia exito, porque el camino sin frames no miraba el
+         * tamaño.  El eager si lo hacia (tope del arena), asi que el chequeo
+         * se perdio al mover PROT_NONE a este camino.
+         *
+         * USER_TOP en x86-64 con 4 niveles es 2^47; se usa eso como cota. */
+        const uint64_t USER_AS_MAX = (uint64_t)1 << 47;
+        if (length > USER_AS_MAX || length + 0xFFFUL < length) {
+            printf("[mmap] pid=%d RESERVE len=%lu no entra en el espacio de "
+                   "direcciones de usuario · -ENOMEM\n",
+                   st->synthetic_pid, (unsigned long)length);
+            return -(int64_t)LX_ENOMEM;
+        }
         uintptr_t rv;
         if ((flags & LX_MAP_FIXED) && addr != 0) {
             rv = addr & ~4095UL;

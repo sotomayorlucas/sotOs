@@ -3256,3 +3256,58 @@ tendrá su serial guardado y un `grep "resv table full"` la confirma o la
 descarta en segundos. No revierto nada por ahora: los diez que fallan pasan en
 aislamiento, así que revertir el cambio de `PROT_NONE` sería adivinar — y esta
 sesión tiene un registro largo de lo que pasa cuando adivino.
+
+## fr40 · 499 · la regresión cerrada y el saldo real
+
+| run | comparable | coinciden | divergen |
+|---|---|---|---|
+| fr35 | 625 | 493 | 122 |
+| fr37/38 | 625 | 489 | 126 |
+| fr39 | 625 | 494 | 121 |
+| **fr40** | 625 | **499** | **116** |
+
+Imagen regenerada en todas. El diff contra fr35:
+
+| | |
+|---|---|
+| **arreglados (8)** | `SignalFD`, `SignalFDSetSigAfterASYNC`, los cuatro `Map*Page` de `EOVERFLOW`, `NoExceedLimitAS`, `ProtNoneDeath` |
+| **rotos (2)** | `ExceedLimitAS`, `HugeLength` |
+
+### Los dos pasos que hicieron falta, y lo que enseñan
+
+La regresión de fr37 (−4) tenía **dos** causas, no una, y las dos las dio el
+serial preservado:
+
+1. **`munmap` nunca soltaba reservas.** No existía el camino. Hasta que
+   `PROT_NONE` frame-less se aplicó a todo tamaño no se notaba: solo los
+   mapeos grandes registraban.
+2. **La tabla de 16 era chica para el conjunto de trabajo real.** Aun
+   liberando, los tests que hacen `Map(..., PROT_NONE, ...)` y no desmapean la
+   llenan. 16 → 256 (~6 KB por sotBox).
+
+Lo que enseña el par: **mi reproductor angosto era ciego a esto por
+construcción.** Los doce tests rotos pasaban en aislamiento — hace falta llenar
+la tabla primero. Una herramienta que aísla no puede ver un bug de
+agotamiento, y eso me costó dos diagnósticos fallidos antes de preservar el
+serial.
+
+### `HugeLength` · el chequeo que se perdió al mover de camino
+
+`Map(0, (uint64_t)(-4096+1), PROT_NONE, ...)` esperaba `ENOMEM` y tenía éxito:
+el camino sin frames no miraba el tamaño. El eager sí lo hacía (tope del
+arena), así que el chequeo **se perdió al mover `PROT_NONE` a frame-less**.
+
+Arreglado con la cota que corresponde: una reserva no consume frames pero sí
+espacio de direcciones, y un pedido que no entra en el rango de usuario (2⁴⁷)
+es `ENOMEM`.
+
+### `ExceedLimitAS` · pasaba por accidente
+
+Es el único que queda del par roto, y conviene decir por qué: **sotOs no
+implementa `RLIMIT_AS`**. En fr35 el test pasaba porque el camino eager fallaba
+por el tope del arena — el resultado correcto por la razón equivocada. Al
+volverse la reserva frame-less, la razón equivocada dejó de aplicar y el hueco
+quedó a la vista.
+
+Es un caso donde la suite midió mejor que antes aunque el número baje: antes
+ocultaba una carencia, ahora la nombra.
