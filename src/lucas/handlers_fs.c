@@ -522,6 +522,38 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
     if (st->fds[fd].kind == LUCAS_FD_EVENTFD)
         return lucas_eventfd_write(st, &st->fds[fd], buf_vaddr, count);
 
+    /* RLIMIT_FSIZE · el limite de tamaño de archivo se aplica ACA, y de dos
+     * formas distintas segun donde caiga el cursor:
+     *
+     *   cursor  < limite  y  cursor+count > limite  →  ESCRITURA CORTA hasta
+     *                        el limite, sin error y sin señal.  El programa ve
+     *                        que escribio menos de lo que pidio, que es lo que
+     *                        write(2) le permite ver siempre.
+     *   cursor >= limite                            →  EFBIG + SIGXFSZ.
+     *
+     * Las dos mitades importan: si solo se devolviera EFBIG, un programa que
+     * escribe un bloque grande contra un limite cercano perderia los bytes que
+     * SI entraban.  (gVisor: WriteTest.WriteExceedsRLimit comprueba el corte
+     * exacto en 1024 y despues el EFBIG del byte siguiente.) */
+    if (st->rlim_fsize_set && st->fds[fd].kind == LUCAS_FD_VFS && count > 0) {
+        const uint64_t pos = (uint64_t)*lucas_fd_cursor(st, &st->fds[fd]);
+        if (pos >= st->rlim_fsize_cur) {
+            extern void lucas_signals_queue_pending(lucas_state_t *, int);
+            printf("[write] pid=%d offset=%lu >= RLIMIT_FSIZE %lu · EFBIG + SIGXFSZ\n",
+                   st->synthetic_pid, (unsigned long)pos,
+                   (unsigned long)st->rlim_fsize_cur);
+            lucas_signals_queue_pending(st, 25 /*SIGXFSZ*/);
+            return -(int64_t)LX_EFBIG;
+        }
+        if (pos + count > st->rlim_fsize_cur) {
+            const uint64_t clamped = st->rlim_fsize_cur - pos;
+            printf("[write] pid=%d %lu bytes recortados a %lu por RLIMIT_FSIZE\n",
+                   st->synthetic_pid, (unsigned long)count,
+                   (unsigned long)clamped);
+            count = clamped;
+        }
+    }
+
     /* TIER1-REVOKE-GATES · if this fd was locked at the moment the sotbox
      * was promoted to Tier-1, return real -EACCES rather than the legacy
      * synthetic success.  This closes the existing-open-writable-fd
@@ -1630,9 +1662,18 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
      * also set, in which case the caller gets a handle on the link.  The
      * intermediate components are followed either way — O_NOFOLLOW has only
      * ever applied to the final one. */
+    const int opath = (flags & 0x200000) != 0;   /* O_PATH · ver mas abajo */
+    /* Con O_PATH sobreviven TRES banderas y ninguna mas: O_CLOEXEC, O_DIRECTORY
+     * y O_NOFOLLOW.  El resto —O_RDWR, O_DIRECT, O_SYNC, O_NONBLOCK, O_APPEND—
+     * describe una forma de usar el archivo que este descriptor no tiene, y
+     * Linux las descarta en vez de guardarlas.  Guardarlas hacia que F_GETFL
+     * contestara con banderas que no significan nada aca.
+     * (gVisor: FcntlTest.GetOpathFlag compara F_GETFL contra exactamente esos
+     *  tres.) */
+    if (opath) flags &= (0x200000 /*O_PATH*/ | 0x80000 /*O_CLOEXEC*/ |
+                         0x10000 /*O_DIRECTORY*/ | 0x20000 /*O_NOFOLLOW*/);
     {
         int nofollow  = (flags & 0x20000) != 0;    /* O_NOFOLLOW */
-        int opath     = (flags & 0x200000) != 0;   /* O_PATH */
         /* O_CREAT|O_EXCL never follows the final component either — that is the
          * whole point of the combination, and a kernel that followed it would
          * hand the caller exactly the race it asked to be protected from.  An
@@ -1665,7 +1706,16 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         if (slen >= (int)sizeof(rawpath) - 1)
             return -(int64_t)LX_ENAMETOOLONG;
 
-        int acc        = (int)(flags & 3);
+        /* O_PATH IGNORA EL MODO DE ACCESO.
+         *
+         * Con O_PATH el descriptor no sirve para leer ni escribir: nombra un
+         * lugar del arbol, nada mas.  Por eso Linux ignora todos los bits
+         * salvo O_CLOEXEC, O_DIRECTORY y O_NOFOLLOW — y en particular NO
+         * rechaza O_RDWR sobre un directorio, que es lo que sotOs hacia.
+         * (gVisor: FcntlTest.GetOpathFlag abre un DIRECTORIO con
+         *  O_RDWR|O_DIRECT|O_SYNC|O_NONBLOCK|O_APPEND|O_PATH y espera que
+         *  salga bien y que F_GETFL devuelva solo los tres que sobreviven.) */
+        int acc        = opath ? 0 : (int)(flags & 3);
         int wants_write = (acc == 1 || acc == 2);
         int o_creat    = (flags & 0x40) != 0;
         int o_direct   = (flags & 0x4000) != 0;
@@ -1695,7 +1745,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
              * open.  (gVisor: OpenTest.OTruncAndReadOnlyDir; the FILE form of
              * the same call must still succeed.) */
             if (flags & 0x200 /*O_TRUNC*/) return -(int64_t)LX_EISDIR;
-            if (o_direct)               return -(int64_t)LX_EINVAL;
+            if (o_direct && !opath)     return -(int64_t)LX_EINVAL;
         } else if (slash) {
             /* "x/" says x is a directory.  If it exists and is not one that is
              * ENOTDIR; if it does not exist, O_CREAT cannot create a directory,
@@ -1712,7 +1762,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
          * is governed by that file's own mode, not the directory's.
          * (gVisor: MkdirTest.FailsOnDirWithoutWritePerms checks mkdir AND
          * open(O_CREAT) against the same 0555 parent.) */
-        if (o_creat && !have) {
+        if (o_creat && !have && !opath) {
             char pdir[LUCAS_PATH_MAX];
             lucas_parent_dir(path, pdir, sizeof(pdir));
             int pr = lucas_dir_permission(st, pdir, 2 /*W_OK*/);
@@ -2484,6 +2534,7 @@ struct lx_statx {
 #endif
 #define LX_AT_EMPTY_PATH 0x1000
 #define LX_STATX_BASIC_STATS 0x000007ffU
+#define LX_STATX_MNT_ID      0x00001000U   /* el id del punto de montaje */
 
 int64_t u7_resolve_at(lucas_state_t *st, int64_t dirfd, const char *pathname,
                       char *out, size_t outsz);
@@ -2562,7 +2613,19 @@ int64_t lucas_sys_statx(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
 
     struct lx_statx sx;
     memset(&sx, 0, sizeof(sx));
-    sx.stx_mask    = LX_STATX_BASIC_STATS;
+    /* STATX_MNT_ID · de que MONTAJE sale este archivo.
+     *
+     * Se anunciaba solo BASIC_STATS, asi que un programa que pregunta por el
+     * montaje recibia un stx_mask sin ese bit — la respuesta correcta para un
+     * kernel que no lo sabe, pero sotOs SI lo sabe: st_dev ya identifica el
+     * montaje y es lo que hace que dos archivos del mismo /tmp compartan
+     * numero.  Derivarlo de ahi mantiene UN solo hecho con dos nombres en vez
+     * de inventar una segunda numeracion.  +1 porque 0 significa "no hay".
+     * (gVisor: StatTest.StatxMntId.) */
+    sx.stx_mask    = LX_STATX_BASIC_STATS | LX_STATX_MNT_ID;
+    sx.stx_mnt_id  = (uint64_t)sb.st_dev + 1;
+    sx.stx_dev_major = (uint32_t)((sb.st_dev >> 8) & 0xfff);
+    sx.stx_dev_minor = (uint32_t)((sb.st_dev & 0xff) | ((sb.st_dev >> 12) & ~0xffU));
     sx.stx_blksize = (uint32_t)sb.st_blksize;
     sx.stx_nlink   = (uint32_t)sb.st_nlink;
     sx.stx_uid     = sb.st_uid;

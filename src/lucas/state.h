@@ -790,6 +790,11 @@ typedef struct lucas_state {
      * kernel ignora es peor que no tener setrlimit. */
     uint64_t    rlim_data_cur;
     uint8_t     rlim_data_set;   /* 1 = el proceso lo fijo alguna vez */
+    /* RLIMIT_FSIZE · tamaño maximo de archivo que este proceso puede crear.
+     * Igual que RLIMIT_DATA: el bit dice si hay limite, el valor es el valor —
+     * un limite de CERO es un limite. */
+    uint64_t    rlim_fsize_cur;
+    uint8_t     rlim_fsize_set;
 
     bool        caps_init;
     uint64_t    cap_effective;
@@ -1225,6 +1230,15 @@ static inline int fd_dir_writable(const lucas_fd_t *e) {
     case LUCAS_FD_VFS:        return !fd_not_writable(e);
     default:                  return 1;
     }
+}
+
+/* RLIMIT_FSIZE · ¿escribir hasta `end` pasaria del limite que el proceso se
+ * puso?  Devuelve 1 si hay que negarse.  Cero es un limite valido, asi que la
+ * pregunta "¿hay limite?" vive en su propio bit (ver rlim_fsize_set). */
+static inline int lucas_fsize_would_exceed(const lucas_state_t *st, uint64_t end)
+{
+    if (!st || !st->rlim_fsize_set) return 0;
+    return end > st->rlim_fsize_cur;
 }
 
 /* Highest fd this process may allocate.  The table is the hard ceiling; a

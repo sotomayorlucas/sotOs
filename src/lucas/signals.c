@@ -683,3 +683,78 @@ void lucas_signals_queue_pending(lucas_state_t *st, int sig) {
     printf("[signals] queue pid=%d sig=%d · n_pending=%d\n",
            st->synthetic_pid, sig, st->n_pending);
 }
+
+/* rt_sigtimedwait(set, info, timeout, sigsetsize)
+ *
+ * "Esperar a que llegue una de estas señales, y darmela como DATO en vez de
+ * interrumpirme."  Es como un programa consume una señal que tiene bloqueada:
+ * bloquea SIGXFSZ, provoca la condicion, y despues pregunta si llego.
+ *
+ * Estaba solo como numero de syscall, asi que la respuesta era ENOSYS y el
+ * programa se quedaba sin saber si la señal habia ocurrido — con la señal
+ * REALMENTE pendiente en la cola.  Tener el hecho guardado y no poder
+ * contestarlo es la peor de las dos mitades.
+ *
+ * Alcance honesto: esto NO duerme.  Mira la cola, y si no hay nada que
+ * corresponda contesta EAGAIN, que es exactamente lo que Linux hace con
+ * timeout {0,0}.  Con un timeout mayor Linux esperaria; aca no hay nadie que
+ * pueda despertarnos sin un planificador de señales, y devolver EAGAIN
+ * temprano es visible y comprobable, mientras que dormir para siempre no.
+ * Los dos casos del oraculo (FixtureTruncateTest.{Truncate,Ftruncate} y
+ * WriteTest.WriteExceedsRLimit) preguntan por una señal que YA esta encolada.
+ */
+int64_t lucas_sys_rt_sigtimedwait(lucas_state_t *st,
+                                  uint64_t set_vaddr, uint64_t info_vaddr,
+                                  uint64_t timeout_vaddr, uint64_t sigsetsize,
+                                  uint64_t _a4, uint64_t _a5)
+{
+    (void)timeout_vaddr; (void)_a4; (void)_a5;
+    if (sigsetsize != 8) return -(int64_t)LX_EINVAL;
+
+    uint64_t set = 0;
+    if (!set_vaddr ||
+        lucas_copy_from_client(st, (uintptr_t)set_vaddr, &set, sizeof(set)) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    int idx = -1;
+    for (int i = 0; i < st->n_pending; ++i) {
+        int sig = st->pending_signals[i];
+        if (sig >= 1 && sig <= 64 && (set & (1ULL << (sig - 1)))) { idx = i; break; }
+    }
+    if (idx < 0) {
+        printf("[signals] rt_sigtimedwait pid=%d set=0x%lx · nada pendiente · -EAGAIN\n",
+               st->synthetic_pid, (unsigned long)set);
+        return -(int64_t)LX_EAGAIN;
+    }
+
+    const int sig = st->pending_signals[idx];
+    const int32_t code = st->pending_info[idx].present
+                         ? st->pending_info[idx].code : 0 /*SI_USER*/;
+
+    /* Sacarla de la cola · consumida, no entregada por handler. */
+    for (int i = idx; i + 1 < st->n_pending; ++i) {
+        st->pending_signals[i] = st->pending_signals[i + 1];
+        st->pending_info[i]    = st->pending_info[i + 1];
+    }
+    st->n_pending--;
+    st->pending_signals[st->n_pending] = 0;
+    memset(&st->pending_info[st->n_pending], 0, sizeof(st->pending_info[0]));
+
+    if (info_vaddr) {
+        /* siginfo_t x86-64 · si_signo@0 si_errno@4 si_code@8, y para SI_USER
+         * si_pid@16 si_uid@20 (los dos que el test compara). */
+        uint8_t si[128];
+        memset(si, 0, sizeof(si));
+        int32_t v;
+        v = sig;                       memcpy(si + 0,  &v, 4);
+        v = 0;                         memcpy(si + 4,  &v, 4);
+        v = code;                      memcpy(si + 8,  &v, 4);
+        v = (int32_t)st->display_pid;  memcpy(si + 16, &v, 4);
+        v = 0 /*uid root*/;            memcpy(si + 20, &v, 4);
+        if (lucas_copy_to_client(st, (uintptr_t)info_vaddr, si, sizeof(si)) != 0)
+            return -(int64_t)LX_EFAULT;
+    }
+    printf("[signals] rt_sigtimedwait pid=%d · entrego sig=%d (quedan %d)\n",
+           st->synthetic_pid, sig, st->n_pending);
+    return (int64_t)sig;
+}

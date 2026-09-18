@@ -55,6 +55,7 @@ struct lx_utsname {
 #define LX_ENODEV        19
 #define LX_ENOTDIR       20
 #define LX_EISDIR        21
+#define LX_EFBIG         27   /* file too large · RLIMIT_FSIZE */
 #define LX_ENOSPC        28
 #define LX_EROFS         30
 #define LX_ENOTEMPTY     39

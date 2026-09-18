@@ -333,6 +333,24 @@ int64_t lucas_sys_epoll_create1(lucas_state_t *st,
     return iomux_epoll_create(st, (uint32_t)flags);
 }
 
+/* epoll_create(size) · la forma vieja.
+ *
+ * `size` era una pista sobre cuantos descriptores se iban a vigilar y Linux la
+ * ignora desde 2.6.8; solo exige que sea > 0.  Sigue viva en software real
+ * (glibc la usa cuando epoll_create1 no esta, y varias bibliotecas la llaman
+ * derecho), asi que un ENOSYS aca no es "no implementado": es una llamada que
+ * el programa cree portable y no lo es.  (gVisor: EventfdTest.NotifyNonZero
+ * arranca por aca.) */
+int64_t lucas_sys_epoll_create(lucas_state_t *st,
+                               uint64_t size,
+                               uint64_t _1, uint64_t _2, uint64_t _3,
+                               uint64_t _4, uint64_t _5)
+{
+    (void)_1; (void)_2; (void)_3; (void)_4; (void)_5;
+    if ((int64_t)size <= 0) return -(int64_t)LX_EINVAL;
+    return iomux_epoll_create(st, 0);
+}
+
 /* epoll_ctl(epfd, op, fd, event) · real ADD / MOD / DEL via iomux.c. */
 int64_t lucas_sys_epoll_ctl(lucas_state_t *st,
                               uint64_t epfd, uint64_t op, uint64_t fd,
@@ -716,6 +734,20 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
      * whole reason this oracle exists.  (gVisor: TruncateTest.Ftruncate{Dir,
      * NonWriteable,WithOpath}.) */
     if (fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
+    /* RLIMIT_FSIZE · crecer mas alla del limite es EFBIG, y ademas Linux
+     * manda SIGXFSZ al proceso: el errno le dice al que llamo, la señal le
+     * dice al programa entero.  Un limite que el proceso se puso a si mismo y
+     * el kernel ignora es peor que no tener setrlimit.
+     * (gVisor: FixtureTruncateTest.{Truncate,Ftruncate} miran las DOS cosas —
+     *  el EFBIG y la señal, con sigtimedwait.) */
+    if (lucas_fsize_would_exceed(st, (uint64_t)length)) {
+        extern void lucas_signals_queue_pending(lucas_state_t *, int);
+        printf("[ftruncate] pid=%d length=%lu > RLIMIT_FSIZE %lu · EFBIG + SIGXFSZ\n",
+               st->synthetic_pid, (unsigned long)length,
+               (unsigned long)st->rlim_fsize_cur);
+        lucas_signals_queue_pending(st, 25 /*SIGXFSZ*/);
+        return -(int64_t)LX_EFBIG;
+    }
     if (!st->fds[fd].is_memfd) {
         lucas_fd_t *fe = &st->fds[fd];
         if (fe->flags & LX_O_PATH) return -(int64_t)LX_EBADF;
@@ -1022,11 +1054,11 @@ int64_t lucas_sys_setrlimit(lucas_state_t *st,
                (unsigned long)rl.cur, lucas_fd_limit(st));
         return 0;
     }
-    /* RLIMIT_DATA (2) · acota el crecimiento del heap.  Se delega en prlimit64
+    /* RLIMIT_FSIZE (1) y RLIMIT_DATA (2) · se delegan en prlimit64
      * para que setrlimit y prlimit escriban EL MISMO campo: son dos puertas a
      * un solo hecho, y los tests entran por las dos (ExceedLimitData usa
      * setrlimit, ExceedLimitDataPrlimit usa prlimit). */
-    if (resource == 2 && rlim_vaddr) {
+    if ((resource == 1 || resource == 2) && rlim_vaddr) {
         extern int64_t lucas_sys_prlimit64(lucas_state_t *, uint64_t, uint64_t,
                                            uint64_t, uint64_t, uint64_t, uint64_t);
         return lucas_sys_prlimit64(st, 0, resource, rlim_vaddr, 0, 0, 0);

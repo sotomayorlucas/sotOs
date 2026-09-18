@@ -45,11 +45,26 @@ typedef struct sotfs_inode {
     int64_t             mtime_sec;   /* wall-clock seconds · stamped by the lucas layer */
     int64_t             atime_sec;   /* wall-clock seconds · stamped by the lucas layer */
     int64_t             ctime_sec;   /* wall-clock seconds · stamped by the lucas layer */
+    /* …y los NANOSEGUNDOS, que estaban ahi y se tiraban.
+     *
+     * lucas_now_realtime() devuelve segundos Y nanosegundos; sotfs_now_sec()
+     * hacia `(void)n` y guardaba solo los segundos.  Con eso, dos operaciones
+     * dentro del mismo segundo dejan el archivo con la MISMA marca de tiempo, y
+     * cualquiera que compare "¿esto es mas nuevo que aquello?" — make, rsync,
+     * un sistema de build, el cache de un compilador — se equivoca en silencio.
+     * Ademas es una huella: ningun sistema de archivos de Linux tiene
+     * resolucion de un segundo desde hace veinte años.
+     * (gVisor: OpenTest.Truncate{NoSizeChange,SizeChange}UpdatesTimestamps
+     *  duermen 10 ms y exigen que la marca sea ESTRICTAMENTE mayor.) */
+    uint32_t            mtime_nsec;
+    uint32_t            atime_nsec;
+    uint32_t            ctime_nsec;
+    uint32_t            _pad2;       /* alineacion explicita a 8 */
 } sotfs_inode_t;
 
 /* 28 -> 56 in the clock-fidelity arc: +4 alignment pad (int64 wants 8-byte
  * alignment; the struct ended at offset 28) + 3*8 = 24 for mtime/atime/ctime. */
-_Static_assert(sizeof(sotfs_inode_t) == 56, "sotfs_inode_t size · 28->56 (clock-fidelity: +mtime/atime/ctime)");
+_Static_assert(sizeof(sotfs_inode_t) == 72, "sotfs_inode_t size · 28->56->72 (clock-fidelity: +sec, despues +nsec)");
 
 typedef struct sotfs_edge {
     int    id;

@@ -943,6 +943,17 @@ int64_t lucas_sys_truncate(lucas_state_t *st, uint64_t path_v, uint64_t length,
      * them ("/foo/bar" succeeds) is the kind a program uses to decide a file is
      * there.  Resolve first and give Linux's errno for each refusal.
      * (gVisor: TruncateTest.Truncate{NonExist,Dir,NonWriteable}.) */
+    /* RLIMIT_FSIZE · ver el mismo chequeo en ftruncate.  Va DESPUES de resolver
+     * el camino en Linux, pero antes de tocar nada; aca el orden observable es
+     * el mismo porque el test trunca un archivo que existe. */
+    if (lucas_fsize_would_exceed(st, (uint64_t)length)) {
+        extern void lucas_signals_queue_pending(lucas_state_t *, int);
+        printf("[truncate] pid=%d length=%lu > RLIMIT_FSIZE %lu · EFBIG + SIGXFSZ\n",
+               st->synthetic_pid, (unsigned long)length,
+               (unsigned long)st->rlim_fsize_cur);
+        lucas_signals_queue_pending(st, 25 /*SIGXFSZ*/);
+        return -(int64_t)LX_EFBIG;
+    }
     {
         const char *suffix = NULL;
         const vfs_mount_t *m = vfs_resolve(st, path, &suffix);

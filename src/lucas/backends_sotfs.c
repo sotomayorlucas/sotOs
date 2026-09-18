@@ -121,16 +121,29 @@ static inline int backend_root(void *backend)
  * sotfs library stays clock-free; the lucas layer stamps the inode here. */
 static int64_t sotfs_now_sec(void) { int64_t s, n; lucas_now_realtime(&s, &n); (void)n; return s; }
 
+/* …y la misma hora CON los nanosegundos, que es la que se guarda.  Ver el
+ * comentario de mtime_nsec en include/sotfs/graph.h: el reloj siempre los
+ * tuvo, el inodo los tiraba. */
+static void sotfs_now(int64_t *sec, uint32_t *nsec)
+{
+    int64_t s = 0, n = 0;
+    lucas_now_realtime(&s, &n);
+    *sec = s; *nsec = (uint32_t)n;
+}
+
 /* Stamp ctime+mtime+atime on a freshly-created inode (by 1-based id). */
 static void sotfs_stamp_create(int inode_id)
 {
     if (inode_id <= 0) return;
     int slot = inode_id - 1;
     if (slot < 0 || slot >= SOTFS_MAX_INODES) return;
-    int64_t now = sotfs_now_sec();
+    int64_t now; uint32_t nsec; sotfs_now(&now, &nsec);
     g_sotfs.inodes[slot].mtime_sec = now;
     g_sotfs.inodes[slot].ctime_sec = now;
     g_sotfs.inodes[slot].atime_sec = now;
+    g_sotfs.inodes[slot].mtime_nsec = nsec;
+    g_sotfs.inodes[slot].ctime_nsec = nsec;
+    g_sotfs.inodes[slot].atime_nsec = nsec;
 }
 
 /* Bump mtime (and ctime · metadata-changing write) on a written inode. */
@@ -139,9 +152,11 @@ static void sotfs_stamp_write(int inode_id)
     if (inode_id <= 0) return;
     int slot = inode_id - 1;
     if (slot < 0 || slot >= SOTFS_MAX_INODES) return;
-    int64_t now = sotfs_now_sec();
+    int64_t now; uint32_t nsec; sotfs_now(&now, &nsec);
     g_sotfs.inodes[slot].mtime_sec = now;
     g_sotfs.inodes[slot].ctime_sec = now;
+    g_sotfs.inodes[slot].mtime_nsec = nsec;
+    g_sotfs.inodes[slot].ctime_nsec = nsec;
 }
 
 /* sotFS-η · expose the graph to graph_curvature.c without coupling the header. */
@@ -819,9 +834,23 @@ static int sotfs_dac_check(const sotfs_inode_t *ino, int flags, const char *path
     if (!caller->caps_init) return 0;            /* never touched caps → root-like */
     if (caller->cap_effective & (1ULL << LX_CAP_DAC_OVERRIDE)) return 0;
 
+    /* O_PATH no pide permiso sobre el objeto porque no va a tocarlo: el
+     * descriptor nombra un lugar del arbol y nada mas.  Linux lo abre aunque
+     * el modo no permita ni leer.  (gVisor: OpenTest.OpenWithOpath crea un
+     * archivo 055 —el dueño no tiene ningun permiso— comprueba que O_RDONLY
+     * da EACCES, y despues que O_PATH SI abre.) */
+    if (flags & 0x200000 /*O_PATH*/) return 0;
+
     int acc = flags & 3;                         /* O_ACCMODE */
     int want_read  = (acc == 0 /*O_RDONLY*/ || acc == 2 /*O_RDWR*/);
-    int want_write = (acc == 1 /*O_WRONLY*/ || acc == 2 /*O_RDWR*/);
+    /* O_TRUNC MODIFICA EL ARCHIVO, aunque el modo de apertura sea de lectura.
+     * Linux pide permiso de escritura para truncar, y por eso
+     * open(path, O_RDONLY|O_TRUNC) sobre un archivo sin permiso de escritura
+     * es EACCES.  Mirar solo O_ACCMODE dejaba pasar un vaciado que el modo del
+     * archivo prohibe — no es un errno equivocado, es una escritura concedida.
+     * (gVisor: OpenTest.CanTruncateReadOnlyNoWritePermission.) */
+    int want_write = (acc == 1 /*O_WRONLY*/ || acc == 2 /*O_RDWR*/ ||
+                      (flags & 0x200 /*O_TRUNC*/) != 0);
 
     if (want_read  && !(ino->mode & 0400)) goto deny;
     if (want_write && !(ino->mode & 0200)) goto deny;
@@ -1444,6 +1473,9 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out)
     out->st_mtime   = (uint64_t)ino->mtime_sec;
     out->st_atime   = (uint64_t)(ino->atime_sec ? ino->atime_sec : ino->mtime_sec);
     out->st_ctime   = (uint64_t)ino->ctime_sec;
+    out->st_mtime_nsec = ino->mtime_nsec;
+    out->st_atime_nsec = ino->atime_sec ? ino->atime_nsec : ino->mtime_nsec;
+    out->st_ctime_nsec = ino->ctime_nsec;
     return 0;
 }
 
@@ -1483,6 +1515,9 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out)
     out->st_mtime   = (uint64_t)ino->mtime_sec;
     out->st_atime   = (uint64_t)(ino->atime_sec ? ino->atime_sec : ino->mtime_sec);
     out->st_ctime   = (uint64_t)ino->ctime_sec;
+    out->st_mtime_nsec = ino->mtime_nsec;
+    out->st_atime_nsec = ino->atime_sec ? ino->atime_nsec : ino->mtime_nsec;
+    out->st_ctime_nsec = ino->ctime_nsec;
     return 0;
 }
 

@@ -165,6 +165,9 @@ int lucas_sotfs_route_stat(uint32_t session, const char *path, struct lx_stat *o
     out->st_mtime   = (uint64_t)in->mtime_sec;
     out->st_atime   = (uint64_t)in->atime_sec;
     out->st_ctime   = (uint64_t)in->ctime_sec;
+    out->st_mtime_nsec = in->mtime_nsec;
+    out->st_atime_nsec = in->atime_nsec;
+    out->st_ctime_nsec = in->ctime_nsec;
     return 0;
 }
 

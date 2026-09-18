@@ -623,6 +623,17 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
                st->rlim_as_cur ? "" : " (sin limite)");
     }
 
+    if (new_lim && resource == 1 /*RLIMIT_FSIZE*/) {
+        struct lx_rlimit nr;
+        if (lucas_copy_from_client(st, (uintptr_t)new_lim, &nr, sizeof(nr)) != 0)
+            return -(int64_t)LX_EFAULT;
+        st->rlim_fsize_set = (nr.rlim_cur == ~0UL) ? 0 : 1;
+        st->rlim_fsize_cur = st->rlim_fsize_set ? nr.rlim_cur : 0;
+        printf("[rlimit] pid=%d RLIMIT_FSIZE = %s%lu\n", st->synthetic_pid,
+               st->rlim_fsize_set ? "" : "sin limite (",
+               (unsigned long)st->rlim_fsize_cur);
+    }
+
     if (new_lim && resource == 2 /*RLIMIT_DATA*/) {
         struct lx_rlimit nr;
         if (lucas_copy_from_client(st, (uintptr_t)new_lim, &nr, sizeof(nr)) != 0)
@@ -649,6 +660,9 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
             if (st->rlim_as_cur) r.rlim_cur = st->rlim_as_cur;
             break;
         case 0: r.rlim_cur = 0; break;                                  /* RLIMIT_CPU */
+        case 1:  /* RLIMIT_FSIZE */
+            if (st->rlim_fsize_set) r.rlim_cur = st->rlim_fsize_cur;
+            break;
         case 2:  /* RLIMIT_DATA · lo que el proceso se puso, si se puso algo */
             if (st->rlim_data_set) r.rlim_cur = st->rlim_data_cur;
             break;
