@@ -8,6 +8,7 @@
  */
 #include <lucas/truth.h>
 #include "state.h"
+#include <lucas/vma_table.h>
 #include <lucas/procd_view.h>
 #include <sotos/pidrand.h>
 #include <string.h>
@@ -123,9 +124,23 @@ void truth_get_process(const struct lucas_state *st, struct truth_process *out)
      * live mmap region (page-granular numbers a prober reads as plausible). */
     unsigned long heap = (st && st->brk_top > st->brk_base)
                            ? (unsigned long)(st->brk_top - st->brk_base) : 0;
-    unsigned long mmap = (st && st->mmap_high_water > 0x40000000UL)
-                           ? (unsigned long)(st->mmap_high_water - 0x40000000UL) : 0;
-    out->vm_size_kb = (2048UL * 1024 + heap + mmap) / 1024;   /* ~2 MiB base + heap + mmap */
+    /* El mmap sale de la SUMA DE RANGOS, no del span hasta el high-water.
+     *
+     * Era (mmap_high_water - 0x40000000): un span que incluye los huecos entre
+     * mapeos y que solo crece, aunque todo se haya desmapeado.  En Linux
+     * VmSize ES la suma de los tamaños de las VMAs, asi que el span era una
+     * aproximacion "plausible para un prober" y no el numero real.
+     *
+     * Que sean distintos rompio MMapTest.ExceedLimitAS de una forma que costo
+     * una corrida entender: el test LEE VmSize, fija RLIMIT_AS en
+     * vss + 20 MiB, y despues mmapea esperando que falle.  Si la contabilidad
+     * que aplica el limite no es la misma que el test leyo, el resultado es
+     * arbitrario — y lo fue: 84 casos dejaron de ejecutarse.
+     *
+     * Ahora los dos consumidores —este reporte y lucas_as_would_exceed— leen
+     * vma_table_total.  Un solo numero, que ademas es el correcto. */
+    unsigned long mmap = st ? (unsigned long)vma_table_total(&st->vmas) : 0;
+    out->vm_size_kb = (2048UL * 1024 + heap + mmap) / 1024;   /* 2 MiB base + heap + mapeos */
     out->vm_rss_kb  = out->vm_size_kb / 2;
     out->vm_stk_kb  = 132;
 

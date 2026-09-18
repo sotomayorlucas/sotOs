@@ -276,7 +276,7 @@ static struct lucas_resv_region *lucas_resv_find(lucas_state_t *st, uintptr_t va
  * contabilidad que se pueda desincronizar de la primera. */
 static int lucas_as_would_exceed(lucas_state_t *st, uint64_t length)
 {
-    /* APLICACION DESACTIVADA · la contabilidad no es confiable todavia.
+    /* NOTA HISTORICA · esta aplicacion estuvo desactivada una corrida.
      *
      * La primera version comparaba vma_table_total() contra el limite y
      * sobrecontaba masivamente.  Medido en fr41, con el serial preservado:
@@ -295,12 +295,21 @@ static int lucas_as_would_exceed(lucas_state_t *st, uint64_t length)
      * getrlimit dice la verdad sobre lo que el proceso pidio — y la aplicacion
      * vuelve cuando la contabilidad sea real.
      *
-     * Lo que falta para eso: que munmap recorte rangos parciales en la tabla
-     * (hoy vma_table_clear lo hace, pero los caminos que no pasan por munmap
-     * —fork, execve, teardown— no la limpian), y no contar la region que el
-     * fork copia como espacio nuevo del hijo. */
-    (void)st; (void)length;
-    return 0;
+     * LA CAUSA REAL era otra, y mas simple: /proc/self/status reportaba VmSize
+     * como (mmap_high_water - 0x40000000), un SPAN con huecos, mientras que
+     * esta funcion contaba la SUMA de rangos.  El test lee VmSize, fija
+     * RLIMIT_AS en vss + 20 MiB, y despues mmapea esperando que falle — si el
+     * numero que lee no es el que se aplica, el resultado es arbitrario.
+     *
+     * truth_core.c ahora deriva VmSize de vma_table_total, o sea de esta misma
+     * contabilidad.  Un solo numero para los dos consumidores. */
+    if (!st->rlim_as_cur) return 0;                  /* sin limite */
+    uint64_t en_uso = vma_table_total(&st->vmas);
+    if (en_uso + length <= st->rlim_as_cur) return 0;
+    printf("[mmap] pid=%d RLIMIT_AS %lu · en uso %lu + %lu · -ENOMEM\n",
+           st->synthetic_pid, (unsigned long)st->rlim_as_cur,
+           (unsigned long)en_uso, (unsigned long)length);
+    return 1;
 }
 
 /* Soltar las reservas que [start, end) deja sin sentido.
