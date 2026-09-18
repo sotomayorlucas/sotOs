@@ -2439,3 +2439,55 @@ casos de exactamente eso — la referencia de host truncada de fr8, el log
 compartido de fr16, y los 26 "defectos" de `capinv` que eran cobertura
 incompleta. Los contadores de actividad existen por esa razón; acá faltaba un
 `local`.
+
+## fr32 · el detector de atascos no disparó, y por qué
+
+| run | comparable | coinciden | divergen | sin ejecutar |
+|---|---|---|---|---|
+| fr30 | 531 | 446 | 75 | 94 |
+| **fr32** | 230 | 211 | 19 | **397** |
+
+fr32 se trabó en `UnlinkTest.UnlinkAtEmptyPath` (caso ~313) y el gate durmió
+el presupuesto entero — exactamente lo que el detector de atascos que acabo de
+escribir existía para evitar.
+
+**La causa es mi instrumento, no el guest.** El detector contaba el crecimiento
+del serial en bytes, y el serial **no deja de crecer aunque el guest esté
+clavado**: el host manda anuncios IPv6 de fondo y cada uno imprime dos líneas.
+
+```
+[virtio-net] rx 1526 bytes from buf[9] · ethertype=0x86dd
+[ipv6] unknown from fe80:0:0:0:0:0:0:2
+```
+
+Medido: 10 minutos sin que avanzara un caso, el serial creciendo igual, y
+`same` nunca llegó a 90. Ahora cuenta **líneas de veredicto de gtest**, que son
+inmunes al ruido de red por construcción.
+
+Y la primera versión de ese patrón tenía el ancla `^\[`, que no matchea nada
+porque el serial prefija cada línea del guest con `│guest:1│`. Contaba 0 contra
+625 reales. Lo agarré verificando el patrón contra un serial de verdad antes de
+volver a correr — si no, habría quedado un detector que no dispara nunca, que es
+peor que no tener detector.
+
+### Tercera vez en el día que un instrumento miente
+
+| instrumento | la mentira | cómo se agarró |
+|---|---|---|
+| `capinv` | 26 "defectos" que eran cobertura incompleta mía | los contadores de actividad |
+| `typeline_verified` | `tipeo OK en el intento 26` con `tries=3` | el número era imposible |
+| `stall_or_done` | nunca dispara · cuenta ruido de red, no progreso | fr32 durmió el presupuesto |
+
+Las tres veces el patrón fue el mismo: **el instrumento no podía distinguir
+"todo bien" de "no estoy midiendo nada"**. Es la misma forma que los cinco bugs
+de la sesión —una señal con dos significados— aplicada a las herramientas en vez
+de al código. Un instrumento necesita su propio `verify-cspace-regression`: una
+corrida donde tiene que fallar.
+
+### El atasco de fr32 sigue abierto
+
+`UnlinkTest.UnlinkAtEmptyPath` pasó en fr23 y fr30 lo dejó atrás. fr28 se trabó
+en `FsyncTest.TempDirSucceeds` y fr29, con el build idéntico, llegó a 622. Así
+que estos atascos son no deterministas y de la familia fork/wait4. No lo
+atribuyo a los cambios de esta ronda sin re-correr el build idéntico, que es la
+regla que ya evitó tres conclusiones falsas acá.

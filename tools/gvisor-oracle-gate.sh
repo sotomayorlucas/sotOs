@@ -211,10 +211,27 @@ stall_or_done(){
   local marker="$1" cap="$2" stall="${3:-90}" last=-1 same=0 i now
   for i in $(seq 1 "$cap"); do
     LC_ALL=C grep -qa "$marker" "$SLOG" 2>/dev/null && { echo "[oracle] suite terminada"; return 0; }
-    now=$(wc -c < "$SLOG" 2>/dev/null || echo 0)
+    # PROGRESO, no bytes.
+    #
+    # La primera version contaba `wc -c` del serial, y nunca disparo: el
+    # serial NO deja de crecer aunque el guest este trabado, porque el host
+    # manda anuncios IPv6 de fondo y cada uno imprime dos lineas
+    # ([virtio-net] rx … ethertype=0x86dd + [ipv6] unknown from fe80::2).
+    # Medido en fr32: el guest llevaba 10 minutos clavado en
+    # UnlinkTest.UnlinkAtEmptyPath, el serial crecia igual, y el gate durmio
+    # el presupuesto entero — exactamente lo que este detector existe para
+    # evitar.
+    #
+    # Lo que importa es si la SUITE avanza, asi que se cuentan las lineas de
+    # veredicto de gtest.  Son inmunes al ruido de red por construccion.
+    # SIN ancla de linea · el serial prefija cada linea del guest con
+    # "|guest:1| ", asi que '^\[' no matchea nada.  La primera version de este
+    # patron contaba 0 contra 625 reales, y habria dado un detector que no
+    # dispara nunca — verificado contra un serial de verdad antes de creerle.
+    now=$(LC_ALL=C grep -ac '\[ *\(RUN\|OK\|FAILED\|SKIPPED\) *\]' "$SLOG" 2>/dev/null || echo 0)
     if [ "$now" = "$last" ]; then same=$((same+1)); else same=0; fi
     if [ "$same" -ge "$stall" ]; then
-      echo "[oracle] guest ATASCADO · $stall s sin salida en el serial · comparando lo que hay"
+      echo "[oracle] guest ATASCADO · $stall s sin avanzar un caso · comparando lo que hay"
       return 2
     fi
     last="$now"; sleep 1
