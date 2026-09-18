@@ -2797,3 +2797,60 @@ hacerlo — *¿para qué páginas de un mapeo vivo `vspace_get_cap` devuelve 0?*
 Falta saber qué vspace devuelve `orch_parent_vspace_ptr()` y si admite
 reservas nuevas en esa etapa del bootstrap. Es plomería de orch, no del
 experimento: la lógica de los pasos 2–4 está escrita y no cambia.
+
+## `mprotect` medido de punta a punta · cinco refutaciones y la conclusión
+
+Instrumenté el bucle de `mprotect` y medí sobre la página exacta de
+`MMapTest.MprotectReadOnlyDeath`:
+
+```
+[mprotect-dbg] pid=1 prot=0x1 rights=0x2 · paginas=1 remapeadas=1
+               sin_frame=0 uerr_ultimo=0
+```
+
+Leído en orden:
+
+- `sin_frame=0` — el bucle **encuentra** el frame. `vspace_get_cap` no devuelve
+  0 acá; mi sospecha del commit anterior queda refutada para este camino.
+- `rights=0x2` — pide solo-lectura (`write=0, read=1`, con el bit layout ya
+  confirmado contra el header generado).
+- `remapeadas=1` — hace el `Page_Map` sobre la página correcta.
+- `uerr_ultimo=0` — el `Page_Unmap` previo **también** tuvo éxito.
+
+Y la escritura posterior sigue funcionando: **cero faults**.
+
+### Las cinco hipótesis, y qué descartó cada una
+
+| # | hipótesis | refutada por |
+|---|---|---|
+| 1 | el cálculo `prot`→`rights` está mal | `prot=0x1` da `rights=0x2` |
+| 2 | ese camino de `mmap` no se toma | `remapeadas=1` |
+| 3 | re-mapear encima alcanza | `err=0`, la escritura sigue |
+| 4 | `Unmap`+`Map` alcanza | `uerr=0`, `err=0`, la escritura sigue |
+| 5 | el bucle se saltea páginas | `sin_frame=0` |
+
+**seL4 reporta éxito en las dos operaciones y el hardware dice lo contrario.**
+
+### Lo que queda en pie
+
+Una sola explicación sobrevive: **el `frame_cap` que `vspace_get_cap` devuelve
+no es la cap con la que la página está realmente mapeada en el vspace del
+guest.** Si el mapeo se hizo con otra cap — una copia del arena, por ejemplo —
+entonces `Unmap`/`Map` sobre ésta son operaciones válidas sobre *otra* cosa, y
+seL4 tiene razón en devolver 0 mientras la PTE del guest no se toca.
+
+Eso encaja con el hallazgo lateral del diagnóstico de orch (`vspace_get_cap`
+devolviendo 0 para una página mapeada y escrita): la contabilidad de sel4utils
+y la realidad del mapeo pueden divergir, y todo el árbol trata a la primera
+como si fuera la segunda.
+
+Si es así, no es un bug de `mprotect`: es que **la contabilidad de mapeos no es
+la fuente de verdad**, y `mprotect`, el commit de reservas, W⊕X y las páginas
+de guarda descansan todos sobre ella. Es un frente de arquitectura, no un
+arreglo de una línea, y por eso lo dejo planteado con las cinco mediciones en
+vez de intentar una sexta hipótesis.
+
+La medición que lo cerraría: comparar la cap que `vspace_get_cap` devuelve con
+la que realmente se usó al mapear — registrando esta última en el momento del
+`mmap` y contrastándolas en `mprotect`. Es acotada y no necesita el guest más
+de una corrida.
