@@ -3202,3 +3202,57 @@ el EOF: colgaría a quien lo use de verdad en vez de darle un final visible.
 Cuando haga falta la lectura, la cola de señales con payload (`pending_info[]`,
 agregada en esta misma sesión para `SA_SIGINFO`) ya tiene el `siginfo` que
 `signalfd_siginfo` necesita.
+
+## fr37 · regresión neta de 4, y no la expliqué
+
+| run | comparable | coinciden | divergen | sin ejecutar |
+|---|---|---|---|---|
+| fr35 | 625 | 493 | 122 | 0 |
+| **fr37** | 625 | **489** | **126** | 0 |
+
+Con la imagen regenerada las dos veces, así que la comparación es limpia.
+
+### Lo que arregló y lo que rompió
+
+Ocho casos pasaron de divergir a pasar:
+
+```
+FcntlSignalTest.SignalFD, SignalFDSetSigAfterASYNC     ← signalfd4
+MMapFileTest.Map{First,Last,SecondToLast}NegativePage,
+MMapFileTest.MapLastPositivePage                        ← EOVERFLOW
+MMapTest.ProtNoneDeath, NoProtExecDeath                 ← PROT_NONE sin frames
+```
+
+Y unos doce pasaron de pasar a divergir, todos básicos de `mmap`:
+
+```
+MMapTest.MapAnything, MapFixed, MapFixed64, MapLocked, MapStack,
+HintAddress, NonFixedAlignment, SmallMap, ProtectProtWrite,
+MMapNoFixtureTest.Map32Bit
+```
+
+### El dato que descarta lo obvio
+
+`MapFixed`, `SmallMap` y `MapAnything` **pasan en aislamiento** — 3/3 en una
+sonda angosta. No los rompe el cambio en sí: fallan por **estado acumulado
+dentro de la corrida**.
+
+Candidato razonable —y no verificado— es la tabla de reservas
+(`LUCAS_MAX_RESV_REGIONS` = 16): con `PROT_NONE` frame-less para *todo* tamaño,
+muchas más reservas se registran y la tabla podría llenarse, tras lo cual
+`mmap` devuelve ENOMEM. No lo afirmo porque **no pude mirarlo**: `$SLOG` es una
+ruta fija y mi propia sonda angosta pisó el serial de fr37 antes de que fuera a
+buscarlo.
+
+### Lo que arreglé de eso
+
+El gate ahora **preserva el serial de cada corrida** con marca de tiempo. Es un
+hueco de herramienta que ya costó un diagnóstico, y cuesta una línea.
+
+### Lo que queda
+
+Una regresión neta de 4 casos, sin explicar. La siguiente corrida completa
+tendrá su serial guardado y un `grep "resv table full"` la confirma o la
+descarta en segundos. No revierto nada por ahora: los diez que fallan pasan en
+aislamiento, así que revertir el cambio de `PROT_NONE` sería adivinar — y esta
+sesión tiene un registro largo de lo que pasa cuando adivino.

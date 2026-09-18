@@ -400,5 +400,13 @@ if len(miss) > 15:
 PY
 
 echo "=== $( [ $fail -eq 0 ] && echo 'GVISOR-ORACLE: MEASURED' || echo 'GVISOR-ORACLE: BROKEN' ) ==="
+# Preservar el serial de ESTA corrida.
+#
+# $SLOG es una ruta fija, asi que la siguiente sonda angosta lo pisa.  Eso
+# costo el diagnostico de fr37: una regresion neta de 4 casos quedo sin
+# explicar porque para cuando fui a mirar el serial, ya era el de otra
+# corrida.  Una copia con marca de tiempo cuesta nada y sobrevive.
+SLOG_KEEP="${SLOG%.log}.$(date +%Y%m%d-%H%M%S).log"
+cp -f "$SLOG" "$SLOG_KEEP" 2>/dev/null && echo "[oracle] serial preservado: $SLOG_KEEP"
 echo "(sotOs serial: $SLOG · host reference: $HOSTLOG)"
 exit $fail

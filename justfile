@@ -728,7 +728,12 @@ gvisor-oracle-build:
 oracle-fresh filter="":
     rm -f {{BUILD_DIR}}/images/sotfs.img
     just build-full
-    @bash tools/gvisor-oracle-gate.sh {{ if filter == "" { "" } else { quote(filter) } }}
+    # Presupuesto explicito · el default del gate son 420 s, que alcanzan para
+    # un filtro angosto y NO para la suite entera.  fr36 se corto en el caso
+    # 558 por esto y parecio un muro: era el presupuesto.  Se puede pisar con
+    # SOTOS_ORACLE_BUDGET.
+    @SOTOS_ORACLE_BUDGET="${SOTOS_ORACLE_BUDGET:-3000}" \
+        bash tools/gvisor-oracle-gate.sh {{ if filter == "" { "" } else { quote(filter) } }}
 
 # Usage: just gate-gvisor-oracle ['<gtest_filter>']
 gate-gvisor-oracle filter="":
