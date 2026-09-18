@@ -207,6 +207,34 @@ typeline_verified "syscalltest $FILTER" 3
 # es generoso a proposito (90 s) porque hay casos legitimamente lentos —
 # GetdentsTest sobre directorios grandes tarda minutos sin imprimir— y cortar
 # una corrida sana por impaciencia seria peor que esperar.
+# Ruido de fondo que NO es progreso del guest: el host manda anuncios IPv6 y
+# cada uno imprime estas dos lineas para siempre, tambien con el guest clavado.
+# Una sola definicion, compartida con tools/serial-progress.sh, que es lo que
+# ejerce el test · si se duplica, el test prueba la copia.
+PROGRESS_SH="$(dirname "$0")/serial-progress.sh"
+
+# Salir cuando la suite termina O cuando el guest deja de progresar.
+#
+# QUE CUENTA COMO PROGRESO · dos versiones anteriores de esto se equivocaron,
+# en direcciones opuestas, y las dos se veian bien hasta que se midieron:
+#
+#   v1 · bytes del serial.  NUNCA disparaba: el serial crece igual con el guest
+#        clavado, por el ruido IPv6 de arriba.  fr32 se trabo en
+#        UnlinkTest.UnlinkAtEmptyPath, el gate durmio el presupuesto entero.
+#
+#   v2 · lineas de veredicto de gtest.  Disparaba DE MAS: GetdentsTest/0.LargeDir
+#        crea cientos de archivos antes de emitir un veredicto, a ~1,7 s cada uno
+#        (una transaccion STO + un registro WAL + una pasada de curvatura por
+#        archivo), asi que pasa minutos sin veredicto y PROGRESANDO.  fr33 lo
+#        corto en el caso 175 y reporto un atasco que no existia.
+#
+#   v3 · TODA linea del serial que no sea ruido conocido.  Una transaccion STO
+#        es progreso; un anuncio IPv6 no.  Un guest realmente trabado no emite
+#        ninguna de las primeras.
+#
+# La leccion, escrita donde se va a leer: un detector necesita las dos pruebas,
+# la de que dispara cuando tiene que disparar y la de que NO dispara cuando no.
+# `just test-stall-detector` corre las dos contra seriales de verdad.
 stall_or_done(){
   local marker="$1" cap="$2" stall="${3:-90}" last=-1 same=0 i now
   for i in $(seq 1 "$cap"); do
@@ -224,11 +252,7 @@ stall_or_done(){
     #
     # Lo que importa es si la SUITE avanza, asi que se cuentan las lineas de
     # veredicto de gtest.  Son inmunes al ruido de red por construccion.
-    # SIN ancla de linea · el serial prefija cada linea del guest con
-    # "|guest:1| ", asi que '^\[' no matchea nada.  La primera version de este
-    # patron contaba 0 contra 625 reales, y habria dado un detector que no
-    # dispara nunca — verificado contra un serial de verdad antes de creerle.
-    now=$(LC_ALL=C grep -ac '\[ *\(RUN\|OK\|FAILED\|SKIPPED\) *\]' "$SLOG" 2>/dev/null || echo 0)
+    now=$(bash "$PROGRESS_SH" "$SLOG" 2>/dev/null || echo 0)
     if [ "$now" = "$last" ]; then same=$((same+1)); else same=0; fi
     if [ "$same" -ge "$stall" ]; then
       echo "[oracle] guest ATASCADO · $stall s sin avanzar un caso · comparando lo que hay"

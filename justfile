@@ -857,6 +857,14 @@ test-sotlibc-unit:
     cc -I include src/test/sotlibc_unit/sotlibc_unit.c src/sotlibc/sotlibc.c -o /tmp/sotlibc_unit
     /tmp/sotlibc_unit
 
+# Las DOS pruebas del detector de atascos del oraculo · dispara cuando tiene
+# que disparar, y NO dispara cuando no.  Las dos versiones anteriores fallaron
+# una de las dos y las dos se veian bien hasta que se midieron: v1 contaba
+# bytes y no disparaba nunca (fr32 durmio 50 min), v2 contaba veredictos de
+# gtest y cortaba corridas sanas (fr33 corto en el caso 175).
+test-stall-detector:
+    @bash tools/stall-detector-test.sh
+
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
 # Existe porque el defecto que cubre — la clave indexada por descriptor en vez
