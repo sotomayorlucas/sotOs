@@ -3845,9 +3845,27 @@ cruzar tarde o temprano.
    sondeo dice que hay ~960 KiB de heap libres antes del spawn, así que no es
    presupuesto. Imprimir, dentro del bucle de carga, el vaddr y el tipo de cada
    objeto asignado en las dos configuraciones y comparar dónde divergen.
-2. **Si el acantilado se mueve con el layout.** Agregar 4 KiB de texto *y*
-   restar 4 KiB en otra parte: si vuelve a arrancar, el umbral es absoluto
-   (1 386 KiB) y no incremental.
+2. ~~Si el acantilado se mueve con el layout~~ · **medido: el umbral es
+   MONOTONO, no de alineación.** `+8 KiB` de texto muerto (dos páginas) muere
+   igual que `+4 KiB` (una), 2/2 en cada caso. Una vez que el segmento R E de
+   orch cruza `0x503000`, el arranque muere sin importar cuánto más crezca.
+
+   | padding de texto | segmento R E | arranque |
+   |---|---|---|
+   | ninguno | `0x101b44` | arranca 3/3 |
+   | +1000 B | `0x101f44` | arranca 2/2 |
+   | +4096 B | `0x102b44` | muere 2/2 |
+   | +8192 B | `0x103f44` | muere 2/2 |
+
+   Eso descarta la hipótesis de alineación y deja una sola forma posible: hay
+   un techo duro en el texto de orch, en `0x102000` del segmento.
+
+   La pista que queda sin seguir: el fallo es `VSPACE RECURSION ON MALLOC`, o
+   sea que `sel4utils_allocated_object` se reentró. Con un morecore estático
+   `malloc` no puede asignar objetos, así que la reentrada tiene que venir de
+   `vspace_new_pages_at_vaddr` pidiendo una **tabla de páginas** anidada dentro
+   de la asignación de un marco. Correr el texto mueve dónde caen esos bordes.
+   Comprobarlo exige instrumentar el bucle de carga de la biblioteca.
 
 ### Por qué esto se detiene acá y no se fuerza
 
