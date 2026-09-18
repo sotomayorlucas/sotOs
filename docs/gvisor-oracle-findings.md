@@ -2340,3 +2340,62 @@ la misma del caso 565.
 
 Es la tercera vez en la sesión que la regla "re-correr el build idéntico antes
 de creerle a un delta de una corrida" evita una conclusión falsa.
+
+## fr30 · la máscara por hilo, y 9 de 14 casos que pasan de golpe
+
+| run | comparable | coinciden | divergen | sin ejecutar |
+|---|---|---|---|---|
+| fr27 (antes de `SA_SIGINFO`) | 531 | 436 | 85 | 94 |
+| fr29 (`SA_SIGINFO` + fasync) | 531 | 437 | 84 | 94 |
+| **fr30 (máscara por hilo)** | 531 | **446** | **75** | 94 |
+
+`SA_SIGINFO` + fasync solo movió una coincidencia. La máscara por hilo movió
+**nueve**, porque era la pieza que impedía que todo lo demás sirviera:
+
+```
+antes:  13 [fasync] notify · 3 [signals] queue · 0 [signals] deliver
+ahora:  13 [fasync] notify ·                    13 [signals] deliver
+```
+
+`FcntlSignalTest`, de 0/14 a 9/14:
+
+| caso | |
+|---|---|
+| `SetSigDefault` | ✓ |
+| `SetSigCustom` | ✓ |
+| `SetSigUnregisterStillGetsSigio` | ✓ |
+| `SetSigWithSigioStillGetsSiginfo` | ✓ |
+| `SetSigDupThenCloseOld` | ✓ |
+| `SetSigDupThenCloseNew` | ✓ |
+| `SetSigDupOldRegistered` | ✓ |
+| `SetSigDupNewRegistered` | ✓ |
+| `SetSigDupUnregisterOld` | ✓ |
+| `SignalFD`, `SignalFDSetSigAfterASYNC` | ✗ `signalfd(2)` no existe |
+| `SetSigDupBothRegistered`, `...AfterDup`, `SetSigDupUnregisterNew` | ✗ dos registros sobre el mismo archivo |
+
+Que pase `SetSigDupThenCloseOld` es la confirmación del diseño: es el caso que
+exige la señal con el número del fd **ya cerrado**, y solo se cumple si el
+registro cuelga del archivo y recuerda su `fa_fd`. Aproximarlo guardándolo en
+el fd no habría pasado.
+
+### La familia de defectos, cerrada por tercera vez
+
+Tres instancias del mismo error en esta sesión, y las tres son la misma frase:
+**un hecho por hilo guardado en un campo por caja.**
+
+| campo | hecho | encontrado por |
+|---|---|---|
+| `state` + `waiting_reply_cap` | en qué está parkeado cada hilo | el modelo TLA+, 2 contraejemplos de 4 estados |
+| `console_reply_cslot` | qué reply cap espera cada lector | el modelo TLA+, al verificar el arreglo anterior |
+| `signal_mask` | qué señales bloqueó cada hilo | medición del serial (13 notify, 0 deliver) |
+
+La primera la encontró un model checker que no conocía el historial del árbol.
+La segunda apareció al modelar el arreglo de la primera. La tercera la
+encontró un contador, en un subsistema que el modelo no cubre — pero solo
+porque las dos anteriores ya habían nombrado la familia. `state.h:518-528` la
+había documentado para pipes en 2026 y le dio campos propios a un primitivo de
+cinco; ahora son cinco primitivos, la consola y la máscara de señales.
+
+El próximo lugar donde buscar la cuarta instancia es cualquier campo de
+`lucas_state_t` que registre algo que en Linux vive en `task_struct` y no en
+`signal_struct`.
