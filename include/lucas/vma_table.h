@@ -66,4 +66,16 @@ int vma_table_count(const vma_table_t *t);
  * proceso tiene mapeado o reservado, o sea lo que RLIMIT_AS acota. */
 uint64_t vma_table_total(const vma_table_t *t);
 
+/* ¿Hay ALGO registrado que se cruce con [start, end)?
+ *
+ * Lo pregunta MAP_FIXED_NOREPLACE, que tiene que fallar con EEXIST si el rango
+ * pedido ya esta ocupado — aunque sea por una sola pagina — en vez de reubicar
+ * o de pisar lo que habia.  Responde 1 al primer solape.
+ *
+ * Alcance honesto: esta tabla sabe de lo que mmap/mprotect registraron, no del
+ * texto, la pila ni el brk.  Un NOREPLACE sobre el segmento de codigo contesta
+ * "libre" y no lo esta.  Es una respuesta incompleta, no una mentira: lo que
+ * afirma es correcto, lo que no sabe no lo inventa. */
+int vma_table_any(const vma_table_t *t, uint64_t start, uint64_t end);
+
 #endif /* SOTOS_LUCAS_VMA_TABLE_H */

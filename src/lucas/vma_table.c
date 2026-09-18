@@ -84,3 +84,13 @@ int vma_table_count(const vma_table_t *t)
     for (int i = 0; i < VMA_TABLE_MAX; ++i) if (t->e[i].end != 0) ++n;
     return n;
 }
+
+int vma_table_any(const vma_table_t *t, uint64_t start, uint64_t end)
+{
+    if (!t || start >= end) return 0;
+    for (int i = 0; i < VMA_TABLE_MAX; ++i) {
+        if (t->e[i].end == 0) continue;
+        if (start < t->e[i].end && t->e[i].start < end) return 1;
+    }
+    return 0;
+}

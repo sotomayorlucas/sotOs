@@ -12,6 +12,7 @@
 
 #include "elf_loader.h"
 #include "state.h"
+#include <lucas/vma_table.h>
 
 #include <sel4utils/elf.h>
 #include <sel4utils/vspace.h>
@@ -271,7 +272,28 @@ int lucas_elf_reload_data(lucas_state_t *st,
             }
 
             sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+
+            /* UN execve REEMPLAZA LA IMAGEN · LOS PERMISOS VIEJOS NO SOBREVIVEN.
+             *
+             * El reinicio en el mismo vspace recarga los bytes del segmento
+             * pero heredaba los DERECHOS DE PAGINA de la imagen anterior.  Si
+             * esa imagen ya habia aplicado su RELRO — mprotect(PROT_READ) sobre
+             * .data.rel.ro — las paginas seguian de solo lectura, y el arranque
+             * de musl de la imagen NUEVA moria escribiendo __environ:
+             *
+             *   FAULT VMFault addr=0xa47da8 fsr=0x7   (present + write + user)
+             *
+             * y volvia a morir en el mismo lugar para siempre.  En Linux execve
+             * entrega un espacio de direcciones nuevo; aca hay que devolverlo a
+             * mano.  Un segmento PT_LOAD con PF_W arranca ESCRIBIBLE. */
+            (void)seL4_X86_Page_Map(frame, st->client_vspace, (seL4_Word)pv,
+                                    seL4_ReadWrite,
+                                    seL4_X86_Default_VMAttributes);
         }
+        /* Y la tabla de VMAs tambien: el RELRO de la imagen anterior seguia
+         * anotado, y de ahi lo copiaba fork al siguiente hijo. */
+        (void)vma_table_set(&st->vmas, (uint64_t)page_base, (uint64_t)seg_end,
+                            3 /*PROT_READ|PROT_WRITE*/);
         ++reloaded;
     }
 

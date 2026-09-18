@@ -785,6 +785,11 @@ typedef struct lucas_state {
      * own limit has that honoured, because ignoring a self-imposed bound is
      * both wrong and the opposite of what a containment host should do. */
     uint32_t    rlim_nofile_cur;
+    /* RLIMIT_DATA · cuanto puede crecer el heap (brk).  0 = sin limite.
+     * Guardado y APLICADO: un limite que el proceso se pone a si mismo y el
+     * kernel ignora es peor que no tener setrlimit. */
+    uint64_t    rlim_data_cur;
+    uint8_t     rlim_data_set;   /* 1 = el proceso lo fijo alguna vez */
 
     bool        caps_init;
     uint64_t    cap_effective;
@@ -1158,6 +1163,70 @@ int64_t lucas_chdir_resolve(lucas_state_t *st, const char *in);
  * shell redirection (`>>`, `2>&1`), posix_spawn file actions and every library
  * that hands a duplicated handle to a child assume the shared offset.
  * ------------------------------------------------------------------ */
+/* ── direccion y modo de un descriptor ─────────────────────────────────────
+ *
+ * Viven en el header y no en handlers_fs.c porque mmap hace exactamente las
+ * mismas preguntas que read/write y fcntl: un mapeo de archivo exige que el fd
+ * sea LEGIBLE (Linux contesta EACCES si no), y un fd O_PATH no sirve para
+ * nada de eso.  Dos copias de la misma regla es como empiezan las dos
+ * respuestas distintas para el mismo hecho.
+ * ------------------------------------------------------------------------ */
+/* True for a descriptor opened O_PATH.  Kept as one predicate so every refusal
+ * below reads the same and a new content operation is easy to gate. */
+static inline int fd_is_opath(const lucas_fd_t *e) {
+    return (e->flags & LX_O_PATH) != 0;
+}
+
+/* Access-mode predicates.  Linux answers EBADF — not EACCES — when a
+ * descriptor is used in a direction it was not opened for, and sotOs answered
+ * neither: it just did the I/O.  Scoped to VFS fds because pipes, sockets,
+ * stdio and eventfds carry their own conventions in this flags word.
+ *
+ * Access mode 3 is the odd one.  O_WRONLY|O_RDWR is 3, which is O_ACCMODE
+ * itself and names NEITHER direction: Linux accepts the open and then refuses
+ * both read and write with EBADF.  sotOs allowed both, because each predicate
+ * tested for its own single value and 3 is neither of them.  A caller passing
+ * O_WRONLY|O_RDWR is usually confused, and the kernel's answer is to hand it a
+ * descriptor that can do nothing rather than to guess which it meant.
+ * (gVisor: OpenTest.OpenWithStrangeFlags.) */
+static inline int fd_not_readable(const lucas_fd_t *e) {
+    if (e->kind != LUCAS_FD_VFS) return 0;
+    int acc = e->flags & 3;
+    return acc == 1 /* O_WRONLY */ || acc == 3 /* neither */;
+}
+static inline int fd_not_writable(const lucas_fd_t *e) {
+    if (e->kind != LUCAS_FD_VFS) return 0;
+    int acc = e->flags & 3;
+    return acc == 0 /* O_RDONLY */ || acc == 3 /* neither */;
+}
+
+/* Direccion efectiva de un descriptor, resuelta DONDE CADA CLASE LA GUARDA.
+ *
+ * `flags & 3` solo dice la verdad para un fd de VFS.  Un extremo de pipe lleva
+ * en `flags` lo que se le paso a pipe2() — O_NONBLOCK, O_CLOEXEC — y su
+ * direccion esta en `kind`.  Leer el modo de acceso de `flags` para un pipe es
+ * el mismo error de siempre: un hecho de un nivel buscado en el campo de otro.
+ * (Se vio: F_RDLCK sobre el extremo de lectura de un pipe debe conceder, y con
+ *  `flags & 3` daba 0 = O_RDONLY por casualidad o EBADF por O_NONBLOCK.) */
+static inline int fd_dir_readable(const lucas_fd_t *e) {
+    if (fd_is_opath(e)) return 0;          /* O_PATH no tiene ninguna direccion */
+    switch (e->kind) {
+    case LUCAS_FD_PIPE_READ:  return 1;
+    case LUCAS_FD_PIPE_WRITE: return 0;
+    case LUCAS_FD_VFS:        return !fd_not_readable(e);
+    default:                  return 1;    /* stdio, socket, eventfd: ambas */
+    }
+}
+static inline int fd_dir_writable(const lucas_fd_t *e) {
+    if (fd_is_opath(e)) return 0;
+    switch (e->kind) {
+    case LUCAS_FD_PIPE_READ:  return 0;
+    case LUCAS_FD_PIPE_WRITE: return 1;
+    case LUCAS_FD_VFS:        return !fd_not_writable(e);
+    default:                  return 1;
+    }
+}
+
 /* Highest fd this process may allocate.  The table is the hard ceiling; a
  * self-imposed RLIMIT_NOFILE lowers it further. */
 static inline int lucas_fd_limit(const lucas_state_t *st)

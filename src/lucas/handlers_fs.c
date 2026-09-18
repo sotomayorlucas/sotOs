@@ -488,62 +488,6 @@ int64_t lucas_tcp_send(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
 int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint64_t count);
 void    lucas_socket_close_conn(lucas_state_t *st, uint64_t fd);
 
-/* True for a descriptor opened O_PATH.  Kept as one predicate so every refusal
- * below reads the same and a new content operation is easy to gate. */
-static inline int fd_is_opath(const lucas_fd_t *e) {
-    return (e->flags & LX_O_PATH) != 0;
-}
-
-/* Access-mode predicates.  Linux answers EBADF — not EACCES — when a
- * descriptor is used in a direction it was not opened for, and sotOs answered
- * neither: it just did the I/O.  Scoped to VFS fds because pipes, sockets,
- * stdio and eventfds carry their own conventions in this flags word.
- *
- * Access mode 3 is the odd one.  O_WRONLY|O_RDWR is 3, which is O_ACCMODE
- * itself and names NEITHER direction: Linux accepts the open and then refuses
- * both read and write with EBADF.  sotOs allowed both, because each predicate
- * tested for its own single value and 3 is neither of them.  A caller passing
- * O_WRONLY|O_RDWR is usually confused, and the kernel's answer is to hand it a
- * descriptor that can do nothing rather than to guess which it meant.
- * (gVisor: OpenTest.OpenWithStrangeFlags.) */
-static inline int fd_not_readable(const lucas_fd_t *e) {
-    if (e->kind != LUCAS_FD_VFS) return 0;
-    int acc = e->flags & 3;
-    return acc == 1 /* O_WRONLY */ || acc == 3 /* neither */;
-}
-static inline int fd_not_writable(const lucas_fd_t *e) {
-    if (e->kind != LUCAS_FD_VFS) return 0;
-    int acc = e->flags & 3;
-    return acc == 0 /* O_RDONLY */ || acc == 3 /* neither */;
-}
-
-/* Direccion efectiva de un descriptor, resuelta DONDE CADA CLASE LA GUARDA.
- *
- * `flags & 3` solo dice la verdad para un fd de VFS.  Un extremo de pipe lleva
- * en `flags` lo que se le paso a pipe2() — O_NONBLOCK, O_CLOEXEC — y su
- * direccion esta en `kind`.  Leer el modo de acceso de `flags` para un pipe es
- * el mismo error de siempre: un hecho de un nivel buscado en el campo de otro.
- * (Se vio: F_RDLCK sobre el extremo de lectura de un pipe debe conceder, y con
- *  `flags & 3` daba 0 = O_RDONLY por casualidad o EBADF por O_NONBLOCK.) */
-static inline int fd_dir_readable(const lucas_fd_t *e) {
-    if (fd_is_opath(e)) return 0;          /* O_PATH no tiene ninguna direccion */
-    switch (e->kind) {
-    case LUCAS_FD_PIPE_READ:  return 1;
-    case LUCAS_FD_PIPE_WRITE: return 0;
-    case LUCAS_FD_VFS:        return !fd_not_readable(e);
-    default:                  return 1;    /* stdio, socket, eventfd: ambas */
-    }
-}
-static inline int fd_dir_writable(const lucas_fd_t *e) {
-    if (fd_is_opath(e)) return 0;
-    switch (e->kind) {
-    case LUCAS_FD_PIPE_READ:  return 0;
-    case LUCAS_FD_PIPE_WRITE: return 1;
-    case LUCAS_FD_VFS:        return !fd_not_writable(e);
-    default:                  return 1;
-    }
-}
-
 /* Linux rejects a p{read,write} offset that is negative, or whose sum with the
  * count would overflow a signed off_t.  sotOs took it as an unsigned cursor, so
  * -1 became a seek near the top of the address space and an overflowing offset

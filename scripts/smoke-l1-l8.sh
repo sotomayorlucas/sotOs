@@ -50,7 +50,15 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOG="$(mktemp -t sotos-smoke-XXXXXX.log)"
-trap 'rm -f "$LOG"' EXIT
+# El serial se borraba SIEMPRE al salir, y las ultimas 50 lineas no alcanzan
+# cuando lo que hay que saber es DONDE se quedo el arranque.  Con
+# SOTOS_SMOKE_KEEP=1 se conserva y se imprime la ruta · diagnosticar no deberia
+# costar otra corrida de diez minutos.
+if [ "${SOTOS_SMOKE_KEEP:-0}" = "1" ]; then
+  trap 'echo "[smoke] serial preservado: $LOG"' EXIT
+else
+  trap 'rm -f "$LOG"' EXIT
+fi
 
 KERNEL="$ROOT/build/images/kernel-x86_64-pc99"
 INITRD="$ROOT/build/images/sotOs-root-image-x86_64-pc99"

@@ -76,7 +76,8 @@ extern int orch_procd_fork(uint32_t parent_slot,
 static seL4_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va);
 
 static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
-                         uintptr_t page_vaddr, reservation_t *shared_res) {
+                         uintptr_t page_vaddr, reservation_t *shared_res,
+                         seL4_CapRights_t shared_rights) {
     seL4_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
                                        (void *)page_vaddr);
     /* RESERVED (UINTPTR_MAX) is a marker, not a frame · copying it into the
@@ -147,6 +148,36 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
                         c_local, seL4_PageBits);
     sel4utils_unmap_dup(parent->vka, parent->parent_vspace,
                         p_local, seL4_PageBits);
+
+    /* LA PROTECCION ES POR PAGINA · LA RESERVA ES POR REGION.
+     *
+     * El comentario de copy_region decia que "las paginas que difieran se
+     * re-reservan de a una en copy_page_res, que consulta la VMA de esa
+     * pagina".  No era cierto: si venia una reserva compartida se usaba tal
+     * cual, y la reserva lleva los derechos de la PRIMERA pagina de la region.
+     * Con eso, una pagina de solo lectura en el medio de la region MMAP
+     * llegaba al hijo ESCRIBIBLE.
+     *
+     * No alcanza con re-reservar: la reserva de la region ya cubre este rango
+     * y una reserva de 4 KiB adentro falla.  Lo que corresponde es lo mismo
+     * que hace mprotect — volver a mapear el frame con los derechos que van.
+     *
+     * Esto no es solo un tema de tests: forkear y escribir donde el padre no
+     * puede es una fuga de contencion, y ademas es trivial de probar desde el
+     * guest.  (gVisor: MMapTest.ReadOnlyDeath, MprotectReadOnlyDeath,
+     * NoProtExecDeath, MapDevZeroSegfaultAfterUnmap — los cuatro escriben
+     * DESDE UN HIJO y esperan morir.) */
+    if (shared_res) {
+        seL4_CapRights_t want = fork_rights_for(parent, page_vaddr);
+        if (want.words[0] != shared_rights.words[0]) {
+            int rerr = seL4_X86_Page_Map(c_frame, child->client_vspace,
+                                         (seL4_Word)page_vaddr, want,
+                                         seL4_X86_Default_VMAttributes);
+            if (rerr)
+                printf("[fork] re-map 0x%lx con los derechos del padre falló (%d)\n",
+                       (unsigned long)page_vaddr, rerr);
+        }
+    }
     /* LEAK FIX · the per-page path mallocs a reservation bookkeeping node; the
      * SUCCESS path never freed it (only the error path did), so every per-page
      * copy leaked one allocman node — and the per-page path is the FALLBACK taken
@@ -167,8 +198,11 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
  * unmapped gaps cost nothing.  Freed with the child vspace teardown (same as
  * the per-page reservations were).  FALLBACK: if the whole-region reserve can't
  * be placed (the range overlaps an already-copied region, e.g. STACK ⊂
- * LIVE-STACK), copy_page_res(...,NULL) reserves per-page and skips the
- * already-present pages — identical to the prior behaviour for that case. */
+ * LIVE-STACK), copy_page_res(...,NULL,...) reserves per-page y salta las
+ * paginas ya presentes — identico al comportamiento anterior en ese caso.
+ *
+ * Los DERECHOS no salen de la reserva: la reserva lleva los de la primera
+ * pagina y copy_page_res vuelve a mapear la que difiera · ver ahi. */
 /* Los derechos con los que el hijo tiene que recibir `va`, sacados de la VMA
  * del PADRE.  Si la pagina no esta registrada, RW — que es el comportamiento
  * de siempre y evita que una VMA no anotada rompa un proceso.  Degradar es
@@ -195,13 +229,14 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
      * difieran se re-reservan de a una en copy_page_res, que consulta la VMA
      * de esa pagina.  Una region con proteccion uniforme —el caso normal—
      * sigue costando una sola reserva. */
+    const seL4_CapRights_t region_rights = fork_rights_for(parent, start);
     reservation_t region_res = vspace_reserve_range_at(&child->client_vspace_abs,
                                                        (void *)start, end - start,
-                                                       fork_rights_for(parent, start), 1);
+                                                       region_rights, 1);
     reservation_t *res = (region_res.res != NULL) ? &region_res : NULL;
     int copied = 0;
     for (uintptr_t p = start; p < end; p += 4096) {
-        if (copy_page_res(parent, child, p, res) == 0) ++copied;
+        if (copy_page_res(parent, child, p, res, region_rights) == 0) ++copied;
     }
     if (!g_orch_quiet)
     printf("[fork]   region %s: 0x%lx..0x%lx · %d pages copied%s\n",

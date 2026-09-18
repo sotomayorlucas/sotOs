@@ -113,7 +113,19 @@ int main(void)
         CHECK(vma_table_prot(&t, 0x100000) == RW, "la tabla llena se corrompio");
     }
 
-    if (fallos == 0) printf("vma_unit · OK · 8 grupos\n");
+    /* ---- 9 · ¿esta ocupado? · lo que pregunta MAP_FIXED_NOREPLACE ---- */
+    {
+        vma_table_t t; memset(&t, 0, sizeof(t));
+        CHECK(vma_table_set(&t, 0x30001000, 0x30002000, NONE) == 0, "set");
+        CHECK(vma_table_any(&t, 0x30001000, 0x30002000) == 1, "exacto");
+        CHECK(vma_table_any(&t, 0x30000000, 0x30002000) == 1, "solape parcial");
+        CHECK(vma_table_any(&t, 0x30001FFF, 0x30003000) == 1, "un byte alcanza");
+        CHECK(vma_table_any(&t, 0x30000000, 0x30001000) == 0, "justo antes");
+        CHECK(vma_table_any(&t, 0x30002000, 0x30003000) == 0, "justo despues");
+        CHECK(vma_table_any(&t, 0x40000000, 0x40001000) == 0, "lejos");
+    }
+
+    if (fallos == 0) printf("vma_unit · OK · 9 grupos\n");
     else             printf("vma_unit · %d FALLO(S)\n", fallos);
     return fallos != 0;
 }

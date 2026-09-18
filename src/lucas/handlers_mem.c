@@ -54,6 +54,23 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
     }
 
     if (new_brk > st->brk_top) {
+        /* RLIMIT_DATA acota el heap.  Linux compara el tamaño que QUEDARIA
+         * contra el limite y, si no entra, NO mueve el break — y brk(2) de la
+         * libc traduce "el break no llego a donde pedi" en -1/ENOMEM.
+         *
+         * Aceptar siempre era una promesa que el programa no pidio: el que
+         * llama a setrlimit(RLIMIT_DATA) esta acotandose a proposito, muchas
+         * veces para que un bug de crecimiento se manifieste como un fallo
+         * temprano en vez de comerse la maquina.  (gVisor: ExceedLimitData,
+         * ExceedLimitDataPrlimit, ExceedLimitDataPrlimitPID, y del otro lado
+         * NoExceedLimitData, que pide un byte con el limite en infinito.) */
+        if (st->rlim_data_set &&
+            (uint64_t)(new_brk - st->brk_base) > st->rlim_data_cur) {
+            printf("[brk] pid=%d heap %lu > RLIMIT_DATA %lu · el break no se mueve\n",
+                   st->synthetic_pid, (unsigned long)(new_brk - st->brk_base),
+                   (unsigned long)st->rlim_data_cur);
+            return (int64_t)st->brk_top;
+        }
         /* Grow. Map pages from brk_top up to round(new_brk, page). */
         uintptr_t cur_top   = (st->brk_top + 4095) & ~4095UL;
         uintptr_t target_top = (new_brk + 4095) & ~4095UL;
@@ -476,11 +493,47 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
 
     if (fd < 0 || fd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
     lucas_fd_t *fde = &st->fds[fd];
+
+    /* EL ORDEN DE LOS RECHAZOS ES PARTE DE LA ABI.
+     *
+     * Linux contesta, en este orden:
+     *   O_PATH            -> EBADF   (el fd no sirve para leer nada)
+     *   fd no legible     -> EACCES  (todo mapeo de archivo lee, aunque sea
+     *                                 para llenar la pagina)
+     *   no es mapeable    -> ENODEV  (pipe, directorio, dispositivo de caracter)
+     *
+     * El orden se ve en MMapTest.MapPipe, que mapea LOS DOS extremos del mismo
+     * pipe y espera DOS errores distintos: ENODEV por el de lectura (es
+     * legible, pero un pipe no se mapea) y EACCES por el de escritura (ni
+     * siquiera llega a preguntarse si se mapea).  Un solo errno para los dos
+     * casos no puede estar bien.
+     *
+     * sotOs contestaba ENOSYS para todo lo que no fuera VFS — un errno que
+     * Linux no usa aca — y ni miraba el modo de apertura.
+     * (gVisor: MapPipe, MapDirectory, MapCharDevice, MmapFileWithOpath,
+     *  MMapFileParamTest.WriteOnlyFd x6.) */
+    if (fd_is_opath(fde)) {
+        printf("[mmap] file-backed · fd=%d es O_PATH · -EBADF\n", fd);
+        return -(int64_t)LX_EBADF;
+    }
+    if (!fd_dir_readable(fde)) {
+        printf("[mmap] file-backed · fd=%d no es legible · -EACCES\n", fd);
+        return -(int64_t)LX_EACCES;
+    }
     if (fde->kind != LUCAS_FD_VFS || fde->mount == NULL ||
         fde->mount->ops == NULL || fde->mount->ops->read == NULL) {
-        printf("[mmap] file-backed · fd=%d not a VFS fd (kind=%d) · -ENOSYS\n",
+        printf("[mmap] file-backed · fd=%d no es mapeable (kind=%d) · -ENODEV\n",
                fd, (int)fde->kind);
-        return -(int64_t)LX_ENOSYS;
+        return -(int64_t)LX_ENODEV;
+    }
+    /* Un directorio tampoco se mapea, y es un fd de VFS como cualquier otro. */
+    if (fde->mount->ops->fstat && fde->handle) {
+        struct lx_stat sb;
+        if (fde->mount->ops->fstat(fde->mount->backend_state, fde->handle, &sb) == 0 &&
+            (sb.st_mode & 0170000) == 0040000 /*S_IFDIR*/) {
+            printf("[mmap] file-backed · fd=%d es un directorio · -ENODEV\n", fd);
+            return -(int64_t)LX_ENODEV;
+        }
     }
     /* MAP_SHARED handling.  A WRITABLE shared file map needs real write-back
      * (dirty pages propagated to the file) which is still deferred.  But a
@@ -925,6 +978,81 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                (unsigned long)st->fds[fd].shm_pool_size);
         return (int64_t)va;
     }
+    /* MAP_TYPE tiene que nombrar EXACTAMENTE una cosa.
+     *
+     * MAP_PRIVATE|MAP_SHARED juntos son 0x03, que es el valor de
+     * MAP_SHARED_VALIDATE — y para un mapeo anonimo Linux cae al `default:` de
+     * su switch y contesta EINVAL.  sotOs solo miraba "¿esta MAP_PRIVATE?",
+     * asi que 0x03 pasaba por privado.  Aceptar una combinacion que el kernel
+     * rechaza es la clase de permisividad que un detector de sandbox usa como
+     * huella: le pide al kernel algo imposible y mira si se lo conceden.
+     * (gVisor: MMapTest.PrivateAndShared.) */
+    if ((flags & LX_MAP_ANONYMOUS) &&
+        (flags & 0x0f) != LX_MAP_PRIVATE && (flags & 0x0f) != LX_MAP_SHARED)
+        return -(int64_t)LX_EINVAL;
+
+    /* MAP_FIXED exige una direccion alineada a pagina · MMapTest.FixedAlignment
+     * (sin MAP_FIXED la direccion es una sugerencia y se puede redondear, que
+     * es MMapTest.NonFixedAlignment y ya pasa). */
+    if ((flags & LX_MAP_FIXED) && (addr & 4095UL))
+        return -(int64_t)LX_EINVAL;
+
+    /* MAP_FIXED_NOREPLACE · "aca o en ningun lado".
+     *
+     * Existe porque MAP_FIXED es destructivo: pisa en silencio lo que hubiera
+     * en el rango.  NOREPLACE pide la misma direccion exacta pero prefiere
+     * fallar con EEXIST antes que tocar nada — y NO se reubica, que es la otra
+     * mitad del contrato (un mmap que devuelve otra direccion es peor que un
+     * error, porque el que llama cree que gano).
+     *
+     * sotOs honraba la direccion solo en el camino EAGER.  Los cinco tests que
+     * lo miden piden PROT_NONE, que va por el camino SIN FRAMES de mas abajo,
+     * y ese ignoraba la bandera: devolvia una direccion cualquiera del rango de
+     * Windows.  Dos caminos para un mapeo, y la regla escrita en uno solo.
+     *
+     * Aca arriba se aplica a los dos, antes de que se separen.
+     * (gVisor: MapFixedNoReplace{Empty,Existing,PartialOverlap,WithMapFixed,
+     *  Alignment}.) */
+    if ((flags & LX_MAP_FIXED_NOREPLACE) && addr != 0) {
+        if (addr & 4095UL) {
+            printf("[mmap] NOREPLACE addr=0x%lx sin alinear · -EINVAL\n",
+                   (unsigned long)addr);
+            return -(int64_t)LX_EINVAL;
+        }
+        const uint64_t end = (addr + length + 0xFFFUL) & ~0xFFFUL;
+        if (vma_table_any(&st->vmas, addr, end)) {
+            printf("[mmap] NOREPLACE [0x%lx,0x%lx) ya ocupado · -EEXIST\n",
+                   (unsigned long)addr, (unsigned long)end);
+            return -(int64_t)LX_EEXIST;
+        }
+        /* Libre · de aca en mas es un MAP_FIXED comun, que es lo que NOREPLACE
+         * quiere decir cuando el rango esta vacio. */
+        flags |= LX_MAP_FIXED;
+    }
+
+    /* /dev/zero es memoria anonima con otro nombre.
+     *
+     * Los mapeos anonimos no son POSIX, asi que durante decadas la forma
+     * portable de pedir una region en cero fue mapear /dev/zero — y todavia
+     * hay software que lo hace.  El resultado que Linux entrega es memoria en
+     * cero PRIVADA DE ESE MAPEO: dos mapeos del mismo fd no se ven entre si
+     * (gVisor: MapDevZeroNoPersistence y MapDevZeroSharedFdNoPersistence lo
+     * comprueban escribiendo 0xFF en uno y leyendo ceros en el otro).  O sea
+     * que MAP_SHARED sobre /dev/zero NO comparte nada con nadie.
+     *
+     * sotOs lo mandaba al camino file-backed, que pide un fd de VFS, y
+     * contestaba ENOSYS.  Ruteado como anonimo sale gratis y correcto, y de
+     * paso MAP_SHARED se puede tratar como privado sin mentir: no hay nada con
+     * quien compartir. */
+    if (fd < LUCAS_MAX_FDS && !(flags & LX_MAP_ANONYMOUS) &&
+        st->fds[fd].kind == LUCAS_FD_ZERO) {
+        printf("[mmap] /dev/zero fd=%lu · memoria anonima en cero (%lu B)\n",
+               (unsigned long)fd, (unsigned long)length);
+        flags = (flags | LX_MAP_ANONYMOUS | LX_MAP_PRIVATE) & ~LX_MAP_SHARED;
+        fd = (uint64_t)-1;
+        offset = 0;
+    }
+
     /* File-backed path · MS-M5 partial (U5). */
     if (!(flags & LX_MAP_ANONYMOUS)) {
         if (length == 0) return -(int64_t)LX_EINVAL;
@@ -1529,8 +1657,28 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     if (st->vfork_parent_slot1 != 0)
         return 0;   /* vfork child shares the parent vspace · never reclaim here */
 
-    uintptr_t start = addr & ~(uintptr_t)0xFFFu;
-    uintptr_t end   = (addr + length + 0xFFFu) & ~(uintptr_t)0xFFFu;
+    /* EL RANGO QUE EL PROCESO PIDIO · sin recortar.
+     *
+     * Abajo hay un recorte a [0x40000000, SHM_POOL) que protege el RECICLAJE de
+     * frames: por debajo de 0x40000000 viven las paginas de texto compartidas
+     * con el padre despues de un fork, y ponerlas en cero corrompe al padre.
+     * Ese recorte es correcto PARA ESO.
+     *
+     * Lo que estaba mal es que tambien recortaba la CONTABILIDAD.  Un munmap de
+     * [0x30000000,0x30001000) se convertia en [0x40000000,0x40000000) — vacio —
+     * y vma_table_clear no borraba nada: el rango quedaba registrado como
+     * mapeado para siempre.  Una cota con dos trabajos, y solo uno de los dos
+     * la necesitaba.
+     *
+     * Se vio con MMapTest.MapFixedNoReplaceEmpty, que pide 0x30000000 despues
+     * de que MMapTest.MapFixed lo mapeo y lo solto: la tabla seguia diciendo
+     * "ocupado" y el EEXIST era correcto sobre un dato falso.  Y lo mismo
+     * inflaba VmSize, que se calcula sumando esta tabla. */
+    const uintptr_t req_start = addr & ~(uintptr_t)0xFFFu;
+    const uintptr_t req_end   = (addr + length + 0xFFFu) & ~(uintptr_t)0xFFFu;
+
+    uintptr_t start = req_start;
+    uintptr_t end   = req_end;
     /* Clamp to the private anon-mmap window · never zero fork-text or wl_shm. */
     if (start < 0x40000000UL)          start = 0x40000000UL;
     if (end   > LUCAS_SHM_POOL_BASE)   end   = LUCAS_SHM_POOL_BASE;
@@ -1548,7 +1696,18 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     if (start < end &&
         (((end - start) >> 12) > (uintptr_t)LUCAS_MUNMAP_MAX_PAGES))
         end = start + ((uintptr_t)LUCAS_MUNMAP_MAX_PAGES << 12);
-    if (start >= end) return 0;   /* nothing reclaimable in this munmap */
+    if (start >= end) {
+        /* Nada que reciclar, pero el rango SI se solto: la contabilidad va
+         * igual, sobre lo que el proceso pidio.
+         *
+         * Las DOS tablas de sotOs, si.  La lista de reservas de sel4utils NO:
+         * esa es del vspace y el recorte de arriba la protege — soltar una
+         * reserva de TEXT/DATA porque el guest desmapeo algo debajo de
+         * 0x40000000 rompe el vspace del proceso, no su contabilidad. */
+        vma_table_clear(&st->vmas, req_start, req_end);
+        lucas_resv_release(st, req_start, req_end);
+        return 0;
+    }
     size_t    npages = (end - start) >> 12;
     static const uint8_t zero4k[4096];   /* .bss · all-zero */
     int recycled = 0;
@@ -1619,8 +1778,10 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     /* #7 · also reclaim the reservation nodes the unmap left RESERVED on the list,
      * so the python/pip mmap→munmap→mmap churn doesn't grow the vspace book-keeping
      * unbounded even though the frame reclaim above works. */
-    vma_table_clear(&st->vmas, start, end);
-    lucas_resv_release(st, start, end);
+    /* Contabilidad sobre el rango PEDIDO, no sobre el recortado · ver arriba.
+     * La lista de reservas del vspace sigue el rango RECORTADO a proposito. */
+    vma_table_clear(&st->vmas, req_start, req_end);
+    lucas_resv_release(st, req_start, req_end);
     lucas_free_reclaimed_reservations(st, start, end);
     if (recycled)
         printf("[munmap] pid=%d · reclaimed %d frame(s) [0x%lx..0x%lx)\n",

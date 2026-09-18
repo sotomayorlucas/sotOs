@@ -612,10 +612,34 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
         struct lx_rlimit nr;
         if (lucas_copy_from_client(st, (uintptr_t)new_lim, &nr, sizeof(nr)) != 0)
             return -(int64_t)LX_EFAULT;
+        /* Mismo cuidado que RLIMIT_DATA abajo: aca 0 todavia significa "sin
+         * limite" porque la aplicacion de RLIMIT_AS esta desactivada (ver
+         * lucas_as_would_exceed y docs/gvisor-oracle-findings.md).  Cuando se
+         * vuelva a activar, esto necesita su propio bit igual que rlim_data_set
+         * — un RLIMIT_AS de cero es un limite, no su ausencia. */
         st->rlim_as_cur = (nr.rlim_cur == ~0UL) ? 0 : nr.rlim_cur;
         printf("[rlimit] pid=%d RLIMIT_AS = %lu bytes%s\n", st->synthetic_pid,
                (unsigned long)st->rlim_as_cur,
                st->rlim_as_cur ? "" : " (sin limite)");
+    }
+
+    if (new_lim && resource == 2 /*RLIMIT_DATA*/) {
+        struct lx_rlimit nr;
+        if (lucas_copy_from_client(st, (uintptr_t)new_lim, &nr, sizeof(nr)) != 0)
+            return -(int64_t)LX_EFAULT;
+        /* CERO ES UN LIMITE, NO LA AUSENCIA DE UNO.
+         *
+         * El primer intento guardaba ~0 (RLIM_INFINITY) como 0 y usaba 0 para
+         * decir "sin limite" — con lo cual un RLIMIT_DATA de CERO, que es
+         * justamente lo que el test pone para que todo brk falle, entraba como
+         * "sin limite" y no acotaba nada.  Dos significados en un campo, otra
+         * vez.  Ahora el hecho "¿hay limite?" vive en su propio bit y el valor
+         * es el valor. */
+        st->rlim_data_set = (nr.rlim_cur == ~0UL) ? 0 : 1;
+        st->rlim_data_cur = st->rlim_data_set ? nr.rlim_cur : 0;
+        printf("[rlimit] pid=%d RLIMIT_DATA = %s%lu\n", st->synthetic_pid,
+               st->rlim_data_set ? "" : "sin limite (",
+               (unsigned long)st->rlim_data_cur);
     }
 
     if (!old_lim) return 0;
@@ -625,6 +649,9 @@ int64_t lucas_sys_prlimit64(lucas_state_t *st, uint64_t pid, uint64_t resource,
             if (st->rlim_as_cur) r.rlim_cur = st->rlim_as_cur;
             break;
         case 0: r.rlim_cur = 0; break;                                  /* RLIMIT_CPU */
+        case 2:  /* RLIMIT_DATA · lo que el proceso se puso, si se puso algo */
+            if (st->rlim_data_set) r.rlim_cur = st->rlim_data_cur;
+            break;
         case 3:
             /* RLIMIT_STACK · 2 MiB, not the 8 MiB default this reported before.
              *
@@ -1774,12 +1801,30 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
            (unsigned long)len,
            (unsigned long)prot);
 
-    /* Validate page-alignment of addr + len (U5 spec).  Linux's man-page
-     * defines EINVAL for misaligned addr; len is rounded up there, but
-     * the U5 contract is stricter — reject both. */
+    /* La direccion tiene que estar alineada; el LARGO SE REDONDEA.
+     *
+     * Estaba escrito al reves y a proposito: "el contrato U5 es mas estricto —
+     * rechazar los dos".  Mas estricto que el kernel no es mas seguro, es otra
+     * ABI, y se nota. `mprotect(addr, (size_t)-1, PROT_READ)` tiene que
+     * contestar ENOMEM — el largo redondeado desborda y el rango termina antes
+     * de donde empieza, o sea que no existe — y contestaba EINVAL, que le dice
+     * al que llama "te equivocaste de argumentos" cuando lo que pasa es que
+     * pidio mas espacio del que hay.  (gVisor: MMapTest.MprotectHugeLength.)
+     *
+     * Linux: `if (start & ~PAGE_MASK) return -EINVAL; len = PAGE_ALIGN(len);
+     *         end = start + len; if (end <= start) return -ENOMEM;` */
     if (addr & 0xFFFUL)            return -(int64_t)LX_EINVAL;
-    if (len & 0xFFFUL)             return -(int64_t)LX_EINVAL;
     if (len == 0)                  return 0;  /* glibc-compatible no-op */
+    {
+        const uint64_t rounded = (len + 0xFFFUL) & ~0xFFFUL;
+        const uint64_t end     = addr + rounded;
+        if (rounded == 0 || end <= addr) {
+            printf("[mprotect] len=%lu redondeado no cierra un rango · -ENOMEM\n",
+                   (unsigned long)len);
+            return -(int64_t)LX_ENOMEM;
+        }
+        len = rounded;
+    }
 
     /* Build seL4 rights from Linux PROT_* bits.
      * Linux: PROT_NONE=0 PROT_READ=1 PROT_WRITE=2 PROT_EXEC=4.

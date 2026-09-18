@@ -52,6 +52,7 @@ struct lx_utsname {
 #define LX_EACCES        13
 #define LX_EEXIST        17
 #define LX_EXDEV         18
+#define LX_ENODEV        19
 #define LX_ENOTDIR       20
 #define LX_EISDIR        21
 #define LX_ENOSPC        28

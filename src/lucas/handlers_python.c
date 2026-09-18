@@ -1022,6 +1022,15 @@ int64_t lucas_sys_setrlimit(lucas_state_t *st,
                (unsigned long)rl.cur, lucas_fd_limit(st));
         return 0;
     }
+    /* RLIMIT_DATA (2) · acota el crecimiento del heap.  Se delega en prlimit64
+     * para que setrlimit y prlimit escriban EL MISMO campo: son dos puertas a
+     * un solo hecho, y los tests entran por las dos (ExceedLimitData usa
+     * setrlimit, ExceedLimitDataPrlimit usa prlimit). */
+    if (resource == 2 && rlim_vaddr) {
+        extern int64_t lucas_sys_prlimit64(lucas_state_t *, uint64_t, uint64_t,
+                                           uint64_t, uint64_t, uint64_t, uint64_t);
+        return lucas_sys_prlimit64(st, 0, resource, rlim_vaddr, 0, 0, 0);
+    }
     printf("[setrlimit] resource=%lu · 0 (accept)\n", (unsigned long)resource);
     return 0;
 }
