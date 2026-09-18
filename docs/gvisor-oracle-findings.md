@@ -3702,3 +3702,68 @@ escritura concedida.
 `scripts/smoke-l1-l8.sh` borraba su serial **siempre** al salir y solo mostraba
 50 líneas. `SOTOS_SMOKE_KEEP=1` lo conserva. Diagnosticar no debería costar otra
 corrida de diez minutos.
+
+---
+
+## El muro del arranque · el root task se queda sin heap cargando orch
+
+El SIGBUS más allá del fin del archivo (≈11 casos) está escrito y **no se
+puede medir todavía**: agregarlo rompe el arranque, y no por lo que hace sino
+por lo que **pesa**.
+
+`sel4utils_configure_process_custom` registra un nodo de contabilidad por cada
+objeto que asigna al cargar un ELF — uno por página. La imagen de orch son
+~52 MB (text 1,4 + data 4,9 + bss 45,7), o sea ~12 700 páginas, y el heap de
+malloc del root task son **1 MiB**. Estaba a 2 KB del techo:
+
+```
+sel4utils_allocated_object@process.c:37 VSPACE RECURSION ON MALLOC, YOU ARE DEAD
+seL4 root server abort()ed
+```
+
+Lo medido, y por qué no es un simple problema de tamaño:
+
+| árbol | `morecore` | resultado |
+|---|---|---|
+| commit `2cc8818` | 1 MiB | **arranca** |
+| `2cc8818` + SIGBUS (+2 KB de text) | 1 MiB | root server abort |
+| `2cc8818` + SIGBUS | 2 MiB | arranca pero **nunca llega al shell** |
+| `2cc8818` + SIGBUS | 8 MiB | arranca pero nunca llega al shell |
+| `2cc8818` (sin SIGBUS) | 2 MiB | **root server abort** |
+
+La última fila es la que importa: **un heap más grande hace fallar un árbol que
+con el heap chico arranca**. Eso descarta "falta memoria" como explicación
+completa. `morecore_area` es un arreglo estático alineado a página en el BSS,
+así que subirlo engorda el root task **y** orch (los dos enlazan
+`sel4muslcsys`), y mueve el final de las imágenes. La disposición de
+direcciones del root está afinada a mano — el comentario de
+`src/root/procd_shm_map.c` habla de ventanas elegidas "far above every ELF
+image, muslc morecore, orch's client-vspace bump range" y dice que la
+contabilidad del root es *leaky* y puede faultear al rootserver.
+
+O sea: hay un acantilado de recursos en el arranque, sensible al **layout** y
+no solo al tamaño, y toquetear constantes a ciegas produce cuatro fallas
+distintas sin explicar ninguna.
+
+### Lo que hay que medir antes de volver
+
+1. **Cuántos nodos pide realmente la carga de orch.** Un contador en
+   `sel4utils_allocated_object` (o `mallinfo` antes y después del spawn) dice
+   si 1 MiB está al 90 % o al 99,8 %.
+2. **Por qué un heap mayor empeora.** Imprimir el rango de cada imagen y el
+   final del BSS del root con cada tamaño, y compararlo contra las ventanas
+   fijas. Si hay colisión, aparece ahí.
+3. **El camino sin techo:** orch nunca se destruye, así que registrar sus
+   objetos es costo puro. `CONFIG_LIB_SEL4_MUSLC_SYS_MORECORE_BYTES = 0`
+   habilita el morecore dinámico respaldado por el vspace, que es la solución
+   que la biblioteca ya trae y no engorda ningún BSS.
+
+El parche del SIGBUS queda guardado aparte. No entra al árbol hasta que el
+arranque deje de depender de dos kilobytes de código.
+
+### Por qué esto se detiene acá y no se fuerza
+
+Cuatro modos de falla distintos y ninguna explicación medida es exactamente la
+situación donde seguir cambiando constantes convierte un muro en superstición.
+Es el mismo criterio que cerró el frente de `RLIMIT_AS`: el hueco nombrado vale
+más que el verde accidental.
