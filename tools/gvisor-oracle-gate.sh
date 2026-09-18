@@ -175,6 +175,41 @@ fi
 echo "[oracle] host: $(LC_ALL=C grep -ac '^\[       OK \]' "$HOSTLOG") ok · $(LC_ALL=C grep -acE '^\[  FAILED  \] [A-Za-z]' "$HOSTLOG") failed"
 
 # ---- sotOs leg ----------------------------------------------------------
+# KILOMETRAJE DE LA IMAGEN.
+#
+# sotfs.img es PERSISTENTE y cada boot la muta.  Una medicion sobre una imagen
+# usada no mide el codigo: mide el codigo mas la historia de la imagen.
+#
+# Esto no es teorico.  fr32 y fr34 dieron 231/396 donde fr30 daba 531/94, con
+# el guest atascado en el mismo caso las dos veces, y yo lo reporte como una
+# regresion de codigo.  No lo era: la imagen llevaba 364 directorios
+# gvisor_test_temp_* acumulados de las corridas anteriores, y hasta AccessTest
+# — de los primeros 50 casos — habia empezado a fallar.  Regenerar la imagen
+# sin tocar una linea de codigo dio fr35: 625 comparable, CERO sin ejecutar.
+#
+# Casi bisecciono tres commits inocentes a ~50 minutos por paso.  Por eso el
+# contador esta aca y grita, en vez de estar en la cabeza de alguien.
+MILEAGE="$(dirname "${IMG:-build/images/sotfs.img}")/.oracle-boots"
+boots=$(cat "$MILEAGE" 2>/dev/null || echo 0)
+if [ -f "${IMG:-build/images/sotfs.img}" ] && \
+   [ "${IMG:-build/images/sotfs.img}" -nt "$MILEAGE" ]; then
+    boots=0        # imagen mas nueva que el contador · se regenero
+fi
+boots=$((boots + 1)); echo "$boots" > "$MILEAGE" 2>/dev/null || true
+if [ "$boots" -gt 6 ]; then
+    echo "[oracle] ================================================================"
+    echo "[oracle] CUIDADO · esta imagen lleva $boots boots sin regenerarse."
+    echo "[oracle] sotfs.img es persistente · lo que midas incluye la basura que"
+    echo "[oracle] dejaron las corridas anteriores.  fr32/fr34 reportaron una"
+    echo "[oracle] regresion de codigo que era exactamente esto."
+    echo "[oracle]   rm -f build/images/sotfs.img && just build-full"
+    echo "[oracle] ================================================================"
+elif [ "$boots" -gt 1 ]; then
+    echo "[oracle] imagen · $boots boots desde la ultima regeneracion"
+else
+    echo "[oracle] imagen · recien regenerada"
+fi
+
 echo "[oracle] booting sotOs headless · virtio-gpu+keyboard (interactive path)…"
 timeout "$BUDGET" qemu-system-x86_64 -m 4096 -display none -vga none \
   -serial "file:$SLOG" -enable-kvm -cpu host \

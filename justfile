@@ -718,6 +718,18 @@ gate-git:
 gvisor-oracle-build:
     bash src/test/gvisor-syscalls/build.sh
 
+# Medicion LIMPIA · regenera sotfs.img y despues corre el oraculo.
+#
+# sotfs.img es persistente y cada boot la muta.  Cuatro corridas completas de
+# esta sesion midieron una imagen con 364 directorios de prueba acumulados y
+# reportaron una regresion de codigo que no existia; regenerar la imagen sin
+# tocar codigo llevo el resultado de 231/396 a 625 comparable con CERO casos
+# sin ejecutar.  Esta recipe es la unica forma correcta de medir de nuevo.
+oracle-fresh filter="":
+    rm -f {{BUILD_DIR}}/images/sotfs.img
+    just build-full
+    @bash tools/gvisor-oracle-gate.sh {{ if filter == "" { "" } else { quote(filter) } }}
+
 # Usage: just gate-gvisor-oracle ['<gtest_filter>']
 gate-gvisor-oracle filter="":
     @bash tools/gvisor-oracle-gate.sh {{ if filter == "" { "" } else { quote(filter) } }}

@@ -375,6 +375,39 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
          * accept flags==0 as a read-only map (a deception tell + lenient input). */
         if (!(flags & LX_MAP_SHARED))
             return -(int64_t)22;   /* -EINVAL */
+
+        /* EOVERFLOW · el offset mas el largo no puede pasarse del tamaño
+         * maximo de archivo.  Linux lo chequea en file_mmap_ok (mm/mmap.c)
+         * contra MAX_LFS_FILESIZE, y la regla completa sale de las cinco
+         * expectativas de MMapFileTest, que juntas la determinan sin
+         * ambiguedad:
+         *
+         *   offset = INT64_MAX & ~(PAGE-1)      -> EOVERFLOW
+         *   offset = (INT64_MAX-PAGE) & ~(…)    -> EXITO   <- la que importa
+         *   offset = INT64_MIN                  -> EOVERFLOW
+         *   offset = -(2*PAGE)                  -> EOVERFLOW
+         *   offset = -PAGE                      -> EOVERFLOW
+         *
+         * El caso que tiene que TENER EXITO es el que fija la regla: no
+         * alcanza con rechazar offsets negativos o grandes, hay que rechazar
+         * exactamente aquellos cuyo FINAL se pasa.  Por eso la comparacion es
+         * contra (maxsize - len) >> PAGE_SHIFT y no contra maxsize.
+         *
+         * El offset se lee como SIN SIGNO, igual que el shift de
+         * ksys_mmap_pgoff, que es lo que hace que los negativos den numeros de
+         * pagina enormes y caigan solos. */
+        {
+            const uint64_t MAX_LFS_FILESIZE = 0x7FFFFFFFFFFFFFFFULL;
+            uint64_t len_aligned = ((uint64_t)length + 4095u) & ~(uint64_t)4095u;
+            uint64_t pgoff       = (uint64_t)offset >> 12;
+            uint64_t maxsize     = MAX_LFS_FILESIZE;
+            if (len_aligned > maxsize || pgoff > ((maxsize - len_aligned) >> 12)) {
+                printf("[mmap] file-backed · offset 0x%lx + len 0x%lx se pasa del "
+                       "tamaño maximo de archivo · -EOVERFLOW\n",
+                       (unsigned long)offset, (unsigned long)len_aligned);
+                return -(int64_t)75;   /* -EOVERFLOW */
+            }
+        }
         int is_wine = 0;
         for (const char *p = st->exe_path; *p; ++p)
             if (p[0]=='w'&&p[1]=='i'&&p[2]=='n'&&p[3]=='e') { is_wine = 1; break; }
