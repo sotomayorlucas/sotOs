@@ -786,6 +786,24 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
      * logged, so the evidence survives — but this does trade one class of loud
      * failure for a quiet recovery. */
     if (label == LUCAS_FAULT_VM) {
+        /* Antes de intentar respaldar nada: si la direccion cae en un mapeo de
+         * archivo, en una pagina enteramente MAS ALLA DEL FIN, la respuesta no
+         * es una pagina sino una señal.  Respaldarla seria darle al programa
+         * memoria que en Linux no existe. */
+        extern int lucas_fmap_is_beyond_eof(lucas_state_t *, uintptr_t);
+        if (lucas_fmap_is_beyond_eof(st, (uintptr_t)mr1)) {
+            printf("[lucas] pid=%d SIGBUS 0x%lx\n",
+                   st->synthetic_pid, (unsigned long)mr1);
+            seL4_TCB_Suspend(st->client_tcb);
+            { extern void lucas_threads_suspend_all(lucas_state_t *);
+              lucas_threads_suspend_all(st); }
+            st->exited      = 1;
+            st->exit_code   = 135;   /* 128+SIGBUS */
+            st->exit_signal = 7;     /* SIGBUS · lo que lee wait4 */
+            { extern void sotbox_set_exit_signal(int); sotbox_set_exit_signal(7); }
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return 1;
+        }
         /* El prot sale de LA RESERVA, no de una constante.  Antes esta linea
          * pasaba READ|WRITE fijo, que es inventarse el permiso: una reserva
          * PROT_NONE quedaba accesible al primer toque. */
