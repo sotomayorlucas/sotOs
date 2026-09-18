@@ -777,6 +777,15 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                            shared_inode);
                     return -(int64_t)LX_ENOSYS;
                 }
+                /* Eager quiere decir un frame por pagina AHORA · un mapeo
+                 * compartido mas grande que lo que el arena puede sostener se
+                 * rechaza con -ENOSYS, que es lo que el llamador ya sabe
+                 * manejar, en vez de morir a mitad de camino. */
+                if (length > (8u << 20)) {
+                    printf("[mmap] MAP_SHARED escribible de %lu B · mas de 8 MiB "
+                           "· -ENOSYS\n", (unsigned long)length);
+                    return -(int64_t)LX_ENOSYS;
+                }
                 register_shared = 1;
             }
             printf("[mmap] file-backed · writable MAP_SHARED · WINE per-process seeded copy "
@@ -896,7 +905,15 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * for the MAP_FIXED segment overlays (handled below).  Pin the VFS handle:
      * the guest closes the .so fd right after mmap, so the region owns it. */
     #define LUCAS_LAZY_THRESHOLD (64 * 1024)   /* 64 KiB */
-    if (!(flags & LX_MAP_FIXED) && length >= LUCAS_LAZY_THRESHOLD) {
+    /* Un MAP_SHARED escribible NO va por el camino perezoso.  La vuelta a
+     * disco tiene que poder leer las paginas, y el camino perezoso las deja
+     * sin respaldar hasta que alguien las toca — con lo cual un write a la
+     * mitad del mapeo faulta sobre una reserva que el manejador de anonimas no
+     * sabe respaldar y el proceso muere reintentando.  Se vio con
+     * MMapFileTest.Bug38498194 (mapeo de 4 MiB): 64 faults iguales en
+     * 0x9ef04000 y la corrida cortada en el caso 663 de 715. */
+    if (!(flags & LX_MAP_FIXED) && length >= LUCAS_LAZY_THRESHOLD &&
+        !register_shared) {
         reservation_t lres = vspace_reserve_range_at(&st->client_vspace_abs,
                                                      (void *)chosen_vaddr,
                                                      pages * 4096,
