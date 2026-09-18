@@ -340,7 +340,12 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             sotbox_record_exit_p(pid, code, ppid);
             /* For forced exits (where lucas_sys_exit_group did NOT run),
              * also try to wake a waiter now. */
-            if (!st->exited) {
+            /* La guarda era `!st->exited`, leyendo ese flag como "exit_group
+             * ya desperto al waiter".  Pero `exited` tambien lo pone el camino
+             * que mata la caja por exceso de VM-faults, donde exit_group nunca
+             * corrio — y ahi el padre quedaba en wait4 para siempre.  Ahora se
+             * consulta el flag que dice exactamente eso.  Ver state.h. */
+            if (!st->waiter_woken) {
                 sotbox_try_wakeup_waiter_p(pid, code, ppid);
             }
             /* WINE-M1 · safety net · a vfork child force-reaped by a fault

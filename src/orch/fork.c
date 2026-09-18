@@ -429,6 +429,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->client_cnode             = 0;
     child->client_ipc_buffer_frame  = 0;
     child->exited                   = 0;
+    child->waiter_woken             = 0;
     child->exit_code                = 0;
     /* L3b-T1: no SaveCaller fields needed */
     child->reply_already_sent       = 0;
@@ -911,6 +912,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->client_ipc_buffer_frame  = 0;
     memset(&child->client_ipc_buffer_obj, 0, sizeof(child->client_ipc_buffer_obj));
     child->exited                   = 0;
+    child->waiter_woken             = 0;
     child->exit_code                = 0;
     child->reply_already_sent       = 0;
     child->saved_reply_cap          = 0;

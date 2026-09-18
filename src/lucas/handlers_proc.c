@@ -143,6 +143,9 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
         extern int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid);
         int ppid = (st->parent_slot >= 0) ? (st->parent_slot + 1) : 0;
         sotbox_try_wakeup_waiter_p(st->synthetic_pid, st->exit_code, ppid);
+        /* Este camino SI desperto (o intento despertar) al padre · el reap de
+         * orch no tiene que volver a hacerlo.  Ver state.h, waiter_woken. */
+        st->waiter_woken = 1;
     }
 
     /* PR 6/7 · shadow-announce the exit to procd so procd's view of the

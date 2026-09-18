@@ -754,6 +754,30 @@ typedef struct lucas_state {
      * suya en thread_list[].signal_mask · ver el comentario de esa tabla.
      * Usar lucas_thread_sigmask(st) en vez de este campo directamente: el
      * helper devuelve la del hilo que esta faultando. */
+    /* "Ya desperte al padre que estaba en wait4" · NO es lo mismo que
+     * "esta caja esta muerta".
+     *
+     * El camino de reap de orch (src/orch/fault_loop.c) se salteaba el
+     * wakeup con `if (!st->exited)`, leyendo `exited` como "exit_group ya
+     * corrio y ya desperto al waiter".  Pero `exited` tambien lo pone el
+     * camino que MATA a la caja por exceso de VM-faults
+     * (src/lucas/fault_loop.c:1095, exit_code 139), donde exit_group nunca
+     * corrio y nadie desperto a nadie.  Resultado: un hijo que muere por
+     * SIGSEGV deja al padre colgado en wait4 para siempre.
+     *
+     * Medido, con el instrumento puesto en vez de deducirlo:
+     *   [lucas] wait4 PARKED · pid=1 waiting_for=2      (linea 986)
+     *   [orch] sotBox pid=2 exited code=139 · reaping   (linea 1190)
+     *   [wake?] reap forzado pid=2 exited=1 · NO llama al wakeup
+     *
+     * Es el muro de MMapTest.MprotectProtNone, que es un death test: forkea,
+     * el hijo escribe en una pagina PROT_NONE y tiene que morir con SIGSEGV.
+     * sotOs lo mata bien — code=139 es correcto — y despues nadie avisa.
+     *
+     * Un campo con dos significados otra vez.  El flag dice ahora UNA cosa y
+     * lo pone SOLO quien realmente desperto al padre. */
+    uint8_t  waiter_woken;
+
     uint64_t signal_mask;          /* current sigprocmask · bits 0-63 = sig 1-64 */
     uint8_t  pending_signals[8];   /* small queue · signal numbers */
     int      n_pending;            /* count of valid entries in pending_signals */

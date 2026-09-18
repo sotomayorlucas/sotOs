@@ -698,7 +698,20 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = g_slots[i];
         if (!st) continue;
-        if (lucas_park_find(st, LUCAS_PARK_CHILD) < 0) continue;
+        /* INSTRUMENTACION · el padre parkea (linea 986 del serial) ANTES de
+         * que el hijo muera (1190) y no aparece ninguna linea WAKEUP.  Alguna
+         * de las guardas lo rechaza; decir cual, en vez de deducirlo. */
+        if (lucas_park_find(st, LUCAS_PARK_CHILD) < 0) {
+            if (st->state == SOTBOX_STATE_WAITING_FOR_CHILD)
+                printf("[wake?] slot=%d pid=%d state=WAITING_FOR_CHILD pero SIN "
+                       "entrada de park · rechazado\n", st->slot_index,
+                       st->synthetic_pid);
+            continue;
+        }
+        printf("[wake?] slot=%d pid=%d parkeado · waiting_for=%d vs exited=%d "
+               "(pass=%d parent_pid=%d mi_pid=%d)\n", st->slot_index,
+               st->synthetic_pid, st->waiting_for_pid, exited_pid, pass,
+               parent_pid, st->synthetic_pid);
         if (pass == 0) {
             /* Pass 0 · exact-pid waiters only (the real parent). */
             if (st->waiting_for_pid != exited_pid) continue;
