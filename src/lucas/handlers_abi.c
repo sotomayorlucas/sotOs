@@ -677,6 +677,23 @@ static int64_t symlink_check_and_create(lucas_state_t *st, const char *tgt,
 
     if (lucas_symlink_get(st->cow_session, lnk) != NULL) return -(int64_t)LX_EEXIST;
     {
+        /* El PERMISO DEL PADRE se mira antes que la existencia del nombre.
+         * Al reves, un directorio sin permiso contesta EEXIST y con eso le
+         * dice al llamador que el nombre esta ocupado — informacion que el
+         * modo del directorio le esta negando.  Mismo orden que rename.
+         * (gVisor: SymlinkTest.SymlinkAtDegradedPermissions espera EACCES
+         *  sobre un directorio en modo 0 donde el nombre SI existe.) */
+        char parent[LUCAS_PATH_MAX];
+        {
+            snprintf(parent, sizeof(parent), "%s", lnk);
+            char *sl = strrchr(parent, '/');
+            if (sl && sl != parent) {
+                *sl = '\0';
+                extern int lucas_dir_permission(lucas_state_t *, const char *, unsigned);
+                int pr0 = lucas_dir_permission(st, parent, 2 | 1);
+                if (pr0 < 0) return (int64_t)pr0;
+            }
+        }
         const char *suffix = NULL;
         const vfs_mount_t *m = vfs_resolve(st, lnk, &suffix);
         if (m && m->ops->stat) {
@@ -686,7 +703,6 @@ static int64_t symlink_check_and_create(lucas_state_t *st, const char *tgt,
                 return -(int64_t)LX_EEXIST;
         }
         /* The parent has to exist and be a directory. */
-        char parent[LUCAS_PATH_MAX];
         snprintf(parent, sizeof(parent), "%s", lnk);
         char *slash = strrchr(parent, '/');
         if (slash && slash != parent) {
