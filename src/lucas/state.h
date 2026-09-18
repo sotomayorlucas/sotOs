@@ -460,7 +460,22 @@ typedef struct lucas_state {
         uintptr_t vend;
     } noaccess_regions[LUCAS_MAX_NOACCESS_REGIONS];
 
-    #define LUCAS_MAX_RESV_REGIONS 16
+    /* 16 -> 256 · con una medicion detras.
+     *
+     * 16 alcanzaba cuando solo los mapeos PROT_NONE GRANDES se registraban:
+     * eran un puñado, el caso de wine reservando rangos de Windows.  Desde que
+     * toda PROT_NONE es frame-less, cada una consume una entrada — y los tests
+     * que hacen Map(..., PROT_NONE, ...) sin desmapear despues las acumulan.
+     *
+     * Medido en fr39, con el serial preservado:
+     *
+     *     [mmap] RESERVE · resv table full · -ENOMEM        (16 veces)
+     *     MMapTest.ProtectProtWrite · Map(0, kPageSize, 0x0, ...) -> ENOMEM
+     *
+     * munmap ya suelta las suyas (lucas_resv_release), asi que esto no tapa una
+     * fuga: cubre el conjunto de trabajo real de un proceso que mapea muchas
+     * regiones PROT_NONE y las conserva.  256 entradas son ~6 KB por sotBox. */
+    #define LUCAS_MAX_RESV_REGIONS 256
     /* Una reserva recuerda su rango Y SU ACCESO.
      *
      * Septima instancia de la familia en esta sesion.  Antes guardaba solo
